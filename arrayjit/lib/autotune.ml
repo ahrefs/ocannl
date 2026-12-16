@@ -6702,9 +6702,12 @@ type search_settings = {
   seeded_singles : bool;
 }
 
-let resolve_search_settings ~search ~cache_dir ?beam_width ?rounds ?repeats ?timing
-    ?seed_block_sizes ?keep_fraction ?max_split_reduce_sites ?call_budget ~facts () :
-    search_settings =
+(* Resolves the settings in their original order: everything through [seed_block_sizes] runs first,
+   returning a continuation awaiting the caller's scan-tracked [cache_dir] (resolved via
+   {!resolve_cache_dir} at its original point after [round_expansion]) and backend [facts], so
+   configuration-refusal and first-read records stay identical to the pre-refactor prologue. *)
+let resolve_search_settings ~search ?beam_width ?rounds ?repeats ?timing ?seed_block_sizes
+    ?keep_fraction ?max_split_reduce_sites ?call_budget () =
   let beam_width =
     max 1
       (Option.value_or_thunk beam_width ~default:(fun () ->
@@ -6762,39 +6765,40 @@ let resolve_search_settings ~search ~cache_dir ?beam_width ?rounds ?repeats ?tim
     else Expand_differing
   in
   let seed_block_sizes = Option.value seed_block_sizes ~default:[ 64; 128; 256; 512 ] in
-  (* gh-ocannl-2797: [cache_dir] is the pin directory. Its entries are the crowns this process and
-     earlier ones pinned: one is replayed strictly, and a search keeps its crown there even when
-     some of its windows were refused. *)
-  let pinning = not (String.is_empty (pin_dir_setting ())) in
-  let keep_fraction =
-    Option.value_or_thunk keep_fraction ~default:(fun () ->
-        Utils.registered_float ~arg_name:"autotune_keep_fraction")
-  in
-  (* A sink-only plan did not refine its segmentation through sketch seeding, so its floor must not
-     replace the ordinary coarse and fine singles. *)
-  let seeded_singles = seeded_default_backend facts && seeded_singles_setting () in
-  {
-    search;
-    beam_width;
-    rounds;
-    repeats;
-    timing;
-    budget_s;
-    budget;
-    call_budget_s;
-    call_share_s;
-    max_split_reduce_sites;
-    staffed_singles;
-    playoff_width;
-    playoff_margin;
-    finals_margin;
-    round_expansion;
-    seed_block_sizes;
-    cache_dir;
-    pinning;
-    keep_fraction;
-    seeded_singles;
-  }
+  fun ~cache_dir ~facts : search_settings ->
+    (* gh-ocannl-2797: [cache_dir] is the pin directory. Its entries are the crowns this process and
+       earlier ones pinned: one is replayed strictly, and a search keeps its crown there even when
+       some of its windows were refused. *)
+    let pinning = not (String.is_empty (pin_dir_setting ())) in
+    let keep_fraction =
+      Option.value_or_thunk keep_fraction ~default:(fun () ->
+          Utils.registered_float ~arg_name:"autotune_keep_fraction")
+    in
+    (* A sink-only plan did not refine its segmentation through sketch seeding, so its floor must
+       not replace the ordinary coarse and fine singles. *)
+    let seeded_singles = seeded_default_backend facts && seeded_singles_setting () in
+    {
+      search;
+      beam_width;
+      rounds;
+      repeats;
+      timing;
+      budget_s;
+      budget;
+      call_budget_s;
+      call_share_s;
+      max_split_reduce_sites;
+      staffed_singles;
+      playoff_width;
+      playoff_margin;
+      finals_margin;
+      round_expansion;
+      seed_block_sizes;
+      cache_dir;
+      pinning;
+      keep_fraction;
+      seeded_singles;
+    }
 
 (* Every report a call emits starts here, so the objective its times were taken under travels with
    them (gh-ocannl-755): a consumer comparing a [best_ms] across processes, or storing one in a
@@ -8790,12 +8794,13 @@ module Make (D : Driver) = struct
        [test/operations/limits_field_classes], and [cache_dir] via [resolve_cache_dir] for
        [test/operations/cache_dir_ignores]. *)
     let search = Option.value_or_thunk search ~default:search_setting in
+    let finish_settings =
+      resolve_search_settings ~search ?beam_width ?rounds ?repeats ?timing ?seed_block_sizes
+        ?keep_fraction ?max_split_reduce_sites ?call_budget ()
+    in
     let cache_dir = resolve_cache_dir ?cache_dir ~search () in
     let facts = D.backend_facts ctx in
-    let cfg =
-      resolve_search_settings ~search ~cache_dir ?beam_width ?rounds ?repeats ?timing
-        ?seed_block_sizes ?keep_fraction ?max_split_reduce_sites ?call_budget ~facts ()
-    in
+    let cfg = finish_settings ~cache_dir ~facts in
     let base_report = base_report_of_settings cfg in
     let static_indices = Idx.bound_symbols bindings in
     let backend =
