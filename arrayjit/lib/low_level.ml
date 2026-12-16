@@ -5712,6 +5712,149 @@ let write_index_mentions tn s (c : t) =
             Prune true
         | _ -> Continue false)
 
+let record_spliced_reads spliced_reads code =
+  let open Access_fold in
+  let policy =
+    {
+      discarded_operands = Skip;
+      gated_operands = Visit;
+      dead_loops = Visit;
+      local_scopes = Visit;
+      guards = Ignore;
+      scan_implicit = Skip;
+    }
+  in
+  let hooks =
+    {
+      (hooks ()) with
+      scalar =
+        (fun _ () sc ->
+          (match sc with
+          | Get (tn, _) | Get_dynamic { tn; _ } -> Hash_set.add spliced_reads tn
+          | _ -> ());
+          Continue ());
+    }
+  in
+  fold ~policy ~hooks ~init:() code
+
+(* The first read satisfying [f] in the right-hand sides of [tn]'s OWN setters in [code] -- the code
+   a template of [tn] replays at a read site, since [instantiate_computations] drops sibling setters
+   -- under [policy]. *)
+let setter_read ~policy tn code ~f =
+  let open Access_fold in
+  let found = ref None in
+  let in_scalar =
+    {
+      (hooks ()) with
+      scalar =
+        (fun _ () sc ->
+          (match sc with
+          | (Get (t, _) | Get_dynamic { tn = t; _ }) when Option.is_none !found && f t ->
+              found := Some t
+          | _ -> ());
+          Continue ());
+    }
+  in
+  let statement _ () (c : t) =
+    match c with
+    | (Set { tn = t; _ } | Set_from_vec { tn = t; _ }) when Tn.equal t tn ->
+        (match c with
+        | Set { llsc; _ } -> fold_scalar ~policy ~hooks:in_scalar ~init:() llsc
+        | Set_from_vec { arg = a, _; _ } -> fold_scalar ~policy ~hooks:in_scalar ~init:() a
+        | _ -> ());
+        Prune ()
+    | _ -> Continue ()
+  in
+  fold ~policy ~hooks:{ (hooks ()) with statement } ~init:() code;
+  !found
+
+(* Locals declared directly in a block's [Seq] spine; they go out of scope when the enclosing
+   [For_loop]/[If]/[Scan_loop] exits, so [check_and_store_virtual] rejects templates whose retained
+   statements reference them (gh-ocannl-2551). *)
+let rec seq_declared_locals acc (llc : t) =
+  match llc with
+  | Seq (a, b) -> seq_declared_locals (seq_declared_locals acc a) b
+  | Declare_local { id; _ } -> Set.add acc id
+  | _ -> acc
+
+(* gh-ocannl-1469: the loops whose extent may decide a [Where] condition in the walked code — every
+   enclosing loop except the [opaque] ones. Code that executes where it stands holds every loop's
+   extent; code the walk is producing as a node's stored template replays with the read site's index
+   substituted for the template's write-index symbols, which need not lie in the producer's extent,
+   so the capture of a [For_loop] candidate (phase 1 below) makes those symbols [opaque] (the rule
+   [elide_unevaluated_operands] applies to a template, gh-ocannl-625). Any other enclosing loop --
+   every loop around a statement stored on its own, its write-index loops included -- is outside the
+   stored code, and a template mentioning its symbol is refused at its store ([Non_virtual 9] /
+   [10]): an emitted decision resting on it never reaches a stored template, and its extent holds
+   where the code runs. *)
+let decision_loops ~opaque enclosing = List.filter enclosing ~f:(fun (s, _) -> not (opaque s))
+
+let count_live_setters targets code =
+  let counts = Hashtbl.create (module Tnode) in
+  let bump tn =
+    if Set.mem targets tn then Hashtbl.update counts tn ~f:(function None -> 1 | Some n -> n + 1)
+  in
+  fold_statement_positions ~init:() code ~statement:(fun _ () stmt ->
+      match classify_statement stmt with
+      | Structural -> (
+          match stmt with
+          | For_loop { from_; to_; _ } when to_ < from_ -> Access_fold.Prune ()
+          | _ -> Continue ())
+      | Zero_write tn | Indexed_write (tn, _) ->
+          bump tn;
+          Continue ()
+      (* [Set_dynamic] and [Tile_mma] are deliberately excluded from the phase-2 setter census. *)
+      | Dynamic_write _ | Cooperative_write _ | Benign | Local_write | Local_decl | Guard | Scan
+      | Sync_effect | Opaque_effect ->
+          Continue ());
+  counts
+
+(* The nodes a top-level statement writes, for the single-writer test in [virtual_llc]. *)
+let statement_writers init (llc : t) =
+  fold_statement_positions ~init llc ~statement:(fun _ acc stmt ->
+      match stmt with
+      (* A dead loop writes nothing — the access relations the eligibility query read agree, and the
+         prologue's position must not follow a writer that never runs. *)
+      | For_loop { from_; to_; _ } when to_ < from_ -> Access_fold.Prune acc
+      | _ -> Continue (Option.fold (direct_write stmt) ~init:acc ~f:Set.add))
+
+(* Unlike an output-indexed capture, a fixed-index capture replays every iteration. Keep it to
+   assignment nests owned by one node: sibling buffer OR statement-local writes can observe
+   intermediate values. RHS scope bodies are pure and keep their own locals (scope purity). *)
+let rec fixed_capture_body tn = function
+  | Noop | Comment _ -> true
+  | Seq (a, b) -> fixed_capture_body tn a && fixed_capture_body tn b
+  | For_loop { body; _ } -> fixed_capture_body tn body
+  | Set { tn = target; _ } | Set_from_vec { tn = target; _ } | Zero_out target -> Tn.equal tn target
+  | Scan_loop _ | If _ | Set_local _ | Declare_local _ | Staged_compilation _ | Workgroup_barrier
+  | Tile_mma _ | Set_dynamic _ ->
+      false
+
+(* Nodes written anywhere in [llc] (including inside [Local_scope] bodies, matching
+   [trace_node_facts]'s [local_scopes = Visit] so raw analysis probes like [prelowered_seam] phase 6
+   keep their registration while sibling loops reusing a symbol do not claim each other's
+   candidates, gh-ocannl-2551). *)
+let body_writers (llc : t) =
+  let open Access_fold in
+  let statement _ acc stmt = Continue (Option.fold (direct_write stmt) ~init:acc ~f:Set.add) in
+  fold ~policy:live ~hooks:{ (hooks ()) with statement } ~init:(Set.empty (module Tnode)) llc
+
+let rec retract_proc retractable_observable_scopes (llc : t) : t =
+  map_stmt_children
+    ~stmt:(retract_proc retractable_observable_scopes)
+    ~scalar:(retract_scalar retractable_observable_scopes)
+    llc
+
+and retract_scalar retractable_observable_scopes (llsc : scalar_t) : scalar_t =
+  match llsc with
+  | Local_scope { id; orig_indices; _ } when Set.mem retractable_observable_scopes id ->
+      Get (id.tn, orig_indices)
+  | _ ->
+      map_scalar_children
+        ~stmt:(retract_proc retractable_observable_scopes)
+        ~scalar:(retract_scalar retractable_observable_scopes)
+        llsc
+
 let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope) ?only_store
     ~(live_local : Tn.t -> [ `Unread | `Covered | `Uncovered ]) (optim_ctx : optimize_ctx)
     traced_store reverse_node_map static_indices
@@ -5739,31 +5882,6 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
      records: the nested [Get] routes through the same arm while the local setter is processed for
      storage. *)
   let spliced_reads = Hash_set.create (module Tnode) in
-  let record_spliced_reads code =
-    let open Access_fold in
-    let policy =
-      {
-        discarded_operands = Skip;
-        gated_operands = Visit;
-        dead_loops = Visit;
-        local_scopes = Visit;
-        guards = Ignore;
-        scan_implicit = Skip;
-      }
-    in
-    let hooks =
-      {
-        (hooks ()) with
-        scalar =
-          (fun _ () sc ->
-            (match sc with
-            | Get (tn, _) | Get_dynamic { tn; _ } -> Hash_set.add spliced_reads tn
-            | _ -> ());
-            Continue ());
-      }
-    in
-    fold ~policy ~hooks ~init:() code
-  in
   (* The entry-time snapshot of merge-tainted deferred computations: everything in the table at this
      point was stored by an earlier routine of the lineage (this routine's own computations are
      stored during the walk below), so a node found here with a merge-buffer-reading body is exactly
@@ -5828,37 +5946,6 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
   (* The hit refusing a per-statement store of [tn]: a capture walk's own, or a covered scratch read
      the emit walk met in [tn]'s code. *)
   let statement_hit tn = Option.first_some (owner_hit tn) (Hashtbl.find local_dependents tn) in
-  (* The first read satisfying [f] in the right-hand sides of [tn]'s OWN setters in [code] -- the
-     code a template of [tn] replays at a read site, since [instantiate_computations] drops sibling
-     setters -- under [policy]. *)
-  let setter_read ~policy tn code ~f =
-    let open Access_fold in
-    let found = ref None in
-    let in_scalar =
-      {
-        (hooks ()) with
-        scalar =
-          (fun _ () sc ->
-            (match sc with
-            | (Get (t, _) | Get_dynamic { tn = t; _ }) when Option.is_none !found && f t ->
-                found := Some t
-            | _ -> ());
-            Continue ());
-      }
-    in
-    let statement _ () (c : t) =
-      match c with
-      | (Set { tn = t; _ } | Set_from_vec { tn = t; _ }) when Tn.equal t tn ->
-          (match c with
-          | Set { llsc; _ } -> fold_scalar ~policy ~hooks:in_scalar ~init:() llsc
-          | Set_from_vec { arg = a, _; _ } -> fold_scalar ~policy ~hooks:in_scalar ~init:() a
-          | _ -> ());
-          Prune ()
-      | _ -> Continue ()
-    in
-    fold ~policy ~hooks:{ (hooks ()) with statement } ~init:() code;
-    !found
-  in
   (* gh-ocannl-1645: a scratch read a template of [owner] may carry after all. [owner] is already
      committed virtual, so refusing its store is a refusal of the routine (it has no materialization
      fallback), and recompiling a step in the lineage that ran it is the ordinary case: the first
@@ -5901,15 +5988,6 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     in
     rhs_owner := outer_owner;
     result
-  in
-  (* Locals declared directly in a block's [Seq] spine; they go out of scope when the enclosing
-     [For_loop]/[If]/[Scan_loop] exits, so [check_and_store_virtual] rejects templates whose
-     retained statements reference them (gh-ocannl-2551). *)
-  let rec seq_declared_locals acc (llc : t) =
-    match llc with
-    | Seq (a, b) -> seq_declared_locals (seq_declared_locals acc a) b
-    | Declare_local { id; _ } -> Set.add acc id
-    | _ -> acc
   in
   (* gh-ocannl-1551, gh-ocannl-2551: the capture walk's side effects on code its template drops.
      [capturing] is the candidate whose template the current walk produces ([None] outside phase 1
@@ -5962,17 +6040,6 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     | Some candidate when (not (Tn.equal candidate tn)) && not will_store -> fun _ -> false
     | _ -> opaque
   in
-  (* gh-ocannl-1469: the loops whose extent may decide a [Where] condition in the walked code —
-     every enclosing loop except the [opaque] ones. Code that executes where it stands holds every
-     loop's extent; code the walk is producing as a node's stored template replays with the read
-     site's index substituted for the template's write-index symbols, which need not lie in the
-     producer's extent, so the capture of a [For_loop] candidate (phase 1 below) makes those symbols
-     [opaque] (the rule [elide_unevaluated_operands] applies to a template, gh-ocannl-625). Any
-     other enclosing loop -- every loop around a statement stored on its own, its write-index loops
-     included -- is outside the stored code, and a template mentioning its symbol is refused at its
-     store ([Non_virtual 9] / [10]): an emitted decision resting on it never reaches a stored
-     template, and its extent holds where the code runs. *)
-  let decision_loops ~opaque enclosing = List.filter enclosing ~f:(fun (s, _) -> not (opaque s)) in
   let decide ~opaque ~enclosing arg =
     where_condition_decided static_indices ~loops:(decision_loops ~opaque enclosing) arg
   in
@@ -5989,27 +6056,6 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
   let set_computations_opt tn = function
     | None -> Hashtbl.remove optim_ctx.computations tn
     | Some data -> Hashtbl.set optim_ctx.computations ~key:tn ~data
-  in
-  let count_live_setters targets code =
-    let counts = Hashtbl.create (module Tnode) in
-    let bump tn =
-      if Set.mem targets tn then
-        Hashtbl.update counts tn ~f:(function None -> 1 | Some n -> n + 1)
-    in
-    fold_statement_positions ~init:() code ~statement:(fun _ () stmt ->
-        match classify_statement stmt with
-        | Structural -> (
-            match stmt with
-            | For_loop { from_; to_; _ } when to_ < from_ -> Access_fold.Prune ()
-            | _ -> Continue ())
-        | Zero_write tn | Indexed_write (tn, _) ->
-            bump tn;
-            Continue ()
-        (* [Set_dynamic] and [Tile_mma] are deliberately excluded from the phase-2 setter census. *)
-        | Dynamic_write _ | Cooperative_write _ | Benign | Local_write | Local_decl | Guard | Scan
-        | Sync_effect | Opaque_effect ->
-            Continue ());
-    counts
   in
   let finish_phase2_setter ~in_storage_pass tn =
     if not in_storage_pass then
@@ -6201,7 +6247,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                        ~in_scope_locals body)
                 then value
                 else (
-                  if Hash_set.mem inherited_tns tn then record_spliced_reads body;
+                  if Hash_set.mem inherited_tns tn then record_spliced_reads spliced_reads body;
                   replay_scope id indices body))
     | Local_scope opts when not (scope_retracts_to_buffer plc opts.id.tn) ->
         let body =
@@ -6247,7 +6293,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                   ~tn:traced.tn ~id ~in_scope_locals body)
         then None
         else (
-          if Hash_set.mem inherited_tns traced.tn then record_spliced_reads body;
+          if Hash_set.mem inherited_tns traced.tn then record_spliced_reads spliced_reads body;
           Some body))
   in
   let inline_get ~opaque ~process_for (traced : traced_array) indices ~enclosing ~in_scope_locals =
@@ -6407,37 +6453,6 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
       | `Footprinted read -> read
       | `Rejected -> Get (tn, indices)
       | `Unsupported -> retract ()
-  in
-  (* The nodes a top-level statement writes, for the single-writer test above. *)
-  let statement_writers init (llc : t) =
-    fold_statement_positions ~init llc ~statement:(fun _ acc stmt ->
-        match stmt with
-        (* A dead loop writes nothing — the access relations the eligibility query read agree, and
-           the prologue's position must not follow a writer that never runs. *)
-        | For_loop { from_; to_; _ } when to_ < from_ -> Access_fold.Prune acc
-        | _ -> Continue (Option.fold (direct_write stmt) ~init:acc ~f:Set.add))
-  in
-  (* Unlike an output-indexed capture, a fixed-index capture replays every iteration. Keep it to
-     assignment nests owned by one node: sibling buffer OR statement-local writes can observe
-     intermediate values. RHS scope bodies are pure and keep their own locals (scope purity). *)
-  let rec fixed_capture_body tn = function
-    | Noop | Comment _ -> true
-    | Seq (a, b) -> fixed_capture_body tn a && fixed_capture_body tn b
-    | For_loop { body; _ } -> fixed_capture_body tn body
-    | Set { tn = target; _ } | Set_from_vec { tn = target; _ } | Zero_out target ->
-        Tn.equal tn target
-    | Scan_loop _ | If _ | Set_local _ | Declare_local _ | Staged_compilation _ | Workgroup_barrier
-    | Tile_mma _ | Set_dynamic _ ->
-        false
-  in
-  (* Nodes written anywhere in [llc] (including inside [Local_scope] bodies, matching
-     [trace_node_facts]'s [local_scopes = Visit] so raw analysis probes like [prelowered_seam] phase
-     6 keep their registration while sibling loops reusing a symbol do not claim each other's
-     candidates, gh-ocannl-2551). *)
-  let body_writers (llc : t) =
-    let open Access_fold in
-    let statement _ acc stmt = Continue (Option.fold (direct_write stmt) ~init:acc ~f:Set.add) in
-    fold ~policy:live ~hooks:{ (hooks ()) with statement } ~init:(Set.empty (module Tnode)) llc
   in
   let loop_candidates ~process_for ~owned index body =
     match Hashtbl.find reverse_node_map index with
@@ -6897,21 +6912,14 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         ~init:(Set.empty (module Scope_id))
         ~f:(fun acc id -> if Set.mem retract_set id.tn then Set.add acc id else acc)
   in
-  (if not (Set.is_empty retractable_observable_scopes) then
-     (* Stored computations are not walked by [cleanup_virtual_llc], so retract their
-        post-final-write observable scopes here; [processed] and [prologues] (spliced into [result]
-        below) retract in [cleanup_virtual_llc]'s [Local_scope] arm via
-        [retractable_observable_scopes]. *)
-     let rec retract_proc (llc : t) : t =
-       map_stmt_children ~stmt:retract_proc ~scalar:retract_scalar llc
-     and retract_scalar (llsc : scalar_t) : scalar_t =
-       match llsc with
-       | Local_scope { id; orig_indices; _ } when Set.mem retractable_observable_scopes id ->
-           Get (id.tn, orig_indices)
-       | _ -> map_scalar_children ~stmt:retract_proc ~scalar:retract_scalar llsc
-     in
-     Hashtbl.map_inplace optim_ctx.computations ~f:(fun comps ->
-         List.map comps ~f:(fun (idcs, body) -> (idcs, retract_proc body))));
+  if not (Set.is_empty retractable_observable_scopes) then
+    (* Stored computations are not walked by [cleanup_virtual_llc], so retract their
+       post-final-write observable scopes here; [processed] and [prologues] (spliced into [result]
+       below) retract in [cleanup_virtual_llc]'s [Local_scope] arm via
+       [retractable_observable_scopes]. *)
+    Hashtbl.map_inplace optim_ctx.computations ~f:(fun comps ->
+        List.map comps ~f:(fun (idcs, body) ->
+            (idcs, retract_proc retractable_observable_scopes body)));
   let before = Array.map stmts ~f:(fun _ -> []) and after = Array.map stmts ~f:(fun _ -> []) in
   (* Consed in program order, statements and operands left to right; reversed per slot below. *)
   List.iter !prologues ~f:(fun (placement, nest) ->
