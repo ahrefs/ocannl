@@ -14652,6 +14652,32 @@
  (action
   (diff qkv_zero_init.expected qkv_zero_init-approximate.actual)))
 
+; gh-ocannl-2832: every registered ranking-score override refuses a malformed value with exit 64
+; and its key name in a fresh process, before any device is opened.
+
+(test
+ ; ocannl-backend: none -- links arrayjit.autotune for Autotune.ranking_config_refusal and
+ ; ranking_override_keys, and runs calibration tools only through malformed-override exit-64
+ ; refusals before any device is opened.
+ (name ranking_config_refusal)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules ranking_config_refusal)
+ (action
+  (run
+   %{test}
+   %{dep:../../tools/calibrate_issue_rate.exe}
+   %{dep:../../tools/calibrate_cache_capacity.exe}
+   %{dep:../../tools/calibrate_bandwidth.exe}))
+ (libraries
+  base
+  stdio
+  unix
+  arrayjit.utils
+  arrayjit.autotune
+  arrayjit.verdict
+  fresh_process))
+
 (test
  (name read_before_write_flip)
  (package neural_nets_lib)

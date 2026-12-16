@@ -2602,20 +2602,53 @@ let sketch_segmentation ?arity_cuts ?(scatter_packets = false) ~presets ~is_gpu 
     ~preset:(segment_preset ~presets ~is_gpu ~is_cpu ~limits)
     ~static_indices (LL.hermetic_copy opt)
 
+(* gh-ocannl-2832: every ranking-score override has an abstract type whose only constructor
+   registers its parse at module initialization, so every reader ([envelope_legs], [resolve],
+   [ranking_workgroup_capacity], and [seeded_default_gate]'s [stated]) refuses an unregistered lazy
+   at compile time, and {!ranking_config_refusal} folds over the registry instead of hand-listing
+   each binding. Call sites pass a module-level [lazy (...)] carrying their own literal
+   [~arg_name:"model_..."] so [test_config_consistency] (literal-key check and
+   [process_lifetime_reads]) and [digest_completeness] (static reach through each binding) keep
+   seeing every key at its definition. *)
+module Ranking_override : sig
+  type 'a t
+
+  val register : key:string -> 'a Lazy.t -> 'a t
+  val force : 'a t -> 'a
+  val fold : init:'acc -> f:('acc -> (unit -> unit) -> 'acc) -> 'acc
+  val keys : unit -> string list
+end = struct
+  type 'a t = 'a Lazy.t
+
+  let registry : (string * (unit -> unit)) list ref = ref []
+
+  let register ~key value =
+    if List.Assoc.mem !registry key ~equal:String.equal then
+      invalid_arg (Printf.sprintf "Autotune.Ranking_override: duplicate key %S" key);
+    registry := (key, fun () -> ignore (Lazy.force value : _)) :: !registry;
+    value
+
+  let force = Lazy.force
+  let fold ~init ~f = List.fold (List.rev !registry) ~init ~f:(fun acc (_, check) -> f acc check)
+  let keys () = List.map (List.rev !registry) ~f:fst
+end
+
 (* Per-machine calibrated envelope constants from the config beat the backend's class-level advisory
    constants ([Backend_intf.hardware_limits]'s [peak_flops] / [peak_memory_bandwidth]) — fitting
    them from [autotune_calibration_file] data is the intended workflow. Empty and non-positive
    values leave the advisory in place; text that is no number is refused
    ([Utils.Positive_float_or_unset]). *)
 let peak_flops_override =
-  lazy (Utils.registered_positive_float_or_unset ~arg_name:"model_peak_flops")
+  Ranking_override.register ~key:"model_peak_flops"
+    (lazy (Utils.registered_positive_float_or_unset ~arg_name:"model_peak_flops"))
 
 let peak_bandwidth_override =
-  lazy (Utils.registered_positive_float_or_unset ~arg_name:"model_peak_memory_bandwidth")
+  Ranking_override.register ~key:"model_peak_memory_bandwidth"
+    (lazy (Utils.registered_positive_float_or_unset ~arg_name:"model_peak_memory_bandwidth"))
 
 let envelope_legs ~(limits : Ir.Backend_intf.hardware_limits) =
   let leg override advisory =
-    match Lazy.force override with
+    match Ranking_override.force override with
     | Some v -> Some (v, `Config)
     | None -> Option.map advisory ~f:(fun v -> (v, `Backend))
   in
@@ -2632,7 +2665,12 @@ let envelope ~limits =
    column (reporting-only). These are [Execution_neutral] (not [Search_shaping], so outside
    [Utils.config_key_defaults]) and read [Backend_intf.reporting_limits], which
    [limits_field_classes] proves neither [tune] nor [model_default] / [seeded_default] /
-   [model_score] can reach. *)
+   [model_score] can reach.
+
+   Deliberately NOT registered in [Ranking_override] / {!ranking_config_refusal} (gh-ocannl-2832):
+   nothing in ranking, seeding, or calibration reads them, and [parse_mma_peak_override] is total —
+   a malformed override fails closed to [Mma_peak_unavailable] ([no-ceiling], pinned by
+   [test/operations/dominant_kernel_mma_ceiling]) rather than raising. *)
 let parse_mma_peak_override ~key raw =
   let raw = String.strip raw in
   if String.is_empty raw then Ok None
@@ -2768,6 +2806,9 @@ let parse_rate ~key ~what raw =
                (Printf.sprintf "Autotune: ocannl_%s should be a positive %s, or none; found: %s" key
                   what raw))
 
+let register_rate ~key ~what raw =
+  Ranking_override.register ~key (lazy (parse_rate ~key ~what (Lazy.force raw)))
+
 (* gh-ocannl-1253: the ranking score's cache capacity — config [model_cache_capacity] (bytes;
    [none]: no capacity, so no DRAM tier) beats the backend's advisory [cache_capacity_bytes], and
    its cache bandwidth — config [model_cache_bandwidth] (bytes/s; [none]: re-reads within capacity
@@ -2790,82 +2831,76 @@ let cache_capacity_of_string raw =
                  none; found: " ^ raw))
 
 let cache_capacity_override =
-  lazy
-    (cache_capacity_of_string (Utils.get_global_arg ~arg_name:"model_cache_capacity" ~default:""))
+  Ranking_override.register ~key:"model_cache_capacity"
+    (lazy
+      (cache_capacity_of_string (Utils.get_global_arg ~arg_name:"model_cache_capacity" ~default:"")))
 
 let cache_bandwidth_override =
-  lazy
-    (parse_rate ~key:"model_cache_bandwidth" ~what:"rate in bytes/s"
-       (Utils.get_global_arg ~arg_name:"model_cache_bandwidth" ~default:""))
+  register_rate ~key:"model_cache_bandwidth" ~what:"rate in bytes/s"
+    (lazy (Utils.get_global_arg ~arg_name:"model_cache_bandwidth" ~default:""))
 
 (* gh-ocannl-1442: the ranking score's own rates -- config [model_issue_rate] (operations/s) and
    [model_dram_bandwidth] (bytes/s), each [none]: priced at the envelope's ceiling -- beat the
    backend's advisory [issue_rate] / [dram_bandwidth]. Same readers and class as the two above. *)
 let issue_rate_override =
-  lazy
-    (parse_rate ~key:"model_issue_rate" ~what:"rate in operations/s"
-       (Utils.get_global_arg ~arg_name:"model_issue_rate" ~default:""))
+  register_rate ~key:"model_issue_rate" ~what:"rate in operations/s"
+    (lazy (Utils.get_global_arg ~arg_name:"model_issue_rate" ~default:""))
 
 let dram_bandwidth_override =
-  lazy
-    (parse_rate ~key:"model_dram_bandwidth" ~what:"rate in bytes/s"
-       (Utils.get_global_arg ~arg_name:"model_dram_bandwidth" ~default:""))
+  register_rate ~key:"model_dram_bandwidth" ~what:"rate in bytes/s"
+    (lazy (Utils.get_global_arg ~arg_name:"model_dram_bandwidth" ~default:""))
 
 (* gh-ocannl-1495: the tile-MMA rate (operations/s; [none]: accepted tile-MMA work priced at the
    envelope's [peak_flops]) and the device-gather rate (per-lane gathers/s; [none]: no gather term)
    beat the backend's advisory [mma_rate] / [device_gather_rate]. Same readers and class. *)
 let mma_rate_override =
-  lazy
-    (parse_rate ~key:"model_mma_rate" ~what:"rate in operations/s"
-       (Utils.get_global_arg ~arg_name:"model_mma_rate" ~default:""))
+  register_rate ~key:"model_mma_rate" ~what:"rate in operations/s"
+    (lazy (Utils.get_global_arg ~arg_name:"model_mma_rate" ~default:""))
 
 let device_gather_rate_override =
-  lazy
-    (parse_rate ~key:"model_device_gather_rate" ~what:"rate in gathers/s"
-       (Utils.get_global_arg ~arg_name:"model_device_gather_rate" ~default:""))
+  register_rate ~key:"model_device_gather_rate" ~what:"rate in gathers/s"
+    (lazy (Utils.get_global_arg ~arg_name:"model_device_gather_rate" ~default:""))
 
 (* gh-ocannl-1600: the memory-transaction rate (excess 32-byte sectors/s; [none]: no transaction
    term, and no coalesced leaves in [model_default]) beats the backend's advisory
    [transaction_rate]. Same readers and class as the rates above. *)
 let transaction_rate_override =
-  lazy
-    (parse_rate ~key:"model_transaction_rate" ~what:"rate in sectors/s"
-       (Utils.get_global_arg ~arg_name:"model_transaction_rate" ~default:""))
+  register_rate ~key:"model_transaction_rate" ~what:"rate in sectors/s"
+    (lazy (Utils.get_global_arg ~arg_name:"model_transaction_rate" ~default:""))
 
 (* gh-ocannl-1821: the staged-copy rate (bytes/s; [none]: no staged-copy term, a continuous launch
    fill, and no coalesced layouts admitted through it) beats the backend's advisory
    [staged_copy_rate]. Same readers and class as the rates above. *)
 let staged_copy_rate_override =
-  lazy
-    (parse_rate ~key:"model_staged_copy_rate" ~what:"rate in bytes/s"
-       (Utils.get_global_arg ~arg_name:"model_staged_copy_rate" ~default:""))
+  register_rate ~key:"model_staged_copy_rate" ~what:"rate in bytes/s"
+    (lazy (Utils.get_global_arg ~arg_name:"model_staged_copy_rate" ~default:""))
 
 (* gh-ocannl-2280: the staged-idle rate (refused bytes/s from Workgroup partition guards on staged
    copies; [none]: no staged-idle term) beats the backend's advisory [staged_idle_rate]. Read by the
    leaf ranking only, like [shared_load_rate_override]. *)
 let staged_idle_rate_override =
-  lazy
-    (parse_rate ~key:"model_staged_idle_rate" ~what:"rate in bytes/s"
-       (Utils.get_global_arg ~arg_name:"model_staged_idle_rate" ~default:""))
+  register_rate ~key:"model_staged_idle_rate" ~what:"rate in bytes/s"
+    (lazy (Utils.get_global_arg ~arg_name:"model_staged_idle_rate" ~default:""))
 
 (* gh-ocannl-2262: the shared-load rate (cells/s beyond the calibration tile's reuse; [none]: no
    register-reuse term) beats the backend's advisory [shared_load_rate]. Same readers and class as
    the rates above. *)
 let shared_load_rate_override =
-  lazy
-    (parse_rate ~key:"model_shared_load_rate" ~what:"rate in loads/s"
-       (Utils.get_global_arg ~arg_name:"model_shared_load_rate" ~default:""))
+  register_rate ~key:"model_shared_load_rate" ~what:"rate in loads/s"
+    (lazy (Utils.get_global_arg ~arg_name:"model_shared_load_rate" ~default:""))
 
 (* gh-ocannl-2516: the workgroup-barrier rate (explicit thread-barriers/s; [none]: no barrier term)
    beats the backend's advisory [barrier_rate]. Read by the leaf ranking and model-ordered seeding,
    not the [auto] seeding gate's preset comparison. *)
 let barrier_rate_override =
-  lazy
-    (parse_rate ~key:"model_barrier_rate" ~what:"rate in barriers/s"
-       (Utils.get_global_arg ~arg_name:"model_barrier_rate" ~default:""))
+  register_rate ~key:"model_barrier_rate" ~what:"rate in barriers/s"
+    (lazy (Utils.get_global_arg ~arg_name:"model_barrier_rate" ~default:""))
 
 let resolve override advisory =
-  match Lazy.force override with `Advisory -> advisory | `Off -> None | `Value v -> Some v
+  match Ranking_override.force override with
+  | `Advisory -> advisory
+  | `Off -> None
+  | `Value v -> Some v
 
 (* gh-ocannl-1479: the launch fill's two constants -- config [model_multiprocessors] and
    [model_fill_threads] (positive integers; [none]: no launch fill) -- beat the backend's advisory
@@ -2884,23 +2919,23 @@ let parse_count ~key ~what raw =
                (Printf.sprintf "Autotune: ocannl_%s should be a positive %s, or none; found: %s" key
                   what raw))
 
+let register_count ~key ~what raw =
+  Ranking_override.register ~key (lazy (parse_count ~key ~what (Lazy.force raw)))
+
 let multiprocessors_override =
-  lazy
-    (parse_count ~key:"model_multiprocessors" ~what:"multiprocessor count"
-       (Utils.get_global_arg ~arg_name:"model_multiprocessors" ~default:""))
+  register_count ~key:"model_multiprocessors" ~what:"multiprocessor count"
+    (lazy (Utils.get_global_arg ~arg_name:"model_multiprocessors" ~default:""))
 
 let fill_threads_override =
-  lazy
-    (parse_count ~key:"model_fill_threads" ~what:"thread count per multiprocessor"
-       (Utils.get_global_arg ~arg_name:"model_fill_threads" ~default:""))
+  register_count ~key:"model_fill_threads" ~what:"thread count per multiprocessor"
+    (lazy (Utils.get_global_arg ~arg_name:"model_fill_threads" ~default:""))
 
 (* gh-ocannl-1639: the launch fill's per-thread ILP cap -- config [model_fill_chains] (a positive
    integer; [none]: 1, the thread-only fill) -- beats the backend's advisory [fill_chains]. Same
    readers and class as the rates above. *)
 let fill_chains_override =
-  lazy
-    (parse_count ~key:"model_fill_chains" ~what:"accumulation chain count per thread"
-       (Utils.get_global_arg ~arg_name:"model_fill_chains" ~default:""))
+  register_count ~key:"model_fill_chains" ~what:"accumulation chain count per thread"
+    (lazy (Utils.get_global_arg ~arg_name:"model_fill_chains" ~default:""))
 
 (* gh-ocannl-1600: the occupancy factor's workgroup capacity per multiprocessor (bytes; [none]: no
    occupancy factor, and no coalesced layouts in [model_default]) beats the backend's advisory
@@ -2909,44 +2944,29 @@ let fill_chains_override =
    integer; [none]: 1, the thread-only fill) -- beats the backend's advisory [fill_lane_width]. Same
    readers and class as the rates above. *)
 let fill_lane_width_override =
-  lazy
-    (parse_count ~key:"model_fill_lane_width" ~what:"lane count per issue group"
-       (Utils.get_global_arg ~arg_name:"model_fill_lane_width" ~default:""))
+  register_count ~key:"model_fill_lane_width" ~what:"lane count per issue group"
+    (lazy (Utils.get_global_arg ~arg_name:"model_fill_lane_width" ~default:""))
 
 let workgroup_capacity_override =
-  lazy
-    (parse_count ~key:"model_workgroup_bytes_per_multiprocessor"
-       ~what:"workgroup byte count per multiprocessor"
-       (Utils.get_global_arg ~arg_name:"model_workgroup_bytes_per_multiprocessor" ~default:""))
+  register_count ~key:"model_workgroup_bytes_per_multiprocessor"
+    ~what:"workgroup byte count per multiprocessor"
+    (lazy (Utils.get_global_arg ~arg_name:"model_workgroup_bytes_per_multiprocessor" ~default:""))
 
-(* Every ranking-score override's parse, forced: each is a lazy that a malformed value makes raise
-   on first use, deep inside a sweep. *)
+(* Every registered ranking-score override's parse, forced in registration order: each is a lazy
+   that a malformed value makes raise on first use, deep inside a sweep. *)
 let ranking_config_refusal () =
-  let force l = ignore (Lazy.force l : _) in
-  match
-    force peak_flops_override;
-    force peak_bandwidth_override;
-    force cache_capacity_override;
-    force cache_bandwidth_override;
-    force issue_rate_override;
-    force dram_bandwidth_override;
-    force mma_rate_override;
-    force device_gather_rate_override;
-    force transaction_rate_override;
-    force staged_copy_rate_override;
-    force staged_idle_rate_override;
-    force shared_load_rate_override;
-    force barrier_rate_override;
-    force multiprocessors_override;
-    force fill_threads_override;
-    force fill_chains_override;
-    force fill_lane_width_override;
-    force workgroup_capacity_override
-  with
-  | () -> None
-  | exception Utils.User_error message -> Some message
-  | exception Utils.Invalid_config_value { key; value; expected } ->
-      Some (Printf.sprintf "Autotune: ocannl_%s should be %s; found: %s" key expected value)
+  Ranking_override.fold ~init:None ~f:(fun acc force ->
+      match acc with
+      | Some _ -> acc
+      | None -> (
+          match force () with
+          | () -> None
+          | exception Utils.User_error message -> Some message
+          | exception Utils.Invalid_config_value { key; value; expected } ->
+              Some (Printf.sprintf "Autotune: ocannl_%s should be %s; found: %s" key expected value)
+          ))
+
+let ranking_override_keys () = Ranking_override.keys ()
 
 let ranking_capacity ~limits =
   let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
@@ -2996,7 +3016,7 @@ let ranking_transaction_rate ~limits =
    {!ranking_capacity}. *)
 let ranking_workgroup_capacity ~limits : CM.occupancy_policy =
   let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
-  match Lazy.force workgroup_capacity_override with
+  match Ranking_override.force workgroup_capacity_override with
   | `Off -> Disabled
   | `Value n -> Capacity n
   | `Advisory -> Option.value_map u.workgroup_capacity ~default:CM.Auto ~f:(fun n -> CM.Capacity n)
@@ -5349,10 +5369,10 @@ let seeded_default_gate ~limits =
       (* The fallback is for a device nothing has calibrated -- no advisory and no override. An
          explicit [none] override is a calibration too (no DRAM tier, or uncharged re-reads): its
          ranking stands, even when both tiers resolve to [None]. *)
-      let stated = function `Advisory -> false | `Off | `Value _ -> true in
-      let explicit =
-        stated (Lazy.force cache_capacity_override) || stated (Lazy.force cache_bandwidth_override)
+      let stated override =
+        match Ranking_override.force override with `Advisory -> false | `Off | `Value _ -> true
       in
+      let explicit = stated cache_capacity_override || stated cache_bandwidth_override in
       match (fst (ranking_capacity ~limits), ranking_cache_bandwidth ~limits) with
       | None, None when not explicit -> Min_reduction seed_gate_fallback
       | capacity, cache_rate ->
