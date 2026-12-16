@@ -279,6 +279,24 @@ let narrow_condition prec =
           p_all (label ^ ": matches host values for 0.5, 0, -0.0 and 1") rows
             ~f:(fun (_, g, want) -> Float.(g = want))))
 
+(* gh-ocannl-2868: selecting an already-typed fp8 infinity arm is a read, not a float round-trip:
+   preserving [0x7C] keeps [+inf] on CUDA too, where widening to [float] and re-narrowing through
+   [(__nv_fp8_e5m2)] would saturate to 57344. *)
+let fp8_infinity_selection () =
+  check "fp8 selection of a materialized +inf arm, cast to f32"
+    ~node:(fun () ->
+      let inf = leaf ~prec:Ops.fp8 "inf" Float.infinity in
+      let zero = leaf ~prec:Ops.fp8 "z" 0. in
+      let mask = leaf ~prec:Ops.fp8 "m" 1. in
+      Train.set_materialized inf.Tensor.value;
+      Train.set_materialized zero.Tensor.value;
+      Train.set_materialized mask.Tensor.value;
+      selection_of ~prec:Ops.fp8 ~mask ~then_:inf ~else_:zero)
+    ~read:(fun t ->
+      let y = Ocannl.Operation.cast t () in
+      forward y ~out_prec:Ops.single)
+    ~materialized:Float.infinity ~virtual_:Float.infinity
+
 (* An arm reading virtual arithmetic of the node's own precision is still a read. Whichever arm is
    selected, the selection rounds: the f32 load's excess, and the virtual sum's, which the sum holds
    unrounded where the backend computes wider (gh-ocannl-1965) until the selection rounds it. *)
@@ -330,6 +348,7 @@ let contract prec =
   masked_sum prec;
   fractional_mask prec;
   narrow_condition prec;
+  if Ops.equal_prec prec Ops.fp8 then fp8_infinity_selection ();
   selection_over_virtual_arithmetic prec;
   f64_arm prec ~caps
 

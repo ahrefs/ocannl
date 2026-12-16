@@ -238,6 +238,10 @@ fp8 selection under a fp8 condition, read in a slot of its own precision, materi
 fp8 selection under a fp8 condition, read in a slot of its own precision, materialized: matches host values for 0.5, 0, -0.0 and 1: true
 fp8 selection under a fp8 condition, read in a slot of its own precision, virtual: placed as asked: true
 fp8 selection under a fp8 condition, read in a slot of its own precision, virtual: matches host values for 0.5, 0, -0.0 and 1: true
+fp8 selection of a materialized +inf arm, cast to f32, materialized: placed as asked: true
+fp8 selection of a materialized +inf arm, cast to f32, materialized: gives what the precisions predict: true
+fp8 selection of a materialized +inf arm, cast to f32, virtual: placed as asked: true
+fp8 selection of a materialized +inf arm, cast to f32, virtual: gives what the precisions predict: true
 fp8 selection of the f32 arm over virtual arithmetic, read in an f32 slot, materialized: placed as asked: true
 fp8 selection of the f32 arm over virtual arithmetic, read in an f32 slot, materialized: gives what the precisions predict: true
 fp8 selection of the f32 arm over virtual arithmetic, read in an f32 slot, virtual: placed as asked: true
@@ -490,6 +494,10 @@ fp8 selection under a fp8 condition, read in a slot of its own precision, materi
 fp8 selection under a fp8 condition, read in a slot of its own precision, materialized: matches host values for 0.5, 0, -0.0 and 1: true
 fp8 selection under a fp8 condition, read in a slot of its own precision, virtual: placed as asked: true
 fp8 selection under a fp8 condition, read in a slot of its own precision, virtual: matches host values for 0.5, 0, -0.0 and 1: true
+fp8 selection of a materialized +inf arm, cast to f32, materialized: placed as asked: true
+fp8 selection of a materialized +inf arm, cast to f32, materialized: gives what the precisions predict: true
+fp8 selection of a materialized +inf arm, cast to f32, virtual: placed as asked: true
+fp8 selection of a materialized +inf arm, cast to f32, virtual: gives what the precisions predict: true
 fp8 selection of the f32 arm over virtual arithmetic, read in an f32 slot, materialized: placed as asked: true
 fp8 selection of the f32 arm over virtual arithmetic, read in an f32 slot, materialized: gives what the precisions predict: true
 fp8 selection of the f32 arm over virtual arithmetic, read in an f32 slot, virtual: placed as asked: true
