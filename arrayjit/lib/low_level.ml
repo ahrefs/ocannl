@@ -12624,26 +12624,163 @@ let cap_provenance_setting : Tn.provenance -> string option = function
   | Refined _ ->
       None
 
-let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_store ~reads_covered
-    ~read_multiplicity ~affine_replay_cap ~footprint
-    ~(footprint_scoped : (Tn.t, Tn.provenance option) Hashtbl.t)
-    ~(tentative_constexpr : Tn.t Hash_set.t)
-    ~(live_local : Tn.t -> [ `Unread | `Covered | `Uncovered ])
-    ~(program_position : (Tn.t, int) Hashtbl.t Lazy.t) =
-  let plc = optim_ctx.placements in
-  let max_visits = virtualize_settings.max_visits in
-  let reduction_cap = virtualize_settings.max_inline_reduction in
-  let reduction_capped = reduction_cap >= 0 in
-  let exceeds_reduction_cap extent = reduction_capped && extent > reduction_cap in
-  let subject_to_visit_cap ~is_complex =
-    is_complex || not virtualize_settings.inline_simple_computations
+(* Generic Tarjan strongly connected components over a node-keyed graph, returning components
+   dependencies first. [roots] fixes the outer traversal order. *)
+let tarjan_scc (type a) (module M : Hashtbl.Key.S with type t = a) ~(roots : a list)
+    ~(iter_neighbors : a -> f:(a -> unit) -> unit) : a list list =
+  let index = Hashtbl.create (module M) in
+  let on_stack = Hash_set.create (module M) in
+  let stack = ref [] and finished = ref [] in
+  let rec visit node =
+    let i = Hashtbl.length index in
+    Hashtbl.set index ~key:node ~data:i;
+    Hash_set.add on_stack node;
+    stack := node :: !stack;
+    let low = ref i in
+    iter_neighbors node ~f:(fun next ->
+        match Hashtbl.find index next with
+        | None -> low := Int.min !low (visit next)
+        | Some j -> if Hash_set.mem on_stack next then low := Int.min !low j);
+    (if !low = i then
+       let rec pop members =
+         match !stack with
+         | [] -> assert false
+         | top :: rest ->
+             stack := rest;
+             Hash_set.remove on_stack top;
+             if M.compare top node = 0 then top :: members else pop (top :: members)
+       in
+       finished := pop [] :: !finished);
+    !low
   in
-  let exceeds_visit_cap tn = (Lazy.force read_multiplicity) tn > max_visits in
-  (* gh-ocannl-1735: whether the per-node heuristics below still have [tn] to decide -- an
-     unspecified placement that is not a scalar constexpr awaiting its deferred commitment. *)
-  let undecided tn =
-    Option.is_none (Tn.Placements.get plc tn) && not (Hash_set.mem tentative_constexpr tn)
+  List.iter roots ~f:(fun node -> if not (Hashtbl.mem index node) then ignore (visit node : int));
+  List.rev !finished
+
+(* gh-ocannl-2171: whether a test hits a fan-in tie or a narrower alternative is a grep of this
+   line. *)
+let log_fanin_alternatives ~entered ~groups tn ~alts ~fanin ~capped =
+  (* gh-ocannl-2196: the inlined contributors an evaluation reads at several sites, with the most
+     sites any one level reads each at (a materialized one counts once, however many sites read
+     it). *)
+  let multi =
+    let rec go m c =
+      let m =
+        Map.fold c.sites ~init:m ~f:(fun ~key ~data m ->
+            (* An iterated site reads every alternative: ranked above any count. *)
+            let k =
+              if Set.exists data ~f:(function Read_site.Iterated _ -> true | _ -> false) then
+                Int.max_value
+              else Set.length data
+            in
+            if k < 2 || not (entered key) then m
+            else Map.update m key ~f:(function None -> k | Some k' -> max k k'))
+      in
+      List.fold c.selects ~init:m ~f:(fun m s -> List.fold s.arms ~init:m ~f:go)
+    in
+    List.fold groups ~init:(Map.empty (module Tnode)) ~f:(fun m g -> List.fold g ~init:m ~f:go)
   in
+  (* gh-ocannl-2228: the most setters one read replays in sequence. *)
+  let sequenced = List.fold groups ~init:1 ~f:(fun k g -> Int.max k (List.length g)) in
+  if List.length alts > 1 || sequenced > 1 || not (Map.is_empty multi) then
+    Stdio.eprintf "fan-in alternatives: %s keeps %d (own charge %d%s%s%s)\n%!" (Tn.debug_name tn)
+      (List.length alts) fanin
+      (if capped then ", capped" else "")
+      (if sequenced > 1 then Printf.sprintf ", sequenced setters %d" sequenced else "")
+      (String.concat
+         (List.map (Map.to_alist multi) ~f:(fun (q, k) ->
+              if k = Int.max_value then Printf.sprintf ", multi-site %s iterated" (Tn.debug_name q)
+              else Printf.sprintf ", multi-site %s x%d" (Tn.debug_name q) k)))
+
+type placement_env = {
+  optim_ctx : optimize_ctx;
+  traced_store : traced_store;
+  read_multiplicity : (Tn.t -> int) Lazy.t;
+  footprint : (Tn.t -> footprint_eligibility) Lazy.t;
+  footprint_scoped : (Tn.t, Tn.provenance option) Hashtbl.t;
+  tentative_constexpr : Tn.t Hash_set.t;
+  max_visits : int;
+  reduction_cap : int;
+  footprint_on : bool;
+}
+
+(* Unboxed stage tokens enforcing the placement stage order at compile time.
+
+   Stage 1 ([decide_per_node_caps]) classifies local caps, explicit preferences, scalar constexprs,
+   read-only inputs and read-before-write nodes.
+
+   Stage 2 ([land_inherited_footprints]) requires [per_node_caps_done]: it checks explicit
+   [footprint_scoped] entries recorded by stage 1, and its [template_facts] call registers
+   unmentioned template operands into [traced_store] which must not enter stage 1's
+   read-only/read-before-write pass.
+
+   Stage 3 ([guard_transitive_fanin]) requires [inherited_footprints_done]: its graph boundary stops
+   at nodes materialized or landed on cap-backed footprints by stage 1, respects tentative
+   constexprs and [footprint_scoped] entries, and runs over the post-stage-2 [traced_store]. *)
+type per_node_caps_done = Per_node_caps_done of placement_env [@@unboxed]
+type inherited_footprints_done = Inherited_footprints_done of placement_env [@@unboxed]
+
+let exceeds_reduction_cap env extent = env.reduction_cap >= 0 && extent > env.reduction_cap
+
+let subject_to_visit_cap ~is_complex =
+  is_complex || not virtualize_settings.inline_simple_computations
+
+let exceeds_visit_cap env tn = (Lazy.force env.read_multiplicity) tn > env.max_visits
+
+(* gh-ocannl-1735: whether the per-node heuristics still have [tn] to decide -- an unspecified
+   placement that is not a scalar constexpr awaiting its deferred commitment. *)
+let placement_undecided env tn =
+  Option.is_none (Tn.Placements.get env.optim_ctx.placements tn)
+  && not (Hash_set.mem env.tentative_constexpr tn)
+
+(* gh-ocannl-616: whether the footprint form is open to the node, and whether it beats a full
+   materialization — fewer template instantiations and fewer scratch cells than the node has
+   elements, the count comparison the caps' own verdict ("recompute is too expensive") reduces the
+   profitability rule to: both forms pay the same per-instantiation cost. *)
+let footprint_cells env tn =
+  if env.footprint_on then
+    match (Lazy.force env.footprint) tn with
+    | Footprint_cells { cells; _ } -> Some cells
+    | Not_footprintable _ -> None
+  else None
+
+(* An inherited node's prologue runs ahead of the reader's statement (there is no producer position
+   to run at), so the reader's own write must not feed the template. *)
+let inherited_readers_clear env tn =
+  match (Lazy.force env.footprint) tn with
+  | Footprint_cells { readers; _ } ->
+      Set.is_empty (Set.inter readers (template_leaves env.optim_ctx tn))
+  | Not_footprintable _ -> false
+
+let footprint_profitable env tn =
+  match footprint_cells env tn with Some c -> c < Tn.num_elems tn | None -> false
+
+(* The cheaper landing spot of a cap (gh-ocannl-616): a LOCAL producer a cap would materialize whole
+   is footprint-scoped instead when that is profitable — its placement is left undecided, so the
+   virtualizer stores its template, and every read is served from scratch; the cap is remembered so
+   a read the virtualizer cannot serve that way retracts to exactly the cap's materialization
+   ([virtual_llc]). An inherited virtual node has no such retraction: its fallback is the inlining
+   it would get anyway. *)
+let land_on_cap env traced cap =
+  let tn = traced.tn in
+  if traced.has_assignment && footprint_profitable env tn then
+    Hashtbl.set env.footprint_scoped ~key:tn ~data:(Some cap)
+  else Tn.Placements.update env.optim_ctx.placements tn Never_virtual cap
+
+(* task-73617488: one-hot selector producers are exempt from the heuristic caps. The ordinary
+   [virtual_llc]/[cleanup_virtual_llc] path will inline them so that [rewrite_one_hot_reductions]
+   can fire at default [max_visits = 1]. gh-555: an explicit [Inline] decision
+   ([inline_preferences]) is the same kind of exemption, searchable. *)
+let cap_exempt env traced =
+  (traced.prefers_virtual_one_hot && not traced.has_non_one_hot_setter)
+  || Hash_set.mem env.optim_ctx.inline_preferences traced.tn
+
+(* Stage 1 of {!decide_placements}: per-node preferences, constexpr exemption, reduction and visit
+   caps, read-only input classification, and read-before-write classification. *)
+let decide_per_node_caps ~reads_covered ~affine_replay_cap
+    ~(live_local : Tn.t -> [ `Unread | `Covered | `Uncovered ]) (env : placement_env) :
+    per_node_caps_done =
+  let plc = env.optim_ctx.placements in
+  let reduction_capped = env.reduction_cap >= 0 in
   (* gh-ocannl-1620: a node an earlier routine of the lineage placed as routine-local scratch
      ([Local] is only ever that routine's finalization decision). It has no incoming contents, so
      every read the routine EVALUATES must be covered by the routine's own earlier writes, and the
@@ -12658,59 +12795,16 @@ let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_st
     | `Unread | `Covered -> ()
     | `Uncovered -> raise (Utils.User_error (inherited_local_read_rejection tn))
   in
-  let footprint_on = virtualize_settings.footprint_materialization in
-  (* gh-ocannl-616: whether the footprint form is open to the node, and whether it beats a full
-     materialization — fewer template instantiations and fewer scratch cells than the node has
-     elements, the count comparison the caps' own verdict ("recompute is too expensive") reduces the
-     profitability rule to: both forms pay the same per-instantiation cost. *)
-  let footprint_cells tn =
-    if footprint_on then
-      match (Lazy.force footprint) tn with
-      | Footprint_cells { cells; _ } -> Some cells
-      | Not_footprintable _ -> None
-    else None
-  in
-  (* An inherited node's prologue runs ahead of the reader's statement (there is no producer
-     position to run at), so the reader's own write must not feed the template. *)
-  let inherited_readers_clear tn =
-    match (Lazy.force footprint) tn with
-    | Footprint_cells { readers; _ } ->
-        Set.is_empty (Set.inter readers (template_leaves optim_ctx tn))
-    | Not_footprintable _ -> false
-  in
-  let footprint_profitable tn =
-    match footprint_cells tn with Some c -> c < Tn.num_elems tn | None -> false
-  in
-  (* The cheaper landing spot of a cap (gh-ocannl-616): a LOCAL producer a cap would materialize
-     whole is footprint-scoped instead when that is profitable — its placement is left undecided, so
-     the virtualizer stores its template, and every read is served from scratch; the cap is
-     remembered so a read the virtualizer cannot serve that way retracts to exactly the cap's
-     materialization ([virtual_llc]). An inherited virtual node has no such retraction: its fallback
-     is the inlining it would get anyway. *)
-  let land_on_cap traced cap =
-    let tn = traced.tn in
-    if traced.has_assignment && footprint_profitable tn then
-      Hashtbl.set footprint_scoped ~key:tn ~data:(Some cap)
-    else Tn.Placements.update plc tn Never_virtual cap
-  in
-  (* task-73617488: one-hot selector producers are exempt from the heuristic caps. The ordinary
-     [virtual_llc]/[cleanup_virtual_llc] path will inline them so that [rewrite_one_hot_reductions]
-     can fire at default [max_visits = 1]. gh-555: an explicit [Inline] decision
-     ([inline_preferences]) is the same kind of exemption, searchable. *)
-  let cap_exempt traced =
-    (traced.prefers_virtual_one_hot && not traced.has_non_one_hot_setter)
-    || Hash_set.mem optim_ctx.inline_preferences traced.tn
-  in
   (* A committed observable writer has no placement fallback if its replay reaches a newly local
      buffer. Keep the whole routine on its existing policy when any such writer is present, since
      the replay cap runs before the transitive load analysis. *)
   let replay_cap_allowed =
     lazy
       (not
-         (Hashtbl.exists traced_store ~f:(fun t ->
+         (Hashtbl.exists env.traced_store ~f:(fun t ->
               t.has_assignment && Tn.is_observable t.tn && Tn.Placements.known_virtual plc t.tn)))
   in
-  Hashtbl.iter traced_store ~f:(fun traced ->
+  Hashtbl.iter env.traced_store ~f:(fun traced ->
       let tn = traced.tn in
       (* Exemption-dependent coverage ([`Covered_rmw_exempt]) is NOT coverage here (gh-ocannl-793):
          its uncovered read is a statement reading its own store position before anything in the
@@ -12732,17 +12826,17 @@ let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_st
          ([footprint_cells] declines, or an inherited template reads a reader's target), the node
          falls through to ordinary inlining, as [Context.decide_footprint] promises. *)
       let footprint_preferred =
-        footprint_on
-        && Hash_set.mem optim_ctx.footprint_preferences tn
+        env.footprint_on
+        && Hash_set.mem env.optim_ctx.footprint_preferences tn
         && (Option.is_none (Tn.Placements.get plc tn)
-           || (Tn.Placements.known_virtual plc tn && Hashtbl.mem optim_ctx.computations tn))
+           || (Tn.Placements.known_virtual plc tn && Hashtbl.mem env.optim_ctx.computations tn))
       in
       if
         footprint_preferred
-        && Option.is_some (footprint_cells tn)
-        && (traced.has_assignment || inherited_readers_clear tn)
-      then Hashtbl.set footprint_scoped ~key:tn ~data:None;
-      let cap_exempt = cap_exempt traced || footprint_preferred in
+        && Option.is_some (footprint_cells env tn)
+        && (traced.has_assignment || inherited_readers_clear env tn)
+      then Hashtbl.set env.footprint_scoped ~key:tn ~data:None;
+      let cap_exempt = cap_exempt env traced || footprint_preferred in
       (* gh-ocannl-1735: a constant scalar is PREFERRED virtual here, not committed. It is exempt
          from the heuristic caps below (and from the fan-in guard) exactly as a committed node would
          be, but it stays undecided through [virtual_llc], so a store-time or consumption-time
@@ -12755,27 +12849,30 @@ let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_st
         virtualize_settings.inline_scalar_constexprs && traced.is_scalar_constexpr
         && (not (Tn.Placements.known_non_virtual plc tn))
         && not (Tn.Placements.known_virtual plc tn)
-      then Hash_set.add tentative_constexpr tn;
+      then Hash_set.add env.tentative_constexpr tn;
       (* Recompute-cost guard: inlining a computation replays its reduction loops (loops enclosing a
          setter without appearing in its indices) at every read site, and the cost multiplies
          through chains of virtual consumers -- reads of the consumers replay the producer's
          reduction too. Cap the tolerated extent. One-hot selector producers are exempt like for the
          visit cap: they must stay virtual so [rewrite_one_hot_reductions] can fire (the rewrite
          itself removes the recompute cost). *)
-      if traced.read_by_other && undecided tn && not cap_exempt then
-        if exceeds_reduction_cap traced.inline_reduction_extent then
-          land_on_cap traced Inline_reduction_cap
+      if traced.read_by_other && placement_undecided env tn && not cap_exempt then
+        if exceeds_reduction_cap env traced.inline_reduction_extent then
+          land_on_cap env traced Inline_reduction_cap
         else if
           reduction_capped && Lazy.force replay_cap_allowed
-          && (Lazy.force affine_replay_cap) ~cap:reduction_cap tn
-        then land_on_cap traced Inline_reduction_cap;
+          && (Lazy.force affine_replay_cap) ~cap:env.reduction_cap tn
+        then land_on_cap env traced Inline_reduction_cap;
       (* Visit cap (gh-554): the retired tracer's sampled per-cell counts, as an exact-or-upper
          cardinality bound; an uncovered read (the tracer's [Recurrent]) also trips the cap. *)
-      if subject_to_visit_cap ~is_complex:traced.is_complex && undecided tn && not cap_exempt then
+      if
+        subject_to_visit_cap ~is_complex:traced.is_complex
+        && placement_undecided env tn && not cap_exempt
+      then
         (* An uncovered read is an input's, whose buffer carries entry values no scratch can serve;
            only the multiplicity half of the cap has the footprint landing spot. *)
         if not (Lazy.force covered) then Tn.Placements.update plc tn Never_virtual Visit_cap
-        else if exceeds_visit_cap tn then land_on_cap traced Visit_cap;
+        else if exceeds_visit_cap env tn then land_on_cap env traced Visit_cap;
       if (not traced.zeroed_out) && not traced.has_assignment then (
         (* The tensor node is read-only/recurrent for this computation, but maybe computed or
            specified as virtual by another routine (in this compilation lineage). However, if the
@@ -12799,96 +12896,108 @@ let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_st
       else if (not (Tn.Placements.known_virtual plc tn)) && not (Lazy.force covered) then (
         traced.read_before_write <- true;
         Tn.Placements.update plc tn On_device Read_before_write));
-  (* gh-ocannl-616, the gh-573 corner: a node an earlier routine of the lineage committed [Virtual]
-     has no setter here, so no cap can refuse its recompute — every read replays the stored
-     template. Where the reads are footprintable and the caps' own thresholds, read off the template
-     ([template_facts]) and this routine's reads, would have refused a local producer, the consumer
-     lands the node on the footprint form itself. The reads stay inlined otherwise, and fall back to
-     inlining if the virtualizer cannot serve a site — an inherited node has no materialization to
-     retract to. The reduction and visit thresholds only: the fan-in guard below refuses local
-     producers alone, and its accumulation for an inherited node is not consulted here. *)
-  (* Over a snapshot: [template_facts] registers the template's operands in the traced store
-     through [is_complex_comp] ([get_node]), and the operand of an inherited template need not be
-     mentioned by this routine at all. *)
-  if footprint_on then
-    List.iter (Hashtbl.data traced_store) ~f:(fun traced ->
+  Per_node_caps_done env
+
+(* Stage 2 of {!decide_placements}: inherited-footprint landing (gh-ocannl-616, the gh-573 corner).
+   A node an earlier routine of the lineage committed [Virtual] has no setter here, so no cap can
+   refuse its recompute — every read replays the stored template. Where the reads are footprintable
+   and the caps' own thresholds, read off the template ([template_facts]) and this routine's reads,
+   would have refused a local producer, the consumer lands the node on the footprint form itself.
+   The reads stay inlined otherwise, and fall back to inlining if the virtualizer cannot serve a
+   site — an inherited node has no materialization to retract to. The reduction and visit thresholds
+   only: the fan-in guard below refuses local producers alone, and its accumulation for an inherited
+   node is not consulted here. *)
+let land_inherited_footprints (Per_node_caps_done env) : inherited_footprints_done =
+  let plc = env.optim_ctx.placements in
+  (* Over a snapshot: [template_facts] registers the template's operands in the traced store through
+     [is_complex_comp] ([get_node]), and the operand of an inherited template need not be mentioned
+     by this routine at all. *)
+  if env.footprint_on then
+    List.iter (Hashtbl.data env.traced_store) ~f:(fun traced ->
         let tn = traced.tn in
         if
           (not traced.has_assignment) && traced.read_by_other
-          && (not (cap_exempt traced))
+          && (not (cap_exempt env traced))
           && Tn.Placements.known_virtual plc tn
-          && (not (Hashtbl.mem footprint_scoped tn))
-          && footprint_profitable tn && inherited_readers_clear tn
+          && (not (Hashtbl.mem env.footprint_scoped tn))
+          && footprint_profitable env tn && inherited_readers_clear env tn
         then
-          match Hashtbl.find optim_ctx.computations tn with
+          match Hashtbl.find env.optim_ctx.computations tn with
           | None -> ()
           | Some comps ->
               let extent, complex =
                 List.fold comps ~init:(1, false) ~f:(fun (extent, complex) (at, body) ->
-                    let e, c = template_facts traced_store ~self:tn at body in
+                    let e, c = template_facts env.traced_store ~self:tn at body in
                     (max extent e, complex || c))
               in
               let refused =
-                exceeds_reduction_cap extent
-                || (subject_to_visit_cap ~is_complex:complex && exceeds_visit_cap tn)
+                exceeds_reduction_cap env extent
+                || (subject_to_visit_cap ~is_complex:complex && exceeds_visit_cap env tn)
               in
-              if refused then Hashtbl.set footprint_scoped ~key:tn ~data:None);
-  (* Transitive inline-fanin guard (gh-573): the per-node caps above cannot see chains. A running
-     sum such as a transformer's residual stream has per-cell read multiplicity within the visit cap
-     (its consumers' copy-position reads are read-modify-write-exempt) and no reduction loops, yet
-     inlining it replays the entire prefix of the chain at every consumer — quadratic in depth. The
-     per-evaluation cost that actually grows is the fan-in of the fully-inlined computation: the
-     number of distinct materialized nodes it loads (the issue's triangular kernel signatures).
-     Bottom-up over the setter-reads graph, a node still headed for inlining accumulates its virtual
-     dependencies' fan-in sets; when the set outgrows the cap, the node is materialized (provenance
-     41 — a heuristic policy decision, [`Inline]-flippable like the other caps), which resets the
-     fan-in of everything downstream: the chain materializes once per ~cap contributors instead of
-     once per consumer. A read of one cell replays every setter whose write covers it, in program
-     order -- an init and its read-modify-write updates -- so the setters are charged per
-     write-overlap group ([setter_groups], gh-ocannl-2228): the union along a group, the maximum
-     across groups, which write disjoint cells; tied maxima are unioned only for downstream
-     expansion (Block/concat range-guarded setters, each component under an index-only guard no
-     backend blends, one per group). Within a setter a value select is charged as the backend
-     renders it (gh-ocannl-1775, {!resolve_charge} and {!resolve_alternatives} in [max_expansion]
-     below): the union of its arms where it blends; where it short-circuits, the arm whose reads are
-     the most AFTER transitive expansion (gh-ocannl-1874) -- an arm loading one virtual node can
-     replay more than an arm loading three materialized ones; tied arms, like tied groups, are each
-     a per-read charge and unioned downstream (gh-ocannl-2098). A dependency passes downstream its
-     ALTERNATIVES, narrower groups and arms included, and a consumer is charged the maximum over
-     them joined with its own loads (gh-ocannl-2128): a narrower arm can be the wider one once the
-     consumer's loads overlap the other. The union of the tied maxima stays an alternative (a floor:
-     no charge is below the one-set reading's), and the lists are bounded by
-     {!max_fanin_alternatives}. A consumer reading a dependency at [k] distinct index sites in one
-     evaluation runs [k] of its alternatives, and is charged the widest union of [k] of them,
-     repetition allowed (gh-ocannl-2196, {!site_multiplicity}): [a[j] + a[j+dim]] over a concat
-     costs both slices, while an arm re-reading a site its statement already read costs nothing more
-     (gh-ocannl-2228).
+              if refused then Hashtbl.set env.footprint_scoped ~key:tn ~data:None);
+  Inherited_footprints_done env
 
-     A cycle of nodes still headed for inlining (gh-ocannl-1962) has no bottom to start from: a node
-     with several setters can read, in one of them, a node reading the cells another of its setters
-     wrote ([a] over its first half, [b] from it, [a]'s second half from [b]), every read covered.
-     So the graph is condensed first and walked dependencies first, and a strongly connected
-     component is charged as one: its members share the union of what all their charges load from
-     outside it, across groups and across select arms, because both "one group per read" and "one
-     arm per evaluation" hold per cell, and a chain through a cycle evaluates several cells. The set
-     is finished before any member lands, each member lands on its own eligibility, and nothing
-     reads the traversal: a component's set is a commutative union over facts of the program and
-     finished dependencies.
+(* Stage 3 of {!decide_placements}: transitive inline-fanin guard (gh-573) and observed-reader
+   footprint guard (gh-ocannl-2325, gh-ocannl-2364).
 
-     The same load sets carry the observed-reader guard (gh-ocannl-2325, gh-ocannl-2364): an
-     observable consumer whose charge loads a cap-backed footprint is materialized below. That guard
-     is about host readback, not recompute cost, so the walk also runs with the cap disabled
-     whenever a cap-backed footprint exists to be loaded and an observable consumer could be
-     guarded, and the guard skips no cap exemption. *)
+   The per-node caps above cannot see chains. A running sum such as a transformer's residual stream
+   has per-cell read multiplicity within the visit cap (its consumers' copy-position reads are
+   read-modify-write-exempt) and no reduction loops, yet inlining it replays the entire prefix of
+   the chain at every consumer — quadratic in depth. The per-evaluation cost that actually grows is
+   the fan-in of the fully-inlined computation: the number of distinct materialized nodes it loads
+   (the issue's triangular kernel signatures). Bottom-up over the setter-reads graph, a node still
+   headed for inlining accumulates its virtual dependencies' fan-in sets; when the set outgrows the
+   cap, the node is materialized (provenance 41 — a heuristic policy decision, [`Inline]-flippable
+   like the other caps), which resets the fan-in of everything downstream: the chain materializes
+   once per ~cap contributors instead of once per consumer. A read of one cell replays every setter
+   whose write covers it, in program order -- an init and its read-modify-write updates -- so the
+   setters are charged per write-overlap group ([setter_groups], gh-ocannl-2228): the union along a
+   group, the maximum across groups, which write disjoint cells; tied maxima are unioned only for
+   downstream expansion (Block/concat range-guarded setters, each component under an index-only
+   guard no backend blends, one per group). Within a setter a value select is charged as the backend
+   renders it (gh-ocannl-1775, {!resolve_charge} and {!resolve_alternatives} in [max_expansion]
+   below): the union of its arms where it blends; where it short-circuits, the arm whose reads are
+   the most AFTER transitive expansion (gh-ocannl-1874) -- an arm loading one virtual node can
+   replay more than an arm loading three materialized ones; tied arms, like tied groups, are each a
+   per-read charge and unioned downstream (gh-ocannl-2098). A dependency passes downstream its
+   ALTERNATIVES, narrower groups and arms included, and a consumer is charged the maximum over them
+   joined with its own loads (gh-ocannl-2128): a narrower arm can be the wider one once the
+   consumer's loads overlap the other. The union of the tied maxima stays an alternative (a floor:
+   no charge is below the one-set reading's), and the lists are bounded by
+   {!max_fanin_alternatives}. A consumer reading a dependency at [k] distinct index sites in one
+   evaluation runs [k] of its alternatives, and is charged the widest union of [k] of them,
+   repetition allowed (gh-ocannl-2196, {!site_multiplicity}): [a[j] + a[j+dim]] over a concat costs
+   both slices, while an arm re-reading a site its statement already read costs nothing more
+   (gh-ocannl-2228).
+
+   A cycle of nodes still headed for inlining (gh-ocannl-1962) has no bottom to start from: a node
+   with several setters can read, in one of them, a node reading the cells another of its setters
+   wrote ([a] over its first half, [b] from it, [a]'s second half from [b]), every read covered. So
+   the graph is condensed first and walked dependencies first, and a strongly connected component is
+   charged as one: its members share the union of what all their charges load from outside it,
+   across groups and across select arms, because both "one group per read" and "one arm per
+   evaluation" hold per cell, and a chain through a cycle evaluates several cells. The set is
+   finished before any member lands, each member lands on its own eligibility, and nothing reads the
+   traversal: a component's set is a commutative union over facts of the program and finished
+   dependencies.
+
+   The same load sets carry the observed-reader guard (gh-ocannl-2325, gh-ocannl-2364): an
+   observable consumer whose charge loads a cap-backed footprint is materialized below. That guard
+   is about host readback, not recompute cost, so the walk also runs with the cap disabled whenever
+   a cap-backed footprint exists to be loaded and an observable consumer could be guarded, and the
+   guard skips no cap exemption. *)
+let guard_transitive_fanin ~blends_value_selects ~(program_position : (Tn.t, int) Hashtbl.t Lazy.t)
+    (Inherited_footprints_done env) =
+  let plc = env.optim_ctx.placements in
   let fanin_cap_on = virtualize_settings.max_inline_fanin >= 0 in
   let guard_eligible traced =
-    traced.has_assignment && traced.read_by_other && undecided traced.tn
-    && not (Hashtbl.mem footprint_scoped traced.tn)
+    traced.has_assignment && traced.read_by_other && placement_undecided env traced.tn
+    && not (Hashtbl.mem env.footprint_scoped traced.tn)
   in
   if
     fanin_cap_on
-    || Hashtbl.exists footprint_scoped ~f:Option.is_some
-       && Hashtbl.exists traced_store ~f:(fun traced ->
+    || Hashtbl.exists env.footprint_scoped ~f:Option.is_some
+       && Hashtbl.exists env.traced_store ~f:(fun traced ->
            Tn.is_observable traced.tn && guard_eligible traced)
   then
     (* The reads a stored computation replays when [inline_computation] inlines it: the one read
@@ -12913,7 +13022,7 @@ let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_st
       Hashtbl.find_or_add inherited_memo tn ~default:(fun () ->
           if not (Tn.Placements.known_virtual plc tn) then []
           else
-            match Hashtbl.find optim_ctx.computations tn with
+            match Hashtbl.find env.optim_ctx.computations tn with
             | None -> []
             | Some comps ->
                 let dims = Lazy.force tn.Tn.dims in
@@ -12931,7 +13040,7 @@ let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_st
                         List.exists w2 ~f:(fun b -> Affine.may_touch_same_cell ~dims a b))))
     in
     let setter_groups tn =
-      match Hashtbl.find traced_store tn with Some traced -> traced.setter_groups | None -> []
+      match Hashtbl.find env.traced_store tn with Some traced -> traced.setter_groups | None -> []
     in
     let all_charges tn = List.concat (setter_groups tn @ inherited_groups tn) in
     (* Every node a charge can load, whichever way its selects go. *)
@@ -12942,7 +13051,9 @@ let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_st
     let charge_loads tn =
       List.fold (all_charges tn) ~init:(Set.empty (module Tnode)) ~f:all_loads
     in
-    let footprint_has_cap tn = Option.exists (Hashtbl.find footprint_scoped tn) ~f:Option.is_some in
+    let footprint_has_cap tn =
+      Option.exists (Hashtbl.find env.footprint_scoped tn) ~f:Option.is_some
+    in
     (* A dependency already materialized contributes itself, and is not entered: expanding it could
        not change its decision (the cap only materializes), and the setter-reads graph of a whole
        step is cyclic through exactly such nodes — a parameter reads its gradient, which reads the
@@ -12959,42 +13070,18 @@ let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_st
        candidate, the search's channel for undoing it. *)
     let entered p = not (Tn.Placements.known_non_virtual plc p || footprint_has_cap p) in
     (* Tarjan over the entered graph, as this pass found it: nothing lands until it is done. The
-       components come out dependencies first. *)
-    let components =
-      let index = Hashtbl.create (module Tnode) in
-      let on_stack = Hash_set.create (module Tnode) in
-      let stack = ref [] and finished = ref [] in
-      let rec visit tn =
-        let i = Hashtbl.length index in
-        Hashtbl.set index ~key:tn ~data:i;
-        Hash_set.add on_stack tn;
-        stack := tn :: !stack;
-        let low =
-          Set.fold (charge_loads tn) ~init:i ~f:(fun low p ->
-              if not (entered p) then low
-              else
-                match Hashtbl.find index p with
-                | None -> Int.min low (visit p)
-                | Some j -> if Hash_set.mem on_stack p then Int.min low j else low)
-        in
-        (if low = i then
-           let rec pop members =
-             match !stack with
-             | [] -> assert false
-             | top :: rest ->
-                 stack := rest;
-                 Hash_set.remove on_stack top;
-                 if Tn.equal top tn then top :: members else pop (top :: members)
-           in
-           finished := pop [] :: !finished);
-        low
-      in
-      (* In program order, never the table's, whose iteration follows the nodes' uids: no decision
-         reads the order, but the placements land in it. *)
-      Hashtbl.keys traced_store
+       components come out dependencies first. In program order, never the table's, whose iteration
+       follows the nodes' uids: no decision reads the order, but the placements land in it. *)
+    let roots =
+      Hashtbl.keys env.traced_store
       |> List.sort ~compare:(compare_program_order (Lazy.force program_position))
-      |> List.iter ~f:(fun tn -> if not (Hashtbl.mem index tn) then ignore (visit tn : int));
-      List.rev !finished
+    in
+    let components =
+      tarjan_scc
+        (module Tnode)
+        ~roots
+        ~iter_neighbors:(fun tn ~f ->
+          Set.iter (charge_loads tn) ~f:(fun p -> if entered p then f p))
     in
     (* Each node's alternatives (gh-ocannl-2128): the load sets one read of one of its cells can
        run, an antichain under inclusion ({!resolve_alternatives}). *)
@@ -13042,7 +13129,7 @@ let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_st
         let s, fanin =
           match members with
           | [ tn ]
-            when Option.is_none (Hashtbl.find traced_store tn)
+            when Option.is_none (Hashtbl.find env.traced_store tn)
                  && List.is_empty (inherited_groups tn) ->
               ([ Set.singleton (module Tnode) tn ], 1)
           | [ tn ] ->
@@ -13059,50 +13146,10 @@ let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_st
               let fanin = List.fold pairs ~init:0 ~f:(fun w s -> max w (Set.length s)) in
               let floor = union_all (local_best @ inherited_best) in
               let alts, capped = cap_alternatives (floor :: pairs) in
-              (* gh-ocannl-2171: whether a test hits a fan-in tie or a narrower alternative is a
-                 grep of this line. *)
-              (if Utils.settings.log_level > 1 then
-                 (* gh-ocannl-2196: the inlined contributors an evaluation reads at several sites,
-                    with the most sites any one level reads each at (a materialized one counts once,
-                    however many sites read it). *)
-                 let multi =
-                   let rec go m c =
-                     let m =
-                       Map.fold c.sites ~init:m ~f:(fun ~key ~data m ->
-                           (* An iterated site reads every alternative: ranked above any count. *)
-                           let k =
-                             if
-                               Set.exists data ~f:(function
-                                 | Read_site.Iterated _ -> true
-                                 | _ -> false)
-                             then Int.max_value
-                             else Set.length data
-                           in
-                           if k < 2 || not (entered key) then m
-                           else Map.update m key ~f:(function None -> k | Some k' -> max k k'))
-                     in
-                     List.fold c.selects ~init:m ~f:(fun m s -> List.fold s.arms ~init:m ~f:go)
-                   in
-                   List.fold (all_charges tn) ~init:(Map.empty (module Tnode)) ~f:go
-                 in
-                 (* gh-ocannl-2228: the most setters one read replays in sequence. *)
-                 let sequenced =
-                   List.fold
-                     (setter_groups tn @ inherited_groups tn)
-                     ~init:1
-                     ~f:(fun k g -> Int.max k (List.length g))
-                 in
-                 if List.length alts > 1 || sequenced > 1 || not (Map.is_empty multi) then
-                   Stdio.eprintf "fan-in alternatives: %s keeps %d (own charge %d%s%s%s)\n%!"
-                     (Tn.debug_name tn) (List.length alts) fanin
-                     (if capped then ", capped" else "")
-                     (if sequenced > 1 then Printf.sprintf ", sequenced setters %d" sequenced
-                      else "")
-                     (String.concat
-                        (List.map (Map.to_alist multi) ~f:(fun (q, k) ->
-                             if k = Int.max_value then
-                               Printf.sprintf ", multi-site %s iterated" (Tn.debug_name q)
-                             else Printf.sprintf ", multi-site %s x%d" (Tn.debug_name q) k))));
+              if Utils.settings.log_level > 1 then
+                log_fanin_alternatives ~entered
+                  ~groups:(setter_groups tn @ inherited_groups tn)
+                  tn ~alts ~fanin ~capped;
               (alts, fanin)
           | _ ->
               let members_set = Set.of_list (module Tnode) members in
@@ -13117,7 +13164,7 @@ let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_st
         in
         List.iter members ~f:(fun tn -> Hashtbl.set memo ~key:tn ~data:s);
         List.iter members ~f:(fun tn ->
-            match Hashtbl.find traced_store tn with
+            match Hashtbl.find env.traced_store tn with
             | None -> ()
             | Some traced ->
                 if fanin_cap_on then traced.inline_fanin <- max 1 fanin;
@@ -13140,9 +13187,34 @@ let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_st
                     Tn.Placements.update plc tn Never_virtual (Site "159:footprint-observed-reader")
                   else if
                     fanin_cap_on
-                    && (not (cap_exempt traced))
+                    && (not (cap_exempt env traced))
                     && fanin > virtualize_settings.max_inline_fanin
-                  then land_on_cap traced Inline_fanin_cap))
+                  then land_on_cap env traced Inline_fanin_cap))
+
+let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_store ~reads_covered
+    ~read_multiplicity ~affine_replay_cap ~footprint
+    ~(footprint_scoped : (Tn.t, Tn.provenance option) Hashtbl.t)
+    ~(tentative_constexpr : Tn.t Hash_set.t)
+    ~(live_local : Tn.t -> [ `Unread | `Covered | `Uncovered ])
+    ~(program_position : (Tn.t, int) Hashtbl.t Lazy.t) =
+  let env =
+    {
+      optim_ctx;
+      traced_store;
+      read_multiplicity;
+      footprint;
+      footprint_scoped;
+      tentative_constexpr;
+      max_visits = virtualize_settings.max_visits;
+      reduction_cap = virtualize_settings.max_inline_reduction;
+      footprint_on = virtualize_settings.footprint_materialization;
+    }
+  in
+  (* Stage order is enforced by [per_node_caps_done] and [inherited_footprints_done] above. *)
+  env
+  |> decide_per_node_caps ~reads_covered ~affine_replay_cap ~live_local
+  |> land_inherited_footprints
+  |> guard_transitive_fanin ~blends_value_selects ~program_position
 
 type recompute_pricer_fn =
   static_indices:Indexing.static_symbol list ->
