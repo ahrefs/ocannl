@@ -22,7 +22,7 @@ let () =
   let mode = Bench_args.string args 0 ~default:"0.001" in
   (* What a bench consults: an unpinnable search gate, a mode setting, the backend. *)
   let _pruning : bool = Utils.registered_flag ~arg_name:"autotune_bound_pruning" in
-  let _timing : string = Utils.get_global_arg ~arg_name:"autotune_timing" ~default:"queued" in
+  let _timing : string = Ir.Schedule_cache.objective_tag () in
   let _backend : string = Utils.get_global_arg ~arg_name:"backend" ~default:"" in
   match mode with
   | "fail" -> Stdlib.exit 1

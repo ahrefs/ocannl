@@ -37,7 +37,7 @@ let () =
     | [ { value = "approximate"; source = From_cmdline "--ocannl_profile=approximate"; _ } ] -> true
     | _ -> false);
   (* A commandline setting, read twice. *)
-  let timing () = Utils.get_global_arg ~arg_name:"autotune_timing" ~default:"queued" in
+  let timing () = Ir.Schedule_cache.objective_tag () in
   let first = timing () in
   let second = timing () in
   p "a commandline setting is recorded once, with the argv element that stated it"

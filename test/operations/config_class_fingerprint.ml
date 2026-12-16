@@ -193,7 +193,9 @@ let typed_getters defaults =
        `Fatal
     && Poly.equal (contained (Invalid_argument "a candidate's own failure")) `Declined);
   p "a getter refuses a key with no registered row"
-    (match Utils.registered_int ~arg_name:"model_default_placements" with
+    (Option.is_none (Utils.registered_config_default "debug_highlight_pcre")
+    &&
+    match Utils.registered_int ~arg_name:"debug_highlight_pcre" with
     | _ -> false
     | exception Invalid_argument _ -> true)
 

@@ -143,11 +143,16 @@ let progress_stopwatch () =
 let timing_string = function Isolated -> "isolated" | Queued -> "queued"
 
 let timing_of_setting s =
-  match String.lowercase (String.strip s) with
-  | "isolated" -> Isolated
-  | "queued" -> Queued
-  | other ->
-      invalid_arg ("ocannl_autotune_timing setting should be isolated or queued; found: " ^ other)
+  match SC.parse_timing_objective s with
+  | Some `Isolated -> Isolated
+  | Some `Queued -> Queued
+  | None ->
+      raise
+        (Utils.Invalid_config_value
+           { key = "autotune_timing"; value = s; expected = SC.timing_objective_expected })
+
+let configured_timing () =
+  match SC.configured_timing_objective () with `Isolated -> Isolated | `Queued -> Queued
 
 let batch_settle_name = Ir.Cost_model.Calibration.settle_name
 let batch_admission_name = Ir.Cost_model.Calibration.admission_name
@@ -4852,13 +4857,12 @@ let effective_flip_ordering ~ordering ~profit =
   | `Profitable, Loses _ -> `Cost
 
 let flip_ordering () =
-  match
-    String.lowercase
-      (String.strip (Utils.get_global_arg ~arg_name:"tune_flip_ordering" ~default:"profitable"))
-  with
-  | "cost" -> `Cost
-  | "enablement" -> `Enablement
-  | _ -> `Profitable
+  Utils.registered_keyword ~arg_name:"tune_flip_ordering" ~expected:"profitable, enablement or cost"
+    ~parse:(function
+    | "profitable" -> Some `Profitable
+    | "enablement" -> Some `Enablement
+    | "cost" -> Some `Cost
+    | _ -> None)
 
 let rank_flip_candidates ~ordering ?(profit = Unmeasured) ~enablement ~disablement candidates =
   let deduped =
@@ -7705,10 +7709,7 @@ module Make (D : Driver) = struct
          compile's preparation leaves it a bound. This is where the bound differentiates {e within}
          the tree: the family levels' floor is schedule-invariant, the placement levels' is not
          (phase 3). *)
-      let placement_budget =
-        Int.of_string
-          (String.strip (Utils.get_global_arg ~arg_name:"model_default_placements" ~default:"0"))
-      in
+      let placement_budget = Utils.registered_int ~arg_name:"model_default_placements" in
       let placement_pick, placement_rank_ms =
         if placement_budget <= 0 then (None, None)
         else
@@ -8222,12 +8223,7 @@ module Make (D : Driver) = struct
        own mode — and for a [~search:false] call, which times nothing at all. The settings above
        read in [Option.value_or_thunk] for the same reason: each refuses a value that does not parse
        (gh-ocannl-1332), so the read has to be in the branch that needs it. *)
-    let timing =
-      match timing with
-      | Some t -> t
-      | None ->
-          timing_of_setting @@ Utils.get_global_arg ~arg_name:"autotune_timing" ~default:"queued"
-    in
+    let timing = match timing with Some t -> t | None -> configured_timing () in
     (* Every report this call emits starts here, so the objective its times were taken under travels
      with them (gh-ocannl-755): a consumer comparing a [best_ms] across processes, or storing one in
      a benchmark artifact, otherwise has to guess it from ambient configuration that a [?timing]

@@ -1015,7 +1015,7 @@ let () =
          model_peak_memory_bandwidth=%s\n"
         tn_beam tn_rounds tn_repeats tn_keep tn_split
         (Bool.to_string (Utils.registered_flag ~arg_name:"autotune_bound_pruning"))
-        (Utils.get_global_arg ~arg_name:"autotune_timing" ~default:"queued")
+        (Autotune.timing_string (Autotune.configured_timing ()))
         (shown (Utils.registered_positive_float_or_unset ~arg_name:"model_peak_flops"))
         (shown (Utils.registered_positive_float_or_unset ~arg_name:"model_peak_memory_bandwidth"));
       List.filter_map prepared ~f:(fun ((s, _, _, _, _, _) as pr) ->

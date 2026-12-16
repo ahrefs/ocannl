@@ -1806,7 +1806,10 @@ let () =
   p "a misspelling is refused rather than defaulted"
     (match Autotune.timing_of_setting "batched" with
     | _ -> false
-    | exception Invalid_argument _ -> true
+    | exception Utils.Invalid_config_value { key; expected; _ } ->
+        String.equal key "autotune_timing"
+        && String.is_substring expected ~substring:"isolated"
+        && String.is_substring expected ~substring:"queued"
     | exception _ -> false)
 
 (* {1 The instrument, on a routine that counts its own launches} *)
