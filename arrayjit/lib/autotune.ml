@@ -141,19 +141,17 @@ let progress_stopwatch () =
   fun () -> seconds_since c
 
 let timing_string = function Isolated -> "isolated" | Queued -> "queued"
+let timing_of_objective = function `Isolated -> Isolated | `Queued -> Queued
 
 let timing_of_setting s =
   match SC.parse_timing_objective s with
-  | Some `Isolated -> Isolated
-  | Some `Queued -> Queued
+  | Some obj -> timing_of_objective obj
   | None ->
       raise
         (Utils.Invalid_config_value
            { key = "autotune_timing"; value = s; expected = SC.timing_objective_expected })
 
-let configured_timing () =
-  match SC.configured_timing_objective () with `Isolated -> Isolated | `Queued -> Queued
-
+let configured_timing () = timing_of_objective (SC.configured_timing_objective ())
 let batch_settle_name = Ir.Cost_model.Calibration.settle_name
 let batch_admission_name = Ir.Cost_model.Calibration.admission_name
 
