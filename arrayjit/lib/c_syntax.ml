@@ -6456,6 +6456,1421 @@ module C_syntax (B : C_syntax_config) = struct
     scalar : render_ctx -> Ops.prec -> Low_level.scalar_t -> local_def list * PPrint.document;
   }
 
+  let body_doc ctx ~render ({ i; body; _ } : loop_ctx) ?(body = body) () =
+    let open PPrint in
+    let doc = render.stmt ctx ~in_loop:true body in
+    if Utils.debug_log_from_routines () then index_trace i ^^ hardline ^^ doc else doc
+
+  let serial_loop ctx ~render ?(leading_doc = PPrint.empty) ?(rendering = Render_serial)
+      ({ i; from_; to_; body; _ } as loop) () : rendered_loop =
+    let open PPrint in
+    render_loop ctx loop rendering (fun () ->
+        (* gh-490 guard-fusion peephole: a body-wrapping symbolic-extent guard [if (i < s)] (with
+           [s] a kernel parameter, not an enclosing loop index) hoists into the loop header as [i <=
+           to_ && i < s]. The iteration variable is monotone, so once the guard fails it stays
+           false: exiting the loop is equivalent to skipping the remaining iterations. *)
+        let fused =
+          match body with
+          | If
+              {
+                cond =
+                  ( Binop
+                      ( Ops.Cmplt,
+                        (Embed_index (Indexing.Iterator i'), _),
+                        (Embed_index (Indexing.Iterator s), _) ),
+                    _ );
+                body = inner;
+              }
+            when Indexing.equal_symbol i' i
+                 && not (List.mem !(ctx.serial_loop_stack) s ~equal:Indexing.equal_symbol) ->
+              Some (s, inner)
+          | _ -> None
+        in
+        let guard_doc =
+          match fused with
+          | None -> empty
+          | Some (s, _) -> string " && " ^^ pp_symbol i ^^ string " < " ^^ pp_symbol s
+        in
+        let header =
+          string ("for (" ^ B.loop_index_type)
+          ^^ pp_symbol i ^^ string " = " ^^ PPrint.OCaml.int from_ ^^ semi ^^ space ^^ pp_symbol i
+          ^^ string " <= " ^^ PPrint.OCaml.int to_ ^^ guard_doc ^^ semi ^^ space ^^ string "++"
+          ^^ pp_symbol i ^^ string ")"
+        in
+        ctx.serial_loop_stack := i :: !(ctx.serial_loop_stack);
+        let body_ir = body in
+        let body =
+          Exn.protect
+            ~f:(fun () -> (body_doc ctx ~render loop) ?body:(Option.map fused ~f:snd) ())
+            ~finally:(fun () -> ctx.serial_loop_stack := List.tl_exn !(ctx.serial_loop_stack))
+        in
+        (* gh-487 phase 2: the rotor loop of async-staged pipelined tiles opens each iteration with
+           wait-then-barrier — the calling thread's outstanding copies (the prefetch issued one
+           iteration back, or the prologue) complete, then the barrier publishes them to the
+           workgroup before the compute's reads. When the IR body still opens with its own
+           [Workgroup_barrier] (un-elided form), only the wait is prepended; when
+           [Schedule.elide_staged_barriers] dropped that opener against the previous iteration's
+           trailing [Tile_mma] bracket — sound for synchronous stores, which that bracket publishes
+           — the async arm re-inserts it, since a barrier BEFORE the wait publishes nothing (and the
+           intrinsic's leading bracket cannot be relied on: the fragment-scope form opens it once
+           outside the loop, not per iteration). *)
+        let async_prefix =
+          match B.async_copy with
+          | Some ac
+            when Map.existsi ctx.current_pipelined ~f:(fun ~key ~data ->
+                     Set.mem ctx.current_async_tiles key
+                     && Indexing.equal_symbol data.Low_level.pt_rotor i) ->
+              let rec first_real = function
+                | (Low_level.Noop | Low_level.Comment _) :: tl -> first_real tl
+                | hd :: _ -> Some hd
+                | [] -> None
+              in
+              let has_leading_barrier =
+                match first_real (Low_level.flat_lines [ body_ir ]) with
+                | Some Low_level.Workgroup_barrier -> true
+                | _ -> false
+              in
+              string ac.ac_wait_all ^^ hardline
+              ^^
+              if has_leading_barrier then empty
+              else string (Option.value_exn B.barrier_syntax) ^^ hardline
+          | _ -> empty
+        in
+        let pragma_doc =
+          if not (PPrint.is_empty leading_doc) then leading_doc
+          else
+            match B.barrier_loop_nounroll_pragma with
+            | Some pragma
+              when to_ > from_
+                   && Low_level.contains_barrier body_ir
+                   && Low_level.contains_if body_ir ->
+                string pragma ^^ hardline
+            | _ -> empty
+        in
+        pragma_doc ^^ group (header ^^ space ^^ brace_block (async_prefix ^^ body)))
+
+  (* [fallback] renders the loop when the backend binds no hardware register for it — the dispatch
+     passes the gh-ocannl-639 widening-then-serial fallback, so a hardware-annotated reduction
+     serialized for lack of a hardware index (cc's [Workgroup_reduce] among others) keeps the same
+     accumulator width as the [Serial] spelling of the same loop. *)
+  let hardware_binding ctx ~render ({ i; _ } as loop) ?(fallback = serial_loop ctx ~render loop)
+      kind : rendered_loop =
+    let open PPrint in
+    let axis_info = hardware_axis_exn ctx i in
+    let slot = axis_info.Low_level.ha_slot in
+    (* Grid slots [>= 2] fold onto the hardware [.z] register (gh-ocannl-643, the [Low_level]
+       hardware-axis section comment): the loop binds [(z / stride) % cap], with the divisor/modulo
+       omitted where trivial — a lone slot-2 loop renders the bare register exactly as before the
+       fold existed; [bound_register] asks the backend for the folded slot. *)
+    let fold =
+      match kind with
+      | `Grid when slot >= 2 -> Some (Low_level.grid_fold ctx.current_hardware_axes ~slot)
+      | _ -> None
+    in
+    match bound_register { axis_info with ha_kind = kind } with
+    | None -> fallback ()
+    | Some reg ->
+        render_loop ctx loop (Render_hardware_binding kind) (fun () ->
+            let cast = "(" ^ String.strip B.loop_index_type ^ ")" in
+            let expr =
+              match fold with
+              | None | Some (1, None) -> cast ^ reg
+              | Some (stride, cap) ->
+                  let e = cast ^ reg in
+                  let e = if stride > 1 then e ^ " / " ^ Int.to_string stride else e in
+                  Option.value_map cap ~default:e ~f:(fun c -> e ^ " % " ^ Int.to_string c)
+            in
+            let binding =
+              string ("const " ^ B.loop_index_type) ^^ pp_symbol i ^^ string (" = " ^ expr ^ ";")
+            in
+            group (brace_block (binding ^^ hardline ^^ (body_doc ctx ~render loop) ())))
+
+  let parallel_grid_loop ctx ~render ({ i; to_; _ } as loop) () : rendered_loop =
+    let open PPrint in
+    (* Pool-backed Grid rendering (gh-ocannl-164): contiguous chunks of the grid extent execute on
+       the process-global native pool ([dispatch_apply] / OpenMP); [Workgroup] loops and nested
+       [Grid] loops stay serial inside a chunk. Eligibility (including [from_ = 0]) was established
+       by [collect_parallel_grid]. *)
+    let extent = to_ + 1 in
+    let target = min B.parallel_grid_chunks extent in
+    let grain = (extent + target - 1) / target in
+    let nchunks = (extent + grain - 1) / grain in
+    render_loop ctx loop
+      (Render_parallel_grid { chunks = nchunks })
+      (fun () ->
+        let it = B.loop_index_type in
+        let ident = symbol_ident i in
+        let chunk_d, lo_d, hi_d = grid_chunk_derivations in
+        let chunk = derived_name chunk_d ident
+        and lo = derived_name lo_d ident
+        and hi = derived_name hi_d ident in
+        let decls =
+          string (Printf.sprintf "const %s%s = (%s)(%s * %d);" it lo (String.strip it) chunk grain)
+          ^^ hardline
+          ^^ string
+               (Printf.sprintf "const %s%s = %s + %d <= %d ? %s + %d : %d;" it hi lo grain extent lo
+                  grain extent)
+        in
+        (* Locals privatized to this loop's symbol (see [parallel_grid_safe]): block-scope arrays
+           inside the chunk body, one copy per chunk -- iterations rewrite them wholly before
+           reading, so per-chunk storage matches the serial semantics. Filtered to the locals this
+           occurrence's body actually accesses (exact when sibling copies of a symbol differ, e.g.
+           [full_block_split]). Past the chunk's stack budget they are heap arrays, one allocation
+           per chunk, freed when the chunk ends (gh-ocannl-1669). *)
+        let privatized =
+          match Map.find ctx.current_grid_private i with
+          | None -> []
+          | Some all_priv ->
+              let body_locals = Hash_set.create (module Int) in
+              iter_local_accesses loop.body
+                ~access:(fun ~write:_ ~kind:_ tn _ -> Hash_set.add body_locals tn.Tn.uid)
+                ~on_stmt:(fun _ -> ());
+              List.filter all_priv ~f:(fun tn -> Hash_set.mem body_locals tn.Tn.uid)
+        in
+        let heap = heap_locals ~budget:chunk_stack_locals_bytes privatized in
+        let decls =
+          let zero_init tn =
+            Hashtbl.find ctx.current_traced_store tn
+            |> Option.value_map ~default:false ~f:(fun node ->
+                node.Low_level.zero_initialized_by_code)
+          in
+          List.fold privatized ~init:decls ~f:(fun acc tn ->
+              acc ^^ hardline
+              ^^ local_array_decl ~heap:(Set.mem heap tn) ~typ:(local_array_type ctx tn)
+                   ~zero_init:(zero_init tn) tn)
+        in
+        let inner =
+          string (Printf.sprintf "for (%s%s = %s; %s < %s; ++%s)" it ident lo ident hi ident)
+          ^^ space
+          ^^ brace_block ((body_doc ctx ~render loop) ())
+          ^^ concat_map
+               (fun tn -> hardline ^^ heap_local_free tn)
+               (List.filter privatized ~f:(Set.mem heap))
+        in
+        let comment =
+          string
+            (Printf.sprintf "/* Pool-backed Grid rendering: %d chunks of up to %d. */" nchunks grain)
+        in
+        match B.parallel_grid_syntax with
+        | `Dispatch ->
+            comment ^^ hardline
+            ^^ string
+                 (Printf.sprintf "dispatch_apply((size_t)%d, DISPATCH_APPLY_AUTO, ^(size_t %s) {"
+                    nchunks chunk)
+            ^^ nest 2 (hardline ^^ decls ^^ hardline ^^ inner)
+            ^^ hardline ^^ string "});"
+        | `Openmp ->
+            comment ^^ hardline
+            ^^ string "#pragma omp parallel for schedule(static)"
+            ^^ hardline
+            ^^ string (Printf.sprintf "for (%s%s = 0; %s < %d; ++%s)" it chunk chunk nchunks chunk)
+            ^^ space
+            ^^ brace_block (decls ^^ hardline ^^ inner)
+        | `None -> assert false)
+
+  let uniform_scalar ctx ~scalar ~written prec llsc =
+    let open PPrint in
+    (* Uniform across lanes: a read of a stored node cannot equal its (index-mentioning) store
+       vector, so reject those; then render as a plain scalar (vector-scalar arithmetic splats; in
+       the packed style the scalar participates per lane). *)
+    no_written_reads ~written llsc;
+    let local_defs, sdoc = scalar ctx prec llsc in
+    if has_definitions local_defs then raise Vectorization_declined;
+    parens sdoc
+
+  (* The [`Vec_extensions] expression renderer shared by the elementwise ([try_vectorize]) and
+     reduction ([try_vectorize_reduce]) renderings. Emitted binding statements accumulate through
+     [emit]; [written] maps written nodes to their store index vectors — every read of a written
+     node must use that exact vector (vector semantics evaluates all lanes' loads before the store,
+     so cross-lane flow would reorder against the serial loop). *)
+  let vec_ext_machinery ctx ~scalar loop ~prec ~lanes ~vtyp ~written ~emit ~fresh ~need_typedef =
+    let open PPrint in
+    let vload tn idcs =
+      (* A swizzled layout breaks row-major contiguity within a row. *)
+      if (is_swizzled ctx) tn || (is_pipelined ctx) tn then raise Vectorization_declined;
+      if not ((contiguous loop) idcs) then raise Vectorization_declined;
+      check_read ~written tn idcs;
+      record_read_render ctx tn;
+      let name = fresh "vget" in
+      let offset = pp_array_offset (idcs, Lazy.force tn.Tn.dims) in
+      let store_prec = Lazy.force tn.Tn.storage_prec in
+      let load, _store = vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef in
+      emit (load ~width:lanes ~dst:name ~mem:(string (get_ident tn) ^^ brackets offset));
+      name
+    in
+    let rec vec_expr (llsc : Low_level.scalar_t) (p : Ops.prec) : PPrint.document =
+      let rounds = match llsc with Unop (Ops.Round_prec, _) -> true | _ -> false in
+      if not ((scalar_mentions loop) llsc) then (uniform_scalar ctx ~scalar) ~written prec llsc
+        (* A rounding's annotation in its slot says what it rounded to, not where it computes. *)
+      else if (not rounds) && not (Ops.equal_prec (comp_prec p) prec) then
+        raise Vectorization_declined
+      else
+        match llsc with
+        | Low_level.Get (tn, idcs) ->
+            (* Narrow storage is admissible: [vload] widens it into the compute vector. What is not
+               is a node whose arithmetic would run at another width. *)
+            if not (Ops.equal_prec (comp_prec (Lazy.force tn.Tn.storage_prec)) prec) then
+              raise Vectorization_declined;
+            string (vload tn idcs)
+        | Unop (Ops.Round_prec, (Low_level.Get (tn, idcs), t)) ->
+            (* gh-ocannl-1975: through [t]'s own storage bridge, so the lanes round as the scalar
+               remainder does. A source computing at another width stays serial: narrowing it
+               through this vector's precision would be two steps (gh-ocannl-1956). *)
+            if not (Ops.equal_prec (comp_prec (Lazy.force tn.Tn.storage_prec)) prec) then
+              raise Vectorization_declined;
+            let held = fresh "vround" and rounded = fresh "vget" in
+            let load, store = vec_bridge ~store_prec:t ~prec ~lanes ~vtyp ~need_typedef in
+            let mem = string held ^^ string "[0]" in
+            emit (string (Printf.sprintf "%s %s[%d];" (B.typ_of_prec t) held lanes));
+            emit (store ~width:lanes ~src:(vload tn idcs) ~mem);
+            emit (load ~width:lanes ~dst:rounded ~mem);
+            string rounded
+        | Binop (op, (a, pa), (b, pb)) ->
+            let inf =
+              match op with
+              | Ops.Add -> " + "
+              | Sub -> " - "
+              | Mul -> " * "
+              | Div -> " / "
+              | _ -> raise Vectorization_declined
+            in
+            (* gh-ocannl-1974: the second operand's loads are numbered and emitted first, spelled
+               (OCaml's unspecified argument evaluation, as it runs in practice). *)
+            let db = vec_expr b pb in
+            let da = vec_expr a pa in
+            parens (da ^^ string inf ^^ db)
+        | Ternop (Ops.FMA, (a, pa), (b, pb), (c, pc)) ->
+            (* Fused, matching the scalar path's [fmaf]/[fma] single rounding (the simplifier
+               synthesizes [FMA] from mul-add trees, so this is the hot case). A plain [a * b + c]
+               would be only maybe-contracted, so vector lanes could differ from the serial
+               remainder loop and twin. Operands bind to vector temps (lane-uniform ones splat
+               explicitly: vector = scalar init is invalid). *)
+            let bind llsc p =
+              let name = fresh "vfop" in
+              emit (string (vtyp ^ " " ^ name ^ " = ") ^^ vec_operand llsc p ^^ semi);
+              name
+            in
+            let na = bind a pa in
+            let nb = bind b pb in
+            let nc = bind c pc in
+            let nr = fresh "vfma" in
+            emit (string (vtyp ^ " " ^ nr ^ " = ") ^^ string nc ^^ semi);
+            emit (vec_acc_fma ~prec ~lanes ~dst:nr ~a:na ~b:nb);
+            string nr
+        | Unop (Ops.Identity, (a, pa)) -> vec_expr a pa
+        | Unop (Ops.Neg, (a, pa)) -> parens (string "-" ^^ vec_expr a pa)
+        | _ -> raise Vectorization_declined
+    and vec_operand (llsc : Low_level.scalar_t) (p : Ops.prec) : PPrint.document =
+      (* A vector-typed rendering even for lane-uniform values: initializers and builtin arguments
+         need a vector, where the implicit vector-scalar splat of binary operators does not
+         apply. *)
+      if (scalar_mentions loop) llsc then vec_expr llsc p
+      else
+        (* Bound to a scalar temp first: [vec_splat] repeats its argument per lane, and this one can
+           be a memory load. Emitted here, hence before the vector declaration the caller wraps
+           around this expression. *)
+        let sname = fresh "vunif" in
+        emit
+          (string (B.typ_of_prec prec ^ " " ^ sname ^ " = ")
+          ^^ (uniform_scalar ctx ~scalar) ~written prec llsc
+          ^^ semi);
+        vec_splat ~vtyp ~lanes sname
+    in
+    (vec_expr, vec_operand)
+
+  (* Explicit SIMD rendering of a [Vectorized] loop via GCC/Clang vector extensions (portable across
+     gcc/clang and AVX2/NEON; the [Vectorized]-codegen follow-up of gh-ocannl-164). The loop must
+     start at 0 and its body must be a sequence of plain [Set] statements over one floating
+     precision, with every access that mentions the loop index contiguous in it (the index appears
+     only in the last component, with coefficient 1 — the flat offset then advances by exactly 1 per
+     iteration). Index-free subexpressions render as scalars (vector-scalar arithmetic splats across
+     lanes); vector subexpressions allow [Add]/[Sub]/[Mul]/[Div]/[Neg] and fused [FMA] (matching the
+     scalar path's [fmaf]/[fma] rounding; see the note in [vec_expr]). At most one store per node,
+     and every read of a stored node must use the store's exact index vector — vector semantics
+     evaluates all lanes' loads before the store, so cross-lane flow would reorder against the
+     serial loop. The main loop advances by [lanes]; a serial remainder loop reuses [body_doc].
+     Anything else falls back to [vectorize_pragma] / serial. *)
+  let try_vectorize ctx ~render ({ i; from_; to_; body; _ } as loop) () : rendered_loop option =
+    let open PPrint in
+    with_speculative_reads ctx (fun () ->
+        try
+          if simd_declined ~from_ then raise Vectorization_declined;
+          let extent = to_ + 1 in
+          let stmts = Low_level.nonempty_stmts body in
+          let sets =
+            List.map stmts ~f:(function
+              | Low_level.Set { tn; idcs; llsc; _ } -> (tn, idcs, llsc)
+              | _ -> raise Vectorization_declined)
+          in
+          if List.is_empty sets then raise Vectorization_declined;
+          (* The lane geometry is keyed off the *compute* precision (gh-ocannl-517): narrow storage
+             pairs a half-width memory vector with a full-width f32 register, and the conversion
+             rides the load and the store. *)
+          let prec =
+            let tn, _, _ = List.hd_exn sets in
+            comp_prec (Lazy.force tn.Tn.storage_prec)
+          in
+          let lanes =
+            match B.vector_style with
+            | `Vec_extensions -> (
+                if not (B.vector_prec_ok prec) then raise Vectorization_declined;
+                match vec_lanes_for ~prec ~extent with
+                | Some l -> l
+                | None -> raise Vectorization_declined)
+            | `Packed_struct ->
+                let store_precs =
+                  List.map sets ~f:(fun (tn, _, _) -> Lazy.force tn.Tn.storage_prec)
+                in
+                if not (packed_prec_ok ~store_precs prec) then raise Vectorization_declined;
+                let lanes = packed_lanes prec in
+                if extent < lanes then raise Vectorization_declined;
+                lanes
+          in
+          let written = Hashtbl.create (module Int) in
+          List.iter sets ~f:(fun (tn, idcs, llsc) ->
+              let store_prec = Lazy.force tn.Tn.storage_prec in
+              if not (Ops.equal_prec (comp_prec store_prec) prec) then raise Vectorization_declined;
+              (* gh-ocannl-2412: an RNG conversion picks both its generator and its lane count from
+                 the precision it renders at ([store_precs]), so splatting a loop-invariant RNG
+                 subexpression at a widened compute precision [prec] would run the wrong generator
+                 and read past its lanes. Decline to vectorize so the serial path renders at storage
+                 precision, matching [try_vectorize_reduce]'s [Skip_accum_pinned] decline. *)
+              if Low_level.mentions_rng_conversion llsc && not (Ops.equal_prec store_prec prec) then
+                raise Vectorization_declined;
+              match Hashtbl.add written ~key:tn.Tn.uid ~data:idcs with
+              | `Ok -> ()
+              | `Duplicate -> raise Vectorization_declined);
+          let stmts_docs = ref [] in
+          let emit d = stmts_docs := d :: !stmts_docs in
+          let extra_typedefs = Hashtbl.create (module String) in
+          let need_typedef name doc = Hashtbl.set extra_typedefs ~key:name ~data:doc in
+          let fresh =
+            let ctr = ref 0 in
+            fun pfx ->
+              Int.incr ctr;
+              Printf.sprintf "%s%d__" pfx !ctr
+          in
+          let prelude, recorded_sets =
+            match B.vector_style with
+            | `Vec_extensions ->
+                let vtyp, typedef_doc = vec_ext_typ ~prec ~lanes in
+                let _vec_expr, vec_operand =
+                  (vec_ext_machinery ctx ~scalar:render.scalar loop)
+                    ~prec ~lanes ~vtyp ~written ~emit ~fresh ~need_typedef
+                in
+                let recorded_sets =
+                  List.map sets ~f:(fun (tn, idcs, llsc) ->
+                      if (is_swizzled ctx) tn || (is_pipelined ctx) tn then
+                        raise Vectorization_declined;
+                      if not ((contiguous loop) idcs) then raise Vectorization_declined;
+                      let rhs, emitted_reads =
+                        capture_stmt_reads ctx (fun () -> vec_operand llsc prec)
+                      in
+                      let vname = fresh "vset" in
+                      emit (string (vtyp ^ " " ^ vname ^ " = ") ^^ rhs ^^ semi);
+                      let store_prec = Lazy.force tn.Tn.storage_prec in
+                      let _load, store = vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef in
+                      emit
+                        (store ~width:lanes ~src:vname
+                           ~mem:
+                             (string (get_ident tn)
+                             ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))));
+                      (tn, llsc, emitted_reads))
+                in
+                ( separate hardline (typedef_doc :: registered_typedefs extra_typedefs) ^^ hardline,
+                  recorded_sets )
+            | `Packed_struct ->
+                (* GPU 128-bit packed loads/stores (gh-ocannl-463; llm.c's Packed128): the backend's
+                   aligned pack aggregate is loaded/stored via [reinterpret_cast] — one 128-bit
+                   memory transaction — while the arithmetic stays scalar in a per-lane loop over
+                   the pack's [.v] payload (per-lane [fmaf]/[fma] keeps the serial path's rounding).
+                   Sound only at provably lane-aligned offsets of device-resident buffers, hence the
+                   extra eligibility checks. [packed_prec_ok] above already established that the
+                   pack type exists. *)
+                let vtyp = B.vec_typ_of_prec ~length:lanes prec in
+                (* The flat offset must stay a lane multiple whenever the loop index is one:
+                   components before the last contribute stride multiples of [dims.(n - 1)], so the
+                   last dimension must be a lane multiple (unless the access is 1-D), and the last
+                   component's constant offset and non-index coefficients must be lane multiples.
+                   Buffer bases and pool offsets are [Ops.buffer_alignment >= 16] aligned, so
+                   lane-multiple element offsets are 16-byte-aligned addresses. *)
+                let lane_aligned tn idcs =
+                  let dims = Lazy.force tn.Tn.dims in
+                  let n = Array.length idcs in
+                  n > 0
+                  && (n = 1 || dims.(n - 1) % lanes = 0)
+                  &&
+                  match idcs.(n - 1) with
+                  | Indexing.Iterator _ -> true
+                  | Indexing.Affine { symbols; offset } ->
+                      offset % lanes = 0
+                      && List.for_all symbols ~f:(fun (c, s) ->
+                          Indexing.equal_symbol s i || c % lanes = 0)
+                  | Indexing.Fixed_idx _ | Indexing.Sub_axis | Indexing.Concat _ -> false
+                in
+                let eligible tn idcs =
+                  (contiguous loop) idcs
+                  && lane_aligned tn idcs
+                  && Poly.equal ((thread_storage ctx) tn) `Device
+                  && (not ((is_swizzled ctx) tn))
+                  && not ((is_pipelined ctx) tn)
+                in
+                let vload tn idcs =
+                  if not (eligible tn idcs) then raise Vectorization_declined;
+                  check_read ~written tn idcs;
+                  record_read_render ctx tn;
+                  let name = fresh "vget" in
+                  emit
+                    (string
+                       (Printf.sprintf "const %s %s = *reinterpret_cast<%sconst %s*>(&" vtyp name
+                          B.buffer_prefix vtyp)
+                    ^^ string (get_ident tn)
+                    ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))
+                    ^^ string ");");
+                  name
+                in
+                let lane_var = "ocannl_l__" in
+                (* One lane of the loop body, rendered by [pp_scalar]'s own operator arms
+                   ([pp_scalar_op], gh-ocannl-1295) with pack lanes as the operands that mention the
+                   loop: the same syntax hooks with the backend's widening (Metal's half [pow] and
+                   [exp]), the same integer-power helper (a [powi] in the packed main loop against a
+                   [pow] in the serial remainder would differ), projections showing their selected
+                   operand alone, and no contraction the serial path does not make (an [FMA] here is
+                   one the lowering synthesized under [fp_contract]). So packing cannot change a
+                   value. Two cases decline before reaching the shared arms: a heterogeneous
+                   operator (a [Where]'s condition, the uniform-lane extraction) keeps its operands
+                   at their own precision, which a pack of [prec] lanes cannot hold; and a pack load
+                   reads the whole pack before the lane loop, so an operand evaluated only
+                   conditionally -- a [Where] arm, the gated operand of a [Gated_second] operator --
+                   may not mention the loop, or a guarded read (possibly out of bounds, the guard's
+                   whole point) would become unconditional. Loop-free subexpressions keep rendering
+                   inline, gates and all, through [uniform_scalar]. *)
+                let rec lane_expr (llsc : Low_level.scalar_t) : PPrint.document =
+                  if not ((scalar_mentions loop) llsc) then
+                    (uniform_scalar ctx ~scalar:render.scalar) ~written prec llsc
+                  else
+                    match llsc with
+                    | Low_level.Get (tn, idcs) ->
+                        if not (Ops.equal_prec (Lazy.force tn.Tn.storage_prec) prec) then
+                          raise Vectorization_declined;
+                        string (vload tn idcs ^ ".v[" ^ lane_var ^ "]")
+                    | Binop (op, _, (b, _))
+                      when (match Ops.binop_conditionality op with
+                             | Ops.Gated_second -> true
+                             | Ops.Both_operands | Ops.Only_first | Ops.Only_second -> false)
+                           && (scalar_mentions loop) b ->
+                        raise Vectorization_declined
+                    | Binop (op, _, _) when not (Ops.is_homogeneous_prec_binop op) ->
+                        raise Vectorization_declined
+                    | Unop (op, _) when not (Ops.is_homogeneous_prec_unop op) ->
+                        raise Vectorization_declined
+                    | Ternop (op, _, _, _) when not (Ops.is_homogeneous_prec_ternop op) ->
+                        raise Vectorization_declined
+                    | Binop _ | Unop _ | Ternop _ ->
+                        let _no_defs, doc =
+                          pp_scalar_op ~serial_loop_kernel:ctx.serial_loop_kernel
+                            ~capture_reads:(capture_expr_reads ctx) ~operand:lane_operand prec llsc
+                        in
+                        doc
+                    | Local_scope _ | Get_local _ | Get_merge_buffer _ | Get_dynamic _
+                    | Embed_index _ | Constant _ | Constant_bits _ ->
+                        (* [Embed_index] of the loop would need the lane's own index, not the
+                           pack's. *)
+                        raise Vectorization_declined
+                and lane_operand p llsc =
+                  (* Every operator reaching [pp_scalar_op] here is homogeneous, so it asks for its
+                     operands at [prec]: anything else would be a pack of the wrong width. *)
+                  if not (Ops.equal_prec p prec) then raise Vectorization_declined;
+                  ([], lane_expr llsc)
+                in
+                let recorded_sets =
+                  List.map sets ~f:(fun (tn, idcs, llsc) ->
+                      if not (eligible tn idcs) then raise Vectorization_declined;
+                      let rhs, emitted_reads = capture_stmt_reads ctx (fun () -> lane_expr llsc) in
+                      let vname = fresh "vset" in
+                      emit (string (vtyp ^ " " ^ vname ^ ";"));
+                      emit
+                        (string
+                           (Printf.sprintf "for (int %s = 0; %s < %d; ++%s) { %s.v[%s] = " lane_var
+                              lane_var lanes lane_var vname lane_var)
+                        ^^ rhs ^^ string "; }");
+                      emit
+                        (string (Printf.sprintf "*reinterpret_cast<%s%s*>(&" B.buffer_prefix vtyp)
+                        ^^ string (get_ident tn)
+                        ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))
+                        ^^ string (") = " ^ vname ^ ";"));
+                      (tn, llsc, emitted_reads))
+                in
+                (empty, recorded_sets)
+          in
+          let ivar = symbol_ident i in
+          let body_vec = separate hardline (List.rev !stmts_docs) in
+          note_vector_width ctx ~prec ~lanes;
+          Some
+            (render_loop ctx loop
+               (Render_simd_elementwise { lanes })
+               (fun () ->
+                 List.iter recorded_sets ~f:(fun (tn, llsc, emitted_reads) ->
+                     record_classified_store ctx ~tn ~reads:(reads_of_uids emitted_reads) llsc);
+                 string
+                   (Printf.sprintf "{ /* Vectorized rendering: %d lanes of %s. */" lanes
+                      (B.typ_of_prec prec))
+                 ^^ nest 2
+                      (hardline ^^ prelude ^^ simd_counter_decl ivar ^^ hardline
+                      ^^ string
+                           (Printf.sprintf "for (; %s + %d <= %d; %s += %d) {" ivar lanes extent
+                              ivar lanes)
+                      ^^ nest 2 (hardline ^^ body_vec)
+                      ^^ hardline ^^ string "}" ^^ hardline
+                      ^^ simd_tail_loop ~ivar ~to_ ((body_doc ctx ~render loop) ()))
+                 ^^ hardline ^^ string "}"))
+        with Vectorization_declined -> None)
+
+  (* SIMD reduction rendering of a [Vectorized] accumulation loop (gh-ocannl-468; ggml's
+     [ggml_vec_dot_f32] pattern, ggml/src/ggml-cpu/vec.h). A recognized accumulation body [acc[idcs]
+     = op(acc[idcs], contrib(i))] renders as a 1×[chains] grid of independent vector accumulator
+     registers — splitting the loop-carried dependency into [chains * lanes] independent chains is
+     exactly the strict-FP reassociation the [Vectorized] retype licenses — updated in a fused main
+     loop advancing by [chains * lanes], then folded register-wise, lane-wise, and finally into the
+     accumulator cell; a serial tail loop reuses the scalar body. [chains] defaults to 4 (ggml's
+     [GGML_F32_ARR]: enough independent chains to cover the FMA latency-throughput gap), halved
+     until the first-block initialization fits the extent. Initializing the chains from the first
+     [chains] blocks of contributions avoids needing an identity constant, so [Max]/[Min] reductions
+     work unchanged. [`Vec_extensions] only: on GPU backends reductions parallelize via
+     [Workgroup_reduce] warp shuffles instead, and a bailed-out accumulation falls back to a plain
+     serial loop (never to [vectorize_pragma], which would assert iteration independence). *)
+  let try_vectorize_reduce ctx ~render ({ i; from_; to_; body; _ } as loop) () :
+      rendered_loop option =
+    let open PPrint in
+    with_speculative_reads ctx (fun () ->
+        try
+          (match B.vector_style with
+          | `Vec_extensions -> ()
+          | `Packed_struct -> raise Vectorization_declined);
+          if simd_declined ~from_ then raise Vectorization_declined;
+          (* Two accumulator targets: a memory cell (the ordinary form), or the scope LOCAL of a
+             widened reduction (gh-ocannl-639: the loop sits inside the accumulator's [Local_scope],
+             its update is a [Set_local] — recognizing it here is what lets a vectorized inner
+             reduction axis keep the whole nest's compute-precision residency, its chains folding
+             into the local with no storage round-trip at all). *)
+          let acc_target, op, contrib, decided =
+            match statement_accumulation ((decide_accum_width ctx loop) ()) with
+            | Some sa ->
+                (* gh-ocannl-754: the chains hold the accumulator across the level, so the grid may
+                   take the statement only where the shared decision lets the serial rendering
+                   localize it — or where the residency is the storage width and the decline changes
+                   nothing. A pinned body at a wider residency (an RNG-bearing contribution on a
+                   widening backend) bails to the serial fallback, which keeps the per-step
+                   narrowing the pin asks for. *)
+                (match sa.sa_pinned with
+                | None -> ()
+                | Some Skip_accum_pinned ->
+                    if not (residency_is_storage sa.sa_tn) then raise Vectorization_declined
+                | Some (Skip_debug_logging | Skip_dead_level) -> raise Vectorization_declined);
+                (`Cell (sa.sa_tn, sa.sa_idcs), sa.sa_op, sa.sa_contrib, Some sa)
+            | None -> (
+                match Low_level.nonempty_stmts body with
+                | [ Low_level.Set_local (id, llsc) ] -> (
+                    match Low_level.accum_local_update_parts ~id llsc with
+                    | Some (op, contrib) -> (`Local id, op, contrib, None)
+                    | None -> raise Vectorization_declined)
+                | _ -> raise Vectorization_declined)
+          in
+          let prec =
+            match acc_target with
+            | `Cell (tn, _) ->
+                let store_prec = Lazy.force tn.Tn.storage_prec in
+                let p = comp_prec store_prec in
+                (* The chains and the direct-cell fold hold the accumulator at [p], so the
+                   direct-cell form honors the accumulator-width contract only where [p] IS the
+                   residency. Under [Fp16_wide] with [narrow_compute_f32 = false] on a native-fp16
+                   target, [acc_prec] resolves an f16 cell to f32 while [comp_prec] stays half —
+                   half register chains would round narrowly while the serial schedule localizes at
+                   f32 (Codex P1 round 2 on staging PR #477). Bail: the dispatch then reaches
+                   [try_localize_serial_reduce], whose scope carries [acc_prec]. The [Vectorized]
+                   level rides into the scope and this rendering is attempted again on the [`Local]
+                   target at the residency, but [vec_expr]'s compute-width gates decline the
+                   contribution there too (its operands' own compute width is half), so this policy
+                   corner renders the localized SERIAL form — width-correct, SIMD forfeited;
+                   [accum_width.ml]'s vec leg pins that outcome. *)
+                if not (Ops.equal_prec (acc_prec store_prec) p) then raise Vectorization_declined;
+                p
+            | `Local id -> (scope_prec_of ctx) id
+          in
+          if not (B.vector_prec_ok prec) then raise Vectorization_declined;
+          (* A loop-invariant contribution deserves strength reduction, not chains. *)
+          if not ((scalar_mentions loop) contrib) then raise Vectorization_declined;
+          let extent = to_ + 1 in
+          (* Not [vec_lanes_for]: this rendering pays a horizontal fold as long as the lane count,
+             so the width is ranked against the update-plus-epilogue cost — see
+             {!Backend_intf.simd_reduce_lanes_for}. *)
+          let lanes =
+            match
+              simd_reduce_lanes_for ~vector_bytes:B.vector_file.bytes
+                ~elt_bytes:(Ops.prec_in_bytes prec) ~extent
+            with
+            | Some l -> l
+            | None -> raise Vectorization_declined
+          in
+          let chains = simd_reduce_chains ~lanes ~extent in
+          let step = chains * lanes in
+          let vtyp, typedef_doc = vec_ext_typ ~prec ~lanes in
+          let extra_typedefs = Hashtbl.create (module String) in
+          let need_typedef name doc = Hashtbl.set extra_typedefs ~key:name ~data:doc in
+          (* The accumulator is not vector-loaded ([contrib] cannot touch it, per the recognizer),
+             so nothing is [written] from the vector expressions' viewpoint. *)
+          let written = Hashtbl.create (module Int) in
+          let stmts_docs = ref [] in
+          let emit d = stmts_docs := d :: !stmts_docs in
+          let take () =
+            let docs = List.rev !stmts_docs in
+            stmts_docs := [];
+            docs
+          in
+          let fresh =
+            let ctr = ref 0 in
+            fun pfx ->
+              Int.incr ctr;
+              Printf.sprintf "%s%d__" pfx !ctr
+          in
+          let _vec_expr, vec_operand =
+            (vec_ext_machinery ctx ~scalar:render.scalar loop)
+              ~prec ~lanes ~vtyp ~written ~emit ~fresh ~need_typedef
+          in
+          (* Chain [c] consumes the flat-offset window shifted by [c * lanes]: under the contiguity
+             rule the shift is a constant added to each access's last (loop-index) component. *)
+          let shift_idx ~by (idx : Indexing.axis_index) =
+            match idx with
+            | Indexing.Iterator s when Indexing.equal_symbol s i ->
+                Indexing.affine ~symbols:[ (1, s) ] ~offset:by
+            | Indexing.Affine { symbols; offset }
+              when List.exists symbols ~f:(fun (_, s) -> Indexing.equal_symbol s i) ->
+                Indexing.affine ~symbols ~offset:(offset + by)
+            | _ -> idx
+          in
+          let rec shift ~by (llsc : Low_level.scalar_t) : Low_level.scalar_t =
+            if by = 0 then llsc
+            else
+              match llsc with
+              | Low_level.Get (tn, idcs) -> Low_level.Get (tn, Array.map idcs ~f:(shift_idx ~by))
+              | Binop (op, (a, pa), (b, pb)) -> Binop (op, (shift ~by a, pa), (shift ~by b, pb))
+              | Ternop (op, (a, pa), (b, pb), (c, pc)) ->
+                  Ternop (op, (shift ~by a, pa), (shift ~by b, pb), (shift ~by c, pc))
+              | Unop (op, (a, pa)) -> Unop (op, (shift ~by a, pa))
+              (* Any other index-mentioning form bails inside [vec_ext_machinery]. *)
+              | _ -> llsc
+          in
+          let ivar = symbol_ident i in
+          let grid = vec_acc_grid ~prefix:("vred_" ^ ivar) ~rows:1 ~cols:chains in
+          let acc_regs = grid.(0) in
+          let (init_docs, update_docs, folds, tail_body, store), emitted_reads =
+            let render_body () =
+              (* Chain initialization from the first [chains] blocks, read at [i = 0]. *)
+              Array.iteri acc_regs ~f:(fun c name ->
+                  let rhs = vec_operand (shift ~by:(c * lanes) contrib) prec in
+                  emit (string (vtyp ^ " " ^ name ^ " = ") ^^ rhs ^^ semi));
+              let init_docs = take () in
+              (* The fused main-loop body: one independent update per chain. *)
+              Array.iteri acc_regs ~f:(fun c name ->
+                  match (op, contrib) with
+                  | Ops.Add, Low_level.Binop (Ops.Mul, (a, pa), (b, pb)) ->
+                      (* The dot-product case (also reached from the recognizer's FMA form):
+                         fused-multiply-accumulate straight into the chain register. *)
+                      let bind llsc p =
+                        let nm = fresh "vfop" in
+                        emit
+                          (string (vtyp ^ " " ^ nm ^ " = ")
+                          ^^ vec_operand (shift ~by:(c * lanes) llsc) p
+                          ^^ semi);
+                        nm
+                      in
+                      let na = bind a pa in
+                      let nb = bind b pb in
+                      emit (vec_acc_fma ~prec ~lanes ~dst:name ~a:na ~b:nb)
+                  | _ ->
+                      let nm = fresh "vsrc" in
+                      emit
+                        (string (vtyp ^ " " ^ nm ^ " = ")
+                        ^^ vec_operand (shift ~by:(c * lanes) contrib) prec
+                        ^^ semi);
+                      emit (vec_acc_combine ~prec ~lanes ~op ~dst:name ~src:nm));
+              let update_docs = take () in
+              let total = "vred_total_" ^ ivar ^ "__" in
+              (* The accumulator cell itself stays at its storage precision: the fold reads it
+                 widened and narrows the combined value once, exactly as the scalar path's [Set]
+                 does (gh-ocannl-517); a scope-local target is already at [prec] and takes the
+                 combined value with no conversion. The scalar REMAINDER (a non-multiple extent's
+                 tail) folds into the compute-precision [total] BEFORE that single store
+                 (gh-ocannl-639): the original per-step body would narrow the vector partial mid-way
+                 and then narrow again per tail step, splitting this rendering from the widened
+                 serial baseline on exactly the non-dividing extents. *)
+              let folds =
+                vec_acc_grid_fold ~prec ~lanes ~op grid
+                @ vec_acc_lane_fold ~prec ~lanes ~op ~vname:acc_regs.(0) ~out:total
+              in
+              let tail_roots, tail_defs, tail_update =
+                match (op, contrib) with
+                | Ops.Add, Low_level.Binop (Ops.Mul, (a, _), (b, _)) ->
+                    (* Mirror the widened serial baseline's fused update ([pp_scalar]'s homogeneous
+                       FMA), or the tail's mul-then-add would round differently from the serial
+                       candidate's fmaf on the same steps. *)
+                    let da, ea = render.scalar ctx prec a in
+                    let db, eb = render.scalar ctx prec b in
+                    ( [ (prec, a); (prec, b) ],
+                      da @ db,
+                      string total ^^ string " = "
+                      ^^ B.ternop_syntax prec Ops.FMA ea eb (string total)
+                      ^^ semi )
+                | _ ->
+                    let dc, ec = render.scalar ctx prec contrib in
+                    ( [ (prec, contrib) ],
+                      dc,
+                      string total ^^ string " = "
+                      ^^ B.binop_syntax prec op (string total) ec
+                      ^^ semi )
+              in
+              let tail_body =
+                pp_local_defs ctx ~check:(None, tail_roots) tail_defs ^^ tail_update
+              in
+              let store =
+                match acc_target with
+                | `Cell (tn, idcs) ->
+                    let store_prec = Lazy.force tn.Tn.storage_prec in
+                    let widen = B.convert_precision ~from:store_prec ~to_:prec in
+                    let narrow = B.convert_precision ~from:prec ~to_:store_prec in
+                    let cell () =
+                      string (get_ident tn)
+                      ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))
+                    in
+                    cell () ^^ string " = "
+                    ^^ wrap_conversion narrow
+                         (B.binop_syntax prec op (wrap_conversion widen (cell ())) (string total))
+                    ^^ semi
+                | `Local id ->
+                    let update =
+                      pp_scope_id id ^^ string " = "
+                      ^^ B.binop_syntax prec op (pp_scope_id id) (string total)
+                      ^^ semi
+                    in
+                    update ^^ touched_epilogue ctx id
+              in
+              (init_docs, update_docs, folds, tail_body, store)
+            in
+            match acc_target with
+            | `Cell _ -> capture_stmt_reads ctx render_body
+            | `Local _ -> (render_body (), [])
+          in
+          (* Past every bail-out: the grid renders, and the census says which decision it took its
+             width from. A scope-local target sits inside a scope that was censused when it was
+             minted, so it records nothing here. *)
+          Option.iter decided ~f:(fun sa -> (record_peel_site ctx loop) (width_site sa));
+          note_vector_width ctx ~prec ~lanes;
+          let target = match acc_target with `Cell _ -> `Cell | `Local _ -> `Local in
+          Some
+            (render_loop ctx loop
+               (Render_simd_reduce { target; lanes; chains })
+               (fun () ->
+                 (match acc_target with
+                 | `Cell (tn, _) ->
+                     let reads =
+                       if !(ctx.render_census_enabled) then
+                         reads_of_uids (tn.Tn.uid :: emitted_reads)
+                       else []
+                     in
+                     record_store_render ctx tn ~reads Store_simd_epilogue
+                 | `Local _ -> ());
+                 string
+                   (Printf.sprintf
+                      "{ /* Vectorized reduction rendering: %d chain(s) of %d lanes of %s. */"
+                      chains lanes (B.typ_of_prec prec))
+                 ^^ nest 2
+                      (hardline
+                      ^^ separate hardline (typedef_doc :: registered_typedefs extra_typedefs)
+                      ^^ hardline ^^ simd_counter_decl ivar ^^ hardline
+                      ^^ separate hardline init_docs ^^ hardline
+                      ^^ string
+                           (Printf.sprintf "for (%s = %d; %s + %d <= %d; %s += %d) {" ivar step ivar
+                              step extent ivar step)
+                      ^^ nest 2 (hardline ^^ separate hardline update_docs)
+                      ^^ hardline ^^ string "}" ^^ hardline ^^ separate hardline folds ^^ hardline
+                      ^^ simd_tail_loop ~ivar ~to_ tail_body
+                      ^^ hardline ^^ store)
+                 ^^ hardline ^^ string "}"))
+        with Vectorization_declined -> None)
+
+  (* The lane all-reduce (gh-ocannl-1124): a [Workgroup_reduce] loop whose body is ONE accumulation
+     into the fused attention backward's [dp] scope local ({!Online_softmax.reassociable_local}),
+     [for e { dp := dp op contrib(e) }] -- the default GPU schedule retypes that preamble reduction
+     so, beside a lane loop of the same extent. The provenance, not the local target, is the marker:
+     an explicitly staged reduction may bind a [Workgroup_reduce] loop over a thread-private local
+     to leave each lane its own partial for a later staged tree, and it keeps the hardware binding
+     it always had. A scope local is thread-private, so the loop's serial meaning is that EVERY
+     thread ends holding [acc op (the whole reduction)]; this is the lane-uniform result contract,
+     and both renderings below honour it:
+
+     - the butterfly: each lane computes the contribution at its own index (the loop's symbol bound
+     to the workgroup's [.x] register, the slot it shares with the output lanes -- no lane axis of
+     its own), the [ocannl_shfl_xor] tree over [warp_shuffle_stages] leaves the total in every lane
+     (an XOR butterfly is an all-reduce: after the last stage each lane holds the combination of
+     every lane), and every lane folds it into its local. At one simdgroup ([extent = warp_size]):
+     no shared memory and no barrier, so no scratch can be overwritten early and no inactive lane
+     can miss a barrier. Across [k > 1] whole simdgroups (gh-ocannl-1168): lane 0 of each simdgroup
+     stores its butterfly total into a [k]-slot workgroup-shared array, a barrier, every lane reads
+     all [k] slots and combines them in slot order (the same order in every lane, so every lane
+     holds the bitwise-same total, as the butterfly's lanes do), and a SECOND barrier before the
+     local is updated, so the next execution of this reduction -- the next pair of the serial loop
+     around it -- cannot overwrite a slot some lane has not read yet. Every lane of the workgroup
+     reaches both barriers: the loop is the whole [.x] dimension (no launch guard), the workgroup
+     has no other dimension, and no workgroup loop or lane-dependent [If] encloses it -- each
+     condition reads only constants and index symbols no workgroup loop binds, never a scope local
+     or memory, which could carry a lane-dependent value ([Low_level.lane_all_reduce_sites]; the
+     lane geometry places it in the lane-uniform preamble, a sibling of the lane loop). A site
+     failing that renders serially in every lane, whatever its width. Taken when the loop spans
+     whole simdgroups, is the whole [.x] workgroup dimension (so every lane of each simdgroup
+     reaches every shuffle), sits at slot 0 with a bound register, and the local resides at f32/f64
+     (the precisions [ocannl_shfl_xor] is overloaded at); past one simdgroup also when the backend
+     has barriers and workgroup-shared declarations and the workgroup is one-dimensional ([.x]
+     alone: the slots are indexed by simdgroup along [.x]). Reassociation is the [Workgroup_reduce]
+     annotation's license.
+
+     - otherwise the plain serial loop, in every lane: a partial simdgroup (the shuffle would read
+     lanes outside the reduction), a backend without shuffles (cc), a workgroup with a second
+     dimension, a site under lane-dependent control, a narrow residency, or a logged run. Binding
+     the index like a [Workgroup] axis instead would leave each lane its own term only -- wrong for
+     this local, every reader of which wants the whole sum -- which is why this arm owns it and
+     never falls through to the binding.
+
+     [None] for any other body or local: those keep [try_warp_reduce]'s cell-target rendering and
+     its fallbacks, the hardware binding among them. *)
+  let try_lane_all_reduce ctx ~render ({ i; from_; to_; body; _ } as loop) () : rendered_loop option
+      =
+    let open PPrint in
+    let extent = to_ - from_ + 1 in
+    let stmts = Low_level.strip_launch_guard ~index:i ~extent body in
+    match stmts with
+    | [ Low_level.Set_local (id, llsc) ] when Online_softmax.reassociable_local id.Low_level.tn -> (
+        match Low_level.accum_local_update_parts ~id llsc with
+        | None -> None
+        | Some (op, contrib) ->
+            let prec = (scope_prec_of ctx) id in
+            let axis = find_hardware_axis ctx i in
+            let slot_max = workgroup_x_extent ctx.current_hardware_axes in
+            let register =
+              match axis with Some a when a.Low_level.ha_slot = 0 -> bound_register a | _ -> None
+            in
+            let shuffle =
+              match (register, prec) with
+              | Some reg, (Ops.Single_prec _ | Ops.Double_prec _)
+                when B.warp_size > 1 && from_ = 0
+                     && extent % B.warp_size = 0
+                     && extent = slot_max
+                     && not (Utils.debug_log_from_routines ()) ->
+                  let num_warps = extent / B.warp_size in
+                  (* Past one simdgroup: the backend half and the structural half of the one
+                     predicate the schedule's memory estimate reads too
+                     ([Low_level.inserted_collectives] derives [Lane_all_reduce_partials] from
+                     [lane_all_reduce_sites]' [lar_cross_simdgroup] for multi-warp extents). *)
+                  let cross_simdgroup () =
+                    (codegen_capabilities (module B)).lane_all_reduce_workgroup_bytes ~extent ~prec
+                    = num_warps * Ops.prec_in_bytes prec
+                    && List.exists (Lazy.force ctx.inserted_collectives) ~f:(fun ic ->
+                        Indexing.equal_symbol ic.Low_level.ic_index i
+                        && Low_level.equal_inserted_collective_form ic.Low_level.ic_form
+                             Low_level.Lane_all_reduce_partials
+                        && ic.Low_level.ic_uniform)
+                  in
+                  (* Within one simdgroup: every lane of the warp must reach the shuffles
+                     (gh-ocannl-1334), the question [Low_level.inserted_collectives] answers by
+                     listing the butterfly only where it holds -- the listing the validator
+                     reads. *)
+                  let butterfly () =
+                    List.exists (Lazy.force ctx.inserted_collectives) ~f:(fun ic ->
+                        Indexing.equal_symbol ic.Low_level.ic_index i
+                        && Low_level.equal_inserted_collective_form ic.Low_level.ic_form
+                             Low_level.Lane_all_reduce_butterfly
+                        && ic.Low_level.ic_uniform)
+                  in
+                  if (num_warps = 1 && butterfly ()) || (num_warps > 1 && cross_simdgroup ()) then
+                    Some (reg, num_warps)
+                  else None
+              | _ -> None
+            in
+            Some
+              (match shuffle with
+              | None -> (serial_loop ctx ~render loop) ()
+              | Some (reg, num_warps) ->
+                  render_loop ctx loop
+                    (Render_lane_all_reduce { warps = num_warps })
+                    (fun () ->
+                      let ident = symbol_ident i in
+                      let ctyp = B.typ_of_prec prec in
+                      let vname = derived_name (fst lane_reduce_derivations) ident in
+                      let combine a b = B.binop_syntax prec op a b in
+                      let local_defs, contrib_doc = render.scalar ctx prec contrib in
+                      let local_defs =
+                        pp_local_defs ctx ~check:(None, [ (prec, contrib) ]) local_defs
+                      in
+                      (* Past one simdgroup: the partials through workgroup-shared memory, between
+                         the two barriers every lane reaches (see the comment above). *)
+                      let across_simdgroups =
+                        if num_warps = 1 then empty
+                        else
+                          let pname = derived_name (snd lane_reduce_derivations) ident in
+                          stage_warp_partials ~ident ~ctyp ~vname ~pname ~num_warps
+                          ^^ string (Printf.sprintf "%s = %s[0];" vname pname)
+                          ^^ concat
+                               (List.map (List.range 1 num_warps) ~f:(fun w ->
+                                    hardline
+                                    ^^ string (vname ^ " = ")
+                                    ^^ combine (string vname)
+                                         (string (Printf.sprintf "%s[%d]" pname w))
+                                    ^^ semi))
+                          ^^ hardline ^^ workgroup_barrier () ^^ hardline
+                      in
+                      warp_shuffle_block
+                        ~header:
+                          (Printf.sprintf
+                             "{ /* Workgroup_reduce lane all-reduce into a scope local: extent %d \
+                              = %s; the total lands in every lane. */"
+                             extent
+                             (if num_warps = 1 then "one simdgroup"
+                              else Printf.sprintf "%d simdgroups of %d" num_warps B.warp_size))
+                        ~i ~reg ~ctyp ~vname ~combine ~local_defs ~contrib_doc
+                        (across_simdgroups ^^ pp_scope_id id ^^ string " = "
+                        ^^ combine (pp_scope_id id) (string vname)
+                        ^^ semi ^^ touched_epilogue ctx id))))
+    | _ -> None
+
+  (* Warp-shuffle rendering of a [Workgroup_reduce] accumulation loop (gh-ocannl-462; llm.c's
+     [warpReduceSum] / [blockReduce] idiom, llmc/cuda_utils.cuh). Recognizes a body that is a single
+     accumulation statement [acc[idcs] = op(acc[idcs], contrib)] (or its FMA form [acc = FMA(a, b,
+     acc)]) where [idcs] does not mention the loop index and [op] is an associative-commutative
+     reduction — such a body IS the loop's serial meaning, so backends without shuffle support
+     ([warp_size = 0]) render it with the ordinary fallbacks. With shuffle support the loop renders
+     as: every thread computes its contribution, a log2(warp) [ocannl_shfl_xor] tree reduces within
+     each warp, then (for multi-warp extents) lane 0 of each warp stages one value in a
+     workgroup-shared slot, a barrier, and the first warp shuffle-reduces the per-warp partials —
+     thread 0 finally folds the total into the accumulator (reassociation is the annotation's
+     license, like [Vectorized]). This halves the shared-memory traffic and barrier count of the
+     explicitly staged tree, which remains supported: unrecognized bodies keep the [Workgroup]-style
+     hardware binding and their own staging and barriers.
+
+     The multi-warp phase needs no identity constant: [num_warps] must be a power of two, and XOR
+     with offsets [< num_warps] maps lanes [< num_warps] onto themselves, so the garbage held by
+     lanes [>= num_warps] never mixes into the reduced prefix.
+
+     A recognized accumulation that cannot be rendered (extent not covering whole warps, reduce axis
+     not at workgroup slot 0, ...) raises: binding the index like a plain [Workgroup] axis would
+     make every thread race the read-modify-write. *)
+  let try_warp_reduce ctx ~render ({ i; from_; to_; body; _ } as loop) () : rendered_loop option =
+    let open PPrint in
+    if B.warp_size <= 0 then None
+    else
+      let extent = to_ - from_ + 1 in
+      (* When this loop's extent is smaller than its slot's launch dimension,
+         [guard_annotated_extents] has already wrapped the body in the synthetic launch guard [If (i
+         < extent)]. Strip exactly that shape via {!Low_level.strip_launch_guard} — it is vacuous
+         with respect to the loop's own iteration space — so a guarded accumulation is still
+         recognized, and then rejected by the extent-coverage check below, instead of silently
+         racing under the hardware-binding fallback (PR #119 review). *)
+      let stmts = Low_level.strip_launch_guard ~index:i ~extent body in
+      let failure_detail msg =
+        "C_syntax.pp_ll: Workgroup_reduce loop " ^ symbol_ident i
+        ^ " is a recognized accumulation, but the warp-shuffle rendering requires " ^ msg
+        ^ " (a plain hardware binding would race the accumulator update)"
+      in
+      let fail msg = invalid_arg (failure_detail msg) in
+      let decision = (decide_accum_width ctx loop) ~body:(Low_level.unflat_lines stmts) () in
+      match statement_accumulation decision with
+      | None -> (
+          match decision with
+          | Accum_base { verdict = { guards = []; _ }; _ } ->
+              (* The shared decision found an accumulation into a cell every lane shares — a nest of
+                 levels below this one, or a schedule-minted scope — with no guard selecting among
+                 the lanes. The shuffle cannot render it, and binding the index would have every
+                 lane read-modify-write the one cell; before gh-ocannl-754 this fell through to that
+                 binding silently. *)
+              raise
+                (Schedule_outcome.Cause_at
+                   ( Backend_codegen,
+                     Illegal_schedule
+                       {
+                         check = "warp_shuffle_nested_accumulation";
+                         detail =
+                           failure_detail
+                             "a single accumulation statement as its body: the accumulation found \
+                              under this level (a nest of inner levels, or a schedule-minted \
+                              scope) is one the shuffle cannot render, and it is unguarded, so \
+                              every lane would update the same cell";
+                       } ))
+          | Accum_base _ | Accum_not_a_nest _ ->
+              (* Not an accumulation the shuffle owns. The hardware binding is the correct rendering
+                 of an explicitly staged tree (per-lane cells, lane-pinned final store) and of a
+                 per-lane update — and a silent race for a body that stores to a cell the lanes
+                 share: a level with a sibling statement, a data-dependent guard, or an inner nest,
+                 which the peel refuses as [Accum_not_a_nest] and which fell through to the binding
+                 until gh-ocannl-950. The binding is what makes the lane a thread, so the binding's
+                 legality question is asked here, of this lane alone (the kernel's other bound axes
+                 were judged before rendering): does every store under the level separate it
+                 ([Low_level.unseparated_thread_write], gh-ocannl-959)? *)
+              (match find_hardware_axis ctx i with
+              | Some a when Option.is_some (bound_register a) ->
+                  (refuse_unseparated_thread_write ctx)
+                    ~site:
+                      ("C_syntax.pp_ll: Workgroup_reduce loop " ^ symbol_ident i
+                     ^ " binds the lane index (its body is not a single accumulation the warp \
+                        shuffle can render: a sibling statement, a guard, or an inner nest), and \
+                        under that binding the kernel")
+                    ~deferred:
+                      (List.filter ctx.current_deferred_lanes ~f:(Fn.non (Indexing.equal_symbol i)))
+              | _ -> ());
+              None)
+      | Some ({ sa_tn = tn; sa_idcs = idcs; sa_op = op; sa_contrib = contrib; _ } as sa) ->
+          let warp = B.warp_size in
+          assert (warp > 1 && Int.is_pow2 warp);
+          (* gh-ocannl-682: the shuffle stages the accumulator at the backend's accumulator
+             RESIDENCY ([acc_prec], gh-ocannl-663), not at the node's storage precision — the same
+             residency every serial-rendered form of a recognized accumulation holds
+             (gh-ocannl-639), so a [Workgroup_reduce] retype does not change the width a reduction
+             accumulates at. [vname], the per-warp staging slots and the shuffle stages all live at
+             [prec]; the narrow cell is read widened and written narrowed once, in [fold_total]. The
+             gate is on the RESIDENCY, not on storage: where a backend's accumulators stay narrow
+             (f16 under the default policy everywhere, and bf16 on HIP and Metal under [Bf16_narrow]
+             — their defaults resolve wide since gh-ocannl-1051 and gh-ocannl-2029) there is no
+             wider value to shuffle and no [ocannl_shfl_xor] overload to shuffle it with, so those
+             keep the loud refusal rather than gaining an untested narrow-shuffle path. *)
+          let store_prec = Lazy.force tn.Tn.storage_prec in
+          let prec = acc_prec store_prec in
+          (match prec with
+          | Ops.Single_prec _ | Ops.Double_prec _ -> ()
+          | _ ->
+              fail
+                (Printf.sprintf
+                   "a single- or double-precision accumulator residency (accum_prec resolves %s \
+                    storage to %s)"
+                   (Ops.prec_string store_prec) (Ops.prec_string prec)));
+          (* gh-ocannl-754: the shuffle may widen only where the serial rendering widens, and the
+             shared decision is what says so. gh-ocannl-682's storage pin — an RNG-bearing update
+             keeps a storage-width accumulator in every rendering of its level — is one of the
+             shared decision's declines ([Low_level.decide_accum_width]'s [Skip_accum_pinned],
+             gh-ocannl-1151). An RNG conversion picks both its result type and which random bits it
+             consumes from the precision it renders at (gh-ocannl-517), so the serial rendering
+             accumulates such an update directly in the narrow cell, narrowing on EVERY iteration; a
+             rendering that instead accumulated the whole reduction at [accum_prec] and narrowed
+             once would change the accumulator's WIDTH, not merely the association. So a
+             storage-pinned statement is refused only where the residency is actually wider: at
+             f32/f64 storage, and on every backend that does not widen, the two coincide, and such a
+             reduction shuffles exactly as it did before gh-ocannl-682. *)
+          (match sa.sa_pinned with
+          | None -> ()
+          | Some Skip_debug_logging -> fail "debug_log_from_routines to be disabled"
+          | Some Skip_dead_level -> fail "a live extent (the level is dead: to_ < from_)"
+          | Some Skip_accum_pinned ->
+              if not (residency_is_storage tn) then
+                fail
+                  (Printf.sprintf
+                     "a contribution free of RNG conversions when the accumulator residency (%s) \
+                      is wider than storage (%s): the serial rendering of an RNG-bearing \
+                      accumulation declines localization and narrows its accumulator every \
+                      iteration, so shuffling this one at the residency would change the \
+                      accumulation width rather than only its association"
+                     (Ops.prec_string prec) (Ops.prec_string store_prec)));
+          if extent % warp <> 0 then
+            fail
+              (Printf.sprintf "the extent (%d) to be a multiple of the warp size (%d)" extent warp);
+          let num_warps = extent / warp in
+          let axes = ctx.current_hardware_axes in
+          if (hardware_axis_exn ctx i).Low_level.ha_slot <> 0 then
+            fail "the reduce axis at workgroup slot 0 (warp lanes are consecutive .x threads)";
+          if extent <> workgroup_x_extent axes then
+            fail
+              "the extent to cover the whole workgroup .x dimension (a smaller sibling extent \
+               would diverge the shuffles)";
+          let reg =
+            match B.hardware_index ~kind:`Workgroup ~slot:0 with
+            | Some reg -> reg
+            | None -> fail "the backend to bind workgroup slot 0"
+          in
+          if num_warps > 1 then (
+            if not (Int.is_pow2 num_warps) then
+              fail "a power-of-two number of warps (for the identity-free second phase)";
+            if num_warps > warp then fail "at most warp-size warps (one second-phase slot per warp)";
+            if serial_workgroup_lowering then fail "barrier and workgroup-shared support";
+            if
+              List.exists axes ~f:(fun a ->
+                  match a.Low_level.ha_kind with
+                  | `Workgroup -> not (Indexing.equal_symbol a.Low_level.ha_index i)
+                  | `Grid -> false)
+            then
+              fail
+                "the reduce axis to be the only workgroup axis (the per-warp staging slots are not \
+                 replicated per sibling workgroup thread)");
+          (* gh-ocannl-1238 / gh-ocannl-1334: every lane the collectives below span must reach them
+             -- past one warp every lane of the workgroup the two barriers, within one every lane of
+             the warp the shuffles. The notion of which statements insert a lane collective, and
+             whether control uniform across its lanes reaches them, is
+             [Low_level.inserted_collectives]' -- the one [validate_parallel] refused a divergent
+             entry by before rendering began. Asked again here, so this rendering emits a collective
+             only where that notion lists it: a site it does not list means the two recognizers
+             drifted apart, and the validator never saw this collective. *)
+          (let form, what =
+             if num_warps > 1 then (Low_level.Warp_reduce_partials, "multi-warp")
+             else (Low_level.Warp_reduce_shuffle, "single-warp")
+           in
+           match
+             List.filter (Lazy.force ctx.inserted_collectives) ~f:(fun ic ->
+                 Indexing.equal_symbol ic.Low_level.ic_index i
+                 && Low_level.equal_inserted_collective_form ic.Low_level.ic_form form)
+           with
+           | [] ->
+               invalid_arg
+                 ("C_syntax.pp_ll: Workgroup_reduce loop " ^ symbol_ident i ^ " renders the " ^ what
+                ^ " warp-shuffle reduction, but Low_level.inserted_collectives does not list it: \
+                   the validator's notion of which statements insert a lane collective has drifted \
+                   from this renderer's")
+           | sites ->
+               if List.exists sites ~f:(fun ic -> not ic.Low_level.ic_uniform) then
+                 fail
+                   (if num_warps > 1 then
+                      "workgroup-uniform enclosing control (no enclosing workgroup loop, and no \
+                       enclosing guard reading a scope local, memory, or a workgroup symbol): \
+                       lanes on the other side of the guard would skip the cross-warp barrier"
+                    else
+                      "warp-uniform enclosing control (no enclosing guard reading a scope local, \
+                       memory, or a slot-0 workgroup symbol): lanes on the other side of the guard \
+                       would leave the rest shuffling with inactive lanes"));
+          let ident = symbol_ident i in
+          let ctyp = B.typ_of_prec prec in
+          let vname = derived_name (fst warp_reduce_derivations) ident in
+          let combine a b = B.binop_syntax prec op a b in
+          let acc_doc =
+            string (get_ident tn) ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))
+          in
+          (* The cell keeps its storage precision (a declaration or a buffer element type is never
+             [acc_prec]'d), so the one place the residency meets storage is this fold: read widened,
+             combined at [prec], narrowed once. Empty spellings where the two coincide, which is
+             every backend at f32/f64 storage. *)
+          let widen = B.convert_precision ~from:store_prec ~to_:prec in
+          let narrow = B.convert_precision ~from:prec ~to_:store_prec in
+          let fold_total =
+            let previous = wrap_conversion widen (load_cell ctx tn acc_doc) in
+            let updated = wrap_conversion narrow (combine previous (string vname)) in
+            group
+              (string "if (" ^^ pp_symbol i ^^ string " == 0) "
+              ^^ brace_block (acc_doc ^^ string " = " ^^ store_cell ctx tn updated ^^ semi))
+          in
+          let tail =
+            if num_warps = 1 then fold_total
+            else
+              let pname = derived_name (snd warp_reduce_derivations) ident in
+              (* gh-ocannl-1452: the schedule's workgroup-memory estimate charges this declaration
+                 through the capability; a disagreement means the two have drifted apart. *)
+              (let charged =
+                 (codegen_capabilities (module B)).warp_reduce_workgroup_bytes ~extent ~prec
+               in
+               if charged <> num_warps * Ops.prec_in_bytes prec then
+                 invalid_arg
+                   (Printf.sprintf
+                      "C_syntax.pp_ll: Workgroup_reduce loop %s declares %d %s partials, but the \
+                       warp_reduce_workgroup_bytes capability the workgroup-memory estimate \
+                       charges says %d bytes"
+                      ident num_warps (Ops.prec_string prec) charged));
+              stage_warp_partials ~ident ~ctyp ~vname ~pname ~num_warps
+              ^^ group
+                   (string (Printf.sprintf "if (%s < %d) " ident warp)
+                   ^^ brace_block
+                        (string
+                           (Printf.sprintf "if (%s < %d) { %s = %s[%s]; }" ident num_warps vname
+                              pname ident)
+                        ^^ hardline
+                        ^^ shuffle_stages ~combine ~vname ~width:num_warps
+                        ^^ hardline ^^ fold_total))
+              ^^ hardline ^^ workgroup_barrier ()
+          in
+          (* Past every refusal: the tree renders, and the census says which decision it took its
+             width from. *)
+          (record_peel_site ctx loop) (width_site sa);
+          Some
+            (render_loop ctx loop
+               (Render_warp_shuffle { warps = num_warps })
+               (fun () ->
+                 (* The contribution renders at the residency, deliberately: operand widenings are
+                    exact, so a narrow-times-narrow product is exact at [prec] — the same
+                    full-precision-product-into-f32 semantics the serial legs and the tensor cores
+                    apply (gh-ocannl-663's note in [Cuda_backend.accum_prec]). *)
+                 let (local_defs, contrib_doc), emitted_reads =
+                   capture_stmt_reads ctx (fun () ->
+                       let local_defs, contrib_doc = render.scalar ctx prec contrib in
+                       let local_defs =
+                         pp_local_defs ctx ~check:(None, [ (prec, contrib) ]) local_defs
+                       in
+                       (local_defs, contrib_doc))
+                 in
+                 let reads =
+                   if !(ctx.render_census_enabled) then reads_of_uids (tn.Tn.uid :: emitted_reads)
+                   else []
+                 in
+                 record_store_render ctx tn ~reads Store_warp_epilogue;
+                 warp_shuffle_block
+                   ~header:
+                     (Printf.sprintf
+                        "{ /* Workgroup_reduce warp-shuffle rendering: extent %d = %d simdgroup(s) \
+                         of %d. */"
+                        extent num_warps warp)
+                   ~i ~reg ~ctyp ~vname ~combine ~local_defs ~contrib_doc tail))
+
+  (* gh-ocannl-639 / gh-ocannl-693: the plain-serial fallback of a reduction nest holds its
+     accumulator in a scope LOCAL across the whole nest and stores once, after the nest — the same
+     residency as [try_vectorize_reduce]'s epilogue, [try_register_tile]'s C-tile and virtual scopes
+     ([scope_prec_of]). Two properties fall out of the one rewrite, and they are independent:
+
+     - {b Width} (gh-ocannl-639): the local resides at the backend's accumulator precision
+     ([acc_prec], gh-ocannl-663 — on CPU that is the compute precision) and narrows once at the
+     store, so a reduction's effective accumulation width is set by the numerics policy, never by
+     which schedule happened to place the accumulator in a register. - {b Residency}
+     (gh-ocannl-693): the accumulator leaves the node's storage, so the nest performs one load and
+     one store instead of a global read-modify-write per step. This holds at EVERY precision, the
+     identity ones included — f32/f64/integers, [narrow_compute_f32 = false], native fp16, and the
+     GPU backends' 16-bit precisions whose tensor units accumulate at storage width. At those the
+     widening half is vacuous (the local's precision IS the storage precision) and the rewrite is
+     exactly value-neutral, which is why it is unconditional: leaving it precision-gated made
+     residency "whichever schedule happened to place it" at f32, and on Metal
+     [volatile_serial_accumulation] pinned the resulting RMW to device memory by construction.
+
+     Implemented as a local rewrite into exactly the [Local_scope] form virtualization gives virtual
+     accumulators, rendered recursively: [scope_prec_of] (the minted scope is registered in
+     [accum_scope_ids]) and the [Set_local]/[Get_local]/[Local_scope] arms already carry the
+     residency, the widening and the single narrowing, so nothing new is emitted. Codegen is the
+     ONLY place a materialized accumulator is localized ([optimize] rejects a [Local_scope] over a
+     materialized node, gh-ocannl-681).
+
+     The nest is peeled through Serial/[Unrolled]/[Vectorized] single-statement loop levels by
+     [Low_level.peel_accum_nest], outermost-first ([pp_ll] recurses top-down), so the store lands
+     above every enclosing level whose symbols the accumulator's cell is free of. A guard ([If])
+     that is not pure-index, a sibling statement, or any other inner loop stops the peel at that
+     level (the recognizer then fails or the localization shrinks to that sub-nest). Two more
+     declines, both unchanged by gh-ocannl-693: under [debug_log_from_routines] the per-step [Set]
+     form is kept. Since gh-ocannl-2111 a [Local_scope] in a [Set]'s value logs its body like any
+     other kept scope, so the rewrite would no longer silence the per-iteration trace; what it would
+     change is what the trace says. Per step, the [Set] form logs the source assignment's [debug]
+     text and the node's cell at its offset, old value read from memory ([tn[off]{=old} = new]); the
+     localized form logs the rendered C expression against a codegen-minted scope local, and names
+     the node's cell once, at the closing store. Logging is the tool for reading what the program
+     wrote where, so the trace stays node-addressed. The decision is
+     [Low_level.decide_accum_width]'s, shared with [Schedule.Privatize] and the SIMD renderings,
+     which bail under logging regardless (no per-lane trace), and the unroll mint declines with it,
+     so logged unrolled and serial candidates both stay per-step; logged narrow runs already differ
+     numerically from plain runs (every tensorized rendering declines under logging). And an update
+     mentioning an RNG conversion is never localized: the conversion picks its result type AND which
+     random bits it consumes from the precision it renders at (gh-ocannl-517's carve-out,
+     [store_precs]), so rendering it inside a scope's precision would change the draw, not just move
+     it.
+
+     Interaction with [volatile_serial_accumulation] (Metal) has two forms. Localization lifts the
+     node [Set] out of exactly the invariant-address loops, so the device-memory RMW predicate is
+     false at a fully localized site. But gh-ocannl-731 showed the same shader compiler pass
+     corrupting the replacement scope-local accumulation when its contribution reads through a
+     pooled pointer; [Set_local] therefore renders those device reads through confined volatile
+     pointer casts. Where the peel is blocked at an outer level, the device-memory RMW remains and
+     its reads receive the same expression-level cast. *)
+  let try_localize_serial_reduce ctx ~render ({ i; from_; to_; axis; in_loop; _ } as loop) () :
+      rendered_loop option =
+    (* The decision is the shared one above (gh-ocannl-754); this arm only renders what it says and
+       records it. *)
+    match (decide_accum_width ctx loop) () with
+    | Accum_not_a_nest refusal ->
+        (record_peel_site ctx loop) (Peel_refused refusal);
+        None
+    | Accum_base { pinned = Some skip; _ } ->
+        (* The peel reached a base and the decision declined it — under logging, at a dead level, or
+           the storage-pinned accumulator. A census that recorded the peel's success here would
+           credit the site with a rewrite the kernel does not contain. *)
+        (record_peel_site ctx loop) (Peel_not_attempted skip);
+        None
+    | Accum_base { tn; idcs; base; debug; rebuild; verdict; pinned = None } ->
+        let rendered =
+          render_loop ctx loop Render_localized_peel (fun () ->
+              let id, update_code =
+                match base with
+                | `Update llsc ->
+                    let id = Low_level.get_scope tn in
+                    (* Codegen-minted, so the census over [B.procs] never saw it: register the scope
+                       as an accumulator or [scope_prec_of] would resolve it at [comp_prec] and
+                       defeat the widening on the backends where the two differ (gh-ocannl-663).
+                       Fresh ids per mint, so no collision with a censused verdict. *)
+                    Hash_set.add ctx.accum_scope_ids id.Low_level.scope_id;
+                    (id, Low_level.Set_local (id, Low_level.subst_accum_read ~tn ~idcs ~id llsc))
+                | `Scope (id, rest) ->
+                    (* The scope-form base [Schedule.Unroll ~materialize:true] minted (or a previous
+                       level of this very rewrite): hoist it through the enclosing reduction levels
+                       by moving its init above them and keeping its updates inside — otherwise a
+                       partially materialized nest would store and narrow the accumulator once per
+                       remaining outer iteration. The scope id is reused, so the rng census's
+                       storage-precision marking still applies; at storage precision the hoist is
+                       value-neutral. *)
+                    (id, Low_level.unflat_lines rest)
+              in
+              (* The level being rendered is re-wrapped around the rebuilt nest here; the peel never
+                 saw its bounds, which is why the dead-level decline is the decision's and not the
+                 peel's. *)
+              let rebuild_hook b = Low_level.For_loop { index = i; from_; to_; body = b; axis } in
+              let localized_symbols =
+                i
+                :: List.map (Low_level.write_demand (rebuild Low_level.Noop)).binders ~f:(fun b ->
+                    b.Low_level.Access_fold.index)
+              in
+              let scope_body =
+                let opening =
+                  match !(ctx.current_localized_zero_seed) with
+                  | Some seed
+                    when Tn.equal seed.lzs_tn tn
+                         && Array.equal Indexing.equal_axis_index seed.lzs_idcs idcs ->
+                      if
+                        List.for_all seed.lzs_repeated ~f:(fun repeated ->
+                            List.mem localized_symbols repeated ~equal:Indexing.equal_symbol)
+                      then begin
+                        seed.lzs_consumed <- true;
+                        Low_level.Constant 0.0
+                      end
+                      else Low_level.Get (tn, idcs)
+                  | _ -> Low_level.Get (tn, idcs)
+                in
+                Low_level.Seq (Low_level.Set_local (id, opening), rebuild_hook (rebuild update_code))
+              in
+              let already_peeled = Hash_set.mem ctx.peeled_scope_ids id.Low_level.scope_id in
+              Hash_set.add ctx.peeled_scope_ids id.Low_level.scope_id;
+              (without_census ctx) (fun () ->
+                  Int.incr ctx.peel_scope_depth;
+                  Exn.protect
+                    ~f:(fun () ->
+                      render.stmt ctx ~in_loop
+                        (Low_level.Set
+                           {
+                             tn;
+                             idcs;
+                             llsc =
+                               Local_scope
+                                 {
+                                   id;
+                                   body = scope_body;
+                                   orig_indices = idcs;
+                                   mint = Schedule_minted;
+                                 };
+                             debug;
+                           }))
+                    ~finally:(fun () ->
+                      Int.decr ctx.peel_scope_depth;
+                      if not already_peeled then
+                        Hash_set.remove ctx.peeled_scope_ids id.Low_level.scope_id)))
+        in
+        (record_peel_site ctx loop) (Peel_localized verdict);
+        Some rendered
+
+  let localize_or_serial ctx ~render loop () : rendered_loop =
+    match (try_localize_serial_reduce ctx ~render loop) () with
+    | Some rendered -> rendered
+    | None -> (serial_loop ctx ~render loop) ()
+
   let rec pp_ll ctx ?(in_loop = false) (c : Low_level.t) : PPrint.document =
     let open PPrint in
     match c with
@@ -7714,1421 +9129,6 @@ module C_syntax (B : C_syntax_config) = struct
         in
         let if_doc = group (string "if (" ^^ cond_doc ^^ string ") " ^^ brace_block body_doc) in
         if PPrint.is_empty local_defs then if_doc else brace_block (local_defs ^^ hardline ^^ if_doc)
-
-  and body_doc ctx ~render ({ i; body; _ } : loop_ctx) ?(body = body) () =
-    let open PPrint in
-    let doc = render.stmt ctx ~in_loop:true body in
-    if Utils.debug_log_from_routines () then index_trace i ^^ hardline ^^ doc else doc
-
-  and serial_loop ctx ~render ?(leading_doc = PPrint.empty) ?(rendering = Render_serial)
-      ({ i; from_; to_; body; _ } as loop) () : rendered_loop =
-    let open PPrint in
-    render_loop ctx loop rendering (fun () ->
-        (* gh-490 guard-fusion peephole: a body-wrapping symbolic-extent guard [if (i < s)] (with
-           [s] a kernel parameter, not an enclosing loop index) hoists into the loop header as [i <=
-           to_ && i < s]. The iteration variable is monotone, so once the guard fails it stays
-           false: exiting the loop is equivalent to skipping the remaining iterations. *)
-        let fused =
-          match body with
-          | If
-              {
-                cond =
-                  ( Binop
-                      ( Ops.Cmplt,
-                        (Embed_index (Indexing.Iterator i'), _),
-                        (Embed_index (Indexing.Iterator s), _) ),
-                    _ );
-                body = inner;
-              }
-            when Indexing.equal_symbol i' i
-                 && not (List.mem !(ctx.serial_loop_stack) s ~equal:Indexing.equal_symbol) ->
-              Some (s, inner)
-          | _ -> None
-        in
-        let guard_doc =
-          match fused with
-          | None -> empty
-          | Some (s, _) -> string " && " ^^ pp_symbol i ^^ string " < " ^^ pp_symbol s
-        in
-        let header =
-          string ("for (" ^ B.loop_index_type)
-          ^^ pp_symbol i ^^ string " = " ^^ PPrint.OCaml.int from_ ^^ semi ^^ space ^^ pp_symbol i
-          ^^ string " <= " ^^ PPrint.OCaml.int to_ ^^ guard_doc ^^ semi ^^ space ^^ string "++"
-          ^^ pp_symbol i ^^ string ")"
-        in
-        ctx.serial_loop_stack := i :: !(ctx.serial_loop_stack);
-        let body_ir = body in
-        let body =
-          Exn.protect
-            ~f:(fun () -> (body_doc ctx ~render loop) ?body:(Option.map fused ~f:snd) ())
-            ~finally:(fun () -> ctx.serial_loop_stack := List.tl_exn !(ctx.serial_loop_stack))
-        in
-        (* gh-487 phase 2: the rotor loop of async-staged pipelined tiles opens each iteration with
-           wait-then-barrier — the calling thread's outstanding copies (the prefetch issued one
-           iteration back, or the prologue) complete, then the barrier publishes them to the
-           workgroup before the compute's reads. When the IR body still opens with its own
-           [Workgroup_barrier] (un-elided form), only the wait is prepended; when
-           [Schedule.elide_staged_barriers] dropped that opener against the previous iteration's
-           trailing [Tile_mma] bracket — sound for synchronous stores, which that bracket publishes
-           — the async arm re-inserts it, since a barrier BEFORE the wait publishes nothing (and the
-           intrinsic's leading bracket cannot be relied on: the fragment-scope form opens it once
-           outside the loop, not per iteration). *)
-        let async_prefix =
-          match B.async_copy with
-          | Some ac
-            when Map.existsi ctx.current_pipelined ~f:(fun ~key ~data ->
-                     Set.mem ctx.current_async_tiles key
-                     && Indexing.equal_symbol data.Low_level.pt_rotor i) ->
-              let rec first_real = function
-                | (Low_level.Noop | Low_level.Comment _) :: tl -> first_real tl
-                | hd :: _ -> Some hd
-                | [] -> None
-              in
-              let has_leading_barrier =
-                match first_real (Low_level.flat_lines [ body_ir ]) with
-                | Some Low_level.Workgroup_barrier -> true
-                | _ -> false
-              in
-              string ac.ac_wait_all ^^ hardline
-              ^^
-              if has_leading_barrier then empty
-              else string (Option.value_exn B.barrier_syntax) ^^ hardline
-          | _ -> empty
-        in
-        let pragma_doc =
-          if not (PPrint.is_empty leading_doc) then leading_doc
-          else
-            match B.barrier_loop_nounroll_pragma with
-            | Some pragma
-              when to_ > from_
-                   && Low_level.contains_barrier body_ir
-                   && Low_level.contains_if body_ir ->
-                string pragma ^^ hardline
-            | _ -> empty
-        in
-        pragma_doc ^^ group (header ^^ space ^^ brace_block (async_prefix ^^ body)))
-  (* [fallback] renders the loop when the backend binds no hardware register for it — the dispatch
-     passes the gh-ocannl-639 widening-then-serial fallback, so a hardware-annotated reduction
-     serialized for lack of a hardware index (cc's [Workgroup_reduce] among others) keeps the same
-     accumulator width as the [Serial] spelling of the same loop. *)
-
-  and hardware_binding ctx ~render ({ i; _ } as loop) ?(fallback = serial_loop ctx ~render loop)
-      kind : rendered_loop =
-    let open PPrint in
-    let axis_info = hardware_axis_exn ctx i in
-    let slot = axis_info.Low_level.ha_slot in
-    (* Grid slots [>= 2] fold onto the hardware [.z] register (gh-ocannl-643, the [Low_level]
-       hardware-axis section comment): the loop binds [(z / stride) % cap], with the divisor/modulo
-       omitted where trivial — a lone slot-2 loop renders the bare register exactly as before the
-       fold existed; [bound_register] asks the backend for the folded slot. *)
-    let fold =
-      match kind with
-      | `Grid when slot >= 2 -> Some (Low_level.grid_fold ctx.current_hardware_axes ~slot)
-      | _ -> None
-    in
-    match bound_register { axis_info with ha_kind = kind } with
-    | None -> fallback ()
-    | Some reg ->
-        render_loop ctx loop (Render_hardware_binding kind) (fun () ->
-            let cast = "(" ^ String.strip B.loop_index_type ^ ")" in
-            let expr =
-              match fold with
-              | None | Some (1, None) -> cast ^ reg
-              | Some (stride, cap) ->
-                  let e = cast ^ reg in
-                  let e = if stride > 1 then e ^ " / " ^ Int.to_string stride else e in
-                  Option.value_map cap ~default:e ~f:(fun c -> e ^ " % " ^ Int.to_string c)
-            in
-            let binding =
-              string ("const " ^ B.loop_index_type) ^^ pp_symbol i ^^ string (" = " ^ expr ^ ";")
-            in
-            group (brace_block (binding ^^ hardline ^^ (body_doc ctx ~render loop) ())))
-
-  and parallel_grid_loop ctx ~render ({ i; to_; _ } as loop) () : rendered_loop =
-    let open PPrint in
-    (* Pool-backed Grid rendering (gh-ocannl-164): contiguous chunks of the grid extent execute on
-       the process-global native pool ([dispatch_apply] / OpenMP); [Workgroup] loops and nested
-       [Grid] loops stay serial inside a chunk. Eligibility (including [from_ = 0]) was established
-       by [collect_parallel_grid]. *)
-    let extent = to_ + 1 in
-    let target = min B.parallel_grid_chunks extent in
-    let grain = (extent + target - 1) / target in
-    let nchunks = (extent + grain - 1) / grain in
-    render_loop ctx loop
-      (Render_parallel_grid { chunks = nchunks })
-      (fun () ->
-        let it = B.loop_index_type in
-        let ident = symbol_ident i in
-        let chunk_d, lo_d, hi_d = grid_chunk_derivations in
-        let chunk = derived_name chunk_d ident
-        and lo = derived_name lo_d ident
-        and hi = derived_name hi_d ident in
-        let decls =
-          string (Printf.sprintf "const %s%s = (%s)(%s * %d);" it lo (String.strip it) chunk grain)
-          ^^ hardline
-          ^^ string
-               (Printf.sprintf "const %s%s = %s + %d <= %d ? %s + %d : %d;" it hi lo grain extent lo
-                  grain extent)
-        in
-        (* Locals privatized to this loop's symbol (see [parallel_grid_safe]): block-scope arrays
-           inside the chunk body, one copy per chunk -- iterations rewrite them wholly before
-           reading, so per-chunk storage matches the serial semantics. Filtered to the locals this
-           occurrence's body actually accesses (exact when sibling copies of a symbol differ, e.g.
-           [full_block_split]). Past the chunk's stack budget they are heap arrays, one allocation
-           per chunk, freed when the chunk ends (gh-ocannl-1669). *)
-        let privatized =
-          match Map.find ctx.current_grid_private i with
-          | None -> []
-          | Some all_priv ->
-              let body_locals = Hash_set.create (module Int) in
-              iter_local_accesses loop.body
-                ~access:(fun ~write:_ ~kind:_ tn _ -> Hash_set.add body_locals tn.Tn.uid)
-                ~on_stmt:(fun _ -> ());
-              List.filter all_priv ~f:(fun tn -> Hash_set.mem body_locals tn.Tn.uid)
-        in
-        let heap = heap_locals ~budget:chunk_stack_locals_bytes privatized in
-        let decls =
-          let zero_init tn =
-            Hashtbl.find ctx.current_traced_store tn
-            |> Option.value_map ~default:false ~f:(fun node ->
-                node.Low_level.zero_initialized_by_code)
-          in
-          List.fold privatized ~init:decls ~f:(fun acc tn ->
-              acc ^^ hardline
-              ^^ local_array_decl ~heap:(Set.mem heap tn) ~typ:(local_array_type ctx tn)
-                   ~zero_init:(zero_init tn) tn)
-        in
-        let inner =
-          string (Printf.sprintf "for (%s%s = %s; %s < %s; ++%s)" it ident lo ident hi ident)
-          ^^ space
-          ^^ brace_block ((body_doc ctx ~render loop) ())
-          ^^ concat_map
-               (fun tn -> hardline ^^ heap_local_free tn)
-               (List.filter privatized ~f:(Set.mem heap))
-        in
-        let comment =
-          string
-            (Printf.sprintf "/* Pool-backed Grid rendering: %d chunks of up to %d. */" nchunks grain)
-        in
-        match B.parallel_grid_syntax with
-        | `Dispatch ->
-            comment ^^ hardline
-            ^^ string
-                 (Printf.sprintf "dispatch_apply((size_t)%d, DISPATCH_APPLY_AUTO, ^(size_t %s) {"
-                    nchunks chunk)
-            ^^ nest 2 (hardline ^^ decls ^^ hardline ^^ inner)
-            ^^ hardline ^^ string "});"
-        | `Openmp ->
-            comment ^^ hardline
-            ^^ string "#pragma omp parallel for schedule(static)"
-            ^^ hardline
-            ^^ string (Printf.sprintf "for (%s%s = 0; %s < %d; ++%s)" it chunk chunk nchunks chunk)
-            ^^ space
-            ^^ brace_block (decls ^^ hardline ^^ inner)
-        | `None -> assert false)
-
-  and uniform_scalar ctx ~scalar ~written prec llsc =
-    let open PPrint in
-    (* Uniform across lanes: a read of a stored node cannot equal its (index-mentioning) store
-       vector, so reject those; then render as a plain scalar (vector-scalar arithmetic splats; in
-       the packed style the scalar participates per lane). *)
-    no_written_reads ~written llsc;
-    let local_defs, sdoc = scalar ctx prec llsc in
-    if has_definitions local_defs then raise Vectorization_declined;
-    parens sdoc
-  (* The [`Vec_extensions] expression renderer shared by the elementwise ([try_vectorize]) and
-     reduction ([try_vectorize_reduce]) renderings. Emitted binding statements accumulate through
-     [emit]; [written] maps written nodes to their store index vectors — every read of a written
-     node must use that exact vector (vector semantics evaluates all lanes' loads before the store,
-     so cross-lane flow would reorder against the serial loop). *)
-
-  and vec_ext_machinery ctx ~scalar loop ~prec ~lanes ~vtyp ~written ~emit ~fresh ~need_typedef =
-    let open PPrint in
-    let vload tn idcs =
-      (* A swizzled layout breaks row-major contiguity within a row. *)
-      if (is_swizzled ctx) tn || (is_pipelined ctx) tn then raise Vectorization_declined;
-      if not ((contiguous loop) idcs) then raise Vectorization_declined;
-      check_read ~written tn idcs;
-      record_read_render ctx tn;
-      let name = fresh "vget" in
-      let offset = pp_array_offset (idcs, Lazy.force tn.Tn.dims) in
-      let store_prec = Lazy.force tn.Tn.storage_prec in
-      let load, _store = vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef in
-      emit (load ~width:lanes ~dst:name ~mem:(string (get_ident tn) ^^ brackets offset));
-      name
-    in
-    let rec vec_expr (llsc : Low_level.scalar_t) (p : Ops.prec) : PPrint.document =
-      let rounds = match llsc with Unop (Ops.Round_prec, _) -> true | _ -> false in
-      if not ((scalar_mentions loop) llsc) then (uniform_scalar ctx ~scalar) ~written prec llsc
-        (* A rounding's annotation in its slot says what it rounded to, not where it computes. *)
-      else if (not rounds) && not (Ops.equal_prec (comp_prec p) prec) then
-        raise Vectorization_declined
-      else
-        match llsc with
-        | Low_level.Get (tn, idcs) ->
-            (* Narrow storage is admissible: [vload] widens it into the compute vector. What is not
-               is a node whose arithmetic would run at another width. *)
-            if not (Ops.equal_prec (comp_prec (Lazy.force tn.Tn.storage_prec)) prec) then
-              raise Vectorization_declined;
-            string (vload tn idcs)
-        | Unop (Ops.Round_prec, (Low_level.Get (tn, idcs), t)) ->
-            (* gh-ocannl-1975: through [t]'s own storage bridge, so the lanes round as the scalar
-               remainder does. A source computing at another width stays serial: narrowing it
-               through this vector's precision would be two steps (gh-ocannl-1956). *)
-            if not (Ops.equal_prec (comp_prec (Lazy.force tn.Tn.storage_prec)) prec) then
-              raise Vectorization_declined;
-            let held = fresh "vround" and rounded = fresh "vget" in
-            let load, store = vec_bridge ~store_prec:t ~prec ~lanes ~vtyp ~need_typedef in
-            let mem = string held ^^ string "[0]" in
-            emit (string (Printf.sprintf "%s %s[%d];" (B.typ_of_prec t) held lanes));
-            emit (store ~width:lanes ~src:(vload tn idcs) ~mem);
-            emit (load ~width:lanes ~dst:rounded ~mem);
-            string rounded
-        | Binop (op, (a, pa), (b, pb)) ->
-            let inf =
-              match op with
-              | Ops.Add -> " + "
-              | Sub -> " - "
-              | Mul -> " * "
-              | Div -> " / "
-              | _ -> raise Vectorization_declined
-            in
-            (* gh-ocannl-1974: the second operand's loads are numbered and emitted first, spelled
-               (OCaml's unspecified argument evaluation, as it runs in practice). *)
-            let db = vec_expr b pb in
-            let da = vec_expr a pa in
-            parens (da ^^ string inf ^^ db)
-        | Ternop (Ops.FMA, (a, pa), (b, pb), (c, pc)) ->
-            (* Fused, matching the scalar path's [fmaf]/[fma] single rounding (the simplifier
-               synthesizes [FMA] from mul-add trees, so this is the hot case). A plain [a * b + c]
-               would be only maybe-contracted, so vector lanes could differ from the serial
-               remainder loop and twin. Operands bind to vector temps (lane-uniform ones splat
-               explicitly: vector = scalar init is invalid). *)
-            let bind llsc p =
-              let name = fresh "vfop" in
-              emit (string (vtyp ^ " " ^ name ^ " = ") ^^ vec_operand llsc p ^^ semi);
-              name
-            in
-            let na = bind a pa in
-            let nb = bind b pb in
-            let nc = bind c pc in
-            let nr = fresh "vfma" in
-            emit (string (vtyp ^ " " ^ nr ^ " = ") ^^ string nc ^^ semi);
-            emit (vec_acc_fma ~prec ~lanes ~dst:nr ~a:na ~b:nb);
-            string nr
-        | Unop (Ops.Identity, (a, pa)) -> vec_expr a pa
-        | Unop (Ops.Neg, (a, pa)) -> parens (string "-" ^^ vec_expr a pa)
-        | _ -> raise Vectorization_declined
-    and vec_operand (llsc : Low_level.scalar_t) (p : Ops.prec) : PPrint.document =
-      (* A vector-typed rendering even for lane-uniform values: initializers and builtin arguments
-         need a vector, where the implicit vector-scalar splat of binary operators does not
-         apply. *)
-      if (scalar_mentions loop) llsc then vec_expr llsc p
-      else
-        (* Bound to a scalar temp first: [vec_splat] repeats its argument per lane, and this one can
-           be a memory load. Emitted here, hence before the vector declaration the caller wraps
-           around this expression. *)
-        let sname = fresh "vunif" in
-        emit
-          (string (B.typ_of_prec prec ^ " " ^ sname ^ " = ")
-          ^^ (uniform_scalar ctx ~scalar) ~written prec llsc
-          ^^ semi);
-        vec_splat ~vtyp ~lanes sname
-    in
-    (vec_expr, vec_operand)
-  (* Explicit SIMD rendering of a [Vectorized] loop via GCC/Clang vector extensions (portable across
-     gcc/clang and AVX2/NEON; the [Vectorized]-codegen follow-up of gh-ocannl-164). The loop must
-     start at 0 and its body must be a sequence of plain [Set] statements over one floating
-     precision, with every access that mentions the loop index contiguous in it (the index appears
-     only in the last component, with coefficient 1 — the flat offset then advances by exactly 1 per
-     iteration). Index-free subexpressions render as scalars (vector-scalar arithmetic splats across
-     lanes); vector subexpressions allow [Add]/[Sub]/[Mul]/[Div]/[Neg] and fused [FMA] (matching the
-     scalar path's [fmaf]/[fma] rounding; see the note in [vec_expr]). At most one store per node,
-     and every read of a stored node must use the store's exact index vector — vector semantics
-     evaluates all lanes' loads before the store, so cross-lane flow would reorder against the
-     serial loop. The main loop advances by [lanes]; a serial remainder loop reuses [body_doc].
-     Anything else falls back to [vectorize_pragma] / serial. *)
-
-  and try_vectorize ctx ~render ({ i; from_; to_; body; _ } as loop) () : rendered_loop option =
-    let open PPrint in
-    with_speculative_reads ctx (fun () ->
-        try
-          if simd_declined ~from_ then raise Vectorization_declined;
-          let extent = to_ + 1 in
-          let stmts = Low_level.nonempty_stmts body in
-          let sets =
-            List.map stmts ~f:(function
-              | Low_level.Set { tn; idcs; llsc; _ } -> (tn, idcs, llsc)
-              | _ -> raise Vectorization_declined)
-          in
-          if List.is_empty sets then raise Vectorization_declined;
-          (* The lane geometry is keyed off the *compute* precision (gh-ocannl-517): narrow storage
-             pairs a half-width memory vector with a full-width f32 register, and the conversion
-             rides the load and the store. *)
-          let prec =
-            let tn, _, _ = List.hd_exn sets in
-            comp_prec (Lazy.force tn.Tn.storage_prec)
-          in
-          let lanes =
-            match B.vector_style with
-            | `Vec_extensions -> (
-                if not (B.vector_prec_ok prec) then raise Vectorization_declined;
-                match vec_lanes_for ~prec ~extent with
-                | Some l -> l
-                | None -> raise Vectorization_declined)
-            | `Packed_struct ->
-                let store_precs =
-                  List.map sets ~f:(fun (tn, _, _) -> Lazy.force tn.Tn.storage_prec)
-                in
-                if not (packed_prec_ok ~store_precs prec) then raise Vectorization_declined;
-                let lanes = packed_lanes prec in
-                if extent < lanes then raise Vectorization_declined;
-                lanes
-          in
-          let written = Hashtbl.create (module Int) in
-          List.iter sets ~f:(fun (tn, idcs, llsc) ->
-              let store_prec = Lazy.force tn.Tn.storage_prec in
-              if not (Ops.equal_prec (comp_prec store_prec) prec) then raise Vectorization_declined;
-              (* gh-ocannl-2412: an RNG conversion picks both its generator and its lane count from
-                 the precision it renders at ([store_precs]), so splatting a loop-invariant RNG
-                 subexpression at a widened compute precision [prec] would run the wrong generator
-                 and read past its lanes. Decline to vectorize so the serial path renders at storage
-                 precision, matching [try_vectorize_reduce]'s [Skip_accum_pinned] decline. *)
-              if Low_level.mentions_rng_conversion llsc && not (Ops.equal_prec store_prec prec) then
-                raise Vectorization_declined;
-              match Hashtbl.add written ~key:tn.Tn.uid ~data:idcs with
-              | `Ok -> ()
-              | `Duplicate -> raise Vectorization_declined);
-          let stmts_docs = ref [] in
-          let emit d = stmts_docs := d :: !stmts_docs in
-          let extra_typedefs = Hashtbl.create (module String) in
-          let need_typedef name doc = Hashtbl.set extra_typedefs ~key:name ~data:doc in
-          let fresh =
-            let ctr = ref 0 in
-            fun pfx ->
-              Int.incr ctr;
-              Printf.sprintf "%s%d__" pfx !ctr
-          in
-          let prelude, recorded_sets =
-            match B.vector_style with
-            | `Vec_extensions ->
-                let vtyp, typedef_doc = vec_ext_typ ~prec ~lanes in
-                let _vec_expr, vec_operand =
-                  (vec_ext_machinery ctx ~scalar:render.scalar loop)
-                    ~prec ~lanes ~vtyp ~written ~emit ~fresh ~need_typedef
-                in
-                let recorded_sets =
-                  List.map sets ~f:(fun (tn, idcs, llsc) ->
-                      if (is_swizzled ctx) tn || (is_pipelined ctx) tn then
-                        raise Vectorization_declined;
-                      if not ((contiguous loop) idcs) then raise Vectorization_declined;
-                      let rhs, emitted_reads =
-                        capture_stmt_reads ctx (fun () -> vec_operand llsc prec)
-                      in
-                      let vname = fresh "vset" in
-                      emit (string (vtyp ^ " " ^ vname ^ " = ") ^^ rhs ^^ semi);
-                      let store_prec = Lazy.force tn.Tn.storage_prec in
-                      let _load, store = vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef in
-                      emit
-                        (store ~width:lanes ~src:vname
-                           ~mem:
-                             (string (get_ident tn)
-                             ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))));
-                      (tn, llsc, emitted_reads))
-                in
-                ( separate hardline (typedef_doc :: registered_typedefs extra_typedefs) ^^ hardline,
-                  recorded_sets )
-            | `Packed_struct ->
-                (* GPU 128-bit packed loads/stores (gh-ocannl-463; llm.c's Packed128): the backend's
-                   aligned pack aggregate is loaded/stored via [reinterpret_cast] — one 128-bit
-                   memory transaction — while the arithmetic stays scalar in a per-lane loop over
-                   the pack's [.v] payload (per-lane [fmaf]/[fma] keeps the serial path's rounding).
-                   Sound only at provably lane-aligned offsets of device-resident buffers, hence the
-                   extra eligibility checks. [packed_prec_ok] above already established that the
-                   pack type exists. *)
-                let vtyp = B.vec_typ_of_prec ~length:lanes prec in
-                (* The flat offset must stay a lane multiple whenever the loop index is one:
-                   components before the last contribute stride multiples of [dims.(n - 1)], so the
-                   last dimension must be a lane multiple (unless the access is 1-D), and the last
-                   component's constant offset and non-index coefficients must be lane multiples.
-                   Buffer bases and pool offsets are [Ops.buffer_alignment >= 16] aligned, so
-                   lane-multiple element offsets are 16-byte-aligned addresses. *)
-                let lane_aligned tn idcs =
-                  let dims = Lazy.force tn.Tn.dims in
-                  let n = Array.length idcs in
-                  n > 0
-                  && (n = 1 || dims.(n - 1) % lanes = 0)
-                  &&
-                  match idcs.(n - 1) with
-                  | Indexing.Iterator _ -> true
-                  | Indexing.Affine { symbols; offset } ->
-                      offset % lanes = 0
-                      && List.for_all symbols ~f:(fun (c, s) ->
-                          Indexing.equal_symbol s i || c % lanes = 0)
-                  | Indexing.Fixed_idx _ | Indexing.Sub_axis | Indexing.Concat _ -> false
-                in
-                let eligible tn idcs =
-                  (contiguous loop) idcs
-                  && lane_aligned tn idcs
-                  && Poly.equal ((thread_storage ctx) tn) `Device
-                  && (not ((is_swizzled ctx) tn))
-                  && not ((is_pipelined ctx) tn)
-                in
-                let vload tn idcs =
-                  if not (eligible tn idcs) then raise Vectorization_declined;
-                  check_read ~written tn idcs;
-                  record_read_render ctx tn;
-                  let name = fresh "vget" in
-                  emit
-                    (string
-                       (Printf.sprintf "const %s %s = *reinterpret_cast<%sconst %s*>(&" vtyp name
-                          B.buffer_prefix vtyp)
-                    ^^ string (get_ident tn)
-                    ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))
-                    ^^ string ");");
-                  name
-                in
-                let lane_var = "ocannl_l__" in
-                (* One lane of the loop body, rendered by [pp_scalar]'s own operator arms
-                   ([pp_scalar_op], gh-ocannl-1295) with pack lanes as the operands that mention the
-                   loop: the same syntax hooks with the backend's widening (Metal's half [pow] and
-                   [exp]), the same integer-power helper (a [powi] in the packed main loop against a
-                   [pow] in the serial remainder would differ), projections showing their selected
-                   operand alone, and no contraction the serial path does not make (an [FMA] here is
-                   one the lowering synthesized under [fp_contract]). So packing cannot change a
-                   value. Two cases decline before reaching the shared arms: a heterogeneous
-                   operator (a [Where]'s condition, the uniform-lane extraction) keeps its operands
-                   at their own precision, which a pack of [prec] lanes cannot hold; and a pack load
-                   reads the whole pack before the lane loop, so an operand evaluated only
-                   conditionally -- a [Where] arm, the gated operand of a [Gated_second] operator --
-                   may not mention the loop, or a guarded read (possibly out of bounds, the guard's
-                   whole point) would become unconditional. Loop-free subexpressions keep rendering
-                   inline, gates and all, through [uniform_scalar]. *)
-                let rec lane_expr (llsc : Low_level.scalar_t) : PPrint.document =
-                  if not ((scalar_mentions loop) llsc) then
-                    (uniform_scalar ctx ~scalar:render.scalar) ~written prec llsc
-                  else
-                    match llsc with
-                    | Low_level.Get (tn, idcs) ->
-                        if not (Ops.equal_prec (Lazy.force tn.Tn.storage_prec) prec) then
-                          raise Vectorization_declined;
-                        string (vload tn idcs ^ ".v[" ^ lane_var ^ "]")
-                    | Binop (op, _, (b, _))
-                      when (match Ops.binop_conditionality op with
-                             | Ops.Gated_second -> true
-                             | Ops.Both_operands | Ops.Only_first | Ops.Only_second -> false)
-                           && (scalar_mentions loop) b ->
-                        raise Vectorization_declined
-                    | Binop (op, _, _) when not (Ops.is_homogeneous_prec_binop op) ->
-                        raise Vectorization_declined
-                    | Unop (op, _) when not (Ops.is_homogeneous_prec_unop op) ->
-                        raise Vectorization_declined
-                    | Ternop (op, _, _, _) when not (Ops.is_homogeneous_prec_ternop op) ->
-                        raise Vectorization_declined
-                    | Binop _ | Unop _ | Ternop _ ->
-                        let _no_defs, doc =
-                          pp_scalar_op ~serial_loop_kernel:ctx.serial_loop_kernel
-                            ~capture_reads:(capture_expr_reads ctx) ~operand:lane_operand prec llsc
-                        in
-                        doc
-                    | Local_scope _ | Get_local _ | Get_merge_buffer _ | Get_dynamic _
-                    | Embed_index _ | Constant _ | Constant_bits _ ->
-                        (* [Embed_index] of the loop would need the lane's own index, not the
-                           pack's. *)
-                        raise Vectorization_declined
-                and lane_operand p llsc =
-                  (* Every operator reaching [pp_scalar_op] here is homogeneous, so it asks for its
-                     operands at [prec]: anything else would be a pack of the wrong width. *)
-                  if not (Ops.equal_prec p prec) then raise Vectorization_declined;
-                  ([], lane_expr llsc)
-                in
-                let recorded_sets =
-                  List.map sets ~f:(fun (tn, idcs, llsc) ->
-                      if not (eligible tn idcs) then raise Vectorization_declined;
-                      let rhs, emitted_reads = capture_stmt_reads ctx (fun () -> lane_expr llsc) in
-                      let vname = fresh "vset" in
-                      emit (string (vtyp ^ " " ^ vname ^ ";"));
-                      emit
-                        (string
-                           (Printf.sprintf "for (int %s = 0; %s < %d; ++%s) { %s.v[%s] = " lane_var
-                              lane_var lanes lane_var vname lane_var)
-                        ^^ rhs ^^ string "; }");
-                      emit
-                        (string (Printf.sprintf "*reinterpret_cast<%s%s*>(&" B.buffer_prefix vtyp)
-                        ^^ string (get_ident tn)
-                        ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))
-                        ^^ string (") = " ^ vname ^ ";"));
-                      (tn, llsc, emitted_reads))
-                in
-                (empty, recorded_sets)
-          in
-          let ivar = symbol_ident i in
-          let body_vec = separate hardline (List.rev !stmts_docs) in
-          note_vector_width ctx ~prec ~lanes;
-          Some
-            (render_loop ctx loop
-               (Render_simd_elementwise { lanes })
-               (fun () ->
-                 List.iter recorded_sets ~f:(fun (tn, llsc, emitted_reads) ->
-                     record_classified_store ctx ~tn ~reads:(reads_of_uids emitted_reads) llsc);
-                 string
-                   (Printf.sprintf "{ /* Vectorized rendering: %d lanes of %s. */" lanes
-                      (B.typ_of_prec prec))
-                 ^^ nest 2
-                      (hardline ^^ prelude ^^ simd_counter_decl ivar ^^ hardline
-                      ^^ string
-                           (Printf.sprintf "for (; %s + %d <= %d; %s += %d) {" ivar lanes extent
-                              ivar lanes)
-                      ^^ nest 2 (hardline ^^ body_vec)
-                      ^^ hardline ^^ string "}" ^^ hardline
-                      ^^ simd_tail_loop ~ivar ~to_ ((body_doc ctx ~render loop) ()))
-                 ^^ hardline ^^ string "}"))
-        with Vectorization_declined -> None)
-  (* SIMD reduction rendering of a [Vectorized] accumulation loop (gh-ocannl-468; ggml's
-     [ggml_vec_dot_f32] pattern, ggml/src/ggml-cpu/vec.h). A recognized accumulation body [acc[idcs]
-     = op(acc[idcs], contrib(i))] renders as a 1×[chains] grid of independent vector accumulator
-     registers — splitting the loop-carried dependency into [chains * lanes] independent chains is
-     exactly the strict-FP reassociation the [Vectorized] retype licenses — updated in a fused main
-     loop advancing by [chains * lanes], then folded register-wise, lane-wise, and finally into the
-     accumulator cell; a serial tail loop reuses the scalar body. [chains] defaults to 4 (ggml's
-     [GGML_F32_ARR]: enough independent chains to cover the FMA latency-throughput gap), halved
-     until the first-block initialization fits the extent. Initializing the chains from the first
-     [chains] blocks of contributions avoids needing an identity constant, so [Max]/[Min] reductions
-     work unchanged. [`Vec_extensions] only: on GPU backends reductions parallelize via
-     [Workgroup_reduce] warp shuffles instead, and a bailed-out accumulation falls back to a plain
-     serial loop (never to [vectorize_pragma], which would assert iteration independence). *)
-
-  and try_vectorize_reduce ctx ~render ({ i; from_; to_; body; _ } as loop) () :
-      rendered_loop option =
-    let open PPrint in
-    with_speculative_reads ctx (fun () ->
-        try
-          (match B.vector_style with
-          | `Vec_extensions -> ()
-          | `Packed_struct -> raise Vectorization_declined);
-          if simd_declined ~from_ then raise Vectorization_declined;
-          (* Two accumulator targets: a memory cell (the ordinary form), or the scope LOCAL of a
-             widened reduction (gh-ocannl-639: the loop sits inside the accumulator's [Local_scope],
-             its update is a [Set_local] — recognizing it here is what lets a vectorized inner
-             reduction axis keep the whole nest's compute-precision residency, its chains folding
-             into the local with no storage round-trip at all). *)
-          let acc_target, op, contrib, decided =
-            match statement_accumulation ((decide_accum_width ctx loop) ()) with
-            | Some sa ->
-                (* gh-ocannl-754: the chains hold the accumulator across the level, so the grid may
-                   take the statement only where the shared decision lets the serial rendering
-                   localize it — or where the residency is the storage width and the decline changes
-                   nothing. A pinned body at a wider residency (an RNG-bearing contribution on a
-                   widening backend) bails to the serial fallback, which keeps the per-step
-                   narrowing the pin asks for. *)
-                (match sa.sa_pinned with
-                | None -> ()
-                | Some Skip_accum_pinned ->
-                    if not (residency_is_storage sa.sa_tn) then raise Vectorization_declined
-                | Some (Skip_debug_logging | Skip_dead_level) -> raise Vectorization_declined);
-                (`Cell (sa.sa_tn, sa.sa_idcs), sa.sa_op, sa.sa_contrib, Some sa)
-            | None -> (
-                match Low_level.nonempty_stmts body with
-                | [ Low_level.Set_local (id, llsc) ] -> (
-                    match Low_level.accum_local_update_parts ~id llsc with
-                    | Some (op, contrib) -> (`Local id, op, contrib, None)
-                    | None -> raise Vectorization_declined)
-                | _ -> raise Vectorization_declined)
-          in
-          let prec =
-            match acc_target with
-            | `Cell (tn, _) ->
-                let store_prec = Lazy.force tn.Tn.storage_prec in
-                let p = comp_prec store_prec in
-                (* The chains and the direct-cell fold hold the accumulator at [p], so the
-                   direct-cell form honors the accumulator-width contract only where [p] IS the
-                   residency. Under [Fp16_wide] with [narrow_compute_f32 = false] on a native-fp16
-                   target, [acc_prec] resolves an f16 cell to f32 while [comp_prec] stays half —
-                   half register chains would round narrowly while the serial schedule localizes at
-                   f32 (Codex P1 round 2 on staging PR #477). Bail: the dispatch then reaches
-                   [try_localize_serial_reduce], whose scope carries [acc_prec]. The [Vectorized]
-                   level rides into the scope and this rendering is attempted again on the [`Local]
-                   target at the residency, but [vec_expr]'s compute-width gates decline the
-                   contribution there too (its operands' own compute width is half), so this policy
-                   corner renders the localized SERIAL form — width-correct, SIMD forfeited;
-                   [accum_width.ml]'s vec leg pins that outcome. *)
-                if not (Ops.equal_prec (acc_prec store_prec) p) then raise Vectorization_declined;
-                p
-            | `Local id -> (scope_prec_of ctx) id
-          in
-          if not (B.vector_prec_ok prec) then raise Vectorization_declined;
-          (* A loop-invariant contribution deserves strength reduction, not chains. *)
-          if not ((scalar_mentions loop) contrib) then raise Vectorization_declined;
-          let extent = to_ + 1 in
-          (* Not [vec_lanes_for]: this rendering pays a horizontal fold as long as the lane count,
-             so the width is ranked against the update-plus-epilogue cost — see
-             {!Backend_intf.simd_reduce_lanes_for}. *)
-          let lanes =
-            match
-              simd_reduce_lanes_for ~vector_bytes:B.vector_file.bytes
-                ~elt_bytes:(Ops.prec_in_bytes prec) ~extent
-            with
-            | Some l -> l
-            | None -> raise Vectorization_declined
-          in
-          let chains = simd_reduce_chains ~lanes ~extent in
-          let step = chains * lanes in
-          let vtyp, typedef_doc = vec_ext_typ ~prec ~lanes in
-          let extra_typedefs = Hashtbl.create (module String) in
-          let need_typedef name doc = Hashtbl.set extra_typedefs ~key:name ~data:doc in
-          (* The accumulator is not vector-loaded ([contrib] cannot touch it, per the recognizer),
-             so nothing is [written] from the vector expressions' viewpoint. *)
-          let written = Hashtbl.create (module Int) in
-          let stmts_docs = ref [] in
-          let emit d = stmts_docs := d :: !stmts_docs in
-          let take () =
-            let docs = List.rev !stmts_docs in
-            stmts_docs := [];
-            docs
-          in
-          let fresh =
-            let ctr = ref 0 in
-            fun pfx ->
-              Int.incr ctr;
-              Printf.sprintf "%s%d__" pfx !ctr
-          in
-          let _vec_expr, vec_operand =
-            (vec_ext_machinery ctx ~scalar:render.scalar loop)
-              ~prec ~lanes ~vtyp ~written ~emit ~fresh ~need_typedef
-          in
-          (* Chain [c] consumes the flat-offset window shifted by [c * lanes]: under the contiguity
-             rule the shift is a constant added to each access's last (loop-index) component. *)
-          let shift_idx ~by (idx : Indexing.axis_index) =
-            match idx with
-            | Indexing.Iterator s when Indexing.equal_symbol s i ->
-                Indexing.affine ~symbols:[ (1, s) ] ~offset:by
-            | Indexing.Affine { symbols; offset }
-              when List.exists symbols ~f:(fun (_, s) -> Indexing.equal_symbol s i) ->
-                Indexing.affine ~symbols ~offset:(offset + by)
-            | _ -> idx
-          in
-          let rec shift ~by (llsc : Low_level.scalar_t) : Low_level.scalar_t =
-            if by = 0 then llsc
-            else
-              match llsc with
-              | Low_level.Get (tn, idcs) -> Low_level.Get (tn, Array.map idcs ~f:(shift_idx ~by))
-              | Binop (op, (a, pa), (b, pb)) -> Binop (op, (shift ~by a, pa), (shift ~by b, pb))
-              | Ternop (op, (a, pa), (b, pb), (c, pc)) ->
-                  Ternop (op, (shift ~by a, pa), (shift ~by b, pb), (shift ~by c, pc))
-              | Unop (op, (a, pa)) -> Unop (op, (shift ~by a, pa))
-              (* Any other index-mentioning form bails inside [vec_ext_machinery]. *)
-              | _ -> llsc
-          in
-          let ivar = symbol_ident i in
-          let grid = vec_acc_grid ~prefix:("vred_" ^ ivar) ~rows:1 ~cols:chains in
-          let acc_regs = grid.(0) in
-          let (init_docs, update_docs, folds, tail_body, store), emitted_reads =
-            let render_body () =
-              (* Chain initialization from the first [chains] blocks, read at [i = 0]. *)
-              Array.iteri acc_regs ~f:(fun c name ->
-                  let rhs = vec_operand (shift ~by:(c * lanes) contrib) prec in
-                  emit (string (vtyp ^ " " ^ name ^ " = ") ^^ rhs ^^ semi));
-              let init_docs = take () in
-              (* The fused main-loop body: one independent update per chain. *)
-              Array.iteri acc_regs ~f:(fun c name ->
-                  match (op, contrib) with
-                  | Ops.Add, Low_level.Binop (Ops.Mul, (a, pa), (b, pb)) ->
-                      (* The dot-product case (also reached from the recognizer's FMA form):
-                         fused-multiply-accumulate straight into the chain register. *)
-                      let bind llsc p =
-                        let nm = fresh "vfop" in
-                        emit
-                          (string (vtyp ^ " " ^ nm ^ " = ")
-                          ^^ vec_operand (shift ~by:(c * lanes) llsc) p
-                          ^^ semi);
-                        nm
-                      in
-                      let na = bind a pa in
-                      let nb = bind b pb in
-                      emit (vec_acc_fma ~prec ~lanes ~dst:name ~a:na ~b:nb)
-                  | _ ->
-                      let nm = fresh "vsrc" in
-                      emit
-                        (string (vtyp ^ " " ^ nm ^ " = ")
-                        ^^ vec_operand (shift ~by:(c * lanes) contrib) prec
-                        ^^ semi);
-                      emit (vec_acc_combine ~prec ~lanes ~op ~dst:name ~src:nm));
-              let update_docs = take () in
-              let total = "vred_total_" ^ ivar ^ "__" in
-              (* The accumulator cell itself stays at its storage precision: the fold reads it
-                 widened and narrows the combined value once, exactly as the scalar path's [Set]
-                 does (gh-ocannl-517); a scope-local target is already at [prec] and takes the
-                 combined value with no conversion. The scalar REMAINDER (a non-multiple extent's
-                 tail) folds into the compute-precision [total] BEFORE that single store
-                 (gh-ocannl-639): the original per-step body would narrow the vector partial mid-way
-                 and then narrow again per tail step, splitting this rendering from the widened
-                 serial baseline on exactly the non-dividing extents. *)
-              let folds =
-                vec_acc_grid_fold ~prec ~lanes ~op grid
-                @ vec_acc_lane_fold ~prec ~lanes ~op ~vname:acc_regs.(0) ~out:total
-              in
-              let tail_roots, tail_defs, tail_update =
-                match (op, contrib) with
-                | Ops.Add, Low_level.Binop (Ops.Mul, (a, _), (b, _)) ->
-                    (* Mirror the widened serial baseline's fused update ([pp_scalar]'s homogeneous
-                       FMA), or the tail's mul-then-add would round differently from the serial
-                       candidate's fmaf on the same steps. *)
-                    let da, ea = render.scalar ctx prec a in
-                    let db, eb = render.scalar ctx prec b in
-                    ( [ (prec, a); (prec, b) ],
-                      da @ db,
-                      string total ^^ string " = "
-                      ^^ B.ternop_syntax prec Ops.FMA ea eb (string total)
-                      ^^ semi )
-                | _ ->
-                    let dc, ec = render.scalar ctx prec contrib in
-                    ( [ (prec, contrib) ],
-                      dc,
-                      string total ^^ string " = "
-                      ^^ B.binop_syntax prec op (string total) ec
-                      ^^ semi )
-              in
-              let tail_body =
-                pp_local_defs ctx ~check:(None, tail_roots) tail_defs ^^ tail_update
-              in
-              let store =
-                match acc_target with
-                | `Cell (tn, idcs) ->
-                    let store_prec = Lazy.force tn.Tn.storage_prec in
-                    let widen = B.convert_precision ~from:store_prec ~to_:prec in
-                    let narrow = B.convert_precision ~from:prec ~to_:store_prec in
-                    let cell () =
-                      string (get_ident tn)
-                      ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))
-                    in
-                    cell () ^^ string " = "
-                    ^^ wrap_conversion narrow
-                         (B.binop_syntax prec op (wrap_conversion widen (cell ())) (string total))
-                    ^^ semi
-                | `Local id ->
-                    let update =
-                      pp_scope_id id ^^ string " = "
-                      ^^ B.binop_syntax prec op (pp_scope_id id) (string total)
-                      ^^ semi
-                    in
-                    update ^^ touched_epilogue ctx id
-              in
-              (init_docs, update_docs, folds, tail_body, store)
-            in
-            match acc_target with
-            | `Cell _ -> capture_stmt_reads ctx render_body
-            | `Local _ -> (render_body (), [])
-          in
-          (* Past every bail-out: the grid renders, and the census says which decision it took its
-             width from. A scope-local target sits inside a scope that was censused when it was
-             minted, so it records nothing here. *)
-          Option.iter decided ~f:(fun sa -> (record_peel_site ctx loop) (width_site sa));
-          note_vector_width ctx ~prec ~lanes;
-          let target = match acc_target with `Cell _ -> `Cell | `Local _ -> `Local in
-          Some
-            (render_loop ctx loop
-               (Render_simd_reduce { target; lanes; chains })
-               (fun () ->
-                 (match acc_target with
-                 | `Cell (tn, _) ->
-                     let reads =
-                       if !(ctx.render_census_enabled) then
-                         reads_of_uids (tn.Tn.uid :: emitted_reads)
-                       else []
-                     in
-                     record_store_render ctx tn ~reads Store_simd_epilogue
-                 | `Local _ -> ());
-                 string
-                   (Printf.sprintf
-                      "{ /* Vectorized reduction rendering: %d chain(s) of %d lanes of %s. */"
-                      chains lanes (B.typ_of_prec prec))
-                 ^^ nest 2
-                      (hardline
-                      ^^ separate hardline (typedef_doc :: registered_typedefs extra_typedefs)
-                      ^^ hardline ^^ simd_counter_decl ivar ^^ hardline
-                      ^^ separate hardline init_docs ^^ hardline
-                      ^^ string
-                           (Printf.sprintf "for (%s = %d; %s + %d <= %d; %s += %d) {" ivar step ivar
-                              step extent ivar step)
-                      ^^ nest 2 (hardline ^^ separate hardline update_docs)
-                      ^^ hardline ^^ string "}" ^^ hardline ^^ separate hardline folds ^^ hardline
-                      ^^ simd_tail_loop ~ivar ~to_ tail_body
-                      ^^ hardline ^^ store)
-                 ^^ hardline ^^ string "}"))
-        with Vectorization_declined -> None)
-
-  (* The lane all-reduce (gh-ocannl-1124): a [Workgroup_reduce] loop whose body is ONE accumulation
-     into the fused attention backward's [dp] scope local ({!Online_softmax.reassociable_local}),
-     [for e { dp := dp op contrib(e) }] -- the default GPU schedule retypes that preamble reduction
-     so, beside a lane loop of the same extent. The provenance, not the local target, is the marker:
-     an explicitly staged reduction may bind a [Workgroup_reduce] loop over a thread-private local
-     to leave each lane its own partial for a later staged tree, and it keeps the hardware binding
-     it always had. A scope local is thread-private, so the loop's serial meaning is that EVERY
-     thread ends holding [acc op (the whole reduction)]; this is the lane-uniform result contract,
-     and both renderings below honour it:
-
-     - the butterfly: each lane computes the contribution at its own index (the loop's symbol bound
-     to the workgroup's [.x] register, the slot it shares with the output lanes -- no lane axis of
-     its own), the [ocannl_shfl_xor] tree over [warp_shuffle_stages] leaves the total in every lane
-     (an XOR butterfly is an all-reduce: after the last stage each lane holds the combination of
-     every lane), and every lane folds it into its local. At one simdgroup ([extent = warp_size]):
-     no shared memory and no barrier, so no scratch can be overwritten early and no inactive lane
-     can miss a barrier. Across [k > 1] whole simdgroups (gh-ocannl-1168): lane 0 of each simdgroup
-     stores its butterfly total into a [k]-slot workgroup-shared array, a barrier, every lane reads
-     all [k] slots and combines them in slot order (the same order in every lane, so every lane
-     holds the bitwise-same total, as the butterfly's lanes do), and a SECOND barrier before the
-     local is updated, so the next execution of this reduction -- the next pair of the serial loop
-     around it -- cannot overwrite a slot some lane has not read yet. Every lane of the workgroup
-     reaches both barriers: the loop is the whole [.x] dimension (no launch guard), the workgroup
-     has no other dimension, and no workgroup loop or lane-dependent [If] encloses it -- each
-     condition reads only constants and index symbols no workgroup loop binds, never a scope local
-     or memory, which could carry a lane-dependent value ([Low_level.lane_all_reduce_sites]; the
-     lane geometry places it in the lane-uniform preamble, a sibling of the lane loop). A site
-     failing that renders serially in every lane, whatever its width. Taken when the loop spans
-     whole simdgroups, is the whole [.x] workgroup dimension (so every lane of each simdgroup
-     reaches every shuffle), sits at slot 0 with a bound register, and the local resides at f32/f64
-     (the precisions [ocannl_shfl_xor] is overloaded at); past one simdgroup also when the backend
-     has barriers and workgroup-shared declarations and the workgroup is one-dimensional ([.x]
-     alone: the slots are indexed by simdgroup along [.x]). Reassociation is the [Workgroup_reduce]
-     annotation's license.
-
-     - otherwise the plain serial loop, in every lane: a partial simdgroup (the shuffle would read
-     lanes outside the reduction), a backend without shuffles (cc), a workgroup with a second
-     dimension, a site under lane-dependent control, a narrow residency, or a logged run. Binding
-     the index like a [Workgroup] axis instead would leave each lane its own term only -- wrong for
-     this local, every reader of which wants the whole sum -- which is why this arm owns it and
-     never falls through to the binding.
-
-     [None] for any other body or local: those keep [try_warp_reduce]'s cell-target rendering and
-     its fallbacks, the hardware binding among them. *)
-  and try_lane_all_reduce ctx ~render ({ i; from_; to_; body; _ } as loop) () : rendered_loop option
-      =
-    let open PPrint in
-    let extent = to_ - from_ + 1 in
-    let stmts = Low_level.strip_launch_guard ~index:i ~extent body in
-    match stmts with
-    | [ Low_level.Set_local (id, llsc) ] when Online_softmax.reassociable_local id.Low_level.tn -> (
-        match Low_level.accum_local_update_parts ~id llsc with
-        | None -> None
-        | Some (op, contrib) ->
-            let prec = (scope_prec_of ctx) id in
-            let axis = find_hardware_axis ctx i in
-            let slot_max = workgroup_x_extent ctx.current_hardware_axes in
-            let register =
-              match axis with Some a when a.Low_level.ha_slot = 0 -> bound_register a | _ -> None
-            in
-            let shuffle =
-              match (register, prec) with
-              | Some reg, (Ops.Single_prec _ | Ops.Double_prec _)
-                when B.warp_size > 1 && from_ = 0
-                     && extent % B.warp_size = 0
-                     && extent = slot_max
-                     && not (Utils.debug_log_from_routines ()) ->
-                  let num_warps = extent / B.warp_size in
-                  (* Past one simdgroup: the backend half and the structural half of the one
-                     predicate the schedule's memory estimate reads too
-                     ([Low_level.inserted_collectives] derives [Lane_all_reduce_partials] from
-                     [lane_all_reduce_sites]' [lar_cross_simdgroup] for multi-warp extents). *)
-                  let cross_simdgroup () =
-                    (codegen_capabilities (module B)).lane_all_reduce_workgroup_bytes ~extent ~prec
-                    = num_warps * Ops.prec_in_bytes prec
-                    && List.exists (Lazy.force ctx.inserted_collectives) ~f:(fun ic ->
-                        Indexing.equal_symbol ic.Low_level.ic_index i
-                        && Low_level.equal_inserted_collective_form ic.Low_level.ic_form
-                             Low_level.Lane_all_reduce_partials
-                        && ic.Low_level.ic_uniform)
-                  in
-                  (* Within one simdgroup: every lane of the warp must reach the shuffles
-                     (gh-ocannl-1334), the question [Low_level.inserted_collectives] answers by
-                     listing the butterfly only where it holds -- the listing the validator
-                     reads. *)
-                  let butterfly () =
-                    List.exists (Lazy.force ctx.inserted_collectives) ~f:(fun ic ->
-                        Indexing.equal_symbol ic.Low_level.ic_index i
-                        && Low_level.equal_inserted_collective_form ic.Low_level.ic_form
-                             Low_level.Lane_all_reduce_butterfly
-                        && ic.Low_level.ic_uniform)
-                  in
-                  if (num_warps = 1 && butterfly ()) || (num_warps > 1 && cross_simdgroup ()) then
-                    Some (reg, num_warps)
-                  else None
-              | _ -> None
-            in
-            Some
-              (match shuffle with
-              | None -> (serial_loop ctx ~render loop) ()
-              | Some (reg, num_warps) ->
-                  render_loop ctx loop
-                    (Render_lane_all_reduce { warps = num_warps })
-                    (fun () ->
-                      let ident = symbol_ident i in
-                      let ctyp = B.typ_of_prec prec in
-                      let vname = derived_name (fst lane_reduce_derivations) ident in
-                      let combine a b = B.binop_syntax prec op a b in
-                      let local_defs, contrib_doc = render.scalar ctx prec contrib in
-                      let local_defs =
-                        pp_local_defs ctx ~check:(None, [ (prec, contrib) ]) local_defs
-                      in
-                      (* Past one simdgroup: the partials through workgroup-shared memory, between
-                         the two barriers every lane reaches (see the comment above). *)
-                      let across_simdgroups =
-                        if num_warps = 1 then empty
-                        else
-                          let pname = derived_name (snd lane_reduce_derivations) ident in
-                          stage_warp_partials ~ident ~ctyp ~vname ~pname ~num_warps
-                          ^^ string (Printf.sprintf "%s = %s[0];" vname pname)
-                          ^^ concat
-                               (List.map (List.range 1 num_warps) ~f:(fun w ->
-                                    hardline
-                                    ^^ string (vname ^ " = ")
-                                    ^^ combine (string vname)
-                                         (string (Printf.sprintf "%s[%d]" pname w))
-                                    ^^ semi))
-                          ^^ hardline ^^ workgroup_barrier () ^^ hardline
-                      in
-                      warp_shuffle_block
-                        ~header:
-                          (Printf.sprintf
-                             "{ /* Workgroup_reduce lane all-reduce into a scope local: extent %d \
-                              = %s; the total lands in every lane. */"
-                             extent
-                             (if num_warps = 1 then "one simdgroup"
-                              else Printf.sprintf "%d simdgroups of %d" num_warps B.warp_size))
-                        ~i ~reg ~ctyp ~vname ~combine ~local_defs ~contrib_doc
-                        (across_simdgroups ^^ pp_scope_id id ^^ string " = "
-                        ^^ combine (pp_scope_id id) (string vname)
-                        ^^ semi ^^ touched_epilogue ctx id))))
-    | _ -> None
-  (* Warp-shuffle rendering of a [Workgroup_reduce] accumulation loop (gh-ocannl-462; llm.c's
-     [warpReduceSum] / [blockReduce] idiom, llmc/cuda_utils.cuh). Recognizes a body that is a single
-     accumulation statement [acc[idcs] = op(acc[idcs], contrib)] (or its FMA form [acc = FMA(a, b,
-     acc)]) where [idcs] does not mention the loop index and [op] is an associative-commutative
-     reduction — such a body IS the loop's serial meaning, so backends without shuffle support
-     ([warp_size = 0]) render it with the ordinary fallbacks. With shuffle support the loop renders
-     as: every thread computes its contribution, a log2(warp) [ocannl_shfl_xor] tree reduces within
-     each warp, then (for multi-warp extents) lane 0 of each warp stages one value in a
-     workgroup-shared slot, a barrier, and the first warp shuffle-reduces the per-warp partials —
-     thread 0 finally folds the total into the accumulator (reassociation is the annotation's
-     license, like [Vectorized]). This halves the shared-memory traffic and barrier count of the
-     explicitly staged tree, which remains supported: unrecognized bodies keep the [Workgroup]-style
-     hardware binding and their own staging and barriers.
-
-     The multi-warp phase needs no identity constant: [num_warps] must be a power of two, and XOR
-     with offsets [< num_warps] maps lanes [< num_warps] onto themselves, so the garbage held by
-     lanes [>= num_warps] never mixes into the reduced prefix.
-
-     A recognized accumulation that cannot be rendered (extent not covering whole warps, reduce axis
-     not at workgroup slot 0, ...) raises: binding the index like a plain [Workgroup] axis would
-     make every thread race the read-modify-write. *)
-
-  and try_warp_reduce ctx ~render ({ i; from_; to_; body; _ } as loop) () : rendered_loop option =
-    let open PPrint in
-    if B.warp_size <= 0 then None
-    else
-      let extent = to_ - from_ + 1 in
-      (* When this loop's extent is smaller than its slot's launch dimension,
-         [guard_annotated_extents] has already wrapped the body in the synthetic launch guard [If (i
-         < extent)]. Strip exactly that shape via {!Low_level.strip_launch_guard} — it is vacuous
-         with respect to the loop's own iteration space — so a guarded accumulation is still
-         recognized, and then rejected by the extent-coverage check below, instead of silently
-         racing under the hardware-binding fallback (PR #119 review). *)
-      let stmts = Low_level.strip_launch_guard ~index:i ~extent body in
-      let failure_detail msg =
-        "C_syntax.pp_ll: Workgroup_reduce loop " ^ symbol_ident i
-        ^ " is a recognized accumulation, but the warp-shuffle rendering requires " ^ msg
-        ^ " (a plain hardware binding would race the accumulator update)"
-      in
-      let fail msg = invalid_arg (failure_detail msg) in
-      let decision = (decide_accum_width ctx loop) ~body:(Low_level.unflat_lines stmts) () in
-      match statement_accumulation decision with
-      | None -> (
-          match decision with
-          | Accum_base { verdict = { guards = []; _ }; _ } ->
-              (* The shared decision found an accumulation into a cell every lane shares — a nest of
-                 levels below this one, or a schedule-minted scope — with no guard selecting among
-                 the lanes. The shuffle cannot render it, and binding the index would have every
-                 lane read-modify-write the one cell; before gh-ocannl-754 this fell through to that
-                 binding silently. *)
-              raise
-                (Schedule_outcome.Cause_at
-                   ( Backend_codegen,
-                     Illegal_schedule
-                       {
-                         check = "warp_shuffle_nested_accumulation";
-                         detail =
-                           failure_detail
-                             "a single accumulation statement as its body: the accumulation found \
-                              under this level (a nest of inner levels, or a schedule-minted \
-                              scope) is one the shuffle cannot render, and it is unguarded, so \
-                              every lane would update the same cell";
-                       } ))
-          | Accum_base _ | Accum_not_a_nest _ ->
-              (* Not an accumulation the shuffle owns. The hardware binding is the correct rendering
-                 of an explicitly staged tree (per-lane cells, lane-pinned final store) and of a
-                 per-lane update — and a silent race for a body that stores to a cell the lanes
-                 share: a level with a sibling statement, a data-dependent guard, or an inner nest,
-                 which the peel refuses as [Accum_not_a_nest] and which fell through to the binding
-                 until gh-ocannl-950. The binding is what makes the lane a thread, so the binding's
-                 legality question is asked here, of this lane alone (the kernel's other bound axes
-                 were judged before rendering): does every store under the level separate it
-                 ([Low_level.unseparated_thread_write], gh-ocannl-959)? *)
-              (match find_hardware_axis ctx i with
-              | Some a when Option.is_some (bound_register a) ->
-                  (refuse_unseparated_thread_write ctx)
-                    ~site:
-                      ("C_syntax.pp_ll: Workgroup_reduce loop " ^ symbol_ident i
-                     ^ " binds the lane index (its body is not a single accumulation the warp \
-                        shuffle can render: a sibling statement, a guard, or an inner nest), and \
-                        under that binding the kernel")
-                    ~deferred:
-                      (List.filter ctx.current_deferred_lanes ~f:(Fn.non (Indexing.equal_symbol i)))
-              | _ -> ());
-              None)
-      | Some ({ sa_tn = tn; sa_idcs = idcs; sa_op = op; sa_contrib = contrib; _ } as sa) ->
-          let warp = B.warp_size in
-          assert (warp > 1 && Int.is_pow2 warp);
-          (* gh-ocannl-682: the shuffle stages the accumulator at the backend's accumulator
-             RESIDENCY ([acc_prec], gh-ocannl-663), not at the node's storage precision — the same
-             residency every serial-rendered form of a recognized accumulation holds
-             (gh-ocannl-639), so a [Workgroup_reduce] retype does not change the width a reduction
-             accumulates at. [vname], the per-warp staging slots and the shuffle stages all live at
-             [prec]; the narrow cell is read widened and written narrowed once, in [fold_total]. The
-             gate is on the RESIDENCY, not on storage: where a backend's accumulators stay narrow
-             (f16 under the default policy everywhere, and bf16 on HIP and Metal under [Bf16_narrow]
-             — their defaults resolve wide since gh-ocannl-1051 and gh-ocannl-2029) there is no
-             wider value to shuffle and no [ocannl_shfl_xor] overload to shuffle it with, so those
-             keep the loud refusal rather than gaining an untested narrow-shuffle path. *)
-          let store_prec = Lazy.force tn.Tn.storage_prec in
-          let prec = acc_prec store_prec in
-          (match prec with
-          | Ops.Single_prec _ | Ops.Double_prec _ -> ()
-          | _ ->
-              fail
-                (Printf.sprintf
-                   "a single- or double-precision accumulator residency (accum_prec resolves %s \
-                    storage to %s)"
-                   (Ops.prec_string store_prec) (Ops.prec_string prec)));
-          (* gh-ocannl-754: the shuffle may widen only where the serial rendering widens, and the
-             shared decision is what says so. gh-ocannl-682's storage pin — an RNG-bearing update
-             keeps a storage-width accumulator in every rendering of its level — is one of the
-             shared decision's declines ([Low_level.decide_accum_width]'s [Skip_accum_pinned],
-             gh-ocannl-1151). An RNG conversion picks both its result type and which random bits it
-             consumes from the precision it renders at (gh-ocannl-517), so the serial rendering
-             accumulates such an update directly in the narrow cell, narrowing on EVERY iteration; a
-             rendering that instead accumulated the whole reduction at [accum_prec] and narrowed
-             once would change the accumulator's WIDTH, not merely the association. So a
-             storage-pinned statement is refused only where the residency is actually wider: at
-             f32/f64 storage, and on every backend that does not widen, the two coincide, and such a
-             reduction shuffles exactly as it did before gh-ocannl-682. *)
-          (match sa.sa_pinned with
-          | None -> ()
-          | Some Skip_debug_logging -> fail "debug_log_from_routines to be disabled"
-          | Some Skip_dead_level -> fail "a live extent (the level is dead: to_ < from_)"
-          | Some Skip_accum_pinned ->
-              if not (residency_is_storage tn) then
-                fail
-                  (Printf.sprintf
-                     "a contribution free of RNG conversions when the accumulator residency (%s) \
-                      is wider than storage (%s): the serial rendering of an RNG-bearing \
-                      accumulation declines localization and narrows its accumulator every \
-                      iteration, so shuffling this one at the residency would change the \
-                      accumulation width rather than only its association"
-                     (Ops.prec_string prec) (Ops.prec_string store_prec)));
-          if extent % warp <> 0 then
-            fail
-              (Printf.sprintf "the extent (%d) to be a multiple of the warp size (%d)" extent warp);
-          let num_warps = extent / warp in
-          let axes = ctx.current_hardware_axes in
-          if (hardware_axis_exn ctx i).Low_level.ha_slot <> 0 then
-            fail "the reduce axis at workgroup slot 0 (warp lanes are consecutive .x threads)";
-          if extent <> workgroup_x_extent axes then
-            fail
-              "the extent to cover the whole workgroup .x dimension (a smaller sibling extent \
-               would diverge the shuffles)";
-          let reg =
-            match B.hardware_index ~kind:`Workgroup ~slot:0 with
-            | Some reg -> reg
-            | None -> fail "the backend to bind workgroup slot 0"
-          in
-          if num_warps > 1 then (
-            if not (Int.is_pow2 num_warps) then
-              fail "a power-of-two number of warps (for the identity-free second phase)";
-            if num_warps > warp then fail "at most warp-size warps (one second-phase slot per warp)";
-            if serial_workgroup_lowering then fail "barrier and workgroup-shared support";
-            if
-              List.exists axes ~f:(fun a ->
-                  match a.Low_level.ha_kind with
-                  | `Workgroup -> not (Indexing.equal_symbol a.Low_level.ha_index i)
-                  | `Grid -> false)
-            then
-              fail
-                "the reduce axis to be the only workgroup axis (the per-warp staging slots are not \
-                 replicated per sibling workgroup thread)");
-          (* gh-ocannl-1238 / gh-ocannl-1334: every lane the collectives below span must reach them
-             -- past one warp every lane of the workgroup the two barriers, within one every lane of
-             the warp the shuffles. The notion of which statements insert a lane collective, and
-             whether control uniform across its lanes reaches them, is
-             [Low_level.inserted_collectives]' -- the one [validate_parallel] refused a divergent
-             entry by before rendering began. Asked again here, so this rendering emits a collective
-             only where that notion lists it: a site it does not list means the two recognizers
-             drifted apart, and the validator never saw this collective. *)
-          (let form, what =
-             if num_warps > 1 then (Low_level.Warp_reduce_partials, "multi-warp")
-             else (Low_level.Warp_reduce_shuffle, "single-warp")
-           in
-           match
-             List.filter (Lazy.force ctx.inserted_collectives) ~f:(fun ic ->
-                 Indexing.equal_symbol ic.Low_level.ic_index i
-                 && Low_level.equal_inserted_collective_form ic.Low_level.ic_form form)
-           with
-           | [] ->
-               invalid_arg
-                 ("C_syntax.pp_ll: Workgroup_reduce loop " ^ symbol_ident i ^ " renders the " ^ what
-                ^ " warp-shuffle reduction, but Low_level.inserted_collectives does not list it: \
-                   the validator's notion of which statements insert a lane collective has drifted \
-                   from this renderer's")
-           | sites ->
-               if List.exists sites ~f:(fun ic -> not ic.Low_level.ic_uniform) then
-                 fail
-                   (if num_warps > 1 then
-                      "workgroup-uniform enclosing control (no enclosing workgroup loop, and no \
-                       enclosing guard reading a scope local, memory, or a workgroup symbol): \
-                       lanes on the other side of the guard would skip the cross-warp barrier"
-                    else
-                      "warp-uniform enclosing control (no enclosing guard reading a scope local, \
-                       memory, or a slot-0 workgroup symbol): lanes on the other side of the guard \
-                       would leave the rest shuffling with inactive lanes"));
-          let ident = symbol_ident i in
-          let ctyp = B.typ_of_prec prec in
-          let vname = derived_name (fst warp_reduce_derivations) ident in
-          let combine a b = B.binop_syntax prec op a b in
-          let acc_doc =
-            string (get_ident tn) ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))
-          in
-          (* The cell keeps its storage precision (a declaration or a buffer element type is never
-             [acc_prec]'d), so the one place the residency meets storage is this fold: read widened,
-             combined at [prec], narrowed once. Empty spellings where the two coincide, which is
-             every backend at f32/f64 storage. *)
-          let widen = B.convert_precision ~from:store_prec ~to_:prec in
-          let narrow = B.convert_precision ~from:prec ~to_:store_prec in
-          let fold_total =
-            let previous = wrap_conversion widen (load_cell ctx tn acc_doc) in
-            let updated = wrap_conversion narrow (combine previous (string vname)) in
-            group
-              (string "if (" ^^ pp_symbol i ^^ string " == 0) "
-              ^^ brace_block (acc_doc ^^ string " = " ^^ store_cell ctx tn updated ^^ semi))
-          in
-          let tail =
-            if num_warps = 1 then fold_total
-            else
-              let pname = derived_name (snd warp_reduce_derivations) ident in
-              (* gh-ocannl-1452: the schedule's workgroup-memory estimate charges this declaration
-                 through the capability; a disagreement means the two have drifted apart. *)
-              (let charged =
-                 (codegen_capabilities (module B)).warp_reduce_workgroup_bytes ~extent ~prec
-               in
-               if charged <> num_warps * Ops.prec_in_bytes prec then
-                 invalid_arg
-                   (Printf.sprintf
-                      "C_syntax.pp_ll: Workgroup_reduce loop %s declares %d %s partials, but the \
-                       warp_reduce_workgroup_bytes capability the workgroup-memory estimate \
-                       charges says %d bytes"
-                      ident num_warps (Ops.prec_string prec) charged));
-              stage_warp_partials ~ident ~ctyp ~vname ~pname ~num_warps
-              ^^ group
-                   (string (Printf.sprintf "if (%s < %d) " ident warp)
-                   ^^ brace_block
-                        (string
-                           (Printf.sprintf "if (%s < %d) { %s = %s[%s]; }" ident num_warps vname
-                              pname ident)
-                        ^^ hardline
-                        ^^ shuffle_stages ~combine ~vname ~width:num_warps
-                        ^^ hardline ^^ fold_total))
-              ^^ hardline ^^ workgroup_barrier ()
-          in
-          (* Past every refusal: the tree renders, and the census says which decision it took its
-             width from. *)
-          (record_peel_site ctx loop) (width_site sa);
-          Some
-            (render_loop ctx loop
-               (Render_warp_shuffle { warps = num_warps })
-               (fun () ->
-                 (* The contribution renders at the residency, deliberately: operand widenings are
-                    exact, so a narrow-times-narrow product is exact at [prec] — the same
-                    full-precision-product-into-f32 semantics the serial legs and the tensor cores
-                    apply (gh-ocannl-663's note in [Cuda_backend.accum_prec]). *)
-                 let (local_defs, contrib_doc), emitted_reads =
-                   capture_stmt_reads ctx (fun () ->
-                       let local_defs, contrib_doc = render.scalar ctx prec contrib in
-                       let local_defs =
-                         pp_local_defs ctx ~check:(None, [ (prec, contrib) ]) local_defs
-                       in
-                       (local_defs, contrib_doc))
-                 in
-                 let reads =
-                   if !(ctx.render_census_enabled) then reads_of_uids (tn.Tn.uid :: emitted_reads)
-                   else []
-                 in
-                 record_store_render ctx tn ~reads Store_warp_epilogue;
-                 warp_shuffle_block
-                   ~header:
-                     (Printf.sprintf
-                        "{ /* Workgroup_reduce warp-shuffle rendering: extent %d = %d simdgroup(s) \
-                         of %d. */"
-                        extent num_warps warp)
-                   ~i ~reg ~ctyp ~vname ~combine ~local_defs ~contrib_doc tail))
-  (* gh-ocannl-639 / gh-ocannl-693: the plain-serial fallback of a reduction nest holds its
-     accumulator in a scope LOCAL across the whole nest and stores once, after the nest — the same
-     residency as [try_vectorize_reduce]'s epilogue, [try_register_tile]'s C-tile and virtual scopes
-     ([scope_prec_of]). Two properties fall out of the one rewrite, and they are independent:
-
-     - {b Width} (gh-ocannl-639): the local resides at the backend's accumulator precision
-     ([acc_prec], gh-ocannl-663 — on CPU that is the compute precision) and narrows once at the
-     store, so a reduction's effective accumulation width is set by the numerics policy, never by
-     which schedule happened to place the accumulator in a register. - {b Residency}
-     (gh-ocannl-693): the accumulator leaves the node's storage, so the nest performs one load and
-     one store instead of a global read-modify-write per step. This holds at EVERY precision, the
-     identity ones included — f32/f64/integers, [narrow_compute_f32 = false], native fp16, and the
-     GPU backends' 16-bit precisions whose tensor units accumulate at storage width. At those the
-     widening half is vacuous (the local's precision IS the storage precision) and the rewrite is
-     exactly value-neutral, which is why it is unconditional: leaving it precision-gated made
-     residency "whichever schedule happened to place it" at f32, and on Metal
-     [volatile_serial_accumulation] pinned the resulting RMW to device memory by construction.
-
-     Implemented as a local rewrite into exactly the [Local_scope] form virtualization gives virtual
-     accumulators, rendered recursively: [scope_prec_of] (the minted scope is registered in
-     [accum_scope_ids]) and the [Set_local]/[Get_local]/[Local_scope] arms already carry the
-     residency, the widening and the single narrowing, so nothing new is emitted. Codegen is the
-     ONLY place a materialized accumulator is localized ([optimize] rejects a [Local_scope] over a
-     materialized node, gh-ocannl-681).
-
-     The nest is peeled through Serial/[Unrolled]/[Vectorized] single-statement loop levels by
-     [Low_level.peel_accum_nest], outermost-first ([pp_ll] recurses top-down), so the store lands
-     above every enclosing level whose symbols the accumulator's cell is free of. A guard ([If])
-     that is not pure-index, a sibling statement, or any other inner loop stops the peel at that
-     level (the recognizer then fails or the localization shrinks to that sub-nest). Two more
-     declines, both unchanged by gh-ocannl-693: under [debug_log_from_routines] the per-step [Set]
-     form is kept. Since gh-ocannl-2111 a [Local_scope] in a [Set]'s value logs its body like any
-     other kept scope, so the rewrite would no longer silence the per-iteration trace; what it would
-     change is what the trace says. Per step, the [Set] form logs the source assignment's [debug]
-     text and the node's cell at its offset, old value read from memory ([tn[off]{=old} = new]); the
-     localized form logs the rendered C expression against a codegen-minted scope local, and names
-     the node's cell once, at the closing store. Logging is the tool for reading what the program
-     wrote where, so the trace stays node-addressed. The decision is
-     [Low_level.decide_accum_width]'s, shared with [Schedule.Privatize] and the SIMD renderings,
-     which bail under logging regardless (no per-lane trace), and the unroll mint declines with it,
-     so logged unrolled and serial candidates both stay per-step; logged narrow runs already differ
-     numerically from plain runs (every tensorized rendering declines under logging). And an update
-     mentioning an RNG conversion is never localized: the conversion picks its result type AND which
-     random bits it consumes from the precision it renders at (gh-ocannl-517's carve-out,
-     [store_precs]), so rendering it inside a scope's precision would change the draw, not just move
-     it.
-
-     Interaction with [volatile_serial_accumulation] (Metal) has two forms. Localization lifts the
-     node [Set] out of exactly the invariant-address loops, so the device-memory RMW predicate is
-     false at a fully localized site. But gh-ocannl-731 showed the same shader compiler pass
-     corrupting the replacement scope-local accumulation when its contribution reads through a
-     pooled pointer; [Set_local] therefore renders those device reads through confined volatile
-     pointer casts. Where the peel is blocked at an outer level, the device-memory RMW remains and
-     its reads receive the same expression-level cast. *)
-
-  and try_localize_serial_reduce ctx ~render ({ i; from_; to_; axis; in_loop; _ } as loop) () :
-      rendered_loop option =
-    (* The decision is the shared one above (gh-ocannl-754); this arm only renders what it says and
-       records it. *)
-    match (decide_accum_width ctx loop) () with
-    | Accum_not_a_nest refusal ->
-        (record_peel_site ctx loop) (Peel_refused refusal);
-        None
-    | Accum_base { pinned = Some skip; _ } ->
-        (* The peel reached a base and the decision declined it — under logging, at a dead level, or
-           the storage-pinned accumulator. A census that recorded the peel's success here would
-           credit the site with a rewrite the kernel does not contain. *)
-        (record_peel_site ctx loop) (Peel_not_attempted skip);
-        None
-    | Accum_base { tn; idcs; base; debug; rebuild; verdict; pinned = None } ->
-        let rendered =
-          render_loop ctx loop Render_localized_peel (fun () ->
-              let id, update_code =
-                match base with
-                | `Update llsc ->
-                    let id = Low_level.get_scope tn in
-                    (* Codegen-minted, so the census over [B.procs] never saw it: register the scope
-                       as an accumulator or [scope_prec_of] would resolve it at [comp_prec] and
-                       defeat the widening on the backends where the two differ (gh-ocannl-663).
-                       Fresh ids per mint, so no collision with a censused verdict. *)
-                    Hash_set.add ctx.accum_scope_ids id.Low_level.scope_id;
-                    (id, Low_level.Set_local (id, Low_level.subst_accum_read ~tn ~idcs ~id llsc))
-                | `Scope (id, rest) ->
-                    (* The scope-form base [Schedule.Unroll ~materialize:true] minted (or a previous
-                       level of this very rewrite): hoist it through the enclosing reduction levels
-                       by moving its init above them and keeping its updates inside — otherwise a
-                       partially materialized nest would store and narrow the accumulator once per
-                       remaining outer iteration. The scope id is reused, so the rng census's
-                       storage-precision marking still applies; at storage precision the hoist is
-                       value-neutral. *)
-                    (id, Low_level.unflat_lines rest)
-              in
-              (* The level being rendered is re-wrapped around the rebuilt nest here; the peel never
-                 saw its bounds, which is why the dead-level decline is the decision's and not the
-                 peel's. *)
-              let rebuild_hook b = Low_level.For_loop { index = i; from_; to_; body = b; axis } in
-              let localized_symbols =
-                i
-                :: List.map (Low_level.write_demand (rebuild Low_level.Noop)).binders ~f:(fun b ->
-                    b.Low_level.Access_fold.index)
-              in
-              let scope_body =
-                let opening =
-                  match !(ctx.current_localized_zero_seed) with
-                  | Some seed
-                    when Tn.equal seed.lzs_tn tn
-                         && Array.equal Indexing.equal_axis_index seed.lzs_idcs idcs ->
-                      if
-                        List.for_all seed.lzs_repeated ~f:(fun repeated ->
-                            List.mem localized_symbols repeated ~equal:Indexing.equal_symbol)
-                      then begin
-                        seed.lzs_consumed <- true;
-                        Low_level.Constant 0.0
-                      end
-                      else Low_level.Get (tn, idcs)
-                  | _ -> Low_level.Get (tn, idcs)
-                in
-                Low_level.Seq (Low_level.Set_local (id, opening), rebuild_hook (rebuild update_code))
-              in
-              let already_peeled = Hash_set.mem ctx.peeled_scope_ids id.Low_level.scope_id in
-              Hash_set.add ctx.peeled_scope_ids id.Low_level.scope_id;
-              (without_census ctx) (fun () ->
-                  Int.incr ctx.peel_scope_depth;
-                  Exn.protect
-                    ~f:(fun () ->
-                      render.stmt ctx ~in_loop
-                        (Low_level.Set
-                           {
-                             tn;
-                             idcs;
-                             llsc =
-                               Local_scope
-                                 {
-                                   id;
-                                   body = scope_body;
-                                   orig_indices = idcs;
-                                   mint = Schedule_minted;
-                                 };
-                             debug;
-                           }))
-                    ~finally:(fun () ->
-                      Int.decr ctx.peel_scope_depth;
-                      if not already_peeled then
-                        Hash_set.remove ctx.peeled_scope_ids id.Low_level.scope_id)))
-        in
-        (record_peel_site ctx loop) (Peel_localized verdict);
-        Some rendered
-
-  and localize_or_serial ctx ~render loop () : rendered_loop =
-    match (try_localize_serial_reduce ctx ~render loop) () with
-    | Some rendered -> rendered
-    | None -> (serial_loop ctx ~render loop) ()
 
   (* gh-ocannl-2117: every scalar rendering goes through here, so under the test seam
      {!Result_type_probes} each node the claim covers asserts its type, after its operator's bridge
