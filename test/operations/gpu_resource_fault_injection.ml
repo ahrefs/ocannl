@@ -855,4 +855,38 @@ let () =
       let extra_args = Array.to_list Stdlib.Sys.argv |> List.tl |> Option.value ~default:[] in
       let result = Interrupt_sweep.run_fresh ~extra_args ~case:"graph-capture-teardown" () in
       Interrupt_sweep.report_fresh "graph capture teardown" result;
-      p label (result.Interrupt_sweep.branch_ok && Interrupt_sweep.fresh_escapes result))
+      p label (result.Interrupt_sweep.branch_ok && Interrupt_sweep.fresh_escapes result));
+  (* gh-ocannl-2850: HIP's [hiprtc] version line in [host_capabilities] absorbs [Failure] (a library
+     lacking [hiprtcVersion]) as ["unavailable"] and lets [Sys.Break] escape. *)
+  let hip_leg = Verdict.leg ~when_:on_hip ~on:backend () in
+  in_leg ~leg:hip_leg
+    "hip host_capabilities: hiprtc version degrades Failure to unavailable and lets Break escape"
+    (fun label ->
+      let hiprtc_of caps = List.Assoc.find caps ~equal:String.equal "hiprtc" in
+      let ok_version =
+        match hiprtc_of (Context.host_capabilities ()) with
+        | Some v -> (not (String.is_empty v)) && not (String.equal v "unavailable")
+        | None -> false
+      in
+      let degraded_on_failure =
+        FI.with_callback
+          (function
+            | FI.Hip_host_capabilities_before_hiprtc_version ->
+                failwith "gh2850 simulated missing hiprtcVersion"
+            | _ -> ())
+          ~f:(fun () ->
+            Option.equal String.equal
+              (hiprtc_of (Context.host_capabilities ()))
+              (Some "unavailable"))
+      in
+      let break_escaped =
+        match
+          FI.with_callback
+            (function
+              | FI.Hip_host_capabilities_before_hiprtc_version -> raise Stdlib.Sys.Break | _ -> ())
+            ~f:(fun () -> ignore (Context.host_capabilities () : (string * string) list))
+        with
+        | () -> false
+        | exception Stdlib.Sys.Break -> true
+      in
+      p label (ok_version && degraded_on_failure && break_escaped))

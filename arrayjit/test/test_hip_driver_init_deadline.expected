@@ -1,2 +1,4 @@
 a stuck HIP driver initialization that a direct Impl.hip_to_code call forces dies by the device-init deadline, with the diagnostic naming hip: true
 concurrent cold HIP timing-identity and timing-queue-alignment discovery completes under the device-init deadline with one driver property read: true
+HIP inline-test driver startup absorbs ordinary driver failures and lets Sys.Break escape: true
+HIP mapped-memory cleanup runs hipHostFree on failure and lets Sys.Break during release escape: true

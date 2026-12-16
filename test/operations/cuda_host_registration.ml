@@ -352,6 +352,44 @@ let () =
         "disabled (cuda_host_register_min_bytes=0): repeated 4 MiB uploads register nothing"
         (fun label -> p label (count ctx "host_registrations" = reg_dis0));
 
+      (* 7. gh-ocannl-2850: a [Sys.Break] inside [Host_register.register] escapes instead of being
+         swallowed as a declined registration, and a retry registers and computes exact values. *)
+      in_leg ~leg:cuda
+        "host registration: a Break at Cuda_host_register_before_pin escapes and a retry registers \
+         and computes exact values" (fun label ->
+          let module FI = Ir.Resource_fault_injection in
+          let irq_nd = make_f32_host_nd large_elems in
+          let ctx, ok1 =
+            upload_and_check ctx large_routine large_x large_y irq_nd ~step:50 ~n:large_elems
+          in
+          let reg_before = count ctx "host_registrations" in
+          let dec_before = count ctx "host_register_declined" in
+          let live_before = count ctx "live_host_registered_bytes" in
+          fill_step irq_nd ~step:51 ~n:large_elems;
+          let escaped =
+            match
+              FI.with_callback
+                (function FI.Cuda_host_register_before_pin -> raise Stdlib.Sys.Break | _ -> ())
+                ~f:(fun () -> ignore (Context.from_host ctx large_x irq_nd : Context.t))
+            with
+            | () -> false
+            | exception Stdlib.Sys.Break -> true
+          in
+          let reg_after_irq = count ctx "host_registrations" in
+          let dec_after_irq = count ctx "host_register_declined" in
+          let live_after_irq = count ctx "live_host_registered_bytes" in
+          let ctx, ok2 =
+            upload_and_check ctx large_routine large_x large_y irq_nd ~step:52 ~n:large_elems
+          in
+          let reg_after_retry = count ctx "host_registrations" in
+          let live_after_retry = count ctx "live_host_registered_bytes" in
+          ignore (Stdlib.Sys.opaque_identity irq_nd);
+          p label
+            (ok1 && escaped && reg_after_irq = reg_before && dec_after_irq = dec_before
+           && live_after_irq = live_before && ok2
+            && reg_after_retry = reg_before + 1
+            && live_after_retry = live_before + large_bytes));
+
       Stdio.eprintf
         "cuda_host_registration: reg=%d unreg=%d declined=%d unreg_fail=%d live_bytes=%d (not part \
          of the golden)\n\

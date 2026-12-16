@@ -178,7 +178,8 @@ let maybe_run_child cases =
               if not branch_ok then
                 Stdio.eprintf "interrupt_sweep[%s] count branch failed: %s\n%!" case
                   (match outcome with Ok () -> "Ok ()" | Error exn -> Exn.to_string exn);
-              Stdio.printf "%spoints=%d branch_ok=%b\n%!" count_prefix points branch_ok;
+              Stdio.printf "%spoints=%d branch_ok=%d\n%!" count_prefix points
+                (Bool.to_int branch_ok);
               Stdlib.exit 0
           | k_str -> (
               match Int.of_string_opt k_str with
@@ -189,8 +190,8 @@ let maybe_run_child cases =
                       (match r.outcome with Ok () -> "Ok ()" | Error exn -> Exn.to_string exn);
                   if r.fired && not r.clean then
                     Stdio.eprintf "interrupt_sweep[%s] point %d unclean\n%!" case k;
-                  Stdio.printf "%sfired=%b escaped=%b clean=%b\n%!" point_prefix r.fired r.escaped
-                    r.clean;
+                  Stdio.printf "%sfired=%d escaped=%d clean=%d\n%!" point_prefix
+                    (Bool.to_int r.fired) (Bool.to_int r.escaped) (Bool.to_int r.clean);
                   Stdlib.exit 0
               | _ ->
                   Stdio.eprintf "interrupt_sweep: invalid step %S\n%!" k_str;
@@ -217,7 +218,7 @@ let temp_dir_env dir =
   if Stdlib.Sys.win32 then env_with [ ("TEMP", dir); ("TMP", dir) ]
   else env_with [ ("TMPDIR", dir) ]
 
-let parse_bool = Stdlib.bool_of_string_opt
+let parse_flag = function "1" -> Some true | "0" -> Some false | _ -> None
 
 let run_fresh ?(with_child_env = fun f -> f None) ?(extra_args = []) ~case () =
   let t0 = Unix.gettimeofday () in
@@ -232,7 +233,7 @@ let run_fresh ?(with_child_env = fun f -> f None) ?(extra_args = []) ~case () =
         let kv = parse_kv rest in
         match
           ( Option.bind (List.Assoc.find kv ~equal:String.equal "points") ~f:Int.of_string_opt,
-            Option.bind (List.Assoc.find kv ~equal:String.equal "branch_ok") ~f:parse_bool )
+            Option.bind (List.Assoc.find kv ~equal:String.equal "branch_ok") ~f:parse_flag )
         with
         | Some points, Some branch_ok -> Some (points, branch_ok)
         | _ -> None)
@@ -260,9 +261,9 @@ let run_fresh ?(with_child_env = fun f -> f None) ?(extra_args = []) ~case () =
         | Unix.WEXITED 0, Some rest -> (
             let kv = parse_kv rest in
             match
-              ( Option.bind (List.Assoc.find kv ~equal:String.equal "fired") ~f:parse_bool,
-                Option.bind (List.Assoc.find kv ~equal:String.equal "escaped") ~f:parse_bool,
-                Option.bind (List.Assoc.find kv ~equal:String.equal "clean") ~f:parse_bool )
+              ( Option.bind (List.Assoc.find kv ~equal:String.equal "fired") ~f:parse_flag,
+                Option.bind (List.Assoc.find kv ~equal:String.equal "escaped") ~f:parse_flag,
+                Option.bind (List.Assoc.find kv ~equal:String.equal "clean") ~f:parse_flag )
             with
             | Some fired, Some escaped, Some clean ->
                 if not fired then Int.incr unreached

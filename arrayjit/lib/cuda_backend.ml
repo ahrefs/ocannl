@@ -545,6 +545,9 @@ end = struct
           let ptr = Ctypes.ptr_of_raw_address addr in
           let register flags = Cu.Host_memory.register_unsafe ~flags ~ptr ~size_in_bytes:bytes () in
           try
+            Resource_fault_injection.hit
+              ~artifact:(Resource_fault_injection.Host_registration { bytes })
+              Cuda_host_register_before_pin;
             (try register [ Cu.Host_memory.PORTABLE ]
              with exn when is_not_supported exn -> register []);
             Some { addr; primary_context }
@@ -1513,6 +1516,7 @@ end = struct
         match Cu.sexp_of_result status with
         | Sexp.Atom "CUDA_ERROR_OUT_OF_MEMORY" -> true
         | _ -> false)
+    | Resource_fault_injection.Simulated_launch_oom _ -> true
     | _ -> false
 
   type memory_reservation = Depot of int Lazy.t | Scratch of int
@@ -1523,8 +1527,11 @@ end = struct
      Cleanup and the stack reset stay outside every retry because they can surface a failure after
      successful submission. *)
   let launch_with_memory_backoff ?(verb = "launching") ~(device : device) ~name ~reservation call =
+    let artifact = Resource_fault_injection.Routine { name } in
     let rec attempt pauses =
-      try call ()
+      try
+        Resource_fault_injection.hit ~artifact Gpu_launch_before_submit;
+        call ()
       with exn when is_out_of_memory exn ->
         let backtrace = Stdlib.Printexc.get_raw_backtrace () in
         let bytes, detail =
@@ -1540,7 +1547,10 @@ end = struct
           | Scratch bytes -> (bytes, Printf.sprintf "its serial scratch request is %d B" bytes)
         in
         let free, total =
-          try Cu.Device.get_free_and_total_mem () with Cu.Cuda_error _ -> (-1, -1)
+          try
+            Resource_fault_injection.hit ~artifact Gpu_launch_backoff_before_mem_query;
+            Cu.Device.get_free_and_total_mem ()
+          with Cu.Cuda_error _ -> (-1, -1)
         in
         let hopeless = total >= 0 && bytes > total in
         let give_up = hopeless || List.is_empty pauses in

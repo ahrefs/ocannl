@@ -6,7 +6,8 @@
 
 open Verdict.Claims
 
-let run ~leg ~hip_to_code_dies_by_deadline ~concurrent_metadata_single_read =
+let run ~leg ~hip_to_code_dies_by_deadline ~concurrent_metadata_single_read
+    ~inline_test_init_interrupt ~mapped_memory_release_interrupt =
   let supported = Utils.device_init_deadline_supported () in
   let on = "a platform without SIGALRM" in
   in_leg ~leg
@@ -18,4 +19,10 @@ let run ~leg ~hip_to_code_dies_by_deadline ~concurrent_metadata_single_read =
     "concurrent cold HIP timing-identity and timing-queue-alignment discovery completes under the \
      device-init deadline with one driver property read" (fun label ->
       gated ~when_:supported ~on ~aggregation:`Environment label
-        (supported && concurrent_metadata_single_read ()))
+        (supported && concurrent_metadata_single_read ()));
+  in_leg ~leg
+    "HIP inline-test driver startup absorbs ordinary driver failures and lets Sys.Break escape"
+    (fun label -> p label (inline_test_init_interrupt ()));
+  in_leg ~leg
+    "HIP mapped-memory cleanup runs hipHostFree on failure and lets Sys.Break during release escape"
+    (fun label -> p label (mapped_memory_release_interrupt ()))

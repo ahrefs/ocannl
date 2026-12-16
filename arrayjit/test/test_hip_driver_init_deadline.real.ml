@@ -110,6 +110,91 @@ let child_concurrent_metadata () =
   Stdio.printf "phase_probe_aligned=%s\n%!" (if aligned then "yes" else "no");
   Stdio.printf "completed\n%!"
 
+let child_inline_test_init_interrupt () =
+  let module FI = Ir.Resource_fault_injection in
+  let absorbed_ordinary =
+    let hits = ref 0 in
+    FI.with_callback
+      (function
+        | FI.Hip_driver_before_init ->
+            Int.incr hits;
+            failwith "gh2850 simulated HIP driver init failure"
+        | _ -> ())
+      ~f:(fun () -> Hip_backend.Impl.init_for_inline_tests ());
+    !hits = 1
+  in
+  let break_escaped =
+    let hits = ref 0 in
+    match
+      FI.with_callback
+        (function
+          | FI.Hip_driver_before_init ->
+              Int.incr hits;
+              raise Stdlib.Sys.Break
+          | _ -> ())
+        ~f:(fun () -> Hip_backend.Impl.init_for_inline_tests ())
+    with
+    | () -> false
+    | exception Stdlib.Sys.Break -> !hits = 1
+  in
+  let uninjected_ok =
+    let hits = ref 0 in
+    FI.with_callback
+      (function FI.Hip_driver_before_init -> Int.incr hits | _ -> ())
+      ~f:(fun () -> Hip_backend.Impl.init_for_inline_tests ());
+    !hits = 1 && Hip.Device.get_count () >= 1
+  in
+  let yn b = if b then "yes" else "no" in
+  Stdio.printf "absorbed_ordinary=%s\n%!" (yn absorbed_ordinary);
+  Stdio.printf "break_escaped=%s\n%!" (yn break_escaped);
+  Stdio.printf "uninjected_ok=%s\n%!" (yn uninjected_ok)
+
+let child_mapped_memory_release_interrupt () =
+  let module FI = Ir.Resource_fault_injection in
+  Hip_backend.Impl.init_for_inline_tests ();
+  let uninjected_ok =
+    let release = Hip_backend.Impl.allocate_mapped_phase_memory_for_test 4 in
+    release ();
+    true
+  in
+  let ordinary_failure_released =
+    let saw_release = ref false in
+    match
+      FI.with_callback
+        (function
+          | FI.Hip_mapped_memory_before_device_ptr ->
+              failwith "gh2850 simulated hipHostGetDevicePointer failure"
+          | FI.Hip_mapped_memory_after_release -> saw_release := true
+          | _ -> ())
+        ~f:(fun () ->
+          ignore (Hip_backend.Impl.allocate_mapped_phase_memory_for_test 4 : unit -> unit))
+    with
+    | () -> false
+    | exception Failure msg -> !saw_release && String.is_substring msg ~substring:"gh2850 simulated"
+  in
+  let break_escaped =
+    let saw_release = ref false in
+    match
+      FI.with_callback
+        (function
+          | FI.Hip_mapped_memory_before_device_ptr ->
+              failwith "gh2850 simulated hipHostGetDevicePointer failure"
+          | FI.Hip_mapped_memory_after_release ->
+              saw_release := true;
+              raise Stdlib.Sys.Break
+          | _ -> ())
+        ~f:(fun () ->
+          ignore (Hip_backend.Impl.allocate_mapped_phase_memory_for_test 4 : unit -> unit))
+    with
+    | () -> false
+    | exception Stdlib.Sys.Break -> !saw_release
+    | exception _ -> false
+  in
+  let yn b = if b then "yes" else "no" in
+  Stdio.printf "uninjected_ok=%s\n%!" (yn uninjected_ok);
+  Stdio.printf "ordinary_failure_released=%s\n%!" (yn ordinary_failure_released);
+  Stdio.printf "break_escaped=%s\n%!" (yn break_escaped)
+
 let read_lines path =
   Exn.protect
     ~f:(fun () -> Stdio.In_channel.read_lines path)
@@ -178,6 +263,20 @@ let concurrent_metadata_single_read () =
   in
   attempt 1
 
+let inline_test_init_interrupt () =
+  let status, out, _err = run_child ~deadline:"10" ~mode:"inline-test-init-interrupt" () in
+  let exited_0 = match status with Unix.WEXITED 0 -> true | _ -> false in
+  let says line = List.mem out line ~equal:String.equal in
+  exited_0 && says "absorbed_ordinary=yes" && says "break_escaped=yes" && says "uninjected_ok=yes"
+
+let mapped_memory_release_interrupt () =
+  let status, out, _err = run_child ~deadline:"10" ~mode:"mapped-memory-release-interrupt" () in
+  let exited_0 = match status with Unix.WEXITED 0 -> true | _ -> false in
+  let says line = List.mem out line ~equal:String.equal in
+  exited_0 && says "uninjected_ok=yes"
+  && says "ordinary_failure_released=yes"
+  && says "break_escaped=yes"
+
 let () =
   let args =
     Array.to_list Stdlib.Sys.argv |> List.tl_exn
@@ -186,8 +285,11 @@ let () =
   match args with
   | [ "child"; "driver-init" ] -> child_driver_init ()
   | [ "child"; "concurrent-metadata" ] -> child_concurrent_metadata ()
+  | [ "child"; "inline-test-init-interrupt" ] -> child_inline_test_init_interrupt ()
+  | [ "child"; "mapped-memory-release-interrupt" ] -> child_mapped_memory_release_interrupt ()
   | _ ->
       Stdio.eprintf "backend: %s (not part of the golden)\n%!" backend_name;
       let leg = Verdict.leg ~when_:(String.equal backend_name "hip") ~on:backend_name () in
       Hip_driver_init_deadline_claims.run ~leg ~hip_to_code_dies_by_deadline
-        ~concurrent_metadata_single_read
+        ~concurrent_metadata_single_read ~inline_test_init_interrupt
+        ~mapped_memory_release_interrupt

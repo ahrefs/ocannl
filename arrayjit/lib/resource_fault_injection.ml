@@ -16,6 +16,7 @@ type ownership_phase =
   | Capture_instantiate
   | Capture_replay
   | Teardown
+  | Probe
 [@@deriving sexp, equal]
 
 type artifact =
@@ -28,6 +29,8 @@ type artifact =
   | Cache_file of { path : string }
   | Graph_capture of { device_id : int; routine : string; key : string option }
   | Scratch_frame of { device_id : int; bytes : int }
+  | Host_registration of { bytes : int }
+  | Host_probe of { backend : string; probe : string }
 [@@deriving sexp, equal]
 
 type point =
@@ -60,6 +63,13 @@ type point =
   | Graph_capture_instantiate
   | Graph_capture_replay
   | Graph_exec_before_destroy
+  | Cuda_host_register_before_pin
+  | Gpu_launch_before_submit
+  | Gpu_launch_backoff_before_mem_query
+  | Hip_mapped_memory_before_device_ptr
+  | Hip_mapped_memory_after_release
+  | Hip_host_capabilities_before_hiprtc_version
+  | Hip_driver_before_init
 [@@deriving sexp, equal, enumerate]
 
 type event = { point : point; phase : ownership_phase; artifact : artifact }
@@ -68,8 +78,10 @@ type event = { point : point; phase : ownership_phase; artifact : artifact }
 let phase_of_point = function
   | Delta_pool_before_allocate | Transfer_pool_before_allocate | Merge_slab_before_allocate ->
       Before_allocate
-  | Delta_pool_allocated | Transfer_pool_allocated | Cuda_scratch_allocated -> After_allocate
-  | From_host_before_copy | To_host_before_copy -> Before_transfer
+  | Delta_pool_allocated | Transfer_pool_allocated | Cuda_scratch_allocated
+  | Hip_mapped_memory_before_device_ptr ->
+      After_allocate
+  | From_host_before_copy | To_host_before_copy | Cuda_host_register_before_pin -> Before_transfer
   | From_host_before_await | Init_from_device_before_await | Transfer_cleanup_before_await
   | Finalize_before_await ->
       Before_await
@@ -78,14 +90,16 @@ let phase_of_point = function
       Before_commit
   | Schedule_cache_before_replay | Autotune_before_winner_replay -> Before_replay
   | Delta_unwind_before_free | Finalize_before_free -> Before_free
-  | Cuda_scratch_freed -> After_free
-  | Run_before_launch -> Before_launch
+  | Cuda_scratch_freed | Hip_mapped_memory_after_release -> After_free
+  | Run_before_launch | Gpu_launch_before_submit | Gpu_launch_backoff_before_mem_query ->
+      Before_launch
   | Graph_capture_begin -> Capture_begin
   | Graph_capture_launch -> Capture_launch
   | Graph_capture_end -> Capture_end
   | Graph_capture_instantiate -> Capture_instantiate
   | Graph_capture_replay -> Capture_replay
   | Graph_exec_before_destroy -> Teardown
+  | Hip_host_capabilities_before_hiprtc_version | Hip_driver_before_init -> Probe
 
 let is_async_sync_point = function
   | From_host_before_await | Init_from_device_before_await | Transfer_cleanup_before_await
@@ -98,11 +112,14 @@ let is_async_sync_point = function
   | Schedule_cache_before_replay | Autotune_before_winner_replay | Run_before_launch
   | Cuda_scratch_allocated | Cuda_scratch_freed | Graph_capture_begin | Graph_capture_launch
   | Graph_capture_end | Graph_capture_instantiate | Graph_capture_replay | Graph_exec_before_destroy
-    ->
+  | Cuda_host_register_before_pin | Gpu_launch_before_submit | Gpu_launch_backoff_before_mem_query
+  | Hip_mapped_memory_before_device_ptr | Hip_mapped_memory_after_release
+  | Hip_host_capabilities_before_hiprtc_version | Hip_driver_before_init ->
       false
 
 exception Simulated_capture_error of string
 exception Simulated_graph_replay_oom of string
+exception Simulated_launch_oom of string
 
 (* One callback per domain, like [Autotune.Seam] (which this module cannot reuse: [Schedule_cache]
    calls {!hit}, and [Autotune] depends on [Schedule_cache]). Sound because every {!hit} runs on the

@@ -28,3 +28,4 @@ serial scratch: capture, an ordinary failure, then an interrupt at cleanup: the 
 serial scratch: capture, an interrupt, then an ordinary failure at cleanup: the interrupt propagates and a retry runs: true
 hip: a scratch frame for one work-item computes the right values: true
 hip: the backend reports the launch back-off's counters, and it was not needed: true
+launch back-off: Simulated_launch_oom retries after the free-memory query, and a Break at Gpu_launch_backoff_before_mem_query escapes: true

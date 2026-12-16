@@ -788,7 +788,62 @@ let () =
         p label
           (Option.is_some (counter ctx "launch_memory_retries")
           && Option.is_some (counter ctx "launch_memory_refusals")
-          && List.equal Int.equal d [ 0; 0 ])));
+          && List.equal Int.equal d [ 0; 0 ]));
+
+    (* --- 4b. gh-ocannl-2850: launch back-off free-memory query absorbs only driver errors, not
+       [Sys.Break] (CUDA and HIP). --- *)
+    in_leg ~leg:gpu
+      "launch back-off: Simulated_launch_oom retries after the free-memory query, and a Break at \
+       Gpu_launch_backoff_before_mem_query escapes" (fun label ->
+        let n = 256 in
+        let name = "clr_backoff_irq" in
+        let linked, out =
+          link_program ~ctx ~name ~graph:false (frame_program ~first_id:1774600 ~name n)
+        in
+        let want = expected n in
+        (* Control: simulated launch OOM once hits the real free-memory query, retries, and computes
+           exact values. *)
+        let oom_once = ref true and saw_query = ref false in
+        let got_retry, d_retry =
+          deltas ctx backoff (fun () ->
+              let ran =
+                FI.with_callback
+                  (function
+                    | FI.Gpu_launch_before_submit when !oom_once ->
+                        oom_once := false;
+                        raise (FI.Simulated_launch_oom "gh2850 simulated launch OOM")
+                    | FI.Gpu_launch_backoff_before_mem_query -> saw_query := true
+                    | _ -> ())
+                  ~f:(fun () -> run_linked linked ~seed:[])
+              in
+              Context.get_values ran out)
+        in
+        (* Interrupt: [Sys.Break] inside the free-memory query escapes immediately without retrying;
+           if the handler swallowed it as [(-1, -1)], the one-shot OOM retry would succeed. *)
+        let oom_once_irq = ref true in
+        let escaped, d_irq =
+          deltas ctx backoff (fun () ->
+              match
+                FI.with_callback
+                  (function
+                    | FI.Gpu_launch_before_submit when !oom_once_irq ->
+                        oom_once_irq := false;
+                        raise (FI.Simulated_launch_oom "gh2850 simulated launch OOM for Break")
+                    | FI.Gpu_launch_backoff_before_mem_query -> raise Stdlib.Sys.Break
+                    | _ -> ())
+                  ~f:(fun () -> ignore (run_linked linked ~seed:[] : Context.t))
+              with
+              | () -> false
+              | exception Stdlib.Sys.Break -> true)
+        in
+        let got_after = Context.get_values (run_linked linked ~seed:[]) out in
+        p label
+          (!saw_query
+          && List.equal Int.equal d_retry [ 1; 0 ]
+          && Array.equal Float.equal got_retry want
+          && escaped
+          && List.equal Int.equal d_irq [ 0; 0 ]
+          && Array.equal Float.equal got_after want)));
 
   (* --- 5. Contended: retried while a neighbour holds the memory, run once it is gone. --- *)
   if contended_mode then
