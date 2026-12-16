@@ -6,38 +6,43 @@ module Sched = Ir.Schedule
 
 let node = node_factory ~first_id:2621000 ~dims:[| 2 |] ()
 
-let program ~name ~read_acc ~materialized =
-  let frag = node "fragment" and acc = node "acc" in
-  let out = node "out" and observed = node "observed" in
+let epilogue_program ~name ~prefix ~materialized ~consumer =
+  let frag = node (prefix ^ "fragment") and acc = node (prefix ^ "acc") in
+  let out = node (prefix ^ "out") and observed = node (prefix ^ "observed") in
   Tn.update_memory_mode frag Tn.Never_virtual (Site "2621:test-fragment");
   Tn.update_memory_mode acc Tn.Never_virtual (Site "2621:test-acc");
   List.iter [ out; observed ] ~f:materialize;
-  let i = sym () and k = sym () and lane = sym () and s = sym () in
-  let t = sym () and g = sym () in
+  let i = sym () and k = sym () and lane = sym () and s = sym () and t = sym () in
   let reduce =
     loop_n i 2 (loop_n k 3 (set frag [| iter i |] (add (get frag [| iter i |]) (tag i k))))
   in
   let store = loop_n s 2 (set acc [| iter s |] (get frag [| iter s |])) in
   let tail = loop_n t 2 (set out [| iter t |] (mul (c 2.) (get acc [| iter t |]))) in
-  let guard_node, limit = if read_acc then (acc, 20.) else (out, 40.) in
-  (* The reduction yields 6 and 36, so the guard must take both branches. Only the condition reads
-     the accumulator. *)
-  let guard =
-    loop_n g 2
-      (seq
-         (set observed [| iter g |] (ramp (-10.) g))
-         (if_
-            (cmp_at Ops.single Ops.Cmplt (c limit) (get guard_node [| iter g |]))
-            (set observed [| iter g |] (ramp 10. g))))
-  in
-  let llc store = seq (zero frag) (seq (seq reduce store) (seq tail guard)) in
+  let later = consumer ~acc ~out ~observed in
+  let llc store = seq (zero frag) (seq (seq reduce store) (seq tail later)) in
   let materialized = if materialized then [ acc ] else [] in
   let opt =
     optimize_scoped ~materialized ~name ~raw:(llc store)
       (llc (loop_n ~axis:LL.Workgroup lane 1 store))
   in
   (* Supply the lane-0 store-back and fragment membership that Tensorize normally supplies. *)
-  ({ opt with masked_fragments = Set.singleton (module Tn) frag }, acc, [ out; observed ])
+  ({ opt with masked_fragments = Set.singleton (module Tn) frag }, acc, out, observed)
+
+let program ~name ~read_acc ~materialized =
+  let g = sym () in
+  let opt, acc, out, observed =
+    epilogue_program ~name ~prefix:"" ~materialized ~consumer:(fun ~acc ~out ~observed ->
+        let guard_node, limit = if read_acc then (acc, 20.) else (out, 40.) in
+        (* The reduction yields 6 and 36, so the guard must take both branches. Only the condition
+           reads the accumulator. *)
+        loop_n g 2
+          (seq
+             (set observed [| iter g |] (ramp (-10.) g))
+             (if_
+                (cmp_at Ops.single Ops.Cmplt (c limit) (get guard_node [| iter g |]))
+                (set observed [| iter g |] (ramp 10. g)))))
+  in
+  (opt, acc, [ out; observed ])
 
 let fuse ~shared acc opt = Sched.apply [ Sched.Fuse_epilogue { target = acc; shared } ] opt
 let run ~name opt read = Array.concat (execute ~name opt ~seed:[] ~read)
@@ -105,29 +110,16 @@ let () =
    executed and interpreted runs pin both the protected program and [Ll_test.interpret]'s
    [~merge_inputs] against a real backend merge buffer. *)
 let merge_program ~name ~read_acc ~materialized =
-  let frag = node "mfragment" and acc = node "macc" and other_src = node "mother_src" in
-  let out = node "mout" and observed = node "mobserved" in
-  Tn.update_memory_mode frag Tn.Never_virtual (Site "2621:test-fragment");
-  Tn.update_memory_mode acc Tn.Never_virtual (Site "2621:test-acc");
-  List.iter [ other_src; out; observed ] ~f:materialize;
-  let i = sym () and k = sym () and lane = sym () and s = sym () in
-  let t = sym () and g = sym () in
-  let reduce =
-    loop_n i 2 (loop_n k 3 (set frag [| iter i |] (add (get frag [| iter i |]) (tag i k))))
+  let other_src = node "mother_src" in
+  materialize other_src;
+  let g = sym () in
+  let opt, acc, out, observed =
+    epilogue_program ~name ~prefix:"m" ~materialized ~consumer:(fun ~acc ~out:_ ~observed ->
+        let merge_src = if read_acc then acc else other_src in
+        loop_n g 2 (set observed [| iter g |] (LL.Get_merge_buffer (merge_src, [| iter g |]))))
   in
-  let store = loop_n s 2 (set acc [| iter s |] (get frag [| iter s |])) in
-  let tail = loop_n t 2 (set out [| iter t |] (mul (c 2.) (get acc [| iter t |]))) in
   let merge_src = if read_acc then acc else other_src in
-  let consumer =
-    loop_n g 2 (set observed [| iter g |] (LL.Get_merge_buffer (merge_src, [| iter g |])))
-  in
-  let llc store = seq (zero frag) (seq (seq reduce store) (seq tail consumer)) in
-  let materialized = if materialized then [ acc ] else [] in
-  let opt =
-    optimize_scoped ~materialized ~name ~raw:(llc store)
-      (llc (loop_n ~axis:LL.Workgroup lane 1 store))
-  in
-  ({ opt with masked_fragments = Set.singleton (module Tn) frag }, acc, merge_src, out, observed)
+  (opt, acc, merge_src, out, observed)
 
 let run_merge ~name ~src merge_vals opt read =
   Array.concat (execute ~ctx:(merge_buffer_ctx ~src merge_vals) ~name opt ~seed:[] ~read)
@@ -154,20 +146,20 @@ let () =
       let name = Printf.sprintf "epf_merge_read_%b" shared in
       let opt, acc, src, out, observed = merge_program ~name ~read_acc:true ~materialized:false in
       let read = [ out; observed ] in
-      let refusal =
+      let refusal, result =
         match fuse ~shared acc opt with
-        | _ -> false
+        | fused -> (false, fused)
         | exception Invalid_argument msg ->
             Stdio.eprintf "%s (not part of the golden)\n%!" msg;
-            String.is_substring msg ~substring:"the tail is not the sole consumer"
+            (String.is_substring msg ~substring:"the tail is not the sole consumer", opt)
       in
       pf "shared=%b: a later merge-buffer read of the accumulator refuses fusion" shared refusal;
       let fallback_name = Printf.sprintf "epf_merge_fallback_%b" shared in
       pf_all2 "shared=%b: unfused merge-read program matches the materialized run" shared
-        (run_merge ~name:fallback_name ~src merge_vals opt read)
+        (run_merge ~name:fallback_name ~src merge_vals result read)
         want ~f:Float.equal;
       pf_all2 "shared=%b: unfused merge-read interpreter matches the materialized run" shared
-        (interp_merge ~src merge_vals opt read)
+        (interp_merge ~src merge_vals result read)
         want ~f:Float.equal;
       let swapped_name = Printf.sprintf "epf_merge_swapped_%b" shared in
       pf_all2
