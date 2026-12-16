@@ -164,12 +164,15 @@ let scope_order_oracles =
   fun () -> Stdlib.Domain.DLS.get key
 
 (* Domain-local cells for the five codegen censuses (MMA, peel, per-level render, volatility, Grid),
-   held in one record and bracketed together by {!with_compile_census}. Consumers read the resulting
-   summaries off the compiled routine ({!Context.compile} calls {!with_compile_census} around every
-   routine's codegen); the individual accessors below stay exported only as test seams for the
-   bracket-nesting controls. *)
+   held in one record and bracketed together by {!with_compile_census}. [render_enabled] stays
+   distinct from [enabled] so [without_render_census] (used while discarding [debug_float]
+   sub-renders) only suppresses render entries and does not disable additive collection of the other
+   four censuses for a reentrant compile. Consumers read the resulting summaries off the compiled
+   routine ({!Context.compile} calls {!with_compile_census} around every routine's codegen); the
+   individual accessors below stay exported only as test seams for the bracket-nesting controls. *)
 type census_cells = {
   enabled : bool ref;
+  render_enabled : bool ref;
   mma : (string * mma_rendering) list ref;
   mma_scopes : string list ref;
   mma_emitted : emitted_mma list ref;
@@ -187,6 +190,7 @@ let census_cells =
     Stdlib.Domain.DLS.new_key (fun () ->
         {
           enabled = ref false;
+          render_enabled = ref false;
           mma = ref [];
           mma_scopes = ref [];
           mma_emitted = ref [];
@@ -387,7 +391,7 @@ type loop_rendering = C_syntax_intf.loop_rendering =
 
 let loop_rendering_constructors = List.map Variants_of_loop_rendering.descriptions ~f:fst
 let loop_rendering_name = Variants_of_loop_rendering.to_name
-let render_census_enabled () = (census_cells ()).enabled
+let render_census_enabled () = (census_cells ()).render_enabled
 let render_loop_census () = (census_cells ()).render_loops
 let render_store_census () = (census_cells ()).render_stores
 
@@ -528,6 +532,7 @@ let grid_summary_string summary =
 let with_compile_census f =
   let c = census_cells () in
   let saved_enabled = !(c.enabled)
+  and saved_render_enabled = !(c.render_enabled)
   and saved_mma = !(c.mma)
   and saved_mma_scopes = !(c.mma_scopes)
   and saved_mma_emitted = !(c.mma_emitted)
@@ -539,6 +544,7 @@ let with_compile_census f =
   and saved_grid = !(c.grid)
   and saved_grid_pool = !(c.grid_pool_available) in
   c.enabled := true;
+  c.render_enabled := true;
   c.mma := [];
   c.mma_scopes := [];
   c.mma_emitted := [];
@@ -550,17 +556,18 @@ let with_compile_census f =
   c.grid := [];
   c.grid_pool_available := false;
   let restore () =
-    let merge_list cell saved = cell := if saved_enabled then !cell @ saved else saved in
+    let merge_list ~active cell saved = cell := if active then !cell @ saved else saved in
     c.enabled := saved_enabled;
-    merge_list c.mma saved_mma;
-    merge_list c.mma_scopes saved_mma_scopes;
-    merge_list c.mma_emitted saved_mma_emitted;
-    merge_list c.peel saved_peel;
-    merge_list c.render_loops saved_render_loops;
-    merge_list c.render_stores saved_render_stores;
-    merge_list c.volatility saved_volatility;
+    c.render_enabled := saved_render_enabled;
+    merge_list ~active:saved_enabled c.mma saved_mma;
+    merge_list ~active:saved_enabled c.mma_scopes saved_mma_scopes;
+    merge_list ~active:saved_enabled c.mma_emitted saved_mma_emitted;
+    merge_list ~active:saved_enabled c.peel saved_peel;
+    merge_list ~active:saved_render_enabled c.render_loops saved_render_loops;
+    merge_list ~active:saved_render_enabled c.render_stores saved_render_stores;
+    merge_list ~active:saved_enabled c.volatility saved_volatility;
     c.volatility_requested := saved_volatility_requested;
-    merge_list c.grid saved_grid;
+    merge_list ~active:saved_enabled c.grid saved_grid;
     c.grid_pool_available :=
       if saved_enabled then saved_grid_pool || !(c.grid_pool_available) else saved_grid_pool
   in
@@ -2528,9 +2535,6 @@ struct
 
   let log_channel = Log_file { param_typ = "const char*"; param_name = "log_file_name" }
 end
-
-let for_log_trace_tree () =
-  Utils.get_global_flag ~default:false ~arg_name:"debug_log_to_stream_files"
 
 (* Escape literal newlines in a routine-log format string for the backend's log channel: -
    [Log_file]: under [debug_log_to_stream_files] ([for_log_trace_tree]), internal newlines become
@@ -5178,6 +5182,11 @@ module C_syntax (B : C_syntax_config) = struct
         [ styled_log_arg (guarded widened) ]
     | _ -> [ styled_log_arg (guarded doc) ]
 
+  (* Resolved once per renderer instantiation rather than per emitted log statement, matching the
+     per-compile config resolution cost [Pure_C_config] previously paid. *)
+  let for_log_trace_tree =
+    Utils.get_global_flag ~default:false ~arg_name:"debug_log_to_stream_files"
+
   (* One routine-log statement, through the backend's {!C_syntax_config.log_channel}.
      [base_message_literal] is a printf format, so text spliced into it goes through
      {!log_literal}. *)
@@ -5187,10 +5196,7 @@ module C_syntax (B : C_syntax_config) = struct
       if List.is_empty args then empty
       else comma ^^ nest 4 (break 1 ^^ separate (comma ^^ break 1) args)
     in
-    let escaped =
-      escape_log_newlines ~for_log_trace_tree:(for_log_trace_tree ()) B.log_channel
-        base_message_literal
-    in
+    let escaped = escape_log_newlines ~for_log_trace_tree B.log_channel base_message_literal in
     match B.log_channel with
     | Log_file { param_name; _ } ->
         string ("if (" ^ param_name ^ " && log_file) ")

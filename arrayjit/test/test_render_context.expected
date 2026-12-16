@@ -39,6 +39,7 @@ with_compile_census OR-propagates grid_pool_available from an inner bracket to t
 with_compile_census preserves outer grid_pool_available across an empty inner bracket: true
 with_compile_census leaves collection disabled and capability flag restored on normal exit: true
 with_compile_census leaves all census list cells empty on normal exit: true
+suppressing render_census_enabled keeps additive nesting of other censuses for reentrant brackets: true
 with_compile_census restores collection switches and flags when an outermost body raises: true
-with_compile_census restores every census list cell when an outermost body raises: true
+with_compile_census restores exposed census list cells when an outermost body raises: true
 an enclosing with_compile_census preserves outer state and inner entries when a nested body raises: true

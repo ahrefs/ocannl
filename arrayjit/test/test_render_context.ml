@@ -598,7 +598,16 @@ let () =
     let parallel_grid_syntax = `Openmp
     let parallel_grid_chunks = 2
   end) in
-  let compile_grid name = ignore (Grid_syntax.compile_proc ~name [] grid_opt) in
+  (* [collect_parallel_grid] declines when routine logging is active; isolate these Grid probes from
+     ambient logging flags (e.g. [codegen-corpus-diff.sh --logged]). *)
+  let compile_grid name =
+    let saved_dbg = Utils.settings.debug_log_from_routines in
+    Exn.protect
+      ~f:(fun () ->
+        Utils.settings.debug_log_from_routines <- false;
+        ignore (Grid_syntax.compile_proc ~name [] grid_opt))
+      ~finally:(fun () -> Utils.settings.debug_log_from_routines <- saved_dbg)
+  in
   let peel_site n = Cs.Peel_localized { levels = n; guards = [] } in
   let loop_entry kernel =
     { Cs.kernel; axis = LL.Serial; in_peel_scope = false; rendering = Cs.Render_serial }
@@ -700,6 +709,35 @@ let () =
     && Bool.equal !(Cs.volatility_requested ()) prior_vol_req);
   Verdict.p_empty "with_compile_census leaves all census list cells empty on normal exit"
     ~over:outer_census.Cs.mma.renderings (nonempty_list_cells ());
+  let (), render_suppressed_outer =
+    Cs.with_compile_census (fun () ->
+        Cs.render_loop_census () := loop_entry "outer_kept_loop" :: !(Cs.render_loop_census ());
+        Cs.render_store_census () :=
+          store_entry "outer_kept_store" 8 :: !(Cs.render_store_census ());
+        let saved_render = !(Cs.render_census_enabled ()) in
+        Cs.render_census_enabled () := false;
+        Exn.protect
+          ~f:(fun () ->
+            ignore
+              (Cs.with_compile_census (fun () ->
+                   Cs.mma_census () :=
+                     ("reentrant_mma", Cs.Mma_register_tiled) :: !(Cs.mma_census ());
+                   Cs.render_loop_census () :=
+                     loop_entry "suppressed_loop" :: !(Cs.render_loop_census ());
+                   Cs.render_store_census () :=
+                     store_entry "suppressed_store" 9 :: !(Cs.render_store_census ()))))
+          ~finally:(fun () -> Cs.render_census_enabled () := saved_render))
+  in
+  p
+    "suppressing render_census_enabled keeps additive nesting of other censuses for reentrant \
+     brackets"
+    (names (List.map render_suppressed_outer.Cs.mma.renderings ~f:fst) [ "reentrant_mma" ]
+    && names
+         (List.map render_suppressed_outer.Cs.render.loops ~f:(fun e -> e.Cs.kernel))
+         [ "outer_kept_loop" ]
+    && names
+         (List.map render_suppressed_outer.Cs.render.stores ~f:(fun e -> e.Cs.kernel))
+         [ "outer_kept_store" ]);
   let raised_outer =
     try
       ignore
@@ -715,32 +753,18 @@ let () =
       false
     with Stdlib.Exit -> true
   in
-  let (), after_abort = Cs.with_compile_census (fun () -> ()) in
-  let after_abort_nonempty =
-    List.filter_map
-      [
-        ("mma", List.length after_abort.Cs.mma.renderings);
-        ("mma_scopes", after_abort.Cs.mma.fragment_scopes);
-        ("peel", List.length after_abort.Cs.peel.sites);
-        ("render_loops", List.length after_abort.Cs.render.loops);
-        ("render_stores", List.length after_abort.Cs.render.stores);
-        ("volatility", List.length after_abort.Cs.volatility.entries);
-        ("grid", List.length after_abort.Cs.grid.loops);
-      ]
-      ~f:(fun (name, n) -> Option.some_if (n > 0) name)
-  in
   p "with_compile_census restores collection switches and flags when an outermost body raises"
     (raised_outer
     && (not !(Cs.peel_census_enabled ()))
-    && Bool.equal !(Cs.volatility_requested ()) prior_vol_req
-    && (not after_abort.Cs.volatility.requested)
-    && not after_abort.Cs.grid.pool);
+    && (not !(Cs.render_census_enabled ()))
+    && (not !(Cs.volatility_census_enabled ()))
+    && Bool.equal !(Cs.volatility_requested ()) prior_vol_req);
   Verdict.p_empty
-    "with_compile_census restores every census list cell when an outermost body raises"
-    ~over:outer_census.Cs.mma.renderings
-    (nonempty_list_cells () @ after_abort_nonempty);
+    "with_compile_census restores exposed census list cells when an outermost body raises"
+    ~over:outer_census.Cs.mma.renderings (nonempty_list_cells ());
   let (), nested_abort_outer =
     Cs.with_compile_census (fun () ->
+        compile_grid "grid_outer_keep";
         Cs.mma_census () := ("outer_keep", Cs.Mma_scalar_fallback) :: !(Cs.mma_census ());
         Cs.volatility_requested () := true;
         (try
@@ -751,6 +775,7 @@ let () =
                   compile_grid "grid_before_raise";
                   raise Stdlib.Exit))
          with Stdlib.Exit -> ());
+        (try ignore (Cs.with_compile_census (fun () -> raise Stdlib.Exit)) with Stdlib.Exit -> ());
         ())
   in
   p
@@ -762,5 +787,6 @@ let () =
     && nested_abort_outer.Cs.volatility.requested && nested_abort_outer.Cs.grid.pool
     && names
          (List.map nested_abort_outer.Cs.grid.loops ~f:(fun e -> e.Cs.kernel))
-         [ "grid_before_raise" ]
-    && not !(Cs.peel_census_enabled ()))
+         [ "grid_outer_keep"; "grid_before_raise" ]
+    && (not !(Cs.peel_census_enabled ()))
+    && not !(Cs.render_census_enabled ()))
