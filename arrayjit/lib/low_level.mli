@@ -2672,8 +2672,9 @@ val affine_relations : t -> Tnode.t Affine.access list * Tnode.t Affine.statemen
     body under a binary gate alone clears gatedness, whereas one under a select arm stays gated
     (gh-ocannl-2145). Beside the accesses, from the same walk (gh-ocannl-1016), the
     {!Affine.statement_effect} rows: everything the code does that no tensor-node access carries —
-    scope-local writes, reads and declarations (a local named by its node and scope id, so a hazard
-    query can match a read to a write), [Local_scope] bodies, barriers, opaque [Staged_compilation]
+    scope-local writes, reads and declarations (for [Declare_local], [Local_scope] and [Scan_loop]'s
+    carried [prev]/[next], each named by its node and scope id, so both hazard and binder queries
+    read the rows; gh-ocannl-2872), [Local_scope] bodies, barriers, opaque [Staged_compilation]
     (whose accesses are not enumerated: callers needing exhaustiveness check for the [Staged] row),
     [Tile_mma] as a construct, and merge-buffer reads. A "between two points, what else runs?"
     question is a query over the pair — never a fresh walk over the raw code. *)

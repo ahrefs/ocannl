@@ -394,7 +394,7 @@ let () =
   let show_kind : Tn.t Aff.effect_kind -> string = function
     | Aff.Local_write _ -> "local-write"
     | Aff.Local_read _ -> "local-read"
-    | Aff.Local_declare -> "local-declare"
+    | Aff.Local_declare _ -> "local-declare"
     | Aff.Scope_body -> "scope-body"
     | Aff.Barrier -> "barrier"
     | Aff.Staged -> "staged"
@@ -433,23 +433,34 @@ let () =
       (match e.e_kind with Aff.Merge_read tn -> Tn.equal tn m_ | _ -> false) && e.e_gated);
   p "every statement's effect kinds are the expected ones"
     (List.equal (List.equal String.equal)
-       (List.map (List.range 0 8) ~f:kinds_at)
+       (List.map (List.range 0 9) ~f:kinds_at)
        [
          [ "local-declare" ];
          [ "local-write" ];
-         [ "scope-body"; "local-write"; "merge-read M" ];
+         [ "scope-body"; "local-declare"; "local-write"; "merge-read M" ];
          [];
          [ "barrier" ];
          [ "staged" ];
-         [ "local-write"; "local-read"; "local-write"; "local-read"; "local-write" ];
+         [
+           "local-declare";
+           "local-declare";
+           "local-write";
+           "local-read";
+           "local-write";
+           "local-read";
+           "local-write";
+         ];
          [ "local-write" ];
+         [ "scope-body"; "local-declare"; "local-write" ];
        ]);
-  (* gh-ocannl-1050: a local row names its local, so a hazard query can match a read to a write. *)
+  (* gh-ocannl-1050, gh-ocannl-2872: every local row — write, read and declaration — names its
+     local, so both hazard and binder queries read the rows. *)
   let locals_at stmt =
     List.filter_map effs ~f:(fun (e : Tn.t Aff.statement_effect) ->
         if not (at_stmt e.e_path stmt) then None
         else
           match e.e_kind with
+          | Aff.Local_declare l -> Some ("declare", l)
           | Aff.Local_write l -> Some ("write", l)
           | Aff.Local_read l -> Some ("read", l)
           | _ -> None)
@@ -457,12 +468,32 @@ let () =
   let names (l : Tn.t Aff.local) (id : LL.scope_id) =
     Tn.equal l.local_tn id.tn && l.local_id = id.scope_id
   in
+  let declares_at stmt =
+    List.filter_map effs ~f:(fun (e : Tn.t Aff.statement_effect) ->
+        if not (at_stmt e.e_path stmt) then None
+        else
+          match e.e_kind with
+          | Aff.Local_declare l -> Some (l, Aff.in_scope_body e.e_path)
+          | _ -> None)
+  in
+  p "Local_declare rows name the bound local for Declare_local, Local_scope and Scan_loop"
+    (match
+       List.for_all2
+         (List.concat_map [ 0; 2; 6; 8 ] ~f:declares_at)
+         [ (lc, false); (ls, true); (cr.prev, false); (cr.next, false); (lg, true) ]
+         ~f:(fun (l, in_scope) (id, expected_in_scope) ->
+           names l id && Bool.equal in_scope expected_in_scope)
+     with
+    | List.Or_unequal_lengths.Ok all -> all
+    | Unequal_lengths -> false);
   p
-    "the scan's rows name its locals: init writes prev, body reads prev and writes next, the \
-     rotation reads next and writes prev"
+    "the scan's rows name its locals: declarations bind prev and next, init writes prev, body \
+     reads prev and writes next, the rotation reads next and writes prev"
     (match
        List.for_all2 (locals_at 6)
          [
+           ("declare", cr.prev);
+           ("declare", cr.next);
            ("write", cr.prev);
            ("read", cr.prev);
            ("write", cr.next);
@@ -473,6 +504,17 @@ let () =
      with
     | List.Or_unequal_lengths.Ok all -> all
     | Unequal_lengths -> false);
+  let scan_paths =
+    List.filter_map effs ~f:(fun (e : Tn.t Aff.statement_effect) ->
+        Option.some_if (at_stmt e.e_path 6) e.e_path)
+  in
+  p "the scan's effect rows are strictly ordered by e_path"
+    (match scan_paths with
+    | [] -> false
+    | first :: rest ->
+        snd
+          (List.fold rest ~init:(first, true) ~f:(fun (prev_p, ok) cur_p ->
+               (cur_p, ok && List.compare Aff.compare_path_comp prev_p cur_p < 0))));
   p_all "only the dead loop's row is dead" effs ~f:(fun (e : Tn.t Aff.statement_effect) ->
       Bool.equal (Aff.loops_live e.e_loops) (not (at_stmt e.e_path 7)));
   (* gh-ocannl-1451: a routine whose root (under its loops) is one statement has no statement head:

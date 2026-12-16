@@ -343,7 +343,10 @@ files.
   check is `scope_body_inputs` against `statement_changes` — whose local writes stay
   STATEMENT-level, load-bearingly: the hoisted body's own copy in its first user writes the locals
   its over-approximate input set names — and `Online_softmax`'s census, which enters scope bodies,
-  no longer treats `Scope_body` as opaque. The fan-in guard's `reads_of_proc` deliberately
+  no longer treats `Scope_body` as opaque. gh-ocannl-2872 extends the same payload to
+  `Local_declare` (`Local_declare of 'tn local`) and emits binder rows for `Local_scope` (at the
+  `Arg` base, so statement-level queries ignore it) and for `Scan_loop`'s carried `prev`/`next`,
+  retiring `Schedule.locals_bound_in`. The fan-in guard's `reads_of_proc` deliberately
   stays a walk: it is a COST count that charges the wider `Where` arm, not the union, mirroring
   `trace_node_facts`' per-arm sinks — arm identity a boolean gate cannot carry.
 - **`Ir.Affine` owns the peel-guard rule** (gh-ocannl-722), which is the pattern to follow when a

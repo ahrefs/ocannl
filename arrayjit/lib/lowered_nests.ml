@@ -41,7 +41,8 @@ let opaque_effect (e : Tn.t Affine.statement_effect) =
          downstream of the tier -- is counted at the top-level statement holding it, where it runs
          (gh-ocannl-1050). A body's staged code or barrier is a row of its own. *)
       false
-  | Affine.Local_write _ | Affine.Local_read _ | Affine.Local_declare | Affine.Merge_read _ -> false
+  | Affine.Local_write _ | Affine.Local_read _ | Affine.Local_declare _ | Affine.Merge_read _ ->
+      false
 
 let wrap loops body =
   List.fold_right loops ~init:body ~f:(fun { index; from_; to_ } body ->

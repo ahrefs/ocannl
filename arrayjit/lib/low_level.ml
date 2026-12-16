@@ -4046,23 +4046,33 @@ let affine_relations (llc : t) : Tn.t Affine.access list * Tn.t Affine.statement
     | Noop | Comment _ -> ()
     | Staged_compilation _ -> stmt_effect Affine.Staged
     | Workgroup_barrier -> stmt_effect Affine.Barrier
-    | Declare_local _ -> stmt_effect Affine.Local_declare
+    | Declare_local { id; _ } -> stmt_effect (Affine.Local_declare (affine_local id))
     | Seq _ ->
         List.iteri (flat_lines [ llc ]) ~f:(fun k stmt ->
             code ~arm ~loops ~path:(Affine.Stmt k :: path) ~guarded stmt)
     | For_loop { index; from_; to_; body; _ } ->
         code ~arm ~loops:(Affine.Loop_chain.enter_exn loops index (from_, to_)) ~path ~guarded body
     | Scan_loop { index; from_; to_; carried; body; _ } ->
-        (* gh-ocannl-696: the inits are statement [0] of the construct, one [Set_local]-shaped
-           position each, and the body statement [1] -- so every init read orders before every body
-           access, and the scan index bounds the body like a loop index. gh-ocannl-1016: the carried
-           state's rotations are statement [2], one [Set_local]-shaped position each, run per
-           iteration (under the scan index). *)
+        (* gh-ocannl-696: the carried declarations and inits are statement [0] of the construct (for
+           each carried entry: [Declare_local prev], [Declare_local next], [Set_local (prev, init)],
+           gh-ocannl-2872), and the body is statement [1] -- so every declaration and init read
+           orders before every body access, and the scan index bounds the body like a loop index.
+           gh-ocannl-1016: the carried state's rotations are statement [2], one [Set_local]-shaped
+           position each, run per iteration (under the scan index). *)
         List.iteri carried ~f:(fun j c ->
-            let path = Affine.Stmt j :: Affine.Stmt 0 :: path in
-            scalar ~loops ~path:(Affine.Rhs :: path) ~guarded ~gated:arm ~arm ~arg_c
+            let base = Affine.Stmt j :: Affine.Stmt 0 :: path in
+            add_effect ~loops
+              ~path:(Affine.Write :: Affine.Stmt 0 :: base)
+              ~guarded
+              (Affine.Local_declare (affine_local c.prev));
+            add_effect ~loops
+              ~path:(Affine.Write :: Affine.Stmt 1 :: base)
+              ~guarded
+              (Affine.Local_declare (affine_local c.next));
+            let init_path = Affine.Stmt 2 :: base in
+            scalar ~loops ~path:(Affine.Rhs :: init_path) ~guarded ~gated:arm ~arm ~arg_c
               ?stmt_write:None c.init;
-            add_effect ~loops ~path:(Affine.Write :: path) ~guarded
+            add_effect ~loops ~path:(Affine.Write :: init_path) ~guarded
               (Affine.Local_write (affine_local c.prev)));
         let loops = Affine.Loop_chain.enter_exn loops index (from_, to_) in
         code ~arm ~loops ~path:(Affine.Stmt 1 :: path) ~guarded body;
@@ -4112,11 +4122,12 @@ let affine_relations (llc : t) : Tn.t Affine.access list * Tn.t Affine.statement
       | `Discarded -> ()
     in
     match llsc with
-    | Local_scope { body; _ } ->
+    | Local_scope { id; body; _ } ->
         let k = !arg_c in
         Int.incr arg_c;
         let path = Affine.Arg k :: path in
         add_effect ~loops ~path ~guarded Affine.Scope_body;
+        add_effect ~loops ~path ~guarded (Affine.Local_declare (affine_local id));
         code ~arm ~loops ~path ~guarded body
     | Get_merge_buffer (tn, _) -> add_effect ~loops ~path ~guarded ~gated (Affine.Merge_read tn)
     | Get_local id -> add_effect ~loops ~path ~guarded ~gated (Affine.Local_read (affine_local id))
@@ -4181,7 +4192,7 @@ let computation_reads_merge ~self code =
           Affine.loops_live e.e_loops
           && not
                (List.exists sibling_writes ~f:(fun write -> Affine.within_statement ~write e.e_path))
-      | Affine.Local_write _ | Affine.Local_read _ | Affine.Local_declare | Affine.Scope_body
+      | Affine.Local_write _ | Affine.Local_read _ | Affine.Local_declare _ | Affine.Scope_body
       | Affine.Barrier | Affine.Staged | Affine.Mma ->
           false)
 
@@ -8376,7 +8387,7 @@ let scope_body_inputs (body : t) : Set.M(Tn).t * scope_id list =
       match e.e_kind with
       | Affine.Merge_read tn -> (Set.add reads tn, locals)
       | Affine.Local_read l -> (reads, scope_id_of_local l :: locals)
-      | Affine.Local_write _ | Affine.Local_declare | Affine.Scope_body | Affine.Barrier
+      | Affine.Local_write _ | Affine.Local_declare _ | Affine.Scope_body | Affine.Barrier
       | Affine.Staged | Affine.Mma ->
           (reads, locals))
 
@@ -8404,7 +8415,7 @@ let statement_changes (stmt : t) : (Set.M(Tn).t * scope_id list) option =
           | Affine.Local_write l when not (Affine.in_scope_body e.e_path) ->
               Some (writes, scope_id_of_local l :: locals)
           | Affine.Staged | Affine.Barrier | Affine.Mma -> None
-          | Affine.Local_write _ | Affine.Local_read _ | Affine.Local_declare | Affine.Scope_body
+          | Affine.Local_write _ | Affine.Local_read _ | Affine.Local_declare _ | Affine.Scope_body
           | Affine.Merge_read _ ->
               Some (writes, locals)))
 
@@ -12291,7 +12302,7 @@ let footprint_eligibility_query (static_indices : Indexing.static_symbol list)
         if not (statement_level e.e_path) then (eff, loc)
         else
           match e.e_kind with
-          | Affine.Local_write _ | Affine.Local_declare -> (Set.add eff s, Set.add loc s)
+          | Affine.Local_write _ | Affine.Local_declare _ -> (Set.add eff s, Set.add loc s)
           | Affine.Barrier | Affine.Staged | Affine.Mma -> (Set.add eff s, loc)
           (* A scope occurrence is no effect of its own (its body's rows are), and a merge-buffer or
              local read changes nothing. *)
