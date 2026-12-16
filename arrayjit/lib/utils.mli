@@ -237,6 +237,10 @@ val resolve_config_value :
 val parse_config_lines : source:String.t -> String.t List.t -> (String.t * String.t) List.t
 (** Parses [ocannl_config]-syntax lines into [(key, value)] pairs; [source] names them in errors. *)
 
+val eager_config_keys : (String.t, String.comparator_witness) Set.t
+(** Startup configuration keys resolved during [Utils] initialization (bootstrap keys, [profile],
+    {!settings} inputs and other eager reads), which {!state_config} refuses to state in process. *)
+
 val state_config : key:String.t -> data:String.t -> unit
 (** [state_config ~key ~data] states [key] for this process above every source a run is given -- the
     commandline, the environment, the config file and any profile -- so a test that states the

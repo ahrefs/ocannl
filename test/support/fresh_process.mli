@@ -12,6 +12,12 @@ val nested_dune_environment : ?env:string array -> unit -> string array
     the nested Dune resolves paths as the parent action and writes its trace into the parent's
     action-trace directory. [explicit_library_deps] pins both effects. *)
 
+val strip_ocannl_env : string array -> string array
+(** [env] with every [OCANNL_*] binding removed case-insensitively (native Windows resolves env
+    names case-insensitively while preserving the exported spelling, e.g.
+    [ocannl_cc_parallel_grid=none] under Git Bash), so a fresh child reads only its config file and
+    the explicit overrides its probe supplies. *)
+
 val run :
   ?exe:string ->
   ?cwd:string ->

@@ -12,7 +12,7 @@ and there the refused preamble, admitted lanes and one simdgroup are not the def
 where it is costly, auto is the refused preamble and admitted lanes, and the reverse renders: true
 a block size the device clamps to the default's clamp is the default, unclamped it renders: true
 an explicit mode renders as the device resolves it: true
-every registered key is read through its kind's getter at its default: true
+every registered non-startup key is read through its kind's getter at its default: true
 autotune_rounds=two is refused, by an error naming the key: true
 one key of each kind that can refuse, stated unparsable, is refused naming the key: true
 a keyword its read site has no mode for is refused, naming the key: true

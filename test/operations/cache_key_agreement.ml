@@ -987,9 +987,11 @@ let () =
       let ok = List.for_all flips ~f:(fun (_, moved) -> List.is_empty moved) in
       if not ok then eprintf "%s is not Keyed, yet its flip moved the cache key\n" key;
       ok);
-  (* 6. The search-shaping keys, flipped off the defaults [Utils.config_key_defaults] registers. *)
+  (* 6. The search-shaping and other per-lookup keys, flipped off the defaults
+     [Utils.config_key_defaults] registers; startup settings are flipped directly in section 5. *)
   let registered =
-    List.filter Utils.config_key_defaults ~f:(fun (key, _) -> not (Set.mem keyed_names key))
+    List.filter Utils.config_key_defaults ~f:(fun (key, _) ->
+        (not (Set.mem keyed_names key)) && not (Set.mem Utils.eager_config_keys key))
   in
   let registered =
     List.filter registered ~f:(fun (key, (kind, default)) ->
