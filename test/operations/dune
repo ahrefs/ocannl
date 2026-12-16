@@ -3967,6 +3967,7 @@
   unix
   arrayjit.verdict
   interrupt_sweep
+  arrayjit.utils
   arrayjit.ir
   arrayjit.context)
  (preprocess

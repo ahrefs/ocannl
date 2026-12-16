@@ -294,12 +294,7 @@ let remove_slot slot =
     (try Stdlib.Sys.remove path with Stdlib.Sys_error _ -> ());
     slot := "")
 
-let rec remove_slots slots =
-  match List.iter slots ~f:remove_slot with
-  | () -> ()
-  | exception exn ->
-      remove_slots slots;
-      raise exn
+let remove_slots slots = Utils.finish_cleanup (fun () -> List.iter slots ~f:remove_slot)
 
 (* A compiler process a multi-unit compile starts: allocated before the start, so that the store
    recording a started process allocates nothing and cannot be interrupted. *)
@@ -342,14 +337,9 @@ let with_temporaries f =
     slot := make ();
     !slot
   in
+  let cleanup () = List.iter !owned ~f:remove_slot in
   (* Not [Exn.protect]: its exception path allocates before it runs [~finally]. *)
-  match f temp with
-  | result ->
-      remove_slots !owned;
-      result
-  | exception exn ->
-      remove_slots !owned;
-      raise exn
+  Utils.protect_cleanup ~finally:cleanup (fun () -> f temp)
 
 (* Probe whether the configured compiler accepts [flags] on the translation unit [data]. [`Compile]
    is compile-only ([-c]); [`Link] builds a full executable ([data] must define [main]), catching
@@ -1654,23 +1644,20 @@ let load_retrying_signing_refusal ~load ~pause ~library_present =
       | (Load_defect | Library_missing) as refusal ->
           Refused { refusal; dlerror; first_dlerror = None })
 
-let%track7_sexp c_compile_and_load ~name:(base_name : string) ~run_id ~f_paths =
+let%track7_sexp c_compile_and_load ~name:(base_name : string) ~run_id ~retain_debug ~temp_slot
+    ~compilers ~loaded_lib ~source_slots ~f_paths =
   (* The pool restriction (gh-ocannl-530) must be in force before the first [-fopenmp] kernel is
      dlopened, not merely before its first parallel region: libgomp computes its default team size
      from the affinity mask in its ELF/PE constructor, which runs at dlopen. Forced unconditionally
      — the decision itself no-ops under [`Dispatch]/[`None], and re-reading the syntax setting here
      would re-scan argv per kernel compile just to guard an already-memoized force. *)
   ignore (Lazy.force pool_restriction : Utils.Cpu_topology.pool_decision);
-  (* File ownership (gh-ocannl-1197). [f_path] is handed over by [compile_source]: a file that only
-     the compiler reads -- a temporary, or under debug files a private copy in [build_files/] (see
-     [compilation_copy]). This compilation also creates the compiler log and the library. The log is
-     always removed. The source is removed once the library is loaded, and on every failure path too
-     unless debug files are requested: then a failed compile keeps it, as the source its report
-     names. The library is a temporary removed once it is loaded, unless a setting asks for it:
-     library output or debug files keep it in [build_files/] (gh-ocannl-1247, gh-ocannl-1335), so a
-     debug run leaves nothing in the system temp directory. The informational [build_files/] copy of
-     the source is a debug output written elsewhere, never one of these. *)
-  let retain_debug = Utils.settings.output_debug_files_in_build_directory in
+  (* File ownership (gh-ocannl-1197, gh-ocannl-2850). Every temporary -- per-unit source copies
+     written by [compile_source], compiler logs, object files, and the linked library -- is held in
+     [compile_source]'s [files] slots from creation through load so an interrupt at any point in
+     [compile_source] or [c_compile_and_load] removes them. Under debug files the source is a
+     private copy in [build_files/] kept on a failed compile and removed once loaded; library output
+     or debug files keep the library in [build_files/] (gh-ocannl-1247, gh-ocannl-1335). *)
   let library_requested =
     Utils.get_global_flag ~default:false ~arg_name:"output_dlls_in_build_directory"
   in
@@ -1686,34 +1673,21 @@ let%track7_sexp c_compile_and_load ~name:(base_name : string) ~run_id ~f_paths =
     | Unix.Unix_error _ -> false
   in
   let remove path = ignore (removed path : bool) in
-  let libname =
+  let lib_slot, libname =
     if library_owned then
       (* Named after its owner: where the removal below fails -- Windows, for a routine alive at
          exit -- a later process's first temporary-library allocation removes it once this process
-         is gone (gh-ocannl-1268, gh-ocannl-2710). *)
-      Utils.temp_library_file ~run_id base_name
+         is gone (gh-ocannl-1268, gh-ocannl-2710). Keep the slot populated past the placeholder
+         removal below: the compiler writes the library to this path. *)
+      let slot = temp_slot (fun () -> Utils.temp_library_file ~run_id base_name) in
+      (Some slot, !slot)
     else
       (* Kept beside the kernel's [build_files/] source, named apart per process as well as per
          compile, since concurrent processes of one executable share that directory
          (gh-ocannl-1247). *)
-      Utils.kept_library_file ~run_id base_name
+      (None, Utils.kept_library_file ~run_id base_name)
   in
   (try Stdlib.Sys.remove libname with Stdlib.Sys_error _ -> ());
-  (* An exception's cleanup, with [remove_slots]' guarantee (gh-ocannl-2793): nothing allocated
-     before it starts, and an interruption during it held while the rest finishes. The compilers
-     still running are reaped before the files they write are removed. *)
-  let rec unwind ~compilers ~files =
-    match
-      List.iter compilers ~f:reap_pending;
-      remove_slots files;
-      if not retain_debug then List.iter f_paths ~f:remove;
-      if library_owned then remove libname
-    with
-    | () -> ()
-    | exception exn ->
-        unwind ~compilers ~files;
-        raise exn
-  in
   let kernel_link_flags = Lazy.force kernel_link_flags in
   let source_note_of f_path =
     if retain_debug then "the generated .c file at " ^ f_path
@@ -1721,58 +1695,34 @@ let%track7_sexp c_compile_and_load ~name:(base_name : string) ~run_id ~f_paths =
       "the generated .c file (this compile removed its temporary copy; rerun with \
        --ocannl_output_debug_files_in_build_directory=true to keep it)"
   in
-  (* The compile: its exit code, the command a failure reports, the log holding its output, and the
-     source a failure names. *)
-  let _rc, _cmdline, temp_log, source_note =
+  (* The compile: its exit code, the command a failure reports, the log slot holding its output, and
+     the source a failure names. *)
+  let _rc, _cmdline, log_slot, source_note =
     match f_paths with
-    | [ f_path ] -> (
-        (* The same ownership as the multi-unit case below (gh-ocannl-2793). *)
-        let log_slot = ref "" in
-        let log_slots = [ log_slot ] in
-        match
-          log_slot := Stdlib.Filename.temp_file "ocannl_cc_" ".log";
-          let temp_log = !log_slot in
-          let _cmdline : string =
-            (* Quoted for the same reason as the probes': these paths sit under the build or the
-               system temp directory, either of which can contain whitespace, and an unquoted one
-               splits into arguments and fails every compile with a "this is a bug in OCANNL" report
-               against a command the shell never saw whole. *)
-            Printf.sprintf "%s %s %s -o %s %s > %s 2>&1" (compiler_command ())
-              (Stdlib.Filename.quote f_path) (kernel_compiler_flags ())
-              (Stdlib.Filename.quote libname) kernel_link_flags (Stdlib.Filename.quote temp_log)
-          in
-          (* Debug: log the command if debugging is enabled *)
-          [%log3 "command", _cmdline];
-          let _rc : int = Stdlib.Sys.command _cmdline in
-          (* The compiler was the source's only reader: without debug files nothing else needs
-             it. *)
-          if not retain_debug then remove f_path;
-          (_rc, _cmdline, temp_log, source_note_of f_path)
-        with
-        | result -> result
-        | exception exn ->
-            unwind ~compilers:[] ~files:log_slots;
-            raise exn)
+    | [ f_path ] ->
+        let log_slot = temp_slot (fun () -> Stdlib.Filename.temp_file "ocannl_cc_" ".log") in
+        let temp_log = !log_slot in
+        let _cmdline : string =
+          (* Quoted for the same reason as the probes': these paths sit under the build or the
+             system temp directory, either of which can contain whitespace, and an unquoted one
+             splits into arguments and fails every compile with a "this is a bug in OCANNL" report
+             against a command the shell never saw whole. *)
+          Printf.sprintf "%s %s %s -o %s %s > %s 2>&1" (compiler_command ())
+            (Stdlib.Filename.quote f_path) (kernel_compiler_flags ())
+            (Stdlib.Filename.quote libname) kernel_link_flags (Stdlib.Filename.quote temp_log)
+        in
+        (* Debug: log the command if debugging is enabled *)
+        [%log3 "command", _cmdline];
+        let _rc : int = Stdlib.Sys.command _cmdline in
+        (* The compiler was the source's only reader: without debug files nothing else needs it. *)
+        if not retain_debug then remove_slots source_slots;
+        (_rc, _cmdline, log_slot, source_note_of f_path)
     | _ -> (
         (* gh-ocannl-1603: several translation units, each compiled to an object by its own compiler
            process, all at once, then linked into the one library. Everything a process needs is
            prepared before the first starts; the objects and the compile logs are this compilation's
-           temporaries, removed on every path. *)
-        (* Ownership (gh-ocannl-2793): each temporary and each compiler process gets its slot
-           before it is acquired, and the slot is filled by a store that cannot be interrupted,
-           so an exception -- an interrupt propagates through this compile -- arriving at any
-           point after an acquisition returns finds what was acquired: the unwind closes and reaps
-           the compilers still running, then removes every temporary, sources included unless
-           debug files keep them. The one window left is inside the standard library's own
-           acquisition, which has not handed the resource back. *)
-        let files = ref []
-        and compilers = ref [] in
-        let temp suffix =
-          let slot = ref "" in
-          files := slot :: !files;
-          slot := Stdlib.Filename.temp_file "ocannl_cc_" suffix;
-          !slot
-        in
+           temporaries, owned by [compile_source]'s [files] slots on every path. *)
+        let temp suffix = temp_slot (fun () -> Stdlib.Filename.temp_file "ocannl_cc_" suffix) in
         let start command =
           let slot = { channel = Stdlib.stdout; pid = -1; running = false } in
           compilers := slot :: !compilers;
@@ -1789,67 +1739,60 @@ let%track7_sexp c_compile_and_load ~name:(base_name : string) ~run_id ~f_paths =
           slot.running <- false;
           match status with Unix.WEXITED rc -> rc | Unix.WSIGNALED _ | Unix.WSTOPPED _ -> 255
         in
-        let remove_all paths = List.iter paths ~f:remove in
-        match
-          let units =
-            List.map f_paths ~f:(fun f_path ->
-                let obj = temp ".o" in
-                let log = temp ".log" in
-                let command =
-                  Printf.sprintf "%s -c %s %s -fPIC -o %s > %s 2>&1" (compiler_command ())
-                    (Stdlib.Filename.quote f_path) (kernel_compiler_flags ())
-                    (Stdlib.Filename.quote obj) (Stdlib.Filename.quote log)
-                in
-                [%log3 "command", command];
-                (f_path, obj, log, command))
-          in
-          let started = List.map units ~f:(fun (_, _, _, command) -> start command) in
-          let exits =
-            List.map started ~f:(function
-              | None -> 127
-              | Some slot -> ( try reap slot with Unix.Unix_error _ -> 255))
-          in
-          Translation_units.record (List.length units);
-          if not retain_debug then remove_all (List.map units ~f:(fun (f_path, _, _, _) -> f_path));
-          let objects = List.map units ~f:(fun (_, obj, _, _) -> obj) in
-          match List.find (List.zip_exn units exits) ~f:(fun (_, rc) -> rc <> 0) with
-          | Some ((f_path, _, log, command), rc) ->
-              remove_all
-                (objects
-                @ List.filter_map units ~f:(fun (_, _, other, _) ->
-                    Option.some_if (not (String.equal other log)) other));
-              (rc, command, log, source_note_of f_path)
-          | None ->
-              remove_all (List.map units ~f:(fun (_, _, log, _) -> log));
-              let temp_log = temp ".log" in
+        let units =
+          List.map f_paths ~f:(fun f_path ->
+              let obj_slot = temp ".o" in
+              let log_slot = temp ".log" in
               let command =
-                Printf.sprintf "%s %s %s -o %s %s > %s 2>&1" (compiler_command ())
-                  (String.concat ~sep:" " (List.map objects ~f:Stdlib.Filename.quote))
-                  (kernel_compiler_flags ()) (Stdlib.Filename.quote libname) kernel_link_flags
-                  (Stdlib.Filename.quote temp_log)
+                Printf.sprintf "%s -c %s %s -fPIC -o %s > %s 2>&1" (compiler_command ())
+                  (Stdlib.Filename.quote f_path) (kernel_compiler_flags ())
+                  (Stdlib.Filename.quote !obj_slot) (Stdlib.Filename.quote !log_slot)
               in
               [%log3 "command", command];
-              let rc = Stdlib.Sys.command command in
-              remove_all objects;
-              (rc, command, temp_log, source_note_of (List.hd_exn f_paths))
-        with
-        (* The log a failure reports is handed to the caller, which reads and removes it. *)
-        | result -> result
-        | exception exn ->
-            unwind ~compilers:!compilers ~files:!files;
-            raise exn)
+              (f_path, obj_slot, log_slot, command))
+        in
+        let started = List.map units ~f:(fun (_, _, _, command) -> start command) in
+        let exits =
+          List.map started ~f:(function
+            | None -> 127
+            | Some slot -> ( try reap slot with Unix.Unix_error _ -> 255))
+        in
+        Translation_units.record (List.length units);
+        if not retain_debug then remove_slots source_slots;
+        let obj_slots = List.map units ~f:(fun (_, obj_slot, _, _) -> obj_slot) in
+        match List.find (List.zip_exn units exits) ~f:(fun (_, rc) -> rc <> 0) with
+        | Some ((f_path, _, failed_log_slot, command), rc) ->
+            remove_slots
+              (obj_slots
+              @ List.filter_map units ~f:(fun (_, _, other_slot, _) ->
+                  Option.some_if (not (phys_equal other_slot failed_log_slot)) other_slot));
+            (rc, command, failed_log_slot, source_note_of f_path)
+        | None ->
+            remove_slots (List.map units ~f:(fun (_, _, log_slot, _) -> log_slot));
+            let link_log_slot = temp ".log" in
+            let command =
+              Printf.sprintf "%s %s %s -o %s %s > %s 2>&1" (compiler_command ())
+                (String.concat ~sep:" "
+                   (List.map obj_slots ~f:(fun slot -> Stdlib.Filename.quote !slot)))
+                (kernel_compiler_flags ()) (Stdlib.Filename.quote libname) kernel_link_flags
+                (Stdlib.Filename.quote !link_log_slot)
+            in
+            [%log3 "command", command];
+            let rc = Stdlib.Sys.command command in
+            remove_slots obj_slots;
+            (rc, command, link_log_slot, source_note_of (List.hd_exn f_paths)))
   in
   if _rc <> 0 then (
+    let temp_log = !log_slot in
     let compiler_output =
-      Exn.protect
-        ~f:(fun () ->
-          try Stdio.In_channel.read_all temp_log
-          with Stdlib.Sys_error _ -> "(unable to read compiler output)")
-        ~finally:(fun () ->
-          remove temp_log;
-          (* A compiler can exit non-zero after writing part of its output. *)
-          if library_owned then remove libname)
+      try Stdio.In_channel.read_all temp_log
+      with Stdlib.Sys_error _ -> "(unable to read compiler output)"
     in
+    remove_slot log_slot;
+    (* A compiler can exit non-zero after writing part of its output. *)
+    (match lib_slot with
+    | None -> ()
+    | Some slot -> remove_slot slot);
     (* gh-ocannl-1350: before blaming the generated code, ask whether this toolchain configuration
        compiles anything at all. *)
     match toolchain_fault () with
@@ -1894,11 +1837,12 @@ let%track7_sexp c_compile_and_load ~name:(base_name : string) ~run_id ~f_paths =
                    severity = Schedule_outcome.Compiler_bug;
                    detail;
                  } )))
-  else remove temp_log;
+  else remove_slot log_slot;
   (* All three post-compile host-boundary failures are typed, uncontainable link rejections. *)
   let reject_link ?(severity = Schedule_outcome.Compiler_bug) stage detail =
-    (* Cleanup must not replace the typed rejection: [remove] swallows its own failure. *)
-    if library_owned then remove libname;
+    (* Cleanup must not replace the typed rejection: [remove_slot] swallows its own failure, and
+       [compile_source]'s [protect_cleanup] also holds [lib_slot] on any earlier interrupt. *)
+    (match lib_slot with None -> () | Some slot -> remove_slot slot);
     raise
       (Schedule_outcome.Cause_at
          ( Schedule_outcome.Backend_link,
@@ -1960,6 +1904,7 @@ let%track7_sexp c_compile_and_load ~name:(base_name : string) ~run_id ~f_paths =
      line nor the process supplies -- is OCANNL's link bug, unless {!classify_load_refusal} finds
      the host refusing the library itself (gh-ocannl-1717). A code-signing refusal is retried once
      ({!load_retrying_signing_refusal}, gh-ocannl-1728). *)
+  let openmp = Poly.equal (parallel_grid_syntax_setting ()) `Openmp in
   let load () =
     try Ok (Dl.dlopen ~filename:libname ~flags:[ RTLD_NOW ])
     with Dl.DL_error dlerror -> Error dlerror
@@ -2019,6 +1964,10 @@ let%track7_sexp c_compile_and_load ~name:(base_name : string) ~run_id ~f_paths =
         in
         reject_link ~severity Schedule_outcome.dlopen_stage detail
   in
+  (* Track the loaded handle until ownership transfers to [result]'s finaliser, so an interrupt
+     before returning closes it (and lets Windows delete the unmapped DLL) unless OpenMP forbids
+     unloading. *)
+  if not openmp then loaded_lib := Some lib;
   (* Loaded: a debug run's private source copy has served its purpose, the informational
      [build_files/] copy being the one a reader looks at. *)
   if retain_debug then List.iter f_paths ~f:remove;
@@ -2029,31 +1978,43 @@ let%track7_sexp c_compile_and_load ~name:(base_name : string) ~run_id ~f_paths =
      for the unload below, if one happens before exit. Either outcome is safe, so the code does not
      ask which platform it is on. Only a removal that failed is retried: once the name is gone,
      another process's [temp_file] may own it. *)
-  let removal_pending = library_owned && not (removed libname) in
+  let removal_pending =
+    match lib_slot with
+    | None -> false
+    | Some slot ->
+        if removed libname then (
+          slot := "";
+          false)
+        else true
+  in
+  (* gh-ocannl-550: counted right after registering the unload below, next to the unload the OpenMP
+     arm deliberately does not perform, so the census reports the mapping as live for as long as it
+     really is. *)
+  (if openmp then
+     (* Never dlclose kernels built with -fopenmp: unloading an object whose parallel regions
+        executed is a documented GOMP restriction -- libgomp's pool threads can retain references
+        into it, and the dlclose can drop libgomp itself (loaded only as this object's dependency)
+        under its parked workers. Observed as a SIGSEGV shortly after a routine was collected
+        (ubuntu CI, PR #97). Leak the mapping instead; kernels are small. A Windows library whose
+        removal is pending therefore stays on disk until a later process's first temporary-library
+        allocation sweeps it (gh-ocannl-1268, gh-ocannl-2710): nothing unmaps it before exit. *)
+     ()
+   else
+     let%track7_sexp finalize (lib : library) : unit =
+       Dl.dlclose ~handle:lib.lib;
+       (* After the unload, never before: Windows deletes a DLL only once nothing maps it. OCaml
+          runs no finalisers at exit, so on Windows only a routine collected before exit gets its
+          library removed here; the rest wait for a later process's first temporary-library
+          allocation sweep (gh-ocannl-1268, gh-ocannl-2710). *)
+       if removal_pending then remove lib.libname;
+       Alloc_census.count_module_unloaded ()
+     in
+     Stdlib.Gc.finalise finalize result);
+  (* Zero allocations from here to return: ownership of the mapping (and any Windows-pending library
+     removal) now belongs to [result]. *)
   Alloc_census.count_module_loaded ();
-  (* gh-ocannl-550: counted here, next to the unload the OpenMP arm deliberately does not perform,
-     so the census reports the mapping as live for as long as it really is. *)
-  (match parallel_grid_syntax_setting () with
-  | `Openmp ->
-      (* Never dlclose kernels built with -fopenmp: unloading an object whose parallel regions
-         executed is a documented GOMP restriction -- libgomp's pool threads can retain references
-         into it, and the dlclose can drop libgomp itself (loaded only as this object's dependency)
-         under its parked workers. Observed as a SIGSEGV shortly after a routine was collected
-         (ubuntu CI, PR #97). Leak the mapping instead; kernels are small. A Windows library whose
-         removal is pending therefore stays on disk until a later process's first temporary-library
-         allocation sweeps it (gh-ocannl-1268, gh-ocannl-2710): nothing unmaps it before exit. *)
-      ()
-  | `Dispatch | `None ->
-      let%track7_sexp finalize (lib : library) : unit =
-        Dl.dlclose ~handle:lib.lib;
-        (* After the unload, never before: Windows deletes a DLL only once nothing maps it. OCaml
-           runs no finalisers at exit, so on Windows only a routine collected before exit gets its
-           library removed here; the rest wait for a later process's first temporary-library
-           allocation sweep (gh-ocannl-1268, gh-ocannl-2710). *)
-        if removal_pending then remove lib.libname;
-        Alloc_census.count_module_unloaded ()
-      in
-      Stdlib.Gc.finalise finalize result);
+  loaded_lib := None;
+  (match lib_slot with None -> () | Some slot -> slot := "");
   result
 
 module CC_syntax_config (Procs : sig
@@ -2367,26 +2328,15 @@ let codegen_capabilities () =
   end) in
   C_syntax.codegen_capabilities (module Config)
 
-(* Under [output_debug_files_in_build_directory] the generated source lives at the predictable
-   shared path [build_files/<name>.c], which a concurrently running process compiling a same-named
-   kernel can rewrite while our C compiler reads it — macOS CI hit this as an "extraneous closing
-   brace" in a torn sum_serial.c (two tests, one base name). Compile from a private copy, named
-   after this process and this compile beside the kept library ([Utils.owned_artifact_file]), so
-   that a failed compile can keep it as the exact source its report names, and the debug run leaves
-   nothing in the system temp directory (gh-ocannl-1335); the [build_files/] copy stays purely
-   informational. Without debug files, [open_build_file] already returned a unique temp path — use
-   it directly. *)
-let compilation_copy ~name ~run_id (build_file : Utils.build_file_channel) filtered_code =
-  if Utils.settings.output_debug_files_in_build_directory then (
-    let copy = Utils.owned_artifact_file ~run_id ~extension:".c" name in
-    Stdio.Out_channel.write_all copy ~data:filtered_code;
-    copy)
-  else build_file.f_path
-
 module Compile = C_syntax.Compile_driver (CC_syntax_config)
 
 (* [sources]: one translation unit, compiled as [<name>.c]; or several (gh-ocannl-1603), compiled as
-   [<name>.tu<k>.c] and linked into one library. *)
+   [<name>.tu<k>.c] and linked into one library. Owns every temporary file and compiler process from
+   the first source creation through library load (gh-ocannl-2850): under
+   [output_debug_files_in_build_directory], writes the informational [build_files/<name>.c] and a
+   private compilation copy beside it ([Utils.owned_artifact_file], gh-ocannl-1335) so a failed
+   compile keeps the exact source its report names while leaving nothing in the system temp
+   directory. *)
 let compile_source ~name ~part sources =
   (* The run id makes every library path unique within the process, even once the file is gone. A
      dynamic loader (glibc, dyld, LoadLibrary) answers a [dlopen] of a path it already has mapped
@@ -2394,21 +2344,66 @@ let compile_source ~name ~part sources =
      [Dl.dlclose] need not unload it, so a later [temp_file] landing on the freed name would
      otherwise run the earlier kernel. *)
   let run_id = Utils.get_global_run_id () in
+  let retain_debug = Utils.settings.output_debug_files_in_build_directory in
+  let files = ref [] in
+  let compilers = ref [] in
+  let loaded_lib : Dl.library option ref = ref None in
+  let temp_slot make =
+    let slot = ref "" in
+    files := slot :: !files;
+    slot := make ();
+    slot
+  in
+  let close_loaded () =
+    match !loaded_lib with
+    | None -> ()
+    | Some handle -> (
+        loaded_lib := None;
+        try Dl.dlclose ~handle with Dl.DL_error _ -> ())
+  in
+  let cleanup () =
+    List.iter !compilers ~f:reap_pending;
+    close_loaded ();
+    List.iter !files ~f:remove_slot
+  in
+  let write_file path data =
+    Utils.with_acquired
+      ~acquire:(fun () -> Stdlib.open_out path)
+      ~release:Stdlib.close_out_noerr
+      (fun oc ->
+        Stdlib.output_string oc data;
+        Stdlib.flush oc)
+  in
   let write unit_suffix source =
     let suffix = part ^ unit_suffix in
-    let build_file =
-      Utils.open_build_file ~suffix ~extension:Backend_intf.cc_facts.source_extension name
-    in
-    Out_channel.output_string build_file.oc source;
-    build_file.finalize ();
-    compilation_copy ~name:(name ^ suffix) ~run_id build_file source
+    if retain_debug then (
+      let info_path =
+        Utils.routine_artifact_path ~suffix ~extension:Backend_intf.cc_facts.source_extension name
+      in
+      write_file info_path source;
+      let copy = Utils.owned_artifact_file ~run_id ~extension:".c" (name ^ suffix) in
+      write_file copy source;
+      (copy, None))
+    else
+      let prefix = Utils.library_kernel_name (name ^ suffix) ^ "_" in
+      let slot =
+        temp_slot (fun () ->
+            Stdlib.Filename.temp_file prefix Backend_intf.cc_facts.source_extension)
+      in
+      let f_path = !slot in
+      write_file f_path source;
+      (f_path, Some slot)
   in
-  let f_paths =
-    match sources with
-    | [ source ] -> [ write "" source ]
-    | _ -> List.mapi sources ~f:(fun k source -> write (".tu" ^ Int.to_string k) source)
-  in
-  c_compile_and_load ~name:(name ^ part) ~run_id ~f_paths
+  Utils.protect_cleanup ~finally:cleanup (fun () ->
+      let written =
+        match sources with
+        | [ source ] -> [ write "" source ]
+        | _ -> List.mapi sources ~f:(fun k source -> write (".tu" ^ Int.to_string k) source)
+      in
+      let f_paths = List.map written ~f:fst in
+      let source_slots = List.filter_map written ~f:snd in
+      c_compile_and_load ~name:(name ^ part) ~run_id ~retain_debug ~temp_slot ~compilers ~loaded_lib
+        ~source_slots ~f_paths)
 
 (* {2 The kernel code cache (gh-ocannl-1525)}
 

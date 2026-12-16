@@ -90,8 +90,38 @@ let run directory =
   let sweep within = lazy (Sweep.run ~within ~after:clean compile) in
   let starting = sweep (Sweep.in_function "Unix.open_process_out")
   and reaping = sweep (Sweep.in_function "Unix.close_process_out") in
+  let in_compile_pipeline = function
+    | frame :: _ ->
+        String.is_substring frame ~substring:"Cc_backend.compile_source"
+        || String.is_substring frame ~substring:"Cc_backend.c_compile_and_load"
+        || String.is_substring frame ~substring:"Cc_backend.compilation_copy"
+        || String.is_substring frame ~substring:"Cc_backend.load_retrying_signing_refusal"
+    | [] -> false
+  in
+  let split_pipeline = sweep in_compile_pipeline in
+  let single_compile () =
+    Int.incr compiles;
+    let name = Printf.sprintf "irq_single_%d_%d" (Unix.getpid ()) !compiles in
+    Utils.with_stated_config
+      [ ("cc_parallel_grid", "none") ]
+      (fun () ->
+        Cc_backend.with_split_settings { part_weight = 0; jobs = 1; unit_min_bytes = 0 } (fun () ->
+            ignore (Context.compile ~name ctx comp Ir.Indexing.Empty : Context.t * Context.routine)))
+  in
+  let single_pipeline = Sweep.run ~within:in_compile_pipeline ~after:clean single_compile in
+  Sweep.report "single-unit compile pipeline" single_pipeline;
+  p "single-unit compile pipeline: uninterrupted, the compile succeeds"
+    (Result.is_ok single_pipeline.Sweep.uninterrupted);
+  p "single-unit compile pipeline: a Break at each of its sampled allocations escapes the compile"
+    (Sweep.escapes single_pipeline);
+  p "single-unit compile pipeline: every interrupted compile left no file behind"
+    (single_pipeline.Sweep.unclean = 0);
   List.iter
-    [ ("a compiler starting", starting); ("a compiler being reaped", reaping) ]
+    [
+      ("a compiler starting", starting);
+      ("a compiler being reaped", reaping);
+      ("split compile pipeline", split_pipeline);
+    ]
     ~f:(fun (what, result) ->
       in_legf ~leg:split_leg "%s: uninterrupted, the compile succeeds" what (fun label ->
           p label (Result.is_ok (Lazy.force result).Sweep.uninterrupted));

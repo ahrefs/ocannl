@@ -4323,3 +4323,34 @@ let files_content_digest files =
                (List.map files ~f:(fun file ->
                     file ^ "\000" ^ Stdlib.Digest.to_hex (Stdlib.Digest.file file) ^ "\n")))))
   with Stdlib.Sys_error _ -> None
+
+external reraise : exn -> 'a = "%reraise"
+
+(* gh-ocannl-2850: non-allocating cleanup combinators matching [Stdlib.Mutex.protect]'s [@inline
+   never] + [%reraise] discipline so [Sys.Break] cannot skip cleanup between a body's exception and
+   its cleanup action. *)
+let[@inline never] rec finish_cleanup f =
+  match f () with
+  | () -> ()
+  | exception exn ->
+      finish_cleanup f;
+      reraise exn
+
+let[@inline never] protect_cleanup ~finally f =
+  match f () with
+  | result ->
+      finish_cleanup finally;
+      result
+  | exception exn ->
+      finish_cleanup finally;
+      reraise exn
+
+let[@inline never] with_acquired ~acquire ~release f =
+  let resource = acquire () in
+  match f resource with
+  | result ->
+      release resource;
+      result
+  | exception exn ->
+      release resource;
+      reraise exn
