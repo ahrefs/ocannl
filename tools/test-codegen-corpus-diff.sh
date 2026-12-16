@@ -30,7 +30,9 @@
 # HEAD, status and worktree list -- and the subject's scratch directory removed. Leg 10 holds an
 # alias whose action prints dune's unknown-alias diagnostic, and two process-owned files whose
 # POSIX cksum collides; leg 11 aliases of a directory dune creates, reached by path and
-# recursively, and an inventory alias enabled only under routine logging (`modedep`).
+# recursively, and an inventory alias enabled only under routine logging (`modedep`); leg 12
+# --base-corpus reuse and key/count refusals; leg 13 --logged GPU refusal and --allow-gpu-logged;
+# leg 14 NO CORPUS kinds (empty-alias, unlogged-golden, test-failure, and plain unrecognised).
 #
 # It needs git, dune and perl; without them every leg is a counted skip.
 
@@ -144,6 +146,35 @@ for (int i04 = 0; i04 < 4; ++i04) { v7_acc += n12[i04]; log("lane i7"); /* i8 */
   fixture_ok=0
 { git -C "$R" checkout -q base && printf 'no section\n' >"$R/test/operations/codegen_text_inventory.expected" &&
   commit unlisted 'the inventory loses its alias section'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  printf '(rule\n (alias runtest-emit)\n (deps kernel.txt)\n (action\n  (system\n   "mkdir -p build_files/emit && { cat kernel.txt; echo path=$(pwd); } > build_files/emit/k.c")))\n' >"$R/emit/dune" &&
+  emit_rule runtest-emit-variant variant.txt >>"$R/emit/dune" &&
+  commit pathembed 'an emitter embeds the worktree path'; } || fixture_ok=0
+{ git -C "$R" checkout -q base && mkdir -p "$R/test/config" &&
+  printf 'backend=cuda\n' >"$R/test/config/ocannl_config" &&
+  commit cudacfg 'ocannl_config selects cuda'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  cat >>"$R/emit/dune" <<'EOF'
+(test
+ (name elsewhere)
+ (enabled_if false))
+(test
+ (name unlogged_gold)
+ (modules unlogged_gold))
+(test
+ (name unlogged_verdict)
+ (modules unlogged_verdict))
+(rule
+ (alias runtest-always_fail)
+ (action
+  (system "echo boom; exit 1")))
+EOF
+  printf 'let () = ()\n' >"$R/emit/elsewhere.ml" &&
+  printf 'let () = print_endline (match Sys.getenv_opt "OCANNL_DEBUG_LOG_FROM_ROUTINES" with Some "true" -> "logged" | _ -> "plain")\n' >"$R/emit/unlogged_gold.ml" &&
+  printf 'plain\n' >"$R/emit/unlogged_gold.expected" &&
+  printf 'let () = match Sys.getenv_opt "OCANNL_DEBUG_LOG_FROM_ROUTINES" with Some "true" -> print_endline "FAIL: unlogged claim: false"; exit 1 | _ -> ()\n' >"$R/emit/unlogged_verdict.ml" &&
+  inventory @emit/runtest-emit @emit/runtest-emit-variant @emit/runtest-elsewhere @emit/runtest-unlogged_gold @emit/runtest-unlogged_verdict @emit/runtest-always_fail &&
+  commit nckinds 'inventory with empty-alias, unlogged-golden, and test-failure aliases'; } || fixture_ok=0
 git -C "$R" checkout -q base || fixture_ok=0
 snapshot() {
   git -C "$R" rev-parse HEAD
@@ -332,7 +363,7 @@ leg7() {
   printf '@emit/runtest-emit\n@emit/runtest-misspelt\n' >"$TMP/misspelt"
   run --targets "$TMP/misspelt" base base
   expect_rc "a target neither revision defines, beside one that both do" 2 \
-    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): plain @emit/runtest-misspelt"
+    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): plain @emit/runtest-misspelt (empty-alias)"
   printf '@emit/runtest-emit\nemit/runtest-emit-variant\n' >"$TMP/badtargets"
   run --targets "$TMP/badtargets" base base
   expect_rc "a targets line that is not an alias" 2 \
@@ -429,10 +460,10 @@ leg10() {
   run --out "$TMP/kept10b" hostonly hostonly
   expect_rc "an inventory alias this host builds at neither revision, failing alike" 0
   has "its equal statuses are compared and kept" "$TMP/kept10b/head.status" 'plain @emit/runtest-elsewhere 1 0'
-  has "it is named NO CORPUS, never passed over in silence" "$err" \
-    'codegen-corpus-diff: NO CORPUS  plain @emit/runtest-elsewhere: exit 1 on both sides, no file (its log, not read, says why)'
-  has "and counted in the verdict" "$err" \
-    "codegen-corpus-diff: no difference between $(short hostonly) and $(short hostonly) over 6 file(s) from 3 alias(es) ($src at both revisions), modes: plain: 6 identical, 0 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS; 1 alias build(s) with NO CORPUS"
+  has "it is named NO CORPUS (empty-alias), never passed over in silence" "$err" \
+    'codegen-corpus-diff: NO CORPUS (empty-alias) plain @emit/runtest-elsewhere: exit 1 on both sides, no file'
+  has "and counted in the verdict with its kind" "$err" \
+    "codegen-corpus-diff: no difference between $(short hostonly) and $(short hostonly) over 6 file(s) from 3 alias(es) ($src at both revisions), modes: plain: 6 identical, 0 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS; 1 alias build(s) with NO CORPUS (1 empty-alias)"
   # The same alias, its head build killed: a different exit status is a STATUS, whatever the
   # sides emitted. A dune on PATH that dies with 137 for that alias at the head commit alone.
   local stub="$TMP/stub-killed" head_sha
@@ -454,7 +485,7 @@ leg10() {
   printf '@emit/runtest-emit\n@emit/runtest-misspelt\n' >"$TMP/misspelt2"
   STUB_ALIAS=runtest-misspelt STUB_RC=2 KILL_AT=$head_sha PATH="$stub:$PATH" run --targets "$TMP/misspelt2" base hostonly
   expect_rc "a misspelt target failing 1 at base and 2 at head" 2 \
-    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): plain @emit/runtest-misspelt"
+    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): plain @emit/runtest-misspelt (NO CORPUS)"
   # The head's dune not found for it (127): no build ran, a refusal.
   STUB_ALIAS=runtest-misspelt STUB_RC=127 KILL_AT=$head_sha PATH="$stub:$PATH" run --targets "$TMP/misspelt2" base hostonly
   expect_rc "a target whose head build found no dune (127)" 2 \
@@ -491,5 +522,169 @@ leg11() {
   untouched
 }
 harness_leg_run '11: every alias is built as dune builds it: dune-made directories, recursion, modes' leg11
+
+leg12() {
+  fixture || return
+  # Build and keep a base corpus under OCANNL_BACKEND=cc.
+  OCANNL_BACKEND=cc run --out "$TMP/kept12" base changed
+  expect_rc "initial run keeping base corpus" 1
+  cp "$out" "$TMP/kept12.diff.orig"
+  tail -n 1 "$err" >"$TMP/kept12.verdict.orig"
+  has "base.key records format=1" "$TMP/kept12/base.key" 'format=1'
+  has "base.key records base_sha" "$TMP/kept12/base.key" "base_sha=$(git -C "$R" rev-parse base)"
+  has "base.key records backend=cc" "$TMP/kept12/base.key" 'backend=cc'
+  has "base.key records modes=plain" "$TMP/kept12/base.key" 'modes=plain'
+  has "base.key records worktree_path_embedded=no" "$TMP/kept12/base.key" 'worktree_path_embedded=no'
+  # Reuse the kept base corpus for the same head: identical diff and verdict.
+  OCANNL_BACKEND=cc run --base-corpus "$TMP/kept12" --out "$TMP/reused12" base changed
+  expect_rc "reused base corpus matches full run exit status" 1
+  if cmp -s "$TMP/kept12.diff.orig" "$out"; then report 0 "reused base corpus prints identical diff"
+  else report 1 "reused base corpus prints identical diff" "$(diff "$TMP/kept12.diff.orig" "$out" | head -n 8 | tr '\n' '|')"
+  fi
+  if cmp -s "$TMP/kept12.verdict.orig" <(tail -n 1 "$err"); then report 0 "reused base corpus prints identical verdict line"
+  else report 1 "reused base corpus prints identical verdict line" "got: $(tail -n 1 "$err") vs orig: $(cat "$TMP/kept12.verdict.orig")"
+  fi
+  if [ -f "$TMP/reused12/head.status" ] && [ -f "$TMP/reused12/corpus.diff" ]; then
+    report 0 "--out with --base-corpus keeps head.status and corpus.diff"
+  else report 1 "--out with --base-corpus keeps head.status and corpus.diff" "$(ls "$TMP/reused12" | tr '\n' ' ')"
+  fi
+  # Reuse against a different head (base itself -> exit 0), with irrelevant OCANNL_TOOL_* and
+  # unconditionally-overwritten OCANNL_AUTOTUNE_SEARCH set in caller env.
+  OCANNL_BACKEND=cc OCANNL_TOOL_NOISE=abc OCANNL_AUTOTUNE_SEARCH=true run --base-corpus "$TMP/kept12" base base
+  expect_rc "reused base corpus against base exits 0 despite OCANNL_TOOL_* and overwritten vars" 0
+  # Refusal: another base SHA.
+  OCANNL_BACKEND=cc run --base-corpus "$TMP/kept12" changed changed
+  expect_rc "base corpus from another SHA is refused" 2 "base_sha mismatch"
+  # Refusal: another backend.
+  OCANNL_BACKEND=cuda run --base-corpus "$TMP/kept12" base changed
+  expect_rc "base corpus from another backend is refused" 2 "backend mismatch"
+  # Refusal: another mode (--logged vs plain).
+  OCANNL_BACKEND=cc run --base-corpus "$TMP/kept12" --logged base changed
+  expect_rc "base corpus from another mode is refused" 2 "modes mismatch"
+  # Refusal: changed OCANNL_* setting reaching the build.
+  OCANNL_BACKEND=cc OCANNL_DEFAULT_PREC=double run --base-corpus "$TMP/kept12" base changed
+  expect_rc "base corpus with different OCANNL_* setting is refused" 2 "ocannl_env mismatch (OCANNL_DEFAULT_PREC)"
+  # Refusal: head adds an alias to the inventory.
+  OCANNL_BACKEND=cc run --base-corpus "$TMP/kept12" base added
+  expect_rc "base corpus when head adds an inventory alias is refused" 2 "aliases mismatch"
+  # Refusal: missing base.key.
+  cp -R "$TMP/kept12" "$TMP/nokey12"
+  rm -f "$TMP/nokey12/base.key"
+  OCANNL_BACKEND=cc run --base-corpus "$TMP/nokey12" base changed
+  expect_rc "base corpus without base.key is refused" 2 "missing base.key"
+  # Refusal: truncated base tree (file count differs from base.status).
+  cp -R "$TMP/kept12" "$TMP/trunc12"
+  rm -f "$TMP/trunc12/base/$kfile"
+  OCANNL_BACKEND=cc run --base-corpus "$TMP/trunc12" base changed
+  expect_rc "truncated base corpus tree is refused" 2 "file count mismatch"
+  # Refusal: missing base.status.
+  cp -R "$TMP/kept12" "$TMP/nostatus12"
+  rm -f "$TMP/nostatus12/base.status"
+  OCANNL_BACKEND=cc run --base-corpus "$TMP/nostatus12" base changed
+  expect_rc "base corpus without base.status is refused" 2 "missing base.status"
+  # Refusal: missing base log.
+  cp -R "$TMP/kept12" "$TMP/nolog12"
+  rm -f "$TMP/nolog12/logs/base.1.log"
+  OCANNL_BACKEND=cc run --base-corpus "$TMP/nolog12" base changed
+  expect_rc "base corpus without base.1.log is refused" 2 "missing logs/base.1.log"
+  # Refusal: base corpus that embeds its worktree path.
+  OCANNL_BACKEND=cc run --out "$TMP/pathembed12" pathembed pathembed
+  expect_rc "run whose emitter embeds worktree path builds at shared path" 0
+  has "base.key records worktree_path_embedded=yes" "$TMP/pathembed12/base.key" 'worktree_path_embedded=yes'
+  OCANNL_BACKEND=cc run --base-corpus "$TMP/pathembed12" pathembed pathembed
+  expect_rc "base corpus embedding its worktree path is refused for reuse" 2 "worktree_path_embedded mismatch"
+  # Refusal: usage errors.
+  run --list --base-corpus "$TMP/kept12" base changed
+  expect_rc "--list with --base-corpus is refused" 2 "--list builds nothing: --base-corpus has nothing to reuse"
+  run --base-corpus "$TMP/no-such-dir" base changed
+  expect_rc "missing --base-corpus directory is refused" 2 "is not a directory"
+  untouched
+}
+harness_leg_run '12: --base-corpus reuses a kept base side and refuses every key or count mismatch' leg12
+
+leg13() {
+  fixture || return
+  local b
+  for b in cuda hip metal CUDA; do
+    OCANNL_BACKEND=$b run --logged --out "$TMP/never-gpu-$b" base base
+    expect_rc "--logged with OCANNL_BACKEND=$b is refused" 2 "13 to 22 minutes per alias"
+    has "--logged refusal recommends cc ($b)" "$err" \
+      "codegen-corpus-diff: --logged with GPU backend '$(printf '%s' "$b" | tr '[:upper:]' '[:lower:]')' is refused (routine logging through device printf costs 13 to 22 minutes per alias -- hours for the corpus); run --logged on cc instead (OCANNL_BACKEND=cc), or pass --allow-gpu-logged to override"
+    if [ ! -e "$TMP/never-gpu-$b" ]; then report 0 "--out is not created on GPU --logged refusal ($b)"
+    else report 1 "--out is not created on GPU --logged refusal ($b)" "created $TMP/never-gpu-$b"
+    fi
+  done
+  # GPU backend resolved from test/config/ocannl_config when OCANNL_BACKEND is unset/empty.
+  OCANNL_BACKEND= run --logged cudacfg cudacfg
+  expect_rc "--logged with backend=cuda in ocannl_config is refused" 2 "--logged with GPU backend 'cuda' is refused"
+  # CPU backends (and deprecated alias sync_cc) are allowed.
+  OCANNL_BACKEND=cc run --logged base base
+  expect_rc "--logged with OCANNL_BACKEND=cc is allowed" 0
+  OCANNL_BACKEND=sync_cc run --logged base base
+  expect_rc "--logged with OCANNL_BACKEND=sync_cc is allowed" 0
+  # Explicit override allows GPU --logged.
+  OCANNL_BACKEND=cuda run --logged --allow-gpu-logged base base
+  expect_rc "--logged --allow-gpu-logged with OCANNL_BACKEND=cuda overrides refusal" 0
+  # --allow-gpu-logged without --logged is refused.
+  run --allow-gpu-logged base base
+  expect_rc "--allow-gpu-logged without --logged is refused" 2 "--allow-gpu-logged requires --logged"
+  untouched
+}
+harness_leg_run '13: --logged refuses GPU backends naming the measured cost unless --allow-gpu-logged is passed' leg13
+
+leg14() {
+  fixture || return
+  OCANNL_BACKEND=cc run --logged --out "$TMP/kept14" nckinds nckinds
+  expect_rc "inventory with all three NO CORPUS kinds exits 0" 0
+  has "empty-alias named in plain mode" "$err" \
+    'codegen-corpus-diff: NO CORPUS (empty-alias) plain @emit/runtest-elsewhere: exit 1 on both sides, no file'
+  has "empty-alias named in logged mode" "$err" \
+    'codegen-corpus-diff: NO CORPUS (empty-alias) logged @emit/runtest-elsewhere: exit 1 on both sides, no file'
+  has "unlogged-golden named for golden diff in logged mode" "$err" \
+    'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_gold: exit 1 on both sides, no file'
+  has "unlogged-golden named for verdict failure in logged mode" "$err" \
+    'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_verdict: exit 1 on both sides, no file'
+  has "test-failure named in plain mode" "$err" \
+    'codegen-corpus-diff: NO CORPUS (test-failure) plain @emit/runtest-always_fail: exit 1 on both sides, no file'
+  has "test-failure named in logged mode" "$err" \
+    'codegen-corpus-diff: NO CORPUS (test-failure) logged @emit/runtest-always_fail: exit 1 on both sides, no file'
+  has "verdict breaks down every NO CORPUS kind" "$err" \
+    "codegen-corpus-diff: no difference between $(short nckinds) and $(short nckinds) over 12 file(s) from 6 alias(es) ($src at both revisions), modes: plain logged: 12 identical, 0 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS; 6 alias build(s) with NO CORPUS (2 empty-alias, 2 unlogged-golden, 2 test-failure)"
+  # Reusing the kept base corpus gives the exact same verdict line including NO CORPUS kinds.
+  tail -n 1 "$err" >"$TMP/kept14.verdict"
+  OCANNL_BACKEND=cc run --logged --base-corpus "$TMP/kept14" nckinds nckinds
+  expect_rc "reused base corpus with NO CORPUS kinds exits 0" 0
+  if cmp -s "$TMP/kept14.verdict" <(tail -n 1 "$err"); then
+    report 0 "reused base corpus reproduces the exact NO CORPUS verdict line"
+  else report 1 "reused base corpus reproduces the exact NO CORPUS verdict line" "got: $(tail -n 1 "$err")"
+  fi
+  # Unrecognised log stays plain NO CORPUS.
+  local stub="$TMP/stub-unrec"
+  mkdir -p "$stub"
+  printf '#!/bin/sh\ncase "$*" in *@emit/runtest-always_fail*) echo "mystery failure" >&2; exit 1 ;; esac\nexec "%s" "$@"\n' \
+    "$(command -v dune)" >"$stub/dune"
+  chmod +x "$stub/dune"
+  OCANNL_BACKEND=cc PATH="$stub:$PATH" run nckinds nckinds
+  expect_rc "unrecognised log stays plain NO CORPUS" 0
+  has "unrecognised alias line has no fabricated kind" "$err" \
+    'codegen-corpus-diff: NO CORPUS  plain @emit/runtest-always_fail: exit 1 on both sides, no file'
+  has "verdict counts unrecognised beside named kind as unclassified" "$err" \
+    "codegen-corpus-diff: no difference between $(short nckinds) and $(short nckinds) over 6 file(s) from 6 alias(es) ($src at both revisions), modes: plain: 6 identical, 0 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS; 2 alias build(s) with NO CORPUS (1 empty-alias, 1 unclassified)"
+  # --targets refusals name each alias and its kind.
+  printf '@emit/runtest-emit\n@emit/runtest-elsewhere\n' >"$TMP/t-empty"
+  run --targets "$TMP/t-empty" nckinds nckinds
+  expect_rc "--targets refusal names empty-alias" 2 \
+    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): plain @emit/runtest-elsewhere (empty-alias)"
+  printf '@emit/runtest-emit\n@emit/runtest-always_fail\n' >"$TMP/t-fail"
+  run --targets "$TMP/t-fail" nckinds nckinds
+  expect_rc "--targets refusal names test-failure" 2 \
+    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): plain @emit/runtest-always_fail (test-failure)"
+  printf '@emit/runtest-emit\n@emit/runtest-unlogged_gold\n' >"$TMP/t-unlog"
+  OCANNL_BACKEND=cc run --logged --targets "$TMP/t-unlog" nckinds nckinds
+  expect_rc "--targets refusal names unlogged-golden" 2 \
+    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): logged @emit/runtest-unlogged_gold (unlogged-golden)"
+  untouched
+}
+harness_leg_run '14: NO CORPUS names empty-alias, unlogged-golden, test-failure, and keeps unrecognised plain' leg14
 
 finish

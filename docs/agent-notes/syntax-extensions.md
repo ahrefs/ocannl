@@ -13,11 +13,11 @@ files.
   a guard follows them. OCaml does not retry an or-pattern's later alternative after the guard
   fails on the first one's bindings: `op e1 ("a" "b->c")` reaches `recognize_einsum`'s
   spec-after-operand arm only because the spec-first arm is separate. To check a refactor of
-  these, run `ppx-output-diff.sh --out DIR` (build-and-test.md, the ppx expansion goldens bullet).
-  It exits 1 because the edited ppx modules are in its corpus, so `0 EXPANSION` alone is not the
-  verdict: a lost rendering counts as `REMOVED`, not `EXPANSION`. Every other path and byte must
-  match. Delete the edited modules' own renderings from `DIR/base` and `DIR/head`, then
-  `diff -r` the two trees and require exit 0. Forms the tree never writes need an extra check,
+  these, run `tools/ppx-output-diff.sh --expect-source-changes BASE HEAD` (build-and-test.md, the
+  ppx expansion goldens bullet): it exits 0 iff `EXPANSION`, `ADDED` and `REMOVED` are 0 and every
+  `SOURCE` rendering is one whose own tracked input changed in `git diff BASE HEAD` (boundary:
+  inside an edited file, a ppx change is indistinguishable from the edit). Forms the tree never
+  writes need an extra check,
   on a clean tree at the commit under review. Run base and head
   `test/ppx/pp.exe --impl F --dump-ast` on a scratch file, then compare
   `ocamlc -stop-after parsing -dparsetree -impl` of the two outputs, locations included. The

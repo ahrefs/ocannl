@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Compare what the preprocessors make of the tree at two revisions: the reach of a ppx change is
 # what it changes in the expanded sources (gh-ocannl-1886).
-# Usage: tools/ppx-output-diff.sh [-C REPO] [-j N] [--out DIR] BASE HEAD [-- DIR...]
+# Usage: tools/ppx-output-diff.sh [-C REPO] [-j N] [--out DIR] [--expect-source-changes]
+#                                 BASE HEAD [-- DIR...]
 #
 # Each revision is checked out in a throwaway `git worktree add --detach` (no checkout of REPO
 # moves, and no hook runs), where dune builds every preprocessed rendering the build defines --
@@ -23,26 +24,38 @@
 # then a closing `ppx-output-diff:` verdict line with the counts. --out DIR keeps the rendered
 # trees (DIR/base, DIR/head) and the diff (DIR/ppx.diff); DIR must not exist yet.
 #
+# --expect-source-changes exits 0 when EXPANSION, ADDED and REMOVED are all 0 and every SOURCE
+# rendering is one whose own tracked input path (`<dir>/<name>.ml` or `.mli`) changed in
+# `git diff --no-renames BASE HEAD` (and existed on both sides under `_build/default/`). Any
+# SOURCE rendering whose own tracked path did not change in `git diff BASE HEAD` (a `copy_files`
+# copy, a generated module whose generator changed, or a rendering whose input dune did not leave
+# beside it) is reported as unexpected and still exits 1.
+#
 # Boundary: the corpus is the renderings dune's own rules define for the tree, nothing more. OCaml
 # text no dune stanza preprocesses -- a scan table's case snippets, which
 # tools/typecheck-scan-cases.sh expands itself, a harness's planted sources, a Markdown block --
 # is outside it, and a rendering only some build configuration defines is compared only as that
-# configuration (the one this host's dune sees) defines it.
+# configuration (the one this host's dune sees) defines it. Under --expect-source-changes, in a
+# file whose own source was edited between BASE and HEAD, any change the preprocessor makes to
+# that file's expansion is indistinguishable from the source edit itself; the flag certifies only
+# that no unchanged file's expansion moved.
 #
 # The two builds are ordinary dune builds (about 80 s for both over the whole tree on mac-studio,
 # with a warm dune cache), and the script takes no fleet slot itself: on a fleet box run it under
 # `fleet-worker.sh execution slot --cpu --` (it holds no device). -j N is passed to dune.
 #
-# Exit status: 0 the renderings are identical, 1 they differ, 2 a usage error, an unresolvable
-# revision, a failed worktree, enumeration, build or rendering, or a revision with no
-# preprocessed file in scope (a corpus that went blind is no verdict).
+# Exit status: 0 the renderings are identical (or, with --expect-source-changes, EXPANSION, ADDED
+# and REMOVED are 0 and every SOURCE file's own input changed in `git diff BASE HEAD`), 1 they
+# differ otherwise, 2 a usage error, an unresolvable revision, a failed worktree, enumeration,
+# build or rendering, or a revision with no preprocessed file in scope (a corpus that went blind
+# is no verdict).
 set -u
 # Name a locale before any subshell forks (gh-ocannl-2002, gh-ocannl-2462, gh-ocannl-2484).
 [ -n "${LANG:-}" ] || [ -n "${LC_ALL:-}" ] || export LANG=C
 me=ppx-output-diff
 die() { echo "$me: $*" >&2; exit 2; }
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 2
-jobs= out= revs=() scope=()
+jobs= out= expect_source_changes=0 revs=() scope=()
 while [ $# -gt 0 ]; do
   case $1 in
     -C) [ $# -ge 2 ] && [ -n "$2" ] || die "-C needs a repository"; repo=$2; shift ;;
@@ -50,6 +63,7 @@ while [ $# -gt 0 ]; do
         case $2 in '' | *[!0-9]* | 0) die "-j needs a positive count, not '$2'" ;; esac
         jobs=$2; shift ;;
     --out) [ $# -ge 2 ] && [ -n "$2" ] || die "--out needs a directory"; out=$2; shift ;;
+    --expect-source-changes) expect_source_changes=1 ;;
     -h|--help) sed -n '2,${/^#/!q;p;}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     --) shift; scope=("$@"); break ;;
     -*) die "unknown option '$1'" ;;
@@ -57,7 +71,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ "${#revs[@]}" -eq 2 ] || die "usage: tools/ppx-output-diff.sh [-C REPO] [-j N] [--out DIR] BASE HEAD [-- DIR...]"
+[ "${#revs[@]}" -eq 2 ] || die "usage: tools/ppx-output-diff.sh [-C REPO] [-j N] [--out DIR] [--expect-source-changes] BASE HEAD [-- DIR...]"
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 2
 command -v dune >/dev/null 2>&1 || . "$here/opam-env.sh" 2>/dev/null
 for tool in git dune ocamlc diff; do
@@ -204,21 +218,47 @@ awk -F '\t' 'FNR == NR { b[$1] = $2; next } { h[$1] = $2 }
     for (p in b) print p, b[p], ((p in h) ? h[p] : "absent")
     for (p in h) if (!(p in b)) print p, "absent", h[p]
   }' "$tmp/base.inputs" "$tmp/head.inputs" | env LC_ALL=C sort >"$tmp/pairs"
-expansion=0 source=0 added=0 removed=0
+if [ "$expect_source_changes" = 1 ]; then
+  git -C "$repo" -c core.quotePath=false diff --name-only --no-renames "$base" "$head" >"$tmp/git.changed" ||
+    die "cannot list changed paths between ${base:0:12} and ${head:0:12}"
+fi
+expansion=0 source=0 unexpected_source=0 added=0 removed=0
 while read -r t b h; do
   if [ "$b" = absent ]; then echo "$me: ADDED      $t" >&2; added=$((added + 1))
   elif [ "$h" = absent ]; then echo "$me: REMOVED    $t" >&2; removed=$((removed + 1))
   elif cmp -s "$out/base/$t" "$out/head/$t"; then :
   elif [ "$b" = "$h" ] && [ "$b" != - ]; then echo "$me: EXPANSION  $t" >&2; expansion=$((expansion + 1))
-  else echo "$me: SOURCE     $t" >&2; source=$((source + 1))
+  else
+    source=$((source + 1))
+    if [ "$expect_source_changes" = 1 ]; then
+      case $t in *.pp.ml) src=${t%.pp.ml}.ml ;; *) src=${t%.pp.mli}.mli ;; esac
+      if [ "$b" != - ] && [ "$h" != - ] && grep -qxF -- "$src" "$tmp/git.changed"; then
+        echo "$me: SOURCE     $t (expected: input changed in git diff)" >&2
+      else
+        echo "$me: SOURCE     $t (unexpected: $src not changed in git diff)" >&2
+        unexpected_source=$((unexpected_source + 1))
+      fi
+    else
+      echo "$me: SOURCE     $t" >&2
+    fi
   fi
 done <"$tmp/pairs"
 differ=$((expansion + source + added + removed))
+n_head=$(wc -l <"$tmp/head.inputs" | tr -d ' ')
 if [ "$rc" = 0 ] && [ "$differ" = 0 ]; then
-  echo "$me: no difference between ${base:0:12} and ${head:0:12} over $(wc -l <"$tmp/head.inputs" | tr -d ' ') rendering(s)" >&2
+  echo "$me: no difference between ${base:0:12} and ${head:0:12} over $n_head rendering(s)" >&2
+  exit 0
 elif [ "$rc" = 1 ] && [ "$differ" -gt 0 ]; then
-  echo "$me: $differ rendering(s) differ between ${base:0:12} and ${head:0:12}: $expansion EXPANSION (input unchanged), $source SOURCE, $added ADDED, $removed REMOVED" >&2
+  if [ "$expect_source_changes" = 1 ] && [ $((expansion + added + removed + unexpected_source)) = 0 ]; then
+    echo "$me: no unexpected difference between ${base:0:12} and ${head:0:12} over $n_head rendering(s) (--expect-source-changes): 0 EXPANSION (input unchanged), $source SOURCE (all input-changed in git diff), 0 ADDED, 0 REMOVED" >&2
+    exit 0
+  elif [ "$expect_source_changes" = 1 ] && [ "$unexpected_source" -gt 0 ]; then
+    echo "$me: $differ rendering(s) differ between ${base:0:12} and ${head:0:12} (--expect-source-changes): $expansion EXPANSION (input unchanged), $source SOURCE ($unexpected_source unexpected), $added ADDED, $removed REMOVED" >&2
+    exit 1
+  else
+    echo "$me: $differ rendering(s) differ between ${base:0:12} and ${head:0:12}: $expansion EXPANSION (input unchanged), $source SOURCE, $added ADDED, $removed REMOVED" >&2
+    exit 1
+  fi
 else
   die "diff (exit $rc) and the per-file comparison ($differ differing) disagree"
 fi
-exit "$rc"

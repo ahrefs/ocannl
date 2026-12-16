@@ -2,7 +2,8 @@
 # Compare the code the backends emit at two revisions (gh-ocannl-2798): the evidence a
 # behaviour-preserving codegen refactor owes that emitted text did not move, beyond the sample the
 # goldens pin.
-# Usage: tools/codegen-corpus-diff.sh [-C REPO] [-j N] [--out DIR] [--targets FILE] [--logged]
+# Usage: tools/codegen-corpus-diff.sh [-C REPO] [-j N] [--out DIR] [--base-corpus DIR]
+#                                     [--targets FILE] [--logged [--allow-gpu-logged]]
 #                                     BASE [HEAD]
 #        tools/codegen-corpus-diff.sh [-C REPO] [--targets FILE] --list BASE [HEAD]
 #
@@ -23,13 +24,59 @@
 # only is an INVENTORY difference. A build that did not run to its end (exit 126 or more: not
 # executable, not found, a signal) refuses the run.
 # Equal statuses are no difference; an alias failing alike on both sides with no file contributes
-# no corpus (the boundary: why it failed is in its log, which is not read) and is named NO CORPUS
-# on stderr and counted in the verdict line, or, named by --targets, refuses the run. --logged repeats every alias in a second
-# build directory with routine logging on
+# no corpus and is named NO CORPUS on stderr and counted in the verdict line, or, named by
+# --targets, refuses the run naming each alias and its kind. Because --targets refuses any alias
+# that builds nothing on the selected backend at both revisions (for example, a CUDA-only alias
+# such as @test/operations/runtest-cuda_wmma_floor on cc), filter a --targets list for the
+# selected backend.
+#
+# NO CORPUS kind classification (closed allowlist over the dune build logs): logs are read ONLY
+# for aliases with nonzero exit and 0 harvested files on both sides, to name a kind; they never
+# alter byte comparisons or exit codes. After stripping ANSI escapes, optional dune
+# `Entering/Leaving directory` banners, and leading/trailing blank lines, each side's log is
+# matched against four closed forms:
+#   empty-alias      the entire normalized log is dune's empty-alias diagnostic for that exact
+#                    alias name and directory (`Error: Alias "<name>" specified on the command
+#                    line is empty. It is not defined in <dir> or any of its descendants.`,
+#                    with an optional `Hint: did you mean ...` line);
+#   unlogged-golden  in `logged` mode only, when the alias exited 0 in `plain` mode on both sides,
+#                    and the normalized log starts with a dune `.expected` golden diff
+#                    (`File "...expected", line ...:` followed by `diff --git ` or `--- `, with no
+#                    top-level `Error:`) or a dune test-stanza failure (`File "...dune",
+#                    line(s) ...:` with numbered stanza snippet and optional `^` underline not
+#                    followed by `Error:`, and a `FAIL:`/`FAILED:` line) -- covering tests whose
+#                    goldens or in-memory claims are taken without routine logging (such as
+#                    arrayjit's in-memory codegen goldens);
+#   test-failure     a golden diff or dune test/rule action failure (same closed header forms, no
+#                    top-level dune `Error:`) that is not `unlogged-golden`;
+#   plain NO CORPUS  any other log (missing log, compile/parse `Error:`, unrecognised output, or
+#                    base and head logs disagreeing on kind): stays plain NO CORPUS without a
+#                    fabricated kind.
+#
+# --logged repeats every alias in a second build directory with routine logging on
 # (`debug_log_from_routines=true`, `log_level=2`, `debug_log_to_stream_files=true`), the emitters'
-# logging paths. HEAD defaults to the commit checked out in REPO; REPO to the repository holding
-# this script. OCANNL_BACKEND and any other OCANNL_* setting in the caller's environment reach both
-# sides alike; unset, the backend is the one test/config/ocannl_config names. --list prints the
+# logging paths. On a GPU backend (cuda, hip, metal, or unresolved auto from ocannl_config),
+# routine logging through device printf costs 13 to 22 minutes per alias (hours for the full
+# corpus), so --logged is refused on GPU backends (exit 2) unless --allow-gpu-logged is passed;
+# run --logged on cc (`OCANNL_BACKEND=cc`), where the shared logging emitters are covered.
+#
+# --base-corpus DIR reuses a kept base side from an earlier `--out DIR` run read-only (never
+# modifying DIR and never silently rebuilding base). DIR must hold `base/`, `base.status`,
+# `base.key`, and `logs/base.<k>.log`. `base.key` keys the base side by format version, full base
+# SHA, resolved canonical backend, modes, whether any base corpus file embedded its worktree path
+# (`worktree_path_embedded=no` is required so reusing base at another worktree path cannot
+# introduce spurious diffs), every `OCANNL_*` environment variable that reached the build
+# (case-insensitive `ocannl_*`, excluding tooling's `OCANNL_TOOL_*` and the two settings this
+# script always overwrites: `OCANNL_OUTPUT_DEBUG_FILES_IN_BUILD_DIRECTORY` and
+# `OCANNL_AUTOTUNE_SEARCH`), and the exact sorted alias list. Because shared dune rules run under
+# the first alias in sorted order, a head whose inventory adds or drops an alias changes the union
+# list and is refused on `aliases` (exit 2) rather than partially rebuilt. Any key mismatch,
+# missing key/status/log file, or per-row/total file count differing from `base.status` refuses
+# with exit 2 naming the offending field before building head.
+#
+# HEAD defaults to the commit checked out in REPO; REPO to the repository holding this script.
+# OCANNL_BACKEND and any other OCANNL_* setting in the caller's environment reach both sides
+# alike; unset, the backend is the one test/config/ocannl_config names. --list prints the
 # aliases, one per line, and builds nothing.
 #
 # The search is off because a tuned schedule is the winner of a timed search, so the code a search
@@ -70,8 +117,10 @@
 # the dune rules themselves that moves them shows as REMOVED and ADDED, never as silence. A tensor
 # node's id (`n<N>`) is the model's, not a counter the lowering mints, and is never renamed.
 # --out DIR keeps both trees (DIR/base, DIR/head), each side's per-alias statuses
-# (DIR/base.status, DIR/head.status: `MODE ALIAS EXIT FILES`), its dune logs (DIR/logs) and the diff (DIR/corpus.diff); DIR must not
-# exist yet.
+# (DIR/base.status, DIR/head.status: `MODE ALIAS EXIT FILES`), base's reuse key (DIR/base.key),
+# its dune logs (DIR/logs) and the diff (DIR/corpus.diff); DIR must not exist yet. Combined with
+# --base-corpus BDIR, --out DIR keeps DIR/head, DIR/head.status, DIR/logs (head logs) and
+# DIR/corpus.diff while reading base read-only from BDIR.
 #
 # Each alias is a dune invocation of its own, so the run costs the aliases' tests plus a dune start
 # per alias, on each side, twice with --logged; it takes no fleet slot itself: on a fleet box run
@@ -83,20 +132,21 @@
 # instead of run.
 #
 # Exit status: 0 the corpora are byte-identical, as above; 1 some file is RENUMBERED, DIFFERS, is
-# ADDED or REMOVED, some STATUS differs, or the inventories differ; 2 a usage error, an unresolvable revision, a failed
-# worktree, an inventory that cannot be read or lists no alias at either revision, a --targets
-# alias built at neither revision (a nonzero exit and no file on both sides, whatever the two
-# statuses), a build that did not run to its end (exit 126 or more), a mode whose
-# corpus is empty on a side (a corpus that went blind is no verdict), or a step of the comparison
-# that failed (cmp, cksum, comm, sort, find included) or accounted for fewer files than were
-# harvested.
+# ADDED or REMOVED, some STATUS differs, or the inventories differ; 2 a usage error, --logged on a
+# GPU backend without --allow-gpu-logged, a --base-corpus mismatch or missing/corrupt file or count
+# discrepancy, an unresolvable revision, a failed worktree, an inventory that cannot be read or
+# lists no alias at either revision, a --targets alias built at neither revision (a nonzero exit
+# and no file on both sides, whatever the two statuses), a build that did not run to its end (exit
+# 126 or more), a mode whose corpus is empty on a side (a corpus that went blind is no verdict), or
+# a step of the comparison that failed (cmp, comm, sort, find included) or accounted for fewer
+# files than were harvested.
 set -u
 # Name a locale before any subshell forks (gh-ocannl-2002, gh-ocannl-2462, gh-ocannl-2484).
 [ -n "${LANG:-}" ] || [ -n "${LC_ALL:-}" ] || export LANG=C
 me=codegen-corpus-diff
 die() { echo "$me: $*" >&2; exit 2; }
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 2
-jobs= out= targets= logged=0 list=0 revs=()
+jobs= out= base_corpus= targets= logged=0 allow_gpu_logged=0 list=0 revs=()
 while [ $# -gt 0 ]; do
   case $1 in
     -C) [ $# -ge 2 ] && [ -n "$2" ] || die "-C needs a repository"; repo=$2; shift ;;
@@ -104,8 +154,10 @@ while [ $# -gt 0 ]; do
         case $2 in '' | *[!0-9]* | 0) die "-j needs a positive count, not '$2'" ;; esac
         jobs=$2; shift ;;
     --out) [ $# -ge 2 ] && [ -n "$2" ] || die "--out needs a directory"; out=$2; shift ;;
+    --base-corpus) [ $# -ge 2 ] && [ -n "$2" ] || die "--base-corpus needs a directory"; base_corpus=$2; shift ;;
     --targets) [ $# -ge 2 ] && [ -n "$2" ] || die "--targets needs a file"; targets=$2; shift ;;
     --logged) logged=1 ;;
+    --allow-gpu-logged) allow_gpu_logged=1 ;;
     --list) list=1 ;;
     -h|--help) sed -n '2,${/^#/!q;p;}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option '$1'" ;;
@@ -114,8 +166,11 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ "${#revs[@]}" -ge 1 ] && [ "${#revs[@]}" -le 2 ] ||
-  die "usage: tools/codegen-corpus-diff.sh [-C REPO] [-j N] [--out DIR] [--targets FILE] [--logged | --list] BASE [HEAD]"
+  die "usage: tools/codegen-corpus-diff.sh [-C REPO] [-j N] [--out DIR] [--base-corpus DIR] [--targets FILE] [--logged [--allow-gpu-logged] | --list] BASE [HEAD]"
 [ "${#revs[@]}" = 2 ] || revs+=(HEAD)
+[ "$allow_gpu_logged" = 0 ] || [ "$logged" = 1 ] || die "--allow-gpu-logged requires --logged"
+[ "$list" = 0 ] || [ "$allow_gpu_logged" = 0 ] || die "--list builds nothing: --allow-gpu-logged has nothing to run"
+[ "$list" = 0 ] || [ -z "$base_corpus" ] || die "--list builds nothing: --base-corpus has nothing to reuse"
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 2
 command -v dune >/dev/null 2>&1 || . "$here/opam-env.sh" 2>/dev/null
 for tool in git dune diff perl; do
@@ -139,6 +194,53 @@ fi
 if [ -n "$out" ]; then
   [ "$list" = 0 ] || die "--list builds nothing: --out has nothing to keep"
   [ ! -e "$out" ] || die "--out $out already exists"
+fi
+if [ -n "$base_corpus" ]; then
+  [ -d "$base_corpus" ] || die "--base-corpus $base_corpus is not a directory"
+fi
+
+# resolve_backend SHA: resolve the canonical backend for SHA from OCANNL_BACKEND or, unset,
+# SHA:test/config/ocannl_config (`auto` when that file names none, `unset` when no file exists).
+resolve_backend() {
+  local sha=$1 raw='' cfg=''
+  if [ -n "${OCANNL_BACKEND:-}" ]; then
+    raw=$OCANNL_BACKEND
+  elif git -C "$repo" cat-file -e "$sha:test/config/ocannl_config" 2>/dev/null; then
+    cfg=$(git -C "$repo" show "$sha:test/config/ocannl_config" 2>/dev/null) ||
+      die "cannot read test/config/ocannl_config at ${sha:0:12}"
+    raw=$(printf '%s\n' "$cfg" | awk -F= '
+      /^[[:space:]]*(#|$)/ { next }
+      {
+        k = $1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)
+        if (tolower(k) == "backend") {
+          v = substr($0, index($0, "=") + 1)
+          gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+          val = v
+        }
+      }
+      END { print val }
+    ')
+    [ -n "$raw" ] || raw=auto
+  else
+    raw=unset
+  fi
+  raw=$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')
+  case $raw in
+    sync_cc) printf 'cc' ;;
+    multicore_cc) printf 'multidev_cc' ;;
+    *) printf '%s' "$raw" ;;
+  esac
+}
+
+base_backend=$(resolve_backend "$base") || exit 2
+head_backend=$(resolve_backend "$head") || exit 2
+if [ "$list" = 0 ] && [ "$logged" = 1 ] && [ "$allow_gpu_logged" = 0 ]; then
+  for b in "$base_backend" "$head_backend"; do
+    case $b in
+      cuda | hip | metal | auto)
+        die "--logged with GPU backend '$b' is refused (routine logging through device printf costs 13 to 22 minutes per alias -- hours for the corpus); run --logged on cc instead (OCANNL_BACKEND=cc), or pass --allow-gpu-logged to override" ;;
+    esac
+  done
 fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXX") || die "cannot create a temporary directory"
@@ -211,10 +313,226 @@ if [ "$list" = 1 ]; then
   cat "$tmp/aliases"
   exit 0
 fi
-[ -n "$out" ] || out=$tmp/out
-mkdir -p "$out/logs" || die "cannot create $out"
 modes=plain
 [ "$logged" = 0 ] || modes="plain logged"
+expected_rows=$((n_aliases * $(printf '%s\n' $modes | wc -l | tr -d ' ')))
+
+# capture_ocannl_env: every OCANNL_* (case-insensitive) variable that reaches the build, sorted,
+# escaped as `env NAME=VALUE`. Excludes tooling's OCANNL_TOOL_* and the two settings build()
+# unconditionally overwrites in every mode.
+capture_ocannl_env() {
+  perl -e '
+    for my $k (sort keys %ENV) {
+      next unless $k =~ /^ocannl_/i;
+      next if $k =~ /^ocannl_tool_/i;
+      next if $k eq "OCANNL_OUTPUT_DEBUG_FILES_IN_BUILD_DIRECTORY" || $k eq "OCANNL_AUTOTUNE_SEARCH";
+      my $v = $ENV{$k};
+      $v =~ s/\\/\\\\/g;
+      $v =~ s/\n/\\n/g;
+      $v =~ s/\r/\\r/g;
+      $v =~ s/\0/\\0/g;
+      print "env $k=$v\n";
+    }
+  '
+}
+capture_ocannl_env >"$tmp/current.env" || die "cannot capture OCANNL_* environment"
+
+# check_worktree_path_embedded DIR WT WT_REAL: print `yes` if any file under DIR contains WT or
+# WT_REAL, else `no`.
+check_worktree_path_embedded() {
+  local dir=$1 p1=$2 p2=$3
+  perl -MFile::Find -e '
+    use strict; use warnings;
+    my ($dir, $p1, $p2) = @ARGV;
+    my $found = 0;
+    find({ no_chdir => 1, wanted => sub {
+      return if $found || !-f $_;
+      open my $fh, "<:raw", $_ or die "cannot read $_: $!\n";
+      local $/;
+      my $buf = <$fh>;
+      close $fh;
+      if (defined $buf && (
+            ($p1 ne "" && index($buf, $p1) >= 0) ||
+            ($p2 ne "" && index($buf, $p2) >= 0))) {
+        $found = 1;
+      }
+    }}, $dir);
+    print $found ? "yes\n" : "no\n";
+  ' "$dir" "$p1" "$p2" || die "cannot scan $dir for worktree path"
+}
+
+# write_base_key FILE WT_EMBEDDED: write the reuse key for the base corpus just built.
+write_base_key() {
+  local file=$1 wt_emb=$2 env_n
+  env_n=$(wc -l <"$tmp/current.env" | tr -d ' ')
+  {
+    printf 'format=1\n'
+    printf 'base_sha=%s\n' "$base"
+    printf 'backend=%s\n' "$base_backend"
+    printf 'modes=%s\n' "$modes"
+    printf 'worktree_path_embedded=%s\n' "$wt_emb"
+    printf 'env_count=%s\n' "$env_n"
+    cat "$tmp/current.env"
+    printf 'alias_count=%s\n' "$n_aliases"
+    sed 's/^/alias /' "$tmp/aliases"
+  } >"$file" || die "cannot write $file"
+}
+
+# validate_base_corpus DIR: fail-closed check of base.key, base.status, logs, and file counts.
+validate_base_corpus() {
+  local dir=$1
+  [ -f "$dir/base.key" ] || die "--base-corpus $dir: missing base.key"
+  [ -f "$dir/base.status" ] || die "--base-corpus $dir: missing base.status"
+  [ -d "$dir/base" ] || die "--base-corpus $dir: missing base directory"
+  [ -d "$dir/logs" ] || die "--base-corpus $dir: missing logs directory"
+  perl -e '
+    use strict; use warnings;
+    my ($key_file, $want_sha, $want_backend, $want_modes, $env_file, $alias_file) = @ARGV;
+    sub slurp {
+      open my $fh, "<", $_[0] or die "cannot read $_[0]: $!\n";
+      my @l = <$fh>; close $fh; chomp @l; return @l;
+    }
+    my @lines = slurp($key_file);
+    my (%seen, %scalar, %seen_env, %seen_alias, @got_env, @got_aliases);
+    my $state = "scalars";
+    my ($expect_env, $expect_aliases);
+    for my $i (0 .. $#lines) {
+      my $l = $lines[$i];
+      if ($state eq "env") {
+        if (@got_env < $expect_env) {
+          $l =~ /^env ([^=]+)=(.*)$/ or die "corrupt base.key: expected env line at line " . ($i + 1) . "\n";
+          die "corrupt base.key: duplicate env $1\n" if $seen_env{$1}++;
+          push @got_env, $l;
+          next;
+        }
+        $state = "after_env";
+      }
+      if ($state eq "aliases") {
+        if (@got_aliases < $expect_aliases) {
+          $l =~ /^alias (\@.+)$/ or die "corrupt base.key: expected alias line at line " . ($i + 1) . "\n";
+          die "corrupt base.key: duplicate alias $1\n" if $seen_alias{$1}++;
+          push @got_aliases, $1;
+          next;
+        }
+        die "corrupt base.key: trailing line at line " . ($i + 1) . "\n";
+      }
+      $l =~ /^([a-z_]+)=(.*)$/ or die "corrupt base.key: malformed line " . ($i + 1) . "\n";
+      my ($k, $v) = ($1, $2);
+      die "corrupt base.key: duplicate field $k\n" if $seen{$k}++;
+      if ($k =~ /^(?:format|base_sha|backend|modes|worktree_path_embedded)$/) {
+        $state eq "scalars" or die "corrupt base.key: out-of-order field $k\n";
+        $scalar{$k} = $v;
+      } elsif ($k eq "env_count") {
+        $state eq "scalars" or die "corrupt base.key: out-of-order field env_count\n";
+        $v =~ /^(?:0|[1-9][0-9]*)$/ or die "corrupt base.key: invalid env_count '\''$v'\''\n";
+        $expect_env = $v;
+        $state = $v > 0 ? "env" : "after_env";
+      } elsif ($k eq "alias_count") {
+        ($state eq "after_env" || ($state eq "env" && @got_env == $expect_env))
+          or die "corrupt base.key: out-of-order field alias_count\n";
+        $v =~ /^(?:0|[1-9][0-9]*)$/ or die "corrupt base.key: invalid alias_count '\''$v'\''\n";
+        $expect_aliases = $v;
+        $state = "aliases";
+      } else {
+        die "corrupt base.key: unknown field $k\n";
+      }
+    }
+    for my $req (qw(format base_sha backend modes worktree_path_embedded env_count alias_count)) {
+      die "corrupt base.key: missing field $req\n" unless $seen{$req};
+    }
+    die "corrupt base.key: env_count=$expect_env but found " . scalar(@got_env) . " env line(s)\n"
+      unless @got_env == $expect_env;
+    die "corrupt base.key: alias_count=$expect_aliases but found " . scalar(@got_aliases) . " alias line(s)\n"
+      unless @got_aliases == $expect_aliases;
+    die "format mismatch: base corpus has format=$scalar{format}, expected 1\n"
+      unless $scalar{format} eq "1";
+    die "base_sha mismatch: base corpus has $scalar{base_sha}, current run has $want_sha\n"
+      unless $scalar{base_sha} eq $want_sha;
+    die "backend mismatch: base corpus has $scalar{backend}, current run has $want_backend\n"
+      unless $scalar{backend} eq $want_backend;
+    die "modes mismatch: base corpus has '\''$scalar{modes}'\'', current run has '\''$want_modes'\''\n"
+      unless $scalar{modes} eq $want_modes;
+    die "worktree_path_embedded mismatch: base corpus has worktree_path_embedded=$scalar{worktree_path_embedded} (cannot reuse a base corpus that embeds its worktree path at another path)\n"
+      unless $scalar{worktree_path_embedded} eq "no";
+    my @want_env = slurp($env_file);
+    my %ge = map { /^env ([^=]+)=(.*)$/ ? ($1 => $2) : () } @got_env;
+    my %we = map { /^env ([^=]+)=(.*)$/ ? ($1 => $2) : () } @want_env;
+    my %all_env = map { $_ => 1 } (keys %ge, keys %we);
+    for my $k (sort keys %all_env) {
+      my $gv = exists $ge{$k} ? "'\''$ge{$k}'\''" : "<unset>";
+      my $wv = exists $we{$k} ? "'\''$we{$k}'\''" : "<unset>";
+      die "ocannl_env mismatch ($k): base corpus had $gv, current run has $wv\n"
+        if $gv ne $wv;
+    }
+    my @want_aliases = slurp($alias_file);
+    my %ga = map { $_ => 1 } @got_aliases;
+    my %wa = map { $_ => 1 } @want_aliases;
+    my @only_cur = grep { !$ga{$_} } @want_aliases;
+    my @only_base = grep { !$wa{$_} } @got_aliases;
+    if (@only_cur || @only_base) {
+      my @parts;
+      if (@only_cur) {
+        my $sample = join(", ", @only_cur[0 .. ($#only_cur < 2 ? $#only_cur : 2)]);
+        $sample .= ", ..." if @only_cur > 3;
+        push @parts, scalar(@only_cur) . " added in current run ($sample)";
+      }
+      if (@only_base) {
+        my $sample = join(", ", @only_base[0 .. ($#only_base < 2 ? $#only_base : 2)]);
+        $sample .= ", ..." if @only_base > 3;
+        push @parts, scalar(@only_base) . " only in base corpus ($sample)";
+      }
+      die "aliases mismatch: " . join("; ", @parts) . "\n";
+    }
+  ' "$dir/base.key" "$base" "$base_backend" "$modes" "$tmp/current.env" "$tmp/aliases" 2>"$tmp/key.err" ||
+    die "--base-corpus $dir: $(cat "$tmp/key.err")"
+
+  # Validate base.status rows, logs, and per-row + total file counts under base/.
+  local rows k=0 mode alias r_mode r_alias r_rc r_n per_mode total=0 actual_n total_found
+  rows=$(wc -l <"$dir/base.status" | tr -d ' ') || die "--base-corpus $dir: cannot read base.status"
+  [ "$rows" = "$expected_rows" ] ||
+    die "--base-corpus $dir: base.status has $rows row(s), expected $expected_rows"
+  exec 3<"$dir/base.status"
+  for mode in $modes; do
+    per_mode=0
+    while IFS= read -r alias; do
+      k=$((k + 1))
+      IFS=' ' read -r r_mode r_alias r_rc r_n <&3 ||
+        die "--base-corpus $dir: base.status truncated at row $k"
+      [ "$r_mode" = "$mode" ] && [ "$r_alias" = "$alias" ] ||
+        die "--base-corpus $dir: base.status row $k is '$r_mode $r_alias', expected '$mode $alias'"
+      case $r_rc in '' | *[!0-9]*) die "--base-corpus $dir: base.status row $k has invalid exit status '$r_rc'" ;; esac
+      case $r_n in '' | *[!0-9]*) die "--base-corpus $dir: base.status row $k has invalid file count '$r_n'" ;; esac
+      [ "$r_rc" -lt 126 ] ||
+        die "--base-corpus $dir: base.status row $k ($mode $alias) did not run to its end (exit $r_rc)"
+      [ -f "$dir/logs/base.$k.log" ] ||
+        die "--base-corpus $dir: missing logs/base.$k.log (for $mode $alias)"
+      if [ -d "$dir/base/$mode/${alias#@}" ]; then
+        actual_n=$(find "$dir/base/$mode/${alias#@}" -type f | wc -l | tr -d ' ') ||
+          die "--base-corpus $dir: cannot count files for $mode $alias"
+      else
+        actual_n=0
+      fi
+      [ "$actual_n" = "$r_n" ] ||
+        die "--base-corpus $dir: file count mismatch for $mode $alias (base.status says $r_n, found $actual_n)"
+      per_mode=$((per_mode + r_n))
+    done <"$tmp/aliases"
+    [ "$per_mode" -gt 0 ] ||
+      die "--base-corpus $dir: base.status records 0 emitted file(s) in the $mode build: nothing to compare"
+    total=$((total + per_mode))
+  done
+  exec 3<&-
+  total_found=$(find "$dir/base" -type f | wc -l | tr -d ' ') ||
+    die "--base-corpus $dir: cannot count files under $dir/base"
+  [ "$total_found" = "$total" ] ||
+    die "--base-corpus $dir: total file count mismatch under base/ (base.status says $total, found $total_found)"
+  echo "$me: base ${base:0:12}: reused $total file(s) from $n_aliases alias(es), modes: $modes (--base-corpus $dir)" >&2
+}
+
+if [ -n "$base_corpus" ]; then
+  validate_base_corpus "$base_corpus"
+fi
+[ -n "$out" ] || out=$tmp/out
+mkdir -p "$out/logs" || die "cannot create $out"
 
 # canon FILE: FILE with the minted counters renamed canonically, by first appearance.
 canon() {
@@ -324,30 +642,45 @@ build() {
       die "$role ($sha): no emitted source under any build_files/ of $n_aliases alias(es) in the $mode build: nothing to compare"; }
     total=$((total + per_mode))
   done
+  if [ "$role" = base ]; then
+    local wt_real wt_emb
+    wt_real=$(cd "$wt" && pwd -P) 2>/dev/null || wt_real=
+    wt_emb=$(check_worktree_path_embedded "$out/base" "$wt" "$wt_real") || exit 2
+    write_base_key "$out/base.key" "$wt_emb"
+  fi
   echo "$me: $role ${sha:0:12}: $total file(s) from $n_aliases alias(es), modes: $modes" >&2
   remove_tree
 }
 
 : >"$tmp/other"
-build base "$base"
+if [ -n "$base_corpus" ]; then
+  base_root=$base_corpus/base
+  base_status=$base_corpus/base.status
+  base_logs=$base_corpus/logs
+else
+  base_root=$out/base
+  base_status=$out/base.status
+  base_logs=$out/logs
+  build base "$base"
+fi
 build head "$head"
 
 # Every alias of every mode has one status line per side, and every row's exit status is
-# compared, whatever it is: a difference is a STATUS. Nothing is read from a build's log, where an
-# action can print anything. A build whose exit status the shell reserves for one that did not
-# run to its end -- 126 (not executable), 127 (not found), 128 or more (a signal) -- on either side
-# refuses the run: it says nothing of what that alias would have emitted.
-expected_rows=$((n_aliases * $(printf '%s\n' $modes | wc -l | tr -d ' ')))
+# compared, whatever it is: a difference is a STATUS. A build whose exit status the shell reserves
+# for one that did not run to its end -- 126 (not executable), 127 (not found), 128 or more (a
+# signal) -- on either side refuses the run: it says nothing of what that alias would have emitted.
 for role in base head; do
-  rows=$(wc -l <"$out/$role.status" | tr -d ' ') || die "cannot read $out/$role.status"
-  [ "$rows" = "$expected_rows" ] || die "$out/$role.status has $rows row(s), not $expected_rows"
-  awk '$3 >= 126 { print $1, $2, $3 }' "$out/$role.status" >"$tmp/$role.killed" || die "cannot read $out/$role.status"
+  sfile=$out/$role.status
+  [ "$role" != base ] || sfile=$base_status
+  rows=$(wc -l <"$sfile" | tr -d ' ') || die "cannot read $sfile"
+  [ "$rows" = "$expected_rows" ] || die "$sfile has $rows row(s), not $expected_rows"
+  awk '$3 >= 126 { print $1, $2, $3 }' "$sfile" >"$tmp/$role.killed" || die "cannot read $sfile"
   [ ! -s "$tmp/$role.killed" ] ||
     die "$role: a build did not run to its end (exit 126 or more: not executable, not found, a signal): $(awk '{ printf "%s%s %s exit %s", (NR > 1 ? ", " : ""), $1, $2, $3 }' "$tmp/$role.killed")"
 done
 statuses=0
 awk 'FNR == NR { b[$1 " " $2] = $3; next } { k = $1 " " $2; if (b[k] != $3) print k, b[k], $3 }' \
-  "$out/base.status" "$out/head.status" >"$tmp/statuses" || die "cannot compare the statuses"
+  "$base_status" "$out/head.status" >"$tmp/statuses" || die "cannot compare the statuses"
 while read -r mode alias bs hs; do
   echo "$me: STATUS     $mode $alias: base exit $bs, head exit $hs" >&2
   statuses=$((statuses + 1))
@@ -370,27 +703,112 @@ if [ -z "$targets" ]; then
     inventory=$((inventory + 1))
   done <"$tmp/inventory.diff"
 fi
-# An alias whose build fails alike on both sides and leaves no file contributes no corpus: the
-# corpus is what was emitted under build_files/, and why the build failed (a golden mismatch, an
-# alias this host disables, a test the change disabled here) lives in its log, which is not read.
-# Named by --targets, it refuses the run (misspelt, or not this host's); listed by the inventory,
-# each is named on stderr as NO CORPUS and counted in the verdict, never passed over in silence.
+
+# classify_nocorpus MODE ALIAS ROW PLAIN_OK: classify a NO CORPUS (rc != 0, n == 0 on both sides)
+# build from its two dune logs against the closed allowlist in the header. Prints one of:
+# `empty-alias`, `unlogged-golden`, `test-failure`, or `unclassified`.
+classify_nocorpus() {
+  local mode=$1 alias=$2 row=$3 plain_ok=$4
+  local blog="$base_logs/base.$row.log" hlog="$out/logs/head.$row.log"
+  perl -e '
+    use strict; use warnings;
+    my ($mode, $alias, $plain_ok, $blog, $hlog) = @ARGV;
+    my $bare = $alias; $bare =~ s/^\@//;
+    my ($dir, $base);
+    if ($bare =~ m{^(.*)/([^/]+)$}) { ($dir, $base) = ($1, $2); }
+    else { ($dir, $base) = (".", $bare); }
+    sub classify_one {
+      my ($path) = @_;
+      open my $fh, "<", $path or return "unclassified";
+      local $/;
+      my $txt = <$fh>;
+      close $fh;
+      return "unclassified" unless defined $txt;
+      $txt =~ s/\e\[[0-9;]*[A-Za-z]//g;
+      $txt =~ s/\r//g;
+      $txt =~ s/\A(?:Entering directory '\''[^'\'']*'\''\n)+//;
+      $txt =~ s/(?:\nLeaving directory '\''[^'\'']*'\'')+\s*\z//;
+      $txt =~ s/\A\s+//;
+      $txt =~ s/\s+\z//;
+      return "unclassified" if $txt eq "";
+      if ($txt =~ /\AError:\s+Alias\s+"\Q$base\E"\s+specified\s+on\s+the\s+command\s+line\s+is\s+empty\.\s+It\s+is\s+not\s+defined\s+in\s+\Q$dir\E\s+or\s+any\s+of\s+its\s+descendants\.(?:\s+Hint:\s+did\s+you\s+mean[^\n]*)?\z/s) {
+        return "empty-alias";
+      }
+      if ($txt =~ /\AFile "[^"]+\.expected", line [0-9]+, characters [0-9]+-[0-9]+:\n(?:diff --git |--- )/s
+          && $txt !~ /^Error:/m) {
+        return $plain_ok ? "unlogged-golden" : "test-failure";
+      }
+      if ($txt =~ /\AFile "(?:[^"]*\/)?dune", lines? [0-9]+(?:-[0-9]+)?, characters [0-9]+-[0-9]+:\n(?:[0-9]+ \|[^\n]*\n)+(?:[ \t]*\^+\n)?(?!Error:)/s) {
+        if ($plain_ok && $txt =~ /^(?:FAIL|FAILED):/m) {
+          return "unlogged-golden";
+        }
+        return "test-failure";
+      }
+      return "unclassified";
+    }
+    my $bk = classify_one($blog);
+    my $hk = classify_one($hlog);
+    print((($bk eq $hk && $bk ne "unclassified") ? $bk : "unclassified"), "\n");
+  ' "$mode" "$alias" "$plain_ok" "$blog" "$hlog"
+}
+
+# An alias whose build fails alike on both sides and leaves no file contributes no corpus: its logs
+# are read only against the closed allowlist above to name its kind. Named by --targets, it refuses
+# the run naming the alias and its kind; listed by the inventory, each is named on stderr as
+# NO CORPUS (with its kind, or plain NO CORPUS if unrecognised) and counted in the verdict.
 # --targets: a nonzero exit and no file on both sides, whatever the two statuses.
 if [ -n "$targets" ]; then
-  awk 'FNR == NR { b[$1 " " $2] = $3 " " $4; next }
-    { k = $1 " " $2; split(b[k], o, " "); if (o[1] != 0 && o[2] == 0 && $3 != 0 && $4 == 0) print k }' \
-    "$out/base.status" "$out/head.status" >"$tmp/nowhere" || die "cannot compare the statuses"
-  [ ! -s "$tmp/nowhere" ] ||
-    die "built at neither revision (a nonzero exit and no file on both sides): $(awk '{ printf "%s%s %s", (NR > 1 ? ", " : ""), $1, $2 }' "$tmp/nowhere")"
+  awk 'FNR == NR { b[$1 " " $2] = $3 " " $4; if ($1 == "plain" && $3 == 0) pb[$2] = 1; next }
+    {
+      if ($1 == "plain" && $3 == 0) ph[$2] = 1
+      k = $1 " " $2; split(b[k], o, " ")
+      if (o[1] != 0 && o[2] == 0 && $3 != 0 && $4 == 0) {
+        pok = ($1 == "logged" && pb[$2] && ph[$2]) ? 1 : 0
+        print FNR, k, pok
+      }
+    }' "$base_status" "$out/head.status" >"$tmp/nowhere" || die "cannot compare the statuses"
+  if [ -s "$tmp/nowhere" ]; then
+    refuse_list=
+    while read -r row mode alias pok; do
+      kind=$(classify_nocorpus "$mode" "$alias" "$row" "$pok") || die "cannot classify $mode $alias"
+      if [ "$kind" = unclassified ]; then
+        item="$mode $alias (NO CORPUS)"
+      else
+        item="$mode $alias ($kind)"
+      fi
+      refuse_list="${refuse_list:+$refuse_list, }$item"
+    done <"$tmp/nowhere"
+    die "built at neither revision (a nonzero exit and no file on both sides): $refuse_list"
+  fi
 fi
 # The inventory: the same nonzero status and no file on both sides (a differing status is a STATUS).
-awk 'FNR == NR { b[$1 " " $2] = $3 " " $4; next }
-  { k = $1 " " $2; split(b[k], o, " "); if (o[1] != 0 && o[2] == 0 && $3 == o[1] && $4 == 0) print k, $3 }' \
-  "$out/base.status" "$out/head.status" >"$tmp/nowhere" || die "cannot compare the statuses"
-nocorpus=0
+awk 'FNR == NR { b[$1 " " $2] = $3 " " $4; if ($1 == "plain" && $3 == 0) pb[$2] = 1; next }
+  {
+    if ($1 == "plain" && $3 == 0) ph[$2] = 1
+    k = $1 " " $2; split(b[k], o, " ")
+    if (o[1] != 0 && o[2] == 0 && $3 == o[1] && $4 == 0) {
+      pok = ($1 == "logged" && pb[$2] && ph[$2]) ? 1 : 0
+      print FNR, k, $3, pok
+    }
+  }' "$base_status" "$out/head.status" >"$tmp/nowhere" || die "cannot compare the statuses"
+nocorpus=0 nc_empty=0 nc_unlogged=0 nc_testfail=0 nc_plain=0
 if [ -s "$tmp/nowhere" ]; then
-  while read -r mode alias st; do
-    echo "$me: NO CORPUS  $mode $alias: exit $st on both sides, no file (its log, not read, says why)" >&2
+  while read -r row mode alias st pok; do
+    kind=$(classify_nocorpus "$mode" "$alias" "$row" "$pok") || die "cannot classify $mode $alias"
+    case $kind in
+      empty-alias)
+        nc_empty=$((nc_empty + 1))
+        echo "$me: NO CORPUS ($kind) $mode $alias: exit $st on both sides, no file" >&2 ;;
+      unlogged-golden)
+        nc_unlogged=$((nc_unlogged + 1))
+        echo "$me: NO CORPUS ($kind) $mode $alias: exit $st on both sides, no file" >&2 ;;
+      test-failure)
+        nc_testfail=$((nc_testfail + 1))
+        echo "$me: NO CORPUS ($kind) $mode $alias: exit $st on both sides, no file" >&2 ;;
+      *)
+        nc_plain=$((nc_plain + 1))
+        echo "$me: NO CORPUS  $mode $alias: exit $st on both sides, no file" >&2 ;;
+    esac
     nocorpus=$((nocorpus + 1))
   done <"$tmp/nowhere"
 fi
@@ -398,11 +816,12 @@ fi
 # list ROLE: the harvested files of a side, sorted; every producer's status is checked, and the
 # count must be what the harvests reported.
 list() {
-  local role=$1 want
-  (cd "$out/$role" && find . -type f) >"$tmp/$role.found" || die "cannot list $out/$role"
-  sed 's|^\./||' "$tmp/$role.found" >"$tmp/$role.rel" || die "cannot list $out/$role"
-  env LC_ALL=C sort "$tmp/$role.rel" >"$tmp/$role.files" || die "cannot sort the files of $out/$role"
-  want=$(awk '{ n += $4 } END { print n + 0 }' "$out/$role.status") || die "cannot read $out/$role.status"
+  local role=$1 dir=$out/$1 sfile=$out/$1.status want
+  if [ "$role" = base ]; then dir=$base_root sfile=$base_status; fi
+  (cd "$dir" && find . -type f) >"$tmp/$role.found" || die "cannot list $dir"
+  sed 's|^\./||' "$tmp/$role.found" >"$tmp/$role.rel" || die "cannot list $dir"
+  env LC_ALL=C sort "$tmp/$role.rel" >"$tmp/$role.files" || die "cannot sort the files of $dir"
+  want=$(awk '{ n += $4 } END { print n + 0 }' "$sfile") || die "cannot read $sfile"
   [ "$(wc -l <"$tmp/$role.files" | tr -d ' ')" = "$want" ] ||
     die "$role: $(wc -l <"$tmp/$role.files" | tr -d ' ') file(s) listed, $want harvested"
 }
@@ -427,8 +846,8 @@ same_bytes() {
   return "$st"
 }
 while IFS= read -r p; do
-  if same_bytes "$out/base/$p" "$out/head/$p"; then same=$((same + 1)); continue; fi
-  canon "$out/base/$p" >"$tmp/cb" && canon "$out/head/$p" >"$tmp/ch" || die "cannot canonicalize $p"
+  if same_bytes "$base_root/$p" "$out/head/$p"; then same=$((same + 1)); continue; fi
+  canon "$base_root/$p" >"$tmp/cb" && canon "$out/head/$p" >"$tmp/ch" || die "cannot canonicalize $p"
   if same_bytes "$tmp/cb" "$tmp/ch"; then
     echo "$me: RENUMBERED $p" >&2
     renumbered=$((renumbered + 1))
@@ -436,7 +855,7 @@ while IFS= read -r p; do
     echo "$me: DIFFERS    $p" >&2
     differs=$((differs + 1))
   fi
-  diff -u --label "base/$p" --label "head/$p" "$out/base/$p" "$out/head/$p" >>"$out/corpus.diff"
+  diff -u --label "base/$p" --label "head/$p" "$base_root/$p" "$out/head/$p" >>"$out/corpus.diff"
   [ $? -le 1 ] || die "diff failed on $p"
 done <"$tmp/both"
 [ $((same + renumbered + differs)) = "$nboth" ] ||
@@ -455,7 +874,18 @@ if [ -s "$tmp/other" ]; then
 fi
 counts="$same identical, $renumbered RENUMBERED, $differs DIFFERS, $added ADDED, $removed REMOVED, $statuses STATUS"
 [ "$inventory" = 0 ] || counts="$counts, $inventory INVENTORY"
-[ "$nocorpus" = 0 ] || counts="$counts; $nocorpus alias build(s) with NO CORPUS"
+if [ "$nocorpus" -gt 0 ]; then
+  nc_parts=
+  [ "$nc_empty" = 0 ] || nc_parts="${nc_parts:+$nc_parts, }$nc_empty empty-alias"
+  [ "$nc_unlogged" = 0 ] || nc_parts="${nc_parts:+$nc_parts, }$nc_unlogged unlogged-golden"
+  [ "$nc_testfail" = 0 ] || nc_parts="${nc_parts:+$nc_parts, }$nc_testfail test-failure"
+  if [ -n "$nc_parts" ]; then
+    [ "$nc_plain" = 0 ] || nc_parts="$nc_parts, $nc_plain unclassified"
+    counts="$counts; $nocorpus alias build(s) with NO CORPUS ($nc_parts)"
+  else
+    counts="$counts; $nocorpus alias build(s) with NO CORPUS"
+  fi
+fi
 if [ $((renumbered + differs + added + removed + statuses + inventory)) = 0 ]; then
   echo "$me: no difference between ${base:0:12} and ${head:0:12} over $same file(s) from $n_aliases alias(es) ($source_desc), modes: $modes: $counts" >&2
   exit 0
