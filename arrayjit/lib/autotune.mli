@@ -739,11 +739,17 @@ val mma_peak_leg :
     {!seeded_default}, or {!tune} ([test/operations/limits_field_classes] enforces this). *)
 
 val ranking_config_refusal : unit -> string option
-(** Why a ranking-score setting is malformed -- the first of the [model_*] overrides the ranking
-    readings below and the envelope ({!envelope_legs}) resolve -- or [None] when every one parses.
-    Each is otherwise refused only when a sweep first reads it. The calibration tools check it with
-    their own arguments, so a malformed ranking setting on their command line is an argument
-    refusal, not a crash. *)
+(** Why a ranking-score setting is malformed -- the first of the [model_*] overrides registered at
+    module initialization for the ranking readings below and the envelope ({!envelope_legs}) -- or
+    [None] when every one parses. Each is otherwise refused only when a sweep first reads it. The
+    calibration tools check it with their own arguments, so a malformed ranking setting on their
+    command line is an argument refusal, not a crash. The reporting-only [model_peak_mma_*]
+    overrides are deliberately outside this registry: their parser never raises and a malformed
+    value degrades to [Mma_peak_unavailable]. *)
+
+val ranking_override_keys : unit -> string list
+(** The config keys registered for {!ranking_config_refusal}, in registration order. Exposed for
+    tests. *)
 
 val parse_rate : key:string -> what:string -> string -> [ `Advisory | `Off | `Value of float ]
 (** A ranking-score rate override's grammar ([model_cache_bandwidth], [model_issue_rate], ...):

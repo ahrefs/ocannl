@@ -1,0 +1,6 @@
+every registered ranking override refuses a malformed value with exit 64 and its key name in a fresh process: true
+all three calibration tools refuse malformed ranking overrides with exit 64 naming the key: true
+ranking_config_refusal returns None in a fresh process with clean ranking settings: true
+malformed reporting-only model_peak_mma_* overrides do not trigger ranking_config_refusal: true
+refusal messages are preserved verbatim across envelope, capacity, rate and count overrides: true
+when two overrides are malformed, ranking_config_refusal reports the earlier-registered key: true
