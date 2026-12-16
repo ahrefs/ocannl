@@ -566,16 +566,17 @@ type profile_snapshot = { label : string; full_key : string; components : (strin
 
 let snapshot_of ?(map_limits = fun _ l -> l) canon (p : synthetic_profile) =
   let limits = map_limits p (p.limits ()) in
+  let regime =
+    SC.resolve_regime ~facts:p.facts ~limits ~capabilities:BI.no_codegen_capabilities
+      ~backend:p.backend ()
+  in
   let components =
     Option.value_exn ~here:[%here]
-      (SC.cache_key_components ~facts:p.facts ~timing_identity:p.timing_identity ~limits
-         ~capabilities:BI.no_codegen_capabilities canon ~backend:p.backend)
+      (SC.cache_key_components ~timing_identity:p.timing_identity ~regime canon)
     |> List.map ~f:(fun (c, v) -> (Utils.key_component_name c, v))
   in
   let full_key =
-    Option.value_exn ~here:[%here]
-      (SC.cache_key ~facts:p.facts ~timing_identity:p.timing_identity ~limits
-         ~capabilities:BI.no_codegen_capabilities canon ~backend:p.backend)
+    Option.value_exn ~here:[%here] (SC.cache_key ~timing_identity:p.timing_identity ~regime canon)
   in
   { label = p.label; full_key; components }
 
@@ -1002,16 +1003,15 @@ let run_child_live () =
   let live_key_and_comps () =
     let limits = Context.hardware_limits ctx in
     let capabilities = Context.codegen_capabilities ctx in
+    let regime = SC.resolve_regime ~facts ~limits ~capabilities ~backend () in
     let comps =
       Option.value_exn ~here:[%here]
-        (SC.cache_key_components ~facts ~timing_identity:synthetic_timing_identity ~limits
-           ~capabilities canon ~backend)
+        (SC.cache_key_components ~timing_identity:synthetic_timing_identity ~regime canon)
       |> List.map ~f:(fun (c, v) -> (Utils.key_component_name c, v))
     in
     let key =
       Option.value_exn ~here:[%here]
-        (SC.cache_key ~facts ~timing_identity:synthetic_timing_identity ~limits ~capabilities canon
-           ~backend)
+        (SC.cache_key ~timing_identity:synthetic_timing_identity ~regime canon)
     in
     (limits.BI.codegen_tag, key, comps)
   in
@@ -1114,11 +1114,13 @@ let run_child_snapshot () =
   let ctx = Context.auto () in
   let backend = Context.backend_name ctx in
   let key =
+    let regime =
+      SC.resolve_regime ~facts:(Context.backend_facts ctx) ~limits:(Context.hardware_limits ctx)
+        ~capabilities:(Context.codegen_capabilities ctx)
+        ~backend ()
+    in
     Option.value_exn ~here:[%here]
-      (SC.cache_key ~facts:(Context.backend_facts ctx) ~timing_identity:synthetic_timing_identity
-         ~limits:(Context.hardware_limits ctx)
-         ~capabilities:(Context.codegen_capabilities ctx)
-         canon ~backend)
+      (SC.cache_key ~timing_identity:synthetic_timing_identity ~regime canon)
   in
   printf "live-key\t%s\n" key;
   Out_channel.flush stdout

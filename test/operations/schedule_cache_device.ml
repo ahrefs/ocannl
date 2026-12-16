@@ -632,16 +632,13 @@ let () =
       { fixture with toolchain_signature = Some (Sexp.Atom "driver-A:compiler-A:headers-B") };
     ]
   in
-  let key timing_identity =
-    SC.cache_key
+  let regime =
+    SC.resolve_regime
       ~facts:(Context.backend_facts_of_name backend)
-      ~timing_identity ~limits ~capabilities canon ~backend
+      ~limits ~capabilities ~backend ()
   in
-  let placement_key timing_identity =
-    SC.placement_key
-      ~facts:(Context.backend_facts_of_name backend)
-      ~timing_identity ~limits ~capabilities canon ~backend
-  in
+  let key timing_identity = SC.cache_key ~timing_identity ~regime canon in
+  let placement_key timing_identity = SC.placement_key ~timing_identity ~regime canon in
   (* gh-ocannl-2826: the key hashes a structured signature as the text the field carried before it
      was typed -- [Sexp.to_string]'s machine layout, the one every backend printed it in -- so a
      signature keys as that text's atom did, while a different driver build still separates it. *)
@@ -947,11 +944,10 @@ let () =
   let placement =
     {
       SC.version = SC.placement_entry_version;
-      backend;
-      numerics = SC.numerics_tag ();
-      codegen =
-        SC.codegen_tag ~facts:(Context.backend_facts_of_name backend) ~limits ~capabilities ();
-      objective = SC.objective_tag ();
+      backend = SC.regime_backend regime;
+      numerics = SC.regime_numerics regime;
+      codegen = SC.regime_codegen regime;
+      objective = SC.regime_objective regime;
       problem_digest = SC.digest canon;
       decision = SC.Materialize_all;
       outcome_digest = SC.digest canon;

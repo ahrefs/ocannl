@@ -99,12 +99,14 @@ let () =
   let canon = Option.value_exn ~here:[%here] !canon in
   let key_of policy =
     Numerics.set_policy policy;
-    Option.value_exn
-      (SC.cache_key
-         ~facts:(Context.backend_facts_of_name backend)
-         ~timing_identity ~limits:(Context.hardware_limits ctx)
-         ~capabilities:(Context.codegen_capabilities ctx)
-         canon ~backend)
+    let regime =
+      SC.resolve_regime
+        ~facts:(Context.backend_facts_of_name backend)
+        ~limits:(Context.hardware_limits ctx)
+        ~capabilities:(Context.codegen_capabilities ctx)
+        ~backend ()
+    in
+    Option.value_exn (SC.cache_key ~timing_identity ~regime canon)
   in
   let policy_a = { base with Numerics.tf32_matmuls = false } in
   let policy_b = { base with Numerics.tf32_matmuls = true } in

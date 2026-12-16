@@ -239,7 +239,8 @@ val numerics_tag : unit -> string
     codegen and by the autotune tile-shape choice — so it cannot enter {!digest}, yet a schedule
     tuned under one policy must never replay under another (gh-ocannl-568: a default-flags run
     replaying a tf32-tuned tensorized winner measured 5.9x slower than not tuning at all, its mma
-    rendering degraded to the scalar fallback). Hence it enters {!cache_key} and {!entry}. *)
+    rendering degraded to the scalar fallback). Hence it enters {!resolve_regime}, {!cache_key} and
+    {!entry}. *)
 
 val codegen_tag :
   facts:Backend_intf.backend_facts ->
@@ -453,10 +454,54 @@ val entry_version : int
 
 val objective_tag : unit -> string
 (** The autotuner's configured timing objective ([autotune_timing]), normalized to the spelling a
-    cache key carries (gh-ocannl-755). What {!cache_key} uses when its caller supplies none — so a
-    caller with no resolved mode of its own keys against the one a search in this process would use,
-    rather than restating a default that could drift. An unknown spelling passes through: the
+    cache key carries (gh-ocannl-755). What {!resolve_regime} uses when its caller supplies none —
+    so a caller with no resolved mode of its own keys against the one a search in this process would
+    use, rather than restating a default that could drift. An unknown spelling passes through: the
     setting is validated where it is acted on, and this only has to keep unlike regimes apart. *)
+
+type regime
+(** One resolved cache regime for a single cache operation (gh-ocannl-2875): the backend name,
+    {!numerics_tag}, {!codegen_tag} and timing objective, plus the worker-pool signature and the
+    key-spelling of the queued timing policy. Resolved once by {!resolve_regime} and passed to
+    {!cache_key}, {!cache_key_components}, {!placement_key}, the stored entry and the replay check
+    ({!entry_matches_regime}, {!placement_matches_regime}), so a configuration or numerics change
+    mid-operation cannot split a key from its stored entry or replay guard. Abstract so callers
+    cannot forge a regime or pair a key with a tag resolved elsewhere. *)
+
+val resolve_regime :
+  ?objective:string ->
+  facts:Backend_intf.backend_facts ->
+  limits:Backend_intf.hardware_limits ->
+  capabilities:Backend_intf.codegen_capabilities ->
+  backend:string ->
+  unit ->
+  regime
+(** Resolves {!numerics_tag}, {!codegen_tag} and the timing objective ([objective], sanitized,
+    defaulting to {!objective_tag}) once against [facts], [limits], [capabilities] and [backend].
+    [objective] is for the caller that resolved a mode explicitly rather than from configuration
+    ({!Autotune.tune}'s [?timing]); everyone else wants the default. The backend-supplied components
+    arrive as the whole [limits] record rather than one optional argument each, so a component added
+    there reaches every call site instead of defaulting to absent at the ones that were not updated
+    (gh-ocannl-572). *)
+
+val regime_backend : regime -> string
+(** The backend name captured by [regime], for {!entry}'s and {!placement_entry}'s [backend] field.
+*)
+
+val regime_numerics : regime -> string
+(** The {!numerics_tag} captured by [regime]. *)
+
+val regime_codegen : regime -> string
+(** The {!codegen_tag} captured by [regime]. *)
+
+val regime_objective : regime -> string
+(** The normalized timing objective captured by [regime], without the CUDA/HIP queued key-version
+    suffix: what {!entry} and {!placement_entry} record in [objective]. *)
+
+val entry_matches_regime : regime -> digest:string -> entry -> bool
+(** Whether [entry]'s self-description ([source_digest], [backend], [numerics], [codegen],
+    [objective]) matches [digest] and [regime]. Belt-and-braces beside the filename key, which
+    carries the same resolved tags from [regime]: catches a hand-moved or hand-written entry. *)
 
 val key_components : Utils.key_component list
 (** The components a {!cache_key} is built from, in order: [Utils.all_of_key_component] -- [Digest],
@@ -465,22 +510,13 @@ val key_components : Utils.key_component list
     construction (gh-ocannl-572). *)
 
 val cache_key :
-  ?objective:string ->
-  timing_identity:Backend_intf.timing_identity option ->
-  limits:Backend_intf.hardware_limits ->
-  capabilities:Backend_intf.codegen_capabilities ->
-  facts:Backend_intf.backend_facts ->
-  canonical ->
-  backend:string ->
-  string option
+  timing_identity:Backend_intf.timing_identity option -> regime:regime -> canonical -> string option
 (** [None] if the concrete timing identity is unavailable; all cache I/O with [None] is a no-op,
     including directory creation, locking and regime changes. Otherwise a cache key (its entry's
-    filename is a digest of it, {!cache_file}): the digest, the backend name, {!numerics_tag} of the
-    current numerics policy, {!codegen_tag} of the codegen configuration (including
-    [limits.codegen_tag], the compiling backend's own contribution, and the [capabilities]'
-    precision resolution), the worker-pool signature ([limits.worker_pool_tag], gh-ocannl-530: CPU
-    crowns do not transfer across pools), and the autotuner's timing objective ([objective],
-    defaulting to {!objective_tag}).
+    filename is a digest of it, {!cache_file}): the digest and the components captured in [regime] —
+    the backend name, {!numerics_tag}, {!codegen_tag} (including [limits.codegen_tag] and the
+    [capabilities]' precision resolution), the worker-pool signature ([limits.worker_pool_tag],
+    gh-ocannl-530: CPU crowns do not transfer across pools), and the autotuner's timing objective.
 
     The objective is a key component because the two objectives crown DIFFERENT candidates
     (gh-ocannl-755, measured): an entry crowned under isolated timing is not the answer to a search
@@ -488,23 +524,15 @@ val cache_key :
     a replay would copy into the reading process's report under its own label. [queued] keys on a
     backend whose [facts] state [Queued_deep] (CUDA, HIP) carry the queued policy's generation
     (gh-ocannl-892, gh-ocannl-1144), invalidating winners measured under the old
-    depth-200/short-batch regime without invalidating the unchanged cc/Metal regimes. [objective] is
-    for the caller that resolved a mode explicitly rather than from configuration
-    ({!Autotune.tune}'s [?timing]); everyone else wants the default. The backend-supplied components
-    arrive as the whole [limits] record rather than one optional argument each, so a component added
-    there reaches every call site instead of defaulting to absent at the ones that were not updated
-    (gh-ocannl-572). The mandatory [timing_identity] separately identifies concrete device
-    capabilities and optional observed toolchain metadata; it does not change construction limits or
-    promise complete runtime/driver provenance. *)
+    depth-200/short-batch regime without invalidating the unchanged cc/Metal regimes. The mandatory
+    [timing_identity] separately identifies concrete device capabilities and optional observed
+    toolchain metadata; it does not change construction limits or promise complete runtime/driver
+    provenance. *)
 
 val cache_key_components :
-  ?objective:string ->
   timing_identity:Backend_intf.timing_identity option ->
-  limits:Backend_intf.hardware_limits ->
-  capabilities:Backend_intf.codegen_capabilities ->
-  facts:Backend_intf.backend_facts ->
+  regime:regime ->
   canonical ->
-  backend:string ->
   (Utils.key_component * string) list option
 (** {!cache_key}'s components, each under its {!key_components} constructor and in that order, an
     empty rendering (the [pool] component on a GPU backend) included: what {!cache_key} joins. For a
@@ -707,15 +735,12 @@ val placement_entry_version : int
     Metal's reduction-sink floor; 4 (gh-ocannl-2506) Metal's untuned split reductions. Stale entries
     are ignored by {!lookup_placements}. *)
 
+val placement_matches_regime : regime -> problem_digest:string -> placement_entry -> bool
+(** Whether [placement_entry]'s self-description ([problem_digest], [backend], [numerics],
+    [codegen], [objective]) matches [problem_digest] and [regime]. *)
+
 val placement_key :
-  ?objective:string ->
-  timing_identity:Backend_intf.timing_identity option ->
-  limits:Backend_intf.hardware_limits ->
-  capabilities:Backend_intf.codegen_capabilities ->
-  facts:Backend_intf.backend_facts ->
-  canonical ->
-  backend:string ->
-  string option
+  timing_identity:Backend_intf.timing_identity option -> regime:regime -> canonical -> string option
 (** {!cache_key} over a {!canonicalize_source} identity, in the placement store's own key space (the
     ["placements-"] prefix). *)
 

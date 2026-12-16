@@ -8864,15 +8864,13 @@ module Make (D : Driver) = struct
         String.is_prefix stored ~prefix:search_shape_settings
         && String.equal stored (Lazy.force search_shape)
       in
-      let codegen_tag = SC.codegen_tag ~facts ~limits ~capabilities () in
-      let objective = timing_string timing in
+      let regime =
+        SC.resolve_regime ~objective:(timing_string timing) ~facts ~limits ~capabilities ~backend ()
+      in
       (* One identity per search (gh-ocannl-1026): discovering it can compile header probes and, on
          HIP, starts a new kernel-cache generation, so every key this search derives shares one. *)
       let timing_identity = lazy (D.timing_identity search_ctx) in
-      let key_of canon =
-        SC.cache_key ~timing_identity:(Lazy.force timing_identity) ~objective ~limits ~capabilities
-          ~facts canon ~backend
-      in
+      let key_of canon = SC.cache_key ~timing_identity:(Lazy.force timing_identity) ~regime canon in
       (* Whether a stored winner answers this call, for the base whose digest is [digest]. The
          numerics and codegen checks are belt-and-braces: the key already carries both tags
          (gh-ocannl-568, gh-ocannl-572), so a regime-mismatched entry normally lives in a different
@@ -8880,10 +8878,7 @@ module Make (D : Driver) = struct
          shape of the misdirection this guards against — a tf32-vs-default A/B whose cache
          directories got crossed. *)
       let entry_replayable ~digest (entry : SC.entry) =
-        String.equal entry.SC.source_digest digest
-        && String.equal entry.SC.numerics (SC.numerics_tag ())
-        && String.equal entry.SC.codegen codegen_tag
-        && String.equal entry.SC.objective objective
+        SC.entry_matches_regime regime ~digest entry
         (* gh-ocannl-1409: a budget-cut crown answers only a call that has a budget too -- unless it
            is pinned (gh-ocannl-2797): a pin is the crown, however its search was cut. *)
         && (Option.is_some budget || pinning || not entry.SC.budget_cut)
@@ -12257,10 +12252,10 @@ module Make (D : Driver) = struct
                 let entry =
                   {
                     SC.version = SC.entry_version;
-                    backend;
-                    numerics = SC.numerics_tag ();
-                    codegen = codegen_tag;
-                    objective;
+                    backend = SC.regime_backend regime;
+                    numerics = SC.regime_numerics regime;
+                    codegen = SC.regime_codegen regime;
+                    objective = SC.regime_objective regime;
                     source_digest = base_digest;
                     saved;
                     segments;

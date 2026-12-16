@@ -65,11 +65,12 @@ let canonical_of ?(materialized_constant = false) ctx =
 (* The key is a function of the canonical form and the current configuration, so a knob that cannot
    touch the code is answered without recompiling. *)
 let key_of ctx canon =
-  Option.value_exn
-    (SC.cache_key ~facts:(Context.backend_facts ctx) ~timing_identity
-       ~limits:(Context.hardware_limits ctx)
-       ~capabilities:(Context.codegen_capabilities ctx)
-       canon ~backend:(Context.backend_name ctx))
+  let regime =
+    SC.resolve_regime ~facts:(Context.backend_facts ctx) ~limits:(Context.hardware_limits ctx)
+      ~capabilities:(Context.codegen_capabilities ctx)
+      ~backend:(Context.backend_name ctx) ()
+  in
+  Option.value_exn (SC.cache_key ~timing_identity ~regime canon)
 
 let identity_of ?materialized_constant ctx =
   let canon = canonical_of ?materialized_constant ctx in

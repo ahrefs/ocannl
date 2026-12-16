@@ -2332,57 +2332,42 @@ let () =
   let canon = SC.canonicalize ~static_indices:[] opt in
   let limits = Context.hardware_limits ctx and backend = Context.backend_name ctx in
   let capabilities = Context.codegen_capabilities ctx in
-  let key objective =
-    Option.value_exn
-      (SC.cache_key
-         ~facts:(Context.backend_facts_of_name backend)
-         ~timing_identity ~objective ~limits ~capabilities canon ~backend)
+  let key_for ?objective backend =
+    let regime =
+      SC.resolve_regime ?objective
+        ~facts:(Context.backend_facts_of_name backend)
+        ~limits ~capabilities ~backend ()
+    in
+    SC.cache_key ~timing_identity ~regime canon
   in
+  let key objective = Option.value_exn (key_for ~objective backend) in
   p "the cache key is stable within one objective" (String.equal (key "queued") (key "queued"));
   p "the cache key separates the two timing objectives"
     (not (String.equal (key "isolated") (key "queued")));
   Verdict.p_all "CUDA and HIP queued keys carry the new timing-policy generation" [ "cuda"; "hip" ]
     ~f:(fun backend ->
       String.is_suffix
-        (Option.value_exn
-           (SC.cache_key
-              ~facts:(Context.backend_facts_of_name backend)
-              ~timing_identity ~objective:"queued" ~limits ~capabilities canon ~backend))
+        (Option.value_exn (key_for ~objective:"queued" backend))
         ~suffix:"-tqueued-v3");
   p_all "CUDA and HIP queued keys cannot replay the prior timing-policy generation"
     [ "cuda"; "hip" ] ~f:(fun backend ->
-      let key objective =
-        SC.cache_key
-          ~facts:(Context.backend_facts_of_name backend)
-          ~timing_identity ~objective ~limits ~capabilities canon ~backend
-      in
-      not (Option.equal String.equal (key "queued") (key "queued-v2")));
+      not
+        (Option.equal String.equal
+           (key_for ~objective:"queued" backend)
+           (key_for ~objective:"queued-v2" backend)));
   p_all "isolated keys retain their unchanged timing generation" [ "cuda"; "hip"; "cc"; "metal" ]
     ~f:(fun backend ->
       String.is_suffix
-        (Option.value_exn
-           (SC.cache_key
-              ~facts:(Context.backend_facts_of_name backend)
-              ~timing_identity ~objective:"isolated" ~limits ~capabilities canon ~backend))
+        (Option.value_exn (key_for ~objective:"isolated" backend))
         ~suffix:"-tisolated");
   Verdict.p_all "cc and Metal queued keys retain their unchanged timing generation"
     [ "cc"; "multidev_cc"; "metal" ] ~f:(fun backend ->
-      String.is_suffix
-        (Option.value_exn
-           (SC.cache_key
-              ~facts:(Context.backend_facts_of_name backend)
-              ~timing_identity ~objective:"queued" ~limits ~capabilities canon ~backend))
-        ~suffix:"-tqueued");
+      String.is_suffix (Option.value_exn (key_for ~objective:"queued" backend)) ~suffix:"-tqueued");
   (* Derived, not restated: a caller that resolved no mode of its own must key exactly as one that
      resolved the configured mode, or a test's hand-built entry would sit under a key no search
      looks up. *)
   p "an omitted objective keys as the configured one"
-    (String.equal
-       (Option.value_exn
-          (SC.cache_key
-             ~facts:(Context.backend_facts_of_name backend)
-             ~timing_identity ~limits ~capabilities canon ~backend))
-       (key (SC.objective_tag ())));
+    (String.equal (Option.value_exn (key_for backend)) (key (SC.objective_tag ())));
   (* The tag a key carries is the mode's own spelling, so a report's objective and the entry that
      stored its times name the same thing. *)
   Verdict.p_all "the key's objective spelling round-trips through the mode"

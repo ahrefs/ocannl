@@ -49,7 +49,8 @@ let entry ?(numerics = SC.numerics_tag ()) ?(codegen = "synthetic")
     looks [canon]'s routine up under, from the compiling context's timing identity, limits and
     codegen capabilities; [None] without a concrete timing identity. *)
 let key ~backend ~facts ~timing_identity ~limits ~capabilities canon =
-  SC.cache_key ~timing_identity ~limits ~capabilities ~facts canon ~backend
+  let regime = SC.resolve_regime ~facts ~limits ~capabilities ~backend () in
+  SC.cache_key ~timing_identity ~regime canon
 
 (** [plant ~cache_dir ~backend ~facts ~timing_identity ~limits ~capabilities canon] stores, under
     {!key}, an entry for [canon]'s routine self-described the way [Autotune.tune] describes one it
@@ -59,16 +60,15 @@ let key ~backend ~facts ~timing_identity ~limits ~capabilities canon =
     identity the key is [None], nothing is stored, and the record is empty. *)
 let plant ?saved ?segments ?best_ms ?baseline_ms ~cache_dir ~backend ~facts ~timing_identity ~limits
     ~capabilities canon =
+  let regime = SC.resolve_regime ~facts ~limits ~capabilities ~backend () in
   let stored =
-    entry ?saved ?segments ?best_ms ?baseline_ms ~backend
-      ~codegen:(SC.codegen_tag ~facts ~limits ~capabilities ())
-      ~objective:(SC.objective_tag ()) ~source_digest:(SC.digest canon) ()
+    entry ?saved ?segments ?best_ms ?baseline_ms ~backend:(SC.regime_backend regime)
+      ~numerics:(SC.regime_numerics regime) ~codegen:(SC.regime_codegen regime)
+      ~objective:(SC.regime_objective regime) ~source_digest:(SC.digest canon) ()
   in
   let (), io =
     SC.recording_cache_io (fun () ->
-        SC.store ~dir:cache_dir
-          ~key:(key ~backend ~facts ~timing_identity ~limits ~capabilities canon)
-          stored)
+        SC.store ~dir:cache_dir ~key:(SC.cache_key ~timing_identity ~regime canon) stored)
   in
   io
 

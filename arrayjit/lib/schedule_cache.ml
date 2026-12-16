@@ -818,27 +818,61 @@ let key_components = Utils.all_of_key_component
 *)
 let queued_objective_version = 3
 
+(* One resolved cache regime per operation (gh-ocannl-2875): every mutable tag the key, the stored
+   entry and the replay guard share is read once here, so a config or numerics change mid-operation
+   cannot split them. *)
+type regime = {
+  backend : string;
+  numerics : string;
+  codegen : string;
+  objective : string;
+  pool : string option;
+  key_objective : string;
+}
+
+let resolve_regime ?objective ~(facts : Backend_intf.backend_facts)
+    ~(limits : Backend_intf.hardware_limits) ~capabilities ~backend () =
+  let objective = match objective with Some o -> sanitize o | None -> objective_tag () in
+  let key_objective =
+    match (facts.Backend_intf.queued_timing, objective) with
+    | Queued_deep, "queued" -> "queued-v" ^ Int.to_string queued_objective_version
+    | (Queued_deep | Queued_legacy), _ -> objective
+  in
+  {
+    backend;
+    numerics = numerics_tag ();
+    codegen = codegen_tag ~facts ~limits ~capabilities ();
+    objective;
+    pool = limits.worker_pool_tag;
+    key_objective;
+  }
+
+let regime_backend r = r.backend
+let regime_numerics r = r.numerics
+let regime_codegen r = r.codegen
+let regime_objective r = r.objective
+
+let entry_matches_regime (r : regime) ~digest (e : entry) =
+  String.equal e.source_digest digest
+  && String.equal e.backend r.backend
+  && String.equal e.numerics r.numerics
+  && String.equal e.codegen r.codegen
+  && String.equal e.objective r.objective
+
 (* Each component of the key under its constructor, in [key_components] order, an empty rendering
    kept: what [cache_key] concatenates, and what a check comparing two keys component by component
    reads (gh-ocannl-596: a flip has to move the component its classification names, not merely the
    key). *)
-let cache_key_components ?objective ~timing_identity ~(limits : Backend_intf.hardware_limits)
-    ~capabilities ~(facts : Backend_intf.backend_facts) canonical ~backend =
+let cache_key_components ~timing_identity ~(regime : regime) canonical =
   Option.map timing_identity ~f:(fun identity ->
-      let objective = match objective with Some o -> sanitize o | None -> objective_tag () in
-      let objective =
-        match (facts.Backend_intf.queued_timing, objective) with
-        | Queued_deep, "queued" -> "queued-v" ^ Int.to_string queued_objective_version
-        | (Queued_deep | Queued_legacy), _ -> objective
-      in
       let component : Utils.key_component -> string = function
         | Digest -> canonical.digest
-        | Backend -> sanitize backend
-        | Numerics -> "n" ^ numerics_tag ()
-        | Codegen -> "c" ^ codegen_tag ~facts ~limits ~capabilities ()
+        | Backend -> sanitize regime.backend
+        | Numerics -> "n" ^ regime.numerics
+        | Codegen -> "c" ^ regime.codegen
         (* The worker-pool signature (gh-ocannl-530): CPU crowns do not transfer across pools, so a
            pool change re-tunes instead of replaying. [None] (GPU backends) contributes nothing. *)
-        | Pool -> ( match limits.worker_pool_tag with None -> "" | Some tag -> "p" ^ sanitize tag)
+        | Pool -> ( match regime.pool with None -> "" | Some tag -> "p" ^ sanitize tag)
         | Device ->
             "d"
             ^ Stdlib.Digest.to_hex
@@ -850,14 +884,12 @@ let cache_key_components ?objective ~timing_identity ~(limits : Backend_intf.har
            readings of a different quantity. Unlike the pool component this never contributes
            nothing: a key that omitted the objective on some path would let the two regimes share a
            file. *)
-        | Timing -> "t" ^ objective
+        | Timing -> "t" ^ regime.key_objective
       in
       List.map key_components ~f:(fun c -> (c, component c)))
 
-let cache_key ?objective ~timing_identity ~limits ~capabilities ~facts canonical ~backend =
-  Option.map
-    (cache_key_components ?objective ~timing_identity ~limits ~capabilities ~facts canonical
-       ~backend) ~f:(fun components ->
+let cache_key ~timing_identity ~regime canonical =
+  Option.map (cache_key_components ~timing_identity ~regime canonical) ~f:(fun components ->
       String.concat ~sep:"-"
         (List.filter_map components ~f:(fun (_, part) ->
              Option.some_if (not (String.is_empty part)) part)))
@@ -1301,9 +1333,15 @@ type placement_entry = {
 *)
 let placement_entry_version = 4
 
-let placement_key ?objective ~timing_identity ~limits ~capabilities ~facts canonical ~backend =
-  Option.map (cache_key ?objective ~timing_identity ~limits ~capabilities ~facts canonical ~backend)
-    ~f:(fun key -> "placements-" ^ key)
+let placement_matches_regime (r : regime) ~problem_digest (e : placement_entry) =
+  String.equal e.problem_digest problem_digest
+  && String.equal e.backend r.backend
+  && String.equal e.numerics r.numerics
+  && String.equal e.codegen r.codegen
+  && String.equal e.objective r.objective
+
+let placement_key ~timing_identity ~regime canonical =
+  Option.map (cache_key ~timing_identity ~regime canonical) ~f:(fun key -> "placements-" ^ key)
 
 let store_placements ~dir ~key entry = store_sexp ~dir ~key (sexp_of_placement_entry entry)
 
