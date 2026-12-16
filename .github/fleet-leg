@@ -32,10 +32,11 @@
 #     comparison only; withholds when unset/empty) and prints the record's `(not part of the
 #     golden)` lines and log tail next to the leg verdict. Its status leaves the leg verdict
 #     unchanged.
-#   - `fail-lines <shell command>` (lukstafi/ludics#1040, lukstafi/ludics#1057): after a failed run
-#     (main or control), runs without `FLEET_LEG_RUN_RECORD`; prints the last `tools/test-run.sh`
-#     record's path and head first, nothing more when that head is not `HEAD`, and otherwise the
-#     log's `FAIL:` and `: false` lines. Its status leaves the leg verdict unchanged.
+#   - `fail-lines <shell command>` (lukstafi/ludics#1040, lukstafi/ludics#1057): after a failed
+#     `tools/test-run.sh run` leg (main or control), runs without `FLEET_LEG_RUN_RECORD`; prints
+#     the last record's path, head and unbound marker first, nothing more when that head is not
+#     `HEAD`, and otherwise the log's `FAIL:` and `: false` lines. Other verbs make no record
+#     query. Its status leaves the leg verdict unchanged.
 
 pin-flag --expect-backend
 pin-env OCANNL_BACKEND

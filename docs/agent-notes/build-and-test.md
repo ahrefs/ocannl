@@ -7204,8 +7204,9 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   foreground `prepush` main run after binding `$record/fleet-leg-run-record` byte-for-byte against
   `FLEET_LEG_RUN_RECORD` (path only, without requiring the run file on disk, and withholding when
   unset/empty on control runs or older callers); and `fail-lines tools/leg-fail-lines.sh "$@"`
-  prints the last record's path and head first after a failed run (no `FLEET_LEG_RUN_RECORD`),
-  stopping when the head is not `HEAD` and otherwise returning its `FAIL:` and `: false` lines. A
+  serves `tools/test-run.sh run` legs only (no `FLEET_LEG_RUN_RECORD`, other verbs query nothing),
+  printing the last record's path, head and unbound marker first, stopping when the head is not
+  `HEAD`, and otherwise returning its `FAIL:` and `: false` lines. A
   line outside the closed grammar refuses every leg, `--cpu` ones included -- edit the file only
   with the grammar in ludics' `issue-wave/references/executions.md`, *A leg on another box*, at
   hand, and keep every caller checkout at or past `ddb3cdc6` (lukstafi/ludics#1768).
