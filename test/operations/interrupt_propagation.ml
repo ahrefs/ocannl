@@ -233,14 +233,15 @@ let () =
             if not ok then Int.incr lock_stuck;
             ok && (Stdlib.Sys.win32 || Test_utils.Descriptors.count () = fds_before)
           in
-          let result =
-            Sweep.run ~within:cleanup_frames ~after (fun () ->
-                FI.with_callback
-                  (function FI.Schedule_cache_before_lock -> raise (Failure msg) | _ -> ())
-                  ~f:op)
+          let call () =
+            FI.with_callback
+              (function FI.Schedule_cache_before_lock -> raise (Failure msg) | _ -> ())
+              ~f:op
           in
+          let points, uninterrupted = Sweep.count ~within:cleanup_frames call in
+          let result = Sweep.run ~within:cleanup_frames ~points ~after call in
           Sweep.report site result;
-          p (branch_claim site) (lock_raises msg result.Sweep.uninterrupted);
+          p (branch_claim site) (lock_raises msg uninterrupted);
           p (escape_claim site) (Sweep.escapes result);
           p (site ^ ": every interrupted run released the cache mutex") (!lock_stuck = 0);
           in_leg ~leg:posix_leg (site ^ ": every interrupted run closed the lock descriptor")
@@ -252,14 +253,16 @@ let () =
         || List.exists frames ~f:(fun f ->
             String.is_substring f ~substring:"Schedule_cache.recording_cache_io")
       in
+      let rec_call () =
+        ignore (SC.recording_cache_io (fun () -> raise (Failure rec_msg)) : unit * SC.cache_io list)
+      in
+      let rec_points, rec_uninterrupted = Sweep.count ~within:in_recording rec_call in
       let rec_result =
-        Sweep.run ~within:in_recording
+        Sweep.run ~within:in_recording ~points:rec_points
           ~after:(fun ~fired_at:_ -> SC.active_io_recorders_for_test () = 0)
-          (fun () ->
-            ignore
-              (SC.recording_cache_io (fun () -> raise (Failure rec_msg)) : unit * SC.cache_io list))
+          rec_call
       in
       Sweep.report rec_site rec_result;
-      p (branch_claim rec_site) (lock_raises rec_msg rec_result.Sweep.uninterrupted);
+      p (branch_claim rec_site) (lock_raises rec_msg rec_uninterrupted);
       p (escape_claim rec_site) (Sweep.escapes rec_result);
       p (rec_site ^ ": every interrupted run detached its recorder") (rec_result.Sweep.unclean = 0))

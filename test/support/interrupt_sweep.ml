@@ -220,6 +220,15 @@ let temp_dir_env dir =
 
 let parse_flag = function "1" -> Some true | "0" -> Some false | _ -> None
 
+(* Run a fresh-process child once without sweeping (e.g., to populate a cache directory before a
+   cache-hit sweep). *)
+let warm_fresh ?(with_child_env = fun f -> f None) ?(extra_args = []) ~case () =
+  let res =
+    with_child_env (fun env -> Fresh_process.run ?env (extra_args @ [ child_tag; case; "count" ]))
+  in
+  let status, _, _ = res in
+  match status with Unix.WEXITED 0 -> () | _ -> Fresh_process.report ~label:(case ^ " (warm)") res
+
 let run_fresh ?(with_child_env = fun f -> f None) ?(extra_args = []) ~case () =
   let t0 = Unix.gettimeofday () in
   let spawn step =

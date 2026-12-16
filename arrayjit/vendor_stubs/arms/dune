@@ -78,7 +78,8 @@
   hipjit_stub
   hip_backend_stub_check
   arrayjit.ir
-  arrayjit.context))
+  arrayjit.context
+  ctypes.foreign))
 
 ; arrayjit/test: test_hip_path_shadow_warning, with the claims module its executable carries.
 

@@ -15,6 +15,8 @@ cc probe_cache_dir (missing parent): uninterrupted, the call takes its expected 
 cc probe_cache_dir (missing parent): a Break at each of its sampled allocations escapes: true
 cc cached_probe (miss and publish): uninterrupted, the call takes its expected branch: true
 cc cached_probe (miss and publish): a Break at each of its sampled allocations escapes: true
+cc cached_probe (hit): uninterrupted, the call takes its expected branch: true
+cc cached_probe (hit): a Break at each of its sampled allocations escapes: true
 cc cached_probe (publish refused): uninterrupted, the call takes its expected branch: true
 cc cached_probe (publish refused): a Break at each of its sampled allocations escapes: true
 cc probe_compiles (arch_flags): uninterrupted, the call takes its expected branch: true

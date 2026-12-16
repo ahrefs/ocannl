@@ -68,7 +68,8 @@ let make_failed_compile_case ~within =
   let comp = Train.forward y in
   let after = make_temp_dir_clean () in
   let uninterrupted = function
-    | Error (Utils.User_error msg) -> String.is_substring msg ~substring:"cc_backend_arch_flags"
+    | Error (Utils.User_error msg) ->
+        String.is_substring msg ~substring:"cc_backend_compiler_command"
     | Ok () | Error _ -> false
   in
   Sweep.fresh_case ~within ~after ~uninterrupted (fun () ->
@@ -86,6 +87,9 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
         && (String.is_substring frame ~substring:"Stdio__In_channel"
            || String.is_substring frame ~substring:"Stdlib__In_channel"
            || String.is_substring frame ~substring:"Utils__Atomic_file"
+           || String.is_substring frame ~substring:"Stdlib__Buffer"
+           || String.is_substring frame ~substring:"Stdlib__Bytes"
+           || String.is_substring frame ~substring:"Base__String"
            || String.is_substring frame ~substring:"Stdlib__String"
            || String.is_substring frame ~substring:"Stdlib__Stdlib")
   in
@@ -98,6 +102,16 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
         Sweep.fresh_case ~within ~uninterrupted:Result.is_ok (fun () ->
             ignore (Cc_backend.compiler_command () : string)) );
     ( "cached-probe-miss-publish",
+      fun () ->
+        Sweep.fresh_case ~within:in_cached_probe_io ~uninterrupted:Result.is_ok (fun () ->
+            ignore (Cc_backend.compiler_command () : string)) );
+    ( "cached-probe-warm",
+      fun () ->
+        Sweep.fresh_case
+          ~within:(fun _ -> false)
+          ~uninterrupted:Result.is_ok
+          (fun () -> ignore (Cc_backend.compiler_command () : string)) );
+    ( "cached-probe-hit",
       fun () ->
         Sweep.fresh_case ~within:in_cached_probe_io ~uninterrupted:Result.is_ok (fun () ->
             ignore (Cc_backend.compiler_command () : string)) );
@@ -129,6 +143,10 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
           | Some [] -> true
           | Some (frame :: _) ->
               String.is_substring frame ~substring:"Cc_backend.target_fingerprint"
+              || String.is_substring frame ~substring:"Stdio__Out_channel"
+              || String.is_substring frame ~substring:"Stdlib__Out_channel"
+              || String.is_substring frame ~substring:"Stdlib__Printf"
+              || String.is_substring frame ~substring:"Stdlib__Filename"
               || String.is_substring frame ~substring:"Stdio__In_channel"
               || String.is_substring frame ~substring:"Stdlib__In_channel"
               || String.is_substring frame ~substring:"Stdlib__Digest"
@@ -222,6 +240,16 @@ let run_fresh_cc_sweeps parent =
     ~with_child_env:fresh_tmp
     ~extra_args:[ "--ocannl_cc_backend_probe_cache=true" ]
     ~case:"cached-probe-miss-publish";
+  with_fresh_dir ~parent (fun warmed_dir ->
+      let warm_env = Some (Sweep.temp_dir_env warmed_dir) in
+      Sweep.warm_fresh
+        ~with_child_env:(fun f -> f warm_env)
+        ~extra_args:[ "--ocannl_cc_backend_probe_cache=true" ]
+        ~case:"cached-probe-warm" ();
+      claim_fresh ~site:"cc cached_probe (hit)" ~check_clean:false
+        ~with_child_env:(fun f -> f warm_env)
+        ~extra_args:[ "--ocannl_cc_backend_probe_cache=true" ]
+        ~case:"cached-probe-hit");
   let ro_result =
     lazy
       (let r =
@@ -273,7 +301,8 @@ let run_fresh_cc_sweeps parent =
   let bad_flag_args =
     [
       "--ocannl_cc_backend_probe_cache=false";
-      "--ocannl_cc_backend_arch_flags=-march=ocannl_nonexistent_arch";
+      "--ocannl_cc_backend_compiler_command=ocannl_nonexistent_compiler_gh2850";
+      "--ocannl_cc_backend_arch_flags=none";
       "--ocannl_cc_backend_simd_flags=none";
       "--ocannl_cc_fp16_arithmetic=none";
       "--ocannl_cc_parallel_grid=none";
