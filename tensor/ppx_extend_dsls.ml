@@ -32,49 +32,6 @@ let rec declared_params expr =
   | Pexp_constraint (expr, _) | Pexp_coerce (expr, _, _) -> declared_params expr
   | _ -> []
 
-(* Collect value identifiers appearing in patterns and expressions so generated wrapper parameters
-   and pre-include aliases cannot capture user parameters (such as positional [label], [node_label],
-   or [__ocannl_ext_0]). *)
-let collect_idents_in_params params =
-  let names = Hash_set.create (module String) in
-  let visitor =
-    object
-      inherit Ast_traverse.iter as super
-
-      method! pattern p =
-        (match p.ppat_desc with Ppat_var { txt; _ } -> Hash_set.add names txt | _ -> ());
-        super#pattern p
-
-      method! expression e =
-        (match e.pexp_desc with
-        | Pexp_ident { txt = Lident txt; _ } -> Hash_set.add names txt
-        | _ -> ());
-        super#expression e
-    end
-  in
-  List.iter params ~f:visitor#function_param;
-  names
-
-let collect_idents_in_structure str_items =
-  let names = Hash_set.create (module String) in
-  let visitor =
-    object
-      inherit Ast_traverse.iter as super
-
-      method! pattern p =
-        (match p.ppat_desc with Ppat_var { txt; _ } -> Hash_set.add names txt | _ -> ());
-        super#pattern p
-
-      method! expression e =
-        (match e.pexp_desc with
-        | Pexp_ident { txt = Lident txt; _ } -> Hash_set.add names txt
-        | _ -> ());
-        super#expression e
-    end
-  in
-  visitor#structure str_items;
-  names
-
 let fresh_ident ~avoid base =
   if not (Hash_set.mem avoid base) then (
     Hash_set.add avoid base;
@@ -103,10 +60,12 @@ let str_expander ~loc:pstr_loc ~path:_ str_items =
           Some ("node_label", pparam_loc)
       | _ -> None)
   in
-  let transform_op_binding ~declared ~alias_name params binding =
+  let transform_op_binding ~declared ~callees_mod_name ~alias_name params binding =
     let loc = binding.pvb_loc in
-    let local_avoid = collect_idents_in_params params in
-    Hash_set.add local_avoid alias_name;
+    (* Collect every identifier bound or referenced in [params] (including [as] aliases and default
+       expressions) so generated [?label]/[?node_label] binders never capture user names. *)
+    let local_avoid = Hash_set.create (module String) in
+    List.iter params ~f:(collect_idents_visitor local_avoid)#function_param;
     let label_var = fresh_ident ~avoid:local_avoid "label" in
     let node_label_var = fresh_ident ~avoid:local_avoid "node_label" in
     let label_p =
@@ -178,16 +137,20 @@ let str_expander ~loc:pstr_loc ~path:_ str_items =
               (Nolabel, [%expr ()]);
             ]
         in
-        (* Bind the outer DSL function ahead of [include TDSL.O]/[include NTDSL.O] so overriding a
-           recognized primitive such as [relu] calls the new outer binding rather than the included
-           [O] wrapper, while keeping the public wrapper outside [open struct] (no warning 32). *)
+        (* Bind the outer DSL function in a private qualified module ahead of [include
+           TDSL.O]/[include NTDSL.O] so overriding a recognized primitive such as [relu] calls the
+           new outer binding, and inherited value bindings from chained [%%extend_dsls] or user
+           parameter names cannot shadow the callee. *)
         let alias_vb =
           Ast_helper.Vb.mk ~loc
             (Ast_builder.Default.pvar ~loc alias_name)
             (pat2expr binding.pvb_pat)
         in
         let body =
-          Ast_helper.Exp.apply ~loc (Ast_builder.Default.evar ~loc alias_name) forwarded_args
+          Ast_helper.Exp.apply ~loc
+            (Ast_builder.Default.pexp_ident ~loc
+               { txt = Ldot (Lident callees_mod_name, alias_name); loc })
+            forwarded_args
         in
         let pvb_expr =
           {
@@ -198,7 +161,9 @@ let str_expander ~loc:pstr_loc ~path:_ str_items =
         (Some alias_vb, { binding with pvb_expr })
   in
   let items_for_dsl dsl_name =
-    let alias_avoid = collect_idents_in_structure str_items in
+    let alias_avoid = Hash_set.create (module String) in
+    (collect_idents_visitor alias_avoid)#structure str_items;
+    let callees_mod_name = fresh_ident ~avoid:alias_avoid "Ocannl_ext_callees" in
     let next_alias = ref 0 in
     let results =
       List.concat_map str_items ~f:(function
@@ -208,11 +173,9 @@ let str_expander ~loc:pstr_loc ~path:_ str_items =
                 let params, binding = transform_dsl_binding ~loc ~dsl_name binding in
                 let idx = !next_alias in
                 Int.incr next_alias;
-                let alias_name =
-                  fresh_ident ~avoid:alias_avoid (Printf.sprintf "__ocannl_ext_%d" idx)
-                in
+                let alias_name = Printf.sprintf "ext_%d" idx in
                 let alias_vb, op_binding =
-                  transform_op_binding ~declared ~alias_name params binding
+                  transform_op_binding ~declared ~callees_mod_name ~alias_name params binding
                 in
                 (binding, alias_vb, op_binding))
         | { pstr_loc = loc; _ } ->
@@ -241,9 +204,15 @@ let str_expander ~loc:pstr_loc ~path:_ str_items =
         | [] -> []
         | vbs ->
             let alias_item = { pstr_desc = Pstr_value (Nonrecursive, vbs); pstr_loc } in
+            let callees_mb =
+              Ast_helper.Mb.mk ~loc
+                { txt = Some callees_mod_name; loc }
+                (Ast_helper.Mod.structure ~loc [ alias_item ])
+            in
             [
               Ast_helper.Str.open_ ~loc
-                (Ast_helper.Opn.mk ~loc (Ast_helper.Mod.structure ~loc [ alias_item ]));
+                (Ast_helper.Opn.mk ~loc
+                   (Ast_helper.Mod.structure ~loc [ Ast_helper.Str.module_ ~loc callees_mb ]));
             ]
       in
       alias_open @ [ include_o; op_item ]

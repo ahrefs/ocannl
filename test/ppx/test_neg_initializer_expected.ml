@@ -28,10 +28,13 @@ module DSL_modules =
                 (fun () -> __ocannl_body x)
         module O =
           struct
-            open struct let __ocannl_ext_0 = negative end
+            open
+              struct
+                module Ocannl_ext_callees = struct let ext_0 = negative end
+              end
             include TDSL.O
             let negative ?label ?node_label x =
-              __ocannl_ext_0 x ?label ?node_label ()
+              Ocannl_ext_callees.ext_0 x ?label ?node_label ()
           end
       end
     module NTDSL =
@@ -44,10 +47,13 @@ module DSL_modules =
                 (fun () -> NTDSL.neg x)
         module O =
           struct
-            open struct let __ocannl_ext_0 = negative end
+            open
+              struct
+                module Ocannl_ext_callees = struct let ext_0 = negative end
+              end
             include NTDSL.O
             let negative ?label ?node_label x =
-              __ocannl_ext_0 x ?label ?node_label ()
+              Ocannl_ext_callees.ext_0 x ?label ?node_label ()
           end
       end
   end

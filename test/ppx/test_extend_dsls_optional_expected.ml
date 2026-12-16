@@ -57,30 +57,33 @@ module DSL_modules =
           struct
             open
               struct
-                let __ocannl_ext_0 = scaled
-                and __ocannl_ext_1 = scaled_renamed
-                and __ocannl_ext_2 = scaled_shadowed
-                and __ocannl_ext_3 = scaled_pair
-                and __ocannl_ext_4 = scaled_dep
-                and __ocannl_ext_5 = scaled_counted
-                and __ocannl_ext_6 = scaled_opt
+                module Ocannl_ext_callees =
+                  struct
+                    let ext_0 = scaled
+                    and ext_1 = scaled_renamed
+                    and ext_2 = scaled_shadowed
+                    and ext_3 = scaled_pair
+                    and ext_4 = scaled_dep
+                    and ext_5 = scaled_counted
+                    and ext_6 = scaled_opt
+                  end
               end
             include TDSL.O
             let scaled ?label ?node_label ?(k= 2.0) x =
-              __ocannl_ext_0 ~k x ?label ?node_label ()
+              Ocannl_ext_callees.ext_0 ~k x ?label ?node_label ()
             and scaled_renamed ?label ?node_label ?scale:(s= 3.0) x =
-              __ocannl_ext_1 ~scale:s x ?label ?node_label ()
+              Ocannl_ext_callees.ext_1 ~scale:s x ?label ?node_label ()
             and scaled_shadowed ?label ?node_label ?k:((k : scale_t)= 4.0)
               (type scale_t) (_tag : scale_t) x =
-              __ocannl_ext_2 ~k _tag x ?label ?node_label ()
+              Ocannl_ext_callees.ext_2 ~k _tag x ?label ?node_label ()
             and scaled_pair ?label ?node_label ?pair:((a, b)= (1.0, 2.0)) x =
-              __ocannl_ext_3 ~pair:(a, b) x ?label ?node_label ()
+              Ocannl_ext_callees.ext_3 ~pair:(a, b) x ?label ?node_label ()
             and scaled_dep ?label ?node_label ?(k= 2.0) ?(m= Float.mul k 3.0)
-              x = __ocannl_ext_4 ~k ~m x ?label ?node_label ()
+              x = Ocannl_ext_callees.ext_4 ~k ~m x ?label ?node_label ()
             and scaled_counted ?label ?node_label ?(k= record_default 5.0) x
-              = __ocannl_ext_5 ~k x ?label ?node_label ()
+              = Ocannl_ext_callees.ext_5 ~k x ?label ?node_label ()
             and scaled_opt ?label ?node_label ?k x =
-              __ocannl_ext_6 ?k x ?label ?node_label ()
+              Ocannl_ext_callees.ext_6 ?k x ?label ?node_label ()
           end
       end
     module NTDSL =
@@ -129,30 +132,33 @@ module DSL_modules =
           struct
             open
               struct
-                let __ocannl_ext_0 = scaled
-                and __ocannl_ext_1 = scaled_renamed
-                and __ocannl_ext_2 = scaled_shadowed
-                and __ocannl_ext_3 = scaled_pair
-                and __ocannl_ext_4 = scaled_dep
-                and __ocannl_ext_5 = scaled_counted
-                and __ocannl_ext_6 = scaled_opt
+                module Ocannl_ext_callees =
+                  struct
+                    let ext_0 = scaled
+                    and ext_1 = scaled_renamed
+                    and ext_2 = scaled_shadowed
+                    and ext_3 = scaled_pair
+                    and ext_4 = scaled_dep
+                    and ext_5 = scaled_counted
+                    and ext_6 = scaled_opt
+                  end
               end
             include NTDSL.O
             let scaled ?label ?node_label ?(k= 2.0) x =
-              __ocannl_ext_0 ~k x ?label ?node_label ()
+              Ocannl_ext_callees.ext_0 ~k x ?label ?node_label ()
             and scaled_renamed ?label ?node_label ?scale:(s= 3.0) x =
-              __ocannl_ext_1 ~scale:s x ?label ?node_label ()
+              Ocannl_ext_callees.ext_1 ~scale:s x ?label ?node_label ()
             and scaled_shadowed ?label ?node_label ?k:((k : scale_t)= 4.0)
               (type scale_t) (_tag : scale_t) x =
-              __ocannl_ext_2 ~k _tag x ?label ?node_label ()
+              Ocannl_ext_callees.ext_2 ~k _tag x ?label ?node_label ()
             and scaled_pair ?label ?node_label ?pair:((a, b)= (1.0, 2.0)) x =
-              __ocannl_ext_3 ~pair:(a, b) x ?label ?node_label ()
+              Ocannl_ext_callees.ext_3 ~pair:(a, b) x ?label ?node_label ()
             and scaled_dep ?label ?node_label ?(k= 2.0) ?(m= Float.mul k 3.0)
-              x = __ocannl_ext_4 ~k ~m x ?label ?node_label ()
+              x = Ocannl_ext_callees.ext_4 ~k ~m x ?label ?node_label ()
             and scaled_counted ?label ?node_label ?(k= record_default 5.0) x
-              = __ocannl_ext_5 ~k x ?label ?node_label ()
+              = Ocannl_ext_callees.ext_5 ~k x ?label ?node_label ()
             and scaled_opt ?label ?node_label ?k x =
-              __ocannl_ext_6 ?k x ?label ?node_label ()
+              Ocannl_ext_callees.ext_6 ?k x ?label ?node_label ()
           end
       end
   end

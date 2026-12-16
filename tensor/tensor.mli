@@ -193,7 +193,12 @@ type op_fun =
     [?label] for user-supplied literal components ([string list]), and [?node_label] when
     propagating an existing opaque {!Ir.Tnode.Label.t} (such as inherited operand labels composed by
     [%op] or [%cd]). When both are supplied, [label] components precede [node_label] components, and
-    any operation's [op_label] is prepended ahead of both: [op_label :: label @ node_label]. *)
+    any operation's [op_label] is prepended ahead of both: [op_label :: label @ node_label].
+
+    Because [?node_label] is optional, call sites that apply an {!op_fun} are unaffected. Code that
+    implements the full {!op_fun} signature by hand -- such as a custom initializer passed to
+    [TDSL.param ~param_init] or {!param}'s [~t], or a hand-written operation wrapper -- must accept
+    [?node_label] immediately after [?label] and forward it to the underlying constructor. *)
 
 val binop :
   ?op_label:string ->

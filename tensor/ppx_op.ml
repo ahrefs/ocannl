@@ -1260,22 +1260,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
         let used =
           lazy
             (let used = Hash_set.create (module String) in
-             let visitor =
-               object
-                 inherit Ast_traverse.iter as super
-
-                 method! longident_loc lid =
-                   (match lid.txt with Lident name -> Hash_set.add used name | _ -> ());
-                   super#longident_loc lid
-
-                 method! pattern p =
-                   (match p.ppat_desc with
-                   | Ppat_var { txt; _ } | Ppat_alias (_, { txt; _ }) -> Hash_set.add used txt
-                   | _ -> ());
-                   super#pattern p
-               end
-             in
-             visitor#expression expr;
+             (collect_idents_visitor used)#expression expr;
              used)
         in
         let rec fresh name =

@@ -447,6 +447,35 @@ let collect_pat_idents pat =
   in
   loop pat
 
+let rec collect_longident used = function
+  | Lident name -> Hash_set.add used name
+  | Ldot (lhs, name) ->
+      Hash_set.add used name;
+      collect_longident used lhs
+  | Lapply (fn, arg) ->
+      collect_longident used fn;
+      collect_longident used arg
+
+let collect_idents_visitor used =
+  object
+    inherit Ast_traverse.iter as super
+
+    method! longident_loc lid =
+      collect_longident used lid.txt;
+      super#longident_loc lid
+
+    method! pattern p =
+      (match p.ppat_desc with
+      | Ppat_var { txt; _ } | Ppat_alias (_, { txt; _ }) -> Hash_set.add used txt
+      | Ppat_unpack { txt = Some txt; _ } -> Hash_set.add used txt
+      | _ -> ());
+      super#pattern p
+
+    method! module_binding mb =
+      Option.iter mb.pmb_name.txt ~f:(Hash_set.add used);
+      super#module_binding mb
+  end
+
 let expr2string_or_empty expr =
   let rec lident = function
     | Lident s -> s

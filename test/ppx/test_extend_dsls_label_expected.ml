@@ -63,8 +63,9 @@ module DSL_modules =
           struct
             open
               struct
-                let __ocannl_ext_4 = returned
-                and __ocannl_ext_5 = accepted
+                module Ocannl_ext_callees =
+                  struct let ext_4 = returned
+                         and ext_5 = accepted end
               end
             include TDSL.O
             let optional =
@@ -80,9 +81,9 @@ module DSL_modules =
               [%ocaml.error
                 "%%extend_dsls: constrained declares a parameter labelled label, which its O wrapper adds itself as ?label (the tensor label); rename the parameter"]
             and returned ?label ?node_label x =
-              __ocannl_ext_4 x ?label ?node_label ()
+              Ocannl_ext_callees.ext_4 x ?label ?node_label ()
             and accepted ?label ?node_label ?labels x =
-              __ocannl_ext_5 ?labels x ?label ?node_label ()
+              Ocannl_ext_callees.ext_5 ?labels x ?label ?node_label ()
             and node_label_clash =
               [%ocaml.error
                 "%%extend_dsls: node_label_clash declares a parameter labelled node_label, which its O wrapper adds itself as ?node_label (the inherited tensor label); rename the parameter"]
@@ -139,8 +140,9 @@ module DSL_modules =
           struct
             open
               struct
-                let __ocannl_ext_4 = returned
-                and __ocannl_ext_5 = accepted
+                module Ocannl_ext_callees =
+                  struct let ext_4 = returned
+                         and ext_5 = accepted end
               end
             include NTDSL.O
             let optional =
@@ -156,9 +158,9 @@ module DSL_modules =
               [%ocaml.error
                 "%%extend_dsls: constrained declares a parameter labelled label, which its O wrapper adds itself as ?label (the tensor label); rename the parameter"]
             and returned ?label ?node_label x =
-              __ocannl_ext_4 x ?label ?node_label ()
+              Ocannl_ext_callees.ext_4 x ?label ?node_label ()
             and accepted ?label ?node_label ?labels x =
-              __ocannl_ext_5 ?labels x ?label ?node_label ()
+              Ocannl_ext_callees.ext_5 ?labels x ?label ?node_label ()
             and node_label_clash =
               [%ocaml.error
                 "%%extend_dsls: node_label_clash declares a parameter labelled node_label, which its O wrapper adds itself as ?node_label (the inherited tensor label); rename the parameter"]

@@ -33,6 +33,10 @@ val pat2string : pattern -> expression
 val collect_pat_idents : pattern -> Set.M(String).t
 (** The variables a pattern binds; under an [as] alias, only the alias name is collected. *)
 
+val collect_idents_visitor : string Hash_set.t -> Ast_traverse.iter
+(** An AST iterator adding every identifier occurring in patterns (including [as] aliases and
+    first-class module unpacks), longidents (all components), and module bindings to the set. *)
+
 val expr2string_or_empty : expression -> expression
 (** A string literal rendering an identifier, constant, constructor, tuple or array; else [""]. *)
 

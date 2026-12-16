@@ -29,18 +29,21 @@ module DSL_modules =
           struct
             open
               struct
-                let __ocannl_ext_0 = tagged
-                and __ocannl_ext_1 = tagged_unit
-                and __ocannl_ext_2 = shadowed
+                module Ocannl_ext_callees =
+                  struct
+                    let ext_0 = tagged
+                    and ext_1 = tagged_unit
+                    and ext_2 = shadowed
+                  end
               end
             include TDSL.O
             let tagged ?label ?node_label (type a) (_tag : a) x =
-              __ocannl_ext_0 _tag x ?label ?node_label ()
+              Ocannl_ext_callees.ext_0 _tag x ?label ?node_label ()
             and tagged_unit ?label ?node_label (type a) (_tag : a) () =
-              __ocannl_ext_1 _tag () ?label ?node_label ()
+              Ocannl_ext_callees.ext_1 _tag () ?label ?node_label ()
             and shadowed ?label ?node_label (_before : tag) (type tag)
               (_after : tag) x =
-              __ocannl_ext_2 _before _after x ?label ?node_label ()
+              Ocannl_ext_callees.ext_2 _before _after x ?label ?node_label ()
           end
       end
     module NTDSL =
@@ -67,18 +70,21 @@ module DSL_modules =
           struct
             open
               struct
-                let __ocannl_ext_0 = tagged
-                and __ocannl_ext_1 = tagged_unit
-                and __ocannl_ext_2 = shadowed
+                module Ocannl_ext_callees =
+                  struct
+                    let ext_0 = tagged
+                    and ext_1 = tagged_unit
+                    and ext_2 = shadowed
+                  end
               end
             include NTDSL.O
             let tagged ?label ?node_label (type a) (_tag : a) x =
-              __ocannl_ext_0 _tag x ?label ?node_label ()
+              Ocannl_ext_callees.ext_0 _tag x ?label ?node_label ()
             and tagged_unit ?label ?node_label (type a) (_tag : a) () =
-              __ocannl_ext_1 _tag () ?label ?node_label ()
+              Ocannl_ext_callees.ext_1 _tag () ?label ?node_label ()
             and shadowed ?label ?node_label (_before : tag) (type tag)
               (_after : tag) x =
-              __ocannl_ext_2 _before _after x ?label ?node_label ()
+              Ocannl_ext_callees.ext_2 _before _after x ?label ?node_label ()
           end
       end
   end
