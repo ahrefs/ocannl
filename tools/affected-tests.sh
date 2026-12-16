@@ -5,9 +5,9 @@
 # and then runs this script. It prints aliases and runs none of them.
 #
 # Usage:
-#   tools/test-run.sh affected [--referenced-only] [--gpu-gated] --since BASE [-- PATHSPEC...]
-#   tools/test-run.sh affected [--referenced-only] [--gpu-gated] REV | REV..REV | REV...REV [-- PATHSPEC...]
-#   tools/test-run.sh affected [--referenced-only] [--gpu-gated] --files PATH...
+#   tools/test-run.sh affected [--referenced-only] [--gpu-gated] [--targets-out FILE] --since BASE [-- PATHSPEC...]
+#   tools/test-run.sh affected [--referenced-only] [--gpu-gated] [--targets-out FILE] REV | REV..REV | REV...REV [-- PATHSPEC...]
+#   tools/test-run.sh affected [--referenced-only] [--gpu-gated] [--targets-out FILE] --files PATH...
 #   ... [--why ALIAS|all]... (with any of the forms above)
 #   ... --harnesses (with any of the forms above, without alias selection or
 #   explanation options: the harness commands, below, without asking dune)
@@ -19,8 +19,53 @@
 # harness manifest. Marker parity covers well-formed backend pins and the
 # closed backend-default grammar. env_var_deps owns malformed ordinary pins.
 #
-# `--referenced-only`, `--gpu-gated`, `--why` and `--harnesses` may stand before a
-# `--` (after `--since BASE`, a revision, or the `--files` paths too).
+# `--referenced-only`, `--gpu-gated`, `--targets-out`, `--why` and `--harnesses`
+# may stand before a `--` (after `--since BASE`, a revision, or the `--files`
+# paths too).
+#
+# `--targets-out FILE` (gh-ocannl-2882) writes the directly reached aliases (the
+# first tier: every non-link-only alias selected by the invocation, filtered by
+# `--gpu-gated` when that flag is also passed) as a targets file that
+# `tools/test-run.sh run --targets-file` and `plan --targets-file` read (`#`
+# header comment followed by one bare `@alias` per line, sorted), from the same
+# invocation that prints the full list on stdout. Every direct alias is checked
+# against `test-run.sh --targets-file`'s operand allowlist (`^@@?[A-Za-z0-9_.+/-]+$`)
+# before writing; an unrepresentable operand refuses with exit 2 and leaves the
+# destination untouched. Relative FILE resolves from
+# the caller's working directory. Closed list of destination kinds (checked by
+# lstat pre-flight and again before atomic rename):
+#   - absent path in an existing writable parent directory: created atomically
+#     via a same-directory temporary file (O_CREAT|O_EXCL) and rename.
+#   - regular file (not a symlink): replaced atomically via a same-directory
+#     temporary file and rename.
+#   - any other kind -- symlink (live or dangling), directory (or trailing `/`),
+#     FIFO, character or block device, socket, descriptor path (`-`,
+#     `/dev/fd/...`, `/proc/.../fd/...`), path containing CR/LF, or missing/
+#     unwritable parent directory -- is refused (exit 2), leaving the
+#     destination untouched and leaving no temporary file behind.
+# When the verdict is `incomplete` (a changed path is UNMAPPED, exit 3), FILE is
+# NOT written so an incomplete tier cannot read as a complete one: no new file
+# is created, an existing file is left untouched, stderr notes the refusal, and
+# stdout and the `affected: verdict=...` trailer exit 3 as usual. Incompatible
+# with `--harnesses` and `--harness-census` (exit 2).
+#
+# Each `slow-` alias printed on stdout is also reported on stderr as
+# `affected: slow: @ALIAS: <backend>` (gh-ocannl-2882), while stdout stays one
+# bare `@alias` per line. Closed boundary (ahrefs/ocannl#2882 scope decision):
+#   - Read: a `(rule ...)` attached to the alias carrying `; ocannl-backend:`
+#     (valid `{cc,multidev_cc,cuda,hip,metal}` or `none`, reusing `parse_dune`)
+#     or `(deps ... (env_var OCANNL_BACKEND))` (`any`, through named `:NAME`
+#     groups excluding `:include` and `file` forms), and an `(alias ...)`
+#     stanza whose dependencies are only other literal aliases (directly or
+#     through named `:NAME` groups excluding `:include`), all of them resolved
+#     (`none` dropped beside concrete backends or `any`).
+#   - `unknown`: any non-alias dependency in an `(alias ...)` stanza (files,
+#     `(:include ...)`, `env_var`, `universe`, `sandbox`, etc.), any matched
+#     stanza with `(enabled_if ...)`, any alias in a directory whose `dune`
+#     file has an `(include ...)` or `(dynamic_include ...)` stanza, separate
+#     `(executable)` stanzas, and any missing, malformed, or contradictory
+#     declaration. The tool follows no file to the rule that produces it and
+#     never guesses from the alias name.
 #
 # `--gpu-gated` filters the ranked reach to aliases whose owner sources name
 # binds_hardware_grid or on_gpu, or name leg/in_leg/skipped alongside
@@ -531,6 +576,7 @@ die() { echo "affected: $*" >&2; exit 2; }
 # One collation everywhere: `sort` and Perl's `sort` then agree bytewise, so
 # the printed order never depends on the caller's locale (gh-ocannl-1431).
 export LC_ALL=C
+caller_pwd=$(pwd -P 2>/dev/null) || caller_pwd=$PWD
 
 reader_kind=
 reader_fixtures=()
@@ -555,7 +601,7 @@ tmp=$(cd "$tmp" && pwd -P) || die "cannot resolve $tmp"
 trap "exit 130" INT TERM
 trap 'rm -rf "${tmp:?}"' EXIT
 
-usage="usage: affected [--referenced-only] [--gpu-gated] [--why ALIAS|all]... [--harnesses] --since BASE [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--why ALIAS|all]... [--harnesses] REV | REV..REV | REV...REV [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--why ALIAS|all]... [--harnesses] --files PATH... | affected --harness-census [MEMBER]"
+usage="usage: affected [--referenced-only] [--gpu-gated] [--targets-out FILE] [--why ALIAS|all]... [--harnesses] --since BASE [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--targets-out FILE] [--why ALIAS|all]... [--harnesses] REV | REV..REV | REV...REV [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--targets-out FILE] [--why ALIAS|all]... [--harnesses] --files PATH... | affected --harness-census [MEMBER]"
 # Link-only aliases (see the Perl below) are printed last, and named on stderr;
 # --referenced-only leaves them off stdout.
 referenced_only=0
@@ -563,6 +609,7 @@ for_prepush=0
 gpu_gated=0
 harnesses=0
 census=0 census_member=
+targets_out=
 : >"$tmp/why"
 mode=git
 old_rev= new_rev=
@@ -580,6 +627,14 @@ while [ $# -gt 0 ]; do
     --for-prepush) for_prepush=1; shift ;;
     --gpu-gated) gpu_gated=1; shift ;;
     --gpu-gated=*) die "--gpu-gated is a flag and takes no value: $1 ($usage)" ;;
+    --targets-out)
+      [ $# -ge 2 ] && [ -n "$2" ] || die "--targets-out requires a file ($usage)"
+      [ -z "$targets_out" ] || die "--targets-out given twice ($usage)"
+      targets_out=$2; shift 2 ;;
+    --targets-out=?*)
+      [ -z "$targets_out" ] || die "--targets-out given twice ($usage)"
+      targets_out=${1#--targets-out=}; shift ;;
+    --targets-out=) die "--targets-out requires a file ($usage)" ;;
     --harnesses) harnesses=1; shift ;;
     --harnesses=*) die "--harnesses is a flag and takes no value: $1 ($usage)" ;;
     # Its MEMBER is the next word, unless that is an option.
@@ -605,6 +660,7 @@ if [ "$census" = 1 ]; then
   [ "$harnesses" = 0 ] || die "--harness-census and --harnesses print different lists ($usage)"
   [ "$gpu_gated" = 0 ] || die "--harness-census prints no alias, so --gpu-gated has none to filter ($usage)"
   [ "$referenced_only" = 0 ] || die "--harness-census prints no alias, so --referenced-only has nothing to leave off ($usage)"
+  [ -z "$targets_out" ] || die "--harness-census prints no alias, so --targets-out has none to write ($usage)"
   [ ! -s "$tmp/why" ] || die "--harness-census prints no alias, so --why has none to explain ($usage)"
   [ $# -eq 0 ] || die "--harness-census reads no change, so it takes no revision, --since or --files: $* ($usage)"
   mode=census
@@ -612,12 +668,88 @@ if [ "$census" = 1 ]; then
 elif [ "$harnesses" = 1 ]; then
   [ "$gpu_gated" = 0 ] || die "--harnesses and --gpu-gated print different lists ($usage)"
   [ "$referenced_only" = 0 ] || die "--harnesses prints no alias, so --referenced-only has nothing to leave off ($usage)"
+  [ -z "$targets_out" ] || die "--harnesses prints no alias, so --targets-out has none to write ($usage)"
   [ ! -s "$tmp/why" ] || die "--harnesses prints no alias, so --why has none to explain ($usage)"
 else
   # Reach diagnostics are produced as the graph is read. Give the completed
   # verdict first use of stderr, including on the probe's fallback path.
   exec 3>&2 2>"$tmp/diagnostics" || die "cannot buffer diagnostics"
   trap 'cat "$tmp/diagnostics" >&3; rm -rf "${tmp:?}"' EXIT
+fi
+cat >"$tmp/targets-out.pl" <<'TARGETS_OUT'
+use strict; use warnings;
+use filetest 'access';
+use Errno qw(ENOENT EEXIST);
+use Fcntl qw(O_RDWR O_CREAT O_EXCL);
+use File::Basename qw(dirname basename);
+
+sub validate_targets_out {
+  my ($path) = @_;
+  die "--targets-out requires a file path\n" unless defined $path && length $path;
+  die "--targets-out: path cannot contain a newline or carriage return\n" if $path =~ /[\r\n]/;
+  die "--targets-out: `-` is not a file path (stdout already prints the alias list)\n" if $path eq "-";
+  die "--targets-out: refusing descriptor path `$path`\n"
+    if $path =~ m{^/(?:dev/fd(?:/|$)|proc/(?:self|thread-self|[0-9]+)/fd(?:/|$))};
+  die "--targets-out: `$path` ends with `/` (names a directory, not a file)\n" if $path =~ m{/$};
+  my $base = basename($path);
+  die "--targets-out: refusing directory path `$path`\n" if $base eq "." || $base eq "..";
+  my $dir = dirname($path);
+  die "--targets-out: parent directory `$dir` does not exist or is not a directory\n" unless -d $dir;
+  if (lstat($path)) {
+    die "--targets-out: refusing symlink `$path`\n" if -l _;
+    die "--targets-out: refusing directory `$path`\n" if -d _;
+    die "--targets-out: refusing FIFO `$path`\n" if -p _;
+    die "--targets-out: refusing device `$path`\n" if -c _ || -b _;
+    die "--targets-out: refusing socket `$path`\n" if -S _;
+    die "--targets-out: refusing non-regular destination `$path`\n" unless -f _;
+  } else {
+    die "--targets-out: cannot inspect `$path`: $!\n" unless $! == ENOENT;
+  }
+  die "--targets-out: parent directory `$dir` is not writable\n" unless -w $dir;
+  return $dir;
+}
+
+sub write_targets_out {
+  my ($path, $content) = @_;
+  my $dir = validate_targets_out($path);
+  my $prefix = $dir eq "/" ? "" : $dir;
+  my ($tmp_path, $fh);
+  for my $try (0 .. 31) {
+    my $cand = sprintf("%s/.affected-targets.%d.%d.%06d.tmp", $prefix, $$, $try, int(rand(1_000_000)));
+    if (sysopen($fh, $cand, O_RDWR | O_CREAT | O_EXCL, 0666)) {
+      $tmp_path = $cand;
+      last;
+    }
+    die "--targets-out: cannot create temporary file in `$dir`: $!\n" unless $! == EEXIST;
+  }
+  die "--targets-out: could not allocate a temporary file in `$dir`\n" unless defined $tmp_path;
+  my $ok = eval {
+    binmode($fh) or die "binmode failed: $!\n";
+    print $fh $content or die "write failed: $!\n";
+    close $fh or die "close failed: $!\n";
+    undef $fh;
+    validate_targets_out($path);
+    rename($tmp_path, $path) or die "rename `$tmp_path` -> `$path` failed: $!\n";
+    1;
+  };
+  if (!$ok) {
+    my $err = $@ || "unknown error\n";
+    close $fh if defined $fh;
+    unlink $tmp_path if defined $tmp_path;
+    die $err =~ /^--targets-out:/ ? $err : "--targets-out: $err";
+  }
+}
+1;
+TARGETS_OUT
+if [ -n "$targets_out" ]; then
+  case $targets_out in
+    - | /* | [A-Za-z]:[/\\]*) ;;
+    *) targets_out=$caller_pwd/$targets_out ;;
+  esac
+  if ! err_msg=$(perl -e 'require shift; eval { validate_targets_out(shift); 1 } or do { my $e = $@; $e =~ s/\n$//; print STDERR "$e\n"; exit 1 }' \
+      "$tmp/targets-out.pl" "$targets_out" 2>&1); then
+    die "$err_msg"
+  fi
 fi
 if [ "${1:-}" = --files ]; then
   shift
@@ -840,18 +972,41 @@ sub parse_dune {
           my @cm = @direct_cm;
           $strip_comments->($el, \@cm);
           my $head = (@$el && !ref $el->[0]) ? $el->[0] : "";
+          my $backend_marker_count = 0;
+          my %valid_marker_backend = map { $_ => 1 } qw(none cc multidev_cc cuda hip metal);
           for my $c (@cm) {
             my ($comment, $line) = @$c;
-            if (index($comment, "ocannl-backend:") >= 0 && $head =~ /^(?:library|executables?|tests?|rule)$/) {
-              my $at = index($comment, "ocannl-backend:");
-              my $rest = substr($comment, $at + length("ocannl-backend:")) =~ s/^\s+|\s+$//gr;
-              my ($decl, $reason) = $split_reason->($rest);
-              my $bstr = defined $decl ? $decl : ($rest =~ /^([a-z_]+(?:[ \t]*,[ \t]*[a-z_]+)*)/ ? $1 : "");
-              if ($bstr =~ /^[a-z_]+(?:[ \t]*,[ \t]*[a-z_]+)*$/) {
-                my @bks = split /[ \t]*,[ \t]*/, $bstr;
-                push @$el, ["affected_gpu_backend"] if grep { /^(?:cuda|hip|metal)$/ } @bks;
-                push @$el, ["affected_rule_backends", @bks] if $head eq "rule";
-                push @$el, ["affected_stanza_backends", @bks] if $head ne "rule";
+            if (index($comment, "ocannl-backend:") >= 0) {
+              if ($head =~ /^(?:library|executables?|tests?|rule)$/) {
+                $backend_marker_count++;
+                my $occ = () = $comment =~ /ocannl-backend:/g;
+                my $at = index($comment, "ocannl-backend:");
+                my $rest = substr($comment, $at + length("ocannl-backend:")) =~ s/^\s+|\s+$//gr;
+                my ($decl, $reason) = $split_reason->($rest);
+                my $bstr = defined $decl ? $decl : ($rest =~ /^([a-z_]+(?:[ \t]*,[ \t]*[a-z_]+)*)/ ? $1 : "");
+                my @bks = ($bstr =~ /^[a-z_]+(?:[ \t]*,[ \t]*[a-z_]+)*$/) ? (split /[ \t]*,[ \t]*/, $bstr) : ();
+                if (@bks) {
+                  push @$el, ["affected_gpu_backend"] if grep { /^(?:cuda|hip|metal)$/ } @bks;
+                  push @$el, ["affected_rule_backends", @bks] if $head eq "rule";
+                  push @$el, ["affected_stanza_backends", @bks] if $head ne "rule";
+                }
+                my $strict_ok = 0;
+                if ($occ == 1 && defined $decl && @bks) {
+                  my @rwords = grep { length } split /[ \t]+/, $reason;
+                  if (@rwords >= 2) {
+                    my (%vseen, $has_none);
+                    my $all_valid = 1;
+                    for my $b (@bks) {
+                      $all_valid = 0 unless $valid_marker_backend{$b};
+                      $all_valid = 0 if $vseen{$b}++;
+                      $has_none = 1 if $b eq "none";
+                    }
+                    $strict_ok = 1 if $all_valid && (!$has_none || @bks == 1);
+                  }
+                }
+                push @$el, ["affected_bad_backend_marker"] unless $strict_ok;
+              } else {
+                push @$el, ["affected_bad_backend_marker"];
               }
             }
             if (index($comment, "ocannl-backend-default:") >= 0) {
@@ -908,6 +1063,7 @@ sub parse_dune {
               }
             }
           }
+          push @$el, ["affected_bad_backend_marker"] if $backend_marker_count > 1;
         }
         push @kept, $el;
       }
@@ -3773,8 +3929,10 @@ listings
 cat >"$tmp/main.pl" <<'PERL'
 use strict; use warnings;
 use Digest::SHA qw(sha1_hex sha256_hex);
-my ($tmp, $referenced_only, $probe_ok, $qroot, $old_root, $gpu_gated, $for_prepush) = @ARGV;
+my ($tmp, $referenced_only, $probe_ok, $qroot, $old_root, $gpu_gated, $for_prepush, $targets_out) = @ARGV;
+$targets_out //= "";
 require "$tmp/dune-source.pl";
+require "$tmp/targets-out.pl";
 # While a dune answer is being read, a refusal keeps a copy of it (see keep_raw).
 our ($raw_text, $raw_what);
 sub fail {
@@ -4233,18 +4391,21 @@ my @rule_backend_stanzas; # rules with explicit ocannl-backend: markers
 my %default_defs; # default name -> { backends => [...], targets => [[Mod, def], ...], has_gpu => bool, where => str }
 my @default_readers; # stanzas with ocannl-backend-default: reader markers
 my @dstanzas;   # every stanza of every dune file, as read from the worktree
+my %backend_by_dir; # dir -> stanzas with backend markers attached where present
 my %dune_text;  # dune file -> its text
-my @backend_marker_files;
 for my $f (grep { $_ ne "" } split /\n/, slurp("$tmp/dune-files")) {
   next unless -f $f;
   $dune_text{$f} = slurp($f);
+  my $fdir = (dir_of($f))[0];
   my $items = eval { parse_dune($dune_text{$f}, $f) } or fail($@ =~ s/\n$//r);
-  push @dstanzas, dune_stanzas((dir_of($f))[0], $items);
+  my @plain = dune_stanzas($fdir, $items);
+  push @dstanzas, @plain;
   my $has_default = index($dune_text{$f}, "ocannl-backend-default:") >= 0;
   my $has_backend = index($dune_text{$f}, "ocannl-backend:") >= 0;
-  if ($has_default || ($gpu_gated && $has_backend)) {
+  if ($has_default || $has_backend) {
     my $mitems = eval { parse_dune($dune_text{$f}, $f, 1) } or fail($@ =~ s/\n$//r);
-    for my $ds (dune_stanzas((dir_of($f))[0], $mitems)) {
+    for my $ds (dune_stanzas($fdir, $mitems)) {
+      push @{$backend_by_dir{$ds->{dir}}}, $ds;
       push @gpu_stanzas, $ds if $gpu_gated && defined dfield($ds->{x}, "affected_gpu_backend");
       push @rule_backend_stanzas, $ds if $ds->{kind} eq "rule" && defined dfield($ds->{x}, "affected_rule_backends");
       for my $def (dfields($ds->{x}, "affected_default_def")) {
@@ -4281,19 +4442,11 @@ for my $f (grep { $_ ne "" } split /\n/, slurp("$tmp/dune-files")) {
         };
       }
     }
-  } elsif ($has_backend) {
-    push @backend_marker_files, $f;
+  } else {
+    push @{$backend_by_dir{$_->{dir}}}, $_ for @plain;
   }
 }
-# If any backend-default markers exist, also read explicit rule backend markers from other files so
-# variant rules pinned to a disjoint backend do not inherit an owner's default marker.
 if (%default_defs || @default_readers) {
-  for my $f (@backend_marker_files) {
-    my $mitems = eval { parse_dune($dune_text{$f}, $f, 1) } or fail($@ =~ s/\n$//r);
-    for my $ds (dune_stanzas((dir_of($f))[0], $mitems)) {
-      push @rule_backend_stanzas, $ds if $ds->{kind} eq "rule" && defined dfield($ds->{x}, "affected_rule_backends");
-    }
-  }
   for my $dr (@default_readers) {
     for my $r (@{$dr->{reads}}) {
       my ($dname, $where) = @$r;
@@ -6308,11 +6461,169 @@ sub cross_reason {
   splice @top, 3 if @top > 3;
   return join(", ", map { sprintf "%s (%d aliases)", s/[^[:print:]]/?/gr, $count{$_} } @top);
 }
+# Backend declaration resolution for `slow-` aliases (gh-ocannl-2882): reuses
+# `parse_dune`'s `; ocannl-backend:` tags and reads `(deps ... (env_var
+# OCANNL_BACKEND))` through `:NAME`/`file` forms, matching `Dune_stanza_scan`.
+sub deps_has_env_var {
+  my ($args, $name) = @_;
+  return 0 unless $args;
+  my $rec;
+  $rec = sub {
+    my ($x) = @_;
+    return 0 unless ref $x && @$x && !ref $x->[0];
+    return 1 if @$x == 2 && $x->[0] eq "env_var" && !ref $x->[1] && $x->[1] eq $name;
+    if (($x->[0] =~ /^:/ && $x->[0] ne ":include") || $x->[0] eq "file") {
+      return 1 if grep { $rec->($_) } @$x[1 .. $#$x];
+    }
+    return 0;
+  };
+  return (grep { $rec->($_) } @$args) ? 1 : 0;
+}
+sub stanza_backend_decl {
+  my ($ds) = @_;
+  # Strict vocabulary, duplicate, `none`-alone, reason, and single-marker checks
+  # were already performed once in `parse_dune` via `affected_bad_backend_marker`.
+  return "bad" if defined dfield($ds->{x}, "affected_bad_backend_marker");
+  my $tag = $ds->{kind} eq "rule" ? "affected_rule_backends" : "affected_stanza_backends";
+  my @mfields = dfields($ds->{x}, $tag);
+  return "bad" if @mfields > 1;
+  my @mbks = map { @$_ } @mfields;
+  my $has_ev = 0;
+  if ($ds->{kind} eq "library") {
+    for my $it (dfields($ds->{x}, "inline_tests")) {
+      $has_ev = 1 if grep { deps_has_env_var($_, "OCANNL_BACKEND") } dfields(["inline_tests", @$it], "deps");
+    }
+  } else {
+    $has_ev = 1 if grep { deps_has_env_var($_, "OCANNL_BACKEND") } dfields($ds->{x}, "deps");
+  }
+  return "bad" if @mbks && $has_ev;
+  return ["any"] if $has_ev;
+  return [sort @mbks] if @mbks;
+  return undef;
+}
+sub rule_aliases {
+  my ($ds) = @_;
+  return map { grep { !ref } @$_ } dfields($ds->{x}, "alias"), dfields($ds->{x}, "aliases");
+}
+# Closed allowlist over `(deps ...)` of an `(alias ...)` stanza: only literal
+# `(alias ...)` children (directly or through named `:NAME` groups excluding
+# `:include`). Any other dependency form sets `$unknown`.
+sub alias_stanza_deps {
+  my ($dir, $args) = @_;
+  my ($unknown, @aliases) = (0);
+  my $walk;
+  $walk = sub {
+    my ($x) = @_;
+    if (!ref $x || !@$x || ref $x->[0]) { $unknown = 1; return }
+    my $h = $x->[0];
+    if ($h eq "alias") {
+      if (@$x == 2 && !ref $x->[1] && $x->[1] !~ /%\{/ && defined(my $p = rpath($dir, $x->[1]))) {
+        push @aliases, [dir_of($p)];
+      } else { $unknown = 1 }
+    } elsif ($h =~ /^:/ && $h ne ":include") {
+      $walk->($_) for @$x[1 .. $#$x];
+    } else {
+      $unknown = 1;
+    }
+  };
+  $walk->($_) for @{$args // []};
+  return ($unknown, \@aliases);
+}
+sub combine_backend_decls {
+  my (@decls) = @_;
+  return "unknown" unless @decls;
+  my (%bks, $any, $none);
+  for my $d (@decls) {
+    for my $b (@$d) {
+      if ($b eq "any") { $any = 1 }
+      elsif ($b eq "none") { $none = 1 }
+      else { $bks{$b} = 1 }
+    }
+  }
+  my @pinned = sort keys %bks;
+  return "any" if $any && !@pinned;
+  return join(",", "any", @pinned) if $any && @pinned;
+  return join(",", @pinned) if @pinned;
+  return "none" if $none;
+  return "unknown";
+}
+my %alias_backend_cache;
+sub alias_backend {
+  my ($dir, $alias, $visiting) = @_;
+  my $key = "$dir\0$alias";
+  return $alias_backend_cache{$key} if exists $alias_backend_cache{$key};
+  return "unknown" if $visiting->{$key};
+  my $next_vis = { %$visiting, $key => 1 };
+  my $stanzas = $backend_by_dir{$dir} // [];
+  # Completeness gate (ahrefs/ocannl#2882 scope decision): a directory whose
+  # dune file uses `(include ...)` or `(dynamic_include ...)` is unread here.
+  return $alias_backend_cache{$key} = "unknown"
+    if grep { $_->{kind} =~ /^(?:dynamic_)?include$/ } @$stanzas;
+  my @rules = grep { $_->{kind} eq "rule" && grep { $_ eq $alias } rule_aliases($_) } @$stanzas;
+  my @decls;
+  for my $r (@rules) {
+    return $alias_backend_cache{$key} = "unknown" if defined dfield($r->{x}, "enabled_if");
+    my $d = stanza_backend_decl($r);
+    return $alias_backend_cache{$key} = "unknown" if !defined $d || (!ref $d && $d eq "bad");
+    push @decls, $d;
+  }
+  my @al_stanzas = grep {
+    $_->{kind} eq "alias" && grep { !ref && $_ eq $alias } @{dfield($_->{x}, "name") // []}
+  } @$stanzas;
+  if (@al_stanzas) {
+    for my $as (@al_stanzas) {
+      return $alias_backend_cache{$key} = "unknown"
+        if defined dfield($as->{x}, "affected_bad_backend_marker")
+        || defined dfield($as->{x}, "action")
+        || defined dfield($as->{x}, "enabled_if");
+      for my $dep_f (dfields($as->{x}, "deps")) {
+        my ($unk, $kids) = alias_stanza_deps($dir, $dep_f);
+        return $alias_backend_cache{$key} = "unknown" if $unk;
+        for my $k (@$kids) {
+          my $cb = alias_backend($k->[0], $k->[1], $next_vis);
+          return $alias_backend_cache{$key} = "unknown" if $cb eq "unknown";
+          push @decls, [split /,/, $cb];
+        }
+      }
+    }
+  }
+  if ($alias =~ /^runtest-(.+)$/) {
+    my $unit = $1;
+    my @tst = grep {
+      ($_->{kind} =~ /^tests?$/ || ($_->{kind} eq "library" && defined dfield($_->{x}, "inline_tests")))
+        && grep { $_ eq $unit } dnames($_)
+    } @$stanzas;
+    for my $ts (@tst) {
+      return $alias_backend_cache{$key} = "unknown" if defined dfield($ts->{x}, "enabled_if");
+      my $d = stanza_backend_decl($ts);
+      return $alias_backend_cache{$key} = "unknown" if !defined $d || (!ref $d && $d eq "bad");
+      push @decls, $d;
+    }
+  }
+  return $alias_backend_cache{$key} = combine_backend_decls(@decls);
+}
+
 my $n_all = 0;
 $n_all += $_ for values %total;
 my $n_first = keys %out;
 my $n_listed = $n_first + ($omit_link_by ? 0 : @link_only);
 my %verdict = map { $_ => 1 } verdict($n_first, $comment_only ? $n_first : $n_listed, $n_all, scalar @unmapped);
+my @direct_selected = grep { !$gpu_gated || $gpu_reason{$_} } sort keys %out;
+my @link_selected = grep { !$gpu_gated || $gpu_reason{$_} } @link_only;
+my @selected = (@direct_selected, $omit_link_by ? () : @link_selected);
+if (length $targets_out && !$verdict{incomplete}) {
+  # Match `tools/test-run.sh` (`read_targets_files`): every written line must
+  # pass the consumer's operand allowlist before replacing the destination.
+  my $targets_operand_re = qr/^@@?[A-Za-z0-9_.+\/-]+$/;
+  for my $op (@direct_selected) {
+    fail("--targets-out: direct alias `$op` is not a valid --targets-file operand (must match ^@@?[A-Za-z0-9_.+/-]+\$); refusing to write $targets_out")
+      unless $op =~ $targets_operand_re;
+  }
+  my $hdr = sprintf("# affected: direct tier (%s%d alias(es), %d link-only omitted)\n",
+    $gpu_gated ? "--gpu-gated; " : "", scalar(@direct_selected), scalar(@link_selected));
+  my $body = $hdr . join("", map { "$_\n" } @direct_selected);
+  eval { write_targets_out($targets_out, $body); 1 } or fail($@ =~ s/\n$//r);
+}
 if ($verdict{"cross-cutting"}) {
   my $first_wide = first_tier_wide($n_first, $n_all);
   my $reason = cross_reason(keys %out, $first_wide ? () : @link_only);
@@ -6324,8 +6635,6 @@ if ($verdict{"cross-cutting"}) {
   close $first or die "cannot write first diagnostic: $!";
 }
 
-my @selected = grep { !$gpu_gated || $gpu_reason{$_} }
-  (sort(keys %out), $omit_link_by ? () : @link_only);
 print "$_\n" for @selected;
 if ($gpu_gated) {
   print STDERR "affected: gpu-gated: $_: $gpu_reason{$_}\n" for @selected;
@@ -6375,6 +6684,21 @@ if (@link_only) {
   print STDERR "affected: link-only: $_\n" for @link_only;
 }
 print STDERR "$_\n" for @why_lines;
+{
+  my %alias_by_name = map { $_->{name} => $_ } @al;
+  for my $sa (sort grep { m{(?:^\@|/)slow-[^/]*$} } @selected) {
+    my $a = $alias_by_name{$sa};
+    my $bk = $a ? alias_backend($a->{dir}, $a->{alias}, {}) : "unknown";
+    print STDERR "affected: slow: $sa: $bk\n";
+  }
+}
+if (length $targets_out) {
+  if ($verdict{incomplete}) {
+    print STDERR "affected: --targets-out: list is INCOMPLETE (see UNMAPPED above); not writing $targets_out\n";
+  } else {
+    printf STDERR "affected: --targets-out: wrote %d direct alias(es) to %s\n", scalar(@direct_selected), $targets_out;
+  }
+}
 # The harness legs (gh-ocannl-1900): what each changed path reached, and the
 # commands; `--harnesses` prints those on stdout instead. The closing summary
 # counts the commands (gh-ocannl-1929).
@@ -6416,7 +6740,7 @@ printf STDERR "affected: verdict=%s\n", join(",", grep { $verdict{$_} } qw(cross
 exit($verdict{incomplete} ? 3 : 0);
 PERL
 rc=0
-perl "$tmp/main.pl" "$tmp" "$referenced_only" "$probe_ok" "$qroot" "$tmp/probe-old" "$gpu_gated" "$for_prepush" || rc=$?
+perl "$tmp/main.pl" "$tmp" "$referenced_only" "$probe_ok" "$qroot" "$tmp/probe-old" "$gpu_gated" "$for_prepush" "$targets_out" || rc=$?
 # 4: the probe loaded, but dune could not print a rule there (an input the copy
 # lacks, say): the whole reading again, without the probe.
 if [ "$rc" = 4 ] && [ "$probe_ok" = 1 ]; then
@@ -6429,6 +6753,6 @@ if [ "$rc" = 4 ] && [ "$probe_ok" = 1 ]; then
   fi
   listings
   rc=0
-  perl "$tmp/main.pl" "$tmp" "$referenced_only" "$probe_ok" "$qroot" "$tmp/probe-old" "$gpu_gated" "$for_prepush" || rc=$?
+  perl "$tmp/main.pl" "$tmp" "$referenced_only" "$probe_ok" "$qroot" "$tmp/probe-old" "$gpu_gated" "$for_prepush" "$targets_out" || rc=$?
 fi
 exit "$rc"
