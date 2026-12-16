@@ -539,7 +539,7 @@ leg12() {
   expect_rc "initial run keeping base corpus" 1
   cp "$out" "$TMP/kept12.diff.orig"
   tail -n 1 "$err" >"$TMP/kept12.verdict.orig"
-  has "base.key records format=1" "$TMP/kept12/base.key" 'format=1'
+  has "base.key records format=2" "$TMP/kept12/base.key" 'format=2'
   has "base.key records base_sha" "$TMP/kept12/base.key" "base_sha=$(git -C "$R" rev-parse base)"
   has "base.key records backend=cc" "$TMP/kept12/base.key" 'backend=cc'
   has "base.key records modes=plain" "$TMP/kept12/base.key" 'modes=plain'
@@ -591,6 +591,22 @@ leg12() {
   ln -s "$TMP/kept12" "$TMP/link12"
   OCANNL_BACKEND=cc run --base-corpus "$TMP/kept12" --out "$TMP/link12/base/retry" base changed
   expect_rc "--out inside --base-corpus via symlink is refused" 2 "lies inside --base-corpus"
+  # Parent traversal through a missing directory inside --base-corpus writes through the validated
+  # canonical destination without creating any directory inside --base-corpus.
+  OCANNL_BACKEND=cc run --base-corpus "$TMP/kept12" --out "$TMP/kept12/base/probe/../../../retry12" base base
+  expect_rc "--out traversing out of --base-corpus succeeds at canonical sibling" 0
+  if [ ! -e "$TMP/kept12/base/probe" ] && [ -f "$TMP/retry12/head.status" ]; then
+    report 0 "no intermediate directory is created inside --base-corpus"
+  else
+    report 1 "no intermediate directory is created inside --base-corpus" \
+      "probe_exists=$( [ -e "$TMP/kept12/base/probe" ] && echo yes || echo no ) retry_status=$( [ -f "$TMP/retry12/head.status" ] && echo yes || echo no )"
+  fi
+  # Refusal: previous key format (format=1) is refused.
+  cp -R "$TMP/kept12" "$TMP/fmt1_12"
+  sed 's/^format=2$/format=1/' "$TMP/fmt1_12/base.key" >"$TMP/fmt1_12/base.key.new" &&
+    mv "$TMP/fmt1_12/base.key.new" "$TMP/fmt1_12/base.key"
+  OCANNL_BACKEND=cc run --base-corpus "$TMP/fmt1_12" base changed
+  expect_rc "previous key format (format=1) is refused" 2 "format mismatch: base corpus has format=1, expected 2"
   OCANNL_BACKEND=cc run --base-corpus "$TMP/kept12" base base
   expect_rc "retained base corpus remains reusable after nested --out refusal" 0
   # Refusal: head adds an alias to the inventory.

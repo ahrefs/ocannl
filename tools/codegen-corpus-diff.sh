@@ -75,7 +75,10 @@
 # the first alias in sorted order, a head whose inventory adds or drops an alias changes the union
 # list and is refused on `aliases` (exit 2) rather than partially rebuilt. Any key mismatch,
 # missing key/status/log file, or per-row/total file count differing from `base.status` refuses
-# with exit 2 naming the offending field before building head.
+# with exit 2 naming the offending field before building head. Boundary: a retained corpus is for
+# reuse by the same person on the same box within a piece of work. The key guards against honest
+# mismatches, and the tool does not defend against a corpus edited by hand or a path built to
+# defeat the check.
 #
 # HEAD defaults to the commit checked out in REPO; REPO to the repository holding this script.
 # OCANNL_BACKEND and any other OCANNL_* setting in the caller's environment reach both sides
@@ -201,7 +204,7 @@ fi
 if [ -n "$base_corpus" ]; then
   [ -d "$base_corpus" ] || die "--base-corpus $base_corpus is not a directory"
   if [ -n "$out" ]; then
-    nest_err=$(perl -MCwd=abs_path -MFile::Spec -e '
+    out_real=$(perl -MCwd=abs_path -MFile::Spec -e '
       use strict; use warnings;
       my ($bc, $out_path) = @ARGV;
       my $bc_real = abs_path($bc);
@@ -234,7 +237,10 @@ if [ -n "$base_corpus" ]; then
       if ($cur eq $bc_real || ($bc_real eq "/" ? 1 : index($cur, "$bc_real/") == 0)) {
         die "--out '\''$out_path'\'' lies inside --base-corpus '\''$bc'\'' (read-only base cannot hold --out)\n";
       }
-    ' "$base_corpus" "$out" 2>&1) || die "$nest_err"
+      print "$cur\n";
+    ' "$base_corpus" "$out" 2>&1) || die "$out_real"
+    [ ! -e "$out_real" ] || die "--out $out already exists ($out_real)"
+    out=$out_real
   fi
 fi
 
@@ -408,7 +414,7 @@ write_base_key() {
   local file=$1 wt_emb=$2 env_n
   env_n=$(wc -l <"$tmp/current.env" | tr -d ' ')
   {
-    printf 'format=1\n'
+    printf 'format=2\n'
     printf 'base_sha=%s\n' "$base"
     printf 'backend=%s\n' "$base_backend"
     printf 'modes=%s\n' "$modes"
@@ -486,8 +492,8 @@ validate_base_corpus() {
       unless @got_env == $expect_env;
     die "corrupt base.key: alias_count=$expect_aliases but found " . scalar(@got_aliases) . " alias line(s)\n"
       unless @got_aliases == $expect_aliases;
-    die "format mismatch: base corpus has format=$scalar{format}, expected 1\n"
-      unless $scalar{format} eq "1";
+    die "format mismatch: base corpus has format=$scalar{format}, expected 2\n"
+      unless $scalar{format} eq "2";
     die "base_sha mismatch: base corpus has $scalar{base_sha}, current run has $want_sha\n"
       unless $scalar{base_sha} eq $want_sha;
     die "backend mismatch: base corpus has $scalar{backend}, current run has $want_backend\n"
