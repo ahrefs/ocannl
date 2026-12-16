@@ -31,3 +31,5 @@ shared=true: negative control: swapping merge values for acc's own changes every
 shared=true: a later merge-buffer read of another node allows the requested placement: true
 shared=true: fused merge-read control matches the materialized run: true
 shared=true: fused merge-read control interpreter matches the materialized run: true
+duplicated binder (Set then Scan_loop): unfused run computes [21, 22]: true
+duplicated binder (Set then Scan_loop): fused run matches the unfused run: true

@@ -16,4 +16,9 @@ launch chain: an offset between iterations is refused: true
 launch chain: relocating the offset case changes the output (premise): true
 launch chain: the shared symbol proves the write stays in its iteration: true
 launch chain: fused values equal the unfused program at each launch index: true
+duplicated binder (Zero_out then Set): unfused reference computes [12]: true
+duplicated binder (Zero_out then Set): fused values equal the unfused program: true
+duplicated binder (Set then Zero_out): unfused reference computes [1, 1]: true
+duplicated binder (Set then Zero_out): fused values equal the unfused program: true
+duplicated binder (Set then Scan_loop): epilogue lands after the Scan_loop sibling: true
 epilogue_fusion_loop_dependence: done

@@ -317,4 +317,89 @@ let () =
          Array.equal Float.equal
            (interpreted ~launch case relocated)
            (interpreted ~launch case case.llc)));
+  (* Duplicated reduction-loop binders (e.g. a materialized [Unroll] over complementary guards):
+     [after_loop] must place the epilogue after the LAST sibling loop writing [target], in both
+     sibling orders. *)
+  let duplicated_binder_zero ~zero_first tag =
+    let n_i = if zero_first then 1 else 2 in
+    let acc = node ~dims:[| n_i |] ("dup_acc" ^ tag) in
+    let out = node ~dims:[| n_i |] ("dup_out" ^ tag) in
+    let frag = node ~dims:[| 1 |] ("dup_frag" ^ tag) in
+    let i = sym () and p = sym () and k = sym () and t = sym () in
+    let set_acc = set acc [| iter i |] (add (c 10.) (add (embed i) (embed k))) in
+    let zero_acc = zero acc in
+    let body =
+      if zero_first then
+        seq (if_ (eq (embed p) (c 0.)) zero_acc) (if_ (eq (embed p) (c 1.)) set_acc)
+      else seq (if_ (eq (embed p) (c 0.)) set_acc) (if_ (eq (embed p) (c 1.)) zero_acc)
+    in
+    let llc =
+      seq
+        (loop_n i n_i (loop_n p 2 (loop_n k 2 body)))
+        (loop_n t n_i (set out [| iter t |] (add (get acc [| iter t |]) (c 1.))))
+    in
+    let inputs = [ (acc, Array.create ~len:n_i (-99.)); (out, Array.create ~len:n_i (-99.)) ] in
+    ({ llc; acc; out; frag; inputs }, p)
+  in
+  let unroll_and_fuse ~name p c =
+    (Sched.apply
+       [
+         Sched.Unroll { axis = p; materialize = true };
+         Sched.Fuse_epilogue { target = c.acc; shared = false };
+       ]
+       (optimized ~name c))
+      .LL.llc
+  in
+  let case_zs, p_zs = duplicated_binder_zero ~zero_first:true "zs" in
+  let want_zs = interpreted case_zs case_zs.llc in
+  let got_zs = interpreted case_zs (unroll_and_fuse ~name:"ep_dup_zs" p_zs case_zs) in
+  p_all2 "duplicated binder (Zero_out then Set): unfused reference computes [12]" want_zs [| 12. |]
+    ~f:Float.equal;
+  p_all2 "duplicated binder (Zero_out then Set): fused values equal the unfused program" got_zs
+    want_zs ~f:Float.equal;
+  let case_sz, p_sz = duplicated_binder_zero ~zero_first:false "sz" in
+  let want_sz = interpreted case_sz case_sz.llc in
+  let got_sz = interpreted case_sz (unroll_and_fuse ~name:"ep_dup_sz" p_sz case_sz) in
+  p_all2 "duplicated binder (Set then Zero_out): unfused reference computes [1, 1]" want_sz
+    [| 1.; 1. |] ~f:Float.equal;
+  p_all2 "duplicated binder (Set then Zero_out): fused values equal the unfused program" got_sz
+    want_sz ~f:Float.equal;
+  (* Scan-body write in the second copy of a duplicated reduction binder: [writes_tn] descends into
+     [Scan_loop], so the epilogue must land after the second copy rather than the earlier [Set]. *)
+  let acc_ss = node ~dims:[| 2 |] "dup_acc_ss" and out_ss = node ~dims:[| 2 |] "dup_out_ss" in
+  List.iter [ acc_ss; out_ss ] ~f:materialize;
+  let i = sym () and p_sym = sym () and k = sym () and s = sym () and t = sym () in
+  let scan_write = scan ~upto:0 s ~carried:[] (set acc_ss [| iter i |] (add (c 20.) (embed i))) in
+  let body_ss =
+    seq
+      (if_
+         (eq (embed p_sym) (c 0.))
+         (set acc_ss [| iter i |] (add (c 10.) (add (embed i) (embed k)))))
+      (if_ (eq (embed p_sym) (c 1.)) scan_write)
+  in
+  let llc_ss =
+    seq
+      (loop_n i 2 (loop_n p_sym 2 (loop_n k 2 body_ss)))
+      (loop_n t 2 (set out_ss [| iter t |] (add (get acc_ss [| iter t |]) (c 1.))))
+  in
+  let opt_ss = optimize ~name:"ep_dup_ss" llc_ss in
+  let fused_ss =
+    (Sched.apply
+       [
+         Sched.Unroll { axis = p_sym; materialize = true };
+         Sched.Fuse_epilogue { target = acc_ss; shared = false };
+       ]
+       opt_ss)
+      .LL.llc
+  in
+  let events = ref [] in
+  walk
+    ~on_stmt:(function
+      | LL.Scan_loop _ -> events := `Scan :: !events
+      | LL.Set { tn; _ } when Tn.equal tn acc_ss -> events := `Set_acc :: !events
+      | LL.Set { tn; _ } when Tn.equal tn out_ss -> events := `Set_out :: !events
+      | _ -> ())
+    fused_ss;
+  p "duplicated binder (Set then Scan_loop): epilogue lands after the Scan_loop sibling"
+    (List.equal Poly.equal (List.rev !events) [ `Set_acc; `Scan; `Set_acc; `Set_out ]);
   Stdio.printf "epilogue_fusion_loop_dependence: done\n"

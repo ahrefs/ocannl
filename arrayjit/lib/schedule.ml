@@ -5072,12 +5072,6 @@ let rec fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted ~encl ~env ~fu
             | _ -> (llc, false)))
     | other -> (other, false)
 
-let rec has_plain_set ~target = function
-  | Low_level.Set { tn; _ } -> Tn.equal tn target
-  | Seq (a, b) -> has_plain_set ~target a || has_plain_set ~target b
-  | For_loop { body; _ } | If { body; _ } -> has_plain_set ~target body
-  | _ -> false
-
 (* --- Sites 2 and 3: the unique plain [Set] writing [target] — the [Privatize] tile store-back (all
    path loops appear in the write indices: fuse per-element after the store) or the direct
    accumulation nest (the outermost path loop absent from the write indices is the serial reduction
@@ -5194,11 +5188,14 @@ let fuse_at_plain_write ~target ~dims ~tail red_stmt : Low_level.t =
             match llc with
             | For_loop fc
               when Indexing.equal_symbol fc.index red_loop.index
-                   && has_plain_set ~target fc.body && not seen ->
+                   && writes_tn target fc.body && not seen ->
                 (Seq (For_loop fc, epilogue), true)
             | Seq (a, b) ->
-                let a', seen = after_loop seen a in
+                (* Visit [b] before [a] so the epilogue lands after the last sibling loop writing
+                   [target] when a duplicated binder (e.g. a materialized [Unroll]) leaves multiple
+                   copies, preserving the base right-to-left placement. *)
                 let b', seen = after_loop seen b in
+                let a', seen = after_loop seen a in
                 (Seq (a', b'), seen)
             | For_loop fc ->
                 let body, seen = after_loop seen fc.body in
