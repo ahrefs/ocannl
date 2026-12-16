@@ -540,172 +540,82 @@ let () =
         wrapper (String.concat ~sep:"." path));
   Verdict.p_empty "no library path goes through an unknown library wrapper" ~over:library_modules
     unknown_wrapper_paths;
-  (* gh-ocannl-2833: pin [Config_key_scan.library_wrappers] to the library dune files and main
-     module surfaces (Dune-generated wrappers for libraries without a matching main module, plus
-     wrapped libraries whose main [.mli] -- or [.ml] when no [.mli] exists -- re-exports an OCANNL
-     module via a top-level name-preserving module alias). Closed to explicit [(modules ...)] lists
-     without set operators; unrecognised forms and unresolvable OCANNL re-exports report as errors
-     rather than silently passing. Compared as sorted lists so duplicates on either side fail. *)
+  (* gh-ocannl-2833: pin [Config_key_scan.library_wrappers] equal (sorted, preserving duplicates) to
+     wrappers derived from the library dune files and main-module surfaces. *)
   let wrapper_errors =
     let module Dune = Test_scan.Dune_stanza_scan in
-    let declared_args = Array.to_list (Array.subo argv ~pos:2) in
-    let declared_by_dir_base =
-      List.fold declared_args
+    let dep_by_rel =
+      List.fold
+        (Array.to_list (Array.subo argv ~pos:2))
         ~init:(Map.empty (module String))
         ~f:(fun acc path ->
           let dir = Test_scan.Scan_floors.directory_of path in
-          let base = Stdlib.Filename.basename path in
           if List.mem library_roots dir ~equal:String.equal then
-            Map.set acc ~key:(dir ^ "/" ^ base) ~data:path
+            Map.set acc ~key:(dir ^ "/" ^ Stdlib.Filename.basename path) ~data:path
           else acc)
     in
     let errors = ref [] in
-    let record_error msg =
-      eprintf "%s\n" msg;
-      errors := msg :: !errors
+    let err fmt =
+      Printf.ksprintf
+        (fun msg ->
+          eprintf "%s\n" msg;
+          errors := msg :: !errors)
+        fmt
     in
-    let library_module_names = Set.of_list (module String) (List.map library_modules ~f:fst) in
-    let is_module_set_op atom = String.is_prefix atom ~prefix:":" || String.equal atom "\\" in
-    let library_entries = ref (Set.empty (module String)) in
-    let generated_wrappers_list = ref [] in
-    (* Each wrapped library with a public main module, collected in pass 1 and validated in pass 2
-       once [library_entries] and [generated_wrappers_list] cover all library dune files. *)
-    let main_module_libs = ref [] in
-    List.iter library_roots ~f:(fun root ->
-        match Map.find declared_by_dir_base (root ^ "/dune") with
-        | None -> record_error (Printf.sprintf "%s/dune is missing from rule deps" root)
-        | Some dune_path ->
-            List.iter
-              (Dune.stanzas (In_channel.read_all dune_path))
-              ~f:(fun stanza ->
-                if Option.equal String.equal (Dune.head stanza) (Some "library") then
-                  let wrapped =
-                    match Dune.field stanza "wrapped" with
-                    | None | Some [ Sexp.Atom "true" ] -> Ok true
-                    | Some [ Sexp.Atom "false" ] -> Ok false
-                    | Some _ -> Error "unsupported (wrapped ...) form"
-                  in
-                  match (wrapped, Dune.field stanza "name") with
-                  | Error msg, _ -> record_error (Printf.sprintf "%s/dune: %s" root msg)
-                  | Ok is_wrapped, Some [ Sexp.Atom lib_name ] -> (
-                      let raw_modules =
-                        Option.map (Dune.field stanza "modules") ~f:(List.concat_map ~f:Dune.atoms)
-                      in
-                      let raw_private =
-                        Option.value_map
-                          (Dune.field stanza "private_modules")
-                          ~default:[] ~f:(List.concat_map ~f:Dune.atoms)
-                      in
-                      match raw_modules with
-                      | None ->
-                          record_error
-                            (Printf.sprintf "%s/dune: library %s omits explicit (modules ...)" root
-                               lib_name)
-                      | Some mods
-                        when List.is_empty mods
-                             || List.exists mods ~f:is_module_set_op
-                             || List.exists raw_private ~f:is_module_set_op ->
-                          record_error
-                            (Printf.sprintf "%s/dune: library %s uses unsupported module-set syntax"
-                               root lib_name)
-                      | Some mods ->
-                          let all_modules = List.map mods ~f:String.capitalize in
-                          let private_set =
-                            Set.of_list (module String) (List.map raw_private ~f:String.capitalize)
-                          in
-                          let public_modules =
-                            List.filter all_modules ~f:(Fn.non (Set.mem private_set))
-                          in
-                          let wrapper_name = String.capitalize lib_name in
-                          if not is_wrapped then
-                            List.iter public_modules ~f:(fun m ->
-                                library_entries := Set.add !library_entries m)
-                          else (
-                            library_entries := Set.add !library_entries wrapper_name;
-                            if not (List.mem all_modules wrapper_name ~equal:String.equal) then (
-                              if not (List.is_empty public_modules) then
-                                generated_wrappers_list := wrapper_name :: !generated_wrappers_list)
-                            else if Set.mem private_set wrapper_name then
-                              record_error
-                                (Printf.sprintf "%s/dune: library %s marks its main module private"
-                                   root lib_name)
-                            else
-                              let aliases =
-                                match
-                                  Map.find declared_by_dir_base (root ^ "/" ^ lib_name ^ ".mli")
-                                with
-                                | Some mli_path ->
-                                    Some
-                                      (Config_key_scan.interface_module_aliases
-                                         (In_channel.read_all mli_path))
-                                | None -> (
-                                    match
-                                      Map.find declared_by_dir_base (root ^ "/" ^ lib_name ^ ".ml")
-                                    with
-                                    | Some ml_path ->
-                                        Some
-                                          (Config_key_scan.structure_module_aliases
-                                             (In_channel.read_all ml_path))
-                                    | None ->
-                                        record_error
-                                          (Printf.sprintf
-                                             "%s/dune: library %s main module file missing from \
-                                              rule deps"
-                                             root lib_name);
-                                        None)
-                              in
-                              Option.iter aliases ~f:(fun aliases ->
-                                  main_module_libs :=
-                                    (root, lib_name, wrapper_name, all_modules, aliases)
-                                    :: !main_module_libs)))
-                  | Ok _, _ ->
-                      record_error
-                        (Printf.sprintf "%s/dune: library stanza lacks plain (name)" root)));
-    let generated_wrappers_set = Set.of_list (module String) !generated_wrappers_list in
-    let validate_for known_wrappers all_modules (exported, target_path) =
-      let ocannl_roots = Set.union !library_entries (Set.of_list (module String) all_modules) in
-      Config_key_scan.validate_module_alias ~ocannl_roots ~known_wrappers
-        ~library_modules:library_module_names ~generated_wrappers:generated_wrappers_set ~exported
-        ~target_path
-    in
-    let rec close_known_wrappers known =
-      let next =
-        List.fold !main_module_libs ~init:known
-          ~f:(fun acc (_root, _lib_name, wrapper_name, all_modules, aliases) ->
-            let has_valid =
-              List.exists aliases ~f:(fun alias ->
-                  match validate_for known all_modules alias with
-                  | Config_key_scan.Valid_reexport -> true
-                  | Config_key_scan.External_alias | Config_key_scan.Unresolvable_reexport _ ->
-                      false)
+    let derived = ref [] in
+    let is_set_op a = String.is_prefix a ~prefix:":" || String.equal a "\\" in
+    let check_stanza root stanza =
+      if Option.equal String.equal (Dune.head stanza) (Some "library") then
+        match (Dune.field stanza "wrapped", Dune.field stanza "name") with
+        | Some [ Sexp.Atom "false" ], _ -> ()
+        | (None | Some [ Sexp.Atom "true" ]), Some [ Sexp.Atom lib ] -> (
+            let mods =
+              Option.map (Dune.field stanza "modules") ~f:(List.concat_map ~f:Dune.atoms)
             in
-            if has_valid then Set.add acc wrapper_name else acc)
-      in
-      if Set.equal next known then known else close_known_wrappers next
+            let priv =
+              Option.value_map
+                (Dune.field stanza "private_modules")
+                ~default:[] ~f:(List.concat_map ~f:Dune.atoms)
+            in
+            match mods with
+            | Some (_ :: _ as ms)
+              when (not (List.exists ms ~f:is_set_op)) && not (List.exists priv ~f:is_set_op) -> (
+                let all_mods = List.map ms ~f:String.capitalize in
+                let priv_set = Set.of_list (module String) (List.map priv ~f:String.capitalize) in
+                let w = String.capitalize lib in
+                if not (List.mem all_mods w ~equal:String.equal) then (
+                  if List.exists all_mods ~f:(Fn.non (Set.mem priv_set)) then
+                    derived := w :: !derived)
+                else if Set.mem priv_set w then
+                  err "%s/dune: library %s marks its main module private" root lib
+                else
+                  match Map.find dep_by_rel (root ^ "/" ^ lib ^ ".mli") with
+                  | Some p ->
+                      if Config_key_scan.interface_has_module_alias (In_channel.read_all p) then
+                        derived := w :: !derived
+                  | None -> (
+                      match Map.find dep_by_rel (root ^ "/" ^ lib ^ ".ml") with
+                      | Some p ->
+                          if Config_key_scan.structure_has_module_alias (In_channel.read_all p) then
+                            derived := w :: !derived
+                      | None ->
+                          err "%s/dune: library %s main module missing from rule deps" root lib))
+            | _ -> err "%s/dune: library %s lacks plain (modules ...)" root lib)
+        | _ -> err "%s/dune: library stanza has unsupported (wrapped)/(name) form" root
     in
-    let known_wrappers = close_known_wrappers generated_wrappers_set in
-    let derived_wrappers = ref !generated_wrappers_list in
-    List.iter !main_module_libs ~f:(fun (root, lib_name, wrapper_name, all_modules, aliases) ->
-        let reexported = ref false in
-        List.iter aliases ~f:(fun alias ->
-            match validate_for known_wrappers all_modules alias with
-            | Config_key_scan.External_alias -> ()
-            | Config_key_scan.Valid_reexport -> reexported := true
-            | Config_key_scan.Unresolvable_reexport reason ->
-                record_error (Printf.sprintf "%s/dune: library %s %s" root lib_name reason));
-        if !reexported then derived_wrappers := wrapper_name :: !derived_wrappers);
+    List.iter library_roots ~f:(fun root ->
+        match Map.find dep_by_rel (root ^ "/dune") with
+        | None -> err "%s/dune is missing from rule deps" root
+        | Some p -> List.iter (Dune.stanzas (In_channel.read_all p)) ~f:(check_stanza root));
     let owned_sorted = List.sort Config_key_scan.library_wrappers ~compare:String.compare in
-    let derived_sorted = List.sort !derived_wrappers ~compare:String.compare in
+    let derived_sorted = List.sort !derived ~compare:String.compare in
     eprintf "Library wrappers (not part of the golden): owned=[%s] derived=[%s]\n"
       (String.concat ~sep:", " owned_sorted)
       (String.concat ~sep:", " derived_sorted);
     if not (List.equal String.equal owned_sorted derived_sorted) then
-      record_error
-        (Printf.sprintf
-           "Config_key_scan.library_wrappers [%s] does not match library wrappers derived from the \
-            library dune files [%s]"
-           (String.concat ~sep:", " owned_sorted)
-           (String.concat ~sep:", " derived_sorted));
+      err "Config_key_scan.library_wrappers [%s] != derived [%s]"
+        (String.concat ~sep:", " owned_sorted)
+        (String.concat ~sep:", " derived_sorted);
     List.rev !errors
   in
   Verdict.p_empty

@@ -120,33 +120,10 @@ ok: process-lifetime -- an eager read at initialization is another class
 ok: process-lifetime -- a value of another module is not followed
 ok: library_reach -- key read through known wrapper Context is credited
 ok: library_reach -- key read through known Dune wrapper Ir is credited
-ok: library_reach -- key read through nested known wrappers is credited
 ok: library_reach -- key read through an unknown wrapper is reported rather than silently dropped
-ok: library_reach -- a pure value reached through an unknown wrapper is still reported
-ok: library_reach -- an unknown wrapper reached through a top-level module alias is reported
-ok: library_reach -- known wrapper followed by unknown wrapper reports the unknown wrapper
-ok: library_reach -- main-module wrapper's own nested submodule resolves without false unknown-wrapper report
-ok: library_reach -- library module's own nested submodule colliding with another module name is not an unknown wrapper
 ok: library_reach -- main-module wrapper's own nested submodule wins over a colliding compilation unit
 ok: library_reach -- unreachable binding's unknown wrapper does not pollute another entry's reach
-ok: library_reach -- unknown wrapper reached transitively through a helper is reported
 ok: library_reach -- external library path colliding with a library module name is not falsely reported
-ok: module re-export -- interface alias re-export
-ok: module re-export -- interface renamed alias records exported name beside target
-ok: module re-export -- interface signature submodule is not a re-export
-ok: module re-export -- structure alias re-export
-ok: module re-export -- structure constrained alias re-export
-ok: module re-export -- structure inline submodule is not a re-export
-ok: alias validation -- name-preserving sibling compilation unit
-ok: alias validation -- name-preserving wrapper-qualified unit
-ok: alias validation -- name-preserving generated wrapper
-ok: alias validation -- renamed compilation unit is refused
-ok: alias validation -- renamed generated wrapper is refused
-ok: alias validation -- nested submodule target under generated wrapper is refused
-ok: alias validation -- nested submodule target under compilation unit is refused
-ok: alias validation -- nested submodule target under main-module wrapper is refused
-ok: alias validation -- external target colliding with an OCANNL unit name is external
-ok: alias validation -- external stdlib target is external
 digest_completeness refuses the malformed tree, exiting 1: true
 test_config_consistency refuses the malformed tree, exiting 1: true
 

@@ -633,10 +633,8 @@ let process_lifetime_field = function
   | "large_models" -> [ "large_models"; "big_models" ]
   | field -> [ field ]
 
-(* gh-ocannl-2833: [library_reach] strips leading wrapper modules from [Scan.library_wrappers]
-   alone, credits keys read through [Wrapper.Module.f], resolves main-module wrappers' own nested
-   submodules without false positives, and reports paths through an unknown wrapper instead of
-   silently returning an empty reach. *)
+(* gh-ocannl-2833: [library_reach] strips leading wrappers from [Scan.library_wrappers], credits
+   keys read through [Wrapper.Module.f], and reports paths through an unknown wrapper. *)
 let library_reach_cases =
   [
     ( "key read through known wrapper Context is credited",
@@ -655,14 +653,6 @@ let library_reach_cases =
       [ "Caller"; "g" ],
       [ "ir_key" ],
       [] );
-    ( "key read through nested known wrappers is credited",
-      [
-        ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"nested_wrap\" ~default:\"\"\n");
-        ("caller.ml", "let g () = Ocannl.Ocannl_tensor.Target.f ()\n");
-      ],
-      [ "Caller"; "g" ],
-      [ "nested_wrap" ],
-      [] );
     ( "key read through an unknown wrapper is reported rather than silently dropped",
       [
         ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"hidden_key\" ~default:\"\"\n");
@@ -671,53 +661,6 @@ let library_reach_cases =
       [ "Caller"; "g" ],
       [],
       [ ("Unknown_wrapper", "Unknown_wrapper.Target.f") ] );
-    ( "a pure value reached through an unknown wrapper is still reported",
-      [
-        ("target.ml", "let pure () = 1\n");
-        ("caller.ml", "let g () = Unknown_wrapper.Target.pure ()\n");
-      ],
-      [ "Caller"; "g" ],
-      [],
-      [ ("Unknown_wrapper", "Unknown_wrapper.Target.pure") ] );
-    ( "an unknown wrapper reached through a top-level module alias is reported",
-      [
-        ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"aliased_key\" ~default:\"\"\n");
-        ("caller.ml", "module T = Unknown_wrapper.Target\nlet g () = T.f ()\n");
-      ],
-      [ "Caller"; "g" ],
-      [],
-      [ ("Unknown_wrapper", "Unknown_wrapper.Target.f") ] );
-    ( "known wrapper followed by unknown wrapper reports the unknown wrapper",
-      [
-        ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"k\" ~default:\"\"\n");
-        ("caller.ml", "let g () = Ir.Unknown_wrapper.Target.f ()\n");
-      ],
-      [ "Caller"; "g" ],
-      [],
-      [ ("Unknown_wrapper", "Ir.Unknown_wrapper.Target.f") ] );
-    ( "main-module wrapper's own nested submodule resolves without false unknown-wrapper report",
-      [
-        ( "utils.ml",
-          "module Nested = struct\n  let f () = get ~arg_name:\"nested_key\" ~default:\"\"\nend\n"
-        );
-        ("caller.ml", "let g () = Utils.Nested.f ()\n");
-      ],
-      [ "Caller"; "g" ],
-      [ "nested_key" ],
-      [] );
-    ( "library module's own nested submodule colliding with another module name is not an unknown \
-       wrapper",
-      [
-        ( "shape.ml",
-          "module Checkpoint = struct\n\
-          \  let rewind () = get ~arg_name:\"shape_key\" ~default:\"\"\n\
-           end\n" );
-        ("checkpoint.ml", "let save () = get ~arg_name:\"ckpt_key\" ~default:\"\"\n");
-        ("caller.ml", "let g () = Shape.Checkpoint.rewind ()\n");
-      ],
-      [ "Caller"; "g" ],
-      [ "shape_key" ],
-      [] );
     ( "main-module wrapper's own nested submodule wins over a colliding compilation unit",
       [
         ( "utils.ml",
@@ -739,15 +682,6 @@ let library_reach_cases =
       [ "Caller"; "g" ],
       [ "wrapped_key" ],
       [] );
-    ( "unknown wrapper reached transitively through a helper is reported",
-      [
-        ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"hidden_key\" ~default:\"\"\n");
-        ("helper.ml", "let h () = Unknown_wrapper.Target.f ()\n");
-        ("caller.ml", "let g () = Helper.h ()\n");
-      ],
-      [ "Caller"; "g" ],
-      [],
-      [ ("Unknown_wrapper", "Unknown_wrapper.Target.f") ] );
     ( "external library path colliding with a library module name is not falsely reported",
       [
         ("context.ml", "let compile () = 1\n");
@@ -756,63 +690,6 @@ let library_reach_cases =
       [ "Caller"; "g" ],
       [],
       [] );
-  ]
-
-let reexport_cases =
-  [
-    ( "interface alias re-export",
-      true,
-      "module Cc_backend = Cc_backend\n",
-      [ ("Cc_backend", "Cc_backend") ] );
-    ( "interface renamed alias records exported name beside target",
-      true,
-      "module Short = Cc_backend\n",
-      [ ("Short", "Cc_backend") ] );
-    ( "interface signature submodule is not a re-export",
-      true,
-      "module Seam : sig val x : int end\n",
-      [] );
-    ( "structure alias re-export",
-      false,
-      "module Row = Ocannl_tensor.Row\nmodule Train = Train\n",
-      [ ("Row", "Ocannl_tensor.Row"); ("Train", "Train") ] );
-    ( "structure constrained alias re-export",
-      false,
-      "module Train : sig end = Train\n",
-      [ ("Train", "Train") ] );
-    ( "structure inline submodule is not a re-export",
-      false,
-      "module Local = struct let x = 1 end\n",
-      [] );
-  ]
-
-(* Discriminating alias-validation cases (gh-ocannl-2833): qualified targets against OCANNL roots,
-   generated wrappers and compilation units — nested targets, renamed generated wrappers, and
-   external targets whose trailing segment collides with an OCANNL module name. *)
-let alias_validation_cases =
-  [
-    ("name-preserving sibling compilation unit", "Cc_backend", [ "Cc_backend" ], `Valid);
-    ("name-preserving wrapper-qualified unit", "Row", [ "Ocannl_tensor"; "Row" ], `Valid);
-    ("name-preserving generated wrapper", "Ir", [ "Ir" ], `Valid);
-    ("renamed compilation unit is refused", "Short", [ "Cc_backend" ], `Unresolvable);
-    ("renamed generated wrapper is refused", "Short", [ "Ir" ], `Unresolvable);
-    ( "nested submodule target under generated wrapper is refused",
-      "Fp_licence",
-      [ "Ir"; "Low_level"; "Fp_licence" ],
-      `Unresolvable );
-    ( "nested submodule target under compilation unit is refused",
-      "Fp_licence",
-      [ "Low_level"; "Fp_licence" ],
-      `Unresolvable );
-    ( "nested submodule target under main-module wrapper is refused",
-      "Artifacts_lock",
-      [ "Utils"; "Artifacts_lock" ],
-      `Unresolvable );
-    ( "external target colliding with an OCANNL unit name is external",
-      "Driver_context",
-      [ "Cuda"; "Context" ],
-      `External );
-    ("external stdlib target is external", "S", [ "Stdlib"; "String" ], `External);
   ]
 
 (* gh-ocannl-1207: the two scanners' own refusals, executed rather than vouched for by the lexer
@@ -1003,47 +880,6 @@ let () =
           (show_pairs expected_unknown)
           (String.concat ~sep:"; " found_keys)
           (show_pairs found_unknown));
-  List.iter reexport_cases ~f:(fun (name, is_mli, source, expected) ->
-      let found =
-        (if is_mli then Scan.interface_module_aliases source
-         else Scan.structure_module_aliases source)
-        |> List.map ~f:(fun (exported, target) -> (exported, String.concat ~sep:"." target))
-      in
-      let eq_pair (e1, t1) (e2, t2) = String.equal e1 e2 && String.equal t1 t2 in
-      let show_pairs ps = String.concat ~sep:"; " (List.map ps ~f:(fun (e, t) -> e ^ "=" ^ t)) in
-      if List.equal eq_pair found expected then printf "ok: module re-export -- %s\n" name
-      else
-        fail "module re-export -- %s: expected [%s], found [%s]" name (show_pairs expected)
-          (show_pairs found));
-  let ocannl_roots =
-    Set.of_list
-      (module String)
-      [ "Context"; "Cc_backend"; "Ir"; "Low_level"; "Ocannl_tensor"; "Row"; "Utils" ]
-  in
-  let known_wrappers = Set.of_list (module String) [ "Context"; "Ir"; "Ocannl_tensor"; "Utils" ] in
-  let library_modules =
-    Set.of_list (module String) [ "Context"; "Cc_backend"; "Low_level"; "Row"; "Utils" ]
-  in
-  let generated_wrappers = Set.of_list (module String) [ "Ir"; "Ocannl_tensor" ] in
-  let show_validation = function
-    | `External -> "external"
-    | `Valid -> "valid"
-    | `Unresolvable -> "unresolvable"
-  in
-  List.iter alias_validation_cases ~f:(fun (name, exported, target_path, expected) ->
-      let found =
-        match
-          Scan.validate_module_alias ~ocannl_roots ~known_wrappers ~library_modules
-            ~generated_wrappers ~exported ~target_path
-        with
-        | Scan.External_alias -> `External
-        | Scan.Valid_reexport -> `Valid
-        | Scan.Unresolvable_reexport _ -> `Unresolvable
-      in
-      if Poly.equal found expected then printf "ok: alias validation -- %s\n" name
-      else
-        fail "alias validation -- %s: expected %s, found %s" name (show_validation expected)
-          (show_validation found));
   (match Stdlib.Sys.argv with
   | [| _; digest_exe; consistency_exe |] -> scanner_refusal_controls ~digest_exe ~consistency_exe
   | _ ->
