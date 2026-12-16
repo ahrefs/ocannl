@@ -297,6 +297,8 @@ putting a gpu_recovery stall executable back onto slow-* in slow is refused: tru
 declaring a gpu_recovery stall test as a (test) stanza on runtest is refused: true
 listing a manual-* alias in train is refused: true
 listing a manual-* alias in any other aggregate alias is refused: true
+reaching a manual-* alias or stall executable through alias_rec in slow is refused: true
+running a gpu_recovery stall executable from a custom (test) action on runtest is refused: true
 
 Synthetic controls: scanner refusal diagnostics exercised by this control golden:
   [scanner-refusal:57263e03b8b032365fbd586bbd2705a3] stderr from Verdict-linked

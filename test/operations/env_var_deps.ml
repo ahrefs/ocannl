@@ -4351,9 +4351,32 @@ let main () =
             List.dedup_and_sort ~compare:String.compare
               ([ "slow"; "runtest"; "train" ] @ List.filter_map group ~f:alias_stanza_name)
           in
+          let rec collect_alias_deps acc = function
+            | Sexp.List [ Sexp.Atom ("alias" | "alias_rec"); Sexp.Atom n ] -> n :: acc
+            | Sexp.List items -> List.fold items ~init:acc ~f:collect_alias_deps
+            | Sexp.Atom _ -> acc
+          in
+          let aliases_reached_with_rec stanzas alias =
+            let alias_and_rec_deps stanza =
+              match Scan.field stanza "deps" with
+              | None -> []
+              | Some args -> List.fold args ~init:[] ~f:collect_alias_deps
+            in
+            let rec close reached =
+              let next =
+                List.fold stanzas ~init:reached ~f:(fun reached stanza ->
+                    let attached = aliases_of stanza @ Option.to_list (alias_stanza_name stanza) in
+                    if List.exists attached ~f:(Set.mem reached) then
+                      List.fold (alias_and_rec_deps stanza) ~init:reached ~f:Set.add
+                    else reached)
+              in
+              if Set.equal next reached then reached else close next
+            in
+            close (Set.singleton (module String) alias)
+          in
           let aggregates_here = aggregates_of here in
           List.iter aggregates_here ~f:(fun agg ->
-              let reaches = aliases_reached_from here agg in
+              let reaches = aliases_reached_with_rec here agg in
               Set.iter reaches ~f:(fun reached_alias ->
                   if is_manual_alias (Stdlib.Filename.basename reached_alias) then (
                     record_manual_violation ();
@@ -4389,9 +4412,16 @@ let main () =
                     List.iter (Scan.names_of stanza) ~f:(fun name ->
                         stall_probe_units := (where, name) :: !stall_probe_units;
                         let identities = executable_identities ~subdir ~name stanza in
-                        let direct = runner_aliases file_stanzas ~identities in
+                        let runners = List.filter file_stanzas ~f:(runs_identity ~identities) in
+                        let direct =
+                          runner_aliases file_stanzas ~identities
+                          @ List.filter_map runners ~f:(fun (rsub, runner) ->
+                              match Scan.head runner with
+                              | Some ("test" | "tests") -> Some (rsub, "runtest")
+                              | _ -> None)
+                        in
                         let judged =
-                          List.filter file_stanzas ~f:(runs_identity ~identities)
+                          runners
                           |> List.concat_map ~f:(fun (rsub, runner) ->
                               List.concat_map (targets_of runner) ~f:(fun target ->
                                   List.concat_map file_stanzas ~f:(fun (jsub, judge) ->
@@ -4411,7 +4441,7 @@ let main () =
                         List.iter reached_by ~f:(fun (rsub, alias) ->
                             let group = group_of rsub in
                             List.iter (aggregates_of group) ~f:(fun agg ->
-                                if Set.mem (aliases_reached_from group agg) alias then (
+                                if Set.mem (aliases_reached_with_rec group agg) alias then (
                                   record_manual_violation ();
                                   fail
                                     (Printf.sprintf
@@ -10248,7 +10278,8 @@ let manual_isolation_control () =
         write_file (Stdlib.Filename.concat root "t/dune") (ambient ^ "\n" ^ test_dune);
         write_file (Stdlib.Filename.concat root "t/gate.ml") "let () = ()\n";
         write_file (Stdlib.Filename.concat root "t/stall.ml") "let () = ()\n";
-        let paths = "t/dune" :: "t/gate.ml" :: "t/stall.ml" :: context_paths in
+        write_file (Stdlib.Filename.concat root "t/wrapper.ml") "let () = ()\n";
+        let paths = "t/dune" :: "t/gate.ml" :: "t/stall.ml" :: "t/wrapper.ml" :: context_paths in
         run_checker ~root ~exe ("." :: paths)
       in
       let exited n (status, _) = match status with Unix.WEXITED m -> m = n | _ -> false in
@@ -10332,6 +10363,34 @@ let manual_isolation_control () =
  (deps (alias runtest-gate) (alias manual-stall)))
 |dune}
       in
+      let manual_in_slow_alias_rec =
+        run
+          {dune|(executable
+ (name stall)
+ (modules stall)
+ (libraries gpu_recovery))
+(rule
+ (alias manual-stall)
+ (deps (alias runtest-gate) stall.expected ocannl_config (env_var OCANNL_BACKEND))
+ (action (no-infer (progn (with-stdout-to stall.actual (run %{dep:stall.exe})) (diff stall.expected stall.actual)))))
+(alias
+ (name slow)
+ (deps (alias runtest-gate) (alias_rec manual-stall)))
+|dune}
+      in
+      let stall_in_custom_test_action =
+        run
+          {dune|(executable
+ (name stall)
+ (modules stall)
+ (libraries gpu_recovery))
+(test
+ (name wrapper)
+ (modules wrapper)
+ (deps ocannl_config (env_var OCANNL_BACKEND))
+ (action (run %{dep:stall.exe})))
+|dune}
+      in
       let checks =
         [
           ( "a hand-run manual-* golden diff running a gpu_recovery executable outside every \
@@ -10367,6 +10426,24 @@ let manual_isolation_control () =
             exited 1 manual_in_custom_agg
             && says "reaches hand-run alias `manual-stall` from `custom-agg`" manual_in_custom_agg,
             manual_in_custom_agg );
+          ( "reaching a manual-* alias or stall executable through alias_rec in slow is refused",
+            false,
+            exited 1 manual_in_slow_alias_rec
+            && says "reaches hand-run alias `manual-stall` from `slow`" manual_in_slow_alias_rec
+            && says
+                 "reaches real-stall executable `stall` (linking `gpu_recovery`, via \
+                  `manual-stall`) from `slow`"
+                 manual_in_slow_alias_rec,
+            manual_in_slow_alias_rec );
+          ( "running a gpu_recovery stall executable from a custom (test) action on runtest is \
+             refused",
+            false,
+            exited 1 stall_in_custom_test_action
+            && says
+                 "reaches real-stall executable `stall` (linking `gpu_recovery`, via `runtest`) \
+                  from `runtest`"
+                 stall_in_custom_test_action,
+            stall_in_custom_test_action );
         ]
       in
       printf
