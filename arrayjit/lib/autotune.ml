@@ -8840,12 +8840,35 @@ module Make (D : Driver) = struct
     seeded_plan_value : seeded_plan option Lazy.t;
     search_shape_settings : string;
     search_shape : string Lazy.t;
-    before_timing_window : unit -> unit;
     declines : (Outcome.rejection_key, decline_acc) Hashtbl.Poly.t;
     privatize_declines : (Outcome.rejection_key, decline_acc) Hashtbl.Poly.t;
     mutable cache_replay_refusal : Outcome.classified_cause option;
     mutable baseline_declined_so_far : bool;
   }
+
+  (* Narrow compile inputs for {!compile_spec_real}: constructed ahead of shipping/fallback closures
+     so a deferred winner compile never retains [base], [search_ctx] (when distinct from [ctx]),
+     [base_pristine], [seeded_memo_v], or the timing snapshot. *)
+  type compile_real_target = {
+    crt_lowering : D.lowering option;
+    crt_base_opt : LL.optimized;
+    crt_canon : SC.canonical;
+    crt_limits : Ir.Backend_intf.hardware_limits;
+    crt_is_gpu : bool;
+    crt_is_cpu : bool;
+  }
+
+  let compile_target_of ~ctx (base : base) : compile_real_target =
+    {
+      (* The search's lowering serves a compile into [search_ctx] itself; another lineage (the
+         caller's, after a search on a [timing_ctx]) lowers afresh, behind [Lineage_refused]. *)
+      crt_lowering = Option.some_if (phys_equal ctx base.search_ctx) base.held;
+      crt_base_opt = base.base_opt;
+      crt_canon = base.canon;
+      crt_limits = base.limits;
+      crt_is_gpu = base.is_gpu;
+      crt_is_cpu = base.is_cpu;
+    }
 
   (* A stored shape whose settings already differ is decided without deriving the plan. *)
   let same_search_shape (base : base) stored =
@@ -8907,18 +8930,15 @@ module Make (D : Driver) = struct
   (* Winner (and cache-hit) compiles target the caller's context; they replay against the same base
      lowering as the search's candidates, the caller's lineage lowering to it
      ([Lineage_refused]). *)
-  let compile_spec_real ?name ?label ?keep_code ~inst ~static_indices (base : base) ctx comp
-      bindings provenance spec =
+  let compile_spec_real ?name ?label ?keep_code ~inst ~static_indices (target : compile_real_target)
+      ctx comp bindings provenance spec =
     costed inst
       ~attempt:(Option.value label ~default:(spec_label spec))
       ~verdict_of:outcome_verdict
       (fun () ->
-        (* The search's lowering serves a compile into [search_ctx] itself; another lineage (the
-           caller's, after a search on a [timing_ctx]) lowers afresh, behind [Lineage_refused]. *)
-        let lowering = Option.some_if (phys_equal ctx base.search_ctx) base.held in
-        compile_candidate ?name ?label ?keep_code ?lowering ~static_indices ~base_opt:base.base_opt
-          ~canon:base.canon ~limits:base.limits ~is_gpu:base.is_gpu ~is_cpu:base.is_cpu ~provenance
-          ctx comp bindings spec)
+        compile_candidate ?name ?label ?keep_code ?lowering:target.crt_lowering ~static_indices
+          ~base_opt:target.crt_base_opt ~canon:target.crt_canon ~limits:target.crt_limits
+          ~is_gpu:target.crt_is_gpu ~is_cpu:target.crt_is_cpu ~provenance ctx comp bindings spec)
 
   (* Stage 1 of the prologue: validate [timing_ctx], read hardware limits and capabilities, derive
      [search_shape_settings], and perform the search's one base lowering. *)
@@ -9218,8 +9238,7 @@ module Make (D : Driver) = struct
      a bounds-blind winner is stored, construct the lazy seeded plan and search shape over the final
      base, compute [key] and [use_cache], and initialize the pre-search census tables. *)
   let resolve_cache_identity ?name ~(cfg : search_settings) ~cache_dir ~facts ~backend ~routine_name
-      ~static_indices ~base_report ~before_timing_window comp bindings (lowered : lowered_base) :
-      base =
+      ~static_indices ~base_report comp bindings (lowered : lowered_base) : base =
     (* The key this call's schedule entry is stored and looked up under, and (gh-ocannl-1022) the
        [source_digest] of every report from here on, failures included: they all describe a search
        of this lowering. *)
@@ -9347,7 +9366,6 @@ module Make (D : Driver) = struct
       seeded_plan_value;
       search_shape_settings = lowered.lb_search_shape_settings;
       search_shape;
-      before_timing_window;
       declines = Hashtbl.Poly.create ();
       privatize_declines = Hashtbl.Poly.create ();
       cache_replay_refusal = None;
@@ -9513,8 +9531,8 @@ module Make (D : Driver) = struct
        included (review round 2). *)
     let replay_compile =
       record_replay_compiles inst (fun () ->
-          compile_spec_real ?name ~keep_code ~inst ~static_indices base ctx comp bindings
-            Outcome.Cache_replay spec)
+          compile_spec_real ?name ~keep_code ~inst ~static_indices (compile_target_of ~ctx base) ctx
+            comp bindings Outcome.Cache_replay spec)
     in
     match replay_compile with
     | Ok c when not (shipped_dispatchable ~is_gpu:base.is_gpu c) ->
@@ -9829,7 +9847,7 @@ module Make (D : Driver) = struct
       in
       let base =
         resolve_cache_identity ?name ~cfg ~cache_dir ~facts ~backend ~routine_name ~static_indices
-          ~base_report ~before_timing_window comp bindings lowered
+          ~base_report comp bindings lowered
       in
       let lineage_refusal =
         check_lineage_refusal ?name ?timing_ctx ~inst ~static_indices ctx comp bindings base
@@ -9900,16 +9918,17 @@ module Make (D : Driver) = struct
             seeded_memo_v;
             seeded_plan_value;
             search_shape;
-            before_timing_window;
             declines;
             privatize_declines;
+            cache_replay_refusal;
             _;
           } =
             base
           in
+          let real_target = compile_target_of ~ctx base in
           (* A rejected explicit schedule cannot justify admitting its smaller footprint for the
              generated candidates about to run. *)
-          if Option.is_some base.cache_replay_refusal && Lazy.force shared_replay then
+          if Option.is_some cache_replay_refusal && Lazy.force shared_replay then
             probe_for_baseline ?name ~inst base Ir.Backend_intf.Seeded_search;
           let seen = Hash_set.create (module String) in
           Hash_set.add seen base_digest;
@@ -10410,7 +10429,7 @@ module Make (D : Driver) = struct
               baseline_refusal = !baseline_refusal;
               declines = decline_summaries declines;
               privatize_drops = decline_summaries privatize_declines;
-              cache_replay_refusal = base.cache_replay_refusal;
+              cache_replay_refusal;
               rounds_run = !rounds_run;
               round_moves = List.rev !round_moves;
               finals = !finals_record;
@@ -10564,8 +10583,8 @@ module Make (D : Driver) = struct
             | Some plan -> (
                 let spec = Fiss (F_seeded plan) in
                 match
-                  compile_spec_real ?name ~label:(spec_label spec) ~inst ~static_indices base ctx
-                    comp bindings Outcome.Candidate spec
+                  compile_spec_real ?name ~label:(spec_label spec) ~inst ~static_indices real_target
+                    ctx comp bindings Outcome.Candidate spec
                 with
                 | Ok c when shipped_dispatchable ~is_gpu c -> (c.cctx, c.routine)
                 | Ok c ->
@@ -12705,7 +12724,7 @@ module Make (D : Driver) = struct
                   match
                     compile_spec_real ?name ~label
                       ~keep_code:(fun code -> kept_code := Some code)
-                      ~inst ~static_indices base ctx comp bindings Outcome.Candidate spec
+                      ~inst ~static_indices real_target ctx comp bindings Outcome.Candidate spec
                   with
                   | Error (Outcome.Fatal fatal) -> emit_partial_and_raise fatal
                   | Error (Outcome.Classified classified) ->
@@ -12878,8 +12897,8 @@ module Make (D : Driver) = struct
                     ~artifact:(Routine { name = label })
                     Ir.Resource_fault_injection.Autotune_before_winner_replay;
                   match
-                    compile_spec_real ?name ~label ~inst ~static_indices base ctx comp bindings
-                      Outcome.Candidate spec
+                    compile_spec_real ?name ~label ~inst ~static_indices real_target ctx comp
+                      bindings Outcome.Candidate spec
                   with
                   | Ok c when not (shipped_dispatchable ~is_gpu c) ->
                       (* Completes the invariant rather than fixing an observed bug: the winner was
