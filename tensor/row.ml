@@ -795,7 +795,6 @@ module Bounds_env : sig
     environment
 
   val update_dim_bounds :
-    ?from:environment ->
     environment ->
     key:dim_var ->
     ?glb:dim option ->
@@ -803,11 +802,8 @@ module Bounds_env : sig
     ?origin:constraint_origin list ->
     unit ->
     environment
-  (** Replaces the given fields of [key]'s bounds entry, keeping its flags and links. The entry is
-      read from [from] (by default the environment written), always under [key], and written
-      whatever [key] holds in the environment written: a speculative attempt's environment takes the
-      entry its variable had before the attempt. Raises [Invalid_argument] when [from] has no bounds
-      entry for [key]. *)
+  (** Replaces the given fields of [key]'s bounds entry, keeping its flags and links. Raises
+      [Invalid_argument] when [key] has no bounds entry. *)
 
   val add_dim_uniq_constr_unless : environment -> key:dim_var -> dim_var_set -> environment
   (** Adds [unless_set] to [key]'s [has_uniq_constr_unless], recording a fresh bounds entry for an
@@ -1057,8 +1053,8 @@ end = struct
       invalid_arg "Bounds_env.set_fresh_row: key already present";
     set_row env ~key ~data:(fresh_bounds_row ?glb ?constr ~origin ())
 
-  let update_dim_bounds ?(from : environment option) env ~key ?glb ?constr ?origin () =
-    match find_dim (Option.value from ~default:env).dim_env key with
+  let update_dim_bounds env ~key ?glb ?constr ?origin () =
+    match find_dim env.dim_env key with
     | None | Some (Solved_dim _) -> invalid_arg "Bounds_env.update_dim_bounds: no bounds entry"
     | Some (Bounds_dim b) ->
         set_dim env ~key
@@ -5173,24 +5169,19 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
       | Some (Solved_dim _) -> assert false
       | Some (Bounds_dim { glb = Some glb2; constr = constr2; origin = origin2; _ }) -> (
           let origin = merge_origins origin origin2 in
-          (* Commit the merged GLB [glb] for [opnd_v], threading [extra] constraints (the
-             GLB-forcing equation plus any constraints produced by an equality attempt). [env] is
-             the environment to extend, so a successful [unify_dim] attempt can thread its updated
-             env through here. A still-bounded [opnd_v] keeps the flags and links it had before the
-             attempt (gh-ocannl-2738). An attempt that solved [opnd_v] wins: its solution is already
-             substituted into the entries the attempt visited, and [unify_dim] re-emitted the old
-             entry's links, GLB and constraint into [extra], so writing that entry back would
-             un-solve a variable used elsewhere. The forced [opnd = glb2] then checks the solution
-             (gh-ocannl-2813, pinned in [test_concat_dim_solver]). *)
-          let before_attempt = env in
+          (* Commit the merged GLB [glb] for a still-bounded [opnd_v], threading [extra] constraints
+             (the GLB-forcing equation plus any constraints produced by an equality attempt). [env]
+             is the environment to extend, so a successful [unify_dim] attempt reads and updates
+             [opnd_v]'s post-attempt entry directly (gh-ocannl-2738, gh-ocannl-2860), keeping its
+             flags and surviving links without restoring links to variables the attempt solved. Keep
+             [~glb:glb2] on the bounded equality commit rather than [env']'s substituted GLB:
+             [s_dim_one] can collapse a zero-padded concat GLB (e.g. [[x; 0]]) to a bare [Var x],
+             which would hit [solve_dim_ineq]'s [Var] assertion on a later bound in the same
+             pass. *)
           let commit ~glb ~extra env =
             let from_constr, constr2 = apply_dim_constraint ~source:Res ~stage res constr2 env in
             ( from_constr @ extra,
-              match find_dim env.dim_env opnd_v with
-              | Some (Solved_dim _) -> env
-              | None | Some (Bounds_dim _) ->
-                  update_dim_bounds ~from:before_attempt env ~key:opnd_v ~glb:(Some glb)
-                    ~constr:constr2 ~origin () )
+              update_dim_bounds env ~key:opnd_v ~glb:(Some glb) ~constr:constr2 ~origin () )
           in
           (* Demote the bound to the broadcast top 1_(bcast_if_1): the two bounds are incompatible,
              so these axes broadcast. *)
@@ -5203,13 +5194,29 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
              demote to broadcast-top (mirroring the differing-[Dim] arm). On success keep the
              possibility that they resolve equal-as-sizes: below stage 4 postpone (re-defer the
              inequality, leaving the bound un-demoted, using the same idiom as the
-             [discardable_vars] concat case); at stage 4+ commit the unification (the GLB stays
-             [glb2], i.e. [res = glb2]) and force [res = opnd], threading the unification's own
-             constraints through alongside. The attempt's module-level effects (a use-site mark
-             shared across a [Var = Var] merge, say) go with its environment: put back on a refusal,
-             and on a postponement, which drops [env'] (gh-ocannl-2129). *)
+             [discardable_vars] concat case); at stage 4+ commit the unification, threading [more]
+             alongside. If [opnd_v] stayed bounded, keep its post-attempt entry and force [opnd =
+             glb2]. If the attempt solved [opnd_v] itself, its solution stands: [unify_dim] already
+             substituted [opnd_v] and re-emitted its old links, [glb2 ⊑ opnd], [constr2] (applied to
+             the solution via [~source:Equation], re-emitting [Dim_constr] when still constrained),
+             and parameter provenance into [more] (gh-ocannl-2813). Re-emitting the incoming [res ⊑
+             opnd] instead of forcing [opnd = glb2] fixes both directions (gh-ocannl-2860, pinned in
+             [test_concat_dim_solver]): it accepts a broadcast-top solution ([B(3) ⊑ v], [[v; B(2)]
+             ⊑ v] -> [v = 1(bcast_if_1)]), and it catches a basis mismatch when [res] and [glb2]
+             diverge after zero erasure ([[u; v] ⊑ v], [[u; B(1)] ⊑ v], [u = 0]). Omitting
+             [apply_dim_constraint ~source:Res] on the solved branch drops no check: for a concrete
+             solution [unify_dim] checked [constr2] immediately and any [res] below [d_min] then
+             fails [res ⊑ opnd]; for an open [Concat] solution or [res], [apply_dim_constraint]
+             returns [constr2] unchecked anyway (a pre-existing limitation: [solve_inequalities]
+             discards a re-emitted [Dim_constr] on an open [Concat]). The merge remains incomplete:
+             when the attempt solves [opnd_v] to a non-top value violating the bounds (e.g. [4 ⊑ v],
+             [[v; 1] ⊑ v] -> [v = 3]), the re-checked inequality refuses it rather than searching
+             for another solution. The attempt's module-level effects (a use-site mark shared across
+             a [Var = Var] merge, say) go with its environment: put back on a refusal, and on a
+             postponement, which drops [env'] (gh-ocannl-2129). *)
           let merge_by_equality () =
             let saved = capture_globals () in
+            let incoming = Dim_ineq { res; opnd; from_ = Sexp.List []; origin } in
             match
               try `Ok (unify_dim ~stage origin (res, glb2) env) with Shape_error _ -> `Failed
             with
@@ -5218,10 +5225,14 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
                 demote ()
             | `Ok (more, env') ->
                 if is_stage4_up stage then
-                  commit ~glb:glb2 ~extra:(Dim_eq { d1 = opnd; d2 = glb2; origin } :: more) env'
+                  match find_dim env'.dim_env opnd_v with
+                  | Some (Solved_dim _) -> (incoming :: more, env')
+                  | Some (Bounds_dim _) ->
+                      commit ~glb:glb2 ~extra:(Dim_eq { d1 = opnd; d2 = glb2; origin } :: more) env'
+                  | None -> assert false
                 else (
                   (Restore.globals [@alert "-session_boundary"]) saved;
-                  ([ Dim_ineq { res; opnd; from_ = Sexp.List []; origin } ], env))
+                  ([ incoming ], env))
           in
           match (res, glb2) with
           | Dim _, Dim _ when equal_dim res glb2 ->
