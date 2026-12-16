@@ -35,6 +35,43 @@ let compile ?(flags = []) ~compiler ~include_dirs code =
         [ source; output; Stdlib.Filename.chop_suffix source ".ml" ^ ".cmi" ]
         ~f:(fun path -> if Stdlib.Sys.file_exists path then Stdlib.Sys.remove path))
 
+(* Compile a real preprocessed frontend module with an appended in-file probe (gh-ocannl-2876).
+   Workspace interfaces come from the declared [%{lib:...}] include directories (staged inside the
+   copy sandbox), while external opam library directories come from the absolute paths recorded in
+   each module's [.cmt] load path. *)
+let load_in_file_target ~include_dirs ~pp_file ~cmt_file =
+  let is_external_dir dir = (not (String.is_empty dir)) && not (Stdlib.Filename.is_relative dir) in
+  let infos = Cmt_format.read_cmt cmt_file in
+  let visible = include_dirs @ List.filter infos.cmt_loadpath.visible ~f:is_external_dir in
+  let hidden = List.filter infos.cmt_loadpath.hidden ~f:is_external_dir in
+  (* [Pparse.parse_implementation] reads a marshalled [.pp.ml] without unlinking it;
+     [Pparse.read_ast] deletes its input file. *)
+  let base_ast = Pparse.parse_implementation ~tool_name:"shape_private_compile_control" pp_file in
+  (base_ast, visible, hidden)
+
+let compile_in_file ~flags ~compiler (base_ast, visible, hidden) probe_code =
+  let source = Stdlib.Filename.temp_file "shape_in_file_control" ".pp.ml" in
+  let output = Stdlib.Filename.chop_suffix source ".pp.ml" ^ ".cmo" in
+  let cmi = Stdlib.Filename.chop_suffix source ".pp.ml" ^ ".cmi" in
+  Exn.protect
+    ~f:(fun () ->
+      let lexbuf = Lexing.from_string probe_code in
+      Lexing.set_filename lexbuf "<in-file-probe>";
+      let probe_ast = Parse.implementation lexbuf in
+      Pparse.write_ast Pparse.Structure source (base_ast @ probe_ast);
+      let ((status, _, _) as child) =
+        Fresh_process.run ~exe:compiler
+          ([ "-color"; "never"; "-w"; "-a"; "-no-alias-deps"; "-opaque"; "-open"; "Ocannl_tensor" ]
+          @ flags
+          @ List.concat_map visible ~f:(fun dir -> [ "-I"; dir ])
+          @ List.concat_map hidden ~f:(fun dir -> [ "-H"; dir ])
+          @ [ "-c"; "-o"; output; "-impl"; source ])
+      in
+      (status, Fresh_process.output child))
+    ~finally:(fun () ->
+      List.iter [ source; output; cmi ] ~f:(fun path ->
+          if Stdlib.Sys.file_exists path then Stdlib.Sys.remove path))
+
 (* The words of the log's text, punctuation and quoting dropped: how a release delimits a name is
    presentation (gh-ocannl-1223). *)
 let words text =
@@ -71,10 +108,16 @@ let () =
     |> String.split_on_chars ~on:[ ' '; '\t' ]
     |> List.filter ~f:(Fn.non String.is_empty)
   in
+  let row_pp = Stdlib.Sys.argv.(3) in
+  let row_cmt = Stdlib.Sys.argv.(4) in
+  let shape_pp = Stdlib.Sys.argv.(5) in
+  let shape_cmt = Stdlib.Sys.argv.(6) in
+  let tensor_pp = Stdlib.Sys.argv.(7) in
+  let tensor_cmt = Stdlib.Sys.argv.(8) in
   (* The directories of the interfaces the snippets reach: Shape's own, Ir's (for the capture
      reference's [variable_ref] and a step's projections), and Base's for field types. *)
   let include_dirs =
-    List.map (List.drop (Array.to_list Stdlib.Sys.argv) 3) ~f:Stdlib.Filename.dirname
+    List.map (List.drop (Array.to_list Stdlib.Sys.argv) 9) ~f:Stdlib.Filename.dirname
   in
   let positive, positive_log =
     compile ~compiler ~include_dirs
@@ -314,12 +357,75 @@ let () =
       ("Row", "drop_symbol_roles");
       ("Row", "commit_symbol_roles");
       ("Row", "retire_closed_variables");
+      ("Shape", "unsafe_reinitialize");
+      ("Shape.Checkpoint", "rewind");
     ]
     ~f:(fun (m, writer) ->
       rejected ~flags:frontend
         (Printf.sprintf "an unwaived %s.%s is refused by the frontend's alert" m writer)
         (Printf.sprintf "let alias = Ocannl_tensor.%s.%s\n" m writer)
-        [ "alert"; "session_boundary"; "Ocannl_tensor"; m; writer ]);
+        ([ "alert"; "session_boundary"; "Ocannl_tensor" ] @ String.split m ~on:'.' @ [ writer ]));
+  (* gh-ocannl-2876: in-file later callers of internal and nested raw boundaries are refused against
+     the real preprocessed frontend modules, while explicitly waived references compile. *)
+  let in_file_ok name target probe =
+    let status, log = compile_in_file ~flags:frontend ~compiler target probe in
+    let ok = Poly.equal status (Unix.WEXITED 0) in
+    if not ok then eprintf "%s:\n%s\n" name log;
+    p name ok
+  in
+  let in_file_rejected name target probe expected =
+    let status, log = compile_in_file ~flags:frontend ~compiler target probe in
+    let ok = Poly.equal status (Unix.WEXITED 2) && contains_run log ("Error" :: expected) in
+    if not ok then eprintf "%s:\n%s\n" name log;
+    p name ok
+  in
+  let shape_target = load_in_file_target ~include_dirs ~pp_file:shape_pp ~cmt_file:shape_cmt in
+  in_file_ok "in-file waived references to Shape's internal boundaries compile" shape_target
+    "let _w1 = (close_session [@alert \"-session_boundary\"])\n\
+     let _w2 = (restore_after_check [@alert \"-session_boundary\"])\n\
+     let _w3 = (Checkpoint.rewind [@alert \"-session_boundary\"])\n";
+  in_file_rejected "an in-file unwaived Shape close_session is refused by the frontend's alert"
+    shape_target "let _bad = close_session\n"
+    [ "alert"; "session_boundary"; "close_session" ];
+  in_file_rejected
+    "an in-file unwaived Shape restore_after_check is refused by the frontend's alert" shape_target
+    "let _bad = restore_after_check\n"
+    [ "alert"; "session_boundary"; "restore_after_check" ];
+  in_file_rejected "an in-file unwaived Shape Checkpoint.rewind is refused by the frontend's alert"
+    shape_target "let _bad = Checkpoint.rewind\n"
+    [ "alert"; "session_boundary"; "Checkpoint"; "rewind" ];
+  in_file_rejected "Shape Scheme.restore_after_check is no longer bound outside Boundary"
+    shape_target "let _bad = Scheme.restore_after_check\n"
+    [ "Unbound"; "value"; "Scheme"; "restore_after_check" ];
+  let tensor_target = load_in_file_target ~include_dirs ~pp_file:tensor_pp ~cmt_file:tensor_cmt in
+  in_file_ok "in-file waived references to Tensor's internal boundaries compile" tensor_target
+    "let _w1 = (Boundary.record_checkpoint [@alert \"-session_boundary\"])\n\
+     let _w2 = (Boundary.restore_checkpoint [@alert \"-session_boundary\"])\n";
+  in_file_rejected
+    "an in-file unwaived Tensor Boundary.record_checkpoint is refused by the frontend's alert"
+    tensor_target "let _bad = Boundary.record_checkpoint\n"
+    [ "alert"; "session_boundary"; "Boundary"; "record_checkpoint" ];
+  in_file_rejected
+    "an in-file unwaived Tensor Boundary.restore_checkpoint is refused by the frontend's alert"
+    tensor_target "let _bad = Boundary.restore_checkpoint\n"
+    [ "alert"; "session_boundary"; "Boundary"; "restore_checkpoint" ];
+  in_file_rejected "bare Tensor record_checkpoint is unbound outside Boundary" tensor_target
+    "let _bad = record_checkpoint\n"
+    [ "Unbound"; "value"; "record_checkpoint" ];
+  in_file_rejected "bare Tensor restore_checkpoint is unbound outside Boundary" tensor_target
+    "let _bad = restore_checkpoint\n"
+    [ "Unbound"; "value"; "restore_checkpoint" ];
+  let row_target = load_in_file_target ~include_dirs ~pp_file:row_pp ~cmt_file:row_cmt in
+  in_file_ok "in-file waived references to Row's boundaries compile" row_target
+    "let _w1 = (Restore.globals [@alert \"-session_boundary\"])\n\
+     let _w2 = (retire_closed_variables [@alert \"-session_boundary\"])\n";
+  in_file_rejected "an in-file unwaived Row Restore.globals is refused by the frontend's alert"
+    row_target "let _bad = Restore.globals\n"
+    [ "alert"; "session_boundary"; "Restore"; "globals" ];
+  in_file_rejected
+    "an in-file unwaived Row retire_closed_variables is refused by the frontend's alert" row_target
+    "let _bad = retire_closed_variables\n"
+    [ "alert"; "session_boundary"; "retire_closed_variables" ];
   (* The node registry and the session hooks are reached only through Tnode's named functions. *)
   List.iter [ "registry"; "prec_write_hook"; "session_gate"; "validity_check" ] ~f:(fun hidden ->
       rejected

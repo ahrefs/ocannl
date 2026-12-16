@@ -1049,16 +1049,28 @@ files.
   `ocannl_tensor` (`tensor/frontend_alert_flags.sexp`; the root `dune` silences it elsewhere): a
   boundary waives it on its definition (`[@@alert "-session_boundary"]`) or at the reference, and an
   ordinary writer reaching for an uncounted write does not compile
-  (`shape_private_compile_control`). A raw boundary defined in these files (`Row`'s three and
-  `Restore.globals`, `Shape.close_session`, `unsafe_reinitialize`, `Checkpoint.rewind`,
-  `restore_after_check`, `Tensor.record_checkpoint`, `restore_checkpoint`) is re-bound right after
-  its definition through an `include` of a signature carrying the alert, so the file's own later
-  callers need the waiver too; a new one is sealed the same way. Writes outside the cells that open work makes (a capture reference's binding, a node's
-  precision through `Tnode.set_prec_write_hook`, a refused rank edge) call `Session.note_mutation`.
+  (`shape_private_compile_control`). Every raw boundary of a frontend module lives exclusively
+  inside one sealed `module Boundary : sig ... end = struct [@@@alert "-session_boundary"] ... end`
+  submodule declared before its first in-file caller, with `[@@alert session_boundary ...]` on every
+  exported member (gh-ocannl-2876): `Row.Boundary` (`commit_symbol_roles`, `drop_symbol_roles`,
+  `restore_globals`, `retire_closed_variables`, nested `Restore.globals`), `Shape.Boundary`
+  (`close_session`, `unsafe_reinitialize`, `restore_after_check`, nested `Checkpoint` over
+  `Checkpoint_data` with alerted `rewind`), and `Tensor.Boundary` (`record_checkpoint`,
+  `restore_checkpoint`, `restore_roots`, `with_hidden_forward_roots`, `restore_random_seed`,
+  `reset_session`). `Row` and `Shape` immediately `include Boundary` (which requires no waiver and
+  preserves every member's alert for later in-file callers and `.mli` exports); `Tensor` qualifies
+  callers through `Boundary.*` without an `include`. No unalerted binding exists before `Boundary`
+  and no direct `Session.set_at_boundary`/`Session.restore` call appears outside it, so deleting a
+  signature member or `include Boundary` fails compilation rather than reopening an uncounted write;
+  a new boundary goes into its file's `Boundary` submodule. Writes outside the cells that open work
+  makes (a capture reference's binding, a node's precision through `Tnode.set_prec_write_hook`, a
+  refused rank edge) call `Session.note_mutation`.
   What no type holds: state declared as a plain `ref` of these modules is neither counted nor
-  captured, so new session state must be a cell; plain refs are what is NOT session state (fresh-id
-  counters, a solver pass's transient flags and trial log, test switches, work counters, trace
-  scratch, registries rewinds extend), each saying so in a comment.
+  captured, so new session state must be a cell; whether a waiving call or `Boundary` definition
+  really is a commit, reset, rewind or scoped restore is the waiver's claim, which review reads; and
+  plain refs are what is NOT session state (fresh-id counters, a solver pass's transient flags and
+  trial log, test switches, work counters, trace scratch, registries rewinds extend), each saying so
+  in a comment.
 - Explicit checkpoints (gh-ocannl-903) snapshot the open frontier; their completeness is held two
   ways. Module-level state: `Session.capture` takes every cell of a layer, by construction; `Row`
   adds its trial index and log, `Tensor` the open nodes' tail, each in a record its restore
