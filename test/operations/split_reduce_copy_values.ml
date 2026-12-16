@@ -68,6 +68,15 @@ let run_twice ~name opt ~x ~y =
   let got2 = Context.get_values ctx2 y in
   (got1, got2)
 
+let remedy_phrase = "apply Split_reduce before materializing Unroll or Partition"
+
+let is_copy_refusal = function
+  | Error (check, detail) ->
+      String.equal check "Schedule.apply"
+      && String.is_substring detail ~substring:"2 copies"
+      && String.is_substring detail ~substring:remedy_phrase
+  | Ok _ -> false
+
 let is_partials (tn : Tn.t) = List.mem tn.Tn.label "partials" ~equal:String.equal
 
 (* 1. Unscheduled baseline matches the independent exact reference. *)
@@ -114,16 +123,42 @@ let () =
       p_close "nested Unroll then Split_reduce produces no wrong executed value" got want1
         ~tol:exact_tol);
   p "nested Unroll then Split_reduce refuses as Illegal_schedule naming copy count and remedy"
-    (match outcome with
-    | Error (check, detail) ->
-        String.equal check "Schedule.apply"
-        && String.is_substring detail ~substring:"2 copies"
-        && String.is_substring detail ~substring:"before"
-    | Ok _ -> false);
+    (is_copy_refusal outcome);
   p "nested Unroll then Split_reduce refusal leaves placements and traced_store unchanged"
     (String.equal (fst before) (fst after) && List.equal String.equal (snd before) (snd after));
   p "op_legality reports Op_illegal on nested Unroll then Split_reduce"
-    (match Sched.op_legality unrolled sr_op with Sched.Op_illegal _ -> true | _ -> false)
+    (match Sched.op_legality unrolled sr_op with Sched.Op_illegal _ -> true | _ -> false);
+  (* Same composition applied in one schedule chain (no intermediate simplify/CSE). *)
+  let opt_chain, y_c, x_c, j_c, k_c =
+    make_program ~top_j:false ~first_id:285125 "srcv_nested_chain"
+  in
+  let sr_c, _, _, _ = Sched.split_reduce ~axis:k_c ~target:y_c ~num_blocks:2 in
+  let before_c = snapshot opt_chain in
+  let chain_outcome =
+    match
+      Sched.apply_classified [ Sched.Unroll { axis = j_c; materialize = true }; sr_c ] opt_chain
+    with
+    | accepted -> Ok accepted
+    | exception Outcome.Cause_at (Outcome.Transform, Outcome.Illegal_schedule { check; detail }) ->
+        Error (check, detail)
+  in
+  let after_c = snapshot opt_chain in
+  (match chain_outcome with
+  | Error _ -> p "single-chain [Unroll; Split_reduce] produces no wrong executed value" true
+  | Ok accepted ->
+      let got = run_once ~name:"srcv_nested_chain_bad" accepted ~x:x_c ~y:y_c in
+      Stdio.eprintf
+        "single-chain [Unroll; Split_reduce] unexpectedly accepted; executed values (not part of \
+         the golden): %s\n\
+         %!"
+        (Sexp.to_string (Array.sexp_of_t Float.sexp_of_t got));
+      p_close "single-chain [Unroll; Split_reduce] produces no wrong executed value" got want1
+        ~tol:exact_tol);
+  p "single-chain [Unroll; Split_reduce] refuses as Illegal_schedule naming copy count and remedy"
+    (is_copy_refusal chain_outcome);
+  p "single-chain [Unroll; Split_reduce] refusal leaves placements and traced_store unchanged"
+    (String.equal (fst before_c) (fst after_c)
+    && List.equal String.equal (snd before_c) (snd after_c))
 
 (* 4. Remedy order: Split_reduce before materializing Unroll applies and matches across two runs. *)
 let () =
@@ -156,12 +191,7 @@ let () =
   in
   let after = snapshot partitioned in
   p "nested Partition then Split_reduce refuses as Illegal_schedule naming copy count and remedy"
-    (match outcome with
-    | Error (check, detail) ->
-        String.equal check "Schedule.apply"
-        && String.is_substring detail ~substring:"2 copies"
-        && String.is_substring detail ~substring:"before"
-    | Ok _ -> false);
+    (is_copy_refusal outcome);
   p "nested Partition then Split_reduce refusal leaves placements and traced_store unchanged"
     (String.equal (fst before) (fst after) && List.equal String.equal (snd before) (snd after));
   p "op_legality reports Op_illegal on nested Partition then Split_reduce"
@@ -169,6 +199,26 @@ let () =
   p_empty "split_reduce_hoist returns empty on nested Partition then Split_reduce"
     ~over:(loop_sites partitioned.LL.llc)
     (Sched.split_reduce_hoist partitioned sr_op);
+  let opt_pc, y_pc, _x_pc, j_pc, k_pc =
+    make_program ~top_j:false ~first_id:285145 "srcv_part_chain"
+  in
+  let part_pc, _ = Sched.partition ~axis:j_pc ~breakpoints:[ 1 ] in
+  let sr_pc, _, _, _ = Sched.split_reduce ~axis:k_pc ~target:y_pc ~num_blocks:2 in
+  let before_pc = snapshot opt_pc in
+  let pc_outcome =
+    match Sched.apply_classified [ part_pc; sr_pc ] opt_pc with
+    | accepted -> Ok accepted
+    | exception Outcome.Cause_at (Outcome.Transform, Outcome.Illegal_schedule { check; detail }) ->
+        Error (check, detail)
+  in
+  let after_pc = snapshot opt_pc in
+  p
+    "single-chain [Partition; Split_reduce] refuses as Illegal_schedule naming copy count and \
+     remedy"
+    (is_copy_refusal pc_outcome);
+  p "single-chain [Partition; Split_reduce] refusal leaves placements and traced_store unchanged"
+    (String.equal (fst before_pc) (fst after_pc)
+    && List.equal String.equal (snd before_pc) (snd after_pc));
   let opt2, y2, x2, j2, k2 = make_program ~top_j:false ~first_id:285150 "srcv_part_remedy" in
   let sr_op2, _, _, _ = Sched.split_reduce ~axis:k2 ~target:y2 ~num_blocks:2 in
   let part_op2, _ = Sched.partition ~axis:j2 ~breakpoints:[ 1 ] in
@@ -208,4 +258,33 @@ let () =
   p_close "top-level Unroll then Split_reduce matches exact reference on run 1" got1 want1
     ~tol:exact_tol;
   p_close "top-level Unroll then Split_reduce matches exact reference on run 2" got2 want2
-    ~tol:exact_tol
+    ~tol:exact_tol;
+  (* Same top-level control as a single schedule chain. *)
+  let opt_tc, y_tc, x_tc, j_tc, k_tc =
+    make_program ~top_j:true ~first_id:285170 "srcv_toplevel_chain"
+  in
+  let sr_tc, block_tc, _, combine_tc = Sched.split_reduce ~axis:k_tc ~target:y_tc ~num_blocks:2 in
+  let combine_i_tc = List.hd_exn combine_tc in
+  let split_tc =
+    Sched.apply_classified [ Sched.Unroll { axis = j_tc; materialize = true }; sr_tc ] opt_tc
+  in
+  let partials_tc = List.count (Hashtbl.keys split_tc.LL.traced_store) ~f:is_partials in
+  let first_sibling_tc =
+    match LL.flat_lines [ split_tc.LL.llc ] with
+    | [ pass1; combine; second ] ->
+        count_loops block_tc pass1 = 1
+        && count_loops k_tc pass1 = 0
+        && count_loops combine_i_tc combine = 1
+        && count_loops block_tc combine = 0
+        && count_loops k_tc combine = 0
+        && count_loops k_tc second = 1
+        && count_loops block_tc second = 0
+    | _ -> false
+  in
+  p "single-chain top-level [Unroll; Split_reduce] splits the first sibling and keeps the second"
+    (first_sibling_tc && partials_tc = 1);
+  let got1_tc, got2_tc = run_twice ~name:"srcv_toplevel_chain" split_tc ~x:x_tc ~y:y_tc in
+  p_close "single-chain top-level [Unroll; Split_reduce] matches exact reference on run 1" got1_tc
+    want1 ~tol:exact_tol;
+  p_close "single-chain top-level [Unroll; Split_reduce] matches exact reference on run 2" got2_tc
+    want2 ~tol:exact_tol

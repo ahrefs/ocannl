@@ -21,7 +21,7 @@ module Sched = Ir.Schedule
 module Outcome = Ir.Schedule_outcome
 open Verdict.Claims
 
-let is_tile (tn : Tn.t) = String.equal tn.Tn.namespace "tile"
+let is_tile (tn : Tn.t) = String.equal tn.Tn.namespace Sched.tile_namespace
 
 let snapshot (opt : LL.optimized) =
   ( Sexp.to_string (Tn.Placements.sexp_of_t opt.LL.optimize_ctx.placements),
@@ -78,7 +78,8 @@ let refuses_cleanly ~what ~bracket_id (opt : LL.optimized) op =
     (Option.exists refusal ~f:(fun (check, d) ->
          String.equal check "Schedule.apply"
          && String.is_substring d ~substring:"2 copies"
-         && String.is_substring d ~substring:"before"));
+         && String.is_substring d
+              ~substring:"apply Split_reduce before materializing Unroll or Partition"));
   p (what ^ ": the placements table is unchanged") (String.equal (fst before) (fst after));
   p (what ^ ": the traced store is unchanged") (List.equal String.equal (snd before) (snd after));
   p
