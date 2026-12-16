@@ -44,12 +44,13 @@ let named name (comp : Asgns.comp) : Asgns.comp =
 
 let is_store (io : SC.cache_io) = match io.op with SC.Store -> true | SC.Lookup -> false
 let is_lookup (io : SC.cache_io) = not (is_store io)
-let of_kind kind ios = List.filter ios ~f:(fun io -> String.equal (Cache_plant.store_kind io) kind)
-let schedule_ios ios = of_kind "schedule" ios
-let placement_ios ios = of_kind "placement" ios
-let schedule_lookups ios = List.filter (schedule_ios ios) ~f:is_lookup
+let schedule_stores ios = List.filter (Cache_plant.of_kind `Schedule ios) ~f:is_store
+let schedule_lookups ios = List.filter (Cache_plant.of_kind `Schedule ios) ~f:is_lookup
+let placement_stores ios = List.filter (Cache_plant.of_kind `Placement ios) ~f:is_store
+let placement_lookups ios = List.filter (Cache_plant.of_kind `Placement ios) ~f:is_lookup
 let has_schedule_lookup ios = not (List.is_empty (schedule_lookups ios))
-let has_schedule_store ios = List.exists (schedule_ios ios) ~f:is_store
+let has_schedule_store ios = not (List.is_empty (schedule_stores ios))
+let has_placement_store ios = not (List.is_empty (placement_stores ios))
 
 let key_timing_component key =
   (* The Device component is always ["-d"] plus 32 hex chars, immediately followed by ["-t"]. *)
@@ -216,7 +217,7 @@ let () =
   in
   let warm1 = run_search ~policy:policy_a ~tag:"leg1_warm" ~measure:(fun _ -> 1.0) comp_codegen in
   Cache_plant.unless_unkeyed_or_refused ~identity:cold1.identity
-    (schedule_ios cold1.ios @ schedule_lookups lookup1_ios)
+    (schedule_stores cold1.ios @ schedule_lookups lookup1_ios)
     "autotune codegen flip: hook fired and filename/entry agree on initial codegen tag"
     (!cold1_hook_fired
     && (not (List.is_empty cold1.windows))
@@ -228,7 +229,7 @@ let () =
     | None -> false);
   Cache_plant.unless_unkeyed_or_refused
     ~identity:(cold1.identity && warm1.identity)
-    (schedule_ios cold1.ios @ schedule_lookups warm1.ios)
+    (schedule_stores cold1.ios @ schedule_lookups warm1.ios)
     "autotune codegen flip: warm tune replays under the initial regime" (replayed warm1.report);
 
   (* --- Leg 2: Autotune.tune store-time numerics check (monotonic A -> B mid-search flip) --- *)
@@ -279,7 +280,7 @@ let () =
      attempts for [not_every_store_refused]. *)
   let cold3_second = run_placements ~policy:policy_a ~measure:(fun _ -> 1.0) c2 comp_placement_2 in
   Cache_plant.unless_unkeyed_or_refused ~identity:cold3.identity
-    (placement_ios cold3.ios @ placement_ios lookup3_ios)
+    (placement_stores cold3.ios @ placement_lookups lookup3_ios)
     "placement store flip: on_ship fired and filename/entry agree on initial codegen tag"
     (!on_ship_fired
     && (not (List.is_empty cold3.windows))
@@ -290,7 +291,7 @@ let () =
         && String.is_substring key ~substring:("-c" ^ entry.SC.codegen ^ "-")
     | None -> false);
   Cache_plant.unless_unkeyed_or_refused ~identity:cold3.identity
-    (placement_ios cold3.ios @ placement_ios lookup3_ios)
+    (placement_stores cold3.ios @ placement_lookups lookup3_ios)
     "placement store flip: filename key and stored entry agree on initial numerics tag"
     (match leg3_key_and_entry with
     | Some (key, entry) ->
@@ -298,7 +299,7 @@ let () =
         && String.is_substring key ~substring:("-n" ^ entry.SC.numerics ^ "-")
     | None -> false);
   Cache_plant.unless_unkeyed_or_refused ~identity:cold3.identity
-    (placement_ios cold3.ios @ placement_ios lookup3_ios)
+    (placement_stores cold3.ios @ placement_lookups lookup3_ios)
     "placement store flip: filename key and stored entry agree on initial objective tag"
     (match leg3_key_and_entry with
     | Some (key, entry) -> (
@@ -310,13 +311,21 @@ let () =
     | None -> false);
   Cache_plant.unless_unkeyed_or_refused
     ~identity:(cold3.identity && warm3.identity)
-    (placement_ios cold3.ios @ placement_ios warm3.ios)
+    (placement_stores cold3.ios @ placement_lookups warm3.ios)
     "placement store flip: warm tune_placements replays under the initial regime"
     warm3.shipped.Train.ship_replayed;
 
-  (* Covers both the schedule-store group (cold1 + cold3 + cold3_second) and the placement-store
-     group (cold3 + cold3_second), each with >= 2 independent attempts in [cache_dir]. *)
+  (* Judge schedule and placement stores independently, and require both keyed placement runs to
+     attempt a placement store so a dropped singleton group cannot hide behind schedule stores. *)
+  Cache_plant.unless_unkeyed
+    ~identity:(cold3.identity && cold3_second.identity)
+    "placement stores: both keyed placement runs attempted a placement store"
+    (has_placement_store cold3.ios && has_placement_store cold3_second.ios);
   Cache_plant.not_every_store_refused
-    ~expected:(cold1.identity && cold3.identity && cold3_second.identity)
-    "stores: not every schedule or placement store attempted was refused"
-    (cold1.ios @ cold3.ios @ cold3_second.ios)
+    ~expected:(cold1.identity && cold3.identity)
+    "schedule stores: not every schedule store attempted was refused"
+    (schedule_stores (cold1.ios @ cold3.ios @ cold3_second.ios));
+  Cache_plant.not_every_store_refused
+    ~expected:(cold3.identity && cold3_second.identity)
+    "placement stores: not every placement store attempted was refused"
+    (placement_stores (cold3.ios @ cold3_second.ios))
