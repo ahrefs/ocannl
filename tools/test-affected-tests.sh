@@ -3945,6 +3945,14 @@ if harness_leg 'targets-out and slow- alias backends'; then
   (alias slow-none_only)
   (alias slow-tune_ship_arm)))
 (rule
+ ; ocannl-backend: cc -- combined with alias stanza deps below
+ (alias slow-rule_plus_alias)
+ (action (run %{exe:ship_arm_runner.exe})))
+(alias
+ (name slow-rule_plus_alias)
+ (deps
+  (alias slow-multi_gpu)))
+(rule
  (alias slow-undeclared)
  (action (run %{exe:ship_arm_runner.exe})))
 (rule
@@ -3986,6 +3994,7 @@ DUNE
     @tests/slow-multi_gpu
     @tests/slow-none_only
     @tests/slow-rule_beats_exe
+    @tests/slow-rule_plus_alias
     @tests/slow-tune_ship_arm
     @tests/slow-two_rule
     @tests/slow-undeclared
@@ -4007,6 +4016,7 @@ affected: slow: @tests/slow-link_only_any: any
 affected: slow: @tests/slow-multi_gpu: cuda,hip
 affected: slow: @tests/slow-none_only: none
 affected: slow: @tests/slow-rule_beats_exe: metal
+affected: slow: @tests/slow-rule_plus_alias: cc,cuda,hip
 affected: slow: @tests/slow-tune_ship_arm: any
 affected: slow: @tests/slow-two_rule: multidev_cc
 affected: slow: @tests/slow-undeclared: unknown
@@ -4033,19 +4043,32 @@ WANT
       "exit $rc; file: $(cat "$tfile" 2>&1)"
   fi
 
-  # 3. Existing regular file is replaced atomically; relative path works through test-run.sh affected.
+  # 3. Existing regular file is replaced atomically; relative path works through test-run.sh affected
+  #    including when --targets-out immediately follows --since.
   caller_sub=$TMP/ts-caller-sub
   mkdir -p "$caller_sub" || exit 2
   printf 'stale-content\n' >"$caller_sub/rel.targets"
   rc=0
   (cd "$caller_sub" && "$repo/tools/test-run.sh" affected --targets-out rel.targets HEAD) >"$out" 2>"$err" || rc=$?
+  rel_ok=1
   if [ "$rc" = 0 ] && cmp -s "$TMP/ts-base-out" "$out" &&
      grep -v '^#' "$caller_sub/rel.targets" | cmp -s - "$TMP/ts-want-direct" &&
      [ ! -e "$repo/rel.targets" ]; then
-    report 0 'test-run.sh affected resolves relative --targets-out from caller cwd and replaces an existing regular file'
+    rc=0
+    (cd "$caller_sub" && "$repo/tools/test-run.sh" affected --since --targets-out rel-since.targets HEAD) >"$out" 2>"$err" || rc=$?
+    if [ "$rc" != 0 ] || ! cmp -s "$TMP/ts-base-out" "$out" ||
+       ! grep -v '^#' "$caller_sub/rel-since.targets" | cmp -s - "$TMP/ts-want-direct" ||
+       [ -e "$repo/rel-since.targets" ]; then
+      rel_ok=0
+    fi
   else
-    report 1 'test-run.sh affected resolves relative --targets-out from caller cwd and replaces an existing regular file' \
-      "exit $rc; file: $(cat "$caller_sub/rel.targets" 2>&1); stderr: $(tail -n 5 "$err" | tr '\n' '|')"
+    rel_ok=0
+  fi
+  if [ "$rel_ok" = 1 ]; then
+    report 0 'test-run.sh affected resolves relative --targets-out from caller cwd (also after --since) and replaces an existing regular file'
+  else
+    report 1 'test-run.sh affected resolves relative --targets-out from caller cwd (also after --since) and replaces an existing regular file' \
+      "exit $rc; file: $(cat "$caller_sub/rel.targets" "$caller_sub/rel-since.targets" 2>&1); stderr: $(tail -n 5 "$err" | tr '\n' '|')"
   fi
 
   # 4. --referenced-only omits link-only slow- aliases from both stdout and slow- stderr lines.

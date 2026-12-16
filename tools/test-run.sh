@@ -5176,7 +5176,7 @@ case $sub in
             *) aff_v=$caller_pwd/$aff_v ;;
           esac
           aff_args+=("--targets-out=$aff_v"); shift ;;
-        --why | --since)
+        --why)
           if [ $# -ge 2 ]; then aff_args+=("$1" "$2"); shift 2
           else aff_args+=("$1"); shift; fi ;;
         *) aff_args+=("$1"); shift ;;

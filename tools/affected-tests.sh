@@ -6604,23 +6604,20 @@ sub alias_backend {
   my $stanzas = $backend_by_dir{$dir} // [];
   my @rules = grep { $_->{kind} eq "rule" && grep { $_ eq $alias } rule_aliases($_) } @$stanzas;
   my @decls;
-  if (@rules) {
-    for my $r (@rules) {
-      my $d = stanza_backend_decl($r);
-      return $alias_backend_cache{$key} = "unknown" if defined $d && !ref $d && $d eq "bad";
-      if (defined $d) { push @decls, $d; next }
-      my @diff_paths = diff_rule_targets($r);
-      return $alias_backend_cache{$key} = "unknown" unless @diff_paths;
-      my %dp = map { $_ => 1 } @diff_paths;
-      my @prods = grep { $_->{kind} eq "rule" && grep { $dp{$_} } rule_targets($_) } @$stanzas;
-      return $alias_backend_cache{$key} = "unknown" unless @prods;
-      for my $pr (@prods) {
-        my $pd = stanza_backend_decl($pr);
-        return $alias_backend_cache{$key} = "unknown" if !defined $pd || (!ref $pd && $pd eq "bad");
-        push @decls, $pd;
-      }
+  for my $r (@rules) {
+    my $d = stanza_backend_decl($r);
+    return $alias_backend_cache{$key} = "unknown" if defined $d && !ref $d && $d eq "bad";
+    if (defined $d) { push @decls, $d; next }
+    my @diff_paths = diff_rule_targets($r);
+    return $alias_backend_cache{$key} = "unknown" unless @diff_paths;
+    my %dp = map { $_ => 1 } @diff_paths;
+    my @prods = grep { $_->{kind} eq "rule" && grep { $dp{$_} } rule_targets($_) } @$stanzas;
+    return $alias_backend_cache{$key} = "unknown" unless @prods;
+    for my $pr (@prods) {
+      my $pd = stanza_backend_decl($pr);
+      return $alias_backend_cache{$key} = "unknown" if !defined $pd || (!ref $pd && $pd eq "bad");
+      push @decls, $pd;
     }
-    return $alias_backend_cache{$key} = combine_backend_decls(@decls);
   }
   my @al_stanzas = grep {
     $_->{kind} eq "alias" && grep { !ref && $_ eq $alias } @{dfield($_->{x}, "name") // []}
@@ -6640,7 +6637,6 @@ sub alias_backend {
         }
       }
     }
-    return $alias_backend_cache{$key} = combine_backend_decls(@decls);
   }
   if ($alias =~ /^runtest-(.+)$/) {
     my $unit = $1;
@@ -6653,9 +6649,8 @@ sub alias_backend {
       return $alias_backend_cache{$key} = "unknown" if !defined $d || (!ref $d && $d eq "bad");
       push @decls, $d;
     }
-    return $alias_backend_cache{$key} = combine_backend_decls(@decls);
   }
-  return $alias_backend_cache{$key} = "unknown";
+  return $alias_backend_cache{$key} = combine_backend_decls(@decls);
 }
 
 my $n_all = 0;
