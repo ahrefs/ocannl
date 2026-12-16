@@ -3950,7 +3950,10 @@ type matmul_tree_ctx = {
   mt_is_gpu : bool;
   mt_is_cpu : bool;
   mt_limits : Ir.Backend_intf.hardware_limits;
+  mt_cpu_companions : string option Lazy.t;
+  mt_epilogue_cell_updates : int option Lazy.t;
   mt_shared_target : int list;
+  mt_fused : bool;
   mt_base_params : sketch_params;
 }
 
@@ -4493,6 +4496,480 @@ let matmul_gpu_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout)
                                 @ depth_twins))) )))
             @ [ (Family_decision.Geometry Lattice, lattice_child) ]))
 
+(* Whole-triple [Tile_mma] reads both operands in place over the full column extent: the stored B
+   orientation and [n = m_nj] reach the renderer as-is. *)
+let matmul_cpu_mma_whole_child (ctx : matmul_tree_ctx) ~lanes ~lanes_fit ~tb_in_place ~leaf :
+    family_child =
+  let site = ctx.mt_site in
+  let whole () =
+    decided_choice
+      (List.map [ 0; 64; 16 ] ~f:(fun bm ->
+           ( Family_decision.Row_block bm,
+             refute_unless
+               ([
+                  ( bm = 0 || divides bm site.m_ni,
+                    Printf.sprintf "bm=%d does not divide m=%d" bm site.m_ni );
+                ]
+               (* [bm > 0] splits the rows into pool-rendered Grid blocks — which needs at least two
+                  of them, or the Grid loop renders serially under a Grid label, like the packed
+                  shapes' guard. *)
+               @ (if bm > 0 && blocks_of site.m_ni bm < 2 then
+                    [
+                      ( false,
+                        Printf.sprintf "bm=%d gives %d row block(s); a Grid split needs at least 2"
+                          bm (blocks_of site.m_ni bm) );
+                    ]
+                  else [])
+               @
+               match (bm > 0, Lazy.force cpu_grid_rendering_disabled) with
+               | true, Some w -> [ (false, w) ]
+               | _ -> [])
+               (fun () -> leaf { ctx.mt_base_params with sk_mma = true; sk_bm = bm }) )))
+  in
+  refute_unless
+    [
+      (site.m_row_stride = 1, strided_row_in_place_witness site ~what:"the whole-triple form");
+      ( not (reads_rounded site),
+        "an operand is read rounded: only a pack's load nest can round it, and the whole-triple \
+         form reads both in place" );
+      ( not tb_in_place,
+        "stored B is transposed: whole-triple reads B in place, which the register tiling \
+         statically declines" );
+      ( lanes_fit site.m_nj,
+        Printf.sprintf "column extent n=%d is below one vector of lanes (%d)" site.m_nj lanes );
+    ]
+    (fun () ->
+      match site.m_tb with
+      | None ->
+          (* Per [m_tb]'s own contract, [None] means no role symbol occupies B's minor axis —
+             in-place reads inherit that layout and Tensorize's role check rejects every one of them
+             at candidate compile, deterministically. The packed forms stay available: a packing
+             Stage normalizes the layout. *)
+          Sspace.Refuted
+            "stored B has no role symbol on its minor axis: whole-triple reads B in place and \
+             cannot satisfy Tensorize's role check"
+      | Some _ ->
+          (* Every [bm] of the form keeps the [Workgroup] lane at [m_nj] beside its companions,
+             which take their per-nest geometry — valid on the fork-join model (gh-ocannl-1843) —
+             and the exclusion is the form's. *)
+          cpu_companion_exclusion ~what:"the whole-triple form's Workgroup lane"
+            (Lazy.force ctx.mt_cpu_companions) (fun () -> subt (fun () -> whole ())))
+
+(* Per-chunk privatized-bytes floor for the CPU packed Grid shapes ([C_syntax]'s
+   [per_chunk_private_bytes_cap], config [cc_grid_private_bytes_cap]): the known per-chunk locals of
+   a shape's row-block [Grid] body exceeding the cap make [parallel_grid_safe] decline the Grid
+   rendering — the candidate would be timed serially under a Grid label. The known locals are the
+   shape's in-kernel packed tiles ([tiles]) plus, under a grid-outermost shape, the [bm x bn]
+   accumulator fragment its contraction mints inside that body — by the loop order or the pad masks
+   ([cpu_pack_fragment_bytes], gh-ocannl-1793, gh-ocannl-1706) — the renderer's
+   [Grid_private_over_cap] sums the same locals ([cpu_pack_grid_chunk_bytes]; the plain [grid]
+   shape's pad-masked statement-site tile included, gh-ocannl-1856, which
+   test/operations/autotune_grid_record pins equal to the renderer's record). Other per-chunk locals
+   could still trip the cap at render; passing here is necessary, not sufficient (the routine's Grid
+   census and the decline diagnostics cover the rest). The renderer's own resolved cap, so the two
+   cannot disagree about it. *)
+let cpu_pack_over_chunk_cap site ~prec_bytes ~chunk_cap ~shape ~what p =
+  let tiles = cpu_pack_grid_chunk_tiles site ~shape ~prec_bytes p in
+  let bytes = cpu_pack_grid_chunk_bytes site ~shape ~prec_bytes p in
+  let fragment = bytes - tiles in
+  if bytes > chunk_cap then
+    let fragment_what () =
+      Printf.sprintf "the contracted %dx%d accumulator fragment" p.sk_bm
+        (if p.sk_bn = 0 then site.m_nj else p.sk_bn)
+    in
+    let what =
+      if fragment = 0 then Printf.sprintf "%s (%d bytes)" what bytes
+      else if tiles = 0 then Printf.sprintf "%s (%d bytes)" (fragment_what ()) bytes
+      else
+        Printf.sprintf "%s plus %s (%d + %d = %d bytes)" what (fragment_what ()) tiles fragment
+          bytes
+    in
+    Some
+      (Printf.sprintf
+         "%s exceeds the per-chunk privatization cap (%d, config cc_grid_private_bytes_cap)" what
+         chunk_cap)
+  else None
+
+(* Shared geometry menu for the CPU packed shapes: pre-judges the vector-lane legality floor and the
+   256 KiB stack/cache-economy footprint threshold per [(bm, bn, bk)], plus whether extents divide
+   outright ([full_div]) for shapes that read an operand in place. *)
+let cpu_pack_geometry_menu (ctx : matmul_tree_ctx) ~prec ~prec_bytes ~lanes ~lanes_fit =
+  let site = ctx.mt_site in
+  let pack_prec =
+    (* Per-operand storage precs may differ (only the compute precs are uniform); the schedule
+       builder normalizes back to [None] per [Stage] whose source already stores at the compute
+       precision. *)
+    if
+      Ir.Ops.equal_prec prec (operand_prec site site.m_a)
+      && Ir.Ops.equal_prec prec (operand_prec site site.m_b)
+    then None
+    else Some prec
+  in
+  let tile_bytes_cap = 256 * 1024 in
+  List.map
+    [ (64, 0, 64); (64, 0, 256); (128, 128, 128); (64, 128, 256); (16, 0, 16) ]
+    ~f:(fun (bm, bn, bk) ->
+      let bn_eff = if bn = 0 then site.m_nj else bn in
+      let tiles_bytes = ((bm * bk) + (bk * bn_eff)) * prec_bytes in
+      let verdict =
+        (* The packed micro-kernel's column extent is the B~ panel width — a legality floor. The
+           footprint threshold is search economy (roughly the L2 residency the blocking aims for —
+           an oversized tile still compiles, and a hoisted panel is not even a stack array), so it
+           excludes rather than refutes: a driver may lift it. *)
+        if not (lanes_fit bn_eff) then
+          Some
+            (`Refute
+               (Printf.sprintf "B~ panel width %d is below one vector of lanes (%d)" bn_eff lanes))
+        else if tiles_bytes > tile_bytes_cap then
+          Some
+            (`Exclude
+               (Printf.sprintf
+                  "packed tiles (%d bytes) exceed the %d-byte stack/cache-economy threshold \
+                   (heuristic, not a compiler limit)"
+                  tiles_bytes tile_bytes_cap))
+        else None
+      in
+      let full_div =
+        divides bm site.m_ni && (bn = 0 || divides bn site.m_nj) && divides bk site.m_nk
+      in
+      ( Family_decision.Geometry (Cpu_packed { g_bm = bm; g_bn = bn; g_bk = bk; g_tm = 0; g_tn = 0 }),
+        {
+          ctx.mt_base_params with
+          sk_mma = true;
+          sk_bm = bm;
+          sk_bn = bn;
+          sk_bk = bk;
+          sk_pack_prec = pack_prec;
+        },
+        verdict,
+        full_div,
+        tiles_bytes ))
+
+(* Cache-blocked packed composition ([cpu_mma_pack_sketch_schedule]; [bk > 0] selects it): [bn = 0]
+   = unsplit column panel. The packed tiles are function-scope stack arrays, so their combined
+   footprint is capped — which is also roughly the L2 residency the blocking aims for. Non-multiple
+   extents no longer gate the packed composition (gh-ocannl-485): both operands pack through
+   zero-fringe tiles, so the builder pads the axes to the block sizes and [Tensorize] masks the
+   edges. Shapes that read an operand in place cannot absorb a pad, so each geometry carries whether
+   the extents divide outright ([full_div]) and those shapes refute non-dividing geometries. *)
+let matmul_cpu_mma_packed (ctx : matmul_tree_ctx) ~prec ~lanes ~lanes_fit ~leaf () : family_tree =
+  let site = ctx.mt_site in
+  (* Packed tiles are minted at the COMPUTE precision (gh-ocannl-575: the widening folds into the
+     packing copy), so the footprint caps are judged in its element size — an f32 panel over fp16
+     storage is twice the storage bytes, and a pure-fp16 panel on a native target is half the f32
+     one. *)
+  let prec_bytes = Ir.Ops.prec_in_bytes prec in
+  let menu = cpu_pack_geometry_menu ctx ~prec ~prec_bytes ~lanes ~lanes_fit in
+  (* What refutes every Grid shape whatever its geometry: a configuration that renders Grid loops
+     serially. *)
+  let grid_refutation = Lazy.force cpu_grid_rendering_disabled in
+  (* Beside companions every Grid shape is excluded alike ({!cpu_companion_exclusion}); the payload
+     is the shape's own judgment, where the companions take {!cpu_companion_geometry}. *)
+  let companion_excluded child =
+    cpu_companion_exclusion ~what:"the packed Grid shape's row-block loop"
+      (Lazy.force ctx.mt_cpu_companions)
+      child
+  in
+  (* The fused flavor's packed shapes that sink the row-block loop under the reduction-block loops
+     (gh-ocannl-1612): a geometry whose every fused completion [Fuse_epilogue] refuses on
+     exactly-once ({!cpu_pack_fused_partial_witness}) is not offered. The unfused flavor and the
+     grid-outermost shapes are untouched. *)
+  let fused_partial ~shape p (ok : unit -> family_child) : family_child =
+    match
+      if ctx.mt_fused then cpu_pack_fused_partial_witness site (with_packing_shape shape p)
+      else None
+    with
+    | Some w -> Sspace.Refuted w
+    | None -> ok ()
+  in
+  let grid_ok p = blocks_of site.m_ni p.sk_bm >= 2 in
+  let too_few_blocks p =
+    Printf.sprintf "bm=%d gives %d row block(s); a Grid split needs at least 2" p.sk_bm
+      (blocks_of site.m_ni p.sk_bm)
+  in
+  let chunk_cap = Lazy.force Ir.C_syntax.per_chunk_private_bytes_cap in
+  let over_chunk_cap = cpu_pack_over_chunk_cap site ~prec_bytes ~chunk_cap in
+  (* One packing shape's geometries: the shared menu judged per shape. The shape level sits ABOVE
+     the geometries, matching the flat enumeration's variant-major emission order. *)
+  let geoms ~f =
+    (* The shape's own judgment comes first (legality beats policy): a shape that reads an operand
+       in place refutes a non-dividing geometry outright, and the ones that stage both operands pad
+       it. Then the pad waste, judged per shape relative to its least-padded proposed geometry
+       (gh-ocannl-740, [judge_pad_waste]); a geometry the footprint threshold excludes is not
+       proposed, so it neither sets that minimum nor is judged against it. *)
+    decided_choice
+    @@ judge_pad_waste
+         (List.map menu ~f:(fun (label, p, verdict, full_div, tiles_bytes) ->
+              ( label,
+                site_pad_axes site ~bm:p.sk_bm ~bn:p.sk_bn ~bk:p.sk_bk,
+                match verdict with
+                | Some (`Refute w) -> Sspace.Refuted w
+                | Some (`Exclude witness) ->
+                    (* The payload re-judges the geometry under the shape with only the economy
+                       threshold lifted — it may still refute (block counts, per-chunk caps). *)
+                    Sspace.Excluded
+                      {
+                        policy = Packed_footprint;
+                        witness;
+                        payload = lazy (f p full_div tiles_bytes);
+                      }
+                | None -> f p full_div tiles_bytes )))
+  in
+  let any_hoistable = site_hoistable site site.m_a || site_hoistable site site.m_b in
+  let no_constant =
+    if hoistable site.m_a then strided_row_link_time_witness site
+    else "no host-init-backed constant operand to pack at link time"
+  in
+  (* See the flat enumeration's rationale, now attached to the shapes it judges: hoisted packing
+     (gh-ocannl-470) needs a constant operand; the hoisted-only Grid shape reads non-hoistable
+     operands in place (no pad absorption, and a transposed non-hoistable B statically declines the
+     register tiling); the mixed grid-outermost shape (gh-ocannl-473) exists exactly when one
+     operand is hoistable and the other is not; grid-outermost per-chunk re-packing (gh-ocannl-475)
+     is proposed only where no hoistable operand leaves a one-dispatch alternative, and its tiles
+     must fit the renderer's per-chunk privatization cap. Grid shapes need at least two row blocks
+     (c_syntax.ml [collect_parallel_grid]). *)
+  decided_choice
+    [
+      ( Family_decision.Packing_shape `Serial,
+        subt (fun () ->
+            geoms ~f:(fun p _ _ ->
+                fused_partial ~shape:`Serial p (fun () -> leaf (with_packing_shape `Serial p)))) );
+      ( Family_decision.Packing_shape `Hoisted,
+        if any_hoistable then
+          subt (fun () ->
+              geoms ~f:(fun p _ _ ->
+                  fused_partial ~shape:`Hoisted p (fun () -> leaf (with_packing_shape `Hoisted p))))
+        else Sspace.Refuted no_constant );
+      ( Family_decision.Packing_shape `Hoisted_grid,
+        if not any_hoistable then Sspace.Refuted no_constant
+        else if Option.is_some grid_refutation then
+          Sspace.Refuted (Option.value_exn grid_refutation)
+        else if site.m_row_stride > 1 then
+          (* A strided-row site's A is never [site_hoistable], so this shape omits its stage. *)
+          Sspace.Refuted (strided_row_in_place_witness site ~what:"the hoisted-grid shape")
+        else if
+          (Option.is_some site.m_a_round && not (site_hoistable site site.m_a))
+          || (Option.is_some site.m_b_round && not (site_hoistable site site.m_b))
+        then Sspace.Refuted "an operand is read rounded in place: this shape omits its pack"
+        else if
+          (* A non-hoistable B is read in place by this shape (its stage is omitted), so only the
+             clean untransposed orientation survives: transposed B statically declines the register
+             tiling, and [m_tb = None] means no role symbol occupies B's minor axis — Tensorize's
+             role check rejects every in-place read deterministically. *)
+          (not (site_hoistable site site.m_b))
+          && not (Option.value_map site.m_tb ~default:false ~f:not)
+        then
+          Sspace.Refuted
+            (match site.m_tb with
+            | Some true ->
+                "non-hoistable transposed B would be read in place, which the register tiling \
+                 statically declines"
+            | _ ->
+                "stored B has no role symbol on its minor axis: the hoisted-grid shape reads \
+                 non-hoistable B in place and cannot satisfy Tensorize's role check")
+        else
+          companion_excluded @@ fun () ->
+          subt (fun () ->
+              geoms ~f:(fun p full_div _ ->
+                  if not (full_div || (site_hoistable site site.m_a && site_hoistable site site.m_b))
+                  then
+                    Sspace.Refuted
+                      "extents do not divide the blocks: the non-hoistable operand is read in \
+                       place and cannot absorb the zero-fringe pad"
+                  else if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
+                  else
+                    (* No in-kernel tile: the hoisted panels live in the constant pool, and the rest
+                       is read in place. *)
+                    match over_chunk_cap ~shape:`Hoisted_grid ~what:"" p with
+                    | Some w -> Sspace.Refuted w
+                    | None -> leaf (with_packing_shape `Hoisted_grid p))) );
+      ( Family_decision.Packing_shape `Hoisted_grid_pack_rest,
+        if not any_hoistable then Sspace.Refuted no_constant
+        else if Option.is_some grid_refutation then
+          Sspace.Refuted (Option.value_exn grid_refutation)
+        else if site_hoistable site site.m_a && site_hoistable site site.m_b then
+          companion_excluded (fun () ->
+              Sspace.Excluded
+                {
+                  policy = Nothing_to_pack;
+                  witness =
+                    "both operands are hoistable: nothing is left to pack in-kernel, the shape \
+                     degenerates to hoisted-grid";
+                  payload =
+                    lazy
+                      (subt (fun () ->
+                           geoms ~f:(fun p _ _ ->
+                               if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
+                               else
+                                 match over_chunk_cap ~shape:`Hoisted_grid_pack_rest ~what:"" p with
+                                 | Some w -> Sspace.Refuted w
+                                 | None -> leaf (with_packing_shape `Hoisted_grid_pack_rest p))));
+                })
+        else
+          companion_excluded @@ fun () ->
+          subt (fun () ->
+              geoms ~f:(fun p _ _ ->
+                  (* The non-hoistable operand's in-kernel packing Stage lands inside the Grid body
+                     and privatizes per chunk ([cpu_pack_grid_chunk_tiles]). *)
+                  if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
+                  else
+                    match
+                      over_chunk_cap ~shape:`Hoisted_grid_pack_rest ~what:"per-chunk packed tile" p
+                    with
+                    | Some w -> Sspace.Refuted w
+                    | None -> leaf (with_packing_shape `Hoisted_grid_pack_rest p))) );
+      ( Family_decision.Packing_shape `Grid_pack_rest,
+        (* The builder hoists every hoistable source in the grid-outermost form regardless of
+           [sk_hoist], so only the non-hoistable tiles privatize per chunk — the cap judges exactly
+           those (on a no-hoistable site this is both tiles; on a lifted one-hoistable site, just
+           the in-kernel one: [cpu_pack_grid_chunk_tiles]). *)
+        let judged () =
+          geoms ~f:(fun p _ _ ->
+              if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
+              else
+                match over_chunk_cap ~shape:`Grid_pack_rest ~what:"per-chunk packed tiles" p with
+                | Some w -> Sspace.Refuted w
+                | None -> leaf (with_packing_shape `Grid_pack_rest p))
+        in
+        if Option.is_some grid_refutation then Sspace.Refuted (Option.value_exn grid_refutation)
+        else
+          companion_excluded @@ fun () ->
+          if any_hoistable then
+            Sspace.Excluded
+              {
+                policy = Hoisted_alternative;
+                witness =
+                  "a hoistable operand exists: the hoisted shapes cover the one-dispatch role \
+                   without per-chunk re-packing";
+                payload = lazy (subt judged);
+              }
+          else subt judged );
+      ( Family_decision.Packing_shape `Grid,
+        match grid_refutation with
+        | Some w -> Sspace.Refuted w
+        | None ->
+            companion_excluded @@ fun () ->
+            subt (fun () ->
+                geoms ~f:(fun p _ _ ->
+                    (* The per-row-block A~ tile privatizes per chunk; the read-only B~ panel is
+                       shared and does not count against the cap. The row blocks sit inside the
+                       reduction blocks, so no loop contracts the accumulator, but a padded row or
+                       column block forces a statement-site fragment inside the row-block body,
+                       which is weighed with it ([cpu_pack_grid_chunk_bytes]). *)
+                    if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
+                    else
+                      fused_partial ~shape:`Grid p @@ fun () ->
+                      match over_chunk_cap ~shape:`Grid ~what:"per-chunk privatized A~ tile" p with
+                      | Some w -> Sspace.Refuted w
+                      | None -> leaf (with_packing_shape `Grid p))) );
+    ]
+
+(* The register-tiled [Tile_mma] rendering needs no MMA units (cc's [limits.mma] is a token 1x1x1
+   capability). Statement rules the renderer checks per emission ([C_syntax.try_register_tile]) that
+   are already decidable here judge the branch (gh-ocannl-479): a candidate that statically must
+   render the scalar fallback refutes the family's tensorized promise — it would otherwise be timed,
+   and possibly crowned and cached, under a tensorized label, making "the tensorized candidate lost"
+   indistinguishable from "it never ran tensorized". Statically decidable: operand {e
+   compute}-precision uniformity and vector-capability (gh-ocannl-575: resolved through the same
+   [Numerics.cpu_compute_prec] the emission asks, so narrow storage computing in f32 seeds, and
+   pure-fp16 seeds exactly where the probe reports native arithmetic), the fused accumulation form,
+   the micro-kernel column extent vs. the vector lane count, and transposed-B storage for renderings
+   that read B {e in place} (a packing Stage normalizes the layout, so the packed flavors are
+   exempt). What is only knowable at emission (address spaces, footprint interactions with other
+   locals) is covered by the decline diagnostics and the [C_syntax.mma_census]. *)
+let matmul_cpu_mma_child (ctx : matmul_tree_ctx) ~d_prec : family_child =
+  let site = ctx.mt_site in
+  let limits = ctx.mt_limits in
+  (* The capability-level rules (vector file, lanes, compute-precision uniformity, routine logging)
+     were judged by [tensorized_capability_refutation] above; the site's own form and shape are
+     judged here. *)
+  let prec = cpu_register_tile_prec ~limits d_prec in
+  (* [lanes] is the widest the register file offers, which is what the decline messages quote;
+     whether a given extent can be tiled is [lanes_fit], which lets the renderer's per-extent
+     halving ({!Ir.Backend_intf.simd_lanes_for}) through instead of gating every extent on the
+     widest vector. *)
+  let lanes = limits.Ir.Backend_intf.simd_vector.bytes / max 1 (Ir.Ops.prec_in_bytes prec) in
+  let lanes_fit extent =
+    Option.is_some
+      (Ir.Backend_intf.simd_lanes_for ~vector_bytes:limits.Ir.Backend_intf.simd_vector.bytes
+         ~elt_bytes:(max 1 (Ir.Ops.prec_in_bytes prec))
+         ~extent)
+  in
+  let tb_in_place = Option.value site.m_tb ~default:false in
+  (* The register-tile level (gh-ocannl-619): every CPU tensorized leaf is twinned with the
+     geometries {!Ir.Register_tile.alternatives} proposes for ITS micro-kernel extents — the
+     whole-triple's rows are [m] or the row block, the packed composition's are the packed tile —
+     "auto" first, so a site with no alternative keeps its pre-level leaf. The renderer's default is
+     not re-seeded under a label: [auto] IS that geometry, and a duplicate would time it twice.
+     Under [autotune_register_tile_rm_twin] the level also carries {!Ir.Register_tile.rm_twin}, the
+     two-row twin gh-ocannl-947 gates behind a measured win: off by default, since each twin is one
+     more candidate per leaf. *)
+  let rm_twin_seeded = Utils.registered_flag ~arg_name:"autotune_register_tile_rm_twin" in
+  let leaf (p : sketch_params) =
+    let floor = Ir.C_syntax.grid_min_updates () in
+    let updates =
+      cpu_mma_grid_updates_bound
+        ?epilogue_cell_updates:(Lazy.force ctx.mt_epilogue_cell_updates)
+        site p ~cap:floor
+    in
+    if floor > 0 && updates < floor then
+      Sspace.Refuted
+        (Printf.sprintf
+           "site Grid launch has at most %d scalar updates, below cc_grid_min_updates=%d; %s"
+           updates floor
+           (if p.sk_epilogue then "this fused Grid launch would run serially"
+            else if p.sk_bk > 0 then "the Serial packed shape keeps this geometry"
+            else "the unsplit whole-triple shape stays serial"))
+    else
+      let m = if p.sk_bm = 0 then site.m_ni else p.sk_bm in
+      let n = if p.sk_bn = 0 then site.m_nj else p.sk_bn in
+      let file = limits.Ir.Backend_intf.simd_vector in
+      let elt_bytes = max 1 (Ir.Ops.prec_in_bytes prec) in
+      match
+        Ir.Register_tile.alternatives ~file ~elt_bytes ~m ~n
+        @
+        if rm_twin_seeded then Option.to_list (Ir.Register_tile.rm_twin ~file ~elt_bytes ~m ~n)
+        else []
+      with
+      | [] -> matmul_leaf ctx p
+      | alts ->
+          subt (fun () ->
+              decided_choice
+                ((Family_decision.Register_tile None, matmul_leaf ctx p)
+                :: List.map alts ~f:(fun t ->
+                    ( Family_decision.Register_tile (Some t),
+                      matmul_leaf ctx { p with sk_tile = Some t } ))))
+  in
+  refute_unless
+    [ (site.m_fma, "register tiling requires the fused accumulation form") ]
+    (fun () ->
+      let whole_child = matmul_cpu_mma_whole_child ctx ~lanes ~lanes_fit ~tb_in_place ~leaf in
+      subt (fun () ->
+          decided_choice
+            [
+              (Family_decision.Tensorized_form `Whole_triple, whole_child);
+              ( Family_decision.Tensorized_form `Packed,
+                subt (fun () -> matmul_cpu_mma_packed ctx ~prec ~lanes ~lanes_fit ~leaf ()) );
+            ]))
+
+let matmul_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout) : family_child =
+  let site = ctx.mt_site in
+  let a_prec = operand_prec site site.m_a in
+  let b_prec = operand_prec site site.m_b in
+  let d_prec = Lazy.force site.m_d.Ir.Tnode.storage_prec in
+  match
+    ( tensorized_capability_refutation ~is_gpu:ctx.mt_is_gpu ~is_cpu:ctx.mt_is_cpu
+        ~limits:ctx.mt_limits ~a_prec ~b_prec ~d_prec,
+      ctx.mt_is_gpu,
+      ctx.mt_limits.Ir.Backend_intf.mma )
+  with
+  | Some witness, _, _ -> Sspace.Refuted witness
+  | None, true, Some mma -> matmul_gpu_mma_child ctx ~batch ~mma ~a_prec ~b_prec ~d_prec
+  | None, _, _ when ctx.mt_is_cpu -> matmul_cpu_mma_child ctx ~d_prec
+  | None, _, _ ->
+      (* [tensorized_capability_refutation] refutes every other backend kind above. *)
+      assert false
+
 (* One epilogue-fusion flavor of the matmul family: the pipeline level and everything below it.
    [fused] selects the leaves' [sk_epilogue] and the flavor's own companion-coverage verdict
    ([coverage_witness], owned by {!matmul_family_tree} so that the flavors can share it), and the
@@ -4551,515 +5028,12 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
       mt_is_gpu = is_gpu;
       mt_is_cpu = is_cpu;
       mt_limits = limits;
+      mt_cpu_companions = cpu_companions;
+      mt_epilogue_cell_updates = epilogue_cell_updates;
       mt_shared_target = shared_target;
+      mt_fused = fused;
       mt_base_params = base_params;
     }
-  in
-  let leaf = matmul_leaf ctx in
-  let choice children = decided_choice children in
-  let site_pad_axes = site_pad_axes site in
-  let blocktile_child = matmul_blocktile_child ctx in
-  let mma_child ~(batch : batch_layout) =
-    let a_prec = operand_prec site site.m_a in
-    let b_prec = operand_prec site site.m_b in
-    let d_prec = Lazy.force site.m_d.Ir.Tnode.storage_prec in
-    match
-      ( tensorized_capability_refutation ~is_gpu ~is_cpu ~limits ~a_prec ~b_prec ~d_prec,
-        is_gpu,
-        limits.Ir.Backend_intf.mma )
-    with
-    | Some witness, _, _ -> Sspace.Refuted witness
-    | None, true, Some mma -> matmul_gpu_mma_child ctx ~batch ~mma ~a_prec ~b_prec ~d_prec
-    | None, _, _ when is_cpu ->
-        (* The register-tiled [Tile_mma] rendering needs no MMA units (cc's [limits.mma] is a token
-           1x1x1 capability). Statement rules the renderer checks per emission
-           ([C_syntax.try_register_tile]) that are already decidable here judge the branch
-           (gh-ocannl-479): a candidate that statically must render the scalar fallback refutes the
-           family's tensorized promise — it would otherwise be timed, and possibly crowned and
-           cached, under a tensorized label, making "the tensorized candidate lost"
-           indistinguishable from "it never ran tensorized". Statically decidable: operand {e
-           compute}-precision uniformity and vector-capability (gh-ocannl-575: resolved through the
-           same [Numerics.cpu_compute_prec] the emission asks, so narrow storage computing in f32
-           seeds, and pure-fp16 seeds exactly where the probe reports native arithmetic), the fused
-           accumulation form, the micro-kernel column extent vs. the vector lane count, and
-           transposed-B storage for renderings that read B {e in place} (a packing Stage normalizes
-           the layout, so the packed flavors are exempt). What is only knowable at emission (address
-           spaces, footprint interactions with other locals) is covered by the decline diagnostics
-           and the [C_syntax.mma_census]. *)
-        (* The capability-level rules (vector file, lanes, compute-precision uniformity, routine
-           logging) were judged by [tensorized_capability_refutation] above; the site's own form and
-           shape are judged here. *)
-        let prec = cpu_register_tile_prec ~limits d_prec in
-        (* [lanes] is the widest the register file offers, which is what the decline messages quote;
-           whether a given extent can be tiled is [lanes_fit], which lets the renderer's per-extent
-           halving ({!Ir.Backend_intf.simd_lanes_for}) through instead of gating every extent on the
-           widest vector. *)
-        let lanes = limits.Ir.Backend_intf.simd_vector.bytes / max 1 (Ir.Ops.prec_in_bytes prec) in
-        let lanes_fit extent =
-          Option.is_some
-            (Ir.Backend_intf.simd_lanes_for ~vector_bytes:limits.Ir.Backend_intf.simd_vector.bytes
-               ~elt_bytes:(max 1 (Ir.Ops.prec_in_bytes prec))
-               ~extent)
-        in
-        let tb_in_place = Option.value site.m_tb ~default:false in
-        (* The register-tile level (gh-ocannl-619): every CPU tensorized leaf is twinned with the
-           geometries {!Ir.Register_tile.alternatives} proposes for ITS micro-kernel extents — the
-           whole-triple's rows are [m] or the row block, the packed composition's are the packed
-           tile — "auto" first, so a site with no alternative keeps its pre-level leaf. The
-           renderer's default is not re-seeded under a label: [auto] IS that geometry, and a
-           duplicate would time it twice. Under [autotune_register_tile_rm_twin] the level also
-           carries {!Ir.Register_tile.rm_twin}, the two-row twin gh-ocannl-947 gates behind a
-           measured win: off by default, since each twin is one more candidate per leaf. *)
-        let rm_twin_seeded = Utils.registered_flag ~arg_name:"autotune_register_tile_rm_twin" in
-        let leaf (p : sketch_params) =
-          let floor = Ir.C_syntax.grid_min_updates () in
-          let updates =
-            cpu_mma_grid_updates_bound
-              ?epilogue_cell_updates:(Lazy.force epilogue_cell_updates)
-              site p ~cap:floor
-          in
-          if floor > 0 && updates < floor then
-            Sspace.Refuted
-              (Printf.sprintf
-                 "site Grid launch has at most %d scalar updates, below cc_grid_min_updates=%d; %s"
-                 updates floor
-                 (if p.sk_epilogue then "this fused Grid launch would run serially"
-                  else if p.sk_bk > 0 then "the Serial packed shape keeps this geometry"
-                  else "the unsplit whole-triple shape stays serial"))
-          else
-            let m = if p.sk_bm = 0 then site.m_ni else p.sk_bm in
-            let n = if p.sk_bn = 0 then site.m_nj else p.sk_bn in
-            let file = limits.Ir.Backend_intf.simd_vector in
-            let elt_bytes = max 1 (Ir.Ops.prec_in_bytes prec) in
-            match
-              Ir.Register_tile.alternatives ~file ~elt_bytes ~m ~n
-              @
-              if rm_twin_seeded then
-                Option.to_list (Ir.Register_tile.rm_twin ~file ~elt_bytes ~m ~n)
-              else []
-            with
-            | [] -> leaf p
-            | alts ->
-                subt (fun () ->
-                    choice
-                      ((Family_decision.Register_tile None, leaf p)
-                      :: List.map alts ~f:(fun t ->
-                          (Family_decision.Register_tile (Some t), leaf { p with sk_tile = Some t }))
-                      ))
-        in
-        refute_unless
-          [ (site.m_fma, "register tiling requires the fused accumulation form") ]
-          (fun () ->
-            let whole () =
-              (* Whole-triple [Tile_mma] reads both operands in place over the full column extent:
-                 the stored B orientation and [n = m_nj] reach the renderer as-is. *)
-              choice
-                (List.map [ 0; 64; 16 ] ~f:(fun bm ->
-                     ( Family_decision.Row_block bm,
-                       refute_unless
-                         ([
-                            ( bm = 0 || divides bm site.m_ni,
-                              Printf.sprintf "bm=%d does not divide m=%d" bm site.m_ni );
-                          ]
-                         (* [bm > 0] splits the rows into pool-rendered Grid blocks — which needs at
-                            least two of them, or the Grid loop renders serially under a Grid label,
-                            like the packed shapes' guard. *)
-                         @ (if bm > 0 && blocks_of site.m_ni bm < 2 then
-                              [
-                                ( false,
-                                  Printf.sprintf
-                                    "bm=%d gives %d row block(s); a Grid split needs at least 2" bm
-                                    (blocks_of site.m_ni bm) );
-                              ]
-                            else [])
-                         @
-                         match (bm > 0, Lazy.force cpu_grid_rendering_disabled) with
-                         | true, Some w -> [ (false, w) ]
-                         | _ -> [])
-                         (fun () -> leaf { base_params with sk_mma = true; sk_bm = bm }) )))
-            in
-            let whole_child =
-              refute_unless
-                [
-                  ( site.m_row_stride = 1,
-                    strided_row_in_place_witness site ~what:"the whole-triple form" );
-                  ( not (reads_rounded site),
-                    "an operand is read rounded: only a pack's load nest can round it, and the \
-                     whole-triple form reads both in place" );
-                  ( not tb_in_place,
-                    "stored B is transposed: whole-triple reads B in place, which the register \
-                     tiling statically declines" );
-                  ( lanes_fit site.m_nj,
-                    Printf.sprintf "column extent n=%d is below one vector of lanes (%d)" site.m_nj
-                      lanes );
-                ]
-                (fun () ->
-                  match site.m_tb with
-                  | None ->
-                      (* Per [m_tb]'s own contract, [None] means no role symbol occupies B's minor
-                         axis — in-place reads inherit that layout and Tensorize's role check
-                         rejects every one of them at candidate compile, deterministically. The
-                         packed forms stay available: a packing Stage normalizes the layout. *)
-                      Sspace.Refuted
-                        "stored B has no role symbol on its minor axis: whole-triple reads B in \
-                         place and cannot satisfy Tensorize's role check"
-                  | Some _ ->
-                      (* Every [bm] of the form keeps the [Workgroup] lane at [m_nj] beside its
-                         companions, which take their per-nest geometry — valid on the fork-join
-                         model (gh-ocannl-1843) — and the exclusion is the form's. *)
-                      cpu_companion_exclusion ~what:"the whole-triple form's Workgroup lane"
-                        (Lazy.force cpu_companions) (fun () -> subt (fun () -> whole ())))
-            in
-            (* Cache-blocked packed composition ([cpu_mma_pack_sketch_schedule]; [bk > 0] selects
-               it): [bn = 0] = unsplit column panel. The packed tiles are function-scope stack
-               arrays, so their combined footprint is capped — which is also roughly the L2
-               residency the blocking aims for. Non-multiple extents no longer gate the packed
-               composition (gh-ocannl-485): both operands pack through zero-fringe tiles, so the
-               builder pads the axes to the block sizes and [Tensorize] masks the edges. Shapes that
-               read an operand in place cannot absorb a pad, so each geometry carries whether the
-               extents divide outright ([full_div]) and those shapes refute non-dividing
-               geometries. *)
-            let packed () =
-              (* Packed tiles are minted at the COMPUTE precision (gh-ocannl-575: the widening folds
-                 into the packing copy), so the footprint caps are judged in its element size — an
-                 f32 panel over fp16 storage is twice the storage bytes, and a pure-fp16 panel on a
-                 native target is half the f32 one. *)
-              let prec_bytes = Ir.Ops.prec_in_bytes prec in
-              let pack_prec =
-                (* Per-operand storage precs may differ (only the compute precs are uniform); the
-                   schedule builder normalizes back to [None] per [Stage] whose source already
-                   stores at the compute precision. *)
-                if
-                  Ir.Ops.equal_prec prec (operand_prec site site.m_a)
-                  && Ir.Ops.equal_prec prec (operand_prec site site.m_b)
-                then None
-                else Some prec
-              in
-              let tile_bytes_cap = 256 * 1024 in
-              let menu =
-                List.map
-                  [ (64, 0, 64); (64, 0, 256); (128, 128, 128); (64, 128, 256); (16, 0, 16) ]
-                  ~f:(fun (bm, bn, bk) ->
-                    let bn_eff = if bn = 0 then site.m_nj else bn in
-                    let tiles_bytes = ((bm * bk) + (bk * bn_eff)) * prec_bytes in
-                    let verdict =
-                      (* The packed micro-kernel's column extent is the B~ panel width — a legality
-                         floor. The footprint threshold is search economy (roughly the L2 residency
-                         the blocking aims for — an oversized tile still compiles, and a hoisted
-                         panel is not even a stack array), so it excludes rather than refutes: a
-                         driver may lift it. *)
-                      if not (lanes_fit bn_eff) then
-                        Some
-                          (`Refute
-                             (Printf.sprintf "B~ panel width %d is below one vector of lanes (%d)"
-                                bn_eff lanes))
-                      else if tiles_bytes > tile_bytes_cap then
-                        Some
-                          (`Exclude
-                             (Printf.sprintf
-                                "packed tiles (%d bytes) exceed the %d-byte stack/cache-economy \
-                                 threshold (heuristic, not a compiler limit)"
-                                tiles_bytes tile_bytes_cap))
-                      else None
-                    in
-                    let full_div =
-                      divides bm site.m_ni
-                      && (bn = 0 || divides bn site.m_nj)
-                      && divides bk site.m_nk
-                    in
-                    ( Family_decision.Geometry
-                        (Cpu_packed { g_bm = bm; g_bn = bn; g_bk = bk; g_tm = 0; g_tn = 0 }),
-                      {
-                        base_params with
-                        sk_mma = true;
-                        sk_bm = bm;
-                        sk_bn = bn;
-                        sk_bk = bk;
-                        sk_pack_prec = pack_prec;
-                      },
-                      verdict,
-                      full_div,
-                      tiles_bytes ))
-              in
-              (* What refutes every Grid shape whatever its geometry: a configuration that renders
-                 Grid loops serially. *)
-              let grid_refutation = Lazy.force cpu_grid_rendering_disabled in
-              (* Beside companions every Grid shape is excluded alike ({!cpu_companion_exclusion});
-                 the payload is the shape's own judgment, where the companions take
-                 {!cpu_companion_geometry}. *)
-              let companion_excluded child =
-                cpu_companion_exclusion ~what:"the packed Grid shape's row-block loop"
-                  (Lazy.force cpu_companions) child
-              in
-              (* The fused flavor's packed shapes that sink the row-block loop under the
-                 reduction-block loops (gh-ocannl-1612): a geometry whose every fused completion
-                 [Fuse_epilogue] refuses on exactly-once ({!cpu_pack_fused_partial_witness}) is not
-                 offered. The unfused flavor and the grid-outermost shapes are untouched. *)
-              let fused_partial ~shape p (ok : unit -> family_child) : family_child =
-                match
-                  if fused then cpu_pack_fused_partial_witness site (with_packing_shape shape p)
-                  else None
-                with
-                | Some w -> Sspace.Refuted w
-                | None -> ok ()
-              in
-              let grid_ok p = blocks_of site.m_ni p.sk_bm >= 2 in
-              let too_few_blocks p =
-                Printf.sprintf "bm=%d gives %d row block(s); a Grid split needs at least 2" p.sk_bm
-                  (blocks_of site.m_ni p.sk_bm)
-              in
-              (* Per-chunk privatized-bytes floor for the Grid shapes ([C_syntax]'s
-                 [per_chunk_private_bytes_cap], config [cc_grid_private_bytes_cap]): the known
-                 per-chunk locals of a shape's row-block [Grid] body exceeding the cap make
-                 [parallel_grid_safe] decline the Grid rendering — the candidate would be timed
-                 serially under a Grid label. The known locals are the shape's in-kernel packed
-                 tiles ([tiles]) plus, under a grid-outermost shape, the [bm x bn] accumulator
-                 fragment its contraction mints inside that body — by the loop order or the pad
-                 masks ([cpu_pack_fragment_bytes], gh-ocannl-1793, gh-ocannl-1706) — the renderer's
-                 [Grid_private_over_cap] sums the same locals ([cpu_pack_grid_chunk_bytes]; the
-                 plain [grid] shape's pad-masked statement-site tile included, gh-ocannl-1856, which
-                 test/operations/autotune_grid_record pins equal to the renderer's record). Other
-                 per-chunk locals could still trip the cap at render; passing here is necessary, not
-                 sufficient (the routine's Grid census and the decline diagnostics cover the rest).
-                 The renderer's own resolved cap, so the two cannot disagree about it. *)
-              let chunk_cap = Lazy.force Ir.C_syntax.per_chunk_private_bytes_cap in
-              let over_chunk_cap ~shape ~what p =
-                let tiles = cpu_pack_grid_chunk_tiles site ~shape ~prec_bytes p in
-                let bytes = cpu_pack_grid_chunk_bytes site ~shape ~prec_bytes p in
-                let fragment = bytes - tiles in
-                if bytes > chunk_cap then
-                  let fragment_what () =
-                    Printf.sprintf "the contracted %dx%d accumulator fragment" p.sk_bm
-                      (if p.sk_bn = 0 then site.m_nj else p.sk_bn)
-                  in
-                  let what =
-                    if fragment = 0 then Printf.sprintf "%s (%d bytes)" what bytes
-                    else if tiles = 0 then Printf.sprintf "%s (%d bytes)" (fragment_what ()) bytes
-                    else
-                      Printf.sprintf "%s plus %s (%d + %d = %d bytes)" what (fragment_what ()) tiles
-                        fragment bytes
-                  in
-                  Some
-                    (Printf.sprintf
-                       "%s exceeds the per-chunk privatization cap (%d, config \
-                        cc_grid_private_bytes_cap)"
-                       what chunk_cap)
-                else None
-              in
-              (* One packing shape's geometries: the shared menu judged per shape. The shape level
-                 sits ABOVE the geometries, matching the flat enumeration's variant-major emission
-                 order. *)
-              let geoms ~f =
-                (* The shape's own judgment comes first (legality beats policy): a shape that reads
-                   an operand in place refutes a non-dividing geometry outright, and the ones that
-                   stage both operands pad it. Then the pad waste, judged per shape relative to its
-                   least-padded proposed geometry (gh-ocannl-740, [judge_pad_waste]); a geometry the
-                   footprint threshold excludes is not proposed, so it neither sets that minimum nor
-                   is judged against it. *)
-                choice
-                @@ judge_pad_waste
-                     (List.map menu ~f:(fun (label, p, verdict, full_div, tiles_bytes) ->
-                          ( label,
-                            site_pad_axes ~bm:p.sk_bm ~bn:p.sk_bn ~bk:p.sk_bk,
-                            match verdict with
-                            | Some (`Refute w) -> Sspace.Refuted w
-                            | Some (`Exclude witness) ->
-                                (* The payload re-judges the geometry under the shape with only the
-                                   economy threshold lifted — it may still refute (block counts,
-                                   per-chunk caps). *)
-                                Sspace.Excluded
-                                  {
-                                    policy = Packed_footprint;
-                                    witness;
-                                    payload = lazy (f p full_div tiles_bytes);
-                                  }
-                            | None -> f p full_div tiles_bytes )))
-              in
-              let any_hoistable = site_hoistable site site.m_a || site_hoistable site site.m_b in
-              let no_constant =
-                if hoistable site.m_a then strided_row_link_time_witness site
-                else "no host-init-backed constant operand to pack at link time"
-              in
-              (* See the flat enumeration's rationale, now attached to the shapes it judges: hoisted
-                 packing (gh-ocannl-470) needs a constant operand; the hoisted-only Grid shape reads
-                 non-hoistable operands in place (no pad absorption, and a transposed non-hoistable
-                 B statically declines the register tiling); the mixed grid-outermost shape
-                 (gh-ocannl-473) exists exactly when one operand is hoistable and the other is not;
-                 grid-outermost per-chunk re-packing (gh-ocannl-475) is proposed only where no
-                 hoistable operand leaves a one-dispatch alternative, and its tiles must fit the
-                 renderer's per-chunk privatization cap. Grid shapes need at least two row blocks
-                 (c_syntax.ml [collect_parallel_grid]). *)
-              choice
-                [
-                  ( Family_decision.Packing_shape `Serial,
-                    subt (fun () ->
-                        geoms ~f:(fun p _ _ ->
-                            fused_partial ~shape:`Serial p (fun () ->
-                                leaf (with_packing_shape `Serial p)))) );
-                  ( Family_decision.Packing_shape `Hoisted,
-                    if any_hoistable then
-                      subt (fun () ->
-                          geoms ~f:(fun p _ _ ->
-                              fused_partial ~shape:`Hoisted p (fun () ->
-                                  leaf (with_packing_shape `Hoisted p))))
-                    else Sspace.Refuted no_constant );
-                  ( Family_decision.Packing_shape `Hoisted_grid,
-                    if not any_hoistable then Sspace.Refuted no_constant
-                    else if Option.is_some grid_refutation then
-                      Sspace.Refuted (Option.value_exn grid_refutation)
-                    else if site.m_row_stride > 1 then
-                      (* A strided-row site's A is never [site_hoistable], so this shape omits its
-                         stage. *)
-                      Sspace.Refuted
-                        (strided_row_in_place_witness site ~what:"the hoisted-grid shape")
-                    else if
-                      (Option.is_some site.m_a_round && not (site_hoistable site site.m_a))
-                      || (Option.is_some site.m_b_round && not (site_hoistable site site.m_b))
-                    then
-                      Sspace.Refuted
-                        "an operand is read rounded in place: this shape omits its pack"
-                    else if
-                      (* A non-hoistable B is read in place by this shape (its stage is omitted), so
-                         only the clean untransposed orientation survives: transposed B statically
-                         declines the register tiling, and [m_tb = None] means no role symbol
-                         occupies B's minor axis — Tensorize's role check rejects every in-place
-                         read deterministically. *)
-                      (not (site_hoistable site site.m_b))
-                      && not (Option.value_map site.m_tb ~default:false ~f:not)
-                    then
-                      Sspace.Refuted
-                        (match site.m_tb with
-                        | Some true ->
-                            "non-hoistable transposed B would be read in place, which the register \
-                             tiling statically declines"
-                        | _ ->
-                            "stored B has no role symbol on its minor axis: the hoisted-grid shape \
-                             reads non-hoistable B in place and cannot satisfy Tensorize's role \
-                             check")
-                    else
-                      companion_excluded @@ fun () ->
-                      subt (fun () ->
-                          geoms ~f:(fun p full_div _ ->
-                              if
-                                not
-                                  (full_div
-                                  || (site_hoistable site site.m_a && site_hoistable site site.m_b)
-                                  )
-                              then
-                                Sspace.Refuted
-                                  "extents do not divide the blocks: the non-hoistable operand is \
-                                   read in place and cannot absorb the zero-fringe pad"
-                              else if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
-                              else
-                                (* No in-kernel tile: the hoisted panels live in the constant pool,
-                                   and the rest is read in place. *)
-                                match over_chunk_cap ~shape:`Hoisted_grid ~what:"" p with
-                                | Some w -> Sspace.Refuted w
-                                | None -> leaf (with_packing_shape `Hoisted_grid p))) );
-                  ( Family_decision.Packing_shape `Hoisted_grid_pack_rest,
-                    if not any_hoistable then Sspace.Refuted no_constant
-                    else if Option.is_some grid_refutation then
-                      Sspace.Refuted (Option.value_exn grid_refutation)
-                    else if site_hoistable site site.m_a && site_hoistable site site.m_b then
-                      companion_excluded (fun () ->
-                          Sspace.Excluded
-                            {
-                              policy = Nothing_to_pack;
-                              witness =
-                                "both operands are hoistable: nothing is left to pack in-kernel, \
-                                 the shape degenerates to hoisted-grid";
-                              payload =
-                                lazy
-                                  (subt (fun () ->
-                                       geoms ~f:(fun p _ _ ->
-                                           if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
-                                           else
-                                             match
-                                               over_chunk_cap ~shape:`Hoisted_grid_pack_rest
-                                                 ~what:"" p
-                                             with
-                                             | Some w -> Sspace.Refuted w
-                                             | None ->
-                                                 leaf (with_packing_shape `Hoisted_grid_pack_rest p))));
-                            })
-                    else
-                      companion_excluded @@ fun () ->
-                      subt (fun () ->
-                          geoms ~f:(fun p _ _ ->
-                              (* The non-hoistable operand's in-kernel packing Stage lands inside
-                                 the Grid body and privatizes per chunk
-                                 ([cpu_pack_grid_chunk_tiles]). *)
-                              if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
-                              else
-                                match
-                                  over_chunk_cap ~shape:`Hoisted_grid_pack_rest
-                                    ~what:"per-chunk packed tile" p
-                                with
-                                | Some w -> Sspace.Refuted w
-                                | None -> leaf (with_packing_shape `Hoisted_grid_pack_rest p))) );
-                  ( Family_decision.Packing_shape `Grid_pack_rest,
-                    (* The builder hoists every hoistable source in the grid-outermost form
-                       regardless of [sk_hoist], so only the non-hoistable tiles privatize per chunk
-                       — the cap judges exactly those (on a no-hoistable site this is both tiles; on
-                       a lifted one-hoistable site, just the in-kernel one:
-                       [cpu_pack_grid_chunk_tiles]). *)
-                    let judged () =
-                      geoms ~f:(fun p _ _ ->
-                          if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
-                          else
-                            match
-                              over_chunk_cap ~shape:`Grid_pack_rest ~what:"per-chunk packed tiles" p
-                            with
-                            | Some w -> Sspace.Refuted w
-                            | None -> leaf (with_packing_shape `Grid_pack_rest p))
-                    in
-                    if Option.is_some grid_refutation then
-                      Sspace.Refuted (Option.value_exn grid_refutation)
-                    else
-                      companion_excluded @@ fun () ->
-                      if any_hoistable then
-                        Sspace.Excluded
-                          {
-                            policy = Hoisted_alternative;
-                            witness =
-                              "a hoistable operand exists: the hoisted shapes cover the \
-                               one-dispatch role without per-chunk re-packing";
-                            payload = lazy (subt judged);
-                          }
-                      else subt judged );
-                  ( Family_decision.Packing_shape `Grid,
-                    match grid_refutation with
-                    | Some w -> Sspace.Refuted w
-                    | None ->
-                        companion_excluded @@ fun () ->
-                        subt (fun () ->
-                            geoms ~f:(fun p _ _ ->
-                                (* The per-row-block A~ tile privatizes per chunk; the read-only B~
-                                   panel is shared and does not count against the cap. The row
-                                   blocks sit inside the reduction blocks, so no loop contracts the
-                                   accumulator, but a padded row or column block forces a
-                                   statement-site fragment inside the row-block body, which is
-                                   weighed with it ([cpu_pack_grid_chunk_bytes]). *)
-                                if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
-                                else
-                                  fused_partial ~shape:`Grid p @@ fun () ->
-                                  match
-                                    over_chunk_cap ~shape:`Grid ~what:"per-chunk privatized A~ tile"
-                                      p
-                                  with
-                                  | Some w -> Sspace.Refuted w
-                                  | None -> leaf (with_packing_shape `Grid p))) );
-                ]
-            in
-            subt (fun () ->
-                choice
-                  [
-                    (Family_decision.Tensorized_form `Whole_triple, whole_child);
-                    (Family_decision.Tensorized_form `Packed, subt (fun () -> packed ()));
-                  ]))
-    | None, _, _ ->
-        (* [tensorized_capability_refutation] refutes every other backend kind above. *)
-        assert false
   in
   (* The batch-geometry level (gh-ocannl-643), per GPU pipeline, ABOVE the geometry menus:
      "batch-serial" first, so an unbatched (or CPU) site's leaf list is byte-identical to the
@@ -5073,7 +5047,7 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
   let with_batch_twins mk =
     if is_gpu && batch_grid_twin_ok site then
       subt (fun () ->
-          choice
+          decided_choice
             ([
                (Family_decision.Batch `Serial, mk ~batch:`Serial);
                (Family_decision.Batch `Grid, mk ~batch:`Grid);
@@ -5085,10 +5059,12 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
             else [ (Family_decision.Batch `Grid_inner, mk ~batch:`Grid_inner) ]))
     else mk ~batch:`Serial
   in
-  choice
+  decided_choice
     [
-      (Family_decision.Pipeline `Blocktile, precondition_guard (with_batch_twins blocktile_child));
-      (Family_decision.Pipeline `Tensorized, precondition_guard (with_batch_twins mma_child));
+      ( Family_decision.Pipeline `Blocktile,
+        precondition_guard (with_batch_twins (matmul_blocktile_child ctx)) );
+      ( Family_decision.Pipeline `Tensorized,
+        precondition_guard (with_batch_twins (matmul_mma_child ctx)) );
     ]
 
 (* The matmul family: the epilogue-fusion level (gh-ocannl-613) above one {!matmul_flavor_tree} per
