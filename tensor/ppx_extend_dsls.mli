@@ -4,4 +4,5 @@
 open Ppxlib
 
 val str_expander : loc:location -> path:string -> structure -> structure_item
-(** The [[%%extend_dsls ...]] expander; each [O] variant takes [?label] and passes a final [()]. *)
+(** The [[%%extend_dsls ...]] expander; each [O] variant takes [?label] and [?node_label] and passes
+    a final [()]. *)

@@ -47,7 +47,9 @@ let label (t : Tensor.t) =
 let show what l = Stdio.printf "%s: [%s]\n" what (String.concat "; " l)
 
 let declared (t : Tensor.t) name =
-  List.find (fun p -> List.mem name (label p)) (Base.Set.to_list t.params)
+  Test_utils.Node_lookup.find_by_component_exn
+    ~tnode:(fun p -> p.Tensor.value)
+    (Base.Set.to_list t.params) name
 
 let claim what t expected =
   show what (label t);
@@ -59,7 +61,7 @@ let claim_declared what t name ~has l =
   show what (label d);
   p
     (Printf.sprintf "%s: %s %s" what (if has then "it carries" else "it does not carry") l)
-    (List.mem l (label d) = has)
+    (Test_utils.Node_lookup.has_component d.value l = has)
 
 let () =
   let x = TDSL.range ~label:[ "x" ] 3 in

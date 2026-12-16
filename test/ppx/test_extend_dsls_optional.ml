@@ -61,13 +61,35 @@ let scaled_opt ?k x =
   *. !.(Option.value ~default:1.0 k)]
 
 module type S = sig
-  val scaled : ?label:string list -> ?k:float -> Tensor.t -> Tensor.t
-  val scaled_renamed : ?label:string list -> ?scale:float -> Tensor.t -> Tensor.t
-  val scaled_shadowed : ?label:string list -> ?k:scale_t -> 'a -> Tensor.t -> Tensor.t
-  val scaled_pair : ?label:string list -> ?pair:float * float -> Tensor.t -> Tensor.t
-  val scaled_dep : ?label:string list -> ?k:float -> ?m:float -> Tensor.t -> Tensor.t
-  val scaled_counted : ?label:string list -> ?k:float -> Tensor.t -> Tensor.t
-  val scaled_opt : ?label:string list -> ?k:float -> Tensor.t -> Tensor.t
+  val scaled :
+    ?label:string list -> ?node_label:Ir.Tnode.Label.t -> ?k:float -> Tensor.t -> Tensor.t
+
+  val scaled_renamed :
+    ?label:string list -> ?node_label:Ir.Tnode.Label.t -> ?scale:float -> Tensor.t -> Tensor.t
+
+  val scaled_shadowed :
+    ?label:string list -> ?node_label:Ir.Tnode.Label.t -> ?k:scale_t -> 'a -> Tensor.t -> Tensor.t
+
+  val scaled_pair :
+    ?label:string list ->
+    ?node_label:Ir.Tnode.Label.t ->
+    ?pair:float * float ->
+    Tensor.t ->
+    Tensor.t
+
+  val scaled_dep :
+    ?label:string list ->
+    ?node_label:Ir.Tnode.Label.t ->
+    ?k:float ->
+    ?m:float ->
+    Tensor.t ->
+    Tensor.t
+
+  val scaled_counted :
+    ?label:string list -> ?node_label:Ir.Tnode.Label.t -> ?k:float -> Tensor.t -> Tensor.t
+
+  val scaled_opt :
+    ?label:string list -> ?node_label:Ir.Tnode.Label.t -> ?k:float -> Tensor.t -> Tensor.t
 end
 
 let check_dsl (module O : S) name x =

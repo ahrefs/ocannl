@@ -67,7 +67,9 @@ let () =
      the NTDSL helper shows it: the TDSL one is shape-schemed, and its first application also runs
      the body under a trace: an effectful body is outside gh-ocannl-1751's determinism premise. Its
      expansion is pinned by test/ppx/test_extend_dsls_power. *)
-  ignore (DSL_modules.TDSL.O.counted_power : ?label:string list -> Tensor.t -> Tensor.t);
+  ignore
+    (DSL_modules.TDSL.O.counted_power
+      : ?label:string list -> ?node_label:Ir.Tnode.Label.t -> Tensor.t -> Tensor.t);
   counter := 2;
   let ntdsl_counted = DSL_modules.NTDSL.O.counted_power source in
   p "the effectful base ran once, after its exponent" (!counter = 3);
@@ -93,3 +95,46 @@ let () =
   List.iter cases ~f:(fun (name, t) ->
       pf "%s computes the squares" name
         (Array.equal Float.equal (Context.get_values ctx t.Tensor.value) squares))
+
+(* gh-ocannl-2846: generated %%extend_dsls wrappers accept and forward ?node_label so no-unit %op
+   callers can invoke both custom symbolic operators and overridden primitives. *)
+module Extended_inherited_labels = struct
+  [%%extend_dsls
+  let ( +! ) x y = x + y
+  let relu x = x + !.1.0]
+
+  open DSL_modules
+
+  let%op combine x y = x +! y
+  let%op r x = relu x
+  let%op combine_u ?label () x y = x +! y
+
+  let () =
+    let open Verdict.Claims in
+    let label_sexp (t : Tensor.t) = Ir.Tnode.Label.sexp_of_t t.Tensor.value.label in
+    let expected_sexp xs = Sexp.List (List.map xs ~f:(fun s -> Sexp.Atom s)) in
+    let a = NTDSL.number ~label:[ "a" ] 1.0 in
+    let b = NTDSL.number ~label:[ "b" ] 2.0 in
+    let c = combine a b in
+    let ra = r a in
+    let cu = combine_u ~label:[ "u" ] () a b in
+    let nc = DSL_modules.NTDSL.O.( +! ) ~node_label:(Ir.Tnode.Label.of_list [ "ncomb" ]) a b in
+    let nra = DSL_modules.NTDSL.O.relu ~node_label:(Ir.Tnode.Label.of_list [ "nr" ]) a in
+    p "custom symbolic %%extend_dsls operator inherits no-unit %op label components"
+      (Sexp.equal (label_sexp c) (expected_sexp [ "+"; "combine"; "1"; "a"; "2"; "b" ]));
+    p "overridden primitive %%extend_dsls operator inherits no-unit %op label components"
+      (Sexp.equal (label_sexp ra) (expected_sexp [ "+"; "r"; "1"; "a" ]));
+    p "custom symbolic %%extend_dsls operator preserves unit-staged %op label components"
+      (Sexp.equal (label_sexp cu) (expected_sexp [ "+"; "combine_u"; "u" ]));
+    p "NTDSL custom symbolic %%extend_dsls operator forwards ?node_label"
+      (Sexp.equal (label_sexp nc) (expected_sexp [ "+"; "ncomb" ]));
+    p "NTDSL overridden primitive %%extend_dsls operator forwards ?node_label"
+      (Sexp.equal (label_sexp nra) (expected_sexp [ "+"; "nr" ]));
+    Ocannl.Train.set_materialized c.Tensor.value;
+    Ocannl.Train.set_materialized ra.Tensor.value;
+    let ctx = Ocannl.Train.forward_once (Context.cpu ()) (TDSL.O.( + ) c ra) in
+    p "custom symbolic %%extend_dsls operator computes expected sum"
+      (Array.equal Float.equal (Context.get_values ctx c.Tensor.value) [| 3.0 |]);
+    p "overridden primitive %%extend_dsls operator computes expected shifted value"
+      (Array.equal Float.equal (Context.get_values ctx ra.Tensor.value) [| 2.0 |])
+end

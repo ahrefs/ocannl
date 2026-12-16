@@ -10,29 +10,39 @@ module DSL_modules =
         include TDSL
         let tagged =
           let open! TDSL.O in
-            fun (type a) (_tag : a) x ->
+            fun ?node_label:__ocannl_node_label (type a) (_tag : a) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> TDSL.pointmul x x)
+                (fun () -> TDSL.pointmul ?node_label:__ocannl_node_label x x)
         and tagged_unit =
           let open! TDSL.O in
-            fun (type a) (_tag : a) () ->
+            fun ?node_label:__ocannl_node_label (type a) (_tag : a) () ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () ->
-                   TDSL.pointmul (TDSL.number ?label:None 2.0)
+                   TDSL.pointmul ?node_label:__ocannl_node_label
+                     (TDSL.number ?label:None 2.0)
                      (TDSL.number ?label:None 3.0))
         and shadowed =
           let open! TDSL.O in
-            fun (_before : tag) (type tag) (_after : tag) x ->
+            fun ?node_label:__ocannl_node_label (_before : tag) (type tag)
+              (_after : tag) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> TDSL.pointmul x x)
+                (fun () -> TDSL.pointmul ?node_label:__ocannl_node_label x x)
         module O =
           struct
+            open
+              struct
+                let __ocannl_ext_0 = tagged
+                and __ocannl_ext_1 = tagged_unit
+                and __ocannl_ext_2 = shadowed
+              end
             include TDSL.O
-            let tagged ?label (type a) (_tag : a) x = tagged _tag x ?label ()
-            and tagged_unit ?label (type a) (_tag : a) () =
-              tagged_unit _tag () ?label ()
-            and shadowed ?label (_before : tag) (type tag) (_after : tag) x =
-              shadowed _before _after x ?label ()
+            let tagged ?label ?node_label (type a) (_tag : a) x =
+              __ocannl_ext_0 ?node_label _tag x ?label ()
+            and tagged_unit ?label ?node_label (type a) (_tag : a) () =
+              __ocannl_ext_1 ?node_label _tag () ?label ()
+            and shadowed ?label ?node_label (_before : tag) (type tag)
+              (_after : tag) x =
+              __ocannl_ext_2 ?node_label _before _after x ?label ()
           end
       end
     module NTDSL =
@@ -40,29 +50,39 @@ module DSL_modules =
         include NTDSL
         let tagged =
           let open! NTDSL.O in
-            fun (type a) (_tag : a) x ->
+            fun ?node_label:__ocannl_node_label (type a) (_tag : a) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> NTDSL.pointmul x x)
+                (fun () -> NTDSL.pointmul ?node_label:__ocannl_node_label x x)
         and tagged_unit =
           let open! NTDSL.O in
-            fun (type a) (_tag : a) () ->
+            fun ?node_label:__ocannl_node_label (type a) (_tag : a) () ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () ->
-                   NTDSL.pointmul (NTDSL.number ?label:None 2.0)
+                   NTDSL.pointmul ?node_label:__ocannl_node_label
+                     (NTDSL.number ?label:None 2.0)
                      (NTDSL.number ?label:None 3.0))
         and shadowed =
           let open! NTDSL.O in
-            fun (_before : tag) (type tag) (_after : tag) x ->
+            fun ?node_label:__ocannl_node_label (_before : tag) (type tag)
+              (_after : tag) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> NTDSL.pointmul x x)
+                (fun () -> NTDSL.pointmul ?node_label:__ocannl_node_label x x)
         module O =
           struct
+            open
+              struct
+                let __ocannl_ext_0 = tagged
+                and __ocannl_ext_1 = tagged_unit
+                and __ocannl_ext_2 = shadowed
+              end
             include NTDSL.O
-            let tagged ?label (type a) (_tag : a) x = tagged _tag x ?label ()
-            and tagged_unit ?label (type a) (_tag : a) () =
-              tagged_unit _tag () ?label ()
-            and shadowed ?label (_before : tag) (type tag) (_after : tag) x =
-              shadowed _before _after x ?label ()
+            let tagged ?label ?node_label (type a) (_tag : a) x =
+              __ocannl_ext_0 ?node_label _tag x ?label ()
+            and tagged_unit ?label ?node_label (type a) (_tag : a) () =
+              __ocannl_ext_1 ?node_label _tag () ?label ()
+            and shadowed ?label ?node_label (_before : tag) (type tag)
+              (_after : tag) x =
+              __ocannl_ext_2 ?node_label _before _after x ?label ()
           end
       end
   end

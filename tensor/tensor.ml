@@ -1805,7 +1805,7 @@ let%track7_sexp unop ?op_label ?(transpose_op = Shape.Pointwise_un) ~op_asn ~gra
        ())
     [ t1 ]
 
-let%track7_sexp term ?init_data ?fetch_op ?grad_spec ?node_label ?(label = [])
+let%track7_sexp term_impl ?init_data ?fetch_op ?grad_spec ?node_label ?(label = [])
     ?(top_down_prec = true) ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes
     ?output_axes ?deduced () : t =
   let terminal_op =
@@ -1843,6 +1843,12 @@ let%track7_sexp term ?init_data ?fetch_op ?grad_spec ?node_label ?(label = [])
     ~shape_logic ?terminal_op ~terminal_backprop:true ~op_asn ~grad_asn ~grad_spec ~top_down_prec
     make_shape []
 
+let term ?init_data ?fetch_op ?grad_spec =
+  term_impl ?init_data ?fetch_op ?grad_spec ?node_label:None
+
+let term_labeled ?init_data ?fetch_op ?grad_spec ~node_label =
+  term_impl ?init_data ?fetch_op ?grad_spec ~node_label
+
 let float_to_label v = Float.to_string v |> String.chop_suffix_if_exists ~suffix:"."
 
 (* A scalar literal: an effectively constant term with one output axis. Its basis is broadcastable
@@ -1850,7 +1856,7 @@ let float_to_label v = Float.to_string v |> String.chop_suffix_if_exists ~suffix
    any shape rather than fusing as a fixed atom. *)
 let literal ~node_label ?(axis_basis = Row.bcast_if_1) ~grad_spec fetch_op =
   let t =
-    term ~node_label ~grad_spec ~batch_dims:[] ~input_dims:[] ~fetch_op
+    term_labeled ~node_label ~grad_spec ~batch_dims:[] ~input_dims:[] ~fetch_op
       ~output_axes:[ (axis_basis, 1) ]
       ()
   in
@@ -1905,7 +1911,7 @@ let ndarray ?prec ?(grad_spec = Prohibit_grad) ?node_label values ?(label = []) 
   let init_data, fetch_op = constant_fill ?prec ~debug:"Tensor.ndarray" values in
   (* Ideally, while the shape is known, the deduced argument will be used for verification. *)
   let t =
-    term ?init_data ?fetch_op ~grad_spec ?batch_dims ?batch_axes ~node_label ?top_down_prec
+    term_labeled ?init_data ?fetch_op ~grad_spec ?batch_dims ?batch_axes ~node_label ?top_down_prec
       ?input_dims ?output_dims ?input_axes ?output_axes ?deduced ()
   in
   Option.iter prec ~f:(Tn.update_prec t.value);

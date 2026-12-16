@@ -8,10 +8,13 @@ val translate :
   ?dsl_name:string ->
   ?ident_label:pattern ->
   ?bind_vbs_under_open:bool ->
+  ?node_label_binder:string ->
   expression ->
   value_binding list * expression
 (** Translates under [open dsl_name.O] (default [TDSL]), labelled by [ident_label]; inline
-    declarations are bound inside the open, or returned with [~bind_vbs_under_open:false]. *)
+    declarations are bound inside the open, or returned with [~bind_vbs_under_open:false]. When
+    [node_label_binder = Some name], the top-level function takes an optional [?node_label:name]
+    parameter ahead of its declared parameters (threaded through shape-scheme wrappers). *)
 
 val expr_expander : loc:location -> path:string -> expression -> expression
 (** The [[%op ...]] expression expander; on a [let], translates the bindings but not the body. *)

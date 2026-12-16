@@ -455,6 +455,19 @@ let () =
   if not (Poly.equal label_pos (Unix.WEXITED 0)) then eprintf "%s" label_pos_log;
   p "composing, printing, serializing Ir.Tnode.Label.t and comparing tn.namespace compiles"
     (Poly.equal label_pos (Unix.WEXITED 0));
+  let term_init_pos, term_init_pos_log =
+    compile ~compiler ~include_dirs
+      (prelude
+     ^ "open Ocannl_tensor.Operation.DSL_modules\n\
+        let offsets_init () = TDSL.param ~param_init:NTDSL.offsets \"w\" ~output_dims:[ 4 ] ()\n\
+        let custom_term_init () =\n\
+       \  Tensor.param\n\
+       \    ~t:(Tensor.term ?init_data:None ~fetch_op:(Constant 0.) ~grad_spec:Prohibit_grad)\n\
+       \    \"w\" ~output_dims:[ 4 ] ()\n")
+  in
+  if not (Poly.equal term_init_pos (Unix.WEXITED 0)) then eprintf "%s" term_init_pos_log;
+  p "NTDSL.offsets and partially applied Tensor.term preserve Tensor.op_fun for param initializers"
+    (Poly.equal term_init_pos (Unix.WEXITED 0));
   rejected ~anywhere:true "matching tn.label as a string list is rejected as a type error"
     "let is_fragment (tn : tnode) = match tn.label with \"fragment\" :: _ -> true | _ -> false\n"
     [ "which"; "matches"; "values"; "of"; "type"; "Ir"; "Tnode"; "Label"; "t" ];

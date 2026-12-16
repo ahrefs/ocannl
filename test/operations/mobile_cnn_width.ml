@@ -67,24 +67,20 @@ let dims_of t = Array.to_list (Lazy.force t.Tensor.value.Ir.Tnode.dims)
 
 (* The parameter of [model] whose label is [name] followed by the model's label. *)
 let param model name =
-  let full = name ^ "_m" in
-  match
-    List.filter (Set.to_list model.Tensor.params) ~f:(fun p ->
-        String.equal (Test_utils.Node_lookup.stable_name p.Tensor.value) full)
-  with
-  | [ p ] -> p
-  | ps -> failwith (Printf.sprintf "expected one parameter %s, found %d" full (List.length ps))
+  Test_utils.Node_lookup.find_by_name_exn
+    ~tnode:(fun p -> p.Tensor.value)
+    (Set.to_list model.Tensor.params) (name ^ "_m")
 
 (* The value each parameter is set to for the executed forward pass: zero kernels make every conv's
    output its bias, so with unit biases and identity batch-norm statistics every feature map is a
    constant whatever the padding, and the classifier sums [c4] copies of one value. *)
-let oracle_value name =
-  let prefixed p = String.is_prefix name ~prefix:p in
+let oracle_value tn =
+  let prefixed prefix = Test_utils.Node_lookup.has_name_prefix tn ~prefix in
   if prefixed "kernel_" || prefixed "dw_kernel_" || prefixed "pw_kernel_" then 0.
   else if prefixed "bias_" || prefixed "gamma_" || prefixed "running_variance_" then 1.
   else if prefixed "beta_" || prefixed "running_mean_" || prefixed "b_classifier" then 0.
   else if prefixed "w_classifier" then 1.
-  else failwith ("no oracle value for parameter " ^ name)
+  else failwith ("no oracle value for parameter " ^ Test_utils.Node_lookup.stable_name tn)
 
 let run ~num ~den ~widths =
   let width_mult = mult ~num ~den in
@@ -148,24 +144,24 @@ let run ~num ~den ~widths =
           ok);
       p_all (tag ^ ": the listed shapes cover every parameter") (Set.to_list y.Tensor.params)
         ~f:(fun p ->
-          let name = Test_utils.Node_lookup.stable_name p.Tensor.value in
-          List.exists shapes ~f:(fun (listed, _) -> String.equal name (listed ^ "_m"))
-          || List.mem
+          let tn = p.Tensor.value in
+          List.exists shapes ~f:(fun (listed, _) ->
+              Test_utils.Node_lookup.has_name tn (listed ^ "_m"))
+          || List.exists
                [
                  "beta_bn_conv_init_m";
                  "running_variance_bn_conv_init_m";
                  "beta_bn_final_m";
                  "running_mean_bn_final_m";
                ]
-               name ~equal:String.equal);
+               ~f:(Test_utils.Node_lookup.has_name tn));
       pf "%s: the logits are [batch 2 | %d classes]" tag num_classes
         (List.equal Int.equal (dims_of y) [ 2; num_classes ]);
       let ctx =
         Set.fold y.Tensor.params ~init:ctx ~f:(fun ctx p ->
             let tn = p.Tensor.value in
             let count = List.fold (dims_of p) ~init:1 ~f:( * ) in
-            Context.set_values ctx tn
-              (Array.create ~len:count (oracle_value (Test_utils.Node_lookup.stable_name tn))))
+            Context.set_values ctx tn (Array.create ~len:count (oracle_value tn)))
       in
       let ctx, routine = Context.compile ctx (Train.forward y) Ir.Indexing.Empty in
       let ctx = Context.run ctx routine in

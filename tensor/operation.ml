@@ -43,6 +43,7 @@ end
 
 module Initial_NTDSL = struct
   let term = Tensor.term ~grad_spec:Prohibit_grad
+  let term_labeled = Tensor.term_labeled ~grad_spec:Prohibit_grad
   let number = Tensor.number ~grad_spec:Prohibit_grad
   let ndarray = Tensor.ndarray ~grad_spec:Prohibit_grad
 
@@ -829,21 +830,31 @@ let slice (batch_idx : Idx.static_symbol) =
 (* The embedded size-1 output axes below are internal broadcast fill (a scalar id / symbol that must
    multiply into a value of any shape), so they mint the claim-free broadcast top [1_(bcast_if_1)]
    explicitly — not [default] (which is reserved for unannotated user axes). *)
+open struct
+  let embed_label head label node_label =
+    match node_label with
+    | None -> Tn.Label.of_list (head :: label)
+    | Some nl -> Tn.Label.append (Tn.Label.of_list (head :: label)) nl
+end
+
 let embed_symbol ?grad_spec ?(label = []) ?node_label static_sym =
-  Tensor.term ~fetch_op:(Embed_symbol static_sym) ?grad_spec ~label:("!@" :: label) ?node_label
+  Tensor.term_labeled ~fetch_op:(Embed_symbol static_sym) ?grad_spec
+    ~node_label:(embed_label "!@" label node_label)
     ~batch_dims:[] ~input_dims:[]
     ~output_axes:[ (Row.bcast_if_1, 1) ]
     ()
 
 let embed_self_id ?grad_spec ?(label = []) ?node_label () =
-  Tensor.term ~fetch_op:Embed_self_id ?grad_spec ~label:("!@self_id" :: label) ?node_label
+  Tensor.term_labeled ~fetch_op:Embed_self_id ?grad_spec
+    ~node_label:(embed_label "!@self_id" label node_label)
     ~batch_dims:[] ~input_dims:[]
     ~output_axes:[ (Row.bcast_if_1, 1) ]
     ()
 
 let embed_dim ?grad_spec ?(label = []) ?node_label variable_ref =
-  Tensor.term ~fetch_op:(Embed_dim variable_ref.Shape.var_ref) ?grad_spec
-    ~label:("!@self_id" :: label) ?node_label ~batch_dims:[] ~input_dims:[]
+  Tensor.term_labeled ~fetch_op:(Embed_dim variable_ref.Shape.var_ref) ?grad_spec
+    ~node_label:(embed_label "!@self_id" label node_label)
+    ~batch_dims:[] ~input_dims:[]
     ~output_axes:[ (Row.bcast_if_1, 1) ]
     ()
 
@@ -1000,6 +1011,7 @@ struct
   include Grad_spec
 
   let term = Tensor.term ~grad_spec
+  let term_labeled = Tensor.term_labeled ~grad_spec
   let number = Tensor.number ~grad_spec
   let bits = Tensor.bits ~grad_spec
   let ndarray = Tensor.ndarray ~grad_spec
@@ -1066,10 +1078,7 @@ struct
 
   (** The input and output dimensions will be inferred if omitted. See {!reshape}. *)
   let reshape_param ~l ?i ?o ndarray =
-    let t =
-      Tensor.term ~grad_spec:Prohibit_grad ~init_data:(Reshape ndarray) ?fetch_op:None
-        ?node_label:None
-    in
+    let t = Tensor.term ~grad_spec:Prohibit_grad ~init_data:(Reshape ndarray) ?fetch_op:None in
     let require_grad = Fn.non Tensor.is_prohibit_grad Grad_spec.grad_spec in
     Tensor.param ~require_grad ~t ?input_dims:i ?output_dims:o l
 
@@ -1077,7 +1086,6 @@ struct
   let wrap_param ~l ?i ?o ndarray =
     let t =
       Tensor.term ~grad_spec:Prohibit_grad ~init_data:(Keep_shape_no_padding ndarray) ?fetch_op:None
-        ?node_label:None
     in
     let require_grad = Fn.non Tensor.is_prohibit_grad Grad_spec.grad_spec in
     Tensor.param ~require_grad ?input_dims:i ?output_dims:o ~t l
@@ -1207,7 +1215,12 @@ struct
       concat ?label ?node_label ?capture_dims ?spec_source ?negated spec rhses ()
 
     let stack ?label ?node_label axis rhses = stack axis ?node_label rhses ?label ()
-    let offsets ?label ?node_label () = offsets ?label ?node_label ()
+
+    let offsets ?label ?node_label () =
+      match node_label with
+      | None -> offsets ?label ()
+      | Some node_label -> term_labeled ~fetch_op:Range_over_offsets ~node_label ?label ()
+
     let uniform ?label ?node_label () = uniform ?node_label () ?label ()
     let uniform_at ?label ?node_label counter = uniform_at ?node_label counter ?label ()
     let uniform1 ?label ?node_label () = uniform1 ?node_label () ?label ()

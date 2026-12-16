@@ -306,7 +306,7 @@ let insert_before (llc : LL.t) ~before extra =
   let pos = Option.value_exn (List.findi stmts ~f:(fun _ s -> before s)) |> fst in
   LL.unflat_lines (List.take stmts pos @ extra @ List.drop stmts pos)
 
-let label_is name (tn : Tn.t) = String.equal (Test_utils.Node_lookup.stable_name tn) name
+let label_is name (tn : Tn.t) = Test_utils.Node_lookup.has_name tn name
 
 (* Whether [stmt] reads the node named [name] (the value pass reads the probabilities). *)
 let reads_node name stmt =
@@ -1333,7 +1333,7 @@ let () =
    let zero_tn =
      unique_writer raw ~label:"masked gradient zero" ~f:(fun tn -> function
        | LL.Binop (Ir.Ops.Add, _, (LL.Ternop (Ir.Ops.Where, _, _, (LL.Get (z, _), _)), _))
-         when String.equal (Test_utils.Node_lookup.stable_name tn) scaled_grad_label ->
+         when Test_utils.Node_lookup.has_name tn scaled_grad_label ->
            Some z
        | _ -> None)
    in
@@ -1349,7 +1349,7 @@ let () =
      insert_before (LL.unflat_lines without_zero)
        ~before:(fun stmt ->
          Set.exists (written stmt) ~f:(fun tn ->
-             String.equal (Test_utils.Node_lookup.stable_name tn) scaled_grad_label)
+             Test_utils.Node_lookup.has_name tn scaled_grad_label)
          && not (match stmt with LL.Zero_out _ -> true | _ -> false))
        [ fill_stmt ]
    in
@@ -1415,7 +1415,7 @@ let () =
          insert_before (LL.unflat_lines without_zero)
            ~before:(fun stmt ->
              Set.exists (written stmt) ~f:(fun tn ->
-                 String.equal (Test_utils.Node_lookup.stable_name tn) scaled_grad_label)
+                 Test_utils.Node_lookup.has_name tn scaled_grad_label)
              && not (match stmt with LL.Zero_out _ -> true | _ -> false))
            [ fill_stmt ]
        in

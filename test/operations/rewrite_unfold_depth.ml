@@ -320,10 +320,9 @@ let () =
                   (LL.Binop (Ir.Ops.Mul, (LL.Get (a, _), _), (LL.Get (b, _), _)), _) ) )
           when Tn.equal self tn
                && Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = leaf_seq) >= 2
-               && (String.equal (Test_utils.Node_lookup.stable_name a) "q"
-                   && String.equal (Test_utils.Node_lookup.stable_name b) "k"
-                  || String.equal (Test_utils.Node_lookup.stable_name a) "k"
-                     && String.equal (Test_utils.Node_lookup.stable_name b) "q") ->
+               && ((Test_utils.Node_lookup.has_name a "q" && Test_utils.Node_lookup.has_name b "k")
+                  || (Test_utils.Node_lookup.has_name a "k" && Test_utils.Node_lookup.has_name b "q")
+                  ) ->
             Some tn
         | _ -> None)
   in
@@ -334,7 +333,7 @@ let () =
           match stmt with
           | LL.For_loop _ ->
               List.exists (LL.affine_accesses stmt) ~f:(fun (a : Tn.t Ir.Affine.access) ->
-                  a.a_write && String.equal (Test_utils.Node_lookup.stable_name a.a_tn) "v.grad")
+                  a.a_write && Test_utils.Node_lookup.has_name a.a_tn "v.grad")
           | _ -> false)
     in
     List.exists (LL.affine_accesses dv_stmt) ~f:(fun (a : Tn.t Ir.Affine.access) ->
@@ -366,20 +365,19 @@ let () =
     List.find_mapi_exn stmts ~f:(fun i stmt ->
         match split_nest stmt with
         | Some (loops, tn, idcs, LL.Binop (Ir.Ops.Add, (LL.Get (self, _), _), (mul_rhs, _)))
-          when Tn.equal self tn
-               && String.is_suffix (Test_utils.Node_lookup.stable_name tn) ~suffix:".grad" -> (
+          when Tn.equal self tn && Test_utils.Node_lookup.has_name_suffix tn ~suffix:".grad" -> (
             match mul_rhs with
             | LL.Binop (Ir.Ops.Mul, (LL.Get (a, ai), ap), (LL.Get (b, bi), bp)) ->
                 let a_dims = Lazy.force a.Tn.dims and b_dims = Lazy.force b.Tn.dims in
                 if
                   Array.count a_dims ~f:(fun d -> d = leaf_seq) >= 2
                   && Array.count b_dims ~f:(fun d -> d = leaf_seq) >= 2
-                  && String.is_suffix (Test_utils.Node_lookup.stable_name a) ~suffix:".grad"
+                  && Test_utils.Node_lookup.has_name_suffix a ~suffix:".grad"
                 then Some (i, loops, tn, idcs, (LL.Get (a, ai), ap), b, bi, bp)
                 else if
                   Array.count a_dims ~f:(fun d -> d = leaf_seq) >= 2
                   && Array.count b_dims ~f:(fun d -> d = leaf_seq) >= 2
-                  && String.is_suffix (Test_utils.Node_lookup.stable_name b) ~suffix:".grad"
+                  && Test_utils.Node_lookup.has_name_suffix b ~suffix:".grad"
                 then Some (i, loops, tn, idcs, (LL.Get (b, bi), bp), a, ai, ap)
                 else None
             | _ -> None)
@@ -431,7 +429,7 @@ let () =
         match split_nest stmt with
         | Some (_, tn, _, LL.Binop (Ir.Ops.Add, _, (LL.Binop (Ir.Ops.Mul, _, _), _)))
           when Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = leaf_seq) >= 2
-               && String.is_suffix (Test_utils.Node_lookup.stable_name tn) ~suffix:".grad" ->
+               && Test_utils.Node_lookup.has_name_suffix tn ~suffix:".grad" ->
             let reads =
               LL.affine_accesses stmt
               |> List.filter_map ~f:(fun (a : Tn.t Ir.Affine.access) ->
@@ -439,8 +437,8 @@ let () =
             in
             if
               List.exists reads ~f:(fun r ->
-                  String.is_prefix (Test_utils.Node_lookup.stable_name r) ~prefix:"exp_exp_vals"
-                  && String.is_suffix (Test_utils.Node_lookup.stable_name r) ~suffix:".grad")
+                  Test_utils.Node_lookup.has_name_prefix r ~prefix:"exp_exp_vals"
+                  && Test_utils.Node_lookup.has_name_suffix r ~suffix:".grad")
             then Some (i, tn)
             else None
         | _ -> None)
@@ -826,13 +824,13 @@ let () =
         match stmt with
         | LL.For_loop _ ->
             List.exists (LL.affine_accesses stmt) ~f:(fun (a : Tn.t Ir.Affine.access) ->
-                a.a_write && String.equal (Test_utils.Node_lookup.stable_name a.a_tn) "v.grad")
+                a.a_write && Test_utils.Node_lookup.has_name a.a_tn "v.grad")
         | _ -> false)
   in
   let dv_binds_shared =
     B.count_stmt dv_sdb ~f:(function
       | LL.Declare_local { id; _ } ->
-          String.is_prefix (Test_utils.Node_lookup.stable_name id.tn) ~prefix:"bwd_shared_"
+          Test_utils.Node_lookup.has_name_prefix id.tn ~prefix:"bwd_shared_"
       | _ -> false)
   in
   p "shallow bias diamond: fused backward fires" (rowdot_writes opt_sdb.LL.llc = 1);
@@ -877,7 +875,7 @@ let () =
     List.find_mapi_exn base_stmts ~f:(fun i stmt ->
         match split_nest stmt with
         | Some (_, tn, _, LL.Binop (Ir.Ops.Add, _, (LL.Binop (Ir.Ops.Mul, _, _), _)))
-          when String.equal (Test_utils.Node_lookup.stable_name tn) "o" ->
+          when Test_utils.Node_lookup.has_name tn "o" ->
             Some (i, tn)
         | _ -> None)
   in
@@ -913,7 +911,7 @@ let () =
         match split_nest stmt with
         | Some (_, tn, _, LL.Binop (Ir.Ops.Add, _, (LL.Binop (Ir.Ops.Mul, _, _), _)))
           when Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = leaf_seq) >= 2
-               && String.is_suffix (Test_utils.Node_lookup.stable_name tn) ~suffix:".grad" ->
+               && Test_utils.Node_lookup.has_name_suffix tn ~suffix:".grad" ->
             let reads =
               LL.affine_accesses stmt
               |> List.filter_map ~f:(fun (a : Tn.t Ir.Affine.access) ->
@@ -921,8 +919,8 @@ let () =
             in
             if
               List.exists reads ~f:(fun r ->
-                  String.is_prefix (Test_utils.Node_lookup.stable_name r) ~prefix:"exp_exp_vals"
-                  && String.is_suffix (Test_utils.Node_lookup.stable_name r) ~suffix:".grad")
+                  Test_utils.Node_lookup.has_name_prefix r ~prefix:"exp_exp_vals"
+                  && Test_utils.Node_lookup.has_name_suffix r ~suffix:".grad")
             then Some (i, tn)
             else None
         | _ -> None)

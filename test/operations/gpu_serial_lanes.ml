@@ -510,8 +510,7 @@ let costly = { cheap with lane_scalar_recompute_cheap = false }
 let computes stmt ~writes =
   let accesses = LL.affine_accesses stmt in
   List.exists accesses ~f:(fun (a : Ir.Tnode.t Ir.Affine.access) -> not a.a_write)
-  && List.exists accesses ~f:(fun (a : Ir.Tnode.t Ir.Affine.access) ->
-      a.a_write && writes (Test_utils.Node_lookup.stable_name a.a_tn))
+  && List.exists accesses ~f:(fun (a : Ir.Tnode.t Ir.Affine.access) -> a.a_write && writes a.a_tn)
 
 (* The GPU pipeline's segments, as their top-level statements, each run on a fresh copy of the
    captured lowering. *)
@@ -557,11 +556,11 @@ let () =
   let fused, fused_opt, fused_executed = train_step ~bwd:true in
   List.iter
     [
-      ("fused D", fused_opt, fun n -> String.is_substring n ~substring:"bwd_rowdot");
-      ("fused dQ", fused_opt, String.is_suffix ~suffix:"q.grad");
-      ("fused dK", fused_opt, String.is_suffix ~suffix:"k.grad");
-      ("fused dV", fused_opt, String.is_suffix ~suffix:"v.grad");
-      ("composed dP", composed_opt, String.is_suffix ~suffix:"softmax.grad");
+      ("fused D", fused_opt, Test_utils.Node_lookup.has_name_substring ~substring:"bwd_rowdot");
+      ("fused dQ", fused_opt, Test_utils.Node_lookup.has_name_suffix ~suffix:"q.grad");
+      ("fused dK", fused_opt, Test_utils.Node_lookup.has_name_suffix ~suffix:"k.grad");
+      ("fused dV", fused_opt, Test_utils.Node_lookup.has_name_suffix ~suffix:"v.grad");
+      ("composed dP", composed_opt, Test_utils.Node_lookup.has_name_suffix ~suffix:"softmax.grad");
     ]
     ~f:(fun (what, o, writes) ->
       let stmts = gpu_statements o ~writes in
@@ -571,7 +570,9 @@ let () =
         stmts ~f:hardware);
   (* gh-ocannl-1124: dK's own nest takes the lanes -- its preamble's [dp] no longer keeps it on the
      plain plan -- with [dp] computed by the lanes together. *)
-  let dk = gpu_statements fused_opt ~writes:(String.is_suffix ~suffix:"k.grad") in
+  let dk =
+    gpu_statements fused_opt ~writes:(Test_utils.Node_lookup.has_name_suffix ~suffix:"k.grad")
+  in
   p_all "fused dK: every nest writing it binds a Workgroup lane inside the serial query loop" dk
     ~f:lane_inside_serial;
   p_all "fused dK: every nest writing it computes dp as a Workgroup_reduce over the lanes" dk
@@ -582,8 +583,8 @@ let () =
   p_close "the fused step's parameter gradients agree with the composed ones within 1e-4 relative"
     fused composed ~tol:close_tol;
   (* dV's preamble is loop-free ([p] alone), so the stage-1 rule alone gives it lanes. *)
-  let writes_dk = String.is_suffix ~suffix:"k.grad"
-  and writes_dv = String.is_suffix ~suffix:"v.grad" in
+  let writes_dk = Test_utils.Node_lookup.has_name_suffix ~suffix:"k.grad"
+  and writes_dv = Test_utils.Node_lookup.has_name_suffix ~suffix:"v.grad" in
   p_all "fused dV: every nest writing it binds a Workgroup lane inside the serial query loop"
     (gpu_statements fused_opt ~writes:writes_dv)
     ~f:lane_inside_serial;
@@ -615,8 +616,9 @@ let () =
   (* The training step's own forward keeps its lanes too: no plain-plan merge took its value pass
      into a kernel that declines them. dQ, dK and dV take none at these economics (dK and dQ: the
      preamble reduction is refused), so a lane nest here is the forward's. *)
-  let writes_grad n =
-    List.exists [ "q.grad"; "k.grad"; "v.grad" ] ~f:(fun suffix -> String.is_suffix n ~suffix)
+  let writes_grad tn =
+    List.exists [ "q.grad"; "k.grad"; "v.grad" ] ~f:(fun suffix ->
+        Test_utils.Node_lookup.has_name_suffix tn ~suffix)
   in
   p_exists "training forward, costly lanes: the value pass is scheduled with lanes"
     (List.concat segments) ~f:(fun stmt ->
@@ -730,7 +732,8 @@ let () =
         hoisted ~name:("lanes_row_" ^ order) ~lane_body:accumulate ~reference:accumulate_reference
           ~row_statistic ()
       in
-      let writes_r = String.is_suffix ~suffix:"_r" and writes_o = String.is_suffix ~suffix:"_o" in
+      let writes_r = Test_utils.Node_lookup.has_name_suffix ~suffix:"_r"
+      and writes_o = Test_utils.Node_lookup.has_name_suffix ~suffix:"_o" in
       let what = Printf.sprintf "row statistic %s the value pass" order in
       List.iter
         [ ("costly lanes", costly); ("cheap lanes", cheap) ]

@@ -51,8 +51,9 @@ let%op y = ln x
 let%op loss = (y *. dy) ++ "... => 0"
 
 let find_param tag =
-  Set.find_exn loss.Tensor.params ~f:(fun p ->
-      Test_utils.Node_lookup.has_component p.Tensor.value tag)
+  Test_utils.Node_lookup.find_by_component_exn
+    ~tnode:(fun p -> p.Tensor.value)
+    (Set.to_list loss.Tensor.params) tag
 
 let gamma = find_param "gamma"
 let beta = find_param "beta"

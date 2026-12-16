@@ -19,6 +19,15 @@ val find_by_name_prefix_exn : tnode:('a -> Ir.Tnode.t) -> 'a list -> prefix:stri
 (** Finds the unique item whose node's stable name starts with [prefix]; raises if absent or
     ambiguous. *)
 
+val find_by_component_exn : tnode:('a -> Ir.Tnode.t) -> 'a list -> string -> 'a
+(** Finds the unique item whose node's label contains the given component; raises if absent or
+    ambiguous. *)
+
+val has_name : Ir.Tnode.t -> string -> bool
+val has_name_prefix : Ir.Tnode.t -> prefix:string -> bool
+val has_name_suffix : Ir.Tnode.t -> suffix:string -> bool
+val has_name_substring : Ir.Tnode.t -> substring:string -> bool
+val same_name : Ir.Tnode.t -> Ir.Tnode.t -> bool
 val has_raw_label : Ir.Tnode.t -> string -> bool
 val has_component : Ir.Tnode.t -> string -> bool
 val has_component_substring : Ir.Tnode.t -> substring:string -> bool

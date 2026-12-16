@@ -62,11 +62,7 @@ let letop_outer_scope =
       and* other = also_sized in
       (+) ?label:(Some ["letop_outer_scope"]) n other
 let has_label_component name (t : Tensor.t) =
-  match Ir.Tnode.Label.sexp_of_t (t.Tensor.value).label with
-  | Base.Sexp.List xs ->
-      List.exists
-        (function | Base.Sexp.Atom s -> String.equal s name | _ -> false) xs
-  | _ -> false
+  Test_utils.Node_lookup.has_component t.Tensor.value name
 let () =
   let choose = under_try () in
   p "try body parameter is shared" ((choose false) == (choose false));

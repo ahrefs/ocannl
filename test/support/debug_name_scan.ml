@@ -108,7 +108,6 @@ let marked = "marked [@rendered_name]"
 let message_only = "marked [@message_only]"
 let alias = "a debug-name alias"
 let logged = "a log payload"
-let copied = "copied onto a new node"
 let forwarded = "forwarded under its own label"
 let label_read = "marked [@label_read]"
 let composed = "composed into a message"
@@ -137,10 +136,6 @@ type rule = {
   raised : string list;
       (** Exception constructors, by last component under any path, whose whole payload is printed
           or raised. *)
-  copy_slots : bool;
-      (** The [~label] and [~namespace] arguments of [Tn.create] / [Tnode.create] (any module path
-          ending in one of those, its head trusted even when the source binds it, as
-          [module Tn = Tnode] does) are accepted, a list cons there transparent. *)
   composed_is_display : bool;
       (** An operand of [^], of [sprintf] or of a [[%string]] interpolation is accepted outright,
           rather than taking the position of the text it is composed into: that text is a message,
@@ -180,7 +175,6 @@ let debug_name_rule =
         };
       ];
     raised = [];
-    copy_slots = false;
     composed_is_display = false;
     log_regions = false;
     remedy =
@@ -199,7 +193,6 @@ let positions_of rule =
   @ [ alias ]
   @ (if rule.composed_is_display then [ composed ] else [])
   @ (if rule.log_regions then [ logged ] else [])
-  @ (if rule.copy_slots then [ copied ] else [])
   @ if List.is_empty rule.parameter_references then [] else [ forwarded ]
 
 (** Every position name a report can carry, in a stable order. *)
@@ -401,7 +394,6 @@ type head_kind =
   | List_map
   | Is_substring
   | Claim
-  | Create
   | Other of string
 
 type position = Accepted of string | Consumed | Refused of string
@@ -464,16 +456,8 @@ let scan ?(rule = debug_name_rule) ~file source =
           | None -> false
         in
         let claim = Verdict_callee.resolve verdicts head in
-        let creates =
-          rule.copy_slots
-          &&
-          match Option.map path ~f:List.rev with
-          | Some ("create" :: ("Tn" | "Tnode") :: _) -> true
-          | _ -> false
-        in
         match claim with
         | Some { ownership = Verdicts | Ambiguous; _ } -> Claim
-        | _ when creates -> Create
         | _ when not (trusted loc) -> Other (spelled txt)
         | _ when List.exists sink_names ~f:(under sink_modules) -> Sink
         | _ when under [ [] ] "^" || under sprintf_modules "sprintf" -> Composing
@@ -686,10 +670,6 @@ let scan ?(rule = debug_name_rule) ~file source =
                 | _ when is_forwarded label -> Accepted forwarded
                 | Claim when index = 1 -> Accepted claim_label
                 | Claim -> Refused "an argument of a Verdict claim other than its label"
-                | Create -> (
-                    match label with
-                    | Labelled ("label" | "namespace") -> Accepted copied
-                    | _ -> Refused "an argument of Tn.create other than ~label or ~namespace")
                 | List_map -> (
                     match label with
                     | Labelled "f" when is_reference (peel arg) -> Consumed

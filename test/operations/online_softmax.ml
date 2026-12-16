@@ -792,7 +792,7 @@ let () =
      hold no loop (it needs [p] alone), where dQ's and dK's hold [dp]'s reduction. *)
   let writes_to name stmt =
     Ll_test.count_stmt stmt ~f:(function
-      | LL.Set { tn; _ } -> String.equal (Test_utils.Node_lookup.stable_name tn) name
+      | LL.Set { tn; _ } -> Test_utils.Node_lookup.has_name tn name
       | _ -> false)
     > 0
   in
@@ -1133,8 +1133,7 @@ let () =
     fst
       (Option.value_exn
          (List.findi stmts ~f:(fun _ s ->
-              Option.exists (target s) ~f:(fun tn ->
-                  String.equal (Test_utils.Node_lookup.stable_name tn) name))))
+              Option.exists (target s) ~f:(fun tn -> Test_utils.Node_lookup.has_name tn name))))
   in
   let insert_after pos extra =
     List.concat_mapi stmts ~f:(fun i s -> if i = pos then [ s; extra ] else [ s ])
@@ -1202,7 +1201,7 @@ let () =
      read the node rather than instantiate the definition's right-hand side everywhere. *)
   let reads_of name llc =
     Ll_test.count_scalar llc ~f:(function
-      | LL.Get (tn, _) -> String.equal (Test_utils.Node_lookup.stable_name tn) name
+      | LL.Get (tn, _) -> Test_utils.Node_lookup.has_name tn name
       | _ -> false)
   in
   let scores = position "scores" in

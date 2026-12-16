@@ -14,3 +14,10 @@ TDSL escaped power computes the squares: true
 NTDSL escaped power computes the squares: true
 Plain %op escaped power computes the squares: true
 NTDSL effectful-base power computes the squares: true
+custom symbolic %%extend_dsls operator inherits no-unit %op label components: true
+overridden primitive %%extend_dsls operator inherits no-unit %op label components: true
+custom symbolic %%extend_dsls operator preserves unit-staged %op label components: true
+NTDSL custom symbolic %%extend_dsls operator forwards ?node_label: true
+NTDSL overridden primitive %%extend_dsls operator forwards ?node_label: true
+custom symbolic %%extend_dsls operator computes expected sum: true
+overridden primitive %%extend_dsls operator computes expected shifted value: true

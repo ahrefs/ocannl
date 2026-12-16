@@ -256,11 +256,7 @@ val blockop :
     ({!Shape.einsum_spec}). *)
 
 val term :
-  ?init_data:Ir.Assignments.init_data ->
-  ?fetch_op:fetch_op ->
-  ?grad_spec:grad_spec ->
-  ?node_label:Ir.Tnode.Label.t ->
-  op_fun
+  ?init_data:Ir.Assignments.init_data -> ?fetch_op:fetch_op -> ?grad_spec:grad_spec -> op_fun
 (** A terminal: a constant, a parameter, an input of the model. The semantics of shape specification
     is the same as in {!Shape.make}, and by default the shape will be inferred. At most one of
     [init_data] or [fetch_op] should be provided. If [init_data] is provided, it is used to
@@ -281,6 +277,15 @@ val term :
     hint. Its value carries the intent too, since a recomputed gradient reads it. A leaf whose value
     comes from [fetch_op] is re-established by every forward run, so an optimized input should be
     data-backed ([init_data]) or a parameter. *)
+
+val term_labeled :
+  ?init_data:Ir.Assignments.init_data ->
+  ?fetch_op:fetch_op ->
+  ?grad_spec:grad_spec ->
+  node_label:Ir.Tnode.Label.t ->
+  op_fun
+(** Like {!term}, attaching an opaque {!Ir.Tnode.Label.t} (separate from {!term} so partially
+    applied terminal initializers such as [NTDSL.offsets] keep their exact {!op_fun} type). *)
 
 val number :
   ?label:string list ->

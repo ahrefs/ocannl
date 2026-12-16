@@ -89,7 +89,6 @@ let rule =
         };
       ];
     raised = [ "User_error" ];
-    copy_slots = false;
     composed_is_display = true;
     log_regions = true;
     remedy =
