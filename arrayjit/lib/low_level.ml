@@ -10,21 +10,6 @@ let _get_local_debug_runtime = Utils.get_local_debug_runtime
 (* export OCANNL_LOG_LEVEL_LOW_LEVEL=9 to enable debugging into the log_files/ directory. *)
 [%%global_debug_log_level_from_env_var "OCANNL_LOG_LEVEL_LOW_LEVEL"]
 
-let is_cap_provenance : Tn.provenance -> bool = function
-  | Visit_cap | Inline_reduction_cap | Inline_fanin_cap -> true
-  | Observed_reader_reads_local | Read_before_write | Scope_local | Surviving_read | Site _
-  | Refined _ ->
-      false
-
-(* Total rather than defaulting through a wildcard, so a new cap has to say its key here. *)
-let cap_provenance_setting : Tn.provenance -> string option = function
-  | Visit_cap -> Some "virtualize_max_visits"
-  | Inline_reduction_cap -> Some "virtualize_max_inline_reduction"
-  | Inline_fanin_cap -> Some "virtualize_max_inline_fanin"
-  | Observed_reader_reads_local | Read_before_write | Scope_local | Surviving_read | Site _
-  | Refined _ ->
-      None
-
 module Scope_id = struct
   type t = { tn : Tn.t; scope_id : int } [@@deriving sexp_of, equal, hash, compare]
 
@@ -4747,19 +4732,6 @@ let materialize_observable_readers ~stores ~static_indices ~decide_where (optim_
       Tn.Placements.update plc tn On_device Tn.Observed_reader_reads_local);
   readers
 
-let optimize_integer_pow = ref true
-
-let rec unroll_pow ~(base : scalar_t) ~(exp : int) : scalar_t =
-  if exp < 0 then
-    unroll_pow
-      ~base:(Binop (Div, (Constant 1., Ops.single), (base, scalar_precision base)))
-      ~exp:(Int.neg exp)
-  else if exp = 0 then Constant 1.
-  else
-    Fn.apply_n_times ~n:(exp - 1)
-      (fun accu -> Binop (Mul, (base, scalar_precision base), (accu, scalar_precision accu)))
-      base
-
 (* gh-509 task 4: packed-uniform ([Set_from_vec]) producers are stored RAW -- without the phase-1
    rewriting that inlines virtual providers into the argument -- so that [inline_computation]'s
    lane-extract builder sees the argument as a plain [Get] of the counter tensor (which it turns
@@ -7083,6 +7055,19 @@ module Fp_licence = struct
   let fields { contract; reassociate; finite_math } =
     [ ("fp_contract", contract); ("fp_reassociate", reassociate); ("fp_finite_math", finite_math) ]
 end
+
+let optimize_integer_pow = ref true
+
+let rec unroll_pow ~(base : scalar_t) ~(exp : int) : scalar_t =
+  if exp < 0 then
+    unroll_pow
+      ~base:(Binop (Div, (Constant 1., Ops.single), (base, scalar_precision base)))
+      ~exp:(Int.neg exp)
+  else if exp = 0 then Constant 1.
+  else
+    Fn.apply_n_times ~n:(exp - 1)
+      (fun accu -> Binop (Mul, (base, scalar_precision base), (accu, scalar_precision accu)))
+      base
 
 (* One step of the rounding-changing algebra at the root of [llsc]: the first licensed arm that
    matches, unsimplified (the caller re-simplifies the result), or [None]. Arm order is the
@@ -11650,32 +11635,6 @@ let zero_seed_candidate ?(allow_workgroup_barriers = false) (tn : Tn.t) (next : 
         else None
     | _ -> None
 
-(* gh-ocannl-998, gh-ocannl-1457: the accumulation into [d[di]] in the fused form a tile
-   multiply-accumulate computes. An [FMA] accumulating into [d[di]] is returned as is and a floating
-   plain add of a product as the [FMA]; [None] for an integer accumulation (gh-ocannl-824) or no
-   product accumulated into [d[di]]. *)
-let fused_accumulation ~(d : Tn.t) ~(di : Indexing.axis_index array) (llsc : scalar_t) :
-    scalar_t option =
-  let is_d_read = is_get_cell ~tn:d ~idcs:di in
-  match llsc with
-  | Ternop (Ops.FMA, _, _, (acc, _)) when is_d_read acc -> Some llsc
-  | _ when not (Ops.is_float (Lazy.force d.Tn.storage_prec)) -> None
-  | Binop (Ops.Add, ((acc, _) as acc_arg), (Binop (Ops.Mul, x, y), _)) when is_d_read acc ->
-      Some (Ternop (Ops.FMA, x, y, acc_arg))
-  | Binop (Ops.Add, (Binop (Ops.Mul, x, y), _), ((acc, _) as acc_arg)) when is_d_read acc ->
-      Some (Ternop (Ops.FMA, x, y, acc_arg))
-  | _ -> None
-
-let fuse_tile_fallback ~(d : Tn.t) (fallback : t) : t =
-  let rec go (c : t) : t =
-    match c with
-    | Set ({ tn; idcs; llsc; _ } as set) when Tn.equal tn d ->
-        Set { set with llsc = Option.value (fused_accumulation ~d ~di:idcs llsc) ~default:llsc }
-    | Scan_loop _ | Tile_mma _ -> c
-    | _ -> map_stmt_bodies ~stmt:go c
-  in
-  go fallback
-
 (* The whole-node zero or its Expand_zero form, with no effects beside the covering store. Hardware
    annotations do not change the iteration box; guards do, and are refused here. *)
 let zero_initializer_target (stmt : t) : Tn.t option =
@@ -12727,6 +12686,21 @@ let affine_replay_cap_query ~static_indices ~live_accesses (accesses : Tn.t Affi
            && (not init.a_guarded) && before init write ->
         price ~cap ~reads tn write
     | _ -> false
+
+let is_cap_provenance : Tn.provenance -> bool = function
+  | Visit_cap | Inline_reduction_cap | Inline_fanin_cap -> true
+  | Observed_reader_reads_local | Read_before_write | Scope_local | Surviving_read | Site _
+  | Refined _ ->
+      false
+
+(* Total rather than defaulting through a wildcard, so a new cap has to say its key here. *)
+let cap_provenance_setting : Tn.provenance -> string option = function
+  | Visit_cap -> Some "virtualize_max_visits"
+  | Inline_reduction_cap -> Some "virtualize_max_inline_reduction"
+  | Inline_fanin_cap -> Some "virtualize_max_inline_fanin"
+  | Observed_reader_reads_local | Read_before_write | Scope_local | Surviving_read | Site _
+  | Refined _ ->
+      None
 
 let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_store ~reads_covered
     ~read_multiplicity ~affine_replay_cap ~footprint
@@ -16316,6 +16290,32 @@ let mma_operand_layout (swizzle : swizzle_kind option) ~ld ~idcs ~dims =
       else if not (Array.for_all idcs ~f:(function Indexing.Fixed_idx 0 -> true | _ -> false))
       then `Decline "b128-swizzled operand not accessed from the tile origin"
       else `Swizzled_b128
+
+(* gh-ocannl-998, gh-ocannl-1457: the accumulation into [d[di]] in the fused form a tile
+   multiply-accumulate computes. An [FMA] accumulating into [d[di]] is returned as is and a floating
+   plain add of a product as the [FMA]; [None] for an integer accumulation (gh-ocannl-824) or no
+   product accumulated into [d[di]]. *)
+let fused_accumulation ~(d : Tn.t) ~(di : Indexing.axis_index array) (llsc : scalar_t) :
+    scalar_t option =
+  let is_d_read = is_get_cell ~tn:d ~idcs:di in
+  match llsc with
+  | Ternop (Ops.FMA, _, _, (acc, _)) when is_d_read acc -> Some llsc
+  | _ when not (Ops.is_float (Lazy.force d.Tn.storage_prec)) -> None
+  | Binop (Ops.Add, ((acc, _) as acc_arg), (Binop (Ops.Mul, x, y), _)) when is_d_read acc ->
+      Some (Ternop (Ops.FMA, x, y, acc_arg))
+  | Binop (Ops.Add, (Binop (Ops.Mul, x, y), _), ((acc, _) as acc_arg)) when is_d_read acc ->
+      Some (Ternop (Ops.FMA, x, y, acc_arg))
+  | _ -> None
+
+let fuse_tile_fallback ~(d : Tn.t) (fallback : t) : t =
+  let rec go (c : t) : t =
+    match c with
+    | Set ({ tn; idcs; llsc; _ } as set) when Tn.equal tn d ->
+        Set { set with llsc = Option.value (fused_accumulation ~d ~di:idcs llsc) ~default:llsc }
+    | Scan_loop _ | Tile_mma _ -> c
+    | _ -> map_stmt_bodies ~stmt:go c
+  in
+  go fallback
 
 type serialized_workgroup = {
   sw_proc : optimized;
