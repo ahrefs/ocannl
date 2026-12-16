@@ -13410,6 +13410,17 @@
  (preprocess
   (pps ppx_ocannl)))
 
+(test
+ ; ocannl-backend: none -- exercises Tensor.op refusal boundaries and checkpoint rewind without
+ ; lowering, compiling or running any backend code.
+ (name op_refusal_boundaries)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules op_refusal_boundaries)
+ (libraries base ocannl stdio arrayjit.verdict arrayjit.utils)
+ (preprocess
+  (pps ppx_ocannl)))
+
 ;; gh-ocannl-1801: the scheme an %op closure traced, exposed by Tensor.Scheme.traced_by, with its
 ;; results read off what the traced body returns.
 

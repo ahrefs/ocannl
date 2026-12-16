@@ -1,0 +1,33 @@
+cut1: forward-fragment dependency cycle raises Session_error: true
+cut1: no node id was minted before the refusal: true
+cut1: session is not tainted: true
+cut1: checkpoint observes no session or node differences: true
+cut1: operands keep their rows, precisions and roots: true
+cut2a: early projection force in [op_asn] raises Session_error: true
+cut2a: exactly the value node id was minted: true
+cut2a: session is not tainted: true
+cut2a: checkpoint differs only in Tensor.forward_roots (re-inserted map) and Tensor.open_nodes: true
+cut2a: operands keep their rows, precisions and restored roots: true
+cut2a: rewind clears open_nodes: true
+cut2b: incompatible pointwise shapes raise Shape_error: true
+cut2b: session is tainted: true
+cut2b: leaf operand remains a forward and backprop root: true
+cut2b: parameter operand remains a backprop root: true
+cut2b: top-down parameter precision cell received no link: true
+cut2b: rewind clears taint: true
+cut2b: rewind restores checkpoint cleanly: true
+cut2b: operands match pre-checkpoint state: true
+cut3a: backprop-fragment dependency cycle raises Session_error: true
+cut3a: session is tainted: true
+cut3a: operands lost their forward roots during forward registration: true
+cut3a: operands remain backprop roots when backprop assembly fails: true
+cut3a: rewind clears taint: true
+cut3a: rewind restores checkpoint cleanly: true
+cut3a: operands match pre-checkpoint state: true
+cut3b: refusal in [grad_asn] raises Session_error: true
+cut3b: session is tainted: true
+cut3b: operand lost its forward root: true
+cut3b: operand remains a backprop root: true
+cut3b: rewind clears taint: true
+cut3b: rewind restores checkpoint cleanly: true
+cut3b: operand matches pre-checkpoint state: true

@@ -1210,6 +1210,288 @@ let mint_grad_node ?stated delayed_prec ~label ~unpadded_dims shape =
     ~padding:(lazy (Shape.to_padding shape))
     ~zero_valid:true ~init:None ()
 
+(* Deduplicates [orig_ts] in id-ascending order and re-orders forward-root operands topologically
+   (gh-461): the code of a shared subtensor is embedded in the forward of its first-constructed
+   consumer, while siblings are constructed in OCaml's right-to-left application order, so an
+   earlier-id sibling can read a node whose defining code is embedded under a later-id sibling. A
+   fragment embedding a computed node must precede fragments that read it. Non-root children keep
+   their positions -- their forward code is owned elsewhere, so their stale [embedded_nodes] must
+   not contribute edges. Backprop mirrors this via [List.rev ordered_ts]. Pure except for raising
+   [Session_error] on a fragment dependency cycle; called before any session mutation in [op]. *)
+let order_operands ~next_id (orig_ts : t list) : t list =
+  let ordered_ts =
+    List.dedup_and_sort orig_ts ~compare:(fun t1 t2 -> Int.ascending t1.value.id t2.value.id)
+  in
+  match List.filter ordered_ts ~f:is_fwd_root with
+  | [] | [ _ ] -> ordered_ts
+  | roots ->
+      let tagged =
+        List.map roots ~f:(fun ti ->
+            (* A node only constrains the order if the owning fragment actually computes it:
+               data-backed terminals are uploaded at link time (Host_inits) and have no forward
+               code, so embedding them must not create edges (e.g. an input shared between two RoPE
+               applications is not a scheduling constraint). *)
+            let defines =
+              Set.inter ti.forward.embedded_nodes (Asgns.collect_written ti.forward.asgns)
+            in
+            (* Value reads: a slice reads its parent's value too (gh-ocannl-2205). *)
+            let requires =
+              Set.diff (Asgns.collect_value_reads ti.forward.asgns) ti.forward.embedded_nodes
+            in
+            (ti, requires, defines))
+      in
+      let on_cycle remaining =
+        (* Restructure the program so that shared subexpressions are first consumed in a consistent
+           order across the conflicting operands. *)
+        List.iter remaining ~f:(fun (ti, requires, _) ->
+            let blockers =
+              List.concat_map remaining ~f:(fun (other, _, other_defines) ->
+                  Set.inter requires other_defines |> Set.to_list
+                  |> List.map ~f:(fun tn ->
+                      ([%string "%{Tn.debug_name tn} (in #%{other.value.id#Int})"]
+                      [@message_only "the fragment-cycle diagnostic printed below"])))
+            in
+            Stdlib.Printf.eprintf "  fragment #%d %s waits for: %s\n%!" ti.value.id
+              (Tn.debug_name ti.value)
+              (String.concat ~sep:", " blockers));
+        raise
+        @@ Session_error
+             ( [%string
+                 "Tensor.op: forward-code fragments of the operands of tensor #%{next_id#Int} have \
+                  a dependency cycle: each fragment reads a node whose defining code is embedded \
+                  in another"],
+               Some ((fun (ti, _, _) -> ti) @@ List.hd_exn remaining) )
+      in
+      let sorted_roots = topo_layers tagged ~on_cycle in
+      (* Splice the re-ordered roots back into the root positions, keeping non-roots put. *)
+      let rec splice roots_left ts =
+        match (ts, roots_left) with
+        | [], [] -> []
+        | [], _ :: _ -> assert false
+        | ti :: rest, _ when not (is_fwd_root ti) -> ti :: splice roots_left rest
+        | _ :: rest, r :: roots_left -> r :: splice roots_left rest
+        | _ :: _, [] -> assert false
+      in
+      splice sorted_roots ordered_ts
+
+let delayed_prec_for ~top_down_prec ~ordered_ts ~default get =
+  if top_down_prec then
+    (* For top-down precision, don't promote from inputs *)
+    Tn.Default default
+  else
+    (* For bottom-up precision, only promote from non-top-down subtensors *)
+    let lazy_v_precs =
+      List.filter_map ordered_ts ~f:(fun ti ->
+          Option.map (get ti) ~f:(fun v ->
+              let cell = v.Tn.delayed_prec_unsafe in
+              if ti.top_down_prec then
+                lazy (match Tn.Prec_cell.get cell with Specified prec -> Some prec | _ -> None)
+              else lazy (Some (Tn.Prec_cell.bottom_up cell))))
+    in
+    Tn.Inferred
+      (lazy
+        (List.filter_map lazy_v_precs ~f:Lazy.force
+        |> List.reduce ~f:Ir.Ops.promote_prec
+        |> Option.value ~default))
+
+(* What the operands state (gh-ocannl-2028): a top-down operand only its specified precision, a
+   bottom-up one what it states itself. [None] makes the result free: it follows its consumers. *)
+let stated_for ~top_down_prec ~ordered_ts get =
+  if top_down_prec then None
+  else
+    (* Precision links can outlive the graph. Capture only cells, in both delayed calculations, so
+       strong reverse links preserve constraints without retaining nodes (gh-ocannl-2170). *)
+    let operand_cells =
+      List.filter_map ordered_ts ~f:(fun ti ->
+          Option.map (get ti) ~f:(fun v -> v.Tn.delayed_prec_unsafe))
+    in
+    Some
+      (lazy
+        (List.filter_map operand_cells ~f:Tn.Prec_cell.stated |> List.reduce ~f:Ir.Ops.promote_prec))
+
+let update_infer_prec ti tn prec =
+  (* A closed operand takes no new links (gh-ocannl-1301): its committed state must not depend on a
+     consumer a rewind can discard. Layout readiness alone says nothing about precision
+     (gh-ocannl-2026); the precision cell itself refuses changing a forced, non-Specified precision
+     and counts writes through Tnode's precision hook. *)
+  if not ti.shape.Shape.closed then Tn.update_infer_prec tn prec
+
+(* A free bottom-up operand -- one nothing in its bottom-up dependencies states a precision for --
+   follows this result, promoting and never narrowing (gh-ocannl-2028: gh-ocannl-1967's rule outside
+   the init cone), so it is not computed at the session default beneath a wider consumer. Whether it
+   is free is decided when it settles, so a precision specified after this construction still
+   counts. The same guard as the initializer link: a closed or settled operand takes no link. *)
+let follow_if_free ti tn prec =
+  if not (ti.shape.Shape.closed || Lazy.is_val tn.Tn.storage_prec) then
+    Tn.follow_prec_if_free tn prec
+
+(* Allocates the value node, computes child embedding flags and parameters, and builds the initial
+   tensor record ahead of [op_asn]. *)
+let create_value_tensor ~id ~label ~top_down_prec ~shape ~terminal_op ~orig_ts ~ordered_ts =
+  let delayed_prec =
+    delayed_prec_for ~top_down_prec ~ordered_ts ~default:!default_value_prec (fun t -> Some t.value)
+  in
+  let stated = stated_for ~top_down_prec ~ordered_ts (fun t -> Some t.value) in
+  let unpadded_dims = lazy_to_dims shape in
+  let padding = lazy (Shape.to_padding shape) in
+  let v =
+    create_node ?stated delayed_prec ~id ~label ~unpadded_dims ~padding
+      ~init:
+        (match terminal_op with
+        | Some (Shape.Data init) -> Some init
+        | Some (Shape.Fetch _) | None -> None)
+      ()
+  in
+  let embedded_nodes = ref @@ Set.singleton (module Tn) v in
+  let children =
+    List.folding_map orig_ts
+      ~init:(Set.empty (module Int))
+      ~f:(fun used ti ->
+        let embedded = is_fwd_root ti && not (Set.mem used ti.value.id) in
+        if embedded then
+          embedded_nodes := Set.add (Set.union !embedded_nodes ti.forward.embedded_nodes) ti.value;
+        (Set.add used ti.value.id, { subtensor = ti; embedded }))
+  in
+  let params = Set.union_list (module T) @@ List.map ordered_ts ~f:(fun ti -> ti.params) in
+  let t =
+    {
+      params;
+      forward = Asgns.empty_comp;
+      diff = None;
+      value = v;
+      top_down_prec;
+      shape;
+      children;
+      consumption = { fwd = Not_handed_out; bprop = Not_handed_out; fwd_owner = fresh_owner_cell v };
+    }
+  in
+  (v, unpadded_dims, !embedded_nodes, t)
+
+(* Assembles [zero_grads] and [backprop] for [t]'s gradient [g], topologically ordering child
+   backprop fragments and running [grad_asn] under [Shape.with_construction_window]. Leaves root map
+   updates to the caller so no backprop root is dropped before assembly succeeds. *)
+let assemble_backprop ~t ~g ~ordered_ts ~is_bck_root ~terminal_backprop ~projections ~grad_asn =
+  let id = t.value.id in
+  let shape = t.shape in
+  let zero_grads =
+    let zero_g ti =
+      Option.value_map ti.diff ~default:Asgns.empty_comp ~f:(fun diff -> diff.zero_grads)
+    in
+    let zeros =
+      List.map ordered_ts ~f:(fun ti -> if is_bck_root ti then zero_g ti else Asgns.empty_comp)
+    in
+    (* The zeroed gradients are embedded: a routine built out of this code alone (as
+       {!Train.zero_params_grads} does) must be able to allocate them rather than require them of a
+       prior context. *)
+    Asgns.sequence @@ zeros
+    @ [
+        Asgns.comp
+          ~embedded:(Set.singleton (module Tn) g)
+          ~zeroes:(Set.singleton (module Tn) g)
+          (fetch_zeros g shape);
+      ]
+  in
+  let embedded_nodes = ref @@ Set.singleton (module Tn) g in
+  (* The code needs to be included in the reverse order to which it was computed. This guarantees
+     that all ancestors of a node are backpropagated before the node is backpropagated, even for
+     non-tree DAGs. For repeating subtensors, the first one to-be-included should actually be
+     included! That's why we reverse the order up-front prior to processing. *)
+  let ordered_ts = List.rev ordered_ts in
+  (* A backprop that would add nothing to the sequence but a [Noop]: no code, nothing embedded,
+     owned, required, zeroed or accumulated. That is exactly a parameter's ([force_param_diff]'s
+     [empty_comp]); a term built by [op] embeds its own gradient, so it never is. Leaving it out
+     keeps a parameter operand from adding a [Noop] leaf to the assembled backprop
+     (gh-ocannl-1797). *)
+  let inert (c : Asgns.comp) =
+    (match c.asgns with Asgns.Noop -> true | _ -> false)
+    && Set.is_empty c.embedded_nodes && Set.is_empty c.owned && Set.is_empty c.requires
+    && Set.is_empty c.zeroes && Set.is_empty c.accumulates && Map.is_empty c.accumulation_runs
+    && Set.is_empty c.persists
+  in
+  let bprop ti =
+    Option.bind ti.diff ~f:(fun diff ->
+        (* The gradient is embedded even when the child's backprop is terminal. *)
+        embedded_nodes := Set.add (Set.union !embedded_nodes diff.backprop.embedded_nodes) diff.grad;
+        Option.some_if (not (inert diff.backprop)) diff.backprop)
+  in
+  (* The backprop fragments this one's gradient writes flow into without carrying them
+     (gh-ocannl-1724): a differentiable non-parameter child that is no longer a backprop root had
+     its backprop embedded by an earlier consumer, or handed out, so some other routine of the
+     lineage must propagate from its gradient. Derived from the child's own ownership: a child whose
+     backprop owns no fragment (a term, parameters included -- [terminal_backprop]) generates no
+     requirement; nor does one whose gradient this operation's [grad_asn] does not write (a [where]
+     predicate, a comparison's operands), filtered below. *)
+  let requires = ref Asgns.no_fragments in
+  let bcks =
+    List.filter_map ordered_ts ~f:(fun ti ->
+        if is_bck_root ti then bprop ti
+        else (
+          (match ti.diff with
+          | Some diff when Set.mem diff.backprop.owned (diff.grad, Asgns.Bprop) ->
+              requires := Set.add !requires (diff.grad, Asgns.Bprop)
+          | _ -> ());
+          None))
+  in
+  (* Mirror of the forward-fragment ordering above (gh-461), with the edge reversed: a fragment
+     accumulating into a node's gradient must precede the fragment that embeds the node's backprop
+     code. The reversed [ordered_ts] already handles this whenever backprop ownership coincides with
+     forward ownership (both belong to the first-constructed consumer); this pass also covers
+     children whose forward root was consumed separately (e.g. by a non-differentiable operation),
+     for which the forward ordering gives no constraint. *)
+  let bcks =
+    match bcks with
+    | [] | [ _ ] -> bcks
+    | _ ->
+        let tagged =
+          List.map bcks ~f:(fun c ->
+              ( c,
+                c.Asgns.embedded_nodes,
+                Set.diff (Asgns.collect_written c.Asgns.asgns) c.Asgns.embedded_nodes ))
+        in
+        let on_cycle _remaining =
+          raise
+          @@ Session_error
+               ( [%string
+                   "Tensor.op: backprop-code fragments of the operands of tensor #%{id#Int} have a \
+                    dependency cycle: each fragment accumulates into a gradient whose backprop \
+                    code is embedded in another"],
+                 Some t )
+        in
+        topo_layers tagged ~on_cycle
+  in
+  let diff = Some { grad = g; zero_grads; backprop = Asgns.empty_comp } in
+  let t = { t with diff } in
+  (* [grad_asn] runs inside the construction window too: the operands' roots are already removed and
+     the result's not yet installed, so a closure here would checkpoint an incomplete graph
+     (gh-ocannl-1301). *)
+  let own_grad_asn = Shape.with_construction_window (fun () -> grad_asn ~t ~g ~projections) in
+  let backprop = Asgns.sequence (own_grad_asn :: bcks) in
+  let written = Asgns.collect_written own_grad_asn.asgns in
+  let requires =
+    Set.filter !requires ~f:(fun ((grad, _) : Asgns.Fragment.t) -> Set.mem written grad)
+  in
+  (* The operands' gradients this operation's own gradient code writes (gh-ocannl-1744), whether or
+     not the operand is still a backprop root: a non-root's zeroing was skipped above together with
+     its backprop, so [Context.compile] needs to know who else accumulates into it. The embedded
+     children's come through [Asgns.sequence]. *)
+  let accumulates =
+    List.filter_map ordered_ts ~f:(fun ti ->
+        Option.bind ti.diff ~f:(fun diff -> Option.some_if (Set.mem written diff.grad) diff.grad))
+    |> Set.of_list (module Tn)
+  in
+  (* The backprop fragment of [t]: [(g, Bprop)] plus the embedded children's fragments. *)
+  let backprop =
+    {
+      backprop with
+      embedded_nodes = Set.union backprop.embedded_nodes !embedded_nodes;
+      owned =
+        (if terminal_backprop then backprop.owned else Set.add backprop.owned (g, Asgns.Bprop));
+      requires = Set.union backprop.requires requires;
+      accumulates = Set.union backprop.accumulates accumulates;
+    }
+  in
+  { grad = g; zero_grads; backprop }
+
 (* [terminal_backprop] (gh-ocannl-1724): the tensor's backprop is terminal by construction -- set by
    {!term}, whose [grad_asn] is the constant [empty_comp] -- so it owns no backprop fragment, and a
    later consumer finding it no longer a backprop root generates no requirement for it. Parameters
@@ -1237,167 +1519,15 @@ let%track7_sexp op ~(label : string list) ~shape_logic ?terminal_op ?(terminal_b
       let msg = match exn with Session_error (msg, _) -> msg | exn -> Shape.exn_summary exn in
       [%string "construction of #%{entry_id#Int} %{String.concat ~sep:\" \" label}: %{msg}"])
   @@ fun () ->
-  (* The code needs to be included in the order it was computed due to potential non-tree DAGs. *)
-  let ordered_ts =
-    List.dedup_and_sort orig_ts ~compare:(fun t1 t2 -> Int.ascending t1.value.id t2.value.id)
-  in
-  (* Id-ascending order does not suffice to avoid computed-after-use bugs across sibling forward
-     fragments: the code of a shared subtensor is embedded in the forward of its first-constructed
-     consumer, while siblings are constructed in the application order of the current operation
-     (right-to-left for OCaml arguments), so an earlier-id sibling can read a node whose defining
-     code is embedded under a later-id sibling (gh-461). Re-order the forward-root children
-     topologically: a fragment embedding a node must precede fragments that read it. Non-root
-     children keep their positions -- their forward code is owned elsewhere, so their (stale)
-     embedded_nodes must not contribute dependency edges. The backprop code below includes the
-     backprop fragments via [List.rev ordered_ts], so it inherits the mirrored owner-last order (for
-     children that are backprop roots but not forward roots, this still degenerates to the id order,
-     see gh-461). *)
-  let ordered_ts =
-    match List.filter ordered_ts ~f:is_fwd_root with
-    | [] | [ _ ] -> ordered_ts
-    | roots ->
-        let tagged =
-          List.map roots ~f:(fun ti ->
-              (* A node only constrains the order if the owning fragment actually computes it:
-                 data-backed terminals are uploaded at link time (Host_inits) and have no forward
-                 code, so embedding them must not create edges (e.g. an input shared between two
-                 RoPE applications is not a scheduling constraint). *)
-              let defines =
-                Set.inter ti.forward.embedded_nodes (Asgns.collect_written ti.forward.asgns)
-              in
-              (* Value reads: a slice reads its parent's value too (gh-ocannl-2205). *)
-              let requires =
-                Set.diff (Asgns.collect_value_reads ti.forward.asgns) ti.forward.embedded_nodes
-              in
-              (ti, requires, defines))
-        in
-        let on_cycle remaining =
-          (* Restructure the program so that shared subexpressions are first consumed in a
-             consistent order across the conflicting operands. *)
-          List.iter remaining ~f:(fun (ti, requires, _) ->
-              let blockers =
-                List.concat_map remaining ~f:(fun (other, _, other_defines) ->
-                    Set.inter requires other_defines |> Set.to_list
-                    |> List.map ~f:(fun tn ->
-                        ([%string "%{Tn.debug_name tn} (in #%{other.value.id#Int})"]
-                        [@message_only "the fragment-cycle diagnostic printed below"])))
-              in
-              Stdlib.Printf.eprintf "  fragment #%d %s waits for: %s\n%!" ti.value.id
-                (Tn.debug_name ti.value)
-                (String.concat ~sep:", " blockers));
-          raise
-          @@ Session_error
-               ( [%string
-                   "Tensor.op: forward-code fragments of the operands of tensor \
-                    #%{session_state.next_id#Int} have a dependency cycle: each fragment reads a \
-                    node whose defining code is embedded in another"],
-                 Some ((fun (ti, _, _) -> ti) @@ List.hd_exn remaining) )
-        in
-        let sorted_roots = topo_layers tagged ~on_cycle in
-        (* Splice the re-ordered roots back into the root positions, keeping non-roots put. *)
-        let rec splice roots_left ts =
-          match (ts, roots_left) with
-          | [], [] -> []
-          | [], _ :: _ -> assert false
-          | ti :: rest, _ when not (is_fwd_root ti) -> ti :: splice roots_left rest
-          | _ :: rest, r :: roots_left -> r :: splice roots_left rest
-          | _ :: _, [] -> assert false
-        in
-        splice sorted_roots ordered_ts
-  in
+  let ordered_ts = order_operands ~next_id:session_state.next_id orig_ts in
   let id : int = session_state.next_id in
   session_state.next_id <- session_state.next_id + 1;
   let _session_state_next_id : int = session_state.next_id in
   let shape = make_shape ~debug_name:(Tn.get_debug_name ~id ~label ()) ~id in
   (* Split subtensors by whether they use top-down precision inference *)
   let top_down_ts = List.filter ordered_ts ~f:(fun t -> t.top_down_prec) in
-  let delayed_prec_for default get =
-    if top_down_prec then
-      (* For top-down precision, don't promote from inputs *)
-      Tn.Default default
-    else
-      (* For bottom-up precision, only promote from non-top-down subtensors *)
-      let lazy_v_precs =
-        List.filter_map ordered_ts ~f:(fun ti ->
-            Option.map (get ti) ~f:(fun v ->
-                let cell = v.Tn.delayed_prec_unsafe in
-                if ti.top_down_prec then
-                  lazy (match Tn.Prec_cell.get cell with Specified prec -> Some prec | _ -> None)
-                else lazy (Some (Tn.Prec_cell.bottom_up cell))))
-      in
-      Tn.Inferred
-        (lazy
-          (List.filter_map lazy_v_precs ~f:Lazy.force
-          |> List.reduce ~f:Ir.Ops.promote_prec
-          |> Option.value ~default))
-  in
-  (* What the operands state (gh-ocannl-2028): a top-down operand only its specified precision, a
-     bottom-up one what it states itself. [None] makes the result free: it follows its consumers. *)
-  let stated_for get =
-    if top_down_prec then None
-    else
-      (* Precision links can outlive the graph. Capture only cells, in both delayed calculations, so
-         strong reverse links preserve constraints without retaining nodes (gh-ocannl-2170). *)
-      let operand_cells =
-        List.filter_map ordered_ts ~f:(fun ti ->
-            Option.map (get ti) ~f:(fun v -> v.Tn.delayed_prec_unsafe))
-      in
-      Some
-        (lazy
-          (List.filter_map operand_cells ~f:Tn.Prec_cell.stated
-          |> List.reduce ~f:Ir.Ops.promote_prec))
-  in
-  let delayed_prec = delayed_prec_for !default_value_prec (fun t -> Some t.value) in
-  let stated = stated_for (fun t -> Some t.value) in
-  let unpadded_dims = lazy_to_dims shape in
-  let padding = lazy (Shape.to_padding shape) in
-  let v =
-    create_node ?stated delayed_prec ~id ~label ~unpadded_dims ~padding
-      ~init:
-        (match terminal_op with
-        | Some (Shape.Data init) -> Some init
-        | Some (Shape.Fetch _) | None -> None)
-      ()
-  in
-  let update_infer_prec ti tn prec =
-    (* A closed operand takes no new links (gh-ocannl-1301): its committed state must not depend on
-       a consumer a rewind can discard. Layout readiness alone says nothing about precision
-       (gh-ocannl-2026); the precision cell itself refuses changing a forced, non-Specified
-       precision and counts writes through Tnode's precision hook. *)
-    if not ti.shape.Shape.closed then Tn.update_infer_prec tn prec
-  in
-  (* A free bottom-up operand -- one nothing in its bottom-up dependencies states a precision for --
-     follows this result, promoting and never narrowing (gh-ocannl-2028: gh-ocannl-1967's rule
-     outside the init cone), so it is not computed at the session default beneath a wider consumer.
-     Whether it is free is decided when it settles, so a precision specified after this construction
-     still counts. The same guard as the initializer link: a closed or settled operand takes no
-     link. *)
-  let follow_if_free ti tn prec =
-    if not (ti.shape.Shape.closed || Lazy.is_val tn.Tn.storage_prec) then
-      Tn.follow_prec_if_free tn prec
-  in
-  let embedded_nodes = ref @@ Set.singleton (module Tn) v in
-  let children =
-    List.folding_map orig_ts
-      ~init:(Set.empty (module Int))
-      ~f:(fun used ti ->
-        let embedded = is_fwd_root ti && not (Set.mem used ti.value.id) in
-        if embedded then
-          embedded_nodes := Set.add (Set.union !embedded_nodes ti.forward.embedded_nodes) ti.value;
-        (Set.add used ti.value.id, { subtensor = ti; embedded }))
-  in
-  let params = Set.union_list (module T) @@ List.map ordered_ts ~f:(fun ti -> ti.params) in
-  let t =
-    {
-      params;
-      forward = Asgns.empty_comp;
-      diff = None;
-      value = v;
-      top_down_prec;
-      shape;
-      children;
-      consumption = { fwd = Not_handed_out; bprop = Not_handed_out; fwd_owner = fresh_owner_cell v };
-    }
+  let v, unpadded_dims, embedded_nodes, t =
+    create_value_tensor ~id ~label ~top_down_prec ~shape ~terminal_op ~orig_ts ~ordered_ts
   in
   (* The operation's shape update step is created only once [op_asn] has returned: the step carries
      the neutral element of the operation's accumulation, read off the assignments [op_asn] builds,
@@ -1481,7 +1611,7 @@ let%track7_sexp op ~(label : string list) ~shape_logic ?terminal_op ?(terminal_b
   let forward =
     {
       forward with
-      embedded_nodes = Set.union forward.embedded_nodes !embedded_nodes;
+      embedded_nodes = Set.union forward.embedded_nodes embedded_nodes;
       owned = Set.add forward.owned (v, Asgns.Fwd);
     }
   in
@@ -1506,8 +1636,10 @@ let%track7_sexp op ~(label : string list) ~shape_logic ?terminal_op ?(terminal_b
     t)
   else
     let get ti = Option.map ti.diff ~f:(fun d -> d.grad) in
-    let delayed_prec = delayed_prec_for !default_grad_prec get in
-    let stated = stated_for get in
+    let delayed_prec =
+      delayed_prec_for ~top_down_prec ~ordered_ts ~default:!default_grad_prec get
+    in
+    let stated = stated_for ~top_down_prec ~ordered_ts get in
     let g = mint_grad_node ?stated delayed_prec ~label ~unpadded_dims shape in
     (* A differentiable term's gradient (a [Require_grad] leaf: an optimized input, a saliency
        target) has no reader inside its routine -- no backprop code reads a terminal gradient -- so
@@ -1544,129 +1676,13 @@ let%track7_sexp op ~(label : string list) ~shape_logic ?terminal_op ?(terminal_b
             ~f:(fun e -> (ti.value.id, e)))
     in
     let is_bck_root ti = List.Assoc.mem bck_roots ~equal:Int.equal ti.value.id in
-    let zero_grads =
-      let zero_g ti =
-        Option.value_map ti.diff ~default:Asgns.empty_comp ~f:(fun diff -> diff.zero_grads)
-      in
-      let zeros =
-        List.map ordered_ts ~f:(fun ti -> if is_bck_root ti then zero_g ti else Asgns.empty_comp)
-      in
-      (* The zeroed gradients are embedded: a routine built out of this code alone (as
-         {!Train.zero_params_grads} does) must be able to allocate them rather than require them of
-         a prior context. *)
-      Asgns.sequence @@ zeros
-      @ [
-          Asgns.comp
-            ~embedded:(Set.singleton (module Tn) g)
-            ~zeroes:(Set.singleton (module Tn) g)
-            (fetch_zeros g shape);
-        ]
-    in
-    let embedded_nodes = ref @@ Set.singleton (module Tn) g in
-    (* The code needs to be included in the reverse order to which it was computed. This guarantees
-       that all ancestors of a node are backpropagated before the node is backpropagated, even for
-       non-tree DAGs. For repeating subtensors, the first one to-be-included should actually be
-       included! That's why we reverse the order up-front prior to processing. *)
-    let ordered_ts = List.rev ordered_ts in
-    (* A backprop that would add nothing to the sequence but a [Noop]: no code, nothing embedded,
-       owned, required, zeroed or accumulated. That is exactly a parameter's ([force_param_diff]'s
-       [empty_comp]); a term built by [op] embeds its own gradient, so it never is. Leaving it out
-       keeps a parameter operand from adding a [Noop] leaf to the assembled backprop
-       (gh-ocannl-1797). *)
-    let inert (c : Asgns.comp) =
-      (match c.asgns with Asgns.Noop -> true | _ -> false)
-      && Set.is_empty c.embedded_nodes && Set.is_empty c.owned && Set.is_empty c.requires
-      && Set.is_empty c.zeroes && Set.is_empty c.accumulates && Map.is_empty c.accumulation_runs
-      && Set.is_empty c.persists
-    in
-    let bprop ti =
-      Option.bind ti.diff ~f:(fun diff ->
-          (* The gradient is embedded even when the child's backprop is terminal. *)
-          embedded_nodes :=
-            Set.add (Set.union !embedded_nodes diff.backprop.embedded_nodes) diff.grad;
-          Option.some_if (not (inert diff.backprop)) diff.backprop)
-    in
-    (* The backprop fragments this one's gradient writes flow into without carrying them
-       (gh-ocannl-1724): a differentiable non-parameter child that is no longer a backprop root had
-       its backprop embedded by an earlier consumer, or handed out, so some other routine of the
-       lineage must propagate from its gradient. Derived from the child's own ownership: a child
-       whose backprop owns no fragment (a term, parameters included -- [terminal_backprop])
-       generates no requirement; nor does one whose gradient this operation's [grad_asn] does not
-       write (a [where] predicate, a comparison's operands), filtered below. *)
-    let requires = ref Asgns.no_fragments in
-    let bcks =
-      List.filter_map ordered_ts ~f:(fun ti ->
-          if is_bck_root ti then bprop ti
-          else (
-            (match ti.diff with
-            | Some diff when Set.mem diff.backprop.owned (diff.grad, Asgns.Bprop) ->
-                requires := Set.add !requires (diff.grad, Asgns.Bprop)
-            | _ -> ());
-            None))
-    in
-    (* Mirror of the forward-fragment ordering above (gh-461), with the edge reversed: a fragment
-       accumulating into a node's gradient must precede the fragment that embeds the node's backprop
-       code. The reversed [ordered_ts] already handles this whenever backprop ownership coincides
-       with forward ownership (both belong to the first-constructed consumer); this pass also covers
-       children whose forward root was consumed separately (e.g. by a non-differentiable operation),
-       for which the forward ordering gives no constraint. *)
-    let bcks =
-      match bcks with
-      | [] | [ _ ] -> bcks
-      | _ ->
-          let tagged =
-            List.map bcks ~f:(fun c ->
-                ( c,
-                  c.Asgns.embedded_nodes,
-                  Set.diff (Asgns.collect_written c.Asgns.asgns) c.Asgns.embedded_nodes ))
-          in
-          let on_cycle _remaining =
-            raise
-            @@ Session_error
-                 ( [%string
-                     "Tensor.op: backprop-code fragments of the operands of tensor #%{id#Int} have \
-                      a dependency cycle: each fragment accumulates into a gradient whose backprop \
-                      code is embedded in another"],
-                   Some t )
-          in
-          topo_layers tagged ~on_cycle
-    in
-    let diff = Some { grad = g; zero_grads; backprop = Asgns.empty_comp } in
-    let t = { t with diff } in
-    (* [grad_asn] runs inside the construction window too: the operands' roots are already removed
-       and the result's not yet installed, so a closure here would checkpoint an incomplete graph
-       (gh-ocannl-1301). *)
-    let own_grad_asn = Shape.with_construction_window (fun () -> grad_asn ~t ~g ~projections) in
-    let backprop = Asgns.sequence (own_grad_asn :: bcks) in
-    let written = Asgns.collect_written own_grad_asn.asgns in
-    let requires =
-      Set.filter !requires ~f:(fun ((grad, _) : Asgns.Fragment.t) -> Set.mem written grad)
-    in
-    (* The operands' gradients this operation's own gradient code writes (gh-ocannl-1744), whether
-       or not the operand is still a backprop root: a non-root's zeroing was skipped above together
-       with its backprop, so [Context.compile] needs to know who else accumulates into it. The
-       embedded children's come through [Asgns.sequence]. *)
-    let accumulates =
-      List.filter_map ordered_ts ~f:(fun ti ->
-          Option.bind ti.diff ~f:(fun diff -> Option.some_if (Set.mem written diff.grad) diff.grad))
-      |> Set.of_list (module Tn)
-    in
-    (* The backprop fragment of [t]: [(g, Bprop)] plus the embedded children's fragments. *)
-    let backprop =
-      {
-        backprop with
-        embedded_nodes = Set.union backprop.embedded_nodes !embedded_nodes;
-        owned =
-          (if terminal_backprop then backprop.owned else Set.add backprop.owned (g, Asgns.Bprop));
-        requires = Set.union backprop.requires requires;
-        accumulates = Set.union backprop.accumulates accumulates;
-      }
+    let diff =
+      assemble_backprop ~t ~g ~ordered_ts ~is_bck_root ~terminal_backprop ~projections ~grad_asn
     in
     (* As in the forward-only branch: the root changes below count, and nothing after them fails. *)
     List.iter bck_roots ~f:(fun (ti_id, _) ->
         Session.set backprop_roots (Map.remove (Session.get backprop_roots) ti_id));
-    let diff = Some { grad = g; zero_grads; backprop } in
-    let t = { t with diff } in
+    let t = { t with diff = Some diff } in
     add_fwd_root t;
     Session.set backprop_roots
     @@ Map.add_exn (Session.get backprop_roots) ~key:id
