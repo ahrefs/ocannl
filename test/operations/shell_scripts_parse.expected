@@ -759,7 +759,9 @@ tools/hip-wmma-probe.sh parses: true
 tools/isolated-apt.sh parses: true
 tools/kernel-window.sh parses: true
 tools/lab-map.sh parses: true
+tools/leg-fail-lines.sh parses: true
 tools/leg-run-report.sh parses: true
+tools/leg-slot-plan.sh parses: true
 tools/linux-shell-leg.sh parses: true
 tools/machine-verify-far.sh parses: true
 tools/machine-verify.sh parses: true
@@ -810,6 +812,10 @@ tools/test-harness-legs-alone.sh parses: true
 tools/test-harnesses.sh parses: true
 tools/test-isolated-apt.sh uses the shared harness contract: true
 tools/test-isolated-apt.sh parses: true
+tools/test-leg-fail-lines.sh uses the shared harness contract: true
+tools/test-leg-fail-lines.sh parses: true
+tools/test-leg-plan.sh uses the shared harness contract: true
+tools/test-leg-plan.sh parses: true
 tools/test-leg-run-report.sh uses the shared harness contract: true
 tools/test-leg-run-report.sh parses: true
 tools/test-machine-verify.sh uses the shared harness contract: true

@@ -1,29 +1,45 @@
-# Backend pins and owed-run publication, read by the fleet's `fleet-worker.sh execution leg`
-# (lukstafi/ludics-lite#766 and #773; grammar in ludics-lite's issue-wave/references/executions.md,
-# *A leg on another box*). The leg reads this file on the box AT THE COMMIT under test, before the
-# worktree moves. A leg that may hold the GPU -- any leg not declaring `--cpu`, a measurement's
-# included -- whose runner satisfies none of the pins below is refused before anything runs
-# (gh-ocannl-1542). Four wave legs meant for CUDA or HIP set no backend, resolved to cc, and
-# reported green (wave-20261021, for gh-ocannl-1340, 1452, 1432 and 1456).
+# Fleet leg configuration, read by `fleet-worker.sh execution leg` (contract and closed grammar in
+# ludics' `lib/ludics/fleetworker/leg.py` and `issue-wave/references/executions.md`, *A leg on
+# another box*). The leg reads this file on the box AT THE COMMIT under test, before the worktree
+# moves, and refuses the whole leg on any directive its checkout cannot read (floor: `ddb3cdc6`
+# for `FLEET_LEG_RUN_RECORD` on `run-report`, lukstafi/ludics#1768).
 #
-# A pin shows only that the command NAMES a backend, never that the run held it: that check is
-# `tools/test-run.sh`'s own `--expect-backend` (gh-ocannl-1433), so a GPU leg passes both:
+# Backend pins (lukstafi/ludics-lite#766 and lukstafi/ludics-lite#773, gh-ocannl-1542): a leg that may hold the GPU --
+# any leg not declaring `--cpu`, a measurement's included -- whose runner satisfies none of the
+# pins below is refused before anything runs. A pin shows only that the command NAMES a backend,
+# never that the run held it: that check is `tools/test-run.sh`'s own `--expect-backend`
+# (gh-ocannl-1433), so a GPU leg passes both:
 #   -- env OCANNL_BACKEND=cuda tools/test-run.sh run --expect-backend cuda build @<dir>/runtest-<name>
 # (the runner takes the spaced `--expect-backend B` only; it refuses `--expect-backend=B`, which
-# the pin would admit, as a misplaced option, so that spelling fails loudly rather than passing).
-# `bisect` and `repeat` take no `--expect-backend`; the `env` pin covers them. A cc-only leg either
-# declares `--cpu` or names cc (`env OCANNL_BACKEND=cc`). Only argv words count: a pin inside a
-# `sh -c` string, or an environment the caller exported, does not.
+# the pin would admit, as a misplaced option). `bisect` and `repeat` take no `--expect-backend`;
+# the `env` pin covers them. A cc-only leg either declares `--cpu` or names cc
+# (`env OCANNL_BACKEND=cc`). Only argv words count: a pin inside a `sh -c` string, or an
+# environment the caller exported, does not.
 #
-# The reader uses a closed grammar. This file uses `pin-flag <option>`, `pin-env <NAME>`, one
-# `owed-record <worktree path>` (lukstafi/ludics#1219) and one `run-report <worktree path>`
-# (lukstafi/ludics#829). The owed-record hook publishes eligible owed-run records from the
-# execution box after a clean, successful main run. The run-report hook prints, after a
-# `tools/test-run.sh run` or foreground `prepush` main run, the `(not part of the golden)` lines and
-# the log's tail of the record that run bound to the leg, so the backend and other stderr evidence
-# come back in the leg's own log. Neither hook's status changes the leg verdict.
+# Directives used below (all grammar 1):
+#   - `pin-flag <option>`: backend flag accepted in the runner's argv before `--`.
+#   - `pin-env <NAME>`: leading `env NAME=<backend> ... <command>` assignment accepted as a pin.
+#   - `slot-plan <worktree path>` (lukstafi/ludics#864, lukstafi/ludics#881): for a correctness leg declaring
+#     neither `--cpu` nor `--gpu`, runs `tools/test-run.sh plan` for `tools/test-run.sh run`
+#     runners in the clean worktree and prints `cpu` last only for a `slot: --cpu` plan, else
+#     `gpu` (fail-closed; leaves the worktree clean).
+#   - `owed-record <worktree path>` (lukstafi/ludics#1219): publishes eligible owed-run records
+#     from the execution box after a clean, successful main run. Its status leaves the leg verdict
+#     unchanged.
+#   - `run-report <worktree path>` (lukstafi/ludics#829, lukstafi/ludics#900,
+#     lukstafi/ludics#1768): after a `tools/test-run.sh run` or foreground `prepush` main run,
+#     matches `$record/fleet-leg-run-record` against the leg's `FLEET_LEG_RUN_RECORD` (path
+#     comparison only; withholds when unset/empty) and prints the record's `(not part of the
+#     golden)` lines and log tail next to the leg verdict. Its status leaves the leg verdict
+#     unchanged.
+#   - `fail-lines <shell command>` (lukstafi/ludics#1040, lukstafi/ludics#1057): after a failed run
+#     (main or control), runs without `FLEET_LEG_RUN_RECORD`; prints the last `tools/test-run.sh`
+#     record's path and head first, nothing more when that head is not `HEAD`, and otherwise the
+#     log's `FAIL:` and `: false` lines. Its status leaves the leg verdict unchanged.
 
 pin-flag --expect-backend
 pin-env OCANNL_BACKEND
+slot-plan tools/leg-slot-plan.sh
 owed-record tools/owed-run-report.sh
 run-report tools/leg-run-report.sh
+fail-lines tools/leg-fail-lines.sh "$@"

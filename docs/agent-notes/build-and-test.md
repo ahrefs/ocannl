@@ -7185,20 +7185,30 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   is resolved and nothing is refused, so the scan remains the check of record. Leg 93 of
   `tools/test-test-run.sh` pins the runner's half, and `slot_kind_cases` the parser's, on the
   fixture stanza.
-- **`.github/fleet-leg` makes the fleet's `execution leg` refuse a GPU leg whose command names no
-  backend** (gh-ocannl-1542; lukstafi/ludics-lite#766, lukstafi/ludics-lite#773). The runner's
-  warning above reaches only someone who reads the log; four wave legs (for gh-ocannl-1340, 1452,
-  1432, 1456) set no backend and reported green anyway. The leg reads the file on the box at the
-  commit under test and, for any leg not declaring `--cpu`, requires the runner's argv to hold
-  `--expect-backend B` (before any `--`) or to lead with `env OCANNL_BACKEND=B`, else `EXECUTION LEG
-  REFUSED ... pins no backend`, nothing run. So a GPU leg is `-- env OCANNL_BACKEND=cuda
-  tools/test-run.sh run --expect-backend cuda build @...` (the `env` pin is what admits `bisect` and
-  `repeat`, which take no `--expect-backend`); a cc leg declares `--cpu` or names cc. The pin proves
-  only that a backend was NAMED: `--expect-backend` is the runner-side proof it was held. Only argv
-  words count (not a `sh -c` string, not the caller's exported environment, which does not travel),
-  and a line outside the grammar (`#` comments, blanks, `pin-flag <option>`, `pin-env <NAME>`)
-  refuses every leg, `--cpu` ones included -- edit the file only with the grammar in ludics-lite's
-  `issue-wave/references/executions.md`, *A leg on another box*, at hand.
+- **`.github/fleet-leg` configures fleet `execution leg` pins and hooks** (gh-ocannl-1542,
+  gh-ocannl-1947; lukstafi/ludics-lite#766, lukstafi/ludics-lite#773; lukstafi/ludics#881,
+  lukstafi/ludics#900, lukstafi/ludics#1057, lukstafi/ludics#1219, lukstafi/ludics#1768).
+  The leg reads the file on the box at the commit under test and, for any leg not declaring
+  `--cpu`, requires the runner's argv to hold `--expect-backend B` (before any `--`) or to lead
+  with `env OCANNL_BACKEND=B`, else `EXECUTION LEG REFUSED ... pins no backend`, nothing run. So a
+  GPU leg is `-- env OCANNL_BACKEND=cuda tools/test-run.sh run --expect-backend cuda build @...`
+  (the `env` pin admits `bisect` and `repeat`, which take no `--expect-backend`); a cc leg
+  declares `--cpu` or names cc. The pin proves only that a backend was NAMED: `--expect-backend`
+  is the runner-side proof it was held. Only argv words count (not a `sh -c` string, not the
+  caller's exported environment, which does not travel). Alongside `pin-flag`/`pin-env` and
+  `owed-record` (`tools/owed-run-report.sh`, *The owed-run record* above), `.github/fleet-leg`
+  wires three hooks: `slot-plan tools/leg-slot-plan.sh` runs `tools/test-run.sh plan` for
+  `tools/test-run.sh run` legs declaring neither `--cpu` nor `--gpu` and prints `cpu` last only
+  for a clean `slot: --cpu` plan (else `gpu`, fail-closed); `run-report tools/leg-run-report.sh`
+  returns the `(not part of the golden)` stderr lines and tail of a `tools/test-run.sh run` or
+  foreground `prepush` main run after binding `$record/fleet-leg-run-record` byte-for-byte against
+  `FLEET_LEG_RUN_RECORD` (path only, without requiring the run file on disk, and withholding when
+  unset/empty on control runs or older callers); and `fail-lines tools/leg-fail-lines.sh "$@"`
+  prints the last record's path and head first after a failed run (no `FLEET_LEG_RUN_RECORD`),
+  stopping when the head is not `HEAD` and otherwise returning its `FAIL:` and `: false` lines. A
+  line outside the closed grammar refuses every leg, `--cpu` ones included -- edit the file only
+  with the grammar in ludics' `issue-wave/references/executions.md`, *A leg on another box*, at
+  hand, and keep every caller checkout at or past `ddb3cdc6` (lukstafi/ludics#1768).
 - **Runtime-refusal signature table.** These are the exception names `tools/sweep.sh`'s
   `ENVIRONMENT_REFUSALS` treats as the environment refusing a run rather than a test judging it;
   dune prints an uncaught binding error as `Fatal error: exception <name>:` with the status on
