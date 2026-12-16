@@ -567,9 +567,7 @@ type routine = {
 
 let can_run ctx routine = Set.is_subset routine.execution_deps ~of_:ctx.ledger.executed
 
-(** Create a context from a backend name *)
-let create_from_backend_name ~ordinal ~backend_name =
-  let backend = Backends.get_backend ~backend_name () in
+let create_from_backend ~ordinal backend =
   let ledger = create_ledger () in
   {
     wrapped = Backends.make_context ~ordinal backend;
@@ -580,6 +578,10 @@ let create_from_backend_name ~ordinal ~backend_name =
     frontier = empty_frontier;
     ledger;
   }
+
+(** Create a context from a backend name *)
+let create_from_backend_name ~ordinal ~backend_name =
+  create_from_backend ~ordinal (Backends.get_backend ~backend_name ())
 
 let cuda ?ordinal () =
   create_from_backend_name ~ordinal:(Option.value ordinal ~default:0) ~backend_name:"cuda"
@@ -597,37 +599,11 @@ let cpu ?threads () =
   let backend_name = match threads with None | Some 1 -> "cc" | Some _ -> "multidev_cc" in
   create_from_backend_name ~ordinal:0 ~backend_name
 
-(* gh-ocannl-536 landing step 5: backend selection is not candidate compilation, so it does not use
-   the compile-phase policy — but it used to catch everything, which turned a broken driver, an
-   assertion failure, or an interrupt into a silent downgrade to another backend (and, on the
-   configured arm, into the misleading "Unknown backend"). Only {!BI.Backend_unavailable} — raised
-   by device discovery when the library is not linked in or the driver reports no devices — advances
-   to the next candidate; everything else propagates with its original backtrace. *)
-let advances_to_next_backend = function BI.Backend_unavailable _ -> true | _ -> false
+let advances_to_next_backend = Backends.advances_to_next_backend
 
-let auto () =
-  (* First check if a backend is configured globally *)
-  match Utils.get_global_arg ~arg_name:"backend" ~default:"" with
-  | "" ->
-      (* No global config, try backends in order of preference *)
-      let backends_to_try = [ "metal"; "cuda"; "hip"; "cc" ] in
-      let rec try_backends unavailable = function
-        | [] ->
-            failwith
-              ("Context.auto: no backend available; tried "
-              ^ String.concat ~sep:", " (List.rev unavailable))
-        | name :: rest -> (
-            match create_from_backend_name ~ordinal:0 ~backend_name:name with
-            | ctx -> ctx
-            | exception exn when advances_to_next_backend exn ->
-                try_backends (Exn.to_string exn :: unavailable) rest)
-      in
-      try_backends [] backends_to_try
-  | backend_name ->
-      (* Use the configured backend. An unknown name already raises a message naming it
-         ([Backends.get_backend]); an unusable one keeps its own failure rather than being relabeled
-         as a spelling mistake. *)
-      create_from_backend_name ~ordinal:0 ~backend_name
+(* gh-ocannl-2801: [Backends.get_backend] owns both the [backend] setting read and the process-
+   cached unset-key probe, so [Context.auto ()] and [Backends.get_backend ()] cannot disagree. *)
+let auto () = create_from_backend ~ordinal:0 (Backends.get_backend ())
 
 (* What a backend link hands back, minus the backend-typed context (already rewrapped). *)
 type link_payload = {

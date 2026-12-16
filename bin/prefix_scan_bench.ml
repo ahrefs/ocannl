@@ -158,7 +158,7 @@ let () =
   in
   let on = Ir.Prefix_scan.enabled () in
   p "prefix_scan_bench: backend %s, prefix_scan=%b, %d repeats\n"
-    (Utils.get_global_arg ~arg_name:"backend" ~default:"")
+    (Context.Backends.backend_name (Context.Backends.get_backend ()))
     on repeats;
   let ok =
     List.for_all

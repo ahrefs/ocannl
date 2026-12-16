@@ -458,7 +458,13 @@
   ocannl_config
   ocannl_ambient
   (env_var OCANNL_BACKEND))
- (libraries base arrayjit.ir arrayjit.context arrayjit.utils))
+ (libraries
+  base
+  stdio
+  arrayjit.ir
+  arrayjit.context
+  arrayjit.utils
+  arrayjit.verdict))
 
 (test
  (name test_multidev_error_propagation)

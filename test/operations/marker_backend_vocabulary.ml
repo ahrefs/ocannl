@@ -295,7 +295,6 @@ let exemptions =
   [
     e "arrayjit/lib/backends.ml" "accepted_names" 7
       "the parse table: the one place a backend name is tested, reading the backend setting";
-    e "arrayjit/lib/backends.ml" "get_backend" 1 "the [backend] setting's default, which it parses";
     e "arrayjit/lib/backends.ml" "backend_name" 5
       "the variant's inverse, for messages and cache keys";
     e "arrayjit/lib/cc_backend.ml" "name" 1 "the backend's own name";
@@ -315,7 +314,6 @@ let exemptions =
     e "arrayjit/lib/context.ml" "hip" 1 "the named constructor of a HIP context";
     e "arrayjit/lib/context.ml" "metal" 1 "the named constructor of a Metal context";
     e "arrayjit/lib/context.ml" "cpu" 2 "the named constructor of a cc / multidev_cc context";
-    e "arrayjit/lib/context.ml" "auto" 4 "the order [auto] tries the backends in, by name";
   ]
 
 let read_sources dirs =

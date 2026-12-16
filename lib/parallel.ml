@@ -134,7 +134,8 @@ let data_parallel ?backend_name ?(reduction = Mean) ?(weight_decay = 0.0) ?(mome
     ~(learning_rate : Tensor.t) ~(inputs : Tensor.t) ~(targets : Tensor.t)
     ~(loss_of : Tensor.t -> Tensor.t -> Tensor.t) ~f () =
   if n_shards <= 0 then invalid_arg "Parallel.data_parallel: n_shards must be > 0";
-  let backend = Backends.backend_module (Backends.get_backend ?backend_name ()) in
+  let selected = Backends.get_backend ?backend_name () in
+  let backend = Backends.backend_module selected in
   let module Backend = (val backend : Ir.Backend_intf.Backend) in
   (* The two stages before [Backend.link]: lowering, on the frontend's side of the backend
      interface, then the backend's compile of the lowering. *)
@@ -203,7 +204,18 @@ let data_parallel ?backend_name ?(reduction = Mean) ?(weight_decay = 0.0) ?(mome
      it leaves. *)
   let updates = Array.map losses ~f:(Train.grad_update ~setup_for_parallel:true) in
   let init_comps = Array.map losses ~f:Tensor.init_params in
-  let streams = Array.init n_shards ~f:(fun i -> Backend.get_device ~ordinal:(i % num_devices)) in
+  (* Metal's blit encoder requires source and destination buffers on one MTLDevice
+     ([metal_backend.ml]), so keep multi-shard Metal runs on ordinal 0 until cross-device Metal
+     copies stage through host memory. *)
+  let shard_devices =
+    match selected with Backends.Metal when num_devices > 1 -> 1 | _ -> num_devices
+  in
+  let streams =
+    Array.init n_shards ~f:(fun i ->
+        (* If the selected backend reports 0 devices, pass ordinal 0 so [get_device] surfaces its
+           [Backend_unavailable] rather than raising [Invalid_argument] from [i % 0]. *)
+        Backend.get_device ~ordinal:(if shard_devices <= 0 then 0 else i % shard_devices))
+  in
   let owner_stream = streams.(0) in
   (* Per shard: a fresh context, parameters initialized and the input slice staged, then the linked
      forward+backward routine. *)

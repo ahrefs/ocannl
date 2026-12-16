@@ -19,15 +19,15 @@ let args = Bench_args.create "twin_tile_bench"
 let n = Bench_args.int args 0 ~name:"size" ~default:256
 let dry = Bench_args.flag args ~name:"dry-run"
 let p fmt = Bench_out.p fmt
-let backend = Utils.get_global_arg ~arg_name:"backend" ~default:""
 let root = Context.auto ()
-let facts = Context.backend_facts_of_name backend
+let backend = Context.backend_name root
+let facts = Context.backend_facts root
 let caps = Context.codegen_capabilities root
 let limits = Context.hardware_limits root
 
 let () =
   if not (Ir.Backend_intf.binds_hardware_grid facts) then
-    failwith "twin_tile_bench needs an explicitly selected GPU backend"
+    failwith "twin_tile_bench needs a GPU backend"
 
 let product () =
   let input l f =

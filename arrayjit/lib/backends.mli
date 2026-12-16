@@ -174,12 +174,12 @@ val warn_unchecked_lane_bounds : facts:Ir.Backend_intf.backend_facts -> backend:
     Each backend is instantiated once per process, so its context type is nameable and two
     independently-created contexts on the same backend unify -- the precondition for [Context.copy]
     dispatching to the backend's [device_to_device] via {!wrapped_context}. Instantiation touches no
-    driver or hardware: device discovery stays lazy inside the backends (forced at first
-    [get_device], where [Context.auto]'s fallback can catch an unusable driver/device per call), and
-    on platforms without the corresponding library the dune-[select]ed missing stub is what gets
-    instantiated -- harmless at init, raising on use. Backend caches consequently persist across
-    [Tensor.unsafe_reinitialize]; that is safe because tnode identity ([Tnode.uid]) is never reused.
-*)
+    driver or hardware: device discovery stays lazy inside the backends (see {!get_backend} for the
+    process-cached unset-[backend] availability probe), and on platforms without the corresponding
+    library the dune-[select]ed missing stub is what gets instantiated -- harmless at init,
+    reporting zero devices on discovery and raising on use. Backend caches consequently persist
+    across [Tensor.unsafe_reinitialize]; that is safe because tnode identity ([Tnode.uid]) is never
+    reused. *)
 
 module Cc_b : Ir.Backend_intf.Backend
 module Multidev_cc_b : Ir.Backend_intf.Backend
@@ -202,11 +202,40 @@ val accepted_names : (string * backend) list
     [backend] setting is the one place a backend name is tested (gh-ocannl-1723); compiler decisions
     ask {!backend_facts}. *)
 
+val advances_to_next_backend : exn -> bool
+(** The selection policy of the unset-[backend] probe, shared by {!get_backend} and {!Context.auto}:
+    [true] exactly for failures that mean "this backend is not available on this machine"
+    ({!Ir.Backend_intf.Backend_unavailable}). *)
+
 val get_backend : ?backend_name:string -> unit -> backend
 (** The backend corresponding to [backend_name] (case-insensitively, through {!accepted_names}), or
-    if omitted, selected via the global [backend] setting, [cc] when that is unset or empty. Raises
-    [Invalid_argument] on a name it does not accept. Non-generative: the same backend value (hence
-    the same singleton state) each call. *)
+    if omitted, selected via the global [backend] setting. Raises [Invalid_argument] on a name it
+    does not accept (including an explicit [~backend_name:""]).
+
+    When [backend_name] is omitted and the global [backend] setting is unset or empty, probes
+    [Metal], [Cuda], [Hip], [Cc] in order and returns the first available backend — the same policy
+    and process-cached answer {!Context.auto} uses. Probing asks each candidate's [num_devices ()]
+    without opening a device or creating a context: missing backends return [0] without touching any
+    driver; Metal runs device enumeration ([MTLCopyAllDevices], no command queue or shared event);
+    CUDA and HIP initialize the driver API and query the device count (no primary context or
+    stream); [Cc] always reports [1] device. Only {!Ir.Backend_intf.Backend_unavailable} (including
+    a [0]-device count) advances to the next candidate; any other failure (such as a broken driver
+    initialization, a device-init timeout, or an interrupt) propagates unchanged and is not cached.
+    Once a probe succeeds, its answer is kept for the process so repeated calls to {!get_backend}
+    and {!Context.auto} cannot disagree and drivers are probed once. An explicit [backend_name] or a
+    non-empty [backend] setting bypasses the probe completely; set [backend=cc] for a deterministic
+    CPU run.
+
+    Non-generative: the same backend value (hence the same singleton state) each call. *)
+
+val with_backend_probe : (backend -> unit) -> (unit -> 'a) -> 'a
+(** Test seam: runs [f] with the given availability probe in place of the default
+    [num_devices]-based probe, starting from an empty probe cache and restoring both the previous
+    probe and cached answer on exit (even if [f] raises). A probe returns [()] when a candidate
+    backend is available and raises {!Ir.Backend_intf.Backend_unavailable} to advance to the next
+    candidate; any other exception propagates and is not cached. Process-wide, like
+    {!Ir.Utils.with_stated_config}: do not scope competing probes concurrently from several domains.
+*)
 
 val backend_name : backend -> string
 (** Inverse of {!get_backend}'s name parsing. *)

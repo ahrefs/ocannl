@@ -1,0 +1,13 @@
+Backend_unavailable advances to the next backend: true
+Backend_unavailable message names the backend and keeps the detail: true
+non-availability failures do not advance to the next backend: true
+an unknown explicit backend name is rejected without advancing: true
+an explicit empty ~backend_name:"" is rejected: true
+unset Backends.get_backend () on a GPU host creates no context and allocates no pool: true
+with backend unset on a GPU host, get_backend () and Context.auto () name the same GPU backend: true
+for each candidate in probe order, scripted availability selects and caches it in get_backend () without opening unrelated drivers: true
+calling Context.auto () first probes once and shares the cached answer with get_backend (): true
+a non-Backend_unavailable probe failure propagates without advancing and is not cached: true
+exhausting all probe candidates fails naming every candidate and is not cached: true
+an explicit backend=cc runs no probe in get_backend () or Context.auto (): true
+an explicit ~backend_name:"cc" runs no probe even with backend unset: true

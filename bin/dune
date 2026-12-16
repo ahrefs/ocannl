@@ -285,14 +285,7 @@
  (public_name prefix_scan_bench)
  (name prefix_scan_bench)
  (modules prefix_scan_bench)
- (libraries
-  ocannl
-  base
-  stdio
-  time_now
-  bench_out
-  arrayjit.context
-  arrayjit.utils)
+ (libraries ocannl base stdio time_now bench_out arrayjit.context)
  (preprocess
   (pps ppx_here ppx_ocannl))
  (modes exe))
@@ -343,7 +336,6 @@
   stdio
   bench_args
   bench_out
-  arrayjit.utils
   arrayjit.context
   arrayjit.autotune)
  (preprocess
