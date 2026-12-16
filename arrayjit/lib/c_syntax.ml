@@ -6305,8 +6305,151 @@ module C_syntax (B : C_syntax_config) = struct
     if Set.is_empty ctx.current_simdgroup_fragments then None
     else (render_mma_fragment_scope ctx) ~render c
 
-  (** Eligibility bail-out of the explicit-SIMD renderings ([try_vectorize] /
-      [try_vectorize_reduce]) back to the pragma/serial fallbacks. *)
+  (* --- Shared analysis for the explicit-SIMD ([Vectorized]) and warp-shuffle ([Workgroup_reduce])
+     renderings below. --- *)
+
+  let mentions_comp ({ i; _ } : loop_ctx) = Indexing.axis_index_mentions_symbol i
+
+  (* --- The accumulator-width decision of this level (gh-ocannl-754), shared by the warp-shuffle
+     ([Workgroup_reduce]), SIMD-grid ([Vectorized]) and localizing-serial renderings below. ONE
+     analysis: {!Low_level.peel_accum_nest} over the level's body, then the declines the serial
+     rendering applies to the base it reaches. A rendering that holds the accumulator at the
+     residency across the level may do so exactly where this says the serial rendering localizes
+     ([pinned = None]), and must keep the storage cell's width where it says the serial rendering
+     declines. The previous arrangement — a single-statement recognizer for the shuffle and the
+     grid, the peel for the serial form, and one shared predicate patching the one disagreement that
+     had been noticed — kept the two agreeing by maintenance; deriving the shuffle's and the grid's
+     answer from the same call makes the agreement structural. --- *)
+
+  (** A hardware-annotated reduction loop this backend serializes (no hardware index for its slot)
+      is a serial level like any other — without this, retyping an INNER reduction axis to
+      [Workgroup_reduce] on cc would stop the peel and narrow the accumulator once per remaining
+      outer iteration. *)
+  let serialized_hardware ctx index = function
+    | Low_level.Workgroup_reduce -> (
+        match find_hardware_axis ctx index with
+        | Some a -> Option.is_none (bound_register a)
+        | None -> false)
+    | _ -> false
+
+  (** The peel census (gh-ocannl-733) records what this site DECIDED, not merely what it rendered.
+      Only accumulating levels are censused: elsewhere localization was never a question, and the
+      entries would drown the reductions. *)
+  let record_peel_site ctx loop site =
+    if loop.censusing then ctx.peel_census := (ctx.current_kernel_name, site) :: !(ctx.peel_census)
+
+  (** The localized rendering re-renders the peeled levels INSIDE the scope it just minted, and
+      those re-visits refuse (the base is a [Set_local] by then) — censusing them would report
+      refusals for levels that localized. Collection is suspended for the recursive render, and
+      nothing genuine hides behind that: the peel descends single-statement levels down to the
+      accumulation base, so the scope body holds no other site. *)
+  let without_census ctx f =
+    let saved = !(ctx.peel_census_enabled) in
+    ctx.peel_census_enabled := false;
+    Exn.protect ~f ~finally:(fun () -> ctx.peel_census_enabled := saved)
+
+  (** [?body]: the warp-shuffle rendering asks about the body with its synthetic launch guard
+      stripped, which is vacuous with respect to the level's own iteration space. *)
+  let decide_accum_width ctx ({ i; from_; to_; body; _ } : loop_ctx) ?(body = body) () : accum_width
+      =
+    (* The decision itself — the peel and every decline — is {!Low_level.decide_accum_width}'s, the
+       one owner [Schedule.Privatize] asks too (gh-ocannl-1151); this level supplies the
+       serialized-slot predicate and the routine's loop ranges, and turns the peel's report into the
+       census verdict. *)
+    match
+      Low_level.decide_accum_width ~extra_level:(serialized_hardware ctx)
+        ~dominating_guards:ctx.dominating_accum_guards ~loop_ranges:ctx.current_loop_ranges ~index:i
+        ~from_ ~to_ body
+    with
+    | Low_level.Accum_not_a_nest refusal -> Accum_not_a_nest refusal
+    | Low_level.Accum_base
+        { tn; idcs; base; debug; rebuild; report = { levels; guards; refusal = _ }; pinned } ->
+        (* [+ 1]: the peel is asked of this level's BODY, so a scope spans one more level than it
+           reports — the one being rendered here. *)
+        let verdict = { levels = levels + 1; guards } in
+        Accum_base { tn; idcs; base; debug; rebuild; verdict; pinned }
+
+  (** The single accumulation statement at THIS level, as the warp-shuffle and SIMD renderings need
+      it: the peel reached a raw update with no level or guard in between. *)
+  let statement_accumulation (decision : accum_width) : statement_accum option =
+    match decision with
+    | Accum_base
+        {
+          tn;
+          idcs;
+          base = `Update llsc;
+          verdict = { levels = 1; guards = [] } as verdict;
+          pinned;
+          _;
+        } ->
+        Option.map (Low_level.accum_update_parts ~tn ~idcs llsc) ~f:(fun (op, contrib) ->
+            {
+              sa_tn = tn;
+              sa_idcs = idcs;
+              sa_op = op;
+              sa_contrib = contrib;
+              sa_verdict = verdict;
+              sa_pinned = pinned;
+            })
+    | Accum_base _ | Accum_not_a_nest _ -> None
+
+  (** Whether a rendering that holds a statement's accumulator at the residency may take it even
+      though the decision pinned it to storage: only where the residency IS the storage width, so
+      there is no width to change — at f32/f64 storage, and on every backend that does not widen
+      this precision, an RNG-bearing reduction shuffles or vectorizes exactly as it did before
+      gh-ocannl-682. *)
+  let residency_is_storage tn =
+    let store_prec = Lazy.force tn.Tn.storage_prec in
+    Ops.equal_prec (acc_prec store_prec) store_prec
+
+  (** What a rendering that took the statement records: the width DECISION, not the form. *)
+  let width_site (sa : statement_accum) =
+    match sa.sa_pinned with
+    | None -> Peel_ceded sa.sa_verdict
+    | Some skip -> Peel_not_attempted skip
+
+  let rec scalar_mentions loop (llsc : Low_level.scalar_t) =
+    match llsc with
+    (* Scope-local bodies could bind or mention the index in statement position; conservatively
+       ineligible. *)
+    | Low_level.Local_scope _ | Get_local _ -> raise Vectorization_declined
+    | other ->
+        Low_level.exists_scalar_children
+          ~stmt:(fun _ -> false)
+          ~scalar:(scalar_mentions loop) ~idx:(mentions_comp loop) other
+
+  let contiguous ({ i; _ } as loop) idcs =
+    let n = Array.length idcs in
+    n > 0
+    && Array.for_alli idcs ~f:(fun p idx -> p = n - 1 || not ((mentions_comp loop) idx))
+    &&
+    match idcs.(n - 1) with
+    | Indexing.Iterator s -> Indexing.equal_symbol s i
+    | Indexing.Affine { symbols; _ } ->
+        List.for_all symbols ~f:(fun (c, s) -> (not (Indexing.equal_symbol s i)) || c = 1)
+        && List.count symbols ~f:(fun (_, s) -> Indexing.equal_symbol s i) = 1
+    | _ -> false
+
+  let check_read ~written tn idcs =
+    match Hashtbl.find written tn.Tn.uid with
+    | Some w_idcs ->
+        if not (Array.equal Indexing.equal_axis_index w_idcs idcs) then raise Vectorization_declined
+    | None -> ()
+
+  let rec no_written_reads ~written (llsc : Low_level.scalar_t) =
+    let check_node tn = if Hashtbl.mem written tn.Tn.uid then raise Vectorization_declined in
+    match llsc with
+    | Low_level.Get (tn, _) | Get_merge_buffer (tn, _) -> check_node tn
+    | Get_dynamic { tn; dyn_value = idx, _; _ } ->
+        check_node tn;
+        no_written_reads ~written idx
+    | Local_scope _ | Get_local _ -> raise Vectorization_declined
+    | Constant _ | Constant_bits _ | Embed_index _ -> ()
+    | (Unop _ | Binop _ | Ternop _) as other ->
+        Low_level.fold_scalar_children
+          ~stmt:(fun () _ -> ())
+          ~scalar:(fun () sc -> no_written_reads ~written sc)
+          ~init:() other
 
   let rec pp_ll ctx ?(in_loop = false) (c : Low_level.t) : PPrint.document =
     let open PPrint in
@@ -7770,151 +7913,6 @@ module C_syntax (B : C_syntax_config) = struct
             ^^ space
             ^^ brace_block (decls ^^ hardline ^^ inner)
         | `None -> assert false)
-  (* --- Shared analysis for the explicit-SIMD ([Vectorized]) and warp-shuffle ([Workgroup_reduce])
-     renderings below. --- *)
-
-  and mentions_comp ({ i; _ } : loop_ctx) = Indexing.axis_index_mentions_symbol i
-
-  (* --- The accumulator-width decision of this level (gh-ocannl-754), shared by the
-           warp-shuffle ([Workgroup_reduce]), SIMD-grid ([Vectorized]) and localizing-serial
-           renderings below. ONE analysis: {!Low_level.peel_accum_nest} over the level's body, then
-           the declines the serial rendering applies to the base it reaches. A rendering that holds
-           the accumulator at the residency across the level may do so exactly where this says the
-           serial rendering localizes ([pinned = None]), and must keep the storage cell's width
-           where it says the serial rendering declines. The previous arrangement — a
-           single-statement recognizer for the shuffle and the grid, the peel for the serial form,
-           and one shared predicate patching the one disagreement that had been noticed — kept the
-           two agreeing by maintenance; deriving the shuffle's and the grid's answer from the same
-           call makes the agreement structural. *)
-  (* A hardware-annotated reduction loop this backend serializes (no hardware index for its
-           slot) is a serial level like any other — without this, retyping an INNER reduction axis
-           to [Workgroup_reduce] on cc would stop the peel and narrow the accumulator once per
-           remaining outer iteration. *)
-  and serialized_hardware ctx index = function
-    | Low_level.Workgroup_reduce -> (
-        match find_hardware_axis ctx index with
-        | Some a -> Option.is_none (bound_register a)
-        | None -> false)
-    | _ -> false
-  (* The peel census (gh-ocannl-733) records what this site DECIDED, not merely what it rendered.
-     Only accumulating levels are censused: elsewhere localization was never a question, and the
-     entries would drown the reductions. *)
-
-  and record_peel_site ctx loop site =
-    if loop.censusing then ctx.peel_census := (ctx.current_kernel_name, site) :: !(ctx.peel_census)
-  (* The localized rendering re-renders the peeled levels INSIDE the scope it just minted, and those
-     re-visits refuse (the base is a [Set_local] by then) — censusing them would report refusals for
-     levels that localized. Collection is suspended for the recursive render, and nothing genuine
-     hides behind that: the peel descends single-statement levels down to the accumulation base, so
-     the scope body holds no other site. *)
-
-  and without_census ctx f =
-    let saved = !(ctx.peel_census_enabled) in
-    ctx.peel_census_enabled := false;
-    Exn.protect ~f ~finally:(fun () -> ctx.peel_census_enabled := saved)
-  (* [?body]: the warp-shuffle rendering asks about the body with its synthetic launch guard
-     stripped, which is vacuous with respect to the level's own iteration space. *)
-
-  and decide_accum_width ctx ({ i; from_; to_; body; _ } : loop_ctx) ?(body = body) () : accum_width
-      =
-    (* The decision itself — the peel and every decline — is {!Low_level.decide_accum_width}'s, the
-       one owner [Schedule.Privatize] asks too (gh-ocannl-1151); this level supplies the
-       serialized-slot predicate and the routine's loop ranges, and turns the peel's report into the
-       census verdict. *)
-    match
-      Low_level.decide_accum_width ~extra_level:(serialized_hardware ctx)
-        ~dominating_guards:ctx.dominating_accum_guards ~loop_ranges:ctx.current_loop_ranges ~index:i
-        ~from_ ~to_ body
-    with
-    | Low_level.Accum_not_a_nest refusal -> Accum_not_a_nest refusal
-    | Low_level.Accum_base
-        { tn; idcs; base; debug; rebuild; report = { levels; guards; refusal = _ }; pinned } ->
-        (* [+ 1]: the peel is asked of this level's BODY, so a scope spans one more level than it
-           reports — the one being rendered here. *)
-        let verdict = { levels = levels + 1; guards } in
-        Accum_base { tn; idcs; base; debug; rebuild; verdict; pinned }
-  (* The single accumulation statement at THIS level, as the warp-shuffle and SIMD renderings need
-     it: the peel reached a raw update with no level or guard in between. *)
-
-  and statement_accumulation (decision : accum_width) : statement_accum option =
-    match decision with
-    | Accum_base
-        {
-          tn;
-          idcs;
-          base = `Update llsc;
-          verdict = { levels = 1; guards = [] } as verdict;
-          pinned;
-          _;
-        } ->
-        Option.map (Low_level.accum_update_parts ~tn ~idcs llsc) ~f:(fun (op, contrib) ->
-            {
-              sa_tn = tn;
-              sa_idcs = idcs;
-              sa_op = op;
-              sa_contrib = contrib;
-              sa_verdict = verdict;
-              sa_pinned = pinned;
-            })
-    | Accum_base _ | Accum_not_a_nest _ -> None
-  (* Whether a rendering that holds a statement's accumulator at the residency may take it even
-     though the decision pinned it to storage: only where the residency IS the storage width, so
-     there is no width to change — at f32/f64 storage, and on every backend that does not widen this
-     precision, an RNG-bearing reduction shuffles or vectorizes exactly as it did before
-     gh-ocannl-682. *)
-
-  and residency_is_storage tn =
-    let store_prec = Lazy.force tn.Tn.storage_prec in
-    Ops.equal_prec (acc_prec store_prec) store_prec
-  (* What a rendering that took the statement records: the width DECISION, not the form. *)
-
-  and width_site (sa : statement_accum) =
-    match sa.sa_pinned with
-    | None -> Peel_ceded sa.sa_verdict
-    | Some skip -> Peel_not_attempted skip
-
-  and scalar_mentions loop (llsc : Low_level.scalar_t) =
-    match llsc with
-    (* Scope-local bodies could bind or mention the index in statement position; conservatively
-       ineligible. *)
-    | Low_level.Local_scope _ | Get_local _ -> raise Vectorization_declined
-    | other ->
-        Low_level.exists_scalar_children
-          ~stmt:(fun _ -> false)
-          ~scalar:(scalar_mentions loop) ~idx:(mentions_comp loop) other
-
-  and contiguous ({ i; _ } as loop) idcs =
-    let n = Array.length idcs in
-    n > 0
-    && Array.for_alli idcs ~f:(fun p idx -> p = n - 1 || not ((mentions_comp loop) idx))
-    &&
-    match idcs.(n - 1) with
-    | Indexing.Iterator s -> Indexing.equal_symbol s i
-    | Indexing.Affine { symbols; _ } ->
-        List.for_all symbols ~f:(fun (c, s) -> (not (Indexing.equal_symbol s i)) || c = 1)
-        && List.count symbols ~f:(fun (_, s) -> Indexing.equal_symbol s i) = 1
-    | _ -> false
-
-  and check_read ~written tn idcs =
-    match Hashtbl.find written tn.Tn.uid with
-    | Some w_idcs ->
-        if not (Array.equal Indexing.equal_axis_index w_idcs idcs) then raise Vectorization_declined
-    | None -> ()
-
-  and no_written_reads ~written (llsc : Low_level.scalar_t) =
-    let check_node tn = if Hashtbl.mem written tn.Tn.uid then raise Vectorization_declined in
-    match llsc with
-    | Low_level.Get (tn, _) | Get_merge_buffer (tn, _) -> check_node tn
-    | Get_dynamic { tn; dyn_value = idx, _; _ } ->
-        check_node tn;
-        no_written_reads ~written idx
-    | Local_scope _ | Get_local _ -> raise Vectorization_declined
-    | Constant _ | Constant_bits _ | Embed_index _ -> ()
-    | (Unop _ | Binop _ | Ternop _) as other ->
-        Low_level.fold_scalar_children
-          ~stmt:(fun () _ -> ())
-          ~scalar:(fun () sc -> no_written_reads ~written sc)
-          ~init:() other
 
   and uniform_scalar ctx ~written prec llsc =
     let open PPrint in
