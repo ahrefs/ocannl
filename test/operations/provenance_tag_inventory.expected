@@ -96,20 +96,20 @@ Site -- arrayjit/lib/online_softmax.ml, provenance:
   483:online-softmax-state
 Site -- arrayjit/lib/prefix_scan.ml, provenance:
   1758:prefix-scan-state
+Site -- arrayjit/lib/schedule.ml, apply_fold_mma:
+  1003:fold-mma-shared-tile
 Site -- arrayjit/lib/schedule.ml, apply_fuse_epilogue:
   486:epilogue-workgroup-shared
 Site -- arrayjit/lib/schedule.ml, apply_privatize:
   185:privatize-acc-tile
   2546:privatize-acc-touched
+Site -- arrayjit/lib/schedule.ml, apply_split_reduce:
+  184:split-reduce-partials
 Site -- arrayjit/lib/schedule.ml, apply_stage:
   175:stage-shared-tile
   176:stage-packed-tile
 Site -- arrayjit/lib/schedule.ml, fragment:
   178:mma-fragment
-Site -- arrayjit/lib/schedule.ml, mint:
-  1003:fold-mma-shared-tile
-Site -- arrayjit/lib/schedule.ml, mint_partials:
-  184:split-reduce-partials
 Site -- arrayjit/lib/schedule.ml, promote_crossing:
   177:fission-multi-segment
 Site -- arrayjit/lib/schedule.ml, promote_statement_crossing_locals:

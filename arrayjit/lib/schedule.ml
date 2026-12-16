@@ -487,6 +487,150 @@ type pad_mask = {
    emission ([mma_syntax] declines per call and the fallback runs), since the schedule layer is
    backend-agnostic. Guards around the accumulation are parsed as pad masks (returned for the
    contraction) or rejected loudly. *)
+type 'a mma_operand = 'a * Indexing.axis_index array
+
+type 'a resolved_mma_operands = {
+  mma_d_ld : int;
+  mma_a : 'a mma_operand;
+  mma_ta : bool;
+  mma_a_ld : int;
+  mma_b : 'a mma_operand;
+  mma_tb : bool;
+  mma_b_ld : int;
+  mma_swapped : bool;
+}
+
+(* Micro-kernel operand-role and leading-dimension resolution for a [Tile_mma] over loops [i], [j],
+   [k]. Polymorphic over the node representation so {!tensorize_llc} and {!fold_mma_plan} share one
+   owner for the discipline without minting shared tiles ahead of the verdict (gh-ocannl-2852). *)
+let resolve_mma_operands ~(dims : 'a -> int array) ~i ~j ~k ~(d : 'a mma_operand)
+    ~(x : 'a mma_operand) ~(y : 'a mma_operand) :
+    ('a resolved_mma_operands, [ `Sub_axis | `Bad_acc of 'a | `Bad_operands ]) Result.t =
+  let d_node, d_idcs = d in
+  (* A flattened access (a coalesced pair, gh-ocannl-1165) is declined in v1: the fragment geometry
+     below reads the tile's roles axis by axis, and nothing here was taught the flattened coordinate
+     a [Sub_axis] run makes of the component after it. *)
+  if
+    List.exists
+      [ d_idcs; snd x; snd y ]
+      ~f:(Array.exists ~f:(function Indexing.Sub_axis -> true | _ -> false))
+  then Error `Sub_axis
+  else
+    let mentions = Indexing.axis_index_mentions_symbol in
+    let coeff sym (idx : Indexing.axis_index) =
+      match idx with
+      | Indexing.Iterator s when Indexing.equal_symbol s sym -> 1
+      | Indexing.Affine { symbols; _ } ->
+          List.sum
+            (module Int)
+            symbols
+            ~f:(fun (c, s) -> if Indexing.equal_symbol s sym then c else 0)
+      | _ -> 0
+    in
+    (* Index discipline: the tile is a 2-D slice of the operand — [col] appears with coefficient 1
+       exactly in the minor component [rank-1] (elements of a tile line are contiguous), [row] with
+       coefficient 1 exactly in one earlier component (the tnode's second-to-last axis in the plain
+       case; further out when interior batch axes sit between the roles, gh-ocannl-528), and the
+       third symbol not at all. Outer-loop terms (the block base, batch coordinates included) may
+       appear anywhere. Returns the major-axis leading-dimension stride in elements — the fragment
+       loads' [ldm]. *)
+    let role_ld (node, idcs) ~row ~col : int option =
+      let rank = Array.length idcs in
+      let owned_axis sym =
+        let ps = Array.filter_mapi idcs ~f:(fun p idx -> Option.some_if (mentions sym idx) p) in
+        match Array.to_list ps with [ p ] when coeff sym idcs.(p) = 1 -> Some p | _ -> None
+      in
+      if rank < 2 then None
+      else
+        match (owned_axis row, owned_axis col) with
+        | Some pr, Some pc
+          when pc = rank - 1
+               && pr < pc
+               && List.for_all [ i; j; k ] ~f:(fun s ->
+                   Indexing.equal_symbol s row || Indexing.equal_symbol s col
+                   || not (Array.exists idcs ~f:(mentions s))) ->
+            let dims = dims node in
+            let ld = ref 1 in
+            for x = pr + 1 to rank - 1 do
+              ld := !ld * dims.(x)
+            done;
+            Some !ld
+        | _ -> None
+    in
+    match role_ld d ~row:i ~col:j with
+    | None -> Error (`Bad_acc d_node)
+    | Some mma_d_ld -> (
+        (* Operand roles, including transposed storage: [a] is [..., i, ..., k] ([ta = false]) or
+           [..., k, ..., i] ([ta = true]); [b] is [..., k, ..., j] ([tb = false]) or [..., j, ...,
+           k] ([tb = true]). An operand matches at most one role and orientation ([role_ld] requires
+           both role symbols owned at valid positions and the third absent), so the assignment is
+           unambiguous. *)
+        let a_role op =
+          match role_ld op ~row:i ~col:k with
+          | Some ld -> Some (false, ld)
+          | None -> Option.map (role_ld op ~row:k ~col:i) ~f:(fun ld -> (true, ld))
+        in
+        let b_role op =
+          match role_ld op ~row:k ~col:j with
+          | Some ld -> Some (false, ld)
+          | None -> Option.map (role_ld op ~row:j ~col:k) ~f:(fun ld -> (true, ld))
+        in
+        match (a_role x, b_role y) with
+        | Some (mma_ta, mma_a_ld), Some (mma_tb, mma_b_ld) ->
+            Ok
+              {
+                mma_d_ld;
+                mma_a = x;
+                mma_ta;
+                mma_a_ld;
+                mma_b = y;
+                mma_tb;
+                mma_b_ld;
+                mma_swapped = false;
+              }
+        | _ -> (
+            match (a_role y, b_role x) with
+            | Some (mma_ta, mma_a_ld), Some (mma_tb, mma_b_ld) ->
+                Ok
+                  {
+                    mma_d_ld;
+                    mma_a = y;
+                    mma_ta;
+                    mma_a_ld;
+                    mma_b = x;
+                    mma_tb;
+                    mma_b_ld;
+                    mma_swapped = true;
+                  }
+            | _ -> Error `Bad_operands))
+
+let tile_mma_of_resolved ~i ~j ~k ~m ~n ~k_ext ~tile ~lane ~(d : Tn.t mma_operand)
+    ~(resolved : Tn.t resolved_mma_operands) ~fallback : Low_level.t =
+  let zero = { terms = []; offset = 0 } in
+  let base idcs =
+    Array.map idcs ~f:(fun idx ->
+        subst_axis_index ~sym:i ~by:zero
+          (subst_axis_index ~sym:j ~by:zero (subst_axis_index ~sym:k ~by:zero idx)))
+  in
+  let d_tn, d_idcs = d in
+  Low_level.Tile_mma
+    {
+      d = (d_tn, base d_idcs);
+      a = (fst resolved.mma_a, base (snd resolved.mma_a));
+      b = (fst resolved.mma_b, base (snd resolved.mma_b));
+      ta = resolved.mma_ta;
+      tb = resolved.mma_tb;
+      m;
+      n;
+      k = k_ext;
+      ldd = resolved.mma_d_ld;
+      lda = resolved.mma_a_ld;
+      ldb = resolved.mma_b_ld;
+      tile;
+      lane;
+      fallback;
+    }
+
 let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile (llc : Low_level.t)
     : Low_level.t * pad_mask list =
   let open Low_level in
@@ -571,108 +715,42 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
                 ("Schedule.Tensorize: the micro-kernel must accumulate a product of reads into "
                ^ Tn.debug_name d_tn ^ " (d[...] += a[...] * b[...], plain-add or FMA form)")
         in
-        (* A flattened access (a coalesced pair, gh-ocannl-1165) is declined in v1: the fragment
-           geometry below reads the tile's roles axis by axis, and nothing here was taught the
-           flattened coordinate a [Sub_axis] run makes of the component after it. *)
-        if
-          List.exists
-            [ d_idcs; snd x_op; snd y_op ]
-            ~f:(Array.exists ~f:(function Indexing.Sub_axis -> true | _ -> false))
-        then
-          refuse
-            "Schedule.Tensorize: a flattened (Sub_axis) micro-kernel access is unsupported (v1)";
-        let mentions = Indexing.axis_index_mentions_symbol in
-        let coeff sym (idx : Indexing.axis_index) =
-          match idx with
-          | Indexing.Iterator s when Indexing.equal_symbol s sym -> 1
-          | Indexing.Affine { symbols; _ } ->
-              List.sum
-                (module Int)
-                symbols
-                ~f:(fun (c, s) -> if Indexing.equal_symbol s sym then c else 0)
-          | _ -> 0
-        in
-        (* Index discipline: the tile is a 2-D slice of the operand — [col] appears with coefficient
-           1 exactly in the minor component [rank-1] (elements of a tile line are contiguous), [row]
-           with coefficient 1 exactly in one earlier component (the tnode's second-to-last axis in
-           the plain case; further out when interior batch axes sit between the roles,
-           gh-ocannl-528), and the third symbol not at all. Outer-loop terms (the block base, batch
-           coordinates included) may appear anywhere. Returns the major-axis leading-dimension
-           stride in elements — the fragment loads' [ldm]. *)
-        let role_ld (tn, idcs) ~row ~col : int option =
-          let rank = Array.length idcs in
-          let owned_axis sym =
-            let ps = Array.filter_mapi idcs ~f:(fun p idx -> Option.some_if (mentions sym idx) p) in
-            match Array.to_list ps with [ p ] when coeff sym idcs.(p) = 1 -> Some p | _ -> None
-          in
-          if rank < 2 then None
-          else
-            match (owned_axis row, owned_axis col) with
-            | Some pr, Some pc
-              when pc = rank - 1
-                   && pr < pc
-                   && List.for_all [ i; j; k ] ~f:(fun s ->
-                       Indexing.equal_symbol s row || Indexing.equal_symbol s col
-                       || not (Array.exists idcs ~f:(mentions s))) ->
-                let dims = Lazy.force tn.Tn.dims in
-                let ld = ref 1 in
-                for x = pr + 1 to rank - 1 do
-                  ld := !ld * dims.(x)
-                done;
-                Some !ld
-            | _ -> None
-        in
-        let d_ld =
-          match role_ld (d_tn, d_idcs) ~row:i ~col:j with
-          | Some ld -> ld
-          | None ->
+        let resolved =
+          match
+            resolve_mma_operands
+              ~dims:(fun tn -> Lazy.force tn.Tn.dims)
+              ~i ~j ~k ~d:(d_tn, d_idcs) ~x:x_op ~y:y_op
+          with
+          | Ok r -> r
+          | Error `Sub_axis ->
               refuse
-                ("Schedule.Tensorize: accumulator " ^ Tn.debug_name d_tn
+                "Schedule.Tensorize: a flattened (Sub_axis) micro-kernel access is unsupported (v1)"
+          | Error (`Bad_acc tn) ->
+              refuse
+                ("Schedule.Tensorize: accumulator " ^ Tn.debug_name tn
                ^ " must be indexed [..., i, ..., j] with [j] on its last axis (unit coefficients)")
+          | Error `Bad_operands ->
+              (* Naming the two tnodes is not enough to act on: the discipline is about the INDEX
+                 EXPRESSIONS, so report them against the micro-kernel symbols. *)
+              let show (tn, idcs) =
+                let dims = Lazy.force tn.Tn.dims in
+                Tn.debug_name tn ^ ":"
+                ^ Sexp.to_string ([%sexp_of: int array] dims)
+                ^ "["
+                ^ String.concat ~sep:", "
+                    (Array.to_list idcs
+                    |> List.map ~f:(fun idx -> Sexp.to_string (Indexing.sexp_of_axis_index idx)))
+                ^ "]"
+              in
+              refuse
+                ("Schedule.Tensorize: operands of the product must be indexed [..., i, ..., k] (or \
+                  transposed [..., k, ..., i]) and [..., k, ..., j] (or transposed [..., j, ..., \
+                  k]) with the second role symbol on the last axis (unit coefficients); with i="
+               ^ Indexing.symbol_ident i ^ " j=" ^ Indexing.symbol_ident j ^ " k="
+               ^ Indexing.symbol_ident k ^ " the operands are " ^ show x_op ^ ", " ^ show y_op)
         in
-        (* Operand roles, including transposed storage: [a] is [..., i, ..., k] ([ta = false]) or
-           [..., k, ..., i] ([ta = true]); [b] is [..., k, ..., j] ([tb = false]) or [..., j, ...,
-           k] ([tb = true]). An operand matches at most one role and orientation ([role_ld] requires
-           both role symbols owned at valid positions and the third absent), so the assignment is
-           unambiguous. *)
-        let a_role op =
-          match role_ld op ~row:i ~col:k with
-          | Some ld -> Some (false, ld)
-          | None -> Option.map (role_ld op ~row:k ~col:i) ~f:(fun ld -> (true, ld))
-        in
-        let b_role op =
-          match role_ld op ~row:k ~col:j with
-          | Some ld -> Some (false, ld)
-          | None -> Option.map (role_ld op ~row:j ~col:k) ~f:(fun ld -> (true, ld))
-        in
-        let a_op, ta, a_ld, b_op, tb, b_ld =
-          match (a_role x_op, b_role y_op) with
-          | Some (ta, a_ld), Some (tb, b_ld) -> (x_op, ta, a_ld, y_op, tb, b_ld)
-          | _ -> (
-              match (a_role y_op, b_role x_op) with
-              | Some (ta, a_ld), Some (tb, b_ld) -> (y_op, ta, a_ld, x_op, tb, b_ld)
-              | _ ->
-                  (* Naming the two tnodes is not enough to act on: the discipline is about the
-                     INDEX EXPRESSIONS, so report them against the micro-kernel symbols. *)
-                  let show (tn, idcs) =
-                    let dims = Lazy.force tn.Tn.dims in
-                    Tn.debug_name tn ^ ":"
-                    ^ Sexp.to_string ([%sexp_of: int array] dims)
-                    ^ "["
-                    ^ String.concat ~sep:", "
-                        (Array.to_list idcs
-                        |> List.map ~f:(fun idx -> Sexp.to_string (Indexing.sexp_of_axis_index idx))
-                        )
-                    ^ "]"
-                  in
-                  refuse
-                    ("Schedule.Tensorize: operands of the product must be indexed [..., i, ..., k] \
-                      (or transposed [..., k, ..., i]) and [..., k, ..., j] (or transposed [..., \
-                      j, ..., k]) with the second role symbol on the last axis (unit \
-                      coefficients); with i=" ^ Indexing.symbol_ident i ^ " j="
-                   ^ Indexing.symbol_ident j ^ " k=" ^ Indexing.symbol_ident k
-                   ^ " the operands are " ^ show x_op ^ ", " ^ show y_op))
-        in
+        let a_op = resolved.mma_a and b_op = resolved.mma_b in
+        let mentions = Indexing.axis_index_mentions_symbol in
         (* Pad-mask parsing (gh-ocannl-485). Every skimmed guard must be a one-sided comparison
            [affine < bound] whose affine part carries exactly one micro symbol with coefficient 1
            (the shape [Pad] and [Split]'s remainder guard construct); anything else is rejected —
@@ -768,12 +846,6 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
           | _ -> reject ()
         in
         out_masks := List.filter_map !guard_conds ~f:parse_mask;
-        let zero = { terms = []; offset = 0 } in
-        let base idcs =
-          Array.map idcs ~f:(fun idx ->
-              subst_axis_index ~sym:i ~by:zero
-                (subst_axis_index ~sym:j ~by:zero (subst_axis_index ~sym:k ~by:zero idx)))
-        in
         (* The fallback states the block's arithmetic in the form the contraction licence left it
            (gh-ocannl-1457): the renderer fuses it ({!Low_level.fuse_tile_fallback}) unless the
            backend's compile pins contraction off, where the tile and its fallback both keep the
@@ -785,23 +857,8 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
             to_ = simd_width - 1;
             axis = Workgroup;
             body =
-              Tile_mma
-                {
-                  d = (d_tn, base d_idcs);
-                  a = (fst a_op, base (snd a_op));
-                  b = (fst b_op, base (snd b_op));
-                  ta;
-                  tb;
-                  m = ifc.to_ + 1;
-                  n = jfc.to_ + 1;
-                  k = kfc.to_ + 1;
-                  ldd = d_ld;
-                  lda = a_ld;
-                  ldb = b_ld;
-                  tile;
-                  lane;
-                  fallback = for_loop ifc;
-                };
+              tile_mma_of_resolved ~i ~j ~k ~m:(ifc.to_ + 1) ~n:(jfc.to_ + 1) ~k_ext:(kfc.to_ + 1)
+                ~tile ~lane ~d:(d_tn, d_idcs) ~resolved ~fallback:(for_loop ifc);
           })
   in
   (llc, !out_masks)
@@ -3657,22 +3714,39 @@ let split_reduce_accesses ~target (body : Low_level.t) : split_reduce_accesses =
   scan () body;
   { sr_writes = !writes; sr_dyn_writes = !dyn_writes; sr_reads = !reads; sr_dyn_reads = !dyn_reads }
 
-(* What one [Split_reduce] form leaves {!apply_split_reduce} to place: the block loop's per-block
-   initializer, the reduction body remapped onto the partials, the combine statement that follows
-   the statement, and the scratch zeroing that precedes it. *)
-type split_reduce_form = {
-  sr_init : Low_level.t option;
-  sr_body : Low_level.t;
-  sr_combine : Low_level.t;
-  sr_zero : Low_level.t option;
+(* What {!split_reduce_plan} settles for {!split_reduce_rewrite} (gh-ocannl-2852): the form (static
+   accumulation or gh-466 scatter), the operator and neutral identity, the target precision and
+   dims, the combine nest's loops and indices, and the single statement and reduction body to
+   rewrite. Refuses in the plan and mints nothing; rewrites and mints in {!split_reduce_rewrite}
+   with no refusal. *)
+type split_reduce_kind =
+  | Split_reduce_static of {
+      sr_op : Ops.binop;
+      sr_identity : Low_level.scalar_t;
+      sr_idcs : Indexing.axis_index array;
+      sr_combine_loops : (Indexing.symbol * int * int) list;
+      sr_combine_idcs : Indexing.axis_index array;
+    }
+  | Split_reduce_scatter of {
+      sr_combine_loops : (Indexing.symbol * int * int) list;
+      sr_combine_idcs : Indexing.axis_index array;
+    }
+
+type split_reduce_plan = {
+  srp_stmts : Low_level.t list;
+  srp_stmt_idx : int;
+  srp_stmt : Low_level.t;
+  srp_body : Low_level.t;
+  srp_n : int;
+  srp_prec : Ops.prec;
+  srp_tgt_dims : int array;
+  srp_kind : split_reduce_kind;
 }
 
-(* The static form: [target[idcs] := target[idcs] ⊕ e]. *)
-let split_reduce_static (opt : Low_level.optimized) ~target ~prec ~axis ~block_index
-    ~combine_indices ~enclosing ~guarded_path ~mint_partials ~build_combine ~accesses ~idcs ~llsc
-    ~subst (body : Low_level.t) : split_reduce_form =
+(* Plan the static form: [target[idcs] := target[idcs] ⊕ e]. Mints nothing. *)
+let split_reduce_static_plan ~target ~prec ~axis ~combine_indices ~enclosing ~guarded_path ~accesses
+    ~idcs ~llsc : split_reduce_kind =
   let open Low_level in
-  let block_it = Indexing.Iterator block_index in
   if not (List.is_empty accesses.sr_dyn_reads) then
     refuse ("Schedule.Split_reduce: mixed static write and dynamic reads of " ^ Tn.debug_name target);
   if guarded_path then
@@ -3756,14 +3830,6 @@ let split_reduce_static (opt : Low_level.optimized) ~target ~prec ~axis ~block_i
         refuse
           "Schedule.Split_reduce: v1 requires each component of the accumulation cell to mention \
            at most one symbol");
-  let partials = mint_partials () in
-  ignore (get_node opt.traced_store partials : traced_array);
-  let p_idcs = Array.append [| block_it |] idcs in
-  let body =
-    remap_reads ~writes:true ~source:target ~from_idcs:idcs ~tile:partials ~tile_idcs:p_idcs
-      (subst body)
-  in
-  let init = Set { tn = partials; idcs = p_idcs; llsc = identity; debug = "" } in
   let range_of s = List.find_exn enclosing ~f:(fun fl -> Indexing.equal_symbol fl.index s) in
   (* Each cell symbol with the combine index of the one component it pins, in component order (the
      combine nest's loop order). *)
@@ -3781,20 +3847,21 @@ let split_reduce_static (opt : Low_level.optimized) ~target ~prec ~axis ~block_i
         let fl = range_of s in
         (ci, fl.from_, fl.to_))
   in
-  {
-    sr_init = Some init;
-    sr_body = body;
-    sr_combine = build_combine ~partials ~op ~c_idcs ~loops;
-    sr_zero = None;
-  }
+  Split_reduce_static
+    {
+      sr_op = op;
+      sr_identity = identity;
+      sr_idcs = idcs;
+      sr_combine_loops = loops;
+      sr_combine_idcs = c_idcs;
+    }
 
-(* The dynamic (scatter) form, gh-466: [target[.., e, ..] += g] with [e] data-dependent (possibly
-   under guards — a guarded pad iteration merely leaves its partials at 0). *)
-let split_reduce_dynamic (opt : Low_level.optimized) ~target ~tgt_dims ~block_index ~combine_indices
-    ~mint_partials ~build_combine ~accesses ~idcs ~dyn_axis ~dv_scalar ~llsc ~subst
-    (body : Low_level.t) : split_reduce_form =
+(* Plan the dynamic (scatter) form, gh-466: [target[.., e, ..] += g] with [e] data-dependent
+   (possibly under guards — a guarded pad iteration merely leaves its partials at 0). Mints
+   nothing. *)
+let split_reduce_scatter_plan ~target ~tgt_dims ~combine_indices ~accesses ~idcs ~dyn_axis
+    ~dv_scalar ~llsc : split_reduce_kind =
   let open Low_level in
-  let block_it = Indexing.Iterator block_index in
   if not (List.is_empty accesses.sr_reads) then
     refuse ("Schedule.Split_reduce: mixed dynamic write and static reads of " ^ Tn.debug_name target);
   let acc_is = function
@@ -3817,39 +3884,13 @@ let split_reduce_dynamic (opt : Low_level.optimized) ~target ~tgt_dims ~block_in
       refuse
         ("Schedule.Split_reduce: v1 requires the only read of " ^ Tn.debug_name target
        ^ " under the reduction loop to be the scatter's own row"));
-  let partials = mint_partials () in
-  let traced = get_node opt.traced_store partials in
-  traced.zeroed_out <- true;
-  (* A dynamic access of [target] moves to its block's row of [partials]. *)
-  let to_partials idcs dyn_axis = (partials, Array.append [| block_it |] idcs, dyn_axis + 1) in
-  let rec redirect llc =
-    match llc with
-    | Tile_mma _ -> llc
-    | Set_dynamic ({ tn; idcs; dyn_axis; _ } as sd) when Tn.equal tn target ->
-        let tn, idcs, dyn_axis = to_partials idcs dyn_axis in
-        map_stmt_children ~stmt:redirect ~scalar:redirect_scalar
-          (Set_dynamic { sd with tn; idcs; dyn_axis })
-    | _ -> map_stmt_children ~stmt:redirect ~scalar:redirect_scalar llc
-  and redirect_scalar (llsc : scalar_t) : scalar_t =
-    match llsc with
-    | Get_dynamic ({ tn; idcs; dyn_axis; _ } as gd) when Tn.equal tn target ->
-        let tn, idcs, dyn_axis = to_partials idcs dyn_axis in
-        map_scalar_children ~stmt:redirect ~scalar:redirect_scalar
-          (Get_dynamic { gd with tn; idcs; dyn_axis })
-    | _ -> map_scalar_children ~stmt:redirect ~scalar:redirect_scalar llsc
-  in
-  let body = redirect (subst body) in
   let c_idcs = Array.of_list_map combine_indices ~f:(fun s -> Indexing.Iterator s) in
   let loops = List.mapi combine_indices ~f:(fun a s -> (s, 0, tgt_dims.(a) - 1)) in
-  {
-    sr_init = None;
-    sr_body = body;
-    sr_combine = build_combine ~partials ~op:Ops.Add ~c_idcs ~loops;
-    sr_zero = Some (Zero_out partials);
-  }
+  Split_reduce_scatter { sr_combine_loops = loops; sr_combine_idcs = c_idcs }
 
-let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~combine_indices
-    (opt : Low_level.optimized) : Low_level.optimized =
+(* Every refusal of [Split_reduce], and nothing minted (gh-ocannl-2852). *)
+let split_reduce_plan ~axis ~target ~num_blocks ~combine_indices (opt : Low_level.optimized) :
+    split_reduce_plan =
   let open Low_level in
   if num_blocks < 2 then refuse "Schedule.Split_reduce: num_blocks must be at least 2";
   let tgt_dims = Lazy.force target.Tn.dims in
@@ -3861,7 +3902,6 @@ let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~comb
           Schedule.split_reduce)"
          (List.length combine_indices) rank);
   let prec = Lazy.force target.Tn.storage_prec in
-  let iprec = Ops.index_prec () in
   (* Locate the first top-level statement holding a statement-level axis loop; the combine statement
      goes right after it (and the scatter form's scratch zeroing right before it). *)
   let stmts = flat_lines [ opt.llc ] in
@@ -3924,36 +3964,6 @@ let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~comb
   let enclosing, guarded_path =
     match enclosing_path [] false stmt with Some r -> r | None -> assert false
   in
-  let mint_partials () =
-    let partials =
-      new_tile (Tn.Specified prec) ~label:"partials" ~owner:target
-        (Array.append [| num_blocks |] tgt_dims)
-    in
-    Tn.Placements.update opt.Low_level.optimize_ctx.placements partials Tn.On_device
-      (Site "184:split-reduce-partials");
-    partials
-  in
-  (* The fixed-order balanced combine tree: a pure function of the schedule ([num_blocks]), so a
-     given schedule always computes bitwise-identical results, however the passes are annotated. *)
-  let build_combine ~partials ~op ~c_idcs ~loops =
-    let rec tree lo hi =
-      if hi - lo = 1 then Get (partials, Array.append [| Indexing.Fixed_idx lo |] c_idcs)
-      else
-        let mid = lo + ((hi - lo) / 2) in
-        Binop (op, (tree lo mid, prec), (tree mid hi, prec))
-    in
-    let set =
-      Set
-        {
-          tn = target;
-          idcs = c_idcs;
-          llsc = Binop (op, (Get (target, c_idcs), prec), (tree 0 num_blocks, prec));
-          debug = "";
-        }
-    in
-    List.fold_right loops ~init:set ~f:(fun (s, lo, hi) body ->
-        For_loop { index = s; from_ = lo; to_ = hi; body; axis = Serial })
-  in
   if not (equal_axis_type fc.axis Serial) then
     refuse "Schedule.Split_reduce: the reduction loop must be Serial";
   if fc.from_ <> 0 then
@@ -3963,6 +3973,49 @@ let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~comb
   let n = fc.to_ + 1 in
   (* Scan the subtree for the accumulation of [target]. *)
   let accesses = split_reduce_accesses ~target fc.body in
+  let kind =
+    match (accesses.sr_writes, accesses.sr_dyn_writes) with
+    | [], [] ->
+        refuse
+          ("Schedule.Split_reduce: " ^ Tn.debug_name target
+         ^ " is not written under the reduction loop")
+    | [ (idcs, llsc) ], [] ->
+        split_reduce_static_plan ~target ~prec ~axis ~combine_indices ~enclosing ~guarded_path
+          ~accesses ~idcs ~llsc
+    | [], [ (idcs, dyn_axis, dv_scalar, llsc) ] ->
+        split_reduce_scatter_plan ~target ~tgt_dims ~combine_indices ~accesses ~idcs ~dyn_axis
+          ~dv_scalar ~llsc
+    | _ ->
+        refuse
+          ("Schedule.Split_reduce: multiple writes of " ^ Tn.debug_name target
+         ^ " under the reduction loop (v1 supports a single accumulation)")
+  in
+  {
+    srp_stmts = stmts;
+    srp_stmt_idx = stmt_idx;
+    srp_stmt = stmt;
+    srp_body = fc.body;
+    srp_n = n;
+    srp_prec = prec;
+    srp_tgt_dims = tgt_dims;
+    srp_kind = kind;
+  }
+
+(* [Split_reduce]'s rewrite: mint the partials tile, remap the reduction body onto it and emit the
+   combine nest (and scatter zeroing). Refuses nothing: {!split_reduce_plan} judged the op. *)
+let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
+    ~(partials_site : Tn.provenance) (opt : Low_level.optimized) (plan : split_reduce_plan) :
+    Low_level.optimized =
+  let open Low_level in
+  let prec = plan.srp_prec in
+  let iprec = Ops.index_prec () in
+  let partials =
+    new_tile (Tn.Specified prec) ~label:"partials" ~owner:target
+      (Array.append [| num_blocks |] plan.srp_tgt_dims)
+  in
+  Tn.Placements.update opt.Low_level.optimize_ctx.placements partials Tn.On_device partials_site;
+  let block_it = Indexing.Iterator block_index in
+  let n = plan.srp_n in
   let chunk = (n + num_blocks - 1) / num_blocks in
   let subst body =
     map_code
@@ -3993,32 +4046,86 @@ let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~comb
         axis = Serial;
       }
   in
-  let f =
-    match (accesses.sr_writes, accesses.sr_dyn_writes) with
-    | [], [] ->
-        refuse
-          ("Schedule.Split_reduce: " ^ Tn.debug_name target
-         ^ " is not written under the reduction loop")
-    | [ (idcs, llsc) ], [] ->
-        split_reduce_static opt ~target ~prec ~axis ~block_index ~combine_indices ~enclosing
-          ~guarded_path ~mint_partials ~build_combine ~accesses ~idcs ~llsc ~subst fc.body
-    | [], [ (idcs, dyn_axis, dv_scalar, llsc) ] ->
-        split_reduce_dynamic opt ~target ~tgt_dims ~block_index ~combine_indices ~mint_partials
-          ~build_combine ~accesses ~idcs ~dyn_axis ~dv_scalar ~llsc ~subst fc.body
-    | _ ->
-        refuse
-          ("Schedule.Split_reduce: multiple writes of " ^ Tn.debug_name target
-         ^ " under the reduction loop (v1 supports a single accumulation)")
+  (* The fixed-order balanced combine tree: a pure function of the schedule ([num_blocks]), so a
+     given schedule always computes bitwise-identical results, however the passes are annotated. *)
+  let build_combine ~op ~c_idcs ~loops =
+    let rec tree lo hi =
+      if hi - lo = 1 then Get (partials, Array.append [| Indexing.Fixed_idx lo |] c_idcs)
+      else
+        let mid = lo + ((hi - lo) / 2) in
+        Binop (op, (tree lo mid, prec), (tree mid hi, prec))
+    in
+    let set =
+      Set
+        {
+          tn = target;
+          idcs = c_idcs;
+          llsc = Binop (op, (Get (target, c_idcs), prec), (tree 0 num_blocks, prec));
+          debug = "";
+        }
+    in
+    List.fold_right loops ~init:set ~f:(fun (s, lo, hi) body ->
+        For_loop { index = s; from_ = lo; to_ = hi; body; axis = Serial })
   in
-  let replacement = pass1 ~init:f.sr_init (guard f.sr_body) in
+  let sr_init, sr_body, sr_combine, sr_zero =
+    match plan.srp_kind with
+    | Split_reduce_static { sr_op; sr_identity; sr_idcs; sr_combine_loops; sr_combine_idcs } ->
+        ignore (get_node opt.traced_store partials : traced_array);
+        let p_idcs = Array.append [| block_it |] sr_idcs in
+        let body =
+          remap_reads ~writes:true ~source:target ~from_idcs:sr_idcs ~tile:partials
+            ~tile_idcs:p_idcs (subst plan.srp_body)
+        in
+        let init = Set { tn = partials; idcs = p_idcs; llsc = sr_identity; debug = "" } in
+        ( Some init,
+          body,
+          build_combine ~op:sr_op ~c_idcs:sr_combine_idcs ~loops:sr_combine_loops,
+          None )
+    | Split_reduce_scatter { sr_combine_loops; sr_combine_idcs } ->
+        let traced = get_node opt.traced_store partials in
+        traced.zeroed_out <- true;
+        (* A dynamic access of [target] moves to its block's row of [partials]. *)
+        let to_partials idcs dyn_axis =
+          (partials, Array.append [| block_it |] idcs, dyn_axis + 1)
+        in
+        let rec redirect llc =
+          match llc with
+          | Tile_mma _ -> llc
+          | Set_dynamic ({ tn; idcs; dyn_axis; _ } as sd) when Tn.equal tn target ->
+              let tn, idcs, dyn_axis = to_partials idcs dyn_axis in
+              map_stmt_children ~stmt:redirect ~scalar:redirect_scalar
+                (Set_dynamic { sd with tn; idcs; dyn_axis })
+          | _ -> map_stmt_children ~stmt:redirect ~scalar:redirect_scalar llc
+        and redirect_scalar (llsc : scalar_t) : scalar_t =
+          match llsc with
+          | Get_dynamic ({ tn; idcs; dyn_axis; _ } as gd) when Tn.equal tn target ->
+              let tn, idcs, dyn_axis = to_partials idcs dyn_axis in
+              map_scalar_children ~stmt:redirect ~scalar:redirect_scalar
+                (Get_dynamic { gd with tn; idcs; dyn_axis })
+          | _ -> map_scalar_children ~stmt:redirect ~scalar:redirect_scalar llsc
+        in
+        let body = redirect (subst plan.srp_body) in
+        ( None,
+          body,
+          build_combine ~op:Ops.Add ~c_idcs:sr_combine_idcs ~loops:sr_combine_loops,
+          Some (Zero_out partials) )
+  in
+  let replacement = pass1 ~init:sr_init (guard sr_body) in
   let rewritten =
-    rewrite_loop ~what:"Schedule.Split_reduce" ~sym:axis stmt ~f:(fun _ -> replacement)
+    rewrite_loop ~what:"Schedule.Split_reduce" ~sym:axis plan.srp_stmt ~f:(fun _ -> replacement)
   in
   let new_stmts =
-    List.concat_mapi stmts ~f:(fun idx s ->
-        if idx = stmt_idx then Option.to_list f.sr_zero @ [ rewritten; f.sr_combine ] else [ s ])
+    List.concat_mapi plan.srp_stmts ~f:(fun idx s ->
+        if idx = plan.srp_stmt_idx then Option.to_list sr_zero @ [ rewritten; sr_combine ]
+        else [ s ])
   in
   { opt with llc = unflat_lines new_stmts }
+
+let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~combine_indices
+    (opt : Low_level.optimized) : Low_level.optimized =
+  split_reduce_plan ~axis ~target ~num_blocks ~combine_indices opt
+  |> split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
+       ~partials_site:(Site "184:split-reduce-partials") opt
 
 (** After [Tensorize] has replaced the inner micro-kernel, contract the enclosing chain of serial
     loops that carry the operands but not the accumulator — for a multi-window conv the whole
@@ -5475,7 +5582,27 @@ let find_fold_site (stmt : Low_level.t) : fold_site option =
       Some { fs_rows = rows; fs_query = query; fs_s = s_tile; fs_u = u_tile; fs_body = body }
   | _ -> None
 
-(* [llc] with every access to [tile] (rank 1) redirected to [tile'] (rank 2) at row [lane]. *)
+(* Read-only check matching {!retile}'s statement-form refusal: called in {!fold_mma_plan} before
+   any tile is minted (gh-ocannl-2852). *)
+let rec check_retileable (llc : Low_level.t) : unit =
+  let open Low_level in
+  match llc with
+  | Zero_out _ | Set_dynamic _ | Set_from_vec _ | Tile_mma _ ->
+      refuse "Schedule.Fold_mma: unexpected statement in the fold's row body"
+  | _ ->
+      fold_stmt_children
+        ~stmt:(fun () l -> check_retileable l)
+        ~scalar:(fun () s -> check_retileable_scalar s)
+        ~init:() llc
+
+and check_retileable_scalar (s : Low_level.scalar_t) : unit =
+  Low_level.fold_scalar_children
+    ~stmt:(fun () l -> check_retileable l)
+    ~scalar:(fun () s -> check_retileable_scalar s)
+    ~init:() s
+
+(* [llc] with every access to [tile] (rank 1) redirected to [tile'] (rank 2) at row [lane].
+   {!fold_mma_plan} already rejected any statement form this rewrite cannot carry. *)
 let rec retile ~pairs (llc : Low_level.t) : Low_level.t =
   let open Low_level in
   let target tn idcs =
@@ -5495,10 +5622,85 @@ let rec retile ~pairs (llc : Low_level.t) : Low_level.t =
       let tn, idcs = target s.tn s.idcs in
       map_stmt_children ~stmt:(retile ~pairs) ~scalar:sc (Set { s with tn; idcs })
   | Zero_out _ | Set_dynamic _ | Set_from_vec _ | Tile_mma _ ->
-      refuse "Schedule.Fold_mma: unexpected statement in the fold's row body"
+      (* invariant: [fold_mma_plan] rejects these statement forms via [check_retileable] before
+         [fold_mma_rewrite] runs. *)
+      invalid_arg "Schedule.fold_mma_rewrite: unexpected statement past fold_mma_plan"
   | _ -> map_stmt_children ~stmt:(retile ~pairs) ~scalar:sc llc
 
-let apply_fold_mma ~query ~lane ~block ~width (opt : Low_level.optimized) : Low_level.optimized =
+type fold_mma_tile_ref = Fold_score_tile | Fold_value_tile | Fold_existing of Tn.t
+
+type fold_mma_contraction = {
+  fmc_swapped : bool;
+  fmc_ta : bool;
+  fmc_tb : bool;
+  fmc_ldd : int;
+  fmc_lda : int;
+  fmc_ldb : int;
+}
+
+type fold_mma_scan_stmt =
+  | Fold_score of {
+      fms_j : Indexing.symbol;
+      fms_j_to : int;
+      fms_d : Indexing.symbol;
+      fms_d_to : int;
+      fms_x : Tn.t * Indexing.axis_index array;
+      fms_y : Tn.t * Indexing.axis_index array;
+      fms_chain : Low_level.scalar_t;
+      fms_mma : fold_mma_contraction;
+    }
+  | Fold_value of {
+      fmv_e : Indexing.symbol;
+      fmv_e_to : int;
+      fmv_j : Indexing.symbol;
+      fmv_j_to : int;
+      fmv_v : Tn.t * Indexing.axis_index array;
+      fmv_mma : fold_mma_contraction;
+    }
+  | Fold_plain of Low_level.t
+
+type fold_mma_body_item =
+  | Fold_scan of {
+      fmsc_index : Indexing.symbol;
+      fmsc_from : int;
+      fmsc_to : int;
+      fmsc_direction : Low_level.scan_direction;
+      fmsc_carried : Low_level.carried list;
+      fmsc_body : fold_mma_scan_stmt list;
+    }
+  | Fold_row_stmt of Low_level.t
+
+type fold_mma_plan = {
+  fmp_site : fold_site;
+  fmp_sq : int;
+  fmp_bk : int;
+  fmp_dv : int;
+  fmp_body : fold_mma_body_item list;
+}
+
+(* Shared operand-index substitution for [Fold_mma]'s score and value contractions so
+   {!fold_mma_plan} and {!fold_mma_rewrite} index every operand by the exact same rules. *)
+let fold_sub_syms subs idx =
+  List.fold subs ~init:idx ~f:(fun idx (sym, by) -> subst_axis_index ~sym ~by idx)
+
+let fold_iter s = { terms = [ (1, s) ]; offset = 0 }
+let fold_row_of ~width ~block s = { terms = [ (width, block); (1, s) ]; offset = 0 }
+
+let fold_score_operands ~query ~block ~width ~j ~d ~x ~y ~i' ~j' ~k' =
+  let subs = [ (query, fold_row_of ~width ~block i'); (j, fold_iter j'); (d, fold_iter k') ] in
+  let sub (node, idcs) = (node, Array.map idcs ~f:(fold_sub_syms subs)) in
+  (sub x, sub y)
+
+let fold_value_operands ~query ~block ~width ~e ~j ~score_tile ~v ~i' ~e' ~k' =
+  let subs = [ (query, fold_row_of ~width ~block i'); (e, fold_iter e'); (j, fold_iter k') ] in
+  let x = (score_tile, [| Indexing.Iterator i'; Indexing.Iterator k' |]) in
+  let y = (fst v, Array.map (snd v) ~f:(fold_sub_syms subs)) in
+  (x, y)
+
+(* Every refusal of [Fold_mma], and nothing minted (gh-ocannl-2852): validates the site, query
+   divisibility, every retiled statement and every contraction's [Tile_mma] operand discipline
+   (through {!resolve_mma_operands}, without placing tiles or consuming tile/symbol ids). *)
+let fold_mma_plan ~query ~block ~width (opt : Low_level.optimized) : fold_mma_plan =
   let open Low_level in
   let fail msg = refuse ("Schedule.Fold_mma: " ^ msg) in
   let stmts = nonempty_stmts opt.llc in
@@ -5517,48 +5719,78 @@ let apply_fold_mma ~query ~lane ~block ~width (opt : Low_level.optimized) : Low_
     fail (Printf.sprintf "the query count %d is not a multiple of the width %d" sq width);
   let dims tn = Lazy.force tn.Tn.dims in
   let bk = (dims site.fs_s).(0) and dv = (dims site.fs_u).(0) in
-  let mint ~label ~like d =
-    let tile = new_tile (Tn.Specified (Lazy.force like.Tn.storage_prec)) ~label ~owner:like d in
-    place_local_tile opt tile (Site "1003:fold-mma-shared-tile");
-    tile
+  let ref_dims = function
+    | Fold_score_tile -> [| width; bk |]
+    | Fold_value_tile -> [| width; dv |]
+    | Fold_existing tn -> dims tn
   in
-  let s2 = mint ~label:"shared" ~like:site.fs_s [| width; bk |] in
-  let u2 = mint ~label:"shared" ~like:site.fs_u [| width; dv |] in
-  let q_sub idx =
-    subst_axis_index ~sym:query ~by:{ terms = [ (width, block); (1, lane) ]; offset = 0 } idx
+  let prospective_tile_name (like : Tn.t) =
+    Tn.get_debug_name ~namespace:tile_namespace ~id:0
+      ~label:
+        ("shared"
+       :: (like
+            .Tn.label
+            [@message_only "prospective shared tile display name in refusal diagnostic"]))
+      ()
   in
-  let pairs = [ (site.fs_s, (s2, lane)); (site.fs_u, (u2, lane)) ] in
-  let per_row llc = retile ~pairs (map_code ~fidx:q_sub llc) in
-  let sub_syms subs idx =
-    List.fold subs ~init:idx ~f:(fun idx (sym, by) -> subst_axis_index ~sym ~by idx)
-  in
-  let iter s = { terms = [ (1, s) ]; offset = 0 } in
-  let row_of s = { terms = [ (width, block); (1, s) ]; offset = 0 } in
-  (* One [Tile_mma] over the block, built by [tensorize_llc] from its scalar micro-kernel, whose
-     lane is the enclosing row loop: [acc[i, j] += a * b] over a serial nest of [i] below [width],
-     [j] through [j_to] and [k] through [k_to]. *)
-  let tile_mma ~i ~j ~j_to ~k ~k_to ~acc a b =
-    let at = [| Indexing.Iterator i; Indexing.Iterator j |] in
-    let loop index to_ body = for_loop { index; from_ = 0; to_; axis = Serial; body } in
-    let micro =
-      loop i (width - 1)
-        (loop j j_to
-           (loop k k_to
-              (Set
-                 {
-                   tn = acc;
-                   idcs = at;
-                   llsc = apply_op (Ops.Ternop Ops.FMA) [| a; b; Get (acc, at) |];
-                   debug = "";
-                 })))
+  let show_ref (node, idcs) =
+    let d = ref_dims node in
+    let label =
+      match node with
+      | Fold_score_tile -> prospective_tile_name site.fs_s
+      | Fold_value_tile -> prospective_tile_name site.fs_u
+      | Fold_existing tn -> Tn.debug_name tn ^ ""
     in
-    match
-      tensorize_llc ~zero_fringe:(fun _ -> false) ~i ~j ~k ~lane ~simd_width:width ~tile:None micro
-    with
-    | For_loop { body = Tile_mma _ as tm; _ }, [] -> tm
-    | _ -> fail "the block contraction did not tensorize to a single Tile_mma"
+    label ^ ":"
+    ^ Sexp.to_string ([%sexp_of: int array] d)
+    ^ "["
+    ^ String.concat ~sep:", "
+        (Array.to_list idcs
+        |> List.map ~f:(fun idx -> Sexp.to_string (Indexing.sexp_of_axis_index idx)))
+    ^ "]"
   in
-  let body_stmt (stmt : t) : t list =
+  let plan_contraction ~i' ~j' ~k' ~d_ref ~x_op ~y_op =
+    let at = [| Indexing.Iterator i'; Indexing.Iterator j' |] in
+    let r =
+      match
+        resolve_mma_operands ~dims:ref_dims ~i:i' ~j:j' ~k:k' ~d:(d_ref, at) ~x:x_op ~y:y_op
+      with
+      | Ok r -> r
+      | Error `Sub_axis ->
+          refuse
+            "Schedule.Tensorize: a flattened (Sub_axis) micro-kernel access is unsupported (v1)"
+      | Error (`Bad_acc acc) ->
+          let acc_label =
+            match acc with
+            | Fold_score_tile -> prospective_tile_name site.fs_s
+            | Fold_value_tile -> prospective_tile_name site.fs_u
+            | Fold_existing tn -> Tn.debug_name tn ^ ""
+          in
+          refuse
+            ("Schedule.Tensorize: accumulator " ^ acc_label
+           ^ " must be indexed [..., i, ..., j] with [j] on its last axis (unit coefficients)")
+      | Error `Bad_operands ->
+          refuse
+            ("Schedule.Tensorize: operands of the product must be indexed [..., i, ..., k] (or \
+              transposed [..., k, ..., i]) and [..., k, ..., j] (or transposed [..., j, ..., k]) \
+              with the second role symbol on the last axis (unit coefficients); with i="
+           ^ Indexing.symbol_ident i' ^ " j=" ^ Indexing.symbol_ident j' ^ " k="
+           ^ Indexing.symbol_ident k' ^ " the operands are " ^ show_ref x_op ^ ", " ^ show_ref y_op
+            )
+    in
+    {
+      fmc_swapped = r.mma_swapped;
+      fmc_ta = r.mma_ta;
+      fmc_tb = r.mma_tb;
+      fmc_ldd = r.mma_d_ld;
+      fmc_lda = r.mma_a_ld;
+      fmc_ldb = r.mma_b_ld;
+    }
+  in
+  (* One discarded-symbol scope over the whole body walk reproduces {!fold_mma_rewrite}'s exact
+     symbol allocation order (5 symbols per score nest, 3 per value nest) so refusal diagnostics
+     keep their original symbol numbers while leaking zero symbol ids. *)
+  let plan_scan_stmt (stmt : t) : fold_mma_scan_stmt =
     match
       ( fold_score_nest ~s_tile:site.fs_s stmt,
         fold_value_nest ~s_tile:site.fs_s ~u_tile:site.fs_u stmt )
@@ -5567,9 +5799,139 @@ let apply_fold_mma ~query ~lane ~block ~width (opt : Low_level.optimized) : Low_
         let i' = Indexing.get_symbol () in
         let j' = Indexing.get_symbol () in
         let k' = Indexing.get_symbol () in
-        let subs = [ (query, row_of i'); (j, iter j'); (d, iter k') ] in
+        ignore (Indexing.get_symbol () : Indexing.symbol);
+        ignore (Indexing.get_symbol () : Indexing.symbol);
+        check_retileable_scalar chain;
+        let x_op, y_op =
+          fold_score_operands ~query ~block ~width ~j ~d ~x:(Fold_existing x_tn, x_idcs)
+            ~y:(Fold_existing y_tn, y_idcs) ~i' ~j' ~k'
+        in
+        let fms_mma = plan_contraction ~i' ~j' ~k' ~d_ref:Fold_score_tile ~x_op ~y_op in
+        Fold_score
+          {
+            fms_j = j;
+            fms_j_to = j_to;
+            fms_d = d;
+            fms_d_to = d_to;
+            fms_x = (x_tn, x_idcs);
+            fms_y = (y_tn, y_idcs);
+            fms_chain = chain;
+            fms_mma;
+          }
+    | None, Some (e, e_to, j, j_to, (v_tn, v_idcs)) ->
+        let i' = Indexing.get_symbol () in
+        let e' = Indexing.get_symbol () in
+        let k' = Indexing.get_symbol () in
+        let x_op, y_op =
+          fold_value_operands ~query ~block ~width ~e ~j ~score_tile:Fold_score_tile
+            ~v:(Fold_existing v_tn, v_idcs) ~i' ~e' ~k'
+        in
+        let fmv_mma = plan_contraction ~i' ~j':e' ~k' ~d_ref:Fold_value_tile ~x_op ~y_op in
+        Fold_value
+          {
+            fmv_e = e;
+            fmv_e_to = e_to;
+            fmv_j = j;
+            fmv_j_to = j_to;
+            fmv_v = (v_tn, v_idcs);
+            fmv_mma;
+          }
+    | None, None ->
+        check_retileable stmt;
+        Fold_plain stmt
+  in
+  let fmp_body =
+    Indexing.discarding_symbols (fun () ->
+        List.map site.fs_body ~f:(function
+          | Scan_loop sc ->
+              Fold_scan
+                {
+                  fmsc_index = sc.index;
+                  fmsc_from = sc.from_;
+                  fmsc_to = sc.to_;
+                  fmsc_direction = sc.direction;
+                  fmsc_carried = sc.carried;
+                  fmsc_body = List.map (nonempty_stmts sc.body) ~f:plan_scan_stmt;
+                }
+          | stmt ->
+              check_retileable stmt;
+              Fold_row_stmt stmt))
+  in
+  { fmp_site = site; fmp_sq = sq; fmp_bk = bk; fmp_dv = dv; fmp_body }
+
+(* [Fold_mma]'s rewrite: mint the two workgroup-shared tiles, emit each planned [Tile_mma] between
+   barriers and retile the remaining row statements. Refuses nothing: {!fold_mma_plan} judged the
+   op. *)
+let fold_mma_rewrite ~query ~lane ~block ~width ~(tile_site : Tn.provenance)
+    (opt : Low_level.optimized) (plan : fold_mma_plan) : Low_level.optimized =
+  let open Low_level in
+  let site = plan.fmp_site in
+  let mint ~label ~like d =
+    let tile = new_tile (Tn.Specified (Lazy.force like.Tn.storage_prec)) ~label ~owner:like d in
+    place_local_tile opt tile tile_site;
+    tile
+  in
+  let s2 = mint ~label:"shared" ~like:site.fs_s [| width; plan.fmp_bk |] in
+  let u2 = mint ~label:"shared" ~like:site.fs_u [| width; plan.fmp_dv |] in
+  let q_sub idx =
+    subst_axis_index ~sym:query ~by:{ terms = [ (width, block); (1, lane) ]; offset = 0 } idx
+  in
+  let pairs = [ (site.fs_s, (s2, lane)); (site.fs_u, (u2, lane)) ] in
+  let per_row llc = retile ~pairs (map_code ~fidx:q_sub llc) in
+  (* One [Tile_mma] over the block from the operands and strides {!fold_mma_plan} resolved: [acc[i,
+     j] += x * y] over a serial nest of [i] below [width], [j] through [j_to] and [k] through
+     [k_to]. *)
+  let tile_mma ~i ~j ~j_to ~k ~k_to ~acc ~x ~y ~(mma : fold_mma_contraction) =
+    let at = [| Indexing.Iterator i; Indexing.Iterator j |] in
+    let loop index to_ body = for_loop { index; from_ = 0; to_; axis = Serial; body } in
+    let fallback =
+      loop i (width - 1)
+        (loop j j_to
+           (loop k k_to
+              (Set
+                 {
+                   tn = acc;
+                   idcs = at;
+                   llsc =
+                     apply_op (Ops.Ternop Ops.FMA)
+                       [| Get (fst x, snd x); Get (fst y, snd y); Get (acc, at) |];
+                   debug = "";
+                 })))
+    in
+    let mma_a, mma_b = if mma.fmc_swapped then (y, x) else (x, y) in
+    let resolved =
+      {
+        mma_d_ld = mma.fmc_ldd;
+        mma_a;
+        mma_ta = mma.fmc_ta;
+        mma_a_ld = mma.fmc_lda;
+        mma_b;
+        mma_tb = mma.fmc_tb;
+        mma_b_ld = mma.fmc_ldb;
+        mma_swapped = mma.fmc_swapped;
+      }
+    in
+    tile_mma_of_resolved ~i ~j ~k ~m:width ~n:(j_to + 1) ~k_ext:(k_to + 1) ~tile:None ~lane
+      ~d:(acc, at) ~resolved ~fallback
+  in
+  let body_stmt = function
+    | Fold_score
+        {
+          fms_j = j;
+          fms_j_to = j_to;
+          fms_d = d;
+          fms_d_to = d_to;
+          fms_x;
+          fms_y;
+          fms_chain = chain;
+          fms_mma;
+        } ->
+        let i' = Indexing.get_symbol () in
+        let j' = Indexing.get_symbol () in
+        let k' = Indexing.get_symbol () in
         let jz = Indexing.get_symbol () in
         let jc = Indexing.get_symbol () in
+        let x, y = fold_score_operands ~query ~block ~width ~j ~d ~x:fms_x ~y:fms_y ~i' ~j' ~k' in
         let zero =
           for_loop
             {
@@ -5597,7 +5959,7 @@ let apply_fold_mma ~query ~lane ~block ~width (opt : Low_level.optimized) : Low_
                  axis = Serial;
                  body =
                    map_code
-                     ~fidx:(subst_axis_index ~sym:j ~by:(iter jc))
+                     ~fidx:(subst_axis_index ~sym:j ~by:(fold_iter jc))
                      (Set
                         {
                           tn = site.fs_s;
@@ -5610,39 +5972,41 @@ let apply_fold_mma ~query ~lane ~block ~width (opt : Low_level.optimized) : Low_
         [
           zero;
           Workgroup_barrier;
-          tile_mma ~i:i' ~j:j' ~j_to ~k:k' ~k_to:d_to ~acc:s2
-            (Get (x_tn, Array.map x_idcs ~f:(sub_syms subs)))
-            (Get (y_tn, Array.map y_idcs ~f:(sub_syms subs)));
+          tile_mma ~i:i' ~j:j' ~j_to ~k:k' ~k_to:d_to ~acc:s2 ~x ~y ~mma:fms_mma;
           Workgroup_barrier;
           chained;
         ]
-    | None, Some (e, e_to, j, j_to, (v_tn, v_idcs)) ->
+    | Fold_value { fmv_e = e; fmv_e_to = e_to; fmv_j = j; fmv_j_to = j_to; fmv_v; fmv_mma } ->
         let i' = Indexing.get_symbol () in
         let e' = Indexing.get_symbol () in
         let k' = Indexing.get_symbol () in
-        let subs = [ (query, row_of i'); (e, iter e'); (j, iter k') ] in
+        let x, y =
+          fold_value_operands ~query ~block ~width ~e ~j ~score_tile:s2 ~v:fmv_v ~i' ~e' ~k'
+        in
         [
           Workgroup_barrier;
-          tile_mma ~i:i' ~j:e' ~j_to:e_to ~k:k' ~k_to:j_to ~acc:u2
-            (Get (s2, [| Indexing.Iterator i'; Indexing.Iterator k' |]))
-            (Get (v_tn, Array.map v_idcs ~f:(sub_syms subs)));
+          tile_mma ~i:i' ~j:e' ~j_to:e_to ~k:k' ~k_to:j_to ~acc:u2 ~x ~y ~mma:fmv_mma;
           Workgroup_barrier;
         ]
-    | None, None -> [ per_row stmt ]
+    | Fold_plain stmt -> [ per_row stmt ]
   in
   let row_body =
-    List.concat_map site.fs_body ~f:(function
-      | Scan_loop sc ->
+    List.concat_map plan.fmp_body ~f:(function
+      | Fold_scan { fmsc_index; fmsc_from; fmsc_to; fmsc_direction; fmsc_carried; fmsc_body } ->
           [
             Scan_loop
               {
-                sc with
+                index = fmsc_index;
+                from_ = fmsc_from;
+                to_ = fmsc_to;
+                direction = fmsc_direction;
                 carried =
-                  List.map sc.carried ~f:(fun c -> { c with init = map_scalar ~fidx:q_sub c.init });
-                body = unflat_lines (List.concat_map (nonempty_stmts sc.body) ~f:body_stmt);
+                  List.map fmsc_carried ~f:(fun c ->
+                      { c with init = map_scalar ~fidx:q_sub c.init });
+                body = unflat_lines (List.concat_map fmsc_body ~f:body_stmt);
               };
           ]
-      | stmt -> [ per_row stmt ])
+      | Fold_row_stmt stmt -> [ per_row stmt ])
   in
   let lanes =
     for_loop
@@ -5651,12 +6015,16 @@ let apply_fold_mma ~query ~lane ~block ~width (opt : Low_level.optimized) : Low_
   let nest =
     List.fold_right site.fs_rows ~init:lanes ~f:(fun r body ->
         if Indexing.equal_symbol r.index query then
-          for_loop { index = block; from_ = 0; to_ = (sq / width) - 1; axis = Grid; body }
+          for_loop { index = block; from_ = 0; to_ = (plan.fmp_sq / width) - 1; axis = Grid; body }
         else for_loop { r with axis = Grid; body })
   in
   let outer = (List.hd_exn site.fs_rows).index in
   let llc = rewrite_loop ~what:"Schedule.Fold_mma" ~sym:outer opt.llc ~f:(fun _ -> nest) in
   { opt with llc; workgroup_shared = Set.add (Set.add opt.workgroup_shared s2) u2 }
+
+let apply_fold_mma ~query ~lane ~block ~width (opt : Low_level.optimized) : Low_level.optimized =
+  fold_mma_plan ~query ~block ~width opt
+  |> fold_mma_rewrite ~query ~lane ~block ~width ~tile_site:(Site "1003:fold-mma-shared-tile") opt
 
 (* The op's own transform, unchecked: {!apply_opt_op} below adds the checks of the program it left.
    [scope_verdict] probes through this form, to judge the program itself. *)

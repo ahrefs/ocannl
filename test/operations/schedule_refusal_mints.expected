@@ -2,20 +2,78 @@ rotor: refused with the expected refusal: true
 rotor: the placements table is unchanged: true
 rotor: the traced store is unchanged: true
 rotor: no tile id was consumed: true
+rotor: no symbol id was consumed: true
 slot and rotor: refused with the expected refusal: true
 slot and rotor: the placements table is unchanged: true
 slot and rotor: the traced store is unchanged: true
 slot and rotor: no tile id was consumed: true
+slot and rotor: no symbol id was consumed: true
 slot coverage: refused with the expected refusal: true
 slot coverage: the placements table is unchanged: true
 slot coverage: the traced store is unchanged: true
 slot coverage: no tile id was consumed: true
+slot coverage: no symbol id was consumed: true
 splice walk: refused with the expected refusal: true
 splice walk: the placements table is unchanged: true
 splice walk: the traced store is unchanged: true
 splice walk: no tile id was consumed: true
+splice walk: no symbol id was consumed: true
 privatize, refusing left copy: refused with the expected refusal: true
 privatize, refusing left copy: the placements table is unchanged: true
 privatize, refusing left copy: the traced store is unchanged: true
 privatize, refusing left copy: no tile id was consumed: true
+privatize, refusing left copy: no symbol id was consumed: true
 privatize, two valid copies: each copy has its own tile, the right copy's minted first: true
+fold_mma, valid fold: applies cleanly, minting two shared tiles and two Tile_mma statements: true
+fold_mma, query-indexed value: refused with the expected refusal: true
+fold_mma, query-indexed value: diagnostic names prospective shared score tile via Tn.get_debug_name: true
+fold_mma, query-indexed value: diagnostic preserves symbol numbering past score contraction: true
+fold_mma, query-indexed value: the placements table is unchanged: true
+fold_mma, query-indexed value: the traced store is unchanged: true
+fold_mma, query-indexed value: no tile id was consumed: true
+fold_mma, query-indexed value: no symbol id was consumed: true
+fold_mma, bad score operand: refused with the expected refusal: true
+fold_mma, bad score operand: the placements table is unchanged: true
+fold_mma, bad score operand: the traced store is unchanged: true
+fold_mma, bad score operand: no tile id was consumed: true
+fold_mma, bad score operand: no symbol id was consumed: true
+fold_mma, flattened Sub_axis operand: refused with the expected refusal: true
+fold_mma, flattened Sub_axis operand: the placements table is unchanged: true
+fold_mma, flattened Sub_axis operand: the traced store is unchanged: true
+fold_mma, flattened Sub_axis operand: no tile id was consumed: true
+fold_mma, flattened Sub_axis operand: no symbol id was consumed: true
+fold_mma, unexpected statement in row body: refused with the expected refusal: true
+fold_mma, unexpected statement in row body: the placements table is unchanged: true
+fold_mma, unexpected statement in row body: the traced store is unchanged: true
+fold_mma, unexpected statement in row body: no tile id was consumed: true
+fold_mma, unexpected statement in row body: no symbol id was consumed: true
+split_reduce, non-Serial loop: refused with the expected refusal: true
+split_reduce, non-Serial loop: the placements table is unchanged: true
+split_reduce, non-Serial loop: the traced store is unchanged: true
+split_reduce, non-Serial loop: no tile id was consumed: true
+split_reduce, non-Serial loop: no symbol id was consumed: true
+split_reduce, nonzero start: refused with the expected refusal: true
+split_reduce, nonzero start: the placements table is unchanged: true
+split_reduce, nonzero start: the traced store is unchanged: true
+split_reduce, nonzero start: no tile id was consumed: true
+split_reduce, nonzero start: no symbol id was consumed: true
+split_reduce, non-RMW write: refused with the expected refusal: true
+split_reduce, non-RMW write: the placements table is unchanged: true
+split_reduce, non-RMW write: the traced store is unchanged: true
+split_reduce, non-RMW write: no tile id was consumed: true
+split_reduce, non-RMW write: no symbol id was consumed: true
+split_reduce, unsupported operator: refused with the expected refusal: true
+split_reduce, unsupported operator: the placements table is unchanged: true
+split_reduce, unsupported operator: the traced store is unchanged: true
+split_reduce, unsupported operator: no tile id was consumed: true
+split_reduce, unsupported operator: no symbol id was consumed: true
+split_reduce, non-Add scatter: refused with the expected refusal: true
+split_reduce, non-Add scatter: the placements table is unchanged: true
+split_reduce, non-Add scatter: the traced store is unchanged: true
+split_reduce, non-Add scatter: no tile id was consumed: true
+split_reduce, non-Add scatter: no symbol id was consumed: true
+split_reduce, inner cell loop: refused with the expected refusal: true
+split_reduce, inner cell loop: the placements table is unchanged: true
+split_reduce, inner cell loop: the traced store is unchanged: true
+split_reduce, inner cell loop: no tile id was consumed: true
+split_reduce, inner cell loop: no symbol id was consumed: true

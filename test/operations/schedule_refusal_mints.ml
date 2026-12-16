@@ -1,6 +1,7 @@
-(* gh-ocannl-2663, row G9 of gh-ocannl-2666: a [Stage] or [Privatize] that refuses does so in its
-   plan, before it mints anything, so a refused op applied WITHOUT a hermetic copy leaves the
-   caller's placements and traced store as they were and consumes no tile id.
+(* gh-ocannl-2663, row G9 of gh-ocannl-2666; gh-ocannl-2852 (G9 remainder): a [Stage], [Privatize],
+   [Fold_mma] or [Split_reduce] that refuses does so in its plan, before it mints anything, so a
+   refused op applied WITHOUT a hermetic copy leaves the caller's placements and traced store as
+   they were and consumes no tile id.
 
    Every refused application below runs on the optimized record itself, through
    [Schedule.apply_classified], and is checked three ways: the refusal is the expected typed one;
@@ -18,7 +19,13 @@
    refusal used to come after the right copy's mint. Schedule ops are what duplicate a binder; the
    fixture splices the copies in after optimize ([Ll_test.optimize_scoped]), as
    [schedule_op_scope_purity] does. With both copies valid, each gets its own tile, the right copy's
-   minted first. *)
+   minted first. [Fold_mma] (gh-ocannl-2852): lowered block-fold fixtures where the value
+   contraction is query-indexed, the score contraction breaks operand-role stride discipline, a
+   contraction operand carries [Sub_axis], or the scan body holds an unexpected [Zero_out] — all
+   formerly refused after minting the two workgroup-shared tiles. [Split_reduce] (gh-ocannl-2852):
+   non-[Serial] reduction loop, nonzero start, non-RMW static write, unsupported accumulation
+   operator, non-Add scatter write, and an inner-loop accumulation cell — all refused in
+   [split_reduce_plan] before [partials] is minted. *)
 
 open Base
 open Ocannl.Operation.DSL_modules
@@ -82,24 +89,34 @@ let refusal_detail f =
       Some detail
   | _ -> None
 
-(* [op] refuses on [opt] with a detail starting [prefix], leaving [opt] as it was and consuming no
-   tile id. *)
-let refuses_cleanly ~what ~prefix (opt : LL.optimized) op =
+(* [op] refuses on [opt] with a detail starting [prefix] (and containing [substring], if given),
+   leaving [opt] as it was and consuming no tile or symbol id. *)
+let refuses_cleanly ?(substring = "") ?extra_detail_checks ~what ~prefix (opt : LL.optimized) op =
   let first = packing (what ^ "_before") and second = packing (what ^ "_after") in
   let before_id = minted_tile_id first in
   let before = snapshot opt in
-  let detail = refusal_detail (fun () -> Sched.apply_classified [ op ] opt) in
+  let s0, detail, minted_syms =
+    Ir.Indexing.discarding_symbols (fun () ->
+        let (Ir.Indexing.Symbol s0) = Ir.Indexing.get_symbol () in
+        let detail = refusal_detail (fun () -> Sched.apply_classified [ op ] opt) in
+        let (Ir.Indexing.Symbol s1) = Ir.Indexing.get_symbol () in
+        (s0, detail, s1 - s0 - 1))
+  in
   let after = snapshot opt in
   let after_id = minted_tile_id second in
   Option.iter detail ~f:(fun d -> Stdio.eprintf "%s: %s\n%!" what d);
   p
     (what ^ ": refused with the expected refusal")
-    (Option.exists detail ~f:(String.is_prefix ~prefix));
+    (Option.exists detail ~f:(fun d ->
+         String.is_prefix d ~prefix
+         && (String.is_empty substring || String.is_substring d ~substring)));
+  Option.iter extra_detail_checks ~f:(fun f -> f ~s0 detail);
   p (what ^ ": the placements table is unchanged") (String.equal (fst before) (fst after));
   p (what ^ ": the traced store is unchanged") (List.equal String.equal (snd before) (snd after));
   p
     (what ^ ": no tile id was consumed")
-    (match (before_id, after_id) with Some a, Some b -> b = a + 1 | _ -> false)
+    (match (before_id, after_id) with Some a, Some b -> b = a + 1 | _ -> false);
+  p (what ^ ": no symbol id was consumed") (minted_syms = 0)
 
 (* [out[k] += x[k, t]] under a [k] loop of [anchor_axis], [t] Serial; with [~second_slot], a sibling
    nest whose two [Workgroup] loops make slots 0 and 1 active in the kernel. *)
@@ -203,3 +220,223 @@ let () =
       if is_tile tn && not (List.mem !seen tn.Tn.id ~equal:Int.equal) then seen := tn.Tn.id :: !seen);
   p "privatize, two valid copies: each copy has its own tile, the right copy's minted first"
     (match List.rev !seen with [ left; right ] -> left = right + 1 | _ -> false)
+
+(* --- Fold_mma (gh-ocannl-2852): every late refusal runs in [fold_mma_plan] before minting. --- *)
+
+let fold_attention ~query_indexed_v ~name =
+  let seq = 8 and heads = 2 and d_k = 4 and block = 4 in
+  Tensor.unsafe_reinitialize ();
+  Ir.Online_softmax.set_enabled (Some true);
+  Ir.Online_softmax.set_block (Some block);
+  Exn.protect
+    ~finally:(fun () ->
+      Ir.Online_softmax.set_enabled None;
+      Ir.Online_softmax.set_block None)
+    ~f:(fun () ->
+      let wave salt idcs =
+        Float.sin
+          (salt *. Float.of_int (Array.foldi idcs ~init:0 ~f:(fun a acc i -> acc + ((a + 1) * i))))
+      in
+      let leaf l salt ~b ~o = NTDSL.init ~l ~prec:Ir.Ops.single ~b ~o ~f:(wave salt) () in
+      let q = leaf (name ^ "_q") 0.1 ~b:[ seq ] ~o:[ heads; d_k ] in
+      let k = leaf (name ^ "_k") 0.2 ~b:[ seq ] ~o:[ heads; d_k ] in
+      let mask =
+        NTDSL.init ~l:(name ^ "_mask") ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
+          ~f:(function [| s; t |] -> if s >= t then 1. else 0. | _ -> assert false)
+          ()
+      in
+      let%op scores =
+        (q +* k " ... s | h d; ... t | h d => ... s | t -> h" [ "h"; "d" ]) /. sqrt (dim d)
+      in
+      let%op masked = where mask scores !.Float.neg_infinity in
+      let weights = Ocannl.Nn_blocks.softmax ~spec:" ... | t -> ..." () masked in
+      let o, v_tn =
+        if query_indexed_v then
+          let v = leaf (name ^ "_v") 0.3 ~b:[ seq; seq ] ~o:[ heads; d_k ] in
+          let%op o = weights +* v " ... s | t -> h; ... s t | h e => ... s | h e" [ "e" ] in
+          (o, v.Tensor.value)
+        else
+          let v = leaf (name ^ "_v") 0.3 ~b:[ seq ] ~o:[ heads; d_k ] in
+          let%op o = weights +* v " ... s | t -> h; ... t | h e => ... s | h e" [ "e" ] in
+          (o, v.Tensor.value)
+      in
+      Ocannl.Train.set_materialized o.Tensor.value;
+      let comp = Ocannl.Train.forward o in
+      let opt =
+        Ir.Assignments.lower (LL.empty_optimize_ctx ()) ~unoptim_ll_source:None ~ll_source:None
+          ~cd_source:None ~name [] comp.Ir.Assignments.asgns
+      in
+      let query = Option.value_exn ~here:[%here] (find_loop_with_extent ~n:seq opt.LL.llc) in
+      let op, _, _ = Sched.fold_mma ~query ~width:4 in
+      (opt, op, q.Tensor.value, v_tn))
+
+let map_scan_body (opt : LL.optimized) ~f =
+  let rec go = function
+    | LL.Scan_loop { index; from_; to_; direction; carried; body } ->
+        scan ~from_ ~direction ~upto:to_ index ~carried (f body)
+    | other -> LL.map_stmt_children ~stmt:go ~scalar:Fn.id other
+  in
+  { (LL.hermetic_copy opt) with LL.llc = go opt.LL.llc }
+
+let () =
+  (* Positive control: the plain lowered fold applies [Fold_mma] and mints two shared tiles. *)
+  let valid_opt, valid_op, q_tn, v_tn = fold_attention ~query_indexed_v:false ~name:"g9_fm_ok" in
+  let before_tiles = tiles valid_opt in
+  let applied = Sched.apply_classified [ valid_op ] (LL.hermetic_copy valid_opt) in
+  let minted =
+    List.filter (tiles applied) ~f:(fun tn -> not (List.mem before_tiles tn ~equal:Tn.equal))
+  in
+  let mma_count = count_stmt applied.LL.llc ~f:(function LL.Tile_mma _ -> true | _ -> false) in
+  p "fold_mma, valid fold: applies cleanly, minting two shared tiles and two Tile_mma statements"
+    (List.length minted = 2
+    && List.for_all minted ~f:(Set.mem applied.LL.workgroup_shared)
+    && mma_count = 2);
+  (* Refusal 1: value contraction operand depends on the query row (lane-dependent B operand). *)
+  let qv_opt, qv_op, _, _ = fold_attention ~query_indexed_v:true ~name:"g9_fm_qv" in
+  refuses_cleanly ~what:"fold_mma, query-indexed value"
+    ~prefix:"Schedule.Tensorize: operands of the product must be indexed"
+    ~extra_detail_checks:(fun ~s0 detail ->
+      p
+        "fold_mma, query-indexed value: diagnostic names prospective shared score tile via \
+         Tn.get_debug_name"
+        (Option.exists detail
+           ~f:(String.is_substring ~substring:"the operands are shared_block_scores_"));
+      let expected_syms =
+        Printf.sprintf "with i=%s j=%s k=%s"
+          (Ir.Indexing.symbol_ident (Ir.Indexing.Symbol (s0 + 6)))
+          (Ir.Indexing.symbol_ident (Ir.Indexing.Symbol (s0 + 7)))
+          (Ir.Indexing.symbol_ident (Ir.Indexing.Symbol (s0 + 8)))
+      in
+      p
+        "fold_mma, query-indexed value: diagnostic preserves symbol numbering past score \
+         contraction"
+        (Option.exists detail ~f:(String.is_substring ~substring:expected_syms)))
+    qv_opt qv_op;
+  (* Refusal 2: score contraction operand breaks role stride discipline (non-unit coefficient on the
+     contraction axis of [q]). *)
+  let bad_score_opt =
+    let rec double_last_q = function
+      | LL.Get (tn, idcs) when Tn.equal tn q_tn ->
+          let idcs = Array.copy idcs in
+          let last = Array.length idcs - 1 in
+          (match idcs.(last) with
+          | Ir.Indexing.Iterator s ->
+              idcs.(last) <- Ir.Indexing.affine ~symbols:[ (2, s) ] ~offset:0
+          | _ -> ());
+          LL.Get (tn, idcs)
+      | other -> LL.map_scalar_children ~stmt:double_last_q_stmt ~scalar:double_last_q other
+    and double_last_q_stmt llc =
+      LL.map_stmt_children ~stmt:double_last_q_stmt ~scalar:double_last_q llc
+    in
+    map_scan_body valid_opt ~f:double_last_q_stmt
+  in
+  refuses_cleanly ~what:"fold_mma, bad score operand"
+    ~prefix:"Schedule.Tensorize: operands of the product must be indexed" bad_score_opt valid_op;
+  (* Refusal 3: flattened [Sub_axis] index in a contraction operand. *)
+  let sub_axis_opt =
+    let rec flatten_v = function
+      | LL.Get (tn, idcs) when Tn.equal tn v_tn ->
+          let idcs = Array.copy idcs in
+          (* Replace the head axis (index 1 of [t, h, e]) with [Sub_axis]; [t] and [e] stay intact
+             so [find_fold_site] still recognizes the fold. *)
+          idcs.(1) <- Ir.Indexing.Sub_axis;
+          LL.Get (tn, idcs)
+      | other -> LL.map_scalar_children ~stmt:flatten_v_stmt ~scalar:flatten_v other
+    and flatten_v_stmt llc = LL.map_stmt_children ~stmt:flatten_v_stmt ~scalar:flatten_v llc in
+    map_scan_body valid_opt ~f:flatten_v_stmt
+  in
+  refuses_cleanly ~what:"fold_mma, flattened Sub_axis operand"
+    ~prefix:"Schedule.Tensorize: a flattened (Sub_axis) micro-kernel access is unsupported (v1)"
+    sub_axis_opt valid_op;
+  (* Refusal 4: unexpected statement ([Zero_out]) in the scan body, caught before minting. *)
+  let dummy = node ~dims:[| 4 |] "g9_fm_dummy" in
+  let bad_stmt_opt = map_scan_body valid_opt ~f:(fun body -> LL.Seq (body, LL.Zero_out dummy)) in
+  refuses_cleanly ~what:"fold_mma, unexpected statement in row body"
+    ~prefix:"Schedule.Fold_mma: unexpected statement in the fold's row body" bad_stmt_opt valid_op
+
+(* --- Split_reduce (gh-ocannl-2852): every late refusal runs in [split_reduce_plan] before minting.
+   --- *)
+
+let () =
+  (* 1. Non-Serial reduction loop. *)
+  let x = node "g9_sr_nonserial_x" and target = node ~dims:[| 2 |] "g9_sr_nonserial_tgt" in
+  let i = sym () and k = sym () in
+  let opt =
+    optimize ~materialized:[ x; target ] ~name:"g9_sr_nonserial"
+      (loop_n i 2
+         (loop_n ~axis:LL.Grid k 4 (accumulate target [| iter i |] (get x [| iter i; iter k |]))))
+  in
+  let op, _, _, _ = Sched.split_reduce ~axis:k ~target ~num_blocks:2 in
+  refuses_cleanly ~what:"split_reduce, non-Serial loop"
+    ~prefix:"Schedule.Split_reduce: the reduction loop must be Serial" opt op;
+  (* 2. Nonzero loop start. *)
+  let x = node "g9_sr_from_x" and target = node ~dims:[| 2 |] "g9_sr_from_tgt" in
+  let i = sym () and k = sym () in
+  let body = accumulate target [| iter i |] (get x [| iter i; iter k |]) in
+  let opt =
+    optimize_scoped ~materialized:[ x; target ] ~name:"g9_sr_from"
+      ~raw:(loop_n i 2 (loop_n k 4 body))
+      (loop_n i 2 (loop ~from_:1 ~upto:3 k body))
+  in
+  let op, _, _, _ = Sched.split_reduce ~axis:k ~target ~num_blocks:2 in
+  refuses_cleanly ~what:"split_reduce, nonzero start" ~prefix:"Schedule.Split_reduce: loop "
+    ~substring:"must start at 0" opt op;
+  (* 3. Unsupported static form: non-RMW write. *)
+  let x = node "g9_sr_nonrmw_x" and target = node ~dims:[| 2 |] "g9_sr_nonrmw_tgt" in
+  let i = sym () and k = sym () in
+  let opt =
+    optimize ~materialized:[ x; target ] ~name:"g9_sr_nonrmw"
+      (loop_n i 2 (loop_n k 4 (set target [| iter i |] (get x [| iter i; iter k |]))))
+  in
+  let op, _, _, _ = Sched.split_reduce ~axis:k ~target ~num_blocks:2 in
+  refuses_cleanly ~what:"split_reduce, non-RMW write" ~prefix:"Schedule.Split_reduce: the write of "
+    ~substring:"is not a read-modify-write accumulation" opt op;
+  (* 4. Unsupported static accumulation operator (Div). *)
+  let x = node "g9_sr_op_x" and target = node ~dims:[| 2 |] "g9_sr_op_tgt" in
+  let i = sym () and k = sym () in
+  let opt =
+    optimize ~materialized:[ x; target ] ~name:"g9_sr_op"
+      (loop_n i 2
+         (loop_n k 4
+            (set target
+               [| iter i |]
+               (LL.Binop
+                  ( Ir.Ops.Div,
+                    (get target [| iter i |], Ir.Ops.single),
+                    (get x [| iter i; iter k |], Ir.Ops.single) )))))
+  in
+  let op, _, _, _ = Sched.split_reduce ~axis:k ~target ~num_blocks:2 in
+  refuses_cleanly ~what:"split_reduce, unsupported operator"
+    ~prefix:"Schedule.Split_reduce: unsupported accumulation operator" opt op;
+  (* 5. Unsupported dynamic (scatter) form: non-Add accumulation. *)
+  let target = node ~dims:[| 2; 3 |] "g9_sr_scat_tgt" in
+  let g = node ~dims:[| 4 |] "g9_sr_scat_g" in
+  let ids = node_factory ~prec:Ir.Ops.uint32 ~first_id:2663500 ~dims:[| 4 |] () "g9_sr_scat_ids" in
+  let i = sym () and k = sym () in
+  let cell = [| iter i; fixed 0 |] and dyn_value = (get ids [| iter k |], Ir.Ops.uint32) in
+  let opt =
+    optimize_scoped ~materialized:[ target; g; ids ] ~name:"g9_sr_scat"
+      ~raw:
+        (loop_n i 2
+           (loop_n k 4
+              (set target cell
+                 (add (get target cell) (add (get g [| iter k |]) (get ids [| iter k |]))))))
+      (loop_n i 2
+         (loop_n k 4
+            (scatter ~tn:target ~idcs:cell ~dyn_axis:1 ~dyn_value
+               (mul (gather ~tn:target ~idcs:cell ~dyn_axis:1 ~dyn_value) (get g [| iter k |])))))
+  in
+  let op, _, _, _ = Sched.split_reduce ~axis:k ~target ~num_blocks:2 in
+  refuses_cleanly ~what:"split_reduce, non-Add scatter"
+    ~prefix:"Schedule.Split_reduce: the dynamic write of " ~substring:"is not an add-accumulation"
+    opt op;
+  (* 6. Static pinning discipline refusal (inner cell loop -> Split_reduce_inner_cell). *)
+  let x = node "g9_sr_inner_x" and target = node ~dims:[| 2 |] "g9_sr_inner_tgt" in
+  let i = sym () and k = sym () in
+  let opt =
+    optimize ~materialized:[ x; target ] ~name:"g9_sr_inner"
+      (loop_n k 4 (loop_n i 2 (accumulate target [| iter i |] (get x [| iter i; iter k |]))))
+  in
+  let op, _, _, _ = Sched.split_reduce ~axis:k ~target ~num_blocks:2 in
+  refuses_cleanly ~what:"split_reduce, inner cell loop"
+    ~prefix:"Schedule.Split_reduce: the accumulation cell mentions " opt op
