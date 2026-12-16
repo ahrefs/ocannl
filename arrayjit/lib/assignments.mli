@@ -292,9 +292,11 @@ val to_low_level : ?static_indices:Indexing.static_symbol list -> t -> Low_level
 val to_low_level_doc : t -> PPrint.document
 (** Renders [t] as lowered low-level code ({!Low_level.to_doc}) without running {!mark_aliases}: an
     unmarked [Slice] fetch renders as its copy loop, while a slice already marked by an earlier
-    compile still renders as an alias, and no code names are registered. Forces shapes (projections
-    and dims) and any storage precisions lowering itself reads (such as operand precisions for ops,
-    neutral initializations, and vector unops). *)
+    compile still renders as an alias, no code names are registered, and ephemeral loop symbols
+    allocated for display lowering are discarded via {!Indexing.discarding_symbols} after lazy
+    shapes and projections are forced. Forces shapes (projections and dims) and any storage
+    precisions lowering itself reads (such as operand precisions for ops, neutral initializations,
+    and vector unops). *)
 
 val to_doc :
   ?name:string -> ?static_indices:Indexing.static_symbol list -> unit -> t -> PPrint.document

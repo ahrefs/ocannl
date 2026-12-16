@@ -30,6 +30,7 @@ Tensor.print ~with_low_level:true leaves Tn.alias_of None on the unmarked slice:
 Tensor.print ~with_low_level:true leaves the computed parent's memory_mode_intent unspecified: true
 Tensor.print ~with_low_level:true registers no code_name: true
 Tensor.print ~with_low_level:true leaves debug_name at label_name: true
+Tensor.print ~with_low_level:true on a closed fixture leaves the next Indexing symbol unchanged: true
 Tensor.print ~with_code:true ~with_low_level:true prints both bodies: true
 Tensor.print ~with_code:true ~with_low_level:true leaves alias_of None and parent intent open: true
 Tensor.print ~with_code:true ~with_low_level:true registers no code_name under name_only: true

@@ -251,7 +251,7 @@ let () =
   let zero_unoptim_text = ref "" and zero_optim_text = ref "" in
   let zero_unoptim_forced = ref true and zero_optim_forced = ref true in
   Utils.with_stated_config
-    [ ("output_prec_in_ll_files", "true") ]
+    [ ("output_prec_in_ll_files", "true"); ("ll_ident_style", "heuristic") ]
     (fun () ->
       ignore
         (LL.optimize (LL.empty_optimize_ctx ())
@@ -295,7 +295,7 @@ let () =
   let set_unoptim_forced = ref true in
   let set_update_ok = ref false in
   Utils.with_stated_config
-    [ ("output_prec_in_ll_files", "true") ]
+    [ ("output_prec_in_ll_files", "true"); ("ll_ident_style", "heuristic") ]
     (fun () ->
       ignore
         (LL.optimize (LL.empty_optimize_ctx ())
@@ -417,9 +417,9 @@ let () =
 
   (* --- 4. Tensor.print ~with_low_level:true on an unmarked slice before & after compile --- *)
   Tensor.unsafe_reinitialize ();
-  let build_slice_fixture () =
+  let build_slice_fixture ~suffix =
     let batch_n, bindings = IDX.get_static_symbol ~static_range:2 IDX.empty in
-    let raw_in = make_input "pdp_raw_in" [| 1.; 2.; 3.; 4.; 5.; 6. |] ~batch:2 ~out:3 in
+    let raw_in = make_input ("pdp_raw_in_" ^ suffix) [| 1.; 2.; 3.; 4.; 5.; 6. |] ~batch:2 ~out:3 in
     (* Computed parent starts with unspecified memory_mode_intent, unlike a data-backed parent whose
        intent is already On_device. *)
     let%op parent = raw_in + raw_in in
@@ -427,9 +427,19 @@ let () =
     let%op out = bv *. 2 in
     (batch_n, bindings, raw_in, parent, bv, out)
   in
+  let has_slice_copy_assignment text =
+    String.split_lines text
+    |> List.exists ~f:(fun line ->
+        match String.substr_index line ~pattern:":=" with
+        | None -> false
+        | Some eq_pos ->
+            let lhs = String.prefix line eq_pos in
+            let rhs = String.drop_prefix line (eq_pos + 2) in
+            String.is_substring lhs ~substring:"bv[" && String.is_substring rhs ~substring:"parent[")
+  in
 
   (* 4a: Tensor.print ~with_code:false ~with_low_level:true before compile. *)
-  let batch_n, bindings, raw_in, parent, bv, out = build_slice_fixture () in
+  let batch_n, bindings, raw_in, parent, bv, out = build_slice_fixture ~suffix:"printed" in
   let tracked = [ raw_in.Tensor.value; parent.Tensor.value; bv.Tensor.value; out.Tensor.value ] in
   p "precondition: slice is_slice but not yet aliased"
     (Tn.is_slice bv.value && Option.is_none (Tn.alias_of bv.value));
@@ -439,13 +449,15 @@ let () =
       Option.is_some tn.Tn.code_name);
   let saved_fwd_asgns = out.Tensor.forward.Asgns.asgns in
   let (), printed_ll =
-    capture_stdout (fun () ->
-        Tensor.print ~with_grad:false ~with_code:false ~with_low_level:true `Inline out)
+    Utils.with_stated_config
+      [ ("output_prec_in_ll_files", "false"); ("ll_ident_style", "heuristic") ]
+      (fun () ->
+        capture_stdout (fun () ->
+            Tensor.print ~with_grad:false ~with_code:false ~with_low_level:true `Inline out))
   in
   p "Tensor.print ~with_low_level:true before compile shows the copy loop into the unmarked slice"
     (String.is_substring printed_ll ~substring:"Current forward low-level body:"
-    && String.is_substring printed_ll ~substring:"bv["
-    && String.is_substring printed_ll ~substring:":= ");
+    && has_slice_copy_assignment printed_ll);
   p "Tensor.print ~with_low_level:true leaves Tn.alias_of None on the unmarked slice"
     (Option.is_none (Tn.alias_of bv.value));
   p "Tensor.print ~with_low_level:true leaves the computed parent's memory_mode_intent unspecified"
@@ -454,9 +466,24 @@ let () =
       Option.is_some tn.Tn.code_name);
   p_all "Tensor.print ~with_low_level:true leaves debug_name at label_name" tracked ~f:(fun tn ->
       String.equal (shown tn) (Tn.label_name tn));
+  (* Once shapes and projections are already closed (the first print above forced them), a
+     subsequent display lowering must leave the compiler's symbol supply unchanged. *)
+  let next_sym_before = Idx.symbol_ident (Idx.discarding_symbols Idx.get_symbol) in
+  let (), _printed_closed =
+    Utils.with_stated_config
+      [ ("output_prec_in_ll_files", "false"); ("ll_ident_style", "heuristic") ]
+      (fun () ->
+        capture_stdout (fun () ->
+            Tensor.print ~with_grad:false ~with_code:false ~with_low_level:true `Inline out))
+  in
+  let next_sym_after = Idx.symbol_ident (Idx.discarding_symbols Idx.get_symbol) in
+  p
+    "Tensor.print ~with_low_level:true on a closed fixture leaves the next Indexing symbol \
+     unchanged"
+    (String.equal next_sym_before next_sym_after);
 
   (* 4b: Tensor.print ~with_code:true ~with_low_level:true under a distinguishing cd_ident_style. *)
-  let _b2, _bind2, raw_in2, parent2, bv2, out2 = build_slice_fixture () in
+  let _b2, _bind2, raw_in2, parent2, bv2, out2 = build_slice_fixture ~suffix:"both" in
   let tracked2 =
     [ raw_in2.Tensor.value; parent2.Tensor.value; bv2.Tensor.value; out2.Tensor.value ]
   in
@@ -479,7 +506,11 @@ let () =
 
   (* 4c: Compile the printed graph vs an independent unprinted twin; run both at batch 0 and 1. *)
   let ctx = Context.auto () in
-  let ctx, routine = Train.to_routine ctx bindings (Train.forward out) in
+  let printed_fwd =
+    let comp = Train.forward out in
+    { comp with Asgns.asgns = Asgns.Block_comment ("pdp_slice_printed", comp.Asgns.asgns) }
+  in
+  let ctx, routine = Train.to_routine ctx bindings printed_fwd in
   p "after compiling the printed graph, the slice is marked as an alias of parent"
     (match Tn.alias_of bv.value with Some (p_tn, _) -> Tn.equal p_tn parent.value | None -> false);
   p "after compiling, the alias owns no context buffer while the parent does"
@@ -492,9 +523,15 @@ let () =
   Train.run ctx routine;
   let printed_out1 = Context.get_values ctx out.value in
 
-  let twin_b, twin_bindings, _twin_in, _twin_parent, _twin_bv, twin_out = build_slice_fixture () in
+  let twin_b, twin_bindings, _twin_in, _twin_parent, _twin_bv, twin_out =
+    build_slice_fixture ~suffix:"unprinted"
+  in
   let twin_ctx = Context.auto () in
-  let twin_ctx, twin_routine = Train.to_routine twin_ctx twin_bindings (Train.forward twin_out) in
+  let twin_fwd =
+    let comp = Train.forward twin_out in
+    { comp with Asgns.asgns = Asgns.Block_comment ("pdp_slice_unprinted", comp.Asgns.asgns) }
+  in
+  let twin_ctx, twin_routine = Train.to_routine twin_ctx twin_bindings twin_fwd in
   let twin_bref = IDX.find_exn twin_routine.Context.bindings twin_b in
   twin_bref := 0;
   Train.run twin_ctx twin_routine;
@@ -514,11 +551,19 @@ let () =
 
   (* 4d: After compile, an already-marked slice prints as an alias (no copy loop, accesses
      parent). *)
-  let post_compile_doc = render (Asgns.to_low_level_doc saved_fwd_asgns) in
+  let post_compile_doc =
+    Utils.with_stated_config
+      [ ("output_prec_in_ll_files", "false"); ("ll_ident_style", "heuristic") ]
+      (fun () -> render (Asgns.to_low_level_doc saved_fwd_asgns))
+  in
   let%op after_consumer = bv *. 3 in
   let (), printed_after =
-    capture_stdout (fun () ->
-        Tensor.print ~with_grad:false ~with_code:false ~with_low_level:true `Inline after_consumer)
+    Utils.with_stated_config
+      [ ("output_prec_in_ll_files", "false"); ("ll_ident_style", "heuristic") ]
+      (fun () ->
+        capture_stdout (fun () ->
+            Tensor.print ~with_grad:false ~with_code:false ~with_low_level:true `Inline
+              after_consumer))
   in
   p "Asgns.to_low_level_doc on already-marked slice lowers Fetch.Slice to Noop and reads parent"
     ((not (String.is_substring post_compile_doc ~substring:"bv["))
