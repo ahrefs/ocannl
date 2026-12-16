@@ -20,6 +20,9 @@
     cell. Both carry the [session_boundary] alert, which the frontend library (the owner of every
     session cell) compiles as an error: only a definition that waives it -- each a commit, a reset,
     a rewind or a scoped restore -- writes uncounted, and every other write goes through {!set}.
+    Each frontend module ([Row], [Shape], [Tensor]) groups all of its raw boundaries in one sealed
+    [Boundary] submodule declared before its first caller, so later callers in the same file also
+    require the waiver and no unalerted binding exists before it.
 
     What this module cannot hold: session state declared outside it, as a plain [ref] of [Row],
     [Shape] or [Tensor], is neither counted nor captured; and whether a waiving definition really is

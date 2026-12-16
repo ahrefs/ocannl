@@ -517,49 +517,12 @@ let take_checkpoint ~closure ~label =
    older one. *)
 let last_closure = ref (take_checkpoint ~closure:true ~label:"")
 
-(* A session boundary -- the closure's record: run at the commit of a successful finish_inference,
-   and to re-anchor after a rewind or a session reset. *)
-let record_checkpoint () =
-  (* The dead backprop-root entries of graphs the caller dropped (gh-ocannl-1745) are pruned at the
-     closure, before it is captured: a forward-only evaluation loop closes on every compile. Pruning
-     changes the status of no root anyone can name, but the leaves those entries absorbed are roots
-     again (gh-ocannl-1804). *)
-  Session.set_at_boundary backprop_roots (Weak_root.prune (Session.get backprop_roots));
-  (* So are the dead forward roots (gh-ocannl-1796): their cells keep the roots' status, and no
-     restore reads them -- except an open [with_unchanged_roots] scope's, which needs the roots its
-     body created, so it defers the pruning. The epoch moves first: an owner cell resolved before
-     this closure was not a root at it. *)
-  Int.incr closure_epoch;
-  if !unchanged_roots_depth = 0 then
-    Session.set_at_boundary forward_roots (Weak_root.prune (Session.get forward_roots));
-  open_nodes := [];
-  handouts.fwd_out <- Set.empty (module Int);
-  handouts.bprop_out <- Set.empty (module Int);
-  last_closure := take_checkpoint ~closure:true ~label:""
-[@@alert "-session_boundary"]
-
-(* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
-   waive it as boundaries, as it reaches other modules' through the interface. *)
-include (
-  struct
-    let record_checkpoint = record_checkpoint
-  end :
-    sig
-      val record_checkpoint : unit -> unit
-      [@@alert
-        session_boundary
-          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
-           scoped restore makes one, waiving this alert where it is defined"]
-    end)
-
 (* A scoped restore that a closure happened inside: the closure checkpointed the scope's state, so
    the globals the scope puts back are the closed state's too (gh-ocannl-1301). A session boundary
    -- a scoped restore's correction of a closure taken inside its scope: the closed state holds what
    the scope restores. *)
 let restate_closure_globals f =
   last_closure := { !last_closure with ck_globals = f !last_closure.ck_globals }
-
-let () = Shape.set_on_closure (record_checkpoint [@alert "-session_boundary"])
 
 (* The nodes discarded by rewinds, with the provenance of the rewind that discarded each, held
    weakly (gh-ocannl-1789): an entry lasts only while its node is reachable, so a long session's
@@ -612,6 +575,173 @@ let id_neutral_depth = ref 0
 let window_discarded_nodes : Tn.t list ref = ref []
 let discarded_by (tn : Tn.t) = Weak_discards.find_opt (discarded_nodes ()) tn
 
+let install_validity_check () =
+  Tn.set_validity_check
+    (if Weak_discards.length (discarded_nodes ()) = 0 then None
+     else
+       Some
+         (fun tn ->
+           Option.iter (discarded_by tn) ~f:(fun provenance ->
+               raise @@ Session_error (discarded_message tn provenance, None))))
+
+(* The end of an id-neutral window, whose every node a rewind discarded: those nodes are reported
+   under the window's provenance. *)
+let end_id_neutral_window ~label =
+  List.iter !window_discarded_nodes ~f:(fun (tn : Tn.t) ->
+      Weak_discards.replace (discarded_nodes ()) tn label);
+  window_discarded_nodes := [];
+  install_validity_check ()
+
+(* Raw session boundaries of [Tensor] (gh-ocannl-2876): every uncounted write to [Tensor]'s cells
+   lives here, sealed behind [session_boundary] before the first in-file caller. Nothing binds these
+   names outside [Boundary], so deleting a signature item fails compilation and later callers must
+   qualify through [Boundary] and waive the alert. *)
+module Boundary : sig
+  val record_checkpoint : unit -> unit
+  [@@alert
+    session_boundary
+      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+       restore makes one, waiving this alert where it is defined"]
+
+  val restore_checkpoint : ?omit:string -> provenance:string -> checkpoint -> unit
+  [@@alert
+    session_boundary
+      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+       restore makes one, waiving this alert where it is defined"]
+
+  val restore_roots : forward:Weak_root.map -> backprop:Weak_root.map -> unit
+  [@@alert
+    session_boundary
+      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+       restore makes one, waiving this alert where it is defined"]
+
+  val with_hidden_forward_roots : hidden:(int * Weak_root.entry) list -> f:(unit -> 'a) -> 'a
+  [@@alert
+    session_boundary
+      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+       restore makes one, waiving this alert where it is defined"]
+
+  val restore_random_seed : t option -> unit
+  [@@alert
+    session_boundary
+      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+       restore makes one, waiving this alert where it is defined"]
+
+  val reset_session : unit -> unit
+  [@@alert
+    session_boundary
+      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+       restore makes one, waiving this alert where it is defined"]
+end = struct
+  [@@@alert "-session_boundary"]
+
+  (* The closure's record: run at the commit of a successful finish_inference, and to re-anchor
+     after a rewind or a session reset. *)
+  let record_checkpoint () =
+    (* The dead backprop-root entries of graphs the caller dropped (gh-ocannl-1745) are pruned at
+       the closure, before it is captured: a forward-only evaluation loop closes on every compile.
+       Pruning changes the status of no root anyone can name, but the leaves those entries absorbed
+       are roots again (gh-ocannl-1804). *)
+    Session.set_at_boundary backprop_roots (Weak_root.prune (Session.get backprop_roots));
+    (* So are the dead forward roots (gh-ocannl-1796): their cells keep the roots' status, and no
+       restore reads them -- except an open [with_unchanged_roots] scope's, which needs the roots
+       its body created, so it defers the pruning. The epoch moves first: an owner cell resolved
+       before this closure was not a root at it. *)
+    Int.incr closure_epoch;
+    if !unchanged_roots_depth = 0 then
+      Session.set_at_boundary forward_roots (Weak_root.prune (Session.get forward_roots));
+    open_nodes := [];
+    handouts.fwd_out <- Set.empty (module Int);
+    handouts.bprop_out <- Set.empty (module Int);
+    last_closure := take_checkpoint ~closure:true ~label:""
+
+  (* Restores the graph half of [ck] and the shape-inference half, discarding what the window
+     allocated. The caller has validated [ck]. [omit] skips one restore category: negative controls
+     only ([For_testing.rewind_omitting]). *)
+  let restore_checkpoint ?omit ~provenance ck =
+    let skip c = Option.exists omit ~f:(String.equal c) in
+    let { g_session; g_open_nodes } = ck.ck_globals in
+    if not (skip "node discard") then (
+      (* The nodes allocated since the checkpoint: [open_nodes] grows by consing onto the list the
+         checkpoint captured. *)
+      let rec since acc = function
+        | l when phys_equal l g_open_nodes -> acc
+        | [] -> acc
+        | (tn : Tn.t) :: rest -> since (tn :: acc) rest
+      in
+      List.iter (since [] !open_nodes) ~f:(fun (tn : Tn.t) ->
+          Weak_discards.replace (discarded_nodes ()) tn provenance;
+          if !id_neutral_depth > 0 then window_discarded_nodes := tn :: !window_discarded_nodes);
+      install_validity_check ());
+    (* The layer's cells as the checkpoint captured them, every one, but for what a negative control
+       omits ([keep]) and the roots, which come back filtered. *)
+    let keep cell snapshot = Session.replace snapshot cell (Session.get cell) in
+    let restored = ref g_session in
+    (if skip "roots" then restored := keep forward_roots (keep backprop_roots !restored)
+     else
+       (* The checkpoint's roots, wholesale: a root a discarded construction embedded (via
+          [Tensor.op] or [%cd]'s [embed_forward_code]) is a root again, with its handout marker
+          reset -- only a root is ever taken, so these are all the markers the window could have
+          set. External handouts are not taken back. *)
+       let fwd =
+         Map.filter_keys (Session.find g_session forward_roots) ~f:(fun id ->
+             not (Set.mem handouts.fwd_out id))
+       in
+       (* The surviving backprop roots (gh-ocannl-1745): a root the GC reclaimed since the
+          checkpoint had no holder, so no one can name it again, and its leaves go back
+          (gh-ocannl-1804) -- unless its code was handed out, which a routine outlives the tensor
+          with. So the handouts are filtered first, and again for a leaf handed out after an earlier
+          hand-back. *)
+       let not_handed_out =
+         Map.filter ~f:(fun e ->
+             not (Option.exists (Weak_root.grad_uid e) ~f:(Set.mem handouts.bprop_out)))
+       in
+       let bprop =
+         not_handed_out (Weak_root.prune (not_handed_out (Session.find g_session backprop_roots)))
+       in
+       (* The owner cells follow (gh-ocannl-1796), a reclaimed root's included: its entry holds its
+          cell, so whether the GC got to it changes nothing about its readers. *)
+       restore_root_cells ~restored:fwd;
+       restored :=
+         Session.replace (Session.replace !restored forward_roots fwd) backprop_roots bprop;
+       List.iter (Weak_root.live fwd) ~f:(fun t -> t.consumption.fwd <- Not_handed_out);
+       List.iter (Weak_root.live bprop) ~f:(fun t -> t.consumption.bprop <- Not_handed_out));
+    (* The seed singleton as it was at the checkpoint: one created since is dropped, one replaced
+       since ([set_random_seed]) comes back. *)
+    if skip "seed" then restored := keep random_seed (keep random_seeds_created !restored);
+    Session.restore !restored;
+    open_nodes := g_open_nodes;
+    if not (skip "nodes") then List.iter ck.ck_nodes ~f:Tn.restore_open;
+    Shape.Checkpoint.rewind ?omit ck.ck_shape ~provenance
+
+  let restore_roots ~forward ~backprop =
+    Session.set_at_boundary forward_roots forward;
+    Session.set_at_boundary backprop_roots backprop
+
+  (* A scoped hide, uncounted like a scoped restore: the [finally] puts every hidden root back, on
+     return and on a raise alike. *)
+  let with_hidden_forward_roots ~hidden ~f =
+    Session.set_at_boundary forward_roots
+    @@ List.fold hidden ~init:(Session.get forward_roots) ~f:(fun roots (id, _) ->
+        Map.remove roots id);
+    Exn.protect ~f ~finally:(fun () ->
+        Session.set_at_boundary forward_roots
+        @@ List.fold hidden ~init:(Session.get forward_roots) ~f:(fun roots (id, e) ->
+            Map.set roots ~key:id ~data:e))
+
+  let restore_random_seed saved = Session.set_at_boundary random_seed saved
+
+  let reset_session () =
+    Session.set_at_boundary forward_roots (Map.empty (module Int));
+    Session.set_at_boundary backprop_roots (Map.empty (module Int));
+    Session.set_at_boundary random_seed None;
+    Session.set_at_boundary random_seeds_created [];
+    Shape.unsafe_reinitialize ();
+    record_checkpoint ()
+end
+
+let () = Shape.set_on_closure (Boundary.record_checkpoint [@alert "-session_boundary"])
+
 let with_unchanged_roots ~f =
   let fwd_roots = Session.get forward_roots in
   let bprop_roots = Session.get backprop_roots in
@@ -623,10 +753,9 @@ let with_unchanged_roots ~f =
   let finally () =
     Int.decr unchanged_roots_depth;
     (* The owner cells follow the maps, the roots [f] created and dropped included: the scope kept
-       them in the map ({!record_checkpoint}), so the result does not depend on the GC. *)
+       them in the map ({!Boundary.record_checkpoint}), so the result does not depend on the GC. *)
     restore_root_cells ~restored:fwd_roots;
-    Session.set_at_boundary forward_roots fwd_roots;
-    Session.set_at_boundary backprop_roots bprop_roots;
+    (Boundary.restore_roots [@alert "-session_boundary"]) ~forward:fwd_roots ~backprop:bprop_roots;
     (* Handouts inside [f] are undone, so their records are too (gh-ocannl-1301); after a closure
        inside [f], the restored maps are the closed state's roots. *)
     if phys_equal !last_closure closure then (
@@ -650,97 +779,6 @@ let with_unchanged_roots ~f =
     List.iter (Weak_root.live bprop_roots) ~f:(fun t -> t.consumption.bprop <- Not_handed_out)
   in
   Exn.protectx ~f ~finally ()
-[@@alert "-session_boundary"]
-
-let install_validity_check () =
-  Tn.set_validity_check
-    (if Weak_discards.length (discarded_nodes ()) = 0 then None
-     else
-       Some
-         (fun tn ->
-           Option.iter (discarded_by tn) ~f:(fun provenance ->
-               raise @@ Session_error (discarded_message tn provenance, None))))
-
-(* The end of an id-neutral window, whose every node a rewind discarded: those nodes are reported
-   under the window's provenance. *)
-let end_id_neutral_window ~label =
-  List.iter !window_discarded_nodes ~f:(fun (tn : Tn.t) ->
-      Weak_discards.replace (discarded_nodes ()) tn label);
-  window_discarded_nodes := [];
-  install_validity_check ()
-
-(* Restores the graph half of [ck] and the shape-inference half, discarding what the window
-   allocated. The caller has validated [ck]. [omit] skips one restore category: negative controls
-   only ([For_testing.rewind_omitting]). A session boundary -- the rewind: it restores the
-   checkpoint and clears the taint. *)
-let restore_checkpoint ?omit ~provenance ck =
-  let skip c = Option.exists omit ~f:(String.equal c) in
-  let { g_session; g_open_nodes } = ck.ck_globals in
-  if not (skip "node discard") then (
-    (* The nodes allocated since the checkpoint: [open_nodes] grows by consing onto the list the
-       checkpoint captured. *)
-    let rec since acc = function
-      | l when phys_equal l g_open_nodes -> acc
-      | [] -> acc
-      | (tn : Tn.t) :: rest -> since (tn :: acc) rest
-    in
-    List.iter (since [] !open_nodes) ~f:(fun (tn : Tn.t) ->
-        Weak_discards.replace (discarded_nodes ()) tn provenance;
-        if !id_neutral_depth > 0 then window_discarded_nodes := tn :: !window_discarded_nodes);
-    install_validity_check ());
-  (* The layer's cells as the checkpoint captured them, every one, but for what a negative control
-     omits ([keep]) and the roots, which come back filtered. *)
-  let keep cell snapshot = Session.replace snapshot cell (Session.get cell) in
-  let restored = ref g_session in
-  (if skip "roots" then restored := keep forward_roots (keep backprop_roots !restored)
-   else
-     (* The checkpoint's roots, wholesale: a root a discarded construction embedded (via [Tensor.op]
-        or [%cd]'s [embed_forward_code]) is a root again, with its handout marker reset -- only a
-        root is ever taken, so these are all the markers the window could have set. External
-        handouts are not taken back. *)
-     let fwd =
-       Map.filter_keys (Session.find g_session forward_roots) ~f:(fun id ->
-           not (Set.mem handouts.fwd_out id))
-     in
-     (* The surviving backprop roots (gh-ocannl-1745): a root the GC reclaimed since the checkpoint
-        had no holder, so no one can name it again, and its leaves go back (gh-ocannl-1804) --
-        unless its code was handed out, which a routine outlives the tensor with. So the handouts
-        are filtered first, and again for a leaf handed out after an earlier hand-back. *)
-     let not_handed_out =
-       Map.filter ~f:(fun e ->
-           not (Option.exists (Weak_root.grad_uid e) ~f:(Set.mem handouts.bprop_out)))
-     in
-     let bprop =
-       not_handed_out (Weak_root.prune (not_handed_out (Session.find g_session backprop_roots)))
-     in
-     (* The owner cells follow (gh-ocannl-1796), a reclaimed root's included: its entry holds its
-        cell, so whether the GC got to it changes nothing about its readers. *)
-     restore_root_cells ~restored:fwd;
-     restored := Session.replace (Session.replace !restored forward_roots fwd) backprop_roots bprop;
-     List.iter (Weak_root.live fwd) ~f:(fun t -> t.consumption.fwd <- Not_handed_out);
-     List.iter (Weak_root.live bprop) ~f:(fun t -> t.consumption.bprop <- Not_handed_out));
-  (* The seed singleton as it was at the checkpoint: one created since is dropped, one replaced
-     since ([set_random_seed]) comes back. *)
-  if skip "seed" then restored := keep random_seed (keep random_seeds_created !restored);
-  Session.restore !restored;
-  open_nodes := g_open_nodes;
-  if not (skip "nodes") then List.iter ck.ck_nodes ~f:Tn.restore_open;
-  Shape.Checkpoint.rewind ?omit ck.ck_shape ~provenance
-[@@alert "-session_boundary"]
-
-(* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
-   waive it as boundaries, as it reaches other modules' through the interface. *)
-include (
-  struct
-    let restore_checkpoint = restore_checkpoint
-  end :
-    sig
-      val restore_checkpoint : ?omit:string -> provenance:string -> checkpoint -> unit
-      [@@alert
-        session_boundary
-          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
-           scoped restore makes one, waiving this alert where it is defined"]
-    end)
 
 let rewind_provenance ~default reason =
   match Shape.taint_provenance () with
@@ -750,8 +788,9 @@ let rewind_provenance ~default reason =
 let rewind_to_last_closure ?reason () =
   Shape.check_can_rewind ();
   let provenance = rewind_provenance ~default:"an explicit Tensor.rewind_to_last_closure" reason in
-  (restore_checkpoint [@alert "-session_boundary"]) ~provenance !last_closure;
-  (record_checkpoint [@alert "-session_boundary"]) ()
+  Boundary.restore_checkpoint ~provenance !last_closure;
+  Boundary.record_checkpoint ()
+[@@alert "-session_boundary"]
 
 let checkpoint ?label () =
   Shape.check_can_rewind ~what:"Tensor.checkpoint" ();
@@ -789,7 +828,7 @@ let rewind_impl ?omit ?reason ck =
   let provenance =
     rewind_provenance ~default:[%string "an explicit Tensor.rewind to %{name}"] reason
   in
-  (restore_checkpoint [@alert "-session_boundary"]) ?omit ~provenance ck
+  (Boundary.restore_checkpoint [@alert "-session_boundary"]) ?omit ~provenance ck
 
 let rewind ?reason ck = rewind_impl ?reason ck
 
@@ -1570,17 +1609,8 @@ let%track7_sexp op ~(label : string list) ~shape_logic ?terminal_op ?(terminal_b
             (Map.find (Session.get forward_roots) ti.value.id)
             ~f:(fun e -> (ti.value.id, e)))
     in
-    (* A scoped hide, uncounted like a scoped restore: the [finally] puts every hidden root back, on
-       return and on a raise alike. *)
-    (Session.set_at_boundary [@alert "-session_boundary"]) forward_roots
-    @@ List.fold hidden ~init:(Session.get forward_roots) ~f:(fun roots (id, _) ->
-        Map.remove roots id);
-    Exn.protect
-      ~f:(fun () -> Shape.with_construction_window (fun () -> op_asn ~t ~projections))
-      ~finally:(fun () ->
-        (Session.set_at_boundary [@alert "-session_boundary"]) forward_roots
-        @@ List.fold hidden ~init:(Session.get forward_roots) ~f:(fun roots (id, e) ->
-            Map.set roots ~key:id ~data:e))
+    (Boundary.with_hidden_forward_roots [@alert "-session_boundary"]) ~hidden ~f:(fun () ->
+        Shape.with_construction_window (fun () -> op_asn ~t ~projections))
   in
   (* An [op_asn] that forced the handle and swallowed the rejection has built its assignments over a
      poisoned thunk (a forced lazy re-raises); the operation is unusable either way. *)
@@ -2189,14 +2219,13 @@ let with_saved_random_seed f =
   let closure = !last_closure in
   Exn.protectx ~f
     ~finally:(fun () ->
-      Session.set_at_boundary random_seed saved;
+      (Boundary.restore_random_seed [@alert "-session_boundary"]) saved;
       (* A closure inside [f] checkpointed [f]'s scoped seed: the restored one is the closed state's
          (gh-ocannl-1301). *)
       if not (phys_equal !last_closure closure) then
         restate_closure_globals (fun g ->
             { g with g_session = Session.replace g.g_session random_seed saved }))
     ()
-[@@alert "-session_boundary"]
 
 let random_seeds () = List.rev (Session.get random_seeds_created)
 
@@ -2721,16 +2750,12 @@ let%track5_sexp unsafe_reinitialize ?(namespace = Tn.default_namespace) () : uni
   Int.incr Scheme.generation;
   Scheme.applications := 0;
   Hash_set.clear Scheme.warned;
-  (Session.set_at_boundary [@alert "-session_boundary"]) forward_roots (Map.empty (module Int));
-  (Session.set_at_boundary [@alert "-session_boundary"]) backprop_roots (Map.empty (module Int));
   Owner_cells.reset owner_cells;
   (* A node an earlier session's rewind discarded stays refused: its record goes with the node. *)
   Weak_discards.clean (discarded_nodes ());
   install_validity_check ();
   param_postprocess := Fn.id;
   param_value_prec := None;
-  (Session.set_at_boundary [@alert "-session_boundary"]) random_seed None;
-  (Session.set_at_boundary [@alert "-session_boundary"]) random_seeds_created [];
   Tn.clear_registry ();
   (* The analysis cache retains recent routines' lowered code (gh-560): release the old session's
      nodes promptly. Stale entries could never alias fresh nodes anyway (uids are not reused). *)
@@ -2738,8 +2763,7 @@ let%track5_sexp unsafe_reinitialize ?(namespace = Tn.default_namespace) () : uni
   (* The rewrite tier's members memoize the scope-local nodes they mint per source node, so that
      sibling lowerings share one analysis-cache key; the memo retains them like the cache does. *)
   Ir.Rewrites.reset ();
-  (Shape.unsafe_reinitialize [@alert "-session_boundary"]) ();
-  (record_checkpoint [@alert "-session_boundary"]) ()
+  (Boundary.reset_session [@alert "-session_boundary"]) ()
 
 (* On-demand value retrieval for printing (gh-ocannl-333). Values live only on devices; rendering
    them requires an explicit context, off by default for [Tensor.print] and on for [Train.printf].

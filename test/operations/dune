@@ -17665,7 +17665,8 @@
 ; records and setters and Tnode's delayed precision among them.
 
 (test
- ; ocannl-backend: none -- invokes ocamlc on snippets against the built Shape interface; it executes no backend.
+ ; ocannl-backend: none -- invokes ocamlc on snippets against the built Shape interface and on the
+ ; preprocessed frontend modules to pin in-file session_boundary seals; it executes no backend.
  (name shape_private_compile_control)
  (package neural_nets_lib)
  (deps
@@ -17674,17 +17675,35 @@
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Row.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Session.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmi}
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__Row.cmt}
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmt}
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__Tensor.cmt}
+  %{dep:../../tensor/row.pp.ml}
+  %{dep:../../tensor/shape.pp.ml}
+  %{dep:../../tensor/tensor.pp.ml}
   %{lib:arrayjit.ir:ir.cmi}
   %{lib:arrayjit.ir:ir__Indexing.cmi}
   %{lib:arrayjit.ir:ir__Tnode.cmi}
   %{lib:base:base.cmi})
  (modules shape_private_compile_control)
- (libraries base stdio unix arrayjit.verdict fresh_process)
+ (libraries
+  base
+  stdio
+  unix
+  compiler-libs.common
+  arrayjit.verdict
+  fresh_process)
  (action
   (run
    %{test}
    %{ocamlc}
    %{dep:../../tensor/frontend_alert_flags.sexp}
+   %{dep:../../tensor/row.pp.ml}
+   %{lib:neural_nets_lib.tensor:ocannl_tensor__Row.cmt}
+   %{dep:../../tensor/shape.pp.ml}
+   %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmt}
+   %{dep:../../tensor/tensor.pp.ml}
+   %{lib:neural_nets_lib.tensor:ocannl_tensor__Tensor.cmt}
    %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmi}
    %{lib:arrayjit.ir:ir__Indexing.cmi}
    %{lib:base:base.cmi})))
