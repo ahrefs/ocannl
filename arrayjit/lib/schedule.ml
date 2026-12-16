@@ -4681,8 +4681,13 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
      exactly once. A [guarded] axis (a pad-mask range guard on the store-back, gh-ocannl-485) may
      over-cover: the exact radix then spans the padded extent and the guard trims it to the
      dimension, still visiting each valid element exactly once; an unguarded axis must cover the
-     dimension exactly. *)
-  let covers_bijectively ?guarded ~env (idcs : Indexing.axis_index array) : bool =
+     dimension exactly. Across axes: no loop symbol of extent > 1 may appear in more than one axis's
+     decomposition (gh-ocannl-2834) — at unguarded sites any such sharing yields strictly fewer
+     iterations than [target] has cells, and the same rule is enforced conservatively at pad-masked
+     sites. Extent-1 symbols are exempt because they contribute a single iteration (value 0) and
+     degenerate tile loops may share one harmlessly. *)
+  let covers_bijectively ?guarded ~env (idcs : Indexing.axis_index array) :
+      [ `Ok | `Per_axis | `Shared_symbol of Indexing.symbol * int ] =
     let guarded = Option.value guarded ~default:(Array.create ~len:rank false) in
     (* Every component is decomposed before any is judged, so a flattened one is refused as such
        whichever axis the cover check would have failed on first. *)
@@ -4693,30 +4698,63 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
           | Indexing.Concatenated -> None
           | Indexing.Terms (terms, offset) -> Some (terms, offset))
     in
-    Array.length idcs = rank
-    && Array.for_alli decomps ~f:(fun ax decomp ->
-        match decomp with
-        | None -> false
-        | Some (terms, offset) -> (
-            offset = 0
-            &&
-            let ces =
-              Option.all
-                (List.map terms ~f:(fun (c, s) ->
-                     if c <= 0 then None
-                     else
-                       Option.map (List.Assoc.find env ~equal:Indexing.equal_symbol s) ~f:(fun e ->
-                           (c, e))))
-            in
-            match ces with
-            | None -> false
-            | Some ces ->
-                let sorted = List.sort ces ~compare:(fun (c1, _) (c2, _) -> Int.compare c1 c2) in
-                let rec radix expected = function
-                  | [] -> if guarded.(ax) then expected >= dims.(ax) else expected = dims.(ax)
-                  | (c, e) :: tl -> c = expected && radix (c * e) tl
+    if Array.length idcs <> rank then `Per_axis
+    else
+      let resolved =
+        Array.mapi decomps ~f:(fun ax decomp ->
+            match decomp with
+            | None -> None
+            | Some (terms, offset) -> (
+                if offset <> 0 then None
+                else
+                  let cses =
+                    Option.all
+                      (List.map terms ~f:(fun (c, s) ->
+                           if c <= 0 then None
+                           else
+                             Option.bind (List.Assoc.find env ~equal:Indexing.equal_symbol s)
+                               ~f:(fun e -> if e <= 0 then None else Some (c, s, e))))
+                  in
+                  match cses with
+                  | None -> None
+                  | Some cses ->
+                      let sorted =
+                        List.sort cses ~compare:(fun (c1, _, _) (c2, _, _) -> Int.compare c1 c2)
+                      in
+                      let rec radix expected = function
+                        | [] -> if guarded.(ax) then expected >= dims.(ax) else expected = dims.(ax)
+                        | (c, _, e) :: tl -> c = expected && radix (c * e) tl
+                      in
+                      if radix 1 sorted then Some cses else None))
+      in
+      match Option.all (Array.to_list resolved) with
+      | None -> `Per_axis
+      | Some axes ->
+          let rec check_disjoint seen = function
+            | [] -> `Ok
+            | cses :: rest -> (
+                let rec check_terms seen = function
+                  | [] -> Ok seen
+                  | (_, s, e) :: tl ->
+                      if e <= 1 then check_terms seen tl
+                      else if Set.mem seen s then Error (s, e)
+                      else check_terms (Set.add seen s) tl
                 in
-                radix 1 sorted))
+                match check_terms seen cses with
+                | Error (s, e) -> `Shared_symbol (s, e)
+                | Ok seen -> check_disjoint seen rest)
+          in
+          check_disjoint (Set.empty (module Indexing.Symbol)) axes
+  in
+  let require_bijective_cover ~what ?guarded ~env idcs =
+    match covers_bijectively ?guarded ~env idcs with
+    | `Ok -> ()
+    | `Per_axis -> fail ("the " ^ what ^ " do not cover the output space bijectively")
+    | `Shared_symbol (s, e) ->
+        fail
+          ("the " ^ what ^ " do not cover the output space bijectively: symbol "
+         ^ Indexing.symbol_ident s ^ " (extent " ^ Int.to_string e
+         ^ ") appears in more than one axis")
   in
   let iprec = Ops.index_prec () in
   let is_lane0_guard lane = function
@@ -4942,8 +4980,8 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
                       fail
                         "the fragment store-back carries a guard that is not a per-axis range mask \
                          of the output");
-              if not (covers_bijectively ~guarded ~env:(cover_env ~shifted env') st_idcs) then
-                fail "the fragment store-back tiles do not cover the output space bijectively";
+              require_bijective_cover ~what:"fragment store-back tiles" ~guarded
+                ~env:(cover_env ~shifted env') st_idcs;
               check_enclosing_dependence ~what:"fragment store-back" ~encl
                 ~site_loops:((lane, 0, width - 1) :: List.map loops ~f:(fun (s, e) -> (s, 0, e - 1)))
                 st_idcs;
@@ -4972,17 +5010,27 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
                           ("the Tile_mma block executes once per iteration of enclosing loop "
                          ^ Indexing.symbol_ident s
                          ^ " which does not index it — the tail would read partial accumulations"));
-                  let fi = Indexing.get_symbol () in
-                  let fj = Indexing.get_symbol () in
-                  let site_idcs = Array.copy d_base in
-                  site_idcs.(rank - 2) <- add_symbol site_idcs.(rank - 2) fi;
-                  site_idcs.(rank - 1) <- add_symbol site_idcs.(rank - 1) fj;
-                  let env' = ((fi, m) :: (fj, n) :: env : (Indexing.symbol * int) list) in
-                  if not (covers_bijectively ~env:(cover_env ~shifted env') site_idcs) then
-                    fail "the Tile_mma tiles do not cover the output space bijectively";
-                  check_enclosing_dependence ~what:"Tile_mma block" ~encl
-                    ~site_loops:[ (lane, 0, width - 1); (fi, 0, m - 1); (fj, 0, n - 1) ]
-                    site_idcs;
+                  (* Validate before minting [fi]/[fj] into the outer symbol stream: a refusal on
+                     base affineness, cover or enclosing dependence leaves the counter untouched
+                     (gh-ocannl-2834). Share the index builder so the proved and emitted geometries
+                     cannot drift apart. *)
+                  let mint_tile_site () =
+                    let fi = Indexing.get_symbol () in
+                    let fj = Indexing.get_symbol () in
+                    let site_idcs = Array.copy d_base in
+                    site_idcs.(rank - 2) <- add_symbol site_idcs.(rank - 2) fi;
+                    site_idcs.(rank - 1) <- add_symbol site_idcs.(rank - 1) fj;
+                    (fi, fj, site_idcs)
+                  in
+                  Indexing.discarding_symbols (fun () ->
+                      let fi, fj, site_idcs = mint_tile_site () in
+                      let env' = ((fi, m) :: (fj, n) :: env : (Indexing.symbol * int) list) in
+                      require_bijective_cover ~what:"Tile_mma tiles" ~env:(cover_env ~shifted env')
+                        site_idcs;
+                      check_enclosing_dependence ~what:"Tile_mma block" ~encl
+                        ~site_loops:[ (lane, 0, width - 1); (fi, 0, m - 1); (fj, 0, n - 1) ]
+                        site_idcs);
+                  let fi, fj, site_idcs = mint_tile_site () in
                   fused := true;
                   let body =
                     For_loop
@@ -5106,8 +5154,7 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
                   | None -> fail "guarded writes of the reduction output are unsupported");
               (* The relocated tail lands inside the guards, beside the store it follows, so it
                  writes exactly the cells the store-back writes. *)
-              if not (covers_bijectively ~guarded ~env:(env_of above) w_idcs) then
-                fail "the store-back writes do not cover the output space bijectively";
+              require_bijective_cover ~what:"store-back writes" ~guarded ~env:(env_of above) w_idcs;
               let epilogue = subst_tail ~site_idcs:w_idcs in
               let seen = ref false in
               let rec at_leaf llc =
@@ -5134,8 +5181,7 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
                      ^ " below the reduction loop must be Serial");
                   if fc.from_ <> 0 then fail "write-path loops must start at 0");
               let env = env_of above @ env_of rebuild in
-              if not (covers_bijectively ~env w_idcs) then
-                fail "the accumulation writes do not cover the output space bijectively";
+              require_bijective_cover ~what:"accumulation writes" ~env w_idcs;
               let epilogue =
                 List.fold_right rebuild ~init:(subst_tail ~site_idcs:w_idcs)
                   ~f:(fun (fc : floop) body ->
