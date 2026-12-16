@@ -128,6 +128,25 @@ let cpu_register_tile_prec ~(limits : Ir.Backend_intf.hardware_limits) prec =
   Ir.Numerics.cpu_compute_prec ~native_fp16_arithmetic:limits.Ir.Backend_intf.native_fp16_arithmetic
     prec
 
+(* Whether operands and accumulator resolve to one vector-capable CPU register-tile compute
+   precision with matching accumulator residency (gh-ocannl-575, gh-ocannl-680): shared by the
+   matmul capability gate and the conv CPU leg. *)
+let cpu_uniform_vec_capable ~(limits : Ir.Backend_intf.hardware_limits) ~a_prec ~b_prec ~d_prec =
+  let native_fp16 = limits.Ir.Backend_intf.native_fp16_arithmetic in
+  let comp_prec = cpu_register_tile_prec ~limits in
+  let prec = comp_prec d_prec in
+  (match prec with
+    | Ir.Ops.Single_prec _ | Ir.Ops.Double_prec _ -> true
+    | Ir.Ops.Half_prec _ -> native_fp16
+    | _ -> false)
+  && Ir.Ops.equal_prec (comp_prec a_prec) prec
+  && Ir.Ops.equal_prec (comp_prec b_prec) prec
+  (* The C-tile accumulates at the compute precision, so a divergent accumulator residency
+     ([Fp16_wide] + [narrow_compute_f32 = false] on an f16 destination) is an emission decline —
+     mirror it here or the candidate is timed under a tensorized label (gh-ocannl-680; Codex P1
+     round 1 on staging PR #477). *)
+  && Ir.Ops.equal_prec (Ir.Numerics.cpu_accum_prec ~native_fp16_arithmetic:native_fp16 d_prec) prec
+
 (* gh-ocannl-1115: why the backend and the configuration withhold the tensorized family from a
    matmul site with these storage precisions, before any geometry or site structure is consulted --
    [None] when they do not. The family tree refutes its tensorized branch through this, and the
@@ -164,24 +183,8 @@ let tensorized_capability_refutation ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.
                (Ir.Ops.prec_string a_prec) (Ir.Ops.prec_string b_prec) (Ir.Ops.prec_string d_prec)))
   | true, None -> Some "backend advertises no mma capability"
   | _ when is_cpu ->
-      let native_fp16 = limits.Ir.Backend_intf.native_fp16_arithmetic in
-      let comp_prec = cpu_register_tile_prec ~limits in
-      let prec = comp_prec d_prec in
-      let uniform_vec_capable =
-        (match prec with
-          | Ir.Ops.Single_prec _ | Ir.Ops.Double_prec _ -> true
-          | Ir.Ops.Half_prec _ -> native_fp16
-          | _ -> false)
-        && Ir.Ops.equal_prec (comp_prec a_prec) prec
-        && Ir.Ops.equal_prec (comp_prec b_prec) prec
-        (* The C-tile accumulates at the compute precision, so a divergent accumulator residency
-           ([Fp16_wide] + [narrow_compute_f32 = false] on an f16 destination) is an emission decline
-           — mirror it here or the candidate is timed under a tensorized label (gh-ocannl-680; Codex
-           P1 round 1 on staging PR #477). *)
-        && Ir.Ops.equal_prec
-             (Ir.Numerics.cpu_accum_prec ~native_fp16_arithmetic:native_fp16 d_prec)
-             prec
-      in
+      let prec = cpu_register_tile_prec ~limits d_prec in
+      let uniform_vec_capable = cpu_uniform_vec_capable ~limits ~a_prec ~b_prec ~d_prec in
       let lanes = limits.Ir.Backend_intf.simd_vector.bytes / max 1 (Ir.Ops.prec_in_bytes prec) in
       List.find_map
         [
@@ -747,10 +750,21 @@ let pad_waste_ratio axes =
    the same canonicalization, gives every spelling of one behaviour one fingerprint. *)
 let pad_waste_max () = Utils.registered_float_at_least ~arg_name:"autotune_pad_waste_max"
 
-(* Every pad-waste witness starts with this, which is how {!lift_pad_waste} recognizes the policy:
-   the exclusion sits at a geometry decision, where the CPU packed menu's footprint economy excludes
-   too, so the decision alone cannot tell the two apart. *)
-let pad_waste_witness_prefix = "pad waste:"
+type exclusion_policy =
+  | Pad_waste
+  | Cpu_companions
+  | Geometry_lattice
+  | No_prefetch_iteration
+  | Async_element_width
+  | Packed_footprint
+  | Nothing_to_pack
+  | Hoisted_alternative
+[@@deriving sexp]
+
+(* Nullary constructors only; [autotune] derives no equality, so typed [Poly.equal] matches
+   [Family_decision.equal] without a wildcard branch that could silently fail on new
+   constructors. *)
+let equal_exclusion_policy (a : exclusion_policy) (b : exclusion_policy) = Poly.equal a b
 
 (* The exclusion witness of a geometry blocking [axes] in a menu whose least-padded proposed
    geometry has ratio [menu_min], or [None] when it is within the threshold of that. Only the padded
@@ -767,10 +781,10 @@ let pad_waste_witness ~menu_min axes =
     in
     Some
       (Printf.sprintf
-         "%s padding %s does %.2fx the site's work, %.2fx the %.2fx of this menu's least-padded \
-          geometry, at or above the %gx search-economy threshold (config autotune_pad_waste_max)"
-         pad_waste_witness_prefix (String.concat ~sep:", " padded) ratio (ratio /. menu_min)
-         menu_min threshold)
+         "pad waste: padding %s does %.2fx the site's work, %.2fx the %.2fx of this menu's \
+          least-padded geometry, at or above the %gx search-economy threshold (config \
+          autotune_pad_waste_max)"
+         (String.concat ~sep:", " padded) ratio (ratio /. menu_min) menu_min threshold)
 
 (* The pad-waste judgment over one geometry menu (gh-ocannl-740): [menu] pairs each geometry's
    decision with the axes it blocks and its child as the menu's legality gates and policies already
@@ -791,8 +805,9 @@ let pad_waste_witness ~menu_min axes =
    Legality beats policy: a [Refuted] child stays refuted and never sets the minimum, nor does an
    [Excluded] one (it is not proposed, so it replaces nothing); the exclusion's payload is the child
    as judged, so lifting the policy re-proposes exactly what the threshold suppressed. *)
-let judge_pad_waste (menu : ('d * (string * int * int) list * ('l, 'a) Sspace.child) list) :
-    ('d * ('l, 'a) Sspace.child) list =
+let judge_pad_waste
+    (menu : ('d * (string * int * int) list * ('l, exclusion_policy, 'a) Sspace.child) list) :
+    ('d * ('l, exclusion_policy, 'a) Sspace.child) list =
   let proposed =
     List.filter_map menu ~f:(fun (_, axes, child) ->
         match child with
@@ -807,7 +822,8 @@ let judge_pad_waste (menu : ('d * (string * int * int) list * ('l, 'a) Sspace.ch
             match child with
             | Sspace.Child _ | Sspace.Unknown _ -> (
                 match pad_waste_witness ~menu_min axes with
-                | Some w -> Sspace.Excluded (w, lazy child)
+                | Some witness ->
+                    Sspace.Excluded { policy = Pad_waste; witness; payload = lazy child }
                 | None -> child)
             | Sspace.Excluded _ | Sspace.Refuted _ -> child ))
 
@@ -985,6 +1001,139 @@ let conv_pad_scratch_certain (site : conv_site) ~gpu ~masked =
 let conv_seed_pads (site : conv_site) (p : sketch_params) : seed_pad list option =
   if p.sk_gpu && p.sk_mma && p.sk_conv then Some (conv_pads site p) else None
 
+let classify_conv ~(loops : (Idx.symbol * int) list) ~(d : Ir.Tnode.t) ~(di : Idx.axis_index array)
+    ~(o1 : Ir.Tnode.t * Idx.axis_index array) ~(o2 : Ir.Tnode.t * Idx.axis_index array)
+    ~(zeroed : unit -> bool) ~(fma : unit -> bool) : conv_site option =
+  let extent s = List.Assoc.find loops s ~equal:Idx.equal_symbol in
+  (* [d] written at plain, distinct iterators — its symbols are the GEMM output space. *)
+  let d_syms =
+    Array.to_list di |> List.map ~f:(function Idx.Iterator s -> Some s | _ -> None) |> Option.all
+  in
+  match d_syms with
+  | Some d_syms
+    when List.length d_syms = Array.length di
+         && (not (List.contains_dup d_syms ~compare:Idx.compare_symbol))
+         && List.length d_syms >= 2 -> (
+      let is_out s = List.mem d_syms s ~equal:Idx.equal_symbol in
+      (* The input operand carries the conv fingerprint: an affine component mixing an output symbol
+         with a kernel symbol. *)
+      let conv_component (idx : Idx.axis_index) =
+        match idx with
+        | Idx.Affine { symbols = [ (c1, s1); (c2, s2) ]; offset } -> (
+            match (is_out s1, is_out s2) with
+            | true, false ->
+                Some
+                  {
+                    cx_o = s1;
+                    cx_no = 0;
+                    cx_k = s2;
+                    cx_nk = 0;
+                    cx_stride = c1;
+                    cx_dilation = c2;
+                    cx_offset = offset;
+                  }
+            | false, true ->
+                Some
+                  {
+                    cx_o = s2;
+                    cx_no = 0;
+                    cx_k = s1;
+                    cx_stride = c2;
+                    cx_dilation = c1;
+                    cx_offset = offset;
+                    cx_nk = 0;
+                  }
+            | _ -> None)
+        | _ -> None
+      in
+      let classify (tn, idcs) =
+        let axes = Array.to_list idcs |> List.filter_map ~f:conv_component in
+        (tn, idcs, axes)
+      in
+      let (a, a_idcs, a_axes), (b, b_idcs, b_axes) =
+        let c1 = classify o1 and c2 = classify o2 in
+        match (c1, c2) with
+        | (_, _, _ :: _), (_, _, []) -> (c1, c2)
+        | (_, _, []), (_, _, _ :: _) -> (c2, c1)
+        | _ -> (c1, c1)
+        (* Both-or-neither convolutional: rejected below (b_axes <> []). *)
+      in
+      let b_plain =
+        Array.to_list b_idcs
+        |> List.map ~f:(function Idx.Iterator s -> Some s | _ -> None)
+        |> Option.all
+      in
+      match b_plain with
+      | Some b_syms when List.is_empty b_axes && not (phys_equal a b) -> (
+          let kernel_syms = List.map a_axes ~f:(fun cx -> cx.cx_k) in
+          let in_b s = List.mem b_syms s ~equal:Idx.equal_symbol in
+          let oc_candidates = List.filter d_syms ~f:in_b in
+          (* Reduction symbols: read by both operands, not output, not kernel. *)
+          let a_plain_syms =
+            Array.to_list a_idcs
+            |> List.filter_map ~f:(function Idx.Iterator s -> Some s | _ -> None)
+          in
+          let red_candidates = List.filter a_plain_syms ~f:(fun s -> in_b s && not (is_out s)) in
+          let rank = Array.length di in
+          match (oc_candidates, red_candidates, extent (List.last_exn d_syms)) with
+          | [ oc ], [ red ], Some noc
+            when Idx.equal_symbol oc (List.last_exn d_syms)
+                 && (not (List.exists a_plain_syms ~f:(Idx.equal_symbol oc)))
+                 && List.for_all kernel_syms ~f:(fun k -> in_b k && not (is_out k))
+                 && List.for_all b_syms ~f:(fun s ->
+                     Idx.equal_symbol s oc || Idx.equal_symbol s red
+                     || List.mem kernel_syms s ~equal:Idx.equal_symbol) -> (
+              (* The GEMM row: the conv axis sitting at [d]'s rank-2 position. *)
+              let row_sym = match di.(rank - 2) with Idx.Iterator s -> s | _ -> assert false in
+              match
+                ( List.find a_axes ~f:(fun cx -> Idx.equal_symbol cx.cx_o row_sym),
+                  extent row_sym,
+                  extent red )
+              with
+              | Some _, Some nrow, Some nred ->
+                  let with_extents cx =
+                    match (extent cx.cx_o, extent cx.cx_k) with
+                    | Some no, Some nk -> Some { cx with cx_no = no; cx_nk = nk }
+                    | _ -> None
+                  in
+                  let axes = Option.all (List.map a_axes ~f:with_extents) in
+                  let loop_syms = List.map loops ~f:fst in
+                  let is_kernel s = List.mem kernel_syms s ~equal:Idx.equal_symbol in
+                  let outer =
+                    List.filter loops ~f:(fun (s, _) ->
+                        is_out s
+                        && (not (Idx.equal_symbol s row_sym))
+                        && not (Idx.equal_symbol s oc))
+                  in
+                  let kernel_order = List.filter loop_syms ~f:is_kernel in
+                  Option.bind axes ~f:(fun axes ->
+                      Option.map (Conv_window.of_axes axes) ~f:(fun c_window ->
+                          {
+                            c_loops = loop_syms;
+                            c_outer = outer;
+                            c_kernel = kernel_order;
+                            c_axes = axes;
+                            c_window;
+                            c_row = row_sym;
+                            c_nrow = nrow;
+                            c_oc = oc;
+                            c_noc = noc;
+                            c_red = red;
+                            c_nred = nred;
+                            c_d = d;
+                            c_d_syms = d_syms;
+                            c_a = a;
+                            c_b = b;
+                            c_a_round = None;
+                            c_b_round = None;
+                            c_zeroed = zeroed ();
+                            c_fma = fma ();
+                          }))
+              | _ -> None)
+          | _ -> None)
+      | _ -> None)
+  | _ -> None
+
 let detect_conv_procedural (llc : LL.t) : conv_site option =
   let stmts = strip_stmts (LL.flat_lines [ llc ]) in
   let zeroed = List.filter_map stmts ~f:(function LL.Zero_out tn -> Some tn | _ -> None) in
@@ -992,150 +1141,14 @@ let detect_conv_procedural (llc : LL.t) : conv_site option =
       let loops, leaf = serial_nest_of stmt in
       match leaf with
       | LL.Set { tn = d; idcs = di; llsc; _ } when List.length loops >= 4 -> (
-          let extent s = List.Assoc.find loops s ~equal:Idx.equal_symbol in
           let gets = collect_gets llsc in
           let is_d_read (tn, idcs) = phys_equal tn d && Array.equal Idx.equal_axis_index idcs di in
           let d_reads, others = List.partition_tf gets ~f:is_d_read in
           match (d_reads, others) with
-          | _ :: _, [ o1; o2 ] -> (
-              (* [d] written at plain, distinct iterators — its symbols are the GEMM output
-                 space. *)
-              let d_syms =
-                Array.to_list di
-                |> List.map ~f:(function Idx.Iterator s -> Some s | _ -> None)
-                |> Option.all
-              in
-              match d_syms with
-              | Some d_syms
-                when List.length d_syms = Array.length di
-                     && (not (List.contains_dup d_syms ~compare:Idx.compare_symbol))
-                     && List.length d_syms >= 2 -> (
-                  let is_out s = List.mem d_syms s ~equal:Idx.equal_symbol in
-                  (* The input operand carries the conv fingerprint: an affine component mixing an
-                     output symbol with a kernel symbol. *)
-                  let conv_component (idx : Idx.axis_index) =
-                    match idx with
-                    | Idx.Affine { symbols = [ (c1, s1); (c2, s2) ]; offset } -> (
-                        match (is_out s1, is_out s2) with
-                        | true, false ->
-                            Some
-                              {
-                                cx_o = s1;
-                                cx_no = 0;
-                                cx_k = s2;
-                                cx_nk = 0;
-                                cx_stride = c1;
-                                cx_dilation = c2;
-                                cx_offset = offset;
-                              }
-                        | false, true ->
-                            Some
-                              {
-                                cx_o = s2;
-                                cx_no = 0;
-                                cx_k = s1;
-                                cx_stride = c2;
-                                cx_dilation = c1;
-                                cx_offset = offset;
-                                cx_nk = 0;
-                              }
-                        | _ -> None)
-                    | _ -> None
-                  in
-                  let classify (tn, idcs) =
-                    let axes = Array.to_list idcs |> List.filter_map ~f:conv_component in
-                    (tn, idcs, axes)
-                  in
-                  let (a, a_idcs, a_axes), (b, b_idcs, b_axes) =
-                    let c1 = classify o1 and c2 = classify o2 in
-                    match (c1, c2) with
-                    | (_, _, _ :: _), (_, _, []) -> (c1, c2)
-                    | (_, _, []), (_, _, _ :: _) -> (c2, c1)
-                    | _ -> (c1, c1)
-                    (* Both-or-neither convolutional: rejected below (b_axes <> []). *)
-                  in
-                  let b_plain =
-                    Array.to_list b_idcs
-                    |> List.map ~f:(function Idx.Iterator s -> Some s | _ -> None)
-                    |> Option.all
-                  in
-                  match b_plain with
-                  | Some b_syms when List.is_empty b_axes && not (phys_equal a b) -> (
-                      let kernel_syms = List.map a_axes ~f:(fun cx -> cx.cx_k) in
-                      let in_b s = List.mem b_syms s ~equal:Idx.equal_symbol in
-                      let oc_candidates = List.filter d_syms ~f:in_b in
-                      (* Reduction symbols: read by both operands, not output, not kernel. *)
-                      let a_plain_syms =
-                        Array.to_list a_idcs
-                        |> List.filter_map ~f:(function Idx.Iterator s -> Some s | _ -> None)
-                      in
-                      let red_candidates =
-                        List.filter a_plain_syms ~f:(fun s -> in_b s && not (is_out s))
-                      in
-                      let rank = Array.length di in
-                      match (oc_candidates, red_candidates, extent (List.last_exn d_syms)) with
-                      | [ oc ], [ red ], Some noc
-                        when Idx.equal_symbol oc (List.last_exn d_syms)
-                             && (not (List.exists a_plain_syms ~f:(Idx.equal_symbol oc)))
-                             && List.for_all kernel_syms ~f:(fun k -> in_b k && not (is_out k))
-                             && List.for_all b_syms ~f:(fun s ->
-                                 Idx.equal_symbol s oc || Idx.equal_symbol s red
-                                 || List.mem kernel_syms s ~equal:Idx.equal_symbol) -> (
-                          (* The GEMM row: the conv axis sitting at [d]'s rank-2 position. *)
-                          let row_sym =
-                            match di.(rank - 2) with Idx.Iterator s -> s | _ -> assert false
-                          in
-                          match
-                            ( List.find a_axes ~f:(fun cx -> Idx.equal_symbol cx.cx_o row_sym),
-                              extent row_sym,
-                              extent red )
-                          with
-                          | Some _, Some nrow, Some nred ->
-                              let with_extents cx =
-                                match (extent cx.cx_o, extent cx.cx_k) with
-                                | Some no, Some nk -> Some { cx with cx_no = no; cx_nk = nk }
-                                | _ -> None
-                              in
-                              let axes = Option.all (List.map a_axes ~f:with_extents) in
-                              let loop_syms = List.map loops ~f:fst in
-                              let m_fma =
-                                Option.is_some (Ir.Low_level.fused_accumulation ~d ~di llsc)
-                              in
-                              let is_kernel s = List.mem kernel_syms s ~equal:Idx.equal_symbol in
-                              let outer =
-                                List.filter loops ~f:(fun (s, _) ->
-                                    is_out s
-                                    && (not (Idx.equal_symbol s row_sym))
-                                    && not (Idx.equal_symbol s oc))
-                              in
-                              let kernel_order = List.filter loop_syms ~f:is_kernel in
-                              Option.bind axes ~f:(fun axes ->
-                                  Option.map (Conv_window.of_axes axes) ~f:(fun c_window ->
-                                      {
-                                        c_loops = loop_syms;
-                                        c_outer = outer;
-                                        c_kernel = kernel_order;
-                                        c_axes = axes;
-                                        c_window;
-                                        c_row = row_sym;
-                                        c_nrow = nrow;
-                                        c_oc = oc;
-                                        c_noc = noc;
-                                        c_red = red;
-                                        c_nred = nred;
-                                        c_d = d;
-                                        c_d_syms = d_syms;
-                                        c_a = a;
-                                        c_b = b;
-                                        c_a_round = None;
-                                        c_b_round = None;
-                                        c_zeroed = List.exists zeroed ~f:(phys_equal d);
-                                        c_fma = m_fma;
-                                      }))
-                          | _ -> None)
-                      | _ -> None)
-                  | _ -> None)
-              | _ -> None)
+          | _ :: _, [ o1; o2 ] ->
+              classify_conv ~loops ~d ~di ~o1 ~o2
+                ~zeroed:(fun () -> List.exists zeroed ~f:(phys_equal d))
+                ~fma:(fun () -> Option.is_some (Ir.Low_level.fused_accumulation ~d ~di llsc))
           | _ -> None)
       | _ -> None)
 
@@ -1145,145 +1158,14 @@ let detect_conv_affine (llc : LL.t) : conv_site option =
   let zeroed = List.filter accs ~f:(fun a -> a.A.a_write && a.A.a_whole) in
   List.find_map (accesses_by_statement accs) ~f:(fun g ->
       match serial_kernel_of axes g with
-      | Some (w, _ :: _, [ ro1; ro2 ]) when A.Loop_chain.length w.A.a_loops >= 4 -> (
+      | Some (w, _ :: _, [ ro1; ro2 ]) when A.Loop_chain.length w.A.a_loops >= 4 ->
           let loops =
             List.map (A.Loop_chain.to_alist w.A.a_loops) ~f:(fun (s, (_, hi)) -> (s, hi + 1))
           in
-          let extent s = List.Assoc.find loops s ~equal:Idx.equal_symbol in
           let d = w.A.a_tn and di = w.A.a_map in
-          let o1 = (ro1.A.a_tn, ro1.A.a_map) and o2 = (ro2.A.a_tn, ro2.A.a_map) in
-          (* From here on, the classification is the same role logic as the procedural matcher, fed
-             from the extracted maps. *)
-          let d_syms =
-            Array.to_list di
-            |> List.map ~f:(function Idx.Iterator s -> Some s | _ -> None)
-            |> Option.all
-          in
-          match d_syms with
-          | Some d_syms
-            when List.length d_syms = Array.length di
-                 && (not (List.contains_dup d_syms ~compare:Idx.compare_symbol))
-                 && List.length d_syms >= 2 -> (
-              let is_out s = List.mem d_syms s ~equal:Idx.equal_symbol in
-              let conv_component (idx : Idx.axis_index) =
-                match idx with
-                | Idx.Affine { symbols = [ (c1, s1); (c2, s2) ]; offset } -> (
-                    match (is_out s1, is_out s2) with
-                    | true, false ->
-                        Some
-                          {
-                            cx_o = s1;
-                            cx_no = 0;
-                            cx_k = s2;
-                            cx_nk = 0;
-                            cx_stride = c1;
-                            cx_dilation = c2;
-                            cx_offset = offset;
-                          }
-                    | false, true ->
-                        Some
-                          {
-                            cx_o = s2;
-                            cx_no = 0;
-                            cx_k = s1;
-                            cx_stride = c2;
-                            cx_dilation = c1;
-                            cx_offset = offset;
-                            cx_nk = 0;
-                          }
-                    | _ -> None)
-                | _ -> None
-              in
-              let classify (tn, idcs) =
-                let axes = Array.to_list idcs |> List.filter_map ~f:conv_component in
-                (tn, idcs, axes)
-              in
-              let (a, a_idcs, a_axes), (b, b_idcs, b_axes) =
-                let c1 = classify o1 and c2 = classify o2 in
-                match (c1, c2) with
-                | (_, _, _ :: _), (_, _, []) -> (c1, c2)
-                | (_, _, []), (_, _, _ :: _) -> (c2, c1)
-                | _ -> (c1, c1)
-                (* Both-or-neither convolutional: rejected below (b_axes <> []). *)
-              in
-              let b_plain =
-                Array.to_list b_idcs
-                |> List.map ~f:(function Idx.Iterator s -> Some s | _ -> None)
-                |> Option.all
-              in
-              match b_plain with
-              | Some b_syms when List.is_empty b_axes && not (phys_equal a b) -> (
-                  let kernel_syms = List.map a_axes ~f:(fun cx -> cx.cx_k) in
-                  let in_b s = List.mem b_syms s ~equal:Idx.equal_symbol in
-                  let oc_candidates = List.filter d_syms ~f:in_b in
-                  let a_plain_syms =
-                    Array.to_list a_idcs
-                    |> List.filter_map ~f:(function Idx.Iterator s -> Some s | _ -> None)
-                  in
-                  let red_candidates =
-                    List.filter a_plain_syms ~f:(fun s -> in_b s && not (is_out s))
-                  in
-                  let rank = Array.length di in
-                  match (oc_candidates, red_candidates, extent (List.last_exn d_syms)) with
-                  | [ oc ], [ red ], Some noc
-                    when Idx.equal_symbol oc (List.last_exn d_syms)
-                         && (not (List.exists a_plain_syms ~f:(Idx.equal_symbol oc)))
-                         && List.for_all kernel_syms ~f:(fun k -> in_b k && not (is_out k))
-                         && List.for_all b_syms ~f:(fun s ->
-                             Idx.equal_symbol s oc || Idx.equal_symbol s red
-                             || List.mem kernel_syms s ~equal:Idx.equal_symbol) -> (
-                      let row_sym =
-                        match di.(rank - 2) with Idx.Iterator s -> s | _ -> assert false
-                      in
-                      match
-                        ( List.find a_axes ~f:(fun cx -> Idx.equal_symbol cx.cx_o row_sym),
-                          extent row_sym,
-                          extent red )
-                      with
-                      | Some _, Some nrow, Some nred ->
-                          let with_extents cx =
-                            match (extent cx.cx_o, extent cx.cx_k) with
-                            | Some no, Some nk -> Some { cx with cx_no = no; cx_nk = nk }
-                            | _ -> None
-                          in
-                          let caxes = Option.all (List.map a_axes ~f:with_extents) in
-                          let loop_syms = List.map loops ~f:fst in
-                          let is_kernel s = List.mem kernel_syms s ~equal:Idx.equal_symbol in
-                          let outer =
-                            List.filter loops ~f:(fun (s, _) ->
-                                is_out s
-                                && (not (Idx.equal_symbol s row_sym))
-                                && not (Idx.equal_symbol s oc))
-                          in
-                          let kernel_order = List.filter loop_syms ~f:is_kernel in
-                          Option.bind caxes ~f:(fun caxes ->
-                              Option.map (Conv_window.of_axes caxes) ~f:(fun c_window ->
-                                  {
-                                    c_loops = loop_syms;
-                                    c_outer = outer;
-                                    c_kernel = kernel_order;
-                                    c_axes = caxes;
-                                    c_window;
-                                    c_row = row_sym;
-                                    c_nrow = nrow;
-                                    c_oc = oc;
-                                    c_noc = noc;
-                                    c_red = red;
-                                    c_nred = nred;
-                                    c_d = d;
-                                    c_d_syms = d_syms;
-                                    c_a = a;
-                                    c_b = b;
-                                    c_a_round = None;
-                                    c_b_round = None;
-                                    c_zeroed =
-                                      List.exists zeroed ~f:(fun z -> phys_equal z.A.a_tn d);
-                                    c_fma = fma_form llc ~stmt_path:w.A.a_path ~d ~di;
-                                  }))
-                      | _ -> None)
-                  | _ -> None)
-              | _ -> None)
-          | _ -> None)
+          classify_conv ~loops ~d ~di ~o1:(ro1.A.a_tn, ro1.A.a_map) ~o2:(ro2.A.a_tn, ro2.A.a_map)
+            ~zeroed:(fun () -> List.exists zeroed ~f:(fun z -> phys_equal z.A.a_tn d))
+            ~fma:(fun () -> fma_form llc ~stmt_path:w.A.a_path ~d ~di)
       | _ -> None)
 
 let conv_axis_equal (x : conv_axis) (y : conv_axis) =
@@ -2003,18 +1885,22 @@ let cpu_mma_companion_geometry ~(opt : LL.optimized) ~(fused : bool) (site : mat
    model it is valid — its companions take {!cpu_companion_geometry} (gh-ocannl-1843) — so it is
    [Excluded], a search-economy verdict a driver may lift, with [child] its payload. Companion-free
    sites are untouched. *)
-let cpu_companion_witness_prefix = "CPU companions (gh-ocannl-1609):"
-
-let cpu_companion_exclusion ~what companions (child : unit -> ('l, 'a) Sspace.child) =
+let cpu_companion_exclusion ~what companions
+    (child : unit -> ('l, exclusion_policy, 'a) Sspace.child) =
   match companions with
   | None -> child ()
   | Some c ->
       Sspace.Excluded
-        ( Printf.sprintf
-            "%s %s binds a hardware dimension beside %s; valid on the fork-join model, excluded as \
-             search economy -- measured: no win (M4 Pro, see ahrefs/ocannl#1609)"
-            cpu_companion_witness_prefix what c,
-          lazy (child ()) )
+        {
+          policy = Cpu_companions;
+          witness =
+            Printf.sprintf
+              "CPU companions (gh-ocannl-1609): %s binds a hardware dimension beside %s; valid on \
+               the fork-join model, excluded as search economy -- measured: no win (M4 Pro, see \
+               ahrefs/ocannl#1609)"
+              what c;
+          payload = lazy (child ());
+        }
 
 (* Chain-position roles matching [matmul_site_chain]: row/column positions get the pipeline's
    geometry; batch positions stay [Serial] by default (serial loops above hardware loops are legal:
@@ -3795,10 +3681,10 @@ module Family_decision = struct
   let render_path (path : path) = Sspace.render_path ~label:to_label path
 end
 
-type family_tree = (Family_decision.t, sketch_params) Sspace.tree
+type family_tree = (Family_decision.t, exclusion_policy, sketch_params) Sspace.tree
 (** The matmul family's trees and children at the decision label type. *)
 
-type family_child = (Family_decision.t, sketch_params) Sspace.child
+type family_child = (Family_decision.t, exclusion_policy, sketch_params) Sspace.child
 
 (* Every [Choice] node of the family tree. The level name is derived from the children's decisions —
    all children of one node commit the same level — so a node's level and its children's identities
@@ -3875,6 +3761,1127 @@ let interval_axis ~(axis : [ `Bm | `Bk ]) ~(values : int array)
   | 1 -> decided_choice [ (label 0 0, child 0 0) ]
   | n -> split 0 (n - 1)
 
+let divides c n = c <= n && n % c = 0
+
+let default_sketch_params =
+  {
+    sk_gpu = false;
+    sk_mma = false;
+    sk_simd = 0;
+    sk_bm = 0;
+    sk_bn = 0;
+    sk_bk = 0;
+    sk_tm = 0;
+    sk_tn = 0;
+    sk_hoist = false;
+    sk_grid = false;
+    sk_pack_rest = false;
+    sk_conv = false;
+    sk_epilogue = false;
+    sk_swizzle = None;
+    sk_depth = 1;
+    sk_batch_grid = false;
+    sk_batch_inner = false;
+    sk_coalesce = None;
+    sk_pack_prec = None;
+    sk_tile = None;
+    sk_no_bank_pad = false;
+  }
+
+(* [subt] defers subtree construction into the child's lazy: verdicts are decided at parent
+   construction (fathoming needs them without expansion), subtrees are not. *)
+let subt t = Sspace.Child (lazy (t ()))
+
+(* The register-tile level (gh-ocannl-619 for the matmul family; gh-ocannl-697 for conv): every CPU
+   tensorized leaf is twinned with the geometries {!Ir.Register_tile.alternatives} proposes for ITS
+   micro-kernel extents at the register tiling's compute precision, "auto" (the renderer's own
+   choice) first, so a site with no alternative keeps its pre-level leaf. Under
+   [autotune_register_tile_rm_twin] the level also carries {!Ir.Register_tile.rm_twin}
+   (gh-ocannl-947). *)
+let make_register_tile_leaf ~(limits : Ir.Backend_intf.hardware_limits) ~comp_prec ~leaf ~dims :
+    sketch_params -> family_child =
+  let rm_twin_seeded = Utils.registered_flag ~arg_name:"autotune_register_tile_rm_twin" in
+  let file = limits.Ir.Backend_intf.simd_vector in
+  let elt_bytes = max 1 (Ir.Ops.prec_in_bytes comp_prec) in
+  fun (p : sketch_params) ->
+    let m, n = dims p in
+    match
+      Ir.Register_tile.alternatives ~file ~elt_bytes ~m ~n
+      @
+      if rm_twin_seeded then Option.to_list (Ir.Register_tile.rm_twin ~file ~elt_bytes ~m ~n)
+      else []
+    with
+    | [] -> leaf p
+    | alts ->
+        subt (fun () ->
+            decided_choice
+              ((Family_decision.Register_tile None, leaf p)
+              :: List.map alts ~f:(fun t ->
+                  (Family_decision.Register_tile (Some t), leaf { p with sk_tile = Some t }))))
+
+(* Shared GPU tensorized workgroup-memory floor ({!Sched.kernel_workgroup_bytes}): charges
+   [depth]-fold cooperative operand tiles when [staged_dims = Some (m, n, k)], the [m x n]
+   pad-masked accumulator fragment when [masked_fragment] holds on a staged geometry, the per-kernel
+   tile-MMA scratch of [(d_prec, a_prec, b_prec)] on staged and unstaged completions alike
+   (gh-ocannl-1530), and any [shared_target] from epilogue fusion. Staged dimensions are passed
+   explicitly so conv's [sk_bk = 0] (dividing extent, still staged) is never confused with matmul's
+   [bk = 0] (unstaged). *)
+let gpu_mma_workgroup_memory_witness ~(limits : Ir.Backend_intf.hardware_limits) ~capabilities
+    ~workgroup_threads ~a_prec ~b_prec ~d_prec ~shared_target ~staged_dims ~masked_fragment ~depth
+    ~format_witness =
+  match limits.Ir.Backend_intf.max_workgroup_memory_bytes with
+  | None -> None
+  | Some cap ->
+      let operand_tiles =
+        match staged_dims with
+        | Some (m, n, k) ->
+            [
+              depth * m * k * Ir.Ops.prec_in_bytes a_prec;
+              depth * k * n * Ir.Ops.prec_in_bytes b_prec;
+            ]
+        | None -> []
+      in
+      let masked_arrays =
+        match (staged_dims, masked_fragment) with
+        | Some (m, n, _), true -> [ m * n * Ir.Ops.prec_in_bytes d_prec ]
+        | _ -> []
+      in
+      let charge ~mma_triples =
+        Sched.kernel_workgroup_bytes ~capabilities ~workgroup_threads
+          ~arrays:(operand_tiles @ masked_arrays @ shared_target)
+          ~mma_triples
+      in
+      let bytes = charge ~mma_triples:[ (d_prec, a_prec, b_prec) ] in
+      if bytes > cap then
+        let scratch = bytes - charge ~mma_triples:[] in
+        Some
+          (format_witness ~staged:(Option.is_some staged_dims) ~bytes ~depth ~scratch ~masked_arrays
+             ~shared_target ~cap)
+      else None
+
+(* Shared GPU software-pipelined depth-twin judgment (gh-ocannl-487): enforces
+   [1..Sched.max_pipeline_depth], the multiplied workgroup-memory floor, optional caller-specific
+   exclusions, and the 4-byte async element floor (Codex P2 on PR #317). Callers supply their own
+   async witness wording and whether [mk_twin d] is checked for a launch [Refuted] before applying
+   exclusions (conv checks it eagerly; matmul keeps [mk_twin d] lazy inside exclusion payloads). *)
+let judge_depth_twins ?(extra_exclusion = fun () -> None) ~memory_witness ~a_prec ~b_prec
+    ~async_floor_witness ~refute_twin_before_exclude ~mk_twin depths =
+  let async_narrow = Ir.Ops.prec_in_bytes a_prec < 4 || Ir.Ops.prec_in_bytes b_prec < 4 in
+  List.map depths ~f:(fun d ->
+      ( Family_decision.Twin (`Depth d),
+        if d < 1 || d > Sched.max_pipeline_depth then
+          (* The capability list is advisory; the implemented range is [Schedule.apply_stage]'s —
+             the wait-all emission has single-step lookahead, deeper pipelines need
+             commit_group/wait_group N. *)
+          Sspace.Refuted
+            (Printf.sprintf
+               "pipeline depth %d is outside the implemented range 1..%d (Schedule.apply_stage)" d
+               Sched.max_pipeline_depth)
+        else
+          match memory_witness ~depth:d with
+          | Some w ->
+              (* Legality beats policy: the multiplied footprint refutes before the measured-cost
+                 exclusions apply. *)
+              Sspace.Refuted w
+          | None ->
+              let check_exclusions payload =
+                let after_async () =
+                  if async_narrow then
+                    Sspace.Excluded
+                      { policy = Async_element_width; witness = async_floor_witness; payload }
+                  else Lazy.force payload
+                in
+                match extra_exclusion () with
+                | Some (policy, witness) ->
+                    Sspace.Excluded { policy; witness; payload = lazy (after_async ()) }
+                | None -> after_async ()
+              in
+              if refute_twin_before_exclude then
+                match mk_twin d with
+                | Sspace.Refuted _ as refuted -> refuted
+                | twin -> check_exclusions (lazy twin)
+              else check_exclusions (lazy (mk_twin d)) ))
+
+(* The first failing conjunct is the witness: a refutation names the one constraint whose violation
+   already refutes every completion, not the whole gate. *)
+let refute_unless (conds : (bool * string) list) (ok : unit -> family_child) : family_child =
+  match List.find conds ~f:(fun (c, _) -> not c) with
+  | Some (_, witness) -> Sspace.Refuted witness
+  | None -> ok ()
+
+let ndiv what c ~into n = (divides c n, Printf.sprintf "%s=%d does not divide %s=%d" what c into n)
+
+(* The k-extent gate names what it actually compares against ([k_extent_label]). *)
+let ndiv_k (site : matmul_site) what c =
+  (divides c site.m_nk, Printf.sprintf "%s=%d does not divide %s" what c (k_extent_label site))
+
+(* The axes a site geometry blocks, for its pad-waste judgment ([pad_waste_witness]); a 0 block is
+   an unsplit axis. *)
+let site_pad_axes (site : matmul_site) ~bm ~bn ~bk =
+  [ ("m", site.m_ni, bm); ("n", site.m_nj, bn); ("k", site.m_nk, bk) ]
+
+let coalesced_k_depths = [ 256; 128; 64; 32 ]
+
+(* A K-menu depth whose half already covers the merged extent in one block only adds zero fringe (K
+   = 120 tiled 256 deep is more than half padding; 128 holds it): the shallower depth is in the
+   menu. A depth just above K stays — K = 60 tiled 64 deep is one block with a 4-slot pad. The
+   family's own menu never meets this: its depths are at most 16, and smaller extents pad there by
+   design (gh-ocannl-730). *)
+let k_menu_gate ~(coalesced : coalesce_layout option) (site : matmul_site) bk =
+  match coalesced with
+  | Some Coalesce_contraction ->
+      [
+        ( bk / 2 < site.m_nk,
+          Printf.sprintf
+            "bk=%d: half that depth already covers the coalesced contraction extent %s in one \
+             block (a deeper tile only pads)"
+            bk (k_extent_label site) );
+      ]
+  | Some Coalesce_columns | None -> []
+
+type matmul_tree_ctx = {
+  mt_site : matmul_site;
+  mt_coalesced : coalesce_layout option;
+  mt_capabilities : Ir.Backend_intf.codegen_capabilities;
+  mt_is_gpu : bool;
+  mt_is_cpu : bool;
+  mt_limits : Ir.Backend_intf.hardware_limits;
+  mt_cpu_companions : string option Lazy.t;
+  mt_epilogue_cell_updates : int option Lazy.t;
+  mt_shared_target : int list;
+  mt_fused : bool;
+  mt_base_params : sketch_params;
+}
+
+(* Every leaf is judged against the device's launch caps before it becomes a candidate
+   (gh-ocannl-709), through the same {!Schedule.launch_geometry_excess} the pre-driver gate consults
+   — so the refutation carries the gate's own sentence, and a search records WHY a geometry is
+   unreachable on this device instead of paying a compile to be told. One hook rather than a
+   predicate per pipeline: a pipeline added to this family is filtered by construction, as long as
+   [matmul_launch_geometry] can predict its geometry. *)
+let matmul_leaf (ctx : matmul_tree_ctx) p =
+  match launch_geometry_refutation ~limits:ctx.mt_limits (matmul_launch_geometry ctx.mt_site p) with
+  | Some witness -> Sspace.Refuted witness
+  | None -> Sspace.Child (lazy (Sspace.Leaf p))
+
+(* The GPU scalar blocktile geometries [(bm, bn, bk, tm, tn)]. The family's own menu keeps its
+   k-tile at 8 or 16: on an uncoalesced multi-axis contraction the tile is judged against the
+   innermost extent alone, one head. The contraction-coalesced site (gh-ocannl-1279) contracts over
+   one merged k, so its menu is a bounded K menu instead: depths 256 down to 32 — 256 being
+   gpt2_mini's whole [h * e], one k-block per output tile — over three block shapes, deepest first:
+   a 16x16 tile of 2x2 register tiles and a 32x32 tile of 4x4 ones (64 threads each), and a 64x64
+   tile of 4x4 ones (256 threads), the block the uncoalesced family's CUDA winner uses
+   (gh-ocannl-1459). The usual judgments below bound it: the staged tiles' workgroup-memory floor
+   (in f32, 16x16x256 needs 32 KiB, exactly Metal's threadgroup limit, 32x32x256 twice that; the
+   64x64 block needs 32 KiB at depth 64, so CUDA's 48 KiB admits it at 64 and 32, HIP's 64 KiB at
+   128 too, Metal's 32 KiB at 64 exactly), the thread cap, pad composition and pad waste, and the
+   launch caps at the leaf. The shallow 8/16 depths are not repeated here: over a merged k they are
+   the family's own tiles of the uncoalesced site, already seeded beside this branch. *)
+let matmul_gpu_blocktile_child (ctx : matmul_tree_ctx) ~(batch : batch_layout) : family_child =
+  let site = ctx.mt_site in
+  let limits = ctx.mt_limits in
+  let blocktile_geometries () =
+    match ctx.mt_coalesced with
+    | Some Coalesce_contraction ->
+        List.concat_map coalesced_k_depths ~f:(fun bk ->
+            [ (16, 16, bk, 2, 2); (32, 32, bk, 4, 4); (64, 64, bk, 4, 4) ])
+    | Some Coalesce_columns | None ->
+        [
+          (64, 64, 8, 4, 4);
+          (32, 32, 8, 4, 4);
+          (16, 16, 8, 4, 4);
+          (32, 32, 16, 2, 2);
+          (16, 16, 8, 2, 2);
+        ]
+  in
+  let a_prec = operand_prec site site.m_a in
+  let b_prec = operand_prec site site.m_b in
+  subt (fun () ->
+      (* The menu's pad waste is judged relative to its least-padded proposed geometry
+         (gh-ocannl-740, [judge_pad_waste]); a dividing geometry has ratio 1. *)
+      decided_choice
+      @@ judge_pad_waste
+           (List.map (blocktile_geometries ()) ~f:(fun (bm, bn, bk, tm, tn) ->
+                let wg_threads = if tm > 0 && tn > 0 then bm / tm * (bn / tn) else 1 in
+                let staged_bytes ~no_bank_pad =
+                  Sched.kernel_workgroup_bytes ~capabilities:ctx.mt_capabilities
+                    ~workgroup_threads:wg_threads
+                    ~arrays:
+                      [
+                        bm
+                        * gpu_stage_padded_minor ~prec:a_prec ~no_bank_pad bk
+                        * Ir.Ops.prec_in_bytes a_prec;
+                        bk
+                        * gpu_stage_padded_minor ~prec:b_prec ~no_bank_pad bn
+                        * Ir.Ops.prec_in_bytes b_prec;
+                      ]
+                    ~mma_triples:[]
+                in
+                ( Family_decision.Geometry
+                    (Gpu_blocktile { g_bm = bm; g_bn = bn; g_bk = bk; g_tm = tm; g_tn = tn }),
+                  site_pad_axes site ~bm ~bn ~bk,
+                  refute_unless
+                    ((* Pad composition (gh-ocannl-730): [gpu_sketch_schedule] stages both operands
+                        through zero-fringe workgroup tiles at every geometry, so the block extents
+                        pad rather than gate — the tensorized family's gh-ocannl-485 argument,
+                        measured on this pipeline. The REGISTER split is not padded: [tm]/[tn] still
+                        divide their block tiles. *)
+                     (if pad_composition_ok ~n_staged:(if bk > 0 then 2 else 0) ~n_operands:2 then
+                        []
+                      else
+                        [
+                          ndiv "bm" bm ~into:"m" site.m_ni;
+                          ndiv "bn" bn ~into:"n" site.m_nj;
+                          ndiv_k site "bk" bk;
+                        ])
+                    @ [ ndiv "tm" tm ~into:"bm" bm; ndiv "tn" tn ~into:"bn" bn ]
+                    @ k_menu_gate ~coalesced:ctx.mt_coalesced site bk
+                    (* The launch size is statically known — two Workgroup dimensions of [bm/tm] and
+                       [bn/tn] threads — so a known thread cap refutes pre-compile what
+                       [Schedule.check_hardware_limits_classified] would reject per candidate;
+                       likewise the two [shared] operand stages' workgroup-memory floor. *)
+                    @ (match limits.Ir.Backend_intf.max_threads_per_workgroup with
+                      | Some cap when tm > 0 && tn > 0 && bm / tm * (bn / tn) > cap ->
+                          [
+                            ( false,
+                              Printf.sprintf
+                                "block tile launches %d threads per workgroup (bm/tm * bn/tn), \
+                                 exceeding the %d-thread limit"
+                                (bm / tm * (bn / tn))
+                                cap );
+                          ]
+                      | _ -> [])
+                    @
+                    (* Charged as the gate charges them, each tile rounded to the backend's
+                       allocation granule (gh-ocannl-1330); no tile-MMA scope here. Unpadded tiles
+                       decide admissibility so limits like Metal's 32 KiB keep admitting exact-fit
+                       geometries ([sk_no_bank_pad = true] when padded tiles exceed [cap],
+                       gh-ocannl-1842). *)
+                    let staged = staged_bytes ~no_bank_pad:true in
+                    match limits.Ir.Backend_intf.max_workgroup_memory_bytes with
+                    | Some cap when staged > cap ->
+                        [
+                          ( false,
+                            Printf.sprintf
+                              "staged operand tiles need %d bytes of workgroup memory, exceeding \
+                               the %d-byte limit"
+                              staged cap );
+                        ]
+                    | _ -> [])
+                    (fun () ->
+                      let unpadded = staged_bytes ~no_bank_pad:true in
+                      let padded = staged_bytes ~no_bank_pad:false in
+                      let exceeds_cap =
+                        Option.exists limits.Ir.Backend_intf.max_workgroup_memory_bytes
+                          ~f:(fun cap -> padded > cap)
+                      in
+                      let params ~sk_no_bank_pad =
+                        {
+                          ctx.mt_base_params with
+                          sk_gpu = true;
+                          sk_bm = bm;
+                          sk_bn = bn;
+                          sk_bk = bk;
+                          sk_tm = tm;
+                          sk_tn = tn;
+                          sk_batch_grid = batch_grid_of batch;
+                          sk_batch_inner = batch_inner_of batch;
+                          sk_no_bank_pad;
+                        }
+                      in
+                      if exceeds_cap then matmul_leaf ctx (params ~sk_no_bank_pad:true)
+                      else
+                        let sat_mul a b =
+                          if a <= 0 || b <= 0 then 0
+                          else if a > Int.max_value / b then Int.max_value
+                          else a * b
+                        in
+                        let base_blocks =
+                          sat_mul (blocks_of site.m_ni bm) (blocks_of site.m_nj bn)
+                        in
+                        let grid_blocks =
+                          match batch with
+                          | `Serial -> base_blocks
+                          | `Grid | `Grid_inner ->
+                              List.fold (matmul_batch_loops site) ~init:base_blocks
+                                ~f:(fun acc (_, n) -> sat_mul acc (Int.max 1 n))
+                        in
+                        if
+                          bank_pad_drops_residency_tier ~limits ~grid_blocks ~wg_threads
+                            ~unpadded_bytes:unpadded ~padded_bytes:padded
+                        then
+                          subt (fun () ->
+                              decided_choice
+                                [
+                                  ( Family_decision.Twin `Plain,
+                                    matmul_leaf ctx (params ~sk_no_bank_pad:false) );
+                                  ( Family_decision.Twin `No_bank_pad,
+                                    matmul_leaf ctx (params ~sk_no_bank_pad:true) );
+                                ])
+                        else matmul_leaf ctx (params ~sk_no_bank_pad:false)) ))))
+
+(* Hoisted vs in-kernel packing stays a measured choice (gh-ocannl-470): when a constant operand can
+   be packed at link time, propose each tiling in both flavors. The packing level sits ABOVE its
+   geometries: the flat enumeration emitted all in-kernel tilings before the hoisted twins.
+
+   The divisibility gate is kept by MEASUREMENT, not by necessity (gh-ocannl-741). Both operands are
+   staged through zero-fringe tiles ([shared = false] changes only where the tile lives), so
+   [pad_composition_ok] holds and a [pad_to] triple would be sound: padded candidates match the
+   serial reference bitwise and cost no more than their dividing control. But on cc the family loses
+   to the CPU tensorized family even where it divides (attention's out projection at head_dim 16:
+   18.0 ms vs 13.5 ms on an M-series Mac, 21.2 ms vs 17.3 ms on AVX2), and so at the sites padding
+   would add too (head_dim 12, padded: 16.1 vs 13.1 ms and 20.8 vs 16.9 ms), so the padded leaves
+   would only lengthen the search. Revisit if this family starts winning where it divides. *)
+let matmul_cpu_blocktile_child (ctx : matmul_tree_ctx) : family_child =
+  let site = ctx.mt_site in
+  let geoms hoist =
+    decided_choice
+      (List.map [ 16; 8 ] ~f:(fun b ->
+           ( Family_decision.Geometry (Cpu_blocktile b),
+             refute_unless
+               [ ndiv "b" b ~into:"m" site.m_ni; ndiv "b" b ~into:"n" site.m_nj; ndiv_k site "b" b ]
+               (fun () ->
+                 matmul_leaf ctx
+                   { ctx.mt_base_params with sk_bm = b; sk_bn = b; sk_bk = b; sk_hoist = hoist }) )))
+  in
+  subt (fun () ->
+      decided_choice
+        [
+          (Family_decision.Packing `In_kernel, subt (fun () -> geoms false));
+          ( Family_decision.Packing `Hoisted,
+            if site_hoistable site site.m_a || site_hoistable site site.m_b then
+              subt (fun () -> geoms true)
+            else
+              Sspace.Refuted
+                (if hoistable site.m_a then strided_row_link_time_witness site
+                 else
+                   "hoisted packing needs a host-init-backed constant operand; neither operand is \
+                    one") );
+        ])
+
+let matmul_blocktile_child (ctx : matmul_tree_ctx) ~(batch : batch_layout) : family_child =
+  if ctx.mt_is_gpu then matmul_gpu_blocktile_child ctx ~batch
+  else if ctx.mt_is_cpu then matmul_cpu_blocktile_child ctx
+  else Sspace.Refuted "backend kind seeds no scalar blocktile pipeline"
+
+(* gh-ocannl-514 phase 5: the staged tile-size lattice beyond the curated menu — every
+   intrinsic-tile multiple of bm crossed with every staged (> 0) multiple of bk, bn pinned at the
+   lane width like the curated staged seeds. Boxes are judged at their most favorable corner
+   (smallest tiles) against the workgroup-memory floor; the certain staging traffic of a box's
+   completions makes the search bound non-uniform across the family ([sketch_path_traffic_floor]).
+   Excluded so the tuner's seed list ([leaves]) stays the curated menu; the model-argmin driver
+   lifts it under config [model_default_geometry_lattice]. Curated staged pairs reappear as lattice
+   singletons — the search may re-score them, it never re-times anything. *)
+let matmul_gpu_mma_lattice (ctx : matmul_tree_ctx) ~w ~tile:(tm_t, tn_t, tk_t) ~staged_tiles_exceed
+    ~wide_scope_ok ~wide_scope_witness ~gpu_mma_params : family_child =
+  let site = ctx.mt_site in
+  let scope_of_bk bk = matmul_mma_scope site ~bk in
+  if site.m_ni / tm_t = 0 || site.m_nk / tk_t = 0 then
+    Sspace.Refuted
+      (Printf.sprintf "no staged lattice: m=%d or %s is below one intrinsic tile (%dx%d)" site.m_ni
+         (k_extent_label site) tm_t tk_t)
+  else if w % tn_t <> 0 then
+    (* The lattice pins bn at the lane width like the curated staged seeds, so the intrinsic column
+       tile must divide it — the curated menu checks this per entry ([nmul "bn"]); here it refutes
+       the whole branch. *)
+    Sspace.Refuted
+      (Printf.sprintf
+         "lattice pins bn at the lane width %d, which is not a multiple of the intrinsic tile n=%d"
+         w tn_t)
+  else
+    Sspace.Excluded
+      {
+        policy = Geometry_lattice;
+        witness = geometry_lattice_witness;
+        payload =
+          lazy
+            (Sspace.Child
+               (lazy
+                 (* The axis menus materialize only here, inside the exclusion's lazy payload: their
+                    lengths are m and k over the intrinsic tile, so an un-lifted tree — every
+                    ordinary autotuning run — must not pay for them (Codex P2 on PR #327). *)
+                 (let mults t ~upto = List.init (upto / t) ~f:(fun i -> (i + 1) * t) in
+                  let bms = Array.of_list (mults tm_t ~upto:site.m_ni) in
+                  let bks = Array.of_list (mults tk_t ~upto:site.m_nk) in
+                  interval_axis ~axis:`Bm ~values:bms
+                    ~box_verdict:(fun bm_lo bm_hi ->
+                      staged_tiles_exceed ~masked_fragment:(bm_lo = bm_hi) ~bm:bm_lo ~bn:w
+                        ~bk:bks.(0) ~depth:1)
+                    ~singleton:(fun bm ->
+                      Sspace.Child
+                        (lazy
+                          (interval_axis ~axis:`Bk ~values:bks
+                             ~box_verdict:(fun bk_lo _bk_hi ->
+                               staged_tiles_exceed ~masked_fragment:true ~bm ~bn:w ~bk:bk_lo
+                                 ~depth:1)
+                             ~singleton:(fun bk ->
+                               if not (wide_scope_ok (scope_of_bk bk)) then
+                                 Sspace.Refuted (wide_scope_witness (scope_of_bk bk))
+                               else matmul_leaf ctx (gpu_mma_params ~bm ~bn:w ~bk))))))));
+      }
+
+let matmul_gpu_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout)
+    ~(mma : Ir.Backend_intf.mma_capability) ~a_prec ~b_prec ~d_prec : family_child =
+  let site = ctx.mt_site in
+  let limits = ctx.mt_limits in
+  let w = mma.Ir.Backend_intf.mma_simd_width in
+  match mma_tile_for_precisions mma ~a_prec ~b_prec ~d_prec with
+  | None ->
+      (* [tensorized_capability_refutation] refuted this triple before calling here. *)
+      assert false
+  | Some ((tm_t, tn_t, tk_t) as tile) ->
+      (* [bn = w] keeps the zeroing's column grid blocks aligned with [j]'s (see
+         [gpu_mma_sketch_schedule]); [bk = 0] = unstaged full-K block. Staged seeds ([bk > 0]) no
+         longer require the extents to be block multiples: the builder pads the non-multiple axes
+         and [Tensorize] masks the edges (gh-ocannl-485) — block sizes must still be intrinsic-tile
+         multiples. Unstaged seeds read the operands in place, so a pad cannot be absorbed and the
+         full divisibility gates remain. *)
+      (* The swizzled layout the emission can read for these formats, if any, and the tile extents
+         it needs (gh-ocannl-481 item 3, D3): [Swizzle_b128] permutes whole 16-byte units, so each
+         staged tile's minor extent — [bk] elements of A, [bn] of B — must span a power-of-two count
+         > 1 of them. Judged here rather than left to raise inside [Schedule.apply]: an inapplicable
+         twin is refuted with its witness, not merely failed. *)
+      let staged_layout = mma_staged_layout_for_precisions mma ~a_prec ~b_prec ~d_prec in
+      let scope_of_bk bk = matmul_mma_scope site ~bk in
+      let scope_name = function
+        | Ir.Backend_intf.Mma_per_statement -> "per-statement"
+        | Ir.Backend_intf.Mma_fragment_scope -> "persistent-fragment"
+      in
+      let wide_scope_ok scope = not (wide_acc_withholds mma ~scope ~d_prec) in
+      let wide_scope_witness scope =
+        Printf.sprintf
+          "%s accumulator in the %s emission scope, which the backend does not advertise"
+          (Option.value ~default:"The wide policy requires a wide"
+             (wide_acc_withholding mma ~scope ~d_prec))
+          (scope_name scope)
+      in
+      let b128_units_ok prec extent =
+        let bytes = extent * Ir.Ops.prec_in_bytes prec in
+        bytes % 16 = 0
+        &&
+        let units = bytes / 16 in
+        units > 1 && units land (units - 1) = 0
+      in
+      let nmul what c ~of_ n =
+        ( c % n = 0,
+          Printf.sprintf "%s=%d is not a multiple of the intrinsic tile %s=%d" what c of_ n )
+      in
+      (* A sound workgroup-memory floor for every geometry: any completion allocates at least the
+         cooperative operand tiles of a staged geometry ([bm x bk] of A, [bk x bn] of B),
+         [depth]-fold under software pipelining, the per-kernel tile-MMA scratch of the site's
+         triple, which staged and unstaged completions' [Tile_mma] alike carry (gh-ocannl-1530: an
+         unstaged geometry was not judged at all), and in the fused flavor the shared copy of the
+         fusion target ([mt_shared_target]) — other shared allocations only add. Exceeding the
+         advertised limit refutes every completion below the child pre-compile, where
+         [Schedule.check_hardware_limits_classified] would otherwise reject it one candidate compile
+         at a time. [None]/unknown limit refutes nothing. *)
+      let staged_tiles_exceed ?(masked_fragment = true) ~bm ~bn ~bk ~depth () =
+        let staged_dims = if bk > 0 then Some (bm, bn, bk) else None in
+        let masked_fragment = masked_fragment && bk > 0 && matmul_acc_masked site ~bm ~bn in
+        gpu_mma_workgroup_memory_witness ~limits ~capabilities:ctx.mt_capabilities
+          ~workgroup_threads:w ~a_prec ~b_prec ~d_prec ~shared_target:ctx.mt_shared_target
+          ~staged_dims ~masked_fragment ~depth
+          ~format_witness:(fun ~staged ~bytes ~depth ~scratch ~masked_arrays ~shared_target ~cap ->
+            Printf.sprintf
+              "%s need %d bytes of workgroup memory%s%s%s%s, exceeding the %d-byte limit"
+              (if staged then "staged operand tiles" else "the unstaged tile-MMA kernel")
+              bytes
+              (if depth > 1 then Printf.sprintf " at pipeline depth %d" depth else "")
+              (if scratch > 0 then Printf.sprintf " (%d of them tile-MMA scratch)" scratch else "")
+              (match masked_arrays with
+              | [ f ] -> Printf.sprintf " (with the %d-byte pad-masked accumulator fragment)" f
+              | _ -> "")
+              (match shared_target with
+              | [ t ] -> Printf.sprintf " (with the %d-byte shared fusion target)" t
+              | _ -> "")
+              cap)
+      in
+      let gpu_mma_params ~bm ~bn ~bk =
+        {
+          ctx.mt_base_params with
+          sk_gpu = true;
+          sk_mma = true;
+          sk_simd = w;
+          sk_bm = bm;
+          sk_bn = bn;
+          sk_bk = bk;
+          sk_batch_grid = batch_grid_of batch;
+          sk_batch_inner = batch_inner_of batch;
+        }
+      in
+      (* The curated geometries [(bm, bn, bk)]; [bk = 0] is the unstaged full-K block. On the
+         contraction-coalesced site (gh-ocannl-1459) the menu is a staged K menu like the scalar one
+         ([blocktile_geometries]): depths 256 down to 32 over the two row blocks, deepest first,
+         bounded by the same judgments (the staged-tile floor, [k_menu_gate], pad composition and
+         waste). No unstaged geometry: it would read the operands in place through their flattened
+         [Sub_axis] address, which [Tensorize] declines; staging normalizes them into dense
+         cooperative tiles first, and the accumulator is the site's own, uncoalesced. *)
+      let mma_geometries () =
+        match ctx.mt_coalesced with
+        | Some Coalesce_contraction ->
+            List.concat_map coalesced_k_depths ~f:(fun bk -> [ (16, w, bk); (32, w, bk) ])
+        | Some Coalesce_columns | None ->
+            [ (16, w, 0); (32, w, 0); (16, w, 32); (32, w, 32); (32, w, 16) ]
+      in
+      let lattice_child =
+        matmul_gpu_mma_lattice ctx ~w ~tile
+          ~staged_tiles_exceed:(fun ~masked_fragment ~bm ~bn ~bk ~depth ->
+            staged_tiles_exceed ~masked_fragment ~bm ~bn ~bk ~depth ())
+          ~wide_scope_ok ~wide_scope_witness ~gpu_mma_params
+      in
+      subt (fun () ->
+          decided_choice
+            ((* The curated menu's pad waste is judged relative to its least-padded proposed
+                geometry (gh-ocannl-740, [judge_pad_waste]), above the twins: a geometry not worth
+                one compile is not worth its twins'. An unstaged geometry divides by the gates
+                below, so its ratio is 1. The lattice is already excluded wholesale. *)
+             judge_pad_waste
+               (List.map (mma_geometries ()) ~f:(fun (bm, bn, bk) ->
+                    ( Family_decision.Geometry
+                        (Gpu_mma { g_bm = bm; g_bn = bn; g_bk = bk; g_tm = 0; g_tn = 0 }),
+                      site_pad_axes site ~bm ~bn ~bk,
+                      refute_unless
+                        ([
+                           nmul "bm" bm ~of_:"m" tm_t;
+                           nmul "bn" bn ~of_:"n" tn_t;
+                           (wide_scope_ok (scope_of_bk bk), wide_scope_witness (scope_of_bk bk));
+                         ]
+                        @ (match staged_tiles_exceed ~bm ~bn ~bk ~depth:1 () with
+                          | Some w -> [ (false, w) ]
+                          | None -> [])
+                        @
+                        if bk = 0 then
+                          [
+                            ( not (reads_rounded site),
+                              "an operand is read rounded: an unstaged GPU tile reads both \
+                               operands in place, without a load nest to round them" );
+                            ( site.m_row_stride = 1,
+                              strided_row_in_place_witness site ~what:"an unstaged full-K block" );
+                            ndiv "bm" bm ~into:"m" site.m_ni;
+                            ndiv "bn" bn ~into:"n" site.m_nj;
+                            ( site.m_nk % tk_t = 0,
+                              Printf.sprintf
+                                "unstaged full-K block: %s is not a multiple of the intrinsic tile \
+                                 k=%d"
+                                (k_extent_label site) tk_t );
+                          ]
+                        else
+                          nmul "bk" bk ~of_:"k" tk_t
+                          :: k_menu_gate ~coalesced:ctx.mt_coalesced site bk)
+                        (fun () ->
+                          let base = gpu_mma_params ~bm ~bn ~bk in
+                          (* The twins level (per staged geometry): the swizzled layout and the
+                             pipelined depths, each measured against the shared plain sibling — see
+                             the field docs on [sk_swizzle]/[sk_depth]. Unstaged geometries have no
+                             cooperative copy, so the twin choices do not arise at all; ineligible
+                             staged twins are refuted (emission constraint) or excluded
+                             (measured-cost policy) with their witnesses (gh-ocannl-481 item 3 D3;
+                             Codex P2 on PRs #303 and #317). *)
+                          let swizzle_twins =
+                            match staged_layout with
+                            | None -> []
+                            | Some LL.Swizzle_elem -> []
+                            | Some LL.Swizzle_b128 when bk = 0 -> []
+                            | Some LL.Swizzle_b128 ->
+                                [
+                                  ( Family_decision.Twin `Swizzled,
+                                    if b128_units_ok a_prec bk && b128_units_ok b_prec bn then
+                                      matmul_leaf ctx
+                                        { base with sk_swizzle = Some LL.Swizzle_b128 }
+                                    else
+                                      Sspace.Refuted
+                                        "Swizzle_b128 permutes whole 16-byte units: each staged \
+                                         tile's minor extent must span a power-of-two count > 1 of \
+                                         them" );
+                                ]
+                          in
+                          let depth_twins =
+                            if List.is_empty mma.Ir.Backend_intf.mma_pipeline_depths || bk = 0 then
+                              []
+                            else
+                              judge_depth_twins
+                                ~memory_witness:(fun ~depth ->
+                                  staged_tiles_exceed ~bm ~bn ~bk ~depth ())
+                                ~a_prec ~b_prec
+                                ~extra_exclusion:(fun () ->
+                                  (* The stages rotate on the inner K block. An outer reduction can
+                                     keep the accumulator live even when this rotor makes just one
+                                     trip. *)
+                                  if
+                                    (not (inner_k_blocks_repeat site ~bk))
+                                    && gpu_mma_padded site ~bm ~bn ~bk
+                                  then
+                                    Some
+                                      ( No_prefetch_iteration,
+                                        "padded geometry with a single inner K block: no next \
+                                         staging iteration to prefetch" )
+                                  else None)
+                                ~async_floor_witness:
+                                  "below the async arms' 4-byte element floor: only the \
+                                   synchronous form would render — the occupancy cost phase 1 \
+                                   measured, with no overlap to buy back (Codex P2 on PR #317)"
+                                ~refute_twin_before_exclude:false
+                                ~mk_twin:(fun d -> matmul_leaf ctx { base with sk_depth = d })
+                                mma.Ir.Backend_intf.mma_pipeline_depths
+                          in
+                          subt (fun () ->
+                              decided_choice
+                                ((Family_decision.Twin `Plain, matmul_leaf ctx base)
+                                 :: swizzle_twins
+                                @ depth_twins))) )))
+            @ [ (Family_decision.Geometry Lattice, lattice_child) ]))
+
+(* Whole-triple [Tile_mma] reads both operands in place over the full column extent: the stored B
+   orientation and [n = m_nj] reach the renderer as-is. *)
+let matmul_cpu_mma_whole_child (ctx : matmul_tree_ctx) ~lanes ~lanes_fit ~tb_in_place ~leaf :
+    family_child =
+  let site = ctx.mt_site in
+  let whole () =
+    decided_choice
+      (List.map [ 0; 64; 16 ] ~f:(fun bm ->
+           ( Family_decision.Row_block bm,
+             refute_unless
+               ([
+                  ( bm = 0 || divides bm site.m_ni,
+                    Printf.sprintf "bm=%d does not divide m=%d" bm site.m_ni );
+                ]
+               (* [bm > 0] splits the rows into pool-rendered Grid blocks — which needs at least two
+                  of them, or the Grid loop renders serially under a Grid label, like the packed
+                  shapes' guard. *)
+               @ (if bm > 0 && blocks_of site.m_ni bm < 2 then
+                    [
+                      ( false,
+                        Printf.sprintf "bm=%d gives %d row block(s); a Grid split needs at least 2"
+                          bm (blocks_of site.m_ni bm) );
+                    ]
+                  else [])
+               @
+               match (bm > 0, Lazy.force cpu_grid_rendering_disabled) with
+               | true, Some w -> [ (false, w) ]
+               | _ -> [])
+               (fun () -> leaf { ctx.mt_base_params with sk_mma = true; sk_bm = bm }) )))
+  in
+  refute_unless
+    [
+      (site.m_row_stride = 1, strided_row_in_place_witness site ~what:"the whole-triple form");
+      ( not (reads_rounded site),
+        "an operand is read rounded: only a pack's load nest can round it, and the whole-triple \
+         form reads both in place" );
+      ( not tb_in_place,
+        "stored B is transposed: whole-triple reads B in place, which the register tiling \
+         statically declines" );
+      ( lanes_fit site.m_nj,
+        Printf.sprintf "column extent n=%d is below one vector of lanes (%d)" site.m_nj lanes );
+    ]
+    (fun () ->
+      match site.m_tb with
+      | None ->
+          (* Per [m_tb]'s own contract, [None] means no role symbol occupies B's minor axis —
+             in-place reads inherit that layout and Tensorize's role check rejects every one of them
+             at candidate compile, deterministically. The packed forms stay available: a packing
+             Stage normalizes the layout. *)
+          Sspace.Refuted
+            "stored B has no role symbol on its minor axis: whole-triple reads B in place and \
+             cannot satisfy Tensorize's role check"
+      | Some _ ->
+          (* Every [bm] of the form keeps the [Workgroup] lane at [m_nj] beside its companions,
+             which take their per-nest geometry — valid on the fork-join model (gh-ocannl-1843) —
+             and the exclusion is the form's. *)
+          cpu_companion_exclusion ~what:"the whole-triple form's Workgroup lane"
+            (Lazy.force ctx.mt_cpu_companions) (fun () -> subt (fun () -> whole ())))
+
+(* Per-chunk privatized-bytes floor for the CPU packed Grid shapes ([C_syntax]'s
+   [per_chunk_private_bytes_cap], config [cc_grid_private_bytes_cap]): the known per-chunk locals of
+   a shape's row-block [Grid] body exceeding the cap make [parallel_grid_safe] decline the Grid
+   rendering — the candidate would be timed serially under a Grid label. The known locals are the
+   shape's in-kernel packed tiles ([tiles]) plus, under a grid-outermost shape, the [bm x bn]
+   accumulator fragment its contraction mints inside that body — by the loop order or the pad masks
+   ([cpu_pack_fragment_bytes], gh-ocannl-1793, gh-ocannl-1706) — the renderer's
+   [Grid_private_over_cap] sums the same locals ([cpu_pack_grid_chunk_bytes]; the plain [grid]
+   shape's pad-masked statement-site tile included, gh-ocannl-1856, which
+   test/operations/autotune_grid_record pins equal to the renderer's record). Other per-chunk locals
+   could still trip the cap at render; passing here is necessary, not sufficient (the routine's Grid
+   census and the decline diagnostics cover the rest). The renderer's own resolved cap, so the two
+   cannot disagree about it. *)
+let cpu_pack_over_chunk_cap site ~prec_bytes ~chunk_cap ~shape ~what p =
+  let tiles = cpu_pack_grid_chunk_tiles site ~shape ~prec_bytes p in
+  let bytes = cpu_pack_grid_chunk_bytes site ~shape ~prec_bytes p in
+  let fragment = bytes - tiles in
+  if bytes > chunk_cap then
+    let fragment_what () =
+      Printf.sprintf "the contracted %dx%d accumulator fragment" p.sk_bm
+        (if p.sk_bn = 0 then site.m_nj else p.sk_bn)
+    in
+    let what =
+      if fragment = 0 then Printf.sprintf "%s (%d bytes)" what bytes
+      else if tiles = 0 then Printf.sprintf "%s (%d bytes)" (fragment_what ()) bytes
+      else
+        Printf.sprintf "%s plus %s (%d + %d = %d bytes)" what (fragment_what ()) tiles fragment
+          bytes
+    in
+    Some
+      (Printf.sprintf
+         "%s exceeds the per-chunk privatization cap (%d, config cc_grid_private_bytes_cap)" what
+         chunk_cap)
+  else None
+
+(* Shared geometry menu for the CPU packed shapes: pre-judges the vector-lane legality floor and the
+   256 KiB stack/cache-economy footprint threshold per [(bm, bn, bk)], plus whether extents divide
+   outright ([full_div]) for shapes that read an operand in place. *)
+let cpu_pack_geometry_menu (ctx : matmul_tree_ctx) ~prec ~prec_bytes ~lanes ~lanes_fit =
+  let site = ctx.mt_site in
+  let pack_prec =
+    (* Per-operand storage precs may differ (only the compute precs are uniform); the schedule
+       builder normalizes back to [None] per [Stage] whose source already stores at the compute
+       precision. *)
+    if
+      Ir.Ops.equal_prec prec (operand_prec site site.m_a)
+      && Ir.Ops.equal_prec prec (operand_prec site site.m_b)
+    then None
+    else Some prec
+  in
+  let tile_bytes_cap = 256 * 1024 in
+  List.map
+    [ (64, 0, 64); (64, 0, 256); (128, 128, 128); (64, 128, 256); (16, 0, 16) ]
+    ~f:(fun (bm, bn, bk) ->
+      let bn_eff = if bn = 0 then site.m_nj else bn in
+      let tiles_bytes = ((bm * bk) + (bk * bn_eff)) * prec_bytes in
+      let verdict =
+        (* The packed micro-kernel's column extent is the B~ panel width — a legality floor. The
+           footprint threshold is search economy (roughly the L2 residency the blocking aims for —
+           an oversized tile still compiles, and a hoisted panel is not even a stack array), so it
+           excludes rather than refutes: a driver may lift it. *)
+        if not (lanes_fit bn_eff) then
+          Some
+            (`Refute
+               (Printf.sprintf "B~ panel width %d is below one vector of lanes (%d)" bn_eff lanes))
+        else if tiles_bytes > tile_bytes_cap then
+          Some
+            (`Exclude
+               (Printf.sprintf
+                  "packed tiles (%d bytes) exceed the %d-byte stack/cache-economy threshold \
+                   (heuristic, not a compiler limit)"
+                  tiles_bytes tile_bytes_cap))
+        else None
+      in
+      let full_div =
+        divides bm site.m_ni && (bn = 0 || divides bn site.m_nj) && divides bk site.m_nk
+      in
+      ( Family_decision.Geometry (Cpu_packed { g_bm = bm; g_bn = bn; g_bk = bk; g_tm = 0; g_tn = 0 }),
+        {
+          ctx.mt_base_params with
+          sk_mma = true;
+          sk_bm = bm;
+          sk_bn = bn;
+          sk_bk = bk;
+          sk_pack_prec = pack_prec;
+        },
+        verdict,
+        full_div,
+        tiles_bytes ))
+
+(* Cache-blocked packed composition ([cpu_mma_pack_sketch_schedule]; [bk > 0] selects it): [bn = 0]
+   = unsplit column panel. The packed tiles are function-scope stack arrays, so their combined
+   footprint is capped — which is also roughly the L2 residency the blocking aims for. Non-multiple
+   extents no longer gate the packed composition (gh-ocannl-485): both operands pack through
+   zero-fringe tiles, so the builder pads the axes to the block sizes and [Tensorize] masks the
+   edges. Shapes that read an operand in place cannot absorb a pad, so each geometry carries whether
+   the extents divide outright ([full_div]) and those shapes refute non-dividing geometries. *)
+let matmul_cpu_mma_packed (ctx : matmul_tree_ctx) ~prec ~lanes ~lanes_fit ~leaf () : family_tree =
+  let site = ctx.mt_site in
+  (* Packed tiles are minted at the COMPUTE precision (gh-ocannl-575: the widening folds into the
+     packing copy), so the footprint caps are judged in its element size — an f32 panel over fp16
+     storage is twice the storage bytes, and a pure-fp16 panel on a native target is half the f32
+     one. *)
+  let prec_bytes = Ir.Ops.prec_in_bytes prec in
+  let menu = cpu_pack_geometry_menu ctx ~prec ~prec_bytes ~lanes ~lanes_fit in
+  (* What refutes every Grid shape whatever its geometry: a configuration that renders Grid loops
+     serially. *)
+  let grid_refutation = Lazy.force cpu_grid_rendering_disabled in
+  (* Beside companions every Grid shape is excluded alike ({!cpu_companion_exclusion}); the payload
+     is the shape's own judgment, where the companions take {!cpu_companion_geometry}. *)
+  let companion_excluded child =
+    cpu_companion_exclusion ~what:"the packed Grid shape's row-block loop"
+      (Lazy.force ctx.mt_cpu_companions)
+      child
+  in
+  (* The fused flavor's packed shapes that sink the row-block loop under the reduction-block loops
+     (gh-ocannl-1612): a geometry whose every fused completion [Fuse_epilogue] refuses on
+     exactly-once ({!cpu_pack_fused_partial_witness}) is not offered. The unfused flavor and the
+     grid-outermost shapes are untouched. *)
+  let fused_partial ~shape p (ok : unit -> family_child) : family_child =
+    match
+      if ctx.mt_fused then cpu_pack_fused_partial_witness site (with_packing_shape shape p)
+      else None
+    with
+    | Some w -> Sspace.Refuted w
+    | None -> ok ()
+  in
+  let grid_ok p = blocks_of site.m_ni p.sk_bm >= 2 in
+  let too_few_blocks p =
+    Printf.sprintf "bm=%d gives %d row block(s); a Grid split needs at least 2" p.sk_bm
+      (blocks_of site.m_ni p.sk_bm)
+  in
+  let chunk_cap = Lazy.force Ir.C_syntax.per_chunk_private_bytes_cap in
+  let over_chunk_cap = cpu_pack_over_chunk_cap site ~prec_bytes ~chunk_cap in
+  (* One packing shape's geometries: the shared menu judged per shape. The shape level sits ABOVE
+     the geometries, matching the flat enumeration's variant-major emission order. *)
+  let geoms ~f =
+    (* The shape's own judgment comes first (legality beats policy): a shape that reads an operand
+       in place refutes a non-dividing geometry outright, and the ones that stage both operands pad
+       it. Then the pad waste, judged per shape relative to its least-padded proposed geometry
+       (gh-ocannl-740, [judge_pad_waste]); a geometry the footprint threshold excludes is not
+       proposed, so it neither sets that minimum nor is judged against it. *)
+    decided_choice
+    @@ judge_pad_waste
+         (List.map menu ~f:(fun (label, p, verdict, full_div, tiles_bytes) ->
+              ( label,
+                site_pad_axes site ~bm:p.sk_bm ~bn:p.sk_bn ~bk:p.sk_bk,
+                match verdict with
+                | Some (`Refute w) -> Sspace.Refuted w
+                | Some (`Exclude witness) ->
+                    (* The payload re-judges the geometry under the shape with only the economy
+                       threshold lifted — it may still refute (block counts, per-chunk caps). *)
+                    Sspace.Excluded
+                      {
+                        policy = Packed_footprint;
+                        witness;
+                        payload = lazy (f p full_div tiles_bytes);
+                      }
+                | None -> f p full_div tiles_bytes )))
+  in
+  let any_hoistable = site_hoistable site site.m_a || site_hoistable site site.m_b in
+  let no_constant =
+    if hoistable site.m_a then strided_row_link_time_witness site
+    else "no host-init-backed constant operand to pack at link time"
+  in
+  (* See the flat enumeration's rationale, now attached to the shapes it judges: hoisted packing
+     (gh-ocannl-470) needs a constant operand; the hoisted-only Grid shape reads non-hoistable
+     operands in place (no pad absorption, and a transposed non-hoistable B statically declines the
+     register tiling); the mixed grid-outermost shape (gh-ocannl-473) exists exactly when one
+     operand is hoistable and the other is not; grid-outermost per-chunk re-packing (gh-ocannl-475)
+     is proposed only where no hoistable operand leaves a one-dispatch alternative, and its tiles
+     must fit the renderer's per-chunk privatization cap. Grid shapes need at least two row blocks
+     (c_syntax.ml [collect_parallel_grid]). *)
+  decided_choice
+    [
+      ( Family_decision.Packing_shape `Serial,
+        subt (fun () ->
+            geoms ~f:(fun p _ _ ->
+                fused_partial ~shape:`Serial p (fun () -> leaf (with_packing_shape `Serial p)))) );
+      ( Family_decision.Packing_shape `Hoisted,
+        if any_hoistable then
+          subt (fun () ->
+              geoms ~f:(fun p _ _ ->
+                  fused_partial ~shape:`Hoisted p (fun () -> leaf (with_packing_shape `Hoisted p))))
+        else Sspace.Refuted no_constant );
+      ( Family_decision.Packing_shape `Hoisted_grid,
+        if not any_hoistable then Sspace.Refuted no_constant
+        else if Option.is_some grid_refutation then
+          Sspace.Refuted (Option.value_exn grid_refutation)
+        else if site.m_row_stride > 1 then
+          (* A strided-row site's A is never [site_hoistable], so this shape omits its stage. *)
+          Sspace.Refuted (strided_row_in_place_witness site ~what:"the hoisted-grid shape")
+        else if
+          (Option.is_some site.m_a_round && not (site_hoistable site site.m_a))
+          || (Option.is_some site.m_b_round && not (site_hoistable site site.m_b))
+        then Sspace.Refuted "an operand is read rounded in place: this shape omits its pack"
+        else if
+          (* A non-hoistable B is read in place by this shape (its stage is omitted), so only the
+             clean untransposed orientation survives: transposed B statically declines the register
+             tiling, and [m_tb = None] means no role symbol occupies B's minor axis — Tensorize's
+             role check rejects every in-place read deterministically. *)
+          (not (site_hoistable site site.m_b))
+          && not (Option.value_map site.m_tb ~default:false ~f:not)
+        then
+          Sspace.Refuted
+            (match site.m_tb with
+            | Some true ->
+                "non-hoistable transposed B would be read in place, which the register tiling \
+                 statically declines"
+            | _ ->
+                "stored B has no role symbol on its minor axis: the hoisted-grid shape reads \
+                 non-hoistable B in place and cannot satisfy Tensorize's role check")
+        else
+          companion_excluded @@ fun () ->
+          subt (fun () ->
+              geoms ~f:(fun p full_div _ ->
+                  if not (full_div || (site_hoistable site site.m_a && site_hoistable site site.m_b))
+                  then
+                    Sspace.Refuted
+                      "extents do not divide the blocks: the non-hoistable operand is read in \
+                       place and cannot absorb the zero-fringe pad"
+                  else if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
+                  else
+                    (* No in-kernel tile: the hoisted panels live in the constant pool, and the rest
+                       is read in place. *)
+                    match over_chunk_cap ~shape:`Hoisted_grid ~what:"" p with
+                    | Some w -> Sspace.Refuted w
+                    | None -> leaf (with_packing_shape `Hoisted_grid p))) );
+      ( Family_decision.Packing_shape `Hoisted_grid_pack_rest,
+        if not any_hoistable then Sspace.Refuted no_constant
+        else if Option.is_some grid_refutation then
+          Sspace.Refuted (Option.value_exn grid_refutation)
+        else if site_hoistable site site.m_a && site_hoistable site site.m_b then
+          companion_excluded (fun () ->
+              Sspace.Excluded
+                {
+                  policy = Nothing_to_pack;
+                  witness =
+                    "both operands are hoistable: nothing is left to pack in-kernel, the shape \
+                     degenerates to hoisted-grid";
+                  payload =
+                    lazy
+                      (subt (fun () ->
+                           geoms ~f:(fun p _ _ ->
+                               if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
+                               else
+                                 match over_chunk_cap ~shape:`Hoisted_grid_pack_rest ~what:"" p with
+                                 | Some w -> Sspace.Refuted w
+                                 | None -> leaf (with_packing_shape `Hoisted_grid_pack_rest p))));
+                })
+        else
+          companion_excluded @@ fun () ->
+          subt (fun () ->
+              geoms ~f:(fun p _ _ ->
+                  (* The non-hoistable operand's in-kernel packing Stage lands inside the Grid body
+                     and privatizes per chunk ([cpu_pack_grid_chunk_tiles]). *)
+                  if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
+                  else
+                    match
+                      over_chunk_cap ~shape:`Hoisted_grid_pack_rest ~what:"per-chunk packed tile" p
+                    with
+                    | Some w -> Sspace.Refuted w
+                    | None -> leaf (with_packing_shape `Hoisted_grid_pack_rest p))) );
+      ( Family_decision.Packing_shape `Grid_pack_rest,
+        (* The builder hoists every hoistable source in the grid-outermost form regardless of
+           [sk_hoist], so only the non-hoistable tiles privatize per chunk — the cap judges exactly
+           those (on a no-hoistable site this is both tiles; on a lifted one-hoistable site, just
+           the in-kernel one: [cpu_pack_grid_chunk_tiles]). *)
+        let judged () =
+          geoms ~f:(fun p _ _ ->
+              if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
+              else
+                match over_chunk_cap ~shape:`Grid_pack_rest ~what:"per-chunk packed tiles" p with
+                | Some w -> Sspace.Refuted w
+                | None -> leaf (with_packing_shape `Grid_pack_rest p))
+        in
+        if Option.is_some grid_refutation then Sspace.Refuted (Option.value_exn grid_refutation)
+        else
+          companion_excluded @@ fun () ->
+          if any_hoistable then
+            Sspace.Excluded
+              {
+                policy = Hoisted_alternative;
+                witness =
+                  "a hoistable operand exists: the hoisted shapes cover the one-dispatch role \
+                   without per-chunk re-packing";
+                payload = lazy (subt judged);
+              }
+          else subt judged );
+      ( Family_decision.Packing_shape `Grid,
+        match grid_refutation with
+        | Some w -> Sspace.Refuted w
+        | None ->
+            companion_excluded @@ fun () ->
+            subt (fun () ->
+                geoms ~f:(fun p _ _ ->
+                    (* The per-row-block A~ tile privatizes per chunk; the read-only B~ panel is
+                       shared and does not count against the cap. The row blocks sit inside the
+                       reduction blocks, so no loop contracts the accumulator, but a padded row or
+                       column block forces a statement-site fragment inside the row-block body,
+                       which is weighed with it ([cpu_pack_grid_chunk_bytes]). *)
+                    if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
+                    else
+                      fused_partial ~shape:`Grid p @@ fun () ->
+                      match over_chunk_cap ~shape:`Grid ~what:"per-chunk privatized A~ tile" p with
+                      | Some w -> Sspace.Refuted w
+                      | None -> leaf (with_packing_shape `Grid p))) );
+    ]
+
+(* The register-tiled [Tile_mma] rendering needs no MMA units (cc's [limits.mma] is a token 1x1x1
+   capability). Statement rules the renderer checks per emission ([C_syntax.try_register_tile]) that
+   are already decidable here judge the branch (gh-ocannl-479): a candidate that statically must
+   render the scalar fallback refutes the family's tensorized promise — it would otherwise be timed,
+   and possibly crowned and cached, under a tensorized label, making "the tensorized candidate lost"
+   indistinguishable from "it never ran tensorized". Statically decidable: operand {e
+   compute}-precision uniformity and vector-capability (gh-ocannl-575: resolved through the same
+   [Numerics.cpu_compute_prec] the emission asks, so narrow storage computing in f32 seeds, and
+   pure-fp16 seeds exactly where the probe reports native arithmetic), the fused accumulation form,
+   the micro-kernel column extent vs. the vector lane count, and transposed-B storage for renderings
+   that read B {e in place} (a packing Stage normalizes the layout, so the packed flavors are
+   exempt). What is only knowable at emission (address spaces, footprint interactions with other
+   locals) is covered by the decline diagnostics and the [C_syntax.mma_census]. *)
+let matmul_cpu_mma_child (ctx : matmul_tree_ctx) ~d_prec : family_child =
+  let site = ctx.mt_site in
+  let limits = ctx.mt_limits in
+  (* The capability-level rules (vector file, lanes, compute-precision uniformity, routine logging)
+     were judged by [tensorized_capability_refutation] above; the site's own form and shape are
+     judged here. *)
+  let prec = cpu_register_tile_prec ~limits d_prec in
+  (* [lanes] is the widest the register file offers, which is what the decline messages quote;
+     whether a given extent can be tiled is [lanes_fit], which lets the renderer's per-extent
+     halving ({!Ir.Backend_intf.simd_lanes_for}) through instead of gating every extent on the
+     widest vector. *)
+  let lanes = limits.Ir.Backend_intf.simd_vector.bytes / max 1 (Ir.Ops.prec_in_bytes prec) in
+  let lanes_fit extent =
+    Option.is_some
+      (Ir.Backend_intf.simd_lanes_for ~vector_bytes:limits.Ir.Backend_intf.simd_vector.bytes
+         ~elt_bytes:(max 1 (Ir.Ops.prec_in_bytes prec))
+         ~extent)
+  in
+  let tb_in_place = Option.value site.m_tb ~default:false in
+  let reg_leaf =
+    make_register_tile_leaf ~limits ~comp_prec:prec ~leaf:(matmul_leaf ctx) ~dims:(fun p ->
+        ((if p.sk_bm = 0 then site.m_ni else p.sk_bm), if p.sk_bn = 0 then site.m_nj else p.sk_bn))
+  in
+  let leaf (p : sketch_params) =
+    let floor = Ir.C_syntax.grid_min_updates () in
+    let updates =
+      cpu_mma_grid_updates_bound
+        ?epilogue_cell_updates:(Lazy.force ctx.mt_epilogue_cell_updates)
+        site p ~cap:floor
+    in
+    if floor > 0 && updates < floor then
+      Sspace.Refuted
+        (Printf.sprintf
+           "site Grid launch has at most %d scalar updates, below cc_grid_min_updates=%d; %s"
+           updates floor
+           (if p.sk_epilogue then "this fused Grid launch would run serially"
+            else if p.sk_bk > 0 then "the Serial packed shape keeps this geometry"
+            else "the unsplit whole-triple shape stays serial"))
+    else reg_leaf p
+  in
+  refute_unless
+    [ (site.m_fma, "register tiling requires the fused accumulation form") ]
+    (fun () ->
+      let whole_child = matmul_cpu_mma_whole_child ctx ~lanes ~lanes_fit ~tb_in_place ~leaf in
+      subt (fun () ->
+          decided_choice
+            [
+              (Family_decision.Tensorized_form `Whole_triple, whole_child);
+              ( Family_decision.Tensorized_form `Packed,
+                subt (fun () -> matmul_cpu_mma_packed ctx ~prec ~lanes ~lanes_fit ~leaf ()) );
+            ]))
+
+let matmul_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout) : family_child =
+  let site = ctx.mt_site in
+  let a_prec = operand_prec site site.m_a in
+  let b_prec = operand_prec site site.m_b in
+  let d_prec = Lazy.force site.m_d.Ir.Tnode.storage_prec in
+  match
+    ( tensorized_capability_refutation ~is_gpu:ctx.mt_is_gpu ~is_cpu:ctx.mt_is_cpu
+        ~limits:ctx.mt_limits ~a_prec ~b_prec ~d_prec,
+      ctx.mt_is_gpu,
+      ctx.mt_limits.Ir.Backend_intf.mma )
+  with
+  | Some witness, _, _ -> Sspace.Refuted witness
+  | None, true, Some mma -> matmul_gpu_mma_child ctx ~batch ~mma ~a_prec ~b_prec ~d_prec
+  | None, _, _ when ctx.mt_is_cpu -> matmul_cpu_mma_child ctx ~d_prec
+  | None, _, _ ->
+      (* [tensorized_capability_refutation] refutes every other backend kind above. *)
+      assert false
+
 (* One epilogue-fusion flavor of the matmul family: the pipeline level and everything below it.
    [fused] selects the leaves' [sk_epilogue] and the flavor's own companion-coverage verdict
    ([coverage_witness], owned by {!matmul_family_tree} so that the flavors can share it), and the
@@ -3900,1088 +4907,21 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
   let precondition_guard child =
     match precondition_witness with Some w -> Sspace.Refuted w | None -> child
   in
-  let divides c n = c <= n && n % c = 0 in
-  (* Every leaf is judged against the device's launch caps before it becomes a candidate
-     (gh-ocannl-709), through the same {!Schedule.launch_geometry_excess} the pre-driver gate
-     consults — so the refutation carries the gate's own sentence, and a search records WHY a
-     geometry is unreachable on this device instead of paying a compile to be told. One hook rather
-     than a predicate per pipeline: a pipeline added to this family is filtered by construction, as
-     long as [matmul_launch_geometry] can predict its geometry. *)
-  let leaf p =
-    match launch_geometry_refutation ~limits (matmul_launch_geometry site p) with
-    | Some witness -> Sspace.Refuted witness
-    | None -> Sspace.Child (lazy (Sspace.Leaf p))
-  in
-  let choice children = decided_choice children in
-  (* [subt] defers subtree construction into the child's lazy: verdicts are decided at parent
-     construction (fathoming needs them without expansion), subtrees are not. *)
-  let subt t = Sspace.Child (lazy (t ())) in
-  (* The first failing conjunct is the witness: a refutation names the one constraint whose
-     violation already refutes every completion, not the whole gate. *)
-  let refute_unless (conds : (bool * string) list) (ok : unit -> family_child) : family_child =
-    match List.find conds ~f:(fun (c, _) -> not c) with
-    | Some (_, witness) -> Sspace.Refuted witness
-    | None -> ok ()
-  in
-  let ndiv what c ~into n =
-    (divides c n, Printf.sprintf "%s=%d does not divide %s=%d" what c into n)
-  in
-  (* The k-extent gate names what it actually compares against ([k_extent_label]). *)
-  let ndiv_k what c =
-    (divides c site.m_nk, Printf.sprintf "%s=%d does not divide %s" what c (k_extent_label site))
-  in
-  (* The axes a site geometry blocks, for its pad-waste judgment ([pad_waste_witness]); a 0 block is
-     an unsplit axis. *)
-  let site_pad_axes ~bm ~bn ~bk =
-    [ ("m", site.m_ni, bm); ("n", site.m_nj, bn); ("k", site.m_nk, bk) ]
-  in
-  let base_params =
+  let base_params = { default_sketch_params with sk_epilogue = fused } in
+  let ctx =
     {
-      sk_gpu = false;
-      sk_mma = false;
-      sk_simd = 0;
-      sk_bm = 0;
-      sk_bn = 0;
-      sk_bk = 0;
-      sk_tm = 0;
-      sk_tn = 0;
-      sk_hoist = false;
-      sk_grid = false;
-      sk_pack_rest = false;
-      sk_conv = false;
-      sk_epilogue = fused;
-      sk_swizzle = None;
-      sk_depth = 1;
-      sk_batch_grid = false;
-      sk_batch_inner = false;
-      sk_coalesce = None;
-      sk_pack_prec = None;
-      sk_tile = None;
-      sk_no_bank_pad = false;
+      mt_site = site;
+      mt_coalesced = coalesced;
+      mt_capabilities = capabilities;
+      mt_is_gpu = is_gpu;
+      mt_is_cpu = is_cpu;
+      mt_limits = limits;
+      mt_cpu_companions = cpu_companions;
+      mt_epilogue_cell_updates = epilogue_cell_updates;
+      mt_shared_target = shared_target;
+      mt_fused = fused;
+      mt_base_params = base_params;
     }
-  in
-  (* Both GPU pipeline branches are parameterized by the batch-geometry flavor (gh-ocannl-643):
-     [~batch] threads into their leaves' [sk_batch_grid] and [sk_batch_inner]. The CPU branches
-     ignore it — they are only ever built with [`Serial] (see [with_batch_twins] at the pipeline
-     level). *)
-  (* The GPU scalar blocktile geometries [(bm, bn, bk, tm, tn)]. The family's own menu keeps its
-     k-tile at 8 or 16: on an uncoalesced multi-axis contraction the tile is judged against the
-     innermost extent alone, one head. The contraction-coalesced site (gh-ocannl-1279) contracts
-     over one merged k, so its menu is a bounded K menu instead: depths 256 down to 32 — 256 being
-     gpt2_mini's whole [h * e], one k-block per output tile — over three block shapes, deepest
-     first: a 16x16 tile of 2x2 register tiles and a 32x32 tile of 4x4 ones (64 threads each), and
-     a 64x64 tile of 4x4 ones (256 threads), the block the uncoalesced family's CUDA winner uses
-     (gh-ocannl-1459). The usual judgments below bound it: the staged tiles' workgroup-memory floor
-     (in f32, 16x16x256 needs 32 KiB, exactly Metal's threadgroup limit, 32x32x256 twice that; the
-     64x64 block needs 32 KiB at depth 64, so CUDA's 48 KiB admits it at 64 and 32, HIP's 64 KiB at
-     128 too, Metal's 32 KiB at 64 exactly), the thread cap, pad composition and pad waste, and the
-     launch caps at the leaf. The shallow 8/16 depths are not repeated here: over a merged k they
-     are the family's own tiles of the uncoalesced site, already seeded beside this branch. *)
-  let coalesced_k_depths = [ 256; 128; 64; 32 ] in
-  let blocktile_geometries () =
-    match coalesced with
-    | Some Coalesce_contraction ->
-        List.concat_map coalesced_k_depths ~f:(fun bk ->
-            [ (16, 16, bk, 2, 2); (32, 32, bk, 4, 4); (64, 64, bk, 4, 4) ])
-    | Some Coalesce_columns | None ->
-        [
-          (64, 64, 8, 4, 4);
-          (32, 32, 8, 4, 4);
-          (16, 16, 8, 4, 4);
-          (32, 32, 16, 2, 2);
-          (16, 16, 8, 2, 2);
-        ]
-  in
-  (* A K-menu depth whose half already covers the merged extent in one block only adds zero fringe
-     (K = 120 tiled 256 deep is more than half padding; 128 holds it): the shallower depth is in the
-     menu. A depth just above K stays — K = 60 tiled 64 deep is one block with a 4-slot pad. The
-     family's own menu never meets this: its depths are at most 16, and smaller extents pad there by
-     design (gh-ocannl-730). *)
-  let k_menu_gate bk =
-    match coalesced with
-    | Some Coalesce_contraction ->
-        [
-          ( bk / 2 < site.m_nk,
-            Printf.sprintf
-              "bk=%d: half that depth already covers the coalesced contraction extent %s in one \
-               block (a deeper tile only pads)"
-              bk (k_extent_label site) );
-        ]
-    | Some Coalesce_columns | None -> []
-  in
-  let blocktile_child ~(batch : batch_layout) =
-    if is_gpu then
-      let a_prec = operand_prec site site.m_a in
-      let b_prec = operand_prec site site.m_b in
-      subt (fun () ->
-          (* The menu's pad waste is judged relative to its least-padded proposed geometry
-             (gh-ocannl-740, [judge_pad_waste]); a dividing geometry has ratio 1. *)
-          choice
-          @@ judge_pad_waste
-               (List.map (blocktile_geometries ()) ~f:(fun (bm, bn, bk, tm, tn) ->
-                    let wg_threads = if tm > 0 && tn > 0 then bm / tm * (bn / tn) else 1 in
-                    let staged_bytes ~no_bank_pad =
-                      Sched.kernel_workgroup_bytes ~capabilities ~workgroup_threads:wg_threads
-                        ~arrays:
-                          [
-                            bm
-                            * gpu_stage_padded_minor ~prec:a_prec ~no_bank_pad bk
-                            * Ir.Ops.prec_in_bytes a_prec;
-                            bk
-                            * gpu_stage_padded_minor ~prec:b_prec ~no_bank_pad bn
-                            * Ir.Ops.prec_in_bytes b_prec;
-                          ]
-                        ~mma_triples:[]
-                    in
-                    ( Family_decision.Geometry
-                        (Gpu_blocktile { g_bm = bm; g_bn = bn; g_bk = bk; g_tm = tm; g_tn = tn }),
-                      site_pad_axes ~bm ~bn ~bk,
-                      refute_unless
-                        ((* Pad composition (gh-ocannl-730): [gpu_sketch_schedule] stages both
-                            operands through zero-fringe workgroup tiles at every geometry, so the
-                            block extents pad rather than gate — the tensorized family's
-                            gh-ocannl-485 argument, measured on this pipeline. The REGISTER split is
-                            not padded: [tm]/[tn] still divide their block tiles. *)
-                         (if pad_composition_ok ~n_staged:(if bk > 0 then 2 else 0) ~n_operands:2
-                          then []
-                          else
-                            [
-                              ndiv "bm" bm ~into:"m" site.m_ni;
-                              ndiv "bn" bn ~into:"n" site.m_nj;
-                              ndiv_k "bk" bk;
-                            ])
-                        @ [ ndiv "tm" tm ~into:"bm" bm; ndiv "tn" tn ~into:"bn" bn ]
-                        @ k_menu_gate bk
-                        (* The launch size is statically known — two Workgroup dimensions of [bm/tm]
-                           and [bn/tn] threads — so a known thread cap refutes pre-compile what
-                           [Schedule.check_hardware_limits_classified] would reject per candidate;
-                           likewise the two [shared] operand stages' workgroup-memory floor. *)
-                        @ (match limits.Ir.Backend_intf.max_threads_per_workgroup with
-                          | Some cap when tm > 0 && tn > 0 && bm / tm * (bn / tn) > cap ->
-                              [
-                                ( false,
-                                  Printf.sprintf
-                                    "block tile launches %d threads per workgroup (bm/tm * bn/tn), \
-                                     exceeding the %d-thread limit"
-                                    (bm / tm * (bn / tn))
-                                    cap );
-                              ]
-                          | _ -> [])
-                        @
-                        (* Charged as the gate charges them, each tile rounded to the backend's
-                           allocation granule (gh-ocannl-1330); no tile-MMA scope here. Unpadded
-                           tiles decide admissibility so limits like Metal's 32 KiB keep admitting
-                           exact-fit geometries ([sk_no_bank_pad = true] when padded tiles exceed
-                           [cap], gh-ocannl-1842). *)
-                        let staged = staged_bytes ~no_bank_pad:true in
-                        match limits.Ir.Backend_intf.max_workgroup_memory_bytes with
-                        | Some cap when staged > cap ->
-                            [
-                              ( false,
-                                Printf.sprintf
-                                  "staged operand tiles need %d bytes of workgroup memory, \
-                                   exceeding the %d-byte limit"
-                                  staged cap );
-                            ]
-                        | _ -> [])
-                        (fun () ->
-                          let unpadded = staged_bytes ~no_bank_pad:true in
-                          let padded = staged_bytes ~no_bank_pad:false in
-                          let exceeds_cap =
-                            Option.exists limits.Ir.Backend_intf.max_workgroup_memory_bytes
-                              ~f:(fun cap -> padded > cap)
-                          in
-                          let params ~sk_no_bank_pad =
-                            {
-                              base_params with
-                              sk_gpu = true;
-                              sk_bm = bm;
-                              sk_bn = bn;
-                              sk_bk = bk;
-                              sk_tm = tm;
-                              sk_tn = tn;
-                              sk_batch_grid = batch_grid_of batch;
-                              sk_batch_inner = batch_inner_of batch;
-                              sk_no_bank_pad;
-                            }
-                          in
-                          if exceeds_cap then leaf (params ~sk_no_bank_pad:true)
-                          else
-                            let sat_mul a b =
-                              if a <= 0 || b <= 0 then 0
-                              else if a > Int.max_value / b then Int.max_value
-                              else a * b
-                            in
-                            let base_blocks =
-                              sat_mul (blocks_of site.m_ni bm) (blocks_of site.m_nj bn)
-                            in
-                            let grid_blocks =
-                              match batch with
-                              | `Serial -> base_blocks
-                              | `Grid | `Grid_inner ->
-                                  List.fold (matmul_batch_loops site) ~init:base_blocks
-                                    ~f:(fun acc (_, n) -> sat_mul acc (Int.max 1 n))
-                            in
-                            if
-                              bank_pad_drops_residency_tier ~limits ~grid_blocks ~wg_threads
-                                ~unpadded_bytes:unpadded ~padded_bytes:padded
-                            then
-                              subt (fun () ->
-                                  choice
-                                    [
-                                      ( Family_decision.Twin `Plain,
-                                        leaf (params ~sk_no_bank_pad:false) );
-                                      ( Family_decision.Twin `No_bank_pad,
-                                        leaf (params ~sk_no_bank_pad:true) );
-                                    ])
-                            else leaf (params ~sk_no_bank_pad:false)) ))))
-    else if is_cpu then
-      (* Hoisted vs in-kernel packing stays a measured choice (gh-ocannl-470): when a constant
-         operand can be packed at link time, propose each tiling in both flavors. The packing level
-         sits ABOVE its geometries: the flat enumeration emitted all in-kernel tilings before the
-         hoisted twins.
-
-         The divisibility gate is kept by MEASUREMENT, not by necessity (gh-ocannl-741). Both
-         operands are staged through zero-fringe tiles ([shared = false] changes only where the tile
-         lives), so [pad_composition_ok] holds and a [pad_to] triple would be sound: padded
-         candidates match the serial reference bitwise and cost no more than their dividing control.
-         But on cc the family loses to the CPU tensorized family even where it divides (attention's
-         out projection at head_dim 16: 18.0 ms vs 13.5 ms on an M-series Mac, 21.2 ms vs 17.3 ms on
-         AVX2), and so at the sites padding would add too (head_dim 12, padded: 16.1 vs 13.1 ms and
-         20.8 vs 16.9 ms), so the padded leaves would only lengthen the search. Revisit if this
-         family starts winning where it divides. *)
-      let geoms hoist =
-        choice
-          (List.map [ 16; 8 ] ~f:(fun b ->
-               ( Family_decision.Geometry (Cpu_blocktile b),
-                 refute_unless
-                   [ ndiv "b" b ~into:"m" site.m_ni; ndiv "b" b ~into:"n" site.m_nj; ndiv_k "b" b ]
-                   (fun () ->
-                     leaf { base_params with sk_bm = b; sk_bn = b; sk_bk = b; sk_hoist = hoist }) )))
-      in
-      subt (fun () ->
-          choice
-            [
-              (Family_decision.Packing `In_kernel, subt (fun () -> geoms false));
-              ( Family_decision.Packing `Hoisted,
-                if site_hoistable site site.m_a || site_hoistable site site.m_b then
-                  subt (fun () -> geoms true)
-                else
-                  Sspace.Refuted
-                    (if hoistable site.m_a then strided_row_link_time_witness site
-                     else
-                       "hoisted packing needs a host-init-backed constant operand; neither operand \
-                        is one") );
-            ])
-    else Sspace.Refuted "backend kind seeds no scalar blocktile pipeline"
-  in
-  let mma_child ~(batch : batch_layout) =
-    let a_prec = operand_prec site site.m_a in
-    let b_prec = operand_prec site site.m_b in
-    let d_prec = Lazy.force site.m_d.Ir.Tnode.storage_prec in
-    match
-      ( tensorized_capability_refutation ~is_gpu ~is_cpu ~limits ~a_prec ~b_prec ~d_prec,
-        is_gpu,
-        limits.Ir.Backend_intf.mma )
-    with
-    | Some witness, _, _ -> Sspace.Refuted witness
-    | None, true, Some ({ Ir.Backend_intf.mma_simd_width = w; _ } as mma) -> (
-        match mma_tile_for_precisions mma ~a_prec ~b_prec ~d_prec with
-        | None ->
-            (* [tensorized_capability_refutation] refuted this triple above. *)
-            assert false
-        | Some (tm_t, tn_t, tk_t) ->
-            (* [bn = w] keeps the zeroing's column grid blocks aligned with [j]'s (see
-               [gpu_mma_sketch_schedule]); [bk = 0] = unstaged full-K block. Staged seeds
-               ([bk > 0]) no longer require the extents to be block multiples: the builder pads the
-               non-multiple axes and [Tensorize] masks the edges (gh-ocannl-485) — block sizes must
-               still be intrinsic-tile multiples. Unstaged seeds read the operands in place, so a
-               pad cannot be absorbed and the full divisibility gates remain. *)
-            (* The swizzled layout the emission can read for these formats, if any, and the tile
-               extents it needs (gh-ocannl-481 item 3, D3): [Swizzle_b128] permutes whole 16-byte
-               units, so each staged tile's minor extent — [bk] elements of A, [bn] of B — must span
-               a power-of-two count > 1 of them. Judged here rather than left to raise inside
-               [Schedule.apply]: an inapplicable twin is refuted with its witness, not merely
-               failed. *)
-            let staged_layout = mma_staged_layout_for_precisions mma ~a_prec ~b_prec ~d_prec in
-            let scope_of_bk bk = matmul_mma_scope site ~bk in
-            let scope_name = function
-              | Ir.Backend_intf.Mma_per_statement -> "per-statement"
-              | Ir.Backend_intf.Mma_fragment_scope -> "persistent-fragment"
-            in
-            let wide_scope_ok scope = not (wide_acc_withholds mma ~scope ~d_prec) in
-            let wide_scope_witness scope =
-              Printf.sprintf
-                "%s accumulator in the %s emission scope, which the backend does not advertise"
-                (Option.value ~default:"The wide policy requires a wide"
-                   (wide_acc_withholding mma ~scope ~d_prec))
-                (scope_name scope)
-            in
-            let b128_units_ok prec extent =
-              let bytes = extent * Ir.Ops.prec_in_bytes prec in
-              bytes % 16 = 0
-              &&
-              let units = bytes / 16 in
-              units > 1 && units land (units - 1) = 0
-            in
-            let nmul what c ~of_ n =
-              ( c % n = 0,
-                Printf.sprintf "%s=%d is not a multiple of the intrinsic tile %s=%d" what c of_ n )
-            in
-            (* A sound workgroup-memory floor for every geometry: any completion allocates at least
-               the cooperative operand tiles of a staged geometry ([bm x bk] of A, [bk x bn] of B),
-               [depth]-fold under software pipelining, the per-kernel tile-MMA scratch of the site's
-               triple, which staged and unstaged completions' [Tile_mma] alike carry
-               (gh-ocannl-1530: an unstaged geometry was not judged at all), and in the fused flavor
-               the shared copy of the fusion target ([shared_target]) — other shared allocations
-               only add. Exceeding the advertised limit refutes every completion below the child
-               pre-compile, where [Schedule.check_hardware_limits_classified] would otherwise reject
-               it one candidate compile at a time. [None]/unknown limit refutes nothing. *)
-            let staged_tiles_exceed ?(masked_fragment = true) ~bm ~bn ~bk ~depth () =
-              match limits.Ir.Backend_intf.max_workgroup_memory_bytes with
-              | Some cap ->
-                  (* The gate's own charge ([Sched.kernel_workgroup_bytes]): each operand tile one
-                     array of [depth] copies, rounded to the backend's allocation granule, plus the
-                     per-kernel scratch of the site's triple, which every completion's [Tile_mma]
-                     carries — Metal's per-simdgroup staging scratch where its boundary converts
-                     (gh-ocannl-1330, gh-ocannl-1255, gh-ocannl-2372). *)
-                  (* A geometry padding the row or column role pad-masks the accumulator, and on
-                     a staged pipeline [Tensorize] places that masked fragment, a [bm x bn] tile at
-                     [d]'s storage precision, in workgroup-shared memory beside the operand tiles
-                     (gh-ocannl-1459: the coalesced K menu's deep tiles reach the limit with it,
-                     32x32x128 f32 on Metal's 32 KiB). A dividing geometry has no mask, so no
-                     fragment is charged: the floor stays a floor. A box of row blocks spanning
-                     dividing and padding members is judged without it ([~masked_fragment:false]):
-                     the charge is not monotone in [bm], so its corner would not bound the box. *)
-                  let masked_fragment =
-                    if masked_fragment && bk > 0 && matmul_acc_masked site ~bm ~bn then
-                      [ bm * bn * Ir.Ops.prec_in_bytes d_prec ]
-                    else []
-                  in
-                  let operand_tiles =
-                    if bk > 0 then
-                      [
-                        depth * bm * bk * Ir.Ops.prec_in_bytes a_prec;
-                        depth * bk * bn * Ir.Ops.prec_in_bytes b_prec;
-                      ]
-                    else []
-                  in
-                  let charge ~mma_triples =
-                    Sched.kernel_workgroup_bytes ~capabilities ~workgroup_threads:w
-                      ~arrays:(operand_tiles @ masked_fragment @ shared_target)
-                      ~mma_triples
-                  in
-                  let bytes = charge ~mma_triples:[ (d_prec, a_prec, b_prec) ] in
-                  let scratch = bytes - charge ~mma_triples:[] in
-                  if bytes > cap then
-                    Some
-                      (Printf.sprintf
-                         "%s need %d bytes of workgroup memory%s%s%s%s, exceeding the %d-byte limit"
-                         (if bk > 0 then "staged operand tiles" else "the unstaged tile-MMA kernel")
-                         bytes
-                         (if depth > 1 then Printf.sprintf " at pipeline depth %d" depth else "")
-                         (if scratch > 0 then
-                            Printf.sprintf " (%d of them tile-MMA scratch)" scratch
-                          else "")
-                         (match masked_fragment with
-                         | [ f ] ->
-                             Printf.sprintf " (with the %d-byte pad-masked accumulator fragment)" f
-                         | _ -> "")
-                         (match shared_target with
-                         | [ t ] -> Printf.sprintf " (with the %d-byte shared fusion target)" t
-                         | _ -> "")
-                         cap)
-                  else None
-              | _ -> None
-            in
-            (* gh-ocannl-514 phase 5: the staged tile-size lattice beyond the curated menu — every
-               intrinsic-tile multiple of bm crossed with every staged (> 0) multiple of bk, bn
-               pinned at the lane width like the curated staged seeds. Boxes are judged at their
-               most favorable corner (smallest tiles) against the workgroup-memory floor; the
-               certain staging traffic of a box's completions makes the search bound non-uniform
-               across the family ([sketch_path_traffic_floor]). Excluded so the tuner's seed list
-               ([leaves]) stays the curated menu; the model-argmin driver lifts it under config
-               [model_default_geometry_lattice]. Curated staged pairs reappear as lattice singletons
-               — the search may re-score them, it never re-times anything. *)
-            (* The curated geometries [(bm, bn, bk)]; [bk = 0] is the unstaged full-K block. On the
-               contraction-coalesced site (gh-ocannl-1459) the menu is a staged K menu like the
-               scalar one ([blocktile_geometries]): depths 256 down to 32 over the two row blocks,
-               deepest first, bounded by the same judgments (the staged-tile floor, [k_menu_gate],
-               pad composition and waste). No unstaged geometry: it would read the operands in place
-               through their flattened [Sub_axis] address, which [Tensorize] declines; staging
-               normalizes them into dense cooperative tiles first, and the accumulator is the site's
-               own, uncoalesced. *)
-            let mma_geometries () =
-              match coalesced with
-              | Some Coalesce_contraction ->
-                  List.concat_map coalesced_k_depths ~f:(fun bk -> [ (16, w, bk); (32, w, bk) ])
-              | Some Coalesce_columns | None ->
-                  [ (16, w, 0); (32, w, 0); (16, w, 32); (32, w, 32); (32, w, 16) ]
-            in
-            let lattice_child =
-              if site.m_ni / tm_t = 0 || site.m_nk / tk_t = 0 then
-                Sspace.Refuted
-                  (Printf.sprintf
-                     "no staged lattice: m=%d or %s is below one intrinsic tile (%dx%d)" site.m_ni
-                     (k_extent_label site) tm_t tk_t)
-              else if w % tn_t <> 0 then
-                (* The lattice pins bn at the lane width like the curated staged seeds, so the
-                   intrinsic column tile must divide it — the curated menu checks this per entry
-                   ([nmul "bn"]); here it refutes the whole branch. *)
-                Sspace.Refuted
-                  (Printf.sprintf
-                     "lattice pins bn at the lane width %d, which is not a multiple of the \
-                      intrinsic tile n=%d"
-                     w tn_t)
-              else
-                Sspace.Excluded
-                  ( geometry_lattice_witness,
-                    lazy
-                      (Sspace.Child
-                         (lazy
-                           (* The axis menus materialize only here, inside the exclusion's lazy
-                              payload: their lengths are m and k over the intrinsic tile, so an
-                              un-lifted tree — every ordinary autotuning run — must not pay for them
-                              (Codex P2 on PR #327). *)
-                           (let mults t ~upto = List.init (upto / t) ~f:(fun i -> (i + 1) * t) in
-                            let bms = Array.of_list (mults tm_t ~upto:site.m_ni) in
-                            let bks = Array.of_list (mults tk_t ~upto:site.m_nk) in
-                            interval_axis ~axis:`Bm ~values:bms
-                              ~box_verdict:(fun bm_lo bm_hi ->
-                                staged_tiles_exceed ~masked_fragment:(bm_lo = bm_hi) ~bm:bm_lo ~bn:w
-                                  ~bk:bks.(0) ~depth:1 ())
-                              ~singleton:(fun bm ->
-                                Sspace.Child
-                                  (lazy
-                                    (interval_axis ~axis:`Bk ~values:bks
-                                       ~box_verdict:(fun bk_lo _bk_hi ->
-                                         staged_tiles_exceed ~bm ~bn:w ~bk:bk_lo ~depth:1 ())
-                                       ~singleton:(fun bk ->
-                                         if not (wide_scope_ok (scope_of_bk bk)) then
-                                           Sspace.Refuted (wide_scope_witness (scope_of_bk bk))
-                                         else
-                                           leaf
-                                             {
-                                               base_params with
-                                               sk_gpu = true;
-                                               sk_mma = true;
-                                               sk_simd = w;
-                                               sk_bm = bm;
-                                               sk_bn = w;
-                                               sk_bk = bk;
-                                               sk_batch_grid = batch_grid_of batch;
-                                               sk_batch_inner = batch_inner_of batch;
-                                             }))))))) )
-            in
-            subt (fun () ->
-                choice
-                  ((* The curated menu's pad waste is judged relative to its least-padded proposed
-                      geometry (gh-ocannl-740, [judge_pad_waste]), above the twins: a geometry not
-                      worth one compile is not worth its twins'. An unstaged geometry divides by the
-                      gates below, so its ratio is 1. The lattice is already excluded wholesale. *)
-                   judge_pad_waste
-                     (List.map (mma_geometries ()) ~f:(fun (bm, bn, bk) ->
-                          ( Family_decision.Geometry
-                              (Gpu_mma { g_bm = bm; g_bn = bn; g_bk = bk; g_tm = 0; g_tn = 0 }),
-                            site_pad_axes ~bm ~bn ~bk,
-                            refute_unless
-                              ([
-                                 nmul "bm" bm ~of_:"m" tm_t;
-                                 nmul "bn" bn ~of_:"n" tn_t;
-                                 ( wide_scope_ok (scope_of_bk bk),
-                                   wide_scope_witness (scope_of_bk bk) );
-                               ]
-                              @ (match staged_tiles_exceed ~bm ~bn ~bk ~depth:1 () with
-                                | Some w -> [ (false, w) ]
-                                | None -> [])
-                              @
-                              if bk = 0 then
-                                [
-                                  ( not (reads_rounded site),
-                                    "an operand is read rounded: an unstaged GPU tile reads both \
-                                     operands in place, without a load nest to round them" );
-                                  ( site.m_row_stride = 1,
-                                    strided_row_in_place_witness site
-                                      ~what:"an unstaged full-K block" );
-                                  ndiv "bm" bm ~into:"m" site.m_ni;
-                                  ndiv "bn" bn ~into:"n" site.m_nj;
-                                  ( site.m_nk % tk_t = 0,
-                                    Printf.sprintf
-                                      "unstaged full-K block: %s is not a multiple of the \
-                                       intrinsic tile k=%d"
-                                      (k_extent_label site) tk_t );
-                                ]
-                              else nmul "bk" bk ~of_:"k" tk_t :: k_menu_gate bk)
-                              (fun () ->
-                                let base =
-                                  {
-                                    base_params with
-                                    sk_gpu = true;
-                                    sk_mma = true;
-                                    sk_simd = w;
-                                    sk_bm = bm;
-                                    sk_bn = bn;
-                                    sk_bk = bk;
-                                    sk_batch_grid = batch_grid_of batch;
-                                    sk_batch_inner = batch_inner_of batch;
-                                  }
-                                in
-                                (* The twins level (per staged geometry): the swizzled layout and
-                                   the pipelined depths, each measured against the shared plain
-                                   sibling — see the field docs on [sk_swizzle]/[sk_depth]. Unstaged
-                                   geometries have no cooperative copy, so the twin choices do not
-                                   arise at all; ineligible staged twins are refuted (emission
-                                   constraint) or excluded (measured-cost policy) with their
-                                   witnesses (gh-ocannl-481 item 3 D3; Codex P2 on PRs #303 and
-                                   #317). *)
-                                let swizzle_twins =
-                                  match staged_layout with
-                                  | None -> []
-                                  | Some LL.Swizzle_elem -> []
-                                  | Some LL.Swizzle_b128 when bk = 0 -> []
-                                  | Some LL.Swizzle_b128 ->
-                                      [
-                                        ( Family_decision.Twin `Swizzled,
-                                          if b128_units_ok a_prec bk && b128_units_ok b_prec bn then
-                                            leaf { base with sk_swizzle = Some LL.Swizzle_b128 }
-                                          else
-                                            Sspace.Refuted
-                                              "Swizzle_b128 permutes whole 16-byte units: each \
-                                               staged tile's minor extent must span a power-of-two \
-                                               count > 1 of them" );
-                                      ]
-                                in
-                                let depth_twins =
-                                  if List.is_empty mma.Ir.Backend_intf.mma_pipeline_depths || bk = 0
-                                  then []
-                                  else
-                                    List.map mma.Ir.Backend_intf.mma_pipeline_depths ~f:(fun d ->
-                                        ( Family_decision.Twin (`Depth d),
-                                          if d < 1 || d > Sched.max_pipeline_depth then
-                                            (* The capability list is advisory; the implemented
-                                               range is [Schedule.apply_stage]'s — the wait-all
-                                               emission has single-step lookahead, deeper pipelines
-                                               need commit_group/wait_group N. *)
-                                            Sspace.Refuted
-                                              (Printf.sprintf
-                                                 "pipeline depth %d is outside the implemented \
-                                                  range 1..%d (Schedule.apply_stage)"
-                                                 d Sched.max_pipeline_depth)
-                                          else
-                                            match staged_tiles_exceed ~bm ~bn ~bk ~depth:d () with
-                                            | Some w ->
-                                                (* Legality beats policy: the multiplied footprint
-                                                   refutes before the measured-cost exclusions
-                                                   apply. *)
-                                                Sspace.Refuted w
-                                            | None ->
-                                                if
-                                                  (* The stages rotate on the inner K block. An
-                                                     outer reduction can keep the accumulator live
-                                                     even when this rotor makes just one trip. *)
-                                                  (not (inner_k_blocks_repeat site ~bk))
-                                                  && gpu_mma_padded site ~bm ~bn ~bk
-                                                then
-                                                  Sspace.Excluded
-                                                    ( "padded geometry with a single inner K \
-                                                       block: no next staging iteration to \
-                                                       prefetch",
-                                                      lazy (leaf { base with sk_depth = d }) )
-                                                else if
-                                                  Ir.Ops.prec_in_bytes a_prec < 4
-                                                  || Ir.Ops.prec_in_bytes b_prec < 4
-                                                then
-                                                  Sspace.Excluded
-                                                    ( "below the async arms' 4-byte element floor: \
-                                                       only the synchronous form would render — \
-                                                       the occupancy cost phase 1 measured, with \
-                                                       no overlap to buy back (Codex P2 on PR \
-                                                       #317)",
-                                                      lazy (leaf { base with sk_depth = d }) )
-                                                else leaf { base with sk_depth = d } ))
-                                in
-                                subt (fun () ->
-                                    choice
-                                      (((Family_decision.Twin `Plain, leaf base) :: swizzle_twins)
-                                      @ depth_twins))) )))
-                  @ [ (Family_decision.Geometry Lattice, lattice_child) ])))
-    | None, _, _ when is_cpu ->
-        (* The register-tiled [Tile_mma] rendering needs no MMA units (cc's [limits.mma] is a token
-           1x1x1 capability). Statement rules the renderer checks per emission
-           ([C_syntax.try_register_tile]) that are already decidable here judge the branch
-           (gh-ocannl-479): a candidate that statically must render the scalar fallback refutes the
-           family's tensorized promise — it would otherwise be timed, and possibly crowned and
-           cached, under a tensorized label, making "the tensorized candidate lost"
-           indistinguishable from "it never ran tensorized". Statically decidable: operand {e
-           compute}-precision uniformity and vector-capability (gh-ocannl-575: resolved through the
-           same [Numerics.cpu_compute_prec] the emission asks, so narrow storage computing in f32
-           seeds, and pure-fp16 seeds exactly where the probe reports native arithmetic), the fused
-           accumulation form, the micro-kernel column extent vs. the vector lane count, and
-           transposed-B storage for renderings that read B {e in place} (a packing Stage normalizes
-           the layout, so the packed flavors are exempt). What is only knowable at emission (address
-           spaces, footprint interactions with other locals) is covered by the decline diagnostics
-           and the [C_syntax.mma_census]. *)
-        (* The capability-level rules (vector file, lanes, compute-precision uniformity, routine
-           logging) were judged by [tensorized_capability_refutation] above; the site's own form and
-           shape are judged here. *)
-        let prec = cpu_register_tile_prec ~limits d_prec in
-        (* [lanes] is the widest the register file offers, which is what the decline messages quote;
-           whether a given extent can be tiled is [lanes_fit], which lets the renderer's per-extent
-           halving ({!Ir.Backend_intf.simd_lanes_for}) through instead of gating every extent on the
-           widest vector. *)
-        let lanes = limits.Ir.Backend_intf.simd_vector.bytes / max 1 (Ir.Ops.prec_in_bytes prec) in
-        let lanes_fit extent =
-          Option.is_some
-            (Ir.Backend_intf.simd_lanes_for ~vector_bytes:limits.Ir.Backend_intf.simd_vector.bytes
-               ~elt_bytes:(max 1 (Ir.Ops.prec_in_bytes prec))
-               ~extent)
-        in
-        let tb_in_place = Option.value site.m_tb ~default:false in
-        (* The register-tile level (gh-ocannl-619): every CPU tensorized leaf is twinned with the
-           geometries {!Ir.Register_tile.alternatives} proposes for ITS micro-kernel extents — the
-           whole-triple's rows are [m] or the row block, the packed composition's are the packed
-           tile — "auto" first, so a site with no alternative keeps its pre-level leaf. The
-           renderer's default is not re-seeded under a label: [auto] IS that geometry, and a
-           duplicate would time it twice. Under [autotune_register_tile_rm_twin] the level also
-           carries {!Ir.Register_tile.rm_twin}, the two-row twin gh-ocannl-947 gates behind a
-           measured win: off by default, since each twin is one more candidate per leaf. *)
-        let rm_twin_seeded = Utils.registered_flag ~arg_name:"autotune_register_tile_rm_twin" in
-        let leaf (p : sketch_params) =
-          let floor = Ir.C_syntax.grid_min_updates () in
-          let updates =
-            cpu_mma_grid_updates_bound
-              ?epilogue_cell_updates:(Lazy.force epilogue_cell_updates)
-              site p ~cap:floor
-          in
-          if floor > 0 && updates < floor then
-            Sspace.Refuted
-              (Printf.sprintf
-                 "site Grid launch has at most %d scalar updates, below cc_grid_min_updates=%d; %s"
-                 updates floor
-                 (if p.sk_epilogue then "this fused Grid launch would run serially"
-                  else if p.sk_bk > 0 then "the Serial packed shape keeps this geometry"
-                  else "the unsplit whole-triple shape stays serial"))
-          else
-            let m = if p.sk_bm = 0 then site.m_ni else p.sk_bm in
-            let n = if p.sk_bn = 0 then site.m_nj else p.sk_bn in
-            let file = limits.Ir.Backend_intf.simd_vector in
-            let elt_bytes = max 1 (Ir.Ops.prec_in_bytes prec) in
-            match
-              Ir.Register_tile.alternatives ~file ~elt_bytes ~m ~n
-              @
-              if rm_twin_seeded then
-                Option.to_list (Ir.Register_tile.rm_twin ~file ~elt_bytes ~m ~n)
-              else []
-            with
-            | [] -> leaf p
-            | alts ->
-                subt (fun () ->
-                    choice
-                      ((Family_decision.Register_tile None, leaf p)
-                      :: List.map alts ~f:(fun t ->
-                          (Family_decision.Register_tile (Some t), leaf { p with sk_tile = Some t }))
-                      ))
-        in
-        refute_unless
-          [ (site.m_fma, "register tiling requires the fused accumulation form") ]
-          (fun () ->
-            let whole () =
-              (* Whole-triple [Tile_mma] reads both operands in place over the full column extent:
-                 the stored B orientation and [n = m_nj] reach the renderer as-is. *)
-              choice
-                (List.map [ 0; 64; 16 ] ~f:(fun bm ->
-                     ( Family_decision.Row_block bm,
-                       refute_unless
-                         ([
-                            ( bm = 0 || divides bm site.m_ni,
-                              Printf.sprintf "bm=%d does not divide m=%d" bm site.m_ni );
-                          ]
-                         (* [bm > 0] splits the rows into pool-rendered Grid blocks — which needs at
-                            least two of them, or the Grid loop renders serially under a Grid label,
-                            like the packed shapes' guard. *)
-                         @ (if bm > 0 && blocks_of site.m_ni bm < 2 then
-                              [
-                                ( false,
-                                  Printf.sprintf
-                                    "bm=%d gives %d row block(s); a Grid split needs at least 2" bm
-                                    (blocks_of site.m_ni bm) );
-                              ]
-                            else [])
-                         @
-                         match (bm > 0, Lazy.force cpu_grid_rendering_disabled) with
-                         | true, Some w -> [ (false, w) ]
-                         | _ -> [])
-                         (fun () -> leaf { base_params with sk_mma = true; sk_bm = bm }) )))
-            in
-            let whole_child =
-              refute_unless
-                [
-                  ( site.m_row_stride = 1,
-                    strided_row_in_place_witness site ~what:"the whole-triple form" );
-                  ( not (reads_rounded site),
-                    "an operand is read rounded: only a pack's load nest can round it, and the \
-                     whole-triple form reads both in place" );
-                  ( not tb_in_place,
-                    "stored B is transposed: whole-triple reads B in place, which the register \
-                     tiling statically declines" );
-                  ( lanes_fit site.m_nj,
-                    Printf.sprintf "column extent n=%d is below one vector of lanes (%d)" site.m_nj
-                      lanes );
-                ]
-                (fun () ->
-                  match site.m_tb with
-                  | None ->
-                      (* Per [m_tb]'s own contract, [None] means no role symbol occupies B's minor
-                         axis — in-place reads inherit that layout and Tensorize's role check
-                         rejects every one of them at candidate compile, deterministically. The
-                         packed forms stay available: a packing Stage normalizes the layout. *)
-                      Sspace.Refuted
-                        "stored B has no role symbol on its minor axis: whole-triple reads B in \
-                         place and cannot satisfy Tensorize's role check"
-                  | Some _ ->
-                      (* Every [bm] of the form keeps the [Workgroup] lane at [m_nj] beside its
-                         companions, which take their per-nest geometry — valid on the fork-join
-                         model (gh-ocannl-1843) — and the exclusion is the form's. *)
-                      cpu_companion_exclusion ~what:"the whole-triple form's Workgroup lane"
-                        (Lazy.force cpu_companions) (fun () -> subt (fun () -> whole ())))
-            in
-            (* Cache-blocked packed composition ([cpu_mma_pack_sketch_schedule]; [bk > 0] selects
-               it): [bn = 0] = unsplit column panel. The packed tiles are function-scope stack
-               arrays, so their combined footprint is capped — which is also roughly the L2
-               residency the blocking aims for. Non-multiple extents no longer gate the packed
-               composition (gh-ocannl-485): both operands pack through zero-fringe tiles, so the
-               builder pads the axes to the block sizes and [Tensorize] masks the edges. Shapes that
-               read an operand in place cannot absorb a pad, so each geometry carries whether the
-               extents divide outright ([full_div]) and those shapes refute non-dividing
-               geometries. *)
-            let packed () =
-              (* Packed tiles are minted at the COMPUTE precision (gh-ocannl-575: the widening folds
-                 into the packing copy), so the footprint caps are judged in its element size — an
-                 f32 panel over fp16 storage is twice the storage bytes, and a pure-fp16 panel on a
-                 native target is half the f32 one. *)
-              let prec_bytes = Ir.Ops.prec_in_bytes prec in
-              let pack_prec =
-                (* Per-operand storage precs may differ (only the compute precs are uniform); the
-                   schedule builder normalizes back to [None] per [Stage] whose source already
-                   stores at the compute precision. *)
-                if
-                  Ir.Ops.equal_prec prec (operand_prec site site.m_a)
-                  && Ir.Ops.equal_prec prec (operand_prec site site.m_b)
-                then None
-                else Some prec
-              in
-              let tile_bytes_cap = 256 * 1024 in
-              let menu =
-                List.map
-                  [ (64, 0, 64); (64, 0, 256); (128, 128, 128); (64, 128, 256); (16, 0, 16) ]
-                  ~f:(fun (bm, bn, bk) ->
-                    let bn_eff = if bn = 0 then site.m_nj else bn in
-                    let tiles_bytes = ((bm * bk) + (bk * bn_eff)) * prec_bytes in
-                    let verdict =
-                      (* The packed micro-kernel's column extent is the B~ panel width — a legality
-                         floor. The footprint threshold is search economy (roughly the L2 residency
-                         the blocking aims for — an oversized tile still compiles, and a hoisted
-                         panel is not even a stack array), so it excludes rather than refutes: a
-                         driver may lift it. *)
-                      if not (lanes_fit bn_eff) then
-                        Some
-                          (`Refute
-                             (Printf.sprintf "B~ panel width %d is below one vector of lanes (%d)"
-                                bn_eff lanes))
-                      else if tiles_bytes > tile_bytes_cap then
-                        Some
-                          (`Exclude
-                             (Printf.sprintf
-                                "packed tiles (%d bytes) exceed the %d-byte stack/cache-economy \
-                                 threshold (heuristic, not a compiler limit)"
-                                tiles_bytes tile_bytes_cap))
-                      else None
-                    in
-                    let full_div =
-                      divides bm site.m_ni
-                      && (bn = 0 || divides bn site.m_nj)
-                      && divides bk site.m_nk
-                    in
-                    ( Family_decision.Geometry
-                        (Cpu_packed { g_bm = bm; g_bn = bn; g_bk = bk; g_tm = 0; g_tn = 0 }),
-                      {
-                        base_params with
-                        sk_mma = true;
-                        sk_bm = bm;
-                        sk_bn = bn;
-                        sk_bk = bk;
-                        sk_pack_prec = pack_prec;
-                      },
-                      verdict,
-                      full_div,
-                      tiles_bytes ))
-              in
-              (* What refutes every Grid shape whatever its geometry: a configuration that renders
-                 Grid loops serially. *)
-              let grid_refutation = Lazy.force cpu_grid_rendering_disabled in
-              (* Beside companions every Grid shape is excluded alike ({!cpu_companion_exclusion});
-                 the payload is the shape's own judgment, where the companions take
-                 {!cpu_companion_geometry}. *)
-              let companion_excluded child =
-                cpu_companion_exclusion ~what:"the packed Grid shape's row-block loop"
-                  (Lazy.force cpu_companions) child
-              in
-              (* The fused flavor's packed shapes that sink the row-block loop under the
-                 reduction-block loops (gh-ocannl-1612): a geometry whose every fused completion
-                 [Fuse_epilogue] refuses on exactly-once ({!cpu_pack_fused_partial_witness}) is not
-                 offered. The unfused flavor and the grid-outermost shapes are untouched. *)
-              let fused_partial ~shape p (ok : unit -> family_child) : family_child =
-                match
-                  if fused then cpu_pack_fused_partial_witness site (with_packing_shape shape p)
-                  else None
-                with
-                | Some w -> Sspace.Refuted w
-                | None -> ok ()
-              in
-              let grid_ok p = blocks_of site.m_ni p.sk_bm >= 2 in
-              let too_few_blocks p =
-                Printf.sprintf "bm=%d gives %d row block(s); a Grid split needs at least 2" p.sk_bm
-                  (blocks_of site.m_ni p.sk_bm)
-              in
-              (* Per-chunk privatized-bytes floor for the Grid shapes ([C_syntax]'s
-                 [per_chunk_private_bytes_cap], config [cc_grid_private_bytes_cap]): the known
-                 per-chunk locals of a shape's row-block [Grid] body exceeding the cap make
-                 [parallel_grid_safe] decline the Grid rendering — the candidate would be timed
-                 serially under a Grid label. The known locals are the shape's in-kernel packed
-                 tiles ([tiles]) plus, under a grid-outermost shape, the [bm x bn] accumulator
-                 fragment its contraction mints inside that body — by the loop order or the pad
-                 masks ([cpu_pack_fragment_bytes], gh-ocannl-1793, gh-ocannl-1706) — the renderer's
-                 [Grid_private_over_cap] sums the same locals ([cpu_pack_grid_chunk_bytes]; the
-                 plain [grid] shape's pad-masked statement-site tile included, gh-ocannl-1856, which
-                 test/operations/autotune_grid_record pins equal to the renderer's record). Other
-                 per-chunk locals could still trip the cap at render; passing here is necessary, not
-                 sufficient (the routine's Grid census and the decline diagnostics cover the rest).
-                 The renderer's own resolved cap, so the two cannot disagree about it. *)
-              let chunk_cap = Lazy.force Ir.C_syntax.per_chunk_private_bytes_cap in
-              let over_chunk_cap ~shape ~what p =
-                let tiles = cpu_pack_grid_chunk_tiles site ~shape ~prec_bytes p in
-                let bytes = cpu_pack_grid_chunk_bytes site ~shape ~prec_bytes p in
-                let fragment = bytes - tiles in
-                if bytes > chunk_cap then
-                  let fragment_what () =
-                    Printf.sprintf "the contracted %dx%d accumulator fragment" p.sk_bm
-                      (if p.sk_bn = 0 then site.m_nj else p.sk_bn)
-                  in
-                  let what =
-                    if fragment = 0 then Printf.sprintf "%s (%d bytes)" what bytes
-                    else if tiles = 0 then Printf.sprintf "%s (%d bytes)" (fragment_what ()) bytes
-                    else
-                      Printf.sprintf "%s plus %s (%d + %d = %d bytes)" what (fragment_what ()) tiles
-                        fragment bytes
-                  in
-                  Some
-                    (Printf.sprintf
-                       "%s exceeds the per-chunk privatization cap (%d, config \
-                        cc_grid_private_bytes_cap)"
-                       what chunk_cap)
-                else None
-              in
-              (* One packing shape's geometries: the shared menu judged per shape. The shape level
-                 sits ABOVE the geometries, matching the flat enumeration's variant-major emission
-                 order. *)
-              let geoms ~f =
-                (* The shape's own judgment comes first (legality beats policy): a shape that reads
-                   an operand in place refutes a non-dividing geometry outright, and the ones that
-                   stage both operands pad it. Then the pad waste, judged per shape relative to its
-                   least-padded proposed geometry (gh-ocannl-740, [judge_pad_waste]); a geometry the
-                   footprint threshold excludes is not proposed, so it neither sets that minimum nor
-                   is judged against it. *)
-                choice
-                @@ judge_pad_waste
-                     (List.map menu ~f:(fun (label, p, verdict, full_div, tiles_bytes) ->
-                          ( label,
-                            site_pad_axes ~bm:p.sk_bm ~bn:p.sk_bn ~bk:p.sk_bk,
-                            match verdict with
-                            | Some (`Refute w) -> Sspace.Refuted w
-                            | Some (`Exclude w) ->
-                                (* The payload re-judges the geometry under the shape with only the
-                                   economy threshold lifted — it may still refute (block counts,
-                                   per-chunk caps). *)
-                                Sspace.Excluded (w, lazy (f p full_div tiles_bytes))
-                            | None -> f p full_div tiles_bytes )))
-              in
-              let any_hoistable = site_hoistable site site.m_a || site_hoistable site site.m_b in
-              let no_constant =
-                if hoistable site.m_a then strided_row_link_time_witness site
-                else "no host-init-backed constant operand to pack at link time"
-              in
-              (* See the flat enumeration's rationale, now attached to the shapes it judges: hoisted
-                 packing (gh-ocannl-470) needs a constant operand; the hoisted-only Grid shape reads
-                 non-hoistable operands in place (no pad absorption, and a transposed non-hoistable
-                 B statically declines the register tiling); the mixed grid-outermost shape
-                 (gh-ocannl-473) exists exactly when one operand is hoistable and the other is not;
-                 grid-outermost per-chunk re-packing (gh-ocannl-475) is proposed only where no
-                 hoistable operand leaves a one-dispatch alternative, and its tiles must fit the
-                 renderer's per-chunk privatization cap. Grid shapes need at least two row blocks
-                 (c_syntax.ml [collect_parallel_grid]). *)
-              choice
-                [
-                  ( Family_decision.Packing_shape `Serial,
-                    subt (fun () ->
-                        geoms ~f:(fun p _ _ ->
-                            fused_partial ~shape:`Serial p (fun () ->
-                                leaf (with_packing_shape `Serial p)))) );
-                  ( Family_decision.Packing_shape `Hoisted,
-                    if any_hoistable then
-                      subt (fun () ->
-                          geoms ~f:(fun p _ _ ->
-                              fused_partial ~shape:`Hoisted p (fun () ->
-                                  leaf (with_packing_shape `Hoisted p))))
-                    else Sspace.Refuted no_constant );
-                  ( Family_decision.Packing_shape `Hoisted_grid,
-                    if not any_hoistable then Sspace.Refuted no_constant
-                    else if Option.is_some grid_refutation then
-                      Sspace.Refuted (Option.value_exn grid_refutation)
-                    else if site.m_row_stride > 1 then
-                      (* A strided-row site's A is never [site_hoistable], so this shape omits its
-                         stage. *)
-                      Sspace.Refuted
-                        (strided_row_in_place_witness site ~what:"the hoisted-grid shape")
-                    else if
-                      (Option.is_some site.m_a_round && not (site_hoistable site site.m_a))
-                      || (Option.is_some site.m_b_round && not (site_hoistable site site.m_b))
-                    then
-                      Sspace.Refuted
-                        "an operand is read rounded in place: this shape omits its pack"
-                    else if
-                      (* A non-hoistable B is read in place by this shape (its stage is omitted), so
-                         only the clean untransposed orientation survives: transposed B statically
-                         declines the register tiling, and [m_tb = None] means no role symbol
-                         occupies B's minor axis — Tensorize's role check rejects every in-place
-                         read deterministically. *)
-                      (not (site_hoistable site site.m_b))
-                      && not (Option.value_map site.m_tb ~default:false ~f:not)
-                    then
-                      Sspace.Refuted
-                        (match site.m_tb with
-                        | Some true ->
-                            "non-hoistable transposed B would be read in place, which the register \
-                             tiling statically declines"
-                        | _ ->
-                            "stored B has no role symbol on its minor axis: the hoisted-grid shape \
-                             reads non-hoistable B in place and cannot satisfy Tensorize's role \
-                             check")
-                    else
-                      companion_excluded @@ fun () ->
-                      subt (fun () ->
-                          geoms ~f:(fun p full_div _ ->
-                              if
-                                not
-                                  (full_div
-                                  || (site_hoistable site site.m_a && site_hoistable site site.m_b)
-                                  )
-                              then
-                                Sspace.Refuted
-                                  "extents do not divide the blocks: the non-hoistable operand is \
-                                   read in place and cannot absorb the zero-fringe pad"
-                              else if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
-                              else
-                                (* No in-kernel tile: the hoisted panels live in the constant pool,
-                                   and the rest is read in place. *)
-                                match over_chunk_cap ~shape:`Hoisted_grid ~what:"" p with
-                                | Some w -> Sspace.Refuted w
-                                | None -> leaf (with_packing_shape `Hoisted_grid p))) );
-                  ( Family_decision.Packing_shape `Hoisted_grid_pack_rest,
-                    if not any_hoistable then Sspace.Refuted no_constant
-                    else if Option.is_some grid_refutation then
-                      Sspace.Refuted (Option.value_exn grid_refutation)
-                    else if site_hoistable site site.m_a && site_hoistable site site.m_b then
-                      companion_excluded (fun () ->
-                          Sspace.Excluded
-                            ( "both operands are hoistable: nothing is left to pack in-kernel, the \
-                               shape degenerates to hoisted-grid",
-                              lazy
-                                (subt (fun () ->
-                                     geoms ~f:(fun p _ _ ->
-                                         if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
-                                         else
-                                           match
-                                             over_chunk_cap ~shape:`Hoisted_grid_pack_rest ~what:""
-                                               p
-                                           with
-                                           | Some w -> Sspace.Refuted w
-                                           | None ->
-                                               leaf (with_packing_shape `Hoisted_grid_pack_rest p))))
-                            ))
-                    else
-                      companion_excluded @@ fun () ->
-                      subt (fun () ->
-                          geoms ~f:(fun p _ _ ->
-                              (* The non-hoistable operand's in-kernel packing Stage lands inside
-                                 the Grid body and privatizes per chunk
-                                 ([cpu_pack_grid_chunk_tiles]). *)
-                              if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
-                              else
-                                match
-                                  over_chunk_cap ~shape:`Hoisted_grid_pack_rest
-                                    ~what:"per-chunk packed tile" p
-                                with
-                                | Some w -> Sspace.Refuted w
-                                | None -> leaf (with_packing_shape `Hoisted_grid_pack_rest p))) );
-                  ( Family_decision.Packing_shape `Grid_pack_rest,
-                    (* The builder hoists every hoistable source in the grid-outermost form
-                       regardless of [sk_hoist], so only the non-hoistable tiles privatize per chunk
-                       — the cap judges exactly those (on a no-hoistable site this is both tiles; on
-                       a lifted one-hoistable site, just the in-kernel one:
-                       [cpu_pack_grid_chunk_tiles]). *)
-                    let judged () =
-                      geoms ~f:(fun p _ _ ->
-                          if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
-                          else
-                            match
-                              over_chunk_cap ~shape:`Grid_pack_rest ~what:"per-chunk packed tiles" p
-                            with
-                            | Some w -> Sspace.Refuted w
-                            | None -> leaf (with_packing_shape `Grid_pack_rest p))
-                    in
-                    if Option.is_some grid_refutation then
-                      Sspace.Refuted (Option.value_exn grid_refutation)
-                    else
-                      companion_excluded @@ fun () ->
-                      if any_hoistable then
-                        Sspace.Excluded
-                          ( "a hoistable operand exists: the hoisted shapes cover the one-dispatch \
-                             role without per-chunk re-packing",
-                            lazy (subt judged) )
-                      else subt judged );
-                  ( Family_decision.Packing_shape `Grid,
-                    match grid_refutation with
-                    | Some w -> Sspace.Refuted w
-                    | None ->
-                        companion_excluded @@ fun () ->
-                        subt (fun () ->
-                            geoms ~f:(fun p _ _ ->
-                                (* The per-row-block A~ tile privatizes per chunk; the read-only B~
-                                   panel is shared and does not count against the cap. The row
-                                   blocks sit inside the reduction blocks, so no loop contracts the
-                                   accumulator, but a padded row or column block forces a
-                                   statement-site fragment inside the row-block body, which is
-                                   weighed with it ([cpu_pack_grid_chunk_bytes]). *)
-                                if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
-                                else
-                                  fused_partial ~shape:`Grid p @@ fun () ->
-                                  match
-                                    over_chunk_cap ~shape:`Grid ~what:"per-chunk privatized A~ tile"
-                                      p
-                                  with
-                                  | Some w -> Sspace.Refuted w
-                                  | None -> leaf (with_packing_shape `Grid p))) );
-                ]
-            in
-            subt (fun () ->
-                choice
-                  [
-                    (Family_decision.Tensorized_form `Whole_triple, whole_child);
-                    (Family_decision.Tensorized_form `Packed, subt (fun () -> packed ()));
-                  ]))
-    | None, _, _ ->
-        (* [tensorized_capability_refutation] refutes every other backend kind above. *)
-        assert false
   in
   (* The batch-geometry level (gh-ocannl-643), per GPU pipeline, ABOVE the geometry menus:
      "batch-serial" first, so an unbatched (or CPU) site's leaf list is byte-identical to the
@@ -4995,7 +4935,7 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
   let with_batch_twins mk =
     if is_gpu && batch_grid_twin_ok site then
       subt (fun () ->
-          choice
+          decided_choice
             ([
                (Family_decision.Batch `Serial, mk ~batch:`Serial);
                (Family_decision.Batch `Grid, mk ~batch:`Grid);
@@ -5007,10 +4947,12 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
             else [ (Family_decision.Batch `Grid_inner, mk ~batch:`Grid_inner) ]))
     else mk ~batch:`Serial
   in
-  choice
+  decided_choice
     [
-      (Family_decision.Pipeline `Blocktile, precondition_guard (with_batch_twins blocktile_child));
-      (Family_decision.Pipeline `Tensorized, precondition_guard (with_batch_twins mma_child));
+      ( Family_decision.Pipeline `Blocktile,
+        precondition_guard (with_batch_twins (matmul_blocktile_child ctx)) );
+      ( Family_decision.Pipeline `Tensorized,
+        precondition_guard (with_batch_twins (matmul_mma_child ctx)) );
     ]
 
 (* The matmul family: the epilogue-fusion level (gh-ocannl-613) above one {!matmul_flavor_tree} per
@@ -5127,6 +5069,326 @@ let cpu_conv_panel_chunk_bytes (site : conv_site) (p : sketch_params) =
   let tiles = conv_staged_tiles_bytes site ~pack_prec:p.sk_pack_prec ~m ~k:site.c_nred ~n in
   if conv_fragment_certain site then tiles + conv_fragment_bytes site ~m ~n else tiles
 
+type conv_tree_ctx = {
+  ct_site : conv_site;
+  ct_opt : LL.optimized;
+  ct_capabilities : Ir.Backend_intf.codegen_capabilities;
+  ct_limits : Ir.Backend_intf.hardware_limits;
+  ct_prec : Ir.Ops.prec;
+  ct_a_prec : Ir.Ops.prec;
+  ct_b_prec : Ir.Ops.prec;
+  ct_offset_free : bool;
+  ct_n_real : int;
+  ct_aligned : bool Lazy.t;
+  ct_gpu_coverage : fused:bool -> string option;
+  ct_direct_grid : fused:bool -> string option;
+  ct_base_params : sketch_params;
+}
+
+let conv_leaf (ctx : conv_tree_ctx) p =
+  match launch_geometry_refutation ~limits:ctx.ct_limits (conv_launch_geometry ctx.ct_site p) with
+  | Some witness -> Sspace.Refuted witness
+  | None -> Sspace.Child (lazy (Sspace.Leaf p))
+
+(* A guard names every failing conjunct, as the census has always reported them. *)
+let conv_guard conds ok =
+  let failing =
+    List.filter_map conds ~f:(fun (holds, why) -> if holds then None else Some (Lazy.force why))
+  in
+  match failing with [] -> ok () | ws -> Sspace.Refuted (String.concat ~sep:"; " ws)
+
+(* The CPU leg: the register-tiled implicit-GEMM pipeline ([cpu_conv_sketch_schedule]). *)
+let conv_cpu_leg (ctx : conv_tree_ctx) ~fused : family_child =
+  let site = ctx.ct_site in
+  let limits = ctx.ct_limits in
+  let prec = ctx.ct_prec in
+  let a_prec = ctx.ct_a_prec and b_prec = ctx.ct_b_prec in
+  (* Compute-precision uniformity and vector-capability, resolved through the same
+     [Numerics.cpu_compute_prec] the emission asks (gh-ocannl-575). *)
+  let cprec = cpu_register_tile_prec ~limits prec in
+  let uniform_vec_capable = cpu_uniform_vec_capable ~limits ~a_prec ~b_prec ~d_prec:prec in
+  (* The renderer fills the widest vector the out-channel extent allows, halving where it must
+     ({!Ir.Backend_intf.simd_lanes_for}); seeding asks the same question, or it would withhold
+     candidates the renderer would in fact tile. *)
+  let lanes =
+    Ir.Backend_intf.simd_lanes_for ~vector_bytes:limits.Ir.Backend_intf.simd_vector.bytes
+      ~elt_bytes:(max 1 (Ir.Ops.prec_in_bytes cprec))
+      ~extent:site.c_noc
+  in
+  conv_guard
+    [
+      ( limits.Ir.Backend_intf.simd_vector.bytes >= 8,
+        lazy
+          (Printf.sprintf "the %d-byte vector file is under 8 bytes"
+             limits.Ir.Backend_intf.simd_vector.bytes) );
+      ( Option.is_some lanes,
+        lazy
+          (Printf.sprintf "no SIMD lane count fits the out-channel extent %d at %s" site.c_noc
+             (Ir.Ops.prec_string cprec)) );
+      ( uniform_vec_capable,
+        lazy
+          "the operands' and the accumulator's compute precisions are not one vector-capable \
+           precision" );
+      (site.c_fma, lazy "the accumulation is not a fused multiply-add");
+      (ctx.ct_offset_free, lazy conv_offset_witness);
+    ]
+    (fun () ->
+      let base =
+        {
+          ctx.ct_base_params with
+          sk_epilogue = fused;
+          sk_pack_prec = cpu_conv_pack_prec ~limits site;
+        }
+      in
+      let leaf =
+        make_register_tile_leaf ~limits ~comp_prec:cprec ~leaf:(conv_leaf ctx) ~dims:(fun p ->
+            ((if p.sk_bm = 0 then site.c_nrow else p.sk_bm), site.c_noc))
+      in
+      let outer_ok = match site.c_outer with (_, n) :: _ -> n >= 2 | [] -> false in
+      let no_alignment =
+        Printf.sprintf
+          "%d real statements and the default preset's aligned analysis gives no whole-segment Grid"
+          ctx.ct_n_real
+      in
+      (* Grid flavors: the conv pipeline's own [Retype] annotates the conv nest. At most one
+         statement beside the conv (the would-be epilogue tail, which the fused twin relocates under
+         the Grid loop) is the direct form: the companion, if one remains, takes its own per-nest
+         geometry ({!conv_direct_companion_geometry}) — valid on the fork-join model, and excluded
+         as search economy where a companion remains ([ct_direct_grid], {!cpu_companion_exclusion},
+         gh-ocannl-1609). Segments with more companions (an aligned-merged segment, e.g. lenet's
+         conv+bias/relu+pooling) are proposed when the default preset's analysis Grid-annotates the
+         conv nest's outermost loop ([conv_aligned_grid]) — the pipeline then adopts that
+         whole-segment geometry, and its fused twin omits the preset [Retype] on the tail nest the
+         fusion consumes (fuse-before-annotate, gh-ocannl-501). *)
+      let direct p =
+        cpu_companion_exclusion ~what:"the conv nest's own Grid loop" (ctx.ct_direct_grid ~fused)
+          (fun () -> leaf p)
+      in
+      let grid =
+        if not outer_ok then Sspace.Refuted "no outer output loop of extent at least 2"
+        else if ctx.ct_n_real <= 2 then direct { base with sk_grid = true }
+        else if Lazy.force ctx.ct_aligned then leaf { base with sk_grid = true }
+        else Sspace.Refuted no_alignment
+      in
+      (* Cache-blocked row-panel flavors (gh-ocannl-500): the GEMM row split into panels of [sk_bm]
+         rows ([cpu_conv_sketch_schedule]'s [sk_bm] leg), at least two (possibly padded,
+         gh-ocannl-485) panels. A conv-alone segment [Grid]-parallelizes the panel loop, an
+         aligned-merged segment adopts the whole-segment [Grid] geometry and blocks the row serially
+         for cache residency. The whole-routine zeroed graph keeps the serial and Grid flavors: its
+         [Zero_out] is in the routine, so the aligned analysis bails. *)
+      (* The builder Grid-types the panel loop itself at two or fewer real statements, so there the
+         flavor's own companion demand decides ([direct]): the fused flavor, whose tail the fusion
+         relocates into the conv nest, passes where the unfused one is refuted (Codex P2, round 1 on
+         staging#1310 -- the pre-tree gate asked for the aligned whole-segment geometry there, which
+         the builder does not use, and so withheld the fused panels of an unaligned conv+tail
+         segment). With more statements the builder adopts that aligned geometry, so it must exist.
+      *)
+      let row_block bm =
+        if site.c_zeroed then
+          Sspace.Refuted "the conv output's whole-node Zero_out is in this lowering (c_zeroed)"
+        else if blocks_of site.c_nrow bm < 2 then
+          Sspace.Refuted
+            (Printf.sprintf "a %d-row panel gives fewer than two panels of the %d rows" bm
+               site.c_nrow)
+        else if ctx.ct_n_real <= 2 then
+          (* Both staged tiles are written under the panel Grid: A depends on the panel index and B
+             on the window loops inside it. The accumulator fragment, when present, also lives
+             there. The aligned-merged shape has a different Grid body. *)
+          let panel = { base with sk_bm = bm } in
+          let bytes = cpu_conv_panel_chunk_bytes site panel in
+          let cap = Lazy.force Ir.C_syntax.per_chunk_private_bytes_cap in
+          if bytes > cap then
+            Sspace.Refuted
+              (Printf.sprintf
+                 "the row panel's privatized tiles take %d bytes per chunk, over \
+                  cc_grid_private_bytes_cap = %d"
+                 bytes cap)
+          else direct panel
+        else if Lazy.force ctx.ct_aligned then leaf { base with sk_bm = bm }
+        else Sspace.Refuted no_alignment
+      in
+      (* The shape menu's pad waste (gh-ocannl-1393, [judge_pad_waste]): a row panel that does not
+         divide the row pads it, relative to the unsplit shapes' ratio of 1. It never fires at the
+         default threshold — two or more panels keep the waste under 2x — but a lowered
+         [autotune_pad_waste_max] judges the panels like any geometry menu. *)
+      let row_axis bm = [ ("row", site.c_nrow, bm) ] in
+      subt (fun () ->
+          decided_choice
+            (judge_pad_waste
+               ([
+                  (Family_decision.Conv_shape `Serial, row_axis 0, leaf base);
+                  (Family_decision.Conv_shape `Grid, row_axis 0, grid);
+                ]
+               @ List.map [ 8; 16; 32 ] ~f:(fun bm ->
+                   (Family_decision.Conv_shape (`Row_block bm), row_axis bm, row_block bm))))))
+
+(* The GPU leg: the staged implicit-GEMM pipeline ([gpu_conv_sketch_schedule]). *)
+let conv_gpu_leg (ctx : conv_tree_ctx) ~fused : family_child =
+  let site = ctx.ct_site in
+  let limits = ctx.ct_limits in
+  let prec = ctx.ct_prec in
+  let a_prec = ctx.ct_a_prec and b_prec = ctx.ct_b_prec in
+  match limits.Ir.Backend_intf.mma with
+  | None -> Sspace.Refuted "the backend advertises no mma capability"
+  | Some ({ Ir.Backend_intf.mma_simd_width = w; _ } as mma) -> (
+      let scope = conv_mma_scope site in
+      match mma_tile_for_precisions_in_scope mma ~scope ~a_prec ~b_prec ~d_prec:prec with
+      | None ->
+          Sspace.Refuted
+            (match wide_acc_withholding mma ~scope ~d_prec:prec with
+            | Some policy ->
+                policy
+                ^ " accumulator in the conv's emission scope, which the backend does not advertise"
+            | None ->
+                Printf.sprintf
+                  "the backend advertises no mma tile for operands (%s, %s) with accumulator %s"
+                  (Ir.Ops.prec_string a_prec) (Ir.Ops.prec_string b_prec) (Ir.Ops.prec_string prec))
+      | Some (tm_t, tn_t, tk_t) ->
+          (* The site's covering zero is the pipeline's to annotate, whichever form it arrives in: a
+             GPU fission segment's folded per-cell companion, or — on a whole-routine lowering
+             ([c_zeroed]) — the whole-node [Zero_out], which [conv_zero_geometry] expands into that
+             same nest (gh-ocannl-503). The coverage query ([conv_companion_geometry]) excludes it
+             either way.
+
+             Companion coverage (gh-ocannl-1406): the builder's own [companion_geometry] verdict,
+             not a statement count, judged per fusion flavor ([ct_gpu_coverage], gh-ocannl-697): an
+             unfused flavor whose tail cannot follow the accumulation nest's chain is refuted here,
+             while its fused flavor, whose demand skips that tail, keeps its geometries. *)
+          conv_guard
+            [ (ctx.ct_offset_free, lazy conv_offset_witness) ]
+            (fun () ->
+              match ctx.ct_gpu_coverage ~fused with
+              | Some w -> Sspace.Refuted w
+              | None ->
+                  (* Pad-composition seeding (gh-ocannl-485): non-multiple column, reduction and row
+                     extents pad to the intrinsic tile (the seed carries the multiples in
+                     [sk_bn]/[sk_bk]/[sk_tm], 0 = already a multiple) and [Tensorize] masks the
+                     edges. The intrinsic-tile divisibility of the row is a PER-BLOCK property
+                     (gh-ocannl-500): a blocked flavor's micro-kernel row is [sk_bm], a multiple of
+                     the intrinsic row tile, while column and reduction stay whole-extent tensorized
+                     (blocking them would exceed the three-[Grid]-slot budget on 2-D convs). *)
+                  let noc_p = blocks_of site.c_noc tn_t * tn_t in
+                  let nred_p = blocks_of site.c_nred tk_t * tk_t in
+                  let rows_p = blocks_of site.c_nrow tm_t * tm_t in
+                  let pad_m, pad_n, pad_k = conv_gpu_pad_multiples site (tm_t, tn_t, tk_t) in
+                  (* The gate's own charge ([Sched.kernel_workgroup_bytes]): each tile one array of
+                     [copies] rotating copies, rounded to the backend's allocation granule, plus the
+                     per-kernel tile-MMA scratch of the site's triple, which every completion's
+                     [Tile_mma] carries (gh-ocannl-1330, gh-ocannl-1255). Each tile at its own
+                     operand's read precision, the precision [gpu_conv_sketch_schedule]'s [Stage]
+                     (no [tile_prec]) declares it at: a mixed-precision site's narrow operand tiles
+                     are not priced at its wide accumulator (gh-ocannl-1452). A geometry whose
+                     accumulator is masked ([acc_masked]) also places its accumulator fragment,
+                     [rows x noc_p] at the output's storage precision, in workgroup-shared memory
+                     ([Sched.contract_tensorized_accumulator]'s [shared_frag]: a staged pipeline
+                     under pad masks); otherwise it stays in simdgroup fragments. A reduction pad
+                     alone masks nothing: [Tensorize] discharges its guard, the staged operands'
+                     padded slots being exact zeros. The fused flavor also places the conv output,
+                     whole, in workgroup-shared memory unless it is settled on device
+                     ([fused_shared_target], gh-ocannl-1530). *)
+                  let memory_witness ~copies ~acc_masked rows =
+                    gpu_mma_workgroup_memory_witness ~limits ~capabilities:ctx.ct_capabilities
+                      ~workgroup_threads:mma.Ir.Backend_intf.mma_simd_width ~a_prec ~b_prec
+                      ~d_prec:prec
+                      ~shared_target:(fused_shared_target ~opt:ctx.ct_opt ~fused site.c_d)
+                      ~staged_dims:(Some (rows, noc_p, nred_p))
+                      ~masked_fragment:acc_masked ~depth:copies
+                      ~format_witness:(fun
+                          ~staged:_
+                          ~bytes
+                          ~depth
+                          ~scratch:_
+                          ~masked_arrays:_
+                          ~shared_target:_
+                          ~cap
+                        ->
+                        Printf.sprintf
+                          "staged tiles need %d bytes of workgroup memory%s, exceeding the %d-byte \
+                           limit"
+                          bytes
+                          (if depth > 1 then Printf.sprintf " at pipeline depth %d" depth else "")
+                          cap)
+                  in
+                  (* A geometry whose [Tensorize] masks the accumulator: a column pad, or a row pad
+                     or row block that does not divide the row extent. *)
+                  let acc_masked p = seed_pads_mask_accumulator (conv_pads site p) in
+                  let gpu_base =
+                    {
+                      ctx.ct_base_params with
+                      sk_gpu = true;
+                      sk_simd = w;
+                      sk_epilogue = fused;
+                      sk_bn = pad_n;
+                      sk_bk = pad_k;
+                    }
+                  in
+                  (* One geometry of the menu: its single-copy judgment, then — under the pipelined
+                     staging — its depth twins, each judged at its own footprint. Legality beats
+                     policy: the multiplied footprint refutes before the measured-cost exclusions
+                     apply. *)
+                  let geometry ~pipelined bm =
+                    let p0, rows =
+                      if bm = 0 then ({ gpu_base with sk_tm = pad_m }, rows_p)
+                      else ({ gpu_base with sk_bm = bm }, bm)
+                    in
+                    let single =
+                      if bm > 0 && bm % tm_t <> 0 then
+                        Some (Printf.sprintf "row block not a multiple of the %d-row mma tile" tm_t)
+                      else if bm > 0 && blocks_of site.c_nrow bm < 2 then
+                        Some
+                          (Printf.sprintf "row block gives fewer than two blocks of the %d rows"
+                             site.c_nrow)
+                      else memory_witness ~copies:1 ~acc_masked:(acc_masked p0) rows
+                    in
+                    match single with
+                    | Some w -> Sspace.Refuted w
+                    | None when not pipelined -> conv_leaf ctx p0
+                    | None ->
+                        subt (fun () ->
+                            decided_choice
+                              (judge_depth_twins
+                                 ~memory_witness:(fun ~depth ->
+                                   memory_witness ~copies:depth ~acc_masked:(acc_masked p0) rows)
+                                 ~a_prec ~b_prec
+                                 ~async_floor_witness:
+                                   "below the async arms' 4-byte element floor: only the \
+                                    synchronous copy would render, so the twin could only pay the \
+                                    doubled footprint (Codex P2 on PR #317)"
+                                 ~refute_twin_before_exclude:true
+                                 ~mk_twin:(fun d -> conv_leaf ctx { p0 with sk_depth = d })
+                                 mma.Ir.Backend_intf.mma_pipeline_depths))
+                  in
+                  (* The geometry menu's pad waste (gh-ocannl-1393, [judge_pad_waste]): the row
+                     padded to the row block (the intrinsic row tile for the whole extent), the
+                     out-channel and reduction extents to the intrinsic tile. Those two are
+                     site-wide — every geometry pads them alike — so they cancel in the relative
+                     judgment: a small-channel site is never excluded for its channel pads, since
+                     the menu has no less-padded sibling to replace it with, and the least-padded
+                     geometry is never excluded. What the menu judges is the row: never at the
+                     default threshold (two or more row blocks keep their waste under 2x), but under
+                     a lowered [autotune_pad_waste_max]. *)
+                  let menu ~pipelined () =
+                    decided_choice
+                      (judge_pad_waste
+                         (List.map [ 0; 8; 16; 32 ] ~f:(fun bm ->
+                              ( Family_decision.Conv_rows bm,
+                                [
+                                  ("row", site.c_nrow, if bm = 0 then tm_t else bm);
+                                  ("oc", site.c_noc, tn_t);
+                                  ("red", site.c_nred, tk_t);
+                                ],
+                                geometry ~pipelined bm ))))
+                  in
+                  subt (fun () ->
+                      decided_choice
+                        [
+                          (Family_decision.Conv_staging `Plain, subt (menu ~pipelined:false));
+                          ( Family_decision.Conv_staging `Pipelined,
+                            if List.is_empty mma.Ir.Backend_intf.mma_pipeline_depths then
+                              Sspace.Refuted "the backend advertises no pipelined staging depth"
+                            else subt (menu ~pipelined:true) );
+                        ])))
+
 (* The conv family's verdicts on one site, decided once and shared by both fusion flavors: every
    gate below is flavor-independent, so each flavor's subtree reads the same judgments (forced on
    first use) and only its leaves' [sk_epilogue] differs. *)
@@ -5159,400 +5421,23 @@ let conv_family_tree ?(capabilities = Ir.Backend_intf.no_codegen_capabilities) ~
   in
   let gpu_coverage = flavor_indexed (fun ~fused -> conv_coverage_witness ~opt ~fused site) in
   let direct_grid = flavor_indexed (fun ~fused -> conv_direct_companion_writes ~opt ~fused site) in
-  let leaf p =
-    match launch_geometry_refutation ~limits (conv_launch_geometry site p) with
-    | Some witness -> Sspace.Refuted witness
-    | None -> Sspace.Child (lazy (Sspace.Leaf p))
-  in
-  let subt t = Sspace.Child (lazy (t ())) in
-  (* A guard names every failing conjunct, as the census has always reported them. *)
-  let failing conds =
-    List.filter_map conds ~f:(fun (holds, why) -> if holds then None else Some (Lazy.force why))
-  in
-  let guard conds ok =
-    match failing conds with [] -> ok () | ws -> Sspace.Refuted (String.concat ~sep:"; " ws)
-  in
-  let base =
+  let base = { default_sketch_params with sk_mma = true; sk_conv = true } in
+  let ctx =
     {
-      sk_gpu = false;
-      sk_mma = true;
-      sk_simd = 0;
-      sk_bm = 0;
-      sk_bn = 0;
-      sk_bk = 0;
-      sk_tm = 0;
-      sk_tn = 0;
-      sk_hoist = false;
-      sk_grid = false;
-      sk_pack_rest = false;
-      sk_conv = true;
-      sk_epilogue = false;
-      sk_swizzle = None;
-      sk_depth = 1;
-      sk_batch_grid = false;
-      sk_batch_inner = false;
-      sk_coalesce = None;
-      sk_pack_prec = None;
-      sk_tile = None;
-      sk_no_bank_pad = false;
+      ct_site = site;
+      ct_opt = opt;
+      ct_capabilities = capabilities;
+      ct_limits = limits;
+      ct_prec = prec;
+      ct_a_prec = a_prec;
+      ct_b_prec = b_prec;
+      ct_offset_free = offset_free;
+      ct_n_real = n_real;
+      ct_aligned = aligned;
+      ct_gpu_coverage = gpu_coverage;
+      ct_direct_grid = direct_grid;
+      ct_base_params = base;
     }
-  in
-  (* The CPU leg: the register-tiled implicit-GEMM pipeline ([cpu_conv_sketch_schedule]). *)
-  let cpu_leg ~fused =
-    (* Compute-precision uniformity and vector-capability, resolved through the same
-       [Numerics.cpu_compute_prec] the emission asks (gh-ocannl-575) — see the matmul family's CPU
-       branch for the rationale. *)
-    let native_fp16 = limits.Ir.Backend_intf.native_fp16_arithmetic in
-    let comp_prec p = Ir.Numerics.cpu_compute_prec ~native_fp16_arithmetic:native_fp16 p in
-    let cprec = comp_prec prec in
-    let uniform_vec_capable =
-      (match cprec with
-        | Ir.Ops.Single_prec _ | Ir.Ops.Double_prec _ -> true
-        | Ir.Ops.Half_prec _ -> native_fp16
-        | _ -> false)
-      && Ir.Ops.equal_prec (comp_prec a_prec) cprec
-      && Ir.Ops.equal_prec (comp_prec b_prec) cprec
-      (* The C-tile accumulates at the compute precision, so a divergent accumulator residency
-         ([Fp16_wide] + [narrow_compute_f32 = false] on an f16 destination) is an emission decline —
-         mirror it here or the candidate is timed under a tensorized label (gh-ocannl-680; Codex P1
-         round 1 on staging PR #477). *)
-      && Ir.Ops.equal_prec
-           (Ir.Numerics.cpu_accum_prec ~native_fp16_arithmetic:native_fp16 prec)
-           cprec
-    in
-    (* The renderer fills the widest vector the out-channel extent allows, halving where it must
-       ({!Ir.Backend_intf.simd_lanes_for}); seeding asks the same question, or it would withhold
-       candidates the renderer would in fact tile. *)
-    let lanes =
-      Ir.Backend_intf.simd_lanes_for ~vector_bytes:limits.Ir.Backend_intf.simd_vector.bytes
-        ~elt_bytes:(max 1 (Ir.Ops.prec_in_bytes cprec))
-        ~extent:site.c_noc
-    in
-    guard
-      [
-        ( limits.Ir.Backend_intf.simd_vector.bytes >= 8,
-          lazy
-            (Printf.sprintf "the %d-byte vector file is under 8 bytes"
-               limits.Ir.Backend_intf.simd_vector.bytes) );
-        ( Option.is_some lanes,
-          lazy
-            (Printf.sprintf "no SIMD lane count fits the out-channel extent %d at %s" site.c_noc
-               (Ir.Ops.prec_string cprec)) );
-        ( uniform_vec_capable,
-          lazy
-            "the operands' and the accumulator's compute precisions are not one vector-capable \
-             precision" );
-        (site.c_fma, lazy "the accumulation is not a fused multiply-add");
-        (offset_free, lazy conv_offset_witness);
-      ]
-      (fun () ->
-        let base =
-          { base with sk_epilogue = fused; sk_pack_prec = cpu_conv_pack_prec ~limits site }
-        in
-        (* The register-tile level (gh-ocannl-619 for the matmul family; gh-ocannl-697 here): every
-           CPU conv leaf is twinned with the geometries {!Ir.Register_tile.alternatives} proposes
-           for ITS micro-kernel extents — the GEMM row ([c_nrow], or the panel's [sk_bm] rows) by
-           the out-channel column — at the register tiling's compute precision, "auto" (the
-           renderer's own choice) first, so a site with no alternative keeps its pre-level leaf.
-           Under [autotune_register_tile_rm_twin] the level also carries the two-row twin, as in the
-           matmul family. *)
-        let leaf =
-          let rm_twin_seeded = Utils.registered_flag ~arg_name:"autotune_register_tile_rm_twin" in
-          let file = limits.Ir.Backend_intf.simd_vector in
-          let elt_bytes = max 1 (Ir.Ops.prec_in_bytes (cpu_register_tile_prec ~limits prec)) in
-          fun (p : sketch_params) ->
-            let m = if p.sk_bm = 0 then site.c_nrow else p.sk_bm and n = site.c_noc in
-            match
-              Ir.Register_tile.alternatives ~file ~elt_bytes ~m ~n
-              @
-              if rm_twin_seeded then
-                Option.to_list (Ir.Register_tile.rm_twin ~file ~elt_bytes ~m ~n)
-              else []
-            with
-            | [] -> leaf p
-            | alts ->
-                subt (fun () ->
-                    decided_choice
-                      ((Family_decision.Register_tile None, leaf p)
-                      :: List.map alts ~f:(fun t ->
-                          (Family_decision.Register_tile (Some t), leaf { p with sk_tile = Some t }))
-                      ))
-        in
-        let outer_ok = match site.c_outer with (_, n) :: _ -> n >= 2 | [] -> false in
-        let no_alignment =
-          Printf.sprintf
-            "%d real statements and the default preset's aligned analysis gives no whole-segment \
-             Grid"
-            n_real
-        in
-        (* Grid flavors: the conv pipeline's own [Retype] annotates the conv nest. At most one
-           statement beside the conv (the would-be epilogue tail, which the fused twin relocates
-           under the Grid loop) is the direct form: the companion, if one remains, takes its own
-           per-nest geometry ({!conv_direct_companion_geometry}) — valid on the fork-join model, and
-           excluded as search economy where a companion remains ([direct_grid],
-           {!cpu_companion_exclusion}, gh-ocannl-1609). Segments with more companions (an
-           aligned-merged segment, e.g. lenet's conv+bias/relu+pooling) are proposed when the
-           default preset's analysis Grid-annotates the conv nest's outermost loop
-           ([conv_aligned_grid]) — the pipeline then adopts that whole-segment geometry, and its
-           fused twin omits the preset [Retype] on the tail nest the fusion consumes
-           (fuse-before-annotate, gh-ocannl-501). *)
-        let direct p =
-          cpu_companion_exclusion ~what:"the conv nest's own Grid loop" (direct_grid ~fused)
-            (fun () -> leaf p)
-        in
-        let grid =
-          if not outer_ok then Sspace.Refuted "no outer output loop of extent at least 2"
-          else if n_real <= 2 then direct { base with sk_grid = true }
-          else if Lazy.force aligned then leaf { base with sk_grid = true }
-          else Sspace.Refuted no_alignment
-        in
-        (* Cache-blocked row-panel flavors (gh-ocannl-500): the GEMM row split into panels of
-           [sk_bm] rows ([cpu_conv_sketch_schedule]'s [sk_bm] leg), at least two (possibly padded,
-           gh-ocannl-485) panels. A conv-alone segment [Grid]-parallelizes the panel loop, an
-           aligned-merged segment adopts the whole-segment [Grid] geometry and blocks the row
-           serially for cache residency. The whole-routine zeroed graph keeps the serial and Grid
-           flavors: its [Zero_out] is in the routine, so the aligned analysis bails. *)
-        (* The builder Grid-types the panel loop itself at two or fewer real statements, so
-           there the flavor's own companion demand decides ([direct]): the fused flavor, whose
-           tail the fusion relocates into the conv nest, passes where the unfused one is refuted
-           (Codex P2, round 1 on staging#1310 -- the pre-tree gate asked for the aligned
-           whole-segment geometry there, which the builder does not use, and so withheld the
-           fused panels of an unaligned conv+tail segment). With more statements the builder
-           adopts that aligned geometry, so it must exist. *)
-        let row_block bm =
-          if site.c_zeroed then
-            Sspace.Refuted "the conv output's whole-node Zero_out is in this lowering (c_zeroed)"
-          else if blocks_of site.c_nrow bm < 2 then
-            Sspace.Refuted
-              (Printf.sprintf "a %d-row panel gives fewer than two panels of the %d rows" bm
-                 site.c_nrow)
-          else if n_real <= 2 then
-            (* Both staged tiles are written under the panel Grid: A depends on the panel index and
-               B on the window loops inside it. The accumulator fragment, when present, also lives
-               there. The aligned-merged shape has a different Grid body. *)
-            let panel = { base with sk_bm = bm } in
-            let bytes = cpu_conv_panel_chunk_bytes site panel in
-            let cap = Lazy.force Ir.C_syntax.per_chunk_private_bytes_cap in
-            if bytes > cap then
-              Sspace.Refuted
-                (Printf.sprintf
-                   "the row panel's privatized tiles take %d bytes per chunk, over \
-                    cc_grid_private_bytes_cap = %d"
-                   bytes cap)
-            else direct panel
-          else if Lazy.force aligned then leaf { base with sk_bm = bm }
-          else Sspace.Refuted no_alignment
-        in
-        (* The shape menu's pad waste (gh-ocannl-1393, [judge_pad_waste]): a row panel that does not
-           divide the row pads it, relative to the unsplit shapes' ratio of 1. It never fires at the
-           default threshold — two or more panels keep the waste under 2x — but a lowered
-           [autotune_pad_waste_max] judges the panels like any geometry menu. *)
-        let row_axis bm = [ ("row", site.c_nrow, bm) ] in
-        subt (fun () ->
-            decided_choice
-              (judge_pad_waste
-                 ([
-                    (Family_decision.Conv_shape `Serial, row_axis 0, leaf base);
-                    (Family_decision.Conv_shape `Grid, row_axis 0, grid);
-                  ]
-                 @ List.map [ 8; 16; 32 ] ~f:(fun bm ->
-                     (Family_decision.Conv_shape (`Row_block bm), row_axis bm, row_block bm))))))
-  in
-  (* The GPU leg: the staged implicit-GEMM pipeline ([gpu_conv_sketch_schedule]). *)
-  let gpu_leg ~fused =
-    match limits.Ir.Backend_intf.mma with
-    | None -> Sspace.Refuted "the backend advertises no mma capability"
-    | Some ({ Ir.Backend_intf.mma_simd_width = w; _ } as mma) -> (
-        let scope = conv_mma_scope site in
-        match mma_tile_for_precisions_in_scope mma ~scope ~a_prec ~b_prec ~d_prec:prec with
-        | None ->
-            Sspace.Refuted
-              (match wide_acc_withholding mma ~scope ~d_prec:prec with
-              | Some policy ->
-                  policy
-                  ^ " accumulator in the conv's emission scope, which the backend does not \
-                     advertise"
-              | None ->
-                  Printf.sprintf
-                    "the backend advertises no mma tile for operands (%s, %s) with accumulator %s"
-                    (Ir.Ops.prec_string a_prec) (Ir.Ops.prec_string b_prec)
-                    (Ir.Ops.prec_string prec))
-        | Some (tm_t, tn_t, tk_t) ->
-            (* The site's covering zero is the pipeline's to annotate, whichever form it arrives in:
-               a GPU fission segment's folded per-cell companion, or — on a whole-routine lowering
-               ([c_zeroed]) — the whole-node [Zero_out], which [conv_zero_geometry] expands into
-               that same nest (gh-ocannl-503). The coverage query ([conv_companion_geometry])
-               excludes it either way.
-
-               Companion coverage (gh-ocannl-1406): the builder's own [companion_geometry] verdict,
-               not a statement count, judged per fusion flavor ([gpu_coverage], gh-ocannl-697): an
-               unfused flavor whose tail cannot follow the accumulation nest's chain is refuted
-               here, while its fused flavor, whose demand skips that tail, keeps its geometries. *)
-            guard
-              [ (offset_free, lazy conv_offset_witness) ]
-              (fun () ->
-                match gpu_coverage ~fused with
-                | Some w -> Sspace.Refuted w
-                | None ->
-                    (* Pad-composition seeding (gh-ocannl-485): non-multiple column, reduction and
-                       row extents pad to the intrinsic tile (the seed carries the multiples in
-                       [sk_bn]/[sk_bk]/[sk_tm], 0 = already a multiple) and [Tensorize] masks the
-                       edges. The intrinsic-tile divisibility of the row is a PER-BLOCK property
-                       (gh-ocannl-500): a blocked flavor's micro-kernel row is [sk_bm], a multiple
-                       of the intrinsic row tile, while column and reduction stay whole-extent
-                       tensorized (blocking them would exceed the three-[Grid]-slot budget on 2-D
-                       convs). *)
-                    let noc_p = blocks_of site.c_noc tn_t * tn_t in
-                    let nred_p = blocks_of site.c_nred tk_t * tk_t in
-                    let rows_p = blocks_of site.c_nrow tm_t * tm_t in
-                    let pad_m, pad_n, pad_k = conv_gpu_pad_multiples site (tm_t, tn_t, tk_t) in
-                    (* The gate's own charge ([Sched.kernel_workgroup_bytes]): each tile one array
-                       of [copies] rotating copies, rounded to the backend's allocation granule,
-                       plus the per-kernel tile-MMA scratch of the site's triple, which every
-                       completion's [Tile_mma] carries (gh-ocannl-1330, gh-ocannl-1255). Each tile
-                       at its own operand's read precision, the precision
-                       [gpu_conv_sketch_schedule]'s [Stage] (no [tile_prec]) declares it at: a
-                       mixed-precision site's narrow operand tiles are not priced at its wide
-                       accumulator (gh-ocannl-1452). A geometry whose accumulator is masked
-                       ([acc_masked]) also places its accumulator fragment, [rows x noc_p] at the
-                       output's storage precision, in workgroup-shared memory
-                       ([Sched.contract_tensorized_accumulator]'s [shared_frag]: a staged pipeline
-                       under pad masks); otherwise it stays in simdgroup fragments. A reduction pad
-                       alone masks nothing: [Tensorize] discharges its guard, the staged operands'
-                       padded slots being exact zeros. The fused flavor also places the conv output,
-                       whole, in workgroup-shared memory unless it is settled on device
-                       ([fused_shared_target], gh-ocannl-1530). *)
-                    let memory_witness ~copies ~acc_masked rows =
-                      match limits.Ir.Backend_intf.max_workgroup_memory_bytes with
-                      | None -> None
-                      | Some cap ->
-                          let bytes =
-                            Sched.kernel_workgroup_bytes ~capabilities
-                              ~workgroup_threads:mma.Ir.Backend_intf.mma_simd_width
-                              ~arrays:
-                                ([
-                                   copies * rows * nred_p * Ir.Ops.prec_in_bytes a_prec;
-                                   copies * nred_p * noc_p * Ir.Ops.prec_in_bytes b_prec;
-                                 ]
-                                @ (if acc_masked then [ rows * noc_p * Ir.Ops.prec_in_bytes prec ]
-                                   else [])
-                                @ fused_shared_target ~opt ~fused site.c_d)
-                              ~mma_triples:[ (prec, a_prec, b_prec) ]
-                          in
-                          if bytes <= cap then None
-                          else
-                            Some
-                              (Printf.sprintf
-                                 "staged tiles need %d bytes of workgroup memory%s, exceeding the \
-                                  %d-byte limit"
-                                 bytes
-                                 (if copies > 1 then Printf.sprintf " at pipeline depth %d" copies
-                                  else "")
-                                 cap)
-                    in
-                    (* A geometry whose [Tensorize] masks the accumulator: a column pad, or a row
-                       pad or row block that does not divide the row extent. *)
-                    let acc_masked p = seed_pads_mask_accumulator (conv_pads site p) in
-                    (* Depth twins ride the async arms' element floor (Codex P2 on PR #317, as in
-                       the matmul sketch): staged tiles of sub-4-byte elements render the portable
-                       synchronous form only. *)
-                    let async_wide =
-                      Ir.Ops.prec_in_bytes a_prec >= 4 && Ir.Ops.prec_in_bytes b_prec >= 4
-                    in
-                    let gpu_base =
-                      {
-                        base with
-                        sk_gpu = true;
-                        sk_simd = w;
-                        sk_epilogue = fused;
-                        sk_bn = pad_n;
-                        sk_bk = pad_k;
-                      }
-                    in
-                    (* One geometry of the menu: its single-copy judgment, then — under the
-                       pipelined staging — its depth twins, each judged at its own footprint.
-                       Legality beats policy: the multiplied footprint refutes before the
-                       measured-cost exclusions apply. *)
-                    let geometry ~pipelined bm =
-                      let p0, rows =
-                        if bm = 0 then ({ gpu_base with sk_tm = pad_m }, rows_p)
-                        else ({ gpu_base with sk_bm = bm }, bm)
-                      in
-                      let single =
-                        if bm > 0 && bm % tm_t <> 0 then
-                          Some
-                            (Printf.sprintf "row block not a multiple of the %d-row mma tile" tm_t)
-                        else if bm > 0 && blocks_of site.c_nrow bm < 2 then
-                          Some
-                            (Printf.sprintf "row block gives fewer than two blocks of the %d rows"
-                               site.c_nrow)
-                        else memory_witness ~copies:1 ~acc_masked:(acc_masked p0) rows
-                      in
-                      match single with
-                      | Some w -> Sspace.Refuted w
-                      | None when not pipelined -> leaf p0
-                      | None ->
-                          subt (fun () ->
-                              decided_choice
-                                (List.map mma.Ir.Backend_intf.mma_pipeline_depths ~f:(fun d ->
-                                     ( Family_decision.Twin (`Depth d),
-                                       let twin = leaf { p0 with sk_depth = d } in
-                                       if d < 1 || d > Sched.max_pipeline_depth then
-                                         (* The capability list is advisory; the implemented range
-                                            is [Schedule.apply_stage]'s. *)
-                                         Sspace.Refuted
-                                           (Printf.sprintf
-                                              "pipeline depth %d is outside the implemented range \
-                                               1..%d (Schedule.apply_stage)"
-                                              d Sched.max_pipeline_depth)
-                                       else
-                                         match
-                                           ( memory_witness ~copies:d ~acc_masked:(acc_masked p0)
-                                               rows,
-                                             twin )
-                                         with
-                                         | Some w, _ -> Sspace.Refuted w
-                                         | None, (Sspace.Refuted _ as refuted) -> refuted
-                                         | None, _ ->
-                                             if not async_wide then
-                                               Sspace.Excluded
-                                                 ( "below the async arms' 4-byte element floor: \
-                                                    only the synchronous copy would render, so the \
-                                                    twin could only pay the doubled footprint \
-                                                    (Codex P2 on PR #317)",
-                                                   lazy twin )
-                                             else twin ))))
-                    in
-                    (* The geometry menu's pad waste (gh-ocannl-1393, [judge_pad_waste]): the row
-                       padded to the row block (the intrinsic row tile for the whole extent), the
-                       out-channel and reduction extents to the intrinsic tile. Those two are
-                       site-wide — every geometry pads them alike — so they cancel in the relative
-                       judgment: a small-channel site is never excluded for its channel pads, since
-                       the menu has no less-padded sibling to replace it with, and the least-padded
-                       geometry is never excluded. What the menu judges is the row: never at the
-                       default threshold (two or more row blocks keep their waste under 2x), but
-                       under a lowered [autotune_pad_waste_max]. *)
-                    let menu ~pipelined () =
-                      decided_choice
-                        (judge_pad_waste
-                           (List.map [ 0; 8; 16; 32 ] ~f:(fun bm ->
-                                ( Family_decision.Conv_rows bm,
-                                  [
-                                    ("row", site.c_nrow, if bm = 0 then tm_t else bm);
-                                    ("oc", site.c_noc, tn_t);
-                                    ("red", site.c_nred, tk_t);
-                                  ],
-                                  geometry ~pipelined bm ))))
-                    in
-                    subt (fun () ->
-                        decided_choice
-                          [
-                            (Family_decision.Conv_staging `Plain, subt (menu ~pipelined:false));
-                            ( Family_decision.Conv_staging `Pipelined,
-                              if List.is_empty mma.Ir.Backend_intf.mma_pipeline_depths then
-                                Sspace.Refuted "the backend advertises no pipelined staging depth"
-                              else subt (menu ~pipelined:true) );
-                          ])))
   in
   (* A target's absent leg is outside its search space. Reserve refutations for pipelines the target
      actually offers, so the census reports gates that can affect this search. *)
@@ -5561,8 +5446,12 @@ let conv_family_tree ?(capabilities = Ir.Backend_intf.no_codegen_capabilities) ~
     else
       Sspace.Child
         (lazy
-          (let cpu = if is_cpu then [ (Family_decision.Conv_leg `Cpu, cpu_leg ~fused) ] else [] in
-           let gpu = if is_gpu then [ (Family_decision.Conv_leg `Gpu, gpu_leg ~fused) ] else [] in
+          (let cpu =
+             if is_cpu then [ (Family_decision.Conv_leg `Cpu, conv_cpu_leg ctx ~fused) ] else []
+           in
+           let gpu =
+             if is_gpu then [ (Family_decision.Conv_leg `Gpu, conv_gpu_leg ctx ~fused) ] else []
+           in
            decided_choice (cpu @ gpu)))
   in
   (* Unfused first, so the leaves keep the seeds-then-twins order the flat enumeration established
@@ -5933,63 +5822,17 @@ let matmul_sketch_tree ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.
   Option.map (detect_matmul_canonical opt) ~f:(fun (site, _, opt) ->
       matmul_family_tree ?capabilities ~is_gpu ~is_cpu ~limits ~opt site)
 
-(* gh-ocannl-514 phase 5: lift every tile-lattice exclusion in the family tree, preserving the
-   laziness of everything else — a lifted branch remains subject to legality (box refutations), and
-   the recursion continues below the lift so nested exclusions of other policies stay excluded. Used
-   by [model_default] under config [model_default_geometry_lattice]. *)
+(* gh-ocannl-514 phase 5 / gh-ocannl-740 / gh-ocannl-1609: selective policy lifts via
+   {!Sspace.lift_where}, matching each exclusion's typed policy tag rather than witness prose.
+   Laziness is preserved and lifted branches remain subject to legality and other policies. *)
 let lift_geometry_lattice (tree : family_tree) : family_tree =
-  let rec tree_f = function
-    | Sspace.Leaf _ as l -> l
-    | Sspace.Choice { level; children } ->
-        Sspace.Choice
-          { level; children = List.map children ~f:(fun (lbl, c) -> (lbl, child_f lbl c)) }
-  and child_f lbl = function
-    (* The lattice branch is identified by its DECISION (gh-ocannl-591), not by its exclusion
-       witness: the witness is prose, and prose a reword can silently desync. *)
-    | Sspace.Excluded _ as c
-      when Family_decision.equal lbl (Family_decision.Geometry Family_decision.Lattice) ->
-        child_f lbl (Sspace.lift_excluded c)
-    | Sspace.Child sub -> Sspace.Child (lazy (tree_f (Lazy.force sub)))
-    | Sspace.Unknown (w, sub) -> Sspace.Unknown (w, lazy (tree_f (Lazy.force sub)))
-    | (Sspace.Excluded _ | Sspace.Refuted _) as c -> c
-  in
-  tree_f tree
+  Sspace.lift_where ~f:(equal_exclusion_policy Geometry_lattice) tree
 
-(* gh-ocannl-740: lift every pad-waste exclusion in the family tree, as [lift_geometry_lattice]
-   lifts the lattice: laziness preserved, a lifted branch still subject to legality, other policies'
-   exclusions kept. A test or driver asking what the menus may propose, rather than what the search
-   economy proposes, reads this tree's leaves. *)
 let lift_pad_waste (tree : family_tree) : family_tree =
-  let rec tree_f = function
-    | Sspace.Leaf _ as l -> l
-    | Sspace.Choice { level; children } ->
-        Sspace.Choice { level; children = List.map children ~f:(fun (lbl, c) -> (lbl, child_f c)) }
-  and child_f = function
-    | Sspace.Excluded (w, _) as c when String.is_prefix w ~prefix:pad_waste_witness_prefix ->
-        child_f (Sspace.lift_excluded c)
-    | Sspace.Child sub -> Sspace.Child (lazy (tree_f (Lazy.force sub)))
-    | Sspace.Unknown (w, sub) -> Sspace.Unknown (w, lazy (tree_f (Lazy.force sub)))
-    | (Sspace.Excluded _ | Sspace.Refuted _) as c -> c
-  in
-  tree_f tree
+  Sspace.lift_where ~f:(equal_exclusion_policy Pad_waste) tree
 
-(* gh-ocannl-1609: lift every CPU-companion exclusion ({!cpu_companion_exclusion}) in a family tree,
-   matmul or conv, as [lift_pad_waste] lifts pad waste: laziness preserved, a lifted branch still
-   subject to legality, other policies' exclusions (nested ones included) kept. Its leaves are the
-   flavors the fork-join model admits beside companions. *)
 let lift_cpu_companions (tree : family_tree) : family_tree =
-  let rec tree_f = function
-    | Sspace.Leaf _ as l -> l
-    | Sspace.Choice { level; children } ->
-        Sspace.Choice { level; children = List.map children ~f:(fun (lbl, c) -> (lbl, child_f c)) }
-  and child_f = function
-    | Sspace.Excluded (w, _) as c when String.is_prefix w ~prefix:cpu_companion_witness_prefix ->
-        child_f (Sspace.lift_excluded c)
-    | Sspace.Child sub -> Sspace.Child (lazy (tree_f (Lazy.force sub)))
-    | Sspace.Unknown (w, sub) -> Sspace.Unknown (w, lazy (tree_f (Lazy.force sub)))
-    | (Sspace.Excluded _ | Sspace.Refuted _) as c -> c
-  in
-  tree_f tree
+  Sspace.lift_where ~f:(equal_exclusion_policy Cpu_companions) tree
 
 (* gh-ocannl-1489: the conv family's certain-traffic increment. Both legs end in the same staging
    ([cpu_conv_sketch_schedule], [gpu_conv_sketch_schedule]): [Stage c_a [row; red]] and [Stage c_b

@@ -142,7 +142,7 @@ let rec print_tree ~indent tree =
             | Sspace.Unknown (w, sub) ->
                 Stdio.printf "%s%s = %s  [unknown: %s]\n" indent level label w;
                 print_tree ~indent:(indent ^ "  ") (Lazy.force sub)
-            | Sspace.Excluded (w, _) ->
+            | Sspace.Excluded { witness = w; _ } ->
                 Stdio.printf "%s%s = %s  [excluded: %s]\n" indent level label w
             | Sspace.Refuted w -> Stdio.printf "%s%s = %s  [refuted: %s]\n" indent level label w)
 
@@ -190,7 +190,7 @@ let family_root_pins name ~is_gpu ~is_cpu ~limits opt =
       let verdict = function
         | Sspace.Child _ -> "live"
         | Sspace.Unknown (w, _) -> "unknown: " ^ w
-        | Sspace.Excluded (w, _) -> "excluded: " ^ w
+        | Sspace.Excluded { witness = w; _ } -> "excluded: " ^ w
         | Sspace.Refuted w -> "refuted: " ^ w
       in
       Stdio.printf "== %s: combined view, root level %s ==\n" name level;
@@ -605,8 +605,7 @@ let rec pad_waste_payloads tree =
       List.concat_map children ~f:(fun (_, child) ->
           match child with
           | Sspace.Child sub | Sspace.Unknown (_, sub) -> pad_waste_payloads (Lazy.force sub)
-          | Sspace.Excluded (w, _) when String.is_prefix w ~prefix:"pad waste:" ->
-              [ Sspace.lift_excluded child ]
+          | Sspace.Excluded { policy = Autotune.Pad_waste; _ } -> [ Sspace.lift_excluded child ]
           | Sspace.Excluded _ | Sspace.Refuted _ -> [])
 
 let child_leaves = function
@@ -1145,7 +1144,7 @@ let () =
                   (match child with
                   | Sspace.Child _ -> ""
                   | Sspace.Unknown (w, _) -> "  [unknown: " ^ w ^ "]"
-                  | Sspace.Excluded (w, _) -> "  [excluded: " ^ w ^ "]"
+                  | Sspace.Excluded { witness = w; _ } -> "  [excluded: " ^ w ^ "]"
                   | Sspace.Refuted w -> "  [refuted: " ^ w ^ "]"))
         | _ -> Stdio.printf "root is not the fusion level\n");
         Verdict.p "tree leaves = flat enumeration"
@@ -1198,9 +1197,9 @@ let () =
         let extras =
           List.filter fused ~f:(fun f -> not (List.mem twins (show f) ~equal:String.equal))
         in
-        let companion_exclusion (path, w) =
+        let companion_exclusion (path, policy, _) =
           List.exists path ~f:(fun (_, d) -> FD.equal d (FD.Fusion `Unfused))
-          && String.is_substring w ~substring:"gh-ocannl-1609"
+          && Autotune.equal_exclusion_policy policy Autotune.Cpu_companions
         in
         if List.is_empty extras then
           Verdict.p "the fused flavor twins the unfused leaves geometry for geometry"
@@ -1213,7 +1212,8 @@ let () =
               f.Autotune.sk_mma && (not f.Autotune.sk_gpu)
               && (f.Autotune.sk_bk = 0 || f.Autotune.sk_grid));
           Verdict.p_exists "the unfused flavor excludes those shapes beside its companion"
-            (Sspace.exclusions tree) ~f:companion_exclusion);
+            (Sspace.exclusions_with_policy tree)
+            ~f:companion_exclusion);
         (* The fused flavor's own verdicts carry its path — on this fully-dividing site, the same
            refutations and exclusions the unfused flavor has, plus nothing, except where the unfused
            flavor's companion exclusion (gh-ocannl-1609) stands in for a subtree's. *)
@@ -1301,7 +1301,9 @@ let () =
         ("b", Sspace.Child (lazy (choice "bsub" [ ("b1", leafv "b1" 3.); ("b2", leafv "b2" 2.) ])));
         ("u", Sspace.Unknown ("compile-settled", lazy (choice "usub" [ ("u1", leafv "u1" 1.) ])));
         ("r", Sspace.Refuted "illegal");
-        ("x", Sspace.Excluded ("policy", lazy (leafv "x" 0.)));
+        ( "x",
+          Sspace.Excluded { policy = `Synthetic; witness = "policy"; payload = lazy (leafv "x" 0.) }
+        );
         ("c", Sspace.Child (lazy (choice "csub" [ ("c1", leafv "c1" 2.) ])));
       ]
   in

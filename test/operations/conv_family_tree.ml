@@ -137,7 +137,7 @@ let rec print_tree ~indent tree =
           | Sspace.Unknown (w, sub) ->
               Stdio.printf "%s%s = %s  [unknown: %s]\n" indent level label w;
               print_tree ~indent:(indent ^ "  ") (Lazy.force sub)
-          | Sspace.Excluded (w, _) ->
+          | Sspace.Excluded { witness = w; _ } ->
               Stdio.printf "%s%s = %s  [excluded: %s]\n" indent level label w
           | Sspace.Refuted w -> Stdio.printf "%s%s = %s  [refuted: %s]\n" indent level label w)
 
@@ -179,7 +179,7 @@ let family_root_pins name ~is_gpu ~limits opt family =
       let verdict = function
         | Sspace.Child _ -> "live"
         | Sspace.Unknown (w, _) -> "unknown: " ^ w
-        | Sspace.Excluded (w, _) -> "excluded: " ^ w
+        | Sspace.Excluded { witness = w; _ } -> "excluded: " ^ w
         | Sspace.Refuted w -> "refuted: " ^ w
       in
       Stdio.printf "  combined view, root level %s:\n" level;
@@ -282,10 +282,10 @@ let () =
   | None -> ()
   | Some tree ->
       p_exists "tail, CPU: the unfused Grid flavor is excluded beside its companion, not refuted"
-        (Sspace.exclusions tree) ~f:(fun (path, w) ->
+        (Sspace.exclusions_with_policy tree) ~f:(fun (path, policy, _) ->
           on_path (FD.Fusion `Unfused) path
           && on_path (FD.Conv_shape `Grid) path
-          && String.is_substring w ~substring:"gh-ocannl-1609");
+          && Autotune.equal_exclusion_policy policy Autotune.Cpu_companions);
       p_none "tail, CPU: no refutation claims validate_parallel rejects a companion"
         (Sspace.refutations tree) ~f:(fun (_, w) ->
           String.is_substring w ~substring:"which validate_parallel rejects");
@@ -394,13 +394,11 @@ let () =
             | _ -> false))
 
 (* Pad waste (gh-ocannl-1393). *)
-let pad_waste_prefix = "pad waste:"
-
 let () =
   p_none "pad waste: at the default threshold no conv tree above excludes a geometry" !trees
     ~f:(fun tree ->
-      List.exists (Sspace.exclusions tree) ~f:(fun (_, w) ->
-          String.is_prefix w ~prefix:pad_waste_prefix));
+      List.exists (Sspace.exclusions_with_policy tree) ~f:(fun (_, policy, _) ->
+          Autotune.equal_exclusion_policy policy Autotune.Pad_waste));
   p_all "pad waste: at the default threshold lifting the policy changes no conv leaf list" !trees
     ~f:(fun tree ->
       List.equal Poly.equal (Sspace.leaves (Autotune.lift_pad_waste tree)) (Sspace.leaves tree));
@@ -418,13 +416,13 @@ let () =
   | Some default_tree, Some lowered ->
       Stdio.printf "== 20-row conv, GPU, pad-waste threshold 1.25 ==\n";
       print_tree ~indent:"  " lowered;
-      let pad_excluded (_, w) = String.is_prefix w ~prefix:pad_waste_prefix in
+      let pad_excluded (_, policy, _) = Autotune.equal_exclusion_policy policy Autotune.Pad_waste in
       p_exists "pad waste: the 16-row block is excluded with the witness"
-        (Sspace.exclusions lowered) ~f:(fun (path, w) ->
-          pad_excluded (path, w) && on_path (FD.Conv_rows 16) path);
-      p_none "pad waste: the least-padded geometries stay proposed" (Sspace.exclusions lowered)
-        ~f:(fun (path, w) ->
-          pad_excluded (path, w) && (on_path (FD.Conv_rows 0) path || on_path (FD.Conv_rows 8) path));
+        (Sspace.exclusions_with_policy lowered) ~f:(fun ((path, _, _) as entry) ->
+          pad_excluded entry && on_path (FD.Conv_rows 16) path);
+      p_none "pad waste: the least-padded geometries stay proposed"
+        (Sspace.exclusions_with_policy lowered) ~f:(fun ((path, _, _) as entry) ->
+          pad_excluded entry && (on_path (FD.Conv_rows 0) path || on_path (FD.Conv_rows 8) path));
       let lifted = Autotune.lift_pad_waste lowered in
       p "pad waste: lifting re-proposes exactly the default threshold's leaves"
         (List.equal Poly.equal (Sspace.leaves lifted) (Sspace.leaves default_tree));

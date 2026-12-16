@@ -530,13 +530,40 @@ module Family_decision : sig
   (** A path as ["level=label > level=label > …"], for logs and reports. *)
 end
 
+(** Typed identities for search-economy exclusions ({!Ir.Schedule_space.child.Excluded}) in the
+    sketch-family trees. Drivers and tests select which exclusions to lift or inspect by matching
+    this tag rather than parsing witness prose. *)
+type exclusion_policy =
+  | Pad_waste  (** Relative pad-waste search-economy threshold ({!pad_waste_max}, gh-ocannl-740). *)
+  | Cpu_companions
+      (** CPU hardware-dimension flavor beside materialized companions on the fork-join model
+          (gh-ocannl-1609). *)
+  | Geometry_lattice
+      (** Staged tile-size lattice beyond the curated GPU MMA menu (gh-ocannl-514 phase 5). *)
+  | No_prefetch_iteration
+      (** Padded GPU MMA geometry with a single inner K block (no next staging iteration to
+          prefetch). *)
+  | Async_element_width
+      (** Pipelined GPU MMA/conv depth twin below the async arms' 4-byte element floor. *)
+  | Packed_footprint
+      (** CPU packed geometry exceeding the 256 KiB stack/cache-economy threshold. *)
+  | Nothing_to_pack
+      (** [Hoisted_grid_pack_rest] when both operands are hoistable (degenerates to [hoisted-grid]).
+      *)
+  | Hoisted_alternative
+      (** [Grid_pack_rest] when a hoistable operand already provides a one-dispatch hoisted shape.
+      *)
+[@@deriving sexp]
+
+val equal_exclusion_policy : exclusion_policy -> exclusion_policy -> bool
+
 val matmul_sketch_tree :
   ?capabilities:Ir.Backend_intf.codegen_capabilities ->
   is_gpu:bool ->
   is_cpu:bool ->
   limits:Ir.Backend_intf.hardware_limits ->
   Ir.Low_level.optimized ->
-  (Family_decision.t, sketch_params) Ir.Schedule_space.tree option
+  (Family_decision.t, exclusion_policy, sketch_params) Ir.Schedule_space.tree option
 (** The lazy matmul sketch family as a refinement tree (gh-ocannl-514 phase 1): decision levels —
     epilogue fusion, pipeline, packing shape, geometry, twins — whose lazily-refined choices depend
     on earlier commitments, and whose {!Ir.Schedule_space.leaves} are exactly the family's
@@ -564,7 +591,7 @@ val conv_sketch_tree :
   is_cpu:bool ->
   limits:Ir.Backend_intf.hardware_limits ->
   Ir.Low_level.optimized ->
-  (Family_decision.t, sketch_params) Ir.Schedule_space.tree option
+  (Family_decision.t, exclusion_policy, sketch_params) Ir.Schedule_space.tree option
 (** The lazy convolution family (gh-ocannl-697); [None] when {!detect_conv} recognizes no site. The
     root is the same epilogue-fusion level as {!matmul_sketch_tree}'s, each flavor judged under its
     own preconditions; below it the [conv-leg] (CPU, then GPU, the other refuted), the CPU
@@ -579,7 +606,7 @@ val sketch_family_tree :
   is_cpu:bool ->
   limits:Ir.Backend_intf.hardware_limits ->
   Ir.Low_level.optimized ->
-  (Family_decision.t, sketch_params) Ir.Schedule_space.tree option
+  (Family_decision.t, exclusion_policy, sketch_params) Ir.Schedule_space.tree option
 (** The combined view (gh-ocannl-1488): a [family = matmul | conv] root above the tree of whichever
     family claims the lowering — the matmul family ({!matmul_sketch_tree}) where a matmul site is
     detected (directly or through the enabling interchange), else the convolution family
@@ -637,7 +664,7 @@ val sketch_seed_params :
 type family_seeding =
   | Seeding_matmul of {
       site : matmul_site;
-      tree : (Family_decision.t, sketch_params) Ir.Schedule_space.tree;
+      tree : (Family_decision.t, exclusion_policy, sketch_params) Ir.Schedule_space.tree;
     }  (** The matmul family claimed the lowering; its refusals are the tree's refutations. *)
   | Seeding_conv of {
       site : conv_site;
@@ -645,7 +672,7 @@ type family_seeding =
           (** The lowering's real top-level statements besides the site's own covering zero — the
               count the CPU leg's companion caps judge. The GPU leg judges companion coverage
               instead ([companion_geometry], gh-ocannl-1406). *)
-      tree : (Family_decision.t, sketch_params) Ir.Schedule_space.tree;
+      tree : (Family_decision.t, exclusion_policy, sketch_params) Ir.Schedule_space.tree;
     }  (** No matmul site, a conv site; its refusals are the tree's refutations (gh-ocannl-697). *)
   | Seeding_none  (** Neither family detects a site. *)
 
@@ -794,29 +821,29 @@ val pad_waste_max : unit -> float
     judges the tree against the threshold the tree was built with. *)
 
 val lift_pad_waste :
-  (Family_decision.t, sketch_params) Ir.Schedule_space.tree ->
-  (Family_decision.t, sketch_params) Ir.Schedule_space.tree
-(** Lift every {!pad_waste_max} exclusion in the family tree (gh-ocannl-740), as
-    {!lift_geometry_lattice} lifts the lattice: laziness preserved, the lifted geometries still
-    subject to legality, other policies' exclusions kept. Its {!Ir.Schedule_space.leaves} are what
-    the menus may propose with the pad-waste economy off. *)
+  (Family_decision.t, exclusion_policy, sketch_params) Ir.Schedule_space.tree ->
+  (Family_decision.t, exclusion_policy, sketch_params) Ir.Schedule_space.tree
+(** Lift every {!Pad_waste} exclusion in the family tree (gh-ocannl-740), via
+    {!Ir.Schedule_space.lift_where}: laziness preserved, the lifted geometries still subject to
+    legality, other policies' exclusions kept. Its {!Ir.Schedule_space.leaves} are what the menus
+    may propose with the pad-waste economy off. *)
 
 val lift_cpu_companions :
-  (Family_decision.t, sketch_params) Ir.Schedule_space.tree ->
-  (Family_decision.t, sketch_params) Ir.Schedule_space.tree
-(** Lift every CPU-companion exclusion (gh-ocannl-1609) — the flavors whose site binds a hardware
-    dimension beside a materialized companion, valid on the C backends' fork-join model and excluded
-    as search economy — as {!lift_pad_waste} lifts pad waste: laziness preserved, lifted branches
-    still subject to legality, other policies' exclusions kept. Matmul and conv trees alike. *)
+  (Family_decision.t, exclusion_policy, sketch_params) Ir.Schedule_space.tree ->
+  (Family_decision.t, exclusion_policy, sketch_params) Ir.Schedule_space.tree
+(** Lift every {!Cpu_companions} exclusion (gh-ocannl-1609) — the flavors whose site binds a
+    hardware dimension beside a materialized companion, valid on the C backends' fork-join model and
+    excluded as search economy — via {!Ir.Schedule_space.lift_where}: laziness preserved, lifted
+    branches still subject to legality, other policies' exclusions kept. Matmul and conv trees
+    alike. *)
 
 val lift_geometry_lattice :
-  (Family_decision.t, sketch_params) Ir.Schedule_space.tree ->
-  (Family_decision.t, sketch_params) Ir.Schedule_space.tree
-(** Lift every geometry-lattice exclusion — the branches whose decision is
-    [Family_decision.Geometry Lattice], identified by that datum rather than by the exclusion's
-    prose witness — preserving the laziness of everything else; lifted branches remain subject to
-    legality (the box refutations), and other exclusions stay excluded. {!Autotune.model_default}'s
-    family search applies this under config [model_default_geometry_lattice]. Exposed for tests. *)
+  (Family_decision.t, exclusion_policy, sketch_params) Ir.Schedule_space.tree ->
+  (Family_decision.t, exclusion_policy, sketch_params) Ir.Schedule_space.tree
+(** Lift every {!Geometry_lattice} exclusion via {!Ir.Schedule_space.lift_where}, preserving the
+    laziness of everything else; lifted branches remain subject to legality (the box refutations),
+    and other exclusions stay excluded. {!Autotune.model_default}'s family search applies this under
+    config [model_default_geometry_lattice]. Exposed for tests. *)
 
 val cpu_pack_grid_outermost : sk_grid:bool -> sk_hoist:bool -> sk_pack_rest:bool -> bool
 (** Whether the CPU packed composition keeps its row-block loop outermost — above the
