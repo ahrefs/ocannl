@@ -1,0 +1,65 @@
+leaf diagonal d[i, i]: unfused reference matches closed form: true
+leaf diagonal d[i, i]: Fuse_epilogue refuses, naming the shared symbol: true
+leaf diagonal d[i, i]: attempted fusion preserves every output cell: true
+leaf diagonal premise: partial relocation leaves every off-diagonal cell at prefill: true
+after diagonal d[i, i]: unfused reference matches closed form: true
+after diagonal d[i, i]: Fuse_epilogue refuses, naming the shared symbol: true
+after diagonal d[i, i]: attempted fusion preserves every output cell: true
+partial diagonal d[i, j, i]: unfused reference matches closed form: true
+partial diagonal d[i, j, i]: Fuse_epilogue refuses, naming the shared symbol: true
+partial diagonal d[i, j, i]: attempted fusion preserves every output cell: true
+einsum i=>ii: unfused reference matches closed form: true
+einsum i=>ii: Fuse_epilogue refuses the materialized diagonal site: true
+einsum i=>ii: attempted fusion preserves every output cell: true
+control 2D leaf d[i, j]: unfused reference matches closed form: true
+control 2D leaf d[i, j]: Fuse_epilogue removes every original tail loop: true
+control 2D leaf d[i, j]: Fuse_epilogue preserves the output store: true
+control 2D leaf d[i, j]: fused values match unfused bitwise: true
+control 2D after d[i, j]: unfused reference matches closed form: true
+control 2D after d[i, j]: Fuse_epilogue removes every original tail loop: true
+control 2D after d[i, j]: Fuse_epilogue preserves the output store: true
+control 2D after d[i, j]: fused values match unfused bitwise: true
+control 3D leaf d[i, j, l]: unfused reference matches closed form: true
+control 3D leaf d[i, j, l]: Fuse_epilogue removes every original tail loop: true
+control 3D leaf d[i, j, l]: Fuse_epilogue preserves the output store: true
+control 3D leaf d[i, j, l]: fused values match unfused bitwise: true
+extent-1 shared d[u, j, u]: unfused reference matches closed form: true
+extent-1 shared d[u, j, u]: Fuse_epilogue removes every original tail loop: true
+extent-1 shared d[u, j, u]: Fuse_epilogue preserves the output store: true
+extent-1 shared d[u, j, u]: fused values match unfused bitwise: true
+extent-1 1x1 diagonal d[u, u]: unfused reference matches closed form: true
+extent-1 1x1 diagonal d[u, u]: Fuse_epilogue removes every original tail loop: true
+extent-1 1x1 diagonal d[u, u]: Fuse_epilogue preserves the output store: true
+extent-1 1x1 diagonal d[u, u]: fused values match unfused bitwise: true
+extent-1 degenerate tile d[3u+i, 4u+j]: unfused reference matches closed form: true
+extent-1 degenerate tile d[3u+i, 4u+j]: Fuse_epilogue removes every original tail loop: true
+extent-1 degenerate tile d[3u+i, 4u+j]: Fuse_epilogue preserves the output store: true
+extent-1 degenerate tile d[3u+i, 4u+j]: fused values match unfused bitwise: true
+extent-1 equal-coeff d[u+i, u+j]: unfused reference matches closed form: true
+extent-1 equal-coeff d[u+i, u+j]: Fuse_epilogue removes every original tail loop: true
+extent-1 equal-coeff d[u+i, u+j]: Fuse_epilogue preserves the output store: true
+extent-1 equal-coeff d[u+i, u+j]: fused values match unfused bitwise: true
+padded leaf block-diagonal d[2b+ti, 2b+tj]: unfused reference matches closed form: true
+padded leaf block-diagonal d[2b+ti, 2b+tj]: Fuse_epilogue refuses, naming the shared symbol: true
+padded leaf block-diagonal d[2b+ti, 2b+tj]: attempted fusion preserves every output cell: true
+padded leaf control d[2bi+ti, 2bj+tj]: unfused reference matches closed form: true
+padded leaf control d[2bi+ti, 2bj+tj]: Fuse_epilogue removes every original tail loop: true
+padded leaf control d[2bi+ti, 2bj+tj]: Fuse_epilogue preserves the output store: true
+padded leaf control d[2bi+ti, 2bj+tj]: fused values match unfused bitwise: true
+fragment unguarded block-diagonal: refused naming shared block symbol: true
+fragment unguarded block-diagonal: attempted fusion preserves values: true
+fragment unguarded control: removes every original tail loop: true
+fragment unguarded control: preserves the output store: true
+fragment unguarded control: fused values equal unfused: true
+fragment pad-guarded block-diagonal: refused naming shared block symbol: true
+fragment pad-guarded block-diagonal: attempted fusion preserves values: true
+fragment pad-guarded control: removes every original tail loop: true
+fragment pad-guarded control: preserves the output store: true
+fragment pad-guarded control: fused values equal unfused: true
+whole-K block-diagonal: refused naming shared block symbol: true
+whole-K block-diagonal: cover refusal mints no symbols: true
+whole-K block-diagonal: attempted fusion preserves values: true
+whole-K control: removes every original tail loop: true
+whole-K control: preserves the output store: true
+whole-K control: fused values equal unfused: true
+epilogue_fusion_diagonal: done
