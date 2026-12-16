@@ -95,7 +95,13 @@ let refuses_cleanly ?(substring = "") ~what ~prefix (opt : LL.optimized) op =
   let first = packing (what ^ "_before") and second = packing (what ^ "_after") in
   let before_id = minted_tile_id first in
   let before = snapshot opt in
-  let detail = refusal_detail (fun () -> Sched.apply_classified [ op ] opt) in
+  let detail, minted_syms =
+    Ir.Indexing.discarding_symbols (fun () ->
+        let (Ir.Indexing.Symbol s0) = Ir.Indexing.get_symbol () in
+        let detail = refusal_detail (fun () -> Sched.apply_classified [ op ] opt) in
+        let (Ir.Indexing.Symbol s1) = Ir.Indexing.get_symbol () in
+        (detail, s1 - s0 - 1))
+  in
   let after = snapshot opt in
   let after_id = minted_tile_id second in
   Option.iter detail ~f:(fun d -> Stdio.eprintf "%s: %s\n%!" what d);
@@ -108,7 +114,8 @@ let refuses_cleanly ?(substring = "") ~what ~prefix (opt : LL.optimized) op =
   p (what ^ ": the traced store is unchanged") (List.equal String.equal (snd before) (snd after));
   p
     (what ^ ": no tile id was consumed")
-    (match (before_id, after_id) with Some a, Some b -> b = a + 1 | _ -> false)
+    (match (before_id, after_id) with Some a, Some b -> b = a + 1 | _ -> false);
+  p (what ^ ": no symbol id was consumed") (minted_syms = 0)
 
 (* [out[k] += x[k, t]] under a [k] loop of [anchor_axis], [t] Serial; with [~second_slot], a sibling
    nest whose two [Workgroup] loops make slots 0 and 1 active in the kernel. *)
@@ -280,7 +287,9 @@ let () =
   in
   let mma_count = count_stmt applied.LL.llc ~f:(function LL.Tile_mma _ -> true | _ -> false) in
   p "fold_mma, valid fold: applies cleanly, minting two shared tiles and two Tile_mma statements"
-    (List.length minted = 2 && mma_count = 2);
+    (List.length minted = 2
+    && List.for_all minted ~f:(Set.mem applied.LL.workgroup_shared)
+    && mma_count = 2);
   (* Refusal 1: value contraction operand depends on the query row (lane-dependent B operand). *)
   let qv_opt, qv_op, _, _ = fold_attention ~query_indexed_v:true ~name:"g9_fm_qv" in
   refuses_cleanly ~what:"fold_mma, query-indexed value"
