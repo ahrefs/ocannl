@@ -1,0 +1,13 @@
+tune_flip_ordering=profit is refused with Invalid_config_value naming the key and modes: true
+model_default_placements=two is refused with Invalid_config_value naming the key: true
+model_default with model_default_placements=1 refuses tune_flip_ordering=profit with Invalid_config_value: true
+tune_inline_flips=two is refused with Invalid_config_value naming the key: true
+autotune_timing=batched at Autotune.tune is refused with Invalid_config_value naming the key and modes: true
+autotune_timing=batched at Schedule_cache.objective_tag is refused with Invalid_config_value naming the key and modes: true
+Autotune.tune ~timing does not read ambient autotune_timing even when it is malformed: true
+Autotune.placement_surface ~ordering does not read ambient tune_flip_ordering when malformed: true
+Train.tune_placements ~inline_flips does not read ambient tune_inline_flips when malformed: true
+tune_flip_ordering accepts profitable, enablement and cost (case- and space-insensitive): true
+autotune_timing accepts queued and isolated (case- and space-insensitive): true
+model_default_placements accepts stripped integers: true
+tune_inline_flips accepts a stripped integer: true

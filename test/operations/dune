@@ -3428,7 +3428,15 @@
 (executable
  (name bin_cells_probe)
  (modules bin_cells_probe)
- (libraries base stdio unix arrayjit.utils bench_args bench_out bench_json))
+ (libraries
+  base
+  stdio
+  unix
+  arrayjit.utils
+  arrayjit.ir
+  bench_args
+  bench_out
+  bench_json))
 
 ; gh-ocannl-874: the runtime-smoke alias and the public bin executables are independent lists.
 ; Derive the declarations from `bin/dune`, and derive the recursive alias's contributions from every
@@ -6097,7 +6105,7 @@
  (package neural_nets_lib)
  (deps ocannl_config config_records.expected)
  (modules config_records)
- (libraries base arrayjit.utils arrayjit.verdict stdio unix)
+ (libraries base arrayjit.utils arrayjit.ir arrayjit.verdict stdio unix)
  (action
   (run
    %{test}
@@ -20322,6 +20330,31 @@
   arrayjit.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
+
+; gh-ocannl-2623: malformed tuner settings fail one way (Utils.Invalid_config_value naming the key
+; and, for mode keys, the accepted modes), while explicit call-site overrides skip the ambient read.
+
+(test
+ (name tuner_config_refusal)
+ ; ocannl-backend: cc -- Context.cpu () in fresh child processes; config refusal is backend-independent
+ ; cc-vector-width: independent -- claims are on config refusal and non-read under explicit overrides.
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules tuner_config_refusal)
+ (libraries
+  base
+  ocannl
+  stdio
+  unix
+  fresh_process
+  ll_test
+  arrayjit.verdict
+  arrayjit.utils
+  arrayjit.ir
+  arrayjit.context
+  arrayjit.autotune)
+ (preprocess
+  (pps ppx_ocannl)))
 
 ; gh-ocannl-1704 (from gh-ocannl-1673): a tensor of every source precision converted to a uint4x32
 ; counter on the device matches the host's Ops.<prec>_to_uint4x32, over every bit pattern of the 8-
