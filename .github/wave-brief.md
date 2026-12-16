@@ -45,10 +45,13 @@ AGENTS.md's dependency-pin guidance.
   withholds the plan verdict so `ship-pr` runs the full build instead of `--compile-only`). Until
   the box's `ship-pr` sets both, the merge gate's plan prints `not admitting
   (SHIP_PR_MERGE_BASE_REF and SHIP_PR_MERGE_REFRESH not set (older ship-pr; requires owed-run
-  record or waiver))` and `ship-pr-merge-plan: unadmitted ...`: follow the owed-record rule — when
-  `--plan --base` confirms a complete, non-empty narrow first tier and a live passing loop, publish
-  the waiver the maintainer's decision allows (`tools/owed-run.sh waive ...`), verified with
-  `tools/owed-run.sh check <head sha> <need>...` (build-and-test.md#the-owed-run-record).
+  record or waiver))` and `ship-pr-merge-plan: unadmitted ...`: follow the owed-record rule —
+  within `wave-20261216-ocannl` (the wave authorized by the 2026-12-16 maintainer decision,
+  https://github.com/ahrefs/ocannl/issues/2766#issuecomment-7765479374), when `--plan --base`
+  confirms a complete, non-empty narrow first tier and a live passing loop, publish that waiver
+  (`tools/owed-run.sh waive ...`), verified with `tools/owed-run.sh check <head sha> <need>...`;
+  on any other wave with an older `ship-pr`, require the full `cc` owed-run record or a separately
+  authorized waiver (build-and-test.md#the-owed-run-record).
   When the first tier is wide or empty, the list is INCOMPLETE, or no live passing `cc` loop
   qualifies (`--plan` prints `unadmitted` for `runtest`/`train-`), request the full suite as a cc
   execution leg on a CPU-only box (`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc
