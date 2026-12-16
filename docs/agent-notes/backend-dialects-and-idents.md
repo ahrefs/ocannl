@@ -533,7 +533,7 @@ files.
   behind a signal that never fires. A hang did not fail a concurrent process's command buffers in
   one try. No cheap fault exists (wild accesses, even 1 TiB past a buffer or under
   `MTL_SHADER_VALIDATION=1`, and a purgeable-emptied pool all complete with no error), so
-  `slow-metal_gpu_hang_failure` stalls the GPU for real.
+  `manual-metal_gpu_hang_failure` stalls the GPU for real (outside `@slow`, gh-ocannl-2895).
   The report is typed, `Metal_failure.Command_buffer_failed`, and only its FIRST raise, from a buffer
   that ran kernels, can classify as the candidate's hang (scheduling-and-autotune.md, *Failure phases
   and lineage containment*, gh-ocannl-2089): every later raise carries the same text but is the
@@ -574,15 +574,31 @@ files.
   it) and run by no alias: `test/metal_probe/run_cells.sh stall:1:120 plain` builds and links it,
   then runs cells in order, and only a window with the GPU to itself runs a stall cell, on a Mac
   whose login session can be lost (next bullet). It reads
-  `recoveryCount` through `test/support/gpu_recovery.ml`, the slow tests' reader, so they cannot
+  `recoveryCount` through `test/support/gpu_recovery.ml`, the hand-run stall tests' reader, so they cannot
   disagree on a recovery.
 - A kernel that holds an Apple GPU can cost the whole login session. macOS's userspace watchdog kills
   WindowServer 40 s after its last check-in, and did on mac-studio (27.2.1, display off) on
-  2026-12-15 while `slow-metal_wait_bound_real_hang` held the GPU for 60 s; its last check-in was
-  no more than 26 s into the stall. That is a correlation in time, not a proof: the same 60 s stall passed
-  in two earlier sweeps. So a deliberate stall waits 10 s, and arms `Gpu_recovery.arm_watchdog` at 25 s
-  as it dispatches, so a wait that fails to return still ends under 40 s; a run-wide watchdog is no
-  substitute. Ask the Mac's user before running a stall by hand, the probe's 120 s cells above all.
+  2026-12-15 while `metal_wait_bound_real_hang` (then on `@slow`) held the GPU for 60 s; its last
+  check-in was no more than 26 s into the stall. That is a correlation in time, not a proof: the
+  same 60 s stall passed in two earlier sweeps. Both deliberate-stall tests therefore sit on
+  hand-run `manual-*` aliases (`manual-metal_gpu_hang_failure`, `manual-metal_wait_bound_real_hang`),
+  excluded from `@slow`, `@runtest`, `@train` and every aggregate alias (`env_var_deps` pins that
+  each sits on its hand-run alias alone and `slow` does not list them, gh-ocannl-2895), and both
+  executables themselves fail closed behind the shared `Gpu_recovery.with_stall_opt_in` guard
+  before opening any device: unset, empty or any value other than `OCANNL_TOOL_TEST_ALLOW_METAL_STALL=1`
+  dispatches no stall (including in `metal_wait_bound_real_hang`'s `control` mode) and skips the
+  device-gated claims through `Verdict` naming the hand-run command (no file in the repository sets
+  the variable, and `gpu_recovery_opt_in` pins the guard without a GPU). Each gives the wait a 10 s
+  budget, then polls IORegistry `recoveryCount` (up to twenty 100 ms sleeps plus queries) while an
+  unreported hung kernel keeps holding the GPU until process exit, and arms
+  `Gpu_recovery.arm_watchdog` at 25 s from dispatch so the whole process still ends under 40 s; a
+  run-wide watchdog is no substitute. Run them only by hand when the Mac's user is present and has
+  agreed (since the login session can be lost):
+  `env OCANNL_BACKEND=metal OCANNL_TOOL_TEST_ALLOW_METAL_STALL=1 dune build @test/operations/manual-metal_gpu_hang_failure`
+  or `env OCANNL_BACKEND=metal OCANNL_TOOL_TEST_ALLOW_METAL_STALL=1 dune build @test/operations/manual-metal_wait_bound_real_hang`
+  (and ask before running `test/metal_probe`'s 120 s cells too). A person owns these real-stall
+  claims by hand; `metal_reap_failure`, `wait_bound_declines` and `wait_bound_device_wedged` cover
+  the same paths without a hang.
 
 ## Backend capability facts
 

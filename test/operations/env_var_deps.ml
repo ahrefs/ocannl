@@ -100,6 +100,14 @@
    [env_var] in the action's own [deps]. A shadowing binding or a clear on a sibling branch cannot
    protect a run. This applies to parsed stderr streams as well as goldens.
 
+   {1 Hand-run manual aliases for the real Metal stall tests}
+
+   The protection against unattended GPU stalls lives in the two stall executables themselves
+   ([Gpu_recovery.with_stall_opt_in], gh-ocannl-2895). This scan holds only the two build-file facts
+   beside that guard: each of the two real-stall rules ([metal_gpu_hang_failure],
+   [metal_wait_bound_real_hang]) sits on its hand-run [manual-<name>] alias and no other, and [slow]
+   does not list them.
+
    {1 Routine logging coverage}
 
    The [routine-logging] family reads literal enabling arguments of Dune [run]/[dynamic-run] actions
@@ -200,6 +208,11 @@ let exempt_reads =
        program linking it; the census-judging test stanzas that run under it as a negative-control \
        leg declare it themselves, and a stanza that does not is a leg reading a cached result, \
        which reads as a surviving census claim -- the loud direction" );
+    ( "test/support/gpu_recovery.ml:OCANNL_TOOL_TEST_ALLOW_METAL_STALL",
+      "the hand-run opt-in guard for real Metal GPU stalls (gh-ocannl-2895), read by the shared \
+       helper in `gpu_recovery`; the two hand-run rules (`manual-metal_gpu_hang_failure`, \
+       `manual-metal_wait_bound_real_hang`) declare it in their own deps so setting it reruns them"
+    );
   ]
 
 (* Directories with runtest actions that carry no ambient gate, and why. Same shape as the
@@ -522,6 +535,18 @@ let aliases_reached_from = Scan.aliases_reached_from
 (* Expansion membership comes from the per-fixture rules, sharing the existing inventory in
    test/ppx/dune rather than adding another list beside runtest. *)
 let suites = [ "slow"; "train"; "runtest"; "ppx-expansions" ]
+
+(* gh-ocannl-2895: hand-run aliases (`manual-<name>`) sit outside every suite. Golden-diff rules may
+   attach to them without being aggregated into a suite; the two real-stall Metal rules sit on their
+   hand-run alias alone and `slow` does not list them. *)
+let manual_prefix = "manual-"
+let is_manual_alias alias = String.is_prefix alias ~prefix:manual_prefix
+
+let real_stall_tests =
+  [
+    ("metal_gpu_hang_failure", "manual-metal_gpu_hang_failure");
+    ("metal_wait_bound_real_hang", "manual-metal_wait_bound_real_hang");
+  ]
 
 let member_of suite alias =
   if String.equal suite "ppx-expansions" then
@@ -3476,6 +3501,8 @@ let main () =
      whether that family's alias reaches it. The claim below is quantified over this population, so
      a derivation that stopped finding members reports an empty family rather than passing. *)
   let family_table = ref [] in
+  let real_stall_rules = ref [] in
+  let real_stall_violations = ref (Set.empty (module String)) in
   let placed_subjects = ref 0 in
   let subject_floor = ref 0 in
   (* The two readers' POPULATIONS, each stanza by the file and line it opens at, so that the
@@ -4301,7 +4328,57 @@ let main () =
                          "%s attaches a rule to `%s` that the `%s` alias does not aggregate -- \
                           `dune build @%s` would skip it silently; list `(alias %s)` in the \
                           `(alias (name %s) (deps …))` stanza"
-                         dune_file alias suite suite alias suite))));
+                         dune_file alias suite suite alias suite)));
+          (* gh-ocannl-2895: the two real-stall Metal rules sit on their hand-run alias alone and
+             `slow` does not list them. The stall protection itself lives in the executables via
+             [Gpu_recovery.with_stall_opt_in]. *)
+          let record_real_stall_violation () =
+            real_stall_violations := Set.add !real_stall_violations dune_file
+          in
+          let stall_aliases =
+            List.concat_map real_stall_tests ~f:(fun (name, manual_alias) ->
+                [ manual_alias; "slow-" ^ name ])
+          in
+          List.iter here ~f:(fun stanza ->
+              (match Scan.head stanza with
+              | Some "rule" ->
+                  List.iter real_stall_tests ~f:(fun (name, manual_alias) ->
+                      let runs_stall =
+                        List.exists (Scan.executables_run stanza) ~f:(fun (cwd, command) ->
+                            Option.exists (Scan.command_file_path ~cwd command) ~f:(fun path ->
+                                String.equal (Stdlib.Filename.basename path) (name ^ ".exe")))
+                      in
+                      if runs_stall then (
+                        real_stall_rules := (dune_file, name) :: !real_stall_rules;
+                        let aliases = aliases_of stanza in
+                        if not (List.equal String.equal aliases [ manual_alias ]) then (
+                          record_real_stall_violation ();
+                          fail
+                            (Printf.sprintf
+                               "%s attaches real-stall rule `%s` to [%s] instead of `%s` alone -- \
+                                the two real GPU-stall rules must sit on their hand-run alias and \
+                                no other (gh-ocannl-2895)"
+                               where name (String.concat ~sep:", " aliases) manual_alias))))
+              | _ -> ());
+              if Option.equal String.equal (alias_stanza_name stanza) (Some "slow") then
+                let rec direct_alias_deps = function
+                  | Sexp.List [ Sexp.Atom ("alias" | "alias_rec"); Sexp.Atom dep ] -> [ dep ]
+                  | Sexp.List items -> List.concat_map items ~f:direct_alias_deps
+                  | Sexp.Atom _ -> []
+                in
+                let slow_deps =
+                  Option.value_map (Scan.field stanza "deps") ~default:[]
+                    ~f:(List.concat_map ~f:direct_alias_deps)
+                in
+                List.iter slow_deps ~f:(fun dep ->
+                    if List.mem stall_aliases (Stdlib.Filename.basename dep) ~equal:String.equal
+                    then (
+                      record_real_stall_violation ();
+                      fail
+                        (Printf.sprintf
+                           "%s lists real-stall alias `%s` in `slow` -- the two real GPU-stall \
+                            tests must stay out of `@slow` (gh-ocannl-2895)"
+                           where dep)))));
       (* The scans family, the same question asked of the repo-wide scans (gh-ocannl-703): the rule
          that diffs a scan's output against its golden is the one that fails, so it is the one
          `@scans` has to reach. The producers are recognized by what they read rather than by name,
@@ -4738,11 +4815,13 @@ let main () =
                targeted entry point nor a place in a suite -- and its golden stops being checked
                without anything saying so. *)
             | [ alias ]
-              when List.exists suites ~f:(fun suite -> member_of suite alias)
+              when (List.exists suites ~f:(fun suite -> member_of suite alias)
+                   || is_manual_alias alias)
                    && List.for_all (goldens_in stanza) ~f:(fun golden ->
                        let suffix =
                          List.find_map suites ~f:(fun suite ->
                              String.chop_prefix alias ~prefix:(suite ^ "-"))
+                         |> Option.first_some (String.chop_prefix alias ~prefix:manual_prefix)
                          |> Option.value ~default:alias
                        in
                        let stem = golden_stem ~named:(named_deps stanza) golden in
@@ -4758,7 +4837,9 @@ let main () =
                 let what =
                   match aliases with
                   | [] -> "attaches a golden diff to no alias at all"
-                  | [ alias ] when not (List.exists suites ~f:(fun s -> member_of s alias)) ->
+                  | [ alias ]
+                    when (not (List.exists suites ~f:(fun s -> member_of s alias)))
+                         && not (is_manual_alias alias) ->
                       Printf.sprintf "attaches a golden diff to `%s`, which is no suite's member"
                         alias
                   | [ alias ]
@@ -5985,6 +6066,17 @@ let main () =
      derivation finds enough of them for the rule to be about something"
     dune_files ~f:(fun (dune_file, _) ->
       (not (Set.mem unaggregated_files dune_file)) && family_floor_met);
+  let real_stall_floor_met =
+    (not repository_census)
+    || List.for_all real_stall_tests ~f:(fun (name, _) ->
+        List.exists !real_stall_rules ~f:(fun (_, found) -> String.equal found name))
+  in
+  eprintf "Real-stall Metal rules found: %d (floor %d; not part of the golden)\n"
+    (List.length !real_stall_rules) (List.length real_stall_tests);
+  Verdict.p_all
+    "the two real-stall Metal rules sit on their hand-run alias alone and slow does not list them"
+    dune_files ~f:(fun (dune_file, _) ->
+      (not (Set.mem !real_stall_violations dune_file)) && real_stall_floor_met);
   if repository_census then (
     let derived_scanner_sources =
       Set.to_list !scanner_sources |> List.sort ~compare:String.compare
@@ -10075,6 +10167,135 @@ let backend_default_marker_control () =
           attribute ~offer label [ res ];
           Verdict.p label ok))
 
+(* gh-ocannl-2895: synthetic controls for the two real-stall build-file checks: each real-stall rule
+   sits on its hand-run alias alone, and `slow` does not list them. *)
+let manual_stall_control () =
+  let exe =
+    let name = Stdlib.Sys.executable_name in
+    if Stdlib.Filename.is_relative name then Stdlib.Filename.concat (Stdlib.Sys.getcwd ()) name
+    else name
+  in
+  let root = Stdlib.Filename.temp_dir "evd_manual_stall" "" in
+  Exn.protect
+    ~finally:(fun () -> try remove_tree root with Unix.Unix_error _ -> ())
+    ~f:(fun () ->
+      let context = control_context () in
+      List.iter context ~f:(fun (file, content) ->
+          write_file (Stdlib.Filename.concat root file) content);
+      let context_paths = List.map context ~f:fst in
+      let ambient =
+        {dune|(rule
+ ; ocannl-backend: none -- synthetic ambient-gate control fixture.
+ (alias runtest-gate)
+ (deps ocannl_config (universe))
+ (action (run %{dep:gate.exe})))
+
+(executable
+ (name gate)
+ (modules gate)
+ (link_flags -linkall)
+ (libraries arrayjit.utils))
+
+(alias
+ (name runtest)
+ (deps (alias runtest-gate)))
+|dune}
+      in
+      let run test_dune =
+        write_file (Stdlib.Filename.concat root "t/dune") (ambient ^ "\n" ^ test_dune);
+        write_file (Stdlib.Filename.concat root "t/gate.ml") "let () = ()\n";
+        write_file (Stdlib.Filename.concat root "t/metal_gpu_hang_failure.ml") "let () = ()\n";
+        let paths = "t/dune" :: "t/gate.ml" :: "t/metal_gpu_hang_failure.ml" :: context_paths in
+        run_checker ~root ~exe ("." :: paths)
+      in
+      let exited n (status, _) = match status with Unix.WEXITED m -> m = n | _ -> false in
+      let says substring (_, text) = String.is_substring text ~substring in
+      let valid_manual =
+        run
+          {dune|(executable
+ (name metal_gpu_hang_failure)
+ (modules metal_gpu_hang_failure))
+(rule
+ (alias manual-metal_gpu_hang_failure)
+ (deps (alias runtest-gate) metal_gpu_hang_failure.expected ocannl_config (env_var OCANNL_BACKEND))
+ (action (no-infer (progn (with-stdout-to metal_gpu_hang_failure.actual (run %{dep:metal_gpu_hang_failure.exe})) (diff metal_gpu_hang_failure.expected metal_gpu_hang_failure.actual)))))
+|dune}
+      in
+      let stall_extra_alias =
+        run
+          {dune|(executable
+ (name metal_gpu_hang_failure)
+ (modules metal_gpu_hang_failure))
+(rule
+ (aliases manual-metal_gpu_hang_failure slow)
+ (deps (alias runtest-gate) metal_gpu_hang_failure.expected ocannl_config (env_var OCANNL_BACKEND))
+ (action (no-infer (progn (with-stdout-to metal_gpu_hang_failure.actual (run %{dep:metal_gpu_hang_failure.exe})) (diff metal_gpu_hang_failure.expected metal_gpu_hang_failure.actual)))))
+|dune}
+      in
+      let manual_in_slow =
+        run
+          {dune|(executable
+ (name metal_gpu_hang_failure)
+ (modules metal_gpu_hang_failure))
+(rule
+ (alias manual-metal_gpu_hang_failure)
+ (deps (alias runtest-gate) metal_gpu_hang_failure.expected ocannl_config (env_var OCANNL_BACKEND))
+ (action (no-infer (progn (with-stdout-to metal_gpu_hang_failure.actual (run %{dep:metal_gpu_hang_failure.exe})) (diff metal_gpu_hang_failure.expected metal_gpu_hang_failure.actual)))))
+(alias
+ (name slow)
+ (deps (alias runtest-gate) (alias manual-metal_gpu_hang_failure)))
+|dune}
+      in
+      let manual_in_slow_alias_rec =
+        run
+          {dune|(executable
+ (name metal_gpu_hang_failure)
+ (modules metal_gpu_hang_failure))
+(rule
+ (alias manual-metal_gpu_hang_failure)
+ (deps (alias runtest-gate) metal_gpu_hang_failure.expected ocannl_config (env_var OCANNL_BACKEND))
+ (action (no-infer (progn (with-stdout-to metal_gpu_hang_failure.actual (run %{dep:metal_gpu_hang_failure.exe})) (diff metal_gpu_hang_failure.expected metal_gpu_hang_failure.actual)))))
+(alias
+ (name slow)
+ (deps (alias runtest-gate) (alias_rec manual-metal_gpu_hang_failure)))
+|dune}
+      in
+      let checks =
+        [
+          ( "a real-stall rule on its hand-run alias alone outside slow passes",
+            false,
+            exited 0 valid_manual,
+            valid_manual );
+          ( "attaching a real-stall rule to another alias beside its hand-run alias is refused",
+            true,
+            exited 1 stall_extra_alias
+            && says
+                 "attaches real-stall rule `metal_gpu_hang_failure` to \
+                  [manual-metal_gpu_hang_failure, slow] instead of `manual-metal_gpu_hang_failure` \
+                  alone"
+                 stall_extra_alias,
+            stall_extra_alias );
+          ( "listing a real-stall alias in slow is refused",
+            true,
+            exited 1 manual_in_slow
+            && says "lists real-stall alias `manual-metal_gpu_hang_failure` in `slow`"
+                 manual_in_slow,
+            manual_in_slow );
+          ( "listing a real-stall alias in slow via alias_rec is refused",
+            false,
+            exited 1 manual_in_slow_alias_rec
+            && says "lists real-stall alias `manual-metal_gpu_hang_failure` in `slow`"
+                 manual_in_slow_alias_rec,
+            manual_in_slow_alias_rec );
+        ]
+      in
+      printf "\nSynthetic controls: real-stall Metal rules on hand-run aliases outside `slow`.\n";
+      List.iter checks ~f:(fun (label, has_evidence, ok, ((status, text) as res)) ->
+          if not ok then
+            eprintf "manual-stall control (%s) %s:\n%s\n" label (describe_status status) text;
+          if has_evidence then attribute ~offer:false label [ res ];
+          Verdict.p label ok))
+
 let () =
   match Array.to_list argv with
   | _ :: [ "--control" ] ->
@@ -10096,6 +10317,7 @@ let () =
       verdict_capture_control ();
       select_arm_control ();
       backend_default_marker_control ();
+      manual_stall_control ();
       (* Dune's repository-wide rule hands the same source to [main] as [./env_var_deps.ml] after a
          full build has materialized the local build-tree copy. Exercise that spelling here too: the
          manifest identity is repository-relative even when the file used to extract the diagnostics

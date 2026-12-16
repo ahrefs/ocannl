@@ -24,13 +24,22 @@
    backend under test, and each outcome's claims are a leg open only where the count says it
    happened. The claims that the search ended [Search_died] on one candidate's [Sync] are written to
    hold either way, but the [gpu_hang] leg has not run: no fleet Mac's watchdog has fired since the
-   test was written (2026-11-18), and gh-ocannl-2139 holds it until one does. The control is the
-   same reduction with outer extents of 2, searched to completion: its value, four times each row's
-   sum, says the patched product space is iterated as built.
+   test was written (2026-11-18). The control is the same reduction with outer extents of 2,
+   searched to completion: its value, four times each row's sum, says the patched product space is
+   iterated as built.
 
-   Gated behind `slow`, Metal only: each run stalls the GPU for [hang_wait_s] where the OS does not
-   kill, then exits, which frees the GPU at once. With the argument [control] it runs the finite
-   search and only compiles the never-ending one, for a dry run on a shared box. *)
+   Hand-run only on `manual-metal_wait_bound_real_hang` (outside `@slow` and every aggregate alias,
+   gh-ocannl-2895) with `OCANNL_TOOL_TEST_ALLOW_METAL_STALL=1`, Metal only: without that opt-in
+   variable set to its exact value, no device is opened and no stalling kernel is dispatched in
+   either default or [control] mode, and every device-gated claim is reported as skipped through
+   [Verdict]. When opted in on Metal, where the OS does not kill, each run uses a [hang_wait_s] (10
+   s) wait budget and then polls IORegistry [recoveryCount] (up to twenty 100 ms sleeps plus
+   queries) while the kernel keeps holding the GPU until process exit (which frees the GPU), bounded
+   from dispatch by [stall_watchdog_s] (25 s). Run only by hand with the Mac's user present and
+   agreeing, since a GPU stall can cost the login session; a person owns these real-stall claims by
+   hand, while `wait_bound_declines`, `wait_bound_device_wedged` and `metal_reap_failure` cover the
+   same paths without a hang. With the argument [control] it runs the finite search and only
+   compiles the never-ending one, for a dry run on a shared box. *)
 
 open Base
 open Ocannl
@@ -62,9 +71,28 @@ let control_only =
 let m = 1024
 let inner = 1024
 let outer_hang = 1_000_000
-let ctx0 = Context.auto ()
-let backend_name = Context.backend_name ctx0
-let leg = Verdict.leg ~when_:(String.equal backend_name "metal") ~on:backend_name ()
+let alias = "test/operations/manual-metal_wait_bound_real_hang"
+
+(* The opt-in check runs before any device is opened, in both default and [control] modes
+   (gh-ocannl-2895): unset, empty or any other value skips every Metal claim through [Verdict] with
+   the hand-run command and dispatches no kernel. *)
+let opt_in_ctx = Gpu_recovery.with_stall_opt_in (fun () -> Context.auto ())
+
+let is_metal_opted_in =
+  match opt_in_ctx with
+  | None -> false
+  | Some ctx0 -> String.equal (Context.backend_name ctx0) "metal"
+
+let leg =
+  match opt_in_ctx with
+  | None ->
+      Verdict.leg ~aggregation:`Environment ~when_:false
+        ~on:(Gpu_recovery.stall_skip_reason ~alias)
+        ()
+  | Some ctx0 ->
+      let backend_name = Context.backend_name ctx0 in
+      Verdict.leg ~when_:(String.equal backend_name "metal") ~on:backend_name ()
+
 let recovery_count = Gpu_recovery.recovery_count
 let arm_watchdog = Gpu_recovery.arm_watchdog
 
@@ -118,8 +146,15 @@ module Recording_driver : module type of Autotune.Context_driver = struct
   include Autotune.Context_driver
 
   let dispatch ctx routine =
-    if !hanging then Lazy.force stall_watchdog;
-    Autotune.Context_driver.dispatch ctx routine
+    if !hanging then
+      match
+        Gpu_recovery.with_stall_opt_in (fun () ->
+            Lazy.force stall_watchdog;
+            Autotune.Context_driver.dispatch ctx routine)
+      with
+      | Some result -> result
+      | None -> failwith "metal_wait_bound_real_hang: stalling dispatch reached without opt-in"
+    else Autotune.Context_driver.dispatch ctx routine
 
   let await_within ctx ~seconds:asked =
     let given = if !hanging then Float.min asked hang_wait_s else asked in
@@ -213,7 +248,11 @@ let hang =
      let recoveries = recovery_count () in
      Stdio.eprintf "GPU recoveries before the search: %d (not part of the golden)\n%!" recoveries;
      hanging := true;
-     let run = search ~run_routine:false ~comp ~output in
+     let run =
+       match Gpu_recovery.with_stall_opt_in (fun () -> search ~run_routine:false ~comp ~output) with
+       | Some r -> r
+       | None -> failwith "metal_wait_bound_real_hang: hang scenario reached without opt-in"
+     in
      (* The count can trail a reported failure, as in metal_gpu_hang_failure: poll it briefly. *)
      let rec settle tries =
        let after = recovery_count () in
@@ -241,7 +280,7 @@ let claim ?(leg = leg) label read = Verdict.in_leg ~leg label (fun label -> p la
 
 let () =
   (* The whole run's bound, armed before any device work: the control's searches and reads too. *)
-  if String.equal backend_name "metal" then arm_watchdog ~seconds:360;
+  if is_metal_opted_in then arm_watchdog ~seconds:360;
   (* --- The decline count's reading, over the census the 2026-11-18 window's search reported (the
      baseline's refusal beside the candidate's decline) and over the baseline's refusal alone. *)
   let decline key = { Autotune.key; count = 1; sample_details = [] } in

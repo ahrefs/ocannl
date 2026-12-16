@@ -290,6 +290,12 @@ backend-default reader naming an undefined default is refused: true
 backend-default reader whose backends do not overlap the default is refused: true
 identical stanza sexps in different subdirs check their own backend markers: true
 
+Synthetic controls: real-stall Metal rules on hand-run aliases outside `slow`.
+a real-stall rule on its hand-run alias alone outside slow passes: true
+attaching a real-stall rule to another alias beside its hand-run alias is refused: true
+listing a real-stall alias in slow is refused: true
+listing a real-stall alias in slow via alias_rec is refused: true
+
 Synthetic controls: scanner refusal diagnostics exercised by this control golden:
   [scanner-refusal:57263e03b8b032365fbd586bbd2705a3] stderr from Verdict-linked
   [scanner-refusal:66c453388bca08273e82b6529a4283ff] checked for routine
@@ -338,6 +344,8 @@ Synthetic controls: scanner refusal diagnostics exercised by this control golden
   [scanner-refusal:bbadfd8513559355fedbc54dc3dc678a] serializes its actions
   [scanner-refusal:eb5d5419b3bd18240469743cbabc58f2] has actions on
   [scanner-refusal:a06dccc27afe2153a7700609691d3c8d] attaches a rule
+  [scanner-refusal:2318cce93b56971194db9808a5d7a639] attaches real-stall rule
+  [scanner-refusal:df0749c14c2de54466239d856c78c413] lists real-stall alias
   [scanner-refusal:7f157a5478f43aa3d2da34c9975976a9] inventories the repository
   [scanner-refusal:91751d43d8939e1da724e6f0bcbe8f09] inventories the repository
   [scanner-refusal:844fda27df3329b5f303f5b62e050a0c] @routine-logging lists

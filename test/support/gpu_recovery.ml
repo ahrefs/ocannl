@@ -1,11 +1,46 @@
 (* What the two real-stall Metal tests read off the OS rather than off the backend under test
-   (gh-ocannl-2082, gh-ocannl-2139): whether macOS killed a hung kernel, and a bound on a run that
-   no OCaml code in the process can enforce. Shared by metal_gpu_hang_failure and
-   metal_wait_bound_real_hang, which each choose a leg on [recovery_count], and by the hand-run
-   probe test/metal_probe/metal_hang_probe.ml, so the probe and the tests cannot disagree on what a
-   recovery is. *)
+   (gh-ocannl-2082, gh-ocannl-2139): whether macOS killed a hung kernel, a bound on a run that no
+   OCaml code in the process can enforce, and the opt-in guard that keeps an unattended run from
+   ever dispatching a stalling kernel (gh-ocannl-2895). Shared by metal_gpu_hang_failure and
+   metal_wait_bound_real_hang, which each choose a leg on [recovery_count] and gate dispatch through
+   [with_stall_opt_in], and by the hand-run probe test/metal_probe/metal_hang_probe.ml, so the probe
+   and the tests cannot disagree on what a recovery is. *)
 
 open Base
+
+(* Hand-run opt-in guard for real Metal GPU stalls (gh-ocannl-2895): a stalling kernel can outlast
+   macOS's 40 s WindowServer watchdog and end the user's login session, so the two stall executables
+   open no device and dispatch no stall unless this tool variable holds its one exact value. Fails
+   closed on unset, empty or any other value. No file in the repository sets it; the two hand-run
+   rules declare `(env_var OCANNL_TOOL_TEST_ALLOW_METAL_STALL)` so setting it reruns them. *)
+let stall_opt_in_env_var = "OCANNL_TOOL_TEST_ALLOW_METAL_STALL"
+let stall_opt_in_value = "1"
+
+let stall_opt_in_holds = function
+  | Some value -> String.equal value stall_opt_in_value
+  | None -> false
+
+(* Literal name directly in [Stdlib.Sys.getenv_opt] so [env_var_deps] tracks the by-name read. *)
+let read_stall_opt_in () = Stdlib.Sys.getenv_opt "OCANNL_TOOL_TEST_ALLOW_METAL_STALL"
+
+let stall_opt_in_enabled ?getenv () =
+  let raw =
+    match getenv with None -> read_stall_opt_in () | Some lookup -> lookup stall_opt_in_env_var
+  in
+  stall_opt_in_holds raw
+
+let with_stall_opt_in ?getenv dispatch =
+  if stall_opt_in_enabled ?getenv () then Some (dispatch ()) else None
+
+let stall_hand_run_command ~alias =
+  Printf.sprintf "env OCANNL_BACKEND=metal %s=%s dune build @%s" stall_opt_in_env_var
+    stall_opt_in_value alias
+
+let stall_skip_reason ~alias =
+  Printf.sprintf
+    "real GPU stall opt-in absent (%s=%s required; run `%s` by hand with the Mac's user present \
+     and agreeing)"
+    stall_opt_in_env_var stall_opt_in_value (stall_hand_run_command ~alias)
 
 (* The GPU recoveries the IORegistry has counted since boot, summed over its accelerators. A kill of
    a hung kernel is one. Fails rather than reading 0 when [ioreg] fails, names no counter or prints

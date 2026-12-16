@@ -21,9 +21,9 @@ TEST_CAP_DEFAULT=1500
 # A portable slow-suite/run-unit budget (gh-ocannl-2091), shared by test-run
 # and sweep --slow. The cold Metal unit already took about 10.4ks before the
 # widen oracle added 612s of action work. Four hours leaves about an hour
-# over that former unit for growth, cold builds and downloads. It also covers
-# the deliberately destructive slow-metal_gpu_hang_failure probe's 20s kill
-# bound; that bound is not a completed-training timing. Parallel action times are not
+# over that former unit for growth, cold builds and downloads (the deliberate
+# Metal stall probes have since moved off `@slow` to hand-run `manual-*`
+# aliases, gh-ocannl-2895). Parallel action times are not
 # summed into a wall-time prediction; the per-box evidence stays in the PR.
 SLOW_RUN_CAP_DEFAULT=$((4 * 60 * 60))
 

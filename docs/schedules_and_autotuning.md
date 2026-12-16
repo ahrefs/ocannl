@@ -303,7 +303,9 @@ the retained procedural analyses alongside the affine engine and raises on diver
   menu actions on the frontier (loop splits, vectorized retypes, tensorization role
   permutations, privatization extensions), compiling and timing candidates
   (`autotune_repeats`, min-of-N with a time floor). Proven `Op_illegal` proposals are pruned
-  before compiling.
+  before compiling. Each timing wait is bounded at a 60 s floor (`Autotune.wait_bound_floor_s`): on
+  macOS, a never-ending kernel can outlast WindowServer's 40 s watchdog and end the login session,
+  because an expiry ends only the host wait and not the kernel itself.
 - **Cost model** (gh-ocannl-491): `Ir.Cost_model` computes a per-kernel roofline estimate from
   byte/op footprints and a calibrated device envelope — used to *rank, not predict*: the
   `autotune_keep_fraction` pre-filter trims the candidate pool, and `model_default_schedule`

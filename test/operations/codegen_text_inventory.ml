@@ -71,9 +71,8 @@
     The batch recipes cover the [slow-*] aliases in the derived text and kernel-execution lists. A
     Dune alias with exactly one stanza running a single direct [run], optionally wrapped in one
     [setenv OCANNL_BACKEND], can be excluded by {!Test_scan.Dune_stanza_scan.backend_pins} if it
-    fixes a backend other than HIP. Other action forms stay eligible. The Metal watchdog probe has a
-    named exclusion because its Metal gate is in OCaml. Each remaining alias needs an estimate of
-    test action time on minix-amd-linux with unified memory.
+    fixes a backend other than HIP. Other action forms stay eligible. Each remaining alias needs an
+    estimate of test action time on minix-amd-linux with unified memory.
 
     {1 The tests calling a backend's compiler themselves}
 
@@ -91,8 +90,8 @@
     The lists use the derived Dune routes for text pins, kernel execution and direct calls to the
     selected GPU's compiler. These routes are the emitter's entire input. Text routes are selected
     by their golden-path substitutions, retaining an alias if any route applies. Alias names
-    beginning with [slow-] are reserved for separate batches. [tools/test-run.sh run] handles the
-    execution host's disabled aliases.
+    beginning with [slow-] are reserved for separate batches, and hand-run [manual-] aliases are
+    omitted. [tools/test-run.sh run] handles the execution host's disabled aliases.
 
     {1 Pins one file away}
 
@@ -122,6 +121,7 @@ module Refusals = Test_scan.Refusal_control_manifest
 let alias_names routes = List.map routes ~f:(fun (r : Rerun.route) -> r.alias)
 let sort_aliases = List.dedup_and_sort ~compare:String.compare
 let is_slow_alias alias = String.is_prefix (Stdlib.Filename.basename alias) ~prefix:"slow-"
+let is_manual_alias alias = String.is_prefix (Stdlib.Filename.basename alias) ~prefix:"manual-"
 
 let gpu_targets ~backend ~text_routes ~kernel_aliases ~compiler_aliases =
   let text_aliases =
@@ -132,7 +132,9 @@ let gpu_targets ~backend ~text_routes ~kernel_aliases ~compiler_aliases =
         | Rerun.Unnamed _ -> false)
     |> alias_names
   in
-  List.filter (text_aliases @ kernel_aliases @ compiler_aliases) ~f:(Fn.non is_slow_alias)
+  List.filter
+    (text_aliases @ kernel_aliases @ compiler_aliases)
+    ~f:(fun alias -> (not (is_slow_alias alias)) && not (is_manual_alias alias))
   |> sort_aliases
 
 let hip_slow_aliases stanzas aliases =
@@ -181,10 +183,7 @@ let print_hip_slow_batches ~stanzas ~aliases =
     |> List.map ~f:(fun (name, estimate) -> (Rerun.at "test/operations" name, estimate))
   in
   let aliases = hip_slow_aliases stanzas aliases in
-  (* The watchdog and its recovery assertions only run inside the Metal leg of this executable. *)
-  let excluded =
-    Set.singleton (module String) (Rerun.at "test/operations" "slow-metal_gpu_hang_failure")
-  in
+  let excluded = Set.empty (module String) in
   let estimated = Set.of_list (module String) (List.map estimates ~f:fst) in
   let fail =
     (module struct
@@ -654,11 +653,13 @@ let refusal_control ~wrapper =
   in
   let targets =
     gpu_targets ~backend:"cuda" ~text_routes
-      ~kernel_aliases:[ "@t/runtest-kernel"; "@t/runtest-shared"; "@t/slow-kernel" ]
+      ~kernel_aliases:
+        [ "@t/runtest-kernel"; "@t/runtest-shared"; "@t/slow-kernel"; "@t/manual-kernel" ]
       ~compiler_aliases:[ "@t/runtest-compiler"; "@t/runtest-shared" ]
   in
   Verdict.p
-    "GPU targets combine applicable text, kernel and compiler aliases once, excluding slow runs"
+    "GPU targets combine applicable text, kernel and compiler aliases once, excluding slow and \
+     manual runs"
     (List.equal String.equal targets
        [
          "@t/runtest-compiler";
@@ -1135,9 +1136,12 @@ let () =
      # GPU backend, also run the applicable golden routes from the earlier sections \"the aliases a\n\
      # codegen change runs\" and \"of those, the aliases re-running a golden only on one backend\".\n\
      # For example, @test/operations/runtest-micrograd_demo_logging is required by those earlier\n\
-     # sections but is absent from this kernel-execution list.\n";
+     # sections but is absent from this kernel-execution list.\n\
+     # Hand-run manual-* aliases (deliberate GPU-stall tests, gh-ocannl-2895) are omitted.\n";
   let kernel_aliases =
-    List.concat_map kernel_exec ~f:(fun (_, _, runs) -> alias_names runs) |> sort_aliases
+    List.concat_map kernel_exec ~f:(fun (_, _, runs) -> alias_names runs)
+    |> List.filter ~f:(Fn.non is_manual_alias)
+    |> sort_aliases
   in
   List.iter kernel_aliases ~f:print_endline;
   print_hip_slow_batches ~stanzas ~aliases:(text_aliases @ kernel_aliases);

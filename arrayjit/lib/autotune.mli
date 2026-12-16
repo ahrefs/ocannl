@@ -1413,7 +1413,10 @@ val baseline_window_ms : float
     gh-ocannl-1666). Exposed for tests. *)
 
 val wait_bound_floor_s : float
-(** The floor of {!wait_bound_s}, in seconds. Exposed for tests. *)
+(** The floor of {!wait_bound_s}, in seconds (60 s). On macOS, a never-ending kernel can outlast
+    WindowServer's 40 s userspace watchdog and cost the login session before this floor expires; an
+    expiry ends only the host wait, not the kernel, which keeps holding the GPU until the process
+    exits (gh-ocannl-2895). Exposed for tests. *)
 
 val wait_bound_multiple : float
 (** The multiple of the reference wait in {!wait_bound_s}. Exposed for tests. *)

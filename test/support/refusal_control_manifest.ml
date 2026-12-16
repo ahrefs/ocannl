@@ -532,7 +532,7 @@ let raw_entries =
         "[scanner-refusal:82377b15fd7aac93b28c1deb390f5f55] reaches the stale-exemption";
         "[scanner-refusal:9009ac3e9d8c7293fc8dcced2a1d359c] reaches the unplaced-member";
         "[scanner-refusal:73dda4751ce6710ef3af65fa9d15b66a] unselected-route refusal through";
-        "[scanner-refusal:c2effa4a6a8acfb3b5df5bcf40064749] targets combine applicable";
+        "[scanner-refusal:a03797ad5f57f211f0090526091319ad] targets combine applicable";
         "[scanner-refusal:123bedafe19167d3536ddb2ca1115d21] cannot say whether";
         "[scanner-refusal:532d3ed986dd6559fec87d780769ee1f] declares module";
         "[scanner-refusal:a59159ac0fd0f431da9519f8016e6762] every scanned root";
@@ -734,6 +734,8 @@ let raw_entries =
         "[scanner-refusal:bbadfd8513559355fedbc54dc3dc678a] serializes its actions";
         "[scanner-refusal:eb5d5419b3bd18240469743cbabc58f2] has actions on";
         "[scanner-refusal:a06dccc27afe2153a7700609691d3c8d] attaches a rule";
+        "[scanner-refusal:2318cce93b56971194db9808a5d7a639] attaches real-stall rule";
+        "[scanner-refusal:df0749c14c2de54466239d856c78c413] lists real-stall alias";
         "[scanner-refusal:7f157a5478f43aa3d2da34c9975976a9] inventories the repository";
         "[scanner-refusal:91751d43d8939e1da724e6f0bcbe8f09] inventories the repository";
         "[scanner-refusal:844fda27df3329b5f303f5b62e050a0c] @routine-logging lists";
@@ -779,6 +781,7 @@ let raw_entries =
         "[scanner-refusal:a90efecb7feb61485c0886565a0e4ba9] running an executable";
         "[scanner-refusal:09ce44850cdf45c95e308d6c64aed813] the repository's";
         "[scanner-refusal:1bb3be04ec494f4917d1537675671f1d] repository-wide derivation finds";
+        "[scanner-refusal:6cdad3e7d10d46a1833b1f2a3e21d93e] real-stall Metal rules";
         "[scanner-refusal:f8d375e9267abafa87ce8eec2d53731d] repository-wide scan rules";
         "[scanner-refusal:f1c1e39705142c7bdc92b3f0ede72582] refusal-control manifest source";
         "[scanner-refusal:1f42d7a2739170c96004439d524c5d96] permanent control-golden corpus";
@@ -1494,6 +1497,10 @@ let raw_direct_evidence =
       "a backend condition cannot narrow a logging test's alias: true" );
     ( "env_var_deps.ml:434ef9b30f793c1189b2df53254e3673",
       "missing repo module interfaces fail routine-logging export derivation: true" );
+    ( "env_var_deps.ml:2318cce93b56971194db9808a5d7a639",
+      "attaching a real-stall rule to another alias beside its hand-run alias is refused: true" );
+    ( "env_var_deps.ml:df0749c14c2de54466239d856c78c413",
+      "listing a real-stall alias in slow is refused: true" );
   ]
 
 (** Direct failures no control executes, each with the reason none does: a refusal the scanner can

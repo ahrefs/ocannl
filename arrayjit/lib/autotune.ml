@@ -790,7 +790,13 @@ let baseline_window_ms = 3000.
    The multiple is 5x [hopeless_ratio] and 10x [contention_ratio], so no jitter, stall or contention
    the timing rules already absorb approaches it; it governs only routines whose single exceeds 3 s.
    An expiry ends the search (the work may still be writing), so a false one is loud and the bound
-   is deliberately generous; it never shortens a window that completes. *)
+   is deliberately generous; it never shortens a window that completes.
+
+   Risk on macOS (gh-ocannl-2895): this floor stays at 60 s, which exceeds WindowServer's 40 s
+   userspace watchdog. A never-ending kernel on a desktop Mac can therefore cost the login session
+   before the wait expires; and because an expiry ends only the host wait, not the kernel (which
+   keeps holding the GPU until the process exits), lowering the floor helps only a caller that exits
+   immediately after the search dies, while leaving little room above legitimate 30 s kernels. *)
 let wait_bound_floor_s = 60.
 let wait_bound_multiple = 20.
 

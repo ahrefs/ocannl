@@ -101,8 +101,6 @@
   (alias slow-half_codec_exhaustive)
   (alias slow-hip_scratch_budget)
   (alias slow-hip_scratch_tune_survives)
-  (alias slow-metal_gpu_hang_failure)
-  (alias slow-metal_wait_bound_real_hang)
   (alias slow-tune_ship_arm)
   (alias slow-virtual_inliner_oracle-plant-transpose)
   (alias slow-virtual_inliner_oracle-widen)
@@ -9969,6 +9967,17 @@
  (modules gpu_parallel_prefix)
  (libraries base stdio ocannl arrayjit.verdict ll_test arrayjit.context))
 
+; gh-ocannl-2895: GPU-free test of the real-stall Metal opt-in guard shared by
+; metal_gpu_hang_failure and metal_wait_bound_real_hang on a stand-in dispatch.
+
+(test
+ ; ocannl-backend: none -- links host-only gpu_recovery and verdict support; dispatches no GPU work.
+ (name gpu_recovery_opt_in)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules gpu_recovery_opt_in)
+ (libraries base gpu_recovery arrayjit.verdict))
+
 ; gh-ocannl-778: hardware-gated resource fault-injection legs (merge-slab invalidate/commit,
 ; partial-batch link cleanup, Metal allocation failure and teardown counts, CUDA/HIP graph capture
 ; failure injection, merge-grow graph invalidation, and teardown ownership counts).
@@ -12052,9 +12061,15 @@
   arrayjit.autotune
   arrayjit.ir))
 
-; gh-ocannl-2083: a command buffer the GPU fails raises, with Metal's text. Gated behind `slow`: the
-; kernel stalls the GPU until the OS kills it or a 20 s bound passes (gh-ocannl-2082), with a GPU
-; recovery where it kills, which a default test run should not put a Mac through.
+; gh-ocannl-2083, gh-ocannl-2895: a command buffer the GPU fails raises, with Metal's text.
+; Hand-run only on `manual-metal_gpu_hang_failure`, outside `@slow` and every aggregate alias, and
+; guarded inside the executable by `OCANNL_TOOL_TEST_ALLOW_METAL_STALL=1`: without it, no device is
+; opened and every claim is skipped through Verdict. When opted in on Metal, the test gives the OS a
+; 10 s wait budget, then polls IORegistry `recoveryCount` (up to twenty 100 ms sleeps plus queries)
+; while an unreported hung kernel still holds the GPU until process exit, bounded from dispatch by a
+; 25 s out-of-process watchdog (gh-ocannl-2756). A GPU stall can outlast macOS's 40 s WindowServer
+; watchdog and end the login session. Run only by hand with the Mac's user present and agreeing;
+; `metal_reap_failure` covers the same paths without a hang.
 
 (executable
  (name metal_gpu_hang_failure)
@@ -12072,14 +12087,15 @@
   (pps ppx_here ppx_ocannl)))
 
 (rule
- (alias slow-metal_gpu_hang_failure)
+ (alias manual-metal_gpu_hang_failure)
  (package neural_nets_lib)
  (locks /ocannl_training_test)
  (deps
   (alias slow-env_spelling_gate)
   metal_gpu_hang_failure.expected
   ocannl_config
-  (env_var OCANNL_BACKEND))
+  (env_var OCANNL_BACKEND)
+  (env_var OCANNL_TOOL_TEST_ALLOW_METAL_STALL))
  (action
   (no-infer
    (progn
@@ -12202,10 +12218,17 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
-; gh-ocannl-2134, gh-ocannl-2139: the tuner's host-side wait bound ends a search whose candidate
-; really never ends and that no driver reports, about 60 s in; or, where the macOS watchdog kills
-; the kernel first, a gpu_hang decline ends it. Gated behind `slow`: a run stalls the GPU for the
-; bound's 60 s where the OS does not kill.
+; gh-ocannl-2134, gh-ocannl-2139, gh-ocannl-2895: the tuner's host-side wait bound ends a search
+; whose candidate really never ends and that no driver reports, recording the tuner's 60 s floor
+; while giving the production wait a 10 s wait budget followed by IORegistry `recoveryCount`
+; polling (up to twenty 100 ms sleeps plus queries) while the kernel keeps holding the GPU until
+; process exit, bounded from dispatch by a 25 s out-of-process watchdog (gh-ocannl-2756); or,
+; where the macOS watchdog kills the kernel first, a gpu_hang decline ends it. Hand-run only on
+; `manual-metal_wait_bound_real_hang`, outside `@slow` and every aggregate alias, and guarded inside
+; the executable by `OCANNL_TOOL_TEST_ALLOW_METAL_STALL=1`: without it, no device is opened and the
+; Metal claims skip through Verdict. Run only by hand with the Mac's user present and agreeing,
+; since a GPU stall can cost the login session. `wait_bound_declines` and `wait_bound_device_wedged`
+; cover the same paths without a hang.
 
 (executable
  ; cc-vector-width: independent -- the searches are inside Metal-only legs.
@@ -12226,14 +12249,15 @@
   (pps ppx_here ppx_ocannl)))
 
 (rule
- (alias slow-metal_wait_bound_real_hang)
+ (alias manual-metal_wait_bound_real_hang)
  (package neural_nets_lib)
  (locks /ocannl_training_test)
  (deps
   (alias slow-env_spelling_gate)
   metal_wait_bound_real_hang.expected
   ocannl_config
-  (env_var OCANNL_BACKEND))
+  (env_var OCANNL_BACKEND)
+  (env_var OCANNL_TOOL_TEST_ALLOW_METAL_STALL))
  (action
   (no-infer
    (progn
