@@ -18,7 +18,26 @@
 
     An approximation of OCaml has no natural stopping point; the grammar does. On the parse tree a
     labelled argument is one node however it was spelled, a string literal carries its decoded value
-    whatever escapes produced it, and a structure item covers exactly the source it covers. *)
+    whatever escapes produced it, and a structure item covers exactly the source it covers.
+
+    {1 Library wrapper resolution}
+
+    {!library_reach} owns the single {!library_wrappers} list (pinned equal, as a sorted list
+    preserving duplicates, to the library wrappers derived from [arrayjit/lib/dune], [tensor/dune]
+    and [lib/dune]) and reports:
+    - any reachable 3+-component path through an unknown wrapper whose tail resolves in
+      [library_modules]; and
+    - any reachable 3+-component path starting at a known wrapper that has no top-level [include]
+      when the next module is neither a library module, nor a wrapper, nor an inline submodule of
+      that wrapper.
+
+    {b Boundary (closed).} {!library_reach} reads direct re-exports under the module's own name. An
+    alias that renames a module, chains through another alias, or shares its name with an unrelated
+    compilation unit is outside it. Known wrappers with a top-level [include] (currently [Utils],
+    which exposes [Utils.Tree_map.*] via [include Datatypes] in [arrayjit/lib/utils.ml]) are exempt
+    from the known-wrapper unresolved-next report because syntactic scanning without [.cmi]
+    resolution cannot distinguish [include]-re-exported submodules from renamed aliases without
+    false reports. *)
 
 (* The library's eager-key generator compiles this reader and calls [settings_field_initializers],
    [keyed_reads] and [pattern_name]. *)
@@ -2035,27 +2054,59 @@ let keys_by_file files =
       ( Stdlib.Filename.basename fname,
         Set.of_list (module String) (keys_in_source content @ settings_keys_in_source content) ))
 
+(** Library wrapper modules whose leading component {!library_reach} drops when resolving a
+    qualified path into a library module (gh-ocannl-2833): Dune-generated wrappers ([Ir],
+    [Ocannl_tensor]) and main modules that re-export other modules ([Context], [Ocannl], [Utils]).
+    Pinned equal (as sorted lists, preserving duplicates) in [test_config_consistency]. *)
+let library_wrappers = [ "Context"; "Ir"; "Ocannl"; "Ocannl_tensor"; "Utils" ]
+
+(** Whether an interface ([.mli]) exposes any top-level module alias ([module M = Target]). *)
+let interface_has_module_alias content =
+  List.exists
+    (Parse.interface (Lexing.from_string content))
+    ~f:(fun item ->
+      match item.psig_desc with
+      | Psig_module { pmd_type = { pmty_desc = Pmty_alias _; _ }; _ } -> true
+      | _ -> false)
+
+(** Whether an implementation ([.ml], used when no [.mli] restricts its surface) exposes any
+    top-level module alias ([module M = Target]). *)
+let structure_has_module_alias content =
+  let rec unwrap module_expr =
+    match module_expr.pmod_desc with Pmod_constraint (inner, _) -> unwrap inner | _ -> module_expr
+  in
+  List.exists (structure_of content) ~f:(fun item ->
+      match item.pstr_desc with
+      | Pstr_module { pmb_expr; _ } -> (
+          match (unwrap pmb_expr).pmod_desc with Pmod_ident _ -> true | _ -> false)
+      | _ -> false)
+
+type unknown_wrapper = { wrapper : string; path : string list }
+(** A 3+-component path that {!library_reach} could not resolve: either a path whose leading
+    non-wrapper prefix peels to a known library module/value, or a path starting at a known wrapper
+    with no top-level [include] whose next module is neither a library module, a wrapper, nor an
+    inline submodule of that wrapper. *)
+
 type library_reach = {
   external_keys : string list -> string list;
-      (** The keys the value a qualified path names reaches: a [Utils] settings predicate's
-          ({!settings_predicate_keys}), or a top-level value of one of the library's modules, read
-          by {!top_level_key_reach} with this same function following its own qualified calls. A
-          leading component among [wrappers] names a dune library's wrapper module and is dropped
-          ([Ir.Schedule.f] is [Schedule.f]). Any other path reaches nothing. *)
+      (** The keys a qualified path reaches: a [Utils] settings predicate's
+          ({!settings_predicate_keys}), or a top-level value of a module in [library_modules]. A
+          main-module wrapper's own inline nested module wins over any separate compilation unit of
+          the same name; otherwise a leading component among {!library_wrappers} is dropped when the
+          remaining path resolves into [library_modules]. *)
   settings_field_keys : string -> string list;
-      (** Every key that initializes a field of [Utils.settings] (its [restore_settings]
-          assignment), so a compatibility alias is answered for beside the key; the field's own name
-          where nothing does. *)
+      (** Every key that initializes a field of [Utils.settings]; the field's own name where nothing
+          does. *)
+  unknown_wrappers : unit -> unknown_wrapper list;
+      (** Every unknown-wrapper path reachable from the {!external_keys} queries made so far,
+          deduplicated and sorted by [(wrapper, path)]. *)
 }
 
 (** The key reach of a library given as [(module name, file on disk)] pairs, each module read once
-    and only when a path reaches it (gh-ocannl-1149; shared with gh-ocannl-1331's check that the
-    search-shaping keys are read within [Autotune.tune]'s reach). OCaml admits no cycle between a
-    library's modules, so the in-progress guard only keeps a malformed tree from looping. [opaque]
-    names, per module, the values not followed (gh-ocannl-1535: the lookup plumbing, which reads the
-    key it is handed). *)
-let library_reach ?(wrappers = []) ?(opaque = fun (_ : string) -> Set.empty (module String))
-    ~library_modules () =
+    and only when a path reaches it (gh-ocannl-1149, gh-ocannl-1331, gh-ocannl-1535,
+    gh-ocannl-2833). Wrapper stripping uses {!library_wrappers} exclusively so callers cannot drift
+    apart. *)
+let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~library_modules () =
   let settings_initializers =
     match List.Assoc.find library_modules "Utils" ~equal:String.equal with
     | Some on_disk -> settings_field_initializers (Stdio.In_channel.read_all on_disk)
@@ -2066,22 +2117,37 @@ let library_reach ?(wrappers = []) ?(opaque = fun (_ : string) -> Set.empty (mod
     | Some (_ :: _ as keys) -> keys
     | Some [] | None -> [ field ]
   in
+  let is_wrapper name = List.mem library_wrappers name ~equal:String.equal in
+  let is_library_module name = List.Assoc.mem library_modules name ~equal:String.equal in
+  (* Carry unresolved 3+-component paths through [top_level_key_reach]'s string reach sets under a
+     NUL-prefixed tag so they stay scoped to reachable bindings without duplicating the reach
+     solver; [external_keys] strips the tags before returning config keys. *)
+  let encode_unresolved path = "\000" ^ String.concat ~sep:"\000" path in
+  let decode_unresolved s =
+    Option.map (String.chop_prefix s ~prefix:"\000") ~f:(String.split ~on:'\000')
+  in
   let module_reaches = Hashtbl.create (module String) in
-  let rec external_keys path =
+  let observed_unresolved = ref (Set.empty (module String)) in
+  let rec lookup_in module_name value =
+    match module_reach module_name with
+    | Some reach -> List.Assoc.find reach (String.concat ~sep:"." value) ~equal:String.equal
+    | None -> None
+  and resolve_known path =
     match settings_predicate_keys path with
-    | Some keys when match path with [ "Utils"; _ ] -> true | _ -> false -> keys
+    | Some keys when match path with [ "Utils"; _ ] -> true | _ -> false -> Some keys
     | _ -> (
         match path with
-        | wrapper :: (_ :: _ :: _ as inner) when List.mem wrappers wrapper ~equal:String.equal ->
-            external_keys inner
-        | module_name :: (_ :: _ as value) -> (
-            match module_reach module_name with
-            | Some reach ->
-                Option.value
-                  (List.Assoc.find reach (String.concat ~sep:"." value) ~equal:String.equal)
-                  ~default:[]
-            | None -> [])
-        | _ -> [])
+        | wrapper :: (next :: _ :: _ as inner)
+          when is_wrapper wrapper && (is_library_module next || is_wrapper next) -> (
+            match lookup_in wrapper inner with
+            | Some _ as found -> found
+            | None -> resolve_known inner)
+        | module_name :: (_ :: _ as value) -> lookup_in module_name value
+        | _ -> None)
+  and external_tagged path =
+    match resolve_known path with
+    | Some items -> items
+    | None -> ( match path with _ :: _ :: _ :: _ -> [ encode_unresolved path ] | _ -> [])
   and module_reach module_name =
     match Hashtbl.find module_reaches module_name with
     | Some reach -> reach
@@ -2090,11 +2156,73 @@ let library_reach ?(wrappers = []) ?(opaque = fun (_ : string) -> Set.empty (mod
           ~f:(fun on_disk ->
             Hashtbl.set module_reaches ~key:module_name ~data:(Some []);
             let reach =
-              (top_level_key_reach ~external_keys ~settings_field_keys ~opaque:(opaque module_name)
+              (top_level_key_reach ~external_keys:external_tagged ~settings_field_keys
+                 ~opaque:(opaque module_name)
                  (Stdio.In_channel.read_all on_disk))
                 .reach
             in
             Hashtbl.set module_reaches ~key:module_name ~data:(Some reach);
             reach)
   in
-  { external_keys; settings_field_keys }
+  let external_keys path =
+    List.filter (external_tagged path) ~f:(fun item ->
+        if String.is_prefix item ~prefix:"\000" then (
+          observed_unresolved := Set.add !observed_unresolved item;
+          false)
+        else true)
+  in
+  let wrapper_info = Hashtbl.create (module String) in
+  let inspect_wrapper wrapper =
+    Hashtbl.find_or_add wrapper_info wrapper ~default:(fun () ->
+        match List.Assoc.find library_modules wrapper ~equal:String.equal with
+        | None -> (false, Set.empty (module String))
+        | Some on_disk ->
+            let rec unwrap m =
+              match m.pmod_desc with Pmod_constraint (inner, _) -> unwrap inner | _ -> m
+            in
+            List.fold
+              (structure_of (Stdio.In_channel.read_all on_disk))
+              ~init:(false, Set.empty (module String))
+              ~f:(fun (has_inc, subs) item ->
+                match item.pstr_desc with
+                | Pstr_include _ -> (true, subs)
+                | Pstr_module { pmb_name = { txt = Some name; _ }; pmb_expr; _ } -> (
+                    match (unwrap pmb_expr).pmod_desc with
+                    | Pmod_structure _ -> (has_inc, Set.add subs name)
+                    | _ -> (has_inc, subs))
+                | _ -> (has_inc, subs)))
+  in
+  let unknown_wrappers () =
+    let rec find_unknown_prefix acc = function
+      | first :: (_ :: _ :: _ as inner) when List.is_empty acc && is_wrapper first ->
+          find_unknown_prefix acc inner
+      | first :: (_ :: _ :: _ as inner) -> (
+          match resolve_known inner with
+          | Some _ -> Some (String.concat ~sep:"." (List.rev (first :: acc)))
+          | None -> find_unknown_prefix (first :: acc) inner)
+      | _ -> None
+    in
+    let rec unresolved_known_wrapper = function
+      | wrapper :: (next :: _ :: _ as rest) when is_wrapper wrapper ->
+          if is_wrapper next then unresolved_known_wrapper rest
+          else
+            let has_inc, subs = inspect_wrapper wrapper in
+            if (not (is_library_module next)) && (not has_inc) && not (Set.mem subs next) then
+              Some wrapper
+            else None
+      | _ -> None
+    in
+    List.filter_map (Set.to_list !observed_unresolved) ~f:(fun encoded ->
+        Option.bind (decode_unresolved encoded) ~f:(fun path ->
+            let found =
+              match find_unknown_prefix [] path with
+              | Some _ as w -> w
+              | None -> unresolved_known_wrapper path
+            in
+            Option.map found ~f:(fun wrapper -> { wrapper; path })))
+    |> List.sort ~compare:(fun a b ->
+        match String.compare a.wrapper b.wrapper with
+        | 0 -> List.compare String.compare a.path b.path
+        | c -> c)
+  in
+  { external_keys; settings_field_keys; unknown_wrappers }

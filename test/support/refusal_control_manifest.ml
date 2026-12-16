@@ -678,6 +678,7 @@ let raw_entries =
         "[scanner-refusal:7cab0a5763f4811f331a4aab327c6784] which the codegen-stage";
         "[scanner-refusal:8109160f59717560ff5e6f7251a6a2b2] cache-key components no";
         "[scanner-refusal:1825a277ba0eda3313fbe079e465c15d] but classified code-borne";
+        "[scanner-refusal:b065f1858acab1bacbd9a0244599adb4] Autotune.tune's";
         "[scanner-refusal:3a04e06161978f8255007c739f6806a5] Autotune.tune's";
         "[scanner-refusal:d011313dec8b9e6e53f58ce97ef08a66] Autotune.tune's";
         "[scanner-refusal:12aa84c890c2e9d7e1f3bdca30397d4e] placement-shaping or untimed-model";
@@ -1086,6 +1087,8 @@ let raw_entries =
         "[scanner-refusal:4e4d383baae3810309379fe0b2c3e9ef] registered default goes";
         "[scanner-refusal:18e6c65c27f35f658858a12b7c8dfd72] literal default is";
         "[scanner-refusal:8096bd37c2bce4ab55ff71551126a97d] default the reference";
+        "[scanner-refusal:801d23e6ba5af0b35c375515ef041d9c] unknown library wrapper";
+        "[scanner-refusal:b7912c9d884ab8bde1535f9ba34eeb95] Config_key_scan.library_wrappers";
         "[scanner-refusal:e72f69460ef84de5e85f6c2bbe7bef5b] docs/agent-notes/build-and-test.md";
         "[scanner-refusal:55743888dd2a4a2234ee1d3f031ea47e] meets its source-count";
         "[scanner-refusal:2314f0c5d2762ecb0069dfb64d5c8a54] known_config_keys";

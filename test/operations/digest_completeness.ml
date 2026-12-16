@@ -53,12 +53,11 @@ let codegen_stage_modules = Test_scan.Codegen_stage_modules.modules
 let codegen_read_floor = 15
 
 (* gh-ocannl-1331: the search whose trajectory the [Search_shaping] class keys, as a path into the
-   library [library_root] holds, whose dune wrappers [library_wrappers] are dropped from the paths
-   its modules name each other by ([Ir.Schedule.f] is [Schedule.f]). Floors under the two key sets
-   the check holds, as above: 30 and 16 keys on 2026-10-19. *)
+   library [library_root] holds. Wrapper modules are owned centrally by
+   [Config_key_scan.library_wrappers] (gh-ocannl-2833). Floors under the two key sets the check
+   holds, as above: 30 and 16 keys on 2026-10-19. *)
 let tune_entry = [ "Autotune"; "tune" ]
 let library_root = "arrayjit/lib"
-let library_wrappers = [ "Ir" ]
 let search_key_floor = 20
 let unread_class_floor = 6
 
@@ -216,10 +215,20 @@ let () =
               path )
         else None)
   in
-  let { Config_key_scan.external_keys; _ } =
-    Config_key_scan.library_reach ~wrappers:library_wrappers ~library_modules ()
+  let { Config_key_scan.external_keys; settings_field_keys = _; unknown_wrappers } =
+    Config_key_scan.library_reach ~library_modules ()
   in
   let tune_reach = Set.of_list (module String) (external_keys tune_entry) in
+  eprintf "Autotune.tune reach (%d keys, not part of the golden): %s\n" (Set.length tune_reach)
+    (listing tune_reach);
+  let unknown_wrapper_paths = unknown_wrappers () in
+  List.iter unknown_wrapper_paths ~f:(fun { Config_key_scan.wrapper; path } ->
+      eprintf
+        "unknown library wrapper %s in %s (add to Config_key_scan.library_wrappers if this is a \
+         library wrapper)\n"
+        wrapper (String.concat ~sep:"." path));
+  Verdict.p_empty "no path in Autotune.tune's reach goes through an unknown library wrapper"
+    ~over:library_modules unknown_wrapper_paths;
   let class_keys cls =
     List.concat_map Utils.config_key_classification ~f:(fun (c, _, keys) ->
         if Poly.equal c cls then keys else [])

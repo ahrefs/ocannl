@@ -633,6 +633,81 @@ let process_lifetime_field = function
   | "large_models" -> [ "large_models"; "big_models" ]
   | field -> [ field ]
 
+(* gh-ocannl-2833: [library_reach] strips leading wrappers from [Scan.library_wrappers], credits
+   keys read through [Wrapper.Module.f], and reports unresolved wrapper paths (unknown wrappers, or
+   a known wrapper without top-level [include] whose next module resolves to nothing known). *)
+let library_reach_cases =
+  [
+    ( "key read through known wrapper Context is credited",
+      [
+        ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"wrapped_key\" ~default:\"\"\n");
+        ("caller.ml", "let g () = Context.Target.f ()\n");
+      ],
+      [ "Caller"; "g" ],
+      [ "wrapped_key" ],
+      [] );
+    ( "key read through known Dune wrapper Ir is credited",
+      [
+        ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"ir_key\" ~default:\"\"\n");
+        ("caller.ml", "let g () = Ir.Target.f ()\n");
+      ],
+      [ "Caller"; "g" ],
+      [ "ir_key" ],
+      [] );
+    ( "key read through an unknown wrapper is reported rather than silently dropped",
+      [
+        ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"hidden_key\" ~default:\"\"\n");
+        ("caller.ml", "let g () = Unknown_wrapper.Target.f ()\n");
+      ],
+      [ "Caller"; "g" ],
+      [],
+      [ ("Unknown_wrapper", "Unknown_wrapper.Target.f") ] );
+    ( "path through a known wrapper without top-level include whose next module is unknown is \
+       reported",
+      [
+        ("context.ml", "module Short = Target\n");
+        ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"renamed_key\" ~default:\"\"\n");
+        ("caller.ml", "let g () = Context.Short.f ()\n");
+      ],
+      [ "Caller"; "g" ],
+      [],
+      [ ("Context", "Context.Short.f") ] );
+    ( "path through a known wrapper with a top-level include is not falsely reported",
+      [ ("utils.ml", "include Datatypes\n"); ("caller.ml", "let g () = Utils.Tree_map.add ()\n") ],
+      [ "Caller"; "g" ],
+      [],
+      [] );
+    ( "main-module wrapper's own nested submodule wins over a colliding compilation unit",
+      [
+        ( "utils.ml",
+          "module Target = struct\n\
+          \  let f () = get ~arg_name:\"wrapper_nested_key\" ~default:\"\"\n\
+           end\n" );
+        ("target.ml", "let f () = get ~arg_name:\"separate_unit_key\" ~default:\"\"\n");
+        ("caller.ml", "let g () = Utils.Target.f ()\n");
+      ],
+      [ "Caller"; "g" ],
+      [ "wrapper_nested_key" ],
+      [] );
+    ( "unreachable binding's unknown wrapper does not pollute another entry's reach",
+      [
+        ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"wrapped_key\" ~default:\"\"\n");
+        ( "caller.ml",
+          "let unreachable () = Unknown_wrapper.Target.f ()\nlet g () = Context.Target.f ()\n" );
+      ],
+      [ "Caller"; "g" ],
+      [ "wrapped_key" ],
+      [] );
+    ( "external library path colliding with a library module name is not falsely reported",
+      [
+        ("context.ml", "let compile () = 1\n");
+        ("caller.ml", "let g () = Cuda.Context.synchronize ()\n");
+      ],
+      [ "Caller"; "g" ],
+      [],
+      [] );
+  ]
+
 (* gh-ocannl-1207: the two scanners' own refusals, executed rather than vouched for by the lexer
    cases above, which pass on input the scanners ACCEPT. Each scanner runs as a child process over
    one synthetic tree built to trip every refusal its input can reach: two sources sharing a
@@ -786,6 +861,41 @@ let () =
         fail "process-lifetime -- %s: expected [%s], found [%s]" name
           (String.concat ~sep:"; " expected)
           (String.concat ~sep:"; " found));
+  List.iter library_reach_cases ~f:(fun (name, files, entry, expected_keys, expected_unknown) ->
+      let found_keys, found_unknown =
+        Test_scan.Refusal_control_manifest.with_tree files (fun root ->
+            let library_modules =
+              List.map files ~f:(fun (rel, _) ->
+                  let mod_name =
+                    String.capitalize
+                      (Stdlib.Filename.remove_extension (Stdlib.Filename.basename rel))
+                  in
+                  (mod_name, Stdlib.Filename.concat root rel))
+            in
+            let { Scan.external_keys; settings_field_keys = _; unknown_wrappers } =
+              Scan.library_reach ~library_modules ()
+            in
+            let keys = List.sort ~compare:String.compare (external_keys entry) in
+            let unknown =
+              List.map (unknown_wrappers ()) ~f:(fun { Scan.wrapper; path } ->
+                  (wrapper, String.concat ~sep:"." path))
+            in
+            (keys, unknown))
+      in
+      let expected_keys = List.sort ~compare:String.compare expected_keys in
+      let eq_pair (w1, p1) (w2, p2) = String.equal w1 w2 && String.equal p1 p2 in
+      let show_pairs ps = String.concat ~sep:"; " (List.map ps ~f:(fun (w, p) -> w ^ ":" ^ p)) in
+      if
+        List.equal String.equal found_keys expected_keys
+        && List.equal eq_pair found_unknown expected_unknown
+      then printf "ok: library_reach -- %s\n" name
+      else
+        fail "library_reach -- %s: expected keys [%s] unknown [%s], found keys [%s] unknown [%s]"
+          name
+          (String.concat ~sep:"; " expected_keys)
+          (show_pairs expected_unknown)
+          (String.concat ~sep:"; " found_keys)
+          (show_pairs found_unknown));
   (match Stdlib.Sys.argv with
   | [| _; digest_exe; consistency_exe |] -> scanner_refusal_controls ~digest_exe ~consistency_exe
   | _ ->

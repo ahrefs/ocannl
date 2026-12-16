@@ -118,6 +118,14 @@ ok: process-lifetime -- a lazy created per call is not held
 ok: process-lifetime -- a read beside a module-level lazy is fresh
 ok: process-lifetime -- an eager read at initialization is another class
 ok: process-lifetime -- a value of another module is not followed
+ok: library_reach -- key read through known wrapper Context is credited
+ok: library_reach -- key read through known Dune wrapper Ir is credited
+ok: library_reach -- key read through an unknown wrapper is reported rather than silently dropped
+ok: library_reach -- path through a known wrapper without top-level include whose next module is unknown is reported
+ok: library_reach -- path through a known wrapper with a top-level include is not falsely reported
+ok: library_reach -- main-module wrapper's own nested submodule wins over a colliding compilation unit
+ok: library_reach -- unreachable binding's unknown wrapper does not pollute another entry's reach
+ok: library_reach -- external library path colliding with a library module name is not falsely reported
 digest_completeness refuses the malformed tree, exiting 1: true
 test_config_consistency refuses the malformed tree, exiting 1: true
 

@@ -499,14 +499,11 @@ let () =
   in
   (* A lazy's call into another module of the libraries is followed, through that module's own
      reach, and a field of [Utils.settings] stands for every key [restore_settings] initializes it
-     from (round 2 of PR #1366). [Context] is a wrapper too: the [context] library's main module
-     re-exports its backend modules, so [Context.Cc_backend.f] outside that library is
-     [Cc_backend.f]. *)
+     from (round 2 of PR #1366). Wrapper stripping uses [Config_key_scan.library_wrappers] centrally
+     (gh-ocannl-2833). *)
+  let library_roots = [ "arrayjit/lib"; "tensor"; "lib" ] in
   let in_library path =
-    List.mem
-      [ "arrayjit/lib"; "tensor"; "lib" ]
-      (Test_scan.Scan_floors.directory_of path)
-      ~equal:String.equal
+    List.mem library_roots (Test_scan.Scan_floors.directory_of path) ~equal:String.equal
   in
   let library_modules =
     List.filter_map source_files ~f:(fun path ->
@@ -516,10 +513,8 @@ let () =
               path )
         else None)
   in
-  let { Config_key_scan.external_keys; settings_field_keys } =
-    Config_key_scan.library_reach
-      ~wrappers:[ "Ir"; "Ocannl_tensor"; "Ocannl"; "Context" ]
-      ~library_modules
+  let { Config_key_scan.external_keys; settings_field_keys; unknown_wrappers } =
+    Config_key_scan.library_reach ~library_modules
       ~opaque:(fun module_name -> opaque_in (String.uncapitalize module_name ^ ".ml"))
       ()
   in
@@ -533,6 +528,96 @@ let () =
              ~settings_field_keys (In_channel.read_all fname))
           ~f:(fun read -> (base, read)))
   in
+  let unknown_wrapper_paths = unknown_wrappers () in
+  List.iter unknown_wrapper_paths ~f:(fun { Config_key_scan.wrapper; path } ->
+      eprintf
+        "unknown library wrapper %s in %s (add to Config_key_scan.library_wrappers if this is a \
+         library wrapper)\n"
+        wrapper (String.concat ~sep:"." path));
+  Verdict.p_empty "no library path goes through an unknown library wrapper" ~over:library_modules
+    unknown_wrapper_paths;
+  (* gh-ocannl-2833: pin [Config_key_scan.library_wrappers] equal (sorted, preserving duplicates) to
+     wrappers derived from the library dune files and main-module surfaces. *)
+  let wrapper_errors =
+    let module Dune = Test_scan.Dune_stanza_scan in
+    let dep_by_rel =
+      List.fold
+        (Array.to_list (Array.subo argv ~pos:2))
+        ~init:(Map.empty (module String))
+        ~f:(fun acc path ->
+          let dir = Test_scan.Scan_floors.directory_of path in
+          if List.mem library_roots dir ~equal:String.equal then
+            Map.set acc ~key:(dir ^ "/" ^ Stdlib.Filename.basename path) ~data:path
+          else acc)
+    in
+    let errors = ref [] in
+    let err fmt =
+      Printf.ksprintf
+        (fun msg ->
+          eprintf "%s\n" msg;
+          errors := msg :: !errors)
+        fmt
+    in
+    let derived = ref [] in
+    let is_set_op a = String.is_prefix a ~prefix:":" || String.equal a "\\" in
+    let check_stanza root stanza =
+      if Option.equal String.equal (Dune.head stanza) (Some "library") then
+        match (Dune.field stanza "wrapped", Dune.field stanza "name") with
+        | Some [ Sexp.Atom "false" ], _ -> ()
+        | (None | Some [ Sexp.Atom "true" ]), Some [ Sexp.Atom lib ] -> (
+            let mods =
+              Option.map (Dune.field stanza "modules") ~f:(List.concat_map ~f:Dune.atoms)
+            in
+            let priv =
+              Option.value_map
+                (Dune.field stanza "private_modules")
+                ~default:[] ~f:(List.concat_map ~f:Dune.atoms)
+            in
+            match mods with
+            | Some (_ :: _ as ms)
+              when (not (List.exists ms ~f:is_set_op)) && not (List.exists priv ~f:is_set_op) -> (
+                let all_mods = List.map ms ~f:String.capitalize in
+                let priv_set = Set.of_list (module String) (List.map priv ~f:String.capitalize) in
+                let w = String.capitalize lib in
+                if not (List.mem all_mods w ~equal:String.equal) then (
+                  if List.exists all_mods ~f:(Fn.non (Set.mem priv_set)) then
+                    derived := w :: !derived)
+                else if Set.mem priv_set w then
+                  err "%s/dune: library %s marks its main module private" root lib
+                else
+                  match Map.find dep_by_rel (root ^ "/" ^ lib ^ ".mli") with
+                  | Some p ->
+                      if Config_key_scan.interface_has_module_alias (In_channel.read_all p) then
+                        derived := w :: !derived
+                  | None -> (
+                      match Map.find dep_by_rel (root ^ "/" ^ lib ^ ".ml") with
+                      | Some p ->
+                          if Config_key_scan.structure_has_module_alias (In_channel.read_all p) then
+                            derived := w :: !derived
+                      | None ->
+                          err "%s/dune: library %s main module missing from rule deps" root lib))
+            | _ -> err "%s/dune: library %s lacks plain (modules ...)" root lib)
+        | _ -> err "%s/dune: library stanza has unsupported (wrapped)/(name) form" root
+    in
+    List.iter library_roots ~f:(fun root ->
+        match Map.find dep_by_rel (root ^ "/dune") with
+        | None -> err "%s/dune is missing from rule deps" root
+        | Some p -> List.iter (Dune.stanzas (In_channel.read_all p)) ~f:(check_stanza root));
+    let owned_sorted = List.sort Config_key_scan.library_wrappers ~compare:String.compare in
+    let derived_sorted = List.sort !derived ~compare:String.compare in
+    eprintf "Library wrappers (not part of the golden): owned=[%s] derived=[%s]\n"
+      (String.concat ~sep:", " owned_sorted)
+      (String.concat ~sep:", " derived_sorted);
+    if not (List.equal String.equal owned_sorted derived_sorted) then
+      err "Config_key_scan.library_wrappers [%s] != derived [%s]"
+        (String.concat ~sep:", " owned_sorted)
+        (String.concat ~sep:", " derived_sorted);
+    List.rev !errors
+  in
+  Verdict.p_empty
+    "Config_key_scan.library_wrappers matches the library wrappers derived from the library dune \
+     files"
+    ~over:Config_key_scan.library_wrappers wrapper_errors;
   List.iter held ~f:(fun (base, read) ->
       eprintf "Process-lifetime read (not part of the golden): %s, held by %s:%s\n"
         read.Config_key_scan.held_key base read.holder);
