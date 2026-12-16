@@ -1662,13 +1662,7 @@ let%track4_sexp lower_set_vec_unop ~static_indices ~(op : Ops.vec_unop) ~(lhs : 
     ~(rhs : buffer) (projections : Indexing.projections Lazy.t) : Low_level.t =
   let projections = Lazy.force projections in
   let full_length =
-    match op with
-    | Ops.Uint4x32_to_prec_uniform ->
-        (* Forces [dims] before this site's own [storage_prec] read. For a frontend packed draw,
-           resolving the [projections] forced above can already have read [storage_prec] for the
-           packing coefficient, settling it before this site. *)
-        ignore (Lazy.force lhs.dims);
-        Ops.vec_unop_lanes (Lazy.force lhs.storage_prec)
+    match op with Ops.Uint4x32_to_prec_uniform -> Ops.vec_unop_lanes (Lazy.force lhs.storage_prec)
   in
   refuse_unclippable_vec_target ~static_indices ~lhs ~projections;
   (* Tail peel: when the target's total element count is not a multiple of [full_length], the final

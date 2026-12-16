@@ -7717,13 +7717,9 @@ let simplify_llc static_indices llc =
        semantics in a heterogeneous slot, and in a homogeneous one the slot's precision or the
        scope's -- the latter, when the two differ, describes neither the value nor the slot, which
        {!describe_operand_precisions} repairs downstream. *)
-    (* The [dims] forces in the three [Local_scope] collapse arms below keep [check_fp16]'s order
-       of forcing [dims] before reading [storage_prec], though their [when] guards already read
-       [storage_prec]. *)
     | Local_scope { id; body = Set_local (id2, v); _ }
       when equal_scope_id id id2 && unreferenced_externally id && collapsible id v
            && rng_collapsible id v ->
-        ignore (Lazy.force id.tn.Tn.dims);
         (fst (loop_scalar (v, Lazy.force id.tn.Tn.storage_prec)), prec)
     | Local_scope { id; body = Seq (Set_local (id1, v1), Set_local (id2, v2)); _ }
       when equal_scope_id id id1 && equal_scope_id id id2 && unreferenced_externally id
@@ -7733,7 +7729,6 @@ let simplify_llc static_indices llc =
               precision, not from the scope's it was stored at, and over arithmetic not at all. *)
            && (not (rounds_local id v2))
            && rng_collapsible id v1 && rng_collapsible id v2 ->
-        ignore (Lazy.force id.tn.Tn.dims);
         let result = substitute_float ~var:(Get_local id) ~value:v1 v2 in
         (fst (loop_scalar (result, Lazy.force id.tn.Tn.storage_prec)), prec)
     (* gh-ocannl-1975: a narrowing read the clause above refuses to collapse rounds in-expression,
@@ -7747,7 +7742,6 @@ let simplify_llc static_indices llc =
         let scope_prec = Lazy.force id.tn.Tn.storage_prec in
         match fst (own (v, scope_prec)) with
         | (Get _ | Unop (Ops.Round_prec, _)) as read ->
-            ignore (Lazy.force id.tn.Tn.dims);
             (Unop (Ops.Round_prec, (read, scope_prec)), prec)
         | _ -> (Local_scope { opts with body = loop_proc local_scope_body }, prec))
     | Local_scope opts -> (Local_scope { opts with body = loop_proc local_scope_body }, prec)
@@ -7942,10 +7936,6 @@ let simplify_llc static_indices llc =
     match fp16_tn with
     | None -> ()
     | Some tn ->
-        (* Forces [dims] before this site's own [storage_prec] read. Precision does not wait on it:
-           consumers install top-down precision links as they register, and those links are guarded
-           by shape closure, not by [dims] readiness (gh-ocannl-2026). *)
-        ignore (Lazy.force tn.Tn.dims);
         if
           Ops.exceeds_fp16_cutoff c && Ops.is_up_to_fp16 eval
           && Ops.is_up_to_fp16 (Lazy.force tn.Tn.storage_prec)
@@ -7993,8 +7983,6 @@ let simplify_llc static_indices llc =
   let rec round_proc ~within llc =
     let loop = round_proc ~within in
     let at_storage tn llsc =
-      (* [dims] before [storage_prec], the order [check_fp16] above keeps. *)
-      ignore (Lazy.force tn.Tn.dims);
       round_float ~tn:(Some tn) ~scope:None ~eval:(Lazy.force tn.Tn.storage_prec) llsc
     in
     match llc with
@@ -8020,9 +8008,6 @@ let simplify_llc static_indices llc =
     | Set_local (id, llsc) -> (
         match within with
         | Some dest ->
-            (* [dims] before [storage_prec], the order [check_fp16] above keeps (though [loop_proc]
-               already reads [storage_prec] on [Set_local]). *)
-            ignore (Lazy.force id.tn.Tn.dims);
             Set_local
               ( id,
                 round_float ~tn:dest ~scope:(Some id.tn)
