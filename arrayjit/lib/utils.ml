@@ -251,8 +251,10 @@ let config_key_registry : config_key_group list =
               "cc_fp16_arithmetic";
               "cc_parallel_grid";
               "cc_parallel_chunks";
-              "cc_grid_private_bytes_cap";
-              "cc_grid_min_updates";
+            ]
+          @ [
+              with_default "cc_grid_private_bytes_cap" Integer "262144";
+              with_default "cc_grid_min_updates" Integer "16384";
             ];
       };
     Keyed_keys

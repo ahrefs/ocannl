@@ -4077,6 +4077,26 @@
  (action
   (diff cc_dlopen_cause_dll.expected cc_dlopen_cause_dll.actual)))
 
+; gh-ocannl-2626: malformed cc_grid_private_bytes_cap (including non-positive values) and
+; cc_grid_min_updates are refused with Utils.Invalid_config_value naming the key.
+
+(test
+ (name cc_grid_config_refusal)
+ ; ocannl-backend: cc -- Context.cpu () and Cc_backend.codegen_tag in fresh child processes.
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules cc_grid_config_refusal)
+ (libraries
+  base
+  stdio
+  unix
+  fresh_process
+  ll_test
+  arrayjit.utils
+  arrayjit.ir
+  arrayjit.verdict
+  arrayjit.context))
+
 ; gh-ocannl-2137: distinguish host _Float16 excess evaluation from cc's explicit operator casts.
 
 (test
