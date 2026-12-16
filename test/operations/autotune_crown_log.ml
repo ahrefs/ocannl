@@ -24,23 +24,30 @@ let comp label =
   let%op sum = a + b in
   Train.forward sum
 
-(* One call under a stderr capture: the lines it wrote and the report it delivered. *)
+(* One call under a stderr capture: the lines it wrote and the report it delivered. Each window is
+   scripted so the crowned candidate is deterministic across runs (gh-ocannl-2881). *)
+let measure (w : Scripted_search.window) =
+  if String.equal w.Scripted_search.label "baseline" then 10.0
+  else 5.0 +. (Float.of_int w.Scripted_search.ordinal /. 100.0)
+
 let captured ?log ?(search = true) ?(cache_dir = "") ?(deferred = false) ~name comp =
   let report = ref None in
   let on_report r = report := Some r in
   let run () =
-    Autotune.with_uncontended_test_windows (fun () ->
-        if deferred then
-          let d =
-            Autotune.tune_deferred ~name ~search ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir ?log
-              ~progress:false ~report:on_report (Context.cpu ()) comp Ir.Indexing.Empty
-          in
-          ignore (Autotune.compile_deferred d : Context.t * Context.routine)
-        else
-          ignore
-            (Autotune.tune ~name ~search ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir ?log
-               ~progress:false ~report:on_report (Context.cpu ()) comp Ir.Indexing.Empty
-              : Context.t * Context.routine))
+    ignore
+      (Scripted_search.scripted ~measure (fun () ->
+           if deferred then
+             let d =
+               Autotune.tune_deferred ~name ~search ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+                 ?log ~progress:false ~report:on_report (Context.cpu ()) comp Ir.Indexing.Empty
+             in
+             ignore (Autotune.compile_deferred d : Context.t * Context.routine)
+           else
+             ignore
+               (Autotune.tune ~name ~search ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir ?log
+                  ~progress:false ~report:on_report (Context.cpu ()) comp Ir.Indexing.Empty
+                 : Context.t * Context.routine))
+        : unit * Scripted_search.record)
   in
   let (), lines = Stderr_capture.lines run in
   (lines, !report)

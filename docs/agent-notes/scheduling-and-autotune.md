@@ -4049,6 +4049,31 @@ files.
   reads (`OCANNL_TF32_MATMULS`, `OCANNL_PROFILE`, the two logging keys, `OCANNL_CC_VECTOR_BYTES`).
   For an f32 site that leaves Metal as the only GPU evaluating those claims at default config (CUDA
   needs tf32, HIP has no f32 shape), and CI's macOS job runs cc, not Metal.
+- **Behaviour-preserving tuner refactors owe trace parity via `tools/tuner-trace-parity.sh BASE [HEAD]`**
+  (gh-ocannl-2881), required on **each staging PR of rows G12 and G13** (ahrefs/ocannl#2666) and
+  any refactor of `tune_in_stream_scope` whose goldens only sample the search. In one throwaway
+  worktree per invocation, at the same path, it derives the scripted tuner tests from
+  `test/operations/dune` stanzas linking `scripted_search` (minus the closed, single-owner
+  expected-noise set in `expected_noise_reason`: `autotune_fission_sketch`, `autotune_grid_record`,
+  `autotune_replay_fallback`, `autotune_round_expansion`, `autotune_seeded_seed`,
+  `autotune_seeded_singles`, `autotune_sketch_placements`, `sketch_family_tree`, named on stderr
+  with reasons), builds each revision with `OCANNL_BACKEND=cc`, `OCANNL_AUTOTUNE_LOG=true` and
+  `OCANNL_AUTOTUNE_PROGRESS=true` verified through `ocannl_read_config.exe`, and runs each test in
+  an isolated workdir and process group holding that side's `ocannl_config` and its primary Dune
+  action's non-conflicting `setenv`/CLI fixture settings. It compares `stdout` and exit status raw
+  byte for byte, and compares `stderr` after dropping host-contention lines and applying narrow
+  normalizations (wall/compile/plan-derivation durations, in-process control timings and
+  host-contention refusals — keeping non-contention control refusals visible — census `device` MiB,
+  `dispersed` counters while keeping `timings_retried` raw on `cc`, pids/nonces, and per-file
+  first-appearance canonicalization of hex digests `<HASH#k>` / `<LONGHASH#k>` so parent/segment
+  identity relationships survive) so candidate labels, counts, attempt order, stages, verdicts,
+  outcomes and scripted `best_ms` survive intact. Positive tune-call evidence (`autotune-progress:`
+  or `autotune-crown:`) is required on at least one side — empty or structural-only traces (`menu:`,
+  `model_default:`, `seeded_default:`) refuse with exit 2 rather than reporting parity; exit 0 is
+  identical, exit 1 names every differing/added/removed test, exit 2 is a build, config, parse or
+  refusal error. Run under `fleet-worker.sh execution slot --cpu --` with `-j 4`. Harness:
+  `tools/test-tuner-trace-parity.sh`.
+
 ## The context-driver boundary
 
 - **The autotuner reaches a context only through `Autotune.Driver`** (gh-ocannl-1754): the

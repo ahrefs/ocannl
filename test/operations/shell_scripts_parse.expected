@@ -861,12 +861,15 @@ tools/test-test-run-lifecycle.sh parses: true
 tools/test-test-run-options.sh uses the shared harness contract: true
 tools/test-test-run-options.sh parses: true
 tools/test-test-run.sh parses: true
+tools/test-tuner-trace-parity.sh uses the shared harness contract: true
+tools/test-tuner-trace-parity.sh parses: true
 tools/test-typecheck-scan-cases.sh uses the shared harness contract: true
 tools/test-typecheck-scan-cases.sh parses: true
 tools/test-windows-leg.sh uses the shared harness contract: true
 tools/test-windows-leg.sh parses: true
 tools/test-windows-opam-cache.sh uses the shared harness contract: true
 tools/test-windows-opam-cache.sh parses: true
+tools/tuner-trace-parity.sh parses: true
 tools/typecheck-scan-cases.sh parses: true
 tools/vendor-idents-check.sh parses: true
 tools/windows-leg.sh parses: true
