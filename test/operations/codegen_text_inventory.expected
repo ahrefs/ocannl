@@ -34,7 +34,6 @@ log_index_arg [Ir.C_syntax.C_syntax_config.log_index_arg Ir.C_syntax.Pure_C_conf
 mma_fragment_syntax [Ir.C_syntax.C_syntax_config.mma_fragment_syntax Ir.C_syntax.Pure_C_config.mma_fragment_syntax Ir.C_syntax_intf.C_syntax_config.mma_fragment_syntax Ir.Cuda_like_config.Make.mma_fragment_syntax]
 mma_syntax [Ir.C_syntax.C_syntax_config.mma_syntax Ir.C_syntax.Pure_C_config.mma_syntax Ir.C_syntax_intf.C_syntax_config.mma_syntax Ir.Cuda_like_config.Make.mma_syntax]
 pp_comma [Ir.Indexing.Doc_helpers.pp_comma]
-pp_log_statement [Ir.C_syntax.C_syntax_config.pp_log_statement Ir.C_syntax.Pure_C_config.pp_log_statement Ir.C_syntax_intf.C_syntax_config.pp_log_statement Ir.Cuda_like_config.Make.pp_log_statement]
 uint4x32_log_lane [Ir.C_syntax.C_syntax_config.uint4x32_log_lane Ir.C_syntax.Pure_C_config.uint4x32_log_lane Ir.C_syntax_intf.C_syntax_config.uint4x32_log_lane Ir.Cuda_like_config.Make.uint4x32_log_lane]
 
 == goldens holding emitted kernel or IR text ==

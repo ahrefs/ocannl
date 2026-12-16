@@ -973,29 +973,5 @@ struct
           Some (C_syntax.Blend_over_locals { decl = "auto"; wrap = `Lambda })
       | _ -> None
 
-  let kernel_log_param = Some ("int", "log_id")
-  let log_involves_file_management = false
-
-  let pp_log_statement ~log_param_c_expr_doc ~base_message_literal ~args_docs =
-    let open PPrint in
-    let format_string_literal =
-      let res = String.substr_replace_all base_message_literal ~pattern:"\n" ~with_:"$" in
-      let res =
-        if for_log_trace_tree && String.is_suffix res ~suffix:"$" then
-          String.drop_suffix res 1 ^ "\\n"
-        else res
-      in
-      !Utils.captured_log_prefix ^ "%d: " ^ res
-    in
-    let all_args =
-      match log_param_c_expr_doc with
-      | Some doc -> doc :: args_docs
-      | None -> args_docs (* Should not happen if kernel_log_param is Some *)
-    in
-    group
-      (string "printf("
-      ^^ dquotes (string format_string_literal)
-      ^^ comma
-      ^^ nest 4 (break 1 ^^ separate (comma ^^ break 1) all_args)
-      ^^ rparen ^^ semi)
+  let log_channel = C_syntax.Log_id { param_typ = "int"; param_name = "log_id" }
 end

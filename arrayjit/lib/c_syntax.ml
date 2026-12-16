@@ -2526,35 +2526,36 @@ struct
     in
     c_keywords @ c_stdlib_macros @ c_names
 
-  let kernel_log_param = Some ("const char*", "log_file_name")
-  let log_involves_file_management = true
-
-  let for_log_trace_tree =
-    Utils.get_global_flag ~default:false ~arg_name:"debug_log_to_stream_files"
-
-  let pp_log_statement ~log_param_c_expr_doc:_ ~base_message_literal ~args_docs =
-    let open PPrint in
-    let log_file_check =
-      match kernel_log_param with
-      | Some (_, lname) -> string ("if (" ^ lname ^ " && log_file) ")
-      | None ->
-          string "if (log_file) " (* Should not happen if log_involves_file_management is true *)
-    in
-    let base_message_literal =
-      let with_ = if for_log_trace_tree then "$" else "\\n" in
-      let res = String.substr_replace_all base_message_literal ~pattern:"\n" ~with_ in
-      if for_log_trace_tree && String.is_suffix res ~suffix:"$" then
-        String.drop_suffix res 1 ^ "\\n"
-      else res
-    in
-    log_file_check
-    ^^ group
-         (string "fprintf(log_file, "
-         ^^ dquotes (string base_message_literal)
-         ^^ (if List.is_empty args_docs then empty
-             else comma ^^ nest 4 (break 1 ^^ separate (comma ^^ break 1) args_docs))
-         ^^ rparen ^^ semi)
+  let log_channel = Log_file { param_typ = "const char*"; param_name = "log_file_name" }
 end
+
+let for_log_trace_tree () =
+  Utils.get_global_flag ~default:false ~arg_name:"debug_log_to_stream_files"
+
+(* Escape literal newlines in a routine-log format string for the backend's log channel: -
+   [Log_file]: under [debug_log_to_stream_files] ([for_log_trace_tree]), internal newlines become
+   ['$'] while a trailing ['$'] turns into ["\\n"] so each record is one line; otherwise every
+   newline becomes ["\\n"]. - [Log_id]: newlines become ['$'] for trace-tree log capture, with a
+   trailing ['$'] turned into ["\\n"] under [for_log_trace_tree] so stream-file capture splits
+   records on newlines. - [Log_os]: Metal [os_log] terminates each message itself, so a trailing
+   newline is stripped and any internal newline becomes ['$']. *)
+let escape_log_newlines ~for_log_trace_tree channel base =
+  let escape_with ~internal ~trailing_newline =
+    let res = String.substr_replace_all base ~pattern:"\n" ~with_:internal in
+    if trailing_newline && String.is_suffix res ~suffix:"$" then String.drop_suffix res 1 ^ "\\n"
+    else res
+  in
+  match channel with
+  | Log_file _ ->
+      escape_with
+        ~internal:(if for_log_trace_tree then "$" else "\\n")
+        ~trailing_newline:for_log_trace_tree
+  | Log_id _ -> escape_with ~internal:"$" ~trailing_newline:for_log_trace_tree
+  | Log_os _ ->
+      let trimmed =
+        if String.is_suffix base ~suffix:"\n" then String.drop_suffix base 1 else base
+      in
+      String.substr_replace_all trimmed ~pattern:"\n" ~with_:"$"
 
 (** Tokens used for builtin and vendor-header selection. Comments and quoted literals cannot create
     uses, and qualified markers match across whitespace without matching longer names. *)
@@ -5177,15 +5178,38 @@ module C_syntax (B : C_syntax_config) = struct
         [ styled_log_arg (guarded widened) ]
     | _ -> [ styled_log_arg (guarded doc) ]
 
-  (* One routine-log statement, through the backend's log sink (the kernel's log parameter, on a
-     backend that passes one). [base_message_literal] is a printf format, so text spliced into it
-     goes through {!log_literal}. *)
-  let log_statement =
-    let log_param_c_expr_doc =
-      Option.map B.kernel_log_param ~f:(fun (_, name) -> PPrint.string name)
+  (* One routine-log statement, through the backend's {!C_syntax_config.log_channel}.
+     [base_message_literal] is a printf format, so text spliced into it goes through
+     {!log_literal}. *)
+  let log_statement ~base_message_literal args_docs =
+    let open PPrint in
+    let format_args args =
+      if List.is_empty args then empty
+      else comma ^^ nest 4 (break 1 ^^ separate (comma ^^ break 1) args)
     in
-    fun ~base_message_literal args_docs ->
-      B.pp_log_statement ~log_param_c_expr_doc ~base_message_literal ~args_docs
+    let escaped =
+      escape_log_newlines ~for_log_trace_tree:(for_log_trace_tree ()) B.log_channel
+        base_message_literal
+    in
+    match B.log_channel with
+    | Log_file { param_name; _ } ->
+        string ("if (" ^ param_name ^ " && log_file) ")
+        ^^ group
+             (string "fprintf(log_file, "
+             ^^ dquotes (string escaped)
+             ^^ format_args args_docs ^^ rparen ^^ semi)
+    | Log_id { param_name; _ } ->
+        let fmt = !Utils.captured_log_prefix ^ "%d: " ^ escaped in
+        let all_args = string param_name :: args_docs in
+        group (string "printf(" ^^ dquotes (string fmt) ^^ format_args all_args ^^ rparen ^^ semi)
+    | Log_os { object_name } ->
+        let base_doc = dquotes (string escaped) in
+        if List.is_empty args_docs then
+          string object_name ^^ string ".log_debug(" ^^ base_doc ^^ rparen ^^ semi
+        else
+          group
+            (string object_name ^^ string ".log_debug(" ^^ base_doc ^^ format_args args_docs
+           ^^ rparen ^^ semi)
 
   (* The per-iteration trace line of loop index [i]. [For_loop] and [Scan_loop] bodies both open
      with it, index width included, so the two loop kinds' traces read side by side. *)
@@ -5201,7 +5225,10 @@ module C_syntax (B : C_syntax_config) = struct
     let open PPrint in
     log_statement ~base_message_literal:comment []
     ^^ hardline ^^ separate hardline value_logs ^^ hardline
-    ^^ if B.log_involves_file_management then string "fflush(log_file);" else empty
+    ^^
+    match B.log_channel with
+    | Log_file _ -> string "fflush(log_file);"
+    | Log_id _ | Log_os _ -> empty
 
   (* gh-ocannl-2213: the backend facts the scope emission order reads, for [Access_fold]'s [Emitted]
      mode ({!Low_level.Scope_order.emission}): this functor's own select decision and precisions,
@@ -9623,9 +9650,10 @@ module C_syntax (B : C_syntax_config) = struct
     in
     let log_file_param =
       if Utils.debug_log_from_routines () then
-        match B.kernel_log_param with
-        | Some (typ, name) -> [ (typ ^ " " ^ name, Log_file_name) ]
-        | None -> []
+        match B.log_channel with
+        | Log_file { param_typ; param_name } | Log_id { param_typ; param_name } ->
+            [ (param_typ ^ " " ^ param_name, Log_file_name) ]
+        | Log_os _ -> []
       else []
     in
     let merge_param =
@@ -9805,18 +9833,14 @@ module C_syntax (B : C_syntax_config) = struct
     in
     let body = ref empty in
 
-    if Utils.debug_log_from_routines () && B.log_involves_file_management then
-      let log_file_var_name =
-        match B.kernel_log_param with
-        | Some (_, name) -> name
-        | None -> "log_file_name" (* Should ideally not be reached if management is true *)
-      in
-      body :=
-        !body ^^ string "FILE* log_file = NULL;" ^^ hardline
-        ^^ string ("if (" ^ log_file_var_name ^ ") ")
-        ^^ brace_block (string ("log_file = fopen(" ^ log_file_var_name ^ ", \"w\");"))
-        ^^ hardline
-    else body := !body ^^ hardline;
+    (match (Utils.debug_log_from_routines (), B.log_channel) with
+    | true, Log_file { param_name; _ } ->
+        body :=
+          !body ^^ string "FILE* log_file = NULL;" ^^ hardline
+          ^^ string ("if (" ^ param_name ^ ") ")
+          ^^ brace_block (string ("log_file = fopen(" ^ param_name ^ ", \"w\");"))
+          ^^ hardline
+    | _ -> body := !body ^^ hardline);
 
     (if Utils.debug_log_from_routines () then
        let debug_init_doc =
@@ -10211,11 +10235,13 @@ module C_syntax (B : C_syntax_config) = struct
     List.iter declared ~f:(fun (tn, _) ->
         if Set.mem heap tn then body := !body ^^ hardline ^^ heap_local_free tn);
 
-    if Utils.debug_log_from_routines () && B.log_involves_file_management then
-      body :=
-        !body ^^ hardline
-        ^^ string "if (log_file) { fclose(log_file); log_file = NULL; }"
-        ^^ hardline;
+    (match (Utils.debug_log_from_routines (), B.log_channel) with
+    | true, Log_file _ ->
+        body :=
+          !body ^^ hardline
+          ^^ string "if (log_file) { fclose(log_file); log_file = NULL; }"
+          ^^ hardline
+    | _ -> ());
 
     let func_doc = func_header () ^^ space ^^ brace_block !body in
     let units =

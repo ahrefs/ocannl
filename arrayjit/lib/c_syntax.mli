@@ -439,10 +439,10 @@ module Pure_C_config (_ : sig
   val procs : Low_level.t array
   val full_printf_support : bool
 end) : sig
+  (* Written as [sig include ... end] rather than a bare [C_syntax_config] so the compiled [.cmi]
+     expands the signature inline and [Emitter_frontier] keeps attributing the inherited renderers
+     to [Ir.C_syntax.Pure_C_config]. *)
   include C_syntax_config
-
-  val for_log_trace_tree : bool
-  (** Whether log lines mark newlines with [$] for trace-tree logs: [debug_log_to_stream_files]. *)
 end
 
 (** The C-family renderer for one backend's config: routine naming, prelude assembly, kernel
