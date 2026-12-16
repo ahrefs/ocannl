@@ -152,6 +152,16 @@ let child_inline_test_init_interrupt () =
 let child_mapped_memory_release_interrupt () =
   let module FI = Ir.Resource_fault_injection in
   Hip_backend.Impl.init_for_inline_tests ();
+  (* [hipjit] opens [libamdhip64] with [RTLD_LOCAL]; promote the already-mapped copy so
+     [Mapped_phase_memory.allocate]'s [Foreign.foreign] lookups resolve [hipHostMalloc] and
+     [hipHostFree]. *)
+  (match
+     List.find (Hip.Provenance.loaded_libraries ()) ~f:(fun lib ->
+         String.equal lib.Hip.Provenance.component "amdhip64")
+   with
+  | Some lib ->
+      ignore (Dl.dlopen ~filename:lib.path ~flags:[ Dl.RTLD_NOW; Dl.RTLD_GLOBAL ] : Dl.library)
+  | None -> ());
   let uninjected_ok =
     let release = Hip_backend.Impl.allocate_mapped_phase_memory_for_test 4 in
     release ();
