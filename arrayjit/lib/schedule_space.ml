@@ -2,18 +2,31 @@ open Base
 
 (* The partial-schedule decision space (gh-ocannl-514 phases 1-2). See schedule_space.mli. *)
 
-type ('l, 'a) child =
-  | Child of ('l, 'a) tree Lazy.t
-  | Unknown of string * ('l, 'a) tree Lazy.t
-  | Excluded of string * ('l, 'a) child Lazy.t
+type ('l, 'p, 'a) child =
+  | Child of ('l, 'p, 'a) tree Lazy.t
+  | Unknown of string * ('l, 'p, 'a) tree Lazy.t
+  | Excluded of { policy : 'p; witness : string; payload : ('l, 'p, 'a) child Lazy.t }
   | Refuted of string
 
-and ('l, 'a) tree =
+and ('l, 'p, 'a) tree =
   | Leaf of 'a
-  | Choice of { level : string; children : ('l * ('l, 'a) child) list }
+  | Choice of { level : string; children : ('l * ('l, 'p, 'a) child) list }
 
 let subtree = function Child sub | Unknown (_, sub) -> Some sub | Excluded _ | Refuted _ -> None
-let lift_excluded = function Excluded (_, c) -> Lazy.force c | c -> c
+let lift_excluded = function Excluded { payload; _ } -> Lazy.force payload | c -> c
+
+let lift_where ~f tree =
+  let rec tree_f = function
+    | Leaf _ as l -> l
+    | Choice { level; children } ->
+        Choice { level; children = List.map children ~f:(fun (lbl, c) -> (lbl, child_f c)) }
+  and child_f = function
+    | Excluded { policy; _ } as c when f policy -> child_f (lift_excluded c)
+    | Child sub -> Child (lazy (tree_f (Lazy.force sub)))
+    | Unknown (w, sub) -> Unknown (w, lazy (tree_f (Lazy.force sub)))
+    | (Excluded _ | Refuted _) as c -> c
+  in
+  tree_f tree
 
 let rec leaves = function
   | Leaf a -> [ a ]
@@ -54,7 +67,14 @@ let render_path ~label path =
   String.concat ~sep:" > " (List.map path ~f:(fun (level, l) -> level ^ "=" ^ label l))
 
 let refutations tree = collect tree ~f:(function Refuted w -> Some w | _ -> None)
-let exclusions tree = collect tree ~f:(function Excluded (w, _) -> Some w | _ -> None)
+
+let exclusions tree =
+  collect tree ~f:(function Excluded { witness; _ } -> Some witness | _ -> None)
+
+let exclusions_with_policy tree =
+  collect tree ~f:(function Excluded { policy; witness; _ } -> Some (policy, witness) | _ -> None)
+  |> List.map ~f:(fun (path, (policy, witness)) -> (path, policy, witness))
+
 let unknowns tree = collect tree ~f:(function Unknown (w, _) -> Some w | _ -> None)
 
 type search_stats = {

@@ -747,10 +747,29 @@ let pad_waste_ratio axes =
    the same canonicalization, gives every spelling of one behaviour one fingerprint. *)
 let pad_waste_max () = Utils.registered_float_at_least ~arg_name:"autotune_pad_waste_max"
 
-(* Every pad-waste witness starts with this, which is how {!lift_pad_waste} recognizes the policy:
-   the exclusion sits at a geometry decision, where the CPU packed menu's footprint economy excludes
-   too, so the decision alone cannot tell the two apart. *)
-let pad_waste_witness_prefix = "pad waste:"
+type exclusion_policy =
+  | Pad_waste
+  | Cpu_companions
+  | Geometry_lattice
+  | No_prefetch_iteration
+  | Async_element_width
+  | Packed_footprint
+  | Nothing_to_pack
+  | Hoisted_alternative
+[@@deriving sexp]
+
+let equal_exclusion_policy a b =
+  match (a, b) with
+  | Pad_waste, Pad_waste
+  | Cpu_companions, Cpu_companions
+  | Geometry_lattice, Geometry_lattice
+  | No_prefetch_iteration, No_prefetch_iteration
+  | Async_element_width, Async_element_width
+  | Packed_footprint, Packed_footprint
+  | Nothing_to_pack, Nothing_to_pack
+  | Hoisted_alternative, Hoisted_alternative ->
+      true
+  | _ -> false
 
 (* The exclusion witness of a geometry blocking [axes] in a menu whose least-padded proposed
    geometry has ratio [menu_min], or [None] when it is within the threshold of that. Only the padded
@@ -767,10 +786,10 @@ let pad_waste_witness ~menu_min axes =
     in
     Some
       (Printf.sprintf
-         "%s padding %s does %.2fx the site's work, %.2fx the %.2fx of this menu's least-padded \
-          geometry, at or above the %gx search-economy threshold (config autotune_pad_waste_max)"
-         pad_waste_witness_prefix (String.concat ~sep:", " padded) ratio (ratio /. menu_min)
-         menu_min threshold)
+         "pad waste: padding %s does %.2fx the site's work, %.2fx the %.2fx of this menu's \
+          least-padded geometry, at or above the %gx search-economy threshold (config \
+          autotune_pad_waste_max)"
+         (String.concat ~sep:", " padded) ratio (ratio /. menu_min) menu_min threshold)
 
 (* The pad-waste judgment over one geometry menu (gh-ocannl-740): [menu] pairs each geometry's
    decision with the axes it blocks and its child as the menu's legality gates and policies already
@@ -791,8 +810,9 @@ let pad_waste_witness ~menu_min axes =
    Legality beats policy: a [Refuted] child stays refuted and never sets the minimum, nor does an
    [Excluded] one (it is not proposed, so it replaces nothing); the exclusion's payload is the child
    as judged, so lifting the policy re-proposes exactly what the threshold suppressed. *)
-let judge_pad_waste (menu : ('d * (string * int * int) list * ('l, 'a) Sspace.child) list) :
-    ('d * ('l, 'a) Sspace.child) list =
+let judge_pad_waste
+    (menu : ('d * (string * int * int) list * ('l, exclusion_policy, 'a) Sspace.child) list) :
+    ('d * ('l, exclusion_policy, 'a) Sspace.child) list =
   let proposed =
     List.filter_map menu ~f:(fun (_, axes, child) ->
         match child with
@@ -807,7 +827,8 @@ let judge_pad_waste (menu : ('d * (string * int * int) list * ('l, 'a) Sspace.ch
             match child with
             | Sspace.Child _ | Sspace.Unknown _ -> (
                 match pad_waste_witness ~menu_min axes with
-                | Some w -> Sspace.Excluded (w, lazy child)
+                | Some witness ->
+                    Sspace.Excluded { policy = Pad_waste; witness; payload = lazy child }
                 | None -> child)
             | Sspace.Excluded _ | Sspace.Refuted _ -> child ))
 
@@ -2003,18 +2024,22 @@ let cpu_mma_companion_geometry ~(opt : LL.optimized) ~(fused : bool) (site : mat
    model it is valid — its companions take {!cpu_companion_geometry} (gh-ocannl-1843) — so it is
    [Excluded], a search-economy verdict a driver may lift, with [child] its payload. Companion-free
    sites are untouched. *)
-let cpu_companion_witness_prefix = "CPU companions (gh-ocannl-1609):"
-
-let cpu_companion_exclusion ~what companions (child : unit -> ('l, 'a) Sspace.child) =
+let cpu_companion_exclusion ~what companions
+    (child : unit -> ('l, exclusion_policy, 'a) Sspace.child) =
   match companions with
   | None -> child ()
   | Some c ->
       Sspace.Excluded
-        ( Printf.sprintf
-            "%s %s binds a hardware dimension beside %s; valid on the fork-join model, excluded as \
-             search economy -- measured: no win (M4 Pro, see ahrefs/ocannl#1609)"
-            cpu_companion_witness_prefix what c,
-          lazy (child ()) )
+        {
+          policy = Cpu_companions;
+          witness =
+            Printf.sprintf
+              "CPU companions (gh-ocannl-1609): %s binds a hardware dimension beside %s; valid on \
+               the fork-join model, excluded as search economy -- measured: no win (M4 Pro, see \
+               ahrefs/ocannl#1609)"
+              what c;
+          payload = lazy (child ());
+        }
 
 (* Chain-position roles matching [matmul_site_chain]: row/column positions get the pipeline's
    geometry; batch positions stay [Serial] by default (serial loops above hardware loops are legal:
@@ -3795,10 +3820,10 @@ module Family_decision = struct
   let render_path (path : path) = Sspace.render_path ~label:to_label path
 end
 
-type family_tree = (Family_decision.t, sketch_params) Sspace.tree
+type family_tree = (Family_decision.t, exclusion_policy, sketch_params) Sspace.tree
 (** The matmul family's trees and children at the decision label type. *)
 
-type family_child = (Family_decision.t, sketch_params) Sspace.child
+type family_child = (Family_decision.t, exclusion_policy, sketch_params) Sspace.child
 
 (* Every [Choice] node of the family tree. The level name is derived from the children's decisions —
    all children of one node commit the same level — so a node's level and its children's identities
@@ -4335,43 +4360,47 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
                      w tn_t)
               else
                 Sspace.Excluded
-                  ( geometry_lattice_witness,
-                    lazy
-                      (Sspace.Child
-                         (lazy
-                           (* The axis menus materialize only here, inside the exclusion's lazy
-                              payload: their lengths are m and k over the intrinsic tile, so an
-                              un-lifted tree — every ordinary autotuning run — must not pay for them
-                              (Codex P2 on PR #327). *)
-                           (let mults t ~upto = List.init (upto / t) ~f:(fun i -> (i + 1) * t) in
-                            let bms = Array.of_list (mults tm_t ~upto:site.m_ni) in
-                            let bks = Array.of_list (mults tk_t ~upto:site.m_nk) in
-                            interval_axis ~axis:`Bm ~values:bms
-                              ~box_verdict:(fun bm_lo bm_hi ->
-                                staged_tiles_exceed ~masked_fragment:(bm_lo = bm_hi) ~bm:bm_lo ~bn:w
-                                  ~bk:bks.(0) ~depth:1 ())
-                              ~singleton:(fun bm ->
-                                Sspace.Child
-                                  (lazy
-                                    (interval_axis ~axis:`Bk ~values:bks
-                                       ~box_verdict:(fun bk_lo _bk_hi ->
-                                         staged_tiles_exceed ~bm ~bn:w ~bk:bk_lo ~depth:1 ())
-                                       ~singleton:(fun bk ->
-                                         if not (wide_scope_ok (scope_of_bk bk)) then
-                                           Sspace.Refuted (wide_scope_witness (scope_of_bk bk))
-                                         else
-                                           leaf
-                                             {
-                                               base_params with
-                                               sk_gpu = true;
-                                               sk_mma = true;
-                                               sk_simd = w;
-                                               sk_bm = bm;
-                                               sk_bn = w;
-                                               sk_bk = bk;
-                                               sk_batch_grid = batch_grid_of batch;
-                                               sk_batch_inner = batch_inner_of batch;
-                                             }))))))) )
+                  {
+                    policy = Geometry_lattice;
+                    witness = geometry_lattice_witness;
+                    payload =
+                      lazy
+                        (Sspace.Child
+                           (lazy
+                             (* The axis menus materialize only here, inside the exclusion's lazy
+                                payload: their lengths are m and k over the intrinsic tile, so an
+                                un-lifted tree — every ordinary autotuning run — must not pay for
+                                them (Codex P2 on PR #327). *)
+                             (let mults t ~upto = List.init (upto / t) ~f:(fun i -> (i + 1) * t) in
+                              let bms = Array.of_list (mults tm_t ~upto:site.m_ni) in
+                              let bks = Array.of_list (mults tk_t ~upto:site.m_nk) in
+                              interval_axis ~axis:`Bm ~values:bms
+                                ~box_verdict:(fun bm_lo bm_hi ->
+                                  staged_tiles_exceed ~masked_fragment:(bm_lo = bm_hi) ~bm:bm_lo
+                                    ~bn:w ~bk:bks.(0) ~depth:1 ())
+                                ~singleton:(fun bm ->
+                                  Sspace.Child
+                                    (lazy
+                                      (interval_axis ~axis:`Bk ~values:bks
+                                         ~box_verdict:(fun bk_lo _bk_hi ->
+                                           staged_tiles_exceed ~bm ~bn:w ~bk:bk_lo ~depth:1 ())
+                                         ~singleton:(fun bk ->
+                                           if not (wide_scope_ok (scope_of_bk bk)) then
+                                             Sspace.Refuted (wide_scope_witness (scope_of_bk bk))
+                                           else
+                                             leaf
+                                               {
+                                                 base_params with
+                                                 sk_gpu = true;
+                                                 sk_mma = true;
+                                                 sk_simd = w;
+                                                 sk_bm = bm;
+                                                 sk_bn = w;
+                                                 sk_bk = bk;
+                                                 sk_batch_grid = batch_grid_of batch;
+                                                 sk_batch_inner = batch_inner_of batch;
+                                               })))))));
+                  }
             in
             subt (fun () ->
                 choice
@@ -4483,21 +4512,31 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
                                                   && gpu_mma_padded site ~bm ~bn ~bk
                                                 then
                                                   Sspace.Excluded
-                                                    ( "padded geometry with a single inner K \
-                                                       block: no next staging iteration to \
-                                                       prefetch",
-                                                      lazy (leaf { base with sk_depth = d }) )
+                                                    {
+                                                      policy = No_prefetch_iteration;
+                                                      witness =
+                                                        "padded geometry with a single inner K \
+                                                         block: no next staging iteration to \
+                                                         prefetch";
+                                                      payload =
+                                                        lazy (leaf { base with sk_depth = d });
+                                                    }
                                                 else if
                                                   Ir.Ops.prec_in_bytes a_prec < 4
                                                   || Ir.Ops.prec_in_bytes b_prec < 4
                                                 then
                                                   Sspace.Excluded
-                                                    ( "below the async arms' 4-byte element floor: \
-                                                       only the synchronous form would render — \
-                                                       the occupancy cost phase 1 measured, with \
-                                                       no overlap to buy back (Codex P2 on PR \
-                                                       #317)",
-                                                      lazy (leaf { base with sk_depth = d }) )
+                                                    {
+                                                      policy = Async_element_width;
+                                                      witness =
+                                                        "below the async arms' 4-byte element \
+                                                         floor: only the synchronous form would \
+                                                         render — the occupancy cost phase 1 \
+                                                         measured, with no overlap to buy back \
+                                                         (Codex P2 on PR #317)";
+                                                      payload =
+                                                        lazy (leaf { base with sk_depth = d });
+                                                    }
                                                 else leaf { base with sk_depth = d } ))
                                 in
                                 subt (fun () ->
@@ -4798,11 +4837,16 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
                             site_pad_axes ~bm:p.sk_bm ~bn:p.sk_bn ~bk:p.sk_bk,
                             match verdict with
                             | Some (`Refute w) -> Sspace.Refuted w
-                            | Some (`Exclude w) ->
+                            | Some (`Exclude witness) ->
                                 (* The payload re-judges the geometry under the shape with only the
                                    economy threshold lifted — it may still refute (block counts,
                                    per-chunk caps). *)
-                                Sspace.Excluded (w, lazy (f p full_div tiles_bytes))
+                                Sspace.Excluded
+                                  {
+                                    policy = Packed_footprint;
+                                    witness;
+                                    payload = lazy (f p full_div tiles_bytes);
+                                  }
                             | None -> f p full_div tiles_bytes )))
               in
               let any_hoistable = site_hoistable site site.m_a || site_hoistable site site.m_b in
@@ -4893,21 +4937,25 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
                     else if site_hoistable site site.m_a && site_hoistable site site.m_b then
                       companion_excluded (fun () ->
                           Sspace.Excluded
-                            ( "both operands are hoistable: nothing is left to pack in-kernel, the \
-                               shape degenerates to hoisted-grid",
-                              lazy
-                                (subt (fun () ->
-                                     geoms ~f:(fun p _ _ ->
-                                         if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
-                                         else
-                                           match
-                                             over_chunk_cap ~shape:`Hoisted_grid_pack_rest ~what:""
-                                               p
-                                           with
-                                           | Some w -> Sspace.Refuted w
-                                           | None ->
-                                               leaf (with_packing_shape `Hoisted_grid_pack_rest p))))
-                            ))
+                            {
+                              policy = Nothing_to_pack;
+                              witness =
+                                "both operands are hoistable: nothing is left to pack in-kernel, \
+                                 the shape degenerates to hoisted-grid";
+                              payload =
+                                lazy
+                                  (subt (fun () ->
+                                       geoms ~f:(fun p _ _ ->
+                                           if not (grid_ok p) then Sspace.Refuted (too_few_blocks p)
+                                           else
+                                             match
+                                               over_chunk_cap ~shape:`Hoisted_grid_pack_rest
+                                                 ~what:"" p
+                                             with
+                                             | Some w -> Sspace.Refuted w
+                                             | None ->
+                                                 leaf (with_packing_shape `Hoisted_grid_pack_rest p))));
+                            })
                     else
                       companion_excluded @@ fun () ->
                       subt (fun () ->
@@ -4945,9 +4993,13 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
                       companion_excluded @@ fun () ->
                       if any_hoistable then
                         Sspace.Excluded
-                          ( "a hoistable operand exists: the hoisted shapes cover the one-dispatch \
-                             role without per-chunk re-packing",
-                            lazy (subt judged) )
+                          {
+                            policy = Hoisted_alternative;
+                            witness =
+                              "a hoistable operand exists: the hoisted shapes cover the \
+                               one-dispatch role without per-chunk re-packing";
+                            payload = lazy (subt judged);
+                          }
                       else subt judged );
                   ( Family_decision.Packing_shape `Grid,
                     match grid_refutation with
@@ -5516,11 +5568,15 @@ let conv_family_tree ?(capabilities = Ir.Backend_intf.no_codegen_capabilities) ~
                                          | None, _ ->
                                              if not async_wide then
                                                Sspace.Excluded
-                                                 ( "below the async arms' 4-byte element floor: \
-                                                    only the synchronous copy would render, so the \
-                                                    twin could only pay the doubled footprint \
-                                                    (Codex P2 on PR #317)",
-                                                   lazy twin )
+                                                 {
+                                                   policy = Async_element_width;
+                                                   witness =
+                                                     "below the async arms' 4-byte element floor: \
+                                                      only the synchronous copy would render, so \
+                                                      the twin could only pay the doubled \
+                                                      footprint (Codex P2 on PR #317)";
+                                                   payload = lazy twin;
+                                                 }
                                              else twin ))))
                     in
                     (* The geometry menu's pad waste (gh-ocannl-1393, [judge_pad_waste]): the row
@@ -5933,63 +5989,17 @@ let matmul_sketch_tree ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.
   Option.map (detect_matmul_canonical opt) ~f:(fun (site, _, opt) ->
       matmul_family_tree ?capabilities ~is_gpu ~is_cpu ~limits ~opt site)
 
-(* gh-ocannl-514 phase 5: lift every tile-lattice exclusion in the family tree, preserving the
-   laziness of everything else — a lifted branch remains subject to legality (box refutations), and
-   the recursion continues below the lift so nested exclusions of other policies stay excluded. Used
-   by [model_default] under config [model_default_geometry_lattice]. *)
+(* gh-ocannl-514 phase 5 / gh-ocannl-740 / gh-ocannl-1609: selective policy lifts via
+   {!Sspace.lift_where}, matching each exclusion's typed policy tag rather than witness prose.
+   Laziness is preserved and lifted branches remain subject to legality and other policies. *)
 let lift_geometry_lattice (tree : family_tree) : family_tree =
-  let rec tree_f = function
-    | Sspace.Leaf _ as l -> l
-    | Sspace.Choice { level; children } ->
-        Sspace.Choice
-          { level; children = List.map children ~f:(fun (lbl, c) -> (lbl, child_f lbl c)) }
-  and child_f lbl = function
-    (* The lattice branch is identified by its DECISION (gh-ocannl-591), not by its exclusion
-       witness: the witness is prose, and prose a reword can silently desync. *)
-    | Sspace.Excluded _ as c
-      when Family_decision.equal lbl (Family_decision.Geometry Family_decision.Lattice) ->
-        child_f lbl (Sspace.lift_excluded c)
-    | Sspace.Child sub -> Sspace.Child (lazy (tree_f (Lazy.force sub)))
-    | Sspace.Unknown (w, sub) -> Sspace.Unknown (w, lazy (tree_f (Lazy.force sub)))
-    | (Sspace.Excluded _ | Sspace.Refuted _) as c -> c
-  in
-  tree_f tree
+  Sspace.lift_where ~f:(equal_exclusion_policy Geometry_lattice) tree
 
-(* gh-ocannl-740: lift every pad-waste exclusion in the family tree, as [lift_geometry_lattice]
-   lifts the lattice: laziness preserved, a lifted branch still subject to legality, other policies'
-   exclusions kept. A test or driver asking what the menus may propose, rather than what the search
-   economy proposes, reads this tree's leaves. *)
 let lift_pad_waste (tree : family_tree) : family_tree =
-  let rec tree_f = function
-    | Sspace.Leaf _ as l -> l
-    | Sspace.Choice { level; children } ->
-        Sspace.Choice { level; children = List.map children ~f:(fun (lbl, c) -> (lbl, child_f c)) }
-  and child_f = function
-    | Sspace.Excluded (w, _) as c when String.is_prefix w ~prefix:pad_waste_witness_prefix ->
-        child_f (Sspace.lift_excluded c)
-    | Sspace.Child sub -> Sspace.Child (lazy (tree_f (Lazy.force sub)))
-    | Sspace.Unknown (w, sub) -> Sspace.Unknown (w, lazy (tree_f (Lazy.force sub)))
-    | (Sspace.Excluded _ | Sspace.Refuted _) as c -> c
-  in
-  tree_f tree
+  Sspace.lift_where ~f:(equal_exclusion_policy Pad_waste) tree
 
-(* gh-ocannl-1609: lift every CPU-companion exclusion ({!cpu_companion_exclusion}) in a family tree,
-   matmul or conv, as [lift_pad_waste] lifts pad waste: laziness preserved, a lifted branch still
-   subject to legality, other policies' exclusions (nested ones included) kept. Its leaves are the
-   flavors the fork-join model admits beside companions. *)
 let lift_cpu_companions (tree : family_tree) : family_tree =
-  let rec tree_f = function
-    | Sspace.Leaf _ as l -> l
-    | Sspace.Choice { level; children } ->
-        Sspace.Choice { level; children = List.map children ~f:(fun (lbl, c) -> (lbl, child_f c)) }
-  and child_f = function
-    | Sspace.Excluded (w, _) as c when String.is_prefix w ~prefix:cpu_companion_witness_prefix ->
-        child_f (Sspace.lift_excluded c)
-    | Sspace.Child sub -> Sspace.Child (lazy (tree_f (Lazy.force sub)))
-    | Sspace.Unknown (w, sub) -> Sspace.Unknown (w, lazy (tree_f (Lazy.force sub)))
-    | (Sspace.Excluded _ | Sspace.Refuted _) as c -> c
-  in
-  tree_f tree
+  Sspace.lift_where ~f:(equal_exclusion_policy Cpu_companions) tree
 
 (* gh-ocannl-1489: the conv family's certain-traffic increment. Both legs end in the same staging
    ([cpu_conv_sketch_schedule], [gpu_conv_sketch_schedule]): [Stage c_a [row; red]] and [Stage c_b

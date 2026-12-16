@@ -26,30 +26,31 @@
     suppressed by default-policy search economy — a driver may re-propose it by lifting the policy;
     it must never re-propose a [Refuted] one. *)
 
-type ('l, 'a) child =
-  | Child of ('l, 'a) tree Lazy.t  (** Feasible as far as construction can decide. *)
-  | Unknown of string * ('l, 'a) tree Lazy.t
+type ('l, 'p, 'a) child =
+  | Child of ('l, 'p, 'a) tree Lazy.t  (** Feasible as far as construction can decide. *)
+  | Unknown of string * ('l, 'p, 'a) tree Lazy.t
       (** The [Op_unknown] analogue: construction cannot decide (the witness says why — e.g. a
           permissively detected site whose mis-detections only candidate compilation rejects), so
           the subtree stays enumerable and a fathom must never prune it; its completions settle at
           candidate compile. *)
-  | Excluded of string * ('l, 'a) child Lazy.t
+  | Excluded of { policy : 'p; witness : string; payload : ('l, 'p, 'a) child Lazy.t }
       (** Valid but not proposed: default-policy search economy (a dominated or degenerate shape, a
-          twin whose measured cost exceeds its possible win). The witness states the policy; the
-          payload is the {e same judgment with only this policy lifted} — forcing it is the driver's
-          lift operation ({!lift_excluded}), and the result remains subject to legality (a lifted
-          branch may still be [Refuted] on other grounds). {!leaves}, {!enumerate} and the
-          collectors treat the exclusion as opaque: they neither enumerate nor descend into the
-          payload. *)
+          twin whose measured cost exceeds its possible win). [policy] is the typed identity of the
+          suppressing policy — what {!lift_where} and policy-filtered queries match on, never
+          re-parsing prose; [witness] is the printable explanation; [payload] is the
+          {e same judgment with only this policy lifted} — forcing it is the driver's lift operation
+          ({!lift_excluded}), and the result remains subject to legality (a lifted branch may still
+          be [Refuted] on other grounds). {!leaves}, {!enumerate} and the collectors treat the
+          exclusion as opaque: they neither enumerate nor descend into the payload. *)
   | Refuted of string
       (** The [Op_illegal] analogue, quantified over completions: {e no} completion below this child
           satisfies the family's contract — an op precondition, a resource cap, or a
           statically-decided emission constraint refutes them all. The witness is the violated
           constraint: a decline explanation produced before any compilation. *)
 
-and ('l, 'a) tree =
+and ('l, 'p, 'a) tree =
   | Leaf of 'a  (** A fully committed schedule shape — today, one sketch-seed parameter set. *)
-  | Choice of { level : string; children : ('l * ('l, 'a) child) list }
+  | Choice of { level : string; children : ('l * ('l, 'p, 'a) child) list }
       (** One open decision: [level] names it, each child one way to commit it — carried as ['l],
           the {e decision datum} identifying that commitment rather than a rendering of it
           (gh-ocannl-591: a consumer reading a decision back off a path matches on data, it never
@@ -63,25 +64,29 @@ and ('l, 'a) tree =
           expansion — while feasible children's subtrees stay lazy: expanding one is a decision, not
           a side effect of construction. *)
 
-val leaves : ('l, 'a) tree -> 'a list
+val leaves : ('l, 'p, 'a) tree -> 'a list
 (** All completions of [Child] and [Unknown] branches, in tree traversal order — the order the flat
     enumerations produced, so a factored family's [leaves] replaces its seed list drop-in. Forces
     the reachable subtrees. *)
 
-val enumerate : ('l, 'a) tree -> ((string * 'l) list * 'a) list
+val enumerate : ('l, 'p, 'a) tree -> ((string * 'l) list * 'a) list
 (** {!leaves} with each completion's decision path — the committed [(level, decision)] vector that
     identifies the leaf; prefixes of these paths are the partial vectors interior nodes stand for.
 *)
 
-val refutations : ('l, 'a) tree -> ((string * 'l) list * string) list
+val refutations : ('l, 'p, 'a) tree -> ((string * 'l) list * string) list
 (** Every [Refuted] child with its decision path (ending at the refuted commitment) and witness: the
     shape's pre-compilation decline explanations (gh-ocannl-479), in traversal order. *)
 
-val exclusions : ('l, 'a) tree -> ((string * 'l) list * string) list
+val exclusions : ('l, 'p, 'a) tree -> ((string * 'l) list * string) list
 (** Every [Excluded] child with path and policy witness — the branches a driver could re-propose by
     lifting default-policy economy. *)
 
-val unknowns : ('l, 'a) tree -> ((string * 'l) list * string) list
+val exclusions_with_policy : ('l, 'p, 'a) tree -> ((string * 'l) list * 'p * string) list
+(** {!exclusions} with each exclusion's typed policy tag alongside its path and witness, so callers
+    inspecting which policy suppressed a branch match on data rather than prose. *)
+
+val unknowns : ('l, 'p, 'a) tree -> ((string * 'l) list * string) list
 (** Every [Unknown] child with path and witness — the branches whose verdicts only candidate
     compilation settles; a fathom must treat them as feasible. *)
 
@@ -104,11 +109,11 @@ type search_stats = {
 val no_search_stats : search_stats
 
 val search :
-  ?bound:(path:(string * 'l) list -> ('l, 'a) tree -> float option) ->
+  ?bound:(path:(string * 'l) list -> ('l, 'p, 'a) tree -> float option) ->
   ?incumbent:float ->
   ?tie_break:('a -> int option) ->
   score:('a -> float option) ->
-  ('l, 'a) tree ->
+  ('l, 'p, 'a) tree ->
   ('a * float) option * search_stats
 (** Branch-and-bound minimization over the refinement tree (gh-ocannl-514 phase 4). Depth-first in
     child order — the emission order — so on a bound-free run the returned minimum is the {e first}
@@ -149,16 +154,22 @@ val search :
     equality fathoms. Without [tie_break] the search is exactly the first-strict-improvement walk
     above. *)
 
-val lift_excluded : ('l, 'a) child -> ('l, 'a) child
-(** The policy-lift operation: [Excluded (_, payload)] becomes the forced payload — the same
+val lift_excluded : ('l, 'p, 'a) child -> ('l, 'p, 'a) child
+(** The policy-lift operation: [Excluded { payload; _ }] becomes the forced payload — the same
     judgment with only that one policy lifted, still subject to legality; any other child is
     returned unchanged. Lifting is per exclusion: a payload may itself contain further [Excluded]
     children deeper in its subtree. *)
 
-val count_choices : ('l, 'a) tree -> int
+val lift_where : f:('p -> bool) -> ('l, 'p, 'a) tree -> ('l, 'p, 'a) tree
+(** Lift every {!child.Excluded} child whose policy satisfies [f], preserving the laziness of
+    everything else: [Child] and [Unknown] subtrees are wrapped lazily, non-matching exclusions stay
+    unforced, and a lifted payload is revisited so nested matching exclusions lift too while nested
+    exclusions of other policies stay excluded and legality refutations still stand. *)
+
+val count_choices : ('l, 'p, 'a) tree -> int
 (** Interior (decision) nodes reachable through [Child]/[Unknown]; forces them. *)
 
-val depth : ('l, 'a) tree -> int
+val depth : ('l, 'p, 'a) tree -> int
 (** Longest reachable decision chain root-to-leaf; forces reachable subtrees. *)
 
 val render_path : label:('l -> string) -> (string * 'l) list -> string
