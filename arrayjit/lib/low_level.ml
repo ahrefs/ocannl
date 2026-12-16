@@ -16025,9 +16025,9 @@ let annotate_store_sources llc =
        ~staged:opaque_staged llc
       : PPrint.document)
 
-let store_source_printer llcs =
+let store_source_printer ?reserved llcs =
   let doc_of_code =
-    cd_doc_of_code ~ident_label:(mint_idents llcs) ~prec_text:unforced_prec_text
+    cd_doc_of_code ~ident_label:(mint_idents ?reserved llcs) ~prec_text:unforced_prec_text
       ~on_store:(fun _ _ -> ())
       ~staged:opaque_staged
   in

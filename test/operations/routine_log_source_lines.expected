@@ -35,3 +35,6 @@ the two-segment split-twins routine computes segment 0's node: true
 the two-segment split-twins routine computes segment 1's node: true
 no source line is bare across the two-segment split-twins routine: true
 same-labelled twins in separate segments take distinct disambiguated source names: true
+the barrier-serialized collision routine computes its values: true
+no source line is bare across the barrier-serialized and sibling segments: true
+a batch node colliding with a barrier-serialized temporary keeps one disambiguated source name across both segments: true

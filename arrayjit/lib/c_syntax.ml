@@ -3225,9 +3225,9 @@ type render_ctx = {
       (** gh-ocannl-2855: render-time fallback for a logged store whose [debug] is empty (stores
           synthesized by a schedule or {!Low_level.serialize_workgroup_barriers} after
           {!Low_level.optimize}, or a lowering compiled with logging switched on afterwards). Mints
-          display identifiers once over the batch's rendered programs (plus any nodes introduced by
-          barrier serialization) when first needed; never forced when routine logging is off or
-          every store already carries a [debug] text. *)
+          display identifiers once over the batch's [B.procs] with trailing ["__"] reserved for
+          emitter temporaries so every segment shares one mapping; never forced when routine logging
+          is off or every store already carries a [debug] text. *)
 }
 
 let wrap_conversion (pre, post) doc =
@@ -4425,12 +4425,17 @@ module C_syntax (B : C_syntax_config) = struct
      them ([i<n>], [i<n>_chunk], ...) and the renderers' {!fixed_temporaries} are reserved too: a
      node labelled like one was shadowed by it, or read through it, and the kernel failed to compile
      (gh-ocannl-2103); the minter itself keeps its own [n<id>] namespace. *)
+  (* Emitter temporaries (vectorized counters [vget1__]/[vset1__], barrier-serialization
+     temporaries [wg_priv_*__]/[wg_loc_*__]/[wg_rnd_*__]) end in ["__"]. Shared by both the C
+     identifier minter and the fallback store-source printer so no batch node can collide with a
+     temporary introduced during codegen (gh-ocannl-2012, gh-ocannl-2855). *)
+  let is_emitter_temp_ident name = String.is_suffix name ~suffix:"__"
+
   let get_code_ident =
     (* Scope locals spell [v<scope>_<node>]. A different node can carry precisely that label, so
        reserve the numeric prefix as well, without reserving ordinary labels starting [v]. *)
     let reserved name =
-      implementation_reserved name
-      || String.is_suffix name ~suffix:"__"
+      implementation_reserved name || is_emitter_temp_ident name
       || Low_level.in_scope_local_namespace name
       || Indexing.in_symbol_ident_namespace name
       || List.mem fixed_temporaries name ~equal:String.equal
@@ -4444,17 +4449,17 @@ module C_syntax (B : C_syntax_config) = struct
   let get_ident tn = B.node_ident_prefix ^ get_code_ident tn
 
   (* gh-ocannl-2855: shared pure [%cd] store-source printer minted once over the whole batch
-     [B.procs]. Reused across all segments that do not mint fresh nodes during barrier
-     serialization, so a node appearing in multiple segments keeps one source name. Kept as a
-     per-functor-instance [ref] rather than a module-level [lazy] because [C_syntax] is instantiated
-     per batch, not once per process. *)
+     [B.procs] with {!is_emitter_temp_ident} reserved so every segment — ordinary or
+     barrier-serialized — keeps one identifier mapping for batch nodes and a disjoint namespace for
+     [serialize_workgroup_barriers] temporaries. Kept as a per-functor-instance [ref] rather than a
+     module-level [lazy] because [C_syntax] is instantiated per batch, not once per process. *)
   let batch_store_source : (Low_level.t -> string) option ref = ref None
 
   let get_batch_store_source () =
     match !batch_store_source with
     | Some pr -> pr
     | None ->
-        let pr = Low_level.store_source_printer B.procs in
+        let pr = Low_level.store_source_printer ~reserved:is_emitter_temp_ident B.procs in
         batch_store_source := Some pr;
         pr
 
@@ -9433,8 +9438,7 @@ module C_syntax (B : C_syntax_config) = struct
       placements and traced store are mandatory, including for body-only rendering. [grid_loops],
       with their extents, are the Grid loops a serialized workgroup staging wraps the kernel in; the
       loop ranges bind them too. *)
-  let render_ctx_of ~grid_loops ~name ?(include_proc_in_store_source = false)
-      (proc : Low_level.optimized) =
+  let render_ctx_of ~grid_loops ~name (proc : Low_level.optimized) =
     let {
       Low_level.traced_store;
       llc;
@@ -9533,9 +9537,8 @@ module C_syntax (B : C_syntax_config) = struct
         serial_loop_stack = ref [];
         accum_scope_ids = Hash_set.copy census.accum;
         store_source =
-          (if (not include_proc_in_store_source) && not (Array.is_empty B.procs) then
-             lazy (get_batch_store_source ())
-           else lazy (Low_level.store_source_printer (Array.append B.procs [| llc |])));
+          (if not (Array.is_empty B.procs) then lazy (get_batch_store_source ())
+           else lazy (Low_level.store_source_printer ~reserved:is_emitter_temp_ident [| llc |]));
         mma_census_enabled = !(mma_census_enabled ());
         mma_census = mma_census ();
         mma_scope_census = mma_scope_census ();
@@ -9580,7 +9583,7 @@ module C_syntax (B : C_syntax_config) = struct
       current_thread_axes = thread_axes;
     }
 
-  let create_render_ctx = render_ctx_of ~grid_loops:[] ~include_proc_in_store_source:true
+  let create_render_ctx = render_ctx_of ~grid_loops:[]
 
   (* The two cells of a render context that [arrayjit/test/test_render_context] reaches into: its
      negative control clears the zero-out record mid-emission, and its collection-bracket check
@@ -9854,11 +9857,7 @@ module C_syntax (B : C_syntax_config) = struct
         ({ proc with llc }, launch, [], [])
     in
     let { Low_level.traced_store; llc; optimize_ctx; workgroup_shared; _ } = proc in
-    let ctx =
-      render_ctx_of ~grid_loops ~name
-        ~include_proc_in_store_source:(not (List.is_empty minted_bound_names))
-        proc
-    in
+    let ctx = render_ctx_of ~grid_loops ~name proc in
     (refuse_unseparated_thread_write ctx)
       ~site:"C_syntax.compile_proc: the hardware binding of the kernel's Grid/Workgroup axes"
       ~deferred:ctx.current_deferred_lanes;

@@ -19,6 +19,8 @@ module Ops = Ir.Ops
 module Tn = Ir.Tnode
 
 let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
+let on_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name backend_name)
+let cc_leg = Verdict.leg ~when_:(not on_gpu) ~on:backend_name ()
 let n = 4
 
 let render doc =
@@ -527,4 +529,112 @@ let () =
         (not (String.equal id_a "rlsl_split_dup"))
         && (not (String.equal id_b "rlsl_split_dup"))
         && not (String.equal id_a id_b)
-    | _ -> false)
+    | _ -> false);
+  (* gh-ocannl-2855: on cc, [Low_level.serialize_workgroup_barriers] promotes a [Declare_local]
+     crossing a [Workgroup_barrier] to a [Local] node labelled [wg_loc_0__]. A batch node carrying
+     that same label must keep one disambiguated source name across both the serialized segment and
+     an ordinary sibling segment, distinct from the promoted temporary. *)
+  let wg_collision =
+    lazy
+      (let wg_x_vals = Array.init n ~f:(fun i -> Float.of_int ((i * 3) + 1)) in
+       let wg_x = mk "rlsl_wg_x" and wg_out = mk "wg_loc_0__" in
+       List.iter [ wg_x; wg_out ] ~f:Ll_test.materialize;
+       let wg_tile = mk "rlsl_wg_tile" in
+       Tn.update_memory_mode wg_tile Tn.Local (Site "99:test-setup");
+       let wg_loc_tn = mk ~dims:[| 1 |] "rlsl_wg_loc" in
+       Ll_test.virtualize wg_loc_tn;
+       let wg_loc_id = LL.get_scope wg_loc_tn in
+       let w = Ll_test.sym () and wg_i = Ll_test.sym () in
+       let shifted =
+         LL.Binop
+           ( Ops.Mod,
+             ( LL.Binop
+                 (Ops.Add, (Ll_test.embed w, Ops.index_prec ()), (Ll_test.ic 3, Ops.index_prec ())),
+               Ops.index_prec () ),
+             (Ll_test.ic n, Ops.index_prec ()) )
+       in
+       let seg0_raw =
+         Ll_test.loop_n w n
+           (Ll_test.seq
+              (Ll_test.set_at wg_tile (Ll_test.iter w) (Ll_test.get wg_x [| Ll_test.iter w |]))
+              (Ll_test.set_at wg_out (Ll_test.iter w) (Ll_test.get wg_tile [| Ll_test.iter w |])))
+       in
+       let seg0_llc =
+         Ll_test.loop_n ~axis:LL.Workgroup w n
+           (LL.unflat_lines
+              [
+                Ll_test.declare_local wg_loc_id;
+                LL.Set_local (wg_loc_id, Ll_test.add (Ll_test.c 100.) (Ll_test.embed w));
+                Ll_test.set_at wg_tile (Ll_test.iter w) (Ll_test.get wg_x [| Ll_test.iter w |]);
+                LL.Workgroup_barrier;
+                Ll_test.set_at wg_out (Ll_test.iter w)
+                  (Ll_test.add (LL.Get_local wg_loc_id)
+                     (Ll_test.gather ~tn:wg_tile ~idcs:[| Idx.Fixed_idx 0 |] ~dyn_axis:0
+                        ~dyn_value:(shifted, Ops.index_prec ())));
+              ])
+       in
+       let seg0 =
+         let opt =
+           with_routine_logging false (fun () ->
+               Ll_test.optimize_scoped ~materialized:[ wg_x; wg_out ] ~name:"rlsl_wg_bar"
+                 ~raw:seg0_raw seg0_llc)
+         in
+         { opt with LL.workgroup_shared = Set.singleton (module Tn) wg_tile }
+       in
+       let seg1 =
+         with_routine_logging false (fun () ->
+             Ll_test.optimize ~materialized:[ wg_out ] ~name:"rlsl_wg_sibling"
+               (Ll_test.loop_n wg_i n
+                  (Ll_test.set_at wg_out (Ll_test.iter wg_i)
+                     (Ll_test.add (Ll_test.get wg_out [| Ll_test.iter wg_i |]) (Ll_test.c 17.)))))
+       in
+       let got, lines =
+         new_stream_lines ~backend_prefix (fun () ->
+             let root = Context.auto () in
+             let code =
+               Utils.with_stated_config
+                 [ ("ll_ident_style", "heuristic") ]
+                 (fun () ->
+                   Context.compile_lowered
+                     ~lowered_transform:(fun _ -> [ seg0; seg1 ])
+                     root
+                     (Context.lowering_as_written ~name:"rlsl_wg_collision" seg0))
+             in
+             let wg_ctx =
+               Ll_test.run_linked (Context.link code)
+                 ~seed:[ (wg_x, wg_x_vals); (wg_out, Ll_test.blank n) ]
+             in
+             Context.get_values wg_ctx wg_out)
+       in
+       let want =
+         Array.init n ~f:(fun i -> 100. +. Float.of_int i +. wg_x_vals.((i + 3) % n) +. 17.)
+       in
+       (got, want, store_sources_of lines))
+  in
+  in_leg ~leg:cc_leg "the barrier-serialized collision routine computes its values" (fun label ->
+      let got, want, _ = Lazy.force wg_collision in
+      p_all2 label got want ~f:Float.equal);
+  in_leg ~leg:cc_leg "no source line is bare across the barrier-serialized and sibling segments"
+    (fun label ->
+      let _, _, sources = Lazy.force wg_collision in
+      p_all ~min:(4 * n) label sources ~f:(fun s -> not (String.is_empty s)));
+  in_leg ~leg:cc_leg
+    "a batch node colliding with a barrier-serialized temporary keeps one disambiguated source \
+     name across both segments" (fun label ->
+      let _, _, sources = Lazy.force wg_collision in
+      let seg0_out = List.find sources ~f:(fun s -> String.is_substring s ~substring:"@dyn[0]=") in
+      let seg1_out = List.find sources ~f:(fun s -> String.is_substring s ~substring:"+ 17.0") in
+      let prom = List.find sources ~f:(fun s -> String.is_substring s ~substring:"100.0 +") in
+      p label
+        (match
+           ( seg0_out,
+             Option.bind seg0_out ~f:lhs_ident_of_source,
+             Option.bind seg1_out ~f:lhs_ident_of_source,
+             Option.bind prom ~f:lhs_ident_of_source )
+         with
+        | Some s0_line, Some id0, Some id1, Some id_prom ->
+            (not (String.equal id0 "wg_loc_0__"))
+            && String.equal id0 id1
+            && (not (String.equal id_prom id0))
+            && String.is_substring s0_line ~substring:(id_prom ^ "[")
+        | _ -> false))
