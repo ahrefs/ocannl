@@ -51,7 +51,7 @@ let audit_hook : (Context.t -> LL.optimized -> unit) option ref = ref None
 (* The control: a copy is a fresh lowering instead, as every compile's was before gh-ocannl-1526. *)
 let relower = ref false
 
-module Observed = struct
+module Observed : module type of Autotune.Context_driver = struct
   include Autotune.Context_driver
 
   (* The lowering a copy stands for, lowered again. *)

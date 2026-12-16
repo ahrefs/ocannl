@@ -114,7 +114,7 @@ let search_start = ref 0.
 let hanging = ref false
 let stall_watchdog = lazy (arm_watchdog ~seconds:stall_watchdog_s)
 
-module Recording_driver = struct
+module Recording_driver : module type of Autotune.Context_driver = struct
   include Autotune.Context_driver
 
   let dispatch ctx routine =

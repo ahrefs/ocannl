@@ -9,7 +9,7 @@ module SC = Ir.Schedule_cache
 module BI = Ir.Backend_intf
 module FI = Ir.Resource_fault_injection
 
-module No_identity_driver = struct
+module No_identity_driver : module type of Autotune.Context_driver = struct
   include Autotune.Context_driver
 
   let timing_identity _ = None

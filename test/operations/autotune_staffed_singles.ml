@@ -338,7 +338,7 @@ let () =
 let compile_refusal_stage = "injected_compile_refusal"
 let compile_refuse : (string -> bool) ref = ref (fun _ -> false)
 
-module Compile_refusing_driver = struct
+module Compile_refusing_driver : module type of Autotune.Context_driver = struct
   include Autotune.Context_driver
 
   let compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx lowering =

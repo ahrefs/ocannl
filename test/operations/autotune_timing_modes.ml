@@ -2401,7 +2401,7 @@ let () =
     let ids = [||] in
     { Ir.Hip_timing_phase.ids; padding = Some 16 }
   in
-  let module Driver = struct
+  let module Driver : module type of Autotune.Context_driver = struct
     include Autotune.Context_driver
 
     let align_timing_queue _ctx ~await =
@@ -2416,7 +2416,8 @@ let () =
     let await_within ctx ~seconds =
       record `Await;
       Context.await_within ctx ~seconds
-  end in
+  end
+  in
   let module Timing = Autotune.Make (Driver) in
   let clock ~depth ~ordinal:_ _ = Float.of_int depth in
   let observed_call_phase = ref None in
@@ -2442,14 +2443,15 @@ let () =
   (* When a tagged call raises after alignment completes, timing_call_raised carries the probe. *)
   let observed_raised_phase = ref None in
   let align_done = ref false in
-  let module Stop_driver = struct
+  let module Stop_driver : module type of Autotune.Context_driver = struct
     include Driver
 
     let align_timing_queue ctx ~await =
       let res = Driver.align_timing_queue ctx ~await in
       align_done := true;
       res
-  end in
+  end
+  in
   let module Stop_timing = Autotune.Make (Stop_driver) in
   let stopped = ref false in
   (try
