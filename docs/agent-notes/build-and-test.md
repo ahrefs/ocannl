@@ -4881,12 +4881,15 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     2 and leave the destination untouched. On an `INCOMPLETE` verdict (exit 3, `UNMAPPED` path) the
     file is not written so an incomplete tier cannot read as a complete one. Each `slow-` alias
     printed on stdout is also reported on stderr as `affected: slow: @ALIAS: <backend>` while stdout
-    remains bare `@alias` lines: the sorted comma-joined `; ocannl-backend:` backend(s) or `none`,
-    `any` for `(deps ... (env_var OCANNL_BACKEND))`, delegated completely from a pure `(diff ...)`
-    rule to its producers or from an `(alias ...)` stanza across a closed allowlist of literal alias
-    and file dependencies (rejecting `(:include ...)`, inferred-target producers, and other unmodeled
-    forms), and `unknown` whenever any contribution is missing, unresolved, malformed, contradictory
-    or unmodeled — never guessed from the alias name.
+    remains bare `@alias` lines. By design (gh-ocannl-2882 scope decision), only directly readable
+    declarations resolve: a `(rule ...)` attached to the alias carrying `; ocannl-backend:` (sorted
+    comma-joined `{cc,multidev_cc,cuda,hip,metal}` or `none`) or `(deps ... (env_var
+    OCANNL_BACKEND))` (`any`), and an `(alias ...)` stanza whose dependencies are only other literal
+    aliases (all resolved, `none` dropped beside concrete backends or `any`). Any file dependency in
+    an `(alias ...)` stanza, `(:include ...)`, any matched stanza with `(enabled_if ...)`, any alias
+    in a directory whose `dune` file has an `(include ...)` or `(dynamic_include ...)` stanza,
+    separate `(executable)` stanzas, and any missing, malformed, or contradictory declaration report
+    `unknown`; the tool follows no file to its producer rule and never guesses from the alias name.
   - An otherwise ownerless module maps to an OS-gated directory's stanzas when every
     stanza has a literal `%{system}` equality guard that is false in Dune's current context
     (gh-ocannl-2413). Concrete rule readers still count toward reach. Ancestor includes, mixed directories

@@ -51,20 +51,21 @@
 #
 # Each `slow-` alias printed on stdout is also reported on stderr as
 # `affected: slow: @ALIAS: <backend>` (gh-ocannl-2882), while stdout stays one
-# bare `@alias` per line. `<backend>` comes from the alias's Dune declaration
-# (reusing `parse_dune`'s `; ocannl-backend:` reader and `(deps ... (env_var
-# OCANNL_BACKEND))` through named `:NAME` (excluding `:include`) and `file` dep
-# forms): sorted comma-joined backend names from `{cc,multidev_cc,cuda,hip,metal}`,
-# `none`, or `any` for `(env_var OCANNL_BACKEND)`. For a pure `(diff ...)`/
-# `(diff? ...)` rule with no declaration of its own, every diffed file and extra
-# dep must resolve completely (explicit-target producer rule or plain checked-in
-# source file); for an `(alias (name slow-...) (deps ...))` stanza, every dep
-# must resolve completely through a closed allowlist (literal `(alias ...)`,
-# literal file deps, `env_var`/`universe`/`sandbox`, and named `:NAME` groups
-# excluding `:include`, dropping `none` beside concrete backends or `any`).
-# Separate `(executable)` stanzas are not read. Any missing, unresolved,
-# malformed, contradictory or unmodeled declaration or dependency reports
-# `unknown`, never guessing from the alias name or hiding partial reach.
+# bare `@alias` per line. Closed boundary (ahrefs/ocannl#2882 scope decision):
+#   - Read: a `(rule ...)` attached to the alias carrying `; ocannl-backend:`
+#     (valid `{cc,multidev_cc,cuda,hip,metal}` or `none`, reusing `parse_dune`)
+#     or `(deps ... (env_var OCANNL_BACKEND))` (`any`, through named `:NAME`
+#     groups excluding `:include` and `file` forms), and an `(alias ...)`
+#     stanza whose dependencies are only other literal aliases (plus benign
+#     `env_var`/`universe`/`sandbox` and named `:NAME` groups excluding
+#     `:include`), all of them resolved (`none` dropped beside concrete
+#     backends or `any`).
+#   - `unknown`: any file dependency in an `(alias ...)` stanza, any `(:include
+#     ...)` or unmodeled dep form, any matched stanza with `(enabled_if ...)`,
+#     any alias in a directory whose `dune` file has an `(include ...)` or
+#     `(dynamic_include ...)` stanza, separate `(executable)` stanzas, and any
+#     missing, malformed, or contradictory declaration. The tool follows no
+#     file to the rule that produces it and never guesses from the alias name.
 #
 # `--gpu-gated` filters the ranked reach to aliases whose owner sources name
 # binds_hardware_grid or on_gpu, or name leg/in_leg/skipped alongside
@@ -6504,106 +6505,20 @@ sub rule_aliases {
   my ($ds) = @_;
   return map { grep { !ref } @$_ } dfields($ds->{x}, "alias"), dfields($ds->{x}, "aliases");
 }
-sub rule_targets {
-  my ($ds) = @_;
-  my @out;
-  for my $tf (dfields($ds->{x}, "target"), dfields($ds->{x}, "targets")) {
-    for my $t (@$tf) {
-      if (!ref $t) {
-        my $rp = rpath($ds->{dir}, $t);
-        push @out, $rp if defined $rp;
-      } elsif (@$t == 2 && !ref $t->[0] && $t->[0] eq "file" && !ref $t->[1]) {
-        my $rp = rpath($ds->{dir}, $t->[1]);
-        push @out, $rp if defined $rp;
-      }
-    }
-  }
-  return @out;
-}
-sub diff_rule_targets {   # pure (diff ...) / (diff? ...) rule -> list of repo-relative paths it compares
-  my ($ds) = @_;
-  my $act_f = dfield($ds->{x}, "action");
-  return () unless $act_f && @$act_f == 1 && ref $act_f->[0];
-  my @paths;
-  my $walk;
-  $walk = sub {
-    my ($dir, $act) = @_;
-    return 0 unless ref $act && @$act && !ref $act->[0];
-    my $h = $act->[0];
-    if ($h eq "diff" || $h eq "diff?") {
-      return 0 unless @$act == 3 && !ref $act->[1] && !ref $act->[2];
-      for my $p ($act->[1], $act->[2]) {
-        return 0 if $p =~ /%\{/;
-        my $rp = rpath($dir, $p);
-        return 0 unless defined $rp;
-        push @paths, $rp;
-      }
-      return 1;
-    }
-    if ($h eq "no-infer" || $h eq "progn") {
-      return 0 unless @$act >= 2;
-      for my $sub (@$act[1 .. $#$act]) { return 0 unless $walk->($dir, $sub) }
-      return 1;
-    }
-    if ($h eq "chdir") {
-      return 0 unless @$act == 3 && !ref $act->[1] && $act->[1] !~ /%\{/;
-      my $nd = rpath($dir, $act->[1]);
-      return 0 unless defined $nd;
-      return $walk->($nd, $act->[2]);
-    }
-    return 0;
-  };
-  return $walk->($ds->{dir}, $act_f->[0]) ? @paths : ();
-}
-# Resolve a file dependency `$rp` completely: either every explicit-target rule
-# producing `$rp` carries a valid backend declaration, or `$rp` is a plain
-# checked-in source file with no executable-running or inferred-target producer
-# in its directory. Any unresolved/inferred/undeclared producer returns (0).
-sub resolve_file_dep {
-  my ($rp) = @_;
-  my ($fdir, $fbase) = dir_of($rp);
-  my $fstanzas = $backend_by_dir{$fdir} // [];
-  my @prods = grep { $_->{kind} eq "rule" && grep { $_ eq $rp } rule_targets($_) } @$fstanzas;
-  if (@prods) {
-    my @d;
-    for my $pr (@prods) {
-      my $pd = stanza_backend_decl($pr);
-      return (0) if !defined $pd || (!ref $pd && $pd eq "bad");
-      push @d, $pd;
-    }
-    return (1, @d);
-  }
-  return (0) unless -f $rp;
-  return (0) if %{$runs{$rp} // {}};
-  for my $ds (@$fstanzas) {
-    if ($ds->{kind} eq "rule" && !rule_aliases($ds) && !rule_targets($ds)) {
-      return (0) if canon($ds->{x}) =~ /\Q$fbase\E/;
-    }
-  }
-  return (1);
-}
-# Closed allowlist over `(deps ...)` entries of an `(alias ...)` stanza or pure
-# diff rule. Anything outside the recognized literal forms sets `$unknown = 1`.
+# Closed allowlist over `(deps ...)` of an `(alias ...)` stanza: only literal
+# `(alias ...)` children (plus benign `env_var`/`universe`/`sandbox` and named
+# `:NAME` groups excluding `:include`). Any file dep or other form sets `$unknown`.
 sub alias_stanza_deps {
   my ($dir, $args) = @_;
-  my ($unknown, $has_ev, @aliases, @files) = (0, 0);
+  my ($unknown, $has_ev, @aliases) = (0, 0);
   my $walk;
   $walk = sub {
     my ($x) = @_;
-    if (!ref $x) {
-      if ($x !~ /%\{/ && defined(my $p = rpath($dir, $x))) { push @files, $p }
-      else { $unknown = 1 }
-      return;
-    }
-    if (!@$x || ref $x->[0]) { $unknown = 1; return }
+    if (!ref $x || !@$x || ref $x->[0]) { $unknown = 1; return }
     my $h = $x->[0];
     if ($h eq "alias") {
       if (@$x == 2 && !ref $x->[1] && $x->[1] !~ /%\{/ && defined(my $p = rpath($dir, $x->[1]))) {
         push @aliases, [dir_of($p)];
-      } else { $unknown = 1 }
-    } elsif ($h eq "file") {
-      if (@$x == 2 && !ref $x->[1] && $x->[1] !~ /%\{/ && defined(my $p = rpath($dir, $x->[1]))) {
-        push @files, $p;
       } else { $unknown = 1 }
     } elsif ($h eq "env_var") {
       if (@$x == 2 && !ref $x->[1]) { $has_ev = 1 if $x->[1] eq "OCANNL_BACKEND" }
@@ -6619,7 +6534,7 @@ sub alias_stanza_deps {
     }
   };
   $walk->($_) for @{$args // []};
-  return ($unknown, $has_ev, \@aliases, \@files);
+  return ($unknown, $has_ev, \@aliases);
 }
 sub combine_backend_decls {
   my (@decls) = @_;
@@ -6647,34 +6562,17 @@ sub alias_backend {
   return "unknown" if $visiting->{$key};
   my $next_vis = { %$visiting, $key => 1 };
   my $stanzas = $backend_by_dir{$dir} // [];
+  # Completeness gate (ahrefs/ocannl#2882 scope decision): a directory whose
+  # dune file uses `(include ...)` or `(dynamic_include ...)` is unread here.
+  return $alias_backend_cache{$key} = "unknown"
+    if grep { $_->{kind} =~ /^(?:dynamic_)?include$/ } @$stanzas;
   my @rules = grep { $_->{kind} eq "rule" && grep { $_ eq $alias } rule_aliases($_) } @$stanzas;
   my @decls;
   for my $r (@rules) {
+    return $alias_backend_cache{$key} = "unknown" if defined dfield($r->{x}, "enabled_if");
     my $d = stanza_backend_decl($r);
-    return $alias_backend_cache{$key} = "unknown" if defined $d && !ref $d && $d eq "bad";
-    if (defined $d) { push @decls, $d; next }
-    my @diff_paths = diff_rule_targets($r);
-    return $alias_backend_cache{$key} = "unknown" unless @diff_paths;
-    for my $dp (@diff_paths) {
-      my ($ok, @fd) = resolve_file_dep($dp);
-      return $alias_backend_cache{$key} = "unknown" unless $ok;
-      push @decls, @fd;
-    }
-    for my $dep_f (dfields($r->{x}, "deps")) {
-      my ($unk, $has_ev, $kids, $files) = alias_stanza_deps($dir, $dep_f);
-      return $alias_backend_cache{$key} = "unknown" if $unk;
-      push @decls, ["any"] if $has_ev;
-      for my $k (@$kids) {
-        my $cb = alias_backend($k->[0], $k->[1], $next_vis);
-        return $alias_backend_cache{$key} = "unknown" if $cb eq "unknown";
-        push @decls, [split /,/, $cb];
-      }
-      for my $fp (@$files) {
-        my ($ok, @fd) = resolve_file_dep($fp);
-        return $alias_backend_cache{$key} = "unknown" unless $ok;
-        push @decls, @fd;
-      }
-    }
+    return $alias_backend_cache{$key} = "unknown" if !defined $d || (!ref $d && $d eq "bad");
+    push @decls, $d;
   }
   my @al_stanzas = grep {
     $_->{kind} eq "alias" && grep { !ref && $_ eq $alias } @{dfield($_->{x}, "name") // []}
@@ -6682,20 +6580,17 @@ sub alias_backend {
   if (@al_stanzas) {
     for my $as (@al_stanzas) {
       return $alias_backend_cache{$key} = "unknown"
-        if defined dfield($as->{x}, "affected_bad_backend_marker") || defined dfield($as->{x}, "action");
+        if defined dfield($as->{x}, "affected_bad_backend_marker")
+        || defined dfield($as->{x}, "action")
+        || defined dfield($as->{x}, "enabled_if");
       for my $dep_f (dfields($as->{x}, "deps")) {
-        my ($unk, $has_ev, $kids, $files) = alias_stanza_deps($dir, $dep_f);
+        my ($unk, $has_ev, $kids) = alias_stanza_deps($dir, $dep_f);
         return $alias_backend_cache{$key} = "unknown" if $unk;
         push @decls, ["any"] if $has_ev;
         for my $k (@$kids) {
           my $cb = alias_backend($k->[0], $k->[1], $next_vis);
           return $alias_backend_cache{$key} = "unknown" if $cb eq "unknown";
           push @decls, [split /,/, $cb];
-        }
-        for my $fp (@$files) {
-          my ($ok, @fd) = resolve_file_dep($fp);
-          return $alias_backend_cache{$key} = "unknown" unless $ok;
-          push @decls, @fd;
         }
       }
     }
@@ -6707,6 +6602,7 @@ sub alias_backend {
         && grep { $_ eq $unit } dnames($_)
     } @$stanzas;
     for my $ts (@tst) {
+      return $alias_backend_cache{$key} = "unknown" if defined dfield($ts->{x}, "enabled_if");
       my $d = stanza_backend_decl($ts);
       return $alias_backend_cache{$key} = "unknown" if !defined $d || (!ref $d && $d eq "bad");
       push @decls, $d;

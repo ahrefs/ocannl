@@ -3931,14 +3931,6 @@ if harness_leg 'targets-out and slow- alias backends'; then
 (rule
  (alias slow-exe_only_unreadable)
  (action (run %{exe:exe_only_unreadable.exe})))
-(executable (name two_rule) (modules two_rule) (libraries slow_core))
-(rule
- ; ocannl-backend: multidev_cc -- producer rule owns declaration for golden diff pair
- (target two_rule.actual)
- (action (with-stdout-to %{target} (run %{exe:two_rule.exe}))))
-(rule
- (alias slow-two_rule)
- (action (diff two_rule.expected two_rule.actual)))
 (alias
  (name slow-agg_widen)
  (deps
@@ -3952,35 +3944,21 @@ if harness_leg 'targets-out and slow- alias backends'; then
  (name slow-rule_plus_alias)
  (deps
   (alias slow-multi_gpu)))
-(rule
- ; ocannl-backend: cc -- explicit target for partial diff control
- (target cpu_explicit.actual)
- (action (with-stdout-to %{target} (run %{exe:ship_arm_runner.exe}))))
-(rule
- ; ocannl-backend: metal -- explicit target for aggregator file dep control
- (target gpu_explicit.actual)
- (action (with-stdout-to %{target} (run %{exe:ship_arm_runner.exe}))))
-(rule
- ; ocannl-backend: metal -- inferred target (no target field) must force unknown
- (action (with-stdout-to gpu_inferred.actual (run %{exe:ship_arm_runner.exe}))))
 (alias
- (name slow-agg_with_file_prod)
+ (name slow-agg_file_dep)
  (deps
   (alias slow-cc_only)
-  gpu_explicit.actual))
-(alias
- (name slow-agg_with_inferred_file)
- (deps
-  (alias slow-cc_only)
-  gpu_inferred.actual))
+  agg_note.txt))
 (alias
  (name slow-agg_with_include)
  (deps
   (alias slow-cc_only)
   (:include agg_deps.sexp)))
 (rule
- (alias slow-diff_partial_inferred)
- (action (diff cpu_explicit.actual gpu_inferred.actual)))
+ ; ocannl-backend: cc -- enabled_if stanza must report unknown
+ (alias slow-enabled_if)
+ (enabled_if true)
+ (action (run %{exe:ship_arm_runner.exe})))
 (rule
  (alias slow-undeclared)
  (action (run %{exe:ship_arm_runner.exe})))
@@ -3999,14 +3977,14 @@ if harness_leg 'targets-out and slow- alias backends'; then
  (deps (env_var OCANNL_BACKEND))
  (action (run %{exe:link_slow.exe})))
 DUNE
-  for f in direct_run ship_arm_runner rule_beats_exe exe_only_unreadable two_rule; do
+  for f in direct_run ship_arm_runner rule_beats_exe exe_only_unreadable; do
     printf 'let () = ignore Slow_core.used\n' >"$repo/tests/$f.ml"
   done
   for f in link_run link_slow; do
     printf 'let () = ignore Slow_core.other\n' >"$repo/tests/$f.ml"
   done
-  : >"$repo/tests/two_rule.expected"
-  printf '(gpu_explicit.actual)\n' >"$repo/tests/agg_deps.sexp"
+  : >"$repo/tests/agg_note.txt"
+  printf '(agg_note.txt)\n' >"$repo/tests/agg_deps.sexp"
   git_q init -q && mutant_ignored "$repo" && git_q add -A && git_q commit -qm fixture || exit 2
   printf 'let used = 10\nlet other = 2\n' >"$repo/lib/slow_core.ml"
 
@@ -4015,14 +3993,13 @@ DUNE
   cp "$out" "$TMP/ts-base-out"
   direct_aliases=(
     @tests/runtest-direct_run
+    @tests/slow-agg_file_dep
     @tests/slow-agg_widen
-    @tests/slow-agg_with_file_prod
     @tests/slow-agg_with_include
-    @tests/slow-agg_with_inferred_file
     @tests/slow-bad_marker
     @tests/slow-both_decl
     @tests/slow-cc_only
-    @tests/slow-diff_partial_inferred
+    @tests/slow-enabled_if
     @tests/slow-env_nested
     @tests/slow-exe_only_unreadable
     @tests/slow-multi_gpu
@@ -4030,7 +4007,6 @@ DUNE
     @tests/slow-rule_beats_exe
     @tests/slow-rule_plus_alias
     @tests/slow-tune_ship_arm
-    @tests/slow-two_rule
     @tests/slow-undeclared
   )
   all_aliases=(
@@ -4040,14 +4016,13 @@ DUNE
   )
   expect 'baseline full list includes both direct and link-only aliases as bare operands' 0 "${all_aliases[@]}"
   cat >"$TMP/ts-want-slow" <<'WANT'
+affected: slow: @tests/slow-agg_file_dep: unknown
 affected: slow: @tests/slow-agg_widen: any
-affected: slow: @tests/slow-agg_with_file_prod: cc,metal
 affected: slow: @tests/slow-agg_with_include: unknown
-affected: slow: @tests/slow-agg_with_inferred_file: unknown
 affected: slow: @tests/slow-bad_marker: unknown
 affected: slow: @tests/slow-both_decl: unknown
 affected: slow: @tests/slow-cc_only: cc
-affected: slow: @tests/slow-diff_partial_inferred: unknown
+affected: slow: @tests/slow-enabled_if: unknown
 affected: slow: @tests/slow-env_nested: any
 affected: slow: @tests/slow-exe_only_unreadable: unknown
 affected: slow: @tests/slow-link_only_any: any
@@ -4056,27 +4031,14 @@ affected: slow: @tests/slow-none_only: none
 affected: slow: @tests/slow-rule_beats_exe: metal
 affected: slow: @tests/slow-rule_plus_alias: cc,cuda,hip
 affected: slow: @tests/slow-tune_ship_arm: any
-affected: slow: @tests/slow-two_rule: multidev_cc
 affected: slow: @tests/slow-undeclared: unknown
 WANT
   grep '^affected: slow: ' "$err" >"$TMP/ts-got-slow" || true
   if cmp -s "$TMP/ts-want-slow" "$TMP/ts-got-slow"; then
-    report 0 'every slow- alias reports its declared backend (marker, env_var, pair, aggregator, or unknown; never name-guessed)'
+    report 0 'every slow- alias reports its declared backend (direct rule, alias-only aggregator, or unknown gate; never name-guessed)'
   else
-    report 1 'every slow- alias reports its declared backend (marker, env_var, pair, aggregator, or unknown; never name-guessed)' \
+    report 1 'every slow- alias reports its declared backend (direct rule, alias-only aggregator, or unknown gate; never name-guessed)' \
       "$(diff -u "$TMP/ts-want-slow" "$TMP/ts-got-slow")"
-  fi
-  # Mixed known + (:include ...) aggregator (reached when tests/dune changes): must report unknown, never cc.
-  affected --files tests/dune
-  if alias_reader_completed && [ "$rc" = 0 ] &&
-     grep -qxF 'affected: slow: @tests/slow-agg_with_include: unknown' "$err" &&
-     grep -qxF 'affected: slow: @tests/slow-agg_with_file_prod: cc,metal' "$err" &&
-     grep -qxF 'affected: slow: @tests/slow-agg_with_inferred_file: unknown' "$err" &&
-     grep -qxF 'affected: slow: @tests/slow-diff_partial_inferred: unknown' "$err"; then
-    report 0 'mixed known/unknown aggregator (:include, inferred file) and partial inferred diff report unknown while explicit file deps resolve'
-  else
-    report 1 'mixed known/unknown aggregator (:include, inferred file) and partial inferred diff report unknown while explicit file deps resolve' \
-      "exit $rc; $(grep '^affected: slow:' "$err" | tr '\n' '|')"
   fi
 
   # 2. --targets-out writes exactly the direct tier from the same full invocation; stdout is byte-identical.
@@ -4297,33 +4259,31 @@ WANT
     fi
   fi
 
-  # 8g. Treating (:include ...) as a named dep group wrongly hides the unknown include behind cc.
-  m_incdep_label='negative control: treating :include as a named group hides unknown on slow-agg_with_include'
-  if run_affected_mutant "$m_incdep_label" \
-      '} elsif ($h =~ /^:/ && $h ne ":include") {' \
-      '} elsif ($h =~ /^:/) {' \
-      --files tests/dune; then
+  # 8g. Directory with `(include ...)` reports unknown, and dropping the gate reports cc.
+  mkdir -p "$repo/tests_inc" || exit 2
+  printf '(include extra.inc)\n(rule\n ; ocannl-backend: cc -- local rule beside include\n (alias slow-in_inc)\n (action (progn)))\n' >"$repo/tests_inc/dune"
+  printf '(rule (alias runtest-extra) (action (progn)))\n' >"$repo/tests_inc/extra.inc"
+  affected --files tests_inc/dune
+  if alias_reader_completed && [ "$rc" = 0 ] &&
+     grep -qxF 'affected: slow: @tests_inc/slow-in_inc: unknown' "$err"; then
+    report 0 'an alias in a directory whose dune file has an include stanza reports unknown'
+  else
+    report 1 'an alias in a directory whose dune file has an include stanza reports unknown' \
+      "exit $rc; $(grep '^affected: slow:' "$err" | tr '\n' '|')"
+  fi
+  m_incdir_label='negative control: dropping the directory include gate reports cc instead of unknown'
+  if run_affected_mutant "$m_incdir_label" \
+      'if grep { $_->{kind} =~ /^(?:dynamic_)?include$/ } @$stanzas;' \
+      'if 0;' \
+      --files tests_inc/dune; then
     if alias_reader_completed && [ "$rc" = 0 ] &&
-       grep -qxF 'affected: slow: @tests/slow-agg_with_include: cc' "$err"; then
-      report_mutant 0 "$m_incdep_label"
+       grep -qxF 'affected: slow: @tests_inc/slow-in_inc: cc' "$err"; then
+      report_mutant 0 "$m_incdir_label"
     else
-      report_mutant 1 "$m_incdep_label" "exit $rc; line: $(grep 'slow-agg_with_include' "$err" | tr '\n' '|')"
+      report_mutant 1 "$m_incdir_label" "exit $rc; line: $(grep 'slow-in_inc' "$err" | tr '\n' '|')"
     fi
   fi
-
-  # 8h. Dropping the checked-in-file requirement in resolve_file_dep wrongly hides gpu_inferred.actual behind cc.
-  m_inf_label='negative control: ignoring missing checked-in file hides inferred GPU target on slow-diff_partial_inferred'
-  if run_affected_mutant "$m_inf_label" \
-      'return (0) unless -f $rp;' \
-      'return (1) unless -f $rp;' \
-      HEAD; then
-    if alias_reader_completed && [ "$rc" = 0 ] &&
-       grep -qxF 'affected: slow: @tests/slow-diff_partial_inferred: cc' "$err"; then
-      report_mutant 0 "$m_inf_label"
-    else
-      report_mutant 1 "$m_inf_label" "exit $rc; line: $(grep 'slow-diff_partial_inferred' "$err" | tr '\n' '|')"
-    fi
-  fi
+  rm -rf "$repo/tests_inc"
 
   # 9. Producer-to-consumer boundary: an alias containing a comma (`tests,extra`) that
   #    `test-run.sh --targets-file` rejects must be refused by `--targets-out` (exit 2)
