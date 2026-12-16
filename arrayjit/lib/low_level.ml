@@ -4353,48 +4353,65 @@ type instantiation = {
           component position equals but any other lane-extract replay of the node intersects. *)
 }
 
-let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
-    ~(placements : Tn.Placements.t) ~(call_range : Indexing.symbol -> (int * int) option)
-    ~(coverage_exempt : bool) ~id (self : Tn.t)
-    (computations : (Indexing.axis_index array option * t) list)
-    (static_indices : Indexing.static_symbol list) (call_args : Indexing.axis_index array) :
-    (instantiation, string) Result.t =
-  let exception Non_virtual of string in
-  let static_indices = Indexing.statics_set static_indices in
-  (* gh-509 task 4: a packed-uniform producer ([Set_from_vec]) is inlined via the lane-extract
-     scalar form [vec_convert(counter[flat / lanes]).v[flat mod lanes]], where [flat] is the read
-     cell's flat offset -- bitwise-identical to the vectorized stores (the lane builtins index the
-     same converted block). The value stream depends only on the element index, so a single builder
-     serves every peeled computation (interior and tail write the same stream). The counter is read
-     at a runtime-computed block index ([Get_dynamic]), so it is returned for the caller to commit
-     to a materialized placement; its own (inlineable) chain stays virtual inside its setter. *)
-  let set_from_vec_def =
-    List.find_map computations ~f:(fun (_, def) ->
-        fold_statement_positions ~init:None def ~statement:(fun _ found stmt ->
-            if Option.is_some found then Access_fold.Prune found
-            else
-              match stmt with
-              | Set_from_vec { tn; idcs; length = _; vec_unop; arg = arg_scalar, _; debug = _ }
-                when Tn.equal tn self ->
-                  Prune (Some (idcs, vec_unop, arg_scalar))
-              | Scan_loop _ | If _ -> Prune None
-              | _ -> Continue None))
-  in
-  let lane_extract_body (idcs, vec_unop, arg_scalar) : t * Tn.t =
+type instantiation_rejection =
+  | Call_site_index_mismatch
+  | Empty_inlined_body
+  | Vector_setter_unsupported
+  | Lane_extract_layout
+  | Lane_extract_counter
+  | Scan_at_inline
+  | Guard_fallback_unproven
+  | Accumulation_without_init
+  | Guard_bound_overflow
+
+type set_from_vec_def = {
+  idcs : Indexing.axis_index array;
+  vec_unop : Ops.vec_unop;
+  arg_scalar : scalar_t;
+}
+
+(* gh-509 task 4: locate a packed-uniform producer ([Set_from_vec]) writing [self]. *)
+let find_set_from_vec_def ~self (computations : (Indexing.axis_index array option * t) list) :
+    set_from_vec_def option =
+  List.find_map computations ~f:(fun (_, def) ->
+      fold_statement_positions ~init:None def ~statement:(fun _ found stmt ->
+          if Option.is_some found then Access_fold.Prune found
+          else
+            match stmt with
+            | Set_from_vec { tn; idcs; length = _; vec_unop; arg = arg_scalar, _; debug = _ }
+              when Tn.equal tn self ->
+                Prune (Some { idcs; vec_unop; arg_scalar })
+            | Scan_loop _ | If _ -> Prune None
+            | _ -> Continue None))
+
+(* gh-509 task 4: a packed-uniform producer ([Set_from_vec]) is inlined via the lane-extract scalar
+   form [vec_convert(counter[flat / lanes]).v[flat mod lanes]], where [flat] is the read cell's flat
+   offset -- bitwise-identical to the vectorized stores (the lane builtins index the same converted
+   block). The value stream depends only on the element index, so a single builder serves every
+   peeled computation (interior and tail write the same stream). The counter is read at a
+   runtime-computed block index ([Get_dynamic]), so it is returned for the caller to commit to a
+   materialized placement; its own (inlineable) chain stays virtual inside its setter. Reads
+   [placements] and writes none. *)
+let instantiate_lane_extract ~(placements : Tn.Placements.t)
+    ~(static_indices : Set.M(Indexing.Symbol).t) ~id ~(self : Tn.t)
+    (call_args : Indexing.axis_index array) ({ idcs; vec_unop; arg_scalar } : set_from_vec_def) :
+    (instantiation, instantiation_rejection) Result.t =
+  let exception Lane_rejected of instantiation_rejection in
+  try
     (* [Set_from_vec] assumes an unpadded dense target; lowering rejects padded targets, re-check
        defensively (the flat-offset arithmetic below would be wrong under padding). *)
     (match Tn.get_padding self with
     | None -> ()
     | Some (pads, _) when Array.for_all pads ~f:(fun p -> p.Ops.left = 0 && p.Ops.right = 0) -> ()
-    | Some _ -> raise @@ Non_virtual "145:lane-extract-layout");
+    | Some _ -> raise @@ Lane_rejected Lane_extract_layout);
     let prec = Lazy.force self.Tn.storage_prec in
     let lanes = Ops.vec_unop_lanes prec in
     let dims = Lazy.force self.Tn.dims in
     (* Flat row-major offset of an index vector over [dims], as affine terms plus a constant. *)
     let flat_of arr =
-      if Array.length arr <> Array.length dims then raise @@ Non_virtual "145:lane-extract-layout";
+      if Array.length arr <> Array.length dims then raise @@ Lane_rejected Lane_extract_layout;
       let module C = Indexing.Checked.Int in
-      let exact = function Some v -> v | None -> raise @@ Non_virtual "145:lane-extract-layout" in
+      let exact = function Some v -> v | None -> raise @@ Lane_rejected Lane_extract_layout in
       let terms = ref [] and offset = ref 0 and stride = ref 1 in
       for i = Array.length arr - 1 downto 0 do
         (match Indexing.terms_of_index arr.(i) with
@@ -4402,7 +4419,7 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
             offset := exact (Option.bind (C.mul o !stride) ~f:(C.add !offset));
             List.iter ts ~f:(fun (c, s) -> terms := (exact (C.mul c !stride), s) :: !terms)
         | Indexing.Flattened -> ()
-        | Indexing.Concatenated -> raise @@ Non_virtual "145:lane-extract-layout");
+        | Indexing.Concatenated -> raise @@ Lane_rejected Lane_extract_layout);
         stride := exact (C.mul !stride dims.(i))
       done;
       (exact (Indexing.coalesce_affine_terms_opt !terms), !offset)
@@ -4413,7 +4430,7 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
       match flat_of idcs with
       | [], 0 -> None
       | [ (c, s) ], 0 when c = lanes -> Some s
-      | _ -> raise @@ Non_virtual "145:lane-extract-layout"
+      | _ -> raise @@ Lane_rejected Lane_extract_layout
     in
     let flat_idx =
       match flat_of call_args with
@@ -4432,7 +4449,7 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
              before gh-509 task 4) if the counter's placement is already committed the other way. *)
           (match Tn.Placements.get placements ctr with
           | Some ((Virtual | Effectively_constant), _) ->
-              raise @@ Non_virtual "146:lane-extract-counter"
+              raise @@ Lane_rejected Lane_extract_counter
           | _ -> ());
           let ctr_read =
             match ctr_sym with
@@ -4440,7 +4457,7 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
                 (* Single-block target: the counter read is at static indices; keep the plain [Get]
                    (cleanup commits the surviving read to [Never_virtual]). *)
                 if Array.exists ctr_idcs ~f:mentions_nonstatic then
-                  raise @@ Non_virtual "146:lane-extract-counter";
+                  raise @@ Lane_rejected Lane_extract_counter;
                 Get (ctr, ctr_idcs)
             | Some c ->
                 let dyn_positions =
@@ -4453,7 +4470,7 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
                 let dyn_axis =
                   match Array.to_list dyn_positions with
                   | [ i ] when i >= 0 -> i
-                  | _ -> raise @@ Non_virtual "146:lane-extract-counter"
+                  | _ -> raise @@ Lane_rejected Lane_extract_counter
                 in
                 let idcs' =
                   Array.mapi ctr_idcs ~f:(fun i idx ->
@@ -4466,7 +4483,7 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
       | _ ->
           (* Argument is not a plain counter read (e.g. the counter chain was materialized away or
              the computation is exotic); keep the vector store materialized. *)
-          raise @@ Non_virtual "140:vector-setter-unsupported"
+          raise @@ Lane_rejected Vector_setter_unsupported
     in
     let lane_sc =
       match ctr_sym with
@@ -4476,15 +4493,75 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
     let lane_op =
       match vec_unop with Ops.Uint4x32_to_prec_uniform -> Ops.Uint4x32_to_prec_uniform_lane
     in
-    (Set_local (id, Binop (lane_op, (ctr_read, scalar_precision ctr_read), (lane_sc, iprec))), ctr)
-  in
-  (* gh-133 Stage A: a guard's else-branch reads [Get_local id] -- the zero/init local produced by a
-     [Zero_out] computation. Without one, the guarded update starts from an explicit [0.] init
-     ([needs_init] below), which is the materialized value only where some write overwrites it: the
-     components together covering the node ([union_covers]), or -- for a node [decide_placements]
-     decides -- the coverage rule, which materializes a node read where its writes do not reach. A
-     node that skipped that rule ([coverage_exempt]) is held to [fallback_defined] (gh-ocannl-1897,
-     the check after the guard fold). *)
+    let body =
+      Set_local (id, Binop (lane_op, (ctr_read, scalar_precision ctr_read), (lane_sc, iprec)))
+    in
+    Ok { body; counter = Some ctr; active = Set.singleton (module Int) (-1) }
+  with Lane_rejected rej -> Error rej
+
+(* What a computation does to [self], in statement order: [true] for a read of it, which the replay
+   turns into a read of the shared local, [false] for a store reading none. Each [Set] is one entry
+   -- a store that reads the node reads first -- and a dead loop replays nothing. A computation's
+   writes all share one index vector ([4:lhs-idcs-differ]), and a read of the node there is at that
+   vector, so a read names the cell of the store it stands in. *)
+let self_accesses ~self def =
+  (* Not a merge-buffer read: the replay keeps that one, and it holds no previous cell. *)
+  let reads_cell = scalar_mentions_tn ~merge_buffer:false self in
+  List.rev
+    (fold_statement_positions ~init:[] def ~statement:(fun _ acc stmt ->
+         match stmt with
+         | For_loop { from_; to_; _ } when to_ < from_ -> Access_fold.Prune acc
+         | If _ -> Prune acc
+         | Set { tn; llsc; _ } when Tn.equal tn self -> Continue (reads_cell llsc :: acc)
+         | Set_local (_, llsc) when reads_cell llsc -> Continue (true :: acc)
+         | _ -> Continue acc))
+
+type template_facts = {
+  static_indices : Set.M(Indexing.Symbol).t;
+  has_zero_init : bool;
+  set_computation_count : int;
+  literal_table : bool;
+  fallback_defined : bool Lazy.t;
+}
+(** Pure facts derived once over a node's stored template list before per-component solving. *)
+
+(* gh-133 Stage A, gh-ocannl-1735, gh-ocannl-1795: derive the template-wide facts shared by every
+   component of [self] -- whether a [Zero_out] initializes the shared local, how many index-carrying
+   [Set] components exist, whether the node is a literal table, and (lazily) whether the replay's
+   fallback value is proven defined ([has_zero_init || union_covers]).
+
+   A guard's else-branch reads [Get_local id] -- the zero/init local produced by a [Zero_out]
+   computation. Without one, the guarded update starts from an explicit [0.] init, which is the
+   materialized value only where some write overwrites it: the components together covering the node
+   ([union_covers]), or -- for a node [decide_placements] decides -- the coverage rule, which
+   materializes a node read where its writes do not reach. A node that skipped that rule
+   ([coverage_exempt]) is held to [fallback_defined] (gh-ocannl-1897).
+
+   Why [union_covers] defines the replay's fallback, in any component order: at an in-bounds read
+   cell [r] some component writes [r], every component's guard is exact, and the replay applies the
+   components oldest first over one shared local -- so it applies exactly the writes the
+   materialized program applies to [r], in its order, and a component that does not write [r] leaves
+   the local as it was. The init a guard falls back on before the first write to [r] is overwritten
+   by that write -- provided that write stores without reading the node. A first write that
+   ACCUMULATES reads the cell's entry value: an input by the read-before-write rule for a node
+   [decide_placements] decides, and nothing the replay has for a coverage-exempt node, where it
+   would build on the init (gh-ocannl-1954). So on such a node only the PLAIN PREFIX proves: the
+   components, oldest first, ahead of the first one reading the node. If they cover it, every cell
+   is defined before any accumulation replays -- the update of an inherited virtual, a non-zero
+   neutral's fill ahead of its reduction. A component that reads the node ends the prefix even where
+   it stores first, the conservative direction. A [Zero_out] proves regardless, since the
+   materialized cell starts from that zero too.
+
+   A literal table is excluded from [union_covers] and from disjoint-component omission: a
+   host-constant node ([Tn.known_host_constant]), or one every setter of which stores a constant --
+   the in-kernel spelling of a [Tensor.ndarray] / [Tensor.term_init] literal ([Constant_fill],
+   gh-ocannl-633), one component per cell. Replaying a table at a symbolic read costs a guard per
+   cell, and dissolving its buffer would hide a later host write ([Context.set_values]) from the
+   reads it feeds, or turn a parameter's initial values into code; a multi-cell table read off its
+   own cell stays a buffer read, refused as [13] as before. *)
+let collect_template_facts ~coverage_exempt ~(self : Tn.t)
+    ~(static_indices : Set.M(Indexing.Symbol).t)
+    (computations : (Indexing.axis_index array option * t) list) : template_facts =
   let has_zero_init =
     List.exists computations ~f:(fun (_, def) ->
         fold_statement_positions ~init:false def ~statement:(fun _ found stmt ->
@@ -4495,23 +4572,6 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
               | If _ -> Prune false
               | _ -> Continue false))
   in
-  (* What a computation does to the node, in statement order: [true] for a read of it, which the
-     replay turns into a read of the shared local, [false] for a store reading none. Each [Set] is
-     one entry -- a store that reads the node reads first -- and a dead loop replays nothing. A
-     computation's writes all share one index vector ([4:lhs-idcs-differ]), and a read of the node
-     there is at that vector, so a read names the cell of the store it stands in. *)
-  let self_accesses def =
-    (* Not a merge-buffer read: the replay keeps that one, and it holds no previous cell. *)
-    let reads_cell = scalar_mentions_tn ~merge_buffer:false self in
-    List.rev
-      (fold_statement_positions ~init:[] def ~statement:(fun _ acc stmt ->
-           match stmt with
-           | For_loop { from_; to_; _ } when to_ < from_ -> Access_fold.Prune acc
-           | If _ -> Prune acc
-           | Set { tn; llsc; _ } when Tn.equal tn self -> Continue (reads_cell llsc :: acc)
-           | Set_local (_, llsc) when reads_cell llsc -> Continue (true :: acc)
-           | _ -> Continue acc))
-  in
   (* For Block/Concat virtual nodes with multiple Set computations (each writing a distinct slice),
      a single init local is shared across all component computations so that each guarded update
      sees the preceding component's value via [Get_local id] rather than a per-component reset to 0.
@@ -4519,37 +4579,6 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
   let set_computation_count =
     List.count computations ~f:(fun (def_args, _) -> Option.is_some def_args)
   in
-  let global_needs_init = ref false in
-  (* gh-ocannl-1735, gh-ocannl-1795: whether the components' writes TOGETHER define every cell of
-     the node ({!Affine.union_covers_box}): each setter of [self] reached through loops alone, none
-     of them dead, writes the box its view spans over those loops. A component holds no guard
-     ([check_and_store_virtual] refuses an [If] as [142]) and no scan ([148]), so such a setter
-     executes once per iteration of its loops. Static symbols have no range here and so prove
-     nothing -- the conservative direction. The union includes the component a guard is built for:
-     cell-by-cell writers cover the node only together.
-
-     Why this defines the replay's fallback, in any component order: at an in-bounds read cell [r]
-     some component writes [r], every component's guard is exact, and the replay applies the
-     components oldest first over one shared local -- so it applies exactly the writes the
-     materialized program applies to [r], in its order, and a component that does not write [r]
-     leaves the local as it was. The init a guard falls back on before the first write to [r] is
-     overwritten by that write -- provided that write stores without reading the node. A first write
-     that ACCUMULATES reads the cell's entry value: an input by the read-before-write rule for a
-     node [decide_placements] decides, and nothing the replay has for a coverage-exempt node, where
-     it would build on the init (gh-ocannl-1954). So on such a node only the PLAIN PREFIX proves:
-     the components, oldest first, ahead of the first one reading the node. If they cover it, every
-     cell is defined before any accumulation replays -- the update of an inherited virtual, a
-     non-zero neutral's fill ahead of its reduction. A component that reads the node ends the prefix
-     even where it stores first, the conservative direction. A [Zero_out] proves regardless, since
-     the materialized cell starts from that zero too.
-
-     A literal table is excluded, here and from the omission below: a host-constant node
-     ([Tn.known_host_constant]), or one every setter of which stores a constant -- the in-kernel
-     spelling of a [Tensor.ndarray] / [Tensor.term_init] literal ([Constant_fill], gh-ocannl-633),
-     one component per cell. Replaying a table at a symbolic read costs a guard per cell, and
-     dissolving its buffer would hide a later host write ([Context.set_values]) from the reads it
-     feeds, or turn a parameter's initial values into code; a multi-cell table read off its own cell
-     stays a buffer read, refused as [13] as before. *)
   let literal_table =
     Tn.known_host_constant self
     ||
@@ -4564,10 +4593,16 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
             | Scan_loop _ | If _ -> Prune true
             | _ -> Continue true)
     in
-    List.count computations ~f:(fun (def_args, _) -> Option.is_some def_args) > 1
+    set_computation_count > 1
     && List.for_all computations ~f:(fun (def_args, def) ->
         Option.is_none def_args || constant_stores def)
   in
+  (* Each setter of [self] reached through loops alone, none of them dead, writes the box its view
+     spans over those loops. A component holds no guard ([check_and_store_virtual] refuses an [If]
+     as [142]) and no scan ([148]), so such a setter executes once per iteration of its loops.
+     Static symbols have no range here and so prove nothing -- the conservative direction. The union
+     includes the component a guard is built for: cell-by-cell writers cover the node only
+     together. *)
   let union_covers =
     lazy
       ((not literal_table)
@@ -4586,7 +4621,7 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
                 Continue ((range, Affine.view ~dims idcs) :: acc)
             | _ -> Continue acc)
       in
-      let reads_self (_, def) = List.exists (self_accesses def) ~f:Fn.id in
+      let reads_self (_, def) = List.exists (self_accesses ~self def) ~f:Fn.id in
       let proving =
         if coverage_exempt then List.take_while (List.rev computations) ~f:(Fn.non reads_self)
         else computations
@@ -4595,324 +4630,392 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
         (List.fold proving ~init:[] ~f:(fun acc (def_args, def) ->
              if Option.is_some def_args then writes acc def else acc)))
   in
-  let omitted_any = ref false in
   let fallback_defined = lazy (has_zero_init || Lazy.force union_covers) in
-  (* Each replayed component's first access of the node ({!self_accesses}), oldest first: the fold
-     below runs newest first and conses. *)
-  let openings = ref [] in
-  (* gh-ocannl-1795: a component that never writes the read cell -- some position of it fixed at a
-     cell other than the read's -- contributes nothing at this read site: omitting it is the same as
-     its guard being always false, which needs no fallback proof. A read every component is omitted
-     from is one no write reaches: [13], the call-site index mismatch it always was. *)
-  let exception Omitted in
-  (* One component, in the order of computation in what it returns; [List.rev_filter_map] below runs
-     it newest component first, so a side effect here sees the replay backwards. *)
-  let loop_proc ((def_args : Indexing.axis_index array option), (def : t)) : t option =
-    (* One substitution step: replace env-bound symbols, folding nested affine/fixed
-       contributions. *)
-    let subst_step env (idx : Indexing.axis_index) : Indexing.axis_index =
-      match idx with
-      | Indexing.Iterator s when Map.mem env s -> Map.find_exn env s
-      | Indexing.Affine _ -> (
-          let image s =
-            match Map.find env s with
-            (* A term bound to a [Sub_axis] contributes neither a term nor an offset. *)
-            | Some Indexing.Sub_axis -> Some (Indexing.Fixed_idx 0)
-            | Some (Indexing.Concat _) ->
-                (* Concat should not appear in affine substitution *)
-                failwith "BUG: Concat in affine substitution not supported"
-            | image -> image
-          in
-          (* Every image left has an affine decomposition, so [None] means coefficient or offset
-             overflow; decline the inlining rather than substituting a wrapped index. *)
-          match Indexing.subst_affine image idx with
-          | Some idx -> idx
-          | None -> raise @@ Non_virtual "13:call-site-index-mismatch")
-      | idx -> idx
-    in
-    (* gh-133 Stage B: a solved producer symbol can be bound to an affine expression that still
-       mentions other producer symbols (e.g. [wh := t - 2*oh] when [oh]'s loop is kept). Those inner
-       symbols are themselves env-bound (to a freshened loop variable), so substitution must be
-       applied transitively to a fixpoint. Bindings are acyclic and finite, so this terminates. *)
-    let rec subst env idx =
-      let stepped = subst_step env idx in
-      if Indexing.equal_axis_index stepped idx then stepped else subst env stepped
-    in
-    let canon = Indexing.affine_terms in
-    (* Per-symbol inclusive loop bounds of this producer computation, as [(from_, to_)], for range
-       guards on solved symbols. A loop need not start at 0 (gh-ocannl-1795): a guard over [0,
-       width) would admit [0] and refuse [to_] of a [from_ = 1] loop. Storing inclusive bounds
-       directly avoids computing [to_ - from_ + 1] (which wraps for spans past [max_int]) and keeps
-       every loop in the map rather than falling back to the missing-symbol default [(0, 0)]. *)
-    let def_loop_ranges =
-      fold_statement_positions
-        ~init:(Map.empty (module Indexing.Symbol))
-        def
-        ~statement:(fun _ acc stmt ->
-          match stmt with
-          | For_loop { index; from_; to_; _ } | Scan_loop { index; from_; to_; _ } ->
-              Access_fold.Continue (Map.set acc ~key:index ~data:(from_, to_))
-          | If _ -> Prune acc
-          | _ -> Continue acc)
-    in
-    let symbol_range s = Map.find def_loop_ranges s |> Option.value ~default:(0, 0) in
-    (* gh-133 Stage A/B: build the substitution environment and guards in several passes, so a
-       producer index vector that repeats a non-static symbol (diagonal [i;i] / partially-diagonal
-       [i;j;i]) does not crash on duplicate keys, and so multi-symbol affine positions (Stage B) can
-       be solved. *)
-    let def_args_arr = Option.value def_args ~default:[||] in
-    let n = Array.length def_args_arr in
-    if n > Array.length call_args then
-      failwith
-        [%string
-          "inline_computation: call_args too short, maybe stale optimization context? Tnode: \
-           %{Tn.debug_name self} #%{self.Tn.id#Int} n: %{n#Int}"];
-    (* gh-ocannl-1795, gh-ocannl-1898: the producer and the read must index the node in the same
-       coordinate layout -- a [Sub_axis] at the same positions on both sides. Every step below
-       solves positions pairwise, which is sound only when position [i] names the same coordinate on
-       both sides ({!Affine.view}): after a [Sub_axis] run the next component is a flattened index
-       over the run's extent product, not its own axis's. Solved raw, a one-sided [Sub_axis] bound a
-       producer symbol to the run placeholder, which the substitution carried into the replay's
-       other reads, affine reads and guards -- each measured to miscompute (the [flattened_read_*]
-       rows of [virtual_rejection_boundary]).
+  { static_indices; has_zero_init; set_computation_count; literal_table; fallback_defined }
 
-       So a mismatched pair is first re-expressed in its common frame ({!Affine.common_layout}):
-       both sides coarsened to the grouping either needs, each coordinate written back as a
-       [Sub_axis] run and its composed row-major index -- the same flat cells, now position for
-       position the same coordinates. A flattened read of a per-axis producer [x[i; k]] becomes the
-       producer position [K·i + k] against the read's [t], which unit solving serves under a range
-       guard with the [i] loop kept; a per-axis read of a flattened producer binds the producer's
-       flat symbol to [K·h + e]. The frame is never refined below a side's own grouping, so no
-       flattened index is split into per-axis components: a multi-term match on the normalized form
-       still has to pass the containment rule of [try_structural_match] (gh-ocannl-1896). Only a
-       mismatched pair is normalized -- an agreeing pair's frames are already identical -- and the
-       solving below runs on the normalized copies; [def_args] itself, which the replay's setters
-       and self-reads are checked against, is untouched. A pair with no common frame (a map of
-       another rank, a [Concat] component) is refused. With the layouts agreeing, no symbol is ever
-       bound to [Sub_axis]: pass 1 binds to a call index that is not one, and the solving rounds
-       bind to [Iterator]s and affine forms of the call's symbols.
-
-       Coarsening also folds what a per-axis reading would have checked into one index: the producer
-       [x[1; k]] becomes [K + k], so its [Fixed_idx] no longer meets [fixed_guardable], and a
-       flattened producer's symbol binds with no per-axis proof that the read stays inside its loop.
-       Their guards are answered as any guard is: by the coverage rule, or for a [coverage_exempt]
-       node by [fallback_defined] (gh-ocannl-1897); a binding without a guard, by
-       [needs_range_guard]. *)
-    let same_layout (a : Indexing.axis_index array) (b : Indexing.axis_index array) =
-      Array.for_alli a ~f:(fun i lhs ->
-          let is_sub = function Indexing.Sub_axis -> true | _ -> false in
-          Bool.equal (is_sub lhs) (is_sub b.(i)))
-    in
-    let def_args_arr, call_args =
-      if same_layout def_args_arr call_args then (def_args_arr, call_args)
-      else
-        match Affine.common_layout ~dims:(Lazy.force self.Tn.dims) def_args_arr call_args with
-        | Some (d, c) when same_layout d c -> (d, c)
-        | _ -> raise @@ Non_virtual "13:call-site-index-mismatch"
-    in
-    (* [bound_pos.(i)] marks positions that DEFINE bindings (no consistency guard for them).
-       [range_guards] collects [(uc, rest, rhs, (lo, hi))] tuples: the solved symbol's value must
-       fall in the inclusive [[lo, hi]], its producer loop's bounds. *)
-    let bound_pos = Array.create ~len:n false in
-    let env = ref (Map.empty (module Indexing.Symbol)) in
-    let range_guards = ref [] in
-    (* gh-ocannl-1953: whether a binding of producer symbol [s] to the call index [idx] takes a
-       range guard. A binding replays the component at the iteration [idx] names, whether or not the
-       producer's loop has one. In a multi-component replay the read ranges over the whole node, so
-       it always may not (the pass-1 comment). With one component, that one iteration is the one
-       writing the read cell only if the read stays inside the loop, and what proves that is the
-       coverage rule -- every cell read is written, and a symbol pinned by its position has no other
-       iteration to write it. The rule says nothing here in two cases: a [Zero_out] satisfies it at
-       cells no iteration writes, where the unguarded replay ran the producer outside its loop
-       ([x[s]] for [s] in 0..1, zeroed, read at [x[t]], gave [t + 1] where the zeros are), and a
-       [coverage_exempt] node skipped it. Both take the guard, which on the exempt node then asks
-       the fallback proof -- unless the read's own range ([call_range]) lies within the loop, where
-       the guard could never be false. That is what keeps a read inside a partial exempt node
-       servable; on a zeroed node the simplifier would fold such a guard against the read's loop
-       anyway. An unknown range is not containment, so a static index takes the guard. *)
-    let needs_range_guard s (idx : Indexing.axis_index) =
-      let within_loop () =
-        match (canon idx, Map.find def_loop_ranges s) with
-        | Some (terms, offset), Some (from_, to_) -> (
-            match Indexing.affine_range ~range:call_range (terms, offset) with
-            | Bounded (lo, hi) -> from_ <= to_ && from_ <= lo && hi <= to_
-            | Unbounded | Overflow -> false)
-        | _ -> false
+(* One substitution step: replace env-bound symbols, folding nested affine/fixed contributions.
+   Every image left has an affine decomposition, so [None] means coefficient or offset overflow;
+   callers decline the inlining rather than substituting a wrapped index. *)
+let subst_index_step (env : Indexing.axis_index Map.M(Indexing.Symbol).t)
+    (idx : Indexing.axis_index) : Indexing.axis_index option =
+  match idx with
+  | Indexing.Iterator s when Map.mem env s -> Some (Map.find_exn env s)
+  | Indexing.Affine _ ->
+      let image s =
+        match Map.find env s with
+        (* A term bound to a [Sub_axis] contributes neither a term nor an offset. *)
+        | Some Indexing.Sub_axis -> Some (Indexing.Fixed_idx 0)
+        | Some (Indexing.Concat _) ->
+            (* Concat should not appear in affine substitution *)
+            failwith "BUG: Concat in affine substitution not supported"
+        | image -> image
       in
-      set_computation_count > 1 || ((has_zero_init || coverage_exempt) && not (within_loop ()))
-    in
-    (* Pass 1: bind the first bare non-static [Iterator] occurrence of each symbol. For Block/Concat
-       virtual nodes with multiple Set computations, also emit a range guard: the producer's loop
-       covers [lo, lo + width) while the consumer iterates a wider range, so out-of-range consumer
-       iterations must fall back to [Get_local id]. A single component can need one too
-       ([needs_range_guard]). *)
-    Array.iteri def_args_arr ~f:(fun i lhs_ind ->
-        match lhs_ind with
-        | Indexing.Iterator s when (not (Set.mem static_indices s)) && not (Map.mem !env s) ->
-            bound_pos.(i) <- true;
-            env := Map.add_exn !env ~key:s ~data:call_args.(i);
-            if needs_range_guard s call_args.(i) then
-              range_guards :=
-                (1, Indexing.Fixed_idx 0, call_args.(i), symbol_range s) :: !range_guards
-        | _ -> ());
-    (* gh-133 Stage B: structural affine match -- producer [Σ cₖ·sₖ + off] read at a call-site
-       affine with the same canonical (distinct) coefficient list and equal offset binds producer
-       symbols pairwise to the call-site symbols, no inversion and no guard. *)
-    let try_structural_match i lhs_ind =
-      if bound_pos.(i) then false
-      else
-        match (lhs_ind, canon call_args.(i)) with
-        | Indexing.Affine { symbols = psyms; offset = poff }, Some (cterms, coff) when poff = coff
-          ->
-            let pterms = Indexing.coalesce_affine_terms psyms in
-            let pcoeffs = List.map pterms ~f:fst in
-            let ccoeffs = List.map cterms ~f:fst in
-            let distinct l =
-              List.length (List.dedup_and_sort ~compare:Int.compare l) = List.length l
-            in
-            let unbound (_, s) = (not (Set.mem static_indices s)) && not (Map.mem !env s) in
-            let call_symbol c = snd (List.find_exn cterms ~f:(fun (cc, _) -> cc = c)) in
-            (* gh-ocannl-1896: the pairwise binding replays the producer at the iteration the read's
-               symbols name, and the store-time injectivity check (51) makes that iteration the one
-               writing the read cell exactly when it lies in the producer's loops. With one term the
-               position pins its symbol, so an iteration outside the loop names a cell no iteration
-               writes, which is the question [needs_range_guard] answers, as for a pass-1 binding.
-               With several, the read's symbols need not decompose a cell the way the producer's
-               loops do: [x[2u + v]] for [v] in 0..3 reads cell [2u + 2], which the producer writes
-               as [x[2s + t]] at [(u + 1, 0)], not at the [(u, 2)] the binding replays -- a silent
-               miscompute with one component, and with several the range guard below would suppress
-               a cell the component does write (gh-ocannl-1795). So a multi-term match binds only
-               where every call-site symbol's range lies within its producer symbol's loop;
-               otherwise the position is left to unit-coefficient solving, which keeps a producer
-               loop and guards the decomposition that holds. *)
-            let within_producer_bounds () =
-              List.for_all pterms ~f:(fun (c, ps) ->
-                  match (call_range (call_symbol c), Map.find def_loop_ranges ps) with
-                  | Some (lo, hi), Some (from_, to_) -> from_ <= to_ && from_ <= lo && hi <= to_
-                  | _ -> false)
-            in
-            if
-              (not (List.is_empty pterms))
-              && List.for_all pterms ~f:unbound && distinct pcoeffs
-              && List.equal Int.equal
-                   (List.sort ~compare:Int.compare pcoeffs)
-                   (List.sort ~compare:Int.compare ccoeffs)
-              && (List.length pterms = 1 || within_producer_bounds ())
-            then (
-              List.iter pterms ~f:(fun (c, ps) ->
-                  let cs = call_symbol c in
-                  env := Map.set !env ~key:ps ~data:(Indexing.Iterator cs);
-                  (* As for a pass-1 binding: in a multi-component replay the call-site symbol
-                     ranges over the whole node, the producer's over its own loop, so the component
-                     replays only where [cs] falls in that loop (Codex review of gh-ocannl-1795's
-                     PR: [x[s + 1]] for [s] in 0..1, read at [x[t + 1]], wrote cell 3 at [t = 2]),
-                     and a single component only where nothing proves the read stays in it. *)
-                  if needs_range_guard ps (Indexing.Iterator cs) then
-                    range_guards :=
-                      (1, Indexing.Fixed_idx 0, Indexing.Iterator cs, symbol_range ps)
-                      :: !range_guards);
-              bound_pos.(i) <- true;
-              true)
-            else false
-        | _ -> false
-    in
-    (* gh-133 Stage B: unit-coefficient solving -- after substituting already-bound symbols, if
-       exactly one unbound producer symbol has coefficient ±1, bind it to the residual affine
-       expression and emit a range guard. Other unbound symbols stay free; their producer loops are
-       kept (and range-guarded indirectly via injectivity), guaranteeing exactly one matching
-       iteration. *)
-    let try_unit_solve i lhs_ind =
-      if bound_pos.(i) then false
-      else
-        match lhs_ind with
-        | Indexing.Affine { symbols; offset } -> (
-            let terms = Indexing.coalesce_affine_terms symbols in
-            let unbound =
-              List.filter terms ~f:(fun (_, s) ->
-                  (not (Set.mem static_indices s)) && not (Map.mem !env s))
-            in
-            match List.filter unbound ~f:(fun (c, _) -> abs c = 1) with
-            | [ (uc, us) ] -> (
-                match canon call_args.(i) with
-                | None -> false
-                | Some (rterms, roff) -> (
-                    (* us = uc * (rhs − offset − Σ_{other terms} c·s). uc = ±1 so uc⁻¹ = uc. Other
-                       producer terms are left symbolic and resolved by [subst] (transitively). *)
-                    let value_opt =
-                      let ( let* ) x f = Option.bind x ~f in
-                      let module C = Indexing.Checked.Int in
-                      let* r_scaled =
-                        List.map rterms ~f:(fun (rc, rs) ->
-                            Option.map (C.mul uc rc) ~f:(fun c -> (c, rs)))
-                        |> Option.all
-                      in
-                      let* neg_uc = C.neg uc in
-                      let* o_scaled =
-                        List.filter_map terms ~f:(fun (c, s) ->
-                            if Indexing.equal_symbol s us then None
-                            else Some (Option.map (C.mul neg_uc c) ~f:(fun c' -> (c', s))))
-                        |> Option.all
-                      in
-                      let* diff = C.sub roff offset in
-                      let* value_offset = C.mul uc diff in
-                      Indexing.affine_opt ~symbols:(r_scaled @ o_scaled) ~offset:value_offset
-                    in
-                    match value_opt with
-                    | None -> false
-                    | Some value ->
-                        env := Map.set !env ~key:us ~data:value;
-                        (* Range guard [lo <= us <= hi] (emitted as [lo <= us < hi + 1]),
-                           reformulated with NON-NEGATIVE operands so it is correct under unsigned
-                           index precision (a negative [rhs - rest] would underflow): [rest :=
-                           Σ_{s≠us} c·s + offset], [rhs := call index]. uc=+1 needs [rest + lo <=
-                           rhs < rest + hi + 1]; uc=-1 needs [rhs + lo <= rest < rhs + hi + 1]. *)
-                        let rest_axis =
-                          Indexing.affine
-                            ~symbols:
-                              (List.filter terms ~f:(fun (_, s) -> not (Indexing.equal_symbol s us)))
-                            ~offset
-                        in
-                        range_guards :=
-                          (uc, rest_axis, call_args.(i), symbol_range us) :: !range_guards;
-                        bound_pos.(i) <- true;
-                        true))
-            | _ -> false)
-        | _ -> false
-    in
-    (* Run the Stage B binding rounds to a fixpoint, in pinning order (structural match before
-       unit-coefficient solving). *)
-    let progress = ref true in
-    while !progress do
-      progress := false;
+      Indexing.subst_affine image idx
+  | idx -> Some idx
+
+(* gh-133 Stage B: a solved producer symbol can be bound to an affine expression that still mentions
+   other producer symbols (e.g. [wh := t - 2*oh] when [oh]'s loop is kept). Those inner symbols are
+   themselves env-bound (to a freshened loop variable), so substitution must be applied transitively
+   to a fixpoint. Bindings are acyclic and finite, so this terminates. *)
+let rec subst_index_fixpoint env idx =
+  match subst_index_step env idx with
+  | None -> None
+  | Some stepped ->
+      if Indexing.equal_axis_index stepped idx then Some stepped
+      else subst_index_fixpoint env stepped
+
+type range_guard = {
+  unit_coeff : int;
+  rest : Indexing.axis_index;
+  rhs : Indexing.axis_index;
+  bounds : int * int;
+      (** Inclusive [(from_, to_)] bounds of the solved producer symbol's loop (gh-ocannl-2867). *)
+}
+(** A range constraint on a solved producer symbol: for [unit_coeff = +1],
+    [rest + lo <= rhs < rest + hi + 1]; for [unit_coeff = -1], [rhs + lo <= rest < rhs + hi + 1]. *)
+
+type binding_solution = {
+  def_args : Indexing.axis_index array;
+      (** Layout-normalized producer index vector, aligned position-for-position with [call_args].
+      *)
+  call_args : Indexing.axis_index array;
+      (** Layout-normalized call-site index vector, aligned position-for-position with [def_args].
+      *)
+  env : Indexing.axis_index Map.M(Indexing.Symbol).t;
+  bound_pos : bool array;
+      (** [bound_pos.(i)] marks positions that define bindings (no consistency guard for them). *)
+  range_guards : range_guard list;
+}
+
+let same_coordinate_layout (a : Indexing.axis_index array) (b : Indexing.axis_index array) =
+  Array.for_alli a ~f:(fun i lhs ->
+      let is_sub = function Indexing.Sub_axis -> true | _ -> false in
+      Bool.equal (is_sub lhs) (is_sub b.(i)))
+
+(* gh-ocannl-1795, gh-ocannl-1898: the producer and the read must index the node in the same
+   coordinate layout -- a [Sub_axis] at the same positions on both sides. Every step below solves
+   positions pairwise, which is sound only when position [i] names the same coordinate on both sides
+   ({!Affine.view}): after a [Sub_axis] run the next component is a flattened index over the run's
+   extent product, not its own axis's. Solved raw, a one-sided [Sub_axis] bound a producer symbol to
+   the run placeholder, which the substitution carried into the replay's other reads, affine reads
+   and guards -- each measured to miscompute (the [flattened_read_*] rows of
+   [virtual_rejection_boundary]).
+
+   So a mismatched pair is first re-expressed in its common frame ({!Affine.common_layout}): both
+   sides coarsened to the grouping either needs, each coordinate written back as a [Sub_axis] run
+   and its composed row-major index -- the same flat cells, now position for position the same
+   coordinates. A flattened read of a per-axis producer [x[i; k]] becomes the producer position [K·i
+   + k] against the read's [t], which unit solving serves under a range guard with the [i] loop
+   kept; a per-axis read of a flattened producer binds the producer's flat symbol to [K·h + e]. The
+   frame is never refined below a side's own grouping, so no flattened index is split into per-axis
+   components: a multi-term match on the normalized form still has to pass the containment rule of
+   [try_structural_match] (gh-ocannl-1896). Only a mismatched pair is normalized -- an agreeing
+   pair's frames are already identical -- and the solving below runs on the normalized copies; the
+   original [def_args] itself, which the replay's setters and self-reads are checked against, is
+   untouched. A pair with no common frame (a map of another rank, a [Concat] component) is refused.
+   With the layouts agreeing, no symbol is ever bound to [Sub_axis]: pass 1 binds to a call index
+   that is not one, and the solving rounds bind to [Iterator]s and affine forms of the call's
+   symbols.
+
+   Coarsening also folds what a per-axis reading would have checked into one index: the producer
+   [x[1; k]] becomes [K + k], so its [Fixed_idx] no longer meets [fixed_guardable], and a flattened
+   producer's symbol binds with no per-axis proof that the read stays inside its loop. Their guards
+   are answered as any guard is: by the coverage rule, or for a [coverage_exempt] node by
+   [fallback_defined] (gh-ocannl-1897); a binding without a guard, by [needs_range_guard]. *)
+let normalize_component_layout ~(self : Tn.t) (def_args : Indexing.axis_index array option)
+    (call_args : Indexing.axis_index array) :
+    (Indexing.axis_index array * Indexing.axis_index array, instantiation_rejection) Result.t =
+  let def_args_arr = Option.value def_args ~default:[||] in
+  let n = Array.length def_args_arr in
+  if n > Array.length call_args then
+    failwith
+      [%string
+        "inline_computation: call_args too short, maybe stale optimization context? Tnode: \
+         %{Tn.debug_name self} #%{self.Tn.id#Int} n: %{n#Int}"];
+  if same_coordinate_layout def_args_arr call_args then Ok (def_args_arr, call_args)
+  else
+    match Affine.common_layout ~dims:(Lazy.force self.Tn.dims) def_args_arr call_args with
+    | Some (d, c) when same_coordinate_layout d c -> Ok (d, c)
+    | _ -> Error Call_site_index_mismatch
+
+(* Per-symbol inclusive loop bounds of this producer computation, as [(from_, to_)], for range
+   guards on solved symbols. A loop need not start at 0 (gh-ocannl-1795): a guard over [0, width)
+   would admit [0] and refuse [to_] of a [from_ = 1] loop. Storing inclusive bounds directly avoids
+   computing [to_ - from_ + 1] (which wraps for spans past [max_int]) and keeps every loop in the
+   map rather than falling back to the missing-symbol default [(0, 0)] (gh-ocannl-2867). *)
+let producer_loop_ranges (def : t) : (int * int) Map.M(Indexing.Symbol).t =
+  fold_statement_positions
+    ~init:(Map.empty (module Indexing.Symbol))
+    def
+    ~statement:(fun _ acc stmt ->
+      match stmt with
+      | For_loop { index; from_; to_; _ } | Scan_loop { index; from_; to_; _ } ->
+          Access_fold.Continue (Map.set acc ~key:index ~data:(from_, to_))
+      | If _ -> Prune acc
+      | _ -> Continue acc)
+
+(* gh-133 Stage A/B: build the substitution environment, bound positions, and range guards for one
+   component in several passes, so a producer index vector that repeats a non-static symbol
+   (diagonal [i;i] / partially-diagonal [i;j;i]) does not crash on duplicate keys, and so
+   multi-symbol affine positions (Stage B) can be solved. *)
+let solve_component_bindings ~(facts : template_facts) ~(coverage_exempt : bool)
+    ~(call_range : Indexing.symbol -> (int * int) option) ~(self : Tn.t)
+    (def_args : Indexing.axis_index array option) (def : t) (call_args : Indexing.axis_index array)
+    : (binding_solution, instantiation_rejection) Result.t =
+  Result.map (normalize_component_layout ~self def_args call_args)
+    ~f:(fun (def_args_arr, call_args) ->
+      let canon = Indexing.affine_terms in
+      let def_loop_ranges = producer_loop_ranges def in
+      let symbol_range s = Map.find def_loop_ranges s |> Option.value ~default:(0, 0) in
+      let n = Array.length def_args_arr in
+      let bound_pos = Array.create ~len:n false in
+      let env = ref (Map.empty (module Indexing.Symbol)) in
+      let range_guards = ref [] in
+      (* gh-ocannl-1953: whether a binding of producer symbol [s] to the call index [idx] takes a
+         range guard. A binding replays the component at the iteration [idx] names, whether or not
+         the producer's loop has one. In a multi-component replay the read ranges over the whole
+         node, so it always may not (the pass-1 comment). With one component, that one iteration is
+         the one writing the read cell only if the read stays inside the loop, and what proves that
+         is the coverage rule -- every cell read is written, and a symbol pinned by its position has
+         no other iteration to write it. The rule says nothing here in two cases: a [Zero_out]
+         satisfies it at cells no iteration writes, where the unguarded replay ran the producer
+         outside its loop ([x[s]] for [s] in 0..1, zeroed, read at [x[t]], gave [t + 1] where the
+         zeros are), and a [coverage_exempt] node skipped it. Both take the guard, which on the
+         exempt node then asks the fallback proof -- unless the read's own range ([call_range]) lies
+         within the loop, where the guard could never be false. That is what keeps a read inside a
+         partial exempt node servable; on a zeroed node the simplifier would fold such a guard
+         against the read's loop anyway. An unknown range is not containment, so a static index
+         takes the guard. *)
+      let needs_range_guard s (idx : Indexing.axis_index) =
+        let within_loop () =
+          match (canon idx, Map.find def_loop_ranges s) with
+          | Some (terms, offset), Some (from_, to_) -> (
+              match Indexing.affine_range ~range:call_range (terms, offset) with
+              | Bounded (lo, hi) -> from_ <= to_ && from_ <= lo && hi <= to_
+              | Unbounded | Overflow -> false)
+          | _ -> false
+        in
+        facts.set_computation_count > 1
+        || ((facts.has_zero_init || coverage_exempt) && not (within_loop ()))
+      in
+      (* Pass 1: bind the first bare non-static [Iterator] occurrence of each symbol. For
+         Block/Concat virtual nodes with multiple Set computations, also emit a range guard: the
+         producer's loop covers [lo, lo + width) while the consumer iterates a wider range, so
+         out-of-range consumer iterations must fall back to [Get_local id]. A single component can
+         need one too ([needs_range_guard]). *)
       Array.iteri def_args_arr ~f:(fun i lhs_ind ->
-          if (not bound_pos.(i)) && (try_structural_match i lhs_ind || try_unit_solve i lhs_ind)
-          then progress := true)
-    done;
-    let env = !env in
-    (* gh-ocannl-1795: the disjointness test runs before the guard fold, so a position of an omitted
-       component that would refuse cannot refuse the read site. The layouts agree (the gate above),
-       so position [i] is the same coordinate on both sides and two different fixed values there are
-       two different cells. A position resolving to a fixed value through a repeated symbol counts
-       too. If every component is omitted, the read site is refused as [13] below: no write reaches
-       the cell it reads. *)
-    if
-      (not literal_table)
-      && Array.existsi def_args_arr ~f:(fun i lhs_ind ->
-          (not bound_pos.(i))
-          &&
-          match (subst env lhs_ind, call_args.(i)) with
-          | Indexing.Fixed_idx a, Indexing.Fixed_idx b -> a <> b
-          | _ -> false)
-    then (
-      omitted_any := true;
-      raise Omitted);
+          match lhs_ind with
+          | Indexing.Iterator s when (not (Set.mem facts.static_indices s)) && not (Map.mem !env s)
+            ->
+              bound_pos.(i) <- true;
+              env := Map.add_exn !env ~key:s ~data:call_args.(i);
+              if needs_range_guard s call_args.(i) then
+                range_guards :=
+                  {
+                    unit_coeff = 1;
+                    rest = Indexing.Fixed_idx 0;
+                    rhs = call_args.(i);
+                    bounds = symbol_range s;
+                  }
+                  :: !range_guards
+          | _ -> ());
+      (* gh-133 Stage B: structural affine match -- producer [Σ cₖ·sₖ + off] read at a call-site
+         affine with the same canonical (distinct) coefficient list and equal offset binds producer
+         symbols pairwise to the call-site symbols, no inversion and no guard. *)
+      let try_structural_match i lhs_ind =
+        if bound_pos.(i) then false
+        else
+          match (lhs_ind, canon call_args.(i)) with
+          | Indexing.Affine { symbols = psyms; offset = poff }, Some (cterms, coff) when poff = coff
+            ->
+              let pterms = Indexing.coalesce_affine_terms psyms in
+              let pcoeffs = List.map pterms ~f:fst in
+              let ccoeffs = List.map cterms ~f:fst in
+              let distinct l =
+                List.length (List.dedup_and_sort ~compare:Int.compare l) = List.length l
+              in
+              let unbound (_, s) = (not (Set.mem facts.static_indices s)) && not (Map.mem !env s) in
+              let call_symbol c = snd (List.find_exn cterms ~f:(fun (cc, _) -> cc = c)) in
+              (* gh-ocannl-1896: the pairwise binding replays the producer at the iteration the
+                 read's symbols name, and the store-time injectivity check (51) makes that iteration
+                 the one writing the read cell exactly when it lies in the producer's loops. With
+                 one term the position pins its symbol, so an iteration outside the loop names a
+                 cell no iteration writes, which is the question [needs_range_guard] answers, as for
+                 a pass-1 binding. With several, the read's symbols need not decompose a cell the
+                 way the producer's loops do: [x[2u + v]] for [v] in 0..3 reads cell [2u + 2], which
+                 the producer writes as [x[2s + t]] at [(u + 1, 0)], not at the [(u, 2)] the binding
+                 replays -- a silent miscompute with one component, and with several the range guard
+                 below would suppress a cell the component does write (gh-ocannl-1795). So a
+                 multi-term match binds only where every call-site symbol's range lies within its
+                 producer symbol's loop; otherwise the position is left to unit-coefficient solving,
+                 which keeps a producer loop and guards the decomposition that holds. *)
+              let within_producer_bounds () =
+                List.for_all pterms ~f:(fun (c, ps) ->
+                    match (call_range (call_symbol c), Map.find def_loop_ranges ps) with
+                    | Some (lo, hi), Some (from_, to_) -> from_ <= to_ && from_ <= lo && hi <= to_
+                    | _ -> false)
+              in
+              if
+                (not (List.is_empty pterms))
+                && List.for_all pterms ~f:unbound && distinct pcoeffs
+                && List.equal Int.equal
+                     (List.sort ~compare:Int.compare pcoeffs)
+                     (List.sort ~compare:Int.compare ccoeffs)
+                && (List.length pterms = 1 || within_producer_bounds ())
+              then (
+                List.iter pterms ~f:(fun (c, ps) ->
+                    let cs = call_symbol c in
+                    env := Map.set !env ~key:ps ~data:(Indexing.Iterator cs);
+                    (* As for a pass-1 binding: in a multi-component replay the call-site symbol
+                       ranges over the whole node, the producer's over its own loop, so the
+                       component replays only where [cs] falls in that loop (Codex review of
+                       gh-ocannl-1795's PR: [x[s + 1]] for [s] in 0..1, read at [x[t + 1]], wrote
+                       cell 3 at [t = 2]), and a single component only where nothing proves the read
+                       stays in it. *)
+                    if needs_range_guard ps (Indexing.Iterator cs) then
+                      range_guards :=
+                        {
+                          unit_coeff = 1;
+                          rest = Indexing.Fixed_idx 0;
+                          rhs = Indexing.Iterator cs;
+                          bounds = symbol_range ps;
+                        }
+                        :: !range_guards);
+                bound_pos.(i) <- true;
+                true)
+              else false
+          | _ -> false
+      in
+      (* gh-133 Stage B: unit-coefficient solving -- after substituting already-bound symbols, if
+         exactly one unbound producer symbol has coefficient ±1, bind it to the residual affine
+         expression and emit a range guard. Other unbound symbols stay free; their producer loops
+         are kept (and range-guarded indirectly via injectivity), guaranteeing exactly one matching
+         iteration. *)
+      let try_unit_solve i lhs_ind =
+        if bound_pos.(i) then false
+        else
+          match lhs_ind with
+          | Indexing.Affine { symbols; offset } -> (
+              let terms = Indexing.coalesce_affine_terms symbols in
+              let unbound =
+                List.filter terms ~f:(fun (_, s) ->
+                    (not (Set.mem facts.static_indices s)) && not (Map.mem !env s))
+              in
+              match List.filter unbound ~f:(fun (c, _) -> abs c = 1) with
+              | [ (uc, us) ] -> (
+                  match canon call_args.(i) with
+                  | None -> false
+                  | Some (rterms, roff) -> (
+                      (* us = uc * (rhs − offset − Σ_{other terms} c·s). uc = ±1 so uc⁻¹ = uc. Other
+                         producer terms are left symbolic and resolved by [subst] (transitively). *)
+                      let value_opt =
+                        let ( let* ) x f = Option.bind x ~f in
+                        let module C = Indexing.Checked.Int in
+                        let* r_scaled =
+                          List.map rterms ~f:(fun (rc, rs) ->
+                              Option.map (C.mul uc rc) ~f:(fun c -> (c, rs)))
+                          |> Option.all
+                        in
+                        let* neg_uc = C.neg uc in
+                        let* o_scaled =
+                          List.filter_map terms ~f:(fun (c, s) ->
+                              if Indexing.equal_symbol s us then None
+                              else Some (Option.map (C.mul neg_uc c) ~f:(fun c' -> (c', s))))
+                          |> Option.all
+                        in
+                        let* diff = C.sub roff offset in
+                        let* value_offset = C.mul uc diff in
+                        Indexing.affine_opt ~symbols:(r_scaled @ o_scaled) ~offset:value_offset
+                      in
+                      match value_opt with
+                      | None -> false
+                      | Some value ->
+                          env := Map.set !env ~key:us ~data:value;
+                          (* Range guard [lo <= us <= hi] (emitted as [lo <= us < hi + 1]),
+                             reformulated with NON-NEGATIVE operands so it is correct under unsigned
+                             index precision (a negative [rhs - rest] would underflow): [rest :=
+                             Σ_{s≠us} c·s + offset], [rhs := call index]. uc=+1 needs [rest + lo <=
+                             rhs < rest + hi + 1]; uc=-1 needs [rhs + lo <= rest < rhs + hi + 1]. *)
+                          let rest_axis =
+                            Indexing.affine
+                              ~symbols:
+                                (List.filter terms ~f:(fun (_, s) ->
+                                     not (Indexing.equal_symbol s us)))
+                              ~offset
+                          in
+                          range_guards :=
+                            {
+                              unit_coeff = uc;
+                              rest = rest_axis;
+                              rhs = call_args.(i);
+                              bounds = symbol_range us;
+                            }
+                            :: !range_guards;
+                          bound_pos.(i) <- true;
+                          true))
+              | _ -> false)
+          | _ -> false
+      in
+      (* Run the Stage B binding rounds to a fixpoint, in pinning order (structural match before
+         unit-coefficient solving). *)
+      let progress = ref true in
+      while !progress do
+        progress := false;
+        Array.iteri def_args_arr ~f:(fun i lhs_ind ->
+            if (not bound_pos.(i)) && (try_structural_match i lhs_ind || try_unit_solve i lhs_ind)
+            then progress := true)
+      done;
+      {
+        def_args = def_args_arr;
+        call_args;
+        env = !env;
+        bound_pos;
+        range_guards = List.rev !range_guards;
+      })
+
+type guard_derivation =
+  | Omitted_component
+  | Component_guards of {
+      eq_guards : (Indexing.axis_index * Indexing.axis_index) list;
+      range_guards : range_guard list;
+    }
+
+(* Derive consistency (equality) guards for one component from its solved bindings, detect a
+   disjoint component that never writes the read cell, and enforce the coverage-exempt fallback
+   proof. Pure: reads [facts], [self.dims], and [solution]. *)
+let derive_component_guards ~(facts : template_facts) ~(coverage_exempt : bool) ~(self : Tn.t)
+    (solution : binding_solution) : (guard_derivation, instantiation_rejection) Result.t =
+  let { def_args = def_args_arr; call_args; env; bound_pos; range_guards } = solution in
+  let n = Array.length def_args_arr in
+  (* gh-ocannl-1795: the disjointness test runs before the guard fold, so a position of an omitted
+     component that would refuse cannot refuse the read site. The layouts agree (the gate above), so
+     position [i] is the same coordinate on both sides and two different fixed values there are two
+     different cells. A position resolving to a fixed value through a repeated symbol counts too. If
+     every component is omitted, the read site is refused as [13] in assembly: no write reaches the
+     cell it reads. *)
+  let rec check_disjoint i =
+    if i >= n then Ok false
+    else if bound_pos.(i) then check_disjoint (i + 1)
+    else
+      match subst_index_fixpoint env def_args_arr.(i) with
+      | None -> Error Call_site_index_mismatch
+      | Some (Indexing.Fixed_idx a) -> (
+          match call_args.(i) with
+          | Indexing.Fixed_idx b when a <> b -> Ok true
+          | _ -> check_disjoint (i + 1))
+      | Some _ -> check_disjoint (i + 1)
+  in
+  let ( let* ) x f = Result.bind x ~f in
+  let* omitted = if facts.literal_table then Ok false else check_disjoint 0 in
+  if omitted then Ok Omitted_component
+  else
     (* Remaining non-binding positions become consistency guards: [subst(producer_pos) = call_site].
        [Fixed_idx]/[Sub_axis] carry no symbol: a [Fixed_idx] position read at a symbolic index is
        guarded too, under a fallback proof ([fixed_guardable], gh-ocannl-1735); a static mismatch
        between two fixed cells omitted the component above, and a [Sub_axis] position equals its
        counterpart (the layout gate above). Guards are materialized at the [Set] node with the live
        (freshened) env. *)
-    let depends_on_symbol = Indexing.mentions_nonstatic ~statics:static_indices in
+    let depends_on_symbol = Indexing.mentions_nonstatic ~statics:facts.static_indices in
     (* gh-ocannl-1690: a coordinate of extent 1 has one cell, so a producer position [Fixed_idx 0]
        there addresses the same cell as every in-bounds symbolic call index -- typically a read
        through a one-iteration loop. The two forms are equal: no guard, no refusal. The extent is
@@ -4949,22 +5052,24 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
       && (match rhs_ind with
         | Indexing.Iterator _ | Indexing.Affine _ -> true
         | Indexing.Fixed_idx _ | Indexing.Sub_axis | Indexing.Concat _ -> false)
-      && (coverage_exempt || Lazy.force fallback_defined)
+      && (coverage_exempt || Lazy.force facts.fallback_defined)
     in
-    let guards =
-      Array.foldi def_args_arr ~init:[] ~f:(fun i guards lhs_ind ->
-          if bound_pos.(i) then guards
-          else
-            let rhs_ind = call_args.(i) in
-            let lhs' = subst env lhs_ind in
+    let rec collect_eq_guards i acc =
+      if i >= n then Ok (List.rev acc)
+      else if bound_pos.(i) then collect_eq_guards (i + 1) acc
+      else
+        let lhs_ind = def_args_arr.(i) in
+        let rhs_ind = call_args.(i) in
+        match subst_index_fixpoint env lhs_ind with
+        | None -> Error Call_site_index_mismatch
+        | Some lhs' ->
             if Indexing.equal_axis_index lhs' rhs_ind || same_unit_cell i lhs_ind rhs_ind then
-              guards
+              collect_eq_guards (i + 1) acc
             else if depends_on_symbol lhs_ind || fixed_guardable lhs_ind rhs_ind then
-              (lhs_ind, rhs_ind) :: guards
-            else raise @@ Non_virtual "13:call-site-index-mismatch")
+              collect_eq_guards (i + 1) ((lhs_ind, rhs_ind) :: acc)
+            else Error Call_site_index_mismatch
     in
-    let guards = List.rev guards in
-    let range_guards = List.rev !range_guards in
+    let* eq_guards = collect_eq_guards 0 [] in
     (* gh-ocannl-1897: where a guard is false the replay carries the shared local on, which is the
        materialized value only if some write defines it. For a node [decide_placements] decides, the
        coverage rule proves that of every cell the routine reads -- a node read where its writes do
@@ -4977,204 +5082,327 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
        needs nothing. *)
     if
       coverage_exempt
-      && (not (List.is_empty guards && List.is_empty range_guards))
-      && not (Lazy.force fallback_defined)
-    then raise @@ Non_virtual "157:guard-fallback-unproven";
-    openings := List.hd (self_accesses def) :: !openings;
-    (* Set when a guard is introduced but the producer emitted no [Zero_out]: an explicit init local
-       is then prepended before the (possibly loop-nested) guarded updates. *)
-    let needs_init = ref false in
-    (* The symbols of the replay's own kept loops: a read they alone index ranges over the
-       producer's loop, so a guard cannot push it out of the node (gh-ocannl-2077). *)
-    let kept_syms : (Indexing.symbol * (int * int)) list ref = ref [] in
-    let rec loop env llc : t option =
-      match llc with
-      | Noop -> None
-      | Seq _ ->
-          let body = List.filter_map ~f:(loop env) @@ flat_lines [ llc ] in
-          if List.is_empty body then None else Some (unflat_lines body)
-      | For_loop { index; body; _ } when Map.mem env index -> loop env body
-      | For_loop { from_; to_; _ } when to_ < from_ ->
-          (* A dead loop replays zero times: drop it from the spliced body (review round 10) — it
-             would otherwise RENDER in the consumer (renderers emit dead loops), and a merge read
-             inside it would reference a parameter the consumer cannot declare. Mirrors the tracer's
-             and the fan-in collector's dead-body skips. *)
-          Some Noop
-      | For_loop { index; from_; to_; body; axis } ->
-          (* Freshen the binding. *)
-          let fresh = fresh_symbol () in
-          kept_syms := (fresh, (from_, to_)) :: !kept_syms;
-          let env = Map.add_exn ~key:index ~data:(Indexing.Iterator fresh) env in
-          Option.map ~f:(fun body : t -> For_loop { index = fresh; from_; to_; body; axis })
-          @@ loop env body
-      | Scan_loop _ ->
-          (* gh-ocannl-696: a computation containing a scan never reaches storage
-             ([check_and_store_virtual]'s [Non_virtual 148] on the scan itself), so this arm is a
-             consumption-time backstop with the same verdict, never a silent drop: the filter cannot
-             keep a scan without re-minting its carried locals per replay, and dropping one that
-             feeds the value through a scope local would return the pre-scan value. Its own tag, not
-             148's: the provenance is what says which phase spoke, so should the store-time refusal
-             ever lapse, a node refused here reads as a consumption-time refusal
-             (gh-ocannl-1015). *)
-          raise @@ Non_virtual "149:scan-at-inline"
-      | Zero_out tn when Tn.equal tn self -> Some (Set_local (id, Constant 0.0))
-      | Set { tn; idcs; llsc; debug = _ } when Tn.equal tn self ->
-          assert ([%equal: Indexing.axis_index array option] (Some idcs) def_args);
-          let inlined = loop_scalar env llsc in
-          let value_prec = Lazy.force self.Tn.storage_prec in
-          let index_prec = Ops.index_prec () in
-          (* gh-133 Stage A: consistency (equality) guards for repeated / covered single-symbol
-             affine positions -- the substituted producer index must equal the call-site index.
-             Indices are resolved with the live (freshened) env so kept-loop symbols match the loop
-             body. Index comparison uses index precision (Cmpeq is homogeneous); the [Where] keeps
-             value precision on its then/else arms. *)
-          let eq_conds =
-            List.map guards ~f:(fun (lhs_ind, rhs_ind) ->
-                Binop
-                  ( Ops.Cmpeq,
-                    (Embed_index (subst env lhs_ind), index_prec),
-                    (Embed_index rhs_ind, index_prec) ))
-          in
-          (* gh-133 Stage B: range guards -- a unit-solved symbol's value must fall within its
-             producer loop range [[lo, hi]] (emitted as [[lo, hi + 1)]). Compare [rest] and [rhs]
-             without subtracting them (either can be negative after substitution); the loop's [lo]
-             is added on the side that keeps every operand non-negative. uc=+1: [rest+lo <= rhs] &
-             [rhs < rest+hi+1]; uc=-1: [rhs+lo <= rest] & [rest < rhs+hi+1] -- one canonical shape
-             per role, a direct [Cmple] lower bound and a strict [Cmplt] upper bound. *)
-          (* A guard bound the host integer cannot hold would be emitted wrapped, comparing against
-             a value the producer loop does not have; the node is not inlined instead. *)
-          let exact = function
-            | Some v -> v
-            | None -> raise @@ Non_virtual "166:guard-bound-overflow"
-          in
-          let add_offset (idx : Indexing.axis_index) d : Indexing.axis_index =
-            if d = 0 then idx
-            else
-              match idx with
-              | Indexing.Iterator s -> Indexing.affine ~symbols:[ (1, s) ] ~offset:d
-              | Indexing.Affine { symbols; offset } ->
-                  Indexing.affine ~symbols ~offset:(exact (Indexing.Checked.Int.add offset d))
-              | Indexing.Fixed_idx i -> Indexing.Fixed_idx (exact (Indexing.Checked.Int.add i d))
-              | Indexing.Sub_axis | Indexing.Concat _ -> idx
-          in
-          let cmp op a b = Binop (op, (Embed_index a, index_prec), (Embed_index b, index_prec)) in
-          let le = cmp Ops.Cmple and lt = cmp Ops.Cmplt in
-          let range_conds =
-            List.map range_guards ~f:(fun (uc, rest_axis, rhs_axis, (lo, hi)) ->
-                let rest = subst env rest_axis and rhs = subst env rhs_axis in
-                let end_ = exact (Indexing.Checked.Int.add hi 1) in
-                let lower, upper =
-                  if uc >= 0 then (le (add_offset rest lo) rhs, lt rhs (add_offset rest end_))
-                  else (le (add_offset rhs lo) rest, lt rest (add_offset rhs end_))
-                in
-                (* The scoped simplifier can make this pure 0/1 conjunction eager when the active
-                   index domain proves every comparison intermediate total. Otherwise retain
-                   short-circuit evaluation, including its bounded operation price. *)
-                Binop (Ops.And, (lower, index_prec), (upper, index_prec)))
-          in
-          let conds = eq_conds @ range_conds in
-          (* Off-condition reads fall back to [Get_local id] -- the init local emitted by the
-             producer's [Zero_out] ([has_zero_init]) or, when absent, the explicit init prepended
-             below. That init is overwritten at every cell the read reaches by the write the guard
-             selects -- injectivity makes it exactly one iteration's -- because something proved
-             every such cell written: the coverage rule for a node [decide_placements] decides,
-             [fallback_defined] for a coverage-exempt one (the check after the guard fold), and for
-             a fixed-index guard on any node [fixed_guardable]. *)
-          if (not (List.is_empty conds)) && not has_zero_init then needs_init := true;
-          (* task-9658aac9: the then-arm [acc] structurally contains the producer read at the
-             unit-solved index, so for a non-matching kept-loop iteration that index (hence the flat
-             offset) can be out of range. A read in the arm's EXPRESSION is safe: every backend
-             lowers [Where] to a C/CUDA/Metal ternary that short-circuits, so arithmetic execution
-             never dereferences the discarded then-branch -- the cc backend's branchless value
-             selects (gh-ocannl-1622) never take these index-only conditions ([speculable_select]).
-             The one path that would dereference it unconditionally is debug value-logging, which is
-             made safe by [C_syntax.debug_float]'s [Where] arm gating each branch read on its
-             (negated) condition. Full structural soundness -- index clamping or an IR branch so the
-             discarded read is never even constructed -- is deferred until an eager/predicated
-             backend that evaluates both [Where] arms actually lands.
+      && (not (List.is_empty eq_guards && List.is_empty range_guards))
+      && not (Lazy.force facts.fallback_defined)
+    then Error Guard_fallback_unproven
+    else Ok (Component_guards { eq_guards; range_guards })
 
-             A read inside a [Local_scope] of the arm is protected too: codegen emits the scope's
-             body under the [Where]'s condition ([C_syntax.pp_local_defs], gh-ocannl-2145), where it
-             once ran ahead of the statement for every iteration the guard rejects (gh-ocannl-2077:
-             a producer reading a virtual reduction, replayed past its writes, read its input
-             megabytes outside the node). *)
-          let guarded =
-            List.fold conds ~init:inlined ~f:(fun acc cond ->
-                Ternop (Ops.Where, (cond, index_prec), (acc, value_prec), (Get_local id, value_prec)))
-          in
-          Some (Set_local (id, guarded))
-      | Set_from_vec { tn; idcs; length = _; vec_unop = _; arg = _; debug = _ }
-        when Tn.equal tn self ->
-          assert ([%equal: Indexing.axis_index array option] (Some idcs) def_args);
-          (* Unreachable since gh-509 task 4: computations containing a [Set_from_vec] setter of
-             this node are diverted to [lane_extract_body] before the generic path. *)
-          raise @@ Non_virtual "140:vector-setter-unsupported"
-      | Zero_out _ -> None
-      | Set _ -> None
-      | Set_from_vec _ -> None
-      | Set_local (id, llsc) -> Some (Set_local (id, loop_scalar env llsc))
-      | Declare_local _ -> None
-      | Comment _ -> Some llc
-      | Staged_compilation _ -> Some llc
-      (* Unreachable: [check_and_store_virtual] rejects computations containing barriers,
-         cooperative tile statements, guarded statements, and (gh-466) dynamic scatters. *)
-      | If _ | Workgroup_barrier | Tile_mma _ | Set_dynamic _ -> assert false
-    and loop_scalar env llsc : scalar_t =
-      match llsc with
-      | Get (tn, indices) when Tn.equal tn self ->
-          assert ([%equal: Indexing.axis_index array option] (Some indices) def_args);
-          Get_local id
-      | _ ->
-          (* gh-ocannl-2052: the map freshens nested scopes left to right, in program order. *)
-          map_scalar_children
-            ~stmt:(fun body -> Option.value_exn ~here:[%here] @@ loop env body)
-            ~scalar:(loop_scalar env) ~idx:(subst env) llsc
-    in
-    match loop env def with
-    | Some body ->
-        if !needs_init then global_needs_init := true;
-        Some body
-    | None -> None
+type replayed_component = { body : t option; needs_init : bool }
+
+(* Materialize equality and range guard conditions at a replayed [Set] node under the live
+   (freshened) [env]. Index comparisons use index precision; an overflowing substitution declines
+   with [Call_site_index_mismatch] and an overflowing range bound declines with
+   [Guard_bound_overflow] rather than comparing against a wrapped host integer. *)
+let materialize_guard_conds ~index_prec ~eq_guards ~range_guards env :
+    (scalar_t list, instantiation_rejection) Result.t =
+  let ( let* ) x f = Result.bind x ~f in
+  let subst idx = Result.of_option (subst_index_fixpoint env idx) ~error:Call_site_index_mismatch in
+  let exact opt = Result.of_option opt ~error:Guard_bound_overflow in
+  (* gh-133 Stage A: consistency (equality) guards for repeated / covered single-symbol affine
+     positions -- the substituted producer index must equal the call-site index. Indices are
+     resolved with the live (freshened) env so kept-loop symbols match the loop body. Index
+     comparison uses index precision (Cmpeq is homogeneous); the [Where] keeps value precision on
+     its then/else arms. *)
+  let* eq_conds =
+    List.fold_result eq_guards ~init:[] ~f:(fun acc (lhs_ind, rhs_ind) ->
+        let* lhs' = subst lhs_ind in
+        Ok
+          (Binop (Ops.Cmpeq, (Embed_index lhs', index_prec), (Embed_index rhs_ind, index_prec))
+          :: acc))
+    |> Result.map ~f:List.rev
+  in
+  (* gh-133 Stage B: range guards -- a unit-solved symbol's value must fall within its producer loop
+     range [[lo, hi]] (emitted as [[lo, hi + 1)]). Compare [rest] and [rhs] without subtracting them
+     (either can be negative after substitution); the loop's [lo] is added on the side that keeps
+     every operand non-negative. uc=+1: [rest+lo <= rhs] & [rhs < rest+hi+1]; uc=-1: [rhs+lo <=
+     rest] & [rest < rhs+hi+1] -- one canonical shape per role, a direct [Cmple] lower bound and a
+     strict [Cmplt] upper bound. *)
+  let add_offset (idx : Indexing.axis_index) d :
+      (Indexing.axis_index, instantiation_rejection) Result.t =
+    if d = 0 then Ok idx
+    else
+      match idx with
+      | Indexing.Iterator s -> Ok (Indexing.affine ~symbols:[ (1, s) ] ~offset:d)
+      | Indexing.Affine { symbols; offset } ->
+          let* offset = exact (Indexing.Checked.Int.add offset d) in
+          Ok (Indexing.affine ~symbols ~offset)
+      | Indexing.Fixed_idx i ->
+          let* i = exact (Indexing.Checked.Int.add i d) in
+          Ok (Indexing.Fixed_idx i)
+      | Indexing.Sub_axis | Indexing.Concat _ -> Ok idx
+  in
+  let cmp op a b = Binop (op, (Embed_index a, index_prec), (Embed_index b, index_prec)) in
+  let le = cmp Ops.Cmple and lt = cmp Ops.Cmplt in
+  let* range_conds =
+    List.fold_result range_guards ~init:[]
+      ~f:(fun acc { unit_coeff; rest = rest_axis; rhs = rhs_axis; bounds = lo, hi } ->
+        let* rest = subst rest_axis in
+        let* rhs = subst rhs_axis in
+        let* end_ = exact (Indexing.Checked.Int.add hi 1) in
+        let* lower, upper =
+          if unit_coeff >= 0 then
+            let* rest_lo = add_offset rest lo in
+            let* rest_end = add_offset rest end_ in
+            Ok (le rest_lo rhs, lt rhs rest_end)
+          else
+            let* rhs_lo = add_offset rhs lo in
+            let* rhs_end = add_offset rhs end_ in
+            Ok (le rhs_lo rest, lt rest rhs_end)
+        in
+        (* The scoped simplifier can make this pure 0/1 conjunction eager when the active index
+           domain proves every comparison intermediate total. Otherwise retain short-circuit
+           evaluation, including its bounded operation price. *)
+        Ok (Binop (Ops.And, (lower, index_prec), (upper, index_prec)) :: acc))
+    |> Result.map ~f:List.rev
+  in
+  Ok (eq_conds @ range_conds)
+
+(* Replay one producer component into the scope [id]: elide env-bound loops and sibling stores,
+   freshen kept loops via [fresh_symbol], substitute indices, and wrap [self]'s stores in the
+   derived guards. *)
+let replay_component ~(fresh_symbol : unit -> Indexing.symbol) ~(facts : template_facts) ~id
+    ~(self : Tn.t) ~(def_args : Indexing.axis_index array option)
+    ~(env : Indexing.axis_index Map.M(Indexing.Symbol).t)
+    ~(eq_guards : (Indexing.axis_index * Indexing.axis_index) list)
+    ~(range_guards : range_guard list) (def : t) :
+    (replayed_component, instantiation_rejection) Result.t =
+  let exception Replay_rejected of instantiation_rejection in
+  let subst_exn env idx =
+    match subst_index_fixpoint env idx with
+    | Some idx -> idx
+    | None -> raise @@ Replay_rejected Call_site_index_mismatch
+  in
+  (* Set when a guard is introduced but the producer emitted no [Zero_out]: an explicit init local
+     is then prepended before the (possibly loop-nested) guarded updates. *)
+  let needs_init = ref false in
+  let rec loop env llc : t option =
+    match llc with
+    | Noop -> None
+    | Seq _ ->
+        let body = List.filter_map ~f:(loop env) @@ flat_lines [ llc ] in
+        if List.is_empty body then None else Some (unflat_lines body)
+    | For_loop { index; body; _ } when Map.mem env index -> loop env body
+    | For_loop { from_; to_; _ } when to_ < from_ ->
+        (* A dead loop replays zero times: drop it from the spliced body (review round 10) — it
+           would otherwise RENDER in the consumer (renderers emit dead loops), and a merge read
+           inside it would reference a parameter the consumer cannot declare. Mirrors the tracer's
+           and the fan-in collector's dead-body skips. *)
+        Some Noop
+    | For_loop { index; from_; to_; body; axis } ->
+        (* Freshen the binding. *)
+        let fresh = fresh_symbol () in
+        let env = Map.add_exn ~key:index ~data:(Indexing.Iterator fresh) env in
+        Option.map ~f:(fun body : t -> For_loop { index = fresh; from_; to_; body; axis })
+        @@ loop env body
+    | Scan_loop _ ->
+        (* gh-ocannl-696: a computation containing a scan never reaches storage
+           ([check_and_store_virtual]'s [Non_virtual 148] on the scan itself), so this arm is a
+           consumption-time backstop with the same verdict, never a silent drop: the filter cannot
+           keep a scan without re-minting its carried locals per replay, and dropping one that feeds
+           the value through a scope local would return the pre-scan value. Its own tag, not 148's:
+           the provenance is what says which phase spoke, so should the store-time refusal ever
+           lapse, a node refused here reads as a consumption-time refusal (gh-ocannl-1015). *)
+        raise @@ Replay_rejected Scan_at_inline
+    | Zero_out tn when Tn.equal tn self -> Some (Set_local (id, Constant 0.0))
+    | Set { tn; idcs; llsc; debug = _ } when Tn.equal tn self ->
+        assert ([%equal: Indexing.axis_index array option] (Some idcs) def_args);
+        let inlined = loop_scalar env llsc in
+        let value_prec = Lazy.force self.Tn.storage_prec in
+        let index_prec = Ops.index_prec () in
+        let conds =
+          match materialize_guard_conds ~index_prec ~eq_guards ~range_guards env with
+          | Ok conds -> conds
+          | Error rej -> raise @@ Replay_rejected rej
+        in
+        (* Off-condition reads fall back to [Get_local id] -- the init local emitted by the
+           producer's [Zero_out] ([has_zero_init]) or, when absent, the explicit init prepended in
+           assembly. That init is overwritten at every cell the read reaches by the write the guard
+           selects -- injectivity makes it exactly one iteration's -- because something proved every
+           such cell written: the coverage rule for a node [decide_placements] decides,
+           [fallback_defined] for a coverage-exempt one (the check after the guard fold), and for a
+           fixed-index guard on any node [fixed_guardable]. *)
+        if (not (List.is_empty conds)) && not facts.has_zero_init then needs_init := true;
+        (* task-9658aac9: the then-arm [acc] structurally contains the producer read at the
+           unit-solved index, so for a non-matching kept-loop iteration that index (hence the flat
+           offset) can be out of range. A read in the arm's EXPRESSION is safe: every backend lowers
+           [Where] to a C/CUDA/Metal ternary that short-circuits, so arithmetic execution never
+           dereferences the discarded then-branch -- the cc backend's branchless value selects
+           (gh-ocannl-1622) never take these index-only conditions ([speculable_select]). The one
+           path that would dereference it unconditionally is debug value-logging, which is made safe
+           by [C_syntax.debug_float]'s [Where] arm gating each branch read on its (negated)
+           condition. Full structural soundness -- index clamping or an IR branch so the discarded
+           read is never even constructed -- is deferred until an eager/predicated backend that
+           evaluates both [Where] arms actually lands.
+
+           A read inside a [Local_scope] of the arm is protected too: codegen emits the scope's body
+           under the [Where]'s condition ([C_syntax.pp_local_defs], gh-ocannl-2145), where it once
+           ran ahead of the statement for every iteration the guard rejects (gh-ocannl-2077: a
+           producer reading a virtual reduction, replayed past its writes, read its input megabytes
+           outside the node). *)
+        let guarded =
+          List.fold conds ~init:inlined ~f:(fun acc cond ->
+              Ternop (Ops.Where, (cond, index_prec), (acc, value_prec), (Get_local id, value_prec)))
+        in
+        Some (Set_local (id, guarded))
+    | Set_from_vec { tn; idcs; length = _; vec_unop = _; arg = _; debug = _ } when Tn.equal tn self
+      ->
+        assert ([%equal: Indexing.axis_index array option] (Some idcs) def_args);
+        (* Unreachable since gh-509 task 4: computations containing a [Set_from_vec] setter of this
+           node are diverted to [instantiate_lane_extract] before the generic path. *)
+        raise @@ Replay_rejected Vector_setter_unsupported
+    | Zero_out _ -> None
+    | Set _ -> None
+    | Set_from_vec _ -> None
+    | Set_local (id, llsc) -> Some (Set_local (id, loop_scalar env llsc))
+    | Declare_local _ -> None
+    | Comment _ -> Some llc
+    | Staged_compilation _ -> Some llc
+    (* Unreachable: [check_and_store_virtual] rejects computations containing barriers, cooperative
+       tile statements, guarded statements, and (gh-466) dynamic scatters. *)
+    | If _ | Workgroup_barrier | Tile_mma _ | Set_dynamic _ -> assert false
+  and loop_scalar env llsc : scalar_t =
+    match llsc with
+    | Get (tn, indices) when Tn.equal tn self ->
+        assert ([%equal: Indexing.axis_index array option] (Some indices) def_args);
+        Get_local id
+    | _ ->
+        (* gh-ocannl-2052: the map freshens nested scopes left to right, in program order. *)
+        map_scalar_children
+          ~stmt:(fun body -> Option.value_exn ~here:[%here] @@ loop env body)
+          ~scalar:(loop_scalar env) ~idx:(subst_exn env) llsc
   in
   try
-    match set_from_vec_def with
-    | Some def ->
-        let body, ctr = lane_extract_body def in
-        Ok { body; counter = Some ctr; active = Set.singleton (module Int) (-1) }
+    match loop env def with
+    | Some body -> Ok { body = Some body; needs_init = !needs_init }
+    | None -> Ok { body = None; needs_init = false }
+  with Replay_rejected rej -> Error rej
+
+type component_outcome =
+  | Component_omitted
+  | Component_replayed of {
+      position : int;
+      has_def_args : bool;
+      opening : bool option;
+      body : t option;
+      needs_init : bool;
+    }
+
+(* Assemble oldest-first per-component replay outcomes into the final {!instantiation}: refuse
+   uninitialized accumulation on a coverage-exempt node, refuse an empty replay, prepend one shared
+   zero-init local when guarded updates lack a [Zero_out], and collect the active component
+   positions. Pure. *)
+let assemble_instantiation ~(coverage_exempt : bool) ~id (facts : template_facts)
+    (outcomes : component_outcome list) : (instantiation, instantiation_rejection) Result.t =
+  let first_opening =
+    List.find_map outcomes ~f:(function
+      | Component_replayed { opening; _ } -> opening
+      | Component_omitted -> None)
+  in
+  (* gh-ocannl-1954: no guard is left to ask about, but a coverage-exempt node's first replayed
+     access may still read the cell's entry value, which is nothing the replay holds: no init is
+     prepended without a guard, so the read was an undeclared local and a backend compile failure. A
+     [Zero_out] defines it, and so does a store opening the replay. *)
+  if coverage_exempt && (not facts.has_zero_init) && Option.value ~default:false first_opening then
+    Error Accumulation_without_init
+  else
+    let body =
+      List.filter_map outcomes ~f:(function
+        | Component_replayed { body; _ } -> body
+        | Component_omitted -> None)
+    in
+    let omitted_any =
+      List.exists outcomes ~f:(function Component_omitted -> true | Component_replayed _ -> false)
+    in
+    if List.is_empty body && omitted_any then Error Call_site_index_mismatch
+    else if List.is_empty body then Error Empty_inlined_body
+    else
+      let global_needs_init =
+        List.exists outcomes ~f:(function
+          | Component_replayed { needs_init; _ } -> needs_init
+          | Component_omitted -> false)
+      in
+      let active =
+        List.fold outcomes
+          ~init:(Set.empty (module Int))
+          ~f:(fun acc -> function
+            | Component_replayed { position; has_def_args = true; body = Some _; _ } ->
+                Set.add acc position
+            | _ -> acc)
+      in
+      (* Prepend a single init local when any component computation has guards but the producer has
+         no [Zero_out] to supply the initial value. For multi-computation nodes (Block/Concat) this
+         emits exactly one reset rather than one per component, so each component's guarded update
+         sees the preceding component's value via [Get_local id] rather than 0. *)
+      let body =
+        if global_needs_init && not facts.has_zero_init then Set_local (id, Constant 0.0) :: body
+        else body
+      in
+      Ok { body = unflat_lines body; counter = None; active }
+
+let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
+    ~(placements : Tn.Placements.t) ~(call_range : Indexing.symbol -> (int * int) option)
+    ~(coverage_exempt : bool) ~id (self : Tn.t)
+    (computations : (Indexing.axis_index array option * t) list)
+    (static_indices : Indexing.static_symbol list) (call_args : Indexing.axis_index array) :
+    (instantiation, string) Result.t =
+  let exception Non_virtual of string in
+  (* Mint every Consumption rejection code in one place inside [instantiate_computations] so
+     [provenance_tag_inventory] attributes the phase cleanly and no code is minted in two
+     functions. *)
+  let reject = function
+    | Call_site_index_mismatch -> raise @@ Non_virtual "13:call-site-index-mismatch"
+    | Empty_inlined_body -> raise @@ Non_virtual "14:empty-inlined-body"
+    | Vector_setter_unsupported -> raise @@ Non_virtual "140:vector-setter-unsupported"
+    | Lane_extract_layout -> raise @@ Non_virtual "145:lane-extract-layout"
+    | Lane_extract_counter -> raise @@ Non_virtual "146:lane-extract-counter"
+    | Scan_at_inline -> raise @@ Non_virtual "149:scan-at-inline"
+    | Guard_fallback_unproven -> raise @@ Non_virtual "157:guard-fallback-unproven"
+    | Accumulation_without_init -> raise @@ Non_virtual "158:accumulation-without-init"
+    | Guard_bound_overflow -> raise @@ Non_virtual "166:guard-bound-overflow"
+  in
+  let ( let* ) x f = Result.bind x ~f in
+  let static_indices = Indexing.statics_set static_indices in
+  let result =
+    match find_set_from_vec_def ~self computations with
+    | Some def -> instantiate_lane_extract ~placements ~static_indices ~id ~self call_args def
     | None ->
-        let active_set_components = ref (Set.empty (module Int)) in
+        let facts = collect_template_facts ~coverage_exempt ~self ~static_indices computations in
         let n_comps = List.length computations in
-        let body =
-          List.rev_filter_mapi computations ~f:(fun idx ((def_args, _) as c) ->
-              try
-                let res = loop_proc c in
-                if Option.is_some res && Option.is_some def_args then
-                  active_set_components := Set.add !active_set_components (n_comps - 1 - idx);
-                res
-              with Omitted -> None)
+        (* Replay components newest first (matching [computations]' storage order and preserving
+           freshened symbol numbering), consing outcomes into oldest-first order for assembly. *)
+        let rec instantiate_components idx acc = function
+          | [] -> Ok acc
+          | (def_args, def) :: rest ->
+              let* solution =
+                solve_component_bindings ~facts ~coverage_exempt ~call_range ~self def_args def
+                  call_args
+              in
+              let* derived = derive_component_guards ~facts ~coverage_exempt ~self solution in
+              let* outcome =
+                match derived with
+                | Omitted_component -> Ok Component_omitted
+                | Component_guards { eq_guards; range_guards } ->
+                    let opening = List.hd (self_accesses ~self def) in
+                    let* { body; needs_init } =
+                      replay_component ~fresh_symbol ~facts ~id ~self ~def_args ~env:solution.env
+                        ~eq_guards ~range_guards def
+                    in
+                    Ok
+                      (Component_replayed
+                         {
+                           position = n_comps - 1 - idx;
+                           has_def_args = Option.is_some def_args;
+                           opening;
+                           body;
+                           needs_init;
+                         })
+              in
+              instantiate_components (idx + 1) (outcome :: acc) rest
         in
-        (* gh-ocannl-1954: no guard is left to ask about, but a coverage-exempt node's first
-           replayed access may still read the cell's entry value, which is nothing the replay holds:
-           no init is prepended without a guard, so the read was an undeclared local and a backend
-           compile failure. A [Zero_out] defines it, and so does a store opening the replay. *)
-        if
-          coverage_exempt && (not has_zero_init)
-          && Option.value ~default:false (List.find_map !openings ~f:Fn.id)
-        then raise @@ Non_virtual "158:accumulation-without-init";
-        if List.is_empty body && !omitted_any then
-          raise @@ Non_virtual "13:call-site-index-mismatch"
-        else if List.is_empty body then raise @@ Non_virtual "14:empty-inlined-body"
-        else
-          (* Prepend a single init local when any component computation has guards but the producer
-             has no [Zero_out] to supply the initial value. For multi-computation nodes
-             (Block/Concat) this emits exactly one reset rather than one per component, so each
-             component's guarded update sees the preceding component's value via [Get_local id]
-             rather than 0. *)
-          let body =
-            if !global_needs_init && not has_zero_init then Set_local (id, Constant 0.0) :: body
-            else body
-          in
-          Ok { body = unflat_lines body; counter = None; active = !active_set_components }
+        let* outcomes = instantiate_components 0 [] computations in
+        assemble_instantiation ~coverage_exempt ~id facts outcomes
+  in
+  try match result with Ok inst -> Ok inst | Error rej -> reject rej
   with Non_virtual i -> Error i
 
 (* The commitment a kept lane-extract body needs ([instantiate_computations]): its counter is read
