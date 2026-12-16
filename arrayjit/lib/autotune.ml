@@ -6639,6 +6639,204 @@ let extend_spec ~digest_after (form : form) (u : unit_gen) (op : SC.saved_optop)
       Some (Fiss (F_split_saved (prelude, extend segs i, Some (move (Some i)))))
   | _ -> None
 
+type candidate_transform_plan = {
+  ct_transform : LL.optimized -> LL.optimized list;
+  ct_duplicate : string option ref;
+  ct_captured : (form * unit_gen list * LL.optimized list * string) option ref;
+  ct_pristine : LL.optimize_ctx option ref;
+}
+
+let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indices ~base_opt ~canon
+    ~limits ~scatter_packets ~accum_prec ~is_gpu ~is_cpu ~provenance ~strict_replay ~candidate spec
+    : candidate_transform_plan =
+  let duplicate = ref None in
+  let gate ~digest_after opts =
+    if Option.exists seen ~f:(fun seen -> Hash_set.mem seen digest_after) then (
+      duplicate := Some digest_after;
+      (* Unwinds out of the backend's compile before codegen; the [duplicate] cell, not this cause,
+         is what the result reports. *)
+      raise
+        (Outcome.Cause_at
+           ( Outcome.Transform,
+             Outcome.Not_dispatched { origin = "dedup"; detail = candidate ^ " is a duplicate" } )));
+    if not (dispatchable ~is_gpu opts) then (
+      Option.iter seen ~f:(fun seen -> Hash_set.add seen digest_after);
+      raise
+        (Outcome.Cause_at
+           ( Outcome.Transform,
+             Outcome.Not_dispatched
+               {
+                 origin = not_dispatched_origin provenance;
+                 detail =
+                   Printf.sprintf
+                     "%s binds no hardware dimension (gh-ocannl-532), refused before codegen \
+                      (digest %s)"
+                     candidate (dshort digest_after);
+               } )))
+  in
+  let rebase (fresh : LL.optimized) =
+    {
+      base_opt with
+      (* Record copies, not a table copy sharing [traced_array]s: the schedule writes through this
+         store, and no candidate's writes may reach the base or a sibling (gh-ocannl-1526). *)
+      LL.traced_store = LL.copy_traced_store base_opt.LL.traced_store;
+      LL.optimize_ctx = fresh.LL.optimize_ctx;
+    }
+  in
+  let preset_sched ?block_size ?(config_thresholds = false) opt =
+    segment_preset ?block_size
+      ~presets:(if config_thresholds then `Config else `Search)
+      ~is_gpu ~is_cpu ~limits opt
+  in
+  let captured = ref None in
+  let pristine = ref None in
+  let ct_transform =
+    match spec with
+    | Whole flavor ->
+        fun fresh ->
+          let opt = rebase fresh in
+          let sched, saved, registry =
+            match flavor with
+            | W_saved (saved, _) ->
+                let sched, registry = SC.of_saved canon saved in
+                (sched, saved, registry)
+            | W_preset { block_size } ->
+                let sched = preset_sched ?block_size opt in
+                let saved, registry = SC.to_saved (SC.base_registry canon) sched in
+                (sched, saved, registry)
+            | W_sketch p ->
+                let sched = sketch_schedule ~accum_prec ~p opt in
+                let saved, registry = SC.to_saved (SC.base_registry canon) sched in
+                (sched, saved, registry)
+          in
+          let opt' = Sched.apply_classified ~static_indices sched opt in
+          let digest_after = SC.digest (SC.canonicalize ~static_indices opt') in
+          captured :=
+            Some
+              ( Whole_saved saved,
+                [ { u_segment = None; u_saved = saved; u_registry = registry; u_opt = opt' } ],
+                [ opt' ],
+                digest_after );
+          gate ~digest_after [ opt' ];
+          [ opt' ]
+    | Fiss flavor ->
+        fun fresh ->
+          if strict_replay then pristine := Some (LL.copy_optimize_ctx fresh.LL.optimize_ctx);
+          let opt = rebase fresh in
+          (* The split-reduce prelude (gh-ocannl-484 task 3) applies whole-routine BEFORE fission:
+             the partials edge it mints is what fission cuts at, giving the two passes separate
+             kernels and the event-chain synchronization the combine needs. *)
+          let split_prelude = function
+            | [] -> ([], [])
+            | sites ->
+                let sched = split_reduce_prelude sites in
+                let saved, _ = SC.to_saved (SC.base_registry canon) sched in
+                (sched, saved)
+          in
+          let prelude, prelude_saved =
+            match flavor with
+            | F_preset _ | F_saved _ | F_sketch _ -> ([], [])
+            | F_split { sites; staff } -> split_prelude (sites @ staff)
+            | F_seeded plan | F_swap { plan; _ } | F_resplit { plan; _ } ->
+                split_prelude plan.sp_split
+            | F_split_saved (psaved, _, _) ->
+                let sched, _ = SC.of_saved canon psaved in
+                (sched, psaved)
+          in
+          let opt = apply_before_fission ~static_indices prelude opt in
+          (* A replay cuts where its saved segments say ({!saved_fission_replay}); the sketch
+             candidates replay the segmentation their seeds were enumerated under the same way
+             ({!sketch_replay}). Neither the [arity_cuts] (finer) segmentation (gh-ocannl-574) nor
+             the zero fold (gh-ocannl-1175) reaches a replay: the sketches' recorded segmentation
+             was enumerated under both, and carries them as data. The preset flavors keep the
+             untuned pipeline's coarse cuts and separate zero, with the default pipeline's
+             placements (statement-crossing [Local]s promoted on GPU). *)
+          let segmentation, tuples =
+            match flavor with
+            | F_seeded plan ->
+                (* The untuned compile's own replay, so the candidate is the step it ships, its
+                   fallback to the default segments included. *)
+                let segmented, applied =
+                  seeded_replay ~scatter_packets ~limits ~accum_prec
+                    ~admit_narrow:plan.sp_admit_narrow ~static_indices plan.sp_segments opt
+                in
+                if Option.is_some plan.sp_segments && not applied then
+                  logf "%s: the plan's segments did not apply; compiled the default segments"
+                    candidate;
+                segmented
+            | F_swap { plan; entries; staff } ->
+                (* gh-ocannl-1664: the same replay of the swapped plan, without its fallback: a swap
+                   that does not apply is this single's decline. *)
+                fst
+                  (seeded_replay ~fallback:false ~scatter_packets ~limits ~accum_prec
+                     ~admit_narrow:plan.sp_admit_narrow ~static_indices
+                     (seeded_swap plan (entries @ staff)).sp_segments opt)
+            | F_resplit { plan; _ } ->
+                (* gh-ocannl-1697: the re-derived plan's replay, likewise without the fallback. *)
+                fst
+                  (seeded_replay ~fallback:false ~scatter_packets ~limits ~accum_prec
+                     ~admit_narrow:plan.sp_admit_narrow ~static_indices plan.sp_segments opt)
+            | F_preset { block_size; privatize; config_thresholds } ->
+                let preset seg =
+                  let sched = preset_sched ?block_size ~config_thresholds seg in
+                  if privatize then (
+                    (* gh-ocannl-1438: what the extension dropped reaches the search's report. *)
+                    let sched, drops = privatize_extension ~accum_prec ~static_indices sched seg in
+                    on_privatize_drops drops;
+                    sched)
+                  else sched
+                in
+                tuner_fission ~scatter_packets ~is_gpu ~limits ~preset ~static_indices opt
+            | F_split _ ->
+                tuner_fission ~scatter_packets ~is_gpu ~limits
+                  ~preset:(fun seg -> preset_sched seg)
+                  ~static_indices opt
+            | F_sketch { plan; entries; staff; _ } ->
+                let plan, schedule =
+                  sketch_replay ~static_indices
+                    ~sketch:(fun p seg -> sketch_schedule ~accum_prec ~p seg)
+                    plan (entries @ staff)
+                in
+                tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
+                  ~preset:(fun seg -> preset_sched seg)
+                  ~static_indices opt
+            | F_saved (saved, _) | F_split_saved (_, saved, _) ->
+                let plan, schedule = saved_fission_replay ~static_indices saved in
+                tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
+                  ~preset:(fun _ -> [])
+                  ~static_indices opt
+          in
+          let saved_with_registries = SC.save_segments ~static_indices segmentation tuples in
+          let posts = List.map tuples ~f:(fun (_, _, _, post) -> post) in
+          let units =
+            List.filter_mapi (List.zip_exn saved_with_registries posts)
+              ~f:(fun i ((s, registry), post) ->
+                match Sched.segment_class s.SC.seg_kind with
+                | `Zeros | `Solo -> None
+                | `Normal ->
+                    Some
+                      {
+                        u_segment = Some i;
+                        u_saved = s.SC.seg_saved;
+                        u_registry = registry;
+                        u_opt = post;
+                      })
+          in
+          let digest_after =
+            String.concat ~sep:"+"
+              (List.map posts ~f:(fun post -> SC.digest (SC.canonicalize ~static_indices post)))
+          in
+          let segs = List.map saved_with_registries ~f:fst in
+          let form =
+            if List.is_empty prelude_saved then Fiss_saved segs
+            else Split_saved (prelude_saved, segs)
+          in
+          captured := Some (form, units, posts, digest_after);
+          gate ~digest_after posts;
+          posts
+  in
+  { ct_transform; ct_duplicate = duplicate; ct_captured = captured; ct_pristine = pristine }
+
 (** {2 The context driver (gh-ocannl-1754)} *)
 
 module Make (D : Driver) = struct
@@ -6844,207 +7042,6 @@ module Make (D : Driver) = struct
      read the transform's forms, not what codegen shipped (zero-only segments can be elided after
      the transform), so the callers keep their post-codegen check, on [routine.segments]. *)
   type gated_compile = Compiled of compiled | Duplicate of string | Failed of Outcome.failure
-
-  type candidate_transform_plan = {
-    ct_transform : LL.optimized -> LL.optimized list;
-    ct_duplicate : string option ref;
-    ct_captured : (form * unit_gen list * LL.optimized list * string) option ref;
-    ct_pristine : LL.optimize_ctx option ref;
-  }
-
-  let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indices ~base_opt ~canon
-      ~limits ~scatter_packets ~accum_prec ~is_gpu ~is_cpu ~provenance ~strict_replay ~candidate
-      spec : candidate_transform_plan =
-    let duplicate = ref None in
-    let gate ~digest_after opts =
-      if Option.exists seen ~f:(fun seen -> Hash_set.mem seen digest_after) then (
-        duplicate := Some digest_after;
-        (* Unwinds out of the backend's compile before codegen; the [duplicate] cell, not this
-           cause, is what the result reports. *)
-        raise
-          (Outcome.Cause_at
-             ( Outcome.Transform,
-               Outcome.Not_dispatched { origin = "dedup"; detail = candidate ^ " is a duplicate" }
-             )));
-      if not (dispatchable ~is_gpu opts) then (
-        Option.iter seen ~f:(fun seen -> Hash_set.add seen digest_after);
-        raise
-          (Outcome.Cause_at
-             ( Outcome.Transform,
-               Outcome.Not_dispatched
-                 {
-                   origin = not_dispatched_origin provenance;
-                   detail =
-                     Printf.sprintf
-                       "%s binds no hardware dimension (gh-ocannl-532), refused before codegen \
-                        (digest %s)"
-                       candidate (dshort digest_after);
-                 } )))
-    in
-    let rebase (fresh : LL.optimized) =
-      {
-        base_opt with
-        (* Record copies, not a table copy sharing [traced_array]s: the schedule writes through this
-           store, and no candidate's writes may reach the base or a sibling (gh-ocannl-1526). *)
-        LL.traced_store = LL.copy_traced_store base_opt.LL.traced_store;
-        LL.optimize_ctx = fresh.LL.optimize_ctx;
-      }
-    in
-    let preset_sched ?block_size ?(config_thresholds = false) opt =
-      segment_preset ?block_size
-        ~presets:(if config_thresholds then `Config else `Search)
-        ~is_gpu ~is_cpu ~limits opt
-    in
-    let captured = ref None in
-    let pristine = ref None in
-    let ct_transform =
-      match spec with
-      | Whole flavor ->
-          fun fresh ->
-            let opt = rebase fresh in
-            let sched, saved, registry =
-              match flavor with
-              | W_saved (saved, _) ->
-                  let sched, registry = SC.of_saved canon saved in
-                  (sched, saved, registry)
-              | W_preset { block_size } ->
-                  let sched = preset_sched ?block_size opt in
-                  let saved, registry = SC.to_saved (SC.base_registry canon) sched in
-                  (sched, saved, registry)
-              | W_sketch p ->
-                  let sched = sketch_schedule ~accum_prec ~p opt in
-                  let saved, registry = SC.to_saved (SC.base_registry canon) sched in
-                  (sched, saved, registry)
-            in
-            let opt' = Sched.apply_classified ~static_indices sched opt in
-            let digest_after = SC.digest (SC.canonicalize ~static_indices opt') in
-            captured :=
-              Some
-                ( Whole_saved saved,
-                  [ { u_segment = None; u_saved = saved; u_registry = registry; u_opt = opt' } ],
-                  [ opt' ],
-                  digest_after );
-            gate ~digest_after [ opt' ];
-            [ opt' ]
-      | Fiss flavor ->
-          fun fresh ->
-            if strict_replay then pristine := Some (LL.copy_optimize_ctx fresh.LL.optimize_ctx);
-            let opt = rebase fresh in
-            (* The split-reduce prelude (gh-ocannl-484 task 3) applies whole-routine BEFORE fission:
-               the partials edge it mints is what fission cuts at, giving the two passes separate
-               kernels and the event-chain synchronization the combine needs. *)
-            let split_prelude = function
-              | [] -> ([], [])
-              | sites ->
-                  let sched = split_reduce_prelude sites in
-                  let saved, _ = SC.to_saved (SC.base_registry canon) sched in
-                  (sched, saved)
-            in
-            let prelude, prelude_saved =
-              match flavor with
-              | F_preset _ | F_saved _ | F_sketch _ -> ([], [])
-              | F_split { sites; staff } -> split_prelude (sites @ staff)
-              | F_seeded plan | F_swap { plan; _ } | F_resplit { plan; _ } ->
-                  split_prelude plan.sp_split
-              | F_split_saved (psaved, _, _) ->
-                  let sched, _ = SC.of_saved canon psaved in
-                  (sched, psaved)
-            in
-            let opt = apply_before_fission ~static_indices prelude opt in
-            (* A replay cuts where its saved segments say ({!saved_fission_replay}); the sketch
-               candidates replay the segmentation their seeds were enumerated under the same way
-               ({!sketch_replay}). Neither the [arity_cuts] (finer) segmentation (gh-ocannl-574) nor
-               the zero fold (gh-ocannl-1175) reaches a replay: the sketches' recorded segmentation
-               was enumerated under both, and carries them as data. The preset flavors keep the
-               untuned pipeline's coarse cuts and separate zero, with the default pipeline's
-               placements (statement-crossing [Local]s promoted on GPU). *)
-            let segmentation, tuples =
-              match flavor with
-              | F_seeded plan ->
-                  (* The untuned compile's own replay, so the candidate is the step it ships, its
-                     fallback to the default segments included. *)
-                  let segmented, applied =
-                    seeded_replay ~scatter_packets ~limits ~accum_prec
-                      ~admit_narrow:plan.sp_admit_narrow ~static_indices plan.sp_segments opt
-                  in
-                  if Option.is_some plan.sp_segments && not applied then
-                    logf "%s: the plan's segments did not apply; compiled the default segments"
-                      candidate;
-                  segmented
-              | F_swap { plan; entries; staff } ->
-                  (* gh-ocannl-1664: the same replay of the swapped plan, without its fallback: a
-                     swap that does not apply is this single's decline. *)
-                  fst
-                    (seeded_replay ~fallback:false ~scatter_packets ~limits ~accum_prec
-                       ~admit_narrow:plan.sp_admit_narrow ~static_indices
-                       (seeded_swap plan (entries @ staff)).sp_segments opt)
-              | F_resplit { plan; _ } ->
-                  (* gh-ocannl-1697: the re-derived plan's replay, likewise without the fallback. *)
-                  fst
-                    (seeded_replay ~fallback:false ~scatter_packets ~limits ~accum_prec
-                       ~admit_narrow:plan.sp_admit_narrow ~static_indices plan.sp_segments opt)
-              | F_preset { block_size; privatize; config_thresholds } ->
-                  let preset seg =
-                    let sched = preset_sched ?block_size ~config_thresholds seg in
-                    if privatize then (
-                      (* gh-ocannl-1438: what the extension dropped reaches the search's report. *)
-                      let sched, drops =
-                        privatize_extension ~accum_prec ~static_indices sched seg
-                      in
-                      on_privatize_drops drops;
-                      sched)
-                    else sched
-                  in
-                  tuner_fission ~scatter_packets ~is_gpu ~limits ~preset ~static_indices opt
-              | F_split _ ->
-                  tuner_fission ~scatter_packets ~is_gpu ~limits
-                    ~preset:(fun seg -> preset_sched seg)
-                    ~static_indices opt
-              | F_sketch { plan; entries; staff; _ } ->
-                  let plan, schedule =
-                    sketch_replay ~static_indices
-                      ~sketch:(fun p seg -> sketch_schedule ~accum_prec ~p seg)
-                      plan (entries @ staff)
-                  in
-                  tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
-                    ~preset:(fun seg -> preset_sched seg)
-                    ~static_indices opt
-              | F_saved (saved, _) | F_split_saved (_, saved, _) ->
-                  let plan, schedule = saved_fission_replay ~static_indices saved in
-                  tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
-                    ~preset:(fun _ -> [])
-                    ~static_indices opt
-            in
-            let saved_with_registries = SC.save_segments ~static_indices segmentation tuples in
-            let posts = List.map tuples ~f:(fun (_, _, _, post) -> post) in
-            let units =
-              List.filter_mapi (List.zip_exn saved_with_registries posts)
-                ~f:(fun i ((s, registry), post) ->
-                  match Sched.segment_class s.SC.seg_kind with
-                  | `Zeros | `Solo -> None
-                  | `Normal ->
-                      Some
-                        {
-                          u_segment = Some i;
-                          u_saved = s.SC.seg_saved;
-                          u_registry = registry;
-                          u_opt = post;
-                        })
-            in
-            let digest_after =
-              String.concat ~sep:"+"
-                (List.map posts ~f:(fun post -> SC.digest (SC.canonicalize ~static_indices post)))
-            in
-            let segs = List.map saved_with_registries ~f:fst in
-            let form =
-              if List.is_empty prelude_saved then Fiss_saved segs
-              else Split_saved (prelude_saved, segs)
-            in
-            captured := Some (form, units, posts, digest_after);
-            gate ~digest_after posts;
-            posts
-    in
-    { ct_transform; ct_duplicate = duplicate; ct_captured = captured; ct_pristine = pristine }
 
   let compile_candidate_gated ?name ?label ?seen ?(on_privatize_drops = fun _ -> ())
       ?(keep_code = fun (_ : D.code) -> ()) ?lowering ~static_indices ~base_opt ~canon ~limits
