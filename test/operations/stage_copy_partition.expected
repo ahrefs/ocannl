@@ -71,7 +71,13 @@ residency: clearing CDNA mp_warp_size falls back to 32 and drops 64 -> 46: true
 transactions: CDNA prices its 64-lane wavefront, as with 64 stated as the shuffle width: true
 transactions: the 64-lane count of the strided rows exceeds the same record's at 32 lanes: true
 transactions: devices disagreeing on the wavefront (gfx1102 + gfx90a) keep the shuffle width: true
+transactions: unclassified wave32 beside CDNA (gfx1030 + gfx90a) keeps the shuffle width: true
+transactions: a device missing its warp size beside CDNA keeps the shuffle width: true
+transactions: unclassified wave64 alone (gfx803) prices its 64-lane wavefront: true
 transactions: without a shuffle width nothing is counted, whatever the residency states: true
+model_explain: CDNA txn columns count 64-lane wavefront with transaction_rate=None: true
+model_explain: gfx1030 + gfx90a txn columns fall back to 32-lane shuffle width: true
+model_explain: without a shuffle width txn columns count nothing: true
 residency: tuf outproj b8 64x64x32 emits only the padded leaf: true
 residency: tuf outproj b256 64x64x32 emits padded then nopad sibling: true
 residency: rog outproj b256 32x32x128 emits padded then nopad sibling: true

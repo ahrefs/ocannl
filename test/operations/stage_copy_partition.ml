@@ -687,15 +687,22 @@ let () =
   p "residency: HIP unknown arch and mismatched warp size fail closed to None"
     (Option.is_none (BI.hip_device_workgroup_residency hip_unknown)
     && Option.is_none (BI.hip_device_workgroup_residency hip_wrong_wave));
+  let hip_limits_of devices =
+    {
+      tuf_limits with
+      workgroup_residency = BI.hip_workgroup_residency_of_devices devices;
+      device_wavefronts = BI.hip_device_wavefronts_of_devices devices;
+      simdgroup_width = Some 32;
+    }
+  in
   let hip_gfx10_cdna = BI.hip_workgroup_residency_of_devices [ hip_gfx1030; hip_gfx90a ] in
+  let hip_gfx10_cdna_limits = hip_limits_of [ hip_gfx1030; hip_gfx90a ] in
   p "residency: mixed HIP gfx1030+gfx90a excludes gfx1030 and retains only gfx90a CU tuple"
     (match hip_gfx10_cdna with
     | [ m ] -> m.mp_count = 104 && m.mp_workgroup_memory_bytes = 65536
     | _ -> false);
   let hip_rdna_cdna = BI.hip_workgroup_residency_of_devices [ hip_gfx1102; hip_gfx90a ] in
-  let hip_rdna_cdna_limits =
-    { tuf_limits with workgroup_residency = hip_rdna_cdna; simdgroup_width = Some 32 }
-  in
+  let hip_rdna_cdna_limits = hip_limits_of [ hip_gfx1102; hip_gfx90a ] in
   p "residency: mixed HIP gfx1102+gfx90a keeps two coherent WGP and CU tuples"
     (List.length hip_rdna_cdna = 2
     && List.exists hip_rdna_cdna ~f:(fun m ->
@@ -710,13 +717,11 @@ let () =
     (drops ~limits:hip_rdna_cdna_limits ~grid_blocks:200 ~wg_threads:256 ~unpadded_bytes:16384
        ~padded_bytes:17920);
   (* Per-device wave64 rounding on CDNA even when backend simdgroup_width is 32. *)
-  let cdna_limits =
-    {
-      tuf_limits with
-      workgroup_residency = BI.hip_workgroup_residency_of_devices [ hip_gfx90a ];
-      simdgroup_width = Some 32;
-    }
+  let cdna_limits = hip_limits_of [ hip_gfx90a ] in
+  let hip_missing_wave_cdna_limits =
+    hip_limits_of [ { hip_gfx1030 with hip_warp_size = 0 }; hip_gfx90a ]
   in
+  let hip_unclassified_wave64_limits = hip_limits_of [ hip_unknown ] in
   let cdna_without_mp_warp =
     {
       cdna_limits with
@@ -731,8 +736,9 @@ let () =
   p "residency: clearing CDNA mp_warp_size falls back to 32 and drops 64 -> 46"
     (drops ~limits:cdna_without_mp_warp ~grid_blocks:8192 ~wg_threads:32 ~unpadded_bytes:1024
        ~padded_bytes:1408);
-  (* gh-ocannl-2567: the ranking score's memory-transaction count takes a block's lanes in the
-     residency's wavefront, not in the shuffle width. Each of 64 lanes sums its own row of [x] at
+  (* gh-ocannl-2567 / gh-ocannl-2864: the ranking score's memory-transaction count takes a block's
+     lanes in the queried devices' common wavefront ([device_wavefronts]), not in the shuffle width
+     and not filtered by residency classification. Each of 64 lanes sums its own row of [x] at
      stride 2 over a 64-step serial loop: a 64-lane group's footprint over that loop is 16 KiB, past
      the 8 KiB the count takes as one footprint (a 32-lane group's is 8 KiB), so read in 64-lane
      groups every step counts on its own and the excess grows. Nothing else in the score reads the
@@ -762,26 +768,86 @@ let () =
   (* Both legs present and equal: a missing compute leg fails rather than ties. *)
   let same_legs c1 c2 = match (c1, c2) with Some a, Some b -> Float.equal a b | _ -> false in
   let same l1 l2 = same_legs (compute_leg l1) (compute_leg l2) in
-  let cdna_at_32 =
-    {
-      cdna_limits with
-      workgroup_residency =
-        List.map cdna_limits.workgroup_residency ~f:(fun m -> { m with mp_warp_size = Some 32 });
-    }
-  in
+  (* Unambiguously 32-lane reference: empty [device_wavefronts] and empty [workgroup_residency] so
+     it prices at [simdgroup_width = Some 32] regardless of which field a mutant reads. *)
+  let shuffle_32_limits = { cdna_limits with workgroup_residency = []; device_wavefronts = [] } in
   p "transactions: CDNA prices its 64-lane wavefront, as with 64 stated as the shuffle width"
     (same cdna_limits { cdna_limits with simdgroup_width = Some 64 });
   p "transactions: the 64-lane count of the strided rows exceeds the same record's at 32 lanes"
-    (match (compute_leg cdna_limits, compute_leg cdna_at_32) with
+    (match (compute_leg cdna_limits, compute_leg shuffle_32_limits) with
     | Some c64, Some c32 -> Float.(c64 > c32)
     | _ -> false);
   p "transactions: devices disagreeing on the wavefront (gfx1102 + gfx90a) keep the shuffle width"
-    (same hip_rdna_cdna_limits cdna_at_32);
+    (same hip_rdna_cdna_limits shuffle_32_limits);
+  p "transactions: unclassified wave32 beside CDNA (gfx1030 + gfx90a) keeps the shuffle width"
+    (same hip_gfx10_cdna_limits shuffle_32_limits);
+  p "transactions: a device missing its warp size beside CDNA keeps the shuffle width"
+    (same hip_missing_wave_cdna_limits shuffle_32_limits);
+  p "transactions: unclassified wave64 alone (gfx803) prices its 64-lane wavefront"
+    (same hip_unclassified_wave64_limits cdna_limits);
   p "transactions: without a shuffle width nothing is counted, whatever the residency states"
     (same_legs
        (compute_leg { cdna_limits with simdgroup_width = None })
        (compute_leg ~rate:None cdna_limits));
   let cell idx = Float.of_int (1 + (Array.fold idx ~init:0 ~f:( + ) % 7)) *. 0.125 in
+  (* gh-ocannl-2864: [Autotune.model_explain] counts [txn]/[txn64]/[txn128] through the same
+     [pricing_wavefront] even when [transaction_rate = None]. A 63-step stride-2 serial reduction
+     (fixed index 0 on the trailing 2-wide axis keeps [k] out of contiguous run-folding; 63 is not a
+     multiple of [simdgroup_width] so [default_gpu] keeps [k] serial) over 64-lane workgroups gives
+     64 * 63 * 4 B = 16128 B (> 8 KiB) at wave64 vs 32 * 63 * 4 B = 8064 B (<= 8 KiB) at wave32. *)
+  let tx_ex_x =
+    NTDSL.init ~l:"scp_ex_wave_x" ~prec:Ir.Ops.single ~b:[ 16 ] ~o:[ 64; 63; 2 ] ~f:cell ()
+  in
+  let%op tx_ex_d = tx_ex_x ++ "...|w, k, 0 => ...|w" in
+  Train.set_materialized tx_ex_d.Tensor.value;
+  let explain_txns ~tag limits =
+    let limits =
+      { limits with BI.peak_flops = Some 1e12; issue_rate = Some 1e12; transaction_rate = None }
+    in
+    let target =
+      { (Ll_test.cuda_model_target ~limits ()) with mt_facts = Context.backend_facts_of_name "hip" }
+    in
+    let rows =
+      (Autotune.model_explain ~name:("scp_ex_wave_" ^ tag) ~target (Context.cpu ())
+         (Train.forward tx_ex_d) Ir.Indexing.Empty)
+        .Autotune.x_routine
+    in
+    let sum_opt xs =
+      List.fold xs ~init:(Some 0.) ~f:(fun acc x -> Option.map2 acc x ~f:Float.( + ))
+    in
+    List.find_map rows ~f:(fun (_, (ex : Autotune.explain)) ->
+        match ex.ex_kernels with
+        | Some (_ :: _ as ks) ->
+            let txn = List.fold ks ~init:0. ~f:(fun acc k -> acc +. k.ek_transactions) in
+            let txn_s s =
+              sum_opt
+                (List.map ks ~f:(fun k ->
+                     List.Assoc.find k.ek_transactions_by_sector s ~equal:Int.equal))
+            in
+            Some (txn, txn_s 64, txn_s 128)
+        | _ -> None)
+  in
+  let ex_cdna = explain_txns ~tag:"cdna" cdna_limits in
+  let ex_32 = explain_txns ~tag:"w32" shuffle_32_limits in
+  let ex_gfx10_cdna = explain_txns ~tag:"gfx10_cdna" hip_gfx10_cdna_limits in
+  let ex_no_simd = explain_txns ~tag:"no_simd" { cdna_limits with simdgroup_width = None } in
+  let same_explain a b =
+    match (a, b) with
+    | Some (t1, s64_1, s128_1), Some (t2, s64_2, s128_2) ->
+        Float.equal t1 t2
+        && Option.equal Float.equal s64_1 s64_2
+        && Option.equal Float.equal s128_1 s128_2
+    | _ -> false
+  in
+  p "model_explain: CDNA txn columns count 64-lane wavefront with transaction_rate=None"
+    (match (ex_cdna, ex_32) with
+    | Some (t64, Some t64_64, Some t64_128), Some (t32, Some t32_64, Some t32_128) ->
+        Float.(t64 > t32 && t64_64 > t32_64 && t64_128 > t32_128)
+    | _ -> false);
+  p "model_explain: gfx1030 + gfx90a txn columns fall back to 32-lane shuffle width"
+    (same_explain ex_gfx10_cdna ex_32);
+  p "model_explain: without a shuffle width txn columns count nothing"
+    (match ex_no_simd with Some (t, None, None) -> Float.equal t 0. | _ -> false);
   let outproj_opt ~name ~nb =
     let w = NTDSL.init ~l:(name ^ "_w") ~prec:Ir.Ops.single ~o:[ 256 ] ~i:[ 8; 32 ] ~f:cell () in
     let x =

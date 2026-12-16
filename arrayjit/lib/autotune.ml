@@ -3112,21 +3112,22 @@ type kernel_legs = {
           otherwise. *)
 }
 
-(* gh-ocannl-2567: the lane group the memory-transaction count takes a global access's lanes in --
-   the hardware wavefront, which can be wider than the codegen's shuffle width [simdgroup_width]:
-   HIP states 32 there on a wave64 CDNA part too, since its shuffles pass an explicit width of 32
-   and reduce each half of the wavefront on its own, so [validate_segments_for_model] keeps reading
-   [simdgroup_width]. The wavefront is the residency's per-device [mp_warp_size], the width
-   [Backend_intf.resident_blocks_per_mp] rounds by, where every residency entry states the same one;
-   otherwise (no residency, an entry stating none, devices that disagree) the shuffle width. A
-   device whose residency the backend leaves unclassified (HIP's gfx10) states no entry, so it
-   cannot disagree: the count sees the devices residency sees. [None] where the backend renders no
-   shuffles (the C backends): no lane groups to count. *)
+(* gh-ocannl-2567 / gh-ocannl-2864: the lane group the memory-transaction count takes a global
+   access's lanes in -- the hardware wavefront, which can be wider than the codegen's shuffle width
+   [simdgroup_width]: HIP states 32 there on a wave64 CDNA part too, since its shuffles pass an
+   explicit width of 32 and reduce each half of the wavefront on its own, so
+   [validate_segments_for_model] keeps reading [simdgroup_width]. The wavefront is read from
+   [device_wavefronts] (every queried device's warp size, whether or not its LDS residency is
+   classified): one common positive width when all queried devices agree, otherwise (no queried
+   widths, a missing width, or devices that disagree, such as an unclassified wave32 gfx10 beside a
+   wave64 CDNA part) the shuffle width. Residency ([Backend_intf.resident_blocks_per_mp]) keeps
+   rounding by its own [mp_warp_size]. [None] where the backend renders no shuffles (the C
+   backends): no lane groups to count. *)
 let pricing_wavefront ~(limits : Ir.Backend_intf.hardware_limits) =
   Option.map limits.simdgroup_width ~f:(fun simd ->
       match
         List.dedup_and_sort ~compare:(Option.compare Int.compare)
-          (List.map limits.workgroup_residency ~f:(fun r -> r.Ir.Backend_intf.mp_warp_size))
+          (Ir.Backend_intf.untimed_limits limits).wavefronts
       with
       | [ Some w ] when w > 0 -> w
       | _ -> simd)

@@ -334,9 +334,10 @@ type mp_residency_limits = {
 [@@deriving compare, sexp_of]
 (** Physical per-multiprocessor (SM / WGP / CU) workgroup-residency geometry (gh-ocannl-2518): the
     multiprocessor count, resident thread slots per multiprocessor, optional hardware
-    blocks-per-multiprocessor cap, optional physical warp/wavefront width (falling back to
-    [simdgroup_width] when omitted; also the lane group the ranking score's memory-transaction count
-    takes, gh-ocannl-2567), shared-memory capacity per multiprocessor in bytes, and per-block
+    blocks-per-multiprocessor cap, optional physical warp/wavefront width for rounding resident
+    workgroups (falling back to [simdgroup_width] when omitted; transaction pricing reads
+    {!field-hardware_limits.device_wavefronts} independently of residency classification,
+    gh-ocannl-2864), shared-memory capacity per multiprocessor in bytes, and per-block
     driver/hardware shared-memory reservation in bytes (CUDA [reserved_shared_memory_per_block], 0
     on HIP), all in the same hardware unit (SM on CUDA, WGP on RDNA3/4 wave32 HIP, CU on CDNA wave64
     HIP). Distinct from the [Untimed] cost-model advisories ([multiprocessors],
@@ -397,6 +398,19 @@ let hip_workgroup_residency_of_devices (devices : hip_device_residency_query lis
     mp_residency_limits list =
   List.filter_map devices ~f:hip_device_workgroup_residency
   |> List.dedup_and_sort ~compare:compare_mp_residency_limits
+
+(** Normalize raw per-device warp/wavefront widths into the deduplicated list stored in
+    {!field-hardware_limits.device_wavefronts} (gh-ocannl-2864). Non-positive values are preserved
+    as [None] rather than dropped so a device missing its width beside a known device still prevents
+    assuming a single common wavefront. *)
+let device_wavefronts_of_warp_sizes (warp_sizes : int list) : int option list =
+  List.map warp_sizes ~f:(fun w -> if w > 0 then Some w else None)
+  |> List.dedup_and_sort ~compare:(Option.compare Int.compare)
+
+(** Per-device wavefronts across every queried HIP device, whether or not
+    {!hip_device_workgroup_residency} classifies its LDS residency unit (gh-ocannl-2864). *)
+let hip_device_wavefronts_of_devices (devices : hip_device_residency_query list) : int option list =
+  device_wavefronts_of_warp_sizes (List.map devices ~f:(fun q -> q.hip_warp_size))
 
 (* gh-ocannl-2516 / gh-ocannl-2518: concurrent resident workgroups per multiprocessor under physical
    shared-memory, thread-slot, and block-slot caps. Charges [mp_workgroup_memory_reserve_bytes] per
@@ -643,13 +657,26 @@ type hardware_limits = {
       (** [Untimed]: how many excess 32-byte memory sectors a device serves per second -- the rate
           of the ranking score's memory-transaction term (gh-ocannl-1600,
           {!Ir.Cost_model.memory_transactions}): per launch block (its lane groups of wavefront
-          lanes, gh-ocannl-2567, sharing what L1 serves), the sectors a global access touches beyond
-          the compact count for the same distinct bytes, at the access's own context fill, added to
-          the compute leg. What orders a layout whose lanes read contiguous cells against a twin
-          whose lanes stride. A FITTED constant ([benchmarks/gh1600_txn_fit.py]), per device class.
-          Overridable by config [model_transaction_rate]; [None] where unmeasured, which adds no
-          term and keeps the coalesced layouts out of [model_default]'s candidate set. Same readers
-          and same cache identity as {!field-cache_capacity_bytes}. *)
+          lanes, gh-ocannl-2567, gh-ocannl-2864, sharing what L1 serves), the sectors a global
+          access touches beyond the compact count for the same distinct bytes, at the access's own
+          context fill, added to the compute leg. What orders a layout whose lanes read contiguous
+          cells against a twin whose lanes stride. A FITTED constant
+          ([benchmarks/gh1600_txn_fit.py]), per device class. Overridable by config
+          [model_transaction_rate]; [None] where unmeasured, which adds no term and keeps the
+          coalesced layouts out of [model_default]'s candidate set. Same readers and same cache
+          identity as {!field-cache_capacity_bytes}. *)
+  device_wavefronts : int option list; [@sexp.list]
+      (** [Untimed] (see {!limits_key}): the deduplicated physical warp/wavefront width of every
+          queried device ([Some w] when positive, [None] when a queried device reports no positive
+          width), carried independently of whether {!field-workgroup_residency} classifies the
+          device's LDS residency unit (gh-ocannl-2864). Read only by [Autotune.pricing_wavefront]
+          (through {!untimed_limits}) for the ranking score's memory-transaction count and
+          [Autotune.model_explain]'s transaction columns: one common positive width across all
+          queried devices is used, falling back to {!field-simdgroup_width} when devices disagree,
+          any width is missing, or no device width was queried (Metal, CPU, synthetic limits).
+          Residency rounding in {!resident_blocks_per_mp} keeps reading
+          {!field-mp_residency_limits.mp_warp_size}. Omitted from the sexp when [[]], so
+          schedule-cache keys are unchanged. *)
   workgroup_bytes_per_multiprocessor : int option; [@sexp.option]
       (** [Untimed]: the workgroup-shared memory one multiprocessor (SM / WGP) holds for all its
           resident blocks -- the capacity of the ranking score's occupancy factor (gh-ocannl-1600,
@@ -778,8 +805,9 @@ type hardware_limits = {
           backends). The default GPU schedule retypes a cooperative lane reduction only at a
           multiple of this width, at most [lane_all_reduce_simdgroups] of them (gh-ocannl-1124,
           gh-ocannl-1168). Not the hardware wavefront: the memory-transaction count
-          ({!field-transaction_rate}) groups lanes by {!field-workgroup_residency}'s per-device
-          [mp_warp_size] where its entries agree, by this width otherwise (gh-ocannl-2567,
+          ({!field-transaction_rate}) groups lanes by {!field-device_wavefronts} where every queried
+          device agrees on one positive width, by this width otherwise (disagreement, a missing
+          device width, or none queried; gh-ocannl-2567, gh-ocannl-2864,
           [Autotune.pricing_wavefront]), and counts nothing where this is [None]. *)
   lane_scalar_recompute_cheap : bool;
       (** Device economics (gh-ocannl-1124): whether scalar work every lane of a lane geometry
@@ -1256,6 +1284,7 @@ let no_hardware_limits =
     fill_threads = None;
     fill_chains = None;
     transaction_rate = None;
+    device_wavefronts = [];
     workgroup_bytes_per_multiprocessor = None;
     staged_copy_rate = None;
     staged_idle_rate = None;
@@ -1615,6 +1644,7 @@ let limits_key
        fill_threads = _;
        fill_chains = _;
        transaction_rate = _;
+       device_wavefronts = _;
        workgroup_bytes_per_multiprocessor = _;
        staged_copy_rate = _;
        staged_idle_rate = _;
@@ -1668,6 +1698,7 @@ type untimed_limits = {
   saturation_threads : int option;  (** {!field-hardware_limits.fill_threads}. *)
   chain_cap : int option;  (** {!field-hardware_limits.fill_chains}. *)
   sector_rate : float option;  (** {!field-hardware_limits.transaction_rate}. *)
+  wavefronts : int option list;  (** {!field-hardware_limits.device_wavefronts}. *)
   workgroup_capacity : int option;
       (** {!field-hardware_limits.workgroup_bytes_per_multiprocessor}. *)
   copy_rate : float option;  (** {!field-hardware_limits.staged_copy_rate}. *)
@@ -1692,6 +1723,7 @@ let untimed_limits (l : hardware_limits) : untimed_limits =
     saturation_threads = l.fill_threads;
     chain_cap = l.fill_chains;
     sector_rate = l.transaction_rate;
+    wavefronts = l.device_wavefronts;
     workgroup_capacity = l.workgroup_bytes_per_multiprocessor;
     copy_rate = l.staged_copy_rate;
     idle_rate = l.staged_idle_rate;
