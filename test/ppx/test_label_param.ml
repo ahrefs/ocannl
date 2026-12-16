@@ -36,7 +36,14 @@ let%op late_layer ~label x = { ll_w } * x
 let%op late_opt ?label x = x + 1.0
 let%op late_default ?(label = [ "dflt" ]) x = x + 1.0
 let%op late_after x ~label = relu x
-let label (t : Tensor.t) = t.value.label
+let%op late_literal x = [ 1.; 2. ]
+
+let label (t : Tensor.t) =
+  match Ir.Tnode.Label.sexp_of_t t.value.label with
+  | Base.Sexp.List xs ->
+      List.map (function Base.Sexp.Atom s -> s | _ -> failwith "unexpected label sexp") xs
+  | _ -> failwith "unexpected label sexp"
+
 let show what l = Stdio.printf "%s: [%s]\n" what (String.concat "; " l)
 
 let declared (t : Tensor.t) name =
@@ -95,7 +102,9 @@ let () =
   claim "?(label = ...) omitted" (late_default x) ([ "+"; "late_default"; "dflt" ] @ lx);
   claim "?(label = ...) given" (late_default ~label:[ "G" ] x) ([ "+"; "late_default"; "G" ] @ lx);
   claim "~label after the tensor" (late_after x ~label:[ "A" ])
-    (([ "relu"; "late_after" ] @ lx) @ [ "A" ])
+    (([ "relu"; "late_after" ] @ lx) @ [ "A" ]);
+  claim "without (): numeric literal inherits parameter label" (late_literal x)
+    ([ "1,2"; "late_literal" ] @ lx)
 
 (* gh-ocannl-2175: a type constraint preserves translation and the result label. *)
 let%op constrained_relu x = (relu x : Tensor.t)

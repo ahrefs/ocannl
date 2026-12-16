@@ -374,7 +374,7 @@ files.
   (`Indexing.in_symbol_ident_namespace`: `i<digits>` alone or behind `_`, so a pool-chunked Grid
   loop's `i<n>_chunk` / `_lo` / `_hi` too) and the renderers' `C_syntax.fixed_temporaries`
   (`new_set_v`, `new_set_local_v`, `vec_result`) in `get_code_ident`; the minter's own `n<id>`
-  namespace (`Tnode.in_id_ident_namespace`, also after a namespace's `__`) and, under the `_grad`
+  namespace (reserved inside `Tnode.Ident_minter`, also after a namespace's `__`) and, under the `_grad`
   separator, a non-gradient `x_grad` beside a gradient of `x`, in `Low_level.get_ident_within_code`
   itself, so `.ll` dumps cannot show two nodes one name either. Before, each failed to compile:
   "redefinition of parameter" for the node names, "subscripted value is not an array" for the

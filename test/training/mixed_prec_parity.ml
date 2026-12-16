@@ -42,8 +42,9 @@ let make_model () =
   f
 
 let find_param root name =
-  List.find_exn (Set.to_list root.Tensor.params) ~f:(fun t ->
-      String.equal (Tn.label_name t.Tensor.value) name)
+  Test_utils.Node_lookup.find_by_name_exn
+    ~tnode:(fun t -> t.Tensor.value)
+    (Set.to_list root.Tensor.params) name
 
 (* The cast twin is the (unique, in this model) direct consumer of a master parameter. *)
 let find_consumer root master =

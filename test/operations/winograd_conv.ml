@@ -351,7 +351,7 @@ let () =
     let ctx = Train.update_once (Context.auto ()) loss in
     let grads =
       List.map params ~f:(fun p ->
-          ( Tn.label_name p.Tensor.value,
+          ( Test_utils.Node_lookup.stable_name p.Tensor.value,
             Context.get_values ctx (Option.value_exn ~here:[%here] p.Tensor.diff).Tensor.grad ))
     in
     let loss_value = (Context.get_values ctx loss.Tensor.value).(0) in

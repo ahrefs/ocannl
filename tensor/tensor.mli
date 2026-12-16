@@ -196,6 +196,7 @@ val binop :
   op_asn:(t:t -> t1:t -> t2:t -> projections:projections -> comp) ->
   grad_asn:(t:t -> g:tn -> t1:t -> t2:t -> projections:projections -> comp) ->
   ?grad_spec:grad_spec ->
+  ?node_label:Ir.Tnode.Label.t ->
   t ->
   t ->
   op_fun
@@ -220,6 +221,7 @@ val unop :
   op_asn:(t:t -> t1:t -> projections:projections -> comp) ->
   grad_asn:(t:t -> g:tn -> t1:t -> projections:projections -> comp) ->
   ?grad_spec:grad_spec ->
+  ?node_label:Ir.Tnode.Label.t ->
   t ->
   op_fun
 (** See {!binop} -- same comments apply. A [Shape.Uint4x32_to_prec transpose_op] converts to the
@@ -231,6 +233,7 @@ val ternop :
   op_asn:(t:t -> t1:t -> t2:t -> t3:t -> projections:projections -> comp) ->
   grad_asn:(t:t -> g:tn -> t1:t -> t2:t -> t3:t -> projections:projections -> comp) ->
   ?grad_spec:grad_spec ->
+  ?node_label:Ir.Tnode.Label.t ->
   t ->
   t ->
   t ->
@@ -245,6 +248,7 @@ val blockop :
   op_asn:(t:t -> projections:projections -> comp) ->
   grad_asn:(t:t -> g:tn -> projections:projections -> comp) ->
   ?grad_spec:grad_spec ->
+  ?node_label:Ir.Tnode.Label.t ->
   t array ->
   op_fun
 (** Like {!binop}, but uses block/concatenation shape logic over an array of RHS tensors.
@@ -252,7 +256,11 @@ val blockop :
     ({!Shape.einsum_spec}). *)
 
 val term :
-  ?init_data:Ir.Assignments.init_data -> ?fetch_op:fetch_op -> ?grad_spec:grad_spec -> op_fun
+  ?init_data:Ir.Assignments.init_data ->
+  ?fetch_op:fetch_op ->
+  ?grad_spec:grad_spec ->
+  ?node_label:Ir.Tnode.Label.t ->
+  op_fun
 (** A terminal: a constant, a parameter, an input of the model. The semantics of shape specification
     is the same as in {!Shape.make}, and by default the shape will be inferred. At most one of
     [init_data] or [fetch_op] should be provided. If [init_data] is provided, it is used to
@@ -274,17 +282,30 @@ val term :
     comes from [fetch_op] is re-established by every forward run, so an optimized input should be
     data-backed ([init_data]) or a parameter. *)
 
-val number : ?label:string list -> ?axis_basis:string -> ?grad_spec:grad_spec -> float -> t
+val number :
+  ?label:string list ->
+  ?node_label:Ir.Tnode.Label.t ->
+  ?axis_basis:string ->
+  ?grad_spec:grad_spec ->
+  float ->
+  t
 (** A number: a tensor with a single axis of one dimension, initialized to the given value.
     [axis_basis] sets the dimension basis (semantic annotation) of that axis. [grad_spec] is by
     default [Prohibit_grad]. *)
 
-val bits : ?label:string list -> ?axis_basis:string -> ?grad_spec:grad_spec -> int64 -> t
+val bits :
+  ?label:string list ->
+  ?node_label:Ir.Tnode.Label.t ->
+  ?axis_basis:string ->
+  ?grad_spec:grad_spec ->
+  int64 ->
+  t
 (** A number with exact bit representation: a tensor with a single axis of one dimension,
     initialized to the given int64 value. Useful for initializing uint4x32 tensors where exact bit
     patterns matter. [grad_spec] is by default [Prohibit_grad]. *)
 
-val ndarray : ?prec:Ir.Ops.prec -> ?grad_spec:grad_spec -> float array -> op_fun
+val ndarray :
+  ?prec:Ir.Ops.prec -> ?grad_spec:grad_spec -> ?node_label:Ir.Tnode.Label.t -> float array -> op_fun
 (** A tensor with an explicit shape, initialized to the given values. Omitted shape rows default to
     no axes. [prec] fixes the value precision at construction, including for data-backed literals
     above [limit_constant_fill_size]. When omitted, small literals follow precision inference and

@@ -533,7 +533,7 @@ let () =
         [ (x.Tensor.value, nd); (z.Tensor.value, arena_nd 10.); (w.Tensor.value, nd_w) ]
         ~f:(fun (tn, nd) ->
           Verdict.within
-            ~what_ran:(label ^ " " ^ Ir.Tnode.label_name tn)
+            ~what_ran:(label ^ " " ^ Test_utils.Node_lookup.stable_name tn)
             "failed device-copy append preserves every existing pool-mate"
             (Context.get_values destination tn)
             (Ir.Ndarray.retrieve_flat_values nd)

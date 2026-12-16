@@ -23,6 +23,12 @@ let%op letop_outer_scope ~n () =
   n + other
 [@@ocannl.no_scheme]
 
+let has_label_component name (t : Tensor.t) =
+  match Ir.Tnode.Label.sexp_of_t t.Tensor.value.label with
+  | Base.Sexp.List xs ->
+      List.exists (function Base.Sexp.Atom s -> String.equal s name | _ -> false) xs
+  | _ -> false
+
 let () =
   let choose = under_try () in
   p "try body parameter is shared" (choose false == choose false);
@@ -32,14 +38,14 @@ let () =
   p "lazy parameter is shared" (Lazy.force (t ()) == Lazy.force (t ()));
   let wrapped = under_constructor () in
   p "constructor contains a tensor"
-    (match wrapped with Some t -> List.mem "wrapped" t.Tensor.value.label | None -> false);
+    (match wrapped with Some t -> has_label_component "wrapped" t | None -> false);
   p "variant contains a tensor"
-    (match under_variant () with `Tensor t -> List.mem "tagged" t.Tensor.value.label);
-  p "let operators construct a tensor" (List.mem "under_letop" (under_letop ()).Tensor.value.label)
+    (match under_variant () with `Tensor t -> has_label_component "tagged" t);
+  p "let operators construct a tensor" (has_label_component "under_letop" (under_letop ()))
 
 let () =
   p "let operator right-hand sides retain outer scope"
-    (List.mem "letop_outer_scope" (letop_outer_scope ~n:3 ()).Tensor.value.label)
+    (has_label_component "letop_outer_scope" (letop_outer_scope ~n:3 ()))
 
 (* A binding operator's body is an implicit callback: captures belong to each invocation. *)
 let capture_callbacks xs =
@@ -68,7 +74,7 @@ let%op labelled_letop () =
   h
 [@@ocannl.no_scheme]
 
-let named name (t : Tensor.t) = List.mem name t.value.label
+let named name (t : Tensor.t) = has_label_component name t
 
 let () =
   p "constructor tuple payload expands both fields"

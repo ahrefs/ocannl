@@ -6,12 +6,13 @@
     debug name IS that code name: a label two nodes of one routine share becomes [n<id>_<label>],
     and with [output_debug_files_in_build_directory] the [.cd]/[.ll] printers mint names the C
     emitter never asks for. [batch_norm_running] found its owner's [running_mean_parallel] by debug
-    name and raised [Not_found_s] once debug files were on (gh-ocannl-1552). A node is found by
-    [Tnode.label_name], the name its label spells, which no renderer changes. The same holds for a
-    name the library stores rather than shows -- a tensor label ([Parallel.shard_along]'s shards), a
-    block comment that lands in generated code ([Train.forward]), an ndarray's debug description, a
-    shape-constraint origin: those take [label_name] too, so they do not depend on what a renderer
-    minted first. This scan refuses a debug name used any other way than the closed list below.
+    name and raised [Not_found_s] once debug files were on (gh-ocannl-1552). A test finds a node
+    through [Test_utils.Node_lookup] (which renders {!Ir.Tnode.pp_label_name}, stable across
+    minting). The same holds for a name the library stores rather than shows -- a tensor label
+    ([Parallel.shard_along]'s shards), a block comment that lands in generated code
+    ([Train.forward]), an ndarray's debug description, a shape-constraint origin: those render
+    {!Ir.Tnode.pp_label_name} too, so they do not depend on what a renderer minted first. This scan
+    refuses a debug name used any other way than the closed list below.
 
     {1 What it reads}
 
@@ -87,9 +88,8 @@
     - Flow beyond the positions above: a message raised through [failwith] and caught, or a needle
       check written as a [List.find] predicate, is accepted. The rule is "the debug name reaches
       display or a claim about rendered text", not a data-flow proof.
-    - [Tnode.get_debug_name] (a pure function of an id and a label, no node), a record field named
-      [debug_name] ([Shape.t]'s, spelled from the label when the shape is made), a [~debug_name:]
-      argument label, string literals and comments.
+    - A record field named [debug_name] ([Shape.t]'s, spelled from the label when the shape is
+      made), a [~debug_name:] argument label, string literals and comments.
     - Exception constructors the source redefines ([exception Failure of string]), which are read as
       the standard ones. *)
 
@@ -184,8 +184,9 @@ let debug_name_rule =
     composed_is_display = false;
     log_regions = false;
     remedy =
-      "a debug name is a display name a renderer can change (gh-ocannl-1552), so find a node by \
-       Tnode.label_name; the accepted forms are in test/support/debug_name_scan.ml";
+      "a debug name is a display name a renderer can change (gh-ocannl-1552), so find a node \
+       through Test_utils.Node_lookup or render Tnode.pp_label_name; the accepted forms are in \
+       test/support/debug_name_scan.ml";
     node_argument = "the node argument of debug_name";
     unparsed_mention = "a debug-name reference";
     marker_targets = "an application of debug_name to a node or a [%string] interpolating one";

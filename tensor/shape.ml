@@ -4001,7 +4001,9 @@ let fresh_proj_ids update =
                            [ Shape_mismatch [ sh ] ] ))
             | None -> ());
             let locked_arr = Option.map ~f:fst p in
-            let operand = [%string "#%{tn.Ir.Tnode.id#Int} %{Ir.Tnode.label_name tn}"] in
+            let operand =
+              Stdlib.Format.asprintf "#%d %a" tn.Ir.Tnode.id Ir.Tnode.pp_label_name tn
+            in
             let at_creation = tn.Ir.Tnode.layout_at_creation in
             let register = register_resolved_padding ~locked_arr ~operand ~at_creation in
             let offset = register sh.batch ~offset:0 in

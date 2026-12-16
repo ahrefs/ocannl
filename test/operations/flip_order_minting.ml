@@ -317,7 +317,7 @@ let tie_surface ~b_first =
     List.filter_map o.LL.flip_candidates ~f:(fun fc ->
         if Tn.equal fc.LL.fc_tn a || Tn.equal fc.LL.fc_tn b then
           Some
-            ( String.concat fc.LL.fc_tn.Tn.label,
+            ( Test_utils.Node_lookup.raw_label ~sep:"" fc.LL.fc_tn,
               (List.hd_exn fc.LL.fc_alternatives).fa_recompute_cost )
         else None) )
 
@@ -557,7 +557,7 @@ let () =
       ~enablement:(Set.empty (module Tn))
       ~disablement:(Set.empty (module Tn))
       (List.map input ~f:candidate)
-    |> List.map ~f:(fun fc -> String.concat fc.LL.fc_tn.Tn.label)
+    |> List.map ~f:(fun fc -> Test_utils.Node_lookup.raw_label ~sep:"" fc.LL.fc_tn)
   in
   p "ranking: equal ranks keep the input order"
     (List.equal String.equal (ranked [ early; late ]) [ "early"; "late" ]

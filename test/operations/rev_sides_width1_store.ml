@@ -230,7 +230,7 @@ let next_id = ref 31000
 
 let node ?(padding = None) dims label =
   Int.incr next_id;
-  Tn.create (Tn.Specified Ir.Ops.single) ~id:!next_id ~label:[ label ]
+  Tn.create (Tn.Specified Ir.Ops.single) ~id:!next_id ~label:(Tn.Label.of_string label)
     ~unpadded_dims:(lazy dims)
     ~padding:(lazy padding)
     ()

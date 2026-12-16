@@ -71,7 +71,7 @@ let tiles (llc : LL.t) =
     | LL.Set { tn; llsc; _ }
       when String.equal tn.Tn.namespace "tile"
            (* [Split_reduce]'s partials share the namespace; they are no [Privatize] tile. *)
-           && (not (List.mem tn.Tn.label "partials" ~equal:String.equal))
+           && (not (Test_utils.Node_lookup.has_component tn "partials"))
            && LL.scalar_mentions_tn ~merge_buffer:false tn llsc
            && not (List.mem !acc tn ~equal:Tn.equal) ->
         acc := tn :: !acc

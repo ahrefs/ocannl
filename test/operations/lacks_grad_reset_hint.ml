@@ -65,7 +65,8 @@ let () =
       let msg = LC.refusal "a loss over the parameter" (fun () -> Train.update_once ctx l) in
       Stdio.printf "The refusal:\n%s\n%!" msg;
       p "names the parameter's gradient, the missing reset and the remedy"
-        (LC.has msg ("The linked context lacks node " ^ Ir.Tnode.label_name (LC.grad_of w))
+        (LC.has msg
+           ("The linked context lacks node " ^ Test_utils.Node_lookup.stable_name (LC.grad_of w))
         && LC.has msg reset_hint
         && LC.has msg "Train.zero_params_grads ~params");
       p "no routine of the root zeroes the gradient: the hint names none"
@@ -81,7 +82,8 @@ let () =
       (* Without the reset the step would sum two steps' gradients: refused (gh-ocannl-1781). *)
       let msg = LC.refusal "a step without the reset" (fun () -> Context.run ctx step) in
       p "a step without the reset is refused, naming the reset routine"
-        (LC.has msg (Ir.Tnode.label_name (LC.grad_of w)) && LC.has msg "has not run since");
+        (LC.has msg (Test_utils.Node_lookup.stable_name (LC.grad_of w))
+        && LC.has msg "has not run since");
       LC.exact "the refusal dispatched nothing"
         (Context.get_values ctx (LC.grad_of w))
         [| 2.; 4.; 6. |];
@@ -97,7 +99,8 @@ let () =
             compile ctx0 (Train.grad_update l))
       in
       p "a reset compiled in a sibling does not count, and the hint names it"
-        (LC.has msg ("The linked context lacks node " ^ Ir.Tnode.label_name (LC.grad_of w))
+        (LC.has msg
+           ("The linked context lacks node " ^ Test_utils.Node_lookup.stable_name (LC.grad_of w))
         && LC.has msg reset_hint);
       p "the hint names the sibling's update as the routine zeroing the gradient"
         (LC.has msg (sibling.name ^ " (id=") && LC.has msg outside_zeroer));
@@ -111,7 +114,8 @@ let () =
             compile (Context.auto ()) (Train.forward b))
       in
       p "the refusal is exactly the bare message"
-        (String.equal msg ("The linked context lacks node " ^ Ir.Tnode.label_name a.value)));
+        (String.equal msg
+           ("The linked context lacks node " ^ Test_utils.Node_lookup.stable_name a.value)));
   case "an unpropagated intermediate gradient: gh-ocannl-1724's hint" (fun () ->
       let w =
         Tensor.term_init [| 1.; 2.; 3. |] ~label:[ "lh_t_w" ] ~output_dims:[ 3 ]
@@ -129,6 +133,7 @@ let () =
       let ctx = Context.run ctx r in
       let msg = LC.refusal "a loss over the trunk" (fun () -> Train.update_once ctx l2) in
       p "names the unpropagated gradient, and not the reset"
-        (LC.has msg ("The linked context lacks node " ^ Ir.Tnode.label_name (LC.grad_of h))
+        (LC.has msg
+           ("The linked context lacks node " ^ Test_utils.Node_lookup.stable_name (LC.grad_of h))
         && LC.has msg "no routine in this lineage propagates from"
         && not (LC.has msg reset_hint)))

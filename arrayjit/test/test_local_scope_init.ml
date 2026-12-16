@@ -12,7 +12,7 @@ module LL = Ir.Low_level
 module B = Ll_builders
 
 let make_tn ~id ~label =
-  Tn.create (Tn.Default Ops.single) ~id ~label:[ label ]
+  Tn.create (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
     ~unpadded_dims:(lazy [| 1 |])
     ~padding:(lazy None)
     ()

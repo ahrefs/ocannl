@@ -30,18 +30,9 @@ let ids_tensor ~label ints ~n_batches ~batch_size ~seq =
 (* Under a reduced precision the training leg keeps f32 master weights and reads reduced-precision
    cast twins ([Mixed_prec.with_master_weights]) — except the layer-norm gains and biases, which
    stay f32 like the softmax-CE head does (the AMP default, and what the inference leg pins through
-   the storage policy). [Mixed_prec] has no per-parameter filter, so install the hook here. *)
-let with_master_weights_except_ln ~prec f =
-  let saved = !Tensor.param_postprocess in
-  let is_ln (p : Tensor.t) =
-    List.exists p.Tensor.value.Ir.Tnode.label ~f:(fun l ->
-        String.equal l "gamma" || String.equal l "beta")
-  in
-  (Tensor.param_postprocess :=
-     fun p ->
-       let p = saved p in
-       if is_ln p then p else Mixed_prec.cast_param ~prec p);
-  Exn.protect ~f ~finally:(fun () -> Tensor.param_postprocess := saved)
+   the storage policy). The local [layer_norm] wrapper inside [build_graph] bypasses the cast hook
+   around each [Nn_blocks.layer_norm] construction and records the master value and gradient nodes
+   for [Precision_policy.apply ~except]. *)
 
 type prepared = {
   ctx : Context.t;
@@ -112,9 +103,25 @@ let build_graph ~leg ~training st : graph =
       ()
   in
   let onehot_x = Nn_blocks.one_hot_of_ids ~num_classes:vocab ids_b in
+  let ln_nodes = Hash_set.create (module Int) in
+  let record_ln_param (p : Tensor.t) =
+    Hash_set.add ln_nodes p.Tensor.value.Ir.Tnode.uid;
+    Option.iter p.Tensor.diff ~f:(fun d -> Hash_set.add ln_nodes d.Tensor.grad.Ir.Tnode.uid)
+  in
   (* The whole model construction is a thunk so the master-weights hook (which fires at parameter
      creation, i.e. at the blocks' [()] application) covers the block params as well as ours. *)
-  let build () =
+  let build ~pre_cast_hook () =
+    let layer_norm ~label () =
+      let saved = !Tensor.param_postprocess in
+      (Tensor.param_postprocess :=
+         fun p ->
+           let p = pre_cast_hook p in
+           record_ln_param p;
+           p);
+      Exn.protect
+        ~f:(fun () -> Nn_blocks.layer_norm ~label ())
+        ~finally:(fun () -> Tensor.param_postprocess := saved)
+    in
     let wte = wrap "wte" ~i:[ vocab ] ~o:[ d_model ] in
     (* A parameter has no batch axes (Tensor.param pins them empty), so the trained positional table
        is [seq] x [d_model] output axes and the einsum-add places its seq axis onto the sequence
@@ -137,8 +144,8 @@ let build_graph ~leg ~training st : graph =
             Nn_blocks.multi_head_attention ~label:[ lbl ] ~num_heads:n_head ~d_k:d_head ~d_v:d_head
               ()
           in
-          let ln1 = Nn_blocks.layer_norm ~label:[ "ln1"; lbl ] () in
-          let ln2 = Nn_blocks.layer_norm ~label:[ "ln2"; lbl ] () in
+          let ln1 = layer_norm ~label:[ "ln1"; lbl ] () in
+          let ln2 = layer_norm ~label:[ "ln2"; lbl ] () in
           let fw1 = wrap (name "l%d_ffn_w1") ~i:[ d_model ] ~o:[ H.meta_int st "d_ff" ] in
           let fb1 = wrap (name "l%d_ffn_b1") ~i:[] ~o:[ H.meta_int st "d_ff" ] in
           let fw2 = wrap (name "l%d_ffn_w2") ~i:[ H.meta_int st "d_ff" ] ~o:[ d_model ] in
@@ -148,16 +155,17 @@ let build_graph ~leg ~training st : graph =
             let%op x2 = x1 + ((fw2 * gelu ((fw1 * ln2 x1) + fb1)) + fb2) in
             x2)
     in
-    let lnf = Nn_blocks.layer_norm ~label:[ "lnf" ] () in
+    let lnf = layer_norm ~label:[ "lnf" ] () in
     let hfinal = lnf (List.fold layers ~init:embedded ~f:(fun x layer -> layer x)) in
     (* Tied lm_head: read wte transposed (contract d, produce v). *)
     let%op logits = wte +* "|v -> d; ... | d => ... | v" hfinal in
     logits
   in
   let logits =
+    let pre_cast_hook = !Tensor.param_postprocess in
     match mp_prec with
-    | Some prec when training -> with_master_weights_except_ln ~prec build
-    | _ -> build ()
+    | Some prec when training -> Mixed_prec.with_master_weights ~prec (build ~pre_cast_hook)
+    | _ -> build ~pre_cast_hook ()
   in
   let targets = Nn_blocks.one_hot_of_ids ~num_classes:vocab tgt_b in
   let n_positions = batch_size * seq in
@@ -185,10 +193,9 @@ let build_graph ~leg ~training st : graph =
           List.iter t.Tensor.children ~f:(fun c -> walk c.Tensor.subtensor))
       in
       walk logits;
-      let is_ln tn =
-        List.exists tn.Ir.Tnode.label ~f:(fun l -> String.equal l "gamma" || String.equal l "beta")
+      let except tn =
+        (not (Hash_set.mem body tn.Ir.Tnode.id)) || Hash_set.mem ln_nodes tn.Ir.Tnode.uid
       in
-      let except tn = (not (Hash_set.mem body tn.Ir.Tnode.id)) || is_ln tn in
       Precision_policy.apply ~except
         {
           Precision_policy.param_prec = (if training then None else Some prec);

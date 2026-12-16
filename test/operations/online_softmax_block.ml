@@ -88,8 +88,7 @@ let rec scan_list (llc : LL.t) =
 let scans_of llc = List.length (scan_list llc)
 
 (* The minted tiles the fold writes: nodes labelled [block_...] with a buffer. *)
-let is_tile (tn : Tn.t) =
-  match tn.Tn.label with l :: _ -> String.is_prefix l ~prefix:"block_" | [] -> false
+let is_tile (tn : Tn.t) = Test_utils.Node_lookup.has_head_prefix tn ~prefix:"block_"
 
 let written (llc : LL.t) =
   LL.affine_accesses llc
@@ -307,7 +306,7 @@ let insert_before (llc : LL.t) ~before extra =
   let pos = Option.value_exn (List.findi stmts ~f:(fun _ s -> before s)) |> fst in
   LL.unflat_lines (List.take stmts pos @ extra @ List.drop stmts pos)
 
-let label_is name (tn : Tn.t) = String.equal (Tn.label_name tn) name
+let label_is name (tn : Tn.t) = String.equal (Test_utils.Node_lookup.stable_name tn) name
 
 (* Whether [stmt] reads the node named [name] (the value pass reads the probabilities). *)
 let reads_node name stmt =
@@ -671,7 +670,7 @@ let () =
 
 let rowdot_writes (llc : LL.t) =
   Ll_test.count_stmt llc ~f:(function
-    | LL.Set { tn; _ } -> ( match tn.Tn.label with "bwd_rowdot" :: _ -> true | _ -> false)
+    | LL.Set { tn; _ } -> Test_utils.Node_lookup.has_head tn "bwd_rowdot"
     | _ -> false)
 
 let training ?mask_fill ?(prefix = 2) ~seq ~d_k ~on ~block ~bwd () =
@@ -700,7 +699,7 @@ let training ?mask_fill ?(prefix = 2) ~seq ~d_k ~on ~block ~bwd () =
       let ctx = Context.run ctx routine in
       let grads =
         List.map params ~f:(fun p ->
-            ( Tn.label_name p.Tensor.value,
+            ( Test_utils.Node_lookup.stable_name p.Tensor.value,
               Context.get_values ctx (Option.value_exn p.Tensor.diff).Tensor.grad ))
       in
       let loss = Array.fold (Context.get_values ctx loss.Tensor.value) ~init:0. ~f:( +. ) in
@@ -982,7 +981,7 @@ let observed_values ?(check_placement = false) ?(materialize = false)
   let want_primary = Context.get_values reference primary in
   let want_grads =
     List.map params ~f:(fun param ->
-        ( Tn.label_name param.Tensor.value,
+        ( Test_utils.Node_lookup.stable_name param.Tensor.value,
           Context.get_values reference (Option.value_exn param.Tensor.diff).Tensor.grad ))
   in
   p_all (name ^ ": the reference has finite values") (Array.to_list want_values) ~f:Float.is_finite;
@@ -1275,7 +1274,7 @@ let () =
      let run_ctx = Context.run run_ctx routine in
      let grads =
        List.map params ~f:(fun param ->
-           ( Tn.label_name param.Tensor.value,
+           ( Test_utils.Node_lookup.stable_name param.Tensor.value,
              Context.get_values run_ctx (Option.value_exn param.Tensor.diff).Tensor.grad ))
      in
      ( Ir.Ndarray.retrieve_flat_values (Context.to_host run_ctx l_sq),
@@ -1330,11 +1329,11 @@ let () =
    let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty loss in
    let raw = Ir.Assignments.to_low_level comp.Ir.Assignments.asgns in
    let scaled = scaled_scores raw in
-   let scaled_grad_label = Tn.label_name scaled ^ ".grad" in
+   let scaled_grad_label = Test_utils.Node_lookup.stable_name scaled ^ ".grad" in
    let zero_tn =
      unique_writer raw ~label:"masked gradient zero" ~f:(fun tn -> function
        | LL.Binop (Ir.Ops.Add, _, (LL.Ternop (Ir.Ops.Where, _, _, (LL.Get (z, _), _)), _))
-         when String.equal (Tn.label_name tn) scaled_grad_label ->
+         when String.equal (Test_utils.Node_lookup.stable_name tn) scaled_grad_label ->
            Some z
        | _ -> None)
    in
@@ -1349,7 +1348,8 @@ let () =
      in
      insert_before (LL.unflat_lines without_zero)
        ~before:(fun stmt ->
-         Set.exists (written stmt) ~f:(fun tn -> String.equal (Tn.label_name tn) scaled_grad_label)
+         Set.exists (written stmt) ~f:(fun tn ->
+             String.equal (Test_utils.Node_lookup.stable_name tn) scaled_grad_label)
          && not (match stmt with LL.Zero_out _ -> true | _ -> false))
        [ fill_stmt ]
    in
@@ -1360,7 +1360,7 @@ let () =
      let run_ctx = Context.run run_ctx routine in
      let grads =
        List.map params ~f:(fun param ->
-           ( Tn.label_name param.Tensor.value,
+           ( Test_utils.Node_lookup.stable_name param.Tensor.value,
              Context.get_values run_ctx (Option.value_exn param.Tensor.diff).Tensor.grad ))
      in
      (Ir.Ndarray.retrieve_flat_values (Context.to_host run_ctx fill_f16), grads)
@@ -1415,7 +1415,7 @@ let () =
          insert_before (LL.unflat_lines without_zero)
            ~before:(fun stmt ->
              Set.exists (written stmt) ~f:(fun tn ->
-                 String.equal (Tn.label_name tn) scaled_grad_label)
+                 String.equal (Test_utils.Node_lookup.stable_name tn) scaled_grad_label)
              && not (match stmt with LL.Zero_out _ -> true | _ -> false))
            [ fill_stmt ]
        in
@@ -1427,7 +1427,7 @@ let () =
          let run_ctx = Context.run run_ctx routine in
          let grads =
            List.map params ~f:(fun param ->
-               ( Tn.label_name param.Tensor.value,
+               ( Test_utils.Node_lookup.stable_name param.Tensor.value,
                  Context.get_values run_ctx (Option.value_exn param.Tensor.diff).Tensor.grad ))
          in
          (Ir.Ndarray.retrieve_flat_values (Context.to_host run_ctx byte_zero), grads)

@@ -74,9 +74,9 @@ let () =
   let named_binary = labelled_binary ~label:[ "binary caller" ] x in
   let named_ternary = labelled_ternary ~label:[ "ternary caller" ] x in
   p "constrained binary forwards a renamed label parameter"
-    (List.mem named_binary.Tensor.value.label "binary caller" ~equal:String.equal);
+    (Test_utils.Node_lookup.has_component named_binary.Tensor.value "binary caller");
   p "constrained ternary forwards a renamed label parameter"
-    (List.mem named_ternary.Tensor.value.label "ternary caller" ~equal:String.equal);
+    (Test_utils.Node_lookup.has_component named_ternary.Tensor.value "ternary caller");
   let cases =
     cases
     @ [

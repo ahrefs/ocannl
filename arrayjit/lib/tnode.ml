@@ -271,6 +271,18 @@ let set_current_namespace ns =
 
 let get_current_namespace () = !current_namespace
 
+module Label = struct
+  type t = string list [@@deriving sexp_of]
+
+  let empty = []
+  let of_string s = [ s ]
+  let of_list l = l
+  let cons s l = s :: l
+  let append = ( @ )
+  let concat = List.concat
+  let pp ?(sep = "_") fmt l = Stdlib.Format.pp_print_string fmt (String.concat ~sep l)
+end
+
 type t = {
   storage_prec : Ops.prec Lazy.t;
   dims : int array Lazy.t;
@@ -280,7 +292,7 @@ type t = {
   id : int;
   namespace : (string[@sexp_drop_if String.equal default_namespace]);
   uid : (int[@sexp_drop_if fun _ -> true]);
-  label : string list;
+  label : Label.t;
   delayed_prec_unsafe : Prec_cell.t;
   mutable bounds : bounds_state;
   mutable memory_mode_intent : (memory_mode * provenance) option;
@@ -397,10 +409,19 @@ let get_debug_name ?code_name ?(namespace = default_namespace) ~id ~label () =
       | None when is_grad -> [%string "%{ident_prefix namespace}%{id - 1#Int}%{opt_grad}"]
       | None -> ident_prefix namespace ^ Int.to_string id)
 
+let pp_label_name_of ?(namespace = default_namespace) ~id fmt label =
+  Stdlib.Format.pp_print_string fmt (get_debug_name ~namespace ~id ~label ())
+
+let pp_label_name fmt tn =
+  Stdlib.Format.pp_print_string fmt
+    (get_debug_name
+       ~namespace:(tn.namespace [@label_read "Tnode spells display names from the namespace"])
+       ~id:tn.id ~label:tn.label ())
+
 let debug_name tn =
   get_debug_name ?code_name:tn.code_name
     ~namespace:(tn.namespace [@label_read "Tnode spells display names from the namespace"])
-    ~id:tn.id ~label:(tn.label [@label_read "Tnode spells display names from the label"]) ()
+    ~id:tn.id ~label:tn.label ()
 
 let debug_memory_mode = function
   | None -> "unknown"
@@ -915,11 +936,6 @@ let dims_to_string ?(with_axis_numbers = false) arr =
   in
   Ops.prec_string (Lazy.force arr.storage_prec) ^ " prec " ^ dims_s
 
-let label_name tn =
-  get_debug_name
-    ~namespace:(tn.namespace [@label_read "Tnode spells display names from the namespace"])
-    ~id:tn.id ~label:(tn.label [@label_read "Tnode spells display names from the label"]) ()
-
 let styled_ident ~repeating_nograd_idents ~repeating_grad_idents style arr =
   let n = id arr in
   match style with
@@ -928,9 +944,7 @@ let styled_ident ~repeating_nograd_idents ~repeating_grad_idents style arr =
       let label = label arr in
       if String.is_empty label then n else [%string "%{n}_%{label}"]
   | `Heuristic_ocannl grad_sep -> (
-      let is_grad, ident =
-        no_grad_ident_label (arr.label [@label_read "minting a display identifier for the node"])
-      in
+      let is_grad, ident = no_grad_ident_label arr.label in
       let opt_grad =
         match (grad_sep, is_grad) with
         | `Dot_grad, true -> ".grad"
@@ -958,6 +972,70 @@ let update_code_name tn ident =
         && not (String.is_prefix ~prefix:(id tn) old_name)
         || String.is_prefix ~prefix:(id tn) ident
       then tn.code_name <- Some ident
+
+module Ident_minter = struct
+  type t = {
+    ident_style :
+      [ `Heuristic_ocannl of [ `Dot_grad | `Under_grad ] | `Name_and_label | `Name_only ];
+    reserved_prefixes : string list;
+    reserved : string -> bool;
+    reserve_id_namespace : bool;
+    nograd_idents : (string, Set.M(Int).t) Hashtbl.t;
+    grad_idents : (string, Set.M(Int).t) Hashtbl.t;
+  }
+
+  let create ?(blacklist = []) ?(reserved_prefixes = []) ?(reserved = fun _ -> false)
+      ?(reserve_id_namespace = false) ident_style =
+    let nograd_idents = Hashtbl.create (module String) in
+    let grad_idents = Hashtbl.create (module String) in
+    List.iter blacklist ~f:(fun b_ident ->
+        (* Consider blacklisted items as already seen with a placeholder ID like -1 to avoid
+           clashes. *)
+        Hashtbl.set nograd_idents ~key:b_ident ~data:(Set.singleton (module Int) (-1));
+        Hashtbl.set grad_idents ~key:b_ident ~data:(Set.singleton (module Int) (-1)));
+    { ident_style; reserved_prefixes; reserved; reserve_id_namespace; nograd_idents; grad_idents }
+
+  let visit m tn =
+    let is_grad, ident = no_grad_ident_label tn.label in
+    let idents = if is_grad then m.grad_idents else m.nograd_idents in
+    Option.iter ident ~f:(fun ident ->
+        (* A reserved prefix, or a name [reserved] holds, is seen as a repeat, like a blacklisted
+           name. When [reserve_id_namespace] is set, a label spelled like a name minted from a node
+           id is also reserved (gh-ocannl-2103). *)
+        let is_reserved =
+          m.reserved ident
+          || (m.reserve_id_namespace && in_id_ident_namespace ident)
+          || List.exists m.reserved_prefixes ~f:(fun prefix -> String.is_prefix ident ~prefix)
+        in
+        Hashtbl.update idents ident ~f:(fun old ->
+            let ids = Set.add (Option.value ~default:Utils.no_ints old) tn.uid in
+            if is_reserved then Set.add ids (-1) else ids))
+
+  let finish ?(register = false) m =
+    (* Under the [_grad] separator a gradient of ident [x] is minted [x_grad], which is also what a
+       non-gradient label [x_grad] keeps: such a label is a repeat whenever the code holds a
+       gradient of ident [x] (gh-ocannl-2103). *)
+    (match (m.reserve_id_namespace, m.ident_style) with
+    | true, `Heuristic_ocannl `Under_grad ->
+        Hashtbl.keys m.nograd_idents
+        |> List.iter ~f:(fun ident ->
+            match String.chop_suffix ident ~suffix:"_grad" with
+            | Some base when Hashtbl.mem m.grad_idents base ->
+                Hashtbl.update m.nograd_idents ident ~f:(fun old ->
+                    Set.add (Option.value ~default:Utils.no_ints old) (-1))
+            | _ -> ())
+    | false, _ | true, (`Heuristic_ocannl `Dot_grad | `Name_and_label | `Name_only) -> ());
+    let repeating_nograd_idents =
+      Hashtbl.filter m.nograd_idents ~f:(fun ids -> Set.length ids > 1)
+    in
+    let repeating_grad_idents = Hashtbl.filter m.grad_idents ~f:(fun ids -> Set.length ids > 1) in
+    let mint = styled_ident ~repeating_nograd_idents ~repeating_grad_idents m.ident_style in
+    if register then (fun tn ->
+      let ident = mint tn in
+      update_code_name tn ident;
+      ident)
+    else mint
+end
 
 let default_ident_style = "heuristic"
 

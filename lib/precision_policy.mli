@@ -22,7 +22,8 @@
       (gh-ocannl-1967), so a narrow parameter rounds a default-precision draw once, however it
       became narrow. A node that both the model and an initializer read is an activation. Op-kind
       selectivity ("softmax stays f32") is the [except] predicate's job — or the training recipe's,
-      when gh-ocannl-492 grows one; label matching over [Tn.label] is the intended idiom.
+      when gh-ocannl-492 grows one; select by node identity ([Ir.Tnode.equal], membership in a node
+      set, or a subtree walk), not by label text.
     - [except]-ed float nodes are PINNED at the session default precision for their class
       ([Tensor.default_value_prec] / [default_grad_prec]), not merely skipped: precision inference
       propagates top-down as well as bottom-up (see the [top_down_prec] test), so a skipped node

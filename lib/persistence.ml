@@ -10,7 +10,7 @@ type tensor_meta = {
   namespace : string;
       (** The tnode's namespace (gh-ocannl-372). The empty string is a legacy encoding of
           {!Ir.Tnode.default_namespace}, produced by pre-namespace checkpoints. *)
-  label : string list;
+  label : Tn.Label.t;
   prec : Ops.prec;
   dims : int array;  (** Padded (buffer) dimensions. *)
   padding : (Ops.axis_padding array * float) option;
@@ -43,7 +43,7 @@ let sexp_of_tensor_meta m =
     [
       Sexp.List [ Sexp.Atom "id"; Sexp.Atom (Int.to_string m.id) ];
       Sexp.List [ Sexp.Atom "namespace"; Sexp.Atom m.namespace ];
-      Sexp.List [ Sexp.Atom "label"; Sexp.List (List.map m.label ~f:(fun s -> Sexp.Atom s)) ];
+      Sexp.List [ Sexp.Atom "label"; Tn.Label.sexp_of_t m.label ];
       Sexp.List [ Sexp.Atom "prec"; Ops.sexp_of_prec m.prec ];
       Sexp.List
         [
@@ -95,7 +95,8 @@ let tensor_meta_of_sexp sexp =
   let label =
     match find "label" with
     | Sexp.List atoms ->
-        List.map atoms ~f:(function Sexp.Atom s -> s | _ -> failwith "bad label element")
+        Tn.Label.of_list
+          (List.map atoms ~f:(function Sexp.Atom s -> s | _ -> failwith "bad label element"))
     | _ -> failwith "bad label"
   in
   let prec = Ops.prec_of_sexp (find "prec") in

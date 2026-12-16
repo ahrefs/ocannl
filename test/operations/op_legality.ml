@@ -15,7 +15,7 @@ let fresh_tn =
   let c = ref 970_000_000 in
   fun label dims ->
     Int.incr c;
-    Tn.create (Tn.Specified Ir.Ops.single) ~id:!c ~label:[ label ]
+    Tn.create (Tn.Specified Ir.Ops.single) ~id:!c ~label:(Tn.Label.of_string label)
       ~unpadded_dims:(lazy dims)
       ~padding:(lazy None)
       ()

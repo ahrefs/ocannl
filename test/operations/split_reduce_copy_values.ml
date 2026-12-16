@@ -77,7 +77,7 @@ let is_copy_refusal = function
       && String.is_substring detail ~substring:remedy_phrase
   | Ok _ -> false
 
-let is_partials (tn : Tn.t) = List.mem tn.Tn.label "partials" ~equal:String.equal
+let is_partials (tn : Tn.t) = Test_utils.Node_lookup.has_component tn "partials"
 
 (* 1. Unscheduled baseline matches the independent exact reference. *)
 let () =

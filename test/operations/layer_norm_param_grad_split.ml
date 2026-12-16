@@ -52,7 +52,7 @@ let%op loss = (y *. dy) ++ "... => 0"
 
 let find_param tag =
   Set.find_exn loss.Tensor.params ~f:(fun p ->
-      List.mem p.Tensor.value.Ir.Tnode.label tag ~equal:String.equal)
+      Test_utils.Node_lookup.has_component p.Tensor.value tag)
 
 let gamma = find_param "gamma"
 let beta = find_param "beta"
@@ -63,10 +63,10 @@ let beta_grad = grad_of beta
 let () =
   (* Match bench_gpt_model.ml: bf16 activations and activation grads, f32 gamma/beta params and
      grads. *)
-  let is_ln tn =
-    List.exists tn.Ir.Tnode.label ~f:(fun l -> String.equal l "gamma" || String.equal l "beta")
+  let ln_nodes =
+    Set.of_list (module Ir.Tnode) [ gamma.Tensor.value; beta.Tensor.value; gamma_grad; beta_grad ]
   in
-  Precision_policy.apply ~except:is_ln
+  Precision_policy.apply ~except:(Set.mem ln_nodes)
     {
       Precision_policy.param_prec = None;
       activation_prec = Some Ir.Ops.bfloat16;

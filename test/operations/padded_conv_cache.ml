@@ -151,7 +151,7 @@ let run_main () =
   let kernels =
     Set.to_list loss.Tensor.params
     |> List.filter ~f:(fun t ->
-        String.is_substring (Ir.Tnode.label_name t.Tensor.value) ~substring:"kernel")
+        String.is_substring (Test_utils.Node_lookup.stable_name t.Tensor.value) ~substring:"kernel")
   in
   let grads_of ctx =
     List.concat_map kernels ~f:(fun t ->

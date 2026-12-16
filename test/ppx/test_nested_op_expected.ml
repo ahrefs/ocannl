@@ -61,6 +61,12 @@ let letop_outer_scope =
       let* n = sized
       and* other = also_sized in
       (+) ?label:(Some ["letop_outer_scope"]) n other
+let has_label_component name (t : Tensor.t) =
+  match Ir.Tnode.Label.sexp_of_t (t.Tensor.value).label with
+  | Base.Sexp.List xs ->
+      List.exists
+        (function | Base.Sexp.Atom s -> String.equal s name | _ -> false) xs
+  | _ -> false
 let () =
   let choose = under_try () in
   p "try body parameter is shared" ((choose false) == (choose false));
@@ -72,17 +78,16 @@ let () =
    (let wrapped = under_constructor () in
     p "constructor contains a tensor"
       (match wrapped with
-       | Some t -> List.mem "wrapped" (t.Tensor.value).label
+       | Some t -> has_label_component "wrapped" t
        | None -> false);
     p "variant contains a tensor"
       (match under_variant () with
-       | `Tensor t -> List.mem "tagged" (t.Tensor.value).label);
+       | `Tensor t -> has_label_component "tagged" t);
     p "let operators construct a tensor"
-      (List.mem "under_letop" ((under_letop ()).Tensor.value).label)))
+      (has_label_component "under_letop" (under_letop ()))))
 let () =
   p "let operator right-hand sides retain outer scope"
-    (List.mem "letop_outer_scope"
-       ((letop_outer_scope ~n:3 ()).Tensor.value).label)
+    (has_label_component "letop_outer_scope" (letop_outer_scope ~n:3 ()))
 let capture_callbacks xs =
   let ( let* ) xs f = List.map f xs in
   let open! TDSL.O in
@@ -140,7 +145,7 @@ let labelled_letop =
            ?param_init:None "operand") () in
       let* h = (+) ?label:(Some ["h"]) operand (TDSL.number ?label:None 1.0)
        in h
-let named name (t : Tensor.t) = List.mem name (t.value).label
+let named name (t : Tensor.t) = has_label_component name t
 let () =
   p "constructor tuple payload expands both fields"
     (match under_pair () with

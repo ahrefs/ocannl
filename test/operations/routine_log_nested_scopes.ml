@@ -38,7 +38,7 @@ let input = Array.init n ~f:(fun i -> Float.of_int ((i * 5 % 11) - 4))
 let local_marker (id : LL.scope_id) = Printf.sprintf "# local v%d_" id.scope_id
 
 (* A store's value line, ["<node>[<offset>]{=<old>} = <new> = <expression>"]. *)
-let store_marker tn = Ir.Tnode.label_name tn ^ "["
+let store_marker tn = Test_utils.Node_lookup.stable_name tn ^ "["
 
 (* What each case leaves for the log claims, read once every routine has run. *)
 type case = {

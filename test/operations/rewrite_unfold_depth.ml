@@ -44,8 +44,7 @@ let close_tol ~tol w = Float.(tol *. max 1. (abs w))
 let scans_of (llc : LL.t) =
   Ll_test.count_stmt llc ~f:(function LL.Scan_loop _ -> true | _ -> false)
 
-let is_tile (tn : Tn.t) =
-  match tn.Tn.label with l :: _ -> String.is_prefix l ~prefix:"block_" | [] -> false
+let is_tile (tn : Tn.t) = Test_utils.Node_lookup.has_head_prefix tn ~prefix:"block_"
 
 let written (llc : LL.t) =
   LL.affine_accesses llc
@@ -60,7 +59,7 @@ let square_buffers ~extent (llc : LL.t) =
 
 let rowdot_writes (llc : LL.t) =
   Ll_test.count_stmt llc ~f:(function
-    | LL.Set { tn; _ } -> ( match tn.Tn.label with "bwd_rowdot" :: _ -> true | _ -> false)
+    | LL.Set { tn; _ } -> Test_utils.Node_lookup.has_head tn "bwd_rowdot"
     | _ -> false)
 
 let with_softmax_gates ~on ~block ~bwd f =
@@ -226,12 +225,13 @@ let run_attn_bwd ~name ~extra_score_ops ~on ~bwd () =
       let ctx = Context.run ctx routine in
       let grads =
         List.map leaves ~f:(fun t ->
-            ( Tn.label_name t.Tensor.value,
+            ( Test_utils.Node_lookup.stable_name t.Tensor.value,
               Context.get_values ctx (Option.value_exn t.Tensor.diff).Tensor.grad ))
       in
       let grad_tns =
         List.map leaves ~f:(fun t ->
-            (Tn.label_name t.Tensor.value, (Option.value_exn t.Tensor.diff).Tensor.grad))
+            ( Test_utils.Node_lookup.stable_name t.Tensor.value,
+              (Option.value_exn t.Tensor.diff).Tensor.grad ))
       in
       { grads; optimized = Option.value_exn !captured; raw_step; grad_tns })
 
@@ -320,8 +320,10 @@ let () =
                   (LL.Binop (Ir.Ops.Mul, (LL.Get (a, _), _), (LL.Get (b, _), _)), _) ) )
           when Tn.equal self tn
                && Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = leaf_seq) >= 2
-               && ((String.equal (Tn.label_name a) "q" && String.equal (Tn.label_name b) "k")
-                  || (String.equal (Tn.label_name a) "k" && String.equal (Tn.label_name b) "q")) ->
+               && (String.equal (Test_utils.Node_lookup.stable_name a) "q"
+                   && String.equal (Test_utils.Node_lookup.stable_name b) "k"
+                  || String.equal (Test_utils.Node_lookup.stable_name a) "k"
+                     && String.equal (Test_utils.Node_lookup.stable_name b) "q") ->
             Some tn
         | _ -> None)
   in
@@ -332,7 +334,7 @@ let () =
           match stmt with
           | LL.For_loop _ ->
               List.exists (LL.affine_accesses stmt) ~f:(fun (a : Tn.t Ir.Affine.access) ->
-                  a.a_write && String.equal (Tn.label_name a.a_tn) "v.grad")
+                  a.a_write && String.equal (Test_utils.Node_lookup.stable_name a.a_tn) "v.grad")
           | _ -> false)
     in
     List.exists (LL.affine_accesses dv_stmt) ~f:(fun (a : Tn.t Ir.Affine.access) ->
@@ -364,19 +366,20 @@ let () =
     List.find_mapi_exn stmts ~f:(fun i stmt ->
         match split_nest stmt with
         | Some (loops, tn, idcs, LL.Binop (Ir.Ops.Add, (LL.Get (self, _), _), (mul_rhs, _)))
-          when Tn.equal self tn && String.is_suffix (Tn.label_name tn) ~suffix:".grad" -> (
+          when Tn.equal self tn
+               && String.is_suffix (Test_utils.Node_lookup.stable_name tn) ~suffix:".grad" -> (
             match mul_rhs with
             | LL.Binop (Ir.Ops.Mul, (LL.Get (a, ai), ap), (LL.Get (b, bi), bp)) ->
                 let a_dims = Lazy.force a.Tn.dims and b_dims = Lazy.force b.Tn.dims in
                 if
                   Array.count a_dims ~f:(fun d -> d = leaf_seq) >= 2
                   && Array.count b_dims ~f:(fun d -> d = leaf_seq) >= 2
-                  && String.is_suffix (Tn.label_name a) ~suffix:".grad"
+                  && String.is_suffix (Test_utils.Node_lookup.stable_name a) ~suffix:".grad"
                 then Some (i, loops, tn, idcs, (LL.Get (a, ai), ap), b, bi, bp)
                 else if
                   Array.count a_dims ~f:(fun d -> d = leaf_seq) >= 2
                   && Array.count b_dims ~f:(fun d -> d = leaf_seq) >= 2
-                  && String.is_suffix (Tn.label_name b) ~suffix:".grad"
+                  && String.is_suffix (Test_utils.Node_lookup.stable_name b) ~suffix:".grad"
                 then Some (i, loops, tn, idcs, (LL.Get (b, bi), bp), a, ai, ap)
                 else None
             | _ -> None)
@@ -428,7 +431,7 @@ let () =
         match split_nest stmt with
         | Some (_, tn, _, LL.Binop (Ir.Ops.Add, _, (LL.Binop (Ir.Ops.Mul, _, _), _)))
           when Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = leaf_seq) >= 2
-               && String.is_suffix (Tn.label_name tn) ~suffix:".grad" ->
+               && String.is_suffix (Test_utils.Node_lookup.stable_name tn) ~suffix:".grad" ->
             let reads =
               LL.affine_accesses stmt
               |> List.filter_map ~f:(fun (a : Tn.t Ir.Affine.access) ->
@@ -436,8 +439,8 @@ let () =
             in
             if
               List.exists reads ~f:(fun r ->
-                  String.is_prefix (Tn.label_name r) ~prefix:"exp_exp_vals"
-                  && String.is_suffix (Tn.label_name r) ~suffix:".grad")
+                  String.is_prefix (Test_utils.Node_lookup.stable_name r) ~prefix:"exp_exp_vals"
+                  && String.is_suffix (Test_utils.Node_lookup.stable_name r) ~suffix:".grad")
             then Some (i, tn)
             else None
         | _ -> None)
@@ -804,7 +807,7 @@ let () =
         let ctx = Context.run ctx routine in
         let grads =
           List.map leaves ~f:(fun t ->
-              ( Tn.label_name t.Tensor.value,
+              ( Test_utils.Node_lookup.stable_name t.Tensor.value,
                 Context.get_values ctx (Option.value_exn t.Tensor.diff).Tensor.grad ))
         in
         (grads, Option.value_exn !captured, raw_step, b1.Tensor.value))
@@ -823,12 +826,13 @@ let () =
         match stmt with
         | LL.For_loop _ ->
             List.exists (LL.affine_accesses stmt) ~f:(fun (a : Tn.t Ir.Affine.access) ->
-                a.a_write && String.equal (Tn.label_name a.a_tn) "v.grad")
+                a.a_write && String.equal (Test_utils.Node_lookup.stable_name a.a_tn) "v.grad")
         | _ -> false)
   in
   let dv_binds_shared =
     B.count_stmt dv_sdb ~f:(function
-      | LL.Declare_local { id; _ } -> String.is_prefix (Tn.label_name id.tn) ~prefix:"bwd_shared_"
+      | LL.Declare_local { id; _ } ->
+          String.is_prefix (Test_utils.Node_lookup.stable_name id.tn) ~prefix:"bwd_shared_"
       | _ -> false)
   in
   p "shallow bias diamond: fused backward fires" (rowdot_writes opt_sdb.LL.llc = 1);
@@ -873,7 +877,7 @@ let () =
     List.find_mapi_exn base_stmts ~f:(fun i stmt ->
         match split_nest stmt with
         | Some (_, tn, _, LL.Binop (Ir.Ops.Add, _, (LL.Binop (Ir.Ops.Mul, _, _), _)))
-          when String.equal (Tn.label_name tn) "o" ->
+          when String.equal (Test_utils.Node_lookup.stable_name tn) "o" ->
             Some (i, tn)
         | _ -> None)
   in
@@ -909,7 +913,7 @@ let () =
         match split_nest stmt with
         | Some (_, tn, _, LL.Binop (Ir.Ops.Add, _, (LL.Binop (Ir.Ops.Mul, _, _), _)))
           when Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = leaf_seq) >= 2
-               && String.is_suffix (Tn.label_name tn) ~suffix:".grad" ->
+               && String.is_suffix (Test_utils.Node_lookup.stable_name tn) ~suffix:".grad" ->
             let reads =
               LL.affine_accesses stmt
               |> List.filter_map ~f:(fun (a : Tn.t Ir.Affine.access) ->
@@ -917,8 +921,8 @@ let () =
             in
             if
               List.exists reads ~f:(fun r ->
-                  String.is_prefix (Tn.label_name r) ~prefix:"exp_exp_vals"
-                  && String.is_suffix (Tn.label_name r) ~suffix:".grad")
+                  String.is_prefix (Test_utils.Node_lookup.stable_name r) ~prefix:"exp_exp_vals"
+                  && String.is_suffix (Test_utils.Node_lookup.stable_name r) ~suffix:".grad")
             then Some (i, tn)
             else None
         | _ -> None)

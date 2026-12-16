@@ -78,3 +78,11 @@ Tnode.prec_write_hook is hidden: true
 Tnode.session_gate is hidden: true
 Tnode.validity_check is hidden: true
 Tnode.Registry is hidden: true
+composing, printing, serializing Ir.Tnode.Label.t and comparing tn.namespace compiles: true
+matching tn.label as a string list is rejected as a type error: true
+joining tn.label with String.concat is rejected as a type error: true
+retired Ir.Tnode.label projection is unbound: true
+retired Ir.Tnode.label_name projection is unbound: true
+Ir.Tnode.Label exports no equal: true
+Ir.Tnode.Label exports no to_string: true
+passing debug_name where Ir.Tnode.Label.t is expected is a type error: true

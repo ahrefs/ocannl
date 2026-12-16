@@ -71,32 +71,32 @@ let () =
   Verdict.p "axis<>0 raises"
     (raises (fun () -> ignore (Parallel.shard_along ~axis:1 ~n_shards:2 batch)));
 
-  (* Names stored, not shown, spell [label_name] (post-wave task post-1-task-6, after
+  (* Names stored, not shown, spell [pp_label_name] (post-wave task post-1-task-6, after
      gh-ocannl-1686): a node whose label its routine repeats is minted the [n<id>_<label>] code
-     name, and the debug name follows it -- but [shard_along]'s shard labels and [Train.forward]'s
-     block comment are what an unminted twin with the same label gets, so they do not depend on what
-     a renderer minted first. The minting is forced as the renderer does it for a repeated label
-     ([Tn.styled_ident] under a repeating-idents table naming it). *)
+     name, and the debug name follows it -- but [shard_along]'s shard labels, [Train.forward]'s
+     block comment, and [%cd] comments and inherited declarations are what an unminted twin with the
+     same label gets, so they do not depend on what a renderer minted first. The minting is forced
+     through [Tn.Ident_minter] with both nodes sharing the same label, registering only [minted]. *)
   let minted = make_batch "rows" [| 0.; 1.; 2.; 3. |] in
   let twin = make_batch "rows" [| 0.; 1.; 2.; 3. |] in
-  let label_name = Tn.label_name minted.Tensor.value in
-  let repeating = Hashtbl.create (module String) in
-  Hashtbl.set repeating ~key:label_name ~data:();
-  Tn.update_code_name minted.Tensor.value
-    (Tn.styled_ident ~repeating_nograd_idents:repeating
-       ~repeating_grad_idents:(Hashtbl.create (module String))
-       (`Heuristic_ocannl `Under_grad) minted.Tensor.value);
+  let label_name_of tn = Stdlib.Format.asprintf "%a" Tn.pp_label_name tn in
+  let label_name = label_name_of minted.Tensor.value in
+  let minter = Tn.Ident_minter.create ~reserve_id_namespace:false (`Heuristic_ocannl `Under_grad) in
+  Tn.Ident_minter.visit minter minted.Tensor.value;
+  Tn.Ident_minter.visit minter twin.Tensor.value;
+  let ident = Tn.Ident_minter.finish ~register:true minter in
+  ignore (ident minted.Tensor.value : string);
   let shown =
     (Tn.debug_name minted.Tensor.value
      [@rendered_name "the precondition compares the minted display name with label_name"])
   in
   Verdict.p "precondition: the repeated label moved the debug name away from label_name"
-    (String.equal (Tn.label_name twin.Tensor.value) label_name
+    (String.equal (label_name_of twin.Tensor.value) label_name
     && not (String.equal shown label_name));
   let shard_labels t =
     Array.to_list
       (Array.map (Parallel.shard_along ~axis:0 ~n_shards:2 t) ~f:(fun s ->
-           Tn.label_name s.Tensor.value))
+           label_name_of s.Tensor.value))
   in
   Verdict.p "shard_along labels a minted node's shards as it labels its unminted twin's"
     (List.equal String.equal (shard_labels minted) (shard_labels twin));
@@ -114,6 +114,32 @@ let () =
     && Option.equal String.equal minted_comment (fwd_comment twin)
     && Option.for_all minted_comment ~f:(fun s ->
         String.is_prefix s ~prefix:label_name && not (String.is_substring s ~substring:shown)));
+  (* Discriminating control (gh-ocannl-2846): [%cd] block comments and inherited punned declarations
+     on a minted node stay byte-identical to its unminted twin. *)
+  let cd_comment_and_decl t =
+    let c =
+      [%cd
+        ~~(t "cd step";
+           { cd_acc; zero_valid = true } =: cd_acc + t)]
+    in
+    let comment =
+      match c.Ir.Assignments.asgns with Ir.Assignments.Block_comment (s, _) -> Some s | _ -> None
+    in
+    let lhs_tn =
+      Set.to_list c.Ir.Assignments.embedded_nodes
+      |> List.find ~f:(fun tn -> not (Tn.equal tn t.Tensor.value))
+    in
+    (comment, Option.map lhs_tn ~f:(fun tn -> Sexp.to_string (Tn.Label.sexp_of_t tn.Tn.label)))
+  in
+  let minted_cd_comment, minted_cd_decl = cd_comment_and_decl minted in
+  let twin_cd_comment, twin_cd_decl = cd_comment_and_decl twin in
+  Verdict.p "%cd comment on a minted node matches its unminted twin byte-for-byte"
+    (Option.is_some minted_cd_comment
+    && Option.equal String.equal minted_cd_comment twin_cd_comment
+    && Option.for_all minted_cd_comment ~f:(fun s ->
+        String.is_prefix s ~prefix:label_name && not (String.is_substring s ~substring:shown)));
+  Verdict.p "%cd inherited declaration on a minted node matches its unminted twin byte-for-byte"
+    (Option.is_some minted_cd_decl && Option.equal String.equal minted_cd_decl twin_cd_decl);
 
   (* --- Part 2: raw-backend merge-buffer all-reduce (grad_sync core) --- *)
   let backend = Backends.backend_module (Backends.get_backend ~backend_name:"cc" ()) in

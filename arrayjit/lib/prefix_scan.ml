@@ -66,7 +66,10 @@ let state_node ?(role = "") ~(y : Tn.t) ~ordinal prec =
     ~default:(fun () ->
       let tn =
         Tn.create ~namespace (Tn.Specified prec) ~id:(fresh_id ())
-          ~label:((if String.is_empty role then "prefix_state" else "prefix_" ^ role) :: y.Tn.label)
+          ~label:
+            (Tn.Label.cons
+               (if String.is_empty role then "prefix_state" else "prefix_" ^ role)
+               y.Tn.label)
           ~unpadded_dims:(lazy [| 1 |])
           ~padding:(lazy None)
           ()

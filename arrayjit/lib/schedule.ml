@@ -1319,7 +1319,8 @@ let fresh_tile_id =
 (* A fresh schedule-minted node of precision [prec] with unpadded [dims], labelled [label] ahead of
    [owner]'s label. *)
 let new_tile prec ~label ~owner dims =
-  Tn.create ~namespace:tile_namespace prec ~id:(fresh_tile_id ()) ~label:(label :: owner.Tn.label)
+  Tn.create ~namespace:tile_namespace prec ~id:(fresh_tile_id ())
+    ~label:(Tn.Label.cons label owner.Tn.label)
     ~unpadded_dims:(lazy dims)
     ~padding:(lazy None)
     ()
@@ -5725,13 +5726,9 @@ let fold_mma_plan ~query ~block ~width (opt : Low_level.optimized) : fold_mma_pl
     | Fold_existing tn -> dims tn
   in
   let prospective_tile_name (like : Tn.t) =
-    Tn.get_debug_name ~namespace:tile_namespace ~id:0
-      ~label:
-        ("shared"
-       :: (like
-            .Tn.label
-            [@message_only "prospective shared tile display name in refusal diagnostic"]))
-      ()
+    Stdlib.Format.asprintf "%a"
+      (Tn.pp_label_name_of ~namespace:tile_namespace ~id:0)
+      (Tn.Label.cons "shared" like.Tn.label)
   in
   let show_ref (node, idcs) =
     let d = ref_dims node in

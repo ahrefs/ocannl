@@ -89,7 +89,7 @@ let () =
       in
       let labels =
         Set.to_list logits.Tensor.params
-        |> List.map ~f:(fun param -> Ir.Tnode.label_name param.Tensor.value)
+        |> List.map ~f:(fun param -> Test_utils.Node_lookup.stable_name param.Tensor.value)
         |> List.sort ~compare:String.compare
       in
       let head_labels =

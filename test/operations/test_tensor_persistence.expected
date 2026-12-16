@@ -79,4 +79,6 @@ a save leaves another checkpoint's staging file alone: true
 the live mapping still reads the values it was taken from: true
 the file on disk holds what the save wrote: true
 no checkpoint save left a staging file behind: true
+persistence round-trips exact label component lists: true
+persistence keeps ["a_b"] distinct from ["a"; "b"]: true
 === All persistence tests completed ===

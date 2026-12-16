@@ -22,8 +22,7 @@ let setup () =
   Ocannl.Train.set_materialized x.Tensor.value;
   let comp = [%cd { acc } =: (!.0.5 *. acc) + x] in
   let acc =
-    Set.find_exn comp.Asgns.embedded_nodes ~f:(fun tn ->
-        match tn.Tn.label with "acc" :: _ -> true | _ -> false)
+    Set.find_exn comp.Asgns.embedded_nodes ~f:(fun tn -> Test_utils.Node_lookup.has_head tn "acc")
   in
   (comp, acc)
 
@@ -48,7 +47,7 @@ let () =
   in
   let says sub = Option.exists refusal ~f:(fun msg -> String.is_substring msg ~substring:sub) in
   p "forced virtual: compilation is refused, naming the node and its placement"
-    (says (Tn.label_name acc) && says "29:set-virtual");
+    (says (Test_utils.Node_lookup.stable_name acc) && says "29:set-virtual");
   p "forced virtual: the refusal names the cause and the remedy"
     (says "carries state from one run of the routine to the next" && says "Train.set_materialized");
   Stdio.printf "refusal: %s\n" (Option.value refusal ~default:"<none>")

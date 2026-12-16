@@ -81,8 +81,7 @@ let extent (opt : LL.optimized) s =
 (* Whether the code reads a split's partials node: the prelude applied, not merely parsed. *)
 let reads_partials (llc : LL.t) =
   List.exists (LL.affine_accesses llc) ~f:(fun a ->
-      (not a.Ir.Affine.a_write)
-      && List.exists a.Ir.Affine.a_tn.Ir.Tnode.label ~f:(String.equal "partials"))
+      (not a.Ir.Affine.a_write) && Test_utils.Node_lookup.has_component a.Ir.Affine.a_tn "partials")
 
 (* The default pipeline's values of [tn], and those of the compile applying [sites]' prelude
    whole-routine before fission, as the search's [F_split] candidates are compiled. *)

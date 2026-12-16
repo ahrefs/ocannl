@@ -597,7 +597,7 @@ let () =
        && Ll_test.count_set forged look_alike > 0
        && Ll_test.count_get forged real = 0
        && Ll_test.count_set forged real = 0
-       && match look_alike.Tn.label with "fragment" :: _ -> true | _ -> false);
+       && Test_utils.Node_lookup.has_head look_alike "fragment");
      (match refusal forged with
      | Some msg ->
          Stdio.eprintf "fragment identity, forged: %s (not part of the golden)\n%!" msg;

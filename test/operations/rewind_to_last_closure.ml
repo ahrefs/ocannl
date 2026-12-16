@@ -304,7 +304,7 @@ let retained_handles () =
      discarded range (arrayjit clients choose their own ids), is not a discarded node. *)
   let low =
     Ir.Tnode.create (Ir.Tnode.Default Ir.Ops.single) ~id:x.Tensor.value.Ir.Tnode.id
-      ~label:[ "rw_lowlevel" ]
+      ~label:(Ir.Tnode.Label.of_string "rw_lowlevel")
       ~unpadded_dims:(lazy [| 1 |])
       ~padding:(lazy None)
       ()
@@ -445,7 +445,7 @@ let exact_allocated_nodes () =
   let%op open_u = open_t *. 2. in
   let hand_made =
     Ir.Tnode.create (Ir.Tnode.Default Ir.Ops.single) ~id:open_t.Tensor.value.Ir.Tnode.id
-      ~label:[ "rw_hand_made" ]
+      ~label:(Ir.Tnode.Label.of_string "rw_hand_made")
       ~unpadded_dims:(lazy [| 2 |])
       ~padding:(lazy None)
       ()
@@ -512,7 +512,7 @@ let every_creation_path () =
   in
   let standalone =
     Ir.Tnode.create (Ir.Tnode.Default Ir.Ops.single) ~id:fetched.Tensor.value.Ir.Tnode.id
-      ~label:[ "rw_path_standalone" ]
+      ~label:(Ir.Tnode.Label.of_string "rw_path_standalone")
       ~unpadded_dims:(lazy [| 2 |])
       ~padding:(lazy None)
       ()

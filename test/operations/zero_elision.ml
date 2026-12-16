@@ -118,7 +118,7 @@ let step ~gate_on ~transform () =
   let ctx, routine = Context.compile ?lowered_transform ctx update Ir.Indexing.Empty in
   let read ctx =
     List.map params ~f:(fun p ->
-        ( Tn.label_name p.Tensor.value,
+        ( Test_utils.Node_lookup.stable_name p.Tensor.value,
           Context.get_values ctx (Option.value_exn p.Tensor.diff).Tensor.grad ))
   in
   let ctx = Context.run ctx routine in
@@ -151,7 +151,7 @@ let elidable = function
   | _ -> false
 
 let square tn = Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = seq) >= 2
-let is_grad tn = List.mem tn.Tn.label "grad" ~equal:String.equal
+let is_grad tn = Test_utils.Node_lookup.has_component tn "grad"
 
 (* The pass's three accumulation forms, as they appear in a kernel list. *)
 (* A constant opening is the accumulation statement's own self-read replaced by zero, so it is read

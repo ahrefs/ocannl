@@ -23,7 +23,7 @@ let tile_nodes_with_prefix ~prefix ~target (llc : LL.t) =
   let acc = ref [] in
   Ll_test.walk llc ~on_stmt:(function
     | LL.Set { tn; _ }
-      when List.equal String.equal tn.Tn.label (prefix :: target.Tn.label)
+      when Test_utils.Node_lookup.has_prefixed_label ~prefix ~of_:target tn
            && not (List.mem !acc tn ~equal:Tn.equal) ->
         acc := tn :: !acc
     | _ -> ());

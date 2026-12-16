@@ -299,6 +299,25 @@ let component_prefix = "__op_component"
 (* Desugars a block tensor literal into a call to the named [stack] operation (which composes
    [einsum1] unsqueeze + [concat] along a fresh leading axis). [axis_kind] selects the axis the new
    dimension is inserted into: list -> output, array -> batch, top-level tuple -> input. *)
+type label_expr = String_list of expression | Node_label of expression
+
+let label_opt_arg ~loc = function
+  | None -> (Optional "label", [%expr None])
+  | Some (String_list e) -> (Optional "label", [%expr Some [%e e]])
+  | Some (Node_label e) -> (Optional "node_label", [%expr Some [%e e]])
+
+let apply_label_arg ~loc fn label =
+  Ast_builder.Default.pexp_apply ~loc fn [ label_opt_arg ~loc label ]
+
+let apply_label_args ~loc fn label args =
+  Ast_builder.Default.pexp_apply ~loc fn (label_opt_arg ~loc label :: args)
+
+let ndarray_op_with_label ?label ~ndarray_fn expr =
+  match label with
+  | None -> ndarray_op ~ndarray_fn expr
+  | Some (String_list label) -> ndarray_op ~label ~ndarray_fn expr
+  | Some (Node_label node_label) -> ndarray_op ~node_label ~ndarray_fn expr
+
 let translate_block_tensor ~loc ~loop ~label axis_kind elems =
   match elems with
   | [] ->
@@ -314,11 +333,12 @@ let translate_block_tensor ~loc ~loop ~label axis_kind elems =
         | `Input -> [%expr `Input]
         | `Batch -> [%expr `Batch]
       in
+      let stack_call = apply_label_arg ~loc [%expr stack] label in
       ( reduce_vbss vbss,
         in_source_order ~loc ~prefix:component_prefix translated ~f:(fun components ->
             [%expr
-              stack ?label:[%e opt_expr ~loc label] [%e axis_expr]
-                [%e Ast_builder.Default.pexp_array ~loc components]]) )
+              [%e stack_call] [%e axis_expr] [%e Ast_builder.Default.pexp_array ~loc components]])
+      )
 
 (* {2 Automatic shape schemes (gh-ocannl-1751)}
 
@@ -854,7 +874,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
       let label_arg =
         match (kind, axis_basis) with
         | (Bits_literal | Int_literal), None -> []
-        | _ -> [ (Optional "label", opt_expr ~loc label) ]
+        | _ -> [ label_opt_arg ~loc label ]
       in
       let axis_basis =
         Option.value_map axis_basis ~default:[] ~f:(fun axis -> [ (Labelled "axis_basis", axis) ])
@@ -864,7 +884,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
   | _ when Option.is_some (recognize_einsum expr) -> (
       let form = Option.value_exn (recognize_einsum expr) in
       let capture_vbs, capture_dims = einsum_captures ~loc form in
-      let labelled = [ (Optional "label", opt_expr ~loc label) ] in
+      let labelled = [ label_opt_arg ~loc label ] in
       match form.operands with
       | Einsum_binary (expr1, expr2) ->
           let vbs1, e1 = loop expr1 in
@@ -895,7 +915,8 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
         in_source_order ~loc ~prefix:component_prefix rhses ~f:(fun rhses ->
             with_spec_source ~spec_str ~spec
               [%expr
-                [%e concat_fn ~loc] ?label:[%e opt_expr ~loc label] [%e spec]
+                [%e apply_label_arg ~loc (concat_fn ~loc) label]
+                  [%e spec]
                   [%e Ast_builder.Default.pexp_array ~loc rhses]]) )
   | [%expr
       [%e? { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }]
@@ -921,7 +942,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
         in_source_order ~loc ~prefix:component_prefix rhses ~f:(fun rhses ->
             with_spec_source ~spec_str ~spec
               [%expr
-                [%e concat_fn ~loc] ?label:[%e opt_expr ~loc label]
+                [%e apply_label_arg ~loc (concat_fn ~loc) label]
                   ~capture_dims:[%e capture_dims_expr] [%e spec]
                   [%e Ast_builder.Default.pexp_array ~loc rhses]]) )
   | { pexp_desc = Pexp_record ([], _); _ } ->
@@ -994,13 +1015,13 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
      new output axis. *)
   | [%expr [%e? _] :: [%e? _]] as list_expr ->
       if is_ndarray_constant_expr list_expr then
-        (no_vbs, ndarray_op ?label ~ndarray_fn:(dsl_fn "ndarray") list_expr)
+        (no_vbs, ndarray_op_with_label ?label ~ndarray_fn:(dsl_fn "ndarray") list_expr)
       else translate_block_tensor ~loc ~loop:block_loop ~label `Output (collect_list [] list_expr)
   (* Array [|a; b|]: numeric first leaf -> ndarray constant; otherwise block tensor stacking along a
      new batch axis. *)
   | { pexp_desc = Pexp_array elems; _ } as arr_expr ->
       if is_ndarray_constant_expr arr_expr then
-        (no_vbs, ndarray_op ?label ~ndarray_fn:(dsl_fn "ndarray") arr_expr)
+        (no_vbs, ndarray_op_with_label ?label ~ndarray_fn:(dsl_fn "ndarray") arr_expr)
       else translate_block_tensor ~loc ~loop:block_loop ~label `Batch elems
   (* A tensor literal whose outermost axis container carries an axis-label annotation, e.g. [([ 1.;
      2.; 3. ] : rgb)] or [([| … |] : batch)]. *)
@@ -1008,7 +1029,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
    pexp_desc = Pexp_constraint (({ pexp_desc = Pexp_array _; _ } | [%expr [%e? _] :: [%e? _]]), _);
    _;
   } ->
-      (no_vbs, ndarray_op ?label ~ndarray_fn:(dsl_fn "ndarray") expr)
+      (no_vbs, ndarray_op_with_label ?label ~ndarray_fn:(dsl_fn "ndarray") expr)
   | { pexp_desc = Pexp_constraint (inner, typ); _ } ->
       let inner = if opted_out expr then opt_out inner else inner in
       let vbs, inner =
@@ -1029,8 +1050,8 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
         | _ -> exponent
       in
       ( vbs,
-        [%expr
-          [%e power_head ~loc ~dsl_name] ?label:[%e opt_expr ~loc label] [%e base] [%e exponent]] )
+        apply_label_args ~loc (power_head ~loc ~dsl_name) label
+          [ (Nolabel, base); (Nolabel, exponent) ] )
   (* 2+ tuple (a, b): numeric first leaf -> ndarray constant; otherwise block tensor stacking along
      a new input axis. Recognized at the top level, or in block-tensor element position (so that a
      tuple nested inside a list/array/tuple introduces an input axis, e.g. [(a, b); (c, d)]). Tuples
@@ -1038,7 +1059,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
      below (which keeps their OCaml-tuple meaning), so they are unaffected. *)
   | { pexp_desc = Pexp_tuple elems; _ } when (is_toplevel || in_block) && List.length elems >= 2 ->
       if is_ndarray_constant_expr expr then
-        (no_vbs, ndarray_op ?label ~ndarray_fn:(dsl_fn "ndarray") expr)
+        (no_vbs, ndarray_op_with_label ?label ~ndarray_fn:(dsl_fn "ndarray") expr)
       else translate_block_tensor ~loc ~loop:block_loop ~label `Input elems
   (* A constrained tuple is still an uncurried call. Keep the type check on the translated tuple,
      evaluating it once before passing its components to the curried DSL operation. The head
@@ -1047,7 +1068,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
     when (is_uncurried_op binary_ops op && Option.equal Int.equal (tuple_arity arg) (Some 2))
          || (is_uncurried_op ternary_ops op && Option.equal Int.equal (tuple_arity arg) (Some 3)) ->
       let vbs, arg = loop_grouping arg in
-      let head = [%expr [%e op] ?label:[%e opt_expr ~loc label]] in
+      let head = apply_label_arg ~loc op label in
       let result =
         match tuple_arity arg with
         | Some 2 ->
@@ -1064,12 +1085,12 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
   (* The uncurried forms [op (a, b)] and [op (a, b, c)]: the call head is the operator alone, as in
      the curried form (gh-ocannl-1986). *)
   | [%expr [%e? op] ([%e? expr2], [%e? expr3])] when is_uncurried_op binary_ops op ->
-      let e1 = [%expr [%e op] ?label:[%e opt_expr ~loc label]] in
+      let e1 = apply_label_arg ~loc op label in
       let vbs2, e2 = loop expr2 in
       let vbs3, e3 = loop expr3 in
       (reduce_vbss [ vbs2; vbs3 ], [%expr [%e e1] [%e e2] [%e e3]])
   | [%expr [%e? op] ([%e? expr2], [%e? expr3], [%e? expr4])] when is_uncurried_op ternary_ops op ->
-      let e1 = [%expr [%e op] ?label:[%e opt_expr ~loc label]] in
+      let e1 = apply_label_arg ~loc op label in
       let vbs2, e2 = loop expr2 in
       let vbs3, e3 = loop expr3 in
       let vbs4, e4 = loop expr4 in
@@ -1314,14 +1335,31 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
                 binding_label )
             with
             | None, None -> ([], label)
-            | application_label, _ ->
+            | application_label, _ -> (
                 let application_label = Option.value application_label ~default:[%expr []] in
-                let label = Option.first_some binding_label label in
                 let name = fresh_name "__ocannl_result_label" in
-                let binding_label = Option.value label ~default:[%expr []] in
-                let value = [%expr [%e binding_label] @ [%e application_label]] in
-                let vb = Ast_helper.Vb.mk ~loc (Ast_builder.Default.pvar ~loc name) value in
-                ([ vb ], Some (Ast_builder.Default.evar ~loc name))
+                match (binding_label, label) with
+                | Some bl, _ ->
+                    let value = [%expr [%e bl] @ [%e application_label]] in
+                    let vb = Ast_helper.Vb.mk ~loc (Ast_builder.Default.pvar ~loc name) value in
+                    ([ vb ], Some (String_list (Ast_builder.Default.evar ~loc name)))
+                | None, Some (Node_label nl) ->
+                    let value =
+                      [%expr
+                        Ir.Tnode.Label.append [%e nl]
+                          (Ir.Tnode.Label.of_list [%e application_label])]
+                    in
+                    let vb = Ast_helper.Vb.mk ~loc (Ast_builder.Default.pvar ~loc name) value in
+                    ([ vb ], Some (Node_label (Ast_builder.Default.evar ~loc name)))
+                | None, (None | Some (String_list _)) ->
+                    let bl =
+                      match label with
+                      | Some (String_list e) -> e
+                      | None | Some (Node_label _) -> [%expr []]
+                    in
+                    let value = [%expr [%e bl] @ [%e application_label]] in
+                    let vb = Ast_helper.Vb.mk ~loc (Ast_builder.Default.pvar ~loc name) value in
+                    ([ vb ], Some (String_list (Ast_builder.Default.evar ~loc name))))
           in
           let vbs, inner_body =
             let body =
@@ -1369,10 +1407,13 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
                   Ast_builder.Default.evar ~loc name ))
           in
           let labels =
-            Option.to_list (Option.first_some (Option.map binding_label_capture ~f:snd) label)
+            Option.to_list
+              (Option.first_some
+                 (Option.map binding_label_capture ~f:(fun (_, e) -> String_list e))
+                 label)
             @ List.filter_map args ~f:(fun arg ->
                 match result_label_param arg with
-                | Some _ as label -> label
+                | Some e -> Some (String_list e)
                 | None -> (
                     match arg with
                     | { pparam_desc = Pparam_val (Optional _, _, _); _ } -> None
@@ -1392,10 +1433,12 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
                         None
                     | { pparam_desc = Pparam_val (_, _, pat); _ } ->
                         let loc = pat.ppat_loc in
-                        Some [%expr [%e pat2expr pat].Tensor.value.Ir.Tnode.label]
+                        Some (Node_label [%expr [%e pat2expr pat].Tensor.value.Ir.Tnode.label])
                     | _ -> None))
           in
-          let label_locs = List.map labels ~f:(fun label -> label.pexp_loc) in
+          let label_locs =
+            List.map labels ~f:(function String_list l | Node_label l -> l.pexp_loc)
+          in
           let label_starts = List.map label_locs ~f:(fun l -> l.loc_start) in
           let label_ends = List.map label_locs ~f:(fun l -> l.loc_end) in
           let label_loc =
@@ -1408,9 +1451,23 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
                   loc_ghost = false;
                 }
           in
+          let has_node_label =
+            List.exists labels ~f:(function Node_label _ -> true | String_list _ -> false)
+          in
           let label =
             let loc = label_loc in
-            [%expr List.concat [%e Ast_builder.Default.elist ~loc labels]]
+            if has_node_label then
+              let elems =
+                List.map labels ~f:(function
+                  | Node_label e -> e
+                  | String_list e ->
+                      let loc = e.pexp_loc in
+                      [%expr Ir.Tnode.Label.of_list [%e e]])
+              in
+              Node_label [%expr Ir.Tnode.Label.concat [%e Ast_builder.Default.elist ~loc elems]]
+            else
+              let elems = List.map labels ~f:(function String_list e | Node_label e -> e) in
+              String_list [%expr List.concat [%e Ast_builder.Default.elist ~loc elems]]
           in
           let vbs, body =
             match body with
@@ -1588,7 +1645,9 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
         List.unzip
         @@ List.map bindings ~f:(fun binding ->
             let vbs, pbop_exp =
-              loop ~label:[%expr [ [%e pat2string binding.pbop_pat] ]] binding.pbop_exp
+              loop
+                ~label:(String_list [%expr [ [%e pat2string binding.pbop_pat] ]])
+                binding.pbop_exp
             in
             (vbs, { binding with pbop_exp }))
       in
@@ -1618,7 +1677,9 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
         List.unzip
         @@ List.map bindings ~f:(fun binding ->
             let vbs, pvb_expr =
-              loop_rhs ~label:[%expr [ [%e pat2string binding.pvb_pat] ]] binding.pvb_expr
+              loop_rhs
+                ~label:(String_list [%expr [ [%e pat2string binding.pvb_pat] ]])
+                binding.pvb_expr
             in
             (vbs, { binding with pvb_expr }))
       in
@@ -1632,8 +1693,9 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
       (vbs, { expr with pexp_desc = Pexp_letmodule (name, module_expr, body) })
   | { pexp_desc = Pexp_ident { txt = Lident op_ident; _ }; _ }
     when is_op_primitive op_ident || is_operator op_ident ->
-      (* FIXME: this heuristic is hacky... *)
-      (no_vbs, [%expr [%e expr] ?label:[%e opt_expr ~loc label]])
+      (* FIXME: this heuristic is hacky... Note: a hand-written shadow of an operator inside a
+         no-[()] function must also accept [?node_label:Ir.Tnode.Label.t]. *)
+      (no_vbs, apply_label_arg ~loc expr label)
   | expr -> (no_vbs, expr)
 
 let translate ?(dsl_name = "TDSL") ?ident_label ?(bind_vbs_under_open = true) expr =
@@ -1642,7 +1704,7 @@ let translate ?(dsl_name = "TDSL") ?ident_label ?(bind_vbs_under_open = true) ex
   in
   let vbs, expr =
     translate ~dsl_name ~is_toplevel:true ?scheme_name ~opt_label:None ~late:[]
-      ~label:(opt_pat2string_list ~loc:expr.pexp_loc ident_label)
+      ~label:(String_list (opt_pat2string_list ~loc:expr.pexp_loc ident_label))
       expr
   in
   let loc = expr.pexp_loc in

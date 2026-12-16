@@ -82,7 +82,7 @@ let exact =
    rows moves a cell by orders of magnitude more. *)
 let tolerance = 1e-3
 let bitwise a b = Int64.equal (Int64.bits_of_float a) (Int64.bits_of_float b)
-let is_partials (tn : Ir.Tnode.t) = List.exists tn.Ir.Tnode.label ~f:(String.equal "partials")
+let is_partials (tn : Ir.Tnode.t) = Test_utils.Node_lookup.has_component tn "partials"
 
 (* The loops enclosing the first pass's accumulation into the partials, outermost first, with their
    axis types, and that write's index; [None] when the code has no such write. *)

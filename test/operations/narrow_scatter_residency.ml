@@ -42,8 +42,9 @@ let bitwise a b = Int64.equal (Int64.bits_of_float a) (Int64.bits_of_float b)
 let grad_of t = (Option.value_exn ~here:[%here] t.Tensor.diff).Tensor.grad
 
 let param_by_label root name =
-  List.find_exn (Set.to_list root.Tensor.params) ~f:(fun t ->
-      String.equal (Tn.label_name t.Tensor.value) name)
+  Test_utils.Node_lookup.find_by_name_exn
+    ~tnode:(fun t -> t.Tensor.value)
+    (Set.to_list root.Tensor.params) name
 
 let ids_tensor_2d ~label (rows : int array array) =
   let batch = Array.length rows and seq = Array.length rows.(0) in
@@ -498,7 +499,7 @@ let () =
             | Some orig, Some part ->
                 let dims = Lazy.force part.Tn.dims in
                 (not (Tn.equal orig part))
-                && List.mem part.Tn.label "partials" ~equal:String.equal
+                && Test_utils.Node_lookup.has_component part "partials"
                 && Array.length dims > 0
                 && dims.(0) = 2
                 && Ops.equal_prec (Lazy.force part.Tn.storage_prec) Ops.single
@@ -1033,7 +1034,7 @@ let original_scatter_schedule ctx =
 let row_owned_kernels routine =
   List.filter routine.Context.segments ~f:(fun seg ->
       List.exists (LL.touched_tns_in_order seg.LL.llc) ~f:(fun tn ->
-          List.mem tn.Tn.label "scatter_mask" ~equal:String.equal))
+          Test_utils.Node_lookup.has_component tn "scatter_mask"))
 
 let row_owned_launch routine =
   match (row_owned_kernels routine, scatter_targets routine) with

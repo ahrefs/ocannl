@@ -48,8 +48,8 @@ let optimize name body =
   let store, out = body ~get ~in_bf ~in_f ~out_bf ~out_f in
   let llc = Ll_test.loop_n s n (Ll_test.set store i out) in
   match Ll_test.optimize ~name llc with
-  | (_ : LL.optimized) -> (Ok (), Ir.Tnode.label_name store)
-  | exception Invalid_argument msg -> (Error msg, Ir.Tnode.label_name store)
+  | (_ : LL.optimized) -> (Ok (), Test_utils.Node_lookup.stable_name store)
+  | exception Invalid_argument msg -> (Error msg, Test_utils.Node_lookup.stable_name store)
 
 let double t p ~get = LL.Binop (Ops.Add, (get t, p), (get t, p))
 
@@ -72,7 +72,7 @@ let prelowered ?(scheduled = false) ?(value = fun ~x p -> LL.Binop (Ops.Add, (x,
   let o =
     if scheduled then Ir.Schedule.apply [ Ir.Schedule.Retype { axis = s; ty = LL.Serial } ] o else o
   in
-  (fst (link_outcome name o), Ir.Tnode.label_name out_bf)
+  (fst (link_outcome name o), Test_utils.Node_lookup.stable_name out_bf)
 
 (* A virtual single node copying a bfloat input, read in a bfloat sum, annotated with its own
    precision there (what the lowering writes). Inlining makes the read a single scope over a bfloat

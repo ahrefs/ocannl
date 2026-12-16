@@ -145,7 +145,7 @@ let () =
   p_none "Assignments.to_doc registers no code_name" [ cd_a; cd_b; cd_out ] ~f:(fun tn ->
       Option.is_some tn.Tn.code_name);
   p_all "Assignments.to_doc leaves debug_name at label_name" [ cd_a; cd_b; cd_out ] ~f:(fun tn ->
-      String.equal (shown tn) (Tn.label_name tn));
+      String.equal (shown tn) (Test_utils.Node_lookup.stable_name tn));
 
   let low_a = mk "pdp_low_dup" and low_b = mk "pdp_low_dup" and low_out = mk "pdp_low_out" in
   List.iter [ low_a; low_b; low_out ] ~f:Ll_test.materialize;
@@ -166,7 +166,7 @@ let () =
                     List.map [ low_a; low_b; low_out ] ~f:(fun tn -> Option.is_some tn.Tn.code_name);
                   cd_cb_names :=
                     List.map [ low_a; low_b; low_out ] ~f:(fun tn ->
-                        String.equal (shown tn) (Tn.label_name tn))))
+                        String.equal (shown tn) (Test_utils.Node_lookup.stable_name tn))))
            ~name:"pdp_cd_cb" [] low_code
           : LL.optimized));
   p "Assignments.lower cd_source renders under cd_ident_style=name_only"
@@ -209,7 +209,7 @@ let () =
                     List.map [ ll_a; ll_b ] ~f:(fun tn -> Option.is_some tn.Tn.code_name);
                   unoptim_names :=
                     List.map [ ll_a; ll_b ] ~f:(fun tn ->
-                        String.equal (shown tn) (Tn.label_name tn))))
+                        String.equal (shown tn) (Test_utils.Node_lookup.stable_name tn))))
            ~ll_source:
              (Some
                 (fun doc ->
@@ -217,7 +217,7 @@ let () =
                   optim_reg := List.map [ ll_a; ll_b ] ~f:(fun tn -> Option.is_some tn.Tn.code_name);
                   optim_names :=
                     List.map [ ll_a; ll_b ] ~f:(fun tn ->
-                        String.equal (shown tn) (Tn.label_name tn))))
+                        String.equal (shown tn) (Test_utils.Node_lookup.stable_name tn))))
            ~name:"pdp_ll_cb" [] ll_prog
           : LL.optimized));
   p "unoptim_ll_source still disambiguates colliding labels"
@@ -236,13 +236,15 @@ let () =
   (* Precision settling inside unoptim_ll_source and ll_source under
      output_prec_in_ll_files=true. *)
   let unsettled_zero =
-    Tn.create (Tn.Default Ops.single) ~id:2854101 ~label:[ "pdp_unsettled_zero" ]
+    Tn.create (Tn.Default Ops.single) ~id:2854101
+      ~label:(Tn.Label.of_string "pdp_unsettled_zero")
       ~unpadded_dims:(lazy [| n |])
       ~padding:(lazy None)
       ()
   in
   let specified_zero =
-    Tn.create (Tn.Specified Ops.half) ~id:2854102 ~label:[ "pdp_specified_zero" ]
+    Tn.create (Tn.Specified Ops.half) ~id:2854102
+      ~label:(Tn.Label.of_string "pdp_specified_zero")
       ~unpadded_dims:(lazy [| n |])
       ~padding:(lazy None)
       ()
@@ -284,7 +286,8 @@ let () =
   (* Dedicated Set probe: optimize_proc will later force storage_prec, so check INSIDE
      unoptim_ll_source before optimize_proc runs. *)
   let set_unsettled =
-    Tn.create (Tn.Default Ops.single) ~id:2854103 ~label:[ "pdp_set_unsettled" ]
+    Tn.create (Tn.Default Ops.single) ~id:2854103
+      ~label:(Tn.Label.of_string "pdp_set_unsettled")
       ~unpadded_dims:(lazy [| n |])
       ~padding:(lazy None)
       ()
@@ -328,7 +331,8 @@ let () =
     (* [unused_zero] has unsettled [Default] precision and is written by a [Zero_out] that
        virtualizes away, so neither [optimize_proc] nor [C_syntax] forces its precision. *)
     let unused_zero =
-      Tn.create (Tn.Default Ops.single) ~id:(first_id + 100) ~label:[ "pdp_twin_unused" ]
+      Tn.create (Tn.Default Ops.single) ~id:(first_id + 100)
+        ~label:(Tn.Label.of_string "pdp_twin_unused")
         ~unpadded_dims:(lazy [| n |])
         ~padding:(lazy None)
         ()
@@ -472,7 +476,7 @@ let () =
   p_none "Tensor.print ~with_low_level:true registers no code_name" tracked ~f:(fun tn ->
       Option.is_some tn.Tn.code_name);
   p_all "Tensor.print ~with_low_level:true leaves debug_name at label_name" tracked ~f:(fun tn ->
-      String.equal (shown tn) (Tn.label_name tn));
+      String.equal (shown tn) (Test_utils.Node_lookup.stable_name tn));
   (* Once shapes and projections are already closed (the first print above forced them), a
      subsequent display lowering must leave the compiler's symbol supply unchanged. *)
   let next_sym_before = Idx.symbol_ident (Idx.discarding_symbols Idx.get_symbol) in
@@ -511,7 +515,7 @@ let () =
   p_none "Tensor.print ~with_code:true ~with_low_level:true registers no code_name under name_only"
     tracked2 ~f:(fun tn -> Option.is_some tn.Tn.code_name);
   p_all "Tensor.print ~with_code:true ~with_low_level:true leaves debug_name at label_name" tracked2
-    ~f:(fun tn -> String.equal (shown tn) (Tn.label_name tn));
+    ~f:(fun tn -> String.equal (shown tn) (Test_utils.Node_lookup.stable_name tn));
 
   (* 4c: Compile the printed graph vs an independent unprinted twin; run both at batch 0 and 1. *)
   let ctx = Context.auto () in
@@ -625,4 +629,4 @@ let () =
   p_none "Tensor.print with gradients registers no code_name on any value or grad node" diff_nodes
     ~f:(fun tn -> Option.is_some tn.Tn.code_name);
   p_all "Tensor.print with gradients leaves debug_name at label_name on every value and grad node"
-    diff_nodes ~f:(fun tn -> String.equal (shown tn) (Tn.label_name tn))
+    diff_nodes ~f:(fun tn -> String.equal (shown tn) (Test_utils.Node_lookup.stable_name tn))

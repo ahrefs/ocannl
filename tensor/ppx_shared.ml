@@ -1145,18 +1145,21 @@ let axes_or_dims_arg ~loc ~kind pairs : Ppxlib.arg_label * expression =
   let name, expr = axes_or_dims_named ~loc ~kind pairs in
   (Labelled name, expr)
 
-let ndarray_op ?axis_labels ?label ~ndarray_fn expr =
+let ndarray_op ?axis_labels ?label ?node_label ~ndarray_fn expr =
   let loc = expr.pexp_loc in
   let values, batch, output, input = ndarray_constant expr in
+  let ndarray_fn =
+    match node_label with
+    | None -> ndarray_fn
+    | Some node_label -> [%expr [%e ndarray_fn] ~node_label:[%e node_label]]
+  in
   let w_val = [%expr [%e ndarray_fn] [%e values]] in
   let op =
-    match (axis_labels, label) with
-    | None, None -> w_val
-    | Some axis_labels, None -> [%expr [%e w_val] ~axis_labels:[%e axis_labels]]
-    | None, Some label -> [%expr [%e w_val] ~label:[%e label]]
-    | Some axis_labels, Some label ->
-        [%expr [%e w_val] ~axis_labels:[%e axis_labels] ~label:[%e label]]
+    match axis_labels with
+    | None -> w_val
+    | Some axis_labels -> [%expr [%e w_val] ~axis_labels:[%e axis_labels]]
   in
+  let op = match label with None -> op | Some label -> [%expr [%e op] ~label:[%e label]] in
   Ast_builder.Default.pexp_apply ~loc op
     [
       axes_or_dims_arg ~loc ~kind:"batch" batch;

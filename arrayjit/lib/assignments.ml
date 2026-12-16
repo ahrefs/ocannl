@@ -1821,32 +1821,15 @@ let to_low_level_doc code =
 
 let mint_idents ?no_dots c =
   let ident_style = Tn.get_style ~arg_name:"cd_ident_style" ?no_dots () in
-  let nograd_idents = Hashtbl.create (module String) in
-  let grad_idents = Hashtbl.create (module String) in
-  let visit tn =
-    let is_grad, ident =
-      Tn.no_grad_ident_label
-        (tn.Tn.label [@label_read "minting display identifiers for the generated code"])
-    in
-    let idents = if is_grad then grad_idents else nograd_idents in
-    Option.iter ident
-      ~f:
-        (Hashtbl.update idents ~f:(fun old ->
-             Set.add (Option.value ~default:Utils.no_ints old) tn.uid))
-  in
+  let minter = Tn.Ident_minter.create ident_style in
+  let visit = Tn.Ident_minter.visit minter in
   let tn = function Node tn -> tn | Merge_buffer tn -> tn in
   iter_leaves c ~f:(function
     | Accum_op { lhs; rhs; _ } ->
         List.iter ~f:visit (lhs :: List.map (buffers_of_accum_rhs rhs) ~f:tn)
     | Set_vec_unop { lhs; rhs; _ } -> List.iter ~f:visit [ lhs; tn rhs ]
     | Fetch { array; _ } -> visit array);
-  let repeating_nograd_idents =
-    Hashtbl.filter nograd_idents ~f:(fun ids -> List.length (Set.to_list ids) > 1)
-  in
-  let repeating_grad_idents =
-    Hashtbl.filter grad_idents ~f:(fun ids -> List.length (Set.to_list ids) > 1)
-  in
-  Tn.styled_ident ~repeating_nograd_idents ~repeating_grad_idents ident_style
+  Tn.Ident_minter.finish ~register:false minter
 
 let to_doc ?name ?static_indices () c =
   let ident = mint_idents c in

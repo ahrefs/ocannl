@@ -191,7 +191,12 @@ val axes_or_dims_named :
 (** One axis kind's argument: [<kind>_axes] of [(basis, dim)] if labelled, else [<kind>_dims]. *)
 
 val ndarray_op :
-  ?axis_labels:expression -> ?label:expression -> ndarray_fn:expression -> expression -> expression
+  ?axis_labels:expression ->
+  ?label:expression ->
+  ?node_label:expression ->
+  ndarray_fn:expression ->
+  expression ->
+  expression
 (** Applies [ndarray_fn] to an ndarray literal's values, then batch/input/output axes and [()]. *)
 
 val operators : (string, string) Hashtbl.t

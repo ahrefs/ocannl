@@ -45,8 +45,9 @@ let check ~name ~expected ~tol measured =
 
 let weight_values ~ctx t =
   let w =
-    Set.find_exn t.Tensor.params ~f:(fun p ->
-        String.is_prefix ~prefix:"w" (Ir.Tnode.label_name p.Tensor.value))
+    Test_utils.Node_lookup.find_by_name_prefix_exn
+      ~tnode:(fun p -> p.Tensor.value)
+      (Set.to_list t.Tensor.params) ~prefix:"w"
   in
   Context.get_values ctx w.Tensor.value
 

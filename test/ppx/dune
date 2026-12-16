@@ -306,7 +306,7 @@
  (package neural_nets_lib)
  (modules test_nested_op)
  (deps ocannl_config)
- (libraries ocannl arrayjit.verdict)
+ (libraries base ocannl arrayjit.verdict)
  (preprocess
   (pps ppx_ocannl)))
 
@@ -316,7 +316,7 @@
  (package neural_nets_lib)
  (modules test_nested_op_expected)
  (deps ocannl_config)
- (libraries ocannl arrayjit.verdict))
+ (libraries base ocannl arrayjit.verdict))
 
 (rule
  ; ocannl-backend: none -- pp.exe only prints the expansion AST.

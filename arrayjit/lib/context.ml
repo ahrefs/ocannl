@@ -2804,7 +2804,8 @@ let recompute_all_to_host ctx (reads : (Tn.t * Nd.t) list) : Nd.t list =
         let proxy =
           Tn.create ~namespace:recompute_namespace
             (Tn.Specified (Lazy.force tn.Tn.storage_prec))
-            ~id:(recompute_id ()) ~label:("recompute" :: tn.Tn.label)
+            ~id:(recompute_id ())
+            ~label:(Tn.Label.cons "recompute" tn.Tn.label)
             ~unpadded_dims:(lazy (Tn.dims_without_padding tn))
             ~padding:tn.Tn.padding ()
         in

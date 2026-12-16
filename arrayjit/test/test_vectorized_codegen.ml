@@ -42,7 +42,7 @@ let make_optimized llc tns : LL.optimized =
 
 let make_on_device id label =
   let tn =
-    Tn.create (Tn.Default Ops.single) ~id ~label:[ label ]
+    Tn.create (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
       ~unpadded_dims:(lazy [| 8 |])
       ~padding:(lazy None)
       ()
@@ -93,7 +93,7 @@ let () =
   (* --- A local (stack-array) node picks up the SIMD alignment attribute. --- *)
   let local =
     let tn =
-      Tn.create (Tn.Default Ops.single) ~id:3 ~label:[ "scratch" ]
+      Tn.create (Tn.Default Ops.single) ~id:3 ~label:(Tn.Label.of_string "scratch")
         ~unpadded_dims:(lazy [| 8 |])
         ~padding:(lazy None)
         ()
@@ -193,7 +193,7 @@ let () =
      serial tail. --- *)
   let make_sized id label dims =
     let tn =
-      Tn.create (Tn.Default Ops.single) ~id ~label:[ label ]
+      Tn.create (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
         ~unpadded_dims:(lazy dims)
         ~padding:(lazy None)
         ()

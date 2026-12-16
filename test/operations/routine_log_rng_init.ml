@@ -80,7 +80,7 @@ let () =
       p_exists label (Lazy.force lines) ~f:(fun line ->
           Option.exists (stored_value line) ~f:is_lane_block));
   in_leg ~leg "the log records every store into the parameter" (fun label ->
-      let name = Ir.Tnode.label_name w.Tensor.value in
+      let name = Test_utils.Node_lookup.stable_name w.Tensor.value in
       let stores =
         List.filter (Lazy.force lines) ~f:(fun line ->
             String.is_prefix line ~prefix:(name ^ "[") && Option.is_some (stored_value line))

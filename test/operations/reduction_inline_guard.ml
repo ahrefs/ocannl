@@ -20,7 +20,7 @@ let next_id = ref 7000
 
 let mk ~dims label =
   Int.incr next_id;
-  Tn.create (Tn.Specified single) ~id:!next_id ~label:[ label ]
+  Tn.create (Tn.Specified single) ~id:!next_id ~label:(Tn.Label.of_string label)
     ~unpadded_dims:(lazy dims)
     ~padding:(lazy None)
     ()

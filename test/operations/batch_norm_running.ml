@@ -210,7 +210,7 @@ let data_parallel_claims ~label () =
          owner's code name becomes [n<id>_running_mean_parallel] (gh-ocannl-1552). *)
       let find name =
         Array.find_exn h.owner_params ~f:(fun p ->
-            String.equal (Ir.Tnode.label p.Tensor.value) (name ^ "_parallel"))
+            Test_utils.Node_lookup.has_raw_label p.Tensor.value (name ^ "_parallel"))
       in
       let running_mean = find "running_mean" and running_variance = find "running_variance" in
       h.step ();

@@ -32,7 +32,7 @@ let next_id = ref 2046000
 
 let fresh ~prec label =
   Int.incr next_id;
-  Tn.create (Tn.Specified prec) ~id:!next_id ~label:[ label ]
+  Tn.create (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string label)
     ~unpadded_dims:(lazy [| 1 |])
     ~padding:(lazy None)
     ()

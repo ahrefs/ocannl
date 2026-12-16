@@ -6375,7 +6375,8 @@ let footprint_prologue env ~opaque ~process_for (traced : traced_array)
           let scratch =
             Tn.create ~namespace:footprint_namespace
               (Tn.Specified (Lazy.force tn.Tn.storage_prec))
-              ~id:(fresh_footprint_id ()) ~label:("footprint" :: tn.Tn.label)
+              ~id:(fresh_footprint_id ())
+              ~label:(Tn.Label.cons "footprint" tn.Tn.label)
               ~unpadded_dims:(lazy dims)
               ~padding:(lazy None)
               ()
@@ -14829,7 +14830,7 @@ let scatter_accum_node ~(target : Tn.t) (acc_prec : Ops.prec) : Tn.t =
       let tn =
         Tn.create ~namespace:scatter_accum_namespace (Tn.Specified acc_prec)
           ~id:(fresh_scatter_accum_id ())
-          ~label:("scatter_acc" :: target.Tn.label)
+          ~label:(Tn.Label.cons "scatter_acc" target.Tn.label)
           ~unpadded_dims:(lazy (Lazy.force target.Tn.dims))
           ~padding:(lazy None)
           ()
@@ -16135,36 +16136,13 @@ let function_header_doc ?name ?static_indices () =
   | Some name, None -> !^name ^^ colon ^^ space
   | _ -> empty
 
-(* {!get_ident_within_code} without the code-name registration: the identifiers alone, for a reader
-   that must spell nodes as a dump does without recording names a dump was never asked for. *)
-let mint_idents ?no_dots ?(blacklist = []) ?(reserved_prefixes = []) ?(reserved = fun _ -> false)
-    llcs =
+let build_ident_minter ?no_dots ?blacklist ?reserved_prefixes ?reserved llcs =
   let ident_style = Tn.get_style ~arg_name:"ll_ident_style" ?no_dots () in
-  let nograd_idents = Hashtbl.create (module String) in
-  let grad_idents = Hashtbl.create (module String) in
-  List.iter blacklist ~f:(fun b_ident ->
-      (* Consider blacklisted items as already seen with a placeholder ID like -1 to avoid
-         clashes *)
-      Hashtbl.set nograd_idents ~key:b_ident ~data:(Set.singleton (module Int) (-1));
-      Hashtbl.set grad_idents ~key:b_ident ~data:(Set.singleton (module Int) (-1)));
-  let visit tn =
-    let is_grad, ident =
-      Tn.no_grad_ident_label
-        (tn.Tn.label [@label_read "minting display identifiers for the generated code"])
-    in
-    let idents = if is_grad then grad_idents else nograd_idents in
-    Option.iter ident ~f:(fun ident ->
-        (* A reserved prefix, or a name [reserved] holds, is seen as a repeat, like a blacklisted
-           name. So is a label spelled like a name minted from a node id: the minter's own namespace
-           (gh-ocannl-2103). *)
-        let reserved =
-          reserved ident || Tn.in_id_ident_namespace ident
-          || List.exists reserved_prefixes ~f:(fun prefix -> String.is_prefix ident ~prefix)
-        in
-        Hashtbl.update idents ident ~f:(fun old ->
-            let ids = Set.add (Option.value ~default:Utils.no_ints old) tn.uid in
-            if reserved then Set.add ids (-1) else ids))
+  let minter =
+    Tn.Ident_minter.create ?blacklist ?reserved_prefixes ?reserved ~reserve_id_namespace:true
+      ident_style
   in
+  let visit = Tn.Ident_minter.visit minter in
   let rec loop (c : t) =
     (match classify_statement c with
     | Scan -> (
@@ -16192,33 +16170,17 @@ let mint_idents ?no_dots ?(blacklist = []) ?(reserved_prefixes = []) ?(reserved 
     fold_scalar_children ~stmt:(fun () s -> loop s) ~scalar:(fun () s -> loop_scalar s) ~init:() fc
   in
   Array.iter ~f:loop llcs;
-  (* Under the [_grad] separator a gradient of ident [x] is minted [x_grad], which is also what a
-     non-gradient label [x_grad] keeps: such a label is a repeat whenever the code holds a gradient
-     of ident [x] (gh-ocannl-2103). *)
-  (match ident_style with
-  | `Heuristic_ocannl `Under_grad ->
-      Hashtbl.keys nograd_idents
-      |> List.iter ~f:(fun ident ->
-          match String.chop_suffix ident ~suffix:"_grad" with
-          | Some base when Hashtbl.mem grad_idents base ->
-              Hashtbl.update nograd_idents ident ~f:(fun old ->
-                  Set.add (Option.value ~default:Utils.no_ints old) (-1))
-          | _ -> ())
-  | `Heuristic_ocannl `Dot_grad | `Name_and_label | `Name_only -> ());
-  let repeating_nograd_idents =
-    Hashtbl.filter nograd_idents ~f:(fun ids -> List.length (Set.to_list ids) > 1)
-  in
-  let repeating_grad_idents =
-    Hashtbl.filter grad_idents ~f:(fun ids -> List.length (Set.to_list ids) > 1)
-  in
-  Tn.styled_ident ~repeating_nograd_idents ~repeating_grad_idents ident_style
+  minter
+
+(* {!get_ident_within_code} without the code-name registration: the identifiers alone, for a reader
+   that must spell nodes as a dump does without recording names a dump was never asked for. *)
+let mint_idents ?no_dots ?blacklist ?reserved_prefixes ?reserved llcs =
+  Tn.Ident_minter.finish ~register:false
+    (build_ident_minter ?no_dots ?blacklist ?reserved_prefixes ?reserved llcs)
 
 let get_ident_within_code ?no_dots ?blacklist ?reserved_prefixes ?reserved llcs =
-  let mint = mint_idents ?no_dots ?blacklist ?reserved_prefixes ?reserved llcs in
-  fun tn ->
-    let ident = mint tn in
-    Tn.update_code_name tn ident;
-    ident
+  Tn.Ident_minter.finish ~register:true
+    (build_ident_minter ?no_dots ?blacklist ?reserved_prefixes ?reserved llcs)
 
 (* A node's storage precision as a printer may read it: forced already, or specified (which forcing
    cannot change); [None] otherwise. Forcing [storage_prec] settles the precision, after which
@@ -17015,7 +16977,7 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
           let rep_id = fresh_serial_wg_id () in
           let rep =
             Tn.create ~namespace:serial_wg_namespace (Tn.Specified prec) ~id:rep_id
-              ~label:[ Printf.sprintf "wg_priv_%d__" rep_id ]
+              ~label:(Tn.Label.of_string (Printf.sprintf "wg_priv_%d__" rep_id))
               ~unpadded_dims:(lazy (Array.append wg_dims orig_dims))
               ~padding:(lazy None)
               ()
@@ -17039,7 +17001,7 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
           let loc_id = fresh_serial_wg_id () in
           let tn =
             Tn.create ~namespace:serial_wg_namespace (Tn.Specified prec) ~id:loc_id
-              ~label:[ Printf.sprintf "wg_loc_%d__" loc_id ]
+              ~label:(Tn.Label.of_string (Printf.sprintf "wg_loc_%d__" loc_id))
               ~unpadded_dims:(lazy wg_dims)
               ~padding:(lazy None)
               ()
@@ -17084,7 +17046,7 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
             let rnd_id = fresh_serial_wg_id () in
             let tn =
               Tn.create ~namespace:serial_wg_namespace (Tn.Specified prec) ~id:rnd_id
-                ~label:[ Printf.sprintf "wg_rnd_%d__" rnd_id ]
+                ~label:(Tn.Label.of_string (Printf.sprintf "wg_rnd_%d__" rnd_id))
                 ~unpadded_dims:(lazy [| 1 |])
                 ~padding:(lazy None)
                 ()

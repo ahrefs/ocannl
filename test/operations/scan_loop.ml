@@ -630,7 +630,7 @@ let render llc =
   let add = Buffer.add_string buf in
   let policy =
     {
-      CR.emit_tn = (fun tn -> add ("<" ^ List.hd_exn tn.Tn.label ^ ">"));
+      CR.emit_tn = (fun tn -> add ("<" ^ Test_utils.Node_lookup.stable_name tn ^ ">"));
       emit_free_sym = (fun _ -> add "?");
       on_bind_loop = (fun _ ~id:_ ~shadowed:_ -> ());
       mark_incomplete = (fun () -> ());

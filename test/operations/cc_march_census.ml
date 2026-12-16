@@ -368,7 +368,7 @@ let build (emit_dir : string) =
     fun ~prec ~dims label ->
       Int.incr next;
       let tn =
-        Tn.create (Tn.Specified prec) ~id:!next ~label:[ label ]
+        Tn.create (Tn.Specified prec) ~id:!next ~label:(Tn.Label.of_string label)
           ~unpadded_dims:(lazy dims)
           ~padding:(lazy None)
           ()

@@ -51,9 +51,9 @@ let with_master_weights ?placement ?master_prec ~prec f =
        | Some requested, Some _, Some actual when not (Ops.equal_prec requested actual) ->
            raise
              (Utils.User_error
-                (Printf.sprintf
-                   "Mixed_prec.with_master_weights: parameter %s has precision %s, expected %s"
-                   (Tn.label_name p.Tensor.value) (Ops.prec_string actual)
+                (Stdlib.Format.asprintf
+                   "Mixed_prec.with_master_weights: parameter %a has precision %s, expected %s"
+                   Tn.pp_label_name p.Tensor.value (Ops.prec_string actual)
                    (Ops.prec_string requested)))
        | _ -> ());
        cast_param ?placement ?master_prec:scope_prec ~prec (saved_hook p));

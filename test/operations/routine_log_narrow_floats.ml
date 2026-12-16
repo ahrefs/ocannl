@@ -108,7 +108,7 @@ let check_set ctx ~uniform ~mode_tag ~first_id (prec_tag, prec) =
   let values_ok = Array.equal Float.equal got want in
   if not values_ok then Stdio.eprintf "%s: values mismatch\n%!" tag;
   let lines = stream_log_lines () in
-  let out_name = Ir.Tnode.label_name out in
+  let out_name = Test_utils.Node_lookup.stable_name out in
   let log_ok =
     has_logged_value lines ~prefix:(out_name ^ "[0]{")
       ~want:(expected_text ~uniform ~scaled:"2000e-3" ~plain:"2")
@@ -147,9 +147,9 @@ let check_where ctx ~uniform ~mode_tag ~first_id (prec_tag, prec) =
   let values_ok = Array.equal Float.equal got want in
   if not values_ok then Stdio.eprintf "%s: values mismatch\n%!" tag;
   let lines = stream_log_lines () in
-  let a_name = Ir.Tnode.label_name a in
-  let b_name = Ir.Tnode.label_name b in
-  let out_name = Ir.Tnode.label_name out in
+  let a_name = Test_utils.Node_lookup.stable_name a in
+  let b_name = Test_utils.Node_lookup.stable_name b in
+  let out_name = Test_utils.Node_lookup.stable_name out in
   let zero = expected_text ~uniform ~scaled:"0e-3" ~plain:"0" in
   let val_1_5 = expected_text ~uniform ~scaled:"1500e-3" ~plain:"1.5" in
   let val_3 = expected_text ~uniform ~scaled:"3000e-3" ~plain:"3" in
@@ -229,7 +229,7 @@ let check_set_from_vec ctx ~uniform ~mode_tag ~first_id (prec_tag, prec) =
   in
   if not values_ok then Stdio.eprintf "%s: RNG draws invalid\n%!" tag;
   let lines = stream_log_lines () in
-  let out_name = Ir.Tnode.label_name out in
+  let out_name = Test_utils.Node_lookup.stable_name out in
   let prefix = out_name ^ "[0]{" in
   let marker = " = vec_result.v[0] = " in
   let logged_lane0 =

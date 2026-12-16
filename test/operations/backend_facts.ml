@@ -77,7 +77,7 @@ let () =
   (* The premise of the device-memory floor (gh-ocannl-1554): a node written, read by another
      statement and not settled on the device, under limits that bound nothing. *)
   let tn =
-    Tn.create (Tn.Specified Ir.Ops.single) ~id:960_000_001 ~label:[ "bf_fused" ]
+    Tn.create (Tn.Specified Ir.Ops.single) ~id:960_000_001 ~label:(Tn.Label.of_string "bf_fused")
       ~unpadded_dims:(lazy [| 4 |])
       ~padding:(lazy None)
       ()

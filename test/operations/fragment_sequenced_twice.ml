@@ -22,7 +22,7 @@ module Asgns = Ir.Assignments
 
 let shared_named msg tn ~side =
   LC.has msg "occurs in more than one member of this sequence"
-  && LC.has msg (side ^ " " ^ Ir.Tnode.label_name tn)
+  && LC.has msg (side ^ " " ^ Test_utils.Node_lookup.stable_name tn)
 
 let probe prefix =
   let w =

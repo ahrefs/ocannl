@@ -23,7 +23,7 @@ let check name build =
         ~f:(fun (form, t) ->
           pf "%s %s equals its infix form" name form (Array.equal Float.equal (values t) want);
           pf "%s %s forwards its label" name form
-            (List.mem t.Tensor.value.label form ~equal:String.equal)))
+            (Test_utils.Node_lookup.has_component t.Tensor.value form)))
 
 let () =
   check "add" (fun x y ->

@@ -1,4 +1,3 @@
-open Base
 open Ocannl
 open Ocannl.Operation.DSL_modules
 

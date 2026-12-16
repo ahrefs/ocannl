@@ -19,3 +19,6 @@ a parameter reading a node the model reads keeps param_prec: true
 a node both an initializer and the model read is an activation: true
 under param_prec = None a plain parameter follows its half consumers: true
 a plain parameter whose consumers stay at the default stays there: true
+identical-label twins carry the same label but distinct identities: true
+node-identity ~except leaves the excluded twin at default single: true
+node-identity ~except lets the identically labelled twin receive policy bf16: true

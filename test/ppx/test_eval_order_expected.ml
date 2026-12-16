@@ -20,7 +20,7 @@ let () =
            Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> mk "a") in
          let __op_component2 =
            Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> mk "b") in
-         stack ?label:(Some []) `Output
+         (stack ?label:(Some [])) `Output
            [|__op_component1;__op_component2;(Tensor.Scheme.For_ppx.at_site
                                                 Stdlib.__POS__
                                                 (fun () -> mk "c"))|]);
@@ -31,7 +31,7 @@ let () =
            Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> mk "a") in
          let __op_component2 =
            Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> mk "b") in
-         stack ?label:(Some []) `Batch
+         (stack ?label:(Some [])) `Batch
            [|__op_component1;__op_component2;(Tensor.Scheme.For_ppx.at_site
                                                 Stdlib.__POS__
                                                 (fun () -> mk "c"))|]);
@@ -42,7 +42,7 @@ let () =
            Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> mk "a") in
          let __op_component2 =
            Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> mk "b") in
-         stack ?label:(Some []) `Input
+         (stack ?label:(Some [])) `Input
            [|__op_component1;__op_component2;(Tensor.Scheme.For_ppx.at_site
                                                 Stdlib.__POS__
                                                 (fun () -> mk "c"))|]);
@@ -52,14 +52,14 @@ let () =
          let __op_component_1 =
            let __op_component1 =
              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> mk "a") in
-           stack ?label:None `Input
+           (stack ?label:None) `Input
              [|__op_component1;(Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                                   (fun () -> mk "b"))|] in
-         stack ?label:(Some []) `Output
+         (stack ?label:(Some [])) `Output
            [|__op_component_1;((let __op_component1 =
                                   Tensor.Scheme.For_ppx.at_site
                                     Stdlib.__POS__ (fun () -> mk "c") in
-                                stack ?label:None `Input
+                                (stack ?label:None) `Input
                                   [|__op_component1;(Tensor.Scheme.For_ppx.at_site
                                                        Stdlib.__POS__
                                                        (fun () -> mk "d"))|]))|]);
@@ -70,7 +70,7 @@ let () =
            Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> mk "a") in
          let __op_component2 =
            Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> mk "b") in
-         concat ?label:(Some []) "i; j; k => i^j^k"
+         (concat ?label:(Some [])) "i; j; k => i^j^k"
            [|__op_component1;__op_component2;(Tensor.Scheme.For_ppx.at_site
                                                 Stdlib.__POS__
                                                 (fun () -> mk "c"))|]);
@@ -81,7 +81,7 @@ let () =
          let j = Shape.get_variable_ref "j" in
          let __op_component1 =
            Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> mk "a") in
-         concat ?label:(Some []) ~capture_dims:[i; j] "i; j => i^j"
+         (concat ?label:(Some [])) ~capture_dims:[i; j] "i; j => i^j"
            [|__op_component1;(Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                                 (fun () -> mk "b"))|])
 let () =
@@ -92,11 +92,11 @@ let () =
        let open! TDSL.O in
          let __op_component2 =
            Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> mk "a") in
-         stack ?label:(Some []) `Output
+         (stack ?label:(Some [])) `Output
            [|x;__op_component2;y;(Tensor.Scheme.For_ppx.at_site
                                     Stdlib.__POS__ (fun () -> mk "b"))|]);
   in_source_order "variables only" []
-    (fun () -> let open! TDSL.O in stack ?label:(Some []) `Output [|x;y|])
+    (fun () -> let open! TDSL.O in (stack ?label:(Some [])) `Output [|x;y|])
 type cell = {
   mutable current: Tensor.t }
 let () =
@@ -106,7 +106,7 @@ let () =
   let stacked =
     let open! TDSL.O in
       let __op_component1 = cell.current in
-      stack ?label:(Some []) `Output
+      (stack ?label:(Some [])) `Output
         [|__op_component1;((cell.current <- after; after))|] in
   let rec reads_before (t : Tensor.t) =
     (t == before) ||
@@ -126,7 +126,7 @@ let () =
              keep
                (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                   (fun () -> mk "a"))) in
-      stack ?label:(Some []) `Output
+      (stack ?label:(Some [])) `Output
         [|__op_component_1;(Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                               (fun () -> keep __op_component1))|] in
   p "a variable named like a binding is not captured"
@@ -152,7 +152,7 @@ let () =
              keep b
                (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                   (fun () -> mk "b"))) in
-      stack ?label:(Some []) `Output
+      (stack ?label:(Some [])) `Output
         [|__op_component1;__op_component2;(Tensor.Scheme.For_ppx.at_site
                                              Stdlib.__POS__
                                              (fun () ->
@@ -172,7 +172,8 @@ let () =
           Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> mk "a") in
         let __op_component2 =
           Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> mk "b") in
-        concat ?label:(Some ["r"]) ~capture_dims:[i; j; k] "i; j; k => i^j^k"
+        (concat ?label:(Some ["r"])) ~capture_dims:[i; j; k]
+          "i; j; k => i^j^k"
           [|__op_component1;__op_component2;(Tensor.Scheme.For_ppx.at_site
                                                Stdlib.__POS__
                                                (fun () -> mk "c"))|] in

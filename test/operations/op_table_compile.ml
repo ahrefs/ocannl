@@ -666,7 +666,7 @@ let () =
     let fresh ?(prec = byte) suffix =
       Int.incr next_id;
       Tn.create (Tn.Specified prec) ~id:!next_id
-        ~label:[ "realv_" ^ tag ^ "_" ^ suffix ]
+        ~label:(Tn.Label.of_string ("realv_" ^ tag ^ "_" ^ suffix))
         ~unpadded_dims:(lazy [| n |])
         ~padding:(lazy None)
         ()

@@ -143,7 +143,7 @@ files.
   `embedded_nodes` must add owner edges, or it silently stops refusing: the
   `debug_check_forward_root_owners` check, on across the suite in `test/config`, fails any
   `consume_forward_code` whose scan of the live roots finds a root the cells miss (a subset, not
-  equality: the scan loses what the GC reclaimed); the refusal names roots by `label_name`. A stray
+  equality: the scan loses what the GC reclaimed); the refusal names roots through `Ir.Tnode.pp_label_name`. A stray
   reference to ANY record sharing the
   cell keeps the entry alive. A GC witness builds the graph in an `[@inline never]` function
   returning a `Weak` observer, and reads it with `Weak.check` after `Gc.full_major`

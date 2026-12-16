@@ -89,7 +89,7 @@ let shard_along ~axis ~n_shards (t : Tensor.t) : Tensor.t array =
         Nd.create_array ~debug:(Printf.sprintf "shard%d" k) prec ~dims:sub_dims ~padding:None
       in
       copy_host_slice ~src:tn ~dst:nd ~src_start:(k * sub) ~dst_start:0 ~length:sub;
-      TDSL.rebatch ~l:(Printf.sprintf "%s_shard%d" (Tn.label_name tn) k) nd ())
+      TDSL.rebatch ~l:(Stdlib.Format.asprintf "%a_shard%d" Tn.pp_label_name tn k) nd ())
 
 let gather ~axis (shards : Tensor.t array) : Tensor.t =
   if Array.length shards = 0 then invalid_arg "Parallel.gather: empty shards array";
@@ -324,7 +324,7 @@ let data_parallel ?backend_name ?(reduction = Mean) ?(weight_decay = 0.0) ?(mome
      per-shard backend contexts. *)
   let host_buffer_of (tn : Tn.t) =
     Nd.create_array
-      ~debug:("parallel host buffer for " ^ Tn.label_name tn)
+      ~debug:(Stdlib.Format.asprintf "parallel host buffer for %a" Tn.pp_label_name tn)
       (Lazy.force tn.Tn.storage_prec) ~dims:(Lazy.force tn.Tn.dims)
       ~padding:(Lazy.force tn.Tn.padding)
   in

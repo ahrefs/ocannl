@@ -110,7 +110,7 @@ let () =
         ~needles:
           [
             "Raise_backend.compile";
-            Tn.label_name out_bad;
+            Test_utils.Node_lookup.stable_name out_bad;
             Printf.sprintf "renders at %s (%d lanes)" ps lanes;
             Printf.sprintf "fixed modulus %d > %d" bad_k lanes;
           ]
@@ -163,7 +163,7 @@ let () =
     ~needles:
       [
         "Raise_backend.compile";
-        Tn.label_name out;
+        Test_utils.Node_lookup.stable_name out;
         "renders at single (4 lanes)";
         "fixed modulus 8 > 4";
       ]
@@ -212,8 +212,8 @@ let () =
     ~needles:
       [
         "Raise_backend.compile";
-        Tn.label_name u_bad;
-        Tn.label_name out_bad;
+        Test_utils.Node_lookup.stable_name u_bad;
+        Test_utils.Node_lookup.stable_name out_bad;
         "renders at single (4 lanes)";
         "fixed modulus 8 > 4";
       ]
@@ -254,7 +254,7 @@ let () =
     ~needles:
       [
         "Raise_backend.compile";
-        Tn.label_name out_bad;
+        Test_utils.Node_lookup.stable_name out_bad;
         "renders at half (8 lanes)";
         "fixed modulus 9 > 8";
       ]
@@ -359,7 +359,7 @@ let () =
     ~needles:
       [
         "Raise_backend.compile";
-        Tn.label_name out_bad;
+        Test_utils.Node_lookup.stable_name out_bad;
         "renders at single (4 lanes)";
         "fixed modulus 8 > 4";
       ]
@@ -384,7 +384,7 @@ let () =
     (Option.is_none (LL.lane_bounds_violation ~comp_prec:Fn.id llc_where));
   p "Where condition annotated half with modulus 8: refused when comp_prec widens half to single"
     (Option.exists (LL.lane_bounds_violation ~comp_prec:widen_half llc_where) ~f:(fun msg ->
-         String.is_substring msg ~substring:(Tn.label_name out)
+         String.is_substring msg ~substring:(Test_utils.Node_lookup.stable_name out)
          && String.is_substring msg ~substring:"renders at single (4 lanes)"
          && String.is_substring msg ~substring:"fixed modulus 8 > 4"));
   p "If condition annotated half with modulus 8: accepted when comp_prec keeps half"
@@ -413,7 +413,7 @@ let () =
     (Option.exists
        (LL.lane_bounds_violation (llc_of (LL.Constant_bits (-1L))))
        ~f:(fun msg ->
-         String.is_substring msg ~substring:(Tn.label_name out)
+         String.is_substring msg ~substring:(Test_utils.Node_lookup.stable_name out)
          && String.is_substring msg ~substring:"renders at single (4 lanes)"
          && String.is_substring msg ~substring:"fixed modulus 255 > 4"));
   p "byte lane modulus Fixed_idx 260 wraps to 4 and is accepted at single"
@@ -422,7 +422,7 @@ let () =
     (Option.exists
        (LL.lane_bounds_violation (llc_of (LL.Embed_index (Idx.Fixed_idx (-1)))))
        ~f:(fun msg ->
-         String.is_substring msg ~substring:(Tn.label_name out)
+         String.is_substring msg ~substring:(Test_utils.Node_lookup.stable_name out)
          && String.is_substring msg ~substring:"renders at single (4 lanes)"
          && String.is_substring msg ~substring:"fixed modulus 255 > 4"))
 

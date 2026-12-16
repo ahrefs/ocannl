@@ -19,7 +19,7 @@ module LC = Lineage_claims
 module IDX = Train.IDX
 module Asgns = Ir.Assignments
 
-let names_grad msg t = LC.has msg (Ir.Tnode.label_name (LC.grad_of t))
+let names_grad msg t = LC.has msg (Test_utils.Node_lookup.stable_name (LC.grad_of t))
 let one t = Set.singleton (module Tensor) t
 let compile ctx comp = Train.to_routine ctx IDX.empty comp
 

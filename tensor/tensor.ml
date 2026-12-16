@@ -72,7 +72,7 @@ type handout = Not_handed_out | Taken [@@deriving sexp_of, equal]
    readers stay refused whether or not the GC reclaimed it. *)
 type owner_cell = {
   oc_uid : int;  (** Unique per cell, for the traversal's visited set. *)
-  oc_name : string;  (** The tensor's [Tn.label_name], for the refusal. *)
+  oc_name : string;  (** The tensor's stable label name ([Tn.pp_label_name]), for the refusal. *)
   mutable is_root : bool;
   mutable resolved_epoch : int;
       (** The closure epoch in which [is_root] was last cleared: an owner resolved before the last
@@ -121,7 +121,7 @@ end = struct
     Sexp.message "Tensor"
       [
         ("id", sexp_of_int t.value.Tn.id);
-        ("label", [%sexp_of: string list] t.value.label);
+        ("label", [%sexp_of: Tn.Label.t] t.value.label);
         ("forward", [%sexp_of: Asgns.comp] t.forward);
         ("diff", [%sexp_of: diff option] t.diff);
         ("children", [%sexp_of: subtensor list] t.children);
@@ -299,12 +299,14 @@ let unchanged_roots_depth = ref 0
 
 (* Not session state -- a fresh-id counter for owner cells: ids are never reused. *)
 let next_cell_uid = ref 0
+let label_name_of tn = Stdlib.Format.asprintf "%a" Tn.pp_label_name tn
+let raw_label_of tn = Stdlib.Format.asprintf "%a" (Tn.Label.pp ~sep:"_") tn.Tn.label
 
 let fresh_owner_cell (tn : Tn.t) =
   Int.incr next_cell_uid;
   {
     oc_uid = !next_cell_uid;
-    oc_name = Tn.label_name tn;
+    oc_name = label_name_of tn;
     is_root = false;
     resolved_epoch = !closure_epoch;
     owners = [];
@@ -965,7 +967,7 @@ let%debug7_sexp rec init_params_body ?skip (t : t) : Asgns.comp =
   in
   let asgns =
     Asgns.Block_comment
-      ( "init params for " ^ Tn.label_name t.value,
+      ( "init params for " ^ label_name_of t.value,
         List.fold_right fragments ~init:Asgns.Noop ~f:(fun fragment acc ->
             Asgns.Seq (fragment, acc)) )
   in
@@ -1139,7 +1141,7 @@ let raw_accum ~initialize_neutral ~accum ~(t : t) ~(lhs_is_grad : bool) ~shape_l
      construction is a taint boundary like [Tensor.op]'s (gh-ocannl-1301). *)
   let lhs = if lhs_is_grad then (Option.value_exn ~here:[%here] t.diff).grad else t.value in
   Shape.with_taint_on_failure ~describe:(fun exn ->
-      [%string "%cd assignment to %{Tn.label_name lhs}: %{Shape.exn_summary exn}"])
+      [%string "%cd assignment to %{label_name_of lhs}: %{Shape.exn_summary exn}"])
   @@ fun () ->
   let update_step =
     register_update_step
@@ -1176,7 +1178,7 @@ let register_constant_host_init tn values =
       (let prec = Lazy.force tn.Tn.storage_prec in
        let dims = Lazy.force tn.Tn.dims in
        let padding = Tn.get_padding tn in
-       let debug = "Host init for " ^ Tn.label_name tn in
+       let debug = "Host init for " ^ label_name_of tn in
        let nd = Nd.create_array ~debug prec ~dims ~padding in
        let pads = Option.map padding ~f:fst in
        (match values with
@@ -1244,7 +1246,7 @@ let create_node ?stated delayed_prec ~id ~label ~unpadded_dims ~padding ?(zero_v
 let mint_grad_node ?stated delayed_prec ~label ~unpadded_dims shape =
   let grad_id = session_state.next_id in
   session_state.next_id <- session_state.next_id + 1;
-  create_node ?stated delayed_prec ~id:grad_id ~label:("grad" :: label) ~unpadded_dims
+  create_node ?stated delayed_prec ~id:grad_id ~label:(Tn.Label.cons "grad" label) ~unpadded_dims
     ~padding:(lazy (Shape.to_padding shape))
     ~zero_valid:true ~init:None ()
 
@@ -1535,7 +1537,7 @@ let assemble_backprop ~t ~g ~ordered_ts ~is_bck_root ~terminal_backprop ~project
    later consumer finding it no longer a backprop root generates no requirement for it. Parameters
    are built by [term] too (and [force_param_diff] gives them an empty backprop besides). Decided by
    the maintainer ("exempt all terms", ahrefs/ocannl#1724): there is no code to propagate. *)
-let%track7_sexp op ~(label : string list) ~shape_logic ?terminal_op ?(terminal_backprop = false)
+let%track7_sexp op ~(label : Tn.Label.t) ~shape_logic ?terminal_op ?(terminal_backprop = false)
     ~op_asn ~grad_asn ?(grad_spec = If_needed) ?(top_down_prec = false) make_shape
     (orig_ts : t list) : t =
   List.iter orig_ts ~f:(fun t ->
@@ -1555,13 +1557,17 @@ let%track7_sexp op ~(label : string list) ~shape_logic ?terminal_op ?(terminal_b
   let entry_id = session_state.next_id in
   Shape.with_taint_on_failure ~describe:(fun exn ->
       let msg = match exn with Session_error (msg, _) -> msg | exn -> Shape.exn_summary exn in
-      [%string "construction of #%{entry_id#Int} %{String.concat ~sep:\" \" label}: %{msg}"])
+      Stdlib.Format.asprintf "construction of #%d %a: %s" entry_id (Tn.Label.pp ~sep:" ") label msg)
   @@ fun () ->
   let ordered_ts = order_operands ~next_id:session_state.next_id orig_ts in
   let id : int = session_state.next_id in
   session_state.next_id <- session_state.next_id + 1;
   let _session_state_next_id : int = session_state.next_id in
-  let shape = make_shape ~debug_name:(Tn.get_debug_name ~id ~label ()) ~id in
+  let shape =
+    make_shape
+      ~debug_name:(Stdlib.Format.asprintf "%a" (Tn.pp_label_name_of ?namespace:None ~id) label)
+      ~id
+  in
   (* Split subtensors by whether they use top-down precision inference *)
   let top_down_ts = List.filter ordered_ts ~f:(fun t -> t.top_down_prec) in
   let v, unpadded_dims, embedded_nodes, t =
@@ -1734,13 +1740,23 @@ type op_fun =
   ?batch_axes:(string * int) list ->
   param_op_fun
 
-let%track7_sexp binop ?op_label ?(compose_op = Shape.Pointwise_bin) ~op_asn ~grad_asn ?grad_spec t1
-    t2 ?(label = []) ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes
-    ?output_axes ?deduced () : t =
+let combine_label ?op_label ?(label = []) ?node_label () =
+  let base =
+    match (label, node_label) with
+    | [], None -> Tn.Label.empty
+    | l, None -> Tn.Label.of_list l
+    | [], Some nl -> nl
+    | l, Some nl -> Tn.Label.append (Tn.Label.of_list l) nl
+  in
+  match op_label with Some op -> Tn.Label.cons op base | None -> base
+
+let%track7_sexp binop ?op_label ?(compose_op = Shape.Pointwise_bin) ~op_asn ~grad_asn ?grad_spec
+    ?node_label t1 t2 ?(label = []) ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims
+    ?input_axes ?output_axes ?deduced () : t =
   let op_asn ~t ~projections = op_asn ~t ~t1 ~t2 ~projections in
   let grad_asn ~t ~g ~projections = grad_asn ~t ~g ~t1 ~t2 ~projections in
   op
-    ~label:(Option.to_list op_label @ label)
+    ~label:(combine_label ?op_label ~label ?node_label ())
     ~shape_logic:(Shape.Broadcast (compose_op, t1.shape, t2.shape))
     ~op_asn ~grad_asn ?grad_spec ?top_down_prec
     (Shape.make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_axes ?deduced
@@ -1748,12 +1764,12 @@ let%track7_sexp binop ?op_label ?(compose_op = Shape.Pointwise_bin) ~op_asn ~gra
     [ t1; t2 ]
 
 let%track7_sexp ternop ?op_label ?(ternary_op = Shape.Pointwise_tern) ~op_asn ~grad_asn ?grad_spec
-    t1 t2 t3 ?(label = []) ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims
-    ?input_axes ?output_axes ?deduced () : t =
+    ?node_label t1 t2 t3 ?(label = []) ?top_down_prec ?batch_dims ?batch_axes ?input_dims
+    ?output_dims ?input_axes ?output_axes ?deduced () : t =
   let op_asn ~t ~projections = op_asn ~t ~t1 ~t2 ~t3 ~projections in
   let grad_asn ~t ~g ~projections = grad_asn ~t ~g ~t1 ~t2 ~t3 ~projections in
   op
-    ~label:(Option.to_list op_label @ label)
+    ~label:(combine_label ?op_label ~label ?node_label ())
     ~shape_logic:(Shape.Broadcast_tern (ternary_op, t1.shape, t2.shape, t3.shape))
     ~op_asn ~grad_asn ?grad_spec ?top_down_prec
     (Shape.make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_axes ?deduced
@@ -1761,8 +1777,8 @@ let%track7_sexp ternop ?op_label ?(ternary_op = Shape.Pointwise_tern) ~op_asn ~g
     [ t1; t2; t3 ]
 
 let%track7_sexp blockop ?op_label ~spec ?spec_source ~delayed_vars ~op_asn ~grad_asn ?grad_spec
-    rhses ?(label = []) ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes
-    ?output_axes ?deduced () : t =
+    ?node_label rhses ?(label = []) ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims
+    ?input_axes ?output_axes ?deduced () : t =
   let rhses_list = Array.to_list rhses in
   let rhs_shapes = List.map rhses_list ~f:(fun rhs -> rhs.shape) in
   let shape_logic =
@@ -1770,27 +1786,28 @@ let%track7_sexp blockop ?op_label ~spec ?spec_source ~delayed_vars ~op_asn ~grad
       { spec = Shape.einsum_spec ?source:spec_source spec; delayed_vars; rhses = rhs_shapes }
   in
   op
-    ~label:(Option.to_list op_label @ label)
+    ~label:(combine_label ?op_label ~label ?node_label ())
     ~shape_logic ~op_asn ~grad_asn ?grad_spec ?top_down_prec
     (Shape.make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_axes ?deduced
        ())
     rhses_list
 
-let%track7_sexp unop ?op_label ?(transpose_op = Shape.Pointwise_un) ~op_asn ~grad_asn ?grad_spec t1
-    ?(label = []) ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes
-    ?output_axes ?deduced () : t =
+let%track7_sexp unop ?op_label ?(transpose_op = Shape.Pointwise_un) ~op_asn ~grad_asn ?grad_spec
+    ?node_label t1 ?(label = []) ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims
+    ?input_axes ?output_axes ?deduced () : t =
   let op_asn ~t ~projections = op_asn ~t ~t1 ~projections in
   let grad_asn ~t ~g ~projections = grad_asn ~t ~g ~t1 ~projections in
   op
-    ~label:(Option.to_list op_label @ label)
+    ~label:(combine_label ?op_label ~label ?node_label ())
     ~shape_logic:(Shape.Transpose (transpose_op, t1.shape))
     ~op_asn ~grad_asn ?grad_spec ?top_down_prec
     (Shape.make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_axes ?deduced
        ())
     [ t1 ]
 
-let%track7_sexp term ?init_data ?fetch_op ?grad_spec ?(label = []) ?(top_down_prec = true)
-    ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () : t =
+let%track7_sexp term ?init_data ?fetch_op ?grad_spec ?node_label ?(label = [])
+    ?(top_down_prec = true) ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes
+    ?output_axes ?deduced () : t =
   let terminal_op =
     match (init_data, fetch_op) with
     | Some _, Some _ -> invalid_arg "Tensor.term: both init_data and fetch_op are provided"
@@ -1821,34 +1838,42 @@ let%track7_sexp term ?init_data ?fetch_op ?grad_spec ?(label = []) ?(top_down_pr
     | Some (Data init_data) -> Shape.Terminal { is_param; logic = Data init_data }
   in
   (* [terminal_op] serves both node creation (in [op]) and shape inference. *)
-  op ~label ~shape_logic ?terminal_op ~terminal_backprop:true ~op_asn ~grad_asn ~grad_spec
-    ~top_down_prec make_shape []
+  op
+    ~label:(combine_label ~label ?node_label ())
+    ~shape_logic ?terminal_op ~terminal_backprop:true ~op_asn ~grad_asn ~grad_spec ~top_down_prec
+    make_shape []
 
 let float_to_label v = Float.to_string v |> String.chop_suffix_if_exists ~suffix:"."
 
 (* A scalar literal: an effectively constant term with one output axis. Its basis is broadcastable
    ([bcast_if_1], the broadcast top) by default, so a scalar constant broadcasts into a parameter of
    any shape rather than fusing as a fixed atom. *)
-let literal ~label ?(axis_basis = Row.bcast_if_1) ~grad_spec fetch_op =
+let literal ~node_label ?(axis_basis = Row.bcast_if_1) ~grad_spec fetch_op =
   let t =
-    term ~label ~grad_spec ~batch_dims:[] ~input_dims:[] ~fetch_op
+    term ~node_label ~grad_spec ~batch_dims:[] ~input_dims:[] ~fetch_op
       ~output_axes:[ (axis_basis, 1) ]
       ()
   in
   Tn.update_memory_mode t.value Effectively_constant (Site "24:literal-constant");
   t
 
-let%track7_sexp number ?(label = []) ?axis_basis ?(grad_spec = Prohibit_grad) c : t =
-  let t = literal ~label:(float_to_label c :: label) ?axis_basis ~grad_spec (Constant c) in
+let%track7_sexp number ?(label = []) ?node_label ?axis_basis ?(grad_spec = Prohibit_grad) c : t =
+  let t =
+    literal
+      ~node_label:(combine_label ~op_label:(float_to_label c) ~label ?node_label ())
+      ?axis_basis ~grad_spec (Constant c)
+  in
   (* A literal is top-down: it takes its consumer's precision, as every term with no data of its own
      does (gh-ocannl-2028). Lowering refuses one past [check_half_prec_constants_cutoff] at a <=
      fp16 slot ([Low_level]'s [check_fp16]), under every session default, so no bump to single
      belongs here: under a <= fp16 default it would switch that guard off. *)
   t
 
-let%track7_sexp bits ?(label = []) ?axis_basis ?(grad_spec = Prohibit_grad) i : t =
+let%track7_sexp bits ?(label = []) ?node_label ?axis_basis ?(grad_spec = Prohibit_grad) i : t =
   (* Use Constant_bits for exact bit representation, primarily for uint4x32 *)
-  literal ~label:(Int64.to_string i :: label) ?axis_basis ~grad_spec (Constant_bits i)
+  literal
+    ~node_label:(combine_label ~op_label:(Int64.to_string i) ~label ?node_label ())
+    ?axis_basis ~grad_spec (Constant_bits i)
 
 let constant_fill ?prec ~debug values =
   let n = Array.length values in
@@ -1864,14 +1889,14 @@ let constant_fill ?prec ~debug values =
     Nd.set_flat_values nd values;
     (Some (Asgns.Reshape nd), None)
 
-let ndarray ?prec ?(grad_spec = Prohibit_grad) values ?(label = []) ?top_down_prec ?batch_dims
-    ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () =
+let ndarray ?prec ?(grad_spec = Prohibit_grad) ?node_label values ?(label = []) ?top_down_prec
+    ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () =
   let num_label =
     String.concat ~sep:"," @@ List.map ~f:float_to_label @@ Fn.flip List.take 5
     @@ Array.to_list values
   in
   let num_label = if Array.length values > 5 then num_label ^ "..." else num_label in
-  let label = num_label :: label in
+  let node_label = combine_label ~op_label:num_label ~label ?node_label () in
   let batch_dims = Option.first_some batch_dims @@ Option.some_if (Option.is_none batch_axes) [] in
   let input_dims = Option.first_some input_dims @@ Option.some_if (Option.is_none input_axes) [] in
   let output_dims =
@@ -1880,8 +1905,8 @@ let ndarray ?prec ?(grad_spec = Prohibit_grad) values ?(label = []) ?top_down_pr
   let init_data, fetch_op = constant_fill ?prec ~debug:"Tensor.ndarray" values in
   (* Ideally, while the shape is known, the deduced argument will be used for verification. *)
   let t =
-    term ?init_data ?fetch_op ~grad_spec ?batch_dims ?batch_axes ~label ?top_down_prec ?input_dims
-      ?output_dims ?input_axes ?output_axes ?deduced ()
+    term ?init_data ?fetch_op ~grad_spec ?batch_dims ?batch_axes ~node_label ?top_down_prec
+      ?input_dims ?output_dims ?input_axes ?output_axes ?deduced ()
   in
   Option.iter prec ~f:(Tn.update_prec t.value);
   Tn.update_memory_mode t.value Effectively_constant (Site "24:literal-constant");
@@ -2102,7 +2127,7 @@ let check_forward_root_owners t ~conflicting_roots =
           not (List.mem conflicting_roots r.consumption.fwd_owner ~equal:phys_equal))
     in
     if not (List.is_empty missed) then
-      let names = String.concat ~sep:", " @@ List.map missed ~f:(fun r -> Tn.label_name r.value) in
+      let names = String.concat ~sep:", " @@ List.map missed ~f:(fun r -> label_name_of r.value) in
       failwith
         [%string
           "Tensor.consume_forward_code (debug_check_forward_root_owners) for %{debug_name t}: the \
@@ -2593,7 +2618,7 @@ module Scheme = struct
     let application_name args =
       match args with
       | [] -> "no arguments"
-      | _ -> String.concat ~sep:", " (List.map args ~f:(fun t -> Tn.label_name t.value))
+      | _ -> String.concat ~sep:", " (List.map args ~f:(fun t -> label_name_of t.value))
 
     (* Whether the body of a checked application is running (gh-ocannl-1814). Its trace ran every
        schemed application in that body plain, so the scheme just checked holds their constraints:
@@ -2734,7 +2759,7 @@ module For_testing = struct
   let forward_conflicts_by_cells t = List.map (forward_conflicts t) ~f:(fun c -> c.oc_name)
 
   let forward_conflicts_by_live_roots t =
-    List.map (forward_conflicts_by_live_roots t) ~f:(fun r -> Tn.label_name r.value)
+    List.map (forward_conflicts_by_live_roots t) ~f:(fun r -> label_name_of r.value)
 
   let owner_count t = List.length t.consumption.fwd_owner.owners
   let drop_owner_edges t = t.consumption.fwd_owner.owners <- []
@@ -2805,8 +2830,7 @@ let display_bases (sh : Shape.t) =
   Array.map (Shape.to_bases sh) ~f:(fun l -> if Row.is_reserved_basis l then "" else l)
 
 let grad_label ~with_id diff =
-  let label = Tn.label diff.grad in
-  assert (String.is_prefix label ~prefix:"grad");
+  let label = raw_label_of diff.grad in
   if with_id then "#" ^ Int.to_string diff.grad.id ^ " " ^ label else label
 
 (* Explicit stages for [to_dag]: [plan_dag] decides elision, embedded flags, display layout (before
@@ -2868,8 +2892,8 @@ let rec render_dag ?entries_per_axis ~with_shape ~with_id ~with_value ~with_grad
     dag_plan -> PrintBox_utils.dag = function
   | Elide { tensor = t } ->
       let txt =
-        if with_id then "#" ^ Int.to_string t.value.id ^ " " ^ Tn.label t.value
-        else Tn.label t.value
+        if with_id then "#" ^ Int.to_string t.value.id ^ " " ^ raw_label_of t.value
+        else raw_label_of t.value
       in
       `Embed_subtree_ID txt
   | Show { tensor = t; embedded; indices; labels; children } ->
@@ -2878,7 +2902,9 @@ let rec render_dag ?entries_per_axis ~with_shape ~with_id ~with_value ~with_grad
         List.map children
           ~f:(render_dag ?entries_per_axis ~with_shape ~with_id ~with_value ~with_grad ~retrieve)
       in
-      let base_txt = if with_id then "#" ^ id ^ " " ^ Tn.label t.value else Tn.label t.value in
+      let base_txt =
+        if with_id then "#" ^ id ^ " " ^ raw_label_of t.value else raw_label_of t.value
+      in
       let non_emb_suffix = if embedded then "" else " non-emb" in
       let txt = base_txt ^ non_emb_suffix in
       let add_shape nodes =
@@ -2986,7 +3012,7 @@ let low_level_doc_of_tensor t =
 let%debug5_sexp to_doc ?ctx ~with_grad ~with_code ?(with_low_level = false)
     (style : array_print_style) t =
   let sh = t.shape in
-  let label = Tn.label t.value in
+  let label = raw_label_of t.value in
   let prefix_str =
     "[" ^ Int.to_string t.value.id ^ "]: " ^ label ^ " shape "
     ^ Shape.to_string_hum ~style:Row.Axis_number_and_size sh

@@ -108,7 +108,7 @@ type outcome = {
   liveness_planned : bool;
 }
 
-let label tn = String.concat ~sep:"." tn.Tn.label
+let label tn = Test_utils.Node_lookup.raw_label ~sep:"." tn
 
 (* ["<label> <pool rank> <offset>"] for each node of [nodes] [ctx] holds a buffer for, sorted: pool
    ids count per device across contexts, so a pool is named by its rank among the pools these nodes

@@ -5,6 +5,7 @@ TDSL and NTDSL export identical value names: true
 every operator mapping agrees bidirectionally with Make_DSL.O and Make_DSL: true
 is_op_primitive equals the shared-primitives / Make_DSL.O intersection: true
 every is_op_primitive name accepts ?label:string list in both TDSL.O and NTDSL.O: true
+every is_op_primitive name accepts ?node_label:Ir.Tnode.Label.t in both TDSL.O and NTDSL.O: true
 tensor_operand_ops agrees bidirectionally with all-tensor Make_DSL.O ops (modulo stated drift): true
 named_spec_functions equals Make_DSL.O bindings taking a string first positional arg: true
 every named_spec_functions binding takes a string first arg and ?spec_source:string in TDSL.O and NTDSL.O: true

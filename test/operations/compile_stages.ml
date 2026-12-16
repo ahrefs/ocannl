@@ -34,8 +34,7 @@ let carry () =
   Ocannl.Train.set_materialized x.Tensor.value;
   let comp = [%cd { acc } =: (!.0.5 *. acc) + x] in
   let acc =
-    Set.find_exn comp.Asgns.embedded_nodes ~f:(fun tn ->
-        match tn.Tn.label with "acc" :: _ -> true | _ -> false)
+    Set.find_exn comp.Asgns.embedded_nodes ~f:(fun tn -> Test_utils.Node_lookup.has_head tn "acc")
   in
   (comp, acc)
 

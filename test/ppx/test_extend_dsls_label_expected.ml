@@ -26,13 +26,14 @@ module DSL_modules =
           let open! TDSL.O in
             (fun ?label x ->
                ( *.
-                 ) ?label:(Some
-                             (List.concat
-                                [[];
-                                (match label with
-                                 | Some label -> (label : string list)
-                                 | None -> []);
-                                (x.Tensor.value).Ir.Tnode.label]))
+                 ) ?node_label:(Some
+                                  (Ir.Tnode.Label.concat
+                                     [Ir.Tnode.Label.of_list [];
+                                     Ir.Tnode.Label.of_list
+                                       (match label with
+                                        | Some label -> (label : string list)
+                                        | None -> []);
+                                     (x.Tensor.value).Ir.Tnode.label]))
                  x x : _)
         and returned =
           let open! TDSL.O in
@@ -94,13 +95,14 @@ module DSL_modules =
           let open! NTDSL.O in
             (fun ?label x ->
                ( *.
-                 ) ?label:(Some
-                             (List.concat
-                                [[];
-                                (match label with
-                                 | Some label -> (label : string list)
-                                 | None -> []);
-                                (x.Tensor.value).Ir.Tnode.label]))
+                 ) ?node_label:(Some
+                                  (Ir.Tnode.Label.concat
+                                     [Ir.Tnode.Label.of_list [];
+                                     Ir.Tnode.Label.of_list
+                                       (match label with
+                                        | Some label -> (label : string list)
+                                        | None -> []);
+                                     (x.Tensor.value).Ir.Tnode.label]))
                  x x : _)
         and returned =
           let open! NTDSL.O in

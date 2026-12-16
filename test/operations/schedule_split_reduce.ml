@@ -77,7 +77,7 @@ let find_loop_with_extent ~n (llc : LL.t) : Idx.symbol option =
 let census ?label (llc : LL.t) : int * int * int =
   let ifs = ref 0 and loops = ref 0 and labeled = ref 0 in
   let tagged tn =
-    match label with None -> false | Some l -> List.mem tn.Tn.label l ~equal:String.equal
+    match label with None -> false | Some l -> Test_utils.Node_lookup.has_component tn l
   in
   let rec go (llc : LL.t) =
     match llc with
@@ -450,7 +450,7 @@ let () =
         let count = ref 0 in
         let rec go (llc : LL.t) =
           match llc with
-          | LL.Set_dynamic { tn; _ } when List.mem tn.Tn.label "partials" ~equal:String.equal ->
+          | LL.Set_dynamic { tn; _ } when Test_utils.Node_lookup.has_component tn "partials" ->
               Int.incr count
           | LL.Seq (a, b) ->
               go a;
@@ -487,7 +487,7 @@ let () =
         List.iter segs ~f:(fun (_, pre, sched, _) ->
             let rec dyn_partials (llc : LL.t) =
               match llc with
-              | LL.Set_dynamic { tn; _ } -> List.mem tn.Tn.label "partials" ~equal:String.equal
+              | LL.Set_dynamic { tn; _ } -> Test_utils.Node_lookup.has_component tn "partials"
               | LL.Seq (a, b) -> dyn_partials a || dyn_partials b
               | LL.For_loop { body; _ } | LL.If { body; _ } -> dyn_partials body
               | _ -> false

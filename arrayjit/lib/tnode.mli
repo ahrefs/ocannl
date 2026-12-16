@@ -187,6 +187,28 @@ val validate_namespace : string -> unit
 val set_current_namespace : string -> unit
 val get_current_namespace : unit -> string
 
+(** Display-only tensor label (gh-ocannl-2846). Composes onto new nodes and renders for humans;
+    exports no equality, ordering, hashing, or [string]/[string list] projection, so code cannot
+    branch on a node's label.
+
+    Residuals that OCaml's abstract type cannot prevent: polymorphic [Stdlib.(=)], capturing {!pp}
+    output through [Stdlib.Format.asprintf], inspecting {!sexp_of_t} (needed by {!Tnode.sexp_of_t}
+    and checkpoint persistence), and the codegen renderer boundary ({!module-Ident_minter},
+    [Low_level.get_ident_within_code]). *)
+module Label : sig
+  type t [@@deriving sexp_of]
+
+  val empty : t
+  val of_string : string -> t
+  val of_list : string list -> t
+  val cons : string -> t -> t
+  val append : t -> t -> t
+  val concat : t list -> t
+
+  val pp : ?sep:string -> Stdlib.Format.formatter -> t -> unit
+  (** Renders the raw label components joined by [sep] (default ["_"]). *)
+end
+
 type t = private {
   storage_prec : Ops.prec Utils.Lazy.t;
   dims : int array Utils.Lazy.t;
@@ -223,7 +245,7 @@ type t = private {
           process) uses [uid], so a stale entry surviving a reinitialization can never alias a fresh
           tnode that reuses its [id]. Excluded from sexps to keep debug output
           reinitialization-deterministic. *)
-  label : string list;
+  label : Label.t;
       (** Display information. It is better if the last element of the list is the most narrow or
           alphanumeric, e.g. an identifier. *)
   delayed_prec_unsafe : Prec_cell.t;
@@ -334,38 +356,25 @@ val ndarray_backed : t -> bool
 val ident_prefix : string -> string
 val id : t -> string
 
-val in_id_ident_namespace : string -> bool
-(** Whether [name] is spelled like an identifier minted from a node id ({!id}, {!styled_ident}):
-    ["n"] and one or more digits, then the end or ["_"] and anything, at the start of [name] or
-    right after a [__] (a namespace's [<namespace>__n<id>]). The code-name minter reserves this
-    namespace, so a node labelled [n5_x] cannot take the name node 5 takes when its label [x]
-    repeats, nor [n5] the name of a node 5 with no label (gh-ocannl-2103). *)
+val pp_label_name : Stdlib.Format.formatter -> t -> unit
+(** Renders the stable pre-minting identifier of a node: the identifier the default ([heuristic])
+    style mints when no other node of its routine carries the same label (identifier components with
+    operator labels dropped and numeric components last, a leading ["grad"] as a [.grad] suffix, and
+    [n<id>] when no identifier component remains). Computed from the label, id, and namespace alone,
+    so unlike {!debug_name} it never changes once a renderer mints a code name (gh-ocannl-1606,
+    gh-ocannl-1686). *)
 
-val label : t -> string
-
-val no_grad_ident_label : string list -> bool * string option
-(** [no_grad_ident_label label] is whether [label] names a gradient, and its identifier: the label's
-    identifier components (operator labels such as [*.] dropped) joined by [_] with the numeric
-    components last, a leading ["grad"] peeled off as the gradient flag, and a [_] prepended to a
-    result that starts with a digit; [None] when no identifier component remains. The one source of
-    both the minted [heuristic] identifier ({!styled_ident}) and the pre-minting display name
-    ({!get_debug_name}). *)
-
-val get_debug_name :
-  ?code_name:string -> ?namespace:string -> id:int -> label:string list -> unit -> string
-(** [get_debug_name ?code_name ?namespace ~id ~label ()] is the code name when one was minted
-    ([_grad] read as [.grad]). Otherwise it is the name the label spells -- {!label_name} of a node
-    with this id and label (gh-ocannl-1686): the identifier of {!no_grad_ident_label} with [.grad]
-    for a gradient, and [n<id>] (a gradient: its value's id) when the label has no identifier
-    component. So before and after minting one scheme names a node. *)
+val pp_label_name_of : ?namespace:string -> id:int -> Stdlib.Format.formatter -> Label.t -> unit
+(** Like {!pp_label_name}, from the node's parts before the node is constructed (used for shape
+    diagnostics in [Tensor.op]). *)
 
 val debug_name : t -> string
 (** [debug_name tn] is a display name, not an identity. Before the emitter has minted an identifier
-    for [tn] it is {!label_name} (gh-ocannl-1686). Once it has ({!update_code_name}) it is that code
-    name, and the name can change over the process: a node whose label another node of the same
-    routine also carries is minted as [n<id>_<label>], and that form sticks. Dumps and printers do
-    not register code names, so only emitted routines update it; to find a node by name, still
-    compare {!label_name} (or {!label}) (gh-ocannl-1552). *)
+    for [tn] it spells the same name as {!pp_label_name} (gh-ocannl-1686). Once it has
+    ({!Ident_minter.finish}[ ~register:true]) it is that code name, and the name can change over the
+    process: a node whose label another node of the same routine also carries is minted as
+    [n<id>_<label>], and that form sticks. Dumps and printers do not register code names
+    (gh-ocannl-2854), so only emitted routines update it (gh-ocannl-1552). *)
 
 val debug_memory_mode : (memory_mode * provenance) option -> string
 
@@ -630,24 +639,32 @@ type t_set = (t, comparator_witness) Set.t [@@deriving sexp_of]
 
 val dims_to_string : ?with_axis_numbers:bool -> t -> string
 
-val label_name : t -> string
-(** [label_name tn] is the identifier the default ([heuristic]) style mints for [tn] when no other
-    node of its routine carries the same label: the label's identifier components (an initializer's
-    operator label such as [*.] dropped, numeric components last), a leading ["grad"] as a [.grad]
-    suffix, and [n<id>] for a label with no identifier component. It is computed from the label
-    alone, so unlike {!debug_name} -- which equals it until a code name is minted, and takes the
-    [n<id>_] form once a routine repeats the label -- it never changes over the process, and it is
-    the name to find a node by (gh-ocannl-1606). {!label} is the raw join, operator labels included.
+(** Code-name minter behind [Assignments.get_ident_within_code] and
+    [Low_level.get_ident_within_code] (gh-ocannl-2846). This module and
+    [Low_level.get_ident_within_code] form the codegen renderer boundary: callers visit every node
+    mentioned by a routine so collisions, reserved names, and (when [reserve_id_namespace = true])
+    id-shaped labels and [_grad] clashes are detected before minting per-node C-family identifiers.
 *)
+module Ident_minter : sig
+  type node
+  type t
 
-val styled_ident :
-  repeating_nograd_idents:(string, 'a) Hashtbl.t ->
-  repeating_grad_idents:(string, 'a) Hashtbl.t ->
-  [ `Heuristic_ocannl of [ `Dot_grad | `Under_grad ] | `Name_and_label | `Name_only ] ->
-  t ->
-  string
+  val create :
+    ?blacklist:string list ->
+    ?reserved_prefixes:string list ->
+    ?reserved:(string -> bool) ->
+    ?reserve_id_namespace:bool ->
+    [ `Heuristic_ocannl of [ `Dot_grad | `Under_grad ] | `Name_and_label | `Name_only ] ->
+    t
 
-val update_code_name : t -> string -> unit
+  val visit : t -> node -> unit
+
+  val finish : ?register:bool -> t -> node -> string
+  (** Finalizes collision tables and returns the per-node identifier minting function. When
+      [register = true] (default [false]), each call records the minted identifier on the node's
+      {!field-code_name} under the monotonic update rule. *)
+end
+with type node := t
 
 val default_ident_style : string
 (** The default of [ll_ident_style] and [cd_ident_style], the keys {!get_style} reads. *)
@@ -681,7 +698,7 @@ val create :
   ?stated:Ops.prec option Utils.Lazy.t ->
   delayed_prec ->
   id:int ->
-  label:string list ->
+  label:Label.t ->
   unpadded_dims:int array Utils.Lazy.t ->
   padding:(Ops.axis_padding array * float) option Utils.Lazy.t ->
   unit ->
@@ -695,7 +712,7 @@ val create :
 val create_from_padded :
   ?namespace:string ->
   id:int ->
-  label:string list ->
+  label:Label.t ->
   ndarray:Ndarray.t ->
   padding:(Ops.axis_padding array * float) option ->
   unit ->
@@ -708,7 +725,7 @@ val create_from_padded :
 
 val create_with_reshape :
   id:int ->
-  label:string list ->
+  label:Label.t ->
   base_ndarray:Ndarray.t ->
   unpadded_dims:int array Utils.Lazy.t ->
   padding:(Ops.axis_padding array * float) option Utils.Lazy.t ->

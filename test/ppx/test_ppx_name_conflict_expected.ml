@@ -15,10 +15,10 @@ let test_inline_defs =
       let q = ( * ) ?label:(Some ["q"]) w x in
       let k = ( * ) ?label:(Some ["k"]) w x in
       let v = ( * ) ?label:(Some ["v"]) w x in
-      (+) ?label:(Some
-                    (List.concat
-                       [["test_inline_defs"];
-                       (x.Tensor.value).Ir.Tnode.label]))
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["test_inline_defs"];
+                            (x.Tensor.value).Ir.Tnode.label]))
         (( * ) ?label:None q k) v in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"test_inline_defs" ~arity:1
@@ -34,10 +34,10 @@ let test_variable_capture =
       Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
         (fun () -> Shape.set_equal a b);
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["test_variable_capture"];
-                     (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["test_variable_capture"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[[%ocaml.error
                          "ppx_ocannl: repeated variable capture 'a'"];
                       a;
@@ -61,9 +61,10 @@ let test_mixed =
       Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
         (fun () -> Shape.set_equal a b);
       einsum
-        ?label:(Some
-                  (List.concat
-                     [["test_mixed"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["test_mixed"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[a; b] "ab;bc=>ac" x b in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"test_mixed" ~arity:1

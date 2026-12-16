@@ -92,7 +92,8 @@ let scalar_node ~label ~(like : Tn.t) prec =
     (like.Tn.uid, label ^ "@" ^ Ops.prec_string prec)
     ~default:(fun () ->
       let tn =
-        Tn.create ~namespace (Tn.Specified prec) ~id:(fresh_id ()) ~label:(label :: like.Tn.label)
+        Tn.create ~namespace (Tn.Specified prec) ~id:(fresh_id ())
+          ~label:(Tn.Label.cons label like.Tn.label)
           ~unpadded_dims:(lazy [| 1 |])
           ~padding:(lazy None)
           ()
@@ -622,7 +623,8 @@ let backward_provenance = Tn.Site "1002:fused-backward-row-dot"
 let row_node ~label ~(like : Tn.t) prec =
   Hashtbl.find_or_add (minted_for like) (like.Tn.uid, label) ~default:(fun () ->
       let tn =
-        Tn.create ~namespace (Tn.Specified prec) ~id:(fresh_id ()) ~label:(label :: like.Tn.label)
+        Tn.create ~namespace (Tn.Specified prec) ~id:(fresh_id ())
+          ~label:(Tn.Label.cons label like.Tn.label)
           ~unpadded_dims:(lazy (Lazy.force like.Tn.dims))
           ~padding:(lazy None)
           ()
@@ -1458,7 +1460,8 @@ let tile_node ~role ~(like : Tn.t) ~dims prec =
   let key = label ^ ":" ^ String.concat_array ~sep:"x" (Array.map dims ~f:Int.to_string) in
   Hashtbl.find_or_add (minted_for like) (like.Tn.uid, key) ~default:(fun () ->
       let tn =
-        Tn.create ~namespace (Tn.Specified prec) ~id:(fresh_id ()) ~label:(label :: like.Tn.label)
+        Tn.create ~namespace (Tn.Specified prec) ~id:(fresh_id ())
+          ~label:(Tn.Label.cons label like.Tn.label)
           ~unpadded_dims:(lazy dims)
           ~padding:(lazy None)
           ()

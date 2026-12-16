@@ -593,10 +593,14 @@ let () =
     let%op y = ln x in
     let%op y_dy = y *. dy in
     let loss = TDSL.O.einsum1 ~label:[ name ^ "_loss" ] "... => 0" y_dy in
-    let is_ln tn =
-      List.exists tn.Tn.label ~f:(fun l -> String.equal l "gamma" || String.equal l "beta")
+    let ln_nodes =
+      Set.fold loss.Tensor.params
+        ~init:(Set.empty (module Tn))
+        ~f:(fun acc p ->
+          let acc = Set.add acc p.Tensor.value in
+          Option.fold p.Tensor.diff ~init:acc ~f:(fun acc d -> Set.add acc d.Tensor.grad))
     in
-    Precision_policy.apply ~except:is_ln
+    Precision_policy.apply ~except:(Set.mem ln_nodes)
       {
         Precision_policy.param_prec = None;
         activation_prec = Some Ir.Ops.bfloat16;

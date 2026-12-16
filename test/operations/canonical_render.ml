@@ -40,7 +40,7 @@ let render ?(mma = CR.Structural_mma) ?(initial_tokens = []) llc =
     {
       (* By label rather than [Tn.uid] (the analysis cache's choice) or a first-occurrence index
          (the schedule cache's): keeps this golden stable and independent of both. *)
-      CR.emit_tn = (fun tn -> add ("<" ^ List.hd_exn tn.Tn.label ^ ">"));
+      CR.emit_tn = (fun tn -> add ("<" ^ Test_utils.Node_lookup.stable_name tn ^ ">"));
       emit_free_sym =
         (fun s ->
           note ("free:" ^ Idx.symbol_ident s);

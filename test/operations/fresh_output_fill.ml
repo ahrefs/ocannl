@@ -233,7 +233,7 @@ let declared_inline () =
    [0..5]; a second routine reads the left margin and an unwritten interior cell. *)
 let padded () =
   let pad =
-    Tn.create (Tn.Specified Ops.single) ~id:1873050 ~label:[ "fof_padded" ]
+    Tn.create (Tn.Specified Ops.single) ~id:1873050 ~label:(Tn.Label.of_string "fof_padded")
       ~unpadded_dims:(lazy [| 4 |])
       ~padding:(lazy (Some ([| Ops.{ left = 1; right = 1 } |], 7.)))
       ()

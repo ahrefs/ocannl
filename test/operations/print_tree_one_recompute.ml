@@ -128,7 +128,8 @@ let () =
   p "printing at depth 1 compiles one recompute routine too" (shallow_cost = unit_);
   p_all "and names every node of the graph, past depth 1 included (the golden shows their values)"
     (x :: out :: chain) ~f:(fun (t : Tensor.t) ->
-      String.is_substring shallow ~substring:(Printf.sprintf "#%d %s" t.value.id (Tn.label t.value)));
+      String.is_substring shallow
+        ~substring:(Printf.sprintf "#%d %s" t.value.id (Test_utils.Node_lookup.raw_label t.value)));
   Stdio.print_string shallow;
   Stdio.print_endline "";
   (* Recompute-at-read: a write to the leaf is seen by the next shared read. *)

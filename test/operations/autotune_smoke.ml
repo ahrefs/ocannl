@@ -137,7 +137,8 @@ let () =
   (* Two structurally identical codes whose scope ids differ (as two lowering / transform runs
      produce, [LL.get_scope] being a process-global counter) must digest equally. *)
   let scope_tn =
-    Ir.Tnode.create (Ir.Tnode.Specified Ir.Ops.single) ~id:9001 ~label:[ "scope_probe" ]
+    Ir.Tnode.create (Ir.Tnode.Specified Ir.Ops.single) ~id:9001
+      ~label:(Ir.Tnode.Label.of_string "scope_probe")
       ~unpadded_dims:(lazy [| 4 |])
       ~padding:(lazy None)
       ()

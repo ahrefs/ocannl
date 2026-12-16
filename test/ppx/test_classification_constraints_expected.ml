@@ -72,11 +72,11 @@ let labelled_binary =
     fun ~label:__a x ->
       let (__fn, (__a, __b)) =
         ((add
-            ?label:(Some
-                      (List.concat
-                         [["labelled_binary"];
-                         (__a : string list);
-                         (x.Tensor.value).Ir.Tnode.label]))),
+            ?node_label:(Some
+                           (Ir.Tnode.Label.concat
+                              [Ir.Tnode.Label.of_list ["labelled_binary"];
+                              Ir.Tnode.Label.of_list (__a : string list);
+                              (x.Tensor.value).Ir.Tnode.label]))),
           ((x, x) : (Tensor.t * Tensor.t))) in
       __fn __a __b
 let labelled_ternary =
@@ -84,11 +84,11 @@ let labelled_ternary =
     fun ~label:__b x ->
       let (__fn, (__a, __b, __c)) =
         ((fma
-            ?label:(Some
-                      (List.concat
-                         [["labelled_ternary"];
-                         (__b : string list);
-                         (x.Tensor.value).Ir.Tnode.label]))),
+            ?node_label:(Some
+                           (Ir.Tnode.Label.concat
+                              [Ir.Tnode.Label.of_list ["labelled_ternary"];
+                              Ir.Tnode.Label.of_list (__b : string list);
+                              (x.Tensor.value).Ir.Tnode.label]))),
           ((x, x, x) : (Tensor.t * Tensor.t * Tensor.t))) in
       __fn __a __b __c
 let _ =

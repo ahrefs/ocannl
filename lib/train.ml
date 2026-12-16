@@ -42,8 +42,8 @@ let set_materialized (a : Tn.t) = Tn.update_memory_mode a On_device (Site "28:se
 let forward t =
   let fwd = Tensor.consume_forward_code t in
   set_materialized t.Tensor.value;
-  let label = Tn.label_name t.value in
-  { fwd with asgns = Asgns.Block_comment (label ^ " fwd", fwd.asgns) }
+  let comment = Stdlib.Format.asprintf "%a fwd" Tn.pp_label_name t.value in
+  { fwd with asgns = Asgns.Block_comment (comment, fwd.asgns) }
 
 let loss_accumulator ?(label = "loss_accum") () =
   let t = NTDSL.init ~mutable_:true ~l:label ~prec:Ir.Ops.single ~o:[ 1 ] ~f:(fun _ -> 0.) () in

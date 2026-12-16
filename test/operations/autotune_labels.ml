@@ -250,7 +250,7 @@ let () =
   p_all "the two base sites differ in every field" (site_fields site_lo) ~f:(fun (name, v) ->
       not (Sexp.equal v (List.Assoc.find_exn (site_fields site_hi) ~equal:String.equal name)));
   p "the two base targets share a label name"
-    (String.equal (Ir.Tnode.label_name x1) (Ir.Tnode.label_name x2));
+    (String.equal (Test_utils.Node_lookup.stable_name x1) (Test_utils.Node_lookup.stable_name x2));
   p "the two base chains have equal length"
     (List.length site_lo.sr_swaps = List.length site_hi.sr_swaps);
   let label s = Autotune.split_sites_label [ (s, 32) ] in
