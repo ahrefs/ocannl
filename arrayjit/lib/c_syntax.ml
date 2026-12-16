@@ -3222,6 +3222,13 @@ type render_ctx = {
           first): maintained by the serial loop renderings ([serial_loop]), consulted by the [Set]
           case's [volatile_serial_accumulation] rule and by [pp_pipelined_rotation]. *)
   accum_scope_ids : int Hash_set.t;
+  store_source : (Low_level.t -> string) Lazy.t;
+      (** gh-ocannl-2855: render-time fallback for a logged store whose [debug] is empty (stores
+          synthesized by a schedule or {!Low_level.serialize_workgroup_barriers} after
+          {!Low_level.optimize}, or a lowering compiled with logging switched on afterwards). Mints
+          display identifiers once over the batch's [B.procs] with trailing ["__"] reserved for
+          emitter temporaries so every segment shares one mapping; never forced when routine logging
+          is off or every store already carries a [debug] text. *)
 }
 
 let wrap_conversion (pre, post) doc =
@@ -4419,12 +4426,17 @@ module C_syntax (B : C_syntax_config) = struct
      them ([i<n>], [i<n>_chunk], ...) and the renderers' {!fixed_temporaries} are reserved too: a
      node labelled like one was shadowed by it, or read through it, and the kernel failed to compile
      (gh-ocannl-2103); the minter itself keeps its own [n<id>] namespace. *)
+  (* Emitter temporaries (vectorized counters [vget1__]/[vset1__], barrier-serialization
+     temporaries [wg_priv_*__]/[wg_loc_*__]/[wg_rnd_*__]) end in ["__"]. Shared by both the C
+     identifier minter and the fallback store-source printer so no batch node can collide with a
+     temporary introduced during codegen (gh-ocannl-2012, gh-ocannl-2855). *)
+  let is_emitter_temp_ident name = String.is_suffix name ~suffix:"__"
+
   let get_code_ident =
     (* Scope locals spell [v<scope>_<node>]. A different node can carry precisely that label, so
        reserve the numeric prefix as well, without reserving ordinary labels starting [v]. *)
     let reserved name =
-      implementation_reserved name
-      || String.is_suffix name ~suffix:"__"
+      implementation_reserved name || is_emitter_temp_ident name
       || Low_level.in_scope_local_namespace name
       || Indexing.in_symbol_ident_namespace name
       || List.mem fixed_temporaries name ~equal:String.equal
@@ -4436,6 +4448,21 @@ module C_syntax (B : C_syntax_config) = struct
   (* The identifier a node takes in the emitted kernel: its code name behind the dialect's
      {!C_syntax_config.node_ident_prefix} (gh-ocannl-1338). *)
   let get_ident tn = B.node_ident_prefix ^ get_code_ident tn
+
+  (* gh-ocannl-2855: shared pure [%cd] store-source printer minted once over the whole batch
+     [B.procs] with {!is_emitter_temp_ident} reserved so every segment — ordinary or
+     barrier-serialized — keeps one identifier mapping for batch nodes and a disjoint namespace for
+     [serialize_workgroup_barriers] temporaries. Kept as a per-functor-instance [ref] rather than a
+     module-level [lazy] because [C_syntax] is instantiated per batch, not once per process. *)
+  let batch_store_source : (Low_level.t -> string) option ref = ref None
+
+  let get_batch_store_source () =
+    match !batch_store_source with
+    | Some pr -> pr
+    | None ->
+        let pr = Low_level.store_source_printer ~reserved:is_emitter_temp_ident B.procs in
+        batch_store_source := Some pr;
+        pr
 
   (* What a ROUTINE name must avoid: everything a node name must ({!ident_blacklist}) plus the
      standard-library functions and types the preludes' unconditional includes declare. The extra
@@ -5671,11 +5698,18 @@ module C_syntax (B : C_syntax_config) = struct
     | None -> doc
     | Some cell -> string cell.store_cell ^^ parens doc
 
+  (* Resolve a logged store's source line: keep an existing non-blank [debug] text verbatim, and
+     fall back to the pure [%cd] printer minted over the rendered kernel when [debug] is empty
+     (gh-ocannl-2855). *)
+  let resolve_store_source ctx ~debug stmt =
+    if String.for_all debug ~f:Char.is_whitespace then Lazy.force ctx.store_source stmt else debug
+
   (* The logged form of the cell store [tn[offset] = value] of the [Set] and [Set_dynamic] arms.
      [value_doc] is already narrowed to the storage precision, so the temporary carrying it into the
      log statement takes the storage type; the trace prints the cell's old value beside it. [source]
-     is the statement's own text, and [value_trace] {!debug_float}'s rendering of the value. *)
-  let logged_cell_store ctx tn ~ident_doc ~offset_doc ~store_prec ~value_doc ~source
+     is the statement's own text (falling back to [stmt]'s [%cd] rendering when empty), and
+     [value_trace] {!debug_float}'s rendering of the value. *)
+  let logged_cell_store ctx tn ~ident_doc ~offset_doc ~store_prec ~value_doc ~stmt ~source
       ~value_trace:(debug_val_doc, pp_args_docs) =
     let open PPrint in
     let new_var = string log_set_temporary in
@@ -5693,6 +5727,7 @@ module C_syntax (B : C_syntax_config) = struct
         (log_value_spec store_prec) (log_value_spec store_prec)
         (log_format_of_debug debug_val_doc)
     in
+    let source = resolve_store_source ctx ~debug:source stmt in
     let log_doc =
       store_trace
         ~comment:("# " ^ log_literal source ^ "\n")
@@ -6605,7 +6640,7 @@ module C_syntax (B : C_syntax_config) = struct
             if Utils.debug_log_from_routines () then
               let logged =
                 logged_cell_store ctx tn ~ident_doc ~offset_doc ~store_prec ~value_doc:val_doc
-                  ~source:debug
+                  ~stmt:c ~source:debug
                   ~value_trace:((debug_float ctx) prec llsc)
               in
               brace_block (prepend_flag_decl (after_local_defs local_defs (guard_store logged)))
@@ -6661,7 +6696,7 @@ module C_syntax (B : C_syntax_config) = struct
           brace_block
             (after_local_defs local_defs
                (logged_cell_store ctx tn ~ident_doc ~offset_doc ~store_prec ~value_doc:val_doc
-                  ~source:debug
+                  ~stmt:c ~source:debug
                   ~value_trace:((debug_float ctx) prec llsc)))
         else if PPrint.is_empty local_defs then assignment
         else brace_block (local_defs ^^ hardline ^^ assignment)
@@ -6751,7 +6786,8 @@ module C_syntax (B : C_syntax_config) = struct
                 in
                 log_statement ~base_message_literal:value_base_msg log_args)
           in
-          let log_docs = store_trace ~comment:("# " ^ log_literal debug ^ "\n") value_logs in
+          let source = resolve_store_source ctx ~debug c in
+          let log_docs = store_trace ~comment:("# " ^ log_literal source ^ "\n") value_logs in
           brace_block
             (after_local_defs local_defs
                (vec_decl ^^ hardline ^^ log_docs ^^ hardline ^^ assignments))
@@ -9516,6 +9552,9 @@ module C_syntax (B : C_syntax_config) = struct
         current_localized_zero_seed = ref None;
         serial_loop_stack = ref [];
         accum_scope_ids = Hash_set.copy census.accum;
+        store_source =
+          (if not (Array.is_empty B.procs) then lazy (get_batch_store_source ())
+           else lazy (Low_level.store_source_printer ~reserved:is_emitter_temp_ident [| llc |]));
         mma_census_enabled = !(mma_census_enabled ());
         mma_census = mma_census ();
         mma_scope_census = mma_scope_census ();

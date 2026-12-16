@@ -339,7 +339,7 @@ test/operations/reserved_routine_names.ml [run by @test/operations/runtest-reser
 test/operations/rng_operand_precision.ml [run by @test/operations/runtest-rng_operand_precision]
 test/operations/routine_artifact_paths.ml [run by @test/operations/runtest-routine_artifact_paths; also pins text this scan cannot name: untraced callback]
     "void " ^ ... ^ "("
-test/operations/routine_log_source_lines.ml [renders generated text in memory; run by @test/operations/runtest-routine_log_source_lines]
+test/operations/routine_log_source_lines.ml [renders generated text in memory; run by @test/operations/runtest-routine_log_source_lines; also pins text this scan cannot name: untraced callback, opaque aggregate component, mutation or unseen buffer write]
 test/operations/runtime_integer_power.ml [run by @test/operations/runtest-runtime_integer_power]
     "__float2half(ocannl_pow_f32(__half2float("
     "ocannl_pow_f32("
@@ -1013,7 +1013,7 @@ test/operations/rounded_read_placement.ml [through Ll_test.optimize_and_execute;
 test/operations/routine_log_dropped_notice.ml [through Ll_test.run_routine; run by @test/operations/runtest-routine_log_dropped_notice]
 test/operations/routine_log_narrow_floats.ml [through Ll_test.run_routine; run by @test/operations/runtest-routine_log_narrow_floats]
 test/operations/routine_log_nested_scopes.ml [through Ll_test.run; run by @test/operations/runtest-routine_log_nested_scopes]
-test/operations/routine_log_source_lines.ml [staged callback; through Ll_test.run_routine; run by @test/operations/runtest-routine_log_source_lines]
+test/operations/routine_log_source_lines.ml [staged callback; as-written lowering; through Ll_test.run_routine; run by @test/operations/runtest-routine_log_source_lines]
 test/operations/routine_log_stream_files.ml [through Ll_test.run_routine; run by @test/operations/runtest-routine_log_stream_files]
 test/operations/runtime_integer_power.ml [through Ll_test.execute; run by @test/operations/runtest-runtime_integer_power]
 test/operations/scan_loop.ml [staged callback; through Ll_test.execute; through Ll_test.link; through Ll_test.optimize_and_execute; run by @test/operations/runtest-scan_loop]

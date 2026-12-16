@@ -16032,25 +16032,33 @@ let ll_dump_doc ~name ~static_indices llc =
   in
   PPrint.(hardline ^^ nest 2 (function_header_doc ~name ~static_indices () ^^ doc_of_code llc))
 
+let store_source_text doc =
+  let b = Buffer.create 100 in
+  PPrint.ToBuffer.pretty 0.7 100 b doc;
+  Buffer.contents b
+
 (* The source text a routine log prints above each store ([C_syntax]'s [# <debug>] line): every
    store [llc] holds gets the line {!to_doc} prints for it. *)
 let annotate_store_sources llc =
-  let text doc =
-    let b = Buffer.create 100 in
-    PPrint.ToBuffer.pretty 0.7 100 b doc;
-    Buffer.contents b
-  in
   let on_store c doc =
     match c with
-    | Set p -> p.debug <- text doc
-    | Set_dynamic p -> p.debug <- text doc
-    | Set_from_vec p -> p.debug <- text doc
+    | Set p -> p.debug <- store_source_text doc
+    | Set_dynamic p -> p.debug <- store_source_text doc
+    | Set_from_vec p -> p.debug <- store_source_text doc
     | _ -> ()
   in
   ignore
     (cd_doc_of_code ~ident_label:(mint_idents [| llc |]) ~prec_text:unforced_prec_text ~on_store
        ~staged:opaque_staged llc
       : PPrint.document)
+
+let store_source_printer ?reserved llcs =
+  let doc_of_code =
+    cd_doc_of_code ~ident_label:(mint_idents ?reserved llcs) ~prec_text:unforced_prec_text
+      ~on_store:(fun _ _ -> ())
+      ~staged:opaque_staged
+  in
+  fun stmt -> store_source_text (doc_of_code stmt)
 
 let%diagn2_sexp optimize ?(blends_value_selects = false) ?(accum_prec = Fn.id)
     (input_ctx : optimize_ctx) ~unoptim_ll_source ~ll_source ~(name : string)

@@ -2,9 +2,39 @@ the run logs its routines to stream files and requests no .ll dumps: true
 printing a program leaves its stores' debug text as it was: true
 printing a program registers a code name for neither twin: true
 printing a program calls no staged callback: true
+store_source_printer leaves stores' debug text untouched: true
+store_source_printer registers a code name for neither twin: true
+store_source_printer calls no staged callback: true
+store_source_printer mints once over the whole program so two stores name a twin node alike: true
 printing a program in %cd syntax leaves its nodes' precision open: true
 printing a program in C syntax leaves its nodes' precision open: true
+store_source_printer leaves its nodes' precision open: true
 optimizing under routine logging leaves a staged callback uncalled: true
 the logged routine computes its values: true
 the log prints one source line per iteration of the routine's one store: true
 every store's source line is the statement the optimized code's dump prints: true
+the Expand_zero routine computes its values: true
+Expand_zero leaves an empty-debug store untouched in the scheduled IR: true
+no source line is bare for the Expand_zero schedule: true
+the Expand_zero zeroing store is named in the stream log: true
+unlogged Context.lower leaves every store's debug text empty: true
+the unlogged-lowered routine computes its values: true
+compile_lowered's fallback leaves the lowering's store debug fields empty: true
+no source line is bare for Context.lower without dumps then compile_lowered with logging: true
+the mixed-store routine computes its values: true
+a store with existing debug text keeps it verbatim in the stream log: true
+no source line is bare across Set, Set_dynamic, and Set_from_vec: true
+Set_dynamic fallback prints its @dyn syntax: true
+Set_from_vec fallback prints its vector op syntax: true
+two fallback stores in one logged routine name a twin node alike: true
+the two-segment shared-twin routine computes segment 0's twin: true
+the two-segment shared-twin routine computes segment 1's twin: true
+no source line is bare across the two-segment shared-twin routine: true
+a node appearing in two segments keeps one disambiguated source name across both: true
+the two-segment split-twins routine computes segment 0's node: true
+the two-segment split-twins routine computes segment 1's node: true
+no source line is bare across the two-segment split-twins routine: true
+same-labelled twins in separate segments take distinct disambiguated source names: true
+the barrier-serialized collision routine computes its values: true
+no source line is bare across the barrier-serialized and sibling segments: true
+a batch node colliding with a barrier-serialized temporary keeps one disambiguated source name across both segments: true
