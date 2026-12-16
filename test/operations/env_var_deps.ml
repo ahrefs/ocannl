@@ -523,6 +523,14 @@ let aliases_reached_from = Scan.aliases_reached_from
    test/ppx/dune rather than adding another list beside runtest. *)
 let suites = [ "slow"; "train"; "runtest"; "ppx-expansions" ]
 
+(* gh-ocannl-2895: hand-run aliases (`manual-<name>`) sit outside every suite and every aggregate
+   alias. Golden-diff rules may attach to them without being aggregated into a suite; no aggregate
+   alias (nor `slow`, `runtest`, `train`) may reach a `manual-*` alias or any deliberate GPU-stall
+   stanza linking [stall_probe_library]. *)
+let manual_prefix = "manual-"
+let is_manual_alias alias = String.is_prefix alias ~prefix:manual_prefix
+let stall_probe_library = "gpu_recovery"
+
 let member_of suite alias =
   if String.equal suite "ppx-expansions" then
     String.is_prefix alias ~prefix:"runtest-" && String.is_suffix alias ~suffix:"-ppx"
@@ -768,6 +776,28 @@ let verdict_linkage dune_files =
     |> Set.Poly.of_list
   in
   (links_verdict, programs)
+
+(* gh-ocannl-2895: every library name equal to or transitively linking [stall_probe_library]
+   (`gpu_recovery`, shared only by the deliberate Metal GPU-stall probes). Seeded with the bare
+   library name so synthetic control trees need not duplicate `test/support/dune`. *)
+let stall_probe_libraries dune_files =
+  let edges =
+    List.concat_map dune_files ~f:(fun (path, content) ->
+        Scan.walk (Stdlib.Filename.dirname path) (Scan.stanzas content) ~f:(fun _dir stanza ->
+            match Scan.head stanza with
+            | Some "library" ->
+                let aliases = Scan.names_of stanza @ Scan.public_names stanza in
+                List.map (library_dependencies stanza) ~f:(fun dep -> (dep, aliases))
+            | _ -> []))
+  in
+  let rec close set =
+    let next =
+      List.fold edges ~init:set ~f:(fun acc (dep, aliases) ->
+          if Set.mem acc dep then List.fold aliases ~init:acc ~f:Set.add else acc)
+    in
+    if Set.equal next set then set else close next
+  in
+  close (Set.singleton (module String) stall_probe_library)
 
 let check_verdict_capture ~links_verdict ~programs ~public_names ~where ~dir stanza =
   match Scan.head stanza with
@@ -3476,6 +3506,9 @@ let main () =
      whether that family's alias reaches it. The claim below is quantified over this population, so
      a derivation that stopped finding members reports an empty family rather than passing. *)
   let family_table = ref [] in
+  let manual_aliases = ref [] in
+  let stall_probe_units = ref [] in
+  let manual_isolation_violations = ref (Set.empty (module String)) in
   let placed_subjects = ref 0 in
   let subject_floor = ref 0 in
   (* The two readers' POPULATIONS, each stanza by the file and line it opens at, so that the
@@ -3619,6 +3652,10 @@ let main () =
                                 Hash_set.add logging_programs (`Public name)))))));
           ]);
   let links_verdict, verdict_programs = verdict_linkage lifecycle_dune_files in
+  let stall_libs = stall_probe_libraries lifecycle_dune_files in
+  let links_stall_probe stanza =
+    List.exists (library_dependencies stanza) ~f:(Set.mem stall_libs)
+  in
   List.iter dune_files ~f:(fun (dune_file, on_disk) ->
       let dir = match Stdlib.Filename.dirname dune_file with "." -> "" | dir -> dir in
       let content = In_channel.read_all on_disk in
@@ -4301,7 +4338,89 @@ let main () =
                          "%s attaches a rule to `%s` that the `%s` alias does not aggregate -- \
                           `dune build @%s` would skip it silently; list `(alias %s)` in the \
                           `(alias (name %s) (deps …))` stanza"
-                         dune_file alias suite suite alias suite))));
+                         dune_file alias suite suite alias suite)));
+          (* gh-ocannl-2895: hand-run `manual-*` aliases and deliberate GPU-stall tests linking
+             `gpu_recovery` must stay unreachable from `slow`, `runtest`, `train` and every
+             aggregate `(alias ...)` stanza. *)
+          let record_manual_violation () =
+            manual_isolation_violations := Set.add !manual_isolation_violations dune_file
+          in
+          List.iter entries ~f:(fun alias ->
+              if is_manual_alias alias then manual_aliases := (where, alias) :: !manual_aliases);
+          let aggregates_of group =
+            List.dedup_and_sort ~compare:String.compare
+              ([ "slow"; "runtest"; "train" ] @ List.filter_map group ~f:alias_stanza_name)
+          in
+          let aggregates_here = aggregates_of here in
+          List.iter aggregates_here ~f:(fun agg ->
+              let reaches = aliases_reached_from here agg in
+              Set.iter reaches ~f:(fun reached_alias ->
+                  if is_manual_alias (Stdlib.Filename.basename reached_alias) then (
+                    record_manual_violation ();
+                    fail
+                      (Printf.sprintf
+                         "%s reaches hand-run alias `%s` from `%s` -- manual aliases are excluded \
+                          from slow, runtest, train and every aggregate alias (gh-ocannl-2895)"
+                         where reached_alias agg))));
+          let group_of rsub =
+            List.filter_map file_stanzas ~f:(fun (s, stanza) ->
+                Option.some_if (String.equal s rsub) stanza)
+          in
+          let refuse_attached_to_runtest ~names head =
+            List.iter names ~f:(fun name ->
+                stall_probe_units := (where, name) :: !stall_probe_units);
+            record_manual_violation ();
+            fail
+              (Printf.sprintf
+                 "%s declares `%s` as a (%s) stanza linking `%s`, which attaches it to `runtest` \
+                  -- real GPU-stall tests must be hand-run `(executable)` stanzas on `manual-*` \
+                  aliases outside `slow`, `runtest`, `train` and every aggregate alias \
+                  (gh-ocannl-2895)"
+                 where (String.concat ~sep:", " names) head stall_probe_library)
+          in
+          List.iter here ~f:(fun stanza ->
+              if links_stall_probe stanza then
+                match Scan.head stanza with
+                | Some (("test" | "tests") as head) ->
+                    refuse_attached_to_runtest ~names:(Scan.names_of stanza) head
+                | Some "library" when Option.is_some (Scan.field stanza "inline_tests") ->
+                    refuse_attached_to_runtest ~names:(Scan.names_of stanza) "library inline_tests"
+                | Some ("executable" | "executables") ->
+                    List.iter (Scan.names_of stanza) ~f:(fun name ->
+                        stall_probe_units := (where, name) :: !stall_probe_units;
+                        let identities = executable_identities ~subdir ~name stanza in
+                        let direct = runner_aliases file_stanzas ~identities in
+                        let judged =
+                          List.filter file_stanzas ~f:(runs_identity ~identities)
+                          |> List.concat_map ~f:(fun (rsub, runner) ->
+                              List.concat_map (targets_of runner) ~f:(fun target ->
+                                  List.concat_map file_stanzas ~f:(fun (jsub, judge) ->
+                                      if
+                                        String.equal jsub rsub && is_golden_diff judge
+                                        && Option.value_map (Scan.field judge "action")
+                                             ~default:false ~f:(fun args ->
+                                               List.exists args
+                                                 ~f:(diffs_file ~named:(named_deps judge) target))
+                                      then
+                                        List.map (aliases_of judge) ~f:(fun alias -> (jsub, alias))
+                                      else [])))
+                        in
+                        let reached_by =
+                          List.dedup_and_sort (direct @ judged) ~compare:Poly.compare
+                        in
+                        List.iter reached_by ~f:(fun (rsub, alias) ->
+                            let group = group_of rsub in
+                            List.iter (aggregates_of group) ~f:(fun agg ->
+                                if Set.mem (aliases_reached_from group agg) alias then (
+                                  record_manual_violation ();
+                                  fail
+                                    (Printf.sprintf
+                                       "%s reaches real-stall executable `%s` (linking `%s`, via \
+                                        `%s`) from `%s` -- stall tests must stay on `manual-*` \
+                                        aliases outside `slow`, `runtest`, `train` and every \
+                                        aggregate alias (gh-ocannl-2895)"
+                                       where name stall_probe_library alias agg)))))
+                | _ -> ()));
       (* The scans family, the same question asked of the repo-wide scans (gh-ocannl-703): the rule
          that diffs a scan's output against its golden is the one that fails, so it is the one
          `@scans` has to reach. The producers are recognized by what they read rather than by name,
@@ -4738,11 +4857,13 @@ let main () =
                targeted entry point nor a place in a suite -- and its golden stops being checked
                without anything saying so. *)
             | [ alias ]
-              when List.exists suites ~f:(fun suite -> member_of suite alias)
+              when (List.exists suites ~f:(fun suite -> member_of suite alias)
+                   || is_manual_alias alias)
                    && List.for_all (goldens_in stanza) ~f:(fun golden ->
                        let suffix =
                          List.find_map suites ~f:(fun suite ->
                              String.chop_prefix alias ~prefix:(suite ^ "-"))
+                         |> Option.first_some (String.chop_prefix alias ~prefix:manual_prefix)
                          |> Option.value ~default:alias
                        in
                        let stem = golden_stem ~named:(named_deps stanza) golden in
@@ -4758,7 +4879,9 @@ let main () =
                 let what =
                   match aliases with
                   | [] -> "attaches a golden diff to no alias at all"
-                  | [ alias ] when not (List.exists suites ~f:(fun s -> member_of s alias)) ->
+                  | [ alias ]
+                    when (not (List.exists suites ~f:(fun s -> member_of s alias)))
+                         && not (is_manual_alias alias) ->
                       Printf.sprintf "attaches a golden diff to `%s`, which is no suite's member"
                         alias
                   | [ alias ]
@@ -5985,6 +6108,18 @@ let main () =
      derivation finds enough of them for the rule to be about something"
     dune_files ~f:(fun (dune_file, _) ->
       (not (Set.mem unaggregated_files dune_file)) && family_floor_met);
+  let manual_count = List.length !manual_aliases in
+  let stall_count = List.length !stall_probe_units in
+  let manual_floor_met = (not repository_census) || (manual_count >= 2 && stall_count >= 2) in
+  eprintf
+    "Manual-only aliases and `%s` stall units: %d alias(es), %d unit(s) (floor 2 each; not part of \
+     the golden)\n"
+    stall_probe_library manual_count stall_count;
+  Verdict.p_all
+    "no manual alias or gpu_recovery stall test is reachable from slow, runtest, train, or any \
+     aggregate alias"
+    dune_files ~f:(fun (dune_file, _) ->
+      (not (Set.mem !manual_isolation_violations dune_file)) && manual_floor_met);
   if repository_census then (
     let derived_scanner_sources =
       Set.to_list !scanner_sources |> List.sort ~compare:String.compare
@@ -10075,6 +10210,173 @@ let backend_default_marker_control () =
           attribute ~offer label [ res ];
           Verdict.p label ok))
 
+(* gh-ocannl-2895: synthetic controls for hand-run `manual-*` aliases and `gpu_recovery` stall-test
+   isolation from `slow`, `runtest`, `train` and every aggregate alias. *)
+let manual_isolation_control () =
+  let exe =
+    let name = Stdlib.Sys.executable_name in
+    if Stdlib.Filename.is_relative name then Stdlib.Filename.concat (Stdlib.Sys.getcwd ()) name
+    else name
+  in
+  let root = Stdlib.Filename.temp_dir "evd_manual_isolation" "" in
+  Exn.protect
+    ~finally:(fun () -> try remove_tree root with Unix.Unix_error _ -> ())
+    ~f:(fun () ->
+      let context = control_context () in
+      List.iter context ~f:(fun (file, content) ->
+          write_file (Stdlib.Filename.concat root file) content);
+      let context_paths = List.map context ~f:fst in
+      let ambient =
+        {dune|(rule
+ ; ocannl-backend: none -- synthetic ambient-gate control fixture.
+ (alias runtest-gate)
+ (deps ocannl_config (universe))
+ (action (run %{dep:gate.exe})))
+
+(executable
+ (name gate)
+ (modules gate)
+ (link_flags -linkall)
+ (libraries arrayjit.utils))
+
+(alias
+ (name runtest)
+ (deps (alias runtest-gate)))
+|dune}
+      in
+      let run test_dune =
+        write_file (Stdlib.Filename.concat root "t/dune") (ambient ^ "\n" ^ test_dune);
+        write_file (Stdlib.Filename.concat root "t/gate.ml") "let () = ()\n";
+        write_file (Stdlib.Filename.concat root "t/stall.ml") "let () = ()\n";
+        let paths = "t/dune" :: "t/gate.ml" :: "t/stall.ml" :: context_paths in
+        run_checker ~root ~exe ("." :: paths)
+      in
+      let exited n (status, _) = match status with Unix.WEXITED m -> m = n | _ -> false in
+      let says substring (_, text) = String.is_substring text ~substring in
+      let valid_manual =
+        run
+          {dune|(executable
+ (name stall)
+ (modules stall)
+ (libraries gpu_recovery))
+(rule
+ (alias manual-stall)
+ (deps (alias runtest-gate) stall.expected ocannl_config (env_var OCANNL_BACKEND))
+ (action (no-infer (progn (with-stdout-to stall.actual (run %{dep:stall.exe})) (diff stall.expected stall.actual)))))
+|dune}
+      in
+      let manual_in_slow =
+        run
+          {dune|(executable
+ (name stall)
+ (modules stall)
+ (libraries gpu_recovery))
+(rule
+ (alias manual-stall)
+ (deps (alias runtest-gate) stall.expected ocannl_config (env_var OCANNL_BACKEND))
+ (action (no-infer (progn (with-stdout-to stall.actual (run %{dep:stall.exe})) (diff stall.expected stall.actual)))))
+(alias
+ (name slow)
+ (deps (alias runtest-gate) (alias manual-stall)))
+|dune}
+      in
+      let stall_in_slow =
+        run
+          {dune|(executable
+ (name stall)
+ (modules stall)
+ (libraries gpu_recovery))
+(rule
+ (alias slow-stall)
+ (deps (alias runtest-gate) stall.expected ocannl_config (env_var OCANNL_BACKEND))
+ (action (no-infer (progn (with-stdout-to stall.actual (run %{dep:stall.exe})) (diff stall.expected stall.actual)))))
+(alias
+ (name slow)
+ (deps (alias runtest-gate) (alias slow-stall)))
+|dune}
+      in
+      let stall_as_test =
+        run
+          {dune|(test
+ (name stall)
+ (modules stall)
+ (deps ocannl_config (env_var OCANNL_BACKEND))
+ (libraries gpu_recovery))
+|dune}
+      in
+      let manual_in_train =
+        run
+          {dune|(executable
+ (name stall)
+ (modules stall))
+(rule
+ (alias manual-stall)
+ (deps (alias runtest-gate) stall.expected ocannl_config (env_var OCANNL_BACKEND))
+ (action (no-infer (progn (with-stdout-to stall.actual (run %{dep:stall.exe})) (diff stall.expected stall.actual)))))
+(alias
+ (name train)
+ (deps (alias runtest-gate) (alias manual-stall)))
+|dune}
+      in
+      let manual_in_custom_agg =
+        run
+          {dune|(executable
+ (name stall)
+ (modules stall))
+(rule
+ (alias manual-stall)
+ (deps (alias runtest-gate) stall.expected ocannl_config (env_var OCANNL_BACKEND))
+ (action (no-infer (progn (with-stdout-to stall.actual (run %{dep:stall.exe})) (diff stall.expected stall.actual)))))
+(alias
+ (name custom-agg)
+ (deps (alias runtest-gate) (alias manual-stall)))
+|dune}
+      in
+      let checks =
+        [
+          ( "a hand-run manual-* golden diff running a gpu_recovery executable outside every \
+             aggregate passes",
+            false,
+            exited 0 valid_manual,
+            valid_manual );
+          ( "listing a manual-* alias in slow is refused",
+            true,
+            exited 1 manual_in_slow
+            && says "reaches hand-run alias `manual-stall` from `slow`" manual_in_slow,
+            manual_in_slow );
+          ( "putting a gpu_recovery stall executable back onto slow-* in slow is refused",
+            true,
+            exited 1 stall_in_slow
+            && says
+                 "reaches real-stall executable `stall` (linking `gpu_recovery`, via `slow-stall`) \
+                  from `slow`"
+                 stall_in_slow,
+            stall_in_slow );
+          ( "declaring a gpu_recovery stall test as a (test) stanza on runtest is refused",
+            true,
+            exited 1 stall_as_test
+            && says "declares `stall` as a (test) stanza linking `gpu_recovery`" stall_as_test,
+            stall_as_test );
+          ( "listing a manual-* alias in train is refused",
+            false,
+            exited 1 manual_in_train
+            && says "reaches hand-run alias `manual-stall` from `train`" manual_in_train,
+            manual_in_train );
+          ( "listing a manual-* alias in any other aggregate alias is refused",
+            false,
+            exited 1 manual_in_custom_agg
+            && says "reaches hand-run alias `manual-stall` from `custom-agg`" manual_in_custom_agg,
+            manual_in_custom_agg );
+        ]
+      in
+      printf
+        "\nSynthetic controls: hand-run `manual-*` aliases and `gpu_recovery` stall isolation.\n";
+      List.iter checks ~f:(fun (label, has_evidence, ok, ((status, text) as res)) ->
+          if not ok then
+            eprintf "manual-isolation control (%s) %s:\n%s\n" label (describe_status status) text;
+          if has_evidence then attribute ~offer:false label [ res ];
+          Verdict.p label ok))
+
 let () =
   match Array.to_list argv with
   | _ :: [ "--control" ] ->
@@ -10096,6 +10398,7 @@ let () =
       verdict_capture_control ();
       select_arm_control ();
       backend_default_marker_control ();
+      manual_isolation_control ();
       (* Dune's repository-wide rule hands the same source to [main] as [./env_var_deps.ml] after a
          full build has materialized the local build-tree copy. Exercise that spelling here too: the
          manifest identity is repository-relative even when the file used to extract the diagnostics

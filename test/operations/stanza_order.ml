@@ -40,8 +40,9 @@ let marker = " ==== Tests, sorted by name (gh-ocannl-2193) ===="
 (** The files that must carry the marker. *)
 let required = [ "test/operations/dune" ]
 
-(** The prefixes of the per-test alias families: [runtest-<name>], [slow-<name>], [train-<name>]. *)
-let alias_prefixes = [ "runtest-"; "slow-"; "train-" ]
+(** The prefixes of the per-test alias families: [runtest-<name>], [slow-<name>], [train-<name>],
+    and hand-run [manual-<name>]. *)
+let alias_prefixes = [ "runtest-"; "slow-"; "train-"; "manual-" ]
 
 (** The test a per-test alias belongs to. An alias of another directory is spelled with its path
     ([../../benchmarks/runtest-x]), and names its test by its last component. *)

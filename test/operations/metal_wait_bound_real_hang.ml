@@ -24,13 +24,17 @@
    backend under test, and each outcome's claims are a leg open only where the count says it
    happened. The claims that the search ended [Search_died] on one candidate's [Sync] are written to
    hold either way, but the [gpu_hang] leg has not run: no fleet Mac's watchdog has fired since the
-   test was written (2026-11-18), and gh-ocannl-2139 holds it until one does. The control is the
-   same reduction with outer extents of 2, searched to completion: its value, four times each row's
-   sum, says the patched product space is iterated as built.
+   test was written (2026-11-18). The control is the same reduction with outer extents of 2,
+   searched to completion: its value, four times each row's sum, says the patched product space is
+   iterated as built.
 
-   Gated behind `slow`, Metal only: each run stalls the GPU for [hang_wait_s] where the OS does not
-   kill, then exits, which frees the GPU at once. With the argument [control] it runs the finite
-   search and only compiles the never-ending one, for a dry run on a shared box. *)
+   Hand-run only on `manual-metal_wait_bound_real_hang` (outside `@slow` and every aggregate alias,
+   gh-ocannl-2895), Metal only: each run stalls the GPU for [hang_wait_s] where the OS does not
+   kill, then exits, which frees the GPU at once. Run only by hand with the Mac's user present and
+   agreeing, since a GPU stall can cost the login session; a person owns these real-stall claims by
+   hand, while `wait_bound_declines`, `wait_bound_device_wedged` and `metal_reap_failure` cover the
+   same paths without a hang. With the argument [control] it runs the finite search and only
+   compiles the never-ending one, for a dry run on a shared box. *)
 
 open Base
 open Ocannl

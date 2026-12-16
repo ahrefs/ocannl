@@ -6912,9 +6912,10 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   the six-hour `--trip-cap` still bounds the sum, so two slow aliases in one trip need a larger one. This portable budget also covers individual
   slow aliases; it is not a duration prediction. The former cold Metal sweep unit took about
   10.4 ks before the widen oracle joined at 612 s of action work, leaving roughly an hour
-  of headroom at four hours. Parallel action times need not add to wall time. The separate
-  `slow-metal_gpu_hang_failure` probe gives the OS 10 s to kill its kernel; that cost fits the
-  budget but is not evidence of completed training. The per-box timing evidence is in staging#1819.
+  of headroom at four hours. Parallel action times need not add to wall time. The deliberate
+  Metal stall probes (`manual-metal_gpu_hang_failure`, `manual-metal_wait_bound_real_hang`) have
+  left `@slow` for hand-run `manual-*` aliases outside every aggregate alias (gh-ocannl-2895;
+  backend-dialects-and-idents.md). The per-box timing evidence is in staging#1819.
   Test-run GPU batches reaching slow or training aliases rely on the run cap by default. On tuf,
   a combined cc `build @runtest @train` reaches Metal and CUDA stanzas through `@runtest`, so it
   resolves as a GPU batch even with cc pinned. Its former 1500 s per-test cap cut off
@@ -7669,6 +7670,13 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   claim silently dropped from both dimensions. A new owner kind (an alias in
   another directory) is a new constructor and a new resolution arm in
   `test/support/sweep_owner_scan.ml`, not a looser match.
+  A test excluded from `@runtest`, `@train`, and `@slow` — such as the hand-run Metal stall probes
+  `manual-metal_gpu_hang_failure` and `manual-metal_wait_bound_real_hang` (gh-ocannl-2895) — is
+  never executed by the sweep, writes no skip record, and leaves `tools/aggregate-skips.sh`'s
+  report with no `Outside_sweep` owner. A person owns those real-stall claims by hand (run only
+  with the Mac's user present and agreeing, backend-dialects-and-idents.md), while
+  `metal_reap_failure`, `wait_bound_declines`, and `wait_bound_device_wedged` cover the same paths
+  without a hang.
 
 ### Sweep units and verdicts
 

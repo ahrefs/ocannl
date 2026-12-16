@@ -2115,7 +2115,10 @@ files.
   (`Autotune.wait_bound_s`), the reference the larger of the incumbent's admitted per-launch
   reading and the window's own completed waits', the floor alone without either. A normal search's
   waits all sit at the floor (774 waits of `wait_bound_declines`' healthy search: every one at
-  60 s). An expiry raises `Schedule_outcome.Wait_bound_expired`, classified host-side, before the
+  60 s). `Autotune.wait_bound_floor_s` stays at 60 s on macOS despite WindowServer's 40 s watchdog
+  (gh-ocannl-2895): an expiry ends only the host wait, not the kernel, which keeps holding the GPU
+  until the process exits, and legitimate 30 s kernels need headroom. An expiry raises
+  `Schedule_outcome.Wait_bound_expired`, classified host-side, before the
   backend, as an `Expected` `Backend_rejected` at `wait_bound_stage` with `Writes_may_have_occurred`
   -- distinct from `gpu_hang`, since elapsed time proves only that the wait outlived its policy --
   so `try_spec` counts it once, poisons and ends `Search_died`, as for a reported hang. Two traps
@@ -2132,10 +2135,13 @@ files.
   means a driver wrapper injecting at the timing wait overrides `await_within`, not `sync`); the
   real expiry and mark run on a finite kernel against a zero bound
   (`test/operations/wait_bound_device_wedged`, multidev_cc and Metal).
-  A real, unreported hang meets the bound in `slow-metal_wait_bound_real_hang` (gh-ocannl-2139): a
+  A real, unreported hang meets the bound in `manual-metal_wait_bound_real_hang` (gh-ocannl-2139,
+  moved off `@slow` to a hand-run alias in gh-ocannl-2895): a
   search over a 10^18-addition reduction, through a driver that records the 60 s the tuner asks for
   and gives the production wait 10 s, so the stall stays under WindowServer's 40 s watchdog
-  (backend-dialects-and-idents.md). With the full bound, on
+  (run only by hand with the Mac's user present and agreeing; backend-dialects-and-idents.md). A
+  person owns its real-stall claims by hand, while `wait_bound_declines`, `wait_bound_device_wedged`
+  and `metal_reap_failure` cover the same paths without a hang. With the full bound, on
   mac-studio (macOS 27.2.1, whose watchdog does not fire) on 2026-11-18 the first candidate's warmup
   expired at 60.0 s, the search ended `Search_died` with one `wait_bound` decline, and the next
   process's GPU work completed. On a GPU backend every report also carries the baseline's

@@ -101,8 +101,6 @@
   (alias slow-half_codec_exhaustive)
   (alias slow-hip_scratch_budget)
   (alias slow-hip_scratch_tune_survives)
-  (alias slow-metal_gpu_hang_failure)
-  (alias slow-metal_wait_bound_real_hang)
   (alias slow-tune_ship_arm)
   (alias slow-virtual_inliner_oracle-plant-transpose)
   (alias slow-virtual_inliner_oracle-widen)
@@ -11995,9 +11993,12 @@
   arrayjit.autotune
   arrayjit.ir))
 
-; gh-ocannl-2083: a command buffer the GPU fails raises, with Metal's text. Gated behind `slow`: the
-; kernel stalls the GPU until the OS kills it or a 20 s bound passes (gh-ocannl-2082), with a GPU
-; recovery where it kills, which a default test run should not put a Mac through.
+; gh-ocannl-2083, gh-ocannl-2895: a command buffer the GPU fails raises, with Metal's text.
+; Hand-run only on `manual-metal_gpu_hang_failure`, outside `@slow` and every aggregate alias: the
+; kernel stalls the GPU for up to 10 s (with a 25 s out-of-process watchdog, gh-ocannl-2756), and a
+; GPU stall can outlast macOS's 40 s WindowServer watchdog and end the login session. Run only by
+; hand with the Mac's user present and agreeing; `metal_reap_failure` covers the same paths without
+; a hang.
 
 (executable
  (name metal_gpu_hang_failure)
@@ -12015,7 +12016,7 @@
   (pps ppx_here ppx_ocannl)))
 
 (rule
- (alias slow-metal_gpu_hang_failure)
+ (alias manual-metal_gpu_hang_failure)
  (package neural_nets_lib)
  (locks /ocannl_training_test)
  (deps
@@ -12145,10 +12146,13 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
-; gh-ocannl-2134, gh-ocannl-2139: the tuner's host-side wait bound ends a search whose candidate
-; really never ends and that no driver reports, about 60 s in; or, where the macOS watchdog kills
-; the kernel first, a gpu_hang decline ends it. Gated behind `slow`: a run stalls the GPU for the
-; bound's 60 s where the OS does not kill.
+; gh-ocannl-2134, gh-ocannl-2139, gh-ocannl-2895: the tuner's host-side wait bound ends a search
+; whose candidate really never ends and that no driver reports, recording the tuner's 60 s floor
+; while bounding the real stall at 10 s with a 25 s out-of-process watchdog (gh-ocannl-2756); or,
+; where the macOS watchdog kills the kernel first, a gpu_hang decline ends it. Hand-run only on
+; `manual-metal_wait_bound_real_hang`, outside `@slow` and every aggregate alias: run only by hand
+; with the Mac's user present and agreeing, since a GPU stall can cost the login session.
+; `wait_bound_declines` and `wait_bound_device_wedged` cover the same paths without a hang.
 
 (executable
  ; cc-vector-width: independent -- the searches are inside Metal-only legs.
@@ -12169,7 +12173,7 @@
   (pps ppx_here ppx_ocannl)))
 
 (rule
- (alias slow-metal_wait_bound_real_hang)
+ (alias manual-metal_wait_bound_real_hang)
  (package neural_nets_lib)
  (locks /ocannl_training_test)
  (deps

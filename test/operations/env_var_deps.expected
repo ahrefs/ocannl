@@ -185,6 +185,8 @@ Ambient environment gates, by dune file and every alias whose build runs one:
   test/operations/atomic_file_rename_scan_fixture/dune @scans
   test/operations/dune                     @gc-stress-backprop
   test/operations/dune                     @lifecycle
+  test/operations/dune                     @manual-metal_gpu_hang_failure
+  test/operations/dune                     @manual-metal_wait_bound_real_hang
   test/operations/dune                     @metal-codegen
   test/operations/dune                     @policy-invariance
   test/operations/dune                     @routine-logging
@@ -422,8 +424,6 @@ Ambient environment gates, by dune file and every alias whose build runs one:
   test/operations/dune                     @slow-half_codec_exhaustive
   test/operations/dune                     @slow-hip_scratch_budget
   test/operations/dune                     @slow-hip_scratch_tune_survives
-  test/operations/dune                     @slow-metal_gpu_hang_failure
-  test/operations/dune                     @slow-metal_wait_bound_real_hang
   test/operations/dune                     @slow-tune_ship_arm
   test/operations/dune                     @slow-virtual_inliner_oracle-plant-transpose
   test/operations/dune                     @slow-virtual_inliner_oracle-widen
@@ -544,6 +544,7 @@ no `(env_var ...)` declares a variable the ambient record carries, which every r
 every marker the text spells was read as one, and every stanza the raw text shows running an executable has a site placed for it: true
 every stanza either reader names as running an executable is named by the other too: true
 every focused-aggregate member is reached by its family alias, and a repository-wide derivation finds enough of them for the rule to be about something: true
+no manual alias or gpu_recovery stall test is reachable from slow, runtest, train, or any aggregate alias: true
 
 Scanner refusal controls (gh-ocannl-800). Sources come from repository-wide scan rules;
 controls are *_cases.expected, *_control.expected, or a live scan golden with an explicit
@@ -564,6 +565,7 @@ Synthetic controls: scanner refusal diagnostics exercised by this control golden
   [scanner-refusal:68816c7803a2eabaa2a2d8799ba00a78] running an executable
   [scanner-refusal:a90efecb7feb61485c0886565a0e4ba9] running an executable
   [scanner-refusal:1bb3be04ec494f4917d1537675671f1d] repository-wide derivation finds
+  [scanner-refusal:3fa8796807817b498160c64ca40c4515] gpu_recovery
   [scanner-refusal:f8d375e9267abafa87ce8eec2d53731d] repository-wide scan rules
   [scanner-refusal:f1c1e39705142c7bdc92b3f0ede72582] refusal-control manifest source
   [scanner-refusal:1f42d7a2739170c96004439d524c5d96] permanent control-golden corpus

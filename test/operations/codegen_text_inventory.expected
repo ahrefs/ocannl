@@ -975,7 +975,7 @@ test/operations/local_scope_sibling_reads.ml [as-written lowering; through Ll_te
 test/operations/matmul_interchange.ml [through Ll_test.execute_with_census; run by @test/operations/runtest-matmul_interchange, @test/operations/runtest-matmul_interchange-tf32]
 test/operations/metal_bounded_failure.ml [through Ll_test.run_routine; run by @test/operations/runtest-metal_bounded_failure]
 test/operations/metal_fp_contract.ml [through Ll_test.execute; run by @test/operations/runtest-metal_fp_contract]
-test/operations/metal_gpu_hang_failure.ml [through Ll_test.link; through Ll_test.run_routine; run by @test/operations/slow-metal_gpu_hang_failure]
+test/operations/metal_gpu_hang_failure.ml [through Ll_test.link; through Ll_test.run_routine; run by @test/operations/manual-metal_gpu_hang_failure]
 test/operations/metal_reap_failure.ml [through Ll_test.run_routine; run by @test/operations/runtest-metal_reap_failure]
 test/operations/metal_routine_log_delivery.ml [through Ll_test.run_routine; run by @test/operations/runtest-metal_routine_log_delivery]
 test/operations/minted_name_labels.ml [through Ll_test.run_routine; run by @test/operations/runtest-minted_name_labels-logged, @test/operations/runtest-minted_name_labels-plain]
@@ -1055,6 +1055,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 # codegen change runs" and "of those, the aliases re-running a golden only on one backend".
 # For example, @test/operations/runtest-micrograd_demo_logging is required by those earlier
 # sections but is absent from this kernel-execution list.
+# Hand-run manual-* aliases (deliberate GPU-stall tests, gh-ocannl-2895) are omitted.
 @test/operations/runtest-accum_max_one_extent
 @test/operations/runtest-accum_width
 @test/operations/runtest-autotune_grid_record
@@ -1236,7 +1237,6 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @test/operations/runtest-zero_out_local_decl-extension
 @test/operations/runtest-zero_out_local_decl-unoptimized
 @test/operations/runtest-zero_run_reorder
-@test/operations/slow-metal_gpu_hang_failure
 @test/operations/slow-virtual_inliner_oracle-plant-transpose
 @test/operations/slow-virtual_inliner_oracle-widen-0
 @test/operations/slow-virtual_inliner_oracle-widen-1
