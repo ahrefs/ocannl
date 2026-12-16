@@ -1,45 +1,45 @@
 started with open shape and unsettled precision: true
 collapsed Local_scope via arm 1: true
-settled to consumer double identically with or without dims forced first: true
+pass settled storage_prec identically to consumer precision in both orders: true
 simplify_llc left dims unforced: true
 started with open shape and unsettled precision: true
 collapsed Local_scope via arm 2: true
-settled to consumer double identically with or without dims forced first: true
+pass settled storage_prec identically to consumer precision in both orders: true
 simplify_llc left dims unforced: true
 started with open shape and unsettled precision: true
 collapsed Local_scope to Round_prec via arm 3: true
-settled to consumer half identically with or without dims forced first: true
+pass settled storage_prec identically to consumer precision in both orders: true
 simplify_llc left dims unforced: true
 started with open shape and unsettled precision: true
 reached round_proc Set_local and rounded constant at half: true
-settled to consumer precision identically with or without dims forced first: true
+pass settled storage_prec identically to consumer precision in both orders: true
 simplify_llc left dims unforced (constant and Get RHS): true
 started with open shape and unsettled precision: true
 reached at_storage and rounded constant at half: true
-settled to consumer precision identically with or without dims forced first: true
+pass settled storage_prec identically to consumer precision in both orders: true
 simplify_llc left dims unforced (constant and Get RHS): true
 started with open shapes and unsettled precisions: true
 half target rejected by check_fp16 with and without dims forced first: true
 double target accepted by check_fp16 with and without dims forced first: true
-half and double targets settled identically in both orders: true
+check_fp16 settled half and double targets identically in both orders: true
 check_fp16 left dims unforced in both cases: true
 open leaf double: started open and unsettled: true
 open leaf double: emitted expected Set_from_vec lane lengths: true
-open leaf double: settled to consumer precision identically in both orders: true
+open leaf double: lowering settled consumer precision identically in both orders: true
 open leaf double: dims forced and shape closed by lowering: true
 open free bottom-up double: started open and unsettled: true
 open free bottom-up double: emitted expected Set_from_vec lane lengths: true
-open free bottom-up double: settled to consumer precision identically in both orders: true
+open free bottom-up double: lowering settled consumer precision identically in both orders: true
 open free bottom-up double: dims forced and shape closed by lowering: true
 open packed draw double: started open and unsettled: true
 open packed draw double: emitted expected Set_from_vec lane lengths: true
-open packed draw double: settled to consumer precision identically in both orders: true
+open packed draw double: lowering settled consumer precision identically in both orders: true
 open packed draw double: dims forced and shape closed by lowering: true
 open packed draw half tail: started open and unsettled: true
 open packed draw half tail: emitted expected Set_from_vec lane lengths: true
-open packed draw half tail: settled to consumer precision identically in both orders: true
+open packed draw half tail: lowering settled consumer precision identically in both orders: true
 open packed draw half tail: dims forced and shape closed by lowering: true
 open packed draw half full: started open and unsettled: true
 open packed draw half full: emitted expected Set_from_vec lane lengths: true
-open packed draw half full: settled to consumer precision identically in both orders: true
+open packed draw half full: lowering settled consumer precision identically in both orders: true
 open packed draw half full: dims forced and shape closed by lowering: true

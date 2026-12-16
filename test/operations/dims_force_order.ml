@@ -77,101 +77,66 @@ let collect_vec_lengths llc =
   in
   List.rev (fold ~policy:structural ~hooks:{ (hooks ()) with statement } ~init:[] llc)
 
+let check_collapse_arm ~case_name ~collapse_claim ~target_prec ~build ~matches_collapsed =
+  Verdict.case case_name (fun () ->
+      let run ~force_dims_first =
+        let a = open_leaf_linked target_prec in
+        let was_open = check_open_precondition a in
+        if force_dims_first then ignore (Lazy.force a.value.dims : int array);
+        let simplified = LL.simplify_llc [] (build a.value) in
+        let collapsed = (not (has_local_scope simplified)) && matches_collapsed simplified in
+        let prec_forced_by_pass = Lazy.is_val a.value.storage_prec in
+        let dims_still_unforced = not (Lazy.is_val a.value.dims) in
+        let settled = Lazy.force a.value.storage_prec in
+        (was_open, collapsed, prec_forced_by_pass, dims_still_unforced, settled)
+      in
+      let open_a, collapsed_a, forced_a, unforced_a, prec_a = run ~force_dims_first:false in
+      let open_b, collapsed_b, forced_b, _, prec_b = run ~force_dims_first:true in
+      p "started with open shape and unsettled precision" (open_a && open_b);
+      p collapse_claim (collapsed_a && collapsed_b);
+      p "pass settled storage_prec identically to consumer precision in both orders"
+        (forced_a && forced_b && Ops.equal_prec prec_a target_prec && Ops.equal_prec prec_a prec_b);
+      p "simplify_llc left dims unforced" unforced_a)
+
 let () =
   (* 1. simplify_llc Local_scope collapse arm 1: single Set_local. *)
-  Verdict.case "simplify_llc Local_scope collapse arm 1" (fun () ->
-      let run ~force_dims_first =
-        let a = open_leaf_linked Ops.double in
-        let was_open = check_open_precondition a in
-        if force_dims_first then ignore (Lazy.force a.value.dims : int array);
-        let dst = closed_node ~prec:Ops.double "dst_arm1" in
-        let llc = set_at dst (fixed 0) (scope a.value (LL.Constant 1.5)) in
-        let simplified = LL.simplify_llc [] llc in
-        let collapsed =
-          (not (has_local_scope simplified))
-          &&
-          match simplified with
-          | LL.Set { llsc = LL.Constant c; _ } -> Float.(c = 1.5)
-          | _ -> false
-        in
-        let dims_still_unforced = not (Lazy.is_val a.value.dims) in
-        let settled = Lazy.force a.value.storage_prec in
-        (was_open, collapsed, dims_still_unforced, settled)
-      in
-      let open_a, collapsed_a, unforced_a, prec_a = run ~force_dims_first:false in
-      let open_b, collapsed_b, _, prec_b = run ~force_dims_first:true in
-      p "started with open shape and unsettled precision" (open_a && open_b);
-      p "collapsed Local_scope via arm 1" (collapsed_a && collapsed_b);
-      p "settled to consumer double identically with or without dims forced first"
-        (Ops.equal_prec prec_a Ops.double && Ops.equal_prec prec_a prec_b);
-      p "simplify_llc left dims unforced" unforced_a);
+  check_collapse_arm ~case_name:"simplify_llc Local_scope collapse arm 1"
+    ~collapse_claim:"collapsed Local_scope via arm 1" ~target_prec:Ops.double
+    ~build:(fun tn ->
+      let dst = closed_node ~prec:Ops.double "dst_arm1" in
+      set_at dst (fixed 0) (scope tn (LL.Constant 1.5)))
+    ~matches_collapsed:(function
+      | LL.Set { llsc = LL.Constant c; _ } -> Float.(c = 1.5) | _ -> false);
 
   (* 2. simplify_llc Local_scope collapse arm 2: two-step Seq (Set_local, Set_local). *)
-  Verdict.case "simplify_llc Local_scope collapse arm 2" (fun () ->
-      let run ~force_dims_first =
-        let a = open_leaf_linked Ops.double in
-        let was_open = check_open_precondition a in
-        if force_dims_first then ignore (Lazy.force a.value.dims : int array);
-        let id = LL.get_scope a.value in
-        let src = closed_node ~prec:Ops.double "src_arm2" in
-        let dst = closed_node ~prec:Ops.double "dst_arm2" in
-        let body =
-          seq
-            (LL.Set_local (id, get src [| fixed 0 |]))
-            (LL.Set_local
-               (id, LL.Binop (Ops.Add, (LL.Get_local id, Ops.double), (LL.Constant 2.0, Ops.double))))
-        in
-        let llc = set_at dst (fixed 0) (scope_of id body) in
-        let simplified = LL.simplify_llc [] llc in
-        let collapsed =
-          (not (has_local_scope simplified))
-          &&
-          match simplified with
-          | LL.Set { llsc = LL.Binop (Ops.Add, (LL.Get _, _), (LL.Constant c, _)); _ } ->
-              Float.(c = 2.0)
-          | _ -> false
-        in
-        let dims_still_unforced = not (Lazy.is_val a.value.dims) in
-        let settled = Lazy.force a.value.storage_prec in
-        (was_open, collapsed, dims_still_unforced, settled)
+  check_collapse_arm ~case_name:"simplify_llc Local_scope collapse arm 2"
+    ~collapse_claim:"collapsed Local_scope via arm 2" ~target_prec:Ops.double
+    ~build:(fun tn ->
+      let id = LL.get_scope tn in
+      let src = closed_node ~prec:Ops.double "src_arm2" in
+      let dst = closed_node ~prec:Ops.double "dst_arm2" in
+      let body =
+        seq
+          (LL.Set_local (id, get src [| fixed 0 |]))
+          (LL.Set_local
+             (id, LL.Binop (Ops.Add, (LL.Get_local id, Ops.double), (LL.Constant 2.0, Ops.double))))
       in
-      let open_a, collapsed_a, unforced_a, prec_a = run ~force_dims_first:false in
-      let open_b, collapsed_b, _, prec_b = run ~force_dims_first:true in
-      p "started with open shape and unsettled precision" (open_a && open_b);
-      p "collapsed Local_scope via arm 2" (collapsed_a && collapsed_b);
-      p "settled to consumer double identically with or without dims forced first"
-        (Ops.equal_prec prec_a Ops.double && Ops.equal_prec prec_a prec_b);
-      p "simplify_llc left dims unforced" unforced_a);
+      set_at dst (fixed 0) (scope_of id body))
+    ~matches_collapsed:(function
+      | LL.Set { llsc = LL.Binop (Ops.Add, (LL.Get _, _), (LL.Constant c, _)); _ } ->
+          Float.(c = 2.0)
+      | _ -> false);
 
   (* 3. simplify_llc Local_scope collapse arm 3: narrowing_read -> Round_prec. *)
-  Verdict.case "simplify_llc Local_scope collapse arm 3 (narrowing_read)" (fun () ->
-      let run ~force_dims_first =
-        let a = open_leaf_linked Ops.half in
-        let was_open = check_open_precondition a in
-        if force_dims_first then ignore (Lazy.force a.value.dims : int array);
-        let src = closed_node ~prec:Ops.single "src_arm3" in
-        let dst = closed_node ~prec:Ops.single "dst_arm3" in
-        let llc = set_at dst (fixed 0) (scope a.value (get src [| fixed 0 |])) in
-        let simplified = LL.simplify_llc [] llc in
-        let collapsed =
-          (not (has_local_scope simplified))
-          &&
-          match simplified with
-          | LL.Set { llsc = LL.Unop (Ops.Round_prec, (LL.Get _, p)); _ } ->
-              Ops.equal_prec p Ops.half
-          | _ -> false
-        in
-        let dims_still_unforced = not (Lazy.is_val a.value.dims) in
-        let settled = Lazy.force a.value.storage_prec in
-        (was_open, collapsed, dims_still_unforced, settled)
-      in
-      let open_a, collapsed_a, unforced_a, prec_a = run ~force_dims_first:false in
-      let open_b, collapsed_b, _, prec_b = run ~force_dims_first:true in
-      p "started with open shape and unsettled precision" (open_a && open_b);
-      p "collapsed Local_scope to Round_prec via arm 3" (collapsed_a && collapsed_b);
-      p "settled to consumer half identically with or without dims forced first"
-        (Ops.equal_prec prec_a Ops.half && Ops.equal_prec prec_a prec_b);
-      p "simplify_llc left dims unforced" unforced_a);
+  check_collapse_arm ~case_name:"simplify_llc Local_scope collapse arm 3 (narrowing_read)"
+    ~collapse_claim:"collapsed Local_scope to Round_prec via arm 3" ~target_prec:Ops.half
+    ~build:(fun tn ->
+      let src = closed_node ~prec:Ops.single "src_arm3" in
+      let dst = closed_node ~prec:Ops.single "dst_arm3" in
+      set_at dst (fixed 0) (scope tn (get src [| fixed 0 |])))
+    ~matches_collapsed:(function
+      | LL.Set { llsc = LL.Unop (Ops.Round_prec, (LL.Get _, p)); _ } -> Ops.equal_prec p Ops.half
+      | _ -> false);
 
   (* 4. simplify_llc round_proc Set_local arm (within = Some dest). *)
   Verdict.case "simplify_llc round_proc Set_local arm" (fun () ->
@@ -203,9 +168,10 @@ let () =
               Float.(c = 1.0)
           | _ -> false
         in
+        let prec_forced_by_pass = Lazy.is_val a.value.storage_prec in
         let dims_still_unforced = not (Lazy.is_val a.value.dims) in
         let settled = Lazy.force a.value.storage_prec in
-        (was_open, rounded_at_half, dims_still_unforced, settled)
+        (was_open, rounded_at_half, prec_forced_by_pass, dims_still_unforced, settled)
       in
       (* Also exercise Set_local with a Get RHS (bypassing check_fp16) to isolate the Set_local
          arm. *)
@@ -222,19 +188,20 @@ let () =
         in
         let simplified = LL.simplify_llc [] llc in
         let kept = has_local_scope simplified in
+        let prec_forced_by_pass = Lazy.is_val a.value.storage_prec in
         let dims_still_unforced = not (Lazy.is_val a.value.dims) in
         let settled = Lazy.force a.value.storage_prec in
-        (was_open, kept, dims_still_unforced, settled)
+        (was_open, kept, prec_forced_by_pass, dims_still_unforced, settled)
       in
-      let open_a, rounded_a, unforced_a, prec_a = run_const ~force_dims_first:false in
-      let open_b, rounded_b, _, prec_b = run_const ~force_dims_first:true in
-      let open_g, kept_g, unforced_g, prec_g = run_get () in
+      let open_a, rounded_a, forced_a, unforced_a, prec_a = run_const ~force_dims_first:false in
+      let open_b, rounded_b, forced_b, _, prec_b = run_const ~force_dims_first:true in
+      let open_g, kept_g, forced_g, unforced_g, prec_g = run_get () in
       p "started with open shape and unsettled precision" (open_a && open_b && open_g);
       p "reached round_proc Set_local and rounded constant at half"
         (rounded_a && rounded_b && kept_g);
-      p "settled to consumer precision identically with or without dims forced first"
-        (Ops.equal_prec prec_a Ops.half && Ops.equal_prec prec_a prec_b
-       && Ops.equal_prec prec_g Ops.double);
+      p "pass settled storage_prec identically to consumer precision in both orders"
+        (forced_a && forced_b && forced_g && Ops.equal_prec prec_a Ops.half
+       && Ops.equal_prec prec_a prec_b && Ops.equal_prec prec_g Ops.double);
       p "simplify_llc left dims unforced (constant and Get RHS)" (unforced_a && unforced_g));
 
   (* 5. simplify_llc round_proc at_storage (Set). *)
@@ -249,9 +216,10 @@ let () =
         let rounded_at_half =
           match simplified with LL.Set { llsc = LL.Constant c; _ } -> Float.(c = 1.0) | _ -> false
         in
+        let prec_forced_by_pass = Lazy.is_val a.value.storage_prec in
         let dims_still_unforced = not (Lazy.is_val a.value.dims) in
         let settled = Lazy.force a.value.storage_prec in
-        (was_open, rounded_at_half, dims_still_unforced, settled)
+        (was_open, rounded_at_half, prec_forced_by_pass, dims_still_unforced, settled)
       in
       (* Also exercise at_storage with a Get RHS (bypassing check_fp16) to isolate at_storage. *)
       let run_get () =
@@ -260,44 +228,65 @@ let () =
         let src = closed_node ~prec:Ops.double "src_at_storage" in
         let llc = set_at a.value (fixed 0) (get src [| fixed 0 |]) in
         let _simplified = LL.simplify_llc [] llc in
+        let prec_forced_by_pass = Lazy.is_val a.value.storage_prec in
         let dims_still_unforced = not (Lazy.is_val a.value.dims) in
         let settled = Lazy.force a.value.storage_prec in
-        (was_open, dims_still_unforced, settled)
+        (was_open, prec_forced_by_pass, dims_still_unforced, settled)
       in
-      let open_a, rounded_a, unforced_a, prec_a = run_const ~force_dims_first:false in
-      let open_b, rounded_b, _, prec_b = run_const ~force_dims_first:true in
-      let open_g, unforced_g, prec_g = run_get () in
+      let open_a, rounded_a, forced_a, unforced_a, prec_a = run_const ~force_dims_first:false in
+      let open_b, rounded_b, forced_b, _, prec_b = run_const ~force_dims_first:true in
+      let open_g, forced_g, unforced_g, prec_g = run_get () in
       p "started with open shape and unsettled precision" (open_a && open_b && open_g);
       p "reached at_storage and rounded constant at half" (rounded_a && rounded_b);
-      p "settled to consumer precision identically with or without dims forced first"
-        (Ops.equal_prec prec_a Ops.half && Ops.equal_prec prec_a prec_b
-       && Ops.equal_prec prec_g Ops.double);
+      p "pass settled storage_prec identically to consumer precision in both orders"
+        (forced_a && forced_b && forced_g && Ops.equal_prec prec_a Ops.half
+       && Ops.equal_prec prec_a prec_b && Ops.equal_prec prec_g Ops.double);
       p "simplify_llc left dims unforced (constant and Get RHS)" (unforced_a && unforced_g));
 
-  (* 6. simplify_llc check_fp16 via Set_from_vec (where loop_proc does NOT read tn.storage_prec). *)
+  (* 6. simplify_llc check_fp16 via a well-typed Set_from_vec (where loop_proc does NOT read
+     tn.storage_prec): a uint4x32 Where selecting between two packed reads, with the oversized half
+     literal inside a nonconstant half comparison in its condition. *)
   Verdict.case "simplify_llc check_fp16 via Set_from_vec" (fun () ->
       let run ~target_prec ~force_dims_first =
         let a = open_leaf_linked target_prec in
         let was_open = check_open_precondition a in
         if force_dims_first then ignore (Lazy.force a.value.dims : int array);
+        let bits_a = closed_node ~prec:Ops.uint4x32 "bits_fp16_a" in
+        let bits_b = closed_node ~prec:Ops.uint4x32 "bits_fp16_b" in
+        let probe = closed_node ~prec:Ops.half "probe_fp16" in
+        let cond =
+          LL.Binop (Ops.Cmplt, (get probe [| fixed 0 |], Ops.half), (LL.Constant 100000., Ops.half))
+        in
+        let arg_val =
+          LL.Ternop
+            ( Ops.Where,
+              (cond, Ops.half),
+              (get bits_a [| fixed 0 |], Ops.uint4x32),
+              (get bits_b [| fixed 0 |], Ops.uint4x32) )
+        in
         let llc =
-          set_from_vec ~length:4 ~vec_unop:Ops.Uint4x32_to_prec_uniform a.value
+          set_from_vec ~length:2 ~vec_unop:Ops.Uint4x32_to_prec_uniform a.value
             [| fixed 0 |]
-            (LL.Constant 100000., Ops.half)
+            (arg_val, Ops.uint4x32)
         in
         let err = check_fp16_exn (fun () -> ignore (LL.simplify_llc [] llc : LL.t)) in
+        let prec_forced_by_pass = Lazy.is_val a.value.storage_prec in
         let dims_still_unforced = not (Lazy.is_val a.value.dims) in
         let settled = Lazy.force a.value.storage_prec in
-        (was_open, err, dims_still_unforced, settled)
+        (was_open, err, prec_forced_by_pass, dims_still_unforced, settled)
       in
-      let open_h0, err_h0, unforced_h0, prec_h0 =
+      let open_h0, err_h0, forced_h0, unforced_h0, prec_h0 =
         run ~target_prec:Ops.half ~force_dims_first:false
       in
-      let open_h1, err_h1, _, prec_h1 = run ~target_prec:Ops.half ~force_dims_first:true in
-      let open_d0, err_d0, unforced_d0, prec_d0 =
+      let open_h1, err_h1, forced_h1, _, prec_h1 =
+        run ~target_prec:Ops.half ~force_dims_first:true
+      in
+      let open_d0, err_d0, forced_d0, unforced_d0, prec_d0 =
         run ~target_prec:Ops.double ~force_dims_first:false
       in
-      let open_d1, err_d1, _, prec_d1 = run ~target_prec:Ops.double ~force_dims_first:true in
+      let open_d1, err_d1, forced_d1, _, prec_d1 =
+        run ~target_prec:Ops.double ~force_dims_first:true
+      in
       let mentions_fp16 =
         Option.value_map ~default:false ~f:(String.is_substring ~substring:"too big for FP16")
       in
@@ -307,9 +296,10 @@ let () =
         (mentions_fp16 err_h0 && mentions_fp16 err_h1);
       p "double target accepted by check_fp16 with and without dims forced first"
         (Option.is_none err_d0 && Option.is_none err_d1);
-      p "half and double targets settled identically in both orders"
-        (Ops.equal_prec prec_h0 Ops.half && Ops.equal_prec prec_h0 prec_h1
-       && Ops.equal_prec prec_d0 Ops.double && Ops.equal_prec prec_d0 prec_d1);
+      p "check_fp16 settled half and double targets identically in both orders"
+        (forced_h0 && forced_h1 && forced_d0 && forced_d1 && Ops.equal_prec prec_h0 Ops.half
+       && Ops.equal_prec prec_h0 prec_h1 && Ops.equal_prec prec_d0 Ops.double
+       && Ops.equal_prec prec_d0 prec_d1);
       p "check_fp16 left dims unforced in both cases" (unforced_h0 && unforced_d0));
 
   (* 7. Assignments.lower_set_vec_unop with literal projections on open frontend tensors. *)
@@ -335,15 +325,16 @@ let () =
                   }))
         in
         let lengths = collect_vec_lengths lowered in
+        let prec_forced_by_pass = Lazy.is_val a.value.storage_prec in
         let dims_forced_after = Lazy.is_val a.value.dims && a.shape.Shape.closed in
         let settled = Lazy.force a.value.storage_prec in
-        (was_open, lengths, dims_forced_after, settled)
+        (was_open, lengths, prec_forced_by_pass, dims_forced_after, settled)
       in
       let check_combo label build target_prec output_dims counter_size lanes expected_lengths =
-        let open0, len0, closed0, prec0 =
+        let open0, len0, forced0, closed0, prec0 =
           run ~build ~target_prec ~output_dims ~counter_size ~lanes ~force_dims_first:false
         in
-        let open1, len1, closed1, prec1 =
+        let open1, len1, forced1, closed1, prec1 =
           run ~build ~target_prec ~output_dims ~counter_size ~lanes ~force_dims_first:true
         in
         p (label ^ ": started open and unsettled") (open0 && open1);
@@ -351,8 +342,8 @@ let () =
           (label ^ ": emitted expected Set_from_vec lane lengths")
           (List.equal Int.equal len0 expected_lengths && List.equal Int.equal len1 expected_lengths);
         p
-          (label ^ ": settled to consumer precision identically in both orders")
-          (Ops.equal_prec prec0 target_prec && Ops.equal_prec prec0 prec1);
+          (label ^ ": lowering settled consumer precision identically in both orders")
+          (forced0 && forced1 && Ops.equal_prec prec0 target_prec && Ops.equal_prec prec0 prec1);
         p (label ^ ": dims forced and shape closed by lowering") (closed0 && closed1)
       in
       check_combo "open leaf double"
