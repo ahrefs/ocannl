@@ -2024,9 +2024,8 @@ let time_calibrated_window ~batch ~depth ~singles ~repeats ~hopeless ~bounded ~t
   }
 
 (* Stage 4: assemble the decision metadata and timing-call trace record, deriving calibration
-   launches from singles plus completed probes. Caller-owned metadata ([phase], [tagged],
-   [timing_phase], and any pre-calibration [setup_ms]) is filled by the caller before
-   publication. *)
+   launches from singles plus completed probes. Caller-owned metadata ([phase], [tagged], and
+   [timing_phase]) is filled by the caller before publication. *)
 let assemble_timing_call ~timing ~state ~cal ~timed ~result ~host_load ~setup_ms ~timed_ms =
   let decision =
     {
@@ -2078,11 +2077,11 @@ let publish_timing_call ~on_call call =
    returns the wall in milliseconds. Separated from [time_routine] so a test can drive the whole
    policy -- which depth a call settles on, which window it times, how many launches each costs --
    on an injected clock, with no device and no machine-dependent routine (gh-ocannl-1074). Returns
-   the physical reading and its unnotified {!timing_call} record ([setup_ms] covering calibration
-   alone) so each caller fills its own metadata and publishes through {!publish_timing_call}. *)
+   the physical reading and its unnotified {!timing_call} record ([setup_ms] counted continuously
+   from [started] to the depth decision) so each caller fills its own metadata and publishes through
+   {!publish_timing_call}. *)
 let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:ratio ~prior_depth
-    ~on_retry ~retry_contended ~dispersion ~timing ~repeats ~queue_depth_cap ~batch =
-  let cal_started = Mtime_clock.counter () in
+    ~started ~on_retry ~retry_contended ~dispersion ~timing ~repeats ~queue_depth_cap ~batch =
   (* The host-load reading the window's attribution starts from (gh-ocannl-1558): taken before
      calibration for a depth-1 window that resumes the singles; retaken inside
      [time_calibrated_window] for any fresh window. *)
@@ -2094,7 +2093,7 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
       ~bounded:(bounded_predicate ~window_bound_ms ~at_least_ms:queued_batch_ms ())
   in
   log_capped_depth_shortfall ~queue_depth_cap cal;
-  let setup_ms = Mtime.Span.to_float_ns (Mtime_clock.count cal_started) /. 1e6
+  let setup_ms = Mtime.Span.to_float_ns (Mtime_clock.count started) /. 1e6
   and decided = Mtime_clock.counter () in
   let timed =
     time_calibrated_window ~batch ~depth:cal.cal_depth ~singles:cal.cal_singles ~repeats
@@ -2119,7 +2118,8 @@ let calibrate_and_time_with_retry_observer ~hopeless_against ~prior_depth ~on_re
     ~retry_contended ~dispersion ~timing ~repeats ~queue_depth_cap ~batch =
   let result, call =
     calibrate_and_time_from ~window_bound_ms:None ~hopeless_against ~hopeless_ratio ~prior_depth
-      ~on_retry ~retry_contended ~dispersion ~timing ~repeats ~queue_depth_cap ~batch
+      ~started:(Mtime_clock.counter ()) ~on_retry ~retry_contended ~dispersion ~timing ~repeats
+      ~queue_depth_cap ~batch
   in
   publish_timing_call ~on_call { call with decision = { call.decision with phase } };
   result
@@ -6786,10 +6786,9 @@ module Make (D : Driver) = struct
           Int.incr ordinal;
           wall
         in
-        let pre_calibration_ms = Mtime.Span.to_float_ns (Mtime_clock.count started) /. 1e6 in
         let result, call =
           calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio ~prior_depth
-            ~on_retry ~timing ~repeats
+            ~started ~on_retry ~timing ~repeats
             ~retry_contended:(retry_contended_window_for_backend (D.backend_facts cctx))
             ~dispersion:(dispersion_policy_for_backend (D.backend_facts cctx))
             ~queue_depth_cap:(queue_depth_cap_for_backend (D.backend_facts cctx))
@@ -6801,7 +6800,6 @@ module Make (D : Driver) = struct
             decision = { call.decision with phase };
             tagged = tag_failures;
             timing_phase = !timing_phase;
-            setup_ms = pre_calibration_ms +. call.setup_ms;
           }
         in
         publish_timing_call ~on_call call;
