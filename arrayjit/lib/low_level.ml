@@ -1208,6 +1208,160 @@ let unflat_lines lines =
 let nonempty_stmts (llc : t) : t list =
   List.filter (flat_lines [ llc ]) ~f:(function Noop | Comment _ -> false | _ -> true)
 
+let loop_over_dims dims ~body =
+  let rec for_loop rev_idcs : _ -> t = function
+    | [] -> body @@ Array.of_list_rev rev_idcs
+    | d :: product when not @@ Indexing.iterated d ->
+        for_loop (Indexing.Fixed_idx 0 :: rev_idcs) product
+    | d :: product ->
+        let index = Indexing.get_symbol () in
+        For_loop
+          {
+            index;
+            from_ = 0;
+            to_ = d - 1;
+            body = for_loop (Indexing.Iterator index :: rev_idcs) product;
+            axis = Serial;
+          }
+  in
+  for_loop [] (Array.to_list dims)
+
+let unroll_dims dims ~body =
+  if Array.is_empty dims then body [||] ~offset:0
+  else
+    (* Calculate strides for each dimension (rightmost changes fastest) *)
+    let strides = Array.create ~len:(Array.length dims) 1 in
+    for i = Array.length dims - 2 downto 0 do
+      strides.(i) <- strides.(i + 1) * dims.(i + 1)
+    done;
+
+    (* Generate all combinations of indices *)
+    let rec generate_all_combinations indices_so_far offset dim_index =
+      if dim_index >= Array.length dims then
+        (* We have a complete combination, call the body *)
+        body (Array.of_list_rev indices_so_far) ~offset
+      else
+        (* Generate all values for current dimension *)
+        let results = ref [] in
+        for i = 0 to dims.(dim_index) - 1 do
+          let new_offset = offset + (i * strides.(dim_index)) in
+          let result =
+            generate_all_combinations
+              (Indexing.Fixed_idx i :: indices_so_far)
+              new_offset (dim_index + 1)
+          in
+          results := result :: !results
+        done;
+        unflat_lines (List.rev !results)
+    in
+    generate_all_combinations [] 0 0
+
+let loop_over_padding_region ~dims ~(padding : Ops.axis_padding array) ~body =
+  (* Generate loops that iterate ONLY over the padding margins (NOT the data region).
+
+     The padding region is the union of "strips" where at least one dimension's index is in the
+     padding range [0, left) or [dim-right, dim).
+
+     For each dimension with padding, we generate: 1. Left padding strip: index in [0, left) -
+     iterate ALL remaining dims 2. Middle: index in [left, dim-right) - recurse to find padding in
+     other dims 3. Right padding strip: index in [dim-right, dim) - iterate ALL remaining dims
+
+     For dimensions with NO padding, we just iterate the full range while recursing.
+
+     The recursion stops when we've processed all dimensions. If we reach the end without any
+     dimension having contributed padding, we DON'T call body (that's data). *)
+  let rec build_loops ~any_padding_so_far dim_idx rev_idcs =
+    if dim_idx >= Array.length dims then
+      (* Only generate body if we're actually in a padding region *)
+      if any_padding_so_far then body @@ Array.of_list_rev rev_idcs else Noop
+    else
+      let dim = dims.(dim_idx) in
+      let pad = padding.(dim_idx) in
+      let index = Indexing.get_symbol () in
+      let has_padding = pad.left > 0 || pad.right > 0 in
+      if not has_padding then
+        (* No padding on this dimension - iterate full range, keep looking for padding *)
+        For_loop
+          {
+            index;
+            from_ = 0;
+            to_ = dim - 1;
+            body =
+              build_loops ~any_padding_so_far (dim_idx + 1) (Indexing.Iterator index :: rev_idcs);
+            axis = Serial;
+          }
+      else
+        (* Has padding - generate left strip, middle (recurse), right strip. Each sibling strip loop
+           binds its OWN symbol (gh-ocannl-1384, as gh-ocannl-765 did for concat segments): a binder
+           shared by sibling loops is misread by every flat symbol-keyed scanner (extent tables keep
+           one strip's width), and the canonical render calls the second binder shadowed, which
+           keeps the schedule cache from keying any routine that resets a padded node's margins --
+           every padded conv's operand and its gradient. *)
+        let left_loop =
+          if pad.left > 0 then
+            For_loop
+              {
+                index;
+                from_ = 0;
+                to_ = pad.left - 1;
+                body =
+                  (* In left padding - iterate ALL remaining dims (they're all in padding region) *)
+                  loop_over_dims
+                    (Array.sub dims ~pos:(dim_idx + 1) ~len:(Array.length dims - dim_idx - 1))
+                    ~body:(fun rest_idcs ->
+                      body
+                      @@ Array.concat
+                           [ Array.of_list_rev rev_idcs; [| Indexing.Iterator index |]; rest_idcs ]);
+                axis = Serial;
+              }
+          else Noop
+        in
+        let middle_loop =
+          let middle_from = pad.left in
+          let middle_to = dim - pad.right - 1 in
+          if middle_from <= middle_to then
+            let middle_index = Indexing.get_symbol () in
+            For_loop
+              {
+                index = middle_index;
+                from_ = middle_from;
+                to_ = middle_to;
+                body =
+                  (* In middle - NOT in padding for this dim, recurse to find other padded dims *)
+                  build_loops ~any_padding_so_far (dim_idx + 1)
+                    (Indexing.Iterator middle_index :: rev_idcs);
+                axis = Serial;
+              }
+          else Noop
+        in
+        let right_loop =
+          if pad.right > 0 then
+            let right_index = Indexing.get_symbol () in
+            For_loop
+              {
+                index = right_index;
+                from_ = dim - pad.right;
+                to_ = dim - 1;
+                body =
+                  (* In right padding - iterate ALL remaining dims *)
+                  loop_over_dims
+                    (Array.sub dims ~pos:(dim_idx + 1) ~len:(Array.length dims - dim_idx - 1))
+                    ~body:(fun rest_idcs ->
+                      body
+                      @@ Array.concat
+                           [
+                             Array.of_list_rev rev_idcs;
+                             [| Indexing.Iterator right_index |];
+                             rest_idcs;
+                           ]);
+                axis = Serial;
+              }
+          else Noop
+        in
+        unflat_lines [ left_loop; middle_loop; right_loop ]
+  in
+  build_loops ~any_padding_so_far:false 0 []
+
 let same_cell (tn1, idcs1) (tn2, idcs2) =
   Tn.equal tn1 tn2 && Array.equal Indexing.equal_axis_index idcs1 idcs2
 
@@ -14244,24 +14398,6 @@ let sink_narrow_reduction_loops (llc : t) : t =
   in
   walk llc
 
-let loop_over_dims dims ~body =
-  let rec for_loop rev_idcs : _ -> t = function
-    | [] -> body @@ Array.of_list_rev rev_idcs
-    | d :: product when not @@ Indexing.iterated d ->
-        for_loop (Indexing.Fixed_idx 0 :: rev_idcs) product
-    | d :: product ->
-        let index = Indexing.get_symbol () in
-        For_loop
-          {
-            index;
-            from_ = 0;
-            to_ = d - 1;
-            body = for_loop (Indexing.Iterator index :: rev_idcs) product;
-            axis = Serial;
-          }
-  in
-  for_loop [] (Array.to_list dims)
-
 (* gh-ocannl-2444: widened accumulator nodes for narrow-float [Set_dynamic] add-scatters live in
    their own namespace (mirroring [footprint_namespace]), memoized weakly per [(target, acc_prec)]
    so sibling specializations and a search's lowering copies name one stable node without retaining
@@ -16039,142 +16175,6 @@ let%diagn2_sexp optimize ?(blends_value_selects = false) ?(accum_prec = Fn.id)
     annotate_store_sources result.llc;
   Option.iter ll_source ~f:(fun callback -> callback (ll_dump_doc ~name ~static_indices result.llc));
   result
-
-let unroll_dims dims ~body =
-  if Array.is_empty dims then body [||] ~offset:0
-  else
-    (* Calculate strides for each dimension (rightmost changes fastest) *)
-    let strides = Array.create ~len:(Array.length dims) 1 in
-    for i = Array.length dims - 2 downto 0 do
-      strides.(i) <- strides.(i + 1) * dims.(i + 1)
-    done;
-
-    (* Generate all combinations of indices *)
-    let rec generate_all_combinations indices_so_far offset dim_index =
-      if dim_index >= Array.length dims then
-        (* We have a complete combination, call the body *)
-        body (Array.of_list_rev indices_so_far) ~offset
-      else
-        (* Generate all values for current dimension *)
-        let results = ref [] in
-        for i = 0 to dims.(dim_index) - 1 do
-          let new_offset = offset + (i * strides.(dim_index)) in
-          let result =
-            generate_all_combinations
-              (Indexing.Fixed_idx i :: indices_so_far)
-              new_offset (dim_index + 1)
-          in
-          results := result :: !results
-        done;
-        unflat_lines (List.rev !results)
-    in
-    generate_all_combinations [] 0 0
-
-let loop_over_padding_region ~dims ~(padding : Ops.axis_padding array) ~body =
-  (* Generate loops that iterate ONLY over the padding margins (NOT the data region).
-
-     The padding region is the union of "strips" where at least one dimension's index is in the
-     padding range [0, left) or [dim-right, dim).
-
-     For each dimension with padding, we generate: 1. Left padding strip: index in [0, left) -
-     iterate ALL remaining dims 2. Middle: index in [left, dim-right) - recurse to find padding in
-     other dims 3. Right padding strip: index in [dim-right, dim) - iterate ALL remaining dims
-
-     For dimensions with NO padding, we just iterate the full range while recursing.
-
-     The recursion stops when we've processed all dimensions. If we reach the end without any
-     dimension having contributed padding, we DON'T call body (that's data). *)
-  let rec build_loops ~any_padding_so_far dim_idx rev_idcs =
-    if dim_idx >= Array.length dims then
-      (* Only generate body if we're actually in a padding region *)
-      if any_padding_so_far then body @@ Array.of_list_rev rev_idcs else Noop
-    else
-      let dim = dims.(dim_idx) in
-      let pad = padding.(dim_idx) in
-      let index = Indexing.get_symbol () in
-      let has_padding = pad.left > 0 || pad.right > 0 in
-      if not has_padding then
-        (* No padding on this dimension - iterate full range, keep looking for padding *)
-        For_loop
-          {
-            index;
-            from_ = 0;
-            to_ = dim - 1;
-            body =
-              build_loops ~any_padding_so_far (dim_idx + 1) (Indexing.Iterator index :: rev_idcs);
-            axis = Serial;
-          }
-      else
-        (* Has padding - generate left strip, middle (recurse), right strip. Each sibling strip loop
-           binds its OWN symbol (gh-ocannl-1384, as gh-ocannl-765 did for concat segments): a binder
-           shared by sibling loops is misread by every flat symbol-keyed scanner (extent tables keep
-           one strip's width), and the canonical render calls the second binder shadowed, which
-           keeps the schedule cache from keying any routine that resets a padded node's margins --
-           every padded conv's operand and its gradient. *)
-        let left_loop =
-          if pad.left > 0 then
-            For_loop
-              {
-                index;
-                from_ = 0;
-                to_ = pad.left - 1;
-                body =
-                  (* In left padding - iterate ALL remaining dims (they're all in padding region) *)
-                  loop_over_dims
-                    (Array.sub dims ~pos:(dim_idx + 1) ~len:(Array.length dims - dim_idx - 1))
-                    ~body:(fun rest_idcs ->
-                      body
-                      @@ Array.concat
-                           [ Array.of_list_rev rev_idcs; [| Indexing.Iterator index |]; rest_idcs ]);
-                axis = Serial;
-              }
-          else Noop
-        in
-        let middle_loop =
-          let middle_from = pad.left in
-          let middle_to = dim - pad.right - 1 in
-          if middle_from <= middle_to then
-            let middle_index = Indexing.get_symbol () in
-            For_loop
-              {
-                index = middle_index;
-                from_ = middle_from;
-                to_ = middle_to;
-                body =
-                  (* In middle - NOT in padding for this dim, recurse to find other padded dims *)
-                  build_loops ~any_padding_so_far (dim_idx + 1)
-                    (Indexing.Iterator middle_index :: rev_idcs);
-                axis = Serial;
-              }
-          else Noop
-        in
-        let right_loop =
-          if pad.right > 0 then
-            let right_index = Indexing.get_symbol () in
-            For_loop
-              {
-                index = right_index;
-                from_ = dim - pad.right;
-                to_ = dim - 1;
-                body =
-                  (* In right padding - iterate ALL remaining dims *)
-                  loop_over_dims
-                    (Array.sub dims ~pos:(dim_idx + 1) ~len:(Array.length dims - dim_idx - 1))
-                    ~body:(fun rest_idcs ->
-                      body
-                      @@ Array.concat
-                           [
-                             Array.of_list_rev rev_idcs;
-                             [| Indexing.Iterator right_index |];
-                             rest_idcs;
-                           ]);
-                axis = Serial;
-              }
-          else Noop
-        in
-        unflat_lines [ left_loop; middle_loop; right_loop ]
-  in
-  build_loops ~any_padding_so_far:false 0 []
 
 (* The accumulator transfers [Schedule.contract_tensorized_accumulator] synthesizes around a
    persistent fragment's reduction: lane { if lane==0 { fragment <- target } } (the init) and lane {
