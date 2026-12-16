@@ -454,4 +454,79 @@ let () =
       ~read:[ y ]
   in
   p_close "inner scope local: the Workgroup retype matches the materialized serial loop"
-    (List.hd_exn workgroup) (List.hd_exn twin_serial) ~tol:(fun _ -> 0.)
+    (List.hd_exn workgroup) (List.hd_exn twin_serial) ~tol:(fun _ -> 0.);
+  (* gh-ocannl-2872: binder rows for [Scan_loop] carried pairs and [Local_scope]s let
+     [Schedule.loop_verdict] decide local ownership from [affine_relations] alone, without
+     re-walking the IR. Reuse [inner_serial] and [y] so these structural probes emit no extra [.ll]
+     dumps into [build_files/]. *)
+  let plc = inner_serial.LL.optimize_ctx.placements in
+  let with_llc llc = { inner_serial with LL.llc } in
+  let cr_tn = node ~dims:[| 1 |] "scan_binder_cr" in
+  let sc_tn = node ~dims:[| 1 |] "scope_binder_s" in
+  let acc_tn = node ~dims:[| 1 |] "scan_binder_acc" in
+  List.iter [ cr_tn; sc_tn; acc_tn ] ~f:virtualize;
+  let i1 = sym () and k1 = sym () in
+  let cr1 = carry ~init:(c 0.) cr_tn in
+  let scan_in_loop =
+    loop_n i1 n
+      (scan ~upto:2 k1 ~carried:[ cr1 ]
+         (seq
+            (set_next cr1 (add (prev cr1) (add (tick i1) (tick k1))))
+            (set_at y (iter i1) (LL.Get_local cr1.next))))
+  in
+  LL.validate_scan_loops plc scan_in_loop;
+  p "a loop over a scan is proven independent"
+    (Sched.equal_op_verdict Sched.Op_legal (Sched.loop_iterations_independent ~plc scan_in_loop));
+  p "a loop over a scan keeps a Workgroup retype proven"
+    (Sched.equal_op_verdict Sched.Op_legal
+       (Sched.op_legality (with_llc scan_in_loop) (Sched.Retype { axis = i1; ty = LL.Workgroup })));
+  let i2 = sym () in
+  let ls = LL.get_scope sc_tn in
+  let scope_in_loop =
+    loop_n i2 n
+      (set_at y (iter i2) (scope_of ~orig_indices:[| iter i2 |] ls (LL.Set_local (ls, tick i2))))
+  in
+  p "a loop over a Local_scope is proven independent"
+    (Sched.equal_op_verdict Sched.Op_legal (Sched.loop_iterations_independent ~plc scope_in_loop));
+  p "a loop over a Local_scope keeps a Workgroup retype proven"
+    (Sched.equal_op_verdict Sched.Op_legal
+       (Sched.op_legality (with_llc scope_in_loop) (Sched.Retype { axis = i2; ty = LL.Workgroup })));
+  let i3 = sym () and k3 = sym () in
+  let cr3 = carry ~init:(c 0.) cr_tn in
+  let acc = LL.get_scope acc_tn in
+  let inner_loop =
+    loop_n i3 n
+      (seq
+         (LL.Set_local (acc, add (LL.Get_local acc) (tick i3)))
+         (set_at y (iter i3) (LL.Get_local acc)))
+  in
+  let loop_in_scan =
+    scan ~upto:2 k3 ~carried:[ cr3 ]
+      (seq (declare_local acc)
+         (seq (LL.Set_local (acc, prev cr3)) (seq inner_loop (set_next cr3 (LL.Get_local acc)))))
+  in
+  LL.validate_scan_loops plc loop_in_scan;
+  let _, scan_effs = LL.affine_relations loop_in_scan in
+  let declare_loops_of (id : LL.scope_id) =
+    List.filter_map scan_effs ~f:(fun (e : _ Ir.Affine.statement_effect) ->
+        match e.Ir.Affine.e_kind with
+        | Ir.Affine.Local_declare { local_tn; local_id }
+          when Ir.Tnode.equal local_tn id.tn && local_id = id.scope_id ->
+            Some e.Ir.Affine.e_loops
+        | _ -> None)
+  in
+  let has_loops loops ~k ~i =
+    Bool.equal (Ir.Affine.Loop_chain.mem loops k3) k
+    && Bool.equal (Ir.Affine.Loop_chain.mem loops i3) i
+  in
+  p "a valid scan's carried declarations sit outside both the scan and inner loop"
+    (match (declare_loops_of cr3.prev, declare_loops_of cr3.next, declare_loops_of acc) with
+    | [ l_prev ], [ l_next ], [ l_acc ] ->
+        has_loops l_prev ~k:false ~i:false
+        && has_loops l_next ~k:false ~i:false
+        && has_loops l_acc ~k:true ~i:false
+    | _ -> false);
+  p "a loop inside a scan writing a scan-body local is unproven as an outer-local write"
+    (match Sched.loop_iterations_independent ~plc inner_loop with
+    | Sched.Op_unknown msg -> String.is_substring msg ~substring:"bound outside it"
+    | Sched.Op_legal | Sched.Op_illegal _ -> false)

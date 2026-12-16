@@ -502,7 +502,9 @@ type 'tn effect_kind =
   | Local_read of 'tn local
       (** A [Get_local], or a [Scan_loop]'s per-iteration rotation reading the carried [next]
           (gh-ocannl-1050): the half of a scope body's inputs no tensor-node access carries. *)
-  | Local_declare  (** A [Declare_local]: a statement-level local comes into scope. *)
+  | Local_declare of 'tn local
+      (** A scope local comes into scope: a [Declare_local], a [Local_scope]'s own local, or a
+          [Scan_loop]'s carried [prev]/[next] (gh-ocannl-2872). *)
   | Scope_body
       (** A [Local_scope] occurrence: its body's statements run at this position, hoisted ahead of
           the statement whose expression holds it, unconditionally under a gate and under the
@@ -529,11 +531,12 @@ type 'tn statement_effect = {
           [Scope_body] is not, its body being hoisted ahead of the statement. *)
   e_path : path_comp list;
       (** The program position, in the components of {!field-a_path}: a statement-shaped effect
-          (every kind but [Scope_body], [Merge_read] and [Local_read]) sits at its statement's
-          [Write] — a [Set_local]'s right-hand-side reads at the same statement's [Rhs] order before
-          it; a [Merge_read] or [Local_read] at its reading expression's position, like a read
-          access (a scan rotation's read of [next] at the rotation's [Rhs]); a [Scope_body] at the
-          base its body's rows extend (the [Arg] component). *)
+          (every kind but [Scope_body], [Merge_read], [Local_read], and a [Local_scope]'s own
+          [Local_declare]) sits at its statement's [Write] — a [Set_local]'s right-hand-side reads
+          at the same statement's [Rhs] order before it; a [Merge_read] or [Local_read] at its
+          reading expression's position, like a read access (a scan rotation's read of [next] at the
+          rotation's [Rhs]); a [Scope_body] and its own [Local_declare] at the base its body's rows
+          extend (the [Arg] component). *)
 }
 [@@deriving sexp_of]
 

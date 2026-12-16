@@ -36,3 +36,9 @@ inner scope local keeps the pragma fallback where the backend has one: true
 outer scope local leaves a Workgroup retype unproven: true
 inner scope local keeps a Workgroup retype proven: true
 inner scope local: the Workgroup retype matches the materialized serial loop: true
+a loop over a scan is proven independent: true
+a loop over a scan keeps a Workgroup retype proven: true
+a loop over a Local_scope is proven independent: true
+a loop over a Local_scope keeps a Workgroup retype proven: true
+a valid scan's carried declarations sit outside both the scan and inner loop: true
+a loop inside a scan writing a scan-body local is unproven as an outer-local write: true

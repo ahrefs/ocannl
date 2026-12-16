@@ -6202,26 +6202,6 @@ let accesses_outside (llc : Low_level.t) ~(skip : Low_level.t) : (int, bool) Has
   stmt () llc;
   (outside, !staged)
 
-(* The scope locals [body] binds: [Declare_local]s, [Local_scope]s and scan-carried pairs. A loop
-   body that binds a local gets a fresh one per iteration. *)
-let locals_bound_in (body : Low_level.t) : Hash_set.M(Low_level.Scope_id).t =
-  let bound = Hash_set.create (module Low_level.Scope_id) in
-  let rec stmt () (c : Low_level.t) =
-    (match c with
-    | Low_level.Declare_local { id; _ } -> Hash_set.add bound id
-    | Low_level.Scan_loop { carried; _ } ->
-        List.iter carried ~f:(fun (cr : Low_level.carried) ->
-            Hash_set.add bound cr.prev;
-            Hash_set.add bound cr.next)
-    | _ -> ());
-    Low_level.fold_stmt_children ~stmt ~scalar ~init:() c
-  and scalar () (sc : Low_level.scalar_t) =
-    (match sc with Low_level.Local_scope { id; _ } -> Hash_set.add bound id | _ -> ());
-    Low_level.fold_scalar_children ~stmt ~scalar ~init:() sc
-  in
-  stmt () body;
-  bound
-
 (* Iteration independence of one loop [loop] over [syms], proven over its access rows [accs] alone
    (each paired with itself: same-nest thread identity). [licensed w x] exempts a conflicting pair
    from the obligation (reduction reassociation under an explicit license). [outside] maps the uid
@@ -6317,18 +6297,31 @@ let loop_verdict ~plc ~(syms : Indexing.symbol list) ~(outside : (int, bool) Has
   match access_rows_verdict ~plc ~syms ~outside ~licensed ~accs loop with
   | (Op_illegal _ | Op_unknown _) as v -> v
   | Op_legal -> (
-      let bound =
+      let loop_index =
         match loop with
-        | Low_level.For_loop { body; _ } -> locals_bound_in body
+        | Low_level.For_loop { index; _ } -> index
         | _ -> invalid_arg "Schedule.loop_verdict: not a For_loop"
       in
+      (* gh-ocannl-2872: query the loop's own [Local_declare] rows (from [Declare_local],
+         [Local_scope] and [Scan_loop] carried pairs) rather than re-walking the IR. Requiring
+         [loop_index] in [e_loops] ensures a declaration outside [loop] is never counted as bound
+         inside it. *)
+      let bound = Hash_set.create (module Low_level.Scope_id) in
+      List.iter effects ~f:(fun (e : _ Affine.statement_effect) ->
+          match e.Affine.e_kind with
+          | Affine.Local_declare { local_tn; local_id }
+            when Affine.Loop_chain.mem e.Affine.e_loops loop_index ->
+              Hash_set.add bound { Low_level.tn = local_tn; scope_id = local_id }
+          | Affine.Local_declare _ | Affine.Local_write _ | Affine.Local_read _ | Affine.Scope_body
+          | Affine.Merge_read _ | Affine.Barrier | Affine.Staged | Affine.Mma ->
+              ());
       let unenumerated (e : _ Affine.statement_effect) =
         match e.Affine.e_kind with
         | Affine.Staged -> Some "staged code, whose accesses are not enumerated"
         | Affine.Local_write { local_tn; local_id }
           when not (Hash_set.mem bound { Low_level.tn = local_tn; scope_id = local_id }) ->
             Some ("a write of the scope local " ^ Tn.debug_name local_tn ^ " bound outside it")
-        | Affine.Local_write _ | Affine.Local_read _ | Affine.Local_declare | Affine.Scope_body
+        | Affine.Local_write _ | Affine.Local_read _ | Affine.Local_declare _ | Affine.Scope_body
         | Affine.Merge_read _ | Affine.Barrier | Affine.Mma ->
             None
       in
@@ -6373,7 +6366,7 @@ let loop_iterations_independent ~plc (loop : Low_level.t) : op_verdict =
         match e.Affine.e_kind with
         | Affine.Barrier -> Some "a workgroup barrier"
         | Affine.Mma -> Some "a tile MMA construct"
-        | Affine.Staged | Affine.Local_write _ | Affine.Local_read _ | Affine.Local_declare
+        | Affine.Staged | Affine.Local_write _ | Affine.Local_read _ | Affine.Local_declare _
         | Affine.Scope_body | Affine.Merge_read _ ->
             None
       in

@@ -1236,7 +1236,7 @@ type 'tn local = { local_tn : 'tn; local_id : int } [@@deriving sexp_of]
 type 'tn effect_kind =
   | Local_write of 'tn local
   | Local_read of 'tn local
-  | Local_declare
+  | Local_declare of 'tn local
   | Scope_body
   | Barrier
   | Staged
