@@ -6673,6 +6673,962 @@ let with_timing_state_restored f =
       Option.iter state.settle ~f:(fun settle -> settle ~after_exn:true);
       Stdlib.Printexc.raise_with_backtrace exn backtrace
 
+(* The label a placement pick prefixes the in-compile selection's with: that selection only names
+   the pipeline it chose under those placements. *)
+let placements_label (mat, inl, fp) label =
+  let names tns =
+    String.concat ~sep:","
+      (List.map tns ~f:Ir.Tnode.debug_name
+       [@message_only "spells the placements in the choice's report label"])
+  in
+  Printf.sprintf "placements[mat:%s inl:%s fp:%s] %s" (names mat) (names inl) (names fp) label
+
+(* The two forms' segment lists side by side when they segment alike -- the same form, and every
+   segment of the same kind, length and pre-schedule digest, the identity a replay checks -- with
+   the split-reduce preludes for a [Split_saved] pair; [None] when no unit-by-unit comparison exists
+   (different forms, a different segmentation, or two whole-routine forms). *)
+let aligned_segments (a : form) (b : form) =
+  let same_cut (x : SC.saved_segment) (y : SC.saved_segment) =
+    Poly.equal x.seg_kind y.seg_kind && x.seg_units = y.seg_units
+    && String.equal x.seg_digest y.seg_digest
+  in
+  let aligned xs ys = List.length xs = List.length ys && List.for_all2_exn xs ys ~f:same_cut in
+  match (a, b) with
+  | Fiss_saved xs, Fiss_saved ys when aligned xs ys -> Some (None, List.zip_exn xs ys)
+  | Split_saved (px, xs), Split_saved (py, ys) when aligned xs ys ->
+      Some (Some (px, py), List.zip_exn xs ys)
+  | _ -> None
+
+(* The positions of the segments of [b] whose saved schedule differs from the same segment of [a],
+   in the indexing [unit_gen.u_segment] uses; [None] when the two do not segment alike
+   ([aligned_segments]). *)
+let segments_differing (a : form) (b : form) =
+  Option.map (aligned_segments a b) ~f:(fun (_, pairs) ->
+      List.filter_mapi pairs ~f:(fun i ((x : SC.saved_segment), (y : SC.saved_segment)) ->
+          if Poly.equal x.seg_saved y.seg_saved then None else Some i))
+
+(* How many units of [b] carry a different saved schedule than the same unit of [a] (a split-reduce
+   prelude counting as one); [None] when the two forms do not segment alike, so no unit-by-unit
+   comparison exists. *)
+let units_differing (a : form) (b : form) =
+  let differ x y = if Poly.equal x y then 0 else 1 in
+  match (a, b) with
+  | Whole_saved x, Whole_saved y -> Some (differ x y)
+  | _ ->
+      Option.map (aligned_segments a b) ~f:(fun (preludes, pairs) ->
+          List.sum
+            (module Int)
+            pairs
+            ~f:(fun ((x : SC.saved_segment), (y : SC.saved_segment)) ->
+              differ x.seg_saved y.seg_saved)
+          + Option.value_map preludes ~default:0 ~f:(fun (px, py) -> differ px py))
+
+(* How one candidate attempt of a search ended. [Timed]: admitted, at that time. The rest are not
+   ranked; the staffed sweep (gh-ocannl-1138) tells two of them apart. [Dedup]: deduplicated before
+   codegen, with the time its twin was admitted at, if it was. [Declined]: refused by its compile,
+   or by a run that wrote nothing, so it is retried without its staff. [Unranked]: anything else --
+   not attempted, pruned, not dispatched, hopeless, stopped, or a refused window. *)
+type 'a attempt = Timed of ('a * float) | Dedup of float option | Declined | Unranked
+
+let timed_of = function Timed r -> Some r | Dedup _ | Declined | Unranked -> None
+
+(* Extend one unit of a compiled candidate with a menu action: a segment's unit extends that segment
+   alone, by position — a structurally identical segment elsewhere can differ in placements and
+   keeps its own schedule. *)
+let extend_spec ~digest_after (form : form) (u : unit_gen) (op : SC.saved_optop) : spec option =
+  let extend segs i =
+    List.mapi segs ~f:(fun j (s : SC.saved_segment) ->
+        if i = j then { s with seg_saved = u.u_saved @ [ op ] } else s)
+  in
+  let move mv_segment = { mv_parent = dshort digest_after; mv_segment; mv_op = op } in
+  match (form, u.u_segment) with
+  | Whole_saved _, None -> Some (Whole (W_saved (u.u_saved @ [ op ], Some (move None))))
+  | Fiss_saved segs, Some i -> Some (Fiss (F_saved (extend segs i, Some (move (Some i)))))
+  | Split_saved (prelude, segs), Some i ->
+      Some (Fiss (F_split_saved (prelude, extend segs i, Some (move (Some i)))))
+  | _ -> None
+
+type candidate_transform_plan = {
+  ct_transform : LL.optimized -> LL.optimized list;
+  ct_duplicate : string option ref;
+  ct_captured : (form * unit_gen list * LL.optimized list * string) option ref;
+  ct_pristine : LL.optimize_ctx option ref;
+}
+
+let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indices ~base_opt ~canon
+    ~limits ~scatter_packets ~accum_prec ~is_gpu ~is_cpu ~provenance ~strict_replay ~candidate spec
+    : candidate_transform_plan =
+  let duplicate = ref None in
+  let gate ~digest_after opts =
+    if Option.exists seen ~f:(fun seen -> Hash_set.mem seen digest_after) then (
+      duplicate := Some digest_after;
+      (* Unwinds out of the backend's compile before codegen; the [duplicate] cell, not this cause,
+         is what the result reports. *)
+      raise
+        (Outcome.Cause_at
+           ( Outcome.Transform,
+             Outcome.Not_dispatched { origin = "dedup"; detail = candidate ^ " is a duplicate" } )));
+    if not (dispatchable ~is_gpu opts) then (
+      Option.iter seen ~f:(fun seen -> Hash_set.add seen digest_after);
+      raise
+        (Outcome.Cause_at
+           ( Outcome.Transform,
+             Outcome.Not_dispatched
+               {
+                 origin = not_dispatched_origin provenance;
+                 detail =
+                   Printf.sprintf
+                     "%s binds no hardware dimension (gh-ocannl-532), refused before codegen \
+                      (digest %s)"
+                     candidate (dshort digest_after);
+               } )))
+  in
+  let rebase (fresh : LL.optimized) =
+    {
+      base_opt with
+      (* Record copies, not a table copy sharing [traced_array]s: the schedule writes through this
+         store, and no candidate's writes may reach the base or a sibling (gh-ocannl-1526). *)
+      LL.traced_store = LL.copy_traced_store base_opt.LL.traced_store;
+      LL.optimize_ctx = fresh.LL.optimize_ctx;
+    }
+  in
+  let preset_sched ?block_size ?(config_thresholds = false) opt =
+    segment_preset ?block_size
+      ~presets:(if config_thresholds then `Config else `Search)
+      ~is_gpu ~is_cpu ~limits opt
+  in
+  let captured = ref None in
+  let pristine = ref None in
+  let ct_transform =
+    match spec with
+    | Whole flavor ->
+        fun fresh ->
+          let opt = rebase fresh in
+          let sched, saved, registry =
+            match flavor with
+            | W_saved (saved, _) ->
+                let sched, registry = SC.of_saved canon saved in
+                (sched, saved, registry)
+            | W_preset { block_size } ->
+                let sched = preset_sched ?block_size opt in
+                let saved, registry = SC.to_saved (SC.base_registry canon) sched in
+                (sched, saved, registry)
+            | W_sketch p ->
+                let sched = sketch_schedule ~accum_prec ~p opt in
+                let saved, registry = SC.to_saved (SC.base_registry canon) sched in
+                (sched, saved, registry)
+          in
+          let opt' = Sched.apply_classified ~static_indices sched opt in
+          let digest_after = SC.digest (SC.canonicalize ~static_indices opt') in
+          captured :=
+            Some
+              ( Whole_saved saved,
+                [ { u_segment = None; u_saved = saved; u_registry = registry; u_opt = opt' } ],
+                [ opt' ],
+                digest_after );
+          gate ~digest_after [ opt' ];
+          [ opt' ]
+    | Fiss flavor ->
+        fun fresh ->
+          if strict_replay then pristine := Some (LL.copy_optimize_ctx fresh.LL.optimize_ctx);
+          let opt = rebase fresh in
+          (* The split-reduce prelude (gh-ocannl-484 task 3) applies whole-routine BEFORE fission:
+             the partials edge it mints is what fission cuts at, giving the two passes separate
+             kernels and the event-chain synchronization the combine needs. *)
+          let split_prelude = function
+            | [] -> ([], [])
+            | sites ->
+                let sched = split_reduce_prelude sites in
+                let saved, _ = SC.to_saved (SC.base_registry canon) sched in
+                (sched, saved)
+          in
+          let prelude, prelude_saved =
+            match flavor with
+            | F_preset _ | F_saved _ | F_sketch _ -> ([], [])
+            | F_split { sites; staff } -> split_prelude (sites @ staff)
+            | F_seeded plan | F_swap { plan; _ } | F_resplit { plan; _ } ->
+                split_prelude plan.sp_split
+            | F_split_saved (psaved, _, _) ->
+                let sched, _ = SC.of_saved canon psaved in
+                (sched, psaved)
+          in
+          let opt = apply_before_fission ~static_indices prelude opt in
+          (* A replay cuts where its saved segments say ({!saved_fission_replay}); the sketch
+             candidates replay the segmentation their seeds were enumerated under the same way
+             ({!sketch_replay}). Neither the [arity_cuts] (finer) segmentation (gh-ocannl-574) nor
+             the zero fold (gh-ocannl-1175) reaches a replay: the sketches' recorded segmentation
+             was enumerated under both, and carries them as data. The preset flavors keep the
+             untuned pipeline's coarse cuts and separate zero, with the default pipeline's
+             placements (statement-crossing [Local]s promoted on GPU). *)
+          let segmentation, tuples =
+            match flavor with
+            | F_seeded plan ->
+                (* The untuned compile's own replay, so the candidate is the step it ships, its
+                   fallback to the default segments included. *)
+                let segmented, applied =
+                  seeded_replay ~scatter_packets ~limits ~accum_prec
+                    ~admit_narrow:plan.sp_admit_narrow ~static_indices plan.sp_segments opt
+                in
+                if Option.is_some plan.sp_segments && not applied then
+                  logf "%s: the plan's segments did not apply; compiled the default segments"
+                    candidate;
+                segmented
+            | F_swap { plan; entries; staff } ->
+                (* gh-ocannl-1664: the same replay of the swapped plan, without its fallback: a swap
+                   that does not apply is this single's decline. *)
+                fst
+                  (seeded_replay ~fallback:false ~scatter_packets ~limits ~accum_prec
+                     ~admit_narrow:plan.sp_admit_narrow ~static_indices
+                     (seeded_swap plan (entries @ staff)).sp_segments opt)
+            | F_resplit { plan; _ } ->
+                (* gh-ocannl-1697: the re-derived plan's replay, likewise without the fallback. *)
+                fst
+                  (seeded_replay ~fallback:false ~scatter_packets ~limits ~accum_prec
+                     ~admit_narrow:plan.sp_admit_narrow ~static_indices plan.sp_segments opt)
+            | F_preset { block_size; privatize; config_thresholds } ->
+                let preset seg =
+                  let sched = preset_sched ?block_size ~config_thresholds seg in
+                  if privatize then (
+                    (* gh-ocannl-1438: what the extension dropped reaches the search's report. *)
+                    let sched, drops = privatize_extension ~accum_prec ~static_indices sched seg in
+                    on_privatize_drops drops;
+                    sched)
+                  else sched
+                in
+                tuner_fission ~scatter_packets ~is_gpu ~limits ~preset ~static_indices opt
+            | F_split _ ->
+                tuner_fission ~scatter_packets ~is_gpu ~limits
+                  ~preset:(fun seg -> preset_sched seg)
+                  ~static_indices opt
+            | F_sketch { plan; entries; staff; _ } ->
+                let plan, schedule =
+                  sketch_replay ~static_indices
+                    ~sketch:(fun p seg -> sketch_schedule ~accum_prec ~p seg)
+                    plan (entries @ staff)
+                in
+                tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
+                  ~preset:(fun seg -> preset_sched seg)
+                  ~static_indices opt
+            | F_saved (saved, _) | F_split_saved (_, saved, _) ->
+                let plan, schedule = saved_fission_replay ~static_indices saved in
+                tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
+                  ~preset:(fun _ -> [])
+                  ~static_indices opt
+          in
+          let saved_with_registries = SC.save_segments ~static_indices segmentation tuples in
+          let posts = List.map tuples ~f:(fun (_, _, _, post) -> post) in
+          let units =
+            List.filter_mapi (List.zip_exn saved_with_registries posts)
+              ~f:(fun i ((s, registry), post) ->
+                match Sched.segment_class s.SC.seg_kind with
+                | `Zeros | `Solo -> None
+                | `Normal ->
+                    Some
+                      {
+                        u_segment = Some i;
+                        u_saved = s.SC.seg_saved;
+                        u_registry = registry;
+                        u_opt = post;
+                      })
+          in
+          let digest_after =
+            String.concat ~sep:"+"
+              (List.map posts ~f:(fun post -> SC.digest (SC.canonicalize ~static_indices post)))
+          in
+          let segs = List.map saved_with_registries ~f:fst in
+          let form =
+            if List.is_empty prelude_saved then Fiss_saved segs
+            else Split_saved (prelude_saved, segs)
+          in
+          captured := Some (form, units, posts, digest_after);
+          gate ~digest_after posts;
+          posts
+  in
+  { ct_transform; ct_duplicate = duplicate; ct_captured = captured; ct_pristine = pristine }
+
+(* gh-ocannl-1780: [model_default]'s selection for one computation, up to the compile it hands
+   [sel_transforms] to, under [target] -- the context's own for [model_default], a stand-in's for
+   {!model_pick}. [None] where it ranks nothing (no envelope constants, or the default annotator
+   off). The selection itself runs in [sel_transforms], on whatever lowering it is handed; the
+   placement pre-search (config [model_default_placements]) has already run. *)
+let model_selection_of ~target ~static_indices ~placement_surface ~selection_input =
+  let facts = target.mt_facts in
+  let is_gpu = Ir.Backend_intf.binds_hardware_grid facts
+  and is_cpu = Ir.Backend_intf.renders_on_host_pool facts in
+  let limits = target.mt_limits in
+  let capabilities = target.mt_capabilities in
+  let accum_prec = capabilities.Ir.Backend_intf.accum_prec in
+  let peak_flops, peak_memory_bandwidth = envelope ~limits in
+  if
+    (Option.is_none peak_flops && Option.is_none peak_memory_bandwidth)
+    || not (Sched.automatic_schedule_active ~facts)
+  then None
+  else
+    let choice = ref no_selection in
+    (* Whether the segments the compile actually received came from a model pick rather than the
+       default pipeline — the condition for the compile-level fallback below to have anywhere to
+       fall back to. *)
+    let applied_pick = ref false in
+    (* Counters and scoring helpers at [model_default] scope rather than per-compile: the placement
+       pre-search (config [model_default_placements]) scores hermetic lowerings before any compile
+       runs, and its work accumulates into the same reported totals as the in-compile selection. *)
+    let n_scored = ref 0 and n_skipped = ref 0 and n_rejected = ref 0 and n_excluded = ref 0 in
+    (* Candidates rank by the ranking score (gh-ocannl-1253), which charges operand re-reads once
+       the working set leaves the cache — under [analyze]'s distinct-cell roofline an untiled
+       contraction scores at the family's floor and no sketch can win. The family search's bound
+       below stays [completion_floor]'s roofline: the ranking score is never below [analyze]'s, so
+       it is never below the bound, and fathoming stays sound. *)
+    let score opts =
+      match segments_ranking ~capabilities ~peak_flops ~peak_memory_bandwidth ~limits opts with
+      | Some (rank, _bound) ->
+          Int.incr n_scored;
+          Some rank
+      | None ->
+          Int.incr n_skipped;
+          None
+    in
+    (* The model must rank the best viable schedule, not crown an invalid argmin and fall all the
+       way back to default. The validator is typed, so only an expected schedule rejection is
+       excluded; compiler assertions and other failures still escape. *)
+    let score_valid opts =
+      match validate_segments_for_model ~fork_join:is_cpu ~limits opts with
+      | opts -> score opts
+      | exception Outcome.Cause_at _ ->
+          Int.incr n_rejected;
+          None
+    in
+    let seeding_here = lazy (model_seeding ~facts ~limits) in
+    (* gh-ocannl-1253, gh-ocannl-2506: the model keeps the untuned plan as the incumbent unless a
+       candidate strictly beats it. [seeds_untuned_default] (CUDA/HIP) adds sketch seeding;
+       [sinks_untuned_reductions] and [splits_untuned_reductions] (CUDA/HIP/Metal) sink and split
+       long reductions before mapping. *)
+    let untuned_here = lazy (model_untuned_plan ~facts ~limits) in
+    (* [model_admits] applies the numerics gate under [seeds_untuned_default] (CUDA/HIP
+       sketch-seeding). An unseeded Metal incumbent (sink/split only) keeps the same candidate
+       family as the plain preset. *)
+    let coalesced = model_ranks_coalesced ~limits in
+    let admits p = model_admits ~coalesced ~seeding:(Lazy.force seeding_here) p in
+    (* gh-ocannl-1477: under seeding, a walk's threshold is the seeded plan's own sketch on the
+       searched program, scored as its leaves are ({!model_seeded_anchors}), where it is below the
+       incumbent: a leaf that only ties the seeded geometry never displaces the seeded plan, while
+       one the score separates from it (a memory leg past the cache, say) still can. Placement
+       leaves reuse [select], so they are anchored too. Returns the walk's threshold on [prog] and
+       the anchor setting it: the lower of [incumbent] and the best-scoring of the seeded plan's own
+       sketches that apply to [prog] ([seeded], the plan's record for the units [prog] covers). *)
+    let anchored ~seeded ~incumbent prog =
+      List.fold (model_seeded_anchors ~limits ~accum_prec ~static_indices ~seeded prog)
+        ~init:(incumbent, None) ~f:(fun ((threshold, best) as acc) (p, segs) ->
+          match score segs with
+          | Some a ->
+              logf
+                "model_default: anchored at the seeded sketch %s (rank %.6f ms, incumbent %.6f ms)"
+                (sketch_params_label p) (a *. 1e3) (incumbent *. 1e3);
+              let best =
+                match best with Some (_, b) when Float.(b <= a) -> best | _ -> Some (p, a)
+              in
+              (Float.min threshold a, best)
+          | None -> acc)
+    in
+    (* [model_family_search] with the default as incumbent, logging its ledger; under the
+       numerics-preserving restriction, a leaf outside it is excluded before it is scheduled.
+       Returns the first leaf strictly better than [incumbent] (exact ties broken by operand loads,
+       gh-ocannl-1254). *)
+    let tree_search ~incumbent base_opt =
+      (* Snapshot the caller-side counters so the log can split the driver's unscored leaves into
+         compiler rejections vs genuine no-coverage — st_unscored alone would misclassify rejections
+         as cost-model gaps in the phase-6 ledger. *)
+      let r0 = !n_rejected and k0 = !n_skipped and e0 = !n_excluded in
+      match
+        model_family_search
+          ~on_rejected:(fun () -> Int.incr n_rejected)
+          ~admit:admits
+          ~on_excluded:(fun () -> Int.incr n_excluded)
+          ~coalesced ~capabilities ~is_gpu ~is_cpu ~limits ~static_indices ~peak_flops
+          ~peak_memory_bandwidth ~score:score_valid ~incumbent base_opt
+      with
+      | None -> None
+      | Some (best, stats, fb) ->
+          logf
+            "model_default: family search: %d expanded, %d scored, %d unscored (%d rejected, %d \
+             without coverage, %d not numerics-preserving), %d fathomed (bound %s), %d refuted, %d \
+             excluded"
+            stats.Sspace.st_expanded stats.Sspace.st_scored stats.Sspace.st_unscored
+            (!n_rejected - r0) (!n_skipped - k0) (!n_excluded - e0) stats.Sspace.st_fathomed
+            (match fb with Some b -> Printf.sprintf "%.6f ms" (b *. 1e3) | None -> "n/a")
+            stats.Sspace.st_refuted stats.Sspace.st_excluded;
+          Some best
+    in
+    (* A per-segment substitution, as [tune]'s [F_sketch] candidates apply one: [plan] replayed,
+       each keyed segment found by position (gh-ocannl-1243), the others on their kind's CONFIGURED
+       preset (gh-ocannl-1512) -- what the incumbent ships, not the search's [min_parallel:1] one
+       its segments were ranked against ({!model_segments}). The model times nothing: on GPU the
+       search's preset can give a small segment a lane reduction, which reorders its sums, where the
+       configured one keeps it serial -- under seeding, a result the seeded plan would not compute;
+       on cc it would fan a tiny segment out over the pool, an overhead the score does not see. So a
+       pick labeled [F_sketch[...]] is the search's candidate of that label up to the presets of the
+       segments it leaves unsketched; the substituted pipeline is scored whole and must still
+       strictly beat the incumbent. *)
+    let preset = segment_preset ~presets:`Config ~is_gpu ~is_cpu ~limits in
+    let apply_fiss ~plan ~entries opt =
+      let plan, schedule =
+        sketch_replay ~static_indices
+          ~sketch:(fun p seg -> sketch_schedule ~accum_prec ~p seg)
+          plan entries
+      in
+      List.map
+        (snd
+           (tuner_fission_replay
+              ~scatter_packets:(Sched.scatter_packets_enabled ~facts)
+              ~is_gpu ~limits ~plan ~schedule ~preset ~static_indices opt))
+        ~f:(fun (_, _, _, post) -> post)
+    in
+    (* Whether the applied seeded plan differs from the default pipeline, as [seeded_default] judges
+       it: a plan that seeds, splits and sinks nothing IS the default pipeline, so a compilation
+       failure of it is the default's and is not retried. *)
+    let seeded_changed = ref false in
+    (* The untuned plan's split prelude (gated by [splits_untuned_reductions], gh-ocannl-1325,
+       gh-ocannl-2506); the program itself where the model does not start from an untuned plan with
+       splits. On a hermetic copy for scoring; in place for the pick's application, as the [`Seeded]
+       action's [seeded_apply] splits the compile's own lowering: a pick applied to a copy registers
+       the nodes its transforms create (a fissioned segment's promoted locals) in the copy's
+       placements, not the compiling context's, and the compile then fails on an undecided node
+       (gh-ocannl-1477's fissioned chain, on HIP). *)
+    let prelude ?hermetic opt =
+      model_split_prelude ?hermetic ~facts ~static_indices ~untuned:(Lazy.force untuned_here) opt
+    in
+    (* The model-argmin pipeline choice for one lowering — label, roofline score (seconds), and the
+       action reproducing it. Shared between the in-compile transform seam and the placement
+       pre-search's leaf scoring (hermetic lowerings of decided placement vectors). *)
+    let select (opt : LL.optimized) =
+      try
+        (* The incumbent: both the anchor candidate and the fallback. *)
+        let incumbent_label, incumbent_action, incumbent_scratch, incumbent_choice =
+          model_incumbent ~capabilities ~facts ~limits ~static_indices
+            ~untuned:(Lazy.force untuned_here) opt
+        in
+        (* gh-ocannl-1477: what the incumbent plan seeded, by first unit. *)
+        let seeded_record = incumbent_choice.sd_seeded in
+        let default_score = score incumbent_scratch in
+        (* The candidates compete on the program the seeded plan starts from, its split prelude
+           included, so a winner keeps the reductions the untuned compile splits. *)
+        let base = prelude opt in
+        match default_score with
+        | None ->
+            (* No coverage of the incumbent itself: nothing to honestly compare against. *)
+            (incumbent_label, None, incumbent_action)
+        | Some ds -> (
+            (* Whole-routine sketch candidates. A candidate without coverage is skipped — it is
+               never picked over the default without a measured run ({!tune} covers that). *)
+            log_seeding ~capabilities ~where:"model_default whole-routine" ~is_gpu ~is_cpu ~limits
+              base;
+            (* The claiming family's tree (matmul or conv), twins included, searched with the
+               default as incumbent. *)
+            let whole_best =
+              Option.join
+                (tree_search
+                   ~incumbent:
+                     (fst (anchored ~seeded:(List.map seeded_record ~f:snd) ~incumbent:ds base))
+                   base)
+            in
+            let contenders =
+              match whole_best with
+              | Some (p, sc) -> [ (spec_label (Whole (W_sketch p)), sc, `Whole p) ]
+              | None -> []
+            in
+            (* Per-segment sketch substitution when the search's segmentation splits the routine or
+               exposes a new lowering (a covering GPU zero companion) for sketching
+               ({!model_segments}, gh-ocannl-1512). Mirrors [tune]'s [F_sketch] flavor: the derived
+               segmentation replayed, keyed segments found in it by position (gh-ocannl-1243), a
+               digest mismatch degrading to the configured preset. *)
+            let fiss =
+              match
+                model_segments
+                  ~scatter_packets:(Sched.scatter_packets_enabled ~facts)
+                  ~is_gpu ~is_cpu ~limits ~static_indices base
+              with
+              | exception Outcome.Cause_at _ ->
+                  Int.incr n_rejected;
+                  None
+              | None -> None
+              | Some (plan, keyed) -> (
+                  let decided =
+                    List.filter_map keyed ~f:(fun (key, pre, post) ->
+                        match score [ post ] with
+                        | None -> None
+                        | Some bs -> (
+                            log_seeding ~capabilities
+                              ~where:("model_default segment " ^ seg_key_tag key)
+                              ~is_gpu ~is_cpu ~limits pre;
+                            (* gh-ocannl-1687: the segment under its configured preset -- what the
+                               substitution ships if it leaves the segment unsketched -- scored
+                               beside the search's. A sketch enters only by strictly beating the
+                               lower of the two; where the configured one has no score, the segment
+                               forms no strict entry: an unpriced alternative must not lower the
+                               bar. *)
+                            let configured =
+                              Option.bind
+                                (configured_segment ~is_gpu ~is_cpu ~limits ~static_indices pre)
+                                ~f:(fun c -> score [ c ])
+                            in
+                            Option.iter configured ~f:(fun cs ->
+                                if Float.(cs < bs) then
+                                  logf
+                                    "model_default: segment %s priced at its configured preset \
+                                     (%.6f ms, search preset %.6f ms)"
+                                    (seg_key_tag key) (cs *. 1e3) (bs *. 1e3));
+                            (* The segment's family tree searched with that price as incumbent,
+                               anchored at the seeded plan's own sketch on the segment under seeding
+                               (gh-ocannl-1477). *)
+                            let threshold, anchor =
+                              anchored
+                                ~seeded:(seeded_record_for_key ~plan ~record:seeded_record key)
+                                ~incumbent:
+                                  (Option.value_map configured ~default:bs ~f:(Float.min bs))
+                                pre
+                            in
+                            let strict =
+                              match configured with
+                              | None -> None
+                              | Some _ -> Option.join (tree_search ~incumbent:threshold pre)
+                            in
+                            match strict with
+                            | Some (p, _s) -> Some (`Strict (key, p))
+                            | None -> Option.map anchor ~f:(fun (p, _) -> `Anchor (key, p))))
+                  in
+                  (* A substitution only where some segment strictly improves on its anchor; every
+                     other segment the seeded plan seeds keeps its seeded sketch (round 1 of
+                     staging#1332), so the contender is the seeded plan with strict improvements,
+                     not those improvements over default presets. *)
+                  let entries =
+                    if List.exists decided ~f:(function `Strict _ -> true | `Anchor _ -> false)
+                    then List.map decided ~f:(function `Strict e | `Anchor e -> e)
+                    else []
+                  in
+                  if List.is_empty entries then None
+                  else
+                    (* Score the substituted pipeline whole, so it competes on the same footing as
+                       the other candidates. *)
+                    match apply_fiss ~plan ~entries (LL.hermetic_copy base) with
+                    | exception Outcome.Cause_at _ ->
+                        Int.incr n_rejected;
+                        None
+                    | posts -> Option.map (score_valid posts) ~f:(fun s -> (plan, entries, s)))
+            in
+            let contenders =
+              contenders
+              @
+              match fiss with
+              | Some (plan, entries, s) ->
+                  [
+                    ( spec_label (Fiss (F_sketch { plan; entries; staff = []; fine = false })),
+                      s,
+                      `Fiss (plan, entries) );
+                  ]
+              | None -> []
+            in
+            (* Argmin with ties to the default: the model only displaces the honest default on a
+               strict improvement. *)
+            let best =
+              List.min_elt contenders ~compare:(fun (_, a, _) (_, b, _) -> Float.compare a b)
+            in
+            match best with
+            | Some (lbl, s, act) when Float.(s < ds) -> (lbl, Some s, act)
+            | _ -> (incumbent_label, Some ds, incumbent_action))
+      with Outcome.Cause_at (_, cause) ->
+        logf "model_default: scoring declined (%s); using the default pipeline"
+          (Outcome.detail_of_cause cause);
+        ("default", None, `Default)
+    in
+    let transforms (opt : LL.optimized) : LL.optimized list =
+      let default_segs () = Sched.maybe_default_schedules ~facts ~limits ~static_indices opt in
+      let label, model_s, action = select opt in
+      choice :=
+        {
+          mc_label = label;
+          mc_model_ms = None;
+          mc_rank_ms = Option.map model_s ~f:(fun s -> s *. 1e3);
+          mc_scored = !n_scored;
+          mc_skipped = !n_skipped;
+          mc_rejected = !n_rejected;
+          mc_excluded = !n_excluded;
+          mc_placement_rank_ms = None;
+        };
+      let apply_action () =
+        (* Schedule application uses the typed seam. Backend validation is deliberately left to
+           [compile_advisory], which now receives its classified cause directly from codegen. *)
+        match action with
+        | `Default -> default_segs ()
+        | `Seeded seeding ->
+            seeded_changed := false;
+            validate_segments_for_model ~fork_join:is_cpu ~limits
+              (seeded_apply
+                 ~on_choice:(fun c -> seeded_changed := seeded_choice_changed c)
+                 ~capabilities ~facts ~limits ~accum_prec ~static_indices ~seeding opt)
+        | `Whole p ->
+            let opt = prelude ~hermetic:false opt in
+            validate_segments_for_model ~fork_join:is_cpu ~limits
+              [ Sched.apply_classified ~static_indices (sketch_schedule ~accum_prec ~p opt) opt ]
+        | `Fiss (plan, entries) ->
+            let opt = prelude ~hermetic:false opt in
+            validate_segments_for_model ~fork_join:is_cpu ~limits (apply_fiss ~plan ~entries opt)
+      in
+      match apply_action () with
+      | segs ->
+          (* The lower bound of what is applied, beside the rank the pick minimized. *)
+          (if Option.is_some model_s then
+             let bound =
+               summaries_roofline ~peak_flops ~peak_memory_bandwidth
+                 (List.map segs ~f:(fun o -> CM.analyze o.LL.llc))
+             in
+             choice :=
+               {
+                 !choice with
+                 mc_model_ms = Option.map bound ~f:(fun s -> s *. 1e3);
+                 mc_rank_ms = Option.bind bound ~f:(fun _ -> !choice.mc_rank_ms);
+               });
+          logf
+            "model_default: chose %s (rank %s; %d scored, %d without coverage, %d unbuildable, %d \
+             not numerics-preserving)"
+            label
+            (match model_s with Some s -> Printf.sprintf "%.6f ms" (s *. 1e3) | None -> "n/a")
+            !n_scored !n_skipped !n_rejected !n_excluded;
+          (applied_pick :=
+             match action with
+             | `Default -> false
+             | `Seeded _ -> !seeded_changed
+             | `Whole _ | `Fiss _ -> true);
+          segs
+      | exception Outcome.Cause_at (_, cause) ->
+          logf
+            "model_default: winner %s FAILED to apply or validate (%s); using the default pipeline"
+            label (Outcome.detail_of_cause cause);
+          choice :=
+            {
+              no_selection with
+              mc_scored = !n_scored;
+              mc_skipped = !n_skipped;
+              mc_rejected = !n_rejected;
+              mc_excluded = !n_excluded;
+            };
+          applied_pick := false;
+          default_segs ()
+    in
+    let on_fallback exn =
+      logf "model_default: compiling the pick %s FAILED (%s); recompiling the default pipeline"
+        !choice.mc_label (Exn.to_string exn);
+      choice := { !choice with mc_label = "default"; mc_model_ms = None; mc_rank_ms = None }
+    in
+    (* gh-ocannl-514, the placement levels of the untuned regime (config [model_default_placements]
+       = N > 0): before the compile, branch-and-bound over the top-N ranked flip candidates of the
+       decision surface — one node per level, kept at its default reading or flipped to one of its
+       alternatives, the all-keep leaf visited first so the default placements' own selection score
+       is the running incumbent (ties stay with the default placements), [select] pricing each
+       leaf's hermetic lowering in the form the compile would hand it ([selection_input],
+       gh-ocannl-1878: the leaf's fission is the one that ships), and the partial-vector roofline
+       floor ([placement_surface.ps_floor_ms], monotone in the committed materializations) fathoming
+       subtrees that cannot beat it. The floor is read off the unprepared lowering: it folds
+       per-node access images, no statement order, so the compile's preparation leaves it a bound.
+       This is where the bound differentiates {e within} the tree: the family levels' floor is
+       schedule-invariant, the placement levels' is not (phase 3). *)
+    let placement_budget = Utils.registered_int ~arg_name:"model_default_placements" in
+    let placement_pick, placement_rank_ms =
+      if placement_budget <= 0 then (None, None)
+      else
+        match
+          let surface = placement_surface () in
+          (* The cut counts nodes (gh-ocannl-1017): a candidate is the whole node, so a level always
+             decides every reading it has. *)
+          let cands = List.take surface.ps_candidates placement_budget in
+          if List.is_empty cands then (None, None)
+          else
+            let level_name (fc : LL.flip_candidate) =
+              Printf.sprintf "placement#%d %s %s" fc.LL.fc_tn.Ir.Tnode.uid
+                (Ir.Tnode.debug_name fc.LL.fc_tn)
+                (String.concat ~sep:"/"
+                   (List.map fc.LL.fc_alternatives ~f:(fun fa -> LL.reading_to_string fa.LL.fa_flip)))
+            in
+            (* The placement levels commit to DATA like the family levels do (gh-ocannl-591): each
+               child carries the candidate it decides and which way, so the bound below reads the
+               path instead of finding the candidate back through the level name and the commitment
+               back through the label. [level_name] is the display name only. A leaf is the vector
+               of the flips taken, one per flipped node. *)
+            let rec build vector = function
+              | [] -> Sspace.Leaf (List.rev vector)
+              | (fc : LL.flip_candidate) :: rest ->
+                  (* One MULTIWAY level per node (gh-ocannl-616): its alternatives are mutually
+                     exclusive readings, so a level keeps the default or takes exactly one. *)
+                  Sspace.Choice
+                    {
+                      level = level_name fc;
+                      children =
+                        ((fc, `Keep), Sspace.Child (lazy (build vector rest)))
+                        :: List.map fc.LL.fc_alternatives ~f:(fun (fa : LL.flip_alternative) ->
+                            ( (fc, `Flip fa.LL.fa_flip),
+                              Sspace.Child
+                                (lazy (build ((fc.LL.fc_tn, fa.LL.fa_flip) :: vector) rest)) ));
+                    }
+            in
+            let score vector =
+              match selection_input ~readings:(LL.partition_readings vector) with
+              | opt_v ->
+                  let _lbl, s, _act = select opt_v in
+                  s
+              | exception Outcome.Cause_at _ -> None
+            in
+            let bound ~path _sub =
+              let mat =
+                List.filter_map path ~f:(fun (_level, ((fc : LL.flip_candidate), commitment)) ->
+                    (* Certainly materialized below this node: a committed [`Materialize] flip, or a
+                       kept node whose default reading is [`Materialize] — the candidate's own field
+                       (gh-ocannl-1017), not an inference from which alternatives it offers. A level
+                       decides its whole node, so a kept level is the whole node kept. The other
+                       commitments (and every open level) contribute zero. *)
+                    match commitment with
+                    | `Flip `Materialize -> Some fc.LL.fc_tn
+                    | `Keep ->
+                        Option.some_if (LL.equal_reading fc.LL.fc_default `Materialize) fc.LL.fc_tn
+                    | `Flip (`Inline | `Footprint) -> None)
+              in
+              (* [ps_floor_ms] is milliseconds; [select]'s scores are roofline seconds. *)
+              Option.map (surface.ps_floor_ms ~materialized:mat) ~f:(fun ms -> ms /. 1e3)
+            in
+            let best, stats = Sspace.search ~bound ~score (build [] cands) in
+            logf
+              "model_default: placement search over %d level(s): %d expanded, %d scored, %d \
+               unscored, %d fathomed"
+              (List.length cands) stats.Sspace.st_expanded stats.Sspace.st_scored
+              stats.Sspace.st_unscored stats.Sspace.st_fathomed;
+            match best with
+            | Some (vector, s) when not (List.is_empty vector) ->
+                let mat, inl, fp = LL.partition_readings vector in
+                let names tns =
+                  String.concat ~sep:","
+                    (List.map tns ~f:Ir.Tnode.debug_name
+                     [@message_only "names the placement pick in the logf line below"])
+                in
+                logf
+                  "model_default: placement pick: materialize [%s], inline [%s], footprint [%s] \
+                   (model %.6f ms)"
+                  (names mat) (names inl) (names fp) (s *. 1e3);
+                (Some (mat, inl, fp), Some (s *. 1e3))
+            | Some (_, s) -> (None, Some (s *. 1e3))
+            | None -> (None, None)
+        with
+        | pick -> pick
+        | exception Outcome.Cause_at (_, cause) ->
+            logf
+              "model_default: placement search declined (%s); selecting from the default placements"
+              (Outcome.detail_of_cause cause);
+            (None, None)
+    in
+    Some
+      {
+        sel_transforms = transforms;
+        sel_choice = choice;
+        sel_applied_pick = applied_pick;
+        sel_on_fallback = on_fallback;
+        sel_placement_pick = placement_pick;
+        sel_placement_rank_ms = placement_rank_ms;
+      }
+
+let model_explain_of ~coalesced ~target ~static_indices ~selection_input =
+  let facts = target.mt_facts in
+  let is_gpu = Ir.Backend_intf.binds_hardware_grid facts
+  and is_cpu = Ir.Backend_intf.renders_on_host_pool facts in
+  let limits = target.mt_limits in
+  let caps = target.mt_capabilities in
+  let accum_prec = caps.Ir.Backend_intf.accum_prec in
+  let peak_flops, peak_memory_bandwidth = envelope ~limits in
+  let opt = selection_input () in
+  let ms = Option.map ~f:(fun s -> s *. 1e3) in
+  let explain ?(ex_admitted = true) ?(ex_anchor = false) segs =
+    let ex_operand_loads =
+      CM.combine_load_counts (List.map segs ~f:(model_operand_loads ~capabilities:caps))
+    in
+    match
+      segments_legs ~capabilities:caps ~count_transactions:true ~peak_flops ~peak_memory_bandwidth
+        ~limits segs
+    with
+    | None ->
+        {
+          ex_kernels = None;
+          ex_floor_ms = None;
+          ex_rank_ms = None;
+          ex_compute_ms = None;
+          ex_memory_ms = None;
+          ex_spilled = None;
+          ex_fills = None;
+          ex_mma_work = None;
+          ex_device_gathers = None;
+          ex_operand_loads;
+          ex_admitted;
+          ex_anchor;
+        }
+    | Some (bound, legs) ->
+        (* A leg is present on every kernel or on none: its peak is one constant. *)
+        let total leg =
+          List.fold legs ~init:(Some 0.) ~f:(fun acc l -> Option.map2 acc (leg l) ~f:Float.( + ))
+        in
+        {
+          ex_floor_ms = Some (bound *. 1e3);
+          ex_rank_ms = Some (List.fold legs ~init:0. ~f:(fun acc l -> acc +. kernel_rank l) *. 1e3);
+          ex_compute_ms = ms (total (fun l -> l.kl_legs.CM.compute));
+          ex_memory_ms = ms (total (fun l -> l.kl_legs.CM.memory));
+          ex_spilled = Some (List.exists legs ~f:(fun l -> l.kl_spilled));
+          ex_fills = Some (List.map legs ~f:(fun l -> l.kl_fill));
+          ex_mma_work = Some (List.map legs ~f:(fun l -> l.kl_mma_work));
+          ex_device_gathers = Some (List.map legs ~f:(fun l -> l.kl_device_gathers));
+          ex_kernels =
+            Some
+              (List.map legs ~f:(fun l ->
+                   {
+                     ek_compute_ms = ms l.kl_legs.CM.compute;
+                     ek_memory_ms = ms l.kl_legs.CM.memory;
+                     ek_transactions = l.kl_transactions;
+                     ek_transactions_uncovered = l.kl_transactions_uncovered;
+                     ek_transactions_by_sector = l.kl_transactions_by_sector;
+                     ek_workgroup_bytes = l.kl_workgroup_bytes;
+                     ek_block_threads = l.kl_block_threads;
+                     ek_occupancy = l.kl_occupancy;
+                     ek_staged_bytes = l.kl_staged_bytes;
+                     ek_idle_bytes = l.kl_idle_bytes;
+                     ek_shared_loads = l.kl_shared_loads;
+                     ek_barriers = l.kl_barriers;
+                   }));
+          ex_operand_loads;
+          ex_admitted;
+          ex_anchor;
+        }
+  in
+  (* [model_default]'s early exits: without envelope constants, or with the default annotator off,
+     it ranks nothing and compiles the default pipeline. *)
+  if
+    (Option.is_none peak_flops && Option.is_none peak_memory_bandwidth)
+    || not (Sched.automatic_schedule_active ~facts)
+  then
+    {
+      x_routine =
+        [
+          ( "default",
+            explain
+              (Sched.maybe_default_schedules ~facts ~limits ~static_indices (LL.hermetic_copy opt))
+          );
+        ];
+      x_segments = [];
+    }
+  else
+    (* [model_default]'s incumbent and searched program, as it derives them. *)
+    let seeding = model_seeding ~facts ~limits in
+    let untuned = model_untuned_plan ~facts ~limits in
+    let incumbent_label, _, incumbent, record =
+      model_incumbent ~capabilities:caps ~facts ~limits ~static_indices ~untuned opt
+    in
+    let base = model_split_prelude ~facts ~static_indices ~untuned opt in
+    (* The sketch leaves [model_default]'s family search visits on [prog] (a whole routine or one
+       segment), in its visiting order. Exactly the leaves it can score: a schedule that fails to
+       apply, or whose scheduled form fails validation, is excluded from its ranking too. *)
+    let explain_leaves ~label ~admits prog leaves =
+      List.filter_map leaves ~f:(fun p ->
+          match
+            validate_segments_for_model ~fork_join:is_cpu ~limits
+              [
+                Sched.apply_classified ~static_indices
+                  (sketch_schedule ~accum_prec ~p prog)
+                  (LL.hermetic_copy prog);
+              ]
+          with
+          | exception Outcome.Cause_at _ -> None
+          | segs -> Some (label p, explain ~ex_admitted:(admits p) segs))
+    in
+    let record = record.sd_seeded in
+    (* gh-ocannl-1278: the coalesced tuner branch's whole-routine leaves, listed on request to check
+       the score's ranking of them against timings, and always where [model_default] ranks them
+       (gh-ocannl-1600, {!model_ranks_coalesced}), so its pick is among the listed rows. Admission
+       here is conditional on ranking the coalesced branch. *)
+    let coalesced_explains ?(label = fun p -> spec_label (Whole (W_sketch p))) prog =
+      if not (coalesced || model_ranks_coalesced ~limits) then []
+      else
+        explain_leaves ~label
+          ~admits:(model_admits ~seeding ~coalesced:true)
+          prog
+          (coalesced_seed_params ~capabilities:caps ~is_gpu ~is_cpu ~limits prog)
+    in
+    (* gh-ocannl-1477 / gh-ocannl-2516: the leaf [model_default] anchors the walk on [prog] at --
+       the best-ranked of the seeded plan's own sketches there ({!model_seeded_anchors}, from
+       [seeded], the plan's record for the units [prog] covers) -- marked [ex_anchor] across the
+       combined uncoalesced and coalesced listings so a coalesced seeded anchor marks its existing
+       row in place rather than emitting a duplicate label; listed after the leaves only when
+       neither listing includes it. *)
+    let leaf_explains ~seeded ~label prog =
+      let leaves =
+        match sketch_family_tree ~capabilities:caps ~is_gpu ~is_cpu ~limits prog with
+        | Some tree ->
+            Sspace.leaves
+              (if Lazy.force geometry_lattice_enabled then lift_geometry_lattice tree else tree)
+        | None -> []
+      in
+      let listed =
+        explain_leaves ~label ~admits:(fun p -> model_admits ~seeding p) prog leaves
+        @ coalesced_explains ~label prog
+      in
+      let rank (_, ex) = Option.value ex.ex_rank_ms ~default:Float.infinity in
+      let anchors =
+        List.map (model_seeded_anchors ~limits ~accum_prec ~static_indices ~seeded prog)
+          ~f:(fun (p, segs) -> (label p, explain ~ex_anchor:true segs))
+      in
+      match
+        List.min_elt
+          (List.filter anchors ~f:(fun (_, ex) -> Option.is_some ex.ex_rank_ms))
+          ~compare:(fun a b -> Float.compare (rank a) (rank b))
+      with
+      | None -> listed
+      | Some ((anchor, _) as row) ->
+          if List.exists listed ~f:(fun (l, _) -> String.equal l anchor) then
+            List.map listed ~f:(fun (l, ex) ->
+                if String.equal l anchor then (l, { ex with ex_anchor = true }) else (l, ex))
+          else listed @ [ row ]
+    in
+    (* gh-ocannl-1438: [model_default]'s per-segment substitution, as it derives it
+       ({!model_segments}: the search's fold-zeros segmentation of the searched program, when it
+       splits the routine or exposes a changed lowering, gh-ocannl-1512) -- one entry per keyed
+       segment: the segment under the search's preset, then the sketch leaves it searches there, and
+       the segment under the configured preset; its sketches must strictly beat the lower of the two
+       presets (gh-ocannl-1687). *)
+    let x_segments =
+      match
+        model_segments
+          ~scatter_packets:(Sched.scatter_packets_enabled ~facts)
+          ~is_gpu ~is_cpu ~limits ~static_indices base
+      with
+      | exception Outcome.Cause_at _ -> []
+      | None -> []
+      | Some (plan, keyed) ->
+          List.map keyed ~f:(fun (key, pre, post) ->
+              let tag = seg_key_tag key in
+              {
+                xs_segment = tag;
+                xs_candidates =
+                  ("preset", explain [ post ])
+                  :: leaf_explains
+                       ~seeded:(seeded_record_for_key ~plan ~record key)
+                       ~label:(fun p -> sketch_params_label p ^ " @" ^ tag)
+                       pre;
+                (* gh-ocannl-1633: the segment under the configured preset -- what a substitution
+                   ships where it leaves the segment unsketched ([model_default]'s [apply_fiss]). *)
+                xs_configured =
+                  Option.map (configured_segment ~is_gpu ~is_cpu ~limits ~static_indices pre)
+                    ~f:(fun configured -> explain [ configured ]);
+              })
+    in
+    {
+      x_routine =
+        (incumbent_label, explain incumbent)
+        :: leaf_explains ~seeded:(List.map record ~f:snd)
+             ~label:(fun p -> spec_label (Whole (W_sketch p)))
+             base;
+      x_segments;
+    }
+
 (** {2 The context driver (gh-ocannl-1754)} *)
 
 module Make (D : Driver) = struct
@@ -6844,46 +7800,6 @@ module Make (D : Driver) = struct
     digest_after : string;
   }
 
-  (* The two forms' segment lists side by side when they segment alike -- the same form, and every
-     segment of the same kind, length and pre-schedule digest, the identity a replay checks -- with
-     the split-reduce preludes for a [Split_saved] pair; [None] when no unit-by-unit comparison
-     exists (different forms, a different segmentation, or two whole-routine forms). *)
-  let aligned_segments (a : compiled) (b : compiled) =
-    let same_cut (x : SC.saved_segment) (y : SC.saved_segment) =
-      Poly.equal x.seg_kind y.seg_kind && x.seg_units = y.seg_units
-      && String.equal x.seg_digest y.seg_digest
-    in
-    let aligned xs ys = List.length xs = List.length ys && List.for_all2_exn xs ys ~f:same_cut in
-    match (a.form, b.form) with
-    | Fiss_saved xs, Fiss_saved ys when aligned xs ys -> Some (None, List.zip_exn xs ys)
-    | Split_saved (px, xs), Split_saved (py, ys) when aligned xs ys ->
-        Some (Some (px, py), List.zip_exn xs ys)
-    | _ -> None
-
-  (* The positions of the segments of [b] whose saved schedule differs from the same segment of [a],
-     in the indexing [unit_gen.u_segment] uses; [None] when the two do not segment alike
-     ([aligned_segments]). *)
-  let segments_differing (a : compiled) (b : compiled) =
-    Option.map (aligned_segments a b) ~f:(fun (_, pairs) ->
-        List.filter_mapi pairs ~f:(fun i ((x : SC.saved_segment), (y : SC.saved_segment)) ->
-            if Poly.equal x.seg_saved y.seg_saved then None else Some i))
-
-  (* How many units of [b] carry a different saved schedule than the same unit of [a] (a
-     split-reduce prelude counting as one); [None] when the two forms do not segment alike, so no
-     unit-by-unit comparison exists. *)
-  let units_differing (a : compiled) (b : compiled) =
-    let differ x y = if Poly.equal x y then 0 else 1 in
-    match (a.form, b.form) with
-    | Whole_saved x, Whole_saved y -> Some (differ x y)
-    | _ ->
-        Option.map (aligned_segments a b) ~f:(fun (preludes, pairs) ->
-            List.sum
-              (module Int)
-              pairs
-              ~f:(fun ((x : SC.saved_segment), (y : SC.saved_segment)) ->
-                differ x.seg_saved y.seg_saved)
-            + Option.value_map preludes ~default:0 ~f:(fun (px, py) -> differ px py))
-
   (* Every candidate derives its CODE from the ONE base lowering ([base_opt] with [canon] its
      canonical form, captured together in [tune]) rather than from the compile's own fresh lowering,
      whose llc the transform ignores. Re-lowering per candidate was subtly unsound: timing runs
@@ -6929,63 +7845,12 @@ module Make (D : Driver) = struct
      the transform), so the callers keep their post-codegen check, on [routine.segments]. *)
   type gated_compile = Compiled of compiled | Duplicate of string | Failed of Outcome.failure
 
-  (* How one candidate attempt of a search ended. [Timed]: admitted, at that time. The rest are not
-     ranked; the staffed sweep (gh-ocannl-1138) tells two of them apart. [Dedup]: deduplicated
-     before codegen, with the time its twin was admitted at, if it was. [Declined]: refused by its
-     compile, or by a run that wrote nothing, so it is retried without its staff. [Unranked]:
-     anything else -- not attempted, pruned, not dispatched, hopeless, stopped, or a refused
-     window. *)
-  type attempt = Timed of (compiled * float) | Dedup of float option | Declined | Unranked
-
-  let timed_of = function Timed r -> Some r | Dedup _ | Declined | Unranked -> None
-
   let compile_candidate_gated ?name ?label ?seen ?(on_privatize_drops = fun _ -> ())
       ?(keep_code = fun (_ : D.code) -> ()) ?lowering ~static_indices ~base_opt ~canon ~limits
       ~is_gpu ~is_cpu ~provenance ctx comp bindings spec : gated_compile =
     let scatter_packets = Sched.scatter_packets_enabled ~facts:(D.backend_facts ctx) in
     let candidate = match label with Some l -> l | None -> spec_label spec in
-    let duplicate = ref None in
-    let gate ~digest_after opts =
-      if Option.exists seen ~f:(fun seen -> Hash_set.mem seen digest_after) then (
-        duplicate := Some digest_after;
-        (* Unwinds out of the backend's compile before codegen; the [duplicate] cell, not this
-           cause, is what the result reports. *)
-        raise
-          (Outcome.Cause_at
-             ( Outcome.Transform,
-               Outcome.Not_dispatched { origin = "dedup"; detail = candidate ^ " is a duplicate" }
-             )));
-      if not (dispatchable ~is_gpu opts) then (
-        Option.iter seen ~f:(fun seen -> Hash_set.add seen digest_after);
-        raise
-          (Outcome.Cause_at
-             ( Outcome.Transform,
-               Outcome.Not_dispatched
-                 {
-                   origin = not_dispatched_origin provenance;
-                   detail =
-                     Printf.sprintf
-                       "%s binds no hardware dimension (gh-ocannl-532), refused before codegen \
-                        (digest %s)"
-                       candidate (dshort digest_after);
-                 } )))
-    in
     let accum_prec = (D.codegen_capabilities ctx).Ir.Backend_intf.accum_prec in
-    let rebase (fresh : LL.optimized) =
-      {
-        base_opt with
-        (* Record copies, not a table copy sharing [traced_array]s: the schedule writes through this
-           store, and no candidate's writes may reach the base or a sibling (gh-ocannl-1526). *)
-        LL.traced_store = LL.copy_traced_store base_opt.LL.traced_store;
-        LL.optimize_ctx = fresh.LL.optimize_ctx;
-      }
-    in
-    let preset_sched ?block_size ?(config_thresholds = false) opt =
-      segment_preset ?block_size
-        ~presets:(if config_thresholds then `Config else `Search)
-        ~is_gpu ~is_cpu ~limits opt
-    in
-    let captured = ref None in
     (* gh-ocannl-1560: under [autotune_strict_replay], a searched candidate's compile-fork
        placements as its transform received them, for {!strict_replay_refusal}. *)
     let strict_replay =
@@ -6993,7 +7858,10 @@ module Make (D : Driver) = struct
       | Outcome.Candidate -> strict_replay_enabled ()
       | Outcome.Cache_replay | Outcome.Advisory | Outcome.User_schedule -> false
     in
-    let pristine = ref None in
+    let { ct_transform; ct_duplicate; ct_captured; ct_pristine } =
+      candidate_transform ?seen ~on_privatize_drops ~static_indices ~base_opt ~canon ~limits
+        ~scatter_packets ~accum_prec ~is_gpu ~is_cpu ~provenance ~strict_replay ~candidate spec
+    in
     (* The candidate's three stages. Its lowering is a private copy of the search's one ([lowering],
        gh-ocannl-1526), or a lowering of its own for a compile into a lineage the search did not
        lower for. [keep_code] sees the code before its link: a caller that links it again later
@@ -7015,169 +7883,18 @@ module Make (D : Driver) = struct
               keep_code code;
               D.link_outcome ~provenance ~candidate code)
     in
-    let compile_ctx () =
-      match spec with
-      | Whole flavor ->
-          let transform fresh =
-            let opt = rebase fresh in
-            let sched, saved, registry =
-              match flavor with
-              | W_saved (saved, _) ->
-                  let sched, registry = SC.of_saved canon saved in
-                  (sched, saved, registry)
-              | W_preset { block_size } ->
-                  let sched = preset_sched ?block_size opt in
-                  let saved, registry = SC.to_saved (SC.base_registry canon) sched in
-                  (sched, saved, registry)
-              | W_sketch p ->
-                  let sched = sketch_schedule ~accum_prec ~p opt in
-                  let saved, registry = SC.to_saved (SC.base_registry canon) sched in
-                  (sched, saved, registry)
-            in
-            let opt' = Sched.apply_classified ~static_indices sched opt in
-            let digest_after = SC.digest (SC.canonicalize ~static_indices opt') in
-            captured :=
-              Some
-                ( Whole_saved saved,
-                  [ { u_segment = None; u_saved = saved; u_registry = registry; u_opt = opt' } ],
-                  [ opt' ],
-                  digest_after );
-            gate ~digest_after [ opt' ];
-            [ opt' ]
-          in
-          staged transform
-      | Fiss flavor ->
-          let transforms fresh =
-            if strict_replay then pristine := Some (LL.copy_optimize_ctx fresh.LL.optimize_ctx);
-            let opt = rebase fresh in
-            (* The split-reduce prelude (gh-ocannl-484 task 3) applies whole-routine BEFORE fission:
-               the partials edge it mints is what fission cuts at, giving the two passes separate
-               kernels and the event-chain synchronization the combine needs. *)
-            let split_prelude = function
-              | [] -> ([], [])
-              | sites ->
-                  let sched = split_reduce_prelude sites in
-                  let saved, _ = SC.to_saved (SC.base_registry canon) sched in
-                  (sched, saved)
-            in
-            let prelude, prelude_saved =
-              match flavor with
-              | F_preset _ | F_saved _ | F_sketch _ -> ([], [])
-              | F_split { sites; staff } -> split_prelude (sites @ staff)
-              | F_seeded plan | F_swap { plan; _ } | F_resplit { plan; _ } ->
-                  split_prelude plan.sp_split
-              | F_split_saved (psaved, _, _) ->
-                  let sched, _ = SC.of_saved canon psaved in
-                  (sched, psaved)
-            in
-            let opt = apply_before_fission ~static_indices prelude opt in
-            (* A replay cuts where its saved segments say ({!saved_fission_replay}); the sketch
-               candidates replay the segmentation their seeds were enumerated under the same way
-               ({!sketch_replay}). Neither the [arity_cuts] (finer) segmentation (gh-ocannl-574) nor
-               the zero fold (gh-ocannl-1175) reaches a replay: the sketches' recorded segmentation
-               was enumerated under both, and carries them as data. The preset flavors keep the
-               untuned pipeline's coarse cuts and separate zero, with the default pipeline's
-               placements (statement-crossing [Local]s promoted on GPU). *)
-            let segmentation, tuples =
-              match flavor with
-              | F_seeded plan ->
-                  (* The untuned compile's own replay, so the candidate is the step it ships, its
-                     fallback to the default segments included. *)
-                  let segmented, applied =
-                    seeded_replay ~scatter_packets ~limits ~accum_prec
-                      ~admit_narrow:plan.sp_admit_narrow ~static_indices plan.sp_segments opt
-                  in
-                  if Option.is_some plan.sp_segments && not applied then
-                    logf "%s: the plan's segments did not apply; compiled the default segments"
-                      candidate;
-                  segmented
-              | F_swap { plan; entries; staff } ->
-                  (* gh-ocannl-1664: the same replay of the swapped plan, without its fallback: a
-                     swap that does not apply is this single's decline. *)
-                  fst
-                    (seeded_replay ~fallback:false ~scatter_packets ~limits ~accum_prec
-                       ~admit_narrow:plan.sp_admit_narrow ~static_indices
-                       (seeded_swap plan (entries @ staff)).sp_segments opt)
-              | F_resplit { plan; _ } ->
-                  (* gh-ocannl-1697: the re-derived plan's replay, likewise without the fallback. *)
-                  fst
-                    (seeded_replay ~fallback:false ~scatter_packets ~limits ~accum_prec
-                       ~admit_narrow:plan.sp_admit_narrow ~static_indices plan.sp_segments opt)
-              | F_preset { block_size; privatize; config_thresholds } ->
-                  let preset seg =
-                    let sched = preset_sched ?block_size ~config_thresholds seg in
-                    if privatize then (
-                      (* gh-ocannl-1438: what the extension dropped reaches the search's report. *)
-                      let sched, drops =
-                        privatize_extension ~accum_prec ~static_indices sched seg
-                      in
-                      on_privatize_drops drops;
-                      sched)
-                    else sched
-                  in
-                  tuner_fission ~scatter_packets ~is_gpu ~limits ~preset ~static_indices opt
-              | F_split _ ->
-                  tuner_fission ~scatter_packets ~is_gpu ~limits
-                    ~preset:(fun seg -> preset_sched seg)
-                    ~static_indices opt
-              | F_sketch { plan; entries; staff; _ } ->
-                  let plan, schedule =
-                    sketch_replay ~static_indices
-                      ~sketch:(fun p seg -> sketch_schedule ~accum_prec ~p seg)
-                      plan (entries @ staff)
-                  in
-                  tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
-                    ~preset:(fun seg -> preset_sched seg)
-                    ~static_indices opt
-              | F_saved (saved, _) | F_split_saved (_, saved, _) ->
-                  let plan, schedule = saved_fission_replay ~static_indices saved in
-                  tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
-                    ~preset:(fun _ -> [])
-                    ~static_indices opt
-            in
-            let saved_with_registries = SC.save_segments ~static_indices segmentation tuples in
-            let posts = List.map tuples ~f:(fun (_, _, _, post) -> post) in
-            let units =
-              List.filter_mapi (List.zip_exn saved_with_registries posts)
-                ~f:(fun i ((s, registry), post) ->
-                  match Sched.segment_class s.SC.seg_kind with
-                  | `Zeros | `Solo -> None
-                  | `Normal ->
-                      Some
-                        {
-                          u_segment = Some i;
-                          u_saved = s.SC.seg_saved;
-                          u_registry = registry;
-                          u_opt = post;
-                        })
-            in
-            let digest_after =
-              String.concat ~sep:"+"
-                (List.map posts ~f:(fun post -> SC.digest (SC.canonicalize ~static_indices post)))
-            in
-            let segs = List.map saved_with_registries ~f:fst in
-            let form =
-              if List.is_empty prelude_saved then Fiss_saved segs
-              else Split_saved (prelude_saved, segs)
-            in
-            captured := Some (form, units, posts, digest_after);
-            gate ~digest_after posts;
-            posts
-          in
-          staged transforms
-    in
     (* The [Tile_mma] rendering census travels on the routine ([D.routine_mma], gh-ocannl-626):
        [D.compile_lowered_outcome] collects it around this candidate's kernel compiles, fissioned
        segments included, so no bracket is needed here and a candidate cannot be timed without
        it. *)
-    match compile_ctx () with
-    | Error _ when Option.is_some !duplicate -> Duplicate (Option.value_exn !duplicate)
+    match staged ct_transform with
+    | Error _ when Option.is_some !ct_duplicate -> Duplicate (Option.value_exn !ct_duplicate)
     | Error failure -> Failed failure
     | Ok (cctx, routine) -> (
-        match !captured with
+        match !ct_captured with
         | Some (form, units, all_opts, digest_after) -> (
             let refusal =
-              match !pristine with
+              match !ct_pristine with
               | Some pristine when strict_replay ->
                   strict_replay_refusal ~static_indices ~canon ~limits ~scatter_packets ~is_gpu
                     ~base_opt ~pristine form
@@ -7231,22 +7948,6 @@ module Make (D : Driver) = struct
      forms. *)
   let shipped_dispatchable ~is_gpu (c : compiled) =
     dispatchable ~is_gpu (match D.routine_segments c.routine with [] -> c.all_opts | segs -> segs)
-
-  (* Extend one unit of a compiled candidate with a menu action: a segment's unit extends that
-     segment alone, by position — a structurally identical segment elsewhere can differ in
-     placements and keeps its own schedule. *)
-  let extend_spec (elem : compiled) (u : unit_gen) (op : SC.saved_optop) : spec option =
-    let extend segs i =
-      List.mapi segs ~f:(fun j (s : SC.saved_segment) ->
-          if i = j then { s with seg_saved = u.u_saved @ [ op ] } else s)
-    in
-    let move mv_segment = { mv_parent = dshort elem.digest_after; mv_segment; mv_op = op } in
-    match (elem.form, u.u_segment) with
-    | Whole_saved _, None -> Some (Whole (W_saved (u.u_saved @ [ op ], Some (move None))))
-    | Fiss_saved segs, Some i -> Some (Fiss (F_saved (extend segs i, Some (move (Some i)))))
-    | Split_saved (prelude, segs), Some i ->
-        Some (Fiss (F_split_saved (prelude, extend segs i, Some (move (Some i)))))
-    | _ -> None
 
   (* The context's own target, which every entry point judges for unless a decision-only one is
      handed another ({!model_target}, gh-ocannl-1780). *)
@@ -7450,513 +8151,10 @@ module Make (D : Driver) = struct
          ~limits:target.mt_limits ~accum_prec:target.mt_capabilities.Ir.Backend_intf.accum_prec ctx
          comp bindings)
 
-  (* gh-ocannl-1780: [model_default]'s selection for one computation, up to the compile it hands
-     [sel_transforms] to, under [target] -- the context's own for [model_default], a stand-in's for
-     {!model_pick}. [None] where it ranks nothing (no envelope constants, or the default annotator
-     off). The selection itself runs in [sel_transforms], on whatever lowering it is handed; the
-     placement pre-search (config [model_default_placements]) has already run. *)
   let model_selection ?name ~target ctx comp bindings =
-    let facts = target.mt_facts in
-    let is_gpu = Ir.Backend_intf.binds_hardware_grid facts
-    and is_cpu = Ir.Backend_intf.renders_on_host_pool facts in
-    let limits = target.mt_limits in
-    let capabilities = target.mt_capabilities in
-    let accum_prec = capabilities.Ir.Backend_intf.accum_prec in
-    let static_indices = Idx.bound_symbols bindings in
-    let peak_flops, peak_memory_bandwidth = envelope ~limits in
-    if
-      (Option.is_none peak_flops && Option.is_none peak_memory_bandwidth)
-      || not (Sched.automatic_schedule_active ~facts)
-    then None
-    else
-      let choice = ref no_selection in
-      (* Whether the segments the compile actually received came from a model pick rather than the
-         default pipeline — the condition for the compile-level fallback below to have anywhere to
-         fall back to. *)
-      let applied_pick = ref false in
-      (* Counters and scoring helpers at [model_default] scope rather than per-compile: the
-         placement pre-search (config [model_default_placements]) scores hermetic lowerings before
-         any compile runs, and its work accumulates into the same reported totals as the in-compile
-         selection. *)
-      let n_scored = ref 0 and n_skipped = ref 0 and n_rejected = ref 0 and n_excluded = ref 0 in
-      (* Candidates rank by the ranking score (gh-ocannl-1253), which charges operand re-reads once
-         the working set leaves the cache — under [analyze]'s distinct-cell roofline an untiled
-         contraction scores at the family's floor and no sketch can win. The family search's bound
-         below stays [completion_floor]'s roofline: the ranking score is never below [analyze]'s, so
-         it is never below the bound, and fathoming stays sound. *)
-      let score opts =
-        match segments_ranking ~capabilities ~peak_flops ~peak_memory_bandwidth ~limits opts with
-        | Some (rank, _bound) ->
-            Int.incr n_scored;
-            Some rank
-        | None ->
-            Int.incr n_skipped;
-            None
-      in
-      (* The model must rank the best viable schedule, not crown an invalid argmin and fall all the
-         way back to default. The validator is typed, so only an expected schedule rejection is
-         excluded; compiler assertions and other failures still escape. *)
-      let score_valid opts =
-        match validate_segments_for_model ~fork_join:is_cpu ~limits opts with
-        | opts -> score opts
-        | exception Outcome.Cause_at _ ->
-            Int.incr n_rejected;
-            None
-      in
-      let seeding_here = lazy (model_seeding ~facts ~limits) in
-      (* gh-ocannl-1253, gh-ocannl-2506: the model keeps the untuned plan as the incumbent unless a
-         candidate strictly beats it. [seeds_untuned_default] (CUDA/HIP) adds sketch seeding;
-         [sinks_untuned_reductions] and [splits_untuned_reductions] (CUDA/HIP/Metal) sink and split
-         long reductions before mapping. *)
-      let untuned_here = lazy (model_untuned_plan ~facts ~limits) in
-      (* [model_admits] applies the numerics gate under [seeds_untuned_default] (CUDA/HIP
-         sketch-seeding). An unseeded Metal incumbent (sink/split only) keeps the same candidate
-         family as the plain preset. *)
-      let coalesced = model_ranks_coalesced ~limits in
-      let admits p = model_admits ~coalesced ~seeding:(Lazy.force seeding_here) p in
-      (* gh-ocannl-1477: under seeding, a walk's threshold is the seeded plan's own sketch on the
-         searched program, scored as its leaves are ({!model_seeded_anchors}), where it is below the
-         incumbent: a leaf that only ties the seeded geometry never displaces the seeded plan, while
-         one the score separates from it (a memory leg past the cache, say) still can. Placement
-         leaves reuse [select], so they are anchored too. Returns the walk's threshold on [prog] and
-         the anchor setting it: the lower of [incumbent] and the best-scoring of the seeded plan's
-         own sketches that apply to [prog] ([seeded], the plan's record for the units [prog]
-         covers). *)
-      let anchored ~seeded ~incumbent prog =
-        List.fold (model_seeded_anchors ~limits ~accum_prec ~static_indices ~seeded prog)
-          ~init:(incumbent, None) ~f:(fun ((threshold, best) as acc) (p, segs) ->
-            match score segs with
-            | Some a ->
-                logf
-                  "model_default: anchored at the seeded sketch %s (rank %.6f ms, incumbent %.6f \
-                   ms)"
-                  (sketch_params_label p) (a *. 1e3) (incumbent *. 1e3);
-                let best =
-                  match best with Some (_, b) when Float.(b <= a) -> best | _ -> Some (p, a)
-                in
-                (Float.min threshold a, best)
-            | None -> acc)
-      in
-      (* [model_family_search] with the default as incumbent, logging its ledger; under the
-         numerics-preserving restriction, a leaf outside it is excluded before it is scheduled.
-         Returns the first leaf strictly better than [incumbent] (exact ties broken by operand
-         loads, gh-ocannl-1254). *)
-      let tree_search ~incumbent base_opt =
-        (* Snapshot the caller-side counters so the log can split the driver's unscored leaves into
-           compiler rejections vs genuine no-coverage — st_unscored alone would misclassify
-           rejections as cost-model gaps in the phase-6 ledger. *)
-        let r0 = !n_rejected and k0 = !n_skipped and e0 = !n_excluded in
-        match
-          model_family_search
-            ~on_rejected:(fun () -> Int.incr n_rejected)
-            ~admit:admits
-            ~on_excluded:(fun () -> Int.incr n_excluded)
-            ~coalesced ~capabilities ~is_gpu ~is_cpu ~limits ~static_indices ~peak_flops
-            ~peak_memory_bandwidth ~score:score_valid ~incumbent base_opt
-        with
-        | None -> None
-        | Some (best, stats, fb) ->
-            logf
-              "model_default: family search: %d expanded, %d scored, %d unscored (%d rejected, %d \
-               without coverage, %d not numerics-preserving), %d fathomed (bound %s), %d refuted, \
-               %d excluded"
-              stats.Sspace.st_expanded stats.Sspace.st_scored stats.Sspace.st_unscored
-              (!n_rejected - r0) (!n_skipped - k0) (!n_excluded - e0) stats.Sspace.st_fathomed
-              (match fb with Some b -> Printf.sprintf "%.6f ms" (b *. 1e3) | None -> "n/a")
-              stats.Sspace.st_refuted stats.Sspace.st_excluded;
-            Some best
-      in
-      (* A per-segment substitution, as [tune]'s [F_sketch] candidates apply one: [plan] replayed,
-         each keyed segment found by position (gh-ocannl-1243), the others on their kind's
-         CONFIGURED preset (gh-ocannl-1512) -- what the incumbent ships, not the search's
-         [min_parallel:1] one its segments were ranked against ({!model_segments}). The model times
-         nothing: on GPU the search's preset can give a small segment a lane reduction, which
-         reorders its sums, where the configured one keeps it serial -- under seeding, a result the
-         seeded plan would not compute; on cc it would fan a tiny segment out over the pool, an
-         overhead the score does not see. So a pick labeled [F_sketch[...]] is the search's
-         candidate of that label up to the presets of the segments it leaves unsketched; the
-         substituted pipeline is scored whole and must still strictly beat the incumbent. *)
-      let preset = segment_preset ~presets:`Config ~is_gpu ~is_cpu ~limits in
-      let apply_fiss ~plan ~entries opt =
-        let plan, schedule =
-          sketch_replay ~static_indices
-            ~sketch:(fun p seg -> sketch_schedule ~accum_prec ~p seg)
-            plan entries
-        in
-        List.map
-          (snd
-             (tuner_fission_replay
-                ~scatter_packets:(Sched.scatter_packets_enabled ~facts)
-                ~is_gpu ~limits ~plan ~schedule ~preset ~static_indices opt))
-          ~f:(fun (_, _, _, post) -> post)
-      in
-      (* Whether the applied seeded plan differs from the default pipeline, as [seeded_default]
-         judges it: a plan that seeds, splits and sinks nothing IS the default pipeline, so a
-         compilation failure of it is the default's and is not retried. *)
-      let seeded_changed = ref false in
-      (* The untuned plan's split prelude (gated by [splits_untuned_reductions], gh-ocannl-1325,
-         gh-ocannl-2506); the program itself where the model does not start from an untuned plan
-         with splits. On a hermetic copy for scoring; in place for the pick's application, as the
-         [`Seeded] action's [seeded_apply] splits the compile's own lowering: a pick applied to a
-         copy registers the nodes its transforms create (a fissioned segment's promoted locals) in
-         the copy's placements, not the compiling context's, and the compile then fails on an
-         undecided node (gh-ocannl-1477's fissioned chain, on HIP). *)
-      let prelude ?hermetic opt =
-        model_split_prelude ?hermetic ~facts ~static_indices ~untuned:(Lazy.force untuned_here) opt
-      in
-      (* The model-argmin pipeline choice for one lowering — label, roofline score (seconds), and
-         the action reproducing it. Shared between the in-compile transform seam and the placement
-         pre-search's leaf scoring (hermetic lowerings of decided placement vectors). *)
-      let select (opt : LL.optimized) =
-        try
-          (* The incumbent: both the anchor candidate and the fallback. *)
-          let incumbent_label, incumbent_action, incumbent_scratch, incumbent_choice =
-            model_incumbent ~capabilities ~facts ~limits ~static_indices
-              ~untuned:(Lazy.force untuned_here) opt
-          in
-          (* gh-ocannl-1477: what the incumbent plan seeded, by first unit. *)
-          let seeded_record = incumbent_choice.sd_seeded in
-          let default_score = score incumbent_scratch in
-          (* The candidates compete on the program the seeded plan starts from, its split prelude
-             included, so a winner keeps the reductions the untuned compile splits. *)
-          let base = prelude opt in
-          match default_score with
-          | None ->
-              (* No coverage of the incumbent itself: nothing to honestly compare against. *)
-              (incumbent_label, None, incumbent_action)
-          | Some ds -> (
-              (* Whole-routine sketch candidates. A candidate without coverage is skipped — it is
-                 never picked over the default without a measured run ({!tune} covers that). *)
-              log_seeding ~capabilities ~where:"model_default whole-routine" ~is_gpu ~is_cpu ~limits
-                base;
-              (* The claiming family's tree (matmul or conv), twins included, searched with the
-                 default as incumbent. *)
-              let whole_best =
-                Option.join
-                  (tree_search
-                     ~incumbent:
-                       (fst (anchored ~seeded:(List.map seeded_record ~f:snd) ~incumbent:ds base))
-                     base)
-              in
-              let contenders =
-                match whole_best with
-                | Some (p, sc) -> [ (spec_label (Whole (W_sketch p)), sc, `Whole p) ]
-                | None -> []
-              in
-              (* Per-segment sketch substitution when the search's segmentation splits the routine
-                 or exposes a new lowering (a covering GPU zero companion) for sketching
-                 ({!model_segments}, gh-ocannl-1512). Mirrors [tune]'s [F_sketch] flavor: the
-                 derived segmentation replayed, keyed segments found in it by position
-                 (gh-ocannl-1243), a digest mismatch degrading to the configured preset. *)
-              let fiss =
-                match
-                  model_segments
-                    ~scatter_packets:(Sched.scatter_packets_enabled ~facts)
-                    ~is_gpu ~is_cpu ~limits ~static_indices base
-                with
-                | exception Outcome.Cause_at _ ->
-                    Int.incr n_rejected;
-                    None
-                | None -> None
-                | Some (plan, keyed) -> (
-                    let decided =
-                      List.filter_map keyed ~f:(fun (key, pre, post) ->
-                          match score [ post ] with
-                          | None -> None
-                          | Some bs -> (
-                              log_seeding ~capabilities
-                                ~where:("model_default segment " ^ seg_key_tag key)
-                                ~is_gpu ~is_cpu ~limits pre;
-                              (* gh-ocannl-1687: the segment under its configured preset -- what the
-                                 substitution ships if it leaves the segment unsketched -- scored
-                                 beside the search's. A sketch enters only by strictly beating the
-                                 lower of the two; where the configured one has no score, the
-                                 segment forms no strict entry: an unpriced alternative must not
-                                 lower the bar. *)
-                              let configured =
-                                Option.bind
-                                  (configured_segment ~is_gpu ~is_cpu ~limits ~static_indices pre)
-                                  ~f:(fun c -> score [ c ])
-                              in
-                              Option.iter configured ~f:(fun cs ->
-                                  if Float.(cs < bs) then
-                                    logf
-                                      "model_default: segment %s priced at its configured preset \
-                                       (%.6f ms, search preset %.6f ms)"
-                                      (seg_key_tag key) (cs *. 1e3) (bs *. 1e3));
-                              (* The segment's family tree searched with that price as incumbent,
-                                 anchored at the seeded plan's own sketch on the segment under
-                                 seeding (gh-ocannl-1477). *)
-                              let threshold, anchor =
-                                anchored
-                                  ~seeded:(seeded_record_for_key ~plan ~record:seeded_record key)
-                                  ~incumbent:
-                                    (Option.value_map configured ~default:bs ~f:(Float.min bs))
-                                  pre
-                              in
-                              let strict =
-                                match configured with
-                                | None -> None
-                                | Some _ -> Option.join (tree_search ~incumbent:threshold pre)
-                              in
-                              match strict with
-                              | Some (p, _s) -> Some (`Strict (key, p))
-                              | None -> Option.map anchor ~f:(fun (p, _) -> `Anchor (key, p))))
-                    in
-                    (* A substitution only where some segment strictly improves on its anchor; every
-                       other segment the seeded plan seeds keeps its seeded sketch (round 1 of
-                       staging#1332), so the contender is the seeded plan with strict improvements,
-                       not those improvements over default presets. *)
-                    let entries =
-                      if List.exists decided ~f:(function `Strict _ -> true | `Anchor _ -> false)
-                      then List.map decided ~f:(function `Strict e | `Anchor e -> e)
-                      else []
-                    in
-                    if List.is_empty entries then None
-                    else
-                      (* Score the substituted pipeline whole, so it competes on the same footing as
-                         the other candidates. *)
-                      match apply_fiss ~plan ~entries (LL.hermetic_copy base) with
-                      | exception Outcome.Cause_at _ ->
-                          Int.incr n_rejected;
-                          None
-                      | posts -> Option.map (score_valid posts) ~f:(fun s -> (plan, entries, s)))
-              in
-              let contenders =
-                contenders
-                @
-                match fiss with
-                | Some (plan, entries, s) ->
-                    [
-                      ( spec_label (Fiss (F_sketch { plan; entries; staff = []; fine = false })),
-                        s,
-                        `Fiss (plan, entries) );
-                    ]
-                | None -> []
-              in
-              (* Argmin with ties to the default: the model only displaces the honest default on a
-                 strict improvement. *)
-              let best =
-                List.min_elt contenders ~compare:(fun (_, a, _) (_, b, _) -> Float.compare a b)
-              in
-              match best with
-              | Some (lbl, s, act) when Float.(s < ds) -> (lbl, Some s, act)
-              | _ -> (incumbent_label, Some ds, incumbent_action))
-        with Outcome.Cause_at (_, cause) ->
-          logf "model_default: scoring declined (%s); using the default pipeline"
-            (Outcome.detail_of_cause cause);
-          ("default", None, `Default)
-      in
-      let transforms (opt : LL.optimized) : LL.optimized list =
-        let default_segs () = Sched.maybe_default_schedules ~facts ~limits ~static_indices opt in
-        let label, model_s, action = select opt in
-        choice :=
-          {
-            mc_label = label;
-            mc_model_ms = None;
-            mc_rank_ms = Option.map model_s ~f:(fun s -> s *. 1e3);
-            mc_scored = !n_scored;
-            mc_skipped = !n_skipped;
-            mc_rejected = !n_rejected;
-            mc_excluded = !n_excluded;
-            mc_placement_rank_ms = None;
-          };
-        let apply_action () =
-          (* Schedule application uses the typed seam. Backend validation is deliberately left to
-             [compile_advisory], which now receives its classified cause directly from codegen. *)
-          match action with
-          | `Default -> default_segs ()
-          | `Seeded seeding ->
-              seeded_changed := false;
-              validate_segments_for_model ~fork_join:is_cpu ~limits
-                (seeded_apply
-                   ~on_choice:(fun c -> seeded_changed := seeded_choice_changed c)
-                   ~capabilities ~facts ~limits ~accum_prec ~static_indices ~seeding opt)
-          | `Whole p ->
-              let opt = prelude ~hermetic:false opt in
-              validate_segments_for_model ~fork_join:is_cpu ~limits
-                [ Sched.apply_classified ~static_indices (sketch_schedule ~accum_prec ~p opt) opt ]
-          | `Fiss (plan, entries) ->
-              let opt = prelude ~hermetic:false opt in
-              validate_segments_for_model ~fork_join:is_cpu ~limits (apply_fiss ~plan ~entries opt)
-        in
-        match apply_action () with
-        | segs ->
-            (* The lower bound of what is applied, beside the rank the pick minimized. *)
-            (if Option.is_some model_s then
-               let bound =
-                 summaries_roofline ~peak_flops ~peak_memory_bandwidth
-                   (List.map segs ~f:(fun o -> CM.analyze o.LL.llc))
-               in
-               choice :=
-                 {
-                   !choice with
-                   mc_model_ms = Option.map bound ~f:(fun s -> s *. 1e3);
-                   mc_rank_ms = Option.bind bound ~f:(fun _ -> !choice.mc_rank_ms);
-                 });
-            logf
-              "model_default: chose %s (rank %s; %d scored, %d without coverage, %d unbuildable, \
-               %d not numerics-preserving)"
-              label
-              (match model_s with Some s -> Printf.sprintf "%.6f ms" (s *. 1e3) | None -> "n/a")
-              !n_scored !n_skipped !n_rejected !n_excluded;
-            (applied_pick :=
-               match action with
-               | `Default -> false
-               | `Seeded _ -> !seeded_changed
-               | `Whole _ | `Fiss _ -> true);
-            segs
-        | exception Outcome.Cause_at (_, cause) ->
-            logf
-              "model_default: winner %s FAILED to apply or validate (%s); using the default \
-               pipeline"
-              label (Outcome.detail_of_cause cause);
-            choice :=
-              {
-                no_selection with
-                mc_scored = !n_scored;
-                mc_skipped = !n_skipped;
-                mc_rejected = !n_rejected;
-                mc_excluded = !n_excluded;
-              };
-            applied_pick := false;
-            default_segs ()
-      in
-      let on_fallback exn =
-        logf "model_default: compiling the pick %s FAILED (%s); recompiling the default pipeline"
-          !choice.mc_label (Exn.to_string exn);
-        choice := { !choice with mc_label = "default"; mc_model_ms = None; mc_rank_ms = None }
-      in
-      (* gh-ocannl-514, the placement levels of the untuned regime (config
-         [model_default_placements] = N > 0): before the compile, branch-and-bound over the top-N
-         ranked flip candidates of the decision surface — one node per level, kept at its default
-         reading or flipped to one of its alternatives, the all-keep leaf visited first so the
-         default placements' own selection score is the running incumbent (ties stay with the
-         default placements), [select] pricing each leaf's hermetic lowering in the form the compile
-         would hand it ([selection_input], gh-ocannl-1878: the leaf's fission is the one that
-         ships), and the partial-vector roofline floor ([placement_surface.ps_floor_ms], monotone in
-         the committed materializations) fathoming subtrees that cannot beat it. The floor is read
-         off the unprepared lowering: it folds per-node access images, no statement order, so the
-         compile's preparation leaves it a bound. This is where the bound differentiates {e within}
-         the tree: the family levels' floor is schedule-invariant, the placement levels' is not
-         (phase 3). *)
-      let placement_budget = Utils.registered_int ~arg_name:"model_default_placements" in
-      let placement_pick, placement_rank_ms =
-        if placement_budget <= 0 then (None, None)
-        else
-          match
-            let surface = placement_surface ?name ~target ctx comp bindings in
-            (* The cut counts nodes (gh-ocannl-1017): a candidate is the whole node, so a level
-               always decides every reading it has. *)
-            let cands = List.take surface.ps_candidates placement_budget in
-            if List.is_empty cands then (None, None)
-            else
-              let level_name (fc : LL.flip_candidate) =
-                Printf.sprintf "placement#%d %s %s" fc.LL.fc_tn.Ir.Tnode.uid
-                  (Ir.Tnode.debug_name fc.LL.fc_tn)
-                  (String.concat ~sep:"/"
-                     (List.map fc.LL.fc_alternatives ~f:(fun fa ->
-                          LL.reading_to_string fa.LL.fa_flip)))
-              in
-              (* The placement levels commit to DATA like the family levels do (gh-ocannl-591): each
-                 child carries the candidate it decides and which way, so the bound below reads the
-                 path instead of finding the candidate back through the level name and the
-                 commitment back through the label. [level_name] is the display name only. A leaf is
-                 the vector of the flips taken, one per flipped node. *)
-              let rec build vector = function
-                | [] -> Sspace.Leaf (List.rev vector)
-                | (fc : LL.flip_candidate) :: rest ->
-                    (* One MULTIWAY level per node (gh-ocannl-616): its alternatives are mutually
-                       exclusive readings, so a level keeps the default or takes exactly one. *)
-                    Sspace.Choice
-                      {
-                        level = level_name fc;
-                        children =
-                          ((fc, `Keep), Sspace.Child (lazy (build vector rest)))
-                          :: List.map fc.LL.fc_alternatives ~f:(fun (fa : LL.flip_alternative) ->
-                              ( (fc, `Flip fa.LL.fa_flip),
-                                Sspace.Child
-                                  (lazy (build ((fc.LL.fc_tn, fa.LL.fa_flip) :: vector) rest)) ));
-                      }
-              in
-              let score vector =
-                match
-                  selection_input ?name ~readings:(LL.partition_readings vector) ~target ctx comp
-                    bindings
-                with
-                | opt_v ->
-                    let _lbl, s, _act = select opt_v in
-                    s
-                | exception Outcome.Cause_at _ -> None
-              in
-              let bound ~path _sub =
-                let mat =
-                  List.filter_map path ~f:(fun (_level, ((fc : LL.flip_candidate), commitment)) ->
-                      (* Certainly materialized below this node: a committed [`Materialize] flip, or
-                         a kept node whose default reading is [`Materialize] — the candidate's own
-                         field (gh-ocannl-1017), not an inference from which alternatives it offers.
-                         A level decides its whole node, so a kept level is the whole node kept. The
-                         other commitments (and every open level) contribute zero. *)
-                      match commitment with
-                      | `Flip `Materialize -> Some fc.LL.fc_tn
-                      | `Keep ->
-                          Option.some_if
-                            (LL.equal_reading fc.LL.fc_default `Materialize)
-                            fc.LL.fc_tn
-                      | `Flip (`Inline | `Footprint) -> None)
-                in
-                (* [ps_floor_ms] is milliseconds; [select]'s scores are roofline seconds. *)
-                Option.map (surface.ps_floor_ms ~materialized:mat) ~f:(fun ms -> ms /. 1e3)
-              in
-              let best, stats = Sspace.search ~bound ~score (build [] cands) in
-              logf
-                "model_default: placement search over %d level(s): %d expanded, %d scored, %d \
-                 unscored, %d fathomed"
-                (List.length cands) stats.Sspace.st_expanded stats.Sspace.st_scored
-                stats.Sspace.st_unscored stats.Sspace.st_fathomed;
-              match best with
-              | Some (vector, s) when not (List.is_empty vector) ->
-                  let mat, inl, fp = LL.partition_readings vector in
-                  let names tns =
-                    String.concat ~sep:","
-                      (List.map tns ~f:Ir.Tnode.debug_name
-                       [@message_only "names the placement pick in the logf line below"])
-                  in
-                  logf
-                    "model_default: placement pick: materialize [%s], inline [%s], footprint [%s] \
-                     (model %.6f ms)"
-                    (names mat) (names inl) (names fp) (s *. 1e3);
-                  (Some (mat, inl, fp), Some (s *. 1e3))
-              | Some (_, s) -> (None, Some (s *. 1e3))
-              | None -> (None, None)
-          with
-          | pick -> pick
-          | exception Outcome.Cause_at (_, cause) ->
-              logf
-                "model_default: placement search declined (%s); selecting from the default \
-                 placements"
-                (Outcome.detail_of_cause cause);
-              (None, None)
-      in
-      Some
-        {
-          sel_transforms = transforms;
-          sel_choice = choice;
-          sel_applied_pick = applied_pick;
-          sel_on_fallback = on_fallback;
-          sel_placement_pick = placement_pick;
-          sel_placement_rank_ms = placement_rank_ms;
-        }
-
-  (* The label a placement pick prefixes the in-compile selection's with: that selection only names
-     the pipeline it chose under those placements. *)
-  let placements_label (mat, inl, fp) label =
-    let names tns =
-      String.concat ~sep:","
-        (List.map tns ~f:Ir.Tnode.debug_name
-         [@message_only "spells the placements in the choice's report label"])
-    in
-    Printf.sprintf "placements[mat:%s inl:%s fp:%s] %s" (names mat) (names inl) (names fp) label
+    model_selection_of ~target ~static_indices:(Idx.bound_symbols bindings)
+      ~placement_surface:(fun () -> placement_surface ?name ~target ctx comp bindings)
+      ~selection_input:(fun ~readings -> selection_input ?name ~readings ~target ctx comp bindings)
 
   let model_default ?name ?report ctx comp bindings =
     let emit r = Option.iter report ~f:(fun f -> f r) in
@@ -8051,204 +8249,9 @@ module Make (D : Driver) = struct
 
   let model_explain ?name ?(coalesced = false) ?target ctx comp bindings =
     let target = match target with Some t -> t | None -> model_target_of ctx in
-    let facts = target.mt_facts in
-    let is_gpu = Ir.Backend_intf.binds_hardware_grid facts
-    and is_cpu = Ir.Backend_intf.renders_on_host_pool facts in
-    let limits = target.mt_limits in
-    let caps = target.mt_capabilities in
-    let accum_prec = caps.Ir.Backend_intf.accum_prec in
     let static_indices = Idx.bound_symbols bindings in
-    let peak_flops, peak_memory_bandwidth = envelope ~limits in
-    let opt = selection_input ?name ~target ctx comp bindings in
-    let ms = Option.map ~f:(fun s -> s *. 1e3) in
-    let explain ?(ex_admitted = true) ?(ex_anchor = false) segs =
-      let ex_operand_loads =
-        CM.combine_load_counts (List.map segs ~f:(model_operand_loads ~capabilities:caps))
-      in
-      match
-        segments_legs ~capabilities:caps ~count_transactions:true ~peak_flops ~peak_memory_bandwidth
-          ~limits segs
-      with
-      | None ->
-          {
-            ex_kernels = None;
-            ex_floor_ms = None;
-            ex_rank_ms = None;
-            ex_compute_ms = None;
-            ex_memory_ms = None;
-            ex_spilled = None;
-            ex_fills = None;
-            ex_mma_work = None;
-            ex_device_gathers = None;
-            ex_operand_loads;
-            ex_admitted;
-            ex_anchor;
-          }
-      | Some (bound, legs) ->
-          (* A leg is present on every kernel or on none: its peak is one constant. *)
-          let total leg =
-            List.fold legs ~init:(Some 0.) ~f:(fun acc l -> Option.map2 acc (leg l) ~f:Float.( + ))
-          in
-          {
-            ex_floor_ms = Some (bound *. 1e3);
-            ex_rank_ms = Some (List.fold legs ~init:0. ~f:(fun acc l -> acc +. kernel_rank l) *. 1e3);
-            ex_compute_ms = ms (total (fun l -> l.kl_legs.CM.compute));
-            ex_memory_ms = ms (total (fun l -> l.kl_legs.CM.memory));
-            ex_spilled = Some (List.exists legs ~f:(fun l -> l.kl_spilled));
-            ex_fills = Some (List.map legs ~f:(fun l -> l.kl_fill));
-            ex_mma_work = Some (List.map legs ~f:(fun l -> l.kl_mma_work));
-            ex_device_gathers = Some (List.map legs ~f:(fun l -> l.kl_device_gathers));
-            ex_kernels =
-              Some
-                (List.map legs ~f:(fun l ->
-                     {
-                       ek_compute_ms = ms l.kl_legs.CM.compute;
-                       ek_memory_ms = ms l.kl_legs.CM.memory;
-                       ek_transactions = l.kl_transactions;
-                       ek_transactions_uncovered = l.kl_transactions_uncovered;
-                       ek_transactions_by_sector = l.kl_transactions_by_sector;
-                       ek_workgroup_bytes = l.kl_workgroup_bytes;
-                       ek_block_threads = l.kl_block_threads;
-                       ek_occupancy = l.kl_occupancy;
-                       ek_staged_bytes = l.kl_staged_bytes;
-                       ek_idle_bytes = l.kl_idle_bytes;
-                       ek_shared_loads = l.kl_shared_loads;
-                       ek_barriers = l.kl_barriers;
-                     }));
-            ex_operand_loads;
-            ex_admitted;
-            ex_anchor;
-          }
-    in
-    (* [model_default]'s early exits: without envelope constants, or with the default annotator off,
-       it ranks nothing and compiles the default pipeline. *)
-    if
-      (Option.is_none peak_flops && Option.is_none peak_memory_bandwidth)
-      || not (Sched.automatic_schedule_active ~facts)
-    then
-      {
-        x_routine =
-          [
-            ( "default",
-              explain
-                (Sched.maybe_default_schedules ~facts ~limits ~static_indices (LL.hermetic_copy opt))
-            );
-          ];
-        x_segments = [];
-      }
-    else
-      (* [model_default]'s incumbent and searched program, as it derives them. *)
-      let seeding = model_seeding ~facts ~limits in
-      let untuned = model_untuned_plan ~facts ~limits in
-      let incumbent_label, _, incumbent, record =
-        model_incumbent ~capabilities:caps ~facts ~limits ~static_indices ~untuned opt
-      in
-      let base = model_split_prelude ~facts ~static_indices ~untuned opt in
-      (* The sketch leaves [model_default]'s family search visits on [prog] (a whole routine or one
-         segment), in its visiting order. Exactly the leaves it can score: a schedule that fails to
-         apply, or whose scheduled form fails validation, is excluded from its ranking too. *)
-      let explain_leaves ~label ~admits prog leaves =
-        List.filter_map leaves ~f:(fun p ->
-            match
-              validate_segments_for_model ~fork_join:is_cpu ~limits
-                [
-                  Sched.apply_classified ~static_indices
-                    (sketch_schedule ~accum_prec ~p prog)
-                    (LL.hermetic_copy prog);
-                ]
-            with
-            | exception Outcome.Cause_at _ -> None
-            | segs -> Some (label p, explain ~ex_admitted:(admits p) segs))
-      in
-      let record = record.sd_seeded in
-      (* gh-ocannl-1278: the coalesced tuner branch's whole-routine leaves, listed on request to
-         check the score's ranking of them against timings, and always where [model_default] ranks
-         them (gh-ocannl-1600, {!model_ranks_coalesced}), so its pick is among the listed rows.
-         Admission here is conditional on ranking the coalesced branch. *)
-      let coalesced_explains ?(label = fun p -> spec_label (Whole (W_sketch p))) prog =
-        if not (coalesced || model_ranks_coalesced ~limits) then []
-        else
-          explain_leaves ~label
-            ~admits:(model_admits ~seeding ~coalesced:true)
-            prog
-            (coalesced_seed_params ~capabilities:caps ~is_gpu ~is_cpu ~limits prog)
-      in
-      (* gh-ocannl-1477 / gh-ocannl-2516: the leaf [model_default] anchors the walk on [prog] at --
-         the best-ranked of the seeded plan's own sketches there ({!model_seeded_anchors}, from
-         [seeded], the plan's record for the units [prog] covers) -- marked [ex_anchor] across the
-         combined uncoalesced and coalesced listings so a coalesced seeded anchor marks its existing
-         row in place rather than emitting a duplicate label; listed after the leaves only when
-         neither listing includes it. *)
-      let leaf_explains ~seeded ~label prog =
-        let leaves =
-          match sketch_family_tree ~capabilities:caps ~is_gpu ~is_cpu ~limits prog with
-          | Some tree ->
-              Sspace.leaves
-                (if Lazy.force geometry_lattice_enabled then lift_geometry_lattice tree else tree)
-          | None -> []
-        in
-        let listed =
-          explain_leaves ~label ~admits:(fun p -> model_admits ~seeding p) prog leaves
-          @ coalesced_explains ~label prog
-        in
-        let rank (_, ex) = Option.value ex.ex_rank_ms ~default:Float.infinity in
-        let anchors =
-          List.map (model_seeded_anchors ~limits ~accum_prec ~static_indices ~seeded prog)
-            ~f:(fun (p, segs) -> (label p, explain ~ex_anchor:true segs))
-        in
-        match
-          List.min_elt
-            (List.filter anchors ~f:(fun (_, ex) -> Option.is_some ex.ex_rank_ms))
-            ~compare:(fun a b -> Float.compare (rank a) (rank b))
-        with
-        | None -> listed
-        | Some ((anchor, _) as row) ->
-            if List.exists listed ~f:(fun (l, _) -> String.equal l anchor) then
-              List.map listed ~f:(fun (l, ex) ->
-                  if String.equal l anchor then (l, { ex with ex_anchor = true }) else (l, ex))
-            else listed @ [ row ]
-      in
-      (* gh-ocannl-1438: [model_default]'s per-segment substitution, as it derives it
-         ({!model_segments}: the search's fold-zeros segmentation of the searched program, when it
-         splits the routine or exposes a changed lowering, gh-ocannl-1512) -- one entry per keyed
-         segment: the segment under the search's preset, then the sketch leaves it searches there,
-         and the segment under the configured preset; its sketches must strictly beat the lower of
-         the two presets (gh-ocannl-1687). *)
-      let x_segments =
-        match
-          model_segments
-            ~scatter_packets:(Sched.scatter_packets_enabled ~facts)
-            ~is_gpu ~is_cpu ~limits ~static_indices base
-        with
-        | exception Outcome.Cause_at _ -> []
-        | None -> []
-        | Some (plan, keyed) ->
-            List.map keyed ~f:(fun (key, pre, post) ->
-                let tag = seg_key_tag key in
-                {
-                  xs_segment = tag;
-                  xs_candidates =
-                    ("preset", explain [ post ])
-                    :: leaf_explains
-                         ~seeded:(seeded_record_for_key ~plan ~record key)
-                         ~label:(fun p -> sketch_params_label p ^ " @" ^ tag)
-                         pre;
-                  (* gh-ocannl-1633: the segment under the configured preset -- what a substitution
-                     ships where it leaves the segment unsketched ([model_default]'s
-                     [apply_fiss]). *)
-                  xs_configured =
-                    Option.map (configured_segment ~is_gpu ~is_cpu ~limits ~static_indices pre)
-                      ~f:(fun configured -> explain [ configured ]);
-                })
-      in
-      {
-        x_routine =
-          (incumbent_label, explain incumbent)
-          :: leaf_explains ~seeded:(List.map record ~f:snd)
-               ~label:(fun p -> spec_label (Whole (W_sketch p)))
-               base;
-        x_segments;
-      }
+    model_explain_of ~coalesced ~target ~static_indices ~selection_input:(fun () ->
+        selection_input ?name ~target ctx comp bindings)
 
   let untuned_compile ?name ctx comp bindings =
     if Lazy.force model_default_enabled then model_default ?name ctx comp bindings
@@ -9402,12 +9405,8 @@ module Make (D : Driver) = struct
                     entry.SC.best_ms entry.SC.baseline_ms;
                   let hit_report =
                     {
+                      (census ()) with
                       outcome = Cache_replay;
-                      (* The entry's times are the storing search's, but the objective is this
-                         call's: since gh-ocannl-755 the objective is a cache-key component, so an
-                         entry under this key was measured under this objective. *)
-                      timing;
-                      candidates_timed = 0;
                       (* gh-ocannl-2797: the storing search's refusals by cause, not this call's
                          (which timed nothing): a pinned crown recorded with refused windows replays
                          with them, so [Train]'s placement store, flip twins and family
@@ -9416,78 +9415,22 @@ module Make (D : Driver) = struct
                          search without any stores. *)
                       timings_contended =
                         Option.value_map entry.SC.refusals ~default:0 ~f:(fun r -> r.SC.refused);
-                      timings_retried = 0;
                       timings_unbatched =
                         Option.value_map entry.SC.refusals ~default:0 ~f:(fun r -> r.SC.unbatched);
                       timings_unreadable =
                         Option.value_map entry.SC.refusals ~default:0 ~f:(fun r -> r.SC.unreadable);
-                      timings_dispersed = 0;
-                      timings_hopeless = 0;
-                      timings_retimed = 0;
                       timing_decisions = timing_decisions ();
-                      candidates_contended = 0;
-                      default_refused = false;
-                      (* No search ran and the base stage lowers only (gh-ocannl-1666). *)
-                      candidates_failed = 0;
-                      baseline_declined = false;
-                      (* Nothing is timed on a replay, the baseline included. *)
-                      baseline_refusal = None;
-                      declines = [];
-                      privatize_drops = [];
-                      cache_replay_refusal = None;
-                      rounds_run = 0;
-                      round_moves = [];
                       (* gh-ocannl-1725: facts about the crown, like [best_ms], so the replay
                          explains its own times as the storing search's report did; the finals'
                          window counts describe this call, which timed none. An entry older than the
                          record replays as finals that did not run. *)
                       finals =
                         Option.value_map entry.SC.finals ~default:[] ~f:(fun f -> f.SC.contenders);
-                      finals_timed = 0;
-                      finals_admitted = 0;
                       finals_outcome =
                         Option.value_map entry.SC.finals ~default:Finals_not_run ~f:(fun f ->
                             f.SC.outcome);
                       (* A fact about the crown, like [best_ms] (gh-ocannl-1409). *)
                       budget_cut = entry.SC.budget_cut;
-                      budget_s;
-                      call_budget_s;
-                      call_share_s;
-                      compiles = 0 (* Stamped by [emit_report]. *);
-                      replay_compiles = 0;
-                      beam_width;
-                      sketch_candidates = 0;
-                      epilogue_sketch_candidates = 0;
-                      fiss_sketch_candidates = 0;
-                      fiss_sketch_timed = 0;
-                      fiss_sketch_composite = `Ineligible;
-                      fiss_sketch_playoff_timed = 0;
-                      fiss_sketch_playoff_swaps = 0;
-                      fiss_sketch_playoff_finals = 0;
-                      fiss_sketch_playoff_finals_timed = 0;
-                      fiss_sketch_playoff_finals_admitted = 0;
-                      fiss_sketch_staffed_timed = 0;
-                      fiss_sketch_backdrop_fallbacks = 0;
-                      staffed_finals = 0;
-                      staffed_finals_timed = 0;
-                      staffed_finals_admitted = 0;
-                      seeded_single_candidates = 0;
-                      seeded_single_timed = 0;
-                      seeded_single_joins = 0;
-                      seeded_split_candidates = 0;
-                      seeded_split_timed = 0;
-                      seeded_split_joins = 0;
-                      seeded_hopeless = 0;
-                      split_reduce_candidates = 0;
-                      split_reduce_timed = 0;
-                      split_reduce_composite_eligible = false;
-                      split_reduce_composite_timed = false;
-                      mma_candidates = 0;
-                      fiss_mma_candidates = 0;
-                      mma_timed = 0;
-                      model_scored = 0;
-                      model_pruned = 0;
-                      bound_pruned = 0;
                       fissioned = is_fissioned c.form;
                       baseline_ms = entry.SC.baseline_ms;
                       default_ms =
@@ -9501,9 +9444,6 @@ module Make (D : Driver) = struct
                           when String.equal fp (Sched.default_schedule_fingerprint ~facts) ->
                             d
                         | _ -> None);
-                      (* Not stored: a measurement of one seed, read only next to the search that
-                         timed it. *)
-                      seeded_ms = None;
                       best_ms = entry.SC.best_ms;
                       best_label = spec_label spec;
                       best_tensorized = saved_is_tensorized (flat_schedule c.form);
@@ -9514,7 +9454,6 @@ module Make (D : Driver) = struct
                          candidate was ranked in this process, so the per-candidate list is empty,
                          like every counter here. *)
                       best_grid = Some (D.routine_grid c.routine);
-                      grid_serial_timed = [];
                       (* Nothing was timed in this process — [mma_timed = 0] like every other
                          COUNTER here, which describes this call. The TIMES describe the program,
                          and are replayed from the entry exactly as [best_ms] and [baseline_ms]
@@ -9527,7 +9466,6 @@ module Make (D : Driver) = struct
                       (* A time of the program, replayed with [best_ms] (gh-ocannl-1558). *)
                       best_spread = entry.SC.best_spread;
                       best_schedule = flat_schedule c.form;
-                      source_digest = base_digest;
                       (* Replayed for the same reason as [mma_best_ms]: a flip chain whose incumbent
                          replayed would otherwise have no timed record to abandon a hopeless flip
                          against (gh-ocannl-1110). Empty for entries older than the field, and when
@@ -9537,8 +9475,6 @@ module Make (D : Driver) = struct
                         (match entry.SC.best_steps with
                         | Some t when same_search_shape t.SC.search_shape -> t.SC.steps
                         | Some _ | None -> []);
-                      (* Filled in by [emit_report], like every report's. *)
-                      compile_cost = Ir.Compile_cost.empty;
                     }
                   in
                   (* gh-ocannl-1408: the replay above validated the entry -- a stale one goes on to
@@ -10142,11 +10078,11 @@ module Make (D : Driver) = struct
             Option.value_map !default_seed_digest ~default:false ~f:(Hash_set.mem contended_digests)
           in
           let partial_emitted = ref false in
-          (* The report of a search cut short, from the state it reached: a fatal failure's
-             ([emit_partial_and_raise]) and an abandonment's. *)
-          let partial_report outcome =
-            let summaries = decline_summaries declines in
-            let best_c, best_ms = !best_so_far in
+          (* The one search-report builder: fatal failures, abandonments, and completed searches
+             read the same state cells and differ only in their winner source ([!best_so_far] vs the
+             post-finals [best]) and [outcome]. Kept as a full literal so a new [report] field stops
+             the build here and in {!no_search_report}. *)
+          let report_of_state ~winner:(best_c, best_ms) outcome =
             {
               outcome;
               timing;
@@ -10164,7 +10100,7 @@ module Make (D : Driver) = struct
               candidates_failed = failed_count declines;
               baseline_declined = Option.is_some baseline_decline;
               baseline_refusal = !baseline_refusal;
-              declines = summaries;
+              declines = decline_summaries declines;
               privatize_drops = decline_summaries privatize_declines;
               cache_replay_refusal = !cache_replay_refusal;
               rounds_run = !rounds_run;
@@ -10234,6 +10170,7 @@ module Make (D : Driver) = struct
               compile_cost = Ir.Compile_cost.empty;
             }
           in
+          let partial_report outcome = report_of_state ~winner:!best_so_far outcome in
           let emit_partial_and_raise (fatal : Outcome.fatal) =
             (* Shadowing the projection of the same name would be gratuitous here: this is the
                failure being constructed, not one being read off a report. *)
@@ -12150,7 +12087,8 @@ module Make (D : Driver) = struct
                        to [menu], so they cost no legality check and leave no census record. *)
                     let differing =
                       match (round_expansion, head) with
-                      | Expand_differing, Some head when i > 0 -> segments_differing head elem
+                      | Expand_differing, Some head when i > 0 ->
+                          segments_differing head.form elem.form
                       | _ -> None
                     in
                     let expanded (u : unit_gen) =
@@ -12170,14 +12108,15 @@ module Make (D : Driver) = struct
                               true,
                               List.filter_map
                                 (menu ~admits ~is_cpu ~is_gpu ~limits ~registry:u.u_registry u.u_opt)
-                                ~f:(fun op -> extend_spec elem u op) )
+                                ~f:(fun op ->
+                                  extend_spec ~digest_after:elem.digest_after elem.form u op) )
                           else (u, false, []))
                     in
                     let entry =
                       {
                         entry_digest_tag = dshort elem.digest_after;
                         entry_segments_differing =
-                          Option.bind head ~f:(fun head -> segments_differing head elem);
+                          Option.bind head ~f:(fun head -> segments_differing head.form elem.form);
                         entry_units =
                           List.map per_unit ~f:(fun ((u : unit_gen), unit_expanded, c) ->
                               {
@@ -12221,8 +12160,9 @@ module Make (D : Driver) = struct
                             Printf.sprintf
                               "%s %.4f ms, %s units differing, %d of %d units expanded, %d move(s)"
                               (dshort elem.digest_after) ms
-                              (Option.value_map (units_differing head elem) ~default:"resegmented"
-                                 ~f:Int.to_string)
+                              (Option.value_map
+                                 (units_differing head.form elem.form)
+                                 ~default:"resegmented" ~f:Int.to_string)
                               n_units (List.length elem.units) (List.length c)))));
               (* Ranked like the seed pass, but in a SECOND accumulator, because a round's decision
                  compares its own best against the incumbent and, if it wins, replaces the beam
@@ -12565,99 +12505,13 @@ module Make (D : Driver) = struct
                | exception exn when not (process_fatal_exn exn) ->
                    logf "untuned-default control compile failed: %s" (Exn.to_string exn));
             let completed_report =
-              {
-                (* gh-ocannl-2310: the state says whether anything was timed, so a consumer never
-                   re-derives it from [best_label] or the counters -- which is what [outcome] exists
-                   to prevent (gh-ocannl-677). A search whose every candidate was refused (on a GPU
-                   backend, a single-output reduction gives its seeds no hardware dimension to bind)
-                   or whose every window was refused ships the untuned default below, untimed. *)
-                outcome = (if nothing_timed then Searched_untimed else Searched);
-                timing;
-                candidates_timed = !n_timed;
-                timings_contended = !n_timings_contended;
-                timings_retried = !n_timings_retried;
-                timings_unbatched = !n_timings_unbatched;
-                timings_unreadable = !n_timings_unreadable;
-                timings_dispersed = !n_timings_dispersed;
-                timings_hopeless = !n_timings_hopeless;
-                timings_retimed = !n_timings_retimed;
-                timing_decisions = timing_decisions ();
-                candidates_contended = candidates_contended ();
-                default_refused = default_refused ();
-                candidates_failed = failed_count declines;
-                baseline_declined = Option.is_some baseline_decline;
-                baseline_refusal = !baseline_refusal;
-                declines = decline_summaries declines;
-                privatize_drops = decline_summaries privatize_declines;
-                cache_replay_refusal = !cache_replay_refusal;
-                rounds_run = !rounds_run;
-                round_moves = List.rev !round_moves;
-                finals = !finals_record;
-                finals_timed = !n_finals_timed;
-                finals_admitted = !n_finals_admitted;
-                finals_outcome = !finals_outcome;
-                budget_cut = !budget_cut;
-                budget_s;
-                call_budget_s;
-                call_share_s;
-                compiles = 0 (* Stamped by [emit_report]. *);
-                replay_compiles = 0;
-                beam_width;
-                sketch_candidates = List.length sketch_params;
-                epilogue_sketch_candidates = List.count sketch_params ~f:(fun p -> p.sk_epilogue);
-                fiss_sketch_candidates = !n_fiss_sketch_candidates;
-                fiss_sketch_timed = !n_fiss_sketch_timed;
-                fiss_sketch_composite = !fs_composite;
-                fiss_sketch_playoff_timed = !n_playoff_timed;
-                fiss_sketch_playoff_swaps = !n_playoff_swaps;
-                fiss_sketch_playoff_finals = !n_playoff_finals;
-                fiss_sketch_playoff_finals_timed = !n_playoff_finals_timed;
-                fiss_sketch_playoff_finals_admitted = !n_playoff_finals_admitted;
-                fiss_sketch_staffed_timed = !n_staffed_timed;
-                fiss_sketch_backdrop_fallbacks = !n_backdrop_fallbacks;
-                staffed_finals = !n_staffed_finals;
-                staffed_finals_timed = !n_staffed_finals_timed;
-                staffed_finals_admitted = !n_staffed_finals_admitted;
-                seeded_single_candidates = !n_seeded_single_candidates;
-                seeded_single_timed = !n_seeded_single_timed;
-                seeded_single_joins = !n_seeded_single_joins;
-                seeded_split_candidates = !n_seeded_split_candidates;
-                seeded_split_timed = !n_seeded_split_timed;
-                seeded_split_joins = !n_seeded_split_joins;
-                seeded_hopeless = !n_seeded_hopeless;
-                split_reduce_candidates = List.length sr_specs;
-                split_reduce_timed = !n_sr_timed;
-                split_reduce_composite_eligible = !sr_composite_eligible;
-                split_reduce_composite_timed = !sr_composite_timed;
-                mma_candidates = !n_mma_proposed;
-                fiss_mma_candidates = !n_fiss_mma_proposed;
-                mma_timed = !n_mma_timed;
-                model_scored = !n_model_scored;
-                model_pruned = !n_model_pruned;
-                bound_pruned = !n_bound_pruned;
-                fissioned = Option.exists best_c ~f:(fun c -> is_fissioned c.form);
-                baseline_ms;
-                default_ms = default_ms ();
-                seeded_ms = seeded_ms ();
-                best_ms;
-                best_label = winner_label best_c;
-                best_tensorized = winner_tensorized best_c;
-                best_tensorization =
-                  Option.map best_c ~f:(fun c -> (mma_summary c).Ir.C_syntax.tensorization);
-                best_mma_statements = Option.value_map best_c ~default:0 ~f:mma_statements;
-                best_mma_scalar_fallbacks =
-                  Option.value_map best_c ~default:0 ~f:mma_scalar_fallbacks;
-                best_grid = Option.map best_c ~f:(fun c -> D.routine_grid c.routine);
-                grid_serial_timed = List.rev !grid_serial_timed;
-                mma_best_ms = !mma_best_ms;
-                best_spread = winner_spread best_c;
-                best_schedule =
-                  Option.value_map best_c ~default:[] ~f:(fun c -> flat_schedule c.form);
-                source_digest = base_digest;
-                best_steps = List.rev !best_steps;
-                (* Filled in by [emit_report], like every report's. *)
-                compile_cost = Ir.Compile_cost.empty;
-              }
+              (* gh-ocannl-2310: the state says whether anything was timed, so a consumer never
+                 re-derives it from [best_label] or the counters -- which is what [outcome] exists
+                 to prevent (gh-ocannl-677). A search whose every candidate was refused (on a GPU
+                 backend, a single-output reduction gives its seeds no hardware dimension to bind)
+                 or whose every window was refused ships the untuned default below, untimed. *)
+              report_of_state ~winner:(best_c, best_ms)
+                (if nothing_timed then Searched_untimed else Searched)
             in
             (* What ships, as the compile that produces it (gh-ocannl-1408). Every branch sweeps the
                candidates first, so a deferred call leaves nothing of its search resident. *)
