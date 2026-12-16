@@ -60,7 +60,10 @@ build_fixture() {
     printf '# the fixture config\ncommand tools/merge-build-check.sh\ninput *\ntimeout 60\n' \
       >"$R/.github/ship-pr-merge-build" &&
     for f in x.ml a.ml b.ml c.ml n.md r.txt s/t.sh o1.txt o2.txt; do printf '1\n2\n3\n4\n5\n6\n' >"$R/$f"; done &&
-    git -C "$R" init -q && git -C "$R" checkout -q -b main && commit init || return 1
+    # Disable auto-gc/maintenance in the fixture repo so an object hashing into objects/17/
+    # never auto-packs f1's loose commit before the missing-object leg removes it.
+    git -C "$R" init -q && git -C "$R" config gc.auto 0 && git -C "$R" config maintenance.auto false &&
+      git -C "$R" checkout -q -b main && commit init || return 1
   side f1 && last x.ml && commit f1 && git -C "$R" checkout -q main && first x.ml && commit main1 &&
     merge m1 f1 || return 1
   side f2 && last n.md && commit f2 && git -C "$R" checkout -q main && first n.md && commit main2 &&
