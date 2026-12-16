@@ -2024,12 +2024,13 @@ let time_calibrated_window ~batch ~depth ~singles ~repeats ~hopeless ~bounded ~t
   }
 
 (* Stage 4: assemble the decision metadata and timing-call trace record, deriving calibration
-   launches from singles plus completed probes. *)
-let assemble_timing_call ~phase ~tagged ~timing_phase ~timing ~state ~cal ~timed ~result ~host_load
-    ~setup_ms ~timed_ms =
+   launches from singles plus completed probes. Caller-owned metadata ([phase], [tagged],
+   [timing_phase], and any pre-calibration [setup_ms]) is filled by the caller before
+   publication. *)
+let assemble_timing_call ~timing ~state ~cal ~timed ~result ~host_load ~setup_ms ~timed_ms =
   let decision =
     {
-      phase;
+      phase = None;
       timing;
       depth = cal.cal_depth;
       cap = state.cs_queue_depth_cap;
@@ -2057,7 +2058,7 @@ let assemble_timing_call ~phase ~tagged ~timing_phase ~timing ~state ~cal ~timed
   in
   {
     decision;
-    tagged;
+    tagged = false;
     calibration_singles;
     calibration_launches;
     calibration_probes;
@@ -2065,17 +2066,23 @@ let assemble_timing_call ~phase ~tagged ~timing_phase ~timing ~state ~cal ~timed
     window = timed.tw_window;
     setup_ms;
     timed_ms;
-    timing_phase;
+    timing_phase = None;
   }
+
+let publish_timing_call ~on_call call =
+  on_call call;
+  Observer.notify timing_call_observer call
 
 (* The measurement proper, after the warmup: the calibration and the timed loop, with the device
    reduced to [batch depth], which dispatches [depth] launches back to back, synchronizes once and
    returns the wall in milliseconds. Separated from [time_routine] so a test can drive the whole
    policy -- which depth a call settles on, which window it times, how many launches each costs --
-   on an injected clock, with no device and no machine-dependent routine (gh-ocannl-1074). *)
+   on an injected clock, with no device and no machine-dependent routine (gh-ocannl-1074). Returns
+   the physical reading and its unnotified {!timing_call} record ([setup_ms] covering calibration
+   alone) so each caller fills its own metadata and publishes through {!publish_timing_call}. *)
 let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:ratio ~prior_depth
-    ~started ~tagged ~timing_phase ~on_retry ~on_call ~phase ~retry_contended ~dispersion ~timing
-    ~repeats ~queue_depth_cap ~batch =
+    ~on_retry ~retry_contended ~dispersion ~timing ~repeats ~queue_depth_cap ~batch =
+  let cal_started = Mtime_clock.counter () in
   (* The host-load reading the window's attribution starts from (gh-ocannl-1558): taken before
      calibration for a depth-1 window that resumes the singles; retaken inside
      [time_calibrated_window] for any fresh window. *)
@@ -2087,7 +2094,7 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
       ~bounded:(bounded_predicate ~window_bound_ms ~at_least_ms:queued_batch_ms ())
   in
   log_capped_depth_shortfall ~queue_depth_cap cal;
-  let setup_ms = Mtime.Span.to_float_ns (Mtime_clock.count started) /. 1e6
+  let setup_ms = Mtime.Span.to_float_ns (Mtime_clock.count cal_started) /. 1e6
   and decided = Mtime_clock.counter () in
   let timed =
     time_calibrated_window ~batch ~depth:cal.cal_depth ~singles:cal.cal_singles ~repeats
@@ -2102,20 +2109,20 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
   in
   let timed_ms = Mtime.Span.to_float_ns (Mtime_clock.count decided) /. 1e6 in
   let call =
-    assemble_timing_call ~phase ~tagged ~timing_phase ~timing ~state ~cal ~timed ~result ~host_load
-      ~setup_ms ~timed_ms
+    assemble_timing_call ~timing ~state ~cal ~timed ~result ~host_load ~setup_ms ~timed_ms
   in
-  on_call call;
-  Observer.notify timing_call_observer call;
-  result
+  (result, call)
 
 (* Exposed for tests with an injected clock: the per-call observers [time_routine] gives a search,
    timed from this call's own start, and the dispersion policy it picks by backend. *)
 let calibrate_and_time_with_retry_observer ~hopeless_against ~prior_depth ~on_retry ~on_call ~phase
     ~retry_contended ~dispersion ~timing ~repeats ~queue_depth_cap ~batch =
-  calibrate_and_time_from ~window_bound_ms:None ~hopeless_against ~hopeless_ratio ~prior_depth
-    ~started:(Mtime_clock.counter ()) ~tagged:false ~timing_phase:None ~on_retry ~on_call ~phase
-    ~retry_contended ~dispersion ~timing ~repeats ~queue_depth_cap ~batch
+  let result, call =
+    calibrate_and_time_from ~window_bound_ms:None ~hopeless_against ~hopeless_ratio ~prior_depth
+      ~on_retry ~retry_contended ~dispersion ~timing ~repeats ~queue_depth_cap ~batch
+  in
+  publish_timing_call ~on_call { call with decision = { call.decision with phase } };
+  result
 
 (* gh-ocannl-1556: raised by [time_routine] when its [stop] answers [true] -- before the warmup, or
    before a batch -- abandoning the call with nothing dispatched past the last synchronized
@@ -6779,16 +6786,28 @@ module Make (D : Driver) = struct
           Int.incr ordinal;
           wall
         in
+        let pre_calibration_ms = Mtime.Span.to_float_ns (Mtime_clock.count started) /. 1e6 in
+        let result, call =
+          calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio ~prior_depth
+            ~on_retry ~timing ~repeats
+            ~retry_contended:(retry_contended_window_for_backend (D.backend_facts cctx))
+            ~dispersion:(dispersion_policy_for_backend (D.backend_facts cctx))
+            ~queue_depth_cap:(queue_depth_cap_for_backend (D.backend_facts cctx))
+            ~batch
+        in
+        let call =
+          {
+            call with
+            decision = { call.decision with phase };
+            tagged = tag_failures;
+            timing_phase = !timing_phase;
+            setup_ms = pre_calibration_ms +. call.setup_ms;
+          }
+        in
+        publish_timing_call ~on_call call;
         (* The test scopes' verdict on the returned reading (above [apply_measurement_seam]); the
-           [on_call] record [calibrate_and_time_from] hands out stays physical. *)
-        scoped_window_contention
-          (calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio ~prior_depth
-             ~started ~tagged:tag_failures ~timing_phase:!timing_phase ~on_retry ~on_call ~phase
-             ~timing ~repeats
-             ~retry_contended:(retry_contended_window_for_backend (D.backend_facts cctx))
-             ~dispersion:(dispersion_policy_for_backend (D.backend_facts cctx))
-             ~queue_depth_cap:(queue_depth_cap_for_backend (D.backend_facts cctx))
-             ~batch))
+           [on_call] record published above stays physical. *)
+        scoped_window_contention result)
 
   type compiled = {
     form : form;
