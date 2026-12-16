@@ -272,12 +272,13 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
           match before_frame "Cc_backend.probe_openmp_provider" frames with
           | None -> false
           | Some [] -> true
-          | Some (frame :: _) ->
+          | Some (frame :: _ as inner) ->
               String.is_substring frame ~substring:"Cc_backend.probe_openmp_provider"
               || String.is_substring frame ~substring:"Stdio__Out_channel"
+              || String.is_substring frame ~substring:"Stdlib__In_channel"
               || String.is_substring frame ~substring:"Stdlib__Printf"
               || String.is_substring frame ~substring:"Stdlib__Filename"
-              || String.is_substring frame ~substring:"Stdlib__Digest"
+              || List.exists inner ~f:(fun f -> String.is_substring f ~substring:"Stdlib__Digest")
         in
         Sweep.fresh_case ~within
           ~uninterrupted:(fun outcome -> Result.is_ok outcome && !observed)
