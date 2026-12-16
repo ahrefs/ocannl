@@ -424,6 +424,22 @@ let is_bprop_root t =
 let remove_bprop_root t =
   Session.set backprop_roots (Map.remove (Session.get backprop_roots) t.value.id)
 
+exception Session_error of string * t option [@@deriving sexp]
+
+let session_error_printer = function
+  | Session_error (msg, None) -> Some msg
+  | Session_error (msg, Some m) ->
+      Some
+        ([%string "For #%{m.value.id#Int} %{Tn.debug_name m.value}: %{msg}"]
+        [@message_only "the exception printer's message"])
+  | _ -> None
+
+let discarded_message (tn : Tn.t) provenance =
+  [%string
+    "tensor node %{Tn.debug_name tn} was discarded by the rewind after %{provenance}; re-run its \
+     definition"]
+  [@message_only "the refusal its callers raise at once"]
+
 (** {2 Checkpoints and rewind (gh-ocannl-1301, gh-ocannl-903)}
 
     A checkpoint snapshots the open frontier ({!Shape.Checkpoint} holds the shape-inference half):
@@ -636,6 +652,172 @@ let with_unchanged_roots ~f =
   Exn.protectx ~f ~finally ()
 [@@alert "-session_boundary"]
 
+let install_validity_check () =
+  Tn.set_validity_check
+    (if Weak_discards.length (discarded_nodes ()) = 0 then None
+     else
+       Some
+         (fun tn ->
+           Option.iter (discarded_by tn) ~f:(fun provenance ->
+               raise @@ Session_error (discarded_message tn provenance, None))))
+
+(* The end of an id-neutral window, whose every node a rewind discarded: those nodes are reported
+   under the window's provenance. *)
+let end_id_neutral_window ~label =
+  List.iter !window_discarded_nodes ~f:(fun (tn : Tn.t) ->
+      Weak_discards.replace (discarded_nodes ()) tn label);
+  window_discarded_nodes := [];
+  install_validity_check ()
+
+(* Restores the graph half of [ck] and the shape-inference half, discarding what the window
+   allocated. The caller has validated [ck]. [omit] skips one restore category: negative controls
+   only ([For_testing.rewind_omitting]). A session boundary -- the rewind: it restores the
+   checkpoint and clears the taint. *)
+let restore_checkpoint ?omit ~provenance ck =
+  let skip c = Option.exists omit ~f:(String.equal c) in
+  let { g_session; g_open_nodes } = ck.ck_globals in
+  if not (skip "node discard") then (
+    (* The nodes allocated since the checkpoint: [open_nodes] grows by consing onto the list the
+       checkpoint captured. *)
+    let rec since acc = function
+      | l when phys_equal l g_open_nodes -> acc
+      | [] -> acc
+      | (tn : Tn.t) :: rest -> since (tn :: acc) rest
+    in
+    List.iter (since [] !open_nodes) ~f:(fun (tn : Tn.t) ->
+        Weak_discards.replace (discarded_nodes ()) tn provenance;
+        if !id_neutral_depth > 0 then window_discarded_nodes := tn :: !window_discarded_nodes);
+    install_validity_check ());
+  (* The layer's cells as the checkpoint captured them, every one, but for what a negative control
+     omits ([keep]) and the roots, which come back filtered. *)
+  let keep cell snapshot = Session.replace snapshot cell (Session.get cell) in
+  let restored = ref g_session in
+  (if skip "roots" then restored := keep forward_roots (keep backprop_roots !restored)
+   else
+     (* The checkpoint's roots, wholesale: a root a discarded construction embedded (via [Tensor.op]
+        or [%cd]'s [embed_forward_code]) is a root again, with its handout marker reset -- only a
+        root is ever taken, so these are all the markers the window could have set. External
+        handouts are not taken back. *)
+     let fwd =
+       Map.filter_keys (Session.find g_session forward_roots) ~f:(fun id ->
+           not (Set.mem handouts.fwd_out id))
+     in
+     (* The surviving backprop roots (gh-ocannl-1745): a root the GC reclaimed since the checkpoint
+        had no holder, so no one can name it again, and its leaves go back (gh-ocannl-1804) --
+        unless its code was handed out, which a routine outlives the tensor with. So the handouts
+        are filtered first, and again for a leaf handed out after an earlier hand-back. *)
+     let not_handed_out =
+       Map.filter ~f:(fun e ->
+           not (Option.exists (Weak_root.grad_uid e) ~f:(Set.mem handouts.bprop_out)))
+     in
+     let bprop =
+       not_handed_out (Weak_root.prune (not_handed_out (Session.find g_session backprop_roots)))
+     in
+     (* The owner cells follow (gh-ocannl-1796), a reclaimed root's included: its entry holds its
+        cell, so whether the GC got to it changes nothing about its readers. *)
+     restore_root_cells ~restored:fwd;
+     restored := Session.replace (Session.replace !restored forward_roots fwd) backprop_roots bprop;
+     List.iter (Weak_root.live fwd) ~f:(fun t -> t.consumption.fwd <- Not_handed_out);
+     List.iter (Weak_root.live bprop) ~f:(fun t -> t.consumption.bprop <- Not_handed_out));
+  (* The seed singleton as it was at the checkpoint: one created since is dropped, one replaced
+     since ([set_random_seed]) comes back. *)
+  if skip "seed" then restored := keep random_seed (keep random_seeds_created !restored);
+  Session.restore !restored;
+  open_nodes := g_open_nodes;
+  if not (skip "nodes") then List.iter ck.ck_nodes ~f:Tn.restore_open;
+  Shape.Checkpoint.rewind ?omit ck.ck_shape ~provenance
+[@@alert "-session_boundary"]
+
+(* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
+   waive it as boundaries, as it reaches other modules' through the interface. *)
+include (
+  struct
+    let restore_checkpoint = restore_checkpoint
+  end :
+    sig
+      val restore_checkpoint : ?omit:string -> provenance:string -> checkpoint -> unit
+      [@@alert
+        session_boundary
+          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
+           scoped restore makes one, waiving this alert where it is defined"]
+    end)
+
+let rewind_provenance ~default reason =
+  match Shape.taint_provenance () with
+  | Some provenance -> provenance
+  | None -> Option.value reason ~default
+
+let rewind_to_last_closure ?reason () =
+  Shape.check_can_rewind ();
+  let provenance = rewind_provenance ~default:"an explicit Tensor.rewind_to_last_closure" reason in
+  (restore_checkpoint [@alert "-session_boundary"]) ~provenance !last_closure;
+  (record_checkpoint [@alert "-session_boundary"]) ()
+
+let checkpoint ?label () =
+  Shape.check_can_rewind ~what:"Tensor.checkpoint" ();
+  (* A checkpoint records a consistent session: rewind the failure first. *)
+  Shape.check_untainted ();
+  take_checkpoint ~closure:false ~label:(Option.value label ~default:"")
+
+let checkpoint_refusal ck =
+  match Shape.Checkpoint.refusal ck.ck_shape with
+  | Some reason -> Some reason
+  | None ->
+      List.find_map ck.ck_nodes ~f:(fun s ->
+          if Tn.open_snapshot_settled s then
+            let name =
+              (Tn.debug_name (Tn.open_snapshot_node s)
+               [@message_only "the refusal checkpoint raises at once"])
+            in
+            Some
+              [%string
+                "the precision of %{name}, open at the checkpoint, began settling after it; a \
+                 settled precision is memoized and no rewind can reset it -- rewind to the last \
+                 closure instead"]
+          else None)
+
+let rewind_impl ?omit ?reason ck =
+  Shape.check_can_rewind ~what:"Tensor.rewind" ();
+  let name = Shape.Checkpoint.label ck.ck_shape in
+  Option.iter (checkpoint_refusal ck) ~f:(fun why ->
+      raise
+      @@ Session_error
+           ( [%string
+               "Tensor.rewind: cannot rewind to %{name}: %{why}. Tensor.rewind_to_last_closure () \
+                is always available"],
+             None ));
+  let provenance =
+    rewind_provenance ~default:[%string "an explicit Tensor.rewind to %{name}"] reason
+  in
+  (restore_checkpoint [@alert "-session_boundary"]) ?omit ~provenance ck
+
+let rewind ?reason ck = rewind_impl ?reason ck
+
+(* Rewinds the work that failed with [exn] (backtrace [bt]) and re-raises it. [exn] wins over the
+   rewind: a checkpoint the work invalidated (by closing inference) cannot be rewound to, and the
+   session keeps whatever taint the work left, naming its failure. *)
+let rewind_and_reraise ck exn bt =
+  (try rewind ck with Session_error _ -> ());
+  Stdlib.Printexc.raise_with_backtrace exn bt
+
+let with_checkpoint ?label f =
+  let ck = checkpoint ?label () in
+  try f ()
+  with exn ->
+    let bt = Stdlib.Printexc.get_raw_backtrace () in
+    rewind_and_reraise ck exn bt
+
+let with_rewind ?label f =
+  let ck = checkpoint ?label () in
+  match f () with
+  | result ->
+      (* Loud on purpose: a trace that cannot be rewound has left its work in the session. *)
+      rewind ck;
+      result
+  | exception exn ->
+      let bt = Stdlib.Printexc.get_raw_backtrace () in
+      rewind_and_reraise ck exn bt
+
 let iter_embedded ~f t =
   Set.iter ~f t.forward.embedded_nodes;
   Option.iter t.diff ~f:(fun diff -> Set.iter ~f diff.backprop.embedded_nodes)
@@ -826,24 +1008,7 @@ let default_value_prec = ref initial_default_prec
 
 (* Not session state -- user configuration read when a tensor is built. *)
 let default_grad_prec = ref initial_default_prec
-
-exception Session_error of string * t option [@@deriving sexp]
-
-let session_error_printer = function
-  | Session_error (msg, None) -> Some msg
-  | Session_error (msg, Some m) ->
-      Some
-        ([%string "For #%{m.value.id#Int} %{Tn.debug_name m.value}: %{msg}"]
-        [@message_only "the exception printer's message"])
-  | _ -> None
-
 let () = Stdlib.Printexc.register_printer session_error_printer
-
-let discarded_message (tn : Tn.t) provenance =
-  [%string
-    "tensor node %{Tn.debug_name tn} was discarded by the rewind after %{provenance}; re-run its \
-     definition"]
-  [@message_only "the refusal its callers raise at once"]
 
 (** Raises [Session_error] when [t] (its value or gradient node) was discarded by a rewind. Shared
     with the explicit checkpoints of gh-ocannl-903. *)
@@ -1044,6 +1209,288 @@ let mint_grad_node ?stated delayed_prec ~label ~unpadded_dims shape =
     ~padding:(lazy (Shape.to_padding shape))
     ~zero_valid:true ~init:None ()
 
+(* Deduplicates [orig_ts] in id-ascending order and re-orders forward-root operands topologically
+   (gh-461): the code of a shared subtensor is embedded in the forward of its first-constructed
+   consumer, while siblings are constructed in OCaml's right-to-left application order, so an
+   earlier-id sibling can read a node whose defining code is embedded under a later-id sibling. A
+   fragment embedding a computed node must precede fragments that read it. Non-root children keep
+   their positions -- their forward code is owned elsewhere, so their stale [embedded_nodes] must
+   not contribute edges. Backprop mirrors this via [List.rev ordered_ts]. Pure except for raising
+   [Session_error] on a fragment dependency cycle; called before any session mutation in [op]. *)
+let order_operands ~next_id (orig_ts : t list) : t list =
+  let ordered_ts =
+    List.dedup_and_sort orig_ts ~compare:(fun t1 t2 -> Int.ascending t1.value.id t2.value.id)
+  in
+  match List.filter ordered_ts ~f:is_fwd_root with
+  | [] | [ _ ] -> ordered_ts
+  | roots ->
+      let tagged =
+        List.map roots ~f:(fun ti ->
+            (* A node only constrains the order if the owning fragment actually computes it:
+               data-backed terminals are uploaded at link time (Host_inits) and have no forward
+               code, so embedding them must not create edges (e.g. an input shared between two RoPE
+               applications is not a scheduling constraint). *)
+            let defines =
+              Set.inter ti.forward.embedded_nodes (Asgns.collect_written ti.forward.asgns)
+            in
+            (* Value reads: a slice reads its parent's value too (gh-ocannl-2205). *)
+            let requires =
+              Set.diff (Asgns.collect_value_reads ti.forward.asgns) ti.forward.embedded_nodes
+            in
+            (ti, requires, defines))
+      in
+      let on_cycle remaining =
+        (* Restructure the program so that shared subexpressions are first consumed in a consistent
+           order across the conflicting operands. *)
+        List.iter remaining ~f:(fun (ti, requires, _) ->
+            let blockers =
+              List.concat_map remaining ~f:(fun (other, _, other_defines) ->
+                  Set.inter requires other_defines |> Set.to_list
+                  |> List.map ~f:(fun tn ->
+                      ([%string "%{Tn.debug_name tn} (in #%{other.value.id#Int})"]
+                      [@message_only "the fragment-cycle diagnostic printed below"])))
+            in
+            Stdlib.Printf.eprintf "  fragment #%d %s waits for: %s\n%!" ti.value.id
+              (Tn.debug_name ti.value)
+              (String.concat ~sep:", " blockers));
+        raise
+        @@ Session_error
+             ( [%string
+                 "Tensor.op: forward-code fragments of the operands of tensor #%{next_id#Int} have \
+                  a dependency cycle: each fragment reads a node whose defining code is embedded \
+                  in another"],
+               Some ((fun (ti, _, _) -> ti) @@ List.hd_exn remaining) )
+      in
+      let sorted_roots = topo_layers tagged ~on_cycle in
+      (* Splice the re-ordered roots back into the root positions, keeping non-roots put. *)
+      let rec splice roots_left ts =
+        match (ts, roots_left) with
+        | [], [] -> []
+        | [], _ :: _ -> assert false
+        | ti :: rest, _ when not (is_fwd_root ti) -> ti :: splice roots_left rest
+        | _ :: rest, r :: roots_left -> r :: splice roots_left rest
+        | _ :: _, [] -> assert false
+      in
+      splice sorted_roots ordered_ts
+
+let delayed_prec_for ~top_down_prec ~ordered_ts ~default get =
+  if top_down_prec then
+    (* For top-down precision, don't promote from inputs *)
+    Tn.Default default
+  else
+    (* For bottom-up precision, only promote from non-top-down subtensors *)
+    let lazy_v_precs =
+      List.filter_map ordered_ts ~f:(fun ti ->
+          Option.map (get ti) ~f:(fun v ->
+              let cell = v.Tn.delayed_prec_unsafe in
+              if ti.top_down_prec then
+                lazy (match Tn.Prec_cell.get cell with Specified prec -> Some prec | _ -> None)
+              else lazy (Some (Tn.Prec_cell.bottom_up cell))))
+    in
+    Tn.Inferred
+      (lazy
+        (List.filter_map lazy_v_precs ~f:Lazy.force
+        |> List.reduce ~f:Ir.Ops.promote_prec
+        |> Option.value ~default))
+
+(* What the operands state (gh-ocannl-2028): a top-down operand only its specified precision, a
+   bottom-up one what it states itself. [None] makes the result free: it follows its consumers. *)
+let stated_for ~top_down_prec ~ordered_ts get =
+  if top_down_prec then None
+  else
+    (* Precision links can outlive the graph. Capture only cells, in both delayed calculations, so
+       strong reverse links preserve constraints without retaining nodes (gh-ocannl-2170). *)
+    let operand_cells =
+      List.filter_map ordered_ts ~f:(fun ti ->
+          Option.map (get ti) ~f:(fun v -> v.Tn.delayed_prec_unsafe))
+    in
+    Some
+      (lazy
+        (List.filter_map operand_cells ~f:Tn.Prec_cell.stated |> List.reduce ~f:Ir.Ops.promote_prec))
+
+let update_infer_prec ti tn prec =
+  (* A closed operand takes no new links (gh-ocannl-1301): its committed state must not depend on a
+     consumer a rewind can discard. Layout readiness alone says nothing about precision
+     (gh-ocannl-2026); the precision cell itself refuses changing a forced, non-Specified precision
+     and counts writes through Tnode's precision hook. *)
+  if not ti.shape.Shape.closed then Tn.update_infer_prec tn prec
+
+(* A free bottom-up operand -- one nothing in its bottom-up dependencies states a precision for --
+   follows this result, promoting and never narrowing (gh-ocannl-2028: gh-ocannl-1967's rule outside
+   the init cone), so it is not computed at the session default beneath a wider consumer. Whether it
+   is free is decided when it settles, so a precision specified after this construction still
+   counts. The same guard as the initializer link: a closed or settled operand takes no link. *)
+let follow_if_free ti tn prec =
+  if not (ti.shape.Shape.closed || Lazy.is_val tn.Tn.storage_prec) then
+    Tn.follow_prec_if_free tn prec
+
+(* Allocates the value node, computes child embedding flags and parameters, and builds the initial
+   tensor record ahead of [op_asn]. *)
+let create_value_tensor ~id ~label ~top_down_prec ~shape ~terminal_op ~orig_ts ~ordered_ts =
+  let delayed_prec =
+    delayed_prec_for ~top_down_prec ~ordered_ts ~default:!default_value_prec (fun t -> Some t.value)
+  in
+  let stated = stated_for ~top_down_prec ~ordered_ts (fun t -> Some t.value) in
+  let unpadded_dims = lazy_to_dims shape in
+  let padding = lazy (Shape.to_padding shape) in
+  let v =
+    create_node ?stated delayed_prec ~id ~label ~unpadded_dims ~padding
+      ~init:
+        (match terminal_op with
+        | Some (Shape.Data init) -> Some init
+        | Some (Shape.Fetch _) | None -> None)
+      ()
+  in
+  let embedded_nodes = ref @@ Set.singleton (module Tn) v in
+  let children =
+    List.folding_map orig_ts
+      ~init:(Set.empty (module Int))
+      ~f:(fun used ti ->
+        let embedded = is_fwd_root ti && not (Set.mem used ti.value.id) in
+        if embedded then
+          embedded_nodes := Set.add (Set.union !embedded_nodes ti.forward.embedded_nodes) ti.value;
+        (Set.add used ti.value.id, { subtensor = ti; embedded }))
+  in
+  let params = Set.union_list (module T) @@ List.map ordered_ts ~f:(fun ti -> ti.params) in
+  let t =
+    {
+      params;
+      forward = Asgns.empty_comp;
+      diff = None;
+      value = v;
+      top_down_prec;
+      shape;
+      children;
+      consumption = { fwd = Not_handed_out; bprop = Not_handed_out; fwd_owner = fresh_owner_cell v };
+    }
+  in
+  (v, unpadded_dims, !embedded_nodes, t)
+
+(* Assembles [zero_grads] and [backprop] for [t]'s gradient [g], topologically ordering child
+   backprop fragments and running [grad_asn] under [Shape.with_construction_window]. Leaves root map
+   updates to the caller so no backprop root is dropped before assembly succeeds. *)
+let assemble_backprop ~t ~g ~ordered_ts ~is_bck_root ~terminal_backprop ~projections ~grad_asn =
+  let id = t.value.id in
+  let shape = t.shape in
+  let zero_grads =
+    let zero_g ti =
+      Option.value_map ti.diff ~default:Asgns.empty_comp ~f:(fun diff -> diff.zero_grads)
+    in
+    let zeros =
+      List.map ordered_ts ~f:(fun ti -> if is_bck_root ti then zero_g ti else Asgns.empty_comp)
+    in
+    (* The zeroed gradients are embedded: a routine built out of this code alone (as
+       {!Train.zero_params_grads} does) must be able to allocate them rather than require them of a
+       prior context. *)
+    Asgns.sequence @@ zeros
+    @ [
+        Asgns.comp
+          ~embedded:(Set.singleton (module Tn) g)
+          ~zeroes:(Set.singleton (module Tn) g)
+          (fetch_zeros g shape);
+      ]
+  in
+  let embedded_nodes = ref @@ Set.singleton (module Tn) g in
+  (* The code needs to be included in the reverse order to which it was computed. This guarantees
+     that all ancestors of a node are backpropagated before the node is backpropagated, even for
+     non-tree DAGs. For repeating subtensors, the first one to-be-included should actually be
+     included! That's why we reverse the order up-front prior to processing. *)
+  let ordered_ts = List.rev ordered_ts in
+  (* A backprop that would add nothing to the sequence but a [Noop]: no code, nothing embedded,
+     owned, required, zeroed or accumulated. That is exactly a parameter's ([force_param_diff]'s
+     [empty_comp]); a term built by [op] embeds its own gradient, so it never is. Leaving it out
+     keeps a parameter operand from adding a [Noop] leaf to the assembled backprop
+     (gh-ocannl-1797). *)
+  let inert (c : Asgns.comp) =
+    (match c.asgns with Asgns.Noop -> true | _ -> false)
+    && Set.is_empty c.embedded_nodes && Set.is_empty c.owned && Set.is_empty c.requires
+    && Set.is_empty c.zeroes && Set.is_empty c.accumulates && Map.is_empty c.accumulation_runs
+    && Set.is_empty c.persists
+  in
+  let bprop ti =
+    Option.bind ti.diff ~f:(fun diff ->
+        (* The gradient is embedded even when the child's backprop is terminal. *)
+        embedded_nodes := Set.add (Set.union !embedded_nodes diff.backprop.embedded_nodes) diff.grad;
+        Option.some_if (not (inert diff.backprop)) diff.backprop)
+  in
+  (* The backprop fragments this one's gradient writes flow into without carrying them
+     (gh-ocannl-1724): a differentiable non-parameter child that is no longer a backprop root had
+     its backprop embedded by an earlier consumer, or handed out, so some other routine of the
+     lineage must propagate from its gradient. Derived from the child's own ownership: a child whose
+     backprop owns no fragment (a term, parameters included -- [terminal_backprop]) generates no
+     requirement; nor does one whose gradient this operation's [grad_asn] does not write (a [where]
+     predicate, a comparison's operands), filtered below. *)
+  let requires = ref Asgns.no_fragments in
+  let bcks =
+    List.filter_map ordered_ts ~f:(fun ti ->
+        if is_bck_root ti then bprop ti
+        else (
+          (match ti.diff with
+          | Some diff when Set.mem diff.backprop.owned (diff.grad, Asgns.Bprop) ->
+              requires := Set.add !requires (diff.grad, Asgns.Bprop)
+          | _ -> ());
+          None))
+  in
+  (* Mirror of the forward-fragment ordering above (gh-461), with the edge reversed: a fragment
+     accumulating into a node's gradient must precede the fragment that embeds the node's backprop
+     code. The reversed [ordered_ts] already handles this whenever backprop ownership coincides with
+     forward ownership (both belong to the first-constructed consumer); this pass also covers
+     children whose forward root was consumed separately (e.g. by a non-differentiable operation),
+     for which the forward ordering gives no constraint. *)
+  let bcks =
+    match bcks with
+    | [] | [ _ ] -> bcks
+    | _ ->
+        let tagged =
+          List.map bcks ~f:(fun c ->
+              ( c,
+                c.Asgns.embedded_nodes,
+                Set.diff (Asgns.collect_written c.Asgns.asgns) c.Asgns.embedded_nodes ))
+        in
+        let on_cycle _remaining =
+          raise
+          @@ Session_error
+               ( [%string
+                   "Tensor.op: backprop-code fragments of the operands of tensor #%{id#Int} have a \
+                    dependency cycle: each fragment accumulates into a gradient whose backprop \
+                    code is embedded in another"],
+                 Some t )
+        in
+        topo_layers tagged ~on_cycle
+  in
+  let diff = Some { grad = g; zero_grads; backprop = Asgns.empty_comp } in
+  let t = { t with diff } in
+  (* [grad_asn] runs inside the construction window too: the operands' roots are already removed and
+     the result's not yet installed, so a closure here would checkpoint an incomplete graph
+     (gh-ocannl-1301). *)
+  let own_grad_asn = Shape.with_construction_window (fun () -> grad_asn ~t ~g ~projections) in
+  let backprop = Asgns.sequence (own_grad_asn :: bcks) in
+  let written = Asgns.collect_written own_grad_asn.asgns in
+  let requires =
+    Set.filter !requires ~f:(fun ((grad, _) : Asgns.Fragment.t) -> Set.mem written grad)
+  in
+  (* The operands' gradients this operation's own gradient code writes (gh-ocannl-1744), whether or
+     not the operand is still a backprop root: a non-root's zeroing was skipped above together with
+     its backprop, so [Context.compile] needs to know who else accumulates into it. The embedded
+     children's come through [Asgns.sequence]. *)
+  let accumulates =
+    List.filter_map ordered_ts ~f:(fun ti ->
+        Option.bind ti.diff ~f:(fun diff -> Option.some_if (Set.mem written diff.grad) diff.grad))
+    |> Set.of_list (module Tn)
+  in
+  (* The backprop fragment of [t]: [(g, Bprop)] plus the embedded children's fragments. *)
+  let backprop =
+    {
+      backprop with
+      embedded_nodes = Set.union backprop.embedded_nodes !embedded_nodes;
+      owned =
+        (if terminal_backprop then backprop.owned else Set.add backprop.owned (g, Asgns.Bprop));
+      requires = Set.union backprop.requires requires;
+      accumulates = Set.union backprop.accumulates accumulates;
+    }
+  in
+  { grad = g; zero_grads; backprop }
+
 (* [terminal_backprop] (gh-ocannl-1724): the tensor's backprop is terminal by construction -- set by
    {!term}, whose [grad_asn] is the constant [empty_comp] -- so it owns no backprop fragment, and a
    later consumer finding it no longer a backprop root generates no requirement for it. Parameters
@@ -1071,167 +1518,15 @@ let%track7_sexp op ~(label : string list) ~shape_logic ?terminal_op ?(terminal_b
       let msg = match exn with Session_error (msg, _) -> msg | exn -> Shape.exn_summary exn in
       [%string "construction of #%{entry_id#Int} %{String.concat ~sep:\" \" label}: %{msg}"])
   @@ fun () ->
-  (* The code needs to be included in the order it was computed due to potential non-tree DAGs. *)
-  let ordered_ts =
-    List.dedup_and_sort orig_ts ~compare:(fun t1 t2 -> Int.ascending t1.value.id t2.value.id)
-  in
-  (* Id-ascending order does not suffice to avoid computed-after-use bugs across sibling forward
-     fragments: the code of a shared subtensor is embedded in the forward of its first-constructed
-     consumer, while siblings are constructed in the application order of the current operation
-     (right-to-left for OCaml arguments), so an earlier-id sibling can read a node whose defining
-     code is embedded under a later-id sibling (gh-461). Re-order the forward-root children
-     topologically: a fragment embedding a node must precede fragments that read it. Non-root
-     children keep their positions -- their forward code is owned elsewhere, so their (stale)
-     embedded_nodes must not contribute dependency edges. The backprop code below includes the
-     backprop fragments via [List.rev ordered_ts], so it inherits the mirrored owner-last order (for
-     children that are backprop roots but not forward roots, this still degenerates to the id order,
-     see gh-461). *)
-  let ordered_ts =
-    match List.filter ordered_ts ~f:is_fwd_root with
-    | [] | [ _ ] -> ordered_ts
-    | roots ->
-        let tagged =
-          List.map roots ~f:(fun ti ->
-              (* A node only constrains the order if the owning fragment actually computes it:
-                 data-backed terminals are uploaded at link time (Host_inits) and have no forward
-                 code, so embedding them must not create edges (e.g. an input shared between two
-                 RoPE applications is not a scheduling constraint). *)
-              let defines =
-                Set.inter ti.forward.embedded_nodes (Asgns.collect_written ti.forward.asgns)
-              in
-              (* Value reads: a slice reads its parent's value too (gh-ocannl-2205). *)
-              let requires =
-                Set.diff (Asgns.collect_value_reads ti.forward.asgns) ti.forward.embedded_nodes
-              in
-              (ti, requires, defines))
-        in
-        let on_cycle remaining =
-          (* Restructure the program so that shared subexpressions are first consumed in a
-             consistent order across the conflicting operands. *)
-          List.iter remaining ~f:(fun (ti, requires, _) ->
-              let blockers =
-                List.concat_map remaining ~f:(fun (other, _, other_defines) ->
-                    Set.inter requires other_defines |> Set.to_list
-                    |> List.map ~f:(fun tn ->
-                        ([%string "%{Tn.debug_name tn} (in #%{other.value.id#Int})"]
-                        [@message_only "the fragment-cycle diagnostic printed below"])))
-              in
-              Stdlib.Printf.eprintf "  fragment #%d %s waits for: %s\n%!" ti.value.id
-                (Tn.debug_name ti.value)
-                (String.concat ~sep:", " blockers));
-          raise
-          @@ Session_error
-               ( [%string
-                   "Tensor.op: forward-code fragments of the operands of tensor \
-                    #%{session_state.next_id#Int} have a dependency cycle: each fragment reads a \
-                    node whose defining code is embedded in another"],
-                 Some ((fun (ti, _, _) -> ti) @@ List.hd_exn remaining) )
-        in
-        let sorted_roots = topo_layers tagged ~on_cycle in
-        (* Splice the re-ordered roots back into the root positions, keeping non-roots put. *)
-        let rec splice roots_left ts =
-          match (ts, roots_left) with
-          | [], [] -> []
-          | [], _ :: _ -> assert false
-          | ti :: rest, _ when not (is_fwd_root ti) -> ti :: splice roots_left rest
-          | _ :: rest, r :: roots_left -> r :: splice roots_left rest
-          | _ :: _, [] -> assert false
-        in
-        splice sorted_roots ordered_ts
-  in
+  let ordered_ts = order_operands ~next_id:session_state.next_id orig_ts in
   let id : int = session_state.next_id in
   session_state.next_id <- session_state.next_id + 1;
   let _session_state_next_id : int = session_state.next_id in
   let shape = make_shape ~debug_name:(Tn.get_debug_name ~id ~label ()) ~id in
   (* Split subtensors by whether they use top-down precision inference *)
   let top_down_ts = List.filter ordered_ts ~f:(fun t -> t.top_down_prec) in
-  let delayed_prec_for default get =
-    if top_down_prec then
-      (* For top-down precision, don't promote from inputs *)
-      Tn.Default default
-    else
-      (* For bottom-up precision, only promote from non-top-down subtensors *)
-      let lazy_v_precs =
-        List.filter_map ordered_ts ~f:(fun ti ->
-            Option.map (get ti) ~f:(fun v ->
-                let cell = v.Tn.delayed_prec_unsafe in
-                if ti.top_down_prec then
-                  lazy (match Tn.Prec_cell.get cell with Specified prec -> Some prec | _ -> None)
-                else lazy (Some (Tn.Prec_cell.bottom_up cell))))
-      in
-      Tn.Inferred
-        (lazy
-          (List.filter_map lazy_v_precs ~f:Lazy.force
-          |> List.reduce ~f:Ir.Ops.promote_prec
-          |> Option.value ~default))
-  in
-  (* What the operands state (gh-ocannl-2028): a top-down operand only its specified precision, a
-     bottom-up one what it states itself. [None] makes the result free: it follows its consumers. *)
-  let stated_for get =
-    if top_down_prec then None
-    else
-      (* Precision links can outlive the graph. Capture only cells, in both delayed calculations, so
-         strong reverse links preserve constraints without retaining nodes (gh-ocannl-2170). *)
-      let operand_cells =
-        List.filter_map ordered_ts ~f:(fun ti ->
-            Option.map (get ti) ~f:(fun v -> v.Tn.delayed_prec_unsafe))
-      in
-      Some
-        (lazy
-          (List.filter_map operand_cells ~f:Tn.Prec_cell.stated
-          |> List.reduce ~f:Ir.Ops.promote_prec))
-  in
-  let delayed_prec = delayed_prec_for !default_value_prec (fun t -> Some t.value) in
-  let stated = stated_for (fun t -> Some t.value) in
-  let unpadded_dims = lazy_to_dims shape in
-  let padding = lazy (Shape.to_padding shape) in
-  let v =
-    create_node ?stated delayed_prec ~id ~label ~unpadded_dims ~padding
-      ~init:
-        (match terminal_op with
-        | Some (Shape.Data init) -> Some init
-        | Some (Shape.Fetch _) | None -> None)
-      ()
-  in
-  let update_infer_prec ti tn prec =
-    (* A closed operand takes no new links (gh-ocannl-1301): its committed state must not depend on
-       a consumer a rewind can discard. Layout readiness alone says nothing about precision
-       (gh-ocannl-2026); the precision cell itself refuses changing a forced, non-Specified
-       precision and counts writes through Tnode's precision hook. *)
-    if not ti.shape.Shape.closed then Tn.update_infer_prec tn prec
-  in
-  (* A free bottom-up operand -- one nothing in its bottom-up dependencies states a precision for --
-     follows this result, promoting and never narrowing (gh-ocannl-2028: gh-ocannl-1967's rule
-     outside the init cone), so it is not computed at the session default beneath a wider consumer.
-     Whether it is free is decided when it settles, so a precision specified after this construction
-     still counts. The same guard as the initializer link: a closed or settled operand takes no
-     link. *)
-  let follow_if_free ti tn prec =
-    if not (ti.shape.Shape.closed || Lazy.is_val tn.Tn.storage_prec) then
-      Tn.follow_prec_if_free tn prec
-  in
-  let embedded_nodes = ref @@ Set.singleton (module Tn) v in
-  let children =
-    List.folding_map orig_ts
-      ~init:(Set.empty (module Int))
-      ~f:(fun used ti ->
-        let embedded = is_fwd_root ti && not (Set.mem used ti.value.id) in
-        if embedded then
-          embedded_nodes := Set.add (Set.union !embedded_nodes ti.forward.embedded_nodes) ti.value;
-        (Set.add used ti.value.id, { subtensor = ti; embedded }))
-  in
-  let params = Set.union_list (module T) @@ List.map ordered_ts ~f:(fun ti -> ti.params) in
-  let t =
-    {
-      params;
-      forward = Asgns.empty_comp;
-      diff = None;
-      value = v;
-      top_down_prec;
-      shape;
-      children;
-      consumption = { fwd = Not_handed_out; bprop = Not_handed_out; fwd_owner = fresh_owner_cell v };
-    }
+  let v, unpadded_dims, embedded_nodes, t =
+    create_value_tensor ~id ~label ~top_down_prec ~shape ~terminal_op ~orig_ts ~ordered_ts
   in
   (* The operation's shape update step is created only once [op_asn] has returned: the step carries
      the neutral element of the operation's accumulation, read off the assignments [op_asn] builds,
@@ -1315,7 +1610,7 @@ let%track7_sexp op ~(label : string list) ~shape_logic ?terminal_op ?(terminal_b
   let forward =
     {
       forward with
-      embedded_nodes = Set.union forward.embedded_nodes !embedded_nodes;
+      embedded_nodes = Set.union forward.embedded_nodes embedded_nodes;
       owned = Set.add forward.owned (v, Asgns.Fwd);
     }
   in
@@ -1340,8 +1635,10 @@ let%track7_sexp op ~(label : string list) ~shape_logic ?terminal_op ?(terminal_b
     t)
   else
     let get ti = Option.map ti.diff ~f:(fun d -> d.grad) in
-    let delayed_prec = delayed_prec_for !default_grad_prec get in
-    let stated = stated_for get in
+    let delayed_prec =
+      delayed_prec_for ~top_down_prec ~ordered_ts ~default:!default_grad_prec get
+    in
+    let stated = stated_for ~top_down_prec ~ordered_ts get in
     let g = mint_grad_node ?stated delayed_prec ~label ~unpadded_dims shape in
     (* A differentiable term's gradient (a [Require_grad] leaf: an optimized input, a saliency
        target) has no reader inside its routine -- no backprop code reads a terminal gradient -- so
@@ -1378,129 +1675,13 @@ let%track7_sexp op ~(label : string list) ~shape_logic ?terminal_op ?(terminal_b
             ~f:(fun e -> (ti.value.id, e)))
     in
     let is_bck_root ti = List.Assoc.mem bck_roots ~equal:Int.equal ti.value.id in
-    let zero_grads =
-      let zero_g ti =
-        Option.value_map ti.diff ~default:Asgns.empty_comp ~f:(fun diff -> diff.zero_grads)
-      in
-      let zeros =
-        List.map ordered_ts ~f:(fun ti -> if is_bck_root ti then zero_g ti else Asgns.empty_comp)
-      in
-      (* The zeroed gradients are embedded: a routine built out of this code alone (as
-         {!Train.zero_params_grads} does) must be able to allocate them rather than require them of
-         a prior context. *)
-      Asgns.sequence @@ zeros
-      @ [
-          Asgns.comp
-            ~embedded:(Set.singleton (module Tn) g)
-            ~zeroes:(Set.singleton (module Tn) g)
-            (fetch_zeros g shape);
-        ]
-    in
-    let embedded_nodes = ref @@ Set.singleton (module Tn) g in
-    (* The code needs to be included in the reverse order to which it was computed. This guarantees
-       that all ancestors of a node are backpropagated before the node is backpropagated, even for
-       non-tree DAGs. For repeating subtensors, the first one to-be-included should actually be
-       included! That's why we reverse the order up-front prior to processing. *)
-    let ordered_ts = List.rev ordered_ts in
-    (* A backprop that would add nothing to the sequence but a [Noop]: no code, nothing embedded,
-       owned, required, zeroed or accumulated. That is exactly a parameter's ([force_param_diff]'s
-       [empty_comp]); a term built by [op] embeds its own gradient, so it never is. Leaving it out
-       keeps a parameter operand from adding a [Noop] leaf to the assembled backprop
-       (gh-ocannl-1797). *)
-    let inert (c : Asgns.comp) =
-      (match c.asgns with Asgns.Noop -> true | _ -> false)
-      && Set.is_empty c.embedded_nodes && Set.is_empty c.owned && Set.is_empty c.requires
-      && Set.is_empty c.zeroes && Set.is_empty c.accumulates && Map.is_empty c.accumulation_runs
-      && Set.is_empty c.persists
-    in
-    let bprop ti =
-      Option.bind ti.diff ~f:(fun diff ->
-          (* The gradient is embedded even when the child's backprop is terminal. *)
-          embedded_nodes :=
-            Set.add (Set.union !embedded_nodes diff.backprop.embedded_nodes) diff.grad;
-          Option.some_if (not (inert diff.backprop)) diff.backprop)
-    in
-    (* The backprop fragments this one's gradient writes flow into without carrying them
-       (gh-ocannl-1724): a differentiable non-parameter child that is no longer a backprop root had
-       its backprop embedded by an earlier consumer, or handed out, so some other routine of the
-       lineage must propagate from its gradient. Derived from the child's own ownership: a child
-       whose backprop owns no fragment (a term, parameters included -- [terminal_backprop])
-       generates no requirement; nor does one whose gradient this operation's [grad_asn] does not
-       write (a [where] predicate, a comparison's operands), filtered below. *)
-    let requires = ref Asgns.no_fragments in
-    let bcks =
-      List.filter_map ordered_ts ~f:(fun ti ->
-          if is_bck_root ti then bprop ti
-          else (
-            (match ti.diff with
-            | Some diff when Set.mem diff.backprop.owned (diff.grad, Asgns.Bprop) ->
-                requires := Set.add !requires (diff.grad, Asgns.Bprop)
-            | _ -> ());
-            None))
-    in
-    (* Mirror of the forward-fragment ordering above (gh-461), with the edge reversed: a fragment
-       accumulating into a node's gradient must precede the fragment that embeds the node's backprop
-       code. The reversed [ordered_ts] already handles this whenever backprop ownership coincides
-       with forward ownership (both belong to the first-constructed consumer); this pass also covers
-       children whose forward root was consumed separately (e.g. by a non-differentiable operation),
-       for which the forward ordering gives no constraint. *)
-    let bcks =
-      match bcks with
-      | [] | [ _ ] -> bcks
-      | _ ->
-          let tagged =
-            List.map bcks ~f:(fun c ->
-                ( c,
-                  c.Asgns.embedded_nodes,
-                  Set.diff (Asgns.collect_written c.Asgns.asgns) c.Asgns.embedded_nodes ))
-          in
-          let on_cycle _remaining =
-            raise
-            @@ Session_error
-                 ( [%string
-                     "Tensor.op: backprop-code fragments of the operands of tensor #%{id#Int} have \
-                      a dependency cycle: each fragment accumulates into a gradient whose backprop \
-                      code is embedded in another"],
-                   Some t )
-          in
-          topo_layers tagged ~on_cycle
-    in
-    let diff = Some { grad = g; zero_grads; backprop = Asgns.empty_comp } in
-    let t = { t with diff } in
-    (* [grad_asn] runs inside the construction window too: the operands' roots are already removed
-       and the result's not yet installed, so a closure here would checkpoint an incomplete graph
-       (gh-ocannl-1301). *)
-    let own_grad_asn = Shape.with_construction_window (fun () -> grad_asn ~t ~g ~projections) in
-    let backprop = Asgns.sequence (own_grad_asn :: bcks) in
-    let written = Asgns.collect_written own_grad_asn.asgns in
-    let requires =
-      Set.filter !requires ~f:(fun ((grad, _) : Asgns.Fragment.t) -> Set.mem written grad)
-    in
-    (* The operands' gradients this operation's own gradient code writes (gh-ocannl-1744), whether
-       or not the operand is still a backprop root: a non-root's zeroing was skipped above together
-       with its backprop, so [Context.compile] needs to know who else accumulates into it. The
-       embedded children's come through [Asgns.sequence]. *)
-    let accumulates =
-      List.filter_map ordered_ts ~f:(fun ti ->
-          Option.bind ti.diff ~f:(fun diff -> Option.some_if (Set.mem written diff.grad) diff.grad))
-      |> Set.of_list (module Tn)
-    in
-    (* The backprop fragment of [t]: [(g, Bprop)] plus the embedded children's fragments. *)
-    let backprop =
-      {
-        backprop with
-        embedded_nodes = Set.union backprop.embedded_nodes !embedded_nodes;
-        owned =
-          (if terminal_backprop then backprop.owned else Set.add backprop.owned (g, Asgns.Bprop));
-        requires = Set.union backprop.requires requires;
-        accumulates = Set.union backprop.accumulates accumulates;
-      }
+    let diff =
+      assemble_backprop ~t ~g ~ordered_ts ~is_bck_root ~terminal_backprop ~projections ~grad_asn
     in
     (* As in the forward-only branch: the root changes below count, and nothing after them fails. *)
     List.iter bck_roots ~f:(fun (ti_id, _) ->
         Session.set backprop_roots (Map.remove (Session.get backprop_roots) ti_id));
-    let diff = Some { grad = g; zero_grads; backprop } in
-    let t = { t with diff } in
+    let t = { t with diff = Some diff } in
     add_fwd_root t;
     Session.set backprop_roots
     @@ Map.add_exn (Session.get backprop_roots) ~key:id
@@ -2018,172 +2199,6 @@ let with_saved_random_seed f =
 [@@alert "-session_boundary"]
 
 let random_seeds () = List.rev (Session.get random_seeds_created)
-
-let install_validity_check () =
-  Tn.set_validity_check
-    (if Weak_discards.length (discarded_nodes ()) = 0 then None
-     else
-       Some
-         (fun tn ->
-           Option.iter (discarded_by tn) ~f:(fun provenance ->
-               raise @@ Session_error (discarded_message tn provenance, None))))
-
-(* The end of an id-neutral window, whose every node a rewind discarded: those nodes are reported
-   under the window's provenance. *)
-let end_id_neutral_window ~label =
-  List.iter !window_discarded_nodes ~f:(fun (tn : Tn.t) ->
-      Weak_discards.replace (discarded_nodes ()) tn label);
-  window_discarded_nodes := [];
-  install_validity_check ()
-
-(* Restores the graph half of [ck] and the shape-inference half, discarding what the window
-   allocated. The caller has validated [ck]. [omit] skips one restore category: negative controls
-   only ([For_testing.rewind_omitting]). A session boundary -- the rewind: it restores the
-   checkpoint and clears the taint. *)
-let restore_checkpoint ?omit ~provenance ck =
-  let skip c = Option.exists omit ~f:(String.equal c) in
-  let { g_session; g_open_nodes } = ck.ck_globals in
-  if not (skip "node discard") then (
-    (* The nodes allocated since the checkpoint: [open_nodes] grows by consing onto the list the
-       checkpoint captured. *)
-    let rec since acc = function
-      | l when phys_equal l g_open_nodes -> acc
-      | [] -> acc
-      | (tn : Tn.t) :: rest -> since (tn :: acc) rest
-    in
-    List.iter (since [] !open_nodes) ~f:(fun (tn : Tn.t) ->
-        Weak_discards.replace (discarded_nodes ()) tn provenance;
-        if !id_neutral_depth > 0 then window_discarded_nodes := tn :: !window_discarded_nodes);
-    install_validity_check ());
-  (* The layer's cells as the checkpoint captured them, every one, but for what a negative control
-     omits ([keep]) and the roots, which come back filtered. *)
-  let keep cell snapshot = Session.replace snapshot cell (Session.get cell) in
-  let restored = ref g_session in
-  (if skip "roots" then restored := keep forward_roots (keep backprop_roots !restored)
-   else
-     (* The checkpoint's roots, wholesale: a root a discarded construction embedded (via [Tensor.op]
-        or [%cd]'s [embed_forward_code]) is a root again, with its handout marker reset -- only a
-        root is ever taken, so these are all the markers the window could have set. External
-        handouts are not taken back. *)
-     let fwd =
-       Map.filter_keys (Session.find g_session forward_roots) ~f:(fun id ->
-           not (Set.mem handouts.fwd_out id))
-     in
-     (* The surviving backprop roots (gh-ocannl-1745): a root the GC reclaimed since the checkpoint
-        had no holder, so no one can name it again, and its leaves go back (gh-ocannl-1804) --
-        unless its code was handed out, which a routine outlives the tensor with. So the handouts
-        are filtered first, and again for a leaf handed out after an earlier hand-back. *)
-     let not_handed_out =
-       Map.filter ~f:(fun e ->
-           not (Option.exists (Weak_root.grad_uid e) ~f:(Set.mem handouts.bprop_out)))
-     in
-     let bprop =
-       not_handed_out (Weak_root.prune (not_handed_out (Session.find g_session backprop_roots)))
-     in
-     (* The owner cells follow (gh-ocannl-1796), a reclaimed root's included: its entry holds its
-        cell, so whether the GC got to it changes nothing about its readers. *)
-     restore_root_cells ~restored:fwd;
-     restored := Session.replace (Session.replace !restored forward_roots fwd) backprop_roots bprop;
-     List.iter (Weak_root.live fwd) ~f:(fun t -> t.consumption.fwd <- Not_handed_out);
-     List.iter (Weak_root.live bprop) ~f:(fun t -> t.consumption.bprop <- Not_handed_out));
-  (* The seed singleton as it was at the checkpoint: one created since is dropped, one replaced
-     since ([set_random_seed]) comes back. *)
-  if skip "seed" then restored := keep random_seed (keep random_seeds_created !restored);
-  Session.restore !restored;
-  open_nodes := g_open_nodes;
-  if not (skip "nodes") then List.iter ck.ck_nodes ~f:Tn.restore_open;
-  Shape.Checkpoint.rewind ?omit ck.ck_shape ~provenance
-[@@alert "-session_boundary"]
-
-(* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
-   waive it as boundaries, as it reaches other modules' through the interface. *)
-include (
-  struct
-    let restore_checkpoint = restore_checkpoint
-  end :
-    sig
-      val restore_checkpoint : ?omit:string -> provenance:string -> checkpoint -> unit
-      [@@alert
-        session_boundary
-          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
-           scoped restore makes one, waiving this alert where it is defined"]
-    end)
-
-let rewind_provenance ~default reason =
-  match Shape.taint_provenance () with
-  | Some provenance -> provenance
-  | None -> Option.value reason ~default
-
-let rewind_to_last_closure ?reason () =
-  Shape.check_can_rewind ();
-  let provenance = rewind_provenance ~default:"an explicit Tensor.rewind_to_last_closure" reason in
-  (restore_checkpoint [@alert "-session_boundary"]) ~provenance !last_closure;
-  (record_checkpoint [@alert "-session_boundary"]) ()
-
-let checkpoint ?label () =
-  Shape.check_can_rewind ~what:"Tensor.checkpoint" ();
-  (* A checkpoint records a consistent session: rewind the failure first. *)
-  Shape.check_untainted ();
-  take_checkpoint ~closure:false ~label:(Option.value label ~default:"")
-
-let checkpoint_refusal ck =
-  match Shape.Checkpoint.refusal ck.ck_shape with
-  | Some reason -> Some reason
-  | None ->
-      List.find_map ck.ck_nodes ~f:(fun s ->
-          if Tn.open_snapshot_settled s then
-            let name =
-              (Tn.debug_name (Tn.open_snapshot_node s)
-               [@message_only "the refusal checkpoint raises at once"])
-            in
-            Some
-              [%string
-                "the precision of %{name}, open at the checkpoint, began settling after it; a \
-                 settled precision is memoized and no rewind can reset it -- rewind to the last \
-                 closure instead"]
-          else None)
-
-let rewind_impl ?omit ?reason ck =
-  Shape.check_can_rewind ~what:"Tensor.rewind" ();
-  let name = Shape.Checkpoint.label ck.ck_shape in
-  Option.iter (checkpoint_refusal ck) ~f:(fun why ->
-      raise
-      @@ Session_error
-           ( [%string
-               "Tensor.rewind: cannot rewind to %{name}: %{why}. Tensor.rewind_to_last_closure () \
-                is always available"],
-             None ));
-  let provenance =
-    rewind_provenance ~default:[%string "an explicit Tensor.rewind to %{name}"] reason
-  in
-  (restore_checkpoint [@alert "-session_boundary"]) ?omit ~provenance ck
-
-let rewind ?reason ck = rewind_impl ?reason ck
-
-(* Rewinds the work that failed with [exn] (backtrace [bt]) and re-raises it. [exn] wins over the
-   rewind: a checkpoint the work invalidated (by closing inference) cannot be rewound to, and the
-   session keeps whatever taint the work left, naming its failure. *)
-let rewind_and_reraise ck exn bt =
-  (try rewind ck with Session_error _ -> ());
-  Stdlib.Printexc.raise_with_backtrace exn bt
-
-let with_checkpoint ?label f =
-  let ck = checkpoint ?label () in
-  try f ()
-  with exn ->
-    let bt = Stdlib.Printexc.get_raw_backtrace () in
-    rewind_and_reraise ck exn bt
-
-let with_rewind ?label f =
-  let ck = checkpoint ?label () in
-  match f () with
-  | result ->
-      (* Loud on purpose: a trace that cannot be rewound has left its work in the session. *)
-      rewind ck;
-      result
-  | exception exn ->
-      let bt = Stdlib.Printexc.get_raw_backtrace () in
-      rewind_and_reraise ck exn bt
 
 (** {2 Shape schemes (gh-ocannl-404)} *)
 
@@ -2759,47 +2774,46 @@ let optional_payload ~retrieve ~present ~missing v =
 type array_print_style = [ `Default | `Inline | `Label_layout of (string * int) list ]
 [@@deriving sexp_of]
 
-let%debug5_sexp to_dag ?entries_per_axis ?ctx ~with_shape ~with_id ~with_value ~with_grad t =
-  check_not_discarded ~what:"Tensor printing" t;
-  (* First scan to identify which tensors appear embedded anywhere *)
+(* Reserved (claim-free) tags ([default] / [bcast_if_1]) are not user-meaningful axis names; display
+   them as blank, as the old [None] basis was displayed. Also keeps [Label_layout] matching and
+   [needs_spec] behaving as they did under the old [None] basis. *)
+let display_bases (sh : Shape.t) =
+  Array.map (Shape.to_bases sh) ~f:(fun l -> if Row.is_reserved_basis l then "" else l)
+
+let grad_label ~with_id diff =
+  let label = Tn.label diff.grad in
+  assert (String.is_prefix label ~prefix:"grad");
+  if with_id then "#" ^ Int.to_string diff.grad.id ^ " " ^ label else label
+
+(* Explicit stages for [to_dag]: [plan_dag] decides elision, embedded flags, display layout (before
+   any context read can force a host initializer's dims), and accumulates the read list during the
+   post-order traversal (even when a parent is subsequently elided, preserving the base recording
+   pass's exact read set); [retrieve_all_for_print] reads all scheduled nodes in one
+   [Context.to_host_all] batch (gh-ocannl-1737); and [render_dag] renders the plan once. *)
+type dag_plan =
+  | Elide of { tensor : t }
+  | Show of {
+      tensor : t;
+      embedded : bool;
+      indices : int array;
+      labels : string array;
+      children : dag_plan list;
+    }
+
+let plan_dag ~with_value ~with_grad root_t =
   let tensors_with_embedded_occurrence = Hash_set.create (module Int) in
   let rec scan_for_embedded { subtensor = t; embedded } =
     if embedded then Hash_set.add tensors_with_embedded_occurrence t.value.id;
     List.iter ~f:scan_for_embedded t.children
   in
-  scan_for_embedded { subtensor = t; embedded = true };
-
-  (* gh-ocannl-1737: the dag is rendered twice when values are read -- a first pass only records the
-     nodes it shows, so that the second reads all of them at once. *)
-  let retrieve = ref (retrieve_all_for_print []) in
+  scan_for_embedded { subtensor = root_t; embedded = true };
   let visited = Hash_set.create (module Int) in
-  let rec to_dag { subtensor = t; embedded } : PrintBox_utils.dag =
-    let id = Int.to_string t.value.id in
-    let children = List.map ~f:to_dag t.children in
+  let read_nodes = ref [] in
+  let rec plan { subtensor = t; embedded } =
+    let children = List.map ~f:plan t.children in
+    (* Validate display indices and bases during planning, before any batched read. *)
     let indices = Shape.default_display_indices t.shape in
-    (* Reserved (claim-free) tags ([default] / [bcast_if_1]) are not user-meaningful axis names;
-       display them as blank, as the old [None] basis was displayed. *)
-    let labels =
-      Array.map (Shape.to_bases t.shape) ~f:(fun l -> if Row.is_reserved_basis l then "" else l)
-    in
-    let where_located a = Tn.(debug_memory_mode a.memory_mode_intent) in
-    let txt =
-      if with_id then "#" ^ id ^ " " ^ Tn.label t.value (* ^ " DEBUG: " ^ where_located t.value *)
-      else Tn.label t.value
-    in
-    let grad_txt diff =
-      let label = Tn.label diff.grad in
-      assert (String.is_prefix label ~prefix:"grad");
-      if with_id then
-        "#" ^ Int.to_string diff.grad.id ^ " " ^ label (* ^ " DEBUG: " ^ where_located diff.grad *)
-      else label
-    in
-    let add_shape nodes =
-      if with_shape then
-        let shape = `Box (PrintBox.asprintf "%a" Sexp.pp_hum ([%sexp_of: Shape.t] t.shape)) in
-        `Vlist (false, nodes @ [ shape ])
-      else `Vlist (false, nodes)
-    in
+    let labels = display_bases t.shape in
     let should_elide =
       (* If this tensor appears embedded anywhere, use embedded logic for consistency *)
       if Hash_set.mem tensors_with_embedded_occurrence t.value.id then not embedded
@@ -2811,69 +2825,139 @@ let%debug5_sexp to_dag ?entries_per_axis ?ctx ~with_shape ~with_id ~with_value ~
         Hash_set.add visited t.value.id;
         false)
     in
-    let txt = txt ^ if (not should_elide) && not embedded then " non-emb" else "" in
-    match (should_elide, with_value, with_grad, t.diff) with
-    | true, _, _, _ -> `Embed_subtree_ID txt
-    | _, false, false, _ | _, false, true, None ->
-        `Subtree_with_ID (id, `Tree (add_shape [ `Text txt ], children))
-    | _, true, false, _ | _, true, true, None ->
-        let node =
-          optional_payload ~retrieve:!retrieve t.value
-            ~present:(fun v_array ->
-              `Box
-                (Nd.render_array ~brief:true ~prefix:txt ?entries_per_axis ~labels ~indices v_array))
-            ~missing:(fun () -> txt ^ " " ^ where_located t.value)
-        in
-        `Subtree_with_ID (id, `Tree (add_shape [ node ], children))
-    | _, false, true, Some diff ->
-        let prefix =
-          grad_txt diff ^ if (not should_elide) && not embedded then " non-emb" else ""
-        in
-        let node =
-          optional_payload ~retrieve:!retrieve diff.grad
-            ~present:(fun g_array ->
-              `Box (Nd.render_array ~brief:true ~prefix ?entries_per_axis ~labels ~indices g_array))
-            ~missing:(fun () -> prefix ^ " " ^ where_located diff.grad)
-        in
-        `Subtree_with_ID (id, `Tree (add_shape [ node ], children))
-    | _, true, true, Some diff ->
-        let node =
-          let value =
-            optional_payload ~retrieve:!retrieve t.value
-              ~present:(fun v_array ->
-                `Box
-                  (Nd.render_array ~brief:true ~prefix:txt ?entries_per_axis ~labels ~indices
-                     v_array))
-              ~missing:(fun () -> txt ^ " " ^ where_located t.value)
-          in
-          let grad =
-            optional_payload ~retrieve:!retrieve diff.grad
-              ~present:(fun g_array ->
-                `Box
-                  (Nd.render_array ~brief:true ~prefix:(grad_txt diff) ?entries_per_axis ~labels
-                     ~indices g_array))
-              ~missing:(fun () -> grad_txt diff ^ " " ^ where_located diff.grad)
-          in
-          `Vlist (false, [ value; grad ])
-        in
-        `Subtree_with_ID (id, `Tree (add_shape [ node ], children))
+    if should_elide then Elide { tensor = t }
+    else (
+      if with_value then read_nodes := t.value :: !read_nodes;
+      if with_grad then Option.iter t.diff ~f:(fun diff -> read_nodes := diff.grad :: !read_nodes);
+      Show { tensor = t; embedded; indices; labels; children })
   in
-  let root = { subtensor = t; embedded = true } in
-  Option.iter ctx ~f:(fun _ ->
-      let shown = ref [] in
-      (retrieve :=
-         fun tn ->
-           shown := tn :: !shown;
-           Second "");
-      ignore (to_dag root : PrintBox_utils.dag);
-      Hash_set.clear visited;
-      retrieve := retrieve_all_for_print ?ctx !shown);
-  to_dag root
+  let plan = plan { subtensor = root_t; embedded = true } in
+  (plan, !read_nodes)
+
+let render_dag_payload ~retrieve ?entries_per_axis ~labels ~indices ~prefix tn =
+  optional_payload ~retrieve tn
+    ~present:(fun arr ->
+      `Box (Nd.render_array ~brief:true ~prefix ?entries_per_axis ~labels ~indices arr))
+    ~missing:(fun () -> prefix ^ " " ^ Tn.(debug_memory_mode tn.memory_mode_intent))
+
+let rec render_dag ?entries_per_axis ~with_shape ~with_id ~with_value ~with_grad ~retrieve :
+    dag_plan -> PrintBox_utils.dag = function
+  | Elide { tensor = t } ->
+      let txt =
+        if with_id then "#" ^ Int.to_string t.value.id ^ " " ^ Tn.label t.value
+        else Tn.label t.value
+      in
+      `Embed_subtree_ID txt
+  | Show { tensor = t; embedded; indices; labels; children } ->
+      let id = Int.to_string t.value.id in
+      let children =
+        List.map children
+          ~f:(render_dag ?entries_per_axis ~with_shape ~with_id ~with_value ~with_grad ~retrieve)
+      in
+      let base_txt = if with_id then "#" ^ id ^ " " ^ Tn.label t.value else Tn.label t.value in
+      let non_emb_suffix = if embedded then "" else " non-emb" in
+      let txt = base_txt ^ non_emb_suffix in
+      let add_shape nodes =
+        if with_shape then
+          let shape = `Box (PrintBox.asprintf "%a" Sexp.pp_hum ([%sexp_of: Shape.t] t.shape)) in
+          `Vlist (false, nodes @ [ shape ])
+        else `Vlist (false, nodes)
+      in
+      let payload_of = render_dag_payload ~retrieve ?entries_per_axis ~labels ~indices in
+      let val_box = if with_value then Some (payload_of ~prefix:txt t.value) else None in
+      let grad_box =
+        if with_grad then
+          Option.map t.diff ~f:(fun diff ->
+              (* Non-embedded suffix lives on the value box when both value and grad are shown. *)
+              let prefix = grad_label ~with_id diff ^ if with_value then "" else non_emb_suffix in
+              payload_of ~prefix diff.grad)
+        else None
+      in
+      let node =
+        match (val_box, grad_box) with
+        | None, None -> `Text txt
+        | Some node, None | None, Some node -> node
+        | Some value, Some grad -> `Vlist (false, [ value; grad ])
+      in
+      `Subtree_with_ID (id, `Tree (add_shape [ node ], children))
+
+let%debug5_sexp to_dag ?entries_per_axis ?ctx ~with_shape ~with_id ~with_value ~with_grad t =
+  check_not_discarded ~what:"Tensor printing" t;
+  let plan, read_nodes = plan_dag ~with_value ~with_grad t in
+  let retrieve =
+    match ctx with
+    | None -> retrieve_all_for_print []
+    | Some _ -> retrieve_all_for_print ?ctx read_nodes
+  in
+  render_dag ?entries_per_axis ~with_shape ~with_id ~with_value ~with_grad ~retrieve plan
 
 let to_printbox ?entries_per_axis ?(with_id = false) ?ctx ?(with_shape = false) ?(with_value = true)
     ~with_grad ~depth t =
   to_dag ?entries_per_axis ?ctx ~with_id ~with_shape ~with_value ~with_grad t
   |> PrintBox_utils.reformat_dag depth
+
+let display_indices_for_style ~labels (style : array_print_style) t =
+  match style with
+  | `Default -> Shape.default_display_indices t.shape
+  | `Label_layout label_idcs ->
+      let inv_labels =
+        Array.mapi labels ~f:(fun i l -> (l, i)) |> Array.to_list |> Map.of_alist (module String)
+      in
+      let inv_labels =
+        match inv_labels with
+        | `Duplicate_key l ->
+            raise @@ Session_error ("`Label_layout found a repeating label: " ^ l, Some t)
+        | `Ok inv_labels -> inv_labels
+      in
+      let result = Array.create ~len:(Array.length labels) 0 in
+      List.iter label_idcs ~f:(fun (l, priority) ->
+          match Map.find inv_labels l with
+          | Some pos -> result.(pos) <- priority
+          | None -> raise @@ Session_error ("`Label_layout label not found in shape: " ^ l, Some t));
+      result
+  | `Inline -> [||]
+
+let render_doc_array ~style ~inline_prefix ~block_prefix ~labels ~indices ~num_batch_axes
+    ~num_input_axes ~num_output_axes ?axes_spec = function
+  | Either.Second tag -> PPrint.(string inline_prefix ^^ string (" " ^ tag))
+  | Either.First arr -> (
+      match style with
+      | `Inline ->
+          PPrint.(
+            string inline_prefix ^^ space
+            ^^ Nd.to_doc_inline ~num_batch_axes ~num_input_axes ~num_output_axes ?axes_spec arr)
+      | `Default | `Label_layout _ -> Nd.to_doc ~prefix:block_prefix ~labels ~indices arr)
+
+let code_section_doc ~header ~render = function
+  | Asgns.Noop -> PPrint.empty
+  | code -> PPrint.(group (string header ^^ nest 2 (hardline ^^ render code)) ^^ hardline)
+
+let code_doc_of_tensor t =
+  let open PPrint in
+  let fwd_doc =
+    code_section_doc ~header:"Current forward body:" ~render:(Asgns.to_doc ()) t.forward.asgns
+  in
+  let bwd_doc =
+    match t.diff with
+    | Some { backprop = { asgns; _ }; _ } ->
+        code_section_doc ~header:"Current backprop body:" ~render:(Asgns.to_doc ()) asgns
+    | None -> empty
+  in
+  fwd_doc ^^ bwd_doc
+
+let low_level_doc_of_tensor t =
+  let open PPrint in
+  let render code = Ir.Low_level.to_doc () (Asgns.to_low_level code) in
+  let fwd_doc =
+    code_section_doc ~header:"Current forward low-level body:" ~render t.forward.asgns
+  in
+  let bwd_doc =
+    match t.diff with
+    | Some { backprop = { asgns; _ }; _ } ->
+        code_section_doc ~header:"Current backprop low-level body:" ~render asgns
+    | None -> empty
+  in
+  fwd_doc ^^ bwd_doc
 
 let%debug5_sexp to_doc ?ctx ~with_grad ~with_code ?(with_low_level = false)
     (style : array_print_style) t =
@@ -2884,37 +2968,8 @@ let%debug5_sexp to_doc ?ctx ~with_grad ~with_code ?(with_low_level = false)
     ^ Shape.to_string_hum ~style:Row.Axis_number_and_size sh
     ^ " "
   in
-  let grad_txt diff =
-    let label = Tn.label diff.grad in
-    assert (String.is_prefix label ~prefix:"grad");
-    label
-  in
-  (* Reserved (claim-free) tags display as blank (see [to_dag]); also keeps [Label_layout] matching
-     and [needs_spec] behaving as they did under the old [None] basis. *)
-  let labels =
-    Array.map (Shape.to_bases t.shape) ~f:(fun l -> if Row.is_reserved_basis l then "" else l)
-  in
-  let indices =
-    match style with
-    | `Default -> Shape.default_display_indices sh
-    | `Label_layout label_idcs ->
-        let inv_labels =
-          Array.mapi labels ~f:(fun i l -> (l, i)) |> Array.to_list |> Map.of_alist (module String)
-        in
-        let inv_labels =
-          match inv_labels with
-          | `Duplicate_key l ->
-              raise @@ Session_error ("`Label_layout found a repeating label: " ^ l, Some t)
-          | `Ok inv_labels -> inv_labels
-        in
-        let result = Array.create ~len:(Array.length labels) 0 in
-        List.iter label_idcs ~f:(fun (l, priority) ->
-            match Map.find inv_labels l with
-            | Some pos -> result.(pos) <- priority
-            | None -> raise @@ Session_error ("`Label_layout label not found in shape: " ^ l, Some t));
-        result
-    | `Inline -> [||]
-  in
+  let labels = display_bases sh in
+  let indices = display_indices_for_style ~labels style t in
   let needs_spec =
     (* [labels] already blanks reserved (claim-free) tags, so a non-empty label is a real named
        basis that warrants showing the spec — as under the old [None] basis. *)
@@ -2927,98 +2982,31 @@ let%debug5_sexp to_doc ?ctx ~with_grad ~with_code ?(with_low_level = false)
   let num_batch_axes = List.length (sh.batch.beg_dims @ sh.batch.dims) in
   let num_input_axes = List.length (sh.input.beg_dims @ sh.input.dims) in
   let num_output_axes = List.length (sh.output.beg_dims @ sh.output.dims) in
-
   let open PPrint in
-  (* Create document for tensor value *)
   let has_grad = with_grad && Option.is_some t.diff in
   let retrieve =
     retrieve_all_for_print ?ctx
       (t.value :: (match t.diff with Some diff when with_grad -> [ diff.grad ] | _ -> []))
   in
+  let render_array =
+    render_doc_array ~style ~labels ~indices ~num_batch_axes ~num_input_axes ~num_output_axes
+      ?axes_spec
+  in
   let value_doc =
-    match retrieve t.value with
-    | Second tag -> string prefix_str ^^ string (" " ^ tag) ^^ if has_grad then break 1 else empty
-    | First arr -> (
-        match style with
-        | `Inline ->
-            string prefix_str ^^ space
-            ^^ Nd.to_doc_inline ~num_batch_axes ~num_input_axes ~num_output_axes ?axes_spec arr
-            ^^ if has_grad then break 1 else empty
-        | `Default | `Label_layout _ ->
-            Nd.to_doc ~prefix:prefix_str ~labels ~indices arr ^^ if has_grad then break 1 else empty
-        )
+    render_array ~inline_prefix:prefix_str ~block_prefix:prefix_str (retrieve t.value)
+    ^^ if has_grad then break 1 else empty
   in
-
-  (* Create document for gradient *)
   let grad_doc =
-    if with_grad then
-      match t.diff with
-      | Some diff -> (
-          match retrieve diff.grad with
-          | Second tag -> string (grad_txt diff) ^^ string (" " ^ tag)
-          | First arr -> (
-              match style with
-              | `Inline ->
-                  string (grad_txt diff)
-                  ^^ space
-                  ^^ Nd.to_doc_inline ~num_batch_axes ~num_input_axes ~num_output_axes ?axes_spec
-                       arr
-              | `Default | `Label_layout _ ->
-                  let prefix = prefix_str ^ " " ^ grad_txt diff in
-                  Nd.to_doc ~prefix ~labels ~indices arr))
-      | None -> empty
-    else empty
+    match (with_grad, t.diff) with
+    | true, Some diff ->
+        let g_txt = grad_label ~with_id:false diff in
+        render_array ~inline_prefix:g_txt
+          ~block_prefix:(prefix_str ^ " " ^ g_txt)
+          (retrieve diff.grad)
+    | _ -> empty
   in
-
-  (* Create document for code *)
-  let code_doc =
-    if with_code then
-      let fwd_doc =
-        match t.forward.asgns with
-        | Noop -> empty
-        | fwd_code ->
-            group (string "Current forward body:" ^^ nest 2 (hardline ^^ Asgns.to_doc () fwd_code))
-            ^^ hardline
-      in
-      let bwd_doc =
-        match t.diff with
-        | Some { backprop = { asgns = Noop; _ }; _ } -> empty
-        | Some { backprop = { asgns = bwd_code; _ }; _ } ->
-            group (string "Current backprop body:" ^^ nest 2 (hardline ^^ Asgns.to_doc () bwd_code))
-            ^^ hardline
-        | None -> empty
-      in
-      fwd_doc ^^ bwd_doc
-    else empty
-  in
-
-  (* Create document for low-level code *)
-  let low_level_doc =
-    if with_low_level then
-      let fwd_doc =
-        match t.forward.asgns with
-        | Noop -> empty
-        | fwd_code ->
-            group
-              (string "Current forward low-level body:"
-              ^^ nest 2 (hardline ^^ Ir.Low_level.to_doc () (Asgns.to_low_level fwd_code)))
-            ^^ hardline
-      in
-      let bwd_doc =
-        match t.diff with
-        | Some { backprop = { asgns = Noop; _ }; _ } -> empty
-        | Some { backprop = { asgns = bwd_code; _ }; _ } ->
-            group
-              (string "Current backprop low-level body:"
-              ^^ nest 2 (hardline ^^ Ir.Low_level.to_doc () (Asgns.to_low_level bwd_code)))
-            ^^ hardline
-        | None -> empty
-      in
-      fwd_doc ^^ bwd_doc
-    else empty
-  in
-
-  (* Combine all documents and print *)
+  let code_doc = if with_code then code_doc_of_tensor t else empty in
+  let low_level_doc = if with_low_level then low_level_doc_of_tensor t else empty in
   group
     (value_doc ^^ grad_doc
     ^^ (if is_empty value_doc && is_empty grad_doc then empty else hardline)
