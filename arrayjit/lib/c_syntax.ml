@@ -94,21 +94,23 @@ let routine_stack_locals_bytes, chunk_stack_locals_bytes =
    (declining just keeps the loop serial). Config [cc_grid_private_bytes_cap] (gh-ocannl-474); the
    default is [chunk_stack_locals_bytes], past which a chunk's tiles go to the heap rather than a
    worker's stack (gh-ocannl-1669), so it can be raised whatever the workers' stacks — for instance
-   to let a grid-outermost packed GEMM privatize a whole B~ panel per chunk (gh-ocannl-475). At the
-   top level, not inside {!C_syntax}, because it is also one of the codegen knobs the cc backend's
-   cache-identity tag covers (gh-ocannl-572) — the resolved cap must be one value, not two spellings
-   of a default. *)
+   to let a grid-outermost packed GEMM privatize a whole B~ panel per chunk (gh-ocannl-475). Non-
+   positive or unparsable values are refused with [Utils.Invalid_config_value] (gh-ocannl-2626)
+   rather than silently falling back to the default. At the top level, not inside {!C_syntax},
+   because it is also one of the codegen knobs the cc backend's cache-identity tag covers
+   (gh-ocannl-572) — the resolved cap must be one value, not two spellings of a default. *)
 let per_chunk_private_bytes_cap =
   lazy
-    (match
-       Int.of_string
-         (String.strip
-            (Utils.get_global_arg ~arg_name:"cc_grid_private_bytes_cap"
-               ~default:(Int.to_string chunk_stack_locals_bytes)))
-     with
+    (match Utils.registered_int ~arg_name:"cc_grid_private_bytes_cap" with
     | n when n > 0 -> n
-    | _ -> chunk_stack_locals_bytes
-    | exception _ -> chunk_stack_locals_bytes)
+    | n ->
+        raise
+          (Utils.Invalid_config_value
+             {
+               key = "cc_grid_private_bytes_cap";
+               value = Int.to_string n;
+               expected = "a positive integer (bytes)";
+             }))
 
 (* Every pool-parallel CPU Grid launch must amortize one native fork/join: a launch whose estimated
    work ([grid_update_count]) is below this floor renders as a serial loop. Repeated inner launches
@@ -120,18 +122,18 @@ let per_chunk_private_bytes_cap =
    up. Config [cc_grid_min_updates]; 0 (or negative) admits every launch the safety rules admit, the
    fine-grained concurrency stress of [test/operations/cpu_parallel]. Read per compile, so a test
    can flip it between compiles. *)
-let default_grid_min_updates = 16384
+let default_grid_min_updates =
+  match Utils.registered_config_default "cc_grid_min_updates" with
+  | Some (Utils.Integer, s) -> (
+      match Int.of_string_opt s with
+      | Some n -> n
+      | None ->
+          failwith
+            "C_syntax: cc_grid_min_updates has a non-integer default in Utils.config_key_registry")
+  | _ ->
+      failwith "C_syntax: cc_grid_min_updates must have an Integer row in Utils.config_key_registry"
 
-let grid_min_updates () =
-  let setting =
-    Utils.get_global_arg
-      ~default:(Int.to_string default_grid_min_updates)
-      ~arg_name:"cc_grid_min_updates"
-  in
-  match Int.of_string_opt (String.strip setting) with
-  | Some n -> Int.max 0 n
-  | None ->
-      invalid_arg ("cc_grid_min_updates: expected an integer (0 disables the floor), got " ^ setting)
+let grid_min_updates () = Int.max 0 (Utils.registered_int ~arg_name:"cc_grid_min_updates")
 
 (* The launch-work estimate: {!Cost_model.fork_join_updates}, shared with the CPU default
    annotator's per-dispatch gate (gh-ocannl-1458). *)

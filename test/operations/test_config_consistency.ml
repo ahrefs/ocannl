@@ -413,13 +413,8 @@ let () =
   (* Each with the parse its reader applies to a value, so two spellings are equal here exactly when
      the reader cannot tell them apart. *)
   let code_owned_defaults =
-    let integer = Utils.canonical_config_value Utils.Integer in
     let float = Utils.canonical_config_value Utils.Float_number in
     [
-      (* [C_syntax] passes these to the getter through [Int.to_string] and reads the value through
-         [Int.of_string] of the stripped text. *)
-      ("cc_grid_min_updates", (integer, Int.to_string Ir.C_syntax.default_grid_min_updates));
-      ("cc_grid_private_bytes_cap", (integer, Int.to_string Ir.C_syntax.chunk_stack_locals_bytes));
       (* [Utils] passes these through [Float.to_string] and reads the value through
          [Float.of_string] of the stripped text. *)
       ("device_init_deadline", (float, Float.to_string Utils.default_device_init_deadline));

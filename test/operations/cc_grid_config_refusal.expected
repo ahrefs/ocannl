@@ -1,0 +1,15 @@
+cc_grid_private_bytes_cap's registered default matches C_syntax.chunk_stack_locals_bytes: true
+cc_grid_min_updates's registered default matches C_syntax.default_grid_min_updates: true
+clean_env strips OCANNL_ variables regardless of case while keeping unrelated bindings: true
+malformed cc_grid_private_bytes_cap is refused at per_chunk_private_bytes_cap and codegen_tag: true
+non-positive cc_grid_private_bytes_cap (0 and -1) is refused at reader and codegen_tag: true
+malformed cc_grid_min_updates is refused at grid_min_updates and codegen_tag: true
+cc_grid_private_bytes_cap accepts a stripped positive integer and stays a process-wide lazy: true
+cc_grid_min_updates accepts stripped integers and clamps 0 or negative to 0: true
+cc_grid_min_updates is read per call and flips under Utils.with_stated_config: true
+the clean-environment pool-availability probe exits 0 with a boolean: true
+OCANNL_CC_GRID_PRIVATE_BYTES_CAP=abc refuses a cc Grid compile with Invalid_config_value: true
+non-positive cc_grid_private_bytes_cap (0 and -64) refuses a cc Grid compile with Invalid_config_value: true
+OCANNL_CC_GRID_MIN_UPDATES=abc refuses a cc Grid compile with Invalid_config_value: true
+a valid cap and floor=0 or -1 compiles the Grid kernel onto the pool (1024 privatized bytes): true
+a valid cap below the 1024-byte tile declines the Grid kernel with Grid_private_over_cap: true
