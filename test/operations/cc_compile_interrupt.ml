@@ -338,6 +338,97 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
         make_failed_compile_case ~within );
   ]
 
+let openmp_linkage_probe_tag = "probe-shared-openmp-linkage"
+
+let openmp_linkage_fixture_source =
+  {|#if defined(_WIN32)
+#include <windows.h>
+__declspec(dllimport) int omp_get_max_threads(void);
+int ocannl_has_shared_openmp(void) {
+  static char path[32768];
+  const DWORD flags =
+      GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+  HMODULE provider = NULL, self = NULL;
+  if (!GetModuleHandleExA(flags, (LPCSTR)(void *)&omp_get_max_threads, &provider)
+      || !GetModuleHandleExA(flags, (LPCSTR)(void *)&ocannl_has_shared_openmp, &self)
+      || provider == self)
+    return 0;
+  DWORD length = GetModuleFileNameA(provider, path, sizeof path);
+  return length > 0 && length < sizeof path ? 1 : 0;
+}
+#else
+#define _GNU_SOURCE
+#include <dlfcn.h>
+int omp_get_max_threads(void);
+int omp_get_num_threads(void);
+int omp_get_thread_num(void);
+extern void GOMP_parallel(void) __attribute__((weak));
+extern void __kmpc_fork_call(void) __attribute__((weak));
+int ocannl_has_shared_openmp(void) {
+  void *addrs[] = {
+    (void *)&omp_get_max_threads,
+    (void *)&omp_get_num_threads,
+    (void *)&omp_get_thread_num,
+    (void *)&GOMP_parallel,
+    (void *)&__kmpc_fork_call,
+  };
+  Dl_info self;
+  if (!dladdr((void *)&ocannl_has_shared_openmp, &self)) return 0;
+  for (int i = 0; i < (int)(sizeof addrs / sizeof *addrs); ++i) {
+    Dl_info sym;
+    if (addrs[i] && dladdr(addrs[i], &sym) && sym.dli_fname && sym.dli_fname[0] != '\0'
+        && sym.dli_fbase != self.dli_fbase)
+      return 1;
+  }
+  return 0;
+}
+#endif
+|}
+
+let maybe_run_openmp_linkage_probe () =
+  let rec find = function
+    | tag :: dir :: _ when String.equal tag openmp_linkage_probe_tag -> Some dir
+    | _ :: rest -> find rest
+    | [] -> None
+  in
+  match find (Array.to_list Stdlib.Sys.argv |> List.tl |> Option.value ~default:[]) with
+  | None -> ()
+  | Some dir ->
+      let src = Stdlib.Filename.concat dir "openmp_linkage.c" in
+      let lib =
+        Stdlib.Filename.concat dir ("libopenmp_linkage" ^ Utils.dynamic_library_extension)
+      in
+      let log = Stdlib.Filename.concat dir "openmp_linkage.log" in
+      Stdio.Out_channel.write_all src ~data:openmp_linkage_fixture_source;
+      let built =
+        Stdlib.Sys.command
+          (Printf.sprintf "%s %s %s -o %s %s > %s 2>&1" (Cc_backend.compiler_command ())
+             (Stdlib.Filename.quote src)
+             (Cc_backend.kernel_compiler_flags ())
+             (Stdlib.Filename.quote lib)
+             (Lazy.force Cc_backend.kernel_link_flags)
+             (Stdlib.Filename.quote log))
+        = 0
+        && Stdlib.Sys.file_exists lib
+      in
+      let shared =
+        built
+        &&
+        match Dl.dlopen ~filename:lib ~flags:[ Dl.RTLD_NOW ] with
+        | exception Dl.DL_error _ -> false
+        | handle -> (
+            match
+              Foreign.foreign ~from:handle "ocannl_has_shared_openmp"
+                Ctypes.(void @-> returning int)
+                ()
+            with
+            | exception Dl.DL_error _ -> false
+            | n -> n <> 0)
+      in
+      Stdio.printf "SHARED_OPENMP=%d\n%!" (Bool.to_int shared);
+      Stdlib.exit 0
+
+let () = maybe_run_openmp_linkage_probe ()
 let () = Sweep.maybe_run_child fresh_cases
 
 let rec remove_tree path =
@@ -512,37 +603,35 @@ let run_fresh_cc_sweeps parent =
     Verdict.leg ~aggregation:`Environment ~when_:openmp_supported
       ~on:"toolchain without the OpenMP grid (e.g. Apple clang dispatch)" ()
   in
-  (* Independent shared-linkage check (mirroring [schedule_cache_device.ml:379-416]): compiles a
-     tiny program importing [omp_get_max_threads] and checks via [dladdr] that the loader attributes
-     it to an image other than the binary itself. Static OpenMP linkage runs the outer-handler sweep
+  (* Independent shared-linkage check (mirroring [schedule_cache_device.ml:379-416]): spawns a fresh
+     child under [openmp_args] so it builds a shared library with the child's exact kernel compiler
+     and link flags, loads it via [Dl.dlopen], and asks whether any of the imported OpenMP entry
+     points resolves outside the library itself. Static OpenMP linkage runs the outer-handler sweep
      above but skips the provider-digest sweep below. *)
+  let env_with_temp_dir dir =
+    let overrides =
+      if Stdlib.Sys.win32 then [ ("TEMP", dir); ("TMP", dir) ] else [ ("TMPDIR", dir) ]
+    in
+    let same_key a b = if Stdlib.Sys.win32 then String.Caseless.equal a b else String.equal a b in
+    let keep binding =
+      match String.lsplit2 binding ~on:'=' with
+      | Some (k, _) -> not (List.exists overrides ~f:(fun (ok, _) -> same_key k ok))
+      | None -> true
+    in
+    let base = Array.to_list (Unix.environment ()) |> List.filter ~f:keep in
+    let added = List.map overrides ~f:(fun (k, v) -> k ^ "=" ^ v) in
+    Array.of_list (base @ added)
+  in
   let shared_openmp_linked () =
-    if Stdlib.Sys.win32 then false
-    else
-      with_fresh_dir ~parent (fun dir ->
-          let src = Stdlib.Filename.concat dir "openmp_link.c" in
-          let exe = Stdlib.Filename.concat dir "openmp_link" in
-          let log = Stdlib.Filename.concat dir "openmp_link.log" in
-          Stdio.Out_channel.write_all src
-            ~data:
-              "#define _GNU_SOURCE\n\
-               #include <dlfcn.h>\n\
-               #include <string.h>\n\
-               int omp_get_max_threads(void);\n\
-               int main(void) {\n\
-               Dl_info sym, self;\n\
-               if (!dladdr((void *)&omp_get_max_threads, &sym) || !sym.dli_fname) return 1;\n\
-               if (!dladdr((void *)&main, &self) || !self.dli_fname) return 1;\n\
-               return strcmp(sym.dli_fname, self.dli_fname) != 0 ? 0 : 1;\n\
-               }\n";
-          let built =
-            Stdlib.Sys.command
-              (Printf.sprintf "%s -fopenmp %s -o %s -ldl > %s 2>&1"
-                 (Context.Cc_backend.compiler_command ())
-                 (Stdlib.Filename.quote src) (Stdlib.Filename.quote exe) (Stdlib.Filename.quote log))
-            = 0
-          in
-          built && Stdlib.Sys.command (Stdlib.Filename.quote exe) = 0)
+    with_fresh_dir ~parent (fun dir ->
+        let status, stdout, _ =
+          Fresh_process.run ~env:(env_with_temp_dir dir)
+            (openmp_args @ [ openmp_linkage_probe_tag; dir ])
+        in
+        match status with
+        | Unix.WEXITED 0 ->
+            List.exists (String.split_lines stdout) ~f:(String.equal "SHARED_OPENMP=1")
+        | _ -> false)
   in
   let shared_openmp_leg =
     Verdict.sub_leg openmp_leg

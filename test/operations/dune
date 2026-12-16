@@ -3965,6 +3965,9 @@
   ocannl
   stdio
   unix
+  ctypes
+  ctypes.foreign
+  fresh_process
   arrayjit.verdict
   interrupt_sweep
   arrayjit.utils
