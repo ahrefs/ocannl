@@ -83,11 +83,17 @@ let run_child mode =
       eprintf "unknown probe mode: %s\n%!" other;
       Stdlib.exit 2
 
-(* Strip ambient [OCANNL_*] variables so each child reads only [test/operations/ocannl_config] and
-   the explicit settings its probe supplies. *)
-let clean_env =
-  Array.filter (Unix.environment ()) ~f:(fun binding ->
-      not (String.is_prefix binding ~prefix:"OCANNL_"))
+(* Strip ambient [OCANNL_*] variables case-insensitively (native Windows resolves env names
+   case-insensitively while preserving the exported spelling, e.g. [ocannl_cc_parallel_grid=none]
+   under Git Bash), so each child reads only [test/operations/ocannl_config] and the explicit
+   settings its probe supplies. *)
+let strip_ocannl_env env =
+  Array.filter env ~f:(fun binding ->
+      match String.lsplit2 binding ~on:'=' with
+      | Some (name, _) -> not (String.Caseless.is_prefix name ~prefix:"ocannl_")
+      | None -> true)
+
+let clean_env = strip_ocannl_env (Unix.environment ())
 
 let run_probe ?(extra_env = []) mode extra_args =
   let env = Array.append clean_env (Array.of_list extra_env) in
@@ -119,6 +125,19 @@ let run_parent () =
     | Some (Utils.Integer, s) ->
         Option.equal Int.equal (Int.of_string_opt s) (Some Ir.C_syntax.default_grid_min_updates)
     | _ -> false);
+  p "clean_env strips OCANNL_ variables regardless of case while keeping unrelated bindings"
+    (let filtered =
+       strip_ocannl_env
+         [|
+           "OCANNL_CC_GRID_MIN_UPDATES=17";
+           "ocannl_cc_grid_min_updates=17";
+           "Ocannl_Cc_Parallel_Grid=none";
+           "UNRELATED_OCANNL_VAR=keep";
+           "PATH=/usr/bin";
+         |]
+       |> Array.to_list
+     in
+     List.equal String.equal filtered [ "UNRELATED_OCANNL_VAR=keep"; "PATH=/usr/bin" ]);
 
   (* 2. Direct reader and codegen-tag refusals in fresh child processes. *)
   p_all

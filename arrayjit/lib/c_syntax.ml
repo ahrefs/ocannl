@@ -90,19 +90,6 @@ let routine_stack_locals_bytes, chunk_stack_locals_bytes =
   let smallest_thread_stack_bytes = 512 * 1024 in
   (smallest_thread_stack_bytes / 4, smallest_thread_stack_bytes / 2)
 
-(* Single-owner guard: [cc_grid_private_bytes_cap]'s default in [Utils.config_key_registry] is
-   [chunk_stack_locals_bytes] above, so changing either without the other fails at module
-   initialization rather than silently diverging. *)
-let () =
-  match Utils.registered_config_default "cc_grid_private_bytes_cap" with
-  | Some (Utils.Integer, s)
-    when Option.equal Int.equal (Int.of_string_opt s) (Some chunk_stack_locals_bytes) ->
-      ()
-  | _ ->
-      failwith
-        "C_syntax: cc_grid_private_bytes_cap's Utils.config_key_registry default must equal \
-         chunk_stack_locals_bytes"
-
 (* Per-chunk private tiles are one copy per chunk, so cap their combined footprint per Grid loop
    (declining just keeps the loop serial). Config [cc_grid_private_bytes_cap] (gh-ocannl-474); the
    default is [chunk_stack_locals_bytes], past which a chunk's tiles go to the heap rather than a

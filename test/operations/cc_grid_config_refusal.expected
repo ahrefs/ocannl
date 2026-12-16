@@ -1,5 +1,6 @@
 cc_grid_private_bytes_cap's registered default matches C_syntax.chunk_stack_locals_bytes: true
 cc_grid_min_updates's registered default matches C_syntax.default_grid_min_updates: true
+clean_env strips OCANNL_ variables regardless of case while keeping unrelated bindings: true
 malformed cc_grid_private_bytes_cap is refused at per_chunk_private_bytes_cap and codegen_tag: true
 non-positive cc_grid_private_bytes_cap (0 and -1) is refused at reader and codegen_tag: true
 malformed cc_grid_min_updates is refused at grid_min_updates and codegen_tag: true
