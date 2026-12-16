@@ -105,7 +105,7 @@ let inject : (Tn.t * Tn.t) option ref = ref None
 let injected : string option ref = ref None
 let injected_rejection : (SO.phase * SO.cause) option ref = ref None
 
-module Injecting_driver = struct
+module Injecting_driver : module type of Autotune.Context_driver = struct
   include Autotune.Context_driver
 
   (* Whether the compile in progress is the one that got the scratch kernel, for its link. *)

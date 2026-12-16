@@ -42,7 +42,7 @@ let observing : observed option ref = ref None
    it. *)
 let audit_hook : (Context.t -> Ir.Low_level.optimized -> unit) option ref = ref None
 
-module Observed = struct
+module Observed : module type of Autotune.Context_driver = struct
   include Autotune.Context_driver
 
   let lower_outcome ?name ~provenance ?candidate ctx comp bindings =

@@ -80,7 +80,7 @@ let allowed = Hash_set.create (module String)
 (* Every compile that returned a routine: its id, provenance and candidate label. *)
 let compiles : (int * SO.provenance * string option) list ref = ref []
 
-module Refusing_driver = struct
+module Refusing_driver : module type of Autotune.Context_driver = struct
   include Autotune.Context_driver
 
   let refuse c =

@@ -4072,7 +4072,14 @@ files.
   with `D.compile_lowered_outcome` (where a transform is injected, an attempt traced, a compile
   fault raised) and links with `D.link_outcome` (where the candidate's routine first exists, and
   where a link-time decline such as HIP's scratch validator arrives). `hip_scratch_tune_survives`,
-  `metal_hang_declines`, `wait_bound_declines` and `autotune_nothing_timed` are the patterns.
+  `metal_hang_declines`, `wait_bound_declines` and `autotune_nothing_timed` are the patterns. Seal
+  every test driver that includes `Autotune.Context_driver` to
+  `module type of Autotune.Context_driver` (gh-ocannl-2856; `Context_driver` is sealed in
+  `autotune.mli` to `Autotune.Driver` with all five types exposed) and keep test-read state outside
+  the driver module: an override of a renamed or removed `Driver` member then fails
+  `dune build @check` on the driver itself (warning 32, or `Unbound value` if the test calls it)
+  rather than relying on Dune's empty main-module `.mli`, which misses both library/helper drivers
+  without an `.mli` and members referenced by the test (as in `schedule_cache_device`).
 - **The boundary check, until gh-ocannl-852 makes it structural**: drop `context` from the
   autotune stanza's `(libraries ...)` and cut both files at their production-instantiation
   section; `dune build @arrayjit/lib/check` must still pass, and a `Context.ordinal` inside `Make`

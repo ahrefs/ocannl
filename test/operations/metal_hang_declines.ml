@@ -72,7 +72,7 @@ let contained_cause stage =
   SO.Backend_rejected
     { backend = "fixture"; stage; severity = SO.Expected; detail = "contained finals fault" }
 
-module Hang_driver = struct
+module Hang_driver : module type of Autotune.Context_driver = struct
   include Autotune.Context_driver
 
   (* What the candidate compile in progress is aimed at, for its link. *)

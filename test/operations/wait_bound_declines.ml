@@ -48,11 +48,11 @@ let poisoned : (string * exn) list ref = ref []
 (* Every bounded wait of the search: its bound, and the production wait's own answer. *)
 let waits : (float * bool) list ref = ref []
 
-module Expiry_driver = struct
-  include Autotune.Context_driver
+(* The diagnostic control's compiled context, so its release is told from a candidate's. *)
+let control_ctx : Context.t option ref = ref None
 
-  (* The diagnostic control's compiled context, so its release is told from a candidate's. *)
-  let control_ctx : ctx option ref = ref None
+module Expiry_driver : module type of Autotune.Context_driver = struct
+  include Autotune.Context_driver
 
   (* A candidate's routine exists once its code is linked. *)
   let link_outcome ~provenance ?candidate code =
@@ -145,7 +145,7 @@ let search ?(make_ctx = fun () -> Context.cpu ()) ?(expire = false) ?(control = 
   at_control := control;
   interrupt := interrupt_control;
   releases_after_interrupt := 0;
-  Expiry_driver.control_ctx := None;
+  control_ctx := None;
   target := None;
   target_routine := None;
   Hashtbl.clear compiled;
