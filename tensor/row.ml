@@ -9186,8 +9186,23 @@ let get_dim_index proj_env =
   in
   loop
 
-let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equation list)
-    ~(resolved_padding : (proj_id, committed_padding) List.Assoc.t) : proj_env =
+(* Output of phase 1 ([classify_proj_equations]) of [solve_proj_equations]: after classifying every
+   equation and resolving deferred iterated variables, [v_env] and [proj_classes] are final and no
+   ref crosses into the later phases. *)
+type classified_proj_equations = {
+  v_env : (dim_var, proj) Hashtbl.t;
+  proj_classes : proj_classes;
+  p_solved : (proj_id * Idx.axis_index) list;
+  p_conv_input : (proj_id * proj) list;
+  p_dims : (proj_id * int) list;
+  p_concat_targets : (proj_id * (proj_id * solved_dim) list) list;
+  p_concat_components : Set.M(Proj_id).t;
+  verify_when_solved1 : (Idx.axis_index * proj) list;
+  verify_when_solved2 : (proj * proj) list;
+}
+[@@deriving sexp_of]
+
+let%debug4_sexp classify_proj_equations (eqs : proj_equation list) : classified_proj_equations =
   let v_env = dim_hashtbl () in
   let p_solved = ref [] in
   let p_conv_input = ref [] in
@@ -9361,7 +9376,35 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
       | Some proj -> loop @@ Iterated proj);
   (* Any variables added during the above iteration have no valid projection chain *)
   List.iter !iterated_vars ~f:no_proj_assigned;
-  let repr_of p = fst @@ Utils.union_find ~equal:Proj_id.equal !proj_classes ~key:p ~rank:0 in
+  {
+    v_env;
+    proj_classes = !proj_classes;
+    p_solved = !p_solved;
+    p_conv_input = !p_conv_input;
+    p_dims = !p_dims;
+    p_concat_targets = !p_concat_targets;
+    p_concat_components = !p_concat_components;
+    verify_when_solved1 = List.rev !verify_when_solved1;
+    verify_when_solved2 = List.rev !verify_when_solved2;
+  }
+
+let%debug4_sexp assign_proj_indices ~(clamp_padded : bool)
+    ~(resolved_padding : (proj_id, committed_padding) List.Assoc.t) (eqs : proj_equation list)
+    (classified : classified_proj_equations) : proj_env =
+  let {
+    v_env;
+    proj_classes;
+    p_solved;
+    p_conv_input;
+    p_dims;
+    p_concat_targets = all_concat_targets;
+    p_concat_components;
+    verify_when_solved1 = _;
+    verify_when_solved2 = _;
+  } =
+    classified
+  in
+  let repr_of p = fst @@ Utils.union_find ~equal:Proj_id.equal proj_classes ~key:p ~rank:0 in
   (* gh-ocannl-1656: a concatenated axis exactly one of whose components another access names is an
      extraction ([p^o^q => o]: the result names [o]) or a replacement ([b => a^b^c]: the operand
      names [b]). Its index is a SHIFT, not a [Concat]: the named component's index plus the extents
@@ -9405,7 +9448,6 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
     in
     Set.of_list (module Proj_id) (outside @ shared)
   in
-  let all_concat_targets = !p_concat_targets in
   let shift_targets, concat_targets =
     List.partition_map all_concat_targets ~f:(fun ((target_pid, proj_dims) as target) ->
         match List.filter proj_dims ~f:(fun (pid, _) -> Set.mem named_reprs (repr_of pid)) with
@@ -9418,7 +9460,6 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
             First (target_pid, named_pid, offset, proj_dims)
         | _ -> Second target)
   in
-  p_concat_targets := concat_targets;
   let shifted_components =
     List.concat_map shift_targets ~f:(fun (_, _, _, proj_dims) -> List.map proj_dims ~f:fst)
     |> Set.of_list (module Proj_id)
@@ -9427,18 +9468,20 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
     List.concat_map concat_targets ~f:(fun (_, proj_dims) -> List.map proj_dims ~f:fst)
     |> Set.of_list (module Proj_id)
   in
-  p_concat_components :=
+  let p_concat_components =
     Set.union
-      (Set.diff !p_concat_components shifted_components)
-      (Set.inter !p_concat_components kept_components);
-  p_dims :=
-    List.filter !p_dims ~f:(fun (p, _) ->
-        Set.mem named_reprs (repr_of p) || not (Set.mem shifted_components p));
+      (Set.diff p_concat_components shifted_components)
+      (Set.inter p_concat_components kept_components)
+  in
+  let p_dims =
+    List.filter p_dims ~f:(fun (p, _) ->
+        Set.mem named_reprs (repr_of p) || not (Set.mem shifted_components p))
+  in
   let projs = ref @@ Map.empty (module Proj_id) in
   let concat_reprs =
-    Set.of_list (module Proj_id) (Set.to_list !p_concat_components |> List.map ~f:repr_of)
+    Set.of_list (module Proj_id) (Set.to_list p_concat_components |> List.map ~f:repr_of)
   in
-  List.iter !p_solved ~f:(fun (p, idx) ->
+  List.iter p_solved ~f:(fun (p, idx) ->
       let repr = repr_of p in
       if Idx.equal_axis_index idx (Idx.Fixed_idx 0) && Set.mem concat_reprs repr then ()
       else
@@ -9449,14 +9492,14 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
                    ("Multiple constraints on the same projection", [ Index_mismatch [ idx; idx2 ] ])));
   let product_dim = ref @@ Map.empty (module Proj_id) in
   let concat_dims =
-    List.filter_map !p_dims ~f:(fun (p, d) ->
-        if Set.mem !p_concat_components p then Some (p, d) else None)
+    List.filter_map p_dims ~f:(fun (p, d) ->
+        if Set.mem p_concat_components p then Some (p, d) else None)
   in
   (* Collect projection IDs that will get their index from Conv_input (target_id projections). These
      should NOT get fresh iterators from product_dim processing. *)
   let conv_input_targets =
     Set.of_list (module Proj_id)
-    @@ List.filter_map !p_conv_input ~f:(fun (p, _) ->
+    @@ List.filter_map p_conv_input ~f:(fun (p, _) ->
         let repr = repr_of p in
         Some repr)
   in
@@ -9472,10 +9515,10 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
         let repr = repr_of p in
         if Set.mem concat_reprs repr then None else Some repr)
   in
-  List.iter !p_dims ~f:(fun (p, d) ->
+  List.iter p_dims ~f:(fun (p, d) ->
       let repr = repr_of p in
       (* Include d=1 if it's a concat component - they need iterators for proper Concat indexing *)
-      let needs_iterator = Idx.iterated d || (d = 1 && Set.mem !p_concat_components p) in
+      let needs_iterator = Idx.iterated d || (d = 1 && Set.mem p_concat_components p) in
       if needs_iterator && (not @@ Map.mem !projs repr) && not (Set.mem concat_target_reprs repr)
       then
         Utils.mref_add product_dim ~key:repr ~data:d ~or_:(fun d2 ->
@@ -9517,7 +9560,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
   let proj_env_so_far () =
     {
       v_env;
-      proj_classes = !proj_classes;
+      proj_classes;
       proj_to_index = !projs;
       inferred_padding;
       resolved_padding;
@@ -9551,7 +9594,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
         List.iter ready ~f:index_window;
         index_windows blocked
   in
-  index_windows !p_conv_input;
+  index_windows p_conv_input;
 
   (* Now create fresh iterators for product dimensions that still don't have an index. This is done
      after p_conv_input processing so Conv_input projections don't conflict. *)
@@ -9560,7 +9603,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
       Utils.mref_add_missing projs repr ~f:(fun () -> Idx.(Iterator (get_symbol ()))));
 
   (* Process deferred concat targets: build Concat indices from component iterators *)
-  List.iter !p_concat_targets ~f:(fun (target_pid, proj_dims) ->
+  List.iter concat_targets ~f:(fun (target_pid, proj_dims) ->
       let target_repr = repr_of target_pid in
       let syms =
         List.filter_map proj_dims ~f:(fun (pid, { d; _ }) ->
@@ -9611,8 +9654,11 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
                ( [%string
                    "Concat target projection %{target_pid#Proj_id} conflicts with existing index"],
                  [ Index_mismatch [ existing_idx; expected_idx ] ] ));
+  proj_env_so_far ()
 
-  let proj_env = proj_env_so_far () in
+let%debug4_sexp verify_proj_equations (proj_env : proj_env)
+    ~(verify_when_solved1 : (Idx.axis_index * proj) list)
+    ~(verify_when_solved2 : (proj * proj) list) : unit =
   (* gh-ocannl-1889: the equations no binding could carry -- a window or concatenation equated to a
      solved index, or to another window -- are checked once every index is assigned, against the
      environment the caller gets. They were checked before the indices of the windows' own targets
@@ -9622,7 +9668,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
      nothing is caught. Indices compare by [Idx.index_alike], as in the concat-target pass. A
      [Concat] side comes from an axis that did not close to a plain [Dim]: hand-built equations,
      since a symbolic component is refused by [get_proj_equations] (gh-ocannl-1971). *)
-  List.iter (List.rev !verify_when_solved1) ~f:(fun (idx, proj) ->
+  List.iter verify_when_solved1 ~f:(fun (idx, proj) ->
       let proj_idx = get_proj_index proj_env proj in
       if not @@ Idx.index_alike idx proj_idx then
         raise
@@ -9630,7 +9676,7 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
              ( "solve_proj_equations: a window or concatenation is equated to a solved index it \
                 does not reach",
                [ Index_mismatch [ idx; proj_idx ]; Projection_mismatch [ Solved idx; proj ] ] ));
-  List.iter (List.rev !verify_when_solved2) ~f:(fun (proj1, proj2) ->
+  List.iter verify_when_solved2 ~f:(fun (proj1, proj2) ->
       let idx1 = get_proj_index proj_env proj1 in
       let idx2 = get_proj_index proj_env proj2 in
       if not @@ Idx.index_alike idx1 idx2 then
@@ -9638,7 +9684,14 @@ let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equatio
         @@ Shape_error
              ( "solve_proj_equations: two equated windows (or a window and a concatenation) index \
                 differently",
-               [ Index_mismatch [ idx1; idx2 ]; Projection_mismatch [ proj1; proj2 ] ] ));
+               [ Index_mismatch [ idx1; idx2 ]; Projection_mismatch [ proj1; proj2 ] ] ))
+
+let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equation list)
+    ~(resolved_padding : (proj_id, committed_padding) List.Assoc.t) : proj_env =
+  let classified = classify_proj_equations eqs in
+  let proj_env = assign_proj_indices ~clamp_padded ~resolved_padding eqs classified in
+  verify_proj_equations proj_env ~verify_when_solved1:classified.verify_when_solved1
+    ~verify_when_solved2:classified.verify_when_solved2;
   proj_env
 
 let rec get_product_proj proj_env dim =
