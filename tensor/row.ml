@@ -694,12 +694,15 @@ module Bounds_env : sig
   val empty_env : environment
 
   val index_misses : environment -> Sexp.t list
-  (** The mentions the visit index leaves out: per entry, the unsolved variables it mentions under
-      which the index ([dims_mentioning], [rows_mentioning_dim], [rows_mentioning_row]) does not
-      list it. Empty while the index over-approximates the mentions of what a later solution can
-      solve, as every writer and visit must leave it. A solved variable is left out: {!solve_dim}
-      drops its buckets, yet a [Total_elems] tie can keep naming it (a variable solved to a window,
-      or at stage 1 to a size: [subst_row_constraint_impl]). *)
+  (** Violations of the visit-index and resolvedness invariants: per entry,
+      - [missing]: unsolved variables mentioned by the entry under which the corresponding index
+        ([dims_mentioning], [rows_mentioning_dim], [rows_mentioning_row]) does not list it; and
+      - [stale_solved]: solved variables mentioned by the entry outside the two [Total_elems] tie
+        positions ([Strided_var.var] and [divided_by]) that {!subst_row_constraint_impl}
+        deliberately keeps, checked regardless of index-bucket membership so a post-solution write
+        cannot hide behind a recreated bucket.
+
+      Empty while every writer and visit maintains both invariants. *)
 
   val bindings_unchanged : environment -> environment -> bool
   (** The fixpoint test of [solve_inequalities]: whether the two environments hold equal bindings,
@@ -901,13 +904,15 @@ end = struct
             Option.value_map glb ~default:(Set.empty (module Dim_var)) ~f:vars_of_dim;
           ]
 
-  let row_entry_dim_mentions : row_entry -> dim_var_set = function
+  let row_entry_dim_mentions_with ~constr_vars : row_entry -> dim_var_set = function
     | Solved_row r -> dim_vars_of_row r
     | Bounds_row { glb; constr; _ } ->
-        Set.union (row_constraint_dim_vars constr)
+        Set.union (constr_vars constr)
           (Option.value_map glb
              ~default:(Set.empty (module Dim_var))
              ~f:(dim_vars_of_row ~extent_only:false))
+
+  let row_entry_dim_mentions = row_entry_dim_mentions_with ~constr_vars:row_constraint_dim_vars
 
   let row_entry_row_mentions : row_entry -> row_var_set = function
     | Solved_row { bcast = Row_var v; _ } -> Set.singleton (module Row_var) v
@@ -992,37 +997,61 @@ end = struct
     }
 
   let index_misses env =
-    let missing ~solved index mentions key entry =
-      Set.to_list
-        (Set.filter (mentions entry) ~f:(fun v ->
-             (not (solved v))
-             && not (Option.exists (Map.find index v) ~f:(fun keys -> Set.mem keys key))))
-    in
     let dim_solved v =
       match find_dim env.dim_env v with Some (Solved_dim _) -> true | _ -> false
     in
     let row_solved v =
       match find_row env.row_env v with Some (Solved_row _) -> true | _ -> false
     in
-    let misses ~index_name ~sexp_of_key ~sexp_of_var ~solved ~index ~mentions bindings =
-      List.filter_map bindings ~f:(fun (key, entry) ->
-          match missing ~solved index mentions key entry with
-          | [] -> None
-          | vars ->
-              Some
-                (Sexp.List
-                   [ Sexp.Atom index_name; sexp_of_key key; List.sexp_of_t sexp_of_var vars ]))
+    let in_index index key v = Option.exists (Map.find index v) ~f:(fun keys -> Set.mem keys key) in
+    let check_entries ~index_name ~sexp_of_key ~sexp_of_var ~solved ~index ~unsolved_mentions
+        ~no_solved_mentions bindings =
+      List.concat_map bindings ~f:(fun (key, entry) ->
+          let missing =
+            Set.to_list
+              (Set.filter (unsolved_mentions entry) ~f:(fun v ->
+                   (not (solved v)) && not (in_index index key v)))
+          in
+          let stale = Set.to_list (Set.filter (no_solved_mentions entry) ~f:solved) in
+          let report tag vars =
+            match vars with
+            | [] -> None
+            | _ ->
+                Some
+                  (Sexp.List
+                     [
+                       Sexp.Atom tag;
+                       Sexp.Atom index_name;
+                       sexp_of_key key;
+                       List.sexp_of_t sexp_of_var vars;
+                     ])
+          in
+          List.filter_opt [ report "missing" missing; report "stale_solved" stale ])
+    in
+    (* Only [Total_elems] ties deliberately keep a solved dimension variable (a [Strided_var]
+       numerator at stage 1 or solved to [Affine]/[Concat], or [divided_by] when [collect_factors]
+       returns [None]); unsolved tie variables still require indexing via [row_entry_dim_mentions].
+       Filtering [Total_elems] before unioning with [glb] ensures a legitimate tie never masks a
+       stale solved variable in the same row's GLB. *)
+    let non_tie_row_constraint_dim_vars = function
+      | Unconstrained | Total_elems _ -> dim_var_set_empty
+      | Exact dims -> vars_of_dims dims
+    in
+    let row_entry_non_tie_dim_mentions =
+      row_entry_dim_mentions_with ~constr_vars:non_tie_row_constraint_dim_vars
     in
     let rows = row_bindings env.row_env in
-    misses ~index_name:"dims_mentioning" ~sexp_of_key:sexp_of_dim_var ~sexp_of_var:sexp_of_dim_var
-      ~solved:dim_solved ~index:env.dims_mentioning ~mentions:dim_entry_mentions
+    check_entries ~index_name:"dims_mentioning" ~sexp_of_key:sexp_of_dim_var
+      ~sexp_of_var:sexp_of_dim_var ~solved:dim_solved ~index:env.dims_mentioning
+      ~unsolved_mentions:dim_entry_mentions ~no_solved_mentions:dim_entry_mentions
       (dim_bindings env.dim_env)
-    @ misses ~index_name:"rows_mentioning_dim" ~sexp_of_key:sexp_of_row_var
+    @ check_entries ~index_name:"rows_mentioning_dim" ~sexp_of_key:sexp_of_row_var
         ~sexp_of_var:sexp_of_dim_var ~solved:dim_solved ~index:env.rows_mentioning_dim
-        ~mentions:row_entry_dim_mentions rows
-    @ misses ~index_name:"rows_mentioning_row" ~sexp_of_key:sexp_of_row_var
+        ~unsolved_mentions:row_entry_dim_mentions ~no_solved_mentions:row_entry_non_tie_dim_mentions
+        rows
+    @ check_entries ~index_name:"rows_mentioning_row" ~sexp_of_key:sexp_of_row_var
         ~sexp_of_var:sexp_of_row_var ~solved:row_solved ~index:env.rows_mentioning_row
-        ~mentions:row_entry_row_mentions rows
+        ~unsolved_mentions:row_entry_row_mentions ~no_solved_mentions:row_entry_row_mentions rows
 
   let set_param_dims env param_dims = { env with param_dims }
   let set_param_rows env param_rows = { env with param_rows }
@@ -2738,33 +2767,38 @@ let subst_row_constraint_impl ~subst_in_dim ~get_dim_val stage constr : row_cons
     when not (equal_dim (Var var) (subst_in_dim (Var var))) -> (
       match subst_in_dim (Var var) with
       | Dim { d; _ } as value when is_stage2_up stage ->
-          (* Stage 2+: Replace (coeff * v / denom) with (coeff * d / denom) *)
+          (* Stage 2+: Replace (coeff * v / denom) with (coeff * d / denom) and substitute
+             [divided_by] too, matching the [get_dim_val] arm above. *)
           let coeff_val = Utils.safe_force coeff in
           let new_num = coeff_val * d in
-          if round_up then
-            let lo = (coeff_val * (d - 1) / denom) + 1 and hi = new_num / denom in
-            (Total_elems { numerator = Range_elems { lo; hi }; divided_by; keep_axis }, true)
-          else if new_num % denom = 0 then
-            (Total_elems { numerator = Num_elems (new_num / denom); divided_by; keep_axis }, true)
-          else
-            raise
-            @@ Shape_error
-                 ( "s_dim_one_in_row_constr: Total_elems constraint failed: dimension is not \
-                    divisible",
-                   [ Dim_mismatch [ value ] ] )
+          let constr, _ =
+            if round_up then
+              let lo = (coeff_val * (d - 1) / denom) + 1 and hi = new_num / denom in
+              subst_total_elems_divided_by (Range_elems { lo; hi }) divided_by ~keep_axis
+            else if new_num % denom = 0 then
+              subst_total_elems_divided_by (Num_elems (new_num / denom)) divided_by ~keep_axis
+            else
+              raise
+              @@ Shape_error
+                   ( "s_dim_one_in_row_constr: Total_elems constraint failed: dimension is not \
+                      divisible",
+                     [ Dim_mismatch [ value ] ] )
+          in
+          (constr, true)
       | Dim _ ->
           (* Stage 1: Don't force coeff yet, keep the constraint as-is *)
           ( Total_elems
               { numerator = Strided_var { coeff; var; denom; round_up }; divided_by; keep_axis },
             true )
       | Var v' ->
-          ( Total_elems
-              {
-                numerator = Strided_var { coeff; var = v'; denom; round_up };
-                divided_by;
-                keep_axis;
-              },
-            true )
+          (* Substitute [divided_by] as well: a self-tied row holds [var] in both the numerator and
+             [divided_by], so leaving [divided_by] untouched retains the solved [var]. *)
+          let constr, _ =
+            subst_total_elems_divided_by
+              (Strided_var { coeff; var = v'; denom; round_up })
+              divided_by ~keep_axis
+          in
+          (constr, true)
       | Sym _ as value ->
           (* gh-490 v1: symbolic dimensions do not participate in total-elements arithmetic. *)
           raise
@@ -3690,11 +3724,22 @@ let with_substitution_cross_check f =
   subst_cross_check_forced := true;
   Exn.protect ~f ~finally:(fun () -> subst_cross_check_forced := saved)
 
+let check_index ~what env =
+  match index_misses env with
+  | [] -> ()
+  | misses ->
+      failwith
+        [%string
+          "shape_substitution_cross_check: %{what} leaves index misses or stale solved mentions: \
+           %{Sexp.to_string_hum (Sexp.List misses)}"]
+
 (* Runs [visit] -- one of [Bounds_env]'s visits -- whole under [subst_whole_env]; under the
    cross-check also whole, as the reference the indexed visit's bindings and emissions must equal.
-   The indexed visit must also leave every entry's mentions in the index ({!index_misses}): an entry
-   the index misses is a visit some later solution skips, which the comparison catches only at that
-   solution, if at all. *)
+   The indexed visit must also leave every entry's unsolved mentions in the index and no entry
+   mentioning a solved variable outside a [Total_elems] tie ({!index_misses}): an entry the index
+   misses is a visit some later solution skips, and a stale solved variable outside a tie is a
+   missed substitution or stale write, either of which the whole-vs-indexed diff catches only
+   indirectly, if at all. *)
 let checked_visit ~what ~compare ~equal ~sexp_of_key ~sexp_of_data ~bindings visit =
   let visit () = visit ~whole:!subst_whole_env in
   if !subst_whole_env || not (substitution_cross_checked ()) then visit ()
@@ -3737,13 +3782,7 @@ let checked_visit ~what ~compare ~equal ~sexp_of_key ~sexp_of_data ~bindings vis
                     Sexp.Atom "indexed";
                     [%sexp_of: constraint_ list] emitted2;
                   ]));
-        (match index_misses env2 with
-        | [] -> ()
-        | misses ->
-            failwith
-              [%string
-                "shape_substitution_cross_check: the indexed %{what} visit leaves mentions out of \
-                 the index: %{Sexp.to_string_hum (Sexp.List misses)}"]);
+        check_index ~what:[%string "the indexed %{what} visit"] env2;
         result
     | Error e1, Error e2 ->
         if not (Sexp.equal (Exn.sexp_of_t e1) (Exn.sexp_of_t e2)) then
@@ -3781,7 +3820,9 @@ let record_dim_solution env v ~value =
         let env = add_param_dim_sites env ~direct:true direct targets in
         add_param_dim_sites env ~direct:false inherited targets
   in
-  solve_dim env ~key:v value
+  let env = solve_dim env ~key:v value in
+  if (not !subst_whole_env) && substitution_cross_checked () then check_index ~what:"solve_dim" env;
+  env
 
 let visit_rows_for_row_solution env v ~value =
   checked_visit ~what:"row-entry (row solution)" ~compare:compare_row_var ~equal:equal_row_entry
@@ -4969,18 +5010,19 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
         let result env =
           let unsolved, env =
             if beg_handled then (
+              (* Flank unification above can have solved a dimension variable that also occurs in
+                 [value]'s absorbed axes: substitute first so neither [Solved_row] nor the visited
+                 entries receive a stale solved dimension variable. *)
+              let value = subst_row env value in
               (* [v = value] makes [value]'s axes [v]'s own, so they take [v]'s role: a row that
                  resolves at its use sites passes the mark to the variables that determine the
                  extents it absorbs (gh-ocannl-2247, gh-ocannl-2271). Without it, a draw read
                  through an einsum spec ([u ++ "ab => ba"]) took the spec's axes, minted for the
                  operation's result, and closed minimal with them. This is the one write of a
                  [Solved_row]: the branch below commits nothing itself, and every binding it emits
-                 reaches this branch. The value's row variable already shares the mark (above).
-                 Substituted first: flank unification can have solved one of its axes. *)
+                 reaches this branch. The value's row variable already shares the mark (above). *)
               if is_resolve_at_use v then
-                Set.iter
-                  (dim_vars_of_row ~extent_only:true (subst_row env value))
-                  ~f:add_resolve_at_use_dim;
+                Set.iter (dim_vars_of_row ~extent_only:true value) ~f:add_resolve_at_use_dim;
               (* Substituting reads [v = value] into every entry bounded by [v], so it belongs to
                  this arm alone: below, [value] is what is left of the other side, and [v] is not it
                  (gh-ocannl-1955). *)
@@ -5003,7 +5045,6 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
                 match Map.find env.param_rows v with
                 | None -> env
                 | Some { direct; inherited } ->
-                    let value = subst_row env value in
                     let transfer ~direct sites env =
                       let env =
                         match value.bcast with
@@ -5014,7 +5055,10 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
                     in
                     env |> transfer ~direct:true direct |> transfer ~direct:false inherited
               in
-              (constr, solve_row env ~key:v value))
+              let env = solve_row env ~key:v value in
+              if (not !subst_whole_env) && substitution_cross_checked () then
+                check_index ~what:"solve_row" env;
+              (constr, env))
             else
               let residual =
                 Row_eq
@@ -5299,11 +5343,9 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
              (the GLB-forcing equation plus any constraints produced by an equality attempt). [env]
              is the environment to extend, so a successful [unify_dim] attempt reads and updates
              [opnd_v]'s post-attempt entry directly (gh-ocannl-2738, gh-ocannl-2860), keeping its
-             flags and surviving links without restoring links to variables the attempt solved. Keep
-             [~glb:glb2] on the bounded equality commit rather than [env']'s substituted GLB:
-             [s_dim_one] can collapse a zero-padded concat GLB (e.g. [[x; 0]]) to a bare [Var x],
-             which would hit [solve_dim_ineq]'s [Var] assertion on a later bound in the same
-             pass. *)
+             flags and surviving links without restoring links to variables the attempt solved, and
+             keeping [env']'s substituted GLB so no solved variable from [glb2] is written back into
+             the environment. *)
           let commit ~glb ~extra env =
             let from_constr, constr2 = apply_dim_constraint ~source:Res ~stage res constr2 env in
             ( from_constr @ extra,
@@ -5353,9 +5395,9 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
                 if is_stage4_up stage then
                   match find_dim env'.dim_env opnd_v with
                   | Some (Solved_dim _) -> (incoming :: more, env')
-                  | Some (Bounds_dim _) ->
-                      commit ~glb:glb2 ~extra:(Dim_eq { d1 = opnd; d2 = glb2; origin } :: more) env'
-                  | None -> assert false
+                  | Some (Bounds_dim { glb = Some glb'; _ }) ->
+                      commit ~glb:glb' ~extra:(Dim_eq { d1 = opnd; d2 = glb2; origin } :: more) env'
+                  | Some (Bounds_dim { glb = None; _ }) | None -> assert false
                 else (
                   (Restore.globals [@alert "-session_boundary"]) saved;
                   ([ incoming ], env))
@@ -5377,8 +5419,12 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
               (* A symbolic dimension is a rigid atom: incompatible with a different rigid bound, so
                  these axes broadcast (mirroring the differing-[Dim] arm). *)
               demote ()
-          | Var _, _ | _, Var _ -> assert false
-          | Affine _, _ | _, Affine _ | Concat _, _ | _, Concat _ -> merge_by_equality ())
+          | Var _, _ -> assert false
+          | _, Var _ | Affine _, _ | _, Affine _ | Concat _, _ | _, Concat _ ->
+              (* [glb2] can collapse to a bare [Var _] when [s_dim_one] erases a zero-sized concat
+                 component or collapses an identity window; merge it by equality just like an
+                 uncollapsed composite GLB. *)
+              merge_by_equality ())
       | Some (Bounds_dim { opnd = opnd2; glb = None; constr = constr2; origin = origin2; _ } as in_)
         ->
           let origin = merge_origins origin origin2 in

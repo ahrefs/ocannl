@@ -23,6 +23,24 @@ the constraint survives the unrelated solutions and solves the row once its divi
 fifty unrelated solutions visit it once: true
 and leave its divisors as they were: true
 it needs no unrelated solution to wake it: true
+a row GLB and a dim GLB across a dimension solution: the indexed and the whole-environment substitution agree: true
+solving a dimension substitutes both row and dim GLBs: true
+an Exact row constraint across a dimension solution: the indexed and the whole-environment substitution agree: true
+solving a dimension substitutes a stored Exact constraint: true
+a Total_elems Strided_var solved to Concat alongside a GLB on the same row: the indexed and the whole-environment substitution agree: true
+a Concat-solved Strided_var stays in Total_elems while the same row's GLB substitutes it: true
+an unfactorable divided_by divisor in Total_elems: the indexed and the whole-environment substitution agree: true
+an unfactorable divisor is kept in divided_by until its parts resolve: true
+a self-tied Total_elems numerator aliased to another variable: the indexed and the whole-environment substitution agree: true
+aliasing a self-tied Strided_var rewrites divided_by alongside the numerator: true
+a row unification whose flank solves an absorbed axis: the indexed and the whole-environment substitution agree: true
+flank unification substitutes the absorbed axes before recording Solved_row: true
+a stage-4 GLB merge collapsing a zero-erased concat to a variable: the indexed and the whole-environment substitution agree: true
+collapsing a stage-4 GLB to a variable does not write a solved variable back: true
+a stage-4 GLB merge with an intervening unrelated solution: the indexed and the whole-environment substitution agree: true
+an intervening unrelated visit leaves the variable-collapsed GLB mergeable: true
+a stage-4 GLB merge whose trailing component solves to zero: the indexed and the whole-environment substitution agree: true
+erasing the last other component leaves the variable-collapsed GLB mergeable: true
 two continuations: the indexed and the whole-environment substitution agree: true
 each continuation solves the chain its own way, and the saved environment stays unsolved: true
 a newest-first chain twice as long takes 1.8x-2.2x the indexed visits: true

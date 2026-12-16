@@ -1293,8 +1293,17 @@ files.
   (`keep = []`) on a row whose stored total cannot eliminate yet, so without re-emission a late
   divisor or counter solution leaves the open row unresolved (`row_reapply_emission_order`).
   Verify a change here with `OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK=true` over the shape tests (it
-  fails on the first solution whose indexed visit differs from the whole map's), and
-  `test/operations/shape_substitution_chains` for the chains. Under it `scheme_payoff` runs one
+  fails on the first solution whose indexed visit differs from the whole map's, leaves an unsolved
+  mention out of the index, or leaves a solved variable anywhere outside a `Total_elems` tie's
+  `Strided_var` numerator or `divided_by` -- checked per position by `Bounds_env.index_misses`
+  regardless of bucket presence, at every `checked_visit`, `solve_dim` and `solve_row`, with
+  `Total_elems` filtered before unioning with `glb` so a tie never masks a stale GLB mention;
+  gh-ocannl-2888), and `test/operations/shape_substitution_chains` for the chains. Narrowing that
+  check from a blanket solved-variable exclusion exposed three stale writes: `subst_row_constraint_impl`'s
+  `Var` and stage-2+ `Dim` arms now substitute `divided_by` too, `unify_row` substitutes `value`
+  after flank unification before visiting and calling `solve_row`, and `solve_dim_ineq`'s
+  `merge_by_equality` keeps `env'`'s substituted GLB and handles a variable-collapsed `glb2` via
+  `merge_by_equality` directly rather than restoring pre-unification `glb2`. Under it `scheme_payoff` runs one
   depth shallower in every table (gh-ocannl-1968): at its full depths the cross-check took over 12
   minutes, nearly all in the depth-16 decoder stacks, where the default run takes about 25 s; one
   depth shallower it takes under 3 minutes. The counts it claims are the default run's at every

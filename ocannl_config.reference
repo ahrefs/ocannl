@@ -2494,9 +2494,9 @@
 
 # A debug check of the shape solver (gh-ocannl-1904): every solution substitutes itself both into
 # the entries its index says it can change and into the whole environment, as it did before, and
-# fails unless the two leave the same environment and constraints, and the indexed one leaves the
-# index listing every entry under each unsolved variable the entry mentions. It makes inference
-# quadratic in the number of shape variables again. Read once per process.
+# fails unless the two leave the same environment and constraints, every unsolved variable an entry
+# mentions is in the index, and no entry mentions a solved variable outside a `Total_elems` tie. It
+# makes inference quadratic in the number of shape variables again. Read once per process.
 #shape_substitution_cross_check=false
 
 # Automatic shape schemes of `%op` functions (gh-ocannl-1751). The scheme of a `%op` function whose
