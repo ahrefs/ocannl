@@ -1813,8 +1813,7 @@ passed_tier_io() {
       my @fst = stat($fh);
       exit 2 unless @fst && -f _ && $fst[0] == $lst[0] && $fst[1] == $lst[1]
                  && $fst[4] == $< && (($fst[2] & 0022) == 0);
-      local $/;
-      my $raw = <$fh>;
+      my $raw = do { local $/; <$fh> };
       close $fh or exit 2;
       exit 2 unless defined $raw && length($raw) > 0 && index($raw, "\0") < 0 && $raw =~ /\n\z/;
       my @lines = split /\n/, $raw, -1;

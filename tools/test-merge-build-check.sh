@@ -4086,8 +4086,8 @@ FAKEFW
   # from recheck --compile-only to the full build and executes the expanded first tier.
   ls_ref_cache=$TMP/ls-refresh-cache
   rm -rf "$ls_ref_cache"
-  printf '%s\n' '@test/operations/runtest-first' >"$TMP/ls-tier-init"
-  printf '%s\n' '@test/operations/runtest-first' '@test/operations/runtest-second' >"$TMP/ls-tier-expanded"
+  printf '%s\n' '@test/operations/runtest-first' '@test/operations/runtest-second' >"$TMP/ls-tier-init"
+  printf '%s\n' '@test/operations/runtest-first' '@test/operations/runtest-second' '@test/operations/runtest-third' >"$TMP/ls-tier-expanded"
   fixture ls-refresh
   first x.ml && commit_on base
   ls_ref_b1=$(git -C "$R" rev-parse HEAD)
@@ -4105,35 +4105,35 @@ FAKEFW
   ls_ref_m3=$(git -C "$R" rev-parse HEAD)
   LS_REF=$R
 
-  # Step 1: initial full build on (base1, head) executes runtest-first and records passed-tier.
+  # Step 1: initial full build on (base1, head) executes two aliases and records passed-tier.
   git -C "$LS_REF" checkout -q "$ls_ref_m1"
   write_stmt
   OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$ls_ref_cache \
     FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier-init \
     LS_REPO=$LS_REF ls_run
   rc_ref_init=$rc
-  # Step 2: refresh --plan-merge on (base2, head) with unchanged list -> admitted (recheck allowed).
+  # Step 2: refresh --plan-merge on (base2, head) with unchanged two-alias list -> admitted (recheck allowed).
   git -C "$LS_REF" checkout -q "$ls_ref_m2"
   OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$ls_ref_cache \
     FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier-init \
     LS_REPO=$LS_REF ls_run --plan-merge
   if [ "$rc_ref_init" = 0 ] && [ "$rc" = 0 ] &&
      grep -qxF "ship-pr-merge-plan: admitted runtest (loop=cc commit=$ls_commit valid-until=$ls_until)" "$TMP/out"; then
-    report 0 'moved-base refresh with unchanged first tier prints admitted (recheck allowed)'
-  else report 1 'moved-base refresh with unchanged first tier prints admitted (recheck allowed)' "init=$rc_ref_init rc=$rc; $(cat "$TMP/out")"; fi
+    report 0 'moved-base refresh with unchanged multi-alias first tier prints admitted (recheck allowed)'
+  else report 1 'moved-base refresh with unchanged multi-alias first tier prints admitted (recheck allowed)' "init=$rc_ref_init rc=$rc; $(cat "$TMP/out")"; fi
 
-  # Step 3: refresh --plan-merge on (base3, head) with expanded list (adds runtest-second) -> withholds verdict!
+  # Step 3: refresh --plan-merge on (base3, head) with expanded list (adds runtest-third) -> withholds verdict!
   git -C "$LS_REF" checkout -q "$ls_ref_m3"
   OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$ls_ref_cache \
     FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier-expanded \
     LS_REPO=$LS_REF ls_run --plan-merge
   if [ "$rc" = 1 ] && [ "$(grep -c '^ship-pr-merge-plan:' "$TMP/out")" = 0 ] &&
      has 'refreshed first tier added alias(es) not executed in prior build' &&
-     has '@test/operations/runtest-second'; then
+     has '@test/operations/runtest-third'; then
     report 0 'moved-base refresh with expanded first tier withholds plan verdict so refresh runs full build'
   else report 1 'moved-base refresh with expanded first tier withholds plan verdict so refresh runs full build' "exit $rc; $(cat "$TMP/out")"; fi
 
-  # Step 4: full build on (base3, head) executes both aliases, updates receipt, and subsequent plan admits.
+  # Step 4: full build on (base3, head) executes all three aliases, updates receipt, and subsequent plan admits.
   OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$ls_ref_cache \
     FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier-expanded \
     LS_REPO=$LS_REF ls_run
@@ -4143,7 +4143,7 @@ FAKEFW
     FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier-expanded \
     LS_REPO=$LS_REF ls_run --plan-merge
   if [ "$rc_ref_full" = 0 ] && [ "$rc" = 0 ] &&
-     grep -qxF 'build --root . -j 4 @test/operations/runtest-first @test/operations/runtest-second' "$TMP/record.full" &&
+     grep -qxF 'build --root . -j 4 @test/operations/runtest-first @test/operations/runtest-second @test/operations/runtest-third' "$TMP/record.full" &&
      grep -qxF "ship-pr-merge-plan: admitted runtest (loop=cc commit=$ls_commit valid-until=$ls_until)" "$TMP/out"; then
     report 0 'full build on moved base executes expanded first tier and refreshes receipt so plan admits'
   else report 1 'full build on moved base executes expanded first tier and refreshes receipt so plan admits' "full=$rc_ref_full rc=$rc; $(cat "$TMP/out")"; fi
