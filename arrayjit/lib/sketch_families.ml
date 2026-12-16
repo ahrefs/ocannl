@@ -3900,6 +3900,270 @@ let interval_axis ~(axis : [ `Bm | `Bk ]) ~(values : int array)
   | 1 -> decided_choice [ (label 0 0, child 0 0) ]
   | n -> split 0 (n - 1)
 
+let divides c n = c <= n && n % c = 0
+
+(* [subt] defers subtree construction into the child's lazy: verdicts are decided at parent
+   construction (fathoming needs them without expansion), subtrees are not. *)
+let subt t = Sspace.Child (lazy (t ()))
+
+(* The first failing conjunct is the witness: a refutation names the one constraint whose violation
+   already refutes every completion, not the whole gate. *)
+let refute_unless (conds : (bool * string) list) (ok : unit -> family_child) : family_child =
+  match List.find conds ~f:(fun (c, _) -> not c) with
+  | Some (_, witness) -> Sspace.Refuted witness
+  | None -> ok ()
+
+let ndiv what c ~into n = (divides c n, Printf.sprintf "%s=%d does not divide %s=%d" what c into n)
+
+(* The k-extent gate names what it actually compares against ([k_extent_label]). *)
+let ndiv_k (site : matmul_site) what c =
+  (divides c site.m_nk, Printf.sprintf "%s=%d does not divide %s" what c (k_extent_label site))
+
+(* The axes a site geometry blocks, for its pad-waste judgment ([pad_waste_witness]); a 0 block is
+   an unsplit axis. *)
+let site_pad_axes (site : matmul_site) ~bm ~bn ~bk =
+  [ ("m", site.m_ni, bm); ("n", site.m_nj, bn); ("k", site.m_nk, bk) ]
+
+let coalesced_k_depths = [ 256; 128; 64; 32 ]
+
+(* A K-menu depth whose half already covers the merged extent in one block only adds zero fringe (K
+   = 120 tiled 256 deep is more than half padding; 128 holds it): the shallower depth is in the
+   menu. A depth just above K stays — K = 60 tiled 64 deep is one block with a 4-slot pad. The
+   family's own menu never meets this: its depths are at most 16, and smaller extents pad there by
+   design (gh-ocannl-730). *)
+let k_menu_gate ~(coalesced : coalesce_layout option) (site : matmul_site) bk =
+  match coalesced with
+  | Some Coalesce_contraction ->
+      [
+        ( bk / 2 < site.m_nk,
+          Printf.sprintf
+            "bk=%d: half that depth already covers the coalesced contraction extent %s in one \
+             block (a deeper tile only pads)"
+            bk (k_extent_label site) );
+      ]
+  | Some Coalesce_columns | None -> []
+
+type matmul_tree_ctx = {
+  mt_site : matmul_site;
+  mt_coalesced : coalesce_layout option;
+  mt_capabilities : Ir.Backend_intf.codegen_capabilities;
+  mt_is_gpu : bool;
+  mt_is_cpu : bool;
+  mt_limits : Ir.Backend_intf.hardware_limits;
+  mt_base_params : sketch_params;
+}
+
+(* Every leaf is judged against the device's launch caps before it becomes a candidate
+   (gh-ocannl-709), through the same {!Schedule.launch_geometry_excess} the pre-driver gate consults
+   — so the refutation carries the gate's own sentence, and a search records WHY a geometry is
+   unreachable on this device instead of paying a compile to be told. One hook rather than a
+   predicate per pipeline: a pipeline added to this family is filtered by construction, as long as
+   [matmul_launch_geometry] can predict its geometry. *)
+let matmul_leaf (ctx : matmul_tree_ctx) p =
+  match launch_geometry_refutation ~limits:ctx.mt_limits (matmul_launch_geometry ctx.mt_site p) with
+  | Some witness -> Sspace.Refuted witness
+  | None -> Sspace.Child (lazy (Sspace.Leaf p))
+
+(* The GPU scalar blocktile geometries [(bm, bn, bk, tm, tn)]. The family's own menu keeps its
+   k-tile at 8 or 16: on an uncoalesced multi-axis contraction the tile is judged against the
+   innermost extent alone, one head. The contraction-coalesced site (gh-ocannl-1279) contracts over
+   one merged k, so its menu is a bounded K menu instead: depths 256 down to 32 — 256 being
+   gpt2_mini's whole [h * e], one k-block per output tile — over three block shapes, deepest first:
+   a 16x16 tile of 2x2 register tiles and a 32x32 tile of 4x4 ones (64 threads each), and a 64x64
+   tile of 4x4 ones (256 threads), the block the uncoalesced family's CUDA winner uses
+   (gh-ocannl-1459). The usual judgments below bound it: the staged tiles' workgroup-memory floor
+   (in f32, 16x16x256 needs 32 KiB, exactly Metal's threadgroup limit, 32x32x256 twice that; the
+   64x64 block needs 32 KiB at depth 64, so CUDA's 48 KiB admits it at 64 and 32, HIP's 64 KiB at
+   128 too, Metal's 32 KiB at 64 exactly), the thread cap, pad composition and pad waste, and the
+   launch caps at the leaf. The shallow 8/16 depths are not repeated here: over a merged k they are
+   the family's own tiles of the uncoalesced site, already seeded beside this branch. *)
+let matmul_gpu_blocktile_child (ctx : matmul_tree_ctx) ~(batch : batch_layout) : family_child =
+  let site = ctx.mt_site in
+  let limits = ctx.mt_limits in
+  let blocktile_geometries =
+    match ctx.mt_coalesced with
+    | Some Coalesce_contraction ->
+        List.concat_map coalesced_k_depths ~f:(fun bk ->
+            [ (16, 16, bk, 2, 2); (32, 32, bk, 4, 4); (64, 64, bk, 4, 4) ])
+    | Some Coalesce_columns | None ->
+        [
+          (64, 64, 8, 4, 4);
+          (32, 32, 8, 4, 4);
+          (16, 16, 8, 4, 4);
+          (32, 32, 16, 2, 2);
+          (16, 16, 8, 2, 2);
+        ]
+  in
+  let a_prec = operand_prec site site.m_a in
+  let b_prec = operand_prec site site.m_b in
+  subt (fun () ->
+      (* The menu's pad waste is judged relative to its least-padded proposed geometry
+         (gh-ocannl-740, [judge_pad_waste]); a dividing geometry has ratio 1. *)
+      decided_choice
+      @@ judge_pad_waste
+           (List.map blocktile_geometries ~f:(fun (bm, bn, bk, tm, tn) ->
+                let wg_threads = if tm > 0 && tn > 0 then bm / tm * (bn / tn) else 1 in
+                let staged_bytes ~no_bank_pad =
+                  Sched.kernel_workgroup_bytes ~capabilities:ctx.mt_capabilities
+                    ~workgroup_threads:wg_threads
+                    ~arrays:
+                      [
+                        bm
+                        * gpu_stage_padded_minor ~prec:a_prec ~no_bank_pad bk
+                        * Ir.Ops.prec_in_bytes a_prec;
+                        bk
+                        * gpu_stage_padded_minor ~prec:b_prec ~no_bank_pad bn
+                        * Ir.Ops.prec_in_bytes b_prec;
+                      ]
+                    ~mma_triples:[]
+                in
+                ( Family_decision.Geometry
+                    (Gpu_blocktile { g_bm = bm; g_bn = bn; g_bk = bk; g_tm = tm; g_tn = tn }),
+                  site_pad_axes site ~bm ~bn ~bk,
+                  refute_unless
+                    ((* Pad composition (gh-ocannl-730): [gpu_sketch_schedule] stages both operands
+                        through zero-fringe workgroup tiles at every geometry, so the block extents
+                        pad rather than gate — the tensorized family's gh-ocannl-485 argument,
+                        measured on this pipeline. The REGISTER split is not padded: [tm]/[tn] still
+                        divide their block tiles. *)
+                     (if pad_composition_ok ~n_staged:(if bk > 0 then 2 else 0) ~n_operands:2 then
+                        []
+                      else
+                        [
+                          ndiv "bm" bm ~into:"m" site.m_ni;
+                          ndiv "bn" bn ~into:"n" site.m_nj;
+                          ndiv_k site "bk" bk;
+                        ])
+                    @ [ ndiv "tm" tm ~into:"bm" bm; ndiv "tn" tn ~into:"bn" bn ]
+                    @ k_menu_gate ~coalesced:ctx.mt_coalesced site bk
+                    (* The launch size is statically known — two Workgroup dimensions of [bm/tm] and
+                       [bn/tn] threads — so a known thread cap refutes pre-compile what
+                       [Schedule.check_hardware_limits_classified] would reject per candidate;
+                       likewise the two [shared] operand stages' workgroup-memory floor. *)
+                    @ (match limits.Ir.Backend_intf.max_threads_per_workgroup with
+                      | Some cap when tm > 0 && tn > 0 && bm / tm * (bn / tn) > cap ->
+                          [
+                            ( false,
+                              Printf.sprintf
+                                "block tile launches %d threads per workgroup (bm/tm * bn/tn), \
+                                 exceeding the %d-thread limit"
+                                (bm / tm * (bn / tn))
+                                cap );
+                          ]
+                      | _ -> [])
+                    @
+                    (* Charged as the gate charges them, each tile rounded to the backend's
+                       allocation granule (gh-ocannl-1330); no tile-MMA scope here. Unpadded tiles
+                       decide admissibility so limits like Metal's 32 KiB keep admitting exact-fit
+                       geometries ([sk_no_bank_pad = true] when padded tiles exceed [cap],
+                       gh-ocannl-1842). *)
+                    let staged = staged_bytes ~no_bank_pad:true in
+                    match limits.Ir.Backend_intf.max_workgroup_memory_bytes with
+                    | Some cap when staged > cap ->
+                        [
+                          ( false,
+                            Printf.sprintf
+                              "staged operand tiles need %d bytes of workgroup memory, exceeding \
+                               the %d-byte limit"
+                              staged cap );
+                        ]
+                    | _ -> [])
+                    (fun () ->
+                      let unpadded = staged_bytes ~no_bank_pad:true in
+                      let padded = staged_bytes ~no_bank_pad:false in
+                      let exceeds_cap =
+                        Option.exists limits.Ir.Backend_intf.max_workgroup_memory_bytes
+                          ~f:(fun cap -> padded > cap)
+                      in
+                      let params ~sk_no_bank_pad =
+                        {
+                          ctx.mt_base_params with
+                          sk_gpu = true;
+                          sk_bm = bm;
+                          sk_bn = bn;
+                          sk_bk = bk;
+                          sk_tm = tm;
+                          sk_tn = tn;
+                          sk_batch_grid = batch_grid_of batch;
+                          sk_batch_inner = batch_inner_of batch;
+                          sk_no_bank_pad;
+                        }
+                      in
+                      if exceeds_cap then matmul_leaf ctx (params ~sk_no_bank_pad:true)
+                      else
+                        let sat_mul a b =
+                          if a <= 0 || b <= 0 then 0
+                          else if a > Int.max_value / b then Int.max_value
+                          else a * b
+                        in
+                        let base_blocks =
+                          sat_mul (blocks_of site.m_ni bm) (blocks_of site.m_nj bn)
+                        in
+                        let grid_blocks =
+                          match batch with
+                          | `Serial -> base_blocks
+                          | `Grid | `Grid_inner ->
+                              List.fold (matmul_batch_loops site) ~init:base_blocks
+                                ~f:(fun acc (_, n) -> sat_mul acc (Int.max 1 n))
+                        in
+                        if
+                          bank_pad_drops_residency_tier ~limits ~grid_blocks ~wg_threads
+                            ~unpadded_bytes:unpadded ~padded_bytes:padded
+                        then
+                          subt (fun () ->
+                              decided_choice
+                                [
+                                  ( Family_decision.Twin `Plain,
+                                    matmul_leaf ctx (params ~sk_no_bank_pad:false) );
+                                  ( Family_decision.Twin `No_bank_pad,
+                                    matmul_leaf ctx (params ~sk_no_bank_pad:true) );
+                                ])
+                        else matmul_leaf ctx (params ~sk_no_bank_pad:false)) ))))
+
+(* Hoisted vs in-kernel packing stays a measured choice (gh-ocannl-470): when a constant operand can
+   be packed at link time, propose each tiling in both flavors. The packing level sits ABOVE its
+   geometries: the flat enumeration emitted all in-kernel tilings before the hoisted twins.
+
+   The divisibility gate is kept by MEASUREMENT, not by necessity (gh-ocannl-741). Both operands are
+   staged through zero-fringe tiles ([shared = false] changes only where the tile lives), so
+   [pad_composition_ok] holds and a [pad_to] triple would be sound: padded candidates match the
+   serial reference bitwise and cost no more than their dividing control. But on cc the family loses
+   to the CPU tensorized family even where it divides (attention's out projection at head_dim 16:
+   18.0 ms vs 13.5 ms on an M-series Mac, 21.2 ms vs 17.3 ms on AVX2), and so at the sites padding
+   would add too (head_dim 12, padded: 16.1 vs 13.1 ms and 20.8 vs 16.9 ms), so the padded leaves
+   would only lengthen the search. Revisit if this family starts winning where it divides. *)
+let matmul_cpu_blocktile_child (ctx : matmul_tree_ctx) : family_child =
+  let site = ctx.mt_site in
+  let geoms hoist =
+    decided_choice
+      (List.map [ 16; 8 ] ~f:(fun b ->
+           ( Family_decision.Geometry (Cpu_blocktile b),
+             refute_unless
+               [ ndiv "b" b ~into:"m" site.m_ni; ndiv "b" b ~into:"n" site.m_nj; ndiv_k site "b" b ]
+               (fun () ->
+                 matmul_leaf ctx
+                   { ctx.mt_base_params with sk_bm = b; sk_bn = b; sk_bk = b; sk_hoist = hoist }) )))
+  in
+  subt (fun () ->
+      decided_choice
+        [
+          (Family_decision.Packing `In_kernel, subt (fun () -> geoms false));
+          ( Family_decision.Packing `Hoisted,
+            if site_hoistable site site.m_a || site_hoistable site site.m_b then
+              subt (fun () -> geoms true)
+            else
+              Sspace.Refuted
+                (if hoistable site.m_a then strided_row_link_time_witness site
+                 else
+                   "hoisted packing needs a host-init-backed constant operand; neither operand is \
+                    one") );
+        ])
+
+let matmul_blocktile_child (ctx : matmul_tree_ctx) ~(batch : batch_layout) : family_child =
+  if ctx.mt_is_gpu then matmul_gpu_blocktile_child ctx ~batch
+  else if ctx.mt_is_cpu then matmul_cpu_blocktile_child ctx
+  else Sspace.Refuted "backend kind seeds no scalar blocktile pipeline"
+
 (* One epilogue-fusion flavor of the matmul family: the pipeline level and everything below it.
    [fused] selects the leaves' [sk_epilogue] and the flavor's own companion-coverage verdict
    ([coverage_witness], owned by {!matmul_family_tree} so that the flavors can share it), and the
@@ -3924,41 +4188,6 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
   in
   let precondition_guard child =
     match precondition_witness with Some w -> Sspace.Refuted w | None -> child
-  in
-  let divides c n = c <= n && n % c = 0 in
-  (* Every leaf is judged against the device's launch caps before it becomes a candidate
-     (gh-ocannl-709), through the same {!Schedule.launch_geometry_excess} the pre-driver gate
-     consults — so the refutation carries the gate's own sentence, and a search records WHY a
-     geometry is unreachable on this device instead of paying a compile to be told. One hook rather
-     than a predicate per pipeline: a pipeline added to this family is filtered by construction, as
-     long as [matmul_launch_geometry] can predict its geometry. *)
-  let leaf p =
-    match launch_geometry_refutation ~limits (matmul_launch_geometry site p) with
-    | Some witness -> Sspace.Refuted witness
-    | None -> Sspace.Child (lazy (Sspace.Leaf p))
-  in
-  let choice children = decided_choice children in
-  (* [subt] defers subtree construction into the child's lazy: verdicts are decided at parent
-     construction (fathoming needs them without expansion), subtrees are not. *)
-  let subt t = Sspace.Child (lazy (t ())) in
-  (* The first failing conjunct is the witness: a refutation names the one constraint whose
-     violation already refutes every completion, not the whole gate. *)
-  let refute_unless (conds : (bool * string) list) (ok : unit -> family_child) : family_child =
-    match List.find conds ~f:(fun (c, _) -> not c) with
-    | Some (_, witness) -> Sspace.Refuted witness
-    | None -> ok ()
-  in
-  let ndiv what c ~into n =
-    (divides c n, Printf.sprintf "%s=%d does not divide %s=%d" what c into n)
-  in
-  (* The k-extent gate names what it actually compares against ([k_extent_label]). *)
-  let ndiv_k what c =
-    (divides c site.m_nk, Printf.sprintf "%s=%d does not divide %s" what c (k_extent_label site))
-  in
-  (* The axes a site geometry blocks, for its pad-waste judgment ([pad_waste_witness]); a 0 block is
-     an unsplit axis. *)
-  let site_pad_axes ~bm ~bn ~bk =
-    [ ("m", site.m_ni, bm); ("n", site.m_nj, bn); ("k", site.m_nk, bk) ]
   in
   let base_params =
     {
@@ -3985,221 +4214,22 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
       sk_no_bank_pad = false;
     }
   in
-  (* Both GPU pipeline branches are parameterized by the batch-geometry flavor (gh-ocannl-643):
-     [~batch] threads into their leaves' [sk_batch_grid] and [sk_batch_inner]. The CPU branches
-     ignore it — they are only ever built with [`Serial] (see [with_batch_twins] at the pipeline
-     level). *)
-  (* The GPU scalar blocktile geometries [(bm, bn, bk, tm, tn)]. The family's own menu keeps its
-     k-tile at 8 or 16: on an uncoalesced multi-axis contraction the tile is judged against the
-     innermost extent alone, one head. The contraction-coalesced site (gh-ocannl-1279) contracts
-     over one merged k, so its menu is a bounded K menu instead: depths 256 down to 32 — 256 being
-     gpt2_mini's whole [h * e], one k-block per output tile — over three block shapes, deepest
-     first: a 16x16 tile of 2x2 register tiles and a 32x32 tile of 4x4 ones (64 threads each), and
-     a 64x64 tile of 4x4 ones (256 threads), the block the uncoalesced family's CUDA winner uses
-     (gh-ocannl-1459). The usual judgments below bound it: the staged tiles' workgroup-memory floor
-     (in f32, 16x16x256 needs 32 KiB, exactly Metal's threadgroup limit, 32x32x256 twice that; the
-     64x64 block needs 32 KiB at depth 64, so CUDA's 48 KiB admits it at 64 and 32, HIP's 64 KiB at
-     128 too, Metal's 32 KiB at 64 exactly), the thread cap, pad composition and pad waste, and the
-     launch caps at the leaf. The shallow 8/16 depths are not repeated here: over a merged k they
-     are the family's own tiles of the uncoalesced site, already seeded beside this branch. *)
-  let coalesced_k_depths = [ 256; 128; 64; 32 ] in
-  let blocktile_geometries () =
-    match coalesced with
-    | Some Coalesce_contraction ->
-        List.concat_map coalesced_k_depths ~f:(fun bk ->
-            [ (16, 16, bk, 2, 2); (32, 32, bk, 4, 4); (64, 64, bk, 4, 4) ])
-    | Some Coalesce_columns | None ->
-        [
-          (64, 64, 8, 4, 4);
-          (32, 32, 8, 4, 4);
-          (16, 16, 8, 4, 4);
-          (32, 32, 16, 2, 2);
-          (16, 16, 8, 2, 2);
-        ]
+  let ctx =
+    {
+      mt_site = site;
+      mt_coalesced = coalesced;
+      mt_capabilities = capabilities;
+      mt_is_gpu = is_gpu;
+      mt_is_cpu = is_cpu;
+      mt_limits = limits;
+      mt_base_params = base_params;
+    }
   in
-  (* A K-menu depth whose half already covers the merged extent in one block only adds zero fringe
-     (K = 120 tiled 256 deep is more than half padding; 128 holds it): the shallower depth is in the
-     menu. A depth just above K stays — K = 60 tiled 64 deep is one block with a 4-slot pad. The
-     family's own menu never meets this: its depths are at most 16, and smaller extents pad there by
-     design (gh-ocannl-730). *)
-  let k_menu_gate bk =
-    match coalesced with
-    | Some Coalesce_contraction ->
-        [
-          ( bk / 2 < site.m_nk,
-            Printf.sprintf
-              "bk=%d: half that depth already covers the coalesced contraction extent %s in one \
-               block (a deeper tile only pads)"
-              bk (k_extent_label site) );
-        ]
-    | Some Coalesce_columns | None -> []
-  in
-  let blocktile_child ~(batch : batch_layout) =
-    if is_gpu then
-      let a_prec = operand_prec site site.m_a in
-      let b_prec = operand_prec site site.m_b in
-      subt (fun () ->
-          (* The menu's pad waste is judged relative to its least-padded proposed geometry
-             (gh-ocannl-740, [judge_pad_waste]); a dividing geometry has ratio 1. *)
-          choice
-          @@ judge_pad_waste
-               (List.map (blocktile_geometries ()) ~f:(fun (bm, bn, bk, tm, tn) ->
-                    let wg_threads = if tm > 0 && tn > 0 then bm / tm * (bn / tn) else 1 in
-                    let staged_bytes ~no_bank_pad =
-                      Sched.kernel_workgroup_bytes ~capabilities ~workgroup_threads:wg_threads
-                        ~arrays:
-                          [
-                            bm
-                            * gpu_stage_padded_minor ~prec:a_prec ~no_bank_pad bk
-                            * Ir.Ops.prec_in_bytes a_prec;
-                            bk
-                            * gpu_stage_padded_minor ~prec:b_prec ~no_bank_pad bn
-                            * Ir.Ops.prec_in_bytes b_prec;
-                          ]
-                        ~mma_triples:[]
-                    in
-                    ( Family_decision.Geometry
-                        (Gpu_blocktile { g_bm = bm; g_bn = bn; g_bk = bk; g_tm = tm; g_tn = tn }),
-                      site_pad_axes ~bm ~bn ~bk,
-                      refute_unless
-                        ((* Pad composition (gh-ocannl-730): [gpu_sketch_schedule] stages both
-                            operands through zero-fringe workgroup tiles at every geometry, so the
-                            block extents pad rather than gate — the tensorized family's
-                            gh-ocannl-485 argument, measured on this pipeline. The REGISTER split is
-                            not padded: [tm]/[tn] still divide their block tiles. *)
-                         (if pad_composition_ok ~n_staged:(if bk > 0 then 2 else 0) ~n_operands:2
-                          then []
-                          else
-                            [
-                              ndiv "bm" bm ~into:"m" site.m_ni;
-                              ndiv "bn" bn ~into:"n" site.m_nj;
-                              ndiv_k "bk" bk;
-                            ])
-                        @ [ ndiv "tm" tm ~into:"bm" bm; ndiv "tn" tn ~into:"bn" bn ]
-                        @ k_menu_gate bk
-                        (* The launch size is statically known — two Workgroup dimensions of [bm/tm]
-                           and [bn/tn] threads — so a known thread cap refutes pre-compile what
-                           [Schedule.check_hardware_limits_classified] would reject per candidate;
-                           likewise the two [shared] operand stages' workgroup-memory floor. *)
-                        @ (match limits.Ir.Backend_intf.max_threads_per_workgroup with
-                          | Some cap when tm > 0 && tn > 0 && bm / tm * (bn / tn) > cap ->
-                              [
-                                ( false,
-                                  Printf.sprintf
-                                    "block tile launches %d threads per workgroup (bm/tm * bn/tn), \
-                                     exceeding the %d-thread limit"
-                                    (bm / tm * (bn / tn))
-                                    cap );
-                              ]
-                          | _ -> [])
-                        @
-                        (* Charged as the gate charges them, each tile rounded to the backend's
-                           allocation granule (gh-ocannl-1330); no tile-MMA scope here. Unpadded
-                           tiles decide admissibility so limits like Metal's 32 KiB keep admitting
-                           exact-fit geometries ([sk_no_bank_pad = true] when padded tiles exceed
-                           [cap], gh-ocannl-1842). *)
-                        let staged = staged_bytes ~no_bank_pad:true in
-                        match limits.Ir.Backend_intf.max_workgroup_memory_bytes with
-                        | Some cap when staged > cap ->
-                            [
-                              ( false,
-                                Printf.sprintf
-                                  "staged operand tiles need %d bytes of workgroup memory, \
-                                   exceeding the %d-byte limit"
-                                  staged cap );
-                            ]
-                        | _ -> [])
-                        (fun () ->
-                          let unpadded = staged_bytes ~no_bank_pad:true in
-                          let padded = staged_bytes ~no_bank_pad:false in
-                          let exceeds_cap =
-                            Option.exists limits.Ir.Backend_intf.max_workgroup_memory_bytes
-                              ~f:(fun cap -> padded > cap)
-                          in
-                          let params ~sk_no_bank_pad =
-                            {
-                              base_params with
-                              sk_gpu = true;
-                              sk_bm = bm;
-                              sk_bn = bn;
-                              sk_bk = bk;
-                              sk_tm = tm;
-                              sk_tn = tn;
-                              sk_batch_grid = batch_grid_of batch;
-                              sk_batch_inner = batch_inner_of batch;
-                              sk_no_bank_pad;
-                            }
-                          in
-                          if exceeds_cap then leaf (params ~sk_no_bank_pad:true)
-                          else
-                            let sat_mul a b =
-                              if a <= 0 || b <= 0 then 0
-                              else if a > Int.max_value / b then Int.max_value
-                              else a * b
-                            in
-                            let base_blocks =
-                              sat_mul (blocks_of site.m_ni bm) (blocks_of site.m_nj bn)
-                            in
-                            let grid_blocks =
-                              match batch with
-                              | `Serial -> base_blocks
-                              | `Grid | `Grid_inner ->
-                                  List.fold (matmul_batch_loops site) ~init:base_blocks
-                                    ~f:(fun acc (_, n) -> sat_mul acc (Int.max 1 n))
-                            in
-                            if
-                              bank_pad_drops_residency_tier ~limits ~grid_blocks ~wg_threads
-                                ~unpadded_bytes:unpadded ~padded_bytes:padded
-                            then
-                              subt (fun () ->
-                                  choice
-                                    [
-                                      ( Family_decision.Twin `Plain,
-                                        leaf (params ~sk_no_bank_pad:false) );
-                                      ( Family_decision.Twin `No_bank_pad,
-                                        leaf (params ~sk_no_bank_pad:true) );
-                                    ])
-                            else leaf (params ~sk_no_bank_pad:false)) ))))
-    else if is_cpu then
-      (* Hoisted vs in-kernel packing stays a measured choice (gh-ocannl-470): when a constant
-         operand can be packed at link time, propose each tiling in both flavors. The packing level
-         sits ABOVE its geometries: the flat enumeration emitted all in-kernel tilings before the
-         hoisted twins.
-
-         The divisibility gate is kept by MEASUREMENT, not by necessity (gh-ocannl-741). Both
-         operands are staged through zero-fringe tiles ([shared = false] changes only where the tile
-         lives), so [pad_composition_ok] holds and a [pad_to] triple would be sound: padded
-         candidates match the serial reference bitwise and cost no more than their dividing control.
-         But on cc the family loses to the CPU tensorized family even where it divides (attention's
-         out projection at head_dim 16: 18.0 ms vs 13.5 ms on an M-series Mac, 21.2 ms vs 17.3 ms on
-         AVX2), and so at the sites padding would add too (head_dim 12, padded: 16.1 vs 13.1 ms and
-         20.8 vs 16.9 ms), so the padded leaves would only lengthen the search. Revisit if this
-         family starts winning where it divides. *)
-      let geoms hoist =
-        choice
-          (List.map [ 16; 8 ] ~f:(fun b ->
-               ( Family_decision.Geometry (Cpu_blocktile b),
-                 refute_unless
-                   [ ndiv "b" b ~into:"m" site.m_ni; ndiv "b" b ~into:"n" site.m_nj; ndiv_k "b" b ]
-                   (fun () ->
-                     leaf { base_params with sk_bm = b; sk_bn = b; sk_bk = b; sk_hoist = hoist }) )))
-      in
-      subt (fun () ->
-          choice
-            [
-              (Family_decision.Packing `In_kernel, subt (fun () -> geoms false));
-              ( Family_decision.Packing `Hoisted,
-                if site_hoistable site site.m_a || site_hoistable site site.m_b then
-                  subt (fun () -> geoms true)
-                else
-                  Sspace.Refuted
-                    (if hoistable site.m_a then strided_row_link_time_witness site
-                     else
-                       "hoisted packing needs a host-init-backed constant operand; neither operand \
-                        is one") );
-            ])
-    else Sspace.Refuted "backend kind seeds no scalar blocktile pipeline"
-  in
+  let leaf = matmul_leaf ctx in
+  let choice children = decided_choice children in
+  let site_pad_axes = site_pad_axes site in
+  let k_menu_gate = k_menu_gate ~coalesced site in
+  let blocktile_child = matmul_blocktile_child ctx in
   let mma_child ~(batch : batch_layout) =
     let a_prec = operand_prec site site.m_a in
     let b_prec = operand_prec site site.m_b in
