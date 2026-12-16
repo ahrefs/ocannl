@@ -1,0 +1,10 @@
+with HIP_PATH complete, ROCM_PATH unset or empty, and an incomplete default root, MMA is declined: true
+with HIP_PATH complete, ROCM_PATH unset, and no rocWMMA under the default root, HIP_PATH is accepted: true
+with HIP_PATH complete, ROCM_PATH unset, and a single complete default root, the default root that hiprtc compiles is named: true
+with ROCM_PATH set beside HIP_PATH, ROCM_PATH wins over an incomplete default root and an incomplete ROCM_PATH declines: true
+a ROCWMMA_PATH clone outside comgr's directories wins, an incomplete clone declines, and a ROCWMMA_PATH aliasing HIP_PATH stays behind an incomplete default root: true
+the fleet environments (HIP_PATH=/usr and everything unset) and a vendor /opt/rocm install resolve unchanged: true
+the Windows LOCALAPPDATA junction and LOCALAPPDATA/rocwmma clone keep their precedence and no-spaces spelling: true
+with ROCM_PATH unset and two present default roots disagreeing on the winning tree, MMA is declined: true
+a headerless runtime-only /opt/rocm root declines an incomplete or shadowed HIP_PATH while keeping /usr/include when HIP_PATH is /usr or unset: true
+cached hip_sdk_include_dir and first-compile latched ROCM_PATH/HIP_PATH keep in-process env switches from advertising a shadowed or incomplete tree: true

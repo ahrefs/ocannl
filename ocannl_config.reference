@@ -1734,8 +1734,13 @@
 # with `HIP_PATH` naming an SDK, hiprtc reads R's headers first, ahead of that SDK's, whatever `-I`
 # naming the SDK the backend or this key passes; an `-I` naming a separate tree is still searched
 # first. Set `ROCM_PATH` to the same tree to make the SDK's headers win; for rocWMMA alone,
-# `ROCWMMA_PATH`. The HIP backend prints a warning on stderr, at most once per process, at the first
-# hiprtc compile at which `HIP_PATH` is set and non-empty, `ROCM_PATH` is unset or empty, and
+# `ROCWMMA_PATH`. The rocWMMA capability probe (`Hip_backend.resolve_rocwmma_include_dir`,
+# gh-ocannl-2866) models only what the backend controls (`ROCWMMA_PATH`, `LOCALAPPDATA`,
+# `ROCM_PATH`, `HIP_PATH`, comgr's default roots, the cached SDK include dir, and the first-compile
+# latched environment) and neither reads flags from `hip_extra_compile_options` nor changes where
+# they stand among the compiler options; a caller who injects an include path through this key, in
+# any spelling, owns which rocWMMA tree wins. The HIP backend prints a warning on stderr, at most
+# once per process, at the first hiprtc compile at which `HIP_PATH` is set and non-empty, `ROCM_PATH` is unset or empty, and
 # `HIP_PATH` is not (by realpath) the root the backend resolves without it (the
 # `LOCALAPPDATA/hip_path_link` junction, `/opt/rocm` or `/usr`): comgr's root may then be another
 # tree whose headers win. The warning makes no claim about which tree did.

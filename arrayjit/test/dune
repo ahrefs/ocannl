@@ -271,6 +271,24 @@
    (arrayjit.hip_backend -> test_hip_path_shadow_warning.real.ml)
    (-> test_hip_path_shadow_warning.missing.ml))))
 
+; gh-ocannl-2866: pure resolution of the rocWMMA include directory under comgr's search order.
+
+(test
+ ; ocannl-backend: none -- tests a pure include-path resolver and selects no runtime backend.
+ (name test_hip_rocwmma_include_dir)
+ (package arrayjit)
+ (modules test_hip_rocwmma_include_dir hip_rocwmma_include_dir_claims)
+ (deps ocannl_config ocannl_ambient test_hip_rocwmma_include_dir.expected)
+ (libraries
+  base
+  stdio
+  arrayjit.verdict
+  (select
+   test_hip_rocwmma_include_dir.ml
+   from
+   (arrayjit.hip_backend -> test_hip_rocwmma_include_dir.real.ml)
+   (-> test_hip_rocwmma_include_dir.missing.ml))))
+
 (test
  ; ocannl-backend: none -- tests a pure compiler-option helper and selects no runtime backend.
  (name test_cuda_compile_options)
