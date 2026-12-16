@@ -1102,12 +1102,13 @@ files.
   two-matmul chain there, and `autotune_sketch_placements` went red on master, seen only by the
   CUDA integration loop (fixed test-side in staging#2134). Because what flips is a backend default
   that link reach cannot see, `arrayjit/lib/dune` defines the `seeded-plan` backend-default marker
-  (`; ocannl-backend-default: seeded-plan = cuda,hip Autotune.seeded_ranker,Autotune.seeded_default_gate,Autotune.seeded_segment_judgment -- ...`)
+  (`; ocannl-backend-default: seeded-plan = cuda,hip Autotune.admission_rates,Autotune.leaf_rates,Autotune.seeded_ranker,Autotune.seeded_default_gate,Autotune.seeded_segment_judgment -- ...`)
   and every CUDA-capable single-label reader in `test/operations/dune` declares
   `; ocannl-backend-default: seeded-plan -- ...` (all 9 every-backend readers / 10 aliases,
   `slow-autotune_fission_sketch` and `runtest-schedule_conv_gemm-tf32` included; the 5
   `ocannl-backend: cc` single-label readers never run on CUDA and stay out of `--gpu-gated`). For
-  a change inside `seeded_ranker`, `seeded_default_gate`, or `seeded_segment_judgment`,
+  a change inside `admission_rates`, `leaf_rates`, `seeded_ranker`, `seeded_default_gate`, or
+  `seeded_segment_judgment`,
   `tools/test-run.sh affected --gpu-gated --referenced-only --since <base>` now mechanically routes
   to those declared CUDA readers (on both CUDA boxes and cc-only Macs). For a change to the
   `Cost_model` terms the gate's score sums (`operand_census` among them, which are not listed

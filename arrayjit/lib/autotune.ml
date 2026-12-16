@@ -3040,6 +3040,31 @@ let ranking_fill_model ~limits : CM.fill_model option =
       Some { CM.fm_multiprocessors; fm_fill_threads; fm_chains = ranking_fill_chains ~limits }
   | _ -> None
 
+(* gh-ocannl-2873: single owner for resolving the leaf-only ranking readings from [~limits] onto a
+   [CM.preset_rates], shared by {!ranking_rates}, {!selection_tag}, and {!seeded_segment_judgment}'s
+   delivery branch so a fifth leaf-only reading cannot reach one path and miss another. Listed in
+   [arrayjit/lib/dune]'s [seeded-plan] marker so changes to delivery-mode leaf-rate resolution route
+   to the CUDA/HIP readers. *)
+let leaf_rates ~limits (preset : CM.preset_rates) : CM.rates =
+  {
+    CM.preset;
+    idle_rate = ranking_staged_idle_rate ~limits;
+    shared_rate = ranking_shared_load_rate ~limits;
+    sync_rate = ranking_barrier_rate ~limits;
+    lane_width = ranking_fill_lane_width ~limits;
+  }
+
+(* gh-ocannl-2516 / gh-ocannl-2873: single owner for the [auto] seeding gate's preset-admission
+   defaults. The preset comparison prices a sketch against its preset without the leaf-only
+   candidate-ranking readings (ocannl_config.reference: staged_idle_rate, shared_load_rate,
+   barrier_rate, and fill_lane_width govern geometry and candidate ranking, not preset admission).
+   gh-ocannl-2349: thread-only fill ([lane_width = 1]) -- both schedules launched whole warps in all
+   five gh-1479 CUDA cells, and warp fill gave the same scores there. Listed in
+   [arrayjit/lib/dune]'s [seeded-plan] marker so changes to what preset admission carries route to
+   the CUDA/HIP readers. *)
+let admission_rates (preset : CM.preset_rates) : CM.rates =
+  { CM.preset; idle_rate = None; shared_rate = None; sync_rate = None; lane_width = 1 }
+
 let ranking_rates ~limits : CM.rates =
   let capacity = fst (ranking_capacity ~limits) in
   let cache_rate = ranking_cache_bandwidth ~limits in
@@ -3048,32 +3073,22 @@ let ranking_rates ~limits : CM.rates =
   let matrix_rate = ranking_mma_rate ~limits in
   let gather_rate = ranking_device_gather_rate ~limits in
   let copy_rate = ranking_staged_copy_rate ~limits in
-  let idle_rate = ranking_staged_idle_rate ~limits in
-  let shared_rate = ranking_shared_load_rate ~limits in
-  let sync_rate = ranking_barrier_rate ~limits in
-  let lane_width = ranking_fill_lane_width ~limits in
   let fill = ranking_fill_model ~limits in
   let sector_rate = ranking_transaction_rate ~limits in
   let wg_capacity = ranking_workgroup_capacity ~limits in
-  {
-    CM.preset =
-      {
-        capacity;
-        cache_rate;
-        scalar_rate;
-        dram_rate;
-        matrix_rate;
-        gather_rate;
-        fill;
-        sector_rate;
-        wg_capacity;
-        copy_rate;
-      };
-    idle_rate;
-    shared_rate;
-    sync_rate;
-    lane_width;
-  }
+  leaf_rates ~limits
+    {
+      CM.capacity;
+      cache_rate;
+      scalar_rate;
+      dram_rate;
+      matrix_rate;
+      gather_rate;
+      fill;
+      sector_rate;
+      wg_capacity;
+      copy_rate;
+    }
 
 type kernel_legs = {
   kl_legs : CM.legs;
@@ -5266,14 +5281,13 @@ let selection_tag ~limits gate =
   let occ_tag ~(wg_capacity : CM.occupancy_policy) =
     match wg_capacity with Disabled -> " occ=off" | Auto | Capacity _ -> ""
   in
-  let extra_rates ~delivery =
-    if not delivery then ""
-    else
-      let lw = ranking_fill_lane_width ~limits in
-      format_tag_set "idle_rate" (ranking_staged_idle_rate ~limits)
-      ^ format_tag_set "shared_rate" (ranking_shared_load_rate ~limits)
-      ^ format_tag_set "barrier_rate" (ranking_barrier_rate ~limits)
-      ^ if lw > 1 then Printf.sprintf " lane_width=%d" lw else ""
+  (* Destructure all fields of [CM.rates] without [; _] so a new leaf-only reading is a compile
+     error here, matching {!seed_gate_tag}'s exhaustiveness over [CM.preset_rates]. *)
+  let extra_rates ({ CM.preset = _; idle_rate; shared_rate; sync_rate; lane_width } : CM.rates) =
+    format_tag_set "idle_rate" idle_rate
+    ^ format_tag_set "shared_rate" shared_rate
+    ^ format_tag_set "barrier_rate" sync_rate
+    ^ if lane_width > 1 then Printf.sprintf " lane_width=%d" lane_width else ""
   in
   match gate with
   | Min_reduction n when n <= 0 -> seed_gate_tag gate
@@ -5286,11 +5300,12 @@ let selection_tag ~limits gate =
             " "
             ^ seed_gate_tag (Ranked r.CM.preset)
             ^ occ_tag ~wg_capacity:r.CM.preset.wg_capacity
-            ^ extra_rates ~delivery:true
+            ^ extra_rates r
       in
       seed_gate_tag gate ^ model_tag
-  | Ranked { CM.wg_capacity; copy_rate; _ } ->
-      seed_gate_tag gate ^ occ_tag ~wg_capacity ^ extra_rates ~delivery:(Option.is_some copy_rate)
+  | Ranked ({ CM.wg_capacity; copy_rate; _ } as g) ->
+      seed_gate_tag gate ^ occ_tag ~wg_capacity
+      ^ if Option.is_some copy_rate then extra_rates (leaf_rates ~limits g) else ""
 
 (* The untuned pipeline can still split or sink reductions on a backend without sketches. Its
    effective zero threshold then comes from the capability, before any config lookup. *)
@@ -5867,24 +5882,19 @@ let seeded_split ~facts ~min_serial ~static_indices (opt : LL.optimized) =
    gh-ocannl-2306 / gh-ocannl-2382: what this gate seeds on CUDA/HIP decides which singles a search
    times there (the seeded plan's [F_swap] singles, or the staffed [F_sketch] ones). The
    [seeded-plan] backend-default marker in [arrayjit/lib/dune] routes diffs touching
-   [seeded_ranker], [seeded_default_gate], or [seeded_segment_judgment] directly to its declared
-   every-backend readers via [affected --gpu-gated --referenced-only], [model_seeded_anchor]
-   included (its CUDA/HIP claim pins this gate's exact count on its chain). A change to the
-   [Cost_model] terms the score sums still owes the CUDA run described in
-   docs/agent-notes/scheduling-and-autotune.md ("A change to what the [auto] gate seeds"). *)
+   [admission_rates], [leaf_rates], [seeded_ranker], [seeded_default_gate], or
+   [seeded_segment_judgment] directly to its declared every-backend readers via [affected
+   --gpu-gated --referenced-only], [model_seeded_anchor] included (its CUDA/HIP claim pins this
+   gate's exact count on its chain). A change to the [Cost_model] terms the score sums still owes
+   the CUDA run described in docs/agent-notes/scheduling-and-autotune.md ("A change to what the
+   [auto] gate seeds"). *)
 let seeded_ranker ~capabilities ~limits ~static_indices (gate : CM.preset_rates) pre =
   let peak_flops, peak_memory_bandwidth = envelope ~limits in
-  (* gh-ocannl-2516: keep the auto gate's preset comparison on its documented contract
-     (ocannl_config.reference: staged_idle_rate, shared_load_rate, barrier_rate, and fill_lane_width
-     govern geometry/candidate ranking, not preset admission, so the gate carries none of the four)
-     and hoist the preset build + score to once per segment across any fallthrough checks. Keep this
-     widening inside [seeded_ranker] so changes to it match the [seeded-plan] GPU-routing marker in
-     [arrayjit/lib/dune]. gh-ocannl-2349: the thread-only fill ([lane_width = 1]) -- both schedules
-     launched whole warps in all five gh-1479 CUDA cells, and warp fill gave the same scores
-     there. *)
-  let rates =
-    { CM.preset = gate; idle_rate = None; shared_rate = None; sync_rate = None; lane_width = 1 }
-  in
+  (* gh-ocannl-2516 / gh-ocannl-2873: price preset admission via {!admission_rates} (without the
+     leaf-only readings; listed in [arrayjit/lib/dune]'s [seeded-plan] marker so changes to the
+     admission defaults route to the CUDA/HIP readers) and hoist the preset build + score to once
+     per segment across any fallthrough checks. *)
+  let rates = admission_rates gate in
   let score seg =
     Option.map
       (segments_ranking ~capabilities ~rates ~price_direct_loads:true ~peak_flops
@@ -5954,18 +5964,10 @@ let seeded_segment_judgment ~capabilities ~limits ~accum_prec ~static_indices ~g
           if not (delivery && Option.is_some g.CM.fill) then
             first_viable_seeded_candidate ~admit ~limits ~accum_prec ~static_indices candidates pre
           else
-            (* Keep delivery-mode leaf-rate and lane-width resolution inside
-               [seeded_segment_judgment] so changes to it match the [seeded-plan] GPU-routing marker
-               in [arrayjit/lib/dune]. *)
-            let rates =
-              {
-                CM.preset = g;
-                idle_rate = ranking_staged_idle_rate ~limits;
-                shared_rate = ranking_shared_load_rate ~limits;
-                sync_rate = ranking_barrier_rate ~limits;
-                lane_width = ranking_fill_lane_width ~limits;
-              }
-            in
+            (* gh-ocannl-2873: delivery-mode leaf-rate and lane-width resolution is owned by
+               {!leaf_rates}, which is listed in [arrayjit/lib/dune]'s [seeded-plan] GPU-routing
+               marker. *)
+            let rates = leaf_rates ~limits g in
             let score post =
               Option.map
                 (segments_ranking ~capabilities ~rates ~peak_flops ~peak_memory_bandwidth ~limits
