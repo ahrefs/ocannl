@@ -14,8 +14,8 @@ let () =
    the callee in the same generated routine. *)
 
 let mk label =
-  Tensor.term ~label:[ label ] ~grad_spec:Prohibit_grad ~output_dims:[ 1 ]
-    ~fetch_op:(Ir.Assignments.Constant 1.) ()
+  Tensor.term ~label:[ label ] ~grad_spec:Prohibit_grad ~output_dims:[ 1 ] ~fetch_op:(Constant 1.)
+    ()
 
 let print_code_name label tn =
   match tn.Tn.code_name with

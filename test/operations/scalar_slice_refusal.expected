@@ -1,71 +1,72 @@
-forced: Shape_error: Slice requires a leading axis, but forced_source is a 0-D tensor
+forced: Shape_error: Number of axes mismatch
 lazy: the source's dims were still unforced at the slice: true
-lazy: Shape_error: Slice requires a leading axis, but lazy_source is a 0-D tensor
-grad: the gradient's dims were still unforced at the slice: true
-grad: Shape_error: Slice requires a leading axis, but grad_source.grad is a 0-D tensor
-same id: the node's dims were still unforced at the slice: true
-same id: slice dims []
+lazy: Shape_error: Number of axes mismatch
+closed: the source's dims were still unforced at the slice: true
+closed: Shape_error: Number of axes mismatch
+no_batch: the source's dims were still unforced at the slice: true
+no_batch: Shape_error: Number of axes mismatch
+open_source: the source's dims were still unforced at the slice: true
+open_source: source dims [2], slice dims []
+open_then_0d: Shape_error: Number of axes mismatch
 ranked: the source's dims were still unforced at the slice: true
 ranked: slice dims [3]
+range_mismatch: Shape_error: solved dimensions for axis: mismatch
 unspecified: the source's dims were still unforced at the slice: true
+unspecified: is_slice holds eagerly at construction: true
+unspecified: is_alias is false before lowering: true
+unspecified: slice_of points to the source and batch index: true
 unspecified: slice dims [3], shape 3
+unspecified: pre-lowering host get_values on slice is refused: true
+unspecified: pre-lowering host set_values on slice is refused: true
+unspecified: eligible slice is aliased after lowering: true
+unspecified: is_slice remains true when is_alias holds: true
+unspecified: alias_of agrees with slice_of: true
 unspecified: the source's blocks differ: true
 unspecified: the slice at 0 is the source's block 0: true
 unspecified: the slice at 1 is the source's block 1: true
 rank3: the source's dims were still unforced at the slice: true
+rank3: is_slice holds eagerly at construction: true
+rank3: is_alias is false before lowering: true
+rank3: slice_of points to the source and batch index: true
 rank3: slice dims [3; 4], shape 3,4
+rank3: pre-lowering host get_values on slice is refused: true
+rank3: pre-lowering host set_values on slice is refused: true
+rank3: eligible slice is aliased after lowering: true
+rank3: is_slice remains true when is_alias holds: true
+rank3: alias_of agrees with slice_of: true
 rank3: the source's blocks differ: true
 rank3: the slice at 0 is the source's block 0: true
 rank3: the slice at 1 is the source's block 1: true
-input_kept: the source's dims were still unforced at the slice: true
-input_kept: slice dims [3], shape 3->
-input_kept: the source's blocks differ: true
-input_kept: the slice at 0 is the source's block 0: true
-input_kept: the slice at 1 is the source's block 1: true
 rank3_input_stated: the source's dims were still unforced at the slice: true
+rank3_input_stated: is_slice holds eagerly at construction: true
+rank3_input_stated: is_alias is false before lowering: true
+rank3_input_stated: slice_of points to the source and batch index: true
 rank3_input_stated: slice dims [3; 4], shape 3,4
+rank3_input_stated: pre-lowering host get_values on slice is refused: true
+rank3_input_stated: pre-lowering host set_values on slice is refused: true
+rank3_input_stated: eligible slice is aliased after lowering: true
+rank3_input_stated: is_slice remains true when is_alias holds: true
+rank3_input_stated: alias_of agrees with slice_of: true
 rank3_input_stated: the source's blocks differ: true
 rank3_input_stated: the slice at 0 is the source's block 0: true
 rank3_input_stated: the slice at 1 is the source's block 1: true
-rank3_split_differently: the source's dims were forced at the slice: true
-rank3_split_differently: slice dims [3; 4], shape 4->3
-rank3_split_differently: the source's blocks differ: true
-rank3_split_differently: the slice at 0 is the source's block 0: true
-rank3_split_differently: the slice at 1 is the source's block 1: true
-input_kept_input_stated: the source's dims were still unforced at the slice: true
-input_kept_input_stated: slice dims [3], shape 3
-input_kept_input_stated: the source's blocks differ: true
-input_kept_input_stated: the slice at 0 is the source's block 0: true
-input_kept_input_stated: the slice at 1 is the source's block 1: true
-unique_placement: the source's dims were still unforced at the slice: true
-unique_placement: slice dims [3; 4], shape 3|4
-unique_placement: the source's blocks differ: true
-unique_placement: the slice at 0 is the source's block 0: true
-unique_placement: the slice at 1 is the source's block 1: true
-named, default slice, lazy source: slice dims [3]
-named, default slice, forced source: slice dims [3]
-named, rgb slice, lazy source: slice dims [3]
-named, rgb slice, forced source: slice dims [3]
+ineligible precision slice: is_slice before lowering: true
+ineligible precision slice: is_slice holds while is_alias stays false: true
+ineligible virtual-parent slice: is_slice before lowering: true
+ineligible virtual-parent slice: is_slice holds while is_alias stays false: true
+named, unstated slice, lazy source: slice dims [3], shape rgb=3
+named, unstated slice, forced source: slice dims [3], shape rgb=3
+named, rgb slice, lazy source: slice dims [3], shape rgb=3
+named, rgb slice, forced source: slice dims [3], shape rgb=3
+named, default conflict: Shape_error: solved dimensions for axis: different bases
 symbolic: source dims [2; 6], slice dims [6]
-late basis, slice first: source dims [2; 3], slice dims [3]
-late basis, naming first: source dims [2; 3], slice dims [3]
-late basis, no naming: source dims [2; 3], slice dims [3]
-zero extent, open input: slice dims [0], shape 0->
-zero extent, rgb input: slice dims [0], shape rgb=0->
-split differently, at construction: Shape_error: Slice of r2x3x4_mismatch_source: no placement of its source's axes after the leading one, [3; 4], agrees with the slice's stated rows
-split as the source's, at construction: Shape_error: Slice of r2x3x4_mismatch_source: no placement of its source's axes after the leading one, [3; 4], agrees with the slice's stated rows
-two rows open, at construction: Shape_error: Slice of r2x3x4_mismatch_source: no placement of its source's axes after the leading one, [3; 4], agrees with the slice's stated rows
+zero extent, default: slice dims [0], shape 0
+zero extent, rgb: slice dims [0], shape rgb=0
+split differently, at construction: Shape_error: Mismatching number of axes
+split as the source's, at construction: Shape_error: solved dimensions for axis: mismatch
+two rows open, at construction: Shape_error: Mismatching number of axes
 late extent, source sized after the slice: slice dims [4]
-late extent, slice sizing an open-placed source axis: slice dims [3]
-late extent, symbol supplied after the slice (known limit): Shape_error: solved dimensions for axis: mismatch
+late extent, slice sizing source axis: source dims [2; 3], slice dims [3]
+late extent, symbol supplied after the slice: slice dims [6]
 composite tail, affine: operand dims [2; 3], slice dims [6]
 composite tail, concatenated: operand dims [2; 3], slice dims [6]
-composite basis limit, concatenation: Shape_error: concat: conflicting dimension bases
-composite basis limit, valid window: Shape_error: convolution: conflicting dimension bases between stride and kernel
-padded: node dims [2; 5], slice dims [3]
-late: the source's dims were still unforced at the slice: true
-late: Shape_error: Slice of late_source: its source's sizes after the leading axis are [], but the slice's are [3]
-closed: the source's dims were still unforced at the slice: true
-closed: Shape_error: Slice requires a leading axis, but closed_source is a 0-D tensor
-closure: the source's dims were still unforced at the slice: true
-closure: Shape_error: Slice requires a leading axis, but open_source is a 0-D tensor

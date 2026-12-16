@@ -93,8 +93,8 @@ let () =
       refused "a one-element literal" ~fn:"set_values" ~node:"x_literal" (fun () ->
           Context.set_values ctx literal.Tensor.value [| 9. |]);
       let range =
-        Tensor.term ~fetch_op:Ir.Assignments.Range_over_offsets ~label:[ "x_range" ]
-          ~output_dims:[ 2 ] ~grad_spec:Tensor.Prohibit_grad ()
+        Tensor.term ~fetch_op:Range_over_offsets ~label:[ "x_range" ] ~output_dims:[ 2 ]
+          ~grad_spec:Tensor.Prohibit_grad ()
       in
       let ctx, _ = compile_forward ~node:"x_range" (Context.auto ()) (double range) in
       refused "a range" ~fn:"set_values" ~node:"x_range" (fun () -> write ctx range);

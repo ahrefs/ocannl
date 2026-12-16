@@ -1,0 +1,6 @@
+valid terminal fetches, Shape.Terminal, and Ir.Assignments.Slice compile: true
+Tensor.term with unqualified Slice is rejected: true
+Tensor.term with Ir.Assignments.Slice is rejected as a type error: true
+Shape.Terminal Fetch with unqualified Slice is rejected: true
+Shape.Terminal Fetch with Ir.Assignments.Slice is rejected as a type error: true
+Shape.register_node_shape is retired: true

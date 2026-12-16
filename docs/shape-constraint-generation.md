@@ -204,8 +204,6 @@ Some terminal initializers also seed row constraints over the flattened
   re-solving.
 - `Data (Padded { data; ... })` emits `Exact(dims data)` outside projection
   re-solving.
-- `Fetch (Slice tn)` emits `Exact(tail(dims tn))` if the fetched tensor's dims
-  are already known.
 
 Fetches such as constants, ranges, embedded symbols, and embedded dimensions
 otherwise only mark the row as terminal.

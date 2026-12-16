@@ -10,7 +10,7 @@ let () =
   (* This is a stress-test for shape inference, usually we would use %op or %cd syntax *)
   let key =
     Ocannl.Tensor.term ~label:[ "random_seed" ] ~grad_spec:Prohibit_grad
-      ~fetch_op:(Ir.Assignments.Constant_bits 42L) ()
+      ~fetch_op:(Constant_bits 42L) ()
   in
   Ir.Tnode.update_prec key.value Ir.Ops.uint4x32;
   let range = TDSL.range 5 in
