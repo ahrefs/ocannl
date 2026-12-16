@@ -6564,6 +6564,16 @@ let with_timing_state_restored f =
       Option.iter state.settle ~f:(fun settle -> settle ~after_exn:true);
       Stdlib.Printexc.raise_with_backtrace exn backtrace
 
+(* The label a placement pick prefixes the in-compile selection's with: that selection only names
+   the pipeline it chose under those placements. *)
+let placements_label (mat, inl, fp) label =
+  let names tns =
+    String.concat ~sep:","
+      (List.map tns ~f:Ir.Tnode.debug_name
+       [@message_only "spells the placements in the choice's report label"])
+  in
+  Printf.sprintf "placements[mat:%s inl:%s fp:%s] %s" (names mat) (names inl) (names fp) label
+
 (** {2 The context driver (gh-ocannl-1754)} *)
 
 module Make (D : Driver) = struct
@@ -7828,16 +7838,6 @@ module Make (D : Driver) = struct
           sel_placement_pick = placement_pick;
           sel_placement_rank_ms = placement_rank_ms;
         }
-
-  (* The label a placement pick prefixes the in-compile selection's with: that selection only names
-     the pipeline it chose under those placements. *)
-  let placements_label (mat, inl, fp) label =
-    let names tns =
-      String.concat ~sep:","
-        (List.map tns ~f:Ir.Tnode.debug_name
-         [@message_only "spells the placements in the choice's report label"])
-    in
-    Printf.sprintf "placements[mat:%s inl:%s fp:%s] %s" (names mat) (names inl) (names fp) label
 
   let model_default ?name ?report ctx comp bindings =
     let emit r = Option.iter report ~f:(fun f -> f r) in
