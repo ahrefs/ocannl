@@ -18,7 +18,7 @@ let mma_keys =
 let invalid_backend_flag = "--ocannl_backend=ranking_config_refusal_no_such_backend"
 
 let clean_child_env ~strip_keys =
-  let prefixes = List.map strip_keys ~f:(fun key -> "OCANNL_" ^ String.uppercase key ^ "=") in
+  let prefixes = List.map strip_keys ~f:(fun key -> Utils.env_var_name key ^ "=") in
   Array.filter (Unix.environment ()) ~f:(fun binding ->
       not (List.exists prefixes ~f:(fun prefix -> String.Caseless.is_prefix binding ~prefix)))
 
@@ -149,8 +149,13 @@ let () =
   p_all ~min:4
     "refusal messages are preserved verbatim across envelope, capacity, rate and count overrides"
     expected_messages ~f:(fun (key, expected) ->
-      let child = Fresh_process.run ~env [ probe_direct_flag; "--ocannl_" ^ key ^ "=bad" ] in
-      let ok = Fresh_process.matches ~stream:`Stderr ~exit:64 ~contains:[ expected ] child in
+      let ((_, _, stderr) as child) =
+        Fresh_process.run ~env [ probe_direct_flag; "--ocannl_" ^ key ^ "=bad" ]
+      in
+      let ok =
+        Fresh_process.matches ~exit:64 ~contains:[] child
+        && List.exists (String.split_lines stderr) ~f:(String.equal expected)
+      in
       if not ok then Fresh_process.report ~label:("message probe " ^ key) child;
       ok);
 
