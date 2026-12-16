@@ -6518,12 +6518,12 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   (3) `fleet-worker.sh execution loop-statement <owner/repo> cc <branch>` (discovered via
   `tools/fleet-worker-candidates.sh`, bounded by `FLEET_FETCH_TIMEOUT`, default 60 s) exits 0 with
   empty stderr and a valid closed-grammar fact set matching the repository (derived from
-  `tools/owed-run.sh url` unless overridden), base branch (resolved and remote-verified in
-  `--plan --base REV`; `SHIP_PR_MERGE_BASE_REF` when exported, else `master` only after verifying
-  `HEAD^1` is on `refs/heads/master` via exact tip match or bounded ancestry fetch against
-  `tools/owed-run.sh url`, rejecting any diverged non-`master` branch; an un-diverged branch point
-  cannot be distinguished until `ship-pr` exports `SHIP_PR_MERGE_BASE_REF`) and the `cc` backend
-  field;
+  `tools/owed-run.sh url` unless overridden), the authoritative base branch supplied by the caller
+  (resolved and remote-verified in `--plan --base REV`; `SHIP_PR_MERGE_BASE_REF` or
+  `OCANNL_TOOL_LOOP_BRANCH` on detached `--plan-merge` / full merge builds — when neither is set,
+  loop admission fails closed rather than guessing `master` from commit ancestry, which cannot
+  distinguish a release branch at its fork point or a stacked PR targeting a merged predecessor
+  branch) and the `cc` backend field;
   (4) `cmd` satisfies OCANNL's full-loop allowlist: plain-token `tools/test-run.sh run ... build
   @runtest @train` with an explicit `cc` pin (`env OCANNL_BACKEND=cc` and/or `--expect-backend cc`)
   and only coverage-preserving options (`--cap`, `--test-cap`, `-j`, `--no-buffer`);
@@ -6536,9 +6536,12 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   check` (today's rule), naming why. Both `--plan-merge` and the full merge build read the
   statement afresh; **the full build's reading binds the merge** (volatile `commit`/`valid-until`
   details are kept in plan output and `finish_run`'s post-success/standalone summary so a mid-build
-  heartbeat cannot perturb ship-pr's base-alone failure comparison; moved-base refreshes under
-  `recheck --compile-only` rely on the initial build having already executed the PR's narrow reach
-  or first tier across disjoint base deltas).
+  heartbeat cannot perturb ship-pr's base-alone failure comparison). On a moved-base refresh, each
+  passing non-base-alone tests tier records its executed aliases in
+  `$reach_cache_dir/passed-tier-<head>.v1`; when a loop-admitted `--plan-merge` sees a moved base
+  whose first tier adds any alias not in that recorded set, it withholds its verdict (exit 1, no
+  `ship-pr-merge-plan:` line) so `ship-pr` falls back from `recheck --compile-only` to the full
+  build and executes the expanded first tier.
 - **Red-tip ownership and loop audit trail (gh-ocannl-2766).** On a red tip, `wave loop` prints
   `SPAN` lines naming every first-parent merge since the last green and publishes `state stopped
   ... why=red`, immediately ending live-loop admission for subsequent merges. The coordinator

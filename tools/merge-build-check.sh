@@ -97,17 +97,24 @@
 #            `fail`/`timeout` fail closed), and all-or-none completeness of optional `started-*`
 #            and `green-*` groups. Repository comes from `OCANNL_TOOL_LOOP_REPO`, else
 #            `SHIP_PR_MERGE_REPO`, else `tools/owed-run.sh url` (GitHub URL only; local paths fail
-#            closed). Base branch comes from `OCANNL_TOOL_LOOP_BRANCH`, else `SHIP_PR_MERGE_BASE_REF`,
-#            else (in `--plan --base REV`) the verified symbolic branch of `REV`, else `master` in
-#            detached merge checkouts ONLY after verifying `HEAD^1` is on `refs/heads/master`
-#            (exact tip match or bounded ancestry fetch against `tools/owed-run.sh url`, rejecting
-#            any diverged non-`master` branch; a branch forked from `master` with zero commits of
-#            its own stays indistinguishable until `ship-pr` exports `SHIP_PR_MERGE_BASE_REF`). No reader, missing verb (exit 2), no network (exit 3), not
+#            closed). Base branch MUST come authoritatively from the caller: `OCANNL_TOOL_LOOP_BRANCH`,
+#            else `SHIP_PR_MERGE_BASE_REF`, else (in `--plan --base REV`) the verified symbolic
+#            branch of `REV`; when none is provided (e.g. a detached merge commit with no branch
+#            env), loop admission fails closed rather than guessing `master` from commit ancestry
+#            (which cannot distinguish a release branch at its fork point or a stacked PR targeting
+#            a merged predecessor branch). No reader, missing verb (exit 2), no network (exit 3), not
 #            live (exit 1) or any validation failure falls back to `tools/owed-run.sh check`
 #            (today's rule). Both `--plan-merge` and the full merge build read the statement afresh
 #            (never cached in the reach cache); the full build's reading binds the merge, and its
 #            volatile statement details are held for `finish_run` on success/standalone runs so a
-#            mid-build heartbeat cannot perturb ship-pr's base-alone failure comparison.
+#            mid-build heartbeat cannot perturb ship-pr's base-alone failure comparison. On a
+#            moved-base refresh, each passing tests tier of a non-base-alone merge records the
+#            executed aliases for `head` in `$reach_cache_dir/passed-tier-<head>.v1`; when a
+#            loop-admitted `--plan-merge` sees a different `base` with any first-tier alias not in
+#            that recorded set (e.g. a concurrent disjoint base move adding a new direct caller),
+#            `merged_plan` withholds its verdict (exit 1, no `ship-pr-merge-plan:` line) so
+#            `ship-pr` falls back from `recheck --compile-only` to the full build and executes the
+#            expanded first tier.
 #            A list that cannot be read at all (prepush refusing for another reason, a failed
 #            or unanswered ask of either list, a list both cross-cutting and incomplete, of
 #            which no first tier can be asked, a HEAD with no two sides) fails the tier: nothing
@@ -1766,37 +1773,175 @@ resolve_loop_repo() {
   return 1
 }
 
-is_graph_word() {
-  [ -n "$1" ] && env LC_ALL=C grep -qx '[[:graph:]][[:graph:]]*' <<<"$1"
+# passed_tier_io MODE CACHE_DIR IMPLICIT HEAD BASE TESTS_DIR records (`store`) the aliases executed
+# by a passing full tests tier for HEAD at BASE, and checks (`check`) on a moved-base refresh
+# whether every alias in the refreshed `$tests_dir/list` was already executed for HEAD.
+# Exit status for `check`: 0 initial build, same BASE, or refreshed list is a subset of recorded
+# aliases; 1 refreshed list adds alias(es) not in the recorded set (printed on stdout); 2 existing
+# receipt unreadable or malformed (fail closed: withhold plan verdict so full build runs).
+passed_tier_io() {
+  perl -e '
+    use strict; use warnings;
+    use Fcntl qw(O_RDONLY O_WRONLY O_CREAT O_EXCL);
+    use File::Path qw(make_path);
+
+    my ($mode, $cache_dir, $implicit, $head, $base, $tests_dir) = @ARGV;
+    sub valid_dir {
+      my @dst = lstat($cache_dir);
+      return 0 unless @dst;
+      return $implicit
+        ? (-d _ && !-l _ && $dst[4] == $< && (($dst[2] & 0022) == 0))
+        : (-d $cache_dir);
+    }
+    sub valid_list { my ($v) = @_; return defined $v && $v =~ m{\A@[^\s]+\z}; }
+
+    exit 0 unless defined $cache_dir && length($cache_dir);
+    exit 0 unless defined $head && $head =~ /\A[0-9a-f]{40}\z/
+               && defined $base && $base =~ /\A[0-9a-f]{40}\z/;
+    my $entry = "$cache_dir/passed-tier-$head.v1";
+
+    if ($mode eq "check") {
+      exit 0 unless -e $entry || -l $entry;
+      exit 2 unless valid_dir();
+      my @lst = lstat($entry);
+      exit 2 unless @lst && -f _ && !-l _ && $lst[4] == $< && (($lst[2] & 0022) == 0);
+      my $flags = O_RDONLY;
+      my $nofollow = eval { Fcntl::O_NOFOLLOW() };
+      $flags |= $nofollow if defined $nofollow;
+      sysopen(my $fh, $entry, $flags) or exit 2;
+      binmode $fh;
+      my @fst = stat($fh);
+      exit 2 unless @fst && -f _ && $fst[0] == $lst[0] && $fst[1] == $lst[1]
+                 && $fst[4] == $< && (($fst[2] & 0022) == 0);
+      local $/;
+      my $raw = <$fh>;
+      close $fh or exit 2;
+      exit 2 unless defined $raw && length($raw) > 0 && index($raw, "\0") < 0 && $raw =~ /\n\z/;
+      my @lines = split /\n/, $raw, -1;
+      pop @lines;
+      exit 2 unless @lines >= 4 && $lines[0] eq "schema\tpassed-tier-v1"
+                 && $lines[1] eq "head\t$head" && $lines[-1] eq "end\tpassed-tier-v1";
+      exit 2 unless $lines[2] =~ /\Abase\t([0-9a-f]{40})\z/;
+      my $saved_base = $1;
+      my %covered;
+      for my $i (3 .. $#lines - 1) {
+        my $ln = $lines[$i];
+        exit 2 unless $ln =~ /\Alist\t(.+)\z/ && valid_list($1);
+        $covered{$1} = 1;
+      }
+      exit 0 if $saved_base eq $base;
+      my @missing;
+      if (-f "$tests_dir/list") {
+        open my $lh, "<", "$tests_dir/list" or exit 2;
+        binmode $lh;
+        while (my $ln = <$lh>) {
+          $ln =~ s/\r?\n\z//;
+          next unless length($ln);
+          push @missing, $ln unless $covered{$ln};
+        }
+        close $lh;
+      }
+      if (@missing) {
+        my @shown = @missing > 5 ? (@missing[0 .. 4], "...") : @missing;
+        print join(" ", @shown), "\n";
+        exit 1;
+      }
+      exit 0;
+    }
+
+    exit 0 unless $mode eq "store";
+    my @list;
+    if (-f "$tests_dir/list") {
+      open my $lh, "<", "$tests_dir/list" or exit 0;
+      binmode $lh;
+      while (my $ln = <$lh>) {
+        $ln =~ s/\r?\n\z//;
+        next unless length($ln);
+        exit 0 if index($ln, "\0") >= 0 || !valid_list($ln);
+        push @list, $ln;
+      }
+      close $lh;
+    }
+    umask 0077;
+    if (!-e $cache_dir) {
+      eval { make_path($cache_dir, { mode => 0700 }) };
+      exit 0 if $@;
+    }
+    exit 0 unless valid_dir();
+    my ($fh, $tmp_path);
+    for my $try (1 .. 16) {
+      my $cand = sprintf("%s/.ocannl-tier-tmp.%s.%d.%06d", $cache_dir, $head, $$, int(rand(1000000)));
+      if (sysopen($fh, $cand, O_WRONLY | O_CREAT | O_EXCL, 0600)) {
+        $tmp_path = $cand;
+        last;
+      }
+    }
+    exit 0 unless defined $tmp_path;
+    binmode $fh;
+    my $ok = 1;
+    $ok &&= print $fh "schema\tpassed-tier-v1\n";
+    $ok &&= print $fh "head\t$head\n";
+    $ok &&= print $fh "base\t$base\n";
+    for my $a (@list) { $ok &&= print $fh "list\t$a\n"; }
+    $ok &&= print $fh "end\tpassed-tier-v1\n";
+    $ok &&= close $fh;
+    if (!$ok || !rename($tmp_path, $entry)) {
+      unlink $tmp_path;
+      exit 0;
+    }
+    if (opendir my $cdh, $cache_dir) {
+      my $now = time();
+      my @entries;
+      while (defined(my $name = readdir($cdh))) {
+        my $p = "$cache_dir/$name";
+        my @st = lstat($p);
+        next unless @st && -f _ && !-l _ && $st[4] == $<;
+        if ($name =~ /\A\.ocannl-tier-tmp\.[0-9a-f]{40}\.[0-9]+\.[0-9]{6}\z/) {
+          unlink $p if ($now - $st[9]) > 3600;
+        } elsif ($name =~ /\Apassed-tier-[0-9a-f]{40}\.v1\z/) {
+          if (($now - $st[9]) > 14 * 86400 && $p ne $entry) {
+            unlink $p;
+          } else {
+            push @entries, [$st[9], $p];
+          }
+        }
+      }
+      closedir $cdh;
+      if (@entries > 256) {
+        @entries = sort { $b->[0] <=> $a->[0] } @entries;
+        for my $i (256 .. $#entries) {
+          unlink $entries[$i][1] if $entries[$i][1] ne $entry;
+        }
+      }
+    }
+    exit 0;
+  ' "$@"
 }
 
-verify_base_on_master() {
-  local verify_url fetch_cap remote_master rc=0
-  [ -n "${base:-}" ] || { loop_why='base commit unknown; cannot verify target branch'; return 1; }
-  verify_url=$("${BASH:-bash}" "$root/tools/owed-run.sh" url 2>/dev/null </dev/null) || verify_url=
-  case $verify_url in *$'\n'* | '') verify_url= ;; esac
-  [ -n "$verify_url" ] || { loop_why='cannot determine repository URL to verify master base'; return 1; }
-  fetch_cap=${FLEET_FETCH_TIMEOUT:-60}
-  case $fetch_cap in '' | 0* | *[!0-9]*) fetch_cap=60 ;; esac
-  remote_master=$(perl -e 'alarm shift; exec @ARGV or exit 127' "$fetch_cap" \
-    env LC_ALL=C GIT_TERMINAL_PROMPT=0 git -C "$root" ls-remote "$verify_url" refs/heads/master 2>/dev/null </dev/null \
-    | awk '$2 == "refs/heads/master" { print $1; exit }') || remote_master=
-  is_sha40 "$remote_master" || { loop_why="could not read refs/heads/master on $verify_url to verify base commit"; return 1; }
-  [ "$remote_master" != "$base" ] || return 0
-  if ! git -C "$root" cat-file -e "$remote_master^{commit}" 2>/dev/null; then
-    perl -e 'alarm shift; exec @ARGV or exit 127' "$fetch_cap" \
-      env LC_ALL=C GIT_TERMINAL_PROMPT=0 git -C "$root" fetch --quiet --no-tags --no-write-fetch-head --refmap= "$verify_url" refs/heads/master \
-      >/dev/null 2>&1 </dev/null || rc=$?
-    if [ "$rc" != 0 ] || ! git -C "$root" cat-file -e "$remote_master^{commit}" 2>/dev/null; then
-      loop_why="could not fetch refs/heads/master from $verify_url to verify base commit"
-      return 1
-    fi
-  fi
-  if ! git -C "$root" merge-base --is-ancestor "$base" "$remote_master" 2>/dev/null; then
-    loop_why="base commit ${base:0:8} is not on refs/heads/master (${remote_master:0:8})"
-    return 1
-  fi
-  return 0
+record_passed_tier() {
+  local head_tree base_tree
+  [ -n "${base:-}" ] && [ -n "${head:-}" ] || return 0
+  # Never record a tier from ship-pr's base-alone build (whose tree equals HEAD^1^{tree}).
+  head_tree=$(git -C "$root" rev-parse --verify --quiet 'HEAD^{tree}') || return 0
+  base_tree=$(git -C "$root" rev-parse --verify --quiet 'HEAD^1^{tree}') || return 0
+  [ "$head_tree" != "$base_tree" ] || return 0
+  resolve_reach_cache_dir
+  [ -n "$reach_cache_dir" ] || return 0
+  passed_tier_io store "$reach_cache_dir" "$reach_cache_implicit" "$head" "$base" "$tests_dir"
+}
+
+check_refreshed_tier() {
+  local rc=0
+  refreshed_missing=
+  [ -n "${base:-}" ] && [ -n "${head:-}" ] || return 0
+  resolve_reach_cache_dir
+  [ -n "$reach_cache_dir" ] || return 0
+  refreshed_missing=$(passed_tier_io check "$reach_cache_dir" "$reach_cache_implicit" "$head" "$base" "$tests_dir") || rc=$?
+  return "$rc"
+}
+
+is_graph_word() {
+  [ -n "$1" ] && env LC_ALL=C grep -qx '[[:graph:]][[:graph:]]*' <<<"$1"
 }
 
 resolve_loop_branch() {
@@ -1817,9 +1962,8 @@ resolve_loop_branch() {
     loop_why="invalid SHIP_PR_MERGE_BASE_REF '$SHIP_PR_MERGE_BASE_REF'"
     return 1
   fi
-  verify_base_on_master || return 1
-  loop_branch=master
-  return 0
+  loop_why='target branch not provided by caller (set SHIP_PR_MERGE_BASE_REF or OCANNL_TOOL_LOOP_BRANCH)'
+  return 1
 }
 
 # loop_cmd_is_full_cc CMD: fail-closed allowlist for OCANNL's full cc integration loop command
@@ -2229,7 +2373,13 @@ merged_plan() (
     if [ "$record_checked" = 0 ]; then
       echo "$me: owed-run needs: $needs_text (live integration loop admits: $loop_desc)"
       show_linux_leg
-      echo "ship-pr-merge-plan: admitted $needs_text ($loop_desc)"
+      tier_rc=0
+      check_refreshed_tier || tier_rc=$?
+      case $tier_rc in
+        0) echo "ship-pr-merge-plan: admitted $needs_text ($loop_desc)" ;;
+        1) die_plan "refreshed first tier added alias(es) not executed in prior build of ${head:0:8} ($refreshed_missing); withholding plan verdict so refresh runs full build" ;;
+        *) die_plan "prior executed-tier receipt for ${head:0:8} is unreadable or malformed; withholding plan verdict so refresh runs full build" ;;
+      esac
     else
       if [ "$loop_admitted" = 1 ]; then
         case $record_rc in
@@ -2251,7 +2401,13 @@ merged_plan() (
       case $record_rc in
         0)
           if [ "$loop_admitted" = 1 ]; then
-            echo "ship-pr-merge-plan: admitted $needs_text ($loop_desc)"
+            tier_rc=0
+            check_refreshed_tier || tier_rc=$?
+            case $tier_rc in
+              0) echo "ship-pr-merge-plan: admitted $needs_text ($loop_desc)" ;;
+              1) die_plan "refreshed first tier added alias(es) not executed in prior build of ${head:0:8} ($refreshed_missing); withholding plan verdict so refresh runs full build" ;;
+              *) die_plan "prior executed-tier receipt for ${head:0:8} is unreadable or malformed; withholding plan verdict so refresh runs full build" ;;
+            esac
           else
             echo "ship-pr-merge-plan: admitted $needs_text"
           fi ;;
@@ -2337,6 +2493,7 @@ if [ -s "$tests_dir/list" ]; then
 elif [ "$tests" = list ]; then
   echo "$me: tests tier: the change reaches no per-test alias"
 fi
+record_passed_tier
 finish_tier tests "$started"
 was_pending=$pending
 cover_tier
