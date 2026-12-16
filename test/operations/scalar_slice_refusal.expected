@@ -16,8 +16,9 @@ unspecified: is_slice holds eagerly at construction: true
 unspecified: is_alias is false before lowering: true
 unspecified: slice_of points to the source and batch index: true
 unspecified: slice dims [3], shape 3
-unspecified: pre-lowering host get_values on slice is refused: true
-unspecified: pre-lowering host set_values on slice is refused: true
+unspecified: pre-lowering observability is Slice_view of the source: true
+unspecified: pre-lowering host get_values on slice is refused as a slice view: true
+unspecified: pre-lowering host set_values on slice is refused as a slice view: true
 unspecified: eligible slice is aliased after lowering: true
 unspecified: is_slice remains true when is_alias holds: true
 unspecified: alias_of agrees with slice_of: true
@@ -29,8 +30,9 @@ rank3: is_slice holds eagerly at construction: true
 rank3: is_alias is false before lowering: true
 rank3: slice_of points to the source and batch index: true
 rank3: slice dims [3; 4], shape 3,4
-rank3: pre-lowering host get_values on slice is refused: true
-rank3: pre-lowering host set_values on slice is refused: true
+rank3: pre-lowering observability is Slice_view of the source: true
+rank3: pre-lowering host get_values on slice is refused as a slice view: true
+rank3: pre-lowering host set_values on slice is refused as a slice view: true
 rank3: eligible slice is aliased after lowering: true
 rank3: is_slice remains true when is_alias holds: true
 rank3: alias_of agrees with slice_of: true
@@ -42,8 +44,9 @@ rank3_input_stated: is_slice holds eagerly at construction: true
 rank3_input_stated: is_alias is false before lowering: true
 rank3_input_stated: slice_of points to the source and batch index: true
 rank3_input_stated: slice dims [3; 4], shape 3,4
-rank3_input_stated: pre-lowering host get_values on slice is refused: true
-rank3_input_stated: pre-lowering host set_values on slice is refused: true
+rank3_input_stated: pre-lowering observability is Slice_view of the source: true
+rank3_input_stated: pre-lowering host get_values on slice is refused as a slice view: true
+rank3_input_stated: pre-lowering host set_values on slice is refused as a slice view: true
 rank3_input_stated: eligible slice is aliased after lowering: true
 rank3_input_stated: is_slice remains true when is_alias holds: true
 rank3_input_stated: alias_of agrees with slice_of: true

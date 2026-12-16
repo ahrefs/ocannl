@@ -150,10 +150,16 @@ let unspecified ?stated_batch_dims ?stated_output_dims ?stated_input_dims case ~
   Stdio.printf "%s: slice dims [%s], shape %s\n" case (fmt_dims dims)
     (Shape.to_string_hum slice.Tensor.shape);
   let ctx = Context.auto () in
+  let pre_lowering_slice_view =
+    match Context.observability ctx slice.Tensor.value with
+    | Context.Slice_view parent -> Ir.Tnode.equal parent source.Tensor.value
+    | _ -> false
+  in
+  p (case ^ ": pre-lowering observability is Slice_view of the source") pre_lowering_slice_view;
   let host_get_refused =
     match Context.get_values ctx slice.Tensor.value with
     | _ -> false
-    | exception Utils.User_error _ -> true
+    | exception Utils.User_error msg -> String.is_substring msg ~substring:"slice view"
   in
   let host_set_refused =
     match
@@ -161,10 +167,10 @@ let unspecified ?stated_batch_dims ?stated_output_dims ?stated_input_dims case ~
         (Array.create ~len:(Array.fold dims ~init:1 ~f:( * )) 0.)
     with
     | _ -> false
-    | exception Utils.User_error _ -> true
+    | exception Utils.User_error msg -> String.is_substring msg ~substring:"slice view"
   in
-  p (case ^ ": pre-lowering host get_values on slice is refused") host_get_refused;
-  p (case ^ ": pre-lowering host set_values on slice is refused") host_set_refused;
+  p (case ^ ": pre-lowering host get_values on slice is refused as a slice view") host_get_refused;
+  p (case ^ ": pre-lowering host set_values on slice is refused as a slice view") host_set_refused;
   let copy = NTDSL.cast ~label:[ case ^ "_copy" ] slice () in
   let ctx, routine = Ocannl.Train.to_routine ctx bindings (Ocannl.Train.forward copy) in
   p (case ^ ": eligible slice is aliased after lowering") (Ir.Tnode.is_alias slice.Tensor.value);
