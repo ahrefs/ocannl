@@ -16403,13 +16403,11 @@ let to_doc ?name ?static_indices () llc =
   PPrint.(hardline ^^ nest 2 (function_header_doc ?name ?static_indices () ^^ doc_of_code llc))
 
 (* The [.ll] dumps [optimize] writes: {!to_doc}'s text, except that a [Staged_compilation] prints
-   its callback's output, the dump registers the code names it mints (so that in a run with dumps
-   [Tn.debug_name] names nodes as the dump does), and [output_prec_in_ll_files] forces the precision
-   it prints -- what the dumps have always done. *)
+   its callback's output. Uses {!mint_idents} and {!unforced_prec_text} (via {!settled_prec}) so
+   dumping registers no code names and forces no unsettled storage precision. *)
 let ll_dump_doc ~name ~static_indices llc =
   let doc_of_code =
-    cd_doc_of_code ~ident_label:(get_ident_within_code [| llc |])
-      ~prec_text:(fun tn -> Ops.prec_string (Lazy.force tn.Tn.storage_prec))
+    cd_doc_of_code ~ident_label:(mint_idents [| llc |]) ~prec_text:unforced_prec_text
       ~on_store:(fun _ _ -> ())
       ~staged:(fun callback -> callback ())
   in

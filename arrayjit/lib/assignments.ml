@@ -1790,8 +1790,9 @@ let%track4_sexp lower_marked ?(static_indices = []) (Aliases_marked code) =
   lower_code ~static_indices code
 
 let to_low_level ?static_indices code = lower_marked ?static_indices (mark_aliases code)
+let to_low_level_doc code = Low_level.to_doc () (lower_code ~static_indices:[] code)
 
-let get_ident_within_code ?no_dots c =
+let mint_idents ?no_dots c =
   let ident_style = Tn.get_style ~arg_name:"cd_ident_style" ?no_dots () in
   let nograd_idents = Hashtbl.create (module String) in
   let grad_idents = Hashtbl.create (module String) in
@@ -1818,13 +1819,10 @@ let get_ident_within_code ?no_dots c =
   let repeating_grad_idents =
     Hashtbl.filter grad_idents ~f:(fun ids -> List.length (Set.to_list ids) > 1)
   in
-  fun tn ->
-    let ident = Tn.styled_ident ~repeating_nograd_idents ~repeating_grad_idents ident_style tn in
-    Tn.update_code_name tn ident;
-    ident
+  Tn.styled_ident ~repeating_nograd_idents ~repeating_grad_idents ident_style
 
 let to_doc ?name ?static_indices () c =
-  let ident = get_ident_within_code c in
+  let ident = mint_idents c in
   let buffer_ident = function Node tn -> ident tn | Merge_buffer tn -> ident tn ^ ".merge" in
 
   let open PPrint in

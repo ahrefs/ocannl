@@ -2947,7 +2947,7 @@ let code_doc_of_tensor t =
 
 let low_level_doc_of_tensor t =
   let open PPrint in
-  let render code = Ir.Low_level.to_doc () (Asgns.to_low_level code) in
+  let render = Asgns.to_low_level_doc in
   let fwd_doc =
     code_section_doc ~header:"Current forward low-level body:" ~render t.forward.asgns
   in
