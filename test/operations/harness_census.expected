@@ -550,6 +550,11 @@ tools/test-test-run-options.sh	tools/sweep.sh
 tools/test-test-run-options.sh	tools/test-run.sh
 tools/test-test-run-options.sh	tools/test-test-run-common.sh
 tools/test-test-run-options.sh	tools/test-test-run-options.sh
+tools/test-tuner-trace-parity.sh	scripts/harness-support.sh
+tools/test-tuner-trace-parity.sh	tools/credential-env.sh
+tools/test-tuner-trace-parity.sh	tools/opam-env.sh
+tools/test-tuner-trace-parity.sh	tools/test-tuner-trace-parity.sh
+tools/test-tuner-trace-parity.sh	tools/tuner-trace-parity.sh
 tools/test-typecheck-scan-cases.sh	lib/nn_blocks.ml
 tools/test-typecheck-scan-cases.sh	scripts/harness-support.sh
 tools/test-typecheck-scan-cases.sh	tensor/ppx_*.ml	declares	--only '^(10|11|16):'

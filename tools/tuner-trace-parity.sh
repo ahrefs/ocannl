@@ -1,0 +1,823 @@
+#!/usr/bin/env bash
+# Compare the autotuner's diagnostic traces across the scripted tuner tests between two revisions:
+# the behaviour-parity evidence tuner refactors (such as rows G12 and G13 of ahrefs/ocannl#2666)
+# owe when goldens only sample the search (gh-ocannl-2881).
+# Usage: tools/tuner-trace-parity.sh [-C REPO] [-j N] [--out DIR] [--tests FILE] [--list]
+#                                    BASE [HEAD]
+#
+# Each revision is checked out in ONE throwaway `git worktree add --detach` (no checkout of REPO
+# moves, and no hook runs): BASE first, then HEAD checked out over it, so HEAD's build is
+# incremental and both sides build at the same path. On each side dune builds the revision's
+# derived scripted tuner tests, `test/operations/ocannl_config` and
+# `test/config/ocannl_read_config.exe`. Each test runs in its own fresh working directory holding
+# that side's `ocannl_config` (so per-test schedule-cache directories never collide across runs or
+# parallel workers), with `OCANNL_BACKEND=cc`, `OCANNL_AUTOTUNE_LOG=true` and
+# `OCANNL_AUTOTUNE_PROGRESS=true` pinned and every other ambient `OCANNL_*` variable (in any letter
+# case) removed. Fixture-specific `(setenv ...)` bindings and literal CLI arguments from each
+# test's primary Dune action are preserved per test, omitting only flags/vars that conflict with
+# the three parity-pinned keys (`backend`, `autotune_log`, `autotune_progress`). Both revisions
+# must leave `test/operations/ocannl_config` and resolve `backend=cc`, `autotune_log=true` and
+# `autotune_progress=true` through `ocannl_read_config.exe`.
+#
+# Test derivation (closed, fail-closed):
+#   At each revision, `test/operations/dune` is parsed as balanced s-expressions (handling `;`
+#   comments, `"\|`/`"\>` Dune block strings, and `"..."` strings; unbalanced parens or missing
+#   file refuse the run). Every `(test)`, `(tests)`, `(executable)` or `(executables)` stanza
+#   whose `(libraries ...)` contains the exact atom `scripted_search` is collected, minus the
+#   closed expected-noise table below. An empty union across BASE and HEAD refuses the run; when
+#   only one revision has tests, the comparison reports them as ADDED or REMOVED (exit 1).
+#   `--tests FILE` replaces derivation with the test stems in FILE (blank and `#` lines skipped;
+#   stems must match `[A-Za-z0-9_]+`), built on both sides without expected-noise filtering.
+#   `--list` prints the derived tests and expected-noise entries and builds nothing.
+#
+# Expected noise (closed; reported on stderr whenever the stanza exists at BASE or HEAD):
+#   autotune_fission_sketch    -- unscripted @slow test; times searches for real across backends
+#   autotune_grid_record       -- uses Scripted_search.with_settings only; agr_matmul times for
+#                                 real via identity on_candidate_measured
+#   autotune_round_expansion   -- passes ~log:false ~progress:false to every search, silencing both
+#                                 tuner streams
+#   autotune_seeded_seed       -- search legs are GPU-gated (CUDA/HIP seeded untuned plan); on cc
+#                                 only structural checks run, no search
+#   autotune_seeded_singles    -- search legs are GPU-gated (CUDA/HIP seeded untuned plan); on cc
+#                                 only structural checks run, no search
+#   autotune_sketch_placements -- passes ~log:false ~progress:false to every search, silencing both
+#                                 tuner streams
+#   sketch_family_tree         -- uses Scripted_search.with_settings only; runs no Autotune.tune
+#                                 search
+#
+# Comparison and narrow normalization boundary:
+#   - `stdout` and exit status are compared raw, byte for byte, with no normalization. (A test's
+#     own claims may fail alike on both sides under `OCANNL_AUTOTUNE_LOG=true`; an exit status that
+#     changes between revisions is a difference, and exit >= 126 refuses the run.)
+#   - `stderr` is compared after dropping host-contention lines and applying only narrow
+#     normalizations that preserve candidate labels, tile/sketch specs, counts, attempt order,
+#     stages, verdicts, outcomes, non-contention control refusals, and scripted `best_ms`/`budget_s`:
+#       * dropped lines:
+#           `^autotune: admitted a dispersed window (spread `
+#           `^autotune: a dispersed window (spread `
+#           `^autotune: queued timing retry: contention refused the first window `
+#           `^autotune-host-load: `
+#       * durations:
+#           `autotune-progress:` key=value fields `wall_s`, `elapsed_s`, `compile_s`, `timing_s`,
+#           `took_s`, `lower_s`, `transform_s`, `codegen_s`, `device_s` (numeric only; `none` is
+#           kept), `link_s` -> `=<S>`
+#           `autotune:` compile breakdown `in <f> s (lower <f>, transform <f>, codegen <f>, device
+#           <f|none>, link <f>;` -> `<S>` (`device none` kept)
+#           `autotune:` plan-derivation wall times: `seeded untuned plan derived in <f> s:`,
+#           `seeded_default: plan derived in <f> s`, `seeded split: ...: re-derived in <f> s as `
+#           -> `<S> s` (retaining the derived plan text)
+#           `autotune: untuned-default in-process control: (<f> ms|refused (host contention made
+#           the sample window unusable))` -> `<CONTROL>` (non-contention refusals such as
+#           unbatched calibration or unusable clock remain visible)
+#       * host readings:
+#           `autotune: census after ... | device <f> MiB` -> `| device <MIB> MiB`
+#           `autotune-progress:` `dispersed=<n>` and `timings_retried=<n>` -> `=<N>`
+#       * pids and artifact nonces:
+#           `_pid<n>_n<hex>_run<k>` -> `_pid<PID>_n<NONCE>_run<k>`
+#           `\bpid(=| )<n>\b` -> `pid\1<PID>`
+#       * hashes/digests:
+#           8/8 lowercase hex pairs `<8hex>/<8hex>` -> `<HASH>/<HASH>`
+#           16-64 lowercase hex digests containing both a digit and `a-f` -> `<HASH>`
+#   - Empty-trace refusal: every compared test must emit at least one search-trace line matching
+#     `^(?:autotune-progress:|autotune-crown:|autotune: (?!seeded_default:))` in its normalized
+#     stderr on at least one side (structural `autotune: seeded_default:` lines alone do not count
+#     as a search). Zero search-trace lines on both sides (or on the sole side of an ADDED/REMOVED
+#     test) refuses the run with exit 2 rather than reporting parity.
+#
+# `--out DIR` destination kinds (closed):
+#   - Absent path: created as a directory and populated with `base/`, `head/`, `base.raw/`,
+#     `head.raw/` and `trace.diff`.
+#   - Any existing path (regular file, directory, symlink including dangling symlink, FIFO, device,
+#     socket): refused with exit 2.
+#
+# HEAD defaults to REPO's HEAD commit; a checkout with uncommitted changes to tracked files is
+# refused unless HEAD is given explicitly. REPO defaults to the repository holding this script. The
+# tests hold no GPU, so on a fleet box run under `fleet-worker.sh execution slot --cpu --`. `-j N`
+# is passed to dune and bounds parallel test execution per side. INT/TERM is forwarded to the
+# active test pool so child processes are terminated and reaped before worktree cleanup.
+#
+# Output: stdout is `diff -ru base head` over the compared files without mtime headers. stderr
+# carries ambient removals, EXPECTED_NOISE lines, per-side build summaries, one SAME / DIFFERS /
+# ADDED / REMOVED line per test, and a closing `tuner-trace-parity:` verdict line.
+#
+# Exit status: 0 every compared test matches identically; 1 some test differs, is ADDED or REMOVED;
+# 2 a usage error, an unresolvable revision, a dirty checkout without explicit HEAD, a failed
+# worktree/parse/build/config check, a killed test (exit >= 126), an empty tuner trace on both
+# sides, or an internal comparison failure.
+set -u
+# Name a locale before any subshell forks (gh-ocannl-2002, gh-ocannl-2462, gh-ocannl-2484).
+[ -n "${LANG:-}" ] || [ -n "${LC_ALL:-}" ] || export LANG=C
+me=tuner-trace-parity
+die() { echo "$me: $*" >&2; exit 2; }
+usage="usage: tools/tuner-trace-parity.sh [-C REPO] [-j N] [--out DIR] [--tests FILE] [--list] BASE [HEAD]"
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 2
+jobs= out= tests_file= list=0 revs=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    -C) [ $# -ge 2 ] && [ -n "$2" ] || die "-C needs a repository"; repo=$2; shift ;;
+    -j) [ $# -ge 2 ] || die "-j needs a count"
+        case $2 in '' | *[!0-9]* | 0) die "-j needs a positive count, not '$2'" ;; esac
+        jobs=$2; shift ;;
+    --out) [ $# -ge 2 ] && [ -n "$2" ] || die "--out needs a directory"; out=$2; shift ;;
+    --tests) [ $# -ge 2 ] && [ -n "$2" ] || die "--tests needs a file"; tests_file=$2; shift ;;
+    --list) list=1 ;;
+    -h|--help) sed -n '2,${/^#/!q;p;}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) die "unexpected argument '$1'; $usage" ;;
+    *) revs+=("$1") ;;
+  esac
+  shift
+done
+[ "${#revs[@]}" -ge 1 ] && [ "${#revs[@]}" -le 2 ] || die "$usage"
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 2
+command -v dune >/dev/null 2>&1 || . "$here/opam-env.sh" 2>/dev/null
+for tool in git dune diff perl awk; do
+  command -v "$tool" >/dev/null 2>&1 || die "no $tool on PATH"
+done
+# Credentials never reach dune, which records every spawned process's environment in
+# `_build/trace.csexp` (gh-ocannl-1280): the deny-list tools/test-run.sh applies, after the opam
+# environment above, whose updates could set one.
+# shellcheck source=credential-env.sh
+. "$here/credential-env.sh" || die "cannot read $here/credential-env.sh"
+eval "$(credential_env_scrub_text)" || die "cannot remove credential variables:$credential_env_left"
+# Both builds go to the throwaway worktree's own `_build`, where the executables are run from.
+unset DUNE_BUILD_DIR
+# A hook's GIT_DIR/GIT_WORK_TREE override every `git -C` below: the head's checkout would move the
+# caller's checkout instead of the throwaway tree, which would build the base twice and report SAME.
+git_local_vars=$(git rev-parse --local-env-vars 2>/dev/null) || die "cannot list git's repository-local variables"
+# shellcheck disable=SC2086 # a list of variable names, split on purpose
+unset $git_local_vars
+repo=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) || die "not a git repository: $repo"
+base_rev=${revs[0]}
+base=$(git -C "$repo" rev-parse --verify --quiet "${base_rev}^{commit}") || die "BASE does not resolve to a commit: $base_rev"
+if [ "${#revs[@]}" -eq 1 ]; then
+  if [ "$list" = 0 ]; then
+    [ -z "$(git -C "$repo" status --porcelain --untracked-files=no)" ] ||
+      die "$repo has uncommitted changes, which a comparison of its HEAD commit would leave out: commit them, or pass HEAD explicitly to compare the commit as it is"
+  fi
+  head_rev=HEAD
+else
+  head_rev=${revs[1]}
+fi
+head=$(git -C "$repo" rev-parse --verify --quiet "${head_rev}^{commit}") || die "HEAD does not resolve to a commit: $head_rev"
+if [ -n "$tests_file" ]; then
+  [ -f "$tests_file" ] || die "--tests $tests_file is not a file"
+fi
+if [ -n "$out" ]; then
+  [ "$list" = 0 ] || die "--list builds nothing: --out has nothing to keep"
+  if [ -e "$out" ] || [ -L "$out" ]; then
+    die "--out $out already exists"
+  fi
+  mkdir -p "$out" || die "cannot create $out"
+  out=$(CDPATH= cd -- "$out" && pwd) || die "cannot resolve $out"
+fi
+
+# The pinned configuration: no ambient OCANNL_* setting, in any spelling, reaches either side.
+backend=cc
+dropped=
+while IFS= read -r name; do
+  case $name in [Oo][Cc][Aa][Nn][Nn][Ll]_*) ;; *) continue ;; esac
+  case $name in
+    OCANNL_BACKEND | OCANNL_AUTOTUNE_LOG | OCANNL_AUTOTUNE_PROGRESS) ;;
+    *) dropped="$dropped $name" ;;
+  esac
+  unset "$name"
+done < <(compgen -e)
+[ -z "$dropped" ] || echo "$me: ambient settings removed:$dropped" >&2
+export OCANNL_BACKEND=$backend
+export OCANNL_AUTOTUNE_LOG=true
+export OCANNL_AUTOTUNE_PROGRESS=true
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXX") || die "cannot create a temporary directory"
+[ -n "$out" ] || out=$tmp/out
+mkdir -p "$out" || die "cannot create $out"
+wt=$tmp/tree
+wt_added=0 wt_admin= active_pid=
+git_common=$(cd "$repo" && cd "$(git rev-parse --git-common-dir)" && pwd -P) || die "cannot find $repo's git directory"
+stop_active() {
+  if [ -n "${active_pid:-}" ]; then
+    kill -TERM "$active_pid" 2>/dev/null || :
+    wait "$active_pid" 2>/dev/null || :
+    active_pid=
+  fi
+}
+remove_tree() {
+  [ "$wt_added" = 1 ] || return 0
+  wt_added=0
+  # Only this invocation's registration goes: never a repository-wide `worktree prune`, which
+  # could unregister another worktree whose path is unavailable for the moment.
+  git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 && return 0
+  rm -rf "${wt:?}"
+  case $wt_admin in
+    "$git_common"/worktrees/?*) rm -rf "${wt_admin:?}" ;;
+  esac
+}
+cleanup() {
+  stop_active
+  remove_tree
+  rm -rf "${tmp:?}"
+}
+on_signal() {
+  stop_active
+  exit "$1"
+}
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+trap cleanup EXIT
+
+# Expected-noise table: `NAME -> REASON`. Keep in sorted order.
+expected_noise_reason() {
+  case $1 in
+    autotune_fission_sketch)
+      echo "unscripted @slow test; times searches for real across backends" ;;
+    autotune_grid_record)
+      echo "uses Scripted_search.with_settings only; agr_matmul times for real via identity on_candidate_measured" ;;
+    autotune_round_expansion)
+      echo "passes ~log:false ~progress:false to every search, silencing both tuner streams" ;;
+    autotune_seeded_seed)
+      echo "search legs are GPU-gated (CUDA/HIP seeded untuned plan); on cc only structural checks run, no search" ;;
+    autotune_seeded_singles)
+      echo "search legs are GPU-gated (CUDA/HIP seeded untuned plan); on cc only structural checks run, no search" ;;
+    autotune_sketch_placements)
+      echo "passes ~log:false ~progress:false to every search, silencing both tuner streams" ;;
+    sketch_family_tree)
+      echo "uses Scripted_search.with_settings only; runs no Autotune.tune search" ;;
+    *) return 1 ;;
+  esac
+}
+expected_noise_names=(
+  autotune_fission_sketch
+  autotune_grid_record
+  autotune_round_expansion
+  autotune_seeded_seed
+  autotune_seeded_singles
+  autotune_sketch_placements
+  sketch_family_tree
+)
+
+# parse_dune SHA OUT_SCRIPTED OUT_ALL OUT_META: parse test/operations/dune at SHA as balanced
+# s-expressions, writing every test/executable stem linking `scripted_search` to OUT_SCRIPTED,
+# every test/executable stem to OUT_ALL, and per-test fixture ENV/ARG lines (excluding parity-
+# pinned backend/autotune_log/autotune_progress) to OUT_META. Fail-closed on missing file or
+# syntax error.
+parse_dune() {
+  local sha=$1 out_scripted=$2 out_all=$3 out_meta=$4
+  git -C "$repo" cat-file -e "$sha:test/operations/dune" 2>/dev/null ||
+    die "no test/operations/dune at ${sha:0:12}"
+  git -C "$repo" show "$sha:test/operations/dune" >"$tmp/dune.src" 2>"$tmp/dune.err" || {
+    cat "$tmp/dune.err" >&2; die "cannot read test/operations/dune at ${sha:0:12}"; }
+  perl - "$tmp/dune.src" "$out_scripted" "$out_all" "$out_meta" <<'PERL' || die "cannot parse test/operations/dune at ${sha:0:12}"
+use strict;
+use warnings;
+my ($src, $out_scripted, $out_all, $out_meta) = @ARGV;
+open my $fh, "<", $src or die "open $src: $!\n";
+local $/;
+my $text = <$fh>;
+close $fh;
+
+# Tokenize Dune s-expressions: '(', ')', Dune block strings `"\|...` / `"\>...`, quoted strings,
+# and atoms. Block strings start with `"` followed by `\|` or `\>` and run to end of line.
+my @toks;
+my $len = length($text);
+my $i = 0;
+while ($i < $len) {
+  my $c = substr($text, $i, 1);
+  if ($c =~ /\s/) { $i++; next; }
+  if ($c eq ";") {
+    my $nl = index($text, "\n", $i);
+    $i = ($nl < 0) ? $len : $nl + 1;
+    next;
+  }
+  if ($c eq "(" || $c eq ")") {
+    push @toks, $c;
+    $i++;
+    next;
+  }
+  if ($c eq '"' && $i + 2 < $len && substr($text, $i + 1, 1) eq '\\' &&
+      (substr($text, $i + 2, 1) eq '|' || substr($text, $i + 2, 1) eq '>')) {
+    my $nl = index($text, "\n", $i);
+    my $end = ($nl < 0) ? $len : $nl;
+    push @toks, [ "STR", substr($text, $i + 3, $end - $i - 3) ];
+    $i = ($nl < 0) ? $len : $nl + 1;
+    next;
+  }
+  if ($c eq '"') {
+    my $s = "";
+    $i++;
+    my $closed = 0;
+    while ($i < $len) {
+      my $ch = substr($text, $i, 1);
+      if ($ch eq '\\') {
+        $i++;
+        die "unterminated escape in string\n" if $i >= $len;
+        $s .= substr($text, $i, 1);
+        $i++;
+      } elsif ($ch eq '"') {
+        $i++;
+        $closed = 1;
+        last;
+      } else {
+        $s .= $ch;
+        $i++;
+      }
+    }
+    die "unterminated string literal\n" unless $closed;
+    push @toks, [ "STR", $s ];
+    next;
+  }
+  my $start = $i;
+  while ($i < $len) {
+    my $ch = substr($text, $i, 1);
+    last if $ch =~ /[\s();"]/;
+    $i++;
+  }
+  push @toks, [ "ATOM", substr($text, $start, $i - $start) ];
+}
+
+# Parse top-level s-expressions with strict paren balance.
+my @stack = ([]);
+for my $tok (@toks) {
+  if (!ref($tok) && $tok eq "(") {
+    my $node = [];
+    push @{ $stack[-1] }, $node;
+    push @stack, $node;
+  } elsif (!ref($tok) && $tok eq ")") {
+    die "unexpected ')'\n" if @stack <= 1;
+    pop @stack;
+  } else {
+    push @{ $stack[-1] }, $tok;
+  }
+}
+die "unclosed '('\n" if @stack != 1;
+
+sub is_tok {
+  my ($x) = @_;
+  return ref($x) eq "ARRAY" && @$x == 2 && !ref($x->[0]) && ($x->[0] eq "ATOM" || $x->[0] eq "STR");
+}
+
+sub is_pinned_env {
+  my ($k) = @_;
+  return $k =~ /\A(?:OCANNL_BACKEND|OCANNL_AUTOTUNE_LOG|OCANNL_AUTOTUNE_PROGRESS)\z/i;
+}
+
+sub is_pinned_arg {
+  my ($a) = @_;
+  return $a =~ /\A--ocannl[_-](?:backend|autotune[_-]log|autotune[_-]progress)(?:=|\z)/i;
+}
+
+my (%scripted, %all, %meta);
+
+# Walk a Dune action tree looking for `(run PROG ARG...)` for a test stem; collect enclosing
+# `(setenv K V ...)` and literal arguments, skipping parity-pinned settings.
+sub walk_action {
+  my ($node, $envs, $default_name, $only_primary_for) = @_;
+  return unless ref($node) eq "ARRAY" && @$node >= 1 && is_tok($node->[0]);
+  my $head = $node->[0][1];
+  if ($head eq "setenv" && @$node >= 4 && is_tok($node->[1]) && is_tok($node->[2])) {
+    my $k = $node->[1][1];
+    my $v = $node->[2][1];
+    my @next_envs = @$envs;
+    push @next_envs, [ $k, $v ] unless is_pinned_env($k);
+    walk_action($node->[3], \@next_envs, $default_name, $only_primary_for);
+  } elsif ($head eq "run" && @$node >= 2 && is_tok($node->[1])) {
+    my $prog = $node->[1][1];
+    my $target;
+    if ($prog eq '%{test}' && defined $default_name) {
+      $target = $default_name;
+    } elsif ($prog =~ /\A%\{dep:([A-Za-z0-9_]+)\.exe\}\z/ || $prog =~ /\A(?:\.\/)?([A-Za-z0-9_]+)\.exe\z/) {
+      $target = $1;
+    }
+    return unless defined $target;
+    return if defined $only_primary_for && $target ne $only_primary_for;
+    my @args;
+    for my $arg (@$node[2 .. $#$node]) {
+      next unless is_tok($arg);
+      my $av = $arg->[1];
+      next if $av =~ /%\{/;
+      next if is_pinned_arg($av);
+      push @args, $av;
+    }
+    # Keep first primary action found per test.
+    $meta{$target} //= { envs => [ @$envs ], args => \@args };
+  } else {
+    for my $child (@$node[1 .. $#$node]) {
+      walk_action($child, $envs, $default_name, $only_primary_for) if ref($child) eq "ARRAY";
+    }
+  }
+}
+
+for my $stanza (@{ $stack[0] }) {
+  next unless ref($stanza) eq "ARRAY" && @$stanza >= 1 && is_tok($stanza->[0]);
+  my $kind = $stanza->[0][1];
+  if ($kind eq "test" || $kind eq "tests" || $kind eq "executable" || $kind eq "executables") {
+    my @names;
+    my $has_scripted = 0;
+    my $action_node;
+    for my $field (@$stanza[1 .. $#$stanza]) {
+      next unless ref($field) eq "ARRAY" && @$field >= 2 && is_tok($field->[0]);
+      my $fkey = $field->[0][1];
+      if ($fkey eq "name" || $fkey eq "names") {
+        for my $item (@$field[1 .. $#$field]) {
+          push @names, $item->[1] if is_tok($item);
+        }
+      } elsif ($fkey eq "libraries") {
+        for my $item (@$field[1 .. $#$field]) {
+          $has_scripted = 1 if is_tok($item) && $item->[1] eq "scripted_search";
+        }
+      } elsif ($fkey eq "action") {
+        $action_node = $field->[1];
+      }
+    }
+    for my $n (@names) {
+      next unless $n =~ /\A[A-Za-z0-9_]+\z/;
+      $all{$n} = 1;
+      $scripted{$n} = 1 if $has_scripted;
+    }
+    if (defined $action_node && @names == 1 && $names[0] =~ /\A[A-Za-z0-9_]+\z/) {
+      walk_action($action_node, [], $names[0], undef);
+    }
+  } elsif ($kind eq "rule") {
+    my ($alias_name, $target_name, $action_node);
+    for my $field (@$stanza[1 .. $#$stanza]) {
+      next unless ref($field) eq "ARRAY" && @$field >= 2 && is_tok($field->[0]);
+      my $fkey = $field->[0][1];
+      if ($fkey eq "alias" && is_tok($field->[1])) {
+        $alias_name = $field->[1][1];
+      } elsif ($fkey eq "target" && is_tok($field->[1])) {
+        $target_name = $field->[1][1];
+      } elsif ($fkey eq "action") {
+        $action_node = $field->[1];
+      }
+    }
+    next unless defined $action_node;
+    my $primary;
+    if (defined $alias_name && $alias_name =~ /\Aruntest-([A-Za-z0-9_]+)\z/) {
+      $primary = $1;
+    } elsif (defined $target_name && $target_name =~ /\A([A-Za-z0-9_]+)\.actual\z/) {
+      $primary = $1;
+    }
+    walk_action($action_node, [], undef, $primary) if defined $primary;
+  }
+}
+
+open my $os, ">", $out_scripted or die "open $out_scripted: $!\n";
+for my $n (sort keys %scripted) { print $os "$n\n"; }
+close $os;
+open my $oa, ">", $out_all or die "open $out_all: $!\n";
+for my $n (sort keys %all) { print $oa "$n\n"; }
+close $oa;
+open my $om, ">", $out_meta or die "open $out_meta: $!\n";
+for my $n (sort keys %meta) {
+  for my $ev (@{ $meta{$n}{envs} }) {
+    print $om "$n\tENV\t$ev->[0]=$ev->[1]\n";
+  }
+  for my $av (@{ $meta{$n}{args} }) {
+    print $om "$n\tARG\t$av\n";
+  }
+}
+close $om;
+PERL
+}
+
+# filter_derived IN_SCRIPTED OUT_COMPARED: remove expected-noise entries from IN_SCRIPTED.
+filter_derived() {
+  local in_f=$1 out_f=$2 name
+  : >"$out_f"
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    if expected_noise_reason "$name" >/dev/null 2>&1; then
+      continue
+    fi
+    printf '%s\n' "$name" >>"$out_f"
+  done <"$in_f"
+}
+
+noise_present=()
+parse_dune "$base" "$tmp/base.scripted" "$tmp/base.all" "$tmp/base.meta"
+parse_dune "$head" "$tmp/head.scripted" "$tmp/head.all" "$tmp/head.meta"
+if [ -n "$tests_file" ]; then
+  awk '/^[[:space:]]*(#|$)/ { next } { print }' "$tests_file" | env LC_ALL=C sort -u >"$tmp/base.tests" ||
+    die "cannot read $tests_file"
+  while IFS= read -r name; do
+    case $name in
+      '' | *[!A-Za-z0-9_]*) die "not a test name: '$name' (--tests $tests_file)" ;;
+    esac
+  done <"$tmp/base.tests"
+  [ -s "$tmp/base.tests" ] || die "no test named in $tests_file"
+  cp "$tmp/base.tests" "$tmp/head.tests" || die "cannot copy test list"
+else
+  filter_derived "$tmp/base.scripted" "$tmp/base.tests"
+  filter_derived "$tmp/head.scripted" "$tmp/head.tests"
+  for name in "${expected_noise_names[@]}"; do
+    if grep -qxF -- "$name" "$tmp/base.all" || grep -qxF -- "$name" "$tmp/head.all"; then
+      noise_present+=("$name")
+    fi
+  done
+fi
+
+env LC_ALL=C sort -u "$tmp/base.tests" "$tmp/head.tests" >"$tmp/all.tests" || die "cannot unite test lists"
+[ -s "$tmp/all.tests" ] ||
+  die "no scripted tuner test found in test/operations/dune at ${base:0:12} or ${head:0:12}: nothing to compare"
+
+if [ "$list" = 1 ]; then
+  cat "$tmp/all.tests"
+  for name in ${noise_present[@]+"${noise_present[@]}"}; do
+    echo "$me: EXPECTED_NOISE  $name -- $(expected_noise_reason "$name")" >&2
+  done
+  exit 0
+fi
+
+for name in ${noise_present[@]+"${noise_present[@]}"}; do
+  echo "$me: EXPECTED_NOISE  $name -- $(expected_noise_reason "$name")" >&2
+done
+
+# normalize_stderr RAW_IN NORM_OUT: drop host-contention lines and apply narrow normalization.
+normalize_stderr() {
+  perl - "$1" "$2" <<'PERL' || die "cannot normalize stderr $1"
+use strict;
+use warnings;
+my ($in, $out) = @ARGV;
+open my $ifh, "<", $in or die "open $in: $!\n";
+open my $ofh, ">", $out or die "open $out: $!\n";
+while (my $s = <$ifh>) {
+  next if $s =~ /^autotune: (?:admitted a dispersed window \(spread |a dispersed window \(spread |queued timing retry: contention refused the first window )/;
+  next if $s =~ /^autotune-host-load: /;
+  $s =~ s/\b(wall_s|elapsed_s|compile_s|timing_s|took_s|lower_s|transform_s|codegen_s|device_s|link_s)=[0-9]+(?:\.[0-9]+)?\b/$1=<S>/g;
+  $s =~ s/\bin [0-9]+\.[0-9]+ s \(lower [0-9]+\.[0-9]+, transform [0-9]+\.[0-9]+, codegen [0-9]+\.[0-9]+, device ([0-9]+\.[0-9]+|none), link [0-9]+\.[0-9]+;/"in <S> s (lower <S>, transform <S>, codegen <S>, device " . ($1 eq "none" ? "none" : "<S>") . ", link <S>;"/ge;
+  $s =~ s/^(autotune: seeded untuned plan derived in )[0-9]+\.[0-9]+ s:/$1<S> s:/;
+  $s =~ s/^(autotune: seeded_default: plan derived in )[0-9]+\.[0-9]+ s(\r?\n?)$/$1<S> s$2/;
+  $s =~ s/^(autotune: seeded split: .*: re-derived in )[0-9]+\.[0-9]+ s as /$1<S> s as /;
+  $s =~ s/^(autotune: untuned-default in-process control: )(?:[0-9]+\.[0-9]+ ms|refused \(host contention made the sample window unusable\))(\r?\n?)$/$1<CONTROL>$2/;
+  $s =~ s/(\| device )[0-9]+\.[0-9]+ MiB(\r?\n?)$/$1<MIB> MiB$2/;
+  $s =~ s/\b(dispersed|timings_retried)=[0-9]+\b/$1=<N>/g;
+  $s =~ s/_pid[0-9]+_n[0-9a-f]+_run([0-9]+)/_pid<PID>_n<NONCE>_run$1/g;
+  $s =~ s/\bpid([= ])[0-9]+\b/pid$1<PID>/g;
+  $s =~ s/(?<![0-9a-fA-Z_])[0-9a-f]{8}\/[0-9a-f]{8}(?![0-9a-fA-Z_])/<HASH>\/<HASH>/g;
+  $s =~ s/(?<![0-9a-fA-Z_])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{16,64}(?![0-9a-fA-Z_])/<HASH>/g;
+  print $ofh $s;
+}
+close $ifh;
+close $ofh;
+PERL
+}
+
+# run_tests_pool ROLE BIN_DIR CONFIG_FILE TESTS_FILE META_FILE PARALLELISM
+# Runs each test executable in its own fresh working directory containing a copy of ocannl_config,
+# applying per-test Dune fixture ENV/ARG settings and bounding concurrency to PARALLELISM.
+# Runs in a background child awaited by bash so INT/TERM traps fire immediately and forward
+# cancellation to the pool, which terminates and reaps every running test child before exiting.
+run_tests_pool() {
+  local role=$1 bin_dir=$2 cfg_file=$3 tfile=$4 mfile=$5 par=$6 rc=0
+  perl - "$role" "$bin_dir" "$cfg_file" "$tfile" "$mfile" "$par" "$tmp/work/$role" "$out/$role" "$out/$role.raw" <<'PERL' &
+use strict;
+use warnings;
+use File::Copy qw(copy);
+use File::Path qw(make_path remove_tree);
+use POSIX ();
+
+my ($role, $bin_dir, $cfg_file, $tfile, $mfile, $par, $work_root, $out_dir, $raw_dir) = @ARGV;
+$par = 1 if !$par || $par < 1;
+make_path($work_root, $out_dir, $raw_dir);
+
+my (%meta_env, %meta_arg);
+if (-f $mfile) {
+  open my $mfh, "<", $mfile or die "open $mfile: $!\n";
+  while (my $line = <$mfh>) {
+    chomp $line;
+    my ($name, $kind, $val) = split /\t/, $line, 3;
+    next unless defined $val;
+    if ($kind eq "ENV") {
+      my ($k, $v) = split /=/, $val, 2;
+      push @{ $meta_env{$name} }, [ $k, $v ] if defined $v;
+    } elsif ($kind eq "ARG") {
+      push @{ $meta_arg{$name} }, $val;
+    }
+  }
+  close $mfh;
+}
+
+open my $tfh, "<", $tfile or die "open $tfile: $!\n";
+my @queue;
+while (my $line = <$tfh>) {
+  chomp $line;
+  push @queue, $line if $line ne "";
+}
+close $tfh;
+
+my %running;
+my $stopping = 0;
+
+my $terminate_children = sub {
+  my ($sig) = @_;
+  $stopping = ($sig eq "INT") ? 130 : 143;
+  my @pids = keys %running;
+  kill "TERM", @pids if @pids;
+  # Reap every spawned test child before returning so cleanup never races live processes.
+  while (%running) {
+    my $pid = waitpid(-1, 0);
+    last if $pid <= 0;
+    my $info = delete $running{$pid};
+    remove_tree($info->[1]) if $info && -e $info->[1];
+  }
+  exit $stopping;
+};
+$SIG{INT}  = $terminate_children;
+$SIG{TERM} = $terminate_children;
+
+my $reap_one = sub {
+  my $pid = waitpid(-1, 0);
+  return 0 if $pid <= 0;
+  my $wstat = $?;
+  my $info = delete $running{$pid};
+  if ($info) {
+    my ($name, $wdir) = @$info;
+    my $st;
+    if (($wstat & 127) != 0) {
+      $st = 128 + ($wstat & 127);
+    } else {
+      $st = $wstat >> 8;
+    }
+    open my $sfh, ">", "$out_dir/$name.status" or die "write status $name: $!\n";
+    print $sfh "$st\n";
+    close $sfh;
+    remove_tree($wdir);
+  }
+  return 1;
+};
+
+while (!$stopping && (@queue || %running)) {
+  while (!$stopping && @queue && keys(%running) < $par) {
+    my $name = shift @queue;
+    my $wdir = "$work_root/$name";
+    remove_tree($wdir) if -e $wdir;
+    make_path($wdir);
+    copy($cfg_file, "$wdir/ocannl_config") or die "copy ocannl_config for $name: $!\n";
+    my $exe = "$bin_dir/$name.exe";
+    my @args = @{ $meta_arg{$name} || [] };
+    my @envs = @{ $meta_env{$name} || [] };
+    my $pid = fork();
+    die "fork failed: $!\n" unless defined $pid;
+    if ($pid == 0) {
+      $SIG{INT} = "DEFAULT";
+      $SIG{TERM} = "DEFAULT";
+      for my $ev (@envs) { $ENV{ $ev->[0] } = $ev->[1]; }
+      chdir($wdir) or do { print STDERR "chdir $wdir: $!\n"; POSIX::_exit(126); };
+      open STDIN, "<", "/dev/null" or POSIX::_exit(126);
+      open STDOUT, ">", "$out_dir/$name.stdout" or POSIX::_exit(126);
+      open STDERR, ">", "$raw_dir/$name.stderr" or POSIX::_exit(126);
+      { exec { $exe } $exe, @args; }
+      print STDERR "exec $exe: $!\n";
+      POSIX::_exit(127);
+    }
+    $running{$pid} = [ $name, $wdir ];
+  }
+  $reap_one->() if %running;
+}
+exit 0;
+PERL
+  active_pid=$!
+  wait "$active_pid" || rc=$?
+  active_pid=
+  [ "$rc" = 0 ] || die "$role: test runner pool failed (exit $rc)"
+}
+
+# side ROLE SHA: check SHA out in the worktree, build its tests and config reader, verify pinned
+# configuration, run the tests, and normalize their stderr.
+side() {
+  local role=$1 sha=$2 dir t targets=() resolved_be resolved_log resolved_prog n_tests
+  if [ "$wt_added" = 0 ]; then
+    git -C "$repo" -c core.hooksPath=/dev/null worktree add --detach --quiet "$wt" "$sha" \
+      >"$tmp/log" 2>&1 || { cat "$tmp/log" >&2; die "$role: cannot check $sha out in a worktree"; }
+    wt_added=1
+    wt_admin=$(cd "$(git -C "$wt" rev-parse --absolute-git-dir)" && pwd -P) 2>/dev/null || wt_admin=
+  else
+    git -C "$wt" -c core.hooksPath=/dev/null checkout --detach --quiet "$sha" >"$tmp/log" 2>&1 ||
+      { cat "$tmp/log" >&2; die "$role: cannot check $sha out in the worktree"; }
+  fi
+  targets=(./test/operations/ocannl_config ./test/config/ocannl_read_config.exe)
+  n_tests=0
+  while IFS= read -r t; do
+    [ -n "$t" ] || continue
+    targets+=("./test/operations/$t.exe")
+    n_tests=$((n_tests + 1))
+  done <"$tmp/$role.tests"
+  dune build --root "$wt" --build-dir "$wt/_build" --no-print-directory ${jobs:+-j "$jobs"} \
+    "${targets[@]}" >"$tmp/log" 2>&1 || {
+    tail -n 40 "$tmp/log" >&2
+    die "$role: dune failed to build the scripted tuner tests, test/operations/ocannl_config or the configuration reader of ${sha:0:12}"; }
+  dir=$wt/_build/default/test/operations
+  [ -f "$dir/ocannl_config" ] ||
+    die "$role: ${sha:0:12} leaves no test/operations/ocannl_config: tests would run on whatever backend Context.auto finds"
+  resolved_be=$(cd "$dir" && ../config/ocannl_read_config.exe --read=backend --output=stdout 2>"$tmp/reader.err") || {
+    cat "$tmp/reader.err" >&2; die "$role: the configuration reader of ${sha:0:12} failed (backend)"; }
+  [ "$resolved_be" = "$backend" ] ||
+    die "$role: ${sha:0:12}'s configuration resolves backend '$resolved_be' where '$backend' was pinned"
+  resolved_log=$(cd "$dir" && ../config/ocannl_read_config.exe --read=autotune_log --output=stdout 2>"$tmp/reader.err") || {
+    cat "$tmp/reader.err" >&2; die "$role: the configuration reader of ${sha:0:12} failed (autotune_log)"; }
+  [ "$resolved_log" = "true" ] ||
+    die "$role: ${sha:0:12}'s configuration resolves autotune_log '$resolved_log' where 'true' was pinned"
+  resolved_prog=$(cd "$dir" && ../config/ocannl_read_config.exe --read=autotune_progress --output=stdout 2>"$tmp/reader.err") || {
+    cat "$tmp/reader.err" >&2; die "$role: the configuration reader of ${sha:0:12} failed (autotune_progress)"; }
+  [ "$resolved_prog" = "true" ] ||
+    die "$role: ${sha:0:12}'s configuration resolves autotune_progress '$resolved_prog' where 'true' was pinned"
+  mkdir -p "$out/$role" "$out/$role.raw" || die "cannot create $out/$role"
+  if [ "$n_tests" -gt 0 ]; then
+    run_tests_pool "$role" "$dir" "$dir/ocannl_config" "$tmp/$role.tests" "$tmp/$role.meta" "${jobs:-1}"
+    while IFS= read -r t; do
+      [ -n "$t" ] || continue
+      [ -f "$out/$role/$t.status" ] || die "$role: missing status for $t"
+      st=$(cat "$out/$role/$t.status")
+      case $st in '' | *[!0-9]*) die "$role: invalid status '$st' for $t" ;; esac
+      [ "$st" -lt 126 ] ||
+        die "$role: $t did not run to its end (exit $st: not executable, not found, or signal)"
+      normalize_stderr "$out/$role.raw/$t.stderr" "$out/$role/$t.stderr"
+    done <"$tmp/$role.tests"
+  fi
+  echo "$me: $role ${sha:0:12} built and run ($n_tests test(s), backend $resolved_be, autotune_log $resolved_log, autotune_progress $resolved_prog)" >&2
+}
+
+side base "$base"
+side head "$head"
+remove_tree
+
+# Count lines that prove a search / tune call ran (structural `autotune: seeded_default:` lines
+# emitted outside a search do not satisfy the empty-trace guard).
+trace_line_count() {
+  perl -ne '$c++ if /^(?:autotune-progress:|autotune-crown:|autotune: (?!seeded_default:))/; END { print $c + 0, "\n" }' "$1" ||
+    die "cannot count trace lines in $1"
+}
+
+cmp_equal() {
+  local st=0
+  cmp -s "$1" "$2" || st=$?
+  [ "$st" -le 1 ] || die "cmp failed (exit $st) on $1 and $2"
+  return "$st"
+}
+
+# Empty-trace guard: zero search-trace lines on both sides (or on the sole side of an ADDED/REMOVED
+# test) is a refusal (exit 2), never parity.
+empty_tests=()
+while IFS= read -r t; do
+  [ -n "$t" ] || continue
+  in_b=0; in_h=0; bc=0; hc=0
+  if [ -f "$out/base/$t.stderr" ]; then in_b=1; bc=$(trace_line_count "$out/base/$t.stderr"); fi
+  if [ -f "$out/head/$t.stderr" ]; then in_h=1; hc=$(trace_line_count "$out/head/$t.stderr"); fi
+  if [ "$in_b" = 1 ] && [ "$in_h" = 1 ] && [ "$bc" = 0 ] && [ "$hc" = 0 ]; then
+    empty_tests+=("$t")
+  elif [ "$in_b" = 1 ] && [ "$in_h" = 0 ] && [ "$bc" = 0 ]; then
+    empty_tests+=("$t (base only)")
+  elif [ "$in_b" = 0 ] && [ "$in_h" = 1 ] && [ "$hc" = 0 ]; then
+    empty_tests+=("$t (head only)")
+  fi
+done <"$tmp/all.tests"
+if [ "${#empty_tests[@]}" -gt 0 ]; then
+  die "empty tuner trace (no search autotune/autotune-progress/autotune-crown line): ${empty_tests[*]}"
+fi
+
+rc=0
+(cd "$out" && diff -ru base head) >"$tmp/diff" || rc=$?
+[ "$rc" -le 1 ] || { cat "$tmp/diff" >&2; die "diff failed (exit $rc)"; }
+# The two header lines after each `diff -ru` line carry the files' mtimes: drop them, so the same
+# two revisions always give the same text.
+awk 'hdr > 0 { sub(/\t.*/, ""); hdr-- } /^diff -ru / { hdr = 2 } { print }' "$tmp/diff" >"$out/trace.diff" ||
+  die "cannot write $out/trace.diff"
+cat "$out/trace.diff"
+
+total=0 same=0 differ=0 added=0 removed=0
+while IFS= read -r t; do
+  [ -n "$t" ] || continue
+  total=$((total + 1))
+  in_b=0; in_h=0
+  [ -f "$out/base/$t.status" ] && in_b=1
+  [ -f "$out/head/$t.status" ] && in_h=1
+  if [ "$in_b" = 0 ] && [ "$in_h" = 1 ]; then
+    echo "$me: ADDED    $t (exit $(cat "$out/head/$t.status") at head only)" >&2
+    added=$((added + 1))
+  elif [ "$in_b" = 1 ] && [ "$in_h" = 0 ]; then
+    echo "$me: REMOVED  $t (exit $(cat "$out/base/$t.status") at base only)" >&2
+    removed=$((removed + 1))
+  else
+    what=()
+    cmp_equal "$out/base/$t.stdout" "$out/head/$t.stdout" || what+=(stdout)
+    cmp_equal "$out/base/$t.stderr" "$out/head/$t.stderr" || what+=(stderr)
+    cmp_equal "$out/base/$t.status" "$out/head/$t.status" || what+=(status)
+    if [ "${#what[@]}" -eq 0 ]; then
+      hc=$(trace_line_count "$out/head/$t.stderr")
+      echo "$me: SAME     $t (exit $(cat "$out/head/$t.status"), $hc trace line(s))" >&2
+      same=$((same + 1))
+    else
+      echo "$me: DIFFERS  $t (exit $(cat "$out/base/$t.status") at base, $(cat "$out/head/$t.status") at head; ${what[*]})" >&2
+      differ=$((differ + 1))
+    fi
+  fi
+done <"$tmp/all.tests"
+
+changed=$((differ + added + removed))
+n_noise=${#noise_present[@]}
+if [ "$rc" = 0 ] && [ "$changed" = 0 ]; then
+  echo "$me: no difference between ${base:0:12} and ${head:0:12} over $total test(s) (backend $backend; $n_noise expected-noise skipped)" >&2
+elif [ "$rc" = 1 ] && [ "$changed" -gt 0 ]; then
+  echo "$me: $changed of $total test(s) differ between ${base:0:12} and ${head:0:12} (backend $backend; $differ DIFFERS, $added ADDED, $removed REMOVED; $n_noise expected-noise skipped)" >&2
+else
+  die "diff (exit $rc) and the per-test comparison ($changed differing) disagree"
+fi
+exit "$rc"
