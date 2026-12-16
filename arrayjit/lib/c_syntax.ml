@@ -7390,6 +7390,149 @@ module C_syntax (B : C_syntax_config) = struct
     in
     (vec_expr, vec_operand)
 
+  let emit_vec_extensions ctx ~scalar loop ~prec ~lanes ~written ~emit ~fresh sets =
+    let open PPrint in
+    let extra_typedefs = Hashtbl.create (module String) in
+    let need_typedef name doc = Hashtbl.set extra_typedefs ~key:name ~data:doc in
+    let vtyp, typedef_doc = vec_ext_typ ~prec ~lanes in
+    let _vec_expr, vec_operand =
+      (vec_ext_machinery ctx ~scalar loop) ~prec ~lanes ~vtyp ~written ~emit ~fresh ~need_typedef
+    in
+    let recorded_sets =
+      List.map sets ~f:(fun (tn, idcs, llsc) ->
+          if (is_swizzled ctx) tn || (is_pipelined ctx) tn then raise Vectorization_declined;
+          if not ((contiguous loop) idcs) then raise Vectorization_declined;
+          let rhs, emitted_reads = capture_stmt_reads ctx (fun () -> vec_operand llsc prec) in
+          let vname = fresh "vset" in
+          emit (string (vtyp ^ " " ^ vname ^ " = ") ^^ rhs ^^ semi);
+          let store_prec = Lazy.force tn.Tn.storage_prec in
+          let _load, store = vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef in
+          emit
+            (store ~width:lanes ~src:vname
+               ~mem:
+                 (string (get_ident tn) ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))));
+          (tn, llsc, emitted_reads))
+    in
+    ( separate hardline (typedef_doc :: registered_typedefs extra_typedefs) ^^ hardline,
+      recorded_sets )
+
+  (* GPU 128-bit packed loads/stores (gh-ocannl-463; llm.c's Packed128): the backend's aligned pack
+     aggregate is loaded/stored via [reinterpret_cast] — one 128-bit memory transaction — while the
+     arithmetic stays scalar in a per-lane loop over the pack's [.v] payload (per-lane [fmaf]/[fma]
+     keeps the serial path's rounding). Sound only at provably lane-aligned offsets of
+     device-resident buffers, hence the extra eligibility checks. [packed_prec_ok] in
+     [try_vectorize] already established that the pack type exists. *)
+  let emit_packed_struct ctx ~scalar ({ i; _ } as loop) ~prec ~lanes ~written ~emit ~fresh sets =
+    let open PPrint in
+    let vtyp = B.vec_typ_of_prec ~length:lanes prec in
+    (* The flat offset must stay a lane multiple whenever the loop index is one: components before
+       the last contribute stride multiples of [dims.(n - 1)], so the last dimension must be a lane
+       multiple (unless the access is 1-D), and the last component's constant offset and non-index
+       coefficients must be lane multiples. Buffer bases and pool offsets are [Ops.buffer_alignment
+       >= 16] aligned, so lane-multiple element offsets are 16-byte-aligned addresses. *)
+    let lane_aligned tn idcs =
+      let dims = Lazy.force tn.Tn.dims in
+      let n = Array.length idcs in
+      n > 0
+      && (n = 1 || dims.(n - 1) % lanes = 0)
+      &&
+      match idcs.(n - 1) with
+      | Indexing.Iterator _ -> true
+      | Indexing.Affine { symbols; offset } ->
+          offset % lanes = 0
+          && List.for_all symbols ~f:(fun (c, s) -> Indexing.equal_symbol s i || c % lanes = 0)
+      | Indexing.Fixed_idx _ | Indexing.Sub_axis | Indexing.Concat _ -> false
+    in
+    let eligible tn idcs =
+      (contiguous loop) idcs
+      && lane_aligned tn idcs
+      && Poly.equal ((thread_storage ctx) tn) `Device
+      && (not ((is_swizzled ctx) tn))
+      && not ((is_pipelined ctx) tn)
+    in
+    let vload tn idcs =
+      if not (eligible tn idcs) then raise Vectorization_declined;
+      check_read ~written tn idcs;
+      record_read_render ctx tn;
+      let name = fresh "vget" in
+      emit
+        (string
+           (Printf.sprintf "const %s %s = *reinterpret_cast<%sconst %s*>(&" vtyp name
+              B.buffer_prefix vtyp)
+        ^^ string (get_ident tn)
+        ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))
+        ^^ string ");");
+      name
+    in
+    let lane_var = "ocannl_l__" in
+    (* One lane of the loop body, rendered by [pp_scalar]'s own operator arms ([pp_scalar_op],
+       gh-ocannl-1295) with pack lanes as the operands that mention the loop: the same syntax hooks
+       with the backend's widening (Metal's half [pow] and [exp]), the same integer-power helper (a
+       [powi] in the packed main loop against a [pow] in the serial remainder would differ),
+       projections showing their selected operand alone, and no contraction the serial path does not
+       make (an [FMA] here is one the lowering synthesized under [fp_contract]). So packing cannot
+       change a value. Two cases decline before reaching the shared arms: a heterogeneous operator
+       (a [Where]'s condition, the uniform-lane extraction) keeps its operands at their own
+       precision, which a pack of [prec] lanes cannot hold; and a pack load reads the whole pack
+       before the lane loop, so an operand evaluated only conditionally -- a [Where] arm, the gated
+       operand of a [Gated_second] operator -- may not mention the loop, or a guarded read (possibly
+       out of bounds, the guard's whole point) would become unconditional. Loop-free subexpressions
+       keep rendering inline, gates and all, through [uniform_scalar]. *)
+    let rec lane_expr (llsc : Low_level.scalar_t) : PPrint.document =
+      if not ((scalar_mentions loop) llsc) then (uniform_scalar ctx ~scalar) ~written prec llsc
+      else
+        match llsc with
+        | Low_level.Get (tn, idcs) ->
+            if not (Ops.equal_prec (Lazy.force tn.Tn.storage_prec) prec) then
+              raise Vectorization_declined;
+            string (vload tn idcs ^ ".v[" ^ lane_var ^ "]")
+        | Binop (op, _, (b, _))
+          when (match Ops.binop_conditionality op with
+                 | Ops.Gated_second -> true
+                 | Ops.Both_operands | Ops.Only_first | Ops.Only_second -> false)
+               && (scalar_mentions loop) b ->
+            raise Vectorization_declined
+        | Binop (op, _, _) when not (Ops.is_homogeneous_prec_binop op) ->
+            raise Vectorization_declined
+        | Unop (op, _) when not (Ops.is_homogeneous_prec_unop op) -> raise Vectorization_declined
+        | Ternop (op, _, _, _) when not (Ops.is_homogeneous_prec_ternop op) ->
+            raise Vectorization_declined
+        | Binop _ | Unop _ | Ternop _ ->
+            let _no_defs, doc =
+              pp_scalar_op ~serial_loop_kernel:ctx.serial_loop_kernel
+                ~capture_reads:(capture_expr_reads ctx) ~operand:lane_operand prec llsc
+            in
+            doc
+        | Local_scope _ | Get_local _ | Get_merge_buffer _ | Get_dynamic _ | Embed_index _
+        | Constant _ | Constant_bits _ ->
+            (* [Embed_index] of the loop would need the lane's own index, not the pack's. *)
+            raise Vectorization_declined
+    and lane_operand p llsc =
+      (* Every operator reaching [pp_scalar_op] here is homogeneous, so it asks for its operands at
+         [prec]: anything else would be a pack of the wrong width. *)
+      if not (Ops.equal_prec p prec) then raise Vectorization_declined;
+      ([], lane_expr llsc)
+    in
+    let recorded_sets =
+      List.map sets ~f:(fun (tn, idcs, llsc) ->
+          if not (eligible tn idcs) then raise Vectorization_declined;
+          let rhs, emitted_reads = capture_stmt_reads ctx (fun () -> lane_expr llsc) in
+          let vname = fresh "vset" in
+          emit (string (vtyp ^ " " ^ vname ^ ";"));
+          emit
+            (string
+               (Printf.sprintf "for (int %s = 0; %s < %d; ++%s) { %s.v[%s] = " lane_var lane_var
+                  lanes lane_var vname lane_var)
+            ^^ rhs ^^ string "; }");
+          emit
+            (string (Printf.sprintf "*reinterpret_cast<%s%s*>(&" B.buffer_prefix vtyp)
+            ^^ string (get_ident tn)
+            ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))
+            ^^ string (") = " ^ vname ^ ";"));
+          (tn, llsc, emitted_reads))
+    in
+    (empty, recorded_sets)
+
   (* Explicit SIMD rendering of a [Vectorized] loop via GCC/Clang vector extensions (portable across
      gcc/clang and AVX2/NEON; the [Vectorized]-codegen follow-up of gh-ocannl-164). The loop must
      start at 0 and its body must be a sequence of plain [Set] statements over one floating
@@ -7454,8 +7597,6 @@ module C_syntax (B : C_syntax_config) = struct
               | `Duplicate -> raise Vectorization_declined);
           let stmts_docs = ref [] in
           let emit d = stmts_docs := d :: !stmts_docs in
-          let extra_typedefs = Hashtbl.create (module String) in
-          let need_typedef name doc = Hashtbl.set extra_typedefs ~key:name ~data:doc in
           let fresh =
             let ctr = ref 0 in
             fun pfx ->
@@ -7465,155 +7606,11 @@ module C_syntax (B : C_syntax_config) = struct
           let prelude, recorded_sets =
             match B.vector_style with
             | `Vec_extensions ->
-                let vtyp, typedef_doc = vec_ext_typ ~prec ~lanes in
-                let _vec_expr, vec_operand =
-                  (vec_ext_machinery ctx ~scalar:render.scalar loop)
-                    ~prec ~lanes ~vtyp ~written ~emit ~fresh ~need_typedef
-                in
-                let recorded_sets =
-                  List.map sets ~f:(fun (tn, idcs, llsc) ->
-                      if (is_swizzled ctx) tn || (is_pipelined ctx) tn then
-                        raise Vectorization_declined;
-                      if not ((contiguous loop) idcs) then raise Vectorization_declined;
-                      let rhs, emitted_reads =
-                        capture_stmt_reads ctx (fun () -> vec_operand llsc prec)
-                      in
-                      let vname = fresh "vset" in
-                      emit (string (vtyp ^ " " ^ vname ^ " = ") ^^ rhs ^^ semi);
-                      let store_prec = Lazy.force tn.Tn.storage_prec in
-                      let _load, store = vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef in
-                      emit
-                        (store ~width:lanes ~src:vname
-                           ~mem:
-                             (string (get_ident tn)
-                             ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))));
-                      (tn, llsc, emitted_reads))
-                in
-                ( separate hardline (typedef_doc :: registered_typedefs extra_typedefs) ^^ hardline,
-                  recorded_sets )
+                emit_vec_extensions ctx ~scalar:render.scalar loop ~prec ~lanes ~written ~emit
+                  ~fresh sets
             | `Packed_struct ->
-                (* GPU 128-bit packed loads/stores (gh-ocannl-463; llm.c's Packed128): the backend's
-                   aligned pack aggregate is loaded/stored via [reinterpret_cast] — one 128-bit
-                   memory transaction — while the arithmetic stays scalar in a per-lane loop over
-                   the pack's [.v] payload (per-lane [fmaf]/[fma] keeps the serial path's rounding).
-                   Sound only at provably lane-aligned offsets of device-resident buffers, hence the
-                   extra eligibility checks. [packed_prec_ok] above already established that the
-                   pack type exists. *)
-                let vtyp = B.vec_typ_of_prec ~length:lanes prec in
-                (* The flat offset must stay a lane multiple whenever the loop index is one:
-                   components before the last contribute stride multiples of [dims.(n - 1)], so the
-                   last dimension must be a lane multiple (unless the access is 1-D), and the last
-                   component's constant offset and non-index coefficients must be lane multiples.
-                   Buffer bases and pool offsets are [Ops.buffer_alignment >= 16] aligned, so
-                   lane-multiple element offsets are 16-byte-aligned addresses. *)
-                let lane_aligned tn idcs =
-                  let dims = Lazy.force tn.Tn.dims in
-                  let n = Array.length idcs in
-                  n > 0
-                  && (n = 1 || dims.(n - 1) % lanes = 0)
-                  &&
-                  match idcs.(n - 1) with
-                  | Indexing.Iterator _ -> true
-                  | Indexing.Affine { symbols; offset } ->
-                      offset % lanes = 0
-                      && List.for_all symbols ~f:(fun (c, s) ->
-                          Indexing.equal_symbol s i || c % lanes = 0)
-                  | Indexing.Fixed_idx _ | Indexing.Sub_axis | Indexing.Concat _ -> false
-                in
-                let eligible tn idcs =
-                  (contiguous loop) idcs
-                  && lane_aligned tn idcs
-                  && Poly.equal ((thread_storage ctx) tn) `Device
-                  && (not ((is_swizzled ctx) tn))
-                  && not ((is_pipelined ctx) tn)
-                in
-                let vload tn idcs =
-                  if not (eligible tn idcs) then raise Vectorization_declined;
-                  check_read ~written tn idcs;
-                  record_read_render ctx tn;
-                  let name = fresh "vget" in
-                  emit
-                    (string
-                       (Printf.sprintf "const %s %s = *reinterpret_cast<%sconst %s*>(&" vtyp name
-                          B.buffer_prefix vtyp)
-                    ^^ string (get_ident tn)
-                    ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))
-                    ^^ string ");");
-                  name
-                in
-                let lane_var = "ocannl_l__" in
-                (* One lane of the loop body, rendered by [pp_scalar]'s own operator arms
-                   ([pp_scalar_op], gh-ocannl-1295) with pack lanes as the operands that mention the
-                   loop: the same syntax hooks with the backend's widening (Metal's half [pow] and
-                   [exp]), the same integer-power helper (a [powi] in the packed main loop against a
-                   [pow] in the serial remainder would differ), projections showing their selected
-                   operand alone, and no contraction the serial path does not make (an [FMA] here is
-                   one the lowering synthesized under [fp_contract]). So packing cannot change a
-                   value. Two cases decline before reaching the shared arms: a heterogeneous
-                   operator (a [Where]'s condition, the uniform-lane extraction) keeps its operands
-                   at their own precision, which a pack of [prec] lanes cannot hold; and a pack load
-                   reads the whole pack before the lane loop, so an operand evaluated only
-                   conditionally -- a [Where] arm, the gated operand of a [Gated_second] operator --
-                   may not mention the loop, or a guarded read (possibly out of bounds, the guard's
-                   whole point) would become unconditional. Loop-free subexpressions keep rendering
-                   inline, gates and all, through [uniform_scalar]. *)
-                let rec lane_expr (llsc : Low_level.scalar_t) : PPrint.document =
-                  if not ((scalar_mentions loop) llsc) then
-                    (uniform_scalar ctx ~scalar:render.scalar) ~written prec llsc
-                  else
-                    match llsc with
-                    | Low_level.Get (tn, idcs) ->
-                        if not (Ops.equal_prec (Lazy.force tn.Tn.storage_prec) prec) then
-                          raise Vectorization_declined;
-                        string (vload tn idcs ^ ".v[" ^ lane_var ^ "]")
-                    | Binop (op, _, (b, _))
-                      when (match Ops.binop_conditionality op with
-                             | Ops.Gated_second -> true
-                             | Ops.Both_operands | Ops.Only_first | Ops.Only_second -> false)
-                           && (scalar_mentions loop) b ->
-                        raise Vectorization_declined
-                    | Binop (op, _, _) when not (Ops.is_homogeneous_prec_binop op) ->
-                        raise Vectorization_declined
-                    | Unop (op, _) when not (Ops.is_homogeneous_prec_unop op) ->
-                        raise Vectorization_declined
-                    | Ternop (op, _, _, _) when not (Ops.is_homogeneous_prec_ternop op) ->
-                        raise Vectorization_declined
-                    | Binop _ | Unop _ | Ternop _ ->
-                        let _no_defs, doc =
-                          pp_scalar_op ~serial_loop_kernel:ctx.serial_loop_kernel
-                            ~capture_reads:(capture_expr_reads ctx) ~operand:lane_operand prec llsc
-                        in
-                        doc
-                    | Local_scope _ | Get_local _ | Get_merge_buffer _ | Get_dynamic _
-                    | Embed_index _ | Constant _ | Constant_bits _ ->
-                        (* [Embed_index] of the loop would need the lane's own index, not the
-                           pack's. *)
-                        raise Vectorization_declined
-                and lane_operand p llsc =
-                  (* Every operator reaching [pp_scalar_op] here is homogeneous, so it asks for its
-                     operands at [prec]: anything else would be a pack of the wrong width. *)
-                  if not (Ops.equal_prec p prec) then raise Vectorization_declined;
-                  ([], lane_expr llsc)
-                in
-                let recorded_sets =
-                  List.map sets ~f:(fun (tn, idcs, llsc) ->
-                      if not (eligible tn idcs) then raise Vectorization_declined;
-                      let rhs, emitted_reads = capture_stmt_reads ctx (fun () -> lane_expr llsc) in
-                      let vname = fresh "vset" in
-                      emit (string (vtyp ^ " " ^ vname ^ ";"));
-                      emit
-                        (string
-                           (Printf.sprintf "for (int %s = 0; %s < %d; ++%s) { %s.v[%s] = " lane_var
-                              lane_var lanes lane_var vname lane_var)
-                        ^^ rhs ^^ string "; }");
-                      emit
-                        (string (Printf.sprintf "*reinterpret_cast<%s%s*>(&" B.buffer_prefix vtyp)
-                        ^^ string (get_ident tn)
-                        ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))
-                        ^^ string (") = " ^ vname ^ ";"));
-                      (tn, llsc, emitted_reads))
-                in
-                (empty, recorded_sets)
+                emit_packed_struct ctx ~scalar:render.scalar loop ~prec ~lanes ~written ~emit ~fresh
+                  sets
           in
           let ivar = symbol_ident i in
           let body_vec = separate hardline (List.rev !stmts_docs) in
