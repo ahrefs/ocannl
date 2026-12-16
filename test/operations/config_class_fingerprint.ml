@@ -121,12 +121,11 @@ let refused_naming key f =
 let typed_getters defaults =
   p_all ~min:20 "every registered key is read through its kind's getter at its default" defaults
     ~f:(fun (key, kind, default) ->
-      let took_effect, served =
-        with_stated
-          [ (key, default) ]
-          (fun () -> match read_as kind ~arg_name:key with () -> true | exception _ -> false)
-      in
-      took_effect && served);
+      let read () = match read_as kind ~arg_name:key with () -> true | exception _ -> false in
+      if Set.mem Utils.eager_config_keys key then read ()
+      else
+        let took_effect, served = with_stated [ (key, default) ] read in
+        took_effect && served);
   let took_effect, refused =
     with_stated
       [ ("autotune_rounds", "two") ]
@@ -139,7 +138,8 @@ let typed_getters defaults =
      [Exact_integer] share [registered_int] and refuse different text. *)
   let examples =
     List.filter_map defaults ~f:(fun (key, kind, _) ->
-        Option.map (unparsable kind) ~f:(fun spelling -> (key, kind, spelling)))
+        if Set.mem Utils.eager_config_keys key then None
+        else Option.map (unparsable kind) ~f:(fun spelling -> (key, kind, spelling)))
     |> List.dedup_and_sort ~compare:(fun (_, a, _) (_, b, _) ->
         String.compare (parse_name a) (parse_name b))
   in

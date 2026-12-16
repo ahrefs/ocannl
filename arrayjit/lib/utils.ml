@@ -675,22 +675,22 @@ let config_key_registry : config_key_group list =
       {
         why = "a check that can refuse or report, but never changes what is emitted";
         keys =
-          plain
-            [
-              "check_half_prec_constants_cutoff";
-              "legality_crosscheck";
-              "autotune_strict_replay";
-              "debug_check_upload_arenas";
-              "debug_check_forward_root_owners";
-              "debug_check_retired_solver_vars";
-              "hip_scratch_validation";
-              "cc_backend_verify_codesign";
-              "cc_backend_post_compile_timeout";
-              "max_shape_error_origins";
-              "shape_error_full_sexp";
-              "shape_substitution_cross_check";
-              "device_init_deadline";
-            ];
+          [ with_default "check_half_prec_constants_cutoff" Float_number "16384.0" ]
+          @ plain
+              [
+                "legality_crosscheck";
+                "autotune_strict_replay";
+                "debug_check_upload_arenas";
+                "debug_check_forward_root_owners";
+                "debug_check_retired_solver_vars";
+                "hip_scratch_validation";
+                "cc_backend_verify_codesign";
+                "cc_backend_post_compile_timeout";
+                "max_shape_error_origins";
+                "shape_error_full_sexp";
+                "shape_substitution_cross_check";
+                "device_init_deadline";
+              ];
       };
     Execution_neutral_keys
       {
@@ -743,7 +743,9 @@ let config_key_registry : config_key_group list =
     Execution_neutral_keys
       {
         why = "identifier spelling in generated code and in printouts";
-        keys = plain [ "ll_ident_style"; "cd_ident_style"; "print_decimals_precision" ];
+        keys =
+          plain [ "ll_ident_style"; "cd_ident_style" ]
+          @ [ with_default "print_decimals_precision" Integer "2" ];
       };
     Execution_neutral_keys
       {
@@ -3114,12 +3116,17 @@ let restore_settings () =
     get_global_flag ~default:false ~arg_name:"output_debug_files_in_build_directory";
   settings.fixed_state_for_init <-
     (let seed = get_global_arg ~arg_name:"fixed_state_for_init" ~default:"" in
-     if String.is_empty seed then None else Some (Int.of_string seed));
-  settings.print_decimals_precision <-
-    Int.of_string @@ get_global_arg ~arg_name:"print_decimals_precision" ~default:"2";
+     if String.is_empty seed then None
+     else
+       match Int.of_string_opt (String.strip seed) with
+       | Some n -> Some n
+       | None ->
+           raise
+             (Invalid_config_value
+                { key = "fixed_state_for_init"; value = seed; expected = "an integer" }));
+  settings.print_decimals_precision <- registered_int ~arg_name:"print_decimals_precision";
   settings.check_half_prec_constants_cutoff <-
-    Float.of_string_opt
-    @@ get_global_arg ~arg_name:"check_half_prec_constants_cutoff" ~default:"16384.0";
+    Some (registered_float ~arg_name:"check_half_prec_constants_cutoff");
   settings.default_prng_variant <- get_global_arg ~default:"light" ~arg_name:"default_prng_variant";
   (* [big_models] is the pre-gh-ocannl-344 name; read it as a fallback so existing configs / CLI /
      OCANNL_BIG_MODELS still enable 64-bit index and pool-offset widths when [large_models] is

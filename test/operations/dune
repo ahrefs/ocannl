@@ -10146,6 +10146,29 @@
      (run %{dep:half_codec_exhaustive.exe}))
     (diff half_codec_exhaustive.expected half_codec_exhaustive.actual)))))
 
+; gh-ocannl-2648: malformed check_half_prec_constants_cutoff (and sibling startup settings
+; print_decimals_precision and fixed_state_for_init) are refused at Utils initialization with
+; Utils.Invalid_config_value naming the key; inf disables the fp16 cutoff check.
+
+(test
+ ; ocannl-backend: none -- pure IR lowering (Low_level.simplify_llc) and Utils startup in fresh
+ ; child processes; links no backend.
+ (name half_cutoff_config_refusal)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules half_cutoff_config_refusal)
+ (action
+  (run %{test} %{dep:../../tools/routine_artifact.exe}))
+ (libraries
+  base
+  stdio
+  unix
+  fresh_process
+  arrayjit.ll_builders
+  arrayjit.utils
+  arrayjit.ir
+  arrayjit.verdict))
+
 (rule
  ; ocannl-backend: none -- stdlib-only header generator; no configuration or backend selection.
  (target half_emulated.h)

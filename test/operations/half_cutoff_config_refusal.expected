@@ -1,0 +1,11 @@
+check_half_prec_constants_cutoff is registered as Float_number with default 16384.0: true
+print_decimals_precision is registered as Integer with default 2: true
+default check_half_prec_constants_cutoff refuses a large fp16 constant: true
+empty OCANNL_CHECK_HALF_PREC_CONSTANTS_CUTOFF counts as unset and still refuses: true
+check_half_prec_constants_cutoff=inf disables the check and admits the large fp16 constant: true
+assigning Utils.settings.check_half_prec_constants_cutoff <- None in process admits it: true
+malformed check_half_prec_constants_cutoff is refused at startup naming the key and value: true
+tools/routine_artifact.exe succeeds under clean env (control): true
+tools/routine_artifact.exe refuses OCANNL_CHECK_HALF_PREC_CONSTANTS_CUTOFF=16384,0 with full message: true
+malformed print_decimals_precision and fixed_state_for_init are refused naming the key: true
+valid print_decimals_precision and fixed_state_for_init (and empty seed) still work: true

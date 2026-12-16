@@ -173,15 +173,17 @@
 # This is useful for debugging precision-related issues in generated code.
 #output_prec_in_ll_files=false
 
-# If given, the integer seed to initialize the randomness library with.
+# If given, the integer seed to initialize the randomness library with. Unparsable values are
+# refused.
 #fixed_state_for_init=
 
-# For printing tensors, etc.
+# For printing tensors, etc. Unparsable values are refused.
 #print_decimals_precision=2
 
-# Complains if a half-precision tensor node is a constant with absolute value exceeding this.
-# Independent of it, lowering always refuses a constant an integer slot cannot hold (non-finite, or
-# truncating outside the precision's range; gh-ocannl-2085).
+# Complains if a half-precision tensor node is a constant with absolute value at least this cutoff.
+# Set to `inf` to disable the check; unparsable values (including `nan`) are refused. Independent of
+# it, lowering always refuses a constant an integer slot cannot hold (non-finite, or truncating
+# outside the precision's range; gh-ocannl-2085).
 #check_half_prec_constants_cutoff=16384.0
 
 # The default variant of threefry4x32 PRNG to use. Options: "crypto" (20 rounds) or
