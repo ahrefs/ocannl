@@ -3862,21 +3862,38 @@ let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~comb
          (List.length combine_indices) rank);
   let prec = Lazy.force target.Tn.storage_prec in
   let iprec = Ops.index_prec () in
-  (* Locate the top-level statement holding the axis loop; the combine statement goes right after it
-     (and the scatter form's scratch zeroing right before it). *)
+  (* Locate the first top-level statement holding a statement-level axis loop; the combine statement
+     goes right after it (and the scatter form's scratch zeroing right before it). *)
   let stmts = flat_lines [ opt.llc ] in
-  let stmt =
+  let stmt_idx, stmt =
     (* [~in_scopes:false]: the combine (and the scatter form's zeroing) are inserted at statement
        level around [stmt], which only sequences correctly if the reduction itself runs there — a
        reduction nested in a [Local_scope] is consumed within its own statement, before the combine
        would run. So this op genuinely wants the statement-level walk, and its enclosing path below
        assumes it. *)
-    match List.find stmts ~f:(fun s -> Option.is_some (find_loop ~in_scopes:false axis s)) with
-    | Some s -> s
+    match List.findi stmts ~f:(fun _ s -> Option.is_some (find_loop ~in_scopes:false axis s)) with
+    | Some pair -> pair
     | None ->
         refuse
           ("Schedule.Split_reduce: no statement-level For_loop with index "
          ^ Indexing.symbol_ident axis ^ " in this routine")
+  in
+  (* gh-ocannl-2851: [rewrite_loop] visits every reachable copy of [axis] in [stmt], including
+     copies nested in [Local_scope] bodies ([find_loops]'s default [~in_scopes:true]). Refuse
+     multiple copies before anything is minted: splitting more than one copy inside one statement
+     would require cross-copy combine ordering and per-copy enclosing paths, whereas splitting
+     before materializing [Unroll] or [Partition] handles the loop once. *)
+  let fc : floop =
+    match find_loops axis stmt with
+    | [ For_loop { index; from_; to_; body; axis = loop_axis } ] ->
+        { index; from_; to_; body; axis = loop_axis }
+    | _ :: _ :: _ as copies ->
+        refuse
+          (Printf.sprintf
+             "Schedule.Split_reduce: statement holds %d copies of reduction loop %s — apply \
+              Split_reduce before materializing Unroll or Partition"
+             (List.length copies) (Indexing.symbol_ident axis))
+    | [] | [ _ ] -> assert false
   in
   (* [target] accesses confined to the axis subtree: the rest of the statement (checked here on the
      statement with the subtree excised) must not touch it. *)
@@ -3937,81 +3954,69 @@ let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~comb
     List.fold_right loops ~init:set ~f:(fun (s, lo, hi) body ->
         For_loop { index = s; from_ = lo; to_ = hi; body; axis = Serial })
   in
-  (* One form per copy of the loop an earlier materializing op left, and the copies can differ in
-     form: once a later application folds an unrolled loop's guards, one copy may keep a static
-     accumulation and another a scatter. The last copy's combine is placed, and the zeroing of the
-     last copy that has one, so a scatter copy's partials stay zeroed after a static copy. *)
-  let combine = ref Noop and zero = ref None in
+  if not (equal_axis_type fc.axis Serial) then
+    refuse "Schedule.Split_reduce: the reduction loop must be Serial";
+  if fc.from_ <> 0 then
+    refuse
+      ("Schedule.Split_reduce: loop " ^ Indexing.symbol_ident axis
+     ^ " must start at 0 (lowering guarantees this)");
+  let n = fc.to_ + 1 in
+  (* Scan the subtree for the accumulation of [target]. *)
+  let accesses = split_reduce_accesses ~target fc.body in
+  let chunk = (n + num_blocks - 1) / num_blocks in
+  let subst body =
+    map_code
+      ~fidx:
+        (subst_axis_index ~sym:axis
+           ~by:{ terms = [ (chunk, block_index); (1, inner_index) ]; offset = 0 })
+      body
+  in
+  (* Remainder guard, construct-then-fold exactly as for [Split]. *)
+  let guard body =
+    if chunk * num_blocks = n then body
+    else
+      let cond =
+        range_guard ~iprec
+          (Indexing.affine ~symbols:[ (chunk, block_index); (1, inner_index) ] ~offset:0)
+          n
+      in
+      If { cond = (cond, iprec); body }
+  in
+  let pass1 ~init body =
+    let inner = For_loop { index = inner_index; from_ = 0; to_ = chunk - 1; body; axis = Serial } in
+    For_loop
+      {
+        index = block_index;
+        from_ = 0;
+        to_ = num_blocks - 1;
+        body = (match init with Some i -> Seq (i, inner) | None -> inner);
+        axis = Serial;
+      }
+  in
+  let f =
+    match (accesses.sr_writes, accesses.sr_dyn_writes) with
+    | [], [] ->
+        refuse
+          ("Schedule.Split_reduce: " ^ Tn.debug_name target
+         ^ " is not written under the reduction loop")
+    | [ (idcs, llsc) ], [] ->
+        split_reduce_static opt ~target ~prec ~axis ~block_index ~combine_indices ~enclosing
+          ~guarded_path ~mint_partials ~build_combine ~accesses ~idcs ~llsc ~subst fc.body
+    | [], [ (idcs, dyn_axis, dv_scalar, llsc) ] ->
+        split_reduce_dynamic opt ~target ~tgt_dims ~block_index ~combine_indices ~mint_partials
+          ~build_combine ~accesses ~idcs ~dyn_axis ~dv_scalar ~llsc ~subst fc.body
+    | _ ->
+        refuse
+          ("Schedule.Split_reduce: multiple writes of " ^ Tn.debug_name target
+         ^ " under the reduction loop (v1 supports a single accumulation)")
+  in
+  let replacement = pass1 ~init:f.sr_init (guard f.sr_body) in
   let rewritten =
-    rewrite_loop ~what:"Schedule.Split_reduce" ~sym:axis stmt ~f:(fun fc ->
-        if not (equal_axis_type fc.axis Serial) then
-          refuse "Schedule.Split_reduce: the reduction loop must be Serial";
-        if fc.from_ <> 0 then
-          refuse
-            ("Schedule.Split_reduce: loop " ^ Indexing.symbol_ident axis
-           ^ " must start at 0 (lowering guarantees this)");
-        let n = fc.to_ + 1 in
-        (* Scan the subtree for the accumulation of [target]. *)
-        let accesses = split_reduce_accesses ~target fc.body in
-        let chunk = (n + num_blocks - 1) / num_blocks in
-        let subst body =
-          map_code
-            ~fidx:
-              (subst_axis_index ~sym:axis
-                 ~by:{ terms = [ (chunk, block_index); (1, inner_index) ]; offset = 0 })
-            body
-        in
-        (* Remainder guard, construct-then-fold exactly as for [Split]. *)
-        let guard body =
-          if chunk * num_blocks = n then body
-          else
-            let cond =
-              range_guard ~iprec
-                (Indexing.affine ~symbols:[ (chunk, block_index); (1, inner_index) ] ~offset:0)
-                n
-            in
-            If { cond = (cond, iprec); body }
-        in
-        let pass1 ~init body =
-          let inner =
-            For_loop { index = inner_index; from_ = 0; to_ = chunk - 1; body; axis = Serial }
-          in
-          For_loop
-            {
-              index = block_index;
-              from_ = 0;
-              to_ = num_blocks - 1;
-              body = (match init with Some i -> Seq (i, inner) | None -> inner);
-              axis = Serial;
-            }
-        in
-        let f =
-          match (accesses.sr_writes, accesses.sr_dyn_writes) with
-          | [], [] ->
-              refuse
-                ("Schedule.Split_reduce: " ^ Tn.debug_name target
-               ^ " is not written under the reduction loop")
-          | [ (idcs, llsc) ], [] ->
-              split_reduce_static opt ~target ~prec ~axis ~block_index ~combine_indices ~enclosing
-                ~guarded_path ~mint_partials ~build_combine ~accesses ~idcs ~llsc ~subst fc.body
-          | [], [ (idcs, dyn_axis, dv_scalar, llsc) ] ->
-              split_reduce_dynamic opt ~target ~tgt_dims ~block_index ~combine_indices
-                ~mint_partials ~build_combine ~accesses ~idcs ~dyn_axis ~dv_scalar ~llsc ~subst
-                fc.body
-          | _ ->
-              refuse
-                ("Schedule.Split_reduce: multiple writes of " ^ Tn.debug_name target
-               ^ " under the reduction loop (v1 supports a single accumulation)")
-        in
-        combine := f.sr_combine;
-        Option.iter f.sr_zero ~f:(fun z -> zero := Some z);
-        pass1 ~init:f.sr_init (guard f.sr_body))
+    rewrite_loop ~what:"Schedule.Split_reduce" ~sym:axis stmt ~f:(fun _ -> replacement)
   in
   let new_stmts =
-    List.concat_map stmts ~f:(fun s ->
-        if phys_equal s stmt then
-          (match !zero with Some z -> [ z ] | None -> []) @ [ rewritten; !combine ]
-        else [ s ])
+    List.concat_mapi stmts ~f:(fun idx s ->
+        if idx = stmt_idx then Option.to_list f.sr_zero @ [ rewritten; f.sr_combine ] else [ s ])
   in
   { opt with llc = unflat_lines new_stmts }
 

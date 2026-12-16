@@ -1,0 +1,21 @@
+unscheduled nested nest matches exact reference: true
+materializing Unroll of nested middle loop leaves one top-level statement: true
+materializing Unroll of nested middle loop leaves two copies of the reduction loop: true
+materializing Unroll alone matches exact reference: true
+nested Unroll then Split_reduce produces no wrong executed value: true
+nested Unroll then Split_reduce refuses as Illegal_schedule naming copy count and remedy: true
+nested Unroll then Split_reduce refusal leaves placements and traced_store unchanged: true
+op_legality reports Op_illegal on nested Unroll then Split_reduce: true
+Split_reduce before nested Unroll matches exact reference on run 1: true
+Split_reduce before nested Unroll matches exact reference on run 2: true
+nested Partition leaves one top-level statement with two copies of the reduction loop: true
+nested Partition then Split_reduce refuses as Illegal_schedule naming copy count and remedy: true
+nested Partition then Split_reduce refusal leaves placements and traced_store unchanged: true
+op_legality reports Op_illegal on nested Partition then Split_reduce: true
+split_reduce_hoist returns empty on nested Partition then Split_reduce: true
+Split_reduce before nested Partition matches exact reference on run 1: true
+Split_reduce before nested Partition matches exact reference on run 2: true
+materializing Unroll of top-level loop yields two sibling statements: true
+top-level Unroll then Split_reduce splits the first sibling and keeps the second unsplit: true
+top-level Unroll then Split_reduce matches exact reference on run 1: true
+top-level Unroll then Split_reduce matches exact reference on run 2: true

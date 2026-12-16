@@ -1,3 +1,14 @@
-the program holds two copies of the reduction loop: true
-the scatter copy is redirected into one partials node: true
-that partials node is zeroed at statement level, before the statement holding its scatter: true
+static + scatter program holds two copies of the reduction loop: true
+static + scatter: refused as Illegal_schedule naming copy count and remedy: true
+static + scatter: the placements table is unchanged: true
+static + scatter: the traced store is unchanged: true
+static + scatter: no tile id was consumed: true
+static + scatter: op_legality reports Op_illegal: true
+static + scatter: split_reduce_hoist returns empty: true
+mixed program holds one statement-level copy and two reachable copies of the reduction loop: true
+statement + scope: refused as Illegal_schedule naming copy count and remedy: true
+statement + scope: the placements table is unchanged: true
+statement + scope: the traced store is unchanged: true
+statement + scope: no tile id was consumed: true
+statement + scope: op_legality reports Op_illegal: true
+statement + scope: split_reduce_hoist returns empty: true
