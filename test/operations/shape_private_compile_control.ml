@@ -35,20 +35,15 @@ let compile ?(flags = []) ~compiler ~include_dirs code =
         [ source; output; Stdlib.Filename.chop_suffix source ".ml" ^ ".cmi" ]
         ~f:(fun path -> if Stdlib.Sys.file_exists path then Stdlib.Sys.remove path))
 
-(* Compile a real preprocessed frontend module with an appended in-file probe (gh-ocannl-2876),
-   using the exact visible/hidden load paths recorded in its [.cmt]. *)
-let load_in_file_target ~pp_file ~cmt_file =
-  let build_root = Stdlib.Filename.dirname (Stdlib.Filename.dirname pp_file) in
-  let resolve dir =
-    if Stdlib.Filename.is_relative dir then Stdlib.Filename.concat build_root dir else dir
-  in
+(* Compile a real preprocessed frontend module with an appended in-file probe (gh-ocannl-2876).
+   Workspace interfaces come from the declared [%{lib:...}] include directories (staged inside the
+   copy sandbox), while external opam library directories come from the absolute paths recorded in
+   each module's [.cmt] load path. *)
+let load_in_file_target ~include_dirs ~pp_file ~cmt_file =
+  let is_external_dir dir = (not (String.is_empty dir)) && not (Stdlib.Filename.is_relative dir) in
   let infos = Cmt_format.read_cmt cmt_file in
-  let visible =
-    List.filter infos.cmt_loadpath.visible ~f:(Fn.non String.is_empty) |> List.map ~f:resolve
-  in
-  let hidden =
-    List.filter infos.cmt_loadpath.hidden ~f:(Fn.non String.is_empty) |> List.map ~f:resolve
-  in
+  let visible = include_dirs @ List.filter infos.cmt_loadpath.visible ~f:is_external_dir in
+  let hidden = List.filter infos.cmt_loadpath.hidden ~f:is_external_dir in
   (* [Pparse.parse_implementation] reads a marshalled [.pp.ml] without unlinking it;
      [Pparse.read_ast] deletes its input file. *)
   let base_ast = Pparse.parse_implementation ~tool_name:"shape_private_compile_control" pp_file in
@@ -384,7 +379,7 @@ let () =
     if not ok then eprintf "%s:\n%s\n" name log;
     p name ok
   in
-  let shape_target = load_in_file_target ~pp_file:shape_pp ~cmt_file:shape_cmt in
+  let shape_target = load_in_file_target ~include_dirs ~pp_file:shape_pp ~cmt_file:shape_cmt in
   in_file_ok "in-file waived references to Shape's internal boundaries compile" shape_target
     "let _w1 = (close_session [@alert \"-session_boundary\"])\n\
      let _w2 = (restore_after_check [@alert \"-session_boundary\"])\n\
@@ -402,7 +397,7 @@ let () =
   in_file_rejected "Shape Scheme.restore_after_check is no longer bound outside Boundary"
     shape_target "let _bad = Scheme.restore_after_check\n"
     [ "Unbound"; "value"; "Scheme"; "restore_after_check" ];
-  let tensor_target = load_in_file_target ~pp_file:tensor_pp ~cmt_file:tensor_cmt in
+  let tensor_target = load_in_file_target ~include_dirs ~pp_file:tensor_pp ~cmt_file:tensor_cmt in
   in_file_ok "in-file waived references to Tensor's internal boundaries compile" tensor_target
     "let _w1 = (Boundary.record_checkpoint [@alert \"-session_boundary\"])\n\
      let _w2 = (Boundary.restore_checkpoint [@alert \"-session_boundary\"])\n";
@@ -420,7 +415,7 @@ let () =
   in_file_rejected "bare Tensor restore_checkpoint is unbound outside Boundary" tensor_target
     "let _bad = restore_checkpoint\n"
     [ "Unbound"; "value"; "restore_checkpoint" ];
-  let row_target = load_in_file_target ~pp_file:row_pp ~cmt_file:row_cmt in
+  let row_target = load_in_file_target ~include_dirs ~pp_file:row_pp ~cmt_file:row_cmt in
   in_file_ok "in-file waived references to Row's boundaries compile" row_target
     "let _w1 = (Restore.globals [@alert \"-session_boundary\"])\n\
      let _w2 = (retire_closed_variables [@alert \"-session_boundary\"])\n";

@@ -17670,20 +17670,50 @@
  (name shape_private_compile_control)
  (package neural_nets_lib)
  (deps
+  (sandbox always preserve_file_kind)
   ocannl_config
   %{lib:neural_nets_lib.tensor:ocannl_tensor.cmi}
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__PrintBox_utils.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Row.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Session.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmi}
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__Tensor.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Row.cmt}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmt}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Tensor.cmt}
+  %{lib:neural_nets_lib.einsum_parser:einsum_parser.cmi}
+  %{lib:neural_nets_lib.einsum_parser:einsum_parser__.cmi}
+  %{lib:neural_nets_lib.einsum_parser:einsum_parser__Einsum_types.cmi}
+  %{lib:arrayjit.utils:utils.cmi}
+  %{lib:arrayjit.utils:utils__.cmi}
+  %{lib:arrayjit.utils:utils__Datatypes.cmi}
+  %{lib:arrayjit.ir:ir.cmi}
+  %{lib:arrayjit.ir:ir__Affine.cmi}
+  %{lib:arrayjit.ir:ir__Alloc_census.cmi}
+  %{lib:arrayjit.ir:ir__Assignments.cmi}
+  %{lib:arrayjit.ir:ir__Backend_intf.cmi}
+  %{lib:arrayjit.ir:ir__C_syntax.cmi}
+  %{lib:arrayjit.ir:ir__C_syntax_intf.cmi}
+  %{lib:arrayjit.ir:ir__Compiled_kernels.cmi}
+  %{lib:arrayjit.ir:ir__Hip_timing_phase.cmi}
+  %{lib:arrayjit.ir:ir__Host_inits.cmi}
+  %{lib:arrayjit.ir:ir__Indexing.cmi}
+  %{lib:arrayjit.ir:ir__Interval.cmi}
+  %{lib:arrayjit.ir:ir__Low_level.cmi}
+  %{lib:arrayjit.ir:ir__Ndarray.cmi}
+  %{lib:arrayjit.ir:ir__Numerics.cmi}
+  %{lib:arrayjit.ir:ir__Ops.cmi}
+  %{lib:arrayjit.ir:ir__Register_tile.cmi}
+  %{lib:arrayjit.ir:ir__Rewrites.cmi}
+  %{lib:arrayjit.ir:ir__Schedule_outcome.cmi}
+  %{lib:arrayjit.ir:ir__Task.cmi}
+  %{lib:arrayjit.ir:ir__Tnode.cmi}
+  %{lib:arrayjit.ir:ir__Vector_file.cmi}
+  %{lib:arrayjit.context:context.cmi}
+  %{lib:arrayjit.context:context__.cmi}
   %{dep:../../tensor/row.pp.ml}
   %{dep:../../tensor/shape.pp.ml}
   %{dep:../../tensor/tensor.pp.ml}
-  %{lib:arrayjit.ir:ir.cmi}
-  %{lib:arrayjit.ir:ir__Indexing.cmi}
-  %{lib:arrayjit.ir:ir__Tnode.cmi}
   %{lib:base:base.cmi})
  (modules shape_private_compile_control)
  (libraries
@@ -17705,7 +17735,10 @@
    %{dep:../../tensor/tensor.pp.ml}
    %{lib:neural_nets_lib.tensor:ocannl_tensor__Tensor.cmt}
    %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmi}
+   %{lib:neural_nets_lib.einsum_parser:einsum_parser.cmi}
+   %{lib:arrayjit.utils:utils.cmi}
    %{lib:arrayjit.ir:ir__Indexing.cmi}
+   %{lib:arrayjit.context:context.cmi}
    %{lib:base:base.cmi})))
 
 ;; gh-ocannl-2181: a seeded sweep of small tensor-expression DAGs through shape inference, judged
