@@ -16021,8 +16021,9 @@
  (preprocess
   (pps ppx_compare)))
 
-; gh-ocannl-2842: a dimension solution's re-emission of a stored row constraint leads its
-; emissions.
+; gh-ocannl-2842, gh-ocannl-2858: a dimension solution's re-emission of a stored row constraint
+; leads its emissions and is required when a divisor or counter solves after Stage 7 drops
+; Shape_row.
 
 (test
  (name row_reapply_emission_order)
@@ -16030,7 +16031,7 @@
  (deps ocannl_config)
  ; ocannl-backend: none -- solver-only constraints, no execution backend.
  (modules row_reapply_emission_order)
- (libraries base ocannl arrayjit.verdict))
+ (libraries base ocannl arrayjit.verdict arrayjit.utils))
 
 ; gh-ocannl-2736: closing an open row to its GLB retains an unstored strided total.
 

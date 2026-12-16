@@ -1,3 +1,11 @@
 the total is stored on the open row: true
 the stored total's re-emission leads the solution's emissions: true
 x's bound on y follows the re-emission: true
+divisor solved after Stage7 Shape_row drops: inferred dims are [|1; 1; 12|]: true
+Strided_var counter solved at Stage7: Stage1 leaves nothing pending: true
+Strided_var counter solved at Stage7: x solves to 6: true
+Strided_var counter solved at Stage7: rv closes empty: true
+Strided_var counter solved at Stage7: nothing pending: true
+Strided_var counter aliased to divisor at Stage7: Stage1 leaves nothing pending: true
+Strided_var counter aliased to divisor at Stage7: rv closes to [4]: true
+Strided_var counter aliased to divisor at Stage7: nothing pending: true

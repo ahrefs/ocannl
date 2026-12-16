@@ -2841,10 +2841,11 @@ let s_dim_one_in_row_constr stage v ~value constr =
     ~subst_in_dim:(fun in_ -> s_dim_one ~keep_affine:true v ~value ~in_)
     ~get_dim_val stage constr
 
-(* The entry after the dimension solution [v := value], and the re-emission of its constraint when
-   the substitution asks for one. *)
 (* The dimension solution [v := value] in the constraint of [key]'s bounds entry, and what it
-   re-emits ({!visit_rows_for_dim}). *)
+   re-emits ({!visit_rows_for_dim}). Re-emitting on a changed divisor or [Strided_var] counter is
+   required (gh-ocannl-2858): at Stage 7 [process_shape_row] drops [Shape_row] ([keep = []]) on a
+   row whose stored total cannot eliminate yet, so without re-emission a late divisor or counter
+   solution leaves the open row permanently unresolved ([row_reapply_emission_order]). *)
 let s_dim_one_in_bounds_constr stage v ~value ~key ~origin constr :
     row_constraint * constraint_ list =
   let constr, reapply = s_dim_one_in_row_constr stage v ~value constr in
@@ -6507,12 +6508,13 @@ let%track5_sexp elimination_glb env v ~beg_dims ~dims (constr : row_constraint) 
             (None, Some env_glb, false)
       | _ -> (None, None, false))
 
-(* What eliminating a row's constraint left of its row variable (gh-ocannl-2842). [Closed_in_place]:
-   the returned environment closes it (or the row had none). [Handed_off v']: [v'] is still open,
-   and a [Rows_constr] in the residue carries it. [Deferred v']: [v'] is still open, and no
-   constraint in the residue carries it -- an equation closing it waits for the next pass, or the
-   constraint is stored on [v']. [close_row_terminal] keeps the row's terminal by it. *)
-type elimination_outcome = Closed_in_place | Handed_off of row_var | Deferred of row_var
+(* What eliminating a row's constraint left of its row variable (gh-ocannl-2842, gh-ocannl-2858).
+   [Closed_in_place]: the returned environment closes it (or the row had none). [Handed_off]: it is
+   still open, and a [Rows_constr] in the residue carries it. [Deferred v']: it is still open, and
+   no constraint in the residue carries it -- an equation closing it waits for the next pass, or the
+   constraint is stored on [v']. [close_row_terminal] keeps the row's terminal only on [Deferred
+   v']. *)
+type elimination_outcome = Closed_in_place | Handed_off | Deferred of row_var
 
 (* The outcome of a residue whose effect on [v] only the result shows: [keep_constr]'s application
    and the composite-parts revisit once its equations have run. *)
@@ -6528,7 +6530,7 @@ let outcome_of_elimination v res =
               | { bcast = Broadcastable; _ } -> false)
         | _ -> false
       in
-      if List.exists ineqs ~f:carries then Handed_off v' else Deferred v'
+      if List.exists ineqs ~f:carries then Handed_off else Deferred v'
 
 (* Both elimination functions terminate with no depth bound (gh-ocannl-2678):
    [eliminate_rows_constraint] is non-recursive -- in [flatten_now], when [v] is unique among
@@ -6570,7 +6572,7 @@ let%track5_sexp rec eliminate_row_constraint ~deferred_dims stage origin ~(glb :
          emits no [Rows_constr] carrying [v] defers it; one whose emissions carry it hands it
          off. *)
       let deferred ineqs = (Env_result.make ineqs env, Deferred v) in
-      let handed_off ineqs = (Env_result.make ineqs env, Handed_off v) in
+      let handed_off ineqs = (Env_result.make ineqs env, Handed_off) in
       let classified res = (res, outcome_of_elimination v res) in
       let glb, pending_glb, from_refuted = elimination_glb env v ~beg_dims ~dims constr glb in
       let glb_pending = Option.is_some pending_glb in
@@ -7017,16 +7019,18 @@ let%track5_sexp close_row_terminal ~deferred_dims ~(stage : stage) ~is_param ori
           in
           Env_result.bind res ~f:(fun ineqs env ->
               (* Keep [Terminal_row] until elimination closes [v] in place or hands [v] off to a
-                 [Rows_constr] on the worklist (gh-ocannl-2690). Dropping it at Stage6a lost the
-                 revisit for any total still open there (a [Concat] counter, a deferred or
-                 [At_least_dim]/param [Affine] part, a pending refuted-GLB flank, or an
+                 [Rows_constr] on the worklist (gh-ocannl-2690, gh-ocannl-2858). Dropping it at
+                 Stage6a lost the revisit for any total still open there (a [Concat] counter, a
+                 deferred or [At_least_dim]/param [Affine] part, a pending refuted-GLB flank, or an
                  underdetermined divisor list) and dropped [is_param] propagation onto dims exposed
                  by a closing [Row_eq]. Ordering [keep_terminal] before [ineqs] (reversed by
                  [solve_inequalities]) lets a closing [Row_eq] run first on the next pass so
                  [Terminal_row] then hits the [Broadcastable] arm and drops cleanly; dropping when
                  [v] already solved in place avoids a false fixpoint leaving a solved [Terminal_row]
-                 pending; dropping on a [Rows_constr] handoff avoids duplicating that [Rows_constr]
-                 each pass. *)
+                 pending; dropping unconditionally on [Handed_off] avoids duplicating [Rows_constr]
+                 every pass (from [close_row_terminal]'s empty-flank call, only Stage 7 arms hand
+                 off, and keeping [Terminal_row] on a handoff at any stage would livelock;
+                 [update_row_is_param] already marked [v] on entry). *)
               let solved_r1 = subst_row env r1 in
               let newly_exposed = solved_r1.beg_dims @ solved_r1.dims in
               let env =
@@ -7039,10 +7043,8 @@ let%track5_sexp close_row_terminal ~deferred_dims ~(stage : stage) ~is_param ori
               in
               let keep_terminal =
                 match outcome with
-                | Closed_in_place -> []
-                | Handed_off _ when is_stage7 stage -> []
-                | Handed_off v' | Deferred v' ->
-                    [ Terminal_row (is_param, row_of_var v' prov, origin) ]
+                | Closed_in_place | Handed_off -> []
+                | Deferred v' -> [ Terminal_row (is_param, row_of_var v' prov, origin) ]
               in
               Env_result.make (keep_terminal @ solved_term_dims @ term_dims () @ ineqs) env)
       | Some (Solved_row _) -> assert false

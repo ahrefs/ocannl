@@ -835,7 +835,10 @@ files.
   (gh-ocannl-2690): dropping it at `Stage6a` lost totals that stay open there (concat counters,
   deferred/`At_least_dim`/param affine parts, underdetermined divisors) and skipped `is_param`
   propagation onto dims exposed by a closing `Row_eq`, while keeping it across an in-place close
-  or a `Rows_constr` handoff hits a false fixpoint or duplicates `Rows_constr` every pass.
+  or a `Rows_constr` handoff hits a false fixpoint or duplicates `Rows_constr` every pass
+  (gh-ocannl-2858: `Handed_off` drops `Terminal_row` unconditionally; from `close_row_terminal`'s
+  empty-flank call, only Stage 7 arms hand off, and keeping `Terminal_row` on a handoff at any
+  stage would livelock).
   `eliminate_row_constraint` substitutes its constraint at entry so a stored `Strided_var` whose
   composite part solved outside that arm reduces instead of falling into the open-counter guess
   (`test/operations/row_close_terminal_env.ml`).
@@ -1284,7 +1287,11 @@ files.
   do not mention the variable -- it summed a stored `Concat` of solved parts and collapsed
   windows -- which is why written entries stay pending until an unrelated visit leaves them
   unchanged. A `Total_elems` row no longer does: a solution reaching no divisor is no change, where
-  it used to re-emit and stay pending, rows times solutions (gh-ocannl-1977).
+  it used to re-emit and stay pending, rows times solutions (gh-ocannl-1977). When a dimension
+  solution does change a divisor or a `Strided_var` counter (`s_dim_one_in_bounds_constr`), the
+  re-emission is required (gh-ocannl-2858): at Stage 7 `process_shape_row` drops `Shape_row`
+  (`keep = []`) on a row whose stored total cannot eliminate yet, so without re-emission a late
+  divisor or counter solution leaves the open row unresolved (`row_reapply_emission_order`).
   Verify a change here with `OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK=true` over the shape tests (it
   fails on the first solution whose indexed visit differs from the whole map's), and
   `test/operations/shape_substitution_chains` for the chains. Under it `scheme_payoff` runs one
