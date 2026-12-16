@@ -85,6 +85,7 @@ let full =
     fill_threads = Some 256;
     fill_chains = Some 8;
     transaction_rate = Some 2e11;
+    device_wavefronts = [ Some 32 ];
     workgroup_bytes_per_multiprocessor = Some 131072;
     staged_copy_rate = Some 1e12;
     staged_idle_rate = Some 1e12;
@@ -172,6 +173,7 @@ let toggles : (string * (BI.hardware_limits -> BI.hardware_limits)) list =
     ("fill_threads", fun l -> { l with fill_threads = Some 1 });
     ("fill_chains", fun l -> { l with fill_chains = Some 1 });
     ("transaction_rate", fun l -> { l with transaction_rate = Some 1. });
+    ("device_wavefronts", fun l -> { l with device_wavefronts = [ Some 64 ] });
     ( "workgroup_bytes_per_multiprocessor",
       fun l -> { l with workgroup_bytes_per_multiprocessor = Some 1 } );
     ("staged_copy_rate", fun l -> { l with staged_copy_rate = Some 1. });
@@ -277,6 +279,7 @@ let () =
          "cache_bandwidth";
          "cache_capacity_bytes";
          "device_gather_rate";
+         "device_wavefronts";
          "dram_bandwidth";
          "fill_chains";
          "fill_lane_width";
@@ -350,6 +353,7 @@ let presets =
         fill_threads = Some 128;
         fill_chains = Some 8;
         transaction_rate = Some 2e11;
+        device_wavefronts = [ Some 32 ];
         workgroup_bytes_per_multiprocessor = Some 65536;
         staged_copy_rate = Some 1e12;
         staged_idle_rate = Some 1e12;
@@ -379,6 +383,7 @@ let () =
           fill_threads = None;
           fill_chains = None;
           transaction_rate = None;
+          device_wavefronts = [];
           workgroup_bytes_per_multiprocessor = None;
           staged_copy_rate = None;
           staged_idle_rate = None;
