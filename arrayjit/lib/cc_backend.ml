@@ -2133,6 +2133,13 @@ struct
     let opening, closing = Ops.c_convert_precision ~from:Ops.single ~to_:prec in
     PPrint.(string opening ^^ float_result ^^ string closing)
 
+  (* Software-encoded narrow floats store raw bits (and [half] does too where [_Float16] is
+     unavailable), so [-0.0] is non-zero as an integer bit pattern; decode before any C truth test
+     (gh-ocannl-2868). *)
+  let condition_decodes_to_single = function
+    | Ops.Half_prec _ | Ops.Bfloat16_prec _ | Ops.Fp8_prec _ -> true
+    | _ -> false
+
   let ternop_syntax prec op v1 v2 v3 =
     match (prec, op) with
     (* gh-ocannl-516: at fp16 compute precision the FMA goes through the shared macro, so the scalar
@@ -2146,6 +2153,23 @@ struct
           ^^ string ","
           ^^ ifflat (space ^^ v3) (nest 2 (break 1 ^^ v3))
           ^^ string ")")
+    | (Ops.Bfloat16_prec _ | Ops.Half_prec _ | Ops.Fp8_prec _), Ops.Where ->
+        (* [C_syntax] decodes [v1] at the condition's own precision when needed, and [v2]/[v3]
+           already hold [prec]'s storage type, so select them directly without a float round-trip.
+           Cast the ternary back to [typ_of_prec prec] so C's integer promotions on [unsigned
+           short]/[unsigned char]/emulated [HALF_T] do not widen its type to [int]
+           (gh-ocannl-2868). *)
+        let open PPrint in
+        let op_prefix, op_infix1, op_infix2, op_suffix = Ops.ternop_c_syntax Ops.single op in
+        let selected =
+          group
+            (string op_prefix ^^ v1 ^^ string op_infix1
+            ^^ ifflat (space ^^ v2) (nest 2 (break 1 ^^ v2))
+            ^^ string op_infix2
+            ^^ ifflat (space ^^ v3) (nest 2 (break 1 ^^ v3))
+            ^^ string op_suffix)
+        in
+        group (parens (string ("(" ^ typ_of_prec prec ^ ")") ^^ selected))
     | _ -> (
         match prec with
         | Ops.Bfloat16_prec _ ->

@@ -512,6 +512,11 @@ struct
 
   let convert_precision = Dialect.convert_precision ~typ_of_prec
 
+  (* [__nv_fp8_e5m2] and [__hip_fp8_e5m2] define multiple implicit conversions and no [operator
+     bool], so testing one directly in [?:] or [if] is ambiguous in C++; decode it to [float] first
+     (gh-ocannl-2868). *)
+  let condition_decodes_to_single = function Ops.Fp8_prec _ -> true | _ -> false
+
   let vec_typ_of_prec ~length prec =
     match (prec, length) with
     | Ops.Single_prec _, 4 -> "float4_t"
@@ -925,6 +930,14 @@ struct
     let open PPrint in
     let func fn v1 v2 v3 = group (string fn ^^ parens (separate comma [ v1; v2; v3 ])) in
     match (v, prec) with
+    | Ops.Where, _ ->
+        (* The whole ternary must be parenthesized, not just the condition: C's [?:] binds looser
+           than the surrounding arithmetic, so for an expression like [where(c,a,b) + 1] the
+           trailing [+ 1] would otherwise be absorbed into the else-branch, silently dropping it
+           from the then-branch (see the CUDA backend, task-04f97340). [C_syntax] already decodes an
+           fp8 condition to [float], and both arms already carry [prec]'s type (including
+           [__nv_fp8_e5m2]/[__hip_fp8_e5m2]). *)
+        fun v1 v2 v3 -> group (parens (parens v1 ^^ string " ? " ^^ v2 ^^ string " : " ^^ v3))
     | _, Ops.Fp8_prec _ ->
         (* __hip_fp8_e5m2 defines no arithmetic operators, and its implicit conversion operators
            (float, double, int, char, ... in amd_hip_fp8.h) make the built-in operators ambiguous,
@@ -932,12 +945,6 @@ struct
         fun v1 v2 v3 ->
           let fl v = string "(float)" ^^ parens v in
           fp8_from_float (ternop_syntax Ops.single v (fl v1) (fl v2) (fl v3))
-    | Ops.Where, _ ->
-        (* The whole ternary must be parenthesized, not just the condition: C's [?:] binds looser
-           than the surrounding arithmetic, so for an expression like [where(c,a,b) + 1] the
-           trailing [+ 1] would otherwise be absorbed into the else-branch, silently dropping it
-           from the then-branch (see the CUDA backend, task-04f97340). *)
-        fun v1 v2 v3 -> group (parens (parens v1 ^^ string " ? " ^^ v2 ^^ string " : " ^^ v3))
     | FMA, Ops.Half_prec _ -> func "__hfma"
     (* [__hip_bfloat16] has implicit conversion operators to float, __bf16, int, char, ... , so a
        plain [fma] call on bfloat16 operands is ambiguous under hiprtc: its float, double and

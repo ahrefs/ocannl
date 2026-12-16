@@ -47,11 +47,15 @@ let ulp prec = 2. **. Float.of_int (1 - Ops.significand_bits prec)
 let excess prec = 3. /. 8. *. ulp prec
 let leaf ~prec l v = NTDSL.init ~l ~prec ~o:[ 1 ] ~f:(fun _ -> v) ()
 
-let forward y ~out_prec =
+let forward_values y ~out_prec =
   Tn.update_prec y.Tensor.value out_prec;
   Train.set_materialized y.Tensor.value;
   let ctx = Train.forward_once (Context.auto ()) y in
-  ((Context.get_values ctx y.Tensor.value).(0), ctx)
+  (Context.get_values ctx y.Tensor.value, ctx)
+
+let forward y ~out_prec =
+  let values, ctx = forward_values y ~out_prec in
+  (values.(0), ctx)
 
 let backend = Context.backend_name (Context.auto ())
 let every_backend = Verdict.leg ~when_:true ~on:backend ()
@@ -212,36 +216,68 @@ let read_in_f32_slot t =
   let%op y = t *. one in
   forward y ~out_prec:Ops.single
 
-(* A truth is any non-zero value: a mask of [0.5] selects the f32 arm. The virtual form computes the
-   selection as the materialized store does, so the two agree under every policy; the value is
-   claimed where the backend computes the format wider, the placement-dependent case. At storage
-   width, cc's bf16 and fp8 ternary decodes the condition as a narrow bit pattern too, a [0.5] to
-   zero, in either placement alike. *)
-let fractional_mask prec ~wider =
+(* A truth is any non-zero value: an f32 mask of [0.5] selects the f32 arm under every
+   narrow-compute policy, in either placement (gh-ocannl-2868). *)
+let fractional_mask prec =
   let name = Ops.prec_string prec ^ " selection under a fractional mask" in
   let e = excess prec in
-  let node () =
-    selection_of ~prec ~mask:(leaf ~prec:Ops.single "m" 0.5)
-      ~then_:(leaf ~prec:Ops.single "v" (1. +. e))
-      ~else_:(leaf ~prec "z" 0.)
+  in_slots name ~prec ~wider:false ~rounded:1. ~unrounded:(1. +. e) ~node:(fun () ->
+      selection_of ~prec ~mask:(leaf ~prec:Ops.single "m" 0.5)
+        ~then_:(leaf ~prec:Ops.single "v" (1. +. e))
+        ~else_:(leaf ~prec "z" 0.))
+
+(* gh-ocannl-2868: a condition of the node's own narrow precision tests at that precision, so
+   fractional values select the then-arm and [-0.0] selects the else-arm even where storage bits are
+   an unsigned integer (where [-0.0] has a non-zero sign bit). Discriminating arms distinguish every
+   cell and stay exact in half, bfloat16 and fp8. *)
+let narrow_condition prec =
+  let p_name = Ops.prec_string prec in
+  let name = p_name ^ " selection under a " ^ p_name ^ " condition" in
+  let masks = [| ("0.5", 0.5); ("0", 0.); ("-0.0", -0.); ("1", 1.) |] in
+  let then_vals = [| 1.; 2.; 3.; 4. |] and else_vals = [| 5.; 6.; 7.; 8. |] in
+  let expected =
+    Array.mapi masks ~f:(fun i (_, m) -> if Float.(m <> 0.) then then_vals.(i) else else_vals.(i))
   in
-  in_slots
-    ~leg:(Verdict.leg ~when_:wider ~on:backend ())
-    name ~prec ~wider:false ~rounded:1. ~unrounded:(1. +. e) ~node;
-  let run form =
-    Tensor.unsafe_reinitialize ();
-    let t = node () in
-    place form t;
-    let v, ctx = read_in_f32_slot t in
-    Stdio.eprintf "%s, %s twin: reads %h (not part of the golden)\n" name
-      (match form with Virtual -> "virtual" | Materialized -> "materialized")
-      v;
-    (placed ~label:name ctx t form, v)
+  let cells l a =
+    let t = NTDSL.init ~l ~prec ~o:[ Array.length a ] ~f:(fun idcs -> a.(idcs.(0))) () in
+    Train.set_materialized t.Tensor.value;
+    t
   in
-  let placed_m, materialized = run Materialized and placed_v, virtual_ = run Virtual in
-  pf "%s, read in an f32 slot: both twins placed as asked" name (placed_m && placed_v);
-  pf "%s, read in an f32 slot: the virtual twin equals the materialized one" name
-    Float.(virtual_ = materialized)
+  let slots =
+    [
+      ( "read in an f32 slot",
+        fun t ->
+          let ones = NTDSL.init ~l:"ones" ~prec:Ops.single ~o:[ 4 ] ~f:(fun _ -> 1.) () in
+          let%op y = t *. ones in
+          forward_values y ~out_prec:Ops.single );
+      ( "read in a slot of its own precision",
+        fun t ->
+          let ones = NTDSL.init ~l:"ones" ~prec ~o:[ 4 ] ~f:(fun _ -> 1.) () in
+          let%op y = t *. ones in
+          forward_values y ~out_prec:prec );
+    ]
+  in
+  List.iter slots ~f:(fun (slot_name, read) ->
+      List.iter forms ~f:(fun (where, form) ->
+          let label = Printf.sprintf "%s, %s, %s" name slot_name where in
+          Tensor.unsafe_reinitialize ();
+          let t =
+            selection_of ~prec
+              ~mask:(cells "m" (Array.map masks ~f:snd))
+              ~then_:(cells "t" then_vals) ~else_:(cells "e" else_vals)
+          in
+          place form t;
+          let got, ctx = read t in
+          Array.iteri masks ~f:(fun i (m_label, _) ->
+              Stdio.eprintf "%s (%s): reads %h, predicted %h (not part of the golden)\n" label
+                m_label got.(i) expected.(i));
+          pf "%s: placed as asked" label (placed ~label ctx t form);
+          let rows =
+            Array.to_list
+              (Array.mapi masks ~f:(fun i (m_label, _) -> (m_label, got.(i), expected.(i))))
+          in
+          p_all (label ^ ": matches host values for 0.5, 0, -0.0 and 1") rows
+            ~f:(fun (_, g, want) -> Float.(g = want))))
 
 (* An arm reading virtual arithmetic of the node's own precision is still a read. Whichever arm is
    selected, the selection rounds: the f32 load's excess, and the virtual sum's, which the sum holds
@@ -292,7 +328,8 @@ let contract prec =
   reduction prec ~accum_wider;
   selection prec;
   masked_sum prec;
-  fractional_mask prec ~wider;
+  fractional_mask prec;
+  narrow_condition prec;
   selection_over_virtual_arithmetic prec;
   f64_arm prec ~caps
 

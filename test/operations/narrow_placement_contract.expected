@@ -62,8 +62,14 @@ half selection under a fractional mask, read in a slot of its own precision, mat
 half selection under a fractional mask, read in a slot of its own precision, materialized: gives what the precisions predict: true
 half selection under a fractional mask, read in a slot of its own precision, virtual: placed as asked: true
 half selection under a fractional mask, read in a slot of its own precision, virtual: gives what the precisions predict: true
-half selection under a fractional mask, read in an f32 slot: both twins placed as asked: true
-half selection under a fractional mask, read in an f32 slot: the virtual twin equals the materialized one: true
+half selection under a half condition, read in an f32 slot, materialized: placed as asked: true
+half selection under a half condition, read in an f32 slot, materialized: matches host values for 0.5, 0, -0.0 and 1: true
+half selection under a half condition, read in an f32 slot, virtual: placed as asked: true
+half selection under a half condition, read in an f32 slot, virtual: matches host values for 0.5, 0, -0.0 and 1: true
+half selection under a half condition, read in a slot of its own precision, materialized: placed as asked: true
+half selection under a half condition, read in a slot of its own precision, materialized: matches host values for 0.5, 0, -0.0 and 1: true
+half selection under a half condition, read in a slot of its own precision, virtual: placed as asked: true
+half selection under a half condition, read in a slot of its own precision, virtual: matches host values for 0.5, 0, -0.0 and 1: true
 half selection of the f32 arm over virtual arithmetic, read in an f32 slot, materialized: placed as asked: true
 half selection of the f32 arm over virtual arithmetic, read in an f32 slot, materialized: gives what the precisions predict: true
 half selection of the f32 arm over virtual arithmetic, read in an f32 slot, virtual: placed as asked: true
@@ -140,8 +146,14 @@ bfloat16 selection under a fractional mask, read in a slot of its own precision,
 bfloat16 selection under a fractional mask, read in a slot of its own precision, materialized: gives what the precisions predict: true
 bfloat16 selection under a fractional mask, read in a slot of its own precision, virtual: placed as asked: true
 bfloat16 selection under a fractional mask, read in a slot of its own precision, virtual: gives what the precisions predict: true
-bfloat16 selection under a fractional mask, read in an f32 slot: both twins placed as asked: true
-bfloat16 selection under a fractional mask, read in an f32 slot: the virtual twin equals the materialized one: true
+bfloat16 selection under a bfloat16 condition, read in an f32 slot, materialized: placed as asked: true
+bfloat16 selection under a bfloat16 condition, read in an f32 slot, materialized: matches host values for 0.5, 0, -0.0 and 1: true
+bfloat16 selection under a bfloat16 condition, read in an f32 slot, virtual: placed as asked: true
+bfloat16 selection under a bfloat16 condition, read in an f32 slot, virtual: matches host values for 0.5, 0, -0.0 and 1: true
+bfloat16 selection under a bfloat16 condition, read in a slot of its own precision, materialized: placed as asked: true
+bfloat16 selection under a bfloat16 condition, read in a slot of its own precision, materialized: matches host values for 0.5, 0, -0.0 and 1: true
+bfloat16 selection under a bfloat16 condition, read in a slot of its own precision, virtual: placed as asked: true
+bfloat16 selection under a bfloat16 condition, read in a slot of its own precision, virtual: matches host values for 0.5, 0, -0.0 and 1: true
 bfloat16 selection of the f32 arm over virtual arithmetic, read in an f32 slot, materialized: placed as asked: true
 bfloat16 selection of the f32 arm over virtual arithmetic, read in an f32 slot, materialized: gives what the precisions predict: true
 bfloat16 selection of the f32 arm over virtual arithmetic, read in an f32 slot, virtual: placed as asked: true
@@ -218,8 +230,14 @@ fp8 selection under a fractional mask, read in a slot of its own precision, mate
 fp8 selection under a fractional mask, read in a slot of its own precision, materialized: gives what the precisions predict: true
 fp8 selection under a fractional mask, read in a slot of its own precision, virtual: placed as asked: true
 fp8 selection under a fractional mask, read in a slot of its own precision, virtual: gives what the precisions predict: true
-fp8 selection under a fractional mask, read in an f32 slot: both twins placed as asked: true
-fp8 selection under a fractional mask, read in an f32 slot: the virtual twin equals the materialized one: true
+fp8 selection under a fp8 condition, read in an f32 slot, materialized: placed as asked: true
+fp8 selection under a fp8 condition, read in an f32 slot, materialized: matches host values for 0.5, 0, -0.0 and 1: true
+fp8 selection under a fp8 condition, read in an f32 slot, virtual: placed as asked: true
+fp8 selection under a fp8 condition, read in an f32 slot, virtual: matches host values for 0.5, 0, -0.0 and 1: true
+fp8 selection under a fp8 condition, read in a slot of its own precision, materialized: placed as asked: true
+fp8 selection under a fp8 condition, read in a slot of its own precision, materialized: matches host values for 0.5, 0, -0.0 and 1: true
+fp8 selection under a fp8 condition, read in a slot of its own precision, virtual: placed as asked: true
+fp8 selection under a fp8 condition, read in a slot of its own precision, virtual: matches host values for 0.5, 0, -0.0 and 1: true
 fp8 selection of the f32 arm over virtual arithmetic, read in an f32 slot, materialized: placed as asked: true
 fp8 selection of the f32 arm over virtual arithmetic, read in an f32 slot, materialized: gives what the precisions predict: true
 fp8 selection of the f32 arm over virtual arithmetic, read in an f32 slot, virtual: placed as asked: true
@@ -296,8 +314,14 @@ half selection under a fractional mask, read in a slot of its own precision, mat
 half selection under a fractional mask, read in a slot of its own precision, materialized: gives what the precisions predict: true
 half selection under a fractional mask, read in a slot of its own precision, virtual: placed as asked: true
 half selection under a fractional mask, read in a slot of its own precision, virtual: gives what the precisions predict: true
-half selection under a fractional mask, read in an f32 slot: both twins placed as asked: true
-half selection under a fractional mask, read in an f32 slot: the virtual twin equals the materialized one: true
+half selection under a half condition, read in an f32 slot, materialized: placed as asked: true
+half selection under a half condition, read in an f32 slot, materialized: matches host values for 0.5, 0, -0.0 and 1: true
+half selection under a half condition, read in an f32 slot, virtual: placed as asked: true
+half selection under a half condition, read in an f32 slot, virtual: matches host values for 0.5, 0, -0.0 and 1: true
+half selection under a half condition, read in a slot of its own precision, materialized: placed as asked: true
+half selection under a half condition, read in a slot of its own precision, materialized: matches host values for 0.5, 0, -0.0 and 1: true
+half selection under a half condition, read in a slot of its own precision, virtual: placed as asked: true
+half selection under a half condition, read in a slot of its own precision, virtual: matches host values for 0.5, 0, -0.0 and 1: true
 half selection of the f32 arm over virtual arithmetic, read in an f32 slot, materialized: placed as asked: true
 half selection of the f32 arm over virtual arithmetic, read in an f32 slot, materialized: gives what the precisions predict: true
 half selection of the f32 arm over virtual arithmetic, read in an f32 slot, virtual: placed as asked: true
@@ -374,8 +398,14 @@ bfloat16 selection under a fractional mask, read in a slot of its own precision,
 bfloat16 selection under a fractional mask, read in a slot of its own precision, materialized: gives what the precisions predict: true
 bfloat16 selection under a fractional mask, read in a slot of its own precision, virtual: placed as asked: true
 bfloat16 selection under a fractional mask, read in a slot of its own precision, virtual: gives what the precisions predict: true
-bfloat16 selection under a fractional mask, read in an f32 slot: both twins placed as asked: true
-bfloat16 selection under a fractional mask, read in an f32 slot: the virtual twin equals the materialized one: true
+bfloat16 selection under a bfloat16 condition, read in an f32 slot, materialized: placed as asked: true
+bfloat16 selection under a bfloat16 condition, read in an f32 slot, materialized: matches host values for 0.5, 0, -0.0 and 1: true
+bfloat16 selection under a bfloat16 condition, read in an f32 slot, virtual: placed as asked: true
+bfloat16 selection under a bfloat16 condition, read in an f32 slot, virtual: matches host values for 0.5, 0, -0.0 and 1: true
+bfloat16 selection under a bfloat16 condition, read in a slot of its own precision, materialized: placed as asked: true
+bfloat16 selection under a bfloat16 condition, read in a slot of its own precision, materialized: matches host values for 0.5, 0, -0.0 and 1: true
+bfloat16 selection under a bfloat16 condition, read in a slot of its own precision, virtual: placed as asked: true
+bfloat16 selection under a bfloat16 condition, read in a slot of its own precision, virtual: matches host values for 0.5, 0, -0.0 and 1: true
 bfloat16 selection of the f32 arm over virtual arithmetic, read in an f32 slot, materialized: placed as asked: true
 bfloat16 selection of the f32 arm over virtual arithmetic, read in an f32 slot, materialized: gives what the precisions predict: true
 bfloat16 selection of the f32 arm over virtual arithmetic, read in an f32 slot, virtual: placed as asked: true
@@ -452,8 +482,14 @@ fp8 selection under a fractional mask, read in a slot of its own precision, mate
 fp8 selection under a fractional mask, read in a slot of its own precision, materialized: gives what the precisions predict: true
 fp8 selection under a fractional mask, read in a slot of its own precision, virtual: placed as asked: true
 fp8 selection under a fractional mask, read in a slot of its own precision, virtual: gives what the precisions predict: true
-fp8 selection under a fractional mask, read in an f32 slot: both twins placed as asked: true
-fp8 selection under a fractional mask, read in an f32 slot: the virtual twin equals the materialized one: true
+fp8 selection under a fp8 condition, read in an f32 slot, materialized: placed as asked: true
+fp8 selection under a fp8 condition, read in an f32 slot, materialized: matches host values for 0.5, 0, -0.0 and 1: true
+fp8 selection under a fp8 condition, read in an f32 slot, virtual: placed as asked: true
+fp8 selection under a fp8 condition, read in an f32 slot, virtual: matches host values for 0.5, 0, -0.0 and 1: true
+fp8 selection under a fp8 condition, read in a slot of its own precision, materialized: placed as asked: true
+fp8 selection under a fp8 condition, read in a slot of its own precision, materialized: matches host values for 0.5, 0, -0.0 and 1: true
+fp8 selection under a fp8 condition, read in a slot of its own precision, virtual: placed as asked: true
+fp8 selection under a fp8 condition, read in a slot of its own precision, virtual: matches host values for 0.5, 0, -0.0 and 1: true
 fp8 selection of the f32 arm over virtual arithmetic, read in an f32 slot, materialized: placed as asked: true
 fp8 selection of the f32 arm over virtual arithmetic, read in an f32 slot, materialized: gives what the precisions predict: true
 fp8 selection of the f32 arm over virtual arithmetic, read in an f32 slot, virtual: placed as asked: true
@@ -530,8 +566,14 @@ half selection under a fractional mask, read in a slot of its own precision, mat
 half selection under a fractional mask, read in a slot of its own precision, materialized: gives what the precisions predict: true
 half selection under a fractional mask, read in a slot of its own precision, virtual: placed as asked: true
 half selection under a fractional mask, read in a slot of its own precision, virtual: gives what the precisions predict: true
-half selection under a fractional mask, read in an f32 slot: both twins placed as asked: true
-half selection under a fractional mask, read in an f32 slot: the virtual twin equals the materialized one: true
+half selection under a half condition, read in an f32 slot, materialized: placed as asked: true
+half selection under a half condition, read in an f32 slot, materialized: matches host values for 0.5, 0, -0.0 and 1: true
+half selection under a half condition, read in an f32 slot, virtual: placed as asked: true
+half selection under a half condition, read in an f32 slot, virtual: matches host values for 0.5, 0, -0.0 and 1: true
+half selection under a half condition, read in a slot of its own precision, materialized: placed as asked: true
+half selection under a half condition, read in a slot of its own precision, materialized: matches host values for 0.5, 0, -0.0 and 1: true
+half selection under a half condition, read in a slot of its own precision, virtual: placed as asked: true
+half selection under a half condition, read in a slot of its own precision, virtual: matches host values for 0.5, 0, -0.0 and 1: true
 half selection of the f32 arm over virtual arithmetic, read in an f32 slot, materialized: placed as asked: true
 half selection of the f32 arm over virtual arithmetic, read in an f32 slot, materialized: gives what the precisions predict: true
 half selection of the f32 arm over virtual arithmetic, read in an f32 slot, virtual: placed as asked: true

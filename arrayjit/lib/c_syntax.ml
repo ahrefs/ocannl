@@ -2579,6 +2579,7 @@ struct
     group (string op_prefix ^^ v ^^ string op_suffix)
 
   let convert_precision = Ops.c_convert_precision
+  let condition_decodes_to_single _ = false
 
   (* Compute where you store. The backends that override this are the ones without native narrow
      arithmetic; see the signature. *)
@@ -4585,6 +4586,18 @@ module C_syntax (B : C_syntax_config) = struct
     let prefix, suffix = B.convert_precision ~from:pow_prec ~to_:prec in
     group (string prefix ^^ call ^^ string suffix)
 
+  let convert_doc ~from ~to_ doc =
+    let pre, post = B.convert_precision ~from ~to_ in
+    PPrint.(string pre ^^ doc ^^ string post)
+
+  (* gh-ocannl-2868: decode a scalar condition whose compute precision is not directly testable in
+     the dialect's truth contexts ([?:], [if], [!]) -- e.g., cc's software-encoded narrow floats
+     (where [-0.0] carries a non-zero sign bit) or CUDA/HIP's fp8 struct (ambiguous conversion to
+     [bool]). *)
+  let condition_doc ~cond_prec doc =
+    if B.condition_decodes_to_single cond_prec then convert_doc ~from:cond_prec ~to_:Ops.single doc
+    else doc
+
   (* gh-ocannl-1622: blending needs a spelling at the compute precision and permission to evaluate
      every arm. Both the expression and the scope-order oracle use this decision. *)
   let blend_for ~serial_loop_kernel prec ~cond ~arms =
@@ -4707,6 +4720,7 @@ module C_syntax (B : C_syntax_config) = struct
               capture_reads (fun () -> operand ps.(0) v1)
           | _ -> (operand ps.(0) v1, [])
         in
+        let e1 = match op with Ops.Where -> condition_doc ~cond_prec:ps.(0) e1 | _ -> e1 in
         let d2, e2 = operand ps.(1) v2 in
         let d3, e3 = operand ps.(2) v3 in
         (* gh-ocannl-2145: a short-circuiting select's arm definitions run under its condition; a
@@ -4773,10 +4787,6 @@ module C_syntax (B : C_syntax_config) = struct
      precision is computed in -- C's [double], what cc's [sin()] and [fmin()] compute in, where the
      backend has it; [single] on Metal. *)
   let int_math_prec = if B.supports_f64 then Ops.double else Ops.single
-
-  let convert_doc ~from ~to_ doc =
-    let pre, post = B.convert_precision ~from ~to_ in
-    PPrint.(string pre ^^ doc ^^ string post)
 
   (* gh-ocannl-1785: an operator at an integer compute precision [p]. The expression is typed
      [int_math_prec] exactly when {!Low_level.float_valued} says the value is float-valued, and is
@@ -4866,14 +4876,15 @@ module C_syntax (B : C_syntax_config) = struct
                     integer_op ~operand ~capture_reads v1_prec v1
                   else operand v1_prec v1)
             in
+            let unconverted = Ops.is_integer v1_prec && is_op v1 && fv v1 in
+            let e1 = if unconverted then e1 else condition_doc ~cond_prec:v1_prec e1 in
             let arms_prec, render = if fv v2 || fv v3 then (f, widen) else (p, sub) in
             let d2, e2 = render v2 in
             let d3, e3 = render v3 in
             (* A select at an integer precision short-circuits (gh-ocannl-2145). *)
             ( d1
-              @ guard_arms
-                  ~unconverted:(Ops.is_integer v1_prec && is_op v1 && fv v1)
-                  ~cond:{ doc = e1; reads = r1 } ~cond_prec:v1_prec ~v1 ~cond_defs:d1 d2 d3,
+              @ guard_arms ~unconverted ~cond:{ doc = e1; reads = r1 } ~cond_prec:v1_prec ~v1
+                  ~cond_defs:d1 d2 d3,
               ternop_expr ~blend:false arms_prec op ~v1 ~v2 ~v3 e1 e2 e3 )
         | Follows_operands, _ when fv v1 || fv v2 || fv v3 ->
             let d1, e1 = widen v1 in
@@ -7480,12 +7491,14 @@ module C_syntax (B : C_syntax_config) = struct
             (controlled_accumulation_targets ctx) body
           else ([], false)
         in
+        let cond_prec = comp_prec cprec in
         let (local_defs, cond_doc), _ =
           (with_volatile_accumulation_reads ctx)
             ~scope_ids:controlled_scopes
             ((not (List.is_empty controlled_scopes)) || controls_rmw)
-            (fun () -> (pp_scalar ctx) (comp_prec cprec) c)
+            (fun () -> (pp_scalar ctx) cond_prec c)
         in
+        let cond_doc = condition_doc ~cond_prec cond_doc in
         let local_defs =
           pp_local_defs ctx
             ~check:(Some (Low_level.If { cond = (c, cprec); body }), [ (comp_prec cprec, c) ])
@@ -9339,6 +9352,7 @@ module C_syntax (B : C_syntax_config) = struct
               let _cond_defs, cond_c =
                 without_render_census ctx (fun () -> (pp_scalar ctx) v1_prec v1)
               in
+              let cond_c = condition_doc ~cond_prec:v1_prec cond_c in
               (* Conditions reaching a Where here are pure index/value comparisons (range guards,
                  in_range) with no Local_scope, so [_cond_defs] is empty. Even if a future condition
                  inlined a Local_scope, dropping the redundant re-definition is safe: the local is

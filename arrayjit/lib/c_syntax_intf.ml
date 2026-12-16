@@ -525,6 +525,13 @@ module type C_syntax_config = sig
     val unop_syntax : Ops.prec -> Ops.unop -> PPrint.document -> PPrint.document
     val vec_unop_syntax : Ops.prec -> Ops.vec_unop -> PPrint.document -> PPrint.document
     val convert_precision : from:Ops.prec -> to_:Ops.prec -> string * string
+
+    val condition_decodes_to_single : Ops.prec -> bool
+    (** Whether a scalar condition at this compute precision cannot be tested directly in the
+        dialect's truth contexts ([?:], [if], [!]) and must first be decoded to {!Ops.single} via
+        {!convert_precision}: e.g., cc's software-encoded narrow floats (where [-0.0] is a non-zero
+        bit pattern) and CUDA/HIP's fp8 struct (ambiguous implicit conversions to [bool]).
+        {!C_syntax.Pure_C_config} defaults to [false] (gh-ocannl-2868). *)
   end
 
   include Operators
