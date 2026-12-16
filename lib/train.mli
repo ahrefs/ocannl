@@ -43,7 +43,10 @@ val run : Context.t -> Context.routine -> unit
 
 val set_materialized : Ir.Tnode.t -> unit
 (** Declares the node materialized: device-resident, persisting across routine runs and readable on
-    demand via the context. *)
+    demand via the context. On a backend whose compute or accumulator precision is wider than a
+    narrow float node's storage precision, materializing the node rounds its stored value and can
+    change a narrow model's results (see
+    [docs/precision_inference.md#storage-compute-and-placement]). *)
 
 val set_virtual : Ir.Tnode.t -> unit
 (** Declares the node virtual: recomputed at every read site, never stored. *)

@@ -57,9 +57,11 @@ So where a backend computes wider than a node stores, a virtual narrow node with
 
 The two values come from the same program, and both are correct under this contract. This is the narrow-float counterpart of C's excess precision, as an analogy only: what is promised here is the table above. Particular inputs may still agree, and where they differ no bound on the difference is promised: a rounding can overflow, and later operations can amplify what it would have removed.
 
+This placement dependence is a deliberate decision, not an omission: rounding every virtual narrow node at its storage boundary was considered and rejected ([ahrefs/ocannl#2849](https://github.com/ahrefs/ocannl/issues/2849), confirming [gh-ocannl-1965](https://github.com/ahrefs/ocannl/issues/1965)). In gh-ocannl-1965's measurements on `cc`, neither placement was consistently more accurate against f32, whereas storage-width compute cost bf16 about 3x on `mlp_wide` and gave up the vectorized f32 renderings. Forcing a storage-boundary rounding on every virtual node would also change narrow models' values on wide-compute backends.
+
 Consequences to plan for, all of them only where compute or accumulator precision is wider than storage:
 
-- Anything that changes a node's placement can move a narrow model's results. That covers `Train.set_materialized`, `Context.decide_materialized`, the `virtualize_*` limits, and materializing a node in order to inspect it.
+- Anything that changes a node's placement can move a narrow model's results. That covers `Train.set_materialized`, `Context.decide_materialized`, `memory_budget`, the `virtualize_*` limits, and materializing a node in order to inspect it.
 - `Train.tune_placements` chooses among placements by timing, so the arm that wins decides the values, and a flip accepted by `tune_inline_flips` does too. The `reproducible` profile keeps `tune_inline_flips` at 0 for this reason, and does not search.
 
 To decide a value yourself:
