@@ -3,6 +3,7 @@ precondition: tf32_matmuls separates Schedule_cache.numerics_tag: true
 precondition: autotune_timing separates Schedule_cache.objective_tag: true
 autotune pre-lookup numerics flip: hook fired and cross-policy replay is declined: true
 autotune pre-lookup numerics flip: fallback search stores no entry under drifted regime: true
+autotune pre-lookup numerics flip under pin dir: hook fired and call fails strictly without searching: true
 autotune pre-search buffer_aliasing flip: hook fired, search timed, and no entry is stored: true
 autotune mid-search A->B->A numerics flip: multiple windows ran and flip/restore fired: true
 autotune mid-search A->B->A numerics flip: stores no mixed-policy schedule entry: true

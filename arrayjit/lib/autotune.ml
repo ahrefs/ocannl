@@ -9236,16 +9236,25 @@ module Make (D : Driver) = struct
             raise_pre_search ~base:(census ()) (Outcome.Classified classified)
         | Some _ | None -> ()
       in
+      let refuse_drifted_replay detail =
+        regime_drifted := true;
+        logf "cache replay declined: %s (gh-ocannl-2875)" detail;
+        cache_replay_refusal :=
+          Some
+            {
+              Outcome.phase = Outcome.Backend_codegen;
+              cause = Outcome.Illegal_schedule { check = "Autotune.cache_replay_regime"; detail };
+              execution_effect = Outcome.No_device_writes;
+            };
+        refuse_pinned_replay ();
+        None
+      in
       let cached =
         if use_cache && Option.is_none lineage_refusal then
           match Lazy.force replay_entry with
           | Some entry when entry_replayable ~digest:base_digest entry -> (
-              if not (regime_still_current ()) then (
-                regime_drifted := true;
-                logf
-                  "cache replay declined: live codegen or numerics regime drifted from resolved \
-                   regime (gh-ocannl-2875)";
-                None)
+              if not (regime_still_current ()) then
+                refuse_drifted_replay "live codegen or numerics regime drifted from resolved regime"
               else
                 let spec =
                   match entry.SC.segments with
@@ -9282,12 +9291,9 @@ module Make (D : Driver) = struct
                 replay_compiles := !replay_compiles + (D.backend_compiles () - before);
                 match replay_compile with
                 | Ok c when !regime_drifted || not (regime_still_current ()) ->
-                    regime_drifted := true;
-                    logf
-                      "cache replay declined: live codegen or numerics regime drifted during \
-                       replay compile (gh-ocannl-2875)";
                     release_quietly ~what:"a regime-drifted cache replay" c.cctx;
-                    None
+                    refuse_drifted_replay
+                      "live codegen or numerics regime drifted during replay compile"
                 | Ok c when not (shipped_dispatchable ~is_gpu c) ->
                     logf "cache entry replays to an unparallelized routine, re-searching: %s"
                       (spec_label spec);

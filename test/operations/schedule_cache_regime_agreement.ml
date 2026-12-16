@@ -241,6 +241,43 @@ let () =
     "autotune pre-lookup numerics flip: fallback search stores no entry under drifted regime"
     ((not (List.is_empty warm1.windows)) && not (has_schedule_store warm1.ios));
 
+  (* Under [autotune_pin_dir], declining a drifted replay must fail the call strictly rather than
+     falling back to a timing-dependent search. *)
+  let pin1_hook_fired = ref false in
+  let (pin1_identity, pin1_refused, pin1_ios), pin1_record =
+    Test_utils.with_policy (fun _ -> policy_a) @@ fun () ->
+    with_auto_ctx @@ fun ctx ->
+    let id = Option.is_some (Context.timing_identity ctx) in
+    Scripted_search.scripted
+      ~settings:(("autotune_pin_dir", cache_dir) :: initial_settings)
+      ~measure:(fun _ -> 1.0)
+      (fun () ->
+        with_timing_identity_hook
+          (fun () ->
+            pin1_hook_fired := true;
+            Numerics.set_policy policy_b)
+          (fun () ->
+            let refused, ios =
+              SC.recording_cache_io (fun () ->
+                  match
+                    Hooked_autotune.tune ~beam_width:1 ~rounds:1 ~repeats:1 ~cache_dir ctx
+                      comp_matmul_lookup Ir.Indexing.Empty
+                  with
+                  | child, _ ->
+                      Context.release child;
+                      false
+                  | exception exn when not (Ir.Schedule_outcome.must_propagate exn) ->
+                      String.is_substring (Exn.to_string exn) ~substring:"drifted")
+            in
+            (id, refused, ios)))
+  in
+  Cache_plant.unless_unkeyed_or_refused
+    ~identity:(setup1.identity && pin1_identity)
+    (setup1.ios @ pin1_ios)
+    "autotune pre-lookup numerics flip under pin dir: hook fired and call fails strictly without \
+     searching"
+    (!pin1_hook_fired && pin1_refused && List.is_empty pin1_record.windows);
+
   (* --- Leg 2: Autotune.Make pre-search buffer_aliasing flip on intermediate chain --- *)
   Scripted_search.clear_cache_dir cache_dir;
   let cold2_hook_fired = ref false in
