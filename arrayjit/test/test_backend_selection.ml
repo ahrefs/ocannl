@@ -2,13 +2,24 @@
    one process-cached availability probe when the [backend] setting is unset. Only
    [Backend_unavailable] advances to the next candidate; any other failure (broken driver init,
    interrupt, assertion failure) propagates and is never cached. An explicit [backend] setting or
-   [~backend_name] bypasses probing completely. *)
+   [~backend_name] bypasses probing completely.
+
+   In a [cc] batch (no GPU slot held), all checks stay device-free via [Backends.with_backend_probe]
+   and [Cc]; the real-driver unset-backend leg runs only when the batch's configured backend is a
+   GPU, where the test runner holds a GPU slot, health check, and width cap. *)
 
 open Base
 open Verdict.Claims
 module Backends = Context.Backends
 
 let probe_order = [ Backends.Metal; Backends.Cuda; Backends.Hip; Backends.Cc ]
+
+(* Read the batch's configured backend (pinned to [cc] in [arrayjit/test/ocannl_config] unless
+   [OCANNL_BACKEND] overrides it): this runs no probe and touches no GPU driver in a [cc] batch. *)
+let configured_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
+let on_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name configured_name)
+let gpu_leg = Verdict.leg ~when_:on_gpu ~on:configured_name ()
+let configured = Backends.get_backend ~backend_name:configured_name ()
 
 let prefix_up_to target =
   let rec go acc = function
@@ -55,34 +66,50 @@ let check_policy () =
   in
   p "an explicit empty ~backend_name:\"\" is rejected" empty_explicit_ok
 
-let check_real_unset () =
-  (* Both in-repo test configs pin [backend=cc], so state the unset key explicitly. *)
-  Utils.with_stated_config
-    [ ("backend", "") ]
-    (fun () ->
-      let before = Ir.Alloc_census.snapshot () in
-      let picked = Backends.get_backend () in
-      let after = Ir.Alloc_census.snapshot () in
-      p "unset Backends.get_backend () creates no context and allocates no pool"
-        (after.contexts_created = before.contexts_created
-        && after.working_pools_allocated = before.working_pools_allocated
-        && after.constant_pools_allocated = before.constant_pools_allocated);
-      let ctx = Context.auto () in
-      let auto_name = Context.backend_name ctx in
-      let picked_name = Backends.backend_name picked in
-      Context.release ctx;
-      Stdio.eprintf "real unset backend (not part of the golden): get_backend=%s auto=%s\n%!"
-        picked_name auto_name;
-      p "with backend unset, get_backend () and Context.auto () name the same backend"
-        (String.equal picked_name auto_name))
+let check_real_unset_on_gpu () =
+  (* Real driver probe runs only under a GPU batch, where the harness holds a GPU slot and width
+     cap. *)
+  let real_unset =
+    lazy
+      (Utils.with_stated_config
+         [ ("backend", "") ]
+         (fun () ->
+           let before = Ir.Alloc_census.snapshot () in
+           let picked = Backends.get_backend () in
+           let after = Ir.Alloc_census.snapshot () in
+           let ctx = Context.auto () in
+           let auto_name = Context.backend_name ctx in
+           let picked_name = Backends.backend_name picked in
+           Context.release ctx;
+           Stdio.eprintf "real unset backend (not part of the golden): get_backend=%s auto=%s\n%!"
+             picked_name auto_name;
+           let no_alloc =
+             after.contexts_created = before.contexts_created
+             && after.working_pools_allocated = before.working_pools_allocated
+             && after.constant_pools_allocated = before.constant_pools_allocated
+           in
+           (no_alloc, picked, picked_name, auto_name)))
+  in
+  Verdict.in_leg ~leg:gpu_leg
+    "unset Backends.get_backend () on a GPU host creates no context and allocates no pool"
+    (fun label ->
+      let no_alloc, _, _, _ = Lazy.force real_unset in
+      p label no_alloc);
+  Verdict.in_leg ~leg:gpu_leg
+    "with backend unset on a GPU host, get_backend () and Context.auto () name the same GPU backend"
+    (fun label ->
+      let _, picked, picked_name, auto_name = Lazy.force real_unset in
+      p label
+        (String.equal picked_name auto_name
+        && Ir.Backend_intf.binds_hardware_grid (Backends.backend_facts picked)))
 
 let check_scripted_availability () =
   Utils.with_stated_config
     [ ("backend", "") ]
     (fun () ->
       p_all ~min:4
-        "for each candidate in probe order, scripted availability makes get_backend () and \
-         Context.auto () agree and probes once"
+        "for each candidate in probe order, scripted availability selects and caches it in \
+         get_backend () without opening unrelated drivers"
         probe_order ~f:(fun target ->
           let probed = ref [] in
           let expected_prefix = prefix_up_to target in
@@ -95,23 +122,33 @@ let check_scripted_availability () =
                    { backend = Backends.backend_name candidate; detail = "scripted unavailable" }
           in
           Backends.with_backend_probe probe (fun () ->
+              let before = Ir.Alloc_census.snapshot () in
               let b1 = Backends.get_backend () in
+              let after = Ir.Alloc_census.snapshot () in
               let calls_after_first = List.rev !probed in
               let b2 = Backends.get_backend () in
               let calls_after_second = List.length !probed in
+              (* Only call [Context.auto ()] when [target] is [Cc] or the batch's already-selected
+                 GPU backend, so we never open unrelated drivers (e.g. [hipInit] on a CUDA+hipjit
+                 box or a GPU inside a [cc] batch). *)
               let auto_agrees =
-                match Context.auto () with
-                | ctx ->
-                    let name = Context.backend_name ctx in
-                    Context.release ctx;
-                    String.equal name (Backends.backend_name target)
-                | exception Ir.Backend_intf.Backend_unavailable { backend; _ } ->
-                    (* On a host where [target] is an absent GPU, [Context.auto] must still try
-                       [target] rather than silently falling back to another backend. *)
-                    String.equal backend (Backends.backend_name target)
+                if
+                  Backends.equal_backend target Backends.Cc
+                  || (on_gpu && Backends.equal_backend target configured)
+                then (
+                  let ctx = Context.auto () in
+                  let name = Context.backend_name ctx in
+                  Context.release ctx;
+                  String.equal name (Backends.backend_name target))
+                else true
               in
               let calls_after_auto = List.length !probed in
-              Backends.equal_backend b1 target && Backends.equal_backend b2 target
+              let no_alloc =
+                after.contexts_created = before.contexts_created
+                && after.working_pools_allocated = before.working_pools_allocated
+                && after.constant_pools_allocated = before.constant_pools_allocated
+              in
+              no_alloc && Backends.equal_backend b1 target && Backends.equal_backend b2 target
               && List.equal Backends.equal_backend calls_after_first expected_prefix
               && calls_after_second = List.length expected_prefix
               && calls_after_auto = List.length expected_prefix
@@ -259,6 +296,6 @@ let check_explicit_skips_probe () =
 
 let () =
   check_policy ();
-  check_real_unset ();
+  check_real_unset_on_gpu ();
   check_scripted_availability ();
   check_explicit_skips_probe ()

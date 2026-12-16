@@ -1,16 +1,28 @@
 (* gh-ocannl-2801: [Parallel.data_parallel] without [~backend_name] follows [Backends.get_backend],
-   which now runs the same process-cached probe as [Context.auto] when [backend] is unset. Verify
-   that [data_parallel] works on the configured backend (including multiple shards on a single GPU,
-   mapping shard i to ordinal i mod num_devices) and with [backend] stated unset, and that an
-   explicitly selected unavailable backend surfaces [Backend_unavailable] rather than failing in [i
-   % 0]. *)
+   which runs the same process-cached probe as [Context.auto] when [backend] is unset. Verify: -
+   [data_parallel] works on the configured backend (including multiple shards on a single GPU,
+   mapping shard i to ordinal i mod num_devices, pinned to ordinal 0 on Metal); - with [backend]
+   unset and a cold probe cache, [data_parallel] invokes the shared probe and shares its cached
+   answer with [Context.auto] and [Backends.get_backend]; - under a GPU batch (where the test
+   harness holds a GPU slot and width cap), [data_parallel] with [backend] unset runs on the probed
+   GPU backend; - an explicitly selected unlinked backend surfaces [Backend_unavailable] rather than
+   failing in [i % 0]. *)
 
 open Base
+
+(* Read the batch's configured backend before opening [Ocannl] so [Verdict.leg] is gated directly on
+   the configuration without touching any GPU driver in a [cc] batch. *)
+let configured_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
+let on_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name configured_name)
+let gpu_leg = Verdict.leg ~when_:on_gpu ~on:configured_name ()
+
 open Ocannl
 open Operation.DSL_modules
 open Verdict.Claims
 module IDX = Train.IDX
 module Backends = Context.Backends
+
+let probe_order = [ Backends.Metal; Backends.Cuda; Backends.Hip; Backends.Cc ]
 
 let make_batch label rows =
   let open Bigarray in
@@ -40,6 +52,18 @@ let run_step ?backend_name ~n_shards () =
       Array.concat_map h.Parallel.owner_params ~f:(fun p -> h.Parallel.read_values p))
     ()
 
+(* Pick a GPU backend whose library is not linked on this host using the driver-free
+   [Context.host_capabilities] record, so this check never touches a real GPU driver during a [cc]
+   batch. Metal is macOS-only while CUDA/HIP are absent on macOS, so at least one GPU backend is
+   unlinked on every host. *)
+let unlinked_gpu_backend () =
+  let caps = Context.host_capabilities () in
+  let has_prefix prefix = List.exists caps ~f:(fun (k, _) -> String.is_prefix k ~prefix) in
+  List.find
+    [ (Backends.Metal, "metal_"); (Backends.Cuda, "cuda_"); (Backends.Hip, "hip_") ]
+    ~f:(fun (_, prefix) -> not (has_prefix prefix))
+  |> Option.map ~f:fst
+
 let () =
   let configured = Backends.get_backend () in
   let (module B_cfg) = Backends.backend_module configured in
@@ -49,44 +73,93 @@ let () =
   let expected_w = 5.0 in
   Stdio.eprintf
     "configured data_parallel (not part of the golden): backend=%s num_devices=%d w1=%g w2=%g\n%!"
-    (Backends.backend_name configured)
-    n_dev_cfg p1.(0) p2.(0);
+    configured_name n_dev_cfg p1.(0) p2.(0);
   p "configured data_parallel 1-shard step lands on closed-form 5.0 (within 1e-4)"
     (Array.length p1 = 1 && Float.(abs (p1.(0) - expected_w) < 1e-4));
   p "configured data_parallel 2-shard step lands on closed-form 5.0 (within 1e-4)"
     (Array.length p2 = 1 && Float.(abs (p2.(0) - expected_w) < 1e-4));
   p_close "configured data_parallel 2-shard parity with 1-shard baseline" p1 p2 ~tol:(fun _ -> 1e-4);
-  (* State [backend] unset: [data_parallel] without [~backend_name] uses the probed default backend,
-     agreeing with [Context.auto ()], and runs multiple shards on a single GPU when one is
-     available. *)
+  (* Cold-cache scripted probe: prove [Parallel.data_parallel] itself invokes the shared probe and
+     seeds the cache read by [Context.auto] and [Backends.get_backend], without opening any GPU
+     driver in a [cc] batch. *)
   Utils.with_stated_config
     [ ("backend", "") ]
     (fun () ->
-      let probed = Backends.get_backend () in
-      let ctx = Context.auto () in
-      let auto_name = Context.backend_name ctx in
-      Context.release ctx;
-      let (module B_probed) = Backends.backend_module probed in
-      let n_dev_probed = B_probed.num_devices () in
-      let p_unset = run_step ~n_shards:2 () in
-      Stdio.eprintf
-        "unset data_parallel (not part of the golden): get_backend=%s auto=%s num_devices=%d w=%g\n\
-         %!"
-        (Backends.backend_name probed) auto_name n_dev_probed p_unset.(0);
-      p "with backend unset, get_backend () and Context.auto () agree before data_parallel"
-        (String.equal (Backends.backend_name probed) auto_name);
-      p "with backend unset, 2-shard data_parallel lands on closed-form 5.0 (within 1e-4)"
-        (Array.length p_unset = 1 && Float.(abs (p_unset.(0) - expected_w) < 1e-4)));
-  (* An unavailable explicit backend must raise [Backend_unavailable], never [Division_by_zero].
-     Metal is macOS-only and CUDA/HIP are absent on macOS, so at least one GPU backend reports 0
-     devices on every host. *)
-  let absent =
-    List.find [ Backends.Metal; Backends.Cuda; Backends.Hip ] ~f:(fun b ->
-        let (module B) = Backends.backend_module b in
-        match B.num_devices () with 0 -> true | _ -> false | exception _ -> false)
+      let probed = ref [] in
+      let cc_only_probe candidate =
+        probed := candidate :: !probed;
+        match candidate with
+        | Backends.Cc -> ()
+        | _ ->
+            raise
+            @@ Ir.Backend_intf.Backend_unavailable
+                 { backend = Backends.backend_name candidate; detail = "scripted unavailable" }
+      in
+      let shared_probe_ok, w_scripted =
+        Backends.with_backend_probe cc_only_probe (fun () ->
+            let w = run_step ~n_shards:2 () in
+            let after_dp = List.rev !probed in
+            let ctx = Context.auto () in
+            let auto_name = Context.backend_name ctx in
+            Context.release ctx;
+            let b = Backends.get_backend () in
+            let count_after = List.length !probed in
+            let ok =
+              List.equal Backends.equal_backend after_dp probe_order
+              && count_after = 4 && String.equal auto_name "cc"
+              && Backends.equal_backend b Backends.Cc
+            in
+            (ok, w))
+      in
+      p "unset data_parallel invokes the shared probe and populates the cache for Context.auto"
+        shared_probe_ok;
+      p "unset data_parallel under scripted cc probe lands on closed-form 5.0 (within 1e-4)"
+        (Array.length w_scripted = 1 && Float.(abs (w_scripted.(0) - expected_w) < 1e-4));
+      let probe_failure_propagates =
+        Backends.with_backend_probe
+          (fun _ -> failwith "scripted probe failure")
+          (fun () ->
+            match run_step ~n_shards:2 () with
+            | _ -> false
+            | exception Failure msg -> String.is_substring msg ~substring:"scripted probe failure")
+      in
+      p "unset data_parallel propagates a non-Backend_unavailable probe failure"
+        probe_failure_propagates);
+  (* Real-GPU unset-key leg: only runs under a GPU batch where the harness holds a GPU slot and
+     width cap. *)
+  let real_gpu_unset =
+    lazy
+      (Utils.with_stated_config
+         [ ("backend", "") ]
+         (fun () ->
+           let probed = Backends.get_backend () in
+           let ctx = Context.auto () in
+           let auto_name = Context.backend_name ctx in
+           Context.release ctx;
+           let (module B_probed) = Backends.backend_module probed in
+           let n_dev_probed = B_probed.num_devices () in
+           let p_unset = run_step ~n_shards:2 () in
+           Stdio.eprintf
+             "unset data_parallel (not part of the golden): get_backend=%s auto=%s num_devices=%d \
+              w=%g\n\
+              %!"
+             (Backends.backend_name probed) auto_name n_dev_probed p_unset.(0);
+           (probed, auto_name, p_unset)))
   in
+  Verdict.in_leg ~leg:gpu_leg
+    "with backend unset on a GPU host, get_backend () and Context.auto () agree on a GPU backend"
+    (fun label ->
+      let probed, auto_name, _ = Lazy.force real_gpu_unset in
+      p label
+        (String.equal (Backends.backend_name probed) auto_name
+        && Ir.Backend_intf.binds_hardware_grid (Backends.backend_facts probed)));
+  Verdict.in_leg ~leg:gpu_leg
+    "with backend unset on a GPU host, 2-shard data_parallel lands on closed-form 5.0 (within 1e-4)"
+    (fun label ->
+      let _, _, p_unset = Lazy.force real_gpu_unset in
+      p label (Array.length p_unset = 1 && Float.(abs (p_unset.(0) - expected_w) < 1e-4)));
   let absent_ok =
-    match absent with
+    match unlinked_gpu_backend () with
     | None -> false
     | Some b -> (
         let name = Backends.backend_name b in

@@ -86,7 +86,8 @@ val data_parallel :
     and the global [backend] setting is unset, [data_parallel] probes for the best available backend
     (metal, cuda, hip, cc — the same process-cached choice as {!Context.auto}) rather than
     defaulting to [cc]. Pass [~backend_name:"cc"] or set [backend=cc] for a deterministic CPU run.
-    Shard [i] is assigned to device ordinal [i mod num_devices], so when [n_shards] exceeds the
+    Shard [i] is assigned to device ordinal [i mod num_devices] (pinned to ordinal [0] on Metal,
+    whose blit encoder does not copy directly across [MTLDevice]s), so when [n_shards] exceeds the
     device count (including multiple shards on a single GPU or on [cc]) the shards share device
     queues with distinct per-shard contexts and buffers and serialize on each device's FIFO stream.
 
