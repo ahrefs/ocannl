@@ -3274,11 +3274,8 @@ let affine_relations (llc : t) : Tn.t Affine.access list * Tn.t Affine.statement
     | Tile_mma { fallback; _ } ->
         code ~arm ~loops ~path ~guarded fallback;
         stmt_effect Affine.Mma
-  (* [gated]: the expression sits under a scalar gate ({!Access_fold}'s [gated] context, the same
-     classification): set by a gated operand or a [Where] arm. [arm]: under a short-circuiting
-     select's arm, whose scope bodies C_syntax renders under the select's condition
-     (gh-ocannl-2145), so a body there stays gated; a gate's scope definitions are hoisted out of
-     the expression and execute unconditionally, so a body under a gate alone clears it. *)
+  (* Thread [gated] and [arm] separately so descending into a [Local_scope] body resets [gated] to
+     [arm] while leaving [arm] sticky across nested expressions. *)
   and scalar ?(arm = false) ~loops ~path ~guarded ~gated ~arg_c ?stmt_write (llsc : scalar_t) =
     let operand kind sub =
       match kind with

@@ -2661,19 +2661,22 @@ val affine_relations : t -> Tnode.t Affine.access list * Tnode.t Affine.statemen
     site; [Tile_mma] is traversed through its scalar [fallback] — the statement's access footprint,
     as in [C_syntax.iter_local_accesses] — followed by an [Mma] effect row). Projection-discarded
     operands ({!Ops.Only_first} / {!Ops.Only_second}) contribute no accesses or effects. Scalar
-    gatedness ([a_gated] on tensor reads, [e_gated] on [Local_read] / [Merge_read] effects) follows
-    the {!Access_fold} convention: reads in the gated second operand of a binary gate
-    ({!Ops.Gated_second}) or in a select arm ({!Ops.Cond_and_one_arm}) are marked gated (their
-    condition operands are not); a [Local_scope] body under a binary gate's second operand alone
-    clears gatedness (hoisted out of the expression, it executes unconditionally), whereas one under
-    a select arm stays gated (gh-ocannl-2145: rendered under the select's condition). Beside the
-    accesses, from the same walk (gh-ocannl-1016), the {!Affine.statement_effect} rows: everything
-    the code does that no tensor-node access carries — scope-local writes, reads and declarations (a
-    local named by its node and scope id, so a hazard query can match a read to a write),
-    [Local_scope] bodies, barriers, opaque [Staged_compilation] (whose accesses are not enumerated:
-    callers needing exhaustiveness check for the [Staged] row), [Tile_mma] as a construct, and
-    merge-buffer reads. A "between two points, what else runs?" question is a query over the pair —
-    never a fresh walk over the raw code. *)
+    gatedness ([a_gated] on tensor reads, [e_gated] on explicit [Get_local] / [Get_merge_buffer]
+    effects; a [Scan_loop]'s synthetic rotation [Local_read] always carries [e_gated = false]) is a
+    conservative, backend-independent syntactic flag following the {!Access_fold} convention (not
+    actual emission placement: a backend may blend a select, and {!Scope_order.plan} may emit a
+    select-arm scope unconditionally when its local is also read outside the arm). Condition
+    operands inherit enclosing gatedness without introducing it; the second operand of a binary gate
+    ({!Ops.Gated_second}) and the arms of a select ({!Ops.Cond_and_one_arm}) mark their reads gated.
+    Entering a [Local_scope] body resets gatedness to whether an enclosing select arm is active: a
+    body under a binary gate alone clears gatedness, whereas one under a select arm stays gated
+    (gh-ocannl-2145). Beside the accesses, from the same walk (gh-ocannl-1016), the
+    {!Affine.statement_effect} rows: everything the code does that no tensor-node access carries —
+    scope-local writes, reads and declarations (a local named by its node and scope id, so a hazard
+    query can match a read to a write), [Local_scope] bodies, barriers, opaque [Staged_compilation]
+    (whose accesses are not enumerated: callers needing exhaustiveness check for the [Staged] row),
+    [Tile_mma] as a construct, and merge-buffer reads. A "between two points, what else runs?"
+    question is a query over the pair — never a fresh walk over the raw code. *)
 
 val affine_accesses : t -> Tnode.t Affine.access list
 (** The access half of {!affine_relations}. *)
@@ -2714,10 +2717,11 @@ val buffer_access_spans : stmt_serial:bool -> t list -> (Tnode.t, int * int) Bas
 val sink_zero_outs : t -> t
 (** gh-ocannl-489 follow-up: sinks each top-level [Zero_out] to just before the first later
     top-level statement that accesses the zeroed node's buffer (or stops sinking as a barrier).
-    [Train.grad_update] emits every gradient's [Zero_out] in one up-front block ([loss.zero_grads]),
-    which otherwise starts every gradient's live span at that block, nesting the backprop chain's
-    intervals so {!buffer_access_spans} finds nothing for the arena planner to overlay; after
-    sinking, a gradient's span starts at its first accumulation.
+    [Train.grad_update] emits the surviving [Zero_out]s from [loss.zero_grads] in one up-front block
+    (every gradient in the non-accumulating path; under [~accum_steps], trained leaves' zeroings are
+    filtered out beforehand), which otherwise starts those gradients' live spans at that block,
+    nesting the backprop chain's intervals so {!buffer_access_spans} finds nothing for the arena
+    planner to overlay; after sinking, each sunk gradient's span starts at its first accumulation.
 
     Reordering soundness: a [Zero_out] commutes with any top-level statement that does not access
     the zeroed node's buffer (using the same structural buffer-access walk as
