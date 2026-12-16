@@ -225,9 +225,8 @@ let () =
             let plan, ci, _ = segmentation o in
             List.map
               (snd
-                 (Autotune.tuner_fission
-                    ~replay:
-                      (plan, fun i pre -> if i = ci then Some (seed_schedule enum pre) else None)
+                 (Autotune.tuner_fission_replay ~plan
+                    ~schedule:(fun i pre -> if i = ci then Some (seed_schedule enum pre) else None)
                     ~is_gpu:false ~limits
                     ~preset:
                       (Autotune.segment_preset ~presets:`Search ~is_gpu:false ~is_cpu:true ~limits)

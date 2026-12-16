@@ -429,7 +429,7 @@ let apply_fixture ~is_gpu ~limits ~static_indices (fixture : t) (opt : LL.optimi
             try
               let _, tuples =
                 apply_tracked ~queue ~last_exec (fun () ->
-                    Autotune.tuner_fission ~is_gpu ~limits ~replay:(plan, schedule)
+                    Autotune.tuner_fission_replay ~is_gpu ~limits ~plan ~schedule
                       ~preset:(fun _ -> [])
                       ~static_indices opt)
               in

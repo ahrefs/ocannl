@@ -45,26 +45,25 @@ open Base
       stay unscheduled. A fissioned winner is cached with its whole segmentation — each segment's
       kind, length and pre-schedule canonical digest, and its schedule, zero expansions included
       ({!Ir.Schedule_cache.saved_segment}, gh-ocannl-1164) — and replays by cutting there
-      ({!Ir.Schedule.fission_segmented}'s [replay]) rather than by re-segmenting under the current
-      policy: a segmentation that no longer fits, or a segment whose digest differs from the saved
-      one, fails the replay into a re-search. One seed uses the config-default thresholds,
-      reproducing the untuned default pipeline exactly — so the winner is never worse than not
-      tuning, even on launch-overhead-bound workloads where every aggressive preset loses to it; its
-      measured time is surfaced as the report's [default_ms] reference (gh-ocannl-552). On CUDA and
-      HIP, where the recipes' untuned compile ships the seeded plan ({!seeded_default}) rather than
-      that pipeline, the plan is seeded too, as the very FIRST candidate ({!seeded_plan},
-      gh-ocannl-1388; its time is [seeded_ms]): a search that stops after its first timing, or whose
-      every later window is refused, crowns the step that ships untuned; a refused window of the
-      plan's own is retried once after the seed pass. Under config [model_default_schedule=true]
-      (the [performance] and [approximate] profiles) the recipes' untuned compile is
-      {!model_default}'s pick instead, which no candidate reproduces (its placement pre-search
-      changes the program), so there the floor is the seeded plan, not the step that ships untuned,
-      until gh-ocannl-1253 starts the model's pick from this plan. Each preset is additionally
-      seeded in a {e privatized} variant ({!privatize_extension}): per segment, every materialized
-      read-modify-write accumulator is contracted into a per-thread register tile
-      ({!Ir.Schedule.optop.Privatize}) over its serial reduction loop where the op's preconditions
-      permit — a routine-local accumulator beats a device-memory RMW, and on Metal it sidesteps the
-      volatile scalar-RMW workaround.
+      ({!Ir.Schedule.fission_replay}) rather than by re-segmenting under the current policy: a
+      segmentation that no longer fits, or a segment whose digest differs from the saved one, fails
+      the replay into a re-search. One seed uses the config-default thresholds, reproducing the
+      untuned default pipeline exactly — so the winner is never worse than not tuning, even on
+      launch-overhead-bound workloads where every aggressive preset loses to it; its measured time
+      is surfaced as the report's [default_ms] reference (gh-ocannl-552). On CUDA and HIP, where the
+      recipes' untuned compile ships the seeded plan ({!seeded_default}) rather than that pipeline,
+      the plan is seeded too, as the very FIRST candidate ({!seeded_plan}, gh-ocannl-1388; its time
+      is [seeded_ms]): a search that stops after its first timing, or whose every later window is
+      refused, crowns the step that ships untuned; a refused window of the plan's own is retried
+      once after the seed pass. Under config [model_default_schedule=true] (the [performance] and
+      [approximate] profiles) the recipes' untuned compile is {!model_default}'s pick instead, which
+      no candidate reproduces (its placement pre-search changes the program), so there the floor is
+      the seeded plan, not the step that ships untuned, until gh-ocannl-1253 starts the model's pick
+      from this plan. Each preset is additionally seeded in a {e privatized} variant
+      ({!privatize_extension}): per segment, every materialized read-modify-write accumulator is
+      contracted into a per-thread register tile ({!Ir.Schedule.optop.Privatize}) over its serial
+      reduction loop where the op's preconditions permit — a routine-local accumulator beats a
+      device-memory RMW, and on Metal it sidesteps the volatile scalar-RMW workaround.
     - {b Matmul sketches}: when a matmul micro-kernel is detected, parameterized instantiations of
       the composed pipelines pinned by the schedule tests — register blocktiling (Split + Swap +
       shared Stage + Privatize + materializing Unroll) on GPU backends, operand packing (non-shared
@@ -211,7 +210,6 @@ val segment_preset :
 val tuner_fission :
   ?arity_cuts:bool ->
   ?fold_zeros:bool ->
-  ?replay:Ir.Schedule.segmentation * (int -> Ir.Low_level.optimized -> Ir.Schedule.schedule option) ->
   ?scatter_packets:bool ->
   is_gpu:bool ->
   limits:Ir.Backend_intf.hardware_limits ->
@@ -224,12 +222,30 @@ val tuner_fission :
     * Ir.Schedule.schedule
     * Ir.Low_level.optimized)
     list
-(** The fission pipeline the tuner's call sites segment and compile under (gh-ocannl-1483):
+(** The fission pipeline the tuner's call sites segment under (gh-ocannl-1483):
     {!Ir.Schedule.fission_segmented} {e in place} on the argument (its placements receive the
     promotions), with the untuned default pipeline's placements ([promote_locals] on GPU), its
     schedule-aware merge probes ({!Ir.Schedule.fission_keep_mapping}) and its zero policy
-    ({!Ir.Schedule.zero_expansion} on GPU, none otherwise). A fissioned candidate compiles through
-    it, a per-segment sketch candidate with its recorded segmentation as [replay]. *)
+    ({!Ir.Schedule.zero_expansion} on GPU, none otherwise). *)
+
+val tuner_fission_replay :
+  ?scatter_packets:bool ->
+  is_gpu:bool ->
+  limits:Ir.Backend_intf.hardware_limits ->
+  plan:Ir.Schedule.segmentation ->
+  schedule:(int -> Ir.Low_level.optimized -> Ir.Schedule.schedule option) ->
+  preset:(Ir.Low_level.optimized -> Ir.Schedule.schedule) ->
+  static_indices:Ir.Indexing.static_symbol list ->
+  Ir.Low_level.optimized ->
+  Ir.Schedule.segmentation
+  * ([ `Normal | `Zeros | `Solo ]
+    * Ir.Low_level.optimized
+    * Ir.Schedule.schedule
+    * Ir.Low_level.optimized)
+    list
+(** The replay twin of {!tuner_fission}: {!Ir.Schedule.fission_replay} {e in place} on the argument
+    with the same GPU local promotion and zero policy, applying [plan] and [schedule] without
+    re-deriving cuts or coalescing. *)
 
 val sketch_segmentation :
   ?arity_cuts:bool ->
@@ -280,7 +296,7 @@ val sketch_replay :
   Ir.Schedule.segmentation ->
   (seg_key * sketch_params) list ->
   Ir.Schedule.segmentation * (int -> Ir.Low_level.optimized -> Ir.Schedule.schedule option)
-(** The replay a per-segment sketch candidate compiles under ({!tuner_fission}'s [replay]): the
+(** The replay a per-segment sketch candidate compiles under ({!tuner_fission_replay}): the
     segmentation, with each segment a key names by position — and whose structural digest is the
     key's — scheduled by [sketch], every other one left to its preset. *)
 

@@ -855,8 +855,9 @@ let () =
     let n = List.length stmts in
     let first = Int.max 1 (n / 2) in
     let _, tuples =
-      Ir.Schedule.fission_segmented
-        ~replay:([ (`Solo, first); (`Solo, n - first) ], fun _ _ -> None)
+      Ir.Schedule.fission_replay
+        ~plan:[ (`Solo, first); (`Solo, n - first) ]
+        ~schedule:(fun _ _ -> None)
         ~preset:(fun _ -> [])
         ~zero_sched:(fun _ -> [])
         ~static_indices:[] o

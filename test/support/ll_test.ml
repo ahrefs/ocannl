@@ -1759,12 +1759,12 @@ let tuner_segments_unfolded ?target ?(static_indices = []) o =
     ~static_indices (LL.hermetic_copy o)
 
 (** [tuner_replay ~plan ~schedule o]: [plan] applied to [o] in place as a per-segment sketch
-    candidate compiles it ({!Autotune.tuner_fission} with [plan] as its replay): the [i]th segment
-    gets [schedule i pre] where that is [Some], its kind's [`Search] preset otherwise. Raises
+    candidate compiles it ({!Autotune.tuner_fission_replay}): the [i]th segment gets
+    [schedule i pre] where that is [Some], its kind's [`Search] preset otherwise. Raises
     {!Ir.Schedule_outcome.Cause_at} where [plan] does not fit [o] or a schedule does not apply. *)
 let tuner_replay ?target ?(static_indices = []) ~plan ~schedule o =
   let t = match target with Some t -> t | None -> host_target () in
-  Autotune.tuner_fission ~replay:(plan, schedule) ~is_gpu:t.is_gpu ~limits:t.limits
+  Autotune.tuner_fission_replay ~plan ~schedule ~is_gpu:t.is_gpu ~limits:t.limits
     ~preset:
       (Autotune.segment_preset ~presets:`Search ~is_gpu:t.is_gpu ~is_cpu:t.is_cpu ~limits:t.limits)
     ~static_indices o

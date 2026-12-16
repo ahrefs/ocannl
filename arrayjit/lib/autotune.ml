@@ -2576,11 +2576,17 @@ let segment_preset ?block_size ~presets ~is_gpu ~is_cpu ~limits seg =
    pipeline ([Sched.maybe_default_schedules]) has them, and the same schedule-aware merge probes
    ([Sched.fission_keep_mapping]), so a fissioned candidate and the untuned baseline schedule the
    same code. *)
-let tuner_fission ?arity_cuts ?fold_zeros ?replay ?(scatter_packets = false) ~is_gpu ~limits ~preset
+let tuner_fission ?arity_cuts ?fold_zeros ?(scatter_packets = false) ~is_gpu ~limits ~preset
     ~static_indices opt =
   Sched.fission_segmented ~scatter_packets ~promote_locals:is_gpu ?arity_cuts ?fold_zeros
     ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu ~limits)
-    ?replay ~preset
+    ~preset
+    ~zero_sched:(fun tns -> if is_gpu then Sched.zero_expansion ~limits tns else [])
+    ~static_indices opt
+
+let tuner_fission_replay ?(scatter_packets = false) ~is_gpu ~limits ~plan ~schedule ~preset
+    ~static_indices opt =
+  Sched.fission_replay ~scatter_packets ~promote_locals:is_gpu ~plan ~schedule ~preset
     ~zero_sched:(fun tns -> if is_gpu then Sched.zero_expansion ~limits tns else [])
     ~static_indices opt
 
@@ -3448,9 +3454,9 @@ let keyed_segments ~static_indices plan tuples =
   |> List.rev_map ~f:(fun ((structural, _), ats, pre, post) ->
       ({ key_units = List.rev ats; key_digest = structural }, pre, post))
 
-(* The replay a per-segment sketch candidate compiles under ({!Sched.fission_segmented}'s [replay]):
-   [plan], with each segment that a key of [entries] names by position scheduled by [sketch] -- once
-   its structural digest is the key's -- and every other segment left to its kind's preset. *)
+(* The replay a per-segment sketch candidate compiles under ({!Sched.fission_replay}): [plan], with
+   each segment that a key of [entries] names by position scheduled by [sketch] -- once its
+   structural digest is the key's -- and every other segment left to its kind's preset. *)
 let sketch_replay ~static_indices ~sketch plan entries =
   let starts = segment_starts plan in
   let schedule i seg =
@@ -3480,12 +3486,12 @@ type fiss_flavor =
     }
   | F_saved of SC.saved_segment list * move option
       (** Replay of a fissioned winner (gh-ocannl-1164): the routine is cut where the saved segments
-          say ({!Sched.fission_segmented}'s [replay]), never re-segmented under the current policy,
-          and the [i]th segment gets the [i]th saved schedule — by position, never by digest — once
-          its structural digest matches the saved [i]th; a segmentation that no longer fits, or a
-          digest that differs, fails the candidate — for a cache entry, a re-search. Whichever mode
-          derived the winner's segmentation (the finer [arity_cuts] one included, gh-ocannl-574) is
-          in the data. *)
+          say ({!Sched.fission_replay}), never re-segmented under the current policy, and the [i]th
+          segment gets the [i]th saved schedule — by position, never by digest — once its structural
+          digest matches the saved [i]th; a segmentation that no longer fits, or a digest that
+          differs, fails the candidate — for a cache entry, a re-search. Whichever mode derived the
+          winner's segmentation (the finer [arity_cuts] one included, gh-ocannl-574) is in the data.
+      *)
   | F_sketch of {
       plan : Sched.segmentation;
       entries : (seg_key * sketch_params) list;
@@ -4164,10 +4170,16 @@ let validate_segments_for_model ?(fork_join = false) ~(limits : Ir.Backend_intf.
 
 let seeded_preset ~limits seg = Sched.default_gpu ~limits seg
 
-(* The seeded pipeline's fission: locals promoted, the seeded preset on each segment a [replay] does
-   not schedule, and its zero expansion. *)
-let seeded_fission ?arity_cuts ?keep_mapping ?replay ~scatter_packets ~limits ~static_indices opt =
-  Sched.fission_segmented ~scatter_packets ~promote_locals:true ?arity_cuts ?keep_mapping ?replay
+(* The seeded pipeline's fission: locals promoted, the seeded preset on each segment, and its zero
+   expansion. *)
+let seeded_fission ?arity_cuts ?keep_mapping ~scatter_packets ~limits ~static_indices opt =
+  Sched.fission_segmented ~scatter_packets ~promote_locals:true ?arity_cuts ?keep_mapping
+    ~preset:(seeded_preset ~limits)
+    ~zero_sched:(fun tns -> Sched.zero_expansion ~limits tns)
+    ~static_indices opt
+
+let seeded_fission_replay ~plan ~schedule ~scatter_packets ~limits ~static_indices opt =
+  Sched.fission_replay ~scatter_packets ~promote_locals:true ~plan ~schedule
     ~preset:(seeded_preset ~limits)
     ~zero_sched:(fun tns -> Sched.zero_expansion ~limits tns)
     ~static_indices opt
@@ -4214,9 +4226,7 @@ let seeded_replay ?(fallback = true) ~scatter_packets ~limits ~accum_prec ~admit
               ~f:snd
         | Seeded_preset | Seeded_sketch _ | Seeded_sunk _ -> None
       in
-      match
-        seeded_fission ~replay:(plan, schedule) ~scatter_packets ~limits ~static_indices opt
-      with
+      match seeded_fission_replay ~plan ~schedule ~scatter_packets ~limits ~static_indices opt with
       | (_, tuples) as segmented ->
           ignore
             (validate_segments_for_model ~limits (List.map tuples ~f:(fun (_, _, _, post) -> post))
@@ -4261,8 +4271,8 @@ let seeded_single_seeds ?census ?(scatter_packets = false) ~capabilities ~is_gpu
             (split_reduce_prelude plan.sp_split)
             (LL.hermetic_copy opt)
         in
-        seeded_fission
-          ~replay:(segmentation, fun _ _ -> None)
+        seeded_fission_replay ~plan:segmentation
+          ~schedule:(fun _ _ -> None)
           ~scatter_packets ~limits ~static_indices opt
       with
       | exception Outcome.Cause_at _ -> []
@@ -4274,13 +4284,13 @@ let seeded_single_seeds ?census ?(scatter_packets = false) ~capabilities ~is_gpu
               | [] -> None
               | params -> Some (key, pre, params)))
 
-(* The replay a saved fissioned form compiles under ({!Sched.fission_segmented}'s [replay]): the
-   routine cut where the saved segments say, the [i]th segment given the [i]th saved schedule -- by
-   position, never by digest: the digest leaves placements out, and two segments of one structure
-   can differ in placements, hence in kind and schedule. The replay-validity check rides on the same
-   position: the segment cut there must be the one its schedule was saved against, otherwise the
-   entry no longer applies and the candidate fails (a cache replay then re-searches) rather than
-   running a segment under a schedule saved for other code. The check compares the STRUCTURAL canon
+(* The replay a saved fissioned form compiles under ({!Sched.fission_replay}): the routine cut where
+   the saved segments say, the [i]th segment given the [i]th saved schedule -- by position, never by
+   digest: the digest leaves placements out, and two segments of one structure can differ in
+   placements, hence in kind and schedule. The replay-validity check rides on the same position: the
+   segment cut there must be the one its schedule was saved against, otherwise the entry no longer
+   applies and the candidate fails (a cache replay then re-searches) rather than running a segment
+   under a schedule saved for other code. The check compares the STRUCTURAL canon
    ([with_placements:false]): placement classes can render differently across compilation lineages
    on byte-identical segments (decided in one, undecided in the other -- e.g. tuning with
    [timing_ctx]), which used to fail winner replays wholesale. *)
@@ -4335,8 +4345,8 @@ let strict_replay_refusal ~static_indices ~canon ~limits ~scatter_packets ~is_gp
               apply_before_fission ~static_indices (fst (SC.of_saved canon psaved)) opt
           | Whole_saved _ | Fiss_saved _ -> opt
         in
-        tuner_fission ~scatter_packets ~is_gpu ~limits
-          ~replay:(saved_fission_replay ~static_indices segs)
+        let plan, schedule = saved_fission_replay ~static_indices segs in
+        tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
           ~preset:(fun _ -> [])
           ~static_indices opt
       with
@@ -6939,36 +6949,11 @@ module Make (D : Driver) = struct
             let opt = apply_before_fission ~static_indices prelude opt in
             (* A replay cuts where its saved segments say ({!saved_fission_replay}); the sketch
                candidates replay the segmentation their seeds were enumerated under the same way
-               ({!sketch_replay}). *)
-            let replay =
-              match flavor with
-              | F_preset _ | F_split _ | F_seeded _ | F_swap _ | F_resplit _ -> None
-              | F_sketch { plan; entries; staff; _ } ->
-                  Some
-                    (sketch_replay ~static_indices
-                       ~sketch:(fun p seg -> sketch_schedule ~accum_prec ~p seg)
-                       plan (entries @ staff))
-              | F_saved (saved, _) | F_split_saved (_, saved, _) ->
-                  Some (saved_fission_replay ~static_indices saved)
-            in
-            let preset seg =
-              match flavor with
-              | F_preset { block_size; privatize; config_thresholds } ->
-                  let sched = preset_sched ?block_size ~config_thresholds seg in
-                  if privatize then (
-                    (* gh-ocannl-1438: what the extension dropped reaches the search's report. *)
-                    let sched, drops = privatize_extension ~accum_prec ~static_indices sched seg in
-                    on_privatize_drops drops;
-                    sched)
-                  else sched
-              | F_saved _ | F_split_saved _ | F_seeded _ | F_swap _ | F_resplit _ ->
-                  [] (* Never consulted: a replay brings its own. *)
-              | F_sketch _ | F_split _ -> preset_sched seg
-            in
-            (* Neither the [arity_cuts] (finer) segmentation (gh-ocannl-574) nor the zero fold
-               (gh-ocannl-1175) reaches a replay: the sketches' recorded segmentation was enumerated
-               under both, and carries them as data. The preset flavors keep the untuned pipeline's
-               coarse cuts and separate zero. *)
+               ({!sketch_replay}). Neither the [arity_cuts] (finer) segmentation (gh-ocannl-574) nor
+               the zero fold (gh-ocannl-1175) reaches a replay: the sketches' recorded segmentation
+               was enumerated under both, and carries them as data. The preset flavors keep the
+               untuned pipeline's coarse cuts and separate zero, with the default pipeline's
+               placements (statement-crossing [Local]s promoted on GPU). *)
             let segmentation, tuples =
               match flavor with
               | F_seeded plan ->
@@ -6994,11 +6979,37 @@ module Make (D : Driver) = struct
                   fst
                     (seeded_replay ~fallback:false ~scatter_packets ~limits ~accum_prec
                        ~admit_narrow:plan.sp_admit_narrow ~static_indices plan.sp_segments opt)
-              | F_preset _ | F_saved _ | F_sketch _ | F_split _ | F_split_saved _ ->
-                  (* Match the default pipeline's placements (statement-crossing [Local]s promoted
-                     on GPU), so fissioned candidates and the untuned baseline schedule the same
-                     code. *)
-                  tuner_fission ~scatter_packets ~is_gpu ~limits ?replay ~preset ~static_indices opt
+              | F_preset { block_size; privatize; config_thresholds } ->
+                  let preset seg =
+                    let sched = preset_sched ?block_size ~config_thresholds seg in
+                    if privatize then (
+                      (* gh-ocannl-1438: what the extension dropped reaches the search's report. *)
+                      let sched, drops =
+                        privatize_extension ~accum_prec ~static_indices sched seg
+                      in
+                      on_privatize_drops drops;
+                      sched)
+                    else sched
+                  in
+                  tuner_fission ~scatter_packets ~is_gpu ~limits ~preset ~static_indices opt
+              | F_split _ ->
+                  tuner_fission ~scatter_packets ~is_gpu ~limits
+                    ~preset:(fun seg -> preset_sched seg)
+                    ~static_indices opt
+              | F_sketch { plan; entries; staff; _ } ->
+                  let plan, schedule =
+                    sketch_replay ~static_indices
+                      ~sketch:(fun p seg -> sketch_schedule ~accum_prec ~p seg)
+                      plan (entries @ staff)
+                  in
+                  tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
+                    ~preset:(fun seg -> preset_sched seg)
+                    ~static_indices opt
+              | F_saved (saved, _) | F_split_saved (_, saved, _) ->
+                  let plan, schedule = saved_fission_replay ~static_indices saved in
+                  tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
+                    ~preset:(fun _ -> [])
+                    ~static_indices opt
             in
             let saved_with_registries = SC.save_segments ~static_indices segmentation tuples in
             let posts = List.map tuples ~f:(fun (_, _, _, post) -> post) in
@@ -7443,16 +7454,16 @@ module Make (D : Driver) = struct
          substituted pipeline is scored whole and must still strictly beat the incumbent. *)
       let preset = segment_preset ~presets:`Config ~is_gpu ~is_cpu ~limits in
       let apply_fiss ~plan ~entries opt =
-        let replay =
+        let plan, schedule =
           sketch_replay ~static_indices
             ~sketch:(fun p seg -> sketch_schedule ~accum_prec ~p seg)
             plan entries
         in
         List.map
           (snd
-             (tuner_fission
+             (tuner_fission_replay
                 ~scatter_packets:(Sched.scatter_packets_enabled ~facts)
-                ~is_gpu ~limits ~replay ~preset ~static_indices opt))
+                ~is_gpu ~limits ~plan ~schedule ~preset ~static_indices opt))
           ~f:(fun (_, _, _, post) -> post)
       in
       (* Whether the applied seeded plan differs from the default pipeline, as [seeded_default]
