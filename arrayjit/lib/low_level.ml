@@ -13857,6 +13857,399 @@ let lane_bounds_violation ?(comp_prec = Fn.id) (llc : t) : string option =
 let validate_lane_bounds ?(site = "Low_level.validate_lane_bounds") ?comp_prec (llc : t) : unit =
   Option.iter (lane_bounds_violation ?comp_prec llc) ~f:(fun msg -> invalid_arg (site ^ ": " ^ msg))
 
+let guard_symbols (cond : scalar_t) =
+  match cond with
+  | Binop (_, (a, _), (b, _)) ->
+      List.concat_map [ a; b ] ~f:(function
+        | Embed_index idx -> Indexing.symbols_of_index idx
+        | _ -> [])
+  | _ -> []
+
+(* Rebuilds a sunk loop nest in [order], placing each guard just inside the innermost loop it
+   mentions (or above the chain if it mentions none). *)
+let rebuild_sunk_nest order guards leaf =
+  let position s =
+    List.findi order ~f:(fun _ (s', _) -> Indexing.equal_symbol s s') |> Option.map ~f:fst
+  in
+  let placed = Array.create ~len:(List.length order + 1) [] in
+  List.iter guards ~f:(fun ((cond, _) as g) ->
+      let at =
+        List.filter_map (guard_symbols cond) ~f:position
+        |> List.max_elt ~compare:Int.compare
+        |> Option.value_map ~default:0 ~f:(fun p -> p + 1)
+      in
+      placed.(at) <- g :: placed.(at));
+  let wrap gs body = List.fold gs ~init:body ~f:(fun body cond -> If { cond; body }) in
+  let rec build i = function
+    | [] -> leaf
+    | (index, to_) :: rest ->
+        For_loop
+          { index; from_ = 0; to_; body = wrap placed.(i + 1) (build (i + 1) rest); axis = Serial }
+  in
+  wrap placed.(0) (build 0 order)
+
+module Affine_window_frame = struct
+  type frame = {
+    axis : int;
+    offset : int;
+    early : Indexing.symbol;
+    late : Indexing.symbol;
+    a : int;
+    i : Indexing.symbol;
+    imax : int;
+    b : int;
+    j : Indexing.symbol;
+    jmax : int;
+    a_step : int;
+    b_step : int;
+    descending : bool;
+  }
+
+  type binding = {
+    frame : frame;
+    qmax : int;
+    lo : int;
+    hi : int;
+    owner : Indexing.symbol;
+    step : Indexing.symbol;
+    i_terms : (int * Indexing.symbol) list;
+    i_offset : int;
+    j_terms : (int * Indexing.symbol) list;
+    j_offset : int;
+  }
+end
+
+exception Affine_window_unsupported
+
+type checked_index_arith = {
+  iprec : Ops.prec;
+  checked : int -> int;
+  add : int -> int -> int;
+  mul : int -> int -> int;
+}
+
+let make_checked_index_arith () : checked_index_arith =
+  let iprec = Ops.index_prec () in
+  let limit =
+    if Ops.equal_prec iprec Ops.int32 then Int.of_int32_exn Int32.max_value else Int.max_value / 4
+  in
+  let checked n = if n < -limit || n > limit then raise Affine_window_unsupported else n in
+  let add a b = checked (checked a + checked b) in
+  let mul a b =
+    let a = checked a and b = checked b in
+    if a <> 0 && abs b > limit / abs a then raise Affine_window_unsupported;
+    a * b
+  in
+  { iprec; checked; add; mul }
+
+let classify_affine_window_frames ~(arith : checked_index_arith) ~dims ~all ~di ~max_residue_nests :
+    Affine_window_frame.frame list =
+  let sym_eq = Indexing.equal_symbol in
+  let loop_position s =
+    match List.findi all ~f:(fun _ (s', _) -> sym_eq s s') with
+    | Some (pos, (_, n)) -> (pos, arith.checked n)
+    | None -> raise Affine_window_unsupported
+  in
+  let pairs_rev, write_syms =
+    Array.foldi di ~init:([], []) ~f:(fun axis (pairs, syms) -> function
+      | Indexing.Iterator s -> (pairs, s :: syms)
+      | Fixed_idx _ -> (pairs, syms)
+      | Affine { symbols = [ (a, i) ]; offset } when a > 0 ->
+          let _, imax = loop_position i in
+          ignore (arith.add (arith.mul a imax) offset : int);
+          ignore (arith.checked dims.(axis) : int);
+          (pairs, i :: syms)
+      | Affine { symbols = [ (a, i); (b, j) ]; offset } when a > 0 && b > 0 ->
+          ((axis, (a, i), (b, j), offset) :: pairs, i :: j :: syms)
+      | Affine _ | Sub_axis | Concat _ -> raise Affine_window_unsupported)
+  in
+  if List.contains_dup write_syms ~compare:Indexing.compare_symbol then
+    raise Affine_window_unsupported;
+  List.filter_map (List.rev pairs_rev) ~f:(fun (axis, (a, i), (b, j), offset) ->
+      let pi, imax = loop_position i and pj, jmax = loop_position j in
+      let (a, i, imax), (b, j, jmax) =
+        if pi < pj then ((a, i, imax), (b, j, jmax)) else ((b, j, jmax), (a, i, imax))
+      in
+      let early = i and late = j in
+      let g = Utils.gcd (arith.checked a) (arith.checked b) in
+      ignore (arith.add (arith.mul a imax) (arith.mul b jmax) : int);
+      ignore (arith.checked offset : int);
+      ignore (arith.checked dims.(axis) : int);
+      let na = a / g and nb = b / g in
+      if imax < nb || jmax < na then None
+      else
+        (* Each residue tuple duplicates the body. Choose the shorter-scan frame first (ties to
+           fewer residues), then refuse if its residue count exceeds the cap rather than falling
+           back to a high-scan frame that turns a linear nest into a quadratic guard scan. The
+           product across axes is capped separately below. *)
+        let qa = jmax / na and qb = imax / nb in
+        let (a, i, imax), (b, j, jmax), descending =
+          if qa < qb || (qa = qb && na <= nb) then ((a, i, imax), (b, j, jmax), true)
+          else ((b, j, jmax), (a, i, imax), false)
+        in
+        let a_step = a / g and b_step = b / g in
+        if a_step > max_residue_nests then raise Affine_window_unsupported;
+        Some
+          {
+            Affine_window_frame.axis;
+            offset;
+            early;
+            late;
+            a;
+            i;
+            imax;
+            b;
+            j;
+            jmax;
+            a_step;
+            b_step;
+            descending;
+          })
+
+let enumerate_affine_window_residues ~(arith : checked_index_arith) ~dims ~max_residue_nests
+    (frames : Affine_window_frame.frame list) =
+  ignore
+    (List.fold frames ~init:1 ~f:(fun prod f ->
+         if prod > max_residue_nests / f.Affine_window_frame.a_step then
+           raise Affine_window_unsupported
+         else prod * f.Affine_window_frame.a_step)
+      : int);
+  let axis_residues =
+    List.map frames ~f:(fun f ->
+        List.filter_map (List.range 0 f.Affine_window_frame.a_step) ~f:(fun r ->
+            let qmax = (f.Affine_window_frame.jmax - r) / f.Affine_window_frame.a_step in
+            (* The intervals [b_step*q, b_step*q+imax] overlap, so their union has no holes. Clip
+               the owner loop to the physical destination before the peel moves its accumulator
+               transfers outside the update guards. *)
+            let phase_offset =
+              arith.add (arith.mul f.Affine_window_frame.b r) f.Affine_window_frame.offset
+            in
+            let lo = max 0 (-fdiv_int phase_offset f.Affine_window_frame.a) in
+            let hi =
+              min
+                (arith.add f.Affine_window_frame.imax (arith.mul f.Affine_window_frame.b_step qmax))
+                (fdiv_int
+                   (arith.add (dims.(f.Affine_window_frame.axis) - 1) (-phase_offset))
+                   f.Affine_window_frame.a)
+            in
+            Option.some_if (lo <= hi) (f, r, qmax, lo, hi)))
+  in
+  List.fold_right axis_residues ~init:[ [] ] ~f:(fun rs acc ->
+      List.concat_map rs ~f:(fun r -> List.map acc ~f:(fun rest -> r :: rest)))
+
+let reparametrize_affine_window_phase ~(arith : checked_index_arith) ~dims ~all ~remaining
+    ~single_phase ~is_write ~di ~guards ~llsc ~leaf combo : t =
+  let sym_eq = Indexing.equal_symbol in
+  let find loops s = List.Assoc.find loops s ~equal:sym_eq in
+  let compare_index a b =
+    (Binop (Ops.Cmple, (Embed_index a, arith.iprec), (Embed_index b, arith.iprec)), arith.iprec)
+  in
+  let bindings =
+    List.map combo ~f:(fun (frame, r, qmax, lo, hi) ->
+        let owner = Indexing.get_symbol () and step = Indexing.get_symbol () in
+        let qdir, q0 = if frame.Affine_window_frame.descending then (-1, qmax) else (1, 0) in
+        let i_terms = [ (1, owner); (-qdir * frame.Affine_window_frame.b_step, step) ] in
+        let i_offset = arith.add lo (-arith.mul frame.Affine_window_frame.b_step q0) in
+        let j_terms = [ (qdir * frame.Affine_window_frame.a_step, step) ] in
+        let j_offset = arith.add r (arith.mul frame.Affine_window_frame.a_step q0) in
+        {
+          Affine_window_frame.frame;
+          qmax;
+          lo;
+          hi;
+          owner;
+          step;
+          i_terms;
+          i_offset;
+          j_terms;
+          j_offset;
+        })
+  in
+  let others =
+    List.map remaining ~f:(fun (s, n) ->
+        (s, ((if single_phase then s else Indexing.get_symbol ()), n)))
+  in
+  let writes = List.filter_map others ~f:(fun (s, l) -> Option.some_if (is_write s) l) in
+  let owners =
+    List.map bindings ~f:(fun b ->
+        (b.Affine_window_frame.owner, b.Affine_window_frame.hi - b.Affine_window_frame.lo))
+  in
+  let cell_loops = writes @ owners in
+  let reductions =
+    List.filter_map all ~f:(fun (s, _) ->
+        match List.find bindings ~f:(fun b -> sym_eq s b.Affine_window_frame.frame.early) with
+        | Some b -> Some (b.Affine_window_frame.step, b.Affine_window_frame.qmax)
+        | None ->
+            if
+              List.exists bindings ~f:(fun b -> sym_eq s b.Affine_window_frame.frame.late)
+              || is_write s
+            then None
+            else find others s)
+  in
+  let order = cell_loops @ reductions in
+  let range s = Option.map (find order s) ~f:(fun hi -> (0, hi)) in
+  let subst s =
+    match
+      List.find_map bindings ~f:(fun b ->
+          if sym_eq s b.Affine_window_frame.frame.i then
+            Some (b.Affine_window_frame.i_terms, b.Affine_window_frame.i_offset)
+          else if sym_eq s b.Affine_window_frame.frame.j then
+            Some (b.Affine_window_frame.j_terms, b.Affine_window_frame.j_offset)
+          else None)
+    with
+    | Some res -> res
+    | None -> ([ (1, Option.value_map (find others s) ~default:s ~f:fst) ], 0)
+  in
+  let is_reparametrized s =
+    List.exists bindings ~f:(fun b ->
+        sym_eq s b.Affine_window_frame.owner || sym_eq s b.Affine_window_frame.step)
+  in
+  let normalize ~symbols ~offset =
+    let index = Indexing.affine ~symbols ~offset in
+    (* A translated expression must fit even on the rectangular iterations that its bounds guards
+       discard. Count both signs to bound intermediate C arithmetic. *)
+    (match index with
+    | Indexing.Affine { symbols; offset }
+      when List.exists symbols ~f:(fun (_, s) -> is_reparametrized s) ->
+        ignore
+          (List.fold symbols
+             ~init:(abs (arith.checked offset))
+             ~f:(fun sum (c, s) ->
+               match find order s with
+               | Some bound -> arith.add sum (abs (arith.mul c bound))
+               | None -> raise Affine_window_unsupported)
+            : int)
+    | _ -> ());
+    index
+  in
+  let fidx idx =
+    let affine ~symbols ~offset =
+      let symbols, offset =
+        List.fold symbols ~init:([], offset) ~f:(fun (ts, off) (c, s) ->
+            let by, delta = subst s in
+            ( List.rev_append (List.map by ~f:(fun (k, t) -> (arith.mul c k, t))) ts,
+              arith.add off (arith.mul c delta) ))
+      in
+      normalize ~symbols ~offset
+    in
+    match idx with
+    | Indexing.Iterator s -> affine ~symbols:[ (1, s) ] ~offset:0
+    | Affine { symbols; offset } -> affine ~symbols ~offset
+    | Fixed_idx _ | Sub_axis -> idx
+    | Concat _ -> raise Affine_window_unsupported
+  in
+  let rec scalar (v : scalar_t) : scalar_t =
+    match v with
+    | Get (tn, idx) -> Get (tn, Array.map idx ~f:fidx)
+    | Embed_index idx -> Embed_index (fidx idx)
+    | Unop (op, a) -> Unop (op, arg a)
+    | Binop (op, a, b) -> Binop (op, arg a, arg b)
+    | Ternop (op, a, b, c) -> Ternop (op, arg a, arg b, arg c)
+    | Constant _ | Constant_bits _ -> v
+    | Get_dynamic _ | Get_merge_buffer _ | Get_local _ | Local_scope _ ->
+        raise Affine_window_unsupported
+  and arg (v, p) = (scalar v, p) in
+  let idcs = Array.map di ~f:fidx in
+  let coords = Affine.view ~dims idcs in
+  let cell_syms = List.map cell_loops ~f:fst in
+  let is_cell_loop s = List.mem cell_syms s ~equal:sym_eq in
+  let red_syms = List.map reductions ~f:fst in
+  if
+    Array.exists idcs ~f:(fun idx ->
+        List.exists red_syms ~f:(fun s -> Indexing.axis_index_mentions_symbol s idx))
+    || not
+         (Affine.within_box ~range coords
+         && Affine.separates ~range ~concurrent:is_cell_loop ~syms:cell_syms ~coords)
+  then raise Affine_window_unsupported;
+  let bound_guards =
+    List.concat_map bindings ~f:(fun b ->
+        let i_index =
+          normalize ~symbols:b.Affine_window_frame.i_terms ~offset:b.Affine_window_frame.i_offset
+        in
+        [
+          compare_index (Indexing.Fixed_idx 0) i_index;
+          compare_index i_index (Indexing.Fixed_idx b.Affine_window_frame.frame.imax);
+        ])
+  in
+  let guards = bound_guards @ List.map guards ~f:arg in
+  let leaf =
+    match leaf with Set r -> Set { r with idcs; llsc = scalar llsc } | _ -> assert false
+  in
+  rebuild_sunk_nest order guards leaf
+
+(* Per-axis ownership and original contribution order (gh-ocannl-2423, gh-ocannl-2464). When [di]
+   has plain [Iterator] axes, [Fixed_idx] axes and independent positive affine axes (all write
+   symbols pairwise distinct), a single-term axis [a*i + c] fixes [i] and stays a cell loop.
+   Classify each two-term axis [a_m*i_m + b_m*j_m + c_m] separately with [g_m = gcd(a_m, b_m)]: -
+   Non-overlapping ([imax_m < b_m/g_m || jmax_m < a_m/g_m]): injective on [0..imax_m] x [0..jmax_m],
+   so both iterators stay outer cell loops. - Overlapping ([imax_m >= b_m/g_m && jmax_m >=
+   a_m/g_m]): set [j_m = r_m + (a_m/g_m)*q_m] and [p_m = i_m + (b_m/g_m)*q_m] (or the symmetric
+   frame). The axis coordinate is [a_m*p_m + b_m*r_m + c_m], and since [gcd(a_m/g_m, b_m/g_m) = 1]
+   and [|r - r'| < a_m/g_m], [(r_m, p_m)] determines it uniquely. A cell is a tuple of axis
+   coordinates, so distinct residue tuples own pairwise disjoint cell sets, and within each tuple
+   the cell loops determine every cell uniquely (certified on the rebuilt cell by
+   [Affine.within_box], [Affine.separates] and absence of reduction symbols). Because [imax_m >=
+   b_m/g_m], the union of [p_m] intervals over [q_m] has no holes, so clipping to [lo_m..hi_m] keeps
+   the owner in bounds unconditionally for the peel.
+
+   Contribution order: fix a cell [x] and two distinct guard-passing original tuples hitting [x].
+   Their outermost differing position in the original loop list cannot be a plain or single-term
+   write loop or either iterator of an injective pair (each is fixed by [x]), nor [late_m] of an
+   overlapping pair ([early_m] precedes [late_m], and agreement on [early_m] fixes [late_m]). It
+   must be a pure reduction or some [early_m]. Replacing each [early_m] in place by [step_m]
+   oriented so [early_m] ascends with [step_m] (visiting [q_m] descending when [early_m = i_m],
+   ascending when [early_m = j_m]), dropping each [late_m] and all write loops, and keeping pure
+   reductions in place therefore preserves every cell's exact lexicographic contribution order for
+   arbitrary interleaving. *)
+let affine_window loops guards d di llsc leaf : t option =
+  let arith = make_checked_index_arith () in
+  let sym_eq = Indexing.equal_symbol in
+  let all = List.map loops ~f:(fun (s, n, _) -> (s, n)) in
+  let find loops s = List.Assoc.find loops s ~equal:sym_eq in
+  try
+    let dims = Lazy.force d.Tn.dims in
+    if
+      Array.length dims <> Array.length di
+      || Array.exists dims ~f:(fun dim -> dim <= 0)
+      || List.contains_dup (List.map all ~f:fst) ~compare:Indexing.compare_symbol
+      || Option.is_none (accum_update_parts ~tn:d ~idcs:di llsc)
+    then raise Affine_window_unsupported;
+    let max_residue_nests = 64 in
+    let frames = classify_affine_window_frames ~arith ~dims ~all ~di ~max_residue_nests in
+    let is_write s = Array.exists di ~f:(Indexing.axis_index_mentions_symbol s) in
+    match frames with
+    | [] ->
+        (* Every axis is injective, so interchange suffices. Reuse the generic separation proof,
+           including the bounds the guarded peel will need. *)
+        let writes, reductions = List.partition_tf all ~f:(fun (s, _) -> is_write s) in
+        let range s = Option.map (find all s) ~f:(fun hi -> (0, hi)) in
+        let coords = Affine.view ~dims di in
+        if
+          List.equal (fun (s, _) (s', _) -> sym_eq s s') all (writes @ reductions)
+          || not
+               (Affine.within_box ~range coords
+               && Affine.separates ~range ~concurrent:is_write ~syms:(List.map writes ~f:fst)
+                    ~coords)
+        then None
+        else Some (rebuild_sunk_nest (writes @ reductions) guards leaf)
+    | _ :: _ ->
+        let combos = enumerate_affine_window_residues ~arith ~dims ~max_residue_nests frames in
+        if List.is_empty combos then None
+        else
+          let single_phase = List.length combos = 1 in
+          let is_overlapping_sym s =
+            List.exists frames ~f:(fun f ->
+                sym_eq s f.Affine_window_frame.i || sym_eq s f.Affine_window_frame.j)
+          in
+          let remaining = List.filter all ~f:(fun (s, _) -> not (is_overlapping_sym s)) in
+          Some
+            (unflat_lines
+               (List.map combos
+                  ~f:
+                    (reparametrize_affine_window_phase ~arith ~dims ~all ~remaining ~single_phase
+                       ~is_write ~di ~guards ~llsc ~leaf)))
+  with Affine_window_unsupported -> None
+
 (* gh-ocannl-2362: the reduction sink for narrow-float accumulation targets. Backprop lowers a
    gradient over its FORWARD op's product space, the result's axes first, so a weight gradient
    [dw[i,j] += x[b,s,i] * dy[b,s,j]] runs [for b, s, j, i] -- its reduction loops OUTSIDE the loops
@@ -13917,14 +14310,6 @@ let sink_narrow_reduction_loops (llc : t) : t =
     | Local_scope _ | Get_dynamic _ -> false
     | _ -> exists_scalar_children ~stmt:(Fn.const false) ~scalar:(reads_self d di) s
   in
-  let guard_symbols (cond : scalar_t) =
-    match cond with
-    | Binop (_, (a, _), (b, _)) ->
-        List.concat_map [ a; b ] ~f:(function
-          | Embed_index idx -> Indexing.symbols_of_index idx
-          | _ -> [])
-    | _ -> []
-  in
   (* The chain from a loop down: loops outermost first, each with the guards found directly inside
      it (outermost first), and the leaf. [None] where the chain is not of the allowlisted shape. *)
   let rec chain (c : t) =
@@ -13943,332 +14328,6 @@ let sink_narrow_reduction_loops (llc : t) : t =
     | For_loop _ -> Option.map (chain c) ~f:(fun (loops, leaf) -> ([], loops, leaf))
     | Set _ -> Some ([], [], c)
     | _ -> None
-  in
-  let rebuild order guards leaf =
-    let position s =
-      List.findi order ~f:(fun _ (s', _) -> Indexing.equal_symbol s s') |> Option.map ~f:fst
-    in
-    let placed = Array.create ~len:(List.length order + 1) [] in
-    List.iter guards ~f:(fun ((cond, _) as g) ->
-        let at =
-          List.filter_map (guard_symbols cond) ~f:position
-          |> List.max_elt ~compare:Int.compare
-          |> Option.value_map ~default:0 ~f:(fun p -> p + 1)
-        in
-        placed.(at) <- g :: placed.(at));
-    let wrap gs body = List.fold gs ~init:body ~f:(fun body cond -> If { cond; body }) in
-    let rec build i = function
-      | [] -> leaf
-      | (index, to_) :: rest ->
-          For_loop
-            {
-              index;
-              from_ = 0;
-              to_;
-              body = wrap placed.(i + 1) (build (i + 1) rest);
-              axis = Serial;
-            }
-    in
-    wrap placed.(0) (build 0 order)
-  in
-  (* Per-axis ownership and original contribution order (gh-ocannl-2423, gh-ocannl-2464). When [di]
-     has plain [Iterator] axes, [Fixed_idx] axes and independent positive affine axes (all write
-     symbols pairwise distinct), a single-term axis [a*i + c] fixes [i] and stays a cell loop.
-     Classify each two-term axis [a_m*i_m + b_m*j_m + c_m] separately with [g_m = gcd(a_m, b_m)]: -
-     Non-overlapping ([imax_m < b_m/g_m || jmax_m < a_m/g_m]): injective on [0..imax_m] x
-     [0..jmax_m], so both iterators stay outer cell loops. - Overlapping ([imax_m >= b_m/g_m &&
-     jmax_m >= a_m/g_m]): set [j_m = r_m + (a_m/g_m)*q_m] and [p_m = i_m + (b_m/g_m)*q_m] (or the
-     symmetric frame). The axis coordinate is [a_m*p_m + b_m*r_m + c_m], and since [gcd(a_m/g_m,
-     b_m/g_m) = 1] and [|r - r'| < a_m/g_m], [(r_m, p_m)] determines it uniquely. A cell is a tuple
-     of axis coordinates, so distinct residue tuples own pairwise disjoint cell sets, and within
-     each tuple the cell loops determine every cell uniquely (certified on the rebuilt cell by
-     [Affine.within_box], [Affine.separates] and absence of reduction symbols). Because [imax_m >=
-     b_m/g_m], the union of [p_m] intervals over [q_m] has no holes, so clipping to [lo_m..hi_m]
-     keeps the owner in bounds unconditionally for the peel.
-
-     Contribution order: fix a cell [x] and two distinct guard-passing original tuples hitting [x].
-     Their outermost differing position in the original loop list cannot be a plain or single-term
-     write loop or either iterator of an injective pair (each is fixed by [x]), nor [late_m] of an
-     overlapping pair ([early_m] precedes [late_m], and agreement on [early_m] fixes [late_m]). It
-     must be a pure reduction or some [early_m]. Replacing each [early_m] in place by [step_m]
-     oriented so [early_m] ascends with [step_m] (visiting [q_m] descending when [early_m = i_m],
-     ascending when [early_m = j_m]), dropping each [late_m] and all write loops, and keeping pure
-     reductions in place therefore preserves every cell's exact lexicographic contribution order for
-     arbitrary interleaving. *)
-  let affine_window loops guards d di llsc leaf =
-    let module F = struct
-      type frame = {
-        axis : int;
-        offset : int;
-        early : Indexing.symbol;
-        late : Indexing.symbol;
-        a : int;
-        i : Indexing.symbol;
-        imax : int;
-        b : int;
-        j : Indexing.symbol;
-        jmax : int;
-        a_step : int;
-        b_step : int;
-        descending : bool;
-      }
-
-      type binding = {
-        frame : frame;
-        qmax : int;
-        lo : int;
-        hi : int;
-        owner : Indexing.symbol;
-        step : Indexing.symbol;
-        i_terms : (int * Indexing.symbol) list;
-        i_offset : int;
-        j_terms : (int * Indexing.symbol) list;
-        j_offset : int;
-      }
-    end in
-    let exception Unsupported in
-    let iprec = Ops.index_prec () in
-    let limit =
-      if Ops.equal_prec iprec Ops.int32 then Int.of_int32_exn Int32.max_value else Int.max_value / 4
-    in
-    let checked n = if n < -limit || n > limit then raise Unsupported else n in
-    let add a b = checked (checked a + checked b) in
-    let mul a b =
-      let a = checked a and b = checked b in
-      if a <> 0 && abs b > limit / abs a then raise Unsupported;
-      a * b
-    in
-    let sym_eq = Indexing.equal_symbol in
-    let all = List.map loops ~f:(fun (s, n, _) -> (s, n)) in
-    let find loops s = List.Assoc.find loops s ~equal:sym_eq in
-    let compare_index a b =
-      (Binop (Ops.Cmple, (Embed_index a, iprec), (Embed_index b, iprec)), iprec)
-    in
-    try
-      let dims = Lazy.force d.Tn.dims in
-      if
-        Array.length dims <> Array.length di
-        || Array.exists dims ~f:(fun dim -> dim <= 0)
-        || List.contains_dup (List.map all ~f:fst) ~compare:Indexing.compare_symbol
-        || Option.is_none (accum_update_parts ~tn:d ~idcs:di llsc)
-      then raise Unsupported;
-      let loop_position s =
-        match List.findi all ~f:(fun _ (s', _) -> sym_eq s s') with
-        | Some (pos, (_, n)) -> (pos, checked n)
-        | None -> raise Unsupported
-      in
-      let pairs_rev, write_syms =
-        Array.foldi di ~init:([], []) ~f:(fun axis (pairs, syms) -> function
-          | Indexing.Iterator s -> (pairs, s :: syms)
-          | Fixed_idx _ -> (pairs, syms)
-          | Affine { symbols = [ (a, i) ]; offset } when a > 0 ->
-              let _, imax = loop_position i in
-              ignore (add (mul a imax) offset : int);
-              ignore (checked dims.(axis) : int);
-              (pairs, i :: syms)
-          | Affine { symbols = [ (a, i); (b, j) ]; offset } when a > 0 && b > 0 ->
-              ((axis, (a, i), (b, j), offset) :: pairs, i :: j :: syms)
-          | Affine _ | Sub_axis | Concat _ -> raise Unsupported)
-      in
-      if List.contains_dup write_syms ~compare:Indexing.compare_symbol then raise Unsupported;
-      let max_residue_nests = 64 in
-      let frames =
-        List.filter_map (List.rev pairs_rev) ~f:(fun (axis, (a, i), (b, j), offset) ->
-            let pi, imax = loop_position i and pj, jmax = loop_position j in
-            let (a, i, imax), (b, j, jmax) =
-              if pi < pj then ((a, i, imax), (b, j, jmax)) else ((b, j, jmax), (a, i, imax))
-            in
-            let early = i and late = j in
-            let g = Utils.gcd (checked a) (checked b) in
-            ignore (add (mul a imax) (mul b jmax) : int);
-            ignore (checked offset : int);
-            ignore (checked dims.(axis) : int);
-            let na = a / g and nb = b / g in
-            if imax < nb || jmax < na then None
-            else
-              (* Each residue tuple duplicates the body. Choose the shorter-scan frame first (ties
-                 to fewer residues), then refuse if its residue count exceeds the cap rather than
-                 falling back to a high-scan frame that turns a linear nest into a quadratic guard
-                 scan. The product across axes is capped separately below. *)
-              let qa = jmax / na and qb = imax / nb in
-              let (a, i, imax), (b, j, jmax), descending =
-                if qa < qb || (qa = qb && na <= nb) then ((a, i, imax), (b, j, jmax), true)
-                else ((b, j, jmax), (a, i, imax), false)
-              in
-              let a_step = a / g and b_step = b / g in
-              if a_step > max_residue_nests then raise Unsupported;
-              Some
-                { F.axis; offset; early; late; a; i; imax; b; j; jmax; a_step; b_step; descending })
-      in
-      let is_write s = Array.exists di ~f:(Indexing.axis_index_mentions_symbol s) in
-      match frames with
-      | [] ->
-          (* Every axis is injective, so interchange suffices. Reuse the generic separation proof,
-             including the bounds the guarded peel will need. *)
-          let writes, reductions = List.partition_tf all ~f:(fun (s, _) -> is_write s) in
-          let range s = Option.map (find all s) ~f:(fun hi -> (0, hi)) in
-          let coords = Affine.view ~dims di in
-          if
-            List.equal (fun (s, _) (s', _) -> sym_eq s s') all (writes @ reductions)
-            || not
-                 (Affine.within_box ~range coords
-                 && Affine.separates ~range ~concurrent:is_write ~syms:(List.map writes ~f:fst)
-                      ~coords)
-          then None
-          else Some (rebuild (writes @ reductions) guards leaf)
-      | _ :: _ ->
-          ignore
-            (List.fold frames ~init:1 ~f:(fun prod f ->
-                 if prod > max_residue_nests / f.F.a_step then raise Unsupported
-                 else prod * f.F.a_step)
-              : int);
-          let axis_residues =
-            List.map frames ~f:(fun f ->
-                List.filter_map (List.range 0 f.F.a_step) ~f:(fun r ->
-                    let qmax = (f.F.jmax - r) / f.F.a_step in
-                    (* The intervals [b_step*q, b_step*q+imax] overlap, so their union has no holes.
-                       Clip the owner loop to the physical destination before the peel moves its
-                       accumulator transfers outside the update guards. *)
-                    let phase_offset = add (mul f.F.b r) f.F.offset in
-                    let lo = max 0 (-fdiv_int phase_offset f.F.a) in
-                    let hi =
-                      min
-                        (add f.F.imax (mul f.F.b_step qmax))
-                        (fdiv_int (add (dims.(f.F.axis) - 1) (-phase_offset)) f.F.a)
-                    in
-                    Option.some_if (lo <= hi) (f, r, qmax, lo, hi)))
-          in
-          let combos =
-            List.fold_right axis_residues ~init:[ [] ] ~f:(fun rs acc ->
-                List.concat_map rs ~f:(fun r -> List.map acc ~f:(fun rest -> r :: rest)))
-          in
-          if List.is_empty combos then None
-          else
-            let single_phase = List.length combos = 1 in
-            let is_overlapping_sym s =
-              List.exists frames ~f:(fun f -> sym_eq s f.F.i || sym_eq s f.F.j)
-            in
-            let remaining = List.filter all ~f:(fun (s, _) -> not (is_overlapping_sym s)) in
-            let phase combo =
-              let bindings =
-                List.map combo ~f:(fun (frame, r, qmax, lo, hi) ->
-                    let owner = Indexing.get_symbol () and step = Indexing.get_symbol () in
-                    let qdir, q0 = if frame.F.descending then (-1, qmax) else (1, 0) in
-                    let i_terms = [ (1, owner); (-qdir * frame.F.b_step, step) ] in
-                    let i_offset = add lo (-mul frame.F.b_step q0) in
-                    let j_terms = [ (qdir * frame.F.a_step, step) ] in
-                    let j_offset = add r (mul frame.F.a_step q0) in
-                    { F.frame; qmax; lo; hi; owner; step; i_terms; i_offset; j_terms; j_offset })
-              in
-              let others =
-                List.map remaining ~f:(fun (s, n) ->
-                    (s, ((if single_phase then s else Indexing.get_symbol ()), n)))
-              in
-              let writes =
-                List.filter_map others ~f:(fun (s, l) -> Option.some_if (is_write s) l)
-              in
-              let owners = List.map bindings ~f:(fun b -> (b.F.owner, b.F.hi - b.F.lo)) in
-              let cell_loops = writes @ owners in
-              let reductions =
-                List.filter_map all ~f:(fun (s, _) ->
-                    match List.find bindings ~f:(fun b -> sym_eq s b.F.frame.F.early) with
-                    | Some b -> Some (b.F.step, b.F.qmax)
-                    | None ->
-                        if
-                          List.exists bindings ~f:(fun b -> sym_eq s b.F.frame.F.late) || is_write s
-                        then None
-                        else find others s)
-              in
-              let order = cell_loops @ reductions in
-              let range s = Option.map (find order s) ~f:(fun hi -> (0, hi)) in
-              let subst s =
-                match
-                  List.find_map bindings ~f:(fun b ->
-                      if sym_eq s b.F.frame.F.i then Some (b.F.i_terms, b.F.i_offset)
-                      else if sym_eq s b.F.frame.F.j then Some (b.F.j_terms, b.F.j_offset)
-                      else None)
-                with
-                | Some res -> res
-                | None -> ([ (1, Option.value_map (find others s) ~default:s ~f:fst) ], 0)
-              in
-              let is_reparametrized s =
-                List.exists bindings ~f:(fun b -> sym_eq s b.F.owner || sym_eq s b.F.step)
-              in
-              let normalize ~symbols ~offset =
-                let index = Indexing.affine ~symbols ~offset in
-                (* A translated expression must fit even on the rectangular iterations that its
-                   bounds guards discard. Count both signs to bound intermediate C arithmetic. *)
-                (match index with
-                | Indexing.Affine { symbols; offset }
-                  when List.exists symbols ~f:(fun (_, s) -> is_reparametrized s) ->
-                    ignore
-                      (List.fold symbols
-                         ~init:(abs (checked offset))
-                         ~f:(fun sum (c, s) ->
-                           match find order s with
-                           | Some bound -> add sum (abs (mul c bound))
-                           | None -> raise Unsupported)
-                        : int)
-                | _ -> ());
-                index
-              in
-              let fidx idx =
-                let affine ~symbols ~offset =
-                  let symbols, offset =
-                    List.fold symbols ~init:([], offset) ~f:(fun (ts, off) (c, s) ->
-                        let by, delta = subst s in
-                        ( List.rev_append (List.map by ~f:(fun (k, t) -> (mul c k, t))) ts,
-                          add off (mul c delta) ))
-                  in
-                  normalize ~symbols ~offset
-                in
-                match idx with
-                | Indexing.Iterator s -> affine ~symbols:[ (1, s) ] ~offset:0
-                | Affine { symbols; offset } -> affine ~symbols ~offset
-                | Fixed_idx _ | Sub_axis -> idx
-                | Concat _ -> raise Unsupported
-              in
-              let rec scalar (v : scalar_t) : scalar_t =
-                match v with
-                | Get (tn, idx) -> Get (tn, Array.map idx ~f:fidx)
-                | Embed_index idx -> Embed_index (fidx idx)
-                | Unop (op, a) -> Unop (op, arg a)
-                | Binop (op, a, b) -> Binop (op, arg a, arg b)
-                | Ternop (op, a, b, c) -> Ternop (op, arg a, arg b, arg c)
-                | Constant _ | Constant_bits _ -> v
-                | Get_dynamic _ | Get_merge_buffer _ | Get_local _ | Local_scope _ ->
-                    raise Unsupported
-              and arg (v, p) = (scalar v, p) in
-              let idcs = Array.map di ~f:fidx in
-              let coords = Affine.view ~dims idcs in
-              let cell_syms = List.map cell_loops ~f:fst in
-              let is_cell_loop s = List.mem cell_syms s ~equal:sym_eq in
-              let red_syms = List.map reductions ~f:fst in
-              if
-                Array.exists idcs ~f:(fun idx ->
-                    List.exists red_syms ~f:(fun s -> Indexing.axis_index_mentions_symbol s idx))
-                || not
-                     (Affine.within_box ~range coords
-                     && Affine.separates ~range ~concurrent:is_cell_loop ~syms:cell_syms ~coords)
-              then raise Unsupported;
-              let bound_guards =
-                List.concat_map bindings ~f:(fun b ->
-                    let i_index = normalize ~symbols:b.F.i_terms ~offset:b.F.i_offset in
-                    [
-                      compare_index (Indexing.Fixed_idx 0) i_index;
-                      compare_index i_index (Indexing.Fixed_idx b.F.frame.F.imax);
-                    ])
-              in
-              let guards = bound_guards @ List.map guards ~f:arg in
-              let leaf =
-                match leaf with
-                | Set r -> Set { r with idcs; llsc = scalar llsc }
-                | _ -> assert false
-              in
-              rebuild order guards leaf
-            in
-            Some (unflat_lines (List.map combos ~f:phase))
-    with Unsupported -> None
   in
   let sink (c : t) : t option =
     match chain c with
@@ -14290,7 +14349,7 @@ let sink_narrow_reduction_loops (llc : t) : t =
           let order = writes @ reductions in
           if List.equal Indexing.equal_symbol syms (List.map order ~f:(fun (s, _, _) -> s)) then
             None
-          else Some (rebuild (List.map order ~f:(fun (s, n, _) -> (s, n))) guards leaf)
+          else Some (rebuild_sunk_nest (List.map order ~f:(fun (s, n, _) -> (s, n))) guards leaf)
     | _ -> None
   in
   let rec walk (c : t) : t =
