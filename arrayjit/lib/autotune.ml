@@ -12233,6 +12233,9 @@ module Make (D : Driver) = struct
               then
                 logf "%d timing window(s) were refused as unusable: storing no cache entry"
                   !n_timings_contended
+              else if not (String.equal (SC.numerics_tag ()) (SC.regime_numerics regime)) then
+                logf
+                  "numerics policy changed during search: storing no cache entry (gh-ocannl-2875)"
               else (
                 (* gh-ocannl-2797: a pin directory keeps the crown of a search whose other windows
                    were refused: the crown was timed in an admitted window, and what the pin

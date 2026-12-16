@@ -10,15 +10,20 @@
    [Schedule_cache.codegen_tag] on every backend (unlike [cc_grid_min_updates], which is read once
    when [Context.hardware_limits] constructs [limits.codegen_tag]).
 
-   Three legs, each flipping mutable state between resolution and key/store while the search windows
-   are scripted so host load cannot suppress stores: 1. [Autotune.Make]: flip [buffer_aliasing]
-   inside [timing_identity] (between regime resolution and [key_of]): filename key, stored
-   [entry.codegen] and warm replay all agree on the initial regime. 2. [Autotune.tune]: flip
-   [Ir.Numerics.set_policy] inside a measured window (between [key_of] and [Schedule_cache.store]):
-   filename key, stored [entry.numerics] and warm replay all agree. 3. [Train.tune_placements]: flip
-   [buffer_aliasing], [Ir.Numerics.set_policy] and [autotune_timing] inside [~on_ship] (between
-   [placement_key] and [persist]): filename key, stored
-   [placement_entry.{codegen,numerics,objective}] and warm replay all agree. *)
+   Four legs, with search windows scripted so host load cannot suppress stores: 1. [Autotune.Make]
+   (codegen flip): flip [buffer_aliasing] inside [timing_identity] (between regime resolution and
+   [key_of]): filename key, stored [entry.codegen] and warm replay (both plain and with the same
+   mid-lookup flip) agree on the initial regime. 2a. [Autotune.Make] (numerics flip before lookup):
+   with a valid entry stored under [policy_a], flip [Ir.Numerics.set_policy] inside
+   [timing_identity] (between regime resolution and [key_of], with no search compiling): lookup key
+   and replay check agree on [policy_a] and hit. 2b. [Autotune.tune] (numerics flip during search):
+   flip [Ir.Numerics.set_policy] inside a measured window: [Autotune.tune] declines to store a
+   winner measured across mixed numerics policies rather than writing either a mismatched entry or a
+   cross-policy replayable one. 3. [Train.tune_placements] (post-search flip): flip
+   [buffer_aliasing], [Ir.Numerics.set_policy] and [autotune_timing] inside [~on_ship] (after all
+   arms and compilation finished, right before [persist]): filename key, stored
+   [placement_entry.{codegen,numerics,objective}] and warm replay all agree on the initial
+   regime. *)
 
 open Base
 open Ocannl
@@ -66,17 +71,22 @@ let timing_matches ~facts ~key_timing ~entry_objective =
       && String.for_all (String.chop_prefix_exn key_timing ~prefix:"queued-v") ~f:Char.is_digit
   | (Queued_deep | Queued_legacy), _ -> String.equal key_timing entry_objective
 
-let flip_in_timing_identity = ref false
+let timing_identity_hook : (unit -> unit) ref = ref Fn.id
 
-module Flip_timing_driver = struct
+module Hooked_timing_driver = struct
   include Autotune.Context_driver
 
   let timing_identity ctx =
-    if !flip_in_timing_identity then Utils.state_config ~key:"buffer_aliasing" ~data:"true";
+    !timing_identity_hook ();
     Autotune.Context_driver.timing_identity ctx
 end
 
-module Flip_autotune = Autotune.Make (Flip_timing_driver)
+module Hooked_autotune = Autotune.Make (Hooked_timing_driver)
+
+let with_timing_identity_hook hook f =
+  let prev = !timing_identity_hook in
+  timing_identity_hook := hook;
+  Exn.protect ~f ~finally:(fun () -> timing_identity_hook := prev)
 
 let with_policy policy f =
   let saved = Numerics.get () in
@@ -86,24 +96,34 @@ let with_policy policy f =
       f ())
     ~finally:(fun () -> Numerics.set_policy saved)
 
+let schedule_keys () =
+  List.filter (SC.entry_keys ~dir:cache_dir) ~f:(fun k ->
+      not (String.is_prefix k ~prefix:"abandonment-"))
+
 let () =
   let ctx = Context.auto () in
   let facts = Context.backend_facts ctx in
   let limits = Context.hardware_limits ctx in
-  let capabilities = Context.codegen_capabilities ctx in
   let identity = Option.is_some (Context.timing_identity ctx) in
   let base_policy = Numerics.get () in
   let policy_a = { base_policy with Numerics.tf32_matmuls = false } in
   let policy_b = { base_policy with Numerics.tf32_matmuls = true } in
-  let codegen_off =
-    Utils.with_stated_config
-      [ ("buffer_aliasing", "false") ]
-      (fun () -> SC.codegen_tag ~facts ~limits ~capabilities ())
-  in
-  let codegen_on =
-    Utils.with_stated_config
-      [ ("buffer_aliasing", "true") ]
-      (fun () -> SC.codegen_tag ~facts ~limits ~capabilities ())
+  (* Compute expected codegen tags under [policy_a], matching the searches below: on CUDA,
+     [codegen_capabilities_fingerprint] tabulates the MMA arm table, which depends on TF32. *)
+  let codegen_off, codegen_on =
+    with_policy policy_a (fun () ->
+        let capabilities = Context.codegen_capabilities ctx in
+        let off =
+          Utils.with_stated_config
+            [ ("buffer_aliasing", "false") ]
+            (fun () -> SC.codegen_tag ~facts ~limits ~capabilities ())
+        in
+        let on =
+          Utils.with_stated_config
+            [ ("buffer_aliasing", "true") ]
+            (fun () -> SC.codegen_tag ~facts ~limits ~capabilities ())
+        in
+        (off, on))
   in
   let numerics_a = with_policy policy_a SC.numerics_tag in
   let numerics_b = with_policy policy_b SC.numerics_tag in
@@ -128,7 +148,8 @@ let () =
   in
   let%op c = relu (a + b) in
   let comp_codegen = named "scra_codegen" (Train.forward c) in
-  let comp_numerics = named "scra_numerics" (Train.forward c) in
+  let comp_numerics_lookup = named "scra_numerics_lookup" (Train.forward c) in
+  let comp_numerics_search = named "scra_numerics_search" (Train.forward c) in
   let comp_placement = named "scra_placement" (Train.forward c) in
 
   (* --- Leg 1: Autotune.Make flips buffer_aliasing between regime resolution and key_of --- *)
@@ -141,23 +162,18 @@ let () =
       ~measure:(fun _ -> 1.0)
       (fun () ->
         SC.recording_cache_io (fun () ->
-            flip_in_timing_identity := true;
-            Exn.protect
-              ~f:(fun () ->
+            with_timing_identity_hook
+              (fun () -> Utils.state_config ~key:"buffer_aliasing" ~data:"true")
+              (fun () ->
                 let c1 = Context.auto () in
                 let _c1, _rt1 =
-                  Flip_autotune.tune ~beam_width:1 ~rounds:1 ~repeats:1 ~cache_dir c1 comp_codegen
+                  Hooked_autotune.tune ~beam_width:1 ~rounds:1 ~repeats:1 ~cache_dir c1 comp_codegen
                     Ir.Indexing.Empty
                 in
-                ())
-              ~finally:(fun () -> flip_in_timing_identity := false)))
-  in
-  let leg1_keys =
-    List.filter (SC.entry_keys ~dir:cache_dir) ~f:(fun k ->
-        not (String.is_prefix k ~prefix:"abandonment-"))
+                ())))
   in
   let leg1_key_and_entry =
-    match leg1_keys with
+    match schedule_keys () with
     | [ k ] -> Option.map (SC.lookup ~dir:cache_dir ~key:(Some k)) ~f:(fun e -> (k, e))
     | _ -> None
   in
@@ -178,6 +194,26 @@ let () =
             in
             Option.value_exn ~here:[%here] !r))
   in
+  let (warm1_flip_report, warm1_flip_ios), _ =
+    with_policy policy_a @@ fun () ->
+    Utils.with_stated_config [ ("buffer_aliasing", "false"); ("autotune_timing", "queued") ]
+    @@ fun () ->
+    Scripted_search.scripted
+      ~measure:(fun _ -> 1.0)
+      (fun () ->
+        SC.recording_cache_io (fun () ->
+            with_timing_identity_hook
+              (fun () -> Utils.state_config ~key:"buffer_aliasing" ~data:"true")
+              (fun () ->
+                let r = ref None in
+                let c2 = Context.auto () in
+                let _c2, _rt2 =
+                  Hooked_autotune.tune ~beam_width:1 ~rounds:1 ~repeats:1 ~cache_dir
+                    ~report:(fun rep -> r := Some rep)
+                    c2 comp_codegen Ir.Indexing.Empty
+                in
+                Option.value_exn ~here:[%here] !r)))
+  in
   Cache_plant.unless_unkeyed_or_refused ~identity cold1_ios
     "autotune codegen flip: filename key and stored entry agree on initial codegen tag"
     (match leg1_key_and_entry with
@@ -187,10 +223,54 @@ let () =
     | None -> false);
   Cache_plant.unless_unkeyed_or_refused ~identity (cold1_ios @ warm1_ios)
     "autotune codegen flip: warm tune replays under the initial regime" (replayed warm1_report);
+  Cache_plant.unless_unkeyed_or_refused ~identity (cold1_ios @ warm1_flip_ios)
+    "autotune codegen flip: lookup key and replay check agree across mid-lookup flip"
+    (replayed warm1_flip_report);
 
-  (* --- Leg 2: Autotune.tune flips numerics policy during search (between key_of and store) --- *)
+  (* --- Leg 2a: Autotune.Make flips numerics between regime resolution and key_of on lookup --- *)
   clean_dir cache_dir;
-  let (_, cold2_ios), _ =
+  let (_, cold2a_ios), _ =
+    with_policy policy_a @@ fun () ->
+    Utils.with_stated_config [ ("buffer_aliasing", "false"); ("autotune_timing", "queued") ]
+    @@ fun () ->
+    Scripted_search.scripted
+      ~measure:(fun _ -> 1.0)
+      (fun () ->
+        SC.recording_cache_io (fun () ->
+            let c1 = Context.auto () in
+            let _c1, _rt1 =
+              Autotune.tune ~beam_width:1 ~rounds:1 ~repeats:1 ~cache_dir c1 comp_numerics_lookup
+                Ir.Indexing.Empty
+            in
+            ()))
+  in
+  let (warm2a_report, warm2a_ios), _ =
+    with_policy policy_a @@ fun () ->
+    Utils.with_stated_config [ ("buffer_aliasing", "false"); ("autotune_timing", "queued") ]
+    @@ fun () ->
+    Scripted_search.scripted
+      ~measure:(fun _ -> 1.0)
+      (fun () ->
+        SC.recording_cache_io (fun () ->
+            with_timing_identity_hook
+              (fun () -> Numerics.set_policy policy_b)
+              (fun () ->
+                let r = ref None in
+                let c2 = Context.auto () in
+                let _c2, _rt2 =
+                  Hooked_autotune.tune ~beam_width:1 ~rounds:1 ~repeats:1 ~cache_dir
+                    ~report:(fun rep -> r := Some rep)
+                    c2 comp_numerics_lookup Ir.Indexing.Empty
+                in
+                Option.value_exn ~here:[%here] !r)))
+  in
+  Cache_plant.unless_unkeyed_or_refused ~identity (cold2a_ios @ warm2a_ios)
+    "autotune numerics lookup flip: lookup key and replay check agree on initial numerics tag"
+    (replayed warm2a_report);
+
+  (* --- Leg 2b: Autotune.tune declines to store when numerics policy changes during search --- *)
+  clean_dir cache_dir;
+  let (_, cold2b_ios), _ =
     with_policy policy_a @@ fun () ->
     Utils.with_stated_config [ ("buffer_aliasing", "false"); ("autotune_timing", "queued") ]
     @@ fun () ->
@@ -205,46 +285,14 @@ let () =
         SC.recording_cache_io (fun () ->
             let c1 = Context.auto () in
             let _c1, _rt1 =
-              Autotune.tune ~beam_width:1 ~rounds:1 ~repeats:1 ~cache_dir c1 comp_numerics
+              Autotune.tune ~beam_width:1 ~rounds:1 ~repeats:1 ~cache_dir c1 comp_numerics_search
                 Ir.Indexing.Empty
             in
             ()))
   in
-  let leg2_keys =
-    List.filter (SC.entry_keys ~dir:cache_dir) ~f:(fun k ->
-        not (String.is_prefix k ~prefix:"abandonment-"))
-  in
-  let leg2_key_and_entry =
-    match leg2_keys with
-    | [ k ] -> Option.map (SC.lookup ~dir:cache_dir ~key:(Some k)) ~f:(fun e -> (k, e))
-    | _ -> None
-  in
-  let (warm2_report, warm2_ios), _ =
-    with_policy policy_a @@ fun () ->
-    Utils.with_stated_config [ ("buffer_aliasing", "false"); ("autotune_timing", "queued") ]
-    @@ fun () ->
-    Scripted_search.scripted
-      ~measure:(fun _ -> 1.0)
-      (fun () ->
-        SC.recording_cache_io (fun () ->
-            let r = ref None in
-            let c2 = Context.auto () in
-            let _c2, _rt2 =
-              Autotune.tune ~beam_width:1 ~rounds:1 ~repeats:1 ~cache_dir
-                ~report:(fun rep -> r := Some rep)
-                c2 comp_numerics Ir.Indexing.Empty
-            in
-            Option.value_exn ~here:[%here] !r))
-  in
-  Cache_plant.unless_unkeyed_or_refused ~identity cold2_ios
-    "autotune numerics flip: filename key and stored entry agree on initial numerics tag"
-    (match leg2_key_and_entry with
-    | Some (key, entry) ->
-        String.equal entry.SC.numerics numerics_a
-        && String.is_substring key ~substring:("-n" ^ entry.SC.numerics ^ "-")
-    | None -> false);
-  Cache_plant.unless_unkeyed_or_refused ~identity (cold2_ios @ warm2_ios)
-    "autotune numerics flip: warm tune replays under the initial regime" (replayed warm2_report);
+  Cache_plant.unless_unkeyed_or_refused ~identity cold2b_ios
+    "autotune mid-search numerics flip: stores no mixed-policy cache entry"
+    (List.is_empty (schedule_keys ()));
 
   (* --- Leg 3: Train.tune_placements flips codegen, numerics and objective before persist --- *)
   clean_dir cache_dir;
@@ -321,5 +369,5 @@ let () =
     warm3_shipped.Train.ship_replayed;
 
   Cache_plant.not_every_store_refused ~expected:identity
-    "stores: not every store attempted by the three legs was refused"
-    (cold1_ios @ cold2_ios @ cold3_ios)
+    "stores: not every store attempted by the legs was refused"
+    (cold1_ios @ cold2a_ios @ cold3_ios)
