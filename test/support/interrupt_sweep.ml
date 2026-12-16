@@ -79,28 +79,35 @@ let count ?within f =
   let outcome = armed_call armed f in
   (!seen, outcome)
 
+type 'a point_result = { fired : bool; escaped : bool; clean : bool; outcome : ('a, exn) Result.t }
+
+let run_point ?within ?(after = fun ~fired_at:_ -> true) ~k f =
+  let seen = ref 0 and fired = ref false and armed = ref false and fired_at = ref [] in
+  track within (fun ~selected allocation ->
+      if !armed && selected allocation then (
+        Int.incr seen;
+        if !seen = k then (
+          fired := true;
+          if Option.is_some within then fired_at := frame_names allocation.callstack;
+          raise Stdlib.Sys.Break));
+      None);
+  let outcome = armed_call armed f in
+  let escaped = match outcome with Error Stdlib.Sys.Break -> true | _ -> false in
+  let clean = if !fired then after ~fired_at:!fired_at else true in
+  { fired = !fired; escaped; clean; outcome }
+
 let run ?within ?points ?(after = fun ~fired_at:_ -> true) f =
   let rec go k ~swallowed ~unclean ~unreached =
-    let seen = ref 0 and fired = ref false and armed = ref false and fired_at = ref [] in
-    track within (fun ~selected allocation ->
-        if !armed && selected allocation then (
-          Int.incr seen;
-          if !seen = k then (
-            fired := true;
-            if Option.is_some within then fired_at := frame_names allocation.callstack;
-            raise Stdlib.Sys.Break));
-        None);
-    let outcome = armed_call armed f in
-    let escaped = match outcome with Error Stdlib.Sys.Break -> true | _ -> false in
-    let swallowed = if !fired && not escaped then swallowed + 1 else swallowed in
-    let unclean = if !fired && not (after ~fired_at:!fired_at) then unclean + 1 else unclean in
+    let r = run_point ?within ~after ~k f in
+    let swallowed = if r.fired && not r.escaped then swallowed + 1 else swallowed in
+    let unclean = if r.fired && not r.clean then unclean + 1 else unclean in
     match points with
-    | None when not !fired ->
-        { points = k - 1; swallowed; unclean; unreached; uninterrupted = outcome }
+    | None when not r.fired ->
+        { points = k - 1; swallowed; unclean; unreached; uninterrupted = r.outcome }
     | None -> go (k + 1) ~swallowed ~unclean ~unreached
     | Some n ->
-        let unreached = if !fired then unreached else unreached + 1 in
-        if k >= n then { points = n; swallowed; unclean; unreached; uninterrupted = outcome }
+        let unreached = if r.fired then unreached else unreached + 1 in
+        if k >= n then { points = n; swallowed; unclean; unreached; uninterrupted = r.outcome }
         else go (k + 1) ~swallowed ~unclean ~unreached
   in
   match points with
@@ -116,3 +123,177 @@ let report site r =
   Stdio.eprintf
     "%s: %d swept allocations, %d swallowed, %d unclean, %d unreached (not part of the golden)\n%!"
     site r.points r.swallowed r.unclean r.unreached
+
+(* --- Fresh-process sweep driver (gh-ocannl-2850) ---
+
+   For sites that run once per process (process-lifetime lazies) or leave device/process state
+   unusable after a [Break] (a GPU stream left in capture mode), each sweep point runs in a fresh
+   child process of the same test executable. *)
+
+type fresh_case = {
+  within : (string list -> bool) option;
+  after : fired_at:string list -> bool;
+  uninterrupted : (unit, exn) Result.t -> bool;
+  run : unit -> unit;
+}
+
+let fresh_case ?within ?(after = fun ~fired_at:_ -> true) ~uninterrupted run =
+  { within; after; uninterrupted; run }
+
+type fresh_result = {
+  points : int;
+  swallowed : int;
+  unclean : int;
+  unreached : int;
+  branch_ok : bool;
+  wall_seconds : float;
+}
+
+let child_tag = "interrupt-sweep-child"
+let count_prefix = "SWEEP_COUNT "
+let point_prefix = "SWEEP_POINT "
+
+let find_child_args argv =
+  let rec loop = function
+    | tag :: case :: step :: _ when String.equal tag child_tag -> Some (case, step)
+    | _ :: rest -> loop rest
+    | [] -> None
+  in
+  loop (Array.to_list argv |> List.tl |> Option.value ~default:[])
+
+let maybe_run_child cases =
+  match find_child_args Stdlib.Sys.argv with
+  | None -> ()
+  | Some (case, step) -> (
+      match List.Assoc.find cases ~equal:String.equal case with
+      | None ->
+          Stdio.eprintf "interrupt_sweep: unknown fresh-process case %S\n%!" case;
+          Stdlib.exit 2
+      | Some make_case -> (
+          let c = make_case () in
+          match step with
+          | "count" ->
+              let points, outcome = count ?within:c.within c.run in
+              let branch_ok = c.uninterrupted outcome in
+              if not branch_ok then
+                Stdio.eprintf "interrupt_sweep[%s] count branch failed: %s\n%!" case
+                  (match outcome with Ok () -> "Ok ()" | Error exn -> Exn.to_string exn);
+              Stdio.printf "%spoints=%d branch_ok=%b\n%!" count_prefix points branch_ok;
+              Stdlib.exit 0
+          | k_str -> (
+              match Int.of_string_opt k_str with
+              | Some k when k >= 1 ->
+                  let r = run_point ?within:c.within ~after:c.after ~k c.run in
+                  if r.fired && not r.escaped then
+                    Stdio.eprintf "interrupt_sweep[%s] point %d swallowed: %s\n%!" case k
+                      (match r.outcome with Ok () -> "Ok ()" | Error exn -> Exn.to_string exn);
+                  if r.fired && not r.clean then
+                    Stdio.eprintf "interrupt_sweep[%s] point %d unclean\n%!" case k;
+                  Stdio.printf "%sfired=%b escaped=%b clean=%b\n%!" point_prefix r.fired r.escaped
+                    r.clean;
+                  Stdlib.exit 0
+              | _ ->
+                  Stdio.eprintf "interrupt_sweep: invalid step %S\n%!" k_str;
+                  Stdlib.exit 2)))
+
+let parse_kv line =
+  String.split line ~on:' ' |> List.filter_map ~f:(fun tok -> String.lsplit2 tok ~on:'=')
+
+let find_prefixed_line prefix text =
+  String.split_lines text |> List.find_map ~f:(String.chop_prefix ~prefix)
+
+let env_with overrides =
+  let same_key a b = if Stdlib.Sys.win32 then String.Caseless.equal a b else String.equal a b in
+  let keep binding =
+    match String.lsplit2 binding ~on:'=' with
+    | Some (k, _) -> not (List.exists overrides ~f:(fun (ok, _) -> same_key k ok))
+    | None -> true
+  in
+  let base = Array.to_list (Unix.environment ()) |> List.filter ~f:keep in
+  let added = List.map overrides ~f:(fun (k, v) -> k ^ "=" ^ v) in
+  Array.of_list (base @ added)
+
+let temp_dir_env dir =
+  if Stdlib.Sys.win32 then env_with [ ("TEMP", dir); ("TMP", dir) ]
+  else env_with [ ("TMPDIR", dir) ]
+
+let parse_bool = Stdlib.bool_of_string_opt
+
+let run_fresh ?(with_child_env = fun f -> f None) ?(extra_args = []) ~case () =
+  let t0 = Unix.gettimeofday () in
+  let spawn step =
+    with_child_env (fun env -> Fresh_process.run ?env (extra_args @ [ child_tag; case; step ]))
+  in
+  let count_res = spawn "count" in
+  let status, stdout, _stderr = count_res in
+  let parsed_count =
+    match (status, find_prefixed_line count_prefix stdout) with
+    | Unix.WEXITED 0, Some rest -> (
+        let kv = parse_kv rest in
+        match
+          ( Option.bind (List.Assoc.find kv ~equal:String.equal "points") ~f:Int.of_string_opt,
+            Option.bind (List.Assoc.find kv ~equal:String.equal "branch_ok") ~f:parse_bool )
+        with
+        | Some points, Some branch_ok -> Some (points, branch_ok)
+        | _ -> None)
+    | _ -> None
+  in
+  match parsed_count with
+  | None ->
+      Fresh_process.report ~label:(case ^ " (count)") count_res;
+      {
+        points = 0;
+        swallowed = 0;
+        unclean = 0;
+        unreached = 1;
+        branch_ok = false;
+        wall_seconds = Unix.gettimeofday () -. t0;
+      }
+  | Some (points, branch_ok) ->
+      if (not branch_ok) || points = 0 then
+        Fresh_process.report ~label:(case ^ " (count)") count_res;
+      let swallowed = ref 0 and unclean = ref 0 and unreached = ref 0 in
+      for k = 1 to points do
+        let step_res = spawn (Int.to_string k) in
+        let status, stdout, _stderr = step_res in
+        match (status, find_prefixed_line point_prefix stdout) with
+        | Unix.WEXITED 0, Some rest -> (
+            let kv = parse_kv rest in
+            match
+              ( Option.bind (List.Assoc.find kv ~equal:String.equal "fired") ~f:parse_bool,
+                Option.bind (List.Assoc.find kv ~equal:String.equal "escaped") ~f:parse_bool,
+                Option.bind (List.Assoc.find kv ~equal:String.equal "clean") ~f:parse_bool )
+            with
+            | Some fired, Some escaped, Some clean ->
+                if not fired then Int.incr unreached
+                else (
+                  if not escaped then (
+                    Int.incr swallowed;
+                    Fresh_process.report ~label:(Printf.sprintf "%s (point %d)" case k) step_res);
+                  if not clean then (
+                    Int.incr unclean;
+                    Fresh_process.report ~label:(Printf.sprintf "%s (unclean %d)" case k) step_res))
+            | _ ->
+                Int.incr swallowed;
+                Fresh_process.report ~label:(Printf.sprintf "%s (malformed %d)" case k) step_res)
+        | _ ->
+            Int.incr swallowed;
+            Fresh_process.report ~label:(Printf.sprintf "%s (crashed %d)" case k) step_res
+      done;
+      {
+        points;
+        swallowed = !swallowed;
+        unclean = !unclean;
+        unreached = !unreached;
+        branch_ok;
+        wall_seconds = Unix.gettimeofday () -. t0;
+      }
+
+let fresh_escapes { points; swallowed; unreached; _ } = points > 0 && swallowed = 0 && unreached = 0
+
+let report_fresh site r =
+  Stdio.eprintf
+    "%s: %d swept allocations, %d swallowed, %d unclean, %d unreached, %.2fs wall (not part of the \
+     golden)\n\
+     %!"
+    site r.points r.swallowed r.unclean r.unreached r.wall_seconds

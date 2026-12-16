@@ -1,23 +1,26 @@
-(* gh-ocannl-2793: a Ctrl-C while a cc compile starts or reaps its per-unit compilers propagates,
-   and leaves no compiler running and no temporary behind.
+(* gh-ocannl-2793, gh-ocannl-2850: a Ctrl-C during a cc compile, probe or post-failure diagnosis
+   propagates, leaving no compiler running and no temporary behind.
 
-   A routine of three materialized nests is compiled split ([Cc_backend.with_split_settings]: every
-   nest its own part, up to three translation units, each by its own compiler process). Each sweep
-   raises [Sys.Break] at each sampled allocation inside [Unix.open_process_out] (a compiler
-   starting), or inside [Unix.close_process_out] (one being reaped), in turn, one compile per point,
-   in a private temp directory. Claimed for every point: the [Break] escapes the compile, every
-   compiler it started has been reaped, and the temp directory gains nothing. A handler that
-   converts the [Break] into a failed unit fails the first; a compile that propagates it without
-   reaping the compilers already started, or without removing the objects, logs and sources it
-   prepared, fails the others.
+   In-process sweeps (in a private temp directory): - Single-unit and split multi-unit
+   whole-pipeline sweeps over every sampled allocation of [compile_source] and [c_compile_and_load],
+   proving temp-file ownership from source creation through library load (sources, objects, logs,
+   and the linked library). - Split multi-unit sweeps at every sampled allocation inside
+   [Unix.open_process_out] (a compiler starting) and [Unix.close_process_out] (one being reaped),
+   proving every started compiler is reaped and no temporary file is left behind.
+
+   Fresh-process sweeps (one child process per sampled allocation, via [Interrupt_sweep.run_fresh]):
+   - Process-lifetime lazy cc probes ([probe_cache_dir], [probe_compiles], [target_fingerprint],
+   [cpu_model] / [probe_openmp_provider] / [timing_identity]) and [cached_probe] (miss + publish and
+   refused publish) from their callers. - Failed-compile log read and post-failure toolchain
+   diagnosis ([probe_kernel_toolchain]).
 
    The boundary: a [Break] inside [Unix.open_process_out] after it has started the process and
    before it returns the channel leaves a compiler nothing outside the standard library knows of. A
    run interrupted there may leave that process and the files it writes, and is not counted against
-   the last claim (the count goes to stderr).
+   the split-compile cleanliness claim (the count goes to stderr).
 
-   Off Unix a compile is one unit ([cc_compile_jobs] is always 1 there), so the sweeps are gated off
-   Windows. *)
+   Off Unix a compile is one unit ([cc_compile_jobs] is always 1 there), so the split sweeps are
+   gated off Windows. *)
 
 open Base
 open Ocannl
@@ -30,6 +33,10 @@ let split_leg =
   Verdict.leg ~aggregation:`Environment ~when_:(not Stdlib.Sys.win32)
     ~on:"windows (a cc compile is one translation unit)" ()
 
+let posix_leg =
+  Verdict.leg ~aggregation:`Environment ~when_:(not Stdlib.Sys.win32)
+    ~on:"windows (no POSIX directory permissions)" ()
+
 let snapshot directory =
   Stdlib.Sys.readdir directory |> Array.to_list |> List.sort ~compare:String.compare
 
@@ -38,6 +45,246 @@ let no_children () =
   match Unix.waitpid [ Unix.WNOHANG ] (-1) with
   | exception Unix.Unix_error (Unix.ECHILD, _, _) -> true
   | _ -> false
+
+(* Prefix of [frames] strictly inside (above) the first frame containing [substr]. *)
+let rec before_frame substr = function
+  | [] -> None
+  | f :: rest ->
+      if String.is_substring f ~substring:substr then Some []
+      else Option.map (before_frame substr rest) ~f:(fun acc -> f :: acc)
+
+let make_temp_dir_clean () =
+  let dir = Stdlib.Filename.get_temp_dir_name () in
+  let before = if Stdlib.Sys.file_exists dir then snapshot dir else [] in
+  fun ~fired_at:_ ->
+    let after = if Stdlib.Sys.file_exists dir then snapshot dir else [] in
+    List.equal String.equal before after
+
+let make_failed_compile_case ~within =
+  let ctx = Context.cpu () in
+  let x = TDSL.range 4 in
+  let%op y = x + 1. in
+  Train.set_materialized y.Tensor.value;
+  let comp = Train.forward y in
+  let after = make_temp_dir_clean () in
+  let uninterrupted = function
+    | Error (Utils.User_error msg) -> String.is_substring msg ~substring:"cc_backend_arch_flags"
+    | Ok () | Error _ -> false
+  in
+  Sweep.fresh_case ~within ~after ~uninterrupted (fun () ->
+      ignore
+        (Context.compile ~name:"irq_fail_probe" ctx comp Ir.Indexing.Empty
+          : Context.t * Context.routine))
+
+let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
+  let in_cached_probe_io frames =
+    match before_frame "Cc_backend.cached_probe" frames with
+    | None -> false
+    | Some [] -> true
+    | Some (frame :: _ as inner) ->
+        (not (List.exists inner ~f:(fun f -> String.is_substring f ~substring:"Cc_backend.")))
+        && (String.is_substring frame ~substring:"Stdio__In_channel"
+           || String.is_substring frame ~substring:"Stdlib__In_channel"
+           || String.is_substring frame ~substring:"Utils__Atomic_file"
+           || String.is_substring frame ~substring:"Stdlib__String"
+           || String.is_substring frame ~substring:"Stdlib__Stdlib")
+  in
+  [
+    ( "probe-cache-dir",
+      fun () ->
+        let within frames =
+          List.exists frames ~f:(fun f -> String.is_substring f ~substring:"probe_cache_dir")
+        in
+        Sweep.fresh_case ~within ~uninterrupted:Result.is_ok (fun () ->
+            ignore (Cc_backend.compiler_command () : string)) );
+    ( "cached-probe-miss-publish",
+      fun () ->
+        Sweep.fresh_case ~within:in_cached_probe_io ~uninterrupted:Result.is_ok (fun () ->
+            ignore (Cc_backend.compiler_command () : string)) );
+    ( "cached-probe-publish-refused",
+      fun () ->
+        Sweep.fresh_case ~within:in_cached_probe_io ~uninterrupted:Result.is_ok (fun () ->
+            ignore (Cc_backend.compiler_command () : string)) );
+    ( "probe-compiles",
+      fun () ->
+        let after = make_temp_dir_clean () in
+        let within frames =
+          match before_frame "Cc_backend.probe_compiles" frames with
+          | None -> false
+          | Some [] -> true
+          | Some (frame :: _) ->
+              String.is_substring frame ~substring:"Cc_backend.probe_compiles"
+              || String.is_substring frame ~substring:"Stdio__Out_channel"
+              || String.is_substring frame ~substring:"Stdlib__Filename"
+              || String.is_substring frame ~substring:"Stdlib__Printf"
+        in
+        Sweep.fresh_case ~within ~after ~uninterrupted:Result.is_ok (fun () ->
+            ignore (Cc_backend.kernel_compiler_flags () : string)) );
+    ( "target-fingerprint",
+      fun () ->
+        let after = make_temp_dir_clean () in
+        let within frames =
+          match before_frame "Cc_backend.target_fingerprint" frames with
+          | None -> false
+          | Some [] -> true
+          | Some (frame :: _) ->
+              String.is_substring frame ~substring:"Cc_backend.target_fingerprint"
+              || String.is_substring frame ~substring:"Stdio__In_channel"
+              || String.is_substring frame ~substring:"Stdlib__In_channel"
+              || String.is_substring frame ~substring:"Stdlib__Digest"
+        in
+        Sweep.fresh_case ~within ~after ~uninterrupted:Result.is_ok (fun () ->
+            ignore (Cc_backend.codegen_tag () : string)) );
+    ( "timing-identity",
+      fun () ->
+        let after = make_temp_dir_clean () in
+        let within = function
+          | frame :: _ ->
+              String.is_substring frame ~substring:"Cc_backend.cpu_model"
+              || String.is_substring frame ~substring:"Cc_backend.probe_openmp_provider"
+              || String.is_substring frame ~substring:"Cc_backend.timing_identity"
+          | [] -> false
+        in
+        Sweep.fresh_case ~within ~after ~uninterrupted:Result.is_ok (fun () ->
+            match Cc_backend.timing_identity () with
+            | Some _ -> ()
+            | None -> failwith "timing_identity returned None") );
+    ( "failed-compile-log-read",
+      fun () ->
+        let within frames =
+          match before_frame "Cc_backend.c_compile_and_load" frames with
+          | None -> false
+          | Some (frame :: _) ->
+              String.is_substring frame ~substring:"Stdio__In_channel"
+              || String.is_substring frame ~substring:"Stdlib__In_channel"
+          | Some [] -> false
+        in
+        make_failed_compile_case ~within );
+    ( "post-failure-diagnosis",
+      fun () ->
+        let within frames =
+          match before_frame "Cc_backend.probe_kernel_toolchain" frames with
+          | None -> false
+          | Some [] -> true
+          | Some (frame :: _) ->
+              String.is_substring frame ~substring:"Cc_backend.probe_kernel_toolchain"
+              || String.is_substring frame ~substring:"Stdio__In_channel"
+              || String.is_substring frame ~substring:"Stdlib__In_channel"
+        in
+        make_failed_compile_case ~within );
+  ]
+
+let () = Sweep.maybe_run_child fresh_cases
+
+let rec remove_tree path =
+  if Stdlib.Sys.file_exists path then
+    if Stdlib.Sys.is_directory path then (
+      (if not Stdlib.Sys.win32 then try Unix.chmod path 0o700 with Unix.Unix_error _ -> ());
+      Array.iter (Stdlib.Sys.readdir path) ~f:(fun entry ->
+          remove_tree (Stdlib.Filename.concat path entry));
+      Unix.rmdir path)
+    else Stdlib.Sys.remove path
+
+let with_fresh_dir ~parent f =
+  let dir = Stdlib.Filename.temp_file ~temp_dir:parent "child-" "" in
+  Stdlib.Sys.remove dir;
+  Unix.mkdir dir 0o700;
+  Exn.protect ~f:(fun () -> f dir) ~finally:(fun () -> remove_tree dir)
+
+let run_fresh_cc_sweeps parent =
+  let fresh_tmp f = with_fresh_dir ~parent (fun dir -> f (Some (Sweep.temp_dir_env dir))) in
+  let missing_tmp f =
+    with_fresh_dir ~parent (fun dir ->
+        let missing = Stdlib.Filename.concat (Stdlib.Filename.concat dir "missing") "sub" in
+        f (Some (Sweep.temp_dir_env missing)))
+  in
+  let readonly_probe_tmp f =
+    with_fresh_dir ~parent (fun dir ->
+        let probe_dir =
+          Stdlib.Filename.concat dir (Printf.sprintf "ocannl_cc_probes_%d" (Unix.getuid ()))
+        in
+        Unix.mkdir probe_dir 0o500;
+        f (Some (Sweep.temp_dir_env dir)))
+  in
+  let claim_fresh ~site ~check_clean ~with_child_env ~extra_args ~case =
+    let r = Sweep.run_fresh ~with_child_env ~extra_args ~case () in
+    Sweep.report_fresh site r;
+    p (site ^ ": uninterrupted, the call takes its expected branch") r.Sweep.branch_ok;
+    p (site ^ ": a Break at each of its sampled allocations escapes") (Sweep.fresh_escapes r);
+    if check_clean then
+      p (site ^ ": every interrupted child left no temporary file behind") (r.Sweep.unclean = 0)
+  in
+  claim_fresh ~site:"cc probe_cache_dir (missing parent)" ~check_clean:false
+    ~with_child_env:missing_tmp
+    ~extra_args:[ "--ocannl_cc_backend_probe_cache=true" ]
+    ~case:"probe-cache-dir";
+  claim_fresh ~site:"cc cached_probe (miss and publish)" ~check_clean:false
+    ~with_child_env:fresh_tmp
+    ~extra_args:[ "--ocannl_cc_backend_probe_cache=true" ]
+    ~case:"cached-probe-miss-publish";
+  let ro_result =
+    lazy
+      (let r =
+         Sweep.run_fresh ~with_child_env:readonly_probe_tmp
+           ~extra_args:[ "--ocannl_cc_backend_probe_cache=true" ]
+           ~case:"cached-probe-publish-refused" ()
+       in
+       Sweep.report_fresh "cc cached_probe (publish refused)" r;
+       r)
+  in
+  in_leg ~leg:posix_leg
+    "cc cached_probe (publish refused): uninterrupted, the call takes its expected branch"
+    (fun label -> p label (Lazy.force ro_result).Sweep.branch_ok);
+  in_leg ~leg:posix_leg
+    "cc cached_probe (publish refused): a Break at each of its sampled allocations escapes"
+    (fun label -> p label (Sweep.fresh_escapes (Lazy.force ro_result)));
+  claim_fresh ~site:"cc probe_compiles (arch_flags)" ~check_clean:true ~with_child_env:fresh_tmp
+    ~extra_args:
+      [
+        "--ocannl_cc_backend_probe_cache=false";
+        "--ocannl_cc_backend_arch_flags=auto";
+        "--ocannl_cc_backend_simd_flags=none";
+        "--ocannl_cc_parallel_grid=none";
+        "--ocannl_cc_backend_fp_contract=off";
+      ]
+    ~case:"probe-compiles";
+  claim_fresh ~site:"cc target_fingerprint (dump and read)" ~check_clean:true
+    ~with_child_env:fresh_tmp
+    ~extra_args:
+      [
+        "--ocannl_cc_backend_probe_cache=false";
+        "--ocannl_cc_backend_arch_flags=none";
+        "--ocannl_cc_backend_simd_flags=none";
+        "--ocannl_cc_fp16_arithmetic=none";
+        "--ocannl_cc_parallel_grid=none";
+        "--ocannl_cc_backend_fp_contract=off";
+      ]
+    ~case:"target-fingerprint";
+  claim_fresh ~site:"cc timing_identity (cpu_model, openmp provider)" ~check_clean:true
+    ~with_child_env:fresh_tmp
+    ~extra_args:
+      [
+        "--ocannl_cc_backend_probe_cache=false";
+        "--ocannl_cc_backend_arch_flags=none";
+        "--ocannl_cc_backend_simd_flags=none";
+        "--ocannl_cc_backend_fp_contract=off";
+      ]
+    ~case:"timing-identity";
+  let bad_flag_args =
+    [
+      "--ocannl_cc_backend_probe_cache=false";
+      "--ocannl_cc_backend_arch_flags=-march=ocannl_nonexistent_arch";
+      "--ocannl_cc_backend_simd_flags=none";
+      "--ocannl_cc_fp16_arithmetic=none";
+      "--ocannl_cc_parallel_grid=none";
+      "--ocannl_cc_backend_fp_contract=off";
+      "--ocannl_cc_vector_bytes=0";
+    ]
+  in
+  claim_fresh ~site:"cc failed-compile log read" ~check_clean:true ~with_child_env:fresh_tmp
+    ~extra_args:bad_flag_args ~case:"failed-compile-log-read";
+  claim_fresh ~site:"cc post-failure toolchain diagnosis" ~check_clean:true
+    ~with_child_env:fresh_tmp ~extra_args:bad_flag_args ~case:"post-failure-diagnosis"
 
 let run directory =
   let ctx = Context.cpu () in
@@ -148,16 +395,15 @@ let () =
   let dir = Stdlib.Filename.temp_file "ocannl-irq-" "" in
   Stdlib.Sys.remove dir;
   Unix.mkdir dir 0o700;
+  let fresh_parent = Stdlib.Filename.temp_file "ocannl-irq-fresh-" "" in
+  Stdlib.Sys.remove fresh_parent;
+  Unix.mkdir fresh_parent 0o700;
   Stdlib.Filename.set_temp_dir_name dir;
   Exn.protect
-    ~f:(fun () -> run dir)
+    ~f:(fun () ->
+      run dir;
+      run_fresh_cc_sweeps fresh_parent)
     ~finally:(fun () ->
       Stdlib.Filename.set_temp_dir_name original;
-      let rec remove_tree path =
-        if Stdlib.Sys.is_directory path then (
-          Array.iter (Stdlib.Sys.readdir path) ~f:(fun entry ->
-              remove_tree (Stdlib.Filename.concat path entry));
-          Unix.rmdir path)
-        else Stdlib.Sys.remove path
-      in
-      remove_tree dir)
+      remove_tree dir;
+      remove_tree fresh_parent)
