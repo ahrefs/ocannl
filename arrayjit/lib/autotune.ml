@@ -6574,6 +6574,71 @@ let placements_label (mat, inl, fp) label =
   in
   Printf.sprintf "placements[mat:%s inl:%s fp:%s] %s" (names mat) (names inl) (names fp) label
 
+(* The two forms' segment lists side by side when they segment alike -- the same form, and every
+   segment of the same kind, length and pre-schedule digest, the identity a replay checks -- with
+   the split-reduce preludes for a [Split_saved] pair; [None] when no unit-by-unit comparison exists
+   (different forms, a different segmentation, or two whole-routine forms). *)
+let aligned_segments (a : form) (b : form) =
+  let same_cut (x : SC.saved_segment) (y : SC.saved_segment) =
+    Poly.equal x.seg_kind y.seg_kind && x.seg_units = y.seg_units
+    && String.equal x.seg_digest y.seg_digest
+  in
+  let aligned xs ys = List.length xs = List.length ys && List.for_all2_exn xs ys ~f:same_cut in
+  match (a, b) with
+  | Fiss_saved xs, Fiss_saved ys when aligned xs ys -> Some (None, List.zip_exn xs ys)
+  | Split_saved (px, xs), Split_saved (py, ys) when aligned xs ys ->
+      Some (Some (px, py), List.zip_exn xs ys)
+  | _ -> None
+
+(* The positions of the segments of [b] whose saved schedule differs from the same segment of [a],
+   in the indexing [unit_gen.u_segment] uses; [None] when the two do not segment alike
+   ([aligned_segments]). *)
+let segments_differing (a : form) (b : form) =
+  Option.map (aligned_segments a b) ~f:(fun (_, pairs) ->
+      List.filter_mapi pairs ~f:(fun i ((x : SC.saved_segment), (y : SC.saved_segment)) ->
+          if Poly.equal x.seg_saved y.seg_saved then None else Some i))
+
+(* How many units of [b] carry a different saved schedule than the same unit of [a] (a split-reduce
+   prelude counting as one); [None] when the two forms do not segment alike, so no unit-by-unit
+   comparison exists. *)
+let units_differing (a : form) (b : form) =
+  let differ x y = if Poly.equal x y then 0 else 1 in
+  match (a, b) with
+  | Whole_saved x, Whole_saved y -> Some (differ x y)
+  | _ ->
+      Option.map (aligned_segments a b) ~f:(fun (preludes, pairs) ->
+          List.sum
+            (module Int)
+            pairs
+            ~f:(fun ((x : SC.saved_segment), (y : SC.saved_segment)) ->
+              differ x.seg_saved y.seg_saved)
+          + Option.value_map preludes ~default:0 ~f:(fun (px, py) -> differ px py))
+
+(* How one candidate attempt of a search ended. [Timed]: admitted, at that time. The rest are not
+   ranked; the staffed sweep (gh-ocannl-1138) tells two of them apart. [Dedup]: deduplicated before
+   codegen, with the time its twin was admitted at, if it was. [Declined]: refused by its compile,
+   or by a run that wrote nothing, so it is retried without its staff. [Unranked]: anything else --
+   not attempted, pruned, not dispatched, hopeless, stopped, or a refused window. *)
+type 'a attempt = Timed of ('a * float) | Dedup of float option | Declined | Unranked
+
+let timed_of = function Timed r -> Some r | Dedup _ | Declined | Unranked -> None
+
+(* Extend one unit of a compiled candidate with a menu action: a segment's unit extends that segment
+   alone, by position — a structurally identical segment elsewhere can differ in placements and
+   keeps its own schedule. *)
+let extend_spec ~digest_after (form : form) (u : unit_gen) (op : SC.saved_optop) : spec option =
+  let extend segs i =
+    List.mapi segs ~f:(fun j (s : SC.saved_segment) ->
+        if i = j then { s with seg_saved = u.u_saved @ [ op ] } else s)
+  in
+  let move mv_segment = { mv_parent = dshort digest_after; mv_segment; mv_op = op } in
+  match (form, u.u_segment) with
+  | Whole_saved _, None -> Some (Whole (W_saved (u.u_saved @ [ op ], Some (move None))))
+  | Fiss_saved segs, Some i -> Some (Fiss (F_saved (extend segs i, Some (move (Some i)))))
+  | Split_saved (prelude, segs), Some i ->
+      Some (Fiss (F_split_saved (prelude, extend segs i, Some (move (Some i)))))
+  | _ -> None
+
 (** {2 The context driver (gh-ocannl-1754)} *)
 
 module Make (D : Driver) = struct
@@ -6735,46 +6800,6 @@ module Make (D : Driver) = struct
     digest_after : string;
   }
 
-  (* The two forms' segment lists side by side when they segment alike -- the same form, and every
-     segment of the same kind, length and pre-schedule digest, the identity a replay checks -- with
-     the split-reduce preludes for a [Split_saved] pair; [None] when no unit-by-unit comparison
-     exists (different forms, a different segmentation, or two whole-routine forms). *)
-  let aligned_segments (a : form) (b : form) =
-    let same_cut (x : SC.saved_segment) (y : SC.saved_segment) =
-      Poly.equal x.seg_kind y.seg_kind && x.seg_units = y.seg_units
-      && String.equal x.seg_digest y.seg_digest
-    in
-    let aligned xs ys = List.length xs = List.length ys && List.for_all2_exn xs ys ~f:same_cut in
-    match (a, b) with
-    | Fiss_saved xs, Fiss_saved ys when aligned xs ys -> Some (None, List.zip_exn xs ys)
-    | Split_saved (px, xs), Split_saved (py, ys) when aligned xs ys ->
-        Some (Some (px, py), List.zip_exn xs ys)
-    | _ -> None
-
-  (* The positions of the segments of [b] whose saved schedule differs from the same segment of [a],
-     in the indexing [unit_gen.u_segment] uses; [None] when the two do not segment alike
-     ([aligned_segments]). *)
-  let segments_differing (a : form) (b : form) =
-    Option.map (aligned_segments a b) ~f:(fun (_, pairs) ->
-        List.filter_mapi pairs ~f:(fun i ((x : SC.saved_segment), (y : SC.saved_segment)) ->
-            if Poly.equal x.seg_saved y.seg_saved then None else Some i))
-
-  (* How many units of [b] carry a different saved schedule than the same unit of [a] (a
-     split-reduce prelude counting as one); [None] when the two forms do not segment alike, so no
-     unit-by-unit comparison exists. *)
-  let units_differing (a : form) (b : form) =
-    let differ x y = if Poly.equal x y then 0 else 1 in
-    match (a, b) with
-    | Whole_saved x, Whole_saved y -> Some (differ x y)
-    | _ ->
-        Option.map (aligned_segments a b) ~f:(fun (preludes, pairs) ->
-            List.sum
-              (module Int)
-              pairs
-              ~f:(fun ((x : SC.saved_segment), (y : SC.saved_segment)) ->
-                differ x.seg_saved y.seg_saved)
-            + Option.value_map preludes ~default:0 ~f:(fun (px, py) -> differ px py))
-
   (* Every candidate derives its CODE from the ONE base lowering ([base_opt] with [canon] its
      canonical form, captured together in [tune]) rather than from the compile's own fresh lowering,
      whose llc the transform ignores. Re-lowering per candidate was subtly unsound: timing runs
@@ -6819,16 +6844,6 @@ module Make (D : Driver) = struct
      read the transform's forms, not what codegen shipped (zero-only segments can be elided after
      the transform), so the callers keep their post-codegen check, on [routine.segments]. *)
   type gated_compile = Compiled of compiled | Duplicate of string | Failed of Outcome.failure
-
-  (* How one candidate attempt of a search ended. [Timed]: admitted, at that time. The rest are not
-     ranked; the staffed sweep (gh-ocannl-1138) tells two of them apart. [Dedup]: deduplicated
-     before codegen, with the time its twin was admitted at, if it was. [Declined]: refused by its
-     compile, or by a run that wrote nothing, so it is retried without its staff. [Unranked]:
-     anything else -- not attempted, pruned, not dispatched, hopeless, stopped, or a refused
-     window. *)
-  type 'a attempt = Timed of ('a * float) | Dedup of float option | Declined | Unranked
-
-  let timed_of = function Timed r -> Some r | Dedup _ | Declined | Unranked -> None
 
   let compile_candidate_gated ?name ?label ?seen ?(on_privatize_drops = fun _ -> ())
       ?(keep_code = fun (_ : D.code) -> ()) ?lowering ~static_indices ~base_opt ~canon ~limits
@@ -7122,22 +7137,6 @@ module Make (D : Driver) = struct
      forms. *)
   let shipped_dispatchable ~is_gpu (c : compiled) =
     dispatchable ~is_gpu (match D.routine_segments c.routine with [] -> c.all_opts | segs -> segs)
-
-  (* Extend one unit of a compiled candidate with a menu action: a segment's unit extends that
-     segment alone, by position — a structurally identical segment elsewhere can differ in
-     placements and keeps its own schedule. *)
-  let extend_spec ~digest_after (form : form) (u : unit_gen) (op : SC.saved_optop) : spec option =
-    let extend segs i =
-      List.mapi segs ~f:(fun j (s : SC.saved_segment) ->
-          if i = j then { s with seg_saved = u.u_saved @ [ op ] } else s)
-    in
-    let move mv_segment = { mv_parent = dshort digest_after; mv_segment; mv_op = op } in
-    match (form, u.u_segment) with
-    | Whole_saved _, None -> Some (Whole (W_saved (u.u_saved @ [ op ], Some (move None))))
-    | Fiss_saved segs, Some i -> Some (Fiss (F_saved (extend segs i, Some (move (Some i)))))
-    | Split_saved (prelude, segs), Some i ->
-        Some (Fiss (F_split_saved (prelude, extend segs i, Some (move (Some i)))))
-    | _ -> None
 
   (* The context's own target, which every entry point judges for unless a decision-only one is
      handed another ({!model_target}, gh-ocannl-1780). *)
