@@ -349,12 +349,11 @@ int ocannl_has_shared_openmp(void) {
   const DWORD flags =
       GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
   HMODULE provider = NULL, self = NULL;
-  if (!GetModuleHandleExA(flags, (LPCSTR)(void *)&omp_get_max_threads, &provider)
-      || !GetModuleHandleExA(flags, (LPCSTR)(void *)&ocannl_has_shared_openmp, &self)
-      || provider == self)
-    return 0;
+  if (!GetModuleHandleExA(flags, (LPCSTR)(void *)&ocannl_has_shared_openmp, &self)) return -1;
+  if (!GetModuleHandleExA(flags, (LPCSTR)(void *)&omp_get_max_threads, &provider)) return -1;
+  if (provider == self) return 0;
   DWORD length = GetModuleFileNameA(provider, path, sizeof path);
-  return length > 0 && length < sizeof path ? 1 : 0;
+  return length > 0 && length < sizeof path ? 1 : -1;
 }
 #else
 #define _GNU_SOURCE
@@ -373,11 +372,12 @@ int ocannl_has_shared_openmp(void) {
     (void *)&__kmpc_fork_call,
   };
   Dl_info self;
-  if (!dladdr((void *)&ocannl_has_shared_openmp, &self)) return 0;
+  if (!dladdr((void *)&ocannl_has_shared_openmp, &self)) return -1;
   for (int i = 0; i < (int)(sizeof addrs / sizeof *addrs); ++i) {
+    if (!addrs[i]) continue;
     Dl_info sym;
-    if (addrs[i] && dladdr(addrs[i], &sym) && sym.dli_fname && sym.dli_fname[0] != '\0'
-        && sym.dli_fbase != self.dli_fbase)
+    if (!dladdr(addrs[i], &sym)) return -1;
+    if (sym.dli_fbase != self.dli_fbase && sym.dli_fname && sym.dli_fname[0] != '\0')
       return 1;
   }
   return 0;
@@ -393,40 +393,54 @@ let maybe_run_openmp_linkage_probe () =
   in
   match find (Array.to_list Stdlib.Sys.argv |> List.tl |> Option.value ~default:[]) with
   | None -> ()
-  | Some dir ->
+  | Some dir -> (
+      if Stdlib.Sys.win32 then (
+        Unix.putenv "TEMP" dir;
+        Unix.putenv "TMP" dir)
+      else Unix.putenv "TMPDIR" dir;
       let src = Stdlib.Filename.concat dir "openmp_linkage.c" in
       let lib =
         Stdlib.Filename.concat dir ("libopenmp_linkage" ^ Utils.dynamic_library_extension)
       in
       let log = Stdlib.Filename.concat dir "openmp_linkage.log" in
       Stdio.Out_channel.write_all src ~data:openmp_linkage_fixture_source;
-      let built =
-        Stdlib.Sys.command
-          (Printf.sprintf "%s %s %s -o %s %s > %s 2>&1" (Cc_backend.compiler_command ())
-             (Stdlib.Filename.quote src)
-             (Cc_backend.kernel_compiler_flags ())
-             (Stdlib.Filename.quote lib)
-             (Lazy.force Cc_backend.kernel_link_flags)
-             (Stdlib.Filename.quote log))
-        = 0
-        && Stdlib.Sys.file_exists lib
+      let cmd =
+        Printf.sprintf "%s %s %s -o %s %s > %s 2>&1" (Cc_backend.compiler_command ())
+          (Stdlib.Filename.quote src)
+          (Cc_backend.kernel_compiler_flags ())
+          (Stdlib.Filename.quote lib)
+          (Lazy.force Cc_backend.kernel_link_flags)
+          (Stdlib.Filename.quote log)
       in
-      let shared =
-        built
-        &&
-        match Dl.dlopen ~filename:lib ~flags:[ Dl.RTLD_NOW ] with
-        | exception Dl.DL_error _ -> false
-        | handle -> (
-            match
-              Foreign.foreign ~from:handle "ocannl_has_shared_openmp"
-                Ctypes.(void @-> returning int)
-                ()
-            with
-            | exception Dl.DL_error _ -> false
-            | n -> n <> 0)
-      in
-      Stdio.printf "SHARED_OPENMP=%d\n%!" (Bool.to_int shared);
-      Stdlib.exit 0
+      let rc = Stdlib.Sys.command cmd in
+      if rc <> 0 || not (Stdlib.Sys.file_exists lib) then (
+        let compiler_log =
+          if Stdlib.Sys.file_exists log then Stdio.In_channel.read_all log else "(no log)"
+        in
+        Stdio.eprintf "openmp linkage probe build failed (exit %d): %s\n%s\n%!" rc cmd compiler_log;
+        Stdlib.exit 1);
+      match Dl.dlopen ~filename:lib ~flags:[ Dl.RTLD_NOW ] with
+      | exception Dl.DL_error msg ->
+          Stdio.eprintf "openmp linkage probe dlopen failed: %s\n%!" msg;
+          Stdlib.exit 1
+      | handle -> (
+          match
+            Foreign.foreign ~from:handle "ocannl_has_shared_openmp"
+              Ctypes.(void @-> returning int)
+              ()
+          with
+          | exception Dl.DL_error msg ->
+              Stdio.eprintf "openmp linkage probe symbol lookup failed: %s\n%!" msg;
+              Stdlib.exit 1
+          | 1 ->
+              Stdio.printf "SHARED_OPENMP=1\n%!";
+              Stdlib.exit 0
+          | 0 ->
+              Stdio.printf "SHARED_OPENMP=0\n%!";
+              Stdlib.exit 0
+          | n ->
+              Stdio.eprintf "openmp linkage probe failed with code %d\n%!" n;
+              Stdlib.exit 1))
 
 let () = maybe_run_openmp_linkage_probe ()
 let () = Sweep.maybe_run_child fresh_cases
@@ -606,32 +620,28 @@ let run_fresh_cc_sweeps parent =
   (* Independent shared-linkage check (mirroring [schedule_cache_device.ml:379-416]): spawns a fresh
      child under [openmp_args] so it builds a shared library with the child's exact kernel compiler
      and link flags, loads it via [Dl.dlopen], and asks whether any of the imported OpenMP entry
-     points resolves outside the library itself. Static OpenMP linkage runs the outer-handler sweep
-     above but skips the provider-digest sweep below. *)
-  let env_with_temp_dir dir =
-    let overrides =
-      if Stdlib.Sys.win32 then [ ("TEMP", dir); ("TMP", dir) ] else [ ("TMPDIR", dir) ]
-    in
-    let same_key a b = if Stdlib.Sys.win32 then String.Caseless.equal a b else String.equal a b in
-    let keep binding =
-      match String.lsplit2 binding ~on:'=' with
-      | Some (k, _) -> not (List.exists overrides ~f:(fun (ok, _) -> same_key k ok))
-      | None -> true
-    in
-    let base = Array.to_list (Unix.environment ()) |> List.filter ~f:keep in
-    let added = List.map overrides ~f:(fun (k, v) -> k ^ "=" ^ v) in
-    Array.of_list (base @ added)
-  in
+     points resolves outside the library itself. Fails loudly on build, load, or child errors; only
+     an explicit [SHARED_OPENMP=0] observation closes [shared_openmp_leg] (static OpenMP linkage,
+     which still runs the outer-handler sweep above). *)
   let shared_openmp_linked () =
     with_fresh_dir ~parent (fun dir ->
-        let status, stdout, _ =
-          Fresh_process.run ~env:(env_with_temp_dir dir)
-            (openmp_args @ [ openmp_linkage_probe_tag; dir ])
+        let ((status, stdout, _) as res) =
+          Fresh_process.run (openmp_args @ [ openmp_linkage_probe_tag; dir ])
         in
         match status with
-        | Unix.WEXITED 0 ->
-            List.exists (String.split_lines stdout) ~f:(String.equal "SHARED_OPENMP=1")
-        | _ -> false)
+        | Unix.WEXITED 0 -> (
+            match
+              List.filter (String.split_lines stdout) ~f:(String.is_prefix ~prefix:"SHARED_OPENMP=")
+            with
+            | [ "SHARED_OPENMP=1" ] -> true
+            | [ "SHARED_OPENMP=0" ] -> false
+            | _ ->
+                Fresh_process.report ~label:"shared-openmp-linkage" res;
+                failwith
+                  "shared-openmp-linkage probe did not report an explicit SHARED_OPENMP verdict")
+        | _ ->
+            Fresh_process.report ~label:"shared-openmp-linkage" res;
+            failwith "shared-openmp-linkage probe failed")
   in
   let shared_openmp_leg =
     Verdict.sub_leg openmp_leg
