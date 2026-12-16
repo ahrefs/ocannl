@@ -1594,15 +1594,18 @@ let () =
   Verdict.p_all "every batch after the calibration is the timed loop's, at the settled depth"
     !synthetic_calls ~f:(fun (what, c) ->
       let dispatched (samples, reused) = samples - reused in
-      let ok =
+      let loop_ok =
         List.for_all c.loop_batches ~f:(fun (d, _) -> d = c.settled_depth)
         && List.length c.loop_batches
            = dispatched (c.window_batches, c.reused_batches)
              + List.sum (module Int) c.retry_windows ~f:dispatched
-      in
-      if not ok then
+      and launches_ok = c.all_launches = c.calibration_launches + c.fresh_launches in
+      if not loop_ok then
         Stdio.eprintf "  %s: the batches after the calibration are not the timed loop's\n%!" what;
-      ok);
+      if not launches_ok then
+        Stdio.eprintf "  %s: calibration_launches %d + fresh_launches %d <> all_launches %d\n%!"
+          what c.calibration_launches c.fresh_launches c.all_launches;
+      loop_ok && launches_ok);
   Stdio.eprintf
     "  (not part of the golden) most dispatches of any synthetic device: %d, probes %d\n%!"
     (List.fold !synthetic_calls ~init:0 ~f:(fun m (_, c) -> Int.max m c.all_launches))
