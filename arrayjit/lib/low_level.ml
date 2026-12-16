@@ -7953,6 +7953,153 @@ let simplify_llc static_indices llc =
   let result = loop_proc ~ienv:(ienv_of_static_indices static_indices) llc in
   round_proc ~within:None result
 
+exception Impure_scope of string
+
+(** gh-ocannl-584: the scope-purity contract. A [Local_scope] body's ONLY effect is on the locals it
+    owns — its own scope id, plus ids [Declare_local]d lexically within it. Raises
+    [Invalid_argument] on anything else inside a body, at any nesting depth: a tensor-node write
+    ([Set], [Set_from_vec], [Set_dynamic], [Zero_out], [Tile_mma]); a [Set_local] of a sibling or
+    enclosing scope's local; a [Workgroup_barrier]; and a [Staged_compilation], whose callback emits
+    code this cannot inspect.
+
+    The rule exists because a scope body does not execute where it is written. [C_syntax.pp_scalar]
+    returns it as a local definition, which [pp_local_defs] emits ahead of the enclosing statement,
+    in its own order rather than by the operand's syntactic position (a short-circuiting [Where]
+    arm's under the select's condition, gh-ocannl-2145); [simplify_llc] collapses a
+    single-assignment scope into the expression, moving its reads the other way; and
+    [hoist_cross_statement_cse] lifts a body shared by sibling statements out of the statement
+    altogether, to run ONCE ahead of the first user. An effect in a body is therefore placed by none
+    of the rules a reader of the expression would expect. Confining bodies to the locals they own
+    makes all three placements unobservable to everything OUTSIDE the body, which is what
+    {!Affine.read_covered_before} already assumes when it declines to order sibling [Arg] positions,
+    and what makes the collapse sound.
+
+    Purity is about a body's effects, and it is not on its own enough for the hoist, which also
+    needs the body's INPUTS unchanged across the statements it is lifted over — the obligation of
+    [hoist_shared_locals]'s hazard check, which covers tensor reads and scope locals alike
+    ({!scope_body_inputs}, over the body's {!affine_relations}).
+
+    The statement match is deliberately exhaustive with no catch-all: a new {!t} constructor breaks
+    this build until someone classifies it as body-legal or not.
+
+    The optimizer satisfies the contract by construction: [inline_computation] drops the inlined
+    computation's [Set]s and [Zero_out]s, rewriting only the setters of the node being inlined, and
+    into [Set_local] of the scope's own id. So this binds hand-built and future-pass IR, at both
+    ends of the pipeline — [optimize_proc] on the way in (before any pass can launder a violation
+    into a shape later gates would accept) and [C_syntax.compile_proc] on the way out (catching
+    anything a later pass constructs). The raw analysis entry points [analyze_proc] and
+    [specialize_proc] deliberately do NOT validate: they are the probes that must stay conservative
+    on IR they may not trust (see [test/operations/affine_extraction.ml]). *)
+
+let scope_purity_violation_gen (root : [ `Proc of t | `Scalar of scalar_t ]) : string option =
+  let reject scope what =
+    raise
+      (Impure_scope
+         (what ^ " inside the body of local scope v" ^ Int.to_string scope.scope_id ^ "_"
+        ^ Tn.debug_name scope.tn
+        ^ " -- a scope body is hoisted out of the position it is written in, so its only effect \
+           may be on the locals it owns (gh-ocannl-584)"))
+  in
+  let wrote construct tn () = construct ^ " writes the tensor node " ^ Tn.debug_name tn in
+  (* [owned] carries the ids the enclosing body may write, extended lexically by [Declare_local];
+     [proc] threads it along a [Seq] and returns it. Declarations inside a loop or guard body do not
+     escape it. Membership is by whole {!scope_id} ([equal_scope_id]), not by the [scope_id]
+     integer: hand-built IR can mint two locals sharing an integer but naming different tensor
+     nodes, and codegen renders those as DIFFERENT C variables ([pp_scope_id] concatenates both), so
+     an integer-keyed set would let a body write a local it does not own. A list is the right shape
+     here -- a body owns one id plus whatever it declares. *)
+  let owns owned id = List.mem owned id ~equal:equal_scope_id in
+  let rec proc ~scope ~owned (llc : t) : scope_id list =
+    let ban what = Option.iter scope ~f:(fun s -> reject s (what ())) in
+    match llc with
+    | Seq (a, b) -> proc ~scope ~owned:(proc ~scope ~owned a) b
+    | For_loop { body; _ } ->
+        ignore (proc ~scope ~owned body : scope_id list);
+        owned
+    | Scan_loop { carried; body; _ } ->
+        (* gh-ocannl-696: the carried pair is declared by the construct, so the body's [Set_local]s
+           of a [next] are the scan's own; the declarations do not escape the scan. *)
+        List.iter carried ~f:(fun c -> scalar ~scope ~owned c.init);
+        let owned' = List.fold carried ~init:owned ~f:(fun acc c -> c.next :: c.prev :: acc) in
+        ignore (proc ~scope ~owned:owned' body : scope_id list);
+        owned
+    | If { cond = c, _; body } ->
+        scalar ~scope ~owned c;
+        ignore (proc ~scope ~owned body : scope_id list);
+        owned
+    | Declare_local { id; _ } -> id :: owned
+    | Set_local (id, llsc) ->
+        if Option.is_some scope && not (owns owned id) then
+          ban (fun () ->
+              "a Set_local of " ^ scope_local_prefix id.scope_id ^ Tn.debug_name id.tn
+              ^ ", a local the body does not own,");
+        scalar ~scope ~owned llsc;
+        owned
+    | Zero_out tn ->
+        ban (wrote "Zero_out" tn);
+        owned
+    | Set { tn; llsc; _ } ->
+        ban (wrote "Set" tn);
+        scalar ~scope ~owned llsc;
+        owned
+    | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
+        ban (wrote "Set_dynamic" tn);
+        scalar ~scope ~owned v;
+        scalar ~scope ~owned llsc;
+        owned
+    | Set_from_vec { tn; arg = a, _; _ } ->
+        ban (wrote "Set_from_vec" tn);
+        scalar ~scope ~owned a;
+        owned
+    | Tile_mma { d = d_tn, _; fallback; _ } ->
+        ban (wrote "Tile_mma" d_tn);
+        ignore (proc ~scope ~owned fallback : scope_id list);
+        owned
+    (* Neither is scope-local state, and neither can be placed by the hoisting rules: a barrier is a
+       synchronization effect, and a staged callback emits code this walk cannot see. *)
+    | Workgroup_barrier ->
+        ban (fun () -> "a Workgroup_barrier, a synchronization effect,");
+        owned
+    | Staged_compilation _ ->
+        ban (fun () -> "a Staged_compilation, whose callback emits code that cannot be inspected,");
+        owned
+    | Noop | Comment _ -> owned
+  and scalar ~scope ~owned (llsc : scalar_t) : unit =
+    match llsc with
+    (* A nested body starts from its own id alone: it owns neither its parent's local nor a
+       sibling's, so it cannot make their emission order observable. *)
+    | Local_scope { id; body; _ } ->
+        ignore (proc ~scope:(Some id) ~owned:[ id ] body : scope_id list)
+    | Get_dynamic { dyn_value = v, _; _ } -> scalar ~scope ~owned v
+    | Ternop (_, (s1, _), (s2, _), (s3, _)) ->
+        scalar ~scope ~owned s1;
+        scalar ~scope ~owned s2;
+        scalar ~scope ~owned s3
+    | Binop (_, (s1, _), (s2, _)) ->
+        scalar ~scope ~owned s1;
+        scalar ~scope ~owned s2
+    | Unop (_, (s, _)) -> scalar ~scope ~owned s
+    | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> ()
+  in
+  match
+    match root with
+    | `Proc llc -> ignore (proc ~scope:None ~owned:[] llc : scope_id list)
+    | `Scalar llsc -> scalar ~scope:None ~owned:[] llsc
+  with
+  | () -> None
+  | exception Impure_scope msg -> Some msg
+
+let scope_purity_violation (llc : t) : string option = scope_purity_violation_gen (`Proc llc)
+
+(** The scalar form: pass a [Local_scope] to ask whether ITS body is pure — [scope_purity_violation]
+    on a bare body would walk it with no enclosing scope and find nothing. *)
+let scope_purity_violation_scalar (llsc : scalar_t) : string option =
+  scope_purity_violation_gen (`Scalar llsc)
+
+let validate_scope_bodies (llc : t) : unit =
+  Option.iter (scope_purity_violation llc) ~f:(fun msg ->
+      invalid_arg ("Low_level.validate_scope_bodies: " ^ msg))
+
 (** Alpha-equivalence comparison for CSE: compare two [scalar_t] trees ignoring concrete [scope_id]
     integers and fresh iterator symbols BOUND WITHIN the compared trees, but verifying
     cross-reference consistency via renaming maps. Symbols and scope ids that are free in the
@@ -8665,153 +8812,6 @@ let has_accumulation (llc : t) : bool =
         exists_stmt_children ~stmt:loop ~scalar:(Fn.const false) c
   in
   loop llc
-
-exception Impure_scope of string
-
-(** gh-ocannl-584: the scope-purity contract. A [Local_scope] body's ONLY effect is on the locals it
-    owns — its own scope id, plus ids [Declare_local]d lexically within it. Raises
-    [Invalid_argument] on anything else inside a body, at any nesting depth: a tensor-node write
-    ([Set], [Set_from_vec], [Set_dynamic], [Zero_out], [Tile_mma]); a [Set_local] of a sibling or
-    enclosing scope's local; a [Workgroup_barrier]; and a [Staged_compilation], whose callback emits
-    code this cannot inspect.
-
-    The rule exists because a scope body does not execute where it is written. [C_syntax.pp_scalar]
-    returns it as a local definition, which [pp_local_defs] emits ahead of the enclosing statement,
-    in its own order rather than by the operand's syntactic position (a short-circuiting [Where]
-    arm's under the select's condition, gh-ocannl-2145); [simplify_llc] collapses a
-    single-assignment scope into the expression, moving its reads the other way; and
-    [hoist_cross_statement_cse] lifts a body shared by sibling statements out of the statement
-    altogether, to run ONCE ahead of the first user. An effect in a body is therefore placed by none
-    of the rules a reader of the expression would expect. Confining bodies to the locals they own
-    makes all three placements unobservable to everything OUTSIDE the body, which is what
-    {!Affine.read_covered_before} already assumes when it declines to order sibling [Arg] positions,
-    and what makes the collapse sound.
-
-    Purity is about a body's effects, and it is not on its own enough for the hoist, which also
-    needs the body's INPUTS unchanged across the statements it is lifted over — the obligation of
-    [hoist_shared_locals]'s hazard check, which covers tensor reads and scope locals alike
-    ({!scope_body_inputs}, over the body's {!affine_relations}).
-
-    The statement match is deliberately exhaustive with no catch-all: a new {!t} constructor breaks
-    this build until someone classifies it as body-legal or not.
-
-    The optimizer satisfies the contract by construction: [inline_computation] drops the inlined
-    computation's [Set]s and [Zero_out]s, rewriting only the setters of the node being inlined, and
-    into [Set_local] of the scope's own id. So this binds hand-built and future-pass IR, at both
-    ends of the pipeline — [optimize_proc] on the way in (before any pass can launder a violation
-    into a shape later gates would accept) and [C_syntax.compile_proc] on the way out (catching
-    anything a later pass constructs). The raw analysis entry points [analyze_proc] and
-    [specialize_proc] deliberately do NOT validate: they are the probes that must stay conservative
-    on IR they may not trust (see [test/operations/affine_extraction.ml]). *)
-
-let scope_purity_violation_gen (root : [ `Proc of t | `Scalar of scalar_t ]) : string option =
-  let reject scope what =
-    raise
-      (Impure_scope
-         (what ^ " inside the body of local scope v" ^ Int.to_string scope.scope_id ^ "_"
-        ^ Tn.debug_name scope.tn
-        ^ " -- a scope body is hoisted out of the position it is written in, so its only effect \
-           may be on the locals it owns (gh-ocannl-584)"))
-  in
-  let wrote construct tn () = construct ^ " writes the tensor node " ^ Tn.debug_name tn in
-  (* [owned] carries the ids the enclosing body may write, extended lexically by [Declare_local];
-     [proc] threads it along a [Seq] and returns it. Declarations inside a loop or guard body do not
-     escape it. Membership is by whole {!scope_id} ([equal_scope_id]), not by the [scope_id]
-     integer: hand-built IR can mint two locals sharing an integer but naming different tensor
-     nodes, and codegen renders those as DIFFERENT C variables ([pp_scope_id] concatenates both), so
-     an integer-keyed set would let a body write a local it does not own. A list is the right shape
-     here -- a body owns one id plus whatever it declares. *)
-  let owns owned id = List.mem owned id ~equal:equal_scope_id in
-  let rec proc ~scope ~owned (llc : t) : scope_id list =
-    let ban what = Option.iter scope ~f:(fun s -> reject s (what ())) in
-    match llc with
-    | Seq (a, b) -> proc ~scope ~owned:(proc ~scope ~owned a) b
-    | For_loop { body; _ } ->
-        ignore (proc ~scope ~owned body : scope_id list);
-        owned
-    | Scan_loop { carried; body; _ } ->
-        (* gh-ocannl-696: the carried pair is declared by the construct, so the body's [Set_local]s
-           of a [next] are the scan's own; the declarations do not escape the scan. *)
-        List.iter carried ~f:(fun c -> scalar ~scope ~owned c.init);
-        let owned' = List.fold carried ~init:owned ~f:(fun acc c -> c.next :: c.prev :: acc) in
-        ignore (proc ~scope ~owned:owned' body : scope_id list);
-        owned
-    | If { cond = c, _; body } ->
-        scalar ~scope ~owned c;
-        ignore (proc ~scope ~owned body : scope_id list);
-        owned
-    | Declare_local { id; _ } -> id :: owned
-    | Set_local (id, llsc) ->
-        if Option.is_some scope && not (owns owned id) then
-          ban (fun () ->
-              "a Set_local of " ^ scope_local_prefix id.scope_id ^ Tn.debug_name id.tn
-              ^ ", a local the body does not own,");
-        scalar ~scope ~owned llsc;
-        owned
-    | Zero_out tn ->
-        ban (wrote "Zero_out" tn);
-        owned
-    | Set { tn; llsc; _ } ->
-        ban (wrote "Set" tn);
-        scalar ~scope ~owned llsc;
-        owned
-    | Set_dynamic { tn; dyn_value = v, _; llsc; _ } ->
-        ban (wrote "Set_dynamic" tn);
-        scalar ~scope ~owned v;
-        scalar ~scope ~owned llsc;
-        owned
-    | Set_from_vec { tn; arg = a, _; _ } ->
-        ban (wrote "Set_from_vec" tn);
-        scalar ~scope ~owned a;
-        owned
-    | Tile_mma { d = d_tn, _; fallback; _ } ->
-        ban (wrote "Tile_mma" d_tn);
-        ignore (proc ~scope ~owned fallback : scope_id list);
-        owned
-    (* Neither is scope-local state, and neither can be placed by the hoisting rules: a barrier is a
-       synchronization effect, and a staged callback emits code this walk cannot see. *)
-    | Workgroup_barrier ->
-        ban (fun () -> "a Workgroup_barrier, a synchronization effect,");
-        owned
-    | Staged_compilation _ ->
-        ban (fun () -> "a Staged_compilation, whose callback emits code that cannot be inspected,");
-        owned
-    | Noop | Comment _ -> owned
-  and scalar ~scope ~owned (llsc : scalar_t) : unit =
-    match llsc with
-    (* A nested body starts from its own id alone: it owns neither its parent's local nor a
-       sibling's, so it cannot make their emission order observable. *)
-    | Local_scope { id; body; _ } ->
-        ignore (proc ~scope:(Some id) ~owned:[ id ] body : scope_id list)
-    | Get_dynamic { dyn_value = v, _; _ } -> scalar ~scope ~owned v
-    | Ternop (_, (s1, _), (s2, _), (s3, _)) ->
-        scalar ~scope ~owned s1;
-        scalar ~scope ~owned s2;
-        scalar ~scope ~owned s3
-    | Binop (_, (s1, _), (s2, _)) ->
-        scalar ~scope ~owned s1;
-        scalar ~scope ~owned s2
-    | Unop (_, (s, _)) -> scalar ~scope ~owned s
-    | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> ()
-  in
-  match
-    match root with
-    | `Proc llc -> ignore (proc ~scope:None ~owned:[] llc : scope_id list)
-    | `Scalar llsc -> scalar ~scope:None ~owned:[] llsc
-  with
-  | () -> None
-  | exception Impure_scope msg -> Some msg
-
-let scope_purity_violation (llc : t) : string option = scope_purity_violation_gen (`Proc llc)
-
-(** The scalar form: pass a [Local_scope] to ask whether ITS body is pure — [scope_purity_violation]
-    on a bare body would walk it with no enclosing scope and find nothing. *)
-let scope_purity_violation_scalar (llsc : scalar_t) : string option =
-  scope_purity_violation_gen (`Scalar llsc)
-
-let validate_scope_bodies (llc : t) : unit =
-  Option.iter (scope_purity_violation llc) ~f:(fun msg ->
-      invalid_arg ("Low_level.validate_scope_bodies: " ^ msg))
 
 (** gh-ocannl-1973: every scope local the rendered code reads or writes has a binder somewhere in
     the routine -- a [Local_scope] of that id, a [Declare_local], or a [Scan_loop]'s carried pair. A
