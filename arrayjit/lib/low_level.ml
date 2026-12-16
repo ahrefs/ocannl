@@ -7504,7 +7504,9 @@ let () =
              (match tn with Some tn -> "tensor node " ^ Tn.debug_name tn | None -> "the operand"))
     | _ -> None)
 
-let simplify_llc static_indices llc =
+(* Top-down algebraic simplification and interval-driven comparison folding (pass 1 of
+   {!simplify_llc}). *)
+let fold_llc static_indices llc =
   let licence = Fp_licence.exact in
   let positive_zero c = Float.(c = 0.) && not (Stdlib.Float.sign_bit c) in
   let negative_zero c = Float.(c = 0.) && Stdlib.Float.sign_bit c in
@@ -7939,15 +7941,21 @@ let simplify_llc static_indices llc =
         let result = (Unop (op, v), prec) in
         if equal_scalar_arg llsc v then result else loop_scalar result
   in
+  loop_proc ~ienv:(ienv_of_static_indices static_indices) llc
+
+(* Constant closing (pass 2 of {!simplify_llc}): checks every constant against its evaluation slot's
+   integer range and FP16 cutoff, and rounds narrow-float constants to their slot's precision. Reads
+   nothing from {!fold_llc}. *)
+let close_constants (llc : t) : t =
   (* gh-ocannl-2112: a constant is checked at the precision its slot evaluates it at, by the same
-     discipline [loop_scalar] simplifies under (gh-ocannl-1788): a store's value at its node's
-     storage precision, kept by every homogeneous operator, while a heterogeneous slot (a [Where]
-     condition, a dynamic index, a vector argument, a [Round_prec] or uint4x32 conversion operand)
-     evaluates its operand at the operand's own annotation. An index bound -- [Stage]'s edge guard
-     [Where (idx < extent, load, 0)], a launch or fringe guard -- is evaluated at index precision,
-     so however far past the cutoff its extent lies it is no fp16 constant. The node's storage
-     precision must be narrow as well: the refusal's remedy is to widen that node, which does
-     nothing for a narrow slot inside a wide node's statement. [fp16_tn] is the node that check
+     discipline [fold_llc]'s [loop_scalar] simplifies under (gh-ocannl-1788): a store's value at its
+     node's storage precision, kept by every homogeneous operator, while a heterogeneous slot (a
+     [Where] condition, a dynamic index, a vector argument, a [Round_prec] or uint4x32 conversion
+     operand) evaluates its operand at the operand's own annotation. An index bound -- [Stage]'s
+     edge guard [Where (idx < extent, load, 0)], a launch or fringe guard -- is evaluated at index
+     precision, so however far past the cutoff its extent lies it is no fp16 constant. The node's
+     storage precision must be narrow as well: the refusal's remedy is to widen that node, which
+     does nothing for a narrow slot inside a wide node's statement. [fp16_tn] is the node that check
      names: the statement's, or the inlined computation's within it; [None] in a guard. *)
   let check_fp16 fp16_tn ~eval c =
     match fp16_tn with
@@ -7982,7 +7990,7 @@ let simplify_llc static_indices llc =
      fp16 cutoff reads the rounded value too, which is what a later simplify (a schedule's) sees: a
      literal just below the cutoff can round onto it, and accepting it here would refuse it
      there. *)
-  let at_slot ~tn ~scope ~eval c =
+  let close_constant ~tn ~scope ~eval c =
     check_constant ~tn ~scope ~eval c;
     if Ops.is_narrow_float eval then (
       let rounded = Ops.round_to_prec eval c in
@@ -8044,7 +8052,7 @@ let simplify_llc static_indices llc =
       Array.mapi args ~f:(fun i (v, p) -> (round_float ~tn ~scope ~eval:ps.(i) v, p))
     in
     match llsc with
-    | Constant c -> at_slot ~tn ~scope ~eval c
+    | Constant c -> close_constant ~tn ~scope ~eval c
     | Constant_bits _ -> llsc (* An int64 literal: its integer conversions are defined. *)
     | Local_scope ({ body; _ } as opts) ->
         Local_scope { opts with body = round_proc ~within:(Some tn) body }
@@ -8065,8 +8073,9 @@ let simplify_llc static_indices llc =
     | Get_dynamic ({ dyn_value; _ } as get) -> Get_dynamic { get with dyn_value = own dyn_value }
     | Embed_index _ | Get_local _ | Get_merge_buffer (_, _) | Get (_, _) -> llsc
   in
-  let result = loop_proc ~ienv:(ienv_of_static_indices static_indices) llc in
-  round_proc ~within:None result
+  round_proc ~within:None llc
+
+let simplify_llc static_indices llc = llc |> fold_llc static_indices |> close_constants
 
 exception Impure_scope of string
 
