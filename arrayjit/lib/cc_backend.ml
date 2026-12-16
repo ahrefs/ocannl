@@ -1644,6 +1644,11 @@ let load_retrying_signing_refusal ~load ~pause ~library_present =
       | (Load_defect | Library_missing) as refusal ->
           Refused { refusal; dlerror; first_dlerror = None })
 
+external reraise : exn -> 'a = "%reraise"
+
+let[@inline never] close_dl_handle_quietly handle =
+  try Dl.dlclose ~handle with Dl.DL_error _ -> ()
+
 let%track7_sexp c_compile_and_load ~name:(base_name : string) ~run_id ~retain_debug ~temp_slot
     ~compilers ~loaded_lib ~source_slots ~f_paths =
   (* The pool restriction (gh-ocannl-530) must be in force before the first [-fopenmp] kernel is
@@ -1906,8 +1911,20 @@ let%track7_sexp c_compile_and_load ~name:(base_name : string) ~run_id ~retain_de
      ({!load_retrying_signing_refusal}, gh-ocannl-1728). *)
   let openmp = Poly.equal (parallel_grid_syntax_setting ()) `Openmp in
   let load () =
-    try Ok (Dl.dlopen ~filename:libname ~flags:[ RTLD_NOW ])
-    with Dl.DL_error dlerror -> Error dlerror
+    match Dl.dlopen ~filename:libname ~flags:[ RTLD_NOW ] with
+    | exception Dl.DL_error dlerror -> Error dlerror
+    | handle -> (
+        try
+          (* Record ownership immediately after [Dl.dlopen] returns, before constructing [Ok],
+             [Loaded], or [Loaded_on_retry] or logging a retry. If an interrupt fires while
+             allocating [Some handle], [!loaded_lib] is still [None] and the handler closes [handle]
+             without allocating before re-raising. *)
+          if not openmp then loaded_lib := Some handle;
+          Ok handle
+        with exn ->
+          (if not openmp then
+             match !loaded_lib with Some _ -> () | None -> close_dl_handle_quietly handle);
+          reraise exn)
   in
   let lib =
     match
@@ -1964,10 +1981,6 @@ let%track7_sexp c_compile_and_load ~name:(base_name : string) ~run_id ~retain_de
         in
         reject_link ~severity Schedule_outcome.dlopen_stage detail
   in
-  (* Track the loaded handle until ownership transfers to [result]'s finaliser, so an interrupt
-     before returning closes it (and lets Windows delete the unmapped DLL) unless OpenMP forbids
-     unloading. *)
-  if not openmp then loaded_lib := Some lib;
   (* Loaded: a debug run's private source copy has served its purpose, the informational
      [build_files/] copy being the one a reader looks at. *)
   if retain_debug then List.iter f_paths ~f:remove;
