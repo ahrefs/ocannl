@@ -3221,6 +3221,12 @@ type render_ctx = {
           first): maintained by the serial loop renderings ([serial_loop]), consulted by the [Set]
           case's [volatile_serial_accumulation] rule and by [pp_pipelined_rotation]. *)
   accum_scope_ids : int Hash_set.t;
+  store_source : (Low_level.t -> string) Lazy.t;
+      (** gh-ocannl-2855: render-time fallback for a logged store whose [debug] is empty (stores
+          synthesized by a schedule or {!Low_level.serialize_workgroup_barriers} after
+          {!Low_level.optimize}, or a lowering compiled with logging switched on afterwards). Mints
+          display identifiers once over the kernel's rendered [llc] when first needed; never forced
+          when routine logging is off or every store already carries a [debug] text. *)
 }
 
 let wrap_conversion (pre, post) doc =
@@ -5660,11 +5666,18 @@ module C_syntax (B : C_syntax_config) = struct
     | None -> doc
     | Some cell -> string cell.store_cell ^^ parens doc
 
+  (* Resolve a logged store's source line: keep an existing non-blank [debug] text verbatim, and
+     fall back to the pure [%cd] printer minted over the rendered kernel when [debug] is empty
+     (gh-ocannl-2855). *)
+  let resolve_store_source ctx ~debug stmt =
+    if String.for_all debug ~f:Char.is_whitespace then Lazy.force ctx.store_source stmt else debug
+
   (* The logged form of the cell store [tn[offset] = value] of the [Set] and [Set_dynamic] arms.
      [value_doc] is already narrowed to the storage precision, so the temporary carrying it into the
      log statement takes the storage type; the trace prints the cell's old value beside it. [source]
-     is the statement's own text, and [value_trace] {!debug_float}'s rendering of the value. *)
-  let logged_cell_store ctx tn ~ident_doc ~offset_doc ~store_prec ~value_doc ~source
+     is the statement's own text (falling back to [stmt]'s [%cd] rendering when empty), and
+     [value_trace] {!debug_float}'s rendering of the value. *)
+  let logged_cell_store ctx tn ~ident_doc ~offset_doc ~store_prec ~value_doc ~stmt ~source
       ~value_trace:(debug_val_doc, pp_args_docs) =
     let open PPrint in
     let new_var = string log_set_temporary in
@@ -5682,6 +5695,7 @@ module C_syntax (B : C_syntax_config) = struct
         (log_value_spec store_prec) (log_value_spec store_prec)
         (log_format_of_debug debug_val_doc)
     in
+    let source = resolve_store_source ctx ~debug:source stmt in
     let log_doc =
       store_trace
         ~comment:("# " ^ log_literal source ^ "\n")
@@ -6594,7 +6608,7 @@ module C_syntax (B : C_syntax_config) = struct
             if Utils.debug_log_from_routines () then
               let logged =
                 logged_cell_store ctx tn ~ident_doc ~offset_doc ~store_prec ~value_doc:val_doc
-                  ~source:debug
+                  ~stmt:c ~source:debug
                   ~value_trace:((debug_float ctx) prec llsc)
               in
               brace_block (prepend_flag_decl (after_local_defs local_defs (guard_store logged)))
@@ -6650,7 +6664,7 @@ module C_syntax (B : C_syntax_config) = struct
           brace_block
             (after_local_defs local_defs
                (logged_cell_store ctx tn ~ident_doc ~offset_doc ~store_prec ~value_doc:val_doc
-                  ~source:debug
+                  ~stmt:c ~source:debug
                   ~value_trace:((debug_float ctx) prec llsc)))
         else if PPrint.is_empty local_defs then assignment
         else brace_block (local_defs ^^ hardline ^^ assignment)
@@ -6740,7 +6754,8 @@ module C_syntax (B : C_syntax_config) = struct
                 in
                 log_statement ~base_message_literal:value_base_msg log_args)
           in
-          let log_docs = store_trace ~comment:("# " ^ log_literal debug ^ "\n") value_logs in
+          let source = resolve_store_source ctx ~debug c in
+          let log_docs = store_trace ~comment:("# " ^ log_literal source ^ "\n") value_logs in
           brace_block
             (after_local_defs local_defs
                (vec_decl ^^ hardline ^^ log_docs ^^ hardline ^^ assignments))
@@ -9500,6 +9515,7 @@ module C_syntax (B : C_syntax_config) = struct
         current_localized_zero_seed = ref None;
         serial_loop_stack = ref [];
         accum_scope_ids = Hash_set.copy census.accum;
+        store_source = lazy (Low_level.store_source_printer llc);
         mma_census_enabled = !(mma_census_enabled ());
         mma_census = mma_census ();
         mma_scope_census = mma_scope_census ();

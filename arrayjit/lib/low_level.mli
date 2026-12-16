@@ -2723,6 +2723,14 @@ val to_doc :
     writes show the same text, except that there a callback's output is printed, the minted names
     are registered and the printed precisions are forced. *)
 
+val store_source_printer : t -> t -> string
+(** [store_source_printer program] mints display identifiers once over [program] and returns a pure
+    printer rendering a single statement in {!to_doc}'s [%cd] syntax — the same text {!optimize}'s
+    annotation stage writes to a store's [debug] field. Used as [C_syntax]'s render-time fallback
+    for routine-logged stores whose [debug] is empty (stores synthesized after {!optimize} or
+    lowerings compiled with logging enabled afterwards). Registers no code name, forces no
+    precision, calls no [Staged_compilation] callback, and writes no [debug] field. *)
+
 val fragment_transfer :
   into_fragment:bool ->
   t ->

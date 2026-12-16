@@ -1,17 +1,21 @@
-(* gh-ocannl-2660: a routine log's source line above each store names the store whether or not [.ll]
-   dumps are requested.
+(* gh-ocannl-2660, gh-ocannl-2855: a routine log's source line above each store names the store
+   whether or not [.ll] dumps are requested, including stores built after [optimize] (such as
+   [Schedule.Expand_zero]) and lowerings lowered without dumps or logging then compiled with logging
+   switched on.
 
-   The log prints a store's [debug] text as its [# ...] source line. That text used to be written by
-   [Low_level.to_doc] as a side effect of printing, and [optimize] printed only for a requested
-   [.ll] dump, so a logged run without dumps printed a bare [# ] above every store. [optimize] now
-   annotates the stores in a stage of its own under the predicate the renderer logs under, and the
-   printers are pure. The rule runs this with routine logging to freshly cleaned stream files on and
-   [.ll] dumps off. The claims hold the same on every backend; the backend that ran is printed on
-   stderr. *)
+   The log prints a store's [debug] text as its [# ...] source line. [optimize] annotates stores
+   present during optimization under the predicate the renderer logs under, and [C_syntax] falls
+   back at render time to [Low_level.store_source_printer] (minted once over the rendered kernel)
+   for any store whose [debug] is empty, keeping non-empty [debug] verbatim and keeping the printers
+   pure. The rule runs this with routine logging to freshly cleaned stream files on and [.ll] dumps
+   off. The claims hold the same on every backend; the backend that ran is printed on stderr. *)
 
 open Base
 open Verdict.Claims
+module Asgns = Ir.Assignments
+module Idx = Ir.Indexing
 module LL = Ir.Low_level
+module Ops = Ir.Ops
 module Tn = Ir.Tnode
 
 let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
@@ -40,6 +44,46 @@ let counting_staged () =
         Int.incr calls;
         PPrint.empty) )
 
+let read_stream_files ~backend_prefix =
+  let dir = Utils.log_files_dir () in
+  Stdlib.Sys.readdir dir |> Array.to_list
+  |> List.filter ~f:(fun file ->
+      String.is_prefix file ~prefix:backend_prefix && String.is_suffix file ~suffix:".log")
+  |> List.sort ~compare:String.compare
+  |> List.map ~f:(fun file -> (file, Stdio.In_channel.read_lines (Stdlib.Filename.concat dir file)))
+  |> Map.of_alist_exn (module String)
+
+let new_stream_lines ~backend_prefix f =
+  let before = read_stream_files ~backend_prefix in
+  let result = f () in
+  let after = read_stream_files ~backend_prefix in
+  let lines =
+    Map.fold after ~init:[] ~f:(fun ~key:file ~data:lines acc ->
+        let prev = Option.value_map (Map.find before file) ~default:0 ~f:List.length in
+        List.drop lines prev :: acc)
+    |> List.rev |> List.concat
+  in
+  (result, lines)
+
+(* A store's source line is [# <debug>]; a local's is [# local ...], which the stores' check leaves
+   out. *)
+let store_sources_of lines =
+  List.filter_map lines ~f:(fun line ->
+      Option.bind (String.chop_prefix line ~prefix:"#") ~f:(fun rest ->
+          let rest = String.strip rest in
+          if String.is_prefix rest ~prefix:"local " then None else Some rest))
+
+let with_routine_logging enabled f =
+  let saved = Utils.settings.debug_log_from_routines in
+  Exn.protect
+    ~finally:(fun () -> Utils.settings.debug_log_from_routines <- saved)
+    ~f:(fun () ->
+      Utils.settings.debug_log_from_routines <- enabled;
+      f ())
+
+let lhs_ident_of_source source =
+  Option.map (String.lsplit2 source ~on:'[') ~f:(fun (lhs, _) -> String.strip lhs)
+
 let () =
   Stdio.eprintf "routine_log_source_lines: backend %s (not part of the golden)\n%!" backend_name;
   p "the run logs its routines to stream files and requests no .ll dumps"
@@ -67,6 +111,31 @@ let () =
   p_none "printing a program registers a code name for neither twin" [ twin_in; twin_out ]
     ~f:(fun tn -> Option.is_some tn.Tn.code_name);
   p "printing a program calls no staged callback" (!printed_calls = 0);
+  (* [store_source_printer] mints identifiers once over the whole program so two stores name a
+     shared node alike, and stays pure like [to_doc]. *)
+  let p_twin_a = mk "rlsl_ptwin" and p_twin_b = mk "rlsl_ptwin" in
+  let p_store_a = Ll_test.set ~debug:"kept" p_twin_a [| at |] (Ll_test.c 1.) in
+  let p_store_b =
+    Ll_test.set p_twin_b [| at |] (Ll_test.add (Ll_test.get p_twin_a [| at |]) (Ll_test.c 1.))
+  in
+  let p_staged_calls, p_staged = counting_staged () in
+  let p_prog = Ll_test.seq p_staged (Ll_test.loop_n i n (Ll_test.seq p_store_a p_store_b)) in
+  let print_store = LL.store_source_printer p_prog in
+  let printed_a = print_store p_store_a in
+  let printed_b = print_store p_store_b in
+  ignore (print_store p_staged : string);
+  p "store_source_printer leaves stores' debug text untouched"
+    (Option.equal String.equal (debug_of p_store_a) (Some "kept")
+    && Option.equal String.equal (debug_of p_store_b) (Some ""));
+  p_none "store_source_printer registers a code name for neither twin" [ p_twin_a; p_twin_b ]
+    ~f:(fun tn -> Option.is_some tn.Tn.code_name);
+  p "store_source_printer calls no staged callback" (!p_staged_calls = 0);
+  p "store_source_printer mints once over the whole program so two stores name a twin node alike"
+    (match lhs_ident_of_source printed_a with
+    | Some id_a ->
+        (not (String.equal id_a "rlsl_ptwin"))
+        && String.is_substring printed_b ~substring:(id_a ^ "[")
+    | None -> false);
   (* Forcing a node's storage precision settles it, after which [Tn.update_prec] refuses a change. A
      printer leaves a fresh node's precision open: [to_doc] reads it only under
      [output_prec_in_ll_files], [to_doc_cstyle] for every store's C syntax. *)
@@ -88,6 +157,13 @@ let () =
   p "printing a program in C syntax leaves its nodes' precision open"
     (open_after_printing ~id:2660102 ~label:"rlsl_open_c" (fun llc ->
          ignore (render (LL.to_doc_cstyle () llc) : string)));
+  p "store_source_printer leaves its nodes' precision open"
+    (open_after_printing ~id:2660103 ~label:"rlsl_open_fallback" (fun llc ->
+         Utils.with_stated_config
+           [ ("output_prec_in_ll_files", "true") ]
+           (fun () ->
+             let pr = LL.store_source_printer llc in
+             List.iter (stores llc) ~f:(fun st -> ignore (pr st : string)))));
   (* The emitted text of a [Staged_compilation] is its callback's output, called by the renderer;
      annotating the stores must not call it an extra time. *)
   let optimized_calls, optimized_staged = counting_staged () in
@@ -105,28 +181,14 @@ let () =
     let ctx, _routine = Ll_test.run_routine ~name o ~seed:[ (a, av); (x, Ll_test.blank n) ] in
     (ctx, Context.get_values ctx x)
   in
+  let backend_prefix = Context.backend_name ctx ^ "-" in
   p_all2 "the logged routine computes its values" values
     (Array.map av ~f:(fun v -> v +. 1.))
     ~f:Float.equal;
   (* The stream files are named after the stream that ran the routine: [<backend>-<ordinal>-<id>].
      The rule cleans the log directory on startup, so they hold this run's lines alone. *)
-  let dir = Utils.log_files_dir () in
-  let stream_lines =
-    Stdlib.Sys.readdir dir |> Array.to_list
-    |> List.filter ~f:(fun file ->
-        String.is_prefix file ~prefix:(Context.backend_name ctx ^ "-")
-        && String.is_suffix file ~suffix:".log")
-    |> List.concat_map ~f:(fun file ->
-        Stdio.In_channel.read_lines (Stdlib.Filename.concat dir file))
-  in
-  (* A store's source line is [# <debug>]; a local's is [# local ...], which the stores' check
-     leaves out. *)
-  let sources =
-    List.filter_map stream_lines ~f:(fun line ->
-        Option.bind (String.chop_prefix line ~prefix:"#") ~f:(fun rest ->
-            let rest = String.strip rest in
-            if String.is_prefix rest ~prefix:"local " then None else Some rest))
-  in
+  let stream_lines = read_stream_files ~backend_prefix |> Map.data |> List.concat in
+  let sources = store_sources_of stream_lines in
   (* The optimized routine keeps its one store, which runs once per iteration; its source line is
      the whole statement the dump prints for it. *)
   let statements =
@@ -135,4 +197,196 @@ let () =
   p "the log prints one source line per iteration of the routine's one store"
     (List.length statements = 1 && List.length sources = n);
   p_all "every store's source line is the statement the optimized code's dump prints" sources
-    ~f:(fun source -> List.mem statements source ~equal:String.equal)
+    ~f:(fun source -> List.mem statements source ~equal:String.equal);
+  (* gh-ocannl-2855 path 1: a schedule holding [Expand_zero] synthesizes a [Set] with [debug = ""]
+     after [optimize]. Its render-time fallback must name it without mutating the scheduled IR. *)
+  let ez_in = mk "rlsl_ez_in" and ez_out = mk "rlsl_ez_out" in
+  List.iter [ ez_in; ez_out ] ~f:Ll_test.materialize;
+  let ez_i = Ll_test.sym () in
+  let ez_at = Ll_test.iter ez_i in
+  let ez_o =
+    Ll_test.optimize ~materialized:[ ez_in; ez_out ] ~name:"rlsl_expand_zero"
+      (Ll_test.seq (LL.Zero_out ez_out)
+         (Ll_test.loop_n ez_i n
+            (Ll_test.set_at ez_out ez_at
+               (Ll_test.add (Ll_test.get ez_out [| ez_at |]) (Ll_test.get ez_in [| ez_at |])))))
+  in
+  let expand_op, _ = Ir.Schedule.expand_zero ~tn:ez_out in
+  let scheduled_ref = ref None in
+  let ez_transform opt =
+    let scheduled = Ir.Schedule.apply [ expand_op ] opt in
+    scheduled_ref := Some scheduled;
+    [ scheduled ]
+  in
+  let ez_values, ez_lines =
+    new_stream_lines ~backend_prefix (fun () ->
+        let ez_root = Context.auto () in
+        let ez_code =
+          Context.compile_lowered ~lowered_transform:ez_transform ez_root
+            (Context.lowering_as_written ~name:"rlsl_expand_zero" ez_o)
+        in
+        let ez_ctx =
+          Ll_test.run_linked (Context.link ez_code)
+            ~seed:[ (ez_in, av); (ez_out, Array.create ~len:n 99.) ]
+        in
+        Context.get_values ez_ctx ez_out)
+  in
+  let ez_scheduled = Option.value_exn !scheduled_ref in
+  let ez_sources = store_sources_of ez_lines in
+  p_all2 "the Expand_zero routine computes its values" ez_values av ~f:Float.equal;
+  p "Expand_zero leaves an empty-debug store untouched in the scheduled IR"
+    (List.exists (stores ez_scheduled.LL.llc) ~f:(fun s ->
+         Option.equal String.equal (debug_of s) (Some "")));
+  p_all ~min:(2 * n) "no source line is bare for the Expand_zero schedule" ez_sources ~f:(fun s ->
+      not (String.is_empty s));
+  p_exists "the Expand_zero zeroing store is named in the stream log" ez_sources ~f:(fun s ->
+      String.is_substring s ~substring:"rlsl_ez_out" && String.is_substring s ~substring:":= 0.0;");
+  (* gh-ocannl-2855 path 2: [Context.lower] with dumps and logging off, followed by
+     [Context.compile_lowered] with routine logging switched on. *)
+  let low_in = mk "rlsl_low_in" and low_out = mk "rlsl_low_out" in
+  List.iter [ low_in; low_out ] ~f:Ll_test.materialize;
+  let low_comp =
+    let s = Idx.get_symbol () in
+    let it = Idx.Iterator s in
+    let proj : Idx.projections =
+      {
+        components = [| [ (n, s) ] |];
+        lhs_dims = [| n |];
+        rhs_dims = [| [| n |] |];
+        project_lhs = [| it |];
+        project_rhs = [| [| it |] |];
+        extent_syms = [];
+        debug_info = { spec = ""; derived_for = Sexp.Atom ""; trace = [] };
+      }
+    in
+    Asgns.to_comp
+      (Asgns.Leaf
+         (Asgns.Accum_op
+            {
+              initialize_neutral = false;
+              accum = Ops.Arg2;
+              lhs = low_out;
+              rhs = Asgns.Unop { op = Ops.Neg; rhs = Asgns.Node low_in };
+              projections = lazy proj;
+              projections_debug = "neg";
+            }))
+  in
+  let low_root =
+    let ctx = Context.auto () in
+    let ctx = Context.set_values ctx low_in av in
+    Context.set_values ctx low_out (Ll_test.blank n)
+  in
+  let lowering =
+    with_routine_logging false (fun () ->
+        Context.lower ~name:"rlsl_lowered_unlogged" low_root low_comp Idx.Empty)
+  in
+  let lowered_stores = stores (Context.lowered lowering).LL.llc in
+  p_all "unlogged Context.lower leaves every store's debug text empty" lowered_stores ~f:(fun s ->
+      Option.equal String.equal (debug_of s) (Some ""));
+  let low_values, low_lines =
+    new_stream_lines ~backend_prefix (fun () ->
+        let low_code = Context.compile_lowered low_root lowering in
+        let low_ctx, low_routine = Context.link low_code in
+        let low_ctx = Context.run low_ctx low_routine in
+        Context.get_values low_ctx low_out)
+  in
+  let low_sources = store_sources_of low_lines in
+  p_all2 "the unlogged-lowered routine computes its values" low_values (Array.map av ~f:Float.neg)
+    ~f:Float.equal;
+  p_all "compile_lowered's fallback leaves the lowering's store debug fields empty" lowered_stores
+    ~f:(fun s -> Option.equal String.equal (debug_of s) (Some ""));
+  p_all ~min:n
+    "no source line is bare for Context.lower without dumps then compile_lowered with logging"
+    low_sources ~f:(fun s -> not (String.is_empty s));
+  (* Existing [debug] preserved, [Set_dynamic] and [Set_from_vec] fallbacks, and consistent twin
+     naming across fallback stores in one logged routine. *)
+  let keep = mk "rlsl_keep"
+  and rtwin1 = mk "rlsl_rtwin"
+  and rtwin2 = mk "rlsl_rtwin"
+  and dyn_out = mk "rlsl_dyn"
+  and vec_out = mk "rlsl_vec" in
+  List.iter [ keep; rtwin1; rtwin2; dyn_out; vec_out ] ~f:Ll_test.materialize;
+  let z = Idx.Fixed_idx 0 in
+  let mix_raw =
+    LL.unflat_lines
+      [
+        Ll_test.set keep [| z |] (Ll_test.c 5.);
+        Ll_test.set rtwin1 [| z |] (Ll_test.c 2.);
+        Ll_test.set rtwin2 [| z |] (Ll_test.add (Ll_test.get rtwin1 [| z |]) (Ll_test.c 1.));
+        Ll_test.set dyn_out [| z |] (Ll_test.c 4.);
+        Ll_test.set_from_vec ~length:n ~vec_unop:Ops.Uint4x32_to_prec_uniform vec_out [| z |]
+          (LL.Constant_bits 0L, Ops.uint4x32);
+      ]
+  in
+  let mix_llc =
+    LL.unflat_lines
+      [
+        Ll_test.set ~debug:"rlsl_custom_source" keep [| z |] (Ll_test.c 5.);
+        Ll_test.set rtwin1 [| z |] (Ll_test.c 2.);
+        Ll_test.set rtwin2 [| z |] (Ll_test.add (Ll_test.get rtwin1 [| z |]) (Ll_test.c 1.));
+        Ll_test.scatter ~tn:dyn_out ~idcs:[| z |] ~dyn_axis:0
+          ~dyn_value:(LL.Embed_index z, Ops.index_prec ())
+          (Ll_test.c 4.);
+        Ll_test.set_from_vec ~length:n ~vec_unop:Ops.Uint4x32_to_prec_uniform vec_out [| z |]
+          (LL.Constant_bits 0L, Ops.uint4x32);
+      ]
+  in
+  let mix_o =
+    with_routine_logging false (fun () ->
+        Ll_test.optimize_scoped
+          ~materialized:[ keep; rtwin1; rtwin2; dyn_out; vec_out ]
+          ~name:"rlsl_mixed_stores" ~raw:mix_raw mix_llc)
+  in
+  let mix_values, mix_lines =
+    new_stream_lines ~backend_prefix (fun () ->
+        let root = Context.auto () in
+        let code =
+          Context.compile_lowered
+            ~lowered_transform:(fun opt -> [ opt ])
+            root
+            (Context.lowering_as_written ~name:"rlsl_mixed_stores" mix_o)
+        in
+        let mix_ctx =
+          Ll_test.run_linked (Context.link code)
+            ~seed:
+              [
+                (keep, Ll_test.blank n);
+                (rtwin1, Ll_test.blank n);
+                (rtwin2, Ll_test.blank n);
+                (dyn_out, Ll_test.blank n);
+                (vec_out, Ll_test.blank n);
+              ]
+        in
+        (* Reading host values synchronizes asynchronous GPU streams (draining Metal's log handler
+           before the stream file is read). *)
+        [|
+          (Context.get_values mix_ctx keep).(0);
+          (Context.get_values mix_ctx rtwin1).(0);
+          (Context.get_values mix_ctx rtwin2).(0);
+          (Context.get_values mix_ctx dyn_out).(0);
+        |])
+  in
+  let mix_sources = store_sources_of mix_lines in
+  p_all2 "the mixed-store routine computes its values" mix_values [| 5.; 2.; 3.; 4. |]
+    ~f:Float.equal;
+  p "a store with existing debug text keeps it verbatim in the stream log"
+    (List.mem mix_sources "rlsl_custom_source" ~equal:String.equal);
+  p_all ~min:5 "no source line is bare across Set, Set_dynamic, and Set_from_vec" mix_sources
+    ~f:(fun s -> not (String.is_empty s));
+  p_exists "Set_dynamic fallback prints its @dyn syntax" mix_sources ~f:(fun s ->
+      String.is_substring s ~substring:"rlsl_dyn" && String.is_substring s ~substring:"@dyn[0]=");
+  p_exists "Set_from_vec fallback prints its vector op syntax" mix_sources ~f:(fun s ->
+      String.is_substring s ~substring:"rlsl_vec" && String.is_substring s ~substring:"<4> :=");
+  let rtwin1_src =
+    List.find mix_sources ~f:(fun s ->
+        String.is_substring s ~substring:"rlsl_rtwin" && String.is_substring s ~substring:":= 2.0;")
+  in
+  let rtwin2_src =
+    List.find mix_sources ~f:(fun s ->
+        String.is_substring s ~substring:"rlsl_rtwin" && String.is_substring s ~substring:"+ 1.0")
+  in
+  p "two fallback stores in one logged routine name a twin node alike"
+    (match (Option.bind rtwin1_src ~f:lhs_ident_of_source, rtwin2_src) with
+    | Some id1, Some s2 ->
+        (not (String.equal id1 "rlsl_rtwin")) && String.is_substring s2 ~substring:(id1 ^ "[")
+    | _ -> false)
