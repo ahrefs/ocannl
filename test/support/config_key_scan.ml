@@ -2112,6 +2112,49 @@ let structure_module_aliases content =
           | _ -> None)
       | _ -> None)
 
+type alias_validation =
+  | External_alias
+  | Valid_reexport
+  | Unresolvable_reexport of string
+      (** Classification of a top-level [module Exported = Target_path] alias in a library's main
+          module against the OCANNL library roots, generated wrappers and compilation units:
+          - [External_alias]: [target_path] starts with a root outside [ocannl_roots] (e.g.
+            [Cuda.Context], [Base.List]);
+          - [Valid_reexport]: [target_path] starts in [ocannl_roots], peels through zero or more
+            [known_wrappers] to a single compilation unit in [library_modules] or generated wrapper
+            in [generated_wrappers], and [exported] preserves that target name (what
+            {!library_reach}'s wrapper stripping resolves);
+          - [Unresolvable_reexport reason]: [target_path] starts in [ocannl_roots] but cannot be
+            resolved by wrapper stripping (a renamed unit or generated wrapper, a nested submodule
+            target such as [Ir.Low_level.Fp_licence], or an unindexed target). *)
+
+let validate_module_alias ~ocannl_roots ~known_wrappers ~library_modules ~generated_wrappers
+    ~exported ~target_path =
+  match target_path with
+  | [] -> External_alias
+  | head :: _ when not (Set.mem ocannl_roots head) -> External_alias
+  | _ -> (
+      let rec peel = function
+        | w :: (_ :: _ as rest) when Set.mem known_wrappers w -> peel rest
+        | rest -> rest
+      in
+      match peel target_path with
+      | [ target ] when Set.mem library_modules target || Set.mem generated_wrappers target ->
+          if String.equal exported target then Valid_reexport
+          else
+            Unresolvable_reexport
+              (Printf.sprintf
+                 "re-exports %s under a different name %s (Config_key_scan.library_reach strips \
+                  wrappers without renaming)"
+                 (String.concat ~sep:"." target_path)
+                 exported)
+      | _ ->
+          Unresolvable_reexport
+            (Printf.sprintf
+               "re-exports %s, which Config_key_scan.library_reach cannot resolve by stripping \
+                wrappers"
+               (String.concat ~sep:"." target_path)))
+
 type unknown_wrapper = { wrapper : string; path : string list }
 (** A qualified value path whose leading component is not in {!library_wrappers} and does not itself
     define the rest of the path, yet peeling leading non-wrapper component(s) resolves to a value
@@ -2177,7 +2220,6 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
      higher-DAG module while a lower-DAG module is still in progress and never picks up paths from
      unreachable bindings of loaded modules. *)
   let observed_unresolved = ref (Set.empty (module Path_key)) in
-  let probing = ref false in
   let rec lookup_in module_name value =
     match module_reach module_name with
     | Some reach -> List.Assoc.find reach (String.concat ~sep:"." value) ~equal:String.equal
@@ -2219,8 +2261,7 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
   in
   let external_keys path =
     let keys, unresolved = external_reach path in
-    if not !probing then
-      List.iter unresolved ~f:(fun p -> observed_unresolved := Set.add !observed_unresolved p);
+    List.iter unresolved ~f:(fun p -> observed_unresolved := Set.add !observed_unresolved p);
     keys
   in
   let unknown_wrappers () =
@@ -2234,16 +2275,11 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
           | None -> find_unknown_prefix (first :: acc) inner)
       | _ -> None
     in
-    let prev = !probing in
-    probing := true;
-    Exn.protect
-      ~finally:(fun () -> probing := prev)
-      ~f:(fun () ->
-        List.filter_map candidates ~f:(fun path ->
-            Option.map (find_unknown_prefix [] path) ~f:(fun wrapper -> { wrapper; path }))
-        |> List.sort ~compare:(fun a b ->
-            match String.compare a.wrapper b.wrapper with
-            | 0 -> List.compare String.compare a.path b.path
-            | c -> c))
+    List.filter_map candidates ~f:(fun path ->
+        Option.map (find_unknown_prefix [] path) ~f:(fun wrapper -> { wrapper; path }))
+    |> List.sort ~compare:(fun a b ->
+        match String.compare a.wrapper b.wrapper with
+        | 0 -> List.compare String.compare a.path b.path
+        | c -> c)
   in
   { external_keys; settings_field_keys; unknown_wrappers }

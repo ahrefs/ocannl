@@ -786,6 +786,35 @@ let reexport_cases =
       [] );
   ]
 
+(* Discriminating alias-validation cases (gh-ocannl-2833): qualified targets against OCANNL roots,
+   generated wrappers and compilation units — nested targets, renamed generated wrappers, and
+   external targets whose trailing segment collides with an OCANNL module name. *)
+let alias_validation_cases =
+  [
+    ("name-preserving sibling compilation unit", "Cc_backend", [ "Cc_backend" ], `Valid);
+    ("name-preserving wrapper-qualified unit", "Row", [ "Ocannl_tensor"; "Row" ], `Valid);
+    ("name-preserving generated wrapper", "Ir", [ "Ir" ], `Valid);
+    ("renamed compilation unit is refused", "Short", [ "Cc_backend" ], `Unresolvable);
+    ("renamed generated wrapper is refused", "Short", [ "Ir" ], `Unresolvable);
+    ( "nested submodule target under generated wrapper is refused",
+      "Fp_licence",
+      [ "Ir"; "Low_level"; "Fp_licence" ],
+      `Unresolvable );
+    ( "nested submodule target under compilation unit is refused",
+      "Fp_licence",
+      [ "Low_level"; "Fp_licence" ],
+      `Unresolvable );
+    ( "nested submodule target under main-module wrapper is refused",
+      "Artifacts_lock",
+      [ "Utils"; "Artifacts_lock" ],
+      `Unresolvable );
+    ( "external target colliding with an OCANNL unit name is external",
+      "Driver_context",
+      [ "Cuda"; "Context" ],
+      `External );
+    ("external stdlib target is external", "S", [ "Stdlib"; "String" ], `External);
+  ]
+
 (* gh-ocannl-1207: the two scanners' own refusals, executed rather than vouched for by the lexer
    cases above, which pass on input the scanners ACCEPT. Each scanner runs as a child process over
    one synthetic tree built to trip every refusal its input can reach: two sources sharing a
@@ -986,6 +1015,35 @@ let () =
       else
         fail "module re-export -- %s: expected [%s], found [%s]" name (show_pairs expected)
           (show_pairs found));
+  let ocannl_roots =
+    Set.of_list
+      (module String)
+      [ "Context"; "Cc_backend"; "Ir"; "Low_level"; "Ocannl_tensor"; "Row"; "Utils" ]
+  in
+  let known_wrappers = Set.of_list (module String) [ "Context"; "Ir"; "Ocannl_tensor"; "Utils" ] in
+  let library_modules =
+    Set.of_list (module String) [ "Context"; "Cc_backend"; "Low_level"; "Row"; "Utils" ]
+  in
+  let generated_wrappers = Set.of_list (module String) [ "Ir"; "Ocannl_tensor" ] in
+  let show_validation = function
+    | `External -> "external"
+    | `Valid -> "valid"
+    | `Unresolvable -> "unresolvable"
+  in
+  List.iter alias_validation_cases ~f:(fun (name, exported, target_path, expected) ->
+      let found =
+        match
+          Scan.validate_module_alias ~ocannl_roots ~known_wrappers ~library_modules
+            ~generated_wrappers ~exported ~target_path
+        with
+        | Scan.External_alias -> `External
+        | Scan.Valid_reexport -> `Valid
+        | Scan.Unresolvable_reexport _ -> `Unresolvable
+      in
+      if Poly.equal found expected then printf "ok: alias validation -- %s\n" name
+      else
+        fail "alias validation -- %s: expected %s, found %s" name (show_validation expected)
+          (show_validation found));
   (match Stdlib.Sys.argv with
   | [| _; digest_exe; consistency_exe |] -> scanner_refusal_controls ~digest_exe ~consistency_exe
   | _ ->
