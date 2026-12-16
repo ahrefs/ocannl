@@ -30,25 +30,28 @@ AGENTS.md's dependency-pin guidance.
   `@@SCR@@/`. Use `--cpu` on the slot only when the batch holds no GPU; AGENTS.md and the
   *GPU boxes: job caps and runtime refusals* notes own width limits and device-health refusals.
 - Before pushing, run `tools/test-run.sh prepush --since origin/@@MAIN@@ build -j 4`, then
-  `dune build @check -j 4`, each slot-wrapped. If the default list is CROSS-CUTTING, use
+  `dune build @check -j 4`, each slot-wrapped. If the default list is CROSS-CUTTING, run
   `tools/test-run.sh prepush --referenced-only --since origin/@@MAIN@@ build -j 4` for its first
-  tier **only if narrow**, plus tests exercising the change. No per-PR CI job runs the full list:
-  request it as a cc execution leg on a CPU-only box (`env OCANNL_BACKEND=cc tools/test-run.sh run
-  --expect-backend cc runtest -j 4`, the common brief's execution request) as the last run before
-  merging, on the final head. A fleet leg publishes the record on the execution box. Verify it
-  with `tools/owed-run.sh check <head sha> runtest`. For a local run or an unpublished leg, use
-  the recovery steps in build-and-test.md#the-owed-run-record. The merge build requires the
-  record for the final head. Cite the run in the PR body too.
-  On a Mac, changes to `*.sh` reached by the harness census or a sweep-driver Dune rule also owe a
-  [scoped Linux shell receipt](https://github.com/lukstafi/ocannl-staging/blob/master/docs/agent-notes/build-and-test.md#the-owed-run-record).
-  Run `tools/merge-build-check.sh --plan --base origin/@@MAIN@@`. Its `--plan-merge` step prints the leg command.
-  If the first tier is itself CROSS-CUTTING, run the tests
-  exercising the change and name them in the PR body beside that leg. Run applicable `slow-`
-  aliases named from the full list: no per-PR job runs `@slow`. The `train-` aliases the change
-  reaches are held to the same record (`build @test/training/train-<name>... -j 1`, or
-  `build @train`, under `--expect-backend cc`); a batch naming them takes the two-hour training
-  run cap by default, with no `--cap` needed. After your merge, `tools/owed-run.sh prune <the
-  merged head sha>` deletes its record ref (build-and-test.md#the-owed-run-record).
+  tier **only if narrow**, plus tests exercising the change, then inspect
+  `tools/merge-build-check.sh --plan --base origin/@@MAIN@@` (re-plan after any head or base
+  change). Under a live `cc` integration loop, `--plan` admits a complete, non-empty narrow first
+  tier's `runtest` and reached `train-` needs directly (naming the loop's `commit`, `loop` and
+  `valid-until`), so no full `cc` execution leg or manual waiver is needed (build-and-test.md#the-owed-run-record).
+  When the first tier is wide or empty, the list is INCOMPLETE, or `--plan` prints `unadmitted` for
+  `runtest`/`train-` (no live passing loop), request the full suite as a cc execution leg on a
+  CPU-only box (`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, or
+  `build @runtest @train` / `build @test/training/train-<name>... -j 1` when `train-` aliases are
+  reached; training targets take the two-hour default cap) on the final head. A fleet leg publishes
+  the record on the execution box; verify with `tools/owed-run.sh check <head sha> <need>...` (for
+  a local run or unpublished leg, see build-and-test.md#the-owed-run-record) and cite the run in
+  the PR body.
+  On a Mac, changes to `*.sh` reached by the harness census or a sweep-driver Dune rule always owe a
+  [scoped Linux shell receipt](https://github.com/lukstafi/ocannl-staging/blob/master/docs/agent-notes/build-and-test.md#the-owed-run-record)
+  independently of any live loop (`--plan` prints the leg command).
+  If the first tier is itself CROSS-CUTTING, run the tests exercising the change and name them in
+  the PR body beside that leg. Run applicable `slow-` aliases named from the full list: no per-PR
+  job runs `@slow`. After your merge, `tools/owed-run.sh prune <the merged head sha>` deletes any
+  record ref you published (build-and-test.md#the-owed-run-record).
   Follow the notes for `train-` members and shell harnesses; a long batch needs the common
   brief's execution request.
 - Select backend legs using AGENTS.md and the *Skip coverage* and *Codegen text inventory*
