@@ -7322,6 +7322,203 @@ let model_selection_of ~target ~static_indices ~placement_surface ~selection_inp
         sel_placement_rank_ms = placement_rank_ms;
       }
 
+let model_explain_of ~coalesced ~target ~static_indices opt =
+  let facts = target.mt_facts in
+  let is_gpu = Ir.Backend_intf.binds_hardware_grid facts
+  and is_cpu = Ir.Backend_intf.renders_on_host_pool facts in
+  let limits = target.mt_limits in
+  let caps = target.mt_capabilities in
+  let accum_prec = caps.Ir.Backend_intf.accum_prec in
+  let peak_flops, peak_memory_bandwidth = envelope ~limits in
+  let ms = Option.map ~f:(fun s -> s *. 1e3) in
+  let explain ?(ex_admitted = true) ?(ex_anchor = false) segs =
+    let ex_operand_loads =
+      CM.combine_load_counts (List.map segs ~f:(model_operand_loads ~capabilities:caps))
+    in
+    match
+      segments_legs ~capabilities:caps ~count_transactions:true ~peak_flops ~peak_memory_bandwidth
+        ~limits segs
+    with
+    | None ->
+        {
+          ex_kernels = None;
+          ex_floor_ms = None;
+          ex_rank_ms = None;
+          ex_compute_ms = None;
+          ex_memory_ms = None;
+          ex_spilled = None;
+          ex_fills = None;
+          ex_mma_work = None;
+          ex_device_gathers = None;
+          ex_operand_loads;
+          ex_admitted;
+          ex_anchor;
+        }
+    | Some (bound, legs) ->
+        (* A leg is present on every kernel or on none: its peak is one constant. *)
+        let total leg =
+          List.fold legs ~init:(Some 0.) ~f:(fun acc l -> Option.map2 acc (leg l) ~f:Float.( + ))
+        in
+        {
+          ex_floor_ms = Some (bound *. 1e3);
+          ex_rank_ms = Some (List.fold legs ~init:0. ~f:(fun acc l -> acc +. kernel_rank l) *. 1e3);
+          ex_compute_ms = ms (total (fun l -> l.kl_legs.CM.compute));
+          ex_memory_ms = ms (total (fun l -> l.kl_legs.CM.memory));
+          ex_spilled = Some (List.exists legs ~f:(fun l -> l.kl_spilled));
+          ex_fills = Some (List.map legs ~f:(fun l -> l.kl_fill));
+          ex_mma_work = Some (List.map legs ~f:(fun l -> l.kl_mma_work));
+          ex_device_gathers = Some (List.map legs ~f:(fun l -> l.kl_device_gathers));
+          ex_kernels =
+            Some
+              (List.map legs ~f:(fun l ->
+                   {
+                     ek_compute_ms = ms l.kl_legs.CM.compute;
+                     ek_memory_ms = ms l.kl_legs.CM.memory;
+                     ek_transactions = l.kl_transactions;
+                     ek_transactions_uncovered = l.kl_transactions_uncovered;
+                     ek_transactions_by_sector = l.kl_transactions_by_sector;
+                     ek_workgroup_bytes = l.kl_workgroup_bytes;
+                     ek_block_threads = l.kl_block_threads;
+                     ek_occupancy = l.kl_occupancy;
+                     ek_staged_bytes = l.kl_staged_bytes;
+                     ek_idle_bytes = l.kl_idle_bytes;
+                     ek_shared_loads = l.kl_shared_loads;
+                     ek_barriers = l.kl_barriers;
+                   }));
+          ex_operand_loads;
+          ex_admitted;
+          ex_anchor;
+        }
+  in
+  (* [model_default]'s early exits: without envelope constants, or with the default annotator off,
+     it ranks nothing and compiles the default pipeline. *)
+  if
+    (Option.is_none peak_flops && Option.is_none peak_memory_bandwidth)
+    || not (Sched.automatic_schedule_active ~facts)
+  then
+    {
+      x_routine =
+        [
+          ( "default",
+            explain
+              (Sched.maybe_default_schedules ~facts ~limits ~static_indices (LL.hermetic_copy opt))
+          );
+        ];
+      x_segments = [];
+    }
+  else
+    (* [model_default]'s incumbent and searched program, as it derives them. *)
+    let seeding = model_seeding ~facts ~limits in
+    let untuned = model_untuned_plan ~facts ~limits in
+    let incumbent_label, _, incumbent, record =
+      model_incumbent ~capabilities:caps ~facts ~limits ~static_indices ~untuned opt
+    in
+    let base = model_split_prelude ~facts ~static_indices ~untuned opt in
+    (* The sketch leaves [model_default]'s family search visits on [prog] (a whole routine or one
+       segment), in its visiting order. Exactly the leaves it can score: a schedule that fails to
+       apply, or whose scheduled form fails validation, is excluded from its ranking too. *)
+    let explain_leaves ~label ~admits prog leaves =
+      List.filter_map leaves ~f:(fun p ->
+          match
+            validate_segments_for_model ~fork_join:is_cpu ~limits
+              [
+                Sched.apply_classified ~static_indices
+                  (sketch_schedule ~accum_prec ~p prog)
+                  (LL.hermetic_copy prog);
+              ]
+          with
+          | exception Outcome.Cause_at _ -> None
+          | segs -> Some (label p, explain ~ex_admitted:(admits p) segs))
+    in
+    let record = record.sd_seeded in
+    (* gh-ocannl-1278: the coalesced tuner branch's whole-routine leaves, listed on request to check
+       the score's ranking of them against timings, and always where [model_default] ranks them
+       (gh-ocannl-1600, {!model_ranks_coalesced}), so its pick is among the listed rows. Admission
+       here is conditional on ranking the coalesced branch. *)
+    let coalesced_explains ?(label = fun p -> spec_label (Whole (W_sketch p))) prog =
+      if not (coalesced || model_ranks_coalesced ~limits) then []
+      else
+        explain_leaves ~label
+          ~admits:(model_admits ~seeding ~coalesced:true)
+          prog
+          (coalesced_seed_params ~capabilities:caps ~is_gpu ~is_cpu ~limits prog)
+    in
+    (* gh-ocannl-1477 / gh-ocannl-2516: the leaf [model_default] anchors the walk on [prog] at --
+       the best-ranked of the seeded plan's own sketches there ({!model_seeded_anchors}, from
+       [seeded], the plan's record for the units [prog] covers) -- marked [ex_anchor] across the
+       combined uncoalesced and coalesced listings so a coalesced seeded anchor marks its existing
+       row in place rather than emitting a duplicate label; listed after the leaves only when
+       neither listing includes it. *)
+    let leaf_explains ~seeded ~label prog =
+      let leaves =
+        match sketch_family_tree ~capabilities:caps ~is_gpu ~is_cpu ~limits prog with
+        | Some tree ->
+            Sspace.leaves
+              (if Lazy.force geometry_lattice_enabled then lift_geometry_lattice tree else tree)
+        | None -> []
+      in
+      let listed =
+        explain_leaves ~label ~admits:(fun p -> model_admits ~seeding p) prog leaves
+        @ coalesced_explains ~label prog
+      in
+      let rank (_, ex) = Option.value ex.ex_rank_ms ~default:Float.infinity in
+      let anchors =
+        List.map (model_seeded_anchors ~limits ~accum_prec ~static_indices ~seeded prog)
+          ~f:(fun (p, segs) -> (label p, explain ~ex_anchor:true segs))
+      in
+      match
+        List.min_elt
+          (List.filter anchors ~f:(fun (_, ex) -> Option.is_some ex.ex_rank_ms))
+          ~compare:(fun a b -> Float.compare (rank a) (rank b))
+      with
+      | None -> listed
+      | Some ((anchor, _) as row) ->
+          if List.exists listed ~f:(fun (l, _) -> String.equal l anchor) then
+            List.map listed ~f:(fun (l, ex) ->
+                if String.equal l anchor then (l, { ex with ex_anchor = true }) else (l, ex))
+          else listed @ [ row ]
+    in
+    (* gh-ocannl-1438: [model_default]'s per-segment substitution, as it derives it
+       ({!model_segments}: the search's fold-zeros segmentation of the searched program, when it
+       splits the routine or exposes a changed lowering, gh-ocannl-1512) -- one entry per keyed
+       segment: the segment under the search's preset, then the sketch leaves it searches there, and
+       the segment under the configured preset; its sketches must strictly beat the lower of the two
+       presets (gh-ocannl-1687). *)
+    let x_segments =
+      match
+        model_segments
+          ~scatter_packets:(Sched.scatter_packets_enabled ~facts)
+          ~is_gpu ~is_cpu ~limits ~static_indices base
+      with
+      | exception Outcome.Cause_at _ -> []
+      | None -> []
+      | Some (plan, keyed) ->
+          List.map keyed ~f:(fun (key, pre, post) ->
+              let tag = seg_key_tag key in
+              {
+                xs_segment = tag;
+                xs_candidates =
+                  ("preset", explain [ post ])
+                  :: leaf_explains
+                       ~seeded:(seeded_record_for_key ~plan ~record key)
+                       ~label:(fun p -> sketch_params_label p ^ " @" ^ tag)
+                       pre;
+                (* gh-ocannl-1633: the segment under the configured preset -- what a substitution
+                   ships where it leaves the segment unsketched ([model_default]'s [apply_fiss]). *)
+                xs_configured =
+                  Option.map (configured_segment ~is_gpu ~is_cpu ~limits ~static_indices pre)
+                    ~f:(fun configured -> explain [ configured ]);
+              })
+    in
+    {
+      x_routine =
+        (incumbent_label, explain incumbent)
+        :: leaf_explains ~seeded:(List.map record ~f:snd)
+             ~label:(fun p -> spec_label (Whole (W_sketch p)))
+             base;
+      x_segments;
+    }
+
 (** {2 The context driver (gh-ocannl-1754)} *)
 
 module Make (D : Driver) = struct
@@ -7929,204 +8126,6 @@ module Make (D : Driver) = struct
         let choice = { !sel_choice with mc_placement_rank_ms = sel_placement_rank_ms } in
         Option.value_map sel_placement_pick ~default:choice ~f:(fun readings ->
             { choice with mc_label = placements_label readings choice.mc_label })
-
-  let model_explain_of ~coalesced ~target ~static_indices opt =
-    let facts = target.mt_facts in
-    let is_gpu = Ir.Backend_intf.binds_hardware_grid facts
-    and is_cpu = Ir.Backend_intf.renders_on_host_pool facts in
-    let limits = target.mt_limits in
-    let caps = target.mt_capabilities in
-    let accum_prec = caps.Ir.Backend_intf.accum_prec in
-    let peak_flops, peak_memory_bandwidth = envelope ~limits in
-    let ms = Option.map ~f:(fun s -> s *. 1e3) in
-    let explain ?(ex_admitted = true) ?(ex_anchor = false) segs =
-      let ex_operand_loads =
-        CM.combine_load_counts (List.map segs ~f:(model_operand_loads ~capabilities:caps))
-      in
-      match
-        segments_legs ~capabilities:caps ~count_transactions:true ~peak_flops ~peak_memory_bandwidth
-          ~limits segs
-      with
-      | None ->
-          {
-            ex_kernels = None;
-            ex_floor_ms = None;
-            ex_rank_ms = None;
-            ex_compute_ms = None;
-            ex_memory_ms = None;
-            ex_spilled = None;
-            ex_fills = None;
-            ex_mma_work = None;
-            ex_device_gathers = None;
-            ex_operand_loads;
-            ex_admitted;
-            ex_anchor;
-          }
-      | Some (bound, legs) ->
-          (* A leg is present on every kernel or on none: its peak is one constant. *)
-          let total leg =
-            List.fold legs ~init:(Some 0.) ~f:(fun acc l -> Option.map2 acc (leg l) ~f:Float.( + ))
-          in
-          {
-            ex_floor_ms = Some (bound *. 1e3);
-            ex_rank_ms = Some (List.fold legs ~init:0. ~f:(fun acc l -> acc +. kernel_rank l) *. 1e3);
-            ex_compute_ms = ms (total (fun l -> l.kl_legs.CM.compute));
-            ex_memory_ms = ms (total (fun l -> l.kl_legs.CM.memory));
-            ex_spilled = Some (List.exists legs ~f:(fun l -> l.kl_spilled));
-            ex_fills = Some (List.map legs ~f:(fun l -> l.kl_fill));
-            ex_mma_work = Some (List.map legs ~f:(fun l -> l.kl_mma_work));
-            ex_device_gathers = Some (List.map legs ~f:(fun l -> l.kl_device_gathers));
-            ex_kernels =
-              Some
-                (List.map legs ~f:(fun l ->
-                     {
-                       ek_compute_ms = ms l.kl_legs.CM.compute;
-                       ek_memory_ms = ms l.kl_legs.CM.memory;
-                       ek_transactions = l.kl_transactions;
-                       ek_transactions_uncovered = l.kl_transactions_uncovered;
-                       ek_transactions_by_sector = l.kl_transactions_by_sector;
-                       ek_workgroup_bytes = l.kl_workgroup_bytes;
-                       ek_block_threads = l.kl_block_threads;
-                       ek_occupancy = l.kl_occupancy;
-                       ek_staged_bytes = l.kl_staged_bytes;
-                       ek_idle_bytes = l.kl_idle_bytes;
-                       ek_shared_loads = l.kl_shared_loads;
-                       ek_barriers = l.kl_barriers;
-                     }));
-            ex_operand_loads;
-            ex_admitted;
-            ex_anchor;
-          }
-    in
-    (* [model_default]'s early exits: without envelope constants, or with the default annotator off,
-       it ranks nothing and compiles the default pipeline. *)
-    if
-      (Option.is_none peak_flops && Option.is_none peak_memory_bandwidth)
-      || not (Sched.automatic_schedule_active ~facts)
-    then
-      {
-        x_routine =
-          [
-            ( "default",
-              explain
-                (Sched.maybe_default_schedules ~facts ~limits ~static_indices (LL.hermetic_copy opt))
-            );
-          ];
-        x_segments = [];
-      }
-    else
-      (* [model_default]'s incumbent and searched program, as it derives them. *)
-      let seeding = model_seeding ~facts ~limits in
-      let untuned = model_untuned_plan ~facts ~limits in
-      let incumbent_label, _, incumbent, record =
-        model_incumbent ~capabilities:caps ~facts ~limits ~static_indices ~untuned opt
-      in
-      let base = model_split_prelude ~facts ~static_indices ~untuned opt in
-      (* The sketch leaves [model_default]'s family search visits on [prog] (a whole routine or one
-         segment), in its visiting order. Exactly the leaves it can score: a schedule that fails to
-         apply, or whose scheduled form fails validation, is excluded from its ranking too. *)
-      let explain_leaves ~label ~admits prog leaves =
-        List.filter_map leaves ~f:(fun p ->
-            match
-              validate_segments_for_model ~fork_join:is_cpu ~limits
-                [
-                  Sched.apply_classified ~static_indices
-                    (sketch_schedule ~accum_prec ~p prog)
-                    (LL.hermetic_copy prog);
-                ]
-            with
-            | exception Outcome.Cause_at _ -> None
-            | segs -> Some (label p, explain ~ex_admitted:(admits p) segs))
-      in
-      let record = record.sd_seeded in
-      (* gh-ocannl-1278: the coalesced tuner branch's whole-routine leaves, listed on request to
-         check the score's ranking of them against timings, and always where [model_default] ranks
-         them (gh-ocannl-1600, {!model_ranks_coalesced}), so its pick is among the listed rows.
-         Admission here is conditional on ranking the coalesced branch. *)
-      let coalesced_explains ?(label = fun p -> spec_label (Whole (W_sketch p))) prog =
-        if not (coalesced || model_ranks_coalesced ~limits) then []
-        else
-          explain_leaves ~label
-            ~admits:(model_admits ~seeding ~coalesced:true)
-            prog
-            (coalesced_seed_params ~capabilities:caps ~is_gpu ~is_cpu ~limits prog)
-      in
-      (* gh-ocannl-1477 / gh-ocannl-2516: the leaf [model_default] anchors the walk on [prog] at --
-         the best-ranked of the seeded plan's own sketches there ({!model_seeded_anchors}, from
-         [seeded], the plan's record for the units [prog] covers) -- marked [ex_anchor] across the
-         combined uncoalesced and coalesced listings so a coalesced seeded anchor marks its existing
-         row in place rather than emitting a duplicate label; listed after the leaves only when
-         neither listing includes it. *)
-      let leaf_explains ~seeded ~label prog =
-        let leaves =
-          match sketch_family_tree ~capabilities:caps ~is_gpu ~is_cpu ~limits prog with
-          | Some tree ->
-              Sspace.leaves
-                (if Lazy.force geometry_lattice_enabled then lift_geometry_lattice tree else tree)
-          | None -> []
-        in
-        let listed =
-          explain_leaves ~label ~admits:(fun p -> model_admits ~seeding p) prog leaves
-          @ coalesced_explains ~label prog
-        in
-        let rank (_, ex) = Option.value ex.ex_rank_ms ~default:Float.infinity in
-        let anchors =
-          List.map (model_seeded_anchors ~limits ~accum_prec ~static_indices ~seeded prog)
-            ~f:(fun (p, segs) -> (label p, explain ~ex_anchor:true segs))
-        in
-        match
-          List.min_elt
-            (List.filter anchors ~f:(fun (_, ex) -> Option.is_some ex.ex_rank_ms))
-            ~compare:(fun a b -> Float.compare (rank a) (rank b))
-        with
-        | None -> listed
-        | Some ((anchor, _) as row) ->
-            if List.exists listed ~f:(fun (l, _) -> String.equal l anchor) then
-              List.map listed ~f:(fun (l, ex) ->
-                  if String.equal l anchor then (l, { ex with ex_anchor = true }) else (l, ex))
-            else listed @ [ row ]
-      in
-      (* gh-ocannl-1438: [model_default]'s per-segment substitution, as it derives it
-         ({!model_segments}: the search's fold-zeros segmentation of the searched program, when it
-         splits the routine or exposes a changed lowering, gh-ocannl-1512) -- one entry per keyed
-         segment: the segment under the search's preset, then the sketch leaves it searches there,
-         and the segment under the configured preset; its sketches must strictly beat the lower of
-         the two presets (gh-ocannl-1687). *)
-      let x_segments =
-        match
-          model_segments
-            ~scatter_packets:(Sched.scatter_packets_enabled ~facts)
-            ~is_gpu ~is_cpu ~limits ~static_indices base
-        with
-        | exception Outcome.Cause_at _ -> []
-        | None -> []
-        | Some (plan, keyed) ->
-            List.map keyed ~f:(fun (key, pre, post) ->
-                let tag = seg_key_tag key in
-                {
-                  xs_segment = tag;
-                  xs_candidates =
-                    ("preset", explain [ post ])
-                    :: leaf_explains
-                         ~seeded:(seeded_record_for_key ~plan ~record key)
-                         ~label:(fun p -> sketch_params_label p ^ " @" ^ tag)
-                         pre;
-                  (* gh-ocannl-1633: the segment under the configured preset -- what a substitution
-                     ships where it leaves the segment unsketched ([model_default]'s
-                     [apply_fiss]). *)
-                  xs_configured =
-                    Option.map (configured_segment ~is_gpu ~is_cpu ~limits ~static_indices pre)
-                      ~f:(fun configured -> explain [ configured ]);
-                })
-      in
-      {
-        x_routine =
-          (incumbent_label, explain incumbent)
-          :: leaf_explains ~seeded:(List.map record ~f:snd)
-               ~label:(fun p -> spec_label (Whole (W_sketch p)))
-               base;
-        x_segments;
-      }
 
   let model_explain ?name ?(coalesced = false) ?target ctx comp bindings =
     let target = match target with Some t -> t | None -> model_target_of ctx in
