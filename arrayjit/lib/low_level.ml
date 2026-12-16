@@ -3501,6 +3501,21 @@ and code_mentions_tn ~merge_buffer (tn : Tn.t) (llc : t) : bool =
         ~scalar:(scalar_mentions_tn ~merge_buffer tn)
         llc
 
+(* Whether a scalar reads the scope local [id], descending into nested scope bodies — certifies that
+   an update's contribution or unwrapped selector index is free of the local it updates (the
+   scope-local counterpart of {!scalar_mentions_tn} [~merge_buffer:false]). *)
+let rec scalar_reads_scope ~id (s : scalar_t) =
+  match s with
+  | Get_local id' -> Scope_id.equal id id'
+  | _ -> exists_scalar_children ~stmt:(code_reads_scope ~id) ~scalar:(scalar_reads_scope ~id) s
+
+and code_reads_scope ~id (llc : t) =
+  match llc with
+  | Scan_loop { carried; _ } when List.exists carried ~f:(fun c -> Scope_id.equal id c.next) -> true
+  (* [exists_stmt_children] enters [Tile_mma]'s [fallback]: that is what a backend without an MMA
+     hook executes, so a local it reads is read. *)
+  | _ -> exists_stmt_children ~stmt:(code_reads_scope ~id) ~scalar:(scalar_reads_scope ~id) llc
+
 (* The instantiation half of [inline_computation] (gh-ocannl-1011): [computations] (a
    stored-template list, newest first) replayed at [call_args] as the body of the scope [id], or the
    rejection code of the read site. Loop symbols it keeps come from [fresh_symbol]. It reads
@@ -9890,21 +9905,6 @@ let sink_zero_outs (llc : t) : t =
    floats (so no out-of-range integer can round down onto a class index either). *)
 let one_hot_range_exact_in (prec : Ops.prec) ~from_ ~to_ =
   from_ >= 0 && from_ <= to_ && interval_fits_exact_in prec (Interval.of_int_range from_ to_)
-
-(* Whether a scalar reads the scope local [id], descending into nested scope bodies — certifies that
-   an update's contribution or unwrapped selector index is free of the local it updates (the
-   scope-local counterpart of {!scalar_mentions_tn} [~merge_buffer:false]). *)
-let rec scalar_reads_scope ~id (s : scalar_t) =
-  match s with
-  | Get_local id' -> Scope_id.equal id id'
-  | _ -> exists_scalar_children ~stmt:(code_reads_scope ~id) ~scalar:(scalar_reads_scope ~id) s
-
-and code_reads_scope ~id (llc : t) =
-  match llc with
-  | Scan_loop { carried; _ } when List.exists carried ~f:(fun c -> Scope_id.equal id c.next) -> true
-  (* [exists_stmt_children] enters [Tile_mma]'s [fallback]: that is what a backend without an MMA
-     hook executes, so a local it reads is read. *)
-  | _ -> exists_stmt_children ~stmt:(code_reads_scope ~id) ~scalar:(scalar_reads_scope ~id) llc
 
 (* Match a Cmpeq comparing [Embed_index (Iterator k)] against an index expression free of [k].
    Returns the index expression (with its precision). Uses [is_embedded_range_iterator] defined
