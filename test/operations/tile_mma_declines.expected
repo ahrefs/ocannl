@@ -21,3 +21,6 @@ seeds: bf16 operands, f32 accumulator (advertised): mma seeds=5
 seeds: bf16 operands, bf16 accumulator (not advertised): mma seeds=0
 seeds: staged layout advertised: mma seeds=8 swizzled=3 unstaged swizzled=0
 seeds: staged layout not advertised: mma seeds=5 swizzled=0 unstaged swizzled=0
+register-tile rule-order control: valid synthetic tile renders register-tiled: true
+register-tile rule-order control: valid synthetic tile logs no decline: true
+register-tile decline rule order: every doubly-declined adjacent pair reports the earlier rule: true

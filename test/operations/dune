@@ -324,6 +324,7 @@
   (alias runtest-routine_log_stream_files)
   (alias runtest-schedule_cache_key_continuity)
   (alias runtest-test_log_stmt_format)
+  (alias runtest-tile_mma_declines)
   (alias runtest-uniform_rank_zero-logged)
   (alias runtest-utils_error_paths)))
 
@@ -20082,6 +20083,7 @@
   arrayjit.verdict
   test_utils
   ll_test
+  stderr_capture
   arrayjit.utils
   arrayjit.context)
  (preprocess
