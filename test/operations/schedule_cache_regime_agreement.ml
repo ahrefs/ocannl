@@ -315,17 +315,30 @@ let () =
     "placement store flip: warm tune_placements replays under the initial regime"
     warm3.shipped.Train.ship_replayed;
 
-  (* Judge schedule and placement stores independently, and require both keyed placement runs to
-     attempt a placement store so a dropped singleton group cannot hide behind schedule stores. *)
+  (* Judge schedule and placement stores independently via [Cache_plant.store_ledger], deriving each
+     ledger's eligibility from the exact producers charged to it, and require both keyed placement
+     runs to attempt a placement store so a dropped singleton group cannot hide behind schedule
+     stores. *)
   Cache_plant.unless_unkeyed
     ~identity:(cold3.identity && cold3_second.identity)
     "placement stores: both keyed placement runs attempted a placement store"
     (has_placement_store cold3.ios && has_placement_store cold3_second.ios);
-  Cache_plant.not_every_store_refused
-    ~expected:(cold1.identity && cold3.identity)
-    "schedule stores: not every schedule store attempted was refused"
-    (schedule_stores (cold1.ios @ cold3.ios @ cold3_second.ios));
-  Cache_plant.not_every_store_refused
-    ~expected:(cold3.identity && cold3_second.identity)
+  let schedule_store_ledger = Cache_plant.store_ledger () in
+  List.iter
+    [
+      { Cache_plant.keyed = cold1.identity; ios = schedule_stores cold1.ios };
+      { Cache_plant.keyed = cold3.identity; ios = schedule_stores cold3.ios };
+      { Cache_plant.keyed = cold3_second.identity; ios = schedule_stores cold3_second.ios };
+    ]
+    ~f:(Cache_plant.charge schedule_store_ledger ~dir:cache_dir ~bound:1);
+  Cache_plant.judge_stores schedule_store_ledger ~dir:cache_dir
+    "schedule stores: not every schedule store attempted was refused";
+  let placement_store_ledger = Cache_plant.store_ledger () in
+  List.iter
+    [
+      { Cache_plant.keyed = cold3.identity; ios = placement_stores cold3.ios };
+      { Cache_plant.keyed = cold3_second.identity; ios = placement_stores cold3_second.ios };
+    ]
+    ~f:(Cache_plant.charge placement_store_ledger ~dir:cache_dir ~bound:1);
+  Cache_plant.judge_stores placement_store_ledger ~dir:cache_dir
     "placement stores: not every placement store attempted was refused"
-    (placement_stores (cold3.ios @ cold3_second.ios))
