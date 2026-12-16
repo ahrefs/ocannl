@@ -805,34 +805,6 @@ let () =
                 ~dyn_value:(shifted, Ir.Ops.index_prec ()));
          ])
   in
-  (* Seed [msrc] on a source context and copy it into the consumer context's merge buffer. *)
-  let src_traced = Hashtbl.create (module Tn) in
-  (LL.get_node src_traced msrc).read_only <- false;
-  let src_opt =
-    {
-      LL.traced_store = src_traced;
-      optimize_ctx = LL.empty_optimize_ctx ();
-      llc = LL.Noop;
-      merge_node = None;
-      workgroup_shared = Set.empty (module Tn);
-      simdgroup_fragments = Set.empty (module Tn);
-      masked_fragments = Set.empty (module Tn);
-      swizzled = Map.empty (module Tn);
-      pipelined = Map.empty (module Tn);
-      zero_fringe = Set.empty (module Tn);
-      flip_candidates = [];
-      spliced_rbw = Set.empty (module Tn);
-      source = LL.Noop;
-    }
-  in
-  let src_ctx, _ =
-    Context.link
-      (Context.compile_lowered
-         ~lowered_transform:(fun x -> [ x ])
-         (Context.auto ())
-         (Context.lowering_as_written ~name:"s678_mg_seed" src_opt))
-  in
-  let src_ctx = Context.set_values src_ctx msrc mvals in
   let traced_store = Hashtbl.create (module Tn) in
   (LL.get_node traced_store tile).read_only <- false;
   (LL.get_node traced_store out).read_only <- false;
@@ -853,7 +825,7 @@ let () =
       source = llc;
     }
   in
-  let dst_ctx = Context.copy ~into_merge_buffer:Copy ~src:src_ctx ~dst:(Context.auto ()) msrc in
+  let dst_ctx = L.merge_buffer_ctx ~src:msrc mvals in
   let dst_ctx, routine =
     Context.link
       (Context.compile_lowered

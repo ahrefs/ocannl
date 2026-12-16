@@ -13,3 +13,21 @@ code_mentions_tn ~merge_buffer:true counts a merge-buffer read: true
 code_mentions_tn ~merge_buffer:false does not count that merge-buffer read: true
 scalar_mentions_tn ~merge_buffer:true counts a merge-buffer read: true
 scalar_mentions_tn ~merge_buffer:false does not count it: true
+merge-read materialized run writes acc and reads the merge buffer separately: true
+merge-read interpreter matches the materialized backend run: true
+shared=false: a later merge-buffer read of the accumulator refuses fusion: true
+shared=false: unfused merge-read program matches the materialized run: true
+shared=false: unfused merge-read interpreter matches the materialized run: true
+shared=false: negative control: swapping merge values for acc's own changes every observed cell (executed): true
+shared=false: negative control: swapping merge values for acc's own changes every observed cell (interpreted): true
+shared=false: a later merge-buffer read of another node allows the requested placement: true
+shared=false: fused merge-read control matches the materialized run: true
+shared=false: fused merge-read control interpreter matches the materialized run: true
+shared=true: a later merge-buffer read of the accumulator refuses fusion: true
+shared=true: unfused merge-read program matches the materialized run: true
+shared=true: unfused merge-read interpreter matches the materialized run: true
+shared=true: negative control: swapping merge values for acc's own changes every observed cell (executed): true
+shared=true: negative control: swapping merge values for acc's own changes every observed cell (interpreted): true
+shared=true: a later merge-buffer read of another node allows the requested placement: true
+shared=true: fused merge-read control matches the materialized run: true
+shared=true: fused merge-read control interpreter matches the materialized run: true

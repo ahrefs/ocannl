@@ -1009,7 +1009,7 @@ test/operations/rev_sides_padded_target.ml [through Ll_test.link; run by @test/o
 test/operations/rev_sides_width1_store.ml [through Ll_test.link; run by @test/operations/runtest-rev_sides_width1_store]
 test/operations/rewrite_unfold_depth.ml [through Ll_test.optimize_and_execute; run by @test/operations/runtest-rewrite_unfold_depth]
 test/operations/rng_operand_precision.ml [through Ll_test.execute; run by @test/operations/runtest-rng_operand_precision]
-test/operations/rounded_read_placement.ml [through Ll_test.link; through Ll_test.optimize_and_execute; run by @test/operations/runtest-rounded_read_placement]
+test/operations/rounded_read_placement.ml [through Ll_test.optimize_and_execute; run by @test/operations/runtest-rounded_read_placement]
 test/operations/routine_log_dropped_notice.ml [through Ll_test.run_routine; run by @test/operations/runtest-routine_log_dropped_notice]
 test/operations/routine_log_narrow_floats.ml [through Ll_test.run_routine; run by @test/operations/runtest-routine_log_narrow_floats]
 test/operations/routine_log_nested_scopes.ml [through Ll_test.run; run by @test/operations/runtest-routine_log_nested_scopes]

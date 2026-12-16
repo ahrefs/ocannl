@@ -55,9 +55,9 @@ let scope_ids llc =
   walk llc ~on_scope:(fun (id : LL.scope_id) -> ids := id :: !ids);
   List.rev !ids
 
-let interpreted ~inputs ~read llc =
+let interpreted ?(merge_inputs = []) ~inputs ~read llc =
   let memory = interp_memory inputs in
-  interpret memory (scalar_fallbacks llc);
+  interpret ~merge_inputs memory (scalar_fallbacks llc);
   Array.concat (List.map read ~f:(fun tn -> Array.copy (Hashtbl.find_exn memory tn)))
 
 let refusal f =
@@ -289,29 +289,75 @@ let () =
   p_all2 "the contracted scoped-guard program matches the original"
     (interpreted ~inputs ~read:[ d; obs ] result.LL.llc)
     want ~f:Float.equal;
-  (* gh-ocannl-2827: a merge-buffer read of the accumulator between the nest's runs blocks the
-     contraction around that loop, as [Fuse_epilogue]'s sole-consumer check refuses it; one naming
-     another node does not. Structural only: the interpreter has no merge-buffer input, and a
-     declined contraction leaves the loop as it was. The tile must survive, so a refusal of the
-     whole Tensorize cannot pass for a declined contraction. *)
+  (* gh-ocannl-2827, gh-ocannl-2870: a merge-buffer read of the accumulator between the nest's runs
+     blocks the contraction around that loop, as [Fuse_epilogue]'s sole-consumer check refuses it;
+     one naming another node does not. The refusal is conservative today because [Get_merge_buffer]
+     reads a separate [Copy]-filled staging buffer rather than [d]'s own storage (a wrongly
+     contracted program would compute the same values), while the value controls below pin that the
+     scheduled programs preserve the original's values and read the merge buffer rather than the
+     node's own cells. The tile must survive, so a refusal of the whole Tensorize cannot pass for a
+     declined contraction. *)
   let merge_read ~src ~obs ~r =
-    set obs [| iter r |] (LL.Get_merge_buffer (src, [| fixed 0; fixed 0 |]))
+    set obs [| iter r |] (LL.Get_merge_buffer (src, [| iter r; iter r |]))
   in
-  let _, result, refused, _, _, _, _ =
+  let opt, result, refused, d, a, b, obs =
     tensorized ~name:"scw_merge" ~read_of_d:(fun ~d ~a:_ ~obs ~r -> merge_read ~src:d ~obs ~r) ()
   in
   p "Tensorize applies to the program merge-reading the accumulator" (Option.is_none refused);
   p "its result keeps the tile"
     (count_stmt result.LL.llc ~f:(function LL.Tile_mma _ -> true | _ -> false) > 0);
   p "the accumulator is not contracted around a loop that merge-reads it" (not (contracted result));
-  let _, result, refused, _, _, _, _ =
+  let inputs = seeds ~d ~a ~b in
+  (* Differs from [d]'s initial [0;0;0;0], intermediate [19;22;43;50] and final [38;44;86;100]
+     values in every cell. *)
+  let merge_d = [| 71.; 72.; 73.; 74. |] in
+  let want = interpreted ~merge_inputs:[ (d, merge_d) ] ~inputs ~read:[ d; obs ] opt.LL.llc in
+  p_all2 "the original merge-reads the accumulator's merge buffer rather than its cells" want
+    [| 38.; 44.; 86.; 100.; 71.; 74. |]
+    ~f:Float.equal;
+  p_all2 "the tensorized program merge-reading the accumulator matches the original"
+    (interpreted ~merge_inputs:[ (d, merge_d) ] ~inputs ~read:[ d; obs ] result.LL.llc)
+    want ~f:Float.equal;
+  let swapped_obs =
+    interpreted ~merge_inputs:[ (d, [| 0.; 0.; 0.; 0. |]) ] ~inputs ~read:[ obs ] result.LL.llc
+  in
+  p_all2
+    "negative control: swapping the merge buffer for the accumulator's own seed changes every \
+     observed cell"
+    swapped_obs [| 71.; 74. |] ~f:(fun x y -> Float.(x <> y));
+  let missing_merge_faulted =
+    match interpreted ~inputs ~read:[ d; obs ] opt.LL.llc with
+    | _ -> false
+    | exception Interp_fault msg ->
+        Stdio.eprintf "%s (not part of the golden)\n%!" msg;
+        String.is_substring msg ~substring:"a Get_merge_buffer"
+  in
+  p "interpret faults on a Get_merge_buffer whose node has no ~merge_inputs entry"
+    missing_merge_faulted;
+  let opt, result, refused, d, a, b, obs =
     tensorized ~name:"scw_merge_control"
       ~read_of_d:(fun ~d:_ ~a ~obs ~r -> merge_read ~src:a ~obs ~r)
       ()
   in
   p "control: Tensorize applies to the program merge-reading another node" (Option.is_none refused);
   p "control: the accumulator is contracted around a loop that merge-reads another node"
-    (contracted result)
+    (contracted result);
+  let inputs = seeds ~d ~a ~b in
+  let merge_a = [| 81.; 82.; 83.; 84. |] in
+  let want = interpreted ~merge_inputs:[ (a, merge_a) ] ~inputs ~read:[ d; obs ] opt.LL.llc in
+  p_all2 "control: the original computes the product and reads the other node's merge buffer" want
+    [| 38.; 44.; 86.; 100.; 81.; 84. |]
+    ~f:Float.equal;
+  p_all2 "control: the contracted program merge-reading another node matches the original"
+    (interpreted ~merge_inputs:[ (a, merge_a) ] ~inputs ~read:[ d; obs ] result.LL.llc)
+    want ~f:Float.equal;
+  let swapped_obs =
+    interpreted ~merge_inputs:[ (a, [| 1.; 2.; 3.; 4. |]) ] ~inputs ~read:[ obs ] result.LL.llc
+  in
+  p_all2
+    "control negative control: swapping the merge buffer for the node's own seed changes every \
+     observed cell"
+    swapped_obs [| 81.; 84. |] ~f:(fun x y -> Float.(x <> y))
 
 (* The premise of the contraction's walkers: a write inside a condition's scope -- where a tile or
    the target's write would have to sit for those walkers to miss it -- is refused at the schedule's

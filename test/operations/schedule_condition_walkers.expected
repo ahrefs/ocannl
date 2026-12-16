@@ -25,8 +25,15 @@ the contracted scoped-guard program matches the original: true
 Tensorize applies to the program merge-reading the accumulator: true
 its result keeps the tile: true
 the accumulator is not contracted around a loop that merge-reads it: true
+the original merge-reads the accumulator's merge buffer rather than its cells: true
+the tensorized program merge-reading the accumulator matches the original: true
+negative control: swapping the merge buffer for the accumulator's own seed changes every observed cell: true
+interpret faults on a Get_merge_buffer whose node has no ~merge_inputs entry: true
 control: Tensorize applies to the program merge-reading another node: true
 control: the accumulator is contracted around a loop that merge-reads another node: true
+control: the original computes the product and reads the other node's merge buffer: true
+control: the contracted program merge-reading another node matches the original: true
+control negative control: swapping the merge buffer for the node's own seed changes every observed cell: true
 a schedule refuses at its entry a write inside a guard condition's scope: true
 Split refuses a loop bound only inside a guard condition's scope: true
 partition_breakpoints finds no loop bound only inside a guard condition's scope: true
