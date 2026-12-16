@@ -3,7 +3,6 @@
 open Base
 module Lazy = Utils.Lazy
 module Idx = Ir.Indexing
-module Tn = Ir.Tnode
 
 let _get_local_debug_runtime = Utils.get_local_debug_runtime
 
@@ -648,7 +647,17 @@ type transpose_type =
   | Defined_by_cd_logic
 [@@deriving equal, sexp_of]
 
-type terminal_type = Data of Ir.Assignments.init_data | Fetch of Ir.Assignments.fetch_op
+type terminal_fetch_op =
+  | Constant of float
+  | Constant_bits of int64
+  | Constant_fill of float array
+  | Range_over_offsets
+  | Embed_symbol of Idx.static_symbol
+  | Embed_self_id
+  | Embed_dim of Idx.variable_ref
+[@@deriving equal, sexp_of]
+
+type terminal_type = Data of Ir.Assignments.init_data | Fetch of terminal_fetch_op
 [@@deriving equal, sexp_of]
 
 type ternary_type =
@@ -1923,214 +1932,6 @@ let no_empties =
 
 let state = Session.fingerprinted session "state" Row.empty_env
 
-(* The shape a frontend node's dims are read from: a tensor's value node and its gradient node share
-   the tensor's shape. Keyed weakly and physically by the node, not by its id: a hand-made node may
-   carry a tensor's id (gh-ocannl-1505), and a gradient node has an id of its own. *)
-module Node_shapes = Stdlib.Ephemeron.K1.Make (struct
-  type t = Tn.t
-
-  let equal = phys_equal
-  let hash (tn : Tn.t) = Int.hash tn.uid
-end)
-
-(* Not session state -- a weak registry naming, for each frontend node, the shape of the tensor that
-   created it: written once at the node's creation, it holds no state a rewind restores. *)
-let node_shapes : t Node_shapes.t = Node_shapes.create 256
-let register_node_shape (tn : Tn.t) (sh : t) = Node_shapes.replace node_shapes tn sh
-
-(* A slice fetch reads its source at the slice index prepended to the result's indices
-   ([Assignments.to_low_level]), so a 0-D source has no axis for that index. *)
-let rank_zero_slice_error (tn : Tn.t) =
-  Row.Shape_error
-    ([%string "Slice requires a leading axis, but %{Tn.label_name tn} is a 0-D tensor"], [])
-
-(* The rows of the shape a slice fetch's source node reads its dims from, once none of them can
-   still gain an axis (gh-ocannl-2823) -- read, never forced, so judging a slice runs no closure.
-   The rows, not the node's dims: those include any padding, while the slice's side of the relation
-   is its own rows. [None] while the rank is open, and for a node no frontend shape describes. *)
-let slice_source_rows (tn : Tn.t) : (Row.t * Row.t * Row.t) option =
-  let closed row =
-    match Row.subst_row (Session.get state) row with
-    | { Row.bcast = Broadcastable; _ } as r -> Some r
-    | _ -> None
-  in
-  Option.bind (Node_shapes.find_opt node_shapes tn) ~f:(fun sh ->
-      match (closed sh.batch, closed sh.output, closed sh.input) with
-      | Some b, Some o, Some i -> Some (b, o, i)
-      | _ -> None)
-
-(* Where no closed rows can be read, a node whose dims are forced: forcing them settled its padding,
-   which comes off, so that these are the sizes the rows would give. *)
-let slice_source_forced_dims (tn : Tn.t) : int array option =
-  if Lazy.is_val tn.dims && Lazy.is_val tn.padding then Some (Tn.dims_without_padding tn) else None
-
-let row_axes (row : Row.t) = row.beg_dims @ row.dims
-
-(* The source's axes after the leading one, split into the slice's batch, output and input rows: the
-   source's own rows with the leading axis dropped from the first row having one, or, for a source
-   known only by its dims, all in the output row. [None] while the source's rank is open; a 0-D
-   source is refused. *)
-let slice_split (tn : Tn.t) : (Row.dim list * Row.dim list * Row.dim list) option =
-  match slice_source_rows tn with
-  | Some (b, o, i) -> (
-      match (row_axes b, row_axes o, row_axes i) with
-      | _ :: b, o, i -> Some (b, o, i)
-      | [], _ :: o, i -> Some ([], o, i)
-      | [], [], _ :: i -> Some ([], [], i)
-      | [], [], [] -> raise @@ rank_zero_slice_error tn)
-  | None -> (
-      match Option.map (slice_source_forced_dims tn) ~f:Array.to_list with
-      | None -> None
-      | Some [] -> raise @@ rank_zero_slice_error tn
-      | Some (_ :: dims) -> Some ([], List.map dims ~f:(fun d -> Row.get_default_dim ~d ()), []))
-
-(* The construction's side of the slice-source relation (gh-ocannl-2823). No stated axis is equated
-   with a source axis: a stated axis need not repeat the source's basis, and binds no basis onto an
-   unresolved source axis. Sizes pass both ways as held size claims ([Row.Dim_size]), which claim no
-   basis; {!refuse_unrelated_slice} judges the sizes at closure.
-
-   The slice's rows are placed on the source's tail by the first that applies: the source's own
-   split, when it agrees with every row the slice states; else the one placement of the tail that
-   agrees with the slice's stated rows, all of them closed -- where none does, the slice is refused;
-   else the flattened tail, as basis-free variables holding the source's sizes, which the solver
-   places. A placed row the slice leaves unstated takes its segment, axes and all; a placed stated
-   row sizes the unresolved source axes aligned with it. "Agrees" compares ranks and the sizes known
-   on both sides. *)
-let slice_constraints (sh : t) (tn : Tn.t) : Row.dim_var_set * Row.constraint_ list =
-  let unstated : Row.t -> bool = function
-    | { beg_dims = []; dims = []; bcast = Row_var _; _ } -> true
-    | _ -> false
-  in
-  let closed (row : Row.t) = Row.is_broadcastable row.bcast in
-  let size_of : Row.dim -> int option = function
-    | Dim { d; _ } -> Some d
-    | Sym s -> Some (Row.sym_dim_extent_exn s)
-    | Var _ | Affine _ | Concat _ -> None
-  in
-  let agree stated segment =
-    List.length stated = List.length segment
-    && List.for_all2_exn stated segment ~f:(fun a b ->
-        match (size_of a, size_of b) with Some x, Some y -> x = y | _ -> true)
-  in
-  (* A closed row is its whole segment; an open one anchors its flanks at the segment's ends. *)
-  let fits (row : Row.t) segment =
-    if closed row then agree (row_axes row) segment
-    else
-      let n = List.length segment and nb = List.length row.beg_dims in
-      let nd = List.length row.dims in
-      nb + nd <= n
-      && agree row.beg_dims (List.take segment nb)
-      && agree row.dims (List.drop segment (n - nd))
-  in
-  (* The placements of [tail] on the rows in order, each closed row taking a segment it agrees with
-     and each unstated row any segment; lazy, so that a caller stops at the second. *)
-  let rec placements rows tail : Row.dim list list Sequence.t =
-    match rows with
-    | [] -> if List.is_empty tail then Sequence.singleton [] else Sequence.empty
-    | row :: rest ->
-        let lengths =
-          if unstated row then List.range 0 (List.length tail) ~stop:`inclusive
-          else [ List.length (row_axes row) ]
-        in
-        Sequence.concat_map (Sequence.of_list lengths) ~f:(fun k ->
-            if k > List.length tail then Sequence.empty
-            else
-              let segment = List.take tail k in
-              if unstated row || fits row segment then
-                Sequence.map
-                  (placements rest (List.drop tail k))
-                  ~f:(fun segments -> segment :: segments)
-              else Sequence.empty)
-  in
-  match slice_split tn with
-  | None -> (Row.dim_var_set_empty, [])
-  | Some (b, o, i) -> (
-      let origin =
-        [
-          Row.
-            {
-              lhs_name = sh.debug_name;
-              lhs_kind = `Batch;
-              rhs_name = Tn.label_name tn;
-              rhs_kind = `Output;
-              operation = Some "Slice";
-            };
-        ]
-      in
-      let held_size dim size = Row.Dim_size { dim; size; fallback = Fallback_default; origin } in
-      (* Any source axis whose size is still unknown -- a variable, or an affine or concatenated
-         axis over one -- takes the stated axis's size. *)
-      let sizing_source stated source =
-        List.filter_map (List.zip_exn stated source) ~f:(fun (stated, source) ->
-            match (size_of stated, size_of source) with
-            | Some d, None -> Some (held_size source d)
-            | _ -> None)
-      in
-      let rows = [ sh.batch; sh.output; sh.input ] in
-      let placed segments =
-        List.concat_map (List.zip_exn rows segments) ~f:(fun ((row : Row.t), segment) ->
-            if unstated row then
-              [
-                Row.Row_eq
-                  {
-                    r1 = row;
-                    r2 = { beg_dims = []; dims = segment; bcast = Broadcastable; prov = row.prov };
-                    origin;
-                  };
-              ]
-            else if closed row then sizing_source (row_axes row) segment
-            else [])
-      in
-      let tail = b @ o @ i in
-      if List.for_all2_exn rows [ b; o; i ] ~f:(fun row split -> unstated row || fits row split)
-      then (Row.dim_var_set_empty, placed [ b; o; i ])
-      else
-        let searched =
-          if List.for_all rows ~f:(fun row -> unstated row || closed row) then
-            Some (Sequence.to_list @@ Sequence.take (placements rows tail) 2)
-          else None
-        in
-        match searched with
-        | Some [] ->
-            let show axes =
-              String.concat ~sep:"; "
-                (List.map axes ~f:(fun axis ->
-                     Option.value_map (size_of axis) ~default:"?" ~f:Int.to_string))
-            in
-            raise
-            @@ Row.Shape_error
-                 ( [%string
-                     "Slice of %{Tn.label_name tn}: no placement of its source's axes after the \
-                      leading one, [%{show tail}], agrees with the slice's stated rows"],
-                   [ Shape_mismatch [ sh ] ] )
-        | Some [ segments ] -> (Row.dim_var_set_empty, placed segments)
-        | Some _ | None ->
-            let own = List.concat_map rows ~f:row_axes in
-            let vars = List.map tail ~f:(fun _ -> Row.get_var ~name:"slice" ()) in
-            let sized_vars =
-              List.filter_map (List.zip_exn vars tail) ~f:(fun (var, axis) ->
-                  Option.map (size_of axis) ~f:(held_size (Row.Var var)))
-            in
-            (* A held size states 0 only for a variable made emptiable ([Row.stated_zero]): the
-               source's zero extents make theirs so. *)
-            let emptiable =
-              List.filter_map (List.zip_exn vars tail) ~f:(fun (var, axis) ->
-                  Option.some_if (Option.equal Int.equal (size_of axis) (Some 0)) var)
-            in
-            let sized_source =
-              if List.for_all rows ~f:closed && List.length own = List.length tail then
-                sizing_source own tail
-              else []
-            in
-            ( List.fold emptiable ~init:Row.dim_var_set_empty ~f:Set.add,
-              Row.Rows_constr
-                {
-                  r = Three_rows (sh.batch, sh.output, sh.input);
-                  constr = Exact (List.map vars ~f:(fun var -> Row.Var var));
-                  origin;
-                }
-              :: (sized_vars @ sized_source) ))
-
 (* [projection_sizing]: given by {!derive_projections} only, the one way to ask for its constraints;
    the step's capture sizes are added there and are absent from the result
    ({!capture_constraints}). *)
@@ -2289,11 +2090,6 @@ let%debug4_sexp get_inequalities ?projection_sizing
               ];
           }
         :: mark_terminal ~is_param )
-  | Terminal { is_param; logic = Fetch (Slice { sliced = tn; batch_idx = _ }) } ->
-      if for_projections then defaults @@ mark_terminal ~is_param
-      else
-        let emptiable_vars, constraints = slice_constraints cur_sh tn in
-        (dim_map_empty, { no_empties with emptiable_vars }, constraints @ mark_terminal ~is_param)
   | Terminal { is_param; logic = Fetch (Embed_symbol _) } -> defaults @@ mark_terminal ~is_param
   | Terminal { is_param; logic = Fetch (Embed_dim _) } -> defaults @@ mark_terminal ~is_param
   | Terminal { is_param; logic = Fetch Embed_self_id } -> defaults @@ mark_terminal ~is_param
@@ -4322,45 +4118,6 @@ let solve_with_sizing ~zero_perms:{ discardable_vars; emptiable_vars; non_zero_v
   in
   Row.solve_inequalities ~stage:Stage1 (open_sizing @ unsolved) env
 
-(* The sizes of a slice fetch's source, by its closed rows, else by its forced dims. *)
-let slice_source_sizes (tn : Tn.t) : int array option =
-  match slice_source_rows tn with
-  | Some (b, o, i) -> Some (Array.concat_map [| b; o; i |] ~f:row_to_dims)
-  | None -> slice_source_forced_dims tn
-
-(* A slice fetch whose source is 0-D (gh-ocannl-2763), refused by {!slice_split} without forcing
-   anything. Called from [propagate_shapes], before the step writes anything. *)
-let refuse_rank_zero_slice (update_step : update_step) =
-  match update_step.logic with
-  | Terminal { logic = Fetch (Slice { sliced = tn; _ }); _ } ->
-      ignore (slice_split tn : (Row.dim list * Row.dim list * Row.dim list) option)
-  | _ -> ()
-
-(* The closure's side of the slice-source relation (gh-ocannl-2823), called from
-   [derive_projections], where a closure has applied the rows: a source whose rank was still open
-   when the slice was built, so that [get_inequalities] could not relate the two, is judged here --
-   refused at 0-D, else its sizes after the leading one must be the slice's -- materialized sizes, a
-   symbolic extent at its maximum, as the node's dims take it. It judges every slice: one whose rows
-   [get_inequalities] left stated or unconstrained ({!slice_constraints}) is held to the source's
-   sizes here. *)
-let refuse_unrelated_slice (update_step : update_step) =
-  match update_step.logic with
-  | Terminal { logic = Fetch (Slice { sliced = tn; _ }); _ } -> (
-      match slice_source_sizes tn with
-      | None -> ()
-      | Some [||] -> raise @@ rank_zero_slice_error tn
-      | Some sizes ->
-          let expected = Array.subo sizes ~pos:1 and own = to_dims_impl update_step.shape in
-          if not (Array.equal Int.equal expected own) then
-            let show dims = String.concat_array ~sep:"; " (Array.map dims ~f:Int.to_string) in
-            raise
-            @@ Row.Shape_error
-                 ( [%string
-                     "Slice of %{Tn.label_name tn}: its source's sizes after the leading axis are \
-                      [%{show expected}], but the slice's are [%{show own}]"],
-                   [ Shape_mismatch [ update_step.shape ] ] ))
-  | _ -> ()
-
 (** Computes the indexing into subtensors given the shape information of a tensor.
     [derive_projections] should only be invoked when the shapes are fully inferred already! Sets
     [unsafe_projections] as a side effect. Raises if projections were already computed. *)
@@ -4368,7 +4125,6 @@ let%debug4_sexp derive_projections (update_step : update_step) : unit =
   if Option.is_some update_step.unsafe_projections then
     raise
     @@ Utils.User_error "derive_projections: projections already computed for this update_step";
-  refuse_unrelated_slice update_step;
   let original_step = update_step in
   let update_step, dealiased = dealias_operands update_step in
   let resolved_padding = fresh_proj_ids update_step in
@@ -5234,7 +4990,6 @@ let%debug4_sexp propagate_shapes (update_step : update_step) : unit =
   refuse_result_side_padded_windows update_step;
   refuse_unsized_kernels update_step;
   refuse_meaningless_concats update_step;
-  refuse_rank_zero_slice update_step;
   if tracing_in_progress () then propagate_inline update_step
   else timed `Inline_step (fun () -> propagate_inline update_step)
 

@@ -7,7 +7,18 @@ type tn = Ir.Tnode.t
 type tn_set = Set.M(Ir.Tnode).t
 type asgns = Ir.Assignments.t
 type comp = Ir.Assignments.comp
-type fetch_op = Ir.Assignments.fetch_op
+
+(** Terminal fetches accepted by {!term}. Slices are built with {!Operation.slice} ([\@|]), which
+    marks {!Ir.Tnode.set_slice_of} and relates shapes via {!Shape.Batch_slice}. *)
+type fetch_op = Shape.terminal_fetch_op =
+  | Constant of float
+  | Constant_bits of int64
+  | Constant_fill of float array
+  | Range_over_offsets
+  | Embed_symbol of Ir.Indexing.static_symbol
+  | Embed_self_id
+  | Embed_dim of Ir.Indexing.variable_ref
+[@@deriving equal, sexp_of]
 
 type projections = {
   projections_debug : string;

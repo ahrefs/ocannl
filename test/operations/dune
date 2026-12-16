@@ -16114,7 +16114,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules scalar_slice_refusal)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.context))
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  arrayjit.context
+  arrayjit.utils))
 
 (test
  ; gh-ocannl-1134: a Scan_loop nest is a companion of the GPU sketch sharing its kernel.
@@ -18708,6 +18714,33 @@
  (deps ocannl_config tensorized_census_ratchet.exe)
  (action
   (run %{test} %{dep:tensorized_census_ratchet.exe})))
+
+(test
+ ; ocannl-backend: none -- invokes ocamlc on snippets against Tensor, Shape and Ir interfaces; no backend runs.
+ (name terminal_slice_compile_control)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  %{lib:neural_nets_lib.tensor:ocannl_tensor.cmi}
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__Row.cmi}
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmi}
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__Tensor.cmi}
+  %{lib:arrayjit.ir:ir.cmi}
+  %{lib:arrayjit.ir:ir__Assignments.cmi}
+  %{lib:arrayjit.ir:ir__Indexing.cmi}
+  %{lib:arrayjit.ir:ir__Tnode.cmi}
+  %{lib:arrayjit.utils:utils.cmi}
+  %{lib:base:base.cmi})
+ (modules terminal_slice_compile_control)
+ (libraries base stdio unix arrayjit.verdict fresh_process)
+ (action
+  (run
+   %{test}
+   %{ocamlc}
+   %{lib:neural_nets_lib.tensor:ocannl_tensor__Tensor.cmi}
+   %{lib:arrayjit.ir:ir__Assignments.cmi}
+   %{lib:arrayjit.utils:utils.cmi}
+   %{lib:base:base.cmi})))
 
 (test
  (name test_axis_labels)

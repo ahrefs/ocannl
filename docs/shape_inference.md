@@ -323,8 +323,19 @@ type ternary_type =
   | Pointwise_tern  (** As in the operation [Where]. *)
   | Compose_accumulate  (** As in the operation [FMA]. *)
 
+(** Terminal fetches accepted by [Tensor.term]; excludes [Ir.Assignments.Slice],
+    whose only frontend producer is [Operation.slice] ([@|]). *)
+type terminal_fetch_op =
+  | Constant of float
+  | Constant_bits of int64
+  | Constant_fill of float array
+  | Range_over_offsets
+  | Embed_symbol of Ir.Indexing.static_symbol
+  | Embed_self_id
+  | Embed_dim of Ir.Indexing.variable_ref
+
 (** Extracts any available shape information from the initialization or fetch. *)
-type terminal_type = Data of Ir.Assignments.init_data | Fetch of Ir.Assignments.fetch_op
+type terminal_type = Data of Ir.Assignments.init_data | Fetch of terminal_fetch_op
 ```
 
 ### Non-tensor-like constraints

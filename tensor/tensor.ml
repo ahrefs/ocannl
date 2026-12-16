@@ -10,7 +10,25 @@ type tn = Tn.t
 type tn_set = Set.M(Tn).t
 type asgns = Asgns.t
 type comp = Asgns.comp
-type fetch_op = Asgns.fetch_op
+
+type fetch_op = Shape.terminal_fetch_op =
+  | Constant of float
+  | Constant_bits of int64
+  | Constant_fill of float array
+  | Range_over_offsets
+  | Embed_symbol of Idx.static_symbol
+  | Embed_self_id
+  | Embed_dim of Idx.variable_ref
+[@@deriving equal, sexp_of]
+
+let asgns_of_fetch_op : fetch_op -> Asgns.fetch_op = function
+  | Constant c -> Constant c
+  | Constant_bits b -> Constant_bits b
+  | Constant_fill v -> Constant_fill v
+  | Range_over_offsets -> Range_over_offsets
+  | Embed_symbol s -> Embed_symbol s
+  | Embed_self_id -> Embed_self_id
+  | Embed_dim d -> Embed_dim d
 
 type projections = {
   projections_debug : string;
@@ -967,13 +985,12 @@ let debug_gc_backprop_roots =
 
 (* The frontend's one node creator (gh-ocannl-2846): a node the frontend creates is open inference
    work, so after its creator's own setup it is entered in the open work a rewind discards
-   ([note_open_node]) and its shape is registered. The Tnode creators' [frontend_unrecorded] alert
-   is an error in this library and waived only here, so no other site of it can create a node that a
-   rewind would miss. [init] is a value node's terminal data: it picks the creator and the host
-   initialization. [zero_valid] marks a gradient node, an accumulator whose correct entry value is
-   zero. *)
+   ([note_open_node]). The Tnode creators' [frontend_unrecorded] alert is an error in this library
+   and waived only here, so no other site of it can create a node that a rewind would miss. [init]
+   is a value node's terminal data: it picks the creator and the host initialization. [zero_valid]
+   marks a gradient node, an accumulator whose correct entry value is zero. *)
 let create_node ?stated delayed_prec ~id ~label ~unpadded_dims ~padding ?(zero_valid = false) ~init
-    shape =
+    () =
   let tn =
     match (init : Asgns.init_data option) with
     | Some (Broadcast value) ->
@@ -1015,7 +1032,6 @@ let create_node ?stated delayed_prec ~id ~label ~unpadded_dims ~padding ?(zero_v
   in
   if zero_valid then Tn.mark_zero_valid tn;
   note_open_node tn;
-  Shape.register_node_shape tn shape;
   tn
 
 (* A fresh gradient node for the tensor labelled [label], of [shape]. A gradient is an accumulator:
@@ -1026,7 +1042,7 @@ let mint_grad_node ?stated delayed_prec ~label ~unpadded_dims shape =
   session_state.next_id <- session_state.next_id + 1;
   create_node ?stated delayed_prec ~id:grad_id ~label:("grad" :: label) ~unpadded_dims
     ~padding:(lazy (Shape.to_padding shape))
-    ~zero_valid:true ~init:None shape
+    ~zero_valid:true ~init:None ()
 
 (* [terminal_backprop] (gh-ocannl-1724): the tensor's backprop is terminal by construction -- set by
    {!term}, whose [grad_asn] is the constant [empty_comp] -- so it owns no backprop fragment, and a
@@ -1175,7 +1191,7 @@ let%track7_sexp op ~(label : string list) ~shape_logic ?terminal_op ?(terminal_b
         (match terminal_op with
         | Some (Shape.Data init) -> Some init
         | Some (Shape.Fetch _) | None -> None)
-      shape
+      ()
   in
   let update_infer_prec ti tn prec =
     (* A closed operand takes no new links (gh-ocannl-1301): its committed state must not depend on
@@ -1576,10 +1592,9 @@ let%track7_sexp term ?init_data ?fetch_op ?grad_spec ?(label = []) ?(top_down_pr
     let dims = lazy (Lazy.force projections.projections).Idx.lhs_dims in
     match fetch_op with
     | None -> Asgns.empty_comp
-    | Some
-        (( Constant _ | Constant_bits _ | Slice _ | Embed_symbol _ | Embed_dim _ | Embed_self_id
-         | Range_over_offsets | Constant_fill _ ) as fetch_op) ->
-        Asgns.to_comp @@ Leaf (Fetch { array = t.value; fetch_op; dims })
+    | Some fetch_op ->
+        Asgns.to_comp
+        @@ Leaf (Fetch { array = t.value; fetch_op = asgns_of_fetch_op fetch_op; dims })
   in
   let grad_asn ~t:_ ~g:_ ~projections:_ = Asgns.empty_comp in
   let make_shape =
@@ -1590,7 +1605,7 @@ let%track7_sexp term ?init_data ?fetch_op ?grad_spec ?(label = []) ?(top_down_pr
     (* Parameters get their terminal logic set later, via [Shape.set_terminal]. *)
     let is_param = false in
     match terminal_op with
-    | None -> Shape.Terminal { is_param; logic = Fetch (Asgns.Constant 0.0) }
+    | None -> Shape.Terminal { is_param; logic = Fetch (Constant 0.0) }
     | Some (Fetch fetch_op) -> Shape.Terminal { is_param; logic = Fetch fetch_op }
     | Some (Data init_data) -> Shape.Terminal { is_param; logic = Data init_data }
   in
@@ -1613,9 +1628,7 @@ let literal ~label ?(axis_basis = Row.bcast_if_1) ~grad_spec fetch_op =
   t
 
 let%track7_sexp number ?(label = []) ?axis_basis ?(grad_spec = Prohibit_grad) c : t =
-  let t =
-    literal ~label:(float_to_label c :: label) ?axis_basis ~grad_spec (Ir.Assignments.Constant c)
-  in
+  let t = literal ~label:(float_to_label c :: label) ?axis_basis ~grad_spec (Constant c) in
   (* A literal is top-down: it takes its consumer's precision, as every term with no data of its own
      does (gh-ocannl-2028). Lowering refuses one past [check_half_prec_constants_cutoff] at a <=
      fp16 slot ([Low_level]'s [check_fp16]), under every session default, so no bump to single
@@ -1624,15 +1637,13 @@ let%track7_sexp number ?(label = []) ?axis_basis ?(grad_spec = Prohibit_grad) c 
 
 let%track7_sexp bits ?(label = []) ?axis_basis ?(grad_spec = Prohibit_grad) i : t =
   (* Use Constant_bits for exact bit representation, primarily for uint4x32 *)
-  literal ~label:(Int64.to_string i :: label) ?axis_basis ~grad_spec
-    (Ir.Assignments.Constant_bits i)
+  literal ~label:(Int64.to_string i :: label) ?axis_basis ~grad_spec (Constant_bits i)
 
 let constant_fill ?prec ~debug values =
   let n = Array.length values in
   if n = 0 then (None, None)
   else if n <= Asgns.limit_constant_fill_size () then
-    if n = 1 then (None, Some (Asgns.Constant values.(0)))
-    else (None, Some (Asgns.Constant_fill values))
+    if n = 1 then (None, Some (Constant values.(0))) else (None, Some (Constant_fill values))
   else if n = 1 then (Some (Asgns.Broadcast values.(0)), None)
   else
     let nd =
@@ -1674,7 +1685,7 @@ let ndarray ?prec ?(grad_spec = Prohibit_grad) values ?(label = []) ?top_down_pr
      and hoisted operand packing ([Schedule.hoistable_constant]) can read the values below the size
      cutoff. *)
   (match fetch_op with
-  | Some (Asgns.Constant _ | Asgns.Constant_fill _) -> register_constant_host_init t.value values
+  | Some (Constant _ | Constant_fill _) -> register_constant_host_init t.value values
   | _ -> ());
   (* Like [number]'s literal, an unspecified dataless one takes its consumer's precision
      (gh-ocannl-2028). *)
