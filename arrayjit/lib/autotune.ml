@@ -412,6 +412,58 @@ let log_crown ~routine (r : report) =
   if crown_enabled () then
     Stdio.eprintf "autotune-crown: routine=%S %s\n%!" routine (crown_fields r)
 
+let format_progress_costs ~attempts ~compile_s ~timing_s =
+  Printf.sprintf "attempts=%d compile_s=%.1f timing_s=%.1f" attempts compile_s timing_s
+
+let format_compiled_progress (r : compile_record) =
+  let cost = r.compile_cost in
+  let device = Option.value_map cost.device_s ~default:"none" ~f:(Printf.sprintf "%.3f") in
+  Printf.sprintf
+    "stage=%s attempt=%S verdict=%s took_s=%.3f lower_s=%.3f transform_s=%.3f codegen_s=%.3f \
+     device_s=%s link_s=%.3f kernels=%d kernels_compiled=%d kernels_reused=%d"
+    r.compile_stage r.compile_attempt r.compile_verdict r.compile_wall_s cost.lower_s
+    cost.transform_s (Ir.Compile_cost.codegen_s cost) device cost.link_s cost.kernels
+    cost.kernels_compiled cost.kernels_reused
+
+let format_compiled_log (r : compile_record) =
+  let cost = r.compile_cost in
+  let device = Option.value_map cost.device_s ~default:"none" ~f:(Printf.sprintf "%.3f") in
+  Printf.sprintf
+    "%s: compile %s in %.3f s (lower %.3f, transform %.3f, codegen %.3f, device %s, link %.3f; %d \
+     of %d kernels compiled, %d reused)"
+    r.compile_attempt r.compile_verdict r.compile_wall_s cost.lower_s cost.transform_s
+    (Ir.Compile_cost.codegen_s cost) device cost.link_s cost.kernels_compiled cost.kernels
+    cost.kernels_reused
+
+let format_search_start_progress ~backend ~device ~search ~beam_width ~rounds ~budget_s
+    ~call_budget_s ~call_share_s =
+  let opt = Option.value_map ~default:"none" ~f:(Printf.sprintf "%g") in
+  Printf.sprintf
+    "backend=%s device=%d search=%b beam=%d rounds=%d budget_s=%s call_budget_s=%s call_share_s=%s"
+    backend device search beam_width rounds (opt budget_s) (opt call_budget_s) (opt call_share_s)
+
+let format_search_done_progress ~costs (r : report) =
+  Printf.sprintf
+    "outcome=%s timed=%d contended=%d timings_retried=%d unbatched=%d unreadable=%d dispersed=%d \
+     hopeless=%d retimed=%d failed=%d rounds=%d budget_cut=%b baseline_refused=%b \
+     privatize_dropped=%d %s best_ms=%s best=%S"
+    (outcome_name r.outcome) r.candidates_timed r.timings_contended r.timings_retried
+    r.timings_unbatched r.timings_unreadable r.timings_dispersed r.timings_hopeless
+    r.timings_retimed r.candidates_failed r.rounds_run r.budget_cut
+    (Option.is_some r.baseline_refusal)
+    (List.sum (module Int) r.privatize_drops ~f:(fun d -> d.count))
+    costs (progress_ms r.best_ms) r.best_label
+
+let format_link_floor_log ~probe (f : Ir.Backend_intf.link_floor) =
+  Printf.sprintf
+    "%s: %s: %d working + %d constant bytes in %d pool(s); left out: %d bytes some schedule keeps \
+     off the device, %d a packed tile can replace, %d the liveness planner may overlap. It \
+     promises nothing about any candidate"
+    probe
+    (if f.lf_pools = 0 then "empty floor, nothing to ask" else "the floor fits")
+    f.lf_working_bytes f.lf_constant_bytes f.lf_pools f.lf_off_device_bytes f.lf_replaceable_bytes
+    f.lf_overlap_bytes
+
 (* gh-ocannl-1110: the flip chain's early abandonment. *)
 exception Search_abandoned of abandonment
 
@@ -4486,6 +4538,18 @@ let is_not_dispatched = function
   | Outcome.Classified { cause = Outcome.Not_dispatched _; _ } -> true
   | Outcome.Classified _ | Outcome.Fatal _ -> false
 
+let is_device_memory = function
+  | { Outcome.cause = Outcome.Resource_exceeded { resource = Outcome.Device_memory; _ }; _ } -> true
+  | _ -> false
+
+let outcome_verdict = function
+  | Ok _ -> "compiled"
+  | Error failure when is_not_dispatched failure -> "refused"
+  | Error _ -> "failed"
+
+(* The base stage's: it lowers and compiles nothing. *)
+let lowering_verdict = function Ok _ -> "lowered" | Error _ -> "failed"
+
 (** {2 The action menu} *)
 
 type loop_desc = {
@@ -6732,6 +6796,29 @@ type 'a attempt = Timed of ('a * float) | Dedup of float option | Declined | Unr
 
 let timed_of = function Timed r -> Some r | Dedup _ | Declined | Unranked -> None
 
+let flat_schedule = function
+  | Whole_saved saved -> saved
+  | Fiss_saved segs -> List.concat_map segs ~f:(fun s -> s.SC.seg_saved)
+  | Split_saved (prelude, segs) -> prelude @ List.concat_map segs ~f:(fun s -> s.SC.seg_saved)
+
+let is_fissioned = function Whole_saved _ -> false | Fiss_saved _ | Split_saved _ -> true
+
+(* A timed candidate's saved form as the spec that recompiles it: the winner replay's, and the beam
+   finals' re-timings (gh-ocannl-1635). *)
+let spec_of_form = function
+  | Whole_saved saved -> Whole (W_saved (saved, None))
+  | Fiss_saved segs -> Fiss (F_saved (segs, None))
+  | Split_saved (prelude, segs) -> Fiss (F_split_saved (prelude, segs, None))
+
+(* Whether the crowned schedule tensorizes is read off the schedule, not off the winning spec's
+   label (gh-ocannl-546): the beam can extend a plainly-labeled incumbent with a [Tensorize] move,
+   and a sketch label promises tensorization the transform may not have kept. *)
+let saved_is_tensorized (saved : SC.saved_schedule) =
+  List.exists saved ~f:(function SC.Tensorize _ -> true | _ -> false)
+
+let has_shared =
+  List.exists ~f:(function SC.Fuse_epilogue { shared = true; _ } -> true | _ -> false)
+
 (* Extend one unit of a compiled candidate with a menu action: a segment's unit extends that segment
    alone, by position — a structurally identical segment elsewhere can differ in placements and
    keeps its own schedule. *)
@@ -8495,8 +8582,8 @@ module Make (D : Driver) = struct
           fields
     in
     let progress_costs () =
-      Printf.sprintf "attempts=%d compile_s=%.1f timing_s=%.1f" !progress_attempts
-        !progress_compile_s !progress_timing_s
+      format_progress_costs ~attempts:!progress_attempts ~compile_s:!progress_compile_s
+        ~timing_s:!progress_timing_s
     in
     (* A line BEFORE every step outside the candidates that can block for long -- the base compile, a
      cache replay, the baseline's timing window, the seed enumeration's lowerings, the winner's
@@ -8528,23 +8615,7 @@ module Make (D : Driver) = struct
       let wall_s = seconds_since c in
       let verdict = match result with Ok r -> verdict_of r | Error _ -> "failed" in
       compile_cost_total := Ir.Compile_cost.add !compile_cost_total cost;
-      let device = Option.value_map cost.device_s ~default:"none" ~f:(Printf.sprintf "%.3f") in
-      progress_line "compiled"
-        (Printf.sprintf
-           "stage=%s attempt=%S verdict=%s took_s=%.3f lower_s=%.3f transform_s=%.3f \
-            codegen_s=%.3f device_s=%s link_s=%.3f kernels=%d kernels_compiled=%d \
-            kernels_reused=%d"
-           stage attempt verdict wall_s cost.lower_s cost.transform_s
-           (Ir.Compile_cost.codegen_s cost) device cost.link_s cost.kernels cost.kernels_compiled
-           cost.kernels_reused);
-      logf
-        "%s: compile %s in %.3f s (lower %.3f, transform %.3f, codegen %.3f, device %s, link %.3f; \
-         %d of %d kernels compiled, %d reused)"
-        attempt verdict wall_s cost.lower_s cost.transform_s (Ir.Compile_cost.codegen_s cost) device
-        cost.link_s cost.kernels_compiled cost.kernels cost.kernels_reused;
-      (* Trace-only: each observer is contained where it is installed ([install_compile_observer]),
-         so an observer that raises cannot fail a compiled candidate nor strand its context. *)
-      Observer.notify compile_observer
+      let record =
         {
           compile_routine = Lazy.force routine_name;
           compile_stage = stage;
@@ -8552,25 +8623,21 @@ module Make (D : Driver) = struct
           compile_verdict = verdict;
           compile_wall_s = wall_s;
           compile_cost = cost;
-        };
+        }
+      in
+      if progress_enabled () then progress_line "compiled" (format_compiled_progress record);
+      if log_enabled () then logf "%s" (format_compiled_log record);
+      (* Trace-only: each observer is contained where it is installed ([install_compile_observer]),
+         so an observer that raises cannot fail a compiled candidate nor strand its context. *)
+      Observer.notify compile_observer record;
       match result with
       | Ok r -> r
       | Error (exn, backtrace) -> Stdlib.Printexc.raise_with_backtrace exn backtrace
     in
-    let outcome_verdict = function
-      | Ok _ -> "compiled"
-      | Error failure when is_not_dispatched failure -> "refused"
-      | Error _ -> "failed"
-    in
-    (* The base stage's: it lowers and compiles nothing. *)
-    let lowering_verdict = function Ok _ -> "lowered" | Error _ -> "failed" in
-    progress_line "search_start"
-      (let opt = Option.value_map ~default:"none" ~f:(Printf.sprintf "%g") in
-       Printf.sprintf
-         "backend=%s device=%d search=%b beam=%d rounds=%d budget_s=%s call_budget_s=%s \
-          call_share_s=%s"
-         backend device search beam_width rounds (opt budget_s) (opt call_budget_s)
-         (opt call_share_s));
+    if progress_enabled () then
+      progress_line "search_start"
+        (format_search_start_progress ~backend ~device ~search ~beam_width ~rounds ~budget_s
+           ~call_budget_s ~call_share_s);
     (* gh-ocannl-1408: set once [deliver] has delivered the call's report. A {!tune_deferred}
        compile runs after that, and its failure paths ([raise_pre_search], [emit_partial_and_raise])
        would otherwise report a second time. *)
@@ -8588,17 +8655,8 @@ module Make (D : Driver) = struct
         }
       in
       if not !sealed then (
-        progress_line "search_done"
-          (Printf.sprintf
-             "outcome=%s timed=%d contended=%d timings_retried=%d unbatched=%d unreadable=%d \
-              dispersed=%d hopeless=%d retimed=%d failed=%d rounds=%d budget_cut=%b \
-              baseline_refused=%b privatize_dropped=%d %s best_ms=%s best=%S"
-             (outcome_name r.outcome) r.candidates_timed r.timings_contended r.timings_retried
-             r.timings_unbatched r.timings_unreadable r.timings_dispersed r.timings_hopeless
-             r.timings_retimed r.candidates_failed r.rounds_run r.budget_cut
-             (Option.is_some r.baseline_refusal)
-             (List.sum (module Int) r.privatize_drops ~f:(fun d -> d.count))
-             (progress_costs ()) (progress_ms r.best_ms) r.best_label);
+        if progress_enabled () then
+          progress_line "search_done" (format_search_done_progress ~costs:(progress_costs ()) r);
         log_crown ~routine:(Lazy.force routine_name) r;
         Option.iter report ~f:(fun f -> f r))
     in
@@ -9150,29 +9208,9 @@ module Make (D : Driver) = struct
             compile_candidate ?name ?label ?keep_code ?lowering ~static_indices ~base_opt ~canon
               ~limits ~is_gpu ~is_cpu ~provenance ctx comp bindings spec)
       in
-      let flat_schedule = function
-        | Whole_saved saved -> saved
-        | Fiss_saved segs -> List.concat_map segs ~f:(fun s -> s.SC.seg_saved)
-        | Split_saved (prelude, segs) -> prelude @ List.concat_map segs ~f:(fun s -> s.SC.seg_saved)
-      in
-      let is_fissioned = function Whole_saved _ -> false | Fiss_saved _ | Split_saved _ -> true in
-      (* A timed candidate's saved form as the spec that recompiles it: the winner replay's, and the
-         beam finals' re-timings (gh-ocannl-1635). *)
-      let spec_of_form = function
-        | Whole_saved saved -> Whole (W_saved (saved, None))
-        | Fiss_saved segs -> Fiss (F_saved (segs, None))
-        | Split_saved (prelude, segs) -> Fiss (F_split_saved (prelude, segs, None))
-      in
-      (* Whether the crowned schedule tensorizes is read off the schedule, not off the winning
-         spec's label (gh-ocannl-546): the beam can extend a plainly-labeled incumbent with a
-         [Tensorize] move, and a sketch label promises tensorization the transform may not have
-         kept. *)
-      let saved_is_tensorized (saved : SC.saved_schedule) =
-        List.exists saved ~f:(function SC.Tensorize _ -> true | _ -> false)
-      in
       (* What the emission actually did, straight off the compiled routine: the schedule-side
-         [saved_is_tensorized] says what was ASKED, [c.routine.mma] says what was DELIVERED, and the
-         gap between the two is exactly the false "tensorized" timing (gh-ocannl-626). *)
+         {!saved_is_tensorized} says what was ASKED, [c.routine.mma] says what was DELIVERED, and
+         the gap between the two is exactly the false "tensorized" timing (gh-ocannl-626). *)
       let mma_summary c = D.routine_mma c.routine in
       let mma_scalar_fallbacks c = (mma_summary c).Ir.C_syntax.scalar_fallbacks in
       let mma_statements c = (mma_summary c).Ir.C_syntax.statements in
@@ -9212,12 +9250,6 @@ module Make (D : Driver) = struct
          delta, which bounds no candidate from below under the liveness planner or on-chip fusion;
          and not the first search candidate to reach link (gh-ocannl-1493), which can be larger than
          the base. *)
-      let is_device_memory = function
-        | { Outcome.cause = Outcome.Resource_exceeded { resource = Outcome.Device_memory; _ }; _ }
-          ->
-            true
-        | _ -> false
-      in
       (* gh-ocannl-1421: a timing lineage that lowers the routine to another program than the
          caller's can tune nothing the caller can take: every candidate, cached entry and winner
          derives from the timing lineage's base lowering. Decided here, before the cache and the
@@ -9270,9 +9302,6 @@ module Make (D : Driver) = struct
           (if use_cache && Option.is_none lineage_refusal then SC.lookup ~dir:cache_dir ~key
            else None)
       in
-      let has_shared =
-        List.exists ~f:(function SC.Fuse_epilogue { shared = true; _ } -> true | _ -> false)
-      in
       let shared_replay =
         lazy
           (Option.exists (Lazy.force replay_entry) ~f:(fun e ->
@@ -9290,14 +9319,7 @@ module Make (D : Driver) = struct
               D.probe_link_floor ?name ~domain search_ctx base_opt)
         with
         | Ok (f : Ir.Backend_intf.link_floor) ->
-            logf
-              "%s: %s: %d working + %d constant bytes in %d pool(s); left out: %d bytes some \
-               schedule keeps off the device, %d a packed tile can replace, %d the liveness \
-               planner may overlap. It promises nothing about any candidate"
-              probe
-              (if f.lf_pools = 0 then "empty floor, nothing to ask" else "the floor fits")
-              f.lf_working_bytes f.lf_constant_bytes f.lf_pools f.lf_off_device_bytes
-              f.lf_replaceable_bytes f.lf_overlap_bytes
+            if log_enabled () then logf "%s" (format_link_floor_log ~probe f)
         | Error (Outcome.Classified classified) when is_device_memory classified ->
             if account then record_decline declines classified;
             logf
