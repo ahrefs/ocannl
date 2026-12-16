@@ -551,6 +551,7 @@ tools/test-test-run-options.sh	tools/test-run.sh
 tools/test-test-run-options.sh	tools/test-test-run-common.sh
 tools/test-test-run-options.sh	tools/test-test-run-options.sh
 tools/test-tuner-trace-parity.sh	scripts/harness-support.sh
+tools/test-tuner-trace-parity.sh	scripts/process-group.sh
 tools/test-tuner-trace-parity.sh	tools/credential-env.sh
 tools/test-tuner-trace-parity.sh	tools/opam-env.sh
 tools/test-tuner-trace-parity.sh	tools/test-tuner-trace-parity.sh

@@ -616,32 +616,46 @@ my $terminate_children = sub {
   my ($sig) = @_;
   $stopping = ($sig eq "INT") ? 130 : 143;
   my @pids = keys %running;
+  my @wdirs = map { $running{$_}[1] } @pids;
   # Signal each test's isolated process group so spawned descendants (e.g. autotune_pin_dir)
-  # terminate before their workdir and worktree are removed.
+  # terminate before their workdirs and worktree are removed. Reap with bounded nonblocking
+  # WNOHANG before escalating to KILL so a SIGSTOP'd or TERM-ignoring leader cannot hang
+  # cancellation (cf. tools/sweep-supervisor.sh).
   for my $p (@pids) {
     kill "TERM", -$p;
     kill "TERM", $p;
   }
-  while (%running) {
-    my $pid = waitpid(-1, 0);
-    last if $pid <= 0;
-    my $info = delete $running{$pid};
-    remove_tree($info->[1]) if $info && -e $info->[1];
-  }
-  for my $p (@pids) {
-    my $tries = 0;
-    while ($tries < 20 && kill(0, -$p)) {
-      select(undef, undef, undef, 0.05);
-      $tries++;
+  my %reaped;
+  my $any_live = sub {
+    for my $p (@pids) {
+      if (!$reaped{$p}) {
+        my $w = waitpid($p, POSIX::WNOHANG());
+        if ($w == $p || ($w < 0 && $! == POSIX::ECHILD())) {
+          $reaped{$p} = 1;
+        }
+      }
+      return 1 if !$reaped{$p} || kill(0, -$p);
     }
-    if (kill(0, -$p)) {
-      kill "KILL", -$p;
-      my $kt = 0;
-      while ($kt < 20 && kill(0, -$p)) {
-        select(undef, undef, undef, 0.05);
-        $kt++;
+    return 0;
+  };
+  for (1 .. 30) {
+    last unless $any_live->();
+    select(undef, undef, undef, 0.05);
+  }
+  if ($any_live->()) {
+    for my $p (@pids) {
+      if (!$reaped{$p} || kill(0, -$p)) {
+        kill "KILL", -$p;
+        kill "KILL", $p;
       }
     }
+    for (1 .. 50) {
+      last unless $any_live->();
+      select(undef, undef, undef, 0.05);
+    }
+  }
+  for my $wd (@wdirs) {
+    remove_tree($wd) if -e $wd;
   }
   exit $stopping;
 };

@@ -35,6 +35,7 @@ set -u
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 subject="$script_dir/tuner-trace-parity.sh"
 . "$script_dir/../scripts/harness-support.sh"
+. "$script_dir/../scripts/process-group.sh"
 harness_args "$@"
 harness_scratch test-tuner-trace-parity
 # A CI step does not carry setup-ocaml's switch on its PATH: load it as the other toolchain
@@ -724,13 +725,13 @@ leg7() {
     wait "$spid" || rc=$?
     if [ "$rc" = 143 ]; then report 0 "TERM cancels parity run promptly (exit 143)"
     else report 1 "TERM cancels parity run promptly (exit 143)" "exited $rc"; fi
-    if kill -0 "$child_pid" 2>/dev/null; then
+    if pid_alive "$child_pid"; then
       kill -KILL "$child_pid" 2>/dev/null || :
       report 1 "TERM terminated and reaped the sleeping test child" "child $child_pid still alive"
     else
       report 0 "TERM terminated and reaped the sleeping test child"
     fi
-    if kill -0 "$gchild_pid" 2>/dev/null; then
+    if pid_alive "$gchild_pid"; then
       kill -KILL "$gchild_pid" 2>/dev/null || :
       report 1 "TERM terminated the sleeping grandchild process" "grandchild $gchild_pid still alive"
     else
@@ -740,6 +741,47 @@ leg7() {
     kill -TERM "$spid" 2>/dev/null || :
     wait "$spid" 2>/dev/null || :
     report 1 "sleeper child and grandchild started" "pid files never appeared"
+  fi
+  untouched
+
+  # Stopped-leader cancellation control: SIGSTOP the test leader before sending TERM to the
+  # parity script. Bounded nonblocking reaping must escalate to KILL instead of hanging.
+  rm -f "$TUNER_PARITY_SLEEPER_PID" "$TUNER_PARITY_GRANDCHILD_PID"
+  TMPDIR="$TMP/subject-tmp" "$subject" -C "$R" sleeper sleeper >"$out" 2>"$err" &
+  spid=$!; waited=0; child_pid=; gchild_pid=
+  while [ "$waited" -lt 150 ]; do
+    if [ -s "$TUNER_PARITY_SLEEPER_PID" ] && [ -s "$TUNER_PARITY_GRANDCHILD_PID" ]; then
+      child_pid=$(cat "$TUNER_PARITY_SLEEPER_PID")
+      gchild_pid=$(cat "$TUNER_PARITY_GRANDCHILD_PID")
+      break
+    fi
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  if [ -n "$child_pid" ] && [ -n "$gchild_pid" ]; then
+    report 0 "stopped-leader control started child ($child_pid) and grandchild ($gchild_pid)"
+    kill -STOP "$child_pid" 2>/dev/null || :
+    kill -TERM "$spid" 2>/dev/null || :
+    rc=0
+    wait "$spid" || rc=$?
+    if [ "$rc" = 143 ]; then report 0 "TERM escalates to KILL on a SIGSTOP'd leader (exit 143)"
+    else report 1 "TERM escalates to KILL on a SIGSTOP'd leader (exit 143)" "exited $rc"; fi
+    if pid_alive "$child_pid"; then
+      kill -KILL "$child_pid" 2>/dev/null || :
+      report 1 "KILL escalation terminated the SIGSTOP'd leader" "child $child_pid still alive"
+    else
+      report 0 "KILL escalation terminated the SIGSTOP'd leader"
+    fi
+    if pid_alive "$gchild_pid"; then
+      kill -KILL "$gchild_pid" 2>/dev/null || :
+      report 1 "KILL escalation terminated the grandchild of a SIGSTOP'd leader" "grandchild $gchild_pid still alive"
+    else
+      report 0 "KILL escalation terminated the grandchild of a SIGSTOP'd leader"
+    fi
+  else
+    kill -TERM "$spid" 2>/dev/null || :
+    wait "$spid" 2>/dev/null || :
+    report 1 "stopped-leader control started child and grandchild" "pid files never appeared"
   fi
   untouched
 
@@ -754,33 +796,29 @@ leg7() {
     { harness_abandon "cannot write fork-window probe"; return; }
   rm -f "$TUNER_PARITY_SLEEPER_PID" "$TUNER_PARITY_GRANDCHILD_PID"
   run_with "$m_fork" sleeper sleeper
-  if [ "$rc" = 2 ] || [ "$rc" = 143 ]; then
-    report 0 "masked fork-window TERM stops cleanly without hanging (exit $rc)"
-  else
-    report 1 "masked fork-window TERM stops cleanly without hanging" "exited $rc"
-  fi
+  expect_rc "masked fork-window TERM reports pool cancellation" 2 'tuner-trace-parity: base: test runner pool failed (exit 143)'
   if [ -s "$TUNER_PARITY_SLEEPER_PID" ]; then
     fchild=$(cat "$TUNER_PARITY_SLEEPER_PID")
-    if kill -0 "$fchild" 2>/dev/null; then
+    if pid_alive "$fchild"; then
       kill -KILL -"$fchild" "$fchild" 2>/dev/null || :
-      report 1 "masked fork-window TERM leaves no orphaned test child" "child $fchild still alive"
+      report 1 "masked fork-window TERM terminated and reaped child started before TERM" "child $fchild still alive"
     else
       report 0 "masked fork-window TERM terminated and reaped child $fchild started before TERM"
     fi
   else
-    report 0 "masked fork-window TERM left no orphaned test child"
+    report 1 "masked fork-window probe reached child startup before injected TERM" "pid file never written"
   fi
-  if [ -s "$TUNER_PARITY_GRANDCHILD_PID" ] && kill -0 "$(cat "$TUNER_PARITY_GRANDCHILD_PID")" 2>/dev/null; then
+  if [ -s "$TUNER_PARITY_GRANDCHILD_PID" ] && pid_alive "$(cat "$TUNER_PARITY_GRANDCHILD_PID")"; then
     fchild=$(cat "$TUNER_PARITY_GRANDCHILD_PID")
     kill -KILL "$fchild" 2>/dev/null || :
-    report 1 "masked fork-window TERM leaves no orphaned grandchild" "grandchild $fchild still alive"
+    report 1 "masked fork-window TERM leaves no live grandchild" "grandchild $fchild still alive"
   else
-    report 0 "masked fork-window TERM leaves no orphaned grandchild"
+    report 0 "masked fork-window TERM leaves no live grandchild"
   fi
   untouched
 
   # Negative control: removing the signal block before fork lets that exact TERM fire before
-  # %running{$pid} is set, orphaning the running child.
+  # %running{$pid} is set, orphaning the live child.
   m_nomask=$(mutated nomask \
     '    POSIX::sigprocmask(POSIX::SIG_BLOCK(), $fork_signals, $old_mask)' \
     '    1') ||
@@ -792,7 +830,7 @@ leg7() {
     { harness_abandon "cannot inject fork-window TERM into nomask mutant"; return; }
   rm -f "$TUNER_PARITY_SLEEPER_PID" "$TUNER_PARITY_GRANDCHILD_PID"
   run_with "$m_nomask" sleeper sleeper
-  # Wait briefly for the orphaned sleeper to write its PID file, proving the unmasked window leaks.
+  expect_rc "unmasked fork-window mutant reports pool cancellation" 2 'tuner-trace-parity: base: test runner pool failed (exit 143)'
   waited=0
   while [ "$waited" -lt 30 ] && [ ! -s "$TUNER_PARITY_SLEEPER_PID" ]; do
     sleep 0.1
@@ -800,14 +838,14 @@ leg7() {
   done
   if [ -s "$TUNER_PARITY_SLEEPER_PID" ]; then
     fchild=$(cat "$TUNER_PARITY_SLEEPER_PID")
-    if kill -0 "$fchild" 2>/dev/null; then
-      report 0 "unmasked fork-window mutant orphans the test child (proves mask is load-bearing)"
+    if pid_alive "$fchild"; then
+      report 0 "unmasked fork-window mutant orphans a live test child (proves mask is load-bearing)"
       kill -KILL -"$fchild" "$fchild" 2>/dev/null || :
     else
-      report 1 "unmasked fork-window mutant orphans the test child (proves mask is load-bearing)" "child $fchild already exited"
+      report 1 "unmasked fork-window mutant orphans a live test child (proves mask is load-bearing)" "child $fchild not alive"
     fi
   else
-    report 1 "unmasked fork-window mutant orphans the test child (proves mask is load-bearing)" "no orphan pid recorded"
+    report 1 "unmasked fork-window mutant orphans a live test child (proves mask is load-bearing)" "no orphan pid recorded"
   fi
   if [ -s "$TUNER_PARITY_GRANDCHILD_PID" ]; then
     fchild=$(cat "$TUNER_PARITY_GRANDCHILD_PID")
@@ -815,6 +853,6 @@ leg7() {
   fi
   untouched
 }
-harness_leg_run '7: TERM forwards to process groups (reaping descendants) and masks the fork window (gh-ocannl-1141)' leg7
+harness_leg_run '7: TERM forwards to process groups, escalates on SIGSTOP, and masks the fork window (gh-ocannl-1141)' leg7
 
 finish
