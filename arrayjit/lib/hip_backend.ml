@@ -482,7 +482,7 @@ let host_capabilities () =
       try
         Resource_fault_injection.hit
           ~artifact:
-            (Resource_fault_injection.Host_probe { backend = "hip"; probe = "hiprtc_version" })
+            (Resource_fault_injection.Host_probe { backend = name; probe = "hiprtc_version" })
           Hip_host_capabilities_before_hiprtc_version;
         let major, minor = Hiprtc.version () in
         Printf.sprintf "%d.%d" major minor
@@ -572,7 +572,7 @@ end = struct
                 Option.iter !Utils.driver_init_test_stall ~f:(fun stall -> stall ());
                 Resource_fault_injection.hit
                   ~artifact:
-                    (Resource_fault_injection.Host_probe { backend = "hip"; probe = "driver_init" })
+                    (Resource_fault_injection.Host_probe { backend = name; probe = "driver_init" })
                   Hip_driver_before_init;
                 quiet_first_call (fun () -> H.init ());
                 Atomic.set initialized true)))
