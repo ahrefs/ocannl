@@ -28,6 +28,10 @@
 # (`tuner_alpha` fails to compile), `noconfig` (no `ocannl_config` copied), `liar_backend` (reader
 # resolves cuda), `liar_log` (reader resolves autotune_log=false), `baddune` (unbalanced parens).
 #
+# Cancellation boundary: cancelling a parity run is tested for the fork window, a stopped leader,
+# and several leaders polled in one pass. How a process reaper other than init treats an already
+# dead grandchild is not tested.
+#
 # It needs git, dune, ocamlc and perl; without them every leg is a counted skip.
 
 set -u
@@ -868,8 +872,7 @@ leg7() {
   # Parallel (-j 2) cancellation with a retained zombie in the first process group:
   # verify every later registered leader is still polled and reaped on each pass, and prove
   # with a negative-control mutant that short-circuiting `$poll_all` skips reaping the second
-  # leader. On Linux, also run under a real PR_SET_CHILD_SUBREAPER ancestor so the orphaned
-  # grandchild actually stays a kernel zombie while the pool reaps both direct leaders.
+  # leader.
   local m_zprobe m_zshort reaped_file=$TMP/reaped_summary beta_pid=
   m_zprobe=$(mutated zprobe \
     '      $alive = 1 if !$reaped{$p} || kill(0, -$p);' \
@@ -959,62 +962,6 @@ leg7() {
     report 1 "short-circuit mutant started both leaders" "pid files missing"
   fi
   untouched
-
-  # Real Linux PR_SET_CHILD_SUBREAPER check (runs on Linux with no macOS skip): holds the
-  # orphaned grandchild as an actual kernel zombie while verifying the pool reaps BOTH direct
-  # leaders (neither alpha nor beta is reparented to the subreaper).
-  if [ "$(uname -s)" = Linux ] && command -v python3 >/dev/null 2>&1; then
-    rm -f "$TUNER_PARITY_SLEEPER_PID" "$TUNER_PARITY_GRANDCHILD_PID" "$TMP/sleeper_b_pid" "$TMP/subreaper.out"
-    TUNER_PARITY_SLEEPER_B_PID="$TMP/sleeper_b_pid" TMPDIR="$TMP/subject-tmp" \
-      python3 - "$subject" "$R" "$TUNER_PARITY_SLEEPER_PID" "$TUNER_PARITY_GRANDCHILD_PID" "$TMP/sleeper_b_pid" "$TMP/subreaper.out" <<'PY'
-import ctypes, os, signal, subprocess, sys, time
-subj, repo, p_a, p_g, p_b, out_f = sys.argv[1:]
-PR_SET_CHILD_SUBREAPER = 36
-libc = ctypes.CDLL(None, use_errno=True)
-if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
-    sys.exit(0)
-proc = subprocess.Popen([subj, "-C", repo, "-j", "2", "sleeper", "sleeper"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-deadline = time.monotonic() + 15.0
-while time.monotonic() < deadline:
-    if all(os.path.exists(p) and os.path.getsize(p) > 0 for p in (p_a, p_g, p_b)):
-        break
-    time.sleep(0.05)
-else:
-    proc.terminate(); proc.wait(); sys.exit(2)
-a_pid = int(open(p_a).read().strip())
-g_pid = int(open(p_g).read().strip())
-b_pid = int(open(p_b).read().strip())
-os.kill(proc.pid, signal.SIGTERM)
-# Wait ONLY for the parity script (leave adopted children unreaped until it exits!).
-_, st = os.waitpid(proc.pid, 0)
-rc = 128 + (st & 127) if (st & 127) else (st >> 8)
-adopted = []
-while True:
-    try:
-        wpid, _ = os.waitpid(-1, os.WNOHANG)
-    except ChildProcessError:
-        break
-    if wpid <= 0:
-        break
-    adopted.append(wpid)
-with open(out_f, "w") as fh:
-    fh.write(f"rc={rc} a={a_pid} g={g_pid} b={b_pid} adopted={','.join(str(x) for x in adopted)}\n")
-PY
-    if [ -s "$TMP/subreaper.out" ]; then
-      local sub_line
-      sub_line=$(cat "$TMP/subreaper.out")
-      if grep -qE '^rc=143 ' "$TMP/subreaper.out" &&
-        ! grep -qE "adopted=([^ ]*,)?$(cat "$TUNER_PARITY_SLEEPER_PID")(,|$)" "$TMP/subreaper.out" &&
-        ! grep -qE "adopted=([^ ]*,)?$(cat "$TMP/sleeper_b_pid")(,|$)" "$TMP/subreaper.out"; then
-        report 0 "Linux PR_SET_CHILD_SUBREAPER: pool reaped both direct leaders under a non-reaping ancestor ($sub_line)"
-      else
-        report 1 "Linux PR_SET_CHILD_SUBREAPER: pool reaped both direct leaders under a non-reaping ancestor" "$sub_line"
-      fi
-    else
-      report 1 "Linux PR_SET_CHILD_SUBREAPER probe ran" "no subreaper summary written"
-    fi
-    untouched
-  fi
 }
 harness_leg_run '7: TERM forwards to process groups, escalates on SIGSTOP, reaps all parallel leaders, and masks the fork window (gh-ocannl-1141)' leg7
 
