@@ -1327,7 +1327,10 @@
 # advisory: any classified failure under the picked placements falls back to selecting from the
 # caller's own placements. Zero timing runs either way; the walk costs up to 3^N hermetic
 # lowerings plus model scoring, so keep N small (the levels beyond N keep their default
-# placements). 0 (the default) disables the placement levels.
+# placements). 0 (the default) disables the placement levels. Because a picked flip can change
+# whether a narrow node is virtual or materialized, this can change a narrow model's results where
+# compute or accumulator precision is wider than storage
+# (docs/precision_inference.md#storage-compute-and-placement).
 #model_default_placements=0
 
 # gh-ocannl-514 phase 5: with model_default_schedule=true, lift the tile-size lattice branches of
