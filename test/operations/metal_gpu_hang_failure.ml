@@ -23,22 +23,37 @@
    process ends the kernel at once, so a run that gives up leaves the GPU free for the next one.
 
    Hand-run only on `manual-metal_gpu_hang_failure` (outside `@slow` and every aggregate alias,
-   gh-ocannl-2895): each run uses a [kill_bound_s] (10 s) wait budget, then polls IORegistry
-   [recoveryCount] (up to twenty 100 ms sleeps plus queries) while an unreported hung kernel still
-   holds the GPU until process exit, with [stall_watchdog_s] (25 s) bounding the process from
-   dispatch. A GPU stall can cost a Mac's login session if WindowServer's 40 s watchdog fires. Run
-   only by hand with the Mac's user present and agreeing; a person owns these real-stall claims by
-   hand, while `metal_reap_failure` covers the report, classification and device-latch paths
-   deterministically on every Metal run. Evaluated on Metal only; the watchdog and the status reads
-   this pins are that backend's. *)
+   gh-ocannl-2895) with `OCANNL_TOOL_TEST_ALLOW_METAL_STALL=1`: without that opt-in variable set to
+   its exact value, no device is opened and no stalling kernel is dispatched, and every claim is
+   reported as skipped through [Verdict]. When opted in on Metal, each run uses a [kill_bound_s] (10
+   s) wait budget, then polls IORegistry [recoveryCount] (up to twenty 100 ms sleeps plus queries)
+   while an unreported hung kernel still holds the GPU until process exit, with [stall_watchdog_s]
+   (25 s) bounding the process from dispatch. A GPU stall can cost a Mac's login session if
+   WindowServer's 40 s watchdog fires. Run only by hand with the Mac's user present and agreeing; a
+   person owns these real-stall claims by hand, while `metal_reap_failure` covers the report,
+   classification and device-latch paths deterministically on every Metal run. Evaluated on Metal
+   only; the watchdog and the status reads this pins are that backend's. *)
 
 open Base
 open Verdict.Claims
 
 let n = 8
-let ctx = Context.auto ()
-let backend_name = Context.backend_name ctx
-let leg = Verdict.leg ~when_:(String.equal backend_name "metal") ~on:backend_name ()
+let alias = "test/operations/manual-metal_gpu_hang_failure"
+
+(* The opt-in check runs before any device is opened (gh-ocannl-2895): unset, empty or any other
+   value leaves [opt_in_ctx] absent and skips every claim through [Verdict] with the hand-run
+   command. *)
+let opt_in_ctx = Gpu_recovery.with_stall_opt_in (fun () -> Context.auto ())
+
+let leg =
+  match opt_in_ctx with
+  | None ->
+      Verdict.leg ~aggregation:`Environment ~when_:false
+        ~on:(Gpu_recovery.stall_skip_reason ~alias)
+        ()
+  | Some ctx ->
+      let backend_name = Context.backend_name ctx in
+      Verdict.leg ~when_:(String.equal backend_name "metal") ~on:backend_name ()
 
 (* How long the wait over the never-ending kernel is given for the OS to kill it: several times the
    ~3 s a kill took where the watchdog fired (gh-ocannl-2082). [stall_watchdog_s] bounds the process
@@ -98,6 +113,11 @@ let raised f =
   | exception e -> Some (Exn.to_string e)
 
 let scenario () =
+  let ctx =
+    match opt_in_ctx with
+    | Some ctx when String.equal (Context.backend_name ctx) "metal" -> ctx
+    | _ -> failwith "metal_gpu_hang_failure: stall scenario reached without Metal opt-in"
+  in
   (* The whole run's bound; the stall has its own below. *)
   arm_watchdog ~seconds:120;
   let before = plain ~first_id:9_000 ~name:"before" ctx in
@@ -105,8 +125,15 @@ let scenario () =
   let recoveries = recovery_count () in
   (* Linked before the stall's watchdog is armed, so compiling does not count against it. *)
   let linked = Ll_test.link ~ctx ~name:"stalling" o in
-  arm_watchdog ~seconds:stall_watchdog_s;
-  let run_ctx = Ll_test.run_linked linked ~seed:[ (x, Ll_test.blank n) ] in
+  let run_ctx =
+    match
+      Gpu_recovery.with_stall_opt_in (fun () ->
+          arm_watchdog ~seconds:stall_watchdog_s;
+          Ll_test.run_linked linked ~seed:[ (x, Ll_test.blank n) ])
+    with
+    | Some c -> c
+    | None -> failwith "metal_gpu_hang_failure: stalling dispatch reached without opt-in"
+  in
   (* The wait polls the device between slices of OCaml code, so the handler's exception ends it. *)
   Stdlib.Sys.set_signal Stdlib.Sys.sigalrm (Signal_handle (fun _ -> raise Still_waiting));
   ignore (Unix.alarm kill_bound_s : int);

@@ -7673,10 +7673,12 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   A test excluded from `@runtest`, `@train`, and `@slow` — such as the hand-run Metal stall probes
   `manual-metal_gpu_hang_failure` and `manual-metal_wait_bound_real_hang` (gh-ocannl-2895) — is
   never executed by the sweep, writes no skip record, and leaves `tools/aggregate-skips.sh`'s
-  report with no `Outside_sweep` owner. A person owns those real-stall claims by hand (run only
-  with the Mac's user present and agreeing, backend-dialects-and-idents.md), while
-  `metal_reap_failure`, `wait_bound_declines`, and `wait_bound_device_wedged` cover the same paths
-  without a hang.
+  report with no `Outside_sweep` owner. Both executables also fail closed behind
+  `Gpu_recovery.with_stall_opt_in` (`OCANNL_TOOL_TEST_ALLOW_METAL_STALL=1`, never set in the
+  repository) before opening a device, reporting skipped claims through `Verdict` with the hand-run
+  command. A person owns those real-stall claims by hand (run only with the Mac's user present and
+  agreeing, backend-dialects-and-idents.md), while `metal_reap_failure`, `wait_bound_declines`, and
+  `wait_bound_device_wedged` cover the same paths without a hang.
 
 ### Sweep units and verdicts
 

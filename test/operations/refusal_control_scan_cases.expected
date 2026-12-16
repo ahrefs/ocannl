@@ -492,10 +492,8 @@ env_var_deps.ml: [scanner-refusal:2a4ae5808191d606dc5b7b74dd4ef93e] names the lo
 env_var_deps.ml: [scanner-refusal:bbadfd8513559355fedbc54dc3dc678a] serializes its actions (direct failure) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
 env_var_deps.ml: [scanner-refusal:eb5d5419b3bd18240469743cbabc58f2] has actions on (direct failure) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
 env_var_deps.ml: [scanner-refusal:a06dccc27afe2153a7700609691d3c8d] attaches a rule (direct failure) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
-env_var_deps.ml: [scanner-refusal:1445bb6ac5cf7fb7416929770d5afedb] declares (direct failure) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
-env_var_deps.ml: [scanner-refusal:5c77204eae574fd55e2cfcb507e771e5] depends on hand-run (direct failure) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
-env_var_deps.ml: [scanner-refusal:9961d6b21ed1ae867678dc6e3d89914f] attaches (direct failure) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
-env_var_deps.ml: [scanner-refusal:bc9c59c50f907fa9e93d6cd111173168] runs real-stall executable (direct failure) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
+env_var_deps.ml: [scanner-refusal:2318cce93b56971194db9808a5d7a639] attaches real-stall rule (direct failure) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
+env_var_deps.ml: [scanner-refusal:df0749c14c2de54466239d856c78c413] lists real-stall alias (direct failure) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
 env_var_deps.ml: [scanner-refusal:7f157a5478f43aa3d2da34c9975976a9] inventories the repository (direct failure) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
 env_var_deps.ml: [scanner-refusal:91751d43d8939e1da724e6f0bcbe8f09] inventories the repository (direct failure) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
 env_var_deps.ml: [scanner-refusal:844fda27df3329b5f303f5b62e050a0c] @routine-logging lists (direct failure) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
@@ -541,7 +539,7 @@ env_var_deps.ml: [scanner-refusal:68816c7803a2eabaa2a2d8799ba00a78] running an e
 env_var_deps.ml: [scanner-refusal:a90efecb7feb61485c0886565a0e4ba9] running an executable (claim) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
 env_var_deps.ml: [scanner-refusal:09ce44850cdf45c95e308d6c64aed813] the repository's (direct failure) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
 env_var_deps.ml: [scanner-refusal:1bb3be04ec494f4917d1537675671f1d] repository-wide derivation finds (claim) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
-env_var_deps.ml: [scanner-refusal:3fa8796807817b498160c64ca40c4515] gpu_recovery (claim) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
+env_var_deps.ml: [scanner-refusal:6cdad3e7d10d46a1833b1f2a3e21d93e] real-stall Metal rules (claim) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
 env_var_deps.ml: [scanner-refusal:f8d375e9267abafa87ce8eec2d53731d] repository-wide scan rules (claim) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
 env_var_deps.ml: [scanner-refusal:f1c1e39705142c7bdc92b3f0ede72582] refusal-control manifest source (claim) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true
 env_var_deps.ml: [scanner-refusal:1f42d7a2739170c96004439d524c5d96] permanent control-golden corpus (claim) is catalogued beside env_var_deps_control.expected, env_var_deps.expected: true

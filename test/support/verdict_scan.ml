@@ -7505,6 +7505,8 @@ let leg_gate_allowed_paths =
       "Fresh_process.report";
       "Fresh_process.run";
       "Gpu_recovery.recovery_count";
+      "Gpu_recovery.stall_opt_in_enabled";
+      "Gpu_recovery.with_stall_opt_in";
       "Ir.Backend_intf.Mma_bf16";
       "Ir.Backend_intf.Mma_f16";
       "Ir.Backend_intf.Mma_f32";

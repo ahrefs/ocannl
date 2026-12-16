@@ -1,0 +1,7 @@
+unset opt-in variable does not dispatch: true
+opt-in guard queries the named tool variable: true
+empty opt-in variable does not dispatch: true
+wrong opt-in values do not dispatch: true
+setting a different variable does not dispatch: true
+exact opt-in value dispatches once and returns the stand-in result: true
+skip reason names the opt-in variable, exact value, hand-run command and user condition: true

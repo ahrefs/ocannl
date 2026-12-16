@@ -57,6 +57,7 @@ Ambient variables a module reads by name at run time, and the stanza that declar
 
 Run-time reads exempted from declaration, each for the reason `exempt_reads` gives:
   arrayjit/lib/utils.ml:OCANNL_TOOL_TEST_FORCE_TILE_MMA_DECLINE
+  test/support/gpu_recovery.ml:OCANNL_TOOL_TEST_ALLOW_METAL_STALL
   test/support/verdict.ml:OCANNL_TOOL_VERDICT_POPULATION
   test/support/verdict.ml:OCANNL_TOOL_VERDICT_RECORDS
 
@@ -544,7 +545,7 @@ no `(env_var ...)` declares a variable the ambient record carries, which every r
 every marker the text spells was read as one, and every stanza the raw text shows running an executable has a site placed for it: true
 every stanza either reader names as running an executable is named by the other too: true
 every focused-aggregate member is reached by its family alias, and a repository-wide derivation finds enough of them for the rule to be about something: true
-no manual alias or gpu_recovery stall test is reachable from slow, runtest, train, or any aggregate alias: true
+the two real-stall Metal rules sit on their hand-run alias alone and slow does not list them: true
 
 Scanner refusal controls (gh-ocannl-800). Sources come from repository-wide scan rules;
 controls are *_cases.expected, *_control.expected, or a live scan golden with an explicit
@@ -565,7 +566,7 @@ Synthetic controls: scanner refusal diagnostics exercised by this control golden
   [scanner-refusal:68816c7803a2eabaa2a2d8799ba00a78] running an executable
   [scanner-refusal:a90efecb7feb61485c0886565a0e4ba9] running an executable
   [scanner-refusal:1bb3be04ec494f4917d1537675671f1d] repository-wide derivation finds
-  [scanner-refusal:3fa8796807817b498160c64ca40c4515] gpu_recovery
+  [scanner-refusal:6cdad3e7d10d46a1833b1f2a3e21d93e] real-stall Metal rules
   [scanner-refusal:f8d375e9267abafa87ce8eec2d53731d] repository-wide scan rules
   [scanner-refusal:f1c1e39705142c7bdc92b3f0ede72582] refusal-control manifest source
   [scanner-refusal:1f42d7a2739170c96004439d524c5d96] permanent control-golden corpus
