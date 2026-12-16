@@ -7354,14 +7354,13 @@ module Make (D : Driver) = struct
      {!model_pick}. [None] where it ranks nothing (no envelope constants, or the default annotator
      off). The selection itself runs in [sel_transforms], on whatever lowering it is handed; the
      placement pre-search (config [model_default_placements]) has already run. *)
-  let model_selection ?name ~target ctx comp bindings =
+  let model_selection_of ~target ~static_indices ~placement_surface ~selection_input =
     let facts = target.mt_facts in
     let is_gpu = Ir.Backend_intf.binds_hardware_grid facts
     and is_cpu = Ir.Backend_intf.renders_on_host_pool facts in
     let limits = target.mt_limits in
     let capabilities = target.mt_capabilities in
     let accum_prec = capabilities.Ir.Backend_intf.accum_prec in
-    let static_indices = Idx.bound_symbols bindings in
     let peak_flops, peak_memory_bandwidth = envelope ~limits in
     if
       (Option.is_none peak_flops && Option.is_none peak_memory_bandwidth)
@@ -7744,7 +7743,7 @@ module Make (D : Driver) = struct
         if placement_budget <= 0 then (None, None)
         else
           match
-            let surface = placement_surface ?name ~target ctx comp bindings in
+            let surface = placement_surface () in
             (* The cut counts nodes (gh-ocannl-1017): a candidate is the whole node, so a level
                always decides every reading it has. *)
             let cands = List.take surface.ps_candidates placement_budget in
@@ -7779,10 +7778,7 @@ module Make (D : Driver) = struct
                       }
               in
               let score vector =
-                match
-                  selection_input ?name ~readings:(LL.partition_readings vector) ~target ctx comp
-                    bindings
-                with
+                match selection_input ~readings:(LL.partition_readings vector) with
                 | opt_v ->
                     let _lbl, s, _act = select opt_v in
                     s
@@ -7846,6 +7842,11 @@ module Make (D : Driver) = struct
           sel_placement_pick = placement_pick;
           sel_placement_rank_ms = placement_rank_ms;
         }
+
+  let model_selection ?name ~target ctx comp bindings =
+    model_selection_of ~target ~static_indices:(Idx.bound_symbols bindings)
+      ~placement_surface:(fun () -> placement_surface ?name ~target ctx comp bindings)
+      ~selection_input:(fun ~readings -> selection_input ?name ~readings ~target ctx comp bindings)
 
   let model_default ?name ?report ctx comp bindings =
     let emit r = Option.iter report ~f:(fun f -> f r) in
