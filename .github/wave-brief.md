@@ -29,6 +29,11 @@ AGENTS.md's dependency-pin guidance.
   `tools/test-run.sh run build @test/operations/runtest-<name> -j 4`. Keep targets files in
   `@@SCR@@/`. Use `--cpu` on the slot only when the batch holds no GPU; AGENTS.md and the
   *GPU boxes: job caps and runtime refusals* notes own width limits and device-health refusals.
+  Add `--short` on `fleet-worker.sh execution slot` before the `--` (never on
+  `tools/test-run.sh`, which refuses it) for `dune fmt`, one-alias `runtest-*` runs,
+  `@test/operations/scans` and a warm `dune build @check`; omit it for a worktree's first
+  cold build, `slow-`/`train-` aliases and any full-suite or GPU-wide batch (short batches
+  are ended at 1800 s).
 - Before pushing, run `tools/test-run.sh prepush --since origin/@@MAIN@@ build -j 4`, then
   `dune build @check -j 4`, each slot-wrapped. If the default list is CROSS-CUTTING, use
   `tools/test-run.sh prepush --referenced-only --since origin/@@MAIN@@ build -j 4` for its first
@@ -51,14 +56,23 @@ AGENTS.md's dependency-pin guidance.
   merged head sha>` deletes its record ref (build-and-test.md#the-owed-run-record).
   Follow the notes for `train-` members and shell harnesses; a long batch needs the common
   brief's execution request.
+- Under the common brief's *Which green counts*, a comment edit to an OCANNL library `.ml` (or
+  `.mli`) is an input of every test that links it.
 - Select backend legs using AGENTS.md and the *Skip coverage* and *Codegen text inventory*
   sections of `docs/agent-notes/build-and-test.md`. A golden with a backend-skip branch needs
   a non-CPU leg before merge; value tests that run on every backend need those backend legs.
   Before changing code generation run the inventory alias named in AGENTS.md and follow both
-  its text-golden and kernel-execution routes. Use the task's assigned legs or request missing
-  ones through the common brief; do not infer hardware coverage from a uniform golden.
+  its text-golden and kernel-execution routes. When a task requires a base-vs-head corpus diff
+  (`tools/codegen-corpus-diff.sh`, 20 to 50 minutes a leg, e.g. for a behaviour-preserving
+  codegen refactor), launch it right after the common brief's pre-open rebase onto
+  `origin/@@MAIN@@` and open the PR straight after. Use the task's assigned legs or request
+  missing ones through the common brief; do not infer hardware coverage from a uniform golden.
   Pin the backend with `env OCANNL_BACKEND=<backend> tools/test-run.sh run --expect-backend
   <backend> ...` and record the backend and evidence for each leg in the PR body.
+- For a change to `tensor/row.ml` or to constraint generation in `tensor/shape.ml`, run
+  `tools/draw-pins-diff.sh --base origin/@@MAIN@@ --out @@SCR@@/<dir>` (a fresh directory) in a
+  `--cpu` slot instead of hand-rolled probes, and paste its per-pin `SAME`/`DIFFERS` lines and
+  closing `draw-pins-diff:` verdict in the PR body.
 - Run `tools/test-run.sh run build @test/operations/scans -j 4` for the edit triggers listed in
   AGENTS.md. Keep one Dune process per worktree and library sources unchanged during a run.
   For measurements, read `benchmarks/README.md`'s *Measurement boxes* gate before requesting one.
