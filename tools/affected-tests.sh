@@ -56,16 +56,16 @@
 #     (valid `{cc,multidev_cc,cuda,hip,metal}` or `none`, reusing `parse_dune`)
 #     or `(deps ... (env_var OCANNL_BACKEND))` (`any`, through named `:NAME`
 #     groups excluding `:include` and `file` forms), and an `(alias ...)`
-#     stanza whose dependencies are only other literal aliases (plus benign
-#     `env_var`/`universe`/`sandbox` and named `:NAME` groups excluding
-#     `:include`), all of them resolved (`none` dropped beside concrete
-#     backends or `any`).
-#   - `unknown`: any file dependency in an `(alias ...)` stanza, any `(:include
-#     ...)` or unmodeled dep form, any matched stanza with `(enabled_if ...)`,
-#     any alias in a directory whose `dune` file has an `(include ...)` or
-#     `(dynamic_include ...)` stanza, separate `(executable)` stanzas, and any
-#     missing, malformed, or contradictory declaration. The tool follows no
-#     file to the rule that produces it and never guesses from the alias name.
+#     stanza whose dependencies are only other literal aliases (directly or
+#     through named `:NAME` groups excluding `:include`), all of them resolved
+#     (`none` dropped beside concrete backends or `any`).
+#   - `unknown`: any non-alias dependency in an `(alias ...)` stanza (files,
+#     `(:include ...)`, `env_var`, `universe`, `sandbox`, etc.), any matched
+#     stanza with `(enabled_if ...)`, any alias in a directory whose `dune`
+#     file has an `(include ...)` or `(dynamic_include ...)` stanza, separate
+#     `(executable)` stanzas, and any missing, malformed, or contradictory
+#     declaration. The tool follows no file to the rule that produces it and
+#     never guesses from the alias name.
 #
 # `--gpu-gated` filters the ranked reach to aliases whose owner sources name
 # binds_hardware_grid or on_gpu, or name leg/in_leg/skipped alongside
@@ -6506,11 +6506,11 @@ sub rule_aliases {
   return map { grep { !ref } @$_ } dfields($ds->{x}, "alias"), dfields($ds->{x}, "aliases");
 }
 # Closed allowlist over `(deps ...)` of an `(alias ...)` stanza: only literal
-# `(alias ...)` children (plus benign `env_var`/`universe`/`sandbox` and named
-# `:NAME` groups excluding `:include`). Any file dep or other form sets `$unknown`.
+# `(alias ...)` children (directly or through named `:NAME` groups excluding
+# `:include`). Any other dependency form sets `$unknown`.
 sub alias_stanza_deps {
   my ($dir, $args) = @_;
-  my ($unknown, $has_ev, @aliases) = (0, 0);
+  my ($unknown, @aliases) = (0);
   my $walk;
   $walk = sub {
     my ($x) = @_;
@@ -6520,13 +6520,6 @@ sub alias_stanza_deps {
       if (@$x == 2 && !ref $x->[1] && $x->[1] !~ /%\{/ && defined(my $p = rpath($dir, $x->[1]))) {
         push @aliases, [dir_of($p)];
       } else { $unknown = 1 }
-    } elsif ($h eq "env_var") {
-      if (@$x == 2 && !ref $x->[1]) { $has_ev = 1 if $x->[1] eq "OCANNL_BACKEND" }
-      else { $unknown = 1 }
-    } elsif ($h eq "universe") {
-      $unknown = 1 unless @$x == 1;
-    } elsif ($h eq "sandbox") {
-      # Sandbox policy adds no executable or backend dependency.
     } elsif ($h =~ /^:/ && $h ne ":include") {
       $walk->($_) for @$x[1 .. $#$x];
     } else {
@@ -6534,7 +6527,7 @@ sub alias_stanza_deps {
     }
   };
   $walk->($_) for @{$args // []};
-  return ($unknown, $has_ev, \@aliases);
+  return ($unknown, \@aliases);
 }
 sub combine_backend_decls {
   my (@decls) = @_;
@@ -6584,9 +6577,8 @@ sub alias_backend {
         || defined dfield($as->{x}, "action")
         || defined dfield($as->{x}, "enabled_if");
       for my $dep_f (dfields($as->{x}, "deps")) {
-        my ($unk, $has_ev, $kids) = alias_stanza_deps($dir, $dep_f);
+        my ($unk, $kids) = alias_stanza_deps($dir, $dep_f);
         return $alias_backend_cache{$key} = "unknown" if $unk;
-        push @decls, ["any"] if $has_ev;
         for my $k (@$kids) {
           my $cb = alias_backend($k->[0], $k->[1], $next_vis);
           return $alias_backend_cache{$key} = "unknown" if $cb eq "unknown";

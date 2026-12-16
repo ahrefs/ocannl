@@ -3954,6 +3954,21 @@ if harness_leg 'targets-out and slow- alias backends'; then
  (deps
   (alias slow-cc_only)
   (:include agg_deps.sexp)))
+(alias
+ (name slow-agg_env_var)
+ (deps
+  (alias slow-cc_only)
+  (env_var OCANNL_BACKEND)))
+(alias
+ (name slow-agg_universe)
+ (deps
+  (alias slow-cc_only)
+  (universe)))
+(alias
+ (name slow-agg_sandbox)
+ (deps
+  (alias slow-cc_only)
+  (sandbox always)))
 (rule
  ; ocannl-backend: cc -- enabled_if stanza must report unknown
  (alias slow-enabled_if)
@@ -3993,7 +4008,10 @@ DUNE
   cp "$out" "$TMP/ts-base-out"
   direct_aliases=(
     @tests/runtest-direct_run
+    @tests/slow-agg_env_var
     @tests/slow-agg_file_dep
+    @tests/slow-agg_sandbox
+    @tests/slow-agg_universe
     @tests/slow-agg_widen
     @tests/slow-agg_with_include
     @tests/slow-bad_marker
@@ -4016,7 +4034,10 @@ DUNE
   )
   expect 'baseline full list includes both direct and link-only aliases as bare operands' 0 "${all_aliases[@]}"
   cat >"$TMP/ts-want-slow" <<'WANT'
+affected: slow: @tests/slow-agg_env_var: unknown
 affected: slow: @tests/slow-agg_file_dep: unknown
+affected: slow: @tests/slow-agg_sandbox: unknown
+affected: slow: @tests/slow-agg_universe: unknown
 affected: slow: @tests/slow-agg_widen: any
 affected: slow: @tests/slow-agg_with_include: unknown
 affected: slow: @tests/slow-bad_marker: unknown
