@@ -3082,16 +3082,8 @@ let scalar_value_syms ~(locals : (int, Indexing.symbol list) Hashtbl.t) (llsc : 
   and body_acc acc (llc : t) = fold_stmt_children ~stmt:body_acc ~scalar ~init:acc llc in
   List.rev (scalar [] llsc)
 
-(** The value-dependence symbols of statement-level scalar scope-locals, whole-code: per scope id,
-    the union of the symbols its statement-level assignments depend on, transitively through
-    [Get_local] references (such a local may be assigned in one statement and read in another — the
-    shared-definition / CSE-hoisted pattern). Fixpoint; consumed by the value scans of
-    [affine_accesses] and [Schedule.scan_accesses] so that a value routed through a scope-local is
-    not laundered of its symbols (gh-494 per-thread value-variance). Assignments inside
-    [Local_scope] bodies are deliberately NOT recorded: a scope id is re-instantiated at every use
-    site with per-site loop symbols, so a global union would import foreign statements' symbols into
-    unrelated setters; scope-internal flow is covered lexically instead — the value of a
-    [Local_scope] is over-approximated by the union of all its body setters' symbols. *)
+(* Fixpoint over statement-level [Set_local]s; [local_scopes = Skip] leaves scope-internal flow to
+   [scalar_value_syms]. *)
 let scope_value_syms (llc : t) : (int, Indexing.symbol list) Hashtbl.t =
   let locals = Hashtbl.create (module Int) in
   let changed = ref true in
@@ -3149,19 +3141,6 @@ let stmt_write_for_read
           Some map
       | _ -> None)
 
-(** gh-494 waypoint 1: the routine's tensor-node accesses as explicit affine relations
-    ({!Affine.access}), extracted from (typically optimized) code — the queryable artifact behind
-    the affine legality queries — and, from the same walk, gh-ocannl-1016's sibling view: the
-    {!Affine.statement_effect} rows for everything the code does that no tensor-node access carries
-    (local writes, reads and declarations, scope bodies, barriers, staged code, tensor-core
-    statements, merge-buffer reads). Fires in program order: a statement's right-hand-side reads
-    precede its write, [Local_scope] bodies are descended into at their use site. [Tile_mma] is
-    traversed through its scalar [fallback] (the fallback is the statement's access footprint, as in
-    [C_syntax.iter_local_accesses]), beside an [Mma] effect row for the construct itself. Scalar
-    gatedness ([a_gated]) follows the {!Access_fold} convention: a gated operand's reads are gated,
-    a [Local_scope] body inside one is not (hoisted, it executes unconditionally).
-    [Staged_compilation] is an effect row but its accesses are not enumerated — callers needing
-    exhaustiveness check for the [Staged] row. *)
 let affine_relations (llc : t) : Tn.t Affine.access list * Tn.t Affine.statement_effect list =
   let affine_local (id : scope_id) = { Affine.local_tn = id.tn; local_id = id.scope_id } in
   let rec reads_tn uid (llsc : scalar_t) =
@@ -5867,25 +5846,12 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
   in
   (result, spliced_reads, retractable_observable_scopes)
 
-(** gh-ocannl-805: the decision-coverage seam between [virtual_llc] and cleanup. Every explicit
-    tensor-buffer read that will survive cleanup must already have a placement verdict. Cleanup may
-    resolve a [Never_virtual] verdict to [Local] / [On_device], and may commit setter-only
-    candidates [Virtual] while dropping their stores; it must not be the first phase to decide a
-    surviving read. Otherwise its source-order walk can drop an undecided node's setter as [Virtual]
-    before reaching the read that asks for [Never_virtual], turning one missing virtualizer arm into
-    an order-dependent provenance collision.
-
-    The survival qualification is load-bearing. [virtual_llc] intentionally leaves a virtual
-    candidate's setter in the intermediate IR, including its self-read, for cleanup to drop as a
-    whole without visiting the right-hand side. This walk mirrors that keep/drop decision without
-    mutating placements, and inspects a guard condition only when some statement in its body will
-    survive (cleanup elides an empty guard before visiting its condition).
-
-    [Local_scope] is not itself a tensor-buffer read -- it is the replacement for an inlined one --
-    but its body may read other tensor buffers, so descend into it. [Get_merge_buffer] reads the
-    transient merge buffer rather than its tnode's context buffer and therefore carries no placement
-    obligation. The match is intentionally exhaustive: a new IR constructor has to state whether and
-    where it can contain a surviving read. *)
+(* Cleanup may resolve [Never_virtual] to [Local] / [On_device] and commit setter-only candidates
+   [Virtual] while dropping their stores, so it must not be the first phase to decide a surviving
+   read: otherwise its source-order walk can drop an undecided node's setter as [Virtual] before
+   reaching the read that asks for [Never_virtual], turning a missing virtualizer arm into an
+   order-dependent provenance collision. The [proc] match on [t] is intentionally exhaustive so a
+   new statement constructor must declare whether and where it can contain a surviving read. *)
 let validate_virtualization_decision_coverage ?retractable_observable_scopes (plc : Tn.Placements.t)
     (llc : t) : unit =
   let undecided = ref (Set.empty (module Tn)) in
@@ -8148,10 +8114,6 @@ let statement_changes (stmt : t) : (Set.M(Tn).t * scope_id list) option =
           | Affine.Merge_read _ ->
               Some (writes, locals)))
 
-(** The scope locals [llc] reads when rendered, by [scope_id], ascending: at any depth, including a
-    local bound inside [llc], and excluding a projection's discarded operand, which
-    [C_syntax.pp_scalar] never renders: a dependency it does not have could reverse a valid order.
-*)
 let local_reads (llc : t) : int list =
   let open Access_fold in
   let policy =
@@ -8550,12 +8512,6 @@ module Scope_order = struct
     }
 end
 
-(** Returns [true] if the given [scope_id] is read (via [Get_local]) before the first definitely
-    executed [Set_local] to that id in [body]. Used to decide whether a [Local_scope] or hoisted
-    [Declare_local] needs a zero initializer. A loop body write is only considered definite when the
-    loop bounds guarantee at least one iteration ([from_ <= to_]); reads inside loops always count
-    conservatively. Nested [Local_scope] binders introduce distinct [scope_id]s, so there is no
-    shadowing to handle. *)
 let reads_scope_before_set (target : scope_id) (body : t) : bool =
   let rec scalar_has_read (llsc : scalar_t) : bool =
     match llsc with
@@ -9543,11 +9499,8 @@ let scope_hardware_loop (llc : t) : (Indexing.symbol * axis_type * scope_id) opt
 
 let scalar_scopes_have_annotated (llc : t) : bool = Option.is_some (scope_hardware_loop llc)
 
-(** Wraps the body of each hardware-annotated loop whose extent is smaller than its slot's launch
-    dimension in an [If (index < extent)] guard, for the kinds [should_guard] selects (backends
-    binding the axis in hardware; the serial fallback iterates the true extent and needs no guard).
-    Construct-then-fold: extents are non-negative ints at the signed index width, so every emitted
-    conjunct is correct unfolded; the common equal-extent case emits nothing. *)
+(* Construct-then-fold: extents are non-negative ints at the signed index width, so every emitted
+   conjunct is exact without folding. *)
 let guard_annotated_extents ~(should_guard : [ `Grid | `Workgroup ] -> bool) (llc : t) : t =
   let axes = hardware_axes llc in
   let iprec = Ops.index_prec () in
@@ -9799,20 +9752,6 @@ let iter_buffer_accesses ~(touch : Tn.t -> unit) ~(on_opaque : unit -> unit) (c 
   in
   fold ~policy:structural ~hooks:{ (hooks ()) with statement; scalar } ~init:() c
 
-(** gh-ocannl-489 liveness-based buffer aliasing: per-tnode access span over the final (post-
-    schedule, post-fission) code of a routine, as a closed interval of positions. [segments] are the
-    routine's kernels in execution order (a singleton list when the routine was not fissioned).
-
-    Position granularity is the soundness crux. With [stmt_serial:true] every top-level statement of
-    every segment gets its own position: valid only for backends where consecutive top-level
-    statements of one compiled procedure are fully synchronized (the C backends — parallel [Grid]
-    dispatches join before the next statement). With [stmt_serial:false] all statements of a segment
-    share one position: on GPU backends a kernel's top-level statements have no grid-wide
-    synchronization between them (that lack is exactly where fission cuts), so only segment
-    boundaries — device-ordered by the fissioned routine's event chain — separate lifetimes.
-
-    Returns [None] when the code contains [Staged_compilation]: its accesses are opaque to
-    {!iter_buffer_accesses}, so no aliasing plan can be trusted. *)
 let buffer_access_spans ~stmt_serial (segments : t list) : (Tn.t, int * int) Base.Hashtbl.t option =
   let spans = Hashtbl.create (module Tn) in
   let opaque = ref false in
@@ -9827,19 +9766,7 @@ let buffer_access_spans ~stmt_serial (segments : t list) : (Tn.t, int * int) Bas
       if not stmt_serial then Int.incr pos);
   if !opaque then None else Some spans
 
-(** gh-ocannl-489 follow-up: sink each top-level [Zero_out] to just before the first later top-level
-    statement that accesses the zeroed node. [Train.grad_update] emits every gradient's [Zero_out]
-    in one up-front block ([loss.zero_grads]), which starts all the gradients' live spans at that
-    block, so the backprop chain's intervals nest instead of being disjoint and
-    {!buffer_access_spans} finds nothing for the arena planner to overlay; after sinking, a
-    gradient's span starts at its first accumulation.
-
-    Reordering soundness: a [Zero_out] commutes with any statement that does not access the zeroed
-    node's buffer (per {!iter_buffer_accesses}, the same fold the liveness planner trusts). It never
-    moves past an access of the node, a [Staged_compilation] (opaque accesses), or a
-    [Workgroup_barrier] (cross-workgroup ordering). A [Zero_out] never re-accessed in-routine (an
-    export initializing the node for later routines) stays in place. Runs on the whole-routine code
-    BEFORE scheduling/fission, so segment cuts and cross-nest merges see the sunk order. *)
+(* Uses [iter_buffer_accesses] so sinking and [buffer_access_spans] agree on buffer accesses. *)
 let sink_zero_outs (llc : t) : t =
   let lines = Array.of_list (flat_lines [ llc ]) in
   let n = Array.length lines in
