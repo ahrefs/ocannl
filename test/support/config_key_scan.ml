@@ -24,16 +24,20 @@
 
     {!library_reach} owns the single {!library_wrappers} list (pinned equal, as a sorted list
     preserving duplicates, to the library wrappers derived from [arrayjit/lib/dune], [tensor/dune]
-    and [lib/dune]) and reports any reachable 3+-component path through an unknown wrapper whose
-    tail resolves in [library_modules].
+    and [lib/dune]) and reports:
+    - any reachable 3+-component path through an unknown wrapper whose tail resolves in
+      [library_modules]; and
+    - any reachable 3+-component path starting at a known wrapper that has no top-level [include]
+      when the next module is neither a library module, nor a wrapper, nor an inline submodule of
+      that wrapper.
 
     {b Boundary (closed).} {!library_reach} reads direct re-exports under the module's own name. An
     alias that renames a module, chains through another alias, or shares its name with an unrelated
-    compilation unit is outside it. Unresolved paths starting at a {e known} wrapper are not
-    reported because today's tree contains valid [include]-re-exported submodules (such as
-    [Utils.Tree_map.*], exposed via [include Datatypes] in [arrayjit/lib/utils.ml]) that syntactic
-    scanning without [.cmi] resolution cannot distinguish from a renamed alias without false
-    reports. *)
+    compilation unit is outside it. Known wrappers with a top-level [include] (currently [Utils],
+    which exposes [Utils.Tree_map.*] via [include Datatypes] in [arrayjit/lib/utils.ml]) are exempt
+    from the known-wrapper unresolved-next report because syntactic scanning without [.cmi]
+    resolution cannot distinguish [include]-re-exported submodules from renamed aliases without
+    false reports. *)
 
 (* The library's eager-key generator compiles this reader and calls [settings_field_initializers],
    [keyed_reads] and [pattern_name]. *)
@@ -2078,9 +2082,10 @@ let structure_has_module_alias content =
       | _ -> false)
 
 type unknown_wrapper = { wrapper : string; path : string list }
-(** A 3+-component path whose leading non-wrapper prefix is not in {!library_wrappers}, but whose
-    tail resolves in [library_modules] (or as a [Utils] settings predicate) through zero or more
-    known wrappers. *)
+(** A 3+-component path that {!library_reach} could not resolve: either a path whose leading
+    non-wrapper prefix peels to a known library module/value, or a path starting at a known wrapper
+    with no top-level [include] whose next module is neither a library module, a wrapper, nor an
+    inline submodule of that wrapper. *)
 
 type library_reach = {
   external_keys : string list -> string list;
@@ -2166,6 +2171,27 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
           false)
         else true)
   in
+  let wrapper_info = Hashtbl.create (module String) in
+  let inspect_wrapper wrapper =
+    Hashtbl.find_or_add wrapper_info wrapper ~default:(fun () ->
+        match List.Assoc.find library_modules wrapper ~equal:String.equal with
+        | None -> (false, Set.empty (module String))
+        | Some on_disk ->
+            let rec unwrap m =
+              match m.pmod_desc with Pmod_constraint (inner, _) -> unwrap inner | _ -> m
+            in
+            List.fold
+              (structure_of (Stdio.In_channel.read_all on_disk))
+              ~init:(false, Set.empty (module String))
+              ~f:(fun (has_inc, subs) item ->
+                match item.pstr_desc with
+                | Pstr_include _ -> (true, subs)
+                | Pstr_module { pmb_name = { txt = Some name; _ }; pmb_expr; _ } -> (
+                    match (unwrap pmb_expr).pmod_desc with
+                    | Pmod_structure _ -> (has_inc, Set.add subs name)
+                    | _ -> (has_inc, subs))
+                | _ -> (has_inc, subs)))
+  in
   let unknown_wrappers () =
     let rec find_unknown_prefix acc = function
       | first :: (_ :: _ :: _ as inner) when List.is_empty acc && is_wrapper first ->
@@ -2176,9 +2202,24 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
           | None -> find_unknown_prefix (first :: acc) inner)
       | _ -> None
     in
+    let rec unresolved_known_wrapper = function
+      | wrapper :: (next :: _ :: _ as rest) when is_wrapper wrapper ->
+          if is_wrapper next then unresolved_known_wrapper rest
+          else
+            let has_inc, subs = inspect_wrapper wrapper in
+            if (not (is_library_module next)) && (not has_inc) && not (Set.mem subs next) then
+              Some wrapper
+            else None
+      | _ -> None
+    in
     List.filter_map (Set.to_list !observed_unresolved) ~f:(fun encoded ->
         Option.bind (decode_unresolved encoded) ~f:(fun path ->
-            Option.map (find_unknown_prefix [] path) ~f:(fun wrapper -> { wrapper; path })))
+            let found =
+              match find_unknown_prefix [] path with
+              | Some _ as w -> w
+              | None -> unresolved_known_wrapper path
+            in
+            Option.map found ~f:(fun wrapper -> { wrapper; path })))
     |> List.sort ~compare:(fun a b ->
         match String.compare a.wrapper b.wrapper with
         | 0 -> List.compare String.compare a.path b.path

@@ -634,7 +634,8 @@ let process_lifetime_field = function
   | field -> [ field ]
 
 (* gh-ocannl-2833: [library_reach] strips leading wrappers from [Scan.library_wrappers], credits
-   keys read through [Wrapper.Module.f], and reports paths through an unknown wrapper. *)
+   keys read through [Wrapper.Module.f], and reports unresolved wrapper paths (unknown wrappers, or
+   a known wrapper without top-level [include] whose next module resolves to nothing known). *)
 let library_reach_cases =
   [
     ( "key read through known wrapper Context is credited",
@@ -661,6 +662,21 @@ let library_reach_cases =
       [ "Caller"; "g" ],
       [],
       [ ("Unknown_wrapper", "Unknown_wrapper.Target.f") ] );
+    ( "path through a known wrapper without top-level include whose next module is unknown is \
+       reported",
+      [
+        ("context.ml", "module Short = Target\n");
+        ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"renamed_key\" ~default:\"\"\n");
+        ("caller.ml", "let g () = Context.Short.f ()\n");
+      ],
+      [ "Caller"; "g" ],
+      [],
+      [ ("Context", "Context.Short.f") ] );
+    ( "path through a known wrapper with a top-level include is not falsely reported",
+      [ ("utils.ml", "include Datatypes\n"); ("caller.ml", "let g () = Utils.Tree_map.add ()\n") ],
+      [ "Caller"; "g" ],
+      [],
+      [] );
     ( "main-module wrapper's own nested submodule wins over a colliding compilation unit",
       [
         ( "utils.ml",
