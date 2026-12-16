@@ -1599,6 +1599,7 @@
   ocannl
   stdio
   stderr_capture
+  scripted_search
   arrayjit.verdict
   arrayjit.autotune
   arrayjit.context)
