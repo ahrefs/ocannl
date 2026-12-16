@@ -1429,6 +1429,78 @@ let log_capped_depth_shortfall ~queue_depth_cap cal =
              from the %.1f ms target cannot be quantified"
             cal.cal_depth queued_batch_ms)
 
+(* Read host load only when the dispersion policy consults it (gh-ocannl-1558). *)
+let read_host_load = function
+  | Refuse_dispersed -> None
+  | Attribute_dispersion -> Seam.get host_load_reading ()
+
+(* gh-ocannl-1558, gh-ocannl-1640: the attribution of a dispersed window. For a dispersed window
+   shorter than [Host_load.min_span_s] the second reading waits out the remainder, so the
+   tick-sampled busy counter covers a span it can resolve; the process is idle meanwhile, so the
+   wait measures the co-tenant and not this routine. Every foreign CPU-second of the padded span is
+   then charged to the window itself (worst case, [~window_s]): the padding can add evidence, never
+   dilute a co-tenant that ran only during the window. *)
+let attribute_window_host_load ~dispersion ~(load_before : Host_load.reading option) ~depth
+    ~window_samples (result : timing_result) =
+  let host_load_detail =
+    match dispersion with
+    | Refuse_dispersed -> None
+    | Attribute_dispersion ->
+        let padded, detail =
+          match load_before with
+          | None -> (false, Host_load.unavailable_detail)
+          | Some before -> (
+              let after, window_s =
+                match read_host_load dispersion with
+                | Some after
+                  when result.dispersed
+                       && Float.(after.wall_s -. before.wall_s < Host_load.min_span_s) ->
+                    let window_s = after.wall_s -. before.wall_s in
+                    Unix.sleepf (Host_load.min_span_s -. window_s);
+                    (read_host_load dispersion, Some window_s)
+                | after -> (after, None)
+              in
+              let padded = Option.is_some window_s in
+              match after with
+              | None -> (padded, Host_load.unavailable_detail)
+              | Some after -> (padded, Host_load.classify_detail ?window_s ~before ~after ()))
+        in
+        Some (padded, detail)
+  in
+  let host_load = Option.map host_load_detail ~f:(fun (_, d) -> d.Host_load.verdict) in
+  let result =
+    match host_load with
+    | None -> result
+    | Some verdict ->
+        let attributed = attribute_dispersion verdict result in
+        (if result.dispersed then
+           match verdict with
+           | Quiet foreign when not attributed.contended ->
+               logf
+                 "admitted a dispersed window (spread %.2fx, foreign load %.2f cores): the \
+                  routine's own variance, not a co-tenant (gh-ocannl-1558)"
+                 result.spread foreign
+           | Cotenant foreign ->
+               logf
+                 "a dispersed window (spread %.2fx) under a co-tenant (foreign load %.2f cores): \
+                  refused as host contention"
+                 result.spread foreign
+           | Quiet _ | Unavailable -> ());
+        attributed
+  in
+  (match host_load_detail with
+  | Some (padded, detail) when log_host_load_enabled () ->
+      let spread_str =
+        if Float.is_finite result.spread then Printf.sprintf "%.2f" result.spread else "none"
+      in
+      Stdio.eprintf
+        "autotune-host-load: %s padded=%b dispersed=%b spread=%s depth=%d samples=%d admission=%s\n\
+         %!"
+        (Host_load.format_detail detail) padded result.dispersed spread_str depth window_samples
+        (batch_admission_name (timing_admission result))
+  | _ -> ());
+  (result, host_load)
+
 (* The measurement proper, after the warmup: the calibration and the timed loop, with the device
    reduced to [batch depth], which dispatches [depth] launches back to back, synchronizes once and
    returns the wall in milliseconds. Separated from [time_routine] so a test can drive the whole
@@ -1453,12 +1525,7 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
      window that resumes those singles; retaken just before a fresh window's first batch (below), so
      quiet calibration time never dilutes a co-tenant that arrived with the window. Read only under
      [Attribute_dispersion]. *)
-  let read_load () =
-    match dispersion with
-    | Refuse_dispersed -> None
-    | Attribute_dispersion -> Seam.get host_load_reading ()
-  in
-  let load_before = ref (read_load ()) in
+  let load_before = ref (read_host_load dispersion) in
   (* Every finite positive batch minimum the calibration measured, as [(depth, wall)]: the evidence
      that bounds an unresolved calibration's fallback depth. *)
   let observed = ref [] in
@@ -1887,7 +1954,7 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
       } )
   in
   let reused = if depth = 1 then cal.cal_singles else [] in
-  if List.is_empty reused then load_before := read_load ();
+  if List.is_empty reused then load_before := read_host_load dispersion;
   let ((first, discarded) as window) = time_window reused in
   let retried =
     retry_contended && Poly.equal timing Queued && first.contended && Float.is_finite first.ms
@@ -1901,7 +1968,7 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
       logf "queued timing retry: contention refused the first window (%d samples)" first.samples;
       on_retry ();
       (* A fresh window gets fresh load evidence: the refused one's must not vouch for it. *)
-      load_before := read_load ();
+      load_before := read_host_load dispersion;
       (time_window [], Some discarded))
     else (window, None)
   in
@@ -1914,69 +1981,10 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
       { result with unbatched = true })
     else result
   in
-  (* gh-ocannl-1558, gh-ocannl-1640: the attribution of a dispersed window. For a dispersed window
-     shorter than [Host_load.min_span_s] the second reading waits out the remainder, so the
-     tick-sampled busy counter covers a span it can resolve; the process is idle meanwhile, so the
-     wait measures the co-tenant and not this routine. Every foreign CPU-second of the padded span
-     is then charged to the window itself (worst case, [~window_s]): the padding can add evidence,
-     never dilute a co-tenant that ran only during the window. *)
-  let host_load_detail =
-    match dispersion with
-    | Refuse_dispersed -> None
-    | Attribute_dispersion ->
-        let padded, detail =
-          match !load_before with
-          | None -> (false, Host_load.unavailable_detail)
-          | Some before -> (
-              let after, window_s =
-                match read_load () with
-                | Some after
-                  when result.dispersed
-                       && Float.(after.wall_s -. before.wall_s < Host_load.min_span_s) ->
-                    let window_s = after.wall_s -. before.wall_s in
-                    Unix.sleepf (Host_load.min_span_s -. window_s);
-                    (read_load (), Some window_s)
-                | after -> (after, None)
-              in
-              let padded = Option.is_some window_s in
-              match after with
-              | None -> (padded, Host_load.unavailable_detail)
-              | Some after -> (padded, Host_load.classify_detail ?window_s ~before ~after ()))
-        in
-        Some (padded, detail)
+  let result, host_load =
+    attribute_window_host_load ~dispersion ~load_before:!load_before ~depth
+      ~window_samples:window.samples result
   in
-  let host_load = Option.map host_load_detail ~f:(fun (_, d) -> d.Host_load.verdict) in
-  let result =
-    match host_load with
-    | None -> result
-    | Some verdict ->
-        let attributed = attribute_dispersion verdict result in
-        (if result.dispersed then
-           match verdict with
-           | Quiet foreign when not attributed.contended ->
-               logf
-                 "admitted a dispersed window (spread %.2fx, foreign load %.2f cores): the \
-                  routine's own variance, not a co-tenant (gh-ocannl-1558)"
-                 result.spread foreign
-           | Cotenant foreign ->
-               logf
-                 "a dispersed window (spread %.2fx) under a co-tenant (foreign load %.2f cores): \
-                  refused as host contention"
-                 result.spread foreign
-           | Quiet _ | Unavailable -> ());
-        attributed
-  in
-  (match host_load_detail with
-  | Some (padded, detail) when log_host_load_enabled () ->
-      let spread_str =
-        if Float.is_finite result.spread then Printf.sprintf "%.2f" result.spread else "none"
-      in
-      Stdio.eprintf
-        "autotune-host-load: %s padded=%b dispersed=%b spread=%s depth=%d samples=%d admission=%s\n\
-         %!"
-        (Host_load.format_detail detail) padded result.dispersed spread_str depth window.samples
-        (batch_admission_name (timing_admission result))
-  | _ -> ());
   let decision =
     {
       phase;
