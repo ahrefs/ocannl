@@ -504,17 +504,23 @@ let () =
      with
     | List.Or_unequal_lengths.Ok all -> all
     | Unequal_lengths -> false);
-  let scan_paths =
+  let scan_init_paths =
     List.filter_map effs ~f:(fun (e : Tn.t Aff.statement_effect) ->
-        Option.some_if (at_stmt e.e_path 6) e.e_path)
+        if not (at_stmt e.e_path 6) then None
+        else
+          match e.e_kind with
+          | Aff.Local_declare l when names l cr.prev -> Some (`Decl_prev, e.e_path)
+          | Aff.Local_declare l when names l cr.next -> Some (`Decl_next, e.e_path)
+          | Aff.Local_write l when names l cr.prev && Aff.Loop_chain.is_empty e.e_loops ->
+              Some (`Init_prev, e.e_path)
+          | _ -> None)
   in
-  p "the scan's effect rows are strictly ordered by e_path"
-    (match scan_paths with
-    | [] -> false
-    | first :: rest ->
-        snd
-          (List.fold rest ~init:(first, true) ~f:(fun (prev_p, ok) cur_p ->
-               (cur_p, ok && List.compare Aff.compare_path_comp prev_p cur_p < 0))));
+  p "the scan's carried declarations order strictly before its init write"
+    (match scan_init_paths with
+    | [ (`Decl_prev, p_prev); (`Decl_next, p_next); (`Init_prev, p_init) ] ->
+        List.compare Aff.compare_path_comp p_prev p_next < 0
+        && List.compare Aff.compare_path_comp p_next p_init < 0
+    | _ -> false);
   p_all "only the dead loop's row is dead" effs ~f:(fun (e : Tn.t Aff.statement_effect) ->
       Bool.equal (Aff.loops_live e.e_loops) (not (at_stmt e.e_path 7)));
   (* gh-ocannl-1451: a routine whose root (under its loops) is one statement has no statement head:

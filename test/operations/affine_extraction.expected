@@ -71,7 +71,7 @@ the merge read in the other arm is a gated effect row: true
 every statement's effect kinds are the expected ones: true
 Local_declare rows name the bound local for Declare_local, Local_scope and Scan_loop: true
 the scan's rows name its locals: declarations bind prev and next, init writes prev, body reads prev and writes next, the rotation reads next and writes prev: true
-the scan's effect rows are strictly ordered by e_path: true
+the scan's carried declarations order strictly before its init write: true
 only the dead loop's row is dead: true
 a lone statement's accesses have no statement head: true
 a lone statement's effects have no statement head: true

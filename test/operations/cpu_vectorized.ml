@@ -454,23 +454,16 @@ let () =
       ~read:[ y ]
   in
   p_close "inner scope local: the Workgroup retype matches the materialized serial loop"
-    (List.hd_exn workgroup) (List.hd_exn twin_serial) ~tol:(fun _ -> 0.)
-
-(* gh-ocannl-2872: binder rows for [Scan_loop] carried pairs and [Local_scope]s let
-   [Schedule.loop_verdict] decide local ownership from [affine_relations] alone, without re-walking
-   the IR. A [For_loop] over a [Scan_loop] or a [Local_scope] binds those locals inside each
-   iteration (independent), while a [For_loop] nested inside a [Scan_loop] writing a local bound at
-   the scan body's top level writes a local bound outside it (unproven), and the scan's own carried
-   declarations carry neither the scan index nor the nested loop's index. *)
-let () =
-  let open Ll_test in
-  let n = split_factor in
-  let node = node_factory ~first_id:28720 ~dims:[| n |] () in
-  let y = node "scan_binder_y" in
+    (List.hd_exn workgroup) (List.hd_exn twin_serial) ~tol:(fun _ -> 0.);
+  (* gh-ocannl-2872: binder rows for [Scan_loop] carried pairs and [Local_scope]s let
+     [Schedule.loop_verdict] decide local ownership from [affine_relations] alone, without
+     re-walking the IR. Reuse [inner_serial] and [y] so these structural probes emit no extra [.ll]
+     dumps into [build_files/]. *)
+  let plc = inner_serial.LL.optimize_ctx.placements in
+  let with_llc llc = { inner_serial with LL.llc } in
   let cr_tn = node ~dims:[| 1 |] "scan_binder_cr" in
   let sc_tn = node ~dims:[| 1 |] "scope_binder_s" in
   let acc_tn = node ~dims:[| 1 |] "scan_binder_acc" in
-  materialize y;
   List.iter [ cr_tn; sc_tn; acc_tn ] ~f:virtualize;
   let i1 = sym () and k1 = sym () in
   let cr1 = carry ~init:(c 0.) cr_tn in
@@ -481,35 +474,23 @@ let () =
             (set_next cr1 (add (prev cr1) (add (tick i1) (tick k1))))
             (set_at y (iter i1) (LL.Get_local cr1.next))))
   in
-  let raw1 = loop_n i1 n (set_at y (iter i1) (tick i1)) in
-  let opt_scan_in_loop =
-    optimize_scoped ~materialized:[ y ] ~name:"scan_binder_in_loop" ~raw:raw1 scan_in_loop
-  in
-  LL.validate_scan_loops opt_scan_in_loop.LL.optimize_ctx.placements scan_in_loop;
+  LL.validate_scan_loops plc scan_in_loop;
   p "a loop over a scan is proven independent"
-    (Sched.equal_op_verdict Sched.Op_legal
-       (Sched.loop_iterations_independent ~plc:opt_scan_in_loop.LL.optimize_ctx.placements
-          scan_in_loop));
+    (Sched.equal_op_verdict Sched.Op_legal (Sched.loop_iterations_independent ~plc scan_in_loop));
   p "a loop over a scan keeps a Workgroup retype proven"
     (Sched.equal_op_verdict Sched.Op_legal
-       (Sched.op_legality opt_scan_in_loop (Sched.Retype { axis = i1; ty = LL.Workgroup })));
+       (Sched.op_legality (with_llc scan_in_loop) (Sched.Retype { axis = i1; ty = LL.Workgroup })));
   let i2 = sym () in
   let ls = LL.get_scope sc_tn in
   let scope_in_loop =
     loop_n i2 n
       (set_at y (iter i2) (scope_of ~orig_indices:[| iter i2 |] ls (LL.Set_local (ls, tick i2))))
   in
-  let raw2 = loop_n i2 n (set_at y (iter i2) (tick i2)) in
-  let opt_scope_in_loop =
-    optimize_scoped ~materialized:[ y ] ~name:"scope_binder_in_loop" ~raw:raw2 scope_in_loop
-  in
   p "a loop over a Local_scope is proven independent"
-    (Sched.equal_op_verdict Sched.Op_legal
-       (Sched.loop_iterations_independent ~plc:opt_scope_in_loop.LL.optimize_ctx.placements
-          scope_in_loop));
+    (Sched.equal_op_verdict Sched.Op_legal (Sched.loop_iterations_independent ~plc scope_in_loop));
   p "a loop over a Local_scope keeps a Workgroup retype proven"
     (Sched.equal_op_verdict Sched.Op_legal
-       (Sched.op_legality opt_scope_in_loop (Sched.Retype { axis = i2; ty = LL.Workgroup })));
+       (Sched.op_legality (with_llc scope_in_loop) (Sched.Retype { axis = i2; ty = LL.Workgroup })));
   let i3 = sym () and k3 = sym () in
   let cr3 = carry ~init:(c 0.) cr_tn in
   let acc = LL.get_scope acc_tn in
@@ -524,11 +505,7 @@ let () =
       (seq (declare_local acc)
          (seq (LL.Set_local (acc, prev cr3)) (seq inner_loop (set_next cr3 (LL.Get_local acc)))))
   in
-  let raw3 = loop_n i3 n (set_at y (iter i3) (tick i3)) in
-  let opt_loop_in_scan =
-    optimize_scoped ~materialized:[ y ] ~name:"scan_binder_outer" ~raw:raw3 loop_in_scan
-  in
-  LL.validate_scan_loops opt_loop_in_scan.LL.optimize_ctx.placements loop_in_scan;
+  LL.validate_scan_loops plc loop_in_scan;
   let _, scan_effs = LL.affine_relations loop_in_scan in
   let declare_loops_of (id : LL.scope_id) =
     List.filter_map scan_effs ~f:(fun (e : _ Ir.Affine.statement_effect) ->
@@ -550,8 +527,6 @@ let () =
         && has_loops l_acc ~k:true ~i:false
     | _ -> false);
   p "a loop inside a scan writing a scan-body local is unproven as an outer-local write"
-    (match
-       Sched.loop_iterations_independent ~plc:opt_loop_in_scan.LL.optimize_ctx.placements inner_loop
-     with
+    (match Sched.loop_iterations_independent ~plc inner_loop with
     | Sched.Op_unknown msg -> String.is_substring msg ~substring:"bound outside it"
     | Sched.Op_legal | Sched.Op_illegal _ -> false)
