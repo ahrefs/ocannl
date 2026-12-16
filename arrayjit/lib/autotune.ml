@@ -1387,6 +1387,48 @@ let report_timing_call_raised ~label ~timing_phase exn =
 let compile_observer : compile_record Observer.t = Observer.make ~what:"compile"
 let install_compile_observer f = Observer.install compile_observer f
 
+(* Immutable result of Stage 1 (depth calibration): replaces the nested result tuple and
+   [no_supported_batch] ref while keeping [cal_*]-prefixed fields distinct from [batch_decision]. *)
+type calibration_outcome = {
+  cal_depth : int;
+  cal_estimated_wall_ms : float option;
+  cal_singles : timing_sample list;
+  cal_settle : batch_settle;
+  cal_bounded_from : int option;
+  cal_fallback_from : int option;
+  cal_rescue : (int * float) option;
+  cal_no_supported_batch : bool;
+}
+
+let unadjusted_calibration ?estimated_wall_ms ~singles ~settle depth =
+  {
+    cal_depth = depth;
+    cal_estimated_wall_ms = estimated_wall_ms;
+    cal_singles = singles;
+    cal_settle = settle;
+    cal_bounded_from = None;
+    cal_fallback_from = None;
+    cal_rescue = None;
+    cal_no_supported_batch = false;
+  }
+
+let log_capped_depth_shortfall ~queue_depth_cap cal =
+  Option.iter cal.cal_estimated_wall_ms ~f:(fun estimated_wall_ms ->
+      if cal.cal_depth = queue_depth_cap then
+        if Float.is_finite estimated_wall_ms && Float.is_positive estimated_wall_ms then (
+          if Float.(estimated_wall_ms < queued_batch_ms) then
+            logf
+              "queued batch capped at depth %d: estimated wall %.4f ms, %.4f ms short of the %.1f \
+               ms target"
+              cal.cal_depth estimated_wall_ms
+              (queued_batch_ms -. estimated_wall_ms)
+              queued_batch_ms)
+        else
+          logf
+            "queued batch capped at depth %d: batch wall estimate is unresolved, so the shortfall \
+             from the %.1f ms target cannot be quantified"
+            cal.cal_depth queued_batch_ms)
+
 (* The measurement proper, after the warmup: the calibration and the timed loop, with the device
    reduced to [batch depth], which dispatches [depth] launches back to back, synchronizes once and
    returns the wall in milliseconds. Separated from [time_routine] so a test can drive the whole
@@ -1419,7 +1461,7 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
   let load_before = ref (read_load ()) in
   (* Every finite positive batch minimum the calibration measured, as [(depth, wall)]: the evidence
      that bounds an unresolved calibration's fallback depth. *)
-  let observed = ref [] and no_supported_batch = ref false in
+  let observed = ref [] in
   let observe ~depth wall_ms =
     if Float.is_finite wall_ms && Float.is_positive wall_ms then
       observed := (depth, wall_ms) :: !observed
@@ -1468,12 +1510,12 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
     probes_ended := probe :: !probes_ended;
     probe
   in
-  (* [singles] is the calibration's window of synchronized single launches, kept rather than reduced
-     to its minimum: they are depth-1 batches, sampled under the timed loop's own stopping rule, so
-     when the depth settles at 1 they are the timed window's first samples (below). *)
-  let depth, estimated_batch_wall_ms, singles, (settle, bounded_from, fallback_from, rescue) =
+  (* [cal_singles] is the calibration's window of synchronized single launches, kept rather than
+     reduced to its minimum: they are depth-1 batches, sampled under the timed loop's own stopping
+     rule, so when the depth settles at 1 they are the timed window's first samples (below). *)
+  let cal =
     match timing with
-    | Isolated -> (1, None, [], (Isolated_objective, None, None, None))
+    | Isolated -> unadjusted_calibration ~singles:[] ~settle:Isolated_objective 1
     | Queued ->
         let singles =
           sample_window ~repeats:queue_calibration_runs
@@ -1486,326 +1528,315 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
         in
         let single_estimate = window_result singles in
         observe ~depth:1 single_estimate.ms;
-        let depth, estimated_batch_wall_ms, settled =
-          if queue_depth_cap <> max_queue_depth then
-            (* The affine refinement repairs the CUDA/HIP dispatch-scale defect in gh-ocannl-892.
-               Preserve the historical single-estimate policy on cc and Metal: Metal's measured
-               depth is already below the old cap, while extra probes and a deeper timed queue on cc
-               multiplied the repository's CPU autotune-suite wall past its CI ceiling. *)
-            ( queued_batch_depth_with_cap ~max_depth:queue_depth_cap single_estimate,
-              None,
-              (Single_estimate, None, None, None) )
-          else if Float.(single_estimate.ms >= slow_singles_ratio *. queued_batch_ms) then
-            (* gh-ocannl-1627: singles this far over the target settle at depth 1 whatever a depth-2
-               probe reads, short of a fixed synchronization term of at least the target
-               ({!slow_singles_ratio}); their window is the reading, as at every depth-1 settle. *)
-            (1, Some single_estimate.ms, (Singles_far_over_target, None, None, None))
-          else if prior_depth_agrees ~prior_depth single_estimate then
-            (* gh-ocannl-1697: the caller's settled depth, which the singles agree with
-               ({!prior_depth_agrees}), taken without the probes. At depth 1 the singles are the
-               reading, as at every depth-1 settle; deeper, the window below is a fresh one at that
-               depth, and the per-launch estimate is the singles'. *)
-            let depth = Int.min queue_depth_cap (Option.value_exn prior_depth) in
-            (depth, Some (single_estimate.ms *. Float.of_int depth), (Prior_depth, None, None, None))
-          else
-            let provisional_depth =
-              queued_batch_depth_with_cap ~max_depth:queue_depth_cap single_estimate
-            in
-            let keep_depth2_base = provisional_depth > 1 in
-            (* Depth 1 is probed at depth 2 before it is retained: a genuinely slow routine's affine
-               pair confirms depth 1, while an inflated synchronized-single window enters the same
-               retry path as every other suspect target crossing. *)
-            let probe_depth = Int.max 2 provisional_depth in
-            (* A synchronized single dispatch includes the round trip queueing is meant to amortize,
-               so its estimate safely seeds a probe but is not the batch's steady-state per-launch
-               cost. On HIP's STREAM kernels it selected 105--209 launches whose actual batch wall
-               was only 1.3--2.6 ms. Measure that provisional queue and split its wall into fixed
-               synchronization and marginal launch costs; their affine model selects the depth whose
-               whole batch reaches the target even when the provisional depth is shallow. Budget the
-               probe on batch wall rather than per-launch time: it is calibration, not a candidate
-               measurement, and need not spend 64 whole batches to learn the scale. *)
-            let probe = probe_batch ~role:Provisional_probe probe_depth in
-            let depth, estimated_batch_wall_ms =
-              (* [probe_depth] is at least 2, so this is the affine pair of the synchronized singles
-                 (depth 1) and the probe, recorded. *)
-              refine ~keep_depth2_base:false ~base_depth:1 ~base_ms:single_estimate.ms ~probe_depth
-                ~probe_ms:probe.min_ms
-            in
-            let confirm_interpolated depth ~upper_depth ~upper_ms =
-              if probe_budget_spent () then (depth, Float.nan, Budget_exhausted)
+        if queue_depth_cap <> max_queue_depth then
+          (* The affine refinement repairs the CUDA/HIP dispatch-scale defect in gh-ocannl-892.
+             Preserve the historical single-estimate policy on cc and Metal: Metal's measured depth
+             is already below the old cap, while extra probes and a deeper timed queue on cc
+             multiplied the repository's CPU autotune-suite wall past its CI ceiling. *)
+          unadjusted_calibration ~singles ~settle:Single_estimate
+            (queued_batch_depth_with_cap ~max_depth:queue_depth_cap single_estimate)
+        else if Float.(single_estimate.ms >= slow_singles_ratio *. queued_batch_ms) then
+          (* gh-ocannl-1627: singles this far over the target settle at depth 1 whatever a depth-2
+             probe reads, short of a fixed synchronization term of at least the target
+             ({!slow_singles_ratio}); their window is the reading, as at every depth-1 settle. *)
+          unadjusted_calibration ~estimated_wall_ms:single_estimate.ms ~singles
+            ~settle:Singles_far_over_target 1
+        else if prior_depth_agrees ~prior_depth single_estimate then
+          (* gh-ocannl-1697: the caller's settled depth, which the singles agree with
+             ({!prior_depth_agrees}), taken without the probes. At depth 1 the singles are the
+             reading, as at every depth-1 settle; deeper, the window below is a fresh one at that
+             depth, and the per-launch estimate is the singles'. *)
+          let depth = Int.min queue_depth_cap (Option.value_exn prior_depth) in
+          unadjusted_calibration
+            ~estimated_wall_ms:(single_estimate.ms *. Float.of_int depth)
+            ~singles ~settle:Prior_depth depth
+        else
+          let provisional_depth =
+            queued_batch_depth_with_cap ~max_depth:queue_depth_cap single_estimate
+          in
+          let keep_depth2_base = provisional_depth > 1 in
+          (* Depth 1 is probed at depth 2 before it is retained: a genuinely slow routine's affine
+             pair confirms depth 1, while an inflated synchronized-single window enters the same
+             retry path as every other suspect target crossing. *)
+          let probe_depth = Int.max 2 provisional_depth in
+          (* A synchronized single dispatch includes the round trip queueing is meant to amortize,
+             so its estimate safely seeds a probe but is not the batch's steady-state per-launch
+             cost. On HIP's STREAM kernels it selected 105--209 launches whose actual batch wall was
+             only 1.3--2.6 ms. Measure that provisional queue and split its wall into fixed
+             synchronization and marginal launch costs; their affine model selects the depth whose
+             whole batch reaches the target even when the provisional depth is shallow. Budget the
+             probe on batch wall rather than per-launch time: it is calibration, not a candidate
+             measurement, and need not spend 64 whole batches to learn the scale. *)
+          let probe = probe_batch ~role:Provisional_probe probe_depth in
+          let depth, estimated_batch_wall_ms =
+            (* [probe_depth] is at least 2, so this is the affine pair of the synchronized singles
+               (depth 1) and the probe, recorded. *)
+            refine ~keep_depth2_base:false ~base_depth:1 ~base_ms:single_estimate.ms ~probe_depth
+              ~probe_ms:probe.min_ms
+          in
+          let confirm_interpolated depth ~upper_depth ~upper_ms =
+            if probe_budget_spent () then (depth, Float.nan, Budget_exhausted)
+            else
+              let measured = probe_batch ~role:Crossing_probe depth in
+              let confirmed_depth, confirmed_wall_ms =
+                refine ~keep_depth2_base ~base_depth:depth ~base_ms:measured.min_ms
+                  ~probe_depth:upper_depth ~probe_ms:upper_ms
+              in
+              if confirmed_depth = depth then (depth, measured.min_ms, Measured_batch)
+              else if Float.is_finite confirmed_wall_ms && confirmed_depth > upper_depth then
+                (* A resolved fit can project past the upper batch: a fixed-dominated pair targets a
+                   batch of marginal work, far deeper than either point (Codex P1, round 2 on PR
+                   #847). That depth is unmeasured and beyond every measured one, where a queue cost
+                   may jump, and nothing would check it -- neither the wall budget nor the fallback.
+                   Stay with the measured upper batch instead. *)
+                (upper_depth, upper_ms, Measured_batch)
+              else if Float.is_finite confirmed_wall_ms then
+                (confirmed_depth, confirmed_wall_ms, Affine_projection)
+              else if
+                Float.(
+                  upper_ms >= queued_batch_ms
+                  && upper_ms < contention_ratio *. queued_batch_ms
+                  && upper_ms >= measured.min_ms)
+                && Option.exists !last_fit ~f:(fun f -> Poly.equal f.verdict Fit_negative_fixed)
+                && Float.(
+                     upper_ms /. Float.of_int upper_depth
+                     <= contention_ratio *. (measured.min_ms /. Float.of_int depth))
+              then
+                (* A mild boost-clock step between two nearby depths can make [fixed_ms] exceed
+                   [fixed_fit_noise_fraction] ([Fit_negative_fixed]). Because the slope is strictly
+                   superlinear and within [contention_ratio] per launch, the upper target-sized
+                   batch is not fixed-overhead dominated (gh-ocannl-2376). *)
+                if Float.(measured.min_ms >= queued_batch_ms) then
+                  (depth, measured.min_ms, Measured_batch)
+                else (upper_depth, upper_ms, Measured_batch)
+              else if Float.(upper_ms >= queued_batch_ms && upper_ms >= measured.min_ms) then
+                (queue_depth_cap, Float.nan, Cap_unresolved)
               else
-                let measured = probe_batch ~role:Crossing_probe depth in
-                let confirmed_depth, confirmed_wall_ms =
-                  refine ~keep_depth2_base ~base_depth:depth ~base_ms:measured.min_ms
-                    ~probe_depth:upper_depth ~probe_ms:upper_ms
+                let depth, wall_ms =
+                  depth_from_batch_wall_with_cap ~max_depth:queue_depth_cap ~depth:upper_depth
+                    ~wall_ms:upper_ms
                 in
-                if confirmed_depth = depth then (depth, measured.min_ms, Measured_batch)
-                else if Float.is_finite confirmed_wall_ms && confirmed_depth > upper_depth then
-                  (* A resolved fit can project past the upper batch: a fixed-dominated pair targets
-                     a batch of marginal work, far deeper than either point (Codex P1, round 2 on PR
-                     #847). That depth is unmeasured and beyond every measured one, where a queue
-                     cost may jump, and nothing would check it -- neither the wall budget nor the
-                     fallback. Stay with the measured upper batch instead. *)
-                  (upper_depth, upper_ms, Measured_batch)
-                else if Float.is_finite confirmed_wall_ms then
-                  (confirmed_depth, confirmed_wall_ms, Affine_projection)
+                (depth, wall_ms, Wall_scaled)
+          in
+          (* A resolved pair whose target crossing is shallower than the batch it was measured
+             against (gh-ocannl-1098): sample the crossing and fit it against the shallowest
+             measured batch above it, exactly as an interpolation inside a bracket is checked. Depth
+             1 needs no probe -- the synchronized singles are its measurement. *)
+          let settle_shallower depth ~upper_depth ~upper_ms =
+            if depth = 1 then (1, single_estimate.ms, Measured_batch)
+            else confirm_interpolated depth ~upper_depth ~upper_ms
+          in
+          let rec confirm_or_scale ?(retry_stall = true) ~base_resolved depth wall_ms =
+            if depth = queue_depth_cap then
+              (* The cap itself cannot provide a depth-separated confirmation. Its directly measured
+                 wall is still the best scale evidence; repeating the same depth only spends another
+                 queue and can replace that observation with [nan] on noise. *)
+              (depth, wall_ms, Cap_measured)
+            else if probe_budget_spent () then (depth, Float.nan, Budget_exhausted)
+            else
+              let confirmation_depth = Int.min queue_depth_cap (depth + Int.max 1 (depth / 4)) in
+              let confirmation =
+                probe_batch
+                  ~role:(if retry_stall then Confirmation_probe else Stall_retry_probe)
+                  confirmation_depth
+              in
+              let confirmed_depth, confirmed_wall_ms =
+                refine ~keep_depth2_base ~base_depth:depth ~base_ms:wall_ms
+                  ~probe_depth:confirmation_depth ~probe_ms:confirmation.min_ms
+              in
+              if confirmed_depth = depth then (depth, wall_ms, Measured_batch)
+              else if confirmed_depth < depth && Float.is_finite confirmed_wall_ms then
+                settle_shallower confirmed_depth ~upper_depth:depth ~upper_ms:wall_ms
+              else if
+                Float.is_nan confirmed_wall_ms
+                && Float.(confirmation.min_ms >= queued_batch_ms && confirmation.min_ms >= wall_ms)
+              then
+                if retry_stall && Float.(confirmation.min_ms > wall_ms * contention_ratio) then
+                  (* This confirmation is itself a contention outlier against the supported
+                     target-sized base. Retry the same depth once: jumping straight to the cap would
+                     inflate the timed batch and its 2x refusal threshold precisely when calibration
+                     observed the stall that rule is meant to reject. *)
+                  confirm_or_scale ~retry_stall:false ~base_resolved depth wall_ms
                 else if
-                  Float.(
-                    upper_ms >= queued_batch_ms
-                    && upper_ms < contention_ratio *. queued_batch_ms
-                    && upper_ms >= measured.min_ms)
-                  && Option.exists !last_fit ~f:(fun f -> Poly.equal f.verdict Fit_negative_fixed)
+                  base_resolved
                   && Float.(
-                       upper_ms /. Float.of_int upper_depth
-                       <= contention_ratio *. (measured.min_ms /. Float.of_int depth))
+                       wall_ms < contention_ratio *. queued_batch_ms
+                       && confirmation.min_ms <= wall_ms *. contention_ratio)
+                  && Option.exists !last_fit ~f:(fun f -> Poly.equal f.verdict Fit_negative_fixed)
                 then
-                  (* A mild boost-clock step between two nearby depths can make [fixed_ms] exceed
-                     [fixed_fit_noise_fraction] ([Fit_negative_fixed]). Because the slope is
-                     strictly superlinear and within [contention_ratio] per launch, the upper
-                     target-sized batch is not fixed-overhead dominated (gh-ocannl-2376). *)
-                  if Float.(measured.min_ms >= queued_batch_ms) then
-                    (depth, measured.min_ms, Measured_batch)
-                  else (upper_depth, upper_ms, Measured_batch)
-                else if Float.(upper_ms >= queued_batch_ms && upper_ms >= measured.min_ms) then
+                  (* A +25% confirmation step amplifies a 4-15% per-launch boost-clock settle by
+                     5-6x into a negative fitted intercept ([Fit_negative_fixed]). Because the slope
+                     is strictly superlinear and [confirmation.min_ms] stays within
+                     [contention_ratio] of [wall_ms], the confirmation rules out fixed-overhead
+                     dominance on the already-resolved target-sized base rather than indicating an
+                     unresolved queue cliff (gh-ocannl-2376). *)
+                  (depth, wall_ms, Measured_batch)
+                else (queue_depth_cap, Float.nan, Cap_unresolved)
+              else
+                let depth, wall_ms =
+                  depth_from_batch_wall_with_cap ~max_depth:queue_depth_cap
+                    ~depth:confirmation_depth ~wall_ms:confirmation.min_ms
+                in
+                (depth, wall_ms, Wall_scaled)
+          in
+          let rec validate_depth probes_left base_depth base_ms depth estimated_wall_ms =
+            if depth = queue_depth_cap && !deepest_probed = queue_depth_cap then
+              (depth, estimated_wall_ms, Cap_measured)
+            else if probe_budget_spent () then (depth, Float.nan, Budget_exhausted)
+            else
+              (* A fit wanting the cap is not evidence at the cap (gh-ocannl-1144). Walk there
+                 through measured doublings while validation probes remain, including when the
+                 provisional pair already projects to the cap. Each probe spends the same wall and
+                 count budgets as every other validation. *)
+              let depth =
+                if depth = queue_depth_cap then (
+                  Int.incr cap_directed_probes;
+                  Int.min queue_depth_cap (queue_depth_projection_factor * !deepest_probed))
+                else depth
+              in
+              let validation = probe_batch ~role:Validation_probe depth in
+              let next_depth, next_wall_ms =
+                refine ~keep_depth2_base ~base_depth ~base_ms ~probe_depth:depth
+                  ~probe_ms:validation.min_ms
+              in
+              if next_depth = base_depth then
+                (* A valid pair can confirm its earlier, already-target-sized observation. Stop
+                   there: probing that shallower depth again would reverse the refinement order and
+                   can oscillate until unrelated noise forces the cap. *)
+                (base_depth, base_ms, Measured_batch)
+              else if Float.(base_ms < queued_batch_ms && validation.min_ms >= queued_batch_ms) then
+                if next_depth < depth then
+                  (* The measured pair brackets the target. Interpolate inside that bracket before
+                     confirming: retaining an overshooting validation would turn a well-resolved 10
+                     ms target into a 20 ms batch and blunt the 2x rule. *)
+                  if probes_left <= 1 then
+                    confirm_interpolated next_depth ~upper_depth:depth ~upper_ms:validation.min_ms
+                  else validate_depth (probes_left - 1) base_depth base_ms next_depth next_wall_ms
+                else
+                  confirm_or_scale ~base_resolved:(Float.is_finite next_wall_ms) depth
+                    validation.min_ms
+              else if next_depth < depth && Float.is_finite next_wall_ms then
+                (* Past the bracket, so the base is itself over the target and the resolved pair
+                   puts the crossing below the validation, possibly below the base too. Probing it
+                   against the deeper point would reverse the pair's order and read as unresolved,
+                   doubling back up (gh-ocannl-1098). *)
+                if next_depth < base_depth then
+                  settle_shallower next_depth ~upper_depth:base_depth ~upper_ms:base_ms
+                else settle_shallower next_depth ~upper_depth:depth ~upper_ms:validation.min_ms
+              else if next_depth = queue_depth_cap && depth < queue_depth_cap && probes_left > 1
+              then validate_depth (probes_left - 1) depth validation.min_ms next_depth next_wall_ms
+              else if next_depth = queue_depth_cap then
+                if
+                  Float.is_nan next_wall_ms
+                  && Float.(validation.min_ms >= queued_batch_ms && validation.min_ms >= base_ms)
+                then (queue_depth_cap, Float.nan, Cap_unresolved)
+                else if Float.is_nan next_wall_ms then
+                  let depth, wall_ms =
+                    depth_from_batch_wall_with_cap ~max_depth:queue_depth_cap ~depth
+                      ~wall_ms:validation.min_ms
+                  in
+                  (depth, wall_ms, Wall_scaled)
+                else (next_depth, next_wall_ms, Affine_projection)
+              else if probes_left <= 1 && Float.is_nan next_wall_ms then
+                (* Do not fall back to the earlier target crossing: it may be the inflated window
+                   this validation was meant to expose. Scale from the deepest measured batch when
+                   it is non-monotone; a monotone, fixed-dominated pair still binds at the cap. *)
+                if Float.(validation.min_ms >= queued_batch_ms && validation.min_ms >= base_ms) then
                   (queue_depth_cap, Float.nan, Cap_unresolved)
                 else
                   let depth, wall_ms =
-                    depth_from_batch_wall_with_cap ~max_depth:queue_depth_cap ~depth:upper_depth
-                      ~wall_ms:upper_ms
+                    depth_from_batch_wall_with_cap ~max_depth:queue_depth_cap ~depth
+                      ~wall_ms:validation.min_ms
                   in
                   (depth, wall_ms, Wall_scaled)
-            in
-            (* A resolved pair whose target crossing is shallower than the batch it was measured
-               against (gh-ocannl-1098): sample the crossing and fit it against the shallowest
-               measured batch above it, exactly as an interpolation inside a bracket is checked.
-               Depth 1 needs no probe -- the synchronized singles are its measurement. *)
-            let settle_shallower depth ~upper_depth ~upper_ms =
-              if depth = 1 then (1, single_estimate.ms, Measured_batch)
-              else confirm_interpolated depth ~upper_depth ~upper_ms
-            in
-            let rec confirm_or_scale ?(retry_stall = true) ~base_resolved depth wall_ms =
-              if depth = queue_depth_cap then
-                (* The cap itself cannot provide a depth-separated confirmation. Its directly
-                   measured wall is still the best scale evidence; repeating the same depth only
-                   spends another queue and can replace that observation with [nan] on noise. *)
-                (depth, wall_ms, Cap_measured)
-              else if probe_budget_spent () then (depth, Float.nan, Budget_exhausted)
-              else
-                let confirmation_depth = Int.min queue_depth_cap (depth + Int.max 1 (depth / 4)) in
-                let confirmation =
-                  probe_batch
-                    ~role:(if retry_stall then Confirmation_probe else Stall_retry_probe)
-                    confirmation_depth
-                in
-                let confirmed_depth, confirmed_wall_ms =
-                  refine ~keep_depth2_base ~base_depth:depth ~base_ms:wall_ms
-                    ~probe_depth:confirmation_depth ~probe_ms:confirmation.min_ms
-                in
-                if confirmed_depth = depth then (depth, wall_ms, Measured_batch)
-                else if confirmed_depth < depth && Float.is_finite confirmed_wall_ms then
-                  settle_shallower confirmed_depth ~upper_depth:depth ~upper_ms:wall_ms
-                else if
-                  Float.is_nan confirmed_wall_ms
-                  && Float.(
-                       confirmation.min_ms >= queued_batch_ms && confirmation.min_ms >= wall_ms)
-                then
-                  if retry_stall && Float.(confirmation.min_ms > wall_ms * contention_ratio) then
-                    (* This confirmation is itself a contention outlier against the supported
-                       target-sized base. Retry the same depth once: jumping straight to the cap
-                       would inflate the timed batch and its 2x refusal threshold precisely when
-                       calibration observed the stall that rule is meant to reject. *)
-                    confirm_or_scale ~retry_stall:false ~base_resolved depth wall_ms
-                  else if
-                    base_resolved
-                    && Float.(
-                         wall_ms < contention_ratio *. queued_batch_ms
-                         && confirmation.min_ms <= wall_ms *. contention_ratio)
-                    && Option.exists !last_fit ~f:(fun f -> Poly.equal f.verdict Fit_negative_fixed)
-                  then
-                    (* A +25% confirmation step amplifies a 4-15% per-launch boost-clock settle by
-                       5-6x into a negative fitted intercept ([Fit_negative_fixed]). Because the
-                       slope is strictly superlinear and [confirmation.min_ms] stays within
-                       [contention_ratio] of [wall_ms], the confirmation rules out fixed-overhead
-                       dominance on the already-resolved target-sized base rather than indicating an
-                       unresolved queue cliff (gh-ocannl-2376). *)
-                    (depth, wall_ms, Measured_batch)
-                  else (queue_depth_cap, Float.nan, Cap_unresolved)
-                else
-                  let depth, wall_ms =
-                    depth_from_batch_wall_with_cap ~max_depth:queue_depth_cap
-                      ~depth:confirmation_depth ~wall_ms:confirmation.min_ms
-                  in
-                  (depth, wall_ms, Wall_scaled)
-            in
-            let rec validate_depth probes_left base_depth base_ms depth estimated_wall_ms =
-              if depth = queue_depth_cap && !deepest_probed = queue_depth_cap then
-                (depth, estimated_wall_ms, Cap_measured)
-              else if probe_budget_spent () then (depth, Float.nan, Budget_exhausted)
-              else
-                (* A fit wanting the cap is not evidence at the cap (gh-ocannl-1144). Walk there
-                   through measured doublings while validation probes remain, including when the
-                   provisional pair already projects to the cap. Each probe spends the same wall and
-                   count budgets as every other validation. *)
-                let depth =
-                  if depth = queue_depth_cap then (
-                    Int.incr cap_directed_probes;
-                    Int.min queue_depth_cap (queue_depth_projection_factor * !deepest_probed))
-                  else depth
-                in
-                let validation = probe_batch ~role:Validation_probe depth in
-                let next_depth, next_wall_ms =
-                  refine ~keep_depth2_base ~base_depth ~base_ms ~probe_depth:depth
-                    ~probe_ms:validation.min_ms
-                in
-                if next_depth = base_depth then
-                  (* A valid pair can confirm its earlier, already-target-sized observation. Stop
-                     there: probing that shallower depth again would reverse the refinement order
-                     and can oscillate until unrelated noise forces the cap. *)
-                  (base_depth, base_ms, Measured_batch)
-                else if Float.(base_ms < queued_batch_ms && validation.min_ms >= queued_batch_ms)
-                then
-                  if next_depth < depth then
-                    (* The measured pair brackets the target. Interpolate inside that bracket before
-                       confirming: retaining an overshooting validation would turn a well-resolved
-                       10 ms target into a 20 ms batch and blunt the 2x rule. *)
-                    if probes_left <= 1 then
-                      confirm_interpolated next_depth ~upper_depth:depth ~upper_ms:validation.min_ms
-                    else validate_depth (probes_left - 1) base_depth base_ms next_depth next_wall_ms
-                  else
-                    confirm_or_scale ~base_resolved:(Float.is_finite next_wall_ms) depth
-                      validation.min_ms
-                else if next_depth < depth && Float.is_finite next_wall_ms then
-                  (* Past the bracket, so the base is itself over the target and the resolved pair
-                     puts the crossing below the validation, possibly below the base too. Probing it
-                     against the deeper point would reverse the pair's order and read as unresolved,
-                     doubling back up (gh-ocannl-1098). *)
-                  if next_depth < base_depth then
-                    settle_shallower next_depth ~upper_depth:base_depth ~upper_ms:base_ms
-                  else settle_shallower next_depth ~upper_depth:depth ~upper_ms:validation.min_ms
-                else if next_depth = queue_depth_cap && depth < queue_depth_cap && probes_left > 1
-                then
-                  validate_depth (probes_left - 1) depth validation.min_ms next_depth next_wall_ms
-                else if next_depth = queue_depth_cap then
+              else if probes_left <= 1 then
+                (* Keep the latest supported affine projection after the bounded validation loop.
+                   Jumping to the cap here would turn a noisy near-target probe into a 20--30 ms
+                   batch whose 2x contention threshold no longer catches the fixed host stall this
+                   policy exists to detect. *)
+                (next_depth, next_wall_ms, Affine_projection)
+              else validate_depth (probes_left - 1) depth validation.min_ms next_depth next_wall_ms
+          in
+          let depth, estimated_batch_wall_ms, settle =
+            if provisional_depth = 1 && depth = 1 then (1, single_estimate.ms, Singles_reach_target)
+            else if Float.(probe.min_ms >= queued_batch_ms) && depth < probe_depth then
+              validate_depth max_depth_validation_probes 1 single_estimate.ms depth
+                estimated_batch_wall_ms
+            else if depth = probe_depth && Float.(probe.min_ms >= queued_batch_ms) then
+              confirm_or_scale
+                ~base_resolved:(Float.is_finite estimated_batch_wall_ms)
+                probe_depth probe.min_ms
+            else
+              validate_depth max_depth_validation_probes probe_depth probe.min_ms depth
+                estimated_batch_wall_ms
+          in
+          (* Every exit above, bounded at once rather than branch by branch (gh-ocannl-1100): no
+             settle goes past [queue_depth_projection_factor] times the deepest probe. The wall
+             estimate keeps its per-launch share; an unresolved one stays unresolved, for the
+             stricter fallback below. *)
+          let bounded_from = depth in
+          let depth, estimated_batch_wall_ms =
+            let bound = queue_depth_projection_factor * !deepest_probed in
+            if depth <= bound then (depth, estimated_batch_wall_ms)
+            else (
+              logf
+                "queued batch depth %d projected past the deepest calibration probe (%d): settled \
+                 at %d"
+                depth !deepest_probed bound;
+              (bound, estimated_batch_wall_ms *. Float.of_int bound /. Float.of_int depth))
+          in
+          (* An unresolved outcome is the only one whose depth no measured wall or fit supports;
+             every resolved one carries its own wall estimate. *)
+          let fallback_from = depth in
+          let depth =
+            if Float.is_nan estimated_batch_wall_ms then
+              wall_bounded_fallback_depth ~observed:!observed depth
+            else depth
+          in
+          (* What the two bounds changed, for the trace: the depth each started from, when it
+             moved. *)
+          let bounded_from = Option.some_if (fallback_from < bounded_from) bounded_from
+          and fallback_from = Option.some_if (depth < fallback_from) fallback_from in
+          (* When the single launch owed a batch, a depth-1 settle would rank the isolated objective
+             (Codex P1, round 3 on PR #846). A resolved fit can contradict the singles just as an
+             unresolved fallback can. Before refusing, the rescue tries a shallower batch where a
+             kernel with a queue threshold may still be timed and cached. A missed rescue can still
+             use a batch measured within the target before a fit projected to depth 1. Prefer the
+             rescue's fresh measurement at the reduced scale after such a fit. If calibration still
+             has no batch, [unbatched] names what was measured: host load stalling every probe can
+             look like a genuine queue threshold. *)
+          let depth, estimated_batch_wall_ms, rescue =
+            if depth = 1 && provisional_depth > 1 then
+              match rescue_depth ~observed:!observed with
+              | None -> (depth, estimated_batch_wall_ms, None)
+              | Some rescue -> (
+                  (* The reserved rescue probe still has to measure a batch within the original
+                     target. The projection only selects the depth to try. *)
+                  let measured = probe_batch ~role:Rescue_probe rescue in
+                  let probed = Some (rescue, measured.min_ms) in
                   if
-                    Float.is_nan next_wall_ms
-                    && Float.(validation.min_ms >= queued_batch_ms && validation.min_ms >= base_ms)
-                  then (queue_depth_cap, Float.nan, Cap_unresolved)
-                  else if Float.is_nan next_wall_ms then
-                    let depth, wall_ms =
-                      depth_from_batch_wall_with_cap ~max_depth:queue_depth_cap ~depth
-                        ~wall_ms:validation.min_ms
-                    in
-                    (depth, wall_ms, Wall_scaled)
-                  else (next_depth, next_wall_ms, Affine_projection)
-                else if probes_left <= 1 && Float.is_nan next_wall_ms then
-                  (* Do not fall back to the earlier target crossing: it may be the inflated window
-                     this validation was meant to expose. Scale from the deepest measured batch when
-                     it is non-monotone; a monotone, fixed-dominated pair still binds at the cap. *)
-                  if Float.(validation.min_ms >= queued_batch_ms && validation.min_ms >= base_ms)
-                  then (queue_depth_cap, Float.nan, Cap_unresolved)
+                    Float.is_finite measured.min_ms && Float.is_positive measured.min_ms
+                    && Float.(measured.min_ms <= queued_batch_ms)
+                  then (rescue, measured.min_ms, probed)
                   else
-                    let depth, wall_ms =
-                      depth_from_batch_wall_with_cap ~max_depth:queue_depth_cap ~depth
-                        ~wall_ms:validation.min_ms
-                    in
-                    (depth, wall_ms, Wall_scaled)
-                else if probes_left <= 1 then
-                  (* Keep the latest supported affine projection after the bounded validation loop.
-                     Jumping to the cap here would turn a noisy near-target probe into a 20--30 ms
-                     batch whose 2x contention threshold no longer catches the fixed host stall this
-                     policy exists to detect. *)
-                  (next_depth, next_wall_ms, Affine_projection)
-                else
-                  validate_depth (probes_left - 1) depth validation.min_ms next_depth next_wall_ms
-            in
-            let depth, estimated_batch_wall_ms, settle =
-              if provisional_depth = 1 && depth = 1 then
-                (1, single_estimate.ms, Singles_reach_target)
-              else if Float.(probe.min_ms >= queued_batch_ms) && depth < probe_depth then
-                validate_depth max_depth_validation_probes 1 single_estimate.ms depth
-                  estimated_batch_wall_ms
-              else if depth = probe_depth && Float.(probe.min_ms >= queued_batch_ms) then
-                confirm_or_scale
-                  ~base_resolved:(Float.is_finite estimated_batch_wall_ms)
-                  probe_depth probe.min_ms
-              else
-                validate_depth max_depth_validation_probes probe_depth probe.min_ms depth
-                  estimated_batch_wall_ms
-            in
-            (* Every exit above, bounded at once rather than branch by branch (gh-ocannl-1100): no
-               settle goes past [queue_depth_projection_factor] times the deepest probe. The wall
-               estimate keeps its per-launch share; an unresolved one stays unresolved, for the
-               stricter fallback below. *)
-            let bounded_from = depth in
-            let depth, estimated_batch_wall_ms =
-              let bound = queue_depth_projection_factor * !deepest_probed in
-              if depth <= bound then (depth, estimated_batch_wall_ms)
-              else (
-                logf
-                  "queued batch depth %d projected past the deepest calibration probe (%d): \
-                   settled at %d"
-                  depth !deepest_probed bound;
-                (bound, estimated_batch_wall_ms *. Float.of_int bound /. Float.of_int depth))
-            in
-            (* An unresolved outcome is the only one whose depth no measured wall or fit supports;
-               every resolved one carries its own wall estimate. *)
-            let fallback_from = depth in
-            let depth =
-              if Float.is_nan estimated_batch_wall_ms then
-                wall_bounded_fallback_depth ~observed:!observed depth
-              else depth
-            in
-            (* What the two bounds changed, for the trace: the depth each started from, when it
-               moved. *)
-            let bounded_from = Option.some_if (fallback_from < bounded_from) bounded_from
-            and fallback_from = Option.some_if (depth < fallback_from) fallback_from in
-            (* When the single launch owed a batch, a depth-1 settle would rank the isolated
-               objective (Codex P1, round 3 on PR #846). A resolved fit can contradict the singles
-               just as an unresolved fallback can. Before refusing, the rescue tries a shallower
-               batch where a kernel with a queue threshold may still be timed and cached. A missed
-               rescue can still use a batch measured within the target before a fit projected to
-               depth 1. Prefer the rescue's fresh measurement at the reduced scale after such a fit.
-               If calibration still has no batch, [unbatched] names what was measured: host load
-               stalling every probe can look like a genuine queue threshold. *)
-            let depth, estimated_batch_wall_ms, rescue =
-              if depth = 1 && provisional_depth > 1 then
-                match rescue_depth ~observed:!observed with
-                | None -> (depth, estimated_batch_wall_ms, None)
-                | Some rescue -> (
-                    (* The reserved rescue probe still has to measure a batch within the original
-                       target. The projection only selects the depth to try. *)
-                    let measured = probe_batch ~role:Rescue_probe rescue in
-                    let probed = Some (rescue, measured.min_ms) in
-                    if
-                      Float.is_finite measured.min_ms && Float.is_positive measured.min_ms
-                      && Float.(measured.min_ms <= queued_batch_ms)
-                    then (rescue, measured.min_ms, probed)
-                    else
-                      match deepest_batch_within_target ~observed:!observed with
-                      | Some (depth, wall_ms) -> (depth, wall_ms, probed)
-                      | None -> (depth, estimated_batch_wall_ms, probed))
-              else (depth, estimated_batch_wall_ms, None)
-            in
-            if depth = 1 && provisional_depth > 1 then no_supported_batch := true;
-            (depth, Some estimated_batch_wall_ms, (settle, bounded_from, fallback_from, rescue))
-        in
-        (depth, estimated_batch_wall_ms, singles, settled)
+                    match deepest_batch_within_target ~observed:!observed with
+                    | Some (depth, wall_ms) -> (depth, wall_ms, probed)
+                    | None -> (depth, estimated_batch_wall_ms, probed))
+            else (depth, estimated_batch_wall_ms, None)
+          in
+          {
+            cal_depth = depth;
+            cal_estimated_wall_ms = Some estimated_batch_wall_ms;
+            cal_singles = singles;
+            cal_settle = settle;
+            cal_bounded_from = bounded_from;
+            cal_fallback_from = fallback_from;
+            cal_rescue = rescue;
+            cal_no_supported_batch = depth = 1 && provisional_depth > 1;
+          }
   in
-  Option.iter estimated_batch_wall_ms ~f:(fun estimated_wall_ms ->
-      if depth = queue_depth_cap then
-        if Float.is_finite estimated_wall_ms && Float.is_positive estimated_wall_ms then (
-          if Float.(estimated_wall_ms < queued_batch_ms) then
-            logf
-              "queued batch capped at depth %d: estimated wall %.4f ms, %.4f ms short of the %.1f \
-               ms target"
-              depth estimated_wall_ms
-              (queued_batch_ms -. estimated_wall_ms)
-              queued_batch_ms)
-        else
-          logf
-            "queued batch capped at depth %d: batch wall estimate is unresolved, so the shortfall \
-             from the %.1f ms target cannot be quantified"
-            depth queued_batch_ms);
+  log_capped_depth_shortfall ~queue_depth_cap cal;
+  let depth = cal.cal_depth in
   let setup_ms = Mtime.Span.to_float_ns (Mtime_clock.count started) /. 1e6
   and decided = Mtime_clock.counter () in
   (* The calibration's own contention verdict is not consulted (gh-ocannl-888): it judged single
@@ -1855,7 +1886,7 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
         spread = result.spread;
       } )
   in
-  let reused = if depth = 1 then singles else [] in
+  let reused = if depth = 1 then cal.cal_singles else [] in
   if List.is_empty reused then load_before := read_load ();
   let ((first, discarded) as window) = time_window reused in
   let retried =
@@ -1875,7 +1906,7 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
     else (window, None)
   in
   let result =
-    if !no_supported_batch then (
+    if cal.cal_no_supported_batch then (
       logf
         "queued timing refused: every batched calibration probe read over the %.1f ms target, so \
          only an isolated depth-1 reading was left"
@@ -1953,13 +1984,13 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
       depth;
       cap = queue_depth_cap;
       target_ms = queued_batch_ms;
-      estimated_wall_ms = estimated_batch_wall_ms;
-      settle;
+      estimated_wall_ms = cal.cal_estimated_wall_ms;
+      settle = cal.cal_settle;
       fit = !last_fit;
       cap_directed_probes = !cap_directed_probes;
-      bounded_from;
-      fallback_from;
-      rescue;
+      bounded_from = cal.cal_bounded_from;
+      fallback_from = cal.cal_fallback_from;
+      rescue = cal.cal_rescue;
       probes = !probes_started;
       probe_wall_ms = !probe_wall_ms;
       budget_spent = probe_budget_spent ();
@@ -1968,7 +1999,7 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
       host_load;
     }
   in
-  let calibration_singles = List.length singles in
+  let calibration_singles = List.length cal.cal_singles in
   let calibration_probes = List.rev !probes_ended in
   let calibration_launches =
     List.fold calibration_probes ~init:calibration_singles ~f:(fun total (pr : calibration_probe) ->
