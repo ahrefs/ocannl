@@ -434,8 +434,6 @@ let session_error_printer = function
         [@message_only "the exception printer's message"])
   | _ -> None
 
-let () = Stdlib.Printexc.register_printer session_error_printer
-
 let discarded_message (tn : Tn.t) provenance =
   [%string
     "tensor node %{Tn.debug_name tn} was discarded by the rewind after %{provenance}; re-run its \
@@ -1010,6 +1008,7 @@ let default_value_prec = ref initial_default_prec
 
 (* Not session state -- user configuration read when a tensor is built. *)
 let default_grad_prec = ref initial_default_prec
+let () = Stdlib.Printexc.register_printer session_error_printer
 
 (** Raises [Session_error] when [t] (its value or gradient node) was discarded by a rewind. Shared
     with the explicit checkpoints of gh-ocannl-903. *)
@@ -2786,10 +2785,11 @@ let grad_label ~with_id diff =
   assert (String.is_prefix label ~prefix:"grad");
   if with_id then "#" ^ Int.to_string diff.grad.id ^ " " ^ label else label
 
-(* Explicit stages for [to_dag]: [plan_dag] decides elision, embedded flags and display layout
-   (before any context read can force a host initializer's dims), [dag_plan_nodes] lists the nodes
-   the plan will display so [retrieve_all_for_print] reads them in one [Context.to_host_all] batch
-   (gh-ocannl-1737), and [render_dag] renders the plan once. *)
+(* Explicit stages for [to_dag]: [plan_dag] decides elision, embedded flags, display layout (before
+   any context read can force a host initializer's dims), and accumulates the read list during the
+   post-order traversal (even when a parent is subsequently elided, preserving the base recording
+   pass's exact read set); [retrieve_all_for_print] reads all scheduled nodes in one
+   [Context.to_host_all] batch (gh-ocannl-1737); and [render_dag] renders the plan once. *)
 type dag_plan =
   | Elide of { tensor : t }
   | Show of {
@@ -2800,7 +2800,7 @@ type dag_plan =
       children : dag_plan list;
     }
 
-let plan_dag root_t =
+let plan_dag ~with_value ~with_grad root_t =
   let tensors_with_embedded_occurrence = Hash_set.create (module Int) in
   let rec scan_for_embedded { subtensor = t; embedded } =
     if embedded then Hash_set.add tensors_with_embedded_occurrence t.value.id;
@@ -2808,6 +2808,7 @@ let plan_dag root_t =
   in
   scan_for_embedded { subtensor = root_t; embedded = true };
   let visited = Hash_set.create (module Int) in
+  let read_nodes = ref [] in
   let rec plan { subtensor = t; embedded } =
     let children = List.map ~f:plan t.children in
     (* Validate display indices and bases during planning, before any batched read. *)
@@ -2825,20 +2826,13 @@ let plan_dag root_t =
         false)
     in
     if should_elide then Elide { tensor = t }
-    else Show { tensor = t; embedded; indices; labels; children }
+    else (
+      if with_value then read_nodes := t.value :: !read_nodes;
+      if with_grad then Option.iter t.diff ~f:(fun diff -> read_nodes := diff.grad :: !read_nodes);
+      Show { tensor = t; embedded; indices; labels; children })
   in
-  plan { subtensor = root_t; embedded = true }
-
-let dag_plan_nodes ~with_value ~with_grad plan =
-  let rec collect acc = function
-    | Elide _ -> acc
-    | Show { tensor = t; children; _ } ->
-        let acc = List.fold children ~init:acc ~f:collect in
-        let acc = if with_value then t.value :: acc else acc in
-        if with_grad then Option.value_map t.diff ~default:acc ~f:(fun diff -> diff.grad :: acc)
-        else acc
-  in
-  collect [] plan
+  let plan = plan { subtensor = root_t; embedded = true } in
+  (plan, !read_nodes)
 
 let render_dag_payload ~retrieve ?entries_per_axis ~labels ~indices ~prefix tn =
   optional_payload ~retrieve tn
@@ -2889,11 +2883,11 @@ let rec render_dag ?entries_per_axis ~with_shape ~with_id ~with_value ~with_grad
 
 let%debug5_sexp to_dag ?entries_per_axis ?ctx ~with_shape ~with_id ~with_value ~with_grad t =
   check_not_discarded ~what:"Tensor printing" t;
-  let plan = plan_dag t in
+  let plan, read_nodes = plan_dag ~with_value ~with_grad t in
   let retrieve =
     match ctx with
     | None -> retrieve_all_for_print []
-    | Some _ -> retrieve_all_for_print ?ctx (dag_plan_nodes ~with_value ~with_grad plan)
+    | Some _ -> retrieve_all_for_print ?ctx read_nodes
   in
   render_dag ?entries_per_axis ~with_shape ~with_id ~with_value ~with_grad ~retrieve plan
 

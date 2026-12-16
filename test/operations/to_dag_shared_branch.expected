@@ -1,0 +1,2 @@
+before to_printbox: host-backed leaf shape is still open: true
+after to_printbox: shared-branch read forced host-backed leaf dims and closed inference: true

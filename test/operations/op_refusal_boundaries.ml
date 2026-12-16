@@ -8,22 +8,31 @@ open Verdict.Claims
 module Row = Ocannl.Row
 module Tn = Ir.Tnode
 
-let outcome f =
-  match f () with
-  | (_ : 'a) -> Ok ()
-  | exception Row.Shape_error (msg, _) -> Error msg
-  | exception Tensor.Session_error (msg, _) -> Error msg
-  | exception Utils.User_error msg -> Error msg
-  | exception Failure msg -> Error msg
-  | exception exn -> Error (Exn.to_string exn)
+let has_substrings ~substrings msg =
+  (not (List.is_empty substrings))
+  && List.for_all substrings ~f:(fun substring -> String.is_substring msg ~substring)
 
-let refused_with f ~substrings =
-  match outcome f with
-  | Ok () -> false
-  | Error msg ->
-      Stdio.eprintf "(not part of the golden) refused: %s\n%!" msg;
-      (not (List.is_empty substrings))
-      && List.for_all substrings ~f:(fun substring -> String.is_substring msg ~substring)
+let refused_session_error f ~substrings =
+  match f () with
+  | (_ : 'a) -> false
+  | exception Tensor.Session_error (msg, _) ->
+      Stdio.eprintf "(not part of the golden) refused (Session_error): %s\n%!" msg;
+      has_substrings ~substrings msg
+  | exception exn ->
+      Stdio.eprintf "(not part of the golden) unexpected exception (expected Session_error): %s\n%!"
+        (Exn.to_string exn);
+      false
+
+let refused_shape_error f ~substrings =
+  match f () with
+  | (_ : 'a) -> false
+  | exception Row.Shape_error (msg, _) ->
+      Stdio.eprintf "(not part of the golden) refused (Shape_error): %s\n%!" msg;
+      has_substrings ~substrings msg
+  | exception exn ->
+      Stdio.eprintf "(not part of the golden) unexpected exception (expected Shape_error): %s\n%!"
+        (Exn.to_string exn);
+      false
 
 type seen = {
   rows : string;
@@ -70,7 +79,7 @@ let cut1_order_operands_cycle () =
   let next_before = Tensor.get_next_id () in
   let ck = Tensor.checkpoint ~label:"cut1" () in
   p "cut1: forward-fragment dependency cycle raises Session_error"
-    (refused_with
+    (refused_session_error
        (fun () -> NTDSL.O.(a2 + bb2))
        ~substrings:[ "forward-code fragments"; "dependency cycle" ]);
   p "cut1: no node id was minted before the refusal" (Tensor.get_next_id () = next_before);
@@ -98,7 +107,7 @@ let cut2a_op_asn_refusal () =
   in
   let no_grad ~t:_ ~g:_ ~t1:_ ~t2:_ ~projections:_ = Ir.Assignments.empty_comp in
   p "cut2a: early projection force in [op_asn] raises Session_error"
-    (refused_with
+    (refused_session_error
        (fun () ->
          Tensor.binop ~op_label:"c2a_probe" ~compose_op:Shape.Pointwise_bin ~op_asn:forcing_op_asn
            ~grad_asn:no_grad x w ())
@@ -131,7 +140,7 @@ let cut2b_shape_registration_refusal () =
   let before = List.map operands ~f:see in
   let ck = Tensor.checkpoint ~label:"cut2b" () in
   p "cut2b: incompatible pointwise shapes raise Shape_error"
-    (refused_with
+    (refused_shape_error
        (fun () -> TDSL.O.( + ) x w)
        ~substrings:[ "solved dimensions for axis: mismatch" ]);
   p "cut2b: session is tainted" (Option.is_some (Shape.taint_provenance ()));
@@ -170,7 +179,7 @@ let cut3a_backprop_cycle () =
   let before = List.map operands ~f:see in
   let ck = Tensor.checkpoint ~label:"cut3a" () in
   p "cut3a: backprop-fragment dependency cycle raises Session_error"
-    (refused_with
+    (refused_session_error
        (fun () -> TDSL.O.( + ) a2 bb2)
        ~substrings:[ "backprop-code fragments"; "dependency cycle" ]);
   p "cut3a: session is tainted" (Option.is_some (Shape.taint_provenance ()));
@@ -199,7 +208,7 @@ let cut3b_grad_asn_refusal () =
     raise (Tensor.Session_error ("synthetic grad_asn refusal", None))
   in
   p "cut3b: refusal in [grad_asn] raises Session_error"
-    (refused_with
+    (refused_session_error
        (fun () ->
          Tensor.unop ~op_label:"c3b_probe" ~op_asn ~grad_asn:failing_grad_asn
            ~grad_spec:Tensor.Require_grad y ())
