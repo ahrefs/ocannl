@@ -8927,6 +8927,303 @@ let has_accumulation (llc : t) : bool =
   in
   loop llc
 
+type binder_position = {
+  bp_blocks : int list;
+  bp_loops : Access_fold.binder list;
+  bp_guards : scalar_arg list;
+  bp_scopes : scope_id list;
+  bp_order : int;
+}
+
+type scope_binder_entry = {
+  sb_scopes : scope_id list;
+  sb_blocks : int list;
+  sb_owner : (scope_id * scope_mint) option;
+}
+
+type lexical_binder_entry = { lb_pos : binder_position; lb_desc : string }
+
+type local_access_entry = {
+  la_what : string;
+  la_id : scope_id;
+  la_scope : (scope_id * scope_mint) option;
+  la_pos : binder_position;
+}
+
+type collected_local_binders = {
+  clb_bound : Hash_set.M(Scope_id).t;
+  clb_scope_binders : (scope_id, scope_binder_entry list) Hashtbl.t;
+  clb_lexical : (scope_id, lexical_binder_entry list) Hashtbl.t;
+  clb_accesses : local_access_entry list;
+}
+
+(* A statement containing scalar definitions renders them in a block shared by its operands. Do not
+   give each Local_scope its own block: sibling definitions can read each other's locals. *)
+let opens_lexical_block = function
+  | For_loop _ | Scan_loop _ | If _ | Tile_mma _ | Set _ | Set_local _ | Set_dynamic _
+  | Set_from_vec _ ->
+      true
+  | Seq _ | Declare_local _ | Noop | Comment _ | Staged_compilation _ | Zero_out _
+  | Workgroup_barrier ->
+      false
+
+let rec has_guard_tail guards ~tail =
+  phys_equal guards tail || match guards with [] -> false | _ :: rest -> has_guard_tail rest ~tail
+
+(* Pass 1 of {!unbound_local_violation}: walks [llc] under [Access_fold] to collect every
+   [Local_scope], [Declare_local] and [Scan_loop] binder together with every [Get_local] /
+   [Set_local] access in program order. *)
+let collect_local_binders_and_accesses ?emission (llc : t) : collected_local_binders =
+  let open Access_fold in
+  let policy =
+    {
+      discarded_operands = Skip;
+      gated_operands = Visit;
+      dead_loops = Visit;
+      local_scopes = (match emission with Some e -> Emitted e | None -> Visit);
+      guards = Track;
+      (* Initializer definitions live in the synthetic Set_local's block. *)
+      scan_implicit = Visit;
+    }
+  in
+  let bound = Hash_set.create (module Scope_id) in
+  (* gh-ocannl-2258: each [Local_scope] binder's enclosing bodies, innermost first, the statement
+     blocks it renders in (gh-ocannl-2743), and the innermost body's mint, for the diagnostic. *)
+  let scope_binders = Hashtbl.create (module Scope_id) in
+  let lexical = Hashtbl.create (module Scope_id) in
+  let blocks = ref [] and next_block = ref 0 in
+  (* Body declarations cannot be seen by a scan's inits or a guard's condition, even when those
+     headers contain loops/guards of their own. Keep the enclosing binders, not their depths. Guard
+     lists share their tails in Access_fold: physical ancestry distinguishes separate guards even
+     when they test the very same scalar. *)
+  (* Innermost first: the scopes whose bodies enclose the walk's position. *)
+  let enclosing = ref [] in
+  (* The walk's order, shared by binders and accesses (gh-ocannl-2100). *)
+  let next_order = ref 0 in
+  let order () =
+    Int.incr next_order;
+    !next_order
+  in
+  let position ctx : binder_position =
+    {
+      bp_blocks = !blocks;
+      bp_loops = ctx.loops;
+      bp_guards = ctx.guards;
+      bp_scopes = List.map !enclosing ~f:fst;
+      bp_order = order ();
+    }
+  in
+  (* Innermost first: every loop, scan and guard statement the walk is inside, whether at its body
+     or at its header. [bind] keeps the ones whose body encloses the binder -- its [ctx] lists those
+     -- which recovers the nesting order the separate [ctx.loops] and [ctx.guards] lists lose. *)
+  let nest = ref [] in
+  let bind ctx ~by id =
+    Hash_set.add bound id;
+    let in_body = function
+      | `Loop s | `Scan s ->
+          List.exists ctx.loops ~f:(fun (b : binder) -> Indexing.equal_symbol b.index s)
+      | `Guard cond -> List.exists ctx.guards ~f:(phys_equal cond)
+    in
+    let body = function
+      | `Loop _ -> "a loop body"
+      | `Scan _ -> "a scan body"
+      | `Guard _ -> "a guard body"
+    in
+    let where =
+      match List.filter !nest ~f:in_body with
+      | [] when ctx.scope_depth > 0 -> "in a Local_scope body"
+      | [] -> "at statement level"
+      | bodies -> "in " ^ String.concat ~sep:" inside " (List.map bodies ~f:body)
+    in
+    Hashtbl.add_multi lexical ~key:id ~data:{ lb_pos = position ctx; lb_desc = by ^ " " ^ where }
+  in
+  let accesses = ref [] in
+  let access ctx la_what la_id =
+    accesses :=
+      { la_what; la_id; la_scope = List.hd !enclosing; la_pos = position ctx } :: !accesses
+  in
+  let statement ctx () stmt =
+    if opens_lexical_block stmt then (
+      Int.incr next_block;
+      blocks := !next_block :: !blocks);
+    match stmt with
+    | Declare_local { id; _ } ->
+        bind ctx ~by:"Declare_local" id;
+        Continue ()
+    | Scan_loop { carried; index; _ } ->
+        List.iter carried ~f:(fun c ->
+            bind ctx ~by:"Scan_loop carried pair" c.prev;
+            bind ctx ~by:"Scan_loop carried pair" c.next);
+        nest := `Scan index :: !nest;
+        Continue ()
+    | For_loop { index; _ } ->
+        nest := `Loop index :: !nest;
+        Continue ()
+    | If { cond; _ } ->
+        nest := `Guard cond :: !nest;
+        Continue ()
+    | Set_local (id, _) when Option.is_none emission ->
+        access ctx "Set_local" id;
+        Continue ()
+    | _ -> Continue ()
+  in
+  let after_statement ctx () stmt =
+    (* Under [Emitted], the target is named where it renders: after the definitions hoisted from its
+       value, which the walk has just visited, inside the statement's block. *)
+    (match stmt with
+    | Set_local (id, _) when Option.is_some emission -> access ctx "Set_local" id
+    | _ -> ());
+    if opens_lexical_block stmt then blocks := List.tl_exn !blocks;
+    match stmt with For_loop _ | Scan_loop _ | If _ -> nest := List.tl_exn !nest | _ -> ()
+  in
+  (* gh-ocannl-2213: under [Emitted], the definitions of one conditional group render in the block
+     of its [if], one per group of the statement whose block is innermost. *)
+  let group_blocks = Hashtbl.Poly.create () in
+  let opens_group_block ctx =
+    match ctx.placement with
+    | Some (Conditional g) when Option.is_some emission -> Some g
+    | Some (Conditional _ | Unconditional) | None -> None
+  in
+  let scalar ctx () = function
+    | Local_scope { id; mint; _ } ->
+        Hash_set.add bound id;
+        (* The blocks before a conditional group's: the group's [if] is what the definition renders
+           in, not what declares it to the statement's other readers. *)
+        Hashtbl.add_multi scope_binders ~key:id
+          ~data:
+            {
+              sb_scopes = List.map !enclosing ~f:fst;
+              sb_blocks = !blocks;
+              sb_owner = List.hd !enclosing;
+            };
+        (* Only at the node's definition position: [Emitted] shows it to no other. *)
+        Option.iter (opens_group_block ctx) ~f:(fun g ->
+            let key = (List.hd !blocks, g) in
+            let block =
+              Hashtbl.find_or_add group_blocks key ~default:(fun () ->
+                  Int.incr next_block;
+                  !next_block)
+            in
+            blocks := block :: !blocks);
+        enclosing := (id, mint) :: !enclosing;
+        Continue ()
+    | Get_local id ->
+        access ctx "Get_local" id;
+        Continue ()
+    | _ -> Continue ()
+  in
+  let after_scalar ctx () = function
+    | Local_scope _ ->
+        enclosing := List.tl_exn !enclosing;
+        if Option.is_some (opens_group_block ctx) then blocks := List.tl_exn !blocks
+    | _ -> ()
+  in
+  fold ~policy
+    ~hooks:{ (hooks ()) with statement; after_statement; scalar; after_scalar }
+    ~init:() llc;
+  {
+    clb_bound = bound;
+    clb_scope_binders = scope_binders;
+    clb_lexical = lexical;
+    clb_accesses = List.rev !accesses;
+  }
+
+(* Pass 2 of {!unbound_local_violation}: judges each collected access in program order against the
+   collected binders and formats the first stranded-access violation. *)
+let judge_unbound_local_accesses ?emission (collected : collected_local_binders) : string option =
+  let local (id : scope_id) = scope_local_prefix id.scope_id ^ Tn.debug_name id.tn in
+  List.find_map collected.clb_accesses
+    ~f:(fun { la_what = what; la_id = id; la_scope = scope; la_pos } ->
+      let declarations = Hashtbl.find_multi collected.clb_lexical id in
+      let in_scope { lb_pos; _ } =
+        List.is_suffix la_pos.bp_blocks ~suffix:lb_pos.bp_blocks ~equal:Int.equal
+        && List.is_suffix la_pos.bp_loops ~suffix:lb_pos.bp_loops
+             ~equal:(fun (a : Access_fold.binder) (b : Access_fold.binder) ->
+               Indexing.equal_symbol a.index b.index)
+        && has_guard_tail la_pos.bp_guards ~tail:lb_pos.bp_guards
+      in
+      (* gh-ocannl-2100: a declaration in a hoisted definition the access is outside of renders
+         ahead of the access's statement whatever the walk's order, so only the others are
+         ordered. *)
+      let precedes { lb_pos; _ } =
+        lb_pos.bp_order < la_pos.bp_order
+        || Option.is_none emission
+           && not (List.is_suffix la_pos.bp_scopes ~suffix:lb_pos.bp_scopes ~equal:equal_scope_id)
+      in
+      (* gh-ocannl-2258: a [Local_scope]'s definition renders inside the C block of every body
+         enclosing it, and of its statement (gh-ocannl-2743), wherever [pp_local_defs] orders it, so
+         it serves only an access those enclose too: containment, never order (gh-ocannl-584).
+         Judged on the tree that renders, under [emission]: before [C_syntax.collapse_exact_scopes],
+         a single-assignment scope's body still encloses definitions that render where the scope
+         stands. *)
+      let scopes = Hashtbl.find_multi collected.clb_scope_binders id in
+      let in_bodies binder =
+        List.is_suffix la_pos.bp_scopes ~suffix:binder.sb_scopes ~equal:equal_scope_id
+      in
+      let contains binder =
+        in_bodies binder
+        && List.is_suffix la_pos.bp_blocks ~suffix:binder.sb_blocks ~equal:Int.equal
+      in
+      let visible =
+        (if Option.is_some emission then List.exists scopes ~f:contains
+         else not (List.is_empty scopes))
+        || List.exists declarations ~f:(fun d -> in_scope d && precedes d)
+      in
+      let found () = String.concat ~sep:"; " (List.map declarations ~f:(fun d -> d.lb_desc)) in
+      if visible then None
+      else
+        let where =
+          match scope with
+          | None -> "at statement level"
+          | Some (s, mint) ->
+              "inside the body of local scope " ^ local s ^ " ("
+              ^ Sexp.to_string (sexp_of_scope_mint mint)
+              ^ ")"
+        in
+        let near =
+          Hash_set.find collected.clb_bound ~f:(fun b -> b.scope_id = id.scope_id)
+          |> Option.value_map ~default:"" ~f:(fun b ->
+              "; " ^ local b ^ " shares its integer but names another node, a different local")
+        in
+        let body_of binder =
+          let body =
+            Option.map binder.sb_owner ~f:(fun (s, mint) ->
+                "the body of local scope " ^ local s ^ " ("
+                ^ Sexp.to_string (sexp_of_scope_mint mint)
+                ^ ")")
+          in
+          match (in_bodies binder, body) with
+          | true, None -> "in another statement"
+          | true, Some body -> "in another statement of " ^ body
+          | false, Some body -> "inside " ^ body
+          | false, None -> "at statement level"
+        in
+        if List.is_empty declarations && not (List.is_empty scopes) then
+          Some
+            ("a " ^ what ^ " of " ^ local id ^ " " ^ where ^ " accesses a local defined only "
+            ^ String.concat ~sep:"; " (List.map scopes ~f:body_of)
+            ^ ": a Local_scope's definition is visible only to its statement and the bodies \
+               enclosing it, and renders inside their C blocks, so the backend compiler would \
+               report an undeclared identifier "
+            ^ if List.exists scopes ~f:in_bodies then "(gh-ocannl-2743)" else "(gh-ocannl-2258)")
+        else if List.exists declarations ~f:in_scope then
+          Some
+            ("a " ^ what ^ " of " ^ local id ^ " " ^ where
+           ^ " accesses a local ahead of its declaration: the binder in scope of it renders after \
+              it; found binder: " ^ found () ^ " (gh-ocannl-2100)")
+        else if Hash_set.mem collected.clb_bound id then
+          Some
+            ("a " ^ what ^ " of " ^ local id ^ " " ^ where
+           ^ " accesses a local outside its lexical scope; found binder: " ^ found ()
+           ^ " (gh-ocannl-2050)")
+        else
+          Some
+            ("a " ^ what ^ " of " ^ local id ^ " " ^ where
+           ^ " names a local the routine never binds: no Local_scope, Declare_local or Scan_loop \
+              carried pair declares it" ^ near
+           ^ " -- the pass that removed or renamed its binder left this access behind \
+              (gh-ocannl-1973)"))
+
 (** gh-ocannl-1973: every scope local the rendered code reads or writes has a binder somewhere in
     the routine -- a [Local_scope] of that id, a [Declare_local], or a [Scan_loop]'s carried pair. A
     local without one renders as an identifier nothing declares, which reaches the user as the
@@ -8961,248 +9258,129 @@ let has_accumulation (llc : t) : bool =
     different C variable. A [Staged_compilation] callback's text is not inspected; IR locals are
     bound by IR constructs. *)
 let unbound_local_violation ?emission (llc : t) : string option =
-  let open Access_fold in
-  let policy =
-    {
-      discarded_operands = Skip;
-      gated_operands = Visit;
-      dead_loops = Visit;
-      local_scopes = (match emission with Some e -> Emitted e | None -> Visit);
-      guards = Track;
-      (* Initializer definitions live in the synthetic Set_local's block. *)
-      scan_implicit = Visit;
-    }
-  in
-  let bound = Hash_set.create (module Scope_id) in
-  (* gh-ocannl-2258: each [Local_scope] binder's enclosing bodies, innermost first, the statement
-     blocks it renders in (gh-ocannl-2743), and the innermost body's mint, for the diagnostic. *)
-  let scope_binders = Hashtbl.create (module Scope_id) in
-  let lexical = Hashtbl.create (module Scope_id) in
-  let blocks = ref [] and next_block = ref 0 in
-  (* A statement containing scalar definitions renders them in a block shared by its operands. Do
-     not give each Local_scope its own block: sibling definitions can read each other's locals. *)
-  let opens_block = function
-    | For_loop _ | Scan_loop _ | If _ | Tile_mma _ | Set _ | Set_local _ | Set_dynamic _
-    | Set_from_vec _ ->
-        true
-    | Seq _ | Declare_local _ | Noop | Comment _ | Staged_compilation _ | Zero_out _
-    | Workgroup_barrier ->
-        false
-  in
-  (* Body declarations cannot be seen by a scan's inits or a guard's condition, even when those
-     headers contain loops/guards of their own. Keep the enclosing binders, not their depths. Guard
-     lists share their tails in Access_fold: physical ancestry distinguishes separate guards even
-     when they test the very same scalar. *)
-  (* Innermost first: the scopes whose bodies enclose the walk's position. *)
-  let enclosing = ref [] in
-  (* The walk's order, shared by binders and accesses (gh-ocannl-2100). *)
-  let next_order = ref 0 in
-  let order () =
-    Int.incr next_order;
-    !next_order
-  in
-  let position ctx = (!blocks, ctx.loops, ctx.guards, List.map !enclosing ~f:fst, order ()) in
-  let rec has_guard_tail guards ~tail =
-    phys_equal guards tail
-    || match guards with [] -> false | _ :: rest -> has_guard_tail rest ~tail
-  in
-  (* Innermost first: every loop, scan and guard statement the walk is inside, whether at its body
-     or at its header. [bind] keeps the ones whose body encloses the binder -- its [ctx] lists those
-     -- which recovers the nesting order the separate [ctx.loops] and [ctx.guards] lists lose. *)
-  let nest = ref [] in
-  let bind ctx ~by id =
-    Hash_set.add bound id;
-    let in_body = function
-      | `Loop s | `Scan s ->
-          List.exists ctx.loops ~f:(fun (b : binder) -> Indexing.equal_symbol b.index s)
-      | `Guard cond -> List.exists ctx.guards ~f:(phys_equal cond)
-    in
-    let body = function
-      | `Loop _ -> "a loop body"
-      | `Scan _ -> "a scan body"
-      | `Guard _ -> "a guard body"
-    in
-    let where =
-      match List.filter !nest ~f:in_body with
-      | [] when ctx.scope_depth > 0 -> "in a Local_scope body"
-      | [] -> "at statement level"
-      | bodies -> "in " ^ String.concat ~sep:" inside " (List.map bodies ~f:body)
-    in
-    Hashtbl.add_multi lexical ~key:id ~data:(position ctx, by ^ " " ^ where)
-  in
-  let accesses = ref [] in
-  let access ctx what id = accesses := (what, id, List.hd !enclosing, position ctx) :: !accesses in
-  let statement ctx () stmt =
-    if opens_block stmt then (
-      Int.incr next_block;
-      blocks := !next_block :: !blocks);
-    match stmt with
-    | Declare_local { id; _ } ->
-        bind ctx ~by:"Declare_local" id;
-        Continue ()
-    | Scan_loop { carried; index; _ } ->
-        List.iter carried ~f:(fun c ->
-            bind ctx ~by:"Scan_loop carried pair" c.prev;
-            bind ctx ~by:"Scan_loop carried pair" c.next);
-        nest := `Scan index :: !nest;
-        Continue ()
-    | For_loop { index; _ } ->
-        nest := `Loop index :: !nest;
-        Continue ()
-    | If { cond; _ } ->
-        nest := `Guard cond :: !nest;
-        Continue ()
-    | Set_local (id, _) when Option.is_none emission ->
-        access ctx "Set_local" id;
-        Continue ()
-    | _ -> Continue ()
-  in
-  let after_statement ctx () stmt =
-    (* Under [Emitted], the target is named where it renders: after the definitions hoisted from its
-       value, which the walk has just visited, inside the statement's block. *)
-    (match stmt with
-    | Set_local (id, _) when Option.is_some emission -> access ctx "Set_local" id
-    | _ -> ());
-    if opens_block stmt then blocks := List.tl_exn !blocks;
-    match stmt with For_loop _ | Scan_loop _ | If _ -> nest := List.tl_exn !nest | _ -> ()
-  in
-  (* gh-ocannl-2213: under [Emitted], the definitions of one conditional group render in the block
-     of its [if], one per group of the statement whose block is innermost. *)
-  let group_blocks = Hashtbl.Poly.create () in
-  let opens_group_block ctx =
-    match ctx.placement with
-    | Some (Conditional g) when Option.is_some emission -> Some g
-    | Some (Conditional _ | Unconditional) | None -> None
-  in
-  let scalar ctx () = function
-    | Local_scope { id; mint; _ } ->
-        Hash_set.add bound id;
-        (* The blocks before a conditional group's: the group's [if] is what the definition renders
-           in, not what declares it to the statement's other readers. *)
-        Hashtbl.add_multi scope_binders ~key:id
-          ~data:(List.map !enclosing ~f:fst, !blocks, List.hd !enclosing);
-        (* Only at the node's definition position: [Emitted] shows it to no other. *)
-        Option.iter (opens_group_block ctx) ~f:(fun g ->
-            let key = (List.hd !blocks, g) in
-            let block =
-              Hashtbl.find_or_add group_blocks key ~default:(fun () ->
-                  Int.incr next_block;
-                  !next_block)
-            in
-            blocks := block :: !blocks);
-        enclosing := (id, mint) :: !enclosing;
-        Continue ()
-    | Get_local id ->
-        access ctx "Get_local" id;
-        Continue ()
-    | _ -> Continue ()
-  in
-  let after_scalar ctx () = function
-    | Local_scope _ ->
-        enclosing := List.tl_exn !enclosing;
-        if Option.is_some (opens_group_block ctx) then blocks := List.tl_exn !blocks
-    | _ -> ()
-  in
-  fold ~policy
-    ~hooks:{ (hooks ()) with statement; after_statement; scalar; after_scalar }
-    ~init:() llc;
-  let local (id : scope_id) = scope_local_prefix id.scope_id ^ Tn.debug_name id.tn in
-  (* In program order, so the message names the first stranded access. *)
-  List.find_map (List.rev !accesses)
-    ~f:(fun
-        (what, id, scope, (access_blocks, access_loops, access_guards, access_scopes, access_order))
-      ->
-      let declarations = Hashtbl.find_multi lexical id in
-      let in_scope ((declaration_blocks, declaration_loops, declaration_guards, _, _), _) =
-        List.is_suffix access_blocks ~suffix:declaration_blocks ~equal:Int.equal
-        && List.is_suffix access_loops ~suffix:declaration_loops ~equal:(fun a b ->
-            Indexing.equal_symbol a.index b.index)
-        && has_guard_tail access_guards ~tail:declaration_guards
-      in
-      (* gh-ocannl-2100: a declaration in a hoisted definition the access is outside of renders
-         ahead of the access's statement whatever the walk's order, so only the others are
-         ordered. *)
-      let precedes ((_, _, _, declaration_scopes, declaration_order), _) =
-        declaration_order < access_order
-        || Option.is_none emission
-           && not (List.is_suffix access_scopes ~suffix:declaration_scopes ~equal:equal_scope_id)
-      in
-      (* gh-ocannl-2258: a [Local_scope]'s definition renders inside the C block of every body
-         enclosing it, and of its statement (gh-ocannl-2743), wherever [pp_local_defs] orders it, so
-         it serves only an access those enclose too: containment, never order (gh-ocannl-584).
-         Judged on the tree that renders, under [emission]: before [C_syntax.collapse_exact_scopes],
-         a single-assignment scope's body still encloses definitions that render where the scope
-         stands. *)
-      let scopes = Hashtbl.find_multi scope_binders id in
-      let in_bodies (chain, _, _) =
-        List.is_suffix access_scopes ~suffix:chain ~equal:equal_scope_id
-      in
-      let contains ((_, binder_blocks, _) as binder) =
-        in_bodies binder && List.is_suffix access_blocks ~suffix:binder_blocks ~equal:Int.equal
-      in
-      let visible =
-        (if Option.is_some emission then List.exists scopes ~f:contains
-         else not (List.is_empty scopes))
-        || List.exists declarations ~f:(fun d -> in_scope d && precedes d)
-      in
-      let found () = String.concat ~sep:"; " (List.map declarations ~f:snd) in
-      if visible then None
-      else
-        let where =
-          match scope with
-          | None -> "at statement level"
-          | Some (s, mint) ->
-              "inside the body of local scope " ^ local s ^ " ("
-              ^ Sexp.to_string (sexp_of_scope_mint mint)
-              ^ ")"
-        in
-        let near =
-          Hash_set.find bound ~f:(fun b -> b.scope_id = id.scope_id)
-          |> Option.value_map ~default:"" ~f:(fun b ->
-              "; " ^ local b ^ " shares its integer but names another node, a different local")
-        in
-        let body_of ((_, _, owner) as binder) =
-          let body =
-            Option.map owner ~f:(fun (s, mint) ->
-                "the body of local scope " ^ local s ^ " ("
-                ^ Sexp.to_string (sexp_of_scope_mint mint)
-                ^ ")")
-          in
-          match (in_bodies binder, body) with
-          | true, None -> "in another statement"
-          | true, Some body -> "in another statement of " ^ body
-          | false, Some body -> "inside " ^ body
-          | false, None -> "at statement level"
-        in
-        if List.is_empty declarations && not (List.is_empty scopes) then
-          Some
-            ("a " ^ what ^ " of " ^ local id ^ " " ^ where ^ " accesses a local defined only "
-            ^ String.concat ~sep:"; " (List.map scopes ~f:body_of)
-            ^ ": a Local_scope's definition is visible only to its statement and the bodies \
-               enclosing it, and renders inside their C blocks, so the backend compiler would \
-               report an undeclared identifier "
-            ^ if List.exists scopes ~f:in_bodies then "(gh-ocannl-2743)" else "(gh-ocannl-2258)")
-        else if List.exists declarations ~f:in_scope then
-          Some
-            ("a " ^ what ^ " of " ^ local id ^ " " ^ where
-           ^ " accesses a local ahead of its declaration: the binder in scope of it renders after \
-              it; found binder: " ^ found () ^ " (gh-ocannl-2100)")
-        else if Hash_set.mem bound id then
-          Some
-            ("a " ^ what ^ " of " ^ local id ^ " " ^ where
-           ^ " accesses a local outside its lexical scope; found binder: " ^ found ()
-           ^ " (gh-ocannl-2050)")
-        else
-          Some
-            ("a " ^ what ^ " of " ^ local id ^ " " ^ where
-           ^ " names a local the routine never binds: no Local_scope, Declare_local or Scan_loop \
-              carried pair declares it" ^ near
-           ^ " -- the pass that removed or renamed its binder left this access behind \
-              (gh-ocannl-1973)"))
+  llc |> collect_local_binders_and_accesses ?emission |> judge_unbound_local_accesses ?emission
 
 let validate_local_binders ?(site = "Low_level.validate_local_binders") ?emission (llc : t) : unit =
   Option.iter (unbound_local_violation ?emission llc) ~f:(fun msg ->
       invalid_arg (site ^ ": " ^ msg))
+
+let exact_index_interval ienv (idx : Indexing.axis_index) =
+  match idx with
+  | Indexing.Sub_axis | Concat _ -> None
+  | Fixed_idx _ | Iterator _ | Affine _ ->
+      let iv = interval_of_index ienv idx in
+      if iv.Interval.exact && iv.integral && Float.is_finite iv.lo && Float.is_finite iv.hi then
+        Some (Float.to_int iv.lo, Float.to_int iv.hi)
+      else None
+
+(* The first axis a read provably leaves, as a description. *)
+let out_of_range_read env tn idcs =
+  match Lazy.force tn.Tn.dims with
+  | exception _ -> None
+  | dims when Array.length dims <> Array.length idcs -> None
+  | dims ->
+      (* Buffer coordinates: lowering has already shifted a padded node's semantic index by its left
+         margin ([Assignments]' [apply_padding_offset]), so the margins are in range. A component
+         after a run of [Sub_axis] is a flattened index over the run's extents and its own
+         ([Indexing.Sub_axis]). *)
+      let extent k =
+        let rec run j acc =
+          if j >= 0 && Indexing.equal_axis_index idcs.(j) Sub_axis then run (j - 1) (dims.(j) * acc)
+          else acc
+        in
+        Some (0, run (k - 1) dims.(k) - 1)
+      in
+      Array.find_mapi idcs ~f:(fun k idx ->
+          Option.bind
+            (Option.both (exact_index_interval env idx) (extent k))
+            ~f:(fun ((lo, hi), (first, last)) ->
+              if lo < first || hi > last then
+                Some
+                  (Printf.sprintf
+                     "axis %d of its index %s spans [%d, %d] over its loops, outside its extent \
+                      [%d, %d]"
+                     k
+                     (Sexp.to_string ([%sexp_of: Indexing.axis_index array] idcs))
+                     lo hi first last)
+              else None))
+
+(* Kept exhaustive on [scalar_t] alongside the main [unguarded_read_violation] walk so a new index-
+   or local-reading scalar forces a guard-protection decision rather than failing open. *)
+let rec guard_mentions_index (s : scalar_t) =
+  match s with
+  | Embed_index _ -> true
+  | Get _ | Get_local _ | Get_merge_buffer _ | Local_scope _ | Constant _ | Constant_bits _ -> false
+  | Get_dynamic { dyn_value = v, _; _ } -> guard_mentions_index v
+  | Unop (_, (a, _)) -> guard_mentions_index a
+  | Binop (op, (a, _), (b, _)) -> (
+      match Ops.binop_conditionality op with
+      | Ops.Only_first -> guard_mentions_index a
+      | Ops.Only_second -> guard_mentions_index b
+      | Ops.Both_operands | Ops.Gated_second -> guard_mentions_index a || guard_mentions_index b)
+  | Ternop (_, (a, _), (b, _), (c, _)) ->
+      guard_mentions_index a || guard_mentions_index b || guard_mentions_index c
+
+let rec guard_reads_local (s : scalar_t) =
+  match s with
+  | Local_scope _ | Get_local _ -> true
+  | Embed_index _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ -> false
+  | Get_dynamic { dyn_value = v, _; _ } -> guard_reads_local v
+  | Unop (_, (a, _)) -> guard_reads_local a
+  | Binop (op, (a, _), (b, _)) -> (
+      match Ops.binop_conditionality op with
+      | Ops.Only_first -> guard_reads_local a
+      | Ops.Only_second -> guard_reads_local b
+      | Ops.Both_operands | Ops.Gated_second -> guard_reads_local a || guard_reads_local b)
+  | Ternop (_, (a, _), (b, _), (c, _)) ->
+      guard_reads_local a || guard_reads_local b || guard_reads_local c
+
+let is_index_guard c = guard_mentions_index c && not (guard_reads_local c)
+
+(* The locals some [Get_local] reads: a scope one of them names is shared, never collapsed. *)
+let collect_read_locals (llc : t) : Hash_set.M(Scope_id).t =
+  let read_locals = Hash_set.create (module Scope_id) in
+  let rec collect_reads () (s : scalar_t) =
+    match s with
+    | Get_local id -> Hash_set.add read_locals id
+    | Local_scope { body; _ } -> collect_stmt () body
+    | Constant _ | Constant_bits _ | Embed_index _ | Get _ | Get_merge_buffer _ -> ()
+    | Get_dynamic { dyn_value = v, _; _ } | Unop (_, (v, _)) -> collect_reads () v
+    | Binop (_, (a, _), (b, _)) ->
+        collect_reads () a;
+        collect_reads () b
+    | Ternop (_, (a, _), (b, _), (c, _)) ->
+        collect_reads () a;
+        collect_reads () b;
+        collect_reads () c
+  and collect_stmt () (code : t) =
+    fold_stmt_children ~stmt:collect_stmt ~scalar:collect_reads ~init:() code
+  in
+  collect_stmt () llc;
+  read_locals
+
+(* [inline]: the position's inline reads are protected; [def]: a definition or use here is;
+   [anywhere_only]: an enclosing condition of this body reads a local, so a new guard protects
+   definitions only if evaluable anywhere; [why]: the constructs around the position that do not
+   protect it, innermost first. *)
+module Guard_state = struct
+  type t = { inline : bool; def : bool; anywhere_only : bool; why : string list }
+
+  let fresh = { inline = false; def = false; anywhere_only = false; why = [] }
+
+  let guarded (st : t) c =
+    let def = st.def || (not st.anywhere_only) || Scope_order.evaluable_anywhere c in
+    {
+      st with
+      inline = true;
+      def;
+      why =
+        (if def then st.why
+         else
+           "under an index guard not evaluable anywhere (a division, a modulo or a memory read), \
+            which protects no definition under a condition reading a scope local: the renderer \
+            drops it wherever that select short-circuits (gh-ocannl-2311)" :: st.why);
+    }
+end
 
 (** gh-ocannl-2258: the invariant [speculable_select] and [C_syntax]'s [gate_entries] rely on, as a
     check -- a tensor read the loop ranges can place outside its node sits under an index guard that
@@ -9253,96 +9431,9 @@ let unguarded_read_violation ?(inline_single_assignments = false)
   (* The loop and static ranges, as the interval machinery holds them ({!ienv_of_static_indices},
      {!ienv_extend}); a tensor node's bounds candidate never enters a verdict. *)
   let static_env = ienv_of_static_indices ~node_bounds:false static_indices in
-  let interval ienv (idx : Indexing.axis_index) =
-    match idx with
-    | Indexing.Sub_axis | Concat _ -> None
-    | Fixed_idx _ | Iterator _ | Affine _ ->
-        let iv = interval_of_index ienv idx in
-        if iv.Interval.exact && iv.integral && Float.is_finite iv.lo && Float.is_finite iv.hi then
-          Some (Float.to_int iv.lo, Float.to_int iv.hi)
-        else None
+  let read_locals =
+    if inline_single_assignments then collect_read_locals llc else Hash_set.create (module Scope_id)
   in
-  (* The first axis a read provably leaves, as a description. *)
-  let out_of_range env tn idcs =
-    match Lazy.force tn.Tn.dims with
-    | exception _ -> None
-    | dims when Array.length dims <> Array.length idcs -> None
-    | dims ->
-        (* Buffer coordinates: lowering has already shifted a padded node's semantic index by its
-           left margin ([Assignments]' [apply_padding_offset]), so the margins are in range. A
-           component after a run of [Sub_axis] is a flattened index over the run's extents and its
-           own ([Indexing.Sub_axis]). *)
-        let extent k =
-          let rec run j acc =
-            if j >= 0 && Indexing.equal_axis_index idcs.(j) Sub_axis then
-              run (j - 1) (dims.(j) * acc)
-            else acc
-          in
-          Some (0, run (k - 1) dims.(k) - 1)
-        in
-        Array.find_mapi idcs ~f:(fun k idx ->
-            Option.bind
-              (Option.both (interval env idx) (extent k))
-              ~f:(fun ((lo, hi), (first, last)) ->
-                if lo < first || hi > last then
-                  Some
-                    (Printf.sprintf
-                       "axis %d of its index %s spans [%d, %d] over its loops, outside its extent \
-                        [%d, %d]"
-                       k
-                       (Sexp.to_string ([%sexp_of: Indexing.axis_index array] idcs))
-                       lo hi first last)
-                else None))
-  in
-  (* Kept exhaustive on [scalar_t] alongside the main [unguarded_read_violation] walk so a new
-     index- or local-reading scalar forces a guard-protection decision rather than failing open. *)
-  let rec mentions_index (s : scalar_t) =
-    match s with
-    | Embed_index _ -> true
-    | Get _ | Get_local _ | Get_merge_buffer _ | Local_scope _ | Constant _ | Constant_bits _ ->
-        false
-    | Get_dynamic { dyn_value = v, _; _ } -> mentions_index v
-    | Unop (_, (a, _)) -> mentions_index a
-    | Binop (op, (a, _), (b, _)) -> (
-        match Ops.binop_conditionality op with
-        | Ops.Only_first -> mentions_index a
-        | Ops.Only_second -> mentions_index b
-        | Ops.Both_operands | Ops.Gated_second -> mentions_index a || mentions_index b)
-    | Ternop (_, (a, _), (b, _), (c, _)) -> mentions_index a || mentions_index b || mentions_index c
-  in
-  let rec reads_local (s : scalar_t) =
-    match s with
-    | Local_scope _ | Get_local _ -> true
-    | Embed_index _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ -> false
-    | Get_dynamic { dyn_value = v, _; _ } -> reads_local v
-    | Unop (_, (a, _)) -> reads_local a
-    | Binop (op, (a, _), (b, _)) -> (
-        match Ops.binop_conditionality op with
-        | Ops.Only_first -> reads_local a
-        | Ops.Only_second -> reads_local b
-        | Ops.Both_operands | Ops.Gated_second -> reads_local a || reads_local b)
-    | Ternop (_, (a, _), (b, _), (c, _)) -> reads_local a || reads_local b || reads_local c
-  in
-  let index_guard c = mentions_index c && not (reads_local c) in
-  (* The locals some [Get_local] reads: a scope one of them names is shared, never collapsed. *)
-  let read_locals = Hash_set.create (module Scope_id) in
-  let rec collect_reads () (s : scalar_t) =
-    match s with
-    | Get_local id -> Hash_set.add read_locals id
-    | Local_scope { body; _ } -> collect_stmt () body
-    | Constant _ | Constant_bits _ | Embed_index _ | Get _ | Get_merge_buffer _ -> ()
-    | Get_dynamic { dyn_value = v, _; _ } | Unop (_, (v, _)) -> collect_reads () v
-    | Binop (_, (a, _), (b, _)) ->
-        collect_reads () a;
-        collect_reads () b
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        collect_reads () a;
-        collect_reads () b;
-        collect_reads () c
-  and collect_stmt () (code : t) =
-    fold_stmt_children ~stmt:collect_stmt ~scalar:collect_reads ~init:() code
-  in
-  if inline_single_assignments then collect_stmt () llc;
   (* Routine logging prints a gated operator's operands under the guard around it, not behind the
      operator's own test ([C_syntax.debug_float]), so with it on a gate protects no inline read. *)
   let logging = Utils.debug_log_from_routines () in
@@ -9350,48 +9441,26 @@ let unguarded_read_violation ?(inline_single_assignments = false)
      discarded operands and local reads included) never blends: it short-circuits on every backend,
      so it protects the inline reads of what it selects, whatever else its condition tests. *)
   let never_blends = cond_mentions_index in
-  (* [inline]: the position's inline reads are protected; [def]: a definition or use here is;
-     [anywhere_only]: an enclosing condition of this body reads a local, so a new guard protects
-     definitions only if evaluable anywhere; [why]: the constructs around the position that do not
-     protect it, innermost first. *)
-  let module St = struct
-    type t = { inline : bool; def : bool; anywhere_only : bool; why : string list }
-  end in
-  let fresh = { St.inline = false; def = false; anywhere_only = false; why = [] } in
-  let guarded (st : St.t) c =
-    let def = st.def || (not st.anywhere_only) || Scope_order.evaluable_anywhere c in
-    {
-      st with
-      St.inline = true;
-      def;
-      why =
-        (if def then st.why
-         else
-           "under an index guard not evaluable anywhere (a division, a modulo or a memory read), \
-            which protects no definition under a condition reading a scope local: the renderer \
-            drops it wherever that select short-circuits (gh-ocannl-2311)" :: st.why);
-    }
-  in
   (* Occurrences of each scope: (protected, innermost enclosing scope, why). *)
   let occurrences = Hashtbl.create (module Int) in
   let mints = Hashtbl.create (module Int) in
   let reads = ref [] in
-  let occur ~kind (st : St.t) owner (id : scope_id) =
+  let occur ~kind (st : Guard_state.t) owner (id : scope_id) =
     Hashtbl.add_multi occurrences ~key:id.scope_id ~data:(st.def, owner, (kind, st.why))
   in
-  let rec scalar env (st : St.t) owner (s : scalar_t) =
+  let rec scalar env (st : Guard_state.t) owner (s : scalar_t) =
     match s with
     | Constant _ | Constant_bits _ | Embed_index _ | Get_merge_buffer _ -> ()
     | Get (tn, idcs) ->
         if not st.inline then
-          Option.iter (out_of_range env tn idcs) ~f:(fun what ->
+          Option.iter (out_of_range_read env tn idcs) ~f:(fun what ->
               reads := (tn, what, owner, st.why) :: !reads)
     | Get_dynamic { dyn_value = v, _; _ } -> scalar env st owner v
     | Get_local id ->
         (* Inside a body, a read of another local makes that definition run wherever the reader's
            does: [Scope_order.plan] follows [local_reads], which no guard inside the body narrows.
            At statement level, a use carries its own select conditions. *)
-        let st = if Option.is_some owner then { st with St.def = false } else st in
+        let st = if Option.is_some owner then { st with Guard_state.def = false } else st in
         occur ~kind:"read" st owner id
     | Local_scope { id; body = Set_local (id', value); _ }
       when inline_single_assignments && equal_scope_id id id' && not (Hash_set.mem read_locals id)
@@ -9403,7 +9472,7 @@ let unguarded_read_violation ?(inline_single_assignments = false)
     | Local_scope { id; body; mint; _ } ->
         occur ~kind:"defined" st owner id;
         Hashtbl.set mints ~key:id.scope_id ~data:(id, mint);
-        stmt env fresh (Some id.scope_id) body
+        stmt env Guard_state.fresh (Some id.scope_id) body
     | Unop (_, (a, _)) -> scalar env st owner a
     | Binop (op, (a, _), (b, _)) -> (
         match Ops.binop_conditionality op with
@@ -9418,8 +9487,8 @@ let unguarded_read_violation ?(inline_single_assignments = false)
             let st' =
               {
                 st with
-                St.inline = st.inline || (never_blends a && not logging);
-                anywhere_only = st.anywhere_only || reads_local a;
+                Guard_state.inline = st.inline || (never_blends a && not logging);
+                anywhere_only = st.anywhere_only || guard_reads_local a;
                 why =
                   (if never_blends a then
                      "in the second operand of " ^ name
@@ -9441,12 +9510,12 @@ let unguarded_read_violation ?(inline_single_assignments = false)
             scalar env st owner c
         | Ops.Cond_and_one_arm ->
             let st' =
-              if index_guard a then guarded st a
+              if is_index_guard a then Guard_state.guarded st a
               else
                 {
                   st with
-                  St.inline = st.inline || never_blends a;
-                  anywhere_only = st.anywhere_only || reads_local a;
+                  Guard_state.inline = st.inline || never_blends a;
+                  anywhere_only = st.anywhere_only || guard_reads_local a;
                   why =
                     (if never_blends a then
                        "in an arm of a select whose condition reads a scope local, which guards no \
@@ -9459,7 +9528,7 @@ let unguarded_read_violation ?(inline_single_assignments = false)
             in
             scalar env st' owner b;
             scalar env st' owner c)
-  and stmt env (st : St.t) owner (code : t) =
+  and stmt env (st : Guard_state.t) owner (code : t) =
     match code with
     | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier ->
         ()
@@ -9476,7 +9545,7 @@ let unguarded_read_violation ?(inline_single_assignments = false)
         (* A real C [if] around its whole body: nothing in it is hoisted past the test or blended,
            so a condition mentioning an index guards it even when it reads a local. *)
         stmt env
-          (if never_blends c then { st with St.inline = true; def = true } else st)
+          (if never_blends c then { st with Guard_state.inline = true; def = true } else st)
           owner body
     | Tile_mma { fallback; _ } -> stmt env st owner fallback
     | Set { llsc; _ } | Set_local (_, llsc) -> scalar env st owner llsc
@@ -9485,7 +9554,7 @@ let unguarded_read_violation ?(inline_single_assignments = false)
         scalar env st owner v;
         scalar env st owner llsc
   in
-  stmt static_env fresh None llc;
+  stmt static_env Guard_state.fresh None llc;
   (* The least fixpoint: a scope runs unprotected when some occurrence of it does. Each keeps the
      occurrence that decided it, whose owner was decided strictly earlier: the diagnostic's
      chain. *)
