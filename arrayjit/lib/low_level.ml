@@ -2280,12 +2280,12 @@ let decided_at_every_precision ~ienv ~prec (c : scalar_t) : bool option =
   | Some v :: rest when List.for_all rest ~f:(Option.equal Bool.equal (Some v)) -> Some v
   | _ -> None
 
-(* gh-ocannl-1469: the decision {!virtual_llc} injects ([~decide_where]) to skip the arm of a
-   [Where] its condition never selects, in the routine's own code. The environment is the static
-   indices plus the loops [virtual_llc] passes -- those whose extent holds at every place the walked
-   code runs (its [decision_loops]) -- and, as for a stored template, no bounds candidate is
-   consulted: a decision resting on one would have to settle it, and the walk is no consumption
-   point of the node's bounds. *)
+(* gh-ocannl-1469: the decision [virtual_llc] uses to skip the arm of a [Where] its condition never
+   selects, in the routine's own code. The environment is the static indices plus the loops
+   [virtual_llc] passes -- those whose extent holds at every place the walked code runs (its
+   [decision_loops]) -- and, as for a stored template, no bounds candidate is consulted: a decision
+   resting on one would have to settle it, and the walk is no consumption point of the node's
+   bounds. *)
 let where_condition_decided static_indices ~(loops : (Indexing.symbol * (int * int)) list)
     ((cnd, cprec) : scalar_arg) : bool option =
   let ienv =
@@ -3639,19 +3639,18 @@ let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false)
 let computation_free_locals ?scope_retracts ?decide_where ?init_loops ~self code =
   fst (computation_free_locals_and_reads ?scope_retracts ?decide_where ?init_loops ~self code)
 
-(* [elide_stored] is {!elide_unevaluated_operands} (defined below the interval machinery it needs),
-   applied to what is stored once the candidate is accepted (gh-ocannl-625). The legality walk
-   judges the computation as captured: the elision changes what the table's readers see, not which
-   candidates are accepted.
+(* {!elide_unevaluated_operands} is applied to what is stored once the candidate is accepted
+   (gh-ocannl-625). The legality walk judges the computation as captured: the elision changes what
+   the table's readers see, not which candidates are accepted.
 
    [capture_hit] (gh-ocannl-1514, gh-ocannl-1551) is an inherited read that the capture walk
    producing [top_llc] met in the candidate's own code and left un-inlined (see [virtual_llc]'s
    [capture]): such a capture is never stored. *)
 let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
-    ~(elide_stored : opaque:(Indexing.symbol -> bool) -> t -> t) ~(capture_hit : capture_hit option)
-    ~guarded ~in_scan ~enclosing ~enclosing_locals traced static_indices top_llc =
+    ~(capture_hit : capture_hit option) ~guarded ~in_scan ~enclosing ~enclosing_locals traced
+    static_indices top_llc =
   let exception Non_virtual of string in
-  let static_indices = Indexing.statics_set static_indices in
+  let statics_set = Indexing.statics_set static_indices in
   let at_idcs = ref None in
   let has_setter = ref false in
   let top_tn = traced.tn in
@@ -3676,11 +3675,11 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
         ~init:(Set.empty (module Indexing.Symbol))
         ~f:(fun acc -> function
           | Indexing.Fixed_idx _ | Indexing.Sub_axis -> acc
-          | Indexing.Iterator s -> if Set.mem static_indices s then acc else Set.add acc s
+          | Indexing.Iterator s -> if Set.mem statics_set s then acc else Set.add acc s
           | Indexing.Affine { symbols; offset = _ } ->
               let nonstatic =
                 List.filter_map symbols ~f:(fun (_, s) ->
-                    Option.some_if (not @@ Set.mem static_indices s) s)
+                    Option.some_if (not @@ Set.mem statics_set s) s)
               in
               (match nonstatic with [] | [ _ ] -> () | _ -> has_multi_affine := true);
               List.fold nonstatic ~init:acc ~f:Set.add
@@ -3698,7 +3697,7 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
     let iter_syms =
       Set.of_array (module Indexing.Symbol)
       @@ Array.filter_map indices ~f:(function
-        | Indexing.Iterator s when not @@ Set.mem static_indices s -> Some s
+        | Indexing.Iterator s when not @@ Set.mem statics_set s -> Some s
         | _ -> None)
     in
     (* Coverage check (replaces the old uniqueness check): every non-static symbol used must be
@@ -3716,7 +3715,7 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
      B: inspect symbols hidden inside [Affine]/[Concat] too, not just bare [Iterator], so the
      relaxed affine path cannot admit an escaping symbol concealed in an affine index. *)
   let in_env_dom (ctx : Access_fold.context) s =
-    Set.mem static_indices s
+    Set.mem statics_set s
     || List.exists ctx.loops ~f:(fun (b : Access_fold.binder) -> Indexing.equal_symbol b.index s)
   in
   let check_sibling_escaping ~ctx ~code idcs =
@@ -3879,7 +3878,7 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
       Hashtbl.find optim_ctx.computations traced.tn |> Option.value ~default:[]
     in
     let stored =
-      elide_stored
+      elide_unevaluated_operands static_indices
         ~opaque:(fun s ->
           Option.exists !at_idcs ~f:(Array.exists ~f:(axis_index_mentions_symbol s)))
         top_llc
@@ -4221,11 +4220,11 @@ type replay_facts = {
    [loop_proc] keeps -- loops (a dead one replays nothing), [self]'s own setters, scope-local
    assignments -- and the sibling setters of a shared-loop body it drops are dropped here too, so a
    read or a launch symbol only a sibling uses cannot refuse the node. Every operand is visited: the
-   stored body already had its never-evaluated operands elided ([elide_stored]), and an observation
-   needs every node the replay may load, not the cost collector's wider arm. A free symbol is an
-   index symbol no enclosing loop of the replayed code binds: a static (launch) index of the routine
-   that stored the computation. The match arms are exhaustive on purpose, so a new constructor has
-   to decide what a replay of it reads. *)
+   stored body already had its never-evaluated operands elided ({!elide_unevaluated_operands}), and
+   an observation needs every node the replay may load, not the cost collector's wider arm. A free
+   symbol is an index symbol no enclosing loop of the replayed code binds: a static (launch) index
+   of the routine that stored the computation. The match arms are exhaustive on purpose, so a new
+   constructor has to decide what a replay of it reads. *)
 let collect_replay_facts ~scope_retracts ~(self : Tn.t) (code : t) : replay_facts =
   let reads = ref (Set.empty (module Tn)) in
   let merge = ref false in
@@ -5370,9 +5369,10 @@ let observable_replay_reads_local ?static_indices ?decide_where plc computations
   && (not (Tn.Placements.known_virtual plc self))
   && replay_reads_local ?static_indices ?decide_where plc computations ~self components
 
-let materialize_observable_readers ~stores ~static_indices ~decide_where (optim_ctx : optimize_ctx)
-    traced_store : Tn.t list =
+let materialize_observable_readers ~stores ~static_indices (optim_ctx : optimize_ctx) traced_store :
+    Tn.t list =
   let { placements = plc; computations; _ } = optim_ctx in
+  let decide_where = where_condition_decided static_indices in
   (* A later use site can refuse a producer whose scope an earlier reader already captured. Classify
      every undecided observable reader against the same incoming placements so traversal order
      cannot affect the verdict. *)
@@ -5480,12 +5480,7 @@ let write_index_mentions tn s (c : t) =
             Prune true
         | _ -> Continue false)
 
-(* [decide_where] is {!where_condition_decided} (defined below the interval machinery it needs, like
-   [elide_stored]): whether a selector or gate condition is decided over the static indices and the
-   given loops (gh-ocannl-1469). *)
 let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope) ?only_store
-    ~elide_stored
-    ~(decide_where : loops:(Indexing.symbol * (int * int)) list -> scalar_arg -> bool option)
     ~(live_local : Tn.t -> [ `Unread | `Covered | `Uncovered ]) (optim_ctx : optimize_ctx)
     traced_store reverse_node_map static_indices
     ~(footprint_scoped : (Tn.t, Tn.provenance option) Hashtbl.t)
@@ -5718,8 +5713,8 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
   let store_statement ~capture_hit ~guarded ~in_scan ~enclosing ~enclosing_locals traced llc =
     if Option.is_some !capturing then
       provisional := (traced.tn, Hashtbl.find optim_ctx.computations traced.tn) :: !provisional;
-    check_and_store_virtual optim_ctx ~elide_stored ~capture_hit ~guarded ~in_scan ~enclosing
-      ~enclosing_locals traced static_indices llc
+    check_and_store_virtual optim_ctx ~capture_hit ~guarded ~in_scan ~enclosing ~enclosing_locals
+      traced static_indices llc
   in
   let restore_provisional () =
     (* Newest first, so a node stored twice ends at its entry from before the walk. *)
@@ -5746,7 +5741,9 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
      store ([Non_virtual 9] / [10]): an emitted decision resting on it never reaches a stored
      template, and its extent holds where the code runs. *)
   let decision_loops ~opaque enclosing = List.filter enclosing ~f:(fun (s, _) -> not (opaque s)) in
-  let decide ~opaque ~enclosing arg = decide_where ~loops:(decision_loops ~opaque enclosing) arg in
+  let decide ~opaque ~enclosing arg =
+    where_condition_decided static_indices ~loops:(decision_loops ~opaque enclosing) arg
+  in
   let prologues = ref [] in
   let current_writers = ref (Set.empty (module Tnode)) in
   let current_stmt = ref 0 in
@@ -6431,9 +6428,8 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
                     (* The stored subtree is rooted AT this loop, so [enclosing] (not [enclosing'])
                        and [enclosing_locals] (not [enclosing_locals']) are what it fails to
                        contain. *)
-                    check_and_store_virtual optim_ctx ~elide_stored
-                      ~capture_hit:(Hashtbl.find hits tn) ~guarded ~in_scan ~enclosing
-                      ~enclosing_locals node static_indices stored));
+                    check_and_store_virtual optim_ctx ~capture_hit:(Hashtbl.find hits tn) ~guarded
+                      ~in_scan ~enclosing ~enclosing_locals node static_indices stored));
               (* Phase 2 -- emit. Restore pre-loop computations for candidates still virtual and
                  make each candidate's new computation visible only once its writes in [body] finish
                  (gh-ocannl-2510), so a reader positioned before a sibling write cannot load inputs
@@ -6659,7 +6655,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
           ~visible_locals:top_visible_locals stmt)
   in
   let newly_materialized =
-    materialize_observable_readers ~stores ~static_indices ~decide_where optim_ctx traced_store
+    materialize_observable_readers ~stores ~static_indices optim_ctx traced_store
   in
   let retractable_observable_scopes =
     if List.is_empty newly_materialized then Set.empty (module Scope_id)
@@ -14680,8 +14676,6 @@ let walked_computations ~(ctx : optimize_ctx) ~placements ~traced_store ~reverse
       guarded ~tag:(fun m -> `Store m) @@ fun () ->
       ignore
         (virtual_llc ~fresh_symbol:pricing_symbol ~fresh_scope:pricing_scope ~only_store:self
-           ~elide_stored:(elide_unevaluated_operands static_indices)
-           ~decide_where:(where_condition_decided static_indices)
            ~live_local scratch (copy_traced_store traced_store) reverse_node_map static_indices
            ~footprint_scoped:(Hashtbl.copy footprint_scoped)
            ~footprint_retracted:(Hash_set.create (module Tnode))
@@ -14876,11 +14870,8 @@ let%diagn2_sexp specialize_proc ?(blends_value_selects = false) ?(accum_prec = F
   let input_scopes = input_scope_ids llc in
 
   let virtual_llc_result, spliced_reads, retractable_observable_scopes =
-    virtual_llc
-      ~elide_stored:(elide_unevaluated_operands static_indices)
-      ~decide_where:(where_condition_decided static_indices)
-      ~live_local input_ctx traced_store an.an_reverse_node_map static_indices ~footprint_scoped
-      ~footprint_retracted llc
+    virtual_llc ~live_local input_ctx traced_store an.an_reverse_node_map static_indices
+      ~footprint_scoped ~footprint_retracted llc
   in
   (* gh-ocannl-1735: the deferred [40:scalar-constexpr] commitment. A preferred constant scalar that
      no site refused -- a refusal committed it [Never_virtual] in the walk, and the coverage rule

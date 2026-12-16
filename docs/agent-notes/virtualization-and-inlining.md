@@ -903,8 +903,8 @@ files.
   folds it on the raw lowering, ahead of storage. Pinned, with executed parity against the
   materialized reading, by `test/operations/stored_template_elision.ml`.
 - **The walk itself skips the dead arm of a decided `Where`** (gh-ocannl-1469, the consumer's
-  half of the entry above): `virtual_llc`'s `Where` arm asks the injected `~decide_where`
-  (`Low_level.where_condition_decided`, the same every-precision test) and walks only the live arm,
+  half of the entry above): `virtual_llc`'s `Where` arm asks `Low_level.where_condition_decided`
+  (the same every-precision test) and walks only the live arm,
   the dead one becoming `Constant 0.` — so a routine's own constant-condition `Where` around an
   inherited merge-tainted read is no longer refused for code that never runs (`Arg1`/`Arg2`
   already collapsed this way, review round 9 of gh-610/611). Its environment is the static
