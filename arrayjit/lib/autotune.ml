@@ -9285,12 +9285,8 @@ module Make (D : Driver) = struct
                     entry.SC.best_ms entry.SC.baseline_ms;
                   let hit_report =
                     {
+                      (census ()) with
                       outcome = Cache_replay;
-                      (* The entry's times are the storing search's, but the objective is this
-                         call's: since gh-ocannl-755 the objective is a cache-key component, so an
-                         entry under this key was measured under this objective. *)
-                      timing;
-                      candidates_timed = 0;
                       (* gh-ocannl-2797: the storing search's refusals by cause, not this call's
                          (which timed nothing): a pinned crown recorded with refused windows replays
                          with them, so [Train]'s placement store, flip twins and family
@@ -9299,78 +9295,22 @@ module Make (D : Driver) = struct
                          search without any stores. *)
                       timings_contended =
                         Option.value_map entry.SC.refusals ~default:0 ~f:(fun r -> r.SC.refused);
-                      timings_retried = 0;
                       timings_unbatched =
                         Option.value_map entry.SC.refusals ~default:0 ~f:(fun r -> r.SC.unbatched);
                       timings_unreadable =
                         Option.value_map entry.SC.refusals ~default:0 ~f:(fun r -> r.SC.unreadable);
-                      timings_dispersed = 0;
-                      timings_hopeless = 0;
-                      timings_retimed = 0;
                       timing_decisions = timing_decisions ();
-                      candidates_contended = 0;
-                      default_refused = false;
-                      (* No search ran and the base stage lowers only (gh-ocannl-1666). *)
-                      candidates_failed = 0;
-                      baseline_declined = false;
-                      (* Nothing is timed on a replay, the baseline included. *)
-                      baseline_refusal = None;
-                      declines = [];
-                      privatize_drops = [];
-                      cache_replay_refusal = None;
-                      rounds_run = 0;
-                      round_moves = [];
                       (* gh-ocannl-1725: facts about the crown, like [best_ms], so the replay
                          explains its own times as the storing search's report did; the finals'
                          window counts describe this call, which timed none. An entry older than the
                          record replays as finals that did not run. *)
                       finals =
                         Option.value_map entry.SC.finals ~default:[] ~f:(fun f -> f.SC.contenders);
-                      finals_timed = 0;
-                      finals_admitted = 0;
                       finals_outcome =
                         Option.value_map entry.SC.finals ~default:Finals_not_run ~f:(fun f ->
                             f.SC.outcome);
                       (* A fact about the crown, like [best_ms] (gh-ocannl-1409). *)
                       budget_cut = entry.SC.budget_cut;
-                      budget_s;
-                      call_budget_s;
-                      call_share_s;
-                      compiles = 0 (* Stamped by [emit_report]. *);
-                      replay_compiles = 0;
-                      beam_width;
-                      sketch_candidates = 0;
-                      epilogue_sketch_candidates = 0;
-                      fiss_sketch_candidates = 0;
-                      fiss_sketch_timed = 0;
-                      fiss_sketch_composite = `Ineligible;
-                      fiss_sketch_playoff_timed = 0;
-                      fiss_sketch_playoff_swaps = 0;
-                      fiss_sketch_playoff_finals = 0;
-                      fiss_sketch_playoff_finals_timed = 0;
-                      fiss_sketch_playoff_finals_admitted = 0;
-                      fiss_sketch_staffed_timed = 0;
-                      fiss_sketch_backdrop_fallbacks = 0;
-                      staffed_finals = 0;
-                      staffed_finals_timed = 0;
-                      staffed_finals_admitted = 0;
-                      seeded_single_candidates = 0;
-                      seeded_single_timed = 0;
-                      seeded_single_joins = 0;
-                      seeded_split_candidates = 0;
-                      seeded_split_timed = 0;
-                      seeded_split_joins = 0;
-                      seeded_hopeless = 0;
-                      split_reduce_candidates = 0;
-                      split_reduce_timed = 0;
-                      split_reduce_composite_eligible = false;
-                      split_reduce_composite_timed = false;
-                      mma_candidates = 0;
-                      fiss_mma_candidates = 0;
-                      mma_timed = 0;
-                      model_scored = 0;
-                      model_pruned = 0;
-                      bound_pruned = 0;
                       fissioned = is_fissioned c.form;
                       baseline_ms = entry.SC.baseline_ms;
                       default_ms =
@@ -9384,9 +9324,6 @@ module Make (D : Driver) = struct
                           when String.equal fp (Sched.default_schedule_fingerprint ~facts) ->
                             d
                         | _ -> None);
-                      (* Not stored: a measurement of one seed, read only next to the search that
-                         timed it. *)
-                      seeded_ms = None;
                       best_ms = entry.SC.best_ms;
                       best_label = spec_label spec;
                       best_tensorized = saved_is_tensorized (flat_schedule c.form);
@@ -9397,7 +9334,6 @@ module Make (D : Driver) = struct
                          candidate was ranked in this process, so the per-candidate list is empty,
                          like every counter here. *)
                       best_grid = Some (D.routine_grid c.routine);
-                      grid_serial_timed = [];
                       (* Nothing was timed in this process — [mma_timed = 0] like every other
                          COUNTER here, which describes this call. The TIMES describe the program,
                          and are replayed from the entry exactly as [best_ms] and [baseline_ms]
@@ -9410,7 +9346,6 @@ module Make (D : Driver) = struct
                       (* A time of the program, replayed with [best_ms] (gh-ocannl-1558). *)
                       best_spread = entry.SC.best_spread;
                       best_schedule = flat_schedule c.form;
-                      source_digest = base_digest;
                       (* Replayed for the same reason as [mma_best_ms]: a flip chain whose incumbent
                          replayed would otherwise have no timed record to abandon a hopeless flip
                          against (gh-ocannl-1110). Empty for entries older than the field, and when
@@ -9420,8 +9355,6 @@ module Make (D : Driver) = struct
                         (match entry.SC.best_steps with
                         | Some t when same_search_shape t.SC.search_shape -> t.SC.steps
                         | Some _ | None -> []);
-                      (* Filled in by [emit_report], like every report's. *)
-                      compile_cost = Ir.Compile_cost.empty;
                     }
                   in
                   (* gh-ocannl-1408: the replay above validated the entry -- a stale one goes on to
@@ -10025,11 +9958,11 @@ module Make (D : Driver) = struct
             Option.value_map !default_seed_digest ~default:false ~f:(Hash_set.mem contended_digests)
           in
           let partial_emitted = ref false in
-          (* The report of a search cut short, from the state it reached: a fatal failure's
-             ([emit_partial_and_raise]) and an abandonment's. *)
-          let partial_report outcome =
-            let summaries = decline_summaries declines in
-            let best_c, best_ms = !best_so_far in
+          (* The one search-report builder: fatal failures, abandonments, and completed searches
+             read the same state cells and differ only in their winner source ([!best_so_far] vs the
+             post-finals [best]) and [outcome]. Kept as a full literal so a new [report] field stops
+             the build here and in {!no_search_report}. *)
+          let report_of_state ~winner:(best_c, best_ms) outcome =
             {
               outcome;
               timing;
@@ -10047,7 +9980,7 @@ module Make (D : Driver) = struct
               candidates_failed = failed_count declines;
               baseline_declined = Option.is_some baseline_decline;
               baseline_refusal = !baseline_refusal;
-              declines = summaries;
+              declines = decline_summaries declines;
               privatize_drops = decline_summaries privatize_declines;
               cache_replay_refusal = !cache_replay_refusal;
               rounds_run = !rounds_run;
@@ -10117,6 +10050,7 @@ module Make (D : Driver) = struct
               compile_cost = Ir.Compile_cost.empty;
             }
           in
+          let partial_report outcome = report_of_state ~winner:!best_so_far outcome in
           let emit_partial_and_raise (fatal : Outcome.fatal) =
             (* Shadowing the projection of the same name would be gratuitous here: this is the
                failure being constructed, not one being read off a report. *)
@@ -12451,99 +12385,13 @@ module Make (D : Driver) = struct
                | exception exn when not (process_fatal_exn exn) ->
                    logf "untuned-default control compile failed: %s" (Exn.to_string exn));
             let completed_report =
-              {
-                (* gh-ocannl-2310: the state says whether anything was timed, so a consumer never
-                   re-derives it from [best_label] or the counters -- which is what [outcome] exists
-                   to prevent (gh-ocannl-677). A search whose every candidate was refused (on a GPU
-                   backend, a single-output reduction gives its seeds no hardware dimension to bind)
-                   or whose every window was refused ships the untuned default below, untimed. *)
-                outcome = (if nothing_timed then Searched_untimed else Searched);
-                timing;
-                candidates_timed = !n_timed;
-                timings_contended = !n_timings_contended;
-                timings_retried = !n_timings_retried;
-                timings_unbatched = !n_timings_unbatched;
-                timings_unreadable = !n_timings_unreadable;
-                timings_dispersed = !n_timings_dispersed;
-                timings_hopeless = !n_timings_hopeless;
-                timings_retimed = !n_timings_retimed;
-                timing_decisions = timing_decisions ();
-                candidates_contended = candidates_contended ();
-                default_refused = default_refused ();
-                candidates_failed = failed_count declines;
-                baseline_declined = Option.is_some baseline_decline;
-                baseline_refusal = !baseline_refusal;
-                declines = decline_summaries declines;
-                privatize_drops = decline_summaries privatize_declines;
-                cache_replay_refusal = !cache_replay_refusal;
-                rounds_run = !rounds_run;
-                round_moves = List.rev !round_moves;
-                finals = !finals_record;
-                finals_timed = !n_finals_timed;
-                finals_admitted = !n_finals_admitted;
-                finals_outcome = !finals_outcome;
-                budget_cut = !budget_cut;
-                budget_s;
-                call_budget_s;
-                call_share_s;
-                compiles = 0 (* Stamped by [emit_report]. *);
-                replay_compiles = 0;
-                beam_width;
-                sketch_candidates = List.length sketch_params;
-                epilogue_sketch_candidates = List.count sketch_params ~f:(fun p -> p.sk_epilogue);
-                fiss_sketch_candidates = !n_fiss_sketch_candidates;
-                fiss_sketch_timed = !n_fiss_sketch_timed;
-                fiss_sketch_composite = !fs_composite;
-                fiss_sketch_playoff_timed = !n_playoff_timed;
-                fiss_sketch_playoff_swaps = !n_playoff_swaps;
-                fiss_sketch_playoff_finals = !n_playoff_finals;
-                fiss_sketch_playoff_finals_timed = !n_playoff_finals_timed;
-                fiss_sketch_playoff_finals_admitted = !n_playoff_finals_admitted;
-                fiss_sketch_staffed_timed = !n_staffed_timed;
-                fiss_sketch_backdrop_fallbacks = !n_backdrop_fallbacks;
-                staffed_finals = !n_staffed_finals;
-                staffed_finals_timed = !n_staffed_finals_timed;
-                staffed_finals_admitted = !n_staffed_finals_admitted;
-                seeded_single_candidates = !n_seeded_single_candidates;
-                seeded_single_timed = !n_seeded_single_timed;
-                seeded_single_joins = !n_seeded_single_joins;
-                seeded_split_candidates = !n_seeded_split_candidates;
-                seeded_split_timed = !n_seeded_split_timed;
-                seeded_split_joins = !n_seeded_split_joins;
-                seeded_hopeless = !n_seeded_hopeless;
-                split_reduce_candidates = List.length sr_specs;
-                split_reduce_timed = !n_sr_timed;
-                split_reduce_composite_eligible = !sr_composite_eligible;
-                split_reduce_composite_timed = !sr_composite_timed;
-                mma_candidates = !n_mma_proposed;
-                fiss_mma_candidates = !n_fiss_mma_proposed;
-                mma_timed = !n_mma_timed;
-                model_scored = !n_model_scored;
-                model_pruned = !n_model_pruned;
-                bound_pruned = !n_bound_pruned;
-                fissioned = Option.exists best_c ~f:(fun c -> is_fissioned c.form);
-                baseline_ms;
-                default_ms = default_ms ();
-                seeded_ms = seeded_ms ();
-                best_ms;
-                best_label = winner_label best_c;
-                best_tensorized = winner_tensorized best_c;
-                best_tensorization =
-                  Option.map best_c ~f:(fun c -> (mma_summary c).Ir.C_syntax.tensorization);
-                best_mma_statements = Option.value_map best_c ~default:0 ~f:mma_statements;
-                best_mma_scalar_fallbacks =
-                  Option.value_map best_c ~default:0 ~f:mma_scalar_fallbacks;
-                best_grid = Option.map best_c ~f:(fun c -> D.routine_grid c.routine);
-                grid_serial_timed = List.rev !grid_serial_timed;
-                mma_best_ms = !mma_best_ms;
-                best_spread = winner_spread best_c;
-                best_schedule =
-                  Option.value_map best_c ~default:[] ~f:(fun c -> flat_schedule c.form);
-                source_digest = base_digest;
-                best_steps = List.rev !best_steps;
-                (* Filled in by [emit_report], like every report's. *)
-                compile_cost = Ir.Compile_cost.empty;
-              }
+              (* gh-ocannl-2310: the state says whether anything was timed, so a consumer never
+                 re-derives it from [best_label] or the counters -- which is what [outcome] exists
+                 to prevent (gh-ocannl-677). A search whose every candidate was refused (on a GPU
+                 backend, a single-output reduction gives its seeds no hardware dimension to bind)
+                 or whose every window was refused ships the untuned default below, untimed. *)
+              report_of_state ~winner:(best_c, best_ms)
+                (if nothing_timed then Searched_untimed else Searched)
             in
             (* What ships, as the compile that produces it (gh-ocannl-1408). Every branch sweeps the
                candidates first, so a deferred call leaves nothing of its search resident. *)
