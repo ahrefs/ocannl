@@ -268,15 +268,112 @@ let dims_to_string ?(with_axis_numbers = false) dims =
     @@ Array.mapi dims ~f:(fun d s -> Int.to_string d ^ ":" ^ Int.to_string s)
   else String.concat_array ~sep:"x" @@ Array.map dims ~f:Int.to_string
 
-(** Coalesce an affine [symbols] list into canonical [(coeff, symbol)] terms: repeated symbols are
-    summed and zero-coefficient terms dropped. Order is unspecified. *)
-let coalesce_affine_terms symbols =
+module Checked_internal = struct
+  module Make (I : Int.S) = struct
+    type t = I.t
+
+    let in_range ?(lo = I.min_value) ?(hi = I.max_value) v =
+      if I.(v >= lo && v <= hi) then Some v else None
+
+    (* Operands outside the bounds refuse even when the exact result would fit: a tightened bound is
+       a magnitude policy over every value the computation touches. *)
+    let both ?lo ?hi a b =
+      Option.is_some (in_range ?lo ?hi a) && Option.is_some (in_range ?lo ?hi b)
+
+    let add_overflows a b r = I.((b > zero && r < a) || (b < zero && r > a))
+
+    let add ?lo ?hi a b =
+      if not (both ?lo ?hi a b) then None
+      else
+        let r = I.(a + b) in
+        if add_overflows a b r then None else in_range ?lo ?hi r
+
+    let sub ?lo ?hi a b =
+      if not (both ?lo ?hi a b) then None
+      else
+        let r = I.(a - b) in
+        if I.((b > zero && r > a) || (b < zero && r < a)) then None else in_range ?lo ?hi r
+
+    let neg ?lo ?hi a =
+      if Option.is_none (in_range ?lo ?hi a) || I.(a = min_value) then None
+      else in_range ?lo ?hi (I.neg a)
+
+    let mul ?lo ?hi a b =
+      if not (both ?lo ?hi a b) then None
+      else if I.(a = zero || b = zero) then in_range ?lo ?hi I.zero
+      else if I.((a = minus_one && b = min_value) || (b = minus_one && a = min_value)) then None
+      else
+        let r = I.(a * b) in
+        if I.(r / a = b) then in_range ?lo ?hi r else None
+
+    let fold ~f ~init ?lo ?hi l =
+      List.fold l ~init:(in_range ?lo ?hi init) ~f:(fun acc x -> Option.bind acc ~f:(f ?lo ?hi x))
+
+    let sum ?lo ?hi l = fold ~f:add ~init:I.zero ?lo ?hi l
+    let product ?lo ?hi l = fold ~f:mul ~init:I.one ?lo ?hi l
+  end
+
+  module Int = Make (Int)
+end
+
+module Checked = struct
+  module type S = sig
+    type t
+
+    val in_range : ?lo:t -> ?hi:t -> t -> t option
+    val add : ?lo:t -> ?hi:t -> t -> t -> t option
+    val sub : ?lo:t -> ?hi:t -> t -> t -> t option
+    val neg : ?lo:t -> ?hi:t -> t -> t option
+    val mul : ?lo:t -> ?hi:t -> t -> t -> t option
+    val sum : ?lo:t -> ?hi:t -> t list -> t option
+    val product : ?lo:t -> ?hi:t -> t list -> t option
+  end
+
+  module Make (I : Int.S) : S with type t = I.t = Checked_internal.Make (I)
+  module Int : S with type t = int = Checked_internal.Int
+  module Int64 : S with type t = int64 = Make (Int64)
+end
+
+exception Coalesce_overflow
+exception Coalesce_overflow_symbol of symbol
+
+(* Single coalescing core shared by the refusing and option-returning entry points: uses
+   [Checked_internal.Int.add_overflows] directly so duplicate-symbol additions allocate no option
+   wrappers, and raises the constant [Coalesce_overflow] inside [Map.update]'s callback so that
+   closure captures only [coeff] (the same single-field closure as unchecked coalescing), attaching
+   [s] outside the callback on the rare overflow path. *)
+let coalesce_affine_terms_raw symbols =
   List.fold symbols
     ~init:(Map.empty (module Symbol))
     ~f:(fun acc (coeff, s) ->
-      Map.update acc s ~f:(function None -> coeff | Some c0 -> c0 + coeff))
+      match
+        Map.update acc s ~f:(function
+          | None -> coeff
+          | Some c0 ->
+              let sum = c0 + coeff in
+              if Checked_internal.Int.add_overflows c0 coeff sum then
+                Stdlib.raise_notrace Coalesce_overflow
+              else sum)
+      with
+      | acc -> acc
+      | exception Coalesce_overflow -> Stdlib.raise_notrace (Coalesce_overflow_symbol s))
   |> Map.to_alist
   |> List.filter_map ~f:(fun (s, c) -> if c = 0 then None else Some (c, s))
+
+let coalesce_affine_terms_opt symbols =
+  match coalesce_affine_terms_raw symbols with
+  | terms -> Some terms
+  | exception Coalesce_overflow_symbol _ -> None
+
+(** Coalesce an affine [symbols] list into canonical [(coeff, symbol)] terms: repeated symbols are
+    summed and zero-coefficient terms dropped. Order is unspecified. *)
+let coalesce_affine_terms symbols =
+  match coalesce_affine_terms_raw symbols with
+  | terms -> terms
+  | exception Coalesce_overflow_symbol s ->
+      invalid_arg
+        (Printf.sprintf "Indexing.coalesce_affine_terms: coefficient sum for %s overflows int"
+           (symbol_ident s))
 
 type affine_index = { symbols : (int * symbol) list; offset : int }
 [@@deriving compare, equal, sexp]
@@ -310,12 +407,24 @@ type axis_index =
           symbol. [Concat] indices are eliminated during lowering. *)
 [@@deriving compare, equal, sexp]
 
-(** The only construction boundary for affine indices. *)
-let affine ~symbols ~offset =
-  match coalesce_affine_terms symbols with
+let of_coalesced ~symbols ~offset =
+  match symbols with
   | [] -> Fixed_idx offset
   | [ (1, s) ] when offset = 0 -> Iterator s
   | symbols -> Affine { symbols; offset }
+
+let affine_opt ~symbols ~offset =
+  match coalesce_affine_terms_raw symbols with
+  | symbols -> Some (of_coalesced ~symbols ~offset)
+  | exception Coalesce_overflow_symbol _ -> None
+
+(** The only construction boundary for affine indices. *)
+let affine ~symbols ~offset =
+  match coalesce_affine_terms_raw symbols with
+  | symbols -> of_coalesced ~symbols ~offset
+  | exception Coalesce_overflow_symbol s ->
+      invalid_arg
+        (Printf.sprintf "Indexing.affine: coefficient sum for %s overflows int" (symbol_ident s))
 
 let index_alike idx1 idx2 =
   equal_axis_index idx1 idx2
@@ -386,22 +495,34 @@ let rename_symbols ~f (idx : axis_index) : axis_index =
   | Concat syms -> Concat (List.map syms ~f)
 
 let subst_affine sub (idx : axis_index) : axis_index option =
-  Option.bind (affine_terms idx) ~f:(fun (terms, offset) ->
-      let images = List.map terms ~f:(fun (_, s) -> sub s) in
-      (* An index no image touches comes back as it is, so a walker substituting into a whole
-         program keeps every untouched index physically shared. *)
-      if List.for_all images ~f:Option.is_none then Some idx
-      else
-        List.map2_exn terms images ~f:(fun (c, s) image ->
-            match image with
-            | None -> Some ([ (c, s) ], 0)
-            | Some i' ->
-                Option.map (affine_terms i') ~f:(fun (ts, o) ->
-                    (List.map ts ~f:(fun (c', s') -> (c * c', s')), c * o)))
-        |> Option.all
-        |> Option.map ~f:(fun parts ->
-            affine ~symbols:(List.concat_map parts ~f:fst)
-              ~offset:(offset + List.sum (module Int) parts ~f:snd)))
+  let ( let* ) x f = Option.bind x ~f in
+  let* terms, offset = affine_terms idx in
+  let images = List.map terms ~f:(fun (_, s) -> sub s) in
+  (* An index no image touches comes back as it is, so a walker substituting into a whole program
+     keeps every untouched index physically shared. *)
+  if List.for_all images ~f:Option.is_none then Some idx
+  else
+    let* parts =
+      List.map2_exn terms images ~f:(fun (c, s) image ->
+          match image with
+          | None -> Some ([ (c, s) ], 0)
+          | Some i' ->
+              let* ts, o = affine_terms i' in
+              let* ts' =
+                List.map ts ~f:(fun (c', s') ->
+                    Option.map (Checked.Int.mul c c') ~f:(fun cc -> (cc, s')))
+                |> Option.all
+              in
+              let* o' = Checked.Int.mul c o in
+              Some (ts', o'))
+      |> Option.all
+    in
+    let* offset' =
+      List.fold parts ~init:(Some offset) ~f:(fun acc (_, o) ->
+          Option.bind acc ~f:(fun a -> Checked.Int.add a o))
+    in
+    let* symbols = coalesce_affine_terms_opt (List.concat_map parts ~f:fst) in
+    Some (of_coalesced ~symbols ~offset:offset')
 
 let subst_symbol sym ~by (idx : axis_index) : axis_index =
   match idx with
@@ -409,66 +530,10 @@ let subst_symbol sym ~by (idx : axis_index) : axis_index =
   | _ -> (
       match subst_affine (fun s -> Option.some_if (equal_symbol s sym) by) idx with
       | Some idx -> idx
-      | None -> invalid_arg "Indexing.subst_symbol: the image has no affine decomposition")
-
-module Checked = struct
-  module type S = sig
-    type t
-
-    val in_range : ?lo:t -> ?hi:t -> t -> t option
-    val add : ?lo:t -> ?hi:t -> t -> t -> t option
-    val sub : ?lo:t -> ?hi:t -> t -> t -> t option
-    val neg : ?lo:t -> ?hi:t -> t -> t option
-    val mul : ?lo:t -> ?hi:t -> t -> t -> t option
-    val sum : ?lo:t -> ?hi:t -> t list -> t option
-    val product : ?lo:t -> ?hi:t -> t list -> t option
-  end
-
-  module Make (I : Int.S) : S with type t = I.t = struct
-    type t = I.t
-
-    let in_range ?(lo = I.min_value) ?(hi = I.max_value) v =
-      if I.(v >= lo && v <= hi) then Some v else None
-
-    (* Operands outside the bounds refuse even when the exact result would fit: a tightened bound is
-       a magnitude policy over every value the computation touches. *)
-    let both ?lo ?hi a b =
-      Option.is_some (in_range ?lo ?hi a) && Option.is_some (in_range ?lo ?hi b)
-
-    let add ?lo ?hi a b =
-      if not (both ?lo ?hi a b) then None
-      else
-        let r = I.(a + b) in
-        if I.((b > zero && r < a) || (b < zero && r > a)) then None else in_range ?lo ?hi r
-
-    let sub ?lo ?hi a b =
-      if not (both ?lo ?hi a b) then None
-      else
-        let r = I.(a - b) in
-        if I.((b > zero && r > a) || (b < zero && r < a)) then None else in_range ?lo ?hi r
-
-    let neg ?lo ?hi a =
-      if Option.is_none (in_range ?lo ?hi a) || I.(a = min_value) then None
-      else in_range ?lo ?hi (I.neg a)
-
-    let mul ?lo ?hi a b =
-      if not (both ?lo ?hi a b) then None
-      else if I.(a = zero || b = zero) then in_range ?lo ?hi I.zero
-      else if I.((a = minus_one && b = min_value) || (b = minus_one && a = min_value)) then None
-      else
-        let r = I.(a * b) in
-        if I.(r / a = b) then in_range ?lo ?hi r else None
-
-    let fold ~f ~init ?lo ?hi l =
-      List.fold l ~init:(in_range ?lo ?hi init) ~f:(fun acc x -> Option.bind acc ~f:(f ?lo ?hi x))
-
-    let sum ?lo ?hi l = fold ~f:add ~init:I.zero ?lo ?hi l
-    let product ?lo ?hi l = fold ~f:mul ~init:I.one ?lo ?hi l
-  end
-
-  module Int = Make (Int)
-  module Int64 = Make (Int64)
-end
+      | None ->
+          if Option.is_none (affine_terms by) then
+            invalid_arg "Indexing.subst_symbol: the image has no affine decomposition"
+          else invalid_arg "Indexing.subst_symbol: affine substitution overflows int")
 
 type affine_range = Bounded of (int * int) | Unbounded | Overflow
 
@@ -609,7 +674,7 @@ let affine_injective ~symbol_range (project_lhs : axis_index array) : bool =
       ~f:(fun acc idx ->
         match idx with
         | Iterator s -> add_dyn acc [ s ]
-        | Affine { symbols; _ } -> add_dyn acc (List.map (coalesce_affine_terms symbols) ~f:snd)
+        | Affine { symbols; _ } -> add_dyn acc (List.map symbols ~f:snd)
         | Concat syms -> add_dyn acc syms
         | Fixed_idx _ | Sub_axis -> acc)
   in
@@ -621,10 +686,7 @@ let affine_injective ~symbol_range (project_lhs : axis_index array) : bool =
     | Iterator s -> Some (if dyn s then [ s ] else [])
     | Concat syms -> Some (List.filter syms ~f:dyn)
     | Affine { symbols; _ } ->
-        let residual =
-          coalesce_affine_terms symbols
-          |> List.filter ~f:(fun (_, s) -> dyn s && not (Set.mem pinned s))
-        in
+        let residual = List.filter symbols ~f:(fun (_, s) -> dyn s && not (Set.mem pinned s)) in
         if mixed_radix_injective (List.map residual ~f:(fun (c, s) -> (c, symbol_range s))) then
           Some (List.map residual ~f:snd)
         else None

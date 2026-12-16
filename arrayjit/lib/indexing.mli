@@ -138,7 +138,12 @@ type axis_index =
 
 val affine : symbols:(int * symbol) list -> offset:int -> axis_index
 (** Coalesce repeated symbols, remove zero terms, and use [Fixed_idx] or [Iterator] whenever
-    possible. The private payload prevents bypassing this normalization. *)
+    possible. The private payload prevents bypassing this normalization. Raises [Invalid_argument],
+    naming the overflowing symbol, when coalescing repeated symbols overflows [int]. *)
+
+val affine_opt : symbols:(int * symbol) list -> offset:int -> axis_index option
+(** Fallible counterpart of {!affine}: returns [None] when coalescing repeated symbols overflows
+    [int]. *)
 
 val index_alike : axis_index -> axis_index -> bool
 (** Whether two indices index alike: [equal_axis_index], or an [Iterator s] and the [Concat [s]] of
@@ -187,14 +192,17 @@ val rename_symbols : f:(symbol -> symbol) -> axis_index -> axis_index
 
 val subst_affine : (symbol -> axis_index option) -> axis_index -> axis_index option
 (** [idx] with each symbol [sub] maps replaced by its image, affinely: a term [c * s] whose image
-    decomposes as [Σ c' * s' + o] becomes [Σ (c * c') * s' + c * o], and the result is normalized by
-    {!affine}. [None] when [idx], or an image actually substituted, has no affine decomposition (a
-    [Sub_axis] or a [Concat]). An index none of whose symbols [sub] maps is returned as it is. *)
+    decomposes as [Σ c' * s' + o] becomes [Σ (c * c') * s' + c * o], and the result is normalized
+    like {!affine}. [None] when [idx], or an image actually substituted, has no affine decomposition
+    (a [Sub_axis] or a [Concat]), or when any coefficient product, offset product, offset sum or
+    coalesced coefficient overflows [int]. An index none of whose symbols [sub] maps is returned as
+    it is. *)
 
 val subst_symbol : symbol -> by:axis_index -> axis_index -> axis_index
 (** {!subst_affine} of the one symbol [sym] by [by]. A [Sub_axis] or a [Concat] [idx] comes back
     unchanged, so a caller to whom a [Concat] mentioning [sym] is an error matches it first. Raises
-    [Invalid_argument] when [idx] mentions [sym] and [by] has no affine decomposition. *)
+    [Invalid_argument] when [idx] mentions [sym] and [by] has no affine decomposition or when the
+    substituted arithmetic overflows [int]. *)
 
 (** Overflow-checked integer arithmetic: the one kit for index, range and launch arithmetic. *)
 module Checked : sig
@@ -266,7 +274,15 @@ type projections = {
 val iterated : int -> bool
 val all_iterators : projections -> symbol list
 val iterator_sizes : projections -> int Map.M(Symbol).t
+
 val coalesce_affine_terms : (int * symbol) list -> (int * symbol) list
+(** Coalesce repeated symbols (summing their coefficients left to right) and drop zero terms. Raises
+    [Invalid_argument], naming the overflowing symbol, when a partial coefficient sum overflows
+    [int]. *)
+
+val coalesce_affine_terms_opt : (int * symbol) list -> (int * symbol) list option
+(** Fallible counterpart of {!coalesce_affine_terms}: returns [None] when a partial coefficient sum
+    overflows [int]. *)
 
 val mixed_radix_injective : (int * int) list -> bool
 (** [mixed_radix_injective [(c_k, w_k); ...]]: [Σ c_k * x_k] is injective over [0 <= x_k < w_k] by

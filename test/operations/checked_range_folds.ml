@@ -307,3 +307,564 @@ let () =
      [1 + M] leaves the integer. *)
   let m = Int.max_value in
   scatter_sum ~name:"crf_threshold" ~n1:2 ~n2:2 ~c1:m ~c2:m ~offset:(-m) ~expected:(11. +. 2.)
+
+(* gh-ocannl-2867: index-form construction arithmetic declines where the caller has a decline path
+   and refuses loudly in [Indexing.affine] / [Indexing.coalesce_affine_terms] /
+   [Affine.axis_extents]. All fixtures below sit after the executed legs above and avoid writing
+   build-directory artifacts so existing symbol numbering and the cc codegen corpus stay
+   untouched. *)
+let optimize_quiet ?(materialized = []) ?(static_indices = []) ~name llc =
+  let ctx = LL.empty_optimize_ctx () in
+  LL.decide_materialized ~provenance:(Ir.Tnode.Site "589:test-ll-materialize") ctx materialized;
+  LL.optimize ctx ~unoptim_ll_source:None ~ll_source:None ~name static_indices llc
+
+let interpret_read ?(launch = []) ~seed tn (o : LL.optimized) =
+  let mem = Ll_test.interp_memory seed in
+  Ll_test.interpret ~launch mem o.LL.llc;
+  Hashtbl.find_exn mem tn
+
+let raises_invalid_arg_naming ~substr f =
+  match f () with
+  | _ -> false
+  | exception Invalid_argument msg -> String.is_substring msg ~substring:substr
+
+let () =
+  Stdio.printf "\n=== coalesce_affine_terms and affine ===\n";
+  let m = Int.max_value and min_i = Int.min_value in
+  let s = sym () and s1 = sym () and s2 = sym () and u = sym () in
+  let s_ident = Idx.symbol_ident s and u_ident = Idx.symbol_ident u in
+  let eq_term (c1, s1) (c2, s2) = Int.equal c1 c2 && Idx.equal_symbol s1 s2 in
+  let eq_terms = Option.equal (List.equal eq_term) in
+  p "coalesce_opt: max + 1 declines"
+    (Option.is_none (Idx.coalesce_affine_terms_opt [ (m, s); (1, s) ]));
+  (* At base, [max + max + 2] wrapped to 0 and normalized to [Fixed_idx 0]. *)
+  p "coalesce_opt: max + max + 2 declines rather than wrapping to zero"
+    (Option.is_none (Idx.coalesce_affine_terms_opt [ (m, s); (m, s); (2, s) ]));
+  p "coalesce_opt: partial sum max + 1 - 1 declines"
+    (Option.is_none (Idx.coalesce_affine_terms_opt [ (m, s); (1, s); (-1, s) ]));
+  p "coalesce_opt: min + (-1) declines"
+    (Option.is_none (Idx.coalesce_affine_terms_opt [ (min_i, s); (-1, s) ]));
+  p "affine_opt: max + 1 declines"
+    (Option.is_none (Idx.affine_opt ~symbols:[ (m, s); (1, s) ] ~offset:0));
+  p "affine: max + max + 2 refuses naming symbol"
+    (raises_invalid_arg_naming ~substr:s_ident (fun () ->
+         Idx.affine ~symbols:[ (m, s); (m, s); (2, s) ] ~offset:0));
+  p "affine: max + 1 refuses naming symbol"
+    (raises_invalid_arg_naming ~substr:s_ident (fun () ->
+         Idx.affine ~symbols:[ (m, s); (1, s) ] ~offset:0));
+  p "coalesce: max + 1 refuses naming symbol"
+    (raises_invalid_arg_naming ~substr:s_ident (fun () ->
+         Idx.coalesce_affine_terms [ (m, s); (1, s) ]));
+  let bad_sexp =
+    let s_sexp = Idx.sexp_of_symbol s in
+    Sexp.List
+      [
+        Sexp.Atom "Affine";
+        Sexp.List
+          [
+            Sexp.Atom "symbols";
+            Sexp.List
+              [
+                Sexp.List [ Sexp.Atom (Int.to_string m); s_sexp ];
+                Sexp.List [ Sexp.Atom "1"; s_sexp ];
+              ];
+          ];
+        Sexp.List [ Sexp.Atom "offset"; Sexp.Atom "0" ];
+      ]
+  in
+  p "axis_index_of_sexp: overflowing Affine refuses naming symbol"
+    (raises_invalid_arg_naming ~substr:s_ident (fun () -> Idx.axis_index_of_sexp bad_sexp));
+  let pair_idx = Idx.affine ~symbols:[ (m, s1); (1, s2) ] ~offset:0 in
+  p "rename_symbols: colliding max + 1 refuses naming target symbol"
+    (raises_invalid_arg_naming ~substr:u_ident (fun () ->
+         Idx.rename_symbols ~f:(fun _ -> u) pair_idx));
+  p "control: coalesce_opt (max - 1) + 1 = max"
+    (eq_terms (Idx.coalesce_affine_terms_opt [ (m - 1, s); (1, s) ]) (Some [ (m, s) ]));
+  p "control: affine (max - 1) + 1 normalizes with coeff max"
+    (Idx.equal_axis_index
+       (Idx.affine ~symbols:[ (m - 1, s); (1, s) ] ~offset:0)
+       (Idx.affine ~symbols:[ (m, s) ] ~offset:0));
+  p "control: affine max + (-max) + 3 = Fixed_idx 3"
+    (Idx.equal_axis_index (Idx.affine ~symbols:[ (m, s); (-m, s) ] ~offset:3) (Idx.Fixed_idx 3));
+  p "control: affine max + (1 - max) = Iterator s"
+    (Idx.equal_axis_index (Idx.affine ~symbols:[ (m, s); (1 - m, s) ] ~offset:0) (Idx.Iterator s));
+  p "control: affine_opt (max - 1) + 1 succeeds"
+    (Option.equal Idx.equal_axis_index
+       (Idx.affine_opt ~symbols:[ (m - 1, s); (1, s) ] ~offset:0)
+       (Some (Idx.affine ~symbols:[ (m, s) ] ~offset:0)))
+
+let () =
+  Stdio.printf "\n=== subst_affine and inliner substitution ===\n";
+  let m = Int.max_value and min_i = Int.min_value in
+  let s = sym () and s1 = sym () and s2 = sym () and t = sym () and u = sym () in
+  let eq_idx = Option.equal Idx.equal_axis_index in
+  let sub1 target img x = Option.some_if (Idx.equal_symbol x target) img in
+  p "subst_affine: c * c' overflow (max * 2t) declines"
+    (Option.is_none (Idx.subst_affine (sub1 s (aff [ (2, t) ] 0)) (aff [ (m, s) ] 0)));
+  p "control: subst_affine (max/2) * 2t = (max - 1) * t"
+    (eq_idx
+       (Idx.subst_affine (sub1 s (aff [ (2, t) ] 0)) (aff [ (m / 2, s) ] 0))
+       (Some (aff [ (m - 1, t) ] 0)));
+  p "subst_affine: c * o overflow (max * 2) declines"
+    (Option.is_none (Idx.subst_affine (sub1 s (fixed 2)) (aff [ (m, s) ] 0)));
+  p "control: subst_affine (max/2) * 2 = Fixed_idx (max - 1)"
+    (eq_idx (Idx.subst_affine (sub1 s (fixed 2)) (aff [ (m / 2, s) ] 0)) (Some (fixed (m - 1))));
+  p "subst_affine: offset sum overflow (s + max at s = 1) declines"
+    (Option.is_none (Idx.subst_affine (sub1 s (fixed 1)) (aff [ (1, s) ] m)));
+  p "control: subst_affine s + (max - 1) at s = 1 = Fixed_idx max"
+    (eq_idx (Idx.subst_affine (sub1 s (fixed 1)) (aff [ (1, s) ] (m - 1))) (Some (fixed m)));
+  let sub_both x = if Idx.equal_symbol x s1 || Idx.equal_symbol x s2 then Some (iter u) else None in
+  p "subst_affine: coalescing overflow (max*s1 + s2 with s1,s2 -> u) declines"
+    (Option.is_none (Idx.subst_affine sub_both (aff [ (m, s1); (1, s2) ] 0)));
+  p "control: subst_affine (max - 1)*s1 + s2 with s1,s2 -> u = max*u"
+    (eq_idx (Idx.subst_affine sub_both (aff [ (m - 1, s1); (1, s2) ] 0)) (Some (aff [ (m, u) ] 0)));
+  p "subst_affine: (-1) * min_int overflow declines"
+    (Option.is_none (Idx.subst_affine (sub1 s (aff [ (-1, t) ] 0)) (aff [ (min_i, s) ] 0)));
+  let untouched = aff [ (m, s) ] 1 in
+  p "control: untouched index stays physically shared"
+    (match Idx.subst_affine (sub1 t (fixed 0)) untouched with
+    | Some res -> phys_equal res untouched
+    | None -> false);
+  p "subst_symbol: overflowing substitution raises Invalid_argument"
+    (raises_invalid_arg_naming ~substr:"overflow" (fun () ->
+         Idx.subst_symbol s ~by:(aff [ (2, t) ] 0) (aff [ (m, s) ] 0)));
+  p "control: subst_symbol in-range succeeds"
+    (Idx.equal_axis_index
+       (Idx.subst_symbol s ~by:(aff [ (2, t) ] 0) (aff [ (m / 2, s) ] 0))
+       (aff [ (m - 1, t) ] 0));
+  (* Program-level inliner substitution: producer computes [1 + (c*s - c)] for [s] in [0, 1] (so
+     [a[1] = 1]); consumer reads [a[2*t - 3]] at [t = 2] (reading [a[1]]). At [c = 2^61],
+     substituting [s := 2*t - 3] overflows [c * 2]; the inliner declines cleanly rather than
+     splicing the wrapped index [-2^62 * t]. *)
+  let subst_program ~name ~coeff =
+    let a = nodes ~dims:[| 2 |] (name ^ "_a") and out = nodes (name ^ "_out") in
+    let ps = sym () and ct = sym () in
+    let prod =
+      loop_n ps 2 (set a [| iter ps |] (add (c 1.) (embed_idx (aff [ (coeff, ps) ] (-coeff)))))
+    in
+    let cons =
+      loop ~from_:2 ~upto:2 ct (set out [| fixed 0 |] (get a [| aff [ (2, ct) ] (-3) |]))
+    in
+    (a, out, seq prod cons)
+  in
+  let a_ovf, out_ovf, llc_ovf = subst_program ~name:"crf_subst_ovf" ~coeff:(1 lsl 61) in
+  let o_ovf = optimize_quiet ~materialized:[ out_ovf ] ~name:"crf_subst_ovf" llc_ovf in
+  let code_ovf = Option.map (rejection_code o_ovf a_ovf) ~f:Ir.Tnode.provenance_to_string in
+  p "inliner subst_step: overflowing substitution declines with 13:call-site-index-mismatch"
+    (Option.exists code_ovf ~f:(String.is_substring ~substring:"13:call-site-index-mismatch"));
+  let got_ovf = interpret_read ~seed:[ (out_ovf, [| -1. |]) ] out_ovf o_ovf in
+  p "inliner subst_step: declined program evaluates to exact 1."
+    (Array.equal Float.equal got_ovf [| 1. |]);
+  let a_ok, out_ok, llc_ok = subst_program ~name:"crf_subst_ok" ~coeff:100 in
+  let o_ok = optimize_quiet ~materialized:[ out_ok ] ~name:"crf_subst_ok" llc_ok in
+  p "control: inliner subst_step in-range inlines cleanly" (known_virtual o_ok a_ok);
+  let got_ok = interpret_read ~seed:[ (out_ok, [| -1. |]) ] out_ok o_ok in
+  p "control: inliner subst_step in-range evaluates to exact 1."
+    (Array.equal Float.equal got_ok [| 1. |]);
+  (* Synthetic-read instantiation of a unit-solved template whose body embeds [c * s] at [s = 2]:
+     unit-solving binds [s := reader + 2], overflowing [c * 2] when [c = max_int]. *)
+  let synth_subst ~name ~coeff =
+    let a = nodes ~dims:[| 1 |] name in
+    let ps = sym () in
+    let def =
+      loop ~from_:2 ~upto:2 ps
+        (set a [| aff [ (1, ps) ] (-2) |] (add (c 1.) (embed_idx (aff [ (coeff, ps) ] 0))))
+    in
+    LL.instantiate_at_synthetic_read ~placements:(Ir.Tnode.Placements.create ()) ~static_indices:[]
+      a
+      [ (Some [| aff [ (1, ps) ] (-2) |], def) ]
+  in
+  p "instantiate_at_synthetic_read: body subst overflow refuses with 13:call-site-index-mismatch"
+    (match synth_subst ~name:"crf_synth_subst_ovf" ~coeff:m with
+    | Error tag -> String.equal tag "13:call-site-index-mismatch"
+    | Ok _ -> false);
+  p "control: instantiate_at_synthetic_read body subst in-range succeeds"
+    (Result.is_ok (synth_subst ~name:"crf_synth_subst_ok" ~coeff:(m / 2)))
+
+let () =
+  Stdio.printf "\n=== Affine.merge, view and axis_extents ===\n";
+  let module Af = Ir.Affine in
+  let m = Int.max_value in
+  let s = sym () and t = sym () and f = sym () and i = sym () and j = sym () in
+  let dims22 = [| 2; 2 |] in
+  let flat = [| Idx.Sub_axis; iter t |] in
+  p "merge: co * k.size overflow declines common_layout"
+    (Option.is_none (Af.common_layout ~dims:dims22 [| aff [ (m, s) ] 0; fixed 0 |] flat));
+  p "merge: offset * k.size overflow declines common_layout"
+    (Option.is_none (Af.common_layout ~dims:dims22 [| fixed m; fixed 0 |] flat));
+  p "merge: (offset * k.size) + k.offset overflow declines common_layout"
+    (Option.is_none (Af.common_layout ~dims:dims22 [| fixed (m / 2); fixed 2 |] flat));
+  p "control: merge (max/2) * 2 + 1 = max succeeds"
+    (match Af.common_layout ~dims:dims22 [| fixed (m / 2); fixed 1 |] flat with
+    | Some ([| Idx.Sub_axis; got |], [| Idx.Sub_axis; _ |]) -> Idx.equal_axis_index got (fixed m)
+    | _ -> false);
+  p "merge: coalescing overflow ((max/2)*2 + 2) declines common_layout"
+    (Option.is_none
+       (Af.common_layout ~dims:dims22 [| aff [ (m / 2, s) ] 0; aff [ (2, s) ] 0 |] flat));
+  p "control: merge coalescing ((max/2)*2 + 1 = max) succeeds"
+    (match Af.common_layout ~dims:dims22 [| aff [ (m / 2, s) ] 0; iter s |] flat with
+    | Some ([| Idx.Sub_axis; got |], [| Idx.Sub_axis; _ |]) ->
+        Idx.equal_axis_index got (aff [ (m, s) ] 0)
+    | _ -> false);
+  (* Program-level reach of [Affine.common_layout] in the inliner: flat producer over [[2; 4]] read
+     per-axis at [(2^60 * s - 2^61, 0)] for [s = 2] (row 0, col 0 -> cell 0, value 1). At base,
+     [merge] wrapped [2^60 * 4] to [-2^62] and inlined the wrapped index. *)
+  let layout_program ~name ~row_idx =
+    let a = nodes ~dims:[| 2; 4 |] (name ^ "_a") and out = nodes (name ^ "_out") in
+    let pf = sym () and cs = sym () in
+    let prod = loop_n pf 8 (set a [| Idx.Sub_axis; iter pf |] (add (c 1.) (embed pf))) in
+    let cons = loop ~from_:2 ~upto:2 cs (set out [| fixed 0 |] (get a [| row_idx cs; fixed 0 |])) in
+    (a, out, seq prod cons)
+  in
+  let a_lo, out_lo, llc_lo =
+    layout_program ~name:"crf_layout_ovf" ~row_idx:(fun cs -> aff [ (1 lsl 60, cs) ] (-(1 lsl 61)))
+  in
+  let o_lo = optimize_quiet ~materialized:[ out_lo ] ~name:"crf_layout_ovf" llc_lo in
+  let code_lo = Option.map (rejection_code o_lo a_lo) ~f:Ir.Tnode.provenance_to_string in
+  p "inliner common_layout: merge overflow declines with 13:call-site-index-mismatch"
+    (Option.exists code_lo ~f:(String.is_substring ~substring:"13:call-site-index-mismatch"));
+  let got_lo = interpret_read ~seed:[ (out_lo, [| -1. |]) ] out_lo o_lo in
+  p "inliner common_layout: declined program evaluates to exact 1."
+    (Array.equal Float.equal got_lo [| 1. |]);
+  let a_lok, out_lok, llc_lok =
+    layout_program ~name:"crf_layout_ok" ~row_idx:(fun cs -> aff [ (1, cs) ] (-2))
+  in
+  let o_lok = optimize_quiet ~materialized:[ out_lok ] ~name:"crf_layout_ok" llc_lok in
+  p "control: inliner common_layout in-range inlines cleanly" (known_virtual o_lok a_lok);
+  let got_lok = interpret_read ~seed:[ (out_lok, [| -1. |]) ] out_lok o_lok in
+  p "control: inliner common_layout in-range evaluates to exact 1."
+    (Array.equal Float.equal got_lok [| 1. |]);
+  (* Size product overflow: [M * M = (2^62 - 1)^2 = 1 (mod 2^63)] wrapped to size 1 at base, letting
+     [covers_box] claim [Fixed_idx 0] covers the entire [M x M] box; [(2^32) * (2^31)] wrapped to 0,
+     letting [union_covers_box] see an empty target and return true. *)
+  p "view size overflow: [|M; M|] flattened Fixed_idx 0 does not cover box"
+    (not
+       (Af.covers_box ~range:(fun _ -> None) (Af.view ~dims:[| m; m |] [| Idx.Sub_axis; fixed 0 |])));
+  p "control: [|1; 1|] flattened Fixed_idx 0 covers box"
+    (Af.covers_box ~range:(fun _ -> None) (Af.view ~dims:[| 1; 1 |] [| Idx.Sub_axis; fixed 0 |]));
+  (* Size product overflow in [merge] alone (both views' own flattened extents fit: [2^42] and
+     [2^21], so [view] succeeds with boundaries [{2, 3}] and [{1, 3}], leaving [{3}] as the only
+     common boundary; [merge] multiplies [2^42 * 2^21 = 2^63], which wrapped to 0 and made
+     [union_covers_box] accept an empty target). *)
+  let d21 = 1 lsl 21 in
+  let dims_merge_wrap0 = [| d21; d21; d21 |] in
+  let no_range _ = None in
+  p "merge size overflow: [|2^21; 2^21; 2^21|] common_frame union_covers_box declines"
+    (not
+       (Af.union_covers_box
+          [
+            (no_range, Af.view ~dims:dims_merge_wrap0 [| Idx.Sub_axis; fixed 0; fixed 0 |]);
+            (no_range, Af.view ~dims:dims_merge_wrap0 [| fixed 0; Idx.Sub_axis; fixed 0 |]);
+          ]));
+  let k3 = sym () in
+  let rg_ijk x =
+    if Idx.equal_symbol x i then Some (0, 3)
+    else if Idx.equal_symbol x j then Some (0, 1)
+    else if Idx.equal_symbol x k3 then Some (0, 7)
+    else None
+  in
+  p "control: [|2; 2; 2|] 3-axis regrouped union_covers_box succeeds"
+    (Af.union_covers_box
+       [
+         (rg_ijk, Af.view ~dims:[| 2; 2; 2 |] [| Idx.Sub_axis; iter i; iter j |]);
+         (rg_ijk, Af.view ~dims:[| 2; 2; 2 |] [| fixed 0; Idx.Sub_axis; fixed 0 |]);
+       ]);
+  let dims_wrap0 = [| 1 lsl 32; 1 lsl 31 |] in
+  let rg_ij x =
+    if Idx.equal_symbol x i then Some (0, 1) else if Idx.equal_symbol x j then Some (0, 3) else None
+  in
+  p "view size overflow: [|2^32; 2^31|] union_covers_box declines"
+    (not
+       (Af.union_covers_box
+          [
+            (rg_ij, Af.view ~dims:dims_wrap0 [| iter i; iter j |]);
+            (rg_ij, Af.view ~dims:dims_wrap0 [| Idx.Sub_axis; iter f |]);
+          ]));
+  p "control: [|2; 4|] union_covers_box succeeds"
+    (Af.union_covers_box [ (rg_ij, Af.view ~dims:[| 2; 4 |] [| iter i; iter j |]) ]);
+  p "axis_extents: flattened [|M; M|] extent overflow refuses loudly"
+    (raises_invalid_arg_naming ~substr:"overflow" (fun () ->
+         Af.axis_extents ~dims:[| m; m |] [| Idx.Sub_axis; iter f |]));
+  p "control: axis_extents [|M; 1|] retains exact size M"
+    (Array.equal Int.equal (Af.axis_extents ~dims:[| m; 1 |] [| Idx.Sub_axis; iter f |]) [| m; m |]);
+  (* [apply_vec] with [Blocks 4] on size [M]: [(M + 3) / 4] wrapped negative at base. *)
+  let rg_s0 x = Option.some_if (Idx.equal_symbol x s) (0, 0) in
+  p "apply_vec Blocks: size M does not wrap ceil_div"
+    (Af.within_box ~range:rg_s0
+       (Af.view ~range:rg_s0 ~vec:(Af.Blocks 4) ~dims:[| m |] [| aff [ (4, s) ] 0 |]))
+
+let () =
+  Stdio.printf "\n=== Affine.equation_of and terms_of ===\n";
+  let module Af = Ir.Affine in
+  let is_cross = function Af.Cross_thread _ -> true | _ -> false in
+  let is_disjoint = function Af.Disjoint -> true | _ -> false in
+  let is_same = function Af.Same_thread -> true | _ -> false in
+  let s = sym () and x = sym () and y = sym () and u = sym () and v = sym () and w = sym () in
+  let a = (1 lsl 61) + 1 in
+  (* [a] is divisible by 3; [a + a] overflows to [-2^62 + 2] (not divisible by 3). *)
+  let dims = [| 4 |] in
+  let rg_01 sym_list q =
+    if List.mem sym_list q ~equal:Idx.equal_symbol then Some (0, 1) else None
+  in
+  let dup_in sym_list q = List.mem sym_list q ~equal:Idx.equal_symbol in
+  (* [rc - lc] overflow: [a*x - a] vs [-a*y + a] collide at [x = 1, y = 1] (cell 0); base wrapped [a
+     - (-a)] and falsely proved Disjoint via gcd. *)
+  p "equation_of: rc - lc overflow declines colliding accesses (Cross_thread)"
+    (is_cross
+       (Af.pair_conflict ~left_range:(rg_01 [ x ]) ~right_range:(rg_01 [ y ])
+          ~dup_left:(dup_in [ x ]) ~dup_right:(dup_in [ y ]) ~pairs:[]
+          ~left:(Af.view ~dims [| aff [ (a, x) ] (-a) |])
+          ~right:(Af.view ~dims [| aff [ (-a, y) ] a |])));
+  p "control: equation_of in-range gcd obstruction proves Disjoint"
+    (is_disjoint
+       (Af.pair_conflict ~left_range:(rg_01 [ x ]) ~right_range:(rg_01 [ y ])
+          ~dup_left:(dup_in [ x ]) ~dup_right:(dup_in [ y ]) ~pairs:[]
+          ~left:(Af.view ~dims [| aff [ (3, x) ] (-3) |])
+          ~right:(Af.view ~dims [| aff [ (-3, y) ] 4 |])));
+  (* [c0 + c] overflow on shared [s]: [c = 2^61 + 2], [c_u = 2^61 + 1] (multiple of 3). Both hit
+     cell 1 at [s = 1, u = 1, v = 1]; base wrapped [c + c] to a multiple of 3 and falsely proved
+     Disjoint against rhs = 2. *)
+  let c = (1 lsl 61) + 2 and c_u = a in
+  p "equation_of: shared coefficient sum overflow declines colliding accesses (Cross_thread)"
+    (is_cross
+       (Af.pair_conflict
+          ~left_range:(rg_01 [ s; u ])
+          ~right_range:(rg_01 [ s; v ])
+          ~dup_left:(dup_in [ u ]) ~dup_right:(dup_in [ v ]) ~pairs:[]
+          ~left:(Af.view ~dims [| aff [ (c, s); (-c_u, u) ] 0 |])
+          ~right:(Af.view ~dims [| aff [ (-c, s); (c_u, v) ] 2 |])));
+  p "control: equation_of in-range shared coeff gcd obstruction proves Disjoint"
+    (is_disjoint
+       (Af.pair_conflict
+          ~left_range:(rg_01 [ s; u ])
+          ~right_range:(rg_01 [ s; v ])
+          ~dup_left:(dup_in [ u ]) ~dup_right:(dup_in [ v ]) ~pairs:[]
+          ~left:(Af.view ~dims [| aff [ (3, s); (-3, u) ] 0 |])
+          ~right:(Af.view ~dims [| aff [ (-3, s); (3, v) ] 2 |])));
+  (* [terms_of] width-1 constant folding overflow: [w = 2], [a * w - a * u] vs [a * v] collide at [u
+     = 2, v = 0] (cell 0); base wrapped [a * 2] and falsely proved Disjoint. *)
+  let rg_w2 q =
+    if Idx.equal_symbol q w then Some (2, 2)
+    else if Idx.equal_symbol q u then Some (0, 2)
+    else if Idx.equal_symbol q v then Some (0, 1)
+    else None
+  in
+  p "terms_of: width-1 product overflow declines colliding accesses (Cross_thread)"
+    (is_cross
+       (Af.pair_conflict ~left_range:rg_w2 ~right_range:rg_w2 ~dup_left:(dup_in [ u ])
+          ~dup_right:(dup_in [ v ]) ~pairs:[]
+          ~left:(Af.view ~dims [| aff [ (a, w); (-a, u) ] 0 |])
+          ~right:(Af.view ~dims [| aff [ (a, v) ] 0 |])));
+  let rg_w1 q =
+    if Idx.equal_symbol q w then Some (1, 1)
+    else if Idx.equal_symbol q u then Some (0, 2)
+    else if Idx.equal_symbol q v then Some (0, 1)
+    else None
+  in
+  p "terms_of: width-1 offset sum overflow declines colliding accesses (Cross_thread)"
+    (is_cross
+       (Af.pair_conflict ~left_range:rg_w1 ~right_range:rg_w1 ~dup_left:(dup_in [ u ])
+          ~dup_right:(dup_in [ v ]) ~pairs:[]
+          ~left:(Af.view ~dims [| aff [ (a, w); (-a, u) ] a |])
+          ~right:(Af.view ~dims [| aff [ (a, v) ] 0 |])));
+  p "control: terms_of width-1 in-range gcd obstruction proves Disjoint"
+    (is_disjoint
+       (Af.pair_conflict ~left_range:rg_w1 ~right_range:rg_w1 ~dup_left:(dup_in [ u ])
+          ~dup_right:(dup_in [ v ]) ~pairs:[]
+          ~left:(Af.view ~dims [| aff [ (3, w); (-3, u) ] 0 |])
+          ~right:(Af.view ~dims [| aff [ (3, v) ] 1 |])));
+  (* [Int.min_value] handling: direct subtraction cancels equal shared [min_int] coefficients while
+     a lone right-side [min_int] still declines. *)
+  let min_i = Int.min_value in
+  p "equation_of: equal shared min_int terms cancel to prove Same_thread"
+    (is_same
+       (Af.pair_conflict
+          ~left_range:(rg_01 [ s; x ])
+          ~right_range:(rg_01 [ s; y ])
+          ~dup_left:(dup_in [ x ]) ~dup_right:(dup_in [ y ])
+          ~pairs:[ (x, y) ]
+          ~left:(Af.view ~dims [| aff [ (min_i, s); (1, x) ] 0 |])
+          ~right:(Af.view ~dims [| aff [ (min_i, s); (1, y) ] 0 |])));
+  p "equation_of: lone right-side min_int declines (Cross_thread)"
+    (is_cross
+       (Af.pair_conflict
+          ~left_range:(rg_01 [ s; x ])
+          ~right_range:(rg_01 [ s; y ])
+          ~dup_left:(dup_in [ x ]) ~dup_right:(dup_in [ y ])
+          ~pairs:[ (x, y) ]
+          ~left:(Af.view ~dims [| iter x |])
+          ~right:(Af.view ~dims [| aff [ (min_i, s); (1, y) ] 0 |])))
+
+let () =
+  Stdio.printf "\n=== def_loop_ranges inclusive bounds ===\n";
+  let m = Int.max_value in
+  (* Unit-solved range guard on [0, M]: at base, [def_loop_ranges] wrapped width [M - 0 + 1] to
+     [min_int], then [Checked.Int.add 0 min_int] succeeded and emitted a wrapped guard [1 < 1 +
+     min_int] that simplified to false and silently produced 0 instead of refusing. *)
+  let unit_range_program ~name ~upto =
+    let a = nodes ~dims:[| 2 |] (name ^ "_a") and out = nodes (name ^ "_out") in
+    let s = sym () and k = sym () in
+    let prod =
+      seq (zero a) (loop ~from_:0 ~upto s (set a [| aff [ (1, s) ] 1 |] (add (c 1.) (embed s))))
+    in
+    let cons = loop_n k 1 (set out [| iter k |] (get a [| fixed 1 |])) in
+    (a, out, seq prod cons)
+  in
+  let a_u, out_u, llc_u = unit_range_program ~name:"crf_def_range_unit_max" ~upto:m in
+  let o_u = optimize_quiet ~materialized:[ out_u ] ~name:"crf_def_range_unit_max" llc_u in
+  let code_u = Option.map (rejection_code o_u a_u) ~f:Ir.Tnode.provenance_to_string in
+  p "def_loop_ranges [0, M] unit-solve: refuses with 166:guard-bound-overflow"
+    (Option.exists code_u ~f:(String.is_substring ~substring:"166:guard-bound-overflow"));
+  (* Control: [0, M - 2] has [end_ = M - 1] and shifted end [1 + (M - 1) = M], so it inlines and
+     evaluates to 1. *)
+  let a_uok, out_uok, llc_uok = unit_range_program ~name:"crf_def_range_unit_ok" ~upto:(m - 2) in
+  let o_uok = optimize_quiet ~materialized:[ out_uok ] ~name:"crf_def_range_unit_ok" llc_uok in
+  p "control: def_loop_ranges [0, M - 2] unit-solve inlines cleanly" (known_virtual o_uok a_uok);
+  let got_uok = interpret_read ~seed:[ (out_uok, [| -1. |]) ] out_uok o_uok in
+  p "control: def_loop_ranges [0, M - 2] unit-solve evaluates to 1."
+    (Array.equal Float.equal got_uok [| 1. |]);
+  (* Synthetic read on [0, M] with zero-init forces a range guard on bare iterator [s]. At base,
+     width wrapped to [min_int] and [0 + min_int] succeeded instead of refusing. *)
+  let synth_range ~name ~upto =
+    let a = nodes ~dims:[| 2 |] name in
+    let s = sym () in
+    let def = loop ~from_:0 ~upto s (set a [| iter s |] (add (c 1.) (embed s))) in
+    LL.instantiate_at_synthetic_read ~placements:(Ir.Tnode.Placements.create ()) ~static_indices:[]
+      a
+      [ (Some [| iter s |], def); (None, zero a) ]
+  in
+  p "instantiate_at_synthetic_read [0, M]: refuses with 166:guard-bound-overflow"
+    (match synth_range ~name:"crf_synth_range_max" ~upto:m with
+    | Error tag -> String.equal tag "166:guard-bound-overflow"
+    | Ok _ -> false);
+  p "control: instantiate_at_synthetic_read [0, M - 1] succeeds (end = M)"
+    (Result.is_ok (synth_range ~name:"crf_synth_range_ok" ~upto:(m - 1)));
+  (* Pass-1 in-range read at cell 0 of [for s = 0 to M]: with inclusive bounds, [within_loop] proves
+     [0 in [0, M]] without computing width, so no guard is needed and execution gives 1. At base,
+     wrapped width [min_int] forced a wrapped guard [0 < min_int] that simplified to 0. *)
+  let a_p1 = nodes ~dims:[| 2 |] "crf_def_range_p1_a" and out_p1 = nodes "crf_def_range_p1_out" in
+  let s_p1 = sym () and k_p1 = sym () in
+  let llc_p1 =
+    seq
+      (seq (zero a_p1)
+         (loop ~from_:0 ~upto:m s_p1 (set a_p1 [| iter s_p1 |] (add (c 1.) (embed s_p1)))))
+      (loop_n k_p1 1 (set out_p1 [| iter k_p1 |] (get a_p1 [| fixed 0 |])))
+  in
+  let o_p1 = optimize_quiet ~materialized:[ out_p1 ] ~name:"crf_def_range_p1" llc_p1 in
+  p "def_loop_ranges [0, M] pass-1 in-range read: inlines without wrapped guard"
+    (known_virtual o_p1 a_p1);
+  let got_p1 = interpret_read ~seed:[ (out_p1, [| -1. |]) ] out_p1 o_p1 in
+  p "def_loop_ranges [0, M] pass-1 in-range read: evaluates to exact 1."
+    (Array.equal Float.equal got_p1 [| 1. |]);
+  (* [try_unit_solve] coalescing overflow: producer writes [a[s - M * t] := 5 + s] over [s in 0..1]
+     with static symbol [t], consumer reads [a[M * t]] at [t = 0] (in bounds, cell 0 = 5., cell 1 =
+     6.). Solving [s = M*t + M*t] overflows coalescing; [try_unit_solve] declines cleanly (keeping
+     [s]'s loop under an equality guard) rather than wrapping to [-2*t] or crashing in
+     [Indexing.affine]. Value varies with [s] and is checked against a materialized twin. *)
+  let make_unit_coalesce ~suffix =
+    let a = nodes ~dims:[| 2 |] ("crf_unit_coalesce" ^ suffix ^ "_a")
+    and out = nodes ("crf_unit_coalesce" ^ suffix ^ "_out") in
+    let s = sym () and t = sym () and k = sym () in
+    let st = Idx.make_static_symbol ~static_range:1 t in
+    let llc =
+      seq
+        (seq (zero a) (loop_n s 2 (set a [| aff [ (1, s); (-m, t) ] 0 |] (add (c 5.) (embed s)))))
+        (loop_n k 1 (set out [| fixed 0 |] (get a [| aff [ (m, t) ] 0 |])))
+    in
+    (a, out, st, llc)
+  in
+  let a_us, out_us, st_us, llc_us = make_unit_coalesce ~suffix:"" in
+  let o_us =
+    optimize_quiet ~materialized:[ out_us ] ~static_indices:[ st_us ] ~name:"crf_unit_coalesce"
+      llc_us
+  in
+  let loop_count (o : LL.optimized) =
+    count_stmt ~f:(function LL.For_loop _ -> true | _ -> false) o.LL.llc
+  in
+  p "try_unit_solve: coalescing overflow declines without crashing (keeps producer loop)"
+    (known_virtual o_us a_us && loop_count o_us = 2);
+  let got_us = interpret_read ~launch:[ (st_us, 0) ] ~seed:[ (out_us, [| -1. |]) ] out_us o_us in
+  let a_usm, out_usm, st_usm, llc_usm = make_unit_coalesce ~suffix:"_mat" in
+  let o_usm =
+    optimize_quiet ~materialized:[ out_usm; a_usm ] ~static_indices:[ st_usm ]
+      ~name:"crf_unit_coalesce_mat" llc_usm
+  in
+  let mat_us =
+    interpret_read ~launch:[ (st_usm, 0) ] ~seed:[ (out_usm, [| -1. |]) ] out_usm o_usm
+  in
+  p "try_unit_solve: coalescing overflow fallback evaluates to exact 5. and matches materialized"
+    (Array.equal Float.equal got_us [| 5. |] && Array.equal Float.equal got_us mat_us);
+  (* [try_unit_solve] checked coefficient product ([uc = -1] on [min_int * t]): producer writes [a[1
+     - s] := 10 + s] over [s in 0..1], consumer reads [a[min_int * t]] with static [t = 0] (cell 0,
+     value 11.). Unchecked [(-1) * min_int] wrapped to [min_int] and eliminated [s]'s loop; checked
+     [try_unit_solve] declines, retaining [s]'s loop and matching materialized. *)
+  let make_unit_neg_min ~suffix ~read_coeff =
+    let a = nodes ~dims:[| 2 |] ("crf_unit_negmin" ^ suffix ^ "_a")
+    and out = nodes ("crf_unit_negmin" ^ suffix ^ "_out") in
+    let s = sym () and t = sym () and k = sym () in
+    let st = Idx.make_static_symbol ~static_range:1 t in
+    let llc =
+      seq
+        (seq (zero a) (loop_n s 2 (set a [| aff [ (-1, s) ] 1 |] (add (c 10.) (embed s)))))
+        (loop_n k 1 (set out [| fixed 0 |] (get a [| aff [ (read_coeff, t) ] 0 |])))
+    in
+    (a, out, st, llc)
+  in
+  let a_nm, out_nm, st_nm, llc_nm = make_unit_neg_min ~suffix:"" ~read_coeff:Int.min_value in
+  let o_nm =
+    optimize_quiet ~materialized:[ out_nm ] ~static_indices:[ st_nm ] ~name:"crf_unit_negmin" llc_nm
+  in
+  p "try_unit_solve: (-1) * min_int product overflow declines (keeps producer loop)"
+    (known_virtual o_nm a_nm && loop_count o_nm = 2);
+  let got_nm = interpret_read ~launch:[ (st_nm, 0) ] ~seed:[ (out_nm, [| -1. |]) ] out_nm o_nm in
+  let a_nmm, out_nmm, st_nmm, llc_nmm =
+    make_unit_neg_min ~suffix:"_mat" ~read_coeff:Int.min_value
+  in
+  let o_nmm =
+    optimize_quiet ~materialized:[ out_nmm; a_nmm ] ~static_indices:[ st_nmm ]
+      ~name:"crf_unit_negmin_mat" llc_nmm
+  in
+  let mat_nm =
+    interpret_read ~launch:[ (st_nmm, 0) ] ~seed:[ (out_nmm, [| -1. |]) ] out_nmm o_nmm
+  in
+  p "try_unit_solve: (-1) * min_int fallback evaluates to exact 11. and matches materialized"
+    (Array.equal Float.equal got_nm [| 11. |] && Array.equal Float.equal got_nm mat_nm);
+  let a_nmok, out_nmok, st_nmok, llc_nmok = make_unit_neg_min ~suffix:"_ok" ~read_coeff:2 in
+  let o_nmok =
+    optimize_quiet ~materialized:[ out_nmok ] ~static_indices:[ st_nmok ] ~name:"crf_unit_negmin_ok"
+      llc_nmok
+  in
+  p "control: try_unit_solve (-1) * 2 in-range eliminates producer loop"
+    (known_virtual o_nmok a_nmok && loop_count o_nmok = 1);
+  let got_nmok =
+    interpret_read ~launch:[ (st_nmok, 0) ] ~seed:[ (out_nmok, [| -1. |]) ] out_nmok o_nmok
+  in
+  p "control: try_unit_solve (-1) * 2 evaluates to exact 11."
+    (Array.equal Float.equal got_nmok [| 11. |]);
+  (* [lane_extract_body.flat_of] stride-product overflow: single-precision [Set_from_vec] over [[1;
+     4]] with static [t] in [0..0] and store indices [[2^61 * t; 0]]. Axis 0 has stride 4; unchecked
+     [2^61 * 4 = 2^63] wrapped to 0 and passed the single-block layout check. *)
+  let ctr_nodes = node_factory ~prec:Ir.Ops.uint4x32 ~first_id:280_200_000 ~dims:[| 1 |] () in
+  let synth_lane_extract ~name ~idcs ~static_indices =
+    let a = nodes ~dims:[| 1; 4 |] name in
+    let ctr = ctr_nodes (name ^ "_ctr") in
+    let def =
+      set_from_vec ~length:4 ~vec_unop:Ir.Ops.Uint4x32_to_prec_uniform a idcs
+        (get ctr [| fixed 0 |], Ir.Ops.uint4x32)
+    in
+    LL.instantiate_at_synthetic_read ~placements:(Ir.Tnode.Placements.create ()) ~static_indices a
+      [ (Some idcs, def) ]
+  in
+  let t_le = sym () in
+  let st_le = Idx.make_static_symbol ~static_range:1 t_le in
+  p "lane_extract flat_of: stride product overflow refuses with 145:lane-extract-layout"
+    (match
+       synth_lane_extract ~name:"crf_lane_flat_ovf"
+         ~idcs:[| aff [ (1 lsl 61, t_le) ] 0; fixed 0 |]
+         ~static_indices:[ st_le ]
+     with
+    | Error tag -> String.equal tag "145:lane-extract-layout"
+    | Ok _ -> false);
+  p "control: lane_extract flat_of valid single-block layout succeeds"
+    (Result.is_ok
+       (synth_lane_extract ~name:"crf_lane_flat_ok" ~idcs:[| fixed 0; fixed 0 |] ~static_indices:[]))

@@ -4382,17 +4382,19 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
     (* Flat row-major offset of an index vector over [dims], as affine terms plus a constant. *)
     let flat_of arr =
       if Array.length arr <> Array.length dims then raise @@ Non_virtual "145:lane-extract-layout";
+      let module C = Indexing.Checked.Int in
+      let exact = function Some v -> v | None -> raise @@ Non_virtual "145:lane-extract-layout" in
       let terms = ref [] and offset = ref 0 and stride = ref 1 in
       for i = Array.length arr - 1 downto 0 do
         (match Indexing.terms_of_index arr.(i) with
         | Indexing.Terms (ts, o) ->
-            offset := !offset + (o * !stride);
-            List.iter ts ~f:(fun (c, s) -> terms := (c * !stride, s) :: !terms)
+            offset := exact (Option.bind (C.mul o !stride) ~f:(C.add !offset));
+            List.iter ts ~f:(fun (c, s) -> terms := (exact (C.mul c !stride), s) :: !terms)
         | Indexing.Flattened -> ()
         | Indexing.Concatenated -> raise @@ Non_virtual "145:lane-extract-layout");
-        stride := !stride * dims.(i)
+        stride := exact (C.mul !stride dims.(i))
       done;
-      (Indexing.coalesce_affine_terms !terms, !offset)
+      (exact (Indexing.coalesce_affine_terms_opt !terms), !offset)
     in
     (* The producer's flat store offset must be [lanes * counter_iterator] (a single-block target
        collapses to a constant 0: its dim-1 counter axis has no iterator in the projections). *)
@@ -4600,7 +4602,7 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
     let subst_step env (idx : Indexing.axis_index) : Indexing.axis_index =
       match idx with
       | Indexing.Iterator s when Map.mem env s -> Map.find_exn env s
-      | Indexing.Affine _ ->
+      | Indexing.Affine _ -> (
           let image s =
             match Map.find env s with
             (* A term bound to a [Sub_axis] contributes neither a term nor an offset. *)
@@ -4610,8 +4612,11 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
                 failwith "BUG: Concat in affine substitution not supported"
             | image -> image
           in
-          (* Every image left has an affine decomposition, so the substitution is total. *)
-          Option.value_exn (Indexing.subst_affine image idx)
+          (* Every image left has an affine decomposition, so [None] means coefficient or offset
+             overflow; decline the inlining rather than substituting a wrapped index. *)
+          match Indexing.subst_affine image idx with
+          | Some idx -> idx
+          | None -> raise @@ Non_virtual "13:call-site-index-mismatch")
       | idx -> idx
     in
     (* gh-133 Stage B: a solved producer symbol can be bound to an affine expression that still
@@ -4623,9 +4628,11 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
       if Indexing.equal_axis_index stepped idx then stepped else subst env stepped
     in
     let canon = Indexing.affine_terms in
-    (* Per-symbol loop bounds of this producer computation, as [(from_, width)], for range guards on
-       solved symbols. A loop need not start at 0 (gh-ocannl-1795): a guard over [0, width) would
-       admit [0] and refuse [to_] of a [from_ = 1] loop. *)
+    (* Per-symbol inclusive loop bounds of this producer computation, as [(from_, to_)], for range
+       guards on solved symbols. A loop need not start at 0 (gh-ocannl-1795): a guard over [0,
+       width) would admit [0] and refuse [to_] of a [from_ = 1] loop. Storing inclusive bounds
+       directly avoids computing [to_ - from_ + 1] (which wraps for spans past [max_int]) and keeps
+       every loop in the map rather than falling back to the missing-symbol default [(0, 0)]. *)
     let def_loop_ranges =
       fold_statement_positions
         ~init:(Map.empty (module Indexing.Symbol))
@@ -4633,15 +4640,11 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
         ~statement:(fun _ acc stmt ->
           match stmt with
           | For_loop { index; from_; to_; _ } | Scan_loop { index; from_; to_; _ } ->
-              Access_fold.Continue (Map.set acc ~key:index ~data:(from_, to_ - from_ + 1))
+              Access_fold.Continue (Map.set acc ~key:index ~data:(from_, to_))
           | If _ -> Prune acc
           | _ -> Continue acc)
     in
-    let symbol_range s = Map.find def_loop_ranges s |> Option.value ~default:(0, 1) in
-    (* [hi < from_ + width] with the end checked: a wrapped end would admit any [hi]. *)
-    let loop_contains ~from_ ~width hi =
-      match Indexing.Checked.Int.add from_ width with Some end_ -> hi < end_ | None -> false
-    in
+    let symbol_range s = Map.find def_loop_ranges s |> Option.value ~default:(0, 0) in
     (* gh-133 Stage A/B: build the substitution environment and guards in several passes, so a
        producer index vector that repeats a non-static symbol (diagonal [i;i] / partially-diagonal
        [i;j;i]) does not crash on duplicate keys, and so multi-symbol affine positions (Stage B) can
@@ -4697,8 +4700,8 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
         | _ -> raise @@ Non_virtual "13:call-site-index-mismatch"
     in
     (* [bound_pos.(i)] marks positions that DEFINE bindings (no consistency guard for them).
-       [range_guards] collects [(uc, rest, rhs, (lo, width))] tuples: the solved symbol's value must
-       fall in [lo, lo + width), its producer loop's bounds. *)
+       [range_guards] collects [(uc, rest, rhs, (lo, hi))] tuples: the solved symbol's value must
+       fall in the inclusive [[lo, hi]], its producer loop's bounds. *)
     let bound_pos = Array.create ~len:n false in
     let env = ref (Map.empty (module Indexing.Symbol)) in
     let range_guards = ref [] in
@@ -4719,9 +4722,9 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
     let needs_range_guard s (idx : Indexing.axis_index) =
       let within_loop () =
         match (canon idx, Map.find def_loop_ranges s) with
-        | Some (terms, offset), Some (from_, width) -> (
+        | Some (terms, offset), Some (from_, to_) -> (
             match Indexing.affine_range ~range:call_range (terms, offset) with
-            | Bounded (lo, hi) -> from_ <= lo && loop_contains ~from_ ~width hi
+            | Bounded (lo, hi) -> from_ <= to_ && from_ <= lo && hi <= to_
             | Unbounded | Overflow -> false)
         | _ -> false
       in
@@ -4774,8 +4777,7 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
             let within_producer_bounds () =
               List.for_all pterms ~f:(fun (c, ps) ->
                   match (call_range (call_symbol c), Map.find def_loop_ranges ps) with
-                  | Some (lo, hi), Some (from_, width) ->
-                      from_ <= lo && loop_contains ~from_ ~width hi
+                  | Some (lo, hi), Some (from_, to_) -> from_ <= to_ && from_ <= lo && hi <= to_
                   | _ -> false)
             in
             if
@@ -4822,32 +4824,47 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
             | [ (uc, us) ] -> (
                 match canon call_args.(i) with
                 | None -> false
-                | Some (rterms, roff) ->
+                | Some (rterms, roff) -> (
                     (* us = uc * (rhs − offset − Σ_{other terms} c·s). uc = ±1 so uc⁻¹ = uc. Other
                        producer terms are left symbolic and resolved by [subst] (transitively). *)
-                    let value_terms =
-                      List.map rterms ~f:(fun (rc, rs) -> (uc * rc, rs))
-                      @ List.filter_map terms ~f:(fun (c, s) ->
-                          if Indexing.equal_symbol s us then None else Some (-uc * c, s))
+                    let value_opt =
+                      let ( let* ) x f = Option.bind x ~f in
+                      let module C = Indexing.Checked.Int in
+                      let* r_scaled =
+                        List.map rterms ~f:(fun (rc, rs) ->
+                            Option.map (C.mul uc rc) ~f:(fun c -> (c, rs)))
+                        |> Option.all
+                      in
+                      let* neg_uc = C.neg uc in
+                      let* o_scaled =
+                        List.filter_map terms ~f:(fun (c, s) ->
+                            if Indexing.equal_symbol s us then None
+                            else Some (Option.map (C.mul neg_uc c) ~f:(fun c' -> (c', s))))
+                        |> Option.all
+                      in
+                      let* diff = C.sub roff offset in
+                      let* value_offset = C.mul uc diff in
+                      Indexing.affine_opt ~symbols:(r_scaled @ o_scaled) ~offset:value_offset
                     in
-                    let value =
-                      Indexing.affine ~symbols:value_terms ~offset:(uc * (roff - offset))
-                    in
-                    env := Map.set !env ~key:us ~data:value;
-                    (* Range guard [lo <= us < lo + width], reformulated with NON-NEGATIVE operands
-                       so it is correct under unsigned index precision (a negative [rhs - rest]
-                       would underflow): [rest := Σ_{s≠us} c·s + offset], [rhs := call index]. uc=+1
-                       needs [rest + lo <= rhs < rest + lo + width]; uc=-1 needs [rhs + lo <= rest <
-                       rhs + lo + width]. *)
-                    let rest_axis =
-                      Indexing.affine
-                        ~symbols:
-                          (List.filter terms ~f:(fun (_, s) -> not (Indexing.equal_symbol s us)))
-                        ~offset
-                    in
-                    range_guards := (uc, rest_axis, call_args.(i), symbol_range us) :: !range_guards;
-                    bound_pos.(i) <- true;
-                    true)
+                    match value_opt with
+                    | None -> false
+                    | Some value ->
+                        env := Map.set !env ~key:us ~data:value;
+                        (* Range guard [lo <= us <= hi] (emitted as [lo <= us < hi + 1]),
+                           reformulated with NON-NEGATIVE operands so it is correct under unsigned
+                           index precision (a negative [rhs - rest] would underflow): [rest :=
+                           Σ_{s≠us} c·s + offset], [rhs := call index]. uc=+1 needs [rest + lo <=
+                           rhs < rest + hi + 1]; uc=-1 needs [rhs + lo <= rest < rhs + hi + 1]. *)
+                        let rest_axis =
+                          Indexing.affine
+                            ~symbols:
+                              (List.filter terms ~f:(fun (_, s) -> not (Indexing.equal_symbol s us)))
+                            ~offset
+                        in
+                        range_guards :=
+                          (uc, rest_axis, call_args.(i), symbol_range us) :: !range_guards;
+                        bound_pos.(i) <- true;
+                        true))
             | _ -> false)
         | _ -> false
     in
@@ -5008,11 +5025,11 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
                     (Embed_index rhs_ind, index_prec) ))
           in
           (* gh-133 Stage B: range guards -- a unit-solved symbol's value must fall within its
-             producer loop range [lo, lo + width). Compare [rest] and [rhs] without subtracting them
-             (either can be negative after substitution); the loop's [lo] is added on the side that
-             keeps every operand non-negative. uc=+1: [rest+lo <= rhs] & [rhs < rest+lo+width];
-             uc=-1: [rhs+lo <= rest] & [rest < rhs+lo+width] -- one canonical shape per role, a
-             direct [Cmple] lower bound and a strict [Cmplt] upper bound. *)
+             producer loop range [[lo, hi]] (emitted as [[lo, hi + 1)]). Compare [rest] and [rhs]
+             without subtracting them (either can be negative after substitution); the loop's [lo]
+             is added on the side that keeps every operand non-negative. uc=+1: [rest+lo <= rhs] &
+             [rhs < rest+hi+1]; uc=-1: [rhs+lo <= rest] & [rest < rhs+hi+1] -- one canonical shape
+             per role, a direct [Cmple] lower bound and a strict [Cmplt] upper bound. *)
           (* A guard bound the host integer cannot hold would be emitted wrapped, comparing against
              a value the producer loop does not have; the node is not inlined instead. *)
           let exact = function
@@ -5032,9 +5049,9 @@ let instantiate_computations ~(fresh_symbol : unit -> Indexing.symbol)
           let cmp op a b = Binop (op, (Embed_index a, index_prec), (Embed_index b, index_prec)) in
           let le = cmp Ops.Cmple and lt = cmp Ops.Cmplt in
           let range_conds =
-            List.map range_guards ~f:(fun (uc, rest_axis, rhs_axis, (lo, width)) ->
+            List.map range_guards ~f:(fun (uc, rest_axis, rhs_axis, (lo, hi)) ->
                 let rest = subst env rest_axis and rhs = subst env rhs_axis in
-                let end_ = exact (Indexing.Checked.Int.add lo width) in
+                let end_ = exact (Indexing.Checked.Int.add hi 1) in
                 let lower, upper =
                   if uc >= 0 then (le (add_offset rest lo) rhs, lt rhs (add_offset rest end_))
                   else (le (add_offset rhs lo) rest, lt rest (add_offset rhs end_))
