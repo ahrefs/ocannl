@@ -6451,6 +6451,11 @@ module C_syntax (B : C_syntax_config) = struct
           ~scalar:(fun () sc -> no_written_reads ~written sc)
           ~init:() other
 
+  type loop_render = {
+    stmt : render_ctx -> in_loop:bool -> Low_level.t -> PPrint.document;
+    scalar : render_ctx -> Ops.prec -> Low_level.scalar_t -> local_def list * PPrint.document;
+  }
+
   let rec pp_ll ctx ?(in_loop = false) (c : Low_level.t) : PPrint.document =
     let open PPrint in
     match c with
@@ -6538,27 +6543,34 @@ module C_syntax (B : C_syntax_config) = struct
             censusing = !(ctx.peel_census_enabled) && Low_level.has_accumulating_cell body;
           }
         in
+        let render =
+          { stmt = (fun ctx ~in_loop c -> (pp_ll ctx) ~in_loop c); scalar = pp_scalar }
+        in
         let (Rendered_loop doc) =
           match axis with
-          | Low_level.Serial -> (localize_or_serial ctx loop) ()
-          | Grid when Set.mem ctx.current_parallel_grid i -> (parallel_grid_loop ctx loop) ()
-          | Grid -> (hardware_binding ctx loop) `Grid
+          | Low_level.Serial -> (localize_or_serial ctx ~render loop) ()
+          | Grid when Set.mem ctx.current_parallel_grid i ->
+              (parallel_grid_loop ctx ~render loop) ()
+          | Grid -> (hardware_binding ctx ~render loop) `Grid
           | Workgroup ->
-              (hardware_binding ctx loop) ~fallback:(localize_or_serial ctx loop) `Workgroup
+              (hardware_binding ctx ~render loop)
+                ~fallback:(localize_or_serial ctx ~render loop)
+                `Workgroup
           | Workgroup_reduce -> (
-              match (try_lane_all_reduce ctx loop) () with
+              match (try_lane_all_reduce ctx ~render loop) () with
               | Some rendered -> rendered
               | None -> (
-                  match (try_warp_reduce ctx loop) () with
+                  match (try_warp_reduce ctx ~render loop) () with
                   | Some rendered -> rendered
                   | None ->
-                      (hardware_binding ctx loop) ~fallback:(localize_or_serial ctx loop) `Workgroup
-                  ))
+                      (hardware_binding ctx ~render loop)
+                        ~fallback:(localize_or_serial ctx ~render loop)
+                        `Workgroup))
           | Vectorized -> (
-              match (try_vectorize_reduce ctx loop) () with
+              match (try_vectorize_reduce ctx ~render loop) () with
               | Some rendered -> rendered
               | None -> (
-                  match (try_vectorize ctx loop) () with
+                  match (try_vectorize ctx ~render loop) () with
                   | Some rendered -> rendered
                   | None -> (
                       if
@@ -6571,12 +6583,12 @@ module C_syntax (B : C_syntax_config) = struct
                            autotune menu propose Retype-[Vectorized] over reductions). *)
                         Low_level.has_accumulation body
                       then
-                        match (try_localize_serial_reduce ctx loop) () with
+                        match (try_localize_serial_reduce ctx ~render loop) () with
                         | Some rendered -> rendered
-                        | None -> (serial_loop ctx loop) ()
+                        | None -> (serial_loop ctx ~render loop) ()
                       else
                         match B.vectorize_pragma with
-                        | [] -> (serial_loop ctx loop) ()
+                        | [] -> (serial_loop ctx ~render loop) ()
                         | _
                           when (* gh-ocannl-2762: [has_accumulation] sees a statement reading its
                                   own target; a dependency between statements -- [x[0]] read in one,
@@ -6589,9 +6601,9 @@ module C_syntax (B : C_syntax_config) = struct
                                        ~plc:ctx.current_placements
                                        (Low_level.For_loop { index = i; from_; to_; body; axis })))
                           ->
-                            (serial_loop ctx loop) ()
+                            (serial_loop ctx ~render loop) ()
                         | lines ->
-                            (serial_loop ctx
+                            (serial_loop ctx ~render
                                ~leading_doc:(separate_map hardline string lines ^^ hardline)
                                ~rendering:Render_vectorize_pragma loop)
                               ())))
@@ -6601,7 +6613,7 @@ module C_syntax (B : C_syntax_config) = struct
                  loops included, and without this hook the unrolled candidate would round-trip the
                  accumulator through storage on every repetition while the serial baseline widens —
                  numerics-divergent candidates in one search. *)
-              match (try_localize_serial_reduce ctx loop) () with
+              match (try_localize_serial_reduce ctx ~render loop) () with
               | Some rendered -> rendered
               | None ->
                   (* [max 0]: a DEAD level ([to_ < from_]) unrolls to zero repetitions, and
@@ -6622,7 +6634,8 @@ module C_syntax (B : C_syntax_config) = struct
                             ^^ pp_symbol i
                             ^^ string (" = " ^ Int.to_string (from_ + k) ^ ";")
                           in
-                          group (brace_block (binding ^^ hardline ^^ (body_doc ctx loop) ())))))
+                          group
+                            (brace_block (binding ^^ hardline ^^ (body_doc ctx ~render loop) ())))))
         in
         doc
     | Scan_loop { index = i; from_; to_; direction; carried; body } ->
@@ -7702,12 +7715,12 @@ module C_syntax (B : C_syntax_config) = struct
         let if_doc = group (string "if (" ^^ cond_doc ^^ string ") " ^^ brace_block body_doc) in
         if PPrint.is_empty local_defs then if_doc else brace_block (local_defs ^^ hardline ^^ if_doc)
 
-  and body_doc ctx ({ i; body; _ } : loop_ctx) ?(body = body) () =
+  and body_doc ctx ~render ({ i; body; _ } : loop_ctx) ?(body = body) () =
     let open PPrint in
-    let doc = (pp_ll ctx) ~in_loop:true body in
+    let doc = render.stmt ctx ~in_loop:true body in
     if Utils.debug_log_from_routines () then index_trace i ^^ hardline ^^ doc else doc
 
-  and serial_loop ctx ?(leading_doc = PPrint.empty) ?(rendering = Render_serial)
+  and serial_loop ctx ~render ?(leading_doc = PPrint.empty) ?(rendering = Render_serial)
       ({ i; from_; to_; body; _ } as loop) () : rendered_loop =
     let open PPrint in
     render_loop ctx loop rendering (fun () ->
@@ -7747,7 +7760,7 @@ module C_syntax (B : C_syntax_config) = struct
         let body_ir = body in
         let body =
           Exn.protect
-            ~f:(fun () -> (body_doc ctx loop) ?body:(Option.map fused ~f:snd) ())
+            ~f:(fun () -> (body_doc ctx ~render loop) ?body:(Option.map fused ~f:snd) ())
             ~finally:(fun () -> ctx.serial_loop_stack := List.tl_exn !(ctx.serial_loop_stack))
         in
         (* gh-487 phase 2: the rotor loop of async-staged pipelined tiles opens each iteration with
@@ -7799,8 +7812,8 @@ module C_syntax (B : C_syntax_config) = struct
      serialized for lack of a hardware index (cc's [Workgroup_reduce] among others) keeps the same
      accumulator width as the [Serial] spelling of the same loop. *)
 
-  and hardware_binding ctx ({ i; _ } as loop) ?(fallback = serial_loop ctx loop) kind :
-      rendered_loop =
+  and hardware_binding ctx ~render ({ i; _ } as loop) ?(fallback = serial_loop ctx ~render loop)
+      kind : rendered_loop =
     let open PPrint in
     let axis_info = hardware_axis_exn ctx i in
     let slot = axis_info.Low_level.ha_slot in
@@ -7829,9 +7842,9 @@ module C_syntax (B : C_syntax_config) = struct
             let binding =
               string ("const " ^ B.loop_index_type) ^^ pp_symbol i ^^ string (" = " ^ expr ^ ";")
             in
-            group (brace_block (binding ^^ hardline ^^ (body_doc ctx loop) ())))
+            group (brace_block (binding ^^ hardline ^^ (body_doc ctx ~render loop) ())))
 
-  and parallel_grid_loop ctx ({ i; to_; _ } as loop) () : rendered_loop =
+  and parallel_grid_loop ctx ~render ({ i; to_; _ } as loop) () : rendered_loop =
     let open PPrint in
     (* Pool-backed Grid rendering (gh-ocannl-164): contiguous chunks of the grid extent execute on
        the process-global native pool ([dispatch_apply] / OpenMP); [Workgroup] loops and nested
@@ -7888,7 +7901,7 @@ module C_syntax (B : C_syntax_config) = struct
         let inner =
           string (Printf.sprintf "for (%s%s = %s; %s < %s; ++%s)" it ident lo ident hi ident)
           ^^ space
-          ^^ brace_block ((body_doc ctx loop) ())
+          ^^ brace_block ((body_doc ctx ~render loop) ())
           ^^ concat_map
                (fun tn -> hardline ^^ heap_local_free tn)
                (List.filter privatized ~f:(Set.mem heap))
@@ -7914,13 +7927,13 @@ module C_syntax (B : C_syntax_config) = struct
             ^^ brace_block (decls ^^ hardline ^^ inner)
         | `None -> assert false)
 
-  and uniform_scalar ctx ~written prec llsc =
+  and uniform_scalar ctx ~scalar ~written prec llsc =
     let open PPrint in
     (* Uniform across lanes: a read of a stored node cannot equal its (index-mentioning) store
        vector, so reject those; then render as a plain scalar (vector-scalar arithmetic splats; in
        the packed style the scalar participates per lane). *)
     no_written_reads ~written llsc;
-    let local_defs, sdoc = (pp_scalar ctx) prec llsc in
+    let local_defs, sdoc = scalar ctx prec llsc in
     if has_definitions local_defs then raise Vectorization_declined;
     parens sdoc
   (* The [`Vec_extensions] expression renderer shared by the elementwise ([try_vectorize]) and
@@ -7929,7 +7942,7 @@ module C_syntax (B : C_syntax_config) = struct
      node must use that exact vector (vector semantics evaluates all lanes' loads before the store,
      so cross-lane flow would reorder against the serial loop). *)
 
-  and vec_ext_machinery ctx loop ~prec ~lanes ~vtyp ~written ~emit ~fresh ~need_typedef =
+  and vec_ext_machinery ctx ~scalar loop ~prec ~lanes ~vtyp ~written ~emit ~fresh ~need_typedef =
     let open PPrint in
     let vload tn idcs =
       (* A swizzled layout breaks row-major contiguity within a row. *)
@@ -7946,7 +7959,7 @@ module C_syntax (B : C_syntax_config) = struct
     in
     let rec vec_expr (llsc : Low_level.scalar_t) (p : Ops.prec) : PPrint.document =
       let rounds = match llsc with Unop (Ops.Round_prec, _) -> true | _ -> false in
-      if not ((scalar_mentions loop) llsc) then (uniform_scalar ctx) ~written prec llsc
+      if not ((scalar_mentions loop) llsc) then (uniform_scalar ctx ~scalar) ~written prec llsc
         (* A rounding's annotation in its slot says what it rounded to, not where it computes. *)
       else if (not rounds) && not (Ops.equal_prec (comp_prec p) prec) then
         raise Vectorization_declined
@@ -8018,7 +8031,7 @@ module C_syntax (B : C_syntax_config) = struct
         let sname = fresh "vunif" in
         emit
           (string (B.typ_of_prec prec ^ " " ^ sname ^ " = ")
-          ^^ (uniform_scalar ctx) ~written prec llsc
+          ^^ (uniform_scalar ctx ~scalar) ~written prec llsc
           ^^ semi);
         vec_splat ~vtyp ~lanes sname
     in
@@ -8036,7 +8049,7 @@ module C_syntax (B : C_syntax_config) = struct
      serial loop. The main loop advances by [lanes]; a serial remainder loop reuses [body_doc].
      Anything else falls back to [vectorize_pragma] / serial. *)
 
-  and try_vectorize ctx ({ i; from_; to_; body; _ } as loop) () : rendered_loop option =
+  and try_vectorize ctx ~render ({ i; from_; to_; body; _ } as loop) () : rendered_loop option =
     let open PPrint in
     with_speculative_reads ctx (fun () ->
         try
@@ -8101,8 +8114,8 @@ module C_syntax (B : C_syntax_config) = struct
             | `Vec_extensions ->
                 let vtyp, typedef_doc = vec_ext_typ ~prec ~lanes in
                 let _vec_expr, vec_operand =
-                  (vec_ext_machinery ctx loop) ~prec ~lanes ~vtyp ~written ~emit ~fresh
-                    ~need_typedef
+                  (vec_ext_machinery ctx ~scalar:render.scalar loop)
+                    ~prec ~lanes ~vtyp ~written ~emit ~fresh ~need_typedef
                 in
                 let recorded_sets =
                   List.map sets ~f:(fun (tn, idcs, llsc) ->
@@ -8192,7 +8205,8 @@ module C_syntax (B : C_syntax_config) = struct
                    whole point) would become unconditional. Loop-free subexpressions keep rendering
                    inline, gates and all, through [uniform_scalar]. *)
                 let rec lane_expr (llsc : Low_level.scalar_t) : PPrint.document =
-                  if not ((scalar_mentions loop) llsc) then (uniform_scalar ctx) ~written prec llsc
+                  if not ((scalar_mentions loop) llsc) then
+                    (uniform_scalar ctx ~scalar:render.scalar) ~written prec llsc
                   else
                     match llsc with
                     | Low_level.Get (tn, idcs) ->
@@ -8267,7 +8281,7 @@ module C_syntax (B : C_syntax_config) = struct
                               ivar lanes)
                       ^^ nest 2 (hardline ^^ body_vec)
                       ^^ hardline ^^ string "}" ^^ hardline
-                      ^^ simd_tail_loop ~ivar ~to_ ((body_doc ctx loop) ()))
+                      ^^ simd_tail_loop ~ivar ~to_ ((body_doc ctx ~render loop) ()))
                  ^^ hardline ^^ string "}"))
         with Vectorization_declined -> None)
   (* SIMD reduction rendering of a [Vectorized] accumulation loop (gh-ocannl-468; ggml's
@@ -8284,7 +8298,8 @@ module C_syntax (B : C_syntax_config) = struct
      [Workgroup_reduce] warp shuffles instead, and a bailed-out accumulation falls back to a plain
      serial loop (never to [vectorize_pragma], which would assert iteration independence). *)
 
-  and try_vectorize_reduce ctx ({ i; from_; to_; body; _ } as loop) () : rendered_loop option =
+  and try_vectorize_reduce ctx ~render ({ i; from_; to_; body; _ } as loop) () :
+      rendered_loop option =
     let open PPrint in
     with_speculative_reads ctx (fun () ->
         try
@@ -8378,7 +8393,8 @@ module C_syntax (B : C_syntax_config) = struct
               Printf.sprintf "%s%d__" pfx !ctr
           in
           let _vec_expr, vec_operand =
-            (vec_ext_machinery ctx loop) ~prec ~lanes ~vtyp ~written ~emit ~fresh ~need_typedef
+            (vec_ext_machinery ctx ~scalar:render.scalar loop)
+              ~prec ~lanes ~vtyp ~written ~emit ~fresh ~need_typedef
           in
           (* Chain [c] consumes the flat-offset window shifted by [c * lanes]: under the contiguity
              rule the shift is a constant added to each access's last (loop-index) component. *)
@@ -8457,15 +8473,15 @@ module C_syntax (B : C_syntax_config) = struct
                     (* Mirror the widened serial baseline's fused update ([pp_scalar]'s homogeneous
                        FMA), or the tail's mul-then-add would round differently from the serial
                        candidate's fmaf on the same steps. *)
-                    let da, ea = (pp_scalar ctx) prec a in
-                    let db, eb = (pp_scalar ctx) prec b in
+                    let da, ea = render.scalar ctx prec a in
+                    let db, eb = render.scalar ctx prec b in
                     ( [ (prec, a); (prec, b) ],
                       da @ db,
                       string total ^^ string " = "
                       ^^ B.ternop_syntax prec Ops.FMA ea eb (string total)
                       ^^ semi )
                 | _ ->
-                    let dc, ec = (pp_scalar ctx) prec contrib in
+                    let dc, ec = render.scalar ctx prec contrib in
                     ( [ (prec, contrib) ],
                       dc,
                       string total ^^ string " = "
@@ -8585,7 +8601,8 @@ module C_syntax (B : C_syntax_config) = struct
 
      [None] for any other body or local: those keep [try_warp_reduce]'s cell-target rendering and
      its fallbacks, the hardware binding among them. *)
-  and try_lane_all_reduce ctx ({ i; from_; to_; body; _ } as loop) () : rendered_loop option =
+  and try_lane_all_reduce ctx ~render ({ i; from_; to_; body; _ } as loop) () : rendered_loop option
+      =
     let open PPrint in
     let extent = to_ - from_ + 1 in
     let stmts = Low_level.strip_launch_guard ~index:i ~extent body in
@@ -8639,7 +8656,7 @@ module C_syntax (B : C_syntax_config) = struct
             in
             Some
               (match shuffle with
-              | None -> (serial_loop ctx loop) ()
+              | None -> (serial_loop ctx ~render loop) ()
               | Some (reg, num_warps) ->
                   render_loop ctx loop
                     (Render_lane_all_reduce { warps = num_warps })
@@ -8648,7 +8665,7 @@ module C_syntax (B : C_syntax_config) = struct
                       let ctyp = B.typ_of_prec prec in
                       let vname = derived_name (fst lane_reduce_derivations) ident in
                       let combine a b = B.binop_syntax prec op a b in
-                      let local_defs, contrib_doc = (pp_scalar ctx) prec contrib in
+                      let local_defs, contrib_doc = render.scalar ctx prec contrib in
                       let local_defs =
                         pp_local_defs ctx ~check:(None, [ (prec, contrib) ]) local_defs
                       in
@@ -8704,7 +8721,7 @@ module C_syntax (B : C_syntax_config) = struct
      not at workgroup slot 0, ...) raises: binding the index like a plain [Workgroup] axis would
      make every thread race the read-modify-write. *)
 
-  and try_warp_reduce ctx ({ i; from_; to_; body; _ } as loop) () : rendered_loop option =
+  and try_warp_reduce ctx ~render ({ i; from_; to_; body; _ } as loop) () : rendered_loop option =
     let open PPrint in
     if B.warp_size <= 0 then None
     else
@@ -8942,7 +8959,7 @@ module C_syntax (B : C_syntax_config) = struct
                     apply (gh-ocannl-663's note in [Cuda_backend.accum_prec]). *)
                  let (local_defs, contrib_doc), emitted_reads =
                    capture_stmt_reads ctx (fun () ->
-                       let local_defs, contrib_doc = (pp_scalar ctx) prec contrib in
+                       let local_defs, contrib_doc = render.scalar ctx prec contrib in
                        let local_defs =
                          pp_local_defs ctx ~check:(None, [ (prec, contrib) ]) local_defs
                        in
@@ -9015,7 +9032,7 @@ module C_syntax (B : C_syntax_config) = struct
      pointer casts. Where the peel is blocked at an outer level, the device-memory RMW remains and
      its reads receive the same expression-level cast. *)
 
-  and try_localize_serial_reduce ctx ({ i; from_; to_; axis; in_loop; _ } as loop) () :
+  and try_localize_serial_reduce ctx ~render ({ i; from_; to_; axis; in_loop; _ } as loop) () :
       rendered_loop option =
     (* The decision is the shared one above (gh-ocannl-754); this arm only renders what it says and
        records it. *)
@@ -9085,7 +9102,7 @@ module C_syntax (B : C_syntax_config) = struct
                   Int.incr ctx.peel_scope_depth;
                   Exn.protect
                     ~f:(fun () ->
-                      (pp_ll ctx) ~in_loop
+                      render.stmt ctx ~in_loop
                         (Low_level.Set
                            {
                              tn;
@@ -9108,10 +9125,10 @@ module C_syntax (B : C_syntax_config) = struct
         (record_peel_site ctx loop) (Peel_localized verdict);
         Some rendered
 
-  and localize_or_serial ctx loop () : rendered_loop =
-    match (try_localize_serial_reduce ctx loop) () with
+  and localize_or_serial ctx ~render loop () : rendered_loop =
+    match (try_localize_serial_reduce ctx ~render loop) () with
     | Some rendered -> rendered
-    | None -> (serial_loop ctx loop) ()
+    | None -> (serial_loop ctx ~render loop) ()
 
   (* gh-ocannl-2117: every scalar rendering goes through here, so under the test seam
      {!Result_type_probes} each node the claim covers asserts its type, after its operator's bridge
