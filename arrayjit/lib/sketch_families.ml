@@ -3893,13 +3893,16 @@ let judge_depth_twins ?(extra_exclusion = fun () -> None) ~memory_witness ~a_pre
               Sspace.Refuted w
           | None ->
               let check_exclusions payload =
+                let after_async () =
+                  if async_narrow then
+                    Sspace.Excluded
+                      { policy = Async_element_width; witness = async_floor_witness; payload }
+                  else Lazy.force payload
+                in
                 match extra_exclusion () with
-                | Some (policy, witness) -> Sspace.Excluded { policy; witness; payload }
-                | None ->
-                    if async_narrow then
-                      Sspace.Excluded
-                        { policy = Async_element_width; witness = async_floor_witness; payload }
-                    else Lazy.force payload
+                | Some (policy, witness) ->
+                    Sspace.Excluded { policy; witness; payload = lazy (after_async ()) }
+                | None -> after_async ()
               in
               if refute_twin_before_exclude then
                 match mk_twin d with
