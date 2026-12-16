@@ -35,6 +35,8 @@ a self-tied Total_elems numerator aliased to another variable: the indexed and t
 aliasing a self-tied Strided_var rewrites divided_by alongside the numerator: true
 a row unification whose flank solves an absorbed axis: the indexed and the whole-environment substitution agree: true
 flank unification substitutes the absorbed axes before recording Solved_row: true
+a stage-4 GLB merge collapsing a zero-erased concat to a variable: the indexed and the whole-environment substitution agree: true
+collapsing a stage-4 GLB to a variable does not write a solved variable back: true
 two continuations: the indexed and the whole-environment substitution agree: true
 each continuation solves the chain its own way, and the saved environment stays unsolved: true
 a newest-first chain twice as long takes 1.8x-2.2x the indexed visits: true

@@ -538,7 +538,29 @@ let () =
             | _ -> [ None ])
       in
       p "flank unification substitutes the absorbed axes before recording Solved_row"
-        (equal_outcome got (Values [ Some 1 ])));
+        (equal_outcome got (Values [ Some 1 ]));
+      let got, _, _ =
+        both "a stage-4 GLB merge collapsing a zero-erased concat to a variable" (fun () ->
+            let x = Row.get_var () and w = Row.get_var () and v = Row.get_var () in
+            let emptiable_vars = Set.add Row.dim_var_set_empty w in
+            let _, env =
+              Row.solve_inequalities ~stage:Stage4 ~emptiable_vars
+                [
+                  ineq
+                    (Concat
+                       [
+                         Var x; Affine { stride = 2; over = Var w; conv = None; stride_offset = 0 };
+                       ])
+                    (Var v);
+                  ineq (Concat [ Var x; dim 0 ]) (Var v);
+                  ineq (dim 4) (Var v);
+                ]
+                Row.empty_env
+            in
+            vals env [ x; w; v ])
+      in
+      p "collapsing a stage-4 GLB to a variable does not write a solved variable back"
+        (equal_outcome got (Values [ Some 4; Some 0; Some 4 ])));
   Verdict.case "two continuations of one saved environment" (fun () ->
       let got, _, _ =
         both "two continuations" (fun () ->

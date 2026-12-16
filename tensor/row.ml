@@ -5343,11 +5343,12 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
              (the GLB-forcing equation plus any constraints produced by an equality attempt). [env]
              is the environment to extend, so a successful [unify_dim] attempt reads and updates
              [opnd_v]'s post-attempt entry directly (gh-ocannl-2738, gh-ocannl-2860), keeping its
-             flags and surviving links without restoring links to variables the attempt solved. Keep
-             [~glb:glb2] only when [env']'s substituted GLB collapsed to a bare [Var _] (e.g.
-             [s_dim_one] collapsing [[x; 0]] to [Var x], which would hit [solve_dim_ineq]'s [Var]
-             assertion on a later bound in the same pass); otherwise keep [env']'s substituted GLB
-             so a solved variable inside [glb2] is not written back into the environment. *)
+             flags and surviving links without restoring links to variables the attempt solved. When
+             [env']'s substituted GLB collapsed to a bare [Var _] (e.g. [s_dim_one] collapsing [[x;
+             0]] or [[x; 2*w]] after [w := 0] to [Var x], which would hit [solve_dim_ineq]'s [Var]
+             assertion on a later bound in the same pass), wrap that substituted variable in [Concat
+             [glb'; 0]] rather than restoring [glb2] so no solved variable from [glb2] is written
+             back into the environment. *)
           let commit ~glb ~extra env =
             let from_constr, constr2 = apply_dim_constraint ~source:Res ~stage res constr2 env in
             ( from_constr @ extra,
@@ -5397,8 +5398,11 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
                 if is_stage4_up stage then
                   match find_dim env'.dim_env opnd_v with
                   | Some (Solved_dim _) -> (incoming :: more, env')
-                  | Some (Bounds_dim { glb = Some (Var _); _ }) ->
-                      commit ~glb:glb2 ~extra:(Dim_eq { d1 = opnd; d2 = glb2; origin } :: more) env'
+                  | Some (Bounds_dim { glb = Some (Var _ as glb'); _ }) ->
+                      commit
+                        ~glb:(Concat [ glb'; get_default_dim ~d:0 () ])
+                        ~extra:(Dim_eq { d1 = opnd; d2 = glb2; origin } :: more)
+                        env'
                   | Some (Bounds_dim { glb = Some glb'; _ }) ->
                       commit ~glb:glb' ~extra:(Dim_eq { d1 = opnd; d2 = glb2; origin } :: more) env'
                   | Some (Bounds_dim { glb = None; _ }) | None -> assert false
