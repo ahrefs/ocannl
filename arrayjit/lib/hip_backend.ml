@@ -217,21 +217,41 @@ let synchronized_once compute =
             value := Some v;
             v)
 
-(* The SDK root the backend resolves, given [HIP_PATH]'s value: [hip_sdk_include_dir]'s lookup, and
-   with [None] the root it falls back to, which [warn_if_hip_path_shadowed] compares against. *)
-let hip_sdk_root ~hip_path =
+let nonempty = function Some "" | None -> None | Some v -> Some v
+let forward_slashes s = String.map s ~f:(fun c -> if Char.(c = '\\') then '/' else c)
+
+let strip_trailing_slashes p =
+  let p = forward_slashes p in
+  let rec loop len = if len > 1 && Char.equal p.[len - 1] '/' then loop (len - 1) else len in
+  let len = loop (String.length p) in
+  if len = String.length p then p else String.sub p ~pos:0 ~len
+
+let join_subdir base sub =
+  let base = strip_trailing_slashes base in
+  if String.equal base "/" then "/" ^ sub else base ^ "/" ^ sub
+
+let default_rocm_roots = [ "/opt/rocm"; "/usr" ]
+
+(* The SDK root the backend resolves, given [LOCALAPPDATA] and [HIP_PATH]: [hip_sdk_include_dir]'s
+   lookup, and with [hip_path:None] the root it falls back to, which [warn_if_hip_path_shadowed]
+   compares against. *)
+let hip_sdk_root_of ~localappdata ~hip_path ~file_exists =
   let candidates =
-    (match Sys.getenv "LOCALAPPDATA" with Some l -> [ l ^ "/hip_path_link" ] | None -> [])
-    @ (match hip_path with Some p -> [ p ] | None -> [])
-    @ [ "/opt/rocm"; "/usr" ]
+    (match nonempty localappdata with Some l -> [ join_subdir l "hip_path_link" ] | None -> [])
+    @ (match hip_path with Some p -> [ strip_trailing_slashes p ] | None -> [])
+    @ default_rocm_roots
   in
-  List.find candidates ~f:(fun p -> Stdlib.Sys.file_exists (p ^ "/include/hip/hip_fp16.h"))
+  List.find candidates ~f:(fun p -> file_exists (join_subdir p "include/hip/hip_fp16.h"))
+
+let hip_sdk_root ~hip_path =
+  hip_sdk_root_of ~localappdata:(Sys.getenv "LOCALAPPDATA") ~hip_path
+    ~file_exists:Stdlib.Sys.file_exists
 
 let hip_sdk_include_dir =
   synchronized_once (fun () ->
       Option.map
         (hip_sdk_root ~hip_path:(Sys.getenv "HIP_PATH"))
-        ~f:(fun p -> String.map ~f:(fun c -> if Char.(c = '\\') then '/' else c) (p ^ "/include")))
+        ~f:(fun p -> join_subdir p "include"))
 
 let hip_include_options () = match hip_sdk_include_dir () with Some d -> [ "-I" ^ d ] | None -> []
 
@@ -248,7 +268,6 @@ let hip_include_options () = match hip_sdk_include_dir () with Some d -> [ "-I" 
 let hip_path_shadowed_tag = "hip: HIP_PATH's headers may not be the ones hiprtc reads first:"
 
 let hip_path_warning_once ~checked ~hip_path ~rocm_path ~default_root =
-  let nonempty = function Some "" | None -> None | Some v -> Some v in
   match (nonempty hip_path, nonempty rocm_path) with
   | Some hip_path, None
     when (not (Option.equal String.equal (Some hip_path) default_root))
@@ -294,9 +313,10 @@ let fp8_guard_source () =
               ^ " -- Builtins_hip and this list have drifted apart"))
   |> String.concat ~sep:"\n"
 
-(* A directory containing a COMPLETE rocWMMA header tree, if any: [ROCWMMA_PATH] variants, a clone
-   under [%LOCALAPPDATA%/rocwmma], or the HIP include tree (rocWMMA installs there on Linux).
-   rocWMMA is header-only and is NOT in the ROCm Windows SDK, hence the extra search paths.
+(* The directory supplying a COMPLETE rocWMMA header tree under hiprtc/comgr's actual include search
+   order, or [None] when the winning tree is absent, incomplete, or cannot be determined
+   (gh-ocannl-2866). rocWMMA is header-only and is NOT in the ROCm Windows SDK, hence the
+   [ROCWMMA_PATH] and [%LOCALAPPDATA%/rocwmma] search paths alongside the SDK tree.
 
    "Complete" is load-bearing, not pedantry (gh-ocannl-1032): Ubuntu 26.04's librocwmma-dev 7.1.0
    installs the five umbrella headers into /usr/include/rocwmma WITHOUT the rocwmma/internal/
@@ -305,22 +325,94 @@ let fp8_guard_source () =
    every tensorized kernel fails at hiprtc with "'internal/accessors.hpp' file not found" -- turning
    a clean capability decline into a compile error on the one path that is supposed to be
    unreachable when the headers are absent. So require an internal header too; [types.hpp] is one
-   rocwmma.hpp pulls in unconditionally. *)
+   rocwmma.hpp pulls in unconditionally.
+
+   Completeness must be checked on the tree that WINS the include lookup, never used to skip an
+   incomplete winner (gh-ocannl-2866): comgr puts [-isystem R/include -isystem H/include] ahead of
+   caller options (gh-ocannl-2806), and clang appends [/usr/include] as a standard system directory
+   on Linux, dropping any caller [-I] that duplicates a system directory while keeping non-system
+   [-I] directories ahead of them in option order ([hip_include_options] then
+   [rocwmma_include_options]). - R is [ROCM_PATH] when non-empty; otherwise comgr's own built-in
+   root, which cannot be read from here (gh-ocannl-2806), so every default root present on disk
+   ([/opt/rocm], [/usr]) is a possible R. - H is [HIP_PATH] whenever set (even empty, giving
+   [/include]), else [R/hip].
+
+   MMA is advertised only when every possible R resolves to the same winning tree and that tree is
+   complete; otherwise this declines with [None]. *)
+let has_rocwmma_header ~file_exists dir = file_exists (join_subdir dir "rocwmma/rocwmma.hpp")
+
+let is_complete_rocwmma ~file_exists dir =
+  has_rocwmma_header ~file_exists dir && file_exists (join_subdir dir "rocwmma/internal/types.hpp")
+
+let resolve_rocwmma_include_dir ?(realpath = Fn.id) ~rocwmma_path ~localappdata ~rocm_path ~hip_path
+    ~file_exists () =
+  let canonical dir = strip_trailing_slashes (realpath (strip_trailing_slashes dir)) in
+  let same_dir a b = String.equal (canonical a) (canonical b) in
+  let mem_dir dirs d = List.exists dirs ~f:(same_dir d) in
+  let hip_sdk_inc =
+    Option.map (hip_sdk_root_of ~localappdata ~hip_path ~file_exists) ~f:(fun p ->
+        join_subdir p "include")
+  in
+  let explicit_extra_dir =
+    let candidates =
+      (match nonempty rocwmma_path with
+        | Some p ->
+            let p = strip_trailing_slashes p in
+            [ p; join_subdir p "include"; join_subdir p "library/include" ]
+        | None -> [])
+      @
+      match nonempty localappdata with
+      | Some l -> [ join_subdir l "rocwmma/library/include" ]
+      | None -> []
+    in
+    List.find candidates ~f:(has_rocwmma_header ~file_exists)
+  in
+  let possible_rocm_roots =
+    match nonempty rocm_path with
+    | Some r -> [ strip_trailing_slashes r ]
+    | None ->
+        let present =
+          List.filter default_rocm_roots ~f:(fun r ->
+              (* A runtime-only ROCm install can supply comgr without development headers, so the
+                 root's own existence keeps it in play alongside header-bearing roots. *)
+              file_exists r
+              || file_exists (join_subdir r "include/hip/hip_fp16.h")
+              || has_rocwmma_header ~file_exists (join_subdir r "include")
+              || Option.is_none hip_path
+                 && has_rocwmma_header ~file_exists (join_subdir r "hip/include"))
+        in
+        if List.is_empty present then default_rocm_roots else present
+  in
+  let system_dirs_for r =
+    let r_inc = join_subdir r "include" in
+    let h_inc =
+      match hip_path with Some h -> join_subdir h "include" | None -> join_subdir r "hip/include"
+    in
+    [ r_inc; h_inc; "/usr/include" ]
+  in
+  let winner_for r =
+    let sys = system_dirs_for r in
+    let kept_user_i =
+      List.filter_opt [ hip_sdk_inc; explicit_extra_dir ]
+      |> List.filter ~f:(fun d -> not (mem_dir sys d))
+    in
+    List.find (kept_user_i @ sys) ~f:(has_rocwmma_header ~file_exists)
+  in
+  match List.map possible_rocm_roots ~f:winner_for with
+  | Some first :: rest
+    when List.for_all rest ~f:(function Some d -> same_dir first d | None -> false)
+         && is_complete_rocwmma ~file_exists first ->
+      (* Keep [hip_sdk_inc]'s spelling (such as the no-spaces Windows junction) when the winning
+         directory resolves to the same tree. *)
+      Some
+        (match hip_sdk_inc with Some sdk_inc when same_dir sdk_inc first -> sdk_inc | _ -> first)
+  | _ -> None
+
 let rocwmma_include_dir =
   synchronized_once (fun () ->
-      let candidates =
-        (match Sys.getenv "ROCWMMA_PATH" with
-          | Some p -> [ p; p ^ "/include"; p ^ "/library/include" ]
-          | None -> [])
-        @ (match Sys.getenv "LOCALAPPDATA" with
-          | Some l -> [ l ^ "/rocwmma/library/include" ]
-          | None -> [])
-        @ match hip_sdk_include_dir () with Some d -> [ d ] | None -> []
-      in
-      List.find candidates ~f:(fun p ->
-          Stdlib.Sys.file_exists (p ^ "/rocwmma/rocwmma.hpp")
-          && Stdlib.Sys.file_exists (p ^ "/rocwmma/internal/types.hpp"))
-      |> Option.map ~f:(String.map ~f:(fun c -> if Char.(c = '\\') then '/' else c)))
+      resolve_rocwmma_include_dir ~realpath:hip_path_real ~rocwmma_path:(Sys.getenv "ROCWMMA_PATH")
+        ~localappdata:(Sys.getenv "LOCALAPPDATA") ~rocm_path:(Sys.getenv "ROCM_PATH")
+        ~hip_path:(Sys.getenv "HIP_PATH") ~file_exists:Stdlib.Sys.file_exists ())
 
 let rocwmma_include_options () =
   Option.to_list (Option.map (rocwmma_include_dir ()) ~f:(fun d -> "-I" ^ d))

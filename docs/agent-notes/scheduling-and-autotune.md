@@ -3924,13 +3924,19 @@ files.
   carry same-key `Backend` skips), and the host half belongs in the human diagnostic, which for the
   same reason names BOTH halves and qualifies the rocWMMA remedy by device eligibility rather than
   prescribing it to a gfx9 box no header tree can help. And the probe requires
-  `rocwmma/internal/types.hpp` beside `rocwmma/rocwmma.hpp`: Ubuntu's librocwmma-dev 7.1.0 installs
-  the umbrella headers without `rocwmma/internal/`, so a one-file probe accepts a tree on which
-  every tensorized kernel then fails inside hiprtc — the capability decline exists precisely to
-  keep that unreachable. The header half searches `hip_sdk_include_dir`'s tree too, which probes
-  `HIP_PATH`, then `/opt/rocm`, then the distro `/usr` (gh-ocannl-1070): before `/usr` joined, a
-  native box reached its headers only through the login shell's `HIP_PATH=/usr`, so a hermetic
-  environment (machine-verify, a bare ssh command) silently lost the capability. Each HIP device's
+  `rocwmma/internal/types.hpp` beside `rocwmma/rocwmma.hpp` on the tree that WINS hiprtc/comgr's
+  include search, never skipping an incomplete winner to reach a complete tree later in the list
+  (gh-ocannl-1032, gh-ocannl-2866): Ubuntu's librocwmma-dev 7.1.0 installs the umbrella headers
+  without `rocwmma/internal/`, so accepting a tree behind it turns a clean capability decline into
+  a compile error inside hiprtc. `Hip_backend.resolve_rocwmma_include_dir` (pinned by
+  `arrayjit/test/test_hip_rocwmma_include_dir`) models comgr's `-isystem R/include -isystem
+  H/include` precedence and clang's `-I` deduplication (gh-ocannl-2806): non-system `-I`
+  directories (`LOCALAPPDATA/hip_path_link`, a `ROCWMMA_PATH` clone outside R and H,
+  `LOCALAPPDATA/rocwmma/library/include`) come first, then `R/include`, `H/include`, and
+  `/usr/include`. With `ROCM_PATH` unset, comgr's own root cannot be probed, so every present
+  default root (`/opt/rocm`, `/usr`) is a possible R, and MMA is advertised only when every
+  possible R agrees on one complete winning tree (`HIP_PATH=/usr` and the bare hermetic environment
+  still resolve `/usr/include` on the distro stack, gh-ocannl-1070). Each HIP device's
   `static_properties` entry carries `tile_mma_eligible`, the device half read through the gate's
   own predicate, so a readback (`bin/device_props`) can tell the two halves apart without
   restating it. The header half is in `Hip_backend.host_capabilities` (`rocwmma_include`), which

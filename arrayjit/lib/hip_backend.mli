@@ -41,6 +41,25 @@ val warn_if_hip_path_shadowed : unit -> unit
     The backend calls it before each hiprtc compile, so the first compile whose environment
     qualifies warns. *)
 
+val resolve_rocwmma_include_dir :
+  ?realpath:(string -> string) ->
+  rocwmma_path:string option ->
+  localappdata:string option ->
+  rocm_path:string option ->
+  hip_path:string option ->
+  file_exists:(string -> bool) ->
+  unit ->
+  string option
+(** Pure resolution of the rocWMMA include directory under hiprtc/comgr's search order
+    (gh-ocannl-2866). Identifies the winning tree that supplies [rocwmma/rocwmma.hpp] across every
+    possible comgr ROCm root (the explicit [ROCM_PATH] when non-empty, else the default roots
+    present on disk, including headerless runtime-only roots) and returns [Some dir] only when all
+    possible roots agree on one winning tree and it is complete ([rocwmma/internal/types.hpp]
+    present). [file_exists] is queried on default root directories as well as header paths, matching
+    [Stdlib.Sys.file_exists]; [realpath] defaults to identity for filesystem-free tests, while the
+    live probe passes [Unix.realpath] so symlinks and junctions compare by target while preserving
+    the chosen spelling. *)
+
 val hip_probe_include_options : unit -> string list
 (** The HIP and rocWMMA include options used for the routine-name probe's full prelude. The harvest
     uses the same search order to resolve the installed SDK sources. *)
