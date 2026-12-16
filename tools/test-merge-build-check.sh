@@ -3661,7 +3661,8 @@ FAKEFW
   ls_run() {
     : >"$ls_calls"
     OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
-      OCANNL_TOOL_LOOP_BRANCH=${LS_BRANCH-master} \
+      SHIP_PR_MERGE_BASE_REF=${LS_BRANCH-master} \
+      SHIP_PR_MERGE_REFRESH=${LS_REFRESH-0} \
       OCANNL_TOOL_OWED_RUN_URL=${LS_OWED_URL:-$OWED_EMPTY} \
       FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err \
       FAKE_LOOP_RC=${LS_RC:-0} FAKE_LOOP_MODE=${LS_MODE:-} \
@@ -3890,7 +3891,7 @@ FAKEFW
 
   # 11. No reader, older reader lacking verb (exit 2), and candidate fallback (.claude exit 2 -> .codex live).
   write_stmt
-  OCANNL_TOOL_FLEET_WORKER=none OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging OCANNL_TOOL_LOOP_BRANCH=master OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
+  OCANNL_TOOL_FLEET_WORKER=none OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging SHIP_PR_MERGE_BASE_REF=master SHIP_PR_MERGE_REFRESH=0 OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
     FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$APART run "$TMP/dunebin" --plan-merge
   if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
      has 'no fleet-worker.sh reader available'; then
@@ -3911,7 +3912,7 @@ FAKEFW
   : >"$ls_calls"
   write_stmt
   HOME=$ls_home OCANNL_TOOL_FLEET_WORKER='' OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
-    OCANNL_TOOL_LOOP_BRANCH=master \
+    SHIP_PR_MERGE_BASE_REF=master SHIP_PR_MERGE_REFRESH=0 \
     OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err \
     FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$APART run "$TMP/dunebin" --plan-merge
   ls_verdict_ok 'candidate fallback skips exit-2 .claude reader and uses live .codex reader' \
@@ -4004,11 +4005,11 @@ FAKEFW
     report 0 'tampered reach-cache entry with cross-cutting/list/0 and empty list is rejected'
   else report 1 'tampered reach-cache entry with cross-cutting/list/0 and empty list is rejected' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
 
-  # 14. Repo URL derivation, master base verification when branch env is unset, and --plan --base branch checks.
+  # 14. Repo URL derivation, SHIP_PR_MERGE_BASE_REF + SHIP_PR_MERGE_REFRESH contract, and --plan --base checks.
   write_stmt
   : >"$ls_calls"
   OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_OWED_RUN_URL=https://github.com/lukstafi/ocannl-staging.git \
-    SHIP_PR_MERGE_BASE_REF=master \
+    SHIP_PR_MERGE_BASE_REF=master SHIP_PR_MERGE_REFRESH=0 \
     FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
     FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$APART run "$TMP/dunebin" --plan-merge
   if [ "$rc" = 0 ] && grep -qxF 'execution loop-statement lukstafi/ocannl-staging cc master' "$ls_calls" &&
@@ -4016,10 +4017,12 @@ FAKEFW
     report 0 'derives GitHub owner/repo from OCANNL_TOOL_OWED_RUN_URL when OCANNL_TOOL_LOOP_REPO is unset'
   else report 1 'derives GitHub owner/repo from OCANNL_TOOL_OWED_RUN_URL when OCANNL_TOOL_LOOP_REPO is unset' "exit $rc; $(cat "$ls_calls"); $(cat "$TMP/out")"; fi
 
-  # Target-branch controls: detached --plan-merge with no caller branch env (SHIP_PR_MERGE_BASE_REF /
-  # OCANNL_TOOL_LOOP_BRANCH) MUST fail closed, never guessing master from commit ancestry:
-  # (a) release branch still pointing at the exact master fork commit;
-  # (b) stacked PR targeting a predecessor branch already merged into master as a second parent.
+  # Contract controls (lukstafi/ludics#1854): loop admission requires both authoritative branch
+  # (SHIP_PR_MERGE_BASE_REF / OCANNL_TOOL_LOOP_BRANCH) and SHIP_PR_MERGE_REFRESH (0 first build,
+  # 1 moved-base refresh). Older ship-pr (either absent) or garbage refresh fails closed to record.
+
+  # (a) Branch absent (older ship-pr: both unset; and branch unset with refresh=0) fails closed
+  #     even on a release-branch fork commit or a stacked PR targeting a merged predecessor branch.
   fixture ls-release-at-fork
   first x.ml && commit_on base
   git -C "$R" branch master
@@ -4035,11 +4038,10 @@ FAKEFW
     FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$LS_REL run "$TMP/dunebin" --plan-merge
   if [ "$rc" = 0 ] && [ ! -s "$ls_calls" ] &&
      grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
-     has 'target branch not provided by caller'; then
-    report 0 'detached --plan-merge at a release-branch fork commit without caller branch env fails closed'
-  else report 1 'detached --plan-merge at a release-branch fork commit without caller branch env fails closed' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+     has 'SHIP_PR_MERGE_BASE_REF and SHIP_PR_MERGE_REFRESH not set'; then
+    report 0 'older ship-pr (both branch and refresh unset) at release-branch fork fails closed without querying reader'
+  else report 1 'older ship-pr (both branch and refresh unset) at release-branch fork fails closed without querying reader' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
 
-  # Stacked PR targeting predecessor branch already merged into master as a second parent:
   fixture ls-stacked-merged
   first x.ml && commit_on base
   git -C "$R" checkout -q -b pred
@@ -4052,133 +4054,124 @@ FAKEFW
   LS_STACKED=$R
   : >"$ls_calls"
   OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
-    OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
+    SHIP_PR_MERGE_REFRESH=0 OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
     FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
     FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$LS_STACKED run "$TMP/dunebin" --plan-merge
   if [ "$rc" = 0 ] && [ ! -s "$ls_calls" ] &&
      grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
-     has 'target branch not provided by caller'; then
-    report 0 'detached --plan-merge on a stacked PR targeting a merged predecessor branch fails closed without caller branch env'
-  else report 1 'detached --plan-merge on a stacked PR targeting a merged predecessor branch fails closed without caller branch env' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+     has 'SHIP_PR_MERGE_BASE_REF not set'; then
+    report 0 'branch absent with SHIP_PR_MERGE_REFRESH=0 fails closed without querying reader'
+  else report 1 'branch absent with SHIP_PR_MERGE_REFRESH=0 fails closed without querying reader' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
 
-  # Authoritative SHIP_PR_MERGE_BASE_REF=master admits; SHIP_PR_MERGE_BASE_REF=release-1.3 queries release-1.3.
+  # (b) Both set properly (SHIP_PR_MERGE_BASE_REF=master, SHIP_PR_MERGE_REFRESH=0) admits.
+  : >"$ls_calls"
+  OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
+    SHIP_PR_MERGE_BASE_REF=master SHIP_PR_MERGE_REFRESH=0 OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
+    FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$APART run "$TMP/dunebin" --plan-merge
+  ls_verdict_ok 'detached --plan-merge with SHIP_PR_MERGE_BASE_REF=master and SHIP_PR_MERGE_REFRESH=0 admits' \
+    "ship-pr-merge-plan: admitted runtest (loop=cc commit=$ls_commit valid-until=$ls_until)"
+
+  # (c) Branch other than the loop's (SHIP_PR_MERGE_BASE_REF=release-1.3, SHIP_PR_MERGE_REFRESH=0) refuses.
+  : >"$ls_calls"
+  OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
+    SHIP_PR_MERGE_BASE_REF=release-1.3 SHIP_PR_MERGE_REFRESH=0 OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
+    FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$LS_REL run "$TMP/dunebin" --plan-merge
+  if [ "$rc" = 0 ] && grep -qxF 'execution loop-statement lukstafi/ocannl-staging cc release-1.3' "$ls_calls" &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out"; then
+    report 0 'SHIP_PR_MERGE_BASE_REF=release-1.3 with SHIP_PR_MERGE_REFRESH=0 refuses master loop statement'
+  else report 1 'SHIP_PR_MERGE_BASE_REF=release-1.3 with SHIP_PR_MERGE_REFRESH=0 refuses master loop statement' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+
+  # (d) Refresh absent (SHIP_PR_MERGE_BASE_REF=master, SHIP_PR_MERGE_REFRESH unset) fails closed in plan and build.
   : >"$ls_calls"
   OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
     SHIP_PR_MERGE_BASE_REF=master OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
     FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
     FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$APART run "$TMP/dunebin" --plan-merge
-  ls_verdict_ok 'detached --plan-merge with authoritative SHIP_PR_MERGE_BASE_REF=master admits' \
-    "ship-pr-merge-plan: admitted runtest (loop=cc commit=$ls_commit valid-until=$ls_until)"
+  if [ "$rc" = 0 ] && [ ! -s "$ls_calls" ] &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
+     has 'SHIP_PR_MERGE_REFRESH not set'; then
+    report 0 'refresh absent (SHIP_PR_MERGE_REFRESH unset) fails closed to unadmitted without querying reader'
+  else report 1 'refresh absent (SHIP_PR_MERGE_REFRESH unset) fails closed to unadmitted without querying reader' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
 
   : >"$ls_calls"
   OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
-    SHIP_PR_MERGE_BASE_REF=release-1.3 OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
+    SHIP_PR_MERGE_BASE_REF=master OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
     FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
-    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$LS_REL run "$TMP/dunebin" --plan-merge
-  if [ "$rc" = 0 ] && grep -qxF 'execution loop-statement lukstafi/ocannl-staging cc release-1.3' "$ls_calls" &&
-     grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out"; then
-    report 0 'SHIP_PR_MERGE_BASE_REF=release-1.3 refuses master loop statement'
-  else report 1 'SHIP_PR_MERGE_BASE_REF=release-1.3 refuses master loop statement' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$APART run "$TMP/dunebin"
+  if [ "$rc" = 1 ] && [ ! -s "$ls_calls" ] && has 'SHIP_PR_MERGE_REFRESH not set'; then
+    report 0 'full build with SHIP_PR_MERGE_REFRESH unset fails closed to owed-run record'
+  else report 1 'full build with SHIP_PR_MERGE_REFRESH unset fails closed to owed-run record' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
 
-  # 14b. Moved-base refresh: initial list vs expanded refresh list.
-  # When a moved base adds a new first-tier alias not executed in the initial build of head,
-  # --plan-merge withholds its verdict (exit 1, no ship-pr-merge-plan: line) so ship-pr falls back
-  # from recheck --compile-only to the full build and executes the expanded first tier.
-  ls_ref_cache=$TMP/ls-refresh-cache
-  rm -rf "$ls_ref_cache"
-  printf '%s\n' '@test/operations/runtest-first' '@test/operations/runtest-second' >"$TMP/ls-tier-init"
-  printf '%s\n' '@test/operations/runtest-first' '@test/operations/runtest-second' '@test/operations/runtest-third' >"$TMP/ls-tier-expanded"
-  fixture ls-refresh
-  first x.ml && commit_on base
-  ls_ref_b1=$(git -C "$R" rev-parse HEAD)
-  git -C "$R" checkout -q side && last r.txt && commit_on side
-  ls_ref_head=$(git -C "$R" rev-parse HEAD)
-  git -C "$R" checkout -q base && git -C "$R" merge -q --no-ff --no-edit side >/dev/null
-  ls_ref_m1=$(git -C "$R" rev-parse HEAD)
-  git -C "$R" checkout -q -b base2 "$ls_ref_b1"
-  last m.txt && commit_on base2
-  git -C "$R" merge -q --no-ff --no-edit side >/dev/null
-  ls_ref_m2=$(git -C "$R" rev-parse HEAD)
-  git -C "$R" checkout -q -b base3 "$ls_ref_b1"
-  first m.txt && commit_on base3
-  git -C "$R" merge -q --no-ff --no-edit side >/dev/null
-  ls_ref_m3=$(git -C "$R" rev-parse HEAD)
-  LS_REF=$R
+  # (e) Refresh garbage (empty, yes, 2, 01, true) fails closed in plan and build.
+  for bad_ref in '' yes 2 01 true; do
+    : >"$ls_calls"
+    OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
+      SHIP_PR_MERGE_BASE_REF=master SHIP_PR_MERGE_REFRESH=$bad_ref OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
+      FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
+      FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$APART run "$TMP/dunebin" --plan-merge
+    if [ "$rc" = 0 ] && [ ! -s "$ls_calls" ] &&
+       grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
+       has 'invalid SHIP_PR_MERGE_REFRESH'; then
+      report 0 "garbage SHIP_PR_MERGE_REFRESH='$bad_ref' fails closed to unadmitted without querying reader"
+    else report 1 "garbage SHIP_PR_MERGE_REFRESH='$bad_ref' fails closed to unadmitted without querying reader" "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+  done
 
-  # Step 1: initial full build on (base1, head) executes two aliases and records passed-tier.
-  git -C "$LS_REF" checkout -q "$ls_ref_m1"
+  : >"$ls_calls"
+  OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
+    SHIP_PR_MERGE_BASE_REF=master SHIP_PR_MERGE_REFRESH=yes OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
+    FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$APART run "$TMP/dunebin"
+  if [ "$rc" = 1 ] && [ ! -s "$ls_calls" ] && has 'invalid SHIP_PR_MERGE_REFRESH'; then
+    report 0 'full build with garbage SHIP_PR_MERGE_REFRESH fails closed to owed-run record'
+  else report 1 'full build with garbage SHIP_PR_MERGE_REFRESH fails closed to owed-run record' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+
+  # (f) Refresh=1 (moved-base refresh):
+  #     - --plan-merge with live loop withholds verdict (exit 1, no ship-pr-merge-plan: line) so ship-pr runs full build;
+  #     - --plan-merge with live loop + satisfied linux:* receipt also withholds verdict;
+  #     - --plan-merge with live loop + missing linux:* receipt prints unadmitted linux:* (fast fail);
+  #     - --plan-merge with stopped loop + no owed record prints unadmitted runtest (fast fail);
+  #     - full build with SHIP_PR_MERGE_REFRESH=1 executes the refreshed first tier and passes.
   write_stmt
-  OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$ls_ref_cache \
-    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier-init \
-    LS_REPO=$LS_REF ls_run
-  rc_ref_init=$rc
-  # Step 2: refresh --plan-merge on (base2, head) with unchanged two-alias list -> admitted (recheck allowed).
-  git -C "$LS_REF" checkout -q "$ls_ref_m2"
-  OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$ls_ref_cache \
-    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier-init \
-    LS_REPO=$LS_REF ls_run --plan-merge
-  if [ "$rc_ref_init" = 0 ] && [ "$rc" = 0 ] &&
-     grep -qxF "ship-pr-merge-plan: admitted runtest (loop=cc commit=$ls_commit valid-until=$ls_until)" "$TMP/out"; then
-    report 0 'moved-base refresh with unchanged multi-alias first tier prints admitted (recheck allowed)'
-  else report 1 'moved-base refresh with unchanged multi-alias first tier prints admitted (recheck allowed)' "init=$rc_ref_init rc=$rc; $(cat "$TMP/out")"; fi
-
-  # Step 3: refresh --plan-merge on (base3, head) with expanded list (adds runtest-third) -> withholds verdict!
-  git -C "$LS_REF" checkout -q "$ls_ref_m3"
-  OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$ls_ref_cache \
-    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier-expanded \
-    LS_REPO=$LS_REF ls_run --plan-merge
+  LS_REFRESH=1 FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
   if [ "$rc" = 1 ] && [ "$(grep -c '^ship-pr-merge-plan:' "$TMP/out")" = 0 ] &&
-     has 'refreshed first tier added alias(es) not executed in prior build' &&
-     has '@test/operations/runtest-third'; then
-    report 0 'moved-base refresh with expanded first tier withholds plan verdict so refresh runs full build'
-  else report 1 'moved-base refresh with expanded first tier withholds plan verdict so refresh runs full build' "exit $rc; $(cat "$TMP/out")"; fi
+     has 'moved-base refresh (SHIP_PR_MERGE_REFRESH=1)'; then
+    report 0 'SHIP_PR_MERGE_REFRESH=1 in --plan-merge withholds verdict so ship-pr runs full build'
+  else report 1 'SHIP_PR_MERGE_REFRESH=1 in --plan-merge withholds verdict so ship-pr runs full build' "exit $rc; $(cat "$TMP/out")"; fi
 
-  # Step 4: full build on (base3, head) executes all three aliases, updates receipt, and subsequent plan admits.
-  OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$ls_ref_cache \
-    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier-expanded \
-    LS_REPO=$LS_REF ls_run
-  rc_ref_full=$rc
-  cp "$TMP/record" "$TMP/record.full"
-  OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$ls_ref_cache \
-    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier-expanded \
-    LS_REPO=$LS_REF ls_run --plan-merge
-  if [ "$rc_ref_full" = 0 ] && [ "$rc" = 0 ] &&
-     grep -qxF 'build --root . -j 4 @test/operations/runtest-first @test/operations/runtest-second @test/operations/runtest-third' "$TMP/record.full" &&
-     grep -qxF "ship-pr-merge-plan: admitted runtest (loop=cc commit=$ls_commit valid-until=$ls_until)" "$TMP/out"; then
-    report 0 'full build on moved base executes expanded first tier and refreshes receipt so plan admits'
-  else report 1 'full build on moved base executes expanded first tier and refreshes receipt so plan admits' "full=$rc_ref_full rc=$rc; $(cat "$TMP/out")"; fi
-
-  # Step 5: initial NARROW build on (base1, head) followed by moved-base refresh flipping to CROSS-CUTTING
-  # with an added first-tier alias also withholds plan verdict.
-  rm -rf "$ls_ref_cache"
-  git -C "$LS_REF" checkout -q "$ls_ref_m1"
-  OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$ls_ref_cache \
-    FAKE_PREPUSH_RC=0 FAKE_VERDICT=ok FAKE_LIST=$TMP/ls-tier-init \
-    LS_REPO=$LS_REF ls_run
-  rc_ref_narrow=$rc
-  git -C "$LS_REF" checkout -q "$ls_ref_m2"
-  OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$ls_ref_cache \
-    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier-expanded \
-    LS_REPO=$LS_REF ls_run --plan-merge
-  if [ "$rc_ref_narrow" = 0 ] && [ "$rc" = 1 ] &&
-     [ "$(grep -c '^ship-pr-merge-plan:' "$TMP/out")" = 0 ] &&
-     has 'refreshed first tier added alias(es) not executed in prior build'; then
-    report 0 'narrow initial build refreshed into CROSS-CUTTING with expanded first tier withholds plan verdict'
-  else report 1 'narrow initial build refreshed into CROSS-CUTTING with expanded first tier withholds plan verdict' "narrow=$rc_ref_narrow rc=$rc; $(cat "$TMP/out")"; fi
-
-  # Step 6: corrupted passed-tier receipt fails closed (withholds verdict so full build runs).
-  printf 'corrupted\n' >"$ls_ref_cache/passed-tier-$ls_ref_head.v1"
-  chmod 0600 "$ls_ref_cache/passed-tier-$ls_ref_head.v1"
-  OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$ls_ref_cache \
-    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier-init \
-    LS_REPO=$LS_REF ls_run --plan-merge
+  FAKE_REACH=$TMP/ls-reach FAKE_MANIFEST=$TMP/ls-manifest \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier \
+    LS_REFRESH=1 LS_OWED_URL=$ls_linux_owed LS_REPO=$LS_MIXED LS_BIN="$TMP/darwinbin:$TMP/dunebin" ls_run --plan-merge
   if [ "$rc" = 1 ] && [ "$(grep -c '^ship-pr-merge-plan:' "$TMP/out")" = 0 ] &&
-     has 'prior executed-tier receipt' && has 'unreadable or malformed'; then
-    report 0 'corrupted passed-tier receipt fails closed by withholding plan verdict'
-  else report 1 'corrupted passed-tier receipt fails closed by withholding plan verdict' "exit $rc; $(cat "$TMP/out")"; fi
+     has 'moved-base refresh (SHIP_PR_MERGE_REFRESH=1)'; then
+    report 0 'SHIP_PR_MERGE_REFRESH=1 with live loop + satisfied linux:* receipt still withholds plan verdict'
+  else report 1 'SHIP_PR_MERGE_REFRESH=1 with live loop + satisfied linux:* receipt still withholds plan verdict' "exit $rc; $(cat "$TMP/out")"; fi
+
+  FAKE_REACH=$TMP/ls-reach FAKE_MANIFEST=$TMP/ls-manifest \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier \
+    LS_REFRESH=1 LS_REPO=$LS_MIXED LS_BIN="$TMP/darwinbin:$TMP/dunebin" ls_run --plan-merge
+  ls_verdict_ok 'SHIP_PR_MERGE_REFRESH=1 with live loop + missing linux:* receipt fails fast as unadmitted' \
+    'ship-pr-merge-plan: unadmitted linux:member:tools/test-one.sh'
+
+  : >"$ls_out"
+  printf 'EXECUTION LOOP-STATEMENT NOT LIVE lukstafi/ocannl-staging cc master: stopped\n' >"$ls_err"
+  LS_REFRESH=1 LS_RC=1 FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
+  ls_verdict_ok 'SHIP_PR_MERGE_REFRESH=1 with stopped loop and no owed record fails fast as unadmitted' \
+    'ship-pr-merge-plan: unadmitted runtest'
+
+  write_stmt
+  LS_REFRESH=1 FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run
+  if [ "$rc" = 0 ] &&
+     grep -qxF 'build --root . -j 4 @test/operations/runtest-first @test/operations/runtest-second' "$TMP/record" &&
+     has 'tests tier: live integration loop admits runtest' &&
+     has 'merge-build-check: passed'; then
+    report 0 'full build with SHIP_PR_MERGE_REFRESH=1 executes refreshed first tier and passes via live loop'
+  else report 1 'full build with SHIP_PR_MERGE_REFRESH=1 executes refreshed first tier and passes via live loop' "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
 
   : >"$ls_calls"
   OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
+    SHIP_PR_MERGE_BASE_REF=master SHIP_PR_MERGE_REFRESH=0 \
     FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
     FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$APART run "$TMP/dunebin" --plan-merge
   if [ "$rc" = 0 ] && [ ! -s "$ls_calls" ] &&
@@ -4203,9 +4196,10 @@ FAKEFW
     FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier \
     run "$TMP/dunebin" --plan --base origin/release-1.3
   if [ "$rc" = 0 ] && grep -qxF 'execution loop-statement lukstafi/ocannl-staging cc release-1.3' "$ls_calls" &&
-     grep -qxF "ship-pr-merge-plan: admitted runtest (loop=cc commit=$ls_commit valid-until=$ls_until)" "$TMP/out"; then
-    report 0 '--plan --base origin/release-1.3 verifies remote URL and queries branch release-1.3'
-  else report 1 '--plan --base origin/release-1.3 verifies remote URL and queries branch release-1.3' "exit $rc; $(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+     grep -qxF "ship-pr-merge-plan: admitted runtest (loop=cc commit=$ls_commit valid-until=$ls_until)" "$TMP/out" &&
+     has '--plan --base preview: merge gate auto-admits only once ship-pr sets SHIP_PR_MERGE_BASE_REF and SHIP_PR_MERGE_REFRESH'; then
+    report 0 '--plan --base origin/release-1.3 verifies remote URL, queries branch release-1.3 and labels preview'
+  else report 1 '--plan --base origin/release-1.3 verifies remote URL, queries branch release-1.3 and labels preview' "exit $rc; $(cat "$ls_calls"); $(cat "$TMP/out")"; fi
 
   write_stmt
   : >"$ls_calls"

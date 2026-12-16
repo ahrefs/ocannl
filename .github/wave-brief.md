@@ -34,14 +34,26 @@ AGENTS.md's dependency-pin guidance.
   `tools/test-run.sh prepush --referenced-only --since origin/@@MAIN@@ build -j 4` for its first
   tier **only if narrow**, plus tests exercising the change, then inspect
   `tools/merge-build-check.sh --plan --base origin/@@MAIN@@` (re-plan after any head or base
-  change). Under a live `cc` integration loop, `--plan` admits a complete, non-empty narrow first
-  tier's `runtest` and reached `train-` needs directly (naming the loop's `commit`, `loop` and
-  `valid-until`), so no full `cc` execution leg or manual waiver is needed (build-and-test.md#the-owed-run-record).
-  When the first tier is wide or empty, the list is INCOMPLETE, or `--plan` prints `unadmitted` for
-  `runtest`/`train-` (no live passing loop), request the full suite as a cc execution leg on a
-  CPU-only box (`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, or
-  `build @runtest @train` / `build @test/training/train-<name>... -j 1` when `train-` aliases are
-  reached; training targets take the two-hour default cap) on the final head. A fleet leg publishes
+  change). Automatic live-loop admission at the merge gate starts once this box's `ship-pr` sets
+  both `SHIP_PR_MERGE_BASE_REF` and `SHIP_PR_MERGE_REFRESH` (lukstafi/ludics#1854); check which
+  case holds from the plan's own line (`pr-review.sh merge-build --plan-only --base origin/@@MAIN@@
+  --head HEAD` or `pr-review.sh merge`'s plan; `tools/merge-build-check.sh --plan --base` labels
+  its loop line `--plan --base preview` so it never masks an older `ship-pr`):
+  when `ship-pr` sets both and the `cc` loop is live and passing, the plan prints `live statement
+  admits ...` and `ship-pr-merge-plan: admitted ... (loop=cc commit=... valid-until=...)`, so no
+  full `cc` execution leg or manual waiver is needed (on a moved-base refresh, `SHIP_PR_MERGE_REFRESH=1`
+  withholds the plan verdict so `ship-pr` runs the full build instead of `--compile-only`). Until
+  the box's `ship-pr` sets both, the merge gate's plan prints `not admitting
+  (SHIP_PR_MERGE_BASE_REF and SHIP_PR_MERGE_REFRESH not set (older ship-pr; requires owed-run
+  record or waiver))` and `ship-pr-merge-plan: unadmitted ...`: follow the owed-record rule — when
+  `--plan --base` confirms a complete, non-empty narrow first tier and a live passing loop, publish
+  the waiver the maintainer's decision allows (`tools/owed-run.sh waive ...`), verified with
+  `tools/owed-run.sh check <head sha> <need>...` (build-and-test.md#the-owed-run-record).
+  When the first tier is wide or empty, the list is INCOMPLETE, or no live passing `cc` loop
+  qualifies (`--plan` prints `unadmitted` for `runtest`/`train-`), request the full suite as a cc
+  execution leg on a CPU-only box (`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc
+  runtest -j 4`, or `build @runtest @train` / `build @test/training/train-<name>... -j 1` when
+  `train-` aliases are reached; training targets take the two-hour default cap) on the final head. A fleet leg publishes
   the record on the execution box; verify with `tools/owed-run.sh check <head sha> <need>...` (for
   a local run or unpublished leg, see build-and-test.md#the-owed-run-record) and cite the run in
   the PR body.
