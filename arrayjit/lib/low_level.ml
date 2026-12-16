@@ -7743,7 +7743,9 @@ let () =
              (match tn with Some tn -> "tensor node " ^ Tn.debug_name tn | None -> "the operand"))
     | _ -> None)
 
-let simplify_llc static_indices llc =
+(* Top-down algebraic simplification and interval-driven comparison folding (pass 1 of
+   {!simplify_llc}). *)
+let fold_llc static_indices llc =
   let licence = Fp_licence.exact in
   let positive_zero c = Float.(c = 0.) && not (Stdlib.Float.sign_bit c) in
   let negative_zero c = Float.(c = 0.) && Stdlib.Float.sign_bit c in
@@ -8178,15 +8180,21 @@ let simplify_llc static_indices llc =
         let result = (Unop (op, v), prec) in
         if equal_scalar_arg llsc v then result else loop_scalar result
   in
+  loop_proc ~ienv:(ienv_of_static_indices static_indices) llc
+
+(* Constant closing (pass 2 of {!simplify_llc}): checks every constant against its evaluation slot's
+   integer range and FP16 cutoff, and rounds narrow-float constants to their slot's precision. Reads
+   nothing from {!fold_llc}. *)
+let close_constants (llc : t) : t =
   (* gh-ocannl-2112: a constant is checked at the precision its slot evaluates it at, by the same
-     discipline [loop_scalar] simplifies under (gh-ocannl-1788): a store's value at its node's
-     storage precision, kept by every homogeneous operator, while a heterogeneous slot (a [Where]
-     condition, a dynamic index, a vector argument, a [Round_prec] or uint4x32 conversion operand)
-     evaluates its operand at the operand's own annotation. An index bound -- [Stage]'s edge guard
-     [Where (idx < extent, load, 0)], a launch or fringe guard -- is evaluated at index precision,
-     so however far past the cutoff its extent lies it is no fp16 constant. The node's storage
-     precision must be narrow as well: the refusal's remedy is to widen that node, which does
-     nothing for a narrow slot inside a wide node's statement. [fp16_tn] is the node that check
+     discipline [fold_llc]'s [loop_scalar] simplifies under (gh-ocannl-1788): a store's value at its
+     node's storage precision, kept by every homogeneous operator, while a heterogeneous slot (a
+     [Where] condition, a dynamic index, a vector argument, a [Round_prec] or uint4x32 conversion
+     operand) evaluates its operand at the operand's own annotation. An index bound -- [Stage]'s
+     edge guard [Where (idx < extent, load, 0)], a launch or fringe guard -- is evaluated at index
+     precision, so however far past the cutoff its extent lies it is no fp16 constant. The node's
+     storage precision must be narrow as well: the refusal's remedy is to widen that node, which
+     does nothing for a narrow slot inside a wide node's statement. [fp16_tn] is the node that check
      names: the statement's, or the inlined computation's within it; [None] in a guard. *)
   let check_fp16 fp16_tn ~eval c =
     match fp16_tn with
@@ -8221,7 +8229,7 @@ let simplify_llc static_indices llc =
      fp16 cutoff reads the rounded value too, which is what a later simplify (a schedule's) sees: a
      literal just below the cutoff can round onto it, and accepting it here would refuse it
      there. *)
-  let at_slot ~tn ~scope ~eval c =
+  let close_constant ~tn ~scope ~eval c =
     check_constant ~tn ~scope ~eval c;
     if Ops.is_narrow_float eval then (
       let rounded = Ops.round_to_prec eval c in
@@ -8283,7 +8291,7 @@ let simplify_llc static_indices llc =
       Array.mapi args ~f:(fun i (v, p) -> (round_float ~tn ~scope ~eval:ps.(i) v, p))
     in
     match llsc with
-    | Constant c -> at_slot ~tn ~scope ~eval c
+    | Constant c -> close_constant ~tn ~scope ~eval c
     | Constant_bits _ -> llsc (* An int64 literal: its integer conversions are defined. *)
     | Local_scope ({ body; _ } as opts) ->
         Local_scope { opts with body = round_proc ~within:(Some tn) body }
@@ -8304,8 +8312,9 @@ let simplify_llc static_indices llc =
     | Get_dynamic ({ dyn_value; _ } as get) -> Get_dynamic { get with dyn_value = own dyn_value }
     | Embed_index _ | Get_local _ | Get_merge_buffer (_, _) | Get (_, _) -> llsc
   in
-  let result = loop_proc ~ienv:(ienv_of_static_indices static_indices) llc in
-  round_proc ~within:None result
+  round_proc ~within:None llc
+
+let simplify_llc static_indices llc = llc |> fold_llc static_indices |> close_constants
 
 exception Impure_scope of string
 
@@ -9157,6 +9166,303 @@ let has_accumulation (llc : t) : bool =
   in
   loop llc
 
+type binder_position = {
+  bp_blocks : int list;
+  bp_loops : Access_fold.binder list;
+  bp_guards : scalar_arg list;
+  bp_scopes : scope_id list;
+  bp_order : int;
+}
+
+type scope_binder_entry = {
+  sb_scopes : scope_id list;
+  sb_blocks : int list;
+  sb_owner : (scope_id * scope_mint) option;
+}
+
+type lexical_binder_entry = { lb_pos : binder_position; lb_desc : string }
+
+type local_access_entry = {
+  la_what : string;
+  la_id : scope_id;
+  la_scope : (scope_id * scope_mint) option;
+  la_pos : binder_position;
+}
+
+type collected_local_binders = {
+  clb_bound : Hash_set.M(Scope_id).t;
+  clb_scope_binders : (scope_id, scope_binder_entry list) Hashtbl.t;
+  clb_lexical : (scope_id, lexical_binder_entry list) Hashtbl.t;
+  clb_accesses : local_access_entry list;
+}
+
+(* A statement containing scalar definitions renders them in a block shared by its operands. Do not
+   give each Local_scope its own block: sibling definitions can read each other's locals. *)
+let opens_lexical_block = function
+  | For_loop _ | Scan_loop _ | If _ | Tile_mma _ | Set _ | Set_local _ | Set_dynamic _
+  | Set_from_vec _ ->
+      true
+  | Seq _ | Declare_local _ | Noop | Comment _ | Staged_compilation _ | Zero_out _
+  | Workgroup_barrier ->
+      false
+
+let rec has_guard_tail guards ~tail =
+  phys_equal guards tail || match guards with [] -> false | _ :: rest -> has_guard_tail rest ~tail
+
+(* Pass 1 of {!unbound_local_violation}: walks [llc] under [Access_fold] to collect every
+   [Local_scope], [Declare_local] and [Scan_loop] binder together with every [Get_local] /
+   [Set_local] access in program order. *)
+let collect_local_binders_and_accesses ?emission (llc : t) : collected_local_binders =
+  let open Access_fold in
+  let policy =
+    {
+      discarded_operands = Skip;
+      gated_operands = Visit;
+      dead_loops = Visit;
+      local_scopes = (match emission with Some e -> Emitted e | None -> Visit);
+      guards = Track;
+      (* Initializer definitions live in the synthetic Set_local's block. *)
+      scan_implicit = Visit;
+    }
+  in
+  let bound = Hash_set.create (module Scope_id) in
+  (* gh-ocannl-2258: each [Local_scope] binder's enclosing bodies, innermost first, the statement
+     blocks it renders in (gh-ocannl-2743), and the innermost body's mint, for the diagnostic. *)
+  let scope_binders = Hashtbl.create (module Scope_id) in
+  let lexical = Hashtbl.create (module Scope_id) in
+  let blocks = ref [] and next_block = ref 0 in
+  (* Body declarations cannot be seen by a scan's inits or a guard's condition, even when those
+     headers contain loops/guards of their own. Keep the enclosing binders, not their depths. Guard
+     lists share their tails in Access_fold: physical ancestry distinguishes separate guards even
+     when they test the very same scalar. *)
+  (* Innermost first: the scopes whose bodies enclose the walk's position. *)
+  let enclosing = ref [] in
+  (* The walk's order, shared by binders and accesses (gh-ocannl-2100). *)
+  let next_order = ref 0 in
+  let order () =
+    Int.incr next_order;
+    !next_order
+  in
+  let position ctx : binder_position =
+    {
+      bp_blocks = !blocks;
+      bp_loops = ctx.loops;
+      bp_guards = ctx.guards;
+      bp_scopes = List.map !enclosing ~f:fst;
+      bp_order = order ();
+    }
+  in
+  (* Innermost first: every loop, scan and guard statement the walk is inside, whether at its body
+     or at its header. [bind] keeps the ones whose body encloses the binder -- its [ctx] lists those
+     -- which recovers the nesting order the separate [ctx.loops] and [ctx.guards] lists lose. *)
+  let nest = ref [] in
+  let bind ctx ~by id =
+    Hash_set.add bound id;
+    let in_body = function
+      | `Loop s | `Scan s ->
+          List.exists ctx.loops ~f:(fun (b : binder) -> Indexing.equal_symbol b.index s)
+      | `Guard cond -> List.exists ctx.guards ~f:(phys_equal cond)
+    in
+    let body = function
+      | `Loop _ -> "a loop body"
+      | `Scan _ -> "a scan body"
+      | `Guard _ -> "a guard body"
+    in
+    let where =
+      match List.filter !nest ~f:in_body with
+      | [] when ctx.scope_depth > 0 -> "in a Local_scope body"
+      | [] -> "at statement level"
+      | bodies -> "in " ^ String.concat ~sep:" inside " (List.map bodies ~f:body)
+    in
+    Hashtbl.add_multi lexical ~key:id ~data:{ lb_pos = position ctx; lb_desc = by ^ " " ^ where }
+  in
+  let accesses = ref [] in
+  let access ctx la_what la_id =
+    accesses :=
+      { la_what; la_id; la_scope = List.hd !enclosing; la_pos = position ctx } :: !accesses
+  in
+  let statement ctx () stmt =
+    if opens_lexical_block stmt then (
+      Int.incr next_block;
+      blocks := !next_block :: !blocks);
+    match stmt with
+    | Declare_local { id; _ } ->
+        bind ctx ~by:"Declare_local" id;
+        Continue ()
+    | Scan_loop { carried; index; _ } ->
+        List.iter carried ~f:(fun c ->
+            bind ctx ~by:"Scan_loop carried pair" c.prev;
+            bind ctx ~by:"Scan_loop carried pair" c.next);
+        nest := `Scan index :: !nest;
+        Continue ()
+    | For_loop { index; _ } ->
+        nest := `Loop index :: !nest;
+        Continue ()
+    | If { cond; _ } ->
+        nest := `Guard cond :: !nest;
+        Continue ()
+    | Set_local (id, _) when Option.is_none emission ->
+        access ctx "Set_local" id;
+        Continue ()
+    | _ -> Continue ()
+  in
+  let after_statement ctx () stmt =
+    (* Under [Emitted], the target is named where it renders: after the definitions hoisted from its
+       value, which the walk has just visited, inside the statement's block. *)
+    (match stmt with
+    | Set_local (id, _) when Option.is_some emission -> access ctx "Set_local" id
+    | _ -> ());
+    if opens_lexical_block stmt then blocks := List.tl_exn !blocks;
+    match stmt with For_loop _ | Scan_loop _ | If _ -> nest := List.tl_exn !nest | _ -> ()
+  in
+  (* gh-ocannl-2213: under [Emitted], the definitions of one conditional group render in the block
+     of its [if], one per group of the statement whose block is innermost. *)
+  let group_blocks = Hashtbl.Poly.create () in
+  let opens_group_block ctx =
+    match ctx.placement with
+    | Some (Conditional g) when Option.is_some emission -> Some g
+    | Some (Conditional _ | Unconditional) | None -> None
+  in
+  let scalar ctx () = function
+    | Local_scope { id; mint; _ } ->
+        Hash_set.add bound id;
+        (* The blocks before a conditional group's: the group's [if] is what the definition renders
+           in, not what declares it to the statement's other readers. *)
+        Hashtbl.add_multi scope_binders ~key:id
+          ~data:
+            {
+              sb_scopes = List.map !enclosing ~f:fst;
+              sb_blocks = !blocks;
+              sb_owner = List.hd !enclosing;
+            };
+        (* Only at the node's definition position: [Emitted] shows it to no other. *)
+        Option.iter (opens_group_block ctx) ~f:(fun g ->
+            let key = (List.hd !blocks, g) in
+            let block =
+              Hashtbl.find_or_add group_blocks key ~default:(fun () ->
+                  Int.incr next_block;
+                  !next_block)
+            in
+            blocks := block :: !blocks);
+        enclosing := (id, mint) :: !enclosing;
+        Continue ()
+    | Get_local id ->
+        access ctx "Get_local" id;
+        Continue ()
+    | _ -> Continue ()
+  in
+  let after_scalar ctx () = function
+    | Local_scope _ ->
+        enclosing := List.tl_exn !enclosing;
+        if Option.is_some (opens_group_block ctx) then blocks := List.tl_exn !blocks
+    | _ -> ()
+  in
+  fold ~policy
+    ~hooks:{ (hooks ()) with statement; after_statement; scalar; after_scalar }
+    ~init:() llc;
+  {
+    clb_bound = bound;
+    clb_scope_binders = scope_binders;
+    clb_lexical = lexical;
+    clb_accesses = List.rev !accesses;
+  }
+
+(* Pass 2 of {!unbound_local_violation}: judges each collected access in program order against the
+   collected binders and formats the first stranded-access violation. *)
+let judge_unbound_local_accesses ?emission (collected : collected_local_binders) : string option =
+  let local (id : scope_id) = scope_local_prefix id.scope_id ^ Tn.debug_name id.tn in
+  List.find_map collected.clb_accesses
+    ~f:(fun { la_what = what; la_id = id; la_scope = scope; la_pos } ->
+      let declarations = Hashtbl.find_multi collected.clb_lexical id in
+      let in_scope { lb_pos; _ } =
+        List.is_suffix la_pos.bp_blocks ~suffix:lb_pos.bp_blocks ~equal:Int.equal
+        && List.is_suffix la_pos.bp_loops ~suffix:lb_pos.bp_loops
+             ~equal:(fun (a : Access_fold.binder) (b : Access_fold.binder) ->
+               Indexing.equal_symbol a.index b.index)
+        && has_guard_tail la_pos.bp_guards ~tail:lb_pos.bp_guards
+      in
+      (* gh-ocannl-2100: a declaration in a hoisted definition the access is outside of renders
+         ahead of the access's statement whatever the walk's order, so only the others are
+         ordered. *)
+      let precedes { lb_pos; _ } =
+        lb_pos.bp_order < la_pos.bp_order
+        || Option.is_none emission
+           && not (List.is_suffix la_pos.bp_scopes ~suffix:lb_pos.bp_scopes ~equal:equal_scope_id)
+      in
+      (* gh-ocannl-2258: a [Local_scope]'s definition renders inside the C block of every body
+         enclosing it, and of its statement (gh-ocannl-2743), wherever [pp_local_defs] orders it, so
+         it serves only an access those enclose too: containment, never order (gh-ocannl-584).
+         Judged on the tree that renders, under [emission]: before [C_syntax.collapse_exact_scopes],
+         a single-assignment scope's body still encloses definitions that render where the scope
+         stands. *)
+      let scopes = Hashtbl.find_multi collected.clb_scope_binders id in
+      let in_bodies binder =
+        List.is_suffix la_pos.bp_scopes ~suffix:binder.sb_scopes ~equal:equal_scope_id
+      in
+      let contains binder =
+        in_bodies binder
+        && List.is_suffix la_pos.bp_blocks ~suffix:binder.sb_blocks ~equal:Int.equal
+      in
+      let visible =
+        (if Option.is_some emission then List.exists scopes ~f:contains
+         else not (List.is_empty scopes))
+        || List.exists declarations ~f:(fun d -> in_scope d && precedes d)
+      in
+      let found () = String.concat ~sep:"; " (List.map declarations ~f:(fun d -> d.lb_desc)) in
+      if visible then None
+      else
+        let where =
+          match scope with
+          | None -> "at statement level"
+          | Some (s, mint) ->
+              "inside the body of local scope " ^ local s ^ " ("
+              ^ Sexp.to_string (sexp_of_scope_mint mint)
+              ^ ")"
+        in
+        let near =
+          Hash_set.find collected.clb_bound ~f:(fun b -> b.scope_id = id.scope_id)
+          |> Option.value_map ~default:"" ~f:(fun b ->
+              "; " ^ local b ^ " shares its integer but names another node, a different local")
+        in
+        let body_of binder =
+          let body =
+            Option.map binder.sb_owner ~f:(fun (s, mint) ->
+                "the body of local scope " ^ local s ^ " ("
+                ^ Sexp.to_string (sexp_of_scope_mint mint)
+                ^ ")")
+          in
+          match (in_bodies binder, body) with
+          | true, None -> "in another statement"
+          | true, Some body -> "in another statement of " ^ body
+          | false, Some body -> "inside " ^ body
+          | false, None -> "at statement level"
+        in
+        if List.is_empty declarations && not (List.is_empty scopes) then
+          Some
+            ("a " ^ what ^ " of " ^ local id ^ " " ^ where ^ " accesses a local defined only "
+            ^ String.concat ~sep:"; " (List.map scopes ~f:body_of)
+            ^ ": a Local_scope's definition is visible only to its statement and the bodies \
+               enclosing it, and renders inside their C blocks, so the backend compiler would \
+               report an undeclared identifier "
+            ^ if List.exists scopes ~f:in_bodies then "(gh-ocannl-2743)" else "(gh-ocannl-2258)")
+        else if List.exists declarations ~f:in_scope then
+          Some
+            ("a " ^ what ^ " of " ^ local id ^ " " ^ where
+           ^ " accesses a local ahead of its declaration: the binder in scope of it renders after \
+              it; found binder: " ^ found () ^ " (gh-ocannl-2100)")
+        else if Hash_set.mem collected.clb_bound id then
+          Some
+            ("a " ^ what ^ " of " ^ local id ^ " " ^ where
+           ^ " accesses a local outside its lexical scope; found binder: " ^ found ()
+           ^ " (gh-ocannl-2050)")
+        else
+          Some
+            ("a " ^ what ^ " of " ^ local id ^ " " ^ where
+           ^ " names a local the routine never binds: no Local_scope, Declare_local or Scan_loop \
+              carried pair declares it" ^ near
+           ^ " -- the pass that removed or renamed its binder left this access behind \
+              (gh-ocannl-1973)"))
+
 (** gh-ocannl-1973: every scope local the rendered code reads or writes has a binder somewhere in
     the routine -- a [Local_scope] of that id, a [Declare_local], or a [Scan_loop]'s carried pair. A
     local without one renders as an identifier nothing declares, which reaches the user as the
@@ -9191,248 +9497,129 @@ let has_accumulation (llc : t) : bool =
     different C variable. A [Staged_compilation] callback's text is not inspected; IR locals are
     bound by IR constructs. *)
 let unbound_local_violation ?emission (llc : t) : string option =
-  let open Access_fold in
-  let policy =
-    {
-      discarded_operands = Skip;
-      gated_operands = Visit;
-      dead_loops = Visit;
-      local_scopes = (match emission with Some e -> Emitted e | None -> Visit);
-      guards = Track;
-      (* Initializer definitions live in the synthetic Set_local's block. *)
-      scan_implicit = Visit;
-    }
-  in
-  let bound = Hash_set.create (module Scope_id) in
-  (* gh-ocannl-2258: each [Local_scope] binder's enclosing bodies, innermost first, the statement
-     blocks it renders in (gh-ocannl-2743), and the innermost body's mint, for the diagnostic. *)
-  let scope_binders = Hashtbl.create (module Scope_id) in
-  let lexical = Hashtbl.create (module Scope_id) in
-  let blocks = ref [] and next_block = ref 0 in
-  (* A statement containing scalar definitions renders them in a block shared by its operands. Do
-     not give each Local_scope its own block: sibling definitions can read each other's locals. *)
-  let opens_block = function
-    | For_loop _ | Scan_loop _ | If _ | Tile_mma _ | Set _ | Set_local _ | Set_dynamic _
-    | Set_from_vec _ ->
-        true
-    | Seq _ | Declare_local _ | Noop | Comment _ | Staged_compilation _ | Zero_out _
-    | Workgroup_barrier ->
-        false
-  in
-  (* Body declarations cannot be seen by a scan's inits or a guard's condition, even when those
-     headers contain loops/guards of their own. Keep the enclosing binders, not their depths. Guard
-     lists share their tails in Access_fold: physical ancestry distinguishes separate guards even
-     when they test the very same scalar. *)
-  (* Innermost first: the scopes whose bodies enclose the walk's position. *)
-  let enclosing = ref [] in
-  (* The walk's order, shared by binders and accesses (gh-ocannl-2100). *)
-  let next_order = ref 0 in
-  let order () =
-    Int.incr next_order;
-    !next_order
-  in
-  let position ctx = (!blocks, ctx.loops, ctx.guards, List.map !enclosing ~f:fst, order ()) in
-  let rec has_guard_tail guards ~tail =
-    phys_equal guards tail
-    || match guards with [] -> false | _ :: rest -> has_guard_tail rest ~tail
-  in
-  (* Innermost first: every loop, scan and guard statement the walk is inside, whether at its body
-     or at its header. [bind] keeps the ones whose body encloses the binder -- its [ctx] lists those
-     -- which recovers the nesting order the separate [ctx.loops] and [ctx.guards] lists lose. *)
-  let nest = ref [] in
-  let bind ctx ~by id =
-    Hash_set.add bound id;
-    let in_body = function
-      | `Loop s | `Scan s ->
-          List.exists ctx.loops ~f:(fun (b : binder) -> Indexing.equal_symbol b.index s)
-      | `Guard cond -> List.exists ctx.guards ~f:(phys_equal cond)
-    in
-    let body = function
-      | `Loop _ -> "a loop body"
-      | `Scan _ -> "a scan body"
-      | `Guard _ -> "a guard body"
-    in
-    let where =
-      match List.filter !nest ~f:in_body with
-      | [] when ctx.scope_depth > 0 -> "in a Local_scope body"
-      | [] -> "at statement level"
-      | bodies -> "in " ^ String.concat ~sep:" inside " (List.map bodies ~f:body)
-    in
-    Hashtbl.add_multi lexical ~key:id ~data:(position ctx, by ^ " " ^ where)
-  in
-  let accesses = ref [] in
-  let access ctx what id = accesses := (what, id, List.hd !enclosing, position ctx) :: !accesses in
-  let statement ctx () stmt =
-    if opens_block stmt then (
-      Int.incr next_block;
-      blocks := !next_block :: !blocks);
-    match stmt with
-    | Declare_local { id; _ } ->
-        bind ctx ~by:"Declare_local" id;
-        Continue ()
-    | Scan_loop { carried; index; _ } ->
-        List.iter carried ~f:(fun c ->
-            bind ctx ~by:"Scan_loop carried pair" c.prev;
-            bind ctx ~by:"Scan_loop carried pair" c.next);
-        nest := `Scan index :: !nest;
-        Continue ()
-    | For_loop { index; _ } ->
-        nest := `Loop index :: !nest;
-        Continue ()
-    | If { cond; _ } ->
-        nest := `Guard cond :: !nest;
-        Continue ()
-    | Set_local (id, _) when Option.is_none emission ->
-        access ctx "Set_local" id;
-        Continue ()
-    | _ -> Continue ()
-  in
-  let after_statement ctx () stmt =
-    (* Under [Emitted], the target is named where it renders: after the definitions hoisted from its
-       value, which the walk has just visited, inside the statement's block. *)
-    (match stmt with
-    | Set_local (id, _) when Option.is_some emission -> access ctx "Set_local" id
-    | _ -> ());
-    if opens_block stmt then blocks := List.tl_exn !blocks;
-    match stmt with For_loop _ | Scan_loop _ | If _ -> nest := List.tl_exn !nest | _ -> ()
-  in
-  (* gh-ocannl-2213: under [Emitted], the definitions of one conditional group render in the block
-     of its [if], one per group of the statement whose block is innermost. *)
-  let group_blocks = Hashtbl.Poly.create () in
-  let opens_group_block ctx =
-    match ctx.placement with
-    | Some (Conditional g) when Option.is_some emission -> Some g
-    | Some (Conditional _ | Unconditional) | None -> None
-  in
-  let scalar ctx () = function
-    | Local_scope { id; mint; _ } ->
-        Hash_set.add bound id;
-        (* The blocks before a conditional group's: the group's [if] is what the definition renders
-           in, not what declares it to the statement's other readers. *)
-        Hashtbl.add_multi scope_binders ~key:id
-          ~data:(List.map !enclosing ~f:fst, !blocks, List.hd !enclosing);
-        (* Only at the node's definition position: [Emitted] shows it to no other. *)
-        Option.iter (opens_group_block ctx) ~f:(fun g ->
-            let key = (List.hd !blocks, g) in
-            let block =
-              Hashtbl.find_or_add group_blocks key ~default:(fun () ->
-                  Int.incr next_block;
-                  !next_block)
-            in
-            blocks := block :: !blocks);
-        enclosing := (id, mint) :: !enclosing;
-        Continue ()
-    | Get_local id ->
-        access ctx "Get_local" id;
-        Continue ()
-    | _ -> Continue ()
-  in
-  let after_scalar ctx () = function
-    | Local_scope _ ->
-        enclosing := List.tl_exn !enclosing;
-        if Option.is_some (opens_group_block ctx) then blocks := List.tl_exn !blocks
-    | _ -> ()
-  in
-  fold ~policy
-    ~hooks:{ (hooks ()) with statement; after_statement; scalar; after_scalar }
-    ~init:() llc;
-  let local (id : scope_id) = scope_local_prefix id.scope_id ^ Tn.debug_name id.tn in
-  (* In program order, so the message names the first stranded access. *)
-  List.find_map (List.rev !accesses)
-    ~f:(fun
-        (what, id, scope, (access_blocks, access_loops, access_guards, access_scopes, access_order))
-      ->
-      let declarations = Hashtbl.find_multi lexical id in
-      let in_scope ((declaration_blocks, declaration_loops, declaration_guards, _, _), _) =
-        List.is_suffix access_blocks ~suffix:declaration_blocks ~equal:Int.equal
-        && List.is_suffix access_loops ~suffix:declaration_loops ~equal:(fun a b ->
-            Indexing.equal_symbol a.index b.index)
-        && has_guard_tail access_guards ~tail:declaration_guards
-      in
-      (* gh-ocannl-2100: a declaration in a hoisted definition the access is outside of renders
-         ahead of the access's statement whatever the walk's order, so only the others are
-         ordered. *)
-      let precedes ((_, _, _, declaration_scopes, declaration_order), _) =
-        declaration_order < access_order
-        || Option.is_none emission
-           && not (List.is_suffix access_scopes ~suffix:declaration_scopes ~equal:equal_scope_id)
-      in
-      (* gh-ocannl-2258: a [Local_scope]'s definition renders inside the C block of every body
-         enclosing it, and of its statement (gh-ocannl-2743), wherever [pp_local_defs] orders it, so
-         it serves only an access those enclose too: containment, never order (gh-ocannl-584).
-         Judged on the tree that renders, under [emission]: before [C_syntax.collapse_exact_scopes],
-         a single-assignment scope's body still encloses definitions that render where the scope
-         stands. *)
-      let scopes = Hashtbl.find_multi scope_binders id in
-      let in_bodies (chain, _, _) =
-        List.is_suffix access_scopes ~suffix:chain ~equal:equal_scope_id
-      in
-      let contains ((_, binder_blocks, _) as binder) =
-        in_bodies binder && List.is_suffix access_blocks ~suffix:binder_blocks ~equal:Int.equal
-      in
-      let visible =
-        (if Option.is_some emission then List.exists scopes ~f:contains
-         else not (List.is_empty scopes))
-        || List.exists declarations ~f:(fun d -> in_scope d && precedes d)
-      in
-      let found () = String.concat ~sep:"; " (List.map declarations ~f:snd) in
-      if visible then None
-      else
-        let where =
-          match scope with
-          | None -> "at statement level"
-          | Some (s, mint) ->
-              "inside the body of local scope " ^ local s ^ " ("
-              ^ Sexp.to_string (sexp_of_scope_mint mint)
-              ^ ")"
-        in
-        let near =
-          Hash_set.find bound ~f:(fun b -> b.scope_id = id.scope_id)
-          |> Option.value_map ~default:"" ~f:(fun b ->
-              "; " ^ local b ^ " shares its integer but names another node, a different local")
-        in
-        let body_of ((_, _, owner) as binder) =
-          let body =
-            Option.map owner ~f:(fun (s, mint) ->
-                "the body of local scope " ^ local s ^ " ("
-                ^ Sexp.to_string (sexp_of_scope_mint mint)
-                ^ ")")
-          in
-          match (in_bodies binder, body) with
-          | true, None -> "in another statement"
-          | true, Some body -> "in another statement of " ^ body
-          | false, Some body -> "inside " ^ body
-          | false, None -> "at statement level"
-        in
-        if List.is_empty declarations && not (List.is_empty scopes) then
-          Some
-            ("a " ^ what ^ " of " ^ local id ^ " " ^ where ^ " accesses a local defined only "
-            ^ String.concat ~sep:"; " (List.map scopes ~f:body_of)
-            ^ ": a Local_scope's definition is visible only to its statement and the bodies \
-               enclosing it, and renders inside their C blocks, so the backend compiler would \
-               report an undeclared identifier "
-            ^ if List.exists scopes ~f:in_bodies then "(gh-ocannl-2743)" else "(gh-ocannl-2258)")
-        else if List.exists declarations ~f:in_scope then
-          Some
-            ("a " ^ what ^ " of " ^ local id ^ " " ^ where
-           ^ " accesses a local ahead of its declaration: the binder in scope of it renders after \
-              it; found binder: " ^ found () ^ " (gh-ocannl-2100)")
-        else if Hash_set.mem bound id then
-          Some
-            ("a " ^ what ^ " of " ^ local id ^ " " ^ where
-           ^ " accesses a local outside its lexical scope; found binder: " ^ found ()
-           ^ " (gh-ocannl-2050)")
-        else
-          Some
-            ("a " ^ what ^ " of " ^ local id ^ " " ^ where
-           ^ " names a local the routine never binds: no Local_scope, Declare_local or Scan_loop \
-              carried pair declares it" ^ near
-           ^ " -- the pass that removed or renamed its binder left this access behind \
-              (gh-ocannl-1973)"))
+  llc |> collect_local_binders_and_accesses ?emission |> judge_unbound_local_accesses ?emission
 
 let validate_local_binders ?(site = "Low_level.validate_local_binders") ?emission (llc : t) : unit =
   Option.iter (unbound_local_violation ?emission llc) ~f:(fun msg ->
       invalid_arg (site ^ ": " ^ msg))
+
+let exact_index_interval ienv (idx : Indexing.axis_index) =
+  match idx with
+  | Indexing.Sub_axis | Concat _ -> None
+  | Fixed_idx _ | Iterator _ | Affine _ ->
+      let iv = interval_of_index ienv idx in
+      if iv.Interval.exact && iv.integral && Float.is_finite iv.lo && Float.is_finite iv.hi then
+        Some (Float.to_int iv.lo, Float.to_int iv.hi)
+      else None
+
+(* The first axis a read provably leaves, as a description. *)
+let out_of_range_read env tn idcs =
+  match Lazy.force tn.Tn.dims with
+  | exception _ -> None
+  | dims when Array.length dims <> Array.length idcs -> None
+  | dims ->
+      (* Buffer coordinates: lowering has already shifted a padded node's semantic index by its left
+         margin ([Assignments]' [apply_padding_offset]), so the margins are in range. A component
+         after a run of [Sub_axis] is a flattened index over the run's extents and its own
+         ([Indexing.Sub_axis]). *)
+      let extent k =
+        let rec run j acc =
+          if j >= 0 && Indexing.equal_axis_index idcs.(j) Sub_axis then run (j - 1) (dims.(j) * acc)
+          else acc
+        in
+        Some (0, run (k - 1) dims.(k) - 1)
+      in
+      Array.find_mapi idcs ~f:(fun k idx ->
+          Option.bind
+            (Option.both (exact_index_interval env idx) (extent k))
+            ~f:(fun ((lo, hi), (first, last)) ->
+              if lo < first || hi > last then
+                Some
+                  (Printf.sprintf
+                     "axis %d of its index %s spans [%d, %d] over its loops, outside its extent \
+                      [%d, %d]"
+                     k
+                     (Sexp.to_string ([%sexp_of: Indexing.axis_index array] idcs))
+                     lo hi first last)
+              else None))
+
+(* Kept exhaustive on [scalar_t] alongside the main [unguarded_read_violation] walk so a new index-
+   or local-reading scalar forces a guard-protection decision rather than failing open. *)
+let rec guard_mentions_index (s : scalar_t) =
+  match s with
+  | Embed_index _ -> true
+  | Get _ | Get_local _ | Get_merge_buffer _ | Local_scope _ | Constant _ | Constant_bits _ -> false
+  | Get_dynamic { dyn_value = v, _; _ } -> guard_mentions_index v
+  | Unop (_, (a, _)) -> guard_mentions_index a
+  | Binop (op, (a, _), (b, _)) -> (
+      match Ops.binop_conditionality op with
+      | Ops.Only_first -> guard_mentions_index a
+      | Ops.Only_second -> guard_mentions_index b
+      | Ops.Both_operands | Ops.Gated_second -> guard_mentions_index a || guard_mentions_index b)
+  | Ternop (_, (a, _), (b, _), (c, _)) ->
+      guard_mentions_index a || guard_mentions_index b || guard_mentions_index c
+
+let rec guard_reads_local (s : scalar_t) =
+  match s with
+  | Local_scope _ | Get_local _ -> true
+  | Embed_index _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ -> false
+  | Get_dynamic { dyn_value = v, _; _ } -> guard_reads_local v
+  | Unop (_, (a, _)) -> guard_reads_local a
+  | Binop (op, (a, _), (b, _)) -> (
+      match Ops.binop_conditionality op with
+      | Ops.Only_first -> guard_reads_local a
+      | Ops.Only_second -> guard_reads_local b
+      | Ops.Both_operands | Ops.Gated_second -> guard_reads_local a || guard_reads_local b)
+  | Ternop (_, (a, _), (b, _), (c, _)) ->
+      guard_reads_local a || guard_reads_local b || guard_reads_local c
+
+let is_index_guard c = guard_mentions_index c && not (guard_reads_local c)
+
+(* The locals some [Get_local] reads: a scope one of them names is shared, never collapsed. *)
+let collect_read_locals (llc : t) : Hash_set.M(Scope_id).t =
+  let read_locals = Hash_set.create (module Scope_id) in
+  let rec collect_reads () (s : scalar_t) =
+    match s with
+    | Get_local id -> Hash_set.add read_locals id
+    | Local_scope { body; _ } -> collect_stmt () body
+    | Constant _ | Constant_bits _ | Embed_index _ | Get _ | Get_merge_buffer _ -> ()
+    | Get_dynamic { dyn_value = v, _; _ } | Unop (_, (v, _)) -> collect_reads () v
+    | Binop (_, (a, _), (b, _)) ->
+        collect_reads () a;
+        collect_reads () b
+    | Ternop (_, (a, _), (b, _), (c, _)) ->
+        collect_reads () a;
+        collect_reads () b;
+        collect_reads () c
+  and collect_stmt () (code : t) =
+    fold_stmt_children ~stmt:collect_stmt ~scalar:collect_reads ~init:() code
+  in
+  collect_stmt () llc;
+  read_locals
+
+(* [inline]: the position's inline reads are protected; [def]: a definition or use here is;
+   [anywhere_only]: an enclosing condition of this body reads a local, so a new guard protects
+   definitions only if evaluable anywhere; [why]: the constructs around the position that do not
+   protect it, innermost first. *)
+module Guard_state = struct
+  type t = { inline : bool; def : bool; anywhere_only : bool; why : string list }
+
+  let fresh = { inline = false; def = false; anywhere_only = false; why = [] }
+
+  let guarded (st : t) c =
+    let def = st.def || (not st.anywhere_only) || Scope_order.evaluable_anywhere c in
+    {
+      st with
+      inline = true;
+      def;
+      why =
+        (if def then st.why
+         else
+           "under an index guard not evaluable anywhere (a division, a modulo or a memory read), \
+            which protects no definition under a condition reading a scope local: the renderer \
+            drops it wherever that select short-circuits (gh-ocannl-2311)" :: st.why);
+    }
+end
 
 (** gh-ocannl-2258: the invariant [speculable_select] and [C_syntax]'s [gate_entries] rely on, as a
     check -- a tensor read the loop ranges can place outside its node sits under an index guard that
@@ -9483,96 +9670,9 @@ let unguarded_read_violation ?(inline_single_assignments = false)
   (* The loop and static ranges, as the interval machinery holds them ({!ienv_of_static_indices},
      {!ienv_extend}); a tensor node's bounds candidate never enters a verdict. *)
   let static_env = ienv_of_static_indices ~node_bounds:false static_indices in
-  let interval ienv (idx : Indexing.axis_index) =
-    match idx with
-    | Indexing.Sub_axis | Concat _ -> None
-    | Fixed_idx _ | Iterator _ | Affine _ ->
-        let iv = interval_of_index ienv idx in
-        if iv.Interval.exact && iv.integral && Float.is_finite iv.lo && Float.is_finite iv.hi then
-          Some (Float.to_int iv.lo, Float.to_int iv.hi)
-        else None
+  let read_locals =
+    if inline_single_assignments then collect_read_locals llc else Hash_set.create (module Scope_id)
   in
-  (* The first axis a read provably leaves, as a description. *)
-  let out_of_range env tn idcs =
-    match Lazy.force tn.Tn.dims with
-    | exception _ -> None
-    | dims when Array.length dims <> Array.length idcs -> None
-    | dims ->
-        (* Buffer coordinates: lowering has already shifted a padded node's semantic index by its
-           left margin ([Assignments]' [apply_padding_offset]), so the margins are in range. A
-           component after a run of [Sub_axis] is a flattened index over the run's extents and its
-           own ([Indexing.Sub_axis]). *)
-        let extent k =
-          let rec run j acc =
-            if j >= 0 && Indexing.equal_axis_index idcs.(j) Sub_axis then
-              run (j - 1) (dims.(j) * acc)
-            else acc
-          in
-          Some (0, run (k - 1) dims.(k) - 1)
-        in
-        Array.find_mapi idcs ~f:(fun k idx ->
-            Option.bind
-              (Option.both (interval env idx) (extent k))
-              ~f:(fun ((lo, hi), (first, last)) ->
-                if lo < first || hi > last then
-                  Some
-                    (Printf.sprintf
-                       "axis %d of its index %s spans [%d, %d] over its loops, outside its extent \
-                        [%d, %d]"
-                       k
-                       (Sexp.to_string ([%sexp_of: Indexing.axis_index array] idcs))
-                       lo hi first last)
-                else None))
-  in
-  (* Kept exhaustive on [scalar_t] alongside the main [unguarded_read_violation] walk so a new
-     index- or local-reading scalar forces a guard-protection decision rather than failing open. *)
-  let rec mentions_index (s : scalar_t) =
-    match s with
-    | Embed_index _ -> true
-    | Get _ | Get_local _ | Get_merge_buffer _ | Local_scope _ | Constant _ | Constant_bits _ ->
-        false
-    | Get_dynamic { dyn_value = v, _; _ } -> mentions_index v
-    | Unop (_, (a, _)) -> mentions_index a
-    | Binop (op, (a, _), (b, _)) -> (
-        match Ops.binop_conditionality op with
-        | Ops.Only_first -> mentions_index a
-        | Ops.Only_second -> mentions_index b
-        | Ops.Both_operands | Ops.Gated_second -> mentions_index a || mentions_index b)
-    | Ternop (_, (a, _), (b, _), (c, _)) -> mentions_index a || mentions_index b || mentions_index c
-  in
-  let rec reads_local (s : scalar_t) =
-    match s with
-    | Local_scope _ | Get_local _ -> true
-    | Embed_index _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ -> false
-    | Get_dynamic { dyn_value = v, _; _ } -> reads_local v
-    | Unop (_, (a, _)) -> reads_local a
-    | Binop (op, (a, _), (b, _)) -> (
-        match Ops.binop_conditionality op with
-        | Ops.Only_first -> reads_local a
-        | Ops.Only_second -> reads_local b
-        | Ops.Both_operands | Ops.Gated_second -> reads_local a || reads_local b)
-    | Ternop (_, (a, _), (b, _), (c, _)) -> reads_local a || reads_local b || reads_local c
-  in
-  let index_guard c = mentions_index c && not (reads_local c) in
-  (* The locals some [Get_local] reads: a scope one of them names is shared, never collapsed. *)
-  let read_locals = Hash_set.create (module Scope_id) in
-  let rec collect_reads () (s : scalar_t) =
-    match s with
-    | Get_local id -> Hash_set.add read_locals id
-    | Local_scope { body; _ } -> collect_stmt () body
-    | Constant _ | Constant_bits _ | Embed_index _ | Get _ | Get_merge_buffer _ -> ()
-    | Get_dynamic { dyn_value = v, _; _ } | Unop (_, (v, _)) -> collect_reads () v
-    | Binop (_, (a, _), (b, _)) ->
-        collect_reads () a;
-        collect_reads () b
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        collect_reads () a;
-        collect_reads () b;
-        collect_reads () c
-  and collect_stmt () (code : t) =
-    fold_stmt_children ~stmt:collect_stmt ~scalar:collect_reads ~init:() code
-  in
-  if inline_single_assignments then collect_stmt () llc;
   (* Routine logging prints a gated operator's operands under the guard around it, not behind the
      operator's own test ([C_syntax.debug_float]), so with it on a gate protects no inline read. *)
   let logging = Utils.debug_log_from_routines () in
@@ -9580,48 +9680,26 @@ let unguarded_read_violation ?(inline_single_assignments = false)
      discarded operands and local reads included) never blends: it short-circuits on every backend,
      so it protects the inline reads of what it selects, whatever else its condition tests. *)
   let never_blends = cond_mentions_index in
-  (* [inline]: the position's inline reads are protected; [def]: a definition or use here is;
-     [anywhere_only]: an enclosing condition of this body reads a local, so a new guard protects
-     definitions only if evaluable anywhere; [why]: the constructs around the position that do not
-     protect it, innermost first. *)
-  let module St = struct
-    type t = { inline : bool; def : bool; anywhere_only : bool; why : string list }
-  end in
-  let fresh = { St.inline = false; def = false; anywhere_only = false; why = [] } in
-  let guarded (st : St.t) c =
-    let def = st.def || (not st.anywhere_only) || Scope_order.evaluable_anywhere c in
-    {
-      st with
-      St.inline = true;
-      def;
-      why =
-        (if def then st.why
-         else
-           "under an index guard not evaluable anywhere (a division, a modulo or a memory read), \
-            which protects no definition under a condition reading a scope local: the renderer \
-            drops it wherever that select short-circuits (gh-ocannl-2311)" :: st.why);
-    }
-  in
   (* Occurrences of each scope: (protected, innermost enclosing scope, why). *)
   let occurrences = Hashtbl.create (module Int) in
   let mints = Hashtbl.create (module Int) in
   let reads = ref [] in
-  let occur ~kind (st : St.t) owner (id : scope_id) =
+  let occur ~kind (st : Guard_state.t) owner (id : scope_id) =
     Hashtbl.add_multi occurrences ~key:id.scope_id ~data:(st.def, owner, (kind, st.why))
   in
-  let rec scalar env (st : St.t) owner (s : scalar_t) =
+  let rec scalar env (st : Guard_state.t) owner (s : scalar_t) =
     match s with
     | Constant _ | Constant_bits _ | Embed_index _ | Get_merge_buffer _ -> ()
     | Get (tn, idcs) ->
         if not st.inline then
-          Option.iter (out_of_range env tn idcs) ~f:(fun what ->
+          Option.iter (out_of_range_read env tn idcs) ~f:(fun what ->
               reads := (tn, what, owner, st.why) :: !reads)
     | Get_dynamic { dyn_value = v, _; _ } -> scalar env st owner v
     | Get_local id ->
         (* Inside a body, a read of another local makes that definition run wherever the reader's
            does: [Scope_order.plan] follows [local_reads], which no guard inside the body narrows.
            At statement level, a use carries its own select conditions. *)
-        let st = if Option.is_some owner then { st with St.def = false } else st in
+        let st = if Option.is_some owner then { st with Guard_state.def = false } else st in
         occur ~kind:"read" st owner id
     | Local_scope { id; body = Set_local (id', value); _ }
       when inline_single_assignments && equal_scope_id id id' && not (Hash_set.mem read_locals id)
@@ -9633,7 +9711,7 @@ let unguarded_read_violation ?(inline_single_assignments = false)
     | Local_scope { id; body; mint; _ } ->
         occur ~kind:"defined" st owner id;
         Hashtbl.set mints ~key:id.scope_id ~data:(id, mint);
-        stmt env fresh (Some id.scope_id) body
+        stmt env Guard_state.fresh (Some id.scope_id) body
     | Unop (_, (a, _)) -> scalar env st owner a
     | Binop (op, (a, _), (b, _)) -> (
         match Ops.binop_conditionality op with
@@ -9648,8 +9726,8 @@ let unguarded_read_violation ?(inline_single_assignments = false)
             let st' =
               {
                 st with
-                St.inline = st.inline || (never_blends a && not logging);
-                anywhere_only = st.anywhere_only || reads_local a;
+                Guard_state.inline = st.inline || (never_blends a && not logging);
+                anywhere_only = st.anywhere_only || guard_reads_local a;
                 why =
                   (if never_blends a then
                      "in the second operand of " ^ name
@@ -9671,12 +9749,12 @@ let unguarded_read_violation ?(inline_single_assignments = false)
             scalar env st owner c
         | Ops.Cond_and_one_arm ->
             let st' =
-              if index_guard a then guarded st a
+              if is_index_guard a then Guard_state.guarded st a
               else
                 {
                   st with
-                  St.inline = st.inline || never_blends a;
-                  anywhere_only = st.anywhere_only || reads_local a;
+                  Guard_state.inline = st.inline || never_blends a;
+                  anywhere_only = st.anywhere_only || guard_reads_local a;
                   why =
                     (if never_blends a then
                        "in an arm of a select whose condition reads a scope local, which guards no \
@@ -9689,7 +9767,7 @@ let unguarded_read_violation ?(inline_single_assignments = false)
             in
             scalar env st' owner b;
             scalar env st' owner c)
-  and stmt env (st : St.t) owner (code : t) =
+  and stmt env (st : Guard_state.t) owner (code : t) =
     match code with
     | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier ->
         ()
@@ -9706,7 +9784,7 @@ let unguarded_read_violation ?(inline_single_assignments = false)
         (* A real C [if] around its whole body: nothing in it is hoisted past the test or blended,
            so a condition mentioning an index guards it even when it reads a local. *)
         stmt env
-          (if never_blends c then { st with St.inline = true; def = true } else st)
+          (if never_blends c then { st with Guard_state.inline = true; def = true } else st)
           owner body
     | Tile_mma { fallback; _ } -> stmt env st owner fallback
     | Set { llsc; _ } | Set_local (_, llsc) -> scalar env st owner llsc
@@ -9715,7 +9793,7 @@ let unguarded_read_violation ?(inline_single_assignments = false)
         scalar env st owner v;
         scalar env st owner llsc
   in
-  stmt static_env fresh None llc;
+  stmt static_env Guard_state.fresh None llc;
   (* The least fixpoint: a scope runs unprotected when some occurrence of it does. Each keeps the
      occurrence that decided it, whose owner was decided strictly earlier: the diagnostic's
      chain. *)
@@ -14087,6 +14165,399 @@ let lane_bounds_violation ?(comp_prec = Fn.id) (llc : t) : string option =
 let validate_lane_bounds ?(site = "Low_level.validate_lane_bounds") ?comp_prec (llc : t) : unit =
   Option.iter (lane_bounds_violation ?comp_prec llc) ~f:(fun msg -> invalid_arg (site ^ ": " ^ msg))
 
+let guard_symbols (cond : scalar_t) =
+  match cond with
+  | Binop (_, (a, _), (b, _)) ->
+      List.concat_map [ a; b ] ~f:(function
+        | Embed_index idx -> Indexing.symbols_of_index idx
+        | _ -> [])
+  | _ -> []
+
+(* Rebuilds a sunk loop nest in [order], placing each guard just inside the innermost loop it
+   mentions (or above the chain if it mentions none). *)
+let rebuild_sunk_nest order guards leaf =
+  let position s =
+    List.findi order ~f:(fun _ (s', _) -> Indexing.equal_symbol s s') |> Option.map ~f:fst
+  in
+  let placed = Array.create ~len:(List.length order + 1) [] in
+  List.iter guards ~f:(fun ((cond, _) as g) ->
+      let at =
+        List.filter_map (guard_symbols cond) ~f:position
+        |> List.max_elt ~compare:Int.compare
+        |> Option.value_map ~default:0 ~f:(fun p -> p + 1)
+      in
+      placed.(at) <- g :: placed.(at));
+  let wrap gs body = List.fold gs ~init:body ~f:(fun body cond -> If { cond; body }) in
+  let rec build i = function
+    | [] -> leaf
+    | (index, to_) :: rest ->
+        For_loop
+          { index; from_ = 0; to_; body = wrap placed.(i + 1) (build (i + 1) rest); axis = Serial }
+  in
+  wrap placed.(0) (build 0 order)
+
+module Affine_window_frame = struct
+  type frame = {
+    axis : int;
+    offset : int;
+    early : Indexing.symbol;
+    late : Indexing.symbol;
+    a : int;
+    i : Indexing.symbol;
+    imax : int;
+    b : int;
+    j : Indexing.symbol;
+    jmax : int;
+    a_step : int;
+    b_step : int;
+    descending : bool;
+  }
+
+  type binding = {
+    frame : frame;
+    qmax : int;
+    lo : int;
+    hi : int;
+    owner : Indexing.symbol;
+    step : Indexing.symbol;
+    i_terms : (int * Indexing.symbol) list;
+    i_offset : int;
+    j_terms : (int * Indexing.symbol) list;
+    j_offset : int;
+  }
+end
+
+exception Affine_window_unsupported
+
+type checked_index_arith = {
+  iprec : Ops.prec;
+  checked : int -> int;
+  add : int -> int -> int;
+  mul : int -> int -> int;
+}
+
+let make_checked_index_arith () : checked_index_arith =
+  let iprec = Ops.index_prec () in
+  let limit =
+    if Ops.equal_prec iprec Ops.int32 then Int.of_int32_exn Int32.max_value else Int.max_value / 4
+  in
+  let checked n = if n < -limit || n > limit then raise Affine_window_unsupported else n in
+  let add a b = checked (checked a + checked b) in
+  let mul a b =
+    let a = checked a and b = checked b in
+    if a <> 0 && abs b > limit / abs a then raise Affine_window_unsupported;
+    a * b
+  in
+  { iprec; checked; add; mul }
+
+let classify_affine_window_frames ~(arith : checked_index_arith) ~dims ~all ~di ~max_residue_nests :
+    Affine_window_frame.frame list =
+  let sym_eq = Indexing.equal_symbol in
+  let loop_position s =
+    match List.findi all ~f:(fun _ (s', _) -> sym_eq s s') with
+    | Some (pos, (_, n)) -> (pos, arith.checked n)
+    | None -> raise Affine_window_unsupported
+  in
+  let pairs_rev, write_syms =
+    Array.foldi di ~init:([], []) ~f:(fun axis (pairs, syms) -> function
+      | Indexing.Iterator s -> (pairs, s :: syms)
+      | Fixed_idx _ -> (pairs, syms)
+      | Affine { symbols = [ (a, i) ]; offset } when a > 0 ->
+          let _, imax = loop_position i in
+          ignore (arith.add (arith.mul a imax) offset : int);
+          ignore (arith.checked dims.(axis) : int);
+          (pairs, i :: syms)
+      | Affine { symbols = [ (a, i); (b, j) ]; offset } when a > 0 && b > 0 ->
+          ((axis, (a, i), (b, j), offset) :: pairs, i :: j :: syms)
+      | Affine _ | Sub_axis | Concat _ -> raise Affine_window_unsupported)
+  in
+  if List.contains_dup write_syms ~compare:Indexing.compare_symbol then
+    raise Affine_window_unsupported;
+  List.filter_map (List.rev pairs_rev) ~f:(fun (axis, (a, i), (b, j), offset) ->
+      let pi, imax = loop_position i and pj, jmax = loop_position j in
+      let (a, i, imax), (b, j, jmax) =
+        if pi < pj then ((a, i, imax), (b, j, jmax)) else ((b, j, jmax), (a, i, imax))
+      in
+      let early = i and late = j in
+      let g = Utils.gcd (arith.checked a) (arith.checked b) in
+      ignore (arith.add (arith.mul a imax) (arith.mul b jmax) : int);
+      ignore (arith.checked offset : int);
+      ignore (arith.checked dims.(axis) : int);
+      let na = a / g and nb = b / g in
+      if imax < nb || jmax < na then None
+      else
+        (* Each residue tuple duplicates the body. Choose the shorter-scan frame first (ties to
+           fewer residues), then refuse if its residue count exceeds the cap rather than falling
+           back to a high-scan frame that turns a linear nest into a quadratic guard scan. The
+           product across axes is capped separately below. *)
+        let qa = jmax / na and qb = imax / nb in
+        let (a, i, imax), (b, j, jmax), descending =
+          if qa < qb || (qa = qb && na <= nb) then ((a, i, imax), (b, j, jmax), true)
+          else ((b, j, jmax), (a, i, imax), false)
+        in
+        let a_step = a / g and b_step = b / g in
+        if a_step > max_residue_nests then raise Affine_window_unsupported;
+        Some
+          {
+            Affine_window_frame.axis;
+            offset;
+            early;
+            late;
+            a;
+            i;
+            imax;
+            b;
+            j;
+            jmax;
+            a_step;
+            b_step;
+            descending;
+          })
+
+let enumerate_affine_window_residues ~(arith : checked_index_arith) ~dims ~max_residue_nests
+    (frames : Affine_window_frame.frame list) =
+  ignore
+    (List.fold frames ~init:1 ~f:(fun prod f ->
+         if prod > max_residue_nests / f.Affine_window_frame.a_step then
+           raise Affine_window_unsupported
+         else prod * f.Affine_window_frame.a_step)
+      : int);
+  let axis_residues =
+    List.map frames ~f:(fun f ->
+        List.filter_map (List.range 0 f.Affine_window_frame.a_step) ~f:(fun r ->
+            let qmax = (f.Affine_window_frame.jmax - r) / f.Affine_window_frame.a_step in
+            (* The intervals [b_step*q, b_step*q+imax] overlap, so their union has no holes. Clip
+               the owner loop to the physical destination before the peel moves its accumulator
+               transfers outside the update guards. *)
+            let phase_offset =
+              arith.add (arith.mul f.Affine_window_frame.b r) f.Affine_window_frame.offset
+            in
+            let lo = max 0 (-fdiv_int phase_offset f.Affine_window_frame.a) in
+            let hi =
+              min
+                (arith.add f.Affine_window_frame.imax (arith.mul f.Affine_window_frame.b_step qmax))
+                (fdiv_int
+                   (arith.add (dims.(f.Affine_window_frame.axis) - 1) (-phase_offset))
+                   f.Affine_window_frame.a)
+            in
+            Option.some_if (lo <= hi) (f, r, qmax, lo, hi)))
+  in
+  List.fold_right axis_residues ~init:[ [] ] ~f:(fun rs acc ->
+      List.concat_map rs ~f:(fun r -> List.map acc ~f:(fun rest -> r :: rest)))
+
+let reparametrize_affine_window_phase ~(arith : checked_index_arith) ~dims ~all ~remaining
+    ~single_phase ~is_write ~di ~guards ~llsc ~leaf combo : t =
+  let sym_eq = Indexing.equal_symbol in
+  let find loops s = List.Assoc.find loops s ~equal:sym_eq in
+  let compare_index a b =
+    (Binop (Ops.Cmple, (Embed_index a, arith.iprec), (Embed_index b, arith.iprec)), arith.iprec)
+  in
+  let bindings =
+    List.map combo ~f:(fun (frame, r, qmax, lo, hi) ->
+        let owner = Indexing.get_symbol () and step = Indexing.get_symbol () in
+        let qdir, q0 = if frame.Affine_window_frame.descending then (-1, qmax) else (1, 0) in
+        let i_terms = [ (1, owner); (-qdir * frame.Affine_window_frame.b_step, step) ] in
+        let i_offset = arith.add lo (-arith.mul frame.Affine_window_frame.b_step q0) in
+        let j_terms = [ (qdir * frame.Affine_window_frame.a_step, step) ] in
+        let j_offset = arith.add r (arith.mul frame.Affine_window_frame.a_step q0) in
+        {
+          Affine_window_frame.frame;
+          qmax;
+          lo;
+          hi;
+          owner;
+          step;
+          i_terms;
+          i_offset;
+          j_terms;
+          j_offset;
+        })
+  in
+  let others =
+    List.map remaining ~f:(fun (s, n) ->
+        (s, ((if single_phase then s else Indexing.get_symbol ()), n)))
+  in
+  let writes = List.filter_map others ~f:(fun (s, l) -> Option.some_if (is_write s) l) in
+  let owners =
+    List.map bindings ~f:(fun b ->
+        (b.Affine_window_frame.owner, b.Affine_window_frame.hi - b.Affine_window_frame.lo))
+  in
+  let cell_loops = writes @ owners in
+  let reductions =
+    List.filter_map all ~f:(fun (s, _) ->
+        match List.find bindings ~f:(fun b -> sym_eq s b.Affine_window_frame.frame.early) with
+        | Some b -> Some (b.Affine_window_frame.step, b.Affine_window_frame.qmax)
+        | None ->
+            if
+              List.exists bindings ~f:(fun b -> sym_eq s b.Affine_window_frame.frame.late)
+              || is_write s
+            then None
+            else find others s)
+  in
+  let order = cell_loops @ reductions in
+  let range s = Option.map (find order s) ~f:(fun hi -> (0, hi)) in
+  let subst s =
+    match
+      List.find_map bindings ~f:(fun b ->
+          if sym_eq s b.Affine_window_frame.frame.i then
+            Some (b.Affine_window_frame.i_terms, b.Affine_window_frame.i_offset)
+          else if sym_eq s b.Affine_window_frame.frame.j then
+            Some (b.Affine_window_frame.j_terms, b.Affine_window_frame.j_offset)
+          else None)
+    with
+    | Some res -> res
+    | None -> ([ (1, Option.value_map (find others s) ~default:s ~f:fst) ], 0)
+  in
+  let is_reparametrized s =
+    List.exists bindings ~f:(fun b ->
+        sym_eq s b.Affine_window_frame.owner || sym_eq s b.Affine_window_frame.step)
+  in
+  let normalize ~symbols ~offset =
+    let index = Indexing.affine ~symbols ~offset in
+    (* A translated expression must fit even on the rectangular iterations that its bounds guards
+       discard. Count both signs to bound intermediate C arithmetic. *)
+    (match index with
+    | Indexing.Affine { symbols; offset }
+      when List.exists symbols ~f:(fun (_, s) -> is_reparametrized s) ->
+        ignore
+          (List.fold symbols
+             ~init:(abs (arith.checked offset))
+             ~f:(fun sum (c, s) ->
+               match find order s with
+               | Some bound -> arith.add sum (abs (arith.mul c bound))
+               | None -> raise Affine_window_unsupported)
+            : int)
+    | _ -> ());
+    index
+  in
+  let fidx idx =
+    let affine ~symbols ~offset =
+      let symbols, offset =
+        List.fold symbols ~init:([], offset) ~f:(fun (ts, off) (c, s) ->
+            let by, delta = subst s in
+            ( List.rev_append (List.map by ~f:(fun (k, t) -> (arith.mul c k, t))) ts,
+              arith.add off (arith.mul c delta) ))
+      in
+      normalize ~symbols ~offset
+    in
+    match idx with
+    | Indexing.Iterator s -> affine ~symbols:[ (1, s) ] ~offset:0
+    | Affine { symbols; offset } -> affine ~symbols ~offset
+    | Fixed_idx _ | Sub_axis -> idx
+    | Concat _ -> raise Affine_window_unsupported
+  in
+  let rec scalar (v : scalar_t) : scalar_t =
+    match v with
+    | Get (tn, idx) -> Get (tn, Array.map idx ~f:fidx)
+    | Embed_index idx -> Embed_index (fidx idx)
+    | Unop (op, a) -> Unop (op, arg a)
+    | Binop (op, a, b) -> Binop (op, arg a, arg b)
+    | Ternop (op, a, b, c) -> Ternop (op, arg a, arg b, arg c)
+    | Constant _ | Constant_bits _ -> v
+    | Get_dynamic _ | Get_merge_buffer _ | Get_local _ | Local_scope _ ->
+        raise Affine_window_unsupported
+  and arg (v, p) = (scalar v, p) in
+  let idcs = Array.map di ~f:fidx in
+  let coords = Affine.view ~dims idcs in
+  let cell_syms = List.map cell_loops ~f:fst in
+  let is_cell_loop s = List.mem cell_syms s ~equal:sym_eq in
+  let red_syms = List.map reductions ~f:fst in
+  if
+    Array.exists idcs ~f:(fun idx ->
+        List.exists red_syms ~f:(fun s -> Indexing.axis_index_mentions_symbol s idx))
+    || not
+         (Affine.within_box ~range coords
+         && Affine.separates ~range ~concurrent:is_cell_loop ~syms:cell_syms ~coords)
+  then raise Affine_window_unsupported;
+  let bound_guards =
+    List.concat_map bindings ~f:(fun b ->
+        let i_index =
+          normalize ~symbols:b.Affine_window_frame.i_terms ~offset:b.Affine_window_frame.i_offset
+        in
+        [
+          compare_index (Indexing.Fixed_idx 0) i_index;
+          compare_index i_index (Indexing.Fixed_idx b.Affine_window_frame.frame.imax);
+        ])
+  in
+  let guards = bound_guards @ List.map guards ~f:arg in
+  let leaf =
+    match leaf with Set r -> Set { r with idcs; llsc = scalar llsc } | _ -> assert false
+  in
+  rebuild_sunk_nest order guards leaf
+
+(* Per-axis ownership and original contribution order (gh-ocannl-2423, gh-ocannl-2464). When [di]
+   has plain [Iterator] axes, [Fixed_idx] axes and independent positive affine axes (all write
+   symbols pairwise distinct), a single-term axis [a*i + c] fixes [i] and stays a cell loop.
+   Classify each two-term axis [a_m*i_m + b_m*j_m + c_m] separately with [g_m = gcd(a_m, b_m)]: -
+   Non-overlapping ([imax_m < b_m/g_m || jmax_m < a_m/g_m]): injective on [0..imax_m] x [0..jmax_m],
+   so both iterators stay outer cell loops. - Overlapping ([imax_m >= b_m/g_m && jmax_m >=
+   a_m/g_m]): set [j_m = r_m + (a_m/g_m)*q_m] and [p_m = i_m + (b_m/g_m)*q_m] (or the symmetric
+   frame). The axis coordinate is [a_m*p_m + b_m*r_m + c_m], and since [gcd(a_m/g_m, b_m/g_m) = 1]
+   and [|r - r'| < a_m/g_m], [(r_m, p_m)] determines it uniquely. A cell is a tuple of axis
+   coordinates, so distinct residue tuples own pairwise disjoint cell sets, and within each tuple
+   the cell loops determine every cell uniquely (certified on the rebuilt cell by
+   [Affine.within_box], [Affine.separates] and absence of reduction symbols). Because [imax_m >=
+   b_m/g_m], the union of [p_m] intervals over [q_m] has no holes, so clipping to [lo_m..hi_m] keeps
+   the owner in bounds unconditionally for the peel.
+
+   Contribution order: fix a cell [x] and two distinct guard-passing original tuples hitting [x].
+   Their outermost differing position in the original loop list cannot be a plain or single-term
+   write loop or either iterator of an injective pair (each is fixed by [x]), nor [late_m] of an
+   overlapping pair ([early_m] precedes [late_m], and agreement on [early_m] fixes [late_m]). It
+   must be a pure reduction or some [early_m]. Replacing each [early_m] in place by [step_m]
+   oriented so [early_m] ascends with [step_m] (visiting [q_m] descending when [early_m = i_m],
+   ascending when [early_m = j_m]), dropping each [late_m] and all write loops, and keeping pure
+   reductions in place therefore preserves every cell's exact lexicographic contribution order for
+   arbitrary interleaving. *)
+let affine_window loops guards d di llsc leaf : t option =
+  let arith = make_checked_index_arith () in
+  let sym_eq = Indexing.equal_symbol in
+  let all = List.map loops ~f:(fun (s, n, _) -> (s, n)) in
+  let find loops s = List.Assoc.find loops s ~equal:sym_eq in
+  try
+    let dims = Lazy.force d.Tn.dims in
+    if
+      Array.length dims <> Array.length di
+      || Array.exists dims ~f:(fun dim -> dim <= 0)
+      || List.contains_dup (List.map all ~f:fst) ~compare:Indexing.compare_symbol
+      || Option.is_none (accum_update_parts ~tn:d ~idcs:di llsc)
+    then raise Affine_window_unsupported;
+    let max_residue_nests = 64 in
+    let frames = classify_affine_window_frames ~arith ~dims ~all ~di ~max_residue_nests in
+    let is_write s = Array.exists di ~f:(Indexing.axis_index_mentions_symbol s) in
+    match frames with
+    | [] ->
+        (* Every axis is injective, so interchange suffices. Reuse the generic separation proof,
+           including the bounds the guarded peel will need. *)
+        let writes, reductions = List.partition_tf all ~f:(fun (s, _) -> is_write s) in
+        let range s = Option.map (find all s) ~f:(fun hi -> (0, hi)) in
+        let coords = Affine.view ~dims di in
+        if
+          List.equal (fun (s, _) (s', _) -> sym_eq s s') all (writes @ reductions)
+          || not
+               (Affine.within_box ~range coords
+               && Affine.separates ~range ~concurrent:is_write ~syms:(List.map writes ~f:fst)
+                    ~coords)
+        then None
+        else Some (rebuild_sunk_nest (writes @ reductions) guards leaf)
+    | _ :: _ ->
+        let combos = enumerate_affine_window_residues ~arith ~dims ~max_residue_nests frames in
+        if List.is_empty combos then None
+        else
+          let single_phase = List.length combos = 1 in
+          let is_overlapping_sym s =
+            List.exists frames ~f:(fun f ->
+                sym_eq s f.Affine_window_frame.i || sym_eq s f.Affine_window_frame.j)
+          in
+          let remaining = List.filter all ~f:(fun (s, _) -> not (is_overlapping_sym s)) in
+          Some
+            (unflat_lines
+               (List.map combos
+                  ~f:
+                    (reparametrize_affine_window_phase ~arith ~dims ~all ~remaining ~single_phase
+                       ~is_write ~di ~guards ~llsc ~leaf)))
+  with Affine_window_unsupported -> None
+
 (* gh-ocannl-2362: the reduction sink for narrow-float accumulation targets. Backprop lowers a
    gradient over its FORWARD op's product space, the result's axes first, so a weight gradient
    [dw[i,j] += x[b,s,i] * dy[b,s,j]] runs [for b, s, j, i] -- its reduction loops OUTSIDE the loops
@@ -14147,14 +14618,6 @@ let sink_narrow_reduction_loops (llc : t) : t =
     | Local_scope _ | Get_dynamic _ -> false
     | _ -> exists_scalar_children ~stmt:(Fn.const false) ~scalar:(reads_self d di) s
   in
-  let guard_symbols (cond : scalar_t) =
-    match cond with
-    | Binop (_, (a, _), (b, _)) ->
-        List.concat_map [ a; b ] ~f:(function
-          | Embed_index idx -> Indexing.symbols_of_index idx
-          | _ -> [])
-    | _ -> []
-  in
   (* The chain from a loop down: loops outermost first, each with the guards found directly inside
      it (outermost first), and the leaf. [None] where the chain is not of the allowlisted shape. *)
   let rec chain (c : t) =
@@ -14173,332 +14636,6 @@ let sink_narrow_reduction_loops (llc : t) : t =
     | For_loop _ -> Option.map (chain c) ~f:(fun (loops, leaf) -> ([], loops, leaf))
     | Set _ -> Some ([], [], c)
     | _ -> None
-  in
-  let rebuild order guards leaf =
-    let position s =
-      List.findi order ~f:(fun _ (s', _) -> Indexing.equal_symbol s s') |> Option.map ~f:fst
-    in
-    let placed = Array.create ~len:(List.length order + 1) [] in
-    List.iter guards ~f:(fun ((cond, _) as g) ->
-        let at =
-          List.filter_map (guard_symbols cond) ~f:position
-          |> List.max_elt ~compare:Int.compare
-          |> Option.value_map ~default:0 ~f:(fun p -> p + 1)
-        in
-        placed.(at) <- g :: placed.(at));
-    let wrap gs body = List.fold gs ~init:body ~f:(fun body cond -> If { cond; body }) in
-    let rec build i = function
-      | [] -> leaf
-      | (index, to_) :: rest ->
-          For_loop
-            {
-              index;
-              from_ = 0;
-              to_;
-              body = wrap placed.(i + 1) (build (i + 1) rest);
-              axis = Serial;
-            }
-    in
-    wrap placed.(0) (build 0 order)
-  in
-  (* Per-axis ownership and original contribution order (gh-ocannl-2423, gh-ocannl-2464). When [di]
-     has plain [Iterator] axes, [Fixed_idx] axes and independent positive affine axes (all write
-     symbols pairwise distinct), a single-term axis [a*i + c] fixes [i] and stays a cell loop.
-     Classify each two-term axis [a_m*i_m + b_m*j_m + c_m] separately with [g_m = gcd(a_m, b_m)]: -
-     Non-overlapping ([imax_m < b_m/g_m || jmax_m < a_m/g_m]): injective on [0..imax_m] x
-     [0..jmax_m], so both iterators stay outer cell loops. - Overlapping ([imax_m >= b_m/g_m &&
-     jmax_m >= a_m/g_m]): set [j_m = r_m + (a_m/g_m)*q_m] and [p_m = i_m + (b_m/g_m)*q_m] (or the
-     symmetric frame). The axis coordinate is [a_m*p_m + b_m*r_m + c_m], and since [gcd(a_m/g_m,
-     b_m/g_m) = 1] and [|r - r'| < a_m/g_m], [(r_m, p_m)] determines it uniquely. A cell is a tuple
-     of axis coordinates, so distinct residue tuples own pairwise disjoint cell sets, and within
-     each tuple the cell loops determine every cell uniquely (certified on the rebuilt cell by
-     [Affine.within_box], [Affine.separates] and absence of reduction symbols). Because [imax_m >=
-     b_m/g_m], the union of [p_m] intervals over [q_m] has no holes, so clipping to [lo_m..hi_m]
-     keeps the owner in bounds unconditionally for the peel.
-
-     Contribution order: fix a cell [x] and two distinct guard-passing original tuples hitting [x].
-     Their outermost differing position in the original loop list cannot be a plain or single-term
-     write loop or either iterator of an injective pair (each is fixed by [x]), nor [late_m] of an
-     overlapping pair ([early_m] precedes [late_m], and agreement on [early_m] fixes [late_m]). It
-     must be a pure reduction or some [early_m]. Replacing each [early_m] in place by [step_m]
-     oriented so [early_m] ascends with [step_m] (visiting [q_m] descending when [early_m = i_m],
-     ascending when [early_m = j_m]), dropping each [late_m] and all write loops, and keeping pure
-     reductions in place therefore preserves every cell's exact lexicographic contribution order for
-     arbitrary interleaving. *)
-  let affine_window loops guards d di llsc leaf =
-    let module F = struct
-      type frame = {
-        axis : int;
-        offset : int;
-        early : Indexing.symbol;
-        late : Indexing.symbol;
-        a : int;
-        i : Indexing.symbol;
-        imax : int;
-        b : int;
-        j : Indexing.symbol;
-        jmax : int;
-        a_step : int;
-        b_step : int;
-        descending : bool;
-      }
-
-      type binding = {
-        frame : frame;
-        qmax : int;
-        lo : int;
-        hi : int;
-        owner : Indexing.symbol;
-        step : Indexing.symbol;
-        i_terms : (int * Indexing.symbol) list;
-        i_offset : int;
-        j_terms : (int * Indexing.symbol) list;
-        j_offset : int;
-      }
-    end in
-    let exception Unsupported in
-    let iprec = Ops.index_prec () in
-    let limit =
-      if Ops.equal_prec iprec Ops.int32 then Int.of_int32_exn Int32.max_value else Int.max_value / 4
-    in
-    let checked n = if n < -limit || n > limit then raise Unsupported else n in
-    let add a b = checked (checked a + checked b) in
-    let mul a b =
-      let a = checked a and b = checked b in
-      if a <> 0 && abs b > limit / abs a then raise Unsupported;
-      a * b
-    in
-    let sym_eq = Indexing.equal_symbol in
-    let all = List.map loops ~f:(fun (s, n, _) -> (s, n)) in
-    let find loops s = List.Assoc.find loops s ~equal:sym_eq in
-    let compare_index a b =
-      (Binop (Ops.Cmple, (Embed_index a, iprec), (Embed_index b, iprec)), iprec)
-    in
-    try
-      let dims = Lazy.force d.Tn.dims in
-      if
-        Array.length dims <> Array.length di
-        || Array.exists dims ~f:(fun dim -> dim <= 0)
-        || List.contains_dup (List.map all ~f:fst) ~compare:Indexing.compare_symbol
-        || Option.is_none (accum_update_parts ~tn:d ~idcs:di llsc)
-      then raise Unsupported;
-      let loop_position s =
-        match List.findi all ~f:(fun _ (s', _) -> sym_eq s s') with
-        | Some (pos, (_, n)) -> (pos, checked n)
-        | None -> raise Unsupported
-      in
-      let pairs_rev, write_syms =
-        Array.foldi di ~init:([], []) ~f:(fun axis (pairs, syms) -> function
-          | Indexing.Iterator s -> (pairs, s :: syms)
-          | Fixed_idx _ -> (pairs, syms)
-          | Affine { symbols = [ (a, i) ]; offset } when a > 0 ->
-              let _, imax = loop_position i in
-              ignore (add (mul a imax) offset : int);
-              ignore (checked dims.(axis) : int);
-              (pairs, i :: syms)
-          | Affine { symbols = [ (a, i); (b, j) ]; offset } when a > 0 && b > 0 ->
-              ((axis, (a, i), (b, j), offset) :: pairs, i :: j :: syms)
-          | Affine _ | Sub_axis | Concat _ -> raise Unsupported)
-      in
-      if List.contains_dup write_syms ~compare:Indexing.compare_symbol then raise Unsupported;
-      let max_residue_nests = 64 in
-      let frames =
-        List.filter_map (List.rev pairs_rev) ~f:(fun (axis, (a, i), (b, j), offset) ->
-            let pi, imax = loop_position i and pj, jmax = loop_position j in
-            let (a, i, imax), (b, j, jmax) =
-              if pi < pj then ((a, i, imax), (b, j, jmax)) else ((b, j, jmax), (a, i, imax))
-            in
-            let early = i and late = j in
-            let g = Utils.gcd (checked a) (checked b) in
-            ignore (add (mul a imax) (mul b jmax) : int);
-            ignore (checked offset : int);
-            ignore (checked dims.(axis) : int);
-            let na = a / g and nb = b / g in
-            if imax < nb || jmax < na then None
-            else
-              (* Each residue tuple duplicates the body. Choose the shorter-scan frame first (ties
-                 to fewer residues), then refuse if its residue count exceeds the cap rather than
-                 falling back to a high-scan frame that turns a linear nest into a quadratic guard
-                 scan. The product across axes is capped separately below. *)
-              let qa = jmax / na and qb = imax / nb in
-              let (a, i, imax), (b, j, jmax), descending =
-                if qa < qb || (qa = qb && na <= nb) then ((a, i, imax), (b, j, jmax), true)
-                else ((b, j, jmax), (a, i, imax), false)
-              in
-              let a_step = a / g and b_step = b / g in
-              if a_step > max_residue_nests then raise Unsupported;
-              Some
-                { F.axis; offset; early; late; a; i; imax; b; j; jmax; a_step; b_step; descending })
-      in
-      let is_write s = Array.exists di ~f:(Indexing.axis_index_mentions_symbol s) in
-      match frames with
-      | [] ->
-          (* Every axis is injective, so interchange suffices. Reuse the generic separation proof,
-             including the bounds the guarded peel will need. *)
-          let writes, reductions = List.partition_tf all ~f:(fun (s, _) -> is_write s) in
-          let range s = Option.map (find all s) ~f:(fun hi -> (0, hi)) in
-          let coords = Affine.view ~dims di in
-          if
-            List.equal (fun (s, _) (s', _) -> sym_eq s s') all (writes @ reductions)
-            || not
-                 (Affine.within_box ~range coords
-                 && Affine.separates ~range ~concurrent:is_write ~syms:(List.map writes ~f:fst)
-                      ~coords)
-          then None
-          else Some (rebuild (writes @ reductions) guards leaf)
-      | _ :: _ ->
-          ignore
-            (List.fold frames ~init:1 ~f:(fun prod f ->
-                 if prod > max_residue_nests / f.F.a_step then raise Unsupported
-                 else prod * f.F.a_step)
-              : int);
-          let axis_residues =
-            List.map frames ~f:(fun f ->
-                List.filter_map (List.range 0 f.F.a_step) ~f:(fun r ->
-                    let qmax = (f.F.jmax - r) / f.F.a_step in
-                    (* The intervals [b_step*q, b_step*q+imax] overlap, so their union has no holes.
-                       Clip the owner loop to the physical destination before the peel moves its
-                       accumulator transfers outside the update guards. *)
-                    let phase_offset = add (mul f.F.b r) f.F.offset in
-                    let lo = max 0 (-fdiv_int phase_offset f.F.a) in
-                    let hi =
-                      min
-                        (add f.F.imax (mul f.F.b_step qmax))
-                        (fdiv_int (add (dims.(f.F.axis) - 1) (-phase_offset)) f.F.a)
-                    in
-                    Option.some_if (lo <= hi) (f, r, qmax, lo, hi)))
-          in
-          let combos =
-            List.fold_right axis_residues ~init:[ [] ] ~f:(fun rs acc ->
-                List.concat_map rs ~f:(fun r -> List.map acc ~f:(fun rest -> r :: rest)))
-          in
-          if List.is_empty combos then None
-          else
-            let single_phase = List.length combos = 1 in
-            let is_overlapping_sym s =
-              List.exists frames ~f:(fun f -> sym_eq s f.F.i || sym_eq s f.F.j)
-            in
-            let remaining = List.filter all ~f:(fun (s, _) -> not (is_overlapping_sym s)) in
-            let phase combo =
-              let bindings =
-                List.map combo ~f:(fun (frame, r, qmax, lo, hi) ->
-                    let owner = Indexing.get_symbol () and step = Indexing.get_symbol () in
-                    let qdir, q0 = if frame.F.descending then (-1, qmax) else (1, 0) in
-                    let i_terms = [ (1, owner); (-qdir * frame.F.b_step, step) ] in
-                    let i_offset = add lo (-mul frame.F.b_step q0) in
-                    let j_terms = [ (qdir * frame.F.a_step, step) ] in
-                    let j_offset = add r (mul frame.F.a_step q0) in
-                    { F.frame; qmax; lo; hi; owner; step; i_terms; i_offset; j_terms; j_offset })
-              in
-              let others =
-                List.map remaining ~f:(fun (s, n) ->
-                    (s, ((if single_phase then s else Indexing.get_symbol ()), n)))
-              in
-              let writes =
-                List.filter_map others ~f:(fun (s, l) -> Option.some_if (is_write s) l)
-              in
-              let owners = List.map bindings ~f:(fun b -> (b.F.owner, b.F.hi - b.F.lo)) in
-              let cell_loops = writes @ owners in
-              let reductions =
-                List.filter_map all ~f:(fun (s, _) ->
-                    match List.find bindings ~f:(fun b -> sym_eq s b.F.frame.F.early) with
-                    | Some b -> Some (b.F.step, b.F.qmax)
-                    | None ->
-                        if
-                          List.exists bindings ~f:(fun b -> sym_eq s b.F.frame.F.late) || is_write s
-                        then None
-                        else find others s)
-              in
-              let order = cell_loops @ reductions in
-              let range s = Option.map (find order s) ~f:(fun hi -> (0, hi)) in
-              let subst s =
-                match
-                  List.find_map bindings ~f:(fun b ->
-                      if sym_eq s b.F.frame.F.i then Some (b.F.i_terms, b.F.i_offset)
-                      else if sym_eq s b.F.frame.F.j then Some (b.F.j_terms, b.F.j_offset)
-                      else None)
-                with
-                | Some res -> res
-                | None -> ([ (1, Option.value_map (find others s) ~default:s ~f:fst) ], 0)
-              in
-              let is_reparametrized s =
-                List.exists bindings ~f:(fun b -> sym_eq s b.F.owner || sym_eq s b.F.step)
-              in
-              let normalize ~symbols ~offset =
-                let index = Indexing.affine ~symbols ~offset in
-                (* A translated expression must fit even on the rectangular iterations that its
-                   bounds guards discard. Count both signs to bound intermediate C arithmetic. *)
-                (match index with
-                | Indexing.Affine { symbols; offset }
-                  when List.exists symbols ~f:(fun (_, s) -> is_reparametrized s) ->
-                    ignore
-                      (List.fold symbols
-                         ~init:(abs (checked offset))
-                         ~f:(fun sum (c, s) ->
-                           match find order s with
-                           | Some bound -> add sum (abs (mul c bound))
-                           | None -> raise Unsupported)
-                        : int)
-                | _ -> ());
-                index
-              in
-              let fidx idx =
-                let affine ~symbols ~offset =
-                  let symbols, offset =
-                    List.fold symbols ~init:([], offset) ~f:(fun (ts, off) (c, s) ->
-                        let by, delta = subst s in
-                        ( List.rev_append (List.map by ~f:(fun (k, t) -> (mul c k, t))) ts,
-                          add off (mul c delta) ))
-                  in
-                  normalize ~symbols ~offset
-                in
-                match idx with
-                | Indexing.Iterator s -> affine ~symbols:[ (1, s) ] ~offset:0
-                | Affine { symbols; offset } -> affine ~symbols ~offset
-                | Fixed_idx _ | Sub_axis -> idx
-                | Concat _ -> raise Unsupported
-              in
-              let rec scalar (v : scalar_t) : scalar_t =
-                match v with
-                | Get (tn, idx) -> Get (tn, Array.map idx ~f:fidx)
-                | Embed_index idx -> Embed_index (fidx idx)
-                | Unop (op, a) -> Unop (op, arg a)
-                | Binop (op, a, b) -> Binop (op, arg a, arg b)
-                | Ternop (op, a, b, c) -> Ternop (op, arg a, arg b, arg c)
-                | Constant _ | Constant_bits _ -> v
-                | Get_dynamic _ | Get_merge_buffer _ | Get_local _ | Local_scope _ ->
-                    raise Unsupported
-              and arg (v, p) = (scalar v, p) in
-              let idcs = Array.map di ~f:fidx in
-              let coords = Affine.view ~dims idcs in
-              let cell_syms = List.map cell_loops ~f:fst in
-              let is_cell_loop s = List.mem cell_syms s ~equal:sym_eq in
-              let red_syms = List.map reductions ~f:fst in
-              if
-                Array.exists idcs ~f:(fun idx ->
-                    List.exists red_syms ~f:(fun s -> Indexing.axis_index_mentions_symbol s idx))
-                || not
-                     (Affine.within_box ~range coords
-                     && Affine.separates ~range ~concurrent:is_cell_loop ~syms:cell_syms ~coords)
-              then raise Unsupported;
-              let bound_guards =
-                List.concat_map bindings ~f:(fun b ->
-                    let i_index = normalize ~symbols:b.F.i_terms ~offset:b.F.i_offset in
-                    [
-                      compare_index (Indexing.Fixed_idx 0) i_index;
-                      compare_index i_index (Indexing.Fixed_idx b.F.frame.F.imax);
-                    ])
-              in
-              let guards = bound_guards @ List.map guards ~f:arg in
-              let leaf =
-                match leaf with
-                | Set r -> Set { r with idcs; llsc = scalar llsc }
-                | _ -> assert false
-              in
-              rebuild order guards leaf
-            in
-            Some (unflat_lines (List.map combos ~f:phase))
-    with Unsupported -> None
   in
   let sink (c : t) : t option =
     match chain c with
@@ -14520,7 +14657,7 @@ let sink_narrow_reduction_loops (llc : t) : t =
           let order = writes @ reductions in
           if List.equal Indexing.equal_symbol syms (List.map order ~f:(fun (s, _, _) -> s)) then
             None
-          else Some (rebuild (List.map order ~f:(fun (s, n, _) -> (s, n))) guards leaf)
+          else Some (rebuild_sunk_nest (List.map order ~f:(fun (s, n, _) -> (s, n))) guards leaf)
     | _ -> None
   in
   let rec walk (c : t) : t =
@@ -14995,6 +15132,151 @@ let memoized_recompute_price an ~pricer ~static_indices ~world tn =
           an.an_price_cache := List.take ((key, price) :: !(an.an_price_cache)) 128;
           price)
 
+(* The searchable decision dimensions (gh-555), read off the now-committed placements of
+   {!specialize_proc}: cleanup has committed the surviving virtual candidates, and the
+   backend-compile finalization ([default_to_most_local]) has not yet rewritten the cap
+   provenances. *)
+let compute_flip_candidates ~(input_ctx : optimize_ctx) ~(an : analysis) ~traced_store
+    ~walked_placements ~footprint_scoped ~footprint_retracted ~live_local ~program_position :
+    flip_candidate list =
+  let static_indices = an.an_static_indices in
+  let plc = input_ctx.placements in
+  (* gh-ocannl-1777: equal-cost candidates are ordered by where the raw lowered code first touches
+     them ([program_position]), never by node id. *)
+  (* The world a read of a candidate is instantiated in, resolved once per node: both the pricer
+     and the refusal below read it (gh-ocannl-1093). *)
+  let worlds = Hashtbl.create (module Tnode) in
+  let world tn =
+    Hashtbl.find_or_add worlds tn ~default:(fun () ->
+        match Hashtbl.find input_ctx.computations tn with
+        | Some computations
+          when observable_replay_reads_local ~static_indices
+                 ~decide_where:(where_condition_decided static_indices)
+                 walked_placements input_ctx.computations tn computations ->
+            Error (`Store (Tn.provenance_to_string Tn.Observed_reader_reads_local))
+        | Some computations ->
+            computations_at_reads ~placements:walked_placements ~static_indices ~raw:an.an_llc tn
+              computations
+        | None ->
+            walked_computations ~ctx:input_ctx ~placements:walked_placements ~traced_store
+              ~reverse_node_map:an.an_reverse_node_map ~footprint_scoped ~static_indices ~live_local
+              ~raw:an.an_llc tn)
+  in
+  let price = memoized_recompute_price an ~pricer:!recompute_pricer ~static_indices ~world in
+  (* gh-ocannl-1093: the refusal the world already shows for a recompute reading — the walk's own
+     verdict refuses both (the node is captured the same way whichever reading serves its reads), an
+     unservable read site only the inlined one, which a footprint-scoped reading serves from scratch
+     instead. A [`Materialize] flip is never refused: it recomputes nothing. *)
+  let refusal tn (flip : reading) =
+    match (flip, world tn) with
+    | `Materialize, _ | _, Ok _ -> None
+    | (`Inline | `Footprint), Error (`Store code) | `Inline, Error (`Read code) -> Some code
+    | `Footprint, Error (`Read _) -> None
+  in
+  Hashtbl.fold traced_store ~init:[] ~f:(fun ~key:tn ~data:traced acc ->
+      let one_hot = traced.prefers_virtual_one_hot && not traced.has_non_one_hot_setter in
+      (* gh-ocannl-616: a node an earlier routine left virtual and this specialization
+         footprint-scoped has no assignment here, yet its footprint reading is a decision the search
+         may undo ([Context.decide_inline] restores ordinary inlining); its [`Materialize] direction
+         is not open (no routine writes the buffer). *)
+      let footprinted = Hashtbl.mem footprint_scoped tn in
+      if
+        ((not traced.has_assignment) && not footprinted)
+        || one_hot || traced.is_scalar_constexpr || not traced.read_by_other
+      then acc
+      else
+        (* gh-ocannl-616: the footprint form's standing for the node — chosen by this specialization
+           ([footprinted]) or open to it ([cells]: every read footprintable and the scratch strictly
+           smaller than the node, the payload the scratch cell count; a footprint as large as the
+           node is a materialization under another name, and offering it would only crowd the
+           surface's top-N budgets). A node whose footprint reading was retracted at a read site is
+           not offered the flip again. The payload is the footprint reading's per-cell instantiation
+           count, the basis the inlined reading's multiplicity is on. *)
+        let per_cell =
+          if
+            virtualize_settings.footprint_materialization
+            && not (Hash_set.mem footprint_retracted tn)
+          then
+            match (Lazy.force an.an_footprint) tn with
+            | Footprint_cells { cells; per_cell; _ } when cells < Tn.num_elems tn -> Some per_cell
+            | Footprint_cells _ | Not_footprintable _ -> None
+          else None
+        in
+        let flips =
+          (* The raw lineage entry (no intent fallback): only policy decisions are flippable. A node
+             whose virtuality is declared intent (e.g. Mixed_prec.Twin_virtual) would make
+             [Context.decide_materialized] a no-op and waste a search slot; reading the raw entry
+             also keeps tnode-level intent provenances from coincidentally matching the cap
+             provenances on the [`Inline] side. The default reading is decided HERE, where the
+             placement and the footprint decision are both in hand (gh-ocannl-1017). *)
+          match Tn.Placements.raw_entry plc tn with
+          | Some (Virtual, _) when not (Tn.known_virtual tn || Tn.known_constant tn) ->
+              (* A footprint-scoped node is virtual in the lineage; both of its neighbours in the
+                 lattice are open. *)
+              if footprinted then Some (`Footprint, [ `Materialize; `Inline ])
+              else Some (`Inline, [ `Materialize ])
+          | Some (Never_virtual, p) when is_cap_provenance p ->
+              Some
+                ( `Materialize,
+                  if Option.is_some per_cell then [ `Inline; `Footprint ] else [ `Inline ] )
+          | _ -> None
+        in
+        match flips with
+        | None -> acc
+        | Some (fc_default, flips) -> (
+            (* A node no routine of this specialization writes (the inherited footprint-scoped one)
+               has no [`Materialize] direction: nothing would write the buffer. Its default stays
+               [`Footprint] all the same — the reading is a field, not an inference from which
+               alternatives survive this filter (gh-ocannl-1017). *)
+            let flips =
+              if traced.has_assignment then flips else List.filter flips ~f:(equal_reading `Inline)
+            in
+            let mult = max 1 ((Lazy.force an.an_read_multiplicity) tn) in
+            (* One recompute per node, whichever alternatives it prices. *)
+            let modeled = lazy (price tn) in
+            let alternative fa_flip =
+              (* The instantiations the flip's recompute reading performs, per read cell: the read
+                 multiplicity for an inlined reading, the sites' fiber cardinalities for a
+                 footprint-scoped one (gh-ocannl-616: one instantiation per scratch cell, so per
+                 distinct read cell the fiber of the site's map — 1 for an injective site — and only
+                 the instantiating side knows that count). *)
+              let instantiations =
+                match fa_flip with
+                | `Footprint -> Option.value per_cell ~default:mult
+                | `Materialize when footprinted -> Option.value per_cell ~default:mult
+                | `Materialize | `Inline -> mult
+              in
+              (* gh-ocannl-637: the modeled op count of one recompute, times the instantiations; the
+                 traced proxy (reduction extent × instantiations × transitive fan-in) where the
+                 model's count is not exact. *)
+              let modeled = Lazy.force modeled in
+              let fa_recompute_cost =
+                match modeled with
+                | Some flops -> flops * instantiations
+                | None -> traced.inline_reduction_extent * instantiations * traced.inline_fanin
+              in
+              {
+                fa_flip;
+                fa_recompute_cost;
+                fa_modeled = Option.is_some modeled;
+                fa_refused = refusal tn fa_flip;
+              }
+            in
+            match
+              List.map flips ~f:alternative
+              |> List.stable_sort ~compare:(fun a b ->
+                  Int.compare b.fa_recompute_cost a.fa_recompute_cost)
+            with
+            | [] -> acc
+            | fc_alternatives -> { fc_tn = tn; fc_default; fc_alternatives } :: acc))
+  |> List.sort ~compare:(fun a b ->
+      (* Most expensive first by the node's most expensive alternative; equal costs in program
+         order. *)
+      let top fc = (List.hd_exn fc.fc_alternatives).fa_recompute_cost in
+      match Int.compare (top b) (top a) with
+      | 0 -> compare_program_order (Lazy.force program_position) a.fc_tn b.fc_tn
+      | c -> c)
+
 let%diagn2_sexp specialize_proc ?(blends_value_selects = false) ?(accum_prec = Fn.id)
     (input_ctx : optimize_ctx) (an : analysis) : optimized =
   let static_indices = an.an_static_indices in
@@ -15067,147 +15349,9 @@ let%diagn2_sexp specialize_proc ?(blends_value_selects = false) ?(accum_prec = F
   (match llc with
   | Noop -> [%log "routine optimized to an empty schedule: every target virtualized (gh-611)"]
   | _ -> ());
-  (* The searchable decision dimensions (gh-555), read off the now-committed placements: cleanup has
-     committed the surviving virtual candidates, and the backend-compile finalization
-     ([default_to_most_local]) has not yet rewritten the cap provenances. *)
   let flip_candidates =
-    let plc = input_ctx.placements in
-    (* gh-ocannl-1777: equal-cost candidates are ordered by where the raw lowered code first touches
-       them ([program_position]), never by node id. *)
-    (* The world a read of a candidate is instantiated in, resolved once per node: both the pricer
-       and the refusal below read it (gh-ocannl-1093). *)
-    let worlds = Hashtbl.create (module Tnode) in
-    let world tn =
-      Hashtbl.find_or_add worlds tn ~default:(fun () ->
-          match Hashtbl.find input_ctx.computations tn with
-          | Some computations
-            when observable_replay_reads_local ~static_indices
-                   ~decide_where:(where_condition_decided static_indices)
-                   walked_placements input_ctx.computations tn computations ->
-              Error (`Store (Tn.provenance_to_string Tn.Observed_reader_reads_local))
-          | Some computations ->
-              computations_at_reads ~placements:walked_placements ~static_indices ~raw:an.an_llc tn
-                computations
-          | None ->
-              walked_computations ~ctx:input_ctx ~placements:walked_placements ~traced_store
-                ~reverse_node_map:an.an_reverse_node_map ~footprint_scoped ~static_indices
-                ~live_local ~raw:an.an_llc tn)
-    in
-    let price = memoized_recompute_price an ~pricer:!recompute_pricer ~static_indices ~world in
-    (* gh-ocannl-1093: the refusal the world already shows for a recompute reading — the walk's own
-       verdict refuses both (the node is captured the same way whichever reading serves its reads),
-       an unservable read site only the inlined one, which a footprint-scoped reading serves from
-       scratch instead. A [`Materialize] flip is never refused: it recomputes nothing. *)
-    let refusal tn (flip : reading) =
-      match (flip, world tn) with
-      | `Materialize, _ | _, Ok _ -> None
-      | (`Inline | `Footprint), Error (`Store code) | `Inline, Error (`Read code) -> Some code
-      | `Footprint, Error (`Read _) -> None
-    in
-    Hashtbl.fold traced_store ~init:[] ~f:(fun ~key:tn ~data:traced acc ->
-        let one_hot = traced.prefers_virtual_one_hot && not traced.has_non_one_hot_setter in
-        (* gh-ocannl-616: a node an earlier routine left virtual and this specialization
-           footprint-scoped has no assignment here, yet its footprint reading is a decision the
-           search may undo ([Context.decide_inline] restores ordinary inlining); its [`Materialize]
-           direction is not open (no routine writes the buffer). *)
-        let footprinted = Hashtbl.mem footprint_scoped tn in
-        if
-          ((not traced.has_assignment) && not footprinted)
-          || one_hot || traced.is_scalar_constexpr || not traced.read_by_other
-        then acc
-        else
-          (* gh-ocannl-616: the footprint form's standing for the node — chosen by this
-             specialization ([footprinted]) or open to it ([cells]: every read footprintable and the
-             scratch strictly smaller than the node, the payload the scratch cell count; a footprint
-             as large as the node is a materialization under another name, and offering it would
-             only crowd the surface's top-N budgets). A node whose footprint reading was retracted
-             at a read site is not offered the flip again. The payload is the footprint reading's
-             per-cell instantiation count, the basis the inlined reading's multiplicity is on. *)
-          let per_cell =
-            if
-              virtualize_settings.footprint_materialization
-              && not (Hash_set.mem footprint_retracted tn)
-            then
-              match (Lazy.force an.an_footprint) tn with
-              | Footprint_cells { cells; per_cell; _ } when cells < Tn.num_elems tn -> Some per_cell
-              | Footprint_cells _ | Not_footprintable _ -> None
-            else None
-          in
-          let flips =
-            (* The raw lineage entry (no intent fallback): only policy decisions are flippable. A
-               node whose virtuality is declared intent (e.g. Mixed_prec.Twin_virtual) would make
-               [Context.decide_materialized] a no-op and waste a search slot; reading the raw entry
-               also keeps tnode-level intent provenances from coincidentally matching the cap
-               provenances on the [`Inline] side. The default reading is decided HERE, where the
-               placement and the footprint decision are both in hand (gh-ocannl-1017). *)
-            match Tn.Placements.raw_entry plc tn with
-            | Some (Virtual, _) when not (Tn.known_virtual tn || Tn.known_constant tn) ->
-                (* A footprint-scoped node is virtual in the lineage; both of its neighbours in the
-                   lattice are open. *)
-                if footprinted then Some (`Footprint, [ `Materialize; `Inline ])
-                else Some (`Inline, [ `Materialize ])
-            | Some (Never_virtual, p) when is_cap_provenance p ->
-                Some
-                  ( `Materialize,
-                    if Option.is_some per_cell then [ `Inline; `Footprint ] else [ `Inline ] )
-            | _ -> None
-          in
-          match flips with
-          | None -> acc
-          | Some (fc_default, flips) -> (
-              (* A node no routine of this specialization writes (the inherited footprint-scoped
-                 one) has no [`Materialize] direction: nothing would write the buffer. Its default
-                 stays [`Footprint] all the same — the reading is a field, not an inference from
-                 which alternatives survive this filter (gh-ocannl-1017). *)
-              let flips =
-                if traced.has_assignment then flips
-                else List.filter flips ~f:(equal_reading `Inline)
-              in
-              let mult = max 1 ((Lazy.force an.an_read_multiplicity) tn) in
-              (* One recompute per node, whichever alternatives it prices. *)
-              let modeled = lazy (price tn) in
-              let alternative fa_flip =
-                (* The instantiations the flip's recompute reading performs, per read cell: the read
-                   multiplicity for an inlined reading, the sites' fiber cardinalities for a
-                   footprint-scoped one (gh-ocannl-616: one instantiation per scratch cell, so per
-                   distinct read cell the fiber of the site's map — 1 for an injective site — and
-                   only the instantiating side knows that count). *)
-                let instantiations =
-                  match fa_flip with
-                  | `Footprint -> Option.value per_cell ~default:mult
-                  | `Materialize when footprinted -> Option.value per_cell ~default:mult
-                  | `Materialize | `Inline -> mult
-                in
-                (* gh-ocannl-637: the modeled op count of one recompute, times the instantiations;
-                   the traced proxy (reduction extent × instantiations × transitive fan-in) where
-                   the model's count is not exact. *)
-                let modeled = Lazy.force modeled in
-                let fa_recompute_cost =
-                  match modeled with
-                  | Some flops -> flops * instantiations
-                  | None -> traced.inline_reduction_extent * instantiations * traced.inline_fanin
-                in
-                {
-                  fa_flip;
-                  fa_recompute_cost;
-                  fa_modeled = Option.is_some modeled;
-                  fa_refused = refusal tn fa_flip;
-                }
-              in
-              match
-                List.map flips ~f:alternative
-                |> List.stable_sort ~compare:(fun a b ->
-                    Int.compare b.fa_recompute_cost a.fa_recompute_cost)
-              with
-              | [] -> acc
-              | fc_alternatives -> { fc_tn = tn; fc_default; fc_alternatives } :: acc))
-    |> List.sort ~compare:(fun a b ->
-        (* Most expensive first by the node's most expensive alternative; equal costs in program
-           order. *)
-        let top fc = (List.hd_exn fc.fc_alternatives).fa_recompute_cost in
-        match Int.compare (top b) (top a) with
-        | 0 -> compare_program_order (Lazy.force program_position) a.fc_tn b.fc_tn
-        | c -> c)
+    compute_flip_candidates ~input_ctx ~an ~traced_store ~walked_placements ~footprint_scoped
+      ~footprint_retracted ~live_local ~program_position
   in
   let optimize_ctx = input_ctx in
   {
