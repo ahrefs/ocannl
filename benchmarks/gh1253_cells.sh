@@ -44,10 +44,13 @@
 #   rank_<site>_*      per site of SITES (default: the wgrad layer at b8 and b256, and the
 #                      gh-ocannl-1190 fp8 matmul), bench_rank_site: `time` tunes the site with seed
 #                      candidates only, every one timed (autotune_keep_fraction=1), rows into
-#                      OUT/rank_<site>.tsv; `fitted` and `ceilings` list model_explain's ranking
-#                      score of each candidate under the fitted rates and with both rates off (the
-#                      capacity and cache tier as fitted either way); benchmarks/gh1442_agreement.py
-#                      joins them into OUT/rank_<site>_agreement.txt.
+#                      OUT/rank_<site>.tsv; the main arm (`fitted` when at least one calibration
+#                      cell added a flag to the model -- including `model_cache_capacity=none` from
+#                      a calibrate sweep that succeeded without reaching DRAM -- and `shipped`
+#                      otherwise; caller-stated override flags do not count) and `ceilings` list
+#                      model_explain's ranking score of each candidate under the fitted rates and
+#                      with both rates off (the capacity and cache tier as fitted either way);
+#                      benchmarks/gh1442_agreement.py joins them into OUT/rank_<site>_agreement.txt.
 # FILL_CANDIDATES=T1,T2,... (gh-ocannl-2734) is the issue cell's fill-fit grid of saturating
 # thread counts (calibrate_issue_rate's --candidates; its default grid otherwise). A fill fit at the
 # grid's upper edge only bounds the saturation from below, so the issue cell refuses it (exit 4, no
@@ -56,7 +59,8 @@
 # (--admit-upper-edge). Both are refused in a mode that runs no issue cell.
 # A calibration cell whose tool rejects the arguments this driver passed (exit 64, EX_USAGE) stops
 # the driver: no requested fit exists. A crash (an uncaught exception's 2) is counted failed instead,
-# the later cells running under the shipped constants.
+# the later cells running under the shipped constants (and when no calibration cell added a flag,
+# the ranking arm is named `shipped` rather than `fitted`).
 # CAPACITY_ONLY=1 (gh-ocannl-1687) runs the bandwidth and calibrate cells alone and stops: the
 # DRAM rate and the cache capacity, and nothing else. It is the only mode BACKEND cc takes: cc's
 # advisory model_cache_capacity is that cell's fit, on the plain default pipeline, whose Grid
@@ -436,10 +440,17 @@ if [[ -n "${STAGED_IDLE_RATE:-}" ]]; then ilp_flag+=("--ocannl_model_staged_idle
 if [[ -n "${BARRIER_RATE:-}" ]]; then ilp_flag+=("--ocannl_model_barrier_rate=$BARRIER_RATE"); fi
 model=(${ilp_flag[@]+"${ilp_flag[@]}"})
 tiers=()
-fitted_arm=fitted
+# Start from the cautious `shipped` name and raise it to `fitted` only when a calibration cell
+# actually adds a flag to `model`: no calibration mode, future mode, or all-failed calibration can
+# inherit `fitted`, and caller-stated `ilp_flag` overrides do not count (gh-ocannl-2812,
+# gh-ocannl-2869).
+fitted_arm=shipped
+add_fitted_flag() {
+  model+=("$1")
+  fitted_arm=fitted
+}
 # The issue cell's fitted constants: the rate always, the launch fill's two when its fit held.
-# issue_fit_added says whether any reached `model` (none from a failed cell).
-issue_fit_added=false
+# A failed cell adds nothing (`fitted` reads only when `$last_ok`), leaving `fitted_arm` as it was.
 issue_flags() {
   local rate fill mp
   if [[ $last_rc -eq 4 ]]; then
@@ -451,35 +462,29 @@ issue_flags() {
   rate=$(fitted model_issue_rate "$out/issue.out")
   fill=$(fitted model_fill_threads "$out/issue.out")
   mp=$(fitted model_multiprocessors "$out/issue.out")
-  if [[ -n "$rate" ]]; then model+=("--ocannl_model_issue_rate=$rate"); fi
-  if [[ -n "$fill" ]]; then model+=("--ocannl_model_fill_threads=$fill"); fi
-  if [[ -n "$mp" ]]; then model+=("--ocannl_model_multiprocessors=$mp"); fi
-  if [[ -n "$rate$fill$mp" ]]; then issue_fit_added=true; fi
+  if [[ -n "$rate" ]]; then add_fitted_flag "--ocannl_model_issue_rate=$rate"; fi
+  if [[ -n "$fill" ]]; then add_fitted_flag "--ocannl_model_fill_threads=$fill"; fi
+  if [[ -n "$mp" ]]; then add_fitted_flag "--ocannl_model_multiprocessors=$mp"; fi
 }
 mp_flag=()
 if [[ -n "${MULTIPROCESSORS:-}" ]]; then mp_flag=("--multiprocessors=$MULTIPROCESSORS"); fi
 if [[ -n "$rows_dir" ]]; then
-  fitted_arm=shipped
+  : # EXPLAIN_ONLY runs no calibration or wgrad cells; fitted_arm stays `shipped`.
 elif [[ ${RANK_ONLY:-0} == 1 ]]; then
-  fitted_arm=shipped
   echo "   RANK_ONLY: agreement cells only, under the shipped constants"
   if [[ ${FIT_FILL:-0} == 1 ]]; then
     # The cap under fit reaches the calibration too: its fit refuses a cap its sweep cannot identify.
     cell issue "$issue" --repeats=10 ${mp_flag[@]+"${mp_flag[@]}"} ${issue_fit[@]+"${issue_fit[@]}"} \
       ${ilp_flag[@]+"${ilp_flag[@]}"}
     issue_flags
-    # A failed issue cell adds no flag (fitted reads only a cell that succeeded): its arm then runs
-    # the shipped constants, and a `fitted` label would mislabel that measurement (gh-ocannl-2812).
-    if $issue_fit_added; then fitted_arm=fitted; fi
     echo "   FIT_FILL: listing and pick cells under ${model[*]:-the shipped constants}"
   fi
 else
   cell bandwidth "$bandwidth" \
     "--ocannl_autotune_calibration_file=$out/calibration.tsv"
   stop_on_usage bandwidth
-  model=(${ilp_flag[@]+"${ilp_flag[@]}"})
   bw=$(fitted model_peak_memory_bandwidth "$out/bandwidth.out")
-  if [[ -n "$bw" ]]; then model+=("--ocannl_model_dram_bandwidth=$bw"); fi
+  if [[ -n "$bw" ]]; then add_fitted_flag "--ocannl_model_dram_bandwidth=$bw"; fi
   echo "   model flags after bandwidth: ${model[*]:-none}"
   calibrate_flags=(${model[@]+"${model[@]}"})
   if [[ $backend == cc ]]; then
@@ -495,15 +500,16 @@ else
   stop_on_usage calibrate
   capacity=$(fitted model_cache_capacity "$out/calibrate.out")
   if [[ -n "$capacity" ]]; then
-    model+=("--ocannl_model_cache_capacity=$capacity")
+    add_fitted_flag "--ocannl_model_cache_capacity=$capacity"
   elif $last_ok; then
     # The sweep never reached DRAM: the capacity is only known to exceed every swept working set,
     # which covers the wgrad cells' (the same contraction, at most the same extent). No DRAM tier is
-    # then the reading for them -- not the backend's advisory, which the sweep contradicts.
-    model+=("--ocannl_model_cache_capacity=none")
+    # then the reading for them -- not the backend's advisory, which the sweep contradicts. That is
+    # a reading of this device, so it counts as fitted.
+    add_fitted_flag "--ocannl_model_cache_capacity=none"
   fi
   cache_bw=$(fitted model_cache_bandwidth "$out/calibrate.out")
-  if [[ -n "$cache_bw" ]]; then model+=("--ocannl_model_cache_bandwidth=$cache_bw"); fi
+  if [[ -n "$cache_bw" ]]; then add_fitted_flag "--ocannl_model_cache_bandwidth=$cache_bw"; fi
   if [[ ${CAPACITY_ONLY:-0} == 1 ]]; then
     echo "gh1253_cells: CAPACITY_ONLY: fitted ${model[*]:-nothing}; $failed cell(s) failed"
     if [[ $failed -gt 0 ]]; then exit 1; fi

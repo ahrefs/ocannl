@@ -243,7 +243,7 @@ grid = [int(t) for t in next((f.split("=", 1)[1] for f in flags if f.startswith(
                              "16,1024,2048").split(",")]
 if max(grid) > 2**62 - 1:
     sys.exit(64)  # the tool's usage refusal: Int.of_string rejects a count past OCaml's max_int
-if os.environ.get("STUB_ISSUE") == "crash":
+if os.environ.get("STUB_ISSUE") == "crash" or "issue" in os.environ.get("STUB_CRASH", "").split(","):
     sys.exit(2)  # an uncaught exception under valid arguments (no device, a fallen-back sketch)
 fill = min((t for t in grid if t >= 3072), default=max(grid))
 print(f"# fill fit over 8 points: t = {fill} threads per multiprocessor")
@@ -256,7 +256,9 @@ print(f"model_issue_rate=1.000000e+12\nmodel_fill_threads={fill}\nmodel_multipro
 PY
 chmod +x "$issue_exe"
 # The bandwidth and calibrate cells' stand-ins: each fits a constant, or exits 64 (its usage refusal)
-# when STUB_USAGE names it, or 2 (an uncaught exception) when STUB_CRASH does.
+# when STUB_USAGE names it, or 2 (an uncaught exception) when STUB_CRASH (comma-separated cell names)
+# includes it. STUB_CALIBRATE=no-dram makes calibrate succeed without printing a capacity (a sweep
+# that never reached DRAM).
 for tool in bandwidth:calibrate_bandwidth:model_peak_memory_bandwidth=1.000000e+11 \
   calibrate:calibrate_cache_capacity:model_cache_capacity=4194304; do
   IFS=: read -r cell_name tool_exe fit_line <<<"$tool"
@@ -279,12 +281,28 @@ with open(os.environ["CALLS"], "a") as calls:
     print("$cell_name", *flags, file=calls)
 if os.environ.get("STUB_USAGE") == "$cell_name":
     sys.exit(64)
-if os.environ.get("STUB_CRASH") == "$cell_name":
+if "$cell_name" in os.environ.get("STUB_CRASH", "").split(","):
     sys.exit(2)
+if "$cell_name" == "calibrate" and os.environ.get("STUB_CALIBRATE") == "no-dram":
+    sys.exit(0)
 print("$fit_line")
 PY
   chmod +x "$tree/_build/default/tools/$tool_exe.exe"
 done
+wgrad_exe="$tree/_build/default/benchmarks/runners/ocannl/bench_wgrad.exe"
+cat >"$wgrad_exe" <<'PY'
+#!/usr/bin/env python3
+import json
+import sys
+
+for arg in sys.argv[1:]:
+    if arg.startswith("--ocannl_"):
+        key, value = arg.removeprefix("--ocannl_").split("=", 1)
+        print(json.dumps(dict(ocannl_config=1, key=key, value=value, source="commandline",
+                              layer="commandline", profile=None, origin=arg),
+                         separators=(",", ":")), file=sys.stderr)
+PY
+chmod +x "$wgrad_exe"
 
 sites='wgrad:1,32,32,32 outproj:1,16,32,2,4'
 drive() { # SUBJECT RUN [ENV=VALUE ...]
@@ -1462,7 +1480,7 @@ if harness_leg '12: an upper-edge fill fit stops the driver unless admitted; FIL
   crash_stop=$(mutant crash-stop '{ sub(/\[\[ \$last_rc -eq 64 \]\]/, "[[ $last_rc -eq 2 ]]") } { print }') || exit 2
   expect_rejected 'a crash read as an argument refusal' "$crash_stop" runs_on_after_crash 'stopping$'
   always_fitted=$(mutant always-fitted \
-    '{ sub(/if \$issue_fit_added; then fitted_arm=fitted; fi/, "fitted_arm=fitted") } { print }') ||
+    '{ sub(/^fitted_arm=shipped$/, "fitted_arm=fitted") } { print }') ||
     exit 2
   expect_rejected 'an arm named fitted after its issue cell failed' "$always_fitted" runs_on_after_crash \
     '^== cell rank_wgrad_1x32x32x32_fitted'
@@ -1508,5 +1526,57 @@ if harness_leg '13: a bandwidth or calibrate cell rejecting its arguments stops 
   no_handoff=$(mutant no-handoff '/^  cell calibrate / { sub(/ \$\{calibrate_flags.*$/, "") } { print }') || exit 2
   expect_rejected 'a calibrate cell launched without the fitted bandwidth' "$no_handoff" \
     hands_bandwidth_on '^gh1253_cells: CAPACITY_ONLY: fitted --ocannl_model_dram_bandwidth=1.000000e\+11'
+fi
+if harness_leg '14: full mode names its arm fitted only when a calibration cell fitted a constant'; then
+  full_mode=(COMPARE_AUTO_GATE=0 TIME_REPEATS=1 SITES=wgrad:1,32,32,32)
+  full_site=rank_wgrad_1x32x32x32
+  full_all_fail_shipped() { # SUBJECT RUN
+    drive "$1" "$2" "${full_mode[@]}" STUB_CRASH=bandwidth,calibrate,issue FILL_CHAINS=4 &&
+      [[ $got == 1 ]] && ! grep -qF 'stopping' "$TMP/runs/$2/stdout" &&
+      [[ -s "$TMP/runs/$2/out/${full_site}_shipped.err" ]] &&
+      grep -qF '"key":"model_fill_chains","value":"4"' "$TMP/runs/$2/out/${full_site}_shipped.err" &&
+      ! grep -qF '"key":"model_dram_bandwidth"' "$TMP/runs/$2/out/${full_site}_shipped.err" &&
+      ! grep -qF '"key":"model_cache_capacity"' "$TMP/runs/$2/out/${full_site}_shipped.err" &&
+      ! grep -qF '"key":"model_fill_threads"' "$TMP/runs/$2/out/${full_site}_shipped.err" &&
+      ! compgen -G "$TMP/runs/$2/out/rank_*_fitted.*" >/dev/null &&
+      grep -q '^shipped:' "$TMP/runs/$2/out/${full_site}_agreement.txt" &&
+      ! grep -q '^fitted:' "$TMP/runs/$2/out/${full_site}_agreement.txt"
+  }
+  full_one_fit_fitted() { # SUBJECT RUN
+    drive "$1" "$2" "${full_mode[@]}" STUB_CRASH=calibrate,issue &&
+      [[ $got == 1 ]] && ! grep -qF 'stopping' "$TMP/runs/$2/stdout" &&
+      [[ -s "$TMP/runs/$2/out/${full_site}_fitted.err" ]] &&
+      grep -qF '"key":"model_dram_bandwidth","value":"1.000000e+11"' "$TMP/runs/$2/out/${full_site}_fitted.err" &&
+      ! compgen -G "$TMP/runs/$2/out/rank_*_shipped.*" >/dev/null &&
+      grep -q '^fitted:' "$TMP/runs/$2/out/${full_site}_agreement.txt" &&
+      ! grep -q '^shipped:' "$TMP/runs/$2/out/${full_site}_agreement.txt"
+  }
+  full_no_dram_fitted() { # SUBJECT RUN
+    drive "$1" "$2" "${full_mode[@]}" STUB_CRASH=bandwidth,issue STUB_CALIBRATE=no-dram &&
+      [[ $got == 1 ]] && ! grep -qF 'stopping' "$TMP/runs/$2/stdout" &&
+      [[ -s "$TMP/runs/$2/out/${full_site}_fitted.err" ]] &&
+      grep -qF '"key":"model_cache_capacity","value":"none"' "$TMP/runs/$2/out/${full_site}_fitted.err" &&
+      ! compgen -G "$TMP/runs/$2/out/rank_*_shipped.*" >/dev/null &&
+      grep -q '^fitted:' "$TMP/runs/$2/out/${full_site}_agreement.txt" &&
+      ! grep -q '^shipped:' "$TMP/runs/$2/out/${full_site}_agreement.txt"
+  }
+  check 'full mode names its arm shipped when every calibration cell fails, even with caller-stated FILL_CHAINS' \
+    full_all_fail_shipped "$SRC" full-all-fail
+  check 'full mode keeps its arm fitted when one calibration fit survives' \
+    full_one_fit_fitted "$SRC" full-one-fit
+  check 'full mode counts calibrate model_cache_capacity=none (no DRAM reached) as fitted' \
+    full_no_dram_fitted "$SRC" full-no-dram
+  full_always_fitted=$(mutant full-always-fitted \
+    '{ sub(/^fitted_arm=shipped$/, "fitted_arm=fitted") } { print }') || exit 2
+  expect_rejected 'full-mode arm named fitted after every calibration cell failed' \
+    "$full_always_fitted" full_all_fail_shipped "^== cell ${full_site}_fitted"
+  ilp_counts_fitted=$(mutant ilp-counts-fitted \
+    '{ sub(/^fitted_arm=shipped$/, "fitted_arm=shipped; if [[ -n \"${ilp_flag[*]:-}\" ]]; then fitted_arm=fitted; fi") } { print }') || exit 2
+  expect_rejected 'caller-stated ilp_flag raises full-mode arm to fitted' \
+    "$ilp_counts_fitted" full_all_fail_shipped "^== cell ${full_site}_fitted"
+  no_dram_unfitted=$(mutant no-dram-unfitted \
+    '{ sub(/add_fitted_flag "--ocannl_model_cache_capacity=none"/, "model+=(\"--ocannl_model_cache_capacity=none\")") } { print }') || exit 2
+  expect_rejected 'calibrate no-DRAM reading leaves full-mode arm shipped' \
+    "$no_dram_unfitted" full_no_dram_fitted "^== cell ${full_site}_shipped"
 fi
 finish
