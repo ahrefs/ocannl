@@ -743,24 +743,9 @@ struct
     | Mod, _ -> func "fmod"
     (* Comparisons and logical connectives are spelled the same in CUDA and HIP C++ as in C, so they
        render through the shared default -- fp8 already bridged above. The constructors stay listed
-       to keep the match exhaustiveness-checked. That spelling is a C++ [bool], while the operator's
-       value is a 0 or 1 at [prec]; as the Metal backend does (gh-ocannl-2729), the [bool] is
-       converted to that type where an inlined operand would otherwise make an ambiguous call, which
-       nvrtc rejects (gh-ocannl-2808): [__hmax], [__hadd], ... are overloaded for both [__half] and
-       the bfloat16 type, and [fmax] for both [float] and [double]. Half and bfloat16 convert
-       through float rather than by a cast to the node's type, since HIP's constructors for those
-       types make C-style casts ambiguity-prone (see [convert_precision]). [fmaxf] / [fminf] have
-       one overload, and an integer operand reaches the [ocannl_max] / [ocannl_min] templates, so a
-       [bool] stays. *)
-    | ( ((Cmplt | Cmple | Cmpne | Cmpeq | Or | And) as op),
-        (Half_prec _ | Bfloat16_prec _ | Double_prec _) ) ->
-        let convert =
-          match prec with
-          | Half_prec _ -> "__float2half((float)"
-          | Bfloat16_prec _ -> "__float2bfloat16((float)"
-          | _ -> "((double)"
-        in
-        fun v1 v2 -> group (string convert ^^ C_syntax.default_binop_syntax prec op v1 v2 ^^ rparen)
+       to keep the match exhaustiveness-checked. Converting the resulting C++ [bool] to [prec] where
+       consumers are overloaded lives centrally in {!C_syntax.C_syntax} via {!truth_conversion}
+       below (gh-ocannl-2891). *)
     | ((Cmplt | Cmple | Cmpne | Cmpeq | Or | And) as op), _ -> C_syntax.default_binop_syntax prec op
     | ToPowOf, (Uint32_prec _ | Uint64_prec _) ->
         invalid_arg
@@ -789,6 +774,19 @@ struct
                       ^^ string "0ULL"))))
     | Satur01_gate, Uint32_prec _ -> sat01_compare "0u" "1u" ~zero:"0u"
     | Satur01_gate, Uint64_prec _ -> sat01_compare "0ULL" "1ULL" ~zero:"0ULL"
+
+  (* gh-ocannl-2808, gh-ocannl-2891: [__hmax], [__hadd], ... are overloaded for both [__half] and
+     the bfloat16 type, and [fmax] for both [float] and [double], so an inlined C++ [bool] operand
+     makes an ambiguous call or mis-resolves. Half and bfloat16 convert through [float] rather than
+     by a C-style cast to the node's type, since HIP's constructors for those types make C-style
+     casts ambiguity-prone (see [convert_precision]). [fmaxf] / [fminf] have one overload, fp8 is
+     already bridged through [fp8_from_float] in [binop_syntax], and integer operands reach the
+     [ocannl_max] / [ocannl_min] templates, so all other precisions keep the identity. *)
+  let truth_conversion = function
+    | Ops.Half_prec _ -> ("__float2half((float)", ")")
+    | Ops.Bfloat16_prec _ -> ("__float2bfloat16((float)", ")")
+    | Ops.Double_prec _ -> ("((double)", ")")
+    | _ -> ("", "")
 
   let rec unop_syntax prec v =
     let open PPrint in

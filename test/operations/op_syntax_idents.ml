@@ -29,10 +29,13 @@ let call_doc name args =
 let () =
   let custom_ternop = "dialect_ternop_ident" in
   let custom_binop = "dialect_binop_ident" in
+  let custom_truth = "dialect_truth_ident" in
   let custom_unop = "dialect_unop_ident" in
   let custom_vec_unop = "dialect_vec_unop_ident" in
   let custom_conv = "dialect_conv_ident" in
-  let custom_idents = [ custom_ternop; custom_binop; custom_unop; custom_vec_unop; custom_conv ] in
+  let custom_idents =
+    [ custom_ternop; custom_binop; custom_truth; custom_unop; custom_vec_unop; custom_conv ]
+  in
 
   let base_probe = probe_dialect (module Base_dialect) in
   p_none "fresh dialect identifiers are not reserved in Pure_C_config" custom_idents
@@ -51,6 +54,10 @@ let () =
       | Ops.Single_prec _, Ops.Max -> call_doc custom_binop [ v1; v2 ]
       | _ -> Base_dialect.binop_syntax prec op v1 v2
 
+    let truth_conversion = function
+      | Ops.Single_prec _ -> (custom_truth ^ "(", ")")
+      | prec -> Base_dialect.truth_conversion prec
+
     let unop_syntax prec op v =
       match (prec, op) with
       | Ops.Single_prec _, Ops.Exp -> call_doc custom_unop [ v ]
@@ -68,8 +75,8 @@ let () =
   end
   in
   let custom_probe = probe_dialect (module Custom_dialect) in
-  p_all "all five operator-table hooks contribute their identifiers to ident_blacklist"
-    custom_idents ~f:(is_reserved custom_probe);
+  p_all "all six operator-table hooks contribute their identifiers to ident_blacklist" custom_idents
+    ~f:(is_reserved custom_probe);
 
   let raises_expected ~check dialect =
     match probe_dialect dialect with _ -> false | exception exn -> check exn
@@ -132,6 +139,27 @@ let () =
           end
           in
           raises_expected ~check:(is_injected "binop-apply") (module D) && !passed_conditionality );
+      ( "truth_conversion",
+        fun () ->
+          let truth_ops_count =
+            List.count Ops.all_of_binop ~f:(fun op ->
+                Ops.equal_integer_valuation (Ops.binop_integer_valuation op) Ops.Truth)
+          in
+          let seen_conditionality = ref 0 in
+          let module D : Cs.C_syntax_config = struct
+            include Base_dialect
+
+            let truth_conversion = function
+              | Ops.Single_prec _ when !seen_conditionality >= truth_ops_count ->
+                  raise (Injected_renderer_bug "truth")
+              | Ops.Single_prec _ ->
+                  Int.incr seen_conditionality;
+                  ("", "")
+              | prec -> Base_dialect.truth_conversion prec
+          end
+          in
+          raises_expected ~check:(is_injected "truth") (module D)
+          && !seen_conditionality = truth_ops_count );
       ( "unop_syntax",
         fun () ->
           let module D : Cs.C_syntax_config = struct
@@ -184,17 +212,18 @@ let () =
           raises_expected ~check:(is_injected "convert-custom") (module D) );
     ]
   in
-  p_all ~min:7
+  p_all ~min:8
     "unexpected exceptions in every operator and conversion hook propagate instead of dropping \
      identifiers"
     raising_dialects ~f:(fun (_label, check_hook) -> check_hook ());
 
   let kept_ternop = "dialect_kept_ternop" in
   let kept_binop = "dialect_kept_binop" in
+  let kept_truth = "dialect_kept_truth" in
   let kept_unop = "dialect_kept_unop" in
   let kept_vec_unop = "dialect_kept_vec_unop" in
   let kept_conv = "dialect_kept_conv" in
-  let kept_idents = [ kept_ternop; kept_binop; kept_unop; kept_vec_unop; kept_conv ] in
+  let kept_idents = [ kept_ternop; kept_binop; kept_truth; kept_unop; kept_vec_unop; kept_conv ] in
   let module Refusing_dialect : Cs.C_syntax_config = struct
     include Base_dialect
 
@@ -210,6 +239,12 @@ let () =
       | Ops.Half_prec _, Ops.Max -> fun _ _ -> invalid_arg "unsupported binop apply"
       | Ops.Single_prec _, Ops.Max -> fun v1 v2 -> call_doc kept_binop [ v1; v2 ]
       | _ -> Base_dialect.binop_syntax prec op
+
+    let truth_conversion = function
+      | Ops.Double_prec _ -> invalid_arg "unsupported truth"
+      | Ops.Half_prec _ -> raise (Utils.User_error "unsupported truth")
+      | Ops.Single_prec _ -> (kept_truth ^ "(", ")")
+      | prec -> Base_dialect.truth_conversion prec
 
     let unop_syntax prec op v =
       match (prec, op) with

@@ -1737,16 +1737,8 @@ module Impl = struct
       | Min, _ -> math "fmin"
       (* Comparisons and logical connectives are spelled the same in MSL as in C, so they render
          through the shared default. The constructors stay listed to keep the match
-         exhaustiveness-checked. In MSL that spelling is a C++ [bool], while the operator's value is
-         a 0 or 1 at [prec]: at a float precision the [bool] is cast to it, since an inlined operand
-         of a builtin with only [float] and [half] overloads ([fmax], [fmin], ...) is otherwise an
-         ambiguous call (gh-ocannl-2729). An integer operand has no such ambiguity:
-         [ocannl_max]/[ocannl_min] are templates, and C's integer promotions apply. *)
-      | ( ((Cmpeq | Cmpne | Cmplt | Cmple | And | Or) as op),
-          (Ops.Half_prec _ | Ops.Bfloat16_prec _ | Ops.Single_prec _) ) ->
-          fun v1 v2 ->
-            group
-              (string ("(" ^ typ_of_prec prec ^ ")") ^^ C_syntax.default_binop_syntax prec op v1 v2)
+         exhaustiveness-checked. Converting the resulting C++ [bool] to [prec] at float precisions
+         lives centrally in {!C_syntax.C_syntax} via {!truth_conversion} below (gh-ocannl-2891). *)
       | ((Cmpeq | Cmpne | Cmplt | Cmple | And | Or) as op), _ ->
           C_syntax.default_binop_syntax prec op
       | Relu_gate, Ops.Half_prec _ ->
@@ -1798,6 +1790,17 @@ module Impl = struct
       | ((Threefry4x32_crypto | Threefry4x32_light | Uint4x32_to_prec_uniform_lane) as op), _ ->
           C_syntax.rng_binop_syntax ~backend:"Metal" ~call:func prec op
       | Arg1, _ | Arg2, _ -> invalid_arg "Metal C_syntax_config: Arg1/Arg2 not operators"
+
+    (* gh-ocannl-2729, gh-ocannl-2891: in MSL a comparison/logical expression is a C++ [bool], while
+       an inlined operand of a builtin with only [float] and [half] overloads ([fmax], [fmin], ...)
+       is otherwise an ambiguous call. Integer operands reach the [ocannl_max]/[ocannl_min]
+       templates and C's integer promotions; fp8 computes at single; double is unsupported and stays
+       the identity without calling [typ_of_prec]. Defined after Metal's [typ_of_prec] override so
+       it binds MSL type names rather than [Pure_C_config]'s. *)
+    let truth_conversion = function
+      | (Ops.Half_prec _ | Ops.Bfloat16_prec _ | Ops.Single_prec _) as prec ->
+          ("(" ^ typ_of_prec prec ^ ")", "")
+      | _ -> ("", "")
 
     let unop_syntax prec op =
       let func_doc fn v = group (string fn ^^ parens v) in

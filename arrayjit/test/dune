@@ -84,6 +84,7 @@
  (deps
   (alias runtest-env_spelling_gate)
   (alias runtest-test_cross_cse)
+  (alias runtest-test_cuda_like_config)
   (alias runtest-test_render_context)
   (alias runtest-test_stage_b_where_debug)))
 
@@ -520,6 +521,7 @@
   base
   pprint
   arrayjit.ir
+  arrayjit.ll_builders
   arrayjit.builtins_cuda
   arrayjit.builtins_hip
   arrayjit.verdict

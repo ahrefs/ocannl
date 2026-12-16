@@ -33,3 +33,9 @@ ordinary CUDA and HIP routine names stay unmangled: true
 CUDA f32 Satur01_gate keeps the default PTX target: true
 CUDA f16 Satur01_gate selects the half arithmetic target: true
 HIP sets barrier_loop_nounroll_pragma to #pragma nounroll; CUDA and Pure_C leave it None: true
+CUDA and HIP declare truth_conversion for half, bfloat16 and double only: true
+raw CUDA and HIP binop_syntax render plain comparisons at half, bfloat16, single and double: true
+C_syntax functor wraps truth ops in binop_expr at half, bfloat16 and double, not single: true
+C_syntax functor leaves CUDA single comparisons unconverted: true
+C_syntax functor wraps And/Or truth checks emitted by gate_entries: true
+C_syntax functor wraps truth ops emitted by debug_float under routine logging: true
