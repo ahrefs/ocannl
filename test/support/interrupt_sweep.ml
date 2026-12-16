@@ -30,6 +30,7 @@ type 'a t = {
   unreached : int;  (** Under [~points]: the runs that made no k-th allocation. *)
   uninterrupted : ('a, exn) Result.t;
       (** The run that made no k-th allocation; under [~points], the last run. *)
+  wall_seconds : float;
 }
 
 let frame_names callstack =
@@ -97,22 +98,45 @@ let run_point ?within ?(after = fun ~fired_at:_ -> true) ~k f =
   { fired = !fired; escaped; clean; outcome }
 
 let run ?within ?points ?(after = fun ~fired_at:_ -> true) f =
+  let t0 = Unix.gettimeofday () in
   let rec go k ~swallowed ~unclean ~unreached =
     let r = run_point ?within ~after ~k f in
     let swallowed = if r.fired && not r.escaped then swallowed + 1 else swallowed in
     let unclean = if r.fired && not r.clean then unclean + 1 else unclean in
     match points with
     | None when not r.fired ->
-        { points = k - 1; swallowed; unclean; unreached; uninterrupted = r.outcome }
+        {
+          points = k - 1;
+          swallowed;
+          unclean;
+          unreached;
+          uninterrupted = r.outcome;
+          wall_seconds = Unix.gettimeofday () -. t0;
+        }
     | None -> go (k + 1) ~swallowed ~unclean ~unreached
     | Some n ->
         let unreached = if r.fired then unreached else unreached + 1 in
-        if k >= n then { points = n; swallowed; unclean; unreached; uninterrupted = r.outcome }
+        if k >= n then
+          {
+            points = n;
+            swallowed;
+            unclean;
+            unreached;
+            uninterrupted = r.outcome;
+            wall_seconds = Unix.gettimeofday () -. t0;
+          }
         else go (k + 1) ~swallowed ~unclean ~unreached
   in
   match points with
   | Some n when n < 1 ->
-      { points = 0; swallowed = 0; unclean = 0; unreached = 0; uninterrupted = Result.try_with f }
+      {
+        points = 0;
+        swallowed = 0;
+        unclean = 0;
+        unreached = 0;
+        uninterrupted = Result.try_with f;
+        wall_seconds = Unix.gettimeofday () -. t0;
+      }
   | _ -> go 1 ~swallowed:0 ~unclean:0 ~unreached:0
 
 (* At least one allocation was swept, every one was reached, and at every one the [Break]
@@ -121,8 +145,10 @@ let escapes { points; swallowed; unreached; _ } = points > 0 && swallowed = 0 &&
 
 let report site r =
   Stdio.eprintf
-    "%s: %d swept allocations, %d swallowed, %d unclean, %d unreached (not part of the golden)\n%!"
-    site r.points r.swallowed r.unclean r.unreached
+    "%s: %d swept allocations, %d swallowed, %d unclean, %d unreached, %.2fs wall (not part of the \
+     golden)\n\
+     %!"
+    site r.points r.swallowed r.unclean r.unreached r.wall_seconds
 
 (* --- Fresh-process sweep driver (gh-ocannl-2850) ---
 
@@ -220,21 +246,37 @@ let temp_dir_env dir =
 
 let parse_flag = function "1" -> Some true | "0" -> Some false | _ -> None
 
-(* Run a fresh-process child once without sweeping (e.g., to populate a cache directory before a
-   cache-hit sweep). *)
-let warm_fresh ?(with_child_env = fun f -> f None) ?(extra_args = []) ~case () =
+(* Run a fresh-process child once without sweeping (e.g., to populate a cache directory or probe a
+   host capability). Fails closed: returns [true] only when the child exits 0 and reports
+   [branch_ok=1]. *)
+let warm_fresh ?(quiet = false) ?(with_child_env = fun f -> f None) ?(extra_args = []) ~case () =
   let res =
     with_child_env (fun env -> Fresh_process.run ?env (extra_args @ [ child_tag; case; "count" ]))
   in
-  let status, _, _ = res in
-  match status with Unix.WEXITED 0 -> () | _ -> Fresh_process.report ~label:(case ^ " (warm)") res
+  let status, stdout, _ = res in
+  let ok =
+    match (status, find_prefixed_line count_prefix stdout) with
+    | Unix.WEXITED 0, Some rest -> (
+        let kv = parse_kv rest in
+        match Option.bind (List.Assoc.find kv ~equal:String.equal "branch_ok") ~f:parse_flag with
+        | Some true -> true
+        | _ -> false)
+    | _ -> false
+  in
+  if (not ok) && not quiet then Fresh_process.report ~label:(case ^ " (warm)") res;
+  ok
 
-let run_fresh ?(with_child_env = fun f -> f None) ?(extra_args = []) ~case () =
+let run_fresh ?(with_child_env = fun f -> f None)
+    ?(with_child :
+       ((string array option -> Unix.process_status * string * string) ->
+       (Unix.process_status * string * string) * bool)
+       option) ?(extra_args = []) ~case () =
   let t0 = Unix.gettimeofday () in
   let spawn step =
-    with_child_env (fun env -> Fresh_process.run ?env (extra_args @ [ child_tag; case; step ]))
+    let exec env = Fresh_process.run ?env (extra_args @ [ child_tag; case; step ]) in
+    match with_child with Some run -> run exec | None -> (with_child_env exec, true)
   in
-  let count_res = spawn "count" in
+  let count_res, _ = spawn "count" in
   let status, stdout, _stderr = count_res in
   let parsed_count =
     match (status, find_prefixed_line count_prefix stdout) with
@@ -264,7 +306,7 @@ let run_fresh ?(with_child_env = fun f -> f None) ?(extra_args = []) ~case () =
         Fresh_process.report ~label:(case ^ " (count)") count_res;
       let swallowed = ref 0 and unclean = ref 0 and unreached = ref 0 in
       for k = 1 to points do
-        let step_res = spawn (Int.to_string k) in
+        let step_res, post_clean = spawn (Int.to_string k) in
         let status, stdout, _stderr = step_res in
         match (status, find_prefixed_line point_prefix stdout) with
         | Unix.WEXITED 0, Some rest -> (
@@ -280,7 +322,7 @@ let run_fresh ?(with_child_env = fun f -> f None) ?(extra_args = []) ~case () =
                   if not escaped then (
                     Int.incr swallowed;
                     Fresh_process.report ~label:(Printf.sprintf "%s (point %d)" case k) step_res);
-                  if not clean then (
+                  if not (clean && post_clean) then (
                     Int.incr unclean;
                     Fresh_process.report ~label:(Printf.sprintf "%s (unclean %d)" case k) step_res))
             | _ ->

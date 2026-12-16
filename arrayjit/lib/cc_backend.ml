@@ -2370,9 +2370,9 @@ let compile_source ~name ~part sources =
   let close_loaded () =
     match !loaded_lib with
     | None -> ()
-    | Some handle -> (
+    | Some handle ->
         loaded_lib := None;
-        try Dl.dlclose ~handle with Dl.DL_error _ -> ())
+        close_dl_handle_quietly handle
   in
   let cleanup () =
     List.iter !compilers ~f:reap_pending;
@@ -2385,7 +2385,10 @@ let compile_source ~name ~part sources =
       ~release:Stdlib.close_out_noerr
       (fun oc ->
         Stdlib.output_string oc data;
-        Stdlib.flush oc)
+        (* Checked close on the success path so a delayed write failure raises instead of handing a
+           truncated source to the compiler; [close_out_noerr] in [~release] is an idempotent no-op
+           once closed and closes the channel on unwind. *)
+        Stdlib.close_out oc)
   in
   let write unit_suffix source =
     let suffix = part ^ unit_suffix in
