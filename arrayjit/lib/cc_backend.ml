@@ -2133,6 +2133,15 @@ struct
     let opening, closing = Ops.c_convert_precision ~from:Ops.single ~to_:prec in
     PPrint.(string opening ^^ float_result ^^ string closing)
 
+  (* Software-encoded narrow floats store raw bits (and [half] does too where [_Float16] is
+     unavailable), so [-0.0] is non-zero as an integer bit pattern; decode before any C truth test
+     (gh-ocannl-2868). *)
+  let condition_decodes_to_single = function
+    | Ops.Half_prec _ | Ops.Bfloat16_prec _ | Ops.Fp8_prec _ -> true
+    | _ -> false
+
+  let base_ternop_syntax = ternop_syntax
+
   let ternop_syntax prec op v1 v2 v3 =
     match (prec, op) with
     (* gh-ocannl-516: at fp16 compute precision the FMA goes through the shared macro, so the scalar
@@ -2146,6 +2155,16 @@ struct
           ^^ string ","
           ^^ ifflat (space ^^ v3) (nest 2 (break 1 ^^ v3))
           ^^ string ")")
+    | (Ops.Bfloat16_prec _ | Ops.Half_prec _ | Ops.Fp8_prec _), Ops.Where ->
+        (* [C_syntax] decodes [v1] at the condition's own precision when needed, and [v2]/[v3]
+           already hold [prec]'s storage type, so select them directly without a float round-trip.
+           Cast the ternary back to [typ_of_prec prec] so C's integer promotions on [unsigned
+           short]/[unsigned char]/emulated [HALF_T] do not widen its type to [int]
+           (gh-ocannl-2868). *)
+        let open PPrint in
+        group
+          (parens
+             (string ("(" ^ typ_of_prec prec ^ ")") ^^ base_ternop_syntax Ops.single op v1 v2 v3))
     | _ -> (
         match prec with
         | Ops.Bfloat16_prec _ ->
@@ -2154,31 +2173,13 @@ struct
             let float_v1 = string "bfloat16_to_single(" ^^ v1 ^^ string ")" in
             let float_v2 = string "bfloat16_to_single(" ^^ v2 ^^ string ")" in
             let float_v3 = string "bfloat16_to_single(" ^^ v3 ^^ string ")" in
-            let op_prefix, op_infix1, op_infix2, op_suffix = Ops.ternop_c_syntax Ops.single op in
-            let float_result =
-              group
-                (string op_prefix ^^ float_v1 ^^ string op_infix1
-                ^^ ifflat (space ^^ float_v2) (nest 2 (break 1 ^^ float_v2))
-                ^^ string op_infix2
-                ^^ ifflat (space ^^ float_v3) (nest 2 (break 1 ^^ float_v3))
-                ^^ string op_suffix)
-            in
-            narrow_from_single prec float_result
+            narrow_from_single prec (base_ternop_syntax Ops.single op float_v1 float_v2 float_v3)
         | Ops.Half_prec _ ->
             (* For Half, perform operations in float precision on non-native systems *)
             let open PPrint in
             let float_v1 = string "HALF_TO_FP(" ^^ v1 ^^ string ")" in
             let float_v2 = string "HALF_TO_FP(" ^^ v2 ^^ string ")" in
             let float_v3 = string "HALF_TO_FP(" ^^ v3 ^^ string ")" in
-            let op_prefix, op_infix1, op_infix2, op_suffix = Ops.ternop_c_syntax Ops.single op in
-            let float_result =
-              group
-                (string op_prefix ^^ float_v1 ^^ string op_infix1
-                ^^ ifflat (space ^^ float_v2) (nest 2 (break 1 ^^ float_v2))
-                ^^ string op_infix2
-                ^^ ifflat (space ^^ float_v3) (nest 2 (break 1 ^^ float_v3))
-                ^^ string op_suffix)
-            in
             (* [FLOAT_TO_HALF], not [FP_TO_HALF]: the latter is the *identity* on a native
                [_Float16] target, which would leave the f32 result of a library call ([expf],
                [sqrtf], [fmaxf]) at f32 -- and C's usual arithmetic conversions then keep every
@@ -2188,32 +2189,17 @@ struct
                operators already compute in [_Float16], and unchanged on the emulated path, where
                both macros are [float_to_half_emulated]. Same reasoning at the two [FLOAT_TO_HALF]
                sites below. *)
-            string "FLOAT_TO_HALF(" ^^ float_result ^^ string ")"
+            string "FLOAT_TO_HALF("
+            ^^ base_ternop_syntax Ops.single op float_v1 float_v2 float_v3
+            ^^ string ")"
         | Ops.Fp8_prec _ ->
             (* For FP8, perform operations in float precision *)
             let open PPrint in
             let float_v1 = string "fp8_to_single(" ^^ v1 ^^ string ")" in
             let float_v2 = string "fp8_to_single(" ^^ v2 ^^ string ")" in
             let float_v3 = string "fp8_to_single(" ^^ v3 ^^ string ")" in
-            let op_prefix, op_infix1, op_infix2, op_suffix = Ops.ternop_c_syntax Ops.single op in
-            let float_result =
-              group
-                (string op_prefix ^^ float_v1 ^^ string op_infix1
-                ^^ ifflat (space ^^ float_v2) (nest 2 (break 1 ^^ float_v2))
-                ^^ string op_infix2
-                ^^ ifflat (space ^^ float_v3) (nest 2 (break 1 ^^ float_v3))
-                ^^ string op_suffix)
-            in
-            narrow_from_single prec float_result
-        | _ ->
-            let op_prefix, op_infix1, op_infix2, op_suffix = Ops.ternop_c_syntax prec op in
-            let open PPrint in
-            group
-              (string op_prefix ^^ v1 ^^ string op_infix1
-              ^^ ifflat (space ^^ v2) (nest 2 (break 1 ^^ v2))
-              ^^ string op_infix2
-              ^^ ifflat (space ^^ v3) (nest 2 (break 1 ^^ v3))
-              ^^ string op_suffix))
+            narrow_from_single prec (base_ternop_syntax Ops.single op float_v1 float_v2 float_v3)
+        | _ -> base_ternop_syntax prec op v1 v2 v3)
 
   let binop_syntax prec op v1 v2 =
     match op with
