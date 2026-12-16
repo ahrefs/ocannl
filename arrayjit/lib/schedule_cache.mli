@@ -655,6 +655,9 @@ val recording_cache_io : (unit -> 'a) -> 'a * cache_io list
     call with [key = None] performs no I/O and is not recorded. Recordings nest; with none active
     nothing is kept. If [f] raises, the recording is dropped and the exception propagates. *)
 
+val active_io_recorders_for_test : unit -> int
+(** How many {!recording_cache_io} scopes are currently attached. Exposed for tests. *)
+
 (** {2 Abandoned searches} *)
 
 type abandonment_entry = { version : int; source_digest : string; trajectory : trajectory }

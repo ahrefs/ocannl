@@ -1006,33 +1006,38 @@ type open_refusal = Missing_dir | Superseded_regime | Refused_open of string
    nothing, so repeating it is safe. *)
 let rec with_regime_lock ~mode dir f =
   let lock_file = regime_lock_file dir in
-  let fd =
-    match mode with
-    | Write -> Some (Unix.openfile lock_file [ Unix.O_CREAT; Unix.O_RDWR ] 0o666)
-    | Read -> (
-        match Unix.openfile lock_file [ Unix.O_RDONLY ] 0 with
-        | fd -> Some fd
-        | exception Unix.Unix_error (Unix.ENOENT, _, _) -> None)
+  let use_fd fd =
+    Resource_fault_injection.hit
+      ~artifact:(Cache_file { path = lock_file })
+      Schedule_cache_before_lock;
+    Unix.lockf fd (match mode with Read -> Unix.F_RLOCK | Write -> Unix.F_LOCK) 0;
+    f ()
   in
-  match fd with
-  | None ->
-      let result = f () in
-      if Stdlib.Sys.file_exists lock_file then with_regime_lock ~mode dir f else result
-  | Some fd ->
-      Stdlib.Fun.protect
-        ~finally:(fun () -> Unix.close fd)
-        (fun () ->
-          Resource_fault_injection.hit
-            ~artifact:(Cache_file { path = lock_file })
-            Schedule_cache_before_lock;
-          Unix.lockf fd (match mode with Read -> Unix.F_RLOCK | Write -> Unix.F_LOCK) 0;
-          f ())
+  (* [Utils.with_acquired], not [Stdlib.Fun.protect]: neither acquiring [fd] nor unwinding an
+     exception from [f] allocates before [Unix.close fd], so a [Sys.Break] there cannot leak the
+     descriptor (gh-ocannl-2850). *)
+  match mode with
+  | Write ->
+      Utils.with_acquired
+        ~acquire:(fun () -> Unix.openfile lock_file [ Unix.O_CREAT; Unix.O_RDWR ] 0o666)
+        ~release:Unix.close use_fd
+  | Read -> (
+      let opened = ref false in
+      match
+        Utils.with_acquired
+          ~acquire:(fun () ->
+            let fd = Unix.openfile lock_file [ Unix.O_RDONLY ] 0 in
+            opened := true;
+            fd)
+          ~release:Unix.close use_fd
+      with
+      | result -> result
+      | exception Unix.Unix_error (Unix.ENOENT, _, _) when not !opened ->
+          let result = f () in
+          if Stdlib.Sys.file_exists lock_file then with_regime_lock ~mode dir f else result)
 
 let with_cache_lock ~mode ~dir f =
-  Stdlib.Mutex.lock cache_open_mutex;
-  Stdlib.Fun.protect
-    ~finally:(fun () -> Stdlib.Mutex.unlock cache_open_mutex)
-    (fun () ->
+  Stdlib.Mutex.protect cache_open_mutex (fun () ->
       match with_regime_lock ~mode dir f with
       | result -> Ok result
       | exception Unix.Unix_error (error, fn, arg) -> Error (unix_refusal error fn arg)
@@ -1070,6 +1075,7 @@ let io_recorders_mutex = Stdlib.Mutex.create ()
    inside one must not leave every later cache operation of the process blocked on it. *)
 let with_recorders f = Stdlib.Mutex.protect io_recorders_mutex f
 let note_io io = with_recorders (fun () -> List.iter !io_recorders ~f:(fun q -> Queue.enqueue q io))
+let active_io_recorders_for_test () = with_recorders (fun () -> List.length !io_recorders)
 
 let recording_cache_io f =
   let q = Queue.create () in
@@ -1077,8 +1083,9 @@ let recording_cache_io f =
     with_recorders (fun () ->
         io_recorders := List.filter !io_recorders ~f:(fun q' -> not (phys_equal q q')))
   in
-  with_recorders (fun () -> io_recorders := q :: !io_recorders);
-  let result = Exn.protect ~f ~finally:detach in
+  let attach () = with_recorders (fun () -> io_recorders := q :: !io_recorders) in
+  let release () = Utils.finish_cleanup detach in
+  let result = Utils.with_acquired ~acquire:attach ~release f in
   (result, Queue.to_list q)
 
 (* The failures a cache read never absorbs: they are about the process, not the entry, and a miss
