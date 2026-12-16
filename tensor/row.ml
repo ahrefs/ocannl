@@ -2556,24 +2556,48 @@ let%track5_sexp rec apply_dim_constraint ~origin ~(source : source) ~(stage : st
               (extras, Unconstrained_dim)
           in
           match conv with
-          | Some { dilation; kernel = Dim { d = d_k; _ }; use_padding = false } ->
-              if d_k < 1 then raise @@ invalid_window_kernel_error ~window:dim ~kernel_size:d_k ();
-              let span = effective_kernel_span ~dilation ~kernel_size:d_k in
-              if d_min <= span then
-                match over with
-                | Dim { d; _ } when (stride * (d - 1)) + span < d_min ->
-                    raise
-                    @@ Shape_error
-                         ( "At_least_dim constraint failed, expected " ^ Int.to_string d_min,
-                           [ Dim_mismatch [ dim ] ] )
-                | Sym s when (stride * (sym_dim_extent_exn s - 1)) + span < d_min ->
-                    raise
-                    @@ Shape_error
-                         ( "At_least_dim constraint failed, expected " ^ Int.to_string d_min,
-                           [ Dim_mismatch [ dim ] ] )
-                | _ -> ([], Unconstrained_dim)
-              else propagate_to_over (1 + ((d_min - span + stride - 1) / stride))
-          | Some { use_padding = false; _ } -> ([], Unconstrained_dim)
+          | Some { dilation; kernel; use_padding = false } -> (
+              let known_kernel =
+                match kernel with
+                | Dim { d; _ } -> Some d
+                | Sym s -> Some (sym_dim_extent_exn s)
+                | Concat _ -> Option.map (concrete_extent kernel) ~f:(fun k -> k.d)
+                | Var _ | Affine _ -> None
+              in
+              match known_kernel with
+              | Some d_k ->
+                  if d_k < 1 then
+                    raise @@ invalid_window_kernel_error ~window:dim ~kernel_size:d_k ();
+                  let span = effective_kernel_span ~dilation ~kernel_size:d_k in
+                  if d_min <= span then
+                    match over with
+                    | Dim { d; _ } when (stride * (d - 1)) + span < d_min ->
+                        raise
+                        @@ Shape_error
+                             ( "At_least_dim constraint failed, expected " ^ Int.to_string d_min,
+                               [ Dim_mismatch [ dim ] ] )
+                    | Sym s when (stride * (sym_dim_extent_exn s - 1)) + span < d_min ->
+                        raise
+                        @@ Shape_error
+                             ( "At_least_dim constraint failed, expected " ^ Int.to_string d_min,
+                               [ Dim_mismatch [ dim ] ] )
+                    | _ -> ([], Unconstrained_dim)
+                  else propagate_to_over (1 + ((d_min - span + stride - 1) / stride))
+              | None ->
+                  (* Every valid window satisfies [span >= 1]; if a concrete [over] already meets
+                     [d_min] at [span = 1], the lower bound holds for every valid kernel. Otherwise
+                     defer while [kernel] has free variables so solving [kernel] re-checks it. *)
+                  let satisfied_for_any_valid_kernel =
+                    match over with
+                    | Dim { d; _ } -> d >= 1 && (stride * (d - 1)) + 1 >= d_min
+                    | Sym s ->
+                        let d = sym_dim_extent_exn s in
+                        d >= 1 && (stride * (d - 1)) + 1 >= d_min
+                    | Var _ | Affine _ | Concat _ -> false
+                  in
+                  if satisfied_for_any_valid_kernel || Set.is_empty (vars_of_dim kernel) then
+                    ([], Unconstrained_dim)
+                  else ([ Dim_constr { d = dim; constr; origin } ], Unconstrained_dim))
           | None | Some { use_padding = true; _ } ->
               let quotient = if d_min % stride = 0 then d_min / stride else (d_min / stride) + 1 in
               propagate_to_over quotient)

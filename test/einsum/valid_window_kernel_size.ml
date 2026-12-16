@@ -836,7 +836,36 @@ let () =
             | _ -> false)
         | Error _ -> false
       in
-      p "unconstrained open valid-window kernel still closes to 1_(bcast_if_1)" ok_open_bcast)
+      p "unconstrained open valid-window kernel still closes to 1_(bcast_if_1)" ok_open_bcast;
+
+      (* Retaining At_least_dim while a valid-window kernel is unresolved (Codex P2). *)
+      List.iter [ false; true ] ~f:(fun rev ->
+          let ord = if rev then "k-eq first" else "constr first" in
+          let k = Row.get_var ~name:"k" () in
+          let cs_fail = [ at_least (win ~kernel:(Var k) (dim 1)) 10; eq (Var k) (dim 1) ] in
+          let cs_fail = if rev then List.rev cs_fail else cs_fail in
+          p
+            (Printf.sprintf "At_least_dim 10 on 1<+k then k=1 (%s) refused" ord)
+            (is_refused
+               ~needles:[ "At_least_dim constraint failed, expected 10" ]
+               (run_all cs_fail));
+          let k = Row.get_var ~name:"k" () in
+          let cs_ok = [ at_least (win ~kernel:(Var k) (dim 1)) 10; eq (Var k) (dim 10) ] in
+          let cs_ok = if rev then List.rev cs_ok else cs_ok in
+          p
+            (Printf.sprintf "At_least_dim 10 on 1<+k then k=10 (%s) accepted" ord)
+            (Result.is_ok (run_all cs_ok));
+          let o = Row.get_var ~name:"o" () and k = Row.get_var ~name:"k" () in
+          let cs_prop =
+            if rev then [ eq (Var k) (dim 3); at_least (win ~kernel:(Var k) (Var o)) 10; closer o ]
+            else [ at_least (win ~kernel:(Var k) (Var o)) 10; eq (Var k) (dim 3); closer o ]
+          in
+          let ok_prop =
+            match run_all cs_prop with
+            | Ok env -> Option.equal Int.equal (Row.get_dim_val env o) (Some 8)
+            | Error _ -> false
+          in
+          p (Printf.sprintf "At_least_dim 10 on o<+k then k=3 (%s) closes o=8" ord) ok_prop))
 
 (* --- 6. Out-of-boundary control: plain non-window 0-extent axis stays accepted --- *)
 let () =

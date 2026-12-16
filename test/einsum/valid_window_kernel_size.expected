@@ -160,4 +160,10 @@ Dim_ineq (4<+k <= 1_bcast), k=k2, k2=-1 (solution first) refused: true
 reflexive Row_eq with concrete 0 kernel refused: true
 Shape_row with concrete 0 kernel refused: true
 unconstrained open valid-window kernel still closes to 1_(bcast_if_1): true
+At_least_dim 10 on 1<+k then k=1 (constr first) refused: true
+At_least_dim 10 on 1<+k then k=10 (constr first) accepted: true
+At_least_dim 10 on o<+k then k=3 (constr first) closes o=8: true
+At_least_dim 10 on 1<+k then k=1 (k-eq first) refused: true
+At_least_dim 10 on 1<+k then k=10 (k-eq first) accepted: true
+At_least_dim 10 on o<+k then k=3 (k-eq first) closes o=8: true
 plain a => a on [0] still solves to [0]: true
