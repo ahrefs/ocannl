@@ -4491,6 +4491,724 @@ let apply_tensorize ~i ~j ~k ~lane ~simd_width ~tile (opt : Low_level.optimized)
 let settled_on_device plc tn =
   match Tn.Placements.get plc tn with Some (Tn.On_device, _) -> true | _ -> false
 
+let refuse_fuse_epilogue msg = refuse ("Schedule.Fuse_epilogue: " ^ msg)
+
+(* A flattened site (a coalesced pair, gh-ocannl-1165) has no per-axis index for the tail's own
+   symbol of each axis, and its exact-radix cover would be judged per axis, against dims the
+   flattened component does not range over: the relocation declines it (v1), in these words,
+   wherever the site is first looked at. *)
+let refuse_fuse_epilogue_flattened () =
+  refuse_fuse_epilogue
+    "the store-back site's indices are flattened (Sub_axis): the relocated tail needs a per-axis \
+     index (v1)"
+
+(* --- Generic statement scanners for [Fuse_epilogue]. [writes_tn] does not descend into
+   [Local_scope] bodies, and neither do the plain-write sites (sites 2 and 3's [find_write]) nor the
+   statement-level layout that read it. They need not (gh-ocannl-2266): no tensor write sits in a
+   scope body here. Scope purity ({!Low_level.scope_purity_violation}, gh-ocannl-584) bans [Set],
+   [Zero_out], [Set_dynamic], [Set_from_vec] and [Tile_mma] in every scope body, and five gates keep
+   it from lowering to this op.
+
+   (1) [Low_level.optimize_proc] checks it on entry ([validate_scope_bodies]), after the rewrite
+   tier, which [Assignments.lower] runs ahead of [optimize].
+
+   (2) The optimizer's passes keep it. The inliner ([instantiate_computations]) builds a scope body
+   from the inlined node's computation: it drops that computation's [Set], [Zero_out] and
+   [Set_from_vec], and rewrites the node's own setters into [Set_local] of the scope's id. A
+   computation holding a [Tile_mma], [Set_dynamic], guard or staged code never becomes virtual
+   ([check_and_store_virtual]). CSE, rounding and [simplify_llc] rebuild or collapse bodies without
+   adding statements to them. [hoist_cross_statement_cse] moves bodies OUT of scopes, and checks
+   purity itself first.
+
+   (3) Between [optimize] and the schedule, [Backends.maybe_sink_zeros] only reorders top-level
+   [Zero_out]s.
+
+   (4) A schedule's entry program is checked for purity before its first op
+   ({!check_entry_scope_purity}, gh-ocannl-2314), and every earlier op of this schedule went through
+   {!apply_opt_op}'s scope-grammar gate, which refuses an op that leaves an impure body its input
+   did not hold (gh-ocannl-1467). That covers the scopes the ops mint themselves (a materializing
+   [Unroll] or [Partition]).
+
+   (5) [C_syntax.compile_proc] checks it again on exit.
+
+   The one input that skips the entry gate is an as-written routine: hand-built IR, compiled as
+   written. A schedule refuses its impure body at the schedule's own entry, before any op runs
+   ({!check_entry_scope_purity}, gh-ocannl-2314), so through {!apply_classified} or
+   {!schedule_legality} it no longer reaches this op. The op's probes do not enter either chain
+   ([fuse_epilogue_witness], {!probe_opt_op}, whose grammar check exempts a violation the program
+   already held), so the op still refuses an impure body itself, first (in [apply_fuse_epilogue]),
+   rather than missing its writes. In a chain, the entry check and {!scope_grammar_added} guarantee
+   purity at each op, even if the entry has a hardware loop in a scope ([schedule_op_scope_purity],
+   gh-ocannl-2417). A probe handed an as-written routine sees no entry gate, so this check still
+   protects the probe ([epilogue_fusion_scope_purity]). With it, [writes_tn] and [affine_relations]
+   agree on every tensor write; [target_writes] also counts an opaque [Staged_compilation] as a
+   possible write. Pinned by [test/operations/epilogue_fusion_scope_purity]. --- *)
+let rec writes_tn tn llc =
+  Option.exists (Low_level.direct_write llc) ~f:(Tn.equal tn)
+  || Low_level.exists_stmt_children ~stmt:(writes_tn tn) ~scalar:(Fn.const false) llc
+
+(* The accumulator's writes, from the one access inventory ([affine_relations]), with each write's
+   index map and loop ranges, which [check_enclosing_dependence] needs and the statement-level
+   [writes_tn] does not give. It would see writes inside scalar [Local_scope] bodies too, but the
+   purity check in [apply_fuse_epilogue] leaves none (gh-ocannl-2266). An opaque
+   [Staged_compilation] enumerates nothing, so it counts as a possible write. *)
+let target_writes ~target llc =
+  let accs, effects = Low_level.affine_relations llc in
+  ( List.filter accs ~f:(fun (a : Tn.t Affine.access) -> a.a_write && Tn.equal a.a_tn target),
+    List.exists effects ~f:(fun (e : Tn.t Affine.statement_effect) ->
+        match e.e_kind with Affine.Staged -> true | _ -> false) )
+
+let writes_target ~target llc =
+  writes_tn target llc
+  ||
+  let writes, staged = target_writes ~target llc in
+  staged || not (List.is_empty writes)
+
+type epilogue_tail = {
+  out : Tn.t;
+  syms : Indexing.symbol array;
+  idcs : Indexing.axis_index array;
+  llsc : Low_level.scalar_t;
+  debug : string;
+}
+
+(* Parse and vet the tail: a perfect Serial nest over [target]'s dims, leaf assigning [out] at the
+   identity tuple, elementwise, all reads of [target] at that same tuple, with no write hazard
+   against [red_stmt]. *)
+let parse_epilogue_tail ~target ~dims ~red_stmt (tail_stmt : Low_level.t) : epilogue_tail =
+  let open Low_level in
+  let rank = Array.length dims in
+  let rec parse_tail loops = function
+    | For_loop { index; from_ = 0; to_; axis = Serial; body; _ } -> (
+        match nonempty_stmts body with
+        | [ single ] -> parse_tail ((index, to_ + 1) :: loops) single
+        | _ ->
+            refuse_fuse_epilogue
+              "the epilogue tail must be a perfect nest with a single statement per level")
+    | Set { tn; idcs; llsc; debug } -> (List.rev loops, tn, idcs, llsc, debug)
+    | _ ->
+        refuse_fuse_epilogue
+          "the statement after the reduction is not an elementwise tail (expected a perfect Serial \
+           nest ending in a single assignment)"
+  in
+  let tail_loops, out, tail_idcs, tail_llsc, tail_debug = parse_tail [] tail_stmt in
+  if Tn.equal out target then refuse_fuse_epilogue "the tail assigns the reduction output itself";
+  let tail_syms = Array.of_list_map tail_loops ~f:fst in
+  let tail_extents = Array.of_list_map tail_loops ~f:snd in
+  if Array.length tail_syms <> rank then
+    refuse_fuse_epilogue "the tail nest's depth does not match the reduction output's rank";
+  if not (Array.equal ( = ) tail_extents dims) then
+    refuse_fuse_epilogue "the tail nest's extents do not match the reduction output's dims";
+  if not (Array.equal ( = ) (Lazy.force out.Tn.dims) dims) then
+    refuse_fuse_epilogue "the tail output's dims do not match the reduction output's dims";
+  Array.iteri tail_idcs ~f:(fun i idx ->
+      match idx with
+      | Indexing.Iterator s when Indexing.equal_symbol s tail_syms.(i) -> ()
+      | _ -> refuse_fuse_epilogue "the tail must assign its output at the identity index tuple");
+  let rec vet_scalar (saw_target, operands) = function
+    | Get (tn, g_idcs) ->
+        if Tn.equal tn target then (
+          if not (Array.equal Indexing.equal_axis_index g_idcs tail_idcs) then
+            refuse_fuse_epilogue
+              "every tail read of the reduction output must use the tail's own index tuple";
+          (true, operands))
+        else (saw_target, tn :: operands)
+    | Constant _ | Constant_bits _ | Embed_index _ -> (saw_target, operands)
+    | Binop (_, (a, _), (b, _)) -> vet_scalar (vet_scalar (saw_target, operands) a) b
+    | Unop (_, (a, _)) -> vet_scalar (saw_target, operands) a
+    | Ternop (_, (a, _), (b, _), (c, _)) ->
+        vet_scalar (vet_scalar (vet_scalar (saw_target, operands) a) b) c
+    | Local_scope _ | Get_local _ | Get_merge_buffer _ | Get_dynamic _ ->
+        refuse_fuse_epilogue
+          "the tail must be elementwise (no local scopes, dynamic or merge-buffer reads)"
+  in
+  let saw_target, operands = vet_scalar (false, []) tail_llsc in
+  if not saw_target then refuse_fuse_epilogue "the tail does not read the reduction output";
+  if code_mentions_tn ~merge_buffer:true out red_stmt then
+    refuse_fuse_epilogue "the reduction statement already mentions the tail output";
+  List.iter operands ~f:(fun tn ->
+      if writes_tn tn red_stmt then
+        refuse_fuse_epilogue
+          ("tail operand " ^ Tn.debug_name tn ^ " is written by the reduction statement"));
+  { out; syms = tail_syms; idcs = tail_idcs; llsc = tail_llsc; debug = tail_debug }
+
+(* The relocated tail: substitute each tail symbol by the store-back site's index for that axis.
+   Site indices never mention the (fresh, distinct) tail symbols, so per-symbol substitution
+   composes. *)
+let subst_tail (tail : epilogue_tail) ~(site_idcs : Indexing.axis_index array) : Low_level.t =
+  let stmt =
+    Low_level.Set { tn = tail.out; idcs = tail.idcs; llsc = tail.llsc; debug = tail.debug }
+  in
+  Array.foldi site_idcs ~init:stmt ~f:(fun ax stmt idx ->
+      match Indexing.terms_of_index idx with
+      | Indexing.Flattened -> refuse_fuse_epilogue_flattened ()
+      | Indexing.Terms (terms, offset) ->
+          map_code ~fidx:(subst_axis_index ~sym:tail.syms.(ax) ~by:{ terms; offset }) stmt
+      | Indexing.Concatenated -> refuse_fuse_epilogue "the store-back site's indices must be affine")
+
+(* Does [idcs], with symbols ranging over [env] extents (zero-based loops), cover [dims]'s index
+   space bijectively over all enclosing iterations? Per axis: offset 0 and the (coefficient, extent)
+   pairs form an exact mixed radix — so the relocated tail writes each output element exactly once.
+   A [guarded] axis (a pad-mask range guard on the store-back, gh-ocannl-485) may over-cover: the
+   exact radix then spans the padded extent and the guard trims it to the dimension, still visiting
+   each valid element exactly once; an unguarded axis must cover the dimension exactly. Across axes:
+   no loop symbol of extent > 1 may appear in more than one axis's decomposition (gh-ocannl-2834) —
+   at unguarded sites any such sharing yields strictly fewer iterations than the output has cells,
+   and the same rule is enforced conservatively at pad-masked sites. Extent-1 symbols are exempt
+   because they contribute a single iteration (value 0) and degenerate tile loops may share one
+   harmlessly. *)
+let covers_bijectively ~dims ?guarded ~env (idcs : Indexing.axis_index array) :
+    [ `Ok | `Per_axis | `Shared_symbol of Indexing.symbol * int ] =
+  let rank = Array.length dims in
+  let guarded = Option.value guarded ~default:(Array.create ~len:rank false) in
+  (* Every component is decomposed before any is judged, so a flattened one is refused as such
+     whichever axis the cover check would have failed on first. *)
+  let decomps =
+    Array.map idcs ~f:(fun idx ->
+        match Indexing.terms_of_index idx with
+        | Indexing.Flattened -> refuse_fuse_epilogue_flattened ()
+        | Indexing.Concatenated -> None
+        | Indexing.Terms (terms, offset) -> Some (terms, offset))
+  in
+  if Array.length idcs <> rank then `Per_axis
+  else
+    let resolved =
+      Array.mapi decomps ~f:(fun ax decomp ->
+          match decomp with
+          | None -> None
+          | Some (terms, offset) -> (
+              if offset <> 0 then None
+              else
+                let cses =
+                  Option.all
+                    (List.map terms ~f:(fun (c, s) ->
+                         if c <= 0 then None
+                         else
+                           Option.bind (List.Assoc.find env ~equal:Indexing.equal_symbol s)
+                             ~f:(fun e -> if e <= 0 then None else Some (c, s, e))))
+                in
+                match cses with
+                | None -> None
+                | Some cses ->
+                    let sorted =
+                      List.sort cses ~compare:(fun (c1, _, _) (c2, _, _) -> Int.compare c1 c2)
+                    in
+                    let rec radix expected = function
+                      | [] -> if guarded.(ax) then expected >= dims.(ax) else expected = dims.(ax)
+                      | (c, _, e) :: tl -> c = expected && radix (c * e) tl
+                    in
+                    if radix 1 sorted then Some cses else None))
+    in
+    match Option.all (Array.to_list resolved) with
+    | None -> `Per_axis
+    | Some axes ->
+        let rec check_disjoint seen = function
+          | [] -> `Ok
+          | cses :: rest -> (
+              let rec check_terms seen = function
+                | [] -> Ok seen
+                | (_, s, e) :: tl ->
+                    if e <= 1 then check_terms seen tl
+                    else if Set.mem seen s then Error (s, e)
+                    else check_terms (Set.add seen s) tl
+              in
+              match check_terms seen cses with
+              | Error (s, e) -> `Shared_symbol (s, e)
+              | Ok seen -> check_disjoint seen rest)
+        in
+        check_disjoint (Set.empty (module Indexing.Symbol)) axes
+
+let require_bijective_cover ~dims ~what ?guarded ~env idcs =
+  match covers_bijectively ~dims ?guarded ~env idcs with
+  | `Ok -> ()
+  | `Per_axis -> refuse_fuse_epilogue ("the " ^ what ^ " do not cover the output space bijectively")
+  | `Shared_symbol (s, e) ->
+      refuse_fuse_epilogue
+        ("the " ^ what ^ " do not cover the output space bijectively: symbol "
+       ^ Indexing.symbol_ident s ^ " (extent " ^ Int.to_string e ^ ") appears in more than one axis"
+        )
+
+(* gh-ocannl-1844: the dependence check over the site's enclosing loops. [encl] is the stack of
+   descended loops, innermost first, each with its inclusive bounds and its statement; [site_loops]
+   bound the site's own index symbols below that stack (the store-back's tile loops and lane, or the
+   whole-K tile's fresh symbols). The relocated tail reads the site's cells right after the
+   store-back; a write of the accumulator that runs after it would make the tail read a value the
+   final [target] no longer holds. One that follows in the same iteration of every enclosing loop is
+   textually later, which the written-again check refuses. Any other differs from the site in the
+   iteration of some enclosing loop of extent > 1 -- take the outermost -- and lies in its body: so
+   for each such loop [s], every write of [target] in its body (the site's own included) must be
+   proven never to touch a site cell at a different value of [s]. [Affine.pair_conflict] decides it
+   with [s] paired, every loop inside [s] iterated independently on each side, and the loops outside
+   [s] shared; only [Disjoint] or [Same_thread] passes. The proof is symmetric in iteration order,
+   so it holds under a parallel enclosing loop too. Sound acceptance, not an exact test: an
+   undecided write refuses. *)
+let check_enclosing_dependence ~target ~dims ~what ~encl ~site_loops
+    (site_idcs : Indexing.axis_index array) =
+  let find_range stack s =
+    List.find_map stack ~f:(fun (s', lo, hi, _) ->
+        if Indexing.equal_symbol s s' then Some (lo, hi) else None)
+  in
+  let site_range s =
+    match
+      List.find_map site_loops ~f:(fun (s', lo, hi) ->
+          if Indexing.equal_symbol s s' then Some (lo, hi) else None)
+    with
+    | Some _ as r -> r
+    | None -> find_range encl s
+  in
+  let right = Affine.view ~range:site_range ~dims site_idcs in
+  let rec go inner = function
+    | [] -> ()
+    | ((s, lo, hi, stmt) as here) :: outer ->
+        if hi > lo then (
+          let refuse_at why =
+            refuse_fuse_epilogue
+              ("the accumulator is written inside enclosing loop " ^ Indexing.symbol_ident s ^ " ("
+              ^ Int.to_string (hi - lo + 1)
+              ^ " iterations) " ^ why
+              ^ " -- a later iteration could overwrite cells the tail relocated to the " ^ what
+              ^ " already read")
+          in
+          let site_dup =
+            s
+            :: (List.map inner ~f:(fun (s', _, _, _) -> s')
+               @ List.map site_loops ~f:(fun (s', _, _) -> s'))
+          in
+          let writes, staged = target_writes ~target stmt in
+          if staged then refuse_at "by opaque staged code";
+          List.iter writes ~f:(fun (w : Tn.t Affine.access) ->
+              if w.a_whole then refuse_at "as a whole node (Zero_out)";
+              let left_range s' =
+                match Affine.Loop_chain.find w.a_loops s' with
+                | Some _ as r -> r
+                | None -> find_range outer s'
+              in
+              let left =
+                Affine.view ~range:left_range ?dyn_axis:w.a_dyn_axis
+                  ?vec:(if w.a_vec_last then Some (Affine.Run w.a_vec_len) else None)
+                  ~dims w.a_map
+              in
+              match
+                Affine.pair_conflict ~left_range ~right_range:site_range
+                  ~dup_left:(Affine.Loop_chain.mem w.a_loops)
+                  ~dup_right:(fun s' -> List.mem site_dup s' ~equal:Indexing.equal_symbol)
+                  ~pairs:[ (s, s) ]
+                  ~left ~right
+              with
+              | Affine.Disjoint | Affine.Same_thread -> ()
+              | Affine.Cross_thread witness ->
+                  refuse_at ("at cells its index does not separate from the site's: " ^ witness)));
+        go (here :: inner) outer
+  in
+  go [] encl
+
+let is_lane0_guard lane = function
+  | Low_level.Binop (Ops.Cmpeq, (Embed_index (Indexing.Iterator s), _), (Constant z, _))
+  | Binop (Ops.Cmpeq, (Constant z, _), (Embed_index (Indexing.Iterator s), _)) ->
+      Indexing.equal_symbol lane s && Float.equal z 0.
+  | _ -> false
+
+(* Which axis of a store-back a range guard trims: the pad masks compare the site's own index term
+   for one axis against that axis's unpadded dimension ([mask_cond] in
+   [contract_tensorized_accumulator] builds exactly this form). Guards in any other shape are not
+   understood and keep the fusion rejected. *)
+let guard_axis ~dims ~(st_idcs : Indexing.axis_index array) cond : int option =
+  Option.bind (range_guard_view cond) ~f:(fun (idx, bound) ->
+      Array.findi st_idcs ~f:(fun ax site_idx ->
+          Indexing.equal_axis_index idx site_idx && Float.equal bound (Float.of_int dims.(ax)))
+      |> Option.map ~f:fst)
+
+(* [env] holds every loop descended into, with its trip count, for the surplus-loop checks.
+   [shifted] lists the descended loops starting above 0 (a [Partition]'s later segments,
+   gh-ocannl-1733): [covers_bijectively]'s mixed radix assumes zero-based loops, so these are left
+   out of the env it judges the cover over. A site indexed by one covers only the segment's part of
+   the output and is refused; a site that does not mention it (the k-block loop of a k-split) is
+   judged as usual. *)
+let cover_env ~shifted env =
+  List.filter env ~f:(fun (s, _) -> not (List.mem shifted s ~equal:Indexing.equal_symbol))
+
+(* Identity is membership in the sets the contraction fills (gh-ocannl-1721): a pad-masked fragment,
+   shared or not, is in [masked_fragments], an unmasked one in [simdgroup_fragments]. Neither its
+   label (a display name a user tensor can share) nor [workgroup_shared] (which also holds staged
+   operand tiles) says that a node is a fragment. *)
+let is_epilogue_fragment ~target (opt : Low_level.optimized) frag =
+  (not (Tn.equal frag target))
+  && (Set.mem opt.simdgroup_fragments frag || Set.mem opt.masked_fragments frag)
+
+(* --- Site 1: the lane-0 fragment store-back marked by [contract_tensorized_accumulator]. The
+   epilogue becomes a sibling lane-0 statement re-iterating the store-back's tile loops (the same
+   symbols — sibling transfer nests already share them), so the marked three-part region keeps its
+   shape and the fragment recognizer renders the extra statement after the intrinsics. A pad-masked
+   store-back (gh-ocannl-485: the contraction's transfers [If] out-of-range slots of the padded
+   block away) is recognized through its guards, which are collected and re-imposed on the relocated
+   tail — the tail then writes exactly the valid cells the store-back writes. --- *)
+type fragment_storeback_site = {
+  lane : Indexing.symbol;
+  width : int;
+  loops : (Indexing.symbol * int) list;
+  guards : Low_level.scalar_t list;
+  st_idcs : Indexing.axis_index array;
+}
+
+let match_fragment_storeback ~target (opt : Low_level.optimized) :
+    Low_level.t -> fragment_storeback_site option = function
+  | Low_level.For_loop { index = lane; from_ = 0; to_; axis = Workgroup; body; _ } -> (
+      (* The lane-0 guard survives on real lane widths; on the CPU pipelines' width-1 lane the
+         simplifier folds the vacuous [if lane == 0], leaving the bare transfer nest. *)
+      let guarded =
+        match body with
+        | If { cond = cond, _; body } when is_lane0_guard lane cond -> Some body
+        | body when to_ = 0 -> Some body
+        | _ -> None
+      in
+      let rec descend loops guards = function
+        | Low_level.For_loop { index; from_ = 0; to_; axis = Serial; body; _ } ->
+            descend ((index, to_ + 1) :: loops) guards body
+        | If { cond = cond, _; body } -> descend loops (cond :: guards) body
+        | Set { tn; idcs; llsc = Get (frag, _); _ }
+          when Tn.equal tn target && is_epilogue_fragment ~target opt frag ->
+            Some (List.rev loops, List.rev guards, idcs)
+        | _ -> None
+      in
+      match Option.bind guarded ~f:(descend [] []) with
+      | Some (loops, guards, st_idcs) -> Some { lane; width = to_ + 1; loops; guards; st_idcs }
+      | None -> None)
+  | _ -> None
+
+(* --- Site 1b: the whole-K [Tile_mma] writing [target] directly (the unstaged tensorized pipelines,
+   gh-ocannl-521): there is no store-back statement — the intrinsic block itself completes
+   [target]'s m x n tile — so the epilogue becomes a sibling lane-0 nest over the tile at the
+   accumulator's base indices, exactly the shape site 1 appends after a fragment store-back. --- *)
+type wholek_tile_mma_site = {
+  lane : Indexing.symbol;
+  width : int;
+  d_base : Indexing.axis_index array;
+  m : int;
+  n : int;
+}
+
+let match_wholek_tile_mma ~target : Low_level.t -> wholek_tile_mma_site option = function
+  | Low_level.For_loop { index = lane; from_ = 0; to_; axis = Workgroup; body; _ } -> (
+      match body with
+      | Tile_mma { d = d, d_base; m; n; lane = l; _ }
+        when Tn.equal d target && Indexing.equal_symbol l lane ->
+          Some { lane; width = to_ + 1; d_base; m; n }
+      | _ -> None)
+  | _ -> None
+
+type epilogue_fragment_site =
+  | Fragment_storeback of fragment_storeback_site
+  | Wholek_tile_mma of wholek_tile_mma_site
+
+let recognize_epilogue_fragment_site ~target opt llc =
+  match match_fragment_storeback ~target opt llc with
+  | Some site -> Some (Fragment_storeback site)
+  | None -> Option.map (match_wholek_tile_mma ~target llc) ~f:(fun site -> Wholek_tile_mma site)
+
+let fuse_fragment_storeback ~target ~dims ~iprec ~tail ~shifted ~encl ~env
+    (site : fragment_storeback_site) site_stmt : Low_level.t =
+  let open Low_level in
+  let rank = Array.length dims in
+  let env' = site.loops @ env in
+  (* Exactly-once discipline: an enclosing loop that does not index the store-back re-executes the
+     site per iteration with partial accumulations — the relocated tail must not run there (Codex P1
+     on the gh-ocannl-493 re-land). Since [contract_tensorized_accumulator] contracts across the
+     whole qualifying chain (gh-ocannl-501), a surplus loop here means a hand-built schedule left
+     the store-back genuinely partial; the check stays as the safety net. *)
+  List.iter env' ~f:(fun (s, e) ->
+      if e > 1 && not (Array.exists site.st_idcs ~f:(Indexing.axis_index_mentions_symbol s)) then
+        refuse_fuse_epilogue
+          ("the fragment store-back executes once per iteration of enclosing loop "
+         ^ Indexing.symbol_ident s
+         ^ " which does not index it — the tail would read partial accumulations"));
+  let guarded = Array.create ~len:rank false in
+  List.iter site.guards ~f:(fun cond ->
+      match guard_axis ~dims ~st_idcs:site.st_idcs cond with
+      | Some ax -> guarded.(ax) <- true
+      | None ->
+          refuse_fuse_epilogue
+            "the fragment store-back carries a guard that is not a per-axis range mask of the \
+             output");
+  require_bijective_cover ~dims ~what:"fragment store-back tiles" ~guarded
+    ~env:(cover_env ~shifted env') site.st_idcs;
+  check_enclosing_dependence ~target ~dims ~what:"fragment store-back" ~encl
+    ~site_loops:
+      ((site.lane, 0, site.width - 1) :: List.map site.loops ~f:(fun (s, e) -> (s, 0, e - 1)))
+    site.st_idcs;
+  let tail_leaf =
+    (* Re-impose the store-back's own range guards: the relocated tail writes exactly the valid
+       cells the (padded) store-back writes. *)
+    List.fold site.guards ~init:(subst_tail tail ~site_idcs:site.st_idcs) ~f:(fun body cond ->
+        If { cond = (cond, iprec); body })
+  in
+  let body =
+    List.fold_right site.loops ~init:tail_leaf ~f:(fun (s, e) body ->
+        For_loop { index = s; from_ = 0; to_ = e - 1; body; axis = Serial })
+  in
+  Seq (site_stmt, lane0_loop ~iprec ~lane:site.lane ~width:site.width body)
+
+let fuse_wholek_tile_mma ~target ~dims ~iprec ~tail ~shifted ~encl ~env
+    (site : wholek_tile_mma_site) site_stmt : Low_level.t =
+  let open Low_level in
+  let rank = Array.length dims in
+  if Array.length site.d_base <> rank || rank < 2 then
+    refuse_fuse_epilogue "the whole-K Tile_mma accumulator's rank does not match the output";
+  (* Exactly-once discipline, as for the fragment store-back: a surplus enclosing loop would re-run
+     the intrinsic block (and hence the tail) per iteration. *)
+  List.iter env ~f:(fun (s, e) ->
+      if e > 1 && not (Array.exists site.d_base ~f:(Indexing.axis_index_mentions_symbol s)) then
+        refuse_fuse_epilogue
+          ("the Tile_mma block executes once per iteration of enclosing loop "
+         ^ Indexing.symbol_ident s
+         ^ " which does not index it — the tail would read partial accumulations"));
+  let add_tile_symbol idx s =
+    match add_symbol idx s with
+    | Some idx -> idx
+    | None ->
+        refuse_fuse_epilogue
+          "the accumulator's base indices must be affine (no Concat, no flattened Sub_axis)"
+  in
+  (* Validate before minting [fi]/[fj] into the outer symbol stream: a refusal on base affineness,
+     cover or enclosing dependence leaves the counter untouched (gh-ocannl-2834). Share the index
+     builder so the proved and emitted geometries cannot drift apart. *)
+  let mint_tile_site () =
+    let fi = Indexing.get_symbol () in
+    let fj = Indexing.get_symbol () in
+    let site_idcs = Array.copy site.d_base in
+    site_idcs.(rank - 2) <- add_tile_symbol site_idcs.(rank - 2) fi;
+    site_idcs.(rank - 1) <- add_tile_symbol site_idcs.(rank - 1) fj;
+    (fi, fj, site_idcs)
+  in
+  Indexing.discarding_symbols (fun () ->
+      let fi, fj, site_idcs = mint_tile_site () in
+      let env' = ((fi, site.m) :: (fj, site.n) :: env : (Indexing.symbol * int) list) in
+      require_bijective_cover ~dims ~what:"Tile_mma tiles" ~env:(cover_env ~shifted env') site_idcs;
+      check_enclosing_dependence ~target ~dims ~what:"Tile_mma block" ~encl
+        ~site_loops:[ (site.lane, 0, site.width - 1); (fi, 0, site.m - 1); (fj, 0, site.n - 1) ]
+        site_idcs);
+  let fi, fj, site_idcs = mint_tile_site () in
+  let body =
+    For_loop
+      {
+        index = fi;
+        from_ = 0;
+        to_ = site.m - 1;
+        axis = Serial;
+        body =
+          For_loop
+            {
+              index = fj;
+              from_ = 0;
+              to_ = site.n - 1;
+              axis = Serial;
+              body = subst_tail tail ~site_idcs;
+            };
+      }
+  in
+  Seq (site_stmt, lane0_loop ~iprec ~lane:site.lane ~width:site.width body)
+
+let rec fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted ~encl ~env ~fused llc :
+    Low_level.t * bool =
+  if fused then (
+    (* Exactly-once, past the site: the relocated tail reads every output cell right after the
+       site's store-back, so nothing that follows may write the accumulator again. A [Partition]ed
+       block loop puts that second write in a later segment where no enclosing loop of extent > 1
+       betrays it: a padded packed seed's k-block split with one full block (gh-ocannl-1670) leaves
+       both segments single-trip, and its first segment's store-back holds the first k block's
+       partial sum alone. *)
+    if writes_target ~target llc then
+      refuse_fuse_epilogue
+        "the accumulator is written again after the fragment store-back the tail would follow (a \
+         later segment of a partitioned loop) — the tail would read partial accumulations";
+    (llc, true))
+  else
+    match llc with
+    | Low_level.Seq (a, b) when writes_target ~target b ->
+        (* The last site: a site inside [a] would be written again by [b], which the check above
+           refuses, so only [b] is searched (gh-ocannl-1844: a batched k-split's last segment
+           follows its first under the batch loop). *)
+        let b', fused =
+          fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted ~encl ~env ~fused:false b
+        in
+        (Seq (a, b'), fused)
+    | Seq (a, b) ->
+        let a', fused =
+          fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted ~encl ~env ~fused:false a
+        in
+        let b', fused =
+          fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted ~encl ~env ~fused b
+        in
+        (Seq (a', b'), fused)
+    | For_loop fc -> (
+        match recognize_epilogue_fragment_site ~target opt llc with
+        | Some (Fragment_storeback site) ->
+            (fuse_fragment_storeback ~target ~dims ~iprec ~tail ~shifted ~encl ~env site llc, true)
+        | Some (Wholek_tile_mma site) ->
+            (fuse_wholek_tile_mma ~target ~dims ~iprec ~tail ~shifted ~encl ~env site llc, true)
+        | None -> (
+            match fc.axis with
+            | Workgroup | Workgroup_reduce -> (llc, false)
+            | _ when fc.from_ = 0 ->
+                let body, fused =
+                  fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted
+                    ~encl:((fc.index, fc.from_, fc.to_, llc) :: encl)
+                    ~env:((fc.index, fc.to_ + 1) :: env)
+                    ~fused:false fc.body
+                in
+                (For_loop { fc with body }, fused)
+            (* A Serial loop starting above 0 — a [Partition]'s later segment, the last writer of a
+               k-split (gh-ocannl-1733), batched or not (gh-ocannl-1844) — is judged too. An earlier
+               segment's write of a later iteration of an enclosing loop would follow the site
+               unseen by the textual written-again check: the dependence check over the enclosing
+               loops proves it never touches the site's cells. *)
+            | Serial when fc.from_ > 0 && fc.to_ >= fc.from_ ->
+                let body, fused =
+                  fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted:(fc.index :: shifted)
+                    ~encl:((fc.index, fc.from_, fc.to_, llc) :: encl)
+                    ~env:((fc.index, fc.to_ - fc.from_ + 1) :: env)
+                    ~fused:false fc.body
+                in
+                (For_loop { fc with body }, fused)
+            | _ -> (llc, false)))
+    | other -> (other, false)
+
+(* --- Sites 2 and 3: the unique plain [Set] writing [target] — the [Privatize] tile store-back (all
+   path loops appear in the write indices: fuse per-element after the store) or the direct
+   accumulation nest (the outermost path loop absent from the write indices is the serial reduction
+   loop: fuse right after it, re-binding the inner output loops). --- *)
+let rec find_plain_write ~target path guards llc :
+    (floop list * Low_level.scalar_t list * Indexing.axis_index array) option =
+  match llc with
+  | Low_level.Set { tn; idcs; _ } when Tn.equal tn target ->
+      Some (List.rev path, List.rev guards, idcs)
+  | (Set_dynamic { tn; _ } | Set_from_vec { tn; _ }) when Tn.equal tn target ->
+      refuse_fuse_epilogue "dynamic or vector writes of the reduction output are unsupported"
+  | Tile_mma { d = d, _; _ } when Tn.equal d target ->
+      refuse_fuse_epilogue
+        "the accumulator is a whole-K Tile_mma target; stage the reduction (split K) so it is \
+         contracted to a fragment first"
+  | Seq (a, b) -> (
+      match (find_plain_write ~target path guards a, find_plain_write ~target path guards b) with
+      | Some _, Some _ -> refuse_fuse_epilogue "multiple write sites of the reduction output"
+      | (Some _ as res), None | None, (Some _ as res) -> res
+      | None, None -> None)
+  | For_loop { index; from_; to_; body; axis } ->
+      find_plain_write ~target ({ index; from_; to_; body = Noop; axis } :: path) guards body
+  | If { cond = cond, _; body } -> (
+      if not (writes_tn target body) then None
+      else
+        match range_guard_view cond with
+        (* A pad mask (gh-ocannl-485, gh-ocannl-730: the padded GPU block-tiling pipeline's
+           [Privatize] store-back, gh-ocannl-1325) is a range guard judged per axis below, in
+           [guard_axis]'s form. *)
+        | Some _ -> find_plain_write ~target path (cond :: guards) body
+        | None -> refuse_fuse_epilogue "guarded writes of the reduction output are unsupported")
+  | _ -> None
+
+let fuse_at_plain_write ~target ~dims ~tail red_stmt : Low_level.t =
+  let open Low_level in
+  let rank = Array.length dims in
+  match find_plain_write ~target [] [] red_stmt with
+  | None -> refuse_fuse_epilogue ("no plain write site of " ^ Tn.debug_name target ^ " found")
+  | Some (path, guards, w_idcs) -> (
+      let needed s = Array.exists w_idcs ~f:(Indexing.axis_index_mentions_symbol s) in
+      let rec split_path above = function
+        | [] -> `Leaf (List.rev above)
+        | (fc : floop) :: below when needed fc.index ->
+            (* A [Workgroup] loop is a thread coordinate like [Grid] a block one: the tail relocates
+               per element after the thread's own store of that element, reading only what that
+               store wrote (gh-ocannl-1325: the GPU block-tiling pipeline's [Privatize] store-back
+               sits under its register split's [Workgroup] loops). *)
+            (match fc.axis with
+            | Serial | Grid | Workgroup -> ()
+            | _ ->
+                refuse_fuse_epilogue
+                  ("output loop " ^ Indexing.symbol_ident fc.index
+                 ^ " on the write path must be Serial, Grid or Workgroup"));
+            if fc.from_ <> 0 then refuse_fuse_epilogue "write-path loops must start at 0";
+            split_path (fc :: above) below
+        | (fc : floop) :: below ->
+            if not (equal_axis_type fc.axis Serial) then
+              refuse_fuse_epilogue
+                ("reduction loop " ^ Indexing.symbol_ident fc.index ^ " must be Serial");
+            `After (List.rev above, fc, below)
+      in
+      let env_of loops =
+        List.map loops ~f:(fun (fc : floop) -> (fc.index, fc.to_ - fc.from_ + 1))
+      in
+      match split_path [] path with
+      | `Leaf above ->
+          let guarded = Array.create ~len:rank false in
+          List.iter guards ~f:(fun cond ->
+              match guard_axis ~dims ~st_idcs:w_idcs cond with
+              | Some ax -> guarded.(ax) <- true
+              | None ->
+                  refuse_fuse_epilogue "guarded writes of the reduction output are unsupported");
+          (* The relocated tail lands inside the guards, beside the store it follows, so it writes
+             exactly the cells the store-back writes. *)
+          require_bijective_cover ~dims ~what:"store-back writes" ~guarded ~env:(env_of above)
+            w_idcs;
+          let epilogue = subst_tail tail ~site_idcs:w_idcs in
+          let rec at_leaf seen llc =
+            match llc with
+            | Set { tn; _ } when Tn.equal tn target && not seen -> (Seq (llc, epilogue), true)
+            | Seq (a, b) ->
+                let a', seen = at_leaf seen a in
+                let b', seen = at_leaf seen b in
+                (Seq (a', b'), seen)
+            | For_loop fc ->
+                let body, seen = at_leaf seen fc.body in
+                (For_loop { fc with body }, seen)
+            | If ({ body; _ } as i) ->
+                let body, seen = at_leaf seen body in
+                (If { i with body }, seen)
+            | other -> (other, seen)
+          in
+          let res, seen = at_leaf false red_stmt in
+          assert seen;
+          res
+      | `After (above, red_loop, below) ->
+          if not (List.is_empty guards) then
+            refuse_fuse_epilogue "guarded writes of the reduction output are unsupported";
+          let rebuild = List.filter below ~f:(fun (fc : floop) -> needed fc.index) in
+          List.iter rebuild ~f:(fun (fc : floop) ->
+              if not (equal_axis_type fc.axis Serial) then
+                refuse_fuse_epilogue
+                  ("inner output loop " ^ Indexing.symbol_ident fc.index
+                 ^ " below the reduction loop must be Serial");
+              if fc.from_ <> 0 then refuse_fuse_epilogue "write-path loops must start at 0");
+          let env = env_of above @ env_of rebuild in
+          require_bijective_cover ~dims ~what:"accumulation writes" ~env w_idcs;
+          let epilogue =
+            List.fold_right rebuild ~init:(subst_tail tail ~site_idcs:w_idcs)
+              ~f:(fun (fc : floop) body ->
+                For_loop { index = fc.index; from_ = 0; to_ = fc.to_; body; axis = Serial })
+          in
+          let rec after_loop seen llc =
+            match llc with
+            | For_loop fc
+              when Indexing.equal_symbol fc.index red_loop.index
+                   && writes_tn target fc.body && not seen ->
+                (Seq (For_loop fc, epilogue), true)
+            | Seq (a, b) ->
+                (* Visit [b] before [a] so the epilogue lands after the last sibling loop writing
+                   [target] when a duplicated binder (e.g. a materialized [Unroll]) leaves multiple
+                   copies, preserving the base right-to-left placement. *)
+                let b', seen = after_loop seen b in
+                let a', seen = after_loop seen a in
+                (Seq (a', b'), seen)
+            | For_loop fc ->
+                let body, seen = after_loop seen fc.body in
+                (For_loop { fc with body }, seen)
+            | If ({ body; _ } as i) ->
+                let body, seen = after_loop seen body in
+                (If { i with body }, seen)
+            | other -> (other, seen)
+          in
+          let res, seen = after_loop false red_stmt in
+          assert seen;
+          res)
+
 (** Epilogue fusion (gh-ocannl-486); contract in schedule.mli. Sites are tried in order: the lane-0
     fragment store-back synthesized by [contract_tensorized_accumulator] (site 1; the extended
     region stays structurally recognizable by [C_syntax.try_mma_fragment_scope], which renders the
@@ -4510,11 +5228,10 @@ let settled_on_device plc tn =
     observable; eliding it is a separate dead-store concern. *)
 let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.optimized =
   let open Low_level in
-  let fail msg = refuse ("Schedule.Fuse_epilogue: " ^ msg) in
   (* gh-ocannl-2266: the write inventory below is complete only over pure scope bodies (see the
      scanners' comment), so purity is checked first, before anything reads a write. *)
   Option.iter (scope_purity_violation opt.llc) ~f:(fun msg ->
-      fail
+      refuse_fuse_epilogue
         ("the routine holds an impure scope body (gh-ocannl-584), which this op's statement-level \
           scanners do not look inside: " ^ msg));
   (* Earlier ops in the same schedule leave constructed-then-folded guards ([Split] remainders,
@@ -4524,54 +5241,6 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
      schedule-minted affine forms against loop extents. *)
   let opt = { opt with llc = simplify_llc [] opt.llc } in
   let dims = Lazy.force target.Tn.dims in
-  let rank = Array.length dims in
-  let idx_mentions = Indexing.axis_index_mentions_symbol in
-  (* --- Generic statement scanners. [writes_tn] does not descend into [Local_scope] bodies, and
-     neither do the plain-write sites (sites 2 and 3's [find_write]) nor the statement-level layout
-     that read it. They need not (gh-ocannl-2266): no tensor write sits in a scope body here. Scope
-     purity ({!Low_level.scope_purity_violation}, gh-ocannl-584) bans [Set], [Zero_out],
-     [Set_dynamic], [Set_from_vec] and [Tile_mma] in every scope body, and five gates keep it from
-     lowering to this op.
-
-     (1) [Low_level.optimize_proc] checks it on entry ([validate_scope_bodies]), after the rewrite
-     tier, which [Assignments.lower] runs ahead of [optimize].
-
-     (2) The optimizer's passes keep it. The inliner ([instantiate_computations]) builds a scope
-     body from the inlined node's computation: it drops that computation's [Set], [Zero_out] and
-     [Set_from_vec], and rewrites the node's own setters into [Set_local] of the scope's id. A
-     computation holding a [Tile_mma], [Set_dynamic], guard or staged code never becomes virtual
-     ([check_and_store_virtual]). CSE, rounding and [simplify_llc] rebuild or collapse bodies
-     without adding statements to them. [hoist_cross_statement_cse] moves bodies OUT of scopes, and
-     checks purity itself first.
-
-     (3) Between [optimize] and the schedule, [Backends.maybe_sink_zeros] only reorders top-level
-     [Zero_out]s.
-
-     (4) A schedule's entry program is checked for purity before its first op
-     ({!check_entry_scope_purity}, gh-ocannl-2314), and every earlier op of this schedule went
-     through {!apply_opt_op}'s scope-grammar gate, which refuses an op that leaves an impure body
-     its input did not hold (gh-ocannl-1467). That covers the scopes the ops mint themselves (a
-     materializing [Unroll] or [Partition]).
-
-     (5) [C_syntax.compile_proc] checks it again on exit.
-
-     The one input that skips the entry gate is an as-written routine: hand-built IR, compiled as
-     written. A schedule refuses its impure body at the schedule's own entry, before any op runs
-     ({!check_entry_scope_purity}, gh-ocannl-2314), so through {!apply_classified} or
-     {!schedule_legality} it no longer reaches this op. The op's probes do not enter either chain
-     ([fuse_epilogue_witness], {!probe_opt_op}, whose grammar check exempts a violation the program
-     already held), so the op still refuses an impure body itself, first (above), rather than
-     missing its writes. In a chain, the entry check and {!scope_grammar_added} guarantee purity at
-     each op, even if the entry has a hardware loop in a scope ([schedule_op_scope_purity],
-     gh-ocannl-2417). A probe handed an as-written routine sees no entry gate, so this check still
-     protects the probe ([epilogue_fusion_scope_purity]). With it, [writes_tn] and
-     [affine_relations] agree on every tensor write; [target_writes] also counts an opaque
-     [Staged_compilation] as a possible write. Pinned by
-     [test/operations/epilogue_fusion_scope_purity]. --- *)
-  let rec writes_tn tn llc =
-    Option.exists (direct_write llc) ~f:(Tn.equal tn)
-    || exists_stmt_children ~stmt:(writes_tn tn) ~scalar:(Fn.const false) llc
-  in
   (* --- Statement-level layout: the last top-level statement writing [target] (the reduction), the
      tail immediately after it. --- *)
   let stmts = flat_lines [ opt.llc ] in
@@ -4581,629 +5250,35 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
   in
   let r =
     match List.last writer_idcs with
-    | None -> fail (Tn.debug_name target ^ " is never written in this routine")
+    | None -> refuse_fuse_epilogue (Tn.debug_name target ^ " is never written in this routine")
     | Some r -> r
   in
   let red_stmt = List.nth_exn stmts r in
   (match red_stmt with
-  | Zero_out _ -> fail ("the last write of " ^ Tn.debug_name target ^ " is a whole-node Zero_out")
+  | Zero_out _ ->
+      refuse_fuse_epilogue
+        ("the last write of " ^ Tn.debug_name target ^ " is a whole-node Zero_out")
   | _ -> ());
   let t_idx =
     match List.findi stmts ~f:(fun i s -> i > r && is_real s) with
     | Some (i, _) -> i
-    | None -> fail ("no statement follows the reduction over " ^ Tn.debug_name target)
+    | None ->
+        refuse_fuse_epilogue ("no statement follows the reduction over " ^ Tn.debug_name target)
   in
   let tail_stmt = List.nth_exn stmts t_idx in
   List.iteri stmts ~f:(fun i s ->
       (* Fusion also counts merge-buffer reads, which name the node but access a separate buffer. *)
       if i > t_idx && code_mentions_tn ~merge_buffer:true target s then
-        fail
+        refuse_fuse_epilogue
           ("the tail is not the sole consumer: a later statement mentions " ^ Tn.debug_name target));
-  (* --- Parse and vet the tail: a perfect Serial nest over [target]'s dims, leaf assigning [out] at
-     the identity tuple, elementwise, all reads of [target] at that same tuple. --- *)
-  let rec parse_tail loops = function
-    | For_loop { index; from_ = 0; to_; axis = Serial; body; _ } -> (
-        match nonempty_stmts body with
-        | [ single ] -> parse_tail ((index, to_ + 1) :: loops) single
-        | _ -> fail "the epilogue tail must be a perfect nest with a single statement per level")
-    | Set { tn; idcs; llsc; debug } -> (List.rev loops, tn, idcs, llsc, debug)
-    | _ ->
-        fail
-          "the statement after the reduction is not an elementwise tail (expected a perfect Serial \
-           nest ending in a single assignment)"
-  in
-  let tail_loops, out, tail_idcs, tail_llsc, tail_debug = parse_tail [] tail_stmt in
-  if Tn.equal out target then fail "the tail assigns the reduction output itself";
-  let tail_syms = Array.of_list_map tail_loops ~f:fst in
-  let tail_extents = Array.of_list_map tail_loops ~f:snd in
-  if Array.length tail_syms <> rank then
-    fail "the tail nest's depth does not match the reduction output's rank";
-  if not (Array.equal ( = ) tail_extents dims) then
-    fail "the tail nest's extents do not match the reduction output's dims";
-  if not (Array.equal ( = ) (Lazy.force out.Tn.dims) dims) then
-    fail "the tail output's dims do not match the reduction output's dims";
-  Array.iteri tail_idcs ~f:(fun i idx ->
-      match idx with
-      | Indexing.Iterator s when Indexing.equal_symbol s tail_syms.(i) -> ()
-      | _ -> fail "the tail must assign its output at the identity index tuple");
-  let saw_target = ref false in
-  let operands = ref [] in
-  let rec vet_scalar = function
-    | Get (tn, g_idcs) ->
-        if Tn.equal tn target then (
-          if not (Array.equal Indexing.equal_axis_index g_idcs tail_idcs) then
-            fail "every tail read of the reduction output must use the tail's own index tuple";
-          saw_target := true)
-        else operands := tn :: !operands
-    | Constant _ | Constant_bits _ | Embed_index _ -> ()
-    | Binop (_, (a, _), (b, _)) ->
-        vet_scalar a;
-        vet_scalar b
-    | Unop (_, (a, _)) -> vet_scalar a
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        vet_scalar a;
-        vet_scalar b;
-        vet_scalar c
-    | Local_scope _ | Get_local _ | Get_merge_buffer _ | Get_dynamic _ ->
-        fail "the tail must be elementwise (no local scopes, dynamic or merge-buffer reads)"
-  in
-  vet_scalar tail_llsc;
-  if not !saw_target then fail "the tail does not read the reduction output";
-  if code_mentions_tn ~merge_buffer:true out red_stmt then
-    fail "the reduction statement already mentions the tail output";
-  List.iter !operands ~f:(fun tn ->
-      if writes_tn tn red_stmt then
-        fail ("tail operand " ^ Tn.debug_name tn ^ " is written by the reduction statement"));
-  (* --- The relocated tail: substitute each tail symbol by the store-back site's index for that
-     axis. Site indices never mention the (fresh, distinct) tail symbols, so per-symbol substitution
-     composes. --- *)
-  (* A flattened site (a coalesced pair, gh-ocannl-1165) has no per-axis index for the tail's own
-     symbol of each axis, and its exact-radix cover would be judged per axis, against dims the
-     flattened component does not range over: the relocation declines it (v1), in these words,
-     wherever the site is first looked at. *)
-  let fail_flattened () =
-    fail
-      "the store-back site's indices are flattened (Sub_axis): the relocated tail needs a per-axis \
-       index (v1)"
-  in
-  let subst_tail ~(site_idcs : Indexing.axis_index array) : Low_level.t =
-    let stmt = Set { tn = out; idcs = tail_idcs; llsc = tail_llsc; debug = tail_debug } in
-    Array.foldi site_idcs ~init:stmt ~f:(fun ax stmt idx ->
-        match Indexing.terms_of_index idx with
-        | Indexing.Flattened -> fail_flattened ()
-        | Indexing.Terms (terms, offset) ->
-            map_code ~fidx:(subst_axis_index ~sym:tail_syms.(ax) ~by:{ terms; offset }) stmt
-        | Indexing.Concatenated -> fail "the store-back site's indices must be affine")
-  in
-  (* Does [idcs], with symbols ranging over [env] extents (zero-based loops), cover [target]'s index
-     space bijectively over all enclosing iterations? Per axis: offset 0 and the (coefficient,
-     extent) pairs form an exact mixed radix — so the relocated tail writes each output element
-     exactly once. A [guarded] axis (a pad-mask range guard on the store-back, gh-ocannl-485) may
-     over-cover: the exact radix then spans the padded extent and the guard trims it to the
-     dimension, still visiting each valid element exactly once; an unguarded axis must cover the
-     dimension exactly. Across axes: no loop symbol of extent > 1 may appear in more than one axis's
-     decomposition (gh-ocannl-2834) — at unguarded sites any such sharing yields strictly fewer
-     iterations than [target] has cells, and the same rule is enforced conservatively at pad-masked
-     sites. Extent-1 symbols are exempt because they contribute a single iteration (value 0) and
-     degenerate tile loops may share one harmlessly. *)
-  let covers_bijectively ?guarded ~env (idcs : Indexing.axis_index array) :
-      [ `Ok | `Per_axis | `Shared_symbol of Indexing.symbol * int ] =
-    let guarded = Option.value guarded ~default:(Array.create ~len:rank false) in
-    (* Every component is decomposed before any is judged, so a flattened one is refused as such
-       whichever axis the cover check would have failed on first. *)
-    let decomps =
-      Array.map idcs ~f:(fun idx ->
-          match Indexing.terms_of_index idx with
-          | Indexing.Flattened -> fail_flattened ()
-          | Indexing.Concatenated -> None
-          | Indexing.Terms (terms, offset) -> Some (terms, offset))
-    in
-    if Array.length idcs <> rank then `Per_axis
-    else
-      let resolved =
-        Array.mapi decomps ~f:(fun ax decomp ->
-            match decomp with
-            | None -> None
-            | Some (terms, offset) -> (
-                if offset <> 0 then None
-                else
-                  let cses =
-                    Option.all
-                      (List.map terms ~f:(fun (c, s) ->
-                           if c <= 0 then None
-                           else
-                             Option.bind (List.Assoc.find env ~equal:Indexing.equal_symbol s)
-                               ~f:(fun e -> if e <= 0 then None else Some (c, s, e))))
-                  in
-                  match cses with
-                  | None -> None
-                  | Some cses ->
-                      let sorted =
-                        List.sort cses ~compare:(fun (c1, _, _) (c2, _, _) -> Int.compare c1 c2)
-                      in
-                      let rec radix expected = function
-                        | [] -> if guarded.(ax) then expected >= dims.(ax) else expected = dims.(ax)
-                        | (c, _, e) :: tl -> c = expected && radix (c * e) tl
-                      in
-                      if radix 1 sorted then Some cses else None))
-      in
-      match Option.all (Array.to_list resolved) with
-      | None -> `Per_axis
-      | Some axes ->
-          let rec check_disjoint seen = function
-            | [] -> `Ok
-            | cses :: rest -> (
-                let rec check_terms seen = function
-                  | [] -> Ok seen
-                  | (_, s, e) :: tl ->
-                      if e <= 1 then check_terms seen tl
-                      else if Set.mem seen s then Error (s, e)
-                      else check_terms (Set.add seen s) tl
-                in
-                match check_terms seen cses with
-                | Error (s, e) -> `Shared_symbol (s, e)
-                | Ok seen -> check_disjoint seen rest)
-          in
-          check_disjoint (Set.empty (module Indexing.Symbol)) axes
-  in
-  let require_bijective_cover ~what ?guarded ~env idcs =
-    match covers_bijectively ?guarded ~env idcs with
-    | `Ok -> ()
-    | `Per_axis -> fail ("the " ^ what ^ " do not cover the output space bijectively")
-    | `Shared_symbol (s, e) ->
-        fail
-          ("the " ^ what ^ " do not cover the output space bijectively: symbol "
-         ^ Indexing.symbol_ident s ^ " (extent " ^ Int.to_string e
-         ^ ") appears in more than one axis")
-  in
+  let tail = parse_epilogue_tail ~target ~dims ~red_stmt tail_stmt in
   let iprec = Ops.index_prec () in
-  let is_lane0_guard lane = function
-    | Binop (Ops.Cmpeq, (Embed_index (Indexing.Iterator s), _), (Constant z, _))
-    | Binop (Ops.Cmpeq, (Constant z, _), (Embed_index (Indexing.Iterator s), _)) ->
-        Indexing.equal_symbol lane s && Float.equal z 0.
-    | _ -> false
+  let red_stmt', fused_at_fragment =
+    fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted:[] ~encl:[] ~env:[] ~fused:false
+      red_stmt
   in
-  (* --- Site 1: the lane-0 fragment store-back marked by [contract_tensorized_accumulator]. The
-     epilogue becomes a sibling lane-0 statement re-iterating the store-back's tile loops (the same
-     symbols — sibling transfer nests already share them), so the marked three-part region keeps its
-     shape and the fragment recognizer renders the extra statement after the intrinsics. A
-     pad-masked store-back (gh-ocannl-485: the contraction's transfers [If] out-of-range slots of
-     the padded block away) is recognized through its guards, which are collected and re-imposed on
-     the relocated tail — the tail then writes exactly the valid cells the store-back writes. --- *)
-  let is_fragment frag =
-    (* Identity is membership in the sets the contraction fills (gh-ocannl-1721): a pad-masked
-       fragment, shared or not, is in [masked_fragments], an unmasked one in [simdgroup_fragments].
-       Neither its label (a display name a user tensor can share) nor [workgroup_shared] (which also
-       holds staged operand tiles) says that a node is a fragment. *)
-    (not (Tn.equal frag target))
-    && (Set.mem opt.simdgroup_fragments frag || Set.mem opt.masked_fragments frag)
-  in
-  let match_storeback = function
-    | For_loop { index = lane; from_ = 0; to_; axis = Workgroup; body; _ } -> (
-        (* The lane-0 guard survives on real lane widths; on the CPU pipelines' width-1 lane the
-           simplifier folds the vacuous [if lane == 0], leaving the bare transfer nest. *)
-        let guarded =
-          match body with
-          | If { cond = cond, _; body } when is_lane0_guard lane cond -> Some body
-          | body when to_ = 0 -> Some body
-          | _ -> None
-        in
-        let rec descend loops guards = function
-          | For_loop { index; from_ = 0; to_; axis = Serial; body; _ } ->
-              descend ((index, to_ + 1) :: loops) guards body
-          | If { cond = cond, _; body } -> descend loops (cond :: guards) body
-          | Set { tn; idcs; llsc = Get (frag, _); _ } when Tn.equal tn target && is_fragment frag ->
-              Some (List.rev loops, List.rev guards, idcs)
-          | _ -> None
-        in
-        match Option.bind guarded ~f:(descend [] []) with
-        | Some (loops, guards, st_idcs) -> Some (lane, to_ + 1, loops, guards, st_idcs)
-        | None -> None)
-    | _ -> None
-  in
-  (* Which axis of the store-back a range guard trims: the pad masks compare the site's own index
-     term for one axis against that axis's unpadded dimension ([mask_cond] in
-     [contract_tensorized_accumulator] builds exactly this form). Guards in any other shape are not
-     understood and keep the fusion rejected. *)
-  let guard_axis ~(st_idcs : Indexing.axis_index array) cond : int option =
-    Option.bind (range_guard_view cond) ~f:(fun (idx, bound) ->
-        Array.findi st_idcs ~f:(fun ax site_idx ->
-            Indexing.equal_axis_index idx site_idx && Float.equal bound (Float.of_int dims.(ax)))
-        |> Option.map ~f:fst)
-  in
-  (* --- Site 1b: the whole-K [Tile_mma] writing [target] directly (the unstaged tensorized
-     pipelines, gh-ocannl-521): there is no store-back statement — the intrinsic block itself
-     completes [target]'s m x n tile — so the epilogue becomes a sibling lane-0 nest over the tile
-     at the accumulator's base indices, exactly the shape site 1 appends after a fragment
-     store-back. --- *)
-  let match_wholek = function
-    | For_loop { index = lane; from_ = 0; to_; axis = Workgroup; body; _ } -> (
-        match body with
-        | Tile_mma { d = d, d_base; m; n; lane = l; _ }
-          when Tn.equal d target && Indexing.equal_symbol l lane ->
-            Some (lane, to_ + 1, d_base, m, n)
-        | _ -> None)
-    | _ -> None
-  in
-  let add_symbol idx s =
-    match add_symbol idx s with
-    | Some idx -> idx
-    | None ->
-        fail "the accumulator's base indices must be affine (no Concat, no flattened Sub_axis)"
-  in
-  let fused = ref false in
-  (* [env] holds every loop descended into, with its trip count, for the surplus-loop checks.
-     [shifted] lists the descended loops starting above 0 (a [Partition]'s later segments,
-     gh-ocannl-1733): [covers_bijectively]'s mixed radix assumes zero-based loops, so these are left
-     out of the env it judges the cover over. A site indexed by one covers only the segment's part
-     of the output and is refused; a site that does not mention it (the k-block loop of a k-split)
-     is judged as usual. *)
-  let cover_env ~shifted env =
-    List.filter env ~f:(fun (s, _) -> not (List.mem shifted s ~equal:Indexing.equal_symbol))
-  in
-  (* The accumulator's writes, from the one access inventory ([affine_relations]), with each write's
-     index map and loop ranges, which the dependence check below needs and the statement-level
-     [writes_tn] does not give. It would see writes inside scalar [Local_scope] bodies too, but the
-     purity check above leaves none (gh-ocannl-2266). An opaque [Staged_compilation] enumerates
-     nothing, so it counts as a possible write. *)
-  let target_writes llc =
-    let accs, effects = affine_relations llc in
-    ( List.filter accs ~f:(fun (a : Tn.t Affine.access) -> a.a_write && Tn.equal a.a_tn target),
-      List.exists effects ~f:(fun (e : Tn.t Affine.statement_effect) ->
-          match e.e_kind with Affine.Staged -> true | _ -> false) )
-  in
-  let writes_target llc =
-    writes_tn target llc
-    ||
-    let writes, staged = target_writes llc in
-    staged || not (List.is_empty writes)
-  in
-  (* gh-ocannl-1844: the dependence check over the site's enclosing loops. [encl] is the stack of
-     descended loops, innermost first, each with its inclusive bounds and its statement;
-     [site_loops] bound the site's own index symbols below that stack (the store-back's tile loops
-     and lane, or the whole-K tile's fresh symbols). The relocated tail reads the site's cells right
-     after the store-back; a write of the accumulator that runs after it would make the tail read a
-     value the final [target] no longer holds. One that follows in the same iteration of every
-     enclosing loop is textually later, which the written-again check refuses. Any other differs
-     from the site in the iteration of some enclosing loop of extent > 1 -- take the outermost --
-     and lies in its body: so for each such loop [s], every write of [target] in its body (the
-     site's own included) must be proven never to touch a site cell at a different value of [s].
-     [Affine.pair_conflict] decides it with [s] paired, every loop inside [s] iterated independently
-     on each side, and the loops outside [s] shared; only [Disjoint] or [Same_thread] passes. The
-     proof is symmetric in iteration order, so it holds under a parallel enclosing loop too. Sound
-     acceptance, not an exact test: an undecided write refuses. *)
-  let check_enclosing_dependence ~what ~encl ~site_loops (site_idcs : Indexing.axis_index array) =
-    let find_range stack s =
-      List.find_map stack ~f:(fun (s', lo, hi, _) ->
-          if Indexing.equal_symbol s s' then Some (lo, hi) else None)
-    in
-    let site_range s =
-      match
-        List.find_map site_loops ~f:(fun (s', lo, hi) ->
-            if Indexing.equal_symbol s s' then Some (lo, hi) else None)
-      with
-      | Some _ as r -> r
-      | None -> find_range encl s
-    in
-    let right = Affine.view ~range:site_range ~dims site_idcs in
-    let rec go inner = function
-      | [] -> ()
-      | ((s, lo, hi, stmt) as here) :: outer ->
-          if hi > lo then (
-            let refuse_at why =
-              fail
-                ("the accumulator is written inside enclosing loop " ^ Indexing.symbol_ident s
-               ^ " ("
-                ^ Int.to_string (hi - lo + 1)
-                ^ " iterations) " ^ why
-                ^ " -- a later iteration could overwrite cells the tail relocated to the " ^ what
-                ^ " already read")
-            in
-            let site_dup =
-              s
-              :: (List.map inner ~f:(fun (s', _, _, _) -> s')
-                 @ List.map site_loops ~f:(fun (s', _, _) -> s'))
-            in
-            let writes, staged = target_writes stmt in
-            if staged then refuse_at "by opaque staged code";
-            List.iter writes ~f:(fun (w : Tn.t Affine.access) ->
-                if w.a_whole then refuse_at "as a whole node (Zero_out)";
-                let left_range s' =
-                  match Affine.Loop_chain.find w.a_loops s' with
-                  | Some _ as r -> r
-                  | None -> find_range outer s'
-                in
-                let left =
-                  Affine.view ~range:left_range ?dyn_axis:w.a_dyn_axis
-                    ?vec:(if w.a_vec_last then Some (Affine.Run w.a_vec_len) else None)
-                    ~dims w.a_map
-                in
-                match
-                  Affine.pair_conflict ~left_range ~right_range:site_range
-                    ~dup_left:(Affine.Loop_chain.mem w.a_loops)
-                    ~dup_right:(fun s' -> List.mem site_dup s' ~equal:Indexing.equal_symbol)
-                    ~pairs:[ (s, s) ]
-                    ~left ~right
-                with
-                | Affine.Disjoint | Affine.Same_thread -> ()
-                | Affine.Cross_thread witness ->
-                    refuse_at ("at cells its index does not separate from the site's: " ^ witness)));
-          go (here :: inner) outer
-    in
-    go [] encl
-  in
-  let rec fuse_at_fragment ~shifted ~encl env llc =
-    if !fused then begin
-      (* Exactly-once, past the site: the relocated tail reads every output cell right after the
-         site's store-back, so nothing that follows may write the accumulator again. A [Partition]ed
-         block loop puts that second write in a later segment where no enclosing loop of extent > 1
-         betrays it: a padded packed seed's k-block split with one full block (gh-ocannl-1670)
-         leaves both segments single-trip, and its first segment's store-back holds the first k
-         block's partial sum alone. *)
-      if writes_target llc then
-        fail
-          "the accumulator is written again after the fragment store-back the tail would follow (a \
-           later segment of a partitioned loop) — the tail would read partial accumulations";
-      llc
-    end
-    else
-      match llc with
-      | Seq (a, b) when writes_target b ->
-          (* The last site: a site inside [a] would be written again by [b], which the check above
-             refuses, so only [b] is searched (gh-ocannl-1844: a batched k-split's last segment
-             follows its first under the batch loop). *)
-          Seq (a, fuse_at_fragment ~shifted ~encl env b)
-      | Seq (a, b) ->
-          let a' = fuse_at_fragment ~shifted ~encl env a in
-          Seq (a', fuse_at_fragment ~shifted ~encl env b)
-      | For_loop fc -> (
-          match match_storeback (For_loop fc) with
-          | Some (lane, width, loops, guards, st_idcs) ->
-              let env' = loops @ env in
-              (* Exactly-once discipline: an enclosing loop that does not index the store-back
-                 re-executes the site per iteration with partial accumulations — the relocated tail
-                 must not run there (Codex P1 on the gh-ocannl-493 re-land). Since
-                 [contract_tensorized_accumulator] contracts across the whole qualifying chain
-                 (gh-ocannl-501), a surplus loop here means a hand-built schedule left the
-                 store-back genuinely partial; the check stays as the safety net. *)
-              List.iter env' ~f:(fun (s, e) ->
-                  if e > 1 && not (Array.exists st_idcs ~f:(idx_mentions s)) then
-                    fail
-                      ("the fragment store-back executes once per iteration of enclosing loop "
-                     ^ Indexing.symbol_ident s
-                     ^ " which does not index it — the tail would read partial accumulations"));
-              let guarded = Array.create ~len:rank false in
-              List.iter guards ~f:(fun cond ->
-                  match guard_axis ~st_idcs cond with
-                  | Some ax -> guarded.(ax) <- true
-                  | None ->
-                      fail
-                        "the fragment store-back carries a guard that is not a per-axis range mask \
-                         of the output");
-              require_bijective_cover ~what:"fragment store-back tiles" ~guarded
-                ~env:(cover_env ~shifted env') st_idcs;
-              check_enclosing_dependence ~what:"fragment store-back" ~encl
-                ~site_loops:((lane, 0, width - 1) :: List.map loops ~f:(fun (s, e) -> (s, 0, e - 1)))
-                st_idcs;
-              fused := true;
-              let tail_leaf =
-                (* Re-impose the store-back's own range guards: the relocated tail writes exactly
-                   the valid cells the (padded) store-back writes. *)
-                List.fold guards ~init:(subst_tail ~site_idcs:st_idcs) ~f:(fun body cond ->
-                    If { cond = (cond, iprec); body })
-              in
-              let body =
-                List.fold_right loops ~init:tail_leaf ~f:(fun (s, e) body ->
-                    For_loop { index = s; from_ = 0; to_ = e - 1; body; axis = Serial })
-              in
-              Seq (For_loop fc, lane0_loop ~iprec ~lane ~width body)
-          | None -> (
-              match match_wholek (For_loop fc) with
-              | Some (lane, width, d_base, m, n) ->
-                  if Array.length d_base <> rank || rank < 2 then
-                    fail "the whole-K Tile_mma accumulator's rank does not match the output";
-                  (* Exactly-once discipline, as for the fragment store-back: a surplus enclosing
-                     loop would re-run the intrinsic block (and hence the tail) per iteration. *)
-                  List.iter env ~f:(fun (s, e) ->
-                      if e > 1 && not (Array.exists d_base ~f:(idx_mentions s)) then
-                        fail
-                          ("the Tile_mma block executes once per iteration of enclosing loop "
-                         ^ Indexing.symbol_ident s
-                         ^ " which does not index it — the tail would read partial accumulations"));
-                  (* Validate before minting [fi]/[fj] into the outer symbol stream: a refusal on
-                     base affineness, cover or enclosing dependence leaves the counter untouched
-                     (gh-ocannl-2834). Share the index builder so the proved and emitted geometries
-                     cannot drift apart. *)
-                  let mint_tile_site () =
-                    let fi = Indexing.get_symbol () in
-                    let fj = Indexing.get_symbol () in
-                    let site_idcs = Array.copy d_base in
-                    site_idcs.(rank - 2) <- add_symbol site_idcs.(rank - 2) fi;
-                    site_idcs.(rank - 1) <- add_symbol site_idcs.(rank - 1) fj;
-                    (fi, fj, site_idcs)
-                  in
-                  Indexing.discarding_symbols (fun () ->
-                      let fi, fj, site_idcs = mint_tile_site () in
-                      let env' = ((fi, m) :: (fj, n) :: env : (Indexing.symbol * int) list) in
-                      require_bijective_cover ~what:"Tile_mma tiles" ~env:(cover_env ~shifted env')
-                        site_idcs;
-                      check_enclosing_dependence ~what:"Tile_mma block" ~encl
-                        ~site_loops:[ (lane, 0, width - 1); (fi, 0, m - 1); (fj, 0, n - 1) ]
-                        site_idcs);
-                  let fi, fj, site_idcs = mint_tile_site () in
-                  fused := true;
-                  let body =
-                    For_loop
-                      {
-                        index = fi;
-                        from_ = 0;
-                        to_ = m - 1;
-                        axis = Serial;
-                        body =
-                          For_loop
-                            {
-                              index = fj;
-                              from_ = 0;
-                              to_ = n - 1;
-                              axis = Serial;
-                              body = subst_tail ~site_idcs;
-                            };
-                      }
-                  in
-                  Seq (For_loop fc, lane0_loop ~iprec ~lane ~width body)
-              | None -> (
-                  match fc.axis with
-                  | Workgroup | Workgroup_reduce -> For_loop fc
-                  | _ when fc.from_ = 0 ->
-                      For_loop
-                        {
-                          fc with
-                          body =
-                            fuse_at_fragment ~shifted
-                              ~encl:((fc.index, fc.from_, fc.to_, llc) :: encl)
-                              ((fc.index, fc.to_ + 1) :: env)
-                              fc.body;
-                        }
-                  (* A Serial loop starting above 0 — a [Partition]'s later segment, the last writer
-                     of a k-split (gh-ocannl-1733), batched or not (gh-ocannl-1844) — is judged too.
-                     An earlier segment's write of a later iteration of an enclosing loop would
-                     follow the site unseen by the textual written-again check: the dependence check
-                     over the enclosing loops proves it never touches the site's cells. *)
-                  | Serial when fc.from_ > 0 && fc.to_ >= fc.from_ ->
-                      For_loop
-                        {
-                          fc with
-                          body =
-                            fuse_at_fragment ~shifted:(fc.index :: shifted)
-                              ~encl:((fc.index, fc.from_, fc.to_, llc) :: encl)
-                              ((fc.index, fc.to_ - fc.from_ + 1) :: env)
-                              fc.body;
-                        }
-                  | _ -> For_loop fc)))
-      | other -> other
-  in
-  let red_stmt' = fuse_at_fragment ~shifted:[] ~encl:[] [] red_stmt in
   let red_stmt' =
-    if !fused then red_stmt'
-    else begin
-      (* --- Sites 2 and 3: the unique plain [Set] writing [target] — the [Privatize] tile
-         store-back (all path loops appear in the write indices: fuse per-element after the store)
-         or the direct accumulation nest (the outermost path loop absent from the write indices is
-         the serial reduction loop: fuse right after it, re-binding the inner output loops). --- *)
-      let rec find_write path guards llc :
-          (floop list * Low_level.scalar_t list * Indexing.axis_index array) option =
-        match llc with
-        | Set { tn; idcs; _ } when Tn.equal tn target -> Some (List.rev path, List.rev guards, idcs)
-        | (Set_dynamic { tn; _ } | Set_from_vec { tn; _ }) when Tn.equal tn target ->
-            fail "dynamic or vector writes of the reduction output are unsupported"
-        | Tile_mma { d = d, _; _ } when Tn.equal d target ->
-            fail
-              "the accumulator is a whole-K Tile_mma target; stage the reduction (split K) so it \
-               is contracted to a fragment first"
-        | Seq (a, b) -> (
-            match (find_write path guards a, find_write path guards b) with
-            | Some _, Some _ -> fail "multiple write sites of the reduction output"
-            | (Some _ as res), None | None, (Some _ as res) -> res
-            | None, None -> None)
-        | For_loop { index; from_; to_; body; axis } ->
-            find_write ({ index; from_; to_; body = Noop; axis } :: path) guards body
-        | If { cond = cond, _; body } -> (
-            if not (writes_tn target body) then None
-            else
-              match range_guard_view cond with
-              (* A pad mask (gh-ocannl-485, gh-ocannl-730: the padded GPU block-tiling pipeline's
-                 [Privatize] store-back, gh-ocannl-1325) is a range guard judged per axis below, in
-                 [guard_axis]'s form. *)
-              | Some _ -> find_write path (cond :: guards) body
-              | None -> fail "guarded writes of the reduction output are unsupported")
-        | _ -> None
-      in
-      match find_write [] [] red_stmt with
-      | None -> fail ("no plain write site of " ^ Tn.debug_name target ^ " found")
-      | Some (path, guards, w_idcs) -> (
-          let needed s = Array.exists w_idcs ~f:(idx_mentions s) in
-          let rec split_path above = function
-            | [] -> `Leaf (List.rev above)
-            | (fc : floop) :: below when needed fc.index ->
-                (* A [Workgroup] loop is a thread coordinate like [Grid] a block one: the tail
-                   relocates per element after the thread's own store of that element, reading only
-                   what that store wrote (gh-ocannl-1325: the GPU block-tiling pipeline's
-                   [Privatize] store-back sits under its register split's [Workgroup] loops). *)
-                (match fc.axis with
-                | Serial | Grid | Workgroup -> ()
-                | _ ->
-                    fail
-                      ("output loop " ^ Indexing.symbol_ident fc.index
-                     ^ " on the write path must be Serial, Grid or Workgroup"));
-                if fc.from_ <> 0 then fail "write-path loops must start at 0";
-                split_path (fc :: above) below
-            | (fc : floop) :: below ->
-                if not (equal_axis_type fc.axis Serial) then
-                  fail ("reduction loop " ^ Indexing.symbol_ident fc.index ^ " must be Serial");
-                `After (List.rev above, fc, below)
-          in
-          let env_of loops =
-            List.map loops ~f:(fun (fc : floop) -> (fc.index, fc.to_ - fc.from_ + 1))
-          in
-          match split_path [] path with
-          | `Leaf above ->
-              let guarded = Array.create ~len:rank false in
-              List.iter guards ~f:(fun cond ->
-                  match guard_axis ~st_idcs:w_idcs cond with
-                  | Some ax -> guarded.(ax) <- true
-                  | None -> fail "guarded writes of the reduction output are unsupported");
-              (* The relocated tail lands inside the guards, beside the store it follows, so it
-                 writes exactly the cells the store-back writes. *)
-              require_bijective_cover ~what:"store-back writes" ~guarded ~env:(env_of above) w_idcs;
-              let epilogue = subst_tail ~site_idcs:w_idcs in
-              let seen = ref false in
-              let rec at_leaf llc =
-                match llc with
-                | Set { tn; _ } when Tn.equal tn target && not !seen ->
-                    seen := true;
-                    Seq (llc, epilogue)
-                | Seq (a, b) -> Seq (at_leaf a, at_leaf b)
-                | For_loop fc -> For_loop { fc with body = at_leaf fc.body }
-                | If ({ body; _ } as i) -> If { i with body = at_leaf body }
-                | other -> other
-              in
-              let res = at_leaf red_stmt in
-              assert !seen;
-              res
-          | `After (above, red_loop, below) ->
-              if not (List.is_empty guards) then
-                fail "guarded writes of the reduction output are unsupported";
-              let rebuild = List.filter below ~f:(fun (fc : floop) -> needed fc.index) in
-              List.iter rebuild ~f:(fun (fc : floop) ->
-                  if not (equal_axis_type fc.axis Serial) then
-                    fail
-                      ("inner output loop " ^ Indexing.symbol_ident fc.index
-                     ^ " below the reduction loop must be Serial");
-                  if fc.from_ <> 0 then fail "write-path loops must start at 0");
-              let env = env_of above @ env_of rebuild in
-              require_bijective_cover ~what:"accumulation writes" ~env w_idcs;
-              let epilogue =
-                List.fold_right rebuild ~init:(subst_tail ~site_idcs:w_idcs)
-                  ~f:(fun (fc : floop) body ->
-                    For_loop { index = fc.index; from_ = 0; to_ = fc.to_; body; axis = Serial })
-              in
-              let seen = ref false in
-              let rec after_loop llc =
-                match llc with
-                | For_loop fc
-                  when Indexing.equal_symbol fc.index red_loop.index
-                       && writes_tn target fc.body && not !seen ->
-                    seen := true;
-                    Seq (For_loop fc, epilogue)
-                | Seq (a, b) -> Seq (after_loop a, after_loop b)
-                | For_loop fc -> For_loop { fc with body = after_loop fc.body }
-                | If ({ body; _ } as i) -> If { i with body = after_loop body }
-                | other -> other
-              in
-              let res = after_loop red_stmt in
-              assert !seen;
-              res)
-    end
+    if fused_at_fragment then red_stmt' else fuse_at_plain_write ~target ~dims ~tail red_stmt
   in
   let llc =
     unflat_lines
@@ -5212,8 +5287,8 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
   in
   let opt = { opt with llc } in
   if not shared then opt
-  else if not !fused then
-    fail
+  else if not fused_at_fragment then
+    refuse_fuse_epilogue
       "shared accumulator placement requires the fragment store-back site (apply after Tensorize's \
        contraction)"
   else if

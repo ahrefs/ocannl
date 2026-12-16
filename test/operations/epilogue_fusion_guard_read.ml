@@ -186,4 +186,36 @@ let () =
         want ~f:Float.equal;
       pf_all2 "shared=%b: fused merge-read control interpreter matches the materialized run" shared
         (interp_merge ~src merge_vals fused read_control)
-        want ~f:Float.equal)
+        want ~f:Float.equal);
+  (* Duplicated reduction-loop binder with a [Scan_loop] write in the second unrolled copy: execute
+     both unfused and fused routines on the active backend to pin that [after_loop] places the tail
+     after the [Scan_loop] sibling rather than the earlier plain [Set]. *)
+  let acc = node "dup_scan_acc" and out = node "dup_scan_out" in
+  List.iter [ acc; out ] ~f:materialize;
+  let i = sym () and p = sym () and k = sym () and s = sym () and t = sym () in
+  let scan_write = scan ~upto:0 s ~carried:[] (set acc [| iter i |] (add (c 20.) (embed i))) in
+  let body =
+    seq
+      (if_ (eq (embed p) (c 0.)) (set acc [| iter i |] (add (c 10.) (add (embed i) (embed k)))))
+      (if_ (eq (embed p) (c 1.)) scan_write)
+  in
+  let llc =
+    seq
+      (loop_n i 2 (loop_n p 2 (loop_n k 2 body)))
+      (loop_n t 2 (set out [| iter t |] (add (get acc [| iter t |]) (c 1.))))
+  in
+  let unfused_opt = optimize ~name:"epf_dup_scan_unfused" llc in
+  let fused_opt =
+    Sched.apply
+      [
+        Sched.Unroll { axis = p; materialize = true };
+        Sched.Fuse_epilogue { target = acc; shared = false };
+      ]
+      (optimize ~name:"epf_dup_scan_fused" llc)
+  in
+  let want_scan = run ~name:"epf_dup_scan_unfused" unfused_opt [ out ] in
+  let got_scan = run ~name:"epf_dup_scan_fused" fused_opt [ out ] in
+  p_all2 "duplicated binder (Set then Scan_loop): unfused run computes [21, 22]" want_scan
+    [| 21.; 22. |] ~f:Float.equal;
+  p_all2 "duplicated binder (Set then Scan_loop): fused run matches the unfused run" got_scan
+    want_scan ~f:Float.equal
