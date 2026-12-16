@@ -46,7 +46,6 @@ val resolve_rocwmma_include_dir :
   ?hip_sdk_include_dir:string option ->
   ?latched_rocm_path:string option ->
   ?latched_hip_path:string option ->
-  ?extra_options:string list ->
   rocwmma_path:string option ->
   localappdata:string option ->
   rocm_path:string option ->
@@ -55,19 +54,21 @@ val resolve_rocwmma_include_dir :
   unit ->
   string option
 (** Pure resolution of the rocWMMA include directory under hiprtc/comgr's search order
-    (gh-ocannl-2866). Identifies the winning tree that supplies [rocwmma/rocwmma.hpp] across every
-    possible comgr ROCm root (the explicit [ROCM_PATH] when non-empty, else the default roots
-    present on disk, including headerless runtime-only roots) and returns [Some dir] only when all
-    possible roots agree on one winning tree and it is complete ([rocwmma/internal/types.hpp]
-    present). [hip_sdk_include_dir] overrides the SDK include directory when a live process already
-    cached [hip_include_options]; [latched_rocm_path] and [latched_hip_path] carry the values
-    observed at the first hiprtc compile so in-process env switches decline whenever the latched and
-    live environments can pick different trees; [extra_options] models [-I] and [-isystem] flags
-    from [hip_extra_compile_options] and conservatively declines indeterminate include-altering
-    flags. [file_exists] is queried on default root directories as well as header paths, matching
-    [Stdlib.Sys.file_exists]; [realpath] defaults to identity for filesystem-free tests, while the
-    live probe passes [Unix.realpath] so symlinks and junctions compare by target while preserving
-    the chosen spelling. *)
+    (gh-ocannl-2866). Covers what the backend itself controls: [ROCWMMA_PATH], the directory under
+    [LOCALAPPDATA], [ROCM_PATH], [HIP_PATH], comgr's default roots (the explicit [ROCM_PATH] when
+    non-empty, else the default roots present on disk, including headerless runtime-only roots), the
+    cached [hip_sdk_include_dir], and the [(ROCM_PATH, HIP_PATH)] values recorded before the first
+    hiprtc compile ([latched_rocm_path], [latched_hip_path]). Returns [Some dir] only when every
+    possible winner is the same tree and that tree is complete ([rocwmma/internal/types.hpp]
+    present).
+
+    Boundary: deliberately does NOT read or model flags in [hip_extra_compile_options] (and never
+    reorders them). [hip_extra_compile_options] is a diagnostic raw-flag setting; a caller who adds
+    an include path there, in any spelling, owns which rocWMMA tree wins, while [ROCWMMA_PATH] is
+    the supported way to select one. [file_exists] is queried on default root directories as well as
+    header paths, matching [Stdlib.Sys.file_exists]; [realpath] defaults to identity for
+    filesystem-free tests, while the live probe passes [Unix.realpath] so symlinks and junctions
+    compare by target while preserving the chosen spelling. *)
 
 val hip_probe_include_options : unit -> string list
 (** The HIP and rocWMMA include options used for the routine-name probe's full prelude. The harvest

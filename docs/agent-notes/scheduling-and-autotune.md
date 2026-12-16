@@ -3930,17 +3930,18 @@ files.
   without `rocwmma/internal/`, so accepting a tree behind it turns a clean capability decline into
   a compile error inside hiprtc. `Hip_backend.resolve_rocwmma_include_dir` (pinned by
   `arrayjit/test/test_hip_rocwmma_include_dir`) models comgr's `-isystem R/include -isystem
-  H/include` precedence, clang's `-I` deduplication, and `hip_extra_compile_options`'s
-  `-I`/`-isystem` flags (conservatively declining indeterminate include-altering options;
-  gh-ocannl-2806): non-system `-I` directories (`LOCALAPPDATA/hip_path_link`, a `ROCWMMA_PATH`
-  clone outside R and H, `LOCALAPPDATA/rocwmma/library/include`, extra `-I`) come first, then
-  `R/include`, `H/include`, extra `-isystem`, and `/usr/include`. With `ROCM_PATH` unset, comgr's
-  own root cannot be probed, so every present default root (`/opt/rocm`, `/usr`, including
-  headerless runtime-only roots) is a possible R, and MMA is advertised only when every possible R
-  agrees on one complete winning tree (`HIP_PATH=/usr` and the bare hermetic environment still
-  resolve `/usr/include` on the distro stack, gh-ocannl-1070). The live probe shares the cached
-  `hip_sdk_include_dir` and records `(ROCM_PATH, HIP_PATH)` before the first hiprtc compile so
-  in-process environment or option changes cannot advertise a shadowed or incomplete tree. Each HIP device's
+  H/include` precedence and clang's `-I` deduplication over what the backend controls
+  (gh-ocannl-2806): non-system `-I` directories (`LOCALAPPDATA/hip_path_link`, a `ROCWMMA_PATH`
+  clone outside R and H, `LOCALAPPDATA/rocwmma/library/include`) come first, then `R/include`,
+  `H/include`, and `/usr/include`. With `ROCM_PATH` unset, comgr's own root cannot be probed, so
+  every present default root (`/opt/rocm`, `/usr`, including headerless runtime-only roots) is a
+  possible R, and MMA is advertised only when every possible R agrees on one complete winning tree
+  (`HIP_PATH=/usr` and the bare hermetic environment still resolve `/usr/include` on the distro
+  stack, gh-ocannl-1070). The live probe shares the cached `hip_sdk_include_dir` and records
+  `(ROCM_PATH, HIP_PATH)` before the first hiprtc compile so in-process environment switches cannot
+  advertise a shadowed or incomplete tree; it deliberately does not inspect
+  `hip_extra_compile_options` (callers passing raw include flags there own which rocWMMA tree wins,
+  and `ROCWMMA_PATH` is the supported override). Each HIP device's
   `static_properties` entry carries `tile_mma_eligible`, the device half read through the gate's
   own predicate, so a readback (`bin/device_props`) can tell the two halves apart without
   restating it. The header half is in `Hip_backend.host_capabilities` (`rocwmma_include`), which

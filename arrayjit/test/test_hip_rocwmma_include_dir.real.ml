@@ -9,7 +9,6 @@ let () =
         ~hip_sdk_include_dir
         ~latched_rocm_path
         ~latched_hip_path
-        ~extra_options
         ~rocwmma_path
         ~localappdata
         ~rocm_path
@@ -18,5 +17,4 @@ let () =
         ()
       ->
       Hip_backend.resolve_rocwmma_include_dir ~realpath ?hip_sdk_include_dir ?latched_rocm_path
-        ?latched_hip_path ~extra_options ~rocwmma_path ~localappdata ~rocm_path ~hip_path
-        ~file_exists ())
+        ?latched_hip_path ~rocwmma_path ~localappdata ~rocm_path ~hip_path ~file_exists ())

@@ -7,5 +7,4 @@ the fleet environments (HIP_PATH=/usr and everything unset) and a vendor /opt/ro
 the Windows LOCALAPPDATA junction and LOCALAPPDATA/rocwmma clone keep their precedence and no-spaces spelling: true
 with ROCM_PATH unset and two present default roots disagreeing on the winning tree, MMA is declined: true
 a headerless runtime-only /opt/rocm root declines an incomplete or shadowed HIP_PATH while keeping /usr/include when HIP_PATH is /usr or unset: true
-caller hip_extra_compile_options -I and -isystem participate in search precedence and indeterminate include flags decline: true
 cached hip_sdk_include_dir and first-compile latched ROCM_PATH/HIP_PATH keep in-process env switches from advertising a shadowed or incomplete tree: true

@@ -9,7 +9,6 @@ let () =
         ~hip_sdk_include_dir:_
         ~latched_rocm_path:_
         ~latched_hip_path:_
-        ~extra_options:_
         ~rocwmma_path:_
         ~localappdata:_
         ~rocm_path:_
