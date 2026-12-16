@@ -2868,7 +2868,7 @@ let checkpoint_seq = ref 0
 let failed_reads : [ `Shape of t | `Step of update_step ] list ref = ref []
 let note_failed_read read = failed_reads := read :: !failed_reads
 
-module Checkpoint = struct
+module Checkpoint_data = struct
   type nonrec t = {
     seq : int;  (** 0 for a closure's checkpoint. *)
     label : string;
@@ -3009,45 +3009,6 @@ module Checkpoint = struct
   (* Restore categories a test may skip one at a time (negative controls, [Tensor.For_testing]). *)
   let categories = [ "shapes"; "steps"; "refs"; "shape globals"; "row globals"; "stale marking" ]
 
-  let rewind ?omit ck ~provenance =
-    let skip c = Option.exists omit ~f:(String.equal c) in
-    if not (skip "stale marking") then (
-      (* The window's own shapes -- in some active step, open, not in the frontier -- become stale
-         handles, like its tensors. *)
-      List.iter
-        (open_shapes ~instances:(Session.get active_instances) (Session.get active_update_steps))
-        ~f:(fun sh -> if not (in_frontier ck sh) then mark_discarded sh ~provenance);
-      (* The steps the window made, registered or not, and the references it bound or set that the
-         checkpoint holds no snapshot of: made in the window (or, for the closure's checkpoint,
-         every one touched since). Each is marked on the object itself (gh-ocannl-1789): a rewind
-         keeps no record of its own, so a long session's rewinds accumulate nothing beyond what its
-         caller still holds. *)
-      if !update_uid > ck.update_mark then
-        Update_step_record.discard_since ~update_mark:ck.update_mark ~provenance;
-      Delayed_ref.discard ~uids:(Session.get open_refs) ~keep:ck.ref_uids ~provenance);
-    if not (skip "shapes") then List.iter ck.shapes ~f:Shape_record.restore;
-    if not (skip "steps") then List.iter ck.steps ~f:Update_step_record.restore;
-    if not (skip "refs") then List.iter ck.refs ~f:Delayed_ref.restore;
-    if not (skip "shape globals") then Session.restore ck.globals;
-    if not (skip "row globals") then Row.restore_globals ck.row_globals;
-    checkpoint_lineage := ck.lineage;
-    taint := None
-  [@@alert "-session_boundary"]
-
-  (* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
-     waive it as boundaries, as it reaches other modules' through the interface. *)
-  include (
-    struct
-      let rewind = rewind
-    end :
-      sig
-        val rewind : ?omit:string -> t -> provenance:string -> unit
-        [@@alert
-          session_boundary
-            "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
-             scoped restore makes one, waiving this alert where it is defined"]
-      end)
-
   (* What differs between the session now and [ck], by component: a diagnostic. *)
   let differences ck =
     Session.differences ck.globals
@@ -3068,6 +3029,117 @@ module Checkpoint = struct
       ("open references", List.length (Session.find ck.globals open_refs));
     ]
 end
+
+(* Raw session boundaries of [Shape] (gh-ocannl-2876): every uncounted write to [Shape]'s cells
+   lives here, sealed behind [session_boundary] before the first in-file caller and re-exported with
+   the same alerts via [include Boundary]. No unalerted binding exists before this module, so
+   deleting a signature item or the [include] fails compilation rather than reopening an uncounted
+   write. *)
+module Boundary : sig
+  val close_session : unit -> unit
+  [@@alert
+    session_boundary
+      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+       restore makes one, waiving this alert where it is defined"]
+
+  val unsafe_reinitialize : unit -> unit
+  [@@alert
+    session_boundary
+      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+       restore makes one, waiving this alert where it is defined"]
+
+  val restore_after_check :
+    globals:Session.snapshot ->
+    row_globals:Row.globals ->
+    taint:string option ->
+    (t * Row.t * Row.t * Row.t) list ->
+    unit
+  [@@alert
+    session_boundary
+      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+       restore makes one, waiving this alert where it is defined"]
+
+  module Checkpoint : sig
+    include module type of Checkpoint_data
+
+    val rewind : ?omit:string -> t -> provenance:string -> unit
+    [@@alert
+      session_boundary
+        "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+         restore makes one, waiving this alert where it is defined"]
+  end
+end = struct
+  [@@@alert "-session_boundary"]
+
+  (* What a closure and the session reset both empty: the open work and the inference state. A
+     session boundary -- the commit point (finish_inference taints the session on any failure of its
+     body) and the session reset. *)
+  let close_session () =
+    Session.set_at_boundary open_refs [];
+    Update_step_record.forget_made ();
+    Int.incr closure_count;
+    checkpoint_lineage := [];
+    failed_reads := [];
+    Session.set_at_boundary active_constraints [];
+    Session.set_at_boundary active_update_steps [];
+    Session.set_at_boundary active_instances [];
+    (* There should not be any shape variables remaining in any inference-undergoing update
+       steps. *)
+    Session.set_at_boundary state Row.empty_env;
+    (* gh-ocannl-1859: so nothing the solver keeps per variable or per shape outlives them. Ahead of
+       [on_closure], whose checkpoint would otherwise pin these tables. *)
+    Session.set_at_boundary unused_shapes (Set.empty (module Int));
+    Row.retire_closed_variables ()
+
+  (* The session reset: it discards all state and clears the taint. *)
+  let unsafe_reinitialize () =
+    update_uid := 0;
+    tracing := [];
+    construction_depth := 0;
+    taint := None;
+    Session.set_at_boundary row_numbered_refs [];
+    Row.drop_symbol_roles ();
+    close_session ()
+
+  (* What [Scheme.instantiate] writes, put back: the session globals, the solver's, the taint, and
+     the rows of the shapes it substitutes the solution into (the arguments and the anchored
+     shapes). *)
+  let restore_after_check ~globals ~row_globals ~taint:taint0 rows =
+    Session.restore globals;
+    Row.restore_globals row_globals;
+    taint := taint0;
+    List.iter rows ~f:(fun (sh, batch, input, output) -> set_rows sh ~batch ~input ~output)
+
+  module Checkpoint = struct
+    include Checkpoint_data
+
+    let rewind ?omit ck ~provenance =
+      let skip c = Option.exists omit ~f:(String.equal c) in
+      if not (skip "stale marking") then (
+        (* The window's own shapes -- in some active step, open, not in the frontier -- become stale
+           handles, like its tensors. *)
+        List.iter
+          (open_shapes ~instances:(Session.get active_instances) (Session.get active_update_steps))
+          ~f:(fun sh -> if not (in_frontier ck sh) then mark_discarded sh ~provenance);
+        (* The steps the window made, registered or not, and the references it bound or set that the
+           checkpoint holds no snapshot of: made in the window (or, for the closure's checkpoint,
+           every one touched since). Each is marked on the object itself (gh-ocannl-1789): a rewind
+           keeps no record of its own, so a long session's rewinds accumulate nothing beyond what
+           its caller still holds. *)
+        if !update_uid > ck.update_mark then
+          Update_step_record.discard_since ~update_mark:ck.update_mark ~provenance;
+        Delayed_ref.discard ~uids:(Session.get open_refs) ~keep:ck.ref_uids ~provenance);
+      if not (skip "shapes") then List.iter ck.shapes ~f:Shape_record.restore;
+      if not (skip "steps") then List.iter ck.steps ~f:Update_step_record.restore;
+      if not (skip "refs") then List.iter ck.refs ~f:Delayed_ref.restore;
+      if not (skip "shape globals") then Session.restore ck.globals;
+      if not (skip "row globals") then Row.restore_globals ck.row_globals;
+      checkpoint_lineage := ck.lineage;
+      taint := None
+  end
+end
+
+include Boundary
 
 let checkpoint ~label ~id_mark = Checkpoint.take ~closure:false ~label ~id_mark
 let closure_checkpoint ~id_mark = Checkpoint.take ~closure:true ~label:"the last closure" ~id_mark
@@ -3834,64 +3906,7 @@ let set_resolve_at_use (sh : t) =
   mark sh.input;
   mark sh.output
 
-(* What a closure and the session reset both empty: the open work and the inference state. A session
-   boundary -- the commit point (finish_inference taints the session on any failure of its body) and
-   the session reset. *)
-let close_session () =
-  Session.set_at_boundary open_refs [];
-  Update_step_record.forget_made ();
-  Int.incr closure_count;
-  checkpoint_lineage := [];
-  failed_reads := [];
-  Session.set_at_boundary active_constraints [];
-  Session.set_at_boundary active_update_steps [];
-  Session.set_at_boundary active_instances [];
-  (* There should not be any shape variables remaining in any inference-undergoing update steps. *)
-  Session.set_at_boundary state Row.empty_env;
-  (* gh-ocannl-1859: so nothing the solver keeps per variable or per shape outlives them. Ahead of
-     [on_closure], whose checkpoint would otherwise pin these tables. *)
-  Session.set_at_boundary unused_shapes (Set.empty (module Int));
-  Row.retire_closed_variables ()
-[@@alert "-session_boundary"]
-
-(* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
-   waive it as boundaries, as it reaches other modules' through the interface. *)
-include (
-  struct
-    let close_session = close_session
-  end :
-    sig
-      val close_session : unit -> unit
-      [@@alert
-        session_boundary
-          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
-           scoped restore makes one, waiving this alert where it is defined"]
-    end)
-
-(* A session boundary -- the session reset: it discards all state and clears the taint. *)
-let unsafe_reinitialize () =
-  update_uid := 0;
-  tracing := [];
-  construction_depth := 0;
-  taint := None;
-  Session.set_at_boundary row_numbered_refs [];
-  Row.drop_symbol_roles ();
-  close_session ()
-[@@alert "-session_boundary"]
-
-(* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
-   waive it as boundaries, as it reaches other modules' through the interface. *)
-include (
-  struct
-    let unsafe_reinitialize = unsafe_reinitialize
-  end :
-    sig
-      val unsafe_reinitialize : unit -> unit
-      [@@alert
-        session_boundary
-          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
-           scoped restore makes one, waiving this alert where it is defined"]
-    end)
+(* [close_session] and [unsafe_reinitialize] live in [Boundary] above. *)
 
 let all_rows_w_origin update_step =
   let get_origin sh kind =
@@ -6458,33 +6473,7 @@ module Scheme = struct
       (instantiate_core ?sabotage ?site ~bind_refs:true s ~application ~args ~results:(Some results)
         : Row.renaming * Row.constraint_origin)
 
-  (* What [instantiate] writes, put back: the session globals, the solver's, the taint, and the rows
-     of the shapes it substitutes the solution into (the arguments and the anchored shapes). *)
-  let restore_after_check ~globals ~row_globals ~taint:taint0 rows =
-    Session.restore globals;
-    Row.restore_globals row_globals;
-    taint := taint0;
-    List.iter rows ~f:(fun (sh, batch, input, output) -> set_rows sh ~batch ~input ~output)
-  [@@alert "-session_boundary"]
-
-  (* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
-     waive it as boundaries, as it reaches other modules' through the interface. *)
-  include (
-    struct
-      let restore_after_check = restore_after_check
-    end :
-      sig
-        val restore_after_check :
-          globals:Session.snapshot ->
-          row_globals:Row.globals ->
-          taint:string option ->
-          (shape * Row.t * Row.t * Row.t) list ->
-          unit
-        [@@alert
-          session_boundary
-            "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
-             scoped restore makes one, waiving this alert where it is defined"]
-      end)
+  (* [restore_after_check] lives in [Boundary] above. *)
 
   let check ?sabotage ?site s ~application ~args =
     let globals = Session.capture session

@@ -249,36 +249,8 @@ let claim_symbol_role sym role =
   if not (committed || pending_role sym role) then
     Session.set pending_roles ((sym, role) :: Session.get pending_roles)
 
-(* A session boundary -- part of the commit: only a successful finish_inference calls it. *)
-let commit_symbol_roles ~commit =
-  List.iter (Session.get pending_roles) ~f:(fun (sym, role) -> commit sym role);
-  Session.set_at_boundary pending_roles []
-[@@alert "-session_boundary"]
-
-(* A session boundary -- part of a rewind or session reset, which clears the taint. *)
-let drop_symbol_roles () = Session.set_at_boundary pending_roles [] [@@alert "-session_boundary"]
-
-(* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
-   waive it as boundaries, as it reaches other modules' through the interface. *)
-include (
-  struct
-    let commit_symbol_roles = commit_symbol_roles
-    let drop_symbol_roles = drop_symbol_roles
-  end :
-    sig
-      val commit_symbol_roles :
-        commit:(Ir.Indexing.static_symbol -> [ `Extent | `Slice ] -> unit) -> unit
-      [@@alert
-        session_boundary
-          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
-           scoped restore makes one, waiving this alert where it is defined"]
-
-      val drop_symbol_roles : unit -> unit
-      [@@alert
-        session_boundary
-          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
-           scoped restore makes one, waiving this alert where it is defined"]
-    end)
+(* [commit_symbol_roles] and [drop_symbol_roles] live in [Boundary] below, beside the other raw
+   session boundaries of this file. *)
 
 (* Mint a symbolic dimension from a static-indexing symbol: a rigid constant equal only to itself
    during shape inference. Requires a declared [static_range >= 1] (checked eagerly). *)
@@ -4836,21 +4808,85 @@ type globals = {
 let capture_globals () =
   { g_session = Session.capture session; g_trial_count = !trial_count; g_trial_log = !trial_log }
 
-(* A session boundary -- part of a rewind, or a trial's scoped restore: puts back the solver's
-   inference sets as a capture took them. Sealed so that the [session_boundary] alert reaches this
-   file's own callers too; the export, [restore_globals], is bound at the end of the file. *)
-module Restore : sig
-  val globals : globals -> unit
+(* Raw session boundaries of [Row] (gh-ocannl-2876): every uncounted write to [Row]'s cells lives
+   here, sealed behind [session_boundary] before the first in-file caller and re-exported with the
+   same alerts via [include Boundary]. No unalerted binding exists before this module, so deleting a
+   signature item or the [include] fails compilation rather than reopening an uncounted write. *)
+module Boundary : sig
+  val commit_symbol_roles :
+    commit:(Ir.Indexing.static_symbol -> [ `Extent | `Slice ] -> unit) -> unit
   [@@alert
     session_boundary
       "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
        restore makes one, waiving this alert where it is defined"]
+
+  val drop_symbol_roles : unit -> unit
+  [@@alert
+    session_boundary
+      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+       restore makes one, waiving this alert where it is defined"]
+
+  val restore_globals : globals -> unit
+  [@@alert
+    session_boundary
+      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+       restore makes one, waiving this alert where it is defined"]
+
+  val retire_closed_variables : unit -> unit
+  [@@alert
+    session_boundary
+      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+       restore makes one, waiving this alert where it is defined"]
+
+  module Restore : sig
+    val globals : globals -> unit
+    [@@alert
+      session_boundary
+        "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+         restore makes one, waiving this alert where it is defined"]
+  end
 end = struct
-  let globals { g_session; g_trial_count; g_trial_log } =
-    (Session.restore [@alert "-session_boundary"]) g_session;
+  [@@@alert "-session_boundary"]
+
+  (* Part of the commit: only a successful finish_inference calls it. *)
+  let commit_symbol_roles ~commit =
+    List.iter (Session.get pending_roles) ~f:(fun (sym, role) -> commit sym role);
+    Session.set_at_boundary pending_roles []
+
+  (* Part of a rewind or session reset, which clears the taint. *)
+  let drop_symbol_roles () = Session.set_at_boundary pending_roles []
+
+  (* Part of a rewind, or a trial's scoped restore: puts back the solver's inference sets as a
+     capture took them. *)
+  let restore_globals { g_session; g_trial_count; g_trial_log } =
+    Session.restore g_session;
     trial_count := g_trial_count;
     trial_log := g_trial_log
+
+  (* Part of the commit: only a successful closure or a session reset calls it, past every
+     reader. *)
+  let retire_closed_variables () =
+    if !uid >= reserved_uid_base then retired_reserved_floor := !uid
+    else (
+      retired_floor := !uid;
+      retired_reserved_floor := !reserved_uid);
+    Session.set_at_boundary resolve_at_use_dim dim_var_set_empty;
+    Session.set_at_boundary safe_to_guess row_var_set_empty;
+    Session.set_at_boundary parameter_outputs [];
+    Session.set_at_boundary used_in_spec_or_compose row_var_set_empty;
+    Session.set_at_boundary used_in_pointwise row_var_set_empty;
+    Session.set_at_boundary concat_component_vars dim_var_set_empty;
+    Session.set_at_boundary resolve_at_use row_var_set_empty;
+    Session.set_at_boundary global_rank_edges (Map.empty (module Row_var));
+    Session.set_at_boundary global_rank_potentials (Map.empty (module Row_var));
+    Session.set_at_boundary global_template_cache Map.Poly.empty
+
+  module Restore = struct
+    let globals = restore_globals
+  end
 end
+
+include Boundary
 
 (* Equate two rows, no broadcasting. Does not resolve inequalities. *)
 let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list * _ =
@@ -5455,38 +5491,7 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
       raise
       @@ Shape_error ("dimension comparison for axis: mismatch", [ Dim_mismatch [ res; opnd ] ])
 
-(* A session boundary -- part of the commit: only a successful closure or a session reset calls it,
-   past every reader. *)
-let retire_closed_variables () =
-  if !uid >= reserved_uid_base then retired_reserved_floor := !uid
-  else (
-    retired_floor := !uid;
-    retired_reserved_floor := !reserved_uid);
-  Session.set_at_boundary resolve_at_use_dim dim_var_set_empty;
-  Session.set_at_boundary safe_to_guess row_var_set_empty;
-  Session.set_at_boundary parameter_outputs [];
-  Session.set_at_boundary used_in_spec_or_compose row_var_set_empty;
-  Session.set_at_boundary used_in_pointwise row_var_set_empty;
-  Session.set_at_boundary concat_component_vars dim_var_set_empty;
-  Session.set_at_boundary resolve_at_use row_var_set_empty;
-  Session.set_at_boundary global_rank_edges (Map.empty (module Row_var));
-  Session.set_at_boundary global_rank_potentials (Map.empty (module Row_var));
-  Session.set_at_boundary global_template_cache Map.Poly.empty
-[@@alert "-session_boundary"]
-
-(* Sealed from here on: the [session_boundary] alert reaches this file's own later callers, which
-   waive it as boundaries, as it reaches other modules' through the interface. *)
-include (
-  struct
-    let retire_closed_variables = retire_closed_variables
-  end :
-    sig
-      val retire_closed_variables : unit -> unit
-      [@@alert
-        session_boundary
-          "an uncounted write to the inference session: only a commit, a reset, a rewind or a \
-           scoped restore makes one, waiving this alert where it is defined"]
-    end)
+(* [retire_closed_variables] lives in [Boundary] above. *)
 
 let solver_census () =
   [
@@ -9738,6 +9743,3 @@ module For_testing = struct
         site = None;
       }
 end
-
-(* Bound last, so no use above reaches the uncounted restore except through [Restore.globals]. *)
-let restore_globals = Restore.globals [@alert "-session_boundary"]
