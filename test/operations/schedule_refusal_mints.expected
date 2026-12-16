@@ -26,6 +26,8 @@ privatize, refusing left copy: no symbol id was consumed: true
 privatize, two valid copies: each copy has its own tile, the right copy's minted first: true
 fold_mma, valid fold: applies cleanly, minting two shared tiles and two Tile_mma statements: true
 fold_mma, query-indexed value: refused with the expected refusal: true
+fold_mma, query-indexed value: diagnostic names prospective shared score tile via Tn.get_debug_name: true
+fold_mma, query-indexed value: diagnostic preserves symbol numbering past score contraction: true
 fold_mma, query-indexed value: the placements table is unchanged: true
 fold_mma, query-indexed value: the traced store is unchanged: true
 fold_mma, query-indexed value: no tile id was consumed: true

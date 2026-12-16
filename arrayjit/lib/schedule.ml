@@ -5603,6 +5603,25 @@ type fold_mma_plan = {
   fmp_body : fold_mma_body_item list;
 }
 
+(* Shared operand-index substitution for [Fold_mma]'s score and value contractions so
+   {!fold_mma_plan} and {!fold_mma_rewrite} index every operand by the exact same rules. *)
+let fold_sub_syms subs idx =
+  List.fold subs ~init:idx ~f:(fun idx (sym, by) -> subst_axis_index ~sym ~by idx)
+
+let fold_iter s = { terms = [ (1, s) ]; offset = 0 }
+let fold_row_of ~width ~block s = { terms = [ (width, block); (1, s) ]; offset = 0 }
+
+let fold_score_operands ~query ~block ~width ~j ~d ~x ~y ~i' ~j' ~k' =
+  let subs = [ (query, fold_row_of ~width ~block i'); (j, fold_iter j'); (d, fold_iter k') ] in
+  let sub (node, idcs) = (node, Array.map idcs ~f:(fold_sub_syms subs)) in
+  (sub x, sub y)
+
+let fold_value_operands ~query ~block ~width ~e ~j ~score_tile ~v ~i' ~e' ~k' =
+  let subs = [ (query, fold_row_of ~width ~block i'); (e, fold_iter e'); (j, fold_iter k') ] in
+  let x = (score_tile, [| Indexing.Iterator i'; Indexing.Iterator k' |]) in
+  let y = (fst v, Array.map (snd v) ~f:(fold_sub_syms subs)) in
+  (x, y)
+
 (* Every refusal of [Fold_mma], and nothing minted (gh-ocannl-2852): validates the site, query
    divisibility, every retiled statement and every contraction's [Tile_mma] operand discipline
    (through {!resolve_mma_operands}, without placing tiles or consuming tile/symbol ids). *)
@@ -5630,12 +5649,21 @@ let fold_mma_plan ~query ~block ~width (opt : Low_level.optimized) : fold_mma_pl
     | Fold_value_tile -> [| width; dv |]
     | Fold_existing tn -> dims tn
   in
+  let prospective_tile_name (like : Tn.t) =
+    Tn.get_debug_name ~namespace:tile_namespace ~id:0
+      ~label:
+        ("shared"
+       :: (like
+            .Tn.label
+            [@message_only "prospective shared tile display name in refusal diagnostic"]))
+      ()
+  in
   let show_ref (node, idcs) =
     let d = ref_dims node in
     let label =
       match node with
-      | Fold_score_tile -> "shared:" ^ Tn.debug_name site.fs_s
-      | Fold_value_tile -> "shared:" ^ Tn.debug_name site.fs_u
+      | Fold_score_tile -> prospective_tile_name site.fs_s
+      | Fold_value_tile -> prospective_tile_name site.fs_u
       | Fold_existing tn -> Tn.debug_name tn ^ ""
     in
     label ^ ":"
@@ -5646,70 +5674,64 @@ let fold_mma_plan ~query ~block ~width (opt : Low_level.optimized) : fold_mma_pl
         |> List.map ~f:(fun idx -> Sexp.to_string (Indexing.sexp_of_axis_index idx)))
     ^ "]"
   in
-  let sub_syms subs idx =
-    List.fold subs ~init:idx ~f:(fun idx (sym, by) -> subst_axis_index ~sym ~by idx)
+  let plan_contraction ~i' ~j' ~k' ~d_ref ~x_op ~y_op =
+    let at = [| Indexing.Iterator i'; Indexing.Iterator j' |] in
+    let r =
+      match
+        resolve_mma_operands ~dims:ref_dims ~i:i' ~j:j' ~k:k' ~d:(d_ref, at) ~x:x_op ~y:y_op
+      with
+      | Ok r -> r
+      | Error `Sub_axis ->
+          refuse
+            "Schedule.Tensorize: a flattened (Sub_axis) micro-kernel access is unsupported (v1)"
+      | Error (`Bad_acc acc) ->
+          let acc_label =
+            match acc with
+            | Fold_score_tile -> prospective_tile_name site.fs_s
+            | Fold_value_tile -> prospective_tile_name site.fs_u
+            | Fold_existing tn -> Tn.debug_name tn ^ ""
+          in
+          refuse
+            ("Schedule.Tensorize: accumulator " ^ acc_label
+           ^ " must be indexed [..., i, ..., j] with [j] on its last axis (unit coefficients)")
+      | Error `Bad_operands ->
+          refuse
+            ("Schedule.Tensorize: operands of the product must be indexed [..., i, ..., k] (or \
+              transposed [..., k, ..., i]) and [..., k, ..., j] (or transposed [..., j, ..., k]) \
+              with the second role symbol on the last axis (unit coefficients); with i="
+           ^ Indexing.symbol_ident i' ^ " j=" ^ Indexing.symbol_ident j' ^ " k="
+           ^ Indexing.symbol_ident k' ^ " the operands are " ^ show_ref x_op ^ ", " ^ show_ref y_op
+            )
+    in
+    {
+      fmc_swapped = r.mma_swapped;
+      fmc_ta = r.mma_ta;
+      fmc_tb = r.mma_tb;
+      fmc_ldd = r.mma_d_ld;
+      fmc_lda = r.mma_a_ld;
+      fmc_ldb = r.mma_b_ld;
+    }
   in
-  let iter s = { terms = [ (1, s) ]; offset = 0 } in
-  let row_of s = { terms = [ (width, block); (1, s) ]; offset = 0 } in
-  let plan_contraction ~d_ref ~x ~y =
-    Indexing.discarding_symbols (fun () ->
-        let i' = Indexing.get_symbol () in
-        let j' = Indexing.get_symbol () in
-        let k' = Indexing.get_symbol () in
-        let at = [| Indexing.Iterator i'; Indexing.Iterator j' |] in
-        let x_op = x ~i' ~j' ~k' and y_op = y ~i' ~j' ~k' in
-        let r =
-          match
-            resolve_mma_operands ~dims:ref_dims ~i:i' ~j:j' ~k:k' ~d:(d_ref, at) ~x:x_op ~y:y_op
-          with
-          | Ok r -> r
-          | Error `Sub_axis ->
-              refuse
-                "Schedule.Tensorize: a flattened (Sub_axis) micro-kernel access is unsupported (v1)"
-          | Error (`Bad_acc acc) ->
-              let acc_label =
-                match acc with
-                | Fold_score_tile -> "shared:" ^ Tn.debug_name site.fs_s
-                | Fold_value_tile -> "shared:" ^ Tn.debug_name site.fs_u
-                | Fold_existing tn -> Tn.debug_name tn ^ ""
-              in
-              refuse
-                ("Schedule.Tensorize: accumulator " ^ acc_label
-               ^ " must be indexed [..., i, ..., j] with [j] on its last axis (unit coefficients)")
-          | Error `Bad_operands ->
-              refuse
-                ("Schedule.Tensorize: operands of the product must be indexed [..., i, ..., k] (or \
-                  transposed [..., k, ..., i]) and [..., k, ..., j] (or transposed [..., j, ..., \
-                  k]) with the second role symbol on the last axis (unit coefficients); with i="
-               ^ Indexing.symbol_ident i' ^ " j=" ^ Indexing.symbol_ident j' ^ " k="
-               ^ Indexing.symbol_ident k' ^ " the operands are " ^ show_ref x_op ^ ", "
-               ^ show_ref y_op)
-        in
-        {
-          fmc_swapped = r.mma_swapped;
-          fmc_ta = r.mma_ta;
-          fmc_tb = r.mma_tb;
-          fmc_ldd = r.mma_d_ld;
-          fmc_lda = r.mma_a_ld;
-          fmc_ldb = r.mma_b_ld;
-        })
-  in
+  (* One discarded-symbol scope over the whole body walk reproduces {!fold_mma_rewrite}'s exact
+     symbol allocation order (5 symbols per score nest, 3 per value nest) so refusal diagnostics
+     keep their original symbol numbers while leaking zero symbol ids. *)
   let plan_scan_stmt (stmt : t) : fold_mma_scan_stmt =
     match
       ( fold_score_nest ~s_tile:site.fs_s stmt,
         fold_value_nest ~s_tile:site.fs_s ~u_tile:site.fs_u stmt )
     with
     | Some (j, j_to, d, d_to, (x_tn, x_idcs), (y_tn, y_idcs), chain), _ ->
+        let i' = Indexing.get_symbol () in
+        let j' = Indexing.get_symbol () in
+        let k' = Indexing.get_symbol () in
+        ignore (Indexing.get_symbol () : Indexing.symbol);
+        ignore (Indexing.get_symbol () : Indexing.symbol);
         check_retileable_scalar chain;
-        let fms_mma =
-          plan_contraction ~d_ref:Fold_score_tile
-            ~x:(fun ~i' ~j' ~k' ->
-              let subs = [ (query, row_of i'); (j, iter j'); (d, iter k') ] in
-              (Fold_existing x_tn, Array.map x_idcs ~f:(sub_syms subs)))
-            ~y:(fun ~i' ~j' ~k' ->
-              let subs = [ (query, row_of i'); (j, iter j'); (d, iter k') ] in
-              (Fold_existing y_tn, Array.map y_idcs ~f:(sub_syms subs)))
+        let x_op, y_op =
+          fold_score_operands ~query ~block ~width ~j ~d ~x:(Fold_existing x_tn, x_idcs)
+            ~y:(Fold_existing y_tn, y_idcs) ~i' ~j' ~k'
         in
+        let fms_mma = plan_contraction ~i' ~j' ~k' ~d_ref:Fold_score_tile ~x_op ~y_op in
         Fold_score
           {
             fms_j = j;
@@ -5722,14 +5744,14 @@ let fold_mma_plan ~query ~block ~width (opt : Low_level.optimized) : fold_mma_pl
             fms_mma;
           }
     | None, Some (e, e_to, j, j_to, (v_tn, v_idcs)) ->
-        let fmv_mma =
-          plan_contraction ~d_ref:Fold_value_tile
-            ~x:(fun ~i' ~j':_ ~k' ->
-              (Fold_score_tile, [| Indexing.Iterator i'; Indexing.Iterator k' |]))
-            ~y:(fun ~i' ~j' ~k' ->
-              let subs = [ (query, row_of i'); (e, iter j'); (j, iter k') ] in
-              (Fold_existing v_tn, Array.map v_idcs ~f:(sub_syms subs)))
+        let i' = Indexing.get_symbol () in
+        let e' = Indexing.get_symbol () in
+        let k' = Indexing.get_symbol () in
+        let x_op, y_op =
+          fold_value_operands ~query ~block ~width ~e ~j ~score_tile:Fold_score_tile
+            ~v:(Fold_existing v_tn, v_idcs) ~i' ~e' ~k'
         in
+        let fmv_mma = plan_contraction ~i' ~j':e' ~k' ~d_ref:Fold_value_tile ~x_op ~y_op in
         Fold_value
           {
             fmv_e = e;
@@ -5744,20 +5766,21 @@ let fold_mma_plan ~query ~block ~width (opt : Low_level.optimized) : fold_mma_pl
         Fold_plain stmt
   in
   let fmp_body =
-    List.map site.fs_body ~f:(function
-      | Scan_loop sc ->
-          Fold_scan
-            {
-              fmsc_index = sc.index;
-              fmsc_from = sc.from_;
-              fmsc_to = sc.to_;
-              fmsc_direction = sc.direction;
-              fmsc_carried = sc.carried;
-              fmsc_body = List.map (nonempty_stmts sc.body) ~f:plan_scan_stmt;
-            }
-      | stmt ->
-          check_retileable stmt;
-          Fold_row_stmt stmt)
+    Indexing.discarding_symbols (fun () ->
+        List.map site.fs_body ~f:(function
+          | Scan_loop sc ->
+              Fold_scan
+                {
+                  fmsc_index = sc.index;
+                  fmsc_from = sc.from_;
+                  fmsc_to = sc.to_;
+                  fmsc_direction = sc.direction;
+                  fmsc_carried = sc.carried;
+                  fmsc_body = List.map (nonempty_stmts sc.body) ~f:plan_scan_stmt;
+                }
+          | stmt ->
+              check_retileable stmt;
+              Fold_row_stmt stmt))
   in
   { fmp_site = site; fmp_sq = sq; fmp_bk = bk; fmp_dv = dv; fmp_body }
 
@@ -5780,11 +5803,6 @@ let fold_mma_rewrite ~query ~lane ~block ~width ~(tile_site : Tn.provenance)
   in
   let pairs = [ (site.fs_s, (s2, lane)); (site.fs_u, (u2, lane)) ] in
   let per_row llc = retile ~pairs (map_code ~fidx:q_sub llc) in
-  let sub_syms subs idx =
-    List.fold subs ~init:idx ~f:(fun idx (sym, by) -> subst_axis_index ~sym ~by idx)
-  in
-  let iter s = { terms = [ (1, s) ]; offset = 0 } in
-  let row_of s = { terms = [ (width, block); (1, s) ]; offset = 0 } in
   (* One [Tile_mma] over the block from the operands and strides {!fold_mma_plan} resolved: [acc[i,
      j] += x * y] over a serial nest of [i] below [width], [j] through [j_to] and [k] through
      [k_to]. *)
@@ -5828,17 +5846,17 @@ let fold_mma_rewrite ~query ~lane ~block ~width ~(tile_site : Tn.provenance)
           fms_j_to = j_to;
           fms_d = d;
           fms_d_to = d_to;
-          fms_x = x_tn, x_idcs;
-          fms_y = y_tn, y_idcs;
+          fms_x;
+          fms_y;
           fms_chain = chain;
           fms_mma;
         } ->
         let i' = Indexing.get_symbol () in
         let j' = Indexing.get_symbol () in
         let k' = Indexing.get_symbol () in
-        let subs = [ (query, row_of i'); (j, iter j'); (d, iter k') ] in
         let jz = Indexing.get_symbol () in
         let jc = Indexing.get_symbol () in
+        let x, y = fold_score_operands ~query ~block ~width ~j ~d ~x:fms_x ~y:fms_y ~i' ~j' ~k' in
         let zero =
           for_loop
             {
@@ -5866,7 +5884,7 @@ let fold_mma_rewrite ~query ~lane ~block ~width ~(tile_site : Tn.provenance)
                  axis = Serial;
                  body =
                    map_code
-                     ~fidx:(subst_axis_index ~sym:j ~by:(iter jc))
+                     ~fidx:(subst_axis_index ~sym:j ~by:(fold_iter jc))
                      (Set
                         {
                           tn = site.fs_s;
@@ -5879,25 +5897,20 @@ let fold_mma_rewrite ~query ~lane ~block ~width ~(tile_site : Tn.provenance)
         [
           zero;
           Workgroup_barrier;
-          tile_mma ~i:i' ~j:j' ~j_to ~k:k' ~k_to:d_to ~acc:s2
-            ~x:(x_tn, Array.map x_idcs ~f:(sub_syms subs))
-            ~y:(y_tn, Array.map y_idcs ~f:(sub_syms subs))
-            ~mma:fms_mma;
+          tile_mma ~i:i' ~j:j' ~j_to ~k:k' ~k_to:d_to ~acc:s2 ~x ~y ~mma:fms_mma;
           Workgroup_barrier;
           chained;
         ]
-    | Fold_value
-        { fmv_e = e; fmv_e_to = e_to; fmv_j = j; fmv_j_to = j_to; fmv_v = v_tn, v_idcs; fmv_mma } ->
+    | Fold_value { fmv_e = e; fmv_e_to = e_to; fmv_j = j; fmv_j_to = j_to; fmv_v; fmv_mma } ->
         let i' = Indexing.get_symbol () in
         let e' = Indexing.get_symbol () in
         let k' = Indexing.get_symbol () in
-        let subs = [ (query, row_of i'); (e, iter e'); (j, iter k') ] in
+        let x, y =
+          fold_value_operands ~query ~block ~width ~e ~j ~score_tile:s2 ~v:fmv_v ~i' ~e' ~k'
+        in
         [
           Workgroup_barrier;
-          tile_mma ~i:i' ~j:e' ~j_to:e_to ~k:k' ~k_to:j_to ~acc:u2
-            ~x:(s2, [| Indexing.Iterator i'; Indexing.Iterator k' |])
-            ~y:(v_tn, Array.map v_idcs ~f:(sub_syms subs))
-            ~mma:fmv_mma;
+          tile_mma ~i:i' ~j:e' ~j_to:e_to ~k:k' ~k_to:j_to ~acc:u2 ~x ~y ~mma:fmv_mma;
           Workgroup_barrier;
         ]
     | Fold_plain stmt -> [ per_row stmt ]

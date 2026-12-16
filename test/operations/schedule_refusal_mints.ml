@@ -90,17 +90,17 @@ let refusal_detail f =
   | _ -> None
 
 (* [op] refuses on [opt] with a detail starting [prefix] (and containing [substring], if given),
-   leaving [opt] as it was and consuming no tile id. *)
-let refuses_cleanly ?(substring = "") ~what ~prefix (opt : LL.optimized) op =
+   leaving [opt] as it was and consuming no tile or symbol id. *)
+let refuses_cleanly ?(substring = "") ?extra_detail_checks ~what ~prefix (opt : LL.optimized) op =
   let first = packing (what ^ "_before") and second = packing (what ^ "_after") in
   let before_id = minted_tile_id first in
   let before = snapshot opt in
-  let detail, minted_syms =
+  let s0, detail, minted_syms =
     Ir.Indexing.discarding_symbols (fun () ->
         let (Ir.Indexing.Symbol s0) = Ir.Indexing.get_symbol () in
         let detail = refusal_detail (fun () -> Sched.apply_classified [ op ] opt) in
         let (Ir.Indexing.Symbol s1) = Ir.Indexing.get_symbol () in
-        (detail, s1 - s0 - 1))
+        (s0, detail, s1 - s0 - 1))
   in
   let after = snapshot opt in
   let after_id = minted_tile_id second in
@@ -110,6 +110,7 @@ let refuses_cleanly ?(substring = "") ~what ~prefix (opt : LL.optimized) op =
     (Option.exists detail ~f:(fun d ->
          String.is_prefix d ~prefix
          && (String.is_empty substring || String.is_substring d ~substring)));
+  Option.iter extra_detail_checks ~f:(fun f -> f ~s0 detail);
   p (what ^ ": the placements table is unchanged") (String.equal (fst before) (fst after));
   p (what ^ ": the traced store is unchanged") (List.equal String.equal (snd before) (snd after));
   p
@@ -293,7 +294,24 @@ let () =
   (* Refusal 1: value contraction operand depends on the query row (lane-dependent B operand). *)
   let qv_opt, qv_op, _, _ = fold_attention ~query_indexed_v:true ~name:"g9_fm_qv" in
   refuses_cleanly ~what:"fold_mma, query-indexed value"
-    ~prefix:"Schedule.Tensorize: operands of the product must be indexed" qv_opt qv_op;
+    ~prefix:"Schedule.Tensorize: operands of the product must be indexed"
+    ~extra_detail_checks:(fun ~s0 detail ->
+      p
+        "fold_mma, query-indexed value: diagnostic names prospective shared score tile via \
+         Tn.get_debug_name"
+        (Option.exists detail
+           ~f:(String.is_substring ~substring:"the operands are shared_block_scores_"));
+      let expected_syms =
+        Printf.sprintf "with i=%s j=%s k=%s"
+          (Ir.Indexing.symbol_ident (Ir.Indexing.Symbol (s0 + 6)))
+          (Ir.Indexing.symbol_ident (Ir.Indexing.Symbol (s0 + 7)))
+          (Ir.Indexing.symbol_ident (Ir.Indexing.Symbol (s0 + 8)))
+      in
+      p
+        "fold_mma, query-indexed value: diagnostic preserves symbol numbering past score \
+         contraction"
+        (Option.exists detail ~f:(String.is_substring ~substring:expected_syms)))
+    qv_opt qv_op;
   (* Refusal 2: score contraction operand breaks role stride discipline (non-unit coefficient on the
      contraction axis of [q]). *)
   let bad_score_opt =
