@@ -189,7 +189,9 @@ let test_einsum_diagonal () =
   in
   let build () =
     Tensor.unsafe_reinitialize ();
-    let input = TDSL.range 5 in
+    (* Values 1..5 stay strictly clear of the zero initializer so even the first diagonal cell
+       cannot pass by accident if its producer iteration were dropped. *)
+    let input = TDSL.ndarray [| 1.; 2.; 3.; 4.; 5. |] ~label:[ "input" ] ~output_dims:[ 5 ] () in
     let%op diagonal = input ++ "i=>ii" in
     let%op consumer = diagonal + 10 in
     Train.set_materialized diagonal.value;
@@ -213,7 +215,7 @@ let test_einsum_diagonal () =
   let expected =
     Array.init 25 ~f:(fun k ->
         let a = k / 5 and b = k % 5 in
-        if a = b then Float.of_int (10 + a) else 10.)
+        if a = b then Float.of_int (11 + a) else 10.)
   in
   let ref_vals = run_arm "ep2834_einsum_ref" (fun _ o -> o) in
   p_all2 "einsum i=>ii: unfused reference matches closed form" ref_vals expected ~f:Float.equal;
