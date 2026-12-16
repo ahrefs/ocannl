@@ -3,7 +3,7 @@ open Ocannl
 open Ocannl.Nn_blocks.DSL_modules
 let test_div_compose a b =
   let r =
-    (NTDSL.term_labeled
+    (NTDSL.term
        ~node_label:(Ir.Tnode.Label.cons "r" (a.Tensor.value).Ir.Tnode.label)
        ?fetch_op:None) () in
   let _r =
@@ -51,7 +51,7 @@ let test_div_compose a b =
   _r
 let test_pow_compose a b =
   let r =
-    (NTDSL.term_labeled
+    (NTDSL.term
        ~node_label:(Ir.Tnode.Label.cons "r" (a.Tensor.value).Ir.Tnode.label)
        ?fetch_op:None) () in
   let _r =
@@ -99,7 +99,7 @@ let test_pow_compose a b =
   _r
 let test_div_alias_compose a b =
   let r =
-    (NTDSL.term_labeled
+    (NTDSL.term
        ~node_label:(Ir.Tnode.Label.cons "r" (a.Tensor.value).Ir.Tnode.label)
        ?fetch_op:None) () in
   let _r =
@@ -147,7 +147,7 @@ let test_div_alias_compose a b =
   _r
 let test_pow_alias_compose a b =
   let r =
-    (NTDSL.term_labeled
+    (NTDSL.term
        ~node_label:(Ir.Tnode.Label.cons "r" (a.Tensor.value).Ir.Tnode.label)
        ?fetch_op:None) () in
   let _r =
@@ -195,7 +195,7 @@ let test_pow_alias_compose a b =
   _r
 let test_add_compose_accepted a b =
   let r =
-    (NTDSL.term_labeled
+    (NTDSL.term
        ~node_label:(Ir.Tnode.Label.cons "r" (a.Tensor.value).Ir.Tnode.label)
        ?fetch_op:None) () in
   let _r =

@@ -294,8 +294,8 @@ let retained_handles () =
        (fun () -> Ocannl.Operation.threefry4x32_crypto fresh x ())
        ~substrings:[ discarded ]
     && Option.equal Ir.Ops.equal_prec fresh_prec (Ir.Tnode.get_specified_prec fresh.Tensor.value));
-  let init ?label:_ ?top_down_prec:_ ?batch_dims:_ ?batch_axes:_ ?input_dims:_ ?output_dims:_
-      ?input_axes:_ ?output_axes:_ ?deduced:_ () =
+  let init ?label:_ ?node_label:_ ?top_down_prec:_ ?batch_dims:_ ?batch_axes:_ ?input_dims:_
+      ?output_dims:_ ?input_axes:_ ?output_axes:_ ?deduced:_ () =
     x
   in
   p "a parameter whose initializer returns a discarded tensor is refused"
@@ -375,9 +375,10 @@ let retained_handles () =
   Tensor.rewind_to_last_closure ();
   let saved_hook = !Tensor.param_postprocess in
   (Tensor.param_postprocess := fun _ -> failwith "rw: param post-processing failed");
-  let init ?label ?top_down_prec:_ ?batch_dims:_ ?batch_axes:_ ?input_dims:_ ?output_dims:_
-      ?input_axes:_ ?output_axes:_ ?deduced:_ () =
-    Tensor.term_init [| 1.; 2. |] ?label ~grad_spec:Tensor.Prohibit_grad ~output_dims:[ 2 ] ()
+  let init ?label ?node_label ?top_down_prec:_ ?batch_dims:_ ?batch_axes:_ ?input_dims:_
+      ?output_dims:_ ?input_axes:_ ?output_axes:_ ?deduced:_ () =
+    Tensor.term_init [| 1.; 2. |] ?label ?node_label ~grad_spec:Tensor.Prohibit_grad
+      ~output_dims:[ 2 ] ()
   in
   let failed = outcome (fun () -> Tensor.param ~t:init "rw_pp" ()) in
   Tensor.param_postprocess := saved_hook;

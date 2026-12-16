@@ -293,18 +293,18 @@ module DSL_modules =
         include TDSL
         let take_slice =
           let open! TDSL.O in
-            fun ?node_label:__ocannl_node_label ~order ~idx source ->
+            fun ~order ~idx source ->
               let __slice_arg1 = record_operand order "index" idx in
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () ->
-                   TDSL.slice ?node_label:__ocannl_node_label __slice_arg1
+                   TDSL.slice __slice_arg1
                      (record_operand order "source" source))
         module O =
           struct
             open struct let __ocannl_ext_0 = take_slice end
             include TDSL.O
             let take_slice ?label ?node_label ~order ~idx source =
-              __ocannl_ext_0 ?node_label ~order ~idx source ?label ()
+              __ocannl_ext_0 ~order ~idx source ?label ?node_label ()
           end
       end
     module NTDSL =
@@ -312,18 +312,18 @@ module DSL_modules =
         include NTDSL
         let take_slice =
           let open! NTDSL.O in
-            fun ?node_label:__ocannl_node_label ~order ~idx source ->
+            fun ~order ~idx source ->
               let __slice_arg1 = record_operand order "index" idx in
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () ->
-                   NTDSL.slice ?node_label:__ocannl_node_label __slice_arg1
+                   NTDSL.slice __slice_arg1
                      (record_operand order "source" source))
         module O =
           struct
             open struct let __ocannl_ext_0 = take_slice end
             include NTDSL.O
             let take_slice ?label ?node_label ~order ~idx source =
-              __ocannl_ext_0 ?node_label ~order ~idx source ?label ()
+              __ocannl_ext_0 ~order ~idx source ?label ?node_label ()
           end
       end
   end
@@ -339,32 +339,25 @@ module Extended_mul =
             include TDSL
             let scaled_product =
               let open! TDSL.O in
-                let __ocannl_body ?node_label:__ocannl_node_label factor
-                  source =
+                let __ocannl_body factor source =
                   Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () ->
-                       TDSL.pointmul ?node_label:__ocannl_node_label source
-                         factor) in
+                    (fun () -> TDSL.pointmul source factor) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
                     ~name:"%op function at ./test_initializer_heads.ml:187"
                     ~arity:2
                     (function
-                     | factor::source::[] ->
-                         __ocannl_body ?node_label:None factor source
+                     | factor::source::[] -> __ocannl_body factor source
                      | _ -> assert false) in
-                fun ?node_label:__ocannl_node_label factor source ->
+                fun factor source ->
                   Tensor.Scheme.For_ppx.apply __ocannl_scheme
-                    [factor; source]
-                    (fun () ->
-                       __ocannl_body ?node_label:__ocannl_node_label factor
-                         source)
+                    [factor; source] (fun () -> __ocannl_body factor source)
             module O =
               struct
                 open struct let __ocannl_ext_0 = scaled_product end
                 include TDSL.O
                 let scaled_product ?label ?node_label factor source =
-                  __ocannl_ext_0 ?node_label factor source ?label ()
+                  __ocannl_ext_0 factor source ?label ?node_label ()
               end
           end
         module NTDSL =
@@ -372,17 +365,15 @@ module Extended_mul =
             include NTDSL
             let scaled_product =
               let open! NTDSL.O in
-                fun ?node_label:__ocannl_node_label factor source ->
+                fun factor source ->
                   Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () ->
-                       NTDSL.pointmul ?node_label:__ocannl_node_label source
-                         factor)
+                    (fun () -> NTDSL.pointmul source factor)
             module O =
               struct
                 open struct let __ocannl_ext_0 = scaled_product end
                 include NTDSL.O
                 let scaled_product ?label ?node_label factor source =
-                  __ocannl_ext_0 ?node_label factor source ?label ()
+                  __ocannl_ext_0 factor source ?label ?node_label ()
               end
           end
       end

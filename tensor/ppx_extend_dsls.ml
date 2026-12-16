@@ -3,42 +3,25 @@ open Ppxlib
 open Ppx_shared
 
 (* Helper to transform a structure item by opening the DSL operators *)
-let transform_dsl_binding ~loc ~dsl_name ~has_node_label_clash binding =
-  let transform_expr ~forward_node_label expr =
-    let used = ref false in
-    let node_label_var = if forward_node_label then Some ("__ocannl_node_label", used) else None in
-    let qualified =
-      add_module_qualifier_to_applied_function ~module_name:dsl_name ~before_translation:true
-        ?node_label_var expr
-    in
-    let node_label_binder = Option.some_if !used "__ocannl_node_label" in
+let transform_dsl_binding ~loc ~dsl_name binding =
+  let transform_expr expr =
     let vbs, result =
-      Ppx_op.translate ~dsl_name ~bind_vbs_under_open:false ?node_label_binder qualified
+      Ppx_op.translate ~dsl_name ~bind_vbs_under_open:false
+      @@ add_module_qualifier_to_applied_function ~module_name:dsl_name ~before_translation:true
+           expr
     in
-    let result =
-      if List.is_empty vbs then result
-      else
-        Ast_builder.Default.pexp_extension ~loc
-        @@ Location.error_extensionf ~loc
-             "%%extend_dsls functions with inline definitions must take a unit parameter"
-    in
-    (!used, result)
+    if List.is_empty vbs then result
+    else
+      Ast_builder.Default.pexp_extension ~loc
+      @@ Location.error_extensionf ~loc
+           "%%extend_dsls functions with inline definitions must take a unit parameter"
   in
-  let params, uses_node_label, pvb_expr =
+  let params, pvb_expr =
     match binding.pvb_expr with
-    | { pexp_desc = Pexp_function ((_ :: _ as params), _, _); _ } as expr ->
-        let uses_node_label, expr =
-          transform_expr ~forward_node_label:(not has_node_label_clash) expr
-        in
-        (params, uses_node_label, expr)
-    | { pexp_desc = Pexp_function (params, _, _); _ } as expr ->
-        let uses_node_label, expr = transform_expr ~forward_node_label:false expr in
-        (params, uses_node_label, expr)
-    | _ ->
-        let uses_node_label, expr = transform_expr ~forward_node_label:false binding.pvb_expr in
-        ([], uses_node_label, expr)
+    | { pexp_desc = Pexp_function (params, _, _); _ } as expr -> (params, transform_expr expr)
+    | _ -> ([], transform_expr binding.pvb_expr)
   in
-  (params, uses_node_label, { binding with pvb_expr })
+  (params, { binding with pvb_expr })
 
 (* The parameters a binding's own function declares, seen through the type constraints around it:
    [((fun ?label x -> ...) : _)] declares [?label] as much as [fun ?label x -> ...] does. A function
@@ -48,6 +31,63 @@ let rec declared_params expr =
   | Pexp_function (params, _, _) -> params
   | Pexp_constraint (expr, _) | Pexp_coerce (expr, _, _) -> declared_params expr
   | _ -> []
+
+(* Collect value identifiers appearing in patterns and expressions so generated wrapper parameters
+   and pre-include aliases cannot capture user parameters (such as positional [label], [node_label],
+   or [__ocannl_ext_0]). *)
+let collect_idents_in_params params =
+  let names = Hash_set.create (module String) in
+  let visitor =
+    object
+      inherit Ast_traverse.iter as super
+
+      method! pattern p =
+        (match p.ppat_desc with Ppat_var { txt; _ } -> Hash_set.add names txt | _ -> ());
+        super#pattern p
+
+      method! expression e =
+        (match e.pexp_desc with
+        | Pexp_ident { txt = Lident txt; _ } -> Hash_set.add names txt
+        | _ -> ());
+        super#expression e
+    end
+  in
+  List.iter params ~f:visitor#function_param;
+  names
+
+let collect_idents_in_structure str_items =
+  let names = Hash_set.create (module String) in
+  let visitor =
+    object
+      inherit Ast_traverse.iter as super
+
+      method! pattern p =
+        (match p.ppat_desc with Ppat_var { txt; _ } -> Hash_set.add names txt | _ -> ());
+        super#pattern p
+
+      method! expression e =
+        (match e.pexp_desc with
+        | Pexp_ident { txt = Lident txt; _ } -> Hash_set.add names txt
+        | _ -> ());
+        super#expression e
+    end
+  in
+  visitor#structure str_items;
+  names
+
+let fresh_ident ~avoid base =
+  if not (Hash_set.mem avoid base) then (
+    Hash_set.add avoid base;
+    base)
+  else
+    let rec loop n =
+      let cand = Printf.sprintf "%s_%d" base n in
+      if Hash_set.mem avoid cand then loop (n + 1)
+      else (
+        Hash_set.add avoid cand;
+        cand)
+    in
+    loop 0
 
 (* Module-level expansion: create module bindings for TDSL and NTDSL. *)
 let str_expander ~loc:pstr_loc ~path:_ str_items =
@@ -63,10 +103,24 @@ let str_expander ~loc:pstr_loc ~path:_ str_items =
           Some ("node_label", pparam_loc)
       | _ -> None)
   in
-  let transform_op_binding ~declared ~uses_node_label ~alias_name params binding =
+  let transform_op_binding ~declared ~alias_name params binding =
     let loc = binding.pvb_loc in
+    let local_avoid = collect_idents_in_params params in
+    Hash_set.add local_avoid alias_name;
+    let label_var = fresh_ident ~avoid:local_avoid "label" in
+    let node_label_var = fresh_ident ~avoid:local_avoid "node_label" in
     let label_p =
-      { pparam_loc = loc; pparam_desc = Pparam_val (Optional "label", None, [%pat? label]) }
+      {
+        pparam_loc = loc;
+        pparam_desc = Pparam_val (Optional "label", None, Ast_builder.Default.pvar ~loc label_var);
+      }
+    in
+    let node_label_p =
+      {
+        pparam_loc = loc;
+        pparam_desc =
+          Pparam_val (Optional "node_label", None, Ast_builder.Default.pvar ~loc node_label_var);
+      }
     in
     (* A locally abstract type [(type a)] binds no value: the wrapper re-binds it among its own
        parameters, which [params] are, and passes no argument for it (gh-ocannl-2653). A defaulted
@@ -116,29 +170,13 @@ let str_expander ~loc:pstr_loc ~path:_ str_items =
         (None, { binding with pvb_expr })
     | Some _ | None ->
         let args = List.filter_map params ~f in
-        let op_params, forwarded_args =
-          if List.is_empty params then
-            (label_p :: params, args @ [ (Optional "label", [%expr label]); (Nolabel, [%expr ()]) ])
-          else if uses_node_label then
-            let node_label_p =
-              {
-                pparam_loc = loc;
-                pparam_desc = Pparam_val (Optional "node_label", None, [%pat? node_label]);
-              }
-            in
-            ( label_p :: node_label_p :: params,
-              ((Optional "node_label", [%expr node_label]) :: args)
-              @ [ (Optional "label", [%expr label]); (Nolabel, [%expr ()]) ] )
-          else
-            let node_label_p =
-              {
-                pparam_loc = loc;
-                pparam_desc =
-                  Pparam_val (Optional "node_label", None, [%pat? (_ : Ir.Tnode.Label.t option)]);
-              }
-            in
-            ( label_p :: node_label_p :: params,
-              args @ [ (Optional "label", [%expr label]); (Nolabel, [%expr ()]) ] )
+        let forwarded_args =
+          args
+          @ [
+              (Optional "label", Ast_builder.Default.evar ~loc label_var);
+              (Optional "node_label", Ast_builder.Default.evar ~loc node_label_var);
+              (Nolabel, [%expr ()]);
+            ]
         in
         (* Bind the outer DSL function ahead of [include TDSL.O]/[include NTDSL.O] so overriding a
            recognized primitive such as [relu] calls the new outer binding rather than the included
@@ -152,30 +190,29 @@ let str_expander ~loc:pstr_loc ~path:_ str_items =
           Ast_helper.Exp.apply ~loc (Ast_builder.Default.evar ~loc alias_name) forwarded_args
         in
         let pvb_expr =
-          { binding.pvb_expr with pexp_desc = Pexp_function (op_params, None, Pfunction_body body) }
+          {
+            binding.pvb_expr with
+            pexp_desc = Pexp_function (label_p :: node_label_p :: params, None, Pfunction_body body);
+          }
         in
         (Some alias_vb, { binding with pvb_expr })
   in
   let items_for_dsl dsl_name =
+    let alias_avoid = collect_idents_in_structure str_items in
     let next_alias = ref 0 in
     let results =
       List.concat_map str_items ~f:(function
         | { pstr_desc = Pstr_value (Nonrecursive, bindings); pstr_loc = loc; _ } ->
             List.map bindings ~f:(fun binding ->
                 let declared = declared_params binding.pvb_expr in
-                let has_node_label_clash =
-                  match find_reserved_label_clash declared with
-                  | Some ("node_label", _) -> true
-                  | _ -> false
-                in
-                let params, uses_node_label, binding =
-                  transform_dsl_binding ~loc ~dsl_name ~has_node_label_clash binding
-                in
+                let params, binding = transform_dsl_binding ~loc ~dsl_name binding in
                 let idx = !next_alias in
                 Int.incr next_alias;
-                let alias_name = Printf.sprintf "__ocannl_ext_%d" idx in
+                let alias_name =
+                  fresh_ident ~avoid:alias_avoid (Printf.sprintf "__ocannl_ext_%d" idx)
+                in
                 let alias_vb, op_binding =
-                  transform_op_binding ~declared ~uses_node_label ~alias_name params binding
+                  transform_op_binding ~declared ~alias_name params binding
                 in
                 (binding, alias_vb, op_binding))
         | { pstr_loc = loc; _ } ->

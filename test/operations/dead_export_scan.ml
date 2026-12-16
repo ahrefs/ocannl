@@ -58,7 +58,6 @@ let exempt_zero_reference_exports =
     "Backend_intf.select_blend_override";
     "Lexer.multichar_token";
     "Lexer.single_char_token";
-    "Operation.add";
     "Operation.centered_uniform1_param_init";
     "Operation.centered_uniform_param_init";
     "Operation.concat";

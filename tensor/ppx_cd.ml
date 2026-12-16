@@ -144,12 +144,11 @@ type array_setup = {
 
 let make_vb ~loc ~name ~name_expr ~hint_label ~extra_args =
   let pat = A.Pat.var ~loc { loc = name_expr.pexp_loc; txt = name } in
-  let term_fn, label_arg =
+  let label_arg =
     match hint_label with
-    | None -> ([%expr NTDSL.term], (Labelled "label", [%expr [ [%e name_expr] ]]))
+    | None -> (Labelled "label", [%expr [ [%e name_expr] ]])
     | Some hint_label ->
-        ( [%expr NTDSL.term_labeled],
-          (Labelled "node_label", [%expr Ir.Tnode.Label.cons [%e name_expr] [%e hint_label]]) )
+        (Labelled "node_label", [%expr Ir.Tnode.Label.cons [%e name_expr] [%e hint_label]])
   in
   (* Not a [term] argument: it declares the node, and [term]'s optional arguments are fixed by
      partial applications all over. *)
@@ -161,7 +160,7 @@ let make_vb ~loc ~name ~name_expr ~hint_label ~extra_args =
     :: (Optional "fetch_op", [%expr None])
     :: List.map extra_args ~f:(fun (label, arg) -> (Labelled label, arg))
   in
-  let term_call = A.Exp.apply ~loc term_fn term_args in
+  let term_call = A.Exp.apply ~loc [%expr NTDSL.term] term_args in
   let v = [%expr [%e term_call] ()] in
   let v =
     match zero_valid with

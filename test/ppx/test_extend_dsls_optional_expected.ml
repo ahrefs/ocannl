@@ -16,56 +16,42 @@ module DSL_modules =
         include TDSL
         let scaled =
           let open! TDSL.O in
-            fun ?node_label:__ocannl_node_label ?(k= 2.0) x ->
+            fun ?(k= 2.0) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () ->
-                   TDSL.pointmul ?node_label:__ocannl_node_label
-                     (last_k := k; x) (TDSL.O.(!.) k))
+                (fun () -> TDSL.pointmul (last_k := k; x) (TDSL.O.(!.) k))
         and scaled_renamed =
           let open! TDSL.O in
-            fun ?node_label:__ocannl_node_label ?scale:(s= 3.0) x ->
+            fun ?scale:(s= 3.0) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () ->
-                   TDSL.pointmul ?node_label:__ocannl_node_label
-                     (last_k := s; x) (TDSL.O.(!.) s))
+                (fun () -> TDSL.pointmul (last_k := s; x) (TDSL.O.(!.) s))
         and scaled_shadowed =
           let open! TDSL.O in
-            fun ?node_label:__ocannl_node_label ?k:((k : scale_t)= 4.0)
-              (type scale_t) (_tag : scale_t) x ->
+            fun ?k:((k : scale_t)= 4.0) (type scale_t) (_tag : scale_t) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () ->
-                   TDSL.pointmul ?node_label:__ocannl_node_label
-                     (last_k := k; x) (TDSL.O.(!.) k))
+                (fun () -> TDSL.pointmul (last_k := k; x) (TDSL.O.(!.) k))
         and scaled_pair =
           let open! TDSL.O in
-            fun ?node_label:__ocannl_node_label ?pair:((a, b)= (1.0, 2.0)) x
-              ->
+            fun ?pair:((a, b)= (1.0, 2.0)) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () ->
-                   TDSL.pointmul ?node_label:__ocannl_node_label
-                     (last_pair := (a, b); x) (TDSL.O.(!.) (a +. b)))
+                   TDSL.pointmul (last_pair := (a, b); x)
+                     (TDSL.O.(!.) (a +. b)))
         and scaled_dep =
           let open! TDSL.O in
-            fun ?node_label:__ocannl_node_label ?(k= 2.0) ?(m=
-              Float.mul k 3.0) x ->
+            fun ?(k= 2.0) ?(m= Float.mul k 3.0) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () ->
-                   TDSL.pointmul ?node_label:__ocannl_node_label
-                     (last_k := m; x) (TDSL.O.(!.) m))
+                (fun () -> TDSL.pointmul (last_k := m; x) (TDSL.O.(!.) m))
         and scaled_counted =
           let open! TDSL.O in
-            fun ?node_label:__ocannl_node_label ?(k= record_default 5.0) x ->
+            fun ?(k= record_default 5.0) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () ->
-                   TDSL.pointmul ?node_label:__ocannl_node_label
-                     (last_k := k; x) (TDSL.O.(!.) k))
+                (fun () -> TDSL.pointmul (last_k := k; x) (TDSL.O.(!.) k))
         and scaled_opt =
           let open! TDSL.O in
-            fun ?node_label:__ocannl_node_label ?k x ->
+            fun ?k x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () ->
-                   TDSL.pointmul ?node_label:__ocannl_node_label
-                     (last_opt := k; x)
+                   TDSL.pointmul (last_opt := k; x)
                      (TDSL.O.(!.) (Option.value ~default:1.0 k)))
         module O =
           struct
@@ -81,20 +67,20 @@ module DSL_modules =
               end
             include TDSL.O
             let scaled ?label ?node_label ?(k= 2.0) x =
-              __ocannl_ext_0 ?node_label ~k x ?label ()
+              __ocannl_ext_0 ~k x ?label ?node_label ()
             and scaled_renamed ?label ?node_label ?scale:(s= 3.0) x =
-              __ocannl_ext_1 ?node_label ~scale:s x ?label ()
+              __ocannl_ext_1 ~scale:s x ?label ?node_label ()
             and scaled_shadowed ?label ?node_label ?k:((k : scale_t)= 4.0)
               (type scale_t) (_tag : scale_t) x =
-              __ocannl_ext_2 ?node_label ~k _tag x ?label ()
+              __ocannl_ext_2 ~k _tag x ?label ?node_label ()
             and scaled_pair ?label ?node_label ?pair:((a, b)= (1.0, 2.0)) x =
-              __ocannl_ext_3 ?node_label ~pair:(a, b) x ?label ()
+              __ocannl_ext_3 ~pair:(a, b) x ?label ?node_label ()
             and scaled_dep ?label ?node_label ?(k= 2.0) ?(m= Float.mul k 3.0)
-              x = __ocannl_ext_4 ?node_label ~k ~m x ?label ()
+              x = __ocannl_ext_4 ~k ~m x ?label ?node_label ()
             and scaled_counted ?label ?node_label ?(k= record_default 5.0) x
-              = __ocannl_ext_5 ?node_label ~k x ?label ()
+              = __ocannl_ext_5 ~k x ?label ?node_label ()
             and scaled_opt ?label ?node_label ?k x =
-              __ocannl_ext_6 ?node_label ?k x ?label ()
+              __ocannl_ext_6 ?k x ?label ?node_label ()
           end
       end
     module NTDSL =
@@ -102,56 +88,42 @@ module DSL_modules =
         include NTDSL
         let scaled =
           let open! NTDSL.O in
-            fun ?node_label:__ocannl_node_label ?(k= 2.0) x ->
+            fun ?(k= 2.0) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () ->
-                   NTDSL.pointmul ?node_label:__ocannl_node_label
-                     (last_k := k; x) (NTDSL.O.(!.) k))
+                (fun () -> NTDSL.pointmul (last_k := k; x) (NTDSL.O.(!.) k))
         and scaled_renamed =
           let open! NTDSL.O in
-            fun ?node_label:__ocannl_node_label ?scale:(s= 3.0) x ->
+            fun ?scale:(s= 3.0) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () ->
-                   NTDSL.pointmul ?node_label:__ocannl_node_label
-                     (last_k := s; x) (NTDSL.O.(!.) s))
+                (fun () -> NTDSL.pointmul (last_k := s; x) (NTDSL.O.(!.) s))
         and scaled_shadowed =
           let open! NTDSL.O in
-            fun ?node_label:__ocannl_node_label ?k:((k : scale_t)= 4.0)
-              (type scale_t) (_tag : scale_t) x ->
+            fun ?k:((k : scale_t)= 4.0) (type scale_t) (_tag : scale_t) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () ->
-                   NTDSL.pointmul ?node_label:__ocannl_node_label
-                     (last_k := k; x) (NTDSL.O.(!.) k))
+                (fun () -> NTDSL.pointmul (last_k := k; x) (NTDSL.O.(!.) k))
         and scaled_pair =
           let open! NTDSL.O in
-            fun ?node_label:__ocannl_node_label ?pair:((a, b)= (1.0, 2.0)) x
-              ->
+            fun ?pair:((a, b)= (1.0, 2.0)) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () ->
-                   NTDSL.pointmul ?node_label:__ocannl_node_label
-                     (last_pair := (a, b); x) (NTDSL.O.(!.) (a +. b)))
+                   NTDSL.pointmul (last_pair := (a, b); x)
+                     (NTDSL.O.(!.) (a +. b)))
         and scaled_dep =
           let open! NTDSL.O in
-            fun ?node_label:__ocannl_node_label ?(k= 2.0) ?(m=
-              Float.mul k 3.0) x ->
+            fun ?(k= 2.0) ?(m= Float.mul k 3.0) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () ->
-                   NTDSL.pointmul ?node_label:__ocannl_node_label
-                     (last_k := m; x) (NTDSL.O.(!.) m))
+                (fun () -> NTDSL.pointmul (last_k := m; x) (NTDSL.O.(!.) m))
         and scaled_counted =
           let open! NTDSL.O in
-            fun ?node_label:__ocannl_node_label ?(k= record_default 5.0) x ->
+            fun ?(k= record_default 5.0) x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () ->
-                   NTDSL.pointmul ?node_label:__ocannl_node_label
-                     (last_k := k; x) (NTDSL.O.(!.) k))
+                (fun () -> NTDSL.pointmul (last_k := k; x) (NTDSL.O.(!.) k))
         and scaled_opt =
           let open! NTDSL.O in
-            fun ?node_label:__ocannl_node_label ?k x ->
+            fun ?k x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () ->
-                   NTDSL.pointmul ?node_label:__ocannl_node_label
-                     (last_opt := k; x)
+                   NTDSL.pointmul (last_opt := k; x)
                      (NTDSL.O.(!.) (Option.value ~default:1.0 k)))
         module O =
           struct
@@ -167,20 +139,20 @@ module DSL_modules =
               end
             include NTDSL.O
             let scaled ?label ?node_label ?(k= 2.0) x =
-              __ocannl_ext_0 ?node_label ~k x ?label ()
+              __ocannl_ext_0 ~k x ?label ?node_label ()
             and scaled_renamed ?label ?node_label ?scale:(s= 3.0) x =
-              __ocannl_ext_1 ?node_label ~scale:s x ?label ()
+              __ocannl_ext_1 ~scale:s x ?label ?node_label ()
             and scaled_shadowed ?label ?node_label ?k:((k : scale_t)= 4.0)
               (type scale_t) (_tag : scale_t) x =
-              __ocannl_ext_2 ?node_label ~k _tag x ?label ()
+              __ocannl_ext_2 ~k _tag x ?label ?node_label ()
             and scaled_pair ?label ?node_label ?pair:((a, b)= (1.0, 2.0)) x =
-              __ocannl_ext_3 ?node_label ~pair:(a, b) x ?label ()
+              __ocannl_ext_3 ~pair:(a, b) x ?label ?node_label ()
             and scaled_dep ?label ?node_label ?(k= 2.0) ?(m= Float.mul k 3.0)
-              x = __ocannl_ext_4 ?node_label ~k ~m x ?label ()
+              x = __ocannl_ext_4 ~k ~m x ?label ?node_label ()
             and scaled_counted ?label ?node_label ?(k= record_default 5.0) x
-              = __ocannl_ext_5 ?node_label ~k x ?label ()
+              = __ocannl_ext_5 ~k x ?label ?node_label ()
             and scaled_opt ?label ?node_label ?k x =
-              __ocannl_ext_6 ?node_label ?k x ?label ()
+              __ocannl_ext_6 ?k x ?label ?node_label ()
           end
       end
   end

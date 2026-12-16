@@ -1735,6 +1735,7 @@ type param_op_fun =
 
 type op_fun =
   ?label:string list ->
+  ?node_label:Ir.Tnode.Label.t ->
   ?top_down_prec:bool ->
   ?batch_dims:int list ->
   ?batch_axes:(string * int) list ->
@@ -1750,8 +1751,8 @@ let combine_label ?op_label ?(label = []) ?node_label () =
   in
   match op_label with Some op -> Tn.Label.cons op base | None -> base
 
-let%track7_sexp binop ?op_label ?(compose_op = Shape.Pointwise_bin) ~op_asn ~grad_asn ?grad_spec
-    ?node_label t1 t2 ?(label = []) ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims
+let%track7_sexp binop ?op_label ?(compose_op = Shape.Pointwise_bin) ~op_asn ~grad_asn ?grad_spec t1
+    t2 ?(label = []) ?node_label ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims
     ?input_axes ?output_axes ?deduced () : t =
   let op_asn ~t ~projections = op_asn ~t ~t1 ~t2 ~projections in
   let grad_asn ~t ~g ~projections = grad_asn ~t ~g ~t1 ~t2 ~projections in
@@ -1764,7 +1765,7 @@ let%track7_sexp binop ?op_label ?(compose_op = Shape.Pointwise_bin) ~op_asn ~gra
     [ t1; t2 ]
 
 let%track7_sexp ternop ?op_label ?(ternary_op = Shape.Pointwise_tern) ~op_asn ~grad_asn ?grad_spec
-    ?node_label t1 t2 t3 ?(label = []) ?top_down_prec ?batch_dims ?batch_axes ?input_dims
+    t1 t2 t3 ?(label = []) ?node_label ?top_down_prec ?batch_dims ?batch_axes ?input_dims
     ?output_dims ?input_axes ?output_axes ?deduced () : t =
   let op_asn ~t ~projections = op_asn ~t ~t1 ~t2 ~t3 ~projections in
   let grad_asn ~t ~g ~projections = grad_asn ~t ~g ~t1 ~t2 ~t3 ~projections in
@@ -1777,7 +1778,7 @@ let%track7_sexp ternop ?op_label ?(ternary_op = Shape.Pointwise_tern) ~op_asn ~g
     [ t1; t2; t3 ]
 
 let%track7_sexp blockop ?op_label ~spec ?spec_source ~delayed_vars ~op_asn ~grad_asn ?grad_spec
-    ?node_label rhses ?(label = []) ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims
+    rhses ?(label = []) ?node_label ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims
     ?input_axes ?output_axes ?deduced () : t =
   let rhses_list = Array.to_list rhses in
   let rhs_shapes = List.map rhses_list ~f:(fun rhs -> rhs.shape) in
@@ -1792,8 +1793,8 @@ let%track7_sexp blockop ?op_label ~spec ?spec_source ~delayed_vars ~op_asn ~grad
        ())
     rhses_list
 
-let%track7_sexp unop ?op_label ?(transpose_op = Shape.Pointwise_un) ~op_asn ~grad_asn ?grad_spec
-    ?node_label t1 ?(label = []) ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims
+let%track7_sexp unop ?op_label ?(transpose_op = Shape.Pointwise_un) ~op_asn ~grad_asn ?grad_spec t1
+    ?(label = []) ?node_label ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims
     ?input_axes ?output_axes ?deduced () : t =
   let op_asn ~t ~projections = op_asn ~t ~t1 ~projections in
   let grad_asn ~t ~g ~projections = grad_asn ~t ~g ~t1 ~projections in
@@ -1805,7 +1806,7 @@ let%track7_sexp unop ?op_label ?(transpose_op = Shape.Pointwise_un) ~op_asn ~gra
        ())
     [ t1 ]
 
-let%track7_sexp term_impl ?init_data ?fetch_op ?grad_spec ?node_label ?(label = [])
+let%track7_sexp term ?init_data ?fetch_op ?grad_spec ?(label = []) ?node_label
     ?(top_down_prec = true) ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes
     ?output_axes ?deduced () : t =
   let terminal_op =
@@ -1843,12 +1844,6 @@ let%track7_sexp term_impl ?init_data ?fetch_op ?grad_spec ?node_label ?(label = 
     ~shape_logic ?terminal_op ~terminal_backprop:true ~op_asn ~grad_asn ~grad_spec ~top_down_prec
     make_shape []
 
-let term ?init_data ?fetch_op ?grad_spec =
-  term_impl ?init_data ?fetch_op ?grad_spec ?node_label:None
-
-let term_labeled ?init_data ?fetch_op ?grad_spec ~node_label =
-  term_impl ?init_data ?fetch_op ?grad_spec ~node_label
-
 let float_to_label v = Float.to_string v |> String.chop_suffix_if_exists ~suffix:"."
 
 (* A scalar literal: an effectively constant term with one output axis. Its basis is broadcastable
@@ -1856,7 +1851,7 @@ let float_to_label v = Float.to_string v |> String.chop_suffix_if_exists ~suffix
    any shape rather than fusing as a fixed atom. *)
 let literal ~node_label ?(axis_basis = Row.bcast_if_1) ~grad_spec fetch_op =
   let t =
-    term_labeled ~node_label ~grad_spec ~batch_dims:[] ~input_dims:[] ~fetch_op
+    term ~node_label ~grad_spec ~batch_dims:[] ~input_dims:[] ~fetch_op
       ~output_axes:[ (axis_basis, 1) ]
       ()
   in
@@ -1895,7 +1890,7 @@ let constant_fill ?prec ~debug values =
     Nd.set_flat_values nd values;
     (Some (Asgns.Reshape nd), None)
 
-let ndarray ?prec ?(grad_spec = Prohibit_grad) ?node_label values ?(label = []) ?top_down_prec
+let ndarray ?prec ?(grad_spec = Prohibit_grad) values ?(label = []) ?node_label ?top_down_prec
     ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () =
   let num_label =
     String.concat ~sep:"," @@ List.map ~f:float_to_label @@ Fn.flip List.take 5
@@ -1911,7 +1906,7 @@ let ndarray ?prec ?(grad_spec = Prohibit_grad) ?node_label values ?(label = []) 
   let init_data, fetch_op = constant_fill ?prec ~debug:"Tensor.ndarray" values in
   (* Ideally, while the shape is known, the deduced argument will be used for verification. *)
   let t =
-    term_labeled ?init_data ?fetch_op ~grad_spec ?batch_dims ?batch_axes ~node_label ?top_down_prec
+    term ?init_data ?fetch_op ~grad_spec ?batch_dims ?batch_axes ~node_label ?top_down_prec
       ?input_dims ?output_dims ?input_axes ?output_axes ?deduced ()
   in
   Option.iter prec ~f:(Tn.update_prec t.value);
@@ -1934,13 +1929,13 @@ let ndarray ?prec ?(grad_spec = Prohibit_grad) ?node_label values ?(label = []) 
   t
 
 (* Keep precision initialization in step with ndarray: host data first, then the value node. *)
-let term_init_with_prec get_prec ?grad_spec values ?(label = []) ?top_down_prec ?batch_dims
-    ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () =
+let term_init_with_prec get_prec ?grad_spec values ?(label = []) ?node_label ?top_down_prec
+    ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () =
   let prec = get_prec () in
   let init_data, fetch_op = constant_fill ?prec ~debug:"Tensor.term_init" values in
   let t =
-    term ?init_data ?fetch_op ?grad_spec ?batch_dims ?batch_axes ~label ?top_down_prec ?input_dims
-      ?output_dims ?input_axes ?output_axes ?deduced ()
+    term ?init_data ?fetch_op ?grad_spec ?batch_dims ?batch_axes ~label ?node_label ?top_down_prec
+      ?input_dims ?output_dims ?input_axes ?output_axes ?deduced ()
   in
   Option.iter prec ~f:(Tn.update_prec t.value);
   t
@@ -2021,8 +2016,8 @@ let%debug7_sexp param ?(require_grad = true) ~t (name : string) ?(more_label = [
     ?output_dims ?input_axes ?output_axes ?deduced () : t =
   let label = name :: more_label in
   let t =
-    t ?label:(Some label) ?top_down_prec:(Some true) ?batch_dims:(Some []) ?batch_axes:None
-      ?input_dims ?output_dims ?input_axes ?output_axes ?deduced ()
+    t ?label:(Some label) ?node_label:None ?top_down_prec:(Some true) ?batch_dims:(Some [])
+      ?batch_axes:None ?input_dims ?output_dims ?input_axes ?output_axes ?deduced ()
   in
   (* Parameterization writes the value node (memory mode, ownership), the gradient and the shape's
      terminal constraints: a tensor whose inference is closed cannot become a parameter

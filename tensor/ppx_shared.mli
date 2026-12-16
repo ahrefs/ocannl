@@ -212,7 +212,6 @@ val add_module_qualifier_to_applied_function :
   ?module_name:string ->
   ?is_primitive:(string -> bool) ->
   ?before_translation:bool ->
-  ?node_label_var:string * bool ref ->
   expression ->
   expression
 (** Qualifies tail applications' functions by [module_name] (default [NTDSL]), [*] as [matmul].
@@ -220,6 +219,4 @@ val add_module_qualifier_to_applied_function :
     (default: none), preserving the full initializer signature after [%op] translation. A
     {!power_head} application becomes the module's [pointpow], exponent first. [before_translation]
     (default [false]: [%extend_dsls] sets it) does the same for a bare [**.] one, and wraps the
-    exponent in [%oc], so that the [translate] run afterwards keeps it a float. When
-    [node_label_var = Some (var, used)] is supplied (by [%extend_dsls]), forwards [?node_label:var]
-    to qualified tail operations that accept it and sets [used := true]. *)
+    exponent in [%oc], so that the [translate] run afterwards keeps it a float. *)

@@ -634,36 +634,17 @@ let rec tail_function (e : expression) =
    [_variants] entry points, over [Tensor.t option] lists: a required tensor [x] is passed as [Some
    x], an option-valued one as it is. [at_unit]: traced at the [()] stage ([closure]), otherwise at
    the first application ([deferred]). *)
-let wrap_schemed ~loc ~at_unit ~name ~params ?node_label_binder (fn : expression) =
+let wrap_schemed ~loc ~at_unit ~name ~params (fn : expression) =
   let open Ast_builder.Default in
   let fn = { fn with pexp_attributes = drop_attr_named scheme_attr fn.pexp_attributes } in
-  let node_label_param =
-    Option.map node_label_binder ~f:(fun binder ->
-        {
-          pparam_desc = Pparam_val (Optional "node_label", None, pvar ~loc binder);
-          pparam_loc = loc;
-        })
-  in
-  let fn =
-    match (node_label_param, fn.pexp_desc) with
-    | Some p, Pexp_function (fparams, fconstr, fbody) ->
-        { fn with pexp_desc = Pexp_function (p :: fparams, fconstr, fbody) }
-    | _ -> fn
-  in
   let variants =
     List.exists params ~f:(fun (_, _, kind) -> match kind with Option_valued -> true | _ -> false)
   in
   let vars = List.map params ~f:(fun (_, v, _) -> evar ~loc v) in
-  let call_with nl_arg =
-    let nl =
-      Option.to_list
-      @@ Option.map node_label_binder ~f:(fun binder -> (Optional "node_label", nl_arg binder))
-    in
+  let call =
     pexp_apply ~loc (evar ~loc "__ocannl_body")
-      (nl @ List.map2_exn params vars ~f:(fun (l, _, _) v -> (l, v)))
+      (List.map2_exn params vars ~f:(fun (l, _, _) v -> (l, v)))
   in
-  let trace_call = call_with (fun _ -> [%expr None]) in
-  let body_call = call_with (fun binder -> evar ~loc binder) in
   let arg_exprs, arg_pats =
     if not variants then (vars, List.map params ~f:(fun (_, v, _) -> pvar ~loc v))
     else
@@ -700,15 +681,14 @@ let wrap_schemed ~loc ~at_unit ~name ~params ?node_label_binder (fn : expression
   in
   (* The body's value is returned, for the runtime to keep alive while it reads the tensors the body
      made as the scheme's results (gh-ocannl-1801). *)
-  let tracer = [%expr function [%p tracer_pat] -> [%e trace_call] | _ -> assert false] in
+  let tracer = [%expr function [%p tracer_pat] -> [%e call] | _ -> assert false] in
   let make_call = pexp_apply ~loc make [ (Labelled "name", name); shape_arg; (Nolabel, tracer) ] in
   let returned =
     pexp_function ~loc
-      (Option.to_list node_label_param
-      @ List.map params ~f:(fun (l, v, _) ->
-          { pparam_desc = Pparam_val (l, None, pvar ~loc v); pparam_loc = loc }))
+      (List.map params ~f:(fun (l, v, _) ->
+           { pparam_desc = Pparam_val (l, None, pvar ~loc v); pparam_loc = loc }))
       None
-      (Pfunction_body [%expr [%e apply] __ocannl_scheme [%e tensors] (fun () -> [%e body_call])])
+      (Pfunction_body [%expr [%e apply] __ocannl_scheme [%e tensors] (fun () -> [%e call])])
   in
   [%expr
     let __ocannl_body = [%e fn] in
@@ -825,8 +805,8 @@ let rec tuple_arity expr =
   | Pexp_tuple elems -> Some (List.length elems)
   | _ -> None
 
-let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ?node_label_binder
-    ~opt_label ~late ?label expr =
+let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_label ~late ?label
+    expr =
   let loc = expr.pexp_loc in
   let loop = translate ~dsl_name ~is_toplevel:false ~opt_label ~late in
   (* Payloads and application arguments keep OCaml tuple grouping, including nested tuples. *)
@@ -1400,24 +1380,12 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ?node_
             in
             translate ~dsl_name ~is_toplevel:false ~opt_label ~late ?label body
           in
-          let node_label_param =
-            Option.to_list
-            @@ Option.map node_label_binder ~f:(fun binder ->
-                {
-                  pparam_loc = loc;
-                  pparam_desc =
-                    Pparam_val (Optional "node_label", None, Ast_builder.Default.pvar ~loc binder);
-                })
-          in
           let inner_body = let_opt ~loc (result_vbs @ vbs) inner_body in
           ( no_vbs,
             {
               expr with
               pexp_desc =
-                Pexp_function
-                  ( node_label_param @ before_unit @ [ unit_param ],
-                    constr,
-                    Pfunction_body inner_body );
+                Pexp_function (before_unit @ [ unit_param ], constr, Pfunction_body inner_body);
               pexp_attributes = drop_attr_named no_scheme_attr expr.pexp_attributes;
             } )
       | None, None -> (
@@ -1533,19 +1501,6 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ?node_
                      (Ast_builder.Default.pexp_function ~loc [] None cases))
           in
           let fn = { expr with pexp_desc = Pexp_function (args, constr, body) } in
-          let with_node_label_param fn =
-            match (node_label_binder, fn.pexp_desc) with
-            | Some binder, Pexp_function (fargs, fconstr, fbody) ->
-                let p =
-                  {
-                    pparam_loc = loc;
-                    pparam_desc =
-                      Pparam_val (Optional "node_label", None, Ast_builder.Default.pvar ~loc binder);
-                  }
-                in
-                { fn with pexp_desc = Pexp_function (p :: fargs, fconstr, fbody) }
-            | _ -> fn
-          in
           match unlabelled_non_tensor args orig_body with
           | Some error -> (no_vbs, error)
           | None ->
@@ -1556,18 +1511,14 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ?node_
                     | Some params ->
                         wrap_schemed ~loc ~at_unit:false
                           ~name:(default_scheme_name ~loc ?name:scheme_name ())
-                          ~params ?node_label_binder
+                          ~params
                           {
                             fn with
                             pexp_attributes = drop_attr_named no_scheme_attr fn.pexp_attributes;
                           }
-                    | None -> with_node_label_param fn)
+                    | None -> fn)
                 | _ ->
-                    with_node_label_param
-                      {
-                        fn with
-                        pexp_attributes = drop_attr_named no_scheme_attr fn.pexp_attributes;
-                      }
+                    { fn with pexp_attributes = drop_attr_named no_scheme_attr fn.pexp_attributes }
               in
               (vbs, fn)))
   | { pexp_desc = Pexp_function (args, constr, body); _ } -> (
@@ -1747,13 +1698,12 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ?node_
       (no_vbs, apply_label_arg ~loc expr label)
   | expr -> (no_vbs, expr)
 
-let translate ?(dsl_name = "TDSL") ?ident_label ?(bind_vbs_under_open = true) ?node_label_binder
-    expr =
+let translate ?(dsl_name = "TDSL") ?ident_label ?(bind_vbs_under_open = true) expr =
   let scheme_name =
     match ident_label with Some { ppat_desc = Ppat_var { txt; _ }; _ } -> Some txt | _ -> None
   in
   let vbs, expr =
-    translate ~dsl_name ~is_toplevel:true ?scheme_name ?node_label_binder ~opt_label:None ~late:[]
+    translate ~dsl_name ~is_toplevel:true ?scheme_name ~opt_label:None ~late:[]
       ~label:(String_list (opt_pat2string_list ~loc:expr.pexp_loc ident_label))
       expr
   in

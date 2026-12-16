@@ -1148,11 +1148,6 @@ let axes_or_dims_arg ~loc ~kind pairs : Ppxlib.arg_label * expression =
 let ndarray_op ?axis_labels ?label ?node_label ~ndarray_fn expr =
   let loc = expr.pexp_loc in
   let values, batch, output, input = ndarray_constant expr in
-  let ndarray_fn =
-    match node_label with
-    | None -> ndarray_fn
-    | Some node_label -> [%expr [%e ndarray_fn] ~node_label:[%e node_label]]
-  in
   let w_val = [%expr [%e ndarray_fn] [%e values]] in
   let op =
     match axis_labels with
@@ -1160,6 +1155,11 @@ let ndarray_op ?axis_labels ?label ?node_label ~ndarray_fn expr =
     | Some axis_labels -> [%expr [%e w_val] ~axis_labels:[%e axis_labels]]
   in
   let op = match label with None -> op | Some label -> [%expr [%e op] ~label:[%e label]] in
+  let op =
+    match node_label with
+    | None -> op
+    | Some node_label -> [%expr [%e op] ~node_label:[%e node_label]]
+  in
   Ast_builder.Default.pexp_apply ~loc op
     [
       axes_or_dims_arg ~loc ~kind:"batch" batch;
@@ -1206,57 +1206,8 @@ let dsl_o_op ~loc ~dsl_name op =
    the user wrote, which keeps its explicit qualifier. *)
 let power_head ~loc ~dsl_name = dsl_o_op ~loc ~dsl_name "**."
 
-(* [Make_DSL] / [Nn_blocks] entries that do not accept [?node_label]. *)
-let no_node_label_dsl_ops =
-  Hash_set.of_list
-    (module String)
-    [
-      "term";
-      "term_labeled";
-      "offsets";
-      "range";
-      "range_of_shape";
-      "reshape";
-      "wrap";
-      "wrap_padded";
-      "rebatch";
-      "init";
-      "param";
-      "reshape_param";
-      "wrap_param";
-      "normal";
-      "normal1";
-      "normal_at";
-      "normal_at1";
-      "kaiming";
-      "kaiming_at";
-      "xavier";
-      "xavier_at";
-    ]
-
 let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
-    ?(is_primitive = fun _ -> false) ?(before_translation = false) ?node_label_var expr =
-  let has_node_label_arg args =
-    List.exists args ~f:(function
-      | (Labelled "node_label" | Optional "node_label"), _ -> true
-      | _ -> false)
-  in
-  let with_node_label ~loc args =
-    match node_label_var with
-    | Some (var, used) when not (has_node_label_arg args) ->
-        used := true;
-        (Optional "node_label", Ast_builder.Default.evar ~loc var) :: args
-    | _ -> args
-  in
-  let accepts_node_label fn =
-    match fn.pexp_desc with
-    | Pexp_ident { txt = Lident name; _ } ->
-        let op_name = Option.value ~default:name @@ Hashtbl.find operators name in
-        not (Hash_set.mem no_node_label_dsl_ops op_name)
-    | Pexp_ident { txt = Ldot (Lident m, op_name); _ } when String.equal m module_name ->
-        not (Hash_set.mem no_node_label_dsl_ops op_name)
-    | _ -> false
-  in
+    ?(is_primitive = fun _ -> false) ?(before_translation = false) expr =
   let qualify_if_needed fn =
     match fn.pexp_desc with
     | Pexp_ident { txt = Lident name; loc } ->
@@ -1315,7 +1266,7 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
           Ast_builder.Default.pexp_apply ~loc
             (Ast_builder.Default.pexp_ident ~loc
                { txt = Ldot (Lident module_name, "pointpow"); loc })
-            (with_node_label ~loc labelled @ [ (Nolabel, exponent_value exponent); (Nolabel, base) ])
+            (labelled @ [ (Nolabel, exponent_value exponent); (Nolabel, base) ])
         in
         (* The infix application evaluates the exponent first, as OCaml runs arguments right to
            left. Swapped, an effectful base would run first: bind the exponent before it. *)
@@ -1359,12 +1310,10 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
                 let labels, values = List.unzip labelled in
                 in_source_order ~loc ~prefix:"__slice_arg" (index :: source :: values) ~f:(function
                   | index :: source :: values ->
-                      apply
-                        (with_node_label ~loc (List.zip_exn labels values)
-                        @ [ (Nolabel, index); (Nolabel, source) ])
-                  | _ -> apply (with_node_label ~loc args))
-            | _ -> apply (with_node_label ~loc args))
-        | _ -> apply (if accepts_node_label fn then with_node_label ~loc args else args))
+                      apply (List.zip_exn labels values @ [ (Nolabel, index); (Nolabel, source) ])
+                  | _ -> apply args)
+            | _ -> apply args)
+        | _ -> apply args)
     | Pexp_ifthenelse (cond, then_expr, else_expr) ->
         let processed_then = process_expr then_expr in
         let processed_else = Option.map else_expr ~f:process_expr in

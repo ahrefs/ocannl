@@ -184,11 +184,16 @@ type param_op_fun =
 
 type op_fun =
   ?label:string list ->
+  ?node_label:Ir.Tnode.Label.t ->
   ?top_down_prec:bool ->
   ?batch_dims:int list ->
   ?batch_axes:(string * int) list ->
   param_op_fun
-(** Labels are collected in tensor construction order, with more specific information first. *)
+(** Labels are collected in tensor construction order, with more specific information first. Pass
+    [?label] for user-supplied literal components ([string list]), and [?node_label] when
+    propagating an existing opaque {!Ir.Tnode.Label.t} (such as inherited operand labels composed by
+    [%op] or [%cd]). When both are supplied, [label] components precede [node_label] components, and
+    any operation's [op_label] is prepended ahead of both: [op_label :: label @ node_label]. *)
 
 val binop :
   ?op_label:string ->
@@ -196,7 +201,6 @@ val binop :
   op_asn:(t:t -> t1:t -> t2:t -> projections:projections -> comp) ->
   grad_asn:(t:t -> g:tn -> t1:t -> t2:t -> projections:projections -> comp) ->
   ?grad_spec:grad_spec ->
-  ?node_label:Ir.Tnode.Label.t ->
   t ->
   t ->
   op_fun
@@ -221,7 +225,6 @@ val unop :
   op_asn:(t:t -> t1:t -> projections:projections -> comp) ->
   grad_asn:(t:t -> g:tn -> t1:t -> projections:projections -> comp) ->
   ?grad_spec:grad_spec ->
-  ?node_label:Ir.Tnode.Label.t ->
   t ->
   op_fun
 (** See {!binop} -- same comments apply. A [Shape.Uint4x32_to_prec transpose_op] converts to the
@@ -233,7 +236,6 @@ val ternop :
   op_asn:(t:t -> t1:t -> t2:t -> t3:t -> projections:projections -> comp) ->
   grad_asn:(t:t -> g:tn -> t1:t -> t2:t -> t3:t -> projections:projections -> comp) ->
   ?grad_spec:grad_spec ->
-  ?node_label:Ir.Tnode.Label.t ->
   t ->
   t ->
   t ->
@@ -248,7 +250,6 @@ val blockop :
   op_asn:(t:t -> projections:projections -> comp) ->
   grad_asn:(t:t -> g:tn -> projections:projections -> comp) ->
   ?grad_spec:grad_spec ->
-  ?node_label:Ir.Tnode.Label.t ->
   t array ->
   op_fun
 (** Like {!binop}, but uses block/concatenation shape logic over an array of RHS tensors.
@@ -278,15 +279,6 @@ val term :
     comes from [fetch_op] is re-established by every forward run, so an optimized input should be
     data-backed ([init_data]) or a parameter. *)
 
-val term_labeled :
-  ?init_data:Ir.Assignments.init_data ->
-  ?fetch_op:fetch_op ->
-  ?grad_spec:grad_spec ->
-  node_label:Ir.Tnode.Label.t ->
-  op_fun
-(** Like {!term}, attaching an opaque {!Ir.Tnode.Label.t} (separate from {!term} so partially
-    applied terminal initializers such as [NTDSL.offsets] keep their exact {!op_fun} type). *)
-
 val number :
   ?label:string list ->
   ?node_label:Ir.Tnode.Label.t ->
@@ -309,8 +301,7 @@ val bits :
     initialized to the given int64 value. Useful for initializing uint4x32 tensors where exact bit
     patterns matter. [grad_spec] is by default [Prohibit_grad]. *)
 
-val ndarray :
-  ?prec:Ir.Ops.prec -> ?grad_spec:grad_spec -> ?node_label:Ir.Tnode.Label.t -> float array -> op_fun
+val ndarray : ?prec:Ir.Ops.prec -> ?grad_spec:grad_spec -> float array -> op_fun
 (** A tensor with an explicit shape, initialized to the given values. Omitted shape rows default to
     no axes. [prec] fixes the value precision at construction, including for data-backed literals
     above [limit_constant_fill_size]. When omitted, small literals follow precision inference and

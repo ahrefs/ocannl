@@ -16,24 +16,22 @@ module DSL_modules =
         include TDSL
         let negative =
           let open! TDSL.O in
-            let __ocannl_body ?node_label:__ocannl_node_label x =
+            let __ocannl_body x =
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> TDSL.neg ?node_label:__ocannl_node_label x) in
+                (fun () -> TDSL.neg x) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
                 ~name:"%op function at ./test_neg_initializer.ml:6" ~arity:1
-                (function
-                 | x::[] -> __ocannl_body ?node_label:None x
-                 | _ -> assert false) in
-            fun ?node_label:__ocannl_node_label x ->
+                (function | x::[] -> __ocannl_body x | _ -> assert false) in
+            fun x ->
               Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
-                (fun () -> __ocannl_body ?node_label:__ocannl_node_label x)
+                (fun () -> __ocannl_body x)
         module O =
           struct
             open struct let __ocannl_ext_0 = negative end
             include TDSL.O
             let negative ?label ?node_label x =
-              __ocannl_ext_0 ?node_label x ?label ()
+              __ocannl_ext_0 x ?label ?node_label ()
           end
       end
     module NTDSL =
@@ -41,15 +39,15 @@ module DSL_modules =
         include NTDSL
         let negative =
           let open! NTDSL.O in
-            fun ?node_label:__ocannl_node_label x ->
+            fun x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> NTDSL.neg ?node_label:__ocannl_node_label x)
+                (fun () -> NTDSL.neg x)
         module O =
           struct
             open struct let __ocannl_ext_0 = negative end
             include NTDSL.O
             let negative ?label ?node_label x =
-              __ocannl_ext_0 ?node_label x ?label ()
+              __ocannl_ext_0 x ?label ?node_label ()
           end
       end
   end

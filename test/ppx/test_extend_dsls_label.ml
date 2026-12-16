@@ -11,6 +11,6 @@ let optional ?label x = x *. x
 let defaulted ?(label = [ "a" ]) x = x *. x
 let labelled ~label:_ x = x *. x
 let constrained = (fun ?label x -> x *. x : _)
-let returned x = fun ?label () -> (x *. x) ?label ()
+let returned x = fun ?label ?node_label () -> (x *. x) ?label ?node_label ()
 let accepted ?labels x = x *. x
 let node_label_clash ?node_label x = x *. x]

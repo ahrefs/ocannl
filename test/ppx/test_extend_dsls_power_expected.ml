@@ -11,83 +11,67 @@ module DSL_modules =
         include TDSL
         let squared =
           let open! TDSL.O in
-            let __ocannl_body ?node_label:__ocannl_node_label x =
+            let __ocannl_body x =
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () ->
-                   TDSL.pointpow ?node_label:__ocannl_node_label
-                     (Float.of_int 2) x) in
+                (fun () -> TDSL.pointpow (Float.of_int 2) x) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
                 ~name:"%op function at ./test_extend_dsls_power.ml:7"
                 ~arity:1
-                (function
-                 | x::[] -> __ocannl_body ?node_label:None x
-                 | _ -> assert false) in
-            fun ?node_label:__ocannl_node_label x ->
+                (function | x::[] -> __ocannl_body x | _ -> assert false) in
+            fun x ->
               Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
-                (fun () -> __ocannl_body ?node_label:__ocannl_node_label x)
+                (fun () -> __ocannl_body x)
         and counted_power =
           let open! TDSL.O in
-            let __ocannl_body ?node_label:__ocannl_node_label x =
+            let __ocannl_body x =
               let __exponent1 = Float.of_int (!counter) in
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () ->
-                   TDSL.pointpow ?node_label:__ocannl_node_label __exponent1
-                     (Stdlib.incr counter; x)) in
+                (fun () -> TDSL.pointpow __exponent1 (Stdlib.incr counter; x)) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
                 ~name:"%op function at ./test_extend_dsls_power.ml:9"
                 ~arity:1
-                (function
-                 | x::[] -> __ocannl_body ?node_label:None x
-                 | _ -> assert false) in
-            fun ?node_label:__ocannl_node_label x ->
+                (function | x::[] -> __ocannl_body x | _ -> assert false) in
+            fun x ->
               Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
-                (fun () -> __ocannl_body ?node_label:__ocannl_node_label x)
+                (fun () -> __ocannl_body x)
         and escaped_power =
           let open! TDSL.O in
-            let __ocannl_body ?node_label:__ocannl_node_label x =
+            let __ocannl_body x =
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () ->
-                   TDSL.pointpow ?node_label:__ocannl_node_label (!exponent)
-                     x) in
+                (fun () -> TDSL.pointpow (!exponent) x) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
                 ~name:"%op function at ./test_extend_dsls_power.ml:15"
                 ~arity:1
-                (function
-                 | x::[] -> __ocannl_body ?node_label:None x
-                 | _ -> assert false) in
-            fun ?node_label:__ocannl_node_label x ->
+                (function | x::[] -> __ocannl_body x | _ -> assert false) in
+            fun x ->
               Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
-                (fun () -> __ocannl_body ?node_label:__ocannl_node_label x)
+                (fun () -> __ocannl_body x)
         and nested_power =
           let open! TDSL.O in
-            let __ocannl_body ?node_label:__ocannl_node_label x =
+            let __ocannl_body x =
               let square =
                 TDSL.O.( **. ) ?label:(Some ["square"]) x (Float.of_int 2) in
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () ->
-                   TDSL.relu ?node_label:__ocannl_node_label
-                     (TDSL.O.( **. ) ?label:None square (!exponent))) in
+                   TDSL.relu (TDSL.O.( **. ) ?label:None square (!exponent))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
                 ~name:"%op function at ./test_extend_dsls_power.ml:17"
                 ~arity:1
-                (function
-                 | x::[] -> __ocannl_body ?node_label:None x
-                 | _ -> assert false) in
-            fun ?node_label:__ocannl_node_label x ->
+                (function | x::[] -> __ocannl_body x | _ -> assert false) in
+            fun x ->
               Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
-                (fun () -> __ocannl_body ?node_label:__ocannl_node_label x)
+                (fun () -> __ocannl_body x)
         and power_of_two =
           let open! TDSL.O in
-            fun ?node_label:__ocannl_node_label () ->
+            fun () ->
               let __exponent1 = Float.of_int (!counter) in
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () ->
-                   TDSL.pointpow ?node_label:__ocannl_node_label __exponent1
-                     (TDSL.number ?label:None 2.0))
+                   TDSL.pointpow __exponent1 (TDSL.number ?label:None 2.0))
         module O =
           struct
             open
@@ -100,15 +84,15 @@ module DSL_modules =
               end
             include TDSL.O
             let squared ?label ?node_label x =
-              __ocannl_ext_0 ?node_label x ?label ()
+              __ocannl_ext_0 x ?label ?node_label ()
             and counted_power ?label ?node_label x =
-              __ocannl_ext_1 ?node_label x ?label ()
+              __ocannl_ext_1 x ?label ?node_label ()
             and escaped_power ?label ?node_label x =
-              __ocannl_ext_2 ?node_label x ?label ()
+              __ocannl_ext_2 x ?label ?node_label ()
             and nested_power ?label ?node_label x =
-              __ocannl_ext_3 ?node_label x ?label ()
+              __ocannl_ext_3 x ?label ?node_label ()
             and power_of_two ?label ?node_label () =
-              __ocannl_ext_4 ?node_label () ?label ()
+              __ocannl_ext_4 () ?label ?node_label ()
           end
       end
     module NTDSL =
@@ -116,43 +100,37 @@ module DSL_modules =
         include NTDSL
         let squared =
           let open! NTDSL.O in
-            fun ?node_label:__ocannl_node_label x ->
+            fun x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () ->
-                   NTDSL.pointpow ?node_label:__ocannl_node_label
-                     (Float.of_int 2) x)
+                (fun () -> NTDSL.pointpow (Float.of_int 2) x)
         and counted_power =
           let open! NTDSL.O in
-            fun ?node_label:__ocannl_node_label x ->
+            fun x ->
               let __exponent1 = Float.of_int (!counter) in
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () ->
-                   NTDSL.pointpow ?node_label:__ocannl_node_label __exponent1
-                     (Stdlib.incr counter; x))
+                   NTDSL.pointpow __exponent1 (Stdlib.incr counter; x))
         and escaped_power =
           let open! NTDSL.O in
-            fun ?node_label:__ocannl_node_label x ->
+            fun x ->
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () ->
-                   NTDSL.pointpow ?node_label:__ocannl_node_label (!exponent)
-                     x)
+                (fun () -> NTDSL.pointpow (!exponent) x)
         and nested_power =
           let open! NTDSL.O in
-            fun ?node_label:__ocannl_node_label x ->
+            fun x ->
               let square =
                 NTDSL.O.( **. ) ?label:(Some ["square"]) x (Float.of_int 2) in
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () ->
-                   NTDSL.relu ?node_label:__ocannl_node_label
+                   NTDSL.relu
                      (NTDSL.O.( **. ) ?label:None square (!exponent)))
         and power_of_two =
           let open! NTDSL.O in
-            fun ?node_label:__ocannl_node_label () ->
+            fun () ->
               let __exponent1 = Float.of_int (!counter) in
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () ->
-                   NTDSL.pointpow ?node_label:__ocannl_node_label __exponent1
-                     (NTDSL.number ?label:None 2.0))
+                   NTDSL.pointpow __exponent1 (NTDSL.number ?label:None 2.0))
         module O =
           struct
             open
@@ -165,15 +143,15 @@ module DSL_modules =
               end
             include NTDSL.O
             let squared ?label ?node_label x =
-              __ocannl_ext_0 ?node_label x ?label ()
+              __ocannl_ext_0 x ?label ?node_label ()
             and counted_power ?label ?node_label x =
-              __ocannl_ext_1 ?node_label x ?label ()
+              __ocannl_ext_1 x ?label ?node_label ()
             and escaped_power ?label ?node_label x =
-              __ocannl_ext_2 ?node_label x ?label ()
+              __ocannl_ext_2 x ?label ?node_label ()
             and nested_power ?label ?node_label x =
-              __ocannl_ext_3 ?node_label x ?label ()
+              __ocannl_ext_3 x ?label ?node_label ()
             and power_of_two ?label ?node_label () =
-              __ocannl_ext_4 ?node_label () ?label ()
+              __ocannl_ext_4 () ?label ?node_label ()
           end
       end
   end
