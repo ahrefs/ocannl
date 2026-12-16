@@ -6739,13 +6739,13 @@ module Make (D : Driver) = struct
      segment of the same kind, length and pre-schedule digest, the identity a replay checks -- with
      the split-reduce preludes for a [Split_saved] pair; [None] when no unit-by-unit comparison
      exists (different forms, a different segmentation, or two whole-routine forms). *)
-  let aligned_segments (a : compiled) (b : compiled) =
+  let aligned_segments (a : form) (b : form) =
     let same_cut (x : SC.saved_segment) (y : SC.saved_segment) =
       Poly.equal x.seg_kind y.seg_kind && x.seg_units = y.seg_units
       && String.equal x.seg_digest y.seg_digest
     in
     let aligned xs ys = List.length xs = List.length ys && List.for_all2_exn xs ys ~f:same_cut in
-    match (a.form, b.form) with
+    match (a, b) with
     | Fiss_saved xs, Fiss_saved ys when aligned xs ys -> Some (None, List.zip_exn xs ys)
     | Split_saved (px, xs), Split_saved (py, ys) when aligned xs ys ->
         Some (Some (px, py), List.zip_exn xs ys)
@@ -6754,7 +6754,7 @@ module Make (D : Driver) = struct
   (* The positions of the segments of [b] whose saved schedule differs from the same segment of [a],
      in the indexing [unit_gen.u_segment] uses; [None] when the two do not segment alike
      ([aligned_segments]). *)
-  let segments_differing (a : compiled) (b : compiled) =
+  let segments_differing (a : form) (b : form) =
     Option.map (aligned_segments a b) ~f:(fun (_, pairs) ->
         List.filter_mapi pairs ~f:(fun i ((x : SC.saved_segment), (y : SC.saved_segment)) ->
             if Poly.equal x.seg_saved y.seg_saved then None else Some i))
@@ -6762,9 +6762,9 @@ module Make (D : Driver) = struct
   (* How many units of [b] carry a different saved schedule than the same unit of [a] (a
      split-reduce prelude counting as one); [None] when the two forms do not segment alike, so no
      unit-by-unit comparison exists. *)
-  let units_differing (a : compiled) (b : compiled) =
+  let units_differing (a : form) (b : form) =
     let differ x y = if Poly.equal x y then 0 else 1 in
-    match (a.form, b.form) with
+    match (a, b) with
     | Whole_saved x, Whole_saved y -> Some (differ x y)
     | _ ->
         Option.map (aligned_segments a b) ~f:(fun (preludes, pairs) ->
@@ -6826,7 +6826,7 @@ module Make (D : Driver) = struct
      compile, or by a run that wrote nothing, so it is retried without its staff. [Unranked]:
      anything else -- not attempted, pruned, not dispatched, hopeless, stopped, or a refused
      window. *)
-  type attempt = Timed of (compiled * float) | Dedup of float option | Declined | Unranked
+  type 'a attempt = Timed of ('a * float) | Dedup of float option | Declined | Unranked
 
   let timed_of = function Timed r -> Some r | Dedup _ | Declined | Unranked -> None
 
@@ -7126,13 +7126,13 @@ module Make (D : Driver) = struct
   (* Extend one unit of a compiled candidate with a menu action: a segment's unit extends that
      segment alone, by position — a structurally identical segment elsewhere can differ in
      placements and keeps its own schedule. *)
-  let extend_spec (elem : compiled) (u : unit_gen) (op : SC.saved_optop) : spec option =
+  let extend_spec ~digest_after (form : form) (u : unit_gen) (op : SC.saved_optop) : spec option =
     let extend segs i =
       List.mapi segs ~f:(fun j (s : SC.saved_segment) ->
           if i = j then { s with seg_saved = u.u_saved @ [ op ] } else s)
     in
-    let move mv_segment = { mv_parent = dshort elem.digest_after; mv_segment; mv_op = op } in
-    match (elem.form, u.u_segment) with
+    let move mv_segment = { mv_parent = dshort digest_after; mv_segment; mv_op = op } in
+    match (form, u.u_segment) with
     | Whole_saved _, None -> Some (Whole (W_saved (u.u_saved @ [ op ], Some (move None))))
     | Fiss_saved segs, Some i -> Some (Fiss (F_saved (extend segs i, Some (move (Some i)))))
     | Split_saved (prelude, segs), Some i ->
@@ -12031,7 +12031,8 @@ module Make (D : Driver) = struct
                        to [menu], so they cost no legality check and leave no census record. *)
                     let differing =
                       match (round_expansion, head) with
-                      | Expand_differing, Some head when i > 0 -> segments_differing head elem
+                      | Expand_differing, Some head when i > 0 ->
+                          segments_differing head.form elem.form
                       | _ -> None
                     in
                     let expanded (u : unit_gen) =
@@ -12051,14 +12052,15 @@ module Make (D : Driver) = struct
                               true,
                               List.filter_map
                                 (menu ~admits ~is_cpu ~is_gpu ~limits ~registry:u.u_registry u.u_opt)
-                                ~f:(fun op -> extend_spec elem u op) )
+                                ~f:(fun op ->
+                                  extend_spec ~digest_after:elem.digest_after elem.form u op) )
                           else (u, false, []))
                     in
                     let entry =
                       {
                         entry_digest_tag = dshort elem.digest_after;
                         entry_segments_differing =
-                          Option.bind head ~f:(fun head -> segments_differing head elem);
+                          Option.bind head ~f:(fun head -> segments_differing head.form elem.form);
                         entry_units =
                           List.map per_unit ~f:(fun ((u : unit_gen), unit_expanded, c) ->
                               {
@@ -12102,8 +12104,9 @@ module Make (D : Driver) = struct
                             Printf.sprintf
                               "%s %.4f ms, %s units differing, %d of %d units expanded, %d move(s)"
                               (dshort elem.digest_after) ms
-                              (Option.value_map (units_differing head elem) ~default:"resegmented"
-                                 ~f:Int.to_string)
+                              (Option.value_map
+                                 (units_differing head.form elem.form)
+                                 ~default:"resegmented" ~f:Int.to_string)
                               n_units (List.length elem.units) (List.length c)))));
               (* Ranked like the seed pass, but in a SECOND accumulator, because a round's decision
                  compares its own best against the incumbent and, if it wins, replaces the beam
