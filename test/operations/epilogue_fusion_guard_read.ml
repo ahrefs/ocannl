@@ -98,3 +98,100 @@ let () =
     (LL.scalar_mentions_tn ~merge_buffer:true acc merge_scalar);
   p "scalar_mentions_tn ~merge_buffer:false does not count it"
     (not (LL.scalar_mentions_tn ~merge_buffer:false acc merge_scalar))
+
+(* gh-ocannl-2870: end-to-end [Fuse_epilogue] refusal and executed/interpreted parity when a later
+   statement reads the merge buffer. The refusal on [Get_merge_buffer (acc, ...)] is conservative
+   today because the merge buffer is separate [Copy]-filled storage, not [acc]'s own cells; the
+   executed and interpreted runs pin both the protected program and [Ll_test.interpret]'s
+   [~merge_inputs] against a real backend merge buffer. *)
+let merge_program ~name ~read_acc ~materialized =
+  let frag = node "mfragment" and acc = node "macc" and other_src = node "mother_src" in
+  let out = node "mout" and observed = node "mobserved" in
+  Tn.update_memory_mode frag Tn.Never_virtual (Site "2621:test-fragment");
+  Tn.update_memory_mode acc Tn.Never_virtual (Site "2621:test-acc");
+  List.iter [ other_src; out; observed ] ~f:materialize;
+  let i = sym () and k = sym () and lane = sym () and s = sym () in
+  let t = sym () and g = sym () in
+  let reduce =
+    loop_n i 2 (loop_n k 3 (set frag [| iter i |] (add (get frag [| iter i |]) (tag i k))))
+  in
+  let store = loop_n s 2 (set acc [| iter s |] (get frag [| iter s |])) in
+  let tail = loop_n t 2 (set out [| iter t |] (mul (c 2.) (get acc [| iter t |]))) in
+  let merge_src = if read_acc then acc else other_src in
+  let consumer =
+    loop_n g 2 (set observed [| iter g |] (LL.Get_merge_buffer (merge_src, [| iter g |])))
+  in
+  let llc store = seq (zero frag) (seq (seq reduce store) (seq tail consumer)) in
+  let materialized = if materialized then [ acc ] else [] in
+  let opt =
+    optimize_scoped ~materialized ~name ~raw:(llc store)
+      (llc (loop_n ~axis:LL.Workgroup lane 1 store))
+  in
+  ({ opt with masked_fragments = Set.singleton (module Tn) frag }, acc, merge_src, out, observed)
+
+let run_merge ~name ~src merge_vals opt read =
+  Array.concat (execute ~ctx:(merge_buffer_ctx ~src merge_vals) ~name opt ~seed:[] ~read)
+
+let interp_merge ~src merge_vals (opt : LL.optimized) read =
+  let memory = interp_memory [] in
+  interpret ~merge_inputs:[ (src, merge_vals) ] memory (scalar_fallbacks opt.LL.llc);
+  Array.concat (List.map read ~f:(fun tn -> Array.copy (Hashtbl.find_exn memory tn)))
+
+let () =
+  (* Differs from [acc]'s own [6.; 36.] in every cell. *)
+  let merge_vals = [| 30.; 5. |] and acc_vals = [| 6.; 36. |] in
+  let want_all = [| 6.; 36.; 12.; 72.; 30.; 5. |] in
+  let want = [| 12.; 72.; 30.; 5. |] in
+  let name = "epf_merge_materialized" in
+  let opt, acc, src, out, observed = merge_program ~name ~read_acc:true ~materialized:true in
+  let got_all = run_merge ~name ~src merge_vals opt [ acc; out; observed ] in
+  p_all2 "merge-read materialized run writes acc and reads the merge buffer separately" got_all
+    want_all ~f:Float.equal;
+  p_all2 "merge-read interpreter matches the materialized backend run"
+    (interp_merge ~src merge_vals opt [ acc; out; observed ])
+    want_all ~f:Float.equal;
+  List.iter [ false; true ] ~f:(fun shared ->
+      let name = Printf.sprintf "epf_merge_read_%b" shared in
+      let opt, acc, src, out, observed = merge_program ~name ~read_acc:true ~materialized:false in
+      let read = [ out; observed ] in
+      let refusal =
+        match fuse ~shared acc opt with
+        | _ -> false
+        | exception Invalid_argument msg ->
+            Stdio.eprintf "%s (not part of the golden)\n%!" msg;
+            String.is_substring msg ~substring:"the tail is not the sole consumer"
+      in
+      pf "shared=%b: a later merge-buffer read of the accumulator refuses fusion" shared refusal;
+      let fallback_name = Printf.sprintf "epf_merge_fallback_%b" shared in
+      pf_all2 "shared=%b: unfused merge-read program matches the materialized run" shared
+        (run_merge ~name:fallback_name ~src merge_vals opt read)
+        want ~f:Float.equal;
+      pf_all2 "shared=%b: unfused merge-read interpreter matches the materialized run" shared
+        (interp_merge ~src merge_vals opt read)
+        want ~f:Float.equal;
+      let swapped_name = Printf.sprintf "epf_merge_swapped_%b" shared in
+      pf_all2
+        "shared=%b: negative control: swapping merge values for acc's own changes every observed \
+         cell (executed)"
+        shared (run_merge ~name:swapped_name ~src acc_vals opt [ observed ]) merge_vals
+        ~f:(fun x y -> Float.(x <> y));
+      pf_all2
+        "shared=%b: negative control: swapping merge values for acc's own changes every observed \
+         cell (interpreted)"
+        shared (interp_merge ~src acc_vals opt [ observed ]) merge_vals ~f:(fun x y ->
+          Float.(x <> y));
+      let control_name = Printf.sprintf "epf_merge_control_%b" shared in
+      let control, acc, src, out, observed =
+        merge_program ~name:control_name ~read_acc:false ~materialized:false
+      in
+      let read_control = [ out; observed ] in
+      let fused = fuse ~shared acc control in
+      pf "shared=%b: a later merge-buffer read of another node allows the requested placement"
+        shared
+        (Bool.equal shared (Set.mem fused.LL.workgroup_shared acc));
+      pf_all2 "shared=%b: fused merge-read control matches the materialized run" shared
+        (run_merge ~name:control_name ~src merge_vals fused read_control)
+        want ~f:Float.equal;
+      pf_all2 "shared=%b: fused merge-read control interpreter matches the materialized run" shared
+        (interp_merge ~src merge_vals fused read_control)
+        want ~f:Float.equal)

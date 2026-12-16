@@ -1019,6 +1019,27 @@ let execute_fp8 ~name ~raw ~out ~initial ?(sched = []) code =
   in
   (opt, bytes)
 
+(** [merge_buffer_ctx ~src values] is a fresh context on the selected backend whose merge buffer
+    holds [values] for [src]: seeds [src] on a temporary source context via {!Context.set_values},
+    copies it into a fresh destination context's merge buffer with [~into_merge_buffer:Copy],
+    synchronizes the destination so the transfer finishes before releasing the temporary source
+    context, and returns the destination context. *)
+let merge_buffer_ctx ~(src : Tn.t) (values : float array) =
+  let src_ctx = ref (Context.auto ()) in
+  Exn.protect
+    ~f:(fun () ->
+      src_ctx := Context.set_values !src_ctx src values;
+      let dst = ref (Context.auto ()) in
+      try
+        dst := Context.copy ~into_merge_buffer:Copy ~src:!src_ctx ~dst:!dst src;
+        Context.sync !dst;
+        !dst
+      with exn ->
+        let bt = Stdlib.Printexc.get_raw_backtrace () in
+        Context.release !dst;
+        Stdlib.Printexc.raise_with_backtrace exn bt)
+    ~finally:(fun () -> Context.release !src_ctx)
+
 (** The value seeded into cells no writer is supposed to cover: distinct from every producer value
     the builders above generate, and from the zero-init. *)
 let sentinel = -1.
@@ -1085,15 +1106,32 @@ let interp_memory (entries : (Tn.t * float array) list) =
   List.iter entries ~f:(fun (tn, cells) -> Hashtbl.set memory ~key:tn ~data:(Array.copy cells));
   memory
 
-(** [interpret memory llc] runs [llc] over [memory], in place. [~launch] gives each launch parameter
-    the code mentions its value, as {!run}'s does. A second call on the same [memory] sees what the
-    first left in the nodes, and none of its locals: a routine's locals are its own. An unwritten
-    cell is NaN, so a program computing a NaN reads as an unwritten cell; the callers' values stay
-    finite by construction. [~strict] (default [false]) adds the blended-arm probe above. *)
-let interpret ?(launch = []) ?(strict = false) memory (llc : LL.t) =
+(** [interpret ?launch ?strict ?merge_inputs memory llc] runs [llc] over [memory], in place.
+    [~launch] gives each launch parameter the code mentions its value, as {!run}'s does. A second
+    call on the same [memory] sees what the first left in the nodes, and none of its locals: a
+    routine's locals are its own. An unwritten cell is NaN, so a program computing a NaN reads as an
+    unwritten cell; the callers' values stay finite by construction. [~strict] (default [false])
+    adds the blended-arm probe above. [~merge_inputs] supplies separate read-only merge-buffer
+    arrays keyed by node for [LL.Get_merge_buffer]: a merge read of a node not listed raises
+    {!Interp_fault}, and a merge read of a node the program also writes reads the merge buffer
+    rather than [memory]. *)
+let interpret ?(launch = []) ?(strict = false) ?(merge_inputs = []) memory (llc : LL.t) =
   let cells tn =
     Hashtbl.find_or_add memory tn ~default:(fun () -> Array.create ~len:(Tn.num_elems tn) Float.nan)
   in
+  let merge_memory = Hashtbl.create (module Tn) in
+  List.iter merge_inputs ~f:(fun (tn, vs) ->
+      if Hashtbl.mem merge_memory tn then
+        invalid_arg
+          (Printf.sprintf "Ll_test.interpret: duplicate ~merge_inputs entry for %s"
+             (Tn.debug_name tn));
+      let expected = Tn.num_elems tn in
+      if Array.length vs <> expected then
+        invalid_arg
+          (Printf.sprintf
+             "Ll_test.interpret: ~merge_inputs entry for %s has %d elements, expected %d"
+             (Tn.debug_name tn) (Array.length vs) expected);
+      Hashtbl.set merge_memory ~key:tn ~data:(Array.copy vs));
   let locals = Hashtbl.create (module LL.Scope_id) in
   (* Inside a probe: accesses are checked, values are whatever a backend would discard. *)
   let probing = ref false in
@@ -1171,6 +1209,15 @@ let interpret ?(launch = []) ?(strict = false) memory (llc : LL.t) =
     if Float.is_nan v && not !probing then
       interp_fault "a read of unwritten cell %d of %s" off (Tn.label_name tn);
     if Float.is_nan v then 0. else v
+  and read_merge env tn idcs =
+    match Hashtbl.find merge_memory tn with
+    | None -> interp_fault "a Get_merge_buffer of %s with no ~merge_inputs entry" (Tn.label_name tn)
+    | Some vs ->
+        let off = offset env tn idcs in
+        let v = vs.(off) in
+        if Float.is_nan v && not !probing then
+          interp_fault "a merge-buffer read of NaN cell %d of %s" off (Tn.label_name tn);
+        if Float.is_nan v then 0. else v
   and scalar env : LL.scalar_t -> float = function
     | LL.Constant v -> v
     | LL.Embed_index idx -> Float.of_int (index env idx)
@@ -1200,7 +1247,7 @@ let interpret ?(launch = []) ?(strict = false) memory (llc : LL.t) =
             Ops.interpret_binop op (scalar env a) (scalar env b))
     | LL.Unop (op, (a, _)) -> Ops.interpret_unop op (scalar env a)
     | LL.Constant_bits _ -> interp_fault "a Constant_bits"
-    | LL.Get_merge_buffer _ -> interp_fault "a Get_merge_buffer"
+    | LL.Get_merge_buffer (tn, idcs) -> read_merge env tn idcs
   (* Evaluates a discarded arm a blending backend evaluates too, for its addresses alone (see
      [~strict]). *)
   and probe env discarded =

@@ -288,14 +288,7 @@ let () =
   let src = Ll_test.node_factory ~first_id:10140 ~dims:[| n |] () "rrp_msrc" in
   Ll_test.materialize src;
   let src_vals = Array.init n ~f:(fun i -> whole i +. Float.copysign delta (whole i)) in
-  let src_ctx =
-    let k = Ll_test.sym () in
-    let seed_llc = Ll_test.loop_n k n (Ll_test.set_at src (Ll_test.iter k) (Ll_test.c 0.)) in
-    let o = Ll_test.optimize ~materialized:[ src ] ~name:"rrp_merge_seed" seed_llc in
-    let ctx, _ = Ll_test.link ~name:"rrp_merge_seed" o in
-    Context.set_values ctx src src_vals
-  in
-  let ctx () = Context.copy ~into_merge_buffer:Copy ~src:src_ctx ~dst:(Context.auto ()) src in
+  let ctx () = Ll_test.merge_buffer_ctx ~src src_vals in
   let build ~(node : node) =
     let u = node "mu" and out = node "mout" in
     let k = Ll_test.sym () and i = Ll_test.sym () in
