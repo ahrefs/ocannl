@@ -4491,6 +4491,317 @@ let apply_tensorize ~i ~j ~k ~lane ~simd_width ~tile (opt : Low_level.optimized)
 let settled_on_device plc tn =
   match Tn.Placements.get plc tn with Some (Tn.On_device, _) -> true | _ -> false
 
+let refuse_fuse_epilogue msg = refuse ("Schedule.Fuse_epilogue: " ^ msg)
+
+(* A flattened site (a coalesced pair, gh-ocannl-1165) has no per-axis index for the tail's own
+   symbol of each axis, and its exact-radix cover would be judged per axis, against dims the
+   flattened component does not range over: the relocation declines it (v1), in these words,
+   wherever the site is first looked at. *)
+let refuse_fuse_epilogue_flattened () =
+  refuse_fuse_epilogue
+    "the store-back site's indices are flattened (Sub_axis): the relocated tail needs a per-axis \
+     index (v1)"
+
+(* --- Generic statement scanners for [Fuse_epilogue]. [writes_tn] does not descend into
+   [Local_scope] bodies, and neither do the plain-write sites (sites 2 and 3's [find_write]) nor the
+   statement-level layout that read it. They need not (gh-ocannl-2266): no tensor write sits in a
+   scope body here. Scope purity ({!Low_level.scope_purity_violation}, gh-ocannl-584) bans [Set],
+   [Zero_out], [Set_dynamic], [Set_from_vec] and [Tile_mma] in every scope body, and five gates keep
+   it from lowering to this op.
+
+   (1) [Low_level.optimize_proc] checks it on entry ([validate_scope_bodies]), after the rewrite
+   tier, which [Assignments.lower] runs ahead of [optimize].
+
+   (2) The optimizer's passes keep it. The inliner ([instantiate_computations]) builds a scope body
+   from the inlined node's computation: it drops that computation's [Set], [Zero_out] and
+   [Set_from_vec], and rewrites the node's own setters into [Set_local] of the scope's id. A
+   computation holding a [Tile_mma], [Set_dynamic], guard or staged code never becomes virtual
+   ([check_and_store_virtual]). CSE, rounding and [simplify_llc] rebuild or collapse bodies without
+   adding statements to them. [hoist_cross_statement_cse] moves bodies OUT of scopes, and checks
+   purity itself first.
+
+   (3) Between [optimize] and the schedule, [Backends.maybe_sink_zeros] only reorders top-level
+   [Zero_out]s.
+
+   (4) A schedule's entry program is checked for purity before its first op
+   ({!check_entry_scope_purity}, gh-ocannl-2314), and every earlier op of this schedule went through
+   {!apply_opt_op}'s scope-grammar gate, which refuses an op that leaves an impure body its input
+   did not hold (gh-ocannl-1467). That covers the scopes the ops mint themselves (a materializing
+   [Unroll] or [Partition]).
+
+   (5) [C_syntax.compile_proc] checks it again on exit.
+
+   The one input that skips the entry gate is an as-written routine: hand-built IR, compiled as
+   written. A schedule refuses its impure body at the schedule's own entry, before any op runs
+   ({!check_entry_scope_purity}, gh-ocannl-2314), so through {!apply_classified} or
+   {!schedule_legality} it no longer reaches this op. The op's probes do not enter either chain
+   ([fuse_epilogue_witness], {!probe_opt_op}, whose grammar check exempts a violation the program
+   already held), so the op still refuses an impure body itself, first (in [apply_fuse_epilogue]),
+   rather than missing its writes. In a chain, the entry check and {!scope_grammar_added} guarantee
+   purity at each op, even if the entry has a hardware loop in a scope ([schedule_op_scope_purity],
+   gh-ocannl-2417). A probe handed an as-written routine sees no entry gate, so this check still
+   protects the probe ([epilogue_fusion_scope_purity]). With it, [writes_tn] and [affine_relations]
+   agree on every tensor write; [target_writes] also counts an opaque [Staged_compilation] as a
+   possible write. Pinned by [test/operations/epilogue_fusion_scope_purity]. --- *)
+let rec writes_tn tn llc =
+  Option.exists (Low_level.direct_write llc) ~f:(Tn.equal tn)
+  || Low_level.exists_stmt_children ~stmt:(writes_tn tn) ~scalar:(Fn.const false) llc
+
+(* The accumulator's writes, from the one access inventory ([affine_relations]), with each write's
+   index map and loop ranges, which [check_enclosing_dependence] needs and the statement-level
+   [writes_tn] does not give. It would see writes inside scalar [Local_scope] bodies too, but the
+   purity check in [apply_fuse_epilogue] leaves none (gh-ocannl-2266). An opaque
+   [Staged_compilation] enumerates nothing, so it counts as a possible write. *)
+let target_writes ~target llc =
+  let accs, effects = Low_level.affine_relations llc in
+  ( List.filter accs ~f:(fun (a : Tn.t Affine.access) -> a.a_write && Tn.equal a.a_tn target),
+    List.exists effects ~f:(fun (e : Tn.t Affine.statement_effect) ->
+        match e.e_kind with Affine.Staged -> true | _ -> false) )
+
+let writes_target ~target llc =
+  writes_tn target llc
+  ||
+  let writes, staged = target_writes ~target llc in
+  staged || not (List.is_empty writes)
+
+type epilogue_tail = {
+  out : Tn.t;
+  syms : Indexing.symbol array;
+  idcs : Indexing.axis_index array;
+  llsc : Low_level.scalar_t;
+  debug : string;
+}
+
+(* Parse and vet the tail: a perfect Serial nest over [target]'s dims, leaf assigning [out] at the
+   identity tuple, elementwise, all reads of [target] at that same tuple, with no write hazard
+   against [red_stmt]. *)
+let parse_epilogue_tail ~target ~dims ~red_stmt (tail_stmt : Low_level.t) : epilogue_tail =
+  let open Low_level in
+  let rank = Array.length dims in
+  let rec parse_tail loops = function
+    | For_loop { index; from_ = 0; to_; axis = Serial; body; _ } -> (
+        match nonempty_stmts body with
+        | [ single ] -> parse_tail ((index, to_ + 1) :: loops) single
+        | _ ->
+            refuse_fuse_epilogue
+              "the epilogue tail must be a perfect nest with a single statement per level")
+    | Set { tn; idcs; llsc; debug } -> (List.rev loops, tn, idcs, llsc, debug)
+    | _ ->
+        refuse_fuse_epilogue
+          "the statement after the reduction is not an elementwise tail (expected a perfect Serial \
+           nest ending in a single assignment)"
+  in
+  let tail_loops, out, tail_idcs, tail_llsc, tail_debug = parse_tail [] tail_stmt in
+  if Tn.equal out target then refuse_fuse_epilogue "the tail assigns the reduction output itself";
+  let tail_syms = Array.of_list_map tail_loops ~f:fst in
+  let tail_extents = Array.of_list_map tail_loops ~f:snd in
+  if Array.length tail_syms <> rank then
+    refuse_fuse_epilogue "the tail nest's depth does not match the reduction output's rank";
+  if not (Array.equal ( = ) tail_extents dims) then
+    refuse_fuse_epilogue "the tail nest's extents do not match the reduction output's dims";
+  if not (Array.equal ( = ) (Lazy.force out.Tn.dims) dims) then
+    refuse_fuse_epilogue "the tail output's dims do not match the reduction output's dims";
+  Array.iteri tail_idcs ~f:(fun i idx ->
+      match idx with
+      | Indexing.Iterator s when Indexing.equal_symbol s tail_syms.(i) -> ()
+      | _ -> refuse_fuse_epilogue "the tail must assign its output at the identity index tuple");
+  let rec vet_scalar (saw_target, operands) = function
+    | Get (tn, g_idcs) ->
+        if Tn.equal tn target then (
+          if not (Array.equal Indexing.equal_axis_index g_idcs tail_idcs) then
+            refuse_fuse_epilogue
+              "every tail read of the reduction output must use the tail's own index tuple";
+          (true, operands))
+        else (saw_target, tn :: operands)
+    | Constant _ | Constant_bits _ | Embed_index _ -> (saw_target, operands)
+    | Binop (_, (a, _), (b, _)) -> vet_scalar (vet_scalar (saw_target, operands) a) b
+    | Unop (_, (a, _)) -> vet_scalar (saw_target, operands) a
+    | Ternop (_, (a, _), (b, _), (c, _)) ->
+        vet_scalar (vet_scalar (vet_scalar (saw_target, operands) a) b) c
+    | Local_scope _ | Get_local _ | Get_merge_buffer _ | Get_dynamic _ ->
+        refuse_fuse_epilogue
+          "the tail must be elementwise (no local scopes, dynamic or merge-buffer reads)"
+  in
+  let saw_target, operands = vet_scalar (false, []) tail_llsc in
+  if not saw_target then refuse_fuse_epilogue "the tail does not read the reduction output";
+  if code_mentions_tn ~merge_buffer:true out red_stmt then
+    refuse_fuse_epilogue "the reduction statement already mentions the tail output";
+  List.iter operands ~f:(fun tn ->
+      if writes_tn tn red_stmt then
+        refuse_fuse_epilogue
+          ("tail operand " ^ Tn.debug_name tn ^ " is written by the reduction statement"));
+  { out; syms = tail_syms; idcs = tail_idcs; llsc = tail_llsc; debug = tail_debug }
+
+(* The relocated tail: substitute each tail symbol by the store-back site's index for that axis.
+   Site indices never mention the (fresh, distinct) tail symbols, so per-symbol substitution
+   composes. *)
+let subst_tail (tail : epilogue_tail) ~(site_idcs : Indexing.axis_index array) : Low_level.t =
+  let stmt =
+    Low_level.Set { tn = tail.out; idcs = tail.idcs; llsc = tail.llsc; debug = tail.debug }
+  in
+  Array.foldi site_idcs ~init:stmt ~f:(fun ax stmt idx ->
+      match Indexing.terms_of_index idx with
+      | Indexing.Flattened -> refuse_fuse_epilogue_flattened ()
+      | Indexing.Terms (terms, offset) ->
+          map_code ~fidx:(subst_axis_index ~sym:tail.syms.(ax) ~by:{ terms; offset }) stmt
+      | Indexing.Concatenated -> refuse_fuse_epilogue "the store-back site's indices must be affine")
+
+(* Does [idcs], with symbols ranging over [env] extents (zero-based loops), cover [dims]'s index
+   space bijectively over all enclosing iterations? Per axis: offset 0 and the (coefficient, extent)
+   pairs form an exact mixed radix — so the relocated tail writes each output element exactly once.
+   A [guarded] axis (a pad-mask range guard on the store-back, gh-ocannl-485) may over-cover: the
+   exact radix then spans the padded extent and the guard trims it to the dimension, still visiting
+   each valid element exactly once; an unguarded axis must cover the dimension exactly. Across axes:
+   no loop symbol of extent > 1 may appear in more than one axis's decomposition (gh-ocannl-2834) —
+   at unguarded sites any such sharing yields strictly fewer iterations than the output has cells,
+   and the same rule is enforced conservatively at pad-masked sites. Extent-1 symbols are exempt
+   because they contribute a single iteration (value 0) and degenerate tile loops may share one
+   harmlessly. *)
+let covers_bijectively ~dims ?guarded ~env (idcs : Indexing.axis_index array) :
+    [ `Ok | `Per_axis | `Shared_symbol of Indexing.symbol * int ] =
+  let rank = Array.length dims in
+  let guarded = Option.value guarded ~default:(Array.create ~len:rank false) in
+  (* Every component is decomposed before any is judged, so a flattened one is refused as such
+     whichever axis the cover check would have failed on first. *)
+  let decomps =
+    Array.map idcs ~f:(fun idx ->
+        match Indexing.terms_of_index idx with
+        | Indexing.Flattened -> refuse_fuse_epilogue_flattened ()
+        | Indexing.Concatenated -> None
+        | Indexing.Terms (terms, offset) -> Some (terms, offset))
+  in
+  if Array.length idcs <> rank then `Per_axis
+  else
+    let resolved =
+      Array.mapi decomps ~f:(fun ax decomp ->
+          match decomp with
+          | None -> None
+          | Some (terms, offset) -> (
+              if offset <> 0 then None
+              else
+                let cses =
+                  Option.all
+                    (List.map terms ~f:(fun (c, s) ->
+                         if c <= 0 then None
+                         else
+                           Option.bind (List.Assoc.find env ~equal:Indexing.equal_symbol s)
+                             ~f:(fun e -> if e <= 0 then None else Some (c, s, e))))
+                in
+                match cses with
+                | None -> None
+                | Some cses ->
+                    let sorted =
+                      List.sort cses ~compare:(fun (c1, _, _) (c2, _, _) -> Int.compare c1 c2)
+                    in
+                    let rec radix expected = function
+                      | [] -> if guarded.(ax) then expected >= dims.(ax) else expected = dims.(ax)
+                      | (c, _, e) :: tl -> c = expected && radix (c * e) tl
+                    in
+                    if radix 1 sorted then Some cses else None))
+    in
+    match Option.all (Array.to_list resolved) with
+    | None -> `Per_axis
+    | Some axes ->
+        let rec check_disjoint seen = function
+          | [] -> `Ok
+          | cses :: rest -> (
+              let rec check_terms seen = function
+                | [] -> Ok seen
+                | (_, s, e) :: tl ->
+                    if e <= 1 then check_terms seen tl
+                    else if Set.mem seen s then Error (s, e)
+                    else check_terms (Set.add seen s) tl
+              in
+              match check_terms seen cses with
+              | Error (s, e) -> `Shared_symbol (s, e)
+              | Ok seen -> check_disjoint seen rest)
+        in
+        check_disjoint (Set.empty (module Indexing.Symbol)) axes
+
+let require_bijective_cover ~dims ~what ?guarded ~env idcs =
+  match covers_bijectively ~dims ?guarded ~env idcs with
+  | `Ok -> ()
+  | `Per_axis -> refuse_fuse_epilogue ("the " ^ what ^ " do not cover the output space bijectively")
+  | `Shared_symbol (s, e) ->
+      refuse_fuse_epilogue
+        ("the " ^ what ^ " do not cover the output space bijectively: symbol "
+       ^ Indexing.symbol_ident s ^ " (extent " ^ Int.to_string e ^ ") appears in more than one axis"
+        )
+
+(* gh-ocannl-1844: the dependence check over the site's enclosing loops. [encl] is the stack of
+   descended loops, innermost first, each with its inclusive bounds and its statement; [site_loops]
+   bound the site's own index symbols below that stack (the store-back's tile loops and lane, or the
+   whole-K tile's fresh symbols). The relocated tail reads the site's cells right after the
+   store-back; a write of the accumulator that runs after it would make the tail read a value the
+   final [target] no longer holds. One that follows in the same iteration of every enclosing loop is
+   textually later, which the written-again check refuses. Any other differs from the site in the
+   iteration of some enclosing loop of extent > 1 -- take the outermost -- and lies in its body: so
+   for each such loop [s], every write of [target] in its body (the site's own included) must be
+   proven never to touch a site cell at a different value of [s]. [Affine.pair_conflict] decides it
+   with [s] paired, every loop inside [s] iterated independently on each side, and the loops outside
+   [s] shared; only [Disjoint] or [Same_thread] passes. The proof is symmetric in iteration order,
+   so it holds under a parallel enclosing loop too. Sound acceptance, not an exact test: an
+   undecided write refuses. *)
+let check_enclosing_dependence ~target ~dims ~what ~encl ~site_loops
+    (site_idcs : Indexing.axis_index array) =
+  let find_range stack s =
+    List.find_map stack ~f:(fun (s', lo, hi, _) ->
+        if Indexing.equal_symbol s s' then Some (lo, hi) else None)
+  in
+  let site_range s =
+    match
+      List.find_map site_loops ~f:(fun (s', lo, hi) ->
+          if Indexing.equal_symbol s s' then Some (lo, hi) else None)
+    with
+    | Some _ as r -> r
+    | None -> find_range encl s
+  in
+  let right = Affine.view ~range:site_range ~dims site_idcs in
+  let rec go inner = function
+    | [] -> ()
+    | ((s, lo, hi, stmt) as here) :: outer ->
+        if hi > lo then (
+          let refuse_at why =
+            refuse_fuse_epilogue
+              ("the accumulator is written inside enclosing loop " ^ Indexing.symbol_ident s ^ " ("
+              ^ Int.to_string (hi - lo + 1)
+              ^ " iterations) " ^ why
+              ^ " -- a later iteration could overwrite cells the tail relocated to the " ^ what
+              ^ " already read")
+          in
+          let site_dup =
+            s
+            :: (List.map inner ~f:(fun (s', _, _, _) -> s')
+               @ List.map site_loops ~f:(fun (s', _, _) -> s'))
+          in
+          let writes, staged = target_writes ~target stmt in
+          if staged then refuse_at "by opaque staged code";
+          List.iter writes ~f:(fun (w : Tn.t Affine.access) ->
+              if w.a_whole then refuse_at "as a whole node (Zero_out)";
+              let left_range s' =
+                match Affine.Loop_chain.find w.a_loops s' with
+                | Some _ as r -> r
+                | None -> find_range outer s'
+              in
+              let left =
+                Affine.view ~range:left_range ?dyn_axis:w.a_dyn_axis
+                  ?vec:(if w.a_vec_last then Some (Affine.Run w.a_vec_len) else None)
+                  ~dims w.a_map
+              in
+              match
+                Affine.pair_conflict ~left_range ~right_range:site_range
+                  ~dup_left:(Affine.Loop_chain.mem w.a_loops)
+                  ~dup_right:(fun s' -> List.mem site_dup s' ~equal:Indexing.equal_symbol)
+                  ~pairs:[ (s, s) ]
+                  ~left ~right
+              with
+              | Affine.Disjoint | Affine.Same_thread -> ()
+              | Affine.Cross_thread witness ->
+                  refuse_at ("at cells its index does not separate from the site's: " ^ witness)));
+        go (here :: inner) outer
+  in
+  go [] encl
+
 (** Epilogue fusion (gh-ocannl-486); contract in schedule.mli. Sites are tried in order: the lane-0
     fragment store-back synthesized by [contract_tensorized_accumulator] (site 1; the extended
     region stays structurally recognizable by [C_syntax.try_mma_fragment_scope], which renders the
@@ -4510,7 +4821,7 @@ let settled_on_device plc tn =
     observable; eliding it is a separate dead-store concern. *)
 let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.optimized =
   let open Low_level in
-  let fail msg = refuse ("Schedule.Fuse_epilogue: " ^ msg) in
+  let fail = refuse_fuse_epilogue in
   (* gh-ocannl-2266: the write inventory below is complete only over pure scope bodies (see the
      scanners' comment), so purity is checked first, before anything reads a write. *)
   Option.iter (scope_purity_violation opt.llc) ~f:(fun msg ->
@@ -4526,52 +4837,6 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
   let dims = Lazy.force target.Tn.dims in
   let rank = Array.length dims in
   let idx_mentions = Indexing.axis_index_mentions_symbol in
-  (* --- Generic statement scanners. [writes_tn] does not descend into [Local_scope] bodies, and
-     neither do the plain-write sites (sites 2 and 3's [find_write]) nor the statement-level layout
-     that read it. They need not (gh-ocannl-2266): no tensor write sits in a scope body here. Scope
-     purity ({!Low_level.scope_purity_violation}, gh-ocannl-584) bans [Set], [Zero_out],
-     [Set_dynamic], [Set_from_vec] and [Tile_mma] in every scope body, and five gates keep it from
-     lowering to this op.
-
-     (1) [Low_level.optimize_proc] checks it on entry ([validate_scope_bodies]), after the rewrite
-     tier, which [Assignments.lower] runs ahead of [optimize].
-
-     (2) The optimizer's passes keep it. The inliner ([instantiate_computations]) builds a scope
-     body from the inlined node's computation: it drops that computation's [Set], [Zero_out] and
-     [Set_from_vec], and rewrites the node's own setters into [Set_local] of the scope's id. A
-     computation holding a [Tile_mma], [Set_dynamic], guard or staged code never becomes virtual
-     ([check_and_store_virtual]). CSE, rounding and [simplify_llc] rebuild or collapse bodies
-     without adding statements to them. [hoist_cross_statement_cse] moves bodies OUT of scopes, and
-     checks purity itself first.
-
-     (3) Between [optimize] and the schedule, [Backends.maybe_sink_zeros] only reorders top-level
-     [Zero_out]s.
-
-     (4) A schedule's entry program is checked for purity before its first op
-     ({!check_entry_scope_purity}, gh-ocannl-2314), and every earlier op of this schedule went
-     through {!apply_opt_op}'s scope-grammar gate, which refuses an op that leaves an impure body
-     its input did not hold (gh-ocannl-1467). That covers the scopes the ops mint themselves (a
-     materializing [Unroll] or [Partition]).
-
-     (5) [C_syntax.compile_proc] checks it again on exit.
-
-     The one input that skips the entry gate is an as-written routine: hand-built IR, compiled as
-     written. A schedule refuses its impure body at the schedule's own entry, before any op runs
-     ({!check_entry_scope_purity}, gh-ocannl-2314), so through {!apply_classified} or
-     {!schedule_legality} it no longer reaches this op. The op's probes do not enter either chain
-     ([fuse_epilogue_witness], {!probe_opt_op}, whose grammar check exempts a violation the program
-     already held), so the op still refuses an impure body itself, first (above), rather than
-     missing its writes. In a chain, the entry check and {!scope_grammar_added} guarantee purity at
-     each op, even if the entry has a hardware loop in a scope ([schedule_op_scope_purity],
-     gh-ocannl-2417). A probe handed an as-written routine sees no entry gate, so this check still
-     protects the probe ([epilogue_fusion_scope_purity]). With it, [writes_tn] and
-     [affine_relations] agree on every tensor write; [target_writes] also counts an opaque
-     [Staged_compilation] as a possible write. Pinned by
-     [test/operations/epilogue_fusion_scope_purity]. --- *)
-  let rec writes_tn tn llc =
-    Option.exists (direct_write llc) ~f:(Tn.equal tn)
-    || exists_stmt_children ~stmt:(writes_tn tn) ~scalar:(Fn.const false) llc
-  in
   (* --- Statement-level layout: the last top-level statement writing [target] (the reduction), the
      tail immediately after it. --- *)
   let stmts = flat_lines [ opt.llc ] in
@@ -4599,163 +4864,9 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
       if i > t_idx && code_mentions_tn ~merge_buffer:true target s then
         fail
           ("the tail is not the sole consumer: a later statement mentions " ^ Tn.debug_name target));
-  (* --- Parse and vet the tail: a perfect Serial nest over [target]'s dims, leaf assigning [out] at
-     the identity tuple, elementwise, all reads of [target] at that same tuple. --- *)
-  let rec parse_tail loops = function
-    | For_loop { index; from_ = 0; to_; axis = Serial; body; _ } -> (
-        match nonempty_stmts body with
-        | [ single ] -> parse_tail ((index, to_ + 1) :: loops) single
-        | _ -> fail "the epilogue tail must be a perfect nest with a single statement per level")
-    | Set { tn; idcs; llsc; debug } -> (List.rev loops, tn, idcs, llsc, debug)
-    | _ ->
-        fail
-          "the statement after the reduction is not an elementwise tail (expected a perfect Serial \
-           nest ending in a single assignment)"
-  in
-  let tail_loops, out, tail_idcs, tail_llsc, tail_debug = parse_tail [] tail_stmt in
-  if Tn.equal out target then fail "the tail assigns the reduction output itself";
-  let tail_syms = Array.of_list_map tail_loops ~f:fst in
-  let tail_extents = Array.of_list_map tail_loops ~f:snd in
-  if Array.length tail_syms <> rank then
-    fail "the tail nest's depth does not match the reduction output's rank";
-  if not (Array.equal ( = ) tail_extents dims) then
-    fail "the tail nest's extents do not match the reduction output's dims";
-  if not (Array.equal ( = ) (Lazy.force out.Tn.dims) dims) then
-    fail "the tail output's dims do not match the reduction output's dims";
-  Array.iteri tail_idcs ~f:(fun i idx ->
-      match idx with
-      | Indexing.Iterator s when Indexing.equal_symbol s tail_syms.(i) -> ()
-      | _ -> fail "the tail must assign its output at the identity index tuple");
-  let saw_target = ref false in
-  let operands = ref [] in
-  let rec vet_scalar = function
-    | Get (tn, g_idcs) ->
-        if Tn.equal tn target then (
-          if not (Array.equal Indexing.equal_axis_index g_idcs tail_idcs) then
-            fail "every tail read of the reduction output must use the tail's own index tuple";
-          saw_target := true)
-        else operands := tn :: !operands
-    | Constant _ | Constant_bits _ | Embed_index _ -> ()
-    | Binop (_, (a, _), (b, _)) ->
-        vet_scalar a;
-        vet_scalar b
-    | Unop (_, (a, _)) -> vet_scalar a
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        vet_scalar a;
-        vet_scalar b;
-        vet_scalar c
-    | Local_scope _ | Get_local _ | Get_merge_buffer _ | Get_dynamic _ ->
-        fail "the tail must be elementwise (no local scopes, dynamic or merge-buffer reads)"
-  in
-  vet_scalar tail_llsc;
-  if not !saw_target then fail "the tail does not read the reduction output";
-  if code_mentions_tn ~merge_buffer:true out red_stmt then
-    fail "the reduction statement already mentions the tail output";
-  List.iter !operands ~f:(fun tn ->
-      if writes_tn tn red_stmt then
-        fail ("tail operand " ^ Tn.debug_name tn ^ " is written by the reduction statement"));
-  (* --- The relocated tail: substitute each tail symbol by the store-back site's index for that
-     axis. Site indices never mention the (fresh, distinct) tail symbols, so per-symbol substitution
-     composes. --- *)
-  (* A flattened site (a coalesced pair, gh-ocannl-1165) has no per-axis index for the tail's own
-     symbol of each axis, and its exact-radix cover would be judged per axis, against dims the
-     flattened component does not range over: the relocation declines it (v1), in these words,
-     wherever the site is first looked at. *)
-  let fail_flattened () =
-    fail
-      "the store-back site's indices are flattened (Sub_axis): the relocated tail needs a per-axis \
-       index (v1)"
-  in
-  let subst_tail ~(site_idcs : Indexing.axis_index array) : Low_level.t =
-    let stmt = Set { tn = out; idcs = tail_idcs; llsc = tail_llsc; debug = tail_debug } in
-    Array.foldi site_idcs ~init:stmt ~f:(fun ax stmt idx ->
-        match Indexing.terms_of_index idx with
-        | Indexing.Flattened -> fail_flattened ()
-        | Indexing.Terms (terms, offset) ->
-            map_code ~fidx:(subst_axis_index ~sym:tail_syms.(ax) ~by:{ terms; offset }) stmt
-        | Indexing.Concatenated -> fail "the store-back site's indices must be affine")
-  in
-  (* Does [idcs], with symbols ranging over [env] extents (zero-based loops), cover [target]'s index
-     space bijectively over all enclosing iterations? Per axis: offset 0 and the (coefficient,
-     extent) pairs form an exact mixed radix — so the relocated tail writes each output element
-     exactly once. A [guarded] axis (a pad-mask range guard on the store-back, gh-ocannl-485) may
-     over-cover: the exact radix then spans the padded extent and the guard trims it to the
-     dimension, still visiting each valid element exactly once; an unguarded axis must cover the
-     dimension exactly. Across axes: no loop symbol of extent > 1 may appear in more than one axis's
-     decomposition (gh-ocannl-2834) — at unguarded sites any such sharing yields strictly fewer
-     iterations than [target] has cells, and the same rule is enforced conservatively at pad-masked
-     sites. Extent-1 symbols are exempt because they contribute a single iteration (value 0) and
-     degenerate tile loops may share one harmlessly. *)
-  let covers_bijectively ?guarded ~env (idcs : Indexing.axis_index array) :
-      [ `Ok | `Per_axis | `Shared_symbol of Indexing.symbol * int ] =
-    let guarded = Option.value guarded ~default:(Array.create ~len:rank false) in
-    (* Every component is decomposed before any is judged, so a flattened one is refused as such
-       whichever axis the cover check would have failed on first. *)
-    let decomps =
-      Array.map idcs ~f:(fun idx ->
-          match Indexing.terms_of_index idx with
-          | Indexing.Flattened -> fail_flattened ()
-          | Indexing.Concatenated -> None
-          | Indexing.Terms (terms, offset) -> Some (terms, offset))
-    in
-    if Array.length idcs <> rank then `Per_axis
-    else
-      let resolved =
-        Array.mapi decomps ~f:(fun ax decomp ->
-            match decomp with
-            | None -> None
-            | Some (terms, offset) -> (
-                if offset <> 0 then None
-                else
-                  let cses =
-                    Option.all
-                      (List.map terms ~f:(fun (c, s) ->
-                           if c <= 0 then None
-                           else
-                             Option.bind (List.Assoc.find env ~equal:Indexing.equal_symbol s)
-                               ~f:(fun e -> if e <= 0 then None else Some (c, s, e))))
-                  in
-                  match cses with
-                  | None -> None
-                  | Some cses ->
-                      let sorted =
-                        List.sort cses ~compare:(fun (c1, _, _) (c2, _, _) -> Int.compare c1 c2)
-                      in
-                      let rec radix expected = function
-                        | [] -> if guarded.(ax) then expected >= dims.(ax) else expected = dims.(ax)
-                        | (c, _, e) :: tl -> c = expected && radix (c * e) tl
-                      in
-                      if radix 1 sorted then Some cses else None))
-      in
-      match Option.all (Array.to_list resolved) with
-      | None -> `Per_axis
-      | Some axes ->
-          let rec check_disjoint seen = function
-            | [] -> `Ok
-            | cses :: rest -> (
-                let rec check_terms seen = function
-                  | [] -> Ok seen
-                  | (_, s, e) :: tl ->
-                      if e <= 1 then check_terms seen tl
-                      else if Set.mem seen s then Error (s, e)
-                      else check_terms (Set.add seen s) tl
-                in
-                match check_terms seen cses with
-                | Error (s, e) -> `Shared_symbol (s, e)
-                | Ok seen -> check_disjoint seen rest)
-          in
-          check_disjoint (Set.empty (module Indexing.Symbol)) axes
-  in
-  let require_bijective_cover ~what ?guarded ~env idcs =
-    match covers_bijectively ?guarded ~env idcs with
-    | `Ok -> ()
-    | `Per_axis -> fail ("the " ^ what ^ " do not cover the output space bijectively")
-    | `Shared_symbol (s, e) ->
-        fail
-          ("the " ^ what ^ " do not cover the output space bijectively: symbol "
-         ^ Indexing.symbol_ident s ^ " (extent " ^ Int.to_string e
-         ^ ") appears in more than one axis")
-  in
+  let tail = parse_epilogue_tail ~target ~dims ~red_stmt tail_stmt in
+  let subst_tail = subst_tail tail in
+  let require_bijective_cover = require_bijective_cover ~dims in
   let iprec = Ops.index_prec () in
   let is_lane0_guard lane = function
     | Binop (Ops.Cmpeq, (Embed_index (Indexing.Iterator s), _), (Constant z, _))
@@ -4841,97 +4952,8 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
   let cover_env ~shifted env =
     List.filter env ~f:(fun (s, _) -> not (List.mem shifted s ~equal:Indexing.equal_symbol))
   in
-  (* The accumulator's writes, from the one access inventory ([affine_relations]), with each write's
-     index map and loop ranges, which the dependence check below needs and the statement-level
-     [writes_tn] does not give. It would see writes inside scalar [Local_scope] bodies too, but the
-     purity check above leaves none (gh-ocannl-2266). An opaque [Staged_compilation] enumerates
-     nothing, so it counts as a possible write. *)
-  let target_writes llc =
-    let accs, effects = affine_relations llc in
-    ( List.filter accs ~f:(fun (a : Tn.t Affine.access) -> a.a_write && Tn.equal a.a_tn target),
-      List.exists effects ~f:(fun (e : Tn.t Affine.statement_effect) ->
-          match e.e_kind with Affine.Staged -> true | _ -> false) )
-  in
-  let writes_target llc =
-    writes_tn target llc
-    ||
-    let writes, staged = target_writes llc in
-    staged || not (List.is_empty writes)
-  in
-  (* gh-ocannl-1844: the dependence check over the site's enclosing loops. [encl] is the stack of
-     descended loops, innermost first, each with its inclusive bounds and its statement;
-     [site_loops] bound the site's own index symbols below that stack (the store-back's tile loops
-     and lane, or the whole-K tile's fresh symbols). The relocated tail reads the site's cells right
-     after the store-back; a write of the accumulator that runs after it would make the tail read a
-     value the final [target] no longer holds. One that follows in the same iteration of every
-     enclosing loop is textually later, which the written-again check refuses. Any other differs
-     from the site in the iteration of some enclosing loop of extent > 1 -- take the outermost --
-     and lies in its body: so for each such loop [s], every write of [target] in its body (the
-     site's own included) must be proven never to touch a site cell at a different value of [s].
-     [Affine.pair_conflict] decides it with [s] paired, every loop inside [s] iterated independently
-     on each side, and the loops outside [s] shared; only [Disjoint] or [Same_thread] passes. The
-     proof is symmetric in iteration order, so it holds under a parallel enclosing loop too. Sound
-     acceptance, not an exact test: an undecided write refuses. *)
-  let check_enclosing_dependence ~what ~encl ~site_loops (site_idcs : Indexing.axis_index array) =
-    let find_range stack s =
-      List.find_map stack ~f:(fun (s', lo, hi, _) ->
-          if Indexing.equal_symbol s s' then Some (lo, hi) else None)
-    in
-    let site_range s =
-      match
-        List.find_map site_loops ~f:(fun (s', lo, hi) ->
-            if Indexing.equal_symbol s s' then Some (lo, hi) else None)
-      with
-      | Some _ as r -> r
-      | None -> find_range encl s
-    in
-    let right = Affine.view ~range:site_range ~dims site_idcs in
-    let rec go inner = function
-      | [] -> ()
-      | ((s, lo, hi, stmt) as here) :: outer ->
-          if hi > lo then (
-            let refuse_at why =
-              fail
-                ("the accumulator is written inside enclosing loop " ^ Indexing.symbol_ident s
-               ^ " ("
-                ^ Int.to_string (hi - lo + 1)
-                ^ " iterations) " ^ why
-                ^ " -- a later iteration could overwrite cells the tail relocated to the " ^ what
-                ^ " already read")
-            in
-            let site_dup =
-              s
-              :: (List.map inner ~f:(fun (s', _, _, _) -> s')
-                 @ List.map site_loops ~f:(fun (s', _, _) -> s'))
-            in
-            let writes, staged = target_writes stmt in
-            if staged then refuse_at "by opaque staged code";
-            List.iter writes ~f:(fun (w : Tn.t Affine.access) ->
-                if w.a_whole then refuse_at "as a whole node (Zero_out)";
-                let left_range s' =
-                  match Affine.Loop_chain.find w.a_loops s' with
-                  | Some _ as r -> r
-                  | None -> find_range outer s'
-                in
-                let left =
-                  Affine.view ~range:left_range ?dyn_axis:w.a_dyn_axis
-                    ?vec:(if w.a_vec_last then Some (Affine.Run w.a_vec_len) else None)
-                    ~dims w.a_map
-                in
-                match
-                  Affine.pair_conflict ~left_range ~right_range:site_range
-                    ~dup_left:(Affine.Loop_chain.mem w.a_loops)
-                    ~dup_right:(fun s' -> List.mem site_dup s' ~equal:Indexing.equal_symbol)
-                    ~pairs:[ (s, s) ]
-                    ~left ~right
-                with
-                | Affine.Disjoint | Affine.Same_thread -> ()
-                | Affine.Cross_thread witness ->
-                    refuse_at ("at cells its index does not separate from the site's: " ^ witness)));
-          go (here :: inner) outer
-    in
-    go [] encl
-  in
+  let writes_target = writes_target ~target in
+  let check_enclosing_dependence = check_enclosing_dependence ~target ~dims in
   let rec fuse_at_fragment ~shifted ~encl env llc =
     if !fused then begin
       (* Exactly-once, past the site: the relocated tail reads every output cell right after the
