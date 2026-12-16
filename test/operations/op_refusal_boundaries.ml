@@ -116,7 +116,10 @@ let cut2a_op_asn_refusal () =
     ~f:(fun (a, b) -> same_seen a b);
   Tensor.rewind ck;
   p_empty "cut2a: rewind clears open_nodes" ~over:Tensor.For_testing.restore_categories
-    (Tensor.For_testing.checkpoint_differences ck)
+    (Tensor.For_testing.checkpoint_differences ck);
+  p_all "cut2a: operands match pre-checkpoint state"
+    (List.zip_exn before (List.map operands ~f:see))
+    ~f:(fun (a, b) -> same_seen a b)
 
 (* Cut 2b: refusal at [register_update_step] (shape mismatch) taints the session, but leaves
    operands' forward/backprop roots and top-down precision cells untouched. *)

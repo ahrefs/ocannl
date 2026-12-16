@@ -9,6 +9,7 @@ cut2a: session is not tainted: true
 cut2a: checkpoint differs only in Tensor.forward_roots (re-inserted map) and Tensor.open_nodes: true
 cut2a: operands keep their rows, precisions and restored roots: true
 cut2a: rewind clears open_nodes: true
+cut2a: operands match pre-checkpoint state: true
 cut2b: incompatible pointwise shapes raise Shape_error: true
 cut2b: session is tainted: true
 cut2b: leaf operand remains a forward and backprop root: true

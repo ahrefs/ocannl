@@ -2786,12 +2786,19 @@ let grad_label ~with_id diff =
   assert (String.is_prefix label ~prefix:"grad");
   if with_id then "#" ^ Int.to_string diff.grad.id ^ " " ^ label else label
 
-(* Explicit stages for [to_dag]: [plan_dag] decides elision and embedded flags in one traversal,
-   [dag_plan_nodes] lists the nodes the plan will display so [retrieve_all_for_print] reads them in
-   one [Context.to_host_all] batch (gh-ocannl-1737), and [render_dag] renders the plan once. *)
+(* Explicit stages for [to_dag]: [plan_dag] decides elision, embedded flags and display layout
+   (before any context read can force a host initializer's dims), [dag_plan_nodes] lists the nodes
+   the plan will display so [retrieve_all_for_print] reads them in one [Context.to_host_all] batch
+   (gh-ocannl-1737), and [render_dag] renders the plan once. *)
 type dag_plan =
   | Elide of { tensor : t }
-  | Show of { tensor : t; embedded : bool; children : dag_plan list }
+  | Show of {
+      tensor : t;
+      embedded : bool;
+      indices : int array;
+      labels : string array;
+      children : dag_plan list;
+    }
 
 let plan_dag root_t =
   let tensors_with_embedded_occurrence = Hash_set.create (module Int) in
@@ -2803,6 +2810,9 @@ let plan_dag root_t =
   let visited = Hash_set.create (module Int) in
   let rec plan { subtensor = t; embedded } =
     let children = List.map ~f:plan t.children in
+    (* Validate display indices and bases during planning, before any batched read. *)
+    let indices = Shape.default_display_indices t.shape in
+    let labels = display_bases t.shape in
     let should_elide =
       (* If this tensor appears embedded anywhere, use embedded logic for consistency *)
       if Hash_set.mem tensors_with_embedded_occurrence t.value.id then not embedded
@@ -2814,14 +2824,15 @@ let plan_dag root_t =
         Hash_set.add visited t.value.id;
         false)
     in
-    if should_elide then Elide { tensor = t } else Show { tensor = t; embedded; children }
+    if should_elide then Elide { tensor = t }
+    else Show { tensor = t; embedded; indices; labels; children }
   in
   plan { subtensor = root_t; embedded = true }
 
 let dag_plan_nodes ~with_value ~with_grad plan =
   let rec collect acc = function
     | Elide _ -> acc
-    | Show { tensor = t; embedded = _; children } ->
+    | Show { tensor = t; children; _ } ->
         let acc = List.fold children ~init:acc ~f:collect in
         let acc = if with_value then t.value :: acc else acc in
         if with_grad then Option.value_map t.diff ~default:acc ~f:(fun diff -> diff.grad :: acc)
@@ -2843,14 +2854,12 @@ let rec render_dag ?entries_per_axis ~with_shape ~with_id ~with_value ~with_grad
         else Tn.label t.value
       in
       `Embed_subtree_ID txt
-  | Show { tensor = t; embedded; children } ->
+  | Show { tensor = t; embedded; indices; labels; children } ->
       let id = Int.to_string t.value.id in
       let children =
         List.map children
           ~f:(render_dag ?entries_per_axis ~with_shape ~with_id ~with_value ~with_grad ~retrieve)
       in
-      let indices = Shape.default_display_indices t.shape in
-      let labels = display_bases t.shape in
       let base_txt = if with_id then "#" ^ id ^ " " ^ Tn.label t.value else Tn.label t.value in
       let non_emb_suffix = if embedded then "" else " non-emb" in
       let txt = base_txt ^ non_emb_suffix in
