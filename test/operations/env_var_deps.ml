@@ -4361,7 +4361,16 @@ let main () =
                                where name (String.concat ~sep:", " aliases) manual_alias))))
               | _ -> ());
               if Option.equal String.equal (alias_stanza_name stanza) (Some "slow") then
-                List.iter (alias_deps stanza) ~f:(fun dep ->
+                let rec direct_alias_deps = function
+                  | Sexp.List [ Sexp.Atom ("alias" | "alias_rec"); Sexp.Atom dep ] -> [ dep ]
+                  | Sexp.List items -> List.concat_map items ~f:direct_alias_deps
+                  | Sexp.Atom _ -> []
+                in
+                let slow_deps =
+                  Option.value_map (Scan.field stanza "deps") ~default:[]
+                    ~f:(List.concat_map ~f:direct_alias_deps)
+                in
+                List.iter slow_deps ~f:(fun dep ->
                     if List.mem stall_aliases (Stdlib.Filename.basename dep) ~equal:String.equal
                     then (
                       record_real_stall_violation ();
@@ -10237,6 +10246,20 @@ let manual_stall_control () =
  (deps (alias runtest-gate) (alias manual-metal_gpu_hang_failure)))
 |dune}
       in
+      let manual_in_slow_alias_rec =
+        run
+          {dune|(executable
+ (name metal_gpu_hang_failure)
+ (modules metal_gpu_hang_failure))
+(rule
+ (alias manual-metal_gpu_hang_failure)
+ (deps (alias runtest-gate) metal_gpu_hang_failure.expected ocannl_config (env_var OCANNL_BACKEND))
+ (action (no-infer (progn (with-stdout-to metal_gpu_hang_failure.actual (run %{dep:metal_gpu_hang_failure.exe})) (diff metal_gpu_hang_failure.expected metal_gpu_hang_failure.actual)))))
+(alias
+ (name slow)
+ (deps (alias runtest-gate) (alias_rec manual-metal_gpu_hang_failure)))
+|dune}
+      in
       let checks =
         [
           ( "a real-stall rule on its hand-run alias alone outside slow passes",
@@ -10258,6 +10281,12 @@ let manual_stall_control () =
             && says "lists real-stall alias `manual-metal_gpu_hang_failure` in `slow`"
                  manual_in_slow,
             manual_in_slow );
+          ( "listing a real-stall alias in slow via alias_rec is refused",
+            false,
+            exited 1 manual_in_slow_alias_rec
+            && says "lists real-stall alias `manual-metal_gpu_hang_failure` in `slow`"
+                 manual_in_slow_alias_rec,
+            manual_in_slow_alias_rec );
         ]
       in
       printf "\nSynthetic controls: real-stall Metal rules on hand-run aliases outside `slow`.\n";

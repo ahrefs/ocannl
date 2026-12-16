@@ -294,6 +294,7 @@ Synthetic controls: real-stall Metal rules on hand-run aliases outside `slow`.
 a real-stall rule on its hand-run alias alone outside slow passes: true
 attaching a real-stall rule to another alias beside its hand-run alias is refused: true
 listing a real-stall alias in slow is refused: true
+listing a real-stall alias in slow via alias_rec is refused: true
 
 Synthetic controls: scanner refusal diagnostics exercised by this control golden:
   [scanner-refusal:57263e03b8b032365fbd586bbd2705a3] stderr from Verdict-linked
