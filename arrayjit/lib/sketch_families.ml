@@ -761,18 +761,10 @@ type exclusion_policy =
   | Hoisted_alternative
 [@@deriving sexp]
 
-let equal_exclusion_policy a b =
-  match (a, b) with
-  | Pad_waste, Pad_waste
-  | Cpu_companions, Cpu_companions
-  | Geometry_lattice, Geometry_lattice
-  | No_prefetch_iteration, No_prefetch_iteration
-  | Async_element_width, Async_element_width
-  | Packed_footprint, Packed_footprint
-  | Nothing_to_pack, Nothing_to_pack
-  | Hoisted_alternative, Hoisted_alternative ->
-      true
-  | _ -> false
+(* Nullary constructors only; [autotune] derives no equality, so typed [Poly.equal] matches
+   [Family_decision.equal] without a wildcard branch that could silently fail on new
+   constructors. *)
+let equal_exclusion_policy (a : exclusion_policy) (b : exclusion_policy) = Poly.equal a b
 
 (* The exclusion witness of a geometry blocking [axes] in a menu whose least-padded proposed
    geometry has ratio [menu_min], or [None] when it is within the threshold of that. Only the padded
@@ -3988,7 +3980,7 @@ let matmul_leaf (ctx : matmul_tree_ctx) p =
 let matmul_gpu_blocktile_child (ctx : matmul_tree_ctx) ~(batch : batch_layout) : family_child =
   let site = ctx.mt_site in
   let limits = ctx.mt_limits in
-  let blocktile_geometries =
+  let blocktile_geometries () =
     match ctx.mt_coalesced with
     | Some Coalesce_contraction ->
         List.concat_map coalesced_k_depths ~f:(fun bk ->
@@ -4009,7 +4001,7 @@ let matmul_gpu_blocktile_child (ctx : matmul_tree_ctx) ~(batch : batch_layout) :
          (gh-ocannl-740, [judge_pad_waste]); a dividing geometry has ratio 1. *)
       decided_choice
       @@ judge_pad_waste
-           (List.map blocktile_geometries ~f:(fun (bm, bn, bk, tm, tn) ->
+           (List.map (blocktile_geometries ()) ~f:(fun (bm, bn, bk, tm, tn) ->
                 let wg_threads = if tm > 0 && tn > 0 then bm / tm * (bn / tn) else 1 in
                 let staged_bytes ~no_bank_pad =
                   Sched.kernel_workgroup_bytes ~capabilities:ctx.mt_capabilities
@@ -4324,7 +4316,7 @@ let matmul_gpu_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout)
          waste). No unstaged geometry: it would read the operands in place through their flattened
          [Sub_axis] address, which [Tensorize] declines; staging normalizes them into dense
          cooperative tiles first, and the accumulator is the site's own, uncoalesced. *)
-      let mma_geometries =
+      let mma_geometries () =
         match ctx.mt_coalesced with
         | Some Coalesce_contraction ->
             List.concat_map coalesced_k_depths ~f:(fun bk -> [ (16, w, bk); (32, w, bk) ])
@@ -4344,7 +4336,7 @@ let matmul_gpu_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout)
                 one compile is not worth its twins'. An unstaged geometry divides by the gates
                 below, so its ratio is 1. The lattice is already excluded wholesale. *)
              judge_pad_waste
-               (List.map mma_geometries ~f:(fun (bm, bn, bk) ->
+               (List.map (mma_geometries ()) ~f:(fun (bm, bn, bk) ->
                     ( Family_decision.Geometry
                         (Gpu_mma { g_bm = bm; g_bn = bn; g_bk = bk; g_tm = 0; g_tn = 0 }),
                       site_pad_axes site ~bm ~bn ~bk,
