@@ -180,12 +180,12 @@ let results =
      let snapshot () =
        let limits = Context.hardware_limits ctx in
        let tag = Option.value limits.codegen_tag ~default:"" in
-       let comps =
-         Option.value_exn
-           (SC.cache_key_components ~facts:(Context.backend_facts ctx) ~timing_identity ~limits
-              ~capabilities:(Context.codegen_capabilities ctx)
-              canon ~backend:backend_name)
+       let regime =
+         SC.resolve_regime ~facts:(Context.backend_facts ctx) ~limits
+           ~capabilities:(Context.codegen_capabilities ctx)
+           ~backend:backend_name ()
        in
+       let comps = Option.value_exn (SC.cache_key_components ~timing_identity ~regime canon) in
        (backend_contraction_off (), tag, comps)
      in
      let ( cap_default,

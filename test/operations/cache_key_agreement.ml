@@ -502,11 +502,12 @@ let with_flip key value resolver f =
              ~finally:restore)
 
 let components_of ?(facts_of = Context.backend_facts_of_name) ctx canon ~backend =
-  Option.value_exn ~here:[%here]
-    (SC.cache_key_components ~facts:(facts_of backend) ~timing_identity
-       ~limits:(Context.hardware_limits ctx)
-       ~capabilities:(Context.codegen_capabilities ctx)
-       canon ~backend)
+  let regime =
+    SC.resolve_regime ~facts:(facts_of backend) ~limits:(Context.hardware_limits ctx)
+      ~capabilities:(Context.codegen_capabilities ctx)
+      ~backend ()
+  in
+  Option.value_exn ~here:[%here] (SC.cache_key_components ~timing_identity ~regime canon)
   |> List.map ~f:(fun (c, v) -> (Utils.key_component_name c, v))
 
 let () =
@@ -1043,10 +1044,13 @@ let () =
         in
         let canon = Option.value_exn ~here:[%here] !canon in
         let key =
-          Option.value_exn ~here:[%here]
-            (SC.cache_key ~timing_identity ~limits:(Context.hardware_limits ctx)
-               ~capabilities:(Context.codegen_capabilities ctx)
-               ~facts:(Context.backend_facts ctx) canon ~backend)
+          let regime =
+            SC.resolve_regime ~facts:(Context.backend_facts ctx)
+              ~limits:(Context.hardware_limits ctx)
+              ~capabilities:(Context.codegen_capabilities ctx)
+              ~backend ()
+          in
+          Option.value_exn ~here:[%here] (SC.cache_key ~timing_identity ~regime canon)
         in
         ( key,
           Test_utils.Generated.normalize_minted ~facts:(Context.backend_facts ctx)

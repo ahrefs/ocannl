@@ -297,8 +297,11 @@ let () =
      Simulated by rewriting the stored entry's fingerprint: the entry still hits — the winner replay
      is config-independent — but the config-relative default reference is dropped. *)
   let key2 =
-    SC.cache_key ~facts:(Context.backend_facts bctx) ~timing_identity:(Context.timing_identity bctx)
-      ~limits:blimits ~capabilities:bcaps base_canon ~backend:(Context.backend_name bctx)
+    let regime =
+      SC.resolve_regime ~facts:(Context.backend_facts bctx) ~limits:blimits ~capabilities:bcaps
+        ~backend:(Context.backend_name bctx) ()
+    in
+    SC.cache_key ~timing_identity:(Context.timing_identity bctx) ~regime base_canon
   in
   (match SC.lookup ~dir:cache_dir2 ~key:key2 with
   | Some entry ->
