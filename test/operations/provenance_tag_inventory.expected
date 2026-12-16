@@ -58,12 +58,13 @@ Site -- arrayjit/lib/low_level.ml, close_replay_scalar:
   162:cyclic-virtual-replay
 Site -- arrayjit/lib/low_level.ml, decide_materialized:
   31:decide-materialized
-Site -- arrayjit/lib/low_level.ml, decide_placements:
+Site -- arrayjit/lib/low_level.ml, decide_per_node_caps:
   35:read-only-shared
   37:read-only-input
-  159:footprint-observed-reader
 Site -- arrayjit/lib/low_level.ml, footprint_prologue:
   153:footprint-scratch
+Site -- arrayjit/lib/low_level.ml, guard_transitive_fanin:
+  159:footprint-observed-reader
 Site -- arrayjit/lib/low_level.ml, instantiate_at_synthetic_read:
   1011:synthetic-read
 Site -- arrayjit/lib/low_level.ml, is_private_local:
