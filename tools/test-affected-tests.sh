@@ -3953,6 +3953,35 @@ if harness_leg 'targets-out and slow- alias backends'; then
  (deps
   (alias slow-multi_gpu)))
 (rule
+ ; ocannl-backend: cc -- explicit target for partial diff control
+ (target cpu_explicit.actual)
+ (action (with-stdout-to %{target} (run %{exe:ship_arm_runner.exe}))))
+(rule
+ ; ocannl-backend: metal -- explicit target for aggregator file dep control
+ (target gpu_explicit.actual)
+ (action (with-stdout-to %{target} (run %{exe:ship_arm_runner.exe}))))
+(rule
+ ; ocannl-backend: metal -- inferred target (no target field) must force unknown
+ (action (with-stdout-to gpu_inferred.actual (run %{exe:ship_arm_runner.exe}))))
+(alias
+ (name slow-agg_with_file_prod)
+ (deps
+  (alias slow-cc_only)
+  gpu_explicit.actual))
+(alias
+ (name slow-agg_with_inferred_file)
+ (deps
+  (alias slow-cc_only)
+  gpu_inferred.actual))
+(alias
+ (name slow-agg_with_include)
+ (deps
+  (alias slow-cc_only)
+  (:include agg_deps.sexp)))
+(rule
+ (alias slow-diff_partial_inferred)
+ (action (diff cpu_explicit.actual gpu_inferred.actual)))
+(rule
  (alias slow-undeclared)
  (action (run %{exe:ship_arm_runner.exe})))
 (rule
@@ -3977,6 +4006,7 @@ DUNE
     printf 'let () = ignore Slow_core.other\n' >"$repo/tests/$f.ml"
   done
   : >"$repo/tests/two_rule.expected"
+  printf '(gpu_explicit.actual)\n' >"$repo/tests/agg_deps.sexp"
   git_q init -q && mutant_ignored "$repo" && git_q add -A && git_q commit -qm fixture || exit 2
   printf 'let used = 10\nlet other = 2\n' >"$repo/lib/slow_core.ml"
 
@@ -3986,9 +4016,13 @@ DUNE
   direct_aliases=(
     @tests/runtest-direct_run
     @tests/slow-agg_widen
+    @tests/slow-agg_with_file_prod
+    @tests/slow-agg_with_include
+    @tests/slow-agg_with_inferred_file
     @tests/slow-bad_marker
     @tests/slow-both_decl
     @tests/slow-cc_only
+    @tests/slow-diff_partial_inferred
     @tests/slow-env_nested
     @tests/slow-exe_only_unreadable
     @tests/slow-multi_gpu
@@ -4007,9 +4041,13 @@ DUNE
   expect 'baseline full list includes both direct and link-only aliases as bare operands' 0 "${all_aliases[@]}"
   cat >"$TMP/ts-want-slow" <<'WANT'
 affected: slow: @tests/slow-agg_widen: any
+affected: slow: @tests/slow-agg_with_file_prod: cc,metal
+affected: slow: @tests/slow-agg_with_include: unknown
+affected: slow: @tests/slow-agg_with_inferred_file: unknown
 affected: slow: @tests/slow-bad_marker: unknown
 affected: slow: @tests/slow-both_decl: unknown
 affected: slow: @tests/slow-cc_only: cc
+affected: slow: @tests/slow-diff_partial_inferred: unknown
 affected: slow: @tests/slow-env_nested: any
 affected: slow: @tests/slow-exe_only_unreadable: unknown
 affected: slow: @tests/slow-link_only_any: any
@@ -4027,6 +4065,18 @@ WANT
   else
     report 1 'every slow- alias reports its declared backend (marker, env_var, pair, aggregator, or unknown; never name-guessed)' \
       "$(diff -u "$TMP/ts-want-slow" "$TMP/ts-got-slow")"
+  fi
+  # Mixed known + (:include ...) aggregator (reached when tests/dune changes): must report unknown, never cc.
+  affected --files tests/dune
+  if alias_reader_completed && [ "$rc" = 0 ] &&
+     grep -qxF 'affected: slow: @tests/slow-agg_with_include: unknown' "$err" &&
+     grep -qxF 'affected: slow: @tests/slow-agg_with_file_prod: cc,metal' "$err" &&
+     grep -qxF 'affected: slow: @tests/slow-agg_with_inferred_file: unknown' "$err" &&
+     grep -qxF 'affected: slow: @tests/slow-diff_partial_inferred: unknown' "$err"; then
+    report 0 'mixed known/unknown aggregator (:include, inferred file) and partial inferred diff report unknown while explicit file deps resolve'
+  else
+    report 1 'mixed known/unknown aggregator (:include, inferred file) and partial inferred diff report unknown while explicit file deps resolve' \
+      "exit $rc; $(grep '^affected: slow:' "$err" | tr '\n' '|')"
   fi
 
   # 2. --targets-out writes exactly the direct tier from the same full invocation; stdout is byte-identical.
@@ -4246,6 +4296,78 @@ WANT
       report_mutant 1 "$m_agg_label" "exit $rc; line: $(grep 'slow-agg_widen' "$err" | tr '\n' '|')"
     fi
   fi
+
+  # 8g. Treating (:include ...) as a named dep group wrongly hides the unknown include behind cc.
+  m_incdep_label='negative control: treating :include as a named group hides unknown on slow-agg_with_include'
+  if run_affected_mutant "$m_incdep_label" \
+      '} elsif ($h =~ /^:/ && $h ne ":include") {' \
+      '} elsif ($h =~ /^:/) {' \
+      --files tests/dune; then
+    if alias_reader_completed && [ "$rc" = 0 ] &&
+       grep -qxF 'affected: slow: @tests/slow-agg_with_include: cc' "$err"; then
+      report_mutant 0 "$m_incdep_label"
+    else
+      report_mutant 1 "$m_incdep_label" "exit $rc; line: $(grep 'slow-agg_with_include' "$err" | tr '\n' '|')"
+    fi
+  fi
+
+  # 8h. Dropping the checked-in-file requirement in resolve_file_dep wrongly hides gpu_inferred.actual behind cc.
+  m_inf_label='negative control: ignoring missing checked-in file hides inferred GPU target on slow-diff_partial_inferred'
+  if run_affected_mutant "$m_inf_label" \
+      'return (0) unless -f $rp;' \
+      'return (1) unless -f $rp;' \
+      HEAD; then
+    if alias_reader_completed && [ "$rc" = 0 ] &&
+       grep -qxF 'affected: slow: @tests/slow-diff_partial_inferred: cc' "$err"; then
+      report_mutant 0 "$m_inf_label"
+    else
+      report_mutant 1 "$m_inf_label" "exit $rc; line: $(grep 'slow-diff_partial_inferred' "$err" | tr '\n' '|')"
+    fi
+  fi
+
+  # 9. Producer-to-consumer boundary: an alias containing a comma (`tests,extra`) that
+  #    `test-run.sh --targets-file` rejects must be refused by `--targets-out` (exit 2)
+  #    without overwriting an existing destination file.
+  mkdir -p "$repo/tests,extra" || exit 2
+  cat >"$repo/tests,extra/dune" <<'DUNE'
+(rule
+ ; ocannl-backend: cc -- CPU rule in a comma-named directory
+ (alias slow-comma)
+ (action (progn)))
+DUNE
+  comma_target=$TMP/ts-comma.targets
+  printf 'keep-existing\n' >"$comma_target"
+  affected --targets-out "$comma_target" --files 'tests,extra/dune'
+  if [ "$rc" = 2 ] && [ ! -s "$out" ] &&
+     grep -qF '@tests,extra/slow-comma' "$err" &&
+     grep -qF 'not a valid --targets-file operand' "$err" &&
+     [ "$(cat "$comma_target")" = keep-existing ]; then
+    report 0 '--targets-out refuses an alias rejected by test-run.sh --targets-file and preserves any existing file'
+  else
+    report 1 '--targets-out refuses an alias rejected by test-run.sh --targets-file and preserves any existing file' \
+      "exit $rc; stdout [$(cat "$out")]; file [$(cat "$comma_target" 2>&1)]; stderr [$(tr '\n' '|' <"$err")]"
+  fi
+  m_op_label='negative control: disabling the targets-file operand allowlist publishes an operand test-run.sh rejects'
+  printf 'keep-existing\n' >"$comma_target"
+  if run_affected_mutant "$m_op_label" \
+      'unless $op =~ $targets_operand_re;' \
+      'unless 1;' \
+      --noop-refuses 'not a valid --targets-file operand' \
+      --targets-out "$comma_target" --files 'tests,extra/dune'; then
+    if [ "$rc" = 0 ] && grep -qxF '@tests,extra/slow-comma' "$comma_target"; then
+      # Confirm test-run.sh --targets-file indeed rejects that published file.
+      tr_rc=0
+      (cd "$TMP" && "$repo/tools/test-run.sh" plan --targets-file "$comma_target") >"$TMP/tr-comma.out" 2>"$TMP/tr-comma.err" || tr_rc=$?
+      if [ "$tr_rc" = 2 ] && grep -qF 'not an alias operand' "$TMP/tr-comma.err"; then
+        report_mutant 0 "$m_op_label"
+      else
+        report_mutant 1 "$m_op_label" "expected test-run.sh plan to reject mutant file; exit $tr_rc; $(cat "$TMP/tr-comma.err")"
+      fi
+    else
+      report_mutant 1 "$m_op_label" "exit $rc; file: $(cat "$comma_target" 2>&1); stderr: $(tail -n 3 "$err" | tr '\n' '|')"
+    fi
+  fi
+  rm -rf "$repo/tests,extra" "$comma_target"
 
   repo=$saved_repo
 fi

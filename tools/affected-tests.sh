@@ -28,7 +28,10 @@
 # `--gpu-gated` when that flag is also passed) as a targets file that
 # `tools/test-run.sh run --targets-file` and `plan --targets-file` read (`#`
 # header comment followed by one bare `@alias` per line, sorted), from the same
-# invocation that prints the full list on stdout. Relative FILE resolves from
+# invocation that prints the full list on stdout. Every direct alias is checked
+# against `test-run.sh --targets-file`'s operand allowlist (`^@@?[A-Za-z0-9_.+/-]+$`)
+# before writing; an unrepresentable operand refuses with exit 2 and leaves the
+# destination untouched. Relative FILE resolves from
 # the caller's working directory. Closed list of destination kinds (checked by
 # lstat pre-flight and again before atomic rename):
 #   - absent path in an existing writable parent directory: created atomically
@@ -50,15 +53,18 @@
 # `affected: slow: @ALIAS: <backend>` (gh-ocannl-2882), while stdout stays one
 # bare `@alias` per line. `<backend>` comes from the alias's Dune declaration
 # (reusing `parse_dune`'s `; ocannl-backend:` reader and `(deps ... (env_var
-# OCANNL_BACKEND))` through `:NAME`/`file` dep forms): sorted comma-joined
-# backend names from `{cc,multidev_cc,cuda,hip,metal}`, `none`, or `any` for
-# `(env_var OCANNL_BACKEND)`. For a pure `(diff ...)`/`(diff? ...)` rule with no
-# declaration of its own, the producer `(rule (target ...))` in the same
-# directory supplies it; for an `(alias (name slow-...) (deps ...))` aggregator,
-# its literal `(alias ...)` deps are resolved recursively (`none` dropped beside
-# concrete backends or `any`). Separate `(executable)` stanzas are not read. Any
-# missing, malformed, contradictory or unmodeled declaration reports `unknown`,
-# never guessing from the alias name.
+# OCANNL_BACKEND))` through named `:NAME` (excluding `:include`) and `file` dep
+# forms): sorted comma-joined backend names from `{cc,multidev_cc,cuda,hip,metal}`,
+# `none`, or `any` for `(env_var OCANNL_BACKEND)`. For a pure `(diff ...)`/
+# `(diff? ...)` rule with no declaration of its own, every diffed file and extra
+# dep must resolve completely (explicit-target producer rule or plain checked-in
+# source file); for an `(alias (name slow-...) (deps ...))` stanza, every dep
+# must resolve completely through a closed allowlist (literal `(alias ...)`,
+# literal file deps, `env_var`/`universe`/`sandbox`, and named `:NAME` groups
+# excluding `:include`, dropping `none` beside concrete backends or `any`).
+# Separate `(executable)` stanzas are not read. Any missing, unresolved,
+# malformed, contradictory or unmodeled declaration or dependency reports
+# `unknown`, never guessing from the alias name or hiding partial reach.
 #
 # `--gpu-gated` filters the ranked reach to aliases whose owner sources name
 # binds_hardware_grid or on_gpu, or name leg/in_leg/skipped alongside
@@ -966,6 +972,7 @@ sub parse_dune {
           $strip_comments->($el, \@cm);
           my $head = (@$el && !ref $el->[0]) ? $el->[0] : "";
           my $backend_marker_count = 0;
+          my %valid_marker_backend = map { $_ => 1 } qw(none cc multidev_cc cuda hip metal);
           for my $c (@cm) {
             my ($comment, $line) = @$c;
             if (index($comment, "ocannl-backend:") >= 0) {
@@ -976,26 +983,24 @@ sub parse_dune {
                 my $rest = substr($comment, $at + length("ocannl-backend:")) =~ s/^\s+|\s+$//gr;
                 my ($decl, $reason) = $split_reason->($rest);
                 my $bstr = defined $decl ? $decl : ($rest =~ /^([a-z_]+(?:[ \t]*,[ \t]*[a-z_]+)*)/ ? $1 : "");
-                if ($bstr =~ /^[a-z_]+(?:[ \t]*,[ \t]*[a-z_]+)*$/) {
-                  my @bks = split /[ \t]*,[ \t]*/, $bstr;
+                my @bks = ($bstr =~ /^[a-z_]+(?:[ \t]*,[ \t]*[a-z_]+)*$/) ? (split /[ \t]*,[ \t]*/, $bstr) : ();
+                if (@bks) {
                   push @$el, ["affected_gpu_backend"] if grep { /^(?:cuda|hip|metal)$/ } @bks;
                   push @$el, ["affected_rule_backends", @bks] if $head eq "rule";
                   push @$el, ["affected_stanza_backends", @bks] if $head ne "rule";
                 }
                 my $strict_ok = 0;
-                if ($occ == 1 && defined $decl) {
+                if ($occ == 1 && defined $decl && @bks) {
                   my @rwords = grep { length } split /[ \t]+/, $reason;
-                  if (@rwords >= 2 && $decl =~ /^[a-z_]+(?:[ \t]*,[ \t]*[a-z_]+)*$/) {
-                    my @vbks = split /[ \t]*,[ \t]*/, $decl;
-                    my %vseen;
+                  if (@rwords >= 2) {
+                    my (%vseen, $has_none);
                     my $all_valid = 1;
-                    my $has_none = 0;
-                    for my $b (@vbks) {
-                      $all_valid = 0 unless $b =~ /^(?:none|cc|multidev_cc|cuda|hip|metal)$/;
+                    for my $b (@bks) {
+                      $all_valid = 0 unless $valid_marker_backend{$b};
                       $all_valid = 0 if $vseen{$b}++;
                       $has_none = 1 if $b eq "none";
                     }
-                    $strict_ok = 1 if $all_valid && (!$has_none || @vbks == 1);
+                    $strict_ok = 1 if $all_valid && (!$has_none || @bks == 1);
                   }
                 }
                 push @$el, ["affected_bad_backend_marker"] unless $strict_ok;
@@ -6466,7 +6471,7 @@ sub deps_has_env_var {
     my ($x) = @_;
     return 0 unless ref $x && @$x && !ref $x->[0];
     return 1 if @$x == 2 && $x->[0] eq "env_var" && !ref $x->[1] && $x->[1] eq $name;
-    if ($x->[0] =~ /^:/ || $x->[0] eq "file") {
+    if (($x->[0] =~ /^:/ && $x->[0] ne ":include") || $x->[0] eq "file") {
       return 1 if grep { $rec->($_) } @$x[1 .. $#$x];
     }
     return 0;
@@ -6475,6 +6480,8 @@ sub deps_has_env_var {
 }
 sub stanza_backend_decl {
   my ($ds) = @_;
+  # Strict vocabulary, duplicate, `none`-alone, reason, and single-marker checks
+  # were already performed once in `parse_dune` via `affected_bad_backend_marker`.
   return "bad" if defined dfield($ds->{x}, "affected_bad_backend_marker");
   my $tag = $ds->{kind} eq "rule" ? "affected_rule_backends" : "affected_stanza_backends";
   my @mfields = dfields($ds->{x}, $tag);
@@ -6490,15 +6497,7 @@ sub stanza_backend_decl {
   }
   return "bad" if @mbks && $has_ev;
   return ["any"] if $has_ev;
-  if (@mbks) {
-    my %seen;
-    for my $b (@mbks) {
-      return "bad" unless $b =~ /^(?:none|cc|multidev_cc|cuda|hip|metal)$/;
-      return "bad" if $seen{$b}++;
-    }
-    return "bad" if $seen{none} && @mbks > 1;
-    return [sort keys %seen];
-  }
+  return [sort @mbks] if @mbks;
   return undef;
 }
 sub rule_aliases {
@@ -6534,8 +6533,10 @@ sub diff_rule_targets {   # pure (diff ...) / (diff? ...) rule -> list of repo-r
     if ($h eq "diff" || $h eq "diff?") {
       return 0 unless @$act == 3 && !ref $act->[1] && !ref $act->[2];
       for my $p ($act->[1], $act->[2]) {
+        return 0 if $p =~ /%\{/;
         my $rp = rpath($dir, $p);
-        push @paths, $rp if defined $rp;
+        return 0 unless defined $rp;
+        push @paths, $rp;
       }
       return 1;
     }
@@ -6545,7 +6546,7 @@ sub diff_rule_targets {   # pure (diff ...) / (diff? ...) rule -> list of repo-r
       return 1;
     }
     if ($h eq "chdir") {
-      return 0 unless @$act == 3 && !ref $act->[1];
+      return 0 unless @$act == 3 && !ref $act->[1] && $act->[1] !~ /%\{/;
       my $nd = rpath($dir, $act->[1]);
       return 0 unless defined $nd;
       return $walk->($nd, $act->[2]);
@@ -6554,27 +6555,71 @@ sub diff_rule_targets {   # pure (diff ...) / (diff? ...) rule -> list of repo-r
   };
   return $walk->($ds->{dir}, $act_f->[0]) ? @paths : ();
 }
+# Resolve a file dependency `$rp` completely: either every explicit-target rule
+# producing `$rp` carries a valid backend declaration, or `$rp` is a plain
+# checked-in source file with no executable-running or inferred-target producer
+# in its directory. Any unresolved/inferred/undeclared producer returns (0).
+sub resolve_file_dep {
+  my ($rp) = @_;
+  my ($fdir, $fbase) = dir_of($rp);
+  my $fstanzas = $backend_by_dir{$fdir} // [];
+  my @prods = grep { $_->{kind} eq "rule" && grep { $_ eq $rp } rule_targets($_) } @$fstanzas;
+  if (@prods) {
+    my @d;
+    for my $pr (@prods) {
+      my $pd = stanza_backend_decl($pr);
+      return (0) if !defined $pd || (!ref $pd && $pd eq "bad");
+      push @d, $pd;
+    }
+    return (1, @d);
+  }
+  return (0) unless -f $rp;
+  return (0) if %{$runs{$rp} // {}};
+  for my $ds (@$fstanzas) {
+    if ($ds->{kind} eq "rule" && !rule_aliases($ds) && !rule_targets($ds)) {
+      return (0) if canon($ds->{x}) =~ /\Q$fbase\E/;
+    }
+  }
+  return (1);
+}
+# Closed allowlist over `(deps ...)` entries of an `(alias ...)` stanza or pure
+# diff rule. Anything outside the recognized literal forms sets `$unknown = 1`.
 sub alias_stanza_deps {
   my ($dir, $args) = @_;
-  my ($unknown, @children) = (0);
+  my ($unknown, $has_ev, @aliases, @files) = (0, 0);
   my $walk;
   $walk = sub {
     my ($x) = @_;
-    return unless ref $x && @$x && !ref $x->[0];
+    if (!ref $x) {
+      if ($x !~ /%\{/ && defined(my $p = rpath($dir, $x))) { push @files, $p }
+      else { $unknown = 1 }
+      return;
+    }
+    if (!@$x || ref $x->[0]) { $unknown = 1; return }
     my $h = $x->[0];
     if ($h eq "alias") {
-      if (@$x == 2 && !ref $x->[1] && $x->[1] !~ /%\{/) {
-        my $p = rpath($dir, $x->[1]);
-        if (defined $p) { push @children, [dir_of($p)] } else { $unknown = 1 }
+      if (@$x == 2 && !ref $x->[1] && $x->[1] !~ /%\{/ && defined(my $p = rpath($dir, $x->[1]))) {
+        push @aliases, [dir_of($p)];
       } else { $unknown = 1 }
-    } elsif ($h eq "alias_rec") {
-      $unknown = 1;
-    } elsif ($h =~ /^:/) {
+    } elsif ($h eq "file") {
+      if (@$x == 2 && !ref $x->[1] && $x->[1] !~ /%\{/ && defined(my $p = rpath($dir, $x->[1]))) {
+        push @files, $p;
+      } else { $unknown = 1 }
+    } elsif ($h eq "env_var") {
+      if (@$x == 2 && !ref $x->[1]) { $has_ev = 1 if $x->[1] eq "OCANNL_BACKEND" }
+      else { $unknown = 1 }
+    } elsif ($h eq "universe") {
+      $unknown = 1 unless @$x == 1;
+    } elsif ($h eq "sandbox") {
+      # Sandbox policy adds no executable or backend dependency.
+    } elsif ($h =~ /^:/ && $h ne ":include") {
       $walk->($_) for @$x[1 .. $#$x];
+    } else {
+      $unknown = 1;
     }
   };
   $walk->($_) for @{$args // []};
-  return ($unknown, @children);
+  return ($unknown, $has_ev, \@aliases, \@files);
 }
 sub combine_backend_decls {
   my (@decls) = @_;
@@ -6610,13 +6655,25 @@ sub alias_backend {
     if (defined $d) { push @decls, $d; next }
     my @diff_paths = diff_rule_targets($r);
     return $alias_backend_cache{$key} = "unknown" unless @diff_paths;
-    my %dp = map { $_ => 1 } @diff_paths;
-    my @prods = grep { $_->{kind} eq "rule" && grep { $dp{$_} } rule_targets($_) } @$stanzas;
-    return $alias_backend_cache{$key} = "unknown" unless @prods;
-    for my $pr (@prods) {
-      my $pd = stanza_backend_decl($pr);
-      return $alias_backend_cache{$key} = "unknown" if !defined $pd || (!ref $pd && $pd eq "bad");
-      push @decls, $pd;
+    for my $dp (@diff_paths) {
+      my ($ok, @fd) = resolve_file_dep($dp);
+      return $alias_backend_cache{$key} = "unknown" unless $ok;
+      push @decls, @fd;
+    }
+    for my $dep_f (dfields($r->{x}, "deps")) {
+      my ($unk, $has_ev, $kids, $files) = alias_stanza_deps($dir, $dep_f);
+      return $alias_backend_cache{$key} = "unknown" if $unk;
+      push @decls, ["any"] if $has_ev;
+      for my $k (@$kids) {
+        my $cb = alias_backend($k->[0], $k->[1], $next_vis);
+        return $alias_backend_cache{$key} = "unknown" if $cb eq "unknown";
+        push @decls, [split /,/, $cb];
+      }
+      for my $fp (@$files) {
+        my ($ok, @fd) = resolve_file_dep($fp);
+        return $alias_backend_cache{$key} = "unknown" unless $ok;
+        push @decls, @fd;
+      }
     }
   }
   my @al_stanzas = grep {
@@ -6624,16 +6681,21 @@ sub alias_backend {
   } @$stanzas;
   if (@al_stanzas) {
     for my $as (@al_stanzas) {
-      return $alias_backend_cache{$key} = "unknown" if defined dfield($as->{x}, "affected_bad_backend_marker");
-      my $has_ev = grep { deps_has_env_var($_, "OCANNL_BACKEND") } dfields($as->{x}, "deps");
-      push @decls, ["any"] if $has_ev;
+      return $alias_backend_cache{$key} = "unknown"
+        if defined dfield($as->{x}, "affected_bad_backend_marker") || defined dfield($as->{x}, "action");
       for my $dep_f (dfields($as->{x}, "deps")) {
-        my ($unk, @kids) = alias_stanza_deps($dir, $dep_f);
+        my ($unk, $has_ev, $kids, $files) = alias_stanza_deps($dir, $dep_f);
         return $alias_backend_cache{$key} = "unknown" if $unk;
-        for my $k (@kids) {
+        push @decls, ["any"] if $has_ev;
+        for my $k (@$kids) {
           my $cb = alias_backend($k->[0], $k->[1], $next_vis);
           return $alias_backend_cache{$key} = "unknown" if $cb eq "unknown";
           push @decls, [split /,/, $cb];
+        }
+        for my $fp (@$files) {
+          my ($ok, @fd) = resolve_file_dep($fp);
+          return $alias_backend_cache{$key} = "unknown" unless $ok;
+          push @decls, @fd;
         }
       }
     }
@@ -6662,6 +6724,13 @@ my @direct_selected = grep { !$gpu_gated || $gpu_reason{$_} } sort keys %out;
 my @link_selected = grep { !$gpu_gated || $gpu_reason{$_} } @link_only;
 my @selected = (@direct_selected, $omit_link_by ? () : @link_selected);
 if (length $targets_out && !$verdict{incomplete}) {
+  # Match `tools/test-run.sh` (`read_targets_files`): every written line must
+  # pass the consumer's operand allowlist before replacing the destination.
+  my $targets_operand_re = qr/^@@?[A-Za-z0-9_.+\/-]+$/;
+  for my $op (@direct_selected) {
+    fail("--targets-out: direct alias `$op` is not a valid --targets-file operand (must match ^@@?[A-Za-z0-9_.+/-]+\$); refusing to write $targets_out")
+      unless $op =~ $targets_operand_re;
+  }
   my $hdr = sprintf("# affected: direct tier (%s%d alias(es), %d link-only omitted)\n",
     $gpu_gated ? "--gpu-gated; " : "", scalar(@direct_selected), scalar(@link_selected));
   my $body = $hdr . join("", map { "$_\n" } @direct_selected);
