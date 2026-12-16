@@ -67,6 +67,20 @@ let clear_lead_array = function
   | Code { is_commented; _ } -> Code { is_commented; lead_array = None }
   | typ -> typ
 
+(* Expressions whose evaluation always yields the same immutable [Tnode.t] / [Tnode.t option]
+   without side effects or local open/module scope dependencies, so splicing them as a [Code]
+   result's [lead_array] outside the inner assignment is guaranteed to name the written node. *)
+let is_static_array_expr = function
+  | { pexp_desc = Pexp_ident _; _ } -> true
+  | [%expr [%e? { pexp_desc = Pexp_ident _; _ }].Tensor.value] -> true
+  | _ -> false
+
+let is_static_grad_expr = function
+  | [%expr Option.map [%e? { pexp_desc = Pexp_ident _; _ }].Tensor.diff ~f:(fun d -> d.Tensor.grad)]
+    ->
+      true
+  | _ -> false
+
 type projections_slot = LHS | RHS1 | RHS2 | RHS3 | Prod | Scalar | Nonslot | Undet
 
 let equal_projections_slot a b =
@@ -146,6 +160,10 @@ type array_setup = {
   filler_typ : expr_type;
   fwd_code_or_noop : expression option;  (** Of type: [Assignments.comp]. *)
   array_opt : expression;  (** Of type: if [slot = LHS] then [Tnode.t] else [Assignments.buffer]. *)
+  lead_array : expression option;
+      (** Of type: [Tnode.t option]. Set only when [for_slot = LHS] and [array_opt] is a static,
+          side-effect-free node expression safe to reuse as the enclosing assignment's [Code] lead
+          array. *)
   tensor : expression option;  (** Of type: [Tensor.t]. *)
   pun_hint_tnode : (expression * bool) option;
       (** Of type: [string list]. The tnode, if any, whose label the relevant punned no-gradient
@@ -281,12 +299,7 @@ let assignment ~punned ~lhs ~rhses ?body_for_lhs ?raw_body () =
         @@ Option.map [%e lhs.array_opt] ~f:(fun lhs -> [%e body])]
     else body
   in
-  {
-    vbs;
-    typ = Code { is_commented = false; lead_array = Some lhs.array_opt };
-    slot = Nonslot;
-    expr;
-  }
+  { vbs; typ = Code { is_commented = false; lead_array = lhs.lead_array }; slot = Nonslot; expr }
 
 (* The [Prod] (product-space) slot needs the filler's tensor to read its dimensions — the
    product-space tensor's axes interleave the product components with non-iterated (dimension-1)
@@ -395,6 +408,7 @@ let setup_array ~punned ~bad_pun_hints ~for_slot { typ = filler_typ; slot; expr 
       filler_typ;
       slot;
       array_opt = opt_buffer [%expr [%e filler].Tensor.value];
+      lead_array = None;
       tensor = None;
       pun_hint_tnode = pun_hint_tnode no_filler_label;
     }
@@ -418,7 +432,13 @@ let setup_array ~punned ~bad_pun_hints ~for_slot { typ = filler_typ; slot; expr 
             if Tensor.is_fwd_root [%e t] then Tensor.embed_forward_code [%e t]
             else [%e empty_comp ~loc]]
       in
-      { (default_setup false) with fwd_code_or_noop; tensor = Some t }
+      let setup = default_setup false in
+      {
+        setup with
+        fwd_code_or_noop;
+        lead_array = Option.some_if is_lhs setup.array_opt;
+        tensor = Some t;
+      }
   | _, Value_of_tensor ({ pexp_desc = Pexp_ident _; _ } as t) ->
       let fwd_code_or_noop =
         Some
@@ -426,10 +446,12 @@ let setup_array ~punned ~bad_pun_hints ~for_slot { typ = filler_typ; slot; expr 
             if Tensor.is_fwd_root [%e t] then Tensor.embed_forward_code [%e t]
             else [%e empty_comp ~loc]]
       in
+      let array_opt = opt_buffer [%expr [%e t].Tensor.value] in
       {
         (default_setup false) with
         fwd_code_or_noop;
-        array_opt = opt_buffer [%expr [%e t].Tensor.value];
+        array_opt;
+        lead_array = Option.some_if (is_lhs && is_static_array_expr filler) array_opt;
         tensor = Some t;
       }
   | _, Value_of_tensor t ->
@@ -477,7 +499,13 @@ let setup_array ~punned ~bad_pun_hints ~for_slot { typ = filler_typ; slot; expr 
               ~embedded:(Base.Set.singleton (module Ir.Tnode) [%e filler].Tensor.value)
               Ir.Assignments.Noop]
       in
-      { (default_setup false) with fwd_code_or_noop; tensor = Some filler }
+      let setup = default_setup false in
+      {
+        setup with
+        fwd_code_or_noop;
+        lead_array = Option.some_if is_lhs setup.array_opt;
+        tensor = Some filler;
+      }
   | _, Function ->
       {
         (default_setup false) with
@@ -497,10 +525,27 @@ let setup_array ~punned ~bad_pun_hints ~for_slot { typ = filler_typ; slot; expr 
                "ppx_ocannl %%cd: could not determine a lead array of provided code";
       }
   | _, Code { lead_array = Some lead_array; _ } ->
-      { (default_setup false) with fwd_code_or_noop = Some filler; array_opt = buffer lead_array }
-  | _, Array -> { (default_setup false) with array_opt = opt_buffer filler }
+      {
+        (default_setup false) with
+        fwd_code_or_noop = Some filler;
+        array_opt = buffer lead_array;
+        lead_array = Option.some_if is_lhs lead_array;
+      }
+  | _, Array ->
+      let array_opt = opt_buffer filler in
+      {
+        (default_setup false) with
+        array_opt;
+        lead_array = Option.some_if (is_lhs && is_static_array_expr filler) array_opt;
+      }
   | _, Grad_of_tensor ({ pexp_desc = Pexp_ident _; _ } as t) ->
-      { (default_setup false) with array_opt = buffer filler; tensor = Some t }
+      let array_opt = buffer filler in
+      {
+        (default_setup false) with
+        array_opt;
+        lead_array = Option.some_if (is_lhs && is_static_grad_expr filler) array_opt;
+        tensor = Some t;
+      }
   | _, Grad_of_tensor t ->
       {
         (default_setup false) with
@@ -1716,10 +1761,18 @@ let translate ?ident_label (expr : expression) : result =
         }
     | { pexp_desc = Pexp_open (decl, expr1); _ } ->
         let res1 = loop ~proj_in_scope expr1 in
-        { res1 with expr = { expr with pexp_desc = Pexp_open (decl, res1.expr) } }
+        {
+          res1 with
+          typ = clear_lead_array res1.typ;
+          expr = { expr with pexp_desc = Pexp_open (decl, res1.expr) };
+        }
     | { pexp_desc = Pexp_letmodule (name, module_expr, expr1); _ } ->
         let res1 = loop ~proj_in_scope expr1 in
-        { res1 with expr = { expr with pexp_desc = Pexp_letmodule (name, module_expr, res1.expr) } }
+        {
+          res1 with
+          typ = clear_lead_array res1.typ;
+          expr = { expr with pexp_desc = Pexp_letmodule (name, module_expr, res1.expr) };
+        }
     | _ ->
         (* A named einsum form's literal spec reads identifiers as an operator's does, here and in
            the application arms above (gh-ocannl-2060). *)
