@@ -21,32 +21,25 @@ set -u
 # Name a locale before any subshell forks (gh-ocannl-2002, gh-ocannl-2462, gh-ocannl-2484).
 [ -n "${LANG:-}" ] || [ -n "${LC_ALL:-}" ] || export LANG=C
 me=leg-slot-plan
-here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 2
-root=$(CDPATH= cd -- "$here/.." && pwd) || exit 2
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 2
+root=$(CDPATH='' cd -- "$here/.." && pwd) || exit 2
+# shellcheck source=tools/leg-hook-lib.sh
+. "$here/leg-hook-lib.sh" || exit 2
 
-all="$*" assigns=()
-if [ "${1:-}" = env ]; then
-  shift
-  while [ $# -gt 0 ] && [[ $1 =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; do assigns+=("$1"); shift; done
-fi
-runner=${1:-} verb=${2:-}
-case $runner in
-  tools/test-run.sh | ./tools/test-run.sh) ;;
-  *)
-    echo "$me: runner is not tools/test-run.sh run ($all); using gpu"
-    echo gpu
-    exit 0 ;;
-esac
-if [ "$verb" != run ]; then
-  echo "$me: only tools/test-run.sh run is planned, not tools/test-run.sh ${verb:-<none>}; using gpu"
+if ! leg_parse_runner ${1+"$@"}; then
+  echo "$me: runner is not tools/test-run.sh run ($leg_all); using gpu"
   echo gpu
   exit 0
 fi
-shift 2
+if [ "$leg_verb" != run ]; then
+  echo "$me: only tools/test-run.sh run is planned, not tools/test-run.sh ${leg_verb:-<none>}; using gpu"
+  echo gpu
+  exit 0
+fi
 
 cd "$root" || exit 2
 plan_rc=0
-plan_out=$(env ${assigns[@]+"${assigns[@]}"} "$here/test-run.sh" plan ${1+"$@"}) || plan_rc=$?
+plan_out=$(env ${leg_assigns[@]+"${leg_assigns[@]}"} "$here/test-run.sh" plan ${leg_rest[@]+"${leg_rest[@]}"}) || plan_rc=$?
 if [ "$plan_rc" -ne 0 ]; then
   echo "$me: tools/test-run.sh plan failed (exit $plan_rc); using gpu"
   echo gpu

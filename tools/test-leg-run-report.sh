@@ -1,25 +1,26 @@
 #!/usr/bin/env bash
 # Controls for tools/leg-run-report.sh, the fleet leg's `run-report` hook (.github/fleet-leg), over
-# planted worktrees: git checkouts holding copies of the hook beside a stand-in for the test
-# runner, which logs every call it gets (its argument count and each argument), then answers
-# `paths run last`, given as three arguments, with a planted record (head, cmd, exit, log and the
-# leg binding `fleet-leg-run-record`) -- the one under `$OCANNL_TOOL_TEST_RUNS` when that is set.
-# Leg 1: a bound `run` leg's report carries the record, its head, command and exit, exactly its
-# log's `(not part of the golden)` lines, which lie outside the tail, and the log's tail, for each
-# spelling of the runner, asking the runner `paths run last` once. Leg 2: unset or empty
-# `FLEET_LEG_RUN_RECORD` withholds the log without calling the runner; a record at another head,
-# one no leg made, and a killed earlier leg's record at the same SHA are each refused, none of
-# their log printed; two same-SHA legs in separate worktrees each get their own record; a bound
-# record whose run file is gone from disk is still reported; mutants without the identity check,
-# the unbound gate, or the empty-identity gate fail their controls. Leg 3: no record is refused.
-# Leg 4: any other runner, or a runner verb that binds no record, reports nothing and never calls
-# the runner. Leg 5: past 140 such lines the cut is said, the 141st withheld. Leg 6:
-# .github/fleet-leg names the hook, and the hook is executable. Leg 7: a state root the runner's
-# `env` names is where the record is read, and a mutant that drops the assignment reads the
-# default root's record. Leg 8: a foreground `prepush` reports its bound record (even with its run
-# file gone), and a `prepush --list`, which makes none, reports nothing of the earlier leg's
-# record it finds.
-# affected-reads: tools/leg-run-report.sh .github/fleet-leg
+# planted worktrees: git checkouts holding copies of the hook and tools/leg-hook-lib.sh beside a
+# stand-in for the test runner, which logs every call it gets (its argument count and each
+# argument), then answers `paths run last`, given as three arguments, with a planted record (head,
+# cmd, exit, log and the leg binding `fleet-leg-run-record`) -- the one under
+# `$OCANNL_TOOL_TEST_RUNS` when that is set. Leg 1: a bound `run` leg's report carries the record,
+# its head, command and exit, exactly its log's `(not part of the golden)` lines, which lie
+# outside the tail, and the log's tail, for each spelling of the runner, asking the runner
+# `paths run last` once, and succeeds when `paths run last` emits diagnostics on stderr alongside
+# its stdout path. Leg 2: unset or empty `FLEET_LEG_RUN_RECORD` withholds the log without calling
+# the runner; a record at another head, one no leg made, and a killed earlier leg's record at the
+# same SHA are each refused, none of their log printed; two same-SHA legs in separate worktrees
+# each get their own record; a bound record whose run file is gone from disk is still reported;
+# mutants without the identity check, the unbound gate, or the empty-identity gate fail their
+# controls. Leg 3: no record is refused. Leg 4: any other runner, or a runner verb that binds no
+# record, reports nothing and never calls the runner. Leg 5: past 140 such lines the cut is said,
+# the 141st withheld. Leg 6: .github/fleet-leg names the hook, and the hook is executable. Leg 7:
+# a state root the runner's `env` names is where the record is read, and a mutant that drops the
+# assignment reads the default root's record. Leg 8: a foreground `prepush` reports its bound
+# record (even with its run file gone), and a `prepush --list`, which makes none, reports nothing
+# of the earlier leg's record it finds.
+# affected-reads: tools/leg-run-report.sh tools/leg-hook-lib.sh .github/fleet-leg
 # Usage: tools/test-leg-run-report.sh [--keep] [--only REGEX]
 set -u
 . "$(cd "$(dirname "$0")/../scripts" && pwd)/harness-support.sh"
@@ -28,6 +29,7 @@ harness_require git
 harness_scratch test-leg-run-report
 HERE=$(cd "$(dirname "$0")" && pwd)
 subject=$HERE/leg-run-report.sh
+lib=$HERE/leg-hook-lib.sh
 # The fixture's own git: no ambient configuration, identity or repository selection.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
   GIT_COMMON_DIR GIT_CEILING_DIRECTORIES OCANNL_TOOL_TEST_RUNS
@@ -46,11 +48,13 @@ LEG2=$LEGS/fleet-leg-run.peer/record
 OLD=$LEGS/fleet-leg-run.killed/record
 mkdir -p "$W/tools" "$REC" "$REC2" "$PRIV" "$LEGS/fleet-leg-run.current" "$LEGS/fleet-leg-run.peer" "$LEGS/fleet-leg-run.killed"
 cp "$subject" "$W/tools/leg-run-report.sh"
+cp "$lib" "$W/tools/leg-hook-lib.sh"
 cat >"$W/$runner" <<EOF
 #!/usr/bin/env bash
 # Each call logged as its argument count, then one argument per line, before any dispatch.
 { printf 'call %d\n' "\$#"; printf 'arg %s\n' "\$@"; } >>"$CALLS"
 [ "\$#" = 3 ] && [ "\$1" = paths ] && [ "\$2" = run ] && [ "\$3" = last ] || exit 9
+if [ -n "\${STUB_STDERR:-}" ]; then printf '%s\n' "\$STUB_STDERR" >&2; fi
 if [ -n "\${OCANNL_TOOL_TEST_RUNS:-}" ]; then printf '%s\n' "\$OCANNL_TOOL_TEST_RUNS/rec"; exit 0; fi
 if [ -n "\${STUB_RECORD:-}" ]; then printf '%s\n' "\$STUB_RECORD"; exit 0; fi
 echo 'no run in this worktree' >&2
@@ -135,6 +139,11 @@ fixture() {
 hook_mutant() { # NAME FROM TO
   harness_line_mutant "$subject" "$W/tools/$1" "$2" "$3" && chmod +x "$W/tools/$1"
 }
+# Mutate the shared library inside the scratch worktree $W, then restore from $lib.
+lib_mutant_apply() { # FROM TO
+  harness_line_mutant "$lib" "$W/tools/leg-hook-lib.sh" "$1" "$2"
+}
+lib_mutant_restore() { cp "$lib" "$W/tools/leg-hook-lib.sh"; }
 
 leg1() {
   fixture || return
@@ -162,6 +171,25 @@ leg1() {
     filtered "still reports the tagged lines" \
       '(not part of the golden) backend: cuda' '(not part of the golden) seed 7: 16 distinct of 16'
   done
+  # Diagnostics on stderr of a successful `paths run last` (e.g. SHELLOPTS=xtrace) must not
+  # corrupt the captured record path.
+  STUB_STDERR='+ xtrace diagnostic warning' \
+    hook ./tools/leg-run-report.sh env OCANNL_BACKEND=cuda SHELLOPTS=xtrace "$runner" run build @x
+  status "paths run last with stderr warning" 0
+  has "keeps the exact stdout record path" "leg-run-report: record $REC"
+  filtered "still reports the tagged lines despite stderr diagnostics" \
+    '(not part of the golden) backend: cuda' '(not part of the golden) seed 7: 16 distinct of 16'
+  lib_mutant_apply \
+    '  leg_record=$(cd "$root" && env ${leg_assigns[@]+"${leg_assigns[@]}"} "$runner_bin" paths run last 2>"$err_file") || rc=$?' \
+    '  leg_record=$(cd "$root" && env ${leg_assigns[@]+"${leg_assigns[@]}"} "$runner_bin" paths run last 2>&1) || rc=$?' ||
+    { harness_abandon "cannot write the stderr-merge mutant"; return; }
+  STUB_STDERR='+ xtrace diagnostic warning' \
+    hook ./tools/leg-run-report.sh env OCANNL_BACKEND=cuda SHELLOPTS=xtrace "$runner" run build @x
+  lib_mutant_restore
+  if [ "$rc" != 0 ]; then
+    report 0 "the mutant merging stderr into stdout fails when paths run last warns on stderr"
+  else report 1 "the mutant merging stderr into stdout fails when paths run last warns on stderr" "exit $rc: $(head -n 10 "$out" | tr '\n' '|')"
+  fi
 }
 harness_leg_run '1: a run leg reports its record, the not-golden lines and the log tail' leg1
 
@@ -334,16 +362,16 @@ leg7() {
   has "reports the record under that root" "leg-run-report: record $PRIV/rec"
   has "with its backend line" '(not part of the golden) backend: hip'
   lacks "and not the default root's" 'backend: cc'
-  hook_mutant leg-run-report-noenv.sh \
-    '  while [ $# -gt 0 ] && [[ $1 =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; do assigns+=("$1"); shift; done' \
-    '  while [ $# -gt 0 ] && [[ $1 =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; do shift; done' ||
+  lib_mutant_apply \
+    '      leg_assigns+=("$1")' \
+    '      :' ||
     { harness_abandon "cannot write the mutant that drops the assignments"; return; }
-  hook ./tools/leg-run-report-noenv.sh env "OCANNL_TOOL_TEST_RUNS=$PRIV" OCANNL_BACKEND=hip "$runner" run build @x
+  hook ./tools/leg-run-report.sh env "OCANNL_TOOL_TEST_RUNS=$PRIV" OCANNL_BACKEND=hip "$runner" run build @x
+  lib_mutant_restore
   if grep -qxF '(not part of the golden) backend: cc' "$out"; then
     report 0 "the mutant that drops the assignments reads the default root's record"
   else report 1 "the mutant that drops the assignments reads the default root's record" "exit $rc: $(tr '\n' '|' <"$out")"
   fi
-  rm -f "$W/tools/leg-run-report-noenv.sh"
 }
 harness_leg_run "7: the runner's env assignments reach the record query" leg7
 

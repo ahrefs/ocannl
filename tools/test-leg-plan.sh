@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Controls for tools/leg-slot-plan.sh, the fleet leg's `slot-plan` hook (.github/fleet-leg), over
-# a planted worktree: a git checkout holding a copy of the hook beside a stand-in for the test
-# runner, which logs every call it gets (argument count and each argument) and answers `plan ...`
-# according to test fixtures. Leg 1: `tools/test-run.sh run` (both spellings, with or without args)
-# prints `cpu` last when `plan` exits 0 with `slot: --cpu`, forwards the exact arguments with
-# boundaries preserved, and leaves the worktree clean. Leg 2: `slot: --gpu`, `slot: none`,
-# missing/duplicate `slot:` lines, and nonzero `plan` exits all print `gpu` last; mutants without
-# the `slot: --cpu` check or without the `plan_rc` check fail their controls. Leg 3: other
-# runners, other verbs (including `prepush`, `start`, `fresh`, `bisect`, `repeat`), and `env`
-# options print `gpu` last and never call the runner. Leg 4: leading `env NAME=VALUE...`
-# assignments reach `plan`, and a mutant that drops them fails. Leg 5: .github/fleet-leg names
-# the hook once and it is executable.
-# affected-reads: tools/leg-slot-plan.sh .github/fleet-leg
+# a planted worktree: a git checkout holding a copy of the hook and tools/leg-hook-lib.sh beside
+# a stand-in for the test runner, which logs every call it gets (argument count and each argument)
+# and answers `plan ...` according to test fixtures. Leg 1: `tools/test-run.sh run` (both
+# spellings, with or without args) prints `cpu` last when `plan` exits 0 with `slot: --cpu`,
+# forwards the exact arguments with boundaries preserved, and leaves the worktree clean. Leg 2:
+# `slot: --gpu`, `slot: none`, missing/duplicate `slot:` lines, and nonzero `plan` exits all print
+# `gpu` last; mutants without the `slot: --cpu` check or without the `plan_rc` check fail their
+# controls. Leg 3: other runners, other verbs (including `prepush`, `start`, `fresh`, `bisect`,
+# `repeat`), and `env` options print `gpu` last and never call the runner. Leg 4: leading
+# `env NAME=VALUE...` assignments reach `plan`, and a mutant that drops them fails. Leg 5:
+# .github/fleet-leg names the hook once and it is executable.
+# affected-reads: tools/leg-slot-plan.sh tools/leg-hook-lib.sh .github/fleet-leg
 # Usage: tools/test-leg-plan.sh [--keep] [--only REGEX]
 set -u
 . "$(cd "$(dirname "$0")/../scripts" && pwd)/harness-support.sh"
@@ -20,6 +20,7 @@ harness_require git
 harness_scratch test-leg-plan
 HERE=$(cd "$(dirname "$0")" && pwd)
 subject=$HERE/leg-slot-plan.sh
+lib=$HERE/leg-hook-lib.sh
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
   GIT_COMMON_DIR GIT_CEILING_DIRECTORIES OCANNL_TOOL_TEST_RUNS OCANNL_BACKEND
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
@@ -33,6 +34,7 @@ runner=$runner.sh
 W=$TMP/wt CALLS=$TMP/calls
 mkdir -p "$W/tools"
 cp "$subject" "$W/tools/leg-slot-plan.sh"
+cp "$lib" "$W/tools/leg-hook-lib.sh"
 cat >"$W/$runner" <<EOF
 #!/usr/bin/env bash
 { printf 'call %d\n' "\$#"; printf 'arg %s\n' "\$@"; } >>"$CALLS"
@@ -86,6 +88,10 @@ fixture() {
 hook_mutant() { # NAME FROM TO
   harness_line_mutant "$subject" "$W/tools/$1" "$2" "$3" && chmod +x "$W/tools/$1"
 }
+lib_mutant_apply() { # FROM TO
+  harness_line_mutant "$lib" "$W/tools/leg-hook-lib.sh" "$1" "$2"
+}
+lib_mutant_restore() { cp "$lib" "$W/tools/leg-hook-lib.sh"; }
 
 leg1() {
   fixture || return
@@ -174,16 +180,16 @@ leg4() {
   fixture || return
   hook ./tools/leg-slot-plan.sh env OCANNL_BACKEND=cc "$runner" run build @x
   want_kind "env OCANNL_BACKEND=cc reaches plan" cpu
-  hook_mutant leg-slot-plan-noenv.sh \
-    '  while [ $# -gt 0 ] && [[ $1 =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; do assigns+=("$1"); shift; done' \
-    '  while [ $# -gt 0 ] && [[ $1 =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; do shift; done' ||
+  lib_mutant_apply \
+    '      leg_assigns+=("$1")' \
+    '      :' ||
     { harness_abandon "cannot write the noenv mutant"; return; }
-  hook ./tools/leg-slot-plan-noenv.sh env OCANNL_BACKEND=cc "$runner" run build @x
+  hook ./tools/leg-slot-plan.sh env OCANNL_BACKEND=cc "$runner" run build @x
+  lib_mutant_restore
   if [ "$(last_line)" = gpu ]; then
     report 0 "the mutant that drops env assignments misses OCANNL_BACKEND=cc and prints gpu"
   else report 1 "the mutant that drops env assignments misses OCANNL_BACKEND=cc and prints gpu" "exit $rc, last='$(last_line)'"
   fi
-  rm -f "$W/tools/leg-slot-plan-noenv.sh"
 }
 harness_leg_run "4: the runner's env assignments reach the plan query" leg4
 

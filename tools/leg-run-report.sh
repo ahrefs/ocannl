@@ -10,8 +10,9 @@
 # `tools/test-run.sh run` or `tools/test-run.sh prepush` (whose foreground batch is a `run`),
 # spelled `tools/test-run.sh` or `./tools/test-run.sh`, after an optional `env NAME=VALUE...`,
 # whose assignments it keeps when it asks that runner for `paths run last` (so a private
-# `OCANNL_TOOL_TEST_RUNS` is read where the run wrote it). The record that names is reported only
-# when it is bound by identity to this leg:
+# `OCANNL_TOOL_TEST_RUNS` is read where the run wrote it; stdout and stderr of that query are
+# captured separately so stderr diagnostics never corrupt the record path). The record that names
+# is reported only when it is bound by identity to this leg:
 #   - the leg sets `FLEET_LEG_RUN_RECORD` to this invocation's run-file path for both the main
 #     runner and the main run's report (lukstafi/ludics#1768), and leaves it unset for control runs
 #     and older callers; when `FLEET_LEG_RUN_RECORD` is unset or empty, this hook withholds the log
@@ -27,7 +28,8 @@
 # one line saying nothing is reported: it leaves no one main-run record bound to the leg. From a
 # bound record it prints a header (the record, its head, its command, its exit status), its log's
 # `(not part of the golden)` lines up to 140 (a cut is said, with the record's log as the place to
-# read the rest), then the log's last 40 lines. It reads the record and writes nothing.
+# read the rest), then the log's last 40 lines. It reads the record and writes nothing to the
+# worktree.
 #
 # Exit status: 0 reported, or nothing to report for that runner; 1 no `FLEET_LEG_RUN_RECORD`, no
 # record, or one not bound to this leg at this HEAD; 2 the hook cannot find its own checkout. The
@@ -37,23 +39,19 @@ set -u
 [ -n "${LANG:-}" ] || [ -n "${LC_ALL:-}" ] || export LANG=C
 me=leg-run-report
 max_lines=140 tail_lines=40
-here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 2
-root=$(CDPATH= cd -- "$here/.." && pwd) || exit 2
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 2
+root=$(CDPATH='' cd -- "$here/.." && pwd) || exit 2
+# shellcheck source=tools/leg-hook-lib.sh
+. "$here/leg-hook-lib.sh" || exit 2
 leg_identity=${FLEET_LEG_RUN_RECORD:-}
 
-all="$*" assigns=()
-if [ "${1:-}" = env ]; then
-  shift
-  while [ $# -gt 0 ] && [[ $1 =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; do assigns+=("$1"); shift; done
+if ! leg_parse_runner ${1+"$@"}; then
+  echo "$me: the runner is not tools/test-run.sh, so no record of this run is reported: $leg_all"
+  exit 0
 fi
-runner=${1:-} verb=${2:-}
-case $runner in
-  tools/test-run.sh | ./tools/test-run.sh) ;;
-  *) echo "$me: the runner is not tools/test-run.sh, so no record of this run is reported: $all"; exit 0 ;;
-esac
-case $verb in
+case $leg_verb in
   run | prepush) ;;
-  *) echo "$me: only a run or prepush main run leaves one record bound to the leg, not tools/test-run.sh $verb: nothing reported"; exit 0 ;;
+  *) echo "$me: only a run or prepush main run leaves one record bound to the leg, not tools/test-run.sh $leg_verb: nothing reported"; exit 0 ;;
 esac
 if [ -z "$leg_identity" ]; then
   echo "$me: FLEET_LEG_RUN_RECORD is unset or empty (a control run, an older caller, or outside a leg): cannot bind a record to this leg, nothing reported"
@@ -61,8 +59,11 @@ if [ -z "$leg_identity" ]; then
 fi
 
 cd "$root" || exit 2
-record=$(env ${assigns[@]+"${assigns[@]}"} "$here/test-run.sh" paths run last 2>&1) || {
-  echo "$me: no run record in this worktree: $record"; exit 1; }
+if ! leg_query_last_record; then
+  echo "$me: no run record in this worktree: $leg_query_err"
+  exit 1
+fi
+record=$leg_record
 head_now=$(git rev-parse --verify -q 'HEAD^{commit}') || { echo "$me: cannot read the worktree's HEAD"; exit 1; }
 rec_head=$(cat "$record/head" 2>/dev/null) || rec_head=
 leg_file=$(cat "$record/fleet-leg-run-record" 2>/dev/null) || leg_file=

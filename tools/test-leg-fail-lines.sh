@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
 # Controls for tools/leg-fail-lines.sh, the fleet leg's `fail-lines` hook (.github/fleet-leg),
-# over a planted worktree: a git checkout holding a copy of the hook beside a stand-in for the
-# test runner, which logs every call it gets (argument count and each argument) and answers
-# `paths run last`, given as three arguments, with a planted record (`head` and `log`).
-# Leg 1: a failed `run`, `prepush`, or `fresh` at HEAD prints the record's path and head first,
-# then only the `FAIL:` and `: false` lines of its log (and exits 1 with only the header when none
-# match), asking `paths run last` once. Leg 2: a record whose head is not HEAD (another SHA, or
-# missing) prints ONLY its path and head line and nothing more, exiting 1; a mutant without the
-# head check leaks the stale failing lines. Leg 3: no record is refused. Leg 4: other runners,
-# other verbs, and `env` options report nothing and never call the runner. Leg 5: leading
-# `env NAME=VALUE...` reaches `paths run last`, and a mutant that drops it reads the default root.
-# Leg 6: .github/fleet-leg names the fail-lines command once and the script is executable.
-# affected-reads: tools/leg-fail-lines.sh .github/fleet-leg
+# over a planted worktree: a git checkout holding a copy of the hook and tools/leg-hook-lib.sh
+# beside a stand-in for the test runner, which logs every call it gets (argument count and each
+# argument) and answers `paths run last`, given as three arguments, with a planted record (`head`
+# and `log`). Leg 1: a failed `run`, foreground `prepush`, or `fresh` at HEAD prints the record's
+# path and head first, then only the `FAIL:` and `: false` lines of its log (and exits 1 with only
+# the header when none match), asking `paths run last` once, and succeeds when `paths run last`
+# emits diagnostics on stderr alongside its stdout path. Leg 2: a record whose head is not HEAD
+# (another SHA, or missing) prints ONLY its path and head line and nothing more, exiting 1; a
+# mutant without the head check leaks the stale failing lines. Leg 3: no record is refused.
+# Leg 4: other runners, other verbs, `env` options, and non-foreground `prepush` modes (`--list`,
+# `--start`, missing `--since`, unknown options) report nothing and never call the runner even
+# with a same-HEAD failure planted; a mutant without the prepush gate leaks that failure. Leg 5:
+# leading `env NAME=VALUE...` reaches `paths run last`, and a mutant that drops it reads the
+# default root. Leg 6: .github/fleet-leg names the fail-lines command once and the script is
+# executable.
+# affected-reads: tools/leg-fail-lines.sh tools/leg-hook-lib.sh .github/fleet-leg
 # Usage: tools/test-leg-fail-lines.sh [--keep] [--only REGEX]
 set -u
 . "$(cd "$(dirname "$0")/../scripts" && pwd)/harness-support.sh"
@@ -20,6 +24,7 @@ harness_require git
 harness_scratch test-leg-fail-lines
 HERE=$(cd "$(dirname "$0")" && pwd)
 subject=$HERE/leg-fail-lines.sh
+lib=$HERE/leg-hook-lib.sh
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
   GIT_COMMON_DIR GIT_CEILING_DIRECTORIES OCANNL_TOOL_TEST_RUNS
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
@@ -33,10 +38,12 @@ runner=$runner.sh
 W=$TMP/wt REC=$TMP/record PRIV=$TMP/private-runs CALLS=$TMP/calls
 mkdir -p "$W/tools" "$REC" "$PRIV"
 cp "$subject" "$W/tools/leg-fail-lines.sh"
+cp "$lib" "$W/tools/leg-hook-lib.sh"
 cat >"$W/$runner" <<EOF
 #!/usr/bin/env bash
 { printf 'call %d\n' "\$#"; printf 'arg %s\n' "\$@"; } >>"$CALLS"
 [ "\$#" = 3 ] && [ "\$1" = paths ] && [ "\$2" = run ] && [ "\$3" = last ] || exit 9
+if [ -n "\${STUB_STDERR:-}" ]; then printf '%s\n' "\$STUB_STDERR" >&2; fi
 if [ -n "\${OCANNL_TOOL_TEST_RUNS:-}" ]; then printf '%s\n' "\$OCANNL_TOOL_TEST_RUNS/rec"; exit 0; fi
 if [ -n "\${STUB_RECORD:-}" ]; then printf '%s\n' "\$STUB_RECORD"; exit 0; fi
 echo 'no run in this worktree' >&2
@@ -94,6 +101,10 @@ fixture() {
 hook_mutant() { # NAME FROM TO
   harness_line_mutant "$subject" "$W/tools/$1" "$2" "$3" && chmod +x "$W/tools/$1"
 }
+lib_mutant_apply() { # FROM TO
+  harness_line_mutant "$lib" "$W/tools/leg-hook-lib.sh" "$1" "$2"
+}
+lib_mutant_restore() { cp "$lib" "$W/tools/leg-hook-lib.sh"; }
 
 leg1() {
   fixture || return
@@ -106,7 +117,7 @@ leg1() {
     'runner: FAILED' || { harness_abandon "cannot plant the record"; return; }
   local spelling verb
   for spelling in "$runner" "./$runner"; do
-    for verb in run prepush fresh; do
+    for verb in run fresh; do
       hook ./tools/leg-fail-lines.sh env OCANNL_BACKEND=cuda "$spelling" "$verb" build @x
       status "$spelling $verb at HEAD" 0
       exact_out "$spelling $verb prints record+head first then only FAIL: and : false lines" \
@@ -115,7 +126,38 @@ leg1() {
         '  claim B: false'
       asked_once "$spelling $verb asks runner once"
     done
+    hook ./tools/leg-fail-lines.sh env OCANNL_BACKEND=cuda "$spelling" prepush --since origin/master --referenced-only build -j 4
+    status "$spelling foreground prepush at HEAD" 0
+    exact_out "$spelling foreground prepush prints record+head first then failing lines" \
+      "leg-fail-lines: record $REC; head $HEAD_SHA (unbound: fail-lines receives no FLEET_LEG_RUN_RECORD)" \
+      'FAIL: cuda kernel mismatch' \
+      '  claim B: false'
+    asked_once "$spelling foreground prepush asks runner once"
   done
+  # A `--since` value literally named `--list` is a revision, not the `--list` flag.
+  hook ./tools/leg-fail-lines.sh "$runner" prepush --since --list build -j 4
+  status "prepush with --since value literally named --list" 0
+  asked_once "queries runner when --list is the --since argument"
+  # Diagnostics on stderr of a successful `paths run last` (e.g. SHELLOPTS=xtrace) must not
+  # corrupt the captured record path.
+  STUB_STDERR='+ xtrace diagnostic warning' \
+    hook ./tools/leg-fail-lines.sh env OCANNL_BACKEND=cuda SHELLOPTS=xtrace "$runner" run build @x
+  status "paths run last with stderr warning" 0
+  exact_out "keeps exact stdout record path despite stderr diagnostics" \
+    "leg-fail-lines: record $REC; head $HEAD_SHA (unbound: fail-lines receives no FLEET_LEG_RUN_RECORD)" \
+    'FAIL: cuda kernel mismatch' \
+    '  claim B: false'
+  lib_mutant_apply \
+    '  leg_record=$(cd "$root" && env ${leg_assigns[@]+"${leg_assigns[@]}"} "$runner_bin" paths run last 2>"$err_file") || rc=$?' \
+    '  leg_record=$(cd "$root" && env ${leg_assigns[@]+"${leg_assigns[@]}"} "$runner_bin" paths run last 2>&1) || rc=$?' ||
+    { harness_abandon "cannot write the stderr-merge mutant"; return; }
+  STUB_STDERR='+ xtrace diagnostic warning' \
+    hook ./tools/leg-fail-lines.sh env OCANNL_BACKEND=cuda SHELLOPTS=xtrace "$runner" run build @x
+  lib_mutant_restore
+  if [ "$rc" != 0 ]; then
+    report 0 "the mutant merging stderr into stdout fails when paths run last warns on stderr"
+  else report 1 "the mutant merging stderr into stdout fails when paths run last warns on stderr" "exit $rc: $(head -n 10 "$out" | tr '\n' '|')"
+  fi
   # Log with no matching failing lines: prints only the header line and exits 1.
   plant "$HEAD_SHA" 'runner: starting' 'claim A: true' 'exit 2' ||
     { harness_abandon "cannot plant the clean log"; return; }
@@ -170,7 +212,8 @@ harness_leg_run '3: no record is refused' leg3
 
 leg4() {
   fixture || return
-  plant "$HEAD_SHA" 'FAIL: should not print' || { harness_abandon "cannot plant the record"; return; }
+  plant "$HEAD_SHA" 'FAIL: should not print' '  stale claim: false' ||
+    { harness_abandon "cannot plant the record"; return; }
   hook ./tools/leg-fail-lines.sh env OCANNL_BACKEND=cc /bin/bash /tmp/shipped-script
   status "a shipped script" 0
   not_asked "never calls the runner for a shipped script"
@@ -186,8 +229,37 @@ leg4() {
   hook ./tools/leg-fail-lines.sh env -u OCANNL_BACKEND "$runner" run build @x
   status "an env option before the runner" 0
   not_asked "never calls the runner for env -u"
+  # Non-foreground prepush modes (`--list`, `--start`, missing `--since`, unknown options) cannot
+  # supply a foreground record and must never query a previous same-HEAD failure.
+  check_prepush_excluded() { # LABEL ARG...
+    local label=$1
+    shift
+    hook ./tools/leg-fail-lines.sh "$runner" prepush "$@"
+    status "$label" 0
+    not_asked "$label never calls the runner"
+    if grep -qF 'should not print' "$out"; then report 1 "$label prints no stale failing lines" "$(cat "$out")"
+    else report 0 "$label prints no stale failing lines"
+    fi
+  }
+  check_prepush_excluded "prepush --list" --since origin/master --list
+  check_prepush_excluded "prepush --list=1" --since origin/master --list=1
+  check_prepush_excluded "prepush --start" --since origin/master --start build -j 4
+  check_prepush_excluded "prepush --start=1" --since origin/master --start=1 build -j 4
+  check_prepush_excluded "prepush without --since" build -j 4
+  check_prepush_excluded "prepush with refused --targets-file" --since origin/master --targets-file /tmp/list
+  # Negative control (mutant): removing the prepush foreground gate leaks the same-HEAD failure.
+  hook_mutant leg-fail-lines-noprepush.sh \
+    '    if ! prepush_is_foreground ${leg_rest[@]+"${leg_rest[@]}"}; then' \
+    '    if false && ! prepush_is_foreground ${leg_rest[@]+"${leg_rest[@]}"}; then' ||
+    { harness_abandon "cannot write the noprepush mutant"; return; }
+  hook ./tools/leg-fail-lines-noprepush.sh "$runner" prepush --since origin/master --list
+  if [ "$rc" = 0 ] && grep -qxF 'FAIL: should not print' "$out"; then
+    report 0 "the mutant without the prepush gate leaks stale same-HEAD failures on prepush --list"
+  else report 1 "the mutant without the prepush gate leaks stale same-HEAD failures on prepush --list" "exit $rc: $(tr '\n' '|' <"$out")"
+  fi
+  rm -f "$W/tools/leg-fail-lines-noprepush.sh"
 }
-harness_leg_run '4: other runners, verbs and env options report nothing and never call the runner' leg4
+harness_leg_run '4: other runners, verbs, env options and non-foreground prepush report nothing and never call the runner' leg4
 
 leg5() {
   fixture || return
@@ -199,16 +271,16 @@ leg5() {
   exact_out "reads the private root's failing line" \
     "leg-fail-lines: record $PRIV/rec; head $HEAD_SHA (unbound: fail-lines receives no FLEET_LEG_RUN_RECORD)" \
     'FAIL: private root'
-  hook_mutant leg-fail-lines-noenv.sh \
-    '  while [ $# -gt 0 ] && [[ $1 =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; do assigns+=("$1"); shift; done' \
-    '  while [ $# -gt 0 ] && [[ $1 =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; do shift; done' ||
+  lib_mutant_apply \
+    '      leg_assigns+=("$1")' \
+    '      :' ||
     { harness_abandon "cannot write the noenv mutant"; return; }
-  hook ./tools/leg-fail-lines-noenv.sh env "OCANNL_TOOL_TEST_RUNS=$PRIV" OCANNL_BACKEND=hip "$runner" run build @x
+  hook ./tools/leg-fail-lines.sh env "OCANNL_TOOL_TEST_RUNS=$PRIV" OCANNL_BACKEND=hip "$runner" run build @x
+  lib_mutant_restore
   if grep -qxF 'FAIL: default root' "$out"; then
     report 0 "the mutant that drops env assignments reads the default root's record"
   else report 1 "the mutant that drops env assignments reads the default root's record" "exit $rc: $(tr '\n' '|' <"$out")"
   fi
-  rm -f "$W/tools/leg-fail-lines-noenv.sh"
 }
 harness_leg_run "5: the runner's env assignments reach the record query" leg5
 

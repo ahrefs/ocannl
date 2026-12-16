@@ -760,6 +760,7 @@ tools/isolated-apt.sh parses: true
 tools/kernel-window.sh parses: true
 tools/lab-map.sh parses: true
 tools/leg-fail-lines.sh parses: true
+tools/leg-hook-lib.sh parses: true
 tools/leg-run-report.sh parses: true
 tools/leg-slot-plan.sh parses: true
 tools/linux-shell-leg.sh parses: true

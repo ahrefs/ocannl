@@ -208,11 +208,15 @@ tools/test-leg-fail-lines.sh	.github/fleet-leg	declares	-
 tools/test-leg-fail-lines.sh	scripts/harness-support.sh
 tools/test-leg-fail-lines.sh	tools/leg-fail-lines.sh
 tools/test-leg-fail-lines.sh	tools/leg-fail-lines.sh	declares	-
+tools/test-leg-fail-lines.sh	tools/leg-hook-lib.sh
+tools/test-leg-fail-lines.sh	tools/leg-hook-lib.sh	declares	-
 tools/test-leg-fail-lines.sh	tools/opam-env.sh
 tools/test-leg-fail-lines.sh	tools/test-leg-fail-lines.sh
 tools/test-leg-plan.sh	.github/fleet-leg
 tools/test-leg-plan.sh	.github/fleet-leg	declares	-
 tools/test-leg-plan.sh	scripts/harness-support.sh
+tools/test-leg-plan.sh	tools/leg-hook-lib.sh
+tools/test-leg-plan.sh	tools/leg-hook-lib.sh	declares	-
 tools/test-leg-plan.sh	tools/leg-slot-plan.sh
 tools/test-leg-plan.sh	tools/leg-slot-plan.sh	declares	-
 tools/test-leg-plan.sh	tools/opam-env.sh
@@ -220,6 +224,8 @@ tools/test-leg-plan.sh	tools/test-leg-plan.sh
 tools/test-leg-run-report.sh	.github/fleet-leg
 tools/test-leg-run-report.sh	.github/fleet-leg	declares	-
 tools/test-leg-run-report.sh	scripts/harness-support.sh
+tools/test-leg-run-report.sh	tools/leg-hook-lib.sh
+tools/test-leg-run-report.sh	tools/leg-hook-lib.sh	declares	-
 tools/test-leg-run-report.sh	tools/leg-run-report.sh
 tools/test-leg-run-report.sh	tools/leg-run-report.sh	declares	-
 tools/test-leg-run-report.sh	tools/opam-env.sh
