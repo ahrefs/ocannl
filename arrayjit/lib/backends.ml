@@ -2455,23 +2455,6 @@ let accepted_names =
     ("metal", Metal);
   ]
 
-let get_backend ?backend_name () =
-  let name =
-    Option.value_or_thunk
-      (backend_name [@label_read "the user's choice of a backend by name: this IS the selection"])
-      ~default:(fun () ->
-        (* The key's one default is [""], as [Context.auto] reads it, where it means "probe"; here
-           an unset key means [cc]. Two defaults would resolve one unset key two ways, and the
-           resolved-configuration stream would carry both (gh-ocannl-1766). *)
-        match Utils.get_global_arg ~arg_name:"backend" ~default:"" with
-        | "" -> "cc"
-        | name -> name)
-    |> String.lowercase
-  in
-  match List.Assoc.find accepted_names ~equal:String.equal name with
-  | Some backend -> backend
-  | None -> invalid_arg [%string "Backends.get_backend: unknown backend %{name}"]
-
 let backend_name = function
   | Cc -> "cc"
   | Multidev_cc -> "multidev_cc"
@@ -2567,6 +2550,93 @@ let backend_module (b : backend) : (module Backend) =
   | Packed_impl i ->
       let (module B) = i.bi_module in
       (module B)
+
+let probe_order = [ Metal; Cuda; Hip; Cc ]
+
+(* gh-ocannl-536 landing step 5 / gh-ocannl-2801: backend selection is not candidate compilation, so
+   it does not use the compile-phase policy — only {!Backend_intf.Backend_unavailable} advances to
+   the next candidate; a broken driver, an assertion failure, a device-init timeout, or an interrupt
+   propagates with its original backtrace and is never cached as an answer. *)
+let advances_to_next_backend = function Backend_intf.Backend_unavailable _ -> true | _ -> false
+
+(* Availability probe without opening a device or leaving a context behind: - Missing backends
+   ([Lowered_backend_missing]) return 0 without touching any driver. - Metal runs
+   [MTLCopyAllDevices] discovery (cached in [Metal_backend]), without creating a command queue,
+   shared event, or context. - CUDA and HIP initialize the driver API ([cuInit]/[hipInit], guarded
+   by [With_device_init_deadline]) and query [get_count], without retaining a primary context or
+   creating a stream. - Cc returns 1 without touching any hardware. Any driver initialization
+   failure propagates out of [num_devices] unchanged (not [Backend_unavailable]), matching
+   [get_device]'s contract. *)
+let default_backend_probe (backend : backend) : unit =
+  let (module B) = backend_module backend in
+  let n = B.num_devices () in
+  if n <= 0 then
+    raise
+    @@ Backend_intf.Backend_unavailable
+         {
+           backend = backend_name backend [@message_only "names the unavailable backend"];
+           detail = "no devices available";
+         }
+
+let probe_fn : (backend -> unit) ref = ref default_backend_probe
+let cached_probe : backend option Atomic.t = Atomic.make None
+let probe_lock = Stdlib.Mutex.create ()
+
+let run_probe probe =
+  let rec try_backends unavailable = function
+    | [] ->
+        failwith
+          ("Backends.get_backend: no backend available; tried "
+          ^ String.concat ~sep:", " (List.rev unavailable))
+    | backend :: rest -> (
+        match probe backend with
+        | () -> backend
+        | exception exn when advances_to_next_backend exn ->
+            try_backends (Exn.to_string exn :: unavailable) rest)
+  in
+  try_backends [] probe_order
+
+let probe_default_backend () =
+  match Atomic.get cached_probe with
+  | Some backend -> backend
+  | None ->
+      Stdlib.Mutex.protect probe_lock (fun () ->
+          match Atomic.get cached_probe with
+          | Some backend -> backend
+          | None ->
+              let backend = run_probe !probe_fn in
+              Atomic.set cached_probe (Some backend);
+              backend)
+
+let with_backend_probe probe f =
+  let saved_probe, saved_cache =
+    Stdlib.Mutex.protect probe_lock (fun () ->
+        let saved_probe = !probe_fn in
+        let saved_cache = Atomic.get cached_probe in
+        probe_fn := probe;
+        Atomic.set cached_probe None;
+        (saved_probe, saved_cache))
+  in
+  Exn.protect ~f ~finally:(fun () ->
+      Stdlib.Mutex.protect probe_lock (fun () ->
+          probe_fn := saved_probe;
+          Atomic.set cached_probe saved_cache))
+
+let get_backend ?backend_name () =
+  let parse name =
+    let name = String.lowercase name in
+    match List.Assoc.find accepted_names ~equal:String.equal name with
+    | Some backend -> backend
+    | None -> invalid_arg [%string "Backends.get_backend: unknown backend %{name}"]
+  in
+  match
+    backend_name [@label_read "the user's choice of a backend by name: this IS the selection"]
+  with
+  | Some name -> parse name
+  | None -> (
+      match Utils.get_global_arg ~arg_name:"backend" ~default:"" with
+      | "" -> probe_default_backend ()
+      | name -> parse name)
 
 let wrapped_backend w = match unwrap w with Unwrapped (i, _) -> i.bi_backend
 

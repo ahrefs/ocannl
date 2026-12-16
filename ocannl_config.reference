@@ -235,8 +235,10 @@
 
 # Other configurations:
 
-# The backend computations run on. Unset, `Backends.get_backend` picks cc, while `Context.auto`
-# probes metal, cuda, hip, then cc and takes the first available.
+# The backend computations run on. Unset, both `Context.auto` and `Backends.get_backend` (and
+# therefore `Parallel.data_parallel` when `~backend_name` is omitted) probe metal, cuda, hip,
+# then cc once per process and take the first available backend. Set `backend` to `cc` (e.g.
+# `OCANNL_BACKEND=cc` or `--ocannl_backend=cc`) for a deterministic CPU run.
 # Available: cc, multidev_cc, cuda, hip, metal.
 #backend=
 

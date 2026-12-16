@@ -92,7 +92,8 @@ files.
 - One key has one default, in every process (gh-ocannl-1861): `Utils.get_global_arg` raises
   `Invalid_argument` on a read under a default other than the key's first in the process, whatever
   its source, so a config file that sets the key does not hide the pair. A site that means
-  something else by an unset key reads the common default and maps it (`Backends.get_backend`),
+  something else by an unset key reads the common default and maps it (for example, CPU-default
+  benchmarks mapping an unset `backend` to `cc`),
   and a fallback key is taken on the source, not passed in as a default (`large_models`).
   Tests read the backend under `""` like the library; every test directory's `ocannl_config` sets it.
 - A configuration key has exactly ONE environment spelling, `OCANNL_<KEY>` — gh-ocannl-605 dropped

@@ -1,0 +1,6 @@
+configured data_parallel 1-shard step lands on closed-form 5.0 (within 1e-4): true
+configured data_parallel 2-shard step lands on closed-form 5.0 (within 1e-4): true
+configured data_parallel 2-shard parity with 1-shard baseline: true
+with backend unset, get_backend () and Context.auto () agree before data_parallel: true
+with backend unset, 2-shard data_parallel lands on closed-form 5.0 (within 1e-4): true
+data_parallel on an unavailable explicit backend raises Backend_unavailable: true

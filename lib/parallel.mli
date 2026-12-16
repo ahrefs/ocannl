@@ -79,8 +79,16 @@ val data_parallel :
   unit ->
   'a
 (** [data_parallel] splits one logical batch ([inputs]/[targets]) along the batch axis across
-    [n_shards] *fully independent* per-shard backend contexts (one stream/queue/domain per shard,
-    each owning disjoint tnode buffers), and drives synchronized data-parallel SGD.
+    [n_shards] *fully independent* per-shard backend contexts (one context per shard, each owning
+    disjoint tnode buffers), and drives synchronized data-parallel SGD.
+
+    Backend selection goes through {!Context.Backends.get_backend}: when [backend_name] is omitted
+    and the global [backend] setting is unset, [data_parallel] probes for the best available backend
+    (metal, cuda, hip, cc — the same process-cached choice as {!Context.auto}) rather than
+    defaulting to [cc]. Pass [~backend_name:"cc"] or set [backend=cc] for a deterministic CPU run.
+    Shard [i] is assigned to device ordinal [i mod num_devices], so when [n_shards] exceeds the
+    device count (including multiple shards on a single GPU or on [cc]) the shards share device
+    queues with distinct per-shard contexts and buffers and serialize on each device's FIFO stream.
 
     The model is supplied as [loss_of input target]; it is rebuilt once per shard over that shard's
     slice, so each shard has its own parameter tnodes (single-device unified memory means a single

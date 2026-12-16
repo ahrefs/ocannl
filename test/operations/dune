@@ -7380,6 +7380,28 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-2801: Parallel.data_parallel without ~backend_name follows Backends.get_backend (the
+; configured backend, or the process-cached probe when backend is unset) and handles multiple
+; shards on a single GPU.
+
+(test
+ (name data_parallel_default_backend)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules data_parallel_default_backend)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.ir
+  arrayjit.context
+  arrayjit.utils
+  arrayjit.verdict)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 (executable
  (name dead_export_scan)
  (modules dead_export_scan)

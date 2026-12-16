@@ -1964,8 +1964,7 @@ let unchecked_global_arg_with_source ~default ~arg_name:n =
           (Printf.sprintf
              "OCANNL: ocannl_%s is read under the default %S after this process read it under %S: \
               one key has one default (gh-ocannl-1861). A site that means something else by an \
-              unset key reads the common default and maps it itself, as Backends.get_backend maps \
-              the backend key's \"\" to cc"
+              unset key reads the common default and maps it itself"
              n default earlier));
     let with_debug = !log_config_sourcing && not (Hash_set.mem accessed_global_args n) in
     if with_debug then
