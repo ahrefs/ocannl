@@ -296,6 +296,7 @@ tools/test-merge-build-check.sh	tools/test-merge-build-check.sh
 tools/test-merge-build-check.sh	tools/test-run.sh
 tools/test-merge-build-replay.sh	.github/ship-pr-merge-build
 tools/test-merge-build-replay.sh	scripts/harness-support.sh
+tools/test-merge-build-replay.sh	tools/fleet-worker-candidates.sh
 tools/test-merge-build-replay.sh	tools/merge-build-check.sh
 tools/test-merge-build-replay.sh	tools/merge-build-replay.py
 tools/test-merge-build-replay.sh	tools/opam-env.sh

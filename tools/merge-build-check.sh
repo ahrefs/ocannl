@@ -21,10 +21,12 @@
 #            runs the base's own copies of those tests. Three answers run less than the list:
 #              - no per-test alias reached: nothing to run, the tier passes;
 #              - CROSS-CUTTING (the list is most of the suite): its first tier runs
-#                (`prepush --referenced-only`) when that is narrow, nothing when it is wide too.
-#                The rest is OWED, said on a line of its own: the suite is longer than this
-#                build's bound, so a cross-cutting change runs it before the merge on the PR's
-#                head and records that run (OWED RECORD, below);
+#                (`prepush --referenced-only`) when that is narrow and non-empty, nothing when it
+#                is wide or empty. The rest is OWED, said on a line of its own: the suite is
+#                longer than this build's bound, so a cross-cutting change runs it before the
+#                merge on the PR's head and records that run (OWED RECORD, below), unless a live
+#                cc integration loop admits the link-only tail and reached `train-` aliases
+#                (INTEGRATION LOOP, below);
 #              - INCOMPLETE (a changed path is UNMAPPED): what the list holds runs, and the gap
 #                is OWED the same way, with every `train-` alias too: what the unmapped path
 #                reaches is unknown. A mapping gap is `affected`'s to close; a record covers it
@@ -75,6 +77,42 @@
 #            parents, so the same change and the same record) never prints: a missing record
 #            is the merge's own failure, which `--override` does not pass; a waiver is the way
 #            through. A merge owing nothing reads no record and needs no network.
+#   INTEGRATION LOOP  when a merge's verdict is CROSS-CUTTING with a complete, non-empty narrow
+#            first tier selected (`cross-cutting/list/0`, so the first tier runs in this build),
+#            `runtest` and canonical `@test/training/train-NAME` needs may be admitted by a live
+#            `cc` integration loop statement instead of an owed-run record (gh-ocannl-2766).
+#            `linux:*` needs, `slow-` aliases, backend legs, wide/empty/over-cap first tiers,
+#            `INCOMPLETE` lists, over-long narrow lists and narrow changes reaching `train-`
+#            aliases are untouched and never admitted by the loop. The statement is read exclusively
+#            through `fleet-worker.sh execution loop-statement <owner/repo> cc <branch>` (found via
+#            `tools/fleet-worker-candidates.sh`, honoring `OCANNL_TOOL_FLEET_WORKER`, bounded by
+#            `FLEET_FETCH_TIMEOUT`, default 60 s); this script re-derives no raw statement parsing,
+#            clock skew or parent checks. Admission is a fail-closed allowlist: exit 0 with empty
+#            stderr, closed 20-key `key=value` grammar with no duplicates or empty values, matching
+#            `repository` (case-insensitive), `branch` and `backend=cc`, valid 40-hex `commit` and
+#            UTC `written`/`valid-until`, `cmd` matching OCANNL's full cc loop (`tools/test-run.sh
+#            run ... build @runtest @train` with an explicit `cc` pin and only coverage-preserving
+#            options), complete `judged-*` group (`judged-verdict=pass`, valid 40-hex `judged-sha`,
+#            UTC `judged-at`, non-empty `judged-record` and `judged-box`; unjudged tips and
+#            `fail`/`timeout` fail closed), and all-or-none completeness of optional `started-*`
+#            and `green-*` groups. Repository comes from `OCANNL_TOOL_LOOP_REPO`, else
+#            `SHIP_PR_MERGE_REPO`, else `tools/owed-run.sh url` (GitHub URL only; local paths fail
+#            Base branch MUST come authoritatively from the caller (`OCANNL_TOOL_LOOP_BRANCH`, else
+#            `SHIP_PR_MERGE_BASE_REF`, else in `--plan --base REV` the verified symbolic branch of
+#            `REV`) AND `SHIP_PR_MERGE_REFRESH` MUST be set to `0` (first build) or `1` (moved-base
+#            refresh), per the `ship-pr` contract (lukstafi/ludics#1854). When either variable is
+#            absent or unreadable (including any older `ship-pr` checkout), loop admission fails
+#            closed to `tools/owed-run.sh check` (today's rule) rather than guessing `master` from
+#            commit ancestry. In `--plan-merge`, only `SHIP_PR_MERGE_REFRESH=0` prints `admitted`:
+#            `SHIP_PR_MERGE_REFRESH=1` withholds the plan verdict (exit 1, no `ship-pr-merge-plan:`
+#            line) so `ship-pr` falls back from `recheck --compile-only` to the full build and
+#            executes the refreshed first tier (the full build accepts both `0` and `1`). No reader,
+#            missing verb (exit 2), no network (exit 3), not live (exit 1) or any validation failure
+#            falls back to `tools/owed-run.sh check` (today's rule). Both `--plan-merge` and the
+#            full merge build read the statement afresh (never cached in the reach cache); the full
+#            build's reading binds the merge, and its volatile statement details are held for
+#            `finish_run` on success/standalone runs so a mid-build heartbeat cannot perturb
+#            ship-pr's base-alone failure comparison.
 #            A list that cannot be read at all (prepush refusing for another reason, a failed
 #            or unanswered ask of either list, a list both cross-cutting and incomplete, of
 #            which no first tier can be asked, a HEAD with no two sides) fails the tier: nothing
@@ -138,16 +176,18 @@
 # its refs stay untouched. The merged copy of this script handles the `--plan-merge` query, so
 # changes the base brought to the gate apply too. It runs Dune queries and reads the head's owed-run
 # record when there is a need.
-# Only the record check's exit status decides the plan verdict (no prose of `owed-run.sh` is
+# Only the record check's exit status (and, for eligible CROSS-CUTTING narrow-first-tier needs,
+# the live integration-loop admission check) decides the plan verdict (no prose of `owed-run.sh` is
 # parsed): `merged_plan` (`--plan-merge`, configured as `.github/ship-pr-merge-build`'s `plan` and
 # called by `--plan --base REV`) prints exactly one `ship-pr-merge-plan:` line beside its
-# `owed-run needs:` line: `nothing-owed` when nothing is owed, `admitted <needs>` when
-# `tools/owed-run.sh check` exits 0, or `unadmitted <needs>` when it exits 1 with output
-# (definitive record refusal: missing, foreign, invalid or uncovered). Transport-unreadable (exit 3
-# from `tools/owed-run.sh check`), a diagnostics-file setup/read error, an empty-output exit 1, any
-# other `owed-run.sh` status (usage or execution failure), or an unreadable tests tier fails the
-# plan query (exit 1) with no verdict line, so ship-pr treats it as no verdict and falls back to the
-# build (which remains fail-closed on any nonzero `owed-run.sh` status). `--plan` alone does not
+# `owed-run needs:` line: `nothing-owed` when nothing is owed, `admitted <needs>` (naming the live
+# loop statement's `loop`, `commit` and `valid-until` when admitted by the loop) when every owed
+# need is admitted, or `unadmitted <unadmitted-needs>` when `tools/owed-run.sh check` exits 1 with
+# output (definitive record refusal: missing, foreign, invalid or uncovered). Transport-unreadable
+# (exit 3 from `tools/owed-run.sh check`), a diagnostics-file setup/read error, an empty-output exit
+# 1, any other `owed-run.sh` status (usage or execution failure), or an unreadable tests tier fails
+# the plan query (exit 1) with no verdict line, so ship-pr treats it as no verdict and falls back to
+# the build (which remains fail-closed on any nonzero `owed-run.sh` status). `--plan` alone does not
 # ask Dune or read records and prints no verdict line. A plan makes no build or readiness verdict
 # and writes no record. A conflict or an unreadable plan fails the query.
 # For display, read only the anchored, printable `affected: CROSS-CUTTING reason:` and
@@ -171,7 +211,7 @@
 # caching; a relative path resolves against the caller's initial working directory), otherwise
 # `$XDG_CACHE_HOME/ocannl/merge-build-reach` (when `XDG_CACHE_HOME` is absolute) or
 # `$HOME/.cache/ocannl/merge-build-reach` (when `HOME` is absolute); disabled if neither is set.
-# Cache-key allowlist (fail-closed): schema version (`merge-build-reach-v2`), `TESTS_MAX`, two-
+# Cache-key allowlist (fail-closed): schema version (`merge-build-reach-v3`), `TESTS_MAX`, two-
 # parent `HEAD` (`HEAD^1`, `HEAD^2`, no `HEAD^3`), `merge-base`, `HEAD^{tree}`, clean working tree
 # (`git status --porcelain -z --untracked-files=normal` empty and `git ls-files -v -z` showing only
 # `H ` entries so `assume-unchanged`/`skip-worktree` and dirty/untracked files bypass both read
@@ -573,7 +613,12 @@ ask_tests() {
       verdict=$(sed -n 's/^affected: verdict=//p' "$tests_dir/ask-first" | tail -n 1)
       [ "$(grep -c '^affected: verdict=' "$tests_dir/ask-first")" = 2 ] || verdict='no trailer of its own'
       case $rc/$verdict in
-        0/ok) tests=list tests_owed='the change is CROSS-CUTTING, so every per-test alias past its first tier' ;;
+        0/ok)
+          if [ -s "$tests_dir/list" ] && [ "$(grep -c . "$tests_dir/list")" -gt 0 ]; then
+            tests=list tests_owed='the change is CROSS-CUTTING, so every per-test alias past its first tier'
+          else
+            tests=owed tests_owed='the change is CROSS-CUTTING and its first tier has no per-test alias, so the whole list'
+          fi ;;
         3/incomplete) tests=list tests_incomplete=1 tests_owed='the change is CROSS-CUTTING and its first tier INCOMPLETE (a changed path is UNMAPPED), so every per-test alias past what that tier holds' ;;
         2/cross-cutting | 2/cross-cutting,incomplete)
           tests=owed tests_owed='the change is CROSS-CUTTING with no narrow first tier, so the whole list' ;;
@@ -1109,7 +1154,7 @@ reach_cache_key() {
       return $fsha->hexdigest;
     }
 
-    feed("schema", "merge-build-reach-v2");
+    feed("schema", "merge-build-reach-v3");
     feed("tests_max", $tests_max);
     feed("base", $base);
     feed("head", $head);
@@ -1397,6 +1442,8 @@ reach_cache_io() {
       for my $req (keys %scalar_tags) { bail() unless exists $scalars{$req}; }
       bail() unless $valid_tests{$scalars{tests}} && $valid_verdict{$scalars{tests_verdict}}
                  && $valid_bit{$scalars{tests_incomplete}} && $valid_bit{$scalars{has_ask_first}};
+      bail() if $scalars{tests_verdict} eq "cross-cutting" && $scalars{tests} eq "list"
+             && $scalars{tests_incomplete} eq "0" && !@list;
 
       sub write_lines {
         my ($path, $arr) = @_;
@@ -1451,6 +1498,8 @@ reach_cache_io() {
       }
       close $lh;
     }
+    bail() if $tests_verdict eq "cross-cutting" && $tests eq "list"
+           && $tests_incomplete eq "0" && !@list;
 
     my @reasons;
     if (-f "$tests_dir/ask") {
@@ -1648,11 +1697,411 @@ show_cross_reason() {
   case $tests_verdict in cross-cutting | cross-cutting,incomplete) show_affected_reason CROSS-CUTTING ;; esac
 }
 
+if [ -r "$root/tools/fleet-worker-candidates.sh" ]; then
+  # shellcheck source=tools/fleet-worker-candidates.sh
+  . "$root/tools/fleet-worker-candidates.sh"
+fi
+
+is_sha40() {
+  case $1 in *[!0123456789abcdef]* | '') return 1 ;; esac
+  [ "${#1}" = 40 ]
+}
+
+is_utc_stamp() {
+  env LC_ALL=C grep -qxE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' <<<"$1"
+}
+
+valid_github_repo() {
+  local owner name
+  case $1 in
+    */*/* | */ | /* | '' | *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-]*) return 1 ;;
+    */*) ;;
+    *) return 1 ;;
+  esac
+  owner=${1%%/*} name=${1#*/}
+  [ "$owner" != . ] && [ "$owner" != .. ] && [ "$name" != . ] && [ "$name" != .. ]
+}
+
+github_repo_of_url() {
+  local u=$1 repo=
+  case $u in
+    https://github.com/*) repo=${u#https://github.com/} ;;
+    git@github.com:*) repo=${u#git@github.com:} ;;
+    ssh://git@github.com/*) repo=${u#ssh://git@github.com/} ;;
+    *) return 1 ;;
+  esac
+  repo=${repo%.git}
+  valid_github_repo "$repo" || return 1
+  printf '%s\n' "$repo"
+}
+
+valid_branch_name() {
+  case $1 in
+    '' | -* | /* | */ | .* | *. | *.lock | *//* | *..* | *'@{'* | *[[:space:]]* | *'~'* | *'^'* | *':'* | *'?'* | *'*'* | *'['* | *'\'*)
+      return 1 ;;
+  esac
+  env LC_ALL=C grep -qx '[[:print:]][[:print:]]*' <<<"$1"
+}
+
+resolve_loop_repo() {
+  local url
+  loop_repo=
+  if [ -n "${OCANNL_TOOL_LOOP_REPO+x}" ]; then
+    if valid_github_repo "$OCANNL_TOOL_LOOP_REPO"; then
+      loop_repo=$OCANNL_TOOL_LOOP_REPO
+      return 0
+    fi
+    loop_why="invalid OCANNL_TOOL_LOOP_REPO '$OCANNL_TOOL_LOOP_REPO'"
+    return 1
+  fi
+  if [ -n "${SHIP_PR_MERGE_REPO+x}" ]; then
+    if valid_github_repo "$SHIP_PR_MERGE_REPO"; then
+      loop_repo=$SHIP_PR_MERGE_REPO
+      return 0
+    fi
+    loop_why="invalid SHIP_PR_MERGE_REPO '$SHIP_PR_MERGE_REPO'"
+    return 1
+  fi
+  url=$("${BASH:-bash}" "$root/tools/owed-run.sh" url 2>/dev/null </dev/null) || url=
+  case $url in *$'\n'* | '') url= ;; esac
+  if [ -n "$url" ] && loop_repo=$(github_repo_of_url "$url"); then
+    return 0
+  fi
+  loop_why='cannot derive GitHub owner/repo from owed-run URL'
+  return 1
+}
+
+is_graph_word() {
+  [ -n "$1" ] && env LC_ALL=C grep -qx '[[:graph:]][[:graph:]]*' <<<"$1"
+}
+
+resolve_loop_branch() {
+  loop_branch=
+  if [ -n "${OCANNL_TOOL_LOOP_BRANCH+x}" ]; then
+    if valid_branch_name "$OCANNL_TOOL_LOOP_BRANCH"; then
+      loop_branch=$OCANNL_TOOL_LOOP_BRANCH
+      return 0
+    fi
+    loop_why="base branch not identified or invalid ('$OCANNL_TOOL_LOOP_BRANCH')"
+    return 1
+  fi
+  if [ -n "${SHIP_PR_MERGE_BASE_REF+x}" ]; then
+    if valid_branch_name "$SHIP_PR_MERGE_BASE_REF"; then
+      loop_branch=$SHIP_PR_MERGE_BASE_REF
+      return 0
+    fi
+    loop_why="invalid SHIP_PR_MERGE_BASE_REF '$SHIP_PR_MERGE_BASE_REF'"
+    return 1
+  fi
+  if [ -z "${SHIP_PR_MERGE_REFRESH+x}" ]; then
+    loop_why='SHIP_PR_MERGE_BASE_REF and SHIP_PR_MERGE_REFRESH not set (older ship-pr; requires owed-run record or waiver)'
+  else
+    loop_why='SHIP_PR_MERGE_BASE_REF not set (older ship-pr; requires owed-run record or waiver)'
+  fi
+  return 1
+}
+
+resolve_loop_refresh() {
+  loop_refresh=
+  if [ -z "${SHIP_PR_MERGE_REFRESH+x}" ]; then
+    loop_why='SHIP_PR_MERGE_REFRESH not set (older ship-pr; requires owed-run record or waiver)'
+    return 1
+  fi
+  case $SHIP_PR_MERGE_REFRESH in
+    0) loop_refresh=0; return 0 ;;
+    1) loop_refresh=1; return 0 ;;
+    *)
+      loop_why="invalid SHIP_PR_MERGE_REFRESH '$SHIP_PR_MERGE_REFRESH' (expected 0 or 1)"
+      return 1 ;;
+  esac
+}
+
+# loop_cmd_is_full_cc CMD: fail-closed allowlist for OCANNL's full cc integration loop command
+# (e.g. `env OCANNL_BACKEND=cc tools/test-run.sh run --test-cap 0 build @runtest @train`).
+loop_cmd_is_full_cc() {
+  local cmd=$1 cc_pin=0 has_runtest=0 has_train=0 stage=0 opt_want= w
+  [ -n "$cmd" ] || return 1
+  env LC_ALL=C grep -qxE '^[A-Za-z0-9_@./=+-]+( [A-Za-z0-9_@./=+-]+)*$' <<<"$cmd" || return 1
+  set -f
+  # shellcheck disable=SC2086 # intentionally split validated plain-token command
+  set -- $cmd
+  set +f
+  [ $# -gt 0 ] || return 1
+  if [ "$1" = env ]; then
+    shift
+    [ $# -gt 0 ] && [ "$1" = OCANNL_BACKEND=cc ] || return 1
+    cc_pin=1
+    shift
+  fi
+  [ $# -ge 2 ] || return 1
+  case $1 in
+    tools/test-run.sh | ./tools/test-run.sh) ;;
+    *) return 1 ;;
+  esac
+  [ "$2" = run ] || return 1
+  shift 2
+  while [ $# -gt 0 ]; do
+    w=$1
+    shift
+    if [ -n "$opt_want" ]; then
+      case $opt_want in
+        backend)
+          [ "$w" = cc ] || return 1
+          cc_pin=1 ;;
+        nonneg)
+          case $w in
+            0) ;;
+            [1-9]*) case $w in *[!0-9]*) return 1 ;; esac ;;
+            *) return 1 ;;
+          esac ;;
+      esac
+      opt_want=
+      continue
+    fi
+    case $w in
+      --expect-backend) opt_want=backend ;;
+      --test-cap | --cap) opt_want=nonneg ;;
+      build) stage=1; break ;;
+      *) return 1 ;;
+    esac
+  done
+  [ -z "$opt_want" ] && [ "$stage" = 1 ] || return 1
+  while [ $# -gt 0 ]; do
+    w=$1
+    shift
+    if [ -n "$opt_want" ]; then
+      case $w in
+        [1-9]*) case $w in *[!0-9]*) return 1 ;; esac ;;
+        *) return 1 ;;
+      esac
+      opt_want=
+      continue
+    fi
+    case $w in
+      @runtest) has_runtest=1 ;;
+      @train) has_train=1 ;;
+      --no-buffer) ;;
+      -j) opt_want=posint ;;
+      -j[1-9]*) case ${w#-j} in *[!0-9]*) return 1 ;; esac ;;
+      *) return 1 ;;
+    esac
+  done
+  [ -z "$opt_want" ] || return 1
+  [ "$cc_pin" = 1 ] || return 1
+  [ "$has_runtest" = 1 ] || return 1
+  [ "$has_train" = 1 ] || return 1
+  return 0
+}
+
+# check_loop_statement queries `fleet-worker.sh execution loop-statement <repo> cc <branch>` and
+# validates OCANNL's admission predicates. Returns 0 with `loop_commit`, `loop_name`,
+# `loop_valid_until`, `loop_judged_sha` set; returns 1 with `loop_why` explaining why not.
+check_loop_statement() {
+  local fw found_fw=0 answered=0 rc=0 fetch_cap line k v
+  local st_commit= st_repo= st_branch= st_backend= st_wave= st_loop= st_cmd=
+  local st_written= st_valid_until= st_judged_sha= st_judged_verdict=
+  local st_judged_at= st_judged_record= st_judged_box=
+  local st_started_sha= st_started_at= st_started_record= st_started_box=
+  local st_green_sha= st_green_record=
+  local seen_keys=' ' err_first= repo_lc st_repo_lc
+  local judged_n=0 started_n=0 green_n=0
+  loop_commit= loop_name= loop_valid_until= loop_judged_sha= loop_why= loop_refresh=
+  resolve_loop_repo || return 1
+  resolve_loop_branch || return 1
+  resolve_loop_refresh || return 1
+  if ! type fleet_worker_candidates >/dev/null 2>&1; then
+    loop_why='fleet-worker-candidates.sh not available'
+    return 1
+  fi
+  fetch_cap=${FLEET_FETCH_TIMEOUT:-60}
+  while IFS= read -r fw; do
+    [ -n "$fw" ] && [ -x "$fw" ] || continue
+    found_fw=1
+    rc=0
+    FLEET_FETCH_TIMEOUT="$fetch_cap" "$fw" execution loop-statement "$loop_repo" cc "$loop_branch" \
+      >"$tests_dir/loop-out" 2>"$tests_dir/loop-err" </dev/null || rc=$?
+    if [ "$rc" = 2 ]; then
+      continue
+    fi
+    answered=1
+    break
+  done < <(fleet_worker_candidates)
+  if [ "$found_fw" = 0 ]; then
+    loop_why='no fleet-worker.sh reader available'
+    return 1
+  fi
+  if [ "$answered" = 0 ]; then
+    loop_why='fleet-worker.sh lacks execution loop-statement verb (exit 2)'
+    return 1
+  fi
+  err_first=$(head -n 1 "$tests_dir/loop-err" 2>/dev/null | tr -d '\r')
+  case $rc in
+    0) ;;
+    1)
+      loop_why="not live${err_first:+ ($err_first)}"
+      return 1 ;;
+    3)
+      loop_why="statement unreadable (exit 3)${err_first:+: $err_first}"
+      return 1 ;;
+    *)
+      loop_why="loop-statement reader exited $rc${err_first:+ ($err_first)}"
+      return 1 ;;
+  esac
+  if [ ! -s "$tests_dir/loop-out" ] || [ -s "$tests_dir/loop-err" ]; then
+    loop_why='malformed loop-statement output (empty stdout or non-empty stderr on exit 0)'
+    return 1
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    case $line in
+      *$'\r'* | '') loop_why='malformed loop-statement output (blank line or CR)'; return 1 ;;
+      *=*) ;;
+      *) loop_why='malformed loop-statement output (line without =)'; return 1 ;;
+    esac
+    k=${line%%=*}
+    v=${line#*=}
+    [ -n "$k" ] && [ -n "$v" ] || { loop_why="malformed loop-statement output (empty key or value for '$k')"; return 1; }
+    case $seen_keys in
+      *" $k "*) loop_why="malformed loop-statement output (duplicate key '$k')"; return 1 ;;
+    esac
+    seen_keys="$seen_keys$k "
+    case $k in
+      commit) st_commit=$v ;;
+      repository) st_repo=$v ;;
+      branch) st_branch=$v ;;
+      backend) st_backend=$v ;;
+      wave) st_wave=$v ;;
+      loop) st_loop=$v ;;
+      cmd) st_cmd=$v ;;
+      written) st_written=$v ;;
+      valid-until) st_valid_until=$v ;;
+      judged-sha) st_judged_sha=$v judged_n=$((judged_n + 1)) ;;
+      judged-verdict) st_judged_verdict=$v judged_n=$((judged_n + 1)) ;;
+      judged-at) st_judged_at=$v judged_n=$((judged_n + 1)) ;;
+      judged-record) st_judged_record=$v judged_n=$((judged_n + 1)) ;;
+      judged-box) st_judged_box=$v judged_n=$((judged_n + 1)) ;;
+      started-sha) st_started_sha=$v started_n=$((started_n + 1)) ;;
+      started-at) st_started_at=$v started_n=$((started_n + 1)) ;;
+      started-record) st_started_record=$v started_n=$((started_n + 1)) ;;
+      started-box) st_started_box=$v started_n=$((started_n + 1)) ;;
+      green-sha) st_green_sha=$v green_n=$((green_n + 1)) ;;
+      green-record) st_green_record=$v green_n=$((green_n + 1)) ;;
+      *) loop_why="malformed loop-statement output (unknown key '$k')"; return 1 ;;
+    esac
+  done <"$tests_dir/loop-out"
+  is_sha40 "$st_commit" || { loop_why="malformed loop-statement commit '$st_commit'"; return 1; }
+  is_graph_word "$st_wave" || { loop_why='malformed loop-statement wave'; return 1; }
+  is_graph_word "$st_loop" || { loop_why='malformed loop-statement loop name'; return 1; }
+  is_utc_stamp "$st_written" || { loop_why="malformed loop-statement written '$st_written'"; return 1; }
+  is_utc_stamp "$st_valid_until" || { loop_why="malformed loop-statement valid-until '$st_valid_until'"; return 1; }
+  repo_lc=$(printf '%s' "$loop_repo" | env LC_ALL=C tr '[:upper:]' '[:lower:]')
+  st_repo_lc=$(printf '%s' "$st_repo" | env LC_ALL=C tr '[:upper:]' '[:lower:]')
+  if [ "$st_repo_lc" != "$repo_lc" ]; then
+    loop_why="foreign loop statement (repository '$st_repo', expected '$loop_repo')"
+    return 1
+  fi
+  if [ "$st_branch" != "$loop_branch" ]; then
+    loop_why="wrong branch in loop statement (branch '$st_branch', expected '$loop_branch')"
+    return 1
+  fi
+  if [ "$st_backend" != cc ]; then
+    loop_why="wrong backend in loop statement (backend '$st_backend', expected 'cc')"
+    return 1
+  fi
+  if ! loop_cmd_is_full_cc "$st_cmd"; then
+    loop_why="loop command is not OCANNL's full cc loop ($st_cmd)"
+    return 1
+  fi
+  if [ "$judged_n" = 0 ]; then
+    loop_why='no tip judged yet (failing closed)'
+    return 1
+  fi
+  if [ "$judged_n" != 5 ]; then
+    loop_why="incomplete loop-statement judged group ($judged_n of 5 facts)"
+    return 1
+  fi
+  is_sha40 "$st_judged_sha" || { loop_why="malformed loop-statement judged-sha '$st_judged_sha'"; return 1; }
+  is_utc_stamp "$st_judged_at" || { loop_why="malformed loop-statement judged-at '$st_judged_at'"; return 1; }
+  is_graph_word "$st_judged_record" || { loop_why='malformed loop-statement judged-record'; return 1; }
+  is_graph_word "$st_judged_box" || { loop_why='malformed loop-statement judged-box'; return 1; }
+  if [ "$st_judged_verdict" != pass ]; then
+    loop_why="last judged tip was $st_judged_verdict (${st_judged_sha:0:12})"
+    return 1
+  fi
+  if [ "$started_n" != 0 ]; then
+    if [ "$started_n" != 4 ]; then
+      loop_why="incomplete loop-statement started group ($started_n of 4 facts)"
+      return 1
+    fi
+    is_sha40 "$st_started_sha" || { loop_why="malformed loop-statement started-sha '$st_started_sha'"; return 1; }
+    is_utc_stamp "$st_started_at" || { loop_why="malformed loop-statement started-at '$st_started_at'"; return 1; }
+    is_graph_word "$st_started_record" || { loop_why='malformed loop-statement started-record'; return 1; }
+    is_graph_word "$st_started_box" || { loop_why='malformed loop-statement started-box'; return 1; }
+  fi
+  if [ "$green_n" != 0 ]; then
+    if [ "$green_n" != 2 ]; then
+      loop_why="incomplete loop-statement green group ($green_n of 2 facts)"
+      return 1
+    fi
+    is_sha40 "$st_green_sha" || { loop_why="malformed loop-statement green-sha '$st_green_sha'"; return 1; }
+    is_graph_word "$st_green_record" || { loop_why='malformed loop-statement green-record'; return 1; }
+  fi
+  loop_commit=$st_commit
+  loop_name=$st_loop
+  loop_valid_until=$st_valid_until
+  loop_judged_sha=$st_judged_sha
+  return 0
+}
+
 check_record() {
-  "${BASH:-bash}" "$root/tools/owed-run.sh" check "$head" "${needs[@]}"
+  "${BASH:-bash}" "$root/tools/owed-run.sh" check "$head" "$@"
+}
+
+# admit_owed_needs is the single admission decision shared by `merged_plan` and the main build's
+# tests tier (gh-ocannl-2766). It never caches loop statements, keeps loop diagnostics separate
+# from `$tests_dir/owed`, and runs `owed-run.sh check` only for needs not admitted by a live loop.
+# Returns 0 on admission or definitive/record status in `record_rc`; returns 1 only if `$tests_dir/owed`
+# could not be opened.
+admit_owed_needs() {
+  local n
+  loop_eligible=0 loop_admitted=0 record_checked=0 record_rc=0
+  loop_needs=() other_needs=() record_needs=()
+  loop_commit= loop_name= loop_valid_until= loop_judged_sha= loop_why= loop_refresh=
+  if [ "$tests_verdict/$tests/$tests_incomplete" = cross-cutting/list/0 ] && [ -s "$tests_dir/list" ]; then
+    for n in "${needs[@]}"; do
+      case $n in
+        runtest | @test/training/train-?*) loop_needs+=("$n") ;;
+        *) other_needs+=("$n") ;;
+      esac
+    done
+    if [ ${#loop_needs[@]} -gt 0 ]; then
+      loop_eligible=1
+      if check_loop_statement; then
+        loop_admitted=1
+      fi
+    fi
+  fi
+  if [ "$loop_admitted" = 1 ]; then
+    record_needs=(${other_needs[@]+"${other_needs[@]}"})
+  else
+    record_needs=("${needs[@]}")
+  fi
+  if [ ${#record_needs[@]} -gt 0 ]; then
+    record_checked=1
+    exec 3>"$tests_dir/owed" || return 1
+    check_record "${record_needs[@]}" >&3 2>&3 </dev/null || record_rc=$?
+    exec 3>&-
+  fi
+  return 0
 }
 
 die_plan() { printf '%s: plan: %s\n' "$me" "$*" >&2; exit 1; }
+
+emit_loop_admitted_plan() {
+  if [ "$loop_refresh" = 1 ]; then
+    die_plan 'moved-base refresh (SHIP_PR_MERGE_REFRESH=1) cannot use compile-only recheck under live integration loop; withholding plan verdict so ship-pr runs full build'
+  fi
+  echo "ship-pr-merge-plan: admitted $needs_text ($loop_desc)"
+}
 
 branch_plan() (
   base=$(git -C "$root" rev-parse --verify --quiet --end-of-options "${plan_base}^{commit}") ||
@@ -1660,6 +2109,35 @@ branch_plan() (
   head=$(git -C "$root" rev-parse --verify HEAD) || die_plan 'cannot resolve HEAD'
   [ "$base" != "$head" ] || die_plan 'base and HEAD are the same commit'
   echo "$me: plan: committed head $head against base $base ($plan_base)"
+  plan_loop_branch_set=0 plan_loop_branch=
+  if [ -z "${OCANNL_TOOL_LOOP_BRANCH+x}" ] && [ -z "${SHIP_PR_MERGE_BASE_REF+x}" ]; then
+    plan_loop_branch_set=1
+    plan_sym=$(git -C "$root" rev-parse --symbolic-full-name --verify --quiet --end-of-options "$plan_base" 2>/dev/null || true)
+    case $plan_sym in
+      refs/heads/*)
+        plan_loop_branch=${plan_sym#refs/heads/} ;;
+      refs/remotes/*)
+        best_remote=
+        while IFS= read -r r; do
+          [ -n "$r" ] || continue
+          case $plan_sym in
+            "refs/remotes/$r/"*)
+              if [ "${#r}" -gt "${#best_remote}" ]; then best_remote=$r; fi ;;
+          esac
+        done < <(git -C "$root" remote 2>/dev/null)
+        if [ -n "$best_remote" ]; then
+          cand_branch=${plan_sym#"refs/remotes/$best_remote/"}
+          rurl=$(git -C "$root" remote get-url "$best_remote" 2>/dev/null || true)
+          if [ -n "${OCANNL_TOOL_LOOP_REPO+x}" ] || [ -n "${SHIP_PR_MERGE_REPO+x}" ]; then
+            plan_loop_branch=$cand_branch
+          elif resolve_loop_repo && rrepo=$(github_repo_of_url "$rurl"); then
+            if [ "$(printf '%s' "$rrepo" | env LC_ALL=C tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$loop_repo" | env LC_ALL=C tr '[:upper:]' '[:lower:]')" ]; then
+              plan_loop_branch=$cand_branch
+            fi
+          fi
+        fi ;;
+    esac
+  fi
   git_vars=$(git -C "$root" rev-parse --local-env-vars) || die_plan 'cannot read Git environment names'
   # The candidate repository must not inherit a caller's alternate index or gitdir.
   # shellcheck disable=SC2086
@@ -1697,13 +2175,19 @@ branch_plan() (
   [ "$all" = 0 ] || set -- "$@" --all
   rc=0
   resolve_reach_cache_dir
-  # Affected retains rejected Dune output in TMPDIR for inspection.
-  if [ -n "${OCANNL_TOOL_MERGE_BUILD_REACH_CACHE+x}" ] && [ -n "$reach_cache_dir" ]; then
-    env OCANNL_TOOL_MERGE_BUILD_REACH_CACHE="$reach_cache_dir" TMPDIR="$scratch_parent" \
-      "${BASH:-bash}" tools/merge-build-check.sh "$@" </dev/null || rc=$?
-  else
-    TMPDIR="$scratch_parent" "${BASH:-bash}" tools/merge-build-check.sh "$@" </dev/null || rc=$?
+  plan_env=()
+  if [ "$plan_loop_branch_set" = 1 ]; then
+    plan_env+=(OCANNL_TOOL_LOOP_BRANCH="$plan_loop_branch")
   fi
+  if [ -z "${SHIP_PR_MERGE_REFRESH+x}" ]; then
+    plan_env+=(SHIP_PR_MERGE_REFRESH=0 OCANNL_TOOL_LOOP_PLAN_PREVIEW=1)
+  fi
+  if [ -n "${OCANNL_TOOL_MERGE_BUILD_REACH_CACHE+x}" ] && [ -n "$reach_cache_dir" ]; then
+    plan_env+=(OCANNL_TOOL_MERGE_BUILD_REACH_CACHE="$reach_cache_dir")
+  fi
+  # Affected retains rejected Dune output in TMPDIR for inspection.
+  env ${plan_env[@]+"${plan_env[@]}"} TMPDIR="$scratch_parent" \
+    "${BASH:-bash}" tools/merge-build-check.sh "$@" </dev/null || rc=$?
   [ "$rc" != 2 ] || die_plan 'the candidate merge does not support plan queries'
   exit "$rc"
 )
@@ -1735,27 +2219,58 @@ merged_plan() (
     echo "$me: owed-run needs: none"
     echo 'ship-pr-merge-plan: nothing-owed'
   else
-    exec 3>"$tests_dir/owed" || die_plan 'cannot open record-check output file'
-    rc=0
-    check_record >&3 2>&3 </dev/null || rc=$?
-    exec 3>&-
+    admit_owed_needs || die_plan 'cannot open record-check output file'
     needs_text=$(IFS=' '; printf '%s' "${needs[*]}")
-    case $rc in
-      0) echo "$me: owed-run needs: $needs_text (record admits)" ;;
-      1) echo "$me: owed-run needs: $needs_text (record does not admit; owed-run.sh exit $rc)" ;;
-      3) echo "$me: owed-run needs: $needs_text (record unreadable; owed-run.sh exit $rc)" ;;
-      *) echo "$me: owed-run needs: $needs_text (record check failed; owed-run.sh exit $rc)" ;;
-    esac
-    cat "$tests_dir/owed" || die_plan 'cannot read record-check output'
-    show_linux_leg
-    case $rc in
-      0) echo "ship-pr-merge-plan: admitted $needs_text" ;;
-      1)
-        [ -s "$tests_dir/owed" ] || die_plan 'owed-run.sh check exited 1 with no output'
-        echo "ship-pr-merge-plan: unadmitted $needs_text" ;;
-      3) die_plan "owed-run.sh check could not read the record repository (exit $rc)" ;;
-      *) die_plan "owed-run.sh check failed (exit $rc)" ;;
-    esac
+    loop_needs_text=
+    [ ${#loop_needs[@]} -eq 0 ] || loop_needs_text=$(IFS=' '; printf '%s' "${loop_needs[*]}")
+    record_needs_text=
+    [ ${#record_needs[@]} -eq 0 ] || record_needs_text=$(IFS=' '; printf '%s' "${record_needs[*]}")
+    if [ "$loop_admitted" = 1 ]; then
+      loop_desc="loop=$loop_name commit=$loop_commit valid-until=$loop_valid_until"
+      if [ "${OCANNL_TOOL_LOOP_PLAN_PREVIEW:-0}" = 1 ]; then
+        echo "$me: integration loop: live statement admits $loop_needs_text ($loop_desc judged=${loop_judged_sha:0:12} pass; --plan --base preview: merge gate auto-admits only once ship-pr sets SHIP_PR_MERGE_BASE_REF and SHIP_PR_MERGE_REFRESH, check via pr-review.sh merge-build --plan-only or publish owed-run waiver)"
+      else
+        echo "$me: integration loop: live statement admits $loop_needs_text ($loop_desc judged=${loop_judged_sha:0:12} pass)"
+      fi
+    elif [ "$loop_eligible" = 1 ]; then
+      echo "$me: integration loop: not admitting ($loop_why); falling back to owed-run record"
+    fi
+    if [ "$record_checked" = 0 ]; then
+      echo "$me: owed-run needs: $needs_text (live integration loop admits: $loop_desc)"
+      show_linux_leg
+      emit_loop_admitted_plan
+    else
+      if [ "$loop_admitted" = 1 ]; then
+        case $record_rc in
+          0) echo "$me: owed-run needs: $needs_text (live integration loop admits $loop_needs_text: $loop_desc; record admits $record_needs_text)" ;;
+          1) echo "$me: owed-run needs: $needs_text (live integration loop admits $loop_needs_text: $loop_desc; record does not admit $record_needs_text; owed-run.sh exit $record_rc)" ;;
+          3) echo "$me: owed-run needs: $needs_text (live integration loop admits $loop_needs_text: $loop_desc; record unreadable for $record_needs_text; owed-run.sh exit $record_rc)" ;;
+          *) echo "$me: owed-run needs: $needs_text (live integration loop admits $loop_needs_text: $loop_desc; record check failed for $record_needs_text; owed-run.sh exit $record_rc)" ;;
+        esac
+      else
+        case $record_rc in
+          0) echo "$me: owed-run needs: $needs_text (record admits)" ;;
+          1) echo "$me: owed-run needs: $needs_text (record does not admit; owed-run.sh exit $record_rc)" ;;
+          3) echo "$me: owed-run needs: $needs_text (record unreadable; owed-run.sh exit $record_rc)" ;;
+          *) echo "$me: owed-run needs: $needs_text (record check failed; owed-run.sh exit $record_rc)" ;;
+        esac
+      fi
+      cat "$tests_dir/owed" || die_plan 'cannot read record-check output'
+      show_linux_leg
+      case $record_rc in
+        0)
+          if [ "$loop_admitted" = 1 ]; then
+            emit_loop_admitted_plan
+          else
+            echo "ship-pr-merge-plan: admitted $needs_text"
+          fi ;;
+        1)
+          [ -s "$tests_dir/owed" ] || die_plan 'owed-run.sh check exited 1 with no output'
+          echo "ship-pr-merge-plan: unadmitted $record_needs_text" ;;
+        3) die_plan "owed-run.sh check could not read the record repository (exit $record_rc)" ;;
+        *) die_plan "owed-run.sh check failed (exit $record_rc)" ;;
+      esac
+    fi
   fi
 )
 
@@ -1800,15 +2315,27 @@ if [ ${#needs[@]} -gt 0 ]; then
   [ -z "$tests_owed" ] || echo "$me: tests tier: OWED -- $tests_owed did not run here"
   [ "$train_why" = '' ] || echo "$me: tests tier: OWED -- $train_why"
   [ "$linux_why" = '' ] || echo "$me: tests tier: OWED -- $linux_why"
-  rc=0
-  check_record >"$tests_dir/owed" 2>&1 </dev/null || rc=$?
-  while IFS= read -r line; do [ -z "$line" ] || echo "$me:   $line"; done <"$tests_dir/owed"
-  if [ "$rc" != 0 ]; then
-    show_cross_reason
-    show_linux_leg
-    # The merged tree, which ship-pr's build of the base alone (the base's tree) never prints: a
-    # missing record is the merge's own failure, never a shared red `--override` would pass.
-    finish_tier tests "$started" "no owed-run record for ${head:0:8} admits the merged tree $(git -C "$root" rev-parse 'HEAD^{tree}'): record the run with tools/owed-run.sh record, or waive it with tools/owed-run.sh waive; tools/owed-run.sh exit $rc"
+  admit_owed_needs || finish_tier tests "$started" 'cannot open record-check output file'
+  if [ "$loop_admitted" = 1 ]; then
+    loop_needs_text=$(IFS=' '; printf '%s' "${loop_needs[*]}")
+    echo "$me: tests tier: live integration loop admits $loop_needs_text"
+    timing_rows+=("$me: integration loop: admitted $loop_needs_text (loop=$loop_name commit=$loop_commit valid-until=$loop_valid_until judged=${loop_judged_sha:0:12} pass)")
+  fi
+  if [ "$record_checked" = 1 ]; then
+    while IFS= read -r line; do [ -z "$line" ] || echo "$me:   $line"; done <"$tests_dir/owed"
+    if [ "$record_rc" != 0 ]; then
+      if [ "$loop_eligible" = 1 ] && [ "$loop_admitted" = 0 ]; then
+        echo "$me: integration loop: not admitting ($loop_why)"
+      fi
+      show_cross_reason
+      show_linux_leg
+      # The merged tree, which ship-pr's build of the base alone (the base's tree) never prints: a
+      # missing record is the merge's own failure, never a shared red `--override` would pass.
+      finish_tier tests "$started" "no owed-run record for ${head:0:8} admits the merged tree $(git -C "$root" rev-parse 'HEAD^{tree}'): record the run with tools/owed-run.sh record, or waive it with tools/owed-run.sh waive; tools/owed-run.sh exit $record_rc"
+    fi
+    if [ "$loop_eligible" = 1 ] && [ "$loop_admitted" = 0 ]; then
+      timing_rows+=("$me: integration loop: not admitting ($loop_why); owed-run record admitted")
+    fi
   fi
 fi
 if [ -s "$tests_dir/list" ]; then

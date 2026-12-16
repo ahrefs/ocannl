@@ -35,25 +35,43 @@ AGENTS.md's dependency-pin guidance.
   cold build, `slow-`/`train-` aliases and any full-suite or GPU-wide batch (short batches
   are ended at 1800 s).
 - Before pushing, run `tools/test-run.sh prepush --since origin/@@MAIN@@ build -j 4`, then
-  `dune build @check -j 4`, each slot-wrapped. If the default list is CROSS-CUTTING, use
+  `dune build @check -j 4`, each slot-wrapped. If the default list is CROSS-CUTTING, run
   `tools/test-run.sh prepush --referenced-only --since origin/@@MAIN@@ build -j 4` for its first
-  tier **only if narrow**, plus tests exercising the change. No per-PR CI job runs the full list:
-  request it as a cc execution leg on a CPU-only box (`env OCANNL_BACKEND=cc tools/test-run.sh run
-  --expect-backend cc runtest -j 4`, the common brief's execution request) as the last run before
-  merging, on the final head. A fleet leg publishes the record on the execution box. Verify it
-  with `tools/owed-run.sh check <head sha> runtest`. For a local run or an unpublished leg, use
-  the recovery steps in build-and-test.md#the-owed-run-record. The merge build requires the
-  record for the final head. Cite the run in the PR body too.
-  On a Mac, changes to `*.sh` reached by the harness census or a sweep-driver Dune rule also owe a
-  [scoped Linux shell receipt](https://github.com/lukstafi/ocannl-staging/blob/master/docs/agent-notes/build-and-test.md#the-owed-run-record).
-  Run `tools/merge-build-check.sh --plan --base origin/@@MAIN@@`. Its `--plan-merge` step prints the leg command.
-  If the first tier is itself CROSS-CUTTING, run the tests
-  exercising the change and name them in the PR body beside that leg. Run applicable `slow-`
-  aliases named from the full list: no per-PR job runs `@slow`. The `train-` aliases the change
-  reaches are held to the same record (`build @test/training/train-<name>... -j 1`, or
-  `build @train`, under `--expect-backend cc`); a batch naming them takes the two-hour training
-  run cap by default, with no `--cap` needed. After your merge, `tools/owed-run.sh prune <the
-  merged head sha>` deletes its record ref (build-and-test.md#the-owed-run-record).
+  tier **only if narrow**, plus tests exercising the change, then inspect
+  `tools/merge-build-check.sh --plan --base origin/@@MAIN@@` (re-plan after any head or base
+  change). Automatic live-loop admission at the merge gate starts once this box's `ship-pr` sets
+  both `SHIP_PR_MERGE_BASE_REF` and `SHIP_PR_MERGE_REFRESH` (lukstafi/ludics#1854); check which
+  case holds from the plan's own line (`pr-review.sh merge-build --plan-only --base origin/@@MAIN@@
+  --head HEAD` or `pr-review.sh merge`'s plan; `tools/merge-build-check.sh --plan --base` labels
+  its loop line `--plan --base preview` so it never masks an older `ship-pr`):
+  when `ship-pr` sets both and the `cc` loop is live and passing, the plan prints `live statement
+  admits ...` and `ship-pr-merge-plan: admitted ... (loop=cc commit=... valid-until=...)`, so no
+  full `cc` execution leg or manual waiver is needed (on a moved-base refresh, `SHIP_PR_MERGE_REFRESH=1`
+  withholds the plan verdict so `ship-pr` runs the full build instead of `--compile-only`). Until
+  the box's `ship-pr` sets both, the merge gate's plan prints `not admitting
+  (SHIP_PR_MERGE_BASE_REF and SHIP_PR_MERGE_REFRESH not set (older ship-pr; requires owed-run
+  record or waiver))` and `ship-pr-merge-plan: unadmitted ...`: follow the owed-record rule —
+  within `wave-20261216-ocannl` (the wave authorized by the 2026-12-16 maintainer decision,
+  https://github.com/ahrefs/ocannl/issues/2766#issuecomment-7765479374), when `--plan --base`
+  confirms a complete, non-empty narrow first tier and a live passing loop, publish that waiver
+  (`tools/owed-run.sh waive ...`), verified with `tools/owed-run.sh check <head sha> <need>...`;
+  on any other wave with an older `ship-pr`, require the full `cc` owed-run record or a separately
+  authorized waiver (build-and-test.md#the-owed-run-record).
+  When the first tier is wide or empty, the list is INCOMPLETE, or no live passing `cc` loop
+  qualifies (`--plan` prints `unadmitted` for `runtest`/`train-`), request the full suite as a cc
+  execution leg on a CPU-only box (`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc
+  runtest -j 4`, or `build @runtest @train` / `build @test/training/train-<name>... -j 1` when
+  `train-` aliases are reached; training targets take the two-hour default cap) on the final head. A fleet leg publishes
+  the record on the execution box; verify with `tools/owed-run.sh check <head sha> <need>...` (for
+  a local run or unpublished leg, see build-and-test.md#the-owed-run-record) and cite the run in
+  the PR body.
+  On a Mac, changes to `*.sh` reached by the harness census or a sweep-driver Dune rule always owe a
+  [scoped Linux shell receipt](https://github.com/lukstafi/ocannl-staging/blob/master/docs/agent-notes/build-and-test.md#the-owed-run-record)
+  independently of any live loop (`--plan` prints the leg command).
+  If the first tier is itself CROSS-CUTTING, run the tests exercising the change and name them in
+  the PR body beside that leg. Run applicable `slow-` aliases named from the full list: no per-PR
+  job runs `@slow`. After your merge, `tools/owed-run.sh prune <the merged head sha>` deletes any
+  record ref you published (build-and-test.md#the-owed-run-record).
   Follow the notes for `train-` members and shell harnesses; a long batch needs the common
   brief's execution request.
 - Under the common brief's *Which green counts*, a comment edit to an OCANNL library `.ml` (or

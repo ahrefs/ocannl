@@ -6391,7 +6391,8 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   and reports the tests verdict, owed requirements and record admissibility, or a merge conflict.
   `--plan-merge` (which `--plan --base` invokes and `.github/ship-pr-merge-build` configures as
   ship-pr's `plan`, gh-ocannl-2358) also prints one `ship-pr-merge-plan:` verdict line
-  (`nothing-owed`, `admitted <needs>`, or `unadmitted <needs>` from `owed-run.sh check`'s exit
+  (`nothing-owed`, `admitted <needs>` — naming `loop=<name> commit=<sha> valid-until=<UTC>` when
+  admitted by a live integration loop, below — or `unadmitted <unadmitted-needs>` from `owed-run.sh check`'s exit
   0/1; exit 3 for transport-unreadable and any other status fail the plan with no verdict line,
   gh-ocannl-2436) so `pr-review.sh merge` refuses an unrecorded owed run before taking a build slot
   without mistaking a transient GitHub outage for a missing record. The main merge build remains
@@ -6407,8 +6408,9 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   Plan-to-merge-build reuse applies across clean scratch checkouts that share the same ignored-file
   set (such as ship-pr's merge checkout and `--plan --base`), and intentionally misses in a
   worktree carrying an ignored `dune-workspace` or `/ocannl_config`. The published owed-run record
-  (`tools/owed-run.sh check`) and failures (`tests=unread`) are never cached. `tools/merge-build-check.sh`'s
-  header owns the fail-closed cache-key allowlist, post-query revalidation, and atomic storage boundary.
+  (`tools/owed-run.sh check`), live integration-loop statements, and failures (`tests=unread`) are
+  never cached. `tools/merge-build-check.sh`'s
+  header owns the fail-closed cache-key allowlist (`merge-build-reach-v3`), post-query revalidation, and atomic storage boundary.
 - **Training reach.** `prepush` prints each omitted training alias on stderr as
   `test-run: prepush: train: ALIAS`, beside the `slow:` lines, including `--list`
   and before a CROSS-CUTTING refusal (first-tier names are the full list's). The merge build reads
@@ -6497,6 +6499,74 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   build of the base alone never prints, so the failure is always the merge's own
   (`tools/test-merge-build-check.sh` pins both, and the one case where the two logs match: a
   merge whose tree is the base's, which changes nothing).
+- **Live integration-loop admission (gh-ocannl-2766).** Under a live `cc` integration loop covering
+  the PR's base branch, `tools/merge-build-check.sh` (both `--plan-merge` and the full merge
+  build's tests tier) admits a `CROSS-CUTTING` change's link-only tail (`runtest` and reached
+  `@test/training/train-*` aliases) on its narrow first tier alone, without requiring a pre-merge
+  head record or manual waiver. Admission is a fail-closed allowlist — **all** must hold:
+  (1) the tests-tier classification is `cross-cutting/list/0`: a complete, **non-empty** ordinary
+  first tier within `TESTS_MAX`, so the merge build runs that first tier itself (wide first tiers
+  `cross-cutting/owed/*`, empty first tiers classified as `tests=owed` before supplemental
+  sweep-driver aliases are added — closing the zero-test cross-cutting case of staging#2750 —
+  over-`TESTS_MAX` lists including sweep-union overflow, `INCOMPLETE` lists, over-long narrow
+  lists, and narrow changes reaching `train-` aliases are ineligible and never query the loop
+  statement);
+  (2) only `runtest` and canonical `@test/training/train-NAME` needs are eligible, while `linux:*`
+  needs, `slow-` aliases and backend legs are untouched (mixed `runtest` + `linux:*` needs admit
+  the loop-covered part while still requiring an independent `linux-shell` receipt via
+  `owed-run.sh check`);
+  (3) caller identity and refresh state satisfy the `ship-pr` contract (lukstafi/ludics#1854): an
+  authoritative base branch (`OCANNL_TOOL_LOOP_BRANCH`, else `SHIP_PR_MERGE_BASE_REF`, else in
+  `--plan --base REV` the verified symbolic branch of `REV`) AND `SHIP_PR_MERGE_REFRESH` set to
+  exact `0` (first build) or `1` (moved-base refresh). When either variable is absent or unreadable
+  (including any older `ship-pr` checkout), loop admission fails closed to `tools/owed-run.sh check`
+  (today's rule) without querying the reader or guessing `master` from commit ancestry (which cannot
+  distinguish a release branch at its fork point or a stacked PR targeting a merged predecessor
+  branch). In `--plan-merge`, only `SHIP_PR_MERGE_REFRESH=0` prints `admitted`: `SHIP_PR_MERGE_REFRESH=1`
+  withholds the plan verdict (exit 1, no `ship-pr-merge-plan:` line) so `ship-pr` falls back from
+  `recheck --compile-only` to the full build and executes the refreshed first tier (the full build
+  accepts both `0` and `1`);
+  (4) `fleet-worker.sh execution loop-statement <owner/repo> cc <branch>` (discovered via
+  `tools/fleet-worker-candidates.sh`, bounded by `FLEET_FETCH_TIMEOUT`, default 60 s) exits 0 with
+  empty stderr and a valid closed-grammar fact set matching the repository (derived from
+  `tools/owed-run.sh url` unless overridden), that base branch and the `cc` backend field;
+  (5) `cmd` satisfies OCANNL's full-loop allowlist: plain-token `tools/test-run.sh run ... build
+  @runtest @train` with an explicit `cc` pin (`env OCANNL_BACKEND=cc` and/or `--expect-backend cc`)
+  and only coverage-preserving options (`--cap`, `--test-cap`, `-j`, `--no-buffer`);
+  (6) complete `judged-*` group (`judged-verdict=pass`, 40-hex `judged-sha`, UTC `judged-at`,
+  `judged-record`, `judged-box`; both red tips — `fail`/`timeout` — and unjudged or truncated
+  groups fail closed) plus all-or-none completeness of optional `started-*` (4 facts) and `green-*`
+  (2 facts) groups.
+  No reader, an older checkout lacking the verb (exit 2), no network (exit 3), a stopped/stale/
+  foreign/malformed statement (exit 1) or any validation mismatch falls back to `tools/owed-run.sh
+  check` (today's rule), naming why. Both `--plan-merge` and the full merge build read the
+  statement afresh; **the full build's reading binds the merge** (volatile `commit`/`valid-until`
+  details are kept in plan output and `finish_run`'s post-success/standalone summary so a mid-build
+  heartbeat cannot perturb ship-pr's base-alone failure comparison). Automatic merge-gate admission
+  starts once the box's `ship-pr` sets both `SHIP_PR_MERGE_BASE_REF` and `SHIP_PR_MERGE_REFRESH`:
+  `pr-review.sh merge-build --plan-only --base origin/master --head HEAD` (and `pr-review.sh merge`'s
+  plan) prints `live statement admits ...` and `ship-pr-merge-plan: admitted ... (loop=cc ...)` when
+  automatic admission holds, or `not admitting (SHIP_PR_MERGE_BASE_REF and SHIP_PR_MERGE_REFRESH not
+  set (older ship-pr; requires owed-run record or waiver))` and `ship-pr-merge-plan: unadmitted ...`
+  until then — in which case a worker follows the owed-record rule: within `wave-20261216-ocannl`
+  (the wave explicitly covered by the 2026-12-16 maintainer decision), a worker may publish a
+  `tools/owed-run.sh waive` waiver when `--plan --base` confirms a narrow first tier and a live
+  passing loop, whereas on any later wave with an older `ship-pr` checkout the existing full `cc`
+  owed-run record or a separately authorized waiver is required. `tools/merge-build-check.sh --plan
+  --base REV` labels its admitted loop line `--plan --base preview` so it never masks an older
+  `ship-pr`.
+- **Red-tip ownership and loop audit trail (gh-ocannl-2766).** On a red tip, `wave loop` prints
+  `SPAN` lines naming every first-parent merge since the last green and publishes `state stopped
+  ... why=red`, immediately ending live-loop admission for subsequent merges. The coordinator
+  halts launches, reruns the failing targets 3x to rule out a flake, and attributes the regression
+  from the span (bisecting only if ambiguous). The attributed PR's worker (or a triage worker /
+  coordinator) owns the fix-forward, or the coordinator reverts the offending merge; launches and
+  live-loop admission resume only after a green full-loop pass at the tip. Upstream sync to
+  `ahrefs/ocannl` waits for a green full-loop tip. The loop does not publish per-head
+  `refs/owed-runs/<head>` refs (those are ephemeral pre-merge attestations of an isolated PR head
+  that `prune` removes after merge); post-merge coverage is carried by the retained merge-build
+  log naming the admitting statement together with the fleet registry's integration records and
+  git ancestry.
 - **After the merge,** `tools/owed-run.sh prune <head sha>` (or bare `prune`, every merged head)
   deletes the record refs of heads already on master; an open head's record stays.
 - **Scoped owed Linux shell leg (gh-ocannl-2414, gh-ocannl-2541).** On non-Linux hosts (`uname -s` != `Linux`),
