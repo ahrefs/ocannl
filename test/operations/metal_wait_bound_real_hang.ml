@@ -29,12 +29,14 @@
    iterated as built.
 
    Hand-run only on `manual-metal_wait_bound_real_hang` (outside `@slow` and every aggregate alias,
-   gh-ocannl-2895), Metal only: each run stalls the GPU for [hang_wait_s] where the OS does not
-   kill, then exits, which frees the GPU at once. Run only by hand with the Mac's user present and
-   agreeing, since a GPU stall can cost the login session; a person owns these real-stall claims by
-   hand, while `wait_bound_declines`, `wait_bound_device_wedged` and `metal_reap_failure` cover the
-   same paths without a hang. With the argument [control] it runs the finite search and only
-   compiles the never-ending one, for a dry run on a shared box. *)
+   gh-ocannl-2895), Metal only: where the OS does not kill, each run uses a [hang_wait_s] (10 s)
+   wait budget and then polls IORegistry [recoveryCount] (up to twenty 100 ms sleeps plus queries)
+   while the kernel keeps holding the GPU until process exit (which frees the GPU), bounded from
+   dispatch by [stall_watchdog_s] (25 s). Run only by hand with the Mac's user present and agreeing,
+   since a GPU stall can cost the login session; a person owns these real-stall claims by hand,
+   while `wait_bound_declines`, `wait_bound_device_wedged` and `metal_reap_failure` cover the same
+   paths without a hang. With the argument [control] it runs the finite search and only compiles the
+   never-ending one, for a dry run on a shared box. *)
 
 open Base
 open Ocannl

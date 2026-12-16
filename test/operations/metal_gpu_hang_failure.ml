@@ -23,11 +23,14 @@
    process ends the kernel at once, so a run that gives up leaves the GPU free for the next one.
 
    Hand-run only on `manual-metal_gpu_hang_failure` (outside `@slow` and every aggregate alias,
-   gh-ocannl-2895): each run stalls the GPU for up to [kill_bound_s], and a GPU stall can cost a
-   Mac's login session if WindowServer's 40 s watchdog fires. Run only by hand with the Mac's user
-   present and agreeing; a person owns these real-stall claims by hand, while `metal_reap_failure`
-   covers the report, classification and device-latch paths deterministically on every Metal run.
-   Evaluated on Metal only; the watchdog and the status reads this pins are that backend's. *)
+   gh-ocannl-2895): each run uses a [kill_bound_s] (10 s) wait budget, then polls IORegistry
+   [recoveryCount] (up to twenty 100 ms sleeps plus queries) while an unreported hung kernel still
+   holds the GPU until process exit, with [stall_watchdog_s] (25 s) bounding the process from
+   dispatch. A GPU stall can cost a Mac's login session if WindowServer's 40 s watchdog fires. Run
+   only by hand with the Mac's user present and agreeing; a person owns these real-stall claims by
+   hand, while `metal_reap_failure` covers the report, classification and device-latch paths
+   deterministically on every Metal run. Evaluated on Metal only; the watchdog and the status reads
+   this pins are that backend's. *)
 
 open Base
 open Verdict.Claims

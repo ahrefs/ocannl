@@ -2138,8 +2138,9 @@ files.
   A real, unreported hang meets the bound in `manual-metal_wait_bound_real_hang` (gh-ocannl-2139,
   moved off `@slow` to a hand-run alias in gh-ocannl-2895): a
   search over a 10^18-addition reduction, through a driver that records the 60 s the tuner asks for
-  and gives the production wait 10 s, so the stall stays under WindowServer's 40 s watchdog
-  (run only by hand with the Mac's user present and agreeing; backend-dialects-and-idents.md). A
+  and gives the production wait a 10 s wait budget (followed by recovery polling while the kernel
+  still holds the GPU until process exit, bounded at 25 s from dispatch by `Gpu_recovery.arm_watchdog`,
+  backend-dialects-and-idents.md; run only by hand with the Mac's user present and agreeing). A
   person owns its real-stall claims by hand, while `wait_bound_declines`, `wait_bound_device_wedged`
   and `metal_reap_failure` cover the same paths without a hang. With the full bound, on
   mac-studio (macOS 27.2.1, whose watchdog does not fire) on 2026-11-18 the first candidate's warmup

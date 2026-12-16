@@ -583,10 +583,11 @@ files.
   same 60 s stall passed in two earlier sweeps. Both deliberate-stall tests therefore sit on
   hand-run `manual-*` aliases (`manual-metal_gpu_hang_failure`, `manual-metal_wait_bound_real_hang`),
   excluded from `@slow`, `@runtest`, `@train` and every aggregate alias (`env_var_deps` pins that
-  isolation, gh-ocannl-2895), wait 10 s and arm `Gpu_recovery.arm_watchdog` at 25 s as they
-  dispatch, so a wait that fails to return still ends under 40 s; a run-wide watchdog is no
-  substitute. Run them only by hand when the Mac's user is present and has agreed (since the login
-  session can be lost): `env OCANNL_BACKEND=metal dune build @test/operations/manual-metal_gpu_hang_failure`
+  isolation, gh-ocannl-2895). Each gives the wait a 10 s budget, then polls IORegistry
+  `recoveryCount` (up to twenty 100 ms sleeps plus queries) while an unreported hung kernel keeps
+  holding the GPU until process exit, and arms `Gpu_recovery.arm_watchdog` at 25 s from dispatch so
+  the whole process still ends under 40 s; a run-wide watchdog is no substitute. Run them only by
+  hand when the Mac's user is present and has agreed (since the login session can be lost): `env OCANNL_BACKEND=metal dune build @test/operations/manual-metal_gpu_hang_failure`
   or `env OCANNL_BACKEND=metal dune build @test/operations/manual-metal_wait_bound_real_hang` (and
   ask before running `test/metal_probe`'s 120 s cells too). A person owns these real-stall claims by
   hand; `metal_reap_failure`, `wait_bound_declines` and `wait_bound_device_wedged` cover the same
