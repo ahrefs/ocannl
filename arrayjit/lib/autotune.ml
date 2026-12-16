@@ -7930,17 +7930,14 @@ module Make (D : Driver) = struct
         Option.value_map sel_placement_pick ~default:choice ~f:(fun readings ->
             { choice with mc_label = placements_label readings choice.mc_label })
 
-  let model_explain ?name ?(coalesced = false) ?target ctx comp bindings =
-    let target = match target with Some t -> t | None -> model_target_of ctx in
+  let model_explain_of ~coalesced ~target ~static_indices opt =
     let facts = target.mt_facts in
     let is_gpu = Ir.Backend_intf.binds_hardware_grid facts
     and is_cpu = Ir.Backend_intf.renders_on_host_pool facts in
     let limits = target.mt_limits in
     let caps = target.mt_capabilities in
     let accum_prec = caps.Ir.Backend_intf.accum_prec in
-    let static_indices = Idx.bound_symbols bindings in
     let peak_flops, peak_memory_bandwidth = envelope ~limits in
-    let opt = selection_input ?name ~target ctx comp bindings in
     let ms = Option.map ~f:(fun s -> s *. 1e3) in
     let explain ?(ex_admitted = true) ?(ex_anchor = false) segs =
       let ex_operand_loads =
@@ -8130,6 +8127,12 @@ module Make (D : Driver) = struct
                base;
         x_segments;
       }
+
+  let model_explain ?name ?(coalesced = false) ?target ctx comp bindings =
+    let target = match target with Some t -> t | None -> model_target_of ctx in
+    let static_indices = Idx.bound_symbols bindings in
+    let opt = selection_input ?name ~target ctx comp bindings in
+    model_explain_of ~coalesced ~target ~static_indices opt
 
   let untuned_compile ?name ctx comp bindings =
     if Lazy.force model_default_enabled then model_default ?name ctx comp bindings
