@@ -92,12 +92,17 @@
 #            `repository` (case-insensitive), `branch` and `backend=cc`, valid 40-hex `commit` and
 #            UTC `written`/`valid-until`, `cmd` matching OCANNL's full cc loop (`tools/test-run.sh
 #            run ... build @runtest @train` with an explicit `cc` pin and only coverage-preserving
-#            options), and `judged-verdict=pass` with a valid 40-hex `judged-sha` (unjudged tips
-#            and `fail`/`timeout` fail closed). Repository comes from `OCANNL_TOOL_LOOP_REPO`, else
+#            options), complete `judged-*` group (`judged-verdict=pass`, valid 40-hex `judged-sha`,
+#            UTC `judged-at`, non-empty `judged-record` and `judged-box`; unjudged tips and
+#            `fail`/`timeout` fail closed), and all-or-none completeness of optional `started-*`
+#            and `green-*` groups. Repository comes from `OCANNL_TOOL_LOOP_REPO`, else
 #            `SHIP_PR_MERGE_REPO`, else `tools/owed-run.sh url` (GitHub URL only; local paths fail
 #            closed). Base branch comes from `OCANNL_TOOL_LOOP_BRANCH`, else `SHIP_PR_MERGE_BASE_REF`,
 #            else (in `--plan --base REV`) the verified symbolic branch of `REV`, else `master` in
-#            detached merge checkouts. No reader, missing verb (exit 2), no network (exit 3), not
+#            detached merge checkouts ONLY after verifying `HEAD^1` is on `refs/heads/master`
+#            (exact tip match or bounded ancestry fetch against `tools/owed-run.sh url`, rejecting
+#            any diverged non-`master` branch; a branch forked from `master` with zero commits of
+#            its own stays indistinguishable until `ship-pr` exports `SHIP_PR_MERGE_BASE_REF`). No reader, missing verb (exit 2), no network (exit 3), not
 #            live (exit 1) or any validation failure falls back to `tools/owed-run.sh check`
 #            (today's rule). Both `--plan-merge` and the full merge build read the statement afresh
 #            (never cached in the reach cache); the full build's reading binds the merge, and its
@@ -1432,6 +1437,8 @@ reach_cache_io() {
       for my $req (keys %scalar_tags) { bail() unless exists $scalars{$req}; }
       bail() unless $valid_tests{$scalars{tests}} && $valid_verdict{$scalars{tests_verdict}}
                  && $valid_bit{$scalars{tests_incomplete}} && $valid_bit{$scalars{has_ask_first}};
+      bail() if $scalars{tests_verdict} eq "cross-cutting" && $scalars{tests} eq "list"
+             && $scalars{tests_incomplete} eq "0" && !@list;
 
       sub write_lines {
         my ($path, $arr) = @_;
@@ -1486,6 +1493,8 @@ reach_cache_io() {
       }
       close $lh;
     }
+    bail() if $tests_verdict eq "cross-cutting" && $tests eq "list"
+           && $tests_incomplete eq "0" && !@list;
 
     my @reasons;
     if (-f "$tests_dir/ask") {
@@ -1757,6 +1766,39 @@ resolve_loop_repo() {
   return 1
 }
 
+is_graph_word() {
+  [ -n "$1" ] && env LC_ALL=C grep -qx '[[:graph:]][[:graph:]]*' <<<"$1"
+}
+
+verify_base_on_master() {
+  local verify_url fetch_cap remote_master rc=0
+  [ -n "${base:-}" ] || { loop_why='base commit unknown; cannot verify target branch'; return 1; }
+  verify_url=$("${BASH:-bash}" "$root/tools/owed-run.sh" url 2>/dev/null </dev/null) || verify_url=
+  case $verify_url in *$'\n'* | '') verify_url= ;; esac
+  [ -n "$verify_url" ] || { loop_why='cannot determine repository URL to verify master base'; return 1; }
+  fetch_cap=${FLEET_FETCH_TIMEOUT:-60}
+  case $fetch_cap in '' | 0* | *[!0-9]*) fetch_cap=60 ;; esac
+  remote_master=$(perl -e 'alarm shift; exec @ARGV or exit 127' "$fetch_cap" \
+    env LC_ALL=C GIT_TERMINAL_PROMPT=0 git -C "$root" ls-remote "$verify_url" refs/heads/master 2>/dev/null </dev/null \
+    | awk '$2 == "refs/heads/master" { print $1; exit }') || remote_master=
+  is_sha40 "$remote_master" || { loop_why="could not read refs/heads/master on $verify_url to verify base commit"; return 1; }
+  [ "$remote_master" != "$base" ] || return 0
+  if ! git -C "$root" cat-file -e "$remote_master^{commit}" 2>/dev/null; then
+    perl -e 'alarm shift; exec @ARGV or exit 127' "$fetch_cap" \
+      env LC_ALL=C GIT_TERMINAL_PROMPT=0 git -C "$root" fetch --quiet --no-tags --no-write-fetch-head --refmap= "$verify_url" refs/heads/master \
+      >/dev/null 2>&1 </dev/null || rc=$?
+    if [ "$rc" != 0 ] || ! git -C "$root" cat-file -e "$remote_master^{commit}" 2>/dev/null; then
+      loop_why="could not fetch refs/heads/master from $verify_url to verify base commit"
+      return 1
+    fi
+  fi
+  if ! git -C "$root" merge-base --is-ancestor "$base" "$remote_master" 2>/dev/null; then
+    loop_why="base commit ${base:0:8} is not on refs/heads/master (${remote_master:0:8})"
+    return 1
+  fi
+  return 0
+}
+
 resolve_loop_branch() {
   loop_branch=
   if [ -n "${OCANNL_TOOL_LOOP_BRANCH+x}" ]; then
@@ -1775,6 +1817,7 @@ resolve_loop_branch() {
     loop_why="invalid SHIP_PR_MERGE_BASE_REF '$SHIP_PR_MERGE_BASE_REF'"
     return 1
   fi
+  verify_base_on_master || return 1
   loop_branch=master
   return 0
 }
@@ -1863,7 +1906,11 @@ check_loop_statement() {
   local fw found_fw=0 answered=0 rc=0 fetch_cap line k v
   local st_commit= st_repo= st_branch= st_backend= st_wave= st_loop= st_cmd=
   local st_written= st_valid_until= st_judged_sha= st_judged_verdict=
+  local st_judged_at= st_judged_record= st_judged_box=
+  local st_started_sha= st_started_at= st_started_record= st_started_box=
+  local st_green_sha= st_green_record=
   local seen_keys=' ' err_first= repo_lc st_repo_lc
+  local judged_n=0 started_n=0 green_n=0
   loop_commit= loop_name= loop_valid_until= loop_judged_sha= loop_why=
   resolve_loop_repo || return 1
   resolve_loop_branch || return 1
@@ -1932,19 +1979,23 @@ check_loop_statement() {
       cmd) st_cmd=$v ;;
       written) st_written=$v ;;
       valid-until) st_valid_until=$v ;;
-      judged-sha) st_judged_sha=$v ;;
-      judged-verdict) st_judged_verdict=$v ;;
-      judged-at | judged-record | judged-box | started-sha | started-at | started-record | started-box | green-sha | green-record) ;;
+      judged-sha) st_judged_sha=$v judged_n=$((judged_n + 1)) ;;
+      judged-verdict) st_judged_verdict=$v judged_n=$((judged_n + 1)) ;;
+      judged-at) st_judged_at=$v judged_n=$((judged_n + 1)) ;;
+      judged-record) st_judged_record=$v judged_n=$((judged_n + 1)) ;;
+      judged-box) st_judged_box=$v judged_n=$((judged_n + 1)) ;;
+      started-sha) st_started_sha=$v started_n=$((started_n + 1)) ;;
+      started-at) st_started_at=$v started_n=$((started_n + 1)) ;;
+      started-record) st_started_record=$v started_n=$((started_n + 1)) ;;
+      started-box) st_started_box=$v started_n=$((started_n + 1)) ;;
+      green-sha) st_green_sha=$v green_n=$((green_n + 1)) ;;
+      green-record) st_green_record=$v green_n=$((green_n + 1)) ;;
       *) loop_why="malformed loop-statement output (unknown key '$k')"; return 1 ;;
     esac
   done <"$tests_dir/loop-out"
   is_sha40 "$st_commit" || { loop_why="malformed loop-statement commit '$st_commit'"; return 1; }
-  [ -n "$st_wave" ] && env LC_ALL=C grep -qx '[[:graph:]][[:graph:]]*' <<<"$st_wave" || {
-    loop_why='malformed loop-statement wave'; return 1
-  }
-  [ -n "$st_loop" ] && env LC_ALL=C grep -qx '[[:graph:]][[:graph:]]*' <<<"$st_loop" || {
-    loop_why='malformed loop-statement loop name'; return 1
-  }
+  is_graph_word "$st_wave" || { loop_why='malformed loop-statement wave'; return 1; }
+  is_graph_word "$st_loop" || { loop_why='malformed loop-statement loop name'; return 1; }
   is_utc_stamp "$st_written" || { loop_why="malformed loop-statement written '$st_written'"; return 1; }
   is_utc_stamp "$st_valid_until" || { loop_why="malformed loop-statement valid-until '$st_valid_until'"; return 1; }
   repo_lc=$(printf '%s' "$loop_repo" | env LC_ALL=C tr '[:upper:]' '[:lower:]')
@@ -1965,14 +2016,39 @@ check_loop_statement() {
     loop_why="loop command is not OCANNL's full cc loop ($st_cmd)"
     return 1
   fi
-  if [ -z "$st_judged_verdict" ]; then
+  if [ "$judged_n" = 0 ]; then
     loop_why='no tip judged yet (failing closed)'
     return 1
   fi
+  if [ "$judged_n" != 5 ]; then
+    loop_why="incomplete loop-statement judged group ($judged_n of 5 facts)"
+    return 1
+  fi
   is_sha40 "$st_judged_sha" || { loop_why="malformed loop-statement judged-sha '$st_judged_sha'"; return 1; }
+  is_utc_stamp "$st_judged_at" || { loop_why="malformed loop-statement judged-at '$st_judged_at'"; return 1; }
+  is_graph_word "$st_judged_record" || { loop_why='malformed loop-statement judged-record'; return 1; }
+  is_graph_word "$st_judged_box" || { loop_why='malformed loop-statement judged-box'; return 1; }
   if [ "$st_judged_verdict" != pass ]; then
     loop_why="last judged tip was $st_judged_verdict (${st_judged_sha:0:12})"
     return 1
+  fi
+  if [ "$started_n" != 0 ]; then
+    if [ "$started_n" != 4 ]; then
+      loop_why="incomplete loop-statement started group ($started_n of 4 facts)"
+      return 1
+    fi
+    is_sha40 "$st_started_sha" || { loop_why="malformed loop-statement started-sha '$st_started_sha'"; return 1; }
+    is_utc_stamp "$st_started_at" || { loop_why="malformed loop-statement started-at '$st_started_at'"; return 1; }
+    is_graph_word "$st_started_record" || { loop_why='malformed loop-statement started-record'; return 1; }
+    is_graph_word "$st_started_box" || { loop_why='malformed loop-statement started-box'; return 1; }
+  fi
+  if [ "$green_n" != 0 ]; then
+    if [ "$green_n" != 2 ]; then
+      loop_why="incomplete loop-statement green group ($green_n of 2 facts)"
+      return 1
+    fi
+    is_sha40 "$st_green_sha" || { loop_why="malformed loop-statement green-sha '$st_green_sha'"; return 1; }
+    is_graph_word "$st_green_record" || { loop_why='malformed loop-statement green-record'; return 1; }
   fi
   loop_commit=$st_commit
   loop_name=$st_loop
@@ -1995,7 +2071,7 @@ admit_owed_needs() {
   loop_eligible=0 loop_admitted=0 record_checked=0 record_rc=0
   loop_needs=() other_needs=() record_needs=()
   loop_commit= loop_name= loop_valid_until= loop_judged_sha= loop_why=
-  if [ "$tests_verdict/$tests/$tests_incomplete" = cross-cutting/list/0 ]; then
+  if [ "$tests_verdict/$tests/$tests_incomplete" = cross-cutting/list/0 ] && [ -s "$tests_dir/list" ]; then
     for n in "${needs[@]}"; do
       case $n in
         runtest | @test/training/train-?*) loop_needs+=("$n") ;;

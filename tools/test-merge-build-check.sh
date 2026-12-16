@@ -3661,6 +3661,7 @@ FAKEFW
   ls_run() {
     : >"$ls_calls"
     OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
+      OCANNL_TOOL_LOOP_BRANCH=${LS_BRANCH-master} \
       OCANNL_TOOL_OWED_RUN_URL=${LS_OWED_URL:-$OWED_EMPTY} \
       FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err \
       FAKE_LOOP_RC=${LS_RC:-0} FAKE_LOOP_MODE=${LS_MODE:-} \
@@ -3863,9 +3864,33 @@ FAKEFW
   FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
   ls_verdict_ok 'non-empty stderr on exit 0 fails closed to unadmitted' 'ship-pr-merge-plan: unadmitted runtest'
 
+  # 10b. Incomplete/truncated judged, started and green fact groups fail closed.
+  {
+    printf 'commit=%s\nrepository=lukstafi/ocannl-staging\nbranch=master\nbackend=cc\nwave=w\nloop=cc\ncmd=%s\nwritten=%s\nvalid-until=%s\n' \
+      "$ls_commit" "$ls_cmd" "$ls_written" "$ls_until"
+    printf 'judged-sha=%s\njudged-verdict=pass\n' "$ls_judged"
+  } >"$ls_out"
+  : >"$ls_err"
+  FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
+  ls_verdict_ok 'truncated judged-* group (2 of 5 facts) fails closed to unadmitted' 'ship-pr-merge-plan: unadmitted runtest'
+
+  {
+    printf 'commit=%s\nrepository=lukstafi/ocannl-staging\nbranch=master\nbackend=cc\nwave=w\nloop=cc\ncmd=%s\nwritten=%s\nvalid-until=%s\n' \
+      "$ls_commit" "$ls_cmd" "$ls_written" "$ls_until"
+    printf 'judged-sha=%s\njudged-verdict=pass\njudged-at=%s\njudged-record=r1\njudged-box=b1\n' "$ls_judged" "$ls_written"
+    printf 'started-sha=%s\n' "$ls_judged"
+  } >"$ls_out"
+  : >"$ls_err"
+  FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
+  ls_verdict_ok 'partial started-* group (1 of 4 facts) fails closed to unadmitted' 'ship-pr-merge-plan: unadmitted runtest'
+
+  write_stmt "EXTRA=green-sha=$ls_judged"
+  FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
+  ls_verdict_ok 'partial green-* group (1 of 2 facts) fails closed to unadmitted' 'ship-pr-merge-plan: unadmitted runtest'
+
   # 11. No reader, older reader lacking verb (exit 2), and candidate fallback (.claude exit 2 -> .codex live).
   write_stmt
-  OCANNL_TOOL_FLEET_WORKER=none OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
+  OCANNL_TOOL_FLEET_WORKER=none OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging OCANNL_TOOL_LOOP_BRANCH=master OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
     FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$APART run "$TMP/dunebin" --plan-merge
   if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
      has 'no fleet-worker.sh reader available'; then
@@ -3886,6 +3911,7 @@ FAKEFW
   : >"$ls_calls"
   write_stmt
   HOME=$ls_home OCANNL_TOOL_FLEET_WORKER='' OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
+    OCANNL_TOOL_LOOP_BRANCH=master \
     OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err \
     FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$APART run "$TMP/dunebin" --plan-merge
   ls_verdict_ok 'candidate fallback skips exit-2 .claude reader and uses live .codex reader' \
@@ -3966,16 +3992,102 @@ FAKEFW
     report 0 'reach-cache hit on full build re-reads loop statement and passes when loop becomes live after stopped plan'
   else report 1 'reach-cache hit on full build re-reads loop statement and passes when loop becomes live after stopped plan' "plan=$rc_p2 build=$rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
 
-  # 14. Repo URL derivation (GitHub URL succeeds; local bare path fails closed) and --plan --base branch verification.
+  # 13b. Tampered reach-cache entry claiming cross-cutting/list/0 with no list rows is rejected (cache miss).
+  ls_tamper_entry=$(ls "$ls_cache"/reach-*.v1 | head -n 1)
+  grep -v '^list	' "$ls_tamper_entry" >"$ls_tamper_entry.tmp" && mv "$ls_tamper_entry.tmp" "$ls_tamper_entry"
+  chmod 0600 "$ls_tamper_entry"
+  write_stmt
+  OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$ls_cache LS_RC=0 FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting \
+    FAKE_TIER_LIST=/dev/null ls_run --plan-merge
+  if [ "$rc" = 0 ] && [ ! -s "$ls_calls" ] && ! has 'reused cached reach' &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out"; then
+    report 0 'tampered reach-cache entry with cross-cutting/list/0 and empty list is rejected'
+  else report 1 'tampered reach-cache entry with cross-cutting/list/0 and empty list is rejected' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+
+  # 14. Repo URL derivation, master base verification when branch env is unset, and --plan --base branch checks.
   write_stmt
   : >"$ls_calls"
   OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_OWED_RUN_URL=https://github.com/lukstafi/ocannl-staging.git \
+    SHIP_PR_MERGE_BASE_REF=master \
     FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
     FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$APART run "$TMP/dunebin" --plan-merge
   if [ "$rc" = 0 ] && grep -qxF 'execution loop-statement lukstafi/ocannl-staging cc master' "$ls_calls" &&
      grep -qxF "ship-pr-merge-plan: admitted runtest (loop=cc commit=$ls_commit valid-until=$ls_until)" "$TMP/out"; then
     report 0 'derives GitHub owner/repo from OCANNL_TOOL_OWED_RUN_URL when OCANNL_TOOL_LOOP_REPO is unset'
   else report 1 'derives GitHub owner/repo from OCANNL_TOOL_OWED_RUN_URL when OCANNL_TOOL_LOOP_REPO is unset' "exit $rc; $(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+
+  # Target-branch verification when neither OCANNL_TOOL_LOOP_BRANCH nor SHIP_PR_MERGE_BASE_REF is set:
+  # exact refs/heads/master match and moved-master ancestor match admit; diverged branch and missing master fail closed.
+  ls_master_repo=$TMP/ls-master-verify.git
+  git init -q --bare "$ls_master_repo"
+  fixture ls-target-check
+  first x.ml && commit_on base
+  ls_tc_base=$(git -C "$R" rev-parse HEAD)
+  git -C "$R" checkout -q side && last r.txt && commit_on side
+  git -C "$R" checkout -q base && merge_side
+  LS_TC=$R
+  # Without refs/heads/master on the remote repo -> fail closed.
+  write_stmt
+  : >"$ls_calls"
+  OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
+    OCANNL_TOOL_OWED_RUN_URL=$ls_master_repo \
+    FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$LS_TC run "$TMP/dunebin" --plan-merge
+  if [ "$rc" = 0 ] && [ ! -s "$ls_calls" ] &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
+     has 'could not read refs/heads/master'; then
+    report 0 'detached --plan-merge with unset branch env fails closed when refs/heads/master is absent'
+  else report 1 'detached --plan-merge with unset branch env fails closed when refs/heads/master is absent' "exit $rc; $(cat "$TMP/out")"; fi
+
+  # Exact refs/heads/master == HEAD^1 -> verified master, admitted.
+  git -C "$LS_TC" push -q "$ls_master_repo" "$ls_tc_base:refs/heads/master"
+  : >"$ls_calls"
+  OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
+    OCANNL_TOOL_OWED_RUN_URL=$ls_master_repo \
+    FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$LS_TC run "$TMP/dunebin" --plan-merge
+  ls_verdict_ok 'detached --plan-merge verifies exact refs/heads/master match and admits' \
+    "ship-pr-merge-plan: admitted runtest (loop=cc commit=$ls_commit valid-until=$ls_until)"
+
+  # refs/heads/master moved ahead of HEAD^1 -> bounded ancestry fetch verifies master, admitted.
+  fixture ls-master-moved
+  first x.ml && commit_on base
+  git -C "$R" push -q -f "$ls_master_repo" HEAD:refs/heads/master
+  git -C "$R" checkout -q -b master-tip
+  last m.txt && commit_on master-tip
+  git -C "$R" push -q "$ls_master_repo" HEAD:refs/heads/master
+  git -C "$R" checkout -q side && last r.txt && commit_on side
+  git -C "$R" checkout -q base && merge_side
+  # Remove master-tip ref so the scratch repo must fetch refs/heads/master to prove ancestry.
+  git -C "$R" branch -q -D master-tip
+  LS_MOVED=$R
+  : >"$ls_calls"
+  OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
+    OCANNL_TOOL_OWED_RUN_URL=$ls_master_repo \
+    FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$LS_MOVED run "$TMP/dunebin" --plan-merge
+  ls_verdict_ok 'detached --plan-merge verifies moved refs/heads/master ancestry and admits' \
+    "ship-pr-merge-plan: admitted runtest (loop=cc commit=$ls_commit valid-until=$ls_until)"
+
+  # Diverged non-master base (e.g. release-1.3 with its own commit) -> fails closed without calling reader.
+  fixture ls-diverged-base
+  first x.ml && commit_on base
+  git -C "$R" push -q -f "$ls_master_repo" HEAD:refs/heads/master
+  git -C "$R" checkout -q -b release-1.3
+  last m.txt && commit_on release-1.3
+  git -C "$R" checkout -q side && last r.txt && commit_on side
+  git -C "$R" checkout -q release-1.3 && git -C "$R" merge -q --no-ff --no-edit side >/dev/null
+  LS_DIV=$R
+  : >"$ls_calls"
+  OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
+    OCANNL_TOOL_OWED_RUN_URL=$ls_master_repo \
+    FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$LS_DIV run "$TMP/dunebin" --plan-merge
+  if [ "$rc" = 0 ] && [ ! -s "$ls_calls" ] &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
+     has 'is not on refs/heads/master'; then
+    report 0 'detached --plan-merge on a diverged non-master branch fails closed without querying master loop'
+  else report 1 'detached --plan-merge on a diverged non-master branch fails closed without querying master loop' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
 
   : >"$ls_calls"
   OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \

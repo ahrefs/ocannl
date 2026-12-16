@@ -6519,19 +6519,26 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   `tools/fleet-worker-candidates.sh`, bounded by `FLEET_FETCH_TIMEOUT`, default 60 s) exits 0 with
   empty stderr and a valid closed-grammar fact set matching the repository (derived from
   `tools/owed-run.sh url` unless overridden), base branch (resolved and remote-verified in
-  `--plan --base REV`; `SHIP_PR_MERGE_BASE_REF` or `master` in detached merge checkouts) and the
-  `cc` backend field;
+  `--plan --base REV`; `SHIP_PR_MERGE_BASE_REF` when exported, else `master` only after verifying
+  `HEAD^1` is on `refs/heads/master` via exact tip match or bounded ancestry fetch against
+  `tools/owed-run.sh url`, rejecting any diverged non-`master` branch; an un-diverged branch point
+  cannot be distinguished until `ship-pr` exports `SHIP_PR_MERGE_BASE_REF`) and the `cc` backend
+  field;
   (4) `cmd` satisfies OCANNL's full-loop allowlist: plain-token `tools/test-run.sh run ... build
   @runtest @train` with an explicit `cc` pin (`env OCANNL_BACKEND=cc` and/or `--expect-backend cc`)
   and only coverage-preserving options (`--cap`, `--test-cap`, `-j`, `--no-buffer`);
-  (5) `judged-verdict=pass` with a 40-hex `judged-sha` (both red tips — `fail`/`timeout` — and
-  unjudged tips before a loop's first completion fail closed).
+  (5) complete `judged-*` group (`judged-verdict=pass`, 40-hex `judged-sha`, UTC `judged-at`,
+  `judged-record`, `judged-box`; both red tips — `fail`/`timeout` — and unjudged or truncated
+  groups fail closed) plus all-or-none completeness of optional `started-*` (4 facts) and `green-*`
+  (2 facts) groups.
   No reader, an older checkout lacking the verb (exit 2), no network (exit 3), a stopped/stale/
   foreign/malformed statement (exit 1) or any validation mismatch falls back to `tools/owed-run.sh
   check` (today's rule), naming why. Both `--plan-merge` and the full merge build read the
   statement afresh; **the full build's reading binds the merge** (volatile `commit`/`valid-until`
   details are kept in plan output and `finish_run`'s post-success/standalone summary so a mid-build
-  heartbeat cannot perturb ship-pr's base-alone failure comparison).
+  heartbeat cannot perturb ship-pr's base-alone failure comparison; moved-base refreshes under
+  `recheck --compile-only` rely on the initial build having already executed the PR's narrow reach
+  or first tier across disjoint base deltas).
 - **Red-tip ownership and loop audit trail (gh-ocannl-2766).** On a red tip, `wave loop` prints
   `SPAN` lines naming every first-parent merge since the last green and publishes `state stopped
   ... why=red`, immediately ending live-loop admission for subsequent merges. The coordinator
