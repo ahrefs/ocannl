@@ -15154,6 +15154,16 @@
   arrayjit.verdict
   ll_test))
 
+; gh-ocannl-2859: per-instantiation deduction stamp freshening in Row.rename_constraint.
+
+(test
+ ; ocannl-backend: none -- solver-only constraints and tensor construction, no execution backend.
+ (name rename_deduction_stamp)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules rename_deduction_stamp)
+ (libraries base ocannl stdio arrayjit.verdict))
+
 ; gh-ocannl-1351: every render-time typed decline (a `Cause_at` at `Backend_codegen`) has an entry in
 ; the agent note's inventory, classified paired-with-the-oracle or render-only by how its site
 ; builds it. Its corpus is every checked-in arrayjit/lib source, from Source_inventory over the
