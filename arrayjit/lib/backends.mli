@@ -174,12 +174,12 @@ val warn_unchecked_lane_bounds : facts:Ir.Backend_intf.backend_facts -> backend:
     Each backend is instantiated once per process, so its context type is nameable and two
     independently-created contexts on the same backend unify -- the precondition for [Context.copy]
     dispatching to the backend's [device_to_device] via {!wrapped_context}. Instantiation touches no
-    driver or hardware: device discovery stays lazy inside the backends (forced at first
-    [get_device], where [Context.auto]'s fallback can catch an unusable driver/device per call), and
-    on platforms without the corresponding library the dune-[select]ed missing stub is what gets
-    instantiated -- harmless at init, raising on use. Backend caches consequently persist across
-    [Tensor.unsafe_reinitialize]; that is safe because tnode identity ([Tnode.uid]) is never reused.
-*)
+    driver or hardware: device discovery stays lazy inside the backends (see {!get_backend} for the
+    process-cached unset-[backend] availability probe), and on platforms without the corresponding
+    library the dune-[select]ed missing stub is what gets instantiated -- harmless at init,
+    reporting zero devices on discovery and raising on use. Backend caches consequently persist
+    across [Tensor.unsafe_reinitialize]; that is safe because tnode identity ([Tnode.uid]) is never
+    reused. *)
 
 module Cc_b : Ir.Backend_intf.Backend
 module Multidev_cc_b : Ir.Backend_intf.Backend

@@ -2379,12 +2379,12 @@ let finalize ?(on_retire = fun (_ : retired_location) -> ()) ?user_hooks (type d
    tnode-keyed backend caches between tests (reinitialization reuses tnode ids); tnode identity is
    now the never-reused [Tnode.uid], so stale cache entries cannot alias fresh nodes and the
    isolation is unnecessary. Instantiating a module here must not touch any driver or hardware:
-   device backends keep discovery/driver-init lazy, forced at first device use (cudajit is a depopt
-   -- the library being installed does not imply a usable driver -- and a CPU-only run must not
-   depend on GPU runtimes). On platforms without the corresponding library the dune [select]ed
-   [Lowered_backend_missing] stub is instantiated instead, likewise harmless at init and raising on
-   use. Either failure mode surfaces at [get_device], where [Context.auto]'s fallback catches it per
-   call, as with the retired per-call instantiation. *)
+   device backends keep discovery/driver-init lazy, forced at first discovery or device use (cudajit
+   is a depopt -- the library being installed does not imply a usable driver -- and a CPU-only run
+   must not depend on GPU runtimes). On platforms without the corresponding library the dune
+   [select]ed [Lowered_backend_missing] stub is instantiated instead, likewise harmless at init,
+   reporting zero devices on discovery and raising on use. See {!get_backend} for the process-cached
+   unset-[backend] probe policy shared with {!Context.auto}. *)
 
 (* gh-ocannl-1281: a faulted GPU leaves its driver wedged, and every later process that touches the
    runtime then spins in device initialization forever (gh-ocannl-1211). The guarded class is every

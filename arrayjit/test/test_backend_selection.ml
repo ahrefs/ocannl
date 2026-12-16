@@ -15,10 +15,26 @@ module Backends = Context.Backends
 let probe_order = [ Backends.Metal; Backends.Cuda; Backends.Hip; Backends.Cc ]
 
 (* Read the batch's configured backend (pinned to [cc] in [arrayjit/test/ocannl_config] unless
-   [OCANNL_BACKEND] overrides it): this runs no probe and touches no GPU driver in a [cc] batch. *)
+   [OCANNL_BACKEND] overrides it): this runs no probe and touches no GPU driver in a [cc] batch.
+   Also gate out the real-driver unset-backend leg whenever an earlier candidate in [Metal; Cuda;
+   Hip] is linked on this host (read via driver-free [Context.host_capabilities]), so e.g. a HIP
+   batch on a mixed CUDA+HIP host never enters [Cu.init] or executes on CUDA outside its declared
+   backend set. *)
 let configured_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
 let on_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name configured_name)
-let gpu_leg = Verdict.leg ~when_:on_gpu ~on:configured_name ()
+
+let earlier_gpu_linked =
+  let caps = Context.host_capabilities () in
+  let linked prefix = List.exists caps ~f:(fun (k, _) -> String.is_prefix k ~prefix) in
+  let earlier_prefixes =
+    if String.equal configured_name "metal" then []
+    else if String.equal configured_name "cuda" then [ "metal_" ]
+    else if String.equal configured_name "hip" then [ "metal_"; "cuda_" ]
+    else [ "metal_"; "cuda_"; "hip_" ]
+  in
+  List.exists earlier_prefixes ~f:linked
+
+let gpu_leg = Verdict.leg ~when_:(on_gpu && not earlier_gpu_linked) ~on:configured_name ()
 let configured = Backends.get_backend ~backend_name:configured_name ()
 
 let prefix_up_to target =
