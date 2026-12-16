@@ -1,0 +1,124 @@
+control: publication hook fires on successful [5; 7] closure: true
+all-ones [5; 7] (inferred k=3) computes 3 3 3 3 3: true
+i, i<+k => i on 5x7: hook fires: true
+i, i<+k => i on 5x7 (inferred k=3): exact discriminating sums: true
+i, i<+k => i on 5x5: hook fires: true
+i, i<+k => i on 5x5 (inferred k=1 identity boundary): exact discriminating sums: true
+i, i<+k => i on all-ones 5x4 (inferred k=0): refused during shape inference before publication: true
+i, i<+k => i on all-ones 5x4 (inferred k=0): error names axis/extents (conv(5+k), output extent 5, input extent 4): true
+i, i<+k => i on 5x3 (inferred k=-1): refused during shape inference before publication: true
+i, i<+k => i on 5x3 (inferred k=-1): error names axis/extents (conv(5+k), output extent 5, input extent 3): true
+i<+k, i => i on 5x7: hook fires: true
+i<+k, i => i on 5x7 (inferred k=3): exact discriminating sums: true
+i<+k, i => i on 5x5: hook fires: true
+i<+k, i => i on 5x5 (inferred k=1 identity boundary): exact discriminating sums: true
+i<+k, i => i on all-ones 5x4 (inferred k=0): refused during shape inference before publication: true
+i<+k, i => i on all-ones 5x4 (inferred k=0): error names axis/extents (conv(5+k), output extent 5, input extent 4): true
+i<+k, i => i on 5x3 (inferred k=-1): refused during shape inference before publication: true
+i<+k, i => i on 5x3 (inferred k=-1): error names axis/extents (conv(5+k), output extent 5, input extent 3): true
+i, i<+2*k => i on 5x7 (inferred k=2, dilation 2): exact discriminating sums: true
+i, i<+2*k => i on 5x6 (positive indivisible span=2): refused during shape inference before publication: true
+i, i<+2*k => i on 5x6 (positive indivisible span=2): error names axis/extents (cannot infer kernel dimension): true
+i, i<+2*k => i on 5x3 (dilated inferred k=0): refused during shape inference before publication: true
+i, i<+2*k => i on 5x3 (dilated inferred k=0): error names axis/extents (conv(5+2*k), output extent 5, input extent 3): true
+i, i<+2*k => i on 5x1 (dilated inferred k=-1): refused during shape inference before publication: true
+i, i<+2*k => i on 5x1 (dilated inferred k=-1): error names axis/extents (conv(5+2*k), output extent 5, input extent 1): true
+i, i<+2*k => i on 5x4 (dilated span=0 < 1): refused during shape inference before publication: true
+i, i<+2*k => i on 5x4 (dilated span=0 < 1): error names axis/extents (conv(5+2*k), output extent 5, input extent 4): true
+i<+2*k, i => i on 5x7 (inferred k=2, dilation 2): exact discriminating sums: true
+i<+2*k, i => i on 5x6 (positive indivisible span=2): refused during shape inference before publication: true
+i<+2*k, i => i on 5x6 (positive indivisible span=2): error names axis/extents (cannot infer kernel dimension): true
+i<+2*k, i => i on 5x3 (dilated inferred k=0): refused during shape inference before publication: true
+i<+2*k, i => i on 5x3 (dilated inferred k=0): error names axis/extents (conv(5+2*k), output extent 5, input extent 3): true
+i<+2*k, i => i on 5x1 (dilated inferred k=-1): refused during shape inference before publication: true
+i<+2*k, i => i on 5x1 (dilated inferred k=-1): error names axis/extents (conv(5+2*k), output extent 5, input extent 1): true
+i<+2*k, i => i on 5x4 (dilated span=0 < 1): refused during shape inference before publication: true
+i<+2*k, i => i on 5x4 (dilated span=0 < 1): error names axis/extents (conv(5+2*k), output extent 5, input extent 4): true
+i, 2*i<+k => i on 4x9 (stride 2, inferred k=3): exact discriminating sums: true
+i, 2*i<+k => i on 4x6 (stride 2, inferred k=0): refused during shape inference before publication: true
+i, 2*i<+k => i on 4x6 (stride 2, inferred k=0): error names axis/extents (conv(2*4+k), output extent 4, input extent 6): true
+2*i<+k, i => i on 4x9 (stride 2, inferred k=3): exact discriminating sums: true
+2*i<+k, i => i on 4x6 (stride 2, inferred k=0): refused during shape inference before publication: true
+2*i<+k, i => i on 4x6 (stride 2, inferred k=0): error names axis/extents (conv(2*4+k), output extent 4, input extent 6): true
+i, i<+k, k => i on [4;3;0]: refused during shape inference before publication: true
+i, i<+k, k => i on [4;3;0]: error names axis/extents (kernel size at least 1): true
+i, k, i<+k => i on [4;0;3]: refused during shape inference before publication: true
+i, k, i<+k => i on [4;0;3]: error names axis/extents (kernel size at least 1): true
+k, i, i<+k => i on [0;4;3]: refused during shape inference before publication: true
+k, i, i<+k => i on [0;4;3]: error names axis/extents (kernel size at least 1): true
+i<+k, i, k => i on [3;4;0]: refused during shape inference before publication: true
+i<+k, i, k => i on [3;4;0]: error names axis/extents (kernel size at least 1): true
+i<+k, k, i => i on [3;0;4]: refused during shape inference before publication: true
+i<+k, k, i => i on [3;0;4]: error names axis/extents (kernel size at least 1): true
+i, i<+2*k, k => i on [4;2;0]: refused during shape inference before publication: true
+i, i<+2*k, k => i on [4;2;0]: error names axis/extents (kernel size at least 1): true
+i, k, i<+2*k => i on [4;0;2]: refused during shape inference before publication: true
+i, k, i<+2*k => i on [4;0;2]: error names axis/extents (kernel size at least 1): true
+k, i, i<+2*k => i on [0;4;2]: refused during shape inference before publication: true
+k, i, i<+2*k => i on [0;4;2]: error names axis/extents (kernel size at least 1): true
+i<+2*k, i, k => i on [2;4;0]: refused during shape inference before publication: true
+i<+2*k, i, k => i on [2;4;0]: error names axis/extents (kernel size at least 1): true
+binary i, i<+k; k => i with w:[0]: refused during shape inference before publication: true
+binary i, i<+k; k => i with w:[0]: error names axis/extents (kernel size at least 1): true
+binary k; i, i<+k => i with w:[0]: refused during shape inference before publication: true
+binary k; i, i<+k => i with w:[0]: error names axis/extents (kernel size at least 1): true
+binary result-side i; k => i<+k with w:[0]: refused during shape inference before publication: true
+binary result-side i; k => i<+k with w:[0]: error names axis/extents (kernel size at least 1): true
+binary result-side k; i => i<+k with w:[0]: refused during shape inference before publication: true
+binary result-side k; i => i<+k with w:[0]: error names axis/extents (kernel size at least 1): true
+i, i<+k, k => i on [4;6;3]: exact discriminating sums: true
+i, k, i<+k => i on [4;3;6]: exact discriminating sums: true
+k, i, i<+k => i on [3;4;6]: exact discriminating sums: true
+i, i<+2*k, k => i on [4;8;3]: exact discriminating sums: true
+i, k, i<+2*k => i on [4;3;8]: exact discriminating sums: true
+i<+k => i on [7], set_dim k=0 (before registration): refused during shape inference before publication: true
+i<+k => i on [7], set_dim k=0 (before registration): error names axis/extents (k): true
+i<+k => i on [7], set_dim k=-1 (before registration): refused during shape inference before publication: true
+i<+k => i on [7], set_dim k=-1 (before registration): error names axis/extents (k): true
+i<+k => i on [7], set_dim k=1 (before registration): exact sums: true
+i<+k => i on [7], set_dim k=3 (before registration): exact sums: true
+i<+k => i on [7], set_dim k=0 (after registration): refused during shape inference before publication: true
+i<+k => i on [7], set_dim k=0 (after registration): error names axis/extents (k): true
+i<+k => i on [7], set_dim k=-1 (after registration): refused during shape inference before publication: true
+i<+k => i on [7], set_dim k=-1 (after registration): error names axis/extents (k): true
+i<+k => i on [7], set_dim k=1 (after registration): exact sums: true
+i<+k => i on [7], set_dim k=3 (after registration): exact sums: true
+Dim_eq win=dim (out=5, in=4, dil=1) refused: true
+Dim_eq dim=win (out=5, in=4, dil=1) refused: true
+Dim_eq win=dim (out=5, in=3, dil=1) refused: true
+Dim_eq dim=win (out=5, in=3, dil=1) refused: true
+Dim_eq win=dim (out=5, in=3, dil=2) refused: true
+Dim_eq dim=win (out=5, in=3, dil=2) refused: true
+open output, kernel 0 (win=dim) refused: true
+open output, kernel 0 (dim=win) refused: true
+open output, kernel -1 (win=dim) refused: true
+open output, kernel -1 (dim=win) refused: true
+concrete output, kernel 0 (win=dim) refused: true
+concrete output, kernel 0 (dim=win) refused: true
+concrete output, kernel -1 (win=dim) refused: true
+concrete output, kernel -1 (dim=win) refused: true
+open output, Concat [] kernel (win=dim) refused: true
+open output, Concat [] kernel (dim=win) refused: true
+Dim_size x=5, x<+k=4 (over-size first, batched) refused: true
+Dim_size x=5, x<+k=4 (over-size first, incremental) refused: true
+Dim_size x=5, x<+k=4 (win-size first, batched) refused: true
+Dim_size x=5, x<+k=4 (win-size first, incremental) refused: true
+Dim_size x=5, x<+k=3 (over-size first, batched) refused: true
+Dim_size x=5, x<+k=3 (over-size first, incremental) refused: true
+Dim_size x=5, x<+k=3 (win-size first, batched) refused: true
+Dim_size x=5, x<+k=3 (win-size first, incremental) refused: true
+open over, k=0 (win-eq first) refused: true
+open over, k=0 (k-eq first) refused: true
+open over, k=-1 (win-eq first) refused: true
+open over, k=-1 (k-eq first) refused: true
+equal-stride pair 2*(o1-1)+1 = 2*(o2-1)+3 (w1=w2) closes to o1=2, o2=1: true
+equal-stride pair 2*(o1-1)+1 = 2*(o2-1)+3 (w2=w1) closes to o1=2, o2=1: true
+unequal pair 4*(o1-1)+2 = 2*(o2-1)+4 (w1=w2) unsized closing refuses naming both windows and widths: true
+unequal pair 4*(o1-1)+2 = 2*(o2-1)+4 (w1=w2) with o1=2 solves to o2=2: true
+composed unequal pair 4*(2*x-1)+2 = 2*(o-1)+4 (w1=w2) closes to x=1, o=2: true
+unequal pair 4*(o1-1)+2 = 2*(o2-1)+4 (w2=w1) unsized closing refuses naming both windows and widths: true
+unequal pair 4*(o1-1)+2 = 2*(o2-1)+4 (w2=w1) with o1=2 solves to o2=2: true
+composed unequal pair 4*(2*x-1)+2 = 2*(o-1)+4 (w2=w1) closes to x=1, o=2: true
+Dim_ineq (o<+0 <= 1_bcast) with o=4 (ineq first) refused: true
+Dim_ineq (o<+0 <= 1_bcast) with o=4 (o=4 first) refused: true
+plain a => a on [0] still solves to [0]: true
