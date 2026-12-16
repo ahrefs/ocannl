@@ -6305,6 +6305,594 @@ module C_syntax (B : C_syntax_config) = struct
     if Set.is_empty ctx.current_simdgroup_fragments then None
     else (render_mma_fragment_scope ctx) ~render c
 
+  (** Cooperative tile-MMA (docs/design/tensorize-mma.md §4). Backends with an [mma_syntax] hook
+      emit the intrinsic sequence on every lane; everywhere else (including per-call declines and
+      logged runs, which must stay serial and deterministic) the scalar fallback runs once per
+      simdgroup, guarded on lane 0 — the lane loop still supplies the launch's threads. *)
+  let render_tile_mma ctx ~render_fallback ~d ~a ~b ~ta ~tb ~m ~n ~k ~ldd ~lda ~ldb ~lane ~tile
+      ~fallback : PPrint.document =
+    let open PPrint in
+    let d_tn = fst d in
+    (* The fallback's arithmetic form is the backend's compile to settle (gh-ocannl-1457): fused, as
+       a tile multiply-accumulate computes, unless the compile pins contraction off -- then the form
+       the licence left, which the compiler cannot fuse behind the serial loop's back either. *)
+    let unfused = B.compiler_contraction_off () in
+    let fallback = if unfused then fallback else Low_level.fuse_tile_fallback ~d:d_tn fallback in
+    let fragment_is_active =
+      match !(ctx.active_mma_accumulator) with
+      | Some (Active_fragment (fragment, _)) | Some (Active_target (fragment, _, _)) ->
+          Tn.equal d_tn fragment
+      | None -> false
+    in
+    let memory_target_tn () =
+      match !(ctx.active_mma_accumulator) with
+      | Some (Active_fragment (fragment, _)) when Tn.equal d_tn fragment -> None
+      | Some (Active_target (fragment, target, _)) when Tn.equal d_tn fragment -> Some target
+      | _ -> Some d_tn
+    in
+    let record_mma_store () =
+      if !(ctx.render_census_enabled) then
+        Option.iter (memory_target_tn ()) ~f:(fun dst ->
+            record_store_render ctx dst
+              ~reads:(reads_of_uids [ dst.Tn.uid; (fst a).Tn.uid; (fst b).Tn.uid ])
+              Store_mma)
+    in
+    if Set.mem ctx.current_simdgroup_fragments d_tn && not fragment_is_active then (
+      (* [Schedule.op_legality] refuses the moves that leave such a statement (gh-ocannl-1342,
+         [Schedule.fragment_scope_violations]); this is the backstop for IR that bypassed it. *)
+      ctx.unscoped_simdgroup_fragments := Set.add !(ctx.unscoped_simdgroup_fragments) d_tn;
+      (declinef ctx)
+        "marked simdgroup fragment %s rendered outside its recognized fragment scope; falling back \
+         from the intended persistent intrinsic path"
+        (Tn.debug_name d_tn [@message_only "a declinef message"]));
+    (* [ld] is the statement's recorded leading-dimension stride for this operand
+       ([Tile_mma.ldd]/[lda]/[ldb]) — the minor dim of the tnode's last axis in the plain case, a
+       larger stride when interior batch axes sit between the tile roles (gh-ocannl-528). *)
+    let operand ld (tn, idcs) =
+      let dims = Lazy.force tn.Tn.dims in
+      let prec = Lazy.force tn.Tn.storage_prec in
+      let ptr_doc, ld, space, layout =
+        match !(ctx.active_mma_accumulator) with
+        | Some (Active_fragment (fragment, name)) when Tn.equal tn fragment ->
+            (string name, ld, `Fragment name, `Plain)
+        | Some (Active_target (fragment, _, (ptr, target_ld, space, layout)))
+          when Tn.equal tn fragment ->
+            (ptr, target_ld, space, (layout :> [ mma_layout | `Decline of string ]))
+        | _ ->
+            let space : mma_space = ((thread_storage ctx) tn :> mma_space) in
+            ( parens
+                (string (get_ident tn)
+                ^^ string " + "
+                (* A pipelined operand tile's pointer carries the read-side buffer rotation (gh-487)
+                   — the intrinsic loads then read the current iteration's copy. *)
+                ^^ (pp_pipelined_rotation ctx) ~is_write:false tn
+                ^^ pp_array_offset (idcs, dims)),
+              ld,
+              space,
+              (operand_layout ctx) tn ~ld ~idcs ~dims )
+      in
+      (prec, (ptr_doc, ld, space, layout))
+    in
+    let lane0_guarded body_doc =
+      let guarded =
+        group (string "if (" ^^ pp_symbol lane ^^ string " == 0) " ^^ brace_block body_doc)
+      in
+      (* On backends that bind the lane loop in hardware, sibling statements (e.g. the zeroing of
+         [d]) execute lane-partitioned: bracket the single-lane fallback in barriers so lane 0
+         observes the other lanes' writes, and they its. Uniform by the barrier-strength validation
+         [Tile_mma] inherits. Serial renderers need no ordering. *)
+      match B.barrier_syntax with
+      | Some s -> string s ^^ hardline ^^ guarded ^^ hardline ^^ string s
+      | None -> guarded
+    in
+    let record rendering =
+      if ctx.mma_census_enabled then
+        ctx.mma_census := (ctx.current_kernel_name, rendering) :: !(ctx.mma_census)
+    in
+    (* Shape facts for the decline diagnostics: enough to identify the statement and check every
+       statically-checkable emission rule by eye. *)
+    let describe () =
+      let space_str = function
+        | `Shared -> "shared"
+        | `Device -> "device"
+        | `Thread -> "thread"
+        | `Fragment _ -> "fragment"
+      in
+      let layout_str = function
+        | `Plain -> ""
+        | `Swizzled_b128 -> ",swz128"
+        | `Decline reason -> ",unsupported layout: " ^ reason
+      in
+      let op_str role ld (tn, idcs) =
+        let prec, (_, ld, space, layout) = operand ld (tn, idcs) in
+        Printf.sprintf "%s=%s:%s[ld=%d,%s%s]" role (Tn.debug_name tn) (Ops.prec_string prec) ld
+          (space_str space) (layout_str layout)
+      in
+      Printf.sprintf "%dx%dx%d ta=%b tb=%b %s %s %s" m n k ta tb (op_str "d" ldd d)
+        (op_str "a" lda a) (op_str "b" ldb b)
+    in
+    let fallback_doc () =
+      record Mma_scalar_fallback;
+      lane0_guarded (render_fallback fallback)
+    in
+    (* Register-tiled CPU rendering (gh-ocannl-469; tinyBLAS/llamafile's [mnpack] and the S4
+       micro-kernel shape): the C-tile lives in an RM×RN grid of vector-extension registers across
+       the ENTIRE k-loop — per k step: RN B-row vector loads, RM A-element splats, and RM×RN
+       fused-FMA updates — loaded from [d] at block entry (the statement's [+=] semantics) and
+       stored back at block exit. The geometry — RM rows, RN vector columns, the lane count — is the
+       schedule's to carry ([Tile_mma.tile], gh-ocannl-619) and otherwise the renderer's
+       [Register_tile.default]: RM = 4; RN up to 3 vector columns on 16-register files (AVX2, SSE),
+       6 on 32-register files (NEON, AVX-512) — [Register_tile.rn_cap] over the backend's
+       [vector_file.registers], tinyBLAS's budget. The rows and columns the full passes do not cover
+       are narrower register tiles of the same form (gh-ocannl-620, [Register_tile.coverage]): a
+       band of [m mod RM] rows, and a column tail of the leftover columns as whole vectors plus one
+       PARTIAL vector — zeros past its width on load, only its width stored — so no edge is ever
+       scalar code. (A scalar column cost about a vector slot per k step, which made the width a
+       divisibility question and cost 3.6x at n = 512 on a 48-wide fp16 tile before this.)
+
+       Like the [Vectorized] renderings, the register geometry is keyed off the *compute* precision
+       (gh-ocannl-517/575): narrow-storage operands cross the memory boundary through [vec_bridge]
+       (vectors) and [convert_precision] (the A splats), and the C-tile accumulates at [comp_prec]
+       across the whole k-loop, narrowing once at the store — the same once-per-cell narrowing as
+       [try_vectorize_reduce]'s epilogue. Where storage and compute precisions coincide (including
+       pure-fp16 on native-arithmetic targets, where [comp_prec] leaves [Half_prec] alone) the
+       bridges are the identity memcpys, and for each output element the k-chain runs in serial
+       order with the same fused rounding, so the rendering is BITWISE equal to the scalar fallback.
+       A narrow-storage rendering instead rounds strictly less often than the fallback's per-k-step
+       narrowing (better, never bitwise on inexact values — the gh-ocannl-545 accumulator
+       precedent), so parity tests pick narrow-exact inputs. A plain-add (non-FMA) fallback is
+       rendered unfused only under a compile that pins contraction off
+       ([B.compiler_contraction_off], gh-ocannl-1457): there the serial loop rounds twice by
+       construction, and so does [vec_acc_muladd]. Under any other compile [a * b + c] is only
+       maybe-contracted, so the fallback arrives fused ({!Low_level.fuse_tile_fallback} above,
+       gh-ocannl-998) and the plain form is declined — a vector twin could not promise the equality.
+       Emitted under the same lane-0 guard as the fallback ([`Vec_extensions] backends render the
+       lane loop serially; GPU backends never take this path). *)
+    let try_register_tile () : PPrint.document option =
+      (* [cond] names a rule violation: decline (with the per-rule diagnostic, gh-ocannl-479) when
+         it holds. *)
+      let no_test ~reason cond =
+        if cond then (
+          (declinef ctx) "Tile_mma register tiling declined (%s): %s" reason (describe ());
+          None)
+        else Some ()
+      in
+      let ( let* ) o f = Option.bind o ~f in
+      let* () =
+        no_test ~reason:"packed-struct vector style"
+          (match B.vector_style with `Vec_extensions -> false | `Packed_struct -> true)
+      in
+      let* () =
+        no_test
+          ~reason:(Printf.sprintf "vector_bytes = %d < 8" B.vector_file.bytes)
+          (B.vector_file.bytes < 8)
+      in
+      let* () =
+        no_test ~reason:"debug_log_from_routines (logged runs stay serial and deterministic)"
+          (Utils.debug_log_from_routines ())
+      in
+      (* A transposed B ([tb]: [b[j*ldb+l]]) would turn the per-k row vector loads into stride-[ldb]
+         gathers — decline it (the scalar fallback handles it; a packing [Stage] with [tile_loops]
+         in micro-kernel order normalizes the layout instead). A transposed A ([ta]: [a[l*lda+i]])
+         costs nothing — the A feeds are scalar element loads (splats) either way — so only the
+         index arithmetic swaps. *)
+      let* () = no_test ~reason:"transposed B storage (tb)" tb in
+      (* The C-tile pointers stream rows at the raw leading-dimension stride; a swizzled operand's
+         elements are not where row-major arithmetic expects them. *)
+      let* () =
+        no_test ~reason:"swizzled operand layout"
+          (List.exists [ fst d; fst a; fst b ] ~f:(is_swizzled ctx))
+      in
+      (* The register-tiled pointers stream rows from the raw base at row-major arithmetic; a
+         pipelined operand's live copy rotates per k-block (gh-487). The scalar fallback and the
+         intrinsic arms handle it — their accesses carry the rotation term. *)
+      let* () =
+        no_test ~reason:"pipelined operand layout (rotating buffer copies)"
+          (List.exists [ fst d; fst a; fst b ] ~f:(is_pipelined ctx))
+      in
+      let d_tn = fst d in
+      let d_store_prec = Lazy.force d_tn.Tn.storage_prec in
+      let a_store_prec = Lazy.force (fst a).Tn.storage_prec in
+      let b_store_prec = Lazy.force (fst b).Tn.storage_prec in
+      let prec = comp_prec d_store_prec in
+      (* The C-tile holds the accumulator at [prec] for the whole k extent, so the rendering honors
+         the accumulator-width contract only where that IS the residency. Under [Fp16_wide] with
+         [narrow_compute_f32 = false], [acc_prec] resolves an f16 destination to f32 while
+         [comp_prec] leaves it at half — rendering the tile would accumulate narrowly while every
+         serial rendering holds f32, resurrecting the schedule-dependent width gh-ocannl-680 removes
+         (Codex P1 round 1 on staging PR #477). Decline: the serial fallback then localizes at
+         [acc_prec]. The seeding pre-filter asks the same question through
+         [Numerics.cpu_accum_prec], so such a candidate is never timed under a tensorized label
+         either. *)
+      let* () =
+        no_test
+          ~reason:
+            (Printf.sprintf "accumulator residency %s diverges from compute precision %s"
+               (Ops.prec_string (acc_prec d_store_prec))
+               (Ops.prec_string prec))
+          (not (Ops.equal_prec (acc_prec d_store_prec) prec))
+      in
+      let* () =
+        no_test
+          ~reason:
+            (Printf.sprintf "compute precision %s is not vector-capable here" (Ops.prec_string prec))
+          (not (B.vector_prec_ok prec))
+      in
+      let* () =
+        no_test ~reason:"mixed operand compute precisions"
+          (not
+             (Ops.equal_prec (comp_prec a_store_prec) prec
+             && Ops.equal_prec (comp_prec b_store_prec) prec))
+      in
+      (* The fallback carries the arithmetic form (see above). *)
+      let rec innermost_set (llc : Low_level.t) =
+        match llc with
+        | Low_level.For_loop { body; _ } | If { body; _ } -> innermost_set body
+        | Seq (x, y) -> ( match innermost_set x with Some _ as r -> r | None -> innermost_set y)
+        | Set { tn; llsc; _ } -> Some (tn, llsc)
+        | _ -> None
+      in
+      (* [fused]: the update is an [FMA] (the tile's [vec_acc_fma]); otherwise a plain add of a
+         product, rendered unfused ([vec_acc_muladd]) -- only under a contraction-off compile, where
+         the fallback arrives plain ([unfused] above), and only at f32/f64: a narrow compute
+         precision's scalar spelling is not the vector operators' rounding sequence, so it declines
+         to the fallback, which is then the serial loop's own form. *)
+      let self_update tn sc =
+        match sc with Low_level.Get (tn2, _) -> Tn.equal tn d_tn && Tn.equal tn2 d_tn | _ -> false
+      in
+      let plain_self_update tn (llsc : Low_level.scalar_t) =
+        match llsc with
+        | Binop (Ops.Add, (acc, _), (Binop (Ops.Mul, _, _), _))
+        | Binop (Ops.Add, (Binop (Ops.Mul, _, _), _), (acc, _)) ->
+            self_update tn acc
+        | _ -> false
+      in
+      let* fused =
+        match innermost_set fallback with
+        | Some (tn, Low_level.Ternop (Ops.FMA, _, _, (acc, _))) when self_update tn acc -> Some true
+        | Some (tn, llsc) when unfused && plain_self_update tn llsc -> (
+            match prec with
+            | Ops.Single_prec _ | Ops.Double_prec _ -> Some false
+            | _ ->
+                (declinef ctx)
+                  "Tile_mma register tiling declined (unfused accumulation at a narrow compute \
+                   precision): %s"
+                  (describe ());
+                None)
+        | _ ->
+            (declinef ctx) "Tile_mma register tiling declined (%s): %s"
+              "accumulation is not in fused (FMA) form" (describe ());
+            None
+      in
+      (* The C-tile geometry (gh-ocannl-619): [rm] rows of [rn] vectors of [lanes]. A schedule that
+         carries one ([tile]) is honoured exactly or declined — never silently replaced, so a
+         candidate the tuner times under a geometry label ran that geometry or the scalar fallback
+         (the census says which). Without one, the renderer's own ranking model picks,
+         {!Register_tile.default}: ranked against the ACTUAL [n] over the ladder of widths the file
+         renders (gh-ocannl-575, gh-ocannl-621), by operand reuse alone now that the columns [bw =
+         rn * lanes] does not cover are a narrower vector tile rather than scalar code
+         (gh-ocannl-620); the register-pressure cap stays keyed on the MACHINE's register file
+         ([vector_file.registers], gh-ocannl-1285), since stepping down does not shrink it. The
+         model and the fit rules a request must pass live in [Register_tile], where the sketch
+         seeding consults the same functions to propose the alternatives it times. *)
+      let elt_bytes = Ops.prec_in_bytes prec in
+      let file = B.vector_file in
+      let* { Register_tile.rm; rn; lanes } =
+        match tile with
+        | Some t -> (
+            match Register_tile.check ~file ~elt_bytes ~m ~n t with
+            | Ok () -> Some t
+            | Error why ->
+                (declinef ctx) "Tile_mma register tiling declined (requested geometry %s: %s): %s"
+                  (Register_tile.to_string t) why (describe ());
+                None)
+        | None -> (
+            match Register_tile.default ~file ~elt_bytes ~m ~n with
+            | Some t -> Some t
+            | None when Register_tile.rn_cap ~vector_registers:file.registers < 1 ->
+                (declinef ctx)
+                  "Tile_mma register tiling declined (a %d-register vector file holds no register \
+                   tile): %s"
+                  file.registers (describe ());
+                None
+            | None ->
+                (declinef ctx)
+                  "Tile_mma register tiling declined (n = %d below the vector width (lanes = %d)): \
+                   %s"
+                  n
+                  (file.bytes / max 1 elt_bytes)
+                  (describe ());
+                None)
+      in
+      let { Register_tile.m_full; n_full; tail_widths } =
+        Register_tile.coverage ~m ~n { Register_tile.rm; rn; lanes }
+      in
+      let bw = rn * lanes in
+      let m_tail = m - m_full and n_tail = n - n_full in
+      let vtyp, typedef_doc = vec_ext_typ ~prec ~lanes in
+      let ctyp = B.typ_of_prec prec in
+      let it = B.loop_index_type in
+      let _, (d_ptr, ldd, _, _) = operand ldd d in
+      let _, (a_ptr, lda, _, _) = operand lda a in
+      let _, (b_ptr, ldb, _, _) = operand ldb b in
+      (* The A element at (row expression, k expression), honoring [ta]'s storage order: as stored,
+         and through the scalar memory-boundary conversion (empty when storage = compute), the same
+         [convert_precision] spelling the scalar fallback renders. *)
+      let a_raw ~row ~l =
+        if ta then Printf.sprintf "tmma_a__[%s * %d + %s]" l lda row
+        else Printf.sprintf "tmma_a__[%s * %d + %s]" row lda l
+      in
+      let row_expr ~i r = Printf.sprintf "(%s + %d)" i r in
+      let a_elt ~row ~l =
+        let pre, post = B.convert_precision ~from:a_store_prec ~to_:prec in
+        pre ^ a_raw ~row ~l ^ post
+      in
+      (* Vector memory-boundary bridges: identity memcpys when storage = compute, the gh-ocannl-517
+         widen/narrow conversions otherwise. *)
+      let extra_typedefs = Hashtbl.create (module String) in
+      let need_typedef name doc = Hashtbl.set extra_typedefs ~key:name ~data:doc in
+      (* Where the A column widens a group of [lanes] rows at once ({!vec_widen_rows_macros}), the
+         group's pack call, emitted before its first row, and each row's scalar binding. Rows past
+         the pass's last one are padded with a zero element, which no row reads. *)
+      let a_rows =
+        Option.map (vec_widen_rows_macros ~store_prec:a_store_prec ~prec ~lanes)
+          ~f:(fun (pack, row) ->
+            let pack_types =
+              match a_store_prec with
+              | Ops.Bfloat16_prec _ ->
+                  let u16, u32 = bf16_bit_typedefs ~lanes ~need_typedef in
+                  [ u16; u32; vtyp ]
+              | _ -> [ vtyp ]
+            in
+            let packed r = Printf.sprintf "tmma_ap_%d__" (r / lanes) in
+            let pack_call ~i ~rows r =
+              if r % lanes <> 0 then []
+              else
+                [
+                  string
+                    (Printf.sprintf "%s(%s);" pack
+                       (String.concat ~sep:", "
+                          ((pack_types @ [ packed r ])
+                          @ List.init lanes ~f:(fun l ->
+                              if r + l < rows then a_raw ~row:(row_expr ~i (r + l)) ~l:"tmma_l__"
+                              else "0"))));
+                ]
+            in
+            let binding ~i r =
+              Printf.sprintf "%s(%s, %d, %s)" row (packed r) (r % lanes)
+                (a_elt ~row:(row_expr ~i r) ~l:"tmma_l__")
+            in
+            (pack_call, binding))
+      in
+      let d_load, d_store = vec_bridge ~store_prec:d_store_prec ~prec ~lanes ~vtyp ~need_typedef in
+      let b_load, _ = vec_bridge ~store_prec:b_store_prec ~prec ~lanes ~vtyp ~need_typedef in
+      let stmts = separate hardline in
+      (* The column groups of one tile pass: (offset from the pass's first column, valid lanes). A
+         full pass is [rn] whole vectors; the column tail (gh-ocannl-620) is the leftover columns as
+         whole vectors and, last, a PARTIAL one whose lanes past its width read as zero and are not
+         stored -- nothing past the extent is touched, and each column's k-chain is the same fused
+         serial chain either way. *)
+      let full_cols = List.init rn ~f:(fun c -> (c * lanes, lanes)) in
+      let tail_cols = List.mapi tail_widths ~f:(fun c width -> (c * lanes, width)) in
+      (* One C-tile pass: [rows] rows from the row expression [i], the column groups [cols] from the
+         column expression [j] -- the accumulator grid loaded from [d] at entry, the fused k-loop,
+         the stores at exit. The row band and the column tail are this same emitter at a smaller
+         grid, so every edge is a register tile too, never scalar code. *)
+      let pass ~rows ~i ~cols ~j =
+        let grid = vec_acc_grid ~prefix:"tmma_c" ~rows ~cols:(List.length cols) in
+        let d_mem r off =
+          string (Printf.sprintf "tmma_d__[(%s + %d) * %d + %s + %d]" i r ldd j off)
+        in
+        let per_cell f =
+          List.concat (List.init rows ~f:(fun r -> List.mapi cols ~f:(fun c col -> f r c col)))
+        in
+        let k_body =
+          List.mapi cols ~f:(fun c (off, width) ->
+              b_load ~width ~dst:(Printf.sprintf "tmma_b_%d__" c)
+                ~mem:(string (Printf.sprintf "tmma_b__[tmma_l__ * %d + %s + %d]" ldb j off)))
+          @ List.concat
+              (List.init rows ~f:(fun r ->
+                   let pack, a_scalar =
+                     match a_rows with
+                     | Some (pack_call, binding) -> (pack_call ~i ~rows r, binding ~i r)
+                     | None -> ([], a_elt ~row:(row_expr ~i r) ~l:"tmma_l__")
+                   in
+                   (* Each row after the first starts behind a scheduling fence, so that aarch64 gcc
+                      13 loads its A element where its FMAs use it ([OCANNL_TILE_FENCE] in
+                      {!Builtins_cc}, gh-ocannl-1158). *)
+                   (if r > 0 then [ string "OCANNL_TILE_FENCE();" ] else [])
+                   @ pack
+                   @ (string (Printf.sprintf "%s tmma_as_%d__ = %s;" ctyp r a_scalar)
+                     ^^ hardline
+                     ^^ string (Printf.sprintf "%s tmma_a_%d__ = " vtyp r)
+                     ^^ vec_splat ~vtyp ~lanes (Printf.sprintf "tmma_as_%d__" r)
+                     ^^ semi)
+                     :: List.mapi cols ~f:(fun c _ ->
+                         (if fused then vec_acc_fma else vec_acc_muladd)
+                           ~prec ~lanes
+                           ~dst:grid.(r).(c)
+                           ~a:(Printf.sprintf "tmma_a_%d__" r) ~b:(Printf.sprintf "tmma_b_%d__" c))))
+        in
+        stmts
+          (per_cell (fun r c (off, width) -> d_load ~width ~dst:grid.(r).(c) ~mem:(d_mem r off)))
+        ^^ hardline
+        ^^ string (Printf.sprintf "for (%stmma_l__ = 0; tmma_l__ < %d; ++tmma_l__) {" it k)
+        ^^ nest 2 (hardline ^^ stmts k_body)
+        ^^ hardline ^^ string "}" ^^ hardline
+        ^^ stmts
+             (per_cell (fun r c (off, width) ->
+                  (* A narrowing store holds temporaries of its own (bf16's rounding is integer
+                     arithmetic), and aarch64 gcc 13 interleaves the grid's narrowings until
+                     accumulators spill: fence each after the first (gh-ocannl-1158). An identity
+                     store is one memcpy and stays unfenced, so gcc still pairs those into [stp]. *)
+                  let fence =
+                    if (r > 0 || c > 0) && not (Ops.equal_prec d_store_prec prec) then
+                      string "OCANNL_TILE_FENCE();" ^^ hardline
+                    else empty
+                  in
+                  fence ^^ d_store ~width ~src:grid.(r).(c) ~mem:(d_mem r off)))
+      in
+      (* A band of [rows] rows: the full-width passes, then the column tail from [n_full]. *)
+      let band ~rows ~i =
+        (string
+           (Printf.sprintf "for (%stmma_j__ = 0; tmma_j__ + %d <= %d; tmma_j__ += %d) " it bw n bw)
+        ^^ brace_block (pass ~rows ~i ~cols:full_cols ~j:"tmma_j__"))
+        ::
+        (if n_tail = 0 then []
+         else [ brace_block (pass ~rows ~i ~cols:tail_cols ~j:(Int.to_string n_full)) ])
+      in
+      (* The full-height bands, then the row band from [m_full]. *)
+      let bands =
+        (string
+           (Printf.sprintf "for (%stmma_i__ = 0; tmma_i__ + %d <= %d; tmma_i__ += %d) " it rm m rm)
+        ^^ brace_block (stmts (band ~rows:rm ~i:"tmma_i__")))
+        ::
+        (if m_tail = 0 then []
+         else [ brace_block (stmts (band ~rows:m_tail ~i:(Int.to_string m_full))) ])
+      in
+      let body =
+        (typedef_doc :: registered_typedefs extra_typedefs)
+        @ [
+            (* Operand pointers keep their storage element type -- the bridges and the scalar
+               conversions cross to the compute precision at each access. *)
+            string (Printf.sprintf "%s *tmma_d__ = " (B.typ_of_prec d_store_prec)) ^^ d_ptr ^^ semi;
+            string (Printf.sprintf "const %s *tmma_a__ = " (B.typ_of_prec a_store_prec))
+            ^^ a_ptr ^^ semi;
+            string (Printf.sprintf "const %s *tmma_b__ = " (B.typ_of_prec b_store_prec))
+            ^^ b_ptr ^^ semi;
+          ]
+        @ bands
+      in
+      let narrow_note =
+        let note role sp =
+          if Ops.equal_prec sp prec then None
+          else Some (Printf.sprintf "%s:%s" role (Ops.prec_string sp))
+        in
+        match
+          List.filter_opt [ note "d" d_store_prec; note "a" a_store_prec; note "b" b_store_prec ]
+        with
+        | [] -> ""
+        | notes -> "; narrow storage bridged: " ^ String.concat ~sep:" " notes
+      in
+      let geometry_note =
+        (* Which decision produced this geometry, for the artifact readers (the schedule's or the
+           renderer's default); absent for the default so pre-gh-619 goldens stand. *)
+        if Option.is_some tile then "; geometry from the schedule" else ""
+      in
+      (* How the edges are covered, for the artifact readers and the tests that pin the absence of
+         scalar code; absent when the full passes cover the site, so the pre-gh-620 headers
+         stand. *)
+      let tail_note =
+        let vectors = List.length tail_widths in
+        (if n_tail = 0 then ""
+         else
+           Printf.sprintf "; column tail %d in %d vector%s" n_tail vectors
+             (if vectors = 1 then "" else "s"))
+        ^ if m_tail = 0 then "" else Printf.sprintf "; row tail %d" m_tail
+      in
+      note_vector_width ctx ~prec ~lanes;
+      Some
+        (string
+           (Printf.sprintf
+              "{ /* Tile_mma register tiling: %dx%d C-tile of %d-lane %s held across the k-loop \
+               (full blocks %dx%d of %dx%d%s)%s%s. */"
+              rm rn lanes ctyp m_full n_full m n tail_note narrow_note geometry_note)
+        ^^ nest 2 (hardline ^^ stmts body)
+        ^^ hardline ^^ string "}")
+    in
+    let fallback_or_tiled () =
+      match try_register_tile () with
+      | Some doc ->
+          record Mma_register_tiled;
+          record_mma_store ();
+          lane0_guarded doc
+      | None ->
+          (declinef ctx) "Tile_mma renders the lane-0 scalar fallback: %s" (describe ());
+          fallback_doc ()
+    in
+    match B.mma_syntax with
+    | _ when Utils.tile_mma_decline_forced () ->
+        (* gh-ocannl-1308: the test-only forced decline skips the register tiling and the intrinsics
+           alike. Inside a fragment scope [render_mma_fragment_scope] has already declined the
+           scope, so the fragment here is the local array. *)
+        (declinef ctx)
+          "Tile_mma decline forced (OCANNL_TOOL_TEST_FORCE_TILE_MMA_DECLINE): renders the lane-0 \
+           scalar fallback: %s"
+          (describe ());
+        fallback_doc ()
+    | None -> fallback_or_tiled ()
+    | Some _ when Utils.debug_log_from_routines () ->
+        (declinef ctx)
+          "Tile_mma intrinsics skipped (debug_log_from_routines: logged runs stay serial and \
+           deterministic): %s"
+          (describe ());
+        fallback_doc ()
+    | Some emit -> (
+        let d_prec, d_raw = operand ldd d in
+        let a_prec, a_raw = operand lda a in
+        let b_prec, b_raw = operand ldb b in
+        (* Layouts the intrinsic loads have no form for (the element-granularity swizzle; a
+           b128-swizzled tile not addressable from its origin) never reach the hook: the scalar
+           fallback reads elementwise through the swizzle-aware offsets and stays correct. A
+           [`Swizzled_b128] tile addressed from its origin DOES reach it — the arms that own
+           [ldmatrix] consume it, the others decline per call (gh-ocannl-481 item 3, D2). *)
+        match List.find_map [ d_raw; a_raw; b_raw ] ~f:operand_decline with
+        | Some reason ->
+            (declinef ctx) "Tile_mma intrinsics declined (%s): %s" reason (describe ());
+            fallback_or_tiled ()
+        | None -> (
+            let d_op = Option.value_exn ~here:[%here] (narrow_operand d_raw) in
+            let a_op = Option.value_exn ~here:[%here] (narrow_operand a_raw) in
+            let b_op = Option.value_exn ~here:[%here] (narrow_operand b_raw) in
+            (* Here — and only here — the a/b tile addresses are renderable, so this site both asks
+               the hook and applies the emission it returns. *)
+            let a_ptr_doc, a_src = (operand_ptr a_op, operand_source a_op) in
+            let b_ptr_doc, b_src = (operand_ptr b_op, operand_source b_op) in
+            match emit ~d_prec ~a_prec ~b_prec ~ta ~tb ~m ~n ~k ~d:d_op ~a:a_src ~b:b_src with
+            | Some emission ->
+                (* An input operand is never a fragment: only [d] is ever addressed as one. *)
+                let place ((_, space, layout) : mma_source) =
+                  match space with
+                  | (`Device | `Shared | `Thread) as space -> Some (space, layout)
+                  | `Fragment _ -> None
+                in
+                let scope =
+                  match d_op with
+                  | _, _, `Fragment _, _ -> Backend_intf.Mma_fragment_scope
+                  | _, _, (`Device | `Shared | `Thread), _ -> Backend_intf.Mma_per_statement
+                in
+                let uses_ldmatrix =
+                  match (place a_src, place b_src) with
+                  | Some a, Some b ->
+                      let a_ldm, b_ldm =
+                        B.mma_operand_loads ~a_prec ~b_prec ~d_prec ~scope ~ta ~tb ~a ~b
+                      in
+                      a_ldm || b_ldm
+                  | _ -> false
+                in
+                record (if uses_ldmatrix then Mma_intrinsics_ldmatrix else Mma_intrinsics);
+                record_mma_store ();
+                (if ctx.mma_census_enabled then
+                   let mma_accum_prec =
+                     match B.mma_arm ~a_prec ~b_prec ~d_prec ~scope with
+                     | Some arm -> arm.Backend_intf.arm_accumulator
+                     | None -> d_prec
+                   in
+                   ctx.mma_emitted_census :=
+                     {
+                       mma_a_prec = a_prec;
+                       mma_b_prec = b_prec;
+                       mma_d_prec = d_prec;
+                       mma_accum_prec;
+                       mma_tf32 = (Numerics.get ()).Numerics.tf32_matmuls;
+                     }
+                     :: !(ctx.mma_emitted_census));
+                ctx.emitted_mma_triples := (d_prec, a_prec, b_prec) :: !(ctx.emitted_mma_triples);
+                emission ~a_ptr:a_ptr_doc ~b_ptr:b_ptr_doc
+            | None ->
+                (declinef ctx) "Tile_mma intrinsics declined by the backend hook: %s" (describe ());
+                fallback_or_tiled ()))
+
   (* --- Shared analysis for the explicit-SIMD ([Vectorized]) and warp-shuffle ([Workgroup_reduce])
      renderings below. --- *)
 
@@ -8479,614 +9067,10 @@ module C_syntax (B : C_syntax_config) = struct
               "C_syntax.pp_ll: unexpected Workgroup_barrier on a backend without barrier_syntax \
                (Low_level.serialize_workgroup_barriers must eliminate every barrier before \
                rendering)")
-    | Tile_mma { d; a; b; ta; tb; m; n; k; ldd; lda; ldb; lane; tile; fallback } -> (
-        (* Cooperative tile-MMA (docs/design/tensorize-mma.md §4). Backends with an [mma_syntax]
-           hook emit the intrinsic sequence on every lane; everywhere else (including per-call
-           declines and logged runs, which must stay serial and deterministic) the scalar fallback
-           runs once per simdgroup, guarded on lane 0 — the lane loop still supplies the launch's
-           threads. *)
-        let d_tn = fst d in
-        (* The fallback's arithmetic form is the backend's compile to settle (gh-ocannl-1457):
-           fused, as a tile multiply-accumulate computes, unless the compile pins contraction off --
-           then the form the licence left, which the compiler cannot fuse behind the serial loop's
-           back either. *)
-        let unfused = B.compiler_contraction_off () in
-        let fallback =
-          if unfused then fallback else Low_level.fuse_tile_fallback ~d:d_tn fallback
-        in
-        let fragment_is_active =
-          match !(ctx.active_mma_accumulator) with
-          | Some (Active_fragment (fragment, _)) | Some (Active_target (fragment, _, _)) ->
-              Tn.equal d_tn fragment
-          | None -> false
-        in
-        let memory_target_tn () =
-          match !(ctx.active_mma_accumulator) with
-          | Some (Active_fragment (fragment, _)) when Tn.equal d_tn fragment -> None
-          | Some (Active_target (fragment, target, _)) when Tn.equal d_tn fragment -> Some target
-          | _ -> Some d_tn
-        in
-        let record_mma_store () =
-          if !(ctx.render_census_enabled) then
-            Option.iter (memory_target_tn ()) ~f:(fun dst ->
-                record_store_render ctx dst
-                  ~reads:(reads_of_uids [ dst.Tn.uid; (fst a).Tn.uid; (fst b).Tn.uid ])
-                  Store_mma)
-        in
-        if Set.mem ctx.current_simdgroup_fragments d_tn && not fragment_is_active then (
-          (* [Schedule.op_legality] refuses the moves that leave such a statement (gh-ocannl-1342,
-             [Schedule.fragment_scope_violations]); this is the backstop for IR that bypassed it. *)
-          ctx.unscoped_simdgroup_fragments := Set.add !(ctx.unscoped_simdgroup_fragments) d_tn;
-          (declinef ctx)
-            "marked simdgroup fragment %s rendered outside its recognized fragment scope; falling \
-             back from the intended persistent intrinsic path"
-            (Tn.debug_name d_tn [@message_only "a declinef message"]));
-        (* [ld] is the statement's recorded leading-dimension stride for this operand
-           ([Tile_mma.ldd]/[lda]/[ldb]) — the minor dim of the tnode's last axis in the plain case,
-           a larger stride when interior batch axes sit between the tile roles (gh-ocannl-528). *)
-        let operand ld (tn, idcs) =
-          let dims = Lazy.force tn.Tn.dims in
-          let prec = Lazy.force tn.Tn.storage_prec in
-          let ptr_doc, ld, space, layout =
-            match !(ctx.active_mma_accumulator) with
-            | Some (Active_fragment (fragment, name)) when Tn.equal tn fragment ->
-                (string name, ld, `Fragment name, `Plain)
-            | Some (Active_target (fragment, _, (ptr, target_ld, space, layout)))
-              when Tn.equal tn fragment ->
-                (ptr, target_ld, space, (layout :> [ mma_layout | `Decline of string ]))
-            | _ ->
-                let space : mma_space = ((thread_storage ctx) tn :> mma_space) in
-                ( parens
-                    (string (get_ident tn)
-                    ^^ string " + "
-                    (* A pipelined operand tile's pointer carries the read-side buffer rotation
-                       (gh-487) — the intrinsic loads then read the current iteration's copy. *)
-                    ^^ (pp_pipelined_rotation ctx) ~is_write:false tn
-                    ^^ pp_array_offset (idcs, dims)),
-                  ld,
-                  space,
-                  (operand_layout ctx) tn ~ld ~idcs ~dims )
-          in
-          (prec, (ptr_doc, ld, space, layout))
-        in
-        let lane0_guarded body_doc =
-          let guarded =
-            group (string "if (" ^^ pp_symbol lane ^^ string " == 0) " ^^ brace_block body_doc)
-          in
-          (* On backends that bind the lane loop in hardware, sibling statements (e.g. the zeroing
-             of [d]) execute lane-partitioned: bracket the single-lane fallback in barriers so lane
-             0 observes the other lanes' writes, and they its. Uniform by the barrier-strength
-             validation [Tile_mma] inherits. Serial renderers need no ordering. *)
-          match B.barrier_syntax with
-          | Some s -> string s ^^ hardline ^^ guarded ^^ hardline ^^ string s
-          | None -> guarded
-        in
-        let record rendering =
-          if ctx.mma_census_enabled then
-            ctx.mma_census := (ctx.current_kernel_name, rendering) :: !(ctx.mma_census)
-        in
-        (* Shape facts for the decline diagnostics: enough to identify the statement and check every
-           statically-checkable emission rule by eye. *)
-        let describe () =
-          let space_str = function
-            | `Shared -> "shared"
-            | `Device -> "device"
-            | `Thread -> "thread"
-            | `Fragment _ -> "fragment"
-          in
-          let layout_str = function
-            | `Plain -> ""
-            | `Swizzled_b128 -> ",swz128"
-            | `Decline reason -> ",unsupported layout: " ^ reason
-          in
-          let op_str role ld (tn, idcs) =
-            let prec, (_, ld, space, layout) = operand ld (tn, idcs) in
-            Printf.sprintf "%s=%s:%s[ld=%d,%s%s]" role (Tn.debug_name tn) (Ops.prec_string prec) ld
-              (space_str space) (layout_str layout)
-          in
-          Printf.sprintf "%dx%dx%d ta=%b tb=%b %s %s %s" m n k ta tb (op_str "d" ldd d)
-            (op_str "a" lda a) (op_str "b" ldb b)
-        in
-        let fallback_doc () =
-          record Mma_scalar_fallback;
-          lane0_guarded ((pp_ll ctx) ~in_loop:true fallback)
-        in
-        (* Register-tiled CPU rendering (gh-ocannl-469; tinyBLAS/llamafile's [mnpack] and the S4
-           micro-kernel shape): the C-tile lives in an RM×RN grid of vector-extension registers
-           across the ENTIRE k-loop — per k step: RN B-row vector loads, RM A-element splats, and
-           RM×RN fused-FMA updates — loaded from [d] at block entry (the statement's [+=] semantics)
-           and stored back at block exit. The geometry — RM rows, RN vector columns, the lane count
-           — is the schedule's to carry ([Tile_mma.tile], gh-ocannl-619) and otherwise the
-           renderer's [Register_tile.default]: RM = 4; RN up to 3 vector columns on 16-register
-           files (AVX2, SSE), 6 on 32-register files (NEON, AVX-512) — [Register_tile.rn_cap] over
-           the backend's [vector_file.registers], tinyBLAS's budget. The rows and columns the full
-           passes do not cover are narrower register tiles of the same form (gh-ocannl-620,
-           [Register_tile.coverage]): a band of [m mod RM] rows, and a column tail of the leftover
-           columns as whole vectors plus one PARTIAL vector — zeros past its width on load, only its
-           width stored — so no edge is ever scalar code. (A scalar column cost about a vector slot
-           per k step, which made the width a divisibility question and cost 3.6x at n = 512 on a
-           48-wide fp16 tile before this.)
-
-           Like the [Vectorized] renderings, the register geometry is keyed off the *compute*
-           precision (gh-ocannl-517/575): narrow-storage operands cross the memory boundary through
-           [vec_bridge] (vectors) and [convert_precision] (the A splats), and the C-tile accumulates
-           at [comp_prec] across the whole k-loop, narrowing once at the store — the same
-           once-per-cell narrowing as [try_vectorize_reduce]'s epilogue. Where storage and compute
-           precisions coincide (including pure-fp16 on native-arithmetic targets, where [comp_prec]
-           leaves [Half_prec] alone) the bridges are the identity memcpys, and for each output
-           element the k-chain runs in serial order with the same fused rounding, so the rendering
-           is BITWISE equal to the scalar fallback. A narrow-storage rendering instead rounds
-           strictly less often than the fallback's per-k-step narrowing (better, never bitwise on
-           inexact values — the gh-ocannl-545 accumulator precedent), so parity tests pick
-           narrow-exact inputs. A plain-add (non-FMA) fallback is rendered unfused only under a
-           compile that pins contraction off ([B.compiler_contraction_off], gh-ocannl-1457): there
-           the serial loop rounds twice by construction, and so does [vec_acc_muladd]. Under any
-           other compile [a * b + c] is only maybe-contracted, so the fallback arrives fused
-           ({!Low_level.fuse_tile_fallback} above, gh-ocannl-998) and the plain form is declined — a
-           vector twin could not promise the equality. Emitted under the same lane-0 guard as the
-           fallback ([`Vec_extensions] backends render the lane loop serially; GPU backends never
-           take this path). *)
-        let try_register_tile () : PPrint.document option =
-          (* [cond] names a rule violation: decline (with the per-rule diagnostic, gh-ocannl-479)
-             when it holds. *)
-          let no_test ~reason cond =
-            if cond then (
-              (declinef ctx) "Tile_mma register tiling declined (%s): %s" reason (describe ());
-              None)
-            else Some ()
-          in
-          let ( let* ) o f = Option.bind o ~f in
-          let* () =
-            no_test ~reason:"packed-struct vector style"
-              (match B.vector_style with `Vec_extensions -> false | `Packed_struct -> true)
-          in
-          let* () =
-            no_test
-              ~reason:(Printf.sprintf "vector_bytes = %d < 8" B.vector_file.bytes)
-              (B.vector_file.bytes < 8)
-          in
-          let* () =
-            no_test ~reason:"debug_log_from_routines (logged runs stay serial and deterministic)"
-              (Utils.debug_log_from_routines ())
-          in
-          (* A transposed B ([tb]: [b[j*ldb+l]]) would turn the per-k row vector loads into
-             stride-[ldb] gathers — decline it (the scalar fallback handles it; a packing [Stage]
-             with [tile_loops] in micro-kernel order normalizes the layout instead). A transposed A
-             ([ta]: [a[l*lda+i]]) costs nothing — the A feeds are scalar element loads (splats)
-             either way — so only the index arithmetic swaps. *)
-          let* () = no_test ~reason:"transposed B storage (tb)" tb in
-          (* The C-tile pointers stream rows at the raw leading-dimension stride; a swizzled
-             operand's elements are not where row-major arithmetic expects them. *)
-          let* () =
-            no_test ~reason:"swizzled operand layout"
-              (List.exists [ fst d; fst a; fst b ] ~f:(is_swizzled ctx))
-          in
-          (* The register-tiled pointers stream rows from the raw base at row-major arithmetic; a
-             pipelined operand's live copy rotates per k-block (gh-487). The scalar fallback and the
-             intrinsic arms handle it — their accesses carry the rotation term. *)
-          let* () =
-            no_test ~reason:"pipelined operand layout (rotating buffer copies)"
-              (List.exists [ fst d; fst a; fst b ] ~f:(is_pipelined ctx))
-          in
-          let d_tn = fst d in
-          let d_store_prec = Lazy.force d_tn.Tn.storage_prec in
-          let a_store_prec = Lazy.force (fst a).Tn.storage_prec in
-          let b_store_prec = Lazy.force (fst b).Tn.storage_prec in
-          let prec = comp_prec d_store_prec in
-          (* The C-tile holds the accumulator at [prec] for the whole k extent, so the rendering
-             honors the accumulator-width contract only where that IS the residency. Under
-             [Fp16_wide] with [narrow_compute_f32 = false], [acc_prec] resolves an f16 destination
-             to f32 while [comp_prec] leaves it at half — rendering the tile would accumulate
-             narrowly while every serial rendering holds f32, resurrecting the schedule-dependent
-             width gh-ocannl-680 removes (Codex P1 round 1 on staging PR #477). Decline: the serial
-             fallback then localizes at [acc_prec]. The seeding pre-filter asks the same question
-             through [Numerics.cpu_accum_prec], so such a candidate is never timed under a
-             tensorized label either. *)
-          let* () =
-            no_test
-              ~reason:
-                (Printf.sprintf "accumulator residency %s diverges from compute precision %s"
-                   (Ops.prec_string (acc_prec d_store_prec))
-                   (Ops.prec_string prec))
-              (not (Ops.equal_prec (acc_prec d_store_prec) prec))
-          in
-          let* () =
-            no_test
-              ~reason:
-                (Printf.sprintf "compute precision %s is not vector-capable here"
-                   (Ops.prec_string prec))
-              (not (B.vector_prec_ok prec))
-          in
-          let* () =
-            no_test ~reason:"mixed operand compute precisions"
-              (not
-                 (Ops.equal_prec (comp_prec a_store_prec) prec
-                 && Ops.equal_prec (comp_prec b_store_prec) prec))
-          in
-          (* The fallback carries the arithmetic form (see above). *)
-          let rec innermost_set (llc : Low_level.t) =
-            match llc with
-            | Low_level.For_loop { body; _ } | If { body; _ } -> innermost_set body
-            | Seq (x, y) -> (
-                match innermost_set x with Some _ as r -> r | None -> innermost_set y)
-            | Set { tn; llsc; _ } -> Some (tn, llsc)
-            | _ -> None
-          in
-          (* [fused]: the update is an [FMA] (the tile's [vec_acc_fma]); otherwise a plain add of a
-             product, rendered unfused ([vec_acc_muladd]) -- only under a contraction-off compile,
-             where the fallback arrives plain ([unfused] above), and only at f32/f64: a narrow
-             compute precision's scalar spelling is not the vector operators' rounding sequence, so
-             it declines to the fallback, which is then the serial loop's own form. *)
-          let self_update tn sc =
-            match sc with
-            | Low_level.Get (tn2, _) -> Tn.equal tn d_tn && Tn.equal tn2 d_tn
-            | _ -> false
-          in
-          let plain_self_update tn (llsc : Low_level.scalar_t) =
-            match llsc with
-            | Binop (Ops.Add, (acc, _), (Binop (Ops.Mul, _, _), _))
-            | Binop (Ops.Add, (Binop (Ops.Mul, _, _), _), (acc, _)) ->
-                self_update tn acc
-            | _ -> false
-          in
-          let* fused =
-            match innermost_set fallback with
-            | Some (tn, Low_level.Ternop (Ops.FMA, _, _, (acc, _))) when self_update tn acc ->
-                Some true
-            | Some (tn, llsc) when unfused && plain_self_update tn llsc -> (
-                match prec with
-                | Ops.Single_prec _ | Ops.Double_prec _ -> Some false
-                | _ ->
-                    (declinef ctx)
-                      "Tile_mma register tiling declined (unfused accumulation at a narrow compute \
-                       precision): %s"
-                      (describe ());
-                    None)
-            | _ ->
-                (declinef ctx) "Tile_mma register tiling declined (%s): %s"
-                  "accumulation is not in fused (FMA) form" (describe ());
-                None
-          in
-          (* The C-tile geometry (gh-ocannl-619): [rm] rows of [rn] vectors of [lanes]. A schedule
-             that carries one ([tile]) is honoured exactly or declined — never silently replaced, so
-             a candidate the tuner times under a geometry label ran that geometry or the scalar
-             fallback (the census says which). Without one, the renderer's own ranking model picks,
-             {!Register_tile.default}: ranked against the ACTUAL [n] over the ladder of widths the
-             file renders (gh-ocannl-575, gh-ocannl-621), by operand reuse alone now that the
-             columns [bw = rn * lanes] does not cover are a narrower vector tile rather than scalar
-             code (gh-ocannl-620); the register-pressure cap stays keyed on the MACHINE's register
-             file ([vector_file.registers], gh-ocannl-1285), since stepping down does not shrink it.
-             The model and the fit rules a request must pass live in [Register_tile], where the
-             sketch seeding consults the same functions to propose the alternatives it times. *)
-          let elt_bytes = Ops.prec_in_bytes prec in
-          let file = B.vector_file in
-          let* { Register_tile.rm; rn; lanes } =
-            match tile with
-            | Some t -> (
-                match Register_tile.check ~file ~elt_bytes ~m ~n t with
-                | Ok () -> Some t
-                | Error why ->
-                    (declinef ctx)
-                      "Tile_mma register tiling declined (requested geometry %s: %s): %s"
-                      (Register_tile.to_string t) why (describe ());
-                    None)
-            | None -> (
-                match Register_tile.default ~file ~elt_bytes ~m ~n with
-                | Some t -> Some t
-                | None when Register_tile.rn_cap ~vector_registers:file.registers < 1 ->
-                    (declinef ctx)
-                      "Tile_mma register tiling declined (a %d-register vector file holds no \
-                       register tile): %s"
-                      file.registers (describe ());
-                    None
-                | None ->
-                    (declinef ctx)
-                      "Tile_mma register tiling declined (n = %d below the vector width (lanes = \
-                       %d)): %s"
-                      n
-                      (file.bytes / max 1 elt_bytes)
-                      (describe ());
-                    None)
-          in
-          let { Register_tile.m_full; n_full; tail_widths } =
-            Register_tile.coverage ~m ~n { Register_tile.rm; rn; lanes }
-          in
-          let bw = rn * lanes in
-          let m_tail = m - m_full and n_tail = n - n_full in
-          let vtyp, typedef_doc = vec_ext_typ ~prec ~lanes in
-          let ctyp = B.typ_of_prec prec in
-          let it = B.loop_index_type in
-          let _, (d_ptr, ldd, _, _) = operand ldd d in
-          let _, (a_ptr, lda, _, _) = operand lda a in
-          let _, (b_ptr, ldb, _, _) = operand ldb b in
-          (* The A element at (row expression, k expression), honoring [ta]'s storage order: as
-             stored, and through the scalar memory-boundary conversion (empty when storage =
-             compute), the same [convert_precision] spelling the scalar fallback renders. *)
-          let a_raw ~row ~l =
-            if ta then Printf.sprintf "tmma_a__[%s * %d + %s]" l lda row
-            else Printf.sprintf "tmma_a__[%s * %d + %s]" row lda l
-          in
-          let row_expr ~i r = Printf.sprintf "(%s + %d)" i r in
-          let a_elt ~row ~l =
-            let pre, post = B.convert_precision ~from:a_store_prec ~to_:prec in
-            pre ^ a_raw ~row ~l ^ post
-          in
-          (* Vector memory-boundary bridges: identity memcpys when storage = compute, the
-             gh-ocannl-517 widen/narrow conversions otherwise. *)
-          let extra_typedefs = Hashtbl.create (module String) in
-          let need_typedef name doc = Hashtbl.set extra_typedefs ~key:name ~data:doc in
-          (* Where the A column widens a group of [lanes] rows at once ({!vec_widen_rows_macros}),
-             the group's pack call, emitted before its first row, and each row's scalar binding.
-             Rows past the pass's last one are padded with a zero element, which no row reads. *)
-          let a_rows =
-            Option.map (vec_widen_rows_macros ~store_prec:a_store_prec ~prec ~lanes)
-              ~f:(fun (pack, row) ->
-                let pack_types =
-                  match a_store_prec with
-                  | Ops.Bfloat16_prec _ ->
-                      let u16, u32 = bf16_bit_typedefs ~lanes ~need_typedef in
-                      [ u16; u32; vtyp ]
-                  | _ -> [ vtyp ]
-                in
-                let packed r = Printf.sprintf "tmma_ap_%d__" (r / lanes) in
-                let pack_call ~i ~rows r =
-                  if r % lanes <> 0 then []
-                  else
-                    [
-                      string
-                        (Printf.sprintf "%s(%s);" pack
-                           (String.concat ~sep:", "
-                              ((pack_types @ [ packed r ])
-                              @ List.init lanes ~f:(fun l ->
-                                  if r + l < rows then
-                                    a_raw ~row:(row_expr ~i (r + l)) ~l:"tmma_l__"
-                                  else "0"))));
-                    ]
-                in
-                let binding ~i r =
-                  Printf.sprintf "%s(%s, %d, %s)" row (packed r) (r % lanes)
-                    (a_elt ~row:(row_expr ~i r) ~l:"tmma_l__")
-                in
-                (pack_call, binding))
-          in
-          let d_load, d_store =
-            vec_bridge ~store_prec:d_store_prec ~prec ~lanes ~vtyp ~need_typedef
-          in
-          let b_load, _ = vec_bridge ~store_prec:b_store_prec ~prec ~lanes ~vtyp ~need_typedef in
-          let stmts = separate hardline in
-          (* The column groups of one tile pass: (offset from the pass's first column, valid lanes).
-             A full pass is [rn] whole vectors; the column tail (gh-ocannl-620) is the leftover
-             columns as whole vectors and, last, a PARTIAL one whose lanes past its width read as
-             zero and are not stored -- nothing past the extent is touched, and each column's
-             k-chain is the same fused serial chain either way. *)
-          let full_cols = List.init rn ~f:(fun c -> (c * lanes, lanes)) in
-          let tail_cols = List.mapi tail_widths ~f:(fun c width -> (c * lanes, width)) in
-          (* One C-tile pass: [rows] rows from the row expression [i], the column groups [cols] from
-             the column expression [j] -- the accumulator grid loaded from [d] at entry, the fused
-             k-loop, the stores at exit. The row band and the column tail are this same emitter at a
-             smaller grid, so every edge is a register tile too, never scalar code. *)
-          let pass ~rows ~i ~cols ~j =
-            let grid = vec_acc_grid ~prefix:"tmma_c" ~rows ~cols:(List.length cols) in
-            let d_mem r off =
-              string (Printf.sprintf "tmma_d__[(%s + %d) * %d + %s + %d]" i r ldd j off)
-            in
-            let per_cell f =
-              List.concat (List.init rows ~f:(fun r -> List.mapi cols ~f:(fun c col -> f r c col)))
-            in
-            let k_body =
-              List.mapi cols ~f:(fun c (off, width) ->
-                  b_load ~width ~dst:(Printf.sprintf "tmma_b_%d__" c)
-                    ~mem:(string (Printf.sprintf "tmma_b__[tmma_l__ * %d + %s + %d]" ldb j off)))
-              @ List.concat
-                  (List.init rows ~f:(fun r ->
-                       let pack, a_scalar =
-                         match a_rows with
-                         | Some (pack_call, binding) -> (pack_call ~i ~rows r, binding ~i r)
-                         | None -> ([], a_elt ~row:(row_expr ~i r) ~l:"tmma_l__")
-                       in
-                       (* Each row after the first starts behind a scheduling fence, so that aarch64
-                          gcc 13 loads its A element where its FMAs use it ([OCANNL_TILE_FENCE] in
-                          {!Builtins_cc}, gh-ocannl-1158). *)
-                       (if r > 0 then [ string "OCANNL_TILE_FENCE();" ] else [])
-                       @ pack
-                       @ (string (Printf.sprintf "%s tmma_as_%d__ = %s;" ctyp r a_scalar)
-                         ^^ hardline
-                         ^^ string (Printf.sprintf "%s tmma_a_%d__ = " vtyp r)
-                         ^^ vec_splat ~vtyp ~lanes (Printf.sprintf "tmma_as_%d__" r)
-                         ^^ semi)
-                         :: List.mapi cols ~f:(fun c _ ->
-                             (if fused then vec_acc_fma else vec_acc_muladd)
-                               ~prec ~lanes
-                               ~dst:grid.(r).(c)
-                               ~a:(Printf.sprintf "tmma_a_%d__" r)
-                               ~b:(Printf.sprintf "tmma_b_%d__" c))))
-            in
-            stmts
-              (per_cell (fun r c (off, width) -> d_load ~width ~dst:grid.(r).(c) ~mem:(d_mem r off)))
-            ^^ hardline
-            ^^ string (Printf.sprintf "for (%stmma_l__ = 0; tmma_l__ < %d; ++tmma_l__) {" it k)
-            ^^ nest 2 (hardline ^^ stmts k_body)
-            ^^ hardline ^^ string "}" ^^ hardline
-            ^^ stmts
-                 (per_cell (fun r c (off, width) ->
-                      (* A narrowing store holds temporaries of its own (bf16's rounding is integer
-                         arithmetic), and aarch64 gcc 13 interleaves the grid's narrowings until
-                         accumulators spill: fence each after the first (gh-ocannl-1158). An
-                         identity store is one memcpy and stays unfenced, so gcc still pairs those
-                         into [stp]. *)
-                      let fence =
-                        if (r > 0 || c > 0) && not (Ops.equal_prec d_store_prec prec) then
-                          string "OCANNL_TILE_FENCE();" ^^ hardline
-                        else empty
-                      in
-                      fence ^^ d_store ~width ~src:grid.(r).(c) ~mem:(d_mem r off)))
-          in
-          (* A band of [rows] rows: the full-width passes, then the column tail from [n_full]. *)
-          let band ~rows ~i =
-            (string
-               (Printf.sprintf "for (%stmma_j__ = 0; tmma_j__ + %d <= %d; tmma_j__ += %d) " it bw n
-                  bw)
-            ^^ brace_block (pass ~rows ~i ~cols:full_cols ~j:"tmma_j__"))
-            ::
-            (if n_tail = 0 then []
-             else [ brace_block (pass ~rows ~i ~cols:tail_cols ~j:(Int.to_string n_full)) ])
-          in
-          (* The full-height bands, then the row band from [m_full]. *)
-          let bands =
-            (string
-               (Printf.sprintf "for (%stmma_i__ = 0; tmma_i__ + %d <= %d; tmma_i__ += %d) " it rm m
-                  rm)
-            ^^ brace_block (stmts (band ~rows:rm ~i:"tmma_i__")))
-            ::
-            (if m_tail = 0 then []
-             else [ brace_block (stmts (band ~rows:m_tail ~i:(Int.to_string m_full))) ])
-          in
-          let body =
-            (typedef_doc :: registered_typedefs extra_typedefs)
-            @ [
-                (* Operand pointers keep their storage element type -- the bridges and the scalar
-                   conversions cross to the compute precision at each access. *)
-                string (Printf.sprintf "%s *tmma_d__ = " (B.typ_of_prec d_store_prec))
-                ^^ d_ptr ^^ semi;
-                string (Printf.sprintf "const %s *tmma_a__ = " (B.typ_of_prec a_store_prec))
-                ^^ a_ptr ^^ semi;
-                string (Printf.sprintf "const %s *tmma_b__ = " (B.typ_of_prec b_store_prec))
-                ^^ b_ptr ^^ semi;
-              ]
-            @ bands
-          in
-          let narrow_note =
-            let note role sp =
-              if Ops.equal_prec sp prec then None
-              else Some (Printf.sprintf "%s:%s" role (Ops.prec_string sp))
-            in
-            match
-              List.filter_opt
-                [ note "d" d_store_prec; note "a" a_store_prec; note "b" b_store_prec ]
-            with
-            | [] -> ""
-            | notes -> "; narrow storage bridged: " ^ String.concat ~sep:" " notes
-          in
-          let geometry_note =
-            (* Which decision produced this geometry, for the artifact readers (the schedule's or
-               the renderer's default); absent for the default so pre-gh-619 goldens stand. *)
-            if Option.is_some tile then "; geometry from the schedule" else ""
-          in
-          (* How the edges are covered, for the artifact readers and the tests that pin the absence
-             of scalar code; absent when the full passes cover the site, so the pre-gh-620 headers
-             stand. *)
-          let tail_note =
-            let vectors = List.length tail_widths in
-            (if n_tail = 0 then ""
-             else
-               Printf.sprintf "; column tail %d in %d vector%s" n_tail vectors
-                 (if vectors = 1 then "" else "s"))
-            ^ if m_tail = 0 then "" else Printf.sprintf "; row tail %d" m_tail
-          in
-          note_vector_width ctx ~prec ~lanes;
-          Some
-            (string
-               (Printf.sprintf
-                  "{ /* Tile_mma register tiling: %dx%d C-tile of %d-lane %s held across the \
-                   k-loop (full blocks %dx%d of %dx%d%s)%s%s. */"
-                  rm rn lanes ctyp m_full n_full m n tail_note narrow_note geometry_note)
-            ^^ nest 2 (hardline ^^ stmts body)
-            ^^ hardline ^^ string "}")
-        in
-        let fallback_or_tiled () =
-          match try_register_tile () with
-          | Some doc ->
-              record Mma_register_tiled;
-              record_mma_store ();
-              lane0_guarded doc
-          | None ->
-              (declinef ctx) "Tile_mma renders the lane-0 scalar fallback: %s" (describe ());
-              fallback_doc ()
-        in
-        match B.mma_syntax with
-        | _ when Utils.tile_mma_decline_forced () ->
-            (* gh-ocannl-1308: the test-only forced decline skips the register tiling and the
-               intrinsics alike. Inside a fragment scope [render_mma_fragment_scope] has already
-               declined the scope, so the fragment here is the local array. *)
-            (declinef ctx)
-              "Tile_mma decline forced (OCANNL_TOOL_TEST_FORCE_TILE_MMA_DECLINE): renders the \
-               lane-0 scalar fallback: %s"
-              (describe ());
-            fallback_doc ()
-        | None -> fallback_or_tiled ()
-        | Some _ when Utils.debug_log_from_routines () ->
-            (declinef ctx)
-              "Tile_mma intrinsics skipped (debug_log_from_routines: logged runs stay serial and \
-               deterministic): %s"
-              (describe ());
-            fallback_doc ()
-        | Some emit -> (
-            let d_prec, d_raw = operand ldd d in
-            let a_prec, a_raw = operand lda a in
-            let b_prec, b_raw = operand ldb b in
-            (* Layouts the intrinsic loads have no form for (the element-granularity swizzle; a
-               b128-swizzled tile not addressable from its origin) never reach the hook: the scalar
-               fallback reads elementwise through the swizzle-aware offsets and stays correct. A
-               [`Swizzled_b128] tile addressed from its origin DOES reach it — the arms that own
-               [ldmatrix] consume it, the others decline per call (gh-ocannl-481 item 3, D2). *)
-            match List.find_map [ d_raw; a_raw; b_raw ] ~f:operand_decline with
-            | Some reason ->
-                (declinef ctx) "Tile_mma intrinsics declined (%s): %s" reason (describe ());
-                fallback_or_tiled ()
-            | None -> (
-                let d_op = Option.value_exn ~here:[%here] (narrow_operand d_raw) in
-                let a_op = Option.value_exn ~here:[%here] (narrow_operand a_raw) in
-                let b_op = Option.value_exn ~here:[%here] (narrow_operand b_raw) in
-                (* Here — and only here — the a/b tile addresses are renderable, so this site both
-                   asks the hook and applies the emission it returns. *)
-                let a_ptr_doc, a_src = (operand_ptr a_op, operand_source a_op) in
-                let b_ptr_doc, b_src = (operand_ptr b_op, operand_source b_op) in
-                match emit ~d_prec ~a_prec ~b_prec ~ta ~tb ~m ~n ~k ~d:d_op ~a:a_src ~b:b_src with
-                | Some emission ->
-                    (* An input operand is never a fragment: only [d] is ever addressed as one. *)
-                    let place ((_, space, layout) : mma_source) =
-                      match space with
-                      | (`Device | `Shared | `Thread) as space -> Some (space, layout)
-                      | `Fragment _ -> None
-                    in
-                    let scope =
-                      match d_op with
-                      | _, _, `Fragment _, _ -> Backend_intf.Mma_fragment_scope
-                      | _, _, (`Device | `Shared | `Thread), _ -> Backend_intf.Mma_per_statement
-                    in
-                    let uses_ldmatrix =
-                      match (place a_src, place b_src) with
-                      | Some a, Some b ->
-                          let a_ldm, b_ldm =
-                            B.mma_operand_loads ~a_prec ~b_prec ~d_prec ~scope ~ta ~tb ~a ~b
-                          in
-                          a_ldm || b_ldm
-                      | _ -> false
-                    in
-                    record (if uses_ldmatrix then Mma_intrinsics_ldmatrix else Mma_intrinsics);
-                    record_mma_store ();
-                    (if ctx.mma_census_enabled then
-                       let mma_accum_prec =
-                         match B.mma_arm ~a_prec ~b_prec ~d_prec ~scope with
-                         | Some arm -> arm.Backend_intf.arm_accumulator
-                         | None -> d_prec
-                       in
-                       ctx.mma_emitted_census :=
-                         {
-                           mma_a_prec = a_prec;
-                           mma_b_prec = b_prec;
-                           mma_d_prec = d_prec;
-                           mma_accum_prec;
-                           mma_tf32 = (Numerics.get ()).Numerics.tf32_matmuls;
-                         }
-                         :: !(ctx.mma_emitted_census));
-                    ctx.emitted_mma_triples :=
-                      (d_prec, a_prec, b_prec) :: !(ctx.emitted_mma_triples);
-                    emission ~a_ptr:a_ptr_doc ~b_ptr:b_ptr_doc
-                | None ->
-                    (declinef ctx) "Tile_mma intrinsics declined by the backend hook: %s"
-                      (describe ());
-                    fallback_or_tiled ())))
+    | Tile_mma { d; a; b; ta; tb; m; n; k; ldd; lda; ldb; lane; tile; fallback } ->
+        render_tile_mma ctx
+          ~render_fallback:(fun body -> (pp_ll ctx) ~in_loop:true body)
+          ~d ~a ~b ~ta ~tb ~m ~n ~k ~ldd ~lda ~ldb ~lane ~tile ~fallback
     | If { cond = c, cprec; body } ->
         (* Guarded statement (axis-types proposal §2): [body] executes iff [cond] is nonzero -- C's
            [if] tests exactly that. A guard controlling a recognized scope-local accumulation or a
