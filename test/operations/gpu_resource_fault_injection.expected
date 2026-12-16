@@ -20,4 +20,4 @@ gpu graph capture: RELAXED capture survives GC finalizers firing mid-capture: tr
 gpu graph capture: replay OOM drops and destroys exec once, falls back plainly, and recaptures: true
 gpu graph invalidation: merge-pool growth destroys old cached graph once and recapture works: true
 gpu teardown: partial Graph_exec_before_destroy still destroys remaining execs with no double-destroy and exact ownership counts: true
-gpu graph capture: a Break at the first sampled allocation of a failed capture's teardown escapes: true
+gpu graph capture: a Break at each sampled allocation of a failed capture's teardown escapes: true
