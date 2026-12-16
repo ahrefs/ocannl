@@ -1530,35 +1530,32 @@ fi
 if harness_leg '14: full mode names its arm fitted only when a calibration cell fitted a constant'; then
   full_mode=(COMPARE_AUTO_GATE=0 TIME_REPEATS=1 SITES=wgrad:1,32,32,32)
   full_site=rank_wgrad_1x32x32x32
+  full_arm_is() { # RUN EXPECTED_ARM
+    local run=$1 arm=$2 other=shipped
+    if [[ $arm == shipped ]]; then other=fitted; fi
+    [[ $got == 1 ]] && ! grep -qF 'stopping' "$TMP/runs/$run/stdout" &&
+      [[ -s "$TMP/runs/$run/out/${full_site}_${arm}.err" ]] &&
+      ! compgen -G "$TMP/runs/$run/out/rank_*_${other}.*" >/dev/null &&
+      grep -q "^${arm}:" "$TMP/runs/$run/out/${full_site}_agreement.txt" &&
+      ! grep -q "^${other}:" "$TMP/runs/$run/out/${full_site}_agreement.txt"
+  }
   full_all_fail_shipped() { # SUBJECT RUN
     drive "$1" "$2" "${full_mode[@]}" STUB_CRASH=bandwidth,calibrate,issue FILL_CHAINS=4 &&
-      [[ $got == 1 ]] && ! grep -qF 'stopping' "$TMP/runs/$2/stdout" &&
-      [[ -s "$TMP/runs/$2/out/${full_site}_shipped.err" ]] &&
+      full_arm_is "$2" shipped &&
       grep -qF '"key":"model_fill_chains","value":"4"' "$TMP/runs/$2/out/${full_site}_shipped.err" &&
       ! grep -qF '"key":"model_dram_bandwidth"' "$TMP/runs/$2/out/${full_site}_shipped.err" &&
       ! grep -qF '"key":"model_cache_capacity"' "$TMP/runs/$2/out/${full_site}_shipped.err" &&
-      ! grep -qF '"key":"model_fill_threads"' "$TMP/runs/$2/out/${full_site}_shipped.err" &&
-      ! compgen -G "$TMP/runs/$2/out/rank_*_fitted.*" >/dev/null &&
-      grep -q '^shipped:' "$TMP/runs/$2/out/${full_site}_agreement.txt" &&
-      ! grep -q '^fitted:' "$TMP/runs/$2/out/${full_site}_agreement.txt"
+      ! grep -qF '"key":"model_fill_threads"' "$TMP/runs/$2/out/${full_site}_shipped.err"
   }
   full_one_fit_fitted() { # SUBJECT RUN
     drive "$1" "$2" "${full_mode[@]}" STUB_CRASH=calibrate,issue &&
-      [[ $got == 1 ]] && ! grep -qF 'stopping' "$TMP/runs/$2/stdout" &&
-      [[ -s "$TMP/runs/$2/out/${full_site}_fitted.err" ]] &&
-      grep -qF '"key":"model_dram_bandwidth","value":"1.000000e+11"' "$TMP/runs/$2/out/${full_site}_fitted.err" &&
-      ! compgen -G "$TMP/runs/$2/out/rank_*_shipped.*" >/dev/null &&
-      grep -q '^fitted:' "$TMP/runs/$2/out/${full_site}_agreement.txt" &&
-      ! grep -q '^shipped:' "$TMP/runs/$2/out/${full_site}_agreement.txt"
+      full_arm_is "$2" fitted &&
+      grep -qF '"key":"model_dram_bandwidth","value":"1.000000e+11"' "$TMP/runs/$2/out/${full_site}_fitted.err"
   }
   full_no_dram_fitted() { # SUBJECT RUN
     drive "$1" "$2" "${full_mode[@]}" STUB_CRASH=bandwidth,issue STUB_CALIBRATE=no-dram &&
-      [[ $got == 1 ]] && ! grep -qF 'stopping' "$TMP/runs/$2/stdout" &&
-      [[ -s "$TMP/runs/$2/out/${full_site}_fitted.err" ]] &&
-      grep -qF '"key":"model_cache_capacity","value":"none"' "$TMP/runs/$2/out/${full_site}_fitted.err" &&
-      ! compgen -G "$TMP/runs/$2/out/rank_*_shipped.*" >/dev/null &&
-      grep -q '^fitted:' "$TMP/runs/$2/out/${full_site}_agreement.txt" &&
-      ! grep -q '^shipped:' "$TMP/runs/$2/out/${full_site}_agreement.txt"
+      full_arm_is "$2" fitted &&
+      grep -qF '"key":"model_cache_capacity","value":"none"' "$TMP/runs/$2/out/${full_site}_fitted.err"
   }
   check 'full mode names its arm shipped when every calibration cell fails, even with caller-stated FILL_CHAINS' \
     full_all_fail_shipped "$SRC" full-all-fail

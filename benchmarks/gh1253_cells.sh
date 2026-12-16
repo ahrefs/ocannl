@@ -58,9 +58,9 @@
 # edge with FILL_CANDIDATES, or set ADMIT_UPPER_EDGE_FILL=1 to pass the capped fit on
 # (--admit-upper-edge). Both are refused in a mode that runs no issue cell.
 # A calibration cell whose tool rejects the arguments this driver passed (exit 64, EX_USAGE) stops
-# the driver: no requested fit exists. A crash (an uncaught exception's 2) is counted failed instead,
-# the later cells running under the shipped constants (and when no calibration cell added a flag,
-# the ranking arm is named `shipped` rather than `fitted`).
+# the driver: no requested fit exists. A crash (an uncaught exception's 2) is counted failed instead:
+# it contributes no flags while preserving other calibration cells' fits (the ranking arm is named
+# as above).
 # CAPACITY_ONLY=1 (gh-ocannl-1687) runs the bandwidth and calibrate cells alone and stops: the
 # DRAM rate and the cache capacity, and nothing else. It is the only mode BACKEND cc takes: cc's
 # advisory model_cache_capacity is that cell's fit, on the plain default pipeline, whose Grid
@@ -413,8 +413,8 @@ fi
 
 # A calibration tool's usage refusal (64, EX_USAGE): arguments this driver passed (a FILL_CANDIDATES
 # count past the tool's integers, say) were rejected, so no requested fit exists to rank by. Any
-# other failure -- an uncaught exception's 2 included -- leaves the later cells under the shipped
-# constants, counted failed, as every calibration cell does.
+# other failure -- an uncaught exception's 2 included -- contributes no flags while preserving other
+# calibration cells' fits, counted failed, as every calibration cell does.
 stop_on_usage() { # CELL
   if [[ $last_rc -eq 64 ]]; then
     echo "gh1253_cells: the $1 cell rejected its arguments (exit 64); stopping"
