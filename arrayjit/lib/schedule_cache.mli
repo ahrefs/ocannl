@@ -498,6 +498,11 @@ val regime_objective : regime -> string
 (** The normalized timing objective captured by [regime], without the CUDA/HIP queued key-version
     suffix: what {!entry} and {!placement_entry} record in [objective]. *)
 
+val equal_regime : regime -> regime -> bool
+(** Structural equality of two resolved regimes across all components (backend, numerics, codegen,
+    objective, worker-pool signature and key-spelled timing objective). Used to detect live
+    configuration or numerics drift between resolution and compilation/storage. *)
+
 val entry_matches_regime : regime -> digest:string -> entry -> bool
 (** Whether [entry]'s self-description ([source_digest], [backend], [numerics], [codegen],
     [objective]) matches [digest] and [regime]. Belt-and-braces beside the filename key, which

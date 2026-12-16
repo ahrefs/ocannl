@@ -16371,8 +16371,8 @@
  (libraries base ocannl stdio unix arrayjit.verdict test_utils arrayjit.ir))
 
 (test
- ; cc-vector-width: independent -- a tiny pointwise relu(a + b) seeds no vector sketch, and claims
- ; compare cache keys, entry self-descriptions and replay hits within one run.
+ ; cc-vector-width: independent -- claims compare cache replay/store decisions, keys, and entry
+ ; self-descriptions across regime flips, independent of cc vector width.
  (name schedule_cache_regime_agreement)
  (package neural_nets_lib)
  (deps
@@ -16384,6 +16384,7 @@
   ocannl
   stdio
   arrayjit.verdict
+  ll_test
   scripted_search
   test_utils
   arrayjit.autotune

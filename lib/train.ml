@@ -869,9 +869,15 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
         if must_propagate exn then Stdlib.Printexc.raise_with_backtrace exn backtrace
         else Error (exn, backtrace)
   in
+  (* Set once the placement store resolves its regime below; called before and after each compared
+     search so a callback between arms (or mid-arm drift, including A -> B -> A) prevents recording
+     a mixed-regime placement comparison (gh-ocannl-2875). *)
+  let placement_regime_drifted = ref false in
+  let check_placement_regime = ref (fun () -> ()) in
   let tune ?to_report ?(progress_note = "") ?abandon ~left arm ctx timing_ctx =
     let to_report = Option.value to_report ~default:report in
     let capture r =
+      !check_placement_regime ();
       last := Some r;
       observed := r :: !observed;
       Option.iter to_report ~f:(fun f ->
@@ -887,6 +893,7 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
                 (Report_callback_failed
                    (Exn.to_string exn, exn, Stdlib.Printexc.get_raw_backtrace ())))
     in
+    !check_placement_regime ();
     let call_budget = call_share ~left in
     logf "arm %s search:%s" arm
       (Option.value_map call_budget ~default:"" ~f:(fun cb ->
@@ -1073,15 +1080,23 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
       Autotune.progressf "event=stage stage=placement_store";
       match
         let problem = placement_problem ?name ?timing_ctx ctx loss comp bindings in
-        if SC.complete problem then
+        if SC.complete problem then (
           let limits = Context.hardware_limits ctx in
           let capabilities = Context.codegen_capabilities ctx in
           let backend = Context.backend_name ctx in
           let facts = Context.backend_facts ctx in
           let regime = SC.resolve_regime ~facts ~limits ~capabilities ~backend () in
+          (check_placement_regime :=
+             fun () ->
+               let live =
+                 SC.resolve_regime ~facts ~limits:(Context.hardware_limits ctx)
+                   ~capabilities:(Context.codegen_capabilities ctx)
+                   ~backend ()
+               in
+               if not (SC.equal_regime regime live) then placement_regime_drifted := true);
           Option.map
             (SC.placement_key ~timing_identity:(Context.timing_identity ctx) ~regime problem)
-            ~f:(fun key -> (problem, key, regime))
+            ~f:(fun key -> (problem, key, regime)))
         else None
       with
       | store -> store
@@ -1132,7 +1147,8 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
     | None -> ()
     | Some (problem, key, regime) ->
         let unclean =
-          !call_budget_stopped_flips || not (List.for_all !observed ~f:placement_evidence_clean)
+          !call_budget_stopped_flips || !placement_regime_drifted
+          || not (List.for_all !observed ~f:placement_evidence_clean)
         in
         let outcome_digest =
           Option.value_map shipped ~default:"" ~f:(fun r -> r.Autotune.source_digest)
@@ -1140,8 +1156,8 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
         if unclean || not (Float.is_finite shipped_ms) then
           logf
             "placement store: decision %s not recorded (a compared search failed, timed nothing, \
-             had contention-refused windows, or was cut by its budget, or the call's budget \
-             stopped the flip refinement)"
+             had contention-refused windows, was cut by its budget, saw a regime change between or \
+             during arms, or the call's budget stopped the flip refinement)"
             (SC.shipped_label decision)
         else if String.is_empty outcome_digest then
           logf "placement store: decision %s not recorded (its search reported no source digest)"

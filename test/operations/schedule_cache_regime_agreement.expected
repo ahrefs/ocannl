@@ -1,13 +1,15 @@
 precondition: buffer_aliasing separates Schedule_cache.codegen_tag: true
 precondition: tf32_matmuls separates Schedule_cache.numerics_tag: true
 precondition: autotune_timing separates Schedule_cache.objective_tag: true
-autotune codegen flip: filename key and stored entry agree on initial codegen tag: true
-autotune codegen flip: warm tune replays under the initial regime: true
-autotune codegen flip: lookup key and replay check agree across mid-lookup flip: true
-autotune numerics lookup flip: lookup key and replay check agree on initial numerics tag: true
-autotune mid-search numerics flip: stores no mixed-policy cache entry: true
-placement store flip: filename key and stored entry agree on initial codegen tag: true
-placement store flip: filename key and stored entry agree on initial numerics tag: true
-placement store flip: filename key and stored entry agree on initial objective tag: true
-placement store flip: warm tune_placements replays under the initial regime: true
-stores: not every store attempted by the legs was refused: true
+autotune pre-lookup numerics flip: hook fired and cross-policy replay is declined: true
+autotune pre-lookup numerics flip: fallback search stores no entry under drifted regime: true
+autotune pre-search buffer_aliasing flip: hook fired, search timed, and no entry is stored: true
+autotune mid-search A->B->A numerics flip: multiple windows ran and flip/restore fired: true
+autotune mid-search A->B->A numerics flip: stores no mixed-policy schedule entry: true
+placement store post-search flip: on_ship fired and filename/entry agree on initial codegen tag: true
+placement store post-search flip: filename key and stored entry agree on initial numerics tag: true
+placement store post-search flip: filename key and stored entry agree on initial objective tag: true
+placement store post-search flip: warm tune_placements replays under the initial regime: true
+placement store between-arms flip: both arms ran and A->B->A report flip fired: true
+placement store between-arms flip: records no mixed-regime placement decision: true
+stores: not every store attempted by the recording legs was refused: true

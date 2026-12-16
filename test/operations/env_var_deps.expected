@@ -135,7 +135,7 @@ Programs starting a search with a run that can select cc, each pinning the cc ve
   test/operations/dune, test privatize_census (Autotune.tune): independent, by its marker
   test/operations/dune, test schedule_cache_device (Autotune.Make(_).tune, Autotune.tune): independent, by its marker
   test/operations/dune, test schedule_cache_numerics (Autotune.tune): independent, by its marker
-  test/operations/dune, test schedule_cache_regime_agreement (Autotune.Make(_).tune, Autotune.tune, Train.tune_placements): independent, by its marker
+  test/operations/dune, test schedule_cache_regime_agreement (Autotune.Make(_).tune, Autotune.tune, Scripted_search.search, Train.tune_placements): independent, by its marker
   test/operations/dune, test schedule_conv_gemm (Autotune.tune): independent, by its marker
   test/operations/dune, test schedule_epilogue_fusion (Autotune.tune): independent, by its marker
   test/operations/dune, test seeding_census (Autotune.tune): independent, by its marker

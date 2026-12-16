@@ -829,6 +829,7 @@ type regime = {
   pool : string option;
   key_objective : string;
 }
+[@@deriving equal]
 
 let resolve_regime ?objective ~(facts : Backend_intf.backend_facts)
     ~(limits : Backend_intf.hardware_limits) ~capabilities ~backend () =
