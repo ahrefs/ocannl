@@ -707,7 +707,7 @@ let () =
     && (not !(Cs.render_census_enabled ()))
     && (not !(Cs.volatility_census_enabled ()))
     && Bool.equal !(Cs.volatility_requested ()) prior_vol_req);
-  Verdict.p_empty "with_compile_census leaves all census list cells empty on normal exit"
+  Verdict.p_empty "with_compile_census leaves exposed census list cells empty on normal exit"
     ~over:outer_census.Cs.mma.renderings (nonempty_list_cells ());
   let (), render_suppressed_outer =
     Cs.with_compile_census (fun () ->
@@ -738,6 +738,34 @@ let () =
     && names
          (List.map render_suppressed_outer.Cs.render.stores ~f:(fun e -> e.Cs.kernel))
          [ "outer_kept_store" ]);
+  (* Mixed single-census brackets keep independent scope: nesting another single-census bracket
+     inside [with_volatility_census] must not reset and restore [volatility_requested] to false. *)
+  let mixed_brackets =
+    [
+      ( "with_render_census",
+        fun () ->
+          snd
+            (Cs.with_volatility_census (fun () ->
+                 ignore (Cs.with_render_census (fun () -> render "outer" outer_proc)))) );
+      ( "with_census",
+        fun () ->
+          snd
+            (Cs.with_volatility_census (fun () ->
+                 ignore (Cs.with_census (fun () -> render "outer" outer_proc)))) );
+      ( "with_peel_census",
+        fun () ->
+          snd
+            (Cs.with_volatility_census (fun () ->
+                 ignore (Cs.with_peel_census (fun () -> render "outer" outer_proc)))) );
+    ]
+  in
+  p_all
+    "nesting another single-census bracket inside with_volatility_census preserves requested and \
+     RMW count"
+    mixed_brackets ~f:(fun (_label, run) ->
+      let vol = run () in
+      vol.Cs.requested && vol.Cs.volatile_rmw_reads = 1);
+  let aborted_cells = ref [] in
   let raised_outer =
     try
       ignore
@@ -749,6 +777,7 @@ let () =
              Cs.volatility_census () :=
                ("aborted_vol", Cs.Plain_accumulator "v_aborted") :: !(Cs.volatility_census ());
              Cs.volatility_requested () := not prior_vol_req;
+             aborted_cells := nonempty_list_cells ();
              raise Stdlib.Exit));
       false
     with Stdlib.Exit -> true
@@ -761,7 +790,7 @@ let () =
     && Bool.equal !(Cs.volatility_requested ()) prior_vol_req);
   Verdict.p_empty
     "with_compile_census restores exposed census list cells when an outermost body raises"
-    ~over:outer_census.Cs.mma.renderings (nonempty_list_cells ());
+    ~over:!aborted_cells (nonempty_list_cells ());
   let (), nested_abort_outer =
     Cs.with_compile_census (fun () ->
         compile_grid "grid_outer_keep";
