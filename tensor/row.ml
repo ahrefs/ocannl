@@ -8766,6 +8766,21 @@ let symbolic_concat_error dim =
    had size 1, and below 0 projection lookup fails late as an unknown projection. Refuse where
    solved windows become projections ([to_proj] and [dim_to_proj]), where every size is already
    solved, naming the window, the kernel axis, and both extents. *)
+let rec solved_extent_of_dim ~var_extent = function
+  | Dim { d; _ } -> Some d
+  | Sym s -> Some (sym_dim_extent_exn s)
+  | Var v -> var_extent v
+  | Concat dims ->
+      Option.map
+        (Option.all (List.map dims ~f:(solved_extent_of_dim ~var_extent)))
+        ~f:(List.sum (module Int) ~f:Fn.id)
+  | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
+      Option.map (solved_extent_of_dim ~var_extent over) ~f:(fun d -> stride * d)
+  | Affine { stride; over; conv = Some { dilation; kernel; use_padding = false }; _ } ->
+      Option.map2 (solved_extent_of_dim ~var_extent over) (solved_extent_of_dim ~var_extent kernel)
+        ~f:(fun out_d k_d ->
+          (stride * (out_d - 1)) + effective_kernel_span ~dilation ~kernel_size:k_d)
+
 let check_valid_window_kernel_size ?spec ~window ~stride ~dilation ~use_padding ~kernel ~kernel_size
     ~output_extent () =
   if (not use_padding) && kernel_size < 1 then
@@ -8851,10 +8866,7 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
                      [ Dim_mismatch [ dim ] ] )
         in
         let output_extent () =
-          match subst_dim env over with
-          | Dim { d; _ } -> Some d
-          | Sym s -> Some (sym_dim_extent_exn s)
-          | _ -> None
+          solved_extent_of_dim ~var_extent:(fun _ -> None) (subst_dim env over)
         in
         check_valid_window_kernel_size ?spec ~window ~stride ~dilation ~use_padding ~kernel
           ~kernel_size ~output_extent ();
@@ -9206,20 +9218,6 @@ let rec dim_to_proj proj_env : dim -> proj = function
         | Solved (Fixed_idx _) -> Some 1
         | Solved _ | Conv_input _ | Concat _ -> None
       in
-      let rec extent_of_dim : dim -> int option = function
-        | Dim { d; _ } -> Some d
-        | Sym s -> Some (sym_dim_extent_exn s)
-        | Var v -> extent_of_proj (Var v)
-        | Concat dims ->
-            Option.map
-              (Option.all (List.map dims ~f:extent_of_dim))
-              ~f:(List.sum (module Int) ~f:Fn.id)
-        | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
-            Option.map (extent_of_dim over) ~f:(fun d -> stride * d)
-        | Affine { stride; over; conv = Some { dilation; kernel; use_padding = false }; _ } ->
-            Option.map2 (extent_of_dim over) (extent_of_dim kernel) ~f:(fun out_d k_d ->
-                (stride * (out_d - 1)) + effective_kernel_span ~dilation ~kernel_size:k_d)
-      in
       let kernel_size =
         match kernel with
         | Dim { d; _ } -> d
@@ -9235,7 +9233,8 @@ let rec dim_to_proj proj_env : dim -> proj = function
                    [ Dim_mismatch [ kernel ] ] )
       in
       check_valid_window_kernel_size ~window ~stride ~dilation ~use_padding ~kernel ~kernel_size
-        ~output_extent:(fun () -> extent_of_dim over)
+        ~output_extent:(fun () ->
+          solved_extent_of_dim ~var_extent:(fun v -> extent_of_proj (Var v)) over)
         ();
       Conv_input
         {

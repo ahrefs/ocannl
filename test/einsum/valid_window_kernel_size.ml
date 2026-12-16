@@ -85,7 +85,8 @@ let has_all msg needles =
   (not (List.is_empty needles))
   && List.for_all needles ~f:(fun sub -> String.is_substring msg ~substring:sub)
 
-let claim_refused ?forbid ~needles label = function
+let claim_refused ?forbid ?(claim = "refused naming window, axis and extents") ~needles label =
+  function
   | Ok vals ->
       Stdio.eprintf "(not part of the golden) %s UNEXPECTEDLY SUCCEEDED: [%s]\n%!" label
         (String.concat ~sep:" " (Array.to_list (Array.map vals ~f:(Printf.sprintf "%.4g"))));
@@ -96,7 +97,7 @@ let claim_refused ?forbid ~needles label = function
         Option.value_map forbid ~default:true ~f:(fun sub ->
             not (String.is_substring msg ~substring:sub))
       in
-      p (label ^ ": refused naming window, axis and extents") (has_all msg needles && no_forbidden)
+      p (label ^ ": " ^ claim) (has_all msg needles && no_forbidden)
 
 (* --- 1. The issue's three rows + kernel=1 neighbour, both axis orders --- *)
 let () =
@@ -257,7 +258,7 @@ let () =
                  NTDSL.einsum1 spec x ()));
 
           (* Positive non-integral span 2 at dilation 2 keeps existing divisibility refusal. *)
-          claim_refused
+          claim_refused ~claim:"refused as non-integral kernel span"
             ~needles:[ "cannot infer kernel dimension" ]
             (spec ^ " on 5x6 (positive non-integral span)")
             (run_exec (fun () ->
@@ -447,8 +448,9 @@ let () =
           (* Open output i<+k => i on [7]: k=0 and k=-1 refused, k=1 and k=3 execute exactly. *)
           List.iter
             [
-              (0, [ ":k"; "is sized 0" ]);
+              (0, "refused by stated-zero check", [ ":k"; "is sized 0" ]);
               ( -1,
+                "refused naming window, axis and extents",
                 [
                   "valid window conv(i+k)";
                   "kernel size at least 1, got -1";
@@ -457,8 +459,8 @@ let () =
                   "input extent 7";
                 ] );
             ]
-            ~f:(fun (k_val, needles) ->
-              claim_refused ~forbid:"unknown projection" ~needles
+            ~f:(fun (k_val, claim, needles) ->
+              claim_refused ~forbid:"unknown projection" ~claim ~needles
                 (Printf.sprintf "i<+k => i on [7], set_dim k=%d (%s)" k_val ord)
                 (run_exec (fun () ->
                      let k = Shape.get_variable_ref "k" in
@@ -532,6 +534,45 @@ let () =
       in
       check_direct ~kernel_size:0 ~in_d:4;
       check_direct ~kernel_size:(-1) ~in_d:3;
+      (* Solved composite output (stride-2 over extent 5 => output extent 10, input extent 9) must
+         report both extents through BOTH [get_proj_equations] ([to_proj]) and [get_dim_index]
+         ([dim_to_proj]). *)
+      let composite_over =
+        Row.Affine
+          { stride = 2; over = Row.get_default_dim ~d:5 (); conv = None; stride_offset = 0 }
+      in
+      let composite_win =
+        Row.Affine
+          {
+            stride = 1;
+            over = composite_over;
+            conv = Some { dilation = 1; kernel = Row.get_default_dim ~d:0 (); use_padding = false };
+            stride_offset = 0;
+          }
+      in
+      let composite_needles =
+        [ "kernel size at least 1, got 0"; "output extent 10"; "input extent 9" ]
+      in
+      let ok_to_proj =
+        try
+          ignore
+            (Row.get_proj_equations
+               [ Row.Terminal_dim (false, composite_win, []) ]
+               Row.dim_map_empty Row.empty_env
+              : Row.proj_equation list);
+          false
+        with Row.Shape_error (msg, trace) ->
+          has_all (Shape.error_to_string_hum msg trace) composite_needles
+      in
+      p "get_proj_equations on (2*5)<+0 reports output extent 10 and input extent 9" ok_to_proj;
+      let ok_dim_to_proj =
+        try
+          ignore (Row.get_dim_index proj_env composite_win : Ir.Indexing.axis_index);
+          false
+        with Row.Shape_error (msg, trace) ->
+          has_all (Shape.error_to_string_hum msg trace) composite_needles
+      in
+      p "get_dim_index on (2*5)<+0 reports output extent 10 and input extent 9" ok_dim_to_proj;
       (* Positive control: k = 1 neighbour succeeds. *)
       let o = Row.get_default_dim ~d:5 () in
       let o_row =
