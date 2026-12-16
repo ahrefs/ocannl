@@ -3950,6 +3950,7 @@ type matmul_tree_ctx = {
   mt_is_gpu : bool;
   mt_is_cpu : bool;
   mt_limits : Ir.Backend_intf.hardware_limits;
+  mt_shared_target : int list;
   mt_base_params : sketch_params;
 }
 
@@ -4164,6 +4165,334 @@ let matmul_blocktile_child (ctx : matmul_tree_ctx) ~(batch : batch_layout) : fam
   else if ctx.mt_is_cpu then matmul_cpu_blocktile_child ctx
   else Sspace.Refuted "backend kind seeds no scalar blocktile pipeline"
 
+(* gh-ocannl-514 phase 5: the staged tile-size lattice beyond the curated menu — every
+   intrinsic-tile multiple of bm crossed with every staged (> 0) multiple of bk, bn pinned at the
+   lane width like the curated staged seeds. Boxes are judged at their most favorable corner
+   (smallest tiles) against the workgroup-memory floor; the certain staging traffic of a box's
+   completions makes the search bound non-uniform across the family ([sketch_path_traffic_floor]).
+   Excluded so the tuner's seed list ([leaves]) stays the curated menu; the model-argmin driver
+   lifts it under config [model_default_geometry_lattice]. Curated staged pairs reappear as lattice
+   singletons — the search may re-score them, it never re-times anything. *)
+let matmul_gpu_mma_lattice (ctx : matmul_tree_ctx) ~w ~tile:(tm_t, tn_t, tk_t) ~staged_tiles_exceed
+    ~wide_scope_ok ~wide_scope_witness ~gpu_mma_params : family_child =
+  let site = ctx.mt_site in
+  let scope_of_bk bk = matmul_mma_scope site ~bk in
+  if site.m_ni / tm_t = 0 || site.m_nk / tk_t = 0 then
+    Sspace.Refuted
+      (Printf.sprintf "no staged lattice: m=%d or %s is below one intrinsic tile (%dx%d)" site.m_ni
+         (k_extent_label site) tm_t tk_t)
+  else if w % tn_t <> 0 then
+    (* The lattice pins bn at the lane width like the curated staged seeds, so the intrinsic column
+       tile must divide it — the curated menu checks this per entry ([nmul "bn"]); here it refutes
+       the whole branch. *)
+    Sspace.Refuted
+      (Printf.sprintf
+         "lattice pins bn at the lane width %d, which is not a multiple of the intrinsic tile n=%d"
+         w tn_t)
+  else
+    Sspace.Excluded
+      {
+        policy = Geometry_lattice;
+        witness = geometry_lattice_witness;
+        payload =
+          lazy
+            (Sspace.Child
+               (lazy
+                 (* The axis menus materialize only here, inside the exclusion's lazy payload: their
+                    lengths are m and k over the intrinsic tile, so an un-lifted tree — every
+                    ordinary autotuning run — must not pay for them (Codex P2 on PR #327). *)
+                 (let mults t ~upto = List.init (upto / t) ~f:(fun i -> (i + 1) * t) in
+                  let bms = Array.of_list (mults tm_t ~upto:site.m_ni) in
+                  let bks = Array.of_list (mults tk_t ~upto:site.m_nk) in
+                  interval_axis ~axis:`Bm ~values:bms
+                    ~box_verdict:(fun bm_lo bm_hi ->
+                      staged_tiles_exceed ~masked_fragment:(bm_lo = bm_hi) ~bm:bm_lo ~bn:w
+                        ~bk:bks.(0) ~depth:1)
+                    ~singleton:(fun bm ->
+                      Sspace.Child
+                        (lazy
+                          (interval_axis ~axis:`Bk ~values:bks
+                             ~box_verdict:(fun bk_lo _bk_hi ->
+                               staged_tiles_exceed ~masked_fragment:true ~bm ~bn:w ~bk:bk_lo
+                                 ~depth:1)
+                             ~singleton:(fun bk ->
+                               if not (wide_scope_ok (scope_of_bk bk)) then
+                                 Sspace.Refuted (wide_scope_witness (scope_of_bk bk))
+                               else matmul_leaf ctx (gpu_mma_params ~bm ~bn:w ~bk))))))));
+      }
+
+let matmul_gpu_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout)
+    ~(mma : Ir.Backend_intf.mma_capability) ~a_prec ~b_prec ~d_prec : family_child =
+  let site = ctx.mt_site in
+  let limits = ctx.mt_limits in
+  let w = mma.Ir.Backend_intf.mma_simd_width in
+  match mma_tile_for_precisions mma ~a_prec ~b_prec ~d_prec with
+  | None ->
+      (* [tensorized_capability_refutation] refuted this triple before calling here. *)
+      assert false
+  | Some ((tm_t, tn_t, tk_t) as tile) ->
+      (* [bn = w] keeps the zeroing's column grid blocks aligned with [j]'s (see
+         [gpu_mma_sketch_schedule]); [bk = 0] = unstaged full-K block. Staged seeds ([bk > 0]) no
+         longer require the extents to be block multiples: the builder pads the non-multiple axes
+         and [Tensorize] masks the edges (gh-ocannl-485) — block sizes must still be intrinsic-tile
+         multiples. Unstaged seeds read the operands in place, so a pad cannot be absorbed and the
+         full divisibility gates remain. *)
+      (* The swizzled layout the emission can read for these formats, if any, and the tile extents
+         it needs (gh-ocannl-481 item 3, D3): [Swizzle_b128] permutes whole 16-byte units, so each
+         staged tile's minor extent — [bk] elements of A, [bn] of B — must span a power-of-two count
+         > 1 of them. Judged here rather than left to raise inside [Schedule.apply]: an inapplicable
+         twin is refuted with its witness, not merely failed. *)
+      let staged_layout = mma_staged_layout_for_precisions mma ~a_prec ~b_prec ~d_prec in
+      let scope_of_bk bk = matmul_mma_scope site ~bk in
+      let scope_name = function
+        | Ir.Backend_intf.Mma_per_statement -> "per-statement"
+        | Ir.Backend_intf.Mma_fragment_scope -> "persistent-fragment"
+      in
+      let wide_scope_ok scope = not (wide_acc_withholds mma ~scope ~d_prec) in
+      let wide_scope_witness scope =
+        Printf.sprintf
+          "%s accumulator in the %s emission scope, which the backend does not advertise"
+          (Option.value ~default:"The wide policy requires a wide"
+             (wide_acc_withholding mma ~scope ~d_prec))
+          (scope_name scope)
+      in
+      let b128_units_ok prec extent =
+        let bytes = extent * Ir.Ops.prec_in_bytes prec in
+        bytes % 16 = 0
+        &&
+        let units = bytes / 16 in
+        units > 1 && units land (units - 1) = 0
+      in
+      let nmul what c ~of_ n =
+        ( c % n = 0,
+          Printf.sprintf "%s=%d is not a multiple of the intrinsic tile %s=%d" what c of_ n )
+      in
+      (* A sound workgroup-memory floor for every geometry: any completion allocates at least the
+         cooperative operand tiles of a staged geometry ([bm x bk] of A, [bk x bn] of B),
+         [depth]-fold under software pipelining, the per-kernel tile-MMA scratch of the site's
+         triple, which staged and unstaged completions' [Tile_mma] alike carry (gh-ocannl-1530: an
+         unstaged geometry was not judged at all), and in the fused flavor the shared copy of the
+         fusion target ([mt_shared_target]) — other shared allocations only add. Exceeding the
+         advertised limit refutes every completion below the child pre-compile, where
+         [Schedule.check_hardware_limits_classified] would otherwise reject it one candidate compile
+         at a time. [None]/unknown limit refutes nothing. *)
+      let staged_tiles_exceed ?(masked_fragment = true) ~bm ~bn ~bk ~depth () =
+        match limits.Ir.Backend_intf.max_workgroup_memory_bytes with
+        | Some cap ->
+            (* The gate's own charge ([Sched.kernel_workgroup_bytes]): each operand tile one array
+               of [depth] copies, rounded to the backend's allocation granule, plus the per-kernel
+               scratch of the site's triple, which every completion's [Tile_mma] carries — Metal's
+               per-simdgroup staging scratch where its boundary converts (gh-ocannl-1330,
+               gh-ocannl-1255, gh-ocannl-2372). *)
+            (* A geometry padding the row or column role pad-masks the accumulator, and on a staged
+               pipeline [Tensorize] places that masked fragment, a [bm x bn] tile at [d]'s storage
+               precision, in workgroup-shared memory beside the operand tiles (gh-ocannl-1459: the
+               coalesced K menu's deep tiles reach the limit with it, 32x32x128 f32 on Metal's 32
+               KiB). A dividing geometry has no mask, so no fragment is charged: the floor stays a
+               floor. A box of row blocks spanning dividing and padding members is judged without it
+               ([~masked_fragment:false]): the charge is not monotone in [bm], so its corner would
+               not bound the box. *)
+            let masked_fragment =
+              if masked_fragment && bk > 0 && matmul_acc_masked site ~bm ~bn then
+                [ bm * bn * Ir.Ops.prec_in_bytes d_prec ]
+              else []
+            in
+            let operand_tiles =
+              if bk > 0 then
+                [
+                  depth * bm * bk * Ir.Ops.prec_in_bytes a_prec;
+                  depth * bk * bn * Ir.Ops.prec_in_bytes b_prec;
+                ]
+              else []
+            in
+            let charge ~mma_triples =
+              Sched.kernel_workgroup_bytes ~capabilities:ctx.mt_capabilities ~workgroup_threads:w
+                ~arrays:(operand_tiles @ masked_fragment @ ctx.mt_shared_target)
+                ~mma_triples
+            in
+            let bytes = charge ~mma_triples:[ (d_prec, a_prec, b_prec) ] in
+            let scratch = bytes - charge ~mma_triples:[] in
+            if bytes > cap then
+              Some
+                (Printf.sprintf
+                   "%s need %d bytes of workgroup memory%s%s%s%s, exceeding the %d-byte limit"
+                   (if bk > 0 then "staged operand tiles" else "the unstaged tile-MMA kernel")
+                   bytes
+                   (if depth > 1 then Printf.sprintf " at pipeline depth %d" depth else "")
+                   (if scratch > 0 then Printf.sprintf " (%d of them tile-MMA scratch)" scratch
+                    else "")
+                   (match masked_fragment with
+                   | [ f ] -> Printf.sprintf " (with the %d-byte pad-masked accumulator fragment)" f
+                   | _ -> "")
+                   (match ctx.mt_shared_target with
+                   | [ t ] -> Printf.sprintf " (with the %d-byte shared fusion target)" t
+                   | _ -> "")
+                   cap)
+            else None
+        | _ -> None
+      in
+      let gpu_mma_params ~bm ~bn ~bk =
+        {
+          ctx.mt_base_params with
+          sk_gpu = true;
+          sk_mma = true;
+          sk_simd = w;
+          sk_bm = bm;
+          sk_bn = bn;
+          sk_bk = bk;
+          sk_batch_grid = batch_grid_of batch;
+          sk_batch_inner = batch_inner_of batch;
+        }
+      in
+      (* The curated geometries [(bm, bn, bk)]; [bk = 0] is the unstaged full-K block. On the
+         contraction-coalesced site (gh-ocannl-1459) the menu is a staged K menu like the scalar one
+         ([blocktile_geometries]): depths 256 down to 32 over the two row blocks, deepest first,
+         bounded by the same judgments (the staged-tile floor, [k_menu_gate], pad composition and
+         waste). No unstaged geometry: it would read the operands in place through their flattened
+         [Sub_axis] address, which [Tensorize] declines; staging normalizes them into dense
+         cooperative tiles first, and the accumulator is the site's own, uncoalesced. *)
+      let mma_geometries =
+        match ctx.mt_coalesced with
+        | Some Coalesce_contraction ->
+            List.concat_map coalesced_k_depths ~f:(fun bk -> [ (16, w, bk); (32, w, bk) ])
+        | Some Coalesce_columns | None ->
+            [ (16, w, 0); (32, w, 0); (16, w, 32); (32, w, 32); (32, w, 16) ]
+      in
+      let lattice_child =
+        matmul_gpu_mma_lattice ctx ~w ~tile
+          ~staged_tiles_exceed:(fun ~masked_fragment ~bm ~bn ~bk ~depth ->
+            staged_tiles_exceed ~masked_fragment ~bm ~bn ~bk ~depth ())
+          ~wide_scope_ok ~wide_scope_witness ~gpu_mma_params
+      in
+      subt (fun () ->
+          decided_choice
+            ((* The curated menu's pad waste is judged relative to its least-padded proposed
+                geometry (gh-ocannl-740, [judge_pad_waste]), above the twins: a geometry not worth
+                one compile is not worth its twins'. An unstaged geometry divides by the gates
+                below, so its ratio is 1. The lattice is already excluded wholesale. *)
+             judge_pad_waste
+               (List.map mma_geometries ~f:(fun (bm, bn, bk) ->
+                    ( Family_decision.Geometry
+                        (Gpu_mma { g_bm = bm; g_bn = bn; g_bk = bk; g_tm = 0; g_tn = 0 }),
+                      site_pad_axes site ~bm ~bn ~bk,
+                      refute_unless
+                        ([
+                           nmul "bm" bm ~of_:"m" tm_t;
+                           nmul "bn" bn ~of_:"n" tn_t;
+                           (wide_scope_ok (scope_of_bk bk), wide_scope_witness (scope_of_bk bk));
+                         ]
+                        @ (match staged_tiles_exceed ~bm ~bn ~bk ~depth:1 () with
+                          | Some w -> [ (false, w) ]
+                          | None -> [])
+                        @
+                        if bk = 0 then
+                          [
+                            ( not (reads_rounded site),
+                              "an operand is read rounded: an unstaged GPU tile reads both \
+                               operands in place, without a load nest to round them" );
+                            ( site.m_row_stride = 1,
+                              strided_row_in_place_witness site ~what:"an unstaged full-K block" );
+                            ndiv "bm" bm ~into:"m" site.m_ni;
+                            ndiv "bn" bn ~into:"n" site.m_nj;
+                            ( site.m_nk % tk_t = 0,
+                              Printf.sprintf
+                                "unstaged full-K block: %s is not a multiple of the intrinsic tile \
+                                 k=%d"
+                                (k_extent_label site) tk_t );
+                          ]
+                        else
+                          nmul "bk" bk ~of_:"k" tk_t
+                          :: k_menu_gate ~coalesced:ctx.mt_coalesced site bk)
+                        (fun () ->
+                          let base = gpu_mma_params ~bm ~bn ~bk in
+                          (* The twins level (per staged geometry): the swizzled layout and the
+                             pipelined depths, each measured against the shared plain sibling — see
+                             the field docs on [sk_swizzle]/[sk_depth]. Unstaged geometries have no
+                             cooperative copy, so the twin choices do not arise at all; ineligible
+                             staged twins are refuted (emission constraint) or excluded
+                             (measured-cost policy) with their witnesses (gh-ocannl-481 item 3 D3;
+                             Codex P2 on PRs #303 and #317). *)
+                          let swizzle_twins =
+                            match staged_layout with
+                            | None -> []
+                            | Some LL.Swizzle_elem -> []
+                            | Some LL.Swizzle_b128 when bk = 0 -> []
+                            | Some LL.Swizzle_b128 ->
+                                [
+                                  ( Family_decision.Twin `Swizzled,
+                                    if b128_units_ok a_prec bk && b128_units_ok b_prec bn then
+                                      matmul_leaf ctx
+                                        { base with sk_swizzle = Some LL.Swizzle_b128 }
+                                    else
+                                      Sspace.Refuted
+                                        "Swizzle_b128 permutes whole 16-byte units: each staged \
+                                         tile's minor extent must span a power-of-two count > 1 of \
+                                         them" );
+                                ]
+                          in
+                          let depth_twins =
+                            if List.is_empty mma.Ir.Backend_intf.mma_pipeline_depths || bk = 0 then
+                              []
+                            else
+                              List.map mma.Ir.Backend_intf.mma_pipeline_depths ~f:(fun d ->
+                                  ( Family_decision.Twin (`Depth d),
+                                    if d < 1 || d > Sched.max_pipeline_depth then
+                                      (* The capability list is advisory; the implemented range is
+                                         [Schedule.apply_stage]'s — the wait-all emission has
+                                         single-step lookahead, deeper pipelines need
+                                         commit_group/wait_group N. *)
+                                      Sspace.Refuted
+                                        (Printf.sprintf
+                                           "pipeline depth %d is outside the implemented range \
+                                            1..%d (Schedule.apply_stage)"
+                                           d Sched.max_pipeline_depth)
+                                    else
+                                      match staged_tiles_exceed ~bm ~bn ~bk ~depth:d () with
+                                      | Some w ->
+                                          (* Legality beats policy: the multiplied footprint refutes
+                                             before the measured-cost exclusions apply. *)
+                                          Sspace.Refuted w
+                                      | None ->
+                                          if
+                                            (* The stages rotate on the inner K block. An outer
+                                               reduction can keep the accumulator live even when
+                                               this rotor makes just one trip. *)
+                                            (not (inner_k_blocks_repeat site ~bk))
+                                            && gpu_mma_padded site ~bm ~bn ~bk
+                                          then
+                                            Sspace.Excluded
+                                              {
+                                                policy = No_prefetch_iteration;
+                                                witness =
+                                                  "padded geometry with a single inner K block: no \
+                                                   next staging iteration to prefetch";
+                                                payload =
+                                                  lazy (matmul_leaf ctx { base with sk_depth = d });
+                                              }
+                                          else if
+                                            Ir.Ops.prec_in_bytes a_prec < 4
+                                            || Ir.Ops.prec_in_bytes b_prec < 4
+                                          then
+                                            Sspace.Excluded
+                                              {
+                                                policy = Async_element_width;
+                                                witness =
+                                                  "below the async arms' 4-byte element floor: \
+                                                   only the synchronous form would render — the \
+                                                   occupancy cost phase 1 measured, with no \
+                                                   overlap to buy back (Codex P2 on PR #317)";
+                                                payload =
+                                                  lazy (matmul_leaf ctx { base with sk_depth = d });
+                                              }
+                                          else matmul_leaf ctx { base with sk_depth = d } ))
+                          in
+                          subt (fun () ->
+                              decided_choice
+                                ((Family_decision.Twin `Plain, matmul_leaf ctx base)
+                                 :: swizzle_twins
+                                @ depth_twins))) )))
+            @ [ (Family_decision.Geometry Lattice, lattice_child) ]))
+
 (* One epilogue-fusion flavor of the matmul family: the pipeline level and everything below it.
    [fused] selects the leaves' [sk_epilogue] and the flavor's own companion-coverage verdict
    ([coverage_witness], owned by {!matmul_family_tree} so that the flavors can share it), and the
@@ -4222,13 +4551,13 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
       mt_is_gpu = is_gpu;
       mt_is_cpu = is_cpu;
       mt_limits = limits;
+      mt_shared_target = shared_target;
       mt_base_params = base_params;
     }
   in
   let leaf = matmul_leaf ctx in
   let choice children = decided_choice children in
   let site_pad_axes = site_pad_axes site in
-  let k_menu_gate = k_menu_gate ~coalesced site in
   let blocktile_child = matmul_blocktile_child ctx in
   let mma_child ~(batch : batch_layout) =
     let a_prec = operand_prec site site.m_a in
@@ -4240,340 +4569,7 @@ let matmul_flavor_tree ?(coalesced : coalesce_layout option)
         limits.Ir.Backend_intf.mma )
     with
     | Some witness, _, _ -> Sspace.Refuted witness
-    | None, true, Some ({ Ir.Backend_intf.mma_simd_width = w; _ } as mma) -> (
-        match mma_tile_for_precisions mma ~a_prec ~b_prec ~d_prec with
-        | None ->
-            (* [tensorized_capability_refutation] refuted this triple above. *)
-            assert false
-        | Some (tm_t, tn_t, tk_t) ->
-            (* [bn = w] keeps the zeroing's column grid blocks aligned with [j]'s (see
-               [gpu_mma_sketch_schedule]); [bk = 0] = unstaged full-K block. Staged seeds
-               ([bk > 0]) no longer require the extents to be block multiples: the builder pads the
-               non-multiple axes and [Tensorize] masks the edges (gh-ocannl-485) — block sizes must
-               still be intrinsic-tile multiples. Unstaged seeds read the operands in place, so a
-               pad cannot be absorbed and the full divisibility gates remain. *)
-            (* The swizzled layout the emission can read for these formats, if any, and the tile
-               extents it needs (gh-ocannl-481 item 3, D3): [Swizzle_b128] permutes whole 16-byte
-               units, so each staged tile's minor extent — [bk] elements of A, [bn] of B — must span
-               a power-of-two count > 1 of them. Judged here rather than left to raise inside
-               [Schedule.apply]: an inapplicable twin is refuted with its witness, not merely
-               failed. *)
-            let staged_layout = mma_staged_layout_for_precisions mma ~a_prec ~b_prec ~d_prec in
-            let scope_of_bk bk = matmul_mma_scope site ~bk in
-            let scope_name = function
-              | Ir.Backend_intf.Mma_per_statement -> "per-statement"
-              | Ir.Backend_intf.Mma_fragment_scope -> "persistent-fragment"
-            in
-            let wide_scope_ok scope = not (wide_acc_withholds mma ~scope ~d_prec) in
-            let wide_scope_witness scope =
-              Printf.sprintf
-                "%s accumulator in the %s emission scope, which the backend does not advertise"
-                (Option.value ~default:"The wide policy requires a wide"
-                   (wide_acc_withholding mma ~scope ~d_prec))
-                (scope_name scope)
-            in
-            let b128_units_ok prec extent =
-              let bytes = extent * Ir.Ops.prec_in_bytes prec in
-              bytes % 16 = 0
-              &&
-              let units = bytes / 16 in
-              units > 1 && units land (units - 1) = 0
-            in
-            let nmul what c ~of_ n =
-              ( c % n = 0,
-                Printf.sprintf "%s=%d is not a multiple of the intrinsic tile %s=%d" what c of_ n )
-            in
-            (* A sound workgroup-memory floor for every geometry: any completion allocates at least
-               the cooperative operand tiles of a staged geometry ([bm x bk] of A, [bk x bn] of B),
-               [depth]-fold under software pipelining, the per-kernel tile-MMA scratch of the site's
-               triple, which staged and unstaged completions' [Tile_mma] alike carry
-               (gh-ocannl-1530: an unstaged geometry was not judged at all), and in the fused flavor
-               the shared copy of the fusion target ([shared_target]) — other shared allocations
-               only add. Exceeding the advertised limit refutes every completion below the child
-               pre-compile, where [Schedule.check_hardware_limits_classified] would otherwise reject
-               it one candidate compile at a time. [None]/unknown limit refutes nothing. *)
-            let staged_tiles_exceed ?(masked_fragment = true) ~bm ~bn ~bk ~depth () =
-              match limits.Ir.Backend_intf.max_workgroup_memory_bytes with
-              | Some cap ->
-                  (* The gate's own charge ([Sched.kernel_workgroup_bytes]): each operand tile one
-                     array of [depth] copies, rounded to the backend's allocation granule, plus the
-                     per-kernel scratch of the site's triple, which every completion's [Tile_mma]
-                     carries — Metal's per-simdgroup staging scratch where its boundary converts
-                     (gh-ocannl-1330, gh-ocannl-1255, gh-ocannl-2372). *)
-                  (* A geometry padding the row or column role pad-masks the accumulator, and on
-                     a staged pipeline [Tensorize] places that masked fragment, a [bm x bn] tile at
-                     [d]'s storage precision, in workgroup-shared memory beside the operand tiles
-                     (gh-ocannl-1459: the coalesced K menu's deep tiles reach the limit with it,
-                     32x32x128 f32 on Metal's 32 KiB). A dividing geometry has no mask, so no
-                     fragment is charged: the floor stays a floor. A box of row blocks spanning
-                     dividing and padding members is judged without it ([~masked_fragment:false]):
-                     the charge is not monotone in [bm], so its corner would not bound the box. *)
-                  let masked_fragment =
-                    if masked_fragment && bk > 0 && matmul_acc_masked site ~bm ~bn then
-                      [ bm * bn * Ir.Ops.prec_in_bytes d_prec ]
-                    else []
-                  in
-                  let operand_tiles =
-                    if bk > 0 then
-                      [
-                        depth * bm * bk * Ir.Ops.prec_in_bytes a_prec;
-                        depth * bk * bn * Ir.Ops.prec_in_bytes b_prec;
-                      ]
-                    else []
-                  in
-                  let charge ~mma_triples =
-                    Sched.kernel_workgroup_bytes ~capabilities ~workgroup_threads:w
-                      ~arrays:(operand_tiles @ masked_fragment @ shared_target)
-                      ~mma_triples
-                  in
-                  let bytes = charge ~mma_triples:[ (d_prec, a_prec, b_prec) ] in
-                  let scratch = bytes - charge ~mma_triples:[] in
-                  if bytes > cap then
-                    Some
-                      (Printf.sprintf
-                         "%s need %d bytes of workgroup memory%s%s%s%s, exceeding the %d-byte limit"
-                         (if bk > 0 then "staged operand tiles" else "the unstaged tile-MMA kernel")
-                         bytes
-                         (if depth > 1 then Printf.sprintf " at pipeline depth %d" depth else "")
-                         (if scratch > 0 then
-                            Printf.sprintf " (%d of them tile-MMA scratch)" scratch
-                          else "")
-                         (match masked_fragment with
-                         | [ f ] ->
-                             Printf.sprintf " (with the %d-byte pad-masked accumulator fragment)" f
-                         | _ -> "")
-                         (match shared_target with
-                         | [ t ] -> Printf.sprintf " (with the %d-byte shared fusion target)" t
-                         | _ -> "")
-                         cap)
-                  else None
-              | _ -> None
-            in
-            (* gh-ocannl-514 phase 5: the staged tile-size lattice beyond the curated menu — every
-               intrinsic-tile multiple of bm crossed with every staged (> 0) multiple of bk, bn
-               pinned at the lane width like the curated staged seeds. Boxes are judged at their
-               most favorable corner (smallest tiles) against the workgroup-memory floor; the
-               certain staging traffic of a box's completions makes the search bound non-uniform
-               across the family ([sketch_path_traffic_floor]). Excluded so the tuner's seed list
-               ([leaves]) stays the curated menu; the model-argmin driver lifts it under config
-               [model_default_geometry_lattice]. Curated staged pairs reappear as lattice singletons
-               — the search may re-score them, it never re-times anything. *)
-            (* The curated geometries [(bm, bn, bk)]; [bk = 0] is the unstaged full-K block. On the
-               contraction-coalesced site (gh-ocannl-1459) the menu is a staged K menu like the
-               scalar one ([blocktile_geometries]): depths 256 down to 32 over the two row blocks,
-               deepest first, bounded by the same judgments (the staged-tile floor, [k_menu_gate],
-               pad composition and waste). No unstaged geometry: it would read the operands in place
-               through their flattened [Sub_axis] address, which [Tensorize] declines; staging
-               normalizes them into dense cooperative tiles first, and the accumulator is the site's
-               own, uncoalesced. *)
-            let mma_geometries () =
-              match coalesced with
-              | Some Coalesce_contraction ->
-                  List.concat_map coalesced_k_depths ~f:(fun bk -> [ (16, w, bk); (32, w, bk) ])
-              | Some Coalesce_columns | None ->
-                  [ (16, w, 0); (32, w, 0); (16, w, 32); (32, w, 32); (32, w, 16) ]
-            in
-            let lattice_child =
-              if site.m_ni / tm_t = 0 || site.m_nk / tk_t = 0 then
-                Sspace.Refuted
-                  (Printf.sprintf
-                     "no staged lattice: m=%d or %s is below one intrinsic tile (%dx%d)" site.m_ni
-                     (k_extent_label site) tm_t tk_t)
-              else if w % tn_t <> 0 then
-                (* The lattice pins bn at the lane width like the curated staged seeds, so the
-                   intrinsic column tile must divide it — the curated menu checks this per entry
-                   ([nmul "bn"]); here it refutes the whole branch. *)
-                Sspace.Refuted
-                  (Printf.sprintf
-                     "lattice pins bn at the lane width %d, which is not a multiple of the \
-                      intrinsic tile n=%d"
-                     w tn_t)
-              else
-                Sspace.Excluded
-                  {
-                    policy = Geometry_lattice;
-                    witness = geometry_lattice_witness;
-                    payload =
-                      lazy
-                        (Sspace.Child
-                           (lazy
-                             (* The axis menus materialize only here, inside the exclusion's lazy
-                                payload: their lengths are m and k over the intrinsic tile, so an
-                                un-lifted tree — every ordinary autotuning run — must not pay for
-                                them (Codex P2 on PR #327). *)
-                             (let mults t ~upto = List.init (upto / t) ~f:(fun i -> (i + 1) * t) in
-                              let bms = Array.of_list (mults tm_t ~upto:site.m_ni) in
-                              let bks = Array.of_list (mults tk_t ~upto:site.m_nk) in
-                              interval_axis ~axis:`Bm ~values:bms
-                                ~box_verdict:(fun bm_lo bm_hi ->
-                                  staged_tiles_exceed ~masked_fragment:(bm_lo = bm_hi) ~bm:bm_lo
-                                    ~bn:w ~bk:bks.(0) ~depth:1 ())
-                                ~singleton:(fun bm ->
-                                  Sspace.Child
-                                    (lazy
-                                      (interval_axis ~axis:`Bk ~values:bks
-                                         ~box_verdict:(fun bk_lo _bk_hi ->
-                                           staged_tiles_exceed ~bm ~bn:w ~bk:bk_lo ~depth:1 ())
-                                         ~singleton:(fun bk ->
-                                           if not (wide_scope_ok (scope_of_bk bk)) then
-                                             Sspace.Refuted (wide_scope_witness (scope_of_bk bk))
-                                           else
-                                             leaf
-                                               {
-                                                 base_params with
-                                                 sk_gpu = true;
-                                                 sk_mma = true;
-                                                 sk_simd = w;
-                                                 sk_bm = bm;
-                                                 sk_bn = w;
-                                                 sk_bk = bk;
-                                                 sk_batch_grid = batch_grid_of batch;
-                                                 sk_batch_inner = batch_inner_of batch;
-                                               })))))));
-                  }
-            in
-            subt (fun () ->
-                choice
-                  ((* The curated menu's pad waste is judged relative to its least-padded proposed
-                      geometry (gh-ocannl-740, [judge_pad_waste]), above the twins: a geometry not
-                      worth one compile is not worth its twins'. An unstaged geometry divides by the
-                      gates below, so its ratio is 1. The lattice is already excluded wholesale. *)
-                   judge_pad_waste
-                     (List.map (mma_geometries ()) ~f:(fun (bm, bn, bk) ->
-                          ( Family_decision.Geometry
-                              (Gpu_mma { g_bm = bm; g_bn = bn; g_bk = bk; g_tm = 0; g_tn = 0 }),
-                            site_pad_axes ~bm ~bn ~bk,
-                            refute_unless
-                              ([
-                                 nmul "bm" bm ~of_:"m" tm_t;
-                                 nmul "bn" bn ~of_:"n" tn_t;
-                                 ( wide_scope_ok (scope_of_bk bk),
-                                   wide_scope_witness (scope_of_bk bk) );
-                               ]
-                              @ (match staged_tiles_exceed ~bm ~bn ~bk ~depth:1 () with
-                                | Some w -> [ (false, w) ]
-                                | None -> [])
-                              @
-                              if bk = 0 then
-                                [
-                                  ( not (reads_rounded site),
-                                    "an operand is read rounded: an unstaged GPU tile reads both \
-                                     operands in place, without a load nest to round them" );
-                                  ( site.m_row_stride = 1,
-                                    strided_row_in_place_witness site
-                                      ~what:"an unstaged full-K block" );
-                                  ndiv "bm" bm ~into:"m" site.m_ni;
-                                  ndiv "bn" bn ~into:"n" site.m_nj;
-                                  ( site.m_nk % tk_t = 0,
-                                    Printf.sprintf
-                                      "unstaged full-K block: %s is not a multiple of the \
-                                       intrinsic tile k=%d"
-                                      (k_extent_label site) tk_t );
-                                ]
-                              else nmul "bk" bk ~of_:"k" tk_t :: k_menu_gate bk)
-                              (fun () ->
-                                let base =
-                                  {
-                                    base_params with
-                                    sk_gpu = true;
-                                    sk_mma = true;
-                                    sk_simd = w;
-                                    sk_bm = bm;
-                                    sk_bn = bn;
-                                    sk_bk = bk;
-                                    sk_batch_grid = batch_grid_of batch;
-                                    sk_batch_inner = batch_inner_of batch;
-                                  }
-                                in
-                                (* The twins level (per staged geometry): the swizzled layout and
-                                   the pipelined depths, each measured against the shared plain
-                                   sibling — see the field docs on [sk_swizzle]/[sk_depth]. Unstaged
-                                   geometries have no cooperative copy, so the twin choices do not
-                                   arise at all; ineligible staged twins are refuted (emission
-                                   constraint) or excluded (measured-cost policy) with their
-                                   witnesses (gh-ocannl-481 item 3 D3; Codex P2 on PRs #303 and
-                                   #317). *)
-                                let swizzle_twins =
-                                  match staged_layout with
-                                  | None -> []
-                                  | Some LL.Swizzle_elem -> []
-                                  | Some LL.Swizzle_b128 when bk = 0 -> []
-                                  | Some LL.Swizzle_b128 ->
-                                      [
-                                        ( Family_decision.Twin `Swizzled,
-                                          if b128_units_ok a_prec bk && b128_units_ok b_prec bn then
-                                            leaf { base with sk_swizzle = Some LL.Swizzle_b128 }
-                                          else
-                                            Sspace.Refuted
-                                              "Swizzle_b128 permutes whole 16-byte units: each \
-                                               staged tile's minor extent must span a power-of-two \
-                                               count > 1 of them" );
-                                      ]
-                                in
-                                let depth_twins =
-                                  if List.is_empty mma.Ir.Backend_intf.mma_pipeline_depths || bk = 0
-                                  then []
-                                  else
-                                    List.map mma.Ir.Backend_intf.mma_pipeline_depths ~f:(fun d ->
-                                        ( Family_decision.Twin (`Depth d),
-                                          if d < 1 || d > Sched.max_pipeline_depth then
-                                            (* The capability list is advisory; the implemented
-                                               range is [Schedule.apply_stage]'s — the wait-all
-                                               emission has single-step lookahead, deeper pipelines
-                                               need commit_group/wait_group N. *)
-                                            Sspace.Refuted
-                                              (Printf.sprintf
-                                                 "pipeline depth %d is outside the implemented \
-                                                  range 1..%d (Schedule.apply_stage)"
-                                                 d Sched.max_pipeline_depth)
-                                          else
-                                            match staged_tiles_exceed ~bm ~bn ~bk ~depth:d () with
-                                            | Some w ->
-                                                (* Legality beats policy: the multiplied footprint
-                                                   refutes before the measured-cost exclusions
-                                                   apply. *)
-                                                Sspace.Refuted w
-                                            | None ->
-                                                if
-                                                  (* The stages rotate on the inner K block. An
-                                                     outer reduction can keep the accumulator live
-                                                     even when this rotor makes just one trip. *)
-                                                  (not (inner_k_blocks_repeat site ~bk))
-                                                  && gpu_mma_padded site ~bm ~bn ~bk
-                                                then
-                                                  Sspace.Excluded
-                                                    {
-                                                      policy = No_prefetch_iteration;
-                                                      witness =
-                                                        "padded geometry with a single inner K \
-                                                         block: no next staging iteration to \
-                                                         prefetch";
-                                                      payload =
-                                                        lazy (leaf { base with sk_depth = d });
-                                                    }
-                                                else if
-                                                  Ir.Ops.prec_in_bytes a_prec < 4
-                                                  || Ir.Ops.prec_in_bytes b_prec < 4
-                                                then
-                                                  Sspace.Excluded
-                                                    {
-                                                      policy = Async_element_width;
-                                                      witness =
-                                                        "below the async arms' 4-byte element \
-                                                         floor: only the synchronous form would \
-                                                         render — the occupancy cost phase 1 \
-                                                         measured, with no overlap to buy back \
-                                                         (Codex P2 on PR #317)";
-                                                      payload =
-                                                        lazy (leaf { base with sk_depth = d });
-                                                    }
-                                                else leaf { base with sk_depth = d } ))
-                                in
-                                subt (fun () ->
-                                    choice
-                                      (((Family_decision.Twin `Plain, leaf base) :: swizzle_twins)
-                                      @ depth_twins))) )))
-                  @ [ (Family_decision.Geometry Lattice, lattice_child) ])))
+    | None, true, Some mma -> matmul_gpu_mma_child ctx ~batch ~mma ~a_prec ~b_prec ~d_prec
     | None, _, _ when is_cpu ->
         (* The register-tiled [Tile_mma] rendering needs no MMA units (cc's [limits.mma] is a token
            1x1x1 capability). Statement rules the renderer checks per emission
