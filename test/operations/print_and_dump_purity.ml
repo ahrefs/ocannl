@@ -389,27 +389,34 @@ let () =
               let ctx = Context.run ctx routine in
               Context.get_values ctx mat_dup))
     in
+    let settled_prec_of tn =
+      if Lazy.is_val tn.Tn.storage_prec then Some (Lazy.force tn.Tn.storage_prec)
+      else Tn.get_specified_prec tn
+    in
     let nodes = [ x; one; two; virt_dup; mat_dup; unused_zero ] in
     let debug_names = List.map nodes ~f:shown in
     let code_name_flags = List.map nodes ~f:(fun tn -> Option.is_some tn.Tn.code_name) in
-    let prec_settled_flags = List.map nodes ~f:(fun tn -> Lazy.is_val tn.Tn.storage_prec) in
+    let prec_forced_flags = List.map nodes ~f:(fun tn -> Lazy.is_val tn.Tn.storage_prec) in
+    let settled_precs = List.map nodes ~f:settled_prec_of in
     let unused_updatable =
       Result.is_ok (Result.try_with (fun () -> Tn.update_prec unused_zero Ops.half))
     in
-    (vals, debug_names, code_name_flags, prec_settled_flags, unused_updatable)
+    (vals, debug_names, code_name_flags, prec_forced_flags, settled_precs, unused_updatable)
   in
-  let vals_off, names_off, reg_off, prec_off, upd_off =
+  let vals_off, names_off, reg_off, prec_forced_off, settled_off, upd_off =
     run_compile_twin ~dumps_on:false ~first_id:2854200 ~prefix:"pdp_dumps_off"
   in
-  let vals_on, names_on, reg_on, prec_on, upd_on =
+  let vals_on, names_on, reg_on, prec_forced_on, settled_on, upd_on =
     run_compile_twin ~dumps_on:true ~first_id:2854400 ~prefix:"pdp_dumps_on"
   in
   p_all2 "dumps on vs off: identical debug_names across every node" (Array.of_list names_on)
     (Array.of_list names_off) ~f:String.equal;
   p_all2 "dumps on vs off: identical code_name registration across every node"
     (Array.of_list reg_on) (Array.of_list reg_off) ~f:Bool.equal;
-  p_all2 "dumps on vs off: identical storage_prec settlement across every node"
-    (Array.of_list prec_on) (Array.of_list prec_off) ~f:Bool.equal;
+  p_all2 "dumps on vs off: identical storage_prec forced state across every node"
+    (Array.of_list prec_forced_on) (Array.of_list prec_forced_off) ~f:Bool.equal;
+  p_all2 "dumps on vs off: identical settled storage_prec values across every node"
+    (Array.of_list settled_on) (Array.of_list settled_off) ~f:(Option.equal Ops.equal_prec);
   p "dumps on vs off: virtualized unused node stays updatable in both runs" (upd_off && upd_on);
   p_all2 "dumps on vs off: identical computed values" vals_on vals_off ~f:Float.equal;
   p_all2 "dumps on vs off: computed values match exact host reference" vals_on [| 4.; 6.; 8.; 10. |]
@@ -443,8 +450,8 @@ let () =
   let tracked = [ raw_in.Tensor.value; parent.Tensor.value; bv.Tensor.value; out.Tensor.value ] in
   p "precondition: slice is_slice but not yet aliased"
     (Tn.is_slice bv.value && Option.is_none (Tn.alias_of bv.value));
-  p "precondition: computed parent starts with unspecified memory_mode_intent"
-    (Tn.mode_is_unspecified parent.value);
+  p "precondition: computed parent starts with memory_mode_intent = None"
+    (Option.is_none parent.value.Tn.memory_mode_intent);
   p_none "precondition: no node has a code_name before printing" tracked ~f:(fun tn ->
       Option.is_some tn.Tn.code_name);
   let saved_fwd_asgns = out.Tensor.forward.Asgns.asgns in
@@ -460,8 +467,8 @@ let () =
     && has_slice_copy_assignment printed_ll);
   p "Tensor.print ~with_low_level:true leaves Tn.alias_of None on the unmarked slice"
     (Option.is_none (Tn.alias_of bv.value));
-  p "Tensor.print ~with_low_level:true leaves the computed parent's memory_mode_intent unspecified"
-    (Tn.mode_is_unspecified parent.value);
+  p "Tensor.print ~with_low_level:true leaves the computed parent's memory_mode_intent None"
+    (Option.is_none parent.value.Tn.memory_mode_intent);
   p_none "Tensor.print ~with_low_level:true registers no code_name" tracked ~f:(fun tn ->
       Option.is_some tn.Tn.code_name);
   p_all "Tensor.print ~with_low_level:true leaves debug_name at label_name" tracked ~f:(fun tn ->
@@ -487,6 +494,8 @@ let () =
   let tracked2 =
     [ raw_in2.Tensor.value; parent2.Tensor.value; bv2.Tensor.value; out2.Tensor.value ]
   in
+  p "precondition: combined fixture parent starts with memory_mode_intent = None"
+    (Option.is_none parent2.value.Tn.memory_mode_intent);
   let (), printed_both =
     Utils.with_stated_config
       [ ("cd_ident_style", "name_only"); ("ll_ident_style", "name_only") ]
@@ -497,8 +506,8 @@ let () =
   p "Tensor.print ~with_code:true ~with_low_level:true prints both bodies"
     (String.is_substring printed_both ~substring:"Current forward body:"
     && String.is_substring printed_both ~substring:"Current forward low-level body:");
-  p "Tensor.print ~with_code:true ~with_low_level:true leaves alias_of None and parent intent open"
-    (Option.is_none (Tn.alias_of bv2.value) && Tn.mode_is_unspecified parent2.value);
+  p "Tensor.print ~with_code:true ~with_low_level:true leaves alias_of None and parent intent None"
+    (Option.is_none (Tn.alias_of bv2.value) && Option.is_none parent2.value.Tn.memory_mode_intent);
   p_none "Tensor.print ~with_code:true ~with_low_level:true registers no code_name under name_only"
     tracked2 ~f:(fun tn -> Option.is_some tn.Tn.code_name);
   p_all "Tensor.print ~with_code:true ~with_low_level:true leaves debug_name at label_name" tracked2
@@ -599,6 +608,8 @@ let () =
       (Option.value_exn out_d.Tensor.diff).Tensor.grad;
     ]
   in
+  p "precondition: gradient fixture parent starts with memory_mode_intent = None"
+    (Option.is_none parent_d.value.Tn.memory_mode_intent);
   let (), printed_bwd =
     Utils.with_stated_config
       [ ("cd_ident_style", "name_only"); ("ll_ident_style", "name_only") ]
@@ -609,8 +620,8 @@ let () =
   p "Tensor.print with gradients renders both forward and backprop low-level bodies"
     (String.is_substring printed_bwd ~substring:"Current forward low-level body:"
     && String.is_substring printed_bwd ~substring:"Current backprop low-level body:");
-  p "Tensor.print with gradients leaves slice unmarked and parent intent unspecified"
-    (Option.is_none (Tn.alias_of bv_d.value) && Tn.mode_is_unspecified parent_d.value);
+  p "Tensor.print with gradients leaves slice unmarked and parent memory_mode_intent None"
+    (Option.is_none (Tn.alias_of bv_d.value) && Option.is_none parent_d.value.Tn.memory_mode_intent);
   p_none "Tensor.print with gradients registers no code_name on any value or grad node" diff_nodes
     ~f:(fun tn -> Option.is_some tn.Tn.code_name);
   p_all "Tensor.print with gradients leaves debug_name at label_name on every value and grad node"

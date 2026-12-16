@@ -8143,13 +8143,15 @@ box.
 ## Test support and placement
 
 - Find a tensor by name through `Ir.Tnode.label_name`, never `Ir.Tnode.debug_name`. The debug name
-  becomes the node's code name once a renderer has minted one. A label that two nodes of one
-  routine share gets the `n<id>_<label>` form, and that form sticks. The `.cd`/`.ll` printers
-  that `output_debug_files_in_build_directory` turns on name nodes the C emitter never asks
-  about (a merge buffer's source). So `batch_norm_running`'s data-parallel lookup of the owner's
-  `running_mean_parallel` held with the setting off and raised `Not_found_s` with it on, because
-  the shard broadcast `n53_running_mean_parallel =: n13_running_mean_parallel.merge` had renamed
-  the owner (gh-ocannl-1552). `label_name` is the identifier the default style mints when no other
+  becomes the node's code name once the emitter has minted one (see `Tnode.debug_name` for the
+  current contract): a label that two nodes of one routine share gets the `n<id>_<label>` form, and
+  that form sticks. Historically, the `.cd`/`.ll` printers under
+  `output_debug_files_in_build_directory` also registered code names for nodes the C emitter never
+  asked about (a merge buffer's source), which broke `batch_norm_running`'s data-parallel lookup of
+  the owner's `running_mean_parallel` with `Not_found_s` when dumps were on because the shard
+  broadcast `n53_running_mean_parallel =: n13_running_mean_parallel.merge` had renamed the owner
+  (gh-ocannl-1552; dumps stopped registering names in gh-ocannl-2854). `label_name` is the
+  identifier the default style mints when no other
   node of the routine shares the label, computed from the label alone, so it keeps the spellings
   tests already used (`w1`, `q.grad`, `kernel_downsample_downsample`). The raw `label` join does
   not: it keeps an initializer's operator label (`*._w1`). A debug name read before any code name
