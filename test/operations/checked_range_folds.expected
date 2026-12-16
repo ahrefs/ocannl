@@ -92,3 +92,81 @@ crf_span                                                     23.
 crf_span: the destination holds the sum of both contributions: true
 crf_threshold                                                13.
 crf_threshold: the destination holds the sum of both contributions: true
+
+=== coalesce_affine_terms and affine ===
+coalesce_opt: max + 1 declines: true
+coalesce_opt: max + max + 2 declines rather than wrapping to zero: true
+coalesce_opt: partial sum max + 1 - 1 declines: true
+coalesce_opt: min + (-1) declines: true
+affine_opt: max + 1 declines: true
+affine: max + max + 2 refuses naming symbol: true
+affine: max + 1 refuses naming symbol: true
+coalesce: max + 1 refuses naming symbol: true
+axis_index_of_sexp: overflowing Affine refuses naming symbol: true
+rename_symbols: colliding max + 1 refuses naming target symbol: true
+control: coalesce_opt (max - 1) + 1 = max: true
+control: affine (max - 1) + 1 normalizes with coeff max: true
+control: affine max + (-max) + 3 = Fixed_idx 3: true
+control: affine max + (1 - max) = Iterator s: true
+control: affine_opt (max - 1) + 1 succeeds: true
+
+=== subst_affine and inliner substitution ===
+subst_affine: c * c' overflow (max * 2t) declines: true
+control: subst_affine (max/2) * 2t = (max - 1) * t: true
+subst_affine: c * o overflow (max * 2) declines: true
+control: subst_affine (max/2) * 2 = Fixed_idx (max - 1): true
+subst_affine: offset sum overflow (s + max at s = 1) declines: true
+control: subst_affine s + (max - 1) at s = 1 = Fixed_idx max: true
+subst_affine: coalescing overflow (max*s1 + s2 with s1,s2 -> u) declines: true
+control: subst_affine (max - 1)*s1 + s2 with s1,s2 -> u = max*u: true
+subst_affine: (-1) * min_int overflow declines: true
+control: untouched index stays physically shared: true
+subst_symbol: overflowing substitution raises Invalid_argument: true
+control: subst_symbol in-range succeeds: true
+inliner subst_step: overflowing substitution declines with 13:call-site-index-mismatch: true
+inliner subst_step: declined program evaluates to exact 1.: true
+control: inliner subst_step in-range inlines cleanly: true
+control: inliner subst_step in-range evaluates to exact 1.: true
+instantiate_at_synthetic_read: body subst overflow refuses with 13:call-site-index-mismatch: true
+control: instantiate_at_synthetic_read body subst in-range succeeds: true
+
+=== Affine.merge, view and axis_extents ===
+merge: co * k.size overflow declines common_layout: true
+merge: offset * k.size overflow declines common_layout: true
+merge: (offset * k.size) + k.offset overflow declines common_layout: true
+control: merge (max/2) * 2 + 1 = max succeeds: true
+merge: coalescing overflow ((max/2)*2 + 2) declines common_layout: true
+control: merge coalescing ((max/2)*2 + 1 = max) succeeds: true
+inliner common_layout: merge overflow declines with 13:call-site-index-mismatch: true
+inliner common_layout: declined program evaluates to exact 1.: true
+control: inliner common_layout in-range inlines cleanly: true
+control: inliner common_layout in-range evaluates to exact 1.: true
+view size overflow: [|M; M|] flattened Fixed_idx 0 does not cover box: true
+control: [|1; 1|] flattened Fixed_idx 0 covers box: true
+merge size overflow: [|2^32; 2^31|] union_covers_box declines: true
+control: [|2; 4|] union_covers_box succeeds: true
+axis_extents: flattened [|M; M|] extent overflow refuses loudly: true
+control: axis_extents [|M; 1|] retains exact size M: true
+apply_vec Blocks: size M does not wrap ceil_div: true
+
+=== Affine.equation_of and terms_of ===
+equation_of: rc - lc overflow declines colliding accesses (Cross_thread): true
+control: equation_of in-range gcd obstruction proves Disjoint: true
+equation_of: shared coefficient sum overflow declines colliding accesses (Cross_thread): true
+control: equation_of in-range shared coeff gcd obstruction proves Disjoint: true
+terms_of: width-1 product overflow declines colliding accesses (Cross_thread): true
+terms_of: width-1 offset sum overflow declines colliding accesses (Cross_thread): true
+control: terms_of width-1 in-range gcd obstruction proves Disjoint: true
+equation_of: equal shared min_int terms cancel to prove Same_thread: true
+equation_of: lone right-side min_int declines (Cross_thread): true
+
+=== def_loop_ranges inclusive bounds ===
+def_loop_ranges [0, M] unit-solve: refuses with 166:guard-bound-overflow: true
+control: def_loop_ranges [0, M - 2] unit-solve inlines cleanly: true
+control: def_loop_ranges [0, M - 2] unit-solve evaluates to 1.: true
+instantiate_at_synthetic_read [0, M]: refuses with 166:guard-bound-overflow: true
+control: instantiate_at_synthetic_read [0, M - 1] succeeds (end = M): true
+def_loop_ranges [0, M] pass-1 in-range read: inlines without wrapped guard: true
+def_loop_ranges [0, M] pass-1 in-range read: evaluates to exact 1.: true
+try_unit_solve: coalescing overflow declines without crashing (keeps producer loop): true
+try_unit_solve: coalescing overflow fallback evaluates to exact 5. and matches materialized: true

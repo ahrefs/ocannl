@@ -19,6 +19,16 @@ type verdict = Disjoint | Same_thread | Cross_thread of string [@@deriving sexp_
 
 let rec gcd a b = if b = 0 then abs a else gcd b (Int.rem a b)
 
+(* Rounded division by [b > 0] from the truncated quotient and remainder: no intermediate leaves the
+   integer ([(a + b - 1) / b] wraps for [a] near [max_int]). *)
+let floor_div a b =
+  let q = a / b in
+  if Int.rem a b < 0 then q - 1 else q
+
+let ceil_div a b =
+  let q = a / b in
+  if Int.rem a b > 0 then q + 1 else q
+
 (** {2 The coordinate view} *)
 
 (* Where [Sub_axis] runs come from: [Row]'s strided projection makes every axis but the innermost
@@ -48,30 +58,47 @@ let coord_to_string c =
 (* The spelling witnesses use for a view. *)
 let coords_to_string cs = String.concat_array ~sep:"," (Array.map cs ~f:coord_to_string)
 
-(* The coordinates [cs] (outermost first) as one: [Known] only when every part is, with the parts
-   composed mixed-radix — [Σ_i (Π_{j>i} size_j)·idx_i]. *)
-let merge (cs : coord list) : coord =
+(* The coordinates [cs] (outermost first) as one: [Known] only when every part is and every
+   composition product/sum/coalescing fits in [int], with the parts composed mixed-radix — [Σ_i
+   (Π_{j>i} size_j)·idx_i]. [None] when the extent product [Π size_i] itself overflows [int]: even
+   an [Unknown] coordinate carries an extent that coverage queries trust, so an unrepresentable size
+   must decline at the caller rather than wrap or fabricate a bound. *)
+let merge (cs : coord list) : coord option =
+  let ( let* ) x f = Option.bind x ~f in
+  let module C = Idx.Checked.Int in
   let span = List.fold cs ~init:0 ~f:(fun n c -> n + coord_span c) in
-  let size = List.fold cs ~init:1 ~f:(fun n c -> n * coord_size c) in
+  let* size =
+    List.fold cs ~init:(Some 1) ~f:(fun acc c ->
+        let* n = acc in
+        C.mul n (coord_size c))
+  in
   let composed =
     List.fold cs
       ~init:(Some ([], 0))
       ~f:(fun acc c ->
         match (acc, c) with
         | Some (terms, offset), Known k ->
-            Some
-              ( List.map terms ~f:(fun (co, s) -> (co * k.size, s)) @ k.terms,
-                (offset * k.size) + k.offset )
+            let* scaled_terms =
+              List.map terms ~f:(fun (co, s) ->
+                  Option.map (C.mul co k.size) ~f:(fun co' -> (co', s)))
+              |> Option.all
+            in
+            let* scaled_offset = C.mul offset k.size in
+            let* new_offset = C.add scaled_offset k.offset in
+            Some (scaled_terms @ k.terms, new_offset)
         | _ -> None)
   in
   match composed with
-  | Some (terms, offset) -> Known { span; size; terms = Idx.coalesce_affine_terms terms; offset }
-  | None -> Unknown { span; size }
+  | Some (terms, offset) -> (
+      match Idx.coalesce_affine_terms_opt terms with
+      | Some terms -> Some (Known { span; size; terms; offset })
+      | None -> Some (Unknown { span; size }))
+  | None -> Some (Unknown { span; size })
 
 (* The minor coordinate a vector run moves along: the group holding the innermost axis of extent [>
    1] merged with every (unit-extent) group after it — stride 1, so a run of [len] consecutive flat
    cells from base [v] is [v .. v + len - 1] of it while it does not spill. *)
-let split_minor (v : coord array) : coord array * coord =
+let split_minor (v : coord array) : (coord array * coord) option =
   let k = Array.length v in
   let m =
     Option.value ~default:0
@@ -79,7 +106,9 @@ let split_minor (v : coord array) : coord array * coord =
            (i + 1, if coord_size c > 1 then Some i else last))
       |> snd)
   in
-  (Array.sub v ~pos:0 ~len:m, merge (Array.to_list (Array.sub v ~pos:m ~len:(k - m))))
+  Option.map
+    (merge (Array.to_list (Array.sub v ~pos:m ~len:(k - m))))
+    ~f:(fun minor -> (Array.sub v ~pos:0 ~len:m, minor))
 
 (* Whether a run of [len] consecutive flat cells starting at the [minor] coordinate stays inside it
    for every symbol in [range], or nothing lies outside it ([outer] is empty): the run cannot carry
@@ -105,38 +134,42 @@ let apply_vec ~range (vec : vec_view) (v : coord array) : coord array =
   let len = match vec with Run l | Blocks l -> l in
   if len <= 1 || Array.is_empty v then v
   else
-    let outer, minor = split_minor v in
-    let no_spill () = run_stays_in_minor ~range ~len outer minor in
-    let opaque () =
-      if no_spill () then Array.append outer [| to_unknown minor |]
-      else [| to_unknown (merge (Array.to_list v)) |]
-    in
-    match (vec, minor) with
-    | Blocks _, Known k
-      when k.offset % len = 0
-           && List.for_all k.terms ~f:(fun (c, _) -> c % len = 0)
-           && (k.size % len = 0 || no_spill ()) ->
-        Array.append outer
-          [|
-            Known
-              {
-                k with
-                size = (k.size + len - 1) / len;
-                terms = List.map k.terms ~f:(fun (c, s) -> (c / len, s));
-                offset = k.offset / len;
-              };
-          |]
-    | _ -> opaque ()
+    match split_minor v with
+    | None -> Array.map v ~f:to_unknown
+    | Some (outer, minor) -> (
+        let no_spill () = run_stays_in_minor ~range ~len outer minor in
+        let opaque () =
+          if no_spill () then Array.append outer [| to_unknown minor |]
+          else
+            match merge (Array.to_list v) with
+            | Some merged -> [| to_unknown merged |]
+            | None -> Array.map v ~f:to_unknown
+        in
+        match (vec, minor) with
+        | Blocks _, Known k
+          when k.offset % len = 0
+               && List.for_all k.terms ~f:(fun (c, _) -> c % len = 0)
+               && (k.size % len = 0 || no_spill ()) ->
+            Array.append outer
+              [|
+                Known
+                  {
+                    k with
+                    size = ceil_div k.size len;
+                    terms = List.map k.terms ~f:(fun (c, s) -> (c / len, s));
+                    offset = k.offset / len;
+                  };
+              |]
+        | _ -> opaque ())
 
 let view ?(range = fun _ -> None) ?dyn_axis ?vec ~(dims : int array) (idcs : Idx.axis_index array) :
     coord array =
   let n = Array.length dims in
   let product lo hi =
-    let p = ref 1 in
-    for a = lo to hi do
-      p := !p * dims.(a)
-    done;
-    !p
+    let rec go a p =
+      if a > hi then Some p else Option.bind (Idx.Checked.Int.mul p dims.(a)) ~f:(go (a + 1))
+    in
+    go lo 1
   in
   (* A map shorter than the node addresses what the renderers' Horner sum over its own length
      addresses: the missing trailing axes contribute nothing, which is index 0 of each exactly when
@@ -149,7 +182,11 @@ let view ?(range = fun _ -> None) ?dyn_axis ?vec ~(dims : int array) (idcs : Idx
     else idcs
   in
   if Array.length idcs <> n then
-    if n = 0 then [||] else [| Unknown { span = n; size = product 0 (n - 1) } |]
+    if n = 0 then [||]
+    else
+      match product 0 (n - 1) with
+      | Some size -> [| Unknown { span = n; size } |]
+      | None -> Array.map dims ~f:(fun size -> Unknown { span = 1; size })
   else
     let is_dyn a = Option.exists dyn_axis ~f:(fun d -> d = a) in
     let groups = ref [] and run_start = ref 0 in
@@ -158,14 +195,22 @@ let view ?(range = fun _ -> None) ?dyn_axis ?vec ~(dims : int array) (idcs : Idx
         | Idx.Sub_axis -> ()
         | _ ->
             let lo = !run_start in
-            let span = a - lo + 1 and size = product lo a in
+            let span = a - lo + 1 in
             let dyn = List.exists (List.range lo (a + 1)) ~f:is_dyn in
-            let g =
-              match Idx.affine_terms idx with
-              | Some (terms, offset) when not dyn -> Known { span; size; terms; offset }
-              | _ -> Unknown { span; size }
-            in
-            groups := g :: !groups;
+            (match product lo a with
+            | Some size ->
+                let g =
+                  match Idx.affine_terms idx with
+                  | Some (terms, offset) when not dyn -> Known { span; size; terms; offset }
+                  | _ -> Unknown { span; size }
+                in
+                groups := g :: !groups
+            | None ->
+                (* An unrepresentable flattened extent falls back to per-physical-axis [Unknown]
+                   coordinates so every coordinate keeps its exact extent and no proof fires. *)
+                for k = lo to a do
+                  groups := Unknown { span = 1; size = dims.(k) } :: !groups
+                done);
             run_start := a + 1);
     (* A trailing [Sub_axis] adds zero: its own axis at index 0. *)
     for a = !run_start to n - 1 do
@@ -180,14 +225,31 @@ let view ?(range = fun _ -> None) ?dyn_axis ?vec ~(dims : int array) (idcs : Idx
 
 (* Per axis, the extent of the coordinate its component indexes: the group's size at the group's
    last axis (a component after a [Sub_axis] run ranges over the run's whole extent product), the
-   axis's own dim everywhere else. *)
+   axis's own dim everywhere else. Refuses loudly if a flattened run's extent product overflows
+   [int] rather than silently returning the final physical dimension as a guard bound. *)
 let axis_extents ~(dims : int array) (idcs : Idx.axis_index array) : int array =
   let out = Array.copy dims in
   if Array.length idcs = Array.length dims then begin
-    let last = ref (-1) in
-    Array.iter (view ~dims idcs) ~f:(fun c ->
-        last := !last + coord_span c;
-        out.(!last) <- coord_size c)
+    let run_start = ref 0 in
+    Array.iteri idcs ~f:(fun a idx ->
+        match idx with
+        | Idx.Sub_axis -> ()
+        | _ ->
+            let lo = !run_start in
+            let rec prod k p =
+              if k > a then p
+              else
+                match Idx.Checked.Int.mul p dims.(k) with
+                | Some p' -> prod (k + 1) p'
+                | None ->
+                    invalid_arg
+                      (Printf.sprintf
+                         "Affine.axis_extents: flattened extent over axes %d..%d of dims %s \
+                          overflows int"
+                         lo a (Idx.dims_to_string dims))
+            in
+            out.(a) <- prod lo 1;
+            run_start := a + 1)
   end;
   out
 
@@ -202,20 +264,27 @@ let ends_of (v : coord array) : Set.M(Int).t =
 
 let total_span v = Array.fold v ~init:0 ~f:(fun n c -> n + coord_span c)
 
-(* Re-coarsen [v] to the boundaries [ends] (a subset of its own). *)
-let regroup ~(ends : Set.M(Int).t) (v : coord array) : coord array =
-  let out = ref [] and pending = ref [] and pos = ref 0 in
+(* Re-coarsen [v] to the boundaries [ends] (a subset of its own); [None] if any merged group's
+   extent product overflows [int]. *)
+let regroup ~(ends : Set.M(Int).t) (v : coord array) : coord array option =
+  let out = ref [] and pending = ref [] and pos = ref 0 and ok = ref true in
+  let flush () =
+    match merge (List.rev !pending) with
+    | Some c ->
+        out := c :: !out;
+        pending := []
+    | None -> ok := false
+  in
   Array.iter v ~f:(fun c ->
-      pending := c :: !pending;
-      pos := !pos + coord_span c;
-      if Set.mem ends !pos then (
-        out := merge (List.rev !pending) :: !out;
-        pending := []));
-  if not (List.is_empty !pending) then out := merge (List.rev !pending) :: !out;
-  Array.of_list_rev !out
+      if !ok then (
+        pending := c :: !pending;
+        pos := !pos + coord_span c;
+        if Set.mem ends !pos then flush ()));
+  if !ok && not (List.is_empty !pending) then flush ();
+  if !ok then Some (Array.of_list_rev !out) else None
 
 (* The views re-coarsened to one common frame — the coarsest grouping any of them needs — or [None]
-   when they do not span the same axes (maps of different ranks). *)
+   when they do not span the same axes (maps of different ranks) or a merged extent overflows. *)
 let common_frame (views : coord array list) : coord array list option =
   match views with
   | [] -> Some []
@@ -224,7 +293,7 @@ let common_frame (views : coord array list) : coord array list option =
       if not (List.for_all views ~f:(fun v -> total_span v = total)) then None
       else
         let ends = List.fold views ~init:(ends_of v0) ~f:(fun acc v -> Set.inter acc (ends_of v)) in
-        Some (List.map views ~f:(regroup ~ends))
+        Option.all (List.map views ~f:(regroup ~ends))
 
 (* gh-ocannl-1898: re-express two full-rank access maps of one node in one coordinate layout. Each
    coordinate of the common frame is written back at the node's rank as IR -- [span - 1] [Sub_axis]
@@ -292,34 +361,57 @@ let tag_left (r : ranges) s = if r.dup_left s then Left_v s else Shared s
 let tag_right (r : ranges) s = if r.dup_right s then Right_v s else Shared s
 
 (* Linear terms of one known coordinate on one side. Width-1 variables are substituted by their
-   lower bound: they are constants, and removing them unclutters the matched-pair forcing below. *)
+   lower bound: they are constants, and removing them unclutters the matched-pair forcing below.
+   [None] when folding a width-1 constant overflows [int]. *)
 let terms_of (r : ranges) ~(tag : Idx.symbol -> var)
-    ((terms, offset) : (int * Idx.symbol) list * int) : (int * var) list * int =
-  let term (c, s) =
-    let v = tag s in
-    match var_range r v with
-    | Some (lo, hi) when lo = hi -> Either.Second (c * lo)
-    | _ -> Either.First (c, v)
-  in
-  let ts, cs = List.partition_map terms ~f:term in
-  (ts, offset + List.fold cs ~init:0 ~f:( + ))
+    ((terms, offset) : (int * Idx.symbol) list * int) : ((int * var) list * int) option =
+  let module C = Idx.Checked.Int in
+  List.fold terms
+    ~init:(Some ([], offset))
+    ~f:(fun acc (c, s) ->
+      Option.bind acc ~f:(fun (ts, off) ->
+          let v = tag s in
+          match var_range r v with
+          | Some (lo, hi) when lo = hi ->
+              Option.bind (C.mul c lo) ~f:(fun prod ->
+                  Option.map (C.add off prod) ~f:(fun off' -> (ts, off')))
+          | _ -> Some ((c, v) :: ts, off)))
+  |> Option.map ~f:(fun (ts, off) -> (List.rev ts, off))
 
 (* Combine left and right coordinates into [Σ d·v = δ] with per-var coalescing (a [Shared] symbol
-   appearing with equal coefficients on both sides cancels). [None] when either side is [Unknown]:
-   no information, conservatively. *)
+   appearing with equal coefficients on both sides cancels). Right terms are subtracted directly
+   from the running coefficient rather than negated standalone, so equal [Int.min_value] terms
+   cancel while a lone right-side [Int.min_value] still declines. [None] when either side is
+   [Unknown] or any coefficient/offset arithmetic overflows: no information, conservatively. *)
 let equation_of (rg : ranges) (l : coord) (r : coord) : ((int * var) list * int) option =
+  let ( let* ) x f = Option.bind x ~f in
+  let module C = Idx.Checked.Int in
   match (l, r) with
   | Known l, Known r ->
-      let lt, lc = terms_of rg ~tag:(tag_left rg) (l.terms, l.offset) in
-      let rt, rc = terms_of rg ~tag:(tag_right rg) (r.terms, r.offset) in
-      let combined =
-        List.fold
-          (lt @ List.map rt ~f:(fun (c, v) -> (-c, v)))
-          ~init:(Map.empty (module Var))
-          ~f:(fun acc (c, v) -> Map.update acc v ~f:(function None -> c | Some c0 -> c0 + c))
-        |> Map.filter ~f:(fun c -> c <> 0)
+      let* lt, lc = terms_of rg ~tag:(tag_left rg) (l.terms, l.offset) in
+      let* rt, rc = terms_of rg ~tag:(tag_right rg) (r.terms, r.offset) in
+      let* rhs = C.sub rc lc in
+      let* after_left =
+        List.fold lt
+          ~init:(Some (Map.empty (module Var)))
+          ~f:(fun acc (c, v) ->
+            let* acc = acc in
+            match Map.find acc v with
+            | None -> Some (Map.set acc ~key:v ~data:c)
+            | Some c0 -> Option.map (C.add c0 c) ~f:(fun sum -> Map.set acc ~key:v ~data:sum))
       in
-      Some (Map.to_alist combined |> List.map ~f:(fun (v, c) -> (c, v)), rc - lc)
+      let* combined =
+        List.fold rt ~init:(Some after_left) ~f:(fun acc (c, v) ->
+            let* acc = acc in
+            let c0 = Option.value (Map.find acc v) ~default:0 in
+            Option.map (C.sub c0 c) ~f:(fun diff -> Map.set acc ~key:v ~data:diff))
+      in
+      let terms =
+        Map.filter combined ~f:(fun c -> c <> 0)
+        |> Map.to_alist
+        |> List.map ~f:(fun (v, c) -> (c, v))
+      in
+      Some (terms, rhs)
   | Unknown _, _ | _, Unknown _ -> None
 
 (* No solution within bounds: the gcd of the coefficients does not divide the constant, or the
@@ -677,13 +769,14 @@ let fiber_cardinality_ub ~(domain : (Idx.symbol * int) list) (idcs : Idx.axis_in
 let vec_run_frame ~range ~len (v : coord array) : (coord array * int) option =
   if len <= 1 || Array.is_empty v then None
   else
-    let outer, minor = split_minor v in
-    let no_spill = run_stays_in_minor ~range ~len outer minor in
-    if no_spill then
-      match minor with
-      | Known _ -> Some (Array.append outer [| minor |], Array.length outer)
-      | Unknown _ -> None
-    else match merge (Array.to_list v) with Known _ as m -> Some ([| m |], 0) | Unknown _ -> None
+    Option.bind (split_minor v) ~f:(fun (outer, minor) ->
+        let no_spill = run_stays_in_minor ~range ~len outer minor in
+        if no_spill then
+          match minor with
+          | Known _ -> Some (Array.append outer [| minor |], Array.length outer)
+          | Unknown _ -> None
+        else
+          match merge (Array.to_list v) with Some (Known _ as m) -> Some ([| m |], 0) | _ -> None)
 
 (* Saturating arithmetic below a cap every real count lies under: a saturated value is still a valid
    upper bound once a caller takes its [min] with the node's cells, and still a valid lower bound by
@@ -829,16 +922,6 @@ let image_cardinality_ub ?(range = fun _ -> None) ?run ~(domain : (Idx.symbol * 
    actually attaining every progression point — for the read (subset) side a hull suffices (superset
    of the actual set, sound on the left of ⊆). *)
 type ap = { ap_lo : int; ap_hi : int; ap_step : int } [@@deriving sexp_of]
-
-(* Rounded division by [b > 0] from the truncated quotient and remainder: no intermediate leaves the
-   integer ([(a + b - 1) / b] wraps for [a] near [max_int]). *)
-let floor_div a b =
-  let q = a / b in
-  if Int.rem a b < 0 then q - 1 else q
-
-let ceil_div a b =
-  let q = a / b in
-  if Int.rem a b > 0 then q + 1 else q
 
 (* A progression's span [ap_hi - ap_lo] is representable: {!ap_of_form} and the vector-run extension
    refuse one that is not, so [k_max] and a difference between two points of one progression need no
@@ -1299,8 +1382,8 @@ let vec_runs_disjoint ~dims (a : 'tn access) : bool =
   && Array.length a.a_map > 0
   &&
   match split_minor (view ~dims a.a_map) with
-  | _, Unknown _ -> false
-  | _, Known { size; terms; offset; _ } -> (
+  | None | Some (_, Unknown _) -> false
+  | Some (_, Known { size; terms; offset; _ }) -> (
       let ranged =
         List.map terms ~f:(fun (c, s) ->
             Option.map (Loop_chain.find a.a_loops s) ~f:(fun r -> (c, r)))
@@ -1403,11 +1486,12 @@ let read_covered_before ?(thread = fun _ -> false) ?(static_range = fun _ -> Non
               in
               match vec_run_frame ~range ~len:w.a_vec_len v with
               | Some (frame, _) -> frame
-              | None ->
+              | None -> (
                   (* A one-lane tail still shares the body's frame after trailing unit axes have
                      been folded into the minor coordinate. *)
-                  let outer, minor = split_minor v in
-                  Array.append outer [| minor |]
+                  match split_minor v with
+                  | Some (outer, minor) -> Array.append outer [| minor |]
+                  | None -> raise Skip)
             else v
           in
           let r_view, w_view =
