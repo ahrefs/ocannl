@@ -51,9 +51,9 @@ let equal_outcome a b =
 (* Run the solver and classify: [Solved] iff it returns with an EMPTY leftover-constraint list (the
    equation is genuinely resolved, not merely deferred); [Deferred n] iff it returns [n] > 0
    leftover constraints; [Raised] iff it raised. *)
-let run ~stage cs : outcome =
+let run ?emptiable_vars ~stage cs : outcome =
   try
-    match Row.solve_inequalities ~stage cs Row.empty_env with
+    match Row.solve_inequalities ~stage ?emptiable_vars cs Row.empty_env with
     | [], _ -> Solved
     | leftover, _ -> Deferred (List.length leftover)
   with Row.Shape_error _ -> Raised
@@ -62,6 +62,34 @@ let report name ~(expect : outcome) (actual : outcome) =
   if equal_outcome expect actual then
     Stdio.printf "  PASS: %s [%s]\n" name (outcome_to_string actual)
   else fail "%s (expected %s, got %s)" name (outcome_to_string expect) (outcome_to_string actual)
+
+let binding env vv =
+  match Row.get_dim_from_env env vv with
+  | Some (Row.Dim { d; basis; _ }) -> Printf.sprintf "%d(%s)" d basis
+  | Some _ -> "not a dimension"
+  | None -> "unsolved"
+
+let check_accepted ?emptiable_vars name cs ~checks =
+  match Row.solve_inequalities ~stage:Stage4 ?emptiable_vars cs Row.empty_env with
+  | exception Row.Shape_error (msg, _) -> fail "%s was refused: %s" name msg
+  | exception exn -> fail "%s raised: %s" name (Exn.to_string exn)
+  | [], env ->
+      let results =
+        List.map checks ~f:(fun (label, vv, expected) ->
+            let actual = binding env vv in
+            let ok = String.equal actual expected in
+            if not ok then fail "%s (%s: expected %s, got %s)" name label expected actual;
+            (ok, Printf.sprintf "%s = %s" label actual))
+      in
+      if List.for_all results ~f:fst then
+        let desc = List.map results ~f:snd |> String.concat ~sep:", " in
+        Stdio.printf "  PASS: %s at stage 4 is accepted, %s\n" name desc
+  | leftover, env ->
+      let actual =
+        List.map checks ~f:(fun (label, vv, _) -> Printf.sprintf "%s = %s" label (binding env vv))
+        |> String.concat ~sep:", "
+      in
+      fail "%s (expected solved, got %d left, %s)" name (List.length leftover) actual
 
 (* AC1 — the existing-GLB merge of two [Concat] bounds no longer crashes AND actually merges. The
    first [Dim_ineq] records [Concat [_; _]] as [vv]'s GLB; the second drives the merge at stage 4
@@ -169,68 +197,26 @@ let test_glb_merge_solving_operand () =
   in
   let bcast d = Row.get_bcast_dim ~d () in
   let dim d = Row.get_dim ~d ~basis:"default" () in
-  let binding env vv =
-    match Row.get_dim_from_env env vv with
-    | Some (Row.Dim { d; basis; _ }) -> Printf.sprintf "%d(%s)" d basis
-    | Some _ -> "not a dimension"
-    | None -> "unsolved"
-  in
-  let check_accepted ?emptiable_vars name cs ~checks =
-    match Row.solve_inequalities ~stage:Stage4 ?emptiable_vars cs Row.empty_env with
-    | exception Row.Shape_error (msg, _) -> fail "%s was refused: %s" name msg
-    | [], env ->
-        let desc =
-          List.map checks ~f:(fun (label, vv, expected) ->
-              let actual = binding env vv in
-              if not (String.equal actual expected) then
-                fail "%s (%s: expected %s, got %s)" name label expected actual;
-              Printf.sprintf "%s = %s" label actual)
-          |> String.concat ~sep:", "
-        in
-        Stdio.printf "  PASS: %s at stage 4 is accepted, %s\n" name desc
-    | leftover, env ->
-        let actual =
-          List.map checks ~f:(fun (label, vv, _) -> Printf.sprintf "%s = %s" label (binding env vv))
-          |> String.concat ~sep:", "
-        in
-        fail "%s (expected solved, got %d left, %s)" name (List.length leftover) actual
-  in
   let check_refused ?emptiable_vars name cs =
-    let actual =
-      try
-        match Row.solve_inequalities ~stage:Stage4 ?emptiable_vars cs Row.empty_env with
-        | [], _ -> Solved
-        | leftover, _ -> Deferred (List.length leftover)
-      with Row.Shape_error _ -> Raised
-    in
-    report name ~expect:Raised actual
+    report name ~expect:Raised (run ?emptiable_vars ~stage:Stage4 cs)
   in
-  let check_both_orders_accepted name mk ~expect =
+  let check_both_orders name mk ~check =
     List.iter
       [ (false, name); (true, name ^ " (reversed)") ]
       ~f:(fun (rev, label) ->
         let vv = Row.get_var () in
         let c1, c2 = mk vv in
-        let cs = if rev then [ c2; c1 ] else [ c1; c2 ] in
-        check_accepted label cs ~checks:[ ("vv", vv, expect) ])
+        check label vv (if rev then [ c2; c1 ] else [ c1; c2 ]))
   in
-  let check_both_orders_refused name mk =
-    List.iter
-      [ (false, name); (true, name ^ " (reversed)") ]
-      ~f:(fun (rev, label) ->
-        let vv = Row.get_var () in
-        let c1, c2 = mk vv in
-        let cs = if rev then [ c2; c1 ] else [ c1; c2 ] in
-        check_refused (label ^ " at stage 4 is refused") cs)
-  in
-  check_both_orders_accepted "[B(3) <= vv], [[vv; B(2)] <= vv]"
+  check_both_orders "[B(3) <= vv], [[vv; B(2)] <= vv]"
     (fun vv -> (ineq vv (bcast 3), ineq vv (Row.Concat [ Row.Var vv; bcast 2 ])))
-    ~expect:"1(bcast_if_1)";
-  check_both_orders_refused "[4 <= vv], [[vv; 1] <= vv]" (fun vv ->
-      (ineq vv (dim 4), ineq vv (Row.Concat [ Row.Var vv; dim 1 ])));
-  check_both_orders_accepted "[[vv; 0] <= vv], [4 <= vv]"
+    ~check:(fun label vv cs -> check_accepted label cs ~checks:[ ("vv", vv, "1(bcast_if_1)") ]);
+  check_both_orders "[4 <= vv], [[vv; 1] <= vv]"
+    (fun vv -> (ineq vv (dim 4), ineq vv (Row.Concat [ Row.Var vv; dim 1 ])))
+    ~check:(fun label _vv cs -> check_refused (label ^ " at stage 4 is refused") cs);
+  check_both_orders "[[vv; 0] <= vv], [4 <= vv]"
     (fun vv -> (ineq vv (Row.Concat [ Row.Var vv; dim 0 ]), ineq vv (dim 4)))
-    ~expect:"4(default)";
+    ~check:(fun label vv cs -> check_accepted label cs ~checks:[ ("vv", vv, "4(default)") ]);
   (* Keep [u = 0(default)] last: placing it between the two bounds triggers a pre-existing base
      [assert false] when [s_dim_one] collapses [v]'s stored GLB [[u; v]] to [Var v]. *)
   let u = Row.get_var () and vv = Row.get_var () in
@@ -327,33 +313,13 @@ let test_glb_merge_bounded_operand_linked_var () =
      bounded commit prevents [4 <= v] from hitting [solve_dim_ineq]'s [Var] assertion. *)
   let w = Row.get_var () and x = Row.get_var () and v = Row.get_var () in
   let dim d = Row.get_dim ~d ~basis:"default" () in
-  let binding env vv =
-    match Row.get_dim_from_env env vv with
-    | Some (Row.Dim { d; basis; _ }) -> Printf.sprintf "%d(%s)" d basis
-    | Some _ -> "not a dimension"
-    | None -> "unsolved"
-  in
-  match
-    Row.solve_inequalities ~stage:Stage4
-      [
-        ineq (Row.Concat [ Row.Var w; dim 0 ]) (Row.Var v);
-        ineq (Row.Concat [ Row.Var x ]) (Row.Var v);
-        ineq (dim 4) (Row.Var v);
-      ]
-      Row.empty_env
-  with
-  | exception exn -> fail "zero-padded concat GLB batch raised: %s" (Exn.to_string exn)
-  | [], env
-    when String.equal (binding env w) "4(default)"
-         && String.equal (binding env x) "4(default)"
-         && String.equal (binding env v) "4(default)" ->
-      Stdio.printf
-        "  PASS: [w; 0] <= v, [x] <= v, 4 <= v at stage 4 is accepted, w = x = v = 4(default)\n"
-  | leftover, env ->
-      fail
-        "zero-padded concat GLB batch (expected solved with w = x = v = 4(default), got %d left, w \
-         = %s, x = %s, v = %s)"
-        (List.length leftover) (binding env w) (binding env x) (binding env v)
+  check_accepted "[w; 0] <= v, [x] <= v, 4 <= v"
+    [
+      ineq (Row.Concat [ Row.Var w; dim 0 ]) (Row.Var v);
+      ineq (Row.Concat [ Row.Var x ]) (Row.Var v);
+      ineq (dim 4) (Row.Var v);
+    ]
+    ~checks:[ ("w", w, "4(default)"); ("x", x, "4(default)"); ("v", v, "4(default)") ]
 
 let () =
   Stdio.printf "Concat dim-solver hardening regressions:\n\n";

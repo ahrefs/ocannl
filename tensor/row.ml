@@ -5196,19 +5196,22 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
              [discardable_vars] concat case); at stage 4+ commit the unification, threading [more]
              alongside. If [opnd_v] stayed bounded, keep its post-attempt entry and force [opnd =
              glb2]. If the attempt solved [opnd_v] itself, its solution stands: [unify_dim] already
-             substituted [opnd_v] and re-emitted its old links, [glb2 ⊑ opnd], [constr2] (checked
-             against the solution via [~source:Equation]), and parameter provenance into [more]
-             (gh-ocannl-2813). Re-emitting the incoming [res ⊑ opnd] instead of forcing [opnd =
-             glb2] fixes both directions (gh-ocannl-2860, pinned in [test_concat_dim_solver]): it
-             accepts a broadcast-top solution ([B(3) ⊑ v], [[v; B(2)] ⊑ v] -> [v = 1(bcast_if_1)]),
-             and it catches a basis mismatch when [res] and [glb2] diverge after zero erasure ([[u;
-             v] ⊑ v], [[u; B(1)] ⊑ v], [u = 0]). Skipping [apply_dim_constraint ~source:Res] on the
-             solved branch is safe: [unify_dim] already checked the solution against [constr2], and
-             a [res] below [d_min] then fails [res ⊑ opnd]. The merge remains incomplete: when the
-             attempt solves [opnd_v] to a non-top value violating the bounds (e.g. [4 ⊑ v], [[v; 1]
-             ⊑ v] -> [v = 3]), the re-checked inequality refuses it rather than searching for
-             another solution. The attempt's module-level effects (a use-site mark shared across a
-             [Var = Var] merge, say) go with its environment: put back on a refusal, and on a
+             substituted [opnd_v] and re-emitted its old links, [glb2 ⊑ opnd], [constr2] (applied to
+             the solution via [~source:Equation], re-emitting [Dim_constr] when still constrained),
+             and parameter provenance into [more] (gh-ocannl-2813). Re-emitting the incoming [res ⊑
+             opnd] instead of forcing [opnd = glb2] fixes both directions (gh-ocannl-2860, pinned in
+             [test_concat_dim_solver]): it accepts a broadcast-top solution ([B(3) ⊑ v], [[v; B(2)]
+             ⊑ v] -> [v = 1(bcast_if_1)]), and it catches a basis mismatch when [res] and [glb2]
+             diverge after zero erasure ([[u; v] ⊑ v], [[u; B(1)] ⊑ v], [u = 0]). Omitting
+             [apply_dim_constraint ~source:Res] on the solved branch drops no check: for a concrete
+             solution [unify_dim] checked [constr2] immediately and any [res] below [d_min] then
+             fails [res ⊑ opnd]; for an open [Concat] solution or [res], [apply_dim_constraint]
+             returns [constr2] unchecked anyway (a pre-existing limitation: [solve_inequalities]
+             discards a re-emitted [Dim_constr] on an open [Concat]). The merge remains incomplete:
+             when the attempt solves [opnd_v] to a non-top value violating the bounds (e.g. [4 ⊑ v],
+             [[v; 1] ⊑ v] -> [v = 3]), the re-checked inequality refuses it rather than searching
+             for another solution. The attempt's module-level effects (a use-site mark shared across
+             a [Var = Var] merge, say) go with its environment: put back on a refusal, and on a
              postponement, which drops [env'] (gh-ocannl-2129). *)
           let merge_by_equality () =
             let saved = capture_globals () in
