@@ -489,6 +489,21 @@ module type C_syntax_config = sig
 
     val binop_syntax :
       Ops.prec -> Ops.binop -> PPrint.document -> PPrint.document -> PPrint.document
+    (** The dialect's underlying binary operator spelling. For truth operators ({!Ops.Truth} under
+        {!Ops.binop_integer_valuation}: comparisons and logical connectives), {!C_syntax.C_syntax}
+        wraps the result with {!truth_conversion} before any consumer sees it. *)
+
+    val truth_conversion : Ops.prec -> string * string
+    (** [(prefix, suffix)] converting a dialect's C/C++ truth result ({!Ops.Truth} binary operators:
+        [Cmplt], [Cmple], [Cmpeq], [Cmpne], [And], [Or]) at this compute precision to a value of
+        [prec] wherever overloaded consumers would otherwise reject or mis-resolve the raw [bool]
+        expression; [("", "")] (the {!C_syntax.Pure_C_config} default) leaves [binop_syntax]'s
+        result unchanged (gh-ocannl-2891).
+
+        Applied centrally by {!C_syntax.C_syntax} around [binop_syntax]'s output via
+        {!C_syntax.wrap_conversion}, so the wrapper must not introduce short-circuiting constructs
+        ([?], [&&], [||]) and must return [("", "")] rather than raising on precisions where
+        [binop_syntax] succeeds (e.g., Metal's unsupported [Double_prec]). *)
 
     val builtin_param_guards : param_guard_dialect option
     (** The dialect of the builtin parameter guards a kernel's prelude carries under the test seam

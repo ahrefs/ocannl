@@ -355,4 +355,132 @@ let () =
   p "HIP sets barrier_loop_nounroll_pragma to #pragma nounroll; CUDA and Pure_C leave it None"
     (Option.equal String.equal Hip.barrier_loop_nounroll_pragma (Some "#pragma nounroll")
     && Option.is_none Cuda.barrier_loop_nounroll_pragma
-    && Option.is_none Pure.barrier_loop_nounroll_pragma)
+    && Option.is_none Pure.barrier_loop_nounroll_pragma);
+  (* gh-ocannl-2891: dialects declare only [truth_conversion] and keep raw comparison spellings in
+     [binop_syntax]; [C_syntax.C_syntax] applies [truth_conversion] centrally across [binop_expr],
+     [gate_entries] and [debug_float]. *)
+  let eq_pair (a1, a2) (b1, b2) = String.equal a1 b1 && String.equal a2 b2 in
+  let expected_cuda_truth prec =
+    match prec with
+    | Ops.Half_prec _ -> ("__float2half((float)", ")")
+    | Ops.Bfloat16_prec _ -> ("__float2bfloat16((float)", ")")
+    | Ops.Double_prec _ -> ("((double)", ")")
+    | _ -> ("", "")
+  in
+  p_all "CUDA and HIP declare truth_conversion for half, bfloat16 and double only" Ops.storage_precs
+    ~f:(fun prec ->
+      let want = expected_cuda_truth prec in
+      eq_pair (Cuda.truth_conversion prec) want
+      && eq_pair (Hip.truth_conversion prec) want
+      && eq_pair (Pure.truth_conversion prec) ("", ""));
+  p_all
+    "raw CUDA and HIP binop_syntax render plain comparisons at half, bfloat16, single and double"
+    [ Ops.half; Ops.bfloat16; Ops.single; Ops.double ] ~f:(fun prec ->
+      String.equal (render (Cuda.binop_syntax prec Ops.Cmplt a b)) "(a < b)"
+      && String.equal (render (Hip.binop_syntax prec Ops.Cmplt a b)) "(a < b)");
+  let module Tn = Ir.Tnode in
+  let module LL = Ir.Low_level in
+  let module B = Ll_builders in
+  let mk_node id label prec =
+    let make = B.node_factory ~prec ~first_id:(id - 1) ~dims:[| 1 |] () in
+    let tn = make label in
+    B.materialize tn;
+    tn
+  in
+  let compile_cuda ~logged llc =
+    let optimized : LL.optimized =
+      {
+        traced_store = Hashtbl.create (module Tn);
+        optimize_ctx = LL.empty_optimize_ctx ();
+        llc;
+        merge_node = None;
+        workgroup_shared = Set.empty (module Tn);
+        simdgroup_fragments = Set.empty (module Tn);
+        masked_fragments = Set.empty (module Tn);
+        swizzled = Map.empty (module Tn);
+        pipelined = Map.empty (module Tn);
+        zero_fringe = Set.empty (module Tn);
+        flip_candidates = [];
+        spliced_rbw = Set.empty (module Tn);
+        source = llc;
+      }
+    in
+    Utils.with_stated_config
+      [ ("ll_ident_style", "heuristic") ]
+      (fun () ->
+        let module Cuda_proc =
+          Ir.Cuda_like_config.Make
+            (struct
+              include Ir.Cuda_like_config.Cuda
+
+              let builtins = []
+            end)
+            (struct
+              let procs = [| llc |]
+            end)
+        in
+        let module S = Cs.C_syntax (Cuda_proc) in
+        let prev_log = Utils.settings.debug_log_from_routines in
+        let prev_level = Utils.settings.log_level in
+        Exn.protect
+          ~f:(fun () ->
+            Utils.settings.debug_log_from_routines <- logged;
+            if logged then Utils.set_log_level 2;
+            let _kparams, doc, _launch = S.compile_proc ~name:"truth_probe" [] optimized in
+            S.doc_to_string doc)
+          ~finally:(fun () ->
+            Utils.settings.debug_log_from_routines <- prev_log;
+            Utils.set_log_level prev_level))
+  in
+  p_all "C_syntax functor wraps truth ops in binop_expr at half, bfloat16 and double, not single"
+    [
+      (Ops.half, "__float2half((float)(");
+      (Ops.bfloat16, "__float2bfloat16((float)(");
+      (Ops.double, "((double)(");
+    ]
+    ~f:(fun (prec, marker) ->
+      let na = mk_node 910 "ta" prec
+      and nb = mk_node 911 "tb" prec
+      and out = mk_node 912 "tout" prec in
+      let llc = B.set out [||] (B.cmp_at prec Ops.Cmplt (B.get na [||]) (B.get nb [||])) in
+      let src = compile_cuda ~logged:false llc in
+      String.is_substring src ~substring:marker);
+  let na_s = mk_node 920 "sa" Ops.single
+  and nb_s = mk_node 921 "sb" Ops.single
+  and out_s = mk_node 922 "sout" Ops.single in
+  let src_single =
+    compile_cuda ~logged:false
+      (B.set out_s [||] (B.cmp_at Ops.single Ops.Cmplt (B.get na_s [||]) (B.get nb_s [||])))
+  in
+  p "C_syntax functor leaves CUDA single comparisons unconverted"
+    (String.is_substring src_single ~substring:"(t_sa[0] < t_sb[0])"
+    && not (String.is_substring src_single ~substring:"(float)(t_sa[0] < t_sb[0])"));
+  let na_h = mk_node 930 "ha" Ops.half
+  and nb_h = mk_node 931 "hb" Ops.half
+  and out_h = mk_node 932 "hout" Ops.half in
+  let scope_id = LL.get_scope (mk_node 933 "hloc" Ops.half) in
+  let gated_and =
+    B.set out_h [||]
+      (B.cmp_at Ops.half Ops.And (B.get na_h [||])
+         (B.where_own (B.get nb_h [||])
+            (B.scope_of scope_id
+               (B.seq
+                  (LL.Set_local (scope_id, B.get na_h [||]))
+                  (LL.Set_local (scope_id, B.add_own (LL.Get_local scope_id) (B.get nb_h [||])))))
+            (B.c 0.)))
+  in
+  let gated_src = compile_cuda ~logged:false gated_and in
+  p "C_syntax functor wraps And/Or truth checks emitted by gate_entries"
+    (String.is_substring gated_src ~substring:"__float2half((float)(t_ha[0] && 1.0))"
+    && String.is_substring gated_src ~substring:"__float2half((float)(t_ha[0] && 0.0))");
+  let logged_cmp =
+    B.set out_h [||] (B.cmp_at Ops.half Ops.Cmplt (B.get na_h [||]) (B.get nb_h [||]))
+  in
+  let logged_src = compile_cuda ~logged:true logged_cmp in
+  let printf_lines =
+    String.split_lines logged_src
+    |> List.filter ~f:(fun line -> String.is_substring line ~substring:"printf(")
+  in
+  p "C_syntax functor wraps truth ops emitted by debug_float under routine logging"
+    (List.exists printf_lines ~f:(fun line ->
+         String.is_substring line ~substring:"__float2half((float)(ha["))

@@ -2565,6 +2565,7 @@ struct
       ^^ string op_suffix)
 
   let binop_syntax = default_binop_syntax
+  let truth_conversion _ = ("", "")
   let select_blend_policy () = Backend_intf.No_blend
   let select_blend_syntax _prec = None
   let builtin_param_guards = None
@@ -4373,7 +4374,23 @@ let store_order ~touched_tns ~(traced_store : Low_level.traced_store) =
   in
   (touched, untouched)
 
-module C_syntax (B : C_syntax_config) = struct
+module C_syntax (Raw : C_syntax_config) = struct
+  module B = struct
+    include Raw
+
+    (* gh-ocannl-2891: render a comparison or logical connective ({!Ops.Truth}) as a value of its
+       node's compute precision wherever the dialect declares a conversion ({!truth_conversion}).
+       Adapting [B.binop_syntax] at the functor entrance covers every call site -- [binop_expr],
+       [gate_entries], [debug_float], [operand_conditionality_violations], [op_syntax_idents], and
+       the reduction loops (which only receive {!Low_level.is_reduce_binop} today) -- with one rule
+       instead of per-dialect copies. *)
+    let binop_syntax prec op v1 v2 =
+      let doc = Raw.binop_syntax prec op v1 v2 in
+      match Ops.binop_integer_valuation op with
+      | Truth -> wrap_conversion (Raw.truth_conversion prec) doc
+      | _ -> doc
+  end
+
   (* The rendering context and these two renderers do not depend on [B]; the functor's signature
      carries them for its callers. *)
   type nonrec render_ctx = render_ctx
