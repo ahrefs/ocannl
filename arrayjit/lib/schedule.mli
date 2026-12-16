@@ -543,7 +543,13 @@ type optop =
           grid-wide synchronization the combine needs. Never annotate the block loop to a hardware
           axis while compiling both passes into one kernel.
 
-          Recognized accumulation forms (the [axis] subtree must contain no other access of
+          Recognized accumulation forms (the located top-level statement — the first statement
+          holding a statement-level [axis] loop — must hold {e exactly one} reachable copy of
+          [axis], including any nested in [Local_scope] bodies; a statement with more than one copy,
+          such as from a nested materializing {!constructor-Unroll} or {!constructor-Partition}, is
+          refused up front before any partials node is minted — apply [Split_reduce] before
+          materializing [Unroll] or [Partition]; sibling top-level statements holding other copies
+          stay unsplit after the combine; the [axis] subtree must contain no other access of
           [target], and the rest of the statement must not touch [target] — its combined value
           exists only after the combine statement):
 

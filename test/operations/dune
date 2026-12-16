@@ -18094,8 +18094,9 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
-; Row G10 (gh-ocannl-2666): Split_reduce over two copies of one reduction loop, a static copy then a
-; scatter copy, keeps the scatter's partials zeroing before the scatter. Hand-built IR, no compile.
+; gh-ocannl-2851: Split_reduce refuses a statement holding two copies of its reduction loop
+; (static + scatter, or statement-level + Local_scope-nested) before minting any partials node or
+; consuming a tile id. Hand-built IR, no compile.
 
 (test
  ; ocannl-backend: none -- applies a schedule to hand-built IR and inspects it; compiles nothing.
@@ -18104,6 +18105,21 @@
  (deps ocannl_config)
  (modules split_reduce_copy_forms)
  (libraries base ocannl arrayjit.verdict ll_test)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
+; gh-ocannl-2851: Split_reduce refuses a statement holding multiple copies of its reduction loop
+; (nested materializing Unroll or Partition) before minting, while the remedy order and top-level
+; sibling copies still apply and match the unscheduled executed values across runs; backend-uniform.
+
+(test
+ (name split_reduce_copy_values)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules split_reduce_copy_values)
+ (libraries base ocannl stdio arrayjit.verdict ll_test arrayjit.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
