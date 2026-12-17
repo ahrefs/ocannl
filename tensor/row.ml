@@ -8761,6 +8761,56 @@ let symbolic_concat_error dim =
        size",
       [ Dim_mismatch [ dim ] ] )
 
+(* gh-ocannl-2914: a valid ([use_padding = false]) convolution window has no tap when [kernel_size <
+   1]: at size 0 [get_dim_index] falls through to [Fixed_idx 0] and reads one tap as if the kernel
+   had size 1, and below 0 projection lookup fails late as an unknown projection. Refuse where
+   solved windows become projections ([to_proj] and [dim_to_proj]), where every size is already
+   solved, naming the window, the kernel axis, the kernel size, and both extents when read from
+   solved dimensions (omitting extents rather than reconstructing them from a projection when [over]
+   is a variable known only to [proj_env]). *)
+let valid_window_extent ~stride ~dilation ~out_d ~kernel_size =
+  (stride * (out_d - 1)) + effective_kernel_span ~dilation ~kernel_size
+
+let rec solved_extent_of_dim = function
+  | Dim { d; _ } -> Some d
+  | Sym s -> Some (sym_dim_extent_exn s)
+  | Var _ -> None
+  | Concat dims ->
+      Option.map
+        (Option.all (List.map dims ~f:solved_extent_of_dim))
+        ~f:(List.sum (module Int) ~f:Fn.id)
+  | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
+      Option.map (solved_extent_of_dim over) ~f:(fun d -> stride * d)
+  | Affine { stride; over; conv = Some { dilation; kernel; use_padding = false }; _ } ->
+      Option.map2 (solved_extent_of_dim over) (solved_extent_of_dim kernel)
+        ~f:(fun out_d kernel_size -> valid_window_extent ~stride ~dilation ~out_d ~kernel_size)
+
+let check_valid_window_kernel_size ?spec ~window ~stride ~dilation ~use_padding ~kernel ~kernel_size
+    ~output_extent () =
+  if (not use_padding) && kernel_size < 1 then
+    let var_to_string (v : Dim_var.t) = Option.value v.name ~default:(Dim_var.to_string v) in
+    let window_str = dim_to_string ~var_to_string Axis_size window in
+    let axis_str = dim_to_string ~var_to_string Axis_size kernel in
+    let in_spec =
+      Option.value_map spec ~default:"" ~f:(fun spec -> [%string " in einsum spec \"%{spec}\""])
+    in
+    let extents =
+      match output_extent () with
+      | Some out_d ->
+          let in_d = valid_window_extent ~stride ~dilation ~out_d ~kernel_size in
+          let stride_part = if stride = 1 then "" else [%string ", stride %{stride#Int}"] in
+          let dilation_part = if dilation = 1 then "" else [%string ", dilation %{dilation#Int}"] in
+          [%string
+            " (output extent %{out_d#Int}, input extent %{in_d#Int}%{stride_part}%{dilation_part})"]
+      | None -> ""
+    in
+    raise
+    @@ Shape_error
+         ( [%string
+             "valid window %{window_str} requires kernel size at least 1, got %{kernel_size#Int} \
+              for kernel axis %{axis_str}%{extents}%{in_spec}"],
+           [ Dim_mismatch [ window ] ] )
+
 let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_axis_env env :
     proj_equation list =
   (* The difference between to_proj and dim_to_proj is that here we do not have a projection
@@ -8792,7 +8842,8 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
     | Affine { stride; over; conv = None; stride_offset } ->
         (* Strided iteration: no convolution *)
         Conv_input { stride; over = to_proj over; conv = None; stride_offset; target_id = None }
-    | Affine { stride; over; conv = Some { dilation; kernel; use_padding }; stride_offset } ->
+    | Affine { stride; over; conv = Some { dilation; kernel; use_padding }; stride_offset } as
+      window ->
         let kernel_size =
           match (subst_dim ~keep_affine:true env kernel, kernel) with
           | (Var v as dim), _ ->
@@ -8818,6 +8869,10 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
                    ( "projection_of_solved_dims: concat not supported as kernel",
                      [ Dim_mismatch [ dim ] ] )
         in
+        check_valid_window_kernel_size ?spec ~window ~stride ~dilation ~use_padding ~kernel
+          ~kernel_size
+          ~output_extent:(fun () -> solved_extent_of_dim (subst_dim env over))
+          ();
         Conv_input
           {
             stride;
@@ -9153,7 +9208,8 @@ let rec dim_to_proj proj_env : dim -> proj = function
   | Affine { stride; over; conv = None; stride_offset } ->
       Conv_input
         { stride; over = dim_to_proj proj_env over; conv = None; stride_offset; target_id = None }
-  | Affine { stride; over; conv = Some { dilation; kernel; use_padding }; stride_offset } ->
+  | Affine { stride; over; conv = Some { dilation; kernel; use_padding }; stride_offset } as window
+    ->
       (* gh-ocannl-1734: the kernel's extent sizes a padded window's margins. The kernel here is the
          dim as the row holds it, not substituted, so a variable is read through the projection
          environment, as [get_proj_index] reads it; a kernel that environment does not size is the
@@ -9179,6 +9235,9 @@ let rec dim_to_proj proj_env : dim -> proj = function
                  ( "projection_of_solved_dims: a window kernel must be a single axis",
                    [ Dim_mismatch [ kernel ] ] )
       in
+      check_valid_window_kernel_size ~window ~stride ~dilation ~use_padding ~kernel ~kernel_size
+        ~output_extent:(fun () -> solved_extent_of_dim over)
+        ();
       Conv_input
         {
           stride;

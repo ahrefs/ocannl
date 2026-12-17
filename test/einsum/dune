@@ -713,3 +713,12 @@
  (libraries base ocannl stdio arrayjit.verdict arrayjit.context)
  (preprocess
   (pps ppx_here)))
+
+(test
+ ; ocannl-backend: cc -- every execution context is an explicit Context.cpu (): the claims are about
+ ; valid-window kernel shape inference.
+ (name valid_window_kernel_size)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules valid_window_kernel_size)
+ (libraries base ocannl stdio arrayjit.verdict arrayjit.context))
