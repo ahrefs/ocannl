@@ -33,9 +33,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   included, since the scans read test sources, goldens and dune files as text (gh-ocannl-1431). The
   focused aggregates `@metal-codegen`, `@lifecycle`, and `@routine-logging` select subsystem tests.
   For a change to logged codegen, run `@routine-logging` on each affected backend (gh-ocannl-2177;
-  when non-logged emitted text and schedule selection are unchanged, this plus affected backend
-  extension goldens and subsystem tests is the complete GPU gate — see Codegen text inventory
-  below).
+  see [Codegen text inventory](#codegen-text-inventory) for the logged-only GPU gate scope).
   `env_var_deps` derives membership from literal Dune action settings, the configuration nearest
   each run (including literal copies), and the test's own OCaml modules (settings writes, computed
   flag prefixes, resolved `Ocannl.Train.CDSL.enable_all_debugs` calls with non-false `debug_logs`,
