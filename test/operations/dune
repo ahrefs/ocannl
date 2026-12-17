@@ -20488,6 +20488,7 @@
   arrayjit.verdict
   ll_test
   scripted_search
+  test_utils
   arrayjit.context
   arrayjit.autotune
   arrayjit.utils)

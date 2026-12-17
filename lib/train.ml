@@ -1242,23 +1242,30 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
               (SC.shipped_label e.SC.decision);
             None
         | Some e -> (
-            match
-              let decisions = decisions_of problem e.SC.decision in
-              (decisions, outcome_digest decisions)
-            with
-            | decisions, outcome when String.equal outcome e.SC.outcome_digest -> Some (e, decisions)
-            | _ ->
-                rejected_stale := Some e;
-                logf
-                  "placement store: the recorded decision %s no longer reproduces the program it \
-                   was measured on; re-tuning"
-                  (SC.shipped_label e.SC.decision);
-                None
+            match decisions_of problem e.SC.decision with
             | exception exn when not (must_propagate exn) ->
                 rejected_stale := Some e;
                 logf "placement store: the recorded decision cannot be applied (%s); re-tuning"
                   (Exn.to_string exn);
-                None))
+                None
+            | decisions -> (
+                match outcome_digest decisions with
+                | outcome when String.equal outcome e.SC.outcome_digest -> Some (e, decisions)
+                | _ ->
+                    rejected_stale := Some e;
+                    logf
+                      "placement store: the recorded decision %s no longer reproduces the program \
+                       it was measured on; re-tuning"
+                      (SC.shipped_label e.SC.decision);
+                    None
+                | exception exn when not (must_propagate exn) ->
+                    (* Failed to validate, not proved stale: leave [rejected_stale] unset so a
+                       transient failure does not overwrite a valid pin (gh-ocannl-2874). *)
+                    logf
+                      "placement store: the recorded decision could not be validated (%s); \
+                       re-tuning"
+                      (Exn.to_string exn);
+                    None)))
   in
   (* gh-ocannl-638: the one place that knows what shipped, on the one path that ships. *)
   let deliver ?(replayed = false) ?(substituted = false) ~what ~report ~commit compiled =
