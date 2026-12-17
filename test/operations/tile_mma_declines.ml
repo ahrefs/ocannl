@@ -44,6 +44,10 @@ module Asgns = Ir.Assignments
 
 let () = Utils.settings.output_debug_files_in_build_directory <- true
 
+(* State [schedule_log_declines] before [C_syntax.log_declines] is forced so the register-tile
+   rule-order checks below observe decline diagnostics through [Stderr_capture.lines]. *)
+let () = Utils.state_config ~key:"schedule_log_declines" ~data:"true"
+
 open Verdict.Claims
 
 (* Zeros compare equal to zeros. A fragment mapping that reads outside the staged block, a kernel
@@ -530,3 +534,170 @@ let () =
   in
   report "seeds: staged layout advertised" true;
   report "seeds: staged layout not advertised" false
+
+(* === Register-tile decline rule order (gh-ocannl-2905 / CS-8) ===
+
+   Every adjacent pair of decline rules in [C_syntax.decide_register_tile] is violated together on
+   an in-memory synthetic [Tile_mma] render (no [build_files/] artifacts written), pinning that the
+   earlier rule wins. Swapping any adjacent pair fails the claim below. *)
+let () =
+  let with_routine_logging enabled f =
+    let saved_log = Utils.settings.debug_log_from_routines in
+    let saved_level = Utils.settings.log_level in
+    Exn.protect
+      ~finally:(fun () ->
+        Utils.settings.debug_log_from_routines <- saved_log;
+        Utils.settings.log_level <- saved_level)
+      ~f:(fun () ->
+        Utils.settings.debug_log_from_routines <- enabled;
+        Utils.settings.log_level <- (if enabled then 2 else 1);
+        f ())
+  in
+  let next_id = ref 290_500 in
+  let make_mat prec dims label =
+    let node = Ll_test.node_factory ~prec ~first_id:!next_id ~dims () in
+    next_id := !next_id + 10;
+    let tn = node label in
+    Ll_test.materialize tn;
+    tn
+  in
+  let probe ~name ?(vec_style = `Vec_extensions)
+      ?(vec_file = { Ir.Vector_file.bytes = 32; registers = 16 }) ?(routine_logging = false)
+      ?(tb = false) ?(swizzled = false) ?(pipelined = false) ?(d_prec = Ir.Ops.single)
+      ?(a_prec = Ir.Ops.single) ?(b_prec = Ir.Ops.single) ?(acc_prec = fun p -> p)
+      ?(vec_prec_ok =
+        fun p -> match p with Ir.Ops.Single_prec _ | Double_prec _ -> true | _ -> false)
+      ?(fused_fallback = true) ?(m = 16) ?(n = 16) ?(k = 16) ?tile () =
+    let d_tn = make_mat d_prec [| m; n |] (name ^ "_d") in
+    let a_tn = make_mat a_prec [| m; k |] (name ^ "_a") in
+    let b_tn = make_mat b_prec [| k; n |] (name ^ "_b") in
+    let zero_at = [| Ir.Indexing.Fixed_idx 0; Ir.Indexing.Fixed_idx 0 |] in
+    let rotor = Ir.Indexing.get_symbol () in
+    let fallback =
+      if fused_fallback then
+        Ll_test.set d_tn zero_at
+          (LL.Ternop
+             ( Ir.Ops.FMA,
+               (Ll_test.get a_tn zero_at, a_prec),
+               (Ll_test.get b_tn zero_at, b_prec),
+               (Ll_test.get d_tn zero_at, d_prec) ))
+      else LL.Noop
+    in
+    let tile_stmt =
+      Ll_test.tile_mma ~tb ~m ~n ~k ?tile ~d:(d_tn, zero_at) ~a:(a_tn, zero_at) ~b:(b_tn, zero_at)
+        fallback
+    in
+    let llc = if pipelined then Ll_test.loop ~upto:1 rotor tile_stmt else tile_stmt in
+    let swizzled_map =
+      if swizzled then Map.singleton (module Ir.Tnode) a_tn LL.Swizzle_elem
+      else Map.empty (module Ir.Tnode)
+    in
+    let pipelined_map =
+      if pipelined then Map.singleton (module Ir.Tnode) b_tn { LL.pt_depth = 2; pt_rotor = rotor }
+      else Map.empty (module Ir.Tnode)
+    in
+    let raw_touch =
+      Ll_test.seq
+        (Ll_test.set d_tn zero_at (LL.Constant 0.0))
+        (Ll_test.seq
+           (Ll_test.set a_tn zero_at (LL.Constant 0.0))
+           (Ll_test.set b_tn zero_at (LL.Constant 0.0)))
+    in
+    let saved_debug_files = Utils.settings.output_debug_files_in_build_directory in
+    let base_opt =
+      Exn.protect
+        ~finally:(fun () ->
+          Utils.settings.output_debug_files_in_build_directory <- saved_debug_files)
+        ~f:(fun () ->
+          Utils.settings.output_debug_files_in_build_directory <- false;
+          Ll_test.optimize_scoped ~name ~raw:raw_touch llc)
+    in
+    let optimized = { base_opt with LL.swizzled = swizzled_map; pipelined = pipelined_map } in
+    let module Syntax = Ir.C_syntax.C_syntax (struct
+      include Ir.C_syntax.Pure_C_config (struct
+        let procs = [| llc |]
+        let full_printf_support = true
+      end)
+
+      let vector_style = vec_style
+      let vector_file = vec_file
+      let accum_prec = acc_prec
+      let vector_prec_ok = vec_prec_ok
+    end) in
+    let ((), summary), lines =
+      with_routine_logging routine_logging (fun () ->
+          Stderr_capture.lines ~echo:false (fun () ->
+              Ir.C_syntax.with_census (fun () ->
+                  let ctx = Syntax.create_render_ctx ~name optimized in
+                  ignore (Syntax.compile_main ctx llc))))
+    in
+    let prefix = "declined: " ^ name ^ ": Tile_mma register tiling declined (" in
+    let reg_declines = List.filter lines ~f:(String.is_prefix ~prefix) in
+    (name, summary, prefix, reg_declines)
+  in
+  let _name, ok_summary, _prefix, ok_declines = probe ~name:"tmd_ord_valid" () in
+  p "register-tile rule-order control: valid synthetic tile renders register-tiled"
+    (List.equal Ir.C_syntax.equal_mma_rendering (renderings ok_summary)
+       [ Ir.C_syntax.Mma_register_tiled ]);
+  p_empty "register-tile rule-order control: valid synthetic tile logs no decline"
+    ~over:(renderings ok_summary) ok_declines;
+  let adjacent_pairs =
+    [
+      ( "1 vs 2: packed-struct before vector_bytes < 8",
+        "packed-struct vector style)",
+        probe ~name:"tmd_ord_1v2" ~vec_style:`Packed_struct
+          ~vec_file:{ Ir.Vector_file.bytes = 4; registers = 16 }
+          () );
+      ( "2 vs 3: vector_bytes < 8 before debug_log_from_routines",
+        "vector_bytes = 4 < 8)",
+        probe ~name:"tmd_ord_2v3"
+          ~vec_file:{ Ir.Vector_file.bytes = 4; registers = 16 }
+          ~routine_logging:true () );
+      ( "3 vs 4: debug_log_from_routines before transposed B",
+        "debug_log_from_routines (logged runs stay serial and deterministic))",
+        probe ~name:"tmd_ord_3v4" ~routine_logging:true ~tb:true () );
+      ( "4 vs 5: transposed B before swizzled operand",
+        "transposed B storage (tb))",
+        probe ~name:"tmd_ord_4v5" ~tb:true ~swizzled:true () );
+      ( "5 vs 6: swizzled operand before pipelined operand",
+        "swizzled operand layout)",
+        probe ~name:"tmd_ord_5v6" ~swizzled:true ~pipelined:true () );
+      ( "6 vs 7: pipelined operand before accumulator-residency divergence",
+        "pipelined operand layout (rotating buffer copies))",
+        probe ~name:"tmd_ord_6v7" ~pipelined:true ~d_prec:Ir.Ops.half ~a_prec:Ir.Ops.half
+          ~b_prec:Ir.Ops.half
+          ~acc_prec:(function Ir.Ops.Half_prec _ -> Ir.Ops.single | p -> p)
+          () );
+      ( "7 vs 8: accumulator-residency divergence before non-vector compute precision",
+        "accumulator residency single diverges from compute precision half)",
+        probe ~name:"tmd_ord_7v8" ~d_prec:Ir.Ops.half ~a_prec:Ir.Ops.half ~b_prec:Ir.Ops.half
+          ~acc_prec:(function Ir.Ops.Half_prec _ -> Ir.Ops.single | p -> p)
+          ~vec_prec_ok:(fun _ -> false)
+          () );
+      ( "8 vs 9: non-vector compute precision before mixed operand compute precisions",
+        "compute precision single is not vector-capable here)",
+        probe ~name:"tmd_ord_8v9" ~vec_prec_ok:(fun _ -> false) ~a_prec:Ir.Ops.double () );
+      ( "9 vs 10: mixed operand compute precisions before non-FMA accumulation",
+        "mixed operand compute precisions)",
+        probe ~name:"tmd_ord_9v10" ~a_prec:Ir.Ops.double ~fused_fallback:false () );
+      ( "10 vs 11: non-FMA accumulation before narrow column extent",
+        "accumulation is not in fused (FMA) form)",
+        probe ~name:"tmd_ord_10v11" ~fused_fallback:false ~n:1 () );
+    ]
+  in
+  p_all
+    "register-tile decline rule order: every doubly-declined adjacent pair reports the earlier rule"
+    adjacent_pairs ~f:(fun (label, expected_reason, (_name, summary, prefix, reg_declines)) ->
+      let ok =
+        List.equal Ir.C_syntax.equal_mma_rendering (renderings summary)
+          [ Ir.C_syntax.Mma_scalar_fallback ]
+        &&
+        match reg_declines with
+        | [ line ] -> String.is_prefix line ~prefix:(prefix ^ expected_reason)
+        | _ -> false
+      in
+      if not ok then
+        Stdio.eprintf "rule-order mismatch (%s): expected prefix %S, got [%s]\n%!" label
+          (prefix ^ expected_reason)
+          (String.concat ~sep:"; " reg_declines);
+      ok)

@@ -584,7 +584,7 @@ test/operations/tile_bf16_row_groups.ml [run by @test/operations/runtest-tile_bf
     "4-lane float"
     "row tail 3"
     ... ^ "("
-test/operations/tile_mma_declines.ml [run by @test/operations/runtest-tile_mma_declines]
+test/operations/tile_mma_declines.ml [renders generated text in memory; run by @test/operations/runtest-tile_mma_declines]
     "#pragma omp parallel for"
     "dispatch_apply"
     "tile_"
