@@ -35,10 +35,13 @@ AGENTS.md's dependency-pin guidance.
   for a worktree's first cold build, `slow-`/`train-` aliases and any full-suite or GPU-wide
   batch (short batches are ended at 1800 s).
 - When running `run-against-base.sh --mutants` around `tools/test-run.sh`, pass
-  `--red '^[[:space:]]*FAIL:'`: `tools/test-run.sh`'s digest indents echoed `FAIL:` lines (four
-  spaces under `fingerprint:`, two spaces under `batch context`), so `run-against-base.sh`'s
-  column-one default (`^(FAIL|ERROR)[: ]`) matches nothing and reports killed mutants as
-  `MISSED`.
+  `--red '^[[:space:]]*(FAIL(ED)?:|Fatal error:|Exception([ :]|$)|AssertionError)'` (or export
+  `RUN_AGAINST_BASE_RED` to that pattern once): `tools/test-run.sh`'s digest indents echoed
+  diagnostics (see `docs/agent-notes/build-and-test.md#the-harness-shells-and-processes`), so
+  `run-against-base.sh`'s column-one default (`^(FAIL|ERROR)[: ]`) matches nothing and a
+  `FAIL:`-only pattern misses raising mutants (`Fatal error:`), reporting killed mutants as
+  `MISSED`. `Error:` is omitted so a `BUILD FAILED` (exit 65) compiler error is not counted as a
+  test kill.
 - Before pushing, run `tools/test-run.sh prepush --since origin/@@MAIN@@ build -j 4`, then
   `dune build @check -j 4`, each slot-wrapped. If the default list is CROSS-CUTTING, run
   `tools/test-run.sh prepush --referenced-only --since origin/@@MAIN@@ build -j 4` for its first
