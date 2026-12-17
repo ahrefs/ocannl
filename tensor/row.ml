@@ -5050,7 +5050,7 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
               (* Substituting reads [v = value] into every entry bounded by [v], so it belongs to
                  this arm alone: below, [value] is what is left of the other side, and [v] is not it
                  (gh-ocannl-1955). *)
-              let visited, more = visit_rows_for_row_solution env v ~value in
+              let env, more = visit_rows_for_row_solution env v ~value in
               row_visit_emission_count := !row_visit_emission_count + List.length more;
               ineqs := more @ !ineqs;
               (match value.bcast with
@@ -5058,13 +5058,6 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
                   add_rank_edge ~rows:orig_rows v u
                     (List.length value.beg_dims + List.length value.dims)
               | Broadcastable -> ());
-              let constr =
-                match find_row env.row_env v with
-                | Some (Bounds_row { constr; origin; _ }) ->
-                    [ Rows_constr { r = One_row value; constr; origin } ]
-                | _ -> []
-              in
-              let env = visited in
               let env =
                 match Map.find env.param_rows v with
                 | None -> env
@@ -5082,7 +5075,7 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
               let env = solve_row env ~key:v value in
               if (not !subst_whole_env) && substitution_cross_checked () then
                 check_index ~what:"solve_row" env;
-              (constr, env))
+              ([], env))
             else
               let residual =
                 Row_eq

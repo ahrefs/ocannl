@@ -20,7 +20,10 @@ open Verdict.Claims
    store [Num_elems 2] with empty [divided_by] on [v2], not defer [d] into [divided_by]. 6. Open row
    [<v2>.[d; d]] with [Total_elems (Num_elems 6)] where flank unification solves [d := Concat [a;
    b]]: [reduce_row_constraint] must raise [Given_up] ([In_extras]) and store nothing on [v2]
-   (gh-ocannl-2127), rather than storing a stale [divided_by = [d]] on [v2]. *)
+   (gh-ocannl-2127), rather than storing a stale [divided_by = [d]] on [v2]. 7. Single-call
+   [Row.unify_row] emission count for stored constraints: discharged constraints and unconstrained
+   [Bounds_row] entries emit zero [Rows_constr]s, while a pending closed-row constraint emits
+   exactly one (no duplicate from [result]). *)
 
 let origin : Row.constraint_origin list = []
 let dim_default d = Row.get_default_dim ~d ()
@@ -170,11 +173,12 @@ let () =
        [ Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } ]
        Row.empty_env
    in
-   let _, env =
+   let pending, env =
      Row.unify_row ~stage:Stage1 origin
        (open_row ~dims:[ dim_default 3 ] v, open_row ~dims:[ Row.Var d; Row.Var d ] v2)
        env
    in
+   p "open row unify_row emits no redundant Rows_constr once stored on v2" (List.length pending = 0);
    let stored_ok =
      match Row.find_row_entry env v2 with
      | Some
@@ -210,59 +214,106 @@ let () =
 
   (* 6. Open row: flank unification solves d := Concat [a; b] with Total_elems 6 on v.
      reduce_row_constraint must raise Given_up (In_extras) and store nothing on v2. *)
-  let v = Row.get_row_var ()
-  and v2 = Row.get_row_var ()
-  and d = Row.get_var ()
-  and a = Row.get_var ()
-  and b = Row.get_var () in
-  let pending, env =
+  (let v = Row.get_row_var ()
+   and v2 = Row.get_row_var ()
+   and d = Row.get_var ()
+   and a = Row.get_var ()
+   and b = Row.get_var () in
+   let pending, env =
+     Row.solve_inequalities ~stage:Stage1
+       [
+         Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin };
+         Row.Row_eq
+           {
+             r1 = open_row ~dims:[ Row.Concat [ Row.Var a; Row.Var b ] ] v;
+             r2 = open_row ~dims:[ Row.Var d; Row.Var d ] v2;
+             origin;
+           };
+       ]
+       Row.empty_env
+   in
+   let v2_unconstrained =
+     match Row.find_row_entry env v2 with
+     | None -> true
+     | Some (Bounds_row { constr = Unconstrained; _ }) -> true
+     | _ -> false
+   in
+   p "open row Concat Given_up stores no Total_elems on v2" v2_unconstrained;
+   p "open row Concat Given_up leaves whole-row constraint pending" (not (List.is_empty pending));
+   let ok_follow =
+     match
+       Row.solve_inequalities ~stage:Stage1
+         (pending
+         @ [
+             Row.Dim_eq { d1 = Row.Var a; d2 = dim_rgb 1; origin };
+             Row.Dim_eq { d1 = Row.Var b; d2 = dim_rgb 2; origin };
+             Row.Row_eq { r1 = open_row v2; r2 = closed_row ~dims:[ dim_default 2 ] (); origin };
+           ])
+         env
+     with
+     | [], _ -> true
+     | _ -> false
+   in
+   p "open row Concat follow-up (a=1_rgb, b=2_rgb, v2=[2]) solves" ok_follow;
+   let bad_follow =
+     match
+       Row.solve_inequalities ~stage:Stage1
+         (pending
+         @ [
+             Row.Dim_eq { d1 = Row.Var a; d2 = dim_rgb 1; origin };
+             Row.Dim_eq { d1 = Row.Var b; d2 = dim_rgb 2; origin };
+             Row.Row_eq { r1 = open_row v2; r2 = closed_row ~dims:[ dim_default 3 ] (); origin };
+           ])
+         env
+     with
+     | exception Row.Shape_error _ -> true
+     | _ -> false
+   in
+   p "open row Concat follow-up (a=1_rgb, b=2_rgb, v2=[3]) is refused" bad_follow);
+
+  (* 7. Single-call Row.unify_row does not emit a second Rows_constr after apply_row_constraint. *)
+  let count_rows_constrs cs =
+    List.count cs ~f:(function Row.Rows_constr _ -> true | _ -> false)
+  in
+  (* 7a. Closed row discharges stored Total_elems immediately -> 0 Rows_constr emitted. *)
+  (let v = Row.get_row_var () in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [ Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } ]
+       Row.empty_env
+   in
+   let pending, _ =
+     Row.unify_row ~stage:Stage1 origin
+       (open_row v, closed_row ~dims:[ dim_default 2; dim_default 3 ] ())
+       env
+   in
+   p "closed row unify_row discharging Total_elems emits zero Rows_constr"
+     (count_rows_constrs pending = 0));
+
+  (* 7b. Closed row defers stored Total_elems with unsolved divisor -> exactly 1 Rows_constr. *)
+  (let v = Row.get_row_var () and k = Row.get_var () and x = Row.get_var () in
+   let constr : Row.row_constraint =
+     Total_elems { numerator = Num_elems 6; divided_by = [ k ]; keep_axis = false }
+   in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [ Row.Rows_constr { r = One_row (open_row v); constr; origin } ]
+       Row.empty_env
+   in
+   let pending, _ =
+     Row.unify_row ~stage:Stage1 origin (open_row v, closed_row ~dims:[ Row.Var x ] ()) env
+   in
+   p "closed row unify_row deferring Total_elems emits exactly one Rows_constr"
+     (count_rows_constrs pending = 1));
+
+  (* 7c. Bounds_row with Unconstrained constraint -> 0 Rows_constr emitted. *)
+  let v = Row.get_row_var () and r_res = Row.get_row_var () in
+  let _, env =
     Row.solve_inequalities ~stage:Stage1
-      [
-        Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin };
-        Row.Row_eq
-          {
-            r1 = open_row ~dims:[ Row.Concat [ Row.Var a; Row.Var b ] ] v;
-            r2 = open_row ~dims:[ Row.Var d; Row.Var d ] v2;
-            origin;
-          };
-      ]
+      [ Row.Row_ineq { res = open_row r_res; opnd = open_row v; origin } ]
       Row.empty_env
   in
-  let v2_unconstrained =
-    match Row.find_row_entry env v2 with
-    | None -> true
-    | Some (Bounds_row { constr = Unconstrained; _ }) -> true
-    | _ -> false
+  let pending, _ =
+    Row.unify_row ~stage:Stage1 origin (open_row v, closed_row ~dims:[ dim_default 3 ] ()) env
   in
-  p "open row Concat Given_up stores no Total_elems on v2" v2_unconstrained;
-  p "open row Concat Given_up leaves whole-row constraint pending" (not (List.is_empty pending));
-  let ok_follow =
-    match
-      Row.solve_inequalities ~stage:Stage1
-        (pending
-        @ [
-            Row.Dim_eq { d1 = Row.Var a; d2 = dim_rgb 1; origin };
-            Row.Dim_eq { d1 = Row.Var b; d2 = dim_rgb 2; origin };
-            Row.Row_eq { r1 = open_row v2; r2 = closed_row ~dims:[ dim_default 2 ] (); origin };
-          ])
-        env
-    with
-    | [], _ -> true
-    | _ -> false
-  in
-  p "open row Concat follow-up (a=1_rgb, b=2_rgb, v2=[2]) solves" ok_follow;
-  let bad_follow =
-    match
-      Row.solve_inequalities ~stage:Stage1
-        (pending
-        @ [
-            Row.Dim_eq { d1 = Row.Var a; d2 = dim_rgb 1; origin };
-            Row.Dim_eq { d1 = Row.Var b; d2 = dim_rgb 2; origin };
-            Row.Row_eq { r1 = open_row v2; r2 = closed_row ~dims:[ dim_default 3 ] (); origin };
-          ])
-        env
-    with
-    | exception Row.Shape_error _ -> true
-    | _ -> false
-  in
-  p "open row Concat follow-up (a=1_rgb, b=2_rgb, v2=[3]) is refused" bad_follow
+  p "unconstrained Bounds_row unify_row emits zero Rows_constr" (count_rows_constrs pending = 0)

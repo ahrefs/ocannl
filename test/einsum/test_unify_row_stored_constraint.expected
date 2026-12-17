@@ -23,6 +23,7 @@ closed trailing flank 2_rgb with Stage2 Strided_var: solves without Shape_error:
 closed trailing flank 2_rgb with Stage2 Strided_var: no leftover constraints: true
 closed trailing flank 2_rgb with Stage2 Strided_var: d = 2(rgb): true
 closed trailing flank 2_rgb with Stage2 Strided_var: v = [2(rgb)]: true
+open row unify_row emits no redundant Rows_constr once stored on v2: true
 open row unify_row divides immediately (v2 holds Num_elems 2, divided_by = []): true
 open row follow-up v2 = [2] solves: true
 open row follow-up v2 = [3] is refused: true
@@ -30,3 +31,6 @@ open row Concat Given_up stores no Total_elems on v2: true
 open row Concat Given_up leaves whole-row constraint pending: true
 open row Concat follow-up (a=1_rgb, b=2_rgb, v2=[2]) solves: true
 open row Concat follow-up (a=1_rgb, b=2_rgb, v2=[3]) is refused: true
+closed row unify_row discharging Total_elems emits zero Rows_constr: true
+closed row unify_row deferring Total_elems emits exactly one Rows_constr: true
+unconstrained Bounds_row unify_row emits zero Rows_constr: true
