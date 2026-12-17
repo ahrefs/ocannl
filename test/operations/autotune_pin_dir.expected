@@ -19,17 +19,31 @@ record and control: their routines compute the untuned output bit for bit: true
 placements: every child ran to completion: true
 placements: unpinned, the reversed ranking ships arm B: true
 placements: the recording ranking ships arm A, with a refused window: true
-placements: the refused window kept the decision out of the placement store: true
+placements: under a pin directory, a measured decision with refused windows is recorded: true
 placements: both arms are pinned, the losing one included: true
-placements: the reversed-ranking replay ships arm A's recorded schedule, timing nothing: true
-placements: the replay reports the recording's refused windows by cause: true
-placements: reading the same evidence, the replay records no decision either: true
+placements: the reversed-ranking replay replays the recorded decision and arm A's schedule, timing nothing: true
+placements: the replay reports the shipped arm's refused windows by cause: true
+placements: the replaying child writes no second placement decision: true
 placements: none of those refusals is host contention, on the recording or on the replay: true
+budget placements: every child ran to completion: true
+budget placements: unpinned and unbudgeted, the faster flip wins: true
+budget placements: recording child stops before flips and ships arm A: true
+budget placements: the cut decision is recorded with call_budget_stopped_flips = true: true
+budget placements: an unbudgeted replay child ships the cut recording's placement and schedule, timing nothing: true
+budget placements (uncut contended): recording with a refused window ships flip: true
+budget placements (uncut contended): the uncut decision is recorded with call_budget_stopped_flips = false: true
+budget placements (uncut contended): a tighter-clock replay still ships flip, timing nothing: true
 strict (search on): a pinned crown that does not replay fails the call: true
 strict (search on): nothing past the base lowering was attempted, and nothing was stored over the pin: true
 strict (search off): a pinned crown that does not replay fails the call: true
 strict (search off): nothing past the base lowering was attempted, and nothing was stored over the pin: true
-race: a pin committed after the search, before its publication, stays: true
+race (tune): the loser replays the kept pin as Cache_replay with its schedule, times and refusals: true
+race (tune_deferred): the loser replays the kept pin, computes untuned values, fails strict relink, and releases every context: true
+race (unreplayable kept pin): fails strictly with one Pre_search_failure report, keeps the pin, and releases every context: true
+race (raising report callback): the failure propagates and the kept pin's context is released: true
+placements (strict replay): an unreplayable pinned arm fails strictly with no arm search, keeps both entries, and releases every context: true
+placements (unmeasured arm): a cut chain over an unmeasured arm records no placement decision: true
+placements (keep-first race): a competing valid decision committed before persist stays: true
 unreplayed: a crown whose validating replay was refused is not pinned: true
 deferred relink: a refused link of the pinned replay fails the compile, shipping no substitute: true
 budget: the budgeted search was cut and crowned: true
@@ -40,6 +54,11 @@ raising publication: the injected failure fired, the call fails, and every conte
 raising output read: the read of the uncomputed output is refused, and every context the search created was released: true
 raising publication, a supplied context: the call fails, the caller's context still compiles and runs the chain, and every context the leg created was released: true
 a failing release of the shipped context: its failure propagates, and every other context the harness created was released: true
+gpu race: losing recorder replays a dispatchable GPU crown with its times, refusals and values: true
+gpu race (unparallelized kept pin): shipped_dispatchable rejects it strictly with one Pre_search_failure report and balanced contexts: true
+the gpu legs' directory: the GPU legs' stores were not all refused: true
 the pin directory: the children's stores were not all refused: true
 the ordinary directory: the controls' stores were not all refused: true
+the budget pin directory: the recording child's stores were not all refused: true
+the uncut pin directory: the recording child's stores were not all refused: true
 the legs' directory: the in-process legs' stores were not all refused: true

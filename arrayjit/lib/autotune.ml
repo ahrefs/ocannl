@@ -9606,17 +9606,20 @@ module Make (D : Driver) = struct
             best_tensorization = Some (mma_summary c).Ir.C_syntax.tensorization;
             best_mma_statements = mma_statements c;
             best_mma_scalar_fallbacks = mma_scalar_fallbacks c;
-            (* The replay compile's own census: it is the routine this call returns. No candidate
-               was ranked in this process, so the per-candidate list is empty, like every counter
-               here. *)
+            (* The replay compile's own census: it is the routine this call returns. On a prologue
+               cache hit no candidate was ranked in this process; on a post-search pin-race replay
+               (gh-ocannl-2874) the discarded search's candidates are likewise not credited to the
+               kept crown, so the per-candidate list stays empty and search counters ([mma_timed],
+               [candidates_timed], [rounds_run], [timings_retried]) stay zero while
+               [timing_decisions], [declines] and compile costs record what this call actually
+               ran. *)
             best_grid = Some (D.routine_grid c.routine);
-            (* Nothing was timed in this process — [mma_timed = 0] like every other COUNTER here,
-               which describes this call. The TIMES describe the program, and are replayed from the
-               entry exactly as [best_ms] and [baseline_ms] above are: without that, the flip
-               chain's profitability term (gh-ocannl-579) would rank the decision surface one way on
-               the cold run that measured the family and the other way on every warm-cache run after
-               it. [None] for a search that timed none, and for entries written before the field
-               existed. *)
+            (* [mma_timed = 0] like every other search counter here. The TIMES describe the program,
+               and are replayed from the entry exactly as [best_ms] and [baseline_ms] above are:
+               without that, the flip chain's profitability term (gh-ocannl-579) would rank the
+               decision surface one way on the cold run that measured the family and the other way
+               on every warm-cache run after it. [None] for a search that timed none, and for
+               entries written before the field existed. *)
             mma_best_ms = Option.value entry.SC.mma_best_ms ~default:Float.infinity;
             (* A time of the program, replayed with [best_ms] (gh-ocannl-1558). *)
             best_spread = entry.SC.best_spread;
@@ -9859,11 +9862,12 @@ module Make (D : Driver) = struct
       if Option.is_none lineage_refusal then
         probe_for_baseline ?name ~inst base
           (if Lazy.force shared_replay then Ir.Backend_intf.Every_schedule else Seeded_search);
+      let on_relink_fallback relink_base =
+        (compile_untuned_default ~base:relink_base ()
+         [@searchless "a cache hit's relink: no search ran, and nothing is timed or stored"])
+      in
       let cached =
-        try_cache_replay ?name ~cfg ~inst ~facts ~routine_name ~static_indices
-          ~on_relink_fallback:(fun relink_base ->
-            (compile_untuned_default ~base:relink_base ()
-             [@searchless "a cache hit's relink: no search ran, and nothing is timed or stored"]))
+        try_cache_replay ?name ~cfg ~inst ~facts ~routine_name ~static_indices ~on_relink_fallback
           ~lineage_refusal ~replay_entry ctx comp bindings base
       in
       let replayed_abandonment =
@@ -12705,20 +12709,24 @@ module Make (D : Driver) = struct
                compile may never run -- [Train.tune_placements] compiles only the arm it ships, and
                the arm it does not ship must be pinned too, or the next process re-times it.
                Published never over a pin another process committed while this one searched, decided
-               under the cache's write lock ([SC.publish]): the first pin stays every later call's
-               answer. A published pin ships as a cache hit does: {!tune} the validating compile
+               under the cache's write lock ([SC.publish]): the first pin stays every call's answer,
+               including a losing concurrent recorder (gh-ocannl-2874), which releases its own
+               validating compile and replays the kept entry strictly outside the search's [escaped]
+               boundary. A published pin ships as a cache hit does: {!tune} the validating compile
                itself, and {!tune_deferred} its kept code linked again, strictly -- so the process
-               that pinned a schedule never ships another in its place. [None]: nothing was
+               that pinned a schedule never ships another in its place. [`Not_pinned]: nothing was
                published, and the winner ships by its ordinary compile. *)
             let publish_pin ~label spec =
-              Option.bind !pin_crown ~f:(fun entry ->
+              match !pin_crown with
+              | None -> `Not_pinned
+              | Some entry -> (
                   let not_pinned why =
                     Stdio.eprintf
                       "autotune: routine %S: the crown %s did not replay (%s): not pinning it \
                        (gh-ocannl-2797)\n\
                        %!"
                       (Lazy.force routine_name) label why;
-                    None
+                    `Not_pinned
                   in
                   Ir.Resource_fault_injection.hit
                     ~artifact:(Routine { name = label })
@@ -12738,7 +12746,7 @@ module Make (D : Driver) = struct
                   | Ok c -> (
                       let unpublished () =
                         release_quietly ~what:"the pinned crown's validating replay" c.cctx;
-                        None
+                        `Not_pinned
                       in
                       (* The validating compile is this call's until it is handed back as the
                          shipped replay: a publication that raises releases it. *)
@@ -12774,15 +12782,16 @@ module Make (D : Driver) = struct
                                 Outcome.raise_failure (Outcome.Classified classified)
                             | Error (Outcome.Fatal _ as failure) -> Outcome.raise_failure failure
                           in
-                          Some (Replayed { replay = (c.cctx, c.routine); relink })
+                          `Pinned_own (Replayed { replay = (c.cctx, c.routine); relink })
                       | SC.Not_published None -> unpublished ()
-                      | SC.Kept_existing ->
+                      | SC.Kept_existing kept ->
                           Stdio.eprintf
                             "autotune: routine %S: another process pinned a crown in %s while this \
-                             one searched; keeping that pin (gh-ocannl-2797)\n\
+                             one searched; replaying that pin (gh-ocannl-2874)\n\
                              %!"
                             (Lazy.force routine_name) cfg.cache_dir;
-                          unpublished ()
+                          release_quietly ~what:"the pinned crown's validating replay" c.cctx;
+                          `Pinned_kept kept
                       | SC.Not_published (Some why) ->
                           Stdio.eprintf
                             "autotune: routine %S: the crown could not be pinned in %s (%s) \
@@ -12791,7 +12800,7 @@ module Make (D : Driver) = struct
                             (Lazy.force routine_name) cfg.cache_dir why;
                           unpublished ()))
             in
-            let pinned_ship = ref None in
+            let pin_outcome = ref `Not_pinned in
             (* Diagnostic control (config [autotune_log], or [tune]'s [?log]): compile and time the
                UNTUNED default pipeline in this very process, on the search context — discriminates
                a genuinely slow winner from process-state effects when the winner's code nominally
@@ -12893,7 +12902,7 @@ module Make (D : Driver) = struct
                    schedule — so whatever the search still owns goes before the compile that
                    reproduces it (gh-ocannl-550). *)
                 release_all_candidates ();
-                pinned_ship := publish_pin ~label spec;
+                pin_outcome := publish_pin ~label spec;
                 fun () ->
                   progress_stage inst "winner_compile";
                   Ir.Resource_fault_injection.hit
@@ -12953,38 +12962,58 @@ module Make (D : Driver) = struct
               try ship ()
               with exn when not inst.sealed -> escaped exn (Stdlib.Printexc.get_raw_backtrace ())
             in
-            {
-              report = completed_report;
-              ship = (match !pinned_ship with Some pinned -> pinned | None -> Compile ship);
-              instrumentation = inst;
-            }
+            match !pin_outcome with
+            | `Pinned_kept kept -> `Replay_kept_pin kept
+            | `Pinned_own pinned ->
+                `Search_done { report = completed_report; ship = pinned; instrumentation = inst }
+            | `Not_pinned ->
+                `Search_done
+                  { report = completed_report; ship = Compile ship; instrumentation = inst }
           in
-          try search () with
-          | Abandon_now ab ->
-              logf
-                "abandoned after %d timed candidates: best %.4f ms trails the incumbent's %.4f ms \
-                 at the same depth by more than %.4gx"
-                ab.ab_timed ab.ab_best_ms ab.ab_incumbent_ms ab.ab_ratio;
-              (* Built before the sweep, which the report's winner label outlives (see
-                 [release_all_candidates]). No winner is crowned, but the clean measured prefix can
-                 spare a replay this same search (gh-ocannl-1136). *)
-              let r = partial_report (Abandoned ab) in
-              release_all_candidates ();
-              if
-                use_cache
-                && search_measurements_cacheable ~nothing_timed:false
-                     ~timings_contended:r.timings_contended
-              then
-                SC.store_abandonment ~dir:cache_dir ~key
-                  {
-                    SC.version = SC.entry_version;
-                    source_digest = base_digest;
-                    trajectory = { SC.search_shape = Lazy.force search_shape; steps = r.best_steps };
-                  };
-              (* The callback's own exception propagates, as on the completion path. *)
-              emit_report inst r;
-              raise (Search_abandoned ab)
-          | exn -> escaped exn (Stdlib.Printexc.get_raw_backtrace ()))
+          match
+            try search () with
+            | Abandon_now ab ->
+                logf
+                  "abandoned after %d timed candidates: best %.4f ms trails the incumbent's %.4f \
+                   ms at the same depth by more than %.4gx"
+                  ab.ab_timed ab.ab_best_ms ab.ab_incumbent_ms ab.ab_ratio;
+                (* Built before the sweep, which the report's winner label outlives (see
+                   [release_all_candidates]). No winner is crowned, but the clean measured prefix
+                   can spare a replay this same search (gh-ocannl-1136). *)
+                let r = partial_report (Abandoned ab) in
+                release_all_candidates ();
+                if
+                  use_cache
+                  && search_measurements_cacheable ~nothing_timed:false
+                       ~timings_contended:r.timings_contended
+                then
+                  SC.store_abandonment ~dir:cache_dir ~key
+                    {
+                      SC.version = SC.entry_version;
+                      source_digest = base_digest;
+                      trajectory =
+                        { SC.search_shape = Lazy.force search_shape; steps = r.best_steps };
+                    };
+                (* The callback's own exception propagates, as on the completion path. *)
+                emit_report inst r;
+                raise (Search_abandoned ab)
+            | exn -> escaped exn (Stdlib.Printexc.get_raw_backtrace ())
+          with
+          | `Search_done searched -> searched
+          | `Replay_kept_pin kept_entry -> (
+              (* gh-ocannl-2874: outside [search ()]'s [escaped] boundary, so a strict refusal of
+                 [kept_entry] emits one [Pre_search_failure] report rather than a second
+                 [Search_died] report. All search candidates and this process's validating compile
+                 are already released. *)
+              match
+                replay_cache_entry ?name ~cfg ~inst ~facts ~routine_name ~static_indices
+                  ~on_relink_fallback ctx comp bindings base kept_entry
+              with
+              | Some result -> result
+              | None ->
+                  (* Unreachable: [cfg.pinning] is true whenever [publish_pin] ran, so
+                     [refuse_pinned_replay] raises before [replay_cache_entry] returns [None]. *)
+                  failwith "Autotune: a kept pin failed to replay without raising"))
 
   (* [?log] and [?progress] scope [autotune_log] and [autotune_progress] to this call: every
      diagnostic the search emits, the untuned control it gates, the cache-hit and fallback lines,

@@ -263,10 +263,18 @@ let () =
   p_all "per-search: every report carries the per-search budget, the tighter cut"
     per_search.searches ~f:(fun s -> Option.equal Float.equal s.report.Autotune.budget_s (Some 1.))
 
-(* --- the placement store: a decision reached with flips left unsearched is not recorded --- *)
+(* --- the placement store: ordinary caches skip cut chains; a pin directory records them --- *)
 
 let recorded_cache_dir = "autotune_cache_call_budget_recorded"
 let stopped_cache_dir = "autotune_cache_call_budget_stopped"
+let pinned_stopped_cache_dir = "autotune_cache_call_budget_pinned_stopped"
+let pinned_tight_cache_dir = "autotune_cache_call_budget_pinned_tight"
+
+let stored_placement ~cache_dir =
+  let module SC = Ir.Schedule_cache in
+  match List.filter (SC.entry_keys ~dir:cache_dir) ~f:(String.is_prefix ~prefix:"placements-") with
+  | [ k ] -> SC.lookup_placements ~dir:cache_dir ~key:(Some k)
+  | _ -> None
 
 let () =
   (* The control: a budget nothing spends, so the decision is recorded and the next call, with no
@@ -284,6 +292,35 @@ let () =
   let after_stopped, _ =
     run ~placement_store:true ~warm:true ~cache_dir:stopped_cache_dir "after-stopped"
   in
+  (* Under a pin directory, the cut decision is persisted with [call_budget_stopped_flips = true]
+     and replayed by an unbudgeted pinned call, while an ordinary unpinned call ignores it. *)
+  let pinned_stopped, _ =
+    run ~call_budget:1000. ~jump:1000. ~placement_store:true
+      ~settings:[ ("autotune_pin_dir", pinned_stopped_cache_dir) ]
+      ~cache_dir:pinned_stopped_cache_dir "pinned-stopped"
+  in
+  let pinned_stopped_entry = stored_placement ~cache_dir:pinned_stopped_cache_dir in
+  let after_pinned_stopped, _ =
+    run ~placement_store:true ~warm:true
+      ~settings:[ ("autotune_pin_dir", pinned_stopped_cache_dir) ]
+      ~cache_dir:pinned_stopped_cache_dir "after-pinned-stopped"
+  in
+  let ordinary_after_pinned, _ =
+    run ~placement_store:true ~warm:true ~cache_dir:pinned_stopped_cache_dir "ordinary-after-pinned"
+  in
+  (* A tight call budget cuts both the arms' shares ([budget_cut = true]) and the flips: under a pin
+     directory the decision is still recorded and replayed without a budget. *)
+  let pinned_tight, _ =
+    run ~call_budget:3. ~placement_store:true
+      ~settings:[ ("autotune_pin_dir", pinned_tight_cache_dir) ]
+      ~cache_dir:pinned_tight_cache_dir "pinned-tight"
+  in
+  let pinned_tight_entry = stored_placement ~cache_dir:pinned_tight_cache_dir in
+  let after_pinned_tight, _ =
+    run ~placement_store:true ~warm:true
+      ~settings:[ ("autotune_pin_dir", pinned_tight_cache_dir) ]
+      ~cache_dir:pinned_tight_cache_dir "after-pinned-tight"
+  in
   p_all ~min:2 "recorded: no search was cut" recorded.searches ~f:(fun s ->
       not s.report.Autotune.budget_cut);
   p "recorded: the next call replays the recorded decision"
@@ -293,6 +330,22 @@ let () =
   p_empty "stopped: the call's budget stopped the flips before any" ~over:stopped.searches
     (flips stopped);
   p "stopped: nothing was recorded, so the next call compares the arms afresh"
-    ((not after_stopped.replayed) && List.length (arms after_stopped) = 2)
+    ((not after_stopped.replayed) && List.length (arms after_stopped) = 2);
+  p_empty "pinned stopped: the call's budget stopped the flips before any"
+    ~over:pinned_stopped.searches (flips pinned_stopped);
+  p "pinned stopped: recorded with call_budget_stopped_flips = true"
+    (Option.exists pinned_stopped_entry ~f:(fun e -> e.Ir.Schedule_cache.call_budget_stopped_flips));
+  p "pinned stopped: an unbudgeted pinned call replays the cut decision"
+    (after_pinned_stopped.replayed && List.length after_pinned_stopped.searches = 1);
+  p "pinned stopped: an ordinary unpinned call ignores the cut placement entry"
+    ((not ordinary_after_pinned.replayed) && List.length (arms ordinary_after_pinned) = 2);
+  p_exists "pinned tight: at least one arm search was cut by its share" pinned_tight.searches
+    ~f:(fun s -> s.report.Autotune.budget_cut);
+  p_empty "pinned tight: the call's budget stopped the flips before any" ~over:pinned_tight.searches
+    (flips pinned_tight);
+  p "pinned tight: recorded with call_budget_stopped_flips = true"
+    (Option.exists pinned_tight_entry ~f:(fun e -> e.Ir.Schedule_cache.call_budget_stopped_flips));
+  p "pinned tight: an unbudgeted pinned call replays the cut-arm decision"
+    (after_pinned_tight.replayed && List.length after_pinned_tight.searches = 1)
 
 let () = Stdio.printf "tune_call_budget: done\n"

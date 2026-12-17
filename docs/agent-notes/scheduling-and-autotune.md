@@ -2026,31 +2026,39 @@ files.
   weight sets interleaved in one process (`Context.get_values`/`set_values` on the params; the
   issue's comments hold the diagnostic).
 - **A crown is pinned across processes by a pin directory, not by naming a digest**
-  (gh-ocannl-2797, config `autotune_pin_dir`). It replaces every schedule store of the process --
-  the configured cache, a caller's `~cache_dir`, and `Train.tune_placements`' placement store, all
-  through `Autotune.resolve_cache_dir` -- keeps a search's timed crown even when other windows were
-  refused, and replays it strictly: a pinned entry that no longer replays ends the call as a
-  `Pre_search_failure` instead of being searched over. A crown is published as its search ends,
-  after a validating replay of its saved form compiled -- never at the shipped compile, which
-  `Train.tune_placements` runs for one arm only, so the losing arm would go unpinned and be re-timed
-  by the next process -- and through `Schedule_cache.publish`, whose read of the existing entry and
-  commit share the cache's write lock, so a pin another process committed meanwhile stays
-  (`test/operations/schedule_cache_publish_race`). The pinning call ships that validating compile
-  itself (`tune`), or links its kept code again strictly (`tune_deferred`), so it never pins one
-  schedule and ships another. A pin keeps its search's refused windows by cause
+  (gh-ocannl-2797, gh-ocannl-2874, config `autotune_pin_dir`). It replaces every schedule store of
+  the process -- the configured cache, a caller's `~cache_dir`, and `Train.tune_placements`'
+  placement store, all through `Autotune.resolve_cache_dir` -- keeps a search's timed crown even
+  when other windows were refused, and replays it strictly: a pinned entry that no longer replays
+  ends the call as a `Pre_search_failure` instead of being searched over. A crown is published as
+  its search ends, after a validating replay of its saved form compiled -- never at the shipped
+  compile, which `Train.tune_placements` runs for one arm only, so the losing arm would go unpinned
+  and be re-timed by the next process -- and through `Schedule_cache.publish`, whose read of the
+  existing entry and commit share the cache's write lock, so a pin another process committed
+  meanwhile stays and is returned in `Kept_existing` (`test/operations/schedule_cache_publish_race`).
+  A losing concurrent recorder releases its validating compile and replays the kept entry strictly
+  through `replay_cache_entry` outside `search ()`'s `escaped` boundary (so a strict failure emits
+  one `Pre_search_failure` report, never a second `Search_died`), shipping the kept crown as a
+  `Cache_replay` for both `tune` and `tune_deferred`. The pinning call ships that validating
+  compile itself (`tune`), or links its kept code again strictly (`tune_deferred`), so it never pins
+  one schedule and ships another. A pin keeps its search's refused windows by cause
   (`Schedule_cache.entry.refusals`), and a replay reports them as its own `timings_contended`,
-  `timings_unbatched` and `timings_unreadable`, so `Train`'s readers of them (whether the placement
-  store records a decision, which flips a lost twin spares, the family profitability) and
-  `Autotune.contention_refusals` read on a replay what they read on the recording. What a pin does
-  not reproduce is a decision above a search that reads the call's own clock:
-  `tune_call_budget_seconds` can stop the flip refinement in one process and not in another. A replay is the saved form, so it reaches
-  every crown, composites and round winners included. A digest named by hand cannot: a second
-  process regenerates a candidate only if its own timings propose it (composites are built from the
-  fastest singles, rounds from the measured beam), which is why the reconciled plan on the issue
-  rejected that design. Entries are ordinary ones under the ordinary key, so a pin survives a
-  revision only where that key and `entry_version` do. Never point `autotune_cache_dir` at a pin
-  directory: its entries may come from contended searches. `test/operations/autotune_pin_dir`
-  records, controls and replays in child processes under reversed scripted rankings.
+  `timings_unbatched` and `timings_unreadable`. Under a pin directory, `Train.tune_placements`
+  publishes keep-first (`Schedule_cache.publish_placements`) every placement decision whose
+  observed searches all completed and measured a finite time (still refusing failed or unmeasured
+  arms), stamping `call_budget_stopped_flips` (`placement_entry_version = 5`, ignored by ordinary
+  caches) so later pinned calls replay the same placement regardless of their clocks, and fails
+  strictly instead of falling back to `cold ()` if a valid pinned placement fails to replay or
+  substitutes; stale entries whose `outcome_digest` no longer matches are tracked via
+  `rejected_stale` so `publish_placements` replaces them with pure metadata under the write lock.
+  A replay is the saved form, so it reaches every crown, composites and round winners included. A
+  digest named by hand cannot: a second process regenerates a candidate only if its own timings
+  propose it (composites are built from the fastest singles, rounds from the measured beam), which
+  is why the reconciled plan on gh-ocannl-2797 rejected that design. Entries are ordinary ones
+  under the ordinary key, so a pin survives a revision only where that key and `entry_version` do.
+  Never point `autotune_cache_dir` at a pin directory: its entries may come from contended or
+  call-budgeted searches. `test/operations/autotune_pin_dir` records, controls, races and replays
+  in child processes and on GPU (`Context.auto ()`).
 
 ## Failure phases and lineage containment
 - A timing failure's *phase* decides whether the lineage is condemned, so pre-dispatch validation

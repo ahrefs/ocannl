@@ -612,21 +612,23 @@ val store : dir:string -> key:string option -> entry -> unit
     optimization, and an entry that could not be written is a future miss rather than a failed run.
     It is noted, with its reason, to {!recording_cache_io}. *)
 
-type publication =
+type 'a publication =
   | Published  (** The entry was committed. *)
-  | Kept_existing  (** A current entry [keep] accepts was already there, and stays. *)
+  | Kept_existing of 'a
+      (** A current entry [keep] accepts was already there, and stays; returned so a losing
+          concurrent recorder can replay it without a second lookup (gh-ocannl-2874). *)
   | Not_published of string option
       (** Nothing was committed: [None] without a key, [Some reason] where the filesystem refused
           the read of the existing entry, the cache-open or the write. *)
 
-val publish : dir:string -> key:string option -> keep:(entry -> bool) -> entry -> publication
+val publish : dir:string -> key:string option -> keep:(entry -> bool) -> entry -> entry publication
 (** {!store}, except that the commit is decided under the same write lock as a read of the entry
     already under [key] (gh-ocannl-2797, the pinned-crown store): a current entry that [keep]
-    accepts is kept rather than replaced, so of two writers that both missed, the first to publish
-    stays every later reader's answer; and an existing entry the filesystem refuses to read
-    publishes nothing, rather than being assumed absent. Noted to {!recording_cache_io} as a [Store]
-    where it committed or was refused, and as an admitted [Lookup] where it kept the existing entry.
-*)
+    accepts is kept rather than replaced and returned in [Kept_existing], so of two writers that
+    both missed, the first to publish stays every reader's answer -- including the losing recorder
+    (gh-ocannl-2874); and an existing entry the filesystem refuses to read publishes nothing, rather
+    than being assumed absent. Noted to {!recording_cache_io} as a [Store] where it committed or was
+    refused, and as an admitted [Lookup] where it kept the existing entry. *)
 
 val lookup : dir:string -> key:string option -> entry option
 (** [None] on missing file, unparsable content, an entry stored under a different key (a digest
@@ -748,6 +750,11 @@ type placement_entry = {
   shipped_ms : float;  (** The shipped search's [best_ms], for diagnostics. *)
   arm_a_ms : float;  (** Arm A's [best_ms]; [infinity] for a failed arm. *)
   arm_b_ms : float;  (** Arm B's. *)
+  call_budget_stopped_flips : bool;
+      (** Whether [tune_call_budget_seconds] stopped the flip refinement before it finished
+          (gh-ocannl-2874). Only recorded under a pin directory ([autotune_pin_dir]), where later
+          pinned calls replay it regardless of their call clock; an ordinary cache ignores entries
+          with this flag set. *)
 }
 [@@deriving sexp]
 
@@ -755,8 +762,9 @@ val placement_entry_version : int
 (** Bumped when {!placement_entry} or {!canonicalize_source}'s rendering changes, or when the
     searches a recorded decision compared lacked a candidate that can change which arm wins: 2
     (gh-ocannl-1388) the seeded untuned plan, the floor of every GPU search; 3 (gh-ocannl-2507)
-    Metal's reduction-sink floor; 4 (gh-ocannl-2506) Metal's untuned split reductions. Stale entries
-    are ignored by {!lookup_placements}. *)
+    Metal's reduction-sink floor; 4 (gh-ocannl-2506) Metal's untuned split reductions; 5
+    (gh-ocannl-2874) [call_budget_stopped_flips] marks a decision reached after the call budget
+    stopped the flip refinement. Stale entries are ignored by {!lookup_placements}. *)
 
 val placement_matches_regime : regime -> problem_digest:string -> placement_entry -> bool
 (** Whether [placement_entry]'s self-description ([problem_digest], [backend], [numerics],
@@ -769,6 +777,14 @@ val placement_key :
 
 val store_placements : dir:string -> key:string option -> placement_entry -> unit
 (** {!store}'s protocol, for a placement entry. *)
+
+val publish_placements :
+  dir:string ->
+  key:string option ->
+  keep:(placement_entry -> bool) ->
+  placement_entry ->
+  placement_entry publication
+(** {!publish}'s keep-first write-lock protocol, for a placement entry (gh-ocannl-2874). *)
 
 val lookup_placements : dir:string -> key:string option -> placement_entry option
 (** {!lookup}'s protocol, for a placement entry. *)

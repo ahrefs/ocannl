@@ -144,11 +144,13 @@ type outcome =
           routine was compiled from the caller's context for it, so it is never shippable
           (gh-ocannl-550). *)
   | Cache_replay
-      (** A cached winner replayed; no search ran in this process. The census is then empty except
-          for a baseline the base compile declined: it precedes the lookup, so its rejection is real
-          information about this process on this device even though nothing was searched. The base
-          compile only lowers (gh-ocannl-1666), so a replay compiles no baseline and a decline of
-          its codegen or link cannot arise here. *)
+      (** A cached winner replayed. On a prologue cache hit no search ran in this process and the
+          census is empty except for a baseline the base compile declined (the base compile only
+          lowers, gh-ocannl-1666, so a prologue replay compiles no baseline). On a post-search
+          pin-race replay (gh-ocannl-2874), this process searched before another process committed
+          the kept pin first, so [timing_decisions], [declines], [compiles] and [compile_cost]
+          reflect what this call ran while search counters stay zero and all crown/evidence fields
+          come from the kept entry. *)
   | Abandonment_replay of abandonment
       (** Cached timings under this call's search shape still satisfy its current [?abandon] rule.
           No search ran, the counters describe only the base compile, and {!Autotune.tune} raises
@@ -463,10 +465,12 @@ type report = {
           order, from each call's own {!timing_call} record — the settle-by-admission matrix that
           lets a sweep compare calibration behaviour across boxes without scraping a trace. Counted
           per call through {!Autotune.time_routine}'s [on_call], so neither another observer nor a
-          search in another domain moves it. Empty on cache replay and search-disabled calls, which
-          time nothing; excludes diagnostic control timing, like [timings_retried]. Its admissions
-          are the physical readings', so under a test scope or a scripted measurement they can
-          differ from the refusal counts above ({!Autotune.with_contended_test_windows}). *)
+          search in another domain moves it. Empty on a prologue cache replay and on search-disabled
+          calls, which time nothing (nonzero on a post-search pin-race replay, gh-ocannl-2874, where
+          it keeps recording this call's timing calls); excludes diagnostic control timing, like
+          [timings_retried]. Its admissions are the physical readings', so under a test scope or a
+          scripted measurement they can differ from the refusal counts above
+          ({!Autotune.with_contended_test_windows}). *)
   candidates_contended : int;
       (** Distinct candidate digests whose timing window was refused and which no later equivalent
           seed managed to time — the population [timings_contended] over-counts (Codex P2 on PR

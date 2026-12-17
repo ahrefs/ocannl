@@ -1723,11 +1723,12 @@ val resolve_cache_dir : ?cache_dir:string -> search:bool -> unit -> string
     the search on or off (gh-ocannl-2797). *)
 
 val pin_dir_setting : unit -> string
-(** Config [autotune_pin_dir] (default unset, [""]): the pinned-crown store (gh-ocannl-2797). When
-    set, it is the directory {!resolve_cache_dir} returns, so every {!tune} call and the
-    placement-decision store read and write it; a search there stores its crown even when some of
-    its timing windows were refused, and a stored crown replays strictly: one that no longer replays
-    ends the call as a [Pre_search_failure] rather than searching again. *)
+(** Config [autotune_pin_dir] (default unset, [""]): the pinned-crown store (gh-ocannl-2797,
+    gh-ocannl-2874). When set, it is the directory {!resolve_cache_dir} returns, so every {!tune}
+    call and the placement-decision store read and write it; a search there stores its crown even
+    when some of its timing windows were refused, a process losing a concurrent pin publication
+    replays the kept pin strictly as a [Cache_replay], and a stored crown replays strictly: one that
+    no longer replays ends the call as a [Pre_search_failure] rather than searching again. *)
 
 exception Concurrent_search of { holder : int; caller : int }
 (** Raised by {!tune} and [Train.tune_placements] when another domain's search is running

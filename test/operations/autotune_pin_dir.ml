@@ -1,12 +1,15 @@
-(* gh-ocannl-2797: a crowned schedule pinned across processes ([autotune_pin_dir]).
+(* gh-ocannl-2797, gh-ocannl-2874: a crowned schedule and placement decision pinned across processes
+   ([autotune_pin_dir]).
 
    Before the key, nothing carried a crown from one process to the next except the schedule cache,
    and the cache stores nothing for a search any of whose timing windows was refused; tests empty
    their cache directory first anyway. A near-tie crown was then a coin flip per process. A pin
    directory replaces every schedule store of the process (the configured one, any a caller passes,
    and [Train.tune_placements]' placement store), keeps a search's timed crown even when other
-   windows were refused, and replays it in every later process without timing anything -- strictly:
-   a pin that no longer replays fails the call instead of being searched over.
+   windows were refused, replays kept pins strictly when another process wins a concurrent pin
+   publication, records measured placement decisions keep-first (including chains stopped by
+   [tune_call_budget_seconds], stamped with [call_budget_stopped_flips]), and replays pinned crowns
+   and placements strictly without timing anything.
 
    Claimed over [Fissioned_chain]'s small menu on cc, its rankings scripted ([Scripted_search]) by
    each candidate's label and schedule digest, across fresh child processes of this executable:
@@ -63,6 +66,9 @@ open Verdict.Claims
 
 let pin_dir = "autotune_cache_pin_dir_pins"
 let ordinary_dir = "autotune_cache_pin_dir_ordinary"
+let budget_pin_dir = "autotune_cache_pin_dir_budget"
+let uncut_pin_dir = "autotune_cache_pin_dir_uncut"
+let gpu_legs_dir = "autotune_cache_pin_dir_gpu_legs"
 
 (* The in-process legs share one pin directory, each starting from it cleared, so their real stores
    form one group the unwaived store check judges. *)
@@ -195,8 +201,7 @@ let placement_chain =
 
 let run_placements ~ranking ~cache_dir =
   let pe, comp = placement_chain in
-  let shipped = ref None and contended = ref 0 and unbatched = ref 0 and unreadable = ref 0 in
-  let contention = ref 0 in
+  let shipped = ref None and contended = ref 0 and contention = ref 0 and reports = ref 0 in
   let producer, record =
     Scripted_search.scripted ~measure:(measure ranking) (fun () ->
         let root = Context.cpu () in
@@ -206,9 +211,8 @@ let run_placements ~ranking ~cache_dir =
               let ctx, _routine =
                 Train.tune_placements ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir
                   ~report:(fun r ->
+                    Int.incr reports;
                     contended := !contended + r.Autotune.timings_contended;
-                    unbatched := !unbatched + r.Autotune.timings_unbatched;
-                    unreadable := !unreadable + r.Autotune.timings_unreadable;
                     contention := !contention + Autotune.contention_refusals r)
                   ~on_ship:(fun s -> shipped := Some s)
                   root pe comp Ir.Indexing.Empty
@@ -219,15 +223,95 @@ let run_placements ~ranking ~cache_dir =
         { Cache_plant.keyed; ios })
   in
   let s = Option.value_exn ~here:[%here] !shipped in
+  let sr = Option.value_exn ~here:[%here] s.Train.ship_report in
   emit "arm" s.Train.ship_arm;
-  emit "schedule" (Option.value_map s.Train.ship_report ~default:"none" ~f:schedule_text);
+  emit "replayed" (Bool.to_string s.Train.ship_replayed);
+  emit "reports" (Int.to_string !reports);
+  emit "schedule" (schedule_text sr);
   emit "contended" (Int.to_string !contended);
-  emit "unbatched" (Int.to_string !unbatched);
-  emit "unreadable" (Int.to_string !unreadable);
+  emit "ship_contended" (Int.to_string sr.Autotune.timings_contended);
+  emit "ship_unbatched" (Int.to_string sr.Autotune.timings_unbatched);
+  emit "ship_unreadable" (Int.to_string sr.Autotune.timings_unreadable);
+  emit "ship_contention" (Int.to_string (Autotune.contention_refusals sr));
   emit "contention" (Int.to_string !contention);
   emit "windows" (Int.to_string (List.length record.Scripted_search.windows));
   emit "pinned" (Int.to_string (committed `Schedule pin_dir producer.ios));
   emit "decisions" (Int.to_string (committed `Placement pin_dir producer.ios));
+  Cache_plant.print_producer producer
+
+(* Two independent pointwise-relu branches of distinct sizes: arm A inlines both intermediates, arm
+   B materializes all of them, and flipping one branch yields a lowering with a distinct key from
+   both arms so a pinned flip is never shadowed by arm B's pin (gh-ocannl-2874). *)
+let budget_chain =
+  let mat label d modulus offset stride =
+    TDSL.ndarray
+      (Array.init (d * d) ~f:(Ll_test.cycle_flat ~dims:[| d; d |] ~modulus ~offset ~stride))
+      ~label:[ label ] ~output_dims:[ d; d ] ()
+  in
+  let a1 = mat "b_a1" 8 7 0. 0.5 in
+  let b1 = mat "b_b1" 8 5 (-2.) 1. in
+  let a2 = mat "b_a2" 4 3 (-1.) 0.25 in
+  let b2 = mat "b_b2" 4 7 1. 0.5 in
+  let%op x1 = a1 *. b1 in
+  let%op y1 = relu x1 in
+  let%op x2 = a2 *. b2 in
+  let%op y2 = relu x2 in
+  let%op loss = y1 ++ "ij => 0" + (y2 ++ "ij => 0") in
+  (loss, Train.forward loss)
+
+(* Runs [Train.tune_placements] on [budget_chain] with arm A at 4 ms, arm B at 50 ms, and any flip
+   at 1 ms (so an uncut flip chain ships ["flip"] while a call-budget stop after the arms ships
+   ["A"]). When [contend_arm_a] is true, arm A's second candidate window refuses with
+   [Float.nan]. *)
+let run_budget_placements ?call_budget ?(jump = 0.) ?(contend_arm_a = false) ~pin_dir_used
+    ~cache_dir () =
+  let loss, comp = budget_chain in
+  let shipped = ref None and n_arm = ref 0 and n_flips = ref 0 and attempts = ref 0 in
+  let arm_a_windows = ref 0 in
+  let script _ =
+    match !n_arm with
+    | 0 ->
+        Int.incr arm_a_windows;
+        if contend_arm_a && !arm_a_windows = 2 then Float.nan else 4.0
+    | 1 -> 50.0
+    | _ -> 1.0
+  in
+  let (values, producer), record =
+    Autotune.Seam.with_value Autotune.on_candidate_attempt (fun _ -> Int.incr attempts) @@ fun () ->
+    Autotune.Seam.with_value Autotune.call_budget_elapsed (fun _real ->
+        Float.of_int !attempts +. if !n_arm >= 2 then jump else 0.)
+    @@ fun () ->
+    Autotune.Seam.with_value Autotune.budget_elapsed (fun _real -> 0.) @@ fun () ->
+    Scripted_search.scripted ~measure:script (fun () ->
+        let root = Context.cpu () in
+        let keyed = Option.is_some (Context.timing_identity root) in
+        let values, ios =
+          SC.recording_cache_io (fun () ->
+              let ctx, routine =
+                Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir ~inline_flips:2
+                  ?call_budget
+                  ~report:(fun _ -> Int.incr n_arm)
+                  ~flip_report:(fun _ -> Int.incr n_flips)
+                  ~on_ship:(fun s -> shipped := Some s)
+                  root loss comp Ir.Indexing.Empty
+              in
+              let ctx = Context.run ctx routine in
+              let values = Context.get_values ctx loss.Tensor.value in
+              Context.release ctx;
+              Context.release root;
+              values)
+        in
+        (values, { Cache_plant.keyed; ios }))
+  in
+  let s = Option.value_exn ~here:[%here] !shipped in
+  let reference = Scripted_search.untuned loss comp in
+  emit "arm" s.Train.ship_arm;
+  emit "replayed" (Bool.to_string s.Train.ship_replayed);
+  emit "schedule" (Option.value_map s.Train.ship_report ~default:"none" ~f:schedule_text);
+  emit "flips" (Int.to_string !n_flips);
+  emit "windows" (Int.to_string (List.length record.Scripted_search.windows));
+  emit "decisions" (Int.to_string (committed `Placement pin_dir_used producer.ios));
+  emit "output_matches" (Bool.to_string (Array.equal Float.equal values reference));
   Cache_plant.print_producer producer
 
 let child_mode =
@@ -236,6 +320,24 @@ let child_mode =
   | [| _; "--place-control" |] ->
       Some (fun () -> run_placements ~ranking:`Reversed ~cache_dir:ordinary_dir)
   | [| _; "--place-replay" |] -> Some (fun () -> run_placements ~ranking:`Reversed ~cache_dir:"")
+  | [| _; "--budget-record" |] ->
+      Some
+        (fun () ->
+          run_budget_placements ~call_budget:1000. ~jump:1000. ~pin_dir_used:budget_pin_dir
+            ~cache_dir:"" ())
+  | [| _; "--budget-control" |] ->
+      Some (fun () -> run_budget_placements ~pin_dir_used:ordinary_dir ~cache_dir:ordinary_dir ())
+  | [| _; "--budget-replay" |] ->
+      Some (fun () -> run_budget_placements ~pin_dir_used:budget_pin_dir ~cache_dir:"" ())
+  | [| _; "--budget-uncut-contended" |] ->
+      Some
+        (fun () ->
+          run_budget_placements ~contend_arm_a:true ~pin_dir_used:uncut_pin_dir ~cache_dir:"" ())
+  | [| _; "--budget-tight-replay" |] ->
+      Some
+        (fun () ->
+          run_budget_placements ~call_budget:1000. ~jump:1000. ~pin_dir_used:uncut_pin_dir
+            ~cache_dir:"" ())
   | [| _; "--record" |] -> Some (fun () -> run_search ~ranking:`Forward ~cache_dir:"" ~tag:"record")
   | [| _; "--control" |] ->
       Some (fun () -> run_search ~ranking:`Reversed ~cache_dir:ordinary_dir ~tag:"control")
@@ -253,7 +355,10 @@ let () =
 
 (* The dune sandbox persists across runs: an earlier run's pin would turn the recording into a
    replay, and an earlier control's winner would stand in for this run's. *)
-let () = List.iter [ pin_dir; ordinary_dir; legs_dir ] ~f:Scripted_search.clear_cache_dir
+let () =
+  List.iter
+    [ pin_dir; ordinary_dir; budget_pin_dir; uncut_pin_dir; legs_dir; gpu_legs_dir ]
+    ~f:Scripted_search.clear_cache_dir
 
 (* --- The protocol a child reports its producer through ([Test_utils.Cache_plant]). --- *)
 
@@ -383,36 +488,92 @@ let () =
   p "placements: the recording ranking ships arm A, with a refused window"
     (is "arm" "A" record && Option.exists (record "contended") ~f:(fun n -> Int.of_string n > 0));
   rests_on ~kind:`Placement [ record' ]
-    "placements: the refused window kept the decision out of the placement store"
-    (is "decisions" "0" record);
+    "placements: under a pin directory, a measured decision with refused windows is recorded"
+    (is "decisions" "1" record);
   rests_on ~kind:`Schedule [ record' ] "placements: both arms are pinned, the losing one included"
     (is "pinned" "2" record);
-  rests_on ~kind:`Schedule [ record'; replay' ]
-    "placements: the reversed-ranking replay ships arm A's recorded schedule, timing nothing"
-    (is "arm" "A" replay
+  rests_on [ record'; replay' ]
+    "placements: the reversed-ranking replay replays the recorded decision and arm A's schedule, \
+     timing nothing"
+    (is "arm" "A" replay && is "replayed" "true" replay && is "reports" "1" replay
     && Option.equal String.equal (replay "schedule") (record "schedule")
     && is "windows" "0" replay);
-  (* [Train]'s readers of refused windows -- whether the placement store records the decision, which
-     flips a lost twin spares, the family profitability -- read the arm reports' counts, and
+  (* [Train]'s readers of refused windows read the arm reports' counts, and
      [Autotune.contention_refusals] attributes them by cause; the replay reports the recording's,
      cause by cause. The recording's refusals are the scripted NaNs, degenerate readings. *)
-  rests_on ~kind:`Schedule [ record'; replay' ]
-    "placements: the replay reports the recording's refused windows by cause"
+  rests_on [ record'; replay' ]
+    "placements: the replay reports the shipped arm's refused windows by cause"
     (let same k = Option.equal String.equal (replay k) (record k) in
-     same "contended" && same "unbatched" && same "unreadable");
-  (* It rests on the evidence the replay read -- the recording's arm pins, published, and their
-     replay -- and on the replay's own placement-decision operations. *)
-  rests_on
-    [
-      Cache_plant.only `Schedule record';
-      Cache_plant.only `Schedule replay';
-      Cache_plant.only `Placement replay';
-    ]
-    "placements: reading the same evidence, the replay records no decision either"
+     same "ship_contended" && same "ship_unbatched" && same "ship_unreadable"
+     && Option.exists (replay "ship_contended") ~f:(fun n -> Int.of_string n > 0));
+  rests_on ~kind:`Placement [ record'; replay' ]
+    "placements: the replaying child writes no second placement decision"
     (is "decisions" "0" replay);
-  rests_on ~kind:`Schedule [ record'; replay' ]
+  rests_on [ record'; replay' ]
     "placements: none of those refusals is host contention, on the recording or on the replay"
-    (is "contention" "0" record && is "contention" "0" replay)
+    (is "contention" "0" record && is "ship_contention" "0" replay)
+
+(* --- Call-budgeted flip refinement under [autotune_pin_dir], across processes (gh-ocannl-2874). *)
+
+let () =
+  let rec_ok, rec_f, rec' = child ~pin:budget_pin_dir "--budget-record" in
+  let ctrl_ok, ctrl_f, ctrl' = child "--budget-control" in
+  let rep_ok, rep_f, rep' = child ~pin:budget_pin_dir "--budget-replay" in
+  let uncut_ok, uncut_f, uncut' = child ~pin:uncut_pin_dir "--budget-uncut-contended" in
+  let tight_ok, tight_f, tight' = child ~pin:uncut_pin_dir "--budget-tight-replay" in
+  Cache_plant.charge child_stores ~dir:budget_pin_dir ~bound:2 rec';
+  Cache_plant.charge child_stores ~dir:ordinary_dir ~bound:2 ctrl';
+  Cache_plant.charge child_stores ~dir:uncut_pin_dir ~bound:3 uncut';
+  p_all "budget placements: every child ran to completion"
+    [ rec_ok; ctrl_ok; rep_ok; uncut_ok; tight_ok ]
+    ~f:Fn.id;
+  p "budget placements: unpinned and unbudgeted, the faster flip wins"
+    (is "arm" "flip" ctrl_f && is "output_matches" "true" ctrl_f);
+  p "budget placements: recording child stops before flips and ships arm A"
+    (is "arm" "A" rec_f && is "flips" "0" rec_f && is "output_matches" "true" rec_f);
+  let budget_entry, budget_verify =
+    SC.recording_cache_io (fun () ->
+        match
+          List.filter
+            (SC.entry_keys ~dir:budget_pin_dir)
+            ~f:(String.is_prefix ~prefix:"placements-")
+        with
+        | [ k ] -> SC.lookup_placements ~dir:budget_pin_dir ~key:(Some k)
+        | _ -> None)
+  in
+  let uncut_entry, uncut_verify =
+    SC.recording_cache_io (fun () ->
+        match
+          List.filter (SC.entry_keys ~dir:uncut_pin_dir) ~f:(String.is_prefix ~prefix:"placements-")
+        with
+        | [ k ] -> SC.lookup_placements ~dir:uncut_pin_dir ~key:(Some k)
+        | _ -> None)
+  in
+  let budget_verify_p = { Cache_plant.keyed = rec'.Cache_plant.keyed; ios = budget_verify } in
+  let uncut_verify_p = { Cache_plant.keyed = uncut'.Cache_plant.keyed; ios = uncut_verify } in
+  rests_on ~kind:`Placement [ rec'; budget_verify_p ]
+    "budget placements: the cut decision is recorded with call_budget_stopped_flips = true"
+    (is "decisions" "1" rec_f
+    && Option.exists budget_entry ~f:(fun e -> e.SC.call_budget_stopped_flips));
+  rests_on [ rec'; rep' ]
+    "budget placements: an unbudgeted replay child ships the cut recording's placement and \
+     schedule, timing nothing"
+    (is "arm" "A" rep_f && is "replayed" "true" rep_f && is "flips" "0" rep_f
+   && is "windows" "0" rep_f
+    && Option.equal String.equal (rep_f "schedule") (rec_f "schedule")
+    && is "output_matches" "true" rep_f);
+  p "budget placements (uncut contended): recording with a refused window ships flip"
+    (is "arm" "flip" uncut_f && is "output_matches" "true" uncut_f);
+  rests_on ~kind:`Placement [ uncut'; uncut_verify_p ]
+    "budget placements (uncut contended): the uncut decision is recorded with \
+     call_budget_stopped_flips = false"
+    (is "decisions" "1" uncut_f
+    && Option.exists uncut_entry ~f:(fun e -> not e.SC.call_budget_stopped_flips));
+  rests_on [ uncut'; tight' ]
+    "budget placements (uncut contended): a tighter-clock replay still ships flip, timing nothing"
+    (is "arm" "flip" tight_f && is "replayed" "true" tight_f && is "windows" "0" tight_f
+    && Option.equal String.equal (tight_f "schedule") (uncut_f "schedule")
+    && is "output_matches" "true" tight_f)
 
 (* --- In this process: the base lowering a pinned entry is keyed by, for planting one. --- *)
 
@@ -517,39 +678,20 @@ let () =
 
 module FI = Ir.Resource_fault_injection
 
-(* --- A pin another process committed after this one finished searching, before it published, is
-   kept (the race the publication's write lock decides). --- *)
+let census = Ir.Alloc_census.snapshot
 
-let () =
-  let (o, stored), ios =
-    in_process
-      ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
-      (fun () ->
-        let planted = ref [] in
-        let (o : Scripted_search.observed) =
-          FI.with_callback
-            (function
-              (* The winner-replay point before publication: the search is over, nothing is
-                 published. *)
-              | FI.Autotune_before_winner_replay when List.is_empty !planted ->
-                  planted := plant ~saved:[] ~cache_dir:legs_dir canon
-              | _ -> ())
-            ~f:(fun () ->
-              Scripted_search.search
-                ~settings:[ ("autotune_pin_dir", legs_dir) ]
-                ~tag:"race" ~measure:(measure `Forward) (snd chain))
-        in
-        let stored, verify =
-          SC.recording_cache_io (fun () -> SC.lookup ~dir:legs_dir ~key:pin_key)
-        in
-        ((o, stored), !planted @ o.ios @ verify))
+(* [counted tag f]: [f ()] and whether every context created while it ran was released; the counts
+   go to stderr. *)
+let counted tag f =
+  let before = census () in
+  let result = f () in
+  let after = census () in
+  let created = after.Ir.Alloc_census.contexts_created - before.Ir.Alloc_census.contexts_created
+  and released =
+    after.Ir.Alloc_census.contexts_released - before.Ir.Alloc_census.contexts_released
   in
-  leg_claim ios "race: a pin committed after the search, before its publication, stays"
-    ((match o.report.Autotune.outcome with Autotune.Searched -> true | _ -> false)
-    && (not (List.is_empty o.report.Autotune.best_schedule))
-    && Option.exists stored ~f:(fun (e : SC.entry) -> List.is_empty e.saved))
-
-(* --- A crown whose saved form did not replay is never pinned. --- *)
+  eprintf "%s (not part of the golden): created %d, released %d\n%!" tag created released;
+  (result, created = released)
 
 (* Refuses the first working-pool allocation after the winner-replay point has been reached. *)
 let refuse_first_pool () =
@@ -570,6 +712,500 @@ let refuse_first_pool () =
     | _ -> ()
   in
   (callback, refused)
+
+(* --- A pin another process committed after this one finished searching, before it published, is
+   kept and strictly replayed by the loser ([tune] and [tune_deferred] alike, gh-ocannl-2874).
+   --- *)
+
+let race_refusals = { SC.refused = 3; unbatched = 1; unreadable = 2 }
+
+let plant_race_entry ~cache_dir =
+  plant ~saved:[] ~best_ms:1.25 ~baseline_ms:3.5 ~refusals:race_refusals ~cache_dir canon
+
+let report_matches_planted (r : Autotune.report) =
+  (match r.Autotune.outcome with Autotune.Cache_replay -> true | _ -> false)
+  && List.is_empty r.Autotune.best_schedule
+  && Float.equal r.Autotune.best_ms 1.25
+  && Float.equal r.Autotune.baseline_ms 3.5
+  && r.Autotune.timings_contended = 3 && r.Autotune.timings_unbatched = 1
+  && r.Autotune.timings_unreadable = 2
+  && Autotune.contention_refusals r = 0
+
+let () =
+  let qg, comp = chain in
+  let reference = Scripted_search.untuned qg comp in
+  let ((o, stored), balanced), ios =
+    in_process
+      ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
+      (fun () ->
+        let planted = ref [] in
+        let o, balanced =
+          counted "race (tune)" (fun () ->
+              FI.with_callback
+                (function
+                  (* The winner-replay point before publication: the search is over, nothing is
+                     published. *)
+                  | FI.Autotune_before_winner_replay when List.is_empty !planted ->
+                      planted := plant_race_entry ~cache_dir:legs_dir
+                  | _ -> ())
+                ~f:(fun () ->
+                  Scripted_search.search ~output:qg
+                    ~settings:[ ("autotune_pin_dir", legs_dir) ]
+                    ~tag:"race" ~measure:(measure `Forward) comp))
+        in
+        let stored, verify =
+          SC.recording_cache_io (fun () -> SC.lookup ~dir:legs_dir ~key:pin_key)
+        in
+        (((o, stored), balanced), !planted @ o.ios @ verify))
+  in
+  leg_claim ios
+    "race (tune): the loser replays the kept pin as Cache_replay with its schedule, times and \
+     refusals"
+    (report_matches_planted o.report
+    && Option.exists stored ~f:(fun (e : SC.entry) -> List.is_empty e.saved)
+    && Array.equal Float.equal o.output reference
+    && balanced);
+  (* Same concurrent race under [Autotune.tune_deferred] + [compile_deferred], plus strict relink
+     refusal of the kept pin. *)
+  let ( ((def_report, def_values, def_sub, relink_raised, relink_refused, relink_sub), def_balanced),
+        def_ios ) =
+    in_process
+      ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
+      (fun () ->
+        let planted1 = ref [] and planted2 = ref [] in
+        let (res, ios), balanced =
+          counted "race (tune_deferred)" (fun () ->
+              let rep1 = ref None in
+              let (values, sub1), ios1 =
+                FI.with_callback
+                  (function
+                    | FI.Autotune_before_winner_replay when List.is_empty !planted1 ->
+                        planted1 := plant_race_entry ~cache_dir:legs_dir
+                    | _ -> ())
+                  ~f:(fun () ->
+                    let (deferred, ios), _ =
+                      Scripted_search.scripted
+                        ~settings:[ ("autotune_pin_dir", legs_dir) ]
+                        ~measure:(measure `Forward)
+                        (fun () ->
+                          let root = Context.cpu () in
+                          let deferred, ios =
+                            SC.recording_cache_io (fun () ->
+                                Autotune.tune_deferred ~beam_width:2 ~rounds:0 ~repeats:1
+                                  ~report:(fun r -> rep1 := Some r)
+                                  root comp Ir.Indexing.Empty)
+                          in
+                          let ctx, routine = Autotune.compile_deferred deferred in
+                          let ctx = Context.run ctx routine in
+                          let values = Context.get_values ctx qg.Tensor.value in
+                          Context.release ctx;
+                          Context.release root;
+                          ((values, Autotune.shipped_substitute deferred), ios))
+                    in
+                    (deferred, ios))
+              in
+              Scripted_search.clear_cache_dir legs_dir;
+              let (relink_raised, relink_refused, relink_sub), ios2 =
+                let deferred, ios =
+                  FI.with_callback
+                    (function
+                      | FI.Autotune_before_winner_replay when List.is_empty !planted2 ->
+                          planted2 := plant_race_entry ~cache_dir:legs_dir
+                      | _ -> ())
+                    ~f:(fun () ->
+                      let (deferred, ios), _ =
+                        Scripted_search.scripted
+                          ~settings:[ ("autotune_pin_dir", legs_dir) ]
+                          ~measure:(measure `Forward)
+                          (fun () ->
+                            let root = Context.cpu () in
+                            let res =
+                              SC.recording_cache_io (fun () ->
+                                  Autotune.tune_deferred ~beam_width:2 ~rounds:0 ~repeats:1 root
+                                    comp Ir.Indexing.Empty)
+                            in
+                            ((root, fst res), snd res))
+                      in
+                      (deferred, ios))
+                in
+                let root, deferred = deferred in
+                let callback, refused = refuse_first_pool () in
+                callback FI.Autotune_before_winner_replay;
+                let raised =
+                  match
+                    FI.with_callback callback ~f:(fun () -> Autotune.compile_deferred deferred)
+                  with
+                  | ctx, _routine ->
+                      Context.release ctx;
+                      false
+                  | exception exn when not (Ir.Schedule_outcome.is_process_fatal exn) -> true
+                in
+                Context.release root;
+                ((raised, !refused, Autotune.shipped_substitute deferred), ios)
+              in
+              ( (!rep1, values, sub1, relink_raised, relink_refused, relink_sub),
+                !planted1 @ ios1 @ !planted2 @ ios2 ))
+        in
+        ((res, balanced), ios))
+  in
+  leg_claim def_ios
+    "race (tune_deferred): the loser replays the kept pin, computes untuned values, fails strict \
+     relink, and releases every context"
+    (Option.exists def_report ~f:report_matches_planted
+    && Array.equal Float.equal def_values reference
+    && (not def_sub) && relink_raised && relink_refused = 1 && (not relink_sub) && def_balanced);
+  (* An unreplayable kept pin fails the loser strictly with ONE [Pre_search_failure] report, leaves
+     the planted pin untouched, and releases every search and validating context. *)
+  let ((bad_raised, bad_reports, bad_stored), bad_balanced), bad_ios =
+    in_process
+      ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
+      (fun () ->
+        let planted = ref [] and reports = ref [] in
+        let (raised, ios), balanced =
+          counted "race (unreplayable kept pin)" (fun () ->
+              let (raised, ios), _ =
+                FI.with_callback
+                  (function
+                    | FI.Autotune_before_winner_replay when List.is_empty !planted ->
+                        planted :=
+                          plant
+                            ~saved:
+                              [
+                                SC.Swap { outer = SC.Minted (0, SC.Split_outer); inner = SC.Base 0 };
+                              ]
+                            ~cache_dir:legs_dir canon
+                    | _ -> ())
+                  ~f:(fun () ->
+                    Scripted_search.scripted
+                      ~settings:[ ("autotune_pin_dir", legs_dir) ]
+                      ~measure:(measure `Forward)
+                      (fun () ->
+                        let root = Context.cpu () in
+                        let res =
+                          SC.recording_cache_io (fun () ->
+                              match
+                                Autotune.tune ~beam_width:2 ~rounds:0 ~repeats:1
+                                  ~report:(fun r -> reports := r :: !reports)
+                                  root comp Ir.Indexing.Empty
+                              with
+                              | ctx, _routine ->
+                                  Context.release ctx;
+                                  false
+                              | exception exn when not (Ir.Schedule_outcome.is_process_fatal exn) ->
+                                  true)
+                        in
+                        Context.release root;
+                        res))
+              in
+              (raised, ios))
+        in
+        let stored, verify =
+          SC.recording_cache_io (fun () -> SC.lookup ~dir:legs_dir ~key:pin_key)
+        in
+        (((raised, List.rev !reports, stored), balanced), !planted @ ios @ verify))
+  in
+  leg_claim bad_ios
+    "race (unreplayable kept pin): fails strictly with one Pre_search_failure report, keeps the \
+     pin, and releases every context"
+    (bad_raised
+    && List.length bad_reports = 1
+    && (match bad_reports with
+      | [ r ] ->
+          (match r.Autotune.outcome with Autotune.Pre_search_failure _ -> true | _ -> false)
+          && Option.is_some r.Autotune.cache_replay_refusal
+      | _ -> false)
+    && Option.exists bad_stored ~f:(fun (e : SC.entry) -> not (List.is_empty e.saved))
+    && bad_balanced);
+  (* A raising report callback after replaying the kept pin releases the kept pin's replay
+     context. *)
+  let (cb_raised, cb_balanced), cb_ios =
+    in_process
+      ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
+      (fun () ->
+        let planted = ref [] in
+        let (raised, ios), balanced =
+          counted "race (raising report callback)" (fun () ->
+              let (raised, ios), _ =
+                FI.with_callback
+                  (function
+                    | FI.Autotune_before_winner_replay when List.is_empty !planted ->
+                        planted := plant_race_entry ~cache_dir:legs_dir
+                    | _ -> ())
+                  ~f:(fun () ->
+                    Scripted_search.scripted
+                      ~settings:[ ("autotune_pin_dir", legs_dir) ]
+                      ~measure:(measure `Forward)
+                      (fun () ->
+                        let root = Context.cpu () in
+                        let res =
+                          SC.recording_cache_io (fun () ->
+                              match
+                                Autotune.tune ~beam_width:2 ~rounds:0 ~repeats:1
+                                  ~report:(fun _ -> failwith "gh-ocannl-2874 report boom")
+                                  root comp Ir.Indexing.Empty
+                              with
+                              | ctx, _routine ->
+                                  Context.release ctx;
+                                  false
+                              | exception Failure msg ->
+                                  String.equal msg "gh-ocannl-2874 report boom")
+                        in
+                        Context.release root;
+                        res))
+              in
+              (raised, ios))
+        in
+        ((raised, balanced), !planted @ ios))
+  in
+  leg_claim cb_ios
+    "race (raising report callback): the failure propagates and the kept pin's context is released"
+    (cb_raised && cb_balanced)
+
+(* --- In-process placement pin legs: strict replay failure, unmeasured-arm refusal, and keep-first
+   concurrent placement publication (gh-ocannl-2874). --- *)
+
+let () =
+  let loss, comp = budget_chain in
+  (* Strict pinned placement replay failure: record a clean placement decision (arm A), corrupt arm
+     A's schedule pin so it cannot replay, and assert the next pinned call fails strictly without
+     falling back to the arms or touching either entry. *)
+  let ( ( (strict_raised, strict_reports, strict_windows, strict_pl_kept, strict_sched_kept),
+          strict_balanced ),
+        strict_ios ) =
+    in_process
+      ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
+      (fun () ->
+        let arm_a_canon =
+          let captured = ref None in
+          let ctx, _ =
+            Context.compile
+              ~lowered_transform:(fun opt ->
+                captured := Some (LL.hermetic_copy opt);
+                [ opt ])
+              (Context.cpu ()) comp Ir.Indexing.Empty
+          in
+          Context.release ctx;
+          SC.canonicalize (Option.value_exn ~here:[%here] !captured)
+        in
+        let arm_a_key =
+          Cache_plant.key ~backend:backend_name
+            ~facts:(Context.backend_facts_of_name backend_name)
+            ~timing_identity
+            ~limits:(Context.hardware_limits base_ctx)
+            ~capabilities:(Context.codegen_capabilities base_ctx)
+            arm_a_canon
+        in
+        let n_arm = ref 0 in
+        let rec_ios =
+          snd
+            (fst
+               (Scripted_search.scripted
+                  ~settings:[ ("autotune_pin_dir", legs_dir) ]
+                  ~measure:(fun _ -> if !n_arm = 0 then 4.0 else 50.0)
+                  (fun () ->
+                    let root = Context.cpu () in
+                    let (), ios =
+                      SC.recording_cache_io (fun () ->
+                          let ctx, _ =
+                            Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~inline_flips:0
+                              ~report:(fun _ -> Int.incr n_arm)
+                              root loss comp Ir.Indexing.Empty
+                          in
+                          Context.release ctx;
+                          Context.release root)
+                    in
+                    ((), ios))))
+        in
+        let planted =
+          plant
+            ~saved:[ SC.Swap { outer = SC.Minted (0, SC.Split_outer); inner = SC.Base 0 } ]
+            ~cache_dir:legs_dir arm_a_canon
+        in
+        let pl_before, verify_before =
+          SC.recording_cache_io (fun () ->
+              match
+                List.filter (SC.entry_keys ~dir:legs_dir)
+                  ~f:(String.is_prefix ~prefix:"placements-")
+              with
+              | [ k ] ->
+                  Option.map (SC.lookup_placements ~dir:legs_dir ~key:(Some k)) ~f:(fun e -> (k, e))
+              | _ -> None)
+        in
+        let reports = ref [] in
+        let ((raised, ios), record), balanced =
+          counted "strict pinned placement replay" (fun () ->
+              Scripted_search.scripted
+                ~settings:[ ("autotune_pin_dir", legs_dir) ]
+                ~measure:(fun _ -> 1.0)
+                (fun () ->
+                  let root = Context.cpu () in
+                  let res =
+                    SC.recording_cache_io (fun () ->
+                        match
+                          Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~inline_flips:0
+                            ~report:(fun r -> reports := r :: !reports)
+                            root loss comp Ir.Indexing.Empty
+                        with
+                        | ctx, _ ->
+                            Context.release ctx;
+                            false
+                        | exception exn when not (Ir.Schedule_outcome.is_process_fatal exn) -> true)
+                  in
+                  Context.release root;
+                  res))
+        in
+        let (pl_after, sched_after), verify_after =
+          SC.recording_cache_io (fun () ->
+              let pl =
+                Option.bind pl_before ~f:(fun (k, _) ->
+                    SC.lookup_placements ~dir:legs_dir ~key:(Some k))
+              in
+              let sc = SC.lookup ~dir:legs_dir ~key:arm_a_key in
+              (pl, sc))
+        in
+        let pl_kept =
+          match (pl_before, pl_after) with
+          | Some (_, before), Some after ->
+              Sexp.equal (SC.sexp_of_placement_entry before) (SC.sexp_of_placement_entry after)
+          | _ -> false
+        in
+        let sched_kept =
+          Option.exists sched_after ~f:(fun (e : SC.entry) -> not (List.is_empty e.saved))
+        in
+        ( ( ( raised,
+              List.rev !reports,
+              List.length record.Scripted_search.windows,
+              pl_kept,
+              sched_kept ),
+            balanced ),
+          rec_ios @ planted @ verify_before @ ios @ verify_after ))
+  in
+  leg_claim strict_ios
+    "placements (strict replay): an unreplayable pinned arm fails strictly with no arm search, \
+     keeps both entries, and releases every context"
+    (strict_raised
+    && List.length strict_reports = 1
+    && (match strict_reports with
+      | [ r ] -> (
+          match r.Autotune.outcome with Autotune.Pre_search_failure _ -> true | _ -> false)
+      | _ -> false)
+    && strict_windows = 0 && strict_pl_kept && strict_sched_kept && strict_balanced);
+  (* Unmeasured arm under a cut chain: arm B refuses every window ([Searched_untimed]), so even
+     under a pin directory no placement decision is recorded. *)
+  let (unm_arm, unm_decisions), unm_ios =
+    in_process
+      ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
+      (fun () ->
+        let n_arm = ref 0 and shipped = ref None and attempts = ref 0 in
+        let (), ios =
+          Autotune.Seam.with_value Autotune.on_candidate_attempt (fun _ -> Int.incr attempts)
+          @@ fun () ->
+          Autotune.Seam.with_value Autotune.call_budget_elapsed (fun _real ->
+              Float.of_int !attempts +. if !n_arm >= 2 then 1000. else 0.)
+          @@ fun () ->
+          Autotune.Seam.with_value Autotune.budget_elapsed (fun _real -> 0.) @@ fun () ->
+          fst
+            (Scripted_search.scripted
+               ~settings:[ ("autotune_pin_dir", legs_dir) ]
+               ~measure:(fun _ -> if !n_arm = 0 then 4.0 else Float.nan)
+               (fun () ->
+                 let root = Context.cpu () in
+                 let (), ios =
+                   SC.recording_cache_io (fun () ->
+                       let ctx, _ =
+                         Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~inline_flips:2
+                           ~call_budget:1000.
+                           ~report:(fun _ -> Int.incr n_arm)
+                           ~on_ship:(fun s -> shipped := Some s)
+                           root loss comp Ir.Indexing.Empty
+                       in
+                       Context.release ctx;
+                       Context.release root)
+                 in
+                 ((), ios)))
+        in
+        let s = Option.value_exn ~here:[%here] !shipped in
+        ((s.Train.ship_arm, committed `Placement legs_dir ios), ios))
+  in
+  leg_claim unm_ios
+    "placements (unmeasured arm): a cut chain over an unmeasured arm records no placement decision"
+    (String.equal unm_arm "A" && unm_decisions = 0);
+  (* Keep-first concurrent placement publication: plant a valid [Materialize_all] entry inside
+     [on_ship] (right before [persist] calls [SC.publish_placements]); the competing entry stays and
+     the loser records no committed placement store. *)
+  let (kf_shipped, kf_loser_stores, kf_stored_decision), kf_ios =
+    in_process
+      ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
+      (fun () ->
+        let root = Context.cpu () in
+        let problem = Train.placement_problem root loss comp Ir.Indexing.Empty in
+        let facts = Context.backend_facts root in
+        let regime =
+          SC.resolve_regime ~facts ~limits:(Context.hardware_limits root)
+            ~capabilities:(Context.codegen_capabilities root)
+            ~backend:backend_name ()
+        in
+        let pl_key =
+          SC.placement_key ~timing_identity:(Context.timing_identity root) ~regime problem
+        in
+        let competing : SC.placement_entry =
+          {
+            SC.version = SC.placement_entry_version;
+            backend = SC.regime_backend regime;
+            numerics = SC.regime_numerics regime;
+            codegen = SC.regime_codegen regime;
+            objective = SC.regime_objective regime;
+            problem_digest = SC.digest problem;
+            decision = SC.Materialize_all;
+            outcome_digest =
+              Train.placement_outcome_digest root loss comp Ir.Indexing.Empty SC.Materialize_all;
+            shipped_ms = 2.0;
+            arm_a_ms = 4.0;
+            arm_b_ms = 2.0;
+            call_budget_stopped_flips = true;
+          }
+        in
+        let planted_ios = ref [] and n_arm = ref 0 and shipped = ref None in
+        let (), ios =
+          fst
+            (Scripted_search.scripted
+               ~settings:[ ("autotune_pin_dir", legs_dir) ]
+               ~measure:(fun _ -> if !n_arm = 0 then 4.0 else 50.0)
+               (fun () ->
+                 SC.recording_cache_io (fun () ->
+                     let ctx, _ =
+                       Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~inline_flips:0
+                         ~report:(fun _ -> Int.incr n_arm)
+                         ~on_ship:(fun s ->
+                           shipped := Some s;
+                           let (), pio =
+                             SC.recording_cache_io (fun () ->
+                                 SC.store_placements ~dir:legs_dir ~key:pl_key competing)
+                           in
+                           planted_ios := pio)
+                         root loss comp Ir.Indexing.Empty
+                     in
+                     Context.release ctx)))
+        in
+        Context.release root;
+        let stored, verify =
+          SC.recording_cache_io (fun () -> SC.lookup_placements ~dir:legs_dir ~key:pl_key)
+        in
+        (* Subtract the competing store we injected inside [on_ship]: the loser itself must have
+           committed zero placement stores. *)
+        let loser_stores =
+          committed `Placement legs_dir ios - committed `Placement legs_dir !planted_ios
+        in
+        let s = Option.value_exn ~here:[%here] !shipped in
+        ( (s.Train.ship_arm, loser_stores, Option.map stored ~f:(fun e -> e.SC.decision)),
+          ios @ verify ))
+  in
+  leg_claim kf_ios
+    "placements (keep-first race): a competing valid decision committed before persist stays"
+    (String.equal kf_shipped "A" && kf_loser_stores = 0
+    && Option.equal SC.equal_placement_decision kf_stored_decision (Some SC.Materialize_all))
+
+(* --- A crown whose saved form did not replay is never pinned. --- *)
 
 let () =
   let (o, refused, stored), ios =
@@ -732,21 +1368,6 @@ let () =
 
 (* --- A search that raises leaves no context the harness created, and the caller's usable. --- *)
 
-let census = Ir.Alloc_census.snapshot
-
-(* [counted tag f]: [f ()] and whether every context created while it ran was released; the counts
-   go to stderr. *)
-let counted tag f =
-  let before = census () in
-  let result = f () in
-  let after = census () in
-  let created = after.Ir.Alloc_census.contexts_created - before.Ir.Alloc_census.contexts_created
-  and released =
-    after.Ir.Alloc_census.contexts_released - before.Ir.Alloc_census.contexts_released
-  in
-  eprintf "%s (not part of the golden): created %d, released %d\n%!" tag created released;
-  (result, created = released)
-
 (* [raising_publication ?ctx tag]: a pinned search whose publication raises at its commit point, in
    [?ctx] when given. Returns whether the injection fired (a publication whose cache-open the
    filesystem refused returns before its commit point, and such a run has exercised nothing),
@@ -875,6 +1496,166 @@ let () =
      harness created was released"
     (failed && created >= 2 && released = created - 1)
 
+(* --- GPU leg ([Context.auto ()]): exercises device timing identity and [shipped_dispatchable] on a
+   GPU backend (gh-ocannl-2874). Skips cleanly on CPU. --- *)
+
+let gpu_leg_ios = ref []
+
+let () =
+  let auto_ctx = Context.auto () in
+  let is_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts auto_ctx) in
+  let gpu_keyed = Option.is_some (Context.timing_identity auto_ctx) in
+  let gpu_leg = Verdict.leg ~when_:is_gpu ~on:"GPU backend" () in
+  let pe, comp = placement_chain in
+  let gpu_backend = Context.backend_name auto_ctx in
+  let gpu_facts = Context.backend_facts auto_ctx in
+  let gpu_timing_id = Context.timing_identity auto_ctx in
+  let gpu_limits = Context.hardware_limits auto_ctx in
+  let gpu_caps = Context.codegen_capabilities auto_ctx in
+  let approx_equal a b = Float.(abs (a -. b) <= 1e-4) in
+  let run_gpu () =
+    Scripted_search.clear_cache_dir gpu_legs_dir;
+    let reference = Scripted_search.untuned ~ctx:auto_ctx pe comp in
+    let gpu_canon =
+      let captured = ref None in
+      let ctx, _ =
+        Context.compile
+          ~lowered_transform:(fun opt ->
+            captured := Some (LL.hermetic_copy opt);
+            [ opt ])
+          auto_ctx comp Ir.Indexing.Empty
+      in
+      Context.release ctx;
+      SC.canonicalize (Option.value_exn ~here:[%here] !captured)
+    in
+    let gpu_key =
+      Cache_plant.key ~backend:gpu_backend ~facts:gpu_facts ~timing_identity:gpu_timing_id
+        ~limits:gpu_limits ~capabilities:gpu_caps gpu_canon
+    in
+    let gpu_settings = [ ("autotune_pin_dir", gpu_legs_dir); ("autotune_keep_fraction", "1.0") ] in
+    let (rec_obs : Scripted_search.observed) =
+      Scripted_search.search ~ctx:auto_ctx ~output:pe ~settings:gpu_settings ~tag:"gpu record"
+        ~measure:(measure `Forward) comp
+    in
+    let recorded_entry, verify_rec =
+      SC.recording_cache_io (fun () -> SC.lookup ~dir:gpu_legs_dir ~key:gpu_key)
+    in
+    (* Concurrent race on GPU: clear the directory, run a search under [`Reversed], and plant the
+       real dispatchable GPU crown [recorded_entry] (with distinctive times and refusals) at
+       [Autotune_before_winner_replay]. *)
+    Scripted_search.clear_cache_dir gpu_legs_dir;
+    let planted_valid = ref [] in
+    let race_obs, race_balanced =
+      counted "gpu race (valid crown)" (fun () ->
+          FI.with_callback
+            (function
+              | FI.Autotune_before_winner_replay when List.is_empty !planted_valid ->
+                  Option.iter recorded_entry ~f:(fun (e : SC.entry) ->
+                      let modified =
+                        {
+                          e with
+                          SC.best_ms = 1.25;
+                          baseline_ms = 3.5;
+                          refusals = Some race_refusals;
+                        }
+                      in
+                      let (), pio =
+                        SC.recording_cache_io (fun () ->
+                            SC.store ~dir:gpu_legs_dir ~key:gpu_key modified)
+                      in
+                      planted_valid := pio)
+              | _ -> ())
+            ~f:(fun () ->
+              Scripted_search.search ~ctx:auto_ctx ~output:pe ~settings:gpu_settings ~tag:"gpu race"
+                ~measure:(measure `Reversed) comp))
+    in
+    (* Strict GPU unparallelized concurrent pin: plant an empty whole-routine schedule ([saved =
+       []]) which [shipped_dispatchable ~is_gpu:true] must reject as [Not_dispatched]. *)
+    Scripted_search.clear_cache_dir gpu_legs_dir;
+    let planted_serial = ref [] and bad_reports = ref [] in
+    let (bad_raised, bad_ios), bad_balanced =
+      counted "gpu race (unparallelized pin)" (fun () ->
+          let (raised, ios), _ =
+            FI.with_callback
+              (function
+                | FI.Autotune_before_winner_replay when List.is_empty !planted_serial ->
+                    planted_serial :=
+                      Cache_plant.plant ~saved:[] ~cache_dir:gpu_legs_dir ~backend:gpu_backend
+                        ~facts:gpu_facts ~timing_identity:gpu_timing_id ~limits:gpu_limits
+                        ~capabilities:gpu_caps gpu_canon
+                | _ -> ())
+              ~f:(fun () ->
+                Scripted_search.scripted ~settings:gpu_settings ~measure:(measure `Forward)
+                  (fun () ->
+                    SC.recording_cache_io (fun () ->
+                        match
+                          Autotune.tune ~beam_width:2 ~rounds:0 ~repeats:1
+                            ~report:(fun r -> bad_reports := r :: !bad_reports)
+                            auto_ctx comp Ir.Indexing.Empty
+                        with
+                        | ctx, _ ->
+                            Context.release ctx;
+                            false
+                        | exception exn when not (Ir.Schedule_outcome.is_process_fatal exn) -> true)))
+          in
+          (raised, ios))
+    in
+    let valid_ios = rec_obs.ios @ verify_rec @ !planted_valid @ race_obs.ios in
+    let serial_ios = !planted_serial @ bad_ios in
+    gpu_leg_ios := valid_ios @ serial_ios;
+    ( reference,
+      recorded_entry,
+      race_obs,
+      race_balanced,
+      valid_ios,
+      bad_raised,
+      List.rev !bad_reports,
+      bad_balanced,
+      serial_ios )
+  in
+  let gpu_res = if is_gpu then Some (run_gpu ()) else None in
+  in_leg ~leg:gpu_leg
+    "gpu race: losing recorder replays a dispatchable GPU crown with its times, refusals and values"
+    (fun label ->
+      let reference, recorded_entry, race_obs, race_balanced, valid_ios, _, _, _, _ =
+        Option.value_exn ~here:[%here] gpu_res
+      in
+      Cache_plant.unless_unkeyed_or_refused ~identity:gpu_keyed valid_ios label
+        ((match race_obs.report.Autotune.outcome with Autotune.Cache_replay -> true | _ -> false)
+        && Option.exists recorded_entry ~f:(fun (e : SC.entry) ->
+            String.equal
+              (Sexp.to_string (SC.sexp_of_saved_schedule (flat_saved e)))
+              (schedule_text race_obs.report))
+        && Float.equal race_obs.report.Autotune.best_ms 1.25
+        && race_obs.report.Autotune.timings_contended = 3
+        && race_obs.report.Autotune.timings_unbatched = 1
+        && race_obs.report.Autotune.timings_unreadable = 2
+        && Array.equal approx_equal race_obs.output reference
+        && race_balanced));
+  in_leg ~leg:gpu_leg
+    "gpu race (unparallelized kept pin): shipped_dispatchable rejects it strictly with one \
+     Pre_search_failure report and balanced contexts" (fun label ->
+      let _, _, _, _, _, bad_raised, bad_reports, bad_balanced, serial_ios =
+        Option.value_exn ~here:[%here] gpu_res
+      in
+      Cache_plant.unless_unkeyed_or_refused ~identity:gpu_keyed serial_ios label
+        (bad_raised
+        && List.length bad_reports = 1
+        && (match bad_reports with
+          | [ r ] -> (
+              (match r.Autotune.outcome with Autotune.Pre_search_failure _ -> true | _ -> false)
+              &&
+              match r.Autotune.cache_replay_refusal with
+              | Some { Ir.Schedule_outcome.cause = Ir.Schedule_outcome.Not_dispatched _; _ } -> true
+              | _ -> false)
+          | _ -> false)
+        && bad_balanced));
+  Context.release auto_ctx;
+  in_leg ~leg:gpu_leg "the gpu legs' directory: the GPU legs' stores were not all refused"
+    (fun label ->
+      Cache_plant.not_every_store_refused ~expected:gpu_keyed label
+        (List.filter !gpu_leg_ios ~f:(fun (io : SC.cache_io) -> String.equal io.dir gpu_legs_dir)))
+
 (* --- The unwaived store checks, one per directory: of the real store attempts there -- two or more
    each -- not every one was refused. A refusal that persists in a directory fails here instead of
    only skipping the claims resting on it. --- *)
@@ -884,6 +1665,10 @@ let () =
     "the pin directory: the children's stores were not all refused";
   Cache_plant.judge_stores child_stores ~dir:ordinary_dir
     "the ordinary directory: the controls' stores were not all refused";
+  Cache_plant.judge_stores child_stores ~dir:budget_pin_dir
+    "the budget pin directory: the recording child's stores were not all refused";
+  Cache_plant.judge_stores child_stores ~dir:uncut_pin_dir
+    "the uncut pin directory: the recording child's stores were not all refused";
   Cache_plant.not_every_store_refused ~expected:keyed
     "the legs' directory: the in-process legs' stores were not all refused"
     (List.filter !leg_ios ~f:(fun (io : SC.cache_io) -> String.equal io.dir legs_dir))

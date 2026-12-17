@@ -79,15 +79,15 @@ let first_writer () =
   in
   touch "first-done";
   Stdlib.exit
-    (match result with SC.Published when committed = 1 -> 0 | SC.Kept_existing -> 4 | _ -> 3)
+    (match result with SC.Published when committed = 1 -> 0 | SC.Kept_existing _ -> 4 | _ -> 3)
 
 let second_writer () =
   let result, committed = publish_as ~backend:"second" ~on_open:(fun _ -> ()) in
   Stdlib.exit
     (match result with
-    | SC.Kept_existing when committed = 0 -> 0
+    | SC.Kept_existing kept when committed = 0 && String.equal kept.SC.backend "first" -> 0
     | SC.Published -> 4
-    | SC.Kept_existing | SC.Not_published _ -> 3)
+    | SC.Kept_existing _ | SC.Not_published _ -> 3)
 
 let () =
   match Array.to_list Stdlib.Sys.argv with
