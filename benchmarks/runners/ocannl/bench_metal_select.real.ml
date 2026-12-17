@@ -849,18 +849,8 @@ let compare_step ~dry ~step_segments ~calls step =
         if step_segments then (
           let (short_ctx, short_routine), _ = get "short" in
           let (blend_ctx, blend_routine), _ = get "blend" in
-          let seg_identity i (seg : Ir.Low_level.optimized) =
-            (* Match shared graph writers by UID so distinct tensors sharing a stable label (e.g.
-               separate [relu] nodes) do not collide as duplicates; exclude namespaced staging
-               buffers whose UIDs increment per compile, and keep rendered labels for display. *)
-            let key =
-              List.filter_map (Bench_harness.writes_of seg.Ir.Low_level.llc) ~f:(fun tn ->
-                  if String.equal tn.Ir.Tnode.namespace Ir.Tnode.default_namespace then
-                    Some tn.Ir.Tnode.uid
-                  else None)
-              |> List.sort ~compare:Int.compare |> List.map ~f:Int.to_string
-              |> String.concat ~sep:","
-            in
+          let seg_identity ~routine_segments i (seg : Ir.Low_level.optimized) =
+            let key = Bench_harness.segment_writer_key ~routine_segments seg in
             let display =
               Bench_harness.written_tensor_names seg
               |> List.sort ~compare:String.compare |> String.concat ~sep:","
@@ -870,8 +860,14 @@ let compare_step ~dry ~step_segments ~calls step =
             let io = Bench_harness.segment_io seg in
             (i, seg, key, display, geom, stmts, io)
           in
-          let short_ids = List.mapi short_routine.Context.segments ~f:seg_identity in
-          let blend_ids = List.mapi blend_routine.Context.segments ~f:seg_identity in
+          let short_ids =
+            List.mapi short_routine.Context.segments
+              ~f:(seg_identity ~routine_segments:short_routine.Context.segments)
+          in
+          let blend_ids =
+            List.mapi blend_routine.Context.segments
+              ~f:(seg_identity ~routine_segments:blend_routine.Context.segments)
+          in
           let group_by_key xs =
             let tbl = Hashtbl.create (module String) in
             List.iter xs ~f:(fun ((_, _, key, _, _, _, _) as entry) ->

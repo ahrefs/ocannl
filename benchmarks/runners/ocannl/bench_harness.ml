@@ -1544,6 +1544,52 @@ let written_tensor_names seg = List.map (writes_of seg.Ir.Low_level.llc) ~f:tens
     {!written_tensor_names} (gh-ocannl-2538). *)
 let written_tensor_ids seg = List.map (writes_of seg.Ir.Low_level.llc) ~f:(fun tn -> tn.Tn.uid)
 
+(** Stable writer-identity key for matching a segment across two compilations of the same tensor
+    graph (e.g. [bench_metal_select --step-segments]).
+
+    - Shared graph writers ({!Ir.Tnode.default_namespace}) are keyed by their {!Ir.Tnode.uid}, so
+      two distinct tensors sharing a stable label (such as separate [relu] nodes) never collide.
+    - Compiler-minted global writers (non-default namespace with {!Ir.Cost_model.global_in}, such as
+      {!Ir.Schedule.split_reduce_rewrite}'s [On_device] [tile] partials) receive fresh UIDs on each
+      compile, so they are keyed structurally by [(namespace, label, storage_prec, dims)] together
+      with the sorted UIDs of any shared graph writers in [routine_segments] whose segment mentions
+      the minted buffer (tying a partials pass to its combine target even when two targets share a
+      label).
+    - Non-global compiler-minted scratch/staging buffers ([Local] or workgroup-shared) are excluded.
+    - Returns [""] when the segment has neither shared graph writers nor compiler-minted global
+      writers. *)
+let segment_writer_key ?(routine_segments = []) (seg : Ir.Low_level.optimized) =
+  let consumer_uids minted_tn =
+    List.concat_map routine_segments ~f:(fun other ->
+        if
+          (not (phys_equal other seg))
+          && Ir.Low_level.code_mentions_tn ~merge_buffer:true minted_tn other.Ir.Low_level.llc
+        then
+          List.filter_map (writes_of other.Ir.Low_level.llc) ~f:(fun w ->
+              if String.equal w.Tn.namespace Tn.default_namespace then Some w.Tn.uid else None)
+        else [])
+    |> List.dedup_and_sort ~compare:Int.compare
+  in
+  let dims_str tn =
+    String.concat_array ~sep:"x" (Array.map (Lazy.force tn.Tn.dims) ~f:Int.to_string)
+  in
+  let key_of_writer tn =
+    if String.equal tn.Tn.namespace Tn.default_namespace then Some (Printf.sprintf "u:%d" tn.Tn.uid)
+    else if Ir.Cost_model.global_in seg tn then
+      let consumers =
+        match consumer_uids tn with
+        | [] -> ""
+        | uids -> "->" ^ String.concat ~sep:"+" (List.map uids ~f:Int.to_string)
+      in
+      Some
+        (Stdlib.Format.asprintf "g:%s:%a:%s:%s%s" tn.Tn.namespace (Tn.Label.pp ~sep:".") tn.Tn.label
+           (Ir.Ops.prec_string (Lazy.force tn.Tn.storage_prec))
+           (dims_str tn) consumers)
+    else None
+  in
+  writes_of seg.Ir.Low_level.llc |> List.filter_map ~f:key_of_writer
+  |> List.sort ~compare:String.compare |> String.concat ~sep:","
+
 (** Non-global on-chip scratch or staging buffers written by [seg] (gh-ocannl-2538). *)
 let scratch_tensor_names seg =
   dedup_preserve_order

@@ -612,3 +612,85 @@ let () =
         (String.is_substring
            (H.kernel_timing_legend ~backend ~calls:4 timing)
            ~substring:"screening-grade on Metal"))
+
+(* gh-ocannl-2846: Bench_harness.segment_writer_key matches shared graph writers by UID (so distinct
+   tensors sharing a stable label do not collide), preserves compiler-minted global writers such as
+   split-reduction partials across compilations by structural identity plus downstream target UIDs,
+   and excludes non-global local staging buffers. *)
+let () =
+  let module Tn = Ir.Tnode in
+  let module LL = Ir.Low_level in
+  let mk_node ?namespace ~id ~label dims =
+    Tn.create ?namespace (Tn.Specified Ir.Ops.single) ~id ~label
+      ~unpadded_dims:(lazy dims)
+      ~padding:(lazy None)
+      ()
+  in
+  let mk_seg ~on_device ~local llc =
+    List.iter on_device ~f:Ll_test.materialize;
+    List.iter local ~f:(fun tn -> Tn.update_memory_mode tn Tn.Local (Tn.Site "99:test-setup"));
+    let base = Ll_test.optimize ~name:"seg_writer_key" LL.Noop in
+    { base with llc }
+  in
+  let idx0 = [| Ll_test.fixed 0 |] in
+  let write_const tn = Ll_test.set tn idx0 (Ll_test.c 1.) in
+  let write_from ~dst ~src = Ll_test.set dst idx0 (Ll_test.get src idx0) in
+  (* Repeated-label shared graph writers get distinct non-empty keys, unaffected by per-compile
+     Local staging writes. *)
+  let relu_a = mk_node ~id:9001 ~label:(Tn.Label.of_string "relu") [| 4 |] in
+  let relu_b = mk_node ~id:9002 ~label:(Tn.Label.of_string "relu") [| 4 |] in
+  let scratch =
+    mk_node ~namespace:"tile" ~id:1 ~label:(Tn.Label.of_list [ "stage"; "relu" ]) [| 4 |]
+  in
+  let seg_a = mk_seg ~on_device:[ relu_a ] ~local:[] (write_const relu_a) in
+  let seg_b = mk_seg ~on_device:[ relu_b ] ~local:[] (write_const relu_b) in
+  let seg_a_staged =
+    mk_seg ~on_device:[ relu_a ] ~local:[ scratch ]
+      (Ll_test.seq (write_const scratch) (write_const relu_a))
+  in
+  let seg_local_only = mk_seg ~on_device:[] ~local:[ scratch ] (write_const scratch) in
+  let ka = H.segment_writer_key seg_a in
+  let kb = H.segment_writer_key seg_b in
+  Verdict.p "segment_writer_key separates distinct shared graph writers with the same label"
+    ((not (String.is_empty ka)) && (not (String.is_empty kb)) && not (String.equal ka kb));
+  Verdict.p "segment_writer_key ignores non-global local staging buffers"
+    (List.mem (H.writes_of seg_a_staged.llc) scratch ~equal:Tn.equal
+    && (not (Ir.Cost_model.global_in seg_a_staged scratch))
+    && String.equal (H.segment_writer_key seg_a_staged) ka
+    && String.is_empty (H.segment_writer_key seg_local_only));
+  (* Partials-only split-reduction pass: On_device tile partials get fresh UIDs/IDs across
+     compilations, yet match structurally and disambiguate same-label combine targets by UID. *)
+  let bias_grad =
+    mk_node ~id:9003 ~label:(Tn.Label.of_list [ "bias_sel_conv1"; "grad" ]) [| 32 |]
+  in
+  let mk_split_pair ~partials_id target =
+    let partials =
+      mk_node ~namespace:"tile" ~id:partials_id
+        ~label:(Tn.Label.cons "partials" target.Tn.label)
+        [| 32; 4 |]
+    in
+    let pass1 = mk_seg ~on_device:[ partials ] ~local:[] (write_const partials) in
+    let combine =
+      mk_seg ~on_device:[ partials; target ] ~local:[] (write_from ~dst:target ~src:partials)
+    in
+    (pass1, combine)
+  in
+  let p_bias_1, c_bias_1 = mk_split_pair ~partials_id:10 bias_grad in
+  let p_bias_2, c_bias_2 = mk_split_pair ~partials_id:11 bias_grad in
+  let k_bias_1 = H.segment_writer_key ~routine_segments:[ p_bias_1; c_bias_1 ] p_bias_1 in
+  let k_bias_2 = H.segment_writer_key ~routine_segments:[ p_bias_2; c_bias_2 ] p_bias_2 in
+  Verdict.p "segment_writer_key preserves partials-only global writers across compilations"
+    ((not (String.is_empty k_bias_1)) && String.equal k_bias_1 k_bias_2);
+  let p_ra_1, c_ra_1 = mk_split_pair ~partials_id:20 relu_a in
+  let p_rb_1, c_rb_1 = mk_split_pair ~partials_id:21 relu_b in
+  let p_ra_2, c_ra_2 = mk_split_pair ~partials_id:22 relu_a in
+  let p_rb_2, c_rb_2 = mk_split_pair ~partials_id:23 relu_b in
+  let segs_1 = [ p_ra_1; c_ra_1; p_rb_1; c_rb_1 ] in
+  let segs_2 = [ p_ra_2; c_ra_2; p_rb_2; c_rb_2 ] in
+  let k_ra_1 = H.segment_writer_key ~routine_segments:segs_1 p_ra_1 in
+  let k_rb_1 = H.segment_writer_key ~routine_segments:segs_1 p_rb_1 in
+  let k_ra_2 = H.segment_writer_key ~routine_segments:segs_2 p_ra_2 in
+  let k_rb_2 = H.segment_writer_key ~routine_segments:segs_2 p_rb_2 in
+  Verdict.p
+    "segment_writer_key separates repeated-label partials by combine target UID across compilations"
+    ((not (String.equal k_ra_1 k_rb_1)) && String.equal k_ra_1 k_ra_2 && String.equal k_rb_1 k_rb_2)

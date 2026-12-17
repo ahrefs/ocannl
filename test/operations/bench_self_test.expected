@@ -51,3 +51,7 @@ an inherited alarm due before the budget still fires, cutting the instrument at 
 under a budget nothing reaches, the instrument starts every kernel: true
 and names a dominant kernel (or says every reading was refused): true
 the per-kernel legend marks isolated Metal timings as screening-grade: true
+segment_writer_key separates distinct shared graph writers with the same label: true
+segment_writer_key ignores non-global local staging buffers: true
+segment_writer_key preserves partials-only global writers across compilations: true
+segment_writer_key separates repeated-label partials by combine target UID across compilations: true

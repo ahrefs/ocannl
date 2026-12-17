@@ -3188,6 +3188,7 @@
   bench_json
   bench_retime
   ocannl
+  ll_test
   arrayjit.verdict
   arrayjit.context
   arrayjit.autotune))
