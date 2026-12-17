@@ -1,0 +1,267 @@
+(* Overflow-checked padded dimensions and element counts in [Tnode.padded_dims],
+   [Tnode.validate_padded_numel_contract], and [Tnode.num_elems] (follow-up from ahrefs/ocannl#2867,
+   lukstafi/ocannl-staging#2836).
+
+   Plain [Array.fold dims ~init:1 ~f:( * )] wraps silently in 63-bit OCaml [int]: for instance, [[|
+   4; 4; Int.max_value; 2; 2; 2 |]] wraps to [-128], [[| 1 lsl 21; 1 lsl 21; 1 lsl 21 |]] wraps to
+   [0], and [[| 2097152; 2095105; 2099201 |]] wraps to [+2097152] -- all [<= 2147483647], so all
+   three silently bypassed the int32 index-range guard. Similarly, unchecked [d + left + right] in
+   [padded_dims] wraps past [Int.max_value] to negative extents.
+
+   This test pins: - wrapping products (negative, zero, and small-positive wraps) refused under both
+   [large_models = false] and [large_models = true], - padding-induced overflows (both [d + left +
+   right] overflow and padding pushing a valid product past [Int.max_value] or [int32_max]), -
+   standard [int32_max] boundary controls and rank-0 scalars, - zero-extent axes (order-independent
+   acceptance when peer axes are in range, refusal when a peer axis exceeds [int32_max] under
+   [large_models = false]), - negative extents and negative padding refused, -
+   [Tnode.create_with_reshape] inheriting the same dims guard. *)
+
+open Base
+open Verdict.Claims
+module Ops = Ir.Ops
+module Nd = Ir.Ndarray
+module Tn = Ir.Tnode
+
+let next_id = ref 286_700
+
+let with_large_models value f =
+  let prev = Utils.settings.large_models in
+  Utils.settings.large_models <- value;
+  Exn.protect ~f ~finally:(fun () -> Utils.settings.large_models <- prev)
+
+let make_node ?padding ~name dims =
+  let id = !next_id in
+  Int.incr next_id;
+  let padding = Option.map padding ~f:(fun ps -> (ps, 0.0)) in
+  Tn.create (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string name)
+    ~unpadded_dims:(lazy dims)
+    ~padding:(lazy padding)
+    ()
+
+let force_result tn =
+  match Lazy.force tn.Tn.dims with
+  | _ -> Ok (Tn.num_elems tn)
+  | exception Utils.User_error msg -> Error msg
+
+let expect_accepted ~what ~large_models ?padding ~expected_numel dims =
+  with_large_models large_models (fun () ->
+      let tn = make_node ?padding ~name:"ok_node" dims in
+      match force_result tn with
+      | Ok n -> p (what ^ ": accepted with expected num_elems") (n = expected_numel)
+      | Error msg ->
+          Stdio.eprintf "UNEXPECTED REFUSAL (%s): %s\n" what msg;
+          p (what ^ ": accepted with expected num_elems") false)
+
+let expect_refused ~what ~large_models ?padding ~substrings ?forbidden dims =
+  with_large_models large_models (fun () ->
+      let node_name = "bad_node" in
+      let tn = make_node ?padding ~name:node_name dims in
+      match force_result tn with
+      | Ok n ->
+          Stdio.eprintf "UNEXPECTED ACCEPT (%s): num_elems=%d\n" what n;
+          p (what ^ ": refused with User_error") false
+      | Error msg ->
+          let has_node = String.is_substring msg ~substring:node_name in
+          let has_no_forbidden =
+            match forbidden with
+            | None -> true
+            | Some sub -> not (String.is_substring msg ~substring:sub)
+          in
+          let reported = ref false in
+          let report () =
+            if not !reported then (
+              reported := true;
+              Stdio.eprintf "UNEXPECTED MESSAGE (%s): %s\n" what msg)
+          in
+          if not (has_node && has_no_forbidden) then (
+            report ();
+            p (what ^ ": refused with User_error") false)
+          else
+            p_all (what ^ ": refused with User_error") substrings ~f:(fun sub ->
+                let ok = String.is_substring msg ~substring:sub in
+                if not ok then report ();
+                ok))
+
+let pad l r = Ops.{ left = l; right = r }
+
+let () =
+  Stdio.printf "=== wrapping products ===\n";
+  let int32_max = 2147483647 in
+  let m = Int.max_value in
+
+  (* Exact Winograd shape from lukstafi/ocannl-staging#2836: plain product wraps to -128. *)
+  let wino_dims = [| 4; 4; m; 2; 2; 2 |] in
+  p "precondition: plain fold of Winograd dims wraps to -128 (<= int32_max)"
+    (let raw = Array.fold wino_dims ~init:1 ~f:( * ) in
+     raw = -128 && raw <= int32_max);
+  expect_refused ~what:"Winograd wrapping dims (large_models=false)" ~large_models:false
+    ~substrings:[ "padded element count"; "overflows int"; "int32 index range" ]
+    ~forbidden:"set large_models=true" wino_dims;
+  expect_refused ~what:"Winograd wrapping dims (large_models=true)" ~large_models:true
+    ~substrings:[ "padded element count"; "overflows int" ]
+    wino_dims;
+
+  (* 2^63 wraps to 0 in 63-bit int while every individual dim is <= int32_max. *)
+  let wrap_zero = [| 1 lsl 21; 1 lsl 21; 1 lsl 21 |] in
+  p "precondition: plain fold of [2^21; 2^21; 2^21] wraps to 0"
+    (Array.fold wrap_zero ~init:1 ~f:( * ) = 0);
+  expect_refused ~what:"product wrapping to 0 (large_models=false)" ~large_models:false
+    ~substrings:[ "padded element count"; "overflows int"; "int32 index range" ]
+    ~forbidden:"set large_models=true" wrap_zero;
+  expect_refused ~what:"product wrapping to 0 (large_models=true)" ~large_models:true
+    ~substrings:[ "padded element count"; "overflows int" ]
+    wrap_zero;
+
+  (* 2^21 * (2^21 - 2^11 + 1) * (2^21 + 2^11 + 1) = 2^63 + 2^21 wraps to +2^21 (small positive). *)
+  let wrap_pos = [| 1 lsl 21; (1 lsl 21) - (1 lsl 11) + 1; (1 lsl 21) + (1 lsl 11) + 1 |] in
+  p "precondition: plain fold wraps to small positive +2097152 (<= int32_max)"
+    (let raw = Array.fold wrap_pos ~init:1 ~f:( * ) in
+     raw = 1 lsl 21 && raw > 0 && raw <= int32_max);
+  expect_refused ~what:"product wrapping to small positive (large_models=false)" ~large_models:false
+    ~substrings:[ "padded element count"; "overflows int"; "int32 index range" ]
+    ~forbidden:"set large_models=true" wrap_pos;
+  expect_refused ~what:"product wrapping to small positive (large_models=true)" ~large_models:true
+    ~substrings:[ "padded element count"; "overflows int" ]
+    wrap_pos;
+
+  (* 2^31 * 2^31 = 2^62 wraps to min_int (fits in int64, overflows 63-bit OCaml int). *)
+  let wrap_min = [| 1 lsl 31; 1 lsl 31 |] in
+  p "precondition: plain fold of [2^31; 2^31] wraps to min_int"
+    (Array.fold wrap_min ~init:1 ~f:( * ) = Int.min_value);
+  expect_refused ~what:"2^62 product wrapping to min_int (large_models=false)" ~large_models:false
+    ~substrings:[ "padded element count"; "overflows int"; "int32 index range" ]
+    ~forbidden:"set large_models=true" wrap_min;
+  expect_refused ~what:"2^62 product wrapping to min_int (large_models=true)" ~large_models:true
+    ~substrings:[ "padded element count"; "overflows int" ]
+    wrap_min;
+
+  Stdio.printf "\n=== padding-induced overflows ===\n";
+  (* Padding sum d + left + right overflows int on first or second addition. *)
+  expect_refused ~what:"padding d + left overflows int (large_models=false)" ~large_models:false
+    ~padding:[| pad 1 0 |]
+    ~substrings:[ "padded dimension"; "overflows int" ]
+    [| m |];
+  expect_refused ~what:"padding d + left overflows int (large_models=true)" ~large_models:true
+    ~padding:[| pad 1 0 |]
+    ~substrings:[ "padded dimension"; "overflows int" ]
+    [| m |];
+  expect_refused ~what:"padding left + right overflows int (large_models=false)" ~large_models:false
+    ~padding:[| pad m 1 |]
+    ~substrings:[ "padded dimension"; "overflows int" ]
+    [| 0 |];
+  expect_refused ~what:"padding left + right overflows int (large_models=true)" ~large_models:true
+    ~padding:[| pad m 1 |]
+    ~substrings:[ "padded dimension"; "overflows int" ]
+    [| 0 |];
+  expect_refused ~what:"padding axis sum overflow not hidden by peer 0 axis (large_models=true)"
+    ~large_models:true
+    ~padding:[| pad 1 0; pad 0 0 |]
+    ~substrings:[ "padded dimension"; "overflows int" ]
+    [| m; 0 |];
+
+  (* Unpadded product fits in int (2^62 - 2^31); padding of 1 pushes product to 2^62 (wraps). *)
+  let near_max_pair = [| 1 lsl 31; (1 lsl 31) - 1 |] in
+  expect_accepted ~what:"control: unpadded [2^31; 2^31 - 1] (large_models=true)" ~large_models:true
+    ~expected_numel:((1 lsl 31) * ((1 lsl 31) - 1))
+    near_max_pair;
+  expect_refused ~what:"padding pushes product across max_int (large_models=false)"
+    ~large_models:false
+    ~padding:[| pad 0 0; pad 1 0 |]
+    ~substrings:[ "padded element count"; "overflows int"; "int32 index range" ]
+    ~forbidden:"set large_models=true" near_max_pair;
+  expect_refused ~what:"padding pushes product across max_int (large_models=true)"
+    ~large_models:true
+    ~padding:[| pad 0 0; pad 1 0 |]
+    ~substrings:[ "padded element count"; "overflows int" ]
+    near_max_pair;
+
+  (* Unpadded fits int32; padding pushes element count across int32_max. *)
+  expect_accepted ~what:"control: unpadded [int32_max - 1] (large_models=false)" ~large_models:false
+    ~expected_numel:(int32_max - 1)
+    [| int32_max - 1 |];
+  expect_refused ~what:"padding pushes element count past int32_max (large_models=false)"
+    ~large_models:false
+    ~padding:[| pad 1 1 |]
+    ~substrings:
+      [ "padded element count 2147483648 exceeds the int32 index range; set large_models=true" ]
+    [| int32_max - 1 |];
+  expect_accepted ~what:"padding pushing past int32_max allowed (large_models=true)"
+    ~large_models:true
+    ~padding:[| pad 1 1 |]
+    ~expected_numel:(int32_max + 1)
+    [| int32_max - 1 |];
+
+  Stdio.printf "\n=== int32 boundary and scalar controls ===\n";
+  expect_accepted ~what:"rank-0 scalar (large_models=false)" ~large_models:false ~expected_numel:1
+    [||];
+  expect_accepted ~what:"exact int32_max (large_models=false)" ~large_models:false
+    ~expected_numel:int32_max [| int32_max |];
+  expect_refused ~what:"int32_max + 1 (large_models=false)" ~large_models:false
+    ~substrings:
+      [ "padded element count 2147483648 exceeds the int32 index range; set large_models=true" ]
+    [| int32_max + 1 |];
+  expect_refused ~what:"65536 x 65536 (large_models=false)" ~large_models:false
+    ~substrings:
+      [ "padded element count 4294967296 exceeds the int32 index range; set large_models=true" ]
+    [| 65536; 65536 |];
+  expect_accepted ~what:"65536 x 65536 (large_models=true)" ~large_models:true
+    ~expected_numel:(65536 * 65536) [| 65536; 65536 |];
+
+  Stdio.printf "\n=== zero-extent axes ===\n";
+  expect_accepted ~what:"single zero dim (large_models=false)" ~large_models:false ~expected_numel:0
+    [| 0 |];
+  (* Order-independent when all peer axes are within int32_max. *)
+  expect_accepted ~what:"trailing zero with in-range peers (large_models=false)" ~large_models:false
+    ~expected_numel:0 [| 1_000_000; 1_000_000; 0 |];
+  expect_accepted ~what:"leading zero with in-range peers (large_models=false)" ~large_models:false
+    ~expected_numel:0 [| 0; 1_000_000; 1_000_000 |];
+  (* A zero axis never hides a peer axis exceeding int32_max under large_models=false. *)
+  expect_refused ~what:"leading zero with peer > int32_max (large_models=false)" ~large_models:false
+    ~substrings:[ "padded dimensions"; "exceed the int32 index range; set large_models=true" ]
+    [| 0; int32_max + 1 |];
+  expect_refused ~what:"trailing zero with peer > int32_max (large_models=false)"
+    ~large_models:false
+    ~substrings:[ "padded dimensions"; "exceed the int32 index range; set large_models=true" ]
+    [| int32_max + 1; 0 |];
+  (* Under large_models=true, peers within int are accepted symmetrically and num_elems = 0. *)
+  expect_accepted ~what:"trailing zero with max_int peer (large_models=true)" ~large_models:true
+    ~expected_numel:0 [| m; 2; 0 |];
+  expect_accepted ~what:"leading zero with max_int peer (large_models=true)" ~large_models:true
+    ~expected_numel:0 [| 0; m; 2 |];
+
+  Stdio.printf "\n=== negative extents and padding ===\n";
+  expect_refused ~what:"negative dim [-1] (large_models=false)" ~large_models:false
+    ~substrings:[ "negative extent" ] [| -1 |];
+  expect_refused ~what:"negative dims [-2; -2] with positive product (large_models=true)"
+    ~large_models:true ~substrings:[ "negative extent" ] [| -2; -2 |];
+  expect_refused ~what:"negative dim with zero peer [-1; 0] (large_models=true)" ~large_models:true
+    ~substrings:[ "negative extent" ] [| -1; 0 |];
+  expect_refused ~what:"negative left padding (large_models=false)" ~large_models:false
+    ~padding:[| pad (-1) 0 |]
+    ~substrings:[ "negative extent or padding" ] [| 4 |];
+  expect_refused ~what:"negative right padding (large_models=true)" ~large_models:true
+    ~padding:[| pad 0 (-1) |]
+    ~substrings:[ "negative extent or padding" ] [| 4 |];
+
+  Stdio.printf "\n=== create_with_reshape dims guard ===\n";
+  let base_ndarray = Nd.create_array ~debug:"reshape_src" Ops.single ~dims:[| 1 |] ~padding:None in
+  List.iter [ false; true ] ~f:(fun large_models ->
+      with_large_models large_models (fun () ->
+          let id = !next_id in
+          Int.incr next_id;
+          let tn, _ =
+            Tn.create_with_reshape ~id
+              ~label:(Tn.Label.of_string "reshape_bad")
+              ~base_ndarray
+              ~unpadded_dims:(lazy wino_dims)
+              ~padding:(lazy None)
+              ~from_padded:false ()
+          in
+          let refused =
+            match Lazy.force tn.Tn.dims with
+            | _ -> false
+            | exception Utils.User_error msg ->
+                String.is_substring msg ~substring:"reshape_bad"
+                && String.is_substring msg ~substring:"overflows int"
+          in
+          pf "create_with_reshape refuses wrapping dims (large_models=%b)" large_models refused))
