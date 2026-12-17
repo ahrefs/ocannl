@@ -626,7 +626,7 @@ test/operations/vec_signed_zero.ml [run by @test/operations/runtest-vec_signed_z
     "vunif"
 test/operations/where_arm_scopes.ml [run by @test/operations/runtest-where_arm_scopes; also pins text this scan cannot name: untraced callback, forwarded parameter, opaque aggregate component, mutation or unseen buffer write]
     " && "
-test/operations/where_scope_generator.ml [run by @test/operations/runtest-where_scope_generator, @test/operations/slow-where_scope_generator-widen; also pins text this scan cannot name: untraced callback, opaque aggregate component, mutation or unseen buffer write]
+test/operations/where_scope_generator.ml [run by @test/operations/runtest-where_scope_generator, @test/operations/slow-where_scope_generator-widen; also pins text this scan cannot name: untraced callback, opaque aggregate component, unsupplied application, mutation or unseen buffer write, rebound parameter]
 test/operations/workgroup_memory_accounting.ml [run by @test/operations/runtest-workgroup_memory_accounting; also pins text this scan cannot name: untraced callback]
 
 == support helpers pinning emitted text for their callers ==
