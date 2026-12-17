@@ -4172,13 +4172,11 @@ WANT
   rm -f "$caller_sub/--harnesses" "$repo/--harnesses"
   rc=0
   (cd "$caller_sub" && "$repo/tools/test-run.sh" affected --targets-out --harnesses HEAD) >"$out" 2>"$err" || rc=$?
-  nodune_bin=$TMP/ts-nodune
-  mkdir -p "$nodune_bin"
-  for t in bash env perl git sed grep cat rm mktemp dirname basename pwd mkdir tr sort awk; do
-    tp=$(command -v "$t" 2>/dev/null) && [ -x "$tp" ] && ln -sf "$tp" "$nodune_bin/$t" || :
-  done
+  nodune_path=
+  IFS=: read -r -a path_dirs <<<"$PATH"
+  for d in "${path_dirs[@]}"; do [ -x "$d/dune" ] || nodune_path=${nodune_path:+$nodune_path:}$d; done
   nd_rc=0
-  (cd "$caller_sub" && PATH="$nodune_bin" "$repo/tools/test-run.sh" affected --targets-out --harnesses HEAD) \
+  (cd "$caller_sub" && PATH="$nodune_path" "$repo/tools/test-run.sh" affected --targets-out --harnesses HEAD) \
     >"$TMP/ts-nd.out" 2>"$TMP/ts-nd.err" || nd_rc=$?
   if [ "$rc" = 0 ] && [ -f "$caller_sub/--harnesses" ] && [ ! -e "$repo/--harnesses" ] &&
      grep -v '^#' "$caller_sub/--harnesses" | cmp -s - "$TMP/ts-want-direct" &&
