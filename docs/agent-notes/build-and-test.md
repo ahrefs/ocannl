@@ -6594,13 +6594,10 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   starts once the box's `ship-pr` sets both `SHIP_PR_MERGE_BASE_REF` and `SHIP_PR_MERGE_REFRESH`:
   `pr-review.sh merge-build --plan-only --base origin/master --head HEAD` (and `pr-review.sh merge`'s
   plan) prints `live statement admits ...` and `ship-pr-merge-plan: admitted ... (loop=cc ...)` when
-  automatic admission holds, or `not admitting (SHIP_PR_MERGE_BASE_REF and SHIP_PR_MERGE_REFRESH not
-  set (older ship-pr; requires owed-run record or waiver))` and `ship-pr-merge-plan: unadmitted ...`
-  until then — in which case a worker follows the owed-record rule: within `wave-20261216-ocannl`
-  (the wave explicitly covered by the 2026-12-16 maintainer decision), a worker may publish a
-  `tools/owed-run.sh waive` waiver when `--plan --base` confirms a narrow first tier and a live
-  passing loop, whereas on any later wave with an older `ship-pr` checkout the existing full `cc`
-  owed-run record or a separately authorized waiver is required. `tools/merge-build-check.sh --plan
+  automatic admission holds. An older `ship-pr` that sets neither gets `not admitting
+  (SHIP_PR_MERGE_BASE_REF and SHIP_PR_MERGE_REFRESH not set (older ship-pr; requires owed-run record
+  or waiver))` and `ship-pr-merge-plan: unadmitted ...`, and its worker needs the full `cc` owed-run
+  record or a separately authorized waiver. `tools/merge-build-check.sh --plan
   --base REV` labels its admitted loop line `--plan --base preview` so it never masks an older
   `ship-pr`.
 - **Red-tip ownership and loop audit trail (gh-ocannl-2766).** On a red tip, `wave loop` prints
