@@ -1,0 +1,13 @@
+cc backend reports fp16=none under -U__FLT16_MAX__: true
+cc backend reports no native fp16 arithmetic: true
+narrow_compute_f32=false: half Where with half condition handles -0.0, subnormals, specials and preserves arm bits: true
+narrow_compute_f32=false: half Where with f32 condition selects fractional 0.5 and rejects -0.0: true
+narrow_compute_f32=false: f32 Where with half condition decodes -0.0 to false and 0.5 to true: true
+narrow_compute_f32=false: int32 Where with half condition decodes -0.0 to false and 0.5 to true: true
+narrow_compute_f32=false: If with half condition skips -0.0 and executes on 0.5 and 1: true
+narrow_compute_f32=false: short-circuiting half Where with Local_scope arm decodes -0.0 to false: true
+narrow_compute_f32=false: emulated half FMA matches expected values: true
+narrow_compute_f32=false: emulated half Mul+Add matches expected values: true
+narrow_compute_f32=true: half Where with half condition handles -0.0, subnormals and specials: true
+narrow_compute_f32=true: emulated half FMA matches expected values: true
+narrow_compute_f32=true: emulated half Mul+Add matches expected values: true

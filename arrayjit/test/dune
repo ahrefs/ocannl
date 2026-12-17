@@ -80,6 +80,12 @@
   (alias runtest-test_slab_free_on_grow)))
 
 (alias
+ (name policy-invariance)
+ (deps
+  (alias runtest-env_spelling_gate)
+  (alias runtest-test_cc_emulated_half)))
+
+(alias
  (name routine-logging)
  (deps
   (alias runtest-env_spelling_gate)
@@ -503,6 +509,54 @@
   arrayjit.verdict
   ctypes
   ctypes.foreign))
+
+; gh-ocannl-2868: execute emitted cc kernels compiled with -U__FLT16_MAX__ so HAS_NATIVE_FLOAT16 is
+; 0 and HALF_T is uint16_t. cc_backend_compiler_command and cc_backend_probe_cache are
+; process-lifetime settings, so the dune rule passes them on the command line.
+
+(executable
+ (name test_cc_emulated_half)
+ (modules test_cc_emulated_half)
+ (libraries
+  arrayjit.context
+  arrayjit.ir
+  arrayjit.ll_builders
+  arrayjit.utils
+  arrayjit.verdict
+  base
+  stdio))
+
+(rule
+ ; ocannl-backend: cc -- drives Context.cpu () under -U__FLT16_MAX__ to execute emitted cc kernels
+ ; on the emulated uint16_t half path.
+ (target test_cc_emulated_half.actual)
+ (package arrayjit)
+ (deps
+  (alias runtest-env_spelling_gate)
+  ocannl_config
+  ocannl_ambient)
+ (action
+  (with-stdout-to
+   %{target}
+   (run
+    %{dep:test_cc_emulated_half.exe}
+    --ocannl_backend=cc
+    --ocannl_fp_contract=false
+    --ocannl_cc_backend_fp_contract=off
+    --ocannl_cc_fp16_arithmetic=auto
+    --ocannl_cc_backend_probe_cache=false
+    "--ocannl_cc_backend_compiler_command=%{ocaml-config:c_compiler} -U__FLT16_MAX__"))))
+
+(rule
+ (alias runtest-test_cc_emulated_half)
+ (package arrayjit)
+ (action
+  (diff test_cc_emulated_half.expected test_cc_emulated_half.actual)))
+
+(alias
+ (name runtest)
+ (deps
+  (alias runtest-test_cc_emulated_half)))
 
 (test
  ; ocannl-backend: none -- tests the common source driver with an injected compiler callback.

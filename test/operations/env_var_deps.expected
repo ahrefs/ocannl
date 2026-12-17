@@ -163,9 +163,11 @@ Programs starting a search with a run that can select cc, each pinning the cc ve
 Ambient environment gates, by dune file and every alias whose build runs one:
   arrayjit/test/dune                       @lifecycle
   arrayjit/test/dune                       @metal-codegen
+  arrayjit/test/dune                       @policy-invariance
   arrayjit/test/dune                       @routine-logging
   arrayjit/test/dune                       @runtest
   arrayjit/test/dune                       @runtest-env_spelling_gate
+  arrayjit/test/dune                       @runtest-test_cc_emulated_half
   benchmarks/runners/ocannl/dune           @mma-register-scope-emit
   benchmarks/runners/ocannl/dune           @mma-register-scope-emit-env_spelling_gate
   benchmarks/runners/ocannl/dune           @mma-register-scope-probe
@@ -531,7 +533,7 @@ Focused aggregate families, by dune file (gh-ocannl-783). Each family alias is s
 identically in every directory that has members, so `dune build @<family>` from the workspace
 root runs the whole family; membership is derived from what a member stanza declares, and a
 member the family's `(alias (name <family>) (deps ...))` stanza omits fails this scan.
-  arrayjit/test/dune: metal-codegen, routine-logging
+  arrayjit/test/dune: metal-codegen, policy-invariance, routine-logging
   benchmarks/runners/ocannl/dune: metal-codegen
   test/operations/dune: lifecycle, metal-codegen, policy-invariance, routine-logging
 

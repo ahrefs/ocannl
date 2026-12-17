@@ -626,7 +626,7 @@ test/operations/vec_signed_zero.ml [run by @test/operations/runtest-vec_signed_z
     "vunif"
 test/operations/where_arm_scopes.ml [run by @test/operations/runtest-where_arm_scopes; also pins text this scan cannot name: untraced callback, forwarded parameter, opaque aggregate component, mutation or unseen buffer write]
     " && "
-test/operations/where_scope_generator.ml [run by @test/operations/runtest-where_scope_generator, @test/operations/slow-where_scope_generator-widen; also pins text this scan cannot name: untraced callback, opaque aggregate component, mutation or unseen buffer write]
+test/operations/where_scope_generator.ml [run by @test/operations/runtest-where_scope_generator, @test/operations/slow-where_scope_generator-widen; also pins text this scan cannot name: untraced callback, opaque aggregate component, unsupplied application, mutation or unseen buffer write, rebound parameter]
 test/operations/workgroup_memory_accounting.ml [run by @test/operations/runtest-workgroup_memory_accounting; also pins text this scan cannot name: untraced callback]
 
 == support helpers pinning emitted text for their callers ==
@@ -911,7 +911,8 @@ Ucd_pass_used_test_support.Harness.optimize_and_execute [through Ll_test.optimiz
 Ucd_pass_used_test_support.Harness.run [through Ll_test.run]
 Ucd_pass_used_test_support.Harness.run_routine [through Ll_test.run_routine]
 
-roots scanned: test
+roots scanned: arrayjit/test, test
+arrayjit/test/test_cc_emulated_half.ml [as-written lowering; run by @arrayjit/test/runtest-test_cc_emulated_half]
 test/operations/accum_max_one_extent.ml [through Ll_test.execute; run by @test/operations/runtest-accum_max_one_extent]
 test/operations/accum_width.ml [staged callback; through Ll_test.execute; run by @test/operations/runtest-accum_width]
 test/operations/autotune_grid_record.ml [through Ll_test.link; run by @test/operations/runtest-autotune_grid_record]
@@ -1071,6 +1072,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 # For example, @test/operations/runtest-micrograd_demo_logging is required by those earlier
 # sections but is absent from this kernel-execution list.
 # Hand-run manual-* aliases (deliberate GPU-stall tests, gh-ocannl-2895) are omitted.
+@arrayjit/test/runtest-test_cc_emulated_half
 @test/operations/runtest-accum_max_one_extent
 @test/operations/runtest-accum_width
 @test/operations/runtest-autotune_grid_record
@@ -1290,6 +1292,7 @@ Library.on_device [metal]
 support values reaching them, derived from the sources:
 
 roots scanned: arrayjit/test, test
+arrayjit/test/test_cc_emulated_half.ml [calls cc's compiler; run by @arrayjit/test/runtest-test_cc_emulated_half]
 arrayjit/test/test_cuda_classify_failure.real.ml [calls cuda's compiler; run by @arrayjit/test/runtest-test_cuda_classify_failure]
 arrayjit/test/test_hip_compile_failure_options.real.ml [calls hip's compiler; run by @arrayjit/test/runtest-test_hip_compile_failure_options]
 arrayjit/test/test_hip_driver_init_deadline.real.ml [calls hip's compiler; run by @arrayjit/test/runtest-test_hip_driver_init_deadline]
@@ -1311,6 +1314,7 @@ test/operations/schedule_pad.ml [calls cc's compiler; run by @test/operations/ru
 
 == of those, the aliases by the backend whose compiler they call ==
 cc:
+  @arrayjit/test/runtest-test_cc_emulated_half
   @arrayjit/test/runtest-test_shared_builtins
   @test/operations/runtest-branchless_select
   @test/operations/runtest-branchless_select-no_hip_fast_math

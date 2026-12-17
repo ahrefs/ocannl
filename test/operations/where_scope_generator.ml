@@ -745,20 +745,127 @@ let check_rows ~name progs (_, _, out, built, values) =
 
 let batch_size = 64
 
-let rec run_batch ~name progs =
+let rec run_batch_with ~compile_fn ~check_fn ~refused_fn ~name progs =
   Stdio.eprintf "batch %s: %d programs from %s\n%!" name (List.length progs)
     (descriptor (List.hd_exn progs));
-  match compile ~name ~steps:2 progs with
-  | compiled -> check_rows ~name progs compiled
+  match compile_fn ~name ~steps:2 progs with
+  | compiled -> (check_fn ~name progs compiled, false)
   | exception e when List.length progs > 1 ->
       Stdio.eprintf "batch %s refused (%s); retrying its programs one at a time\n%!" name
         (Exn.to_string e);
-      List.concat_mapi progs ~f:(fun k prog ->
-          run_batch ~name:(Printf.sprintf "%s_%d" name k) [ prog ])
-  | exception e ->
-      let msg = Exn.to_string e in
-      finding (List.hd_exn progs) ("the compile refused it: " ^ msg);
-      [ refused_outcome (List.hd_exn progs) msg ]
+      let outcomes =
+        List.concat_mapi progs ~f:(fun k prog ->
+            fst
+              (run_batch_with ~compile_fn ~check_fn ~refused_fn
+                 ~name:(Printf.sprintf "%s_%d" name k) [ prog ]))
+      in
+      (outcomes, true)
+  | exception e -> ([ refused_fn (List.hd_exn progs) (Exn.to_string e) ], false)
+
+let run_batch ~name progs =
+  run_batch_with ~compile_fn:compile ~check_fn:check_rows
+    ~refused_fn:(fun prog msg ->
+      finding prog ("the compile refused it: " ^ msg);
+      refused_outcome prog msg)
+    ~name progs
+
+type 'a batch_record = { name : string; payload : 'a; elapsed : float; fell_back : bool }
+type retime_result = { retime_elapsed : float; retime_clean : bool; retime_fell_back : bool }
+
+let resolve_batch_times ~max_retimes ~median ~retime batches =
+  let retimes_left = ref max_retimes in
+  let confirmed_slow = ref false in
+  List.map batches ~f:(fun b ->
+      if Float.(b.elapsed <= 10. * median) || b.fell_back || !confirmed_slow || !retimes_left <= 0
+      then (b.name, b.elapsed)
+      else (
+        Int.decr retimes_left;
+        let r = retime b in
+        let accepted = r.retime_clean && not r.retime_fell_back in
+        let best = if accepted then Float.min b.elapsed r.retime_elapsed else b.elapsed in
+        if Float.(best > 10. * median) then confirmed_slow := true;
+        (b.name, best)))
+
+let batch_time_controls sample_progs =
+  let median = 1.0 in
+  let ok_batch name elapsed = { name; payload = sample_progs; elapsed; fell_back = false } in
+  let fail_combined_compile ~name:_ ~steps:_ progs =
+    if List.length progs > 1 then failwith "injected combined-batch compile refusal" else ()
+  in
+  let clean_check ~name:_ progs () = List.map progs ~f:(fun _ -> true) in
+  (* Fault-inject [run_batch] itself so [fell_back] comes from its actual fallback branch when the
+     combined batch compile fails while every single-program compile succeeds. *)
+  let fb_outcomes, orig_fell_back =
+    run_batch_with ~compile_fn:fail_combined_compile ~check_fn:clean_check
+      ~refused_fn:(fun _ _ -> false)
+      ~name:"wsg_ctrl_orig_fb" sample_progs
+  in
+  p_all ~min:2
+    "timing control: run_batch reports fallback when combined compile fails and single retries pass"
+    fb_outcomes ~f:(fun ok ->
+      orig_fell_back && Int.equal (List.length fb_outcomes) (List.length sample_progs) && ok);
+  let transient_retimes = ref 0 in
+  let transient =
+    resolve_batch_times ~max_retimes:3 ~median
+      ~retime:(fun _ ->
+        Int.incr transient_retimes;
+        { retime_elapsed = 1.2; retime_clean = true; retime_fell_back = false })
+      [ ok_batch "b0" 1.0; ok_batch "b1" 15.0; ok_batch "b2" 1.0 ]
+  in
+  p_all ~min:3 "timing control: a transient stall recovers on a clean combined re-time" transient
+    ~f:(fun (_, t) -> !transient_retimes = 1 && Float.(t <= 10. * median));
+  let orig_fb_retimes = ref 0 in
+  let orig_fb =
+    resolve_batch_times ~max_retimes:3 ~median
+      ~retime:(fun _ ->
+        Int.incr orig_fb_retimes;
+        { retime_elapsed = 1.0; retime_clean = true; retime_fell_back = false })
+      [
+        ok_batch "b0" 1.0;
+        { name = "b1"; payload = sample_progs; elapsed = 15.0; fell_back = orig_fell_back };
+        ok_batch "b2" 1.0;
+      ]
+  in
+  p "timing control: an original batch that fell back is excluded from timing replacement"
+    (!orig_fb_retimes = 0
+    && List.exists orig_fb ~f:(fun (n, t) -> String.equal n "b1" && Float.(t > 10. * median)));
+  let retime_fb_retimes = ref 0 in
+  let retime_fb =
+    resolve_batch_times ~max_retimes:3 ~median
+      ~retime:(fun b ->
+        Int.incr retime_fb_retimes;
+        let outcomes, fell_back =
+          run_batch_with ~compile_fn:fail_combined_compile ~check_fn:clean_check
+            ~refused_fn:(fun _ _ -> false)
+            ~name:(b.name ^ "_retime") b.payload
+        in
+        let clean =
+          Int.equal (List.length outcomes) (List.length b.payload) && List.for_all outcomes ~f:Fn.id
+        in
+        { retime_elapsed = 1.2; retime_clean = clean; retime_fell_back = fell_back })
+      [ ok_batch "b0" 1.0; ok_batch "b1" 15.0; ok_batch "b2" 1.0 ]
+  in
+  p "timing control: a re-time that fell back is rejected even when fast and clean"
+    (!retime_fb_retimes = 1
+    && List.exists retime_fb ~f:(fun (n, t) -> String.equal n "b1" && Float.(t > 10. * median)));
+  let unclean =
+    resolve_batch_times ~max_retimes:3 ~median
+      ~retime:(fun _ -> { retime_elapsed = 1.2; retime_clean = false; retime_fell_back = false })
+      [ ok_batch "b0" 1.0; ok_batch "b1" 15.0; ok_batch "b2" 1.0 ]
+  in
+  p "timing control: an unclean re-time is rejected even when fast"
+    (List.exists unclean ~f:(fun (n, t) -> String.equal n "b1" && Float.(t > 10. * median)));
+  let repro_retimes = ref 0 in
+  let repro =
+    resolve_batch_times ~max_retimes:3 ~median
+      ~retime:(fun _ ->
+        Int.incr repro_retimes;
+        { retime_elapsed = 14.0; retime_clean = true; retime_fell_back = false })
+      [ ok_batch "b0" 15.0; ok_batch "b1" 16.0; ok_batch "b2" 1.0 ]
+  in
+  p "timing control: a reproducible slow batch stops further re-times and fails"
+    (!repro_retimes = 1
+    && List.exists repro ~f:(fun (n, t) -> String.equal n "b0" && Float.(t > 10. * median)))
 
 (* === The verdict === *)
 
@@ -784,7 +891,7 @@ let dump prog =
 let () =
   let started = Mtime_clock.counter () in
   let seconds () = Mtime.Span.to_float_ns (Mtime_clock.count started) /. 1e9 in
-  let batch_seconds = ref [] in
+  let batch_records = ref [] in
   match only with
   | Some sub ->
       List.iter programs ~f:(fun prog ->
@@ -801,8 +908,10 @@ let () =
             |> List.concat_mapi ~f:(fun k progs ->
                 let name = Printf.sprintf "wsg_%s%d" (prec_name prec) k in
                 let before = seconds () in
-                let outcomes = run_batch ~name progs in
-                batch_seconds := (name, seconds () -. before) :: !batch_seconds;
+                let outcomes, fell_back = run_batch ~name progs in
+                batch_records :=
+                  { name; payload = progs; elapsed = seconds () -. before; fell_back }
+                  :: !batch_records;
                 outcomes))
       in
       let checked =
@@ -836,6 +945,8 @@ let () =
         (List.filter_map checked ~f:(fun o -> o.moved_caught))
         ~f:Fn.id;
       case "control: the text readers on synthetic fragments" reader_controls;
+      case "control: batch-time outlier re-timing" (fun () ->
+          batch_time_controls (List.take programs 2));
       (* Coverage floors: what the kernels rendered, at counts every backend reaches. *)
       let at_least k label xs ~f = pf "%s (at least %d)" label k (List.count xs ~f >= k) in
       at_least floor "programs whose kernel holds a scope body" checked ~f:(fun o -> o.rendered > 0);
@@ -903,25 +1014,60 @@ let () =
         (List.count checked ~f:(fun o -> o.operand_out_of_order))
         (List.count checked ~f:(fun o -> o.shared))
         (seconds ());
-      p_empty ~min:floor "every disagreement is a known finding" ~over:checked !findings;
-      (* The wall-time claim is relative to this run, so a slow or loaded box cannot fail it: a cost
-         blow-up in part of the grammar lands in the batches holding it, and stands out against the
-         run's own median batch (the slowest is 1.5 medians on cc, multidev_cc and Metal); so does a
-         refused batch's retry, one compile per program, where a compile's fixed cost dominates (cc:
-         about 26 medians). A slowdown every batch shares is the box's or the backend's, not this
-         generator's to judge: no absolute bound or single-compile unit holds across boxes and
-         backends (multidev_cc on minix took 185 s, Metal 20 s; Metal's shader cache makes a lone
-         compile 4-13 ms). *)
-      let times = List.map !batch_seconds ~f:snd |> List.sort ~compare:Float.compare in
+      (* The wall-time claim is relative to this run's median, so a steady slowdown shared by every
+         batch -- a slower box or constant background load -- leaves the ratio unchanged: a cost
+         blow-up in part of the grammar lands in the batches holding it and stands out against the
+         median (the slowest is ~1.5 medians on cc, multidev_cc and Metal), as does a refused
+         batch's one-by-one retry (cc: ~26 medians). A transient load burst on a shared box CAN
+         stall a single batch past 10 medians (seen on macbook-pro: median 0.587 s, slowest 6.019 s,
+         wsg_i3227, 3/3 reruns green). Re-time up to [max_retimes] non-fallback outlier batches once
+         under [Kernel_code_cache.with_cold_caches] with a distinct routine name ([<name>_retime],
+         so neither the in-process kernel cache nor an OS shader cache can mask a genuine blow-up),
+         excluding any batch whose original run or re-time fell back to one-by-one compilation,
+         accepting the re-time only when every retried program succeeds cleanly, and stopping early
+         once an outlier reproduces. A slowdown every batch shares is the box's or the backend's,
+         not this generator's to judge: no absolute bound or single-compile unit holds across boxes
+         and backends (multidev_cc on minix took 185 s, Metal 20 s; Metal's shader cache makes a
+         lone compile 4-13 ms). *)
+      let times =
+        List.map !batch_records ~f:(fun b -> b.elapsed) |> List.sort ~compare:Float.compare
+      in
       let median = List.nth_exn times (List.length times / 2) in
-      let slowest_name, slowest =
+      let slowest =
         Option.value_exn
-          (List.max_elt !batch_seconds ~compare:(fun (_, a) (_, b) -> Float.compare a b))
+          (List.max_elt !batch_records ~compare:(fun a b -> Float.compare a.elapsed b.elapsed))
       in
       Stdio.eprintf
         "where_scope_generator batch times: median %.3f s, slowest %.3f s (%s) (not part of the \
          golden)\n\
          %!"
-        median slowest slowest_name;
-      p_all ~min:floor_batches "no batch took more than 10 times the median batch" !batch_seconds
+        median slowest.elapsed slowest.name;
+      let max_retimes = 3 in
+      let outcome_clean o =
+        List.mem known_findings (descriptor o.prog) ~equal:String.equal
+        || Option.is_none o.refused && o.values_ok && o.twin_ok && o.order_ok && o.text_deps_ok
+           && o.walk_deps_ok && o.dead_ok
+      in
+      let effective_times =
+        resolve_batch_times ~max_retimes ~median (List.rev !batch_records) ~retime:(fun b ->
+            let retime_name = b.name ^ "_retime" in
+            let before = seconds () in
+            let retime_outcomes, fell_back =
+              Ir.Kernel_code_cache.with_cold_caches (fun () ->
+                  run_batch ~name:retime_name b.payload)
+            in
+            let elapsed = seconds () -. before in
+            let clean =
+              Int.equal (List.length retime_outcomes) (List.length b.payload)
+              && List.for_all retime_outcomes ~f:outcome_clean
+            in
+            Stdio.eprintf
+              "where_scope_generator retimed outlier %s: %.3f s -> %.3f s (ok=%b, fell_back=%b, \
+               median %.3f s) (not part of the golden)\n\
+               %!"
+              b.name b.elapsed elapsed clean fell_back median;
+            { retime_elapsed = elapsed; retime_clean = clean; retime_fell_back = fell_back })
+      in
+      p_empty ~min:floor "every disagreement is a known finding" ~over:checked !findings;
+      p_all ~min:floor_batches "no batch took more than 10 times the median batch" effective_times
         ~f:(fun (_, t) -> Float.(t <= 10. * median))

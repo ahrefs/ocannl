@@ -22,6 +22,12 @@ reader control: a declaration and an accumulation step are not reads: true
 reader control: a read of a local never assigned is flagged: true
 reader control: a fragment spelling the local names it: true
 reader control: v17_ is not a mention of scope 7: true
+timing control: run_batch reports fallback when combined compile fails and single retries pass: true
+timing control: a transient stall recovers on a clean combined re-time: true
+timing control: an original batch that fell back is excluded from timing replacement: true
+timing control: a re-time that fell back is rejected even when fast and clean: true
+timing control: an unclean re-time is rejected even when fast: true
+timing control: a reproducible slow batch stops further re-times and fails: true
 programs whose kernel holds a scope body (at least 2598): true
 programs with a conditional group of definitions (at least 3000): true
 programs with two conditional groups (at least 1000): true
