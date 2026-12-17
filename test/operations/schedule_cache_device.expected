@@ -4,6 +4,7 @@ missing, malformed and placeholder UUIDs decline identity: true
 an equal-length header replacement under a restored mtime moves the content digest: true
 unchanged header content keeps the content digest: true
 an unreadable header leaves the content digest unavailable: true
+child_env strips unset and overridden names case-insensitively before prepending overrides: true
 identity queries preserve conservative construction limits: true
 the cache key's limits projection preserves the record's field order and values: true
 a concrete context's identity is stable: true

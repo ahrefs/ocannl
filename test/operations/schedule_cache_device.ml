@@ -203,16 +203,23 @@ let () =
       Stdlib.exit 0
   | _ -> ()
 
-(* Runs this executable as [child mode] with [env] prepended, and reads the identities it
-   printed. *)
+(* Builds the child's environment: [env] overrides prepended onto [inherited] with both [unset] and
+   every overridden name stripped case-insensitively, so a child on native Windows never inherits a
+   duplicate binding alongside an override. *)
+let child_env ?(unset = []) ~env inherited =
+  let override_names = List.map env ~f:fst in
+  let overrides = Array.of_list (List.map env ~f:(fun (name, value) -> name ^ "=" ^ value)) in
+  Array.append overrides (Fresh_process.strip_env_vars ~names:(unset @ override_names) inherited)
+
+(* Runs this executable as [child mode] with [env] overriding the inherited environment, and reads
+   the identities it printed. *)
 let child_lines ?(unset = []) ~env mode =
   let out = Stdlib.Filename.temp_file "ocannl_identity_child_" ".out" in
   let fd = Unix.openfile out [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
   let exe = Stdlib.Sys.executable_name in
   let pid =
     Unix.create_process_env exe [| exe; "child"; mode |]
-      (Array.append (Array.of_list env)
-         (Fresh_process.strip_env_vars ~names:unset (Unix.environment ())))
+      (child_env ~unset ~env (Unix.environment ()))
       Unix.stdin fd Unix.stderr
   in
   Unix.close fd;
@@ -262,6 +269,34 @@ let () =
     (Option.is_some original && Option.equal String.equal original restored);
   p "an unreadable header leaves the content digest unavailable"
     (Option.is_none (Utils.files_content_digest [ header ]));
+  p "child_env strips unset and overridden names case-insensitively before prepending overrides"
+    (let env =
+       child_env ~unset:[ "HIP_PATH"; "ROCWMMA_PATH" ]
+         ~env:
+           [
+             ("LOCALAPPDATA", "/tmp/root");
+             ("OCANNL_CC_BACKEND_COMPILER_COMMAND", "gcc -include defs.h");
+           ]
+         [|
+           "hip_path=/opt/rocm";
+           "ROCWMMA_PATH=/opt/rocwmma";
+           "localappdata=/Users/old";
+           "LOCALAPPDATA=/Users/older";
+           "ocannl_cc_backend_compiler_command=clang";
+           "LOCALAPPDATA_EXTRA=keep";
+           "PATH=/usr/bin";
+           "MALFORMED";
+         |]
+       |> Array.to_list
+     in
+     List.equal String.equal env
+       [
+         "LOCALAPPDATA=/tmp/root";
+         "OCANNL_CC_BACKEND_COMPILER_COMMAND=gcc -include defs.h";
+         "LOCALAPPDATA_EXTRA=keep";
+         "PATH=/usr/bin";
+         "MALFORMED";
+       ]);
   clean cache_dir;
   clean absent_cache_dir;
   let x = TDSL.ndarray [| 1.; 2.; 3.; 4. |] ~label:[ "device_identity_x" ] ~output_dims:[ 4 ] () in
@@ -421,7 +456,7 @@ let () =
   let openmp_child ?(env = []) ?compiler () =
     let pinned =
       Option.value_map compiler ~default:[] ~f:(fun c ->
-          [ "OCANNL_CC_BACKEND_COMPILER_COMMAND=" ^ c ])
+          [ ("OCANNL_CC_BACKEND_COMPILER_COMMAND", c) ])
     in
     let lines = child_lines ~env:(env @ pinned) "openmp" in
     let identity =
@@ -486,7 +521,7 @@ let () =
             if not built then []
             else
               List.map
-                (providers_of_child (openmp_child ~env:[ "LD_PRELOAD=" ^ library ] ()))
+                (providers_of_child (openmp_child ~env:[ ("LD_PRELOAD", library) ] ()))
                 ~f:(fun (symbol, path, _, _) -> (symbol, path))
           in
           ignore (Stdlib.Sys.command ("rm -rf " ^ Stdlib.Filename.quote dir) : int);
@@ -894,7 +929,7 @@ let () =
        let before = installed_digest () in
        let identities =
          child_identities ~unset:[ "HIP_PATH"; "ROCWMMA_PATH" ]
-           ~env:[ "LOCALAPPDATA=" ^ root ]
+           ~env:[ ("LOCALAPPDATA", root) ]
            "hip-tree"
        in
        let installed_unchanged = Option.equal Stdlib.Digest.equal before (installed_digest ()) in
