@@ -87,6 +87,21 @@ let with_routine_logging enabled f =
 let lhs_ident_of_source source =
   Option.map (String.lsplit2 source ~on:'[') ~f:(fun (lhs, _) -> String.strip lhs)
 
+let identity_proj ~n_rhs () =
+  let s = Idx.get_symbol () in
+  let it = Idx.Iterator s in
+  lazy
+    Idx.
+      {
+        components = [| [ (n, s) ] |];
+        lhs_dims = [| n |];
+        rhs_dims = Array.create ~len:n_rhs [| n |];
+        project_lhs = [| it |];
+        project_rhs = Array.create ~len:n_rhs [| it |];
+        extent_syms = [];
+        debug_info = { spec = ""; derived_for = Sexp.Atom ""; trace = [] };
+      }
+
 let () =
   Stdio.eprintf "routine_log_source_lines: backend %s (not part of the golden)\n%!" backend_name;
   p "the run logs its routines to stream files and requests no .ll dumps"
@@ -271,19 +286,6 @@ let () =
   let low_in = mk "rlsl_low_in" and low_out = mk "rlsl_low_out" in
   List.iter [ low_in; low_out ] ~f:Ll_test.materialize;
   let low_comp =
-    let s = Idx.get_symbol () in
-    let it = Idx.Iterator s in
-    let proj : Idx.projections =
-      {
-        components = [| [ (n, s) ] |];
-        lhs_dims = [| n |];
-        rhs_dims = [| [| n |] |];
-        project_lhs = [| it |];
-        project_rhs = [| [| it |] |];
-        extent_syms = [];
-        debug_info = { spec = ""; derived_for = Sexp.Atom ""; trace = [] };
-      }
-    in
     Asgns.to_comp
       (Asgns.Leaf
          (Asgns.Accum_op
@@ -292,7 +294,7 @@ let () =
               accum = Ops.Arg2;
               lhs = low_out;
               rhs = Asgns.Unop { op = Ops.Neg; rhs = Asgns.Node low_in };
-              projections = lazy proj;
+              projections = identity_proj ~n_rhs:1 ();
               projections_debug = "neg";
             }))
   in
@@ -786,36 +788,6 @@ let () =
     Ll_test.materialize tn;
     tn
   in
-  let unary_proj () =
-    let s = Idx.get_symbol () in
-    let it = Idx.Iterator s in
-    lazy
-      Idx.
-        {
-          components = [| [ (n, s) ] |];
-          lhs_dims = [| n |];
-          rhs_dims = [| [| n |] |];
-          project_lhs = [| it |];
-          project_rhs = [| [| it |] |];
-          extent_syms = [];
-          debug_info = { spec = ""; derived_for = Sexp.Atom ""; trace = [] };
-        }
-  in
-  let binary_proj () =
-    let s = Idx.get_symbol () in
-    let it = Idx.Iterator s in
-    lazy
-      Idx.
-        {
-          components = [| [ (n, s) ] |];
-          lhs_dims = [| n |];
-          rhs_dims = [| [| n |]; [| n |] |];
-          project_lhs = [| it |];
-          project_rhs = [| [| it |]; [| it |] |];
-          extent_syms = [];
-          debug_info = { spec = ""; derived_for = Sexp.Atom ""; trace = [] };
-        }
-  in
   let pad_in = mk "rlsl_pad_in" and pad_bias = mk "rlsl_pad_bias" in
   List.iter [ pad_in; pad_bias ] ~f:Ll_test.materialize;
   let bias_v = [| 10.; 20.; 30.; 40. |] in
@@ -831,7 +803,7 @@ let () =
                   accum = Ops.Arg2;
                   lhs = pad_a;
                   rhs = Asgns.Unop { op = Ops.Neg; rhs = Asgns.Node pad_in };
-                  projections = unary_proj ();
+                  projections = identity_proj ~n_rhs:1 ();
                   projections_debug = "pad_a_neg";
                 }),
            Asgns.Leaf
@@ -843,7 +815,7 @@ let () =
                   rhs =
                     Asgns.Binop
                       { op = Ops.Add; rhs1 = Asgns.Node pad_in; rhs2 = Asgns.Node pad_bias };
-                  projections = binary_proj ();
+                  projections = identity_proj ~n_rhs:2 ();
                   projections_debug = "pad_b_add";
                 }) ))
   in
@@ -915,7 +887,7 @@ let () =
               accum = Ops.Arg2;
               lhs = pad_suf;
               rhs = Asgns.Unop { op = Ops.Neg; rhs = Asgns.Node pad_in };
-              projections = unary_proj ();
+              projections = identity_proj ~n_rhs:1 ();
               projections_debug = "pad_suf_neg";
             }))
   in
