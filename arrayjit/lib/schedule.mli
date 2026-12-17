@@ -933,7 +933,8 @@ val loop_iterations_independent : plc:Tnode.Placements.t -> Low_level.t -> op_ve
     pragma's assertion cannot hold: it answers [Op_unknown] before the access proof runs. Raises
     [Invalid_argument] on any other statement. *)
 
-val op_legality : Low_level.optimized -> optop -> op_verdict
+val op_legality :
+  ?static_indices:Indexing.static_symbol list -> Low_level.optimized -> optop -> op_verdict
 (** gh-494 waypoint 3: the op-legality oracle. A schedule op is a thread-pairing transform over the
     routine's access relations; its obligation is decided by the {!Affine} queries — pairing the
     op's loop symbol(s) as thread identity must leave every write-involving access pair of every
@@ -984,7 +985,11 @@ val op_legality : Low_level.optimized -> optop -> op_verdict
     [Privatize] lifetime check needs the application's record of its tiles, so a single op judged
     here does not get it; {!schedule_legality} does, as it applies the chain. *)
 
-val schedule_legality : Low_level.optimized -> schedule -> (optop * op_verdict) list
+val schedule_legality :
+  ?static_indices:Indexing.static_symbol list ->
+  Low_level.optimized ->
+  schedule ->
+  (optop * op_verdict) list
 (** Per-op verdicts, each against the code with the preceding ops applied (on a hermetic copy —
     checking never mutates the argument). Stops after a proven-illegal op or a refused application;
     an op whose application is refused reports [Op_illegal] with the refusal. Any other exception

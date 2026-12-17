@@ -89,10 +89,13 @@ type case = {
 }
 
 (* [?guard] wraps the preamble reduction in an [If]: [`Uniform] on the serial query symbol ([s < s_n
-   - 2], so the last two queries contribute nothing), [`Lane_flag] on a scope local a workgroup loop
-   sets lane-dependently ([flag := a < flag_below], 32 by default) -- the shape whose lanes would
-   part ways at the cross-simdgroup barriers; [`First_or_flag] on [s < 1 || flag], which a
-   materializing unroll of [s] simplifies away in the first copy only. *)
+   - 2], so the last two queries contribute nothing), [`Data_flag] on a scope local initialized from
+   a data read outside any workgroup loop ([flag := a_tn[b, s, h, 0] < 5.0]) -- non-uniform to
+   [uniform_scalar] without writing an outer local in a hardware loop; [`First_or_data_flag] on [s <
+   1 || flag], which a materializing unroll of [s] simplifies away in the first copy only; and
+   [`Lane_flag] on a scope local set inside a [Workgroup] loop ([flag := a < flag_below], 32 by
+   default) -- the illegal outer-local-write shape refused by [parallel_violation] under [not
+   fork_join] (gh-ocannl-1463). *)
 let dk_nest ?(minted = true) ?guard ?(flag_below = 32) ~name ~e_n ~d_n () =
   let a_dims = [| b_n; s_n; h_n; e_n |]
   and bv_dims = [| b_n; t_n; h_n; e_n |]
@@ -133,25 +136,40 @@ let dk_nest ?(minted = true) ?guard ?(flag_below = 32) ~name ~e_n ~d_n () =
     match guard with
     | None -> (None, [ reduction ])
     | Some `Uniform -> (None, [ L.if_idx (L.lt (L.embed s) (L.ic (s_n - 2))) reduction ])
-    | Some ((`Lane_flag | `First_or_flag) as g) ->
+    | Some ((`Data_flag | `First_or_data_flag) as g) ->
+        let flag_node = node ~dims:[| 1 |] (name ^ "_flag") in
+        L.virtualize flag_node;
+        let flag = LL.get_scope flag_node in
+        let flag_cmp = L.cmp_at Ir.Ops.single in
+        let cond =
+          match g with
+          | `Data_flag -> LL.Get_local flag
+          | `First_or_data_flag ->
+              flag_cmp Ir.Ops.Or (flag_cmp Ir.Ops.Cmplt (L.embed s) (L.ic 1)) (LL.Get_local flag)
+        in
+        ( None,
+          [
+            L.declare_local flag;
+            LL.Set_local
+              ( flag,
+                flag_cmp Ir.Ops.Cmplt
+                  (L.get a_tn [| L.iter b; L.iter s; L.iter h; L.fixed 0 |])
+                  (L.c 5.0) );
+            L.if_ cond reduction;
+          ] )
+    | Some `Lane_flag ->
         let flag_node = node ~dims:[| 1 |] (name ^ "_flag") in
         L.virtualize flag_node;
         let flag = LL.get_scope flag_node and a = L.sym () in
         (* The flag is a [single] local, so its comparisons compute at [single] and say so:
            {!Ll_test.lt}'s index-precision annotation would be refused there (gh-ocannl-1709). *)
         let flag_cmp = L.cmp_at Ir.Ops.single in
-        let cond =
-          match g with
-          | `Lane_flag -> LL.Get_local flag
-          | `First_or_flag ->
-              flag_cmp Ir.Ops.Or (flag_cmp Ir.Ops.Cmplt (L.embed s) (L.ic 1)) (LL.Get_local flag)
-        in
         ( Some a,
           [
             L.declare_local flag;
             L.loop_n a e_n
               (LL.Set_local (flag, flag_cmp Ir.Ops.Cmplt (L.embed a) (L.ic flag_below)));
-            L.if_ cond reduction;
+            L.if_ (LL.Get_local flag) reduction;
           ] )
   in
   let llc =
@@ -171,14 +189,20 @@ let dk_nest ?(minted = true) ?guard ?(flag_below = 32) ~name ~e_n ~d_n () =
   let opt = L.optimize ~materialized:[ a_tn; bv_tn; q_tn; k_tn ] ~name llc in
   (* [K] when lane [d]'s [dp] sums the terms of [e] in [es d]: the whole range is the reference; a
      subset is what a wrong cross-simdgroup rendering would compute ([discriminates]). *)
-  let skipped s = match guard with Some `Uniform -> s >= s_n - 2 | _ -> false in
+  let skipped b s h =
+    match guard with
+    | Some `Uniform -> s >= s_n - 2
+    | Some `Data_flag -> Float.( >= ) (a_value b s h 0) 5.0
+    | Some `First_or_data_flag -> s >= 1 && Float.( >= ) (a_value b s h 0) 5.0
+    | Some `Lane_flag | None -> false
+  in
   let k_with es =
     fill ~dims:k_dims (fun i ->
         let b, t, h, d = (i.(0), i.(1), i.(2), i.(3)) in
         List.fold (List.range 0 s_n) ~init:(k_seed b t h d) ~f:(fun acc s ->
             let dp =
               List.fold
-                (if skipped s then [] else es d)
+                (if skipped b s h then [] else es d)
                 ~init:0.
                 ~f:(fun dp e -> dp +. (a_value b s h e *. b_value b t h e))
             in
@@ -425,10 +449,11 @@ let () =
          minted.opt.LL.llc);
   run ~lanes:false ~materialized:true ~reduction_axis:LL.Serial ~emits_all_reduce:false
     { minted with opt = forged_opt };
-  printf "--- leg 8: a hand-retyped Workgroup_reduce over an ordinary local keeps its binding ---\n";
-  (* The renderer's all-reduce keys on the local's provenance, not on the local target: a staged
-     reduction may bind such a loop to leave each lane its own partial. Compiled only -- under the
-     binding each lane holds its own term, which is that reading's meaning, not this nest's. *)
+  printf "--- leg 8: a hand-retyped Workgroup_reduce over an ordinary local is refused ---\n";
+  (* gh-ocannl-1463: without [Online_softmax.reassociable_local], [try_lane_all_reduce] declines and
+     a hardware binding would leave each lane its own term instead of the reduction ([C_syntax] line
+     7973). [parallel_violation] refuses it under [not fork_join] (GPU), while cc ([fork_join:true])
+     iterates [Workgroup_reduce] serially. *)
   let case = dk_nest ~minted:false ~name:"lred_bound32" ~e_n:32 ~d_n:32 () in
   let b, t, h, d = match case.hw_syms with [ b; t; h; d ] -> (b, t, h, d) | _ -> assert false in
   let sched =
@@ -441,23 +466,32 @@ let () =
     ]
   in
   let scheduled = S.apply sched case.opt in
-  ignore (L.link ~name:case.name scheduled : Context.t * Context.routine);
-  let omits = "lred_bound32: the emitted kernel does not spell the all-reduce" in
-  let binds = "lred_bound32: the emitted kernel binds the reduction loop instead of looping it" in
-  let leg = Verdict.leg ~when_:gpu ~on:backend_name () in
-  in_leg ~leg omits (fun label ->
-      Generated.assert_omits ~routine:case.name ~contains:all_reduce_marker label);
-  in_leg ~leg binds (fun label ->
-      (* Positively, whatever the dialect's index type: the loop's symbol is assigned from the
-         workgroup [.x] register, and it has no serial loop's [= 0] start. *)
-      let register = match backend_name with "metal" -> "lid.x" | _ -> "threadIdx.x" in
-      let ident = Ir.Indexing.symbol_ident case.e_sym in
-      let src = Generated.read case.name in
-      p label
-        (List.exists (String.split_lines src) ~f:(fun line ->
-             String.is_substring line ~substring:(" " ^ ident ^ " = (")
-             && String.is_substring line ~substring:register)
-        && not (String.is_substring src ~substring:(" " ^ ident ^ " = 0;"))))
+  p "lred_bound32: parallel_violation refuses the unlicensed outer-local Workgroup_reduce"
+    (match
+       LL.parallel_violation ~warp_size:32 ~reassociable:Ir.Online_softmax.reassociable_local
+         ~fork_join:false scheduled.LL.optimize_ctx.LL.placements scheduled.LL.llc
+     with
+    | Some (LL.Outer_local_write_in_hardware_loop { loop; axis = LL.Workgroup_reduce; local }) ->
+        Ir.Indexing.equal_symbol loop case.e_sym && Ir.Tnode.equal local.tn case.dp_tn
+    | _ -> false);
+  let outcome =
+    L.link_outcome ~name:case.name ~provenance:Ir.Schedule_outcome.User_schedule scheduled
+  in
+  p "lred_bound32: compile is refused as Illegal_schedule on GPU or compiles serially on CPU"
+    (if gpu then
+       match outcome with
+       | Error
+           (Ir.Schedule_outcome.Classified
+              {
+                phase = Ir.Schedule_outcome.Backend_codegen;
+                cause =
+                  Ir.Schedule_outcome.Illegal_schedule
+                    { check = "Low_level.validate_parallel"; detail };
+                _;
+              }) ->
+           String.is_substring detail ~substring:"bound outside it"
+       | _ -> false
+     else match outcome with Ok _ -> true | Error _ -> false)
 
 let () =
   printf "--- leg 9: auto resolves from the device's economics ---\n";
@@ -569,13 +603,25 @@ let () =
   let claim = "lred_guard_uniform64: the emitted kernel spells the cross-simdgroup all-reduce" in
   if gpu then Generated.assert_emits ~routine:case.name ~contains:(multi_marker 2) claim
   else skipped ~backend:backend_name claim;
-  (* A flag a workgroup loop sets lane-dependently: lanes 32..63 would skip both barriers. The site
-     renders serially in every lane instead. Compiled only -- under the flag's per-lane binding the
-     reduction runs in half the lanes, which is that program's meaning, not the reference's. *)
-  let case = dk_nest ~guard:`Lane_flag ~name:"lred_guard_flag64" ~e_n:64 ~d_n:64 () in
-  let scheduled = hand_schedule ~extra_lanes:(Option.to_list case.flag_lane) case in
+  (* gh-ocannl-1463: a flag written to an outer local inside a [Workgroup] loop is itself refused by
+     [parallel_violation] under [not fork_join]. *)
+  let div_case = dk_nest ~guard:`Lane_flag ~name:"lred_guard_lane_div64" ~e_n:64 ~d_n:64 () in
+  let div_scheduled = hand_schedule ~extra_lanes:(Option.to_list div_case.flag_lane) div_case in
+  p "lred_guard_lane_div64: writing an outer flag local inside a Workgroup loop is refused"
+    (match
+       LL.parallel_violation ~warp_size:32 ~reassociable ~fork_join:false
+         div_scheduled.LL.optimize_ctx.LL.placements div_scheduled.LL.llc
+     with
+    | Some (LL.Outer_local_write_in_hardware_loop { loop; axis = LL.Workgroup; _ }) ->
+        Option.equal Ir.Indexing.equal_symbol div_case.flag_lane (Some loop)
+    | _ -> false);
+  (* A guard reading a data-dependent scope local initialized outside the workgroup loop:
+     [uniform_scalar] conservatively treats every [Get_local] as non-uniform, so the site renders
+     serially in every lane and stays legal on every backend. *)
+  let case = dk_nest ~guard:`Data_flag ~name:"lred_guard_flag64" ~e_n:64 ~d_n:64 () in
+  let scheduled = hand_schedule case in
   Hashtbl.set scheduled_by_name ~key:case.name ~data:scheduled;
-  p "lred_guard_flag64: a guard reading a lane-dependent local leaves the site serial"
+  p "lred_guard_flag64: a guard reading a non-uniform local leaves the site serial"
     (match sites scheduled with [ site ] -> not site.LL.lar_cross_simdgroup | _ -> false);
   (* gh-ocannl-1238: this path's counterexample is a decline, not a refusal -- the serial loop in
      every lane inserts no barrier, so the validator's notion lists none and admits the kernel. *)
@@ -597,12 +643,10 @@ let () =
       p label (String.is_substring (Generated.read case.name) ~substring:(" " ^ ident ^ " = 0;")));
   (* Copies sharing one reduction symbol (staging#1028 review round 2): unrolling [s] keeps [e] in
      every copy; the first copy's guard [0 < 1 || flag] simplifies away, the others keep the
-     lane-dependent flag. The renderer meets each copy by its symbol, so admitting the safe copy
-     would admit its unsafe siblings: every copy renders serially. Compiled only. *)
-  let case = dk_nest ~guard:`First_or_flag ~name:"lred_guard_unrolled64" ~e_n:64 ~d_n:64 () in
-  let scheduled =
-    hand_schedule ~extra_lanes:(Option.to_list case.flag_lane) ~unroll_queries:true case
-  in
+     data-dependent flag. The renderer meets each copy by its symbol, so admitting the safe copy
+     would admit its unsafe siblings: every copy renders serially. *)
+  let case = dk_nest ~guard:`First_or_data_flag ~name:"lred_guard_unrolled64" ~e_n:64 ~d_n:64 () in
+  let scheduled = hand_schedule ~unroll_queries:true case in
   Hashtbl.set scheduled_by_name ~key:case.name ~data:scheduled;
   (* The scenario itself: a copy of [e] under no guard at all beside copies under one. *)
   let rec e_copies ~guarded (llc : LL.t) =
@@ -728,12 +772,24 @@ let () =
   let claim = "lred_guard_uniform32: the emitted kernel spells the all-reduce" in
   if gpu then Generated.assert_emits ~routine:case.name ~contains:all_reduce_marker claim
   else skipped ~backend:backend_name claim;
-  (* [flag := a < 16] over the 32 lanes: lanes 16.. skip the reduction, and a butterfly there would
-     read their registers as inactive lanes. *)
-  let case =
-    dk_nest ~guard:`Lane_flag ~flag_below:16 ~name:"lred_guard_flag32" ~e_n:32 ~d_n:32 ()
+  (* gh-ocannl-1463: the divergent-flag fixture writing an outer local in a [Workgroup] loop is
+     refused by [parallel_violation] under [not fork_join] (and on GPU compile). *)
+  let div32 =
+    dk_nest ~guard:`Lane_flag ~flag_below:16 ~name:"lred_guard_lane_div32" ~e_n:32 ~d_n:32 ()
   in
-  let scheduled = hand_schedule ~extra_lanes:(Option.to_list case.flag_lane) case in
+  let div32_scheduled = hand_schedule ~extra_lanes:(Option.to_list div32.flag_lane) div32 in
+  p "lred_guard_lane_div32: writing an outer flag local inside a Workgroup loop is refused"
+    (match
+       LL.parallel_violation ~warp_size:32 ~reassociable ~fork_join:false
+         div32_scheduled.LL.optimize_ctx.LL.placements div32_scheduled.LL.llc
+     with
+    | Some (LL.Outer_local_write_in_hardware_loop { loop; axis = LL.Workgroup; _ }) ->
+        Option.equal Ir.Indexing.equal_symbol div32.flag_lane (Some loop)
+    | _ -> false);
+  (* Data-read [Get_local flag] initialized outside the workgroup loop: [uniform_scalar] declines
+     the butterfly and the emitted kernel runs the serial loop with exact CPU/GPU parity. *)
+  let case = dk_nest ~guard:`Data_flag ~name:"lred_guard_flag32" ~e_n:32 ~d_n:32 () in
+  let scheduled = hand_schedule case in
   p "lred_guard_flag32: the reduction is a lane all-reduce site"
     (match sites scheduled with
     | [ site ] -> Ir.Indexing.equal_symbol site.LL.lar_index case.e_sym
@@ -745,17 +801,13 @@ let () =
     (LL.inserted_collectives ~reassociable ~warp_size:32 scheduled.LL.llc);
   p "lred_guard_flag32: the validator admits the serial fallback at 32-lane shuffles"
     (validator_admits_at_32 scheduled);
-  (* The program's meaning follows the lanes' binding: on a GPU lane [d] is the thread whose flag
-     lane [a] set, so lanes below 16 sum the whole reduction and the rest none; where the lanes
-     iterate (cc) the flag holds its last iteration's value, false, and no lane sums. *)
-  let lane_sums d = if gpu && d < 16 then List.range 0 32 else [] in
-  let expected = case.k_with lane_sums in
-  p_exists "lred_guard_flag32: the operands tell the lanes that sum from the lanes that do not"
-    (List.zip_exn (Array.to_list expected) (Array.to_list (case.k_with (fun _ -> List.range 0 32))))
+  let unguarded = dk_nest ~name:"lred_guard_flag32_ref" ~e_n:32 ~d_n:32 () in
+  p_exists "lred_guard_flag32: the data guard skips some queries, changing the reference values"
+    (List.zip_exn (Array.to_list case.expected) (Array.to_list unguarded.expected))
     ~f:(fun (a, b) -> not (Float.equal a b));
   let got = List.hd_exn (L.execute ~name:case.name scheduled ~seed:case.seed ~read:[ case.k_tn ]) in
-  p_all2 "lred_guard_flag32: every cell of K holds the per-lane reference's exact value" got
-    expected ~f:Float.equal;
+  p_all2 "lred_guard_flag32: every cell of K holds the serial reference's exact value" got
+    case.expected ~f:Float.equal;
   let omits = "lred_guard_flag32: the emitted kernel does not spell the all-reduce" in
   let loops = "lred_guard_flag32: the emitted kernel loops the reduction in every lane" in
   let leg = Verdict.leg ~when_:gpu ~on:backend_name () in

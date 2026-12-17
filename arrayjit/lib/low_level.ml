@@ -4177,6 +4177,28 @@ let affine_relations (llc : t) : Tn.t Affine.access list * Tn.t Affine.statement
   code ~loops:Affine.Loop_chain.empty ~path:[] ~guarded:false llc;
   (List.rev !acc, List.rev !effs)
 
+type local_binders = Indexing.Symbol.t Hash_set.t Hashtbl.M(Scope_id).t
+
+let local_binders_of_effects (effects : Tn.t Affine.statement_effect list) : local_binders =
+  let tbl = Hashtbl.create (module Scope_id) in
+  List.iter effects ~f:(fun (e : _ Affine.statement_effect) ->
+      match e.Affine.e_kind with
+      | Affine.Local_declare { local_tn; local_id } ->
+          let id = { tn = local_tn; scope_id = local_id } in
+          let syms =
+            Hashtbl.find_or_add tbl id ~default:(fun () -> Hash_set.create (module Indexing.Symbol))
+          in
+          List.iter (Affine.Loop_chain.to_alist e.Affine.e_loops) ~f:(fun (sym, _) ->
+              Hash_set.add syms sym)
+      | Affine.Local_write _ | Affine.Local_read _ | Affine.Scope_body | Affine.Merge_read _
+      | Affine.Barrier | Affine.Staged | Affine.Mma ->
+          ());
+  tbl
+
+let local_bound_in_loop (binders : local_binders) ~(loop_index : Indexing.symbol) (id : scope_id) :
+    bool =
+  match Hashtbl.find binders id with Some syms -> Hash_set.mem syms loop_index | None -> false
+
 let affine_accesses (llc : t) : Tn.t Affine.access list = fst (affine_relations llc)
 
 (* Whether the computation stored for [self] would replay a merge-buffer read when inlined: a
@@ -10948,7 +10970,7 @@ let has_accumulating_cell (llc : t) : bool =
    thread-private. The whole kernel is walked, so every loop symbol a store can mention is in scope.
    Returns the first offending store's node and cell with the reason. *)
 type thread_storage = [ `Device | `Shared | `Thread ]
-type thread_slot = [ `Grid | `Workgroup ] * int
+type thread_slot = [ `Grid | `Workgroup ] * int [@@deriving sexp_of, equal]
 
 let unseparated_thread_write ~(active : thread_slot list)
     ~(thread : Indexing.symbol -> thread_slot option) ~(deferred : Indexing.symbol -> bool)
@@ -11461,6 +11483,20 @@ let warp_reduce_cell_statement ~index (stmts : t list) : Tn.t option =
       | Some (_, _, `Scope _, _, _) | None -> None)
   | _ -> None
 
+(* The ONE recognizer for a licensed reassociable lane all-reduce into a scope local
+   (gh-ocannl-1124, gh-ocannl-1463), shared by [workgroup_reduce_sites], [check_parallel], and
+   [serialize_workgroup_barriers]. *)
+let lane_all_reduce_local_stmts ~(reassociable : Tn.t -> bool) (stmts : t list) : scope_id option =
+  match stmts with
+  | [ Set_local (id, llsc) ]
+    when reassociable id.tn && Option.is_some (accum_local_update_parts ~id llsc) ->
+      Some id
+  | _ -> None
+
+let lane_all_reduce_local ~(reassociable : Tn.t -> bool) ~index ~extent (body : t) : scope_id option
+    =
+  lane_all_reduce_local_stmts ~reassociable (strip_launch_guard ~index ~extent body)
+
 let workgroup_reduce_sites ~(reassociable : Tn.t -> bool) (llc : t) : workgroup_reduce_site list =
   let axes = hardware_axes llc in
   (* [lane]: the symbols that can differ across a workgroup; [warp_lane]: across one warp's lanes (a
@@ -11509,15 +11545,18 @@ let workgroup_reduce_sites ~(reassociable : Tn.t -> bool) (llc : t) : workgroup_
             }
             :: !sites
         in
+        let lane_local =
+          match axis with
+          | Workgroup_reduce -> lane_all_reduce_local_stmts ~reassociable stmts
+          | _ -> None
+        in
         let cell =
           match axis with Workgroup_reduce -> warp_reduce_cell_statement ~index stmts | _ -> None
         in
-        match (axis, stmts, cell) with
-        | Workgroup_reduce, [ Set_local (id, llsc) ], _
-          when reassociable id.tn && Option.is_some (accum_local_update_parts ~id llsc) ->
-            site (Wr_scope_local id)
-        | Workgroup_reduce, _, Some tn -> site (Wr_cell tn)
-        | _ ->
+        match (lane_local, cell) with
+        | Some id, _ -> site (Wr_scope_local id)
+        | None, Some tn -> site (Wr_cell tn)
+        | None, None ->
             let lanes_diverge =
               Option.equal Poly.equal (hardware_kind_of_axis axis) (Some `Workgroup)
             in
@@ -11679,30 +11718,141 @@ let warp_reduce_cell_sites ~(reassociable : Tn.t -> bool) (llc : t) : warp_reduc
           Some { wrc_index = site.wr_index; wrc_extent = site.wr_extent; wrc_cell }
       | Wr_scope_local _ -> None)
 
+type parallel_violation =
+  | Nonzero_start of { index : Indexing.symbol; from_ : int }
+  | Too_many_workgroup_slots of { index : Indexing.symbol; slot : int }
+  | Annotated_loop_in_local_scope
+  | Barrier_workgroup_extent_mismatch of { slot : int; extent : int; max_extent : int }
+  | Barrier_under_guard
+  | Non_uniform_inserted_collective of {
+      index : Indexing.symbol;
+      form : inserted_collective_form;
+      extent : int;
+      warp_size : int;
+    }
+  | Outer_local_write_in_hardware_loop of {
+      loop : Indexing.symbol;
+      axis : axis_type;
+      local : scope_id;
+    }
+  | Uncovered_materialized_write of {
+      tn : Tn.t;
+      missing : thread_slot list;
+      is_host_constant : bool;
+    }
+  | Zero_out_in_parallel of { tn : Tn.t }
+  | Tile_mma_lane_not_enclosing_workgroup of { lane : Indexing.symbol }
+  | Tile_mma_base_mentions_lane of { lane : Indexing.symbol }
+[@@deriving sexp_of, equal, variants]
+
+let parallel_violation_message = function
+  | Nonzero_start { index; from_ } ->
+      "annotated loop " ^ Indexing.symbol_ident index ^ " must start at 0, starts at "
+      ^ Int.to_string from_
+  | Too_many_workgroup_slots { index; slot } ->
+      "more than 3 " ^ hardware_kind_label `Workgroup ^ " axes in one kernel (loop "
+      ^ Indexing.symbol_ident index ^ " needs slot " ^ Int.to_string slot ^ ")"
+  | Annotated_loop_in_local_scope -> "hardware-annotated loop inside a Local_scope body"
+  | Barrier_workgroup_extent_mismatch { slot; extent; max_extent } ->
+      "kernel contains barriers but workgroup extents differ at slot " ^ Int.to_string slot
+      ^ " (a barrier under divergent control flow is UB): " ^ Int.to_string extent ^ " vs "
+      ^ Int.to_string max_extent
+  | Barrier_under_guard -> "barrier under an If guard is divergent"
+  | Non_uniform_inserted_collective { index; form; extent; warp_size } ->
+      let renders =
+        match form with
+        | Warp_reduce_partials -> "the multi-warp warp-shuffle reduction into a cell"
+        | Lane_all_reduce_partials -> "the cross-simdgroup lane all-reduce"
+        | Warp_reduce_shuffle -> "the single-warp warp-shuffle reduction into a cell"
+        | Lane_all_reduce_butterfly -> "the single-simdgroup lane butterfly"
+      in
+      Printf.sprintf "Workgroup_reduce loop %s renders as %s " (Indexing.symbol_ident index) renders
+      ^
+      if inserts_barrier form then
+        Printf.sprintf
+          "(extent %d past %d-lane warps), whose inserted workgroup barrier is under control flow \
+           that is not workgroup-uniform (an enclosing workgroup loop, or a guard reading a scope \
+           local, memory, or a workgroup symbol): lanes taking the other side would skip the \
+           barrier the rest wait at"
+          extent warp_size
+      else
+        Printf.sprintf
+          "(extent %d within one %d-lane warp), whose inserted warp shuffles are under control \
+           flow that is not uniform across a warp (a guard reading a scope local, memory, or a \
+           slot-0 workgroup symbol): lanes taking the other side would leave the rest shuffling \
+           with inactive lanes, undefined on every GPU backend"
+          extent warp_size
+  | Outer_local_write_in_hardware_loop { loop; axis; local } ->
+      Stdlib.Format.asprintf
+        "hardware-annotated loop %s (%s) writes scope local %a (scope %d) bound outside it: \
+         binding the loop to hardware threads breaks loop-carried and escaping scalar state \
+         (declare the local inside the loop, keep the loop Serial, or use a reassociable \
+         Workgroup_reduce lane all-reduce)"
+        (Indexing.symbol_ident loop)
+        (Sexp.to_string (sexp_of_axis_type axis))
+        Tn.Debug_name.pp (Tn.debug_name local.tn) local.scope_id
+  | Uncovered_materialized_write { tn; missing; is_host_constant } ->
+      let describe_pair (kind, slot) = hardware_kind_label kind ^ " slot " ^ Int.to_string slot in
+      Stdlib.Format.asprintf
+        "write to materialized node %a is not nested under annotated loops covering all active \
+         hardware dimensions (missing: %s): every hardware index of an uncovered dimension \
+         executes it, racing or repeating the update"
+        Tn.Debug_name.pp (Tn.debug_name tn)
+        (String.concat ~sep:", " (List.map missing ~f:describe_pair))
+      ^
+      (* gh-ocannl-633: a constant's in-kernel init normally moves to a link-time [Host_inits]
+         upload before this check ([hosted_constant_inits_to_link_time]); when a bail-out kept it
+         (e.g. a padded constant), name the actual culprit — the schedule is not at fault.
+         [Broadcast] host-init data preserves scalar shape inference, so the escape also reaches
+         one-element literals (gh-ocannl-641). *)
+      if is_host_constant then
+        ". The write is the in-kernel initialization of a constant that could not be moved to link \
+         time; for ndarray literals, --ocannl_limit_constant_fill_size=0 forces host-side \
+         initialization"
+      else ""
+  | Zero_out_in_parallel { tn } ->
+      Stdlib.Format.asprintf
+        "Zero_out of materialized node %a in a multi-threaded kernel: whole-node zeroing is not \
+         distributed across hardware threads; zero via per-element writes under the annotated \
+         loops instead (Schedule.Expand_zero expands the init into a loop nest the same geometry \
+         ops can annotate)"
+        Tn.Debug_name.pp (Tn.debug_name tn)
+  | Tile_mma_lane_not_enclosing_workgroup { lane } ->
+      "Tile_mma lane " ^ Indexing.symbol_ident lane
+      ^ " must be bound by an enclosing Workgroup-typed loop"
+  | Tile_mma_base_mentions_lane { lane } ->
+      "Tile_mma base indices must not mention the lane axis " ^ Indexing.symbol_ident lane
+      ^ " (the tile is jointly owned)"
+
+(* Fast path for the outer-local check in {!check_parallel}: only a kernel holding at least one
+   [Set_local] can write a scope local bound outside a hardware loop ([Scan_loop]'s implicit writes
+   always target its own carried [prev] local). *)
+let rec has_set_local (llc : t) =
+  match llc with
+  | Set_local _ -> true
+  | _ -> exists_stmt_children ~stmt:has_set_local ~scalar:scalar_has_set_local llc
+
+and scalar_has_set_local (sc : scalar_t) =
+  exists_scalar_children ~stmt:has_set_local ~scalar:scalar_has_set_local sc
+
 (* The walk of {!parallel_violation}. It raises [Parallel_violation] for a program the
    hardware-annotation rules refuse, and for nothing else, so that a failure beneath it -- a Base
    [_exn] in an analysis it calls, the internal-invariant [invalid_arg] below -- propagates as the
    bug it is instead of reading as a refused schedule. *)
-exception Parallel_violation of string
+exception Parallel_violation of parallel_violation
 
 let check_parallel ~warp_size ~reassociable ~fork_join plc (llc : t) : unit =
-  let violation msg = raise (Parallel_violation msg) in
+  let violation v = raise (Parallel_violation v) in
   let axes = hardware_axes llc in
   if not (List.is_empty axes) then (
     List.iter axes ~f:(fun a ->
-        if a.ha_from_ <> 0 then
-          violation
-            ("annotated loop " ^ Indexing.symbol_ident a.ha_index ^ " must start at 0, starts at "
-           ^ Int.to_string a.ha_from_);
+        if a.ha_from_ <> 0 then violation (Nonzero_start { index = a.ha_index; from_ = a.ha_from_ });
         (* Grid slots [>= 2] fold onto the hardware [.z] dimension (see the hardware-axis section
            comment), so any number of grid axes is renderable; workgroup slots stay capped at the
            three threadgroup dimensions. *)
         if a.ha_slot > 2 && Poly.equal a.ha_kind `Workgroup then
-          violation
-            ("more than 3 " ^ hardware_kind_label a.ha_kind ^ " axes in one kernel (loop "
-           ^ Indexing.symbol_ident a.ha_index ^ " needs slot " ^ Int.to_string a.ha_slot ^ ")"));
-    if scalar_scopes_have_annotated llc then
-      violation "hardware-annotated loop inside a Local_scope body";
+          violation (Too_many_workgroup_slots { index = a.ha_index; slot = a.ha_slot }));
+    if scalar_scopes_have_annotated llc then violation Annotated_loop_in_local_scope;
     if contains_barrier llc then (
       List.iter axes ~f:(fun a ->
           match a.ha_kind with
@@ -11710,14 +11860,13 @@ let check_parallel ~warp_size ~reassociable ~fork_join plc (llc : t) : unit =
               let m = slot_max_extent axes `Workgroup a.ha_slot in
               if a.ha_extent <> m then
                 violation
-                  ("kernel contains barriers but workgroup extents differ at slot "
-                 ^ Int.to_string a.ha_slot ^ " (a barrier under divergent control flow is UB): "
-                 ^ Int.to_string a.ha_extent ^ " vs " ^ Int.to_string m)
+                  (Barrier_workgroup_extent_mismatch
+                     { slot = a.ha_slot; extent = a.ha_extent; max_extent = m })
           | `Grid -> ());
       fold_statement_positions ~init:() llc ~statement:(fun _ () stmt ->
           match stmt with
           | If { body; _ } ->
-              if contains_barrier body then violation "barrier under an If guard is divergent";
+              if contains_barrier body then violation Barrier_under_guard;
               Access_fold.Prune ()
           | _ -> Access_fold.Continue ()));
     (* gh-ocannl-1238 / gh-ocannl-1334: the guarded-barrier rule for the lane collectives the IR
@@ -11732,32 +11881,9 @@ let check_parallel ~warp_size ~reassociable ~fork_join plc (llc : t) : unit =
        under a guarded sibling workgroup loop. *)
     List.iter (inserted_collectives ~reassociable ~warp_size llc) ~f:(fun ic ->
         if not ic.ic_uniform then
-          let renders =
-            match ic.ic_form with
-            | Warp_reduce_partials -> "the multi-warp warp-shuffle reduction into a cell"
-            | Lane_all_reduce_partials -> "the cross-simdgroup lane all-reduce"
-            | Warp_reduce_shuffle -> "the single-warp warp-shuffle reduction into a cell"
-            | Lane_all_reduce_butterfly -> "the single-simdgroup lane butterfly"
-          in
           violation
-            (Printf.sprintf "Workgroup_reduce loop %s renders as %s "
-               (Indexing.symbol_ident ic.ic_index)
-               renders
-            ^
-            if inserts_barrier ic.ic_form then
-              Printf.sprintf
-                "(extent %d past %d-lane warps), whose inserted workgroup barrier is under control \
-                 flow that is not workgroup-uniform (an enclosing workgroup loop, or a guard \
-                 reading a scope local, memory, or a workgroup symbol): lanes taking the other \
-                 side would skip the barrier the rest wait at"
-                ic.ic_extent warp_size
-            else
-              Printf.sprintf
-                "(extent %d within one %d-lane warp), whose inserted warp shuffles are under \
-                 control flow that is not uniform across a warp (a guard reading a scope local, \
-                 memory, or a slot-0 workgroup symbol): lanes taking the other side would leave \
-                 the rest shuffling with inactive lanes, undefined on every GPU backend"
-                ic.ic_extent warp_size));
+            (Non_uniform_inserted_collective
+               { index = ic.ic_index; form = ic.ic_form; extent = ic.ic_extent; warp_size }));
     (* Launch dimensions are global to the kernel, so a materialized write must be nested under
        annotated loops covering EVERY active (non-unit) hardware dimension -- a statement covering
        only some of them executes once per hardware index of each uncovered dimension, racing or
@@ -11770,8 +11896,72 @@ let check_parallel ~warp_size ~reassociable ~fork_join plc (llc : t) : unit =
           if slot_max_extent axes a.ha_kind a.ha_slot > 1 then Some (a.ha_kind, a.ha_slot) else None)
       |> List.dedup_and_sort ~compare:Poly.compare
     in
+    (* gh-ocannl-1463: under hardware-thread execution ([not fork_join]), an active
+       ([slot_max_extent > 1]), live ([to_ >= from_]) hardware loop writing a scope local bound
+       outside it breaks loop-carried and escaping scalar state — except for a [Workgroup_reduce]
+       loop recognized by the shared lane all-reduce predicate ({!lane_all_reduce_local}). Extract
+       [affine_relations] at most once for the kernel, and only when the kernel contains a
+       [Set_local]. Under [fork_join], cc keeps its serial [Grid_scope_local_escapes] fallback and
+       serial nested-Grid / Workgroup loops. *)
+    if (not fork_join) && (not (List.is_empty active)) && has_set_local llc then (
+      let unlicensed_axis : axis_type Hashtbl.M(Scope_id).t Hashtbl.M(Indexing.Symbol).t =
+        Hashtbl.create (module Indexing.Symbol)
+      in
+      let record_unlicensed ~loop_sym ~axis ~licensed_id body =
+        let per_loop () =
+          Hashtbl.find_or_add unlicensed_axis loop_sym ~default:(fun () ->
+              Hashtbl.create (module Scope_id))
+        in
+        let rec scan_stmt () stmt =
+          (match stmt with
+          | Set_local (id, _) when not (Option.equal Scope_id.equal licensed_id (Some id)) ->
+              ignore (Hashtbl.add (per_loop ()) ~key:id ~data:axis)
+          | _ -> ());
+          fold_stmt_children ~stmt:scan_stmt ~scalar:scan_scalar ~init:() stmt
+        and scan_scalar () sc =
+          fold_scalar_children ~stmt:scan_stmt ~scalar:scan_scalar ~init:() sc
+        in
+        scan_stmt () body
+      in
+      let rec scan_loops () stmt =
+        (match stmt with
+        | For_loop { index; from_; to_; axis; body; _ } when to_ >= from_ -> (
+            match hardware_kind_of_axis axis with
+            | Some kind ->
+                let slot = hardware_depth kind body in
+                if List.mem active (kind, slot) ~equal:pair_equal then
+                  let licensed_id =
+                    match axis with
+                    | Workgroup_reduce ->
+                        lane_all_reduce_local ~reassociable ~index ~extent:(to_ - from_ + 1) body
+                    | Grid | Workgroup | Serial | Unrolled | Vectorized -> None
+                  in
+                  record_unlicensed ~loop_sym:index ~axis ~licensed_id body
+            | None -> ())
+        | _ -> ());
+        fold_stmt_children ~stmt:scan_loops ~scalar:(fun () _ -> ()) ~init:() stmt
+      in
+      scan_loops () llc;
+      if not (Hashtbl.is_empty unlicensed_axis) then
+        let _, effects = affine_relations llc in
+        let binders = local_binders_of_effects effects in
+        List.iter effects ~f:(fun (e : _ Affine.statement_effect) ->
+            match e.Affine.e_kind with
+            | Affine.Local_write { local_tn; local_id } ->
+                let id = { tn = local_tn; scope_id = local_id } in
+                List.iter (Affine.Loop_chain.to_alist e.Affine.e_loops) ~f:(fun (sym, _) ->
+                    match Hashtbl.find unlicensed_axis sym with
+                    | Some by_id -> (
+                        match Hashtbl.find by_id id with
+                        | Some axis when not (local_bound_in_loop binders ~loop_index:sym id) ->
+                            violation
+                              (Outer_local_write_in_hardware_loop { loop = sym; axis; local = id })
+                        | _ -> ())
+                    | None -> ())
+            | Affine.Local_declare _ | Affine.Local_read _ | Affine.Scope_body | Affine.Merge_read _
+            | Affine.Barrier | Affine.Staged | Affine.Mma ->
+                ()));
     let slot_of_index = List.map axes ~f:(fun a -> (a.ha_index, (a.ha_kind, a.ha_slot))) in
-    let describe_pair (kind, slot) = hardware_kind_label kind ^ " slot " ^ Int.to_string slot in
     let check_covered_write ~covered tn =
       let missing = List.filter active ~f:(fun p -> not (List.mem covered p ~equal:pair_equal)) in
       if
@@ -11779,23 +11969,8 @@ let check_parallel ~warp_size ~reassociable ~fork_join plc (llc : t) : unit =
         && Tn.Placements.is_materialized_force plc tn (Site "160:parallel-validation")
       then
         violation
-          (Stdlib.Format.asprintf
-             "write to materialized node %a is not nested under annotated loops covering all \
-              active hardware dimensions (missing: %s): every hardware index of an uncovered \
-              dimension executes it, racing or repeating the update"
-             Tn.Debug_name.pp (Tn.debug_name tn)
-             (String.concat ~sep:", " (List.map missing ~f:describe_pair))
-          ^
-          (* gh-ocannl-633: a constant's in-kernel init normally moves to a link-time [Host_inits]
-             upload before this check ([hosted_constant_inits_to_link_time]); when a bail-out kept
-             it (e.g. a padded constant), name the actual culprit — the schedule is not at fault.
-             [Broadcast] host-init data preserves scalar shape inference, so the escape also reaches
-             one-element literals (gh-ocannl-641). *)
-          if Tn.known_host_constant tn then
-            ". The write is the in-kernel initialization of a constant that could not be moved to \
-             link time; for ndarray literals, --ocannl_limit_constant_fill_size=0 forces host-side \
-             initialization"
-          else "")
+          (Uncovered_materialized_write
+             { tn; missing; is_host_constant = Tn.known_host_constant tn })
     in
     (* [fork_join] (gh-ocannl-1458, gh-ocannl-1843): the C backends launch nothing. They run each
        pool-parallel [Grid] loop as one synchronous dispatch joined before the next statement, and
@@ -11843,14 +12018,7 @@ let check_parallel ~warp_size ~reassociable ~fork_join plc (llc : t) : unit =
                 (in_grid || gpu_coverage_rule)
                 && (not (List.is_empty active))
                 && Tn.Placements.is_materialized_force plc tn (Site "160:parallel-validation")
-              then
-                violation
-                  (Stdlib.Format.asprintf
-                     "Zero_out of materialized node %a in a multi-threaded kernel: whole-node \
-                      zeroing is not distributed across hardware threads; zero via per-element \
-                      writes under the annotated loops instead (Schedule.Expand_zero expands the \
-                      init into a loop nest the same geometry ops can annotate)"
-                     Tn.Debug_name.pp (Tn.debug_name tn));
+              then violation (Zero_out_in_parallel { tn });
               Access_fold.Continue ()
           | Indexed_write (tn, _) | Dynamic_write tn ->
               if gpu_coverage_rule then check_covered_write ~covered:(covered_for ctx.loops) tn;
@@ -11867,19 +12035,14 @@ let check_parallel ~warp_size ~reassociable ~fork_join plc (llc : t) : unit =
                     when List.exists ctx.loops ~f:(fun (b : Access_fold.binder) ->
                              Indexing.equal_symbol b.index lane) ->
                       ()
-                  | _ ->
-                      violation
-                        ("Tile_mma lane " ^ Indexing.symbol_ident lane
-                       ^ " must be bound by an enclosing Workgroup-typed loop"));
+                  | _ -> violation (Tile_mma_lane_not_enclosing_workgroup { lane }));
                   (* The tile is jointly owned by the simdgroup: per-lane element ownership is
                      architecture-opaque, so no base index may mention the lane. *)
                   Array.iter
                     (Array.concat [ d_idcs; a_idcs; b_idcs ])
                     ~f:(fun idx ->
                       if axis_index_mentions_symbol lane idx then
-                        violation
-                          ("Tile_mma base indices must not mention the lane axis "
-                         ^ Indexing.symbol_ident lane ^ " (the tile is jointly owned)"));
+                        violation (Tile_mma_base_mentions_lane { lane }));
                   (* The tile store covers the lane slot by decree (the statement is nested under
                      the lane loop, adding its slot to [covered]); under hardware-thread mode the
                      other active slots follow the ordinary rule, and under [fork_join] none is
@@ -11899,24 +12062,24 @@ let check_parallel ~warp_size ~reassociable ~fork_join plc (llc : t) : unit =
     check_writes ())
 
 let parallel_violation ?(warp_size = 0) ?(reassociable = fun _ -> false) ?(fork_join = false) plc
-    (llc : t) : string option =
+    (llc : t) : parallel_violation option =
   match check_parallel ~warp_size ~reassociable ~fork_join plc llc with
   | () -> None
-  | exception Parallel_violation msg -> Some msg
+  | exception Parallel_violation v -> Some v
 
 let validate_parallel ?warp_size ?reassociable ?fork_join plc (llc : t) : unit =
-  Option.iter (parallel_violation ?warp_size ?reassociable ?fork_join plc llc) ~f:(fun msg ->
-      invalid_arg ("Low_level.validate_parallel: " ^ msg))
+  Option.iter (parallel_violation ?warp_size ?reassociable ?fork_join plc llc) ~f:(fun v ->
+      invalid_arg ("Low_level.validate_parallel: " ^ parallel_violation_message v))
 
 let validate_parallel_classified ~warp_size ~reassociable ~fork_join plc llc =
-  Option.iter (parallel_violation ~warp_size ~reassociable ~fork_join plc llc) ~f:(fun msg ->
+  Option.iter (parallel_violation ~warp_size ~reassociable ~fork_join plc llc) ~f:(fun v ->
       raise
         (Schedule_outcome.Cause_at
            ( Schedule_outcome.Backend_codegen,
              Schedule_outcome.Illegal_schedule
                {
                  check = "Low_level.validate_parallel";
-                 detail = "Low_level.validate_parallel: " ^ msg;
+                 detail = "Low_level.validate_parallel: " ^ parallel_violation_message v;
                } )))
 
 (* Whether [body] contains an effect whose buffer accesses or ordering are deliberately opaque to
@@ -16845,12 +17008,11 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
      coordinate. *)
   let classify_workgroup_reduce ~index ~extent body =
     let stmts = strip_launch_guard ~index ~extent body in
-    match stmts with
-    | [ Set_local (id, llsc) ]
-      when reassociable id.tn && Option.is_some (accum_local_update_parts ~id llsc) ->
-        `Lane_all_reduce
-    | _ when Option.is_some (warp_reduce_cell_statement ~index stmts) -> `Cell_collective
-    | _ -> `Ordinary
+    match lane_all_reduce_local_stmts ~reassociable stmts with
+    | Some _ -> `Lane_all_reduce
+    | None ->
+        if Option.is_some (warp_reduce_cell_statement ~index stmts) then `Cell_collective
+        else `Ordinary
   in
   (* Step 2: allocate canonical slot symbols for every active [Grid] and [Workgroup] slot. *)
   let axes = hardware_axes llc in

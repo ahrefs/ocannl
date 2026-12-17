@@ -175,6 +175,18 @@ let () =
     (Option.is_none
        (privatize_refusal ~static_indices:[ s_ok ] ~name:"itb_iter_ok" ~target:out_ok ~over:d_ok
           ok_entry));
+  (* gh-ocannl-2662: [schedule_legality] forwards [~static_indices] to [start_application] so
+     [Privatize] bounds match [apply_classified]. *)
+  let ok_opt = optimize_pure ~static_indices:[ s_ok ] ~name:"itb_iter_ok_legality" ok_entry in
+  let ok_priv = [ Sched.Privatize { target = out_ok; over = d_ok; acc_prec = single } ] in
+  p "Point 1c (gh-ocannl-2662): schedule_legality with static_indices matches apply_classified"
+    (match Sched.schedule_legality ~static_indices:[ s_ok ] ok_opt ok_priv with
+    | [ (_, Sched.Op_unknown _) ] -> true
+    | _ -> false);
+  p "Point 1c (gh-ocannl-2662): schedule_legality without static_indices refuses the same Privatize"
+    (match Sched.schedule_legality ok_opt ok_priv with
+    | [ (_, Sched.Op_illegal msg) ] -> String.is_substring msg ~substring:"apply failed:"
+    | _ -> false);
   (* 1d-1f. simplify_llc keeps Ops.And for unbounded/out-of-range Iterator, promotes bounded one. *)
   let s_ovf = Idx.make_static_symbol ~static_range:2147483649 (sym ()) in
   let cond_of s =

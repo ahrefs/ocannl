@@ -36,6 +36,11 @@ inner scope local keeps the pragma fallback where the backend has one: true
 outer scope local leaves a Workgroup retype unproven: true
 inner scope local keeps a Workgroup retype proven: true
 inner scope local: the Workgroup retype matches the materialized serial loop: true
+inner scope local: Workgroup retype binds the loop to a hardware register: true
+outer scope local (Workgroup retype): parallel_violation ~fork_join:false returns Outer_local_write_in_hardware_loop: true
+outer scope local (Workgroup retype): refused on GPU or falls back to exact serial values on CPU: true
+outer scope local (Grid retype): parallel_violation ~fork_join:false returns Outer_local_write_in_hardware_loop: true
+outer scope local (Grid retype): refused on GPU or falls back to exact serial values on CPU: true
 a loop over a scan is proven independent: true
 a loop over a scan keeps a Workgroup retype proven: true
 a loop over a Local_scope is proven independent: true

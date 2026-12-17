@@ -555,11 +555,59 @@ let () =
               ]);
        ]
    in
-   let got =
-     exec_handbuilt ~name:"s678_wr_ord_local" ~shared:[ tile ] ~inputs:[ (x, x_vals) ] ~out llc
+   (* gh-ocannl-1463: writing an ordinary (non-reassociable) outer scope local inside a
+      [Workgroup_reduce] loop is refused under hardware-thread / serialized-staging validation ([not
+      fork_join]). *)
+   let opt_bad =
+     let ri = L.sym () in
+     let raw = L.loop_n ri n (L.set_at out (L.iter ri) (L.c 0.)) in
+     let o = L.optimize_scoped ~materialized:[ x; out ] ~name:"s678_wr_ord_local_bad" ~raw llc in
+     { o with LL.workgroup_shared = Set.singleton (module Tn) tile }
    in
-   p_all2 "ordinary Set_local in Workgroup_reduce keeps per-lane binding across barrier" got x_vals
-     ~f:Float.equal);
+   p "ordinary outer Set_local in Workgroup_reduce is refused by parallel_violation"
+     (Option.equal LL.equal_parallel_violation
+        (LL.parallel_violation ~reassociable:Ir.Online_softmax.reassociable_local ~fork_join:false
+           opt_bad.LL.optimize_ctx.LL.placements opt_bad.LL.llc)
+        (Some
+           (LL.Outer_local_write_in_hardware_loop
+              { loop = w1; axis = LL.Workgroup_reduce; local = loc_id })));
+   p "ordinary outer Set_local in Workgroup_reduce is refused as Illegal_schedule at compile"
+     (match
+        L.link_outcome ~name:"s678_wr_ord_local_bad" ~provenance:Ir.Schedule_outcome.User_schedule
+          opt_bad
+      with
+     | Error
+         (Ir.Schedule_outcome.Classified
+            {
+              phase = Ir.Schedule_outcome.Backend_codegen;
+              cause =
+                Ir.Schedule_outcome.Illegal_schedule
+                  { check = "Low_level.validate_parallel"; detail };
+              _;
+            }) ->
+         String.is_substring detail ~substring:"bound outside it"
+     | _ -> false);
+   (* Valid ordinary [Workgroup_reduce] (non-collective, writing a shared tile across a barrier):
+      exercises the [`Ordinary] arm of [serialize_workgroup_barriers] without outer local writes. *)
+   let tile_ord = make_shared ~dims:[| n |] "wr_ord_tile2" in
+   let w1b = L.sym () and w2b = L.sym () in
+   let llc_ord =
+     LL.unflat_lines
+       [
+         L.loop_n ~axis:LL.Workgroup_reduce w1b n
+           (L.set_at tile_ord (L.iter w1b) (L.get x [| L.iter w1b |]));
+         LL.Workgroup_barrier;
+         L.loop_n ~axis:LL.Workgroup w2b n
+           (L.set_at out (L.iter w2b) (L.get tile_ord [| L.iter w2b |]));
+       ]
+   in
+   let got =
+     exec_handbuilt ~name:"s678_wr_ord_tile" ~shared:[ tile_ord ]
+       ~inputs:[ (x, x_vals) ]
+       ~out llc_ord
+   in
+   p_all2 "ordinary Workgroup_reduce storing shared tile keeps per-lane binding across barrier" got
+     x_vals ~f:Float.equal);
 
   (* === 8. Cell-target Workgroup_reduce completes before lane-0 consumer without extra barrier
      === *)

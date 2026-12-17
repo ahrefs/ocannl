@@ -177,7 +177,9 @@ files.
   Provenance, not shape, admits it (`Online_softmax.reassociable_local`, in the schedule and the
   renderer alike): the all-reduce reassociates, and the license is `online_softmax_backward`'s,
   an approximate-tier gate. A same-shaped ordinary local keeps its plain plan and, hand-retyped
-  `Workgroup_reduce`, the hardware binding a staged reduction relies on. An
+  `Workgroup_reduce`, is refused by `Low_level.parallel_violation` under `not fork_join`
+  (`Outer_local_write_in_hardware_loop`, gh-ocannl-1463) rather than falling through to a
+  per-lane binding that leaves each lane only its own term. An
   inlined reduction inside an expression (a `Local_scope` whose body loops) stays refused in every
   mode. `cooperative` retypes a reduction whose extent is the lane's unsplit workgroup
   `Workgroup_reduce` — the lane's own `.x` slot, no lane axis nested inside the output lanes — and
@@ -1423,8 +1425,13 @@ files.
   SIMD pragma cannot hold. Before the move only the pragma saw these effects, so `op_legality`
   answered `Op_legal` for a `Workgroup` retype of a loop accumulating into an outer
   `Declare_local`. A rendered hardware binding of such a loop is still accepted downstream
-  (`apply` does not consult the oracle): gh-ocannl-1463. `cpu_vectorized` pins the verdicts on
-  fixtures whose carried values it executes.
+  (`apply` does not consult the oracle): gh-ocannl-1463. `Low_level.parallel_violation` now
+  returns a typed 11-constructor variant (`parallel_violation_message` renders it in one place)
+  and refuses active (`slot_max_extent > 1`), live hardware loops writing outer scope locals under
+  `not fork_join` (`Outer_local_write_in_hardware_loop`, exempting only licensed `reassociable`
+  `Workgroup_reduce` lane all-reduces through the shared recognizer); `docs/design/gh-ocannl-1463.md`
+  records the full backend-parameterised legality and evidence-type plan. `cpu_vectorized` pins the
+  verdicts on fixtures whose carried values it executes.
 - Autotune fault injection keyed by ATTEMPT INDEX (`Autotune.on_candidate_attempt`) is
   backend-dependent and silently vacuous: how many attempts precede an arm's first *timed* candidate
   varies. On Metal a small matmul's materialize-all arm has a baseline binding no hardware dimension
