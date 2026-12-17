@@ -14,7 +14,10 @@
 # DUNE_BUILD_DIR the builds must not follow: exit 0, no diff, the renderings counted. Leg 4 refuses
 # what is no verdict, exit 2: a scope with no preprocessed file and a revision whose ppx does not
 # build. Leg 5 keeps the trees and the diff under --out. Leg 6 is the usage errors. Every leg checks the planted repository is left as it was -- HEAD, status and
-# worktree list -- and the subject's scratch directory removed, refusals included.
+# worktree list -- and the subject's scratch directory removed, refusals included. Leg 7 checks
+# --expect-source-changes: exits 0 iff EXPANSION, ADDED and REMOVED are 0 and every SOURCE file's
+# own input changed in `git diff BASE HEAD` (rejecting EXPANSION, ADDED, REMOVED, and copied
+# sources whose own path did not change).
 #
 # It needs git, dune and ocamlc, and ppxlib installed for dune (the toolchain CI job has it);
 # without them every leg is a counted skip.
@@ -76,6 +79,13 @@ sed 's/eint ~loc 1/eint ~loc 2/' "$R/ppx/planted_ppx.ml" >"$TMP/p" && mv "$TMP/p
 printf 'let b = 3\n' >"$R/src/b.ml" && printf 'let e = [%%planted]\n' >"$R/src/e.ml" &&
   commit edited 'a source edited, one added' || fixture_ok=0
 printf 'let = broken\n' >>"$R/ppx/planted_ppx.ml" && commit broken 'the ppx no longer compiles' || fixture_ok=0
+{ git -C "$R" checkout -q planted && printf 'let b = 4\n' >"$R/src/b.ml" &&
+  commit src_only 'only a tracked preprocessed source edited'; } || fixture_ok=0
+{ git -C "$R" checkout -q planted && mkdir -p "$R/copied" &&
+  printf '(copy_files (files ../src/b.ml))\n(library\n (name copied_lib)\n (preprocess (pps planted_ppx)))\n' >"$R/copied/dune" &&
+  commit copy_base 'a copy_files library mirroring src/b.ml' &&
+  printf 'let b = 5\n' >"$R/src/b.ml" &&
+  commit copy_edited 'src/b.ml edited, changing copied/b.ml without editing copied/b.ml in git'; } || fixture_ok=0
 git -C "$R" checkout -q base || fixture_ok=0
 snapshot() {
   git -C "$R" rev-parse HEAD
@@ -267,5 +277,44 @@ leg6() {
   untouched
 }
 harness_leg_run '6: usage errors exit 2 before anything is built' leg6
+
+leg7() {
+  fixture || return
+  # Tracked source edit alone: exits 1 without flag, exits 0 with --expect-source-changes.
+  run planted src_only
+  expect_rc "tracked source edit alone without --expect-source-changes" 1
+  run --expect-source-changes planted src_only
+  expect_rc "tracked source edit alone with --expect-source-changes" 0
+  has "source change is marked expected" "$err" \
+    'ppx-output-diff: SOURCE     src/b.pp.ml (expected: input changed in git diff)'
+  has "verdict reports 0 EXPANSION and all SOURCE input-changed" "$err" \
+    "ppx-output-diff: no unexpected difference between $(git -C "$R" rev-parse --short=12 planted) and $(git -C "$R" rev-parse --short=12 src_only) over 3 rendering(s) (--expect-source-changes): 0 EXPANSION (input unchanged), 1 SOURCE (all input-changed in git diff), 0 ADDED, 0 REMOVED"
+  # Negative control: EXPANSION still exits 1.
+  run --expect-source-changes base planted
+  expect_rc "--expect-source-changes with EXPANSION still exits 1" 1
+  has "EXPANSION is still reported" "$err" 'ppx-output-diff: EXPANSION  src/a.pp.ml'
+  # Negative control: ADDED beside SOURCE still exits 1.
+  run --expect-source-changes planted edited
+  expect_rc "--expect-source-changes with ADDED still exits 1" 1
+  has "ADDED is still reported" "$err" 'ppx-output-diff: ADDED      src/e.pp.ml'
+  # Negative control: REMOVED beside SOURCE still exits 1.
+  run --expect-source-changes edited planted
+  expect_rc "--expect-source-changes with REMOVED still exits 1" 1
+  has "REMOVED is still reported" "$err" 'ppx-output-diff: REMOVED    src/e.pp.ml'
+  # Negative control: copy_files SOURCE whose own path did not change in git diff still exits 1.
+  run --expect-source-changes copy_base copy_edited
+  expect_rc "--expect-source-changes rejects copied SOURCE not in git diff" 1
+  has "the directly edited source is expected" "$err" \
+    'ppx-output-diff: SOURCE     src/b.pp.ml (expected: input changed in git diff)'
+  has "the copy_files target is flagged unexpected" "$err" \
+    'ppx-output-diff: SOURCE     copied/b.pp.ml (unexpected: copied/b.ml not changed in git diff)'
+  has "verdict counts the unexpected SOURCE" "$err" \
+    "ppx-output-diff: 2 rendering(s) differ between $(git -C "$R" rev-parse --short=12 copy_base) and $(git -C "$R" rev-parse --short=12 copy_edited) (--expect-source-changes): 0 EXPANSION (input unchanged), 2 SOURCE (1 unexpected), 0 ADDED, 0 REMOVED"
+  # Identical revisions with --expect-source-changes exits 0 cleanly.
+  run --expect-source-changes planted planted
+  expect_rc "--expect-source-changes on identical revisions" 0
+  untouched
+}
+harness_leg_run '7: --expect-source-changes exits 0 iff EXPANSION/ADDED/REMOVED are 0 and every SOURCE changed in git diff' leg7
 
 finish

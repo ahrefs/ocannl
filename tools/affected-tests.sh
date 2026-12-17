@@ -148,8 +148,13 @@
 # exercises) -- unless the verdict, below, is `cross-cutting`: `prepush` then
 # refuses, a full-suite run on a CPU-only box before the merge (one `tools/owed-run.sh record` accepts: `--expect-backend cc`) owns the list
 # but its `slow-` aliases, and the local run is those plus the tests
-# exercising the change (AGENTS.md). The graph is always the CURRENT worktree's, whatever
-# revisions were named.
+# exercising the change (AGENTS.md). When a CROSS-CUTTING change modifies a
+# ppx driver source -- a `.ml`/`.mli` or generated-module input directly owned
+# by a `(library ... (kind ppx_rewriter|ppx_deriver))` stanza (gh-ocannl-2861)
+# -- stderr adds an `affected: CROSS-CUTTING ppx advice:` line naming
+# `tools/ppx-output-diff.sh`; helper libraries linked by a ppx driver and
+# non-CROSS-CUTTING changes are outside this trigger. The graph is always the
+# CURRENT worktree's, whatever revisions were named.
 #
 # Comment-only scope (gh-ocannl-2407). The allowlist is a Git diff with at least
 # one existing, regular library `.ml` or `.mli` edited in place and optionally
@@ -5121,7 +5126,7 @@ sub disabled_stanzas {
   return $disabled_here{$d} = \@forms;
 }
 
-my %library_module;
+my (%library_module, %ppx_driver_changed);
 for my $p (@changed) {
   my ($d, $b) = dir_of($p);
   for my $a (@al) {
@@ -5134,6 +5139,7 @@ for my $p (@changed) {
     my %seen_g;
     my @g = grep { !$seen_g{$_}++ } map { @{$generated{$_}} } @gen;
     $hit{$_} = $whole_hit{$_} = 1 for @g;
+    $ppx_driver_changed{$p} = 1 if grep { is_ppx_driver($_) } @g;
     hit_reason($_, $p, "$p (the rule generating " . join(", ", @gen) . " reads it)") for @g;
     push @parts, "the rule generating " . join(", ", @gen) . " reads it: " . join(", ", map { label($_) } @g);
   }
@@ -5258,6 +5264,7 @@ for my $p (@changed) {
     push @parts, "$how " . (@ix > 3 ? scalar(@ix) . " stanzas" : join(", ", map { label($_) } @ix)) if @ix;
   }
   $hit{$_} = 1 for @ix;
+  $ppx_driver_changed{$p} = 1 if $b =~ /\.mli?$/ && grep { is_ppx_driver($_) } @ix;
   unless (@frag_of || $b =~ /^dune(?:-project|-workspace)?$/) {
     hit_reason($_, $p, "$p (" . (defined $by_module ? "its module $by_module" : $unmapped ? "a module no stanza of this build owns"
       : $gone ? "a module the change deleted from its directory"
@@ -5643,6 +5650,15 @@ sub select_arms {   # a dune stanza's `(select FILE from (... -> ARM)...)` -> [e
   return undef;
 }
 sub is_private { my $ds = static_of($_[0]); $ds && !grep { defined dfield($ds->{x}, $_) } qw(public_name public_names) }
+sub is_ppx_driver {
+  my ($i) = @_;
+  return 0 unless $st[$i]{kind} eq "library";
+  my $ds = static_of($i) or return 0;
+  my $k = dfield($ds->{x}, "kind") or return 0;
+  return 0 unless @$k;
+  my $h = ref $k->[0] ? $k->[0][0] : $k->[0];
+  return defined $h && !ref $h && ($h eq "ppx_rewriter" || $h eq "ppx_deriver");
+}
 sub flag_atoms {   # every atom of some flags fields, undef for a part not read as atoms
   map { !defined $_ ? () : ref $_ ? (@$_ && !ref $_->[0] && $_->[0] =~ /^:include$/ ? (undef) : flag_atoms(@$_)) : $_ } @_;
 }
@@ -6729,6 +6745,10 @@ my $n_harness = 0;
       . " is cross-cutting by its list, though only %d rank first: a full-suite run on a CPU-only box before the merge%s owns the full list%s;"
       . " locally run the tests that exercise the change, named in the PR body with that run -- the %d that rank first"
       . " (--referenced-only) are where to start -- and `dune build \@check`\n", $n_listed, $n_all, scalar(@link_only), $n_first, $owed, $slow, $n_first;
+  }
+  if ($verdict{"cross-cutting"} && %ppx_driver_changed) {
+    printf STDERR "affected: CROSS-CUTTING ppx advice: changed ppx driver source(s) (%s): run `tools/ppx-output-diff.sh [--expect-source-changes] BASE HEAD` to verify expanded-source reach\n",
+      join(", ", sort keys %ppx_driver_changed);
   }
 }
 printf STDERR "affected: %d alias(es) from %d changed path(s)%s%s%s\n", $n_listed,

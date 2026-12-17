@@ -4457,11 +4457,18 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   The script builds every `.pp.ml`/`.pp.mli` dune defines at both revisions, each in a
   throwaway worktree, prints them back to source and diffs them; stderr tags each file `EXPANSION`
   (its input unchanged: the preprocessors' own reach), `SOURCE`, `ADDED` or `REMOVED`, and
-  `-- DIR...` narrows it. The whole tree takes about 80 s on mac-studio (warm dune cache), as a
-  `--cpu` slot batch. It sees tracked modules only: a scan table's snippet (the `let%op` arm
-  gh-ocannl-1787's fix silently changed) is expanded by `tools/typecheck-scan-cases.sh` alone, and
-  over that fix's merge (staging#1599) the script reports its two edited files as `SOURCE` and no
-  `EXPANSION` anywhere. Harness: `tools/test-ppx-output-diff.sh`.
+  `-- DIR...` narrows it. `--expect-source-changes` (gh-ocannl-2861) exits 0 iff `EXPANSION`,
+  `ADDED` and `REMOVED` are 0 and every `SOURCE` rendering is one whose own tracked input path
+  changed in `git diff --no-renames BASE HEAD` (and existed under `_build/default/` on both sides;
+  copied or generated modules whose own path did not change still exit 1; boundary: inside an
+  edited file, a ppx change is indistinguishable from the edit). When a CROSS-CUTTING change edits
+  a ppx driver source (`(kind ppx_rewriter|ppx_deriver)`), `tools/affected-tests.sh` emits a
+  `CROSS-CUTTING ppx advice` line naming `tools/ppx-output-diff.sh`. The whole tree takes about
+  80 s on mac-studio (warm dune cache), as a `--cpu` slot batch. It sees tracked modules only: a
+  scan table's snippet (the `let%op` arm gh-ocannl-1787's fix silently changed) is expanded by
+  `tools/typecheck-scan-cases.sh` alone, and over that fix's merge (staging#1599) the script
+  reports its two edited files as `SOURCE` and no `EXPANSION` anywhere. Harness:
+  `tools/test-ppx-output-diff.sh`.
 - **A behaviour-preserving codegen refactor proves its emitted text unchanged with
   `tools/codegen-corpus-diff.sh BASE [HEAD]`** (gh-ocannl-2798), since goldens pin only a sample of
   that text. In a throwaway worktree per revision, at one path, it builds each alias of the
@@ -4478,13 +4485,24 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   verbatim label can spell a counter. Other labels are `DIFFERS`, `ADDED`, `REMOVED`, and a
   per-alias `STATUS` (an exit status that differs, on every row, fileless failures included), and
   `INVENTORY` (an alias one revision's inventory lists and the other's does not). Every alias is
-  built as dune builds it, and nothing is read from a build log. An alias failing alike on both
-  sides with no file contributes no corpus. It is named `NO CORPUS` and counted in the verdict,
-  because why it failed is in its log, which is not read. Exit 2 covers an inventory a revision
-  cannot supply, a `--targets` alias built at neither revision (a nonzero exit and no file on both
-  sides, whatever the two statuses), a build that did not run to its end (exit 126 or more), a
-  requested mode whose corpus is empty on either side, and a comparison step that fails. `--logged` adds a routine-logging build (the emitters' logging
-  paths), and `--out DIR` keeps both trees. The search is off because a timed
+  built as dune builds it. An alias failing alike on both sides with no file contributes no corpus:
+  its build logs are read ONLY against a closed allowlist to name its `NO CORPUS` kind
+  (gh-ocannl-2861) on stderr and in the verdict line (`empty-alias` when dune's entire log is the
+  empty-alias error for that alias/dir; `unlogged-golden` in `logged` mode when `plain` passed on
+  both sides and the logged log is a `.expected` diff or `FAIL:`/`FAILED:` test failure, covering
+  arrayjit's in-memory codegen goldens; `test-failure` for other golden/action failures; an
+  unrecognised log stays plain `NO CORPUS`). Exit 2 covers an inventory a revision cannot supply, a
+  `--targets` alias built at neither revision (refusal names the alias and its kind; filter
+  `--targets` for the selected backend), a build that did not run to its end (exit 126 or more), a
+  requested mode whose corpus is empty on either side, a `--logged` run on a GPU backend (`cuda`,
+  `hip`, `metal`, or unresolved `auto`: device printf costs 13 to 22 minutes per alias; run
+  `--logged` on `cc` or pass `--allow-gpu-logged`), a `--base-corpus DIR` key/count mismatch, and a
+  comparison step that fails. `--logged` adds a routine-logging build (the emitters' logging
+  paths), `--out DIR` keeps both trees plus `DIR/base.key`, and `--base-corpus DIR` reuses a kept
+  base side read-only (keyed by base SHA, resolved backend — unresolved `auto` is refused for
+  reuse, modes, worktree-path embedding — required to be `no`, every reaching `OCANNL_*` env
+  setting including build-reaching `OCANNL_TOOL_*` hooks, exact alias list, and `base.status` file
+  counts; `--out` inside `DIR` and any mismatch refuse with exit 2 naming the field). The search is off because a timed
   search's winner moves the text from run to run; what only a search emits is outside the corpus.
   A test's own verdict is not read. Run it as a slot batch with the backend pinned
   (`env OCANNL_BACKEND=cc`). The cc corpus is about 16,200 files per side, about 19 minutes per

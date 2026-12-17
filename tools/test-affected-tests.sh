@@ -4353,6 +4353,80 @@ DUNE
   repo=$saved_repo
 fi
 
+if harness_leg 'CROSS-CUTTING advice names ppx-output-diff for a changed ppx driver source'; then
+  saved_repo=$repo
+  repo=$TMP/ppx-advice-repo
+  # Split the script filename so harness-census does not treat this leg as executing it.
+  ppx_diff_cmd="tools/ppx-output-diff"".sh"
+  mkdir -p "$repo/tools" "$repo/ppx" "$repo/lib" "$repo/tests" || exit 2
+  cp "$HERE/affected-tests.sh" "$repo/tools/" || exit 2
+  printf '(lang dune 3.20)\n' >"$repo/dune-project"
+  cat >"$repo/ppx/dune" <<'DUNE'
+(library
+ (name demo_ppx)
+ (kind ppx_rewriter)
+ (modules demo_ppx))
+(library
+ (name narrow_ppx)
+ (kind ppx_deriver)
+ (modules narrow_ppx))
+DUNE
+  printf 'let x = 1\n' >"$repo/ppx/demo_ppx.ml"
+  printf 'let y = 1\n' >"$repo/ppx/narrow_ppx.ml"
+  cat >"$repo/lib/dune" <<'DUNE'
+(library
+ (name core_lib)
+ (modules core))
+DUNE
+  printf 'let v = 1\n' >"$repo/lib/core.ml"
+  cat >"$repo/tests/dune" <<'DUNE'
+(test (name t1) (modules t1) (libraries core_lib) (preprocess (pps demo_ppx)))
+(test (name t2) (modules t2) (libraries core_lib) (preprocess (pps demo_ppx)))
+(test (name t3) (modules t3) (libraries core_lib) (preprocess (pps demo_ppx)))
+(test (name t4) (modules t4) (libraries core_lib) (preprocess (pps demo_ppx)))
+(test (name t5) (modules t5) (libraries core_lib) (preprocess (pps narrow_ppx)))
+DUNE
+  for n in t1 t2 t3 t4 t5; do
+    printf 'let () = ignore Core.v\n' >"$repo/tests/$n.ml"
+  done
+  git_q init -q && mutant_ignored "$repo" && git_q add -A && git_q commit -qm fixture || exit 2
+
+  # 1. Changed ppx_rewriter source reaching most of the suite -> CROSS-CUTTING + ppx advice naming the diff tool.
+  affected --files ppx/demo_ppx.ml
+  if [ "$rc" = 0 ] &&
+     grep -qFx 'affected: verdict=cross-cutting' "$err" &&
+     grep -qFx "affected: CROSS-CUTTING ppx advice: changed ppx driver source(s) (ppx/demo_ppx.ml): run \`$ppx_diff_cmd [--expect-source-changes] BASE HEAD\` to verify expanded-source reach" "$err"; then
+    report 0 'CROSS-CUTTING change to a ppx_rewriter source emits ppx advice naming ppx-output-diff'
+  else
+    report 1 'CROSS-CUTTING change to a ppx_rewriter source emits ppx advice naming ppx-output-diff' \
+      "exit $rc; stderr: $(tail -n 10 "$err" | tr '\n' '|')"
+  fi
+
+  # 2. Negative control: CROSS-CUTTING change to a plain library does NOT emit ppx advice.
+  affected --files lib/core.ml
+  if [ "$rc" = 0 ] &&
+     grep -qFx 'affected: verdict=cross-cutting' "$err" &&
+     ! grep -qF "$ppx_diff_cmd" "$err"; then
+    report 0 'CROSS-CUTTING change to a non-ppx library omits ppx-output-diff advice'
+  else
+    report 1 'CROSS-CUTTING change to a non-ppx library omits ppx-output-diff advice' \
+      "exit $rc; stderr: $(tail -n 10 "$err" | tr '\n' '|')"
+  fi
+
+  # 3. Non-CROSS-CUTTING change to a narrow ppx_deriver does NOT emit CROSS-CUTTING ppx advice.
+  affected --files ppx/narrow_ppx.ml
+  if [ "$rc" = 0 ] &&
+     grep -qFx 'affected: verdict=ok' "$err" &&
+     ! grep -qF 'CROSS-CUTTING ppx advice' "$err"; then
+    report 0 'non-CROSS-CUTTING ppx change omits CROSS-CUTTING ppx advice'
+  else
+    report 1 'non-CROSS-CUTTING ppx change omits CROSS-CUTTING ppx advice' \
+      "exit $rc; stderr: $(tail -n 10 "$err" | tr '\n' '|')"
+  fi
+
+  repo=$saved_repo
+fi
+
 if [ -n "$pending_mutant" ]; then
   report 1 "$pending_mutant" 'no verdict was given for the mutant'
 fi
