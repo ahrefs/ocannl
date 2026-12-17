@@ -32,11 +32,11 @@
    plain plan in every mode -- the reassociation's license is the gate that minted [dp], not the
    shape -- and so is leg 1's minted nest with a look-alike of its [dp] planted in place of it
    ([Ll_test.substitute_optimized]): the license is the minted identity, not the node's fields; 8. a
-   [Workgroup_reduce] hand-retyped over such a local keeps the hardware binding a staged reduction
-   relies on (compiled, and read on GPU backends); 9. the configured [auto] resolves from the
-   device's economics -- cooperative where per-lane recompute is cheap (Metal, CUDA), refused
-   elsewhere (HIP, cc, unmeasured) -- and the default schedule equals the resolved explicit
-   mode's. *)
+   [Workgroup_reduce] hand-retyped over an unlicensed outer scope local is refused at compilation
+   (gh-ocannl-1463; binding it would leave each lane its own term only); 9. the configured [auto]
+   resolves from the device's economics -- cooperative where per-lane recompute is cheap (Metal,
+   CUDA), refused elsewhere (HIP, cc, unmeasured) -- and the default schedule equals the resolved
+   explicit mode's. *)
 
 open Base
 open Stdio

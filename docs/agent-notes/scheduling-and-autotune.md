@@ -1424,8 +1424,8 @@ files.
   `loop_iterations_independent`'s own refusals: they hide no memory traffic, they are constructs a
   SIMD pragma cannot hold. Before the move only the pragma saw these effects, so `op_legality`
   answered `Op_legal` for a `Workgroup` retype of a loop accumulating into an outer
-  `Declare_local`. A rendered hardware binding of such a loop is still accepted downstream
-  (`apply` does not consult the oracle): gh-ocannl-1463. `Low_level.parallel_violation` now
+  `Declare_local`. `apply` still does not consult the oracle, so it can attach the annotation,
+  while compilation now refuses the finished kernel (gh-ocannl-1463): `Low_level.parallel_violation`
   returns a typed 11-constructor variant (`parallel_violation_message` renders it in one place)
   and refuses active (`slot_max_extent > 1`), live hardware loops writing outer scope locals under
   `not fork_join` (`Outer_local_write_in_hardware_loop`, exempting only licensed `reassociable`

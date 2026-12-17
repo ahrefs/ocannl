@@ -11913,49 +11913,64 @@ let check_parallel ~warp_size ~reassociable ~fork_join plc (llc : t) : unit =
       let unlicensed_axis : axis_type Hashtbl.M(Scope_id).t Hashtbl.M(Indexing.Symbol).t =
         Hashtbl.create (module Indexing.Symbol)
       in
-      let record_unlicensed ~loop_sym ~axis ~licensed_id body =
-        let per_loop () =
+      let record_unlicensed ~loop_sym ~axis id =
+        let per_loop =
           Hashtbl.find_or_add unlicensed_axis loop_sym ~default:(fun () ->
               Hashtbl.create (module Scope_id))
         in
-        let rec scan_stmt () stmt =
-          match stmt with
-          | (For_loop { from_; to_; _ } | Scan_loop { from_; to_; _ }) when to_ < from_ -> ()
-          | _ ->
-              (match stmt with
-              | Set_local (id, _) when not (Option.equal Scope_id.equal licensed_id (Some id)) ->
-                  ignore (Hashtbl.add (per_loop ()) ~key:id ~data:axis)
-              | _ -> ());
-              fold_stmt_children ~stmt:scan_stmt ~scalar:scan_scalar ~init:() stmt
-        and scan_scalar () sc =
-          fold_scalar_children ~stmt:scan_stmt ~scalar:scan_scalar ~init:() sc
-        in
-        scan_stmt () body
+        ignore (Hashtbl.add per_loop ~key:id ~data:axis)
       in
-      let rec scan_loops () stmt =
-        match stmt with
-        | (For_loop { from_; to_; _ } | Scan_loop { from_; to_; _ }) when to_ < from_ -> ()
-        | _ ->
-            (match stmt with
-            | For_loop { index; from_; to_; axis; body; _ } -> (
-                match hardware_kind_of_axis axis with
-                | Some kind ->
-                    let slot = hardware_depth kind body in
-                    if List.mem active (kind, slot) ~equal:pair_equal then
-                      let licensed_id =
-                        match axis with
-                        | Workgroup_reduce ->
-                            lane_all_reduce_local ~reassociable ~index
-                              ~extent:(to_ - from_ + 1)
-                              body
-                        | Grid | Workgroup | Serial | Unrolled | Vectorized -> None
-                      in
-                      record_unlicensed ~loop_sym:index ~axis ~licensed_id body
-                | None -> ())
-            | _ -> ());
-            fold_stmt_children ~stmt:scan_loops ~scalar:(fun () _ -> ()) ~init:() stmt
+      let hooks =
+        {
+          (Access_fold.hooks ()) with
+          statement =
+            (fun _ctx stack stmt ->
+              match classify_statement stmt with
+              | Local_write -> (
+                  match stmt with
+                  | Set_local (id, _) ->
+                      List.iter stack ~f:(function
+                        | Some (loop_sym, axis, licensed_id)
+                          when not (Option.equal Scope_id.equal licensed_id (Some id)) ->
+                            record_unlicensed ~loop_sym ~axis id
+                        | Some _ | None -> ());
+                      Access_fold.Continue stack
+                  | _ -> Access_fold.Continue stack)
+              | Structural -> (
+                  match stmt with
+                  | For_loop { index; from_; to_; axis; body; _ } ->
+                      if to_ < from_ then Access_fold.Prune stack
+                      else
+                        let entry =
+                          match hardware_kind_of_axis axis with
+                          | Some kind ->
+                              let slot = hardware_depth kind body in
+                              if List.mem active (kind, slot) ~equal:pair_equal then
+                                let licensed_id =
+                                  match axis with
+                                  | Workgroup_reduce ->
+                                      lane_all_reduce_local ~reassociable ~index
+                                        ~extent:(to_ - from_ + 1)
+                                        body
+                                  | Grid | Workgroup | Serial | Unrolled | Vectorized -> None
+                                in
+                                Some (index, axis, licensed_id)
+                              else None
+                          | None -> None
+                        in
+                        Access_fold.Continue (entry :: stack)
+                  | _ -> Access_fold.Continue stack)
+              | Benign | Local_decl | Guard | Scan | Sync_effect | Opaque_effect | Zero_write _
+              | Indexed_write _ | Dynamic_write _ | Cooperative_write _ ->
+                  Access_fold.Continue stack);
+          after_statement =
+            (fun _ctx stack stmt ->
+              match stmt with
+              | For_loop _ -> ( match stack with _ :: rest -> rest | [] -> [])
+              | _ -> stack);
+        }
       in
-      scan_loops () llc;
+      ignore (Access_fold.fold ~policy:Access_fold.live ~hooks ~init:[] llc);
       if not (Hashtbl.is_empty unlicensed_axis) then
         let _, effects = affine_relations llc in
         let binders = local_binders_of_effects effects in

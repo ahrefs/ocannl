@@ -528,7 +528,7 @@ let () =
   p "validation gate: mismatched Workgroup extents across a barrier are still rejected"
     (expect_validate_rejected ~name:"s678_vg_ext" ~shared:[ tile2 ] ~out:out2 mismatched_wg);
 
-  (* === 7. Ordinary Workgroup_reduce local keeps per-lane hardware binding === *)
+  (* === 7. Unlicensed outer-local Workgroup_reduce refused; shared-tile replacement executes === *)
   (let n = 8 in
    let x_vals = Array.init n ~f:(fun i -> Float.of_int ((i * 7) + 3)) in
    let x = make_node ~dims:[| n |] "wr_ord_x" in
