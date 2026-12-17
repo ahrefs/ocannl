@@ -595,4 +595,11 @@ let () =
     ~f:(fun (reasons, why) ->
       match reasons with
       | Some reasons -> List.exists reasons ~f:(String.is_substring ~substring:why)
+      | None -> false);
+  p_all ~min:2
+    "an offer whose claim already ends in `: true` is refused rather than doubling the suffix"
+    [ (key second, control ^ ": true"); (key second, ": true") ]
+    ~f:(fun offer ->
+      match refused [ offer ] with
+      | Some reasons -> List.exists reasons ~f:(String.is_substring ~substring:"already ends in")
       | None -> false)

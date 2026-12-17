@@ -62,3 +62,4 @@ an offer for a key needing no entry renders nothing: a synced manifest is quiet:
 an accepted offer is the table's last entry, its claim's text verbatim, the rest unchanged: true
 two accepted at once land in the order given, into an empty table too: true
 an offer for no row's source, for no current direct failure, for a catalogue-only key, an entry already held or given twice, or an empty claim, is refused, naming why: true
+an offer whose claim already ends in `: true` is refused rather than doubling the suffix: true

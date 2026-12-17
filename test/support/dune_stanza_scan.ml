@@ -459,14 +459,17 @@ let aliases_of stanza =
   | _ -> []
 
 (* The aliases a stanza's `deps` field names, which dune builds before it: before a rule's action
-   runs, or whenever the alias an `(alias (name A) (deps …))` stanza defines is built. *)
+   runs, or whenever the alias an `(alias (name A) (deps …))` stanza defines is built. Both `(alias
+   A)` and `(alias_rec A)` build `@A` in this directory (and, for `alias_rec`, beneath it),
+   including inside `(:name …)` bindings. *)
 let alias_deps stanza =
-  match field stanza "deps" with
-  | None -> []
-  | Some args ->
-      List.filter_map args ~f:(function
-        | Sexp.List [ Sexp.Atom "alias"; Sexp.Atom n ] -> Some n
-        | _ -> None)
+  let rec collect = function
+    | Sexp.List [ Sexp.Atom ("alias" | "alias_rec"); Sexp.Atom n ] -> [ n ]
+    | Sexp.List (Sexp.Atom head :: rest) when String.is_prefix head ~prefix:":" ->
+        List.concat_map rest ~f:collect
+    | Sexp.List _ | Sexp.Atom _ -> []
+  in
+  match field stanza "deps" with None -> [] | Some args -> List.concat_map args ~f:collect
 
 (* The alias an `(alias (name A) …)` stanza defines: since dune 2.0 it carries no action of its own
    and only aggregates what its `deps` name. *)

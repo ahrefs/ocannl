@@ -477,9 +477,9 @@ let apply text edits =
     [<source>:<md5>] of a source with a row, or whose source's current diagnostics
     ([diagnostics_of]) hold no direct failure of that identity; a key [raw_catalogue_only] holds (it
     would be classified both ways); a pair the table already holds, or given twice (the audit's
-    {!Refusal_control_manifest.repeated_pairs}); a claim that is empty or spans lines. Whether the
-    claim answers is the confirming run's to say: its golden prints the marker, or the audit names
-    it uncovered. *)
+    {!Refusal_control_manifest.repeated_pairs}); a claim that is empty, spans lines, or already ends
+    in [: true] (the suffix [accept_offers] appends). Whether the claim answers is the confirming
+    run's to say: its golden prints the marker, or the audit names it uncovered. *)
 let accept_offers ~text ~diagnostics_of accepted =
   let tables = read_tables text in
   let held = List.map tables.direct_evidence ~f:(fun e -> (e.key.value, e.value.value)) in
@@ -516,6 +516,13 @@ let accept_offers ~text ~diagnostics_of accepted =
              else []);
             (if String.is_empty claim || String.mem claim '\n' then
                [ Printf.sprintf "%s: the claim is empty or spans lines" key ]
+             else []);
+            (if String.is_suffix claim ~suffix:evidence_suffix then
+               [
+                 Printf.sprintf
+                   "%s: the claim already ends in `%s` (pass the bare claim label without `%s`)" key
+                   evidence_suffix evidence_suffix;
+               ]
              else []);
           ])
   in

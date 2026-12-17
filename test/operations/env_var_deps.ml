@@ -4361,16 +4361,7 @@ let main () =
                                where name (String.concat ~sep:", " aliases) manual_alias))))
               | _ -> ());
               if Option.equal String.equal (alias_stanza_name stanza) (Some "slow") then
-                let rec direct_alias_deps = function
-                  | Sexp.List [ Sexp.Atom ("alias" | "alias_rec"); Sexp.Atom dep ] -> [ dep ]
-                  | Sexp.List items -> List.concat_map items ~f:direct_alias_deps
-                  | Sexp.Atom _ -> []
-                in
-                let slow_deps =
-                  Option.value_map (Scan.field stanza "deps") ~default:[]
-                    ~f:(List.concat_map ~f:direct_alias_deps)
-                in
-                List.iter slow_deps ~f:(fun dep ->
+                List.iter (alias_deps stanza) ~f:(fun dep ->
                     if List.mem stall_aliases (Stdlib.Filename.basename dep) ~equal:String.equal
                     then (
                       record_real_stall_violation ();
