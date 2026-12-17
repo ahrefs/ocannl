@@ -1136,11 +1136,7 @@ let () =
     run_child_snapshot ();
     Stdlib.exit 0)
 
-let clean_env =
-  Array.filter (Unix.environment ()) ~f:(fun entry ->
-      match String.lsplit2 entry ~on:'=' with
-      | Some (name, _) -> not (String.is_prefix (String.uppercase name) ~prefix:"OCANNL_")
-      | None -> true)
+let clean_env = Fresh_process.strip_ocannl_env (Unix.environment ())
 
 let clean_base_args =
   [

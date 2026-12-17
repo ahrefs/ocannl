@@ -8,6 +8,7 @@ large streams stay separate and do not fill an unread pipe: true
 capture files are removed after normal and faulted child statuses: true
 without an environment the child inherits the parent's: true
 a given environment replaces the inherited one: true
+strip_ocannl_env removes OCANNL_* bindings regardless of case while keeping unrelated entries: true
 a discarded stderr keeps the child's status and stdout and reaches no stream: true
 stderr into the caller's descriptor reaches it and leaves it open: true
 discarded and redirected stderr leave no capture files: true

@@ -124,10 +124,7 @@ let run_child mode =
 
 (* Strip ambient [OCANNL_*] variables so the child reads only the test's [ocannl_config] and the
    flags this probe passes explicitly. *)
-let clean_env =
-  Array.filter (Unix.environment ()) ~f:(fun binding ->
-      not (String.is_prefix binding ~prefix:"OCANNL_"))
-
+let clean_env = Fresh_process.strip_ocannl_env (Unix.environment ())
 let run_probe mode extra_args = Fresh_process.run ~env:clean_env ("--probe" :: mode :: extra_args)
 
 let refused_with ~label ~key ~expected_substrings result =
