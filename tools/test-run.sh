@@ -5147,26 +5147,23 @@ case $sub in
     # `--harnesses` (gh-ocannl-1900) and `--harness-census` (gh-ocannl-2342)
     # read the shell harnesses' own text and ask dune nothing, so they neither
     # contend for `_build` nor need a dune: no query lock, no dune selected.
-    # Read as the helper reads them, anywhere before a `--` (skipping operands
-    # of its two first-pass value flags `--targets-out` and `--why` so e.g.
-    # `--targets-out --harnesses` still takes the lock and selects dune); hand
-    # `$caller_pwd` to `affected-tests.sh` so its own parser resolves relative
-    # paths.
-    aff_dune=1
-    aff_skip=0
-    for aff_arg in "$@"; do
-      if [ "$aff_skip" = 1 ]; then aff_skip=0; continue; fi
-      case $aff_arg in
-        --) break ;;
-        --targets-out | --why) aff_skip=1 ;;
-        --harnesses | --harness-census | --harness-census=*) aff_dune=0 ;;
-      esac
-    done
-    if [ "$aff_dune" = 1 ]; then
-      hold_query_lock "$@"
-      select_dune
+    # Ask `affected-tests.sh`'s own first-pass parser whether this invocation
+    # needs dune (exit 0 = needs dune, exit 3 = no dune needed, exit 2 = usage
+    # error already printed) instead of keeping a second parser here; hand
+    # `$caller_pwd` via `OCANNL_TOOL_CALLER_PWD` so relative paths resolve
+    # against the caller. Skip re-probing on `hold_query_lock`'s re-exec.
+    aff_rc=0
+    if [ "${OCANNL_TOOL_QUERY_GROUP:-}" != "$$" ]; then
+      OCANNL_TOOL_CALLER_PWD="$caller_pwd" OCANNL_TOOL_AFFECTED_NEEDS_DUNE=1 bash tools/affected-tests.sh "$@" || aff_rc=$?
     fi
-    exec env OCANNL_TOOL_CALLER_PWD="$caller_pwd" bash tools/affected-tests.sh "$@"
+    case $aff_rc in
+      0)
+        hold_query_lock "$@"
+        select_dune ;;
+      3) ;;
+      *) exit "$aff_rc" ;;
+    esac
+    exec env -u OCANNL_TOOL_AFFECTED_NEEDS_DUNE OCANNL_TOOL_CALLER_PWD="$caller_pwd" bash tools/affected-tests.sh "$@"
     ;;
   aliases)
     # A test's aliases by family (gh-ocannl-1740): see the header. Paths are

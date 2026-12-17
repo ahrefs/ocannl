@@ -2993,6 +2993,9 @@ if [ -e "$pp_stub" ]; then
   harness_abandon "the fixture root already has $pp_stub: it is no stand-in of this leg's"; return
 fi
 cat >"$pp_stub" <<'STUB'
+if [ "${OCANNL_TOOL_AFFECTED_NEEDS_DUNE:-0}" = 1 ]; then
+  case " $* " in *" --harnesses "*) exit 3 ;; *) exit 0 ;; esac
+fi
 case " $* " in
   *" --harnesses "*)
     printf '%s\n' "$*" >>"$PP_AFFECTED_CALLS.harnesses"

@@ -668,16 +668,16 @@ else report 1 "the run's recorded status wins over the wrapper's own failure aft
 # probe (or the slot turned off) runs the members directly, outside any slot.
 # Scope the silence check to `harnesses:` lines so a member filename containing
 # `slot` does not trigger a false red.
+has_slot_chatter() { grep -qiE '^harnesses:.*slot' "$1"; }
 slot_run FAKE_FW_MODE=noprobe -- --shell
 if [ "$got" = 0 ] && [ "$probes" = 1 ] && [ -z "$slot_calls" ] && members_ran_in shell none &&
-   ! grep -qiE '^harnesses:.*slot' "$TMP/out"; then
+   ! has_slot_chatter "$TMP/out"; then
   report 0 'a fleet-worker.sh without the probe runs the members directly, silently'
 else report 1 'a fleet-worker.sh without the probe runs the members directly, silently' \
   "exit $got; calls: $(tr '\n' '|' <"$FAKE_FW_CALLS"); members: $(tr '\n' '|' <"$SLOT_RECORD")"; fi
-# Positive + negative control for the harnesses:-scoped slot check: a member
-# whose filename holds `slot` passes the silence check under noprobe (whereas
-# an unscoped grep fails on its `HARNESS ...` line), while a real slot run
-# still trips `^harnesses:.*slot`.
+# Positive + negative control for has_slot_chatter: a member whose filename
+# holds `slot` passes the silence check under noprobe (whereas an unscoped grep
+# fails on its `HARNESS ...` line), while a real slot run still trips it.
 slot_name_fx=$TMP/slot-name-fixture
 mkdir -p "$slot_name_fx/tools"
 cp "$here/fleet-worker-candidates.sh" "$slot_name_fx/tools/" || exit 2
@@ -702,8 +702,8 @@ sn_slot_rc=0
 (cd "$TMP" && env OCANNL_TOOL_FLEET_WORKER="$fake_fw" \
   "$slot_name_fx/tools/test-harnesses.sh" --shell) >"$TMP/sn-slot.out" 2>&1 || sn_slot_rc=$?
 if [ "$sn_rc" = 0 ] && grep -qi 'slot' "$TMP/sn-noprobe.out" &&
-   ! grep -qiE '^harnesses:.*slot' "$TMP/sn-noprobe.out" &&
-   [ "$sn_slot_rc" = 0 ] && grep -qiE '^harnesses:.*slot' "$TMP/sn-slot.out"; then
+   ! has_slot_chatter "$TMP/sn-noprobe.out" &&
+   [ "$sn_slot_rc" = 0 ] && has_slot_chatter "$TMP/sn-slot.out"; then
   report 0 'a member filename containing slot passes the harnesses:-scoped silence check while real slot messages still match'
 else report 1 'a member filename containing slot passes the harnesses:-scoped silence check while real slot messages still match' \
   "noprobe rc=$sn_rc out=$(tr '\n' '|' <"$TMP/sn-noprobe.out"); slot rc=$sn_slot_rc out=$(tr '\n' '|' <"$TMP/sn-slot.out")"; fi

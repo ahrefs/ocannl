@@ -270,17 +270,17 @@ reader_completed() { # EXPECTED_REFUSAL QUERY
   fi
 }
 pending_mutant= mutants_checked=0
-run_affected_mutant() { # LABEL FROM TO [--edit FROM TO]... [--noop-refuses REASON] ARGS... -> $out, $err, $rc
-  local label=$1 mutant=$repo/tools/affected-mutant.sh edits=("$2" "$3") noop_refusal=
+run_affected_mutant() { # LABEL FROM TO [--edit FROM TO]... [--noop-refuses REASON] [--cwd DIR] ARGS... -> $out, $err, $rc
+  local label=$1 mutant=$repo/tools/affected-mutant.sh edits=("$2" "$3") noop_refusal= run_cwd=$TMP
   shift 3
-  while [ "${1:-}" = --edit ]; do
-    edits+=("$2" "$3")
-    shift 3
+  while :; do
+    case ${1:-} in
+      --edit) edits+=("$2" "$3"); shift 3 ;;
+      --noop-refuses) noop_refusal=$2; shift 2 ;;
+      --cwd) run_cwd=$2; shift 2 ;;
+      *) break ;;
+    esac
   done
-  if [ "${1:-}" = --noop-refuses ]; then
-    noop_refusal=$2
-    shift 2
-  fi
   if [ -n "$pending_mutant" ]; then
     report 1 "$pending_mutant" 'no verdict was given for the mutant'
   fi
@@ -306,7 +306,7 @@ run_affected_mutant() { # LABEL FROM TO [--edit FROM TO]... [--noop-refuses REAS
     return 1
   fi
   rc=0
-  (cd "$TMP" && bash "$mutant" "$@") >"$out" 2>"$err" || rc=$?
+  (cd "$run_cwd" && bash "$mutant" "$@") >"$out" 2>"$err" || rc=$?
   if ! rm -- "$mutant"; then
     report 1 "$label" 'could not remove the scratch mutant'
     return 1
@@ -3769,6 +3769,12 @@ DUNE
  (name cc_mixed)
  (modules cc_mixed)
  (libraries gpu_core))
+(test
+ ; ocannl-backend: cc,bogus -- malformed owner marker must not suppress mixed-plan GPU routing
+ ; ocannl-backend-default: mixed-plan -- reads mixed plan with malformed owner marker
+ (name bad_owner_mixed)
+ (modules bad_owner_mixed)
+ (libraries gpu_core))
 (executable
  ; ocannl-backend-default: plan -- slow runner inherits from executable owner
  (name exec_reader)
@@ -3789,14 +3795,23 @@ DUNE
 (rule
  (alias runtest-variant_owner-cc)
  (action (diff variant_owner-cc.expected variant_owner-cc.actual)))
+(rule
+ ; ocannl-backend: cc
+ (target variant_owner-badcc.actual)
+ (action (with-stdout-to %{target} (run %{exe:variant_owner.exe}))))
+(rule
+ (alias runtest-variant_owner-badcc)
+ (action (diff variant_owner-badcc.expected variant_owner-badcc.actual)))
 DUNE
-  for f in declared undeclared declared_cc cc_mixed exec_reader variant_owner; do
+  for f in declared undeclared declared_cc cc_mixed bad_owner_mixed exec_reader variant_owner; do
     printf 'let () = ignore Gpu_core.used\n' >"$repo/tests/$f.ml"
   done
   : >"$repo/tests/variant_owner-cc.expected"
+  : >"$repo/tests/variant_owner-badcc.expected"
   git_q init -q && mutant_ignored "$repo" && git_q add -A && git_q commit -qm fixture || exit 2
   # 1. Diff inside `gate`: declared GPU readers route under --gpu-gated --referenced-only;
-  # undeclared, CPU-only default, and CPU-pinned variant rule stay out.
+  # undeclared, CPU-only default, and CPU-pinned variant rule stay out, while malformed
+  # owner/rule ocannl-backend markers are treated as absent so GPU defaults still route.
   printf 'let gate = 10\nlet used = 2\n' >"$repo/lib/gpu_core.ml"
   affected --gpu-gated --referenced-only HEAD
   sed -n 's/^affected: gpu-gated: \([^:]*\):.*/\1/p' "$err" | sort >"$TMP/bd-evidence"
@@ -3804,8 +3819,8 @@ DUNE
   if cmp -s "$TMP/bd-evidence" "$TMP/bd-selected"; then
     report 0 'backend-default GPU evidence names exactly the selected aliases'
   else report 1 'backend-default GPU evidence names exactly the selected aliases' "$(cat "$TMP/bd-evidence")"; fi
-  expect 'a diff inside a declared gate routes declared GPU readers (not undeclared, cc-default, or cc-pinned variant)' 0 \
-    @tests/runtest-declared @tests/runtest-variant_owner @tests/slow-exec_reader
+  expect 'a diff inside a declared gate routes declared GPU readers (including malformed-marker readers, not undeclared, cc-default, or cc-pinned variant)' 0 \
+    @tests/runtest-bad_owner_mixed @tests/runtest-declared @tests/runtest-variant_owner @tests/runtest-variant_owner-badcc @tests/slow-exec_reader
   # 2. --why explains the backend-default promotion.
   affected --why @tests/runtest-declared HEAD
   if [ "$rc" = 0 ] && grep -q '^affected: why @tests/runtest-declared: REFERENCED:' "$err" &&
@@ -3815,18 +3830,41 @@ DUNE
   # 3. Plain --referenced-only promotes both GPU and CPU default readers (including cc-pinned reader of cc,cuda), keeping undeclared link-only.
   affected --referenced-only HEAD
   expect 'a CPU-only backend-default and cc-pinned mixed-default reader promote to first tier without entering --gpu-gated' 0 \
-    @tests/runtest-cc_mixed @tests/runtest-declared @tests/runtest-declared_cc @tests/runtest-variant_owner @tests/slow-exec_reader
+    @tests/runtest-bad_owner_mixed @tests/runtest-cc_mixed @tests/runtest-declared @tests/runtest-declared_cc @tests/runtest-variant_owner @tests/runtest-variant_owner-badcc @tests/slow-exec_reader
   # 4. Unfiltered --gpu-gated still omits undeclared, declared_cc, and the cc-pinned variant.
   affected --gpu-gated HEAD
   expect 'unfiltered --gpu-gated omits undeclared, CPU-only default, and cc-pinned variant' 0 \
-    @tests/runtest-declared @tests/runtest-variant_owner @tests/slow-exec_reader
-  # 5. Mutant negative control: neutralizing declared_touch drops the routed readers.
+    @tests/runtest-bad_owner_mixed @tests/runtest-declared @tests/runtest-variant_owner @tests/runtest-variant_owner-badcc @tests/slow-exec_reader
+  # 5. Mutant negative controls: neutralizing declared_touch drops routed readers; reading raw
+  #    owner/rule backend markers instead of validated declarations drops malformed-marker GPU readers.
   bd_label='negative control: disabling declared_touch drops the backend-default GPU readers'
   if run_affected_mutant "$bd_label" \
       'sub declared_touch {   # reached owner index -> arrayref of matched default records' \
       'sub declared_touch { return [];' \
       --gpu-gated --referenced-only HEAD; then
     expect_mutant "$bd_label" 0
+  fi
+  bd_owner_label='negative control: reading raw owner backend markers lets malformed cc,bogus suppress mixed-plan GPU routing'
+  if run_affected_mutant "$bd_owner_label" \
+      'stanza_bks => @pinned_bks ? { map { $_ => 1 } @pinned_bks } : undef,' \
+      'stanza_bks => do { my @sb = map { @$_ } dfields($ds->{x}, "affected_stanza_backends"); @sb ? { map { $_ => 1 } @sb } : undef },' \
+      --gpu-gated --referenced-only HEAD; then
+    if alias_reader_completed && [ "$rc" = 0 ] && ! grep -qxF '@tests/runtest-bad_owner_mixed' "$out"; then
+      report_mutant 0 "$bd_owner_label"
+    else
+      report_mutant 1 "$bd_owner_label" "exit $rc; out: $(tr '\n' ' ' <"$out")"
+    fi
+  fi
+  bd_rule_label='negative control: reading raw rule backend markers lets reasonless cc suppress plan GPU routing'
+  if run_affected_mutant "$bd_rule_label" \
+      'push @rule_backend_stanzas, { %$ds, pinned_bks => \@pinned_bks } if $ds->{kind} eq "rule" && @pinned_bks;' \
+      'push @rule_backend_stanzas, { %$ds, pinned_bks => [ map { @$_ } dfields($ds->{x}, "affected_rule_backends") ] } if $ds->{kind} eq "rule" && defined dfield($ds->{x}, "affected_rule_backends");' \
+      --gpu-gated --referenced-only HEAD; then
+    if alias_reader_completed && [ "$rc" = 0 ] && ! grep -qxF '@tests/runtest-variant_owner-badcc' "$out"; then
+      report_mutant 0 "$bd_rule_label"
+    else
+      report_mutant 1 "$bd_rule_label" "exit $rc; out: $(tr '\n' ' ' <"$out")"
+    fi
   fi
   # 6. Diff inside sibling definition `used` only: plan only lists `gate`, so no GPU routing.
   printf 'let gate = 1\nlet used = 20\n' >"$repo/lib/gpu_core.ml"
@@ -3845,7 +3883,7 @@ DUNE
   # 8. Whole-module --files: conservatively covers every definition of Gpu_core.
   affected --gpu-gated --referenced-only --files lib/gpu_core.ml
   expect 'a whole-module --files change routes declared GPU readers and still excludes undeclared and cc-only' 0 \
-    @tests/runtest-declared @tests/runtest-variant_owner @tests/slow-exec_reader
+    @tests/runtest-bad_owner_mixed @tests/runtest-declared @tests/runtest-variant_owner @tests/runtest-variant_owner-badcc @tests/slow-exec_reader
   # 9. Malformed or undefined backend-default marker refuses fail-closed (exit 2).
   printf '(test\n ; ocannl-backend-default: unknown-plan -- reads undefined default\n (name bad)\n (modules bad))\n' >>"$repo/tests/dune"
   printf 'let () = ()\n' >"$repo/tests/bad.ml"
@@ -4147,28 +4185,26 @@ WANT
     report 1 'test-run.sh affected resolves relative --targets-out from caller cwd (also after --since and with =) and replaces an existing regular file' \
       "exit $rc; file: $(cat "$caller_sub/rel.targets" "$caller_sub/rel-since.targets" "$caller_sub/rel-eq.targets" 2>&1); stderr: $(tail -n 5 "$err" | tr '\n' '|')"
   fi
-  # Negative control: dropping OCANNL_TOOL_CALLER_PWD resolution writes into repo root instead of caller cwd.
-  cp "$repo/tools/affected-tests.sh" "$TMP/ts-affected.orig" || exit 2
-  perl -0777 -pe 's/if \[ -n "\$\{OCANNL_TOOL_CALLER_PWD:-\}" \]; then/if false; then/' \
-    "$TMP/ts-affected.orig" >"$repo/tools/affected-tests.sh" && chmod +x "$repo/tools/affected-tests.sh" || exit 2
-  if cmp -s "$TMP/ts-affected.orig" "$repo/tools/affected-tests.sh"; then
-    report 1 'negative control: dropping OCANNL_TOOL_CALLER_PWD misplaces relative --targets-out' 'edit matched nothing'
-  else
-    rm -f "$caller_sub/rel-ctrl.targets" "$repo/rel-ctrl.targets"
-    rc=0
-    (cd "$caller_sub" && "$repo/tools/test-run.sh" affected --targets-out rel-ctrl.targets HEAD) >"$out" 2>"$err" || rc=$?
-    if [ "$rc" = 0 ] && [ ! -e "$caller_sub/rel-ctrl.targets" ] && [ -f "$repo/rel-ctrl.targets" ]; then
-      report 0 'negative control: dropping OCANNL_TOOL_CALLER_PWD writes relative --targets-out to repo root instead of caller cwd'
+  # Negative control (self-checked): dropping OCANNL_TOOL_CALLER_PWD resolution writes
+  # into repo root instead of caller cwd when invoked from the repo root with caller cwd handed in.
+  m_cwd_label='negative control: dropping OCANNL_TOOL_CALLER_PWD writes relative --targets-out to repo root instead of caller cwd'
+  rm -f "$caller_sub/rel-ctrl.targets" "$repo/rel-ctrl.targets"
+  if OCANNL_TOOL_CALLER_PWD="$caller_sub" run_affected_mutant "$m_cwd_label" \
+      'if [ -n "${OCANNL_TOOL_CALLER_PWD:-}" ]; then' \
+      'if false; then' \
+      --cwd "$repo" --targets-out rel-ctrl.targets HEAD; then
+    if alias_reader_completed && [ "$rc" = 0 ] &&
+       [ ! -e "$caller_sub/rel-ctrl.targets" ] && [ -f "$repo/rel-ctrl.targets" ]; then
+      report_mutant 0 "$m_cwd_label"
     else
-      report 1 'negative control: dropping OCANNL_TOOL_CALLER_PWD writes relative --targets-out to repo root instead of caller cwd' \
+      report_mutant 1 "$m_cwd_label" \
         "exit $rc; caller=$(ls -l "$caller_sub/rel-ctrl.targets" 2>&1); repo=$(ls -l "$repo/rel-ctrl.targets" 2>&1)"
     fi
-    rm -f "$caller_sub/rel-ctrl.targets" "$repo/rel-ctrl.targets"
   fi
-  cp "$TMP/ts-affected.orig" "$repo/tools/affected-tests.sh" && chmod +x "$repo/tools/affected-tests.sh" || exit 2
-  # Operand-aware dune-skip scan: `--targets-out --harnesses` treats `--harnesses`
-  # as the filename operand (still selecting dune / resolving against caller cwd),
-  # not as the no-dune `--harnesses` flag.
+  rm -f "$caller_sub/rel-ctrl.targets" "$repo/rel-ctrl.targets"
+  # Single-parser dune-need handoff: `--targets-out --harnesses` and `--why --harnesses`
+  # treat `--harnesses` as the flag operand (still selecting dune / resolving against caller cwd),
+  # never as the no-dune `--harnesses` flag.
   rm -f "$caller_sub/--harnesses" "$repo/--harnesses"
   rc=0
   (cd "$caller_sub" && "$repo/tools/test-run.sh" affected --targets-out --harnesses HEAD) >"$out" 2>"$err" || rc=$?
@@ -4178,13 +4214,17 @@ WANT
   nd_rc=0
   (cd "$caller_sub" && PATH="$nodune_path" "$repo/tools/test-run.sh" affected --targets-out --harnesses HEAD) \
     >"$TMP/ts-nd.out" 2>"$TMP/ts-nd.err" || nd_rc=$?
+  nd_why_rc=0
+  (cd "$caller_sub" && PATH="$nodune_path" "$repo/tools/test-run.sh" affected --why --harnesses HEAD) \
+    >"$TMP/ts-nd-why.out" 2>"$TMP/ts-nd-why.err" || nd_why_rc=$?
   if [ "$rc" = 0 ] && [ -f "$caller_sub/--harnesses" ] && [ ! -e "$repo/--harnesses" ] &&
      grep -v '^#' "$caller_sub/--harnesses" | cmp -s - "$TMP/ts-want-direct" &&
-     [ "$nd_rc" = 2 ] && grep -qF 'test-run: dune not found' "$TMP/ts-nd.err"; then
-    report 0 'test-run.sh affected treats --harnesses after --targets-out as a filename operand and still selects dune'
+     [ "$nd_rc" = 2 ] && grep -qF 'test-run: dune not found' "$TMP/ts-nd.err" &&
+     [ "$nd_why_rc" = 2 ] && grep -qF 'test-run: dune not found' "$TMP/ts-nd-why.err"; then
+    report 0 'test-run.sh affected delegates option parsing to affected-tests.sh so --harnesses operands still select dune'
   else
-    report 1 'test-run.sh affected treats --harnesses after --targets-out as a filename operand and still selects dune' \
-      "rc=$rc nd_rc=$nd_rc nd_err=$(tr '\n' '|' <"$TMP/ts-nd.err")"
+    report 1 'test-run.sh affected delegates option parsing to affected-tests.sh so --harnesses operands still select dune' \
+      "rc=$rc nd_rc=$nd_rc nd_err=$(tr '\n' '|' <"$TMP/ts-nd.err") nd_why_rc=$nd_why_rc nd_why_err=$(tr '\n' '|' <"$TMP/ts-nd-why.err")"
   fi
   rm -f "$caller_sub/--harnesses" "$repo/--harnesses"
 

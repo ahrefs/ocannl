@@ -585,6 +585,8 @@ die() { echo "affected: $*" >&2; exit 2; }
 # One collation everywhere: `sort` and Perl's `sort` then agree bytewise, so
 # the printed order never depends on the caller's locale (gh-ocannl-1431).
 export LC_ALL=C
+needs_dune_only=${OCANNL_TOOL_AFFECTED_NEEDS_DUNE:-0}
+unset OCANNL_TOOL_AFFECTED_NEEDS_DUNE
 if [ -n "${OCANNL_TOOL_CALLER_PWD:-}" ]; then
   caller_pwd=$OCANNL_TOOL_CALLER_PWD
 else
@@ -609,12 +611,6 @@ if [ "${1:-}" = --reader-dump ]; then
 fi
 
 CDPATH= cd -P "$script_dir/.." || die "cannot cd to the repository root"
-command -v perl >/dev/null 2>&1 || die "perl not found"
-
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/affected.XXXXXX") || die "cannot create a temporary directory"
-tmp=$(cd "$tmp" && pwd -P) || die "cannot resolve $tmp"
-trap "exit 130" INT TERM
-trap 'rm -rf "${tmp:?}"' EXIT
 
 usage="usage: affected [--referenced-only] [--gpu-gated] [--targets-out FILE] [--why ALIAS|all]... [--harnesses] --since BASE [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--targets-out FILE] [--why ALIAS|all]... [--harnesses] REV | REV..REV | REV...REV [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--targets-out FILE] [--why ALIAS|all]... [--harnesses] --files PATH... | affected --harness-census [MEMBER]"
 # Link-only aliases (see the Perl below) are printed last, and named on stderr;
@@ -625,7 +621,7 @@ gpu_gated=0
 harnesses=0
 census=0 census_member=
 targets_out=
-: >"$tmp/why"
+why_args=()
 mode=git
 old_rev= new_rev=
 revs=()
@@ -662,8 +658,8 @@ while [ $# -gt 0 ]; do
     --referenced-only=*) die "--referenced-only is a flag and takes no value: $1 ($usage)" ;;
     --why)
       [ $# -ge 2 ] && [ -n "$2" ] || die "--why needs an alias, or all ($usage)"
-      printf '%s\n' "$2" >>"$tmp/why"; shift 2 ;;
-    --why=?*) printf '%s\n' "${1#--why=}" >>"$tmp/why"; shift ;;
+      why_args+=("$2"); shift 2 ;;
+    --why=?*) why_args+=("${1#--why=}"); shift ;;
     --why=) die "--why needs an alias, or all ($usage)" ;;
     --) args+=("$@"); break ;;
     *) args+=("$1"); shift ;;
@@ -676,7 +672,7 @@ if [ "$census" = 1 ]; then
   [ "$gpu_gated" = 0 ] || die "--harness-census prints no alias, so --gpu-gated has none to filter ($usage)"
   [ "$referenced_only" = 0 ] || die "--harness-census prints no alias, so --referenced-only has nothing to leave off ($usage)"
   [ -z "$targets_out" ] || die "--harness-census prints no alias, so --targets-out has none to write ($usage)"
-  [ ! -s "$tmp/why" ] || die "--harness-census prints no alias, so --why has none to explain ($usage)"
+  [ ${#why_args[@]} -eq 0 ] || die "--harness-census prints no alias, so --why has none to explain ($usage)"
   [ $# -eq 0 ] || die "--harness-census reads no change, so it takes no revision, --since or --files: $* ($usage)"
   mode=census
 # Both rank and explain aliases, which --harnesses does not print.
@@ -684,8 +680,28 @@ elif [ "$harnesses" = 1 ]; then
   [ "$gpu_gated" = 0 ] || die "--harnesses and --gpu-gated print different lists ($usage)"
   [ "$referenced_only" = 0 ] || die "--harnesses prints no alias, so --referenced-only has nothing to leave off ($usage)"
   [ -z "$targets_out" ] || die "--harnesses prints no alias, so --targets-out has none to write ($usage)"
-  [ ! -s "$tmp/why" ] || die "--harnesses prints no alias, so --why has none to explain ($usage)"
-else
+  [ ${#why_args[@]} -eq 0 ] || die "--harnesses prints no alias, so --why has none to explain ($usage)"
+fi
+# Answer `tools/test-run.sh affected`'s dune-need probe from this one parser
+# (exit 3: no dune needed; exit 0: needs dune; exit 2: usage error above).
+if [ "$needs_dune_only" = 1 ]; then
+  if [ "$census" = 1 ] || [ "$harnesses" = 1 ] || [ -n "$reader_kind" ]; then
+    exit 3
+  fi
+  exit 0
+fi
+
+command -v perl >/dev/null 2>&1 || die "perl not found"
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/affected.XXXXXX") || die "cannot create a temporary directory"
+tmp=$(cd "$tmp" && pwd -P) || die "cannot resolve $tmp"
+trap "exit 130" INT TERM
+trap 'rm -rf "${tmp:?}"' EXIT
+: >"$tmp/why"
+if [ ${#why_args[@]} -gt 0 ]; then
+  printf '%s\n' "${why_args[@]}" >"$tmp/why"
+fi
+if [ "$census" = 0 ] && [ "$harnesses" = 0 ]; then
   # Reach diagnostics are produced as the graph is read. Give the completed
   # verdict first use of stderr, including on the probe's fallback path.
   exec 3>&2 2>"$tmp/diagnostics" || die "cannot buffer diagnostics"
@@ -4462,11 +4478,10 @@ for my $f (grep { $_ ne "" } split /\n/, slurp("$tmp/dune-files")) {
     my $mitems = eval { parse_dune($dune_text{$f}, $f, 1) } or fail($@ =~ s/\n$//r);
     for my $ds (dune_stanzas($fdir, $mitems)) {
       push @{$backend_by_dir{$ds->{dir}}}, $ds;
-      if ($gpu_gated) {
-        my $decl = stanza_backend_decl($ds);
-        push @gpu_stanzas, $ds if ref $decl && grep { /^(?:cuda|hip|metal)$/ } @$decl;
-      }
-      push @rule_backend_stanzas, $ds if $ds->{kind} eq "rule" && defined dfield($ds->{x}, "affected_rule_backends");
+      my $decl = stanza_backend_decl($ds);
+      my @pinned_bks = (ref $decl && !(@$decl == 1 && $decl->[0] eq "any")) ? @$decl : ();
+      push @gpu_stanzas, $ds if $gpu_gated && grep { /^(?:cuda|hip|metal)$/ } @pinned_bks;
+      push @rule_backend_stanzas, { %$ds, pinned_bks => \@pinned_bks } if $ds->{kind} eq "rule" && @pinned_bks;
       for my $def (dfields($ds->{x}, "affected_default_def")) {
         my ($dname, $bstr, $tstr, $where) = @$def;
         fail("$where: duplicate `ocannl-backend-default:` definition for `$dname` (already defined at $default_defs{$dname}{where})")
@@ -4494,10 +4509,9 @@ for my $f (grep { $_ ne "" } split /\n/, slurp("$tmp/dune-files")) {
             if $seen_r{$dname}++;
           push @names_r, [$dname, $where];
         }
-        my @sbks = map { @$_ } dfields($ds->{x}, "affected_stanza_backends");
         push @default_readers, {
           dir => $ds->{dir}, kind => $ds->{kind}, x => $ds->{x}, reads => \@names_r,
-          stanza_bks => @sbks ? { map { $_ => 1 } @sbks } : undef,
+          stanza_bks => @pinned_bks ? { map { $_ => 1 } @pinned_bks } : undef,
         };
       }
     }
@@ -6205,7 +6219,7 @@ sub alias_rule_backends {   # alias -> hashref of backends explicitly pinned on 
     next unless (grep { !ref && $_ eq $a->{alias} } @aliases)
       || (grep { !ref && $own{rpath($ds->{dir}, $_) // ""} } @targets);
     $any = 1;
-    for my $rb (dfields($ds->{x}, "affected_rule_backends")) { $bks{$_} = 1 for @$rb }
+    $bks{$_} = 1 for @{$ds->{pinned_bks}};
   }
   return $any ? \%bks : undef;
 }
