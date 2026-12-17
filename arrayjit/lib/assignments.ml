@@ -826,15 +826,10 @@ let reset_padding_regions tn neutral_value : Low_level.t list =
       :: [
            Low_level.loop_over_padding_region ~dims:(Lazy.force tn.dims) ~padding:padding_arr
              ~body:(fun idcs ->
-               Low_level.Set
-                 {
-                   tn;
-                   idcs;
-                   llsc = Low_level.Constant neutral_value;
-                   debug =
-                     Stdlib.Format.asprintf "%a padding := %s" Tn.Debug_name.pp (Tn.debug_name tn)
-                       (Float.to_string neutral_value);
-                 });
+               (* Leave [debug] blank so [C_syntax.resolve_store_source] renders padding-reset
+                  stores through the batch-wide [Low_level.store_source_printer], matching the
+                  node's other stores. *)
+               Low_level.Set { tn; idcs; llsc = Low_level.Constant neutral_value; debug = "" });
          ]
 
 (* The fill of a padded node's margins with its committed value; nothing for an unpadded node. *)
