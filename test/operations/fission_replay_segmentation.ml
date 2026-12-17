@@ -27,8 +27,10 @@
    a GPU backend. 7. The unfissioned routine's single segment records whether its head zero stayed
    whole ([`Unfolded], gh-ocannl-1480), and a replay rebuilds exactly the segment it recorded; a
    [`Normal] record of it still replays folded. 8. Replay never re-coalesces adjacent unscheduled
-   segments and restores every placement promotion (pre-promoted and crossing) when a replay
-   raises. *)
+   segments and restores every placement promotion (pre-promoted and crossing) when a replay raises.
+   9. Replay skips [analyze_parallel_chains] on every unit (including folded zero expansions) while
+   reproducing derived segmentations across zero runs, parallelizable nests, bare [Bail] writes and
+   folded zeros. *)
 
 open Base
 open Ocannl
@@ -834,3 +836,147 @@ let () =
            "Ir__Schedule.promote_and_schedule";
            "Ir__Schedule.record_and_promote";
          ])
+
+(* --- 9. Replay skips [analyze_parallel_chains] on every unit, including folded zero expansions,
+   and reads nothing the skipped analysis produces. --- *)
+let () =
+  let n = 8 in
+  let mk = Ll_test.node_factory ~first_id:9100 ~dims:[| n |] () in
+  let mk2 = Ll_test.node_factory ~first_id:9110 ~dims:[| n; n |] () in
+  let mk_small = Ll_test.node_factory ~first_id:9120 ~dims:[| 4 |] () in
+  let src = mk "r9_src"
+  and dst = mk "r9_dst"
+  and bare = mk "r9_bare"
+  and z_big = mk "r9_z_big"
+  and z_small = mk_small "r9_z_small"
+  and mat = mk2 "r9_mat"
+  and acc = mk "r9_acc" in
+  let i1 = Ll_test.sym () and i2 = Ll_test.sym () and k2 = Ll_test.sym () in
+  let loop_stmt =
+    Ll_test.loop_n i1 n
+      (Ll_test.set dst
+         [| Ll_test.iter i1 |]
+         (Ll_test.add (Ll_test.get src [| Ll_test.iter i1 |]) (Ll_test.c 1.)))
+  in
+  (* Bare materialized write: [analyze_parallel_chains] raises [Bail] on it and derivation isolates
+     it as [`Solo]. *)
+  let bare_stmt = Ll_test.set bare [| Ir.Indexing.Fixed_idx 0 |] (Ll_test.c 2.) in
+  let red_stmt =
+    Ll_test.loop_n i2 n
+      (Ll_test.loop_n k2 n
+         (Ll_test.set acc
+            [| Ll_test.iter i2 |]
+            (Ll_test.add
+               (Ll_test.get acc [| Ll_test.iter i2 |])
+               (Ll_test.get mat [| Ll_test.iter i2; Ll_test.iter k2 |]))))
+  in
+  let make_opt ~name llc =
+    let ctx = LL.empty_optimize_ctx () in
+    LL.decide_materialized ~provenance:(Ir.Tnode.Site "589:test-ll-materialize") ctx
+      [ src; dst; bare; z_big; z_small; mat; acc ];
+    LL.optimize ctx ~unoptim_ll_source:None ~ll_source:None ~name [] llc
+  in
+  let single_opt = make_opt ~name:"replay_no_chains_single" loop_stmt in
+  let multi_opt =
+    make_opt ~name:"replay_no_chains_multi"
+      (LL.unflat_lines [ LL.Zero_out z_big; LL.Zero_out z_small; loop_stmt; bare_stmt ])
+  in
+  let fold_opt =
+    make_opt ~name:"replay_no_chains_fold" (LL.unflat_lines [ LL.Zero_out acc; red_stmt ])
+  in
+  let in_chain_analysis = Interrupt_sweep.in_function "Ir__Schedule.analyze_parallel_chains" in
+  (* Positive control: on a single statement no merge runs, so [analyze_parallel_chains] is only
+     called inside [collect_units] when deriving. *)
+  let derive_allocs, derive_outcome =
+    Interrupt_sweep.count ~within:in_chain_analysis (fun () ->
+        Sched.fission_segmented
+          ~preset:(fun _ -> [])
+          ~zero_sched:(fun _ -> [])
+          ~static_indices:[] (copy single_opt))
+  in
+  Stdio.eprintf
+    "9 (control): derive single-unit analyze_parallel_chains allocs=%d (not part of the golden)\n%!"
+    derive_allocs;
+  p "9 (control): deriving a single-unit routine runs analyze_parallel_chains in collect_units"
+    (Result.is_ok derive_outcome && derive_allocs > 0);
+  (* Multi-segment routine: zero run (out of shape order) + parallelizable nest + bare Bail
+     write. *)
+  let limits = Ir.Backend_intf.no_hardware_limits in
+  let derived_seg, derived_tuples =
+    Sched.fission_segmented
+      ~preset:(Sched.default_gpu ~min_parallel:1 ~limits)
+      ~zero_sched:(Sched.zero_expansion ~min_parallel:1 ~limits)
+      ~static_indices:[] (copy multi_opt)
+  in
+  let pre_digests tuples =
+    List.map tuples ~f:(fun (_, pre, _, _) ->
+        SC.digest (SC.canonicalize ~with_placements:false pre))
+  in
+  p "9 (premise): multi-segment derivation produces zeros, normal and solo segments"
+    (List.length derived_seg >= 3
+    && List.exists derived_seg ~f:(fun (k, _) -> Sched.equal_segment_kind k `Zeros)
+    && List.exists derived_seg ~f:(fun (k, _) -> Sched.equal_segment_kind k `Normal)
+    && List.exists derived_seg ~f:(fun (k, _) -> Sched.equal_segment_kind k `Solo));
+  let replay_multi_allocs, replay_multi_outcome =
+    Interrupt_sweep.count ~within:in_chain_analysis (fun () ->
+        Sched.fission_replay ~plan:derived_seg
+          ~schedule:(fun _ _ -> Some [])
+          ~preset:(fun _ -> [])
+          ~zero_sched:(fun _ -> [])
+          ~static_indices:[] (copy multi_opt))
+  in
+  let replay_fallback_allocs, replay_fallback_outcome =
+    Interrupt_sweep.count ~within:in_chain_analysis (fun () ->
+        Sched.fission_replay ~plan:derived_seg
+          ~schedule:(fun _ _ -> None)
+          ~preset:(fun _ -> [])
+          ~zero_sched:(fun _ -> [])
+          ~static_indices:[] (copy multi_opt))
+  in
+  Stdio.eprintf "9: multi replay allocs=%d, fallback replay allocs=%d (not part of the golden)\n%!"
+    replay_multi_allocs replay_fallback_allocs;
+  p "9: multi-segment replay never calls analyze_parallel_chains"
+    (replay_multi_allocs = 0 && replay_fallback_allocs = 0);
+  p "9: multi-segment replay reproduces derived segmentation and segment digests"
+    (match (replay_multi_outcome, replay_fallback_outcome) with
+    | Ok (s1, t1), Ok (s2, t2) ->
+        Sched.equal_segmentation s1 derived_seg
+        && Sched.equal_segmentation s2 derived_seg
+        && List.equal String.equal (pre_digests t1) (pre_digests derived_tuples)
+        && List.equal String.equal (pre_digests t2) (pre_digests derived_tuples)
+    | _ -> false);
+  (* Folded-zero routine: [segments_of_plan] invokes [f_fold]'s [expand ()] on the head zero. *)
+  let folded_seg, folded_tuples =
+    Sched.fission_segmented ~fold_zeros:true
+      ~preset:(Sched.default_gpu ~min_parallel:1 ~limits)
+      ~zero_sched:(Sched.zero_expansion ~min_parallel:1 ~limits)
+      ~static_indices:[] (copy fold_opt)
+  in
+  let zero_expanded (pre : LL.optimized) =
+    List.exists (LL.flat_lines [ pre.LL.llc ]) ~f:(function
+      | LL.Zero_out _ -> false
+      | stmt -> Option.exists (LL.zero_initializer_target stmt) ~f:(Ir.Tnode.equal acc))
+  in
+  p "9 (premise): derivation folds the reduction's zero into a single [`Normal] segment"
+    (match (folded_seg, folded_tuples) with
+    | [ (`Normal, 2) ], [ (_, pre, _, _) ] -> zero_expanded pre
+    | _ -> false);
+  let replay_fold_allocs, replay_fold_outcome =
+    Interrupt_sweep.count ~within:in_chain_analysis (fun () ->
+        Sched.fission_replay ~plan:folded_seg
+          ~schedule:(fun _ _ -> Some [])
+          ~preset:(fun _ -> [])
+          ~zero_sched:(fun _ -> [])
+          ~static_indices:[] (copy fold_opt))
+  in
+  Stdio.eprintf "9: folded-zero replay allocs=%d (not part of the golden)\n%!" replay_fold_allocs;
+  p "9: folded-zero replay never calls analyze_parallel_chains" (replay_fold_allocs = 0);
+  p "9: folded-zero replay expands the head zero and matches the derived segment digest"
+    (match replay_fold_outcome with
+    | Ok (seg, [ (_, pre, _, _) ]) ->
+        Sched.equal_segmentation seg folded_seg
+        && zero_expanded pre
+        && List.equal String.equal
+             (pre_digests [ (`Normal, pre, [], pre) ])
+             (pre_digests folded_tuples)
+    | _ -> false)
