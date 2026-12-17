@@ -3782,7 +3782,12 @@ let computation_free_locals ?scope_retracts ?decide_where ?init_loops ~self code
 
 (* {!elide_unevaluated_operands} is applied to what is stored once the candidate is accepted
    (gh-ocannl-625). The legality walk judges the computation as captured: the elision changes what
-   the table's readers see, not which candidates are accepted.
+   the table's readers see, not which candidates are accepted. This pass remains load-bearing even
+   though [virtual_llc]'s [walk_scalar_operands] already elides decided [Where] arms and shut gates
+   during capture: (1) [Set_from_vec] producers are captured raw without walking their operands
+   (gh-509 task 4), and (2) [walk_scalar_operands] checks [preserves_gate_types] before walking a
+   shut gate's second operand, so a float-valued or RNG-conversion sub-expression sitting only in a
+   dead [Where] arm blocks first-pass elision until that dead arm is erased here on the second pass.
 
    [capture_hit] (gh-ocannl-1514, gh-ocannl-1551) is an inherited read that the capture walk
    producing [top_llc] met in the candidate's own code and left un-inlined (see [virtual_llc]'s

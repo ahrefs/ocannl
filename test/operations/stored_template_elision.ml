@@ -225,6 +225,123 @@ let case_precision_dependent_gate () =
   p "precision-dependent gate: the operand behind it is kept"
     (Option.equal Int.equal (template_count ctx v ~f:(read_of gx)) (Some 1))
 
+(* Templates where [check_and_store_virtual]'s [elide_unevaluated_operands] pass is load-bearing
+   past [virtual_llc]'s own [walk_scalar_operands] capture walk: (1) A shut gate whose second
+   operand holds a float-valued expression only in a dead [Where] arm: pass 1 sees [float_valued] on
+   the unwalked [Where] and declines to elide the gate operand, descending to erase [sin z]; pass 2
+   then sees [preserves_gate_types] hold and elides the whole gated operand ([gx] or [merge(msrc)]).
+   (2) A [Set_from_vec] producer, which [virtual_llc] captures raw without walking its argument:
+   only pass 2 elides a dead arm in its stored template. *)
+let case_second_pass_elision () =
+  let build_gx () =
+    let gx = mk "sp_gx" and z = mk "sp_z" and ell = mk "sp_ell" in
+    let v = mk "sp_v" and out = mk "sp_out" in
+    List.iter [ gx; z; ell; out ] ~f:materialize;
+    let llc_a =
+      let s = sym () in
+      let sin_z = LL.apply_op (Ir.Ops.Unop Ir.Ops.Sin) [| get z [| iter s |] |] in
+      loop_n s dim
+        (set v
+           [| iter s |]
+           (add
+              (get ell [| iter s |])
+              (binop Ir.Ops.Relu_gate (c (-1.)) (where_ (ic 1) (get gx [| iter s |]) sin_z))))
+    in
+    let llc_b =
+      let s = sym () in
+      loop_n s dim (set out [| iter s |] (get v [| iter s |]))
+    in
+    (gx, z, ell, v, out, llc_a, llc_b)
+  in
+  let ell_vals = Array.init dim ~f:(fun i -> 25. +. Float.of_int i) in
+  let gx_vals = Array.init dim ~f:(fun i -> 55. +. Float.of_int i) in
+  let z_vals = Array.init dim ~f:(fun i -> 1. +. Float.of_int i) in
+  let gx, z, ell, v, out, llc_a, llc_b = build_gx () in
+  let ctx = LL.empty_optimize_ctx () in
+  let o_a = optimize_in ctx ~name:"sts_sp_gx_a" llc_a in
+  p "second-pass gate: routine A defers v" (known_virtual o_a v);
+  p "second-pass gate: the stored template elides gx after the dead sin arm is cleared"
+    (Option.equal Int.equal (template_count ctx v ~f:(read_of gx)) (Some 0)
+    && Option.equal Int.equal (template_count ctx v ~f:(read_of z)) (Some 0));
+  let o_b = optimize_in ctx ~name:"sts_sp_gx_b" llc_b in
+  p "second-pass gate: neither gx nor z is an input of routine B"
+    ((not (Set.mem (inputs o_b) gx)) && not (Set.mem (inputs o_b) z));
+  let got =
+    execute ~name:"sts_sp_gx_b" o_b ~seed:[ (ell, ell_vals); (out, blank dim) ] ~read:[ out ]
+  in
+  p_all2 "second-pass gate: executed values are the live operand's" (List.hd_exn got) ell_vals
+    ~f:Float.equal;
+  let gx_m, z_m, ell_m, v_m, out_m, llc_am, llc_bm = build_gx () in
+  let got_m =
+    materialized_reading ~name:"sts_sp_gx" ~v:v_m ~llc_a:llc_am ~llc_b:llc_bm
+      ~seed_a:[ (ell_m, ell_vals); (gx_m, gx_vals); (z_m, z_vals) ]
+      ~seed_b:[ (out_m, blank dim) ]
+      ~read:[ out_m ]
+  in
+  p_all2 "second-pass gate: the deferred reading agrees with the materialized one" (List.hd_exn got)
+    (List.hd_exn got_m) ~f:Float.equal;
+  (* Merge-buffer twin: without pass 2, the merge read survives in the stored template and routine B
+     is refused for a cross-routine merge splice. *)
+  let msrc = mk "sp_msrc" and zm = mk "sp_zm" and ellm = mk "sp_ellm" in
+  let vm = mk "sp_vm" and outm = mk "sp_outm" in
+  List.iter [ msrc; zm; ellm; outm ] ~f:materialize;
+  let llc_ma =
+    let s = sym () in
+    let sin_z = LL.apply_op (Ir.Ops.Unop Ir.Ops.Sin) [| get zm [| iter s |] |] in
+    loop_n s dim
+      (set vm
+         [| iter s |]
+         (add
+            (get ellm [| iter s |])
+            (binop Ir.Ops.Relu_gate (c (-1.))
+               (where_ (ic 1) (LL.Get_merge_buffer (msrc, [| iter s |])) sin_z))))
+  in
+  let llc_mb =
+    let s = sym () in
+    loop_n s dim (set outm [| iter s |] (get vm [| iter s |]))
+  in
+  let ctx_m = LL.empty_optimize_ctx () in
+  let o_ma = optimize_in ctx_m ~name:"sts_sp_merge_a" llc_ma in
+  p "second-pass merge gate: routine A defers v" (known_virtual o_ma vm);
+  p "second-pass merge gate: the stored template no longer reads the merge buffer"
+    (Option.equal Int.equal (template_count ctx_m vm ~f:(merge_read_of msrc)) (Some 0));
+  (match consume ctx_m ~name:"sts_sp_merge_b" llc_mb with
+  | Error msg ->
+      p
+        ("second-pass merge gate: consuming v in a later routine is legal (refused: " ^ msg ^ ")")
+        false
+  | Ok o_mb ->
+      p "second-pass merge gate: consuming v in a later routine is legal" true;
+      p "second-pass merge gate: routine B declares no merge buffer"
+        (Option.is_none o_mb.LL.merge_node);
+      let got_mb =
+        execute ~name:"sts_sp_merge_b" o_mb
+          ~seed:[ (ellm, ell_vals); (outm, blank dim) ]
+          ~read:[ outm ]
+      in
+      p_all2 "second-pass merge gate: executed values are the live operand's" (List.hd_exn got_mb)
+        ell_vals ~f:Float.equal);
+  (* Raw-captured Set_from_vec: virtual_llc skips walking the stored template, so only
+     check_and_store_virtual's elide_unevaluated_operands removes the dead merge arm. *)
+  let ctr = (node_factory ~prec:Ir.Ops.uint4x32 ~first_id:6440 ~dims:[| 1 |] ()) "sp_ctr" in
+  let msrc_v = (node_factory ~prec:Ir.Ops.uint4x32 ~first_id:6445 ~dims:[| 1 |] ()) "sp_vmsrc" in
+  let vv = mk "sp_vv" in
+  List.iter [ ctr; msrc_v ] ~f:materialize;
+  let llc_va =
+    let i = sym () in
+    loop_n i 1
+      (set_from_vec ~length:4 ~vec_unop:Ir.Ops.Uint4x32_to_prec_uniform vv
+         [| aff [ (4, i) ] 0 |]
+         ( where_own (ic 1) (get ctr [| iter i |]) (LL.Get_merge_buffer (msrc_v, [| iter i |])),
+           Ir.Ops.uint4x32 ))
+  in
+  let ctx_v = LL.empty_optimize_ctx () in
+  let o_va = optimize_in ctx_v ~name:"sts_sp_vec_a" llc_va in
+  p "second-pass raw Set_from_vec: routine A defers v" (known_virtual o_va vv);
+  p "second-pass raw Set_from_vec: the stored template elides the dead merge arm and keeps ctr"
+    (Option.equal Int.equal (template_count ctx_v vv ~f:(merge_read_of msrc_v)) (Some 0)
+    && Option.equal Int.equal (template_count ctx_v vv ~f:(read_of ctr)) (Some 1))
+
 let case_gate_precision_contracts () =
   let run ~name ~prec rhs ~first ~second ~expected =
     let dims = [| dim |] in
@@ -1430,6 +1547,7 @@ let () =
   case_provenance ();
   case_gate ();
   case_precision_dependent_gate ();
+  case_second_pass_elision ();
   case_gate_precision_contracts ();
   case_kept_loop ();
   case_live_code ();
