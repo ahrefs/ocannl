@@ -345,6 +345,7 @@ echo "extra: new" >out/test/operations/scanner_extra.expected
   sync "$r"
   runs=$(grep '^test-run run build' "$r/calls")
   if [ "$(cat "$r/rc")" = 0 ] && [ "$(cat "$r/round")" = 3 ] &&
+    grep -q 'refusal-manifest-sync.sh: running 3 alias(es) for 4 golden(s)' "$r/stdout" &&
     printf '%s\n' "$runs" | head -1 |
       grep -qx 'test-run run build --force @test/operations/runtest-scanner @test/operations/runtest-scanner-drifted @test/operations/runtest-audit' &&
     grep -q '^promote .*test/operations/scanner\.expected' "$r/calls" &&

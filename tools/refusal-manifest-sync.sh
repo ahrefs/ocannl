@@ -128,7 +128,7 @@ done <<EOF
 $plan
 EOF
 [ "${#aliases[@]}" -gt 0 ] || exit 0
-echo "refusal-manifest-sync.sh: running ${#aliases[@]} golden(s)"
+echo "refusal-manifest-sync.sh: running ${#aliases[@]} alias(es) for ${#goldens[@]} golden(s)"
 logs=()
 round=1
 force=(--force)
