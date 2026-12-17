@@ -480,13 +480,22 @@ let () =
     List.find_map windows ~f:(fun (label, digest, _) ->
         if is_seeded label then Some digest else None)
   in
+  let print_decline_census ~tag (r : Autotune.report) =
+    Stdio.eprintf "%s declines (not part of the golden): candidates_failed=%d entries=%d\n%!" tag
+      r.Autotune.candidates_failed (List.length r.Autotune.declines);
+    List.iter r.Autotune.declines ~f:(fun (d : Autotune.decline_summary) ->
+        Stdio.eprintf "%s decline entry (not part of the golden): %s x%d\n%!" tag
+          (Sexp.to_string_hum (Ir.Schedule_outcome.sexp_of_rejection_key d.key))
+          d.count)
+  in
   Option.iter searched ~f:(fun ((r : Autotune.report), windows) ->
       Stdio.eprintf
         "scripted search (not part of the golden): %d windows, %d seeded singles proposed, %d \
          timed, %d joined, %d refused in all\n\
          %!"
         (List.length windows) r.seeded_single_candidates r.seeded_single_timed r.seeded_single_joins
-        r.timings_contended);
+        r.timings_contended;
+      print_decline_census ~tag:"scripted search" r);
   searched_claim "the search seeds seeded singles, and no single over its own segmentation"
     (fun r _ ->
       p "the search seeds seeded singles, and no single over its own segmentation"
@@ -604,7 +613,14 @@ let () =
          joined; %d split-reduce singles\n\
          %!"
         r.seeded_split_candidates r.seeded_split_timed r.seeded_split_joins
-        r.split_reduce_candidates);
+        r.split_reduce_candidates;
+      Stdio.eprintf
+        "split search declines (not part of the golden): candidates_failed=%d entries=%d\n%!"
+        r.Autotune.candidates_failed (List.length r.Autotune.declines);
+      List.iter r.Autotune.declines ~f:(fun (d : Autotune.decline_summary) ->
+          Stdio.eprintf "split search decline entry (not part of the golden): %s x%d\n%!"
+            (Sexp.to_string_hum (Ir.Schedule_outcome.sexp_of_rejection_key d.key))
+            d.count));
   let claim = claim searched in
   claim "the search seeds seeded split singles, and no split single around presets"
     (fun label (r, _, _) ->

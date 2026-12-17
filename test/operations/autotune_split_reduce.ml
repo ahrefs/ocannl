@@ -44,6 +44,14 @@ let composite_window (r : Autotune.report) =
 let replayed (r : Autotune.report) =
   match r.Autotune.outcome with Autotune.Cache_replay -> true | _ -> false
 
+let print_decline_census ~tag (r : Autotune.report) =
+  Stdio.eprintf "%s declines (not part of the golden): candidates_failed=%d entries=%d\n%!" tag
+    r.Autotune.candidates_failed (List.length r.Autotune.declines);
+  List.iter r.Autotune.declines ~f:(fun (d : Autotune.decline_summary) ->
+      Stdio.eprintf "%s decline entry (not part of the golden): %s x%d\n%!" tag
+        (Sexp.to_string_hum (Ir.Schedule_outcome.sexp_of_rejection_key d.key))
+        d.count)
+
 (* Zeros compare equal to zeros. A fragment mapping that reads outside the staged block, a kernel
    that never ran, or a reference whose own setup silently collapsed all yield all-zeros, and a
    parity check between two zero arrays passes while covering nothing (gh-ocannl-481 item 3). Every
@@ -208,7 +216,9 @@ let () =
   let ctx = Context.auto () in
   let ctx, routine =
     Autotune.tune ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir:""
-      ~report:(fun r -> report := Some r)
+      ~report:(fun r ->
+        print_decline_census ~tag:"asr_tuned" r;
+        report := Some r)
       ctx
       (named "asr_tuned" (Train.forward y1))
       Ir.Indexing.Empty
@@ -324,7 +334,9 @@ let () =
   let ctx = Context.auto () in
   let ctx, routine =
     Autotune.tune ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir:""
-      ~report:(fun r -> report := Some r)
+      ~report:(fun r ->
+        print_decline_census ~tag:"asr_ms_tuned" r;
+        report := Some r)
       ctx
       (named "asr_ms_tuned" (Train.forward z1))
       Ir.Indexing.Empty
@@ -530,7 +542,9 @@ let () =
        of the tuner's or of split-reduce's -- it keeps a platform trap out of a test about
        split-reduce reachability. *)
     Autotune.tune ~timing:Autotune.Isolated ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir:""
-      ~report:(fun r -> report := Some r)
+      ~report:(fun r ->
+        print_decline_census ~tag:"asr_cg_tuned" r;
+        report := Some r)
       ctx
       (named "asr_cg_tuned" (Train.grad_update loss1))
       Ir.Indexing.Empty
@@ -624,6 +638,7 @@ let () =
   let got = Context.get_values ctx z1.Tensor.value in
   (match !report with
   | Some r ->
+      print_decline_census ~tag:"asr_rk_capped" r;
       (* Only the top-ranked (large-output) site is seeded: red 128 admits b ∈ {8, 32} of the CPU
          sweep, b ∈ {32} of the GPU sweep. *)
       p "only the top-cost site is seeded under the cap"

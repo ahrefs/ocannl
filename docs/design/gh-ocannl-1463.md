@@ -181,80 +181,89 @@ Today `Low_level` has two separate rules for collective synchronization:
   uniform conditional syncs and proves uniform participation across enclosing loops, guards,
   launch-extent masking, duplicated loop occurrences, and `Tile_mma` brackets.
 
-## 6. Evidence types retiring the scans (#2665)
+## 6. Evidence types and scan boundaries (#2665)
 
-### 6.1 `render_decline_inventory` → `Schedule.Validated.t`
+Per the mid-wave decision (`ahrefs/ocannl#1463#issuecomment-7801683296`), this design note claims
+only guarantees that OCaml's type system actually enforces. Slice 1 claims the retirement of
+neither `render_decline_inventory` nor `schedule_refusal_scan`.
+
+### 6.1 `render_decline_inventory` and opaque `Schedule.Validated.t`
 
 Row G3 (#2818) already introduced `[@@unboxed]` phase wrappers inside `C_syntax.compile_proc_units`
 (`validated_llc`, `rotor_checked_llc`, `launch_plan`). The cross-module evidence type generalizes
-that pattern:
+that pattern while staying **opaque** outside its producer (`Schedule`) and consumer (`C_syntax`):
 
 ```ocaml
 module Validated : sig
   type t
-  type resolved_plans (* immutable bindings, storage classes, collective & register-tile plans *)
 
   val check :
     facts:Backend_intf.legality_facts ->
     Low_level.optimized ->
     (t, legality_violation) Result.t
 
-  (* Read-only views over the frozen snapshot; no mutable [Tn.Placements.t] handle escapes. *)
-  val llc : t -> Low_level.t
-  val placements_snapshot : t -> Tn.Placements.snapshot
-  val resolved_plans : t -> resolved_plans
   val facts : t -> Backend_intf.legality_facts
-
-  (* Fresh mutable copy for callers that want to keep transforming; cannot mutate [t]. *)
-  val to_optimized_copy : t -> Low_level.optimized
 end
 ```
 
-- **Immutability / alias isolation:** `Low_level.optimized` carries a mutable `optimize_ctx.placements`
-  table (`Tn.Placements.t`) that passes such as `Schedule.with_fission_state` (`schedule.ml:10561`)
-  mutate in place to promote crossing locals. Exposing `Validated.proc : t -> Low_level.optimized`
-  would let a caller mutate placements through that alias — or through the original `optimized`
-  passed into `Validated.check` — while retaining a stale `Validated.t`. Instead, `Validated.check`
-  takes a hermetic snapshot at entry (copying `optimized` and freezing `Tn.Placements.snapshot`,
-  which is an immutable map of finalized placements, alongside the immutable `Low_level.t` and
-  immutable `resolved_plans`). Neither `Validated.check`'s caller nor any accessor on `Validated.t`
-  holds a mutable reference into `Validated.t`. Any further transform operates on an ordinary
-  `Low_level.optimized` (or `to_optimized_copy`) and must pass `Validated.check` again to mint fresh
-  evidence.
-- `C_syntax.compile_proc_units` consumes `Validated.t` directly — reading `Validated.llc`,
-  `Validated.placements_snapshot`, and `Validated.resolved_plans` rather than an external mutable
-  `Placements.t` — verifies `facts` matches `B`, and constructs **zero**
-  `Cause_at (Backend_codegen, Illegal_schedule | Unsupported)` declines. Render-time checks stay as
-  internal-invariant assertions (`assert` / `invalid_arg`) guarding against compiler drift. External
-  compiler failures (`nvrtc`/`hiprtc`/Metal) remain `Backend_rejected` in the post-render compile
-  stage.
-- **Scan retirement condition:** `render_decline_inventory` is retired only once (1) `Validated.t`
-  isolates its frozen snapshot from mutable placement tables as above, (2) emission takes
-  `Validated.t` without reading unvalidated mutable placements, and (3) `C_syntax` constructs zero
-  `Backend_codegen` legality declines.
+- **No mutable handle escapes:** `Low_level.optimized` carries a mutable `optimize_ctx.placements`
+  table (`Tn.Placements.t`, mutated in place by passes such as `Schedule.with_fission_state` at
+  `schedule.ml:10561`), and `Low_level.t` itself contains mutable arrays (`Set.idcs`,
+  `Set_from_vec.idcs`, `Get` index arrays) and mutable `Tnode.t` dimensions (`Tn.dims`), all shared
+  by `Low_level.hermetic_copy` (`low_level.ml:1580-1586`). Exposing `Validated.proc` or
+  `Validated.llc : t -> Low_level.t` would let a caller mutate placements, store indices, or node
+  dimensions through an alias after validation while retaining a stale `Validated.t`.
+- Therefore `Validated.t` exposes **no** accessor returning a mutable `Low_level.t` or
+  `Tn.Placements.t`. To guarantee zero shared mutable state between validation and emission, Slice
+  2 must either:
+  1. freeze/deep-copy every mutable handle read by validation and emission (`Tn.Placements.t`,
+     `Set.idcs`, `Set_from_vec.idcs`, `Get` index arrays, `Tn.dims`) into an internal immutable
+     representation owned exclusively by `Validated.t`, consumed directly by `C_syntax`, or
+  2. run `Validated.check` immediately inside the emission boundary with no escaped `Validated.t`
+     handle that outlives emission.
+- `C_syntax.compile_proc_units` consumes `Validated.t` (verifying `facts` matches `B`) and
+  constructs **zero** `Cause_at (Backend_codegen, Illegal_schedule | Unsupported)` declines.
+  Render-time checks stay as internal-invariant assertions (`assert` / `invalid_arg`) guarding
+  against compiler drift. External compiler failures (`nvrtc`/`hiprtc`/Metal) remain
+  `Backend_rejected` in the post-render compile stage.
+- **Scan retirement condition:** `render_decline_inventory` is retired only once (1) validation and
+  emission share zero mutable state across `Validated.t` (no aliased `Tn.Placements.t`,
+  `Set.idcs`, `Get` index arrays, or `Tn.dims`), (2) emission reads only that isolated evidence,
+  and (3) `C_syntax` constructs zero `Backend_codegen` legality declines. Slice 1 does not claim
+  this retirement.
 
-### 6.2 `schedule_refusal_scan` → `Result.t`-returning transforms and raise discipline
+### 6.2 `schedule_refusal_scan` and `Result.t`-returning transforms
 
 In a follow-up slice, transform functions in `schedule.ml` and `sketch_families.ml` replace
 `raise (Schedule.refuse ...)` with `(Low_level.optimized, refusal) Result.t` threaded via `let*`,
 and `apply_classified` / `sketch_schedule` stop catching exceptions for candidate declines.
 
-However, OCaml's type system does not track exceptions: a function with return type
-`(Low_level.optimized, refusal) Result.t` still compiles if any branch calls `invalid_arg` or
-`failwith` on a candidate-dependent precondition, which would abort strict search — the exact
-failure `schedule_refusal_scan.ml:1-15` guards against. Therefore:
+`Result.t` types the declines a candidate makes on purpose and forces callers to handle them
+exhaustively. However, OCaml has no checked-exception or effect system: a transform returning
+`(Low_level.optimized, refusal) Result.t` still compiles if any branch raises on a
+candidate-dependent precondition — and shadowing a few unqualified names leaves qualified and
+formatted paths (`Stdlib.invalid_arg`, `Base.invalid_argf`, `failwithf`, `failwiths`, qualified
+exception constructors — all explicitly covered by `schedule_refusal_scan.ml:17-20,118-123`)
+reachable.
 
-- `Result.t` alone enforces that *explicit* refusals are typed and exhaustively handled by callers,
-  and separates normal candidate decline from exception unwinding, but does **not** by itself
-  prevent an accidental bare `invalid_arg`/`failwith` in a transform body.
-- **Scan retirement condition:** `schedule_refusal_scan` stays active until transform modules
-  compile under a compile-time raise boundary — e.g., an internal module prelude opened at the top
-  of `schedule.ml` and `sketch_families.ml` (or a dedicated `Schedule_transform` submodule) that
-  shadows `invalid_arg`, `failwith`, and `raise` with uninhabited/deprecated values and exposes only
-  `Error (Refusal ...)` for candidate preconditions and an explicit `Internal_invariant.bug ~here`
-  escape hatch for genuine compiler bugs. If that compile-time shadow is not adopted,
-  `schedule_refusal_scan` remains permanently as the structural trap check (per `AGENTS.md`'s
-  types-before-scans rule).
+- **Scan retirement condition:** `schedule_refusal_scan` **remains active until a mechanism types
+  the raise surface** (covering qualified and formatted raises, not merely unqualified shadows).
+  Slice 1 does not claim this retirement.
+
+### 6.3 Longer-term path to retiring both checks (Option B, out of scope for Slice 1)
+
+Retiring both scans structurally without defensive copies at the `Validated.t` boundary requires
+two compiler-wide investments that are explicitly deferred from Slice 1 (to be tracked as a
+follow-up):
+
+1. **Immutable `Low_level.t` and `Tnode.t` facts across the compiler:** replace mutable index and
+   dimension arrays (`Set.idcs`, `Set_from_vec.idcs`, `Get` index arrays, `Tn.dims`) with immutable
+   `Iarray.t` / immutable records and freeze placement tables at phase boundaries, eliminating
+   post-validation aliasing by construction.
+2. **Typed raise surface for transform modules:** compile transform modules inside a restricted
+   prelude / `-no-open` library boundary (or effect-typed transform monad / AST-enforced boundary)
+   where all unqualified, qualified, and formatted raise paths are unreachable except through an
+   explicit internal-invariant escape hatch.
 
 ## 7. Failure taxonomy and waiting issues
 
@@ -293,13 +302,14 @@ To unblock the six waiting issues consistently, compiler failures follow one thr
    - Fix #2662 (`~static_indices` required on `start_application`, threaded into `op_legality` /
      `scope_verdict` / `schedule_legality` and callers).
 2. **Slice 2 (follow-up PR):** add `Backend_intf.legality_facts`, thread it into `op_legality`,
-   persist `Privatize` tile provenance on `Low_level.optimized`, implement `Schedule.Validated.t`
-   with its frozen placement/plan snapshot (absorbing `hardware_binding_race` and typed
-   `try_warp_reduce` preconditions), publish `decide_register_tile` on `codegen_capabilities`, and
-   retire `Compile_driver.binding_race` and `render_decline_inventory` once §6.1's conditions hold.
+   persist `Privatize` tile provenance on `Low_level.optimized`, implement opaque
+   `Schedule.Validated.t` with zero shared mutable state (absorbing `hardware_binding_race` and
+   typed `try_warp_reduce` preconditions), publish `decide_register_tile` on
+   `codegen_capabilities`, and retire `Compile_driver.binding_race` and `render_decline_inventory`
+   only once §6.1's isolation conditions hold.
 3. **Slice 3 (follow-up PR):** migrate `schedule.ml` and `sketch_families.ml` transforms to
-   `Result.t`; retire `schedule_refusal_scan` only if §6.2's compile-time raise boundary lands
-   alongside it, otherwise keep the scan active.
+   `Result.t`; keep `schedule_refusal_scan` active until a mechanism types the raise surface
+   (§6.2–§6.3).
 4. **Slice 4 (if needed when guarded staged tiles arise):** unify `workgroup_reduce_sites` and
    `serialize_workgroup_barriers` uniformity predicates, extend `split_plain` for uniform
    conditional syncs, and relax `Barrier_under_guard`.
