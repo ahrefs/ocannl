@@ -867,4 +867,47 @@ let () =
     | Ok _ -> false);
   p "control: lane_extract flat_of valid single-block layout succeeds"
     (Result.is_ok
-       (synth_lane_extract ~name:"crf_lane_flat_ok" ~idcs:[| fixed 0; fixed 0 |] ~static_indices:[]))
+       (synth_lane_extract ~name:"crf_lane_flat_ok" ~idcs:[| fixed 0; fixed 0 |] ~static_indices:[]));
+  (* [ienv_narrow_from_cond] coalescing overflow: static [s] in [0..0], loops [t, u] in [0..1],
+     outer guard [M * s + t <= -M * s + u]. Both sides span [0, 1] (non-singleton so [loop_scalar]
+     keeps both [Embed_index] terms, and faithful at index precision), so [le] reaches
+     [Indexing.coalesce_affine_terms_opt (ta @ negated)] where [M + M] overflows [int]; it must
+     decline cleanly rather than raise, preserving the inner guard [t < 1]. The in-range control [s
+     <= -s + 1] over [s] in [0..1] coalesces to [2 * s - 1 <= 0], narrows [s] to [0, 0], and folds
+     the inner guard [s < 1] away. *)
+  let s_nc = sym () and t_nc = sym () and u_nc = sym () in
+  let st_nc = Idx.make_static_symbol ~static_range:1 s_nc in
+  let out_nc = nodes ~dims:[| 2; 2 |] "crf_narrow_coal_ovf" in
+  let outer_nc =
+    le (embed_idx (aff [ (m, s_nc); (1, t_nc) ] 0)) (embed_idx (aff [ (-m, s_nc); (1, u_nc) ] 0))
+  in
+  let inner_nc = lt (embed t_nc) (ic 1) in
+  let llc_nc =
+    loop_n t_nc 2
+      (loop_n u_nc 2
+         (if_idx outer_nc (if_idx inner_nc (set out_nc [| iter t_nc; iter u_nc |] (tag t_nc u_nc)))))
+  in
+  let o_nc =
+    optimize_quiet ~materialized:[ out_nc ] ~static_indices:[ st_nc ] ~name:"crf_narrow_coal_ovf"
+      llc_nc
+  in
+  p "ienv_narrow_from_cond: coalescing overflow declines cleanly and keeps inner guard"
+    (count_if o_nc = 2);
+  let got_nc =
+    interpret_read ~launch:[ (st_nc, 0) ] ~seed:[ (out_nc, [| -1.; -1.; -1.; -1. |]) ] out_nc o_nc
+  in
+  p "ienv_narrow_from_cond: coalescing overflow declined program writes t = 0 cells only"
+    (Array.equal Float.equal got_nc [| 1.; 2.; -1.; -1. |]);
+  let s_nok = sym () in
+  let out_nok = nodes ~dims:[| 2 |] "crf_narrow_coal_ok" in
+  let outer_nok = le (embed s_nok) (embed_idx (aff [ (-1, s_nok) ] 1)) in
+  let inner_nok = lt (embed s_nok) (ic 1) in
+  let llc_nok =
+    loop_n s_nok 2 (if_idx outer_nok (if_idx inner_nok (set out_nok [| iter s_nok |] (tick s_nok))))
+  in
+  let o_nok = optimize_quiet ~materialized:[ out_nok ] ~name:"crf_narrow_coal_ok" llc_nok in
+  p "control: ienv_narrow_from_cond in-range coalescing (s <= -s + 1) folds inner guard"
+    (count_if o_nok = 1);
+  let got_nok = interpret_read ~seed:[ (out_nok, [| -1.; -1. |]) ] out_nok o_nok in
+  p "control: ienv_narrow_from_cond in-range narrowed program writes cell 0 only"
+    (Array.equal Float.equal got_nok [| 1.; -1. |])

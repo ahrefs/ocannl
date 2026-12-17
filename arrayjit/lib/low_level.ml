@@ -1971,14 +1971,11 @@ let ienv_narrow_from_cond ienv ~(cprec : Ops.prec) (cond : scalar_t) : ienv =
           Option.all (List.map tb ~f:(fun (c, s) -> Option.map (C.neg c) ~f:(fun c -> (c, s))))
         in
         let offset = Option.bind (C.sub oa ob) ~f:(C.add shift) in
-        match (negated, offset) with
-        | Some negated, Some offset
-          when List.for_all
-                 (List.sort_and_group (ta @ negated) ~compare:(fun (_, s1) (_, s2) ->
-                      Indexing.compare_symbol s1 s2))
-                 ~f:(fun group -> Option.is_some (C.sum (List.map group ~f:fst))) ->
-            (* Every symbol's coefficient sum fits, so the (modular) coalescing is exact. *)
-            narrow_sym_env_le sym_env ~terms:(Indexing.coalesce_affine_terms (ta @ negated)) ~offset
+        let terms =
+          Option.bind negated ~f:(fun negated -> Indexing.coalesce_affine_terms_opt (ta @ negated))
+        in
+        match (terms, offset) with
+        | Some terms, Some offset -> narrow_sym_env_le sym_env ~terms ~offset
         | _ -> sym_env)
     | _ -> sym_env
   in
