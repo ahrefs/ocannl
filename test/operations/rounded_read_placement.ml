@@ -61,7 +61,7 @@ let half = Ops.half
 
 (* A quarter of the f16 ulp at 1: below half an ulp at every magnitude >= 1. *)
 let delta = Float.ldexp 1. (-(Ops.significand_bits half + 1))
-let round_to prec tn idcs = LL.Unop (Ops.Round_prec, (Ll_test.get tn idcs, prec))
+let round_to prec tn idcs = LL.Round_read (LL.Read_get (tn, idcs), prec)
 let round_read = round_to half
 
 (* Fresh nodes, each from its own factory so that a test can mix precisions; ids from [first_id]. *)
@@ -311,7 +311,7 @@ let () =
   in
   p "rrp_merge: the rounding holds the merge-buffer load"
     (Ll_test.count_scalar o.LL.llc ~f:(function
-       | LL.Unop (Ops.Round_prec, (LL.Get_merge_buffer _, _)) -> true
+       | LL.Round_read (LL.Read_merge_buffer _, _) -> true
        | _ -> false)
     = 1)
 
@@ -351,7 +351,7 @@ let () =
           Ll_test.optimize ~materialized:[ out ] ~name:"rrp_selection_form" llc)
     in
     Ll_test.count_scalar o.LL.llc ~f:(function
-      | LL.Unop (Ops.Round_prec, (LL.Get _, t)) -> Ops.equal_prec t half
+      | LL.Round_read (LL.Read_get _, t) -> Ops.equal_prec t half
       | _ -> false)
   in
   p "rrp_selection: both f32 arms are read rounded" (roundings ~first_id:10240 ~arm:f32_reads = 2);
@@ -645,3 +645,152 @@ let () =
     ~build:(sibling ~b:(Int64.shift_left 1L 54))
     ~selected:(fun _ -> 1. +. e9)
     ~rounded:(fun _ -> 1.)
+
+(* === leg 9 (gh-ocannl-2871): nested rounding preserves each intermediate precision ===
+
+   [v = s * (1 + 2^-8 + 2^-13)] in f32, with [s] a signed power of two. Narrowing to f16 first
+   rounds down to [s * (1 + 2^-8)], an exact bf16 midpoint that rounds to even ([s]). Narrowing
+   directly from f32 to bf16 sees the bit past the midpoint and rounds up to [s * (1 + 2^-7)]. *)
+let () =
+  let s i = Float.ldexp (if i % 2 = 0 then 1. else -1.) (i / 2) in
+  let v_seed =
+    Array.init n ~f:(fun i -> s i *. (1. +. Float.ldexp 1. (-8) +. Float.ldexp 1. (-13)))
+  in
+  let want = Array.init n ~f:s in
+  let wrong = Array.init n ~f:(fun i -> s i *. (1. +. Float.ldexp 1. (-7))) in
+  p_all2 "rrp_nested_round: direct f32->bf16 would differ in every cell" wrong want ~f:(fun a b ->
+      Float.(a <> b));
+  (* Nested [Round_read (Read_round (Read_get v, half), bfloat16)] in one expression. *)
+  let nested_node = node_maker ~first_id:10600 in
+  let v1 = nested_node "nv" and out1 = nested_node "nout" in
+  let i1 = Ll_test.sym () in
+  let llc_nested =
+    Ll_test.loop_n i1 n
+      (Ll_test.set_at out1 (Ll_test.iter i1)
+         (LL.Round_read (LL.Read_round (LL.Read_get (v1, [| Ll_test.iter i1 |]), half), Ops.bfloat16)))
+  in
+  let opt_nested, got_nested =
+    with_pinned_virtualize_settings (fun () ->
+        Ll_test.optimize_and_execute ~materialized:[ v1; out1 ] ~name:"rrp_nested_round" llc_nested
+          ~seed:[ (v1, v_seed); (out1, Ll_test.blank n) ]
+          ~read:[ out1 ])
+  in
+  (* Explicitly materialized two-step twin: [mid_f16 = v; mid_bf16 = mid_f16; out = mid_bf16]. *)
+  let twin_node = node_maker ~first_id:10620 in
+  let v2 = twin_node "tv"
+  and mid_f16 = twin_node ~prec:half "tmid_f16"
+  and mid_bf16 = twin_node ~prec:Ops.bfloat16 "tmid_bf16"
+  and out2 = twin_node "tout" in
+  let k1 = Ll_test.sym () and k2 = Ll_test.sym () and k3 = Ll_test.sym () in
+  let llc_twin =
+    LL.unflat_lines
+      [
+        Ll_test.loop_n k1 n
+          (Ll_test.set_at mid_f16 (Ll_test.iter k1) (Ll_test.get v2 [| Ll_test.iter k1 |]));
+        Ll_test.loop_n k2 n
+          (Ll_test.set_at mid_bf16 (Ll_test.iter k2) (Ll_test.get mid_f16 [| Ll_test.iter k2 |]));
+        Ll_test.loop_n k3 n
+          (Ll_test.set_at out2 (Ll_test.iter k3) (Ll_test.get mid_bf16 [| Ll_test.iter k3 |]));
+      ]
+  in
+  let _, got_twin =
+    with_pinned_virtualize_settings (fun () ->
+        Ll_test.optimize_and_execute ~materialized:[ v2; mid_f16; mid_bf16; out2 ]
+          ~name:"rrp_nested_round_twin" llc_twin
+          ~seed:[ (v2, v_seed); (out2, Ll_test.blank n) ]
+          ~read:[ out2 ])
+  in
+  p "rrp_nested_round: nested Round_read survives optimization"
+    (Ll_test.count_scalar opt_nested.LL.llc ~f:(function
+       | LL.Round_read (LL.Read_round (LL.Read_get _, p1), p2) ->
+           Ops.equal_prec p1 half && Ops.equal_prec p2 Ops.bfloat16
+       | _ -> false)
+    = 1);
+  p_all2 "rrp_nested_round: materialized two-step twin matches host arithmetic bitwise"
+    (List.hd_exn got_twin) want ~f:Float.equal;
+  p_all2 "rrp_nested_round: nested Round_read matches materialized two-step twin bitwise"
+    (List.hd_exn got_nested) (List.hd_exn got_twin) ~f:Float.equal
+
+(* === leg 10 (gh-ocannl-2871): virtual one-hot lookup selected into a narrower node ===
+
+   [lookup[i] = sum_k where(k == ids[i], tbl[k], 0)] is virtual f32, selected into an f16 node [u[i]
+   = where(m[i], lookup[i], 0)]. [round_selected_reads] puts [Round_read (..., half)] over [lookup],
+   [virtual_llc] inlines [lookup] as a [Read_local_scope], and [rewrite_one_hot_reductions] replaces
+   the vocabulary loop with a guarded [Get_dynamic] inside that scope's body (because the guarded
+   [Where] is not a [read]). *)
+let () =
+  let vocab = 4 in
+  let tbl_seed = Array.init vocab ~f:(fun v -> whole v +. Float.copysign delta (whole v)) in
+  (* Include both in-bounds IDs (0..3) and OOB IDs (-1, vocab) so the index guard is live. *)
+  let ids_seed = [| 0.; 1.; 2.; 3.; Float.of_int vocab; -1.; 2.; 1. |] in
+  let mask_seed = [| 1.; 1.; 1.; 1.; 1.; 1.; 0.; 1. |] in
+  let build ~(node : node) =
+    let tbl = node ~dims:[| vocab |] "oh_tbl"
+    and ids = node ~prec:Ops.int32 "oh_ids"
+    and m = node "oh_m"
+    and lookup = node "oh_lookup"
+    and u = node ~prec:half "oh_u"
+    and out = node "oh_out" in
+    Ll_test.virtualize lookup;
+    let i1 = Ll_test.sym ()
+    and k = Ll_test.sym ()
+    and i2 = Ll_test.sym ()
+    and i3 = Ll_test.sym () in
+    let contribution =
+      LL.Ternop
+        ( Ops.Where,
+          ( LL.Binop
+              ( Ops.Cmpeq,
+                (LL.Embed_index (Ll_test.iter k), Ops.int32),
+                (Ll_test.get ids [| Ll_test.iter i1 |], Ops.int32) ),
+            Ops.int32 ),
+          (Ll_test.get tbl [| Ll_test.iter k |], Ops.single),
+          (LL.Constant 0., Ops.single) )
+    in
+    let llc =
+      LL.unflat_lines
+        [
+          LL.Zero_out lookup;
+          Ll_test.loop_n i1 n
+            (Ll_test.loop_n k vocab
+               (Ll_test.set_at lookup (Ll_test.iter i1)
+                  (Ll_test.add_own (Ll_test.get lookup [| Ll_test.iter i1 |]) contribution)));
+          Ll_test.loop_n i2 n
+            (Ll_test.set_at u (Ll_test.iter i2)
+               (Ll_test.where_own
+                  (Ll_test.get m [| Ll_test.iter i2 |])
+                  (Ll_test.get lookup [| Ll_test.iter i2 |])
+                  (Ll_test.c 0.)));
+          Ll_test.loop_n i3 n
+            (Ll_test.set_at out (Ll_test.iter i3)
+               (Ll_test.mul_own (Ll_test.get u [| Ll_test.iter i3 |]) (Ll_test.c 3.)));
+        ]
+    in
+    (u, [ (tbl, tbl_seed); (ids, ids_seed); (m, mask_seed) ], out, llc)
+  in
+  let want =
+    Array.init n ~f:(fun i ->
+        let id = Int.of_float ids_seed.(i) in
+        if Float.(mask_seed.(i) = 0.) || id < 0 || id >= vocab then 0. else 3. *. whole id)
+  in
+  check ~label:"rrp_one_hot_selected" ~first_id:10660 ~build ~want ();
+  let u, inputs, out, llc = build ~node:(node_maker ~first_id:10700) in
+  Ll_test.virtualize u;
+  let opt =
+    with_pinned_virtualize_settings (fun () ->
+        Ll_test.optimize ~materialized:(out :: List.map inputs ~f:fst)
+          ~name:"rrp_one_hot_selected_form" llc)
+  in
+  let vocab_loops = ref 0 and gathers = ref 0 in
+  Ll_test.walk opt.LL.llc
+    ~on_stmt:(function
+      | LL.For_loop { from_ = 0; to_; body; _ } when to_ = vocab - 1 ->
+          let has_cmpeq = ref false in
+          Ll_test.walk body ~on_scalar:(function
+            | LL.Binop (Ops.Cmpeq, _, _) -> has_cmpeq := true
+            | _ -> ());
+          if !has_cmpeq then Int.incr vocab_loops
+      | _ -> ())
+    ~on_scalar:(function LL.Get_dynamic _ -> Int.incr gathers | _ -> ());
+  p "rrp_one_hot_selected: vocabulary loop is rewritten to a guarded Get_dynamic"
+    (!vocab_loops = 0 && !gathers >= 1)

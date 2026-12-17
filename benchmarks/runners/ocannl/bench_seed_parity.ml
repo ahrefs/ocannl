@@ -311,6 +311,7 @@ let round_products ~targets (code : LL.t) : LL.t * int =
         Ternop (op, (scalar a, pa), (scalar b, pb), (scalar c, pc))
     | Binop (op, (a, pa), (b, pb)) -> Binop (op, (scalar a, pa), (scalar b, pb))
     | Unop (op, (a, pa)) -> Unop (op, (scalar a, pa))
+    | Round_read (r, t) -> Round_read (LL.descend_read ~stmt ~scalar r, t)
     | _ -> e
   in
   let code = stmt code in
@@ -541,6 +542,7 @@ let decision_nodes (code : LL.t) =
         scalar a;
         scalar b
     | Unop (_, (a, _)) -> scalar a
+    | Round_read (r, _) -> scalar (LL.scalar_of_read r)
     | _ -> ()
   in
   stmt code;

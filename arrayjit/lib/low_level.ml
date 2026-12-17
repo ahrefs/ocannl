@@ -130,6 +130,7 @@ and scalar_t =
       dyn_value : scalar_arg;
     }
   | Get_merge_buffer of Tn.t * Indexing.axis_index array
+  | Round_read of read * Ops.prec
   | Ternop of Ops.ternop * scalar_arg * scalar_arg * scalar_arg
   | Binop of Ops.binop * scalar_arg * scalar_arg
   | Unop of Ops.unop * scalar_arg
@@ -138,10 +139,56 @@ and scalar_t =
   | Embed_index of Indexing.axis_index
 [@@deriving sexp_of, equal, compare]
 
+and read =
+  | Read_local_scope of {
+      id : scope_id;
+      body : t;
+      orig_indices : Indexing.axis_index array;
+      mint : scope_mint;
+    }
+  | Read_local of scope_id
+  | Read_get of Tn.t * Indexing.axis_index array
+  | Read_get_dynamic of {
+      tn : Tn.t;
+      idcs : Indexing.axis_index array;
+      dyn_axis : int;
+      dyn_value : scalar_arg;
+    }
+  | Read_merge_buffer of Tn.t * Indexing.axis_index array
+  | Read_constant of float
+  | Read_constant_bits of int64
+  | Read_round of read * Ops.prec
+[@@deriving sexp_of, equal, compare]
+
 and scalar_arg = scalar_t * Ops.prec [@@deriving sexp_of, equal, compare]
 
 and carried = { prev : scope_id; next : scope_id; init : scalar_t }
 [@@deriving sexp_of, equal, compare]
+
+let scalar_of_read : read -> scalar_t = function
+  | Read_local_scope { id; body; orig_indices; mint } ->
+      Local_scope { id; body; orig_indices; mint }
+  | Read_local id -> Get_local id
+  | Read_get (tn, idcs) -> Get (tn, idcs)
+  | Read_get_dynamic { tn; idcs; dyn_axis; dyn_value } ->
+      Get_dynamic { tn; idcs; dyn_axis; dyn_value }
+  | Read_merge_buffer (tn, idcs) -> Get_merge_buffer (tn, idcs)
+  | Read_constant c -> Constant c
+  | Read_constant_bits b -> Constant_bits b
+  | Read_round (r, p) -> Round_read (r, p)
+
+let read_of_scalar : scalar_t -> read option = function
+  | Local_scope { id; body; orig_indices; mint } ->
+      Some (Read_local_scope { id; body; orig_indices; mint })
+  | Get_local id -> Some (Read_local id)
+  | Get (tn, idcs) -> Some (Read_get (tn, idcs))
+  | Get_dynamic { tn; idcs; dyn_axis; dyn_value } ->
+      Some (Read_get_dynamic { tn; idcs; dyn_axis; dyn_value })
+  | Get_merge_buffer (tn, idcs) -> Some (Read_merge_buffer (tn, idcs))
+  | Constant c -> Some (Read_constant c)
+  | Constant_bits b -> Some (Read_constant_bits b)
+  | Round_read (r, p) -> Some (Read_round (r, p))
+  | Ternop _ | Binop _ | Unop _ | Embed_index _ -> None
 
 module Access_fold = struct
   type visit = Visit | Skip
@@ -345,6 +392,7 @@ module Access_fold = struct
         | Constant _ | Constant_bits _ | Embed_index _ | Get_local _ | Get _ | Get_merge_buffer _ ->
             ()
         | Get_dynamic { dyn_value; _ } -> go (fst dyn_value)
+        | Round_read (r, _) -> go (scalar_of_read r)
         | Unop (_, a) -> go (fst a)
         | Binop (op, a, b) -> (
             match Ops.binop_conditionality op with
@@ -394,6 +442,7 @@ module Access_fold = struct
                  operands never reach this point unless the caller explicitly requested structural
                  traversal. *)
               stmt { ctx with scope_depth = ctx.scope_depth + 1; gated = ctx.arm } acc body)
+      | Round_read (r, _) -> scalar ctx acc (scalar_of_read r)
       | Unop (_, a) -> scalar ctx acc (fst a)
       | Binop (op, a, b) ->
           let first, second =
@@ -529,8 +578,29 @@ let map_stmt_bodies ~(stmt : t -> t) (c : t) : t =
   | If i -> If { i with body = stmt i.body }
   | Tile_mma tm -> Tile_mma { tm with fallback = stmt tm.fallback }
 
-let map_scalar_children ~(stmt : t -> t) ~(scalar : scalar_t -> scalar_t) ?idx (sc : scalar_t) :
-    scalar_t =
+let map_read_children ~(stmt : t -> t) ~(scalar : scalar_t -> scalar_t) ~(read : read -> read) ?idx
+    (r : read) : read =
+  let map_idcs i = match idx with None -> i | Some f -> Array.map i ~f in
+  match r with
+  | Read_constant _ | Read_constant_bits _ | Read_local _ -> r
+  | Read_get (tn, idcs) -> ( match idx with None -> r | Some _ -> Read_get (tn, map_idcs idcs))
+  | Read_get_dynamic ({ idcs; dyn_value = v, vp; _ } as gd) ->
+      let idcs = map_idcs idcs in
+      let v = scalar v in
+      Read_get_dynamic { gd with idcs; dyn_value = (v, vp) }
+  | Read_merge_buffer (tn, idcs) -> (
+      match idx with None -> r | Some _ -> Read_merge_buffer (tn, map_idcs idcs))
+  | Read_local_scope ({ body; orig_indices; _ } as ls) ->
+      let body = stmt body in
+      let orig_indices = map_idcs orig_indices in
+      Read_local_scope { ls with body; orig_indices }
+  | Read_round (inner, p) -> Read_round (read inner, p)
+
+let rec descend_read ~(stmt : t -> t) ~(scalar : scalar_t -> scalar_t) ?idx (r : read) : read =
+  map_read_children ~stmt ~scalar ~read:(descend_read ~stmt ~scalar ?idx) ?idx r
+
+let map_scalar_children ~(stmt : t -> t) ~(scalar : scalar_t -> scalar_t) ~(read : read -> read)
+    ?idx (sc : scalar_t) : scalar_t =
   let map_idcs i = match idx with None -> i | Some f -> Array.map i ~f in
   match sc with
   | Constant _ | Constant_bits _ | Get_local _ -> sc
@@ -546,6 +616,7 @@ let map_scalar_children ~(stmt : t -> t) ~(scalar : scalar_t -> scalar_t) ?idx (
       let body = stmt body in
       let orig_indices = map_idcs orig_indices in
       Local_scope { ls with body; orig_indices }
+  | Round_read (r, p) -> Round_read (read r, p)
   | Unop (op, (v, vp)) -> Unop (op, (scalar v, vp))
   | Binop (op, (v1, p1), (v2, p2)) ->
       let v1 = scalar v1 in
@@ -584,6 +655,7 @@ let fold_scalar_children ~(stmt : 'a -> t -> 'a) ~(scalar : 'a -> scalar_t -> 'a
   | Get (_, idcs) | Get_merge_buffer (_, idcs) -> fold_idcs init idcs
   | Get_dynamic { idcs; dyn_value = v, _; _ } -> scalar (fold_idcs init idcs) v
   | Local_scope { body; orig_indices; _ } -> fold_idcs (stmt init body) orig_indices
+  | Round_read (r, _) -> scalar init (scalar_of_read r)
   | Unop (_, (v, _)) -> scalar init v
   | Binop (_, (v1, _), (v2, _)) -> scalar (scalar init v1) v2
   | Ternop (_, (v1, _), (v2, _), (v3, _)) -> scalar (scalar (scalar init v1) v2) v3
@@ -620,6 +692,7 @@ let exists_scalar_children ~(stmt : t -> bool) ~(scalar : scalar_t -> bool)
   | Get (_, idcs) | Get_merge_buffer (_, idcs) -> exists_idcs idcs
   | Get_dynamic { idcs; dyn_value = v, _; _ } -> exists_idcs idcs || scalar v
   | Local_scope { body; orig_indices; _ } -> stmt body || exists_idcs orig_indices
+  | Round_read (r, _) -> scalar (scalar_of_read r)
   | Unop (_, (v, _)) -> scalar v
   | Binop (_, (v1, _), (v2, _)) -> scalar v1 || scalar v2
   | Ternop (_, (v1, _), (v2, _), (v3, _)) -> scalar v1 || scalar v2 || scalar v3
@@ -628,7 +701,9 @@ let rec map_indices ~fidx (c : t) : t =
   map_stmt_children ~stmt:(map_indices ~fidx) ~scalar:(map_scalar_indices ~fidx) ~idx:fidx c
 
 and map_scalar_indices ~fidx (sc : scalar_t) : scalar_t =
-  map_scalar_children ~stmt:(map_indices ~fidx) ~scalar:(map_scalar_indices ~fidx) ~idx:fidx sc
+  map_scalar_children ~stmt:(map_indices ~fidx) ~scalar:(map_scalar_indices ~fidx)
+    ~read:(descend_read ~stmt:(map_indices ~fidx) ~scalar:(map_scalar_indices ~fidx) ~idx:fidx)
+    ~idx:fidx sc
 
 (* gh-ocannl-1451: the one statement-position walk -- loops, scans, guards and sequences, in source
    order; never a scalar (so never a [Local_scope] body or a scan's synthetic local assignments),
@@ -797,6 +872,13 @@ module Canonical_render = struct
           add "getm ";
           emit_tn tn;
           emit_idcs idcs
+      | Round_read (r, p) ->
+          (* Preserve the pre-gh-ocannl-2871 [Round_prec] wire token so canonical digests of
+             rounded-read routines stay unchanged; [Ops.Round_prec] is gone, so no [Unop] can emit
+             this token. *)
+          add "Round_prec(";
+          emit_arg (scalar_of_read r, p);
+          add ")"
       | Ternop (op, a, b, c) ->
           add (Sexp.to_string (Ops.sexp_of_ternop op));
           add "(";
@@ -940,6 +1022,7 @@ let scalar_precision = function
   | Get (tn, _) -> tn_prec tn
   | Get_dynamic { tn; _ } -> tn_prec tn
   | Get_merge_buffer (tn, _) -> tn_prec tn
+  | Round_read (_, prec) -> prec
   | Get_local { tn; _ } -> tn_prec tn
   | Local_scope { id; _ } -> tn_prec id.tn
   | Constant _ ->
@@ -984,8 +1067,8 @@ let rec float_valued (llsc : scalar_t) =
       | Follows_operands, _ -> float_valued v1 || float_valued v2 || float_valued v3
       | Real_valued, _ -> true
       | (Truth | Integer_only | Projection | Integer_table), _ -> false)
-  | Local_scope _ | Get _ | Get_local _ | Get_dynamic _ | Get_merge_buffer _ | Constant _
-  | Constant_bits _ | Embed_index _ ->
+  | Local_scope _ | Get _ | Get_local _ | Get_dynamic _ | Get_merge_buffer _ | Round_read _
+  | Constant _ | Constant_bits _ | Embed_index _ ->
       false
 
 (* The RNG lane conversions pick both their result type and which of the 128 random bits they
@@ -1145,11 +1228,20 @@ let elide_operands_walk (type env) ?(drop_dead_loops = false) ?(strip_projection
         If { cond; body }
     | Tile_mma ({ fallback; _ } as tm) -> Tile_mma { tm with fallback = stmt ~env fallback }
   and own ~env ((sc, ann) : scalar_arg) : scalar_arg = (scalar ~env ~prec:ann sc, ann)
+  and read ~env (r : read) : read =
+    match r with
+    | Read_constant _ | Read_constant_bits _ | Read_get _ | Read_local _ | Read_merge_buffer _ -> r
+    | Read_get_dynamic ({ dyn_value; _ } as g) ->
+        Read_get_dynamic { g with dyn_value = own ~env dyn_value }
+    | Read_local_scope ({ body; _ } as scope) ->
+        Read_local_scope { scope with body = stmt ~env body }
+    | Read_round (inner, t) -> Read_round (read ~env inner, t)
   and scalar ~env ~prec (sc : scalar_t) : scalar_t =
     match sc with
     | Constant _ | Constant_bits _ | Embed_index _ | Get _ | Get_local _ | Get_merge_buffer _ -> sc
     | Get_dynamic ({ dyn_value; _ } as g) -> Get_dynamic { g with dyn_value = own ~env dyn_value }
     | Local_scope ({ body; _ } as scope) -> Local_scope { scope with body = stmt ~env body }
+    | Round_read (r, t) -> Round_read (read ~env r, t)
     | Binop (Arg1, (a, _), _) when strip_projections -> scalar ~env ~prec a
     | Binop (Arg2, _, (a, _)) when strip_projections -> scalar ~env ~prec a
     | Ternop _ | Binop _ | Unop _ ->
@@ -1447,8 +1539,8 @@ let direct_read : scalar_t -> (Tn.t * Indexing.axis_index array * Read_site.dire
   | Get (tn, idcs) -> Some (tn, idcs, Read_site.Static idcs)
   | Get_dynamic { tn; idcs; dyn_axis; dyn_value } ->
       Some (tn, idcs, Read_site.Gather { idcs; dyn_axis; dyn_value })
-  | Get_merge_buffer _ | Get_local _ | Local_scope _ | Ternop _ | Binop _ | Unop _ | Constant _
-  | Constant_bits _ | Embed_index _ ->
+  | Get_merge_buffer _ | Get_local _ | Local_scope _ | Round_read _ | Ternop _ | Binop _ | Unop _
+  | Constant _ | Constant_bits _ | Embed_index _ ->
       None
 
 type read_charge = {
@@ -1630,14 +1722,49 @@ let static_bounds (static_indices : Indexing.static_symbol list) =
   let env = static_intervals static_indices in
   fun s -> sym_int_bounds env s
 
-let rec substitute_float ~var ~value llsc =
-  if equal_scalar_t var llsc then value
-  else
-    map_scalar_children ~stmt:(substitute_proc ~var ~value) ~scalar:(substitute_float ~var ~value)
-      llsc
+(* Total renaming of one scope local to another, across both scalar and rounded-read positions. *)
+let rec substitute_local_id_scalar ~from ~to_ (llsc : scalar_t) : scalar_t =
+  match llsc with
+  | Get_local id when equal_scope_id id from -> Get_local to_
+  | _ ->
+      map_scalar_children
+        ~stmt:(substitute_local_id_proc ~from ~to_)
+        ~scalar:(substitute_local_id_scalar ~from ~to_)
+        ~read:(substitute_local_id_read ~from ~to_)
+        llsc
 
-and substitute_proc ~var ~value llc =
-  map_stmt_children ~stmt:(substitute_proc ~var ~value) ~scalar:(substitute_float ~var ~value) llc
+and substitute_local_id_read ~from ~to_ (r : read) : read =
+  match r with
+  | Read_local id when equal_scope_id id from -> Read_local to_
+  | _ ->
+      map_read_children
+        ~stmt:(substitute_local_id_proc ~from ~to_)
+        ~scalar:(substitute_local_id_scalar ~from ~to_)
+        ~read:(substitute_local_id_read ~from ~to_)
+        r
+
+and substitute_local_id_proc ~from ~to_ (llc : t) : t =
+  map_stmt_children
+    ~stmt:(substitute_local_id_proc ~from ~to_)
+    ~scalar:(substitute_local_id_scalar ~from ~to_)
+    llc
+
+(* Substitute [value] for unrounded reads of [id] ([Get_local id]). Refuses ([None]) if any rounded
+   read of [id] ([Read_local id] under [Round_read]) is reached: a rounded read would round [value]
+   from its own precision rather than the scope's, and [value : scalar_t] cannot even sit in a
+   [read] position (gh-ocannl-2809, gh-ocannl-2871). *)
+let substitute_unrounded_local ~id ~(value : scalar_t) (llsc : scalar_t) : scalar_t option =
+  let exception Rounded_local in
+  let rec subst_scalar (s : scalar_t) : scalar_t =
+    match s with
+    | Get_local id' when equal_scope_id id id' -> value
+    | _ -> map_scalar_children ~stmt:subst_proc ~scalar:subst_scalar ~read:subst_read s
+  and subst_read (r : read) : read =
+    match r with
+    | Read_local id' when equal_scope_id id id' -> raise Rounded_local
+    | _ -> map_read_children ~stmt:subst_proc ~scalar:subst_scalar ~read:subst_read r
+  and subst_proc (c : t) : t = map_stmt_children ~stmt:subst_proc ~scalar:subst_scalar c in
+  match subst_scalar llsc with s -> Some s | exception Rounded_local -> None
 
 (** {2 Interval analysis over [scalar_t]}
 
@@ -2226,9 +2353,9 @@ and interval_of_uncached ~ienv ~(prec : Ops.prec) (llsc : scalar_t) : interval_r
           else if Interval.definitely_true a.ival then decided ~srcs:a.srcs false
           else bool_undecided
       (* A local's value, the scope this rounding replaces: rounding can leave [v]'s interval. *)
-      | Ops.Round_prec | Ops.Log | Ops.Log2 | Ops.Recip | Ops.Recip_sqrt
-      | Ops.Uint4x32_to_prec_uniform1 ->
+      | Ops.Log | Ops.Log2 | Ops.Recip | Ops.Recip_sqrt | Ops.Uint4x32_to_prec_uniform1 ->
           { ival = at Interval.top; srcs = no_srcs })
+  | Round_read _ -> { ival = at Interval.top; srcs = no_srcs }
 
 (** Settles the bounds of every source node consumed by a fold decision (binding constraint 2:
     settlement is transitive and fires at every consumption point). *)
@@ -2523,8 +2650,8 @@ let select_arm_is_load_free scalar =
       scalar =
         (fun _ load_free -> function
           | Get _ | Get_dynamic _ | Get_merge_buffer _ -> Prune false
-          | Local_scope _ | Get_local _ | Constant _ | Constant_bits _ | Embed_index _ | Ternop _
-          | Binop _ | Unop _ ->
+          | Local_scope _ | Get_local _ | Round_read _ | Constant _ | Constant_bits _
+          | Embed_index _ | Ternop _ | Binop _ | Unop _ ->
               if load_free then Continue true else Prune false);
       statement =
         (fun _ load_free stmt ->
@@ -2580,6 +2707,7 @@ let speculable_select ~(cond : scalar_t) ~(arms : scalar_arg list) =
         | Ops.Both_operands | Ops.Gated_second -> safe ps.(0) a && safe ps.(1) b
         | Ops.Only_first -> safe ps.(0) a
         | Ops.Only_second -> safe ps.(1) b)
+    | Round_read (r, t) -> safe t (scalar_of_read r)
     | Unop (op, (a, pa)) ->
         let ps = operand_eval_precisions ~eval:prec (Ops.Unop op) [| pa |] in
         safe ps.(0) a
@@ -3369,6 +3497,8 @@ let alpha_comparators () =
         Tn.equal tn1 tn2 && Int.equal da1 da2 && Array.equal idx_equal i1 i2 && equal_arg v1 v2
     | Get_merge_buffer (tn1, i1), Get_merge_buffer (tn2, i2) ->
         Tn.equal tn1 tn2 && Array.equal idx_equal i1 i2
+    | Round_read (r1, p1), Round_read (r2, p2) ->
+        Ops.equal_prec p1 p2 && equal_scalar (scalar_of_read r1) (scalar_of_read r2)
     | Ternop (op1, a1, a2, a3), Ternop (op2, b1, b2, b3) ->
         Ops.equal_ternop op1 op2 && equal_arg a1 b1 && equal_arg a2 b2 && equal_arg a3 b3
     | Binop (op1, a1, a2), Binop (op2, b1, b2) ->
@@ -3502,6 +3632,7 @@ let scalar_sibling_scope_binders ?(scope_retracts = fun _ -> false)
         | Ops.Gated_second ->
             let acc = go acc ~prec:slots.(0) va in
             if gate_open ~decided ~prec:slots.(0) op a then go acc ~prec:slots.(1) vb else acc)
+    | Round_read (r, t) -> go acc ~prec:t (scalar_of_read r)
     | Unop (op, (va, pa)) ->
         let slots = operand_eval_precisions ~eval:prec (Ops.Unop op) [| pa |] in
         go acc ~prec:slots.(0) va
@@ -3565,6 +3696,7 @@ let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false)
               scalar loops ~prec:slots.(1) bound acc vb
             else if gate_shut ~decided ~prec:slots.(0) op a && preserves_gate_types a b then acc
             else scalar_rhs loops ~prec:slots.(1) bound acc vb)
+    | Round_read (r, t) -> scalar loops ~prec:t bound acc (scalar_of_read r)
     | Unop (op, (va, pa)) ->
         let slots = operand_eval_precisions ~eval:prec (Ops.Unop op) [| pa |] in
         scalar loops ~prec:slots.(0) bound acc va
@@ -4163,6 +4295,7 @@ let affine_relations (llc : t) : Tn.t Affine.access list * Tn.t Affine.statement
         | Ops.Gated_second ->
             operand `Always a;
             operand `Gated b)
+    | Round_read (r, _) -> operand `Always (scalar_of_read r)
     | Unop (_, (a, _)) -> operand `Always a
   in
   code ~loops:Affine.Loop_chain.empty ~path:[] ~guarded:false llc;
@@ -4243,6 +4376,7 @@ let collect_replay_facts ~scope_retracts ~(self : Tn.t) (code : t) : replay_fact
     | Binop (_, (a, _), (b, _)) ->
         scalar bound a;
         scalar bound b
+    | Round_read (r, _) -> scalar bound (scalar_of_read r)
     | Unop (_, (a, _)) -> scalar bound a
   and stmt bound (code : t) =
     match code with
@@ -5260,6 +5394,15 @@ let replay_component ~(fresh_symbol : unit -> Indexing.symbol) ~(facts : templat
     (* Unreachable: [check_and_store_virtual] rejects computations containing barriers, cooperative
        tile statements, guarded statements, and (gh-466) dynamic scatters. *)
     | If _ | Workgroup_barrier | Tile_mma _ | Set_dynamic _ -> assert false
+  and loop_read env (r : read) : read =
+    match r with
+    | Read_get (tn, indices) when Tn.equal tn self ->
+        assert ([%equal: Indexing.axis_index array option] (Some indices) def_args);
+        Read_local id
+    | _ ->
+        map_read_children
+          ~stmt:(fun body -> Option.value_exn ~here:[%here] @@ loop env body)
+          ~scalar:(loop_scalar env) ~read:(loop_read env) ~idx:(subst_exn env) r
   and loop_scalar env llsc : scalar_t =
     match llsc with
     | Get (tn, indices) when Tn.equal tn self ->
@@ -5269,7 +5412,7 @@ let replay_component ~(fresh_symbol : unit -> Indexing.symbol) ~(facts : templat
         (* gh-ocannl-2052: the map freshens nested scopes left to right, in program order. *)
         map_scalar_children
           ~stmt:(fun body -> Option.value_exn ~here:[%here] @@ loop env body)
-          ~scalar:(loop_scalar env) ~idx:(subst_exn env) llsc
+          ~scalar:(loop_scalar env) ~read:(loop_read env) ~idx:(subst_exn env) llsc
   in
   try
     match loop env def with
@@ -5845,6 +5988,17 @@ let rec retract_proc retractable_observable_scopes (llc : t) : t =
     ~scalar:(retract_scalar retractable_observable_scopes)
     llc
 
+and retract_read retractable_observable_scopes (r : read) : read =
+  match r with
+  | Read_local_scope { id; orig_indices; _ } when Set.mem retractable_observable_scopes id ->
+      Read_get (id.tn, orig_indices)
+  | _ ->
+      map_read_children
+        ~stmt:(retract_proc retractable_observable_scopes)
+        ~scalar:(retract_scalar retractable_observable_scopes)
+        ~read:(retract_read retractable_observable_scopes)
+        r
+
 and retract_scalar retractable_observable_scopes (llsc : scalar_t) : scalar_t =
   match llsc with
   | Local_scope { id; orig_indices; _ } when Set.mem retractable_observable_scopes id ->
@@ -5853,6 +6007,7 @@ and retract_scalar retractable_observable_scopes (llsc : scalar_t) : scalar_t =
       map_scalar_children
         ~stmt:(retract_proc retractable_observable_scopes)
         ~scalar:(retract_scalar retractable_observable_scopes)
+        ~read:(retract_read retractable_observable_scopes)
         llsc
 
 (* gh-ocannl-1514, gh-ocannl-1551: active Phase-1 capture state, unifying the former [capture] and
@@ -6138,9 +6293,9 @@ let can_retract_observable_scope env tn =
       || env.current_stmt = lw && Option.is_none env.capture
          && Hash_set.mem env.phase2_finished_top tn
 
-let replay_scope env (id : scope_id) orig_indices body =
+let replay_scope env (id : scope_id) orig_indices body : read =
   if can_retract_observable_scope env id.tn then Hash_set.add env.retractable_observable_scopes id;
-  Local_scope { id; body; orig_indices; mint = Inlined_computation }
+  Read_local_scope { id; body; orig_indices; mint = Inlined_computation }
 
 (* gh-ocannl-2493, gh-ocannl-2510: a shared-loop capture leaves later candidates in [store_pf], so
    an earlier candidate's stored template can retain a [Get] of a later virtual candidate. Expand
@@ -6190,27 +6345,27 @@ let rec close_replay env ?on_unbound_local ~opaque ~outer_process_for ~replay_st
       (* Instantiation emits a scalar computation with local writes. *)
       assert false
 
-and close_replay_scalar env ?on_unbound_local ~opaque ~outer_process_for ~replay_stack ~enclosing
-    ~in_scope_locals ~prec (value : scalar_t) : scalar_t =
+and close_replay_read env ?on_unbound_local ~opaque ~outer_process_for ~replay_stack ~enclosing
+    ~in_scope_locals (r : read) : read =
   let plc = env.optim_ctx.placements in
   let loop =
     close_replay_scalar env ?on_unbound_local ~opaque ~outer_process_for ~replay_stack ~enclosing
       ~in_scope_locals
   in
   let arg (value, prec) = (loop ~prec value, prec) in
-  match value with
-  | Get (tn, indices) when not (Tn.Placements.known_non_virtual plc tn) -> (
-      if is_deferred_read env ~process_for:outer_process_for tn then value
+  match r with
+  | Read_get (tn, indices) when not (Tn.Placements.known_non_virtual plc tn) -> (
+      if is_deferred_read env ~process_for:outer_process_for tn then r
       else if
         capture_reads_inherited_merge env tn
         || retract_footprint_if_capped env tn
         || refuse_mid_write env tn
-      then value
+      then r
       else
         let traced = get_node env.traced_store tn in
         let id = env.fresh_scope tn in
         match instantiate_read env ~traced indices ~enclosing ~id with
-        | None -> value
+        | None -> r
         | Some (body, active) ->
             let prev_active =
               Map.find replay_stack tn |> Option.value ~default:(Set.empty (module Int))
@@ -6222,7 +6377,7 @@ and close_replay_scalar env ?on_unbound_local ~opaque ~outer_process_for ~replay
                   record_hit env (Capture_cyclic_replay (tn, placement))
                 else raise (Utils.User_error (cyclic_virtual_replay_rejection tn ~placement))
               else Tn.Placements.update plc tn Never_virtual (Site "162:cyclic-virtual-replay");
-              value)
+              r)
             else
               let replay_stack =
                 Map.set replay_stack ~key:tn ~data:(Set.union prev_active active)
@@ -6235,18 +6390,44 @@ and close_replay_scalar env ?on_unbound_local ~opaque ~outer_process_for ~replay
                 not
                   (check_inherited_free_locals env ?on_unbound_local ~opaque ~enclosing ~tn ~id
                      ~in_scope_locals body)
-              then value
+              then r
               else (
                 if Hash_set.mem env.inherited_tns tn then
                   record_spliced_reads env.spliced_reads body;
                 replay_scope env id indices body))
-  | Local_scope opts when not (scope_retracts_to_buffer plc opts.id.tn) ->
+  | Read_local_scope opts when not (scope_retracts_to_buffer plc opts.id.tn) ->
       let body =
         close_replay env ?on_unbound_local ~opaque ~outer_process_for ~replay_stack ~enclosing
           ~in_scope_locals:(Set.add in_scope_locals opts.id) opts.body
       in
-      Local_scope { opts with body }
-  | Get_dynamic opts -> Get_dynamic { opts with dyn_value = arg opts.dyn_value }
+      Read_local_scope { opts with body }
+  | Read_get_dynamic opts -> Read_get_dynamic { opts with dyn_value = arg opts.dyn_value }
+  | Read_round (inner, t) ->
+      Read_round
+        ( close_replay_read env ?on_unbound_local ~opaque ~outer_process_for ~replay_stack
+            ~enclosing ~in_scope_locals inner,
+          t )
+  | Read_constant _ | Read_constant_bits _ | Read_get _ | Read_local _ | Read_merge_buffer _
+  | Read_local_scope _ ->
+      r
+
+and close_replay_scalar env ?on_unbound_local ~opaque ~outer_process_for ~replay_stack ~enclosing
+    ~in_scope_locals ~prec (value : scalar_t) : scalar_t =
+  let loop =
+    close_replay_scalar env ?on_unbound_local ~opaque ~outer_process_for ~replay_stack ~enclosing
+      ~in_scope_locals
+  in
+  let walk_read =
+    close_replay_read env ?on_unbound_local ~opaque ~outer_process_for ~replay_stack ~enclosing
+      ~in_scope_locals
+  in
+  match value with
+  | Get (tn, indices) -> scalar_of_read (walk_read (Read_get (tn, indices)))
+  | Local_scope { id; body; orig_indices; mint } ->
+      scalar_of_read (walk_read (Read_local_scope { id; body; orig_indices; mint }))
+  | Get_dynamic { tn; idcs; dyn_axis; dyn_value } ->
+      scalar_of_read (walk_read (Read_get_dynamic { tn; idcs; dyn_axis; dyn_value }))
+  | Round_read (r, t) -> Round_read (walk_read r, t)
   | Binop (Arg1, (a, _), _) | Binop (Arg2, _, (a, _)) -> loop ~prec a
   | Ternop _ | Binop _ | Unop _ ->
       let walk_conditional ~prec sub =
@@ -6258,9 +6439,7 @@ and close_replay_scalar env ?on_unbound_local ~opaque ~outer_process_for ~replay
       in
       walk_scalar_operands ~walk_conditional ~decided:(decide env ~opaque ~enclosing) ~prec
         ~walk:loop value
-  | Constant _ | Constant_bits _ | Get _ | Get_local _ | Get_merge_buffer _ | Embed_index _
-  | Local_scope _ ->
-      value
+  | Constant _ | Constant_bits _ | Get_local _ | Get_merge_buffer _ | Embed_index _ -> value
 
 let instantiate_at_read env ?on_unbound_local ~opaque ~process_for ~(traced : traced_array) indices
     ~enclosing ~in_scope_locals ~id =
@@ -6287,15 +6466,15 @@ let instantiate_at_read env ?on_unbound_local ~opaque ~process_for ~(traced : tr
         Some body))
 
 let inline_get env ~opaque ~process_for (traced : traced_array) indices ~enclosing ~in_scope_locals
-    =
-  if refuse_mid_write env traced.tn then Get (traced.tn, indices)
+    : read =
+  if refuse_mid_write env traced.tn then Read_get (traced.tn, indices)
   else
     let id = env.fresh_scope traced.tn in
     match
       instantiate_at_read env ~opaque ~process_for ~traced indices ~enclosing ~in_scope_locals ~id
     with
     | Some body -> replay_scope env id indices body
-    | None -> Get (traced.tn, indices)
+    | None -> Read_get (traced.tn, indices)
 
 (* gh-ocannl-616: footprint-scoped materialization of a read. The prologues minted while a top-level
    statement is walked are spliced ahead of it by the driver at the bottom; the scratch's box is the
@@ -6425,24 +6604,24 @@ let footprint_prologue env ~opaque ~process_for (traced : traced_array)
                 For_loop { index = f; from_ = 0; to_; body; axis = Serial })
           in
           env.prologues <- (placement, nest) :: env.prologues;
-          `Footprinted (Get (scratch, read_idcs)))
+          `Footprinted (Read_get (scratch, read_idcs)))
 
 (* A read of a footprint-scoped node. Outside a position that may host the footprint form
    ([footprint_ok]), or at a site the prologue builder cannot shape, the decision retracts: to the
    cap's own materialization for a local producer (recorded so the decision surface does not offer
    the flip again), to plain inlining for an inherited node or an explicit preference. *)
 let footprint_get env ~opaque ~process_for ~footprint_ok (traced : traced_array) indices ~enclosing
-    ~in_scope_locals : scalar_t =
+    ~in_scope_locals : read =
   let tn = traced.tn in
   let retract () =
-    if retract_footprint_if_capped env tn then Get (tn, indices)
+    if retract_footprint_if_capped env tn then Read_get (tn, indices)
     else inline_get env ~opaque ~process_for traced indices ~enclosing ~in_scope_locals
   in
   if not footprint_ok then retract ()
   else
     match footprint_prologue env ~opaque ~process_for traced indices ~enclosing with
     | `Footprinted read -> read
-    | `Rejected -> Get (tn, indices)
+    | `Rejected -> Read_get (tn, indices)
     | `Unsupported -> retract ()
 
 let loop_candidates env ~process_for ~owned index body =
@@ -6774,17 +6953,16 @@ and walk_for_loop env (pos : walk_pos) ~index ~from_ ~to_ ~axis ~body =
         in
         wrap emitted_body
 
-and virtual_walk_scalar env (pos : walk_pos) ~in_scope_locals ~footprint_ok ~prec (llsc : scalar_t)
-    : scalar_t =
+and virtual_walk_read env (pos : walk_pos) ~in_scope_locals ~footprint_ok (r : read) : read =
   let plc = env.optim_ctx.placements in
   let loop = virtual_walk_scalar env pos ~in_scope_locals ~footprint_ok in
-  match llsc with
-  | Constant _ -> llsc
-  | Constant_bits _ -> llsc
-  | Get (tn, _) when is_deferred_read env ~process_for:pos.process_for tn ->
-      (* [Get_local] will replace this [Get] during [inline_computation] if [tn] remains virtual. *)
-      llsc
-  | Get (tn, indices) ->
+  match r with
+  | Read_constant _ | Read_constant_bits _ | Read_local _ | Read_merge_buffer _ -> r
+  | Read_get (tn, _) when is_deferred_read env ~process_for:pos.process_for tn ->
+      (* [Get_local]/[Read_local] will replace this read during [inline_computation] if [tn] remains
+         virtual. *)
+      r
+  | Read_get (tn, indices) ->
       let traced = get_node env.traced_store tn in
       if Tn.Placements.known_non_virtual plc traced.tn then (
         (* Review round 13: [Local] is non-virtual yet does NOT persist across routines — a node an
@@ -6809,15 +6987,15 @@ and virtual_walk_scalar env (pos : walk_pos) ~in_scope_locals ~footprint_ok ~pre
                      (Option.exists env.rhs_owner ~f:(fun owner -> carried_local_read env ~owner tn))
                  then record_local_dependent env tn)
                else raise (Utils.User_error (inherited_local_read_rejection tn)));
-        llsc)
-      else if capture_reads_inherited_merge env tn then llsc
+        r)
+      else if capture_reads_inherited_merge env tn then r
       else if Hashtbl.mem env.footprint_scoped tn then
         footprint_get env ~opaque:pos.opaque ~process_for:pos.process_for ~footprint_ok traced
           indices ~enclosing:pos.enclosing ~in_scope_locals
       else
         inline_get env ~opaque:pos.opaque ~process_for:pos.process_for traced indices
           ~enclosing:pos.enclosing ~in_scope_locals
-  | Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, prec } ->
+  | Read_get_dynamic { tn; idcs; dyn_axis; dyn_value = v, prec } ->
       (* Review round 12: a dynamically-indexed read cannot be served by recomputation (the gather
          index is only known at runtime), so a LOCAL table materializes — but an INHERITED table has
          no setter left in any schedule, and letting it reach cleanup produces the cryptic
@@ -6849,10 +7027,10 @@ and virtual_walk_scalar env (pos : walk_pos) ~in_scope_locals ~footprint_ok ~pre
              (virtualized_gather_table_rejection tn
                 ~decided_by:"declared virtual, or committed virtual before this read"));
       Tn.Placements.update plc tn Never_virtual Surviving_read;
-      Get_dynamic { tn; idcs; dyn_axis; dyn_value = (loop ~prec v, prec) }
-  | Local_scope opts ->
+      Read_get_dynamic { tn; idcs; dyn_axis; dyn_value = (loop ~prec v, prec) }
+  | Read_local_scope opts ->
       let enclosing_locals = seq_declared_locals (Set.add pos.enclosing_locals opts.id) opts.body in
-      Local_scope
+      Read_local_scope
         {
           opts with
           body =
@@ -6865,9 +7043,21 @@ and virtual_walk_scalar env (pos : walk_pos) ~in_scope_locals ~footprint_ok ~pre
               }
               opts.body;
         }
-  | Get_local _ -> llsc
-  | Get_merge_buffer (_, _) -> llsc
-  | Embed_index _ -> llsc
+  | Read_round (inner, t) ->
+      Read_round (virtual_walk_read env pos ~in_scope_locals ~footprint_ok inner, t)
+
+and virtual_walk_scalar env (pos : walk_pos) ~in_scope_locals ~footprint_ok ~prec (llsc : scalar_t)
+    : scalar_t =
+  let loop = virtual_walk_scalar env pos ~in_scope_locals ~footprint_ok in
+  let walk_read = virtual_walk_read env pos ~in_scope_locals ~footprint_ok in
+  match llsc with
+  | Constant _ | Constant_bits _ | Get_local _ | Get_merge_buffer _ | Embed_index _ -> llsc
+  | Get (tn, indices) -> scalar_of_read (walk_read (Read_get (tn, indices)))
+  | Get_dynamic { tn; idcs; dyn_axis; dyn_value } ->
+      scalar_of_read (walk_read (Read_get_dynamic { tn; idcs; dyn_axis; dyn_value }))
+  | Local_scope { id; body; orig_indices; mint } ->
+      scalar_of_read (walk_read (Read_local_scope { id; body; orig_indices; mint }))
+  | Round_read (r, t) -> Round_read (walk_read r, t)
   (* Projected operands never run, so do not instantiate their reads. *)
   | Binop (Arg1, (value, _), _) | Binop (Arg2, _, (value, _)) -> loop ~prec value
   | Ternop _ | Binop _ | Unop _ ->
@@ -7229,12 +7419,11 @@ let cleanup_virtual_llc ?retractable_observable_scopes plc ~input_scopes ~static
         (* The guard is elided when its cleaned body is empty, like an empty loop. *)
         Option.map (loop_proc ~env_dom body) ~f:(fun body : t ->
             If { cond = (loop_scalar ~env_dom c, prec); body })
-  and loop_scalar ~env_dom (llsc : scalar_t) : scalar_t =
+  and loop_read ~env_dom (r : read) : read =
     let loop = loop_scalar ~env_dom in
-    match llsc with
-    | Constant _ -> llsc
-    | Constant_bits _ -> llsc
-    | Get (a, indices) ->
+    match r with
+    | Read_constant _ | Read_constant_bits _ | Read_merge_buffer _ -> r
+    | Read_get (a, indices) ->
         (* #296: keep [update_memory_mode] rather than [assert (Tn.known_non_virtual a)]. A [Get]
            surviving into cleaned code reads a materialized array, but its target's mode is not
            guaranteed finalized before this point: cleanup is itself the phase that commits
@@ -7251,8 +7440,8 @@ let cleanup_virtual_llc ?retractable_observable_scopes plc ~input_scopes ~static
         Tn.Placements.update plc a Never_virtual Surviving_read;
         assert (
           Array.for_all indices ~f:(function Indexing.Iterator s -> Set.mem env_dom s | _ -> true));
-        llsc
-    | Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, prec } ->
+        r
+    | Read_get_dynamic { tn; idcs; dyn_axis; dyn_value = v, prec } ->
         (* gh-343: defensive -- the table is a materialized read; recurse into the dynamic index. *)
         (* gh-ocannl-734: [virtual_llc]'s own [Get_dynamic] arm decides every table it walks, so a
            table still virtual here was never seen by that arm (a [Get_dynamic] minted after
@@ -7264,8 +7453,8 @@ let cleanup_virtual_llc ?retractable_observable_scopes plc ~input_scopes ~static
                (virtualized_gather_table_rejection tn
                   ~decided_by:"its setter was inlined into the read sites and dropped as dead"));
         Tn.Placements.update plc tn Never_virtual Surviving_read;
-        Get_dynamic { tn; idcs; dyn_axis; dyn_value = (loop v, prec) }
-    | Local_scope { id; body; orig_indices; mint } ->
+        Read_get_dynamic { tn; idcs; dyn_axis; dyn_value = (loop v, prec) }
+    | Read_local_scope { id; body; orig_indices; mint } ->
         assert (
           Array.for_all orig_indices ~f:(function
             | Indexing.Iterator s -> Set.mem env_dom s
@@ -7278,17 +7467,28 @@ let cleanup_virtual_llc ?retractable_observable_scopes plc ~input_scopes ~static
              was handed. See {!scope_target_rejection}. *)
           if Set.mem input_scopes id then
             invalid_arg ("Low_level.cleanup_virtual_llc: " ^ scope_target_rejection id);
-          Get (id.tn, orig_indices))
+          Read_get (id.tn, orig_indices))
         else
           let body = Option.value_exn ~here:[%here] @@ loop_proc ~env_dom body in
           (* An observable reader's buffer holds its last value. An earlier capture can still
              require an older computation, which has its own lexical scope. *)
           note_scope_local id (Site "18:inlined-scope");
-          Local_scope { id; orig_indices; body; mint }
-    | Get_local id ->
+          Read_local_scope { id; orig_indices; body; mint }
+    | Read_local id ->
         note_scope_local id Scope_local;
-        llsc
-    | Get_merge_buffer (_, _) -> llsc
+        r
+    | Read_round (inner, t) -> Read_round (loop_read ~env_dom inner, t)
+  and loop_scalar ~env_dom (llsc : scalar_t) : scalar_t =
+    let loop = loop_scalar ~env_dom in
+    match llsc with
+    | Constant _ | Constant_bits _ | Get_merge_buffer _ -> llsc
+    | Get (a, indices) -> scalar_of_read (loop_read ~env_dom (Read_get (a, indices)))
+    | Get_dynamic { tn; idcs; dyn_axis; dyn_value } ->
+        scalar_of_read (loop_read ~env_dom (Read_get_dynamic { tn; idcs; dyn_axis; dyn_value }))
+    | Local_scope { id; body; orig_indices; mint } ->
+        scalar_of_read (loop_read ~env_dom (Read_local_scope { id; body; orig_indices; mint }))
+    | Get_local id -> scalar_of_read (loop_read ~env_dom (Read_local id))
+    | Round_read (r, t) -> Round_read (loop_read ~env_dom r, t)
     | Embed_index (Fixed_idx _ | Sub_axis) -> llsc
     | Embed_index (Iterator s) ->
         assert (Set.mem env_dom s);
@@ -7503,7 +7703,7 @@ let rec rendered_store_prec ~comp_prec ~store_prec (llsc : scalar_t) =
   | Unop (Ops.Identity, (v, _)) | Binop (Ops.Arg1, (v, _), _) | Binop (Ops.Arg2, _, (v, _)) ->
       rendered_store_prec ~comp_prec ~store_prec v
   (* The explicit conversion is followed only by a copy, as in the scope it replaces. *)
-  | Unop (Ops.Round_prec, _) -> store_prec
+  | Round_read _ -> store_prec
   | Unop _ | Binop _ | Ternop _ -> comp_prec store_prec
 
 (* C [int] (CUDA and HIP [bool]) whatever the precision it renders at: a truth, and arithmetic over
@@ -7526,8 +7726,7 @@ let rec renders_no_wider ~prec (value : scalar_t) =
   let double = match prec with Ops.Double_prec _ -> true | _ -> false in
   match value with
   | Constant _ | Constant_bits _ | Embed_index _ | Get _ | Get_dynamic _ | Get_merge_buffer _
-  | Get_local _ | Local_scope _
-  | Unop (Round_prec, _) ->
+  | Get_local _ | Local_scope _ | Round_read _ ->
       true
   | Unop ((Identity | Neg), a) -> fits a
   | Unop
@@ -7568,7 +7767,7 @@ let stored_read_prec (llsc : scalar_t) =
   | Get_local { tn; _ }
   | Local_scope { id = { tn; _ }; _ } ->
       Some (Lazy.force tn.Tn.storage_prec)
-  | Unop (Round_prec, (_, from)) -> Some from
+  | Round_read (_, from) -> Some from
   | _ -> None
 
 (* Whether a value stored at [from] changes when converted to [to_]. A packed integer is not a
@@ -7583,26 +7782,6 @@ let narrowing_read ~scope_prec (llsc : scalar_t) =
        (stored_read_prec (strip_projections llsc))
        ~f:(fun from -> narrows_into ~from ~to_:scope_prec)
 
-(* gh-ocannl-2809: what a [Round_prec] may hold -- a stored value, which it converts: a tensor's or
-   a merge buffer's load, a local's read, the scope computing a local (which holds its value at its
-   node's precision whatever slot reads it), a literal, or another rounding. Over arithmetic its
-   annotation would also set the precision the arithmetic computes at. *)
-let rounds_stored_value = function
-  | Get _ | Get_dynamic _ | Get_merge_buffer _ | Get_local _ | Local_scope _ | Constant _
-  | Constant_bits _
-  | Unop (Round_prec, _) ->
-      true
-  | _ -> false
-
-(* Whether [llsc] rounds a read of the local [id] ([Round_prec] over [Get_local id]), anywhere. *)
-let rec rounds_local id (llsc : scalar_t) =
-  match llsc with
-  | Unop (Round_prec, (Get_local id', _)) when equal_scope_id id id' -> true
-  | _ -> exists_scalar_children ~stmt:(stmt_rounds_local id) ~scalar:(rounds_local id) llsc
-
-and stmt_rounds_local id (c : t) =
-  exists_stmt_children ~stmt:(stmt_rounds_local id) ~scalar:(rounds_local id) c
-
 let fold_read_roundings llc ~init ~f =
   let open Access_fold in
   let policy =
@@ -7616,14 +7795,16 @@ let fold_read_roundings llc ~init ~f =
     }
   in
   let rec read_node = function
-    | Get (read, _) -> Some (read, None)
-    | Get_dynamic { tn = read; dyn_value = v, _; _ } -> Some (read, Some v)
-    | Unop (Ops.Round_prec, (inner, _)) -> read_node inner
-    | _ -> None
+    | Read_get (read, _) -> Some (read, None)
+    | Read_get_dynamic { tn = read; dyn_value = v, _; _ } -> Some (read, Some v)
+    | Read_round (inner, _) -> read_node inner
+    | Read_local_scope _ | Read_local _ | Read_merge_buffer _ | Read_constant _
+    | Read_constant_bits _ ->
+        None
   in
   let rec scalar _ acc (sc : scalar_t) =
     match sc with
-    | Unop (Ops.Round_prec, (inner, t)) -> (
+    | Round_read (inner, t) -> (
         match read_node inner with
         | Some (read, dyn_opt) ->
             let acc = f acc read t in
@@ -7740,9 +7921,10 @@ let integer_scope_exact ~ienv ~(scope_prec : Ops.prec) ~(eval : Ops.prec) (v : s
         | Relu -> unary Interval.relu a
         | Satur01 -> unary Interval.satur01 a
         | Not -> truth [ a ]
-        | Round_prec | Exp | Log | Exp2 | Log2 | Sin | Cos | Sqrt | Recip | Recip_sqrt | Tanh_approx
+        | Exp | Log | Exp2 | Log2 | Sin | Cos | Sqrt | Recip | Recip_sqrt | Tanh_approx
         | Uint4x32_to_prec_uniform1 ->
             None)
+    | Round_read _ -> None
     | Binop (op, (a, _), (b, _)) -> (
         match op with
         | Arg1 -> value q a
@@ -7885,10 +8067,10 @@ let fold_llc static_indices llc =
         let store_prec = Lazy.force tn.Tn.storage_prec in
         let llsc =
           match fst (loop_scalar (llsc, store_prec)) with
-          (* gh-ocannl-1975: the store rounds it, in the one step a [Round_prec] stands for, so this
+          (* gh-ocannl-1975: the store rounds it, in the one step a [Round_read] stands for, so this
              is the materialized copy's text. The one place a slot's precision discharges one, since
              a store is the one slot that cannot render wider than its node. *)
-          | Unop (Ops.Round_prec, (v, t)) when Ops.equal_prec t store_prec -> v
+          | Round_read (r, t) when Ops.equal_prec t store_prec -> scalar_of_read r
           | llsc -> llsc
         in
         Set { tn; idcs; llsc; debug }
@@ -8045,16 +8227,13 @@ let fold_llc static_indices llc =
       when equal_scope_id id id2 && unreferenced_externally id && collapsible id v
            && rng_collapsible id v ->
         (fst (loop_scalar (v, Lazy.force id.tn.Tn.storage_prec)), prec)
-    | Local_scope { id; body = Seq (Set_local (id1, v1), Set_local (id2, v2)); _ }
+    | Local_scope ({ id; body = Seq (Set_local (id1, v1), Set_local (id2, v2)); _ } as opts)
       when equal_scope_id id id1 && equal_scope_id id id2 && unreferenced_externally id
-           && collapsible id v1
-           && collapsible id (substitute_float ~var:(Get_local id) ~value:v1 v2)
-           (* gh-ocannl-2809: a rounded read of the first value would round it from its own
-              precision, not from the scope's it was stored at, and over arithmetic not at all. *)
-           && (not (rounds_local id v2))
-           && rng_collapsible id v1 && rng_collapsible id v2 ->
-        let result = substitute_float ~var:(Get_local id) ~value:v1 v2 in
-        (fst (loop_scalar (result, Lazy.force id.tn.Tn.storage_prec)), prec)
+           && collapsible id v1 && rng_collapsible id v1 && rng_collapsible id v2 -> (
+        match substitute_unrounded_local ~id ~value:v1 v2 with
+        | Some result when collapsible id result ->
+            (fst (loop_scalar (result, Lazy.force id.tn.Tn.storage_prec)), prec)
+        | Some _ | None -> (Local_scope { opts with body = loop_proc local_scope_body }, prec))
     (* gh-ocannl-1975: a narrowing read the clause above refuses to collapse rounds in-expression,
        so the schedule's recognizers and the vectorizer see a read of the enclosing statement. Only
        a plain load, or a cast of one: what else [narrowing_read] accepts reaches no tile or lane,
@@ -8065,12 +8244,41 @@ let fold_llc static_indices llc =
            && narrowing_read ~scope_prec:(Lazy.force id.tn.Tn.storage_prec) v -> (
         let scope_prec = Lazy.force id.tn.Tn.storage_prec in
         match fst (own (v, scope_prec)) with
-        | (Get _ | Unop (Ops.Round_prec, _)) as read ->
-            (Unop (Ops.Round_prec, (read, scope_prec)), prec)
+        | Get (tn, idcs) -> (Round_read (Read_get (tn, idcs), scope_prec), prec)
+        | Round_read (r, t) -> (Round_read (Read_round (r, t), scope_prec), prec)
         | _ -> (Local_scope { opts with body = loop_proc local_scope_body }, prec))
     | Local_scope opts -> (Local_scope { opts with body = loop_proc local_scope_body }, prec)
     | Get_local _ -> (llsc, prec)
     | Get_merge_buffer _ -> (llsc, prec)
+    | Round_read (r, t) ->
+        let rec loop_read ~eval (r : read) : read =
+          match r with
+          | Read_constant _ | Read_constant_bits _ | Read_get _ | Read_local _ | Read_merge_buffer _
+            ->
+              r
+          | Read_get_dynamic gd -> Read_get_dynamic { gd with dyn_value = own gd.dyn_value }
+          | Read_round (inner, t') -> Read_round (loop_read ~eval:t' inner, t')
+          | Read_local_scope opts -> (
+              let v' =
+                fst
+                  (own
+                     ( Local_scope
+                         {
+                           id = opts.id;
+                           body = opts.body;
+                           orig_indices = opts.orig_indices;
+                           mint = opts.mint;
+                         },
+                       eval ))
+              in
+              (* gh-ocannl-2809, gh-ocannl-2871: a collapse the slot's precision permits (rounding
+                 to the scope's own precision, say) can yield arithmetic, which cannot sit in a
+                 [read]: keep the scope. *)
+              match read_of_scalar v' with
+              | Some r' -> r'
+              | None -> Read_local_scope { opts with body = loop_proc opts.body })
+        in
+        (Round_read (loop_read ~eval:t r, t), prec)
     (* gh-ocannl-1468: an index embedded into a [uint4x32] slot stays an index. The renderer picks
        the conversion by its SOURCE precision -- [int32_to_uint4x32] spreads an index over four
        words, [double_to_uint4x32] copies a double's bit pattern -- so folding it to a [Constant]
@@ -8212,21 +8420,6 @@ let fold_llc static_indices llc =
           | _ -> result
         else loop_scalar result
     | Unop (Identity, llsc) -> loop_scalar (at_slot llsc)
-    (* The annotation is the precision rounded to, so it survives whatever the operand becomes: a
-       fold or a stripped wrapper answers with the annotation of what it left. And no constant fold:
-       [Ops.interpret_unop] has no precision to round to. *)
-    | Unop (Round_prec, (v, t)) ->
-        let ps = operand_eval_precisions ~eval (Ops.Unop Round_prec) [| t |] in
-        let v' = fst (own (v, ps.(0))) in
-        (* gh-ocannl-2809: a collapse the slot's precision permits (rounding to the scope's own
-           precision, say) would leave arithmetic under the rounding: keep the scope. *)
-        let v' =
-          match v with
-          | Local_scope opts when not (rounds_stored_value v') ->
-              Local_scope { opts with body = loop_proc opts.body }
-          | _ -> v'
-        in
-        (Unop (Round_prec, (v', t)), prec)
     (* gh-ocannl-1785: at an integer evaluation precision a real-valued operator yields a float the
        renderer carries in float to its conversion point, where a folded [Constant] would be
        converted wherever it is read -- [2 * sin(1)] would fold its sine to 0.84 and render [2 *
@@ -8376,7 +8569,21 @@ let close_constants (llc : t) : t =
         check_fp16 (match scope with Some _ -> scope | None -> tn) ~eval (Float.of_int i);
         llsc
     | Get_dynamic ({ dyn_value; _ } as get) -> Get_dynamic { get with dyn_value = own dyn_value }
+    | Round_read (r, t) -> Round_read (round_read ~tn ~scope ~eval:t r, t)
     | Embed_index _ | Get_local _ | Get_merge_buffer (_, _) | Get (_, _) -> llsc
+  and round_read ~tn ~scope ~eval (r : read) : read =
+    let own ((v, p) : scalar_arg) = (round_float ~tn ~scope ~eval:p v, p) in
+    match r with
+    | Read_constant c -> (
+        match close_constant ~tn ~scope ~eval c with
+        | Constant c' -> Read_constant c'
+        | _ -> assert false)
+    | Read_constant_bits _ | Read_local _ | Read_merge_buffer _ | Read_get _ -> r
+    | Read_local_scope ({ body; _ } as opts) ->
+        Read_local_scope { opts with body = round_proc ~within:(Some tn) body }
+    | Read_get_dynamic ({ dyn_value; _ } as get) ->
+        Read_get_dynamic { get with dyn_value = own dyn_value }
+    | Read_round (inner, t) -> Read_round (round_read ~tn ~scope ~eval:t inner, t)
   in
   round_proc ~within:None llc
 
@@ -8508,6 +8715,7 @@ let scope_purity_violation_gen (root : [ `Proc of t | `Scalar of scalar_t ]) : s
         scalar ~scope ~owned s1;
         scalar ~scope ~owned s2
     | Unop (_, (s, _)) -> scalar ~scope ~owned s
+    | Round_read (r, _) -> scalar ~scope ~owned (scalar_of_read r)
     | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> ()
   in
   match
@@ -8554,25 +8762,30 @@ let eliminate_common_subexpressions llc =
     (* gh-ocannl-2052: the child maps visit operands left to right, so the first alpha-equal scope
        in program order is kept and later operands read the definition on their left. Pin:
        [operand_walk_order]. *)
-    let rec loop_scalar (llsc : scalar_t) : scalar_t =
-      match llsc with
-      | Local_scope { id; _ } -> (
+    let rec loop_read (r : read) : read =
+      match r with
+      | Read_local_scope { id; body; orig_indices; mint } -> (
           (* First CSE within the body (bottom-up: inner scopes first); discard inner definitions so
              they do not leak to sibling subtrees. *)
-          let result =
-            with_saved_seen (fun () -> map_scalar_children ~stmt:loop_proc ~scalar:loop_scalar llsc)
-          in
+          let body = with_saved_seen (fun () -> loop_proc body) in
+          let result_read = Read_local_scope { id; body; orig_indices; mint } in
+          let result_scalar = Local_scope { id; body; orig_indices; mint } in
           (* Search for an alpha-equivalent Local_scope already seen at this level *)
           let found =
             List.find_map !seen ~f:(fun (prev_scalar, prev_id) ->
-                if cse_equal_scalar prev_scalar result then Some prev_id else None)
+                if cse_equal_scalar prev_scalar result_scalar then Some prev_id else None)
           in
           match found with
-          | Some existing_id -> Get_local existing_id
+          | Some existing_id -> Read_local existing_id
           | None ->
-              seen := (result, id) :: !seen;
-              result)
-      | _ -> map_scalar_children ~stmt:loop_proc ~scalar:loop_scalar llsc
+              seen := (result_scalar, id) :: !seen;
+              result_read)
+      | _ -> map_read_children ~stmt:loop_proc ~scalar:loop_scalar ~read:loop_read r
+    and loop_scalar (llsc : scalar_t) : scalar_t =
+      match llsc with
+      | Local_scope { id; body; orig_indices; mint } ->
+          scalar_of_read (loop_read (Read_local_scope { id; body; orig_indices; mint }))
+      | _ -> map_scalar_children ~stmt:loop_proc ~scalar:loop_scalar ~read:loop_read llsc
     (* Each statement gets its own scope: codegen wraps in { } when local defs exist, so sibling
        statements can't reference each other's Local_scope declarations. A scan's init and a guard's
        condition are each their own statement for scope-sharing purposes, like a [Set_local]; the
@@ -8645,15 +8858,21 @@ let replace_local_scope_in_scalar ~target ~(replacement : scope_id) ~(stale_ids 
     (llsc : scalar_t) : scalar_t =
   let remap_reads body =
     List.fold stale_ids ~init:body ~f:(fun body stale ->
-        substitute_proc ~var:(Get_local stale) ~value:(Get_local replacement) body)
+        substitute_local_id_proc ~from:stale ~to_:replacement body)
   in
-  let rec loop (llsc : scalar_t) : scalar_t =
+  let rec loop_read (r : read) : read =
+    match r with
+    | Read_local_scope _ when cse_equal_scalar (scalar_of_read r) target -> Read_local replacement
+    | Read_local id when List.exists stale_ids ~f:(fun stale -> equal_scope_id id stale) ->
+        Read_local replacement
+    | _ -> map_read_children ~stmt:remap_reads ~scalar:loop ~read:loop_read r
+  and loop (llsc : scalar_t) : scalar_t =
     match llsc with
     | Local_scope _ when cse_equal_scalar llsc target -> Get_local replacement
     | Get_local id when List.exists stale_ids ~f:(fun stale -> equal_scope_id id stale) ->
         Get_local replacement
     (* A surviving scope's body only has its reads remapped: [loop] is not re-entered there. *)
-    | _ -> map_scalar_children ~stmt:remap_reads ~scalar:loop llsc
+    | _ -> map_scalar_children ~stmt:remap_reads ~scalar:loop ~read:loop_read llsc
   in
   loop llsc
 
@@ -8777,8 +8996,8 @@ module Scope_order = struct
     in
     match (a, b) with
     | Constant x, Constant y -> Int64.equal (Int64.bits_of_float x) (Int64.bits_of_float y)
-    | Unop (Ops.Round_prec, (x, p)), Unop (Ops.Round_prec, (y, q)) ->
-        Ops.equal_prec p q && equal_cond ~comp_prec ~eval:p x y
+    | Round_read (r1, p), Round_read (r2, q) ->
+        Ops.equal_prec p q && equal_cond ~comp_prec ~eval:p (scalar_of_read r1) (scalar_of_read r2)
     | Unop (o, x), Unop (o', y) -> Ops.equal_unop o o' && args (Ops.Unop o) [ x ] [ y ]
     | Binop (o, x1, x2), Binop (o', y1, y2) -> (
         Ops.equal_binop o o'
@@ -8992,6 +9211,7 @@ module Scope_order = struct
         [ { scope = id.scope_id; guard = []; def = Some (lazy (local_reads body)) } ]
     | Get_local id -> [ { scope = id.scope_id; guard = []; def = None } ]
     | Get_dynamic { dyn_value = iv, iprec; _ } -> entries o iprec iv
+    | Round_read (r, t) -> entries o t (scalar_of_read r)
     | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> []
     | Unop _ | Binop _ | Ternop _ ->
         if Ops.is_integer prec then integer_op o prec s else op_at o prec s
@@ -9034,9 +9254,6 @@ module Scope_order = struct
                     ~payload:(fun () -> ())
                     ~v1 ~cond_defs:d1 d2
             | _ -> d1 @ d2))
-    | Unop (Ops.Round_prec, (v, t)) ->
-        let ps = operand_eval_precisions ~eval:prec (Ops.Unop Ops.Round_prec) [| t |] in
-        entries o ps.(0) v
     | Unop (op, (v, vp)) ->
         let ps = operand_eval_precisions ~eval:prec (Ops.Unop op) [| cp vp |] in
         entries o ps.(0) v
@@ -9616,6 +9833,7 @@ let rec guard_mentions_index (s : scalar_t) =
   | Embed_index _ -> true
   | Get _ | Get_local _ | Get_merge_buffer _ | Local_scope _ | Constant _ | Constant_bits _ -> false
   | Get_dynamic { dyn_value = v, _; _ } -> guard_mentions_index v
+  | Round_read (r, _) -> guard_mentions_index (scalar_of_read r)
   | Unop (_, (a, _)) -> guard_mentions_index a
   | Binop (op, (a, _), (b, _)) -> (
       match Ops.binop_conditionality op with
@@ -9630,6 +9848,7 @@ let rec guard_reads_local (s : scalar_t) =
   | Local_scope _ | Get_local _ -> true
   | Embed_index _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ -> false
   | Get_dynamic { dyn_value = v, _; _ } -> guard_reads_local v
+  | Round_read (r, _) -> guard_reads_local (scalar_of_read r)
   | Unop (_, (a, _)) -> guard_reads_local a
   | Binop (op, (a, _), (b, _)) -> (
       match Ops.binop_conditionality op with
@@ -9650,6 +9869,7 @@ let collect_read_locals (llc : t) : Hash_set.M(Scope_id).t =
     | Local_scope { body; _ } -> collect_stmt () body
     | Constant _ | Constant_bits _ | Embed_index _ | Get _ | Get_merge_buffer _ -> ()
     | Get_dynamic { dyn_value = v, _; _ } | Unop (_, (v, _)) -> collect_reads () v
+    | Round_read (r, _) -> collect_reads () (scalar_of_read r)
     | Binop (_, (a, _), (b, _)) ->
         collect_reads () a;
         collect_reads () b
@@ -9778,6 +9998,7 @@ let unguarded_read_violation ?(inline_single_assignments = false)
         occur ~kind:"defined" st owner id;
         Hashtbl.set mints ~key:id.scope_id ~data:(id, mint);
         stmt env Guard_state.fresh (Some id.scope_id) body
+    | Round_read (r, _) -> scalar env st owner (scalar_of_read r)
     | Unop (_, (a, _)) -> scalar env st owner a
     | Binop (op, (a, _), (b, _)) -> (
         match Ops.binop_conditionality op with
@@ -10430,9 +10651,10 @@ let match_one_hot_contribution ~ienv ~eval_prec ~from_ ~to_ (k : Indexing.symbol
      [Local_scope]s (e.g. f64 -> f32) -- preserving the conversion chain innermost-first. *)
   let rec as_table_get = function
     | Get (table, table_idcs) -> Some (table, table_idcs, [])
-    | Unop (Ops.Round_prec, (inner, t)) ->
-        Option.map (as_table_get inner) ~f:(fun (table, table_idcs, rounds) ->
-            (table, table_idcs, rounds @ [ t ]))
+    | Round_read (inner, t) ->
+        Option.map
+          (as_table_get (scalar_of_read inner))
+          ~f:(fun (table, table_idcs, rounds) -> (table, table_idcs, rounds @ [ t ]))
     | Local_scope { id; body = Set_local (id', inner); _ } when equal_scope_id id id' ->
         let scope_prec = Lazy.force id.tn.Tn.storage_prec in
         if not (Ops.is_float scope_prec) then None
@@ -10570,9 +10792,18 @@ let conjoin ~guard_prec conjuncts =
 
 let build_guarded_gather ~ienv ~table ~table_idcs ~dyn_axis ~(index_expr : scalar_arg) ~class_count
     ~(rounds : Ops.prec list) ~value_prec : scalar_t =
-  let gather = Get_dynamic { tn = table; idcs = table_idcs; dyn_axis; dyn_value = index_expr } in
   let gathered =
-    List.fold rounds ~init:gather ~f:(fun acc prec -> Unop (Ops.Round_prec, (acc, prec)))
+    match rounds with
+    | [] -> Get_dynamic { tn = table; idcs = table_idcs; dyn_axis; dyn_value = index_expr }
+    | first :: rest ->
+        let init =
+          Read_get_dynamic { tn = table; idcs = table_idcs; dyn_axis; dyn_value = index_expr }
+        in
+        let inner, last =
+          List.fold rest ~init:(init, first) ~f:(fun (acc, prev) prec ->
+              (Read_round (acc, prev), prec))
+        in
+        Round_read (inner, last)
   in
   let conjuncts, guard_prec = guard_conjuncts ~ienv ~index_expr ~class_count in
   match conjoin ~guard_prec conjuncts with
@@ -11145,6 +11376,7 @@ let peel_accum_nest_reported ?(extra_level = fun _ _ -> false) ?(dominating_guar
       | Embed_index idx -> of_index idx @ acc
       | Binop (_, (a, _), (b, _)) -> go (go acc a) b
       | Unop (_, (a, _)) -> go acc a
+      | Round_read (r, _) -> go acc (scalar_of_read r)
       | Ternop (_, (a, _), (b, _), (c, _)) -> go (go (go acc a) b) c
       | _ -> acc
     in
@@ -12422,6 +12654,22 @@ let rewrite_one_hot_reductions ?(static_indices = []) (llc : t) : t =
         map_stmt_children ~stmt:(loop_proc ~ienv:body_ienv) ~scalar:(loop_scalar ~ienv) llc
     | Tile_mma _ -> llc
     | _ -> map_stmt_children ~stmt:(loop_proc ~ienv) ~scalar:(loop_scalar ~ienv) llc
+  and loop_read ~ienv (r : read) : read =
+    match r with
+    | Read_local_scope ({ id; body; _ } as scope) -> (
+        (* Recurse into the body first so inner reductions are handled, then rewrite this scope.
+           Under a rounding, a guarded gather ([Where]) or narrowing gather cannot replace the scope
+           directly: keep the scope with its vocabulary loop replaced by [Set_local]. *)
+        let body = loop_proc ~ienv body in
+        match try_rewrite_local_scope ~ienv id body with
+        | None -> Read_local_scope { scope with body }
+        | Some gather -> (
+            match (read_of_scalar gather, stored_read_prec gather) with
+            | Some r', Some from when Ops.widens_exactly ~from ~to_:(tn_prec id.tn) -> r'
+            | _ -> Read_local_scope { scope with body = Set_local (id, gather) }))
+    | _ ->
+        map_read_children ~stmt:(loop_proc ~ienv) ~scalar:(loop_scalar ~ienv)
+          ~read:(loop_read ~ienv) r
   and loop_scalar ~ienv (llsc : scalar_t) : scalar_t =
     match llsc with
     | Local_scope ({ id; body; _ } as scope) -> (
@@ -12431,7 +12679,9 @@ let rewrite_one_hot_reductions ?(static_indices = []) (llc : t) : t =
         match try_rewrite_local_scope ~ienv id body with
         | Some gather -> gather
         | None -> Local_scope { scope with body })
-    | _ -> map_scalar_children ~stmt:(loop_proc ~ienv) ~scalar:(loop_scalar ~ienv) llsc
+    | _ ->
+        map_scalar_children ~stmt:(loop_proc ~ienv) ~scalar:(loop_scalar ~ienv)
+          ~read:(loop_read ~ienv) llsc
   in
   loop_proc ~ienv:(ienv_of_static_indices static_indices) llc
 
@@ -14128,19 +14378,18 @@ let walk_operand_precisions ~(mode : [ `Refuse | `Describe ]) (llc : t) : t =
     | Binop (op, a, b) ->
         let a = own ~dest a in
         Binop (op, a, own ~dest b)
-    (* gh-ocannl-2809: the inliner leaves a virtual node's scope here, and a setter's self-read of
-       an inlined node becomes a local's read. *)
-    | Unop (Ops.Round_prec, ((v, _) as a)) when rounds_stored_value v ->
-        Unop (Ops.Round_prec, own ~dest a)
-    | Unop (Ops.Round_prec, _) ->
-        raise
-          (Operand_precision_malformed
-             "Round_prec rounds a read: over arithmetic its annotation would also set the \
-              precision the arithmetic computes at, which rounding promises nothing about")
+    | Round_read (r, t) -> Round_read (walk_read ~dest r, t)
     | Unop (op, a) when Ops.is_homogeneous_prec_unop op ->
         Unop
           (op, at ~dest ~prec ~what:("The operand of " ^ Sexp.to_string_hum (Ops.sexp_of_unop op)) a)
     | Unop (op, a) -> Unop (op, own ~dest a)
+  and walk_read ~dest (r : read) : read =
+    match r with
+    | Read_local_scope ({ body; _ } as ls) -> Read_local_scope { ls with body = stmt body }
+    | Read_get_dynamic ({ dyn_value; _ } as gd) ->
+        Read_get_dynamic { gd with dyn_value = own ~dest dyn_value }
+    | Read_round (inner, t) -> Read_round (walk_read ~dest inner, t)
+    | Read_local _ | Read_get _ | Read_merge_buffer _ | Read_constant _ | Read_constant_bits _ -> r
   in
   stmt llc
 
@@ -14293,7 +14542,7 @@ let lane_bounds_violation ?(comp_prec = Fn.id) (llc : t) : string option =
             in
             scalar ~tn ~scope ~prec:ps.(0) v1;
             scalar ~tn ~scope ~prec:ps.(1) v2)
-    | Unop (Ops.Round_prec, (v, t)) -> scalar ~tn ~scope ~prec:t v
+    | Round_read (r, t) -> scalar ~tn ~scope ~prec:t (scalar_of_read r)
     | Unop (op, (v, vp)) ->
         let ps = operand_eval_precisions ~eval:prec (Ops.Unop op) [| comp_prec vp |] in
         scalar ~tn ~scope ~prec:ps.(0) v
@@ -14584,10 +14833,18 @@ let reparametrize_affine_window_phase ~(arith : checked_index_arith) ~dims ~all 
     | Fixed_idx _ | Sub_axis -> idx
     | Concat _ -> raise Affine_window_unsupported
   in
-  let rec scalar (v : scalar_t) : scalar_t =
+  let rec read (r : read) : read =
+    match r with
+    | Read_get (tn, idx) -> Read_get (tn, Array.map idx ~f:fidx)
+    | Read_constant _ | Read_constant_bits _ -> r
+    | Read_round (inner, t) -> Read_round (read inner, t)
+    | Read_get_dynamic _ | Read_merge_buffer _ | Read_local _ | Read_local_scope _ ->
+        raise Affine_window_unsupported
+  and scalar (v : scalar_t) : scalar_t =
     match v with
     | Get (tn, idx) -> Get (tn, Array.map idx ~f:fidx)
     | Embed_index idx -> Embed_index (fidx idx)
+    | Round_read (r, t) -> Round_read (read r, t)
     | Unop (op, a) -> Unop (op, arg a)
     | Binop (op, a, b) -> Binop (op, arg a, arg b)
     | Ternop (op, a, b, c) -> Ternop (op, arg a, arg b, arg c)
@@ -16076,9 +16333,10 @@ let round_selected_reads (llc : t) : t =
     | Unop (Identity, x) -> (Unop (Identity, round_leaves ~prec x), ann)
     | Binop (Arg1, x, y) -> (Binop (Arg1, round_leaves ~prec x, y), ann)
     | Binop (Arg2, x, y) -> (Binop (Arg2, x, round_leaves ~prec y), ann)
-    | Unop (Round_prec, (_, t)) when Ops.equal_prec t prec -> a
-    | Constant_bits _ -> (Unop (Round_prec, (v, prec)), prec)
-    | _ when Option.is_some (stored_read_prec v) -> (Unop (Round_prec, (v, prec)), prec)
+    | Round_read (_, t) when Ops.equal_prec t prec -> a
+    | Constant_bits b -> (Round_read (Read_constant_bits b, prec), prec)
+    | _ when Option.is_some (stored_read_prec v) -> (
+        match read_of_scalar v with Some r -> (Round_read (r, prec), prec) | None -> a)
     | _ -> a
   in
   let rec stmt (c : t) : t =
@@ -16335,8 +16593,10 @@ let to_doc_cstyle ?name ?static_indices () llc =
           (string prefix ^^ doc_of_float prec v1 ^^ string infix ^^ space ^^ doc_of_float prec v2
          ^^ string postfix)
     | Unop (Identity, (v, _)) -> doc_of_float prec v
-    | Unop (Round_prec, (v, t)) ->
-        string ("round_" ^ Ops.prec_string t ^ "(") ^^ doc_of_float t v ^^ string ")"
+    | Round_read (r, t) ->
+        string ("round_" ^ Ops.prec_string t ^ "(")
+        ^^ doc_of_float t (scalar_of_read r)
+        ^^ string ")"
     | Unop (op, (v, _)) ->
         let prefix, postfix = Ops.unop_c_syntax prec op in
         string prefix ^^ doc_of_float prec v ^^ string postfix
@@ -16486,7 +16746,8 @@ let cd_doc_of_code ~(ident_label : Tn.t -> string) ~prec_text ~on_store ~staged 
           let prefix = Ops.binop_cd_fallback_syntax op in
           group (string prefix ^^ parens (doc_of_float v1 ^^ string "," ^^ space ^^ doc_of_float v2))
     | Unop (Identity, (v, _)) -> doc_of_float v
-    | Unop (Round_prec, (v, t)) -> string ("round_" ^ Ops.prec_string t) ^^ parens (doc_of_float v)
+    | Round_read (r, t) ->
+        string ("round_" ^ Ops.prec_string t) ^^ parens (doc_of_float (scalar_of_read r))
     | Unop (op, (v, _)) ->
         let prefix = Ops.unop_cd_syntax op in
         string prefix ^^ parens (doc_of_float v)
@@ -16844,7 +17105,10 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
       | other -> map_stmt_children ~stmt:go_stmt ~scalar:go_sc ~idx other
     and go_sc = function
       | Embed_index i -> ( match on_embed with Some f -> f i | None -> Embed_index (idx i))
-      | other -> map_scalar_children ~stmt:go_stmt ~scalar:go_sc ~idx other
+      | other ->
+          map_scalar_children ~stmt:go_stmt ~scalar:go_sc
+            ~read:(descend_read ~stmt:go_stmt ~scalar:go_sc ~idx)
+            ~idx other
     in
     go_stmt c
   in
@@ -16936,6 +17200,9 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
           ~idx:(rename_idx sym_map) other
   and elim_hw_scalar sym_map (s : scalar_t) : scalar_t =
     map_scalar_children ~stmt:(elim_hw sym_map) ~scalar:(elim_hw_scalar sym_map)
+      ~read:
+        (descend_read ~stmt:(elim_hw sym_map) ~scalar:(elim_hw_scalar sym_map)
+           ~idx:(rename_idx sym_map))
       ~idx:(rename_idx sym_map) s
   in
   let wg_body = elim_hw (Map.empty (module Indexing.Symbol)) llc in
@@ -17268,38 +17535,52 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
             | _ ->
                 invalid_arg "Low_level.serialize_workgroup_barriers: unhandled scan in rewrite_stmt"
             )
-      and rewrite_scalar ~cur_wg_idcs ~target_read = function
-        | Get (tn, idcs) ->
+      and rewrite_read ~cur_wg_idcs ~target_read = function
+        | Read_get (tn, idcs) ->
             let wg =
               match target_read with
               | Some (t_tn, t_idcs, t_wg) when same_cell (tn, idcs) (t_tn, t_idcs) -> t_wg
               | _ -> cur_wg_idcs
             in
             let tn, idcs = remap_tn_idcs ~cur_wg_idcs:wg tn idcs in
-            Get (tn, idcs)
-        | Get_dynamic { tn; idcs; dyn_axis; dyn_value = v, vp } ->
+            Read_get (tn, idcs)
+        | Read_get_dynamic { tn; idcs; dyn_axis; dyn_value = v, vp } ->
             let tn, idcs, dyn_axis =
               match Hashtbl.find tn_replicas tn.Tn.uid with
               | None -> (tn, idcs, dyn_axis)
               | Some rep -> (rep, Array.append cur_wg_idcs idcs, dyn_axis + Array.length cur_wg_idcs)
             in
-            Get_dynamic
+            Read_get_dynamic
               {
                 tn;
                 idcs;
                 dyn_axis;
                 dyn_value = (rewrite_scalar ~cur_wg_idcs ~target_read:None v, vp);
               }
-        | Get_local id -> (
+        | Read_local id -> (
             match Hashtbl.find promoted_locals id with
-            | None -> Get_local id
-            | Some tn -> Get (tn, cur_wg_idcs))
+            | None -> Read_local id
+            | Some tn -> Read_get (tn, cur_wg_idcs))
+        | other ->
+            map_read_children ~stmt:(rewrite_stmt ~cur_wg_idcs)
+              ~scalar:(rewrite_scalar ~cur_wg_idcs ~target_read)
+              ~read:(rewrite_read ~cur_wg_idcs ~target_read)
+              other
+      and rewrite_scalar ~cur_wg_idcs ~target_read = function
+        | Get (tn, idcs) ->
+            scalar_of_read (rewrite_read ~cur_wg_idcs ~target_read (Read_get (tn, idcs)))
+        | Get_dynamic { tn; idcs; dyn_axis; dyn_value } ->
+            scalar_of_read
+              (rewrite_read ~cur_wg_idcs ~target_read
+                 (Read_get_dynamic { tn; idcs; dyn_axis; dyn_value }))
+        | Get_local id -> scalar_of_read (rewrite_read ~cur_wg_idcs ~target_read (Read_local id))
         | other ->
             if Option.is_some (direct_read other) then
               invalid_arg
                 "Low_level.serialize_workgroup_barriers: unhandled buffer read in rewrite_scalar";
             map_scalar_children ~stmt:(rewrite_stmt ~cur_wg_idcs)
               ~scalar:(rewrite_scalar ~cur_wg_idcs ~target_read)
+              ~read:(rewrite_read ~cur_wg_idcs ~target_read)
               other
       in
       rewrite_stmt ~cur_wg_idcs:wg_idcs wg_body

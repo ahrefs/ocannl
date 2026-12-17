@@ -325,12 +325,12 @@ let eval (rt : routine) dom ~before sub (s : LL.scalar_t) : value option =
               let* v = host_constant_read dom tn idcs in
               note v
           | _ -> None)
+    (* Pointwise evaluation is in double, which has no rounding to a narrow precision. *)
+    | LL.Round_read _ -> None
     | LL.Unop (op, a) -> (
         let* a = arg a in
         match (op, a) with
         | Ops.Neg, Lin { cr; cq; c } -> note (Lin { cr = -cr; cq = -cq; c = -.c })
-        (* Pointwise evaluation is in double, which has no rounding to a narrow precision. *)
-        | Ops.Round_prec, _ -> None
         | _ ->
             let* v = pointwise_d (fun xs -> Ops.interpret_unop op (List.hd_exn xs)) [ a ] in
             note v)
@@ -467,6 +467,7 @@ let rec index_mentions sym (s : LL.scalar_t) =
   | LL.Get (_, idcs) -> Array.exists idcs ~f:idx
   | LL.Embed_index i -> idx i
   | LL.Constant _ | LL.Constant_bits _ -> false
+  | LL.Round_read (r, _) -> index_mentions sym (LL.scalar_of_read r)
   | LL.Unop (_, (a, _)) -> index_mentions sym a
   | LL.Binop (_, (a, _), (b, _)) -> index_mentions sym a || index_mentions sym b
   | LL.Ternop (_, (a, _), (b, _), (c, _)) ->
@@ -477,6 +478,7 @@ let rec read_nodes (s : LL.scalar_t) =
   match s with
   | LL.Get (tn, _) -> [ tn ]
   | LL.Embed_index _ | LL.Constant _ | LL.Constant_bits _ -> []
+  | LL.Round_read (r, _) -> read_nodes (LL.scalar_of_read r)
   | LL.Unop (_, (a, _)) -> read_nodes a
   | LL.Binop (_, (a, _), (b, _)) -> read_nodes a @ read_nodes b
   | LL.Ternop (_, (a, _), (b, _), (c, _)) -> read_nodes a @ read_nodes b @ read_nodes c
@@ -611,16 +613,17 @@ let restore_store_rounding ~(y : Tn.t) ~unfolded (payload : LL.scalar_t) =
   let* state = state_prec y in
   if (not unfolded) || Ops.equal_prec state prec then Some payload
   else
-    let* own =
+    let* own, read =
       match payload with
-      | LL.Get (src, _) | LL.Get_dynamic { tn = src; _ } -> Some (Lazy.force src.Tn.storage_prec)
+      | LL.Get (src, idcs) -> Some (Lazy.force src.Tn.storage_prec, LL.Read_get (src, idcs))
+      | LL.Get_dynamic { tn; idcs; dyn_axis; dyn_value } ->
+          Some (Lazy.force tn.Tn.storage_prec, LL.Read_get_dynamic { tn; idcs; dyn_axis; dyn_value })
       | LL.Constant c when Float.equal (Int32.float_of_bits (Int32.bits_of_float c)) c ->
-          Some Ops.single
+          Some (Ops.single, LL.Read_constant c)
       | _ -> None
     in
     if Ops.widens_exactly ~from:own ~to_:prec then Some payload
-    else if Ops.widens_exactly ~from:own ~to_:Ops.single then
-      Some (LL.Unop (Ops.Round_prec, (payload, prec)))
+    else if Ops.widens_exactly ~from:own ~to_:Ops.single then Some (LL.Round_read (read, prec))
     else None
 
 let find_site rt pos (n : nest) : site option =

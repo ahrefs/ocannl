@@ -324,7 +324,10 @@ let () =
               idcs.(last) <- Ir.Indexing.affine ~symbols:[ (2, s) ] ~offset:0
           | _ -> ());
           LL.Get (tn, idcs)
-      | other -> LL.map_scalar_children ~stmt:double_last_q_stmt ~scalar:double_last_q other
+      | other ->
+          LL.map_scalar_children ~stmt:double_last_q_stmt ~scalar:double_last_q
+            ~read:(LL.descend_read ~stmt:double_last_q_stmt ~scalar:double_last_q)
+            other
     and double_last_q_stmt llc =
       LL.map_stmt_children ~stmt:double_last_q_stmt ~scalar:double_last_q llc
     in
@@ -341,7 +344,10 @@ let () =
              so [find_fold_site] still recognizes the fold. *)
           idcs.(1) <- Ir.Indexing.Sub_axis;
           LL.Get (tn, idcs)
-      | other -> LL.map_scalar_children ~stmt:flatten_v_stmt ~scalar:flatten_v other
+      | other ->
+          LL.map_scalar_children ~stmt:flatten_v_stmt ~scalar:flatten_v
+            ~read:(LL.descend_read ~stmt:flatten_v_stmt ~scalar:flatten_v)
+            other
     and flatten_v_stmt llc = LL.map_stmt_children ~stmt:flatten_v_stmt ~scalar:flatten_v llc in
     map_scan_body valid_opt ~f:flatten_v_stmt
   in

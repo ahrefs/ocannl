@@ -1247,6 +1247,7 @@ let interpret ?(launch = []) ?(strict = false) ?(merge_inputs = []) memory (llc 
         | Ops.Both_operands | Ops.Gated_second ->
             Ops.interpret_binop op (scalar env a) (scalar env b))
     | LL.Unop (op, (a, _)) -> Ops.interpret_unop op (scalar env a)
+    | LL.Round_read _ -> interp_fault "a Round_read"
     | LL.Constant_bits _ -> interp_fault "a Constant_bits"
     | LL.Get_merge_buffer (tn, idcs) -> read_merge env tn idcs
   (* Evaluates a discarded arm a blending backend evaluates too, for its addresses alone (see
@@ -1322,7 +1323,7 @@ let walk_access_fold ?on_set ?on_get ?on_binop ?on_ternop ?on_scope ?on_if ?on_s
     | LL.Ternop (op, _, _, _) -> Option.iter on_ternop ~f:(fun f -> f op)
     | LL.Binop (op, _, _) -> Option.iter on_binop ~f:(fun f -> f op)
     | LL.Get _ | LL.Get_dynamic _ | LL.Constant _ | LL.Constant_bits _ | LL.Get_local _
-    | LL.Embed_index _ | LL.Get_merge_buffer _ | LL.Unop _ ->
+    | LL.Embed_index _ | LL.Get_merge_buffer _ | LL.Round_read _ | LL.Unop _ ->
         ());
     Continue ()
   in
@@ -1396,6 +1397,17 @@ let substitute ~(from : Tn.t) ~(to_ : Tn.t) (llc : LL.t) : LL.t =
           llc
     in
     LL.map_stmt_children ~stmt ~scalar llc
+  and read (r : LL.read) : LL.read =
+    let r =
+      match r with
+      | LL.Read_local id -> LL.Read_local (scope id)
+      | LL.Read_get (tn, idcs) -> LL.Read_get (node tn, idcs)
+      | LL.Read_merge_buffer (tn, idcs) -> LL.Read_merge_buffer (node tn, idcs)
+      | LL.Read_get_dynamic g -> LL.Read_get_dynamic { g with tn = node g.tn }
+      | LL.Read_local_scope l -> LL.Read_local_scope { l with id = scope l.id }
+      | LL.Read_constant _ | LL.Read_constant_bits _ | LL.Read_round _ -> r
+    in
+    LL.map_read_children ~stmt ~scalar ~read r
   and scalar (s : LL.scalar_t) : LL.scalar_t =
     let s =
       match s with
@@ -1404,11 +1416,11 @@ let substitute ~(from : Tn.t) ~(to_ : Tn.t) (llc : LL.t) : LL.t =
       | LL.Get_merge_buffer (tn, idcs) -> LL.Get_merge_buffer (node tn, idcs)
       | LL.Get_dynamic g -> LL.Get_dynamic { g with tn = node g.tn }
       | LL.Local_scope l -> LL.Local_scope { l with id = scope l.id }
-      | LL.Constant _ | LL.Constant_bits _ | LL.Embed_index _ | LL.Ternop _ | LL.Binop _ | LL.Unop _
-        ->
+      | LL.Constant _ | LL.Constant_bits _ | LL.Embed_index _ | LL.Round_read _ | LL.Ternop _
+      | LL.Binop _ | LL.Unop _ ->
           s
     in
-    LL.map_scalar_children ~stmt ~scalar s
+    LL.map_scalar_children ~stmt ~scalar ~read s
   in
   stmt llc
 

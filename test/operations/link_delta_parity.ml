@@ -391,10 +391,8 @@ let fusion () =
         llc =
           Ll_test.set prod.Tensor.value
             [| Ll_test.fixed 0; Ll_test.fixed 0 |]
-            (LL.Unop
-               ( Round_prec,
-                 (LL.Get (prod.Tensor.value, [| Ll_test.fixed 0; Ll_test.fixed 0 |]), Ir.Ops.half)
-               ));
+            (LL.Round_read
+               (LL.Read_get (prod.Tensor.value, [| Ll_test.fixed 0; Ll_test.fixed 0 |]), Ir.Ops.half));
       }
     in
     p "a rounded half read keeps mixed-input f32 fusion possible"

@@ -270,16 +270,6 @@ type unop =
   | Trunc  (** Truncate toward zero to an integer value (matches a C [(int)] cast). *)
   | Tanh_approx
   | Not  (** 0. -> 1. | _ -> 0. *)
-  | Round_prec
-      (** [Unop (Round_prec, (v, t))]: the value of [v] rounded to precision [t], in one step from
-          where [v] stands, whatever precision the slot reading it computes at (gh-ocannl-1975).
-          IR-internal: {!Low_level.simplify_llc} mints it from a narrowing read
-          ({!Low_level.narrowing_read}), so the read stays an expression the schedule and the
-          vectorizer can see, and the rounding stays required however the backend computes. It is
-          not exposed in the user-facing syntaxes. Heterogeneous, and the target is the operand's
-          annotation: nothing may narrow, widen or re-annotate that slot. Its table spelling is the
-          identity because at [t] there is nothing left to do; the conversion from [t] to the slot
-          is the renderers' own arm, which is why no renderer reaches the table for it. *)
   | Uint4x32_to_prec_uniform1
       (** Non-vectorized variant of [Uint4x32_to_prec_uniform] that converts the given Uint4x32 to a
           single value of the output precision. Less bit-efficient but operates poitwise. For random

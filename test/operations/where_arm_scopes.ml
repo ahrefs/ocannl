@@ -706,8 +706,8 @@ let row_condition_key ~name ~precision ~negative condition =
         (name ^ ": explicit rounding retains its exact target")
         (not
            (equal
-              (key (LL.Unop (Ops.Round_prec, (embed i, Ops.fp8))))
-              (key (LL.Unop (Ops.Round_prec, (embed i, single))))))
+              (key (LL.Round_read (LL.Read_constant 1., Ops.fp8)))
+              (key (LL.Round_read (LL.Read_constant 1., single)))))
 
 let projection_condition ?(limit = 2) op i different =
   let kept = lt (embed i) (ic limit) in

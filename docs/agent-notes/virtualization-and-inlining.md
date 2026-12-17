@@ -249,7 +249,7 @@ files.
   every iteration and would localize and narrow once, on cc's default too. CSE runs first, so a scope with a `Get_local` reader stays, which `collapsible`
   never had to ask. A draw stays: `mentions_rng_conversion` stops at a scope.
   **Its reach is narrow.** What it recovers on cc's default is gh-ocannl-1788's arithmetic scopes.
-  A cast over a plain load never reaches it: `simplify_llc` has made that a `Round_prec` already
+  A cast over a plain load never reaches it: `simplify_llc` has made that a `Round_read` already
   (gh-ocannl-1975, backend-precision-and-simd.md), and what still does, a scope over another read,
   collapses only at the root of a store of its own precision, into the copy a materialized twin is.
   It does nothing for gh-ocannl-1884's integer scopes, where `compute_prec` is the identity.
@@ -286,8 +286,8 @@ files.
   reaches a narrow product's `float_exact_int_limit` (256 for bfloat16, 2048 for half),
   `simplify_llc` still keeps the uint32 selector in its `Local_scope` rather than conflating
   adjacent IDs, and `rewrite_one_hot_reductions` unwraps that scope directly (checking range
-  exactness and lossless index conversion) and looks through `Round_prec` / float-cast wrappers on
-  the table read, keeping `Round_prec` on the gathered `Get_dynamic` (gh-ocannl-2374,
+  exactness and lossless index conversion) and looks through `Round_read` / float-cast wrappers on
+  the table read, keeping `Round_read` on the gathered `Read_get_dynamic` (gh-ocannl-2374,
   `one_hot_cast_twin`). A setter's own nested
   arithmetic has no node and no oracle, and stays C-promoted (`op_table_compile`'s
   `Min(a + b, c) = 250`). `test/operations/integer_scope_collapse` runs every shape materialized,
@@ -712,17 +712,20 @@ files.
   that check, so neither can answer a hand-built gather with a bare provenance collision. Only
   hand-built IR reaches this: `Assignments` lowering emits no `Get_dynamic`, and the pipeline's own
   comes from `rewrite_one_hot_reductions`, downstream of both arms.
-- **A virtual node read under a `Round_prec` inlines as a scope** (gh-ocannl-2809,
+- **A virtual node read under a `Round_read` inlines as a scope** (gh-ocannl-2809, gh-ocannl-2871,
   `test/operations/rounded_read_placement.ml`): the inliner leaves the computation as a
-  `Local_scope` whose local holds the value at the node's own precision, and a setter's rounded
-  self-read becomes a `Get_local`. A rounding holds a stored value (`rounds_stored_value`, shared by
-  `walk_operand_precisions` and `simplify_llc`): a tensor's or merge buffer's load, a local's read
-  or the scope computing one, a literal, another rounding -- never arithmetic, whose precision its
-  annotation would also set. So `simplify_llc` keeps a scope under a rounding when collapsing it
-  would leave anything else (a rounding to the scope's own precision lets `collapsible` through),
-  and refuses the two-assignment collapse when the second assignment rounds the local: the
-  substituted first value would be rounded from its own precision, not the scope's it was stored
-  at (an f64 load), or not be a stored value at all. A virtual NARROW node's scope computes under
+  `Read_local_scope` whose local holds the value at the node's own precision, and a setter's rounded
+  self-read becomes a `Read_local`. A rounding's operand has the closed type `Low_level.read` (a
+  tensor's or merge buffer's load, a local's read or the scope computing one, a literal, another
+  rounding -- never arithmetic, whose precision its annotation would also set), enforced by the
+  OCaml typechecker without a runtime validator check. So `simplify_llc` keeps a `Read_local_scope`
+  when collapsing it would leave a non-`read` (a rounding to the scope's own precision lets
+  `collapsible` through), and `substitute_unrounded_local` refuses the two-assignment collapse when
+  the second assignment rounds the local: the substituted first value would be rounded from its own
+  precision, not the scope's it was stored at (an f64 load), or not be a `read` at all. Similarly,
+  `rewrite_one_hot_reductions` keeps `Read_local_scope` (replacing only its body with `Set_local`)
+  when a guarded gather produces a `Where` rather than a `read`. A virtual NARROW node's scope
+  computes under
   the backend's narrow-compute policy (gh-ocannl-517: cc renders bf16 arithmetic at f32 and does not
   round it to bf16) under a rounding as anywhere else; `Prefix_scan`'s narrow unfolded payload
   (gh-ocannl-2730), which rounds any source read now, matches the composed program, not a

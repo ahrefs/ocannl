@@ -2609,6 +2609,7 @@ let print_site_census ~limits ~static_indices opt =
           | LL.Ternop (_, a, b, c) -> arg a @ arg b @ arg c
           | LL.Binop (_, a, b) -> arg a @ arg b
           | LL.Unop (_, a) -> arg a
+          | LL.Round_read (r, _) -> gets (LL.scalar_of_read r)
           | _ -> []
         in
         let gets = gets llsc in

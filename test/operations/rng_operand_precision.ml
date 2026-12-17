@@ -98,8 +98,22 @@ let check_slots () =
     (Ops.Ternop Ops.Where)
     [| Ops.int32; Ops.single; Ops.double |]
     [| Ops.int32; Ops.half; Ops.half |];
-  check "Round_prec keeps its exact narrow annotation" (Ops.Unop Ops.Round_prec) [| Ops.bfloat16 |]
-    [| Ops.bfloat16 |];
+  (let src =
+     Ll_test.node_factory ~prec:Ops.single ~first_id:2130850 ~dims:[| 1 |] () "oep_rr_src"
+   in
+   let dst = Ll_test.node_factory ~prec:Ops.half ~first_id:2130851 ~dims:[| 1 |] () "oep_rr_dst" in
+   let at0 = [| Ll_test.fixed 0 |] in
+   let raw = Ll_test.set dst at0 (LL.Round_read (LL.Read_get (src, at0), Ops.bfloat16)) in
+   let described = LL.describe_operand_precisions raw in
+   let simplified = LL.simplify_llc [] described in
+   let has_bf16 code =
+     Ll_test.count_scalar code ~f:(function
+       | LL.Round_read (LL.Read_get _, t) -> Ops.equal_prec t Ops.bfloat16
+       | _ -> false)
+     = 1
+   in
+   p "Round_read keeps its exact narrow target under a half slot"
+     (has_bf16 described && has_bf16 simplified));
   check "uniform lane keeps the block and lane precisions under a half slot"
     (Ops.Binop Ops.Uint4x32_to_prec_uniform_lane) [| Ops.uint4x32; Ops.int32 |]
     [| Ops.uint4x32; Ops.int32 |]

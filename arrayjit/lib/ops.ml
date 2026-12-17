@@ -432,7 +432,6 @@ type unop =
   | Trunc
   | Tanh_approx
   | Not
-  | Round_prec
   | Uint4x32_to_prec_uniform1
 [@@deriving sexp_of, compare, equal, enumerate]
 
@@ -565,9 +564,6 @@ let interpret_unop =
     | Trunc -> round_towards_zero v
     | Tanh_approx -> tanh v
     | Not -> if v = 0. then 1. else 0.
-    | Round_prec ->
-        (* The target precision is the operand's annotation, which this table never sees. *)
-        invalid_arg "Ops.interpret_unop: Round_prec rounds to an annotation, outside this table"
     | Uint4x32_to_prec_uniform1 ->
         invalid_arg
           "Ops.interpret_unop: Uint4x32_to_prec_uniform1 argument outside the domain of float"
@@ -748,14 +744,13 @@ let unop_cd_syntax = function
   | Trunc -> "trunc"
   | Tanh_approx -> "tanh"
   | Not -> "not"
-  | Round_prec -> "round_prec"
   | Uint4x32_to_prec_uniform1 -> "uint4x32_to_prec_uniform1"
 
 let vec_unop_cd_syntax = function Uint4x32_to_prec_uniform -> "uint4x32_to_prec_uniform"
 
 let unop_c_syntax prec op =
   match (op, prec) with
-  | (Identity | Round_prec), _ -> ("", "")
+  | Identity, _ -> ("", "")
   (* The integer arms are integer-typed (gh-ocannl-1883), through the common-type comparisons of the
      binary [Max]/[Min] arms; their operand is never float-valued (C_syntax's [integer_op]). *)
   | Relu, (Byte_prec _ | Uint16_prec _ | Int32_prec _ | Uint32_prec _ | Int64_prec _ | Uint64_prec _)
@@ -1027,7 +1022,6 @@ external fp8_to_uint4x32 : int -> int array = "arrayjit_fp8_to_uint4x32_ocaml"
 
 let is_homogeneous_prec_unop = function
   | Uint4x32_to_prec_uniform1 -> false (* Heterogeneous: argument must be uint4x32 *)
-  | Round_prec -> false (* Heterogeneous: the annotation is the precision rounded to *)
   | _ -> true (* All other unary operations are homogeneous *)
 
 let is_homogeneous_prec_vec_unop = function
@@ -1054,7 +1048,7 @@ type integer_valuation =
 
 let unop_integer_valuation = function
   | Exp | Log | Exp2 | Log2 | Sin | Cos | Sqrt | Recip | Recip_sqrt | Tanh_approx -> Real_valued
-  | Identity | Neg | Relu | Satur01 | Trunc | Round_prec -> Follows_operands
+  | Identity | Neg | Relu | Satur01 | Trunc -> Follows_operands
   | Not -> Truth
   | Uint4x32_to_prec_uniform1 -> Integer_table
 

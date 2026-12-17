@@ -272,9 +272,9 @@ type matmul_site = {
   m_a : Ir.Tnode.t;
   m_b : Ir.Tnode.t;
   m_a_round : Ir.Ops.prec option;
-      (** The precision [m_a] is read rounded to ({!Ir.Ops.Round_prec}, gh-ocannl-1975), a virtual
-          cast of a wider source. Such an operand only tiles through an in-kernel [Stage], whose
-          load nest does the rounding. *)
+      (** The precision [m_a] is read rounded to ({!Ir.Low_level.Round_read}, gh-ocannl-1975), a
+          virtual cast of a wider source. Such an operand only tiles through an in-kernel [Stage],
+          whose load nest does the rounding. *)
   m_b_round : Ir.Ops.prec option;  (** {!field-m_a_round}, for [m_b]. *)
   m_zeroed : bool;  (** A whole-node [Zero_out] of [m_d] is present (needed by [expand_zero]). *)
   m_tb : bool option;
@@ -332,6 +332,7 @@ let rec collect_gets (sc : LL.scalar_t) : (Ir.Tnode.t * Idx.axis_index array) li
   | LL.Ternop (_, a, b, c) -> arg a @ arg b @ arg c
   | LL.Binop (_, a, b) -> arg a @ arg b
   | LL.Unop (_, a) -> arg a
+  | LL.Round_read (r, _) -> collect_gets (LL.scalar_of_read r)
   | LL.Get_dynamic { dyn_value; _ } -> arg dyn_value
   | LL.Local_scope _ | LL.Get_local _ | LL.Get_merge_buffer _ | LL.Constant _ | LL.Constant_bits _
   | LL.Embed_index _ ->

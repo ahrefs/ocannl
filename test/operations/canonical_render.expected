@@ -23,3 +23,6 @@ a virtualization-inlined and a schedule-minted scope render differently: true
 structural mma: mma <cr_d>[#0,]<cr_a>[#0,]<cr_b>[#0,] false true 16 8 8 16 8 8 ?{nop;}
 structural mma is complete: true
 opaque mma renders a placeholder and reports incomplete: true
+Round_read preserves the canonical Round_prec wire encoding: true
+nested Round_read preserves the nested Round_prec wire encoding: true
+nested Round_read renders differently from a direct rounding to the outer target: true

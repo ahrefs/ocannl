@@ -28,7 +28,7 @@ files.
 - `Low_level.operand_eval_precisions` owns the direct scalar operand slot rule (gh-ocannl-2130),
   shared by simplification, the constant check/rounding walk, and rendering (debug values included).
   It takes the enclosing evaluation precision, an `Ops.op`, and operand annotations in order;
-  backend compute widening stays in `C_syntax`, with `Round_prec` exact. A uniform conversion
+  backend compute widening stays in `C_syntax`, with `Round_read` exact. A uniform conversion
   evaluates its block at uint4x32, so RNG operands under a half store never meet the fp16 check at
   half; `rng_operand_precision` pins this and the simplifier's handling of a stale packed annotation
   over a `Where` condition.
@@ -537,7 +537,7 @@ files.
   would otherwise move a constant store to a host fill. The precision is the one `C_syntax`
   renders the constant at, not the destination's: a statement's value at its destination's
   storage, homogeneous operands and `Where` arms at the enclosing slot, a `Where` condition, a
-  heterogeneous or `Round_prec` operand, an `If` condition and a dynamic index at their own
+  heterogeneous or `Round_read` operand, an `If` condition and a dynamic index at their own
   annotation. So a float `300.` compared inside
   a byte store passes, and a float-annotated `300.` in a byte `Add` does not. `tn` is the
   statement's destination, through inlined scopes; `scope` is the innermost scope, which at byte
@@ -1730,13 +1730,15 @@ files.
 - **A cast rounds in the expression, and on a tile in the pack** (gh-ocannl-1975). A kept scope hid
   its read from `serial_kernel_of` (a scope body is another path to `Affine.same_statement`), from
   `Tensorize`, `gets` and the vectorizer, so `simplify_llc` turns a single-assignment scope over a
-  plain load, or over another rounding, into `Unop (Ops.Round_prec, (read, t))`: the read at exactly
-  `t` in one step, then into the slot. The operator is internal, heterogeneous, and its target is the
-  operand's annotation, which every structural map copies; `simplify_llc` has its own arm because
-  `Arg1`/`Arg2` answer with the inner annotation, and `validate_operand_precisions` refuses one over
-  anything but a read. It is a required conversion, not a numeric decision: lowered code stays free
+  plain load, or over another rounding, into `Round_read (read, t)` (gh-ocannl-2871; formerly
+  `Unop (Ops.Round_prec, (read, t))`): the read at exactly `t` in one step, then into the slot.
+  Its operand is a closed mutually recursive `Low_level.read` variant (`Read_get`,
+  `Read_get_dynamic`, `Read_merge_buffer`, `Read_local`, `Read_local_scope`, `Read_constant`,
+  `Read_constant_bits`, `Read_round`), so arithmetic cannot be placed under a rounding at compile
+  time (`Ops.Round_prec` is removed from `Ops.unop`; `map_scalar_children` takes a typed `~read`
+  callback). It is a required conversion, not a numeric decision: lowered code stays free
   of `compute_prec` (gh-ocannl-568). What stays a scope, pinned by the census: dynamic, merge-buffer
-  and local reads, multi-statement bodies, accumulators, and any `uint4x32` slot. A `Round_prec`
+  and local reads, multi-statement bodies, accumulators, and any `uint4x32` slot. A `Round_read`
   goes away in exactly two places. At the root of a store of `t`, whose conversion is that rounding,
   and never because a slot's ANNOTATION says `t`, which was gh-ocannl-1866's bug. And in `Stage`,
   since seeding is not shipping: a `Tile_mma`'s operands are a node and indices with nowhere for an
@@ -1792,7 +1794,7 @@ files.
   a `where` tree whose leaves are reads and literals -- and can select a value that narrows into
   it (a read, or an integer literal it does not hold, judged from the int64) rounds whichever value it selects. Rounding
   commutes with selection, so `Low_level.round_selected_reads` writes the store's rounding as a
-  `Round_prec` on each read and integer leaf, in the producer's own code at the start of
+  `Round_read` on each read and integer leaf, in the producer's own code at the start of
   `optimize_proc`, before placement: every placement, every reader (whichever arms its replay
   elides) and every later write of the node then observes the stored value. A leaf of the node's
   own precision is rounded too, since it may read virtual arithmetic. Each leaf converts once, so a

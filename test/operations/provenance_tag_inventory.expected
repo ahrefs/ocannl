@@ -54,7 +54,7 @@ Site -- arrayjit/lib/low_level.ml, check_covered_write:
   160:parallel-validation
 Site -- arrayjit/lib/low_level.ml, check_writes:
   160:parallel-validation
-Site -- arrayjit/lib/low_level.ml, close_replay_scalar:
+Site -- arrayjit/lib/low_level.ml, close_replay_read:
   162:cyclic-virtual-replay
 Site -- arrayjit/lib/low_level.ml, decide_materialized:
   31:decide-materialized
@@ -72,7 +72,7 @@ Site -- arrayjit/lib/low_level.ml, is_private_local:
 Site -- arrayjit/lib/low_level.ml, loop_proc:
   151:cleanup-dropped-zero-out
   152:cleanup-dropped-set
-Site -- arrayjit/lib/low_level.ml, loop_scalar:
+Site -- arrayjit/lib/low_level.ml, loop_read:
   18:inlined-scope
 Site -- arrayjit/lib/low_level.ml, materialized:
   50:routine-interface

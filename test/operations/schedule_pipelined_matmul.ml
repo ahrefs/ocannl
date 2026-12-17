@@ -122,6 +122,7 @@ and where_guards_s (llsc : LL.scalar_t) : int =
   | LL.Ternop (_, (a, _), (b, _), (c, _)) -> where_guards_s a + where_guards_s b + where_guards_s c
   | LL.Binop (_, (a, _), (b, _)) -> where_guards_s a + where_guards_s b
   | LL.Unop (_, (a, _)) -> where_guards_s a
+  | LL.Round_read (r, _) -> where_guards_s (LL.scalar_of_read r)
   | LL.Local_scope { body; _ } -> where_guards body
   | _ -> 0
 

@@ -124,8 +124,8 @@ let canonical_of ~static_indices ~node_tag ~companions (llc : LL.t) : canonical 
         (hooks ()) with
         scalar =
           (fun _ nodes -> function
-            | LL.Unop
-                (Ops.Round_prec, ((LL.Get (tn, _) | LL.Get_dynamic { tn; _ }), Ops.Half_prec _)) ->
+            | LL.Round_read ((LL.Read_get (tn, _) | LL.Read_get_dynamic { tn; _ }), Ops.Half_prec _)
+              ->
                 Continue (Set.add nodes tn)
             | _ -> Continue nodes);
       }

@@ -66,6 +66,7 @@ let inspect (t : Tensor.t) (index_tn : Ir.Tnode.t) : int * int * bool * int =
     | Ternop (_, (a, _), (b, _), (c, _)) -> reads_index a || reads_index b || reads_index c
     | Binop (_, (a, _), (b, _)) -> reads_index a || reads_index b
     | Unop (_, (a, _)) -> reads_index a
+    | Round_read (r, _) -> reads_index (LL.scalar_of_read r)
     | _ -> false
   and proc_reads (llc : LL.t) =
     match llc with
@@ -105,6 +106,7 @@ let inspect (t : Tensor.t) (index_tn : Ir.Tnode.t) : int * int * bool * int =
     | Unop (op, (a, _)) ->
         (match op with Ir.Ops.Trunc -> Int.incr truncs | _ -> ());
         scal a
+    | Round_read (r, _) -> scal (LL.scalar_of_read r)
     | _ -> ()
   in
   proc opt.LL.llc;
@@ -377,6 +379,7 @@ let () =
         scan_scalar a;
         scan_scalar b
     | LL.Unop (_, (a, _)) -> scan_scalar a
+    | LL.Round_read (r, _) -> scan_scalar (LL.scalar_of_read r)
     | _ -> ()
     end
   and scan_ll (ll : LL.t) =

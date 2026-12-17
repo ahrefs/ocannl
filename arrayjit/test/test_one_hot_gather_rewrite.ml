@@ -63,6 +63,7 @@ let summarize (llc : LL.t) : int * int =
         scal a;
         scal b
     | LL.Unop (_, (a, _)) -> scal a
+    | LL.Round_read (r, _) -> scal (LL.scalar_of_read r)
     | LL.Get _ | LL.Get_local _ | LL.Get_merge_buffer _ | LL.Constant _ | LL.Constant_bits _
     | LL.Embed_index _ ->
         ()

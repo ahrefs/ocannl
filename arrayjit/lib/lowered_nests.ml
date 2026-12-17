@@ -84,6 +84,24 @@ let rec map_scalar ?(local = fun _ -> None) ~(idx : Idx.axis_index -> Idx.axis_i
     let* s', changed = map_scalar ~local ~idx ~get s in
     Some ((s', if changed then LL.scalar_precision s' else prec), changed)
   in
+  let rec map_read (r : LL.read) : LL.read option =
+    match r with
+    | LL.Read_get (tn, i) -> (
+        (* Decline substituting a definition under a rounding (gh-ocannl-2871): replacing a read
+           with another node's load drops the intermediate storage rounding; keep index remapping so
+           [Prefix_scan.find_gate] still maps already-rounded payloads. *)
+        match get tn i with
+        | Some _ -> None
+        | None ->
+            let* i = idcs i in
+            Some (LL.Read_get (tn, i)))
+    | LL.Read_local id -> ( match local id with Some _ -> None | None -> None)
+    | LL.Read_constant _ | LL.Read_constant_bits _ -> Some r
+    | LL.Read_round (inner, t) ->
+        let* inner = map_read inner in
+        Some (LL.Read_round (inner, t))
+    | LL.Read_local_scope _ | LL.Read_get_dynamic _ | LL.Read_merge_buffer _ -> None
+  in
   match s with
   | LL.Get (tn, i) -> (
       match get tn i with
@@ -92,6 +110,9 @@ let rec map_scalar ?(local = fun _ -> None) ~(idx : Idx.axis_index -> Idx.axis_i
           let* i = idcs i in
           Some (LL.Get (tn, i), false))
   | LL.Get_local id -> ( match local id with Some s' -> Some (s', true) | None -> None)
+  | LL.Round_read (r, t) ->
+      let* r = map_read r in
+      Some (LL.Round_read (r, t), false)
   | LL.Embed_index i ->
       let* i = idx i in
       Some (LL.Embed_index i, false)
@@ -259,7 +280,7 @@ let unfold r ~stop ~before (s : LL.scalar_t) : unfolded option =
         count ~before b;
         count ~before c
     | LL.Embed_index _ | LL.Constant _ | LL.Constant_bits _ | LL.Local_scope _ | LL.Get_local _
-    | LL.Get_dynamic _ | LL.Get_merge_buffer _ ->
+    | LL.Get_dynamic _ | LL.Get_merge_buffer _ | LL.Round_read _ ->
         ()
   in
   count ~before s;

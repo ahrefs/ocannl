@@ -68,6 +68,7 @@ let inspect (update : Asgns.comp) : int * int * int =
     match s with
     | Unop (Ir.Ops.Trunc, (a, _)) -> 1 + truncs_of a
     | Unop (_, (a, _)) -> truncs_of a
+    | Round_read (r, _) -> truncs_of (LL.scalar_of_read r)
     | Binop (_, (a, _), (b, _)) -> truncs_of a + truncs_of b
     | Ternop (_, (a, _), (b, _), (c, _)) -> truncs_of a + truncs_of b + truncs_of c
     | Get_dynamic { dyn_value = v, _; _ } -> truncs_of v
@@ -112,6 +113,7 @@ let inspect (update : Asgns.comp) : int * int * int =
         scal a;
         scal b
     | Unop (_, (a, _)) -> scal a
+    | Round_read (r, _) -> scal (LL.scalar_of_read r)
     | _ -> ()
   in
   proc opt.LL.llc;

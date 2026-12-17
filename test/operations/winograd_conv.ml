@@ -95,6 +95,7 @@ let direct_cells (llc : LL.t) ~(d : Tn.t) ~(kern : Tn.t) ~reduction =
     | LL.Binop (_, (a, _), (b, _)) -> reads_kern a || reads_kern b
     | LL.Ternop (_, (a, _), (b, _), (c, _)) -> reads_kern a || reads_kern b || reads_kern c
     | LL.Unop (_, (a, _)) -> reads_kern a
+    | LL.Round_read (r, _) -> reads_kern (LL.scalar_of_read r)
     | _ -> false
   in
   let rec go extents (llc : LL.t) =

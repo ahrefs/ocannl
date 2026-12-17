@@ -174,6 +174,7 @@ let access_uncertainty ~open_placement (code : Low_level.t) =
         | Ops.Both_operands | Ops.Gated_second ->
             sc_reads ~into ~through_scopes a;
             sc_reads ~into ~through_scopes b)
+    | Round_read (r, _) -> sc_reads ~into ~through_scopes (Low_level.scalar_of_read r)
     | Unop (_, (a, _)) -> sc_reads ~into ~through_scopes a
   and code_reads ~into (c : Low_level.t) =
     let sc_reads = sc_reads ~through_scopes:true in
@@ -231,6 +232,7 @@ let access_uncertainty ~open_placement (code : Low_level.t) =
         | Ops.Both_operands ->
             sc_walk a;
             sc_walk b)
+    | Round_read (r, _) -> sc_walk (Low_level.scalar_of_read r)
     | Unop (_, (a, _)) -> sc_walk a
     | Get_dynamic { dyn_value = v, _; _ } -> sc_walk v
     | Local_scope { body; _ } -> walk body
@@ -390,6 +392,7 @@ let chain_target ~is_private (c : Low_level.t) =
     | Ternop (_, (a, _), (b, _), (c, _)) ->
         reads_cell tn idcs a || reads_cell tn idcs b || reads_cell tn idcs c
     | Binop (_, (a, _), (b, _)) -> reads_cell tn idcs a || reads_cell tn idcs b
+    | Round_read (r, _) -> reads_cell tn idcs (Low_level.scalar_of_read r)
     | Unop (_, (a, _)) -> reads_cell tn idcs a
     | _ -> false
   in
@@ -398,6 +401,7 @@ let chain_target ~is_private (c : Low_level.t) =
     | Low_level.Get_local id' -> Low_level.equal_scope_id id id'
     | Ternop (_, (a, _), (b, _), (c, _)) -> reads_local id a || reads_local id b || reads_local id c
     | Binop (_, (a, _), (b, _)) -> reads_local id a || reads_local id b
+    | Round_read (r, _) -> reads_local id (Low_level.scalar_of_read r)
     | Unop (_, (a, _)) -> reads_local id a
     | _ -> false
   in
@@ -504,6 +508,7 @@ let carrier_chains ~is_private ~carrier (body : Low_level.t) =
       | Local_scope _ -> true
       | Ternop (_, (a, _), (b, _), (c, _)) -> go a || go b || go c
       | Binop (_, (a, _), (b, _)) -> go a || go b
+      | Round_read (r, _) -> go (Low_level.scalar_of_read r)
       | Unop (_, (a, _)) -> go a
       (* A runtime-indexed read of a member node may land on any of its cells. *)
       | Get_dynamic { tn; dyn_value = dv, _; _ } -> member_node tn || go dv
@@ -559,7 +564,7 @@ let carrier_chains ~is_private ~carrier (body : Low_level.t) =
    FMA-counted-as-two convention, so an FMA-form kernel scores the same compute leg as its mul+add
    form; the select is one. A precision-preserving [Unop] is free: it renders as its operand. *)
 let ternop_ops = function Ops.FMA | Ops.Mul3 -> 2 | Ops.Where -> 1
-let unop_ops = function Ops.Identity | Ops.Round_prec -> 0 | _ -> 1
+let unop_ops = function Ops.Identity -> 0 | _ -> 1
 
 (* A [Tile_mma]'s operations per execution, before its lane group shares them. *)
 let tile_mma_ops ~m ~n ~k = 2 * m * n * k
@@ -699,6 +704,7 @@ let op_census ?is_private ~on_ops (code : Low_level.t) : int * bool * bool =
         | Ops.Both_operands ->
             let i1, h1 = arg a1 and i2, h2 = arg a2 in
             (1 + i1 + i2, h1 + h2))
+    | Round_read (r, _) -> sc_split (Low_level.scalar_of_read r)
     | Unop (op, a1) ->
         let i1, h1 = arg a1 in
         (unop_ops op + i1, h1)
@@ -849,6 +855,7 @@ let floor_flops ~open_placement (code : Low_level.t) : int * bool =
         | Ops.Both_operands ->
             let i1, h1 = arg a1 and i2, h2 = arg a2 in
             (1 + i1 + i2, h1 + h2))
+    | Round_read (r, _) -> split (Low_level.scalar_of_read r)
     | Unop (op, a1) ->
         let i1, h1 = arg a1 in
         (unop_ops op + i1, h1)
@@ -1344,7 +1351,8 @@ let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (
     let rec staging_guards (sc : Low_level.scalar_t) =
       match sc with
       | Low_level.Get (src, _) when not (is_staged src) -> Some []
-      | Unop ((Ops.Identity | Ops.Round_prec), (a, _)) -> staging_guards a
+      | Unop (Ops.Identity, (a, _)) -> staging_guards a
+      | Round_read (r, _) -> staging_guards (Low_level.scalar_of_read r)
       | Ternop (Ops.Where, (cond, _), (a, _), (Constant _, _))
       | Ternop (Ops.Where, (cond, _), (Constant _, _), (a, _)) ->
           Option.map (staging_guards a) ~f:(List.cons cond)
@@ -2482,6 +2490,7 @@ let fork_join_updates ~cap (llc : Low_level.t) =
     match s with
     | Local_scope { body; _ } -> stmt body
     | Get_dynamic { dyn_value = v, _; _ } | Unop (_, (v, _)) -> scalar v
+    | Round_read (r, _) -> scalar (Low_level.scalar_of_read r)
     | Binop (_, (a, _), (b, _)) -> add (scalar a) (scalar b)
     | Ternop (_, (a, _), (b, _), (c, _)) -> add (scalar a) (add (scalar b) (scalar c))
     | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> 0
