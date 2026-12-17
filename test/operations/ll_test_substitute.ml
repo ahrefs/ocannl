@@ -89,7 +89,7 @@ let whole x = List.fold_right cases ~init:LL.Noop ~f:(fun (_, build) acc -> Ll.s
 let () =
   p "the look-alike shares the subject's namespace, label, precision and shape, not its identity"
     (String.equal lookalike.Tn.namespace real.Tn.namespace
-    && List.equal String.equal lookalike.Tn.label real.Tn.label
+    && Test_utils.Node_lookup.same_label lookalike real
     && Ir.Ops.equal_prec (Lazy.force lookalike.Tn.storage_prec) (Lazy.force real.Tn.storage_prec)
     && Array.equal Int.equal (Lazy.force lookalike.Tn.dims) (Lazy.force real.Tn.dims)
     && not (Tn.equal lookalike real));

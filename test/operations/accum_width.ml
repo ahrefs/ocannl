@@ -1605,7 +1605,8 @@ let () =
         let acc = node "aw_pg_scat" in
         Ll_test.materialize acc;
         let partials =
-          Tn.create ~namespace:"tile" (Tn.Specified bf16) ~id:9995 ~label:[ "aw_pg_scat_part" ]
+          Tn.create ~namespace:"tile" (Tn.Specified bf16) ~id:9995
+            ~label:(Tn.Label.of_string "aw_pg_scat_part")
             ~unpadded_dims:(lazy [| 1 |])
             ~padding:(lazy None)
             ()
@@ -1963,7 +1964,8 @@ let () =
       (* The final re-check, over a tile's statements. *)
       let target = node "aw_prc_target" in
       let tile =
-        Tn.create ~namespace:"tile" (Tn.Specified Ir.Ops.single) ~id:11540 ~label:[ "aw_prc_tile" ]
+        Tn.create ~namespace:"tile" (Tn.Specified Ir.Ops.single) ~id:11540
+          ~label:(Tn.Label.of_string "aw_prc_tile")
           ~unpadded_dims:(lazy [| 2 |])
           ~padding:(lazy None)
           ()

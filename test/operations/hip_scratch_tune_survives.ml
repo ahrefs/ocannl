@@ -67,7 +67,8 @@ let scratch_bytes = scratch_floats * 4
 
 let scratch_tn =
   lazy
-    (Tn.create ~namespace:"scrtune" (Tn.Specified Ir.Ops.single) ~id:0 ~label:[ "scratch"; "tune" ]
+    (Tn.create ~namespace:"scrtune" (Tn.Specified Ir.Ops.single) ~id:0
+       ~label:(Tn.Label.of_list [ "scratch"; "tune" ])
        ~unpadded_dims:(lazy [| scratch_floats |])
        ~padding:(lazy None)
        ())

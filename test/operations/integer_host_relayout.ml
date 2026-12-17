@@ -99,7 +99,8 @@ let device prec id =
   let node = Ll_test.node_factory ~prec ~first_id:id ~dims () in
   let source = node "relayout_source" in
   let v =
-    Tn.create (Tn.Specified prec) ~id:(id + 3) ~label:[ "relayout_virtual" ]
+    Tn.create (Tn.Specified prec) ~id:(id + 3)
+      ~label:(Tn.Label.of_string "relayout_virtual")
       ~unpadded_dims:(lazy dims)
       ~padding:(lazy (Some (pads, 5.)))
       ()

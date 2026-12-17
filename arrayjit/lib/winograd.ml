@@ -72,7 +72,7 @@ let mint ~site_key ~role ~(like : Tn.t) prec dims =
     ~default:(fun () ->
       let tn =
         Tn.create ~namespace (Tn.Specified prec) ~id:(fresh_id ())
-          ~label:(role_label :: like.Tn.label)
+          ~label:(Tn.Label.cons role_label like.Tn.label)
           ~unpadded_dims:(lazy dims)
           ~padding:(lazy None)
           ()

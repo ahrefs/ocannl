@@ -55,7 +55,7 @@ let precision_writes () =
   let writes = ref 0 in
   Tn.set_prec_write_hook (fun () -> Int.incr writes);
   let tn =
-    Tn.create (Tn.Default Ir.Ops.single) ~id:0 ~label:[ "isw_prec" ]
+    Tn.create (Tn.Default Ir.Ops.single) ~id:0 ~label:(Tn.Label.of_string "isw_prec")
       ~unpadded_dims:(lazy [| 2 |])
       ~padding:(lazy None)
       ()

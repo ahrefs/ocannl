@@ -48,13 +48,9 @@ let () =
   in
   let routine = Backend.link root code in
   let ctx = routine.BI.context in
-  let loc name =
-    Map.to_alist ctx.BI.ctx_buffers
-    |> List.find_map ~f:(fun (tn, (l : BI.buffer_loc)) ->
-        if String.is_prefix (Tn.label_name tn) ~prefix:name then Some l else None)
-  in
-  let lp = Option.value_exn ~here:[%here] (loc "p") in
-  let lq = Option.value_exn ~here:[%here] (loc "q") in
+  let loc t = Map.find ctx.BI.ctx_buffers t.Tensor.value in
+  let lp = Option.value_exn ~here:[%here] (loc p) in
+  let lq = Option.value_exn ~here:[%here] (loc q) in
   (* Harness condition: p and q must share a pool at DISTINCT offsets for the test to be
      non-vacuous, so it is claimed rather than merely reported. *)
   Verdict.p "p and q share pool" (lp.pool_id = lq.pool_id);

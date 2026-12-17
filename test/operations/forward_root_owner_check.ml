@@ -16,7 +16,7 @@ let check_on = Utils.get_global_flag ~default:false ~arg_name:"debug_check_forwa
 let leaf name =
   Tensor.term_init [| 1.; 2.; 3. |] ~label:[ name ] ~output_dims:[ 3 ] ~grad_spec:Prohibit_grad ()
 
-let name_of (t : Tensor.t) = Ir.Tnode.label_name t.value
+let name_of (t : Tensor.t) = Test_utils.Node_lookup.stable_name t.value
 let has msg sub = String.is_substring msg ~substring:sub
 
 (* What one [consume_forward_code] came to. *)

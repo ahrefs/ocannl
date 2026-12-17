@@ -31,8 +31,9 @@ module Asgns = Ir.Assignments
 let grad_of p = (Option.value_exn p.Tensor.diff).Tensor.grad
 
 let param_by_label l name =
-  List.find_exn (Set.to_list l.Tensor.params) ~f:(fun t ->
-      String.equal (Ir.Tnode.label_name t.Tensor.value) name)
+  Test_utils.Node_lookup.find_by_name_exn
+    ~tnode:(fun t -> t.Tensor.value)
+    (Set.to_list l.Tensor.params) name
 
 let show_placement label ctx tn =
   (* [in context] is descriptive -- a virtualized gradient legitimately has no context entry, which

@@ -28,6 +28,10 @@ module Descriptors = Descriptors
 (** This process's open-descriptor count, and the bound a run of compiles holds it to, with its
     leaking negative control (gh-ocannl-1784, gh-ocannl-1882). *)
 
+module Node_lookup = Node_lookup
+(** Single test-side owner of node-by-label lookup over abstract {!Ir.Tnode.Label.t}
+    (gh-ocannl-2846). *)
+
 (** [concise_float ~prec v] formats [v] with [prec] decimals, normalizing exponent digits portably.
     Re-export of [Ir.Ndarray.concise_float]. *)
 let concise_float = Ir.Ndarray.concise_float

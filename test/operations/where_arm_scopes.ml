@@ -116,7 +116,7 @@ let run_row ~name ~inputs ~outputs llc =
 let reads_of source x =
   let lines = Array.of_list (String.split_lines source) in
   (* A read indexes the node's identifier, directly or through a cast (Metal's volatile reads). *)
-  let ident = Generated.node_ident ~facts (List.hd_exn x.Tn.label) in
+  let ident = Generated.node_ident ~facts (Test_utils.Node_lookup.stable_name x) in
   let reads l =
     String.is_substring l ~substring:(ident ^ "[") || String.is_substring l ~substring:(ident ^ ")[")
   in
@@ -151,7 +151,7 @@ let reads_of source x =
 
 (* [guarded], except for the statement storing [out], whose expression short-circuits its reads. *)
 let guarded_but_store name source x ~out =
-  let store = Generated.node_ident ~facts (List.hd_exn out.Tn.label) ^ "[" in
+  let store = Generated.node_ident ~facts (Test_utils.Node_lookup.stable_name out) ^ "[" in
   (* Drop the store statement, from its first line to the one ending it. *)
   let _, lines =
     List.fold (String.split_lines source) ~init:(false, []) ~f:(fun (in_store, acc) l ->
@@ -604,7 +604,7 @@ let row_value_test_nested () =
   let got, source = run_row ~name ~inputs:[ x ] ~outputs:[ out ] llc in
   values name got [ [| sum2 0; 0.; 0.; 0. |] ];
   (* The far read: only in the statement's own short-circuiting expression. *)
-  let store = Generated.node_ident ~facts (List.hd_exn out.Tn.label) ^ "[" in
+  let store = Generated.node_ident ~facts (Test_utils.Node_lookup.stable_name out) ^ "[" in
   let far_text = Int.to_string far in
   let _, ahead =
     List.fold (String.split_lines source) ~init:(false, []) ~f:(fun (in_store, acc) l ->

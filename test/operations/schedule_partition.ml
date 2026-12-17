@@ -402,7 +402,8 @@ let () =
   let scoped_copies =
     let axis = Idx.get_symbol () in
     let tn =
-      Ir.Tnode.create (Ir.Tnode.Specified Ir.Ops.single) ~id:9701 ~label:[ "sp_agg" ]
+      Ir.Tnode.create (Ir.Tnode.Specified Ir.Ops.single) ~id:9701
+        ~label:(Ir.Tnode.Label.of_string "sp_agg")
         ~unpadded_dims:(lazy [| 1 |])
         ~padding:(lazy None)
         ()

@@ -105,7 +105,8 @@ let () =
   (* A node whose dims raise when forced stands in for a Ctrl-C delivered while they are read: the
      program is the same rmw reduction, writing this node instead. *)
   let interrupted =
-    Ir.Tnode.create (Ir.Tnode.Specified Ir.Ops.single) ~id:262499 ~label:[ "narrowing_interrupted" ]
+    Ir.Tnode.create (Ir.Tnode.Specified Ir.Ops.single) ~id:262499
+      ~label:(Ir.Tnode.Label.of_string "narrowing_interrupted")
       ~unpadded_dims:(lazy (raise Stdlib.Sys.Break))
       ~padding:(lazy None)
       ()

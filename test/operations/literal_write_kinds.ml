@@ -141,7 +141,7 @@ let () =
   in
   let writer x ctx =
     Context.compile
-      ~name:("write_" ^ Ir.Tnode.label_name x.Tensor.value)
+      ~name:("write_" ^ Test_utils.Node_lookup.stable_name x.Tensor.value)
       ctx
       [%cd x =: x + !.100.]
       IDX.empty

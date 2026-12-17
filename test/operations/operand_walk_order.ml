@@ -39,7 +39,7 @@ let operands ~guards (o : LL.optimized) out =
     | _ -> ());
   List.rev !found
 
-let label (id : LL.scope_id) = String.concat id.tn.Ir.Tnode.label
+let label (id : LL.scope_id) = Test_utils.Node_lookup.raw_label ~sep:"" id.tn
 
 let show ops =
   String.concat ~sep:" "

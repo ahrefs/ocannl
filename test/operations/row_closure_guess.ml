@@ -179,8 +179,9 @@ let () =
     let%op y = s *. ({ w } + 1) * t in
     let ctx = Train.forward_once (context ()) y in
     let w =
-      Set.find_exn y.Tensor.params ~f:(fun p ->
-          String.is_prefix (Ir.Tnode.label_name p.Tensor.value) ~prefix:"w")
+      Test_utils.Node_lookup.find_by_name_prefix_exn
+        ~tnode:(fun p -> p.Tensor.value)
+        (Set.to_list y.Tensor.params) ~prefix:"w"
     in
     TDSL.default_param_init := Operation.default_uniform_param_init;
     (dims w, Context.get_values ctx w.Tensor.value)

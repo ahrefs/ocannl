@@ -14,3 +14,29 @@ TDSL escaped power computes the squares: true
 NTDSL escaped power computes the squares: true
 Plain %op escaped power computes the squares: true
 NTDSL effectful-base power computes the squares: true
+plain %%extend_dsls operator inherits no-unit %op label components: true
+overridden primitive %%extend_dsls operator inherits no-unit %op label components: true
+plain %%extend_dsls operator preserves unit-staged %op label components: true
+escaped helper %%extend_dsls operator inherits no-unit %op label components: true
+terminal constructor %%extend_dsls operator inherits no-unit %op label components: true
+chained %%extend_dsls operator over escaped helper inherits no-unit %op label components: true
+positional param named node_label does not capture ?node_label: true
+positional param named __ocannl_node_label does not capture ?node_label: true
+positional param named label does not capture ?label: true
+pattern alias (_ as node_label) does not capture ?node_label: true
+pattern alias (_ as label) does not capture ?label: true
+binding-0 param named __ocannl_ext_0 does not capture wrapper callee: true
+binding-0 pattern alias (_ as ext_0) does not capture wrapper callee: true
+binding-0 unused pattern alias (_ as __ocannl_ext_0) does not capture wrapper callee: true
+chained %%extend_dsls after exporting __ocannl_ext_0 and ext_0 keeps its own callee: true
+user module named Ocannl_ext_callees does not capture wrapper callee module: true
+NTDSL plain %%extend_dsls operator forwards ?node_label: true
+NTDSL overridden primitive %%extend_dsls operator forwards ?node_label: true
+NTDSL escaped helper %%extend_dsls operator forwards ?node_label: true
+NTDSL terminal constructor %%extend_dsls operator forwards ?node_label: true
+NTDSL chained %%extend_dsls operator forwards ?node_label: true
+plain %%extend_dsls operator computes expected sum: true
+overridden primitive %%extend_dsls operator computes expected shifted value: true
+escaped helper %%extend_dsls operator computes expected sum: true
+chained %%extend_dsls operator computes expected sum: true
+chained %%extend_dsls after __ocannl_ext_0/ext_0 export computes expected difference: true

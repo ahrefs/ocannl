@@ -31,7 +31,7 @@ let print_graph what (t : Tensor.t) =
             Int.to_string (Hashtbl.find_exn index subtensor.value.id))
       in
       Stdio.printf "  %d: [%s] <- (%s)\n" i
-        (String.concat ~sep:"; " n.value.label)
+        (Test_utils.Node_lookup.raw_label ~sep:"; " n.value)
         (String.concat ~sep:", " children));
   Stdio.printf "\n"
 

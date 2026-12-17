@@ -6,12 +6,13 @@
     debug name IS that code name: a label two nodes of one routine share becomes [n<id>_<label>],
     and with [output_debug_files_in_build_directory] the [.cd]/[.ll] printers mint names the C
     emitter never asks for. [batch_norm_running] found its owner's [running_mean_parallel] by debug
-    name and raised [Not_found_s] once debug files were on (gh-ocannl-1552). A node is found by
-    [Tnode.label_name], the name its label spells, which no renderer changes. The same holds for a
-    name the library stores rather than shows -- a tensor label ([Parallel.shard_along]'s shards), a
-    block comment that lands in generated code ([Train.forward]), an ndarray's debug description, a
-    shape-constraint origin: those take [label_name] too, so they do not depend on what a renderer
-    minted first. This scan refuses a debug name used any other way than the closed list below.
+    name and raised [Not_found_s] once debug files were on (gh-ocannl-1552). A test finds a node
+    through [Test_utils.Node_lookup] (which renders {!Ir.Tnode.pp_label_name}, stable across
+    minting). The same holds for a name the library stores rather than shows -- a tensor label
+    ([Parallel.shard_along]'s shards), a block comment that lands in generated code
+    ([Train.forward]), an ndarray's debug description, a shape-constraint origin: those render
+    {!Ir.Tnode.pp_label_name} too, so they do not depend on what a renderer minted first. This scan
+    refuses a debug name used any other way than the closed list below.
 
     {1 What it reads}
 
@@ -87,9 +88,8 @@
     - Flow beyond the positions above: a message raised through [failwith] and caught, or a needle
       check written as a [List.find] predicate, is accepted. The rule is "the debug name reaches
       display or a claim about rendered text", not a data-flow proof.
-    - [Tnode.get_debug_name] (a pure function of an id and a label, no node), a record field named
-      [debug_name] ([Shape.t]'s, spelled from the label when the shape is made), a [~debug_name:]
-      argument label, string literals and comments.
+    - A record field named [debug_name] ([Shape.t]'s, spelled from the label when the shape is
+      made), a [~debug_name:] argument label, string literals and comments.
     - Exception constructors the source redefines ([exception Failure of string]), which are read as
       the standard ones. *)
 
@@ -108,7 +108,6 @@ let marked = "marked [@rendered_name]"
 let message_only = "marked [@message_only]"
 let alias = "a debug-name alias"
 let logged = "a log payload"
-let copied = "copied onto a new node"
 let forwarded = "forwarded under its own label"
 let label_read = "marked [@label_read]"
 let composed = "composed into a message"
@@ -137,10 +136,6 @@ type rule = {
   raised : string list;
       (** Exception constructors, by last component under any path, whose whole payload is printed
           or raised. *)
-  copy_slots : bool;
-      (** The [~label] and [~namespace] arguments of [Tn.create] / [Tnode.create] (any module path
-          ending in one of those, its head trusted even when the source binds it, as
-          [module Tn = Tnode] does) are accepted, a list cons there transparent. *)
   composed_is_display : bool;
       (** An operand of [^], of [sprintf] or of a [[%string]] interpolation is accepted outright,
           rather than taking the position of the text it is composed into: that text is a message,
@@ -180,12 +175,12 @@ let debug_name_rule =
         };
       ];
     raised = [];
-    copy_slots = false;
     composed_is_display = false;
     log_regions = false;
     remedy =
-      "a debug name is a display name a renderer can change (gh-ocannl-1552), so find a node by \
-       Tnode.label_name; the accepted forms are in test/support/debug_name_scan.ml";
+      "a debug name is a display name a renderer can change (gh-ocannl-1552), so find a node \
+       through Test_utils.Node_lookup or render Tnode.pp_label_name; the accepted forms are in \
+       test/support/debug_name_scan.ml";
     node_argument = "the node argument of debug_name";
     unparsed_mention = "a debug-name reference";
     marker_targets = "an application of debug_name to a node or a [%string] interpolating one";
@@ -198,7 +193,6 @@ let positions_of rule =
   @ [ alias ]
   @ (if rule.composed_is_display then [ composed ] else [])
   @ (if rule.log_regions then [ logged ] else [])
-  @ (if rule.copy_slots then [ copied ] else [])
   @ if List.is_empty rule.parameter_references then [] else [ forwarded ]
 
 (** Every position name a report can carry, in a stable order. *)
@@ -400,7 +394,6 @@ type head_kind =
   | List_map
   | Is_substring
   | Claim
-  | Create
   | Other of string
 
 type position = Accepted of string | Consumed | Refused of string
@@ -463,16 +456,8 @@ let scan ?(rule = debug_name_rule) ~file source =
           | None -> false
         in
         let claim = Verdict_callee.resolve verdicts head in
-        let creates =
-          rule.copy_slots
-          &&
-          match Option.map path ~f:List.rev with
-          | Some ("create" :: ("Tn" | "Tnode") :: _) -> true
-          | _ -> false
-        in
         match claim with
         | Some { ownership = Verdicts | Ambiguous; _ } -> Claim
-        | _ when creates -> Create
         | _ when not (trusted loc) -> Other (spelled txt)
         | _ when List.exists sink_names ~f:(under sink_modules) -> Sink
         | _ when under [ [] ] "^" || under sprintf_modules "sprintf" -> Composing
@@ -685,10 +670,6 @@ let scan ?(rule = debug_name_rule) ~file source =
                 | _ when is_forwarded label -> Accepted forwarded
                 | Claim when index = 1 -> Accepted claim_label
                 | Claim -> Refused "an argument of a Verdict claim other than its label"
-                | Create -> (
-                    match label with
-                    | Labelled ("label" | "namespace") -> Accepted copied
-                    | _ -> Refused "an argument of Tn.create other than ~label or ~namespace")
                 | List_map -> (
                     match label with
                     | Labelled "f" when is_reference (peel arg) -> Consumed

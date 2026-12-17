@@ -164,7 +164,8 @@ let graph_dims root =
   let rec walk (t : Tensor.t) =
     if not (Hash_set.mem seen t.value.id) then (
       Hash_set.add seen t.value.id;
-      acc := (Ir.Tnode.label_name t.value, Array.to_list (Shape.to_dims t.shape)) :: !acc;
+      acc :=
+        (Test_utils.Node_lookup.stable_name t.value, Array.to_list (Shape.to_dims t.shape)) :: !acc;
       List.iter t.children ~f:(fun c -> walk c.subtensor))
   in
   walk root;

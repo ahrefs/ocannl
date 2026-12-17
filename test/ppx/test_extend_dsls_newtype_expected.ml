@@ -27,12 +27,23 @@ module DSL_modules =
                 (fun () -> TDSL.pointmul x x)
         module O =
           struct
+            open
+              struct
+                module Ocannl_ext_callees =
+                  struct
+                    let ext_0 = tagged
+                    and ext_1 = tagged_unit
+                    and ext_2 = shadowed
+                  end
+              end
             include TDSL.O
-            let tagged ?label (type a) (_tag : a) x = tagged _tag x ?label ()
-            and tagged_unit ?label (type a) (_tag : a) () =
-              tagged_unit _tag () ?label ()
-            and shadowed ?label (_before : tag) (type tag) (_after : tag) x =
-              shadowed _before _after x ?label ()
+            let tagged ?label ?node_label (type a) (_tag : a) x =
+              Ocannl_ext_callees.ext_0 _tag x ?label ?node_label ()
+            and tagged_unit ?label ?node_label (type a) (_tag : a) () =
+              Ocannl_ext_callees.ext_1 _tag () ?label ?node_label ()
+            and shadowed ?label ?node_label (_before : tag) (type tag)
+              (_after : tag) x =
+              Ocannl_ext_callees.ext_2 _before _after x ?label ?node_label ()
           end
       end
     module NTDSL =
@@ -57,12 +68,23 @@ module DSL_modules =
                 (fun () -> NTDSL.pointmul x x)
         module O =
           struct
+            open
+              struct
+                module Ocannl_ext_callees =
+                  struct
+                    let ext_0 = tagged
+                    and ext_1 = tagged_unit
+                    and ext_2 = shadowed
+                  end
+              end
             include NTDSL.O
-            let tagged ?label (type a) (_tag : a) x = tagged _tag x ?label ()
-            and tagged_unit ?label (type a) (_tag : a) () =
-              tagged_unit _tag () ?label ()
-            and shadowed ?label (_before : tag) (type tag) (_after : tag) x =
-              shadowed _before _after x ?label ()
+            let tagged ?label ?node_label (type a) (_tag : a) x =
+              Ocannl_ext_callees.ext_0 _tag x ?label ?node_label ()
+            and tagged_unit ?label ?node_label (type a) (_tag : a) () =
+              Ocannl_ext_callees.ext_1 _tag () ?label ?node_label ()
+            and shadowed ?label ?node_label (_before : tag) (type tag)
+              (_after : tag) x =
+              Ocannl_ext_callees.ext_2 _before _after x ?label ?node_label ()
           end
       end
   end

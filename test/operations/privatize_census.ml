@@ -42,7 +42,7 @@ type attempt = { a_where : string; a_targets : Ir.Tnode.t list; a_refusal : Outc
 
 let show_attempt a =
   Printf.sprintf "%s [%s]: %s" a.a_where
-    (String.concat ~sep:"," (List.map a.a_targets ~f:Ir.Tnode.label_name))
+    (String.concat ~sep:"," (List.map a.a_targets ~f:Test_utils.Node_lookup.stable_name))
     (Option.value_map a.a_refusal ~default:"applied" ~f:Outcome.detail_of_cause)
 
 let multi_vector a = Option.exists a.a_refusal ~f:is_vector_refusal

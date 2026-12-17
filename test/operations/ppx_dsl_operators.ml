@@ -462,6 +462,12 @@ let () =
           match (Map.find tdsl_o_by_name name, Map.find ntdsl_o_by_name name) with
           | Some tv, Some nv ->
               tv.has_optional_label_string_list && nv.has_optional_label_string_list
+          | _ -> false);
+      p_all
+        "every is_op_primitive name accepts ?node_label:Ir.Tnode.Label.t in both TDSL.O and NTDSL.O"
+        Ppx.op_primitive_names ~f:(fun name ->
+          match (Map.find tdsl_o_by_name name, Map.find ntdsl_o_by_name name) with
+          | Some tv, Some nv -> tv.has_optional_node_label && nv.has_optional_node_label
           | _ -> false));
   Verdict.case "Ppx_op.tensor_operand_ops pinned against Make_DSL.O" (fun () ->
       let errs =
@@ -614,9 +620,15 @@ let () =
   Verdict.case "synthetic negative controls fail on one-sided additions and drift" (fun () ->
       let refused errs = not (List.is_empty errs) in
       let synth_info ?(positional_params = [ Cmi.Tensor; Cmi.Tensor ])
-          ?(has_optional_label_string_list = true) ?(has_optional_spec_source_string = false) name :
-          Cmi.value_info =
-        { name; positional_params; has_optional_label_string_list; has_optional_spec_source_string }
+          ?(has_optional_label_string_list = true) ?(has_optional_node_label = true)
+          ?(has_optional_spec_source_string = false) name : Cmi.value_info =
+        {
+          name;
+          positional_params;
+          has_optional_label_string_list;
+          has_optional_node_label;
+          has_optional_spec_source_string;
+        }
       in
       let with_o name info = Map.set tdsl_o_by_name ~key:name ~data:info in
       p "control: symbolic operator added to Make_DSL.O without Ppx_shared.operators fails"

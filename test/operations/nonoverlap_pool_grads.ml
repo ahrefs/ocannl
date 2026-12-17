@@ -42,8 +42,7 @@ let grad_of t = (Option.value_exn ~here:[%here] t.Tensor.diff).Tensor.grad
 let mentions_label ~sub (update : Asgns.comp) : bool =
   let nodes = Asgns.collect_mentioned update.Asgns.asgns in
   let mem set =
-    Set.exists set ~f:(fun tn ->
-        List.exists tn.Tn.label ~f:(fun l -> String.is_substring l ~substring:sub))
+    Set.exists set ~f:(fun tn -> Test_utils.Node_lookup.has_component_substring tn ~substring:sub)
   in
   mem nodes
 

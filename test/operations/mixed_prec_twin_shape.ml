@@ -65,8 +65,9 @@ let leg ~label ~prec =
   (* Shape inference is only forced by lowering. *)
   ignore (Train.forward_once (Context.auto ()) loss : Context.t);
   let master =
-    List.find_exn (Set.to_list loss.Tensor.params) ~f:(fun t ->
-        String.is_prefix (Tn.label_name t.Tensor.value) ~prefix:"w")
+    Test_utils.Node_lookup.find_by_name_prefix_exn
+      ~tnode:(fun t -> t.Tensor.value)
+      (Set.to_list loss.Tensor.params) ~prefix:"w"
   in
   let twin = find_consumer loss master in
   let m_dims = dims_of master and t_dims = dims_of twin in

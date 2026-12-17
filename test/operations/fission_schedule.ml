@@ -130,7 +130,7 @@ let fresh_tn =
   let c = ref 950_000_000 in
   fun label dims ->
     Int.incr c;
-    Tn.create (Tn.Specified Ir.Ops.single) ~id:!c ~label:[ label ]
+    Tn.create (Tn.Specified Ir.Ops.single) ~id:!c ~label:(Tn.Label.of_string label)
       ~unpadded_dims:(lazy dims)
       ~padding:(lazy None)
       ()
@@ -530,8 +530,9 @@ let () =
   let ctx = Train.init_params (Context.auto ()) IDX.empty l in
   let ctx, routine = Train.to_routine ctx IDX.empty update in
   let w =
-    List.find_exn (Set.to_list l.Tensor.params) ~f:(fun t ->
-        String.equal (Tn.label_name t.Tensor.value) "w")
+    Test_utils.Node_lookup.find_by_name_exn
+      ~tnode:(fun t -> t.Tensor.value)
+      (Set.to_list l.Tensor.params) "w"
   in
   (* The gradient is prefilled clear of every value [x] holds, cell by cell: fresh buffers are
      already zero, so a gradient zero that never runs would be invisible (gh-ocannl-1625). *)

@@ -114,8 +114,8 @@ let () =
         ~f:Float.equal)
 
 let () =
-  let param_init ?label:_ ?top_down_prec:_ ?batch_dims:_ ?batch_axes:_ ?input_dims:_ ?output_dims:_
-      ?input_axes:_ ?output_axes:_ ?deduced:_ () =
+  let param_init ?label:_ ?node_label:_ ?top_down_prec:_ ?batch_dims:_ ?batch_axes:_ ?input_dims:_
+      ?output_dims:_ ?input_axes:_ ?output_axes:_ ?deduced:_ () =
     NTDSL.init ~l:"init_seed" ~prec:Ir.Ops.single ~o:[ 4 ] ~f:(fun i -> Float.of_int (i.(0) + 1)) ()
   in
   let x = TDSL.param ~param_init "init_parameter" ~output_dims:[ 4 ] () in

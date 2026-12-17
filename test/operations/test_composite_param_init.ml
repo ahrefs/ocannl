@@ -2,14 +2,14 @@ open Base
 open Ocannl
 open Ocannl.Operation.DSL_modules
 
-let centered_uniform1 ?label ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims
-    ?input_axes ?output_axes ?deduced () =
+let centered_uniform1 ?label ?node_label ?top_down_prec ?batch_dims ?batch_axes ?input_dims
+    ?output_dims ?input_axes ?output_axes ?deduced () =
   let u = NTDSL.uniform1 () () in
   let two = Tensor.number ~grad_spec:Tensor.Prohibit_grad 2. in
   let one = Tensor.number ~grad_spec:Tensor.Prohibit_grad 1. in
   let scaled = NTDSL.pointmul two u () in
-  NTDSL.sub scaled one ?label ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims
-    ?input_axes ?output_axes ?deduced ()
+  NTDSL.sub scaled one ?label ?node_label ?top_down_prec ?batch_dims ?batch_axes ?input_dims
+    ?output_dims ?input_axes ?output_axes ?deduced ()
 
 let () =
   Tensor.unsafe_reinitialize ();

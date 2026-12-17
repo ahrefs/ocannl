@@ -123,7 +123,7 @@ let outputs_first nest =
   go false nest
 
 let describe (tn, nest) =
-  String.concat ~sep:"_" tn.Tn.label
+  Test_utils.Node_lookup.raw_label tn
   ^ " ["
   ^ String.concat ~sep:" "
       (List.map nest ~f:(fun (s, r) ->
@@ -167,10 +167,7 @@ let () =
   let tiles =
     Hash_set.to_list written
     |> List.filter ~f:(fun tn ->
-        match tn.Tn.label with
-        | "acc" :: rest ->
-            List.exists narrow_targets ~f:(fun g -> List.equal String.equal g.Tn.label rest)
-        | _ -> false)
+        Test_utils.Node_lookup.has_prefixed_label_in ~prefix:"acc" ~of_:narrow_targets tn)
   in
   Stdio.eprintf
     "narrow_grad_census: %d acc tiles over bf16 gradients: %s (not part of the golden)\n%!"
@@ -178,7 +175,7 @@ let () =
     (String.concat ~sep:", "
        (List.map tiles ~f:(fun tn ->
             Printf.sprintf "n%d_%s:%s" tn.Tn.id
-              (String.concat ~sep:"_" tn.Tn.label)
+              (Test_utils.Node_lookup.raw_label tn)
               (Ir.Ops.prec_string (Lazy.force tn.Tn.storage_prec)))));
   p_all ~min:4 "every acc tile the privatized preset mints over a bf16 gradient is f32" tiles
     ~f:(fun tn -> Ir.Ops.equal_prec (Lazy.force tn.Tn.storage_prec) Ir.Ops.single)

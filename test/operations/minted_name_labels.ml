@@ -132,7 +132,8 @@ let node_names ~hostile =
   let dup1 = mk "mnl_dup" and dup2 = mk "mnl_dup" and unlabelled = mk "" in
   (* A gradient's label leads with ["grad"]; [node_factory] takes one component. *)
   let grad =
-    Tn.create (Tn.Specified Ops.single) ~id:(first_id + 60) ~label:[ "grad"; "mnl_g" ]
+    Tn.create (Tn.Specified Ops.single) ~id:(first_id + 60)
+      ~label:(Tn.Label.of_list [ "grad"; "mnl_g" ])
       ~unpadded_dims:(lazy [| n |])
       ~padding:(lazy None)
       ()

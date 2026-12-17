@@ -6,8 +6,10 @@ let unary =
         [%ocaml.error
           "ppx_ocannl: capture label \"ab\" is absent from einsum spec \"ab => a\"; a multi-letter capture label needs multichar mode: write `ab,` and separate the other axes with commas"] in
       einsum1
-        ?label:(Some
-                  (List.concat [["unary"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["unary"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[ab] "ab => a" x in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"unary" ~arity:1
@@ -22,8 +24,10 @@ let digit =
         [%ocaml.error
           "ppx_ocannl: capture label \"f0\" is absent from einsum spec \"f0 => f0\"; a multi-letter capture label needs multichar mode: write `f0,` and separate the other axes with commas"] in
       einsum1
-        ?label:(Some
-                  (List.concat [["digit"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["digit"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[f0] "f0 => f0" x in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"digit" ~arity:1
@@ -38,9 +42,10 @@ let multichar =
         [%ocaml.error
           "ppx_ocannl: capture label \"ab\" is absent from einsum spec \"a, b => a\""] in
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["multichar"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["multichar"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[ab] "a, b => a" x in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"multichar" ~arity:1
@@ -55,8 +60,10 @@ let missing =
         [%ocaml.error
           "ppx_ocannl: capture label \"c\" is absent from einsum spec \"ab => a\""] in
       einsum1
-        ?label:(Some
-                  (List.concat [["missing"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["missing"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[c] "ab => a" x in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"missing" ~arity:1
@@ -68,9 +75,10 @@ let placeholder =
   let open! TDSL.O in
     let __ocannl_body x =
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["placeholder"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["placeholder"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[[%ocaml.error
                          "ppx_ocannl: capture label \"_\" is a placeholder in einsum spec \"__ => 0\", not a variable: each _ is an axis of its own"]]
         "__ => 0" x in
@@ -95,11 +103,11 @@ let binary =
         [%ocaml.error
           "ppx_ocannl: capture label \"missing\" is absent from einsum spec \"ab; bc => ac\"; a multi-letter capture label needs multichar mode: write `missing,` and separate the other axes with commas"] in
       einsum
-        ?label:(Some
-                  (List.concat
-                     [["binary"];
-                     (x.Tensor.value).Ir.Tnode.label;
-                     (y.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["binary"];
+                          (x.Tensor.value).Ir.Tnode.label;
+                          (y.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[missing] "ab; bc => ac" x y in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"binary" ~arity:2
@@ -114,11 +122,11 @@ let mixfix =
         [%ocaml.error
           "ppx_ocannl: capture label \"missing\" is absent from einsum spec \"ab; bc => ac\"; a multi-letter capture label needs multichar mode: write `missing,` and separate the other axes with commas"] in
       einsum
-        ?label:(Some
-                  (List.concat
-                     [["mixfix"];
-                     (x.Tensor.value).Ir.Tnode.label;
-                     (y.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["mixfix"];
+                          (x.Tensor.value).Ir.Tnode.label;
+                          (y.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[missing] "ab; bc => ac" x y in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"mixfix" ~arity:2
@@ -132,12 +140,12 @@ let concat =
       let missing =
         [%ocaml.error
           "ppx_ocannl: capture label \"missing\" is absent from einsum spec \"a; b => a^b\""] in
-      concat
-        ?label:(Some
-                  (List.concat
-                     [["concat"];
-                     (x.Tensor.value).Ir.Tnode.label;
-                     (y.Tensor.value).Ir.Tnode.label]))
+      (concat
+         ?node_label:(Some
+                        (Ir.Tnode.Label.concat
+                           [Ir.Tnode.Label.of_list ["concat"];
+                           (x.Tensor.value).Ir.Tnode.label;
+                           (y.Tensor.value).Ir.Tnode.label])))
         ~capture_dims:[missing] "a; b => a^b" [|x;y|] in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"concat" ~arity:2
@@ -175,8 +183,10 @@ let rows =
       let input = Shape.get_variable_ref "input" in
       let output = Shape.get_variable_ref "output" in
       einsum1
-        ?label:(Some
-                  (List.concat [["rows"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["rows"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[batch; input; output]
         "..batch..|..input..->..output.., a => a" x in
     let __ocannl_scheme =
@@ -190,9 +200,10 @@ let result_only =
     let __ocannl_body x =
       let b = Shape.get_variable_ref "b" in
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["result_only"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["result_only"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[b] "a => b" x in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"result_only" ~arity:1
@@ -206,8 +217,10 @@ let window =
       let o = Shape.get_variable_ref "o" in
       let k = Shape.get_variable_ref "k" in
       einsum1
-        ?label:(Some
-                  (List.concat [["window"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["window"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[o; k] ~spec_source:"stride*o<+dilation*k => o"
         (String.concat ~sep:""
            [Int.to_string stride;
@@ -227,9 +240,10 @@ let segments =
       let middle = Shape.get_variable_ref "middle" in
       let right = Shape.get_variable_ref "right" in
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["segments"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["segments"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[left; middle; right] "left^middle^right => middle" x in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"segments" ~arity:1
@@ -242,9 +256,10 @@ let multichar_ok =
     let __ocannl_body x =
       let ab = Shape.get_variable_ref "ab" in
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["multichar_ok"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["multichar_ok"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[ab] "ab, => ab," x in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"multichar_ok" ~arity:1
@@ -262,9 +277,10 @@ let row_only =
     let __ocannl_body x =
       let axes = Shape.get_variable_ref "axes" in
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["row_only"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["row_only"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[axes] "..axes,.. => ..axes,.." x in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"row_only" ~arity:1
@@ -279,9 +295,10 @@ let coefficient =
         [%ocaml.error
           "ppx_ocannl: capture label \"stride\" is absent from einsum spec \"stride*o<+k => o\""] in
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["coefficient"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["coefficient"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[stride] ~spec_source:"stride*o<+k => o"
         (String.concat ~sep:""
            [Int.to_string stride; "*"; "o"; "<"; "+"; "k"; " => "; "o"]) x in
@@ -298,10 +315,10 @@ let dilation_coefficient =
         [%ocaml.error
           "ppx_ocannl: capture label \"dilation\" is absent from einsum spec \"o<+dilation*k => o\""] in
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["dilation_coefficient"];
-                     (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["dilation_coefficient"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[dilation] ~spec_source:"o<+dilation*k => o"
         (String.concat ~sep:""
            ["o"; "<"; "+"; Int.to_string dilation; "*"; "k"; " => "; "o"]) x in
@@ -1103,9 +1120,10 @@ let upper_single =
   let open! TDSL.O in
     let __ocannl_body x =
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["upper_single"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["upper_single"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[[%ocaml.error
                          "ppx_ocannl: capture label \"A\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"]]
         "Ab => A" x in
@@ -1119,9 +1137,10 @@ let upper_multi =
   let open! TDSL.O in
     let __ocannl_body x =
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["upper_multi"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["upper_multi"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[[%ocaml.error
                          "ppx_ocannl: capture label \"Batch\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"]]
         "Batch, feat => Batch" x in
@@ -1135,9 +1154,10 @@ let keyword_in =
   let open! TDSL.O in
     let __ocannl_body x =
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["keyword_in"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["keyword_in"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[[%ocaml.error
                          "ppx_ocannl: capture label \"in\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"]]
         "in, out => out" x in
@@ -1151,9 +1171,10 @@ let keyword_mod =
   let open! TDSL.O in
     let __ocannl_body x =
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["keyword_mod"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["keyword_mod"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[[%ocaml.error
                          "ppx_ocannl: capture label \"mod\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"]]
         "mod, out => out" x in
@@ -1167,9 +1188,10 @@ let keyword_effect =
   let open! TDSL.O in
     let __ocannl_body x =
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["keyword_effect"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["keyword_effect"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[[%ocaml.error
                          "ppx_ocannl: capture label \"effect\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"]]
         "effect, out => out" x in
@@ -1183,9 +1205,10 @@ let empty_label =
   let open! TDSL.O in
     let __ocannl_body x =
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["empty_label"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["empty_label"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[[%ocaml.error
                          "ppx_ocannl: capture label \"\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"]]
         "a => a" x in
@@ -1199,9 +1222,10 @@ let non_ident_chars =
   let open! TDSL.O in
     let __ocannl_body x =
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["non_ident_chars"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["non_ident_chars"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[[%ocaml.error
                          "ppx_ocannl: capture label \"1\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"];
                       [%ocaml.error
@@ -1220,10 +1244,10 @@ let mixed_valid_invalid =
     let __ocannl_body x =
       let b = Shape.get_variable_ref "b" in
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["mixed_valid_invalid"];
-                     (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["mixed_valid_invalid"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[[%ocaml.error
                          "ppx_ocannl: capture label \"A\" is not a valid OCaml value identifier; a capture binds an OCaml variable of that name"];
                       b] "Ab => A" x in
@@ -1275,9 +1299,10 @@ let camel_case_ok =
     let __ocannl_body x =
       let aB = Shape.get_variable_ref "aB" in
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["camel_case_ok"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["camel_case_ok"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[aB] "aB, => aB," x in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"camel_case_ok" ~arity:1
@@ -1295,10 +1320,10 @@ let valid_ident_absent =
         [%ocaml.error
           "ppx_ocannl: capture label \"a'\" is absent from einsum spec \"a => a\""] in
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["valid_ident_absent"];
-                     (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["valid_ident_absent"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[_a; a'] "a => a" x in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"valid_ident_absent" ~arity:1
@@ -1310,9 +1335,10 @@ let uppercase_stride =
   let open! TDSL.O in
     let __ocannl_body x =
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["uppercase_stride"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["uppercase_stride"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ([%ocaml.error
            "ppx_ocannl: einsum stride \"Stride\" is not a valid OCaml value identifier in spec \"Stride*o<+k => o\""])
         x in

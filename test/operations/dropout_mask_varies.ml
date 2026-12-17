@@ -126,7 +126,7 @@ let () =
           let offsets =
             Option.bind counter ~f:(fun c ->
                 List.find (operands c) ~f:(fun t ->
-                    List.mem t.Tensor.value.Ir.Tnode.label "range_over_offsets" ~equal:String.equal))
+                    Test_utils.Node_lookup.has_component t.Tensor.value "range_over_offsets"))
           in
           let name = "over " ^ Int.to_string n in
           p

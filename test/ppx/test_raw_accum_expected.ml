@@ -1,7 +1,8 @@
 open Ocannl.Operation.DSL_modules
 let test_raw_unop a =
   let r =
-    (NTDSL.term ~label:("r" :: ((a.Tensor.value).Ir.Tnode.label))
+    (NTDSL.term
+       ~node_label:(Ir.Tnode.Label.cons "r" (a.Tensor.value).Ir.Tnode.label)
        ?fetch_op:None) () in
   let _r =
     let open! NTDSL.O in
@@ -38,7 +39,8 @@ let test_raw_unop a =
   _r
 let test_raw_unop_transpose a =
   let r =
-    (NTDSL.term ~label:("r" :: ((a.Tensor.value).Ir.Tnode.label))
+    (NTDSL.term
+       ~node_label:(Ir.Tnode.Label.cons "r" (a.Tensor.value).Ir.Tnode.label)
        ?fetch_op:None) () in
   let _r =
     let open! NTDSL.O in
@@ -75,7 +77,8 @@ let test_raw_unop_transpose a =
   _r
 let test_raw_unop_permute a =
   let r =
-    (NTDSL.term ~label:("r" :: ((a.Tensor.value).Ir.Tnode.label))
+    (NTDSL.term
+       ~node_label:(Ir.Tnode.Label.cons "r" (a.Tensor.value).Ir.Tnode.label)
        ?fetch_op:None) () in
   let _r =
     let open! NTDSL.O in
@@ -114,7 +117,8 @@ let test_raw_unop_permute a =
   _r
 let test_raw_identity a =
   let r =
-    (NTDSL.term ~label:("r" :: ((a.Tensor.value).Ir.Tnode.label))
+    (NTDSL.term
+       ~node_label:(Ir.Tnode.Label.cons "r" (a.Tensor.value).Ir.Tnode.label)
        ?fetch_op:None) () in
   let _r =
     let open! NTDSL.O in
@@ -151,7 +155,8 @@ let test_raw_identity a =
   _r
 let test_raw_ternop_fma a b c =
   let r =
-    (NTDSL.term ~label:("r" :: ((a.Tensor.value).Ir.Tnode.label))
+    (NTDSL.term
+       ~node_label:(Ir.Tnode.Label.cons "r" (a.Tensor.value).Ir.Tnode.label)
        ?fetch_op:None) () in
   let _r =
     let open! NTDSL.O in
@@ -205,7 +210,8 @@ let test_raw_ternop_fma a b c =
   _r
 let test_raw_ternop_pointwise a b c =
   let r =
-    (NTDSL.term ~label:("r" :: ((a.Tensor.value).Ir.Tnode.label))
+    (NTDSL.term
+       ~node_label:(Ir.Tnode.Label.cons "r" (a.Tensor.value).Ir.Tnode.label)
        ?fetch_op:None) () in
   let _r =
     let open! NTDSL.O in
@@ -259,7 +265,8 @@ let test_raw_ternop_pointwise a b c =
   _r
 let test_raw_ternop_einsum a b c =
   let r =
-    (NTDSL.term ~label:("r" :: ((a.Tensor.value).Ir.Tnode.label))
+    (NTDSL.term
+       ~node_label:(Ir.Tnode.Label.cons "r" (a.Tensor.value).Ir.Tnode.label)
        ?fetch_op:None) () in
   let _r =
     let open! NTDSL.O in
@@ -315,7 +322,8 @@ let test_raw_ternop_einsum a b c =
   _r
 let test_merge_value_operand a =
   let r =
-    (NTDSL.term ~label:("r" :: ((a.Tensor.value).Ir.Tnode.label))
+    (NTDSL.term
+       ~node_label:(Ir.Tnode.Label.cons "r" (a.Tensor.value).Ir.Tnode.label)
        ?fetch_op:None) () in
   let _r =
     let open! NTDSL.O in
@@ -346,7 +354,8 @@ let test_merge_value_operand a =
   _r
 let test_merge_grad_operand a b =
   let r =
-    (NTDSL.term ~label:("r" :: ((a.Tensor.value).Ir.Tnode.label))
+    (NTDSL.term
+       ~node_label:(Ir.Tnode.Label.cons "r" (a.Tensor.value).Ir.Tnode.label)
        ?fetch_op:None) () in
   let _r =
     let open! NTDSL.O in
@@ -386,10 +395,12 @@ let test_merge_grad_operand a b =
   _r
 let test_statement_sequence a =
   let p1 =
-    (NTDSL.term ~label:("p1" :: ((a.Tensor.value).Ir.Tnode.label))
+    (NTDSL.term
+       ~node_label:(Ir.Tnode.Label.cons "p1" (a.Tensor.value).Ir.Tnode.label)
        ?fetch_op:None) () in
   let p2 =
-    (NTDSL.term ~label:("p2" :: ((a.Tensor.value).Ir.Tnode.label))
+    (NTDSL.term
+       ~node_label:(Ir.Tnode.Label.cons "p2" (a.Tensor.value).Ir.Tnode.label)
        ?fetch_op:None) () in
   let _r =
     let open! NTDSL.O in

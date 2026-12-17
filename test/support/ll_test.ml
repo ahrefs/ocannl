@@ -1154,11 +1154,12 @@ let interpret ?(launch = []) ?(strict = false) ?(merge_inputs = []) memory (llc 
     | Idx.Sub_axis -> 0
     | Idx.Concat _ -> interp_fault "a Concat index"
   in
+  let label_name tn = Stdlib.Format.asprintf "%a" Tn.pp_label_name tn in
   let offset env tn idcs =
     let dims = Lazy.force tn.Tn.dims in
     if Array.length idcs <> Array.length dims then
       interp_fault "%d indices of the %d-axis node %s" (Array.length idcs) (Array.length dims)
-        (Tn.label_name tn);
+        (label_name tn);
     let off, _ =
       Array.foldi idcs
         ~init:(0, Tn.num_elems tn)
@@ -1167,14 +1168,14 @@ let interpret ?(launch = []) ?(strict = false) ?(merge_inputs = []) memory (llc 
           (off + (index env idx * stride), stride))
     in
     if off < 0 || off >= Tn.num_elems tn then
-      interp_fault "offset %d outside the %d cells of %s" off (Tn.num_elems tn) (Tn.label_name tn);
+      interp_fault "offset %d outside the %d cells of %s" off (Tn.num_elems tn) (label_name tn);
     off
   in
   let local id =
     match Hashtbl.find locals id with
     | Some v -> v
     | None when !probing -> 0.
-    | None -> interp_fault "a read of a local of %s with no assignment" (Tn.label_name id.LL.tn)
+    | None -> interp_fault "a read of a local of %s with no assignment" (label_name id.LL.tn)
   in
   let rec stmt env : LL.t -> unit = function
     | LL.Noop | LL.Comment _ -> ()
@@ -1207,16 +1208,16 @@ let interpret ?(launch = []) ?(strict = false) ?(merge_inputs = []) memory (llc 
     let off = offset env tn idcs in
     let v = (cells tn).(off) in
     if Float.is_nan v && not !probing then
-      interp_fault "a read of unwritten cell %d of %s" off (Tn.label_name tn);
+      interp_fault "a read of unwritten cell %d of %s" off (label_name tn);
     if Float.is_nan v then 0. else v
   and read_merge env tn idcs =
     match Hashtbl.find merge_memory tn with
-    | None -> interp_fault "a Get_merge_buffer of %s with no ~merge_inputs entry" (Tn.label_name tn)
+    | None -> interp_fault "a Get_merge_buffer of %s with no ~merge_inputs entry" (label_name tn)
     | Some vs ->
         let off = offset env tn idcs in
         let v = vs.(off) in
         if Float.is_nan v && not !probing then
-          interp_fault "a merge-buffer read of NaN cell %d of %s" off (Tn.label_name tn);
+          interp_fault "a merge-buffer read of NaN cell %d of %s" off (label_name tn);
         if Float.is_nan v then 0. else v
   and scalar env : LL.scalar_t -> float = function
     | LL.Constant v -> v

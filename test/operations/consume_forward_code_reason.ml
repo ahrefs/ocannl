@@ -81,8 +81,8 @@ let () =
   let init_tensor = TDSL.O.relu v in
   let forward = Tensor.consume_forward_code init_tensor in
   let backprop = Tensor.consume_backprop_code init_tensor in
-  let reuse ?label:_ ?top_down_prec:_ ?batch_dims:_ ?batch_axes:_ ?input_dims:_ ?output_dims:_
-      ?input_axes:_ ?output_axes:_ ?deduced:_ () =
+  let reuse ?label:_ ?node_label:_ ?top_down_prec:_ ?batch_dims:_ ?batch_axes:_ ?input_dims:_
+      ?output_dims:_ ?input_axes:_ ?output_axes:_ ?deduced:_ () =
     init_tensor
   in
   let parameter = Tensor.param ~t:reuse "taken_initializer_param" () in

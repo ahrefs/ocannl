@@ -244,7 +244,6 @@ let raw_entries =
         "[scanner-refusal:7fe4eca3a2beb271d0627103af78040c] does not parse";
         "[scanner-refusal:1705e6ff4f79cfed2aa6028e5b60cadc] label-dispatch reader raised";
         "[scanner-refusal:20abdf23cc9b4767a5eb4f75bb006965] source under arrayjit/lib/";
-        "[scanner-refusal:298ad457cb53221b4d5bf26c57db10cb] online_softmax's";
         "[scanner-refusal:a134c194b11e19f42951ac9ae0496f39] scan reads backends'";
         "[scanner-refusal:5478be505fa459772de23c278bbd2980] ~backend_name";
         "[scanner-refusal:1953375f4f82df9f942fae5674bb2e4d] @label_read";

@@ -2600,8 +2600,7 @@ module Calibration = struct
 
   let to_line r =
     Printf.sprintf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%b\t%b\t%b\t%s\t%s" r.backend r.digest
-      (cell r.routine)
-      (cell (r.label [@label_read "a calibration row's own candidate label, not a node's"]))
+      (cell r.routine) (cell r.label)
       (match r.measured_ms with Some ms -> Printf.sprintf "%.6f" (floor6 ms) | None -> "")
       (match r.model_ms with Some m -> Printf.sprintf "%.6f" (floor6 m) | None -> "")
       r.kernels r.flops r.bytes r.flops_approx r.bytes_approx r.opaque (admission_name r.admission)
@@ -2721,10 +2720,7 @@ module Calibration = struct
 
   (* How a row names itself in a report: the tuned computation, then the candidate within it. *)
   let qualified ~routine ~label = if String.is_empty routine then label else routine ^ "/" ^ label
-
-  let row_name r =
-    qualified ~routine:r.routine
-      ~label:(r.label [@label_read "a calibration row's own candidate label, not a node's"])
+  let row_name r = qualified ~routine:r.routine ~label:r.label
 
   type fit = {
     fit_backend : string;

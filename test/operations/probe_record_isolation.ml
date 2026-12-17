@@ -47,7 +47,8 @@ let capture ?(ctx = Context.auto ()) comp =
 (* A record as it reads, its node left out: every copy shares the node, record-level copies
    included, so the node is not what the invariant is about. *)
 let placeholder =
-  Ir.Tnode.create (Ir.Tnode.Specified Ir.Ops.single) ~id:262_500_000 ~label:[ "pri" ]
+  Ir.Tnode.create (Ir.Tnode.Specified Ir.Ops.single) ~id:262_500_000
+    ~label:(Ir.Tnode.Label.of_string "pri")
     ~unpadded_dims:(lazy [| 1 |])
     ~padding:(lazy None)
     ()
@@ -60,7 +61,7 @@ let records (store : LL.traced_store) =
   |> List.map ~f:(fun (tn, r) -> (tn.Ir.Tnode.uid, reading r))
   |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
 
-let labelled label (tn : Ir.Tnode.t) = List.mem tn.Ir.Tnode.label label ~equal:String.equal
+let labelled label (tn : Ir.Tnode.t) = Test_utils.Node_lookup.has_component tn label
 
 (* [probes opt] runs a leg's probes on [opt] and returns the code its transform(s) produced on
    hermetic copies; [minted] is the label of the node the transform mints, how the claim names its

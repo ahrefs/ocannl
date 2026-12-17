@@ -48,7 +48,8 @@ let scratch_bytes = scratch_floats * 4
 let over_budget_transform ~out_tn ~src_tn ~rows (opt : LL.optimized) : LL.optimized =
   let prec = Lazy.force out_tn.Tn.storage_prec in
   let scratch =
-    Tn.create ~namespace:"hipscratch" (Tn.Specified prec) ~id:0 ~label:[ "scratch"; "budget" ]
+    Tn.create ~namespace:"hipscratch" (Tn.Specified prec) ~id:0
+      ~label:(Tn.Label.of_list [ "scratch"; "budget" ])
       ~unpadded_dims:(lazy [| scratch_floats |])
       ~padding:(lazy None)
       ()

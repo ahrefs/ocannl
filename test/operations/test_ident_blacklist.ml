@@ -110,4 +110,4 @@ let () =
         Verdict.fail
           "tanh -> no code name: the kernel that collides with the callee did not compile";
       List.iter [ bf_a; bf_b ] ~f:(fun t ->
-          Stdio.printf "%s -> compiled\n" (List.hd_exn t.Tensor.value.Tn.label)))
+          Stdio.printf "%s -> compiled\n" (Test_utils.Node_lookup.stable_name t.Tensor.value)))

@@ -298,7 +298,7 @@ let () =
     "let forge (tn : tnode) : tnode =\n\
     \  { storage_prec = tn.storage_prec; dims = tn.dims; padding = tn.padding;\n\
     \    precision_from_data = false; layout_at_creation = false;\n\
-    \    id = 0; namespace = \"ocannl\"; uid = 0; label = [];\n\
+    \    id = 0; namespace = \"ocannl\"; uid = 0; label = tn.label;\n\
     \    delayed_prec_unsafe = tn.delayed_prec_unsafe; bounds = Ir.Tnode.Bounds_unknown;\n\
     \    memory_mode_intent = None; observable = false; context_owned = false;\n\
     \    host_constant = false; zero_valid = false; alias_of = None; slice_of = None;\n\
@@ -324,8 +324,8 @@ let () =
   p "a waived reference to each node creator compiles under the frontend's alert flags"
     (Poly.equal waived (Unix.WEXITED 0));
   rejected ~flags:frontend "an applied node creator is refused by the frontend's alert"
-    "let make d = Ir.Tnode.create d ~id:0 ~label:[] ~unpadded_dims:(lazy [||]) ~padding:(lazy \
-     None) ()\n"
+    "let make d = Ir.Tnode.create d ~id:0 ~label:Ir.Tnode.Label.empty ~unpadded_dims:(lazy [||]) \
+     ~padding:(lazy None) ()\n"
     [ "alert"; "frontend_unrecorded"; "Ir"; "Tnode"; "create" ];
   List.iter [ "create_from_padded"; "create_with_reshape" ] ~f:(fun creator ->
       rejected ~flags:frontend
@@ -433,4 +433,58 @@ let () =
         (Printf.sprintf "let hidden = Ir.Tnode.%s\n" hidden)
         [ "Unbound"; "value"; "Ir"; "Tnode"; hidden ]);
   rejected "Tnode.Registry is hidden" "module R = Ir.Tnode.Registry\n"
-    [ "Unbound"; "module"; "Ir"; "Tnode"; "Registry" ]
+    [ "Unbound"; "module"; "Ir"; "Tnode"; "Registry" ];
+  (* gh-ocannl-2846 (Y4c-1): Ir.Tnode.Label.t is abstract with no equality or string projection.
+     Composition, rendering, sexp serialization, and namespace comparison compile; matching tn.label
+     as a list, calling the retired label/label_name projections, or passing a debug name where a
+     Label.t is expected are rejected at compile time. *)
+  let label_pos, label_pos_log =
+    compile ~compiler ~include_dirs
+      (prelude
+     ^ "let compose (tn : tnode) =\n\
+       \  let l1 = Ir.Tnode.Label.of_string \"w\" in\n\
+       \  let l2 = Ir.Tnode.Label.of_list [ \"a\"; \"b\" ] in\n\
+       \  let l3 = Ir.Tnode.Label.cons \"tile\" tn.label in\n\
+       \  let l4 = Ir.Tnode.Label.append l1 l2 in\n\
+       \  let l5 = Ir.Tnode.Label.concat [ Ir.Tnode.Label.empty; l3; l4 ] in\n\
+       \  let _s = Stdlib.Format.asprintf \"%a %a\" (Ir.Tnode.Label.pp ~sep:\"_\") l5 \
+        Ir.Tnode.pp_label_name tn in\n\
+       \  let _sx = Ir.Tnode.Label.sexp_of_t l5 in\n\
+       \  Base.String.equal tn.namespace \"ocannl\"\n")
+  in
+  if not (Poly.equal label_pos (Unix.WEXITED 0)) then eprintf "%s" label_pos_log;
+  p "composing, printing, serializing Ir.Tnode.Label.t and comparing tn.namespace compiles"
+    (Poly.equal label_pos (Unix.WEXITED 0));
+  let term_init_pos, term_init_pos_log =
+    compile ~compiler ~include_dirs
+      (prelude
+     ^ "open Ocannl_tensor.Operation.DSL_modules\n\
+        let offsets_init () = TDSL.param ~param_init:NTDSL.offsets \"w\" ~output_dims:[ 4 ] ()\n\
+        let custom_term_init () =\n\
+       \  Tensor.param\n\
+       \    ~t:(Tensor.term ?init_data:None ~fetch_op:(Constant 0.) ~grad_spec:Prohibit_grad)\n\
+       \    \"w\" ~output_dims:[ 4 ] ()\n")
+  in
+  if not (Poly.equal term_init_pos (Unix.WEXITED 0)) then eprintf "%s" term_init_pos_log;
+  p "NTDSL.offsets and partially applied Tensor.term preserve Tensor.op_fun for param initializers"
+    (Poly.equal term_init_pos (Unix.WEXITED 0));
+  rejected ~anywhere:true "matching tn.label as a string list is rejected as a type error"
+    "let is_fragment (tn : tnode) = match tn.label with \"fragment\" :: _ -> true | _ -> false\n"
+    [ "which"; "matches"; "values"; "of"; "type"; "Ir"; "Tnode"; "Label"; "t" ];
+  rejected ~anywhere:true "joining tn.label with String.concat is rejected as a type error"
+    "let joined (tn : tnode) = Stdlib.String.concat \"_\" tn.label\n"
+    [ "but"; "an"; "expression"; "was"; "expected"; "of"; "type"; "string"; "list" ];
+  rejected "retired Ir.Tnode.label projection is unbound" "let f (tn : tnode) = Ir.Tnode.label tn\n"
+    [ "Unbound"; "value"; "Ir"; "Tnode"; "label" ];
+  rejected "retired Ir.Tnode.label_name projection is unbound"
+    "let f (tn : tnode) = Ir.Tnode.label_name tn\n"
+    [ "Unbound"; "value"; "Ir"; "Tnode"; "label_name" ];
+  rejected "Ir.Tnode.Label exports no equal"
+    "let eq (a : Ir.Tnode.Label.t) (b : Ir.Tnode.Label.t) = Ir.Tnode.Label.equal a b\n"
+    [ "Unbound"; "value"; "Ir"; "Tnode"; "Label"; "equal" ];
+  rejected "Ir.Tnode.Label exports no to_string"
+    "let s (l : Ir.Tnode.Label.t) = Ir.Tnode.Label.to_string l\n"
+    [ "Unbound"; "value"; "Ir"; "Tnode"; "Label"; "to_string" ];
+  rejected ~anywhere:true "passing debug_name where Ir.Tnode.Label.t is expected is a type error"
+    "let bad (tn : tnode) = Ir.Tnode.Label.cons \"tile\" (Ir.Tnode.debug_name tn)\n"
+    [ "expected"; "of"; "type"; "Ir"; "Tnode"; "Label"; "t" ]

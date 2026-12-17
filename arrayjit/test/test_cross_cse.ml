@@ -7,7 +7,7 @@ module B = Ll_builders
 
 (* Builders shared across scenarios. *)
 let make_tn ~id ~label ~dim =
-  Tn.create (Tn.Default Ops.single) ~id ~label:[ label ]
+  Tn.create (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
     ~unpadded_dims:(lazy [| dim |])
     ~padding:(lazy None)
     ()

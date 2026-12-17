@@ -354,7 +354,7 @@ let () =
       let is_target seg =
         has_scan seg.LL.llc
         && Option.exists (site_of ~limits:real_limits seg) ~f:(fun (site, _) ->
-            String.equal (Tn.label_name site.Autotune.m_d) (Tn.label_name z.Tensor.value))
+            Test_utils.Node_lookup.same_name site.Autotune.m_d z.Tensor.value)
       in
       ( Option.exists target ~f:(fun seg -> has_scan seg.LL.llc),
         List.mapi seeds ~f:(fun idx sp ->

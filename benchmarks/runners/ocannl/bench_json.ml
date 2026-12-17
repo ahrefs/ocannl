@@ -398,7 +398,7 @@ type isolated_kernel = {
   segment : int;  (** Launch ordinal among the step's kernels ([0 .. segments - 1]). *)
   written_tensors : string list;
       (** Untruncated list of renderer-independent tensor identifiers this kernel writes
-          ({!Ir.Tnode.label_name} of {!Bench_harness.writes_of}), one entry per distinct
+          ({!Ir.Tnode.pp_label_name} of {!Bench_harness.writes_of}), one entry per distinct
           {!Ir.Tnode.uid} so two same-labelled nodes written by one kernel are both preserved
           (gh-ocannl-2538). *)
   written_tensor_ids : int list;
@@ -408,9 +408,9 @@ type isolated_kernel = {
           ([not (Ir.Cost_model.global_in seg tn)]), carried explicitly so comparisons do not have to
           guess scratch provenance from labels alone. *)
   ambiguous_tensors : string list;
-      (** Subset of [written_tensors] whose {!Ir.Tnode.label_name} is shared by two or more distinct
-          tensor nodes ([Tnode.uid]) across the step's compiled routines; comparisons refuse to sum
-          or subtract across ambiguous labels. *)
+      (** Subset of [written_tensors] whose {!Ir.Tnode.pp_label_name} is shared by two or more
+          distinct tensor nodes ([Tnode.uid]) across the step's compiled routines; comparisons
+          refuse to sum or subtract across ambiguous labels. *)
   launch_geometry : launch_geometry;  (** Launch grid and block dimensions for this kernel. *)
   seg_ms : float;
       (** Isolated per-launch time in ms (median of admitted readings, or screen reading);

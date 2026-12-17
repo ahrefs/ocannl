@@ -55,19 +55,35 @@ module DSL_modules =
                      (TDSL.O.(!.) (Option.value ~default:1.0 k)))
         module O =
           struct
+            open
+              struct
+                module Ocannl_ext_callees =
+                  struct
+                    let ext_0 = scaled
+                    and ext_1 = scaled_renamed
+                    and ext_2 = scaled_shadowed
+                    and ext_3 = scaled_pair
+                    and ext_4 = scaled_dep
+                    and ext_5 = scaled_counted
+                    and ext_6 = scaled_opt
+                  end
+              end
             include TDSL.O
-            let scaled ?label ?(k= 2.0) x = scaled ~k x ?label ()
-            and scaled_renamed ?label ?scale:(s= 3.0) x =
-              scaled_renamed ~scale:s x ?label ()
-            and scaled_shadowed ?label ?k:((k : scale_t)= 4.0) (type scale_t)
-              (_tag : scale_t) x = scaled_shadowed ~k _tag x ?label ()
-            and scaled_pair ?label ?pair:((a, b)= (1.0, 2.0)) x =
-              scaled_pair ~pair:(a, b) x ?label ()
-            and scaled_dep ?label ?(k= 2.0) ?(m= Float.mul k 3.0) x =
-              scaled_dep ~k ~m x ?label ()
-            and scaled_counted ?label ?(k= record_default 5.0) x =
-              scaled_counted ~k x ?label ()
-            and scaled_opt ?label ?k x = scaled_opt ?k x ?label ()
+            let scaled ?label ?node_label ?(k= 2.0) x =
+              Ocannl_ext_callees.ext_0 ~k x ?label ?node_label ()
+            and scaled_renamed ?label ?node_label ?scale:(s= 3.0) x =
+              Ocannl_ext_callees.ext_1 ~scale:s x ?label ?node_label ()
+            and scaled_shadowed ?label ?node_label ?k:((k : scale_t)= 4.0)
+              (type scale_t) (_tag : scale_t) x =
+              Ocannl_ext_callees.ext_2 ~k _tag x ?label ?node_label ()
+            and scaled_pair ?label ?node_label ?pair:((a, b)= (1.0, 2.0)) x =
+              Ocannl_ext_callees.ext_3 ~pair:(a, b) x ?label ?node_label ()
+            and scaled_dep ?label ?node_label ?(k= 2.0) ?(m= Float.mul k 3.0)
+              x = Ocannl_ext_callees.ext_4 ~k ~m x ?label ?node_label ()
+            and scaled_counted ?label ?node_label ?(k= record_default 5.0) x
+              = Ocannl_ext_callees.ext_5 ~k x ?label ?node_label ()
+            and scaled_opt ?label ?node_label ?k x =
+              Ocannl_ext_callees.ext_6 ?k x ?label ?node_label ()
           end
       end
     module NTDSL =
@@ -114,36 +130,64 @@ module DSL_modules =
                      (NTDSL.O.(!.) (Option.value ~default:1.0 k)))
         module O =
           struct
+            open
+              struct
+                module Ocannl_ext_callees =
+                  struct
+                    let ext_0 = scaled
+                    and ext_1 = scaled_renamed
+                    and ext_2 = scaled_shadowed
+                    and ext_3 = scaled_pair
+                    and ext_4 = scaled_dep
+                    and ext_5 = scaled_counted
+                    and ext_6 = scaled_opt
+                  end
+              end
             include NTDSL.O
-            let scaled ?label ?(k= 2.0) x = scaled ~k x ?label ()
-            and scaled_renamed ?label ?scale:(s= 3.0) x =
-              scaled_renamed ~scale:s x ?label ()
-            and scaled_shadowed ?label ?k:((k : scale_t)= 4.0) (type scale_t)
-              (_tag : scale_t) x = scaled_shadowed ~k _tag x ?label ()
-            and scaled_pair ?label ?pair:((a, b)= (1.0, 2.0)) x =
-              scaled_pair ~pair:(a, b) x ?label ()
-            and scaled_dep ?label ?(k= 2.0) ?(m= Float.mul k 3.0) x =
-              scaled_dep ~k ~m x ?label ()
-            and scaled_counted ?label ?(k= record_default 5.0) x =
-              scaled_counted ~k x ?label ()
-            and scaled_opt ?label ?k x = scaled_opt ?k x ?label ()
+            let scaled ?label ?node_label ?(k= 2.0) x =
+              Ocannl_ext_callees.ext_0 ~k x ?label ?node_label ()
+            and scaled_renamed ?label ?node_label ?scale:(s= 3.0) x =
+              Ocannl_ext_callees.ext_1 ~scale:s x ?label ?node_label ()
+            and scaled_shadowed ?label ?node_label ?k:((k : scale_t)= 4.0)
+              (type scale_t) (_tag : scale_t) x =
+              Ocannl_ext_callees.ext_2 ~k _tag x ?label ?node_label ()
+            and scaled_pair ?label ?node_label ?pair:((a, b)= (1.0, 2.0)) x =
+              Ocannl_ext_callees.ext_3 ~pair:(a, b) x ?label ?node_label ()
+            and scaled_dep ?label ?node_label ?(k= 2.0) ?(m= Float.mul k 3.0)
+              x = Ocannl_ext_callees.ext_4 ~k ~m x ?label ?node_label ()
+            and scaled_counted ?label ?node_label ?(k= record_default 5.0) x
+              = Ocannl_ext_callees.ext_5 ~k x ?label ?node_label ()
+            and scaled_opt ?label ?node_label ?k x =
+              Ocannl_ext_callees.ext_6 ?k x ?label ?node_label ()
           end
       end
   end
 module type S  =
   sig
-    val scaled : ?label:string list -> ?k:float -> Tensor.t -> Tensor.t
+    val scaled :
+      ?label:string list ->
+        ?node_label:Ir.Tnode.Label.t -> ?k:float -> Tensor.t -> Tensor.t
     val scaled_renamed :
-      ?label:string list -> ?scale:float -> Tensor.t -> Tensor.t
+      ?label:string list ->
+        ?node_label:Ir.Tnode.Label.t -> ?scale:float -> Tensor.t -> Tensor.t
     val scaled_shadowed :
-      ?label:string list -> ?k:scale_t -> 'a -> Tensor.t -> Tensor.t
+      ?label:string list ->
+        ?node_label:Ir.Tnode.Label.t ->
+          ?k:scale_t -> 'a -> Tensor.t -> Tensor.t
     val scaled_pair :
-      ?label:string list -> ?pair:(float * float) -> Tensor.t -> Tensor.t
+      ?label:string list ->
+        ?node_label:Ir.Tnode.Label.t ->
+          ?pair:(float * float) -> Tensor.t -> Tensor.t
     val scaled_dep :
-      ?label:string list -> ?k:float -> ?m:float -> Tensor.t -> Tensor.t
+      ?label:string list ->
+        ?node_label:Ir.Tnode.Label.t ->
+          ?k:float -> ?m:float -> Tensor.t -> Tensor.t
     val scaled_counted :
-      ?label:string list -> ?k:float -> Tensor.t -> Tensor.t
-    val scaled_opt : ?label:string list -> ?k:float -> Tensor.t -> Tensor.t
+      ?label:string list ->
+        ?node_label:Ir.Tnode.Label.t -> ?k:float -> Tensor.t -> Tensor.t
+    val scaled_opt :
+      ?label:string list ->
+        ?node_label:Ir.Tnode.Label.t -> ?k:float -> Tensor.t -> Tensor.t
   end
 let check_dsl ((module O)  : (module S)) name x =
   ignore (O.scaled x : Tensor.t);

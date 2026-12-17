@@ -74,12 +74,28 @@ module DSL_modules =
                    TDSL.pointpow __exponent1 (TDSL.number ?label:None 2.0))
         module O =
           struct
+            open
+              struct
+                module Ocannl_ext_callees =
+                  struct
+                    let ext_0 = squared
+                    and ext_1 = counted_power
+                    and ext_2 = escaped_power
+                    and ext_3 = nested_power
+                    and ext_4 = power_of_two
+                  end
+              end
             include TDSL.O
-            let squared ?label x = squared x ?label ()
-            and counted_power ?label x = counted_power x ?label ()
-            and escaped_power ?label x = escaped_power x ?label ()
-            and nested_power ?label x = nested_power x ?label ()
-            and power_of_two ?label () = power_of_two () ?label ()
+            let squared ?label ?node_label x =
+              Ocannl_ext_callees.ext_0 x ?label ?node_label ()
+            and counted_power ?label ?node_label x =
+              Ocannl_ext_callees.ext_1 x ?label ?node_label ()
+            and escaped_power ?label ?node_label x =
+              Ocannl_ext_callees.ext_2 x ?label ?node_label ()
+            and nested_power ?label ?node_label x =
+              Ocannl_ext_callees.ext_3 x ?label ?node_label ()
+            and power_of_two ?label ?node_label () =
+              Ocannl_ext_callees.ext_4 () ?label ?node_label ()
           end
       end
     module NTDSL =
@@ -120,12 +136,28 @@ module DSL_modules =
                    NTDSL.pointpow __exponent1 (NTDSL.number ?label:None 2.0))
         module O =
           struct
+            open
+              struct
+                module Ocannl_ext_callees =
+                  struct
+                    let ext_0 = squared
+                    and ext_1 = counted_power
+                    and ext_2 = escaped_power
+                    and ext_3 = nested_power
+                    and ext_4 = power_of_two
+                  end
+              end
             include NTDSL.O
-            let squared ?label x = squared x ?label ()
-            and counted_power ?label x = counted_power x ?label ()
-            and escaped_power ?label x = escaped_power x ?label ()
-            and nested_power ?label x = nested_power x ?label ()
-            and power_of_two ?label () = power_of_two () ?label ()
+            let squared ?label ?node_label x =
+              Ocannl_ext_callees.ext_0 x ?label ?node_label ()
+            and counted_power ?label ?node_label x =
+              Ocannl_ext_callees.ext_1 x ?label ?node_label ()
+            and escaped_power ?label ?node_label x =
+              Ocannl_ext_callees.ext_2 x ?label ?node_label ()
+            and nested_power ?label ?node_label x =
+              Ocannl_ext_callees.ext_3 x ?label ?node_label ()
+            and power_of_two ?label ?node_label () =
+              Ocannl_ext_callees.ext_4 () ?label ?node_label ()
           end
       end
   end

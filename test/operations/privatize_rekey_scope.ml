@@ -31,7 +31,7 @@ let tiles (llc : LL.t) =
   Ll_test.walk llc ~on_stmt:(function
     | LL.Set { tn; llsc; _ }
       when String.equal tn.Tn.namespace "tile"
-           && (not (List.mem tn.Tn.label "partials" ~equal:String.equal))
+           && (not (Test_utils.Node_lookup.has_component tn "partials"))
            && LL.scalar_mentions_tn ~merge_buffer:false tn llsc
            && not (List.mem !acc tn ~equal:Tn.equal) ->
         acc := tn :: !acc
@@ -66,7 +66,7 @@ let next_id = ref 26860
 
 let mk_raw_node ~prec ~dims name =
   Int.incr next_id;
-  Tn.create (Tn.Specified prec) ~id:!next_id ~label:[ name ]
+  Tn.create (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string name)
     ~unpadded_dims:(lazy dims)
     ~padding:(lazy None)
     ()

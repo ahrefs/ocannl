@@ -25,12 +25,13 @@ let leaf name =
   Tensor.term_init [| 1.; 2.; 3. |] ~label:[ name ] ~output_dims:[ 3 ] ~grad_spec:Require_grad ()
 
 let duplicate_named msg tn =
-  LC.has msg "already compiled in this context's lineage" && LC.has msg (Ir.Tnode.label_name tn)
+  LC.has msg "already compiled in this context's lineage"
+  && LC.has msg (Test_utils.Node_lookup.stable_name tn)
 
 (* Either refusal of an unpropagated gradient: [Context.run]'s requirement check, or -- when the
    dangling gradient is materialized, so the link fails first -- the link error's lineage hint. *)
 let unpropagated msg tn =
-  let name = Ir.Tnode.label_name tn in
+  let name = Test_utils.Node_lookup.stable_name tn in
   (LC.has msg "no routine of its lineage carries" && LC.has msg ("propagating from " ^ name))
   || LC.has msg ("no routine in this lineage propagates from " ^ name)
 
@@ -265,7 +266,8 @@ let () =
         (unpropagated msg (LC.grad_of h) && LC.has msg "compiled outside this lineage");
       let msg = LC.refusal "trunk, owner first" (fun () -> Train.update_once ctx_l1 l2) in
       p "l2 compiled after its owner in l1's lineage is refused: the propagation precedes it"
-        (LC.has msg "already propagates from it" && LC.has msg (Ir.Tnode.label_name (LC.grad_of h))));
+        (LC.has msg "already propagates from it"
+        && LC.has msg (Test_utils.Node_lookup.stable_name (LC.grad_of h))));
   case "late owner" (fun () ->
       let h, l1, l2, base = trunk "lf_lo" in
       let ctx = base () in
@@ -309,7 +311,8 @@ let () =
          shared-gradient check refuses it (gh-ocannl-1744, [shared_grad_refusal.ml]). *)
       let msg = LC.refusal "two losses, one parameter" (fun () -> Train.update_once ctx b) in
       p "two losses over one parameter, one lineage, are refused"
-        (LC.has msg "zeroes it itself" && LC.has msg (Ir.Tnode.label_name (LC.grad_of pw)));
+        (LC.has msg "zeroes it itself"
+        && LC.has msg (Test_utils.Node_lookup.stable_name (LC.grad_of pw)));
       let pv = TDSL.param ~values:[| 1.; 2. |] "lf_acc_w" ~output_dims:[ 2 ] () in
       let%op loss = pv *. pv in
       let ctx = Train.init_params (Context.auto ()) IDX.empty loss in

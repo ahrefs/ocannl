@@ -18,7 +18,7 @@ let node_factory ?(prec = single) ~first_id ~dims () =
   let next_id = ref first_id in
   fun ?(dims = dims) label ->
     Int.incr next_id;
-    Tn.create (Tn.Specified prec) ~id:!next_id ~label:[ label ]
+    Tn.create (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string label)
       ~unpadded_dims:(lazy dims)
       ~padding:(lazy None)
       ()

@@ -33,7 +33,7 @@ let doc_to_string doc =
 
 let mk ~id ~label ~dims =
   let tn =
-    Tn.create (Tn.Default Ops.single) ~id ~label:[ label ]
+    Tn.create (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string label)
       ~unpadded_dims:(lazy dims)
       ~padding:(lazy None)
       ()

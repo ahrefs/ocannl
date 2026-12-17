@@ -44,8 +44,9 @@ let context () =
   ctx
 
 let named t prefix =
-  Set.find_exn t.Tensor.params ~f:(fun p ->
-      String.is_prefix (Ir.Tnode.label_name p.Tensor.value) ~prefix)
+  Test_utils.Node_lookup.find_by_name_prefix_exn
+    ~tnode:(fun p -> p.Tensor.value)
+    (Set.to_list t.Tensor.params) ~prefix
 
 (* The statistics of one [batch_norm2d] directly on [input]. *)
 let layer_state ~input =

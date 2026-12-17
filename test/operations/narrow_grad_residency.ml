@@ -227,10 +227,7 @@ let () =
        let acc_tiles =
          Hash_set.to_list tiles
          |> List.filter ~f:(fun tn ->
-             match tn.Tn.label with
-             | "acc" :: rest ->
-                 List.exists targets ~f:(fun g -> List.equal String.equal g.Tn.label rest)
-             | _ -> false)
+             Test_utils.Node_lookup.has_prefixed_label_in ~prefix:"acc" ~of_:targets tn)
        in
        Stdio.eprintf
          "seeded: %d accumulator tiles over the bf16 gradients: %s (not part of the golden)\n%!"
@@ -238,7 +235,7 @@ let () =
          (String.concat ~sep:", "
             (List.map acc_tiles ~f:(fun tn ->
                  Printf.sprintf "n%d_%s:%s" tn.Tn.id
-                   (String.concat ~sep:"_" tn.Tn.label)
+                   (Test_utils.Node_lookup.raw_label tn)
                    (Ir.Ops.prec_string (Lazy.force tn.Tn.storage_prec)))));
        (acc_tiles, values))
   in

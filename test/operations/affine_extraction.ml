@@ -19,7 +19,7 @@ let fresh_tn =
   let c = ref 960_000_000 in
   fun label dims ->
     Int.incr c;
-    Tn.create (Tn.Specified Ops.single) ~id:!c ~label:[ label ]
+    Tn.create (Tn.Specified Ops.single) ~id:!c ~label:(Tn.Label.of_string label)
       ~unpadded_dims:(lazy dims)
       ~padding:(lazy None)
       ()
@@ -399,7 +399,7 @@ let () =
     | Aff.Barrier -> "barrier"
     | Aff.Staged -> "staged"
     | Aff.Mma -> "mma"
-    | Aff.Merge_read tn -> "merge-read " ^ Tn.label_name tn
+    | Aff.Merge_read tn -> "merge-read " ^ Test_utils.Node_lookup.stable_name tn
   in
   List.iter effs ~f:(fun (e : Tn.t Aff.statement_effect) ->
       Stdio.printf "fx %-16s loops=[%s] path=[%s] %s%s%s\n" (show_kind e.e_kind)

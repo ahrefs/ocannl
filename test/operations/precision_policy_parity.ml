@@ -37,8 +37,9 @@ let make_model () =
   f
 
 let find_param root name =
-  List.find_exn (Set.to_list root.Tensor.params) ~f:(fun t ->
-      String.equal (Tn.label_name t.Tensor.value) name)
+  Test_utils.Node_lookup.find_by_name_exn
+    ~tnode:(fun t -> t.Tensor.value)
+    (Set.to_list root.Tensor.params) name
 
 let prec_str tn = Ir.Ops.prec_string (Lazy.force tn.Tn.storage_prec)
 
@@ -103,10 +104,11 @@ let () =
       grad_prec = None;
     }
   in
-  let except tn = String.equal (Tn.label_name tn) "b2" in
   let ctx_b, loss_b, y_b, x_b =
     run_leg base_ctx ~input_l:"xb"
-      ~prepare:(fun loss -> PP.apply ~except policy loss)
+      ~prepare:(fun loss ->
+        let b2 = find_param loss "b2" in
+        PP.apply ~except:(Tn.equal b2.Tensor.value) policy loss)
       ~w_vals:(Some w_vals)
   in
   let w1_b = find_param loss_b "w1" and b2_b = find_param loss_b "b2" in
@@ -191,4 +193,19 @@ let () =
   Verdict.p "under param_prec = None a plain parameter follows its half consumers"
     (Ir.Ops.equal_prec (plain_param_prec (Some Ir.Ops.half)) Ir.Ops.half);
   Verdict.p "a plain parameter whose consumers stay at the default stays there"
-    (Ir.Ops.equal_prec (plain_param_prec None) Ir.Ops.single)
+    (Ir.Ops.equal_prec (plain_param_prec None) Ir.Ops.single);
+  (* Discriminating control (gh-ocannl-2846): two distinct parameters with identical labels where
+     [~except] selects only one by node identity. A label-based predicate would exclude both. *)
+  let dup1 = TDSL.param "dup_param" () in
+  let dup2 = TDSL.param "dup_param" () in
+  let%op dup_sum = dup1 + dup2 in
+  PP.apply ~except:(Tn.equal dup1.Tensor.value)
+    { PP.param_prec = Some Ir.Ops.bfloat16; activation_prec = None; grad_prec = None }
+    dup_sum;
+  Verdict.p "identical-label twins carry the same label but distinct identities"
+    (Test_utils.Node_lookup.same_label dup1.Tensor.value dup2.Tensor.value
+    && not (Tn.equal dup1.Tensor.value dup2.Tensor.value));
+  Verdict.p "node-identity ~except leaves the excluded twin at default single"
+    (Ir.Ops.equal_prec (Lazy.force dup1.Tensor.value.storage_prec) Ir.Ops.single);
+  Verdict.p "node-identity ~except lets the identically labelled twin receive policy bf16"
+    (Ir.Ops.equal_prec (Lazy.force dup2.Tensor.value.storage_prec) Ir.Ops.bfloat16)

@@ -144,8 +144,8 @@ let () =
   (* (e) Parameterizing a closed tensor is refused before any write. *)
   let closed = leaf "cg_param_init" [| 1.; 2. |] in
   ignore (Shape.to_dims closed.Tensor.shape : int array);
-  let t ?label:_ ?top_down_prec:_ ?batch_dims:_ ?batch_axes:_ ?input_dims:_ ?output_dims:_
-      ?input_axes:_ ?output_axes:_ ?deduced:_ () =
+  let t ?label:_ ?node_label:_ ?top_down_prec:_ ?batch_dims:_ ?batch_axes:_ ?input_dims:_
+      ?output_dims:_ ?input_axes:_ ?output_axes:_ ?deduced:_ () =
     closed
   in
   p "a parameter whose initializer returns a closed tensor is refused"

@@ -33,7 +33,7 @@ let forward_only_consumer ctx w =
   (Train.forward_once ctx c, c)
 
 let hold (c : Tensor.t) = ignore (Stdlib.Sys.opaque_identity c : Tensor.t)
-let names_grad msg w = LC.has msg (Ir.Tnode.label_name (LC.grad_of w))
+let names_grad msg w = LC.has msg (Test_utils.Node_lookup.stable_name (LC.grad_of w))
 
 let () =
   case "never zeroed anywhere in the lineage" (fun () ->

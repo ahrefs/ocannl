@@ -1530,10 +1530,12 @@ let compile_shipped_kernel ~ctx ~bindings ~i (shipped : Context.routine) seg =
   in
   (bind, compile)
 
-(** Renderer-independent tensor identifiers written by [seg] ({!Ir.Tnode.label_name},
+let tensor_label_name tn = Stdlib.Format.asprintf "%a" Tn.pp_label_name tn
+
+(** Renderer-independent tensor identifiers written by [seg] ({!Ir.Tnode.pp_label_name},
     gh-ocannl-2538), one entry per distinct {!Ir.Tnode.uid} (parallel to {!written_tensor_ids}) so a
     kernel writing two distinct nodes with the same label keeps both writers in the census. *)
-let written_tensor_names seg = List.map (writes_of seg.Ir.Low_level.llc) ~f:Tn.label_name
+let written_tensor_names seg = List.map (writes_of seg.Ir.Low_level.llc) ~f:tensor_label_name
 
 (** Per-run {!Ir.Tnode.uid} identifiers written by [seg], parallel 1-to-1 with
     {!written_tensor_names} (gh-ocannl-2538). *)
@@ -1543,7 +1545,7 @@ let written_tensor_ids seg = List.map (writes_of seg.Ir.Low_level.llc) ~f:(fun t
 let scratch_tensor_names seg =
   dedup_preserve_order
     (List.filter_map (writes_of seg.Ir.Low_level.llc) ~f:(fun tn ->
-         if Ir.Cost_model.global_in seg tn then None else Some (Tn.label_name tn)))
+         if Ir.Cost_model.global_in seg tn then None else Some (tensor_label_name tn)))
 
 (** Label names shared by two or more distinct tensor nodes ([Tnode.uid]) across [kernels]
     (gh-ocannl-2538). *)
@@ -1551,7 +1553,7 @@ let ambiguous_tensor_names kernels =
   let uids_by_name = Hashtbl.create (module String) in
   List.iter kernels ~f:(fun (_, seg) ->
       List.iter (writes_of seg.Ir.Low_level.llc) ~f:(fun tn ->
-          let name = Tn.label_name tn in
+          let name = tensor_label_name tn in
           let uids =
             Hashtbl.find_or_add uids_by_name name ~default:(fun () -> Hash_set.create (module Int))
           in

@@ -29,7 +29,7 @@ let not_handed_out (t : Tensor.t) = not (Tensor.For_testing.is_bprop_handed_out 
 let witness (t : Tensor.t) = Gc_witness.witness t
 
 let unpropagated msg tn =
-  let name = Ir.Tnode.label_name tn in
+  let name = Test_utils.Node_lookup.stable_name tn in
   (LC.has msg "no routine of its lineage carries" && LC.has msg ("propagating from " ^ name))
   || LC.has msg ("no routine in this lineage propagates from " ^ name)
 
@@ -138,7 +138,7 @@ let[@inline never] unevaluated_dropped () =
 let nleaf name =
   Tensor.term_init [| 1.; 2.; 3. |] ~label:[ name ] ~output_dims:[ 3 ] ~grad_spec:Prohibit_grad ()
 
-let name_of (t : Tensor.t) = Ir.Tnode.label_name t.value
+let name_of (t : Tensor.t) = Test_utils.Node_lookup.stable_name t.value
 
 let fwd_refusal name f =
   match f () with

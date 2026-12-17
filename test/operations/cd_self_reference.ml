@@ -27,7 +27,7 @@ let run_twice ~name comp =
   let second = Array.to_list (Context.get_values ctx declared) in
   Context.release ctx;
   Stdio.printf "%s: label %s, %d output(s)\n" name
-    (String.concat ~sep:"," declared.Tn.label)
+    (Stdlib.Format.asprintf "%a" (Tn.Label.pp ~sep:",") declared.Tn.label)
     (Set.length routine.outputs);
   (declared, first, second)
 
@@ -38,7 +38,7 @@ let () =
     run_twice ~name:"csr_ctr" [%cd { csr_ctr; o = [ 2 ]; zero_valid = true } =: csr_ctr + 1]
   in
   p "{ x } =: x + 1 labels x by its name alone"
-    (List.equal String.equal declared.label [ "csr_ctr" ]);
+    (Sexp.equal (Tn.Label.sexp_of_t declared.label) (Sexp.List [ Sexp.Atom "csr_ctr" ]));
   p_all "{ x } =: x + 1 starts from the declared zero" first ~f:(Float.equal 1.);
   p_all "and a second run reads what the first wrote" second ~f:(Float.equal 2.)
 
@@ -50,7 +50,9 @@ let () =
     run_twice ~name:"csr_acc" [%cd { csr_acc; zero_valid = true } =: csr_acc + csr_t]
   in
   p "{ y } =: y + t takes its label hint from t"
-    (List.equal String.equal declared.label ("csr_acc" :: csr_t.value.label));
+    (Sexp.equal
+       (Tn.Label.sexp_of_t declared.label)
+       (Tn.Label.sexp_of_t (Tn.Label.cons "csr_acc" csr_t.value.label)));
   p "{ y } =: y + t computes t on the first run" (List.equal Float.equal first [ 3.; 5. ]);
   p "and y + t on the second" (List.equal Float.equal second [ 6.; 10. ])
 
@@ -61,6 +63,6 @@ let () =
       [%cd { csr_node; o = [ 2 ]; zero_valid = true } =: csr_node.value + 2]
   in
   p "{ z } =: z.value + 2 labels z by its name alone"
-    (List.equal String.equal declared.label [ "csr_node" ]);
+    (Sexp.equal (Tn.Label.sexp_of_t declared.label) (Sexp.List [ Sexp.Atom "csr_node" ]));
   p_all "{ z } =: z.value + 2 starts from the declared zero" first ~f:(Float.equal 2.);
   p_all "and a second run reads what the first wrote" second ~f:(Float.equal 4.)

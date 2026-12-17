@@ -406,11 +406,11 @@ let computed_initializer () =
   let leg name ~tag ~default =
     let xs = [| 1.; 2. |] in
     let xi = leaf ~l:("xi" ^ tag) ~grad_spec:Tensor.Prohibit_grad xs in
-    let doubled ?label ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes
-        ?output_axes ?deduced () =
+    let doubled ?label ?node_label ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims
+        ?input_axes ?output_axes ?deduced () =
       let two = Tensor.number ~grad_spec:Tensor.Prohibit_grad 2. in
-      NTDSL.pointmul two xi ?label ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims
-        ?input_axes ?output_axes ?deduced ()
+      NTDSL.pointmul two xi ?label ?node_label ?top_down_prec ?batch_dims ?batch_axes ?input_dims
+        ?output_dims ?input_axes ?output_axes ?deduced ()
     in
     let w = TDSL.param ~param_init:doubled ("wi" ^ tag) ~output_dims:[ 2 ] () in
     let%op l = w *. xi in

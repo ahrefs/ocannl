@@ -147,7 +147,7 @@ let () =
      [output_prec_in_ll_files], [to_doc_cstyle] for every store's C syntax. *)
   let open_after_printing ~id ~label print =
     let tn =
-      Tn.create (Tn.Default Ir.Ops.single) ~id ~label:[ label ]
+      Tn.create (Tn.Default Ir.Ops.single) ~id ~label:(Tn.Label.of_string label)
         ~unpadded_dims:(lazy [| n |])
         ~padding:(lazy None)
         ()

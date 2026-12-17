@@ -21,7 +21,9 @@ let cleanup name =
 let make_tn ctx ~id ~label ?(padding = None) prec dims values =
   let nd = Nd.create_array ~debug:"test" prec ~dims ~padding in
   Nd.set_flat_values nd values;
-  let tn, _init = Tn.create_from_padded ~id ~label ~ndarray:nd ~padding () in
+  let tn, _init =
+    Tn.create_from_padded ~id ~label:(Tn.Label.of_list label) ~ndarray:nd ~padding ()
+  in
   (Context.from_host ctx tn nd, tn)
 
 let show ctx tn =
@@ -49,7 +51,7 @@ let () =
   Stdio.printf "Loaded %d tensors\n" (List.length loaded_list);
   List.iter loaded_list ~f:(fun tn ->
       Stdio.printf "  id=%d label=%s values=[%s]\n" tn.Tn.id
-        (String.concat ~sep:"." tn.Tn.label)
+        (Stdlib.Format.asprintf "%a" (Tn.Label.pp ~sep:".") tn.Tn.label)
         (show ctx tn));
   cleanup "roundtrip";
 
@@ -518,5 +520,50 @@ let () =
   List.iter
     (live_mapping_path :: List.map abandoned ~f:(Stdlib.Filename.concat dir))
     ~f:(fun path -> if Stdlib.Sys.file_exists path then Stdlib.Sys.remove path);
+
+  (* Discriminating control (gh-ocannl-2846): Persistence preserves exact label component lists,
+     including empty, repeated, numeric, operator, and underscore-bearing components where a
+     joined-string oracle would conflate ["a_b"] with ["a"; "b"]. *)
+  let component_cases =
+    [
+      (100, [ "a_b" ]);
+      (101, [ "a"; "b" ]);
+      (102, []);
+      (103, [ ""; "empty" ]);
+      (104, [ "dup"; "dup" ]);
+      (105, [ "2"; "scale" ]);
+      (106, [ "*."; "w1" ]);
+    ]
+  in
+  Tensor.unsafe_reinitialize ();
+  let ctx = Context.cpu () in
+  let ctx, tns =
+    List.fold component_cases ~init:(ctx, []) ~f:(fun (ctx, acc) (id, label) ->
+        let ctx, tn = make_tn ctx ~id ~label Ops.single [| 1 |] [| Float.of_int id |] in
+        (ctx, tn :: acc))
+  in
+  let comp_path = tmp_file "label_components" in
+  Persistence.save ~ctx ~appending:false (Set.of_list (module Tn) tns) comp_path;
+  Tensor.unsafe_reinitialize ();
+  let ctx = Context.cpu () in
+  let _ctx, reloaded = Persistence.load ~ctx comp_path in
+  cleanup "label_components";
+  let by_id =
+    Set.to_list reloaded
+    |> List.map ~f:(fun tn -> (tn.Tn.id, tn.Tn.label))
+    |> Map.of_alist_exn (module Int)
+  in
+  Verdict.p_all "persistence round-trips exact label component lists" component_cases
+    ~f:(fun (id, expected) ->
+      match Map.find by_id id with
+      | None -> false
+      | Some lbl ->
+          Sexp.equal (Tn.Label.sexp_of_t lbl)
+            (Sexp.List (List.map expected ~f:(fun s -> Sexp.Atom s))));
+  Verdict.p "persistence keeps [\"a_b\"] distinct from [\"a\"; \"b\"]"
+    (not
+       (Sexp.equal
+          (Tn.Label.sexp_of_t (Map.find_exn by_id 100))
+          (Tn.Label.sexp_of_t (Map.find_exn by_id 101))));
 
   Stdio.printf "=== All persistence tests completed ===\n"

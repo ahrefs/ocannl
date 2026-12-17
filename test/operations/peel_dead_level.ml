@@ -30,7 +30,7 @@ module Ops = Ir.Ops
 let single = Ops.single
 
 let node ~id ~label ~dims =
-  Tn.create (Tn.Specified single) ~id ~label:[ label ]
+  Tn.create (Tn.Specified single) ~id ~label:(Tn.Label.of_string label)
     ~unpadded_dims:(lazy dims)
     ~padding:(lazy None)
     ()

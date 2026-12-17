@@ -197,7 +197,8 @@ let () =
     let scratch =
       Ir.Tnode.create ~namespace:"cptest"
         (Ir.Tnode.Specified (Lazy.force out_tn.Ir.Tnode.storage_prec))
-        ~id:0 ~label:[ "hazard"; "scratch" ]
+        ~id:0
+        ~label:(Ir.Tnode.Label.of_list [ "hazard"; "scratch" ])
         ~unpadded_dims:(lazy [| k |])
         ~padding:(lazy None)
         ()

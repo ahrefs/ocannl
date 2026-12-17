@@ -137,9 +137,9 @@ type array_setup = {
   array_opt : expression;  (** Of type: if [slot = LHS] then [Tnode.t] else [Assignments.buffer]. *)
   tensor : expression option;  (** Of type: [Tensor.t]. *)
   pun_hint_tnode : (expression * bool) option;
-      (** Of type: [string list]. The tnode, if any, whose label the relevant punned no-gradient
-          tensor should incorporate in its label. The bool denotes whether this is a preferred (high
-          quality) guess. *)
+      (** Of type: [Ir.Tnode.Label.t]. The tnode, if any, whose label the relevant punned
+          no-gradient tensor should incorporate in its label. The bool denotes whether this is a
+          preferred (high quality) guess. *)
 }
 
 let make_vb ~loc ~name ~name_expr ~hint_label ~extra_args =
@@ -147,7 +147,8 @@ let make_vb ~loc ~name ~name_expr ~hint_label ~extra_args =
   let label_arg =
     match hint_label with
     | None -> (Labelled "label", [%expr [ [%e name_expr] ]])
-    | Some hint_label -> (Labelled "label", [%expr [%e name_expr] :: [%e hint_label]])
+    | Some hint_label ->
+        (Labelled "node_label", [%expr Ir.Tnode.Label.cons [%e name_expr] [%e hint_label]])
   in
   (* Not a [term] argument: it declares the node, and [term]'s optional arguments are fixed by
      partial applications all over. *)
@@ -1203,7 +1204,8 @@ let translate ?ident_label (expr : expression) : result =
             let vbs =
               [
                 make_vb ~loc ~name:tensor_name ~name_expr
-                  ~hint_label:(Option.map ~f:(fun s -> [%expr [ [%e s] ]]) ident_label)
+                  ~hint_label:
+                    (Option.map ~f:(fun s -> [%expr Ir.Tnode.Label.of_string [%e s]]) ident_label)
                   ~extra_args;
               ]
             in
@@ -1508,9 +1510,11 @@ let translate ?ident_label (expr : expression) : result =
           expr :: List.map ~f:snd exprs
           |> List.map ~f:(function
             | { pexp_desc = Pexp_constant (Pconst_string _); _ } as s -> s
-            | [%expr [%e? t].value] -> [%expr Ir.Tnode.label_name [%e t].value]
-            | [%expr [%e? t].grad] -> [%expr Ir.Tnode.label_name [%e t].value ^ ".grad"]
-            | t -> [%expr Ir.Tnode.label_name [%e t].value])
+            | [%expr [%e? t].value] ->
+                [%expr Stdlib.Format.asprintf "%a" Ir.Tnode.pp_label_name [%e t].value]
+            | [%expr [%e? t].grad] ->
+                [%expr Stdlib.Format.asprintf "%a.grad" Ir.Tnode.pp_label_name [%e t].value]
+            | t -> [%expr Stdlib.Format.asprintf "%a" Ir.Tnode.pp_label_name [%e t].value])
         in
         let res2 = loop ~proj_in_scope expr2 in
         let block =

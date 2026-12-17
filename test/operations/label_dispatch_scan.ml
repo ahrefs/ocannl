@@ -135,8 +135,6 @@ let () =
         List.exists accepted ~f:(fun (f, g) -> String.equal f file && String.equal g form)
       in
       let module D = Test_scan.Debug_name_scan in
-      p "the scan reads online_softmax's tile labels copied onto new nodes"
-        (accepts "arrayjit/lib/online_softmax.ml" D.copied);
       p "the scan reads backends' [%log] payloads" (accepts "arrayjit/lib/backends.ml" D.logged);
       p "the scan reads context's ~backend_name forwarding"
         (accepts "arrayjit/lib/context.ml" D.forwarded);

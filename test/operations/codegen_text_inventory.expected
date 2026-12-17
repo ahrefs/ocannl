@@ -225,7 +225,7 @@ test/operations/gpu_packed_prec.ml [run by @test/operations/runtest-gpu_packed_p
     ... ^ "("
     sprintf " %s*>(&"
     sprintf "const %s*>(&"
-test/operations/gpu_serial_lanes.ml [run by @test/operations/runtest-gpu_serial_lanes; also pins text this scan cannot name: computed fragment, untraced callback]
+test/operations/gpu_serial_lanes.ml [run by @test/operations/runtest-gpu_serial_lanes; also pins text this scan cannot name: computed fragment]
     "for ("
 test/operations/grid_launch_floor.ml [run by @test/operations/runtest-grid_launch_floor; also pins text this scan cannot name: untraced callback, opaque aggregate component, mutation or unseen buffer write]
     "#pragma omp parallel for"

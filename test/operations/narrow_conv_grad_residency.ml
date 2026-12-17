@@ -104,7 +104,8 @@ let run_fixture ~stride ~initial ~tag ?schedule prec =
   List.iter routine.Context.segments ~f:(fun segment ->
       Ll_test.walk segment.LL.llc ~on_stmt:(function
         | LL.Set { tn; _ } ->
-            if List.equal String.equal tn.Tn.label ("acc" :: dx.Tn.label) then Hash_set.add tiles tn
+            if Test_utils.Node_lookup.has_prefixed_label ~prefix:"acc" ~of_:dx tn then
+              Hash_set.add tiles tn
         | _ -> ()));
   let values = Context.get_values ctx dx in
   Context.release ctx;
@@ -263,7 +264,8 @@ let run_fixture_2d g ~initial ~tag ?(privatize = false) prec =
   List.iter routine.Context.segments ~f:(fun segment ->
       Ll_test.walk segment.LL.llc ~on_stmt:(function
         | LL.Set { tn; _ } ->
-            if List.equal String.equal tn.Tn.label ("acc" :: dx.Tn.label) then Hash_set.add tiles tn
+            if Test_utils.Node_lookup.has_prefixed_label ~prefix:"acc" ~of_:dx tn then
+              Hash_set.add tiles tn
         | _ -> ()));
   let values = Context.get_values ctx dx in
   Context.release ctx;

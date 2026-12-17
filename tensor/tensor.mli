@@ -184,11 +184,21 @@ type param_op_fun =
 
 type op_fun =
   ?label:string list ->
+  ?node_label:Ir.Tnode.Label.t ->
   ?top_down_prec:bool ->
   ?batch_dims:int list ->
   ?batch_axes:(string * int) list ->
   param_op_fun
-(** Labels are collected in tensor construction order, with more specific information first. *)
+(** Labels are collected in tensor construction order, with more specific information first. Pass
+    [?label] for user-supplied literal components ([string list]), and [?node_label] when
+    propagating an existing opaque {!Ir.Tnode.Label.t} (such as inherited operand labels composed by
+    [%op] or [%cd]). When both are supplied, [label] components precede [node_label] components, and
+    any operation's [op_label] is prepended ahead of both: [op_label :: label @ node_label].
+
+    Because [?node_label] is optional, call sites that apply an {!op_fun} are unaffected. Code that
+    implements the full {!op_fun} signature by hand -- such as a custom initializer passed to
+    [TDSL.param ~param_init] or {!param}'s [~t], or a hand-written operation wrapper -- must accept
+    [?node_label] immediately after [?label] and forward it to the underlying constructor. *)
 
 val binop :
   ?op_label:string ->
@@ -274,12 +284,24 @@ val term :
     comes from [fetch_op] is re-established by every forward run, so an optimized input should be
     data-backed ([init_data]) or a parameter. *)
 
-val number : ?label:string list -> ?axis_basis:string -> ?grad_spec:grad_spec -> float -> t
+val number :
+  ?label:string list ->
+  ?node_label:Ir.Tnode.Label.t ->
+  ?axis_basis:string ->
+  ?grad_spec:grad_spec ->
+  float ->
+  t
 (** A number: a tensor with a single axis of one dimension, initialized to the given value.
     [axis_basis] sets the dimension basis (semantic annotation) of that axis. [grad_spec] is by
     default [Prohibit_grad]. *)
 
-val bits : ?label:string list -> ?axis_basis:string -> ?grad_spec:grad_spec -> int64 -> t
+val bits :
+  ?label:string list ->
+  ?node_label:Ir.Tnode.Label.t ->
+  ?axis_basis:string ->
+  ?grad_spec:grad_spec ->
+  int64 ->
+  t
 (** A number with exact bit representation: a tensor with a single axis of one dimension,
     initialized to the given int64 value. Useful for initializing uint4x32 tensors where exact bit
     patterns matter. [grad_spec] is by default [Prohibit_grad]. *)

@@ -102,8 +102,9 @@ let compile_capturing ctx comp =
 let grad_of t = (Option.value_exn ~here:[%here] t.Tensor.diff).Tensor.grad
 
 let param_by_label root name =
-  List.find_exn (Set.to_list root.Tensor.params) ~f:(fun t ->
-      String.equal (Tn.label_name t.Tensor.value) name)
+  Test_utils.Node_lookup.find_by_name_exn
+    ~tnode:(fun t -> t.Tensor.value)
+    (Set.to_list root.Tensor.params) name
 
 let under_half_ulp prec = (2. **. Float.of_int (-Ops.significand_bits prec)) -. (2. **. -20.)
 

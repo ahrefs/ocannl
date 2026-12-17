@@ -453,7 +453,7 @@ let extent_symbol () =
 let make ~(prec : Ops.prec) ~(shape : shape) () : prog =
   let node ?(dims = [| rows; cols |]) label =
     next_id := !next_id + 1;
-    Tn.create (Tn.Specified prec) ~id:!next_id ~label:[ label ]
+    Tn.create (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string label)
       ~unpadded_dims:(lazy dims)
       ~padding:(lazy None)
       ()
@@ -1709,7 +1709,7 @@ let coverage_sym = Ll_test.sym ()
 
 let coverage_node =
   Int.incr next_id;
-  Tn.create (Tn.Specified Ops.single) ~id:!next_id ~label:[ "rfcov" ]
+  Tn.create (Tn.Specified Ops.single) ~id:!next_id ~label:(Tn.Label.of_string "rfcov")
     ~unpadded_dims:(lazy [| 1 |])
     ~padding:(lazy None)
     ()
@@ -2028,7 +2028,7 @@ let rng_baseline prec_name = List.Assoc.find_exn rng_baselines ~equal:String.equ
 let device_draw (prec_name, prec) =
   Int.incr next_id;
   let uvals =
-    Tn.create (Tn.Specified prec) ~id:!next_id ~label:[ "rfdraw" ]
+    Tn.create (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string "rfdraw")
       ~unpadded_dims:(lazy [| 1 |])
       ~padding:(lazy None)
       ()
@@ -2589,7 +2589,7 @@ let () =
        let step = lanes * chains in
        let node ?(dims = [| extent |]) label =
          Int.incr next_id;
-         Tn.create (Tn.Specified prec) ~id:!next_id ~label:[ label ]
+         Tn.create (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string label)
            ~unpadded_dims:(lazy dims)
            ~padding:(lazy None)
            ()

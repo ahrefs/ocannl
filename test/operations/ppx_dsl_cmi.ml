@@ -14,8 +14,9 @@
       [unit], and other 0-ary type constructors by their last path component (keeping
       parameter-order checks independent of wrapper prefixes). Optional parameter payload types
       unwrap the outer [option] that [Types.Tarrow (Asttypes.Optional _, ...)] carries and check
-      [string] for [?spec_source] and [string list] for [?label]. Does not expand arbitrary type
-      aliases outside those paths. *)
+      [string] for [?spec_source], [string list] for [?label], and [Tnode.Label.t] (including
+      [Tn.Label.t] or [*__Tnode.Label.t]) for [?node_label]. Does not expand arbitrary type aliases
+      outside those paths. *)
 
 open Base
 
@@ -31,6 +32,7 @@ type value_info = {
   name : string;
   positional_params : param_kind list;
   has_optional_label_string_list : bool;
+  has_optional_node_label : bool;
   has_optional_spec_source_string : bool;
 }
 
@@ -71,6 +73,13 @@ let is_list_path path =
       String.equal mod_name "List" || String.is_suffix mod_name ~suffix:"__List"
   | _ -> false
 
+let is_tnode_label_path path =
+  match List.rev (path_components path) with
+  | "t" :: "Label" :: mod_name :: _ ->
+      String.equal mod_name "Tnode" || String.equal mod_name "Tn"
+      || String.is_suffix mod_name ~suffix:"__Tnode"
+  | _ -> false
+
 let is_string_type ty =
   match Types.get_desc (unwind ty) with
   | Types.Tconstr (path, [], _) -> is_string_path path
@@ -79,6 +88,11 @@ let is_string_type ty =
 let is_string_list_type ty =
   match Types.get_desc (unwind ty) with
   | Types.Tconstr (path, [ elem ], _) -> is_list_path path && is_string_type elem
+  | _ -> false
+
+let is_tnode_label_type ty =
+  match Types.get_desc (unwind ty) with
+  | Types.Tconstr (path, [], _) -> is_tnode_label_path path
   | _ -> false
 
 (* In OCaml's [Types.Tarrow (Asttypes.Optional _, dom, _, _)], [dom] is already wrapped in [option].
@@ -126,6 +140,8 @@ let value_info_of_val name val_type =
     positional_params;
     has_optional_label_string_list =
       has_optional ~param_name:"label" ~check_payload:is_string_list_type;
+    has_optional_node_label =
+      has_optional ~param_name:"node_label" ~check_payload:is_tnode_label_type;
     has_optional_spec_source_string =
       has_optional ~param_name:"spec_source" ~check_payload:is_string_type;
   }

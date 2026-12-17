@@ -301,9 +301,14 @@ module DSL_modules =
                      (record_operand order "source" source))
         module O =
           struct
+            open
+              struct
+                module Ocannl_ext_callees = struct let ext_0 = take_slice end
+              end
             include TDSL.O
-            let take_slice ?label ~order ~idx source =
-              take_slice ~order ~idx source ?label ()
+            let take_slice ?label ?node_label ~order ~idx source =
+              Ocannl_ext_callees.ext_0 ~order ~idx source ?label ?node_label
+                ()
           end
       end
     module NTDSL =
@@ -319,9 +324,14 @@ module DSL_modules =
                      (record_operand order "source" source))
         module O =
           struct
+            open
+              struct
+                module Ocannl_ext_callees = struct let ext_0 = take_slice end
+              end
             include NTDSL.O
-            let take_slice ?label ~order ~idx source =
-              take_slice ~order ~idx source ?label ()
+            let take_slice ?label ?node_label ~order ~idx source =
+              Ocannl_ext_callees.ext_0 ~order ~idx source ?label ?node_label
+                ()
           end
       end
   end
@@ -352,9 +362,15 @@ module Extended_mul =
                     [factor; source] (fun () -> __ocannl_body factor source)
             module O =
               struct
+                open
+                  struct
+                    module Ocannl_ext_callees =
+                      struct let ext_0 = scaled_product end
+                  end
                 include TDSL.O
-                let scaled_product ?label factor source =
-                  scaled_product factor source ?label ()
+                let scaled_product ?label ?node_label factor source =
+                  Ocannl_ext_callees.ext_0 factor source ?label ?node_label
+                    ()
               end
           end
         module NTDSL =
@@ -367,9 +383,15 @@ module Extended_mul =
                     (fun () -> NTDSL.pointmul source factor)
             module O =
               struct
+                open
+                  struct
+                    module Ocannl_ext_callees =
+                      struct let ext_0 = scaled_product end
+                  end
                 include NTDSL.O
-                let scaled_product ?label factor source =
-                  scaled_product factor source ?label ()
+                let scaled_product ?label ?node_label factor source =
+                  Ocannl_ext_callees.ext_0 factor source ?label ?node_label
+                    ()
               end
           end
       end

@@ -635,8 +635,8 @@ let handouts () =
   let init_tensor = TDSL.O.relu v in
   p "the initializer is a backprop root" (Tensor.is_bprop_root init_tensor);
   let ck = Tensor.checkpoint () in
-  let reuse ?label:_ ?top_down_prec:_ ?batch_dims:_ ?batch_axes:_ ?input_dims:_ ?output_dims:_
-      ?input_axes:_ ?output_axes:_ ?deduced:_ () =
+  let reuse ?label:_ ?node_label:_ ?top_down_prec:_ ?batch_dims:_ ?batch_axes:_ ?input_dims:_
+      ?output_dims:_ ?input_axes:_ ?output_axes:_ ?deduced:_ () =
     init_tensor
   in
   let parameter = Tensor.param ~t:reuse "ck_hp" () in

@@ -78,7 +78,7 @@ let segments ?(in_place = false) ?preamble_reduction ~keep (o : LL.optimized) =
 
 let writes_named ~f stmt =
   List.exists (LL.affine_accesses stmt) ~f:(fun (a : Ir.Tnode.t Ir.Affine.access) ->
-      a.a_write && f (Ir.Tnode.label_name a.a_tn))
+      a.a_write && f a.a_tn)
 
 let reads_something stmt =
   List.exists (LL.affine_accesses stmt) ~f:(fun (a : Ir.Tnode.t Ir.Affine.access) -> not a.a_write)
@@ -358,8 +358,8 @@ let check_zeros ~what (o : LL.optimized) =
     "%s: %d zero kernels schedule-aware, %d legality-only, %d shapes (not part of the golden)\n%!"
     what n_keep n_legacy (List.length shapes)
 
-let v_grad n = String.is_suffix n ~suffix:"v.grad"
-let logits n = String.equal n "logits"
+let v_grad tn = Test_utils.Node_lookup.has_name_suffix tn ~suffix:"v.grad"
+let logits tn = Test_utils.Node_lookup.has_name tn "logits"
 
 let () =
   eprintf "gpu_fission_mapping backend: %s, GPU pipeline of %s (not part of the golden)\n%!"
@@ -398,7 +398,7 @@ let () =
       let o =
         lowering ~name:"gfm_fused_default" ~build:(attention ~batch:1 ~seq:1024 ~heads:8 ~width:32)
       in
-      let k_grad n = String.is_suffix n ~suffix:"k.grad" in
+      let k_grad tn = Test_utils.Node_lookup.has_name_suffix tn ~suffix:"k.grad" in
       List.iter
         [ ("dV", v_grad); ("dK", k_grad) ]
         ~f:(fun (name, target) ->

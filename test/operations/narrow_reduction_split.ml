@@ -51,7 +51,7 @@ let launch_threads (seg : LL.optimized) =
 let pipeline opt = Sched.maybe_default_schedules ~facts:BI.metal_facts ~static_indices:[] opt
 
 let has_partials grad segments =
-  let partials tn = List.equal String.equal tn.Ir.Tnode.label ("partials" :: grad.Ir.Tnode.label) in
+  let partials tn = Test_utils.Node_lookup.has_prefixed_label ~prefix:"partials" ~of_:grad tn in
   let rec precedes_combine = function
     | [] -> false
     | (seg : LL.optimized) :: rest ->

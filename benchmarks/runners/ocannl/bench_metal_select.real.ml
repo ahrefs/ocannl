@@ -224,7 +224,7 @@ let serial_relu_accum () =
   let outer_n = 8192 in
   let total = outer_n * channels in
   let mk ~id ~dims label =
-    Ir.Tnode.create (Ir.Tnode.Specified Ir.Ops.single) ~id ~label:[ label ]
+    Ir.Tnode.create (Ir.Tnode.Specified Ir.Ops.single) ~id ~label:(Ir.Tnode.Label.of_string label)
       ~unpadded_dims:(lazy dims)
       ~padding:(lazy None)
       ()
@@ -481,7 +481,19 @@ let build_step ~root ~batch =
       ~grad_spec:Tensor.Prohibit_grad ()
   in
   let conv label c = Nn_blocks.conv2d ~label ~kernel_size:5 ~use_padding:false ~out_channels:c () in
-  let conv1 = conv [ "sel_conv1" ] 32 and conv2 = conv [ "sel_conv2" ] 64 in
+  let conv1_params = ref [] in
+  let conv1 =
+    let saved = !Tensor.param_postprocess in
+    (Tensor.param_postprocess :=
+       fun p ->
+         let p = saved p in
+         conv1_params := p :: !conv1_params;
+         p);
+    Exn.protect
+      ~f:(fun () -> conv [ "sel_conv1" ] 32)
+      ~finally:(fun () -> Tensor.param_postprocess := saved)
+  in
+  let conv2 = conv [ "sel_conv2" ] 64 in
   let pool1 = Nn_blocks.max_pool2d ~stride:2 ~window_size:2 () in
   let pool2 = Nn_blocks.max_pool2d ~stride:2 ~window_size:2 () in
   let fc1 = Nn_blocks.mlp_layer ~label:[ "sel_fc1" ] ~hid_dim:128 () in
@@ -494,9 +506,10 @@ let build_step ~root ~batch =
   in
   let bias_param, bias_grad =
     match
-      Set.to_list loss.Tensor.params
-      |> List.filter_map ~f:(fun p ->
-          if List.equal String.equal p.Tensor.value.Ir.Tnode.label [ "bias"; "sel_conv1" ] then
+      List.filter_map !conv1_params ~f:(fun p ->
+          (* [conv2d] builds [{ bias = 0. }] as a leaf term ([children = []]) and [{ kernel }] from
+             the default uniform initializer expression (non-empty [children]). *)
+          if List.is_empty p.Tensor.children then
             Option.map p.Tensor.diff ~f:(fun d -> (p.Tensor.value, d.Tensor.grad))
           else None)
     with

@@ -89,7 +89,7 @@ let extent_symbol () =
 let make shape : prog =
   let node ?(dims = [| rows; cols |]) label =
     Int.incr next_id;
-    Tn.create (Tn.Specified prec) ~id:!next_id ~label:[ label ]
+    Tn.create (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string label)
       ~unpadded_dims:(lazy dims)
       ~padding:(lazy None)
       ()
@@ -373,19 +373,19 @@ let () =
    cell: per-lane, so separation holds; shared, so it does not. *)
 let () =
   let src =
-    Tn.create (Tn.Specified prec) ~id:733_900_001 ~label:[ "pcsrc" ]
+    Tn.create (Tn.Specified prec) ~id:733_900_001 ~label:(Tn.Label.of_string "pcsrc")
       ~unpadded_dims:(lazy [| 4 |])
       ~padding:(lazy None)
       ()
   in
   let lanes =
-    Tn.create (Tn.Specified prec) ~id:733_900_002 ~label:[ "pclanes" ]
+    Tn.create (Tn.Specified prec) ~id:733_900_002 ~label:(Tn.Label.of_string "pclanes")
       ~unpadded_dims:(lazy [| 4 |])
       ~padding:(lazy None)
       ()
   in
   let shared =
-    Tn.create (Tn.Specified prec) ~id:733_900_003 ~label:[ "pcshared" ]
+    Tn.create (Tn.Specified prec) ~id:733_900_003 ~label:(Tn.Label.of_string "pcshared")
       ~unpadded_dims:(lazy [| 1 |])
       ~padding:(lazy None)
       ()

@@ -15,8 +15,10 @@ let y1 =
       (TDSL.param ?more_label:None ?value:None ?values:None ?param_init:None
          "hey2") () in
     let __ocannl_body x =
-      (+) ?label:(Some
-                    (List.concat [["y1"]; (x.Tensor.value).Ir.Tnode.label]))
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["y1"];
+                            (x.Tensor.value).Ir.Tnode.label]))
         (( * ) ?label:None hey2 (TDSL.number (Float.of_int 2))) x in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"y1" ~arity:1
@@ -30,11 +32,11 @@ let y2 =
       (TDSL.param ?more_label:None ?value:None ?values:None ?param_init:None
          "hey3") () in
     let __ocannl_body x1 x2 =
-      (+) ?label:(Some
-                    (List.concat
-                       [["y2"];
-                       (x1.Tensor.value).Ir.Tnode.label;
-                       (x2.Tensor.value).Ir.Tnode.label]))
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["y2"];
+                            (x1.Tensor.value).Ir.Tnode.label;
+                            (x2.Tensor.value).Ir.Tnode.label]))
         (( *. ) ?label:None x1 hey3) x2 in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"y2" ~arity:2
@@ -140,7 +142,7 @@ let concat_single =
     let hey11 =
       (TDSL.param ?more_label:None ?value:None ?values:None ?param_init:None
          "hey11") () in
-    concat ?label:(Some ["concat_single"]) "i=>i" [|hey11|]
+    (concat ?label:(Some ["concat_single"])) "i=>i" [|hey11|]
 let concat_pair =
   let open! TDSL.O in
     let hey12 =
@@ -151,7 +153,7 @@ let concat_pair =
          "hey13") () in
     let i = Shape.get_variable_ref "i" in
     let j = Shape.get_variable_ref "j" in
-    concat ?label:(Some ["concat_pair"]) ~capture_dims:[i; j] "i; j => i^j"
+    (concat ?label:(Some ["concat_pair"])) ~capture_dims:[i; j] "i; j => i^j"
       [|hey12;hey13|]
 let initialized_no_unit =
   let open! TDSL.O in
@@ -161,10 +163,10 @@ let initialized_no_unit =
         () in
     let __ocannl_body x =
       relu
-        ?label:(Some
-                  (List.concat
-                     [["initialized_no_unit"];
-                     (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["initialized_no_unit"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         (( * ) ?label:None init_w x) in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"initialized_no_unit" ~arity:1
@@ -181,7 +183,10 @@ let initialized_expr =
     let open! TDSL.O in
       let __ocannl_body x =
         relu
-          ?label:(Some (List.concat [["f"]; (x.Tensor.value).Ir.Tnode.label]))
+          ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["f"];
+                            (x.Tensor.value).Ir.Tnode.label]))
           (( * ) ?label:None expr_w x) in
       let __ocannl_scheme =
         Tensor.Scheme.For_ppx.deferred ~name:"f" ~arity:1
@@ -205,10 +210,10 @@ let initialized_compound =
          "let_w") () in
     let __ocannl_body x =
       relu
-        ?label:(Some
-                  (List.concat
-                     [["initialized_compound"];
-                     (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["initialized_compound"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         (( * ) ?label:None cond_w (( * ) ?label:None let_w x)) in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"initialized_compound" ~arity:1
@@ -303,9 +308,10 @@ let _capture_no_unit =
     let __ocannl_body x =
       let b = Shape.get_variable_ref "b" in
       einsum1
-        ?label:(Some
-                  (List.concat
-                     [["_capture_no_unit"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["_capture_no_unit"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[b] "ab => a" x in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"_capture_no_unit" ~arity:1
@@ -350,9 +356,10 @@ let _capture_nested =
       let g y =
         let b = Shape.get_variable_ref "b" in
         einsum1 ?label:(Some ["g"]) ~capture_dims:[b] "ab => a" y in
-      (+) ?label:(Some
-                    (List.concat
-                       [["_capture_nested"]; (x.Tensor.value).Ir.Tnode.label]))
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["_capture_nested"];
+                            (x.Tensor.value).Ir.Tnode.label]))
         (einsum1 ?label:None ~capture_dims:[b] "ab => a" x)
         (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> g x)) in
     let __ocannl_scheme =
@@ -459,10 +466,10 @@ let _scheme_late =
       match mask with
       | Some m ->
           ( *.
-            ) ?label:(Some
-                        (List.concat
-                           [["_scheme_late"];
-                           (x.Tensor.value).Ir.Tnode.label]))
+            ) ?node_label:(Some
+                             (Ir.Tnode.Label.concat
+                                [Ir.Tnode.Label.of_list ["_scheme_late"];
+                                (x.Tensor.value).Ir.Tnode.label]))
             x m
       | None -> x in
     let __ocannl_scheme =
@@ -478,9 +485,10 @@ let _late_config =
   let open! TDSL.O in
     fun ~scale:(scale : float) x ->
       ( *.
-        ) ?label:(Some
-                    (List.concat
-                       [["_late_config"]; (x.Tensor.value).Ir.Tnode.label]))
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["_late_config"];
+                            (x.Tensor.value).Ir.Tnode.label]))
         x (TDSL.O.(!.) scale)
 let _scheme_defaulted =
   let open! TDSL.O in
@@ -515,20 +523,20 @@ let _no_unit_optional =
         | Some s -> ( *. ) ?label:(Some ["y"]) x s in
       Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
         (fun () -> ignore (stride : int));
-      (+) ?label:(Some
-                    (List.concat
-                       [["_no_unit_optional"];
-                       (x.Tensor.value).Ir.Tnode.label]))
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["_no_unit_optional"];
+                            (x.Tensor.value).Ir.Tnode.label]))
         y (TDSL.number ?label:None 1.0)
 let _late_gamma =
   let open! TDSL.O in
     let __ocannl_body ~gamma x =
       ( *.
-        ) ?label:(Some
-                    (List.concat
-                       [["_late_gamma"];
-                       (gamma.Tensor.value).Ir.Tnode.label;
-                       (x.Tensor.value).Ir.Tnode.label]))
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["_late_gamma"];
+                            (gamma.Tensor.value).Ir.Tnode.label;
+                            (x.Tensor.value).Ir.Tnode.label]))
         gamma x in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"_late_gamma" ~arity:2
@@ -553,9 +561,10 @@ let _late_scale =
   let open! TDSL.O in
     fun ~scale x ->
       ( *.
-        ) ?label:(Some
-                    (List.concat
-                       [["_late_scale"]; (x.Tensor.value).Ir.Tnode.label]))
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["_late_scale"];
+                            (x.Tensor.value).Ir.Tnode.label]))
         x (TDSL.O.(!.) scale)
 let _late_label =
   let open! TDSL.O in
@@ -568,50 +577,51 @@ let _late_label_result =
       (TDSL.param ?more_label:None ?value:None ?values:None ?param_init:None
          "llw") () in
     fun ~label x ->
-      (+) ?label:(Some
-                    (List.concat
-                       [["_late_label_result"];
-                       (label : string list);
-                       (x.Tensor.value).Ir.Tnode.label]))
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["_late_label_result"];
+                            Ir.Tnode.Label.of_list (label : string list);
+                            (x.Tensor.value).Ir.Tnode.label]))
         (( * ) ?label:None llw x) (TDSL.number ?label:None 1.0)
 let _late_opt_label =
   let open! TDSL.O in
     fun ?label x ->
-      (+) ?label:(Some
-                    (List.concat
-                       [["_late_opt_label"];
-                       (match label with
-                        | Some label -> (label : string list)
-                        | None -> []);
-                       (x.Tensor.value).Ir.Tnode.label]))
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["_late_opt_label"];
+                            Ir.Tnode.Label.of_list
+                              (match label with
+                               | Some label -> (label : string list)
+                               | None -> []);
+                            (x.Tensor.value).Ir.Tnode.label]))
         x (TDSL.number ?label:None 1.0)
 let _late_label_default =
   let open! TDSL.O in
     fun ?(label= ["dflt"]) ~g:(g : Tensor.t) x ->
-      (+) ?label:(Some
-                    (List.concat
-                       [["_late_label_default"];
-                       (label : string list);
-                       ((g : Tensor.t).Tensor.value).Ir.Tnode.label;
-                       (x.Tensor.value).Ir.Tnode.label]))
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["_late_label_default"];
+                            Ir.Tnode.Label.of_list (label : string list);
+                            ((g : Tensor.t).Tensor.value).Ir.Tnode.label;
+                            (x.Tensor.value).Ir.Tnode.label]))
         x g
 let _late_label_annot =
   let open! TDSL.O in
     fun ~label:(label : string list) x ->
       relu
-        ?label:(Some
-                  (List.concat
-                     [["_late_label_annot"];
-                     (label : string list);
-                     (x.Tensor.value).Ir.Tnode.label])) x
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["_late_label_annot"];
+                          Ir.Tnode.Label.of_list (label : string list);
+                          (x.Tensor.value).Ir.Tnode.label])) x
 let _late_label_tensor =
   let open! TDSL.O in
     let __ocannl_body ~label x =
-      (+) ?label:(Some
-                    (List.concat
-                       [["_late_label_tensor"];
-                       (label.Tensor.value).Ir.Tnode.label;
-                       (x.Tensor.value).Ir.Tnode.label]))
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["_late_label_tensor"];
+                            (label.Tensor.value).Ir.Tnode.label;
+                            (x.Tensor.value).Ir.Tnode.label]))
         x label in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"_late_label_tensor" ~arity:2
@@ -624,10 +634,11 @@ let _late_label_tensor =
 let _late_label_default_tensor =
   let open! TDSL.O in
     fun ?(label= !. 1.0) x ->
-      (+) ?label:(Some
-                    (List.concat
-                       [["_late_label_default_tensor"];
-                       (x.Tensor.value).Ir.Tnode.label]))
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list
+                               ["_late_label_default_tensor"];
+                            (x.Tensor.value).Ir.Tnode.label]))
         x label
 let _late_stride =
   let open! TDSL.O in
@@ -636,9 +647,10 @@ let _late_stride =
          "ls_kernel") () in
     fun ~stride x ->
       einsum
-        ?label:(Some
-                  (List.concat
-                     [["_late_stride"]; (x.Tensor.value).Ir.Tnode.label]))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["_late_stride"];
+                          (x.Tensor.value).Ir.Tnode.label]))
         ~spec_source:"stride*o<+k; k => o"
         (String.concat ~sep:""
            [Int.to_string stride;
@@ -681,18 +693,19 @@ let _late_exponent =
   let open! TDSL.O in
     fun ~n x ->
       TDSL.O.( **. )
-        ?label:(Some
-                  (List.concat
-                     [["_late_exponent"]; (x.Tensor.value).Ir.Tnode.label]))
-        x n
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["_late_exponent"];
+                          (x.Tensor.value).Ir.Tnode.label])) x n
 let _escaped_exponent =
   let open! TDSL.O in
     fun ~n x ->
       TDSL.O.( **. )
-        ?label:(Some
-                  (List.concat
-                     [["_escaped_exponent"]; (x.Tensor.value).Ir.Tnode.label]))
-        x (Float.of_int (!n))
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["_escaped_exponent"];
+                          (x.Tensor.value).Ir.Tnode.label])) x
+        (Float.of_int (!n))
 let _opt_label =
   let open! TDSL.O in
     fun ?label ~hid_dim () ->
@@ -734,12 +747,12 @@ let _uncurried_where =
   let open! TDSL.O in
     let __ocannl_body c x y =
       (where
-         ?label:(Some
-                   (List.concat
-                      [["_uncurried_where"];
-                      (c.Tensor.value).Ir.Tnode.label;
-                      (x.Tensor.value).Ir.Tnode.label;
-                      (y.Tensor.value).Ir.Tnode.label]))) c x y in
+         ?node_label:(Some
+                        (Ir.Tnode.Label.concat
+                           [Ir.Tnode.Label.of_list ["_uncurried_where"];
+                           (c.Tensor.value).Ir.Tnode.label;
+                           (x.Tensor.value).Ir.Tnode.label;
+                           (y.Tensor.value).Ir.Tnode.label]))) c x y in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"_uncurried_where" ~arity:3
         (function | c::x::y::[] -> __ocannl_body c x y | _ -> assert false) in
@@ -750,12 +763,12 @@ let _curried_where =
   let open! TDSL.O in
     let __ocannl_body c x y =
       where
-        ?label:(Some
-                  (List.concat
-                     [["_curried_where"];
-                     (c.Tensor.value).Ir.Tnode.label;
-                     (x.Tensor.value).Ir.Tnode.label;
-                     (y.Tensor.value).Ir.Tnode.label])) c x y in
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["_curried_where"];
+                          (c.Tensor.value).Ir.Tnode.label;
+                          (x.Tensor.value).Ir.Tnode.label;
+                          (y.Tensor.value).Ir.Tnode.label])) c x y in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"_curried_where" ~arity:3
         (function | c::x::y::[] -> __ocannl_body c x y | _ -> assert false) in
@@ -772,10 +785,10 @@ let _uncurried_fma =
          "uf_b") () in
     let __ocannl_body x =
       (fma
-         ?label:(Some
-                   (List.concat
-                      [["_uncurried_fma"]; (x.Tensor.value).Ir.Tnode.label])))
-        x uf_w uf_b in
+         ?node_label:(Some
+                        (Ir.Tnode.Label.concat
+                           [Ir.Tnode.Label.of_list ["_uncurried_fma"];
+                           (x.Tensor.value).Ir.Tnode.label]))) x uf_w uf_b in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"_uncurried_fma" ~arity:1
         (function | x::[] -> __ocannl_body x | _ -> assert false) in
@@ -788,11 +801,11 @@ let _uncurried_plus =
       (TDSL.param ?more_label:None ?value:None ?values:None ?param_init:None
          "up_w") () in
     let __ocannl_body x y =
-      ((+) ?label:(Some
-                     (List.concat
-                        [["_uncurried_plus"];
-                        (x.Tensor.value).Ir.Tnode.label;
-                        (y.Tensor.value).Ir.Tnode.label]))) x
+      ((+) ?node_label:(Some
+                          (Ir.Tnode.Label.concat
+                             [Ir.Tnode.Label.of_list ["_uncurried_plus"];
+                             (x.Tensor.value).Ir.Tnode.label;
+                             (y.Tensor.value).Ir.Tnode.label]))) x
         (( *. ) ?label:None y up_w) in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"_uncurried_plus" ~arity:2
@@ -804,12 +817,12 @@ let _uncurried_nested =
   let open! TDSL.O in
     let __ocannl_body c x y =
       (where
-         ?label:(Some
-                   (List.concat
-                      [["_uncurried_nested"];
-                      (c.Tensor.value).Ir.Tnode.label;
-                      (x.Tensor.value).Ir.Tnode.label;
-                      (y.Tensor.value).Ir.Tnode.label])))
+         ?node_label:(Some
+                        (Ir.Tnode.Label.concat
+                           [Ir.Tnode.Label.of_list ["_uncurried_nested"];
+                           (c.Tensor.value).Ir.Tnode.label;
+                           (x.Tensor.value).Ir.Tnode.label;
+                           (y.Tensor.value).Ir.Tnode.label])))
         (((<) ?label:None) x y) (relu ?label:None x)
         ((fma ?label:None) c x y) in
     let __ocannl_scheme =
@@ -822,9 +835,10 @@ let _direct_relu =
   let open! TDSL.O in
     let __ocannl_body x =
       relu
-        ?label:(Some
-                  (List.concat
-                     [["_direct_relu"]; (x.Tensor.value).Ir.Tnode.label])) x in
+        ?node_label:(Some
+                       (Ir.Tnode.Label.concat
+                          [Ir.Tnode.Label.of_list ["_direct_relu"];
+                          (x.Tensor.value).Ir.Tnode.label])) x in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"_direct_relu" ~arity:1
         (function | x::[] -> __ocannl_body x | _ -> assert false) in
@@ -843,11 +857,11 @@ let _pipe_relu =
 let _direct_add =
   let open! TDSL.O in
     let __ocannl_body x y =
-      (+) ?label:(Some
-                    (List.concat
-                       [["_direct_add"];
-                       (x.Tensor.value).Ir.Tnode.label;
-                       (y.Tensor.value).Ir.Tnode.label]))
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["_direct_add"];
+                            (x.Tensor.value).Ir.Tnode.label;
+                            (y.Tensor.value).Ir.Tnode.label]))
         y x in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"_direct_add" ~arity:2
@@ -945,10 +959,11 @@ let _constrained_op =
   let open! TDSL.O in
     let __ocannl_body x =
       ((relu
-          ?label:(Some
-                    (List.concat
-                       [["_constrained_op"]; (x.Tensor.value).Ir.Tnode.label]))
-          x : Tensor.t) : Tensor.t) in
+          ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["_constrained_op"];
+                            (x.Tensor.value).Ir.Tnode.label])) x : Tensor.t) : 
+      Tensor.t) in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"_constrained_op" ~arity:1
         (function | x::[] -> __ocannl_body x | _ -> assert false) in
@@ -973,12 +988,12 @@ let _constrained_inline =
 let _constrained_block =
   let open! TDSL.O in
     let __ocannl_body x =
-      stack
-        ?label:(Some
-                  (List.concat
-                     [["_constrained_block"];
-                     (x.Tensor.value).Ir.Tnode.label])) `Output
-        [|(stack ?label:None `Input [|x;x|] : Tensor.t)|] in
+      (stack
+         ?node_label:(Some
+                        (Ir.Tnode.Label.concat
+                           [Ir.Tnode.Label.of_list ["_constrained_block"];
+                           (x.Tensor.value).Ir.Tnode.label]))) `Output
+        [|((stack ?label:None) `Input [|x;x|] : Tensor.t)|] in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"_constrained_block" ~arity:1
         (function | x::[] -> __ocannl_body x | _ -> assert false) in
@@ -994,12 +1009,11 @@ let rec _constrained_rec =
              (fun () -> _constrained_rec x)
          else
            relu
-             ?label:(Some
-                       (List.concat
-                          [["_constrained_rec"];
-                          (x.Tensor.value).Ir.Tnode.label])) x : Tensor.t ->
-                                                                   Tensor.t))
-    [@ocannl.no_scheme ])
+             ?node_label:(Some
+                            (Ir.Tnode.Label.concat
+                               [Ir.Tnode.Label.of_list ["_constrained_rec"];
+                               (x.Tensor.value).Ir.Tnode.label])) x : 
+    Tensor.t -> Tensor.t))[@ocannl.no_scheme ])
 let _constrained_optout =
   let open! TDSL.O in
     (((fun () -> fun x -> relu ?label:(Some ["_constrained_optout"]) x : 
@@ -1009,10 +1023,10 @@ let _constrained_lazy =
     let __ocannl_body x =
       lazy
         (relu
-           ?label:(Some
-                     (List.concat
-                        [["_constrained_lazy"];
-                        (x.Tensor.value).Ir.Tnode.label])) x : Tensor.t) in
+           ?node_label:(Some
+                          (Ir.Tnode.Label.concat
+                             [Ir.Tnode.Label.of_list ["_constrained_lazy"];
+                             (x.Tensor.value).Ir.Tnode.label])) x : Tensor.t) in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"_constrained_lazy" ~arity:1
         (function | x::[] -> __ocannl_body x | _ -> assert false) in
@@ -1027,11 +1041,11 @@ let _constrained_capture =
        in
       let b = Shape.get_variable_ref "b" in
       (einsum1
-         ?label:(Some
-                   (List.concat
-                      [["_constrained_capture"];
-                      (x.Tensor.value).Ir.Tnode.label])) ~capture_dims:
-         [b] "ab => a" y : Tensor.t) in
+         ?node_label:(Some
+                        (Ir.Tnode.Label.concat
+                           [Ir.Tnode.Label.of_list ["_constrained_capture"];
+                           (x.Tensor.value).Ir.Tnode.label]))
+         ~capture_dims:[b] "ab => a" y : Tensor.t) in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"_constrained_capture" ~arity:1
         (function | x::[] -> __ocannl_body x | _ -> assert false) in

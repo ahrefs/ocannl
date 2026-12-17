@@ -81,6 +81,6 @@ let () =
         && String.is_suffix file ~suffix:".log")
     |> List.concat_map ~f:(fun f -> Stdio.In_channel.read_lines (Stdlib.Filename.concat prefixed f))
   in
-  let y_name = Ir.Tnode.label_name cc_rldr_y.Tensor.value in
+  let y_name = Test_utils.Node_lookup.stable_name cc_rldr_y.Tensor.value in
   p_exists "the unobstructed run writes the routine's log lines to its stream file" stream_lines
     ~f:(String.is_substring ~substring:(y_name ^ "["))

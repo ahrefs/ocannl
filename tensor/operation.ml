@@ -323,6 +323,7 @@ let stretch ?spec ?(capture_dims = []) =
   fun ?grad_spec
     t1
     ?label
+    ?node_label
     ?top_down_prec
     ?batch_dims
     ?batch_axes
@@ -336,8 +337,8 @@ let stretch ?spec ?(capture_dims = []) =
     let result =
       Tensor.unop ~op_label:"stretch"
         ~transpose_op:(transpose_op_of_spec ?spec ~capture_dims ())
-        ~op_asn ~grad_asn ?grad_spec t1 ?label ?top_down_prec ?batch_dims ?batch_axes ?input_dims
-        ?output_dims ?input_axes ?output_axes ?deduced ()
+        ~op_asn ~grad_asn ?grad_spec t1 ?label ?node_label ?top_down_prec ?batch_dims ?batch_axes
+        ?input_dims ?output_dims ?input_axes ?output_axes ?deduced ()
     in
     Shape.set_resolve_at_use result.Tensor.shape;
     result
@@ -353,15 +354,16 @@ let not ?spec ?(capture_dims = []) =
 open struct
   (* The body shared by the two uint4x32-to-precision converters; [unop] is the converter's
      operation with its [%cd] primitive and shape logic, awaiting its operand. *)
-  let uint4x32_to_prec_conversion (unop : Tensor.t -> Tensor.op_fun) t1 ?label ?top_down_prec
-      ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () =
+  let uint4x32_to_prec_conversion (unop : Tensor.t -> Tensor.op_fun) t1 ?label ?node_label
+      ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes
+      ?deduced () =
     (* Ignore what the caller says, since we must learn the precision from the outside. *)
     ignore (top_down_prec : bool option);
     Tensor.update_operand_prec t1 Ir.Ops.uint4x32;
     let result =
       (* Modifying the label would cause identifier pollution. *)
-      unop ?label ~top_down_prec:true t1 ?batch_dims ?batch_axes ?input_dims ?output_dims
-        ?input_axes ?output_axes ?deduced ()
+      unop ?label ?node_label ~top_down_prec:true t1 ?batch_dims ?batch_axes ?input_dims
+        ?output_dims ?input_axes ?output_axes ?deduced ()
     in
     (* A sampler's result resolves at its use site (gh-ocannl-544): a random draw must fill whatever
        shape the context demands — closing it down and broadcasting would repeat random values along
@@ -465,6 +467,7 @@ open struct
       Tensor.update_operands_prec [ t1; t2 ] Ir.Ops.uint4x32;
       fun ?grad_spec
         ?label
+        ?node_label
         ?batch_dims
         ?batch_axes
         ?input_dims
@@ -476,8 +479,8 @@ open struct
       ->
         let result =
           Tensor.binop ~compose_op:(compose_op_of_spec ?spec ()) ~op_asn ~grad_asn t1 t2 ~op_label
-            ?grad_spec ?label ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes
-            ?output_axes ?deduced ()
+            ?grad_spec ?label ?node_label ?batch_dims ?batch_axes ?input_dims ?output_dims
+            ?input_axes ?output_axes ?deduced ()
         in
         (* Set output precision to uint4x32 *)
         Tn.update_prec result.value Ir.Ops.uint4x32;
@@ -825,21 +828,21 @@ let slice (batch_idx : Idx.static_symbol) =
 (* The embedded size-1 output axes below are internal broadcast fill (a scalar id / symbol that must
    multiply into a value of any shape), so they mint the claim-free broadcast top [1_(bcast_if_1)]
    explicitly — not [default] (which is reserved for unannotated user axes). *)
-let embed_symbol ?grad_spec ?(label = []) static_sym =
-  Tensor.term ~fetch_op:(Embed_symbol static_sym) ?grad_spec ~label:("!@" :: label) ~batch_dims:[]
-    ~input_dims:[]
+let embed_symbol ?grad_spec ?(label = []) ?node_label static_sym =
+  Tensor.term ~fetch_op:(Embed_symbol static_sym) ?grad_spec ~label:("!@" :: label) ?node_label
+    ~batch_dims:[] ~input_dims:[]
     ~output_axes:[ (Row.bcast_if_1, 1) ]
     ()
 
-let embed_self_id ?grad_spec ?(label = []) () =
-  Tensor.term ~fetch_op:Embed_self_id ?grad_spec ~label:("!@self_id" :: label) ~batch_dims:[]
-    ~input_dims:[]
+let embed_self_id ?grad_spec ?(label = []) ?node_label () =
+  Tensor.term ~fetch_op:Embed_self_id ?grad_spec ~label:("!@self_id" :: label) ?node_label
+    ~batch_dims:[] ~input_dims:[]
     ~output_axes:[ (Row.bcast_if_1, 1) ]
     ()
 
-let embed_dim ?grad_spec ?(label = []) variable_ref =
+let embed_dim ?grad_spec ?(label = []) ?node_label variable_ref =
   Tensor.term ~fetch_op:(Embed_dim variable_ref.Shape.var_ref) ?grad_spec
-    ~label:("!@self_id" :: label) ~batch_dims:[] ~input_dims:[]
+    ~label:("!@self_id" :: label) ?node_label ~batch_dims:[] ~input_dims:[]
     ~output_axes:[ (Row.bcast_if_1, 1) ]
     ()
 
@@ -891,31 +894,31 @@ let uniform1 ?grad_spec () = uniform_with uint4x32_to_prec_uniform1 ?grad_spec (
 (** A centered uniform distribution over [\[-scale/2, scale/2)] built from the packed {!uniform}.
     With the default [scale = 0.5] this is the default parameter initialization (see
     {!Make_DSL.default_param_init}). *)
-let centered_uniform_param_init ?(scale = 0.5) () ?label ?top_down_prec ?batch_dims ?batch_axes
-    ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () =
+let centered_uniform_param_init ?(scale = 0.5) () ?label ?node_label ?top_down_prec ?batch_dims
+    ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () =
   let number = Tensor.number ~grad_spec:Prohibit_grad in
   let u =
     uniform ~grad_spec:Prohibit_grad () ?top_down_prec ?batch_dims ?batch_axes ?input_dims
       ?output_dims ?input_axes ?output_axes ?deduced ()
   in
   let centered = sub ~grad_spec:Prohibit_grad u (number 0.5) () in
-  pointmul ~grad_spec:Prohibit_grad (number scale) centered ?label ?top_down_prec ?batch_dims
-    ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced ()
+  pointmul ~grad_spec:Prohibit_grad (number scale) centered ?label ?node_label ?top_down_prec
+    ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced ()
 
 let default_uniform_param_init = centered_uniform_param_init ?scale:None
 
 (** DEPRECATED (gh-ocannl-509): use {!centered_uniform_param_init}. Kept for reproducing pre-0.9
     random streams. *)
-let centered_uniform1_param_init ?(scale = 0.5) () ?label ?top_down_prec ?batch_dims ?batch_axes
-    ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () =
+let centered_uniform1_param_init ?(scale = 0.5) () ?label ?node_label ?top_down_prec ?batch_dims
+    ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () =
   let number = Tensor.number ~grad_spec:Prohibit_grad in
   let u =
     uniform1 ~grad_spec:Prohibit_grad () ?top_down_prec ?batch_dims ?batch_axes ?input_dims
       ?output_dims ?input_axes ?output_axes ?deduced ()
   in
   let centered = sub ~grad_spec:Prohibit_grad u (number 0.5) () in
-  pointmul ~grad_spec:Prohibit_grad (number scale) centered ?label ?top_down_prec ?batch_dims
-    ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced ()
+  pointmul ~grad_spec:Prohibit_grad (number scale) centered ?label ?node_label ?top_down_prec
+    ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced ()
 
 (** DEPRECATED (gh-ocannl-509): use {!default_uniform_param_init}. Kept for reproducing pre-0.9
     random streams, as the value to assign to [TDSL.default_param_init]. *)
@@ -1042,7 +1045,7 @@ struct
   let concat ?capture_dims ?negated ?spec_source spec =
     concat ?capture_dims ?negated ?spec_source spec ~grad_spec
 
-  let stack axis rhses = stack axis rhses ~grad_spec
+  let stack axis = stack axis ~grad_spec
   let offsets = offsets ~grad_spec
   let range = range ~grad_spec
   let range_of_shape = range_of_shape ~grad_spec
@@ -1075,7 +1078,10 @@ struct
   let relu ?spec ?capture_dims = relu ?spec ?capture_dims ~grad_spec
   let sat01 ?spec ?capture_dims = sat01 ?spec ?capture_dims ~grad_spec
   let fma = fma ~grad_spec
-  let number_int ?label ?axis_basis i = Tensor.number ?label ?axis_basis ~grad_spec (Float.of_int i)
+
+  let number_int ?label ?node_label ?axis_basis i =
+    Tensor.number ?label ?node_label ?axis_basis ~grad_spec (Float.of_int i)
+
   let embed_symbol = embed_symbol ~grad_spec
   let embed_dim = embed_dim ~grad_spec
   let sub ?spec ?capture_dims = sub ?spec ?capture_dims ~grad_spec
@@ -1108,91 +1114,96 @@ struct
   let deinterleave_odd = deinterleave_odd ~grad_spec
 
   module O = struct
-    let ( * ) ?label t1 t2 = matmul ?label t1 t2 ()
-    let ( *. ) ?label t1 t2 = pointmul ?label t1 t2 ()
-    let ( + ) ?label t1 t2 = add ?label t1 t2 ()
-    let threefry4x32 ?label t1 t2 = threefry4x32 ?label t1 t2 ()
-    let uint4x32_to_prec_uniform ?label t1 = uint4x32_to_prec_uniform ?label t1 ()
-    let uint4x32_to_prec_uniform1 ?label t1 = uint4x32_to_prec_uniform1 ?label t1 ()
-    let ( **. ) ?label base exp = pointpow ?label exp base ()
-    let relu ?label t = relu ?label t ()
-    let stretch ?label t = stretch ?label t ()
-    let sat01 ?label t = sat01 ?label t ()
-    let fma ?label t1 t2 t3 = fma ?label t1 t2 t3 ()
+    let ( * ) ?label ?node_label t1 t2 = matmul ?label ?node_label t1 t2 ()
+    let ( *. ) ?label ?node_label t1 t2 = pointmul ?label ?node_label t1 t2 ()
+    let ( + ) ?label ?node_label t1 t2 = add ?label ?node_label t1 t2 ()
+    let threefry4x32 ?label ?node_label t1 t2 = threefry4x32 ?label ?node_label t1 t2 ()
+
+    let uint4x32_to_prec_uniform ?label ?node_label t1 =
+      uint4x32_to_prec_uniform ?label ?node_label t1 ()
+
+    let uint4x32_to_prec_uniform1 ?label ?node_label t1 =
+      uint4x32_to_prec_uniform1 ?label ?node_label t1 ()
+
+    let ( **. ) ?label ?node_label base exp = pointpow ?label ?node_label exp base ()
+    let relu ?label ?node_label t = relu ?label ?node_label t ()
+    let stretch ?label ?node_label t = stretch ?label ?node_label t ()
+    let sat01 ?label ?node_label t = sat01 ?label ?node_label t ()
+    let fma ?label ?node_label t1 t2 t3 = fma ?label ?node_label t1 t2 t3 ()
     let ( !. ) f = number f
-    let ( !.. ) ?label i = number ?label @@ Float.of_int i
-    let ( !% ) ?label i = bits ?label i
+    let ( !.. ) ?label ?node_label i = number ?label ?node_label @@ Float.of_int i
+    let ( !% ) ?label ?node_label i = bits ?label ?node_label i
     let ( !@ ) = embed_symbol
     let dim = embed_dim
-    let ( - ) ?label t1 t2 = sub ?label t1 t2 ()
-    let ( ~- ) ?label t = neg ?label t ()
-    let ( /. ) ?label t1 t2 = pointdiv ?label t1 t2 ()
-    let ( @| ) ?label t1 idx = slice ?label idx t1 ()
-    let exp ?label t = exp ?label t ()
-    let log ?label t = log ?label t ()
-    let exp2 ?label t = exp2 ?label t ()
-    let log2 ?label t = log2 ?label t ()
-    let sin ?label t = sin ?label t ()
-    let cos ?label t = cos ?label t ()
-    let neg ?label t = neg ?label t ()
-    let sqrt ?label t = sqrt ?label t ()
-    let stop_gradient ?label t = stop_gradient ?label t ()
-    let recip ?label t = recip ?label t ()
-    let recip_sqrt ?label t = recip_sqrt ?label t ()
-    let tanh ?label t = tanh ?label t ()
-    let where ?label t1 t2 t3 = where ?label t1 t2 t3 ()
-    let not ?label t = not ?label t ()
-    let ( < ) ?label t1 t2 = lt ?label t1 t2 ()
-    let ( <= ) ?label t1 t2 = le ?label t1 t2 ()
+    let ( - ) ?label ?node_label t1 t2 = sub ?label ?node_label t1 t2 ()
+    let ( ~- ) ?label ?node_label t = neg ?label ?node_label t ()
+    let ( /. ) ?label ?node_label t1 t2 = pointdiv ?label ?node_label t1 t2 ()
+    let ( @| ) ?label ?node_label t1 idx = slice ?label ?node_label idx t1 ()
+    let exp ?label ?node_label t = exp ?label ?node_label t ()
+    let log ?label ?node_label t = log ?label ?node_label t ()
+    let exp2 ?label ?node_label t = exp2 ?label ?node_label t ()
+    let log2 ?label ?node_label t = log2 ?label ?node_label t ()
+    let sin ?label ?node_label t = sin ?label ?node_label t ()
+    let cos ?label ?node_label t = cos ?label ?node_label t ()
+    let neg ?label ?node_label t = neg ?label ?node_label t ()
+    let sqrt ?label ?node_label t = sqrt ?label ?node_label t ()
+    let stop_gradient ?label ?node_label t = stop_gradient ?label ?node_label t ()
+    let recip ?label ?node_label t = recip ?label ?node_label t ()
+    let recip_sqrt ?label ?node_label t = recip_sqrt ?label ?node_label t ()
+    let tanh ?label ?node_label t = tanh ?label ?node_label t ()
+    let where ?label ?node_label t1 t2 t3 = where ?label ?node_label t1 t2 t3 ()
+    let not ?label ?node_label t = not ?label ?node_label t ()
+    let ( < ) ?label ?node_label t1 t2 = lt ?label ?node_label t1 t2 ()
+    let ( <= ) ?label ?node_label t1 t2 = le ?label ?node_label t1 t2 ()
 
     (* [>] and [>=] are exact operand swaps of [<] and [<=] (NaN-correct, unlike negation). *)
-    let ( > ) ?label t1 t2 = lt ?label t2 t1 ()
-    let ( >= ) ?label t1 t2 = le ?label t2 t1 ()
-    let ( = ) ?label t1 t2 = eq ?label t1 t2 ()
-    let ( <> ) ?label t1 t2 = ne ?label t1 t2 ()
-    let add ?label t1 t2 = add ?label t1 t2 ()
-    let sub ?label t1 t2 = sub ?label t1 t2 ()
-    let mul ?label t1 t2 = pointmul ?label t1 t2 ()
-    let div ?label t1 t2 = pointdiv ?label t1 t2 ()
-    let lt ?label t1 t2 = lt ?label t1 t2 ()
-    let le ?label t1 t2 = le ?label t1 t2 ()
-    let eq ?label t1 t2 = eq ?label t1 t2 ()
-    let ne ?label t1 t2 = ne ?label t1 t2 ()
+    let ( > ) ?label ?node_label t1 t2 = lt ?label ?node_label t2 t1 ()
+    let ( >= ) ?label ?node_label t1 t2 = le ?label ?node_label t2 t1 ()
+    let ( = ) ?label ?node_label t1 t2 = eq ?label ?node_label t1 t2 ()
+    let ( <> ) ?label ?node_label t1 t2 = ne ?label ?node_label t1 t2 ()
+    let add ?label ?node_label t1 t2 = add ?label ?node_label t1 t2 ()
+    let sub ?label ?node_label t1 t2 = sub ?label ?node_label t1 t2 ()
+    let mul ?label ?node_label t1 t2 = pointmul ?label ?node_label t1 t2 ()
+    let div ?label ?node_label t1 t2 = pointdiv ?label ?node_label t1 t2 ()
+    let lt ?label ?node_label t1 t2 = lt ?label ?node_label t1 t2 ()
+    let le ?label ?node_label t1 t2 = le ?label ?node_label t1 t2 ()
+    let eq ?label ?node_label t1 t2 = eq ?label ?node_label t1 t2 ()
+    let ne ?label ?node_label t1 t2 = ne ?label ?node_label t1 t2 ()
     let embed_self_id = embed_self_id
 
-    let einsum ?label ?capture_dims ?spec_source spec t1 t2 =
-      einsum ?label ?capture_dims ?spec_source spec t1 t2 ()
+    let einsum ?label ?node_label ?capture_dims ?spec_source spec t1 t2 =
+      einsum ?label ?node_label ?capture_dims ?spec_source spec t1 t2 ()
 
-    let outer_sum ?label ?capture_dims ?spec_source spec t1 t2 =
-      outer_sum ?label ?capture_dims ?spec_source spec t1 t2 ()
+    let outer_sum ?label ?node_label ?capture_dims ?spec_source spec t1 t2 =
+      outer_sum ?label ?node_label ?capture_dims ?spec_source spec t1 t2 ()
 
-    let einsum1 ?label ?capture_dims ?spec_source spec t1 =
-      einsum1 ?label ?capture_dims ?spec_source spec t1 ()
+    let einsum1 ?label ?node_label ?capture_dims ?spec_source spec t1 =
+      einsum1 ?label ?node_label ?capture_dims ?spec_source spec t1 ()
 
-    let einsum3 ?label ?capture_dims ?spec_source spec t1 t2 t3 =
-      einsum3 ?label ?capture_dims ?spec_source spec t1 t2 t3 ()
+    let einsum3 ?label ?node_label ?capture_dims ?spec_source spec t1 t2 t3 =
+      einsum3 ?label ?node_label ?capture_dims ?spec_source spec t1 t2 t3 ()
 
-    let einmax1 ?label ?capture_dims ?spec_source ?nonoverlapping spec t1 =
-      einmax1 ?label ?capture_dims ?spec_source ?nonoverlapping spec t1 ()
+    let einmax1 ?label ?node_label ?capture_dims ?spec_source ?nonoverlapping spec t1 =
+      einmax1 ?label ?node_label ?capture_dims ?spec_source ?nonoverlapping spec t1 ()
 
-    let tropical ?label ?capture_dims ?spec_source ?nonoverlapping spec t1 t2 =
-      tropical ?label ?capture_dims ?spec_source ?nonoverlapping spec t1 t2 ()
+    let tropical ?label ?node_label ?capture_dims ?spec_source ?nonoverlapping spec t1 t2 =
+      tropical ?label ?node_label ?capture_dims ?spec_source ?nonoverlapping spec t1 t2 ()
 
-    let concat_sum ?label ?capture_dims ?spec_source ?negated spec rhses =
-      concat_sum ?label ?capture_dims ?spec_source ?negated spec rhses ()
+    let concat_sum ?label ?node_label ?capture_dims ?spec_source ?negated spec rhses =
+      concat_sum ?label ?node_label ?capture_dims ?spec_source ?negated spec rhses ()
 
-    let concat ?label ?capture_dims ?spec_source ?negated spec rhses =
-      concat ?label ?capture_dims ?spec_source ?negated spec rhses ()
+    let concat ?label ?node_label ?capture_dims ?spec_source ?negated spec rhses =
+      concat ?label ?node_label ?capture_dims ?spec_source ?negated spec rhses ()
 
-    let stack ?label axis rhses = stack axis rhses ?label ()
-    let offsets ?label () = offsets ?label ()
-    let uniform ?label () = uniform () ?label ()
-    let uniform_at ?label counter = uniform_at ?label counter ()
-    let uniform1 ?label () = uniform1 () ?label ()
-    let uniform_at1 ?label counter = uniform_at1 ?label counter ()
-    let interleave ?label t1 t2 = interleave ?label t1 t2 ()
-    let deinterleave_even ?label t = deinterleave_even ?label t ()
-    let deinterleave_odd ?label t = deinterleave_odd ?label t ()
+    let stack ?label ?node_label axis rhses = stack axis rhses ?label ?node_label ()
+    let offsets ?label ?node_label () = offsets ?label ?node_label ()
+    let uniform ?label ?node_label () = uniform () ?label ?node_label ()
+    let uniform_at ?label ?node_label counter = uniform_at counter ?label ?node_label ()
+    let uniform1 ?label ?node_label () = uniform1 () ?label ?node_label ()
+    let uniform_at1 ?label ?node_label counter = uniform_at1 counter ?label ?node_label ()
+    let interleave ?label ?node_label t1 t2 = interleave ?label ?node_label t1 t2 ()
+    let deinterleave_even ?label ?node_label t = deinterleave_even ?label ?node_label t ()
+    let deinterleave_odd ?label ?node_label t = deinterleave_odd ?label ?node_label t ()
   end
 end
 

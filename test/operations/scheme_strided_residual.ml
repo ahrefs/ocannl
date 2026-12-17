@@ -151,8 +151,8 @@ let run net ~mode =
             let params =
               List.sort (Set.to_list loss.Tensor.params) ~compare:(fun a b ->
                   String.compare
-                    (Ir.Tnode.label_name a.Tensor.value)
-                    (Ir.Tnode.label_name b.Tensor.value))
+                    (Test_utils.Node_lookup.stable_name a.Tensor.value)
+                    (Test_utils.Node_lookup.stable_name b.Tensor.value))
             in
             let values t = Array.to_list (Context.get_values ctx t.Tensor.value) in
             let grads t =

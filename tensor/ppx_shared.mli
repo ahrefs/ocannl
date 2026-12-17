@@ -33,6 +33,10 @@ val pat2string : pattern -> expression
 val collect_pat_idents : pattern -> Set.M(String).t
 (** The variables a pattern binds; under an [as] alias, only the alias name is collected. *)
 
+val collect_idents_visitor : string Hash_set.t -> Ast_traverse.iter
+(** An AST iterator adding every identifier occurring in patterns (including [as] aliases and
+    first-class module unpacks), longidents (all components), and module bindings to the set. *)
+
 val expr2string_or_empty : expression -> expression
 (** A string literal rendering an identifier, constant, constructor, tuple or array; else [""]. *)
 
@@ -191,7 +195,12 @@ val axes_or_dims_named :
 (** One axis kind's argument: [<kind>_axes] of [(basis, dim)] if labelled, else [<kind>_dims]. *)
 
 val ndarray_op :
-  ?axis_labels:expression -> ?label:expression -> ndarray_fn:expression -> expression -> expression
+  ?axis_labels:expression ->
+  ?label:expression ->
+  ?node_label:expression ->
+  ndarray_fn:expression ->
+  expression ->
+  expression
 (** Applies [ndarray_fn] to an ndarray literal's values, then batch/input/output axes and [()]. *)
 
 val operators : (string, string) Hashtbl.t

@@ -50,7 +50,8 @@ let run_once tag =
   (* Print [tn -> { pool_id; offset }] for every node in the freshly linked context, sorted by name
      so the two runs are directly comparable. *)
   Map.to_alist routine.BI.context.BI.ctx_buffers
-  |> List.map ~f:(fun (tn, (loc : BI.buffer_loc)) -> (Tn.label_name tn, loc.pool_id, loc.offset))
+  |> List.map ~f:(fun (tn, (loc : BI.buffer_loc)) ->
+      (Stdlib.Format.asprintf "%a" Tn.pp_label_name tn, loc.pool_id, loc.offset))
   |> List.sort ~compare:(fun (a, _, _) (b, _, _) -> String.compare a b)
   |> List.iter ~f:(fun (name, pool_id, offset) ->
       Stdio.printf "%s: %-14s -> { pool_id = %d; offset = %d }\n" tag name pool_id offset)
@@ -76,12 +77,8 @@ let run_packed () =
     Backend.compile_lowered (Backends.lower (module Backend) root.BI.optimize_ctx Idx.Empty combo)
   in
   let routine = Backend.link root code in
-  let loc name =
-    Map.to_alist routine.BI.context.BI.ctx_buffers
-    |> List.find_map ~f:(fun (tn, (l : BI.buffer_loc)) ->
-        if String.is_prefix (Tn.label_name tn) ~prefix:name then Some l else None)
-  in
-  match (loc "p", loc "q", loc "a", loc "b") with
+  let loc t = Map.find routine.BI.context.BI.ctx_buffers t.Tensor.value in
+  match (loc p, loc q, loc a, loc b) with
   | Some lp, Some lq, Some la, Some lb ->
       (* Both outputs are non-constant working nodes: same pool, distinct increasing offsets. *)
       Verdict.p "two outputs share a pool" (lp.pool_id = lq.pool_id);
@@ -118,13 +115,9 @@ let run_pooled_values_correct () =
   in
   let routine = Backend.link root code in
   let ctx = routine.BI.context in
-  let loc name =
-    Map.to_alist ctx.BI.ctx_buffers
-    |> List.find_map ~f:(fun (tn, (l : BI.buffer_loc)) ->
-        if String.is_prefix (Tn.label_name tn) ~prefix:name then Some l else None)
-  in
-  let lp = Option.value_exn ~here:[%here] (loc "p") in
-  let lq = Option.value_exn ~here:[%here] (loc "q") in
+  let loc t = Map.find ctx.BI.ctx_buffers t.Tensor.value in
+  let lp = Option.value_exn ~here:[%here] (loc p) in
+  let lq = Option.value_exn ~here:[%here] (loc q) in
   Verdict.pf "pooled p.offset=%d q.offset=%d share_pool" lp.offset lq.offset
     (lp.pool_id = lq.pool_id);
   Task.run routine.BI.schedule;

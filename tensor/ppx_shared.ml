@@ -447,6 +447,35 @@ let collect_pat_idents pat =
   in
   loop pat
 
+let rec collect_longident used = function
+  | Lident name -> Hash_set.add used name
+  | Ldot (lhs, name) ->
+      Hash_set.add used name;
+      collect_longident used lhs
+  | Lapply (fn, arg) ->
+      collect_longident used fn;
+      collect_longident used arg
+
+let collect_idents_visitor used =
+  object
+    inherit Ast_traverse.iter as super
+
+    method! longident_loc lid =
+      collect_longident used lid.txt;
+      super#longident_loc lid
+
+    method! pattern p =
+      (match p.ppat_desc with
+      | Ppat_var { txt; _ } | Ppat_alias (_, { txt; _ }) -> Hash_set.add used txt
+      | Ppat_unpack { txt = Some txt; _ } -> Hash_set.add used txt
+      | _ -> ());
+      super#pattern p
+
+    method! module_binding mb =
+      Option.iter mb.pmb_name.txt ~f:(Hash_set.add used);
+      super#module_binding mb
+  end
+
 let expr2string_or_empty expr =
   let rec lident = function
     | Lident s -> s
@@ -1145,17 +1174,20 @@ let axes_or_dims_arg ~loc ~kind pairs : Ppxlib.arg_label * expression =
   let name, expr = axes_or_dims_named ~loc ~kind pairs in
   (Labelled name, expr)
 
-let ndarray_op ?axis_labels ?label ~ndarray_fn expr =
+let ndarray_op ?axis_labels ?label ?node_label ~ndarray_fn expr =
   let loc = expr.pexp_loc in
   let values, batch, output, input = ndarray_constant expr in
   let w_val = [%expr [%e ndarray_fn] [%e values]] in
   let op =
-    match (axis_labels, label) with
-    | None, None -> w_val
-    | Some axis_labels, None -> [%expr [%e w_val] ~axis_labels:[%e axis_labels]]
-    | None, Some label -> [%expr [%e w_val] ~label:[%e label]]
-    | Some axis_labels, Some label ->
-        [%expr [%e w_val] ~axis_labels:[%e axis_labels] ~label:[%e label]]
+    match axis_labels with
+    | None -> w_val
+    | Some axis_labels -> [%expr [%e w_val] ~axis_labels:[%e axis_labels]]
+  in
+  let op = match label with None -> op | Some label -> [%expr [%e op] ~label:[%e label]] in
+  let op =
+    match node_label with
+    | None -> op
+    | Some node_label -> [%expr [%e op] ~node_label:[%e node_label]]
   in
   Ast_builder.Default.pexp_apply ~loc op
     [

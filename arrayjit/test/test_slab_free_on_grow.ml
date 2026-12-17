@@ -103,7 +103,8 @@ let () =
      rather than the old bug's table entry pointing at released memory. *)
   let frees_before_failed_grow = List.length !Mock_raw.freed in
   let stale_writer =
-    Tn.create (Tn.Default Ir.Ops.single) ~id:571 ~label:[ "stale merge writer" ]
+    Tn.create (Tn.Default Ir.Ops.single) ~id:571
+      ~label:(Tn.Label.of_string "stale merge writer")
       ~unpadded_dims:(lazy [| 1 |])
       ~padding:(lazy None)
       ()
