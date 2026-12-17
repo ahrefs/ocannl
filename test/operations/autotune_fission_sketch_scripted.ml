@@ -62,11 +62,12 @@ let serial_values_and_plant ~tag comp (output : Tensor.t) =
   let ctx = Context.run ctx routine in
   let values = Context.get_values ctx output.Tensor.value in
   let canon = SC.canonicalize (Option.value_exn ~here:[%here] !opt_ref) in
+  let root_tid = Context.timing_identity root in
   let plant_info =
-    ( Option.is_some (Context.timing_identity root),
+    ( Option.is_some root_tid,
       Context.backend_name root,
       Context.backend_facts root,
-      Context.timing_identity root,
+      root_tid,
       Context.hardware_limits root,
       Context.codegen_capabilities root,
       canon )
@@ -112,6 +113,7 @@ let () =
   let cache_mm = "autotune_cache_fss_mm" in
   Scripted_search.clear_cache_dir cache_chain;
   Scripted_search.clear_cache_dir cache_mm;
+  let ledger = Cache_plant.store_ledger () in
 
   (* === Leg 1: fissionable chain (d = a + b materialized, e = d *. d^T), search -> hit -> stale
      default fingerprint === *)
@@ -166,7 +168,8 @@ let () =
   (* Rewrite stored entry's default_fingerprint to verify stale reference is dropped while hit
      survives. *)
   let bctx = Context.cpu () in
-  let bctx_identity = Option.is_some (Context.timing_identity bctx) in
+  let bctx_tid = Context.timing_identity bctx in
+  let bctx_identity = Option.is_some bctx_tid in
   let base_opt = ref None in
   let bctx2, _ =
     Context.compile
@@ -178,7 +181,6 @@ let () =
   let base_canon = SC.canonicalize (Option.value_exn ~here:[%here] !base_opt) in
   let bctx_backend = Context.backend_name bctx
   and bctx_facts = Context.backend_facts bctx
-  and bctx_tid = Context.timing_identity bctx
   and bctx_limits = Context.hardware_limits bctx
   and bctx_caps = Context.codegen_capabilities bctx in
   let regime =
@@ -225,10 +227,14 @@ let () =
         Cache_plant.plant ~cache_dir:cache_chain ~backend:bctx_backend ~facts:bctx_facts
           ~timing_identity:bctx_tid ~limits:bctx_limits ~capabilities:bctx_caps base_canon
   in
-  Cache_plant.not_every_store_refused
-    ~expected:(obs_c1.identity && obs_c2.identity && bctx_identity)
-    "chain: not every schedule-cache store was refused"
-    (obs_c1.ios @ obs_c2.ios @ chain_extra_store_ios);
+  Cache_plant.charge ledger ~dir:cache_chain ~bound:1
+    { Cache_plant.keyed = obs_c1.identity; ios = obs_c1.ios };
+  Cache_plant.charge ledger ~dir:cache_chain ~bound:0
+    { Cache_plant.keyed = obs_c2.identity; ios = obs_c2.ios };
+  Cache_plant.charge ledger ~dir:cache_chain ~bound:1
+    { Cache_plant.keyed = bctx_identity; ios = chain_extra_store_ios };
+  Cache_plant.judge_stores ledger ~dir:cache_chain
+    "chain: not every schedule-cache store was refused";
 
   (* === Leg 2: whole-routine 32x32 matmul sketch with timing_ctx (search -> hit) === *)
   let m = 32 in
@@ -277,9 +283,11 @@ let () =
   (* Second independent keyed store into [cache_mm] after [mr2] has replayed, so persistent store
      refusals in [cache_mm] cannot turn replay coverage into a permanent skip. *)
   let mm_plant_ios = plant_entry ~cache_dir:cache_mm mm_plant_info in
-  Cache_plant.not_every_store_refused ~expected:(mm1_id && mm_plant_id)
-    "matmul: not every schedule-cache store was refused"
-    (mm1_ios @ mm2_ios @ mm_plant_ios);
+  Cache_plant.charge ledger ~dir:cache_mm ~bound:1 { Cache_plant.keyed = mm1_id; ios = mm1_ios };
+  Cache_plant.charge ledger ~dir:cache_mm ~bound:0 { Cache_plant.keyed = mm2_id; ios = mm2_ios };
+  Cache_plant.charge ledger ~dir:cache_mm ~bound:1
+    { Cache_plant.keyed = mm_plant_id; ios = mm_plant_ios };
+  Cache_plant.judge_stores ledger ~dir:cache_mm "matmul: not every schedule-cache store was refused";
 
   (* === Leg 3: single-site per-fission-segment sketches (F_sketch) === *)
   let q = 32 in
