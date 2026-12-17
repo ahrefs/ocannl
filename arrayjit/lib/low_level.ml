@@ -10113,18 +10113,24 @@ let guard_annotated_extents ~(should_guard : [ `Grid | `Workgroup ] -> bool) (ll
   in
   walk llc
 
+(* Peel any leading vacuous launch guard(s) [If (index < extent)] so recognition stays consistent
+   before and after {!guard_annotated_extents}, including when an as-written loop already carries
+   the guard and {!guard_annotated_extents} wraps another (gh-ocannl-1463). *)
 let strip_launch_guard ~index ~extent (body : t) : t list =
-  match nonempty_stmts body with
-  | [
-   If
-     {
-       cond = Binop (Ops.Cmplt, (Embed_index (Indexing.Iterator s), _), (Constant c, _)), _;
-       body = guarded;
-     };
-  ]
-    when Indexing.equal_symbol s index && Float.equal c (Float.of_int extent) ->
-      nonempty_stmts guarded
-  | stmts -> stmts
+  let rec peel stmts =
+    match stmts with
+    | [
+     If
+       {
+         cond = Binop (Ops.Cmplt, (Embed_index (Indexing.Iterator s), _), (Constant c, _)), _;
+         body = guarded;
+       };
+    ]
+      when Indexing.equal_symbol s index && Float.equal c (Float.of_int extent) ->
+        peel (nonempty_stmts guarded)
+    | _ -> stmts
+  in
+  peel (nonempty_stmts body)
 
 (* [hoist_cross_statement_cse] over one flat list of sibling statements. *)
 let rec hoist_shared_locals (stmts : t list) : t list =
@@ -11913,33 +11919,41 @@ let check_parallel ~warp_size ~reassociable ~fork_join plc (llc : t) : unit =
               Hashtbl.create (module Scope_id))
         in
         let rec scan_stmt () stmt =
-          (match stmt with
-          | Set_local (id, _) when not (Option.equal Scope_id.equal licensed_id (Some id)) ->
-              ignore (Hashtbl.add (per_loop ()) ~key:id ~data:axis)
-          | _ -> ());
-          fold_stmt_children ~stmt:scan_stmt ~scalar:scan_scalar ~init:() stmt
+          match stmt with
+          | (For_loop { from_; to_; _ } | Scan_loop { from_; to_; _ }) when to_ < from_ -> ()
+          | _ ->
+              (match stmt with
+              | Set_local (id, _) when not (Option.equal Scope_id.equal licensed_id (Some id)) ->
+                  ignore (Hashtbl.add (per_loop ()) ~key:id ~data:axis)
+              | _ -> ());
+              fold_stmt_children ~stmt:scan_stmt ~scalar:scan_scalar ~init:() stmt
         and scan_scalar () sc =
           fold_scalar_children ~stmt:scan_stmt ~scalar:scan_scalar ~init:() sc
         in
         scan_stmt () body
       in
       let rec scan_loops () stmt =
-        (match stmt with
-        | For_loop { index; from_; to_; axis; body; _ } when to_ >= from_ -> (
-            match hardware_kind_of_axis axis with
-            | Some kind ->
-                let slot = hardware_depth kind body in
-                if List.mem active (kind, slot) ~equal:pair_equal then
-                  let licensed_id =
-                    match axis with
-                    | Workgroup_reduce ->
-                        lane_all_reduce_local ~reassociable ~index ~extent:(to_ - from_ + 1) body
-                    | Grid | Workgroup | Serial | Unrolled | Vectorized -> None
-                  in
-                  record_unlicensed ~loop_sym:index ~axis ~licensed_id body
-            | None -> ())
-        | _ -> ());
-        fold_stmt_children ~stmt:scan_loops ~scalar:(fun () _ -> ()) ~init:() stmt
+        match stmt with
+        | (For_loop { from_; to_; _ } | Scan_loop { from_; to_; _ }) when to_ < from_ -> ()
+        | _ ->
+            (match stmt with
+            | For_loop { index; from_; to_; axis; body; _ } -> (
+                match hardware_kind_of_axis axis with
+                | Some kind ->
+                    let slot = hardware_depth kind body in
+                    if List.mem active (kind, slot) ~equal:pair_equal then
+                      let licensed_id =
+                        match axis with
+                        | Workgroup_reduce ->
+                            lane_all_reduce_local ~reassociable ~index
+                              ~extent:(to_ - from_ + 1)
+                              body
+                        | Grid | Workgroup | Serial | Unrolled | Vectorized -> None
+                      in
+                      record_unlicensed ~loop_sym:index ~axis ~licensed_id body
+                | None -> ())
+            | _ -> ());
+            fold_stmt_children ~stmt:scan_loops ~scalar:(fun () _ -> ()) ~init:() stmt
       in
       scan_loops () llc;
       if not (Hashtbl.is_empty unlicensed_axis) then
@@ -11947,7 +11961,7 @@ let check_parallel ~warp_size ~reassociable ~fork_join plc (llc : t) : unit =
         let binders = local_binders_of_effects effects in
         List.iter effects ~f:(fun (e : _ Affine.statement_effect) ->
             match e.Affine.e_kind with
-            | Affine.Local_write { local_tn; local_id } ->
+            | Affine.Local_write { local_tn; local_id } when Affine.loops_live e.Affine.e_loops ->
                 let id = { tn = local_tn; scope_id = local_id } in
                 List.iter (Affine.Loop_chain.to_alist e.Affine.e_loops) ~f:(fun (sym, _) ->
                     match Hashtbl.find unlicensed_axis sym with
@@ -11958,8 +11972,9 @@ let check_parallel ~warp_size ~reassociable ~fork_join plc (llc : t) : unit =
                               (Outer_local_write_in_hardware_loop { loop = sym; axis; local = id })
                         | _ -> ())
                     | None -> ())
-            | Affine.Local_declare _ | Affine.Local_read _ | Affine.Scope_body | Affine.Merge_read _
-            | Affine.Barrier | Affine.Staged | Affine.Mma ->
+            | Affine.Local_write _ | Affine.Local_declare _ | Affine.Local_read _
+            | Affine.Scope_body | Affine.Merge_read _ | Affine.Barrier | Affine.Staged | Affine.Mma
+              ->
                 ()));
     let slot_of_index = List.map axes ~f:(fun a -> (a.ha_index, (a.ha_kind, a.ha_slot))) in
     let check_covered_write ~covered tn =

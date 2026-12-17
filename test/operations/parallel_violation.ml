@@ -296,4 +296,56 @@ let () =
       ]
   in
   p "unit-extent Workgroup loop writing an outer local is admitted"
-    (Option.is_none (gpu_violation unit_extent))
+    (Option.is_none (gpu_violation unit_extent));
+  (* Dead enclosing or nested loops: unreachable [Set_local] writes do not trigger a violation. *)
+  let live_w = sym () and dead_inner = sym () in
+  let dead_inner_write =
+    LL.unflat_lines
+      [
+        declare_local outer_loc;
+        LL.Set_local (outer_loc, c 100.);
+        loop ~axis:LL.Workgroup ~upto:63 live_w
+          (seq
+             (loop ~axis:LL.Serial ~upto:(-1) dead_inner
+                (LL.Set_local (outer_loc, tick dead_inner)))
+             (set_at y (iter live_w) (LL.Get_local outer_loc)));
+      ]
+  in
+  p "outer local written only inside a dead nested loop is admitted"
+    (Option.is_none (gpu_violation dead_inner_write));
+  let dead_outer = sym () and live_in_dead = sym () in
+  let live_under_dead =
+    LL.unflat_lines
+      [
+        declare_local outer_loc;
+        LL.Set_local (outer_loc, c 100.);
+        loop ~axis:LL.Serial ~upto:(-1) dead_outer
+          (loop ~axis:LL.Workgroup ~upto:63 live_in_dead
+             (LL.Set_local (outer_loc, tick live_in_dead)));
+      ]
+  in
+  p "live Workgroup loop writing an outer local inside a dead outer loop is admitted"
+    (Option.is_none (gpu_violation live_under_dead));
+  (* Pre-guarded licensed [Workgroup_reduce] of narrower extent than a sibling [Workgroup] loop:
+     [guard_annotated_extents] wraps a second identical [If (i < 16)] guard, and
+     [strip_launch_guard] peels both so validation and [try_lane_all_reduce] stay consistent. *)
+  let pg_e = sym () and pg_d = sym () in
+  let pre_guarded =
+    LL.unflat_lines
+      [
+        declare_local acc;
+        LL.Set_local (acc, c 0.);
+        loop ~axis:LL.Workgroup_reduce ~upto:15 pg_e
+          (if_idx
+             (lt (embed pg_e) (ic 16))
+             (LL.Set_local (acc, add (LL.Get_local acc) (get v [| iter pg_e |]))));
+        loop ~axis:LL.Workgroup ~upto:31 pg_d (set_at y (iter pg_d) (LL.Get_local acc));
+      ]
+  in
+  let double_guarded = LL.guard_annotated_extents ~should_guard:(fun _ -> true) pre_guarded in
+  p
+    "pre-guarded licensed Workgroup_reduce stays recognized before and after \
+     guard_annotated_extents"
+    (Option.is_none (gpu_violation ~reassociable:honest pre_guarded)
+    && Option.is_none (gpu_violation ~reassociable:honest double_guarded)
+    && List.length (LL.lane_all_reduce_sites ~reassociable:honest double_guarded) = 1)

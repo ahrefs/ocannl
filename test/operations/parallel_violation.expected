@@ -22,3 +22,6 @@ duplicate Workgroup_reduce symbol: distinct licensed reassociable locals are adm
 read-only outer local in Workgroup loop is admitted: true
 inner Declare_local, Scan_loop carried and Local_scope in Workgroup loop are admitted: true
 unit-extent Workgroup loop writing an outer local is admitted: true
+outer local written only inside a dead nested loop is admitted: true
+live Workgroup loop writing an outer local inside a dead outer loop is admitted: true
+pre-guarded licensed Workgroup_reduce stays recognized before and after guard_annotated_extents: true

@@ -513,6 +513,39 @@ let () =
   in
   check_outer_hw ~name:"outer_local_wg" LL.Workgroup;
   check_outer_hw ~name:"outer_local_grid" LL.Grid;
+  (* gh-ocannl-1463: the default GPU annotator must not emit hardware axes for a loop that writes an
+     outer scope local (otherwise automatic scheduling would produce a schedule [validate_parallel]
+     refuses), while still annotating its inner-local twin. *)
+  let big_n = 1024 in
+  let big_node = node_factory ~first_id:27690 ~dims:[| big_n |] () in
+  let big_y = big_node "outer_local_big_y" in
+  let big_loc_tn = big_node ~dims:[| 1 |] "outer_local_big_s" in
+  materialize big_y;
+  virtualize big_loc_tn;
+  let build_big ~name ~outer =
+    let i = sym () in
+    let s = LL.get_scope big_loc_tn in
+    let raw = loop_n i big_n (set_at big_y (iter i) (tick i)) in
+    let scoped =
+      if outer then
+        seq (declare_local s)
+          (seq
+             (LL.Set_local (s, c 100.))
+             (loop_n i big_n
+                (seq (set_at big_y (iter i) (LL.Get_local s)) (LL.Set_local (s, tick i)))))
+      else
+        loop_n i big_n
+          (seq (declare_local s)
+             (seq (LL.Set_local (s, tick i)) (set_at big_y (iter i) (LL.Get_local s))))
+    in
+    optimize_scoped ~materialized:[ big_y ] ~name ~raw scoped
+  in
+  let big_outer = build_big ~name:"outer_local_big_outer" ~outer:true in
+  let big_inner = build_big ~name:"outer_local_big_inner" ~outer:false in
+  let big_inner_sched = Sched.default_gpu ~min_parallel:64 big_inner in
+  p_empty ~over:big_inner_sched "default_gpu leaves a loop writing an outer scope local unannotated"
+    (Sched.default_gpu ~min_parallel:64 big_outer);
+  p "default_gpu still annotates the inner-local twin" (not (List.is_empty big_inner_sched));
   (* gh-ocannl-2872: binder rows for [Scan_loop] carried pairs and [Local_scope]s let
      [Schedule.loop_verdict] decide local ownership from [affine_relations] alone, without
      re-walking the IR. Reuse [inner_serial] and [y] so these structural probes emit no extra [.ll]

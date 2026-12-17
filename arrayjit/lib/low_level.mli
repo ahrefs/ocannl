@@ -2730,6 +2730,11 @@ val local_binders_of_effects : Tnode.t Affine.statement_effect list -> local_bin
 val local_bound_in_loop : local_binders -> loop_index:Indexing.symbol -> scope_id -> bool
 (** Whether [id] has a declaration enclosed by [loop_index] in [binders]. *)
 
+val has_set_local : t -> bool
+(** Fast check whether [t] contains any [Set_local] statement (including inside [Local_scope]
+    bodies), used to gate {!affine_relations} extraction in {!parallel_violation} and
+    [Schedule.nest_hazards]. *)
+
 val affine_accesses : t -> Tnode.t Affine.access list
 (** The access half of {!affine_relations}. *)
 

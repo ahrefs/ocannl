@@ -587,15 +587,19 @@ let () =
             }) ->
          String.is_substring detail ~substring:"bound outside it"
      | _ -> false);
-   (* Valid ordinary [Workgroup_reduce] (non-collective, writing a shared tile across a barrier):
-      exercises the [`Ordinary] arm of [serialize_workgroup_barriers] without outer local writes. *)
+   (* Valid ordinary [Workgroup_reduce] (non-collective, accumulating per-lane into a zeroed shared
+      tile across barriers): if misclassified as a lane all-reduce (looping 0..n-1 in every lane),
+      each cell receives [n * x[w]] instead of [x[w]]. *)
    let tile_ord = make_shared ~dims:[| n |] "wr_ord_tile2" in
-   let w1b = L.sym () and w2b = L.sym () in
+   let w0b = L.sym () and w1b = L.sym () and w2b = L.sym () in
    let llc_ord =
      LL.unflat_lines
        [
+         L.loop_n ~axis:LL.Workgroup w0b n (L.set_at tile_ord (L.iter w0b) (L.c 0.));
+         LL.Workgroup_barrier;
          L.loop_n ~axis:LL.Workgroup_reduce w1b n
-           (L.set_at tile_ord (L.iter w1b) (L.get x [| L.iter w1b |]));
+           (L.set_at tile_ord (L.iter w1b)
+              (L.add (L.get tile_ord [| L.iter w1b |]) (L.get x [| L.iter w1b |])));
          LL.Workgroup_barrier;
          L.loop_n ~axis:LL.Workgroup w2b n
            (L.set_at out (L.iter w2b) (L.get tile_ord [| L.iter w2b |]));

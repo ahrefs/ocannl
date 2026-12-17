@@ -7673,6 +7673,24 @@ let nest_chain ~plc ~lanes ~preamble_reductions ~shared_locals ~select_chain ~ma
    argument): concurrent iterations of [syms] must not conflict on any written node. Raises [Bail]
    when the nest is not provably independent over them. *)
 let nest_hazards ~plc (n : nest_info) (syms : Indexing.symbol list) : unit =
+  (* gh-ocannl-1463: a loop whose live body writes a scope local declared outside it cannot be
+     parallelized without breaking loop-carried / escaping scalar state; bail before proposing
+     hardware annotations that [Low_level.validate_parallel] refuses. *)
+  (if Low_level.has_set_local n.n_loops then
+     let _, effects = Low_level.affine_relations n.n_loops in
+     let binders = Low_level.local_binders_of_effects effects in
+     if
+       List.exists effects ~f:(fun (e : _ Affine.statement_effect) ->
+           match e.Affine.e_kind with
+           | Affine.Local_write { local_tn; local_id } when Affine.loops_live e.Affine.e_loops ->
+               let id = { Low_level.tn = local_tn; scope_id = local_id } in
+               List.exists syms ~f:(fun sym ->
+                   Affine.Loop_chain.mem e.Affine.e_loops sym
+                   && not (Low_level.local_bound_in_loop binders ~loop_index:sym id))
+           | Affine.Local_write _ | Affine.Local_declare _ | Affine.Local_read _ | Affine.Scope_body
+           | Affine.Merge_read _ | Affine.Barrier | Affine.Staged | Affine.Mma ->
+               false)
+     then raise Bail);
   let env = Low_level.loop_ranges n.n_loops in
   let range = Affine.Loop_ranges.find env in
   let dup = Affine.Loop_ranges.mem env in
