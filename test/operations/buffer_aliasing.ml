@@ -107,6 +107,32 @@ let () =
      (match result with
      | [ LL.Set _; LL.Zero_out a1; LL.Workgroup_barrier; LL.Set _ ] -> Tn.equal a1 a
      | _ -> false));
+  (let i = Ll_test.sym () in
+   let loop_barrier = Ll_test.loop_n i 2 LL.Workgroup_barrier in
+   let result = sunk [ LL.Zero_out a; set c (LL.Constant 1.); loop_barrier; set a (get c) ] in
+   p "sink: barrier nested in a For_loop blocks sinking"
+     (match result with
+     | [ LL.Set _; LL.Zero_out a1; LL.For_loop _; LL.Set _ ] -> Tn.equal a1 a
+     | _ -> false));
+  (let if_barrier = Ll_test.if_ (get c) LL.Workgroup_barrier in
+   let result = sunk [ LL.Zero_out a; set c (LL.Constant 1.); if_barrier; set a (get c) ] in
+   p "sink: barrier nested in an If blocks sinking"
+     (match result with
+     | [ LL.Set _; LL.Zero_out a1; LL.If _; LL.Set _ ] -> Tn.equal a1 a
+     | _ -> false));
+  (let j = Ll_test.sym () in
+   let mma = Ll_test.tile_mma ~m:1 ~n:1 ~k:1 ~d:(b, idcs) ~a:(c, idcs) ~b:(c, idcs) LL.Noop in
+   let result_top = sunk [ LL.Zero_out a; set c (LL.Constant 1.); mma; set a (get c) ] in
+   p "sink: top-level Tile_mma blocks sinking"
+     (match result_top with
+     | [ LL.Set _; LL.Zero_out a1; LL.Tile_mma _; LL.Set _ ] -> Tn.equal a1 a
+     | _ -> false);
+   let loop_mma = Ll_test.loop_n j 2 mma in
+   let result_loop = sunk [ LL.Zero_out a; set c (LL.Constant 1.); loop_mma; set a (get c) ] in
+   p "sink: Tile_mma nested in a For_loop blocks sinking"
+     (match result_loop with
+     | [ LL.Set _; LL.Zero_out a1; LL.For_loop _; LL.Set _ ] -> Tn.equal a1 a
+     | _ -> false));
   let result = sunk [ LL.Zero_out a; set c (LL.Constant 1.); set b (get c) ] in
   p "sink: never-reaccessed zero stays in place"
     (match result with LL.Zero_out a1 :: _ -> Tn.equal a1 a | _ -> false)

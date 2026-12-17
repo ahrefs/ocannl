@@ -77,3 +77,7 @@ a lone statement's accesses have no statement head: true
 a lone statement's effects have no statement head: true
 every access of the sequenced routine has a statement head: true
 a_gated agrees with Access_fold's gated context, read for read: true
+top-level scan local reads (body and rotation) are ungated: true
+scan inside a Where-arm Local_scope marks its rotation Local_read as gated: true
+every Local_read in a Where-arm Local_scope scan is gated: true
+scan-in-arm Local_read e_gated agrees with Access_fold (scan_implicit = Visit), read for read: true

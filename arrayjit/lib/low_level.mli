@@ -2760,23 +2760,23 @@ val affine_relations : t -> Tnode.t Affine.access list * Tnode.t Affine.statemen
     site; [Tile_mma] is traversed through its scalar [fallback] — the statement's access footprint,
     as in [C_syntax.iter_local_accesses] — followed by an [Mma] effect row). Projection-discarded
     operands ({!Ops.Only_first} / {!Ops.Only_second}) contribute no accesses or effects. Scalar
-    gatedness ([a_gated] on tensor reads, [e_gated] on explicit [Get_local] / [Get_merge_buffer]
-    effects; a [Scan_loop]'s synthetic rotation [Local_read] always carries [e_gated = false]) is a
-    conservative, backend-independent syntactic flag following the {!Access_fold} convention (not
-    actual emission placement: a backend may blend a select, and {!Scope_order.plan} may emit a
-    select-arm scope unconditionally when its local is also read outside the arm). Condition
-    operands inherit enclosing gatedness without introducing it; the second operand of a binary gate
-    ({!Ops.Gated_second}) and the arms of a select ({!Ops.Cond_and_one_arm}) mark their reads gated.
-    Entering a [Local_scope] body resets gatedness to whether an enclosing select arm is active: a
-    body under a binary gate alone clears gatedness, whereas one under a select arm stays gated
-    (gh-ocannl-2145). Beside the accesses, from the same walk (gh-ocannl-1016), the
-    {!Affine.statement_effect} rows: everything the code does that no tensor-node access carries —
-    scope-local writes, reads and declarations (for [Declare_local], [Local_scope] and [Scan_loop]'s
-    carried [prev]/[next], each named by its node and scope id, so both hazard and binder queries
-    read the rows; gh-ocannl-2872), [Local_scope] bodies, barriers, opaque [Staged_compilation]
-    (whose accesses are not enumerated: callers needing exhaustiveness check for the [Staged] row),
-    [Tile_mma] as a construct, and merge-buffer reads. A "between two points, what else runs?"
-    question is a query over the pair — never a fresh walk over the raw code. *)
+    gatedness ([a_gated] on tensor reads, [e_gated] on [Local_read] — including a [Scan_loop]'s
+    synthetic rotation read — and [Merge_read] effects) is a conservative, backend-independent
+    syntactic flag following the {!Access_fold} convention (not actual emission placement: a backend
+    may blend a select, and {!Scope_order.plan} may emit a select-arm scope unconditionally when its
+    local is also read outside the arm). Condition operands inherit enclosing gatedness without
+    introducing it; the second operand of a binary gate ({!Ops.Gated_second}) and the arms of a
+    select ({!Ops.Cond_and_one_arm}) mark their reads gated. Entering a [Local_scope] body resets
+    gatedness to whether an enclosing select arm is active: a body under a binary gate alone clears
+    gatedness, whereas one under a select arm stays gated (gh-ocannl-2145). Beside the accesses,
+    from the same walk (gh-ocannl-1016), the {!Affine.statement_effect} rows: everything the code
+    does that no tensor-node access carries — scope-local writes, reads and declarations (for
+    [Declare_local], [Local_scope] and [Scan_loop]'s carried [prev]/[next], each named by its node
+    and scope id, so both hazard and binder queries read the rows; gh-ocannl-2872), [Local_scope]
+    bodies, barriers, opaque [Staged_compilation] (whose accesses are not enumerated: callers
+    needing exhaustiveness check for the [Staged] row), [Tile_mma] as a construct, and merge-buffer
+    reads. A "between two points, what else runs?" question is a query over the pair — never a fresh
+    walk over the raw code. *)
 
 type local_binders
 (** Per-local enclosing binder sets extracted from {!Affine.Local_declare} rows of
@@ -2843,12 +2843,13 @@ val sink_zero_outs : t -> t
     Reordering soundness: a [Zero_out] commutes with any top-level statement that does not access
     the zeroed node's buffer (using the same structural buffer-access walk as
     {!buffer_access_spans}). Sinking stops before any access of the node, any statement containing
-    [Staged_compilation] (opaque accesses), or a top-level [Workgroup_barrier] (workgroup-scoped
-    synchronization); multiple [Zero_out]s sunk to the same statement keep their original order. A
-    [Zero_out] with no later access of the node and no later barrier (e.g. an export initializing
-    the node for later routines) stays in place; if a barrier follows with no access, it sinks to
-    just before that barrier. Apply to whole-routine code BEFORE scheduling/fission, so segment cuts
-    and cross-nest merges see the sunk order. *)
+    [Staged_compilation] (opaque accesses), or any statement containing a [Workgroup_barrier] or
+    [Tile_mma] ({!contains_barrier}: workgroup-scoped synchronization or cooperative matrix
+    operations, top-level or nested in a loop, guard, scan or scope); multiple [Zero_out]s sunk to
+    the same statement keep their original order. A [Zero_out] with no later access of the node and
+    no later barrier (e.g. an export initializing the node for later routines) stays in place; if a
+    barrier follows with no access, it sinks to just before that barrier. Apply to whole-routine
+    code BEFORE scheduling/fission, so segment cuts and cross-nest merges see the sunk order. *)
 
 (** {2 Printing}
 

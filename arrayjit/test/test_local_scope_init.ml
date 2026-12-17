@@ -107,6 +107,44 @@ let () =
   in
   assert (LL.reads_scope_before_set id empty_loop_then_acc);
 
+  (* If-guarded write: write is NOT definite (guard may be false), so the local needs initialization
+     both alone and when followed by an accumulator read. *)
+  let if_guarded_write = B.if_ (LL.Constant 1.) (LL.Set_local (id, LL.Constant 1.)) in
+  assert (LL.reads_scope_before_set id if_guarded_write);
+  let if_write_then_acc =
+    LL.Seq
+      ( if_guarded_write,
+        LL.Set_local
+          (id, LL.Binop (Ops.Add, (LL.Get_local id, Ops.single), (LL.Constant 1., Ops.single))) )
+  in
+  assert (LL.reads_scope_before_set id if_write_then_acc);
+  (* An unconditional write after an If-guarded write dominates when neither guard nor body reads
+     the local. *)
+  let if_write_then_write = LL.Seq (if_guarded_write, LL.Set_local (id, LL.Constant 2.)) in
+  assert (not (LL.reads_scope_before_set id if_write_then_write));
+
+  (* Read in the If guard condition: must count as a read before any later write (both alone and
+     when followed by an unconditional write). *)
+  let if_read_in_guard = B.if_ (LL.Get_local id) LL.Noop in
+  assert (LL.reads_scope_before_set id if_read_in_guard);
+  let if_read_in_guard_then_write = LL.Seq (if_read_in_guard, LL.Set_local (id, LL.Constant 1.)) in
+  assert (LL.reads_scope_before_set id if_read_in_guard_then_write);
+  let if_read_in_guard_with_body_write =
+    LL.Seq
+      ( B.if_ (LL.Get_local id) (LL.Set_local (id, LL.Constant 1.)),
+        LL.Set_local (id, LL.Constant 2.) )
+  in
+  assert (LL.reads_scope_before_set id if_read_in_guard_with_body_write);
+  (* Read in the If body before a later unconditional write still counts as read-before-write. *)
+  let if_read_in_body_then_write =
+    LL.Seq
+      ( B.if_ (LL.Constant 1.)
+          (LL.Set_local
+             (id, LL.Binop (Ops.Add, (LL.Get_local id, Ops.single), (LL.Constant 1., Ops.single)))),
+        LL.Set_local (id, LL.Constant 2.) )
+  in
+  assert (LL.reads_scope_before_set id if_read_in_body_then_write);
+
   Stdio.printf "reads_scope_before_set: all unit assertions passed\n%!"
 
 (* ===== C codegen: inline Local_scope, write-before-read (no init) ===== *)
@@ -246,4 +284,38 @@ let () =
   let hoisted = LL.hoist_cross_statement_cse (LL.Seq (stmt1, stmt2)) in
   Stdio.printf "=== Hoisted Declare_local read-before-write (needs init): ===\n";
   pp hoisted;
+  Stdio.printf "\n%!"
+
+(* ===== C codegen: If-guarded write then accumulator (needs init) ===== *)
+
+let () =
+  let tn_src = make_tn ~id:16 ~label:"src_ifw" in
+  let tn_out = make_tn ~id:17 ~label:"out_ifw" in
+  let id : LL.scope_id = { tn = tn_src; scope_id = 70 } in
+  let body =
+    LL.Seq
+      ( B.if_ (LL.Get (tn_src, [| Idx.Fixed_idx 0 |])) (LL.Set_local (id, LL.Constant 1.)),
+        LL.Set_local
+          (id, LL.Binop (Ops.Add, (LL.Get_local id, Ops.single), (LL.Constant 2., Ops.single))) )
+  in
+  let local_scope = B.scope_of id body in
+  let llc = B.set ~debug:"if-write-then-acc" tn_out [| Idx.Fixed_idx 0 |] local_scope in
+  Stdio.printf "=== Local_scope If-guarded write then accumulator (needs init): ===\n";
+  pp llc;
+  Stdio.printf "\n%!"
+
+(* ===== C codegen: read in If guard then unconditional write (needs init) ===== *)
+
+let () =
+  let tn_src = make_tn ~id:18 ~label:"src_ifg" in
+  let tn_out = make_tn ~id:19 ~label:"out_ifg" in
+  let id : LL.scope_id = { tn = tn_src; scope_id = 80 } in
+  let body =
+    LL.Seq
+      (B.if_ (LL.Get_local id) LL.Noop, LL.Set_local (id, LL.Get (tn_src, [| Idx.Fixed_idx 0 |])))
+  in
+  let local_scope = B.scope_of id body in
+  let llc = B.set ~debug:"if-guard-read-then-write" tn_out [| Idx.Fixed_idx 0 |] local_scope in
+  Stdio.printf "=== Local_scope read in If guard then write (needs init): ===\n";
+  pp llc;
   Stdio.printf "\n%!"
