@@ -30,3 +30,21 @@ open row Concat Given_up stores no Total_elems on v2: true
 open row Concat Given_up leaves whole-row constraint pending: true
 open row Concat follow-up (a=1_rgb, b=2_rgb, v2=[2]) solves: true
 open row Concat follow-up (a=1_rgb, b=2_rgb, v2=[3]) is refused: true
+closed row unify_row discharging Total_elems emits zero Rows_constr: true
+closed row unify_row deferring Total_elems emits exactly one Rows_constr: true
+unconstrained Bounds_row closed unify_row emits zero Rows_constr: true
+unconstrained Bounds_row open unify_row emits zero Rows_constr: true
+Stage7 Row_eq (v, v2) leaves no constraints after Exact [2] transfer: true
+Stage7 Row_eq (v, v2) closes v2 to [2]: true
+Stage7 Row_eq (v, v2) resolves v to [2]: true
+Stage7 Row_eq (v, <v2>.[d]) leaves no constraints: true
+Stage7 Row_eq (v, <v2>.[d]) solves d = 2: true
+Stage7 Row_eq (v, <v2>.[d]) closes v2 to [3]: true
+Stage7 closed-row unify_row discharging Exact emits zero Rows_constr: true
+Stage7 open-row Given_up unify_row emits exactly one Rows_constr: true
+Stage7 product-tie transfer (v=v2, x=2, y=3) detects contradiction: true
+Stage1 delayed Concat divisor (Total_elems 6, v=<v2>.[d], d=a^b, a=2, b=2) is refused: true
+Stage7 keep_axis=true transfer leaves no constraints: true
+Stage7 keep_axis=true transfer closes v2 to [1]: true
+Stage3 retry-before-GLB transfer leaves no constraints: true
+Stage3 retry-before-GLB transfer closes v2 to [6]: true

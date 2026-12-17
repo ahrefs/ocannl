@@ -20,7 +20,13 @@ open Verdict.Claims
    store [Num_elems 2] with empty [divided_by] on [v2], not defer [d] into [divided_by]. 6. Open row
    [<v2>.[d; d]] with [Total_elems (Num_elems 6)] where flank unification solves [d := Concat [a;
    b]]: [reduce_row_constraint] must raise [Given_up] ([In_extras]) and store nothing on [v2]
-   (gh-ocannl-2127), rather than storing a stale [divided_by = [d]] on [v2]. *)
+   (gh-ocannl-2127), rather than storing a stale [divided_by = [d]] on [v2]. 7. Single-call
+   [Row.unify_row] emission count: closed-row discharge and unconstrained [Bounds_row] entries
+   (closed or open) emit zero [Rows_constr]s; deferred closed-row constraints and open-row
+   [Given_up] ([In_extras]) emit exactly one (no duplicate). 8. Late-stage ([Stage7]) open-row
+   [Exact] transfers preserve elimination. 9. Incremental open-row transfer regressions: unit-coeff
+   [Strided_var] product-tie contradiction, delayed [Concat] factor retry (gh-ocannl-2127),
+   [keep_axis] rank preference, and retry-before-inequality order against a [beg_dims]-only GLB. *)
 
 let origin : Row.constraint_origin list = []
 let dim_default d = Row.get_default_dim ~d ()
@@ -210,59 +216,290 @@ let () =
 
   (* 6. Open row: flank unification solves d := Concat [a; b] with Total_elems 6 on v.
      reduce_row_constraint must raise Given_up (In_extras) and store nothing on v2. *)
-  let v = Row.get_row_var ()
-  and v2 = Row.get_row_var ()
-  and d = Row.get_var ()
-  and a = Row.get_var ()
-  and b = Row.get_var () in
-  let pending, env =
+  (let v = Row.get_row_var ()
+   and v2 = Row.get_row_var ()
+   and d = Row.get_var ()
+   and a = Row.get_var ()
+   and b = Row.get_var () in
+   let pending, env =
+     Row.solve_inequalities ~stage:Stage1
+       [
+         Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin };
+         Row.Row_eq
+           {
+             r1 = open_row ~dims:[ Row.Concat [ Row.Var a; Row.Var b ] ] v;
+             r2 = open_row ~dims:[ Row.Var d; Row.Var d ] v2;
+             origin;
+           };
+       ]
+       Row.empty_env
+   in
+   let v2_unconstrained =
+     match Row.find_row_entry env v2 with
+     | None -> true
+     | Some (Bounds_row { constr = Unconstrained; _ }) -> true
+     | _ -> false
+   in
+   p "open row Concat Given_up stores no Total_elems on v2" v2_unconstrained;
+   p "open row Concat Given_up leaves whole-row constraint pending" (not (List.is_empty pending));
+   let ok_follow =
+     match
+       Row.solve_inequalities ~stage:Stage1
+         (pending
+         @ [
+             Row.Dim_eq { d1 = Row.Var a; d2 = dim_rgb 1; origin };
+             Row.Dim_eq { d1 = Row.Var b; d2 = dim_rgb 2; origin };
+             Row.Row_eq { r1 = open_row v2; r2 = closed_row ~dims:[ dim_default 2 ] (); origin };
+           ])
+         env
+     with
+     | [], _ -> true
+     | _ -> false
+   in
+   p "open row Concat follow-up (a=1_rgb, b=2_rgb, v2=[2]) solves" ok_follow;
+   let bad_follow =
+     match
+       Row.solve_inequalities ~stage:Stage1
+         (pending
+         @ [
+             Row.Dim_eq { d1 = Row.Var a; d2 = dim_rgb 1; origin };
+             Row.Dim_eq { d1 = Row.Var b; d2 = dim_rgb 2; origin };
+             Row.Row_eq { r1 = open_row v2; r2 = closed_row ~dims:[ dim_default 3 ] (); origin };
+           ])
+         env
+     with
+     | exception Row.Shape_error _ -> true
+     | _ -> false
+   in
+   p "open row Concat follow-up (a=1_rgb, b=2_rgb, v2=[3]) is refused" bad_follow);
+
+  (* 7. Single-call Row.unify_row does not emit a second Rows_constr after apply_row_constraint. *)
+  let count_rows_constrs cs =
+    List.count cs ~f:(function Row.Rows_constr _ -> true | _ -> false)
+  in
+  (* 7a. Closed row discharges stored Total_elems immediately -> 0 Rows_constr emitted. *)
+  (let v = Row.get_row_var () in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [ Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } ]
+       Row.empty_env
+   in
+   let pending, _ =
+     Row.unify_row ~stage:Stage1 origin
+       (open_row v, closed_row ~dims:[ dim_default 2; dim_default 3 ] ())
+       env
+   in
+   p "closed row unify_row discharging Total_elems emits zero Rows_constr"
+     (count_rows_constrs pending = 0));
+
+  (* 7b. Closed row defers stored Total_elems with unsolved divisor -> exactly 1 Rows_constr. *)
+  (let v = Row.get_row_var () and k = Row.get_var () and x = Row.get_var () in
+   let constr : Row.row_constraint =
+     Total_elems { numerator = Num_elems 6; divided_by = [ k ]; keep_axis = false }
+   in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [ Row.Rows_constr { r = One_row (open_row v); constr; origin } ]
+       Row.empty_env
+   in
+   let pending, _ =
+     Row.unify_row ~stage:Stage1 origin (open_row v, closed_row ~dims:[ Row.Var x ] ()) env
+   in
+   p "closed row unify_row deferring Total_elems emits exactly one Rows_constr"
+     (count_rows_constrs pending = 1));
+
+  (* 7c. Bounds_row with Unconstrained constraint (closed and open targets) -> 0 Rows_constr. *)
+  (let v = Row.get_row_var () and r_res = Row.get_row_var () in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [ Row.Row_ineq { res = open_row r_res; opnd = open_row v; origin } ]
+       Row.empty_env
+   in
+   let pending_closed, _ =
+     Row.unify_row ~stage:Stage1 origin (open_row v, closed_row ~dims:[ dim_default 3 ] ()) env
+   in
+   p "unconstrained Bounds_row closed unify_row emits zero Rows_constr"
+     (count_rows_constrs pending_closed = 0);
+   let v2 = Row.get_row_var () in
+   let pending_open, _ = Row.unify_row ~stage:Stage1 origin (open_row v, open_row v2) env in
+   p "unconstrained Bounds_row open unify_row emits zero Rows_constr"
+     (count_rows_constrs pending_open = 0));
+
+  (* 8. Stage7 incremental transfer to an open row preserves late-stage elimination. *)
+  (* 8a. Exact [2] stored on v at Stage1, then Row_eq (v, v2) alone at Stage7 closes v2 to [2]. *)
+  (let v = Row.get_row_var () and v2 = Row.get_row_var () in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [ Row.Rows_constr { r = One_row (open_row v); constr = Exact [ dim_default 2 ]; origin } ]
+       Row.empty_env
+   in
+   let leftover, env =
+     Row.solve_inequalities ~stage:Stage7
+       [ Row.Row_eq { r1 = open_row v; r2 = open_row v2; origin } ]
+       env
+   in
+   p "Stage7 Row_eq (v, v2) leaves no constraints after Exact [2] transfer"
+     (List.length leftover = 0);
+   p "Stage7 Row_eq (v, v2) closes v2 to [2]" (String.equal (row_dims_str env v2) "[2(default)]");
+   p "Stage7 Row_eq (v, v2) resolves v to [2]" (String.equal (row_dims_str env v) "[2(default)]"));
+
+  (* 8b. Exact [3; 2] stored on v at Stage1, then Row_eq (v, <v2>.[d]) at Stage7 closes both. *)
+  (let v = Row.get_row_var () and v2 = Row.get_row_var () and d = Row.get_var () in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [
+         Row.Rows_constr
+           { r = One_row (open_row v); constr = Exact [ dim_default 3; dim_default 2 ]; origin };
+       ]
+       Row.empty_env
+   in
+   let leftover, env =
+     Row.solve_inequalities ~stage:Stage7
+       [ Row.Row_eq { r1 = open_row v; r2 = open_row ~dims:[ Row.Var d ] v2; origin } ]
+       env
+   in
+   p "Stage7 Row_eq (v, <v2>.[d]) leaves no constraints" (List.length leftover = 0);
+   p "Stage7 Row_eq (v, <v2>.[d]) solves d = 2" (String.equal (dim_str env d) "2(default)");
+   p "Stage7 Row_eq (v, <v2>.[d]) closes v2 to [3]"
+     (String.equal (row_dims_str env v2) "[3(default)]"));
+
+  (* 8c. At Stage7, closed-row discharge still emits 0 Rows_constr and open-row Given_up emits 1. *)
+  (let v = Row.get_row_var () in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [ Row.Rows_constr { r = One_row (open_row v); constr = Exact [ dim_default 2 ]; origin } ]
+       Row.empty_env
+   in
+   let pending, _ =
+     Row.unify_row ~stage:Stage7 origin (open_row v, closed_row ~dims:[ dim_default 2 ] ()) env
+   in
+   p "Stage7 closed-row unify_row discharging Exact emits zero Rows_constr"
+     (count_rows_constrs pending = 0));
+
+  (let v = Row.get_row_var ()
+   and v2 = Row.get_row_var ()
+   and a = Row.get_var ()
+   and b = Row.get_var () in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [ Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } ]
+       Row.empty_env
+   in
+   let pending, _ =
+     Row.unify_row ~stage:Stage7 origin
+       (open_row v, open_row ~dims:[ Row.Concat [ Row.Var a; Row.Var b ] ] v2)
+       env
+   in
+   p "Stage7 open-row Given_up unify_row emits exactly one Rows_constr"
+     (count_rows_constrs pending = 1));
+
+  (* 9. Incremental open-row transfer regressions requiring whole-row retry and worklist position. *)
+  (* 9a. Product tie: unit-coeff Strided_var on both v and v2; Stage7 v = v2, x = 2, y = 3 refuses. *)
+  (let v = Row.get_row_var ()
+   and v2 = Row.get_row_var ()
+   and x = Row.get_var ()
+   and y = Row.get_var () in
+   let unit_tie var : Row.row_constraint =
+     Total_elems
+       {
+         numerator =
+           Strided_var
+             {
+               coeff = Utils.safe_value "test_unify_row_stored_constraint" 1;
+               var;
+               denom = 1;
+               round_up = false;
+             };
+         divided_by = [];
+         keep_axis = false;
+       }
+   in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [
+         Row.Rows_constr { r = One_row (open_row v); constr = unit_tie x; origin };
+         Row.Rows_constr { r = One_row (open_row v2); constr = unit_tie y; origin };
+       ]
+       Row.empty_env
+   in
+   let refused =
+     match
+       Row.solve_inequalities ~stage:Stage7
+         [
+           Row.Row_eq { r1 = open_row v; r2 = open_row v2; origin };
+           Row.Dim_eq { d1 = Row.Var x; d2 = dim_default 2; origin };
+           Row.Dim_eq { d1 = Row.Var y; d2 = dim_default 3; origin };
+         ]
+         env
+     with
+     | exception Row.Shape_error _ -> true
+     | _ -> false
+   in
+   p "Stage7 product-tie transfer (v=v2, x=2, y=3) detects contradiction" refused);
+
+  (* 9b. Composite-factor retry: Stage1 Total_elems 6 on v, v = <v2>.[d], d = Concat [a; b], a = 2,
+     b = 2 refuses 6 / 4. *)
+  (let v = Row.get_row_var ()
+   and v2 = Row.get_row_var ()
+   and d = Row.get_var ()
+   and a = Row.get_var ()
+   and b = Row.get_var () in
+   let refused =
+     match
+       Row.solve_inequalities ~stage:Stage1
+         [
+           Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin };
+           Row.Row_eq { r1 = open_row v; r2 = open_row ~dims:[ Row.Var d ] v2; origin };
+           Row.Dim_eq { d1 = Row.Var d; d2 = Row.Concat [ Row.Var a; Row.Var b ]; origin };
+           Row.Dim_eq { d1 = Row.Var a; d2 = dim_default 2; origin };
+           Row.Dim_eq { d1 = Row.Var b; d2 = dim_default 2; origin };
+         ]
+         Row.empty_env
+     with
+     | exception Row.Shape_error _ -> true
+     | _ -> false
+   in
+   p "Stage1 delayed Concat divisor (Total_elems 6, v=<v2>.[d], d=a^b, a=2, b=2) is refused" refused);
+
+  (* 9c. Rank preference: Total_elems 1 with keep_axis=true on v and false on v2; Stage7 v = v2
+     closes to [1]. *)
+  (let v = Row.get_row_var () and v2 = Row.get_row_var () in
+   let total_1 ~keep_axis : Row.row_constraint =
+     Total_elems { numerator = Num_elems 1; divided_by = []; keep_axis }
+   in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [
+         Row.Rows_constr { r = One_row (open_row v); constr = total_1 ~keep_axis:true; origin };
+         Row.Rows_constr { r = One_row (open_row v2); constr = total_1 ~keep_axis:false; origin };
+       ]
+       Row.empty_env
+   in
+   let leftover, env =
+     Row.solve_inequalities ~stage:Stage7
+       [ Row.Row_eq { r1 = open_row v; r2 = open_row v2; origin } ]
+       env
+   in
+   p "Stage7 keep_axis=true transfer leaves no constraints" (List.length leftover = 0);
+   p "Stage7 keep_axis=true transfer closes v2 to [1]"
+     (String.equal (row_dims_str env v2) "[1(default)]"));
+
+  (* 9d. Retry order: Total_elems 6 on v + Row_ineq (beg_dims=[6], dims=[], opnd=v); Stage3 v = v2
+     closes v2 to [6] before the forwarded GLB arrives. *)
+  let v = Row.get_row_var () and v2 = Row.get_row_var () in
+  let _, env =
     Row.solve_inequalities ~stage:Stage1
       [
         Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin };
-        Row.Row_eq
-          {
-            r1 = open_row ~dims:[ Row.Concat [ Row.Var a; Row.Var b ] ] v;
-            r2 = open_row ~dims:[ Row.Var d; Row.Var d ] v2;
-            origin;
-          };
+        Row.Row_ineq { res = closed_row ~beg_dims:[ dim_default 6 ] (); opnd = open_row v; origin };
       ]
       Row.empty_env
   in
-  let v2_unconstrained =
-    match Row.find_row_entry env v2 with
-    | None -> true
-    | Some (Bounds_row { constr = Unconstrained; _ }) -> true
-    | _ -> false
+  let leftover, env =
+    Row.solve_inequalities ~stage:Stage3
+      [ Row.Row_eq { r1 = open_row v; r2 = open_row v2; origin } ]
+      env
   in
-  p "open row Concat Given_up stores no Total_elems on v2" v2_unconstrained;
-  p "open row Concat Given_up leaves whole-row constraint pending" (not (List.is_empty pending));
-  let ok_follow =
-    match
-      Row.solve_inequalities ~stage:Stage1
-        (pending
-        @ [
-            Row.Dim_eq { d1 = Row.Var a; d2 = dim_rgb 1; origin };
-            Row.Dim_eq { d1 = Row.Var b; d2 = dim_rgb 2; origin };
-            Row.Row_eq { r1 = open_row v2; r2 = closed_row ~dims:[ dim_default 2 ] (); origin };
-          ])
-        env
-    with
-    | [], _ -> true
-    | _ -> false
-  in
-  p "open row Concat follow-up (a=1_rgb, b=2_rgb, v2=[2]) solves" ok_follow;
-  let bad_follow =
-    match
-      Row.solve_inequalities ~stage:Stage1
-        (pending
-        @ [
-            Row.Dim_eq { d1 = Row.Var a; d2 = dim_rgb 1; origin };
-            Row.Dim_eq { d1 = Row.Var b; d2 = dim_rgb 2; origin };
-            Row.Row_eq { r1 = open_row v2; r2 = closed_row ~dims:[ dim_default 3 ] (); origin };
-          ])
-        env
-    with
-    | exception Row.Shape_error _ -> true
-    | _ -> false
-  in
-  p "open row Concat follow-up (a=1_rgb, b=2_rgb, v2=[3]) is refused" bad_follow
+  p "Stage3 retry-before-GLB transfer leaves no constraints" (List.length leftover = 0);
+  p "Stage3 retry-before-GLB transfer closes v2 to [6]"
+    (String.equal (row_dims_str env v2) "[6(default)]")
