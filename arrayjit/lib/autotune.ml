@@ -6820,6 +6820,18 @@ let format_search_start_progress ~backend ~device (s : search_settings) =
     backend device s.search s.beam_width s.rounds (opt s.budget_s) (opt s.call_budget_s)
     (opt s.call_share_s)
 
+(* Whether a stored winner answers this call, for the base whose digest is [digest]. The numerics
+   and codegen checks are belt-and-braces: the key already carries both tags (gh-ocannl-568,
+   gh-ocannl-572), so a regime-mismatched entry normally lives in a different file and is never
+   looked up. They catch a hand-moved or hand-written entry, which is the shape of the misdirection
+   this guards against — a tf32-vs-default A/B whose cache directories got crossed. Driver-free, so
+   it lives above [Make]. *)
+let entry_replayable ~regime ~(cfg : search_settings) ~digest (entry : SC.entry) =
+  SC.entry_matches_regime regime ~digest entry
+  (* gh-ocannl-1409: a budget-cut crown answers only a call that has a budget too -- unless it is
+     pinned (gh-ocannl-2797): a pin is the crown, however its search was cut. *)
+  && (Option.is_some cfg.budget || cfg.pinning || not entry.SC.budget_cut)
+
 (* gh-ocannl-1061, gh-ocannl-1263, gh-ocannl-1314, gh-ocannl-1408, gh-ocannl-1604: per-call
    instrumentation and report sink for one [tune_in_stream_scope] invocation (which outlives the
    search in {!tune_deferred}'s shipping compile). Driver-free: parameterized by [backend_compiles]
@@ -8875,21 +8887,6 @@ module Make (D : Driver) = struct
     String.is_prefix stored ~prefix:base.search_shape_settings
     && String.equal stored (Lazy.force base.search_shape)
 
-  (* Whether a stored winner answers this call, for the base whose digest is [digest]. The numerics
-     and codegen checks are belt-and-braces: the key already carries both tags (gh-ocannl-568,
-     gh-ocannl-572), so a regime-mismatched entry normally lives in a different file and is never
-     looked up. They catch a hand-moved or hand-written entry, which is the shape of the
-     misdirection this guards against — a tf32-vs-default A/B whose cache directories got
-     crossed. *)
-  let entry_replayable_for ~regime ~(cfg : search_settings) ~digest (entry : SC.entry) =
-    SC.entry_matches_regime regime ~digest entry
-    (* gh-ocannl-1409: a budget-cut crown answers only a call that has a budget too -- unless it is
-       pinned (gh-ocannl-2797): a pin is the crown, however its search was cut. *)
-    && (Option.is_some cfg.budget || cfg.pinning || not entry.SC.budget_cut)
-
-  let entry_replayable ~cfg (base : base) ~digest entry =
-    entry_replayable_for ~regime:base.regime ~cfg ~digest entry
-
   let census (base : base) : report =
     {
       base.base_report with
@@ -9199,7 +9196,7 @@ module Make (D : Driver) = struct
     let stored ~digest canon =
       Option.exists
         (SC.lookup ~dir:cache_dir ~key:(key_of canon))
-        ~f:(entry_replayable_for ~regime ~cfg ~digest)
+        ~f:(entry_replayable ~regime ~cfg ~digest)
     in
     if
       String.is_empty cfg.cache_dir
@@ -9289,6 +9286,12 @@ module Make (D : Driver) = struct
        derives it. *)
     (* gh-ocannl-1697: the per-segment decisions every derivation of the search's seeded plans
        shares -- the plan's own, then each seeded split single's ({!seeded_resplit}). *)
+    (* Bind only the target fields read by the two lazies so neither retains [lowered] (and the
+       superseded bounded [lb_held] / [lb_pristine] after a bounds-blind rebase). *)
+    let capabilities = lowered.lb_capabilities
+    and limits = lowered.lb_limits
+    and accum_prec = lowered.lb_accum_prec
+    and search_shape_settings = lowered.lb_search_shape_settings in
     let seeded_memo_v = seeded_memo () in
     let seeded_plan_value =
       lazy
@@ -9296,8 +9299,8 @@ module Make (D : Driver) = struct
            (Option.bind base_pristine ~f:(fun opt ->
                 let t0 = Unix.gettimeofday () in
                 let plan =
-                  seeded_plan ~memo:seeded_memo_v ~capabilities:lowered.lb_capabilities ~facts
-                    ~limits:lowered.lb_limits ~accum_prec:lowered.lb_accum_prec ~static_indices opt
+                  seeded_plan ~memo:seeded_memo_v ~capabilities ~facts ~limits ~accum_prec
+                    ~static_indices opt
                 in
                 logf "seeded untuned plan derived in %.3f s: %s"
                   (Unix.gettimeofday () -. t0)
@@ -9307,9 +9310,9 @@ module Make (D : Driver) = struct
     let search_shape =
       lazy
         (match Lazy.force seeded_plan_value with
-        | None -> lowered.lb_search_shape_settings ^ "|seed=none"
+        | None -> search_shape_settings ^ "|seed=none"
         | Some plan ->
-            lowered.lb_search_shape_settings ^ "|seed=" ^ seeded_plan_digest plan
+            search_shape_settings ^ "|seed=" ^ seeded_plan_digest plan
             (* gh-ocannl-1138: the staffed search's start reads the plan's gate on the search's own
                segments, which the digest does not record. *)
             ^ Option.value_map plan.sp_start ~default:"" ~f:(fun start ->
@@ -9415,7 +9418,7 @@ module Make (D : Driver) = struct
     let shared_replay =
       lazy
         (Option.exists (Lazy.force replay_entry) ~f:(fun e ->
-             entry_replayable ~cfg base ~digest:base.base_digest e
+             entry_replayable ~regime:base.regime ~cfg ~digest:base.base_digest e
              && (has_shared e.SC.saved
                 || Option.exists e.SC.segments
                      ~f:(List.exists ~f:(fun seg -> has_shared seg.SC.seg_saved)))))
@@ -9689,7 +9692,7 @@ module Make (D : Driver) = struct
       bindings (base : base) : searched option =
     if base.use_cache && Option.is_none lineage_refusal then
       match Lazy.force replay_entry with
-      | Some entry when entry_replayable ~cfg base ~digest:base.base_digest entry ->
+      | Some entry when entry_replayable ~regime:base.regime ~cfg ~digest:base.base_digest entry ->
           replay_cache_entry ?name ~cfg ~inst ~facts ~routine_name ~static_indices
             ~on_relink_fallback ctx comp bindings base entry
       | Some entry when entry.SC.budget_cut && String.equal entry.SC.source_digest base.base_digest
@@ -12741,7 +12744,7 @@ module Make (D : Driver) = struct
                          shipped replay: a publication that raises releases it. *)
                       match
                         SC.publish ~dir:cache_dir ~key
-                          ~keep:(entry_replayable ~cfg base ~digest:base_digest)
+                          ~keep:(entry_replayable ~regime ~cfg ~digest:base_digest)
                           entry
                       with
                       | exception exn ->
