@@ -18,6 +18,13 @@ val strip_ocannl_env : string array -> string array
     [ocannl_cc_parallel_grid=none] under Git Bash), so a fresh child reads only its config file and
     the explicit overrides its probe supplies. *)
 
+val strip_env_vars : names:string list -> string array -> string array
+(** [env] with every binding whose variable name matches an entry in [names] (case-insensitively)
+    removed, keeping entries without ['='] unchanged. Native Windows resolves env names
+    case-insensitively while preserving the exported spelling (e.g. [ocannl_autotune_pin_dir=...]
+    under Git Bash), so stripping named overrides before spawning a child probe must ignore case.
+    Raises [Invalid_argument] if any entry in [names] is empty or contains ['=']. *)
+
 val run :
   ?exe:string ->
   ?cwd:string ->

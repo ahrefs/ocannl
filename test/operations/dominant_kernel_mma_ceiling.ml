@@ -342,17 +342,16 @@ let () =
       Stdlib.exit 1)
 
 let clean_peak_env () =
-  let peak_env_prefixes =
+  let peak_env_vars =
     [
-      "OCANNL_MODEL_PEAK_FLOPS=";
-      "OCANNL_MODEL_PEAK_MMA_F16=";
-      "OCANNL_MODEL_PEAK_MMA_BF16=";
-      "OCANNL_MODEL_PEAK_MMA_TF32=";
-      "OCANNL_MODEL_PEAK_MMA_FP8=";
+      "OCANNL_MODEL_PEAK_FLOPS";
+      "OCANNL_MODEL_PEAK_MMA_F16";
+      "OCANNL_MODEL_PEAK_MMA_BF16";
+      "OCANNL_MODEL_PEAK_MMA_TF32";
+      "OCANNL_MODEL_PEAK_MMA_FP8";
     ]
   in
-  Array.filter (Unix.environment ()) ~f:(fun binding ->
-      not (List.exists peak_env_prefixes ~f:(fun prefix -> String.is_prefix binding ~prefix)))
+  Fresh_process.strip_env_vars ~names:peak_env_vars (Unix.environment ())
 
 let unset_peak_flags =
   [

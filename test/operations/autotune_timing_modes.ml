@@ -2267,8 +2267,7 @@ let () =
     let dir = Stdlib.Filename.temp_dir "gh996_scope_child" "" in
     let env =
       Array.append
-        (Array.filter (Unix.environment ()) ~f:(fun binding ->
-             not (String.is_prefix binding ~prefix:(records_var ^ "="))))
+        (Fresh_process.strip_env_vars ~names:[ records_var ] (Unix.environment ()))
         [| records_var ^ "=" ^ dir |]
     in
     Exn.protect

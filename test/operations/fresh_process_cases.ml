@@ -67,6 +67,65 @@ let test () =
              "PATH=/usr/bin";
              "OCANNL_LOG_LEVEL";
            ]);
+      p
+        "strip_env_vars removes named bindings regardless of case while keeping unrelated and \
+         prefix-extended entries"
+        (let filtered =
+           Fresh_process.strip_env_vars
+             ~names:[ "OCANNL_AUTOTUNE_PIN_DIR"; "hip_path" ]
+             [|
+               "OCANNL_AUTOTUNE_PIN_DIR=/tmp/upper";
+               "ocannl_autotune_pin_dir=/tmp/lower";
+               "Ocannl_Autotune_Pin_Dir=/tmp/mixed";
+               "HIP_PATH=/opt/rocm";
+               "hip_path=";
+               "HIP_PATH_EXTRA=keep";
+               "MY_HIP_PATH=keep";
+               "VALUE_ONLY=HIP_PATH=/opt/rocm";
+               "OCANNL_BACKEND=cc";
+               "PATH=/usr/bin";
+               "=C:=C:\\work";
+               "OCANNL_AUTOTUNE_PIN_DIR";
+               "HIP_PATH";
+             |]
+           |> Array.to_list
+         in
+         List.equal String.equal filtered
+           [
+             "HIP_PATH_EXTRA=keep";
+             "MY_HIP_PATH=keep";
+             "VALUE_ONLY=HIP_PATH=/opt/rocm";
+             "OCANNL_BACKEND=cc";
+             "PATH=/usr/bin";
+             "=C:=C:\\work";
+             "OCANNL_AUTOTUNE_PIN_DIR";
+             "HIP_PATH";
+           ]);
+      p "strip_env_vars with an empty name list keeps every binding"
+        (let entries = [| "OCANNL_BACKEND=cc"; "PATH=/usr/bin"; "MALFORMED" |] in
+         Array.equal String.equal (Fresh_process.strip_env_vars ~names:[] entries) entries);
+      p_all "strip_env_vars rejects empty names and names containing '='"
+        [ ""; "OCANNL_AUTOTUNE_PIN_DIR="; "A=B" ] ~f:(fun bad ->
+          match
+            Fresh_process.strip_env_vars ~names:[ bad ] [| "OCANNL_AUTOTUNE_PIN_DIR=/tmp" |]
+          with
+          | _ -> false
+          | exception Invalid_argument _ -> true);
+      p "nested_dune_environment strips Dune action variables regardless of case"
+        (let filtered =
+           Fresh_process.nested_dune_environment
+             ~env:
+               [|
+                 "INSIDE_DUNE=1";
+                 "inside_dune=1";
+                 "Dune_Action_Trace_Dir=/tmp/trace";
+                 "INSIDE_DUNE_EXTRA=keep";
+                 "PATH=/usr/bin";
+               |]
+             ()
+           |> Array.to_list
+         in
+         List.equal String.equal filtered [ "INSIDE_DUNE_EXTRA=keep"; "PATH=/usr/bin" ]);
       let discarded, leaked =
         Stderr_capture.capture ~temp_dir:root ~echo:false (fun () ->
             run ~stderr:`Discard [ "--split" ])

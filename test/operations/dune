@@ -3301,6 +3301,7 @@
   bench_retime
   ocannl
   ll_test
+  fresh_process
   arrayjit.verdict
   arrayjit.context
   arrayjit.autotune))
@@ -8185,6 +8186,7 @@
   ll_test
   bench_harness
   bench_json
+  fresh_process
   arrayjit.verdict
   arrayjit.utils
   arrayjit.ir
@@ -16526,6 +16528,7 @@
   base
   ocannl
   stdio
+  fresh_process
   arrayjit.verdict
   test_utils
   arrayjit.utils

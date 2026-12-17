@@ -212,8 +212,7 @@ let child_lines ?(unset = []) ~env mode =
   let pid =
     Unix.create_process_env exe [| exe; "child"; mode |]
       (Array.append (Array.of_list env)
-         (Array.filter (Unix.environment ()) ~f:(fun binding ->
-              not (List.exists unset ~f:(fun name -> String.is_prefix binding ~prefix:(name ^ "="))))))
+         (Fresh_process.strip_env_vars ~names:unset (Unix.environment ())))
       Unix.stdin fd Unix.stderr
   in
   Unix.close fd;

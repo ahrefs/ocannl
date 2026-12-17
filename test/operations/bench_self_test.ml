@@ -126,10 +126,7 @@ let () =
   let out = open_capture out_path and err = open_capture err_path in
   let env =
     Array.append
-      (Array.filter (Unix.environment ()) ~f:(fun binding ->
-           not
-             (List.exists child_ambient ~f:(fun (var, _) ->
-                  String.is_prefix binding ~prefix:(var ^ "=")))))
+      (Fresh_process.strip_env_vars ~names:(List.map child_ambient ~f:fst) (Unix.environment ()))
       (Array.of_list (List.map child_ambient ~f:(fun (var, value) -> var ^ "=" ^ value)))
   in
   let pid =
