@@ -16,6 +16,7 @@ let rewrite (licence : LL.Fp_licence.t) (llc : LL.t) : LL.t =
       | Get_dynamic ({ dyn_value = v, vprec; _ } as gd) ->
           Get_dynamic { gd with dyn_value = (scalar (v, vprec), vprec) }
       | Local_scope ({ body; _ } as scope) -> Local_scope { scope with body = proc body }
+      | Round_read (r, t) -> Round_read (read r, t)
       | Binop (op, (a, pa), (b, pb)) -> Binop (op, (scalar (a, pa), pa), (scalar (b, pb), pb))
       | Ternop (op, (a, pa), (b, pb), (c, pc)) ->
           Ternop (op, (scalar (a, pa), pa), (scalar (b, pb), pb), (scalar (c, pc), pc))
@@ -27,6 +28,13 @@ let rewrite (licence : LL.Fp_licence.t) (llc : LL.t) : LL.t =
       match LL.fp_algebra_step licence (llsc, prec) with
       | Some rewritten -> scalar rewritten
       | None -> llsc
+  and read (r : LL.read) : LL.read =
+    match r with
+    | Read_constant _ | Read_constant_bits _ | Read_get _ | Read_local _ | Read_merge_buffer _ -> r
+    | Read_get_dynamic ({ dyn_value = v, vprec; _ } as gd) ->
+        Read_get_dynamic { gd with dyn_value = (scalar (v, vprec), vprec) }
+    | Read_local_scope ({ body; _ } as scope) -> Read_local_scope { scope with body = proc body }
+    | Read_round (inner, t) -> Read_round (read inner, t)
   and proc (llc : LL.t) : LL.t =
     match llc with
     | Noop | Zero_out _ | Declare_local _ | Comment _ | Staged_compilation _ | Workgroup_barrier ->

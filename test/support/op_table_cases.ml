@@ -8,6 +8,7 @@ module Tn = Ir.Tnode
 
 type arm =
   | Unary of Ops.unop
+  | Round_read
   | Binary of Ops.binop
   | Ternary of Ops.ternop
   | Vector of Ops.vec_unop
@@ -37,6 +38,7 @@ type arm =
 
 let rec arm_name = function
   | Unary op -> "unop " ^ Sexp.to_string (Ops.sexp_of_unop op)
+  | Round_read -> "unop Round_prec"
   | Binary op -> "binop " ^ Sexp.to_string (Ops.sexp_of_binop op)
   | Ternary op -> "ternop " ^ Sexp.to_string (Ops.sexp_of_ternop op)
   | Vector op -> "vec_unop " ^ Sexp.to_string (Ops.sexp_of_vec_unop op)
@@ -53,8 +55,8 @@ let rec arm_name = function
 
 let is_vector_arm = function
   | Lanes _ | Lanes_uniform _ | Reduce _ | Reduce_fma -> true
-  | Unary _ | Binary _ | Ternary _ | Vector _ | Convert_from _ | Inlined _ | Inlined_real _
-  | Under_mod _ ->
+  | Unary _ | Round_read | Binary _ | Ternary _ | Vector _ | Convert_from _ | Inlined _
+  | Inlined_real _ | Under_mod _ ->
       false
 
 (* A value select: an operator that yields one of its operands, the other evaluated only
@@ -72,7 +74,9 @@ let rec is_select = function
       | Ops.Gated_second -> true
       | Ops.Both_operands | Ops.Only_first | Ops.Only_second -> false)
   | Inlined arm | Inlined_real arm | Under_mod (_, arm) -> is_select arm
-  | Unary _ | Vector _ | Convert_from _ | Lanes _ | Lanes_uniform _ | Reduce _ | Reduce_fma -> false
+  | Unary _ | Round_read | Vector _ | Convert_from _ | Lanes _ | Lanes_uniform _ | Reduce _
+  | Reduce_fma ->
+      false
 
 type verdict =
   | Compiled
@@ -144,7 +148,10 @@ let arms_at ~precs store =
     @ conversions
   else
     let arithmetic =
-      List.map Ops.all_of_unop ~f:(fun op -> Unary op)
+      List.concat_map Ops.all_of_unop ~f:(fun op ->
+          match op with
+          | Ops.Uint4x32_to_prec_uniform1 -> [ Round_read; Unary op ]
+          | _ -> [ Unary op ])
       @ List.filter_map Ops.all_of_binop ~f:(fun op ->
           if is_projection op || is_threefry op then None else Some (Binary op))
       @ List.map Ops.all_of_ternop ~f:(fun op -> Ternary op)
@@ -153,7 +160,7 @@ let arms_at ~precs store =
       | Unary op -> Ops.is_homogeneous_prec_unop op
       | Binary op -> Ops.is_homogeneous_prec_binop op
       | Ternary op -> Ops.is_homogeneous_prec_ternop op
-      | Vector _ | Convert_from _ | Inlined _ | Inlined_real _ | Under_mod _ | Lanes _
+      | Round_read | Vector _ | Convert_from _ | Inlined _ | Inlined_real _ | Under_mod _ | Lanes _
       | Lanes_uniform _ | Reduce _ | Reduce_fma ->
           false
     in
@@ -284,7 +291,7 @@ let rec statement o k arm : LL.t =
       | Ternary op -> consume (LL.Ternop (op, read o.a s, read o.b s, read o.c s))
       | _ -> statement o k arm)
   | Unary op when Ops.is_homogeneous_prec_unop op -> store (LL.Unop (op, read o.a s))
-  | Unary Ops.Round_prec -> store (LL.Unop (Ops.Round_prec, read o.a s))
+  | Round_read -> store (LL.Round_read (LL.Read_get (o.a, at0), s))
   | Unary op -> store (LL.Unop (op, read o.block Ops.uint4x32))
   | Binary op when Ops.is_homogeneous_prec_binop op -> store (LL.Binop (op, read o.a s, read o.b s))
   | Binary op -> store (LL.Binop (op, read o.block Ops.uint4x32, read o.lane Ops.int32))
@@ -304,6 +311,7 @@ let rec c_reference_refuses ~store ~compute arm =
   let raises f = match f () with _ -> false | exception Invalid_argument _ -> true in
   match arm with
   | Unary op -> raises (fun () -> Ops.unop_c_syntax compute op)
+  | Round_read -> false
   | Binary op -> raises (fun () -> Ops.binop_c_syntax compute op)
   | Ternary Ops.FMA -> not (Ops.is_float compute)
   | Ternary op -> raises (fun () -> Ops.ternop_c_syntax compute op)

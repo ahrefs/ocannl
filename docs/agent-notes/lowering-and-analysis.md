@@ -988,7 +988,7 @@ files.
   backend oracle's `comp_prec`, in both `derived_plan` and the renderer's consistency comparison
   (gh-ocannl-2241). Projections compare only the kept operand at the enclosing evaluation precision,
   selected by `Ops.binop_conditionality`, matching `Access_fold`'s discarded-operand policy.
-  `Round_prec` retains its exact target; float constants retain their sign bits, and gate operand
+  `Round_read` retains its exact target; float constants retain their sign bits, and gate operand
   precision and `unconverted` remain part of the key. `where_arm_scopes` compiles mixed spellings
   beside identical-spelling twins and compares fresh main logic; changing a kept operand or a
   rendered precision must still change both text and keys. These hand-built cases are premises

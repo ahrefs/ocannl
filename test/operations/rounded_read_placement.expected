@@ -105,3 +105,23 @@ rrp_selection_inexact_integer_sibling (undecided): the result equals the materia
 rrp_selection_inexact_integer_sibling (declared virtual): the node is inlined, not materialized: true
 rrp_selection_inexact_integer_sibling (declared virtual): the result equals the materialized twin bitwise: true
 rrp_selection_exact_integer_sibling: the virtual node holds the selected value as the backend computes it: true
+rrp_nested_round: direct f32->bf16 would differ in every cell: true
+rrp_nested_round: nested Round_read survives optimization: true
+rrp_nested_round: materialized two-step twin matches host arithmetic bitwise: true
+rrp_nested_round: nested Round_read matches materialized two-step twin bitwise: true
+rrp_one_hot_selected: materialized lookup+u twin matches host arithmetic bitwise: true
+rrp_one_hot_selected: the materialized twin equals the host's arithmetic bitwise: true
+rrp_one_hot_selected (undecided): the node is inlined, not materialized: true
+rrp_one_hot_selected (undecided): the result equals the materialized twin bitwise: true
+rrp_one_hot_selected (declared virtual): the node is inlined, not materialized: true
+rrp_one_hot_selected (declared virtual): the result equals the materialized twin bitwise: true
+rrp_one_hot_selected: vocabulary loop is rewritten to a guarded Get_dynamic: true
+rrp_one_hot_bounds: proved bounds discharge the guard into a bare Get_dynamic: true
+rrp_one_hot_bounds: unproved bounds keep the Where guard around Get_dynamic: true
+rrp_one_hot_bounds: proved and unproved bounds agree bitwise: true
+rrp_one_hot_bounds: both match the backend's accumulator precision bitwise: true
+rrp_one_hot_signed_zero: materialized reduction turns -0.0 into +0.0 (by bits): true
+rrp_one_hot_signed_zero: bounded virtual matches materialized reduction by bits: true
+rrp_one_hot_signed_zero: unbounded virtual matches materialized reduction by bits: true
+rrp_one_hot_sibling_reader: bounded one-hot under Read_local_scope rewrites to Get_dynamic: true
+rrp_one_hot_sibling_reader: Read_local_scope keeps its binder for sibling Get_local: true

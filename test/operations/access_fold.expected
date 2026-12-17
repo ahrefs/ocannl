@@ -139,3 +139,10 @@ Access_fold.fold_scalar with the default branches visits every node of a deep ri
 read_charge_of_proc reaches the final read of a deep right-associated Seq: true
 non-tail fold-plus-exception overflows the same bounded stack (negative control): true
 a List.fold branches reduction overflows the same bounded stack (negative control): true
+Access_fold descends into a Read_local_scope body under Round_read: true
+Access_fold local_scopes=Skip skips a Read_local_scope body under Round_read: true
+Access_fold visits dynamic index before gather read inside a nested Round_read: true
+Access_fold local_scopes=Emitted enters a top-level Read_local_scope under Round_read once: true
+map_scalar_indices rewrites orig_indices inside Read_local_scope under Round_read: true
+map_scalar_indices rewrites indices inside a nested Read_round / Read_get_dynamic: true
+map_read_children visits Read_local_scope body, Read_get_dynamic index, and Read_round child: true

@@ -120,6 +120,7 @@ let census ?label (llc : LL.t) : int * int * int =
         scan a;
         scan b
     | LL.Unop (_, (a, _)) -> scan a
+    | LL.Round_read (r, _) -> scan (LL.scalar_of_read r)
     | LL.Local_scope { body; _ } -> go body
     | LL.Get (tn, _) -> if tagged tn then Int.incr labeled
     | LL.Get_dynamic { tn; dyn_value = v, _; _ } ->

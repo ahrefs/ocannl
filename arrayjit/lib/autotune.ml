@@ -4580,6 +4580,7 @@ let stmt_scope_bodies (stmt : LL.t) : (LL.t * LL.scope_mint) list =
     | LL.Ternop (_, (a, _), (b, _), (c, _)) -> scalar a @ scalar b @ scalar c
     | LL.Binop (_, (a, _), (b, _)) -> scalar a @ scalar b
     | LL.Unop (_, (a, _)) -> scalar a
+    | LL.Round_read (r, _) -> scalar (LL.scalar_of_read r)
     | LL.Get_local _ | LL.Get _ | LL.Get_merge_buffer _ | LL.Constant _ | LL.Constant_bits _
     | LL.Embed_index _ ->
         []

@@ -1143,6 +1143,7 @@ and scalar_axis_kinds (llsc : LL.scalar_t) : LL.axis_type list =
       scalar_axis_kinds a @ scalar_axis_kinds b @ scalar_axis_kinds c
   | LL.Binop (_, (a, _), (b, _)) -> scalar_axis_kinds a @ scalar_axis_kinds b
   | LL.Unop (_, (a, _)) -> scalar_axis_kinds a
+  | LL.Round_read (r, _) -> scalar_axis_kinds (LL.scalar_of_read r)
   | _ -> []
 
 (* {1 The member table}

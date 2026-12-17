@@ -128,7 +128,56 @@ let () =
   p "1D node read with 2D subscripts declines unfolding cleanly"
     (match LN.unfold rt ~stop:[] ~before read_vec_2d with
     | Some { bindings = []; expr; defs = [] } -> LL.equal_scalar_t expr read_vec_2d
-    | _ -> false)
+    | _ -> false);
+  (* 1f (gh-ocannl-2871): a blocked [Round_read] inside a definition aborts the whole unfold instead
+     of falling back to an untouched [Get] with leaked [defs]/[bindings], and stays linear on a
+     shared diamond. *)
+  let a = mk "lnur_rr_a"
+  and b = mk "lnur_rr_b"
+  and shared_c = mk "lnur_rr_c"
+  and x_meta = mk "lnur_rr_x"
+  and x_shared = mk "lnur_rr_x_shared" in
+  let rr_b = LL.Round_read (LL.Read_get (b, [||]), Ops.half) in
+  let llc_meta =
+    LL.unflat_lines
+      [
+        set a [||] (c 1.);
+        set b [||] (c 2.);
+        set shared_c [||] (add (get raw_s [||]) (get raw_s [||]));
+        set x_meta [||] (add (get a [||]) rr_b);
+        set x_shared [||] (add (add (get shared_c [||]) (get shared_c [||])) rr_b);
+      ]
+  in
+  let rt_meta = LN.routine_of llc_meta in
+  let before_meta = Array.length rt_meta.stmts in
+  p "blocked Round_read inside a definition aborts unfold without leaking defs"
+    (Option.is_none (LN.unfold rt_meta ~stop:[] ~before:before_meta (get x_meta [||])));
+  p "blocked Round_read after a shared compound operand aborts unfold without leaking bindings"
+    (Option.is_none (LN.unfold rt_meta ~stop:[] ~before:before_meta (get x_shared [||])));
+  p "Round_read over a stop node still unfolds surrounding definitions cleanly"
+    (match LN.unfold rt_meta ~stop:[ b ] ~before:before_meta (get x_meta [||]) with
+    | Some { bindings = []; expr; defs } ->
+        LL.equal_scalar_t expr (add (c 1.) rr_b) && List.equal Int.equal defs [ 0; 3 ]
+    | _ -> false);
+  (* Diamond of depth 30: [x_0 = 1], [x_i = (x_{i-1} + x_{i-1}) + round16(b)] with [b = 2].
+     Re-entering failed branches would take O(2^30) steps; aborting on first block is O(30). *)
+  let depth = 30 in
+  let b_diam = mk "lnur_diam_b" in
+  let xs = Array.init (depth + 1) ~f:(fun k -> mk ("lnur_diam_x" ^ Int.to_string k)) in
+  let diam_stmts =
+    set b_diam [||] (c 2.)
+    :: set xs.(0) [||] (c 1.)
+    :: List.init depth ~f:(fun k ->
+        let prev = get xs.(k) [||] in
+        set
+          xs.(k + 1)
+          [||]
+          (add (add prev prev) (LL.Round_read (LL.Read_get (b_diam, [||]), Ops.half))))
+  in
+  let rt_diam = LN.routine_of (LL.unflat_lines diam_stmts) in
+  p "blocked Round_read on a depth-30 shared diamond aborts cleanly in linear time"
+    (Option.is_none
+       (LN.unfold rt_diam ~stop:[] ~before:(Array.length rt_diam.stmts) (get xs.(depth) [||])))
 
 (* The two scalar projection spellings address the same cell. Its buffer rank determines which
    spelling downstream IR consumers see. *)

@@ -75,7 +75,7 @@ let inspect_ir ~vocab (opt : LL.optimized) : ir_counts =
       | _ -> ())
     ~on_scalar:(function
       | LL.Get_dynamic _ -> Int.incr gathers
-      | LL.Unop (Ops.Round_prec, (LL.Get_dynamic _, _)) -> Int.incr rounded_gathers
+      | LL.Round_read (LL.Read_get_dynamic _, _) -> Int.incr rounded_gathers
       | LL.Unop (Ops.Trunc, _) -> Int.incr truncs
       | _ -> ());
   {

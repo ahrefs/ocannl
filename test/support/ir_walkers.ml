@@ -52,6 +52,7 @@ type scalar_ctor =
   | C_get
   | C_get_dynamic
   | C_get_merge_buffer
+  | C_round_read
   | C_ternop
   | C_binop
   | C_unop
@@ -66,6 +67,7 @@ let ctor_of_scalar : LL.scalar_t -> scalar_ctor = function
   | LL.Get _ -> C_get
   | LL.Get_dynamic _ -> C_get_dynamic
   | LL.Get_merge_buffer _ -> C_get_merge_buffer
+  | LL.Round_read _ -> C_round_read
   | LL.Ternop _ -> C_ternop
   | LL.Binop _ -> C_binop
   | LL.Unop _ -> C_unop

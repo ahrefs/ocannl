@@ -1604,6 +1604,7 @@ template <typename T, typename A> %s A %s(A x) {
       | Local_scope _ -> "a scope"
       | Get_local _ -> "a scope read"
       | Get_merge_buffer _ -> "a merge-buffer read"
+      | Round_read _ -> "unop Round_prec"
       | Get _ -> "a read"
       | Get_dynamic _ -> "a dynamic read"
       | Constant _ -> "a constant"
@@ -2841,7 +2842,7 @@ type scope_census = {
          iteration. *)
   narrowing : Low_level.Scope_id.t Hash_set.t;
       (* gh-ocannl-1866: scopes every [Set_local] of which is a {!Low_level.narrowing_read} at the
-         node's storage precision: what [simplify_llc] did not turn into a {!Ops.Round_prec}
+         node's storage precision: what [simplify_llc] did not turn into a {!Low_level.Round_read}
          (gh-ocannl-1975), a dynamic, merge-buffer or local read among them. They take their node's
          storage precision, like [rng] and [carried], so a virtual cast rounds where the local is
          assigned, as the materialized node's store does; a scope that also updates itself is an
@@ -4022,8 +4023,8 @@ let iter_local_accesses ~access ~on_stmt (root : Low_level.t) : unit =
     | Get_dynamic { tn; _ } -> access ~write:false ~kind:`Whole tn [||]
     (* Exhaustive on scalar buffer reads so a new read form cannot slip past
        [parallel_grid_safe]. *)
-    | Get_local _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ | Unop _
-    | Binop _ | Ternop _ ->
+    | Get_local _ | Get_merge_buffer _ | Round_read _ | Constant _ | Constant_bits _ | Embed_index _
+    | Unop _ | Binop _ | Ternop _ ->
         ());
     Low_level.fold_scalar_children ~stmt:go ~scalar:go_sc ~init:() llsc
   and descend llc = Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc in
@@ -4790,13 +4791,6 @@ module C_syntax (Raw : C_syntax_config) = struct
             in
             let expr = binop_expr ~serial_loop_kernel prec op ~v1 ~v2 e1 e2 in
             (defs, expr))
-    (* gh-ocannl-1975: at exactly [t], never [comp_prec t], which on a wide-compute backend rounds
-       nothing and takes an f64 source through f32 first (gh-ocannl-1956); then into the slot. *)
-    | Unop (Ops.Round_prec, (v, t)) ->
-        let ps = Low_level.operand_eval_precisions ~eval:prec (Ops.Unop Ops.Round_prec) [| t |] in
-        let defs, expr_v = operand ps.(0) v in
-        let pre, post = B.convert_precision ~from:t ~to_:prec in
-        (defs, group (string pre ^^ expr_v ^^ string post))
     | Unop (op, (v, v_prec)) ->
         let ps =
           Low_level.operand_eval_precisions ~eval:prec (Ops.Unop op) [| comp_prec v_prec |]
@@ -4804,8 +4798,8 @@ module C_syntax (Raw : C_syntax_config) = struct
         let defs, expr_v = operand ps.(0) v in
         let expr = group (B.unop_syntax prec op expr_v) in
         (defs, expr)
-    | Local_scope _ | Get_local _ | Get_merge_buffer _ | Get _ | Get_dynamic _ | Constant _
-    | Constant_bits _ | Embed_index _ ->
+    | Local_scope _ | Get_local _ | Get_merge_buffer _ | Get _ | Get_dynamic _ | Round_read _
+    | Constant _ | Constant_bits _ | Embed_index _ ->
         invalid_arg "C_syntax.pp_scalar_op: not an operator node"
 
   (* gh-ocannl-1785: the float precision a float-valued subexpression at an integer compute
@@ -4918,8 +4912,8 @@ module C_syntax (Raw : C_syntax_config) = struct
             (List.concat [ d1; d2; d3 ], ternop_expr ~blend:false f op ~v1 ~v2 ~v3 e1 e2 e3)
         | (Real_valued | Follows_operands | Truth | Integer_only | Projection | Integer_table), _ ->
             table ())
-    | Local_scope _ | Get_local _ | Get_merge_buffer _ | Get _ | Get_dynamic _ | Constant _
-    | Constant_bits _ | Embed_index _ ->
+    | Local_scope _ | Get_local _ | Get_merge_buffer _ | Get _ | Get_dynamic _ | Round_read _
+    | Constant _ | Constant_bits _ | Embed_index _ ->
         invalid_arg "C_syntax.pp_scalar_op: not an operator node"
 
   (* The operator arms of [pp_scalar], shared with the packed path's per-lane renderer
@@ -4998,8 +4992,8 @@ module C_syntax (Raw : C_syntax_config) = struct
      precision (gh-ocannl-1956), so at the root of a store of that precision it collapses into the
      materialized copy it is. Anywhere wider, a wide-compute backend's narrow operators included, it
      stays: that rounding is the cast (gh-ocannl-1866), though a plain load's never gets here, being
-     a {!Ops.Round_prec} by now (gh-ocannl-1975). An integer scope stays too: [compute_prec] is the
-     identity there, so render time knows nothing [Low_level.integer_scope_exact] did not.
+     a {!Low_level.Round_read} by now (gh-ocannl-1975). An integer scope stays too: [compute_prec]
+     is the identity there, so render time knows nothing [Low_level.integer_scope_exact] did not.
 
      This is a pass, not an arm of [pp_scalar], because everything that pattern-matches a statement
      has to read the same tree: [scalar_mentions], [no_written_reads], [store_precs],
@@ -5052,7 +5046,7 @@ module C_syntax (Raw : C_syntax_config) = struct
           let a = arg a in
           Ternop (Ops.Where, cond, a, arg b)
       | Unop _ | Binop _ | Ternop _ | Get _ | Get_local _ | Get_dynamic _ | Get_merge_buffer _
-      | Constant _ | Constant_bits _ | Embed_index _ ->
+      | Round_read _ | Constant _ | Constant_bits _ | Embed_index _ ->
           sc
     (* A value at the root of a [Set]: collapsing it can change [store_precs]'s answer, so it is
        judged at the answer for what would take its place. [x16 = Scope f32 { read f64 }] rounds
@@ -7083,7 +7077,7 @@ module C_syntax (Raw : C_syntax_config) = struct
         no_written_reads ~written idx
     | Local_scope _ | Get_local _ -> raise Vectorization_declined
     | Constant _ | Constant_bits _ | Embed_index _ -> ()
-    | (Unop _ | Binop _ | Ternop _) as other ->
+    | (Round_read _ | Unop _ | Binop _ | Ternop _) as other ->
         Low_level.fold_scalar_children
           ~stmt:(fun () _ -> ())
           ~scalar:(fun () sc -> no_written_reads ~written sc)
@@ -7337,9 +7331,9 @@ module C_syntax (Raw : C_syntax_config) = struct
       name
     in
     let rec vec_expr (llsc : Low_level.scalar_t) (p : Ops.prec) : PPrint.document =
-      let rounds = match llsc with Unop (Ops.Round_prec, _) -> true | _ -> false in
+      let rounds = match llsc with Round_read _ -> true | _ -> false in
       if not ((scalar_mentions loop) llsc) then (uniform_scalar ctx ~scalar) ~written prec llsc
-        (* A rounding's annotation in its slot says what it rounded to, not where it computes. *)
+        (* A rounding's target says what it rounded to, not where it computes. *)
       else if (not rounds) && not (Ops.equal_prec (comp_prec p) prec) then
         raise Vectorization_declined
       else
@@ -7350,7 +7344,7 @@ module C_syntax (Raw : C_syntax_config) = struct
             if not (Ops.equal_prec (comp_prec (Lazy.force tn.Tn.storage_prec)) prec) then
               raise Vectorization_declined;
             string (vload tn idcs)
-        | Unop (Ops.Round_prec, (Low_level.Get (tn, idcs), t)) ->
+        | Round_read (Read_get (tn, idcs), t) ->
             (* gh-ocannl-1975: through [t]'s own storage bridge, so the lanes round as the scalar
                remainder does. A source computing at another width stays serial: narrowing it
                through this vector's precision would be two steps (gh-ocannl-1956). *)
@@ -7529,8 +7523,8 @@ module C_syntax (Raw : C_syntax_config) = struct
                 ~capture_reads:(capture_expr_reads ctx) ~operand:lane_operand prec llsc
             in
             doc
-        | Local_scope _ | Get_local _ | Get_merge_buffer _ | Get_dynamic _ | Embed_index _
-        | Constant _ | Constant_bits _ ->
+        | Local_scope _ | Get_local _ | Get_merge_buffer _ | Get_dynamic _ | Round_read _
+        | Embed_index _ | Constant _ | Constant_bits _ ->
             (* [Embed_index] of the loop would need the lane's own index, not the pack's. *)
             raise Vectorization_declined
     and lane_operand p llsc =
@@ -7788,6 +7782,8 @@ module C_syntax (Raw : C_syntax_config) = struct
             else
               match llsc with
               | Low_level.Get (tn, idcs) -> Low_level.Get (tn, Array.map idcs ~f:(shift_idx ~by))
+              | Round_read (Read_get (tn, idcs), t) ->
+                  Round_read (Read_get (tn, Array.map idcs ~f:(shift_idx ~by)), t)
               | Binop (op, (a, pa), (b, pb)) -> Binop (op, (shift ~by a, pa), (shift ~by b, pb))
               | Ternop (op, (a, pa), (b, pb), (c, pc)) ->
                   Ternop (op, (shift ~by a, pa), (shift ~by b, pb), (shift ~by c, pc))
@@ -9344,6 +9340,12 @@ module C_syntax (Raw : C_syntax_config) = struct
         let idx_doc = if affine_needs_parens idx then parens idx_doc else idx_doc in
         let expr = string prefix ^^ idx_doc ^^ string postfix in
         ([], expr)
+    (* gh-ocannl-1975: at exactly [t], never [comp_prec t], which on a wide-compute backend rounds
+       nothing and takes an f64 source through f32 first (gh-ocannl-1956); then into the slot. *)
+    | Round_read (r, t) ->
+        let defs, expr_v = (pp_scalar ctx) t (Low_level.scalar_of_read r) in
+        let pre, post = B.convert_precision ~from:t ~to_:prec in
+        (defs, group (string pre ^^ expr_v ^^ string post))
     | Ternop _ | Binop _ | Unop _ ->
         pp_scalar_op ~serial_loop_kernel:ctx.serial_loop_kernel
           ~capture_reads:(capture_expr_reads ctx) ~operand:(pp_scalar ctx) prec vcomp
@@ -9509,9 +9511,8 @@ module C_syntax (Raw : C_syntax_config) = struct
             let v1_doc, idcs1 = (debug_float ctx) ?guard ps.(0) v1 in
             let v2_doc, idcs2 = (debug_float ctx) ?guard ps.(1) v2 in
             (B.binop_syntax prec op v1_doc v2_doc, idcs1 @ idcs2))
-    | Unop (Ops.Round_prec, (v, t)) ->
-        let ps = Low_level.operand_eval_precisions ~eval:prec (Ops.Unop Ops.Round_prec) [| t |] in
-        let v_doc, idcs = (debug_float ctx) ?guard ps.(0) v in
+    | Round_read (r, t) ->
+        let v_doc, idcs = (debug_float ctx) ?guard t (Low_level.scalar_of_read r) in
         let pre, post = B.convert_precision ~from:t ~to_:prec in
         (PPrint.(string pre ^^ v_doc ^^ string post), idcs)
     | Unop (op, (v, v_prec)) ->

@@ -135,7 +135,7 @@ let () =
       let dst = closed_node ~prec:Ops.single "dst_arm3" in
       set_at dst (fixed 0) (scope tn (get src [| fixed 0 |])))
     ~matches_collapsed:(function
-      | LL.Set { llsc = LL.Unop (Ops.Round_prec, (LL.Get _, p)); _ } -> Ops.equal_prec p Ops.half
+      | LL.Set { llsc = LL.Round_read (LL.Read_get _, p); _ } -> Ops.equal_prec p Ops.half
       | _ -> false);
 
   (* 4. simplify_llc round_proc Set_local arm (within = Some dest). *)

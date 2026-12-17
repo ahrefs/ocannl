@@ -296,7 +296,7 @@ type optop =
           [hoisted] (the host-side pack converts) and with the in-kernel copy nest; the edge-guard
           zero fill is at the tile's precision either way.
 
-          A staged read under an {!Ops.Round_prec} (a virtual cast of a wider source,
+          A staged read under a {!Low_level.Round_read} (a virtual cast of a wider source,
           gh-ocannl-1975) stages what it reads: the load nest rounds, once per cell, and the
           consumers read a plain [Get] of the tile, the one form [Tensorize] takes, since a
           [Tile_mma]'s operands are a node and indices. The tile holds the rounded value, so

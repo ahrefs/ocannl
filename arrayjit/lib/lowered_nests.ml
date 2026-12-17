@@ -75,14 +75,34 @@ let pointwise (n : nest) = not (LL.scalar_mentions_tn ~merge_buffer:true n.tn n.
 (* [s] with every index rewritten by [idx], every read [get] answers replaced, and every local read
    [local] answers replaced, and whether any read was replaced. Only plain arithmetic moves: a
    scope, a dynamic, a merge-buffer or an unhandled local read declines. *)
-let rec map_scalar ?(local = fun _ -> None) ~(idx : Idx.axis_index -> Idx.axis_index option)
+let rec map_scalar_impl ?(local = fun _ -> None) ?has_get
+    ~(idx : Idx.axis_index -> Idx.axis_index option)
     ~(get : Tn.t -> Idx.axis_index array -> LL.scalar_t option) (s : LL.scalar_t) :
     (LL.scalar_t * bool) option =
   let idcs a = Array.to_list a |> List.map ~f:idx |> Option.all |> Option.map ~f:Array.of_list in
   (* An argument whose subtree was substituted takes the substitute's precision. *)
   let arg (s, prec) =
-    let* s', changed = map_scalar ~local ~idx ~get s in
+    let* s', changed = map_scalar_impl ~local ?has_get ~idx ~get s in
     Some ((s', if changed then LL.scalar_precision s' else prec), changed)
+  in
+  let rec map_read (r : LL.read) : LL.read option =
+    match r with
+    | LL.Read_get (tn, i) ->
+        (* Decline substituting a definition under a rounding (gh-ocannl-2871): replacing a read
+           with another node's load drops the intermediate storage rounding; keep index remapping so
+           [Prefix_scan.find_gate] still maps already-rounded payloads. When [has_get] is supplied
+           (by [unfold]), check eligibility without triggering recursive/effectful expansion. *)
+        let blocked = match has_get with Some f -> f tn i | None -> Option.is_some (get tn i) in
+        if blocked then None
+        else
+          let* i = idcs i in
+          Some (LL.Read_get (tn, i))
+    | LL.Read_local id -> ( match local id with Some _ -> None | None -> None)
+    | LL.Read_constant _ | LL.Read_constant_bits _ -> Some r
+    | LL.Read_round (inner, t) ->
+        let* inner = map_read inner in
+        Some (LL.Read_round (inner, t))
+    | LL.Read_local_scope _ | LL.Read_get_dynamic _ | LL.Read_merge_buffer _ -> None
   in
   match s with
   | LL.Get (tn, i) -> (
@@ -92,6 +112,9 @@ let rec map_scalar ?(local = fun _ -> None) ~(idx : Idx.axis_index -> Idx.axis_i
           let* i = idcs i in
           Some (LL.Get (tn, i), false))
   | LL.Get_local id -> ( match local id with Some s' -> Some (s', true) | None -> None)
+  | LL.Round_read (r, t) ->
+      let* r = map_read r in
+      Some (LL.Round_read (r, t), false)
   | LL.Embed_index i ->
       let* i = idx i in
       Some (LL.Embed_index i, false)
@@ -109,6 +132,8 @@ let rec map_scalar ?(local = fun _ -> None) ~(idx : Idx.axis_index -> Idx.axis_i
       let* c, cc = arg c in
       Some (LL.Ternop (op, a, b, c), ca || cb || cc)
   | LL.Local_scope _ | LL.Get_dynamic _ | LL.Get_merge_buffer _ -> None
+
+let map_scalar ?local ~idx ~get s = map_scalar_impl ?local ~idx ~get s
 
 (* The rewrite's view of a routine: its top-level statements, their nests, and the census -- who
    writes what, what each statement reads, and which statements hold code the census cannot see --
@@ -259,7 +284,7 @@ let unfold r ~stop ~before (s : LL.scalar_t) : unfolded option =
         count ~before b;
         count ~before c
     | LL.Embed_index _ | LL.Constant _ | LL.Constant_bits _ | LL.Local_scope _ | LL.Get_local _
-    | LL.Get_dynamic _ | LL.Get_merge_buffer _ ->
+    | LL.Get_dynamic _ | LL.Get_merge_buffer _ | LL.Round_read _ ->
         ()
   in
   count ~before s;
@@ -267,6 +292,7 @@ let unfold r ~stop ~before (s : LL.scalar_t) : unfolded option =
   let bindings = ref [] in
   let next_slot = ref 0 in
   let defs = ref [] in
+  let exception Unfold_blocked in
   let rec go ~before (s : LL.scalar_t) : LL.scalar_t option =
     let get tn idcs =
       if List.mem stop tn ~equal:Tn.equal then None
@@ -292,7 +318,11 @@ let unfold r ~stop ~before (s : LL.scalar_t) : unfolded option =
                           (not (is_leaf_scalar n.llsc))
                           && Hashtbl.find refcount key |> Option.value ~default:0 > 1
                         in
-                        let* rhs = go ~before:pos body in
+                        let rhs =
+                          match go ~before:pos body with
+                          | Some rhs -> rhs
+                          | None -> raise Unfold_blocked
+                        in
                         defs := pos :: !defs;
                         if shared then (
                           let scope_id = !next_slot in
@@ -305,11 +335,28 @@ let unfold r ~stop ~before (s : LL.scalar_t) : unfolded option =
             | _ -> None)
         | _ -> None
     in
-    let* s, _ = map_scalar ~local:(fun id -> Some (LL.Get_local id)) ~idx:Option.some ~get s in
+    let would_unfold tn idcs =
+      (not (List.mem stop tn ~equal:Tn.equal))
+      &&
+      match writers r tn with
+      | [ pos ] when pos < before -> (
+          match (r.stmts.(pos), r.nests.(pos)) with
+          | LL.Zero_out _, _ -> true
+          | _, Some ({ llsc = LL.Constant _; _ } as n) when covers_whole n -> true
+          | _, Some n when pointwise n && covers_whole n -> Option.is_some (instantiate_nest n idcs)
+          | _ -> false)
+      | _ -> false
+    in
+    let* s, _ =
+      map_scalar_impl
+        ~local:(fun id -> Some (LL.Get_local id))
+        ~has_get:would_unfold ~idx:Option.some ~get s
+    in
     Some s
   in
-  let* expr = go ~before s in
-  Some { bindings = List.rev !bindings; expr; defs = List.rev !defs }
+  match go ~before s with
+  | Some expr -> Some { bindings = List.rev !bindings; expr; defs = List.rev !defs }
+  | None | (exception Unfold_blocked) -> None
 
 (* {2 Index arithmetic} *)
 

@@ -259,7 +259,25 @@ let part2 () =
   p_none "structural mma is complete" log ~f:(String.equal "incomplete");
   let text, log = render ~mma:CR.Opaque_mma mma in
   p "opaque mma renders a placeholder and reports incomplete"
-    (String.equal text "mma;" && List.mem log "incomplete" ~equal:String.equal)
+    (String.equal text "mma;" && List.mem log "incomplete" ~equal:String.equal);
+  (* gh-ocannl-2871: [Round_read] retains the legacy [Round_prec(...)] wire token so canonical cache
+     digests stay compatible, and nested roundings distinguish every intermediate target. *)
+  let rr_single = Ll_test.set d origin (LL.Round_read (LL.Read_get (a, origin), Ops.half)) in
+  let rr_nested =
+    Ll_test.set d origin
+      (LL.Round_read (LL.Read_round (LL.Read_get (a, origin), Ops.half), Ops.bfloat16))
+  in
+  let rr_direct = Ll_test.set d origin (LL.Round_read (LL.Read_get (a, origin), Ops.bfloat16)) in
+  let rr_single_text, _ = render rr_single in
+  let rr_nested_text, _ = render rr_nested in
+  let rr_direct_text, _ = render rr_direct in
+  p "Round_read preserves the canonical Round_prec wire encoding"
+    (String.equal rr_single_text "set <cr_d>[#0,]:=Round_prec(get <cr_a>[#0,]@Half_prec);");
+  p "nested Round_read preserves the nested Round_prec wire encoding"
+    (String.equal rr_nested_text
+       "set <cr_d>[#0,]:=Round_prec(Round_prec(get <cr_a>[#0,]@Half_prec)@Bfloat16_prec);");
+  p "nested Round_read renders differently from a direct rounding to the outer target"
+    (not (String.equal rr_nested_text rr_direct_text))
 
 let () =
   part1 ();

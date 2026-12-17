@@ -54,9 +54,7 @@ let scan_steps llc = Ll_test.count_stmt llc ~f:(function LL.Set_local _ -> true 
 let rounded_steps ~prec llc =
   Ll_test.count_stmt llc ~f:(function
     | LL.Set_local
-        ( _,
-          LL.Binop (_, (LL.Get_local _, _), (LL.Unop (Ir.Ops.Round_prec, (LL.Get (src, _), t)), _))
-        ) ->
+        (_, LL.Binop (_, (LL.Get_local _, _), (LL.Round_read (LL.Read_get (src, _), t), _))) ->
         Ir.Ops.equal_prec t prec && Ir.Ops.equal_prec (Lazy.force src.Tn.storage_prec) Ir.Ops.single
     | _ -> false)
 

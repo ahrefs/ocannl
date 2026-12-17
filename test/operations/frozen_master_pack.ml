@@ -305,5 +305,5 @@ let () =
   in
   digest read;
   p "an unrounded constant digest leaves host data lazy" (Int.equal !forced 0);
-  digest (LL.Unop (Ir.Ops.Round_prec, (read, Ir.Ops.half)));
+  digest (LL.Round_read (LL.Read_get (tn, [| Ll_test.fixed 0 |]), Ir.Ops.half));
   p "a half-rounded constant digest checks host data" (Int.equal !forced 1)

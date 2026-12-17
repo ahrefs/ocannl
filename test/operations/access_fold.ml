@@ -1035,6 +1035,7 @@ let () =
     | C_embed_index -> embed i
     | C_get_merge_buffer -> LL.Get_merge_buffer (w2, [| iter i; iter j |])
     | C_unop -> LL.Unop (Ops.Neg, (rd n_a, single))
+    | C_round_read -> LL.Round_read (LL.Read_get (w2, [| iter i; iter j |]), Ops.half)
   in
   let multi_child_stmts =
     List.map ~f:stmt_sample
@@ -1054,16 +1055,20 @@ let () =
       log := v :: !log;
       x
     in
-    (log, (fun s -> note (V_stmt s) s), (fun s -> note (V_scalar s) s), fun ix -> note (V_idx ix) ix)
+    ( log,
+      (fun s -> note (V_stmt s) s),
+      (fun s -> note (V_scalar s) s),
+      (fun r -> note (V_scalar (LL.scalar_of_read r)) r),
+      fun ix -> note (V_idx ix) ix )
   in
   let map_visits_stmt c =
-    let log, stmt, scalar, idx = record () in
+    let log, stmt, scalar, _, idx = record () in
     ignore (LL.map_stmt_children ~stmt ~scalar ~idx c : LL.t);
     List.rev !log
   in
   let map_visits_scalar sc =
-    let log, stmt, scalar, idx = record () in
-    ignore (LL.map_scalar_children ~stmt ~scalar ~idx sc : LL.scalar_t);
+    let log, stmt, scalar, read, idx = record () in
+    ignore (LL.map_scalar_children ~stmt ~scalar ~read ~idx sc : LL.scalar_t);
     List.rev !log
   in
   let fold_hooks =
@@ -1110,18 +1115,18 @@ let () =
      too. *)
   let stmt_visits visits = List.filter visits ~f:(function V_stmt _ -> true | _ -> false) in
   let bodies_visits c =
-    let log, stmt, _, _ = record () in
+    let log, stmt, _, _, _ = record () in
     ignore (LL.map_stmt_bodies ~stmt c : LL.t);
     List.rev !log
   in
   let unindexed_visits_stmt c =
-    let log, stmt, scalar, _ = record () in
+    let log, stmt, scalar, _, _ = record () in
     ignore (LL.map_stmt_children ~stmt ~scalar c : LL.t);
     List.rev !log
   in
   let unindexed_visits_scalar sc =
-    let log, stmt, scalar, _ = record () in
-    ignore (LL.map_scalar_children ~stmt ~scalar sc : LL.scalar_t);
+    let log, stmt, scalar, read, _ = record () in
+    ignore (LL.map_scalar_children ~stmt ~scalar ~read sc : LL.scalar_t);
     List.rev !log
   in
   p_all "map_stmt_bodies visits exactly the sub-statements map_stmt_children maps, in its order"
@@ -1171,7 +1176,7 @@ let () =
          List.is_empty (unindexed_visits_scalar (scalar_sample ctor))))
     ~f:(fun ctor ->
       let sc = scalar_sample ctor in
-      phys_equal (LL.map_scalar_children ~stmt:Fn.id ~scalar:Fn.id sc) sc);
+      phys_equal (LL.map_scalar_children ~stmt:Fn.id ~scalar:Fn.id ~read:Fn.id sc) sc);
   (* Row D2: [exists_stmt_children] / [exists_scalar_children] visit the same children in the same
      order as the folds when returning [false], and stop at the first [true] child. *)
   let exists_visits_stmt ?(stop_at = -1) c =
@@ -1348,4 +1353,102 @@ let () =
   p "non-tail fold-plus-exception overflows the same bounded stack (negative control)"
     non_tail_overflowed;
   p "a List.fold branches reduction overflows the same bounded stack (negative control)"
-    fold_branches_overflowed
+    fold_branches_overflowed;
+  (* gh-ocannl-2871: [Round_read] and [read] descent through [map_read_children],
+     [map_scalar_indices], and [Access_fold]. *)
+  let rr_scope =
+    LL.Round_read
+      ( LL.Read_local_scope
+          {
+            id = sc_id;
+            body = LL.Set_local (sc_id, rd n_b);
+            orig_indices = [| iter i |];
+            mint = LL.Inlined_computation;
+          },
+        Ops.half )
+  in
+  let rr_nested_dyn =
+    LL.Round_read
+      ( LL.Read_round
+          ( LL.Read_get_dynamic
+              { tn = w2; idcs = [| iter i; iter j |]; dyn_axis = 0; dyn_value = (rd n_a, single) },
+            Ops.half ),
+        Ops.bfloat16 )
+  in
+  p "Access_fold descends into a Read_local_scope body under Round_read"
+    (same_nodes (reads policy (put rr_scope)) [ n_b ]);
+  p "Access_fold local_scopes=Skip skips a Read_local_scope body under Round_read"
+    (same_nodes (reads { policy with local_scopes = Skip } (put rr_scope)) []);
+  p "Access_fold visits dynamic index before gather read inside a nested Round_read"
+    (same_nodes (reads policy (put rr_nested_dyn)) [ n_a; w2 ]);
+  let emitted_bodies = ref 0 in
+  let emitted_hooks =
+    {
+      (F.hooks ()) with
+      after_scalar =
+        (fun _ () sc ->
+          match sc with LL.Get (tn, _) when Tn.equal tn n_b -> Int.incr emitted_bodies | _ -> ());
+    }
+  in
+  let rr_emission : F.emission = { order = (fun _ _ -> [ (sc_id.scope_id, F.Unconditional) ]) } in
+  F.fold
+    ~policy:{ policy with local_scopes = Emitted rr_emission }
+    ~hooks:emitted_hooks ~init:() (put rr_scope);
+  p "Access_fold local_scopes=Emitted enters a top-level Read_local_scope under Round_read once"
+    (!emitted_bodies = 1);
+  let renamed_scope =
+    LL.map_scalar_indices
+      ~fidx:(fun ix -> match ix with Idx.Iterator s when Idx.equal_symbol s i -> iter k | _ -> ix)
+      rr_scope
+  in
+  let renamed_nested =
+    LL.map_scalar_indices
+      ~fidx:(fun ix -> match ix with Idx.Iterator s when Idx.equal_symbol s i -> iter k | _ -> ix)
+      rr_nested_dyn
+  in
+  p "map_scalar_indices rewrites orig_indices inside Read_local_scope under Round_read"
+    (match renamed_scope with
+    | LL.Round_read (LL.Read_local_scope { orig_indices = [| Idx.Iterator s |]; _ }, _) ->
+        Idx.equal_symbol s k
+    | _ -> false);
+  p "map_scalar_indices rewrites indices inside a nested Read_round / Read_get_dynamic"
+    (match renamed_nested with
+    | LL.Round_read (LL.Read_round (LL.Read_get_dynamic { idcs = [| Idx.Iterator s; _ |]; _ }, _), _)
+      ->
+        Idx.equal_symbol s k
+    | _ -> false);
+  let read_stmt_count = ref 0 in
+  let read_dyn_count = ref 0 in
+  let read_nested_count = ref 0 in
+  ignore
+    (LL.map_read_children
+       ~stmt:(fun s ->
+         Int.incr read_stmt_count;
+         s)
+       ~scalar:Fn.id ~read:Fn.id
+       (LL.Read_local_scope
+          {
+            id = sc_id;
+            body = LL.Set_local (sc_id, rd n_b);
+            orig_indices = [| iter i |];
+            mint = LL.Inlined_computation;
+          })
+      : LL.read);
+  ignore
+    (LL.map_read_children ~stmt:Fn.id
+       ~scalar:(fun s ->
+         Int.incr read_dyn_count;
+         s)
+       ~read:Fn.id
+       (LL.Read_get_dynamic
+          { tn = w2; idcs = [| iter i; iter j |]; dyn_axis = 0; dyn_value = (rd n_a, single) })
+      : LL.read);
+  ignore
+    (LL.map_read_children ~stmt:Fn.id ~scalar:Fn.id
+       ~read:(fun r ->
+         Int.incr read_nested_count;
+         r)
+       (LL.Read_round (LL.Read_get (w2, [| iter i; iter j |]), Ops.half))
+      : LL.read);
+  p "map_read_children visits Read_local_scope body, Read_get_dynamic index, and Read_round child"
+    (!read_stmt_count = 1 && !read_dyn_count = 1 && !read_nested_count = 1)

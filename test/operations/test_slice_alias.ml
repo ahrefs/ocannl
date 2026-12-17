@@ -81,6 +81,7 @@ let count_writes_to (llc : Ir.Low_level.t) (id : int) : int =
         go_scalar a;
         go_scalar b
     | Unop (_, (a, _)) -> go_scalar a
+    | Round_read (r, _) -> go_scalar (scalar_of_read r)
   in
   go_t llc;
   !n

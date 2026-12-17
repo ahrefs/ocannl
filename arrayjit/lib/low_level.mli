@@ -284,12 +284,41 @@ and scalar_t =
               {!rewrite_one_hot_reductions}; never escapes low-level / backend codegen. *)
     }
   | Get_merge_buffer of Tnode.t * Indexing.axis_index array
+  | Round_read of read * Ops.prec
+      (** [Round_read (r, t)]: the stored value [r] rounded to precision [t], in one step from where
+          [r] stands, whatever precision the slot reading it computes at (gh-ocannl-1975,
+          gh-ocannl-2871). Its operand is a closed {!read} so no rewriting pass can put arithmetic,
+          a projection, or an [Embed_index] under a rounding. *)
   | Ternop of Ops.ternop * scalar_arg * scalar_arg * scalar_arg
   | Binop of Ops.binop * scalar_arg * scalar_arg
   | Unop of Ops.unop * scalar_arg
   | Constant of float
   | Constant_bits of int64  (** Direct bit representation, primarily for uint4x32 *)
   | Embed_index of Indexing.axis_index
+[@@deriving sexp_of, equal, compare]
+
+(** Stored-value operand of {!Round_read}: a tensor or dynamic load, a merge-buffer load, a local's
+    read, a [Local_scope] (whose local holds its value at its node's precision), a literal, or
+    another rounding (nested so multi-step narrowing preserves intermediate precisions in order). *)
+and read =
+  | Read_local_scope of {
+      id : scope_id;
+      body : t;
+      orig_indices : Indexing.axis_index array;
+      mint : scope_mint;
+    }
+  | Read_local of scope_id
+  | Read_get of Tnode.t * Indexing.axis_index array
+  | Read_get_dynamic of {
+      tn : Tnode.t;
+      idcs : Indexing.axis_index array;
+      dyn_axis : int;
+      dyn_value : scalar_arg;
+    }
+  | Read_merge_buffer of Tnode.t * Indexing.axis_index array
+  | Read_constant of float
+  | Read_constant_bits of int64
+  | Read_round of read * Ops.prec
 [@@deriving sexp_of, equal, compare]
 
 and scalar_arg = scalar_t * Ops.prec [@@deriving sexp_of, equal, compare]
@@ -485,15 +514,46 @@ val map_stmt_bodies : stmt:(t -> t) -> t -> t
     left to right, and copies every scalar operand, carried initializer and index. A statement with
     no sub-statement is returned as it is. For walks that never enter scalar positions. *)
 
+val scalar_of_read : read -> scalar_t
+(** Total one-layer projection of a {!read} to its {!scalar_t} counterpart. *)
+
+val read_of_scalar : scalar_t -> read option
+(** Partial inverse of {!scalar_of_read}: [Some r] when the scalar is a stored-value form
+    representable as a {!read}, [None] for arithmetic or [Embed_index]. *)
+
+val map_read_children :
+  stmt:(t -> t) ->
+  scalar:(scalar_t -> scalar_t) ->
+  read:(read -> read) ->
+  ?idx:(Indexing.axis_index -> Indexing.axis_index) ->
+  read ->
+  read
+(** One-layer structural child map over {!read}, matching {!map_scalar_children}'s left-to-right
+    order: [Read_get_dynamic]'s indices before [dyn_value], [Read_local_scope]'s [body] before
+    [orig_indices], and [Read_round]'s inner read via [read]. Without [idx], leaves with no mapped
+    child are returned physically. *)
+
+val descend_read :
+  stmt:(t -> t) ->
+  scalar:(scalar_t -> scalar_t) ->
+  ?idx:(Indexing.axis_index -> Indexing.axis_index) ->
+  read ->
+  read
+(** Recursive child descent over {!read} for passes that only rewrite indices, statements, or nested
+    scalars (dynamic indices) without transforming {!read} constructors themselves. *)
+
 val map_scalar_children :
   stmt:(t -> t) ->
   scalar:(scalar_t -> scalar_t) ->
+  read:(read -> read) ->
   ?idx:(Indexing.axis_index -> Indexing.axis_index) ->
   scalar_t ->
   scalar_t
 (** The scalar half of {!map_stmt_children}, with the same left-to-right contract: operands in
     order, a [Get_dynamic]'s indices before its [dyn_value], a [Local_scope]'s body before its
-    [orig_indices]. With [idx], an [Embed_index]'s index is mapped too. *)
+    [orig_indices], and a [Round_read]'s operand via [read] (which corresponds to the
+    [scalar (scalar_of_read r)] visit in {!fold_scalar_children} and {!exists_scalar_children}).
+    With [idx], an [Embed_index]'s index is mapped too. *)
 
 val fold_stmt_children :
   stmt:('a -> t -> 'a) ->
@@ -741,9 +801,9 @@ val scalar_precision : scalar_t -> Ops.prec
 val operand_eval_precisions : eval:Ops.prec -> Ops.op -> Ops.prec array -> Ops.prec array
 (** Evaluation precisions of the direct operands, in operand order. [eval] is the enclosing slot's
     precision, not the operator's annotation. Homogeneous operands inherit it; heterogeneous
-    operands keep their annotations, except [Where]'s value arms, which inherit [eval]. [Round_prec]
-    keeps its operand's exact annotated precision. Backend compute widening belongs to the renderer.
-    Raises [Invalid_argument] if the array has the wrong arity. *)
+    operands keep their annotations, except [Where]'s value arms, which inherit [eval]. Backend
+    compute widening belongs to the renderer. Raises [Invalid_argument] if the array has the wrong
+    arity. *)
 
 val neutral_scalar : Ops.prec -> Ops.binop -> scalar_t
 (** {!Ops.neutral_elem_at} as a scalar, a [Constant] or a [Constant_bits]. *)
@@ -887,7 +947,7 @@ val float_valued : scalar_t -> bool
     every value is a float. *)
 
 val rounded_read_prec : t -> Tnode.t -> Ops.prec option
-(** The precision the code rounds some read of the node to ({!Ops.Round_prec}), if it does:
+(** The precision the code rounds some read of the node to ([Round_read]), if it does:
     (gh-ocannl-1975). What a schedule has to know about an operand a recognizer sees through. *)
 
 val mentions_rng_conversion : scalar_t -> bool
@@ -923,12 +983,12 @@ val narrowing_read : scope_prec:Ops.prec -> scalar_t -> bool
     float scope over a read -- of a tensor node or of another scope -- at a precision that does not
     widen exactly into it (gh-ocannl-1866). This is what a virtual cast twin lowers to, an identity
     of its master. {!simplify_llc} turns such a scope over a plain load, or over another rounding,
-    into an {!Ops.Round_prec} in the expression (gh-ocannl-1975), where the schedule's recognizers
-    and the vectorizer see it, and keeps any other as a scope; code generation gives that its node's
-    storage precision, so that the read rounds as the materialized node's store does, wherever
-    compute is wider than storage. A [uint4x32] source is not a cast: a conversion from it is keyed
-    by where it renders. Narrow arithmetic is not covered: it computes at the compute precision on
-    purpose (gh-ocannl-517). *)
+    into a [Round_read] in the expression (gh-ocannl-1975, gh-ocannl-2871), where the schedule's
+    recognizers and the vectorizer see it, and keeps any other as a scope; code generation gives
+    that its node's storage precision, so that the read rounds as the materialized node's store
+    does, wherever compute is wider than storage. A [uint4x32] source is not a cast: a conversion
+    from it is keyed by where it renders. Narrow arithmetic is not covered: it computes at the
+    compute precision on purpose (gh-ocannl-517). *)
 
 val accum_update_widens : tn:Tnode.t -> idcs:Indexing.axis_index array -> scalar_t -> bool
 (** Whether code generation holds this update's accumulator at the backend's accumulator residency:
@@ -2306,7 +2366,7 @@ module Scope_order : sig
 
   val equal_key : ?comp_prec:(Ops.prec -> Ops.prec) -> key -> key -> bool
   (** Normalize heterogeneous operand annotations through the backend's [comp_prec] (identity by
-      default). Projection-discarded operands are ignored; [Round_prec] keeps its exact target. *)
+      default). Projection-discarded operands are ignored; [Round_read] keeps its exact target. *)
 
   type 'p lit = { key : key; holds : bool; anywhere : bool; payload : 'p }
   (** One condition an occurrence is evaluated under: [holds] in the then-arm, not in the else-arm.
@@ -2474,8 +2534,8 @@ val simplify_llc : Indexing.static_symbol list -> t -> t
     {!Unrepresentable_integer_constant}. The rendering precision is the slot's, as [C_syntax]
     renders it: a statement's value at its destination's storage precision, a homogeneous operand
     and a [Where] arm at the enclosing slot's, a [Where] condition, a heterogeneous operand, a
-    [Round_prec] operand, an [If] condition and a dynamic index at their own annotation -- the
-    discipline [simplify_llc] evaluates under, which the fp16 check shares (gh-ocannl-2112,
+    [Round_read] operand, an [If] condition and a dynamic index at their own target or annotation --
+    the discipline [simplify_llc] evaluates under, which the fp16 check shares (gh-ocannl-2112,
     gh-ocannl-2085). *)
 
 exception

@@ -137,6 +137,7 @@ let rec unclamped x ~clamped (s : LL.scalar_t) =
       unclamped x ~clamped c || unclamped x ~clamped:clamped' a || unclamped x ~clamped:clamped' b
   | LL.Local_scope { body; _ } -> List.exists (stmt_scalars body) ~f:(unclamped x ~clamped)
   | LL.Get_dynamic { dyn_value = v, _; _ } | LL.Unop (_, (v, _)) -> unclamped x ~clamped v
+  | LL.Round_read (r, _) -> unclamped x ~clamped (LL.scalar_of_read r)
   | LL.Binop (_, (a, _), (b, _)) -> unclamped x ~clamped a || unclamped x ~clamped b
   | LL.Ternop (_, (a, _), (b, _), (c, _)) ->
       unclamped x ~clamped a || unclamped x ~clamped b || unclamped x ~clamped c

@@ -390,7 +390,7 @@ let unlisted_all_tensor_o_ops =
 
 (* IR-internal or unexposed Ops constructors absent from Ppx_shared's %cd tables. *)
 let excluded_cd_binops = [ Ops.Uint4x32_to_prec_uniform_lane ]
-let excluded_cd_unops = [ Ops.Round_prec; Ops.Trunc ]
+let excluded_cd_unops = [ Ops.Trunc ]
 
 (* {1 Live repository checks} *)
 

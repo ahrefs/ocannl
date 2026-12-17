@@ -42,6 +42,7 @@ let summarize (llc : LL.t) : int * int * int =
     | LL.Ternop (_, (a, _), (b, _), (c, _)) -> count_scalar (count_scalar (count_scalar acc a) b) c
     | LL.Binop (_, (a, _), (b, _)) -> count_scalar (count_scalar acc a) b
     | LL.Unop (_, (a, _)) -> count_scalar acc a
+    | LL.Round_read (r, _) -> count_scalar acc (LL.scalar_of_read r)
   in
   count_proc (0, 0, 0) llc
 

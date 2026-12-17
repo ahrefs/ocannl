@@ -87,6 +87,7 @@ let setter_reads_self (llc : LL.t) tn =
         scal a;
         scal b
     | LL.Unop (_, (a, _)) -> scal a
+    | LL.Round_read (r, _) -> scal (LL.scalar_of_read r)
     | _ -> ()
   and t = function
     | LL.Seq (a, b) ->

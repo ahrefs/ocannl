@@ -272,6 +272,7 @@ let find_loops_env ?(in_scopes = true) axis ~(init : 'a) ~(f : 'a -> floop -> 'a
           scalar env a;
           scalar env b
       | Unop (_, (a, _)) -> scalar env a
+      | Round_read (r, _) -> scalar env (scalar_of_read r)
       | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ ->
           ()
   in
@@ -353,8 +354,20 @@ let rewrite_loop_with_guards ~what ~sym ~(f : Low_level.scalar_arg list -> floop
     | Unop (op, (a, pa)) ->
         let a' = go_scalar guards a in
         if phys_equal a a' then llsc else Unop (op, (a', pa))
+    | Round_read (r, t) ->
+        let r' = go_read guards r in
+        if phys_equal r r' then llsc else Round_read (r', t)
     | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ ->
         llsc
+  and go_read guards (r : read) : read =
+    match r with
+    | Read_local_scope ls -> Read_local_scope { ls with body = go guards ls.body }
+    | Read_get_dynamic ({ dyn_value = v, vp; _ } as g) ->
+        Read_get_dynamic { g with dyn_value = (go_scalar guards v, vp) }
+    | Read_round (inner, t) ->
+        let inner' = go_read guards inner in
+        if phys_equal inner inner' then r else Read_round (inner', t)
+    | Read_local _ | Read_get _ | Read_merge_buffer _ | Read_constant _ | Read_constant_bits _ -> r
   in
   let result = go [] llc in
   if not !found then
@@ -447,12 +460,18 @@ let refresh_scopes (llc : Low_level.t) : Low_level.t =
         | _ -> llc
       in
       map_stmt_children ~stmt:code ~scalar llc
+    and read (r : read) : read =
+      match r with
+      | Read_local id -> Read_local (subst id)
+      | Read_local_scope ls ->
+          map_read_children ~stmt:code ~scalar ~read (Read_local_scope { ls with id = subst ls.id })
+      | _ -> map_read_children ~stmt:code ~scalar ~read r
     and scalar (llsc : scalar_t) : scalar_t =
       match llsc with
       | Get_local id -> Get_local (subst id)
       | Local_scope ls ->
-          map_scalar_children ~stmt:code ~scalar (Local_scope { ls with id = subst ls.id })
-      | _ -> map_scalar_children ~stmt:code ~scalar llsc
+          map_scalar_children ~stmt:code ~scalar ~read (Local_scope { ls with id = subst ls.id })
+      | _ -> map_scalar_children ~stmt:code ~scalar ~read llsc
     in
     code llc
 
@@ -958,6 +977,21 @@ let coalesce_body ~outer ~inner ~merged ~p ~q (body : Low_level.t) : Low_level.t
         Ternop (op, (scalar a, pa), (scalar b, pb), (scalar c, pc))
     | Binop (op, (a, pa), (b, pb)) -> Binop (op, (scalar a, pa), (scalar b, pb))
     | Unop (op, (a, pa)) -> Unop (op, (scalar a, pa))
+    | Round_read (r, t) -> Round_read (read r, t)
+  and read (r : read) : read =
+    match r with
+    | Read_local_scope ({ id; body; orig_indices; _ } as ls) ->
+        Read_local_scope
+          { ls with body = code body; orig_indices = access "scope" id.Scope_id.tn orig_indices }
+    | Read_get (tn, idcs) -> Read_get (tn, access "read" tn idcs)
+    | Read_get_dynamic ({ idcs; dyn_value = v, vp; _ } as gd) ->
+        if mentioned idcs then opaque "a dynamic read";
+        Read_get_dynamic { gd with dyn_value = (scalar v, vp) }
+    | Read_merge_buffer (_, idcs) ->
+        if mentioned idcs then opaque "a merge-buffer read";
+        r
+    | Read_local _ | Read_constant _ | Read_constant_bits _ -> r
+    | Read_round (inner, t) -> Read_round (read inner, t)
   in
   code body
 
@@ -1409,7 +1443,7 @@ let collect_source_accesses ~source (llc : Low_level.t) :
         if Option.is_none outer then scope_at := Some (List.length stack, id);
         code stack () body;
         scope_at := outer
-    | Unop (Ops.Round_prec, (Get (tn, idcs), t)) when Tn.equal tn source ->
+    | Round_read (Read_get (tn, idcs), t) when Tn.equal tn source ->
         acc := (idcs, List.rev stack, !scope_at, Some t) :: !acc
     | _ ->
         (match direct_read llsc with
@@ -1439,15 +1473,24 @@ let remap_reads ?(writes = false) ?(rounded = false) ~source ~from_idcs ~tile ~t
       when writes && Tn.equal tn source && Array.equal Indexing.equal_axis_index idcs from_idcs ->
         map_stmt_children ~stmt:code ~scalar (Set { set with tn = tile; idcs = tile_idcs })
     | _ -> map_stmt_children ~stmt:code ~scalar llc
+  and read (r : read) : read =
+    match r with
+    | Read_round (Read_get (tn, idcs), _)
+      when rounded && Tn.equal tn source && Array.equal Indexing.equal_axis_index idcs from_idcs ->
+        Read_get (tile, tile_idcs)
+    | Read_get (tn, idcs)
+      when Tn.equal tn source && Array.equal Indexing.equal_axis_index idcs from_idcs ->
+        Read_get (tile, tile_idcs)
+    | _ -> map_read_children ~stmt:code ~scalar ~read r
   and scalar (llsc : scalar_t) : scalar_t =
     match llsc with
-    | Unop (Ops.Round_prec, (Get (tn, idcs), _))
+    | Round_read (Read_get (tn, idcs), _)
       when rounded && Tn.equal tn source && Array.equal Indexing.equal_axis_index idcs from_idcs ->
         Get (tile, tile_idcs)
     | Get (tn, idcs) when Tn.equal tn source && Array.equal Indexing.equal_axis_index idcs from_idcs
       ->
         Get (tile, tile_idcs)
-    | _ -> map_scalar_children ~stmt:code ~scalar llsc
+    | _ -> map_scalar_children ~stmt:code ~scalar ~read llsc
   in
   code llc
 
@@ -2474,7 +2517,7 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
      recorded in {!Low_level.optimized.zero_fringe} accordingly. *)
   let load =
     match round0 with
-    | Some t -> Unop (Ops.Round_prec, (Get (source, load_src_idcs), t))
+    | Some t -> Round_read (Read_get (source, load_src_idcs), t)
     | None -> Get (source, load_src_idcs)
   in
   let guarded_get =
@@ -2908,13 +2951,20 @@ let rekey_scope_ids ~(base_ids : Low_level.scope_id list) ~(tile : Tn.t) (llc : 
         | Declare_local d -> Declare_local { d with id = rekey d.id }
         | Set_local (id, v) -> Set_local (rekey id, go_scalar v)
         | _ -> map_stmt_children ~stmt:go ~scalar:go_scalar llc
+      and go_read (r : read) : read =
+        match r with
+        | Read_local_scope sc ->
+            map_read_children ~stmt:go ~scalar:go_scalar ~read:go_read
+              (Read_local_scope { sc with id = rekey sc.id })
+        | Read_local id -> Read_local (rekey id)
+        | _ -> map_read_children ~stmt:go ~scalar:go_scalar ~read:go_read r
       and go_scalar (v : scalar_t) : scalar_t =
         match v with
         | Local_scope sc ->
-            map_scalar_children ~stmt:go ~scalar:go_scalar
+            map_scalar_children ~stmt:go ~scalar:go_scalar ~read:go_read
               (Local_scope { sc with id = rekey sc.id })
         | Get_local id -> Get_local (rekey id)
-        | _ -> map_scalar_children ~stmt:go ~scalar:go_scalar v
+        | _ -> map_scalar_children ~stmt:go ~scalar:go_scalar ~read:go_read v
       in
       go llc
 
@@ -3194,6 +3244,7 @@ let privatize_plan ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : pr
                union (cond_syms a) (union (cond_syms b) (cond_syms c))
            | Binop (_, (a, _), (b, _)) -> union (cond_syms a) (cond_syms b)
            | Unop (_, (a, _)) -> cond_syms a
+           | Round_read (r, _) -> cond_syms (scalar_of_read r)
            | Get _ | Get_local _ | Get_dynamic _ | Get_merge_buffer _ | Local_scope _ -> None
          in
          let hardware_free syms =
@@ -4152,13 +4203,20 @@ let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
               map_stmt_children ~stmt:redirect ~scalar:redirect_scalar
                 (Set_dynamic { sd with tn; idcs; dyn_axis })
           | _ -> map_stmt_children ~stmt:redirect ~scalar:redirect_scalar llc
+        and redirect_read (r : read) : read =
+          match r with
+          | Read_get_dynamic ({ tn; idcs; dyn_axis; _ } as gd) when Tn.equal tn target ->
+              let tn, idcs, dyn_axis = to_partials idcs dyn_axis in
+              map_read_children ~stmt:redirect ~scalar:redirect_scalar ~read:redirect_read
+                (Read_get_dynamic { gd with tn; idcs; dyn_axis })
+          | _ -> map_read_children ~stmt:redirect ~scalar:redirect_scalar ~read:redirect_read r
         and redirect_scalar (llsc : scalar_t) : scalar_t =
           match llsc with
           | Get_dynamic ({ tn; idcs; dyn_axis; _ } as gd) when Tn.equal tn target ->
               let tn, idcs, dyn_axis = to_partials idcs dyn_axis in
-              map_scalar_children ~stmt:redirect ~scalar:redirect_scalar
+              map_scalar_children ~stmt:redirect ~scalar:redirect_scalar ~read:redirect_read
                 (Get_dynamic { gd with tn; idcs; dyn_axis })
-          | _ -> map_scalar_children ~stmt:redirect ~scalar:redirect_scalar llsc
+          | _ -> map_scalar_children ~stmt:redirect ~scalar:redirect_scalar ~read:redirect_read llsc
         in
         let body = redirect (subst plan.srp_body) in
         ( None,
@@ -4780,6 +4838,7 @@ let parse_epilogue_tail ~target ~dims ~red_stmt (tail_stmt : Low_level.t) : epil
     | Constant _ | Constant_bits _ | Embed_index _ -> (saw_target, operands)
     | Binop (_, (a, _), (b, _)) -> vet_scalar (vet_scalar (saw_target, operands) a) b
     | Unop (_, (a, _)) -> vet_scalar (saw_target, operands) a
+    | Round_read (r, _) -> vet_scalar (saw_target, operands) (scalar_of_read r)
     | Ternop (_, (a, _), (b, _), (c, _)) ->
         vet_scalar (vet_scalar (vet_scalar (saw_target, operands) a) b) c
     | Local_scope _ | Get_local _ | Get_merge_buffer _ | Get_dynamic _ ->
@@ -5678,12 +5737,18 @@ let rec retile ~pairs (llc : Low_level.t) : Low_level.t =
     | Some (tile', lane) -> (tile', Array.append [| Indexing.Iterator lane |] idcs)
     | None -> (tn, idcs)
   in
-  let rec sc (s : scalar_t) : scalar_t =
+  let rec rd (r : read) : read =
+    match r with
+    | Read_get (tn, idcs) ->
+        let tn, idcs = target tn idcs in
+        Read_get (tn, idcs)
+    | _ -> map_read_children ~stmt:(retile ~pairs) ~scalar:sc ~read:rd r
+  and sc (s : scalar_t) : scalar_t =
     match s with
     | Get (tn, idcs) ->
         let tn, idcs = target tn idcs in
         Get (tn, idcs)
-    | _ -> map_scalar_children ~stmt:(retile ~pairs) ~scalar:sc s
+    | _ -> map_scalar_children ~stmt:(retile ~pairs) ~scalar:sc ~read:rd s
   in
   match llc with
   | Set s ->
@@ -9065,6 +9130,7 @@ let channel_vector_site ~written (stmt : Low_level.t) : schedule option =
         let* acc = gets acc b in
         gets acc c
     | Unop (_, (a, _)) -> gets acc a
+    | Round_read (r, _) -> gets acc (scalar_of_read r)
     | Constant _ | Constant_bits _ -> Some acc
     | Local_scope _ | Get_local _ | Get_dynamic _ | Get_merge_buffer _ | Embed_index _ -> None
   in
@@ -10308,6 +10374,7 @@ let scatter_packet_site ~plc ~min_parallel (stmt : Low_level.t) : scatter_packet
           | Get (src, idx) ->
               (not (Tn.equal tn src)) && independent src && Array.for_all idx ~f:plain_index
           | Unop (_, (x, _)) -> plain_scalar x
+          | Round_read (r, _) -> plain_scalar (scalar_of_read r)
           | Binop (_, (x, _), (y, _)) -> plain_scalar x && plain_scalar y
           | Ternop (_, (x, _), (y, _), (z, _)) -> plain_scalar x && plain_scalar y && plain_scalar z
           | Get_local _ | Get_dynamic _ | Get_merge_buffer _ | Local_scope _ -> false
