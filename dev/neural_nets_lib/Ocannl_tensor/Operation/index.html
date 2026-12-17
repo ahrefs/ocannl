@@ -114,6 +114,7 @@
   <span><span class="optlabel">?grad_spec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><a href="../Tensor/index.html#type-t">Tensor.t</a> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?node_label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?top_down_prec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_dims</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_axes</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
@@ -132,6 +133,7 @@
   <span><span class="optlabel">?grad_spec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><a href="../Tensor/index.html#type-t">Tensor.t</a> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?node_label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?top_down_prec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_dims</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_axes</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
@@ -145,6 +147,7 @@
   <span><span class="optlabel">?grad_spec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><a href="../Tensor/index.html#type-t">Tensor.t</a> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?node_label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?top_down_prec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_dims</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_axes</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
@@ -184,6 +187,7 @@
   <span><a href="../Tensor/index.html#type-t">Tensor.t</a> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?grad_spec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?node_label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_dims</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_axes</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?input_dims</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
@@ -198,6 +202,7 @@
   <span><a href="../Tensor/index.html#type-t">Tensor.t</a> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?grad_spec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?node_label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_dims</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_axes</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?input_dims</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
@@ -212,6 +217,7 @@
   <span><a href="../Tensor/index.html#type-t">Tensor.t</a> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?grad_spec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?node_label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_dims</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_axes</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?input_dims</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
@@ -311,15 +317,23 @@
   <a href="../Tensor/index.html#type-t">Tensor.t</a></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-stop_gradient"><a href="#val-stop_gradient" class="anchor"></a><code><span><span class="keyword">val</span> stop_gradient : <span><span class="optlabel">?spec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span> <span><span class="optlabel">?capture_dims</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span> <span><a href="../Tensor/index.html#type-t">Tensor.t</a> <span class="arrow">&#45;&gt;</span></span> <a href="../Tensor/index.html#type-op_fun">Tensor.op_fun</a></span></code></div><div class="spec-doc"><p>A <code>stop_gradient</code> is an identity in the forward pass and a no-op in the backprop pass.</p></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-slice"><a href="#val-slice" class="anchor"></a><code><span><span class="keyword">val</span> slice : <span><a href="../../../arrayjit/Ir/Indexing/index.html#type-static_symbol">Idx.static_symbol</a> <span class="arrow">&#45;&gt;</span></span> <span><span class="optlabel">?grad_spec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span> <span><a href="../Tensor/index.html#type-t">Tensor.t</a> <span class="arrow">&#45;&gt;</span></span> <a href="../Tensor/index.html#type-op_fun">Tensor.op_fun</a></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-embed_symbol"><a href="#val-embed_symbol" class="anchor"></a><code><span><span class="keyword">val</span> embed_symbol : 
   <span><span class="optlabel">?grad_spec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?node_label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><a href="../../../arrayjit/Ir/Indexing/index.html#type-static_symbol">Ir.Indexing.static_symbol</a> <span class="arrow">&#45;&gt;</span></span>
-  <a href="../Tensor/index.html#type-t">Tensor.t</a></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-embed_self_id"><a href="#val-embed_self_id" class="anchor"></a><code><span><span class="keyword">val</span> embed_self_id : <span><span class="optlabel">?grad_spec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span> <span><span class="optlabel">?label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span> <span>unit <span class="arrow">&#45;&gt;</span></span> <a href="../Tensor/index.html#type-t">Tensor.t</a></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-embed_dim"><a href="#val-embed_dim" class="anchor"></a><code><span><span class="keyword">val</span> embed_dim : 
+  <a href="../Tensor/index.html#type-t">Tensor.t</a></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-embed_self_id"><a href="#val-embed_self_id" class="anchor"></a><code><span><span class="keyword">val</span> embed_self_id : 
   <span><span class="optlabel">?grad_spec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?node_label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span>unit <span class="arrow">&#45;&gt;</span></span>
+  <a href="../Tensor/index.html#type-t">Tensor.t</a></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-embed_dim"><a href="#val-embed_dim" class="anchor"></a><code><span><span class="keyword">val</span> embed_dim : 
+  <span><span class="optlabel">?grad_spec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?node_label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><a href="../Shape/index.html#type-delayed_var_ref">Shape.delayed_var_ref</a> <span class="arrow">&#45;&gt;</span></span>
   <a href="../Tensor/index.html#type-t">Tensor.t</a></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-uniform"><a href="#val-uniform" class="anchor"></a><code><span><span class="keyword">val</span> uniform : <span><span class="optlabel">?grad_spec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span> <span>unit <span class="arrow">&#45;&gt;</span></span> <a href="../Tensor/index.html#type-op_fun">Tensor.op_fun</a></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-uniform_at"><a href="#val-uniform_at" class="anchor"></a><code><span><span class="keyword">val</span> uniform_at : <span><span class="optlabel">?grad_spec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span> <span><a href="../Tensor/index.html#type-t">Tensor.t</a> <span class="arrow">&#45;&gt;</span></span> <a href="../Tensor/index.html#type-op_fun">Tensor.op_fun</a></span></code></div><div class="spec-doc"><p>Generates a single uniform random number using a counter symbol for PRNG state. This is useful for sequential sampling in recurrent contexts.</p><p>Note: unlike <a href="#val-uniform"><code>uniform</code></a>, this stays pointwise (no <code>pin_counter_spec</code>): the user counter's shape must propagate to the result through the key operand, so the key slot cannot be reduced away. Entropy across draws comes from the user counter; within one draw, <code>range_over_offsets</code> closes after the draw sizes its block counter, so each block hashes its own offset (gh-ocannl-2141).</p></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-uniform1"><a href="#val-uniform1" class="anchor"></a><code><span><span class="keyword">val</span> uniform1 : <span><span class="optlabel">?grad_spec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span> <span>unit <span class="arrow">&#45;&gt;</span></span> <a href="../Tensor/index.html#type-op_fun">Tensor.op_fun</a></span></code></div><div class="spec-doc"><p>DEPRECATED (gh-ocannl-509): a wasteful variant of <a href="#val-uniform"><code>uniform</code></a> that produces a single value from each 4x32 random bits. The packed <a href="#val-uniform"><code>uniform</code></a> is now total over shapes (round-up counter inference, tail-peeled lowering) and virtualizes via lane extraction, so this shape-safety fallback is no longer needed; it remains as the IR-internal substrate and for reproducing pre-0.9 random streams. The bit-spreading in int32_to_uint4x32/uint32_to_uint4x32 ensures good entropy even with the 2-round &quot;light&quot; threefry variant.</p></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-centered_uniform_param_init"><a href="#val-centered_uniform_param_init" class="anchor"></a><code><span><span class="keyword">val</span> centered_uniform_param_init : 
   <span><span class="optlabel">?scale</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span>unit <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?node_label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?top_down_prec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_dims</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_axes</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
@@ -332,6 +346,7 @@
   <a href="../Tensor/index.html#type-t">Tensor.t</a></span></code></div><div class="spec-doc"><p>A centered uniform distribution over <code>[-scale/2, scale/2)</code> built from the packed <a href="#val-uniform"><code>uniform</code></a>. With the default <code>scale = 0.5</code> this is the default parameter initialization (see <a href="Make_DSL/index.html#val-default_param_init"><code>Make_DSL.default_param_init</code></a>).</p></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-default_uniform_param_init"><a href="#val-default_uniform_param_init" class="anchor"></a><code><span><span class="keyword">val</span> default_uniform_param_init : 
   <span>unit <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?node_label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?top_down_prec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_dims</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_axes</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
@@ -345,6 +360,7 @@
   <span><span class="optlabel">?scale</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span>unit <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?node_label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?top_down_prec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_dims</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_axes</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
@@ -357,6 +373,7 @@
   <a href="../Tensor/index.html#type-t">Tensor.t</a></span></code></div><div class="spec-doc"><p>DEPRECATED (gh-ocannl-509): use <a href="#val-centered_uniform_param_init"><code>centered_uniform_param_init</code></a>. Kept for reproducing pre-0.9 random streams.</p></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-default_uniform1_param_init"><a href="#val-default_uniform1_param_init" class="anchor"></a><code><span><span class="keyword">val</span> default_uniform1_param_init : 
   <span>unit <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?node_label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?top_down_prec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_dims</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_axes</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
@@ -374,6 +391,7 @@
   <span><a href="../../../arrayjit/Ir/Ndarray/index.html#type-t">Ir.Ndarray.t</a> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?fetch_op</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?grad_spec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?node_label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?top_down_prec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_axes</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?input_axes</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
@@ -389,6 +407,7 @@
   <span><a href="../../../arrayjit/Ir/Ndarray/index.html#type-t">Ir.Ndarray.t</a> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?fetch_op</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?grad_spec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?node_label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?top_down_prec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_axes</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?input_axes</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
@@ -405,6 +424,7 @@
   <span><a href="../../../arrayjit/Ir/Ndarray/index.html#type-t">Ir.Ndarray.t</a> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?fetch_op</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?grad_spec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?node_label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?top_down_prec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_axes</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?input_axes</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
@@ -416,6 +436,7 @@
   <span><a href="../../../arrayjit/Ir/Ndarray/index.html#type-t">Ir.Ndarray.t</a> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?fetch_op</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?grad_spec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?node_label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?top_down_prec</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_dims</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
   <span><span class="optlabel">?batch_axes</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>

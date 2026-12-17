@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Variants_of_parallel_violation (arrayjit.Ir.Low_level.Variants_of_parallel_violation)</title><meta charset="utf-8"/><link rel="stylesheet" href="../../../../odoc.support/odoc.css"/><meta name="generator" content="odoc 3.2.2"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/><script src="../../../../odoc.support/highlight.pack.js"></script><script>hljs.initHighlightingOnLoad();</script></head><body class="odoc"><nav class="odoc-nav"><a href="../index.html">Up</a> – <a href="../../../../index.html">Index</a> &#x00BB; <a href="../../../index.html">arrayjit</a> &#x00BB; <a href="../../index.html">Ir</a> &#x00BB; <a href="../index.html">Low_level</a> &#x00BB; Variants_of_parallel_violation</nav><header class="odoc-preamble"><h1>Module <code><span>Low_level.Variants_of_parallel_violation</span></code></h1></header><div class="odoc-content"><div class="odoc-spec"><div class="spec value anchored" id="val-nonzero_start"><a href="#val-nonzero_start" class="anchor"></a><code><span><span class="keyword">val</span> nonzero_start : 
+  <span><span>(<span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+    <span><span class="label">from_</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+    <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+    <span class="xref-unresolved">Variantslib</span>.Variant.t</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-too_many_workgroup_slots"><a href="#val-too_many_workgroup_slots" class="anchor"></a><code><span><span class="keyword">val</span> too_many_workgroup_slots : 
+  <span><span>(<span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+    <span><span class="label">slot</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+    <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+    <span class="xref-unresolved">Variantslib</span>.Variant.t</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-annotated_loop_in_local_scope"><a href="#val-annotated_loop_in_local_scope" class="anchor"></a><code><span><span class="keyword">val</span> annotated_loop_in_local_scope : <span><a href="../index.html#type-parallel_violation">parallel_violation</a> <span class="xref-unresolved">Variantslib</span>.Variant.t</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-barrier_workgroup_extent_mismatch"><a href="#val-barrier_workgroup_extent_mismatch" class="anchor"></a><code><span><span class="keyword">val</span> barrier_workgroup_extent_mismatch : 
+  <span><span>(<span><span class="label">slot</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+    <span><span class="label">extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+    <span><span class="label">max_extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+    <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+    <span class="xref-unresolved">Variantslib</span>.Variant.t</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-barrier_under_guard"><a href="#val-barrier_under_guard" class="anchor"></a><code><span><span class="keyword">val</span> barrier_under_guard : <span><a href="../index.html#type-parallel_violation">parallel_violation</a> <span class="xref-unresolved">Variantslib</span>.Variant.t</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-non_uniform_inserted_collective"><a href="#val-non_uniform_inserted_collective" class="anchor"></a><code><span><span class="keyword">val</span> non_uniform_inserted_collective : 
+  <span><span>(<span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+    <span><span class="label">form</span>:<a href="../index.html#type-inserted_collective_form">inserted_collective_form</a> <span class="arrow">&#45;&gt;</span></span>
+    <span><span class="label">extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+    <span><span class="label">warp_size</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+    <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+    <span class="xref-unresolved">Variantslib</span>.Variant.t</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-outer_local_write_in_hardware_loop"><a href="#val-outer_local_write_in_hardware_loop" class="anchor"></a><code><span><span class="keyword">val</span> outer_local_write_in_hardware_loop : 
+  <span><span>(<span><span class="label">loop</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+    <span><span class="label">axis</span>:<a href="../index.html#type-axis_type">axis_type</a> <span class="arrow">&#45;&gt;</span></span>
+    <span><span class="label">local</span>:<a href="../index.html#type-scope_id">scope_id</a> <span class="arrow">&#45;&gt;</span></span>
+    <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+    <span class="xref-unresolved">Variantslib</span>.Variant.t</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-uncovered_materialized_write"><a href="#val-uncovered_materialized_write" class="anchor"></a><code><span><span class="keyword">val</span> uncovered_materialized_write : 
+  <span><span>(<span><span class="label">tn</span>:<a href="../../Tnode/index.html#type-t">Tnode.t</a> <span class="arrow">&#45;&gt;</span></span>
+    <span><span class="label">missing</span>:<span><a href="../index.html#type-thread_slot">thread_slot</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
+    <span><span class="label">is_host_constant</span>:<span class="xref-unresolved">Base</span>.bool <span class="arrow">&#45;&gt;</span></span>
+    <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+    <span class="xref-unresolved">Variantslib</span>.Variant.t</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-zero_out_in_parallel"><a href="#val-zero_out_in_parallel" class="anchor"></a><code><span><span class="keyword">val</span> zero_out_in_parallel : 
+  <span><span>(<span><span class="label">tn</span>:<a href="../../Tnode/index.html#type-t">Tnode.t</a> <span class="arrow">&#45;&gt;</span></span> <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span> <span class="xref-unresolved">Variantslib</span>.Variant.t</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-tile_mma_lane_not_enclosing_workgroup"><a href="#val-tile_mma_lane_not_enclosing_workgroup" class="anchor"></a><code><span><span class="keyword">val</span> tile_mma_lane_not_enclosing_workgroup : 
+  <span><span>(<span><span class="label">lane</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span> <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span> <span class="xref-unresolved">Variantslib</span>.Variant.t</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-tile_mma_base_mentions_lane"><a href="#val-tile_mma_base_mentions_lane" class="anchor"></a><code><span><span class="keyword">val</span> tile_mma_base_mentions_lane : 
+  <span><span>(<span><span class="label">lane</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span> <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span> <span class="xref-unresolved">Variantslib</span>.Variant.t</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-fold"><a href="#val-fold" class="anchor"></a><code><span><span class="keyword">val</span> fold : 
+  <span><span class="label">init</span>:<span class="type-var">'acc__0</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">nonzero_start</span>:
+    <span>(<span><span class="type-var">'acc__0</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span><span>(<span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+        <span><span class="label">from_</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+        <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+        <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'acc__1</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">too_many_workgroup_slots</span>:
+    <span>(<span><span class="type-var">'acc__1</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span><span>(<span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+        <span><span class="label">slot</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+        <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+        <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'acc__2</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">annotated_loop_in_local_scope</span>:
+    <span>(<span><span class="type-var">'acc__2</span> <span class="arrow">&#45;&gt;</span></span> <span><span><a href="../index.html#type-parallel_violation">parallel_violation</a> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span> <span class="type-var">'acc__3</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">barrier_workgroup_extent_mismatch</span>:
+    <span>(<span><span class="type-var">'acc__3</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span><span>(<span><span class="label">slot</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+        <span><span class="label">extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+        <span><span class="label">max_extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+        <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+        <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'acc__4</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">barrier_under_guard</span>:
+    <span>(<span><span class="type-var">'acc__4</span> <span class="arrow">&#45;&gt;</span></span> <span><span><a href="../index.html#type-parallel_violation">parallel_violation</a> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span> <span class="type-var">'acc__5</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">non_uniform_inserted_collective</span>:
+    <span>(<span><span class="type-var">'acc__5</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span><span>(<span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+        <span><span class="label">form</span>:<a href="../index.html#type-inserted_collective_form">inserted_collective_form</a> <span class="arrow">&#45;&gt;</span></span>
+        <span><span class="label">extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+        <span><span class="label">warp_size</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+        <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+        <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'acc__6</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">outer_local_write_in_hardware_loop</span>:
+    <span>(<span><span class="type-var">'acc__6</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span><span>(<span><span class="label">loop</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+        <span><span class="label">axis</span>:<a href="../index.html#type-axis_type">axis_type</a> <span class="arrow">&#45;&gt;</span></span>
+        <span><span class="label">local</span>:<a href="../index.html#type-scope_id">scope_id</a> <span class="arrow">&#45;&gt;</span></span>
+        <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+        <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'acc__7</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">uncovered_materialized_write</span>:
+    <span>(<span><span class="type-var">'acc__7</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span><span>(<span><span class="label">tn</span>:<a href="../../Tnode/index.html#type-t">Tnode.t</a> <span class="arrow">&#45;&gt;</span></span>
+        <span><span class="label">missing</span>:<span><a href="../index.html#type-thread_slot">thread_slot</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
+        <span><span class="label">is_host_constant</span>:<span class="xref-unresolved">Base</span>.bool <span class="arrow">&#45;&gt;</span></span>
+        <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+        <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'acc__8</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">zero_out_in_parallel</span>:
+    <span>(<span><span class="type-var">'acc__8</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span><span>(<span><span class="label">tn</span>:<a href="../../Tnode/index.html#type-t">Tnode.t</a> <span class="arrow">&#45;&gt;</span></span> <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'acc__9</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">tile_mma_lane_not_enclosing_workgroup</span>:
+    <span>(<span><span class="type-var">'acc__9</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span><span>(<span><span class="label">lane</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span> <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'acc__10</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">tile_mma_base_mentions_lane</span>:
+    <span>(<span><span class="type-var">'acc__10</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span><span>(<span><span class="label">lane</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span> <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'acc__11</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span class="type-var">'acc__11</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-iter"><a href="#val-iter" class="anchor"></a><code><span><span class="keyword">val</span> iter : 
+  <span><span class="label">nonzero_start</span>:
+    <span>(<span><span><span>(<span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">from_</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+       <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span class="xref-unresolved">Base</span>.unit)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">too_many_workgroup_slots</span>:
+    <span>(<span><span><span>(<span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">slot</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+       <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span class="xref-unresolved">Base</span>.unit)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">annotated_loop_in_local_scope</span>:
+    <span>(<span><span><a href="../index.html#type-parallel_violation">parallel_violation</a> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span> <span class="xref-unresolved">Base</span>.unit)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">barrier_workgroup_extent_mismatch</span>:
+    <span>(<span><span><span>(<span><span class="label">slot</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">max_extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+       <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span class="xref-unresolved">Base</span>.unit)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">barrier_under_guard</span>:<span>(<span><span><a href="../index.html#type-parallel_violation">parallel_violation</a> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span> <span class="xref-unresolved">Base</span>.unit)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">non_uniform_inserted_collective</span>:
+    <span>(<span><span><span>(<span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">form</span>:<a href="../index.html#type-inserted_collective_form">inserted_collective_form</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">warp_size</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+       <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span class="xref-unresolved">Base</span>.unit)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">outer_local_write_in_hardware_loop</span>:
+    <span>(<span><span><span>(<span><span class="label">loop</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">axis</span>:<a href="../index.html#type-axis_type">axis_type</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">local</span>:<a href="../index.html#type-scope_id">scope_id</a> <span class="arrow">&#45;&gt;</span></span>
+       <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+       <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span class="xref-unresolved">Base</span>.unit)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">uncovered_materialized_write</span>:
+    <span>(<span><span><span>(<span><span class="label">tn</span>:<a href="../../Tnode/index.html#type-t">Tnode.t</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">missing</span>:<span><a href="../index.html#type-thread_slot">thread_slot</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">is_host_constant</span>:<span class="xref-unresolved">Base</span>.bool <span class="arrow">&#45;&gt;</span></span>
+       <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+       <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span class="xref-unresolved">Base</span>.unit)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">zero_out_in_parallel</span>:
+    <span>(<span><span><span>(<span><span class="label">tn</span>:<a href="../../Tnode/index.html#type-t">Tnode.t</a> <span class="arrow">&#45;&gt;</span></span> <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span> <span class="xref-unresolved">Base</span>.unit)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">tile_mma_lane_not_enclosing_workgroup</span>:
+    <span>(<span><span><span>(<span><span class="label">lane</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span> <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span class="xref-unresolved">Base</span>.unit)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">tile_mma_base_mentions_lane</span>:
+    <span>(<span><span><span>(<span><span class="label">lane</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span> <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span class="xref-unresolved">Base</span>.unit)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span class="xref-unresolved">Base</span>.unit</span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-map"><a href="#val-map" class="anchor"></a><code><span><span class="keyword">val</span> map : 
+  <span><a href="../index.html#type-parallel_violation">parallel_violation</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">nonzero_start</span>:
+    <span>(<span><span><span>(<span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">from_</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+       <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">from_</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'result__</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">too_many_workgroup_slots</span>:
+    <span>(<span><span><span>(<span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">slot</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+       <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">slot</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'result__</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">annotated_loop_in_local_scope</span>:
+    <span>(<span><span><a href="../index.html#type-parallel_violation">parallel_violation</a> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span> <span class="type-var">'result__</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">barrier_workgroup_extent_mismatch</span>:
+    <span>(<span><span><span>(<span><span class="label">slot</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">max_extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+       <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">slot</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">max_extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'result__</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">barrier_under_guard</span>:<span>(<span><span><a href="../index.html#type-parallel_violation">parallel_violation</a> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span> <span class="type-var">'result__</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">non_uniform_inserted_collective</span>:
+    <span>(<span><span><span>(<span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">form</span>:<a href="../index.html#type-inserted_collective_form">inserted_collective_form</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">warp_size</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+       <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">form</span>:<a href="../index.html#type-inserted_collective_form">inserted_collective_form</a> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">warp_size</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'result__</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">outer_local_write_in_hardware_loop</span>:
+    <span>(<span><span><span>(<span><span class="label">loop</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">axis</span>:<a href="../index.html#type-axis_type">axis_type</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">local</span>:<a href="../index.html#type-scope_id">scope_id</a> <span class="arrow">&#45;&gt;</span></span>
+       <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+       <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">loop</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">axis</span>:<a href="../index.html#type-axis_type">axis_type</a> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">local</span>:<a href="../index.html#type-scope_id">scope_id</a> <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'result__</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">uncovered_materialized_write</span>:
+    <span>(<span><span><span>(<span><span class="label">tn</span>:<a href="../../Tnode/index.html#type-t">Tnode.t</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">missing</span>:<span><a href="../index.html#type-thread_slot">thread_slot</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">is_host_constant</span>:<span class="xref-unresolved">Base</span>.bool <span class="arrow">&#45;&gt;</span></span>
+       <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+       <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">tn</span>:<a href="../../Tnode/index.html#type-t">Tnode.t</a> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">missing</span>:<span><a href="../index.html#type-thread_slot">thread_slot</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">is_host_constant</span>:<span class="xref-unresolved">Base</span>.bool <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'result__</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">zero_out_in_parallel</span>:
+    <span>(<span><span><span>(<span><span class="label">tn</span>:<a href="../../Tnode/index.html#type-t">Tnode.t</a> <span class="arrow">&#45;&gt;</span></span> <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">tn</span>:<a href="../../Tnode/index.html#type-t">Tnode.t</a> <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'result__</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">tile_mma_lane_not_enclosing_workgroup</span>:
+    <span>(<span><span><span>(<span><span class="label">lane</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span> <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">lane</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'result__</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">tile_mma_base_mentions_lane</span>:
+    <span>(<span><span><span>(<span><span class="label">lane</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span> <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">lane</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'result__</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span class="type-var">'result__</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-make_matcher"><a href="#val-make_matcher" class="anchor"></a><code><span><span class="keyword">val</span> make_matcher : 
+  <span><span class="label">nonzero_start</span>:
+    <span>(<span><span><span>(<span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">from_</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+       <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="type-var">'acc__0</span> <span class="arrow">&#45;&gt;</span></span>
+      <span>(<span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span> <span><span class="label">from_</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span> <span class="type-var">'result__</span>)</span> * <span class="type-var">'acc__1</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">too_many_workgroup_slots</span>:
+    <span>(<span><span><span>(<span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">slot</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+       <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="type-var">'acc__1</span> <span class="arrow">&#45;&gt;</span></span>
+      <span>(<span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span> <span><span class="label">slot</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span> <span class="type-var">'result__</span>)</span> * <span class="type-var">'acc__2</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">annotated_loop_in_local_scope</span>:
+    <span>(<span><span><a href="../index.html#type-parallel_violation">parallel_violation</a> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="type-var">'acc__2</span> <span class="arrow">&#45;&gt;</span></span>
+      <span>(<span><span class="xref-unresolved">Base</span>.unit <span class="arrow">&#45;&gt;</span></span> <span class="type-var">'result__</span>)</span> * <span class="type-var">'acc__3</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">barrier_workgroup_extent_mismatch</span>:
+    <span>(<span><span><span>(<span><span class="label">slot</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">max_extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+       <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="type-var">'acc__3</span> <span class="arrow">&#45;&gt;</span></span>
+      <span>(<span><span class="label">slot</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">max_extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'result__</span>)</span>
+      * <span class="type-var">'acc__4</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">barrier_under_guard</span>:
+    <span>(<span><span><a href="../index.html#type-parallel_violation">parallel_violation</a> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="type-var">'acc__4</span> <span class="arrow">&#45;&gt;</span></span>
+      <span>(<span><span class="xref-unresolved">Base</span>.unit <span class="arrow">&#45;&gt;</span></span> <span class="type-var">'result__</span>)</span> * <span class="type-var">'acc__5</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">non_uniform_inserted_collective</span>:
+    <span>(<span><span><span>(<span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">form</span>:<a href="../index.html#type-inserted_collective_form">inserted_collective_form</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">warp_size</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+       <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+       <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="type-var">'acc__5</span> <span class="arrow">&#45;&gt;</span></span>
+      <span>(<span><span class="label">index</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">form</span>:<a href="../index.html#type-inserted_collective_form">inserted_collective_form</a> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">extent</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">warp_size</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'result__</span>)</span>
+      * <span class="type-var">'acc__6</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">outer_local_write_in_hardware_loop</span>:
+    <span>(<span><span><span>(<span><span class="label">loop</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">axis</span>:<a href="../index.html#type-axis_type">axis_type</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">local</span>:<a href="../index.html#type-scope_id">scope_id</a> <span class="arrow">&#45;&gt;</span></span>
+       <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+       <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="type-var">'acc__6</span> <span class="arrow">&#45;&gt;</span></span>
+      <span>(<span><span class="label">loop</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">axis</span>:<a href="../index.html#type-axis_type">axis_type</a> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">local</span>:<a href="../index.html#type-scope_id">scope_id</a> <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'result__</span>)</span>
+      * <span class="type-var">'acc__7</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">uncovered_materialized_write</span>:
+    <span>(<span><span><span>(<span><span class="label">tn</span>:<a href="../../Tnode/index.html#type-t">Tnode.t</a> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">missing</span>:<span><a href="../index.html#type-thread_slot">thread_slot</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
+       <span><span class="label">is_host_constant</span>:<span class="xref-unresolved">Base</span>.bool <span class="arrow">&#45;&gt;</span></span>
+       <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span>
+       <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="type-var">'acc__7</span> <span class="arrow">&#45;&gt;</span></span>
+      <span>(<span><span class="label">tn</span>:<a href="../../Tnode/index.html#type-t">Tnode.t</a> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">missing</span>:<span><a href="../index.html#type-thread_slot">thread_slot</a> <span class="xref-unresolved">Base</span>.list</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="label">is_host_constant</span>:<span class="xref-unresolved">Base</span>.bool <span class="arrow">&#45;&gt;</span></span>
+      <span class="type-var">'result__</span>)</span>
+      * <span class="type-var">'acc__8</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">zero_out_in_parallel</span>:
+    <span>(<span><span><span>(<span><span class="label">tn</span>:<a href="../../Tnode/index.html#type-t">Tnode.t</a> <span class="arrow">&#45;&gt;</span></span> <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="type-var">'acc__8</span> <span class="arrow">&#45;&gt;</span></span>
+      <span>(<span><span class="label">tn</span>:<a href="../../Tnode/index.html#type-t">Tnode.t</a> <span class="arrow">&#45;&gt;</span></span> <span class="type-var">'result__</span>)</span> * <span class="type-var">'acc__9</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">tile_mma_lane_not_enclosing_workgroup</span>:
+    <span>(<span><span><span>(<span><span class="label">lane</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span> <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="type-var">'acc__9</span> <span class="arrow">&#45;&gt;</span></span>
+      <span>(<span><span class="label">lane</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span> <span class="type-var">'result__</span>)</span> * <span class="type-var">'acc__10</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">tile_mma_base_mentions_lane</span>:
+    <span>(<span><span><span>(<span><span class="label">lane</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span> <a href="../index.html#type-parallel_violation">parallel_violation</a>)</span> <span class="xref-unresolved">Variantslib</span>.Variant.t</span> <span class="arrow">&#45;&gt;</span></span>
+      <span><span class="type-var">'acc__10</span> <span class="arrow">&#45;&gt;</span></span>
+      <span>(<span><span class="label">lane</span>:<a href="../../Indexing/index.html#type-symbol">Indexing.symbol</a> <span class="arrow">&#45;&gt;</span></span> <span class="type-var">'result__</span>)</span> * <span class="type-var">'acc__11</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="type-var">'acc__0</span> <span class="arrow">&#45;&gt;</span></span>
+  <span>(<span><a href="../index.html#type-parallel_violation">parallel_violation</a> <span class="arrow">&#45;&gt;</span></span> <span class="type-var">'result__</span>)</span> * <span class="type-var">'acc__11</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-to_rank"><a href="#val-to_rank" class="anchor"></a><code><span><span class="keyword">val</span> to_rank : <span><a href="../index.html#type-parallel_violation">parallel_violation</a> <span class="arrow">&#45;&gt;</span></span> <span class="xref-unresolved">Base</span>.int</span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-to_name"><a href="#val-to_name" class="anchor"></a><code><span><span class="keyword">val</span> to_name : <span><a href="../index.html#type-parallel_violation">parallel_violation</a> <span class="arrow">&#45;&gt;</span></span> <span class="xref-unresolved">Base</span>.string</span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-descriptions"><a href="#val-descriptions" class="anchor"></a><code><span><span class="keyword">val</span> descriptions : <span><span>(<span class="xref-unresolved">Base</span>.string * <span class="xref-unresolved">Base</span>.int)</span> <span class="xref-unresolved">Base</span>.list</span></span></code></div></div></div></body></html>
