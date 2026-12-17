@@ -666,12 +666,47 @@ if [ "$got" = 0 ] && members_ran_in shell 1; then
 else report 1 "the run's recorded status wins over the wrapper's own failure after it" "exit $got"; fi
 # The negative control of the slot oracle: a fleet-worker.sh without the
 # probe (or the slot turned off) runs the members directly, outside any slot.
+# Scope the silence check to `harnesses:` lines so a member filename containing
+# `slot` does not trigger a false red.
 slot_run FAKE_FW_MODE=noprobe -- --shell
 if [ "$got" = 0 ] && [ "$probes" = 1 ] && [ -z "$slot_calls" ] && members_ran_in shell none &&
-   ! grep -qi 'slot' "$TMP/out"; then
+   ! grep -qiE '^harnesses:.*slot' "$TMP/out"; then
   report 0 'a fleet-worker.sh without the probe runs the members directly, silently'
 else report 1 'a fleet-worker.sh without the probe runs the members directly, silently' \
   "exit $got; calls: $(tr '\n' '|' <"$FAKE_FW_CALLS"); members: $(tr '\n' '|' <"$SLOT_RECORD")"; fi
+# Positive + negative control for the harnesses:-scoped slot check: a member
+# whose filename holds `slot` passes the silence check under noprobe (whereas
+# an unscoped grep fails on its `HARNESS ...` line), while a real slot run
+# still trips `^harnesses:.*slot`.
+slot_name_fx=$TMP/slot-name-fixture
+mkdir -p "$slot_name_fx/tools"
+cp "$here/fleet-worker-candidates.sh" "$slot_name_fx/tools/" || exit 2
+awk '
+  /^manifest\(\) \{/ {
+    print "manifest() {"
+    print "  cat <<'\''HARNESS_LIST'\''"
+    print "shell fixture-slot-member.sh"
+    print "HARNESS_LIST"
+    print "}"
+    skip = 1; next
+  }
+  skip && /^\}$/ { skip = 0; next }
+  !skip { print }
+' "$here/test-harnesses.sh" >"$slot_name_fx/tools/test-harnesses.sh" && chmod +x "$slot_name_fx/tools/test-harnesses.sh" || exit 2
+printf '#!/usr/bin/env bash\necho ok\n' >"$slot_name_fx/fixture-slot-member.sh"
+chmod +x "$slot_name_fx/fixture-slot-member.sh"
+sn_rc=0
+(cd "$TMP" && env OCANNL_TOOL_FLEET_WORKER="$fake_fw" FAKE_FW_MODE=noprobe \
+  "$slot_name_fx/tools/test-harnesses.sh" --shell) >"$TMP/sn-noprobe.out" 2>&1 || sn_rc=$?
+sn_slot_rc=0
+(cd "$TMP" && env OCANNL_TOOL_FLEET_WORKER="$fake_fw" \
+  "$slot_name_fx/tools/test-harnesses.sh" --shell) >"$TMP/sn-slot.out" 2>&1 || sn_slot_rc=$?
+if [ "$sn_rc" = 0 ] && grep -qi 'slot' "$TMP/sn-noprobe.out" &&
+   ! grep -qiE '^harnesses:.*slot' "$TMP/sn-noprobe.out" &&
+   [ "$sn_slot_rc" = 0 ] && grep -qiE '^harnesses:.*slot' "$TMP/sn-slot.out"; then
+  report 0 'a member filename containing slot passes the harnesses:-scoped silence check while real slot messages still match'
+else report 1 'a member filename containing slot passes the harnesses:-scoped silence check while real slot messages still match' \
+  "noprobe rc=$sn_rc out=$(tr '\n' '|' <"$TMP/sn-noprobe.out"); slot rc=$sn_slot_rc out=$(tr '\n' '|' <"$TMP/sn-slot.out")"; fi
 for args in --list --unknown expected-skips; do
   case $args in
     expected-skips)

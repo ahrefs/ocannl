@@ -12,6 +12,20 @@
 # receipt directory.
 unset FLEET_LEG_RUN_RECORD FLEET_LEG_RECEIPT_LINK FLEET_LEG_RECEIPT_DIR
 
+# Sweep ambient OCANNL_* variables (case-insensitively, keeping harness-support's
+# own OCANNL_TOOL_HARNESS_*) so fixture controls never inherit caller settings
+# they need to vary (lukstafi/ocannl-staging#2816). Pure Bash (`compgen -v`), so
+# harnesses that do not require perl can call it.
+harness_scrub_ocannl_env() {
+  local _v
+  while IFS= read -r _v; do
+    case $_v in
+      OCANNL_TOOL_HARNESS_*) ;;
+      [Oo][Cc][Aa][Nn][Nn][Ll]_*) unset "$_v" ;;
+    esac
+  done < <(compgen -v)
+}
+
 # Read from the named checkout even when invoked from a different repo's hook.
 harness_git() (
   local repo_env
