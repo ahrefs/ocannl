@@ -66,6 +66,7 @@ let placement ~outcome decision : SC.placement_entry =
     shipped_ms = 1.;
     arm_a_ms = 1.;
     arm_b_ms = 2.;
+    call_budget_stopped_flips = false;
   }
 
 let step_segments ~a ~q1 ~q2 =

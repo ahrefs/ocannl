@@ -954,6 +954,7 @@ let () =
       shipped_ms = 1.;
       arm_a_ms = 2.;
       arm_b_ms = 1.;
+      call_budget_stopped_flips = false;
     }
   in
   let valid_key = key (Some fixture) and valid_placement = placement_key (Some fixture) in
@@ -971,9 +972,13 @@ let () =
   p "concrete identity round-trips a placement entry"
     (Option.value_map (SC.lookup_placements ~dir:cache_dir ~key:valid_placement) ~default:false
        ~f:(fun e -> SC.equal_placement_decision e.decision placement.decision));
-  (* The prior format is a valid record of an arm comparison without Metal's untuned split floor. *)
+  (* The prior formats miss: version 3 lacked Metal's untuned split floor, and version 4 lacked
+     [call_budget_stopped_flips] (gh-ocannl-2874). *)
   SC.store_placements ~dir:cache_dir ~key:valid_placement { placement with version = 3 };
   p "placement decisions from before the Metal split floor miss"
+    (Option.is_none (SC.lookup_placements ~dir:cache_dir ~key:valid_placement));
+  SC.store_placements ~dir:cache_dir ~key:valid_placement { placement with version = 4 };
+  p "placement decisions from before call_budget_stopped_flips miss"
     (Option.is_none (SC.lookup_placements ~dir:cache_dir ~key:valid_placement));
   SC.store_placements ~dir:cache_dir ~key:valid_placement placement;
   let device_only = Some { fixture with toolchain_signature = None } in

@@ -661,13 +661,21 @@ let placement_outcome_digest ?name ?timing_ctx ctx loss comp bindings decision =
        (placement_problem ?name ?timing_ctx ctx loss comp bindings)
        decision)
 
+(* gh-ocannl-2874: under a pin directory every compared arm and flip that completed and timed a
+   crown is pinned with its times, budget-cut flag and refusal counts, so the placement store keeps
+   any decision reached over measured evidence (whether or not the call budget stopped flips) while
+   still refusing failed or unmeasured arms. Ordinary caches additionally require clean, uncut
+   evidence ([placement_evidence_clean]). *)
+let placement_evidence_measured (r : Autotune.report) =
+  match r.Autotune.outcome with
+  | Autotune.Lineage_refused _ -> true
+  | _ -> Option.is_none (Autotune.terminal_failure r) && Float.is_finite r.Autotune.best_ms
+
 let placement_evidence_clean (r : Autotune.report) =
   match r.Autotune.outcome with
   | Autotune.Lineage_refused _ -> true
   | _ ->
-      r.Autotune.timings_contended = 0 && (not r.Autotune.budget_cut)
-      && Option.is_none (Autotune.terminal_failure r)
-      && Float.is_finite r.Autotune.best_ms
+      placement_evidence_measured r && r.Autotune.timings_contended = 0 && not r.Autotune.budget_cut
 
 (* gh-ocannl-1424: what the device holds at a placement boundary, as progress-line fields.
    [working_bytes] is the census's live working-pool bytes (process-wide, deterministic: counted at
@@ -1058,6 +1066,7 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
      propagate from here. *)
   let module SC = Ir.Schedule_cache in
   let cache_dir = Autotune.resolve_cache_dir ?cache_dir ~search:(Autotune.search_setting ()) () in
+  let pinning = not (String.is_empty (Autotune.pin_dir_setting ())) in
   let placement_store =
     match placement_store with
     | Some b -> b
@@ -1127,27 +1136,35 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
      guard still recomputes it ({!decision_lowering_digest}); that the two agree is lowering
      determinism, which [test/operations/placement_store.ml] asserts directly. A shipped search that
      reached no base lowering has no digest to record, and records nothing. *)
+  (* Set when [replay] rejects an existing placement entry whose decision no longer reproduces the
+     program ([decisions_of] / [outcome_digest]): under a pin directory, [persist]'s keep-first
+     predicate permits replacing that specific stale entry while keeping any different valid
+     publication committed meanwhile, without running lowering under the cache write lock
+     (gh-ocannl-2874). *)
+  let rejected_stale = ref None in
   let persist ~decision ~(shipped : Autotune.report option) ~shipped_ms ~a_ms ~b_ms =
     match store with
     | None -> ()
     | Some (problem, key, regime) ->
         let unclean =
-          !call_budget_stopped_flips || not (List.for_all !observed ~f:placement_evidence_clean)
+          if pinning then not (List.for_all !observed ~f:placement_evidence_measured)
+          else
+            !call_budget_stopped_flips || not (List.for_all !observed ~f:placement_evidence_clean)
         in
         let outcome_digest =
           Option.value_map shipped ~default:"" ~f:(fun r -> r.Autotune.source_digest)
         in
         if unclean || not (Float.is_finite shipped_ms) then
-          logf
-            "placement store: decision %s not recorded (a compared search failed, timed nothing, \
-             had contention-refused windows, or was cut by its budget, or the call's budget \
-             stopped the flip refinement)"
-            (SC.shipped_label decision)
+          logf "placement store: decision %s not recorded (%s)" (SC.shipped_label decision)
+            (if pinning then "a compared search failed or timed nothing"
+             else
+               "a compared search failed, timed nothing, had contention-refused windows, or was \
+                cut by its budget, or the call's budget stopped the flip refinement")
         else if String.is_empty outcome_digest then
           logf "placement store: decision %s not recorded (its search reported no source digest)"
             (SC.shipped_label decision)
-        else (
-          SC.store_placements ~dir:cache_dir ~key:(Some key)
+        else
+          let entry =
             {
               SC.version = SC.placement_entry_version;
               backend = SC.regime_backend regime;
@@ -1160,9 +1177,46 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
               shipped_ms;
               arm_a_ms = a_ms;
               arm_b_ms = b_ms;
-            };
-          logf "placement store: recorded decision %s (%.4f ms)" (SC.shipped_label decision)
-            shipped_ms)
+              call_budget_stopped_flips = !call_budget_stopped_flips;
+            }
+          in
+          if pinning then
+            let problem_digest = SC.digest problem in
+            let stale_sexp = Option.map !rejected_stale ~f:SC.sexp_of_placement_entry in
+            let keep (existing : SC.placement_entry) =
+              SC.placement_matches_regime regime ~problem_digest existing
+              && not
+                   (Option.exists stale_sexp ~f:(fun stale ->
+                        Sexp.equal (SC.sexp_of_placement_entry existing) stale))
+            in
+            match SC.publish_placements ~dir:cache_dir ~key:(Some key) ~keep entry with
+            | SC.Published ->
+                logf "placement store: pinned decision %s (%.4f ms%s)" (SC.shipped_label decision)
+                  shipped_ms
+                  (if !call_budget_stopped_flips then ", flips stopped by call budget" else "")
+            | SC.Kept_existing existing ->
+                if not (SC.equal_placement_decision existing.SC.decision decision) then
+                  Stdio.eprintf
+                    "Train.tune_placements: another process pinned placement decision %s in %s \
+                     while this one shipped %s; keeping %s for later calls (gh-ocannl-2874)\n\
+                     %!"
+                    (SC.shipped_label existing.SC.decision)
+                    cache_dir (SC.shipped_label decision)
+                    (SC.shipped_label existing.SC.decision)
+                else
+                  logf "placement store: another process already pinned decision %s; keeping it"
+                    (SC.shipped_label existing.SC.decision)
+            | SC.Not_published None -> ()
+            | SC.Not_published (Some why) ->
+                Stdio.eprintf
+                  "Train.tune_placements: the placement decision %s could not be pinned in %s (%s) \
+                   (gh-ocannl-2874)\n\
+                   %!"
+                  (SC.shipped_label decision) cache_dir why
+          else (
+            SC.store_placements ~dir:cache_dir ~key:(Some key) entry;
+            logf "placement store: recorded decision %s (%.4f ms)" (SC.shipped_label decision)
+              shipped_ms)
   in
   let replay =
     match store with
@@ -1180,22 +1234,37 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
                comparison the objective component keeps apart (gh-ocannl-755). *)
             logf "placement store: the entry's self-description does not match its key; ignored";
             None
+        | Some e when e.SC.call_budget_stopped_flips && not pinning ->
+            logf
+              "placement store: the recorded decision %s was reached after a call budget stopped \
+               flips and this call is not pinned; re-tuning (gh-ocannl-2874)"
+              (SC.shipped_label e.SC.decision);
+            None
         | Some e -> (
-            match
-              let decisions = decisions_of problem e.SC.decision in
-              (decisions, outcome_digest decisions)
-            with
-            | decisions, outcome when String.equal outcome e.SC.outcome_digest -> Some (e, decisions)
-            | _ ->
-                logf
-                  "placement store: the recorded decision %s no longer reproduces the program it \
-                   was measured on; re-tuning"
-                  (SC.shipped_label e.SC.decision);
-                None
+            match decisions_of problem e.SC.decision with
             | exception exn when not (must_propagate exn) ->
+                rejected_stale := Some e;
                 logf "placement store: the recorded decision cannot be applied (%s); re-tuning"
                   (Exn.to_string exn);
-                None))
+                None
+            | decisions -> (
+                match outcome_digest decisions with
+                | outcome when String.equal outcome e.SC.outcome_digest -> Some (e, decisions)
+                | _ ->
+                    rejected_stale := Some e;
+                    logf
+                      "placement store: the recorded decision %s no longer reproduces the program \
+                       it was measured on; re-tuning"
+                      (SC.shipped_label e.SC.decision);
+                    None
+                | exception exn when not (must_propagate exn) ->
+                    (* Failed to validate, not proved stale: leave [rejected_stale] unset so a
+                       transient failure does not overwrite a valid pin (gh-ocannl-2874). *)
+                    logf
+                      "placement store: the recorded decision could not be validated (%s); \
+                       re-tuning"
+                      (Exn.to_string exn);
+                    None)))
   in
   (* gh-ocannl-638: the one place that knows what shipped, on the one path that ships. *)
   let deliver ?(replayed = false) ?(substituted = false) ~what ~report ~commit compiled =
@@ -1884,20 +1953,44 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
             c)
       in
       propagate_if_poisoned what r;
+      let deliver_pinned_replay_report () =
+        match (report, !deferred) with
+        | Some f, Some rep -> (
+            try f rep
+            with report_exn when not (must_propagate report_exn) ->
+              Stdio.eprintf "Train.tune_placements: pinned replay report callback failed: %s\n%!"
+                (Exn.to_string report_exn))
+        | _ -> ()
+      in
       match r with
       | Ok compiled when Autotune.shipped_substitute compiled ->
           (* The replay validated, but its compile shipped the untuned default in place of the
-             schedule the decision was recorded for: a failed replay like the one below, so the
-             decision is treated as stale and the arms are searched. *)
+             schedule the decision was recorded for: under a pin directory that is a strict failure
+             (gh-ocannl-2874); otherwise treat it as stale and search the arms. *)
           (try Context.release (fst (compile_deferred compiled))
            with exn when not (must_propagate exn) ->
              logf "release of a substituted replay failed: %s" (Exn.to_string exn));
-          logf
-            "placement store: the replayed decision %s shipped the untuned default in place of its \
-             schedule; treating it as stale and searching the arms"
-            what;
-          observed := [];
-          cold ()
+          if pinning then (
+            Stdio.eprintf
+              "Train.tune_placements: pinned placement decision %s in %s shipped a substitute in \
+               place of its measured schedule: failing the call rather than searching the arms \
+               (gh-ocannl-2874)\n\
+               %!"
+              what cache_dir;
+            deliver_pinned_replay_report ();
+            raise
+              (Utils.User_error
+                 (Printf.sprintf
+                    "Train.tune_placements: pinned placement decision %s shipped a substitute in \
+                     place of its measured schedule"
+                    what)))
+          else (
+            logf
+              "placement store: the replayed decision %s shipped the untuned default in place of \
+               its schedule; treating it as stale and searching the arms"
+              what;
+            observed := [];
+            cold ())
       | Ok compiled ->
           (* The caller's callback, with the caller's exception: it propagates, and nothing ships
              (gh-ocannl-550), so the routine compiled for it is released first. *)
@@ -1912,6 +2005,16 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
                 Stdlib.Printexc.raise_with_backtrace exn backtrace)
           | _ -> ());
           ship ~replayed:true ~what ~report:replay_report ~commit:(fun () -> ()) r
+      | Error (exn, backtrace) when pinning ->
+          (* gh-ocannl-2874: a pinned placement decision that fails to replay fails the call
+             strictly rather than falling back to [cold ()] and shipping another placement. *)
+          Stdio.eprintf
+            "Train.tune_placements: pinned placement decision %s in %s failed to replay (%s): \
+             failing the call rather than searching the arms (gh-ocannl-2874)\n\
+             %!"
+            what cache_dir (Exn.to_string exn);
+          deliver_pinned_replay_report ();
+          Stdlib.Printexc.raise_with_backtrace exn backtrace
       | Error (exn, _) ->
           (* A replayed search that fails without poisoning the lineage is the cold path's losing
              arm, one level up (gh-ocannl-550): a cached materialize-all decision can meet a

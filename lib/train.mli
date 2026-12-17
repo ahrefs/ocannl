@@ -639,7 +639,8 @@ val tune_placements :
     cannot be cancelled, so the call can overrun it by each search's own overrun, by arm B's floors
     when arm A spent everything, and by the shipped routine's compile. Every report carries the
     call's budget and the search's share ([call_budget_s], [call_share_s]); a decision reached over
-    a cut search is not recorded in the placement store.
+    a cut search is not recorded in an ordinary placement store (under [autotune_pin_dir], any
+    measured decision is recorded keep-first, stamped with [call_budget_stopped_flips]).
 
     An arm that fails is a {e losing} arm, not a failed run (gh-ocannl-550): a search that
     terminates on a fatal failure ranks at [infinity], the other arm's completed winner ships and
@@ -764,16 +765,22 @@ val tune_placements :
     schedule-cache replay -- instead of enumerating candidates and searching both arms and every
     flip. On that path [report] observes exactly one report, the shipped placement's, so the
     positional two-arm contract above holds for cold runs and [on_ship] remains the identity of the
-    artifact either way; [flip_report] observes nothing. A replayed search that fails without
-    poisoning the lineage is a losing arm one level up: it is not reported, the recorded decision is
-    treated as stale, and the two arms are searched and reported in position. An entry is recorded
-    only from clean evidence (every observed search completed, none with contention-refused windows
-    or cut by its budget, the shipped one having timed something), never under a forced [ship_arm]
-    -- which also never consults the store: the override keeps precedence over a recorded decision
-    exactly as over a measured one -- and is ignored, and overwritten by the cold run that follows,
-    when its decision no longer reproduces the program it was measured on. The directory is resolved
-    as {!Autotune.tune} resolves it ({!Autotune.resolve_cache_dir}), [cache_dir = ""] disabling both
-    stores.
+    artifact either way; [flip_report] observes nothing. Under an ordinary cache, a replayed search
+    that fails without poisoning the lineage is a losing arm one level up: it is not reported, the
+    recorded decision is treated as stale, and the two arms are searched and reported in position.
+    Under a pin directory ([autotune_pin_dir], gh-ocannl-2874), a valid recorded placement whose
+    replayed search or compile fails (or substitutes) fails the call strictly instead of falling
+    back to the arms. An entry is recorded only from clean evidence in an ordinary cache (every
+    observed search completed, none with contention-refused windows or cut by its budget, the
+    shipped one having timed something, and the flip chain not stopped by a call budget), whereas a
+    pin directory records any decision whose observed searches all completed and measured a finite
+    time (recording [call_budget_stopped_flips] and publishing keep-first via
+    {!Ir.Schedule_cache.publish_placements}, while an ordinary cache ignores entries with
+    [call_budget_stopped_flips] set). Never recorded under a forced [ship_arm] -- which also never
+    consults the store: the override keeps precedence over a recorded decision exactly as over a
+    measured one -- and ignored, and overwritten by the cold run that follows, when its decision no
+    longer reproduces the program it was measured on. The directory is resolved as {!Autotune.tune}
+    resolves it ({!Autotune.resolve_cache_dir}), [cache_dir = ""] disabling both stores.
 
     gh-ocannl-1020, [placement_store] (config [tune_placement_store], default [true]): [false]
     bypasses the placement-decision store alone -- neither consulted nor recorded, the posture a

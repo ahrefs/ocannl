@@ -23,7 +23,7 @@ module SC = Ir.Schedule_cache
     {!plant} does. *)
 let entry ?(numerics = SC.numerics_tag ()) ?(codegen = "synthetic")
     ?(objective = SC.objective_tag ()) ?(saved = []) ?segments ?(best_ms = 0.) ?(baseline_ms = 0.)
-    ?mma_best_ms ~backend ~source_digest () : SC.entry =
+    ?mma_best_ms ?refusals ~backend ~source_digest () : SC.entry =
   {
     version = SC.entry_version;
     backend;
@@ -42,7 +42,7 @@ let entry ?(numerics = SC.numerics_tag ()) ?(codegen = "synthetic")
     best_steps = None;
     budget_cut = false;
     finals = None;
-    refusals = None;
+    refusals;
   }
 
 (** [key ~backend ~facts ~timing_identity ~limits ~capabilities canon] is the key [Autotune.tune]
@@ -58,11 +58,11 @@ let key ~backend ~facts ~timing_identity ~limits ~capabilities canon =
     [saved] and [segments]. Returns the store's cache I/O ({!SC.recording_cache_io}): what a claim
     resting on the planted entry is waived by ({!unless_refused}). Without a concrete timing
     identity the key is [None], nothing is stored, and the record is empty. *)
-let plant ?saved ?segments ?best_ms ?baseline_ms ~cache_dir ~backend ~facts ~timing_identity ~limits
-    ~capabilities canon =
+let plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ~cache_dir ~backend ~facts
+    ~timing_identity ~limits ~capabilities canon =
   let regime = SC.resolve_regime ~facts ~limits ~capabilities ~backend () in
   let stored =
-    entry ?saved ?segments ?best_ms ?baseline_ms ~backend:(SC.regime_backend regime)
+    entry ?saved ?segments ?best_ms ?baseline_ms ?refusals ~backend:(SC.regime_backend regime)
       ~numerics:(SC.regime_numerics regime) ~codegen:(SC.regime_codegen regime)
       ~objective:(SC.regime_objective regime) ~source_digest:(SC.digest canon) ()
   in

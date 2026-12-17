@@ -49,4 +49,14 @@ recorded: the next call replays the recorded decision: true
 stopped: no search was cut by its share: true
 stopped: the call's budget stopped the flips before any: true
 stopped: nothing was recorded, so the next call compares the arms afresh: true
+pinned stopped: the call's budget stopped the flips before any: true
+pinned stopped: recorded with call_budget_stopped_flips = true: true
+pinned stopped: an unbudgeted pinned call replays the cut decision: true
+pinned stopped: an ordinary unpinned call ignores the cut placement entry: true
+pinned tight: at least one arm search was cut by its share: true
+pinned tight: the call's budget stopped the flips before any: true
+pinned tight: recorded with call_budget_stopped_flips = true: true
+pinned tight: an unbudgeted pinned call replays the cut-arm decision: true
+pinned stopped directory: its stores were not all refused: true
+pinned tight directory: its stores were not all refused: true
 tune_call_budget: done

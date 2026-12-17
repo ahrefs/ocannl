@@ -25,6 +25,8 @@ open Base
 open Ocannl
 open Ocannl.Operation.DSL_modules
 module LL = Ir.Low_level
+module SC = Ir.Schedule_cache
+module Cache_plant = Test_utils.Cache_plant
 open Verdict.Claims
 
 let backend_name = Context.backend_name (Context.cpu ())
@@ -82,6 +84,8 @@ type call = {
   total_attempts : int;
   replayed : bool;  (** Whether the shipped placement was the placement store's, replayed. *)
   flips_budget : int;  (** The call's [inline_flips]. *)
+  keyed : bool;  (** Whether the search root had a concrete timing identity. *)
+  ios : SC.cache_io list;  (** Every cache I/O operation the call performed. *)
 }
 
 (* Each call searches in a cache of its own: a search must not replay another call's crown. *)
@@ -103,7 +107,7 @@ let run ?call_budget ?(settings = []) ?(placement_store = false) ?(jump = 0.) ?(
   let search_attempts () =
     List.count !attempts ~f:(fun (s, _) -> s = !n_searches) |> Float.of_int
   in
-  let (ctx, routine), _record =
+  let (root, (ctx, routine), keyed, ios), _record =
     Autotune.Seam.with_value Autotune.on_candidate_attempt on_attempt @@ fun () ->
     Autotune.Seam.with_value Autotune.call_budget_elapsed (fun _real ->
         Float.of_int (List.length !attempts) +. if !n_arm >= 2 then jump else 0.)
@@ -112,18 +116,25 @@ let run ?call_budget ?(settings = []) ?(placement_store = false) ?(jump = 0.) ?(
     Scripted_search.scripted ~settings
       ~measure:(fun _ -> script ())
       (fun () ->
-        Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir ~placement_store
-          ~inline_flips:flips_budget ?call_budget
-          ~on_ship:(fun s -> replayed := s.Train.ship_replayed)
-          ~report:(fun r ->
-            Int.incr n_arm;
-            reports := (false, r) :: !reports)
-          ~flip_report:(fun r -> reports := (true, r) :: !reports)
-          (Context.cpu ()) loss comp Ir.Indexing.Empty)
+        let root = Context.cpu () in
+        let keyed = Option.is_some (Context.timing_identity root) in
+        let compiled, ios =
+          SC.recording_cache_io (fun () ->
+              Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir ~placement_store
+                ~inline_flips:flips_budget ?call_budget
+                ~on_ship:(fun s -> replayed := s.Train.ship_replayed)
+                ~report:(fun r ->
+                  Int.incr n_arm;
+                  reports := (false, r) :: !reports)
+                ~flip_report:(fun r -> reports := (true, r) :: !reports)
+                root loss comp Ir.Indexing.Empty)
+        in
+        (root, compiled, keyed, ios))
   in
   let ctx = Context.run ctx routine in
   let output = Context.get_values ctx loss.Tensor.value in
   Context.release ctx;
+  Context.release root;
   let attempts = List.rev !attempts and reports = List.rev !reports in
   let searches =
     List.mapi reports ~f:(fun i (flip, report) ->
@@ -140,7 +151,15 @@ let run ?call_budget ?(settings = []) ?(placement_store = false) ?(jump = 0.) ?(
               (Option.value_map s.report.Autotune.call_share_s ~default:"-"
                  ~f:(Printf.sprintf "%.4g"))
               (String.concat ~sep:"," s.attempts))));
-  ( { searches; output; total_attempts = List.length attempts; replayed = !replayed; flips_budget },
+  ( {
+      searches;
+      output;
+      total_attempts = List.length attempts;
+      replayed = !replayed;
+      flips_budget;
+      keyed;
+      ios;
+    },
     List.length attempts = List.length (List.concat_map searches ~f:(fun s -> s.attempts)) )
 
 let arms c = List.filter c.searches ~f:(fun s -> not s.flip)
@@ -263,10 +282,20 @@ let () =
   p_all "per-search: every report carries the per-search budget, the tighter cut"
     per_search.searches ~f:(fun s -> Option.equal Float.equal s.report.Autotune.budget_s (Some 1.))
 
-(* --- the placement store: a decision reached with flips left unsearched is not recorded --- *)
+(* --- the placement store: ordinary caches skip cut chains; a pin directory records them --- *)
 
 let recorded_cache_dir = "autotune_cache_call_budget_recorded"
 let stopped_cache_dir = "autotune_cache_call_budget_stopped"
+let pinned_stopped_cache_dir = "autotune_cache_call_budget_pinned_stopped"
+let pinned_tight_cache_dir = "autotune_cache_call_budget_pinned_tight"
+
+let stored_placement ~cache_dir =
+  SC.recording_cache_io (fun () ->
+      match
+        List.filter (SC.entry_keys ~dir:cache_dir) ~f:(String.is_prefix ~prefix:"placements-")
+      with
+      | [ k ] -> SC.lookup_placements ~dir:cache_dir ~key:(Some k)
+      | _ -> None)
 
 let () =
   (* The control: a budget nothing spends, so the decision is recorded and the next call, with no
@@ -284,6 +313,39 @@ let () =
   let after_stopped, _ =
     run ~placement_store:true ~warm:true ~cache_dir:stopped_cache_dir "after-stopped"
   in
+  (* Under a pin directory, the cut decision is persisted with [call_budget_stopped_flips = true]
+     and replayed by an unbudgeted pinned call, while an ordinary unpinned call ignores it. *)
+  let pinned_stopped, _ =
+    run ~call_budget:1000. ~jump:1000. ~placement_store:true
+      ~settings:[ ("autotune_pin_dir", pinned_stopped_cache_dir) ]
+      ~cache_dir:pinned_stopped_cache_dir "pinned-stopped"
+  in
+  let pinned_stopped_entry, pinned_stopped_verify =
+    stored_placement ~cache_dir:pinned_stopped_cache_dir
+  in
+  let after_pinned_stopped, _ =
+    run ~placement_store:true ~warm:true
+      ~settings:[ ("autotune_pin_dir", pinned_stopped_cache_dir) ]
+      ~cache_dir:pinned_stopped_cache_dir "after-pinned-stopped"
+  in
+  let ordinary_after_pinned, _ =
+    run ~placement_store:true ~warm:true ~cache_dir:pinned_stopped_cache_dir "ordinary-after-pinned"
+  in
+  (* A tight call budget cuts both the arms' shares ([budget_cut = true]) and the flips: under a pin
+     directory the decision is still recorded and replayed without a budget. *)
+  let pinned_tight, _ =
+    run ~call_budget:3. ~placement_store:true
+      ~settings:[ ("autotune_pin_dir", pinned_tight_cache_dir) ]
+      ~cache_dir:pinned_tight_cache_dir "pinned-tight"
+  in
+  let pinned_tight_entry, pinned_tight_verify =
+    stored_placement ~cache_dir:pinned_tight_cache_dir
+  in
+  let after_pinned_tight, _ =
+    run ~placement_store:true ~warm:true
+      ~settings:[ ("autotune_pin_dir", pinned_tight_cache_dir) ]
+      ~cache_dir:pinned_tight_cache_dir "after-pinned-tight"
+  in
   p_all ~min:2 "recorded: no search was cut" recorded.searches ~f:(fun s ->
       not s.report.Autotune.budget_cut);
   p "recorded: the next call replays the recorded decision"
@@ -293,6 +355,43 @@ let () =
   p_empty "stopped: the call's budget stopped the flips before any" ~over:stopped.searches
     (flips stopped);
   p "stopped: nothing was recorded, so the next call compares the arms afresh"
-    ((not after_stopped.replayed) && List.length (arms after_stopped) = 2)
+    ((not after_stopped.replayed) && List.length (arms after_stopped) = 2);
+  p_empty "pinned stopped: the call's budget stopped the flips before any"
+    ~over:pinned_stopped.searches (flips pinned_stopped);
+  Cache_plant.unless_unkeyed_or_refused ~identity:pinned_stopped.keyed
+    (pinned_stopped.ios @ pinned_stopped_verify)
+    "pinned stopped: recorded with call_budget_stopped_flips = true"
+    (Option.exists pinned_stopped_entry ~f:(fun e -> e.SC.call_budget_stopped_flips));
+  Cache_plant.unless_unkeyed_or_refused
+    ~identity:(pinned_stopped.keyed && after_pinned_stopped.keyed)
+    (pinned_stopped.ios @ after_pinned_stopped.ios)
+    "pinned stopped: an unbudgeted pinned call replays the cut decision"
+    (after_pinned_stopped.replayed && List.length after_pinned_stopped.searches = 1);
+  Cache_plant.unless_unkeyed_or_refused
+    ~identity:(pinned_stopped.keyed && ordinary_after_pinned.keyed)
+    (pinned_stopped.ios @ ordinary_after_pinned.ios)
+    "pinned stopped: an ordinary unpinned call ignores the cut placement entry"
+    ((not ordinary_after_pinned.replayed) && List.length (arms ordinary_after_pinned) = 2);
+  p_exists "pinned tight: at least one arm search was cut by its share" pinned_tight.searches
+    ~f:(fun s -> s.report.Autotune.budget_cut);
+  p_empty "pinned tight: the call's budget stopped the flips before any" ~over:pinned_tight.searches
+    (flips pinned_tight);
+  Cache_plant.unless_unkeyed_or_refused ~identity:pinned_tight.keyed
+    (pinned_tight.ios @ pinned_tight_verify)
+    "pinned tight: recorded with call_budget_stopped_flips = true"
+    (Option.exists pinned_tight_entry ~f:(fun e -> e.SC.call_budget_stopped_flips));
+  Cache_plant.unless_unkeyed_or_refused
+    ~identity:(pinned_tight.keyed && after_pinned_tight.keyed)
+    (pinned_tight.ios @ after_pinned_tight.ios)
+    "pinned tight: an unbudgeted pinned call replays the cut-arm decision"
+    (after_pinned_tight.replayed && List.length after_pinned_tight.searches = 1);
+  Cache_plant.not_every_store_refused ~expected:pinned_stopped.keyed
+    "pinned stopped directory: its stores were not all refused"
+    (List.filter pinned_stopped.ios ~f:(fun (io : SC.cache_io) ->
+         String.equal io.dir pinned_stopped_cache_dir));
+  Cache_plant.not_every_store_refused ~expected:pinned_tight.keyed
+    "pinned tight directory: its stores were not all refused"
+    (List.filter pinned_tight.ios ~f:(fun (io : SC.cache_io) ->
+         String.equal io.dir pinned_tight_cache_dir))
 
 let () = Stdio.printf "tune_call_budget: done\n"

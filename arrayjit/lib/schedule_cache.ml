@@ -1154,8 +1154,49 @@ let entry_inventory ~dir =
   with_cache_lock ~mode:Read ~dir (fun () -> (read_regime_stamp dir, entry_keys ~dir))
 
 (* One entry I/O protocol for every kind of entry the directory holds: schedule winners, abandoned
-   searches and placement decisions (gh-ocannl-786) share the lock, the regime stamp and the atomic
-   commit, and differ only in payload and version check. *)
+   searches and placement decisions (gh-ocannl-786) share the lock, the regime stamp, the locked
+   read and the atomic commit, and differ only in payload and version check. *)
+let read_locked ?before_read ~file ~key ~of_sexp ~current () =
+  match probe file with
+  | Ok false -> Ok None
+  | Error msg -> Error msg
+  | Ok true -> (
+      try
+        Option.iter before_read ~f:(fun f -> f ());
+        let stored = stored_entry_of_sexp (Sexplib.Sexp.load_sexp file) in
+        (* Another key's entry under this key's digest is a miss, decided before the payload is
+           decoded: it is not this key's answer, however well it decodes. *)
+        if not (String.equal stored.key key) then Ok None
+        else
+          let entry = of_sexp stored.payload in
+          Ok (if current entry then Some entry else None)
+      with
+      (* The filesystem refusing an entry the directory listing just showed -- a Windows peer
+         holding it without share-read -- is a refusal; an entry that fails to parse or decode is a
+         miss the lookup decided. Both read as a miss. *)
+      | Stdlib.Sys_error msg -> Error msg
+      | exn when not (process_level exn) -> Ok None)
+
+(* Uniqueness, failure cleanup and the Windows-safe commit all live in [Atomic_file]: the committed
+   entry is either the old complete file or the new complete file, never an intention. The injection
+   point sits in the staged-but-uncommitted window, which is what makes that guarantee testable. *)
+let commit_locked ~file ~key sexp =
+  try
+    Utils.Atomic_file.write_all ~path:file
+      ~data:(Sexp.to_string_hum (sexp_of_stored_entry { key; payload = sexp }))
+      ~before_commit:(fun () ->
+        Resource_fault_injection.hit
+          ~artifact:(Cache_file { path = file })
+          Schedule_cache_before_commit)
+      ();
+    None
+  with Stdlib.Sys_error msg ->
+    (* The cache is an optimization, so a filesystem refusal -- a directory that turned unwritable,
+       a Windows peer still holding this entry open past the bounded commit retry -- means the
+       tuning result is not saved, not that the run fails. [Atomic_file.write_all] has already
+       removed the staging file; an earlier complete entry is still in place. *)
+    Some msg
+
 let store_sexp ~dir ~key sexp =
   Option.iter key ~f:(fun key ->
       ensure_dir dir;
@@ -1166,27 +1207,7 @@ let store_sexp ~dir ~key sexp =
                  else in the process would ever remove it, and a cache directory is long-lived.
                  Sweep once per process, from the writers rather than on a timer. *)
               Utils.Atomic_file.cleanup_stale_once dir;
-              let file = cache_file ~dir ~key in
-              (* Uniqueness, failure cleanup and the Windows-safe commit all live in [Atomic_file]:
-                 the committed entry is either the old complete file or the new complete file, never
-                 an intention. The injection point sits in the staged-but-uncommitted window, which
-                 is what makes that guarantee testable. *)
-              try
-                Utils.Atomic_file.write_all ~path:file
-                  ~data:(Sexp.to_string_hum (sexp_of_stored_entry { key; payload = sexp }))
-                  ~before_commit:(fun () ->
-                    Resource_fault_injection.hit
-                      ~artifact:(Cache_file { path = file })
-                      Schedule_cache_before_commit)
-                  ();
-                None
-              with Stdlib.Sys_error msg ->
-                (* The cache is an optimization, so a filesystem refusal -- a directory that turned
-                   unwritable, a Windows peer still holding this entry open past the bounded commit
-                   retry -- means the tuning result is not saved, not that the run fails. [publish]
-                   has already removed the staging file; an earlier complete entry is still in
-                   place. *)
-                Some msg)
+              commit_locked ~file:(cache_file ~dir ~key) ~key sexp)
         with
         | Ok refusal -> refusal
         | Error Missing_dir -> Some (dir ^ ": the cache directory could not be created")
@@ -1204,27 +1225,12 @@ let lookup_sexp ~dir ~key ~of_sexp ~current =
            sweep. *)
         open_cache ~mode:Read ~dir (fun () ->
             let file = cache_file ~dir ~key in
-            match probe file with
-            | Ok false -> Ok None
-            | Error msg -> Error msg
-            | Ok true -> (
-                try
-                  Resource_fault_injection.hit
-                    ~artifact:(Cache_file { path = file })
-                    Schedule_cache_before_replay;
-                  let stored = stored_entry_of_sexp (Sexplib.Sexp.load_sexp file) in
-                  (* Another key's entry under this key's digest is a miss, decided before the
-                     payload is decoded: it is not this key's answer, however well it decodes. *)
-                  if not (String.equal stored.key key) then Ok None
-                  else
-                    let entry = of_sexp stored.payload in
-                    Ok (if current entry then Some entry else None)
-                with
-                (* The filesystem refusing an entry the directory listing just showed -- a Windows
-                   peer holding it without share-read -- is a refusal; an entry that fails to parse
-                   or decode is a miss the lookup decided. Both read as a miss. *)
-                | Stdlib.Sys_error msg -> Error msg
-                | exn when not (process_level exn) -> Ok None))
+            read_locked
+              ~before_read:(fun () ->
+                Resource_fault_injection.hit
+                  ~artifact:(Cache_file { path = file })
+                  Schedule_cache_before_replay)
+              ~file ~key ~of_sexp ~current ())
       in
       (* A missing directory is the ordinary miss before the first store; a superseded generation is
          the ordinary miss after a regime bump, until a store sweeps it. *)
@@ -1236,14 +1242,13 @@ let lookup_sexp ~dir ~key ~of_sexp ~current =
       note_io { op = Lookup; dir; key; refusal };
       match opened with Ok (Ok entry) -> entry | Ok (Error _) | Error _ -> None)
 
-let store ~dir ~key entry = store_sexp ~dir ~key (sexp_of_entry entry)
+type 'a publication = Published | Kept_existing of 'a | Not_published of string option
 
-type publication = Published | Kept_existing | Not_published of string option
-
-(* gh-ocannl-2797: [store]'s commit, but decided under the same write lock as a read of the entry
-   already there: an existing current entry [keep] accepts stays, and a read the filesystem refuses
-   publishes nothing (an entry this process cannot read is not one it may assume absent). *)
-let publish ~dir ~key ~keep entry =
+(* gh-ocannl-2797, gh-ocannl-2874: [store_sexp]'s commit, decided under the same write lock as a
+   read of the entry already there: an existing current entry [keep] accepts stays and is returned
+   in [Kept_existing], and a read the filesystem refuses publishes nothing (an entry this process
+   cannot read is not one it may assume absent). *)
+let publish_sexp ~dir ~key ~of_sexp ~sexp_of ~current ~keep entry =
   match key with
   | None -> Not_published None
   | Some key ->
@@ -1252,37 +1257,13 @@ let publish ~dir ~key ~keep entry =
         open_cache ~mode:Write ~dir (fun () ->
             Utils.Atomic_file.cleanup_stale_once dir;
             let file = cache_file ~dir ~key in
-            let existing =
-              match probe file with
-              | Error msg -> Error msg
-              | Ok false -> Ok None
-              | Ok true -> (
-                  try
-                    let stored = stored_entry_of_sexp (Sexplib.Sexp.load_sexp file) in
-                    if not (String.equal stored.key key) then Ok None
-                    else
-                      let e = entry_of_sexp stored.payload in
-                      Ok (if e.version = entry_version then Some e else None)
-                  with
-                  | Stdlib.Sys_error msg -> Error msg
-                  | exn when not (process_level exn) -> Ok None)
-            in
-            match existing with
+            match read_locked ~file ~key ~of_sexp ~current () with
             | Error msg -> Not_published (Some msg)
-            | Ok (Some e) when keep e -> Kept_existing
+            | Ok (Some e) when keep e -> Kept_existing e
             | Ok (Some _ | None) -> (
-                try
-                  Utils.Atomic_file.write_all ~path:file
-                    ~data:
-                      (Sexp.to_string_hum
-                         (sexp_of_stored_entry { key; payload = sexp_of_entry entry }))
-                    ~before_commit:(fun () ->
-                      Resource_fault_injection.hit
-                        ~artifact:(Cache_file { path = file })
-                        Schedule_cache_before_commit)
-                    ();
-                  Published
-                with Stdlib.Sys_error msg -> Not_published (Some msg)))
+                match commit_locked ~file ~key (sexp_of entry) with
+                | None -> Published
+                | Some msg -> Not_published (Some msg)))
       in
       let result =
         match decided with
@@ -1295,10 +1276,17 @@ let publish ~dir ~key ~keep entry =
       in
       (* A kept entry is what this call read, admitted: no store committed. *)
       (match result with
-      | Kept_existing -> note_io { op = Lookup; dir; key; refusal = None }
+      | Kept_existing _ -> note_io { op = Lookup; dir; key; refusal = None }
       | Published -> note_io { op = Store; dir; key; refusal = None }
       | Not_published refusal -> note_io { op = Store; dir; key; refusal });
       result
+
+let store ~dir ~key entry = store_sexp ~dir ~key (sexp_of_entry entry)
+
+let publish ~dir ~key ~keep entry =
+  publish_sexp ~dir ~key ~of_sexp:entry_of_sexp ~sexp_of:sexp_of_entry
+    ~current:(fun e -> e.version = entry_version)
+    ~keep entry
 
 let lookup ~dir ~key =
   lookup_sexp ~dir ~key ~of_sexp:entry_of_sexp ~current:(fun e -> e.version = entry_version)
@@ -1338,6 +1326,7 @@ type placement_entry = {
   shipped_ms : float;
   arm_a_ms : float;
   arm_b_ms : float;
+  call_budget_stopped_flips : bool;
 }
 [@@deriving sexp]
 
@@ -1347,8 +1336,9 @@ type placement_entry = {
    2: gh-ocannl-1388 -- decisions compared arm searches that lacked the seeded untuned floor
    3: gh-ocannl-2507 -- decisions compared Metal arm searches without the reduction-sink floor
    4: gh-ocannl-2506 -- decisions compared Metal arm searches without untuned split reductions
+   5: gh-ocannl-2874 -- call_budget_stopped_flips marks a decision reached after the call budget stopped flips
 *)
-let placement_entry_version = 4
+let placement_entry_version = 5
 
 let placement_matches_regime (r : regime) ~problem_digest (e : placement_entry) =
   String.equal e.problem_digest problem_digest
@@ -1361,6 +1351,11 @@ let placement_key ~timing_identity ~regime canonical =
   Option.map (cache_key ~timing_identity ~regime canonical) ~f:(fun key -> "placements-" ^ key)
 
 let store_placements ~dir ~key entry = store_sexp ~dir ~key (sexp_of_placement_entry entry)
+
+let publish_placements ~dir ~key ~keep entry =
+  publish_sexp ~dir ~key ~of_sexp:placement_entry_of_sexp ~sexp_of:sexp_of_placement_entry
+    ~current:(fun e -> e.version = placement_entry_version)
+    ~keep entry
 
 let lookup_placements ~dir ~key =
   lookup_sexp ~dir ~key ~of_sexp:placement_entry_of_sexp ~current:(fun e ->

@@ -1964,14 +1964,16 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
-; gh-ocannl-2797: a crowned schedule pinned across processes (autotune_pin_dir): fresh child
-; processes of this executable record, control and replay scripted searches on cc.
+; gh-ocannl-2797, gh-ocannl-2874: a crowned schedule and placement pinned across processes
+; (autotune_pin_dir): fresh child processes of this executable record, control and replay scripted
+; searches on cc, and a backend-selected leg exercises GPU timing identity and dispatchable replay.
 
 (test
- ; ocannl-backend: cc -- Context.cpu (); the scripted ranking is backend-independent
  (name autotune_pin_dir)
  (package neural_nets_lib)
- (deps ocannl_config)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
  (modules autotune_pin_dir)
  (libraries
   base
@@ -1981,6 +1983,8 @@
   fresh_process
   arrayjit.verdict
   fissioned_chain
+  ll_test
+  lowering_fingerprint
   scripted_search
   test_utils
   arrayjit.utils
@@ -20485,6 +20489,7 @@
   arrayjit.verdict
   ll_test
   scripted_search
+  test_utils
   arrayjit.context
   arrayjit.autotune
   arrayjit.utils)
