@@ -107,3 +107,12 @@ subst_idx failure in output transform declines cleanly without minting nodes: tr
 subst_idx failure in strip lhs declines cleanly without minting nodes: true
 subst_idx failure in strip rebuild rhs declines cleanly without minting nodes: true
 control: passthrough hook rewrites the odd-extent conv and mints transformed buffers: true
+--- leg 6d: loop extent overflow decline ---
+batch loop to_ = max_int: declined unchanged without minting buffers: true
+output channel loop to_ = max_int: declined unchanged without minting buffers: true
+reduction channel loop to_ = max_int: declined unchanged without minting buffers: true
+spatial output loop to_ = max_int: declined unchanged without minting buffers: true
+batch loop to_ = -1 (empty): declined unchanged without minting buffers: true
+batch loop to_ = -2 (negative extent): declined unchanged without minting buffers: true
+control: batch loop to_ = max_int - 1: accepted, mints 3 buffers, keeps exact batch upper bound: true
+control: batch loop to_ = 0 (extent 1): accepted, mints 3 buffers, keeps exact batch upper bound: true

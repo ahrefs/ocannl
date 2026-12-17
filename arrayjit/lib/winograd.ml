@@ -88,7 +88,8 @@ let mint ~site_key ~role ~(like : Tn.t) prec dims =
    or the [FMA] form), where [a] reads the input at two axes [o + k] -- an output iterator plus a
    window iterator -- and [b] reads the kernel at the window iterators. *)
 
-type loop = { index : Idx.symbol; from_ : int; to_ : int }
+type raw_loop = { index : Idx.symbol; from_ : int; to_ : int }
+type loop = { index : Idx.symbol; to_ : int; extent : int }
 
 let nest_of (stmt : LL.t) =
   let rec go loops = function
@@ -181,12 +182,22 @@ let plain_at s (idcs : Idx.axis_index array) =
     | _ -> None)
 
 let find_site (stmt : LL.t) : site option =
-  let* loops, d, di, llsc = nest_of stmt in
+  let* raw_loops, d, di, llsc = nest_of stmt in
+  (* Every loop must start at 0 with a positive, representable extent [to_ + 1]; an unchecked [to_ +
+     1] at [to_ = max_int] wraps to [min_int] and would mint negative-dimension buffers. *)
+  let* loops =
+    List.map raw_loops ~f:(fun (l : raw_loop) ->
+        if l.from_ <> 0 then None
+        else
+          let* extent = Idx.Checked.Int.add ~lo:0 l.to_ 1 in
+          Some { index = l.index; to_ = l.to_; extent })
+    |> Option.all
+  in
   let* (a0, ai0), (b0, bi0), rebuild = match_rhs ~d ~di llsc in
   let loop_syms = List.map loops ~f:(fun l -> l.index) in
   let is_loop s = List.mem loop_syms s ~equal:Idx.equal_symbol in
   let extent s =
-    List.find_map loops ~f:(fun l -> if Idx.equal_symbol l.index s then Some (l.to_ + 1) else None)
+    List.find_map loops ~f:(fun l -> if Idx.equal_symbol l.index s then Some l.extent else None)
   in
   (* The conv components of an index map: axes [o + k] with unit coefficients and offset 0. *)
   let conv_components idcs =
@@ -256,7 +267,6 @@ let find_site (stmt : LL.t) : site option =
   in
   let d_o = others di and a_o = others ai and b_o = others bi in
   let mem l s = List.mem l s ~equal:Idx.equal_symbol in
-  let loops_ok = List.for_all loops ~f:(fun l -> l.from_ = 0) in
   let roles_ok () =
     (* Every nest loop other than the specials is the output channel (in [d] and [b]), the reduction
        channel (in [a] and [b]) or a batch axis (in [d] and [a]); every symbol occurs at most once
@@ -280,7 +290,7 @@ let find_site (stmt : LL.t) : site option =
     (not (Tn.equal a d))
     && (not (Tn.equal b d))
     && (not (Tn.equal a b))
-    && loops_ok && separable && all_plain di ~except:[] && all_plain bi ~except:[]
+    && separable && all_plain di ~except:[] && all_plain bi ~except:[]
     && all_plain ai ~except:[ h.a_axis; w.a_axis ]
     && roles_ok () && one_oc && all_mentioned && f32 d && f32 a && f32 b
   then
@@ -381,7 +391,7 @@ let rewrite_site (s : site) : LL.t option =
   let p = s.prec in
   let ext sym =
     List.find_map_exn s.loops ~f:(fun l ->
-        if Idx.equal_symbol l.index sym then Some (l.to_ + 1) else None)
+        if Idx.equal_symbol l.index sym then Some l.extent else None)
   in
   let nth = s.h.n_o / 2 and ntw = s.w.n_o / 2 in
   let is_o sym = Idx.equal_symbol sym s.h.o || Idx.equal_symbol sym s.w.o in
@@ -544,7 +554,7 @@ let rewrite_site (s : site) : LL.t option =
            let from_, to_ =
              if Idx.equal_symbol l.index s.h.o then h_range
              else if Idx.equal_symbol l.index s.w.o then w_range
-             else (l.from_, l.to_)
+             else (0, l.to_)
            in
            LL.For_loop { index; from_; to_; body; axis = LL.Serial }))
   in

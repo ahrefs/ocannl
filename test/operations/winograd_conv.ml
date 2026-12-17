@@ -642,3 +642,73 @@ let () =
   in
   p "control: passthrough hook rewrites the odd-extent conv and mints transformed buffers"
     ((not (LL.equal control_rewritten odd_llc)) && Winograd.retained () = before_control + 6)
+
+(* {1 Leg 6d: loop extent overflow and non-positive upper-bound declines} *)
+
+let () =
+  printf "--- leg 6d: loop extent overflow decline ---\n";
+  let module B = Ll_test in
+  let m = Int.max_value in
+  let x = node 50800 [| n_b; n_o + 2; n_o + 2; n_ic |] "wox"
+  and k = node 50801 [| n_oc; 3; 3; n_ic |] "wok"
+  and d = node 50802 [| n_b; n_o; n_o; n_oc |] "wod" in
+  List.iter [ x; k; d ] ~f:B.materialize;
+  let nest_with_bounds ?(b_to = n_b - 1) ?(oh_to = n_o - 1) ?(ow_to = n_o - 1) ?(oc_to = n_oc - 1)
+      ?(ic_to = n_ic - 1) () =
+    let b = B.sym () and oh = B.sym () and ow = B.sym () and oc = B.sym () and ic = B.sym () in
+    let kh = B.sym () and kw = B.sym () in
+    let di = [| B.iter b; B.iter oh; B.iter ow; B.iter oc |] in
+    B.loop ~from_:0 ~upto:b_to b
+      (B.loop ~from_:0 ~upto:oh_to oh
+         (B.loop ~from_:0 ~upto:ow_to ow
+            (B.loop ~from_:0 ~upto:oc_to oc
+               (B.loop ~from_:0 ~upto:ic_to ic
+                  (B.loop_n kh 3
+                     (B.loop_n kw 3
+                        (B.set d di
+                           (B.add (B.get d di)
+                              (B.mul
+                                 (B.get x
+                                    [|
+                                      B.iter b;
+                                      B.aff [ (1, oh); (1, kh) ] 0;
+                                      B.aff [ (1, ow); (1, kw) ] 0;
+                                      B.iter ic;
+                                    |])
+                                 (B.get k [| B.iter oc; B.iter kh; B.iter kw; B.iter ic |]))))))))))
+  in
+  let check_declined ~what llc =
+    Winograd.reset ();
+    Gc_witness.settle ();
+    let before = Winograd.retained () in
+    let rewritten = Winograd.rewrite llc in
+    p
+      (what ^ ": declined unchanged without minting buffers")
+      (phys_equal rewritten llc && Winograd.retained () = before)
+  in
+  check_declined ~what:"batch loop to_ = max_int" (nest_with_bounds ~b_to:m ());
+  check_declined ~what:"output channel loop to_ = max_int" (nest_with_bounds ~oc_to:m ());
+  check_declined ~what:"reduction channel loop to_ = max_int" (nest_with_bounds ~ic_to:m ());
+  check_declined ~what:"spatial output loop to_ = max_int" (nest_with_bounds ~oh_to:m ());
+  check_declined ~what:"batch loop to_ = -1 (empty)" (nest_with_bounds ~b_to:(-1) ());
+  check_declined ~what:"batch loop to_ = -2 (negative extent)" (nest_with_bounds ~b_to:(-2) ());
+  (* Boundary controls: [to_ = max_int - 1] (largest representable extent) and [to_ = 0] (extent 1)
+     are both accepted and rewrite cleanly without wrapping loop bounds. *)
+  let check_accepted ~what ~expected_b_to llc =
+    Winograd.reset ();
+    Gc_witness.settle ();
+    let before = Winograd.retained () in
+    let rewritten = Winograd.rewrite llc in
+    let b_loops =
+      B.count_stmt rewritten ~f:(function
+        | LL.For_loop { from_ = 0; to_; _ } when to_ = expected_b_to -> true
+        | _ -> false)
+    in
+    p
+      (what ^ ": accepted, mints 3 buffers, keeps exact batch upper bound")
+      ((not (LL.equal rewritten llc)) && Winograd.retained () = before + 6 && b_loops = 3)
+  in
+  check_accepted ~what:"control: batch loop to_ = max_int - 1" ~expected_b_to:(m - 1)
+    (nest_with_bounds ~b_to:(m - 1) ());
+  check_accepted ~what:"control: batch loop to_ = 0 (extent 1)" ~expected_b_to:0
+    (nest_with_bounds ~b_to:0 ())
