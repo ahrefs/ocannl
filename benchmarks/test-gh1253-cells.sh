@@ -1576,4 +1576,62 @@ if harness_leg '14: full mode names its arm fitted only when a calibration cell 
   expect_rejected 'calibrate no-DRAM reading leaves full-mode arm shipped' \
     "$no_dram_unfitted" full_no_dram_fitted "^== cell ${full_site}_shipped"
 fi
+if harness_leg '15: CAPACITY_ONLY refuses ranking knobs and reports only calibration-fitted flags'; then
+  cap_mode=(COMPARE_AUTO_GATE=0 CAPACITY_ONLY=1)
+  cap_refuses_ranking() { # SUBJECT RUN
+    drive "$1" "$2" "${cap_mode[@]}" FILL_CHAINS=4 &&
+      [[ $got == 2 && ! -e "$TMP/runs/$2/calls" ]] &&
+      grep -qF 'CAPACITY_ONLY runs only bandwidth and calibrate, so FILL_CHAINS conflicts with this mode' \
+        "$TMP/runs/$2/stdout"
+  }
+  cap_fitted_only_on_crash() { # SUBJECT RUN
+    drive "$1" "$2" "${cap_mode[@]}" STUB_CRASH=bandwidth,calibrate FILL_CHAINS=4 &&
+      [[ $got == 1 ]] &&
+      grep -qF 'gh1253_cells: CAPACITY_ONLY: fitted nothing; 2 cell(s) failed' "$TMP/runs/$2/stdout" &&
+      ! grep -qF 'fitted --ocannl_model_fill_chains=' "$TMP/runs/$2/stdout"
+  }
+  for spec in \
+    'FILL_CHAINS=4|FILL_CHAINS' \
+    'SHARED_LOAD_RATE=1e12|SHARED_LOAD_RATE' \
+    'FILL_LANE_WIDTH=32|FILL_LANE_WIDTH' \
+    'STAGED_COPY_RATE=5e11|STAGED_COPY_RATE' \
+    'STAGED_IDLE_RATE=5e11|STAGED_IDLE_RATE' \
+    'BARRIER_RATE=1.5e11|BARRIER_RATE'; do
+    setting=${spec%%|*}
+    knob=${spec#*|}
+    run="cap-refuse-$knob"
+    drive "$SRC" "$run" "${cap_mode[@]}" "$setting"
+    check "CAPACITY_ONLY refuses $setting before building" early_exit "$run"
+    check "CAPACITY_ONLY refusal names $knob" \
+      grep -qF "CAPACITY_ONLY runs only bandwidth and calibrate, so $knob conflicts with this mode" \
+        "$TMP/runs/$run/stdout"
+  done
+  drive "$SRC" cap-both-crash "${cap_mode[@]}" STUB_CRASH=bandwidth,calibrate
+  check 'CAPACITY_ONLY with both calibration cells failing exits 1' test "$got" = 1
+  check 'CAPACITY_ONLY with both calibration cells failing reports fitted nothing' \
+    grep -qF 'gh1253_cells: CAPACITY_ONLY: fitted nothing; 2 cell(s) failed' \
+      "$TMP/runs/cap-both-crash/stdout"
+  drive "$SRC" cap-one-crash "${cap_mode[@]}" STUB_CRASH=calibrate
+  check 'CAPACITY_ONLY with calibrate failing exits 1' test "$got" = 1
+  check 'CAPACITY_ONLY with calibrate failing reports only bandwidth fit' \
+    grep -qF 'gh1253_cells: CAPACITY_ONLY: fitted --ocannl_model_dram_bandwidth=1.000000e+11; 1 cell(s) failed' \
+      "$TMP/runs/cap-one-crash/stdout"
+  # Negative control 1: dropping the CAPACITY_ONLY refusal loop lets FILL_CHAINS past preflight,
+  # while fitted_flags alone still prevents reporting the caller flag as fitted.
+  cap_no_refuse=$(mutant cap-no-refuse '
+    /^  for knob in FILL_CHAINS / { skip = 1; next }
+    skip && /^  done$/ { skip = 0; next }
+    !skip { print }') || exit 2
+  expect_rejected 'CAPACITY_ONLY accepts ranking knob when refusal is removed' \
+    "$cap_no_refuse" cap_refuses_ranking '^== cell bandwidth'
+  check 'fitted_flags still reports fitted nothing even if refusal is bypassed' \
+    cap_fitted_only_on_crash "$cap_no_refuse" cap-fitted-only-bypass
+  # Negative control 2: also reverting fitted_flags back to model reports caller-stated FILL_CHAINS as fitted.
+  cap_leak_fitted=$(mutant cap-leak-fitted '
+    /^  for knob in FILL_CHAINS / { skip = 1; next }
+    skip && /^  done$/ { skip = 0; next }
+    !skip { sub(/fitted \$\{fitted_flags\[\*\]:-nothing\}/, "fitted ${model[*]:-nothing}"); print }') || exit 2
+  expect_rejected 'reverting fitted_flags to model reports caller-stated FILL_CHAINS as fitted when both cells crash' \
+    "$cap_leak_fitted" cap_fitted_only_on_crash 'CAPACITY_ONLY: fitted --ocannl_model_fill_chains=4; 2 cell\(s\) failed'
+fi
 finish
