@@ -4900,14 +4900,12 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
         with Shape_error (s, trace) -> raise @@ Shape_error (s, Constraint_failed constr :: trace))
     @@ List.zip_exn dims1 dims2
   in
-  let r1_subst = Substituted_row.subst env @@ fst eq
-  and r2_subst = Substituted_row.subst env @@ snd eq in
-  let r1 : t = (r1_subst :> t) and r2 : t = (r2_subst :> t) in
+  let r1 = subst_row env @@ fst eq and r2 = subst_row env @@ snd eq in
   let l = List.length in
-  match ((r1, r1_subst), (r2, r2_subst)) with
-  | (r1, _), (r2, _) when equal_row r1 r2 -> ([], env)
-  | ( ({ beg_dims = beg_dims1; dims = dims1; bcast = Row_var v1; prov = _ }, _),
-      ({ beg_dims = beg_dims2; dims = dims2; bcast = Row_var v2; prov = _ }, _) )
+  match (r1, r2) with
+  | r1, r2 when equal_row r1 r2 -> ([], env)
+  | ( { beg_dims = beg_dims1; dims = dims1; bcast = Row_var v1; prov = _ },
+      { beg_dims = beg_dims2; dims = dims2; bcast = Row_var v2; prov = _ } )
     when equal_row_var v1 v2 ->
       let dims1_l = l dims1
       and dims2_l = l dims2
@@ -4942,9 +4940,8 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
            prefixes of each list elementwise; see [unify_suffix] which is symmetric and the
            double-reverse cancels). *)
         unify_suffix result (List.rev beg_dims1) (List.rev beg_dims2) @@ min beg_dims1_l beg_dims2_l
-  | (({ beg_dims = beg_dims1; dims = dims1; bcast = Row_var v; prov = _ } as r1), _), (r2, r2_subst)
-  | (r2, r2_subst), (({ beg_dims = beg_dims1; dims = dims1; bcast = Row_var v; prov = _ } as r1), _)
-    -> (
+  | ({ beg_dims = beg_dims1; dims = dims1; bcast = Row_var v; prov = _ } as r1), r2
+  | r2, ({ beg_dims = beg_dims1; dims = dims1; bcast = Row_var v; prov = _ } as r1) ->
       let dims1_l : int = l dims1
       and dims2_l : int = l r2.dims
       and beg_dims1_l : int = l beg_dims1 in
@@ -4962,7 +4959,7 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
         raise @@ Shape_error ("Number of axes mismatch", [ Row_mismatch [ r1; r2 ] ])
       else
         let orig_rows = [ r1; r2 ] in
-        let (beg_handled : bool), (ineqs, env), (value_subst : Substituted_row.t) =
+        let (beg_handled : bool), (ineqs, env), (value : row) =
           match r2.bcast with
           | Row_var v2 ->
               let beg_dims2 = r2.beg_dims in
@@ -4988,11 +4985,10 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
               let result =
                 unify_suffix result (List.rev beg_dims1) (List.rev beg_dims2) beg_dims_l
               in
-              let value_subst =
-                Substituted_row.with_flanks r2_subst ~beg_dims:(List.drop beg_dims2 beg_dims_l)
-                  ~dims ~prov
+              let value =
+                { beg_dims = List.drop beg_dims2 beg_dims_l; dims; bcast = r2.bcast; prov }
               in
-              (beg_dims_l = l beg_dims1, result, value_subst)
+              (beg_dims_l = l beg_dims1, result, value)
           | Broadcastable ->
               (* r2 is closed with structural flanks beg_dims2/dims2. We match r1.beg_dims1
                  outer-left and r1.dims1 outer-right against r2's flat axis list. The middle (axes
@@ -5018,187 +5014,28 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
                 |> List.fold ~init:([], env) ~f:(fun acc (d1, d2) ->
                     solve acc (Dim_eq { d1; d2; origin }))
               in
-              let value_subst =
-                Substituted_row.of_closed ~beg_dims:value_beg_dims ~dims:value_dims ~prov
+              let value =
+                { beg_dims = value_beg_dims; dims = value_dims; bcast = Broadcastable; prov }
               in
-              (true, result, value_subst)
+              (true, result, value)
         in
-        (* Flank unification above can have solved a dimension variable that also occurs in
-           [value]'s absorbed axes: re-substitute in the post-flank [env] before handing it to
-           [apply_row_constraint], [visit_rows_for_row_solution], or [solve_row]
-           ([apply_row_constraint] writes no [Solved_dim] or [Solved_row], so [value] stays current
-           in [result]). *)
-        let value_subst =
-          if beg_handled then Substituted_row.subst env (value_subst :> row) else value_subst
-        in
-        let value : row = (value_subst :> row) in
-        (* From now on, we have no use for un-reduced r2 since we deal with the row variable. *)
-        let r2 : row = value in
-        let ineqs : constraint_ list ref = ref ineqs in
-        let result env =
-          let unsolved, env =
-            if beg_handled then (
-              (* [v = value] makes [value]'s axes [v]'s own, so they take [v]'s role: a row that
-                 resolves at its use sites passes the mark to the variables that determine the
-                 extents it absorbs (gh-ocannl-2247, gh-ocannl-2271). Without it, a draw read
-                 through an einsum spec ([u ++ "ab => ba"]) took the spec's axes, minted for the
-                 operation's result, and closed minimal with them. This is the one write of a
-                 [Solved_row]: the branch below commits nothing itself, and every binding it emits
-                 reaches this branch. The value's row variable already shares the mark (above). *)
-              if is_resolve_at_use v then
-                Set.iter (dim_vars_of_row ~extent_only:true value) ~f:add_resolve_at_use_dim;
-              (* Substituting reads [v = value] into every entry bounded by [v], so it belongs to
-                 this arm alone: below, [value] is what is left of the other side, and [v] is not it
-                 (gh-ocannl-1955). *)
-              let env, more = visit_rows_for_row_solution env v ~value in
-              row_visit_emission_count := !row_visit_emission_count + List.length more;
-              ineqs := more @ !ineqs;
-              (match value.bcast with
-              | Row_var u ->
-                  add_rank_edge ~rows:orig_rows v u
-                    (List.length value.beg_dims + List.length value.dims)
-              | Broadcastable -> ());
-              let env =
-                match Map.find env.param_rows v with
-                | None -> env
-                | Some { direct; inherited } ->
-                    let transfer ~direct sites env =
-                      let env =
-                        match value.bcast with
-                        | Row_var u -> add_param_row_sites env ~direct sites [ u ]
-                        | Broadcastable -> env
-                      in
-                      add_param_dim_sites env ~direct sites (Set.to_list (dim_vars_of_row value))
-                    in
-                    env |> transfer ~direct:true direct |> transfer ~direct:false inherited
-              in
-              let env = solve_row env ~key:v value in
-              if (not !subst_whole_env) && substitution_cross_checked () then
-                check_index ~what:"solve_row" env;
-              ([], env))
-            else
-              let residual =
-                Row_eq
-                  {
-                    r1 =
-                      {
-                        beg_dims = List.drop beg_dims1 beg_dims_l;
-                        dims = [];
-                        bcast = Row_var v;
-                        prov;
-                      };
-                    r2;
-                    origin;
-                  }
-              in
-              (* Mixed anchoring with a leading-flank surplus: begS.<v> = <v2>.dimsR (with s =
-                 |begS| >= 1 and t = |dimsR|) is a word equation whose residue depends on the
-                 eventual rank: s + |v| = |v2| + t. *)
-              let s = beg_dims1_l - beg_dims_l and t = List.length r2.dims in
-              if s <> t then
-                (* Sound eager alignment, valid at any stage: when t > s, |v| = |v2| + t - s >= t -
-                   s, so the last t - s axes of [v] provably lie within dimsR's coverage -- bind v
-                   := <fresh>.tail(dimsR, t - s); symmetrically when s > t the first s - t axes of
-                   [v2] come from begS. Solving the binding eagerly (rather than emitting it) lets
-                   the re-solved residual reduce to the balanced s = t form in the same pass, so the
-                   aligned dims reach e.g. param terminals before any stage-4 guessing closes their
-                   row variables. *)
-                let fresh = get_row_var () in
-                let binding =
-                  if t > s then
-                    Row_eq
-                      {
-                        r1 = row_of_var v prov;
-                        r2 =
-                          {
-                            beg_dims = [];
-                            dims = take_from_end r2.dims (t - s);
-                            bcast = Row_var fresh;
-                            prov;
-                          };
-                        origin;
-                      }
-                  else
-                    match r2.bcast with
-                    | Row_var v2 ->
-                        Row_eq
-                          {
-                            r1 = row_of_var v2 prov;
-                            r2 =
-                              {
-                                beg_dims = List.take (List.drop beg_dims1 beg_dims_l) (s - t);
-                                dims = [];
-                                bcast = Row_var fresh;
-                                prov;
-                              };
-                            origin;
-                          }
-                    | Broadcastable ->
-                        (* Unreachable: a closed r2 is handled by the [Broadcastable] arm above with
-                           [beg_handled = true]. *)
-                        assert false
-                in
-                solve (solve ([], env) binding) residual
-              else if is_stage6_up stage then (
-                (* Balanced flanks (s = t): the rank stays ambiguous, so earlier stages defer (the
-                   residual reproduces itself verbatim). A solution exists at every overlap k in
-                   0..s whose overlap equations begS[k+i] = dimsR[i] (i < s - k) hold: k = 0 is the
-                   empty close (rank s), k = s the always-satisfiable principal family v2 =
-                   begS.<m>, v = <m>.dimsR. Stage 6 commits the least-material disjunct the solver
-                   does not refute: the smallest k whose commit raises nothing (an unconditional
-                   empty close would reject satisfiable stores like [3].<v> = <v2>.[5], whose least
-                   solution is v2 = [3], v = [5]). Binding [v2] and re-solving the residual derives
-                   the overlap equations and [v]'s value through the closed-row arm in the same
-                   pass, so the commit itself is the test: the overlap equations hold or fail
-                   together, as [unify_dim] decides them, with [v]'s and [v2]'s bounds -- not pair
-                   by pair, which missed two occurrences of one variable forced apart, as in [x;
-                   x].<v> = <v2>.[3; 5] at k = 0 (gh-ocannl-2037). A refused trial leaves nothing
-                   behind: its environment is dropped and the module-level inference state is put
-                   back ([restore_globals]; fresh ids and the mutation serial only move forward).
-                   "Not refused" is not "satisfiable": a constraint the commit defers can still
-                   fail, and one later in the closing can refute the overlap; inside
-                   [solve_closing_stages] the trial is a choice point, which a replay can start at a
-                   larger overlap (gh-ocannl-2154). *)
-                let v2 = match r2.bcast with Row_var v2 -> v2 | Broadcastable -> assert false in
-                let begS = List.drop beg_dims1 beg_dims_l in
-                let commit k =
-                  let value : row =
-                    if k = s then
-                      { beg_dims = begS; dims = []; bcast = Row_var (get_row_var ()); prov }
-                    else { beg_dims = []; dims = List.take begS k; bcast = Broadcastable; prov }
-                  in
-                  let binding = Row_eq { r1 = row_of_var v2 prov; r2 = value; origin } in
-                  solve (solve ([], env) binding) residual
-                in
-                let index = !trial_count in
-                Int.incr trial_count;
-                let record k = trial_log := Map.set !trial_log ~key:index ~data:(k, s) in
-                let rec first_fit k =
-                  if k >= s then (
-                    record s;
-                    commit s)
-                  else
-                    let saved = capture_globals () in
-                    match commit k with
-                    | result ->
-                        record k;
-                        result
-                    | exception Shape_error _ ->
-                        (Restore.globals [@alert "-session_boundary"]) saved;
-                        first_fit (k + 1)
-                in
-                first_fit (Option.value (Map.find !trial_floors index) ~default:0))
-              else ([ residual ], env)
-          in
-          List.fold ~init:(unsolved, env) ~f:solve !ineqs
-        in
-        match find_row env.row_env v with
-        | None -> result env
-        | Some (Solved_row _) -> assert false
-        | Some (Bounds_row { is_in_param = _; res; opnd; glb; constr; origin = origin1 }) ->
-            let origin = merge_origins origin origin1 in
-            let env =
-              if beg_handled then (
+        if beg_handled then (
+          (* Flank unification above can have solved a dimension variable that also occurs in
+             [value]'s absorbed axes: re-substitute in the post-flank [env] before handing it to
+             [apply_row_constraint], [visit_rows_for_row_solution], or [solve_row]
+             ([apply_row_constraint] writes no [Solved_dim] or [Solved_row], so [value] stays
+             current). *)
+          let value_subst = Substituted_row.subst env value in
+          let value : row = (value_subst :> row) in
+          (* From now on, we have no use for un-reduced r2 since we deal with the row variable. *)
+          let r2 : row = value in
+          let ineqs : constraint_ list ref = ref ineqs in
+          let env =
+            match find_row env.row_env v with
+            | None -> env
+            | Some (Solved_row _) -> assert false
+            | Some (Bounds_row { is_in_param = _; res; opnd; glb; constr; origin = origin1 }) ->
+                let origin = merge_origins origin origin1 in
                 List.iter res ~f:(fun res ->
                     ineqs :=
                       Row_ineq { res = row_of_var res value.prov; opnd = r2; origin } :: !ineqs);
@@ -5211,12 +5048,160 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
                   Env_result.to_pair (apply_row_constraint stage origin value_subst constr env)
                 in
                 ineqs := extras @ !ineqs;
-                env)
-              else env
-            in
-            let _bound_elim_ineqs : constraint_ list = !ineqs in
-            result env)
-  | (({ bcast = Broadcastable; _ } as r1), _), (({ bcast = Broadcastable; _ } as r2), _) -> (
+                let _bound_elim_ineqs : constraint_ list = !ineqs in
+                env
+          in
+          (* [v = value] makes [value]'s axes [v]'s own, so they take [v]'s role: a row that
+             resolves at its use sites passes the mark to the variables that determine the extents
+             it absorbs (gh-ocannl-2247, gh-ocannl-2271). Without it, a draw read through an einsum
+             spec ([u ++ "ab => ba"]) took the spec's axes, minted for the operation's result, and
+             closed minimal with them. This is the one write of a [Solved_row]: the branch below
+             commits nothing itself, and every binding it emits reaches this branch. The value's row
+             variable already shares the mark (above). *)
+          if is_resolve_at_use v then
+            Set.iter (dim_vars_of_row ~extent_only:true value) ~f:add_resolve_at_use_dim;
+          (* Substituting reads [v = value] into every entry bounded by [v], so it belongs to this
+             arm alone: below, [value] is what is left of the other side, and [v] is not it
+             (gh-ocannl-1955). *)
+          let env, more = visit_rows_for_row_solution env v ~value in
+          row_visit_emission_count := !row_visit_emission_count + List.length more;
+          ineqs := more @ !ineqs;
+          (match value.bcast with
+          | Row_var u ->
+              add_rank_edge ~rows:orig_rows v u (List.length value.beg_dims + List.length value.dims)
+          | Broadcastable -> ());
+          let env =
+            match Map.find env.param_rows v with
+            | None -> env
+            | Some { direct; inherited } ->
+                let transfer ~direct sites env =
+                  let env =
+                    match value.bcast with
+                    | Row_var u -> add_param_row_sites env ~direct sites [ u ]
+                    | Broadcastable -> env
+                  in
+                  add_param_dim_sites env ~direct sites (Set.to_list (dim_vars_of_row value))
+                in
+                env |> transfer ~direct:true direct |> transfer ~direct:false inherited
+          in
+          let env = solve_row env ~key:v value in
+          if (not !subst_whole_env) && substitution_cross_checked () then
+            check_index ~what:"solve_row" env;
+          List.fold ~init:([], env) ~f:solve !ineqs)
+        else (
+          (match find_row env.row_env v with Some (Solved_row _) -> assert false | _ -> ());
+          (* From now on, we have no use for un-reduced r2 since we deal with the row variable. *)
+          let r2 : row = value in
+          let residual =
+            Row_eq
+              {
+                r1 =
+                  { beg_dims = List.drop beg_dims1 beg_dims_l; dims = []; bcast = Row_var v; prov };
+                r2;
+                origin;
+              }
+          in
+          (* Mixed anchoring with a leading-flank surplus: begS.<v> = <v2>.dimsR (with s = |begS| >=
+             1 and t = |dimsR|) is a word equation whose residue depends on the eventual rank: s +
+             |v| = |v2| + t. *)
+          let s = beg_dims1_l - beg_dims_l and t = List.length r2.dims in
+          let unsolved, env =
+            if s <> t then
+              (* Sound eager alignment, valid at any stage: when t > s, |v| = |v2| + t - s >= t - s,
+                 so the last t - s axes of [v] provably lie within dimsR's coverage -- bind v :=
+                 <fresh>.tail(dimsR, t - s); symmetrically when s > t the first s - t axes of [v2]
+                 come from begS. Solving the binding eagerly (rather than emitting it) lets the
+                 re-solved residual reduce to the balanced s = t form in the same pass, so the
+                 aligned dims reach e.g. param terminals before any stage-4 guessing closes their
+                 row variables. *)
+              let fresh = get_row_var () in
+              let binding =
+                if t > s then
+                  Row_eq
+                    {
+                      r1 = row_of_var v prov;
+                      r2 =
+                        {
+                          beg_dims = [];
+                          dims = take_from_end r2.dims (t - s);
+                          bcast = Row_var fresh;
+                          prov;
+                        };
+                      origin;
+                    }
+                else
+                  match r2.bcast with
+                  | Row_var v2 ->
+                      Row_eq
+                        {
+                          r1 = row_of_var v2 prov;
+                          r2 =
+                            {
+                              beg_dims = List.take (List.drop beg_dims1 beg_dims_l) (s - t);
+                              dims = [];
+                              bcast = Row_var fresh;
+                              prov;
+                            };
+                          origin;
+                        }
+                  | Broadcastable ->
+                      (* Unreachable: a closed r2 is handled by the [Broadcastable] arm above with
+                         [beg_handled = true]. *)
+                      assert false
+              in
+              solve (solve ([], env) binding) residual
+            else if is_stage6_up stage then (
+              (* Balanced flanks (s = t): the rank stays ambiguous, so earlier stages defer (the
+                 residual reproduces itself verbatim). A solution exists at every overlap k in 0..s
+                 whose overlap equations begS[k+i] = dimsR[i] (i < s - k) hold: k = 0 is the empty
+                 close (rank s), k = s the always-satisfiable principal family v2 = begS.<m>, v =
+                 <m>.dimsR. Stage 6 commits the least-material disjunct the solver does not refute:
+                 the smallest k whose commit raises nothing (an unconditional empty close would
+                 reject satisfiable stores like [3].<v> = <v2>.[5], whose least solution is v2 =
+                 [3], v = [5]). Binding [v2] and re-solving the residual derives the overlap
+                 equations and [v]'s value through the closed-row arm in the same pass, so the
+                 commit itself is the test: the overlap equations hold or fail together, as
+                 [unify_dim] decides them, with [v]'s and [v2]'s bounds -- not pair by pair, which
+                 missed two occurrences of one variable forced apart, as in [x; x].<v> = <v2>.[3; 5]
+                 at k = 0 (gh-ocannl-2037). A refused trial leaves nothing behind: its environment
+                 is dropped and the module-level inference state is put back ([restore_globals];
+                 fresh ids and the mutation serial only move forward). "Not refused" is not
+                 "satisfiable": a constraint the commit defers can still fail, and one later in the
+                 closing can refute the overlap; inside [solve_closing_stages] the trial is a choice
+                 point, which a replay can start at a larger overlap (gh-ocannl-2154). *)
+              let v2 = match r2.bcast with Row_var v2 -> v2 | Broadcastable -> assert false in
+              let begS = List.drop beg_dims1 beg_dims_l in
+              let commit k =
+                let value : row =
+                  if k = s then
+                    { beg_dims = begS; dims = []; bcast = Row_var (get_row_var ()); prov }
+                  else { beg_dims = []; dims = List.take begS k; bcast = Broadcastable; prov }
+                in
+                let binding = Row_eq { r1 = row_of_var v2 prov; r2 = value; origin } in
+                solve (solve ([], env) binding) residual
+              in
+              let index = !trial_count in
+              Int.incr trial_count;
+              let record k = trial_log := Map.set !trial_log ~key:index ~data:(k, s) in
+              let rec first_fit k =
+                if k >= s then (
+                  record s;
+                  commit s)
+                else
+                  let saved = capture_globals () in
+                  match commit k with
+                  | result ->
+                      record k;
+                      result
+                  | exception Shape_error _ ->
+                      (Restore.globals [@alert "-session_boundary"]) saved;
+                      first_fit (k + 1)
+              in
+              first_fit (Option.value (Map.find !trial_floors index) ~default:0))
+            else ([ residual ], env)
+          in
+          List.fold ~init:(unsolved, env) ~f:solve ineqs)
+  | ({ bcast = Broadcastable; _ } as r1), ({ bcast = Broadcastable; _ } as r2) -> (
       (* Two closed rows must equal axis-by-axis, including both flanks. *)
       let r1_flat = r1.beg_dims @ r1.dims in
       let r2_flat = r2.beg_dims @ r2.dims in
