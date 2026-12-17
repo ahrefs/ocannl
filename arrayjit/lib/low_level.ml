@@ -16853,13 +16853,10 @@ let to_doc_cstyle ?name ?static_indices () llc =
   in
   hardline ^^ nest 2 (function_header_doc ?name ?static_indices () ^^ doc_of_code llc)
 
-(* The [%cd]-syntax printer behind {!to_doc}, spelling nodes through [ident_label]. [on_store] sees
-   every store ([Set], [Set_dynamic], [Set_from_vec]) the printer reaches -- in loop, [If] and
-   [Tile_mma] fallback bodies and inside [Local_scope]s -- with the document printed for that store
-   alone, so {!annotate_store_sources} reads the dump's own text rather than a second rendering.
-   [staged] prints a [Staged_compilation] from its callback, and [prec_text] a node's [<prec>] under
-   [output_prec_in_ll_files]. *)
-let cd_doc_of_code ~(ident_label : Tn.t -> string) ~prec_text ~on_store ~staged =
+(* The [%cd]-syntax printer behind {!to_doc}, {!ll_dump_doc}, and {!store_source_printer}, spelling
+   nodes through [ident_label]. [staged] prints a [Staged_compilation] from its callback, and
+   [prec_text] a node's [<prec>] under [output_prec_in_ll_files]. *)
+let cd_doc_of_code ~(ident_label : Tn.t -> string) ~prec_text ~staged =
   let open PPrint in
   let doc_ident la =
     let base = string (ident_label la) in
@@ -16919,39 +16916,27 @@ let cd_doc_of_code ~(ident_label : Tn.t -> string) ~prec_text ~on_store ~staged 
         group (header ^^ nest 2 (break 1 ^^ doc_of_code body) ^^ break 1 ^^ string "}")
     | Zero_out tn -> string "zero_out " ^^ doc_ident tn ^^ string ";"
     | Set p ->
-        let result =
-          group
-            (doc_ident p.tn
-            ^^ brackets (pp_indices p.idcs)
-            ^^ string " := " ^^ doc_of_float p.llsc ^^ string ";")
-        in
-        on_store c result;
-        result
+        group
+          (doc_ident p.tn
+          ^^ brackets (pp_indices p.idcs)
+          ^^ string " := " ^^ doc_of_float p.llsc ^^ string ";")
     | Set_dynamic p ->
-        let result =
-          group
-            (doc_ident p.tn
-            ^^ brackets (pp_indices p.idcs)
-            ^^ string (Printf.sprintf "@dyn[%d]=" p.dyn_axis)
-            ^^ parens (doc_of_float (fst p.dyn_value))
-            ^^ string " := " ^^ doc_of_float p.llsc ^^ string ";")
-        in
-        on_store c result;
-        result
+        group
+          (doc_ident p.tn
+          ^^ brackets (pp_indices p.idcs)
+          ^^ string (Printf.sprintf "@dyn[%d]=" p.dyn_axis)
+          ^^ parens (doc_of_float (fst p.dyn_value))
+          ^^ string " := " ^^ doc_of_float p.llsc ^^ string ";")
     | Set_from_vec p ->
         let length_doc = string ("<" ^ Int.to_string p.length ^ ">") in
-        let result =
-          group
-            (doc_ident p.tn
-            ^^ brackets (pp_indices p.idcs)
-            ^^ length_doc ^^ string " := "
-            ^^ string (Ops.vec_unop_cd_syntax p.vec_unop)
-            ^^ string "("
-            ^^ doc_of_float (fst p.arg)
-            ^^ string ", " ^^ length_doc ^^ string ");")
-        in
-        on_store c result;
-        result
+        group
+          (doc_ident p.tn
+          ^^ brackets (pp_indices p.idcs)
+          ^^ length_doc ^^ string " := "
+          ^^ string (Ops.vec_unop_cd_syntax p.vec_unop)
+          ^^ string "("
+          ^^ doc_of_float (fst p.arg)
+          ^^ string ", " ^^ length_doc ^^ string ");")
     | Comment message -> string ("/* " ^ message ^ " */")
     | Staged_compilation callback -> staged callback
     | Set_local (id, llsc) ->
@@ -17007,7 +16992,6 @@ let cd_doc_of_code ~(ident_label : Tn.t -> string) ~prec_text ~on_store ~staged 
 let to_doc ?name ?static_indices () llc =
   let doc_of_code =
     cd_doc_of_code ~ident_label:(mint_idents [| llc |]) ~prec_text:unforced_prec_text
-      ~on_store:(fun _ _ -> ())
       ~staged:opaque_staged
   in
   PPrint.(hardline ^^ nest 2 (function_header_doc ?name ?static_indices () ^^ doc_of_code llc))
@@ -17018,7 +17002,6 @@ let to_doc ?name ?static_indices () llc =
 let ll_dump_doc ~name ~static_indices llc =
   let doc_of_code =
     cd_doc_of_code ~ident_label:(mint_idents [| llc |]) ~prec_text:unforced_prec_text
-      ~on_store:(fun _ _ -> ())
       ~staged:(fun callback -> callback ())
   in
   PPrint.(hardline ^^ nest 2 (function_header_doc ~name ~static_indices () ^^ doc_of_code llc))
@@ -17028,25 +17011,9 @@ let store_source_text doc =
   PPrint.ToBuffer.pretty 0.7 100 b doc;
   Buffer.contents b
 
-(* The source text a routine log prints above each store ([C_syntax]'s [# <debug>] line): every
-   store [llc] holds gets the line {!to_doc} prints for it. *)
-let annotate_store_sources llc =
-  let on_store c doc =
-    match c with
-    | Set p -> p.debug <- store_source_text doc
-    | Set_dynamic p -> p.debug <- store_source_text doc
-    | Set_from_vec p -> p.debug <- store_source_text doc
-    | _ -> ()
-  in
-  ignore
-    (cd_doc_of_code ~ident_label:(mint_idents [| llc |]) ~prec_text:unforced_prec_text ~on_store
-       ~staged:opaque_staged llc
-      : PPrint.document)
-
 let store_source_printer ?reserved llcs =
   let doc_of_code =
     cd_doc_of_code ~ident_label:(mint_idents ?reserved llcs) ~prec_text:unforced_prec_text
-      ~on_store:(fun _ _ -> ())
       ~staged:opaque_staged
   in
   fun stmt -> store_source_text (doc_of_code stmt)
@@ -17057,12 +17024,6 @@ let%diagn2_sexp optimize ?(blends_value_selects = false) ?(accum_prec = Fn.id)
   Option.iter unoptim_ll_source ~f:(fun callback ->
       callback (ll_dump_doc ~name ~static_indices llc));
   let result = optimize_proc ~blends_value_selects ~accum_prec input_ctx static_indices llc in
-  (* The routine log is the [debug] text's only reader, and it prints the text under
-     [Utils.debug_log_from_routines ()] (gh-ocannl-2660: the text used to come from the [.ll] dump
-     alone). A run with dumps annotates too, as the dump always did: its lowering may be rendered
-     with logging switched on afterwards ([Context.lower] then [compile_lowered]). *)
-  if Utils.debug_log_from_routines () || Option.is_some ll_source then
-    annotate_store_sources result.llc;
   Option.iter ll_source ~f:(fun callback -> callback (ll_dump_doc ~name ~static_indices result.llc));
   result
 

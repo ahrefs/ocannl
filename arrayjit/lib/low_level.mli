@@ -2890,24 +2890,24 @@ val to_doc_cstyle :
 
 val to_doc :
   ?name:string -> ?static_indices:Indexing.static_symbol list -> unit -> t -> PPrint.document
-(** Adheres to the %cd syntax. Pure: printing writes no [debug] field (the text a routine log prints
-    above each store is {!optimize}'s annotation), registers no code name (nodes are spelled as
-    {!get_ident_within_code} spells them, without its registration), calls no [Staged_compilation]
-    callback, printing [/* staged compilation */] in its place, and settles no precision: under
-    [output_prec_in_ll_files] an unsettled node prints [<unsettled>]. The [.ll] dumps {!optimize}
-    writes show the same text, except that there a [Staged_compilation] callback's output is
-    printed; like {!to_doc}, they register no code names and force no unsettled precision. *)
+(** Adheres to the %cd syntax. Pure: printing writes no [debug] field (routine-log source lines are
+    rendered at codegen time by {!store_source_printer}), registers no code name (nodes are spelled
+    as {!get_ident_within_code} spells them, without its registration), calls no
+    [Staged_compilation] callback, printing [/* staged compilation */] in its place, and settles no
+    precision: under [output_prec_in_ll_files] an unsettled node prints [<unsettled>]. The [.ll]
+    dumps {!optimize} writes show the same text, except that there a [Staged_compilation] callback's
+    output is printed; like {!to_doc}, they register no code names and force no unsettled precision.
+*)
 
 val store_source_printer : ?reserved:(string -> bool) -> t array -> t -> string
 (** [store_source_printer ?reserved programs] mints display identifiers once over [programs] and
-    returns a pure printer rendering a single statement in {!to_doc}'s [%cd] syntax — the same text
-    {!optimize}'s annotation stage writes to a store's [debug] field. Used as [C_syntax]'s
-    render-time fallback for routine-logged stores whose [debug] is empty (stores synthesized after
-    {!optimize} or lowerings compiled with logging enabled afterwards). Passing the batch's programs
-    with [reserved] matching emitter-temporary names ensures a node keeps one identifier across all
-    segments, including segments serialized by {!serialize_workgroup_barriers}. Registers no code
-    name, forces no precision, calls no [Staged_compilation] callback, and writes no [debug] field.
-*)
+    returns a pure printer rendering a single statement in {!to_doc}'s [%cd] syntax. Used by
+    [C_syntax] for every routine-logged store without an explicit non-blank [debug] annotation, so
+    pre-schedule stores and post-schedule synthesized stores share one batch-wide naming. Passing
+    the batch's programs with [reserved] matching emitter-temporary names ensures a node keeps one
+    identifier across all segments, including segments serialized by
+    {!serialize_workgroup_barriers}. Registers no code name, forces no precision, calls no
+    [Staged_compilation] callback, and writes no [debug] field. *)
 
 val fragment_transfer :
   into_fragment:bool ->

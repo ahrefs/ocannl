@@ -319,6 +319,8 @@ test/operations/print_and_dump_purity.ml [renders generated text in memory; run 
     "bv["
     "parent["
     sprintf "n%d_pdp_cd_dup"
+    sprintf "n%d_pdp_slice_dup @|"
+    sprintf "n%d_pdp_slice_dup"
 test/operations/reduction_accumulator_residency.ml [run by @test/operations/runtest-reduction_accumulator_residency; also pins text this scan cannot name: computed fragment, untraced callback]
     " " ^ ...
     " = "

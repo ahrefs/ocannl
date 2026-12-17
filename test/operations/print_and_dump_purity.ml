@@ -146,6 +146,36 @@ let () =
   p_all "Assignments.to_doc leaves debug_name at label_name" [ cd_a; cd_b; cd_out ] ~f:(fun tn ->
       String.equal (shown tn) (Test_utils.Node_lookup.stable_name tn));
 
+  (* B16: [Fetch { fetch_op = Slice { sliced; _ }; _ }] references [sliced] in [.cd] dumps even when
+     [sliced] appears nowhere else in the [Assignments.t]; [mint_idents] must visit [sliced] so a
+     label shared with another node disambiguates both. *)
+  let sl_parent = mk ~dims:[| 2; n |] "pdp_slice_dup"
+  and sl_other = mk "pdp_slice_dup"
+  and sl_view = mk "pdp_slice_view"
+  and sl_out = mk "pdp_slice_out" in
+  let sl_batch, _ = IDX.get_static_symbol ~static_range:2 IDX.empty in
+  let sl_code =
+    Asgns.Seq
+      ( Asgns.Leaf
+          (Asgns.Fetch
+             {
+               array = sl_view;
+               fetch_op = Asgns.Slice { batch_idx = sl_batch; sliced = sl_parent };
+               dims = lazy [| n |];
+             }),
+        make_1d_add_asgns ~n ~a:sl_view ~b:sl_other ~out:sl_out )
+  in
+  let sl_text =
+    Utils.with_stated_config
+      [ ("cd_ident_style", "heuristic") ]
+      (fun () -> render (Asgns.to_doc () sl_code))
+  in
+  p "Assignments.to_doc disambiguates a Slice parent sharing a label with another node"
+    (String.is_substring sl_text ~substring:(Printf.sprintf "n%d_pdp_slice_dup @|" sl_parent.Tn.id)
+    && String.is_substring sl_text ~substring:(Printf.sprintf "n%d_pdp_slice_dup" sl_other.Tn.id));
+  p_none "Assignments.to_doc over Slice registers no code_name"
+    [ sl_parent; sl_other; sl_view; sl_out ] ~f:(fun tn -> Option.is_some tn.Tn.code_name);
+
   let low_a = mk "pdp_low_dup" and low_b = mk "pdp_low_dup" and low_out = mk "pdp_low_out" in
   List.iter [ low_a; low_b; low_out ] ~f:Ll_test.materialize;
   let low_code = make_1d_add_asgns ~n ~a:low_a ~b:low_b ~out:low_out in
