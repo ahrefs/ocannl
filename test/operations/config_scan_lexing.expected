@@ -122,10 +122,38 @@ ok: library_reach -- key read through known wrapper Context is credited
 ok: library_reach -- key read through known Dune wrapper Ir is credited
 ok: library_reach -- key read through an unknown wrapper is reported rather than silently dropped
 ok: library_reach -- path through a known wrapper without top-level include whose next module is unknown is reported
+ok: library_reach -- path through nested known wrappers whose next module is unknown reports the inner wrapper and full path
+ok: library_reach -- path through known wrapper submodule with resolvable library suffix reports unresolved submodule
+ok: library_reach -- mixed unknown wrapper and unresolved submodule are sorted by (wrapper, path)
 ok: library_reach -- path through a known wrapper with a top-level include is not falsely reported
 ok: library_reach -- main-module wrapper's own nested submodule wins over a colliding compilation unit
 ok: library_reach -- unreachable binding's unknown wrapper does not pollute another entry's reach
 ok: library_reach -- external library path colliding with a library module name is not falsely reported
+format_unknown_wrapper suggests library_wrappers only for unknown wrappers: true
+ok: unqualified_settings_reads -- local parameter named settings
+ok: unqualified_settings_reads -- local let binding named settings
+ok: unqualified_settings_reads -- top-level value named settings
+ok: unqualified_settings_reads -- local parameter shadows outer open Utils
+ok: unqualified_settings_reads -- match pattern binding named settings
+ok: unqualified_settings_reads -- qualified Utils.settings field read
+ok: unqualified_settings_reads -- record field named settings
+ok: unqualified_settings_reads -- bare settings under open Utils is refused
+ok: unqualified_settings_reads -- bare settings under let open Utils is refused
+ok: unqualified_settings_reads -- local settings shadowed by let open Utils is refused
+ok: unqualified_settings_reads -- local settings shadowed by Utils.(...) is refused
+ok: unqualified_settings_reads -- local settings shadowed by any open fails closed
+ok: unqualified_settings_reads -- binding local settings to Utils.settings flags the RHS
+ok: unqualified_settings_reads -- non-recursive let settings = settings under open Utils flags the RHS
+ok: unqualified_settings_reads -- optional default settings under open Utils flags the default
+ok: unqualified_settings_reads -- qualified alias U.settings is refused
+ok: unqualified_settings_reads -- handing on Utils.settings is refused
+ok: unqualified_settings_reads -- handing on bare settings under open Utils is refused
+ok: unqualified_settings_reads -- functor body reading open Utils settings before later local settings is refused
+ok: unqualified_settings_reads -- object val initializer reading open Utils settings is refused
+ok: unqualified_settings_reads -- object method reading its own val settings is allowed
+test_config_consistency names the holding lazy in missing process-lifetime reads: true
+test_config_consistency reports an unresolved submodule under a known wrapper without suggesting adding it to library_wrappers: true
+digest_completeness reports an unresolved submodule under a known wrapper without suggesting adding it to library_wrappers: true
 digest_completeness refuses the malformed tree, exiting 1: true
 test_config_consistency refuses the malformed tree, exiting 1: true
 

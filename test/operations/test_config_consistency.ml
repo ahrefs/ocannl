@@ -529,13 +529,11 @@ let () =
           ~f:(fun read -> (base, read)))
   in
   let unknown_wrapper_paths = unknown_wrappers () in
-  List.iter unknown_wrapper_paths ~f:(fun { Config_key_scan.wrapper; path } ->
-      eprintf
-        "unknown library wrapper %s in %s (add to Config_key_scan.library_wrappers if this is a \
-         library wrapper)\n"
-        wrapper (String.concat ~sep:"." path));
-  Verdict.p_empty "no library path goes through an unknown library wrapper" ~over:library_modules
-    unknown_wrapper_paths;
+  List.iter unknown_wrapper_paths ~f:(fun item ->
+      eprintf "%s\n" (Config_key_scan.format_unknown_wrapper item));
+  Verdict.p_empty
+    "no library path goes through an unknown library wrapper or unresolved wrapper submodule"
+    ~over:library_modules unknown_wrapper_paths;
   (* gh-ocannl-2833: pin [Config_key_scan.library_wrappers] equal (sorted, preserving duplicates) to
      wrappers derived from the library dune files and main-module surfaces. *)
   let wrapper_errors =
@@ -627,6 +625,15 @@ let () =
       (module String)
       (List.map held ~f:(fun (base, read) -> entry base read.Config_key_scan.held_key))
   in
+  let holders_by_entry =
+    List.fold held
+      ~init:(Map.empty (module String))
+      ~f:(fun acc (base, read) ->
+        Map.add_multi acc
+          ~key:(entry base read.Config_key_scan.held_key)
+          ~data:(base ^ ":" ^ read.holder))
+    |> Map.map ~f:(List.dedup_and_sort ~compare:String.compare)
+  in
   let listed =
     match List.find (Array.to_list argv) ~f:(String.is_suffix ~suffix:note_suffix) with
     | None -> Set.empty (module String)
@@ -641,7 +648,11 @@ let () =
     (Set.to_list (Set.union derived listed))
     ~f:(fun e ->
       let in_code = Set.mem derived e and in_note = Set.mem listed e in
-      if not in_note then eprintf "process-lifetime read missing from %s: %s\n" note_suffix e;
+      (if not in_note then
+         let holders =
+           Map.find holders_by_entry e |> Option.value ~default:[] |> String.concat ~sep:", "
+         in
+         eprintf "process-lifetime read missing from %s: %s (held by %s)\n" note_suffix e holders);
       if not in_code then eprintf "%s lists %s, which no module-level lazy reads\n" note_suffix e;
       in_code && in_note);
   (* What the census covers, as a floor per scan root rather than as an exact count: the count was a

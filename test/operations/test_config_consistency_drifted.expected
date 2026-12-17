@@ -11,7 +11,7 @@ ocannl_config.reference shows cd_ident_style=heuristic , but the code reads cd_i
 ocannl_config.reference shows ll_ident_style= heuristic, but the code reads ll_ident_style under the default "heuristic"
 ocannl_config.reference shows backend= , but the code reads backend under the default ""
 every default the reference file shows is the default the code reads its key under: false
-no library path goes through an unknown library wrapper: true
+no library path goes through an unknown library wrapper or unresolved wrapper submodule: true
 Config_key_scan.library_wrappers matches the library wrappers derived from the library dune files: true
 every config key a module-level lazy reads is listed under its source file in the process-lifetime section of docs/agent-notes/build-and-test.md, and every entry there is one: true
 every scanned root meets its source-count floor: true

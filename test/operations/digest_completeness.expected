@@ -1,4 +1,4 @@
-no path in Autotune.tune's reach goes through an unknown library wrapper: true
+no path in Autotune.tune's reach goes through an unknown library wrapper or unresolved wrapper submodule: true
 every search-shaping key is read within Autotune.tune's reach: true
 no placement-shaping or untimed-model key outside the exemptions is read within Autotune.tune's reach: true
 each exempted placement-shaping or untimed-model key is still within tune's reach: true
@@ -301,7 +301,7 @@ every scanned root meets its source-count floor: true
 no config key read at codegen is classified code-borne: true
 
 Synthetic controls: scanner refusal diagnostics exercised by this control golden:
-  [scanner-refusal:b065f1858acab1bacbd9a0244599adb4] Autotune.tune's
+  [scanner-refusal:cab1fc405157b4e1c2c2927c421ade56] Autotune.tune's
   [scanner-refusal:3a04e06161978f8255007c739f6806a5] Autotune.tune's
   [scanner-refusal:d011313dec8b9e6e53f58ce97ef08a66] Autotune.tune's
   [scanner-refusal:12aa84c890c2e9d7e1f3bdca30397d4e] placement-shaping or untimed-model
