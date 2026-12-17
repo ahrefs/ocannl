@@ -3097,12 +3097,12 @@ type row_store_state =
    gh-ocannl-2127) -- so an arm that waits cannot drop an unretained constraint (gh-ocannl-2736). *)
 type row_constraint_outcome = Settled of Env_result.t | Pending of constraint_ list * environment
 
-(* Both functions terminate with no depth bound (gh-ocannl-2635, gh-ocannl-2679):
-   [apply_row_constraint] recurses at most once (from a [Strided_var] total whose variable is solved
-   to a [Num_elems] or [Range_elems] one, which substitution never turns back into a [Strided_var]),
-   and [apply_rows_constraint] is non-recursive -- [Substituted_row.group] bounds the single-axis
-   [Exact] peel structurally ([Subst_three] -> [Subst_two] -> [Subst_one]). *)
-let%track5_sexp rec apply_row_constraint stage origin (r_subst : Substituted_row.t)
+(* Both functions are non-recursive and terminate with no depth bound (gh-ocannl-2635,
+   gh-ocannl-2679): [apply_row_constraint] normalizes solved [Strided_var] totals up front via
+   {!subst_row_constraint} (for both the incoming and stored sides), and [apply_rows_constraint]
+   bounds the single-axis [Exact] peel structurally via [Substituted_row.group] ([Subst_three] ->
+   [Subst_two] -> [Subst_one]). *)
+let%track5_sexp apply_row_constraint stage origin (r_subst : Substituted_row.t)
     (constr : row_constraint) env : Env_result.t =
   if is_unconstrained constr then Env_result.make [] env
   else
@@ -3142,9 +3142,8 @@ let%track5_sexp rec apply_row_constraint stage origin (r_subst : Substituted_row
                  [Solved_row] between substituting and calling [apply_row_constraint]:
                  [apply_rows_constraint] and [eliminate_rows_constraint] take [subst_group] from
                  [solve_inequalities], [eliminate_row_constraint]'s [keep_constr] passes its
-                 substituted row or a closed row, [unify_row] calls [apply_row_constraint] before
-                 its sole [solve_row] write, and [apply_row_constraint]'s self-call writes no
-                 [Solved_row] (gh-ocannl-2740, gh-ocannl-2815). *)
+                 substituted row or a closed row, and [unify_row] calls [apply_row_constraint]
+                 before its sole [solve_row] write (gh-ocannl-2740, gh-ocannl-2815). *)
               assert false
           | None ->
               with_reduced (fun reduced ->
@@ -3183,21 +3182,6 @@ let%track5_sexp rec apply_row_constraint stage origin (r_subst : Substituted_row
     | Open_row { extras; retention = On_var { updated = false } | In_extras; _ }, _ ->
         Pending (extras, env)
     | _, Unconstrained -> assert false
-    | _, Total_elems { numerator = Strided_var { coeff; var; denom; round_up }; divided_by = []; _ }
-      when is_stage2_up stage && Option.is_some (get_dim_val env var) ->
-        (* The variable is already solved: under round-up the total is only determined up to the
-           slack window, otherwise it is exactly [coeff * var / denom]. *)
-        let v = Option.value_exn (get_dim_val env var) in
-        let coeff_val = Utils.safe_force coeff in
-        let numerator =
-          if round_up then
-            Range_elems { lo = (coeff_val * (v - 1) / denom) + 1; hi = coeff_val * v / denom }
-          else Num_elems (coeff_val * v / denom)
-        in
-        Settled
-          (apply_row_constraint stage origin r_subst
-             (Total_elems { numerator; divided_by = []; keep_axis = false })
-             env)
     | ( Closed_row { beg_dims; dims },
         Total_elems { numerator = Strided_var { coeff; var; denom; round_up }; divided_by = []; _ }
       )
