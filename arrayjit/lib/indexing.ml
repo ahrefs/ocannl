@@ -759,22 +759,37 @@ let prod_project_for (p : projections) ~(dims : int array) : axis_index array =
     in {!Assignments}, whose indices come from [Low_level.loop_over_dims] and are therefore
     [Iterator]s and [Fixed_idx]es; [Concat] axes are in any case eliminated during lowering. *)
 let reflect_projection ~(dims : int array) ~(projection : axis_index array) =
+  let module C = Checked.Int in
+  let fail what =
+    invalid_arg
+      (Printf.sprintf "Indexing.reflect_projection: %s for dims %s overflows int" what
+         (dims_to_string dims))
+  in
+  let mul what a b = match C.mul a b with Some v -> v | None -> fail what in
+  let add what a b = match C.add a b with Some v -> v | None -> fail what in
   Array.zip_exn dims projection
   |> Array.fold_right ~init:(1, [], 0) ~f:(fun (dim, idx) (stride, symbols, offset) ->
-      match idx with
-      | Fixed_idx fixed_offset -> (stride * dim, symbols, offset + (fixed_offset * stride))
-      | Iterator sym -> (stride * dim, (stride, sym) :: symbols, offset)
-      | Affine { symbols = affine_symbols; offset = affine_offset } ->
-          let new_symbols =
-            List.map affine_symbols ~f:(fun (coeff, sym) -> (coeff * stride, sym))
-          in
-          (stride * dim, new_symbols @ symbols, offset + (affine_offset * stride))
-      | Sub_axis -> (stride * dim, symbols, offset)
-      | Concat _ ->
-          raise
-          @@ Utils.User_error
-               "Indexing.reflect_projection: a concatenated axis has no single affine offset; \
-                Concat indices are eliminated during lowering and cannot reach this function")
+      let symbols, offset =
+        match idx with
+        | Fixed_idx fixed_offset ->
+            let term = mul "fixed offset product" fixed_offset stride in
+            (symbols, add "offset sum" offset term)
+        | Iterator sym -> ((stride, sym) :: symbols, offset)
+        | Affine { symbols = affine_symbols; offset = affine_offset } ->
+            let new_symbols =
+              List.map affine_symbols ~f:(fun (coeff, sym) ->
+                  (mul "affine coefficient product" coeff stride, sym))
+            in
+            let term = mul "affine offset product" affine_offset stride in
+            (new_symbols @ symbols, add "offset sum" offset term)
+        | Sub_axis -> (symbols, offset)
+        | Concat _ ->
+            raise
+            @@ Utils.User_error
+                 "Indexing.reflect_projection: a concatenated axis has no single affine offset; \
+                  Concat indices are eliminated during lowering and cannot reach this function"
+      in
+      (mul "stride product" stride dim, symbols, offset))
   |> fun (_, symbols, offset) -> affine ~symbols ~offset
 
 type variable_ref = {

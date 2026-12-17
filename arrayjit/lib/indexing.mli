@@ -293,7 +293,11 @@ val mixed_radix_injective : (int * int) list -> bool
 
 val affine_injective : symbol_range:(symbol -> int) -> axis_index array -> bool
 val prod_project_for : projections -> dims:int array -> axis_index array
+
 val reflect_projection : dims:int array -> projection:axis_index array -> axis_index
+(** The row-major flat offset of [projection] into an array of [dims], as one affine index. Raises
+    [Utils.User_error] on a [Concat] axis and [Invalid_argument] when any stride product, scaled
+    coefficient/offset, offset sum or coalesced coefficient overflows [int]. *)
 
 type variable_ref = private {
   ref_label : string;
