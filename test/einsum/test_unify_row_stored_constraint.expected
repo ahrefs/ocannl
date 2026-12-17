@@ -1,0 +1,32 @@
+closed trailing flank 3_rgb with Total_elems 3: solved (d=3(rgb), v=[3(rgb)])
+closed trailing flank 3_rgb with Total_elems 3: solves without Shape_error: true
+closed trailing flank 3_rgb with Total_elems 3: no leftover constraints: true
+closed trailing flank 3_rgb with Total_elems 3: d = 3(rgb): true
+closed trailing flank 3_rgb with Total_elems 3: v = [3(rgb)]: true
+closed trailing flank 3_rgb control (d solved first): solved (d=3(rgb), v=[3(rgb)])
+closed trailing flank 3_rgb control (d solved first): solves without Shape_error: true
+closed trailing flank 3_rgb control (d solved first): no leftover constraints: true
+closed trailing flank 3_rgb control (d solved first): d = 3(rgb): true
+closed trailing flank 3_rgb control (d solved first): v = [3(rgb)]: true
+closed leading flank 3_rgb with Total_elems 3: solved (d=3(rgb), v=[3(rgb)])
+closed leading flank 3_rgb with Total_elems 3: solves without Shape_error: true
+closed leading flank 3_rgb with Total_elems 3: no leftover constraints: true
+closed leading flank 3_rgb with Total_elems 3: d = 3(rgb): true
+closed leading flank 3_rgb with Total_elems 3: v = [3(rgb)]: true
+closed flank Concat [a; b] with Total_elems 3 and rgb parts: solved (d=3(rgb), v=[3(rgb)])
+closed flank Concat [a; b] with Total_elems 3 and rgb parts: solves without Shape_error: true
+closed flank Concat [a; b] with Total_elems 3 and rgb parts: no leftover constraints: true
+closed flank Concat [a; b] with Total_elems 3 and rgb parts: d = 3(rgb): true
+closed flank Concat [a; b] with Total_elems 3 and rgb parts: v = [3(rgb)]: true
+closed trailing flank 2_rgb with Stage2 Strided_var: solved (d=2(rgb), v=[2(rgb)])
+closed trailing flank 2_rgb with Stage2 Strided_var: solves without Shape_error: true
+closed trailing flank 2_rgb with Stage2 Strided_var: no leftover constraints: true
+closed trailing flank 2_rgb with Stage2 Strided_var: d = 2(rgb): true
+closed trailing flank 2_rgb with Stage2 Strided_var: v = [2(rgb)]: true
+open row unify_row divides immediately (v2 holds Num_elems 2, divided_by = []): true
+open row follow-up v2 = [2] solves: true
+open row follow-up v2 = [3] is refused: true
+open row Concat Given_up stores no Total_elems on v2: true
+open row Concat Given_up leaves whole-row constraint pending: true
+open row Concat follow-up (a=1_rgb, b=2_rgb, v2=[2]) solves: true
+open row Concat follow-up (a=1_rgb, b=2_rgb, v2=[3]) is refused: true

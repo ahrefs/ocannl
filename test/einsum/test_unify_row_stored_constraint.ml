@@ -1,0 +1,267 @@
+open! Base
+open Ocannl.Operation.DSL_modules
+open Verdict.Claims
+
+(* B9 follow-up to gh-ocannl-2815 / lukstafi/ocannl-staging#2784: in [Row.unify_row], flank
+   unification can solve a dimension variable that also occurs in [value]'s absorbed axes.
+   Re-substituting [value] before calling [apply_row_constraint] prevents [apply_row_constraint]
+   from seeing stale [Var]s in [value]'s flanks.
+
+   Six cases pin the concrete failure modes: 1-2. Closed row with [Total_elems (Num_elems 3)] and a
+   named basis [3_rgb] in trailing or leading flank: stale [[Var d]] emits [Dim_eq (Var d,
+   3_default)] and falsely refuses [rgb] vs [default]. 3. Closed row with [Total_elems (Num_elems
+   3)] where flank unification solves [d := Concat [a; b]]: stale [[Var d]] commits [3_default]
+   instead of deferring with [Given_up], falsely refusing later [a = 1_rgb; b = 2_rgb]. 4. Closed
+   row with [Total_elems (Strided_var)] at [Stage2] and [2_rgb]: after substituting the
+   [Strided_var] to [Num_elems 2], the self-call sees stale [[Var d]] and falsely refuses. 5. Open
+   row [<v2>.[d; d]] with [Total_elems (Num_elems 6)] and concrete [3]: a single [Row.unify_row]
+   call must immediately store [Num_elems 2] with empty [divided_by] on [v2], not defer [d] into
+   [divided_by]. 6. Open row [<v2>.[d; d]] with [Total_elems (Num_elems 6)] where flank unification
+   solves [d := Concat [a; b]]: [reduce_row_constraint] must raise [Given_up] ([In_extras]) and
+   store nothing on [v2] (gh-ocannl-2127), rather than storing a stale [divided_by = [d]] on
+   [v2]. *)
+
+let origin : Row.constraint_origin list = []
+let dim_default d = Row.get_default_dim ~d ()
+let dim_rgb d = Row.get_dim ~d ~basis:"rgb" ()
+
+let open_row ?(beg_dims = []) ?(dims = []) v : Row.t =
+  { beg_dims; dims; bcast = Row_var v; prov = Row.empty_provenance }
+
+let closed_row ?(beg_dims = []) ?(dims = []) () : Row.t =
+  { beg_dims; dims; bcast = Broadcastable; prov = Row.empty_provenance }
+
+let total_elems n : Row.row_constraint =
+  Total_elems { numerator = Num_elems n; divided_by = []; keep_axis = false }
+
+let dim_str env v =
+  match Row.get_dim_from_env env v with
+  | Some (Row.Dim { d; basis; _ }) -> Printf.sprintf "%d(%s)" d basis
+  | Some _ -> "non-dim"
+  | None -> "unsolved"
+
+let row_dims_str env v =
+  match Row.get_row_from_env env v with
+  | Some { beg_dims; dims; bcast = Broadcastable; _ } ->
+      let pp = function
+        | Row.Dim { d; basis; _ } -> Printf.sprintf "%d(%s)" d basis
+        | _ -> "non-dim"
+      in
+      "[" ^ String.concat ~sep:"; " (List.map (beg_dims @ dims) ~f:pp) ^ "]"
+  | Some _ -> "open-row"
+  | None -> "unsolved"
+
+let check_solved ~stage label cs ~v ~d ~expect_dim ~expect_row =
+  match Row.solve_inequalities ~stage cs Row.empty_env with
+  | exception Row.Shape_error (msg, _) ->
+      Stdio.printf "%s: Shape_error: %s\n" label msg;
+      p (label ^ ": solves without Shape_error") false
+  | [], env ->
+      let got_d = dim_str env d and got_v = row_dims_str env v in
+      Stdio.printf "%s: solved (d=%s, v=%s)\n" label got_d got_v;
+      p (label ^ ": solves without Shape_error") true;
+      p (label ^ ": no leftover constraints") true;
+      pf "%s: d = %s" label expect_dim (String.equal got_d expect_dim);
+      pf "%s: v = %s" label expect_row (String.equal got_v expect_row)
+  | leftover, env ->
+      let got_d = dim_str env d and got_v = row_dims_str env v in
+      Stdio.printf "%s: %d leftover (d=%s, v=%s)\n" label (List.length leftover) got_d got_v;
+      p (label ^ ": solves without Shape_error") true;
+      p (label ^ ": no leftover constraints") false
+
+let () =
+  (* 1. Closed row, trailing flank, named basis 3_rgb, Total_elems 3. *)
+  (let v = Row.get_row_var () and d = Row.get_var () in
+   check_solved ~stage:Stage1 "closed trailing flank 3_rgb with Total_elems 3"
+     [
+       Row.Rows_constr { r = One_row (open_row v); constr = total_elems 3; origin };
+       Row.Row_eq
+         {
+           r1 = open_row ~dims:[ dim_rgb 3 ] v;
+           r2 = closed_row ~dims:[ Row.Var d; Row.Var d ] ();
+           origin;
+         };
+     ]
+     ~v ~d ~expect_dim:"3(rgb)" ~expect_row:"[3(rgb)]");
+
+  (* Control for 1: d = 3_rgb given before Row_eq. *)
+  (let v = Row.get_row_var () and d = Row.get_var () in
+   check_solved ~stage:Stage1 "closed trailing flank 3_rgb control (d solved first)"
+     [
+       Row.Rows_constr { r = One_row (open_row v); constr = total_elems 3; origin };
+       Row.Dim_eq { d1 = Row.Var d; d2 = dim_rgb 3; origin };
+       Row.Row_eq
+         {
+           r1 = open_row ~dims:[ dim_rgb 3 ] v;
+           r2 = closed_row ~dims:[ Row.Var d; Row.Var d ] ();
+           origin;
+         };
+     ]
+     ~v ~d ~expect_dim:"3(rgb)" ~expect_row:"[3(rgb)]");
+
+  (* 2. Closed row, leading flank (beg_dims), named basis 3_rgb, Total_elems 3. *)
+  (let v = Row.get_row_var () and d = Row.get_var () in
+   check_solved ~stage:Stage1 "closed leading flank 3_rgb with Total_elems 3"
+     [
+       Row.Rows_constr { r = One_row (open_row v); constr = total_elems 3; origin };
+       Row.Row_eq
+         {
+           r1 = open_row ~beg_dims:[ dim_rgb 3 ] v;
+           r2 = closed_row ~beg_dims:[ Row.Var d; Row.Var d ] ();
+           origin;
+         };
+     ]
+     ~v ~d ~expect_dim:"3(rgb)" ~expect_row:"[3(rgb)]");
+
+  (* 3. Closed row, flank unification binds d := Concat [a; b], later solved to 1_rgb + 2_rgb. *)
+  (let v = Row.get_row_var ()
+   and d = Row.get_var ()
+   and a = Row.get_var ()
+   and b = Row.get_var () in
+   check_solved ~stage:Stage1 "closed flank Concat [a; b] with Total_elems 3 and rgb parts"
+     [
+       Row.Rows_constr { r = One_row (open_row v); constr = total_elems 3; origin };
+       Row.Row_eq
+         {
+           r1 = open_row ~dims:[ Row.Concat [ Row.Var a; Row.Var b ] ] v;
+           r2 = closed_row ~dims:[ Row.Var d; Row.Var d ] ();
+           origin;
+         };
+       Row.Dim_eq { d1 = Row.Var a; d2 = dim_rgb 1; origin };
+       Row.Dim_eq { d1 = Row.Var b; d2 = dim_rgb 2; origin };
+     ]
+     ~v ~d ~expect_dim:"3(rgb)" ~expect_row:"[3(rgb)]");
+
+  (* 4. Closed row, Stage2 Strided_var (1 * d / 1) with named basis 2_rgb. *)
+  (let v = Row.get_row_var () and d = Row.get_var () in
+   let strided_constr : Row.row_constraint =
+     Total_elems
+       {
+         numerator =
+           Strided_var
+             {
+               coeff = Utils.safe_value "test_unify_row_stored_constraint" 1;
+               var = d;
+               denom = 1;
+               round_up = false;
+             };
+         divided_by = [];
+         keep_axis = false;
+       }
+   in
+   check_solved ~stage:Stage2 "closed trailing flank 2_rgb with Stage2 Strided_var"
+     [
+       Row.Rows_constr { r = One_row (open_row v); constr = strided_constr; origin };
+       Row.Row_eq
+         {
+           r1 = open_row ~dims:[ dim_rgb 2 ] v;
+           r2 = closed_row ~dims:[ Row.Var d; Row.Var d ] ();
+           origin;
+         };
+     ]
+     ~v ~d ~expect_dim:"2(rgb)" ~expect_row:"[2(rgb)]");
+
+  (* 5. Open row: single Row.unify_row divides Total_elems 6 by solved d=3 immediately, storing
+     Num_elems 2 with empty divided_by on v2 rather than deferring d into divided_by. *)
+  (let v = Row.get_row_var () and v2 = Row.get_row_var () and d = Row.get_var () in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [ Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } ]
+       Row.empty_env
+   in
+   let _, env =
+     Row.unify_row ~stage:Stage1 origin
+       (open_row ~dims:[ dim_default 3 ] v, open_row ~dims:[ Row.Var d; Row.Var d ] v2)
+       env
+   in
+   let stored_ok =
+     match Row.find_row_entry env v2 with
+     | Some
+         (Bounds_row
+            {
+              constr = Total_elems { numerator = Num_elems 2; divided_by = []; keep_axis = false };
+              _;
+            }) ->
+         true
+     | _ -> false
+   in
+   p "open row unify_row divides immediately (v2 holds Num_elems 2, divided_by = [])" stored_ok;
+   let ok_close =
+     match
+       Row.solve_inequalities ~stage:Stage1
+         [ Row.Row_eq { r1 = open_row v2; r2 = closed_row ~dims:[ dim_default 2 ] (); origin } ]
+         env
+     with
+     | [], _ -> true
+     | _ -> false
+   in
+   p "open row follow-up v2 = [2] solves" ok_close;
+   let bad_close =
+     match
+       Row.solve_inequalities ~stage:Stage1
+         [ Row.Row_eq { r1 = open_row v2; r2 = closed_row ~dims:[ dim_default 3 ] (); origin } ]
+         env
+     with
+     | exception Row.Shape_error _ -> true
+     | _ -> false
+   in
+   p "open row follow-up v2 = [3] is refused" bad_close);
+
+  (* 6. Open row: flank unification solves d := Concat [a; b] with Total_elems 6 on v.
+     reduce_row_constraint must raise Given_up (In_extras) and store nothing on v2. *)
+  let v = Row.get_row_var ()
+  and v2 = Row.get_row_var ()
+  and d = Row.get_var ()
+  and a = Row.get_var ()
+  and b = Row.get_var () in
+  let pending, env =
+    Row.solve_inequalities ~stage:Stage1
+      [
+        Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin };
+        Row.Row_eq
+          {
+            r1 = open_row ~dims:[ Row.Concat [ Row.Var a; Row.Var b ] ] v;
+            r2 = open_row ~dims:[ Row.Var d; Row.Var d ] v2;
+            origin;
+          };
+      ]
+      Row.empty_env
+  in
+  let v2_unconstrained =
+    match Row.find_row_entry env v2 with
+    | None -> true
+    | Some (Bounds_row { constr = Unconstrained; _ }) -> true
+    | _ -> false
+  in
+  p "open row Concat Given_up stores no Total_elems on v2" v2_unconstrained;
+  p "open row Concat Given_up leaves whole-row constraint pending" (not (List.is_empty pending));
+  let ok_follow =
+    match
+      Row.solve_inequalities ~stage:Stage1
+        (pending
+        @ [
+            Row.Dim_eq { d1 = Row.Var a; d2 = dim_rgb 1; origin };
+            Row.Dim_eq { d1 = Row.Var b; d2 = dim_rgb 2; origin };
+            Row.Row_eq { r1 = open_row v2; r2 = closed_row ~dims:[ dim_default 2 ] (); origin };
+          ])
+        env
+    with
+    | [], _ -> true
+    | _ -> false
+  in
+  p "open row Concat follow-up (a=1_rgb, b=2_rgb, v2=[2]) solves" ok_follow;
+  let bad_follow =
+    match
+      Row.solve_inequalities ~stage:Stage1
+        (pending
+        @ [
+            Row.Dim_eq { d1 = Row.Var a; d2 = dim_rgb 1; origin };
+            Row.Dim_eq { d1 = Row.Var b; d2 = dim_rgb 2; origin };
+            Row.Row_eq { r1 = open_row v2; r2 = closed_row ~dims:[ dim_default 3 ] (); origin };
+          ])
+        env
+    with
+    | exception Row.Shape_error _ -> true
+    | _ -> false
+  in
+  p "open row Concat follow-up (a=1_rgb, b=2_rgb, v2=[3]) is refused" bad_follow
