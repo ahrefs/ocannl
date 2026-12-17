@@ -18,6 +18,18 @@ gate: executed values are the live operand's: true
 gate: the deferred reading agrees with the materialized one: true
 precision-dependent gate: routine A defers v: true
 precision-dependent gate: the operand behind it is kept: true
+second-pass gate: routine A defers v: true
+second-pass gate: the stored template elides gx after the dead sin arm is cleared: true
+second-pass gate: neither gx nor z is an input of routine B: true
+second-pass gate: executed values are the live operand's: true
+second-pass gate: the deferred reading agrees with the materialized one: true
+second-pass merge gate: routine A defers v: true
+second-pass merge gate: the stored template no longer reads the merge buffer: true
+second-pass merge gate: consuming v in a later routine is legal: true
+second-pass merge gate: routine B declares no merge buffer: true
+second-pass merge gate: executed values are the live operand's: true
+second-pass raw Set_from_vec: routine A defers v: true
+second-pass raw Set_from_vec: the stored template elides the dead merge arm and keeps ctr: true
 a shut real-valued gate still promotes the surrounding integer division: true
 a shut RNG conversion still pins the live half arithmetic to the store width: true
 kept loop: routine A defers v: true

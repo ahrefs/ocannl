@@ -3782,7 +3782,14 @@ let computation_free_locals ?scope_retracts ?decide_where ?init_loops ~self code
 
 (* {!elide_unevaluated_operands} is applied to what is stored once the candidate is accepted
    (gh-ocannl-625). The legality walk judges the computation as captured: the elision changes what
-   the table's readers see, not which candidates are accepted.
+   the table's readers see, not which candidates are accepted. This pass remains load-bearing even
+   though [virtual_llc]'s [walk_scalar_operands] already elides decided [Where] arms and shut gates
+   during capture: (1) [Set_from_vec] producers are captured raw without walking their operands
+   (gh-509 task 4), and (2) [walk_scalar_operands] checks [preserves_gate_types] before walking a
+   shut gate's second operand, so a float-valued or RNG-conversion sub-expression sitting only in a
+   dead [Where] arm blocks first-pass elision of the gate; the capture walk still descends into the
+   [Where] and erases that dead arm, after which this second pass sees [preserves_gate_types] hold
+   and elides the enclosing gate's second operand.
 
    [capture_hit] (gh-ocannl-1514, gh-ocannl-1551) is an inherited read that the capture walk
    producing [top_llc] met in the candidate's own code and left un-inlined (see [virtual_llc]'s
@@ -4219,7 +4226,7 @@ let affine_relations (llc : t) : Tn.t Affine.access list * Tn.t Affine.statement
         code ~arm ~loops ~path:(Affine.Stmt 1 :: path) ~guarded body;
         List.iteri carried ~f:(fun j c ->
             let path = Affine.Stmt j :: Affine.Stmt 2 :: path in
-            add_effect ~loops ~path:(Affine.Rhs :: path) ~guarded
+            add_effect ~loops ~path:(Affine.Rhs :: path) ~guarded ~gated:arm
               (Affine.Local_read (affine_local c.next));
             add_effect ~loops ~path:(Affine.Write :: path) ~guarded
               (Affine.Local_write (affine_local c.prev)))
@@ -10589,17 +10596,9 @@ let sink_zero_outs (llc : t) : t =
         iter_buffer_accesses line
           ~touch:(fun tn -> s := Set.add !s tn)
           ~on_opaque:(fun () -> opaque := true);
-        (!s, !opaque))
+        (!s, !opaque || contains_barrier line))
   in
-  let barrier i =
-    snd accesses.(i)
-    ||
-    match classify_statement lines.(i) with
-    | Sync_effect | Opaque_effect -> true
-    | Zero_write _ | Indexed_write _ | Dynamic_write _ | Cooperative_write _ | Benign | Structural
-    | Local_write | Local_decl | Guard | Scan ->
-        false
-  in
+  let barrier i = snd accesses.(i) in
   (* [inserts.(j)]: sunk [Zero_out] lines re-emitted just before line [j], in original order. *)
   let inserts = Array.create ~len:(n + 1) [] in
   let moved = Array.create ~len:n false in

@@ -565,4 +565,69 @@ let () =
   in
   p "a_gated agrees with Access_fold's gated context, read for read"
     ((not (List.is_empty view_reads))
-    && List.equal (fun (u, g) (u2, g2) -> u = u2 && Bool.equal g g2) fold_reads view_reads)
+    && List.equal (fun (u, g) (u2, g2) -> u = u2 && Bool.equal g g2) fold_reads view_reads);
+  (* Scan_loop inside a select-arm Local_scope body: the synthetic rotation Local_read must inherit
+     arm gatedness, matching Access_fold (scan_implicit = Visit) and the scan body's own reads,
+     while the top-level Scan_loop (stmt 6) stays ungated. *)
+  p_all "top-level scan local reads (body and rotation) are ungated"
+    (List.filter effs ~f:(fun (e : Tn.t Aff.statement_effect) ->
+         at_stmt e.e_path 6 && match e.e_kind with Aff.Local_read _ -> true | _ -> false))
+    ~f:(fun (e : Tn.t Aff.statement_effect) -> not e.e_gated);
+  let ls_scan = LL.get_scope (scope_node "LS_SCAN") in
+  let cr_arm = B.carry ~init:(B.get p_ [| B.fixed 0 |]) (scope_node "CR_ARM") in
+  let i13 = B.sym () and i14 = B.sym () in
+  let scan_in_arm =
+    B.loop_n i13 4
+      (B.set r_
+         [| B.iter i13 |]
+         (B.where_
+            (B.get h_ [| B.iter i13 |])
+            (B.scope_of
+               ~orig_indices:[| B.iter i13 |]
+               ls_scan
+               (B.scan ~upto:3 i14 ~carried:[ cr_arm ]
+                  (LL.Seq
+                     ( LL.Set_local (ls_scan, B.prev cr_arm),
+                       B.set_next cr_arm (B.add (B.prev cr_arm) (B.get q_ [| B.iter i14 |])) ))))
+            (B.get p_ [| B.iter i13 |])))
+  in
+  LL.validate_scope_bodies scan_in_arm;
+  LL.validate_scan_loops (Tn.Placements.create ()) scan_in_arm;
+  let _, arm_effs = LL.affine_relations scan_in_arm in
+  let arm_local_reads =
+    List.filter_map arm_effs ~f:(fun (e : Tn.t Aff.statement_effect) ->
+        match e.e_kind with Aff.Local_read l -> Some (l.local_id, e.e_gated) | _ -> None)
+  in
+  p_exists "scan inside a Where-arm Local_scope marks its rotation Local_read as gated" arm_effs
+    ~f:(fun (e : Tn.t Aff.statement_effect) ->
+      match e.e_kind with Aff.Local_read l -> names l cr_arm.next && e.e_gated | _ -> false);
+  p_all "every Local_read in a Where-arm Local_scope scan is gated" arm_local_reads ~f:snd;
+  let fold_local_reads =
+    let open LL.Access_fold in
+    let policy =
+      {
+        discarded_operands = Skip;
+        gated_operands = Visit;
+        dead_loops = Visit;
+        local_scopes = Visit;
+        guards = Ignore;
+        scan_implicit = Visit;
+      }
+    in
+    let hooks =
+      {
+        (hooks ()) with
+        scalar =
+          (fun ctx acc sc ->
+            match sc with
+            | LL.Get_local id -> Continue ((id.scope_id, ctx.gated) :: acc)
+            | _ -> Continue acc);
+      }
+    in
+    List.rev (fold ~policy ~hooks ~init:[] scan_in_arm)
+  in
+  p "scan-in-arm Local_read e_gated agrees with Access_fold (scan_implicit = Visit), read for read"
+    ((not (List.is_empty arm_local_reads))
+    && List.equal
+         (fun (id1, g1) (id2, g2) -> id1 = id2 && Bool.equal g1 g2)
+         fold_local_reads arm_local_reads)

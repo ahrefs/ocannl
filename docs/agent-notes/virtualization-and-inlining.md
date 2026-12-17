@@ -908,7 +908,10 @@ files.
   annotation) through a `compute_prec` unknown at store time, so every float precision for a float
   slot (review round 1: `2049 = 2048` is false in single and true in half). The float `0 * x` the issue
   also named is not dead under exact IEEE (`0 * inf` is NaN); under `fp_finite_math`, `Fp_algebra`
-  folds it on the raw lowering, ahead of storage. Pinned, with executed parity against the
+  folds it on the raw lowering, ahead of storage. This store-time pass remains load-bearing
+  alongside `virtual_llc`'s `walk_scalar_operands` for raw-captured `Set_from_vec` templates and
+  for shut gates whose `preserves_gate_types` holds only after pass 1 elides a dead float-valued or
+  RNG-conversion sub-operand. Pinned, with executed parity against the
   materialized reading, by `test/operations/stored_template_elision.ml`.
 - **The walk itself skips the dead arm of a decided `Where` and shut gates** (gh-ocannl-1469,
   the consumer's half of the entry above): `virtual_llc`'s scalar walk (`walk_scalar_operands`)
