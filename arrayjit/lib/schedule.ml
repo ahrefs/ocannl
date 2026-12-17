@@ -1463,6 +1463,9 @@ let remap_reads ?(writes = false) ?(rounded = false) ~source ~from_idcs ~tile ~t
     | _ -> map_stmt_children ~stmt:code ~scalar llc
   and read (r : read) : read =
     match r with
+    | Read_round (Read_get (tn, idcs), _)
+      when rounded && Tn.equal tn source && Array.equal Indexing.equal_axis_index idcs from_idcs ->
+        Read_get (tile, tile_idcs)
     | Read_get (tn, idcs)
       when Tn.equal tn source && Array.equal Indexing.equal_axis_index idcs from_idcs ->
         Read_get (tile, tile_idcs)

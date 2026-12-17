@@ -794,3 +794,92 @@ let () =
     ~on_scalar:(function LL.Get_dynamic _ -> Int.incr gathers | _ -> ());
   p "rrp_one_hot_selected: vocabulary loop is rewritten to a guarded Get_dynamic"
     (!vocab_loops = 0 && !gathers >= 1)
+
+(* === leg 11 (gh-ocannl-2871): rounded one-hot gather preserves accumulator residency regardless of
+   proven bounds ===
+
+   A virtual f16 one-hot reduction over an f32 table holding [s * (1 + 2^-8 + 2^-13)] read under
+   [Round_read (..., bf16)]: proving index bounds discharges the [Where] guard into a bare
+   [Get_dynamic], which must NOT switch the scope from [accum_prec] to f16 storage precision. *)
+let () =
+  let s i = Float.ldexp (if i % 2 = 0 then 1. else -1.) (i / 2) in
+  let tbl_seed =
+    Array.init n ~f:(fun i -> s i *. (1. +. Float.ldexp 1. (-8) +. Float.ldexp 1. (-13)))
+  in
+  let ids_seed = Array.init n ~f:Float.of_int in
+  let caps = Context.codegen_capabilities (Context.auto ()) in
+  let accum_wider = not (Ops.equal_prec (caps.accum_prec half) half) in
+  let want =
+    Array.init n ~f:(fun i -> if accum_wider then s i *. (1. +. Float.ldexp 1. (-7)) else s i)
+  in
+  let run_one_hot ~label ~first_id ~bounded =
+    let node = node_maker ~first_id in
+    let tbl = node "ohb_tbl"
+    and ids = node ~prec:Ops.int32 "ohb_ids"
+    and lookup = node ~prec:half "ohb_lookup"
+    and out = node "ohb_out" in
+    Ll_test.virtualize lookup;
+    let i1 = Ll_test.sym () and k = Ll_test.sym () and i2 = Ll_test.sym () in
+    let idx_expr =
+      if bounded then (LL.Embed_index (Ll_test.iter i1), Ops.int32)
+      else (Ll_test.get ids [| Ll_test.iter i1 |], Ops.int32)
+    in
+    let contribution =
+      LL.Ternop
+        ( Ops.Where,
+          (LL.Binop (Ops.Cmpeq, (LL.Embed_index (Ll_test.iter k), Ops.int32), idx_expr), Ops.int32),
+          (Ll_test.get tbl [| Ll_test.iter k |], Ops.single),
+          (LL.Constant 0., Ops.single) )
+    in
+    let llc =
+      LL.unflat_lines
+        [
+          LL.Zero_out lookup;
+          Ll_test.loop_n i1 n
+            (Ll_test.loop_n k n
+               (Ll_test.set_at lookup (Ll_test.iter i1)
+                  (Ll_test.add_own (Ll_test.get lookup [| Ll_test.iter i1 |]) contribution)));
+          Ll_test.loop_n i2 n
+            (Ll_test.set_at out (Ll_test.iter i2)
+               (round_to Ops.bfloat16 lookup [| Ll_test.iter i2 |]));
+        ]
+    in
+    let materialized = if bounded then [ tbl; out ] else [ tbl; ids; out ] in
+    let seed =
+      if bounded then [ (tbl, tbl_seed); (out, Ll_test.blank n) ]
+      else [ (tbl, tbl_seed); (ids, ids_seed); (out, Ll_test.blank n) ]
+    in
+    let opt, got =
+      with_pinned_virtualize_settings (fun () ->
+          Ll_test.optimize_and_execute ~materialized ~name:label llc ~seed ~read:[ out ])
+    in
+    let vocab_loops = ref 0 and gathers = ref 0 and wheres = ref 0 in
+    Ll_test.walk opt.LL.llc
+      ~on_stmt:(function
+        | LL.For_loop { from_ = 0; to_; body; _ } when to_ = n - 1 ->
+            let has_cmpeq = ref false in
+            Ll_test.walk body ~on_scalar:(function
+              | LL.Binop (Ops.Cmpeq, _, _) -> has_cmpeq := true
+              | _ -> ());
+            if !has_cmpeq then Int.incr vocab_loops
+        | _ -> ())
+      ~on_scalar:(function
+        | LL.Get_dynamic _ -> Int.incr gathers
+        | LL.Ternop (Ops.Where, _, _, _) -> Int.incr wheres
+        | _ -> ());
+    (List.hd_exn got, !vocab_loops, !gathers, !wheres)
+  in
+  let got_bounded, loops_b, gathers_b, wheres_b =
+    run_one_hot ~label:"rrp_one_hot_bounds_proved" ~first_id:10740 ~bounded:true
+  in
+  let got_unbounded, loops_u, gathers_u, wheres_u =
+    run_one_hot ~label:"rrp_one_hot_bounds_unproved" ~first_id:10760 ~bounded:false
+  in
+  p "rrp_one_hot_bounds: proved bounds discharge the guard into a bare Get_dynamic"
+    (loops_b = 0 && gathers_b = 1 && wheres_b = 0);
+  p "rrp_one_hot_bounds: unproved bounds keep the Where guard around Get_dynamic"
+    (loops_u = 0 && gathers_u = 1 && wheres_u = 1);
+  p_all2 "rrp_one_hot_bounds: proved and unproved bounds agree bitwise" got_bounded got_unbounded
+    ~f:Float.equal;
+  p_all2 "rrp_one_hot_bounds: both match the backend's accumulator precision bitwise" got_bounded
+    want ~f:Float.equal

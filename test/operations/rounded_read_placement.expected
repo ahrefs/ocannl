@@ -115,3 +115,7 @@ rrp_one_hot_selected (undecided): the result equals the materialized twin bitwis
 rrp_one_hot_selected (declared virtual): the node is inlined, not materialized: true
 rrp_one_hot_selected (declared virtual): the result equals the materialized twin bitwise: true
 rrp_one_hot_selected: vocabulary loop is rewritten to a guarded Get_dynamic: true
+rrp_one_hot_bounds: proved bounds discharge the guard into a bare Get_dynamic: true
+rrp_one_hot_bounds: unproved bounds keep the Where guard around Get_dynamic: true
+rrp_one_hot_bounds: proved and unproved bounds agree bitwise: true
+rrp_one_hot_bounds: both match the backend's accumulator precision bitwise: true
