@@ -249,6 +249,7 @@
     arrayjit.hip_backend
     arrayjit.ir
     arrayjit.context
+    ctypes.foreign
     ->
     test_hip_driver_init_deadline.real.ml)
    (-> test_hip_driver_init_deadline.missing.ml))))

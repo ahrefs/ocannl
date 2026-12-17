@@ -45,6 +45,39 @@ let two_segments ~static_indices (o : Ir.Low_level.optimized) =
 let counter ctx field = Ll_test.debug_counter ctx field
 let count ctx field = Option.value ~default:0 (counter ctx field)
 
+let make_graph_teardown_case () =
+  let seg_vals = Array.init 16 ~f:(fun i -> Float.of_int (i - 6)) in
+  let seg_x = TDSL.ndarray seg_vals ~label:[ "grfi_gc_irq_x" ] ~output_dims:[ 16 ] () in
+  let%op seg_mid = relu seg_x in
+  Train.set_materialized seg_mid.Tensor.value;
+  let%op seg_out = seg_mid + 3. in
+  Train.set_materialized seg_out.Tensor.value;
+  let seg_comp = Train.forward seg_out in
+  let ctx, routine =
+    Context.compile ~name:"grfi_gc_interrupt" ~lowered_transform:(two_segments ~static_indices:[])
+      (Context.auto ()) seg_comp Idx.Empty
+  in
+  let within =
+    List.exists ~f:(fun frame ->
+        String.is_substring frame ~substring:"Graph.end_capture"
+        || String.is_substring frame ~substring:"Graph.destroy")
+  in
+  let reached = ref false in
+  let uninterrupted = function
+    | Error (Failure m) -> !reached && String.is_substring m ~substring:"gh2793 injected"
+    | Ok () | Error _ -> false
+  in
+  Interrupt_sweep.fresh_case ~within ~uninterrupted (fun () ->
+      reached := false;
+      FI.with_callback
+        (fun seen ->
+          if FI.equal_point seen FI.Graph_capture_end then (
+            reached := true;
+            failwith "gh2793 injected graph capture failure"))
+        ~f:(fun () -> ignore (Context.run ctx routine : Context.t)))
+
+let () = Interrupt_sweep.maybe_run_child [ ("graph-capture-teardown", make_graph_teardown_case) ]
+
 let () =
   let ctx0 = Context.auto () in
   let backend = Context.backend_name ctx0 in
@@ -812,42 +845,48 @@ let () =
         && destroyed_after_third = destroyed0 + 2
         && ac_after_third.AC.pools_freed = ac_after_exec_fail.AC.pools_freed
         && mods_unloaded_delta >= mods_loaded_delta));
-  (* gh-ocannl-2793: a failed capture's teardown ends and destroys the capture, absorbing only the
-     driver's own error; a Ctrl-C during the teardown propagates. A [Break] there leaves the
-     device's stream capturing, and every later run in this process then fails before it reaches the
-     teardown, so only the first point is swept here: the points are counted in a clean,
-     uninterrupted run first, which must reach the injected failure, and the first one's [Break]
-     must escape. Last, so that no later claim meets the stream left capturing. *)
+  (* gh-ocannl-2793, gh-ocannl-2850: a failed capture's teardown ends and destroys the capture,
+     absorbing only the driver's own error; a Ctrl-C during the teardown propagates. A [Break] there
+     leaves the device's stream capturing, so every counted allocation runs in a fresh child process
+     via [Interrupt_sweep.run_fresh]. *)
   in_leg ~leg:gpu_graph_leg
-    "gpu graph capture: a Break at the first sampled allocation of a failed capture's teardown \
-     escapes" (fun label ->
-      let runs = ref 0 and reached = ref false in
-      let within =
-        List.exists ~f:(fun frame ->
-            String.is_substring frame ~substring:"Graph.end_capture"
-            || String.is_substring frame ~substring:"Graph.destroy")
+    "gpu graph capture: a Break at each sampled allocation of a failed capture's teardown escapes"
+    (fun label ->
+      let extra_args = Array.to_list Stdlib.Sys.argv |> List.tl |> Option.value ~default:[] in
+      let result = Interrupt_sweep.run_fresh ~extra_args ~case:"graph-capture-teardown" () in
+      Interrupt_sweep.report_fresh "graph capture teardown" result;
+      p label (result.Interrupt_sweep.branch_ok && Interrupt_sweep.fresh_escapes result));
+  (* gh-ocannl-2850: HIP's [hiprtc] version line in [host_capabilities] absorbs [Failure] (a library
+     lacking [hiprtcVersion]) as ["unavailable"] and lets [Sys.Break] escape. *)
+  let hip_leg = Verdict.leg ~when_:on_hip ~on:backend () in
+  in_leg ~leg:hip_leg
+    "hip host_capabilities: hiprtc version degrades Failure to unavailable and lets Break escape"
+    (fun label ->
+      let hiprtc_of caps = List.Assoc.find caps ~equal:String.equal "hiprtc" in
+      let ok_version =
+        match hiprtc_of (Context.host_capabilities ()) with
+        | Some v -> (not (String.is_empty v)) && not (String.equal v "unavailable")
+        | None -> false
       in
-      let fail_capture () =
-        Int.incr runs;
-        reached := false;
-        let ctx, routine =
-          make_graph_routine ~name:(Printf.sprintf "grfi_gc_interrupt_%d" !runs) seg_comp
-        in
+      let degraded_on_failure =
         FI.with_callback
-          (fun seen ->
-            if FI.equal_point seen FI.Graph_capture_end then (
-              reached := true;
-              failwith "gh2793 injected graph capture failure"))
-          ~f:(fun () -> ignore (Context.run ctx routine : Context.t))
+          (function
+            | FI.Hip_host_capabilities_before_hiprtc_version ->
+                failwith "gh2850 simulated missing hiprtcVersion"
+            | _ -> ())
+          ~f:(fun () ->
+            Option.equal String.equal
+              (hiprtc_of (Context.host_capabilities ()))
+              (Some "unavailable"))
       in
-      let points, counted = Interrupt_sweep.count ~within fail_capture in
-      let counted_reached = !reached in
-      let result = Interrupt_sweep.run ~within ~points:(min points 1) fail_capture in
-      Interrupt_sweep.report "graph capture teardown" result;
-      Stdio.eprintf "graph capture teardown: %d points counted (not part of the golden)\n%!" points;
-      p label
-        (counted_reached
-        && (match counted with
-          | Error (Failure m) -> String.is_substring m ~substring:"gh2793 injected"
-          | Ok () | Error _ -> false)
-        && Interrupt_sweep.escapes result))
+      let break_escaped =
+        match
+          FI.with_callback
+            (function
+              | FI.Hip_host_capabilities_before_hiprtc_version -> raise Stdlib.Sys.Break | _ -> ())
+            ~f:(fun () -> ignore (Context.host_capabilities () : (string * string) list))
+        with
+        | () -> false
+        | exception Stdlib.Sys.Break -> true
+      in
+      p label (ok_version && degraded_on_failure && break_escaped))

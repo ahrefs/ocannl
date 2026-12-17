@@ -56,7 +56,7 @@
  (name interrupt_sweep)
  (package neural_nets_lib)
  (modules interrupt_sweep)
- (libraries base stdio))
+ (libraries base stdio unix fresh_process))
 
 ; A possibly non-returning call on its own domain under a deadline, a hang reported as a failed
 ; [Verdict] claim (gh-ocannl-1790's helper, shared by the projection-solver tests, gh-ocannl-1889).

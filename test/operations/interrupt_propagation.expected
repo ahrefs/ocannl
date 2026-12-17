@@ -18,3 +18,14 @@ staging sweep, stale entry it cannot remove: a Break at each of its sampled allo
 cc temporaries, cleaned up through a refused removal: uninterrupted, the call takes its expected branch: true
 cc temporaries, cleaned up through a refused removal: a Break at each of its sampled allocations escapes the call: true
 cc temporaries, cleaned up through a refused removal: every interrupted run left neither file behind: true
+schedule cache read lock: uninterrupted, the call takes its expected branch: true
+schedule cache read lock: a Break at each of its sampled allocations escapes the call: true
+schedule cache read lock: every interrupted run released the cache mutex: true
+schedule cache read lock: every interrupted run closed the lock descriptor: true
+schedule cache write lock: uninterrupted, the call takes its expected branch: true
+schedule cache write lock: a Break at each of its sampled allocations escapes the call: true
+schedule cache write lock: every interrupted run released the cache mutex: true
+schedule cache write lock: every interrupted run closed the lock descriptor: true
+schedule cache recording_cache_io: uninterrupted, the call takes its expected branch: true
+schedule cache recording_cache_io: a Break at each of its sampled allocations escapes the call: true
+schedule cache recording_cache_io: every interrupted run detached its recorder: true

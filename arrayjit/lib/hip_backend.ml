@@ -480,6 +480,10 @@ let host_capabilities () =
         (rocwmma_include_dir ()) );
     ( "hiprtc",
       try
+        Resource_fault_injection.hit
+          ~artifact:
+            (Resource_fault_injection.Host_probe { backend = name; probe = "hiprtc_version" })
+          Hip_host_capabilities_before_hiprtc_version;
         let major, minor = Hiprtc.version () in
         Printf.sprintf "%d.%d" major minor
       with
@@ -500,6 +504,8 @@ module Impl : sig
 
   val hip_to_code : name:string -> string -> Hiprtc.compile_to_code_result
   val routine_name_probe : with_rocwmma:bool -> unit -> Ir.C_syntax.routine_name_probe
+  val init_for_inline_tests : unit -> unit
+  val allocate_mapped_phase_memory_for_test : int -> unit -> unit
 end = struct
   include Backend_impl.Device (Device_stream) (Slab)
 
@@ -564,8 +570,15 @@ end = struct
           Stdlib.Mutex.protect init_lock (fun () ->
               if not (Atomic.get initialized) then (
                 Option.iter !Utils.driver_init_test_stall ~f:(fun stall -> stall ());
+                Resource_fault_injection.hit
+                  ~artifact:
+                    (Resource_fault_injection.Host_probe { backend = name; probe = "driver_init" })
+                  Hip_driver_before_init;
                 quiet_first_call (fun () -> H.init ());
                 Atomic.set initialized true)))
+
+  let init_for_inline_tests () =
+    try ensure_initialized () with exn when not (Schedule_outcome.is_process_fatal exn) -> ()
 
   (* Under the inline-test harness, when the session's backend is [hip], force runtime
      initialization at module init: the "HIP Library Path" banner then goes to the runner's own
@@ -581,7 +594,7 @@ end = struct
       am_running_inline_tests
       && String.equal "hip"
            (String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:""))
-    then try ensure_initialized () with exn when not (Schedule_outcome.is_process_fatal exn) -> ()
+    then init_for_inline_tests ()
 
   let num_devices () =
     ensure_initialized ();
@@ -857,21 +870,31 @@ end = struct
       in
       let free = Foreign.foreign "hipHostFree" (ptr void @-> returning int) in
       let host = allocate (ptr void) null and device = allocate (ptr void) null in
-      let bytes = Unsigned.Size_t.of_int (workgroups * sizeof uint32_t) in
+      let bytes_int = workgroups * sizeof uint32_t in
+      let artifact = Resource_fault_injection.Host_registration { bytes = bytes_int } in
+      let bytes = Unsigned.Size_t.of_int bytes_int in
       let hip_host_malloc_mapped = Unsigned.UInt.of_int 0x2 in
       check "hipHostMalloc" (malloc host bytes hip_host_malloc_mapped);
       let host_address = !@host in
       let release () = check "hipHostFree" (free host_address) in
       match
+        Resource_fault_injection.hit ~artifact Hip_mapped_memory_before_device_ptr;
         check "hipHostGetDevicePointer" (device_pointer device host_address Unsigned.UInt.zero);
         raw_address_of_ptr !@device |> Nativeint.to_int64 |> Unsigned.Size_t.of_int64
       with
       | address -> (from_voidp uint32_t host_address, address, release)
       | exception exn ->
           let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-          (try release () with Unavailable _ -> ());
+          (try
+             release ();
+             Resource_fault_injection.hit ~artifact Hip_mapped_memory_after_release
+           with Unavailable _ -> ());
           Stdlib.Printexc.raise_with_backtrace exn backtrace
   end
+
+  let allocate_mapped_phase_memory_for_test workgroups =
+    let _, _, release = Mapped_phase_memory.allocate workgroups in
+    release
 
   let compile_timing_phase_probe ~arch ~workgroups =
     (* On gfx1102 a 64-thread group uses both SIMDs of its starting pair. The first wave's SIMD id
@@ -2029,6 +2052,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
         match H.sexp_of_result status with
         | Sexp.Atom "HIP_ERROR_OUT_OF_MEMORY" -> true
         | _ -> false)
+    | Resource_fault_injection.Simulated_launch_oom _ -> true
     | _ -> false
 
   (* While [sequence_segments] stream-captures a routine's segments, kernel launches are only
@@ -2037,11 +2061,19 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
   let capturing : bool Stdlib.Domain.DLS.key = Stdlib.Domain.DLS.new_key (fun () -> false)
 
   let launch_with_memory_backoff ?(verb = "launching") ~name ~(scratch : string Lazy.t) launch =
+    let artifact = Resource_fault_injection.Routine { name } in
     let rec attempt pauses =
-      try launch ()
+      try
+        Resource_fault_injection.hit ~artifact Gpu_launch_before_submit;
+        launch ()
       with exn when is_out_of_memory exn ->
         let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-        let free, total = try H.Device.get_free_and_total_mem () with H.Hip_error _ -> (-1, -1) in
+        let free, total =
+          try
+            Resource_fault_injection.hit ~artifact Gpu_launch_backoff_before_mem_query;
+            H.Device.get_free_and_total_mem ()
+          with H.Hip_error _ -> (-1, -1)
+        in
         let give_up = List.is_empty pauses in
         Stdio.eprintf
           "hip: %s %s was refused device memory (HIP_ERROR_OUT_OF_MEMORY): %s, with %d of %d B \

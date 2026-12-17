@@ -3965,8 +3965,12 @@
   ocannl
   stdio
   unix
+  ctypes
+  ctypes.foreign
+  fresh_process
   arrayjit.verdict
   interrupt_sweep
+  arrayjit.utils
   arrayjit.ir
   arrayjit.context)
  (preprocess
@@ -10919,7 +10923,9 @@
   unix
   arrayjit.verdict
   interrupt_sweep
+  test_utils
   arrayjit.utils
+  arrayjit.ir
   arrayjit.context
   arrayjit.autotune))
 

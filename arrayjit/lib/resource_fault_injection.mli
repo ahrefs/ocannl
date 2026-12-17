@@ -32,6 +32,7 @@ type ownership_phase =
   | Capture_instantiate
   | Capture_replay
   | Teardown
+  | Probe
 [@@deriving sexp, equal]
 
 type artifact =
@@ -44,6 +45,8 @@ type artifact =
   | Cache_file of { path : string }
   | Graph_capture of { device_id : int; routine : string; key : string option }
   | Scratch_frame of { device_id : int; bytes : int }
+  | Host_registration of { bytes : int }
+  | Host_probe of { backend : string; probe : string }
 [@@deriving sexp, equal]
 
 type point =
@@ -79,6 +82,13 @@ type point =
   | Graph_capture_instantiate
   | Graph_capture_replay
   | Graph_exec_before_destroy
+  | Cuda_host_register_before_pin
+  | Gpu_launch_before_submit
+  | Gpu_launch_backoff_before_mem_query
+  | Hip_mapped_memory_before_device_ptr
+  | Hip_mapped_memory_after_release
+  | Hip_host_capabilities_before_hiprtc_version
+  | Hip_driver_before_init
 [@@deriving sexp, equal, enumerate]
 
 type event = { point : point; phase : ownership_phase; artifact : artifact }
@@ -94,6 +104,10 @@ exception Simulated_capture_error of string
 exception Simulated_graph_replay_oom of string
 (** Test-only exception injected at {!Graph_capture_replay} to exercise the same exec-drop and plain
     fallback path as an out-of-memory driver launch refusal. *)
+
+exception Simulated_launch_oom of string
+(** Test-only exception injected at {!Gpu_launch_before_submit} to exercise CUDA/HIP launch back-off
+    and its free-memory query without contending for real device memory. *)
 
 val hit : artifact:artifact -> point -> unit
 

@@ -3997,14 +3997,20 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   later run then fails at its stream synchronization. There, `Interrupt_sweep.count ~within f`
   counts the points in a clean run first, the test asserts that run reached what it should, and
   `run ~points` sweeps exactly those points: a run that does not reach its point is counted
-  `unreached`, which `escapes` refuses. `gpu_resource_fault_injection` counts the capture teardown's
-  points (39 on CUDA, 57 on HIP) and sweeps only the first; the rest need a fresh process per point.
+  `unreached`, which `escapes` refuses. For sites that run once per process (process-lifetime
+  lazies) or leave device/process state unusable after a `Break` (such as `Graph.end_capture`
+  teardown), `Interrupt_sweep.run_fresh` counts the points in an uninterrupted child process and
+  runs one fresh child process per sweep point (`gpu_resource_fault_injection` sweeps all capture
+  teardown points on CUDA and HIP; `cc_compile_interrupt` sweeps the lazy cc probes and
+  post-failure diagnosis).
 - A cleanup that an interrupt must not skip allocates nothing before its first release. Base's
   `Exn.protect` and the standard library's `Fun.protect` both call `Printexc.get_raw_backtrace`, an
   allocation, on the exception path before `~finally` runs, so a `Break` there skips the cleanup
   whole; both also wrap an exception `~finally` raises (`Exn.Finally`, `Fun.Finally_raised`), which
   relabels an interrupt. A cleanup that first builds its list of removal closures (a `List.map`) can
-  be cut the same way. `Cc_backend.with_temporaries` and `remove_slots` are the pattern: each
+  be cut the same way. Use the shared non-allocating helpers `Utils.with_acquired`,
+  `Utils.protect_cleanup`, and `Utils.finish_cleanup` (or `Stdlib.Mutex.protect` for mutexes), as
+  `Cc_backend.compile_source`/`with_temporaries`/`remove_slots` and `Schedule_cache` do: each
   temporary's slot is allocated before the temporary exists, removals run from those slots with each
   slot emptied once done, and an interrupted removal finishes the pending ones before re-raising.
 - `Unix.open_process_out` has one window no caller can close: after it has spawned the child and

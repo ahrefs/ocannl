@@ -740,6 +740,22 @@ val files_content_digest : string list -> string option
     size-and-mtime stamp, it moves when a file is replaced by one of equal length under a restored
     timestamp, as a package manager installs. [None] when any file is unreadable. *)
 
+val finish_cleanup : (unit -> unit) -> unit
+(** [finish_cleanup f] runs an idempotent cleanup [f ()], holding any exception arriving mid-cleanup
+    (such as [Sys.Break] at an allocation inside [f]) while [f] runs again to completion, then
+    re-raising it (gh-ocannl-2850). *)
+
+val protect_cleanup : finally:(unit -> unit) -> (unit -> 'a) -> 'a
+(** [protect_cleanup ~finally f] runs [f ()] and then {!finish_cleanup}[ finally] on both normal
+    return and exception, allocating nothing between [f] exiting and [finally] starting (unlike
+    [Base.Exn.protect] and [Stdlib.Fun.protect], which capture a backtrace before calling
+    [~finally], so a [Sys.Break] there skips the cleanup). [finally] must be idempotent. *)
+
+val with_acquired : acquire:(unit -> 'r) -> release:('r -> unit) -> ('r -> 'a) -> 'a
+(** [with_acquired ~acquire ~release f] acquires a resource with [acquire ()] and hands it to [f],
+    running [release resource] on return or exception with no allocation between [acquire ()]
+    returning and [f] starting, nor between [f] exiting and [release] starting (gh-ocannl-2850). *)
+
 (** Re-exports the shared datatypes: [Set_O], [safe_lazy], [Tree_map], map-ref helpers, ... *)
 include module type of struct
   include Datatypes

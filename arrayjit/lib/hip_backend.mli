@@ -9,6 +9,15 @@ module Impl : sig
   val routine_name_probe : with_rocwmma:bool -> unit -> Ir.C_syntax.routine_name_probe
   (** The kernel prelude and compiler used by the routine-name harvest (gh-ocannl-1338). The
       ordinary HIP prelude is always present. [with_rocwmma] selects the tensorized context. *)
+
+  val init_for_inline_tests : unit -> unit
+  (** Runs one-time HIP driver initialization while absorbing non-process-fatal driver failures, the
+      exact handler the inline-test startup hook executes (gh-ocannl-2850). Exposed for tests. *)
+
+  val allocate_mapped_phase_memory_for_test : int -> unit -> unit
+  (** Allocates a mapped host phase buffer of the given workgroup count and returns its release
+      callback, exercising the [Mapped_phase_memory.allocate] cleanup handler (gh-ocannl-2850).
+      Exposed for tests. *)
 end
 
 val hip_include_options : unit -> string list

@@ -174,3 +174,95 @@ let () =
   p (site ^ ": every interrupted run left neither file behind") (result.Sweep.unclean = 0);
   Unix.rmdir (path "refused");
   Unix.rmdir dir
+
+(* --- the schedule cache's lock, descriptor and recorder cleanups (gh-ocannl-2850) --- *)
+
+let () =
+  let module SC = Ir.Schedule_cache in
+  let module FI = Ir.Resource_fault_injection in
+  let cache_dir = "autotune_cache_interrupt_propagation" in
+  let clean_dir () =
+    if Stdlib.Sys.file_exists cache_dir && Stdlib.Sys.is_directory cache_dir then (
+      Array.iter (Stdlib.Sys.readdir cache_dir) ~f:(fun entry ->
+          Stdlib.Sys.remove (Stdlib.Filename.concat cache_dir entry));
+      Unix.rmdir cache_dir)
+  in
+  clean_dir ();
+  Unix.mkdir cache_dir 0o700;
+  Exn.protect ~finally:clean_dir ~f:(fun () ->
+      let seed =
+        Test_utils.Cache_plant.entry ~backend:"cc" ~source_digest:"interrupt-sc" ~best_ms:1.
+          ~baseline_ms:2. ()
+      in
+      SC.store ~dir:cache_dir ~key:(Some "seed") seed;
+      ignore (SC.lookup ~dir:cache_dir ~key:(Some "probe") : SC.entry option);
+      let cleanup_frames frames =
+        match frames with
+        | frame :: _ ->
+            String.is_substring frame ~substring:"Schedule_cache."
+            || String.is_substring frame ~substring:"Stdlib__Fun."
+            || String.is_substring frame ~substring:"Stdlib__Mutex."
+            || String.is_substring frame ~substring:"Base__Exn."
+            || String.is_substring frame ~substring:"Utils.with_acquired"
+            || String.is_substring frame ~substring:"Utils.protect_cleanup"
+            || String.is_substring frame ~substring:"Utils.finish_cleanup"
+        | [] -> false
+      in
+      let lock_raises expected = function
+        | Error (Failure msg) -> String.equal msg expected
+        | Ok () | Error _ -> false
+      in
+      List.iter
+        [
+          ( "schedule cache read lock",
+            fun () -> ignore (SC.lookup ~dir:cache_dir ~key:(Some "k") : SC.entry option) );
+          ("schedule cache write lock", fun () -> SC.store ~dir:cache_dir ~key:(Some "k") seed);
+        ]
+        ~f:(fun (site, op) ->
+          let msg = "gh2850 injected lock failure" in
+          let fds_before = Test_utils.Descriptors.count () in
+          let fd_leaks = ref 0 and lock_stuck = ref 0 in
+          let after ~fired_at:_ =
+            if (not Stdlib.Sys.win32) && Test_utils.Descriptors.count () <> fds_before then
+              Int.incr fd_leaks;
+            let ok =
+              match SC.lookup ~dir:cache_dir ~key:(Some "probe") with
+              | None | Some _ -> true
+              | exception _ -> false
+            in
+            if not ok then Int.incr lock_stuck;
+            ok && (Stdlib.Sys.win32 || Test_utils.Descriptors.count () = fds_before)
+          in
+          let call () =
+            FI.with_callback
+              (function FI.Schedule_cache_before_lock -> raise (Failure msg) | _ -> ())
+              ~f:op
+          in
+          let points, uninterrupted = Sweep.count ~within:cleanup_frames call in
+          let result = Sweep.run ~within:cleanup_frames ~points ~after call in
+          Sweep.report site result;
+          p (branch_claim site) (lock_raises msg uninterrupted);
+          p (escape_claim site) (Sweep.escapes result);
+          p (site ^ ": every interrupted run released the cache mutex") (!lock_stuck = 0);
+          in_leg ~leg:posix_leg (site ^ ": every interrupted run closed the lock descriptor")
+            (fun label -> p label (!fd_leaks = 0)));
+      let rec_site = "schedule cache recording_cache_io" in
+      let rec_msg = "gh2850 injected recording failure" in
+      let in_recording frames =
+        cleanup_frames frames
+        || List.exists frames ~f:(fun f ->
+            String.is_substring f ~substring:"Schedule_cache.recording_cache_io")
+      in
+      let rec_call () =
+        ignore (SC.recording_cache_io (fun () -> raise (Failure rec_msg)) : unit * SC.cache_io list)
+      in
+      let rec_points, rec_uninterrupted = Sweep.count ~within:in_recording rec_call in
+      let rec_result =
+        Sweep.run ~within:in_recording ~points:rec_points
+          ~after:(fun ~fired_at:_ -> SC.active_io_recorders_for_test () = 0)
+          rec_call
+      in
+      Sweep.report rec_site rec_result;
+      p (branch_claim rec_site) (lock_raises rec_msg rec_uninterrupted);
+      p (escape_claim rec_site) (Sweep.escapes rec_result);
+      p (rec_site ^ ": every interrupted run detached its recorder") (rec_result.Sweep.unclean = 0))

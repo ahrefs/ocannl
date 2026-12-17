@@ -16,3 +16,4 @@ overlapping slice then parent: slice evicted on parent upload, parent registers,
 link-time allocate_delta upload (16 MiB): immediate host poison overwrite after compile does not corrupt device values: true
 disabled (cuda_host_register_min_bytes=0): repeated 4 MiB uploads compute exact values: true
 disabled (cuda_host_register_min_bytes=0): repeated 4 MiB uploads register nothing: true
+host registration: a Break at Cuda_host_register_before_pin escapes and a retry registers and computes exact values: true

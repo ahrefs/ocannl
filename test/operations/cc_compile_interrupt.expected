@@ -1,7 +1,49 @@
+single-unit compile pipeline: uninterrupted, the compile succeeds: true
+single-unit compile pipeline: a Break at each of its sampled allocations escapes the compile: true
+single-unit compile pipeline: every interrupted compile left no file behind: true
+single-unit compile pipeline: every interrupted compile after dlopen closed its loaded handle: true
 a compiler starting: uninterrupted, the compile succeeds: true
 a compiler starting: a Break at each of its sampled allocations escapes the compile: true
 a compiler starting: every interrupted compile reaped its compilers and left no file, the process the standard library had not yet handed back aside: true
 a compiler being reaped: uninterrupted, the compile succeeds: true
 a compiler being reaped: a Break at each of its sampled allocations escapes the compile: true
 a compiler being reaped: every interrupted compile reaped its compilers and left no file, the process the standard library had not yet handed back aside: true
+split compile pipeline: uninterrupted, the compile succeeds: true
+split compile pipeline: a Break at each of its sampled allocations escapes the compile: true
+split compile pipeline: every interrupted compile reaped its compilers and left no file, the process the standard library had not yet handed back aside: true
 the compiles were split into several translation units: true
+cc probe_cache_dir (missing parent): uninterrupted, the call takes its expected branch: true
+cc probe_cache_dir (missing parent): a Break at each of its sampled allocations escapes: true
+cc cached_probe (cleanup_stale_once): uninterrupted, the call takes its expected branch: true
+cc cached_probe (cleanup_stale_once): a Break at each of its sampled allocations escapes: true
+cc cached_probe (miss and publish): uninterrupted, the call takes its expected branch: true
+cc cached_probe (miss and publish): a Break at each of its sampled allocations escapes: true
+cc cached_probe (hit): warm child published an entry replaced with a sentinel: true
+cc cached_probe (hit): uninterrupted, the call takes its expected branch: true
+cc cached_probe (hit): a Break at each of its sampled allocations escapes: true
+cc cached_probe (publish refused): uninterrupted, the call takes its expected branch: true
+cc cached_probe (publish refused): a Break at each of its sampled allocations escapes: true
+cc probe_compiles (arch_flags): uninterrupted, the call takes its expected branch: true
+cc probe_compiles (arch_flags): a Break at each of its sampled allocations escapes: true
+cc probe_compiles (arch_flags): every interrupted child left no temporary file behind: true
+cc target_fingerprint (dump): uninterrupted, the call takes its expected branch: true
+cc target_fingerprint (dump): a Break at each of its sampled allocations escapes: true
+cc target_fingerprint (dump): every interrupted child left no temporary file behind: true
+cc target_fingerprint (read): uninterrupted, the call takes its expected branch: true
+cc target_fingerprint (read): a Break at each of its sampled allocations escapes: true
+cc target_fingerprint (read): every interrupted child left no temporary file behind: true
+cc timing_identity (cpu_model): uninterrupted, the call takes its expected branch: true
+cc timing_identity (cpu_model): a Break at each of its sampled allocations escapes: true
+cc timing_identity (cpu_model): every interrupted child left no temporary file behind: true
+cc probe_openmp_provider (outer): uninterrupted, the call takes its expected branch: true
+cc probe_openmp_provider (outer): a Break at each of its sampled allocations escapes: true
+cc probe_openmp_provider (outer): every interrupted child left no temporary file behind (Windows mapped OpenMP DLL aside): true
+cc probe_openmp_provider (provider digest): uninterrupted, the call takes its expected branch: true
+cc probe_openmp_provider (provider digest): a Break at each of its sampled allocations escapes: true
+cc probe_openmp_provider (provider digest): every interrupted child left no temporary file behind (Windows mapped OpenMP DLL aside): true
+cc failed-compile log read: uninterrupted, the call takes its expected branch: true
+cc failed-compile log read: a Break at each of its sampled allocations escapes: true
+cc failed-compile log read: every interrupted child left no temporary file behind: true
+cc post-failure toolchain diagnosis: uninterrupted, the call takes its expected branch: true
+cc post-failure toolchain diagnosis: a Break at each of its sampled allocations escapes: true
+cc post-failure toolchain diagnosis: every interrupted child left no temporary file behind: true
