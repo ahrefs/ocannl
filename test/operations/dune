@@ -1618,6 +1618,7 @@
   arrayjit.verdict
   gc_witness
   ll_test
+  scripted_search
   test_utils
   arrayjit.autotune
   arrayjit.context)
@@ -2149,6 +2150,7 @@
   stdio
   arrayjit.verdict
   ll_test
+  scripted_search
   test_utils
   arrayjit.autotune
   arrayjit.context)

@@ -33,16 +33,52 @@ let nonzero name (a : float array) =
 let named name (comp : Asgns.comp) : Asgns.comp =
   { comp with asgns = Asgns.Block_comment (name, comp.asgns) }
 
-let serial_values ~tag comp (output : Tensor.t) =
+let is_fiss_mma label =
+  String.is_prefix label ~prefix:"F_sketch[" && String.is_substring label ~substring:"mma-cpu"
+
+let f_sketch_entries label =
+  let body =
+    String.chop_prefix_exn label ~prefix:"F_sketch["
+    |> String.chop_suffix_exn ~suffix:"]"
+    |> String.chop_prefix_if_exists ~prefix:"fine "
+  in
+  let body =
+    match String.substr_index body ~pattern:" | staff " with
+    | Some i -> String.prefix body i
+    | None -> body
+  in
+  if String.is_empty body then [] else String.split body ~on:','
+
+let serial_values_and_plant ~tag comp (output : Tensor.t) =
   let root = Context.cpu () in
+  let opt_ref = ref None in
   let ctx, routine =
-    Context.compile ~lowered_transform:(fun opt -> [ opt ]) root comp Ir.Indexing.Empty
+    Context.compile
+      ~lowered_transform:(fun opt ->
+        opt_ref := Some opt;
+        [ opt ])
+      root comp Ir.Indexing.Empty
   in
   let ctx = Context.run ctx routine in
   let values = Context.get_values ctx output.Tensor.value in
+  let canon = SC.canonicalize (Option.value_exn ~here:[%here] !opt_ref) in
+  let plant_info =
+    ( Option.is_some (Context.timing_identity root),
+      Context.backend_name root,
+      Context.backend_facts root,
+      Context.timing_identity root,
+      Context.hardware_limits root,
+      Context.codegen_capabilities root,
+      canon )
+  in
   Context.release ctx;
   Context.release root;
-  nonzero tag values
+  (nonzero tag values, plant_info)
+
+let serial_values ~tag comp (output : Tensor.t) = fst (serial_values_and_plant ~tag comp output)
+
+let plant_entry ~cache_dir (_id, backend, facts, timing_identity, limits, capabilities, canon) =
+  Cache_plant.plant ~cache_dir ~backend ~facts ~timing_identity ~limits ~capabilities canon
 
 let double_run_tune ?settings ?timing_ctx ~beam_width ~rounds ~cache_dir ~measure ~output comp =
   let report = ref None in
@@ -69,7 +105,7 @@ let double_run_tune ?settings ?timing_ctx ~beam_width ~rounds ~cache_dir ~measur
             (values, identity, ios)))
   in
   let report = Option.value_exn ~here:[%here] !report in
-  (report, got, Scripted_search.measured record.windows, identity, ios)
+  (report, got, record.windows, identity, ios)
 
 let () =
   let cache_chain = "autotune_cache_fss_chain" in
@@ -140,48 +176,59 @@ let () =
       bctx chain_comp Ir.Indexing.Empty
   in
   let base_canon = SC.canonicalize (Option.value_exn ~here:[%here] !base_opt) in
+  let bctx_backend = Context.backend_name bctx
+  and bctx_facts = Context.backend_facts bctx
+  and bctx_tid = Context.timing_identity bctx
+  and bctx_limits = Context.hardware_limits bctx
+  and bctx_caps = Context.codegen_capabilities bctx in
   let regime =
-    SC.resolve_regime ~facts:(Context.backend_facts bctx) ~limits:(Context.hardware_limits bctx)
-      ~capabilities:(Context.codegen_capabilities bctx)
-      ~backend:(Context.backend_name bctx) ()
+    SC.resolve_regime ~facts:bctx_facts ~limits:bctx_limits ~capabilities:bctx_caps
+      ~backend:bctx_backend ()
   in
-  let key_chain = SC.cache_key ~timing_identity:(Context.timing_identity bctx) ~regime base_canon in
+  let key_chain = SC.cache_key ~timing_identity:bctx_tid ~regime base_canon in
   Context.release bctx2;
   Context.release bctx;
   let stale_lookup, stale_lookup_ios =
     SC.recording_cache_io (fun () -> SC.lookup ~dir:cache_chain ~key:key_chain)
   in
-  (match stale_lookup with
-  | Some stale_entry ->
-      let (), stale_store_ios =
-        SC.recording_cache_io (fun () ->
-            SC.store ~dir:cache_chain ~key:key_chain
-              { stale_entry with SC.default_fingerprint = Some "a-different-config" })
-      in
-      let obs_c3 =
-        Scripted_search.search ~output:e ~cache_dir:cache_chain ~beam_width:2 ~rounds:1
-          ~tag:"fss_c3" ~measure:chain_measure chain_comp
-      in
-      Cache_plant.unless_unkeyed_or_refused
-        ~identity:(obs_c1.identity && bctx_identity && obs_c3.identity)
-        (obs_c1.ios @ stale_lookup_ios @ stale_store_ios @ obs_c3.ios)
-        "chain: stale default_fingerprint drops default_ms while keeping cache hit"
-        (replayed obs_c3.report && Option.is_none obs_c3.report.Autotune.default_ms);
-      p_close "chain: stale-fingerprint replay values match expected" obs_c3.output expected_e
-        ~tol:approx_tol;
-      Cache_plant.not_every_store_refused
-        ~expected:(obs_c1.identity && bctx_identity)
-        "chain: not every schedule-cache store was refused" (obs_c1.ios @ stale_store_ios)
-  | None ->
-      let chain_ios = obs_c1.ios @ stale_lookup_ios in
-      Cache_plant.unless_unkeyed_or_refused
-        ~identity:(obs_c1.identity && bctx_identity)
-        chain_ios "chain: stale default_fingerprint drops default_ms while keeping cache hit" false;
-      Cache_plant.unless_unkeyed_or_refused
-        ~identity:(obs_c1.identity && bctx_identity)
-        chain_ios "chain: stale-fingerprint replay values match expected" false;
-      Cache_plant.not_every_store_refused ~expected:false
-        "chain: not every schedule-cache store was refused" obs_c1.ios);
+  let chain_extra_store_ios =
+    match stale_lookup with
+    | Some stale_entry ->
+        let (), stale_store_ios =
+          SC.recording_cache_io (fun () ->
+              SC.store ~dir:cache_chain ~key:key_chain
+                { stale_entry with SC.default_fingerprint = Some "a-different-config" })
+        in
+        let obs_c3 =
+          Scripted_search.search ~output:e ~cache_dir:cache_chain ~beam_width:2 ~rounds:1
+            ~tag:"fss_c3" ~measure:chain_measure chain_comp
+        in
+        Cache_plant.unless_unkeyed_or_refused
+          ~identity:(obs_c1.identity && bctx_identity && obs_c3.identity)
+          (obs_c1.ios @ stale_lookup_ios @ stale_store_ios @ obs_c3.ios)
+          "chain: stale default_fingerprint drops default_ms while keeping cache hit"
+          (replayed obs_c3.report && Option.is_none obs_c3.report.Autotune.default_ms);
+        p_close "chain: stale-fingerprint replay values match expected" obs_c3.output expected_e
+          ~tol:approx_tol;
+        stale_store_ios
+    | None ->
+        let chain_ios = obs_c1.ios @ stale_lookup_ios in
+        Cache_plant.unless_unkeyed_or_refused
+          ~identity:(obs_c1.identity && bctx_identity)
+          chain_ios "chain: stale default_fingerprint drops default_ms while keeping cache hit"
+          false;
+        Cache_plant.unless_unkeyed_or_refused
+          ~identity:(obs_c1.identity && bctx_identity)
+          chain_ios "chain: stale-fingerprint replay values match expected" false;
+        (* Attempt a second independent keyed store into [cache_chain] even when [stale_lookup]
+           missed so [not_every_store_refused] always judges two attempts in [cache_chain]. *)
+        Cache_plant.plant ~cache_dir:cache_chain ~backend:bctx_backend ~facts:bctx_facts
+          ~timing_identity:bctx_tid ~limits:bctx_limits ~capabilities:bctx_caps base_canon
+  in
+  Cache_plant.not_every_store_refused
+    ~expected:(obs_c1.identity && obs_c2.identity && bctx_identity)
+    "chain: not every schedule-cache store was refused"
+    (obs_c1.ios @ obs_c2.ios @ chain_extra_store_ios);
 
   (* === Leg 2: whole-routine 32x32 matmul sketch with timing_ctx (search -> hit) === *)
   let m = 32 in
@@ -194,9 +241,10 @@ let () =
   let ma = TDSL.ndarray mav ~label:[ "fss_ma" ] ~input_dims:[ m ] ~output_dims:[ m ] () in
   let mb = TDSL.ndarray mbv ~label:[ "fss_mb" ] ~input_dims:[ m ] ~output_dims:[ m ] () in
   let%op mc0 = ma * mb in
-  let got_mm_serial =
-    serial_values ~tag:"fss_mm_serial" (named "fss_mm_serial" (Train.forward mc0)) mc0
+  let got_mm_serial, mm_plant_info =
+    serial_values_and_plant ~tag:"fss_mm_serial" (named "fss_mm_serial" (Train.forward mc0)) mc0
   in
+  let mm_plant_id, _, _, _, _, _, _ = mm_plant_info in
   let%op mc1 = ma * mb in
   let mm_comp = named "fss_mm_tuned" (Train.forward mc1) in
   let mm_measure (w : Scripted_search.window) =
@@ -226,6 +274,12 @@ let () =
     ~tol:approx_tol;
   p_close "matmul: cached replay matches serial twin on double run" got_mm2 got_mm_serial
     ~tol:approx_tol;
+  (* Second independent keyed store into [cache_mm] after [mr2] has replayed, so persistent store
+     refusals in [cache_mm] cannot turn replay coverage into a permanent skip. *)
+  let mm_plant_ios = plant_entry ~cache_dir:cache_mm mm_plant_info in
+  Cache_plant.not_every_store_refused ~expected:(mm1_id && mm_plant_id)
+    "matmul: not every schedule-cache store was refused"
+    (mm1_ios @ mm2_ios @ mm_plant_ios);
 
   (* === Leg 3: single-site per-fission-segment sketches (F_sketch) === *)
   let q = 32 in
@@ -250,25 +304,40 @@ let () =
   let%op qd1 = qa + qb in
   Train.set_materialized qd1.Tensor.value;
   let%op qe1 = qd1 * qc in
+  (* Decreasing times over admitted MMA sketches make the last admitted MMA sketch fastest, so
+     neither a keep-first bug nor a declined-MMA fallback can satisfy the crown claim. *)
   let fs_measure (w : Scripted_search.window) =
-    if
-      String.is_prefix w.label ~prefix:"F_sketch["
-      && String.is_substring w.label ~substring:"mma-cpu"
-    then 0.5 +. (0.01 *. Float.of_int w.ordinal)
+    if is_fiss_mma w.label then Float.max 0.1 (0.9 -. (0.01 *. Float.of_int w.ordinal))
     else if String.is_prefix w.label ~prefix:"F_sketch[" then 1.5 +. (0.01 *. Float.of_int w.ordinal)
     else 3.0 +. (0.01 *. Float.of_int w.ordinal)
   in
-  let fs_report, got_fs, _, _, _ =
+  let fs_report, got_fs, windows_fs, _, _ =
     double_run_tune
-      ~settings:[ ("autotune_seeded_singles", "false") ]
+      ~settings:
+        [
+          ("autotune_seeded_singles", "false");
+          ("autotune_staffed_singles", "false");
+          ("autotune_finals_margin", "0");
+        ]
       ~beam_width:2 ~rounds:0 ~cache_dir:"" ~measure:fs_measure ~output:qe1
       (named "fss_fs_tuned" (Train.forward qe1))
+  in
+  let admitted_fiss_mma = List.filter windows_fs ~f:(fun (w, _) -> is_fiss_mma w.label) in
+  let fastest_fiss_mma =
+    List.min_elt admitted_fiss_mma ~compare:(fun (_, a) (_, b) -> Float.compare a b)
   in
   p "fission sketch: per-segment sketch and MMA candidates seeded and timed"
     (searched fs_report
     && fs_report.Autotune.fiss_sketch_candidates > 0
     && fs_report.Autotune.fiss_mma_candidates > 0
     && fs_report.Autotune.fiss_sketch_timed > 0);
+  p_exists "fission sketch: at least one per-segment MMA sketch was admitted and timed"
+    (Scripted_search.measured windows_fs)
+    ~f:is_fiss_mma;
+  p "fission sketch: scripted fastest admitted MMA sketch is crowned"
+    (match fastest_fiss_mma with
+    | Some (w, _) -> String.equal fs_report.Autotune.best_label w.label
+    | None -> false);
   p_close "fission sketch: tuned fissioned matmul matches serial twin on double run" got_fs
     got_fs_serial ~tol:approx_tol;
 
@@ -279,16 +348,25 @@ let () =
       ~f:(Ll_test.cycle_flat ~dims:[| q2; q |] ~modulus:9 ~offset:(-4.) ~stride:0.25)
   in
   let qc16 = TDSL.ndarray qc16v ~label:[ "fss_qc16" ] ~input_dims:[ q ] ~output_dims:[ q2 ] () in
+  (* Decreasing times over unmasked singles make the last admitted single of each segment fastest,
+     so recombination must pick the fastest single per segment rather than the first or slowest. *)
   let ms_measure (w : Scripted_search.window) =
     if Fissioned_chain.is_composite w.label then 0.4 +. (0.001 *. Float.of_int w.ordinal)
-    else if Fissioned_chain.is_staffed w.label then 0.6 +. (0.001 *. Float.of_int w.ordinal)
-    else if Fissioned_chain.is_single w.label then 1.0 +. (0.01 *. Float.of_int w.ordinal)
+    else if Fissioned_chain.is_single w.label then
+      Float.max 0.7 (2.0 -. (0.01 *. Float.of_int w.ordinal))
     else 4.0 +. (0.01 *. Float.of_int w.ordinal)
   in
+  let ms_settings =
+    [
+      ("autotune_seeded_singles", "false");
+      ("autotune_staffed_singles", "false");
+      ("autotune_finals_margin", "0");
+      ("autotune_composite_playoff_width", "0");
+    ]
+  in
   let tune_ms tag comp output =
-    double_run_tune
-      ~settings:[ ("autotune_seeded_singles", "false") ]
-      ~beam_width:2 ~rounds:0 ~cache_dir:"" ~measure:ms_measure ~output (named tag comp)
+    double_run_tune ~settings:ms_settings ~beam_width:2 ~rounds:0 ~cache_dir:"" ~measure:ms_measure
+      ~output (named tag comp)
   in
   let%op qd3 = qa + qb in
   Train.set_materialized qd3.Tensor.value;
@@ -298,7 +376,8 @@ let () =
   let got_ms_serial =
     serial_values ~tag:"fss_ms_serial" (named "fss_ms_serial" (Ll_test.unowned_copy ms_comp)) qg_ab
   in
-  let report_ab, got_ms, measured_ab, _, _ = tune_ms "fss_ms_ab" ms_comp qg_ab in
+  let report_ab, got_ms, windows_ab, _, _ = tune_ms "fss_ms_ab" ms_comp qg_ab in
+  let measured_ab = Scripted_search.measured windows_ab in
   Fissioned_chain.menu_claim measured_ab;
   (* Reuse Leg 3's single-site [qd * qc] search as site A rather than searching the same site
      twice. *)
@@ -306,10 +385,36 @@ let () =
   and cand_b = report_b.Autotune.fiss_sketch_candidates
   and cand_ab = report_ab.Autotune.fiss_sketch_candidates
   and timed_ab = report_ab.Autotune.fiss_sketch_timed in
+  let singles_ab = List.filter windows_ab ~f:(fun (w, _) -> Fissioned_chain.is_single w.label) in
+  let fastest_per_segment =
+    List.sort_and_group singles_ab ~compare:(fun (wa, _) (wb, _) ->
+        String.compare (Fissioned_chain.segment_of wa.label) (Fissioned_chain.segment_of wb.label))
+    |> List.filter_map ~f:(fun grp ->
+        List.min_elt grp ~compare:(fun (_, a) (_, b) -> Float.compare a b)
+        |> Option.map ~f:(fun ((w : Scripted_search.window), _) ->
+            List.hd_exn (f_sketch_entries w.label)))
+    |> List.sort ~compare:String.compare
+  in
+  let composites_ab =
+    List.filter windows_ab ~f:(fun (w, _) -> Fissioned_chain.is_composite w.label)
+  in
   p "multi-site: both sites seed multiple per-segment sketches" (cand_a > 1 && cand_b > 1);
   p "multi-site: unmasked singles combo count equals a + b" (cand_ab = cand_a + cand_b);
-  p "multi-site: best-timed singles recombined into a timed composite"
+  p "multi-site: best-timed singles recombined into one timed composite"
     (Poly.equal report_ab.Autotune.fiss_sketch_composite `Timed
-    && timed_ab = cand_ab + if Autotune.staffed_singles_setting () then 0 else 1);
+    && timed_ab = cand_ab + 1
+    && List.length composites_ab = 1);
+  p "multi-site: recombined composite pairs the fastest admitted single of each segment"
+    (match composites_ab with
+    | [ (comp_w, _) ] ->
+        List.length fastest_per_segment = 2
+        && List.equal String.equal
+             (List.sort (f_sketch_entries comp_w.label) ~compare:String.compare)
+             fastest_per_segment
+    | _ -> false);
+  p "multi-site: recombined composite is crowned"
+    (match composites_ab with
+    | [ (comp_w, _) ] -> String.equal report_ab.Autotune.best_label comp_w.label
+    | _ -> false);
   p_close "multi-site: tuned two-matmul chain matches serial twin on double run" got_ms
     got_ms_serial ~tol:approx_tol

@@ -5,13 +5,13 @@ control: releasing the replayed winner returns live working pools to baseline: t
 control: releasing the replayed winner returns unreleased contexts to baseline: true
 setup: second cold search populated cache for fault legs: true
 setup: not every schedule-cache store was refused: true
-hit-report fault: on_seeded_plan fired once during cache replay: true
+hit-report fault: Cache_replay link succeeded and on_seeded_plan fired once: true
 hit-report fault: injected exception propagates unwrapped: true
 hit-report fault: replayed context was allocated before the fault: true
 hit-report fault: replayed working pools are freed: true
 hit-report fault: replayed context is released: true
 hit-report fault: pool free ran for the released replay: true
-non-fatal double failure: Finalize_before_free fired during replay cleanup: true
+non-fatal double failure: Cache_replay link and on_seeded_plan preceded replay cleanup: true
 non-fatal double failure: release_quietly absorbs cleanup error and propagates injected exn: true
-fatal double failure: Finalize_before_free fired during replay cleanup: true
+fatal double failure: Cache_replay link and on_seeded_plan preceded replay cleanup: true
 fatal double failure: Sys.Break propagates unwrapped (not Exn.Finally): true

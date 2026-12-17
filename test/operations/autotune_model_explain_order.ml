@@ -34,7 +34,7 @@ let () =
   let program_name_calls = ref 0
   and lowered_for_decisions_calls = ref 0
   and lowered_transform_input_calls = ref 0 in
-  let module Counting_driver = struct
+  let module Counting_driver : module type of Autotune.Context_driver = struct
     include Autotune.Context_driver
 
     let program_name prog =
@@ -50,7 +50,8 @@ let () =
     let lowered_transform_input opt =
       Int.incr lowered_transform_input_calls;
       Autotune.Context_driver.lowered_transform_input opt
-  end in
+  end
+  in
   let module Wrapped = Autotune.Make (Counting_driver) in
   let ctx = Context.cpu () in
   let raised_malformed_setting f =

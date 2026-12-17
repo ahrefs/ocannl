@@ -12,3 +12,4 @@ in-place deferred: cold search completed: true
 in-place deferred: timing snapshot was taken via D.to_host: true
 in-place deferred: timing snapshot is collected while deferred is live: true
 in-place deferred: deferred compile ships and computes reference values: true
+deferred gc: not every schedule-cache store was refused: true

@@ -10,11 +10,16 @@ matmul: whole-routine sketch and MMA candidates seeded outside fission counter: 
 matmul: second call replays cached crown: true
 matmul: searched routine matches serial twin on double run: true
 matmul: cached replay matches serial twin on double run: true
+matmul: not every schedule-cache store was refused: true
 fission sketch: per-segment sketch and MMA candidates seeded and timed: true
+fission sketch: at least one per-segment MMA sketch was admitted and timed: true
+fission sketch: scripted fastest admitted MMA sketch is crowned: true
 fission sketch: tuned fissioned matmul matches serial twin on double run: true
 menu: the pre-filtered seeding keys two segments: true
 menu: each segment offers three or more singles: true
 multi-site: both sites seed multiple per-segment sketches: true
 multi-site: unmasked singles combo count equals a + b: true
-multi-site: best-timed singles recombined into a timed composite: true
+multi-site: best-timed singles recombined into one timed composite: true
+multi-site: recombined composite pairs the fastest admitted single of each segment: true
+multi-site: recombined composite is crowned: true
 multi-site: tuned two-matmul chain matches serial twin on double run: true

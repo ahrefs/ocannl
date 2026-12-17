@@ -2,19 +2,21 @@
    search's lowering alive after the search returns (follow-up from lukstafi/ocannl-staging#2817,
    row G13 stage b).
 
-   Checked with [Stdlib.Weak] references recorded through an [Autotune.Make] wrapper around
+   Checked with [Gc_witness] references recorded through an [Autotune.Make] wrapper around
    [Autotune.Context_driver] across three legs on [cc]: - Leg 1 ([tune_deferred ~timing_ctx]):
    separate search lineage holding an initialized written node so [D.to_host] snapshots it and
    [D.lower_outcome] lowers on [timing_ctx]; after [tune_deferred] returns and [timing_ctx] is
-   released/dropped, [Gc.full_major] collects both every timing-snapshot [Ir.Ndarray.t] and every
-   [timing_ctx] lowering while [deferred] remains live and subsequently compiles and computes the
-   reference values. - Leg 2 ([tune_deferred] on warm cache hit, no [timing_ctx]):
-   [replay_cache_entry]'s deferred [relink] closure keeps only the compiled code, not [base.held],
-   so [Gc.full_major] collects the base lowering while [deferred] remains live and subsequently
-   relinks and computes the reference values. - Leg 3 ([tune_deferred] in-place search on [ctx], no
-   [timing_ctx]): [ctx] already holds the written node so [D.to_host] snapshots it; after
-   [tune_deferred] returns, [Gc.full_major] collects every timing-snapshot [Ir.Ndarray.t] while
-   [deferred] remains live and subsequently compiles and computes the reference values. *)
+   released/dropped, [Gc_witness.reclaimed] collects both every timing-snapshot [Ir.Ndarray.t] and
+   every [timing_ctx] lowering while [deferred] remains live (verified with a [Gc_witness.kept]
+   live-witness control before compiling and running [deferred]). - Leg 2 ([tune_deferred] on warm
+   cache hit, no [timing_ctx]): [replay_cache_entry]'s deferred [relink] closure keeps only the
+   compiled code, not [base.held], so [Gc_witness.reclaimed] collects the base lowering while
+   [deferred] remains live and subsequently relinks and computes the reference values. - Leg 3
+   ([tune_deferred] in-place search on [ctx], no [timing_ctx], after clearing the cache directory so
+   it performs a second independent keyed store): [ctx] already holds the written node so
+   [D.to_host] snapshots it; after [tune_deferred] returns, [Gc_witness.reclaimed] collects every
+   timing-snapshot [Ir.Ndarray.t] while [deferred] remains live and subsequently compiles and
+   computes the reference values. *)
 
 open Base
 open Ocannl
@@ -26,14 +28,9 @@ open Verdict.Claims
 let approx_tol _ = 1e-4
 let n = 8
 
-let clean_cache dir =
-  if Stdlib.Sys.file_exists dir && Stdlib.Sys.is_directory dir then
-    Array.iter (Stdlib.Sys.readdir dir) ~f:(fun f ->
-        Stdlib.Sys.remove (Stdlib.Filename.concat dir f))
-
 let () =
   let cache_dir = "autotune_cache_deferred_gc" in
-  clean_cache cache_dir;
+  Scripted_search.clear_cache_dir cache_dir;
   let av =
     Array.init (n * n) ~f:(Ll_test.cycle_flat ~dims:[| n; n |] ~modulus:7 ~offset:0. ~stride:0.5)
   in
@@ -65,7 +62,7 @@ let () =
     snapshot_weaks := [];
     lowering_weaks := []
   in
-  let module Tracking_driver = struct
+  let module Tracking_driver : module type of Autotune.Context_driver = struct
     include Autotune.Context_driver
 
     let to_host ctx tn =
@@ -81,12 +78,10 @@ let () =
       | Ok lw when !recording -> lowering_weaks := Gc_witness.witness lw :: !lowering_weaks
       | Ok _ | Error _ -> ());
       res
-  end in
-  let module Wrapped = Autotune.Make (Tracking_driver) in
-  let with_deterministic_search f =
-    Autotune.with_uncontended_test_windows (fun () ->
-        Autotune.Seam.with_value Autotune.on_candidate_measured (fun ~label:_ ~digest:_ _ -> 1.0) f)
+  end
   in
+  let module Wrapped = Autotune.Make (Tracking_driver) in
+  let with_deterministic_search f = fst (Scripted_search.scripted ~measure:(fun _ -> 1.0) f) in
   let verify_shipped ~tag deferred =
     let shipped_ctx, shipped_routine = Wrapped.compile_deferred deferred in
     let shipped_ctx = Context.run shipped_ctx shipped_routine in
@@ -124,6 +119,7 @@ let () =
   let root1, caller1 = make_warm_ctx () in
   let deferred1, rep1, timing_id1, ios1 = start_with_timing_ctx caller1 in
   let snaps1 = !snapshot_weaks and lows1 = !lowering_weaks in
+  let live_deferred1 = Gc_witness.witness deferred1 in
   p "timing_ctx deferred: cold search completed"
     (match rep1 with Some { Autotune.outcome = Autotune.Searched; _ } -> true | _ -> false);
   p "timing_ctx deferred: timing snapshot was taken via D.to_host" (not (List.is_empty snaps1));
@@ -133,6 +129,10 @@ let () =
     ~f:(fun w -> Gc_witness.reclaimed w);
   p_all "timing_ctx deferred: search lowering is collected while deferred is live" lows1
     ~f:(fun w -> Gc_witness.reclaimed w);
+  (* Live-witness control: proves [Gc_witness] observes live objects as retained across collection
+     rounds (while [verify_shipped] below genuinely consumes [deferred1]). *)
+  Verdict.claim "timing_ctx deferred: live-witness control survives collection rounds"
+    (Gc_witness.kept live_deferred1);
   verify_shipped ~tag:"timing_ctx deferred" deferred1;
   Context.release caller1;
   Context.release root1;
@@ -176,23 +176,28 @@ let () =
   Context.release root2;
 
   (* --- Leg 3: tune_deferred in-place search on initialized ctx (no timing_ctx) --- *)
+  (* Clear [cache_dir] so Leg 3 performs a second independent keyed store into [cache_dir],
+     giving [Cache_plant.not_every_store_refused] two independent store attempts. *)
+  Scripted_search.clear_cache_dir cache_dir;
   let[@inline never] start_in_place caller_ctx =
+    let caller_id = Option.is_some (Context.timing_identity caller_ctx) in
     let rep = ref None in
     reset_tracking ();
     recording := true;
-    let deferred =
+    let deferred, ios =
       Exn.protect
         ~finally:(fun () -> recording := false)
         ~f:(fun () ->
-          with_deterministic_search (fun () ->
-              Wrapped.tune_deferred ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir:""
-                ~report:(fun r -> rep := Some r)
-                caller_ctx comp Ir.Indexing.Empty))
+          SC.recording_cache_io (fun () ->
+              with_deterministic_search (fun () ->
+                  Wrapped.tune_deferred ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+                    ~report:(fun r -> rep := Some r)
+                    caller_ctx comp Ir.Indexing.Empty)))
     in
-    (deferred, !rep)
+    (deferred, !rep, caller_id, ios)
   in
   let root3, caller3 = make_warm_ctx () in
-  let deferred3, rep3 = start_in_place caller3 in
+  let deferred3, rep3, caller_id3, ios3 = start_in_place caller3 in
   let snaps3 = !snapshot_weaks in
   p "in-place deferred: cold search completed"
     (match rep3 with Some { Autotune.outcome = Autotune.Searched; _ } -> true | _ -> false);
@@ -201,4 +206,7 @@ let () =
       Gc_witness.reclaimed w);
   verify_shipped ~tag:"in-place deferred" deferred3;
   Context.release caller3;
-  Context.release root3
+  Context.release root3;
+
+  Cache_plant.not_every_store_refused ~expected:(timing_id1 && caller_id3)
+    "deferred gc: not every schedule-cache store was refused" (ios1 @ ios3)

@@ -42,6 +42,11 @@ let gpu_fp16_pipelined_limits =
           Ir.Backend_intf.minimal_mma_capability with
           mma_tile = (8, 8, 8);
           mma_format_tiles = [ ((f16, f16, f32), (8, 8, 8)); ((f16, f16, f16), (8, 8, 8)) ];
+          (* Advertise both wide accumulation scopes so the synthetic capability remains valid under
+             [OCANNL_FP16_ARITHMETIC=false] (uniform-f16 destination) regardless of the ambient fp16
+             accumulation policy. *)
+          mma_f16_wide_acc_scopes =
+            [ Ir.Backend_intf.Mma_per_statement; Ir.Backend_intf.Mma_fragment_scope ];
           mma_pipeline_depths = [ 2 ];
         };
   }
