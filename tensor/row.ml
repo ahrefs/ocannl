@@ -2917,9 +2917,9 @@ module Substituted_row : sig
   (** A row whose [bcast] has been resolved through {!subst_row} (or is [Broadcastable]).
 
       Boundary: this type witnesses that the row went through {!subst_row} (or carries no [Row_var]
-      at all), NOT in which environment. Any caller that writes a [Solved_row] into [env] after
-      obtaining a [t] must re-substitute before passing it to {!apply_row_constraint} with that
-      newer [env]; {!with_flanks} preserves only the already-substituted [bcast], not dim
+      at all), NOT in which environment. Any caller that writes a [Solved_row] or [Solved_dim] into
+      [env] after obtaining a [t] must re-substitute before passing it to {!apply_row_constraint}
+      with that newer [env]; {!with_flanks} preserves only the already-substituted [bcast], not dim
       substitution in a later [env]. *)
 
   type group = Subst_one of t | Subst_two of t * t | Subst_three of t * t * t [@@deriving sexp_of]
@@ -5039,6 +5039,14 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
               in
               (true, result, value_subst)
         in
+        (* Flank unification above can have solved a dimension variable that also occurs in
+           [value]'s absorbed axes: re-substitute in the post-flank [env] before handing it to
+           [apply_row_constraint], [visit_rows_for_row_solution], or [solve_row]
+           ([apply_row_constraint] writes no [Solved_dim] or [Solved_row], so [value] stays current
+           in [result]). *)
+        let value_subst =
+          if beg_handled then Substituted_row.subst env (value_subst :> row) else value_subst
+        in
         let value : row = (value_subst :> row) in
         (* From now on, we have no use for un-reduced r2 since we deal with the row variable. *)
         let r2 : row = value in
@@ -5046,10 +5054,6 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
         let result env =
           let unsolved, env =
             if beg_handled then (
-              (* Flank unification above can have solved a dimension variable that also occurs in
-                 [value]'s absorbed axes: substitute first so neither [Solved_row] nor the visited
-                 entries receive a stale solved dimension variable. *)
-              let value = subst_row env value in
               (* [v = value] makes [value]'s axes [v]'s own, so they take [v]'s role: a row that
                  resolves at its use sites passes the mark to the variables that determine the
                  extents it absorbs (gh-ocannl-2247, gh-ocannl-2271). Without it, a draw read
