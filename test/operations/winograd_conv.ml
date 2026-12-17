@@ -460,16 +460,17 @@ let node id dims label = Ll_test.node_factory ~first_id:id ~dims () label
 
 (* [d[b, oh, ow, oc] += x[b, oh + kh, ow + kw, ic, ..extra..] * k[oc, kh, kw, ic]], where [extra]
    adds axes to the input read. *)
-let conv_nest ~x ~k ~d ~extra =
+let conv_nest ?(b_to = n_b - 1) ?(oh_to = n_o - 1) ?(ow_to = n_o - 1) ?(oc_to = n_oc - 1)
+    ?(ic_to = n_ic - 1) ?(extra = fun ~kh:_ -> [||]) ~x ~k ~d () =
   let module B = Ll_test in
   let b = B.sym () and oh = B.sym () and ow = B.sym () and oc = B.sym () and ic = B.sym () in
   let kh = B.sym () and kw = B.sym () in
   let di = [| B.iter b; B.iter oh; B.iter ow; B.iter oc |] in
-  B.loop_n b n_b
-    (B.loop_n oh n_o
-       (B.loop_n ow n_o
-          (B.loop_n oc n_oc
-             (B.loop_n ic n_ic
+  B.loop ~from_:0 ~upto:b_to b
+    (B.loop ~from_:0 ~upto:oh_to oh
+       (B.loop ~from_:0 ~upto:ow_to ow
+          (B.loop ~from_:0 ~upto:oc_to oc
+             (B.loop ~from_:0 ~upto:ic_to ic
                 (B.loop_n kh 3
                    (B.loop_n kw 3
                       (B.set d di
@@ -496,11 +497,11 @@ let () =
   List.iter [ x; k; d; x5 ] ~f:B.materialize;
   (* Separability: the same conv, its input read at one more axis indexed by the window symbol. The
      tile transform has no value for that axis, so the nest must be left alone. *)
-  let entangled = conv_nest ~x:x5 ~k ~d ~extra:(fun ~kh -> [| B.iter kh |]) in
+  let entangled = conv_nest ~x:x5 ~k ~d ~extra:(fun ~kh -> [| B.iter kh |]) () in
   p "a conv whose input also reads the window symbol at another axis is left alone"
     (LL.equal (Winograd.rewrite entangled) entangled);
   (* Accumulation: a destination holding nonzero values keeps them. *)
-  let llc = conv_nest ~x ~k ~d ~extra:(fun ~kh:_ -> [||]) in
+  let llc = conv_nest ~x ~k ~d () in
   let rewritten = Winograd.rewrite llc in
   p "the control, the same conv without the extra read, is rewritten" (not (LL.equal rewritten llc));
   let n_x = n_b * (n_o + 2) * (n_o + 2) * n_ic
@@ -653,30 +654,7 @@ let () =
   and k = node 50801 [| n_oc; 3; 3; n_ic |] "wok"
   and d = node 50802 [| n_b; n_o; n_o; n_oc |] "wod" in
   List.iter [ x; k; d ] ~f:B.materialize;
-  let nest_with_bounds ?(b_to = n_b - 1) ?(oh_to = n_o - 1) ?(ow_to = n_o - 1) ?(oc_to = n_oc - 1)
-      ?(ic_to = n_ic - 1) () =
-    let b = B.sym () and oh = B.sym () and ow = B.sym () and oc = B.sym () and ic = B.sym () in
-    let kh = B.sym () and kw = B.sym () in
-    let di = [| B.iter b; B.iter oh; B.iter ow; B.iter oc |] in
-    B.loop ~from_:0 ~upto:b_to b
-      (B.loop ~from_:0 ~upto:oh_to oh
-         (B.loop ~from_:0 ~upto:ow_to ow
-            (B.loop ~from_:0 ~upto:oc_to oc
-               (B.loop ~from_:0 ~upto:ic_to ic
-                  (B.loop_n kh 3
-                     (B.loop_n kw 3
-                        (B.set d di
-                           (B.add (B.get d di)
-                              (B.mul
-                                 (B.get x
-                                    [|
-                                      B.iter b;
-                                      B.aff [ (1, oh); (1, kh) ] 0;
-                                      B.aff [ (1, ow); (1, kw) ] 0;
-                                      B.iter ic;
-                                    |])
-                                 (B.get k [| B.iter oc; B.iter kh; B.iter kw; B.iter ic |]))))))))))
-  in
+  let nest = conv_nest ~x ~k ~d in
   let check_declined ~what llc =
     Winograd.reset ();
     Gc_witness.settle ();
@@ -686,12 +664,12 @@ let () =
       (what ^ ": declined unchanged without minting buffers")
       (phys_equal rewritten llc && Winograd.retained () = before)
   in
-  check_declined ~what:"batch loop to_ = max_int" (nest_with_bounds ~b_to:m ());
-  check_declined ~what:"output channel loop to_ = max_int" (nest_with_bounds ~oc_to:m ());
-  check_declined ~what:"reduction channel loop to_ = max_int" (nest_with_bounds ~ic_to:m ());
-  check_declined ~what:"spatial output loop to_ = max_int" (nest_with_bounds ~oh_to:m ());
-  check_declined ~what:"batch loop to_ = -1 (empty)" (nest_with_bounds ~b_to:(-1) ());
-  check_declined ~what:"batch loop to_ = -2 (negative extent)" (nest_with_bounds ~b_to:(-2) ());
+  check_declined ~what:"batch loop to_ = max_int" (nest ~b_to:m ());
+  check_declined ~what:"output channel loop to_ = max_int" (nest ~oc_to:m ());
+  check_declined ~what:"reduction channel loop to_ = max_int" (nest ~ic_to:m ());
+  check_declined ~what:"spatial output loop to_ = max_int" (nest ~oh_to:m ());
+  check_declined ~what:"batch loop to_ = -1 (empty)" (nest ~b_to:(-1) ());
+  check_declined ~what:"batch loop to_ = -2 (negative extent)" (nest ~b_to:(-2) ());
   (* Boundary controls: [to_ = max_int - 1] (largest representable extent) and [to_ = 0] (extent 1)
      are both accepted and rewrite cleanly without wrapping loop bounds. *)
   let check_accepted ~what ~expected_b_to llc =
@@ -709,6 +687,5 @@ let () =
       ((not (LL.equal rewritten llc)) && Winograd.retained () = before + 6 && b_loops = 3)
   in
   check_accepted ~what:"control: batch loop to_ = max_int - 1" ~expected_b_to:(m - 1)
-    (nest_with_bounds ~b_to:(m - 1) ());
-  check_accepted ~what:"control: batch loop to_ = 0 (extent 1)" ~expected_b_to:0
-    (nest_with_bounds ~b_to:0 ())
+    (nest ~b_to:(m - 1) ());
+  check_accepted ~what:"control: batch loop to_ = 0 (extent 1)" ~expected_b_to:0 (nest ~b_to:0 ())

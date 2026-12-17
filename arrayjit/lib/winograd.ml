@@ -88,13 +88,19 @@ let mint ~site_key ~role ~(like : Tn.t) prec dims =
    or the [FMA] form), where [a] reads the input at two axes [o + k] -- an output iterator plus a
    window iterator -- and [b] reads the kernel at the window iterators. *)
 
-type raw_loop = { index : Idx.symbol; from_ : int; to_ : int }
+let ( let* ) x f = Option.bind x ~f
+
+(* Every extracted loop starts at 0 with a positive, representable extent [to_ + 1]; an unchecked
+   [to_ + 1] at [to_ = max_int] wraps to [min_int] and would mint negative-dimension buffers. *)
 type loop = { index : Idx.symbol; to_ : int; extent : int }
 
 let nest_of (stmt : LL.t) =
   let rec go loops = function
     | LL.For_loop { index; from_; to_; body; axis = LL.Serial } ->
-        go ({ index; from_; to_ } :: loops) body
+        if from_ <> 0 then None
+        else
+          let* extent = Idx.Checked.Int.add ~lo:0 to_ 1 in
+          go ({ index; to_; extent } :: loops) body
     | LL.Set { tn; idcs; llsc; _ } -> Some (List.rev loops, tn, idcs, llsc)
     | _ -> None
   in
@@ -121,8 +127,6 @@ type site = {
           direct form, for the remainder strips. *)
   key : string;
 }
-
-let ( let* ) x f = Option.bind x ~f
 
 (* The product's reads, with how to rebuild the whole right-hand side under an index substitution.
    [rhs] must be [d + x * y] (either order of the addition) or [fma(x, y, d)]. *)
@@ -182,17 +186,7 @@ let plain_at s (idcs : Idx.axis_index array) =
     | _ -> None)
 
 let find_site (stmt : LL.t) : site option =
-  let* raw_loops, d, di, llsc = nest_of stmt in
-  (* Every loop must start at 0 with a positive, representable extent [to_ + 1]; an unchecked [to_ +
-     1] at [to_ = max_int] wraps to [min_int] and would mint negative-dimension buffers. *)
-  let* loops =
-    List.map raw_loops ~f:(fun (l : raw_loop) ->
-        if l.from_ <> 0 then None
-        else
-          let* extent = Idx.Checked.Int.add ~lo:0 l.to_ 1 in
-          Some { index = l.index; to_ = l.to_; extent })
-    |> Option.all
-  in
+  let* loops, d, di, llsc = nest_of stmt in
   let* (a0, ai0), (b0, bi0), rebuild = match_rhs ~d ~di llsc in
   let loop_syms = List.map loops ~f:(fun l -> l.index) in
   let is_loop s = List.mem loop_syms s ~equal:Idx.equal_symbol in
