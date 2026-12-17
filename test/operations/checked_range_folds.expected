@@ -178,3 +178,7 @@ control: try_unit_solve (-1) * 2 in-range eliminates producer loop: true
 control: try_unit_solve (-1) * 2 evaluates to exact 11.: true
 lane_extract flat_of: stride product overflow refuses with 145:lane-extract-layout: true
 control: lane_extract flat_of valid single-block layout succeeds: true
+ienv_narrow_from_cond: coalescing overflow declines cleanly and keeps inner guard: true
+ienv_narrow_from_cond: coalescing overflow declined program writes t = 0 cells only: true
+control: ienv_narrow_from_cond in-range coalescing (s <= -s + 1) folds inner guard: true
+control: ienv_narrow_from_cond in-range narrowed program writes cell 0 only: true

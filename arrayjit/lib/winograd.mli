@@ -71,3 +71,21 @@ val rewrite : Low_level.t -> Low_level.t
     is rewritten; a routine without one is returned as is. The minted nodes are declared
     [Never_virtual] with memory-mode provenance ["505:winograd-transform"]: inlined, [V] would be
     re-transformed once per output channel. *)
+
+module For_testing : sig
+  val subst_idx :
+    (Indexing.symbol * Indexing.axis_index) list ->
+    Indexing.axis_index array ->
+    Indexing.axis_index array option
+  (** [subst_idx m idcs] substitutes [m] affinely into every component of [idcs], returning [None]
+      rather than retaining stale indices whenever {!Indexing.subst_affine} declines. *)
+
+  val with_subst_idx_hook :
+    ((Indexing.symbol * Indexing.axis_index) list ->
+    Indexing.axis_index array ->
+    Indexing.axis_index array option) ->
+    f:(unit -> 'a) ->
+    'a
+  (** Scoped, domain-local fault-injection seam for {!rewrite}'s index substitution step. Restores
+      the prior hook on return or exception. *)
+end

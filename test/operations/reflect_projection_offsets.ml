@@ -103,4 +103,68 @@ let () =
   p "the offsets tensor is fully materialized" (Array.length values = 24);
   p_all "every offsets cell holds its own flat position"
     (List.init (Array.length values) ~f:Fn.id)
-    ~f:(fun n -> Float.equal values.(n) (Float.of_int n))
+    ~f:(fun n -> Float.equal values.(n) (Float.of_int n));
+
+  (* --- Overflow refusals: stride products, scaled fixed/affine offsets, scaled affine
+     coefficients, offset sums, and cross-axis coalescing must refuse with [Invalid_argument] rather
+     than wrap silently, while boundary-fitting inputs still succeed. --- *)
+  let raises_invalid_arg_naming ~substr f =
+    match f () with
+    | _ -> false
+    | exception Invalid_argument msg -> String.is_substring msg ~substring:substr
+  in
+  let s = Idx.get_symbol () in
+  let s_ident = Idx.symbol_ident s in
+  let d61 = 1 lsl 61 and d31 = 1 lsl 31 in
+  p "stride product overflow on inner axis refuses"
+    (raises_invalid_arg_naming ~substr:"stride product" (fun () ->
+         Idx.reflect_projection ~dims:[| 2; d31; d31 |]
+           ~projection:[| Idx.Sub_axis; Idx.Sub_axis; Idx.Fixed_idx 0 |]));
+  p "stride product overflow on outermost axis refuses"
+    (raises_invalid_arg_naming ~substr:"stride product" (fun () ->
+         Idx.reflect_projection ~dims:[| 2; d61 |] ~projection:[| Idx.Iterator i; Idx.Iterator j |]));
+  p "control: [| max_int; 1 |] fits and keeps stride 1"
+    (Idx.equal_axis_index
+       (Idx.reflect_projection ~dims:[| Int.max_value; 1 |]
+          ~projection:[| Idx.Iterator i; Idx.Fixed_idx 0 |])
+       (Idx.Iterator i));
+  p "control: [| 2^31 - 1; 2^31 |] fits and keeps exact strides"
+    (Idx.equal_axis_index
+       (Idx.reflect_projection
+          ~dims:[| d31 - 1; d31 |]
+          ~projection:[| Idx.Iterator i; Idx.Iterator j |])
+       (Idx.affine ~symbols:[ (d31, i); (1, j) ] ~offset:0));
+  p "fixed offset product overflow refuses"
+    (raises_invalid_arg_naming ~substr:"fixed offset product" (fun () ->
+         Idx.reflect_projection ~dims:[| 1; d61 |]
+           ~projection:[| Idx.Fixed_idx 2; Idx.Fixed_idx 0 |]));
+  p "fixed offset sum overflow refuses"
+    (raises_invalid_arg_naming ~substr:"offset sum" (fun () ->
+         Idx.reflect_projection ~dims:[| 1; d61 |]
+           ~projection:[| Idx.Fixed_idx 1; Idx.Fixed_idx d61 |]));
+  p "control: fixed offset reaching max_int succeeds"
+    (Idx.equal_axis_index
+       (Idx.reflect_projection ~dims:[| 1; d61 |]
+          ~projection:[| Idx.Fixed_idx 1; Idx.Fixed_idx (d61 - 1) |])
+       (Idx.Fixed_idx Int.max_value));
+  p "affine coefficient product overflow refuses"
+    (raises_invalid_arg_naming ~substr:"affine coefficient product" (fun () ->
+         Idx.reflect_projection ~dims:[| 1; d61 |]
+           ~projection:[| Idx.affine ~symbols:[ (2, s) ] ~offset:0; Idx.Fixed_idx 0 |]));
+  p "affine offset product overflow refuses"
+    (raises_invalid_arg_naming ~substr:"affine offset product" (fun () ->
+         Idx.reflect_projection ~dims:[| 1; d61 |]
+           ~projection:[| Idx.affine ~symbols:[ (1, s) ] ~offset:2; Idx.Fixed_idx 0 |]));
+  p "affine offset sum overflow refuses"
+    (raises_invalid_arg_naming ~substr:"offset sum" (fun () ->
+         Idx.reflect_projection ~dims:[| 1; d61 |]
+           ~projection:[| Idx.affine ~symbols:[ (1, s) ] ~offset:1; Idx.Fixed_idx d61 |]));
+  p "cross-axis coalescing overflow refuses naming symbol"
+    (raises_invalid_arg_naming ~substr:s_ident (fun () ->
+         Idx.reflect_projection ~dims:[| 1; d61 |]
+           ~projection:[| Idx.Iterator s; Idx.affine ~symbols:[ (d61, s) ] ~offset:0 |]));
+  p "control: affine projection reaching max_int offset succeeds"
+    (Idx.equal_axis_index
+       (Idx.reflect_projection ~dims:[| 1; d61 |]
+          ~projection:[| Idx.affine ~symbols:[ (1, s) ] ~offset:1; Idx.Fixed_idx (d61 - 1) |])
+       (Idx.affine ~symbols:[ (d61, s) ] ~offset:Int.max_value))

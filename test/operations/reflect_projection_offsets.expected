@@ -3,3 +3,15 @@ the mixed-constructor offset agrees with row-major arithmetic: true
 a concatenated axis is refused rather than mis-strided: true
 the offsets tensor is fully materialized: true
 every offsets cell holds its own flat position: true
+stride product overflow on inner axis refuses: true
+stride product overflow on outermost axis refuses: true
+control: [| max_int; 1 |] fits and keeps stride 1: true
+control: [| 2^31 - 1; 2^31 |] fits and keeps exact strides: true
+fixed offset product overflow refuses: true
+fixed offset sum overflow refuses: true
+control: fixed offset reaching max_int succeeds: true
+affine coefficient product overflow refuses: true
+affine offset product overflow refuses: true
+affine offset sum overflow refuses: true
+cross-axis coalescing overflow refuses naming symbol: true
+control: affine projection reaching max_int offset succeeds: true

@@ -535,3 +535,110 @@ let () =
   let got = run "wino_acc_rewritten" rewritten in
   p_all2 "the rewritten conv adds onto the destination's prior contents, bitwise" got want
     ~f:Float.equal
+
+(* {1 Leg 6c: subst_idx decline and fault-injected rewrite_site rollback} *)
+
+let () =
+  printf "--- leg 6c: subst_idx decline ---\n";
+  let module B = Ll_test in
+  let m = Int.max_value in
+  let s = B.sym () and t = B.sym () in
+  let sub1 target img = [ (target, img) ] in
+  p "subst_idx: coefficient product overflow declines"
+    (Option.is_none
+       (Winograd.For_testing.subst_idx (sub1 s (B.aff [ (2, t) ] 0)) [| B.aff [ (m, s) ] 0 |]));
+  p "subst_idx: offset sum overflow declines"
+    (Option.is_none (Winograd.For_testing.subst_idx (sub1 s (B.fixed 1)) [| B.aff [ (1, s) ] m |]));
+  p "subst_idx: non-affine Sub_axis declines"
+    (Option.is_none
+       (Winograd.For_testing.subst_idx (sub1 s (B.iter t)) [| Idx.Sub_axis; B.iter s |]));
+  p "subst_idx: non-affine Concat declines"
+    (Option.is_none
+       (Winograd.For_testing.subst_idx (sub1 s (B.iter t)) [| Idx.Concat [ s ]; B.iter s |]));
+  p "subst_idx: non-affine image declines"
+    (Option.is_none (Winograd.For_testing.subst_idx (sub1 s Idx.Sub_axis) [| B.iter s |]));
+  p "control: subst_idx valid affine substitution succeeds"
+    (Option.equal
+       (Array.equal Idx.equal_axis_index)
+       (Winograd.For_testing.subst_idx (sub1 s (B.aff [ (2, t) ] 1)) [| B.iter s; B.fixed 3 |])
+       (Some [| B.aff [ (2, t) ] 1; B.fixed 3 |]));
+  (* Odd-extent conv (3x3 output) exercises all four substitution phases: kernel, input, output, and
+     remainder strips (both [di] and [rebuild]). Fault-injecting [None] in each phase must decline
+     the site cleanly without mutating [llc] or minting any transformed buffers. *)
+  let n_o_odd = 3 in
+  let x = node 50700 [| n_b; n_o_odd + 2; n_o_odd + 2; n_ic |] "wsx"
+  and k = node 50701 [| n_oc; 3; 3; n_ic |] "wsk"
+  and d = node 50702 [| n_b; n_o_odd; n_o_odd; n_oc |] "wsd" in
+  List.iter [ x; k; d ] ~f:B.materialize;
+  let b = B.sym () and oh = B.sym () and ow = B.sym () and oc = B.sym () and ic = B.sym () in
+  let kh = B.sym () and kw = B.sym () in
+  let di = [| B.iter b; B.iter oh; B.iter ow; B.iter oc |] in
+  let odd_llc =
+    B.loop_n b n_b
+      (B.loop_n oh n_o_odd
+         (B.loop_n ow n_o_odd
+            (B.loop_n oc n_oc
+               (B.loop_n ic n_ic
+                  (B.loop_n kh 3
+                     (B.loop_n kw 3
+                        (B.set d di
+                           (B.add (B.get d di)
+                              (B.mul
+                                 (B.get x
+                                    [|
+                                      B.iter b;
+                                      B.aff [ (1, oh); (1, kh) ] 0;
+                                      B.aff [ (1, ow); (1, kw) ] 0;
+                                      B.iter ic;
+                                    |])
+                                 (B.get k [| B.iter oc; B.iter kh; B.iter kw; B.iter ic |]))))))))))
+  in
+  let check_phase_decline ~what ~should_fail =
+    Winograd.reset ();
+    Gc_witness.settle ();
+    let before = Winograd.retained () in
+    let fired = ref false in
+    let rewritten =
+      Winograd.For_testing.with_subst_idx_hook
+        (fun m idcs ->
+          if should_fail m idcs then (
+            fired := true;
+            None)
+          else Winograd.For_testing.subst_idx m idcs)
+        ~f:(fun () -> Winograd.rewrite odd_llc)
+    in
+    p
+      ("subst_idx failure in " ^ what ^ " declines cleanly without minting nodes")
+      (!fired && phys_equal rewritten odd_llc && Winograd.retained () = before)
+  in
+  check_phase_decline ~what:"kernel transform" ~should_fail:(fun m _ ->
+      match List.Assoc.find m kh ~equal:Idx.equal_symbol with
+      | Some (Idx.Fixed_idx _) -> true
+      | _ -> false);
+  check_phase_decline ~what:"input transform" ~should_fail:(fun m idcs ->
+      (not (List.Assoc.mem m oh ~equal:Idx.equal_symbol))
+      && Array.exists idcs ~f:(Idx.axis_index_mentions_symbol oh));
+  check_phase_decline ~what:"output transform" ~should_fail:(fun m _ ->
+      match List.Assoc.find m oh ~equal:Idx.equal_symbol with
+      | Some (Idx.Affine _) -> true
+      | _ -> false);
+  check_phase_decline ~what:"strip lhs" ~should_fail:(fun m _ ->
+      match List.Assoc.find m oh ~equal:Idx.equal_symbol with
+      | Some (Idx.Iterator _) -> true
+      | _ -> false);
+  let strip_calls = ref 0 in
+  check_phase_decline ~what:"strip rebuild rhs" ~should_fail:(fun m _ ->
+      match List.Assoc.find m oh ~equal:Idx.equal_symbol with
+      | Some (Idx.Iterator _) ->
+          Int.incr strip_calls;
+          !strip_calls = 3
+      | _ -> false);
+  Winograd.reset ();
+  Gc_witness.settle ();
+  let before_control = Winograd.retained () in
+  let control_rewritten =
+    Winograd.For_testing.with_subst_idx_hook Winograd.For_testing.subst_idx ~f:(fun () ->
+        Winograd.rewrite odd_llc)
+  in
+  p "control: passthrough hook rewrites the odd-extent conv and mints transformed buffers"
+    ((not (LL.equal control_rewritten odd_llc)) && Winograd.retained () = before_control + 6)
