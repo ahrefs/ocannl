@@ -585,12 +585,14 @@ let () =
             (B.scope_of
                ~orig_indices:[| B.iter i13 |]
                ls_scan
-               (LL.Seq
-                  ( B.scan ~upto:3 i14 ~carried:[ cr_arm ]
-                      (B.set_next cr_arm (B.add (B.prev cr_arm) (B.get q_ [| B.iter i14 |]))),
-                    LL.Set_local (ls_scan, B.prev cr_arm) )))
+               (B.scan ~upto:3 i14 ~carried:[ cr_arm ]
+                  (LL.Seq
+                     ( LL.Set_local (ls_scan, B.prev cr_arm),
+                       B.set_next cr_arm (B.add (B.prev cr_arm) (B.get q_ [| B.iter i14 |])) ))))
             (B.get p_ [| B.iter i13 |])))
   in
+  LL.validate_scope_bodies scan_in_arm;
+  LL.validate_scan_loops (Tn.Placements.create ()) scan_in_arm;
   let _, arm_effs = LL.affine_relations scan_in_arm in
   let arm_local_reads =
     List.filter_map arm_effs ~f:(fun (e : Tn.t Aff.statement_effect) ->

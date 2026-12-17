@@ -3787,7 +3787,9 @@ let computation_free_locals ?scope_retracts ?decide_where ?init_loops ~self code
    during capture: (1) [Set_from_vec] producers are captured raw without walking their operands
    (gh-509 task 4), and (2) [walk_scalar_operands] checks [preserves_gate_types] before walking a
    shut gate's second operand, so a float-valued or RNG-conversion sub-expression sitting only in a
-   dead [Where] arm blocks first-pass elision until that dead arm is erased here on the second pass.
+   dead [Where] arm blocks first-pass elision of the gate; the capture walk still descends into the
+   [Where] and erases that dead arm, after which this second pass sees [preserves_gate_types] hold
+   and elides the enclosing gate's second operand.
 
    [capture_hit] (gh-ocannl-1514, gh-ocannl-1551) is an inherited read that the capture walk
    producing [top_llc] met in the candidate's own code and left un-inlined (see [virtual_llc]'s
