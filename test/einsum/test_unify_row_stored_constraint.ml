@@ -12,14 +12,15 @@ open Verdict.Claims
    3_default)] and falsely refuses [rgb] vs [default]. 3. Closed row with [Total_elems (Num_elems
    3)] where flank unification solves [d := Concat [a; b]]: stale [[Var d]] commits [3_default]
    instead of deferring with [Given_up], falsely refusing later [a = 1_rgb; b = 2_rgb]. 4. Closed
-   row with [Total_elems (Strided_var)] at [Stage2] and [2_rgb]: after substituting the
-   [Strided_var] to [Num_elems 2], the self-call sees stale [[Var d]] and falsely refuses. 5. Open
-   row [<v2>.[d; d]] with [Total_elems (Num_elems 6)] and concrete [3]: a single [Row.unify_row]
-   call must immediately store [Num_elems 2] with empty [divided_by] on [v2], not defer [d] into
-   [divided_by]. 6. Open row [<v2>.[d; d]] with [Total_elems (Num_elems 6)] where flank unification
-   solves [d := Concat [a; b]]: [reduce_row_constraint] must raise [Given_up] ([In_extras]) and
-   store nothing on [v2] (gh-ocannl-2127), rather than storing a stale [divided_by = [d]] on
-   [v2]. *)
+   row with [Total_elems (Strided_var)] at [Stage2] and [2_rgb]: flank unification solves [d :=
+   2_rgb] and [visit_rows_for_dim_solution] normalizes the stored [Strided_var] to [Num_elems 2]
+   (and [apply_row_constraint] normalizes at entry); the stale [[Var d]] then reaches the ordinary
+   closed-total arm, which emits the conflicting [2_default] equation. 5. Open row [<v2>.[d; d]]
+   with [Total_elems (Num_elems 6)] and concrete [3]: a single [Row.unify_row] call must immediately
+   store [Num_elems 2] with empty [divided_by] on [v2], not defer [d] into [divided_by]. 6. Open row
+   [<v2>.[d; d]] with [Total_elems (Num_elems 6)] where flank unification solves [d := Concat [a;
+   b]]: [reduce_row_constraint] must raise [Given_up] ([In_extras]) and store nothing on [v2]
+   (gh-ocannl-2127), rather than storing a stale [divided_by = [d]] on [v2]. *)
 
 let origin : Row.constraint_origin list = []
 let dim_default d = Row.get_default_dim ~d ()
