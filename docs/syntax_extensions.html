@@ -2121,16 +2121,16 @@ comments:</p>
 <span id="cb19-3"><a href="#cb19-3" aria-hidden="true" tabindex="-1"></a>  | Block_comment <span class="kw">of</span> <span class="dt">string</span> * t</span>
 <span id="cb19-4"><a href="#cb19-4" aria-hidden="true" tabindex="-1"></a>  ...</span></code></pre></div>
 <p>Schematic example:
-<code>~~(&quot;space&quot; &quot;separated&quot; &quot;comment&quot; &quot;tensor p label_name:&quot; p; &lt;scope of the comment&gt;)</code>.
+<code>~~(&quot;space&quot; &quot;separated&quot; &quot;comment&quot; &quot;tensor p label:&quot; p; &lt;scope of the comment&gt;)</code>.
 The content of the comment uses application syntax, must be composed of
 strings, <code>&lt;tensor&gt;</code>, <code>&lt;tensor&gt;.value</code>
 (equivalent to <code>&lt;tensor&gt;</code>),
 <code>&lt;tensor&gt;.grad</code> components, where
 <code>&lt;tensor&gt;</code> is any tensor expression or tensor
-identifier. A tensor component renders as its value node’s
-<code>Ir.Tnode.label_name</code> (with <code>.grad</code> appended for a
-<code>.grad</code> component), so the comment does not depend on which
-code names a renderer minted first.</p>
+identifier. A tensor component renders through
+<code>Ir.Tnode.pp_label_name</code> (with <code>.grad</code> appended
+for a <code>.grad</code> component), so the comment does not depend on
+which code names a renderer minted first.</p>
 <p>This syntax used to be very important, because comments in
 assignments are used to derive file names for generated code. Now, the
 <code>%cd</code> syntax automatically introduces block comments for code
@@ -2166,10 +2166,23 @@ which tensors take it).</p>
 parameter <code>()</code>, the resulting (primary) tensor’s label also
 incorporates the labels of its arguments: in
 <code>let%op scaled ~gamma x = gamma *. x</code>, the result’s label
-includes the labels of the applied <code>gamma</code> and
-<code>x</code>. An unlabelled parameter is always such a label source. A
-labelled one is when <code>%op</code> sees evidence that it is a tensor:
-it is a direct operand of a tensor operator in the body
+includes the labels of the applied <code>gamma</code> and <code>x</code>
+via <code>?node_label:Ir.Tnode.Label.t</code> (which
+<code>Tensor.op_fun</code> carries immediately after
+<code>?label:string list</code>). Because <code>?node_label</code> is
+optional, code that merely <em>applies</em> an operation or
+<code>Tensor.op_fun</code> is unaffected. Code that <em>implements</em>
+the full <code>Tensor.op_fun</code> signature by hand – such as a custom
+initializer passed to <code>TDSL.param ~param_init</code> or
+<code>Tensor.param ~t</code> (e.g.,
+<code>fun ?label ?node_label ?top_down_prec ... () -&gt; NTDSL.sub scaled one ?label ?node_label ... ()</code>),
+or a hand-written operator shadow used inside a no-<code>()</code>
+<code>%op</code> function – must accept <code>?node_label</code>
+immediately after <code>?label</code> and forward it to the underlying
+constructor (or ignore it with <code>?node_label:_</code> when returning
+an already-constructed tensor). An unlabelled parameter is always such a
+label source. A labelled one is when <code>%op</code> sees evidence that
+it is a tensor: it is a direct operand of a tensor operator in the body
 (<code>gamma *. x</code>), or it is annotated
 (<code>~(gamma : Tensor.t)</code>, for a tensor the body only passes
 on). Any other labelled parameter is left alone and may be anything,
@@ -2562,7 +2575,7 @@ It catches the errors that hold for every configuration, and the configuration-d
 
 ## The syntax extension %%extend_dsls
 
-This syntax extension creates a module `DSL_modules` with the same submodules as `Operation.DSL_modules`. It removes the boilerplate associated with introducing new operators into the modules `TDSL`, `NTDSL` and their `O` submodules. The payload (i.e. content) of `%%extend_dsls` must be non-recursive let-bindings. They are parsed using a slight variant of the `%op` syntax, and are inserted into the DSL modules. The identifiers of the root operator functions of the definitions, if unqualified, are prefixed with the appropriate module, similarly to the behavior of inline definitions. Initialization expressions remain forward-only.
+This syntax extension creates a module `DSL_modules` with the same submodules as `Operation.DSL_modules`. It removes the boilerplate associated with introducing new operators into the modules `TDSL`, `NTDSL` and their `O` submodules. The payload (i.e. content) of `%%extend_dsls` must be non-recursive let-bindings. They are parsed using a slight variant of the `%op` syntax, and are inserted into the DSL modules. The identifiers of the root operator functions of the definitions, if unqualified, are prefixed with the appropriate module, similarly to the behavior of inline definitions. Initialization expressions remain forward-only. Each generated `O` wrapper accepts `?label` and `?node_label` (immediately after `?label`, matching `Tensor.op_fun`) and forwards both to the outer `TDSL`/`NTDSL` binding; a binding inside `%%extend_dsls` that explicitly returns a `fun ?label ... () -&gt; ...` closure must therefore also take `?node_label` after `?label`.
 
 The DSL modules expose the value `grad_spec` that can be useful for defining operators via a &quot;scheme&quot; function. See the example using the `box_muller` helper at the beginning of `lib/nn_blocks.ml`. The definitions there use the `%oc` escape extension to avoid the prefixing mentioned above.
 
