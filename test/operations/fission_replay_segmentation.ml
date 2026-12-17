@@ -102,6 +102,9 @@ let alpha_normalize src =
 (* A hermetic copy: fission promotes placements of the record it is given. *)
 let copy (o : LL.optimized) = LL.hermetic_copy o
 
+let pre_digests tuples =
+  List.map tuples ~f:(fun (_, pre, _, _) -> SC.digest (SC.canonicalize ~with_placements:false pre))
+
 (* A routine under test: its base lowering (what [Autotune.tune] replays against) and the context
    facts its cache key is made of. *)
 type routine = {
@@ -629,10 +632,6 @@ let () =
       | _ -> true)
   in
   let zero_headed pre = match head pre with Some (LL.Zero_out _) -> true | _ -> false in
-  let pre_digests tuples =
-    List.map tuples ~f:(fun (_, pre, _, _) ->
-        SC.digest (SC.canonicalize ~with_placements:false pre))
-  in
   let derived =
     List.map [ false; true ] ~f:(fun fold_zeros -> (fold_zeros, fission rut ~fold_zeros ()))
   in
@@ -908,10 +907,6 @@ let () =
       ~zero_sched:(Sched.zero_expansion ~min_parallel:1 ~limits)
       ~static_indices:[] (copy multi_opt)
   in
-  let pre_digests tuples =
-    List.map tuples ~f:(fun (_, pre, _, _) ->
-        SC.digest (SC.canonicalize ~with_placements:false pre))
-  in
   p "9 (premise): multi-segment derivation produces zeros, normal and solo segments"
     (List.length derived_seg >= 3
     && List.exists derived_seg ~f:(fun (k, _) -> Sched.equal_segment_kind k `Zeros)
@@ -973,10 +968,8 @@ let () =
   p "9: folded-zero replay never calls analyze_parallel_chains" (replay_fold_allocs = 0);
   p "9: folded-zero replay expands the head zero and matches the derived segment digest"
     (match replay_fold_outcome with
-    | Ok (seg, [ (_, pre, _, _) ]) ->
+    | Ok (seg, ([ (_, pre, _, _) ] as tuples)) ->
         Sched.equal_segmentation seg folded_seg
         && zero_expanded pre
-        && List.equal String.equal
-             (pre_digests [ (`Normal, pre, [], pre) ])
-             (pre_digests folded_tuples)
+        && List.equal String.equal (pre_digests tuples) (pre_digests folded_tuples)
     | _ -> false)
