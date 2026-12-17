@@ -661,22 +661,21 @@ let placement_outcome_digest ?name ?timing_ctx ctx loss comp bindings decision =
        (placement_problem ?name ?timing_ctx ctx loss comp bindings)
        decision)
 
-let placement_evidence_clean (r : Autotune.report) =
-  match r.Autotune.outcome with
-  | Autotune.Lineage_refused _ -> true
-  | _ ->
-      r.Autotune.timings_contended = 0 && (not r.Autotune.budget_cut)
-      && Option.is_none (Autotune.terminal_failure r)
-      && Float.is_finite r.Autotune.best_ms
-
 (* gh-ocannl-2874: under a pin directory every compared arm and flip that completed and timed a
    crown is pinned with its times, budget-cut flag and refusal counts, so the placement store keeps
    any decision reached over measured evidence (whether or not the call budget stopped flips) while
-   still refusing failed or unmeasured arms. *)
+   still refusing failed or unmeasured arms. Ordinary caches additionally require clean, uncut
+   evidence ([placement_evidence_clean]). *)
 let placement_evidence_measured (r : Autotune.report) =
   match r.Autotune.outcome with
   | Autotune.Lineage_refused _ -> true
   | _ -> Option.is_none (Autotune.terminal_failure r) && Float.is_finite r.Autotune.best_ms
+
+let placement_evidence_clean (r : Autotune.report) =
+  match r.Autotune.outcome with
+  | Autotune.Lineage_refused _ -> true
+  | _ ->
+      placement_evidence_measured r && r.Autotune.timings_contended = 0 && not r.Autotune.budget_cut
 
 (* gh-ocannl-1424: what the device holds at a placement boundary, as progress-line fields.
    [working_bytes] is the census's live working-pool bytes (process-wide, deterministic: counted at

@@ -12785,20 +12785,21 @@ module Make (D : Driver) = struct
                           `Pinned_own (Replayed { replay = (c.cctx, c.routine); relink })
                       | SC.Not_published None -> unpublished ()
                       | SC.Kept_existing kept ->
+                          release_quietly ~what:"the pinned crown's validating replay" c.cctx;
                           Stdio.eprintf
                             "autotune: routine %S: another process pinned a crown in %s while this \
                              one searched; replaying that pin (gh-ocannl-2874)\n\
                              %!"
                             (Lazy.force routine_name) cfg.cache_dir;
-                          release_quietly ~what:"the pinned crown's validating replay" c.cctx;
                           `Pinned_kept kept
                       | SC.Not_published (Some why) ->
+                          let res = unpublished () in
                           Stdio.eprintf
                             "autotune: routine %S: the crown could not be pinned in %s (%s) \
                              (gh-ocannl-2797)\n\
                              %!"
                             (Lazy.force routine_name) cfg.cache_dir why;
-                          unpublished ()))
+                          res))
             in
             let pin_outcome = ref `Not_pinned in
             (* Diagnostic control (config [autotune_log], or [tune]'s [?log]): compile and time the

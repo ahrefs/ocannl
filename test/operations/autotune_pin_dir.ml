@@ -25,10 +25,10 @@
    nothing past the base lowering and times nothing, never touches the ordinary directory, ships
    what it reports (no substitute), and computes the untuned output bit for bit; - the same three
    roles over [Train.tune_placements], on a chain whose two placement arms are different programs
-   (distinct keys): the recording ranking ships arm A with a refused window, so the placement store
-   records no decision, and the control's reversed ranking ships arm B. Both arms are pinned, and
-   the reversed-ranking replay ships arm A again with the recorded schedule, timing nothing -- the
-   decision re-derived from both arms' recorded times.
+   (distinct keys): the recording ranking ships arm A with a refused window, so under
+   [autotune_pin_dir] the placement store records the measured decision keep-first, while the
+   control's reversed ranking ships arm B into an ordinary cache. The reversed-ranking pinned replay
+   replays arm A directly from the placement store with the recorded schedule, timing nothing.
 
    Then, in this process: a pinned entry that cannot replay (a planted whole-routine schedule with a
    dangling minted-symbol reference, gh-ocannl-1242's shape) ends the call as a
@@ -60,6 +60,7 @@ open Stdio
 open Ocannl.Operation.DSL_modules
 module SC = Ir.Schedule_cache
 module LL = Ir.Low_level
+module FP = Lowering_fingerprint
 module Cache_plant = Test_utils.Cache_plant
 module Train = Ocannl.Train
 open Verdict.Claims
@@ -731,15 +732,73 @@ let report_matches_planted (r : Autotune.report) =
   && r.Autotune.timings_unreadable = 2
   && Autotune.contention_refusals r = 0
 
+let known_nodes ?ctx comp =
+  Scripted_search.with_root ?ctx @@ fun root ->
+  let lowered = Context.lowered_for_decisions root comp Ir.Indexing.Empty in
+  let set = Hash_set.create (module Ir.Tnode) in
+  Hashtbl.iter_keys lowered.LL.traced_store ~f:(Hash_set.add set);
+  Hashtbl.iter_keys lowered.LL.optimize_ctx.LL.placements.Ir.Tnode.Placements.table
+    ~f:(Hash_set.add set);
+  Hash_set.mem set
+
+let segment_fingerprints ~known (routine : Context.routine) =
+  List.map routine.Context.segments ~f:(fun (seg : LL.optimized) -> FP.sections ~known seg)
+
+let same_segments a b =
+  List.length a = List.length b
+  && List.for_all2_exn a b ~f:(fun sa sb -> List.is_empty (FP.differing sa sb))
+
+let search_with_segments ?ctx ~known ~output ~settings ~tag ~measure comp =
+  Scripted_search.with_root ?ctx @@ fun root ->
+  let report = ref None in
+  let (values, segs, ios), _ =
+    Scripted_search.scripted ~settings ~measure (fun () ->
+        let (child, routine), ios =
+          SC.recording_cache_io (fun () ->
+              Autotune.tune ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir:""
+                ~report:(fun r -> report := Some r)
+                root comp Ir.Indexing.Empty)
+        in
+        let segs = segment_fingerprints ~known routine in
+        let shipped = ref child in
+        Scripted_search.owning
+          (fun () -> !shipped)
+          (fun () ->
+            shipped := Context.run child routine;
+            (Context.get_values !shipped output.Tensor.value, segs, ios)))
+  in
+  match !report with
+  | Some report -> (report, values, segs, ios)
+  | None -> failwith (tag ^ ": the search delivered no report")
+
 let () =
   let qg, comp = chain in
   let reference = Scripted_search.untuned qg comp in
-  let ((o, stored), balanced), ios =
+  let chain_known = known_nodes comp in
+  (* Control: the local winner under [`Forward] with no pin, vs an independent replay of the planted
+     schedule. Comparing segment fingerprints proves the race loser actually shipped the planted
+     routine rather than merely reporting it while shipping its own local winner. *)
+  let _, _, local_control_segs, _ =
+    search_with_segments ~known:chain_known ~output:qg
+      ~settings:[ ("autotune_pin_dir", ""); ("autotune_cache_dir", "") ]
+      ~tag:"race (local control)" ~measure:(measure `Forward) comp
+  in
+  let planted_replay_segs, planted_replay_ios =
+    Scripted_search.clear_cache_dir legs_dir;
+    let plant_ios = plant_race_entry ~cache_dir:legs_dir in
+    let _, _, segs, replay_ios =
+      search_with_segments ~known:chain_known ~output:qg
+        ~settings:[ ("autotune_pin_dir", legs_dir) ]
+        ~tag:"race (planted replay)" ~measure:(measure `Forward) comp
+    in
+    (segs, plant_ios @ replay_ios)
+  in
+  let ((race_report, race_output, race_segs, stored), balanced), ios =
     in_process
       ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
       (fun () ->
         let planted = ref [] in
-        let o, balanced =
+        let (race_report, race_output, race_segs, race_ios), balanced =
           counted "race (tune)" (fun () ->
               FI.with_callback
                 (function
@@ -749,25 +808,30 @@ let () =
                       planted := plant_race_entry ~cache_dir:legs_dir
                   | _ -> ())
                 ~f:(fun () ->
-                  Scripted_search.search ~output:qg
+                  search_with_segments ~known:chain_known ~output:qg
                     ~settings:[ ("autotune_pin_dir", legs_dir) ]
                     ~tag:"race" ~measure:(measure `Forward) comp))
         in
         let stored, verify =
           SC.recording_cache_io (fun () -> SC.lookup ~dir:legs_dir ~key:pin_key)
         in
-        (((o, stored), balanced), !planted @ o.ios @ verify))
+        ( ((race_report, race_output, race_segs, stored), balanced),
+          planted_replay_ios @ !planted @ race_ios @ verify ))
   in
+  let local_differs_from_planted = not (same_segments local_control_segs planted_replay_segs) in
   leg_claim ios
-    "race (tune): the loser replays the kept pin as Cache_replay with its schedule, times and \
-     refusals"
-    (report_matches_planted o.report
+    "race (tune): the loser ships the kept pin's routine as Cache_replay with its schedule, times \
+     and refusals"
+    (report_matches_planted race_report
+    && local_differs_from_planted
+    && same_segments race_segs planted_replay_segs
     && Option.exists stored ~f:(fun (e : SC.entry) -> List.is_empty e.saved)
-    && Array.equal Float.equal o.output reference
+    && Array.equal Float.equal race_output reference
     && balanced);
   (* Same concurrent race under [Autotune.tune_deferred] + [compile_deferred], plus strict relink
      refusal of the kept pin. *)
-  let ( ((def_report, def_values, def_sub, relink_raised, relink_refused, relink_sub), def_balanced),
+  let ( ( (def_report, def_values, def_segs, def_sub, relink_raised, relink_refused, relink_sub),
+          def_balanced ),
         def_ios ) =
     in_process
       ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
@@ -776,7 +840,7 @@ let () =
         let (res, ios), balanced =
           counted "race (tune_deferred)" (fun () ->
               let rep1 = ref None in
-              let (values, sub1), ios1 =
+              let (values, segs1, sub1), ios1 =
                 FI.with_callback
                   (function
                     | FI.Autotune_before_winner_replay when List.is_empty !planted1 ->
@@ -796,11 +860,12 @@ let () =
                                   root comp Ir.Indexing.Empty)
                           in
                           let ctx, routine = Autotune.compile_deferred deferred in
+                          let segs = segment_fingerprints ~known:chain_known routine in
                           let ctx = Context.run ctx routine in
                           let values = Context.get_values ctx qg.Tensor.value in
                           Context.release ctx;
                           Context.release root;
-                          ((values, Autotune.shipped_substitute deferred), ios))
+                          ((values, segs, Autotune.shipped_substitute deferred), ios))
                     in
                     (deferred, ios))
               in
@@ -843,15 +908,17 @@ let () =
                 Context.release root;
                 ((raised, !refused, Autotune.shipped_substitute deferred), ios)
               in
-              ( (!rep1, values, sub1, relink_raised, relink_refused, relink_sub),
-                !planted1 @ ios1 @ !planted2 @ ios2 ))
+              ( (!rep1, values, segs1, sub1, relink_raised, relink_refused, relink_sub),
+                planted_replay_ios @ !planted1 @ ios1 @ !planted2 @ ios2 ))
         in
         ((res, balanced), ios))
   in
   leg_claim def_ios
-    "race (tune_deferred): the loser replays the kept pin, computes untuned values, fails strict \
-     relink, and releases every context"
+    "race (tune_deferred): the loser ships the kept pin's routine, computes untuned values, fails \
+     strict relink, and releases every context"
     (Option.exists def_report ~f:report_matches_planted
+    && local_differs_from_planted
+    && same_segments def_segs planted_replay_segs
     && Array.equal Float.equal def_values reference
     && (not def_sub) && relink_raised && relink_refused = 1 && (not relink_sub) && def_balanced);
   (* An unreplayable kept pin fails the loser strictly with ONE [Pre_search_failure] report, leaves
@@ -1496,8 +1563,9 @@ let () =
      harness created was released"
     (failed && created >= 2 && released = created - 1)
 
-(* --- GPU leg ([Context.auto ()]): exercises device timing identity and [shipped_dispatchable] on a
-   GPU backend (gh-ocannl-2874). Skips cleanly on CPU. --- *)
+(* --- GPU leg ([Context.auto ()]): exercises device timing identity, dispatchable concurrent pin
+   replay, and the pre-codegen [Transform] dispatchable gate on a GPU backend (gh-ocannl-2874).
+   Skips cleanly on CPU. --- *)
 
 let gpu_leg_ios = ref []
 
@@ -1516,6 +1584,7 @@ let () =
   let run_gpu () =
     Scripted_search.clear_cache_dir gpu_legs_dir;
     let reference = Scripted_search.untuned ~ctx:auto_ctx pe comp in
+    let gpu_known = known_nodes ~ctx:auto_ctx comp in
     let gpu_canon =
       let captured = ref None in
       let ctx, _ =
@@ -1533,19 +1602,35 @@ let () =
         ~limits:gpu_limits ~capabilities:gpu_caps gpu_canon
     in
     let gpu_settings = [ ("autotune_pin_dir", gpu_legs_dir); ("autotune_keep_fraction", "1.0") ] in
-    let (rec_obs : Scripted_search.observed) =
-      Scripted_search.search ~ctx:auto_ctx ~output:pe ~settings:gpu_settings ~tag:"gpu record"
-        ~measure:(measure `Forward) comp
+    let _, _, _, rec_ios =
+      search_with_segments ~ctx:auto_ctx ~known:gpu_known ~output:pe ~settings:gpu_settings
+        ~tag:"gpu record" ~measure:(measure `Forward) comp
     in
     let recorded_entry, verify_rec =
       SC.recording_cache_io (fun () -> SC.lookup ~dir:gpu_legs_dir ~key:gpu_key)
+    in
+    (* Independent replay of the recorded dispatchable crown, and unpinned local control under
+       [`Reversed]: proves the concurrent race loser ships the kept pin's segments rather than its
+       own [`Reversed] winner. *)
+    let _, _, gpu_planted_replay_segs, planted_replay_ios =
+      search_with_segments ~ctx:auto_ctx ~known:gpu_known ~output:pe ~settings:gpu_settings
+        ~tag:"gpu planted replay" ~measure:(measure `Reversed) comp
+    in
+    Scripted_search.clear_cache_dir gpu_legs_dir;
+    let _, _, gpu_local_control_segs, _ =
+      search_with_segments ~ctx:auto_ctx ~known:gpu_known ~output:pe
+        ~settings:
+          [
+            ("autotune_pin_dir", ""); ("autotune_cache_dir", ""); ("autotune_keep_fraction", "1.0");
+          ]
+        ~tag:"gpu local control" ~measure:(measure `Reversed) comp
     in
     (* Concurrent race on GPU: clear the directory, run a search under [`Reversed], and plant the
        real dispatchable GPU crown [recorded_entry] (with distinctive times and refusals) at
        [Autotune_before_winner_replay]. *)
     Scripted_search.clear_cache_dir gpu_legs_dir;
     let planted_valid = ref [] in
-    let race_obs, race_balanced =
+    let (race_report, race_output, race_segs, race_ios), race_balanced =
       counted "gpu race (valid crown)" (fun () ->
           FI.with_callback
             (function
@@ -1566,11 +1651,12 @@ let () =
                       planted_valid := pio)
               | _ -> ())
             ~f:(fun () ->
-              Scripted_search.search ~ctx:auto_ctx ~output:pe ~settings:gpu_settings ~tag:"gpu race"
-                ~measure:(measure `Reversed) comp))
+              search_with_segments ~ctx:auto_ctx ~known:gpu_known ~output:pe ~settings:gpu_settings
+                ~tag:"gpu race" ~measure:(measure `Reversed) comp))
     in
     (* Strict GPU unparallelized concurrent pin: plant an empty whole-routine schedule ([saved =
-       []]) which [shipped_dispatchable ~is_gpu:true] must reject as [Not_dispatched]. *)
+       []]), which [candidate_transform]'s pre-codegen [dispatchable ~is_gpu:true] gate rejects at
+       [Transform] as [Not_dispatched]. *)
     Scripted_search.clear_cache_dir gpu_legs_dir;
     let planted_serial = ref [] and bad_reports = ref [] in
     let (bad_raised, bad_ios), bad_balanced =
@@ -1600,12 +1686,16 @@ let () =
           in
           (raised, ios))
     in
-    let valid_ios = rec_obs.ios @ verify_rec @ !planted_valid @ race_obs.ios in
+    let valid_ios = rec_ios @ verify_rec @ planted_replay_ios @ !planted_valid @ race_ios in
     let serial_ios = !planted_serial @ bad_ios in
     gpu_leg_ios := valid_ios @ serial_ios;
     ( reference,
       recorded_entry,
-      race_obs,
+      gpu_planted_replay_segs,
+      gpu_local_control_segs,
+      race_report,
+      race_output,
+      race_segs,
       race_balanced,
       valid_ios,
       bad_raised,
@@ -1615,27 +1705,41 @@ let () =
   in
   let gpu_res = if is_gpu then Some (run_gpu ()) else None in
   in_leg ~leg:gpu_leg
-    "gpu race: losing recorder replays a dispatchable GPU crown with its times, refusals and values"
-    (fun label ->
-      let reference, recorded_entry, race_obs, race_balanced, valid_ios, _, _, _, _ =
+    "gpu race: losing recorder ships a dispatchable GPU crown's routine with its times, refusals \
+     and values" (fun label ->
+      let ( reference,
+            recorded_entry,
+            gpu_planted_replay_segs,
+            gpu_local_control_segs,
+            race_report,
+            race_output,
+            race_segs,
+            race_balanced,
+            valid_ios,
+            _,
+            _,
+            _,
+            _ ) =
         Option.value_exn ~here:[%here] gpu_res
       in
       Cache_plant.unless_unkeyed_or_refused ~identity:gpu_keyed valid_ios label
-        ((match race_obs.report.Autotune.outcome with Autotune.Cache_replay -> true | _ -> false)
+        ((match race_report.Autotune.outcome with Autotune.Cache_replay -> true | _ -> false)
         && Option.exists recorded_entry ~f:(fun (e : SC.entry) ->
             String.equal
               (Sexp.to_string (SC.sexp_of_saved_schedule (flat_saved e)))
-              (schedule_text race_obs.report))
-        && Float.equal race_obs.report.Autotune.best_ms 1.25
-        && race_obs.report.Autotune.timings_contended = 3
-        && race_obs.report.Autotune.timings_unbatched = 1
-        && race_obs.report.Autotune.timings_unreadable = 2
-        && Array.equal approx_equal race_obs.output reference
+              (schedule_text race_report))
+        && (not (same_segments gpu_local_control_segs gpu_planted_replay_segs))
+        && same_segments race_segs gpu_planted_replay_segs
+        && Float.equal race_report.Autotune.best_ms 1.25
+        && race_report.Autotune.timings_contended = 3
+        && race_report.Autotune.timings_unbatched = 1
+        && race_report.Autotune.timings_unreadable = 2
+        && Array.equal approx_equal race_output reference
         && race_balanced));
   in_leg ~leg:gpu_leg
-    "gpu race (unparallelized kept pin): shipped_dispatchable rejects it strictly with one \
-     Pre_search_failure report and balanced contexts" (fun label ->
-      let _, _, _, _, _, bad_raised, bad_reports, bad_balanced, serial_ios =
+    "gpu race (unparallelized kept pin): pre-codegen dispatchable gate rejects it at Transform \
+     with one Pre_search_failure report and balanced contexts" (fun label ->
+      let _, _, _, _, _, _, _, _, _, bad_raised, bad_reports, bad_balanced, serial_ios =
         Option.value_exn ~here:[%here] gpu_res
       in
       Cache_plant.unless_unkeyed_or_refused ~identity:gpu_keyed serial_ios label
@@ -1646,7 +1750,13 @@ let () =
               (match r.Autotune.outcome with Autotune.Pre_search_failure _ -> true | _ -> false)
               &&
               match r.Autotune.cache_replay_refusal with
-              | Some { Ir.Schedule_outcome.cause = Ir.Schedule_outcome.Not_dispatched _; _ } -> true
+              | Some
+                  {
+                    Ir.Schedule_outcome.phase = Ir.Schedule_outcome.Transform;
+                    cause = Ir.Schedule_outcome.Not_dispatched _;
+                    _;
+                  } ->
+                  true
               | _ -> false)
           | _ -> false)
         && bad_balanced));

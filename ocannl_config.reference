@@ -859,9 +859,10 @@
 # refinement; every later pinned call replays that decision regardless of its own call clock or
 # budget, and fails strictly if the replayed placement's search or compile fails or substitutes
 # (ordinary caches still record nothing from unclean or budget-stopped chains and ignore entries
-# with `call_budget_stopped_flips` set). If two concurrent `Train.tune_placements` recorders
-# diverge because their own call clocks cut flips at different points, each ships what it searched
-# while the first recorded decision stays on disk for every later process (reported on stderr).
+# with `call_budget_stopped_flips` set). Two concurrent `Train.tune_placements` recorders can still
+# diverge (for example if their call clocks cut flips at different points or one abandons a flip
+# the other completes): each ships what it searched, while `publish_placements` keeps the first
+# recorded decision on disk for every later process (reported on stderr).
 # Strictness: a pin that no longer replays ends the call as a `Pre_search_failure`, naming its
 # refusal on stderr, rather than searching again and overwriting the pin; for
 # `Autotune.tune_deferred`, which has already reported `Cache_replay` when
@@ -1058,7 +1059,8 @@
 # budget is spent. The budget is cooperative: a compile cannot be cancelled, so the call can
 # overrun it by each search's own tolerance (stated at autotune_budget_seconds), by arm B's floors
 # when arm A spent everything, and by the shipped routine's compile. A decision reached
-# over a cut search is not recorded in the placement store. `?call_budget` on
+# over a cut search is not recorded in an ordinary placement store (under `autotune_pin_dir`, any
+# measured decision is published keep-first, stamped with `call_budget_stopped_flips`). `?call_budget` on
 # `Train.tune_placements` overrides it for one call. Because cutting a search can change which
 # placement arm or flip ships, it can also change a narrow model's results where compute or
 # accumulator precision is wider than storage

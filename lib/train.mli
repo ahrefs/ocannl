@@ -639,7 +639,8 @@ val tune_placements :
     cannot be cancelled, so the call can overrun it by each search's own overrun, by arm B's floors
     when arm A spent everything, and by the shipped routine's compile. Every report carries the
     call's budget and the search's share ([call_budget_s], [call_share_s]); a decision reached over
-    a cut search is not recorded in the placement store.
+    a cut search is not recorded in an ordinary placement store (under [autotune_pin_dir], any
+    measured decision is recorded keep-first, stamped with [call_budget_stopped_flips]).
 
     An arm that fails is a {e losing} arm, not a failed run (gh-ocannl-550): a search that
     terminates on a fatal failure ranks at [infinity], the other arm's completed winner ships and

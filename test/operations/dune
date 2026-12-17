@@ -1966,7 +1966,7 @@
 
 ; gh-ocannl-2797, gh-ocannl-2874: a crowned schedule and placement pinned across processes
 ; (autotune_pin_dir): fresh child processes of this executable record, control and replay scripted
-; searches on cc, and a backend-selected leg exercises GPU timing identity and shipped_dispatchable.
+; searches on cc, and a backend-selected leg exercises GPU timing identity and dispatchable replay.
 
 (test
  (name autotune_pin_dir)
@@ -1984,6 +1984,7 @@
   arrayjit.verdict
   fissioned_chain
   ll_test
+  lowering_fingerprint
   scripted_search
   test_utils
   arrayjit.utils
