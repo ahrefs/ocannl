@@ -1132,7 +1132,16 @@ let interp_memory (entries : (Tn.t * float array) list) =
     adds the blended-arm probe above. [~merge_inputs] supplies separate read-only merge-buffer
     arrays keyed by node for [LL.Get_merge_buffer]: a merge read of a node not listed raises
     {!Interp_fault}, and a merge read of a node the program also writes reads the merge buffer
-    rather than [memory]. *)
+    rather than [memory].
+
+    [LL.Scan_loop] evaluates all carried [init]s in the enclosing environment before binding any
+    carried local, runs [body] for [index] over [from_ .. to_] ([Forward]) or [to_ .. from_]
+    ([Backward]) with every [c.next] cleared before each iteration, rotates all [c.prev <- c.next]
+    simultaneously after [body], and clears every carried id on exit. It raises {!Interp_fault} on
+    an empty range ([to_ < from_]), duplicate or already-bound carried ids, a read of an unassigned
+    [c.next], or a read of carried state after the scan; static well-formedness (virtual state node,
+    read-only [prev], single top-level [next] write, no [Staged_compilation]) remains
+    {!Ir.Low_level.validate_scan_loops}'s contract. *)
 let interpret ?(launch = []) ?(strict = false) ?(merge_inputs = []) memory (llc : LL.t) =
   let cells tn =
     Hashtbl.find_or_add memory tn ~default:(fun () -> Array.create ~len:(Tn.num_elems tn) Float.nan)
@@ -1151,6 +1160,7 @@ let interpret ?(launch = []) ?(strict = false) ?(merge_inputs = []) memory (llc 
              Tn.Debug_name.pp (Tn.debug_name tn) (Array.length vs) expected);
       Hashtbl.set merge_memory ~key:tn ~data:(Array.copy vs));
   let locals = Hashtbl.create (module LL.Scope_id) in
+  let bound_locals = Hash_set.create (module LL.Scope_id) in
   (* Inside a probe: accesses are checked, values are whatever a backend would discard. *)
   let probing = ref false in
   let env_of launch =
@@ -1212,11 +1222,48 @@ let interpret ?(launch = []) ?(strict = false) ?(merge_inputs = []) memory (llc 
         let v = scalar env llsc in
         let off = offset env tn idcs in
         if not !probing then (cells tn).(off) <- v
-    | LL.Set_local (id, llsc) -> Hashtbl.set locals ~key:id ~data:(scalar env llsc)
+    | LL.Set_local (id, llsc) ->
+        Hash_set.add bound_locals id;
+        Hashtbl.set locals ~key:id ~data:(scalar env llsc)
     | LL.Declare_local { id; needs_init } ->
+        Hash_set.add bound_locals id;
         if needs_init then Hashtbl.set locals ~key:id ~data:0. else Hashtbl.remove locals id
     | LL.If { cond = cond, _; body } -> if Float.(scalar env cond <> 0.) then stmt env body
-    | LL.Scan_loop _ -> interp_fault "a Scan_loop"
+    | LL.Scan_loop { index; from_; to_; direction; carried; body } ->
+        if to_ < from_ then
+          interp_fault "Scan_loop over %s has empty range %d..%d" (Idx.symbol_ident index) from_ to_;
+        let ids = List.concat_map carried ~f:(fun c -> [ c.LL.prev; c.LL.next ]) in
+        List.iteri ids ~f:(fun k id ->
+            if List.mem (List.take ids k) id ~equal:LL.equal_scope_id then
+              interp_fault "Scan_loop over %s has duplicate carried id for %s"
+                (Idx.symbol_ident index) (label_name id.LL.tn);
+            if Hash_set.mem bound_locals id then
+              interp_fault "Scan_loop over %s reuses already-bound local of %s"
+                (Idx.symbol_ident index) (label_name id.LL.tn));
+        let inits = List.map carried ~f:(fun c -> (c.LL.prev, scalar env c.LL.init)) in
+        let clear_carried () =
+          List.iter ids ~f:(fun id ->
+              Hashtbl.remove locals id;
+              Hash_set.remove bound_locals id)
+        in
+        Exn.protect ~finally:clear_carried ~f:(fun () ->
+            List.iter ids ~f:(Hash_set.add bound_locals);
+            List.iter inits ~f:(fun (prev, v) -> Hashtbl.set locals ~key:prev ~data:v);
+            let step i =
+              List.iter carried ~f:(fun c -> Hashtbl.remove locals c.LL.next);
+              stmt (Map.set env ~key:index ~data:i) body;
+              let nexts = List.map carried ~f:(fun c -> (c.LL.prev, local c.LL.next)) in
+              List.iter nexts ~f:(fun (prev, v) -> Hashtbl.set locals ~key:prev ~data:v)
+            in
+            match direction with
+            | LL.Forward ->
+                for i = from_ to to_ do
+                  step i
+                done
+            | LL.Backward ->
+                for i = to_ downto from_ do
+                  step i
+                done)
     | LL.Set_dynamic _ -> interp_fault "a Set_dynamic"
     | LL.Set_from_vec _ -> interp_fault "a Set_from_vec"
     | LL.Tile_mma _ -> interp_fault "a Tile_mma"
@@ -1249,6 +1296,7 @@ let interpret ?(launch = []) ?(strict = false) ?(merge_inputs = []) memory (llc 
           (Array.mapi idcs ~f:(fun a idx -> if a = dyn_axis then Idx.Fixed_idx row else idx))
     | LL.Get_local id -> local id
     | LL.Local_scope { id; body; orig_indices = _; mint = _ } ->
+        Hash_set.add bound_locals id;
         Hashtbl.remove locals id;
         stmt env body;
         local id
@@ -1271,12 +1319,16 @@ let interpret ?(launch = []) ?(strict = false) ?(merge_inputs = []) memory (llc 
   (* Evaluates a discarded arm a blending backend evaluates too, for its addresses alone (see
      [~strict]). *)
   and probe env discarded =
-    let saved = Hashtbl.copy locals and was_probing = !probing in
+    let saved = Hashtbl.copy locals
+    and saved_bound = Hash_set.copy bound_locals
+    and was_probing = !probing in
     probing := true;
     let restore () =
       probing := was_probing;
       Hashtbl.clear locals;
-      Hashtbl.iteri saved ~f:(fun ~key ~data -> Hashtbl.set locals ~key ~data)
+      Hashtbl.iteri saved ~f:(fun ~key ~data -> Hashtbl.set locals ~key ~data);
+      Hash_set.clear bound_locals;
+      Hash_set.iter saved_bound ~f:(Hash_set.add bound_locals)
     in
     match scalar env discarded with
     | _ -> restore ()
