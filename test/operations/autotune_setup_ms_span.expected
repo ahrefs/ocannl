@@ -1,0 +1,6 @@
+D.check_launch_bindings ran during tagged time_routine: true
+D.backend_facts was queried inside time_routine: true
+injected preflight, warmup, backend_facts, and window delays elapsed: true
+setup_ms is finite and positive: true
+setup_ms covers preflight, warmup, and backend_facts continuously without a gap: true
+timed_ms is finite and covers the timed window dispatch: true

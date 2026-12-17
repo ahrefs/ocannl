@@ -3,7 +3,7 @@
 # the behaviour-parity evidence tuner refactors (such as rows G12 and G13 of ahrefs/ocannl#2666)
 # owe when goldens only sample the search (gh-ocannl-2881).
 # Usage: tools/tuner-trace-parity.sh [-C REPO] [-j N] [--out DIR] [--tests FILE] [--list]
-#                                    BASE [HEAD]
+#                                    [--merge-base | --allow-non-ancestor] BASE [HEAD]
 #
 # Each revision is checked out in ONE throwaway `git worktree add --detach` (no checkout of REPO
 # moves, and no hook runs): BASE first, then HEAD checked out over it, so HEAD's build is
@@ -33,6 +33,7 @@
 # Expected noise (closed, single-owner in `expected_noise_reason`; reported on stderr whenever the
 # stanza exists at BASE or HEAD):
 #   autotune_fission_sketch    -- unscripted @slow test; times searches for real across backends
+#                                 (covered by its fast scripted cc twin autotune_fission_sketch_scripted)
 #   autotune_grid_record       -- uses Scripted_search.with_settings only; agr_matmul times for
 #                                 real via identity on_candidate_measured
 #   autotune_replay_fallback   -- passes ~log:false ~progress:false to every search, silencing both
@@ -96,6 +97,15 @@
 #   - Any existing path (regular file, directory, symlink including dangling symlink, FIFO, device,
 #     socket): refused with exit 2.
 #
+# Revision ancestry boundary (closed):
+#   - Default: BASE must be an ancestor of HEAD (`git merge-base --is-ancestor BASE HEAD`). A
+#     non-ancestor BASE (such as a moved `origin/master` ahead of a PR's merge base) is refused
+#     with exit 2 before building anything, naming the merge base when one exists.
+#   - `--merge-base`: resolves BASE to `git merge-base BASE HEAD` (refused with exit 2 if they
+#     share no common ancestor) and reports the resolved commit on stderr when it differs from BASE.
+#   - `--allow-non-ancestor`: skips the ancestry guard to compare arbitrary/diverged commits directly.
+#   - `--merge-base` and `--allow-non-ancestor` are mutually exclusive (exit 2).
+#
 # HEAD defaults to REPO's HEAD commit; a checkout with uncommitted changes to tracked files is
 # refused unless HEAD is given explicitly. REPO defaults to the repository holding this script. The
 # tests hold no GPU, so on a fleet box run under `fleet-worker.sh execution slot --cpu --`. `-j N`
@@ -115,9 +125,9 @@ set -u
 [ -n "${LANG:-}" ] || [ -n "${LC_ALL:-}" ] || export LANG=C
 me=tuner-trace-parity
 die() { echo "$me: $*" >&2; exit 2; }
-usage="usage: tools/tuner-trace-parity.sh [-C REPO] [-j N] [--out DIR] [--tests FILE] [--list] BASE [HEAD]"
+usage="usage: tools/tuner-trace-parity.sh [-C REPO] [-j N] [--out DIR] [--tests FILE] [--list] [--merge-base | --allow-non-ancestor] BASE [HEAD]"
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 2
-jobs= out= tests_file= list=0 revs=()
+jobs= out= tests_file= list=0 merge_base=0 allow_non_ancestor=0 revs=()
 while [ $# -gt 0 ]; do
   case $1 in
     -C) [ $# -ge 2 ] && [ -n "$2" ] || die "-C needs a repository"; repo=$2; shift ;;
@@ -127,6 +137,8 @@ while [ $# -gt 0 ]; do
     --out) [ $# -ge 2 ] && [ -n "$2" ] || die "--out needs a directory"; out=$2; shift ;;
     --tests) [ $# -ge 2 ] && [ -n "$2" ] || die "--tests needs a file"; tests_file=$2; shift ;;
     --list) list=1 ;;
+    --merge-base) merge_base=1 ;;
+    --allow-non-ancestor) allow_non_ancestor=1 ;;
     -h|--help) sed -n '2,${/^#/!q;p;}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unexpected argument '$1'; $usage" ;;
     *) revs+=("$1") ;;
@@ -134,6 +146,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ "${#revs[@]}" -ge 1 ] && [ "${#revs[@]}" -le 2 ] || die "$usage"
+if [ "$merge_base" = 1 ] && [ "$allow_non_ancestor" = 1 ]; then
+  die "--merge-base and --allow-non-ancestor are mutually exclusive"
+fi
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 2
 command -v dune >/dev/null 2>&1 || . "$here/opam-env.sh" 2>/dev/null
 for tool in git dune diff perl awk; do
@@ -165,6 +180,27 @@ else
   head_rev=${revs[1]}
 fi
 head=$(git -C "$repo" rev-parse --verify --quiet "${head_rev}^{commit}") || die "HEAD does not resolve to a commit: $head_rev"
+if [ "$merge_base" = 1 ]; then
+  mb=$(git -C "$repo" merge-base "$base" "$head" 2>/dev/null) ||
+    die "--merge-base: $base_rev (${base:0:12}) and $head_rev (${head:0:12}) share no common ancestor"
+  if [ "$mb" != "$base" ]; then
+    echo "$me: --merge-base: comparing with merge-base ${mb:0:12} (of $base_rev ${base:0:12} and $head_rev ${head:0:12})" >&2
+  fi
+  base=$mb
+elif [ "$allow_non_ancestor" = 0 ]; then
+  anc_rc=0
+  git -C "$repo" merge-base --is-ancestor "$base" "$head" 2>/dev/null || anc_rc=$?
+  if [ "$anc_rc" = 1 ]; then
+    mb=$(git -C "$repo" merge-base "$base" "$head" 2>/dev/null) || mb=
+    if [ -n "$mb" ]; then
+      die "BASE $base_rev (${base:0:12}) is not an ancestor of HEAD $head_rev (${head:0:12}); pass --merge-base to compare against their merge-base ${mb:0:12}, or --allow-non-ancestor to compare directly"
+    else
+      die "BASE $base_rev (${base:0:12}) is not an ancestor of HEAD $head_rev (${head:0:12}) (no common ancestor); pass --allow-non-ancestor to compare directly"
+    fi
+  elif [ "$anc_rc" != 0 ]; then
+    die "git merge-base --is-ancestor failed (exit $anc_rc) for ${base:0:12} and ${head:0:12}"
+  fi
+fi
 if [ -n "$tests_file" ]; then
   [ -f "$tests_file" ] || die "--tests $tests_file is not a file"
 fi

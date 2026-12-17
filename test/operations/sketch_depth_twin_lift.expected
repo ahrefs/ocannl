@@ -1,0 +1,6 @@
+base tree excludes at least one depth-2 twin under No_prefetch_iteration: true
+base tree admits no depth-2 leaf: true
+lifting No_prefetch_iteration removes all No_prefetch_iteration exclusions: true
+lifting only No_prefetch_iteration still admits no depth-2 leaf: true
+every lifted No_prefetch_iteration depth-2 twin remains excluded under Async_element_width: true
+lifting both No_prefetch_iteration and Async_element_width admits a depth-2 leaf: true
