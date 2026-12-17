@@ -1826,9 +1826,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   cc-36, where `where_scope_generator` failed its wall-time claim beside a passing
   archive-refusal control's fatal error, gh-ocannl-2299). Legs 36b, 36c and 36d of
   `tools/test-test-run-digest.sh` pin the parser forms, option injection/suppression and real
-  quiet Dune runs. Because `failure_diagnostics()` indents every echoed diagnostic line (`FAIL:`,
-  `FAILED:`, `Fatal error:`, `Exception`, and `Error:`, four spaces under `fingerprint:` and two
-  spaces under `batch context`; Python `AssertionError` lines may appear in an untrimmed tail),
+  quiet Dune runs (and leg 36e pins `AssertionError` lines). Because `failure_diagnostics()`
+  indents every echoed diagnostic line (`FAIL:`, `FAILED:`, `Fatal error:`, `Exception`,
+  `AssertionError`, and `Error:`, four spaces under `fingerprint:` and two spaces under
+  `batch context`),
   wrapping `tools/test-run.sh` in `run-against-base.sh --mutants` needs
   `--red '^[[:space:]]*(FAIL(ED)?:|Fatal error:|Exception([ :]|$)|AssertionError)'` (or exporting
   `RUN_AGAINST_BASE_RED` to that pattern once): the default `^(FAIL|ERROR)[: ]` matches nothing
