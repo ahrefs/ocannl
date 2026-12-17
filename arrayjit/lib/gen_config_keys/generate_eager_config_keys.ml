@@ -32,7 +32,7 @@ let registered_getters structure =
         match item.pstr_desc with
         | Pstr_value (_, bindings) ->
             List.filter bindings ~f:(fun binding ->
-                match Config_key_scan.pattern_name binding.pvb_pat with
+                match Config_key_reader.pattern_name binding.pvb_pat with
                 | Some "registered_getter_of_kind" -> true
                 | _ -> false)
         | _ -> [])
@@ -40,7 +40,7 @@ let registered_getters structure =
   match registry with
   | [ { pvb_expr = { pexp_desc = Pexp_function ([], _, Pfunction_cases (cases, _, _)); _ }; _ } ] ->
       List.map cases ~f:(fun case ->
-          match Config_key_scan.string_literal case.pc_rhs with
+          match Config_key_reader.string_literal case.pc_rhs with
           | Some getter -> getter
           | None -> failwith "expected a literal getter name in Utils.registered_getter_of_kind")
       |> Set.of_list (module String)
@@ -77,9 +77,9 @@ let startup_only_keys source structure =
   in
   walk#structure structure;
   let reads =
-    Config_key_scan.keyed_reads source
+    Config_key_reader.keyed_reads source
     |> List.filter ~f:(fun read ->
-        match read.Config_key_scan.reader with
+        match read.Config_key_reader.reader with
         | Some [ ("get_global_arg" | "get_global_arg_with_source" | "get_global_flag") ] ->
             read.defaulted
         | Some [ getter ] -> (not read.defaulted) && Set.mem registered_getters getter
@@ -88,15 +88,15 @@ let startup_only_keys source structure =
   let eager, other = List.partition_tf reads ~f:(fun read -> Hash_set.mem eager_offsets read.at) in
   if List.is_empty eager then failwith "no recognized eager configuration read in Utils";
   let keys reads =
-    List.map reads ~f:(fun read -> read.Config_key_scan.read_key) |> Set.of_list (module String)
+    List.map reads ~f:(fun read -> read.Config_key_reader.read_key) |> Set.of_list (module String)
   in
   Set.to_list (Set.diff (keys eager) (keys other))
 
 let () =
   let source = Stdio.In_channel.read_all Stdlib.Sys.argv.(1) in
-  let structure = Config_key_scan.structure_of source in
+  let structure = Config_key_reader.structure_of source in
   let initializers =
-    Config_key_scan.settings_field_initializers source |> Map.of_alist_multi (module String)
+    Config_key_reader.settings_field_initializers source |> Map.of_alist_multi (module String)
   in
   let keys =
     List.concat_map (settings_fields structure) ~f:(fun field ->

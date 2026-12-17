@@ -39,129 +39,11 @@
     resolution cannot distinguish [include]-re-exported submodules from renamed aliases without
     false reports. *)
 
-(* The library's eager-key generator compiles this reader and calls [settings_field_initializers],
-   [keyed_reads] and [pattern_name]. *)
+(* The minimal reader used by the library's eager-key generator lives in [Config_key_reader] so
+   scanner-only edits here do not rebuild [arrayjit.utils] and ~1,100 downstream aliases. *)
 open Base
 open Ppxlib.Parsetree
-
-(* ppxlib's parse tree rather than [compiler-libs]'. Both read a source with the same parser --
-   ppxlib calls the compiler's -- but ppxlib then migrates the result to an AST of its own version,
-   which does not move when the compiler's does.
-
-   That is what a scanner needs, and what the compiler's own tree could not give it: these modules
-   are the one part of this repository a compiler release can break, and the 5.4/5.5 boundary broke
-   them twice -- [Ldot] gaining located components, then [let module M = … in] ceasing to be
-   [Pexp_letmodule] and becoming an ordinary structure item inside an expression. Neither was a
-   change in what the sources say; both were changes in how the tree spells it.
-
-   The selected AST is [Astlib.Ast_502], BELOW the floor the opam files declare, so a parse on any
-   supported compiler is a downgrade and the question is what a downgrade costs a scanner.
-
-   Not data: the 5.x chain performs no migration_error at all. What a newer AST spells differently
-   is either mapped onto the older constructor -- 5.5's structure-item-in-an-expression becomes the
-   [Pexp_letmodule] that {!Cache_dir_scan} matches -- or carried across in an attribute encoding.
-   And not recognition either, for what is matched here: applications, labelled arguments, string
-   constants, field accesses and module bindings all predate 5.2 and map across directly.
-
-   Checked rather than argued: the censuses built on these scanners are byte-identical to what
-   matching the compiler's own tree produced, over every source in the repository.
-
-   What this DOES rest on is the AST staying [Ast_502], which is a property of ppxlib rather than of
-   the compiler -- hence the upper bound on ppxlib in [dune-project], whose note explains why the
-   bound rather than a pinned versioned AST. *)
-module Ast_traverse = Ppxlib.Ast_traverse
-module Asttypes = Ppxlib.Asttypes
-module Location = Ppxlib.Location
-module Longident = Ppxlib.Longident
-module Parse = Ppxlib.Parse
-
-(** The label whose argument names a configuration key. *)
-let label = "arg_name"
-
-let is_our_label = function
-  | Asttypes.Labelled name | Asttypes.Optional name -> String.equal name label
-  | Asttypes.Nolabel -> false
-
-(** The value of a string literal as the parser resolved it: [{|k|}], ["k"] and a continuation
-    spelled over two lines all arrive here decoded. *)
-let string_literal expr =
-  match expr.pexp_desc with Pexp_constant (Pconst_string (value, _, _)) -> Some value | _ -> None
-
-(* The library's own function rather than a match on the constructors. Matching [Ldot] would pin a
-   constructor shape into this file, which is the coupling the header has just moved off: ppxlib
-   guarantees the shape of the tree, not that any given spelling of it stays convenient.
-
-   [Longident.flatten_exn] fatal-errors on a functor application, and it is worth recording why that
-   cannot arise here rather than guarding against it (Codex P2 on PR #342, whose premise this is):
-   in EXPRESSION position OCaml gives no [Pexp_ident] an applied path. [Set.Make(String).empty] and
-   [F(X).Utils.settings.large_models] both parse as [Pexp_field] over a constructor application,
-   with a qualified label -- checked against the parser, not assumed. Since {!longident_of} runs on
-   [Pexp_ident] alone, and a record-field label is never an application, every path reaching here is
-   [Lident] or [Ldot]. A future parser that changed this would take the test down loudly, which
-   beats a fallback silently dropping a read. *)
-let flatten_longident = Longident.flatten_exn
-
-let longident_of expr =
-  match expr.pexp_desc with Pexp_ident { txt; _ } -> Some (flatten_longident txt) | _ -> None
-
-(** A top-level [include F (A)] of a functor [F] this structure defines -- [Autotune]'s
-    [include Make (Context_driver)], gh-ocannl-1754 -- read as [F]'s body in place: the
-    instantiation's values ARE the module's top-level values, so a scan asking what the module's
-    [tune] reads, or which of its top-level functions a use sits in, finds them there, and its
-    parameter's values ([D.f]) name nothing local, as any other module's do. [F]'s own binding is
-    dropped, so the body is read once. Only a functor included exactly once is inlined: two
-    instantiations would read one body twice, and a functor no top-level [include] applies stays
-    opaque, as before. A functor nested in another module, or applied anywhere but a top-level
-    [include], is left alone. {!instantiations} keeps each inlined body grouped under the functor it
-    came from, for a scan that addresses sites by their source module path. *)
-let instantiations structure =
-  let rec unwrap module_expr =
-    match module_expr.pmod_desc with Pmod_constraint (inner, _) -> unwrap inner | _ -> module_expr
-  in
-  let rec body module_expr =
-    match (unwrap module_expr).pmod_desc with
-    | Pmod_functor (_, inner) -> body inner
-    | Pmod_structure items -> Some items
-    | _ -> None
-  in
-  let functor_of item =
-    match item.pstr_desc with
-    | Pstr_module { pmb_name = { txt = Some name; _ }; pmb_expr; _ } -> (
-        match (unwrap pmb_expr).pmod_desc with
-        | Pmod_functor _ -> Option.map (body pmb_expr) ~f:(fun items -> (name, items))
-        | _ -> None)
-    | _ -> None
-  in
-  let applied item =
-    match item.pstr_desc with
-    | Pstr_include { pincl_mod; _ } -> (
-        match (unwrap pincl_mod).pmod_desc with
-        | Pmod_apply ({ pmod_desc = Pmod_ident { txt = Lident name; _ }; _ }, _) -> Some name
-        | _ -> None)
-    | _ -> None
-  in
-  let functors = List.filter_map structure ~f:functor_of in
-  let included = List.filter_map structure ~f:applied in
-  let inlined name =
-    List.Assoc.mem functors name ~equal:String.equal
-    && List.count included ~f:(String.equal name) = 1
-  in
-  List.filter_map structure ~f:(fun item ->
-      match (functor_of item, applied item) with
-      | Some (name, _), _ when inlined name -> None
-      | _, Some name when inlined name ->
-          Some (`Inlined (name, List.Assoc.find_exn functors name ~equal:String.equal))
-      | _ -> Some (`Item item))
-
-let inline_instantiation structure =
-  List.concat_map (instantiations structure) ~f:(function
-    | `Item item -> [ item ]
-    | `Inlined (_, items) -> items)
-
-(** Raises if [content] does not parse: a scan that cannot read its input must say so rather than
-    report an empty census. A top-level [include] of a functor the file defines reads as its body
-    ({!inline_instantiation}). *)
-let structure_of content = inline_instantiation (Parse.implementation (Lexing.from_string content))
+include Config_key_reader
 
 (** The ppx_minidebug extension whose argument names a module's compile-time tracing gate. *)
 let tracing_gate_extension = "global_debug_log_level_from_env_var"
@@ -215,15 +97,6 @@ let tracing_gates_in_source content =
 
 (** {1 Resolving a receiver} *)
 
-(** The simple name a pattern binds, where it has one. Best-effort by design: a pattern this does
-    not recognise yields no name, and every client of it treats a nameless binding as the answer
-    that costs least. *)
-let rec pattern_name pattern =
-  match pattern.ppat_desc with
-  | Ppat_var { txt; _ } -> Some txt
-  | Ppat_constraint (inner, _) | Ppat_alias (inner, _) -> pattern_name inner
-  | _ -> None
-
 (** Every top-level definition name declared in [content] (value, type, constructor, record field,
     module, module type, exception, external, class). Used to verify that backend-default marker
     targets name real top-level definitions in their owning module. *)
@@ -250,11 +123,6 @@ let top_level_definition_names content =
       | Pstr_class decls -> List.map decls ~f:(fun d -> d.pci_name.txt)
       | _ -> [])
   |> Set.of_list (module String)
-
-(* A path is flattened defensively here, unlike {!longident_of}: this one runs over MODULE paths,
-   where a functor application is a shape the language admits, and a scan that raised on one would
-   refuse a file for containing an unrelated [module M = F (X)]. *)
-let flatten_module_path txt = try Some (flatten_longident txt) with _ -> None
 
 let path_ends_in name txt =
   match flatten_module_path txt with
@@ -310,12 +178,7 @@ let module_bindings_of structure ~wanted =
        module type of Test_utils.Generated = Test_utils.Generated` binds `G` as surely as the bare
        form does. Unwrapped recursively rather than one level: nesting them is legal and a scan that
        stopped at one would be the same defect one layer down (Codex P2, round 4). *)
-    let rec unwrap module_expr =
-      match module_expr.pmod_desc with
-      | Pmod_constraint (inner, _) -> unwrap inner
-      | _ -> module_expr
-    in
-    match (unwrap module_expr).pmod_desc with
+    match (unwrap_module_expr module_expr).pmod_desc with
     | Pmod_ident { txt; _ } when names_it txt -> (
         match alias with
         | Some alias -> aliases := alias :: !aliases
@@ -521,11 +384,6 @@ let module_reference_sites content ~paths =
     match alias with Some alias when not !bound -> shadow_name alias | _ -> ()
   in
   let bind_module_expr alias module_expr =
-    let rec unwrap module_expr =
-      match module_expr.pmod_desc with
-      | Pmod_constraint (inner, _) -> unwrap inner
-      | _ -> module_expr
-    in
     (* The paths a module expression re-exports. A path names itself; and an `include` inside a
        structure re-exports what it names, so `module I = struct include Ir end` binds `I` to the
        qualifier as surely as `module I = Ir` does (Codex P2, round 13) -- and goes on doing so when
@@ -540,7 +398,7 @@ let module_reference_sites content ~paths =
        reference through the wrapper to that leaf is Vendor's (Codex P2, round 15). Carried with the
        binding, since it is a fact about this wrapper and not about the qualifier. *)
     let rec exports module_expr =
-      match (unwrap module_expr).pmod_desc with
+      match (unwrap_module_expr module_expr).pmod_desc with
       | Pmod_ident { txt; _ } -> (Option.to_list (flatten_module_path txt), [])
       | Pmod_structure items ->
           (* IN ORDER: a definition overrides what an earlier include exported, and a LATER include
@@ -801,84 +659,6 @@ let label_uses content =
   in
   iterator#structure (structure_of content);
   List.rev !uses
-
-type keyed_read = {
-  read_key : string;
-  reader : string list option;
-  defaulted : bool;
-  default_value : string option;
-  at : int;
-}
-(** A configuration key named by a string literal, with what reads it (gh-ocannl-1332): at an
-    application site [~arg_name:"k"], [reader] is the applied function's path ([None] when it is no
-    plain identifier) and [defaulted] whether the same application passes [~default] or [?default];
-    as a parameter's default ([?(arg_name = "k")]), [reader] is [None] and [defaulted] is [true] --
-    a helper that reads [k] unless told otherwise. [at] is where the literal sits.
-
-    [default_value] is the value the passed default resolves the key to when it is spelled as a
-    literal (gh-ocannl-1766): a string literal's contents, or ["true"]/["false"] for a boolean
-    constructor, which [Utils.get_global_flag] renders that way before it reads. [None] when no
-    default is passed or it is any other expression. *)
-
-let keyed_reads content =
-  let reads = ref [] in
-  let is_default = function
-    | Asttypes.Labelled "default" | Asttypes.Optional "default" -> true
-    | _ -> false
-  in
-  let literal_value expr =
-    match expr.pexp_desc with
-    | Pexp_construct ({ txt; _ }, None) -> (
-        match Ppxlib.Longident.flatten_exn txt with
-        | [ (("true" | "false") as b) ] -> Some b
-        | _ -> None)
-    | _ -> string_literal expr
-  in
-  let iterator =
-    object
-      inherit Ast_traverse.iter as super
-
-      method! expression expr =
-        (match expr.pexp_desc with
-        | Pexp_apply (fn, args) ->
-            let defaulted = List.exists args ~f:(fun (lbl, _) -> is_default lbl) in
-            let default_value =
-              List.find_map args ~f:(fun (lbl, arg) ->
-                  if is_default lbl then literal_value arg else None)
-            in
-            List.iter args ~f:(fun (lbl, arg) ->
-                if is_our_label lbl then
-                  Option.iter (string_literal arg) ~f:(fun read_key ->
-                      reads :=
-                        {
-                          read_key;
-                          reader = longident_of fn;
-                          defaulted;
-                          default_value;
-                          at = arg.pexp_loc.loc_start.pos_cnum;
-                        }
-                        :: !reads))
-        | Pexp_function (params, _, _) ->
-            List.iter params ~f:(fun param ->
-                match param.pparam_desc with
-                | Pparam_val (lbl, Some default, _) when is_our_label lbl ->
-                    Option.iter (string_literal default) ~f:(fun read_key ->
-                        reads :=
-                          {
-                            read_key;
-                            reader = None;
-                            defaulted = true;
-                            default_value = None;
-                            at = param.pparam_loc.loc_start.pos_cnum;
-                          }
-                          :: !reads)
-                | _ -> ())
-        | _ -> ());
-        super#expression expr
-    end
-  in
-  iterator#structure (structure_of content);
-  List.rev !reads
 
 type definition = { start : int; stop : int; name : string option; top_level : bool }
 (** Every function in the file: the source range it covers, the name of the binding it is the body
@@ -1254,13 +1034,10 @@ let top_level_key_reach ?(external_keys = fun (_ : string list) -> [])
     in
     finder#expression expr
   in
-  let rec unwrap module_expr =
-    match module_expr.pmod_desc with Pmod_constraint (inner, _) -> unwrap inner | _ -> module_expr
-  in
   (* A functor's body, walked only under [functor_bodies]: its parameters' values are another
      module's, so a key reached through one is not found. *)
   let rec functor_body module_expr =
-    match (unwrap module_expr).pmod_desc with
+    match (unwrap_module_expr module_expr).pmod_desc with
     | Pmod_functor (_, body) -> functor_body body
     | Pmod_structure items -> Some items
     | _ -> None
@@ -1319,7 +1096,7 @@ let top_level_key_reach ?(external_keys = fun (_ : string list) -> [])
                earlier [W]'s meaning), or nothing. From AFTER the binding: inside the body of
                [module W = struct … end], [W] still names what it named before (Codex P2, round 1 of
                PR #1324), so the body is walked first. *)
-            let module_expr = unwrap pmb_expr in
+            let module_expr = unwrap_module_expr pmb_expr in
             let env =
               match module_expr.pmod_desc with
               | Pmod_structure inner -> walk ~scope:(scope @ [ name ]) env inner
@@ -1363,7 +1140,7 @@ let top_level_key_reach ?(external_keys = fun (_ : string list) -> [])
                           let own = dotted (scope @ [ name ]) ^ "." in
                           Map.filter_keys env ~f:(fun key -> not (String.is_prefix key ~prefix:own))
                       in
-                      let module_expr = unwrap binding.pmb_expr in
+                      let module_expr = unwrap_module_expr binding.pmb_expr in
                       match module_expr.pmod_desc with
                       | Pmod_structure inner -> walk ~scope:(scope @ [ name ]) env inner
                       | Pmod_functor _ when functor_bodies -> (
@@ -1378,7 +1155,7 @@ let top_level_key_reach ?(external_keys = fun (_ : string list) -> [])
             reporting := outer;
             walk_group ~replay:true seeded
         | Pstr_include { pincl_mod; _ } -> (
-            match (unwrap pincl_mod).pmod_desc with
+            match (unwrap_module_expr pincl_mod).pmod_desc with
             | Pmod_structure inner -> walk ~scope env inner
             (* [include M] of a structure this file walked as [M.v] re-exports each [v] here (Codex
                P2, round 7). *)
@@ -1505,47 +1282,6 @@ let process_lifetime_entries lines =
         match code_spans bullet with
         | file :: keys when String.is_suffix file ~suffix:".ml" -> Some (file, keys)
         | _ -> None)
-
-(** Every configuration key that initializes each field of a record called [settings]: the literal
-    [~arg_name] reads in the value of each [settings.field <- …] assignment, so that a field a
-    compatibility alias can also set ([large_models], from [big_models]) is answered for by both
-    keys. *)
-let settings_field_initializers content =
-  let found = ref [] in
-  let iterator =
-    object
-      inherit Ast_traverse.iter as super
-
-      method! expression expr =
-        (match expr.pexp_desc with
-        | Pexp_setfield ({ pexp_desc = Pexp_ident { txt; _ }; _ }, { txt = field; _ }, value)
-          when Option.value_map (flatten_module_path txt) ~default:false ~f:(fun path ->
-                   String.equal (List.last_exn path) "settings") -> (
-            let keys = ref [] in
-            let reads =
-              object
-                inherit Ast_traverse.iter as super
-
-                method! expression e =
-                  (match e.pexp_desc with
-                  | Pexp_apply (_, args) ->
-                      List.iter args ~f:(fun (lbl, arg) ->
-                          if is_our_label lbl then
-                            Option.iter (string_literal arg) ~f:(fun key -> keys := key :: !keys))
-                  | _ -> ());
-                  super#expression e
-              end
-            in
-            reads#expression value;
-            match List.last (flatten_longident field) with
-            | Some field -> found := (field, !keys) :: !found
-            | None -> ())
-        | _ -> ());
-        super#expression expr
-    end
-  in
-  iterator#structure (structure_of content);
-  List.rev !found
 
 (** Every value path [content] names, flattened: [C.Cc_backend.vector_bytes_setting] contributes
     [["C"; "Cc_backend"; "vector_bytes_setting"]]. *)
@@ -2072,13 +1808,10 @@ let interface_has_module_alias content =
 (** Whether an implementation ([.ml], used when no [.mli] restricts its surface) exposes any
     top-level module alias ([module M = Target]). *)
 let structure_has_module_alias content =
-  let rec unwrap module_expr =
-    match module_expr.pmod_desc with Pmod_constraint (inner, _) -> unwrap inner | _ -> module_expr
-  in
   List.exists (structure_of content) ~f:(fun item ->
       match item.pstr_desc with
       | Pstr_module { pmb_expr; _ } -> (
-          match (unwrap pmb_expr).pmod_desc with Pmod_ident _ -> true | _ -> false)
+          match (unwrap_module_expr pmb_expr).pmod_desc with Pmod_ident _ -> true | _ -> false)
       | _ -> false)
 
 type unknown_wrapper = { wrapper : string; path : string list }
@@ -2177,9 +1910,6 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
         match List.Assoc.find library_modules wrapper ~equal:String.equal with
         | None -> (false, Set.empty (module String))
         | Some on_disk ->
-            let rec unwrap m =
-              match m.pmod_desc with Pmod_constraint (inner, _) -> unwrap inner | _ -> m
-            in
             List.fold
               (structure_of (Stdio.In_channel.read_all on_disk))
               ~init:(false, Set.empty (module String))
@@ -2187,7 +1917,7 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
                 match item.pstr_desc with
                 | Pstr_include _ -> (true, subs)
                 | Pstr_module { pmb_name = { txt = Some name; _ }; pmb_expr; _ } -> (
-                    match (unwrap pmb_expr).pmod_desc with
+                    match (unwrap_module_expr pmb_expr).pmod_desc with
                     | Pmod_structure _ -> (has_inc, Set.add subs name)
                     | _ -> (has_inc, subs))
                 | _ -> (has_inc, subs)))
