@@ -15,7 +15,7 @@
 # header. Leg numbers are the harness's, not this file's: they stayed as they
 # were when it was one file, so a member's are not consecutive.
 #
-# Groups: #repeat (9-25, 38, 83, 85-85e, 84), #digest (35, 36, 36b, 36c, 36d, 87, 68, 69, 71, 72, 73, 80-80c, 92), #fresh (81), #hermetic (70).
+# Groups: #repeat (9-25, 38, 83, 85-85e, 84), #digest (35, 36, 36b, 36c, 36d, 36e, 87, 68, 69, 71, 72, 73, 80-80c, 92), #fresh (81), #hermetic (70).
 #
 # Legs:
 #   9. `repeat` forces and preserves three identical dune runs while holding the
@@ -63,6 +63,12 @@
 #      passing action's stderr stays in batch context; `--release`, `-p` and
 #      explicit `--always-show-command-line` stay accepted, and a mutant without
 #      the injection reproduces the boundary-free failure.
+#  36e. `failure_diagnostics()` captures column-0 Python `AssertionError` lines
+#      (`AssertionError: ...`, space-delimited `AssertionError ...`, and bare
+#      `AssertionError`) under their failed action in `fingerprint:` without
+#      tripping the short-display boundary detector, keeps a passing action's
+#      `AssertionError` in batch context, and ignores indented traceback lines
+#      and prefix-colliding identifiers (`AssertionErrorHelper:`).
 #  38. `repeat` stops after a refused first iteration and exits 2 under the
 #      same verdict, while a merely red iteration is still repeated in full.
 #  83. `repeat` has both bounds (gh-ocannl-1252): a test past the per-test cap
@@ -1003,6 +1009,78 @@ ML
   if [ -z "$qdetail" ]; then report 0 "$label"; else report 1 "$label" "$qdetail"; fi
 }
 harness_leg_run '36d: a real quiet run keeps a failing claim with its action beside passing stderr #digest' leg_36_quiet_boundaries_real
+
+leg_36_assertion_error() {
+  local label="the failure fingerprint captures AssertionError lines and keeps passing-action ones in batch context"
+  local abin=$TMP/assertion-bin aruns=$TMP/assertion-runs mode aout arc actual expected failed=0
+  mkdir -p "$abin" "$aruns"
+  cat >"$abin/dune" <<'DUNE'
+#!/usr/bin/env bash
+case $1 in
+  --version) echo 3.24.0; exit 0 ;;
+  promotion) exit 0 ;;
+  show) exit 2 ;;
+esac
+case ${ASSERTION_TEST_MODE:-} in
+  unittest)
+    printf 'File "fixture/assertion/dune", lines 10-14, characters 0-90:\n10 | (rule\n11 |  (alias runtest-test_orchestrate)\n12 |  (action (run python3 test_orchestrate.py)))\n' >&2
+    printf '(cd _fixture/default/assertion && python3 test_orchestrate.py)\n' >&2
+    printf '======================================================================\n' >&2
+    printf 'FAIL: test_parity_flag (test_orchestrate.ParityCheckTest.test_parity_flag)\n' >&2
+    printf -- '----------------------------------------------------------------------\n' >&2
+    printf 'Traceback (most recent call last):\n' >&2
+    printf '  File "/fixture/test_orchestrate.py", line 84, in test_parity_flag\n' >&2
+    printf '    self.assertEqual(flat["parity"], "FAIL")\n' >&2
+    printf "AssertionError: 'PASS' != 'FAIL'\n" >&2
+    printf '(cd _fixture/default/assertion && python3 test_pass.py)\n' >&2
+    printf 'AssertionError: caught inside passing negative control\n' >&2
+    exit 1 ;;
+  bare_and_controls)
+    printf 'File "fixture/assertion/dune", lines 20-23, characters 0-70:\n20 | (rule\n21 |  (alias runtest-bare_assert)\n22 |  (action (run python3 bare_assert.py)))\n' >&2
+    printf '(cd _fixture/default/assertion && python3 bare_assert.py)\n' >&2
+    printf 'Traceback (most recent call last):\n' >&2
+    printf '  File "/fixture/bare_assert.py", line 4, in <module>\n' >&2
+    printf "    raise AssertionError('source line in traceback')\n" >&2
+    printf 'AssertionErrorHelper: not a bare AssertionError\n' >&2
+    printf 'AssertionError mismatch\n' >&2
+    printf 'AssertionError\n' >&2
+    exit 1 ;;
+esac
+exit 0
+DUNE
+  chmod +x "$abin/dune"
+  for mode in unittest bare_and_controls; do
+    mkdir -p "$aruns/$mode"
+    aout=$(ASSERTION_TEST_MODE=$mode OCANNL_TOOL_TEST_RUNS=$aruns/$mode PATH=$abin:$PATH \
+      "$repeat_root/tools/test-run.sh" run build @cheap 2>&1)
+    arc=$?
+    case $mode in
+      unittest)
+        expected=$(printf '%s\n' \
+          'fingerprint:' \
+          '  File "fixture/assertion/dune", lines 10-14' \
+          '    FAIL: test_parity_flag (test_orchestrate.ParityCheckTest.test_parity_flag)' \
+          "    AssertionError: 'PASS' != 'FAIL'" \
+          'batch context (outside recognized failed actions):' \
+          '  AssertionError: caught inside passing negative control')
+        ;;
+      bare_and_controls)
+        expected=$(printf '%s\n' \
+          'fingerprint:' \
+          '  File "fixture/assertion/dune", lines 20-23' \
+          '    AssertionError mismatch' \
+          '    AssertionError')
+        ;;
+    esac
+    actual=$(sed -n '/^fingerprint:$/,$p' <<<"$aout")
+    if [ "$arc" != 1 ] || [ "$actual" != "$expected" ]; then
+      report 1 "$label ($mode)" "exit $arc; $aout"
+      failed=1
+    fi
+  done
+  [ "$failed" = 1 ] || report 0 "$label"
+}
+harness_leg_run '36e: AssertionError lines are captured in the failure fingerprint #digest' leg_36_assertion_error
 
 # Leg 87 (gh-ocannl-1281): a red run whose log carries, at a line's start, the
 # line a GPU backend's device-init deadline writes before its process dies by

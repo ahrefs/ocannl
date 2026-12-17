@@ -4257,6 +4257,13 @@ prepush_scan_alert() { # run dir; at most one notice per queried run
   esac
 }
 
+# Extract a failure fingerprint and unattributed batch context from a run log.
+# Closed allowlist of recognized diagnostic heads (after stripping ANSI SGR and
+# trailing CR, anchored at column 0): `Error:` / `Error (warning|alert ...):`,
+# `Fatal error:`, `Exception` (followed by space, `:`, or EOL), `FAIL:`,
+# `FAILED:`, and `AssertionError` (followed by space, `:`, or EOL). Indented
+# traceback source lines, prefix-colliding identifiers (e.g.
+# `AssertionErrorHelper:`), and other Python exception classes stay out.
 failure_diagnostics() {
   LC_ALL=C awk '
     BEGIN {
@@ -4306,9 +4313,13 @@ failure_diagnostics() {
         in_cmd_quote = 0
       }
       located = $0 ~ (location "(, characters [0-9]+-[0-9]+)?:$")
+      error = $0 ~ error_head
+      diagnostic = error || /^(Fatal error:|Exception([ :]|$)|FAIL(ED)?:|AssertionError([ :]|$))/
 
       # Dune pads the short display program to at least twelve columns.
-      short = match($0, /^ *[[:alnum:]_.+-]+ /) && RLENGTH >= 13 &&
+      # Recognized diagnostic heads (e.g. space-delimited `AssertionError ...`)
+      # take precedence so they are not dropped as short-display boundaries.
+      short = !diagnostic && match($0, /^ *[[:alnum:]_.+-]+ /) && RLENGTH >= 13 &&
               substr($0, RLENGTH + 1) ~ ("^" short_target "( \\[[^]]+\\])?(" short_status "|$)")
       verbose_fail = /^Command \[[0-9]+\] (exited with code -?[0-9]+|got signal [[:alnum:]]+):$/
       short_fail = short && $0 ~ short_status
@@ -4318,8 +4329,6 @@ failure_diagnostics() {
       chained = /^-> required by /
       boundary = short || command || chained ||
                  /^(Output\[[0-9]+\]:|Running\[[0-9]+\]:|exit: |=== |test-run: |(Entering|Leaving) directory )/
-      error = $0 ~ error_head
-      diagnostic = error || /^(Fatal error:|Exception([ :]|$)|FAIL(ED)?:)/
 
       # A locationless Dune error can wrap before its dependency chain.
       # Until that chain arrives, its opening line could be action output.

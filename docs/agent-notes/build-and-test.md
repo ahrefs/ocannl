@@ -32,7 +32,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   or source file, an emitted-text pin, or a reference to a library value or type -- test-only edits
   included, since the scans read test sources, goldens and dune files as text (gh-ocannl-1431). The
   focused aggregates `@metal-codegen`, `@lifecycle`, and `@routine-logging` select subsystem tests.
-  For a change to logged codegen, run `@routine-logging` on each affected backend (gh-ocannl-2177).
+  For a change to logged codegen, run `@routine-logging` on each affected backend (gh-ocannl-2177;
+  see [Codegen text inventory](#codegen-text-inventory) for the logged-only GPU gate scope).
   `env_var_deps` derives membership from literal Dune action settings, the configuration nearest
   each run (including literal copies), and the test's own OCaml modules (settings writes, computed
   flag prefixes, resolved `Ocannl.Train.CDSL.enable_all_debugs` calls with non-false `debug_logs`,
@@ -1823,9 +1824,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   cc-36, where `where_scope_generator` failed its wall-time claim beside a passing
   archive-refusal control's fatal error, gh-ocannl-2299). Legs 36b, 36c and 36d of
   `tools/test-test-run-digest.sh` pin the parser forms, option injection/suppression and real
-  quiet Dune runs. Because `failure_diagnostics()` indents every echoed diagnostic line (`FAIL:`,
-  `FAILED:`, `Fatal error:`, `Exception`, and `Error:`, four spaces under `fingerprint:` and two
-  spaces under `batch context`; Python `AssertionError` lines may appear in an untrimmed tail),
+  quiet Dune runs (and leg 36e pins `AssertionError` lines). Because `failure_diagnostics()`
+  indents every echoed diagnostic line (`FAIL:`, `FAILED:`, `Fatal error:`, `Exception`,
+  `AssertionError`, and `Error:`, four spaces under `fingerprint:` and two spaces under
+  `batch context`),
   wrapping `tools/test-run.sh` in `run-against-base.sh --mutants` needs
   `--red '^[[:space:]]*(FAIL(ED)?:|Fatal error:|Exception([ :]|$)|AssertionError)'` (or exporting
   `RUN_AGAINST_BASE_RED` to that pattern once): the default `^(FAIL|ERROR)[: ]` matches nothing
@@ -4176,6 +4178,15 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   apply to the named backend, kernel-execution routes, and routes calling that backend's
   compiler. An alias whose name starts with `slow-` belongs in a separate batch. The runner
   handles aliases Dune disables on the execution host.
+- **Logged-only codegen changes do not require the full GPU kernel-execution list** (staging#2835,
+  coordinator decision `logged-codegen-gpu-inventory-scope`). When a change alters emitted text
+  solely under `Utils.debug_log_from_routines ()` — leaving non-logged kernels byte-identical and
+  schedule selection unchanged (verify the emitter gate directly and confirm that no non-logged
+  codegen or schedule-selection path reads the changed data) — `@test/operations/routine-logging`
+  (held complete over every test enabling routine logging by `env_var_deps`, gh-ocannl-2177) plus
+  the affected backend extension goldens and subsystem tests, run on each affected backend, is the
+  complete GPU gate. The full `codegen_text_inventory.<backend>.targets` kernel-execution list and
+  slow widened batches are not required because their non-logged emitted text cannot differ.
 - **On minix-amd-linux, run the inventory's slow HIP batches one at a time** (gh-ocannl-2343).
   The `slow HIP batches on minix-amd-linux` section gives one backend-pinned command per widened
   oracle shard and the widened scope generator. Omit those aliases from
