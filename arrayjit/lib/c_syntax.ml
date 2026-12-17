@@ -3232,12 +3232,12 @@ type render_ctx = {
           case's [volatile_serial_accumulation] rule and by [pp_pipelined_rotation]. *)
   accum_scope_ids : int Hash_set.t;
   store_source : (Low_level.t -> string) Lazy.t;
-      (** gh-ocannl-2855: render-time fallback for a logged store whose [debug] is empty (stores
-          synthesized by a schedule or {!Low_level.serialize_workgroup_barriers} after
-          {!Low_level.optimize}, or a lowering compiled with logging switched on afterwards). Mints
-          display identifiers once over the batch's [B.procs] with trailing ["__"] reserved for
-          emitter temporaries so every segment shares one mapping; never forced when routine logging
-          is off or every store already carries a [debug] text. *)
+      (** gh-ocannl-2855: render-time [%cd] printer for every logged store whose [debug] is blank
+          (both pre-schedule stores left unannotated by {!Low_level.optimize} and stores synthesized
+          by a schedule or {!Low_level.serialize_workgroup_barriers}). Mints display identifiers
+          once over the batch's [B.procs] with trailing ["__"] reserved for emitter temporaries so
+          every segment and store shares one mapping; never forced when routine logging is off or
+          every store already carries an explicit [debug] text. *)
 }
 
 let wrap_conversion (pre, post) doc =
@@ -5743,9 +5743,8 @@ module C_syntax (Raw : C_syntax_config) = struct
     | None -> doc
     | Some cell -> string cell.store_cell ^^ parens doc
 
-  (* Resolve a logged store's source line: keep an existing non-blank [debug] text verbatim, and
-     fall back to the pure [%cd] printer minted over the rendered kernel when [debug] is empty
-     (gh-ocannl-2855). *)
+  (* Resolve a logged store's source line: keep an explicit non-blank [debug] text verbatim, and
+     render unannotated stores through the batch-wide pure [%cd] printer (gh-ocannl-2855). *)
   let resolve_store_source ctx ~debug stmt =
     if String.for_all debug ~f:Char.is_whitespace then Lazy.force ctx.store_source stmt else debug
 

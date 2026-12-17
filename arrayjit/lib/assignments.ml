@@ -1842,7 +1842,13 @@ let mint_idents ?no_dots c =
     | Accum_op { lhs; rhs; _ } ->
         List.iter ~f:visit (lhs :: List.map (buffers_of_accum_rhs rhs) ~f:tn)
     | Set_vec_unop { lhs; rhs; _ } -> List.iter ~f:visit [ lhs; tn rhs ]
-    | Fetch { array; _ } -> visit array);
+    | Fetch { array; fetch_op; _ } -> (
+        visit array;
+        match fetch_op with
+        | Slice { sliced; _ } -> visit sliced
+        | Constant _ | Constant_bits _ | Constant_fill _ | Range_over_offsets | Embed_symbol _
+        | Embed_self_id | Embed_dim _ ->
+            ()));
   Tn.Ident_minter.finish ~register:false minter
 
 let to_doc ?name ?static_indices () c =

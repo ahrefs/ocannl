@@ -2842,11 +2842,12 @@ let grad_label ~with_id diff =
   let label = raw_label_of diff.grad in
   if with_id then "#" ^ Int.to_string diff.grad.id ^ " " ^ label else label
 
-(* Explicit stages for [to_dag]: [plan_dag] decides elision, embedded flags, display layout (before
-   any context read can force a host initializer's dims), and accumulates the read list during the
-   post-order traversal (even when a parent is subsequently elided, preserving the base recording
-   pass's exact read set); [retrieve_all_for_print] reads all scheduled nodes in one
-   [Context.to_host_all] batch (gh-ocannl-1737); and [render_dag] renders the plan once. *)
+(* Explicit stages for [to_dag]: [plan_dag] decides elision before descending into children (so a
+   shared leaf first met under an elided branch is not marked visited and lost under its surviving
+   occurrence), records embedded flags and display layout (before any context read can force a host
+   initializer's dims), and accumulates the read list for shown nodes; [retrieve_all_for_print]
+   reads all scheduled nodes in one [Context.to_host_all] batch (gh-ocannl-1737); and [render_dag]
+   renders the plan once. *)
 type dag_plan =
   | Elide of { tensor : t }
   | Show of {
@@ -2867,10 +2868,6 @@ let plan_dag ~with_value ~with_grad root_t =
   let visited = Hash_set.create (module Int) in
   let read_nodes = ref [] in
   let rec plan { subtensor = t; embedded } =
-    let children = List.map ~f:plan t.children in
-    (* Validate display indices and bases during planning, before any batched read. *)
-    let indices = Shape.default_display_indices t.shape in
-    let labels = display_bases t.shape in
     let should_elide =
       (* If this tensor appears embedded anywhere, use embedded logic for consistency *)
       if Hash_set.mem tensors_with_embedded_occurrence t.value.id then not embedded
@@ -2883,10 +2880,14 @@ let plan_dag ~with_value ~with_grad root_t =
         false)
     in
     if should_elide then Elide { tensor = t }
-    else (
+    else
+      (* Validate display indices and bases during planning, before any batched read. *)
+      let indices = Shape.default_display_indices t.shape in
+      let labels = display_bases t.shape in
+      let children = List.map ~f:plan t.children in
       if with_value then read_nodes := t.value :: !read_nodes;
       if with_grad then Option.iter t.diff ~f:(fun diff -> read_nodes := diff.grad :: !read_nodes);
-      Show { tensor = t; embedded; indices; labels; children })
+      Show { tensor = t; embedded; indices; labels; children }
   in
   let plan = plan { subtensor = root_t; embedded = true } in
   (plan, !read_nodes)

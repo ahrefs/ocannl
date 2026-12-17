@@ -1,6 +1,8 @@
 Assignments.to_doc still disambiguates colliding labels: true
 Assignments.to_doc registers no code_name: true
 Assignments.to_doc leaves debug_name at label_name: true
+Assignments.to_doc disambiguates a Slice parent sharing a label with another node: true
+Assignments.to_doc over Slice registers no code_name: true
 Assignments.lower cd_source renders under cd_ident_style=name_only: true
 Assignments.lower cd_source registers no code_name (checked inside callback): true
 Assignments.lower cd_source leaves debug_name at label_name (checked inside callback): true

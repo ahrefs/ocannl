@@ -15916,8 +15916,8 @@
  (deps
   (alias runtest-routine_log_rng_init)))
 
-; gh-ocannl-2660: a routine log's source line above each store names the store with .ll dumps off,
-; the text optimize's annotation stage writes and the printers no longer do.
+; gh-ocannl-2660, gh-ocannl-2855: a routine log's source line above each store names the store
+; with .ll dumps off, rendered at codegen time through Low_level.store_source_printer.
 
 (executable
  (name routine_log_source_lines)

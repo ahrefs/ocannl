@@ -1,14 +1,15 @@
-(* gh-ocannl-2660, gh-ocannl-2855: a routine log's source line above each store names the store
+(* gh-ocannl-2660, gh-ocannl-2855, B16: a routine log's source line above each store names the store
    whether or not [.ll] dumps are requested, including stores built after [optimize] (such as
    [Schedule.Expand_zero]) and lowerings lowered without dumps or logging then compiled with logging
    switched on.
 
-   The log prints a store's [debug] text as its [# ...] source line. [optimize] annotates stores
-   present during optimization under the predicate the renderer logs under, and [C_syntax] falls
-   back at render time to [Low_level.store_source_printer] (minted once over the rendered kernel)
-   for any store whose [debug] is empty, keeping non-empty [debug] verbatim and keeping the printers
-   pure. The rule runs this with routine logging to freshly cleaned stream files on and [.ll] dumps
-   off. The claims hold the same on every backend; the backend that ran is printed on stderr. *)
+   [optimize] leaves stores' [debug] fields untouched, and [C_syntax] renders every blank-[debug]
+   store at codegen time through one batch-wide [Low_level.store_source_printer] (minted once over
+   [B.procs] with trailing ["__"] reserved), while keeping explicit non-blank [debug] verbatim and
+   keeping all printers pure. Thus pre-schedule and post-schedule stores across segments always name
+   a node alike. The rule runs this with routine logging to freshly cleaned stream files on and
+   [.ll] dumps off. The claims hold the same on every backend; the backend that ran is printed on
+   stderr. *)
 
 open Base
 open Verdict.Claims
@@ -182,6 +183,8 @@ let () =
   let o =
     Ll_test.optimize ~materialized:[ a; x ] ~name (Ll_test.loop_n i n (Ll_test.set_at x at value))
   in
+  p_all "optimizing under routine logging leaves stores' debug text empty" (stores o.LL.llc)
+    ~f:(fun s -> Option.equal String.equal (debug_of s) (Some ""));
   let av = [| 3.; -1.; 4.; 1. |] in
   let ctx, values =
     let ctx, _routine = Ll_test.run_routine ~name o ~seed:[ (a, av); (x, Ll_test.blank n) ] in
@@ -204,41 +207,50 @@ let () =
     (List.length statements = 1 && List.length sources = n);
   p_all "every store's source line is the statement the optimized code's dump prints" sources
     ~f:(fun source -> List.mem statements source ~equal:String.equal);
+  let run_expand_zero ?ident_style ~in_label ~out_label ~name () =
+    let ez_in = mk in_label and ez_out = mk out_label in
+    List.iter [ ez_in; ez_out ] ~f:Ll_test.materialize;
+    let ez_i = Ll_test.sym () in
+    let ez_at = Ll_test.iter ez_i in
+    let ez_o =
+      Ll_test.optimize ~materialized:[ ez_in; ez_out ] ~name
+        (Ll_test.seq (LL.Zero_out ez_out)
+           (Ll_test.loop_n ez_i n
+              (Ll_test.set_at ez_out ez_at
+                 (Ll_test.add (Ll_test.get ez_out [| ez_at |]) (Ll_test.get ez_in [| ez_at |])))))
+    in
+    let expand_op, _ = Ir.Schedule.expand_zero ~tn:ez_out in
+    let scheduled_ref = ref None in
+    let ez_transform opt =
+      let scheduled = Ir.Schedule.apply [ expand_op ] opt in
+      scheduled_ref := Some scheduled;
+      [ scheduled ]
+    in
+    let values, lines =
+      new_stream_lines ~backend_prefix (fun () ->
+          let root = Context.auto () in
+          let compile () =
+            Context.compile_lowered ~lowered_transform:ez_transform root
+              (Context.lowering_as_written ~name ez_o)
+          in
+          let code =
+            match ident_style with
+            | None -> compile ()
+            | Some style -> Utils.with_stated_config [ ("ll_ident_style", style) ] compile
+          in
+          let ez_ctx =
+            Ll_test.run_linked (Context.link code)
+              ~seed:[ (ez_in, av); (ez_out, Array.create ~len:n 99.) ]
+          in
+          Context.get_values ez_ctx ez_out)
+    in
+    (values, store_sources_of lines, Option.value_exn !scheduled_ref)
+  in
   (* gh-ocannl-2855 path 1: a schedule holding [Expand_zero] synthesizes a [Set] with [debug = ""]
-     after [optimize]. Its render-time fallback must name it without mutating the scheduled IR. *)
-  let ez_in = mk "rlsl_ez_in" and ez_out = mk "rlsl_ez_out" in
-  List.iter [ ez_in; ez_out ] ~f:Ll_test.materialize;
-  let ez_i = Ll_test.sym () in
-  let ez_at = Ll_test.iter ez_i in
-  let ez_o =
-    Ll_test.optimize ~materialized:[ ez_in; ez_out ] ~name:"rlsl_expand_zero"
-      (Ll_test.seq (LL.Zero_out ez_out)
-         (Ll_test.loop_n ez_i n
-            (Ll_test.set_at ez_out ez_at
-               (Ll_test.add (Ll_test.get ez_out [| ez_at |]) (Ll_test.get ez_in [| ez_at |])))))
+     after [optimize]. Its render-time printer must name it without mutating the scheduled IR. *)
+  let ez_values, ez_sources, ez_scheduled =
+    run_expand_zero ~in_label:"rlsl_ez_in" ~out_label:"rlsl_ez_out" ~name:"rlsl_expand_zero" ()
   in
-  let expand_op, _ = Ir.Schedule.expand_zero ~tn:ez_out in
-  let scheduled_ref = ref None in
-  let ez_transform opt =
-    let scheduled = Ir.Schedule.apply [ expand_op ] opt in
-    scheduled_ref := Some scheduled;
-    [ scheduled ]
-  in
-  let ez_values, ez_lines =
-    new_stream_lines ~backend_prefix (fun () ->
-        let ez_root = Context.auto () in
-        let ez_code =
-          Context.compile_lowered ~lowered_transform:ez_transform ez_root
-            (Context.lowering_as_written ~name:"rlsl_expand_zero" ez_o)
-        in
-        let ez_ctx =
-          Ll_test.run_linked (Context.link ez_code)
-            ~seed:[ (ez_in, av); (ez_out, Array.create ~len:n 99.) ]
-        in
-        Context.get_values ez_ctx ez_out)
-  in
-  let ez_scheduled = Option.value_exn !scheduled_ref in
-  let ez_sources = store_sources_of ez_lines in
   let ez_empty_stores =
     List.filter (stores ez_scheduled.LL.llc) ~f:(fun s ->
         Option.equal String.equal (debug_of s) (Some ""))
@@ -406,52 +418,62 @@ let () =
     | Some id1, Some s2 ->
         (not (String.equal id1 "rlsl_rtwin")) && String.is_substring s2 ~substring:(id1 ^ "[")
     | _ -> false);
-  (* Multi-segment batch consistency: identifiers for fallback store sources are minted once over
-     the whole batch [B.procs], not per kernel segment. *)
-  let seg_src = mk "rlsl_seg_src"
-  and seg_dup_a = mk "rlsl_seg_dup"
-  and seg_dup_b = mk "rlsl_seg_dup" in
-  List.iter [ seg_src; seg_dup_a; seg_dup_b ] ~f:Ll_test.materialize;
-  let s0 = Ll_test.sym () and s1 = Ll_test.sym () in
-  let seg_both =
-    with_routine_logging false (fun () ->
-        Ll_test.optimize ~materialized:[ seg_src; seg_dup_a; seg_dup_b ] ~name:"rlsl_seg_both"
-          (Ll_test.loop_n s0 n
-             (Ll_test.seq
-                (Ll_test.set seg_dup_a
-                   [| Ll_test.iter s0 |]
-                   (Ll_test.add (Ll_test.get seg_src [| Ll_test.iter s0 |]) (Ll_test.c 5.)))
-                (Ll_test.set seg_dup_b
-                   [| Ll_test.iter s0 |]
-                   (Ll_test.add (Ll_test.get seg_src [| Ll_test.iter s0 |]) (Ll_test.c 6.))))))
+  (* Multi-segment batch consistency: identifiers for store sources are minted once over the whole
+     batch [B.procs], not per kernel segment, whether [optimize] ran with routine logging off or
+     on. *)
+  let seg_src = mk "rlsl_seg_src" in
+  Ll_test.materialize seg_src;
+  let run_shared_twin_segments ~dup_label ~seg0_name ~seg1_name ~routine_name ~k_a ~k_b0 ~k_b1
+      ~log_during_optimize =
+    let dup_a = mk dup_label and dup_b = mk dup_label in
+    List.iter [ dup_a; dup_b ] ~f:Ll_test.materialize;
+    let s0 = Ll_test.sym () and s1 = Ll_test.sym () in
+    let opt f = if log_during_optimize then f () else with_routine_logging false f in
+    let seg_both =
+      opt (fun () ->
+          Ll_test.optimize ~materialized:[ seg_src; dup_a; dup_b ] ~name:seg0_name
+            (Ll_test.loop_n s0 n
+               (Ll_test.seq
+                  (Ll_test.set dup_a
+                     [| Ll_test.iter s0 |]
+                     (Ll_test.add (Ll_test.get seg_src [| Ll_test.iter s0 |]) (Ll_test.c k_a)))
+                  (Ll_test.set dup_b
+                     [| Ll_test.iter s0 |]
+                     (Ll_test.add (Ll_test.get seg_src [| Ll_test.iter s0 |]) (Ll_test.c k_b0))))))
+    in
+    let seg_only_b =
+      opt (fun () ->
+          Ll_test.optimize ~materialized:[ seg_src; dup_b ] ~name:seg1_name
+            (Ll_test.loop_n s1 n
+               (Ll_test.set dup_b
+                  [| Ll_test.iter s1 |]
+                  (Ll_test.add (Ll_test.get seg_src [| Ll_test.iter s1 |]) (Ll_test.c k_b1)))))
+    in
+    let (a_vals, b_vals), lines =
+      new_stream_lines ~backend_prefix (fun () ->
+          let root = Context.auto () in
+          let code =
+            Utils.with_stated_config
+              [ ("ll_ident_style", "heuristic") ]
+              (fun () ->
+                Context.compile_lowered
+                  ~lowered_transform:(fun _ -> [ seg_both; seg_only_b ])
+                  root
+                  (Context.lowering_as_written ~name:routine_name seg_both))
+          in
+          let seg_ctx =
+            Ll_test.run_linked (Context.link code)
+              ~seed:[ (seg_src, av); (dup_a, Ll_test.blank n); (dup_b, Ll_test.blank n) ]
+          in
+          (Context.get_values seg_ctx dup_a, Context.get_values seg_ctx dup_b))
+    in
+    (a_vals, b_vals, store_sources_of lines)
   in
-  let seg_only_b =
-    with_routine_logging false (fun () ->
-        Ll_test.optimize ~materialized:[ seg_src; seg_dup_b ] ~name:"rlsl_seg_only_b"
-          (Ll_test.loop_n s1 n
-             (Ll_test.set seg_dup_b
-                [| Ll_test.iter s1 |]
-                (Ll_test.add (Ll_test.get seg_src [| Ll_test.iter s1 |]) (Ll_test.c 7.)))))
+  let seg_a_vals, seg_b_vals, seg_sources =
+    run_shared_twin_segments ~dup_label:"rlsl_seg_dup" ~seg0_name:"rlsl_seg_both"
+      ~seg1_name:"rlsl_seg_only_b" ~routine_name:"rlsl_seg_shared" ~k_a:5. ~k_b0:6. ~k_b1:7.
+      ~log_during_optimize:false
   in
-  let (seg_a_vals, seg_b_vals), seg_lines =
-    new_stream_lines ~backend_prefix (fun () ->
-        let root = Context.auto () in
-        let code =
-          Utils.with_stated_config
-            [ ("ll_ident_style", "heuristic") ]
-            (fun () ->
-              Context.compile_lowered
-                ~lowered_transform:(fun _ -> [ seg_both; seg_only_b ])
-                root
-                (Context.lowering_as_written ~name:"rlsl_seg_shared" seg_both))
-        in
-        let seg_ctx =
-          Ll_test.run_linked (Context.link code)
-            ~seed:[ (seg_src, av); (seg_dup_a, Ll_test.blank n); (seg_dup_b, Ll_test.blank n) ]
-        in
-        (Context.get_values seg_ctx seg_dup_a, Context.get_values seg_ctx seg_dup_b))
-  in
-  let seg_sources = store_sources_of seg_lines in
   p_all2 "the two-segment shared-twin routine computes segment 0's twin" seg_a_vals
     (Array.map av ~f:(fun v -> v +. 5.))
     ~f:Float.equal;
@@ -637,4 +659,117 @@ let () =
             && String.equal id0 id1
             && (not (String.equal id_prom id0))
             && String.is_substring s0_line ~substring:(id_prom ^ "[")
-        | _ -> false))
+        | _ -> false));
+  (* B16: consistency when [optimize] itself runs WITH routine logging enabled (not wrapped in
+     [with_routine_logging false]): pre-schedule stores and post-schedule stores (e.g.
+     [Expand_zero]) on a ["__"]-suffixed node, and twin nodes across multi-segment batches, all
+     receive names from [C_syntax]'s single batch-wide [store_source_printer]. *)
+  let suf_values, suf_sources, _suf_scheduled =
+    run_expand_zero ~ident_style:"heuristic" ~in_label:"rlsl_suf_in" ~out_label:"rlsl_suf_out__"
+      ~name:"rlsl_suf_ez" ()
+  in
+  let suf_zero_src =
+    List.find suf_sources ~f:(fun s -> String.is_substring s ~substring:":= 0.0;")
+  in
+  let suf_accum_src =
+    List.find suf_sources ~f:(fun s -> String.is_substring s ~substring:"rlsl_suf_in")
+  in
+  p_all2 "logged-optimize Expand_zero on __-suffixed node computes its values" suf_values av
+    ~f:Float.equal;
+  p "logged-optimize pre-schedule and Expand_zero stores name a __-suffixed node alike"
+    (match
+       ( Option.bind suf_zero_src ~f:lhs_ident_of_source,
+         Option.bind suf_accum_src ~f:lhs_ident_of_source )
+     with
+    | Some id_zero, Some id_accum ->
+        (not (String.equal id_zero "rlsl_suf_out__")) && String.equal id_zero id_accum
+    | _ -> false);
+  let lseg_a_vals, lseg_b_vals, lseg_sources =
+    run_shared_twin_segments ~dup_label:"rlsl_logged_dup" ~seg0_name:"rlsl_lseg_both"
+      ~seg1_name:"rlsl_lseg_only_b" ~routine_name:"rlsl_lseg_shared" ~k_a:21. ~k_b0:22. ~k_b1:23.
+      ~log_during_optimize:true
+  in
+  let lseg0_b_src =
+    List.find lseg_sources ~f:(fun s -> String.is_substring s ~substring:"+ 22.0")
+  in
+  let lseg1_b_src =
+    List.find lseg_sources ~f:(fun s -> String.is_substring s ~substring:"+ 23.0")
+  in
+  p_all2 "logged-optimize two-segment batch computes segment 0's twin" lseg_a_vals
+    (Array.map av ~f:(fun v -> v +. 21.))
+    ~f:Float.equal;
+  p_all2 "logged-optimize two-segment batch computes segment 1's twin" lseg_b_vals
+    (Array.map av ~f:(fun v -> v +. 23.))
+    ~f:Float.equal;
+  p
+    "logged-optimize multi-segment batch keeps one disambiguated name for a shared twin across \
+     segments"
+    (match
+       ( Option.bind lseg0_b_src ~f:lhs_ident_of_source,
+         Option.bind lseg1_b_src ~f:lhs_ident_of_source )
+     with
+    | Some id0, Some id1 -> (not (String.equal id0 "rlsl_logged_dup")) && String.equal id0 id1
+    | _ -> false);
+  (* Analysis-cache separation for store [debug] annotations: consecutive [optimize] calls over
+     identical materialized stores on the same nodes must not reuse an earlier call's [debug] text
+     when the annotation changes (annotated -> blank, blank -> annotated, annotated ->
+     different). *)
+  let run_cached_debug_pair ~tag ~debug1 ~debug2 =
+    let ca_in = mk ("rlsl_ca_in_" ^ tag) and ca_out = mk ("rlsl_ca_out_" ^ tag) in
+    List.iter [ ca_in; ca_out ] ~f:Ll_test.materialize;
+    let mk_prog debug =
+      let k = Ll_test.sym () in
+      let at = Ll_test.iter k in
+      Ll_test.loop_n k n
+        (Ll_test.set ~debug ca_out [| at |]
+           (Ll_test.add (Ll_test.get ca_in [| at |]) (Ll_test.c 3.)))
+    in
+    ignore
+      (Ll_test.optimize ~materialized:[ ca_in; ca_out ] ~name:("rlsl_ca1_" ^ tag) (mk_prog debug1)
+        : LL.optimized);
+    let opt2 =
+      Ll_test.optimize ~materialized:[ ca_in; ca_out ] ~name:("rlsl_ca2_" ^ tag) (mk_prog debug2)
+    in
+    let vals, lines =
+      new_stream_lines ~backend_prefix (fun () ->
+          let root = Context.auto () in
+          let code =
+            Context.compile_lowered root
+              (Context.lowering_as_written ~name:("rlsl_ca2_" ^ tag) opt2)
+          in
+          let ca_ctx =
+            Ll_test.run_linked (Context.link code) ~seed:[ (ca_in, av); (ca_out, Ll_test.blank n) ]
+          in
+          Context.get_values ca_ctx ca_out)
+    in
+    (ca_out, vals, store_sources_of lines)
+  in
+  let ca_out_ab, ca_vals_ab, ca_src_ab =
+    run_cached_debug_pair ~tag:"ab" ~debug1:"rlsl_ca_first" ~debug2:""
+  in
+  p_all2 "consecutive optimize (annotated -> blank) computes its values" ca_vals_ab
+    (Array.map av ~f:(fun v -> v +. 3.))
+    ~f:Float.equal;
+  p_all ~min:n
+    "consecutive optimize (annotated -> blank) renders via batch printer, not stale debug" ca_src_ab
+    ~f:(fun s ->
+      (not (String.equal s "rlsl_ca_first"))
+      && String.is_substring s ~substring:"rlsl_ca_out_ab"
+      && String.is_substring s ~substring:"+ 3.0");
+  ignore (ca_out_ab : Tn.t);
+  let _ca_out_ba, ca_vals_ba, ca_src_ba =
+    run_cached_debug_pair ~tag:"ba" ~debug1:"" ~debug2:"rlsl_ca_second"
+  in
+  p_all2 "consecutive optimize (blank -> annotated) computes its values" ca_vals_ba
+    (Array.map av ~f:(fun v -> v +. 3.))
+    ~f:Float.equal;
+  p_all ~min:n "consecutive optimize (blank -> annotated) preserves the explicit annotation"
+    ca_src_ba ~f:(String.equal "rlsl_ca_second");
+  let _ca_out_aa, ca_vals_aa, ca_src_aa =
+    run_cached_debug_pair ~tag:"aa" ~debug1:"rlsl_ca_first" ~debug2:"rlsl_ca_second"
+  in
+  p_all2 "consecutive optimize (annotated -> different) computes its values" ca_vals_aa
+    (Array.map av ~f:(fun v -> v +. 3.))
+    ~f:Float.equal;
+  p_all ~min:n "consecutive optimize (annotated -> different) logs the current annotation" ca_src_aa
+    ~f:(String.equal "rlsl_ca_second")
