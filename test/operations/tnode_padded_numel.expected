@@ -1,0 +1,53 @@
+=== wrapping products ===
+precondition: plain fold of Winograd dims wraps to -128 (<= int32_max): true
+Winograd wrapping dims (large_models=false): refused with User_error: true
+Winograd wrapping dims (large_models=true): refused with User_error: true
+precondition: plain fold of [2^21; 2^21; 2^21] wraps to 0: true
+product wrapping to 0 (large_models=false): refused with User_error: true
+product wrapping to 0 (large_models=true): refused with User_error: true
+precondition: plain fold wraps to small positive +2097152 (<= int32_max): true
+product wrapping to small positive (large_models=false): refused with User_error: true
+product wrapping to small positive (large_models=true): refused with User_error: true
+precondition: plain fold of [2^31; 2^31] wraps to min_int: true
+2^62 product wrapping to min_int (large_models=false): refused with User_error: true
+2^62 product wrapping to min_int (large_models=true): refused with User_error: true
+
+=== padding-induced overflows ===
+padding d + left overflows int (large_models=false): refused with User_error: true
+padding d + left overflows int (large_models=true): refused with User_error: true
+padding left + right overflows int (large_models=false): refused with User_error: true
+padding left + right overflows int (large_models=true): refused with User_error: true
+padding axis sum overflow not hidden by peer 0 axis (large_models=true): refused with User_error: true
+control: unpadded [2^31; 2^31 - 1] (large_models=true): accepted with expected num_elems: true
+padding pushes product across max_int (large_models=false): refused with User_error: true
+padding pushes product across max_int (large_models=true): refused with User_error: true
+control: unpadded [int32_max - 1] (large_models=false): accepted with expected num_elems: true
+padding pushes element count past int32_max (large_models=false): refused with User_error: true
+padding pushing past int32_max allowed (large_models=true): accepted with expected num_elems: true
+
+=== int32 boundary and scalar controls ===
+rank-0 scalar (large_models=false): accepted with expected num_elems: true
+exact int32_max (large_models=false): accepted with expected num_elems: true
+int32_max + 1 (large_models=false): refused with User_error: true
+65536 x 65536 (large_models=false): refused with User_error: true
+65536 x 65536 (large_models=true): accepted with expected num_elems: true
+
+=== zero-extent axes ===
+single zero dim (large_models=false): accepted with expected num_elems: true
+trailing zero with in-range peers (large_models=false): accepted with expected num_elems: true
+leading zero with in-range peers (large_models=false): accepted with expected num_elems: true
+leading zero with peer > int32_max (large_models=false): refused with User_error: true
+trailing zero with peer > int32_max (large_models=false): refused with User_error: true
+trailing zero with max_int peer (large_models=true): accepted with expected num_elems: true
+leading zero with max_int peer (large_models=true): accepted with expected num_elems: true
+
+=== negative extents and padding ===
+negative dim [-1] (large_models=false): refused with User_error: true
+negative dims [-2; -2] with positive product (large_models=true): refused with User_error: true
+negative dim with zero peer [-1; 0] (large_models=true): refused with User_error: true
+negative left padding (large_models=false): refused with User_error: true
+negative right padding (large_models=true): refused with User_error: true
+
+=== create_with_reshape dims guard ===
+create_with_reshape refuses wrapping dims (large_models=false): true
+create_with_reshape refuses wrapping dims (large_models=true): true

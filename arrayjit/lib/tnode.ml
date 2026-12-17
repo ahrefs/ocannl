@@ -342,10 +342,26 @@ let run_session_gate () = !session_gate ()
 let set_validity_check check = validity_check := check
 let get_validity_check () = !validity_check
 let check_valid tn = Option.iter !validity_check ~f:(fun check -> check tn)
+let int32_max = 2147483647
+
+(* Exact element count of [dims] in [[0, hi]] (default: [[0, Int.max_value]]). Every individual
+   dimension must lie in [[0, hi]] even when another dimension is 0, so a 0-extent axis never hides
+   a negative or out-of-range peer axis; once every axis is in range, any 0 axis makes the product 0
+   regardless of axis order. *)
+let checked_numel ?(hi = Int.max_value) (dims : int array) : int option =
+  if Array.exists dims ~f:(fun d -> Option.is_none (Indexing.Checked.Int.in_range ~lo:0 ~hi d)) then
+    None
+  else if Array.exists dims ~f:(fun d -> d = 0) then Some 0
+  else Indexing.Checked.Int.product ~lo:0 ~hi (Array.to_list dims)
 
 let num_elems tn =
   let dims = Lazy.force tn.dims in
-  Array.fold dims ~init:1 ~f:( * )
+  match checked_numel dims with
+  | Some n -> n
+  | None ->
+      invalid_arg
+        (Printf.sprintf "Tnode.num_elems: element count for dims %s overflows int or is negative"
+           (Indexing.dims_to_string dims))
 
 let size_in_bytes_peek tn = num_elems tn * Ops.prec_in_bytes (Lazy.force tn.storage_prec)
 
@@ -1081,17 +1097,51 @@ let clear_registry () = Registry.clear registry
    is bounded by some node's extent by projection construction (axis indices by their dims, conv
    affine forms by the padded input dim, flat offsets by numel), so validating the padded element
    count once per node -- here, where dims are forced -- makes every consumer inherit the guarantee.
-   Violation is a hard error naming the node: auto-setting the global flag would be inconsistent
-   across already-compiled routines. *)
+   Even under [large_models = true], padded dimensions and their product must remain non-negative
+   and representable in OCaml [int] so [num_elems] and downstream index arithmetic cannot silently
+   wrap. Violation is a hard error naming the node: auto-setting the global flag would be
+   inconsistent across already-compiled routines. *)
 let validate_padded_numel_contract ~id ~label (dims : int array) =
-  if not Utils.settings.large_models then
-    let n = Array.fold dims ~init:1 ~f:( * ) in
-    if n > 2147483647 then
-      raise
-      @@ Utils.User_error
-           [%string
-             "Tensor node %{get_debug_name ~id ~label ()}: padded element count %{n#Int} exceeds \
-              the int32 index range; set large_models=true to use 64-bit indices"]
+  let name () = get_debug_name ~id ~label () in
+  if Array.exists dims ~f:(fun d -> d < 0) then
+    raise
+    @@ Utils.User_error
+         [%string
+           "Tensor node %{name ()}: padded dimensions %{Indexing.dims_to_string dims} contain a \
+            negative extent"]
+  else if Utils.settings.large_models then
+    match checked_numel dims with
+    | Some _ -> ()
+    | None ->
+        raise
+        @@ Utils.User_error
+             [%string
+               "Tensor node %{name ()}: padded element count for dims %{Indexing.dims_to_string \
+                dims} overflows int"]
+  else
+    match checked_numel ~hi:int32_max dims with
+    | Some _ -> ()
+    | None -> (
+        match checked_numel dims with
+        | Some n when n > int32_max ->
+            raise
+            @@ Utils.User_error
+                 [%string
+                   "Tensor node %{name ()}: padded element count %{n#Int} exceeds the int32 index \
+                    range; set large_models=true to use 64-bit indices"]
+        | Some _ ->
+            (* Element count is 0 (a 0-extent axis) while another axis exceeds [int32_max]. *)
+            raise
+            @@ Utils.User_error
+                 [%string
+                   "Tensor node %{name ()}: padded dimensions %{Indexing.dims_to_string dims} \
+                    exceed the int32 index range; set large_models=true to use 64-bit indices"]
+        | None ->
+            raise
+            @@ Utils.User_error
+                 [%string
+                   "Tensor node %{name ()}: padded element count for dims \
+                    %{Indexing.dims_to_string dims} overflows int (exceeds the int32 index range)"])
 
 (* The one construction of a node record: every mutable field starts at its fresh-node value. [uid]
    is a parameter rather than minted here: each public creator calls [fresh_uid ()] itself, which is
@@ -1137,7 +1187,22 @@ let padded_dims ~id ~label ~unpadded_dims ~padding =
        match Lazy.force padding with
        | None -> unpadded
        | Some (padding_arr, _) ->
-           Array.map2_exn unpadded padding_arr ~f:(fun d Ops.{ left; right } -> d + left + right)
+           Array.map2_exn unpadded padding_arr ~f:(fun d Ops.{ left; right } ->
+               if d < 0 || left < 0 || right < 0 then
+                 raise
+                 @@ Utils.User_error
+                      [%string
+                        "Tensor node %{get_debug_name ~id ~label ()}: padded dimension %{d#Int} + \
+                         %{left#Int} + %{right#Int} has a negative extent or padding"]
+               else
+                 match Indexing.Checked.Int.sum ~lo:0 [ d; left; right ] with
+                 | Some padded_d -> padded_d
+                 | None ->
+                     raise
+                     @@ Utils.User_error
+                          [%string
+                            "Tensor node %{get_debug_name ~id ~label ()}: padded dimension \
+                             %{d#Int} + %{left#Int} + %{right#Int} overflows int"])
      in
      validate_padded_numel_contract ~id ~label padded;
      padded)
