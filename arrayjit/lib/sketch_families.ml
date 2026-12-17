@@ -3715,13 +3715,13 @@ let decided_choice (children : (Family_decision.t * family_child) list) : family
    nothing here: the compile reports it. *)
 let cpu_grid_rendering_disabled =
   lazy
-    (match Context.Cc_backend.explicit_parallel_grid () with
+    (match Ir.C_syntax.explicit_parallel_grid () with
     | Some `None ->
         Some
           "cc_parallel_grid=none: Grid loops render serially, the shape would time under a Grid \
            label"
     | Some (`Dispatch | `Openmp) | None | (exception Invalid_argument _) -> (
-        match Context.Cc_backend.explicit_parallel_chunks () with
+        match Ir.C_syntax.explicit_parallel_chunks () with
         | Some 1 ->
             Some
               "cc_parallel_chunks=1: a single chunk renders serially, the shape would time under a \

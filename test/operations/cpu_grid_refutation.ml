@@ -1,6 +1,6 @@
 (* The CPU matmul family refutes every Grid shape exactly when the configuration renders Grid loops
    serially ([Sketch_families.cpu_grid_rendering_disabled]), reading the setting through the
-   renderer's own parse ([Cc_backend.explicit_parallel_grid]): [cc_parallel_grid=false], which the
+   renderer's own parse ([C_syntax.explicit_parallel_grid]): [cc_parallel_grid=false], which the
    renderer takes as [none], refutes them, and an explicit pool mode with several chunks leaves them
    in the tree. The family has two kinds of Grid shape, each guarded on its own: the whole-triple
    form's row blocks ([Row_block n], [n > 0]) and the packed form's Grid packing shapes. Each kind

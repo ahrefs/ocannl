@@ -140,6 +140,31 @@ let grid_min_updates () = Int.max 0 (Utils.registered_int ~arg_name:"cc_grid_min
 let grid_update_count ?(cap = default_grid_min_updates) (llc : Low_level.t) =
   Cost_model.fork_join_updates ~cap llc
 
+(* Explicit configuration parses for the CPU thread-pool Grid switches ([cc_parallel_grid],
+   [cc_parallel_chunks]): owned here below [context] so [Cc_backend] and [Sketch_families] share one
+   parse without [autotune] reaching [Context] (ahrefs/ocannl#852). *)
+let parallel_grid_of_string = function
+  | "dispatch" -> Some `Dispatch
+  | "openmp" -> Some `Openmp
+  | "none" | "false" -> Some `None
+  | _ -> None
+
+let explicit_parallel_grid () =
+  let setting =
+    String.lowercase (Utils.get_global_arg ~default:"auto" ~arg_name:"cc_parallel_grid")
+  in
+  if String.equal setting "auto" then None
+  else
+    match parallel_grid_of_string setting with
+    | Some mode -> Some mode
+    | None ->
+        invalid_arg ("cc_parallel_grid: expected auto | dispatch | openmp | none, got " ^ setting)
+
+let explicit_parallel_chunks () =
+  match Int.of_string @@ Utils.get_global_arg ~default:"0" ~arg_name:"cc_parallel_chunks" with
+  | n when n > 0 -> Some n
+  | _ -> None
+
 (* gh-ocannl-2213: the test seam handing a test the scope emission oracle its routine compiled with,
    so the test walks [Access_fold]'s [Emitted] mode with the backend's own facts. Off unless a test
    turns it on: each entry holds its procedure family's analyses. *)
