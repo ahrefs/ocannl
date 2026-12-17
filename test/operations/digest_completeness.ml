@@ -224,7 +224,9 @@ let () =
   let unknown_wrapper_paths = unknown_wrappers () in
   List.iter unknown_wrapper_paths ~f:(fun item ->
       eprintf "%s\n" (Config_key_scan.format_unknown_wrapper item));
-  Verdict.p_empty "no path in Autotune.tune's reach goes through an unknown library wrapper"
+  Verdict.p_empty
+    "no path in Autotune.tune's reach goes through an unknown library wrapper or unresolved \
+     wrapper submodule"
     ~over:library_modules unknown_wrapper_paths;
   let class_keys cls =
     List.concat_map Utils.config_key_classification ~f:(fun (c, _, keys) ->

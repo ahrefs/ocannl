@@ -1999,24 +1999,18 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
       | _ -> None
     in
     let sort_key = function
-      | Unknown_wrapper { wrapper; path } -> (0, wrapper, "", path)
-      | Unresolved_submodule { wrapper; submodule; path } -> (1, wrapper, submodule, path)
+      | Unknown_wrapper { wrapper; path } | Unresolved_submodule { wrapper; path; _ } ->
+          (wrapper, path)
     in
     List.filter_map (Set.to_list !observed_unresolved) ~f:(fun encoded ->
         Option.bind (decode_unresolved encoded) ~f:(fun path ->
-            match find_unknown_prefix [] path with
-            | Some wrapper -> Some (Unknown_wrapper { wrapper; path })
+            match unresolved_known_wrapper path with
+            | Some (wrapper, submodule) -> Some (Unresolved_submodule { wrapper; submodule; path })
             | None ->
-                Option.map (unresolved_known_wrapper path) ~f:(fun (wrapper, submodule) ->
-                    Unresolved_submodule { wrapper; submodule; path })))
+                Option.map (find_unknown_prefix [] path) ~f:(fun wrapper ->
+                    Unknown_wrapper { wrapper; path })))
     |> List.sort ~compare:(fun a b ->
-        let k1, w1, s1, p1 = sort_key a and k2, w2, s2, p2 = sort_key b in
-        match Int.compare k1 k2 with
-        | 0 -> (
-            match String.compare w1 w2 with
-            | 0 -> (
-                match String.compare s1 s2 with 0 -> List.compare String.compare p1 p2 | c -> c)
-            | c -> c)
-        | c -> c)
+        let w1, p1 = sort_key a and w2, p2 = sort_key b in
+        match String.compare w1 w2 with 0 -> List.compare String.compare p1 p2 | c -> c)
   in
   { external_keys; settings_field_keys; unknown_wrappers }

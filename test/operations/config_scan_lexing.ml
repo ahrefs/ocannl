@@ -692,6 +692,33 @@ let library_reach_cases =
         Scan.Unresolved_submodule
           { wrapper = "Ir"; submodule = "Short"; path = [ "Context"; "Ir"; "Short"; "f" ] };
       ] );
+    ( "path through known wrapper submodule with resolvable library suffix reports unresolved \
+       submodule",
+      [
+        ( "context.ml",
+          "module Make () = struct\n  module Target = Target\nend\nmodule Short = Make ()\n" );
+        ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"functor_key\" ~default:\"\"\n");
+        ("caller.ml", "let g () = Context.Short.Target.f ()\n");
+      ],
+      [ "Caller"; "g" ],
+      [],
+      [
+        Scan.Unresolved_submodule
+          { wrapper = "Context"; submodule = "Short"; path = [ "Context"; "Short"; "Target"; "f" ] };
+      ] );
+    ( "mixed unknown wrapper and unresolved submodule are sorted by (wrapper, path)",
+      [
+        ("context.ml", "module Short = Target\n");
+        ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"mixed_key\" ~default:\"\"\n");
+        ("caller.ml", "let g () =\n  ignore (Z_unknown.Target.f ());\n  Context.Short.f ()\n");
+      ],
+      [ "Caller"; "g" ],
+      [],
+      [
+        Scan.Unresolved_submodule
+          { wrapper = "Context"; submodule = "Short"; path = [ "Context"; "Short"; "f" ] };
+        Scan.Unknown_wrapper { wrapper = "Z_unknown"; path = [ "Z_unknown"; "Target"; "f" ] };
+      ] );
     ( "path through a known wrapper with a top-level include is not falsely reported",
       [ ("utils.ml", "include Datatypes\n"); ("caller.ml", "let g () = Utils.Tree_map.add ()\n") ],
       [ "Caller"; "g" ],

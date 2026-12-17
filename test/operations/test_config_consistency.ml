@@ -531,8 +531,9 @@ let () =
   let unknown_wrapper_paths = unknown_wrappers () in
   List.iter unknown_wrapper_paths ~f:(fun item ->
       eprintf "%s\n" (Config_key_scan.format_unknown_wrapper item));
-  Verdict.p_empty "no library path goes through an unknown library wrapper" ~over:library_modules
-    unknown_wrapper_paths;
+  Verdict.p_empty
+    "no library path goes through an unknown library wrapper or unresolved wrapper submodule"
+    ~over:library_modules unknown_wrapper_paths;
   (* gh-ocannl-2833: pin [Config_key_scan.library_wrappers] equal (sorted, preserving duplicates) to
      wrappers derived from the library dune files and main-module surfaces. *)
   let wrapper_errors =
