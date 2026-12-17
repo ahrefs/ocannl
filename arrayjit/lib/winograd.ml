@@ -115,7 +115,7 @@ type site = {
   h : conv_axis;
   w : conv_axis;
   ic : Idx.symbol;
-  rebuild : (Idx.axis_index array -> Idx.axis_index array) -> LL.scalar_t;
+  rebuild : (Idx.axis_index array -> Idx.axis_index array option) -> LL.scalar_t option;
       (** The statement's right-hand side with every index map passed through the substitution: the
           direct form, for the remainder strips. *)
   key : string;
@@ -132,7 +132,9 @@ let match_rhs ~d ~di (llsc : LL.scalar_t) =
   in
   let get = function LL.Get (tn, idcs), _ -> Some (tn, idcs) | _ -> None in
   let regen (sc, prec) f =
-    match sc with LL.Get (tn, idcs) -> (LL.Get (tn, f idcs), prec) | _ -> assert false
+    match sc with
+    | LL.Get (tn, idcs) -> Option.map (f idcs) ~f:(fun idcs -> (LL.Get (tn, idcs), prec))
+    | _ -> assert false
   in
   match llsc with
   | LL.Binop (Ops.Add, dd, (LL.Binop (Ops.Mul, x, y), pm)) when is_d dd ->
@@ -141,18 +143,33 @@ let match_rhs ~d ~di (llsc : LL.scalar_t) =
       Some
         ( x',
           y',
-          fun f -> LL.Binop (Ops.Add, regen dd f, (LL.Binop (Ops.Mul, regen x f, regen y f), pm)) )
+          fun f ->
+            let* dd = regen dd f in
+            let* x = regen x f in
+            let* y = regen y f in
+            Some (LL.Binop (Ops.Add, dd, (LL.Binop (Ops.Mul, x, y), pm))) )
   | LL.Binop (Ops.Add, (LL.Binop (Ops.Mul, x, y), pm), dd) when is_d dd ->
       let* x' = get x in
       let* y' = get y in
       Some
         ( x',
           y',
-          fun f -> LL.Binop (Ops.Add, (LL.Binop (Ops.Mul, regen x f, regen y f), pm), regen dd f) )
+          fun f ->
+            let* x = regen x f in
+            let* y = regen y f in
+            let* dd = regen dd f in
+            Some (LL.Binop (Ops.Add, (LL.Binop (Ops.Mul, x, y), pm), dd)) )
   | LL.Ternop (Ops.FMA, x, y, dd) when is_d dd ->
       let* x' = get x in
       let* y' = get y in
-      Some (x', y', fun f -> LL.Ternop (Ops.FMA, regen x f, regen y f, regen dd f))
+      Some
+        ( x',
+          y',
+          fun f ->
+            let* x = regen x f in
+            let* y = regen y f in
+            let* dd = regen dd f in
+            Some (LL.Ternop (Ops.FMA, x, y, dd)) )
   | _ -> None
 
 let mentions s (idcs : Idx.axis_index array) =
@@ -299,9 +316,36 @@ let find_site (stmt : LL.t) : site option =
 
 (* {1 Emission} *)
 
-let subst_idx (m : (Idx.symbol * Idx.axis_index) list) (idcs : Idx.axis_index array) =
-  Array.map idcs ~f:(fun idx ->
-      Option.value ~default:idx (Idx.subst_affine (List.Assoc.find m ~equal:Idx.equal_symbol) idx))
+let subst_idx (m : (Idx.symbol * Idx.axis_index) list) (idcs : Idx.axis_index array) :
+    Idx.axis_index array option =
+  let sub = List.Assoc.find m ~equal:Idx.equal_symbol in
+  let n = Array.length idcs in
+  let out = Array.copy idcs in
+  let rec loop i =
+    if i = n then Some out
+    else
+      match Idx.subst_affine sub idcs.(i) with
+      | None -> None
+      | Some idx ->
+          out.(i) <- idx;
+          loop (i + 1)
+  in
+  loop 0
+
+module For_testing = struct
+  let subst_idx = subst_idx
+
+  let subst_idx_hook :
+      ((Idx.symbol * Idx.axis_index) list -> Idx.axis_index array -> Idx.axis_index array option)
+      option
+      Stdlib.Domain.DLS.key =
+    Stdlib.Domain.DLS.new_key (fun () -> None)
+
+  let with_subst_idx_hook hook ~f =
+    let prior = Stdlib.Domain.DLS.get subst_idx_hook in
+    Stdlib.Domain.DLS.set subst_idx_hook (Some hook);
+    Exn.protect ~f ~finally:(fun () -> Stdlib.Domain.DLS.set subst_idx_hook prior)
+end
 
 (* A linear combination of reads with constant coefficients, zero terms dropped, as a left-nested
    chain of additions and subtractions at the site's precision. *)
@@ -330,7 +374,10 @@ let nest_around (loops : (Idx.symbol * int) list) body =
   List.fold_right loops ~init:body ~f:(fun (index, n) body ->
       LL.For_loop { index; from_ = 0; to_ = n - 1; body; axis = LL.Serial })
 
-let rewrite_site (s : site) : LL.t =
+let rewrite_site (s : site) : LL.t option =
+  let subst_idx =
+    Option.value (Stdlib.Domain.DLS.get For_testing.subst_idx_hook) ~default:subst_idx
+  in
   let p = s.prec in
   let ext sym =
     List.find_map_exn s.loops ~f:(fun l ->
@@ -361,9 +408,6 @@ let rewrite_site (s : site) : LL.t =
   let v_axes = loop_axes s.ai in
   let m_axes = loop_axes s.di in
   let dims axes = Array.of_list (4 :: 4 :: List.map axes ~f:tiled_ext) in
-  let u = mint ~site_key:s.key ~role:`Kernel ~like:s.b p (dims u_axes) in
-  let v = mint ~site_key:s.key ~role:`Input ~like:s.a p (dims v_axes) in
-  let m = mint ~site_key:s.key ~role:`Product ~like:s.d p (dims m_axes) in
   (* Every nest binds fresh symbols: a symbol bound by two sibling loops makes the routine
      uncacheable. [fresh axes] maps each original symbol of [axes] to a new one. *)
   let fresh axes = List.map axes ~f:(fun sym -> (sym, Idx.get_symbol ())) in
@@ -382,24 +426,29 @@ let rewrite_site (s : site) : LL.t =
   let set tn idcs llsc = LL.Set { tn; idcs; llsc; debug = "" } in
   let get tn idcs = LL.Get (tn, idcs) in
   (* 1. The kernel transform [U = G w G^T], per output and reduction channel. *)
-  let kernel =
+  let* mk_kernel =
     let fm = fresh u_axes in
     let sub = List.map fm ~f:(fun (o, n) -> (o, Idx.Iterator n)) in
-    let body =
+    let* entries =
       List.concat_map (List.range 0 4) ~f:(fun xi ->
           List.map (List.range 0 4) ~f:(fun nu ->
-              let terms =
+              let* terms =
                 List.concat_map (List.range 0 3) ~f:(fun i ->
                     List.map (List.range 0 3) ~f:(fun j ->
-                        let idcs = subst_idx ((s.h.k, fix i) :: (s.w.k, fix j) :: sub) s.bi in
-                        (g.(xi).(i) *. g.(nu).(j), get s.b idcs)))
+                        let* idcs = subst_idx ((s.h.k, fix i) :: (s.w.k, fix j) :: sub) s.bi in
+                        Some (g.(xi).(i) *. g.(nu).(j), get s.b idcs)))
+                |> Option.all
               in
-              set u (node_idx fm ~xi:(fix xi) ~nu:(fix nu) u_axes) (lin_comb p terms)))
+              Some (node_idx fm ~xi:(fix xi) ~nu:(fix nu) u_axes, lin_comb p terms)))
+      |> Option.all
     in
-    nest_around (loops_of fm (in_order u_axes)) (seq_of body)
+    let loops = loops_of fm (in_order u_axes) in
+    Some
+      (fun u ->
+        nest_around loops (seq_of (List.map entries ~f:(fun (uidx, rhs) -> set u uidx rhs))))
   in
   (* 2. The input transform [V = B^T x B], per 4x4 tile at [(2 th, 2 tw)]. *)
-  let input =
+  let* mk_input =
     let fm = fresh v_axes in
     let sub =
       List.filter_map fm ~f:(fun (o, n) -> if is_o o then None else Some (o, Idx.Iterator n))
@@ -407,54 +456,52 @@ let rewrite_site (s : site) : LL.t =
     let tile cx i =
       Idx.affine ~symbols:[ (2, List.Assoc.find_exn fm cx.o ~equal:Idx.equal_symbol) ] ~offset:i
     in
-    let body =
+    let* entries =
       List.concat_map (List.range 0 4) ~f:(fun xi ->
           List.map (List.range 0 4) ~f:(fun nu ->
-              let terms =
+              let* terms =
                 List.concat_map (List.range 0 4) ~f:(fun i ->
                     List.map (List.range 0 4) ~f:(fun j ->
-                        let idcs = subst_idx sub s.ai in
+                        let* idcs = subst_idx sub s.ai in
                         idcs.(s.h.a_axis) <- tile s.h i;
                         idcs.(s.w.a_axis) <- tile s.w j;
-                        (b_t.(xi).(i) *. b_t.(nu).(j), get s.a idcs)))
+                        Some (b_t.(xi).(i) *. b_t.(nu).(j), get s.a idcs)))
+                |> Option.all
               in
-              set v (node_idx fm ~xi:(fix xi) ~nu:(fix nu) v_axes) (lin_comb p terms)))
+              Some (node_idx fm ~xi:(fix xi) ~nu:(fix nu) v_axes, lin_comb p terms)))
+      |> Option.all
     in
-    nest_around (loops_of fm (in_order v_axes)) (seq_of body)
+    let loops = loops_of fm (in_order v_axes) in
+    Some
+      (fun v ->
+        nest_around loops (seq_of (List.map entries ~f:(fun (vidx, rhs) -> set v vidx rhs))))
   in
   (* 3. The 16 per-position contractions over the reduction channel: the write loops in [d]'s axis
      order (so the output channel, [d]'s minor axis, is the innermost write loop), the reduction
      innermost -- the lowered shape of a product, for the matmul sketches. *)
-  let product =
+  let mk_product =
     let xi = Idx.get_symbol () in
     let nu = Idx.get_symbol () in
     let fm = fresh (m_axes @ [ s.ic ]) in
     let xi_i = Idx.Iterator xi and nu_i = Idx.Iterator nu in
     let mi = node_idx fm ~xi:xi_i ~nu:nu_i m_axes in
-    let rhs =
-      LL.Binop
-        ( Ops.Add,
-          (get m mi, p),
-          ( LL.Binop
-              ( Ops.Mul,
-                (get v (node_idx fm ~xi:xi_i ~nu:nu_i v_axes), p),
-                (get u (node_idx fm ~xi:xi_i ~nu:nu_i u_axes), p) ),
-            p ) )
-    in
-    seq_of
-      [
-        LL.Zero_out m;
-        nest_around ((xi, 4) :: (nu, 4) :: loops_of fm (m_axes @ [ s.ic ])) (set m mi rhs);
-      ]
+    let vi = node_idx fm ~xi:xi_i ~nu:nu_i v_axes in
+    let ui = node_idx fm ~xi:xi_i ~nu:nu_i u_axes in
+    let loops = (xi, 4) :: (nu, 4) :: loops_of fm (m_axes @ [ s.ic ]) in
+    fun u v m ->
+      let rhs =
+        LL.Binop (Ops.Add, (get m mi, p), (LL.Binop (Ops.Mul, (get v vi, p), (get u ui, p)), p))
+      in
+      seq_of [ LL.Zero_out m; nest_around loops (set m mi rhs) ]
   in
   (* 4. The inverse transform [Y = A^T M A] into each 2x2 output tile, accumulated into [d] so its
      prior contents (the zeroing ahead of the nest, or anything else) keep their meaning. *)
-  let output =
+  let* mk_output =
     let fm = fresh m_axes in
     let sub =
       List.filter_map fm ~f:(fun (o, n) -> if is_o o then None else Some (o, Idx.Iterator n))
     in
-    let body =
+    let* entries =
       List.concat_map (List.range 0 2) ~f:(fun al ->
           List.map (List.range 0 2) ~f:(fun be ->
               let at cx off =
@@ -462,16 +509,25 @@ let rewrite_site (s : site) : LL.t =
                   ~symbols:[ (2, List.Assoc.find_exn fm cx.o ~equal:Idx.equal_symbol) ]
                   ~offset:off
               in
-              let di = subst_idx ((s.h.o, at s.h al) :: (s.w.o, at s.w be) :: sub) s.di in
-              let terms =
+              let* di = subst_idx ((s.h.o, at s.h al) :: (s.w.o, at s.w be) :: sub) s.di in
+              let m_reads =
                 List.concat_map (List.range 0 4) ~f:(fun xi ->
                     List.map (List.range 0 4) ~f:(fun nu ->
                         ( a_t.(al).(xi) *. a_t.(be).(nu),
-                          get m (node_idx fm ~xi:(fix xi) ~nu:(fix nu) m_axes) )))
+                          node_idx fm ~xi:(fix xi) ~nu:(fix nu) m_axes )))
               in
-              set s.d di (LL.Binop (Ops.Add, (get s.d di, p), (lin_comb p terms, p)))))
+              Some (di, m_reads)))
+      |> Option.all
     in
-    nest_around (loops_of fm m_axes) (seq_of body)
+    let loops = loops_of fm m_axes in
+    Some
+      (fun m ->
+        let body =
+          List.map entries ~f:(fun (di, m_reads) ->
+              let terms = List.map m_reads ~f:(fun (c, midx) -> (c, get m midx)) in
+              set s.d di (LL.Binop (Ops.Add, (get s.d di, p), (lin_comb p terms, p))))
+        in
+        nest_around loops (seq_of body))
   in
   (* 5. Odd output extents: the last row, then the last column of the rows above it, in the direct
      form -- the original statement over fresh symbols and restricted ranges, disjoint strips. *)
@@ -479,25 +535,35 @@ let rewrite_site (s : site) : LL.t =
     let fm = fresh (List.map s.loops ~f:(fun l -> l.index)) in
     let sub = List.map fm ~f:(fun (o, n) -> (o, Idx.Iterator n)) in
     let f = subst_idx sub in
-    let body = set s.d (f s.di) (s.rebuild f) in
-    List.fold_right s.loops ~init:body ~f:(fun l body ->
-        let index = List.Assoc.find_exn fm l.index ~equal:Idx.equal_symbol in
-        let from_, to_ =
-          if Idx.equal_symbol l.index s.h.o then h_range
-          else if Idx.equal_symbol l.index s.w.o then w_range
-          else (l.from_, l.to_)
-        in
-        LL.For_loop { index; from_; to_; body; axis = LL.Serial })
+    let* di = f s.di in
+    let* rhs = s.rebuild f in
+    let body = set s.d di rhs in
+    Some
+      (List.fold_right s.loops ~init:body ~f:(fun l body ->
+           let index = List.Assoc.find_exn fm l.index ~equal:Idx.equal_symbol in
+           let from_, to_ =
+             if Idx.equal_symbol l.index s.h.o then h_range
+             else if Idx.equal_symbol l.index s.w.o then w_range
+             else (l.from_, l.to_)
+           in
+           LL.For_loop { index; from_; to_; body; axis = LL.Serial }))
   in
-  let strips =
-    (if s.h.n_o % 2 = 1 then [ strip ~h_range:(s.h.n_o - 1, s.h.n_o - 1) ~w_range:(0, s.w.n_o - 1) ]
-     else [])
-    @
-    if s.w.n_o % 2 = 1 then
-      [ strip ~h_range:(0, (2 * nth) - 1) ~w_range:(s.w.n_o - 1, s.w.n_o - 1) ]
-    else []
+  let* strips =
+    Option.all
+      ((if s.h.n_o % 2 = 1 then
+          [ strip ~h_range:(s.h.n_o - 1, s.h.n_o - 1) ~w_range:(0, s.w.n_o - 1) ]
+        else [])
+      @
+      if s.w.n_o % 2 = 1 then
+        [ strip ~h_range:(0, (2 * nth) - 1) ~w_range:(s.w.n_o - 1, s.w.n_o - 1) ]
+      else [])
   in
-  seq_of ([ kernel; input; product; output ] @ strips)
+  (* Mint transformed buffers only after every substitution has succeeded, so a declined site leaves
+     no entries in [minted] or [roles]. *)
+  let u = mint ~site_key:s.key ~role:`Kernel ~like:s.b p (dims u_axes) in
+  let v = mint ~site_key:s.key ~role:`Input ~like:s.a p (dims v_axes) in
+  let m = mint ~site_key:s.key ~role:`Product ~like:s.d p (dims m_axes) in
+  Some (seq_of ([ mk_kernel u; mk_input v; mk_product u v m; mk_output m ] @ strips))
 
 (* Only the forward accumulation is rewritten. A data-gradient rewrite (the scatter as its
    flipped-kernel gather) was implemented and measured in lukstafi/ocannl-staging#1639 and reverted:
@@ -509,10 +575,10 @@ let rewrite (llc : LL.t) : LL.t =
   let changed = ref false in
   let stmts =
     List.map stmts ~f:(fun stmt ->
-        match find_site stmt with
-        | Some site ->
+        match Option.bind (find_site stmt) ~f:rewrite_site with
+        | Some rewritten ->
             changed := true;
-            rewrite_site site
+            rewritten
         | None -> stmt)
   in
   if !changed then LL.unflat_lines stmts else llc

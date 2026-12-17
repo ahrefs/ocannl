@@ -21695,6 +21695,7 @@
   ocannl
   stdio
   arrayjit.verdict
+  gc_witness
   ll_test
   arrayjit.utils
   arrayjit.autotune
