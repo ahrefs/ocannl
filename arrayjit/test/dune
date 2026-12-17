@@ -541,6 +541,8 @@
    (run
     %{dep:test_cc_emulated_half.exe}
     --ocannl_backend=cc
+    --ocannl_fp_contract=false
+    --ocannl_cc_backend_fp_contract=off
     --ocannl_cc_fp16_arithmetic=auto
     --ocannl_cc_backend_probe_cache=false
     "--ocannl_cc_backend_compiler_command=%{ocaml-config:c_compiler} -U__FLT16_MAX__"))))
