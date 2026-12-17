@@ -55,17 +55,6 @@ val vector_file_setting : unit -> Ir.Vector_file.t
     off. Exposed for [Schedulers.cpu_mma_limits]'s [simd_vector], which the register tile's
     [Register_tile.rn_cap] reads in the seeding, as the renderer does here (gh-ocannl-1285). *)
 
-val explicit_parallel_grid : unit -> [ `None | `Dispatch | `Openmp ] option
-(** Config [cc_parallel_grid] as set explicitly; [None] for [auto], which resolves through a
-    compiler probe. Raises [Invalid_argument] on a setting outside
-    [auto | dispatch | openmp | none | false]. The renderer's own reading, exposed for the seeding's
-    Grid-reachability check ([Sketch_families]), which mirrors only the explicit settings. *)
-
-val explicit_parallel_chunks : unit -> int option
-(** Config [cc_parallel_chunks] as set explicitly to a positive count; [None] for auto (the default
-    [0], or any count below 1), which {!effective_pool_width} sizes. Raises [Failure] on a
-    non-integer. Exposed like {!explicit_parallel_grid}. *)
-
 val effective_pool_width : unit -> int
 (** The worker-pool width after the pool policy: the restricted class's logical CPU count when the
     restriction fired, the process's affinity-respecting CPU count otherwise. Sizes the auto

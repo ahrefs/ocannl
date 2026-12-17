@@ -9403,15 +9403,21 @@ let summarize_stmt plc (stmt : Low_level.t) : stmt_summary option =
 (* A fissioned segment's kind; a recorded segmentation's [segment_kind] adds [`Unfolded]. *)
 type segment_class = [ `Normal | `Zeros | `Solo ] [@@deriving sexp, equal]
 
-type funit = {
+(* Per-unit chain analysis needed only when deriving a segmentation: replay instantiates ['a funit]
+   at [unit], so the type checker guarantees it reads neither [fa_kind] nor [fa_chains]. *)
+type derived_unit_analysis = {
+  fa_kind : segment_class;
+  fa_chains : chain_loop list list;
+      (** The statement's chains analyzed standalone ([[]] for non-[`Normal] units): the
+          no-parallelism-loss baseline for aligned segment merging (see {!aligned_merge}). *)
+}
+
+type 'a funit = {
   f_stmts : Low_level.t list;  (** Leading comments/noops + the statement, original order. *)
   f_index : int;  (** Position among units, for scope-replication validity ranges. *)
   f_sum : stmt_summary option;
-  f_kind : segment_class;
-  f_chains : chain_loop list list;
-      (** The statement's chains analyzed standalone ([[]] for non-[`Normal] units): the
-          no-parallelism-loss baseline for aligned segment merging (see {!aligned_merge}). *)
-  f_fold : (unit -> funit) option;
+  f_analysis : 'a;
+  f_fold : (unit -> 'a funit) option;
       (** For a whole-node [`Zeros] unit initializing the reduction that follows it: builds the same
           position with the zero expanded ({!optop.Expand_zero}) into a per-cell nest, which
           {!group_units} may fold into the reduction's segment. A thunk because the expansion mints
@@ -9420,40 +9426,28 @@ type funit = {
           replays whatever the current zero policy; [f_fold_proposed] says whether that policy
           distributes the zero, which only a newly derived fold consults. *)
   f_fold_proposed : bool;
-  f_orig : funit option;
+  f_orig : 'a funit option;
       (** On an expanded zero: the whole-node unit it was expanded from. A [`Solo] (serial) merge
           restores it, so a serial kernel is the same code whether derived or replayed. *)
 }
 
+let is_zero_unit (u : _ funit) =
+  match u.f_sum with Some { s_top_zero = Some _; _ } -> true | _ -> false
+
 (* Units: each real statement with the comments preceding it. Trailing comments attach to the last
-   unit. [max_chain] caps the standalone chains; it must match the cap {!aligned_merge}'s merged
-   analysis runs under (see there). *)
-let collect_units ?max_chain ~fold plc (opt : Low_level.optimized) (stmts : Low_level.t list) :
-    funit list =
+   unit. [analyze] supplies per-unit analysis data: {!fission_segmented} runs
+   {!analyze_parallel_chains}, while {!fission_replay} passes [fun _ _ -> ()] and skips it. *)
+let collect_units ~analyze ~fold plc (stmts : Low_level.t list) : 'a funit list =
   let open Low_level in
   let is_glue = function Noop | Comment _ -> true | _ -> false in
   let mk index glue stmt =
     let f_sum = summarize_stmt plc stmt in
-    let f_kind, f_chains =
-      match f_sum with
-      | None -> (`Solo, [])
-      | Some { s_top_zero = Some _; _ } -> (`Zeros, [])
-      | Some _ -> (
-          (* Isolate statements the annotator could never share a parallel kernel with: it raises
-             [Bail] on them even in isolation (bare materialized writes, materialized writes inside
-             [Local_scope] bodies, dynamic accesses or non-injective/uncovered writes). In its own
-             segment such a statement runs as a serial 1×1 launch and its neighbors keep their
-             parallelism. Read-only statements never bail; their chains are empty. *)
-          match analyze_parallel_chains ?max_chain { opt with llc = stmt } with
-          | chains -> (`Normal, chains)
-          | exception Bail -> (`Solo, []))
-    in
+    let f_analysis = analyze f_sum stmt in
     {
       f_stmts = List.rev (stmt :: glue);
       f_index = index;
       f_sum;
-      f_kind;
-      f_chains;
+      f_analysis;
       f_fold = None;
       f_fold_proposed = false;
       f_orig = None;
@@ -9483,10 +9477,9 @@ let collect_units ?max_chain ~fold plc (opt : Low_level.optimized) (stmts : Low_
     | _ -> []
   in
   let sorted =
-    List.group (go 0 [] [] stmts) ~break:(fun a b ->
-        not (Poly.equal a.f_kind `Zeros && Poly.equal b.f_kind `Zeros))
+    List.group (go 0 [] [] stmts) ~break:(fun a b -> not (is_zero_unit a && is_zero_unit b))
     |> List.concat_map ~f:(function
-      | { f_kind = `Zeros; _ } :: _ :: _ as run ->
+      | u :: _ :: _ as run when is_zero_unit u ->
           List.stable_sort run ~compare:(fun a b ->
               [%compare: int * int list]
                 (List.length (shape a), shape a)
@@ -9496,7 +9489,7 @@ let collect_units ?max_chain ~fold plc (opt : Low_level.optimized) (stmts : Low_
   (* A unit's statement, between its leading glue and (on the last unit) the trailing glue. *)
   let stmt_of u = List.find_exn u.f_stmts ~f:(fun st -> not (is_glue st)) in
   let rec with_folds = function
-    | ({ f_kind = `Zeros; _ } as u) :: (v :: _ as rest) ->
+    | u :: (v :: _ as rest) when is_zero_unit u ->
         let zero = stmt_of u in
         let fold = fold zero (stmt_of v) in
         let f_fold_proposed = Option.exists fold ~f:snd in
@@ -9518,25 +9511,32 @@ let collect_units ?max_chain ~fold plc (opt : Low_level.optimized) (stmts : Low_
      its reduction is simply not foldable (the zero-seed proof needs the reduction next). *)
   with_folds (List.mapi sorted ~f:(fun f_index u -> { u with f_index }))
 
-type segment = {
-  g_units : funit list;
-  g_kind : segment_class;
-  g_reads : Set.M(Tn).t;
-  g_writes : Set.M(Tn).t;
-  g_chains : chain_loop list list;
+type derived_segment_state = {
+  gs_reads : Set.M(Tn).t;
+  gs_writes : Set.M(Tn).t;
+  gs_chains : chain_loop list list;
       (** Concatenation of the units' standalone chains, in statement order (the merged code's nest
           order): the baseline for {!aligned_merge}'s no-parallelism-loss guard. *)
 }
 
-let seg_of_unit u =
-  let reads, writes =
+type ('u, 's) segment = { g_units : 'u funit list; g_kind : segment_class; g_state : 's }
+
+let seg_of_unit (u : derived_unit_analysis funit) :
+    (derived_unit_analysis, derived_segment_state) segment =
+  let gs_reads, gs_writes =
     match u.f_sum with
     | Some s -> (s.s_reads, s.s_writes)
     | None -> (Set.empty (module Tn), Set.empty (module Tn))
   in
-  { g_units = [ u ]; g_kind = u.f_kind; g_reads = reads; g_writes = writes; g_chains = u.f_chains }
+  {
+    g_units = [ u ];
+    g_kind = u.f_analysis.fa_kind;
+    g_state = { gs_reads; gs_writes; gs_chains = u.f_analysis.fa_chains };
+  }
 
-let merge_segs ~kind a b =
+let merge_segs ~kind (a : (derived_unit_analysis, derived_segment_state) segment)
+    (b : (derived_unit_analysis, derived_segment_state) segment) :
+    (derived_unit_analysis, derived_segment_state) segment =
   let units = a.g_units @ b.g_units in
   {
     g_units =
@@ -9544,9 +9544,12 @@ let merge_segs ~kind a b =
       | `Solo -> List.map units ~f:(fun u -> Option.value u.f_orig ~default:u)
       | `Normal | `Zeros -> units);
     g_kind = kind;
-    g_reads = Set.union a.g_reads b.g_reads;
-    g_writes = Set.union a.g_writes b.g_writes;
-    g_chains = a.g_chains @ b.g_chains;
+    g_state =
+      {
+        gs_reads = Set.union a.g_state.gs_reads b.g_state.gs_reads;
+        gs_writes = Set.union a.g_state.gs_writes b.g_state.gs_writes;
+        gs_chains = a.g_state.gs_chains @ b.g_state.gs_chains;
+      };
   }
 
 (* The within-kernel interference rule of {!analyze_parallel_chains}, reformulated as a cut
@@ -9558,8 +9561,8 @@ let merge_segs ~kind a b =
 let mat_conflict plc seg (s : stmt_summary) =
   let mat tn = Tn.Placements.is_materialized_peek plc tn in
   let hits w touched = Set.exists w ~f:(fun tn -> mat tn && Set.mem touched tn) in
-  hits seg.g_writes (Set.union s.s_reads s.s_writes)
-  || hits s.s_writes (Set.union seg.g_reads seg.g_writes)
+  hits seg.g_state.gs_writes (Set.union s.s_reads s.s_writes)
+  || hits s.s_writes (Set.union seg.g_state.gs_reads seg.g_state.gs_writes)
 
 (* Whether extending [seg] with [u] keeps one parallelizable kernel: the merged statements pass
    {!analyze_parallel_chains} (its aligned cross-nest rule proves the dependency race-free) AND no
@@ -9568,8 +9571,8 @@ let mat_conflict plc seg (s : stmt_summary) =
    default than trading parallelism for one launch — and keeps the fissioned candidates of the
    schedule search at full per-segment parallelism.
 
-   [max_chain] must match the cap the standalone chains ([seg.g_chains], [u.f_chains]) were computed
-   under, so the no-loss comparison is arity-for-arity.
+   [max_chain] must match the cap the standalone chains ([seg.g_state.gs_chains],
+   [u.f_analysis.fa_chains]) were computed under, so the no-loss comparison is arity-for-arity.
 
    [uniform_shapes] (the [arity_cuts] mode of {!fission_scheduled}): additionally require every
    materialized-writing nest's merged chain to carry the {e same} extent list. The GPU matmul
@@ -9579,8 +9582,9 @@ let mat_conflict plc seg (s : stmt_summary) =
    every sketch seed of the shared segment decline; cutting it apart frees the site (gh-ocannl-574).
    Nests with no materialized writes have empty chains and are exempt, mirroring the coverage
    demand. *)
-let aligned_merge ?max_chain ?(uniform_shapes = false) (opt : Low_level.optimized) seg (u : funit) :
-    bool =
+let aligned_merge ?max_chain ?(uniform_shapes = false) (opt : Low_level.optimized)
+    (seg : (derived_unit_analysis, derived_segment_state) segment) (u : derived_unit_analysis funit)
+    : bool =
   let llc =
     Low_level.unflat_lines (List.concat_map (seg.g_units @ [ u ]) ~f:(fun u' -> u'.f_stmts))
   in
@@ -9589,7 +9593,7 @@ let aligned_merge ?max_chain ?(uniform_shapes = false) (opt : Low_level.optimize
   | merged -> (
       let no_loss =
         match
-          List.for_all2 merged (seg.g_chains @ u.f_chains) ~f:(fun m s ->
+          List.for_all2 merged (seg.g_state.gs_chains @ u.f_analysis.fa_chains) ~f:(fun m s ->
               (* An uncountable merged chain is at least any countable one; an uncountable separate
                  chain proves no bound. *)
               match (chain_size m, chain_size s) with
@@ -9815,8 +9819,8 @@ let laneless_nest stmt = (not (List.is_empty (path_loops stmt))) && not (lane_pa
    {!analyze_parallel_chains} declines (the bare group has no chain, so the alignment trims the
    component to nothing). If that analysis ever admits such a pair, a merged-back mapping cut has to
    take the refused merge instead. *)
-let keeps_mapping ~(mapping : mapping_probe) ~standalone (opt : Low_level.optimized) seg (u : funit)
-    =
+let keeps_mapping ~(mapping : mapping_probe) ~standalone (opt : Low_level.optimized) seg
+    (u : _ funit) =
   let units = seg.g_units @ [ u ] in
   let probe sched units =
     let llc = Low_level.unflat_lines (List.concat_map units ~f:(fun u' -> u'.f_stmts)) in
@@ -9855,7 +9859,7 @@ let keeps_mapping ~(mapping : mapping_probe) ~standalone (opt : Low_level.optimi
    zeros, of a dozen shapes, all did. So a zero joins a zero segment only when no node of the merged
    segment gets less of its own mapping under [zero_sched] than it gets alone, the rule
    {!keeps_mapping} applies to nests. *)
-let zeros_keep_mapping ~zero_sched seg (u : funit) standalone =
+let zeros_keep_mapping ~zero_sched seg (u : _ funit) standalone =
   let tns =
     List.filter_map (seg.g_units @ [ u ]) ~f:(fun u' ->
         Option.bind u'.f_sum ~f:(fun s -> s.s_top_zero))
@@ -9865,7 +9869,8 @@ let zeros_keep_mapping ~zero_sched seg (u : funit) standalone =
       g >= g0 && a >= a0)
 
 let group_units ?max_chain ~arity_cuts ~fold_zeros ?mapping ~zero_sched (opt : Low_level.optimized)
-    (units : funit list) : segment list =
+    (units : derived_unit_analysis funit list) :
+    (derived_unit_analysis, derived_segment_state) segment list =
   let plc = opt.Low_level.optimize_ctx.placements in
   let close cur acc = match cur with None -> acc | Some seg -> seg :: acc in
   (* Zeros are judged only where nests are: the schedule-aware merge rule is on. *)
@@ -9882,8 +9887,10 @@ let group_units ?max_chain ~arity_cuts ~fold_zeros ?mapping ~zero_sched (opt : L
   let standalone =
     (* Keyed by the probe too: an [admitted] merge asks both of its probes (gh-ocannl-1239). *)
     let memo = Hashtbl.create (module Int) in
-    fun sched (u : funit) ->
-      let key = (2 * u.f_index) + match u.f_kind with `Zeros -> 1 | `Normal | `Solo -> 0 in
+    fun sched (u : derived_unit_analysis funit) ->
+      let key =
+        (2 * u.f_index) + match u.f_analysis.fa_kind with `Zeros -> 1 | `Normal | `Solo -> 0
+      in
       let probes = Hashtbl.find_or_add memo key ~default:(fun () -> ref []) in
       match List.Assoc.find !probes sched ~equal:phys_equal with
       | Some m -> m
@@ -9918,7 +9925,7 @@ let group_units ?max_chain ~arity_cuts ~fold_zeros ?mapping ~zero_sched (opt : L
      unit that cannot join a [`Normal] segment at all -- a [`Solo] one, whose accesses are unknown
      when it is opaque to the analysis -- splits the zero off whenever it may touch the node (review
      round 2): the zero then shares the serial unit's fate instead of the preceding segment's. *)
-  let scratch_zero (u : funit) =
+  let scratch_zero (u : _ funit) =
     match List.concat_map u.f_stmts ~f:Low_level.nonempty_stmts with
     | [ Low_level.Zero_out tn ] when not (Tn.Placements.is_materialized_peek plc tn) -> Some tn
     | _ -> None
@@ -9926,20 +9933,21 @@ let group_units ?max_chain ~arity_cuts ~fold_zeros ?mapping ~zero_sched (opt : L
   let touches tn ~reads ~writes = Set.mem reads tn || Set.mem writes tn in
   let splits_from_user seg u next =
     match (scratch_zero u, next) with
-    | Some tn, v :: _ when not (touches tn ~reads:seg.g_reads ~writes:seg.g_writes) -> (
-        match v with
-        | { f_kind = `Normal; f_sum = Some s'; _ } ->
+    | Some tn, v :: _
+      when not (touches tn ~reads:seg.g_state.gs_reads ~writes:seg.g_state.gs_writes) -> (
+        match (v.f_analysis.fa_kind, v.f_sum) with
+        | `Normal, Some s' ->
             touches tn ~reads:s'.s_reads ~writes:s'.s_writes
             && not (mergeable (merge_segs ~kind:`Normal seg (seg_of_unit u)) s' v)
-        | { f_kind = `Normal; f_sum = None; _ } -> false
-        | { f_kind = `Solo | `Zeros; f_sum; _ } ->
+        | `Normal, None -> false
+        | (`Solo | `Zeros), f_sum ->
             Option.for_all f_sum ~f:(fun s' -> touches tn ~reads:s'.s_reads ~writes:s'.s_writes))
     | _ -> false
   in
   let rec go cur acc = function
     | [] -> List.rev (close cur acc)
     | u :: tl -> (
-        match (cur, u.f_kind, u.f_sum) with
+        match (cur, u.f_analysis.fa_kind, u.f_sum) with
         | Some ({ g_kind = `Normal; _ } as seg), `Normal, Some s
           when mergeable seg s u && not (splits_from_user seg u tl) ->
             go (Some (merge_segs ~kind:`Normal seg (seg_of_unit u))) acc tl
@@ -9960,7 +9968,7 @@ let group_units ?max_chain ~arity_cuts ~fold_zeros ?mapping ~zero_sched (opt : L
      (staging#934, reverted). The decision is a probe that leaves no symbol trace; only a committed
      fold builds the expansion for real (the decision does not depend on symbol names). *)
   let readmits z seg =
-    match z.f_kind with
+    match z.f_analysis.fa_kind with
     | `Normal ->
         Option.is_some
           (List.fold_until seg.g_units ~init:(seg_of_unit z)
@@ -9999,7 +10007,7 @@ exception Unfissionable
 
 (* Def units of scope id [id] strictly before unit index [limit]: the declaring unit and every unit
    that [Set_local]s it from outside. *)
-let def_units_of (units : funit array) ~limit id =
+let def_units_of (units : 'u funit array) ~limit id =
   Array.to_list units
   |> List.filter ~f:(fun u ->
       u.f_index < limit
@@ -10014,8 +10022,8 @@ let def_units_of (units : funit array) ~limit id =
    themselves. Returns [None] when replication is invalid — a def unit writes tensors or is opaque,
    or a unit between the (earliest) def and the segment start writes a tensor some def reads (the
    replica would compute a different value than the original definition did). *)
-let plan_replicas (units : funit array) ~seg_start (ext_ids : Low_level.scope_id list) :
-    funit list option =
+let plan_replicas (units : 'u funit array) ~seg_start (ext_ids : Low_level.scope_id list) :
+    'u funit list option =
   let module SId = struct
     let equal = Low_level.equal_scope_id
   end in
@@ -10078,8 +10086,10 @@ let seg_external_ids seg =
 (* Resolve scope-local crossings: per segment, either a replica plan or a forced merge of the
    def..use segment range (the merged segment runs serially — exactly today's behavior for that
    region). Restarts after each merge; terminates because the segment count strictly decreases. *)
-let rec resolve_scope_crossings (units : funit array) (segs : segment list) :
-    segment list * funit list list =
+let rec resolve_scope_crossings (units : derived_unit_analysis funit array)
+    (segs : (derived_unit_analysis, derived_segment_state) segment list) :
+    (derived_unit_analysis, derived_segment_state) segment list
+    * derived_unit_analysis funit list list =
   let plans =
     List.map segs ~f:(fun seg ->
         let ext = seg_external_ids seg in
@@ -10108,7 +10118,7 @@ let rec resolve_scope_crossings (units : funit array) (segs : segment list) :
         resolve_scope_crossings units (before @ merged)
 
 (* Per segment (units + replicas): the (reads, writes) tensor-node footprint. *)
-let seg_footprints (segs_with_replicas : (segment * funit list) list) :
+let seg_footprints (segs_with_replicas : (('u, 's) segment * 'u funit list) list) :
     (Set.M(Tn).t * Set.M(Tn).t) list =
   List.map segs_with_replicas ~f:(fun (seg, replicas) ->
       List.fold (replicas @ seg.g_units)
@@ -10136,7 +10146,8 @@ let record_and_promote ~promoted plc tn provenance =
    crossing before per-segment schedules are computed so geometry and fusion both see the persistent
    allocation. Records every prior entry in [promoted] before mutating [plc] so coalescing or any
    raise restores unneeded or failed promotions. *)
-let promote_crossing ~promoted plc (segs_with_replicas : (segment * funit list) list) : unit =
+let promote_crossing ~promoted plc (segs_with_replicas : (('u, 's) segment * 'u funit list) list) :
+    unit =
   let footprints = seg_footprints segs_with_replicas in
   let written =
     List.fold footprints ~init:(Set.empty (module Tn)) ~f:(fun acc (_, w) -> Set.union acc w)
@@ -10290,7 +10301,7 @@ let misfit_segmentation what =
 
 (* The segments a recorded plan cuts [units] into ([units] it covers exactly, checked by the
    caller): consecutive runs of the plan's lengths, each of the plan's kind. *)
-let segments_of_plan (units : funit list) (plan : segmentation) : segment list =
+let segments_of_plan (units : 'u funit list) (plan : segmentation) : ('u, unit) segment list =
   snd
   @@ List.fold_map plan ~init:units ~f:(fun rest (kind, n) ->
       match List.split_n rest n with
@@ -10301,17 +10312,11 @@ let segments_of_plan (units : funit list) (plan : segmentation) : segment list =
              [`Unfolded] when its head zero stayed whole (gh-ocannl-1480). *)
           let u =
             match (kind, u) with
-            | `Normal, { f_kind = `Zeros; f_fold = Some expand; _ } -> expand ()
+            | `Normal, { f_fold = Some expand; _ } when is_zero_unit u -> expand ()
             | _ -> u
           in
           let kind = segment_class kind in
-          ( rest,
-            {
-              (List.fold us ~init:(seg_of_unit u) ~f:(fun seg u ->
-                   merge_segs ~kind seg (seg_of_unit u)))
-              with
-              g_kind = kind;
-            } )
+          (rest, { g_units = u :: us; g_kind = kind; g_state = () })
       | _ -> misfit_segmentation "has an empty segment")
 
 (* A scatter statement {!packetize_scatter} rewrites, as its recognizer matched it: what the packet
@@ -10640,7 +10645,7 @@ let with_fission_state ~scatter_packets ~promote_locals (opt : Low_level.optimiz
       let backtrace = Stdlib.Printexc.get_raw_backtrace () in
       Stdlib.Printexc.raise_with_backtrace exn backtrace
 
-let schedule_by_kind ~preset ~zero_sched (seg : segment option) pre =
+let schedule_by_kind ~preset ~zero_sched (seg : ('u, 's) segment option) pre =
   match seg with
   | None | Some { g_kind = `Normal; _ } -> preset pre
   | Some { g_kind = `Solo; _ } -> []
@@ -10666,7 +10671,9 @@ let fallback_single ~plc ~promoted ~schedule_of ~static_indices ~units ~units_ar
      left whole although provably foldable is [`Unfolded]; [`Normal] would replay it expanded
      ({!segments_of_plan}), as code the recording compile never ran. *)
   let kind =
-    match seg_units with { f_kind = `Zeros; f_fold = Some _; _ } :: _ -> `Unfolded | _ -> `Normal
+    match seg_units with
+    | u :: _ when is_zero_unit u && Option.is_some u.f_fold -> `Unfolded
+    | _ -> `Normal
   in
   (* Classified like every segment's application below: the single kernel's schedule can be a
      caller's sketch -- the autotuner's per-segment substitution reaches here when a folded zero
@@ -10748,6 +10755,20 @@ let resolve_replayed_segments units units_arr plan =
     in
     Ok (List.map segs ~f:(fun seg -> (seg, replicas seg)))
 
+let analyze_derived_unit ?max_chain (opt : Low_level.optimized) f_sum stmt : derived_unit_analysis =
+  match f_sum with
+  | None -> { fa_kind = `Solo; fa_chains = [] }
+  | Some { s_top_zero = Some _; _ } -> { fa_kind = `Zeros; fa_chains = [] }
+  | Some _ -> (
+      (* Isolate statements the annotator could never share a parallel kernel with: it raises [Bail]
+         on them even in isolation (bare materialized writes, materialized writes inside
+         [Local_scope] bodies, dynamic accesses or non-injective/uncovered writes). In its own
+         segment such a statement runs as a serial 1×1 launch and its neighbors keep their
+         parallelism. Read-only statements never bail; their chains are empty. *)
+      match analyze_parallel_chains ?max_chain { opt with llc = stmt } with
+      | fa_chains -> { fa_kind = `Normal; fa_chains }
+      | exception Bail -> { fa_kind = `Solo; fa_chains = [] })
+
 let fission_segmented ?(scatter_packets = false) ?(promote_locals = false) ?(arity_cuts = false)
     ?(fold_zeros = false) ?keep_mapping ~(preset : Low_level.optimized -> schedule)
     ~(zero_sched : Tn.t list -> schedule) ~static_indices (opt : Low_level.optimized) :
@@ -10759,7 +10780,10 @@ let fission_segmented ?(scatter_packets = false) ?(promote_locals = false) ?(ari
          (gh-ocannl-574). *)
       let max_chain = if arity_cuts then Some Int.max_value else None in
       let units =
-        collect_units ?max_chain ~fold:(reduction_zero_fold ~zero_sched opt) plc opt stmts
+        collect_units
+          ~analyze:(analyze_derived_unit ?max_chain opt)
+          ~fold:(reduction_zero_fold ~zero_sched opt)
+          plc stmts
       in
       let units_arr = Array.of_list units in
       let schedule_of _ seg pre = schedule_by_kind ~preset ~zero_sched seg pre in
@@ -10787,7 +10811,12 @@ let fission_replay ?(scatter_packets = false) ?(promote_locals = false) ~(plan :
     ~static_indices (opt : Low_level.optimized) :
     segmentation * (segment_class * Low_level.optimized * schedule * Low_level.optimized) list =
   with_fission_state ~scatter_packets ~promote_locals opt (fun ~opt ~plc ~stmts ~promoted ->
-      let units = collect_units ~fold:(reduction_zero_fold opt) plc opt stmts in
+      (* Replay reads only statement summaries, zero runs, and proven fold expansions; passing
+         [unit] skips [analyze_parallel_chains] and makes the type system reject any replay read of
+         the derived chain analysis. *)
+      let units =
+        collect_units ~analyze:(fun _ _ -> ()) ~fold:(reduction_zero_fold opt) plc stmts
+      in
       let units_arr = Array.of_list units in
       (* The schedule of the [i]th segment: the replay's own, by position (segments sharing a
          structural digest can differ in placements, hence in kind and schedule), falling back to

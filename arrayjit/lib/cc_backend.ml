@@ -512,23 +512,6 @@ let simd_flags () = simd_flags_with ()
    likewise process-global). The worker threads run pure C on raw kernel arguments; the OCaml
    runtime is never involved. "auto" probes what the configured compiler accepts, once per process
    (and once per machine, via [cached_probe]). *)
-let parallel_grid_of_string = function
-  | "dispatch" -> Some `Dispatch
-  | "openmp" -> Some `Openmp
-  | "none" | "false" -> Some `None
-  | _ -> None
-
-let explicit_parallel_grid () =
-  let setting =
-    String.lowercase (Utils.get_global_arg ~default:"auto" ~arg_name:"cc_parallel_grid")
-  in
-  if String.equal setting "auto" then None
-  else
-    match parallel_grid_of_string setting with
-    | Some mode -> Some mode
-    | None ->
-        invalid_arg ("cc_parallel_grid: expected auto | dispatch | openmp | none, got " ^ setting)
-
 let parallel_grid_syntax_setting_with =
   let probed =
     lazy
@@ -557,16 +540,16 @@ let parallel_grid_syntax_setting_with =
        in
        let cached =
          cached_probe ~name:"parallel_grid"
-           ~validate:(fun s -> Option.is_some (parallel_grid_of_string s))
+           ~validate:(fun s -> Option.is_some (C_syntax.parallel_grid_of_string s))
            ~compute:probe ()
        in
        (* [validate] already rejected anything unparseable, so the probe's own vocabulary is the
           only remaining source. *)
        Option.value_exn ~message:"Cc_backend: unexpected parallel-grid probe result"
-         (parallel_grid_of_string cached))
+         (C_syntax.parallel_grid_of_string cached))
   in
   fun ?probed_parallel_grid () ->
-    match explicit_parallel_grid () with
+    match C_syntax.explicit_parallel_grid () with
     | Some mode -> mode
     | None -> Option.value_or_thunk probed_parallel_grid ~default:(fun () -> Lazy.force probed)
 
@@ -883,13 +866,8 @@ let pool_restriction =
 let effective_pool_width () = (Lazy.force pool_restriction).Utils.Cpu_topology.pool_width
 let pool_tag () = (Lazy.force pool_restriction).Utils.Cpu_topology.pool_tag
 
-let explicit_parallel_chunks () =
-  match Int.of_string @@ Utils.get_global_arg ~default:"0" ~arg_name:"cc_parallel_chunks" with
-  | n when n > 0 -> Some n
-  | _ -> None
-
 let parallel_grid_chunks_setting_with ?probed_parallel_grid ?probed_pool_topology () =
-  match explicit_parallel_chunks () with
+  match C_syntax.explicit_parallel_chunks () with
   | Some n -> n
   (* Auto: a small multiple of the worker-pool width -- enough chunks that uneven per-chunk cost
      load-balances, few enough that per-chunk overhead stays negligible. The width is the

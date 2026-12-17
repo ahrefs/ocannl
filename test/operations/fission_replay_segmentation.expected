@@ -51,3 +51,10 @@ under the raised threshold the folded replay emits identical code, with search d
 8: a failing segment schedule restores crossing-promoted Local placements on raise: true
 8: interrupt during promote_statement_crossing_locals restores placements: true
 8: interrupt during promote_crossing restores placements: true
+9 (control): deriving a single-unit routine runs analyze_parallel_chains in collect_units: true
+9 (premise): multi-segment derivation produces zeros, normal and solo segments: true
+9: multi-segment replay never calls analyze_parallel_chains: true
+9: multi-segment replay reproduces derived segmentation and segment digests: true
+9 (premise): derivation folds the reduction's zero into a single [`Normal] segment: true
+9: folded-zero replay never calls analyze_parallel_chains: true
+9: folded-zero replay expands the head zero and matches the derived segment digest: true
