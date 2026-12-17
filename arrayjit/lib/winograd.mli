@@ -28,12 +28,13 @@
     operand reads plainly; each of those four symbols occurs only there (separability); besides
     them, exactly one output-channel symbol (in [d] and the kernel) and one reduction-channel symbol
     (in the input and the kernel), every other loop a batch axis of [d] and the input, all indices
-    plain iterators or fixed; all loops from 0, both output extents at least 2; three distinct
-    single-precision nodes. Everything else -- other windows, strides, dilations, padding offsets,
-    precisions, channel rows of several axes -- is left alone. [Autotune.detect_conv] answers the
-    scheduling question for the same nests but lives above this library (and refuses singleton axes,
-    which this rewrite carries through: a batch of one is a fixed index here);
-    [test/operations/winograd_conv] pins the two to agree on the eligible sites.
+    plain iterators or fixed; all loops from 0 with positive representable extents
+    ([0 <= to_ < max_int]), both output extents at least 2; three distinct single-precision nodes.
+    Everything else -- other windows, strides, dilations, padding offsets, precisions, channel rows
+    of several axes -- is left alone. [Autotune.detect_conv] answers the scheduling question for the
+    same nests but lives above this library (and refuses singleton axes, which this rewrite carries
+    through: a batch of one is a fixed index here); [test/operations/winograd_conv] pins the two to
+    agree on the eligible sites.
 
     Only the forward accumulation is rewritten: a conv's data gradient writes at affine indices and
     its weight gradient's "window" is the feature map, so both keep the direct form.

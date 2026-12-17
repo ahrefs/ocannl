@@ -714,8 +714,18 @@ let clamp_conds ?covered_write ~accum ~sizes (tn : Tn.t) (idcs : Indexing.axis_i
                "Flattened Sub_axis access to a padded tensor has no supported logical-to-physical \
                 layout; materialize an unpadded copy before flattening"
       | _ -> ());
-      ( [| Indexing.reflect_projection ~dims:sem_dims ~projection:idcs |],
-        [| Array.fold sem_dims ~init:1 ~f:( * ) |] ))
+      let flat_idx = Indexing.reflect_projection ~dims:sem_dims ~projection:idcs in
+      let flat_dim =
+        (* Right-to-left order matches [reflect_projection]'s stride fold so a trailing zero
+           dimension agrees with it instead of overflowing a prefix product. *)
+        match Indexing.Checked.Int.product (List.rev (Array.to_list sem_dims)) with
+        | Some n -> n
+        | None ->
+            invalid_arg
+              (Printf.sprintf "Assignments.clamp_conds: flattened extent for dims %s overflows int"
+                 (Indexing.dims_to_string sem_dims))
+      in
+      ([| flat_idx |], [| flat_dim |]))
     else (idcs, sem_dims)
   in
   let iprec = Ops.index_prec () in
