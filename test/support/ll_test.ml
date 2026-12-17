@@ -595,15 +595,21 @@ let optimize ?materialized ?static_indices ?blends_value_selects ?accum_prec ?du
     that executes is [scoped]: the backend's source for the routine, under the same gate, is what
     shows it.
 
-    Since [scoped] replaces the schedule AFTER {!Ir.Low_level.optimize}, the entry gate of
+    Since [scoped] replaces the schedule AFTER {!Ir.Low_level.optimize}, most of the entry gate of
     [Low_level.optimize_proc] ([validate_scope_bodies], [validate_guarded_reads] and the other
     [validate_*] checks) never sees it: only [raw] passes that gate, and [scoped] meets only the
     checks downstream of it (schedule ops, codegen's exit gates). A validator author must not count
     a row routed through this seam, such as most of [test/operations/where_arm_scopes.ml]'s, as
     entry-gate coverage: an entry-gate claim needs a program that goes through [optimize] itself.
 
-    The same bypass is how a test hands a schedule op or the backend a program the entry gate would
-    refuse, such as a [Local_scope] whose body writes a tensor:
+    The one entry check this seam DOES run on [scoped] is {!Ir.Low_level.validate_scan_loops}
+    against [o.optimize_ctx.placements] (default [~validate_scans:true]), so a malformed [Scan_loop]
+    test fixture fails here instead of slipping past silently. Negative tests that intentionally
+    hand a malformed [Scan_loop] through this seam to pin codegen's exit gate or a downstream check
+    pass [~validate_scans:false].
+
+    The same bypass of the remaining entry checks is how a test hands a schedule op or the backend a
+    program the entry gate would refuse, such as a [Local_scope] whose body writes a tensor:
     [test/operations/epilogue_fusion_scope_purity.ml] routes its impure-body program through this
     seam to pin [Fuse_epilogue]'s own purity check.
 
@@ -611,8 +617,10 @@ let optimize ?materialized ?static_indices ?blends_value_selects ?accum_prec ?du
     — green for the wrong reason, which is how two [accum_width.ml] legs passed while executing
     [acc[0] = acc[0]]. This seam is what gh-ocannl-693's codegen accumulator peel will replace as
     the one localization route. *)
-let optimize_scoped ?materialized ?static_indices ?dump ~name ~raw scoped : LL.optimized =
+let optimize_scoped ?materialized ?static_indices ?dump ?(validate_scans = true) ~name ~raw scoped :
+    LL.optimized =
   let o = optimize ?materialized ?static_indices ?dump ~name raw in
+  if validate_scans then LL.validate_scan_loops o.LL.optimize_ctx.placements scoped;
   { o with LL.llc = scoped }
 
 (** Post-optimization placement probes. Decisions live on the [optimize_ctx]'s placements

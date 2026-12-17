@@ -507,7 +507,40 @@ let () =
   in
   let o = optimize ~name:"sl_exit" good in
   p "the backend refuses a malformed scan handed through the prelowered seam"
-    (rejected (fun () -> link ~name:"sl_exit" { o with LL.llc = bad }))
+    (rejected (fun () -> link ~name:"sl_exit" { o with LL.llc = bad }));
+  let raw_ok = loop_n i n (set_at out (iter i) (get x [| iter i |])) in
+  let opt_good = optimize_scoped ~dump:false ~name:"sl_scoped_good" ~raw:raw_ok good in
+  p "optimize_scoped accepts a well-formed scan" (count_stmt ~f:is_scan opt_good.LL.llc = 1);
+  p "optimize_scoped refuses a malformed scan by default"
+    (rejected (fun () -> optimize_scoped ~dump:false ~name:"sl_scoped_bad" ~raw:raw_ok bad));
+  (* Positive/negative pair over [o.optimize_ctx.placements]: [st_inf] has no declared intent, so
+     optimizing [raw_inf] places it [Virtual] in [o.optimize_ctx.placements] and [optimize_scoped]
+     accepts it as a scan state node; passing [~materialized:[ st_inf ]] flips that placement to
+     [On_device], so [optimize_scoped] refuses the same scan. *)
+  let st_inf = mk ~dims:[| 1 |] "sl_scoped_inf_s" in
+  let raw_inf =
+    seq
+      (set_at st_inf (fixed 0) (get x [| fixed 0 |]))
+      (set_at out (fixed 0) (get st_inf [| fixed 0 |]))
+  in
+  let scan_inf =
+    let s = carry ~init:(c 0.) st_inf in
+    scan ~upto:(n - 1) i ~carried:[ s ]
+      (seq (set_next s (add (prev s) (get x [| iter i |]))) (set_at out (iter i) (next s)))
+  in
+  let opt_inf = optimize_scoped ~dump:false ~name:"sl_scoped_inf_ok" ~raw:raw_inf scan_inf in
+  p "optimize_scoped accepts a scan whose state node was inferred virtual from raw"
+    (count_stmt ~f:is_scan opt_inf.LL.llc = 1);
+  p "optimize_scoped refuses the same scan when ~materialized overrides that placement"
+    (rejected (fun () ->
+         optimize_scoped ~materialized:[ st_inf ] ~dump:false ~name:"sl_scoped_inf_mat" ~raw:raw_inf
+           scan_inf));
+  let opt_bad =
+    optimize_scoped ~validate_scans:false ~dump:false ~name:"sl_scoped_optout" ~raw:raw_ok bad
+  in
+  p "optimize_scoped ~validate_scans:false lets a negative test reach the backend exit gate"
+    (count_stmt ~f:is_scan opt_bad.LL.llc = 1
+    && rejected (fun () -> link ~name:"sl_scoped_optout" opt_bad))
 
 (* --- Leg 6a: a dead range is malformed. --- *)
 
@@ -533,7 +566,14 @@ let () =
   in
   let o = optimize ~name:"sl_dead_live" live in
   p "a scan over an empty range is refused by the backend through the prelowered seam"
-    (rejected (fun () -> link ~name:"sl_dead_live" { o with LL.llc = dead () }))
+    (rejected (fun () -> link ~name:"sl_dead_live" { o with LL.llc = dead () }));
+  p "optimize_scoped refuses a dead-range scan by default"
+    (rejected (fun () -> optimize_scoped ~dump:false ~name:"sl_dead_scoped" ~raw:live (dead ())));
+  let opt_dead =
+    optimize_scoped ~validate_scans:false ~dump:false ~name:"sl_dead_optout" ~raw:live (dead ())
+  in
+  p "optimize_scoped ~validate_scans:false admits a dead-range scan for the exit gate"
+    (rejected (fun () -> link ~name:"sl_dead_optout" opt_dead))
 
 (* --- Leg 6b: carried state resides at its node's precision. --- *)
 

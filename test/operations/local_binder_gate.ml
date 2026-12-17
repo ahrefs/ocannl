@@ -40,8 +40,8 @@ let local (id : LL.scope_id) label = "v" ^ Int.to_string id.scope_id ^ "_" ^ lab
 
 (* Compiles [scoped] and claims the gate refused it, naming each of [naming]. The text goes to
    stderr: it spells scope ids, which are minted from a process-wide counter. *)
-let refused name ~raw ~naming scoped =
-  let o = optimize_scoped ~name ~raw scoped in
+let refused ?validate_scans name ~raw ~naming scoped =
+  let o = optimize_scoped ?validate_scans ~name ~raw scoped in
   let msg = match link ~name o with _ -> "compiled" | exception Invalid_argument msg -> msg in
   Stdio.eprintf "%s (not part of the golden): %s\n%!" name msg;
   p
@@ -157,7 +157,9 @@ let row_scan_escape () =
   let cr = carry ~init:(c 5.) a in
   let body = set_next cr (add (prev cr) (c 1.)) in
   let block body = scan ~upto:1 (sym ()) ~carried:[ cr ] body in
-  refused name ~raw
+  (* Intentionally passes a scan whose carried local escapes its block through the as-written seam
+     to pin [C_syntax.compile_proc]'s local-binder gate rather than [validate_scan_loops]. *)
+  refused ~validate_scans:false name ~raw
     (seq (block body) (set out cell (prev cr)))
     ~naming:
       [

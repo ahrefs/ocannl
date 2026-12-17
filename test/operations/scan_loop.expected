@@ -55,9 +55,16 @@ a Staged_compilation inside the scan body is refused: true
 an unrelated local sharing a carried id's integer over another node is refused: true
 a carried pair over two different nodes is refused: true
 the backend refuses a malformed scan handed through the prelowered seam: true
+optimize_scoped accepts a well-formed scan: true
+optimize_scoped refuses a malformed scan by default: true
+optimize_scoped accepts a scan whose state node was inferred virtual from raw: true
+optimize_scoped refuses the same scan when ~materialized overrides that placement: true
+optimize_scoped ~validate_scans:false lets a negative test reach the backend exit gate: true
 --- leg 6a: an empty range is refused, at both gates ---
 a scan over an empty range is refused by optimize: true
 a scan over an empty range is refused by the backend through the prelowered seam: true
+optimize_scoped refuses a dead-range scan by default: true
+optimize_scoped ~validate_scans:false admits a dead-range scan for the exit gate: true
 --- leg 6b: a half-precision state rounds the running sum every step ---
 a single-precision state accumulates all six increments (2054): true
 a half-precision state rounds each step back to 2048, so the sum stays at 2048: true
