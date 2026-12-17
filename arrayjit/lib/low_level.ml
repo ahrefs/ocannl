@@ -16017,7 +16017,10 @@ let%diagn2_sexp specialize_proc ?(blends_value_selects = false) ?(accum_prec = F
    code verbatim — a same-shape routine over different nodes or differently-bound statics must not
    share an entry — while loop binders and local-scope ids (minted fresh on every lowering) are
    alpha-renamed by first occurrence so sibling lowerings of one routine agree. Comment text is
-   skipped: identical code under different names shares one analysis. [None] = not cacheable: an
+   skipped: identical code under different names shares one analysis. Store [debug] annotations
+   enter a companion section because [an.an_llc] preserves them verbatim for routine-log rendering:
+   programs with identical annotations (such as blank stores or [reset_padding_regions]) still share
+   an entry, while programs differing in store annotations do not alias. [None] = not cacheable: an
    opaque statement ([Staged_compilation]) or a duplicated binder would make the rendering
    unfaithful. *)
 let analysis_digest (static_indices : Indexing.static_symbol list) (llc : t) : string option =
@@ -16047,6 +16050,19 @@ let analysis_digest (static_indices : Indexing.static_symbol list) (llc : t) : s
       initial_tokens = [];
     }
     llc;
+  let rec emit_store_debug () (c : t) =
+    (match c with
+    | Set { debug; _ } | Set_dynamic { debug; _ } | Set_from_vec { debug; _ } ->
+        add (Printf.sprintf "dbg%d:%s;" (String.length debug) debug)
+    | Noop | Comment _ | Staged_compilation _ | Zero_out _ | Declare_local _ | Workgroup_barrier
+    | Seq _ | For_loop _ | Scan_loop _ | If _ | Set_local _ | Tile_mma _ ->
+        ());
+    fold_stmt_children ~stmt:emit_store_debug ~scalar:emit_scalar_debug ~init:() c
+  and emit_scalar_debug () (sc : scalar_t) =
+    fold_scalar_children ~stmt:emit_store_debug ~scalar:emit_scalar_debug ~init:() sc
+  in
+  add "|dbg:";
+  emit_store_debug () llc;
   if not !cacheable then None
   else Some (Stdlib.Digest.to_hex (Stdlib.Digest.string (Buffer.contents buf)))
 

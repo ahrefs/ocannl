@@ -2298,11 +2298,10 @@ val optimize :
     add-scatters in an [accum_prec] accumulator buffer when it strictly widens the destination's
     storage. Default [Fn.id] (no widening).
 
-    Under [Utils.debug_log_from_routines ()], the predicate the renderer logs under, or when the
-    [ll_source] dump is requested, a last stage fills every store's [debug] field in the optimized
-    code with the line {!to_doc} prints for it: the source line a routine log prints above the
-    store's values (gh-ocannl-2660). A store a later transform builds, and a lowering without dumps
-    rendered after logging is switched on, still log an empty source line. *)
+    [optimize] leaves every store's [debug] field untouched. Under routine logging, [C_syntax]
+    renders the [# ...] source line for every blank-[debug] store at codegen time through
+    {!store_source_printer} (minted once over the batch with trailing ["__"] reserved), while
+    keeping any explicit non-blank [debug] text verbatim. *)
 
 type analysis
 (** Decision-independent analysis of a lowered routine (gh-555 step 1): the structural per-node
@@ -2312,7 +2311,7 @@ type analysis
 
 val analyze_proc : Indexing.static_symbol list -> t -> analysis
 (** Compute the analysis once for a routine. [optimize] is [analyze_proc] followed by
-    [specialize_proc] (plus the pretty-printing callbacks and the routine-log annotation). *)
+    [specialize_proc] (plus the pretty-printing callbacks). *)
 
 val specialize_proc :
   ?blends_value_selects:bool ->

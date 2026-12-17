@@ -44,3 +44,9 @@ logged-optimize pre-schedule and Expand_zero stores name a __-suffixed node alik
 logged-optimize two-segment batch computes segment 0's twin: true
 logged-optimize two-segment batch computes segment 1's twin: true
 logged-optimize multi-segment batch keeps one disambiguated name for a shared twin across segments: true
+consecutive optimize (annotated -> blank) computes its values: true
+consecutive optimize (annotated -> blank) renders via batch printer, not stale debug: true
+consecutive optimize (blank -> annotated) computes its values: true
+consecutive optimize (blank -> annotated) preserves the explicit annotation: true
+consecutive optimize (annotated -> different) computes its values: true
+consecutive optimize (annotated -> different) logs the current annotation: true
