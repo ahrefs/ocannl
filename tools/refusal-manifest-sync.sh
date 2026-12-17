@@ -20,7 +20,8 @@
 #    and a row `<label>: true` of a reworded claim (no substitutions) for the new label -- the
 #    audit's coverage claims read the goldens for the NEW markers, so without this its first run
 #    could not pass. Those goldens, each touched or named source's catalogued ones (the
-#    refusal_control_scan_cases stanza's argument list) and the audit's own then run through
+#    refusal_control_scan_cases stanza's argument list), every sibling diff rule fed by those
+#    goldens' producer stanzas, and the audit's own then run through
 #    tools/test-run.sh, the first round forced (`dune build --force`), so every one of them runs
 #    and says its piece even where nothing it reads changed. A source whose manifest entries differ
 #    from REV's (a hand edit, say) has its goldens re-run too, as does a named SOURCE.
@@ -103,17 +104,31 @@ goldens=()
 while IFS= read -r line; do
   case $line in
     'rerun: @'*)
-      alias=${line#rerun: }
-      aliases+=("$alias")
-      dir=${alias#@}
-      dir=${dir%/runtest-*}
-      goldens+=("$dir/${alias##*/runtest-}.expected") ;;
+      rest=${line#rerun: }
+      case $rest in
+        *' '*)
+          alias=${rest%% *}
+          golden=${rest#* } ;;
+        *)
+          alias=$rest
+          dir=${alias#@}
+          dir=${dir%/runtest-*}
+          golden="$dir/${alias##*/runtest-}.expected" ;;
+      esac
+      case " ${aliases[*]+${aliases[*]}} " in
+        *" $alias "*) ;;
+        *) aliases+=("$alias") ;;
+      esac
+      case " ${goldens[*]+${goldens[*]}} " in
+        *" $golden "*) ;;
+        *) goldens+=("$golden") ;;
+      esac ;;
   esac
 done <<EOF
 $plan
 EOF
 [ "${#aliases[@]}" -gt 0 ] || exit 0
-echo "refusal-manifest-sync.sh: running ${#aliases[@]} golden(s)"
+echo "refusal-manifest-sync.sh: running ${#aliases[@]} alias(es) for ${#goldens[@]} golden(s)"
 logs=()
 round=1
 force=(--force)

@@ -603,3 +603,77 @@ let () =
       match refused [ offer ] with
       | Some reasons -> List.exists reasons ~f:(String.is_substring ~substring:"already ends in")
       | None -> false)
+
+(* Producer-rule sibling diff discovery: when a scanner's producer rule feeds two diff rules, every
+   diff alias fed by that producer rule is returned, and unrelated producers stay out. *)
+let () =
+  let synthetic_dune =
+    {|
+(rule
+ (targets scanner.actual scanner.filelist scanner_drifted.actual)
+ (action (progn (echo x))))
+
+(rule
+ (alias runtest-scanner)
+ (action (diff scanner.expected scanner.actual)))
+
+(rule
+ (alias runtest-scanner_drifted)
+ (action (diff scanner_drifted.expected scanner_drifted.actual)))
+
+(rule
+ (target alt.actual)
+ (action (echo y)))
+
+(rule
+ (aliases runtest runtest-alt-custom)
+ (action (diff? alt_golden.expected alt.actual)))
+
+(rule
+ (targets unrelated.actual)
+ (action (echo z)))
+
+(rule
+ (alias runtest-unrelated)
+ (action (diff unrelated.expected unrelated.actual)))
+|}
+  in
+  let stanzas = Test_scan.Dune_stanza_scan.stanzas synthetic_dune in
+  p "a producer stanza feeding two diff rules returns both diff aliases, and no unrelated rule"
+    (Poly.equal
+       (Sync.rerun_targets ~stanzas [ "scanner.expected" ])
+       [
+         ("runtest-scanner", "scanner.expected");
+         ("runtest-scanner_drifted", "scanner_drifted.expected");
+       ]);
+  p "producer_sibling_goldens expands a golden to its producer's sibling goldens"
+    (List.equal String.equal
+       (Sync.producer_sibling_goldens ~stanzas [ "scanner.expected" ])
+       [ "scanner.expected"; "scanner_drifted.expected" ]);
+  p "a diff? rule with (aliases runtest <specific>) uses the specific alias and its exact golden"
+    (Poly.equal
+       (Sync.rerun_targets ~stanzas [ "alt_golden.expected" ])
+       [ ("runtest-alt-custom", "alt_golden.expected") ]);
+  p "a golden with no diff rule (a test stanza) falls back to runtest-<stem>"
+    (Poly.equal
+       (Sync.rerun_targets ~stanzas [ "plain_test.expected" ])
+       [ ("runtest-plain_test", "plain_test.expected") ]);
+  let live_stanzas = Test_scan.Dune_stanza_scan.stanzas (In_channel.read_all "dune") in
+  p
+    "on the real test/operations/dune, test_config_consistency reaches both its primary and \
+     drifted diff aliases"
+    (Poly.equal
+       (Sync.rerun_targets ~stanzas:live_stanzas [ "test_config_consistency.expected" ])
+       [
+         ("runtest-test_config_consistency", "test_config_consistency.expected");
+         ("runtest-test_config_consistency_drifted", "test_config_consistency_drifted.expected");
+       ]);
+  p
+    "on the real test/operations/dune, shell_scripts_parse reaches its sibling \
+     harness_real_dune_legs diff alias"
+    (Poly.equal
+       (Sync.rerun_targets ~stanzas:live_stanzas [ "shell_scripts_parse.expected" ])
+       [
+         ("runtest-harness_real_dune_legs", "harness_real_dune_legs.expected");
+         ("runtest-shell_scripts_parse", "shell_scripts_parse.expected");
+       ])

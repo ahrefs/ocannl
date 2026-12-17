@@ -80,8 +80,10 @@ let claim_changes base =
   (List.concat renamed, List.concat unpaired)
 
 (* Each catalogued source's goldens: the refusal_control_scan_cases stanza's argument pairs. *)
-let catalogue () =
-  let stanzas = Stanza.stanzas (In_channel.read_all (Stdlib.Filename.concat operations "dune")) in
+let operations_stanzas () =
+  Stanza.stanzas (In_channel.read_all (Stdlib.Filename.concat operations "dune"))
+
+let catalogue stanzas =
   let audit =
     List.find stanzas ~f:(fun stanza ->
         List.mem (Stanza.names_of stanza) "refusal_control_scan_cases" ~equal:String.equal)
@@ -107,7 +109,7 @@ let offers logs =
         if not (Stdlib.Sys.file_exists log) then refuse "no run log %s" log;
         In_channel.read_lines log |> List.filter_map ~f:Manifest.parse_offer)
   in
-  let catalogue = catalogue () in
+  let catalogue = catalogue (operations_stanzas ()) in
   let goldens_of source =
     Option.value (List.Assoc.find catalogue source ~equal:String.equal) ~default:[]
     |> List.filter_map ~f:(fun golden ->
@@ -151,7 +153,8 @@ let () =
   in
   parse (List.tl_exn (Array.to_list (Sys.get_argv ())));
   (* Every argument is checked before anything is written: a refusal leaves the tree as it was. *)
-  let catalogue = catalogue () in
+  let stanzas = operations_stanzas () in
+  let catalogue = catalogue stanzas in
   List.iter !named ~f:(fun source ->
       if not (List.Assoc.mem catalogue source ~equal:String.equal) then
         refuse "%s is no source the refusal_control_scan_cases stanza catalogues" source);
@@ -218,6 +221,13 @@ let () =
       ~compare:String.compare
     |> List.filter ~f:(fun source -> List.Assoc.mem catalogue source ~equal:String.equal)
   in
+  (* Each source's catalogued goldens plus any sibling goldens fed by the same producer stanza, so
+     reworded claim rows in sibling goldens (such as test_config_consistency_drifted.expected) are
+     rewritten alongside the primary golden. *)
+  let expanded_catalogue =
+    List.map catalogue ~f:(fun (source, goldens) ->
+        (source, Sync.producer_sibling_goldens ~stanzas goldens))
+  in
   (* The goldens the rewording's text reaches, rewritten in place unless this is a dry run. *)
   let rewritten =
     Stdlib.Sys.readdir operations |> Array.to_list |> List.sort ~compare:String.compare
@@ -227,7 +237,7 @@ let () =
         let path = Stdlib.Filename.concat operations file in
         let golden = In_channel.read_all path in
         let sources =
-          List.filter_map catalogue ~f:(fun (source, goldens) ->
+          List.filter_map expanded_catalogue ~f:(fun (source, goldens) ->
               Option.some_if (List.mem goldens file ~equal:String.equal) source)
         in
         let updated = Sync.rewrite_golden ~sources plan golden in
@@ -246,9 +256,10 @@ let () =
     if List.is_empty sources && List.is_empty rewritten then []
     else [ "refusal_control_scan_cases.expected" ]
   in
-  List.dedup_and_sort goldens ~compare:String.compare
-  |> List.iter ~f:(fun golden ->
-      printf "rerun: @%s/runtest-%s\n" operations
-        (String.chop_suffix_exn golden ~suffix:".expected"));
+  List.iter (Sync.rerun_targets ~stanzas goldens) ~f:(fun (alias, golden) ->
+      match String.chop_suffix golden ~suffix:".expected" with
+      | Some stem when String.equal alias ("runtest-" ^ stem) ->
+          printf "rerun: @%s/%s\n" operations alias
+      | _ -> printf "rerun: @%s/%s %s/%s\n" operations alias operations golden);
   if List.is_empty plan.changes && List.is_empty sources then printf "nothing to sync\n";
   if not (List.is_empty plan.unresolved) then Stdlib.exit 1

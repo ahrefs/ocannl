@@ -654,3 +654,115 @@ let render_offers ~manifest_path ~needing offered =
             key (List.length claims) manifest_path;
           List.iter claims ~f:entry);
   Buffer.contents buffer
+
+(** Reading a directory's dune stanzas for every diff rule fed by a scanner's producer rule.
+
+    Recognised forms (closed):
+    - Top-level [(rule ...)] stanzas of the parsed dune file (not [(subdir ...)] or [include]).
+    - Producer rules: [(rule ...)] stanzas declaring generated target atoms in [(target ...)] or
+      [(targets ...)] (explicit targets only; inferred-target actions and non-atom entries such as
+      [(dir ...)] are ignored).
+    - Diff rules: [(rule ...)] stanzas carrying an [(alias ...)] or [(aliases ...)] field and one or
+      more [(diff <golden> <actual>)] or [(diff? <golden> <actual>)] forms anywhere inside
+      [(action ...)] where both operands are atoms and [<golden>] is a local filename (no slash,
+      backslash, or [..]). When [(aliases ...)] lists both [runtest] and a specific alias, [runtest]
+      is dropped so the sync runs the per-test alias rather than the whole directory's [runtest].
+
+    A golden [g] reaches every producer rule whose explicit targets include the [<actual>] of a diff
+    rule naming [g], and through that producer rule every diff rule fed by any of its explicit
+    targets. A golden matched by no diff rule (such as a [(test ...)] stanza) falls back to
+    [("runtest-" ^ stem, g)] when it ends in [".expected"]. *)
+
+let is_local_filename name =
+  (not (String.is_empty name))
+  && (not (String.equal name ".."))
+  && (not (String.mem name '/'))
+  && not (String.mem name '\\')
+
+let producer_targets stanzas =
+  List.filter_map stanzas ~f:(fun stanza ->
+      match Dune_stanza_scan.head stanza with
+      | Some "rule" ->
+          let targets =
+            List.concat_map [ "target"; "targets" ] ~f:(fun key ->
+                Option.value (Dune_stanza_scan.field stanza key) ~default:[]
+                |> List.filter_map ~f:(function Sexp.Atom a -> Some a | Sexp.List _ -> None))
+          in
+          Option.some_if (not (List.is_empty targets)) targets
+      | _ -> None)
+
+let rec action_diffs = function
+  | Sexp.List [ Sexp.Atom ("diff" | "diff?"); Sexp.Atom golden; Sexp.Atom actual ]
+    when is_local_filename golden ->
+      [ (golden, actual) ]
+  | Sexp.List children -> List.concat_map children ~f:action_diffs
+  | Sexp.Atom _ -> []
+
+let diff_rules stanzas =
+  List.concat_map stanzas ~f:(fun stanza ->
+      match Dune_stanza_scan.head stanza with
+      | Some "rule" ->
+          let aliases =
+            match Dune_stanza_scan.aliases_of stanza with
+            | [] -> []
+            | xs -> (
+                match List.filter xs ~f:(Fn.non (String.equal "runtest")) with
+                | [] -> xs
+                | specific -> specific)
+          in
+          let diffs =
+            Option.value_map
+              (Dune_stanza_scan.field stanza "action")
+              ~default:[] ~f:(List.concat_map ~f:action_diffs)
+          in
+          List.concat_map aliases ~f:(fun alias ->
+              List.map diffs ~f:(fun (golden, actual) -> (alias, golden, actual)))
+      | _ -> [])
+
+let producer_actuals ~stanzas goldens =
+  let diffs = diff_rules stanzas in
+  let producers = producer_targets stanzas in
+  let direct_actuals =
+    List.filter_map diffs ~f:(fun (_, golden, actual) ->
+        Option.some_if (List.mem goldens golden ~equal:String.equal) actual)
+  in
+  let expanded_actuals =
+    List.concat_map producers ~f:(fun targets ->
+        if List.exists targets ~f:(fun t -> List.mem direct_actuals t ~equal:String.equal) then
+          targets
+        else [])
+  in
+  (diffs, expanded_actuals)
+
+(** [goldens] together with every sibling golden diffed against another target of the same producer
+    rule in [stanzas]. *)
+let producer_sibling_goldens ~stanzas goldens =
+  let diffs, expanded_actuals = producer_actuals ~stanzas goldens in
+  let siblings =
+    List.filter_map diffs ~f:(fun (_, golden, actual) ->
+        Option.some_if (List.mem expanded_actuals actual ~equal:String.equal) golden)
+  in
+  List.dedup_and_sort (goldens @ siblings) ~compare:String.compare
+
+(** Every [(alias, golden)] pair to re-run for [goldens]: every diff rule matching one of [goldens]
+    or fed by another target of that diff rule's producer stanza, plus [("runtest-" ^ stem, g)] for
+    any [.expected] golden matched by no diff rule (a [(test ...)] stanza). *)
+let rerun_targets ~stanzas goldens =
+  let diffs, expanded_actuals = producer_actuals ~stanzas goldens in
+  let matched_diffs =
+    List.filter_map diffs ~f:(fun (alias, golden, actual) ->
+        Option.some_if
+          (List.mem goldens golden ~equal:String.equal
+          || List.mem expanded_actuals actual ~equal:String.equal)
+          (alias, golden))
+  in
+  let covered_goldens = List.map matched_diffs ~f:snd in
+  let fallbacks =
+    List.filter_map goldens ~f:(fun golden ->
+        if List.mem covered_goldens golden ~equal:String.equal then None
+        else
+          Option.map (String.chop_suffix golden ~suffix:".expected") ~f:(fun stem ->
+              ("runtest-" ^ stem, golden)))
+  in
+  List.dedup_and_sort (matched_diffs @ fallbacks) ~compare:(fun (a1, g1) (a2, g2) ->
+      match String.compare a1 a2 with 0 -> String.compare g1 g2 | c -> c)

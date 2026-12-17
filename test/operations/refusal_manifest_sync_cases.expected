@@ -63,3 +63,9 @@ an accepted offer is the table's last entry, its claim's text verbatim, the rest
 two accepted at once land in the order given, into an empty table too: true
 an offer for no row's source, for no current direct failure, for a catalogue-only key, an entry already held or given twice, or an empty claim, is refused, naming why: true
 an offer whose claim already ends in `: true` is refused rather than doubling the suffix: true
+a producer stanza feeding two diff rules returns both diff aliases, and no unrelated rule: true
+producer_sibling_goldens expands a golden to its producer's sibling goldens: true
+a diff? rule with (aliases runtest <specific>) uses the specific alias and its exact golden: true
+a golden with no diff rule (a test stanza) falls back to runtest-<stem>: true
+on the real test/operations/dune, test_config_consistency reaches both its primary and drifted diff aliases: true
+on the real test/operations/dune, shell_scripts_parse reaches its sibling harness_real_dune_legs diff alias: true
