@@ -1019,7 +1019,7 @@ type thread_storage = [ `Device | `Shared | `Thread ]
     space [C_syntax.mma_space] spells them, so the fragment-operand sites answer the same question
     by coercing this classifier rather than repeating it. *)
 
-type thread_slot = [ `Grid | `Workgroup ] * int
+type thread_slot = [ `Grid | `Workgroup ] * int [@@deriving sexp_of, equal]
 (** One coordinate of thread identity: the hardware dimension a bound loop occupies
     ({!hardware_axis_info}'s kind and slot). *)
 
@@ -1635,17 +1635,50 @@ val validate_lane_bounds : ?site:string -> ?comp_prec:(Ops.prec -> Ops.prec) -> 
     the node, the modulus, the rendered precision and its lane count. Applied at the shared
     [Raise_backend.compile] site before rendering, on every backend and with no config key. *)
 
+(** Structured violation returned by {!parallel_violation}, one constructor per hardware-annotation
+    rule (gh-ocannl-1463, row Y3 of gh-ocannl-2666). *)
+type parallel_violation =
+  | Nonzero_start of { index : Indexing.symbol; from_ : int }
+  | Too_many_workgroup_slots of { index : Indexing.symbol; slot : int }
+  | Annotated_loop_in_local_scope
+  | Barrier_workgroup_extent_mismatch of { slot : int; extent : int; max_extent : int }
+  | Barrier_under_guard
+  | Non_uniform_inserted_collective of {
+      index : Indexing.symbol;
+      form : inserted_collective_form;
+      extent : int;
+      warp_size : int;
+    }
+  | Outer_local_write_in_hardware_loop of {
+      loop : Indexing.symbol;
+      axis : axis_type;
+      local : scope_id;
+    }
+  | Uncovered_materialized_write of {
+      tn : Tnode.t;
+      missing : thread_slot list;
+      is_host_constant : bool;
+    }
+  | Zero_out_in_parallel of { tn : Tnode.t }
+  | Tile_mma_lane_not_enclosing_workgroup of { lane : Indexing.symbol }
+  | Tile_mma_base_mentions_lane of { lane : Indexing.symbol }
+[@@deriving sexp_of, equal, variants]
+
+val parallel_violation_message : parallel_violation -> string
+(** The single exhaustive diagnostic renderer for {!type-parallel_violation}, shared by
+    {!validate_parallel} and {!validate_parallel_classified}. *)
+
 val parallel_violation :
   ?warp_size:int ->
   ?reassociable:(Tnode.t -> bool) ->
   ?fork_join:bool ->
   Tnode.Placements.t ->
   t ->
-  string option
+  parallel_violation option
 (** The predicate form of {!validate_parallel}: [None] when the code passes every rule listed there,
-    else a description of the first violation found. Only a violation is returned: an exception
-    raised beneath the check (a broken internal invariant, a Base [_exn] in an analysis it calls)
-    propagates. *)
+    else the first structured {!type-parallel_violation} found. Only a violation is returned: an
+    exception raised beneath the check (a broken internal invariant, a Base [_exn] in an analysis it
+    calls) propagates. *)
 
 val validate_parallel :
   ?warp_size:int ->
@@ -1670,15 +1703,21 @@ val validate_parallel :
     [Online_softmax.reassociable_local]) it also refuses a lane collective the renderer inserts
     ({!inserted_collectives}) under control flow that is not uniform across the lanes it spans
     (gh-ocannl-1238 for barriers, gh-ocannl-1334 for warp shuffles); the default [warp_size] of 0 is
-    a backend rendering no warp shuffles. [fork_join] (default [false], hardware-thread semantics)
-    states the C backends' execution model (gh-ocannl-1458): each pool-parallel [Grid] loop is one
-    synchronous dispatch joined before the next statement, and code outside every [Grid] loop runs
-    once, on the calling thread. Every other annotated loop renders serially, so no write can
-    execute once per index of an uncovered dimension: the coverage rule counts nothing for any
-    write, and of the write rules only a whole-node [Zero_out] of a materialized node under a [Grid]
-    loop stays refused (every iteration zeroes the whole node). Does not prove iteration
-    independence: an annotating pass proves it for the annotations it mints, and the renderer asks
-    {!unseparated_thread_write} of every binding it actually emits. *)
+    a backend rendering no warp shuffles. Under hardware-thread mode ([fork_join = false]) it also
+    refuses any active ([slot_max_extent > 1]), live ([to_ >= from_]) hardware-annotated loop whose
+    body writes a scope local ({!Affine.Local_write}) bound outside that loop, except for a
+    [Workgroup_reduce] loop recognized as a licensed reassociable lane all-reduce
+    ([reassociable id.tn] and {!accum_local_update_parts}, gh-ocannl-1463). [fork_join] (default
+    [false], hardware-thread semantics) states the C backends' execution model (gh-ocannl-1458):
+    each pool-parallel [Grid] loop is one synchronous dispatch joined before the next statement
+    ([C_syntax.parallel_grid_safe] declines escaping locals to serial), and code outside every
+    [Grid] loop runs once, on the calling thread. Every other annotated loop renders serially, so no
+    write can execute once per index of an uncovered dimension: the coverage rule and the
+    outer-local hardware-loop rule count nothing, and of the write rules only a whole-node
+    [Zero_out] of a materialized node under a [Grid] loop stays refused (every iteration zeroes the
+    whole node). Does not prove iteration independence: an annotating pass proves it for the
+    annotations it mints, and the renderer asks {!unseparated_thread_write} of every binding it
+    actually emits. *)
 
 val validate_parallel_classified :
   warp_size:int ->
@@ -2738,6 +2777,23 @@ val affine_relations : t -> Tnode.t Affine.access list * Tnode.t Affine.statemen
     (whose accesses are not enumerated: callers needing exhaustiveness check for the [Staged] row),
     [Tile_mma] as a construct, and merge-buffer reads. A "between two points, what else runs?"
     question is a query over the pair — never a fresh walk over the raw code. *)
+
+type local_binders
+(** Per-local enclosing binder sets extracted from {!Affine.Local_declare} rows of
+    {!affine_relations}, shared by {!parallel_violation} and [Schedule.loop_verdict]
+    (gh-ocannl-1463, gh-ocannl-2872). *)
+
+val local_binders_of_effects : Tnode.t Affine.statement_effect list -> local_binders
+(** Collects, for each declared scope local in [effects], every enclosing loop symbol in its
+    [Affine.Local_declare] row(s). *)
+
+val local_bound_in_loop : local_binders -> loop_index:Indexing.symbol -> scope_id -> bool
+(** Whether [id] has a declaration enclosed by [loop_index] in [binders]. *)
+
+val has_set_local : t -> bool
+(** Fast check whether [t] contains any [Set_local] statement (including inside [Local_scope]
+    bodies), used to gate {!affine_relations} extraction in {!parallel_violation} and
+    [Schedule.nest_hazards]. *)
 
 val affine_accesses : t -> Tnode.t Affine.access list
 (** The access half of {!affine_relations}. *)

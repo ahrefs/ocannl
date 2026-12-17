@@ -2,9 +2,26 @@ legal: no violation: true
 legal: the check asked the callback about the local: true
 legal: validate_parallel accepts it: true
 legal: the classified wrapper accepts it: true
-misannotated: the violation is returned, naming the loop's start: true
+misannotated: parallel_violation returns typed Nonzero_start: true
+misannotated: parallel_violation_message names the loop's start: true
 misannotated: validate_parallel raises it, prefixed: true
 misannotated: the classified wrapper raises it as an illegal schedule: true
 broken callback: parallel_violation lets the Invalid_argument through: true
 broken callback: validate_parallel lets it through: true
 broken callback: the classified wrapper lets it through, unclassified: true
+outer local (Workgroup_reduce): admitted under not fork_join when reassociable licenses it: true
+outer local (Workgroup_reduce): refused when reassociable does not license it: true
+outer local (Workgroup_reduce): multi-statement recurrence refused even if reassociable: true
+outer local (Workgroup_reduce): non-associative update refused even if reassociable: true
+outer local (Workgroup): refused under not fork_join: true
+outer local (Grid): refused under not fork_join: true
+outer local (Grid): admitted under fork_join:true (cc keeps serial fallback): true
+nested Grid/Workgroup: local bound in Grid but written in Workgroup is refused for Workgroup: true
+duplicate Workgroup symbol: inner declaration in copy 1 does not mask outer write in copy 2: true
+duplicate Workgroup_reduce symbol: distinct licensed reassociable locals are admitted: true
+read-only outer local in Workgroup loop is admitted: true
+inner Declare_local, Scan_loop carried and Local_scope in Workgroup loop are admitted: true
+unit-extent Workgroup loop writing an outer local is admitted: true
+outer local written only inside a dead nested loop is admitted: true
+live Workgroup loop writing an outer local inside a dead outer loop is admitted: true
+pre-guarded licensed Workgroup_reduce stays recognized before and after guard_annotated_extents: true

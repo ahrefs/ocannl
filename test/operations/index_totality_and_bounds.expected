@@ -15,6 +15,8 @@ Direct partial-sum: axis_index_total declines overflowing left-associated sum at
 Point 1a: Privatize refuses bare Iterator whose loop range exceeds int32: true
 Point 1b: Privatize refuses bare Iterator over unbounded static symbol: true
 Point 1c: Privatize accepts bare Iterator over bounded in-range static symbol: true
+Point 1c (gh-ocannl-2662): schedule_legality with static_indices matches apply_classified: true
+Point 1c (gh-ocannl-2662): schedule_legality without static_indices refuses the same Privatize: true
 Point 1d: simplify_llc retains And on unbounded bare Iterator: true
 Point 1e: simplify_llc retains And on out-of-int32 bare Iterator: true
 Point 1f: simplify_llc promotes And to Mul on bounded in-range bare Iterator: true

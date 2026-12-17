@@ -2471,7 +2471,7 @@ let sr_block_hoist ~static_indices (opt : LL.optimized) ~axis ~tn ~swaps ~coales
       | None | Some [] -> []
       | Some cells ->
           let ops = sr_block_hoist_ops ~block cells in
-          let verdicts = Sched.schedule_legality split_opt ops in
+          let verdicts = Sched.schedule_legality ~static_indices split_opt ops in
           if
             List.length verdicts = List.length ops
             && List.for_all verdicts ~f:(fun (_, v) -> Sched.equal_op_verdict v Sched.Op_legal)
@@ -2500,7 +2500,7 @@ let split_reduce_sites ?(static_indices = []) (opt : LL.optimized) : sr_site lis
      Anything short of all-legal drops the site. *)
   let apply_swaps swaps =
     let ops = List.map swaps ~f:(fun (outer, inner) -> Sched.Swap { outer; inner }) in
-    let verdicts = Sched.schedule_legality opt ops in
+    let verdicts = Sched.schedule_legality ~static_indices opt ops in
     if
       List.length verdicts <> List.length ops
       || not (List.for_all verdicts ~f:(fun (_, v) -> Sched.equal_op_verdict v Sched.Op_legal))

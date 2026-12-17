@@ -389,12 +389,11 @@ let () =
     let s = LL.get_scope local_tn in
     let scoped =
       if outer then
-        seq (declare_local s)
-          (seq
-             (LL.Set_local (s, c 100.))
-             (seq
-                (loop_n ~axis i n (seq (set_at y at_i (LL.Get_local s)) (LL.Set_local (s, tick i))))
-                (set_at out (fixed 0) (LL.Get_local s))))
+        let loop =
+          loop_n ~axis i n (seq (set_at y at_i (LL.Get_local s)) (LL.Set_local (s, tick i)))
+        in
+        let body = if tail then seq loop (set_at out (fixed 0) (LL.Get_local s)) else loop in
+        seq (declare_local s) (seq (LL.Set_local (s, c 100.)) body)
       else
         let loop =
           loop_n ~axis i n
@@ -455,6 +454,98 @@ let () =
   in
   p_close "inner scope local: the Workgroup retype matches the materialized serial loop"
     (List.hd_exn workgroup) (List.hd_exn twin_serial) ~tol:(fun _ -> 0.);
+  let gpu_leg = Verdict.leg ~when_:(not on_cpu) ~on:backend_name () in
+  in_leg ~leg:gpu_leg "inner scope local: Workgroup retype binds the loop to a hardware register"
+    (fun label ->
+      let register = match backend_name with "metal" -> "lid.x" | _ -> "threadIdx.x" in
+      let ident = Ir.Indexing.symbol_ident inner_i in
+      let src = Generated.read "inner_local_wg" in
+      p label
+        (List.exists (String.split_lines src) ~f:(fun line ->
+             String.is_substring line ~substring:(" " ^ ident ^ " = (")
+             && String.is_substring line ~substring:register)
+        && not (String.is_substring src ~substring:(" " ^ ident ^ " = 0;"))));
+  (* gh-ocannl-1463: [Retype { axis = i; ty = Workgroup }] (and [Grid]) over [Declare_local s; s =
+     100; for i { y[i] = s; s = i + 1 }] breaks loop-carried scalar state when bound to hardware
+     threads. On GPU backends compilation refuses it as [Illegal_schedule]; on cc ([fork_join:true])
+     [Workgroup] iterates serially and [Grid] falls back via [Grid_scope_local_escapes], so both
+     preserve the serial values. *)
+  let check_outer_hw ~name ty =
+    let outer_serial, outer_i = build ~tail:false ~name ~outer:true LL.Serial in
+    let scheduled = Sched.apply [ Sched.Retype { axis = outer_i; ty } ] outer_serial in
+    let label_prefix =
+      "outer scope local (" ^ Sexp.to_string (LL.sexp_of_axis_type ty) ^ " retype)"
+    in
+    p
+      (label_prefix
+     ^ ": parallel_violation ~fork_join:false returns Outer_local_write_in_hardware_loop")
+      (match
+         LL.parallel_violation ~fork_join:false scheduled.LL.optimize_ctx.placements
+           scheduled.LL.llc
+       with
+      | Some (LL.Outer_local_write_in_hardware_loop { loop; axis; local }) ->
+          Ir.Indexing.equal_symbol loop outer_i
+          && LL.equal_axis_type axis ty && Tn.equal local.tn local_tn
+      | _ -> false);
+    if not on_cpu then (
+      Generated.arm name;
+      let outcome = link_outcome ~name ~provenance:Ir.Schedule_outcome.User_schedule scheduled in
+      let refused =
+        match outcome with
+        | Error
+            (Ir.Schedule_outcome.Classified
+               {
+                 phase = Ir.Schedule_outcome.Backend_codegen;
+                 cause =
+                   Ir.Schedule_outcome.Illegal_schedule
+                     { check = "Low_level.validate_parallel"; detail };
+                 _;
+               }) ->
+            String.is_substring detail ~substring:"bound outside it"
+        | Ok _ | Error (Ir.Schedule_outcome.Classified _) | Error (Ir.Schedule_outcome.Fatal _) ->
+            false
+      in
+      p (label_prefix ^ ": refused on GPU or falls back to exact serial values on CPU") refused)
+    else
+      let got = execute ~name scheduled ~seed:[ (y, blank n); (out, blank 1) ] ~read:[ y ] in
+      p_close (label_prefix ^ ": refused on GPU or falls back to exact serial values on CPU")
+        (List.hd_exn got) expected_y ~tol:(fun _ -> 0.)
+  in
+  check_outer_hw ~name:"outer_local_wg" LL.Workgroup;
+  check_outer_hw ~name:"outer_local_grid" LL.Grid;
+  (* gh-ocannl-1463: the default GPU annotator must not emit hardware axes for a loop that writes an
+     outer scope local (otherwise automatic scheduling would produce a schedule [validate_parallel]
+     refuses), while still annotating its inner-local twin. *)
+  let big_n = 1024 in
+  let big_node = node_factory ~first_id:27690 ~dims:[| big_n |] () in
+  let big_y = big_node "outer_local_big_y" in
+  let big_loc_tn = big_node ~dims:[| 1 |] "outer_local_big_s" in
+  materialize big_y;
+  virtualize big_loc_tn;
+  let build_big ~name ~outer =
+    let i = sym () in
+    let s = LL.get_scope big_loc_tn in
+    let raw = loop_n i big_n (set_at big_y (iter i) (tick i)) in
+    let scoped =
+      if outer then
+        seq (declare_local s)
+          (seq
+             (LL.Set_local (s, c 100.))
+             (loop_n i big_n
+                (seq (set_at big_y (iter i) (LL.Get_local s)) (LL.Set_local (s, tick i)))))
+      else
+        loop_n i big_n
+          (seq (declare_local s)
+             (seq (LL.Set_local (s, tick i)) (set_at big_y (iter i) (LL.Get_local s))))
+    in
+    optimize_scoped ~materialized:[ big_y ] ~name ~raw scoped
+  in
+  let big_outer = build_big ~name:"outer_local_big_outer" ~outer:true in
+  let big_inner = build_big ~name:"outer_local_big_inner" ~outer:false in
+  let big_inner_sched = Sched.default_gpu ~min_parallel:64 big_inner in
+  p_empty ~over:big_inner_sched "default_gpu leaves a loop writing an outer scope local unannotated"
+    (Sched.default_gpu ~min_parallel:64 big_outer);
+  p "default_gpu still annotates the inner-local twin" (not (List.is_empty big_inner_sched));
   (* gh-ocannl-2872: binder rows for [Scan_loop] carried pairs and [Local_scope]s let
      [Schedule.loop_verdict] decide local ownership from [affine_relations] alone, without
      re-walking the IR. Reuse [inner_serial] and [y] so these structural probes emit no extra [.ll]

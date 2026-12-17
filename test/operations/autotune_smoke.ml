@@ -270,6 +270,10 @@ let () =
     "search (not part of the golden): %d candidate(s) timed, %d timing(s) refused, %d candidate(s) \
      failed\n"
     r1.Autotune.candidates_timed r1.Autotune.timings_contended r1.Autotune.candidates_failed;
+  List.iter r1.Autotune.declines ~f:(fun (d : Autotune.decline_summary) ->
+      Stdio.eprintf "search decline entry (not part of the golden): %s x%d\n%!"
+        (Sexp.to_string_hum (Ir.Schedule_outcome.sexp_of_rejection_key d.key))
+        d.count);
   p "first tune call timed at least the baseline, or was refused its timings by contention"
     (r1.Autotune.candidates_timed >= 1 || r1.Autotune.timings_contended > 0);
   p "a completed search carries no terminal failure" (Option.is_none (Autotune.terminal_failure r1));

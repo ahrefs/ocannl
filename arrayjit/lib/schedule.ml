@@ -2894,7 +2894,9 @@ type application = {
   minted_origins : loop_origin Map.M(Indexing.Symbol).t ref;
 }
 
-let start_application ?(static_indices = []) entry =
+(* [static_indices] is required here so every entry point that applies ops (notably [Privatize],
+   which bounds static symbols from it) passes its static ranges explicitly (gh-ocannl-2662). *)
+let start_application ~static_indices entry =
   {
     entry;
     entry_loops = lazy (Low_level.loop_ranges entry);
@@ -6373,8 +6375,10 @@ let apply_opt_op ~app (opt : Low_level.optimized) (op : optop) : Low_level.optim
    here judges the result relative to the input. The zero-expansion caller supplies an isolated
    [Zero_out]. [Privatize] judges its tile width on the program the op is given, and there is no
    final re-check — a probe's result is discarded, or (zero expansion) mints no tile. *)
+(* [probe_opt_op] only serves [Stage], [Coalesce] and [Split_reduce] (never [Privatize]), none of
+   which reads [app.static_indices]. *)
 let probe_opt_op (opt : Low_level.optimized) (op : optop) : Low_level.optimized =
-  apply_opt_op ~app:(start_application opt.Low_level.llc) opt op
+  apply_opt_op ~app:(start_application ~static_indices:[] opt.Low_level.llc) opt op
 
 (* gh-ocannl-537: the recognizer's answer to "which loops would have to enclose the reduction for
    this site to be splittable". Probed hermetically like [op_legality]'s [Split_reduce] arm — the
@@ -6886,24 +6890,17 @@ let loop_verdict ~plc ~(syms : Indexing.symbol list) ~(outside : (int, bool) Has
         | Low_level.For_loop { index; _ } -> index
         | _ -> invalid_arg "Schedule.loop_verdict: not a For_loop"
       in
-      (* gh-ocannl-2872: query the loop's own [Local_declare] rows (from [Declare_local],
-         [Local_scope] and [Scan_loop] carried pairs) rather than re-walking the IR. Requiring
-         [loop_index] in [e_loops] ensures a declaration outside [loop] is never counted as bound
-         inside it. *)
-      let bound = Hash_set.create (module Low_level.Scope_id) in
-      List.iter effects ~f:(fun (e : _ Affine.statement_effect) ->
-          match e.Affine.e_kind with
-          | Affine.Local_declare { local_tn; local_id }
-            when Affine.Loop_chain.mem e.Affine.e_loops loop_index ->
-              Hash_set.add bound { Low_level.tn = local_tn; scope_id = local_id }
-          | Affine.Local_declare _ | Affine.Local_write _ | Affine.Local_read _ | Affine.Scope_body
-          | Affine.Merge_read _ | Affine.Barrier | Affine.Staged | Affine.Mma ->
-              ());
+      (* gh-ocannl-2872 / gh-ocannl-1463: query the loop's own [Local_declare] rows via the shared
+         {!Low_level.local_binders_of_effects} helper (covering [Declare_local], [Local_scope] and
+         [Scan_loop] carried pairs) rather than re-walking the IR. *)
+      let binders = Low_level.local_binders_of_effects effects in
       let unenumerated (e : _ Affine.statement_effect) =
         match e.Affine.e_kind with
         | Affine.Staged -> Some "staged code, whose accesses are not enumerated"
         | Affine.Local_write { local_tn; local_id }
-          when not (Hash_set.mem bound { Low_level.tn = local_tn; scope_id = local_id }) ->
+          when not
+                 (Low_level.local_bound_in_loop binders ~loop_index
+                    { Low_level.tn = local_tn; scope_id = local_id }) ->
             Some
               (Stdlib.Format.asprintf "a write of the scope local %a bound outside it"
                  Tn.Debug_name.pp (Tn.debug_name local_tn))
@@ -7247,7 +7244,8 @@ let scope_bodies_hold_loops (llc : Low_level.t) : bool =
    the C backends a scope and a bare tile render alike (both register-tile), so the refusal costs
    them only the materializing unrolls inside a scope, whose in-place [Unroll] twins stay
    admitted. *)
-let scope_verdict (opt : Low_level.optimized) (op : optop) : op_verdict option =
+let scope_verdict ?(static_indices = []) (opt : Low_level.optimized) (op : optop) :
+    op_verdict option =
   let pipelined = not (Map.is_empty opt.Low_level.pipelined) in
   let fragmented = not (Set.is_empty opt.Low_level.simdgroup_fragments) in
   let scoped = scope_bodies_hold_loops opt.Low_level.llc in
@@ -7261,7 +7259,9 @@ let scope_verdict (opt : Low_level.optimized) (op : optop) : op_verdict option =
       | Stage _ | Privatize _ | Tensorize _ | Fold_mma _ | Fuse_epilogue _ | Split_reduce _ ->
           Low_level.hermetic_copy opt
     in
-    match apply_opt_op_unchecked ~app:(start_application opt.Low_level.llc) probe op with
+    match
+      apply_opt_op_unchecked ~app:(start_application ~static_indices opt.Low_level.llc) probe op
+    with
     | exception Schedule_outcome.Cause_at _ -> None
     | applied -> (
         let grammar =
@@ -7405,10 +7405,11 @@ let access_legality (opt : Low_level.optimized) (op : optop) : op_verdict =
 
 (* The staging-scope invariant first: a move that breaks it is unrenderable whatever the access
    queries would say about its races. *)
-let op_legality (opt : Low_level.optimized) (op : optop) : op_verdict =
-  match scope_verdict opt op with Some v -> v | None -> access_legality opt op
+let op_legality ?(static_indices = []) (opt : Low_level.optimized) (op : optop) : op_verdict =
+  match scope_verdict ~static_indices opt op with Some v -> v | None -> access_legality opt op
 
-let schedule_legality (opt : Low_level.optimized) (sched : schedule) : (optop * op_verdict) list =
+let schedule_legality ?(static_indices = []) (opt : Low_level.optimized) (sched : schedule) :
+    (optop * op_verdict) list =
   let opt = Low_level.hermetic_copy opt in
   (* Applied the way {!apply_classified} applies it: an impure entry is refused before any op is
      probed (gh-ocannl-2314; untyped, so it propagates as the routine's fault rather than charging
@@ -7416,11 +7417,11 @@ let schedule_legality (opt : Low_level.optimized) (sched : schedule) : (optop * 
      its [entry] ([Privatize] judges its tile width there). *)
   if not (List.is_empty sched) then
     check_entry_scope_purity ~caller:"Schedule.schedule_legality" opt.Low_level.llc;
-  let app = start_application opt.Low_level.llc in
+  let app = start_application ~static_indices opt.Low_level.llc in
   let rec go opt acc = function
     | [] -> List.rev acc
     | op :: tl -> (
-        let v = op_legality opt op in
+        let v = op_legality ~static_indices opt op in
         match v with
         | Op_illegal _ -> List.rev ((op, v) :: acc)
         | _ -> (
@@ -7737,6 +7738,24 @@ let nest_chain ~plc ~lanes ~preamble_reductions ~shared_locals ~select_chain ~ma
    argument): concurrent iterations of [syms] must not conflict on any written node. Raises [Bail]
    when the nest is not provably independent over them. *)
 let nest_hazards ~plc (n : nest_info) (syms : Indexing.symbol list) : unit =
+  (* gh-ocannl-1463: a loop whose live body writes a scope local declared outside it cannot be
+     parallelized without breaking loop-carried / escaping scalar state; bail before proposing
+     hardware annotations that [Low_level.validate_parallel] refuses. *)
+  (if Low_level.has_set_local n.n_loops then
+     let _, effects = Low_level.affine_relations n.n_loops in
+     let binders = Low_level.local_binders_of_effects effects in
+     if
+       List.exists effects ~f:(fun (e : _ Affine.statement_effect) ->
+           match e.Affine.e_kind with
+           | Affine.Local_write { local_tn; local_id } when Affine.loops_live e.Affine.e_loops ->
+               let id = { Low_level.tn = local_tn; scope_id = local_id } in
+               List.exists syms ~f:(fun sym ->
+                   Affine.Loop_chain.mem e.Affine.e_loops sym
+                   && not (Low_level.local_bound_in_loop binders ~loop_index:sym id))
+           | Affine.Local_write _ | Affine.Local_declare _ | Affine.Local_read _ | Affine.Scope_body
+           | Affine.Merge_read _ | Affine.Barrier | Affine.Staged | Affine.Mma ->
+               false)
+     then raise Bail);
   let env = Low_level.loop_ranges n.n_loops in
   let range = Affine.Loop_ranges.find env in
   let dup = Affine.Loop_ranges.mem env in

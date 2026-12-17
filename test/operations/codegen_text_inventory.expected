@@ -168,7 +168,9 @@ test/operations/cpu_simd_reduction.ml [run by @test/operations/runtest-cpu_simd_
     "#pragma"
     "Vectorized reduction rendering"
     "vector_size"
-test/operations/cpu_vectorized.ml [run by @test/operations/runtest-cpu_vectorized]
+test/operations/cpu_vectorized.ml [run by @test/operations/runtest-cpu_vectorized; also pins text this scan cannot name: computed fragment, untraced callback, opaque aggregate component]
+    " " ^ ... ^ " = ("
+    " " ^ ... ^ " = 0;"
     "#pragma"
     "__builtin_memcpy"
     "float4_t"
@@ -213,8 +215,7 @@ test/operations/float_literal_forms.ml [run by @test/operations/runtest-float_li
 test/operations/fresh_build_kernel_text.ml [run by @test/operations/runtest-fresh_build_kernel_text; also pins text this scan cannot name: untraced callback]
 test/operations/frozen_master_pack.ml [run by @test/operations/runtest-frozen_master_pack; also pins text this scan cannot name: untraced callback]
     ... ^ "["
-test/operations/gpu_lane_reduction.ml [run by @test/operations/runtest-gpu_lane_reduction; also pins text this scan cannot name: computed fragment, untraced callback]
-    " " ^ ... ^ " = ("
+test/operations/gpu_lane_reduction.ml [run by @test/operations/runtest-gpu_lane_reduction; also pins text this scan cannot name: computed fragment, untraced callback, opaque aggregate component, mutation or unseen buffer write, rebound parameter]
     " " ^ ... ^ " = 0;"
     "lane all-reduce into a scope local"
 test/operations/gpu_packed_prec.ml [run by @test/operations/runtest-gpu_packed_prec; also pins text this scan cannot name: untraced callback, forwarded parameter, opaque aggregate component, mutation or unseen buffer write]
@@ -929,7 +930,7 @@ test/operations/cc_half_excess_precision.ml [through Ll_test.execute; run by @te
 test/operations/cc_kernel_outline.ml [through Ll_test.execute; run by @test/operations/runtest-cc_kernel_outline]
 test/operations/cc_march_census.ml [through Ll_test.link; run by @test/operations/runtest-cc_march_census-emission, @test/operations/runtest-cc_march_census-emission-outlined, @test/operations/runtest-cc_march_census-w16_native_foreign, @test/operations/runtest-cc_march_census-w16_native_host, @test/operations/runtest-cc_march_census-w16_wide_foreign, @test/operations/runtest-cc_march_census-w16_wide_host, @test/operations/runtest-cc_march_census-w32_native_foreign, @test/operations/runtest-cc_march_census-w32_native_host, @test/operations/runtest-cc_march_census-w32_wide_foreign, @test/operations/runtest-cc_march_census-w32_wide_host, @test/operations/runtest-cc_march_census-w64_native_foreign, @test/operations/runtest-cc_march_census-w64_native_host, @test/operations/runtest-cc_march_census-w64_wide_foreign, @test/operations/runtest-cc_march_census-w64_wide_host]
 test/operations/cc_trig_reduction.ml [through Ll_test.execute; run by @test/operations/runtest-cc_trig_reduction]
-test/operations/cc_workgroup_shared_staging.ml [as-written lowering; run by @test/operations/runtest-cc_workgroup_shared_staging]
+test/operations/cc_workgroup_shared_staging.ml [as-written lowering; through Ll_test.link_outcome; run by @test/operations/runtest-cc_workgroup_shared_staging]
 test/operations/checked_range_folds.ml [through Ll_test.execute; run by @test/operations/runtest-checked_range_folds]
 test/operations/child_map_boundaries.ml [through Ll_test.execute; run by @test/operations/runtest-child_map_boundaries]
 test/operations/codegen_fma_precision.ml [through Ll_test.execute; through Ll_test.link; run by @test/operations/runtest-codegen_fma_precision]
@@ -938,7 +939,7 @@ test/operations/compile_stages.ml [as-written lowering; run by @test/operations/
 test/operations/context_handle_refusals.ml [through Ll_test.link; run by @test/operations/runtest-context_handle_refusals]
 test/operations/cost_model_template.ml [through Ll_test.execute; run by @test/operations/runtest-cost_model_template]
 test/operations/cpu_fork_join_chains.ml [as-written lowering; through Ll_test.execute; run by @test/operations/runtest-cpu_fork_join_chains]
-test/operations/cpu_vectorized.ml [staged callback; through Ll_test.execute; run by @test/operations/runtest-cpu_vectorized]
+test/operations/cpu_vectorized.ml [staged callback; through Ll_test.execute; through Ll_test.link_outcome; run by @test/operations/runtest-cpu_vectorized]
 test/operations/cuda_launch_reservation.ml [as-written lowering; through Ll_test.link; through Ll_test.link_outcome; run by @test/operations/runtest-cuda_launch_reservation]
 test/operations/declared_temporaries.ml [through Ll_test.link; run by @test/operations/runtest-declared_temporaries-logged, @test/operations/runtest-declared_temporaries-plain]
 test/operations/default_prefill.ml [through Ll_test.link; run by @test/operations/runtest-default_prefill]
@@ -955,7 +956,7 @@ test/operations/footprint_materialization.ml [through Ll_test.execute; run by @t
 test/operations/fp_licence_values.ml [through Ll_test.execute; run by @test/operations/runtest-fp_licence_values]
 test/operations/fresh_output_fill.ml [as-written lowering; through Ll_test.link; run by @test/operations/runtest-fresh_output_fill]
 test/operations/gather_table_placement.ml [through Ll_test.execute; run by @test/operations/runtest-gather_table_placement]
-test/operations/gpu_lane_reduction.ml [through Ll_test.execute; through Ll_test.link; run by @test/operations/runtest-gpu_lane_reduction]
+test/operations/gpu_lane_reduction.ml [through Ll_test.execute; through Ll_test.link; through Ll_test.link_outcome; run by @test/operations/runtest-gpu_lane_reduction]
 test/operations/gpu_packed_prec.ml [through Ll_test.execute; run by @test/operations/runtest-gpu_packed_prec]
 test/operations/gpu_parallel_prefix.ml [through Ll_test.execute; run by @test/operations/runtest-gpu_parallel_prefix]
 test/operations/gpu_resource_fault_injection.ml [as-written lowering; run by @test/operations/runtest-gpu_resource_fault_injection]
