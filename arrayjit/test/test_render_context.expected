@@ -33,3 +33,14 @@ short-circuiting Where with no hoisted Local_scope counts condition reads once: 
 gated Relu_gate with a hoisted Local_scope counts condition reads replayed in gate_entries: true
 cell-targeted SIMD reduction counts emitted init, main-loop, and remainder source reads: true
 local-targeted SIMD reduction inside a Local_scope counts emitted init, main-loop, and remainder source reads: true
+inner with_compile_census summarizes only its own entries across all five censuses: true
+outer with_compile_census additively sees outer then inner entries across all five censuses: true
+with_compile_census OR-propagates grid_pool_available from an inner bracket to the outer: true
+with_compile_census preserves outer grid_pool_available across an empty inner bracket: true
+with_compile_census leaves collection disabled and capability flag restored on normal exit: true
+with_compile_census leaves exposed census list cells empty on normal exit: true
+suppressing render_census_enabled keeps additive nesting of other censuses for reentrant brackets: true
+nesting another single-census bracket inside with_volatility_census preserves requested and RMW count: true
+with_compile_census restores collection switches and flags when an outermost body raises: true
+with_compile_census restores exposed census list cells when an outermost body raises: true
+an enclosing with_compile_census preserves outer state and inner entries when a nested body raises: true

@@ -843,7 +843,7 @@ configuration.
   its per-chunk tiles were over `cc_grid_private_bytes_cap` (staging#1457). `collect_parallel_grid`
   records every outermost Grid loop of two or more iterations as `Grid_pool { private_bytes }` or
   `Grid_serial why` (`Grid_private_over_cap { private_bytes; cap }`, `Grid_below_min_updates`, the
-  sharing/privatization rules, an offset range), bracketed by `C_syntax.with_grid_census` inside
+  sharing/privatization rules, an offset range), bracketed by `C_syntax.with_compile_census` inside
   `Context.compile` beside the mma census. `pool = false` means no entry was recorded: no pool
   backend, one chunk, or `debug_log_from_routines`; on a GPU a Grid is a hardware grid. The cap is
   checked once, on the whole per-chunk footprint (every privatized local, the C fragment included),

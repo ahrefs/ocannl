@@ -1996,31 +1996,9 @@ module Impl = struct
     (* Metal spells [uint4x32] as its native [uint4] vector, whose lanes subscript. *)
     let uint4x32_log_lane doc lane = PPrint.(parens doc ^^ brackets (string (Int.to_string lane)))
 
-    (* If we wanted to reintroduce the log_id parameter: [Some ("const int&", "log_id")]. *)
-    let kernel_log_param = None
-    let log_involves_file_management = false
-
-    let pp_log_statement ~log_param_c_expr_doc ~base_message_literal:base ~args_docs =
-      assert (Option.is_none log_param_c_expr_doc);
-      let open PPrint in
-      (* Metal os_log handles newlines directly. Prefix with captured_log_prefix and log_id for
-         consistency. *)
-      let base = if String.is_suffix base ~suffix:"\n" then String.drop_suffix base 1 else base in
-      let base =
-        let with_ =
-          (* if for_log_trace_tree then *) "$"
-          (* else "\\n" *)
-        in
-        String.substr_replace_all base ~pattern:"\n" ~with_
-      in
-      let base_doc = dquotes (string base) in
-      if List.is_empty args_docs then
-        string metal_log_object_name ^^ string ".log_debug(" ^^ base_doc ^^ rparen ^^ semi
-      else
-        group
-          (string metal_log_object_name ^^ string ".log_debug(" ^^ base_doc ^^ comma
-          ^^ nest 4 (break 1 ^^ separate (comma ^^ break 1) args_docs)
-          ^^ rparen ^^ semi)
+    (* If we wanted to reintroduce the log_id parameter: [Log_id { param_typ = "const int&";
+       param_name = "log_id" }]. *)
+    let log_channel = C_syntax.Log_os { object_name = metal_log_object_name }
   end
 
   let backend_facts = Backend_intf.metal_facts

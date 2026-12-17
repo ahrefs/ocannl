@@ -149,8 +149,9 @@ val grid_summary_string : grid_summary -> string
 (** The one-line Grid census: [Grid] loops rendered on the pool, and why each other one is serial.
 *)
 
-val with_grid_census : (unit -> 'a) -> 'a * grid_summary
-(** Run [f] collecting the Grid census, nesting additively; return its result and summary. *)
+val with_compile_census : (unit -> 'a) -> 'a * compile_census
+(** Run [f] collecting all five codegen censuses on this domain, nesting additively and restoring
+    every cell on exit or exception; return its result and combined {!compile_census}. *)
 
 val blend_local_a : string
 (** The local a [Blend_over_locals] blend binds its first arm to; tests find blends by it. *)
@@ -438,10 +439,10 @@ module Pure_C_config (_ : sig
   val procs : Low_level.t array
   val full_printf_support : bool
 end) : sig
+  (* Written as [sig include ... end] rather than a bare [C_syntax_config] so the compiled [.cmi]
+     expands the signature inline and [Emitter_frontier] keeps attributing the inherited renderers
+     to [Ir.C_syntax.Pure_C_config]. *)
   include C_syntax_config
-
-  val for_log_trace_tree : bool
-  (** Whether log lines mark newlines with [$] for trace-tree logs: [debug_log_to_stream_files]. *)
 end
 
 (** The C-family renderer for one backend's config: routine naming, prelude assembly, kernel

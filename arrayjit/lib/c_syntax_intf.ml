@@ -300,6 +300,17 @@ type grid_summary = {
 [@@deriving sexp_of]
 (** What a compile's Grid census says about the routine it produced (gh-ocannl-1668). *)
 
+type compile_census = {
+  mma : mma_summary;
+  peel : peel_summary;
+  render : render_summary;
+  volatility : volatility_summary;
+  grid : grid_summary;
+}
+[@@deriving sexp_of]
+(** All five codegen censuses of one compile, collected together by {!C_syntax.with_compile_census}.
+*)
+
 (** {1 Dialect vocabulary}
 
     The values the backends' hooks in {!C_syntax_config} exchange with the renderer. *)
@@ -391,6 +402,22 @@ type result_probe_dialect = C_probes | Cxx_probes of string
 
 type private_array_cell = { cell_type : string; load_cell : string; store_cell : string }
 (** The physical cell type and its load and store functions for a thread-private array. *)
+
+(** How a backend's kernels deliver routine-log messages when [debug_log_from_routines] is on: the
+    kernel parameter (if any), whether the kernel opens/flushes/closes a [FILE*], and the emitted
+    logging call are coupled facts of one channel. *)
+type log_channel =
+  | Log_file of { param_typ : string; param_name : string }
+      (** Host-side C backends (cc, multidev_cc): the kernel receives a file-path parameter (e.g.
+          [const char* log_file_name]), opens/flushes/closes [FILE* log_file], and logs with
+          [if (param_name && log_file) fprintf(log_file, ...);]. *)
+  | Log_id of { param_typ : string; param_name : string }
+      (** Device-side [printf] backends (CUDA, HIP): the kernel receives an integer identifier
+          parameter (e.g. [int log_id]) and logs with [printf("<prefix>%d: ...", param_name, ...);].
+      *)
+  | Log_os of { object_name : string }
+      (** Metal OS log: no kernel parameter and no file management; logs with
+          [<object_name>.log_debug(...);] (e.g. [os_log_default]). *)
 
 (** {1 The backend configuration signature} *)
 
@@ -1008,31 +1035,13 @@ module type C_syntax_config = sig
         undefined behaviour on the printf paths, a compile error on Metal's [os_log], and wrong
         digits for values past 32 bits either way.
 
-        Coupled to [loop_index_type] and to [pp_log_statement]: a backend that spells the loop index
-        as its own type, or logs through a call whose conversions are not C's, overrides this
+        Coupled to [loop_index_type] and to [log_channel]: a backend that spells the loop index as
+        its own type, or logs through a call whose conversions are not C's, overrides this
         alongside. *)
 
-    val kernel_log_param : (string * string) option
-    (** Kernel parameter for logging, if any. E.g., (Some ("int", "log_id")) or (Some ("const
-        char*", "log_file_name")). *)
-
-    val log_involves_file_management : bool
-    (** Whether the logging setup involves opening/closing a FILE* (e.g., for fprintf). *)
-
-    val pp_log_statement :
-      log_param_c_expr_doc:PPrint.document option ->
-      base_message_literal:string ->
-      args_docs:PPrint.document list ->
-      PPrint.document
-    (** Generates a C log statement.
-        - [log_param_c_expr_doc]: Document for the C expression of the log parameter (e.g.,
-          [string "log_id"] or [string "log_file_name"]), if [kernel_log_param] is Some).
-        - [base_message_literal]: The raw, unescaped, unquoted base printf-style format string
-          (e.g., "index %s = %d\n").
-        - [args_docs]: Documents for the C expressions of the arguments to the format string. The
-          implementation should handle quoting [base_message_literal], choosing the log function
-          (printf, fprintf, os_log), and prepending any necessary prefixes (like a log_id or
-          captured_log_prefix) to the format string and arguments. *)
+    val log_channel : log_channel
+    (** How routine-log statements are delivered by kernels of this backend: file parameter with
+        [FILE*] management, integer log-id parameter with device [printf], or Metal [os_log]. *)
   end
 
   include Logging

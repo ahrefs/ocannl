@@ -140,16 +140,6 @@ let grid_min_updates () = Int.max 0 (Utils.registered_int ~arg_name:"cc_grid_min
 let grid_update_count ?(cap = default_grid_min_updates) (llc : Low_level.t) =
   Cost_model.fork_join_updates ~cap llc
 
-(* Census of [Tile_mma] statement renderings, collected during codegen while [mma_census_enabled]
-   (gh-ocannl-479): "the tensorized candidate lost" and "the tensorized candidate never ran
-   tensorized" must be distinguishable in tuning logs. Entries are (kernel name, rendering), most
-   recent first.
-
-   Consumers do not touch these refs: {!with_census} brackets them, {!Context.compile} calls it
-   around every routine's codegen, and the resulting {!mma_summary} is a field of the compiled
-   routine (gh-ocannl-626). Opt-in collection made the DEFAULT for a new timing harness "report a
-   variant name that may be unrelated to what rendered", which is exactly the false perf number the
-   census exists to prevent. *)
 (* gh-ocannl-2213: the test seam handing a test the scope emission oracle its routine compiled with,
    so the test walks [Access_fold]'s [Emitted] mode with the backend's own facts. Off unless a test
    turns it on: each entry holds its procedure family's analyses. *)
@@ -163,33 +153,72 @@ let scope_order_oracles =
   in
   fun () -> Stdlib.Domain.DLS.get key
 
-let mma_census_enabled =
-  let key : bool ref Stdlib.Domain.DLS.key = Stdlib.Domain.DLS.new_key (fun () -> ref false) in
-  fun () -> Stdlib.Domain.DLS.get key
+(* Domain-local cells for the five codegen censuses (MMA, peel, per-level render, volatility, Grid),
+   held in one record and bracketed together by {!with_compile_census}. {!Context.compile} calls
+   {!with_compile_census} around every routine's codegen so the summaries are properties of the
+   compiled routine rather than opt-in globals a timing harness must remember to collect
+   (gh-ocannl-626). Each census keeps its own enable flag inside the record so the retained
+   single-census test brackets ({!with_census}, {!with_peel_census}, {!with_render_census},
+   {!with_volatility_census}) and [without_render_census] scope only their own cells when mixed. The
+   individual accessors below stay exported only as test seams for the bracket-nesting controls. *)
+type census_cells = {
+  mma_enabled : bool ref;
+  mma : (string * mma_rendering) list ref;
+  mma_scopes : string list ref;
+  mma_emitted : emitted_mma list ref;
+  peel_enabled : bool ref;
+  peel : (string * peel_site) list ref;
+  render_enabled : bool ref;
+  render_loops : loop_render_entry list ref;
+  render_stores : store_render_entry list ref;
+  volatility_enabled : bool ref;
+  volatility : (string * volatility_site) list ref;
+  volatility_requested : bool ref;
+  grid_enabled : bool ref;
+  grid : grid_entry list ref;
+  grid_pool_available : bool ref;
+}
 
-let mma_census =
-  let key : (string * mma_rendering) list ref Stdlib.Domain.DLS.key =
-    Stdlib.Domain.DLS.new_key (fun () -> ref [])
+let census_cells =
+  let key : census_cells Stdlib.Domain.DLS.key =
+    Stdlib.Domain.DLS.new_key (fun () ->
+        {
+          mma_enabled = ref false;
+          mma = ref [];
+          mma_scopes = ref [];
+          mma_emitted = ref [];
+          peel_enabled = ref false;
+          peel = ref [];
+          render_enabled = ref false;
+          render_loops = ref [];
+          render_stores = ref [];
+          volatility_enabled = ref false;
+          volatility = ref [];
+          volatility_requested = ref false;
+          grid_enabled = ref false;
+          grid = ref [];
+          grid_pool_available = ref false;
+        })
   in
   fun () -> Stdlib.Domain.DLS.get key
+
+(* Census of [Tile_mma] statement renderings, collected during codegen while [mma_enabled] is on
+   (gh-ocannl-479): "the tensorized candidate lost" and "the tensorized candidate never ran
+   tensorized" must be distinguishable in tuning logs. Entries are (kernel name, rendering), most
+   recent first. *)
+let mma_census_enabled () = (census_cells ()).mma_enabled
+let mma_census () = (census_cells ()).mma
 
 (* gh-ocannl-1707: the persistent-fragment scopes a compile rendered through the backend's fragment
    hook ([render_mma_fragment_scope]), one kernel name per scope. The per-statement census above
    cannot tell them apart: a [Tile_mma] inside such a scope, one aliased back to its target when the
-   hook declines, and one over a shared pad-masked fragment all record [Mma_intrinsics]. Bracketed
-   with it by {!with_census}. *)
-let mma_scope_census =
-  let key : string list ref Stdlib.Domain.DLS.key = Stdlib.Domain.DLS.new_key (fun () -> ref []) in
-  fun () -> Stdlib.Domain.DLS.get key
+   hook declines, and one over a shared pad-masked fragment all record [Mma_intrinsics]. *)
+let mma_scope_census () = (census_cells ()).mma_scopes
 
 (* gh-ocannl-1092: the emitted intrinsic [Tile_mma] operand triples and active [tf32_matmuls] flag,
    recorded at emission so downstream reporting derives the MMA format from what actually rendered
-   rather than guessing from storage precision. Bracketed with {!mma_census} by {!with_census}. *)
-let mma_emitted_census =
-  let key : emitted_mma list ref Stdlib.Domain.DLS.key =
-    Stdlib.Domain.DLS.new_key (fun () -> ref [])
-  in
-  fun () -> Stdlib.Domain.DLS.get key
+   rather than guessing from storage precision. *)
+let mma_emitted_census () = (census_cells ()).mma_emitted
 
 let is_tensorized_rendering = function
   | Mma_intrinsics | Mma_intrinsics_ldmatrix | Mma_register_tiled -> true
@@ -242,47 +271,6 @@ let mma_summary_string summary =
         (tensorization_name summary.tensorization)
         (String.concat ~sep:", " counted)
 
-(** Run [f] with the {!mma_census} collecting, and return its result alongside the summary of what
-    rendered during it (gh-ocannl-626). Both census refs are saved and restored, so calls nest and
-    an inner compile does not disturb an outer collection; the summary covers only [f]'s own
-    entries. This replaces the hand-rolled [Exn.protect] bracket that had been copied to six call
-    sites — and, applied inside {!Context.compile}, makes collecting the census the default rather
-    than something a timing harness must remember to do.
-
-    Collection cells are domain-local. Nested brackets on one domain remain additive, while another
-    domain's brackets cannot replace or contribute to this domain's collection. *)
-let with_census f =
-  let saved_enabled = !(mma_census_enabled ()) and saved_census = !(mma_census ()) in
-  let saved_scopes = !(mma_scope_census ()) and saved_emitted = !(mma_emitted_census ()) in
-  mma_census_enabled () := true;
-  mma_census () := [];
-  mma_scope_census () := [];
-  mma_emitted_census () := [];
-  (* Nesting is additive, not shadowing: an enclosing collection (a bench bracketing several
-     compiles, each of which collects its own summary) must still see the inner entries, or wrapping
-     the compile path in this helper would silently empty every outer bracket. *)
-  let restore () =
-    let inner = !(mma_census ())
-    and inner_scopes = !(mma_scope_census ())
-    and inner_emitted = !(mma_emitted_census ()) in
-    mma_census_enabled () := saved_enabled;
-    mma_census () := if saved_enabled then inner @ saved_census else saved_census;
-    mma_scope_census () := if saved_enabled then inner_scopes @ saved_scopes else saved_scopes;
-    mma_emitted_census () := if saved_enabled then inner_emitted @ saved_emitted else saved_emitted
-  in
-  let result =
-    match f () with
-    | r -> r
-    | exception e ->
-        restore ();
-        raise e
-  in
-  let renderings = List.rev !(mma_census ()) in
-  let fragment_scopes = List.length !(mma_scope_census ()) in
-  let emitted_formats = List.rev !(mma_emitted_census ()) in
-  restore ();
-  (result, summarize_census ~fragment_scopes ~emitted_formats renderings)
-
 (* {2 The peel census (gh-ocannl-733)}
 
    The [Tile_mma] census answers "did this routine tensorize". This one answers the same kind of
@@ -300,20 +288,10 @@ let with_census f =
    ([Low_level.has_accumulating_cell] of the level's body — a [Set] reading the very cell it
    writes): a loop with no such recurrence was never a candidate, and censusing it would bury the
    reductions in noise. Not [has_accumulation], which counts every [Local_scope] conservatively and
-   so records an ordinary virtualized computation inside a loop as a declined reduction site. The
-   refs are bracketed by {!with_peel_census}, which {!Context.compile} calls around every routine's
-   codegen, so the summary is a field of the compiled routine rather than something a caller must
-   remember to collect. *)
+   so records an ordinary virtualized computation inside a loop as a declined reduction site. *)
 
-let peel_census_enabled =
-  let key : bool ref Stdlib.Domain.DLS.key = Stdlib.Domain.DLS.new_key (fun () -> ref false) in
-  fun () -> Stdlib.Domain.DLS.get key
-
-let peel_census =
-  let key : (string * peel_site) list ref Stdlib.Domain.DLS.key =
-    Stdlib.Domain.DLS.new_key (fun () -> ref [])
-  in
-  fun () -> Stdlib.Domain.DLS.get key
+let peel_census_enabled () = (census_cells ()).peel_enabled
+let peel_census () = (census_cells ()).peel
 
 let is_localized_peel = function
   | Peel_localized _ -> true
@@ -383,30 +361,6 @@ let peel_summary_string summary =
       Printf.sprintf "%d localized, %d ceded, %d declined: %s" summary.localized summary.ceded
         summary.declined (String.concat ~sep:", " counted)
 
-(** Run [f] with the {!peel_census} collecting, and return its result alongside the summary of what
-    the reduction peel decided during it (gh-ocannl-733). Nests additively and restores both refs,
-    exactly as {!with_census} does for the [Tile_mma] census — and for the same reason: an enclosing
-    collection must still see an inner compile's sites. *)
-let with_peel_census f =
-  let saved_enabled = !(peel_census_enabled ()) and saved_census = !(peel_census ()) in
-  peel_census_enabled () := true;
-  peel_census () := [];
-  let restore () =
-    let inner = !(peel_census ()) in
-    peel_census_enabled () := saved_enabled;
-    peel_census () := if saved_enabled then inner @ saved_census else saved_census
-  in
-  let result =
-    match f () with
-    | r -> r
-    | exception e ->
-        restore ();
-        raise e
-  in
-  let sites = List.rev !(peel_census ()) in
-  restore ();
-  (result, summarize_peel_census sites)
-
 (* {2 The per-level rendering census (gh-ocannl-724)}
 
    Which codegen arm actually rendered each [For_loop] level and each emitted memory store. Paired
@@ -434,22 +388,9 @@ type loop_rendering = C_syntax_intf.loop_rendering =
 
 let loop_rendering_constructors = List.map Variants_of_loop_rendering.descriptions ~f:fst
 let loop_rendering_name = Variants_of_loop_rendering.to_name
-
-let render_census_enabled =
-  let key : bool ref Stdlib.Domain.DLS.key = Stdlib.Domain.DLS.new_key (fun () -> ref false) in
-  fun () -> Stdlib.Domain.DLS.get key
-
-let render_loop_census =
-  let key : loop_render_entry list ref Stdlib.Domain.DLS.key =
-    Stdlib.Domain.DLS.new_key (fun () -> ref [])
-  in
-  fun () -> Stdlib.Domain.DLS.get key
-
-let render_store_census =
-  let key : store_render_entry list ref Stdlib.Domain.DLS.key =
-    Stdlib.Domain.DLS.new_key (fun () -> ref [])
-  in
-  fun () -> Stdlib.Domain.DLS.get key
+let render_census_enabled () = (census_cells ()).render_enabled
+let render_loop_census () = (census_cells ()).render_loops
+let render_store_census () = (census_cells ()).render_stores
 
 let render_summary_string (summary : render_summary) =
   match summary.loops with
@@ -465,30 +406,6 @@ let render_summary_string (summary : render_summary) =
         (String.concat ~sep:", " (List.map loops ~f:loop_desc))
         (List.length summary.stores)
 
-let with_render_census f =
-  let saved_enabled = !(render_census_enabled ())
-  and saved_loops = !(render_loop_census ())
-  and saved_stores = !(render_store_census ()) in
-  render_census_enabled () := true;
-  render_loop_census () := [];
-  render_store_census () := [];
-  let restore () =
-    let inner_loops = !(render_loop_census ()) and inner_stores = !(render_store_census ()) in
-    render_census_enabled () := saved_enabled;
-    render_loop_census () := if saved_enabled then inner_loops @ saved_loops else saved_loops;
-    render_store_census () := if saved_enabled then inner_stores @ saved_stores else saved_stores
-  in
-  let result =
-    match f () with
-    | r -> r
-    | exception e ->
-        restore ();
-        raise e
-  in
-  let loops = List.rev !(render_loop_census ()) and stores = List.rev !(render_store_census ()) in
-  restore ();
-  (result, { loops; stores })
-
 (* {2 The volatility census (gh-ocannl-782, gh-ocannl-820)}
 
    Which serial accumulations in a routine carry the {!C_syntax_config.volatile_serial_accumulation}
@@ -499,32 +416,21 @@ let with_render_census f =
 
    Collected where each decision is made (the [Local_scope]/[Declare_local] declarations and their
    rendered [Set_local] reads for the localized form, [pp_ll]'s [Set] case for the read-modify-write
-   form) and bracketed by {!with_volatility_census}, which {!Context.compile} calls around every
-   routine's codegen, so the summary is a field of the compiled routine.
+   form). The two arms are censused asymmetrically, and deliberately. A reduction-shaped scope local
+   is recorded on EVERY backend — the classification it needs is computed anyway, so a routine
+   compiled for a C backend still reports "three accumulations, none protected" — while the
+   device-memory RMW is recorded only where the backend requests the workaround, because elsewhere
+   its structural predicate is never evaluated (the capability short-circuits it) and there is no
+   decision to record. {!field-volatility_summary.requested} is what tells the two situations
+   apart. *)
 
-   The two arms are censused asymmetrically, and deliberately. A reduction-shaped scope local is
-   recorded on EVERY backend — the classification it needs is computed anyway, so a routine compiled
-   for a C backend still reports "three accumulations, none protected" — while the device-memory RMW
-   is recorded only where the backend requests the workaround, because elsewhere its structural
-   predicate is never evaluated (the capability short-circuits it) and there is no decision to
-   record. {!field-volatility_summary.requested} is what tells the two situations apart. *)
-
-let volatility_census_enabled =
-  let key : bool ref Stdlib.Domain.DLS.key = Stdlib.Domain.DLS.new_key (fun () -> ref false) in
-  fun () -> Stdlib.Domain.DLS.get key
-
-let volatility_census =
-  let key : (string * volatility_site) list ref Stdlib.Domain.DLS.key =
-    Stdlib.Domain.DLS.new_key (fun () -> ref [])
-  in
-  fun () -> Stdlib.Domain.DLS.get key
+let volatility_census_enabled () = (census_cells ()).volatility_enabled
+let volatility_census () = (census_cells ()).volatility
 
 (* Set by the backend functor at each [compile_proc], read by the summary: the capability is a
    per-backend source constant, and a summary that did not carry it could not tell "this backend
    leaves accumulators alone" from "this routine had none". *)
-let volatility_requested =
-  let key : bool ref Stdlib.Domain.DLS.key = Stdlib.Domain.DLS.new_key (fun () -> ref false) in
-  fun () -> Stdlib.Domain.DLS.get key
+let volatility_requested () = (census_cells ()).volatility_requested
 
 let summarize_volatility_census ~requested entries =
   let count f = List.count entries ~f:(fun (_, s) -> f s) in
@@ -547,33 +453,6 @@ let volatility_summary_string summary =
       "%d of %d accumulation(s) use the volatile-read workaround, %d volatile rmw read(s)"
       summary.volatile_accumulations accumulations summary.volatile_rmw_reads
 
-(** Run [f] with the volatility census collecting, and return its result alongside the summary of
-    what the accumulation workaround decided during it (gh-ocannl-782). Nests additively and
-    restores the refs, exactly as {!with_census} and {!with_peel_census} do. *)
-let with_volatility_census f =
-  let saved_enabled = !(volatility_census_enabled ())
-  and saved_census = !(volatility_census ())
-  and saved_requested = !(volatility_requested ()) in
-  volatility_census_enabled () := true;
-  volatility_census () := [];
-  volatility_requested () := false;
-  let restore () =
-    let inner = !(volatility_census ()) in
-    volatility_census_enabled () := saved_enabled;
-    volatility_census () := if saved_enabled then inner @ saved_census else saved_census;
-    volatility_requested () := saved_requested
-  in
-  let result =
-    match f () with
-    | r -> r
-    | exception e ->
-        restore ();
-        raise e
-  in
-  let entries = List.rev !(volatility_census ()) and requested = !(volatility_requested ()) in
-  restore ();
-  (result, summarize_volatility_census ~requested entries)
-
 (* {2 The Grid census (gh-ocannl-1668)}
 
    Whether each outermost [Grid] loop of a pool-backed CPU compile actually rendered on the pool,
@@ -581,25 +460,20 @@ let with_volatility_census f =
    the values and, unless [schedule_log_declines] is on, everywhere else: [narrow_gebp_bench]'s
    [packmma_par] at n = 512 ran serially for want of the per-chunk privatization cap and was timed,
    slower than its serial twin, under a parallel label (lukstafi/ocannl-staging#1457). Collected
-   where the decision is made ([collect_parallel_grid]) and bracketed by {!with_grid_census}, which
-   {!Context.compile} calls around every routine's codegen, so the summary is a field of the
-   compiled routine. *)
+   where the decision is made ([collect_parallel_grid]). *)
 
-let grid_census_enabled =
-  let key : bool ref Stdlib.Domain.DLS.key = Stdlib.Domain.DLS.new_key (fun () -> ref false) in
-  fun () -> Stdlib.Domain.DLS.get key
-
-let grid_census =
-  let key : grid_entry list ref Stdlib.Domain.DLS.key =
-    Stdlib.Domain.DLS.new_key (fun () -> ref [])
-  in
-  fun () -> Stdlib.Domain.DLS.get key
+let grid_census_enabled () = (census_cells ()).grid_enabled
+let grid_census () = (census_cells ()).grid
 
 (* Set by [collect_parallel_grid] when its pool gate passes, read by the summary, for the reason
    {!volatility_requested} is: a summary without it could not tell "no pool" from "no Grid loop". *)
-let grid_pool_available =
-  let key : bool ref Stdlib.Domain.DLS.key = Stdlib.Domain.DLS.new_key (fun () -> ref false) in
-  fun () -> Stdlib.Domain.DLS.get key
+let grid_pool_available () = (census_cells ()).grid_pool_available
+
+let summarize_grid_census ~pool loops =
+  let pool_rendered =
+    List.count loops ~f:(fun e -> match e.site with Grid_pool _ -> true | Grid_serial _ -> false)
+  in
+  { loops; pool; pool_rendered; serial = List.length loops - pool_rendered }
 
 (** The sentence a decline diagnostic and the census line say for a serial reason. *)
 let grid_serial_reason_string = function
@@ -647,36 +521,144 @@ let grid_summary_string summary =
         Printf.sprintf "grid: %d of %d on the pool%s" summary.pool_rendered (List.length loops)
           (if List.is_empty serial then "" else "; " ^ String.concat ~sep:"; " serial)
 
-(** Run [f] with the Grid census collecting, and return its result alongside the summary of what the
-    pool-parallel [Grid] rendering decided during it (gh-ocannl-1668). Nests additively and restores
-    the refs, exactly as {!with_census} does. *)
-let with_grid_census f =
-  let saved_enabled = !(grid_census_enabled ())
-  and saved_census = !(grid_census ())
-  and saved_pool = !(grid_pool_available ()) in
-  grid_census_enabled () := true;
-  grid_census () := [];
-  grid_pool_available () := false;
-  let restore () =
-    let inner = !(grid_census ()) in
-    let inner_pool = !(grid_pool_available ()) in
-    grid_census_enabled () := saved_enabled;
-    grid_census () := if saved_enabled then inner @ saved_census else saved_census;
-    grid_pool_available () := if saved_enabled then saved_pool || inner_pool else saved_pool
+(* Shared save/clear/additive-restore bracket over one or more censuses in [census_cells]. Nesting
+   on one domain is additive so an enclosing bracket still observes inner compiles — except
+   [volatility_requested], which keeps the enclosing compile's backend capability — while another
+   domain's brackets stay isolated. *)
+let bracket_list ~saved_enabled cell =
+  let saved = !cell in
+  cell := [];
+  fun () -> cell := if saved_enabled then !cell @ saved else saved
+
+let enter_flag cell ~clear ~restore =
+  let saved = !cell in
+  cell := clear;
+  fun () -> cell := restore ~saved ~inner:!cell
+
+let enter_mma c =
+  let saved_enabled = !(c.mma_enabled) in
+  c.mma_enabled := true;
+  let r_mma = bracket_list ~saved_enabled c.mma
+  and r_scopes = bracket_list ~saved_enabled c.mma_scopes
+  and r_emitted = bracket_list ~saved_enabled c.mma_emitted in
+  fun () ->
+    c.mma_enabled := saved_enabled;
+    r_mma ();
+    r_scopes ();
+    r_emitted ()
+
+let enter_peel c =
+  let saved_enabled = !(c.peel_enabled) in
+  c.peel_enabled := true;
+  let r_peel = bracket_list ~saved_enabled c.peel in
+  fun () ->
+    c.peel_enabled := saved_enabled;
+    r_peel ()
+
+let enter_render c =
+  let saved_enabled = !(c.render_enabled) in
+  c.render_enabled := true;
+  let r_loops = bracket_list ~saved_enabled c.render_loops
+  and r_stores = bracket_list ~saved_enabled c.render_stores in
+  fun () ->
+    c.render_enabled := saved_enabled;
+    r_loops ();
+    r_stores ()
+
+let enter_volatility c =
+  let saved_enabled = !(c.volatility_enabled) in
+  c.volatility_enabled := true;
+  let r_vol = bracket_list ~saved_enabled c.volatility
+  and r_req =
+    enter_flag c.volatility_requested ~clear:false ~restore:(fun ~saved ~inner:_ -> saved)
   in
-  let result =
-    match f () with
-    | r -> r
-    | exception e ->
-        restore ();
-        raise e
+  fun () ->
+    c.volatility_enabled := saved_enabled;
+    r_vol ();
+    r_req ()
+
+let enter_grid c =
+  let saved_enabled = !(c.grid_enabled) in
+  c.grid_enabled := true;
+  let r_grid = bracket_list ~saved_enabled c.grid
+  and r_pool =
+    enter_flag c.grid_pool_available ~clear:false ~restore:(fun ~saved ~inner ->
+        if saved_enabled then saved || inner else saved)
   in
-  let loops = List.rev !(grid_census ()) and pool = !(grid_pool_available ()) in
-  restore ();
-  let pool_rendered =
-    List.count loops ~f:(fun e -> match e.site with Grid_pool _ -> true | Grid_serial _ -> false)
-  in
-  (result, { loops; pool; pool_rendered; serial = List.length loops - pool_rendered })
+  fun () ->
+    c.grid_enabled := saved_enabled;
+    r_grid ();
+    r_pool ()
+
+let summarize_mma_cells c =
+  summarize_census ~fragment_scopes:(List.length !(c.mma_scopes))
+    ~emitted_formats:(List.rev !(c.mma_emitted)) (List.rev !(c.mma))
+
+let summarize_peel_cells c = summarize_peel_census (List.rev !(c.peel))
+
+let summarize_render_cells c =
+  { loops = List.rev !(c.render_loops); stores = List.rev !(c.render_stores) }
+
+let summarize_volatility_cells c =
+  summarize_volatility_census ~requested:!(c.volatility_requested) (List.rev !(c.volatility))
+
+let summarize_grid_cells c =
+  summarize_grid_census ~pool:!(c.grid_pool_available) (List.rev !(c.grid))
+
+let with_bracket ~enter ~summarize f =
+  let restore = enter () in
+  Exn.protect
+    ~f:(fun () ->
+      let result = f () in
+      (result, summarize ()))
+    ~finally:restore
+
+(** Run [f] with all five codegen censuses collecting on this domain, and return its result
+    alongside the combined {!compile_census}. All cells are saved and restored (including when [f]
+    raises). *)
+let with_compile_census f =
+  let c = census_cells () in
+  with_bracket
+    ~enter:(fun () ->
+      let r_mma = enter_mma c
+      and r_peel = enter_peel c
+      and r_render = enter_render c
+      and r_vol = enter_volatility c
+      and r_grid = enter_grid c in
+      fun () ->
+        r_mma ();
+        r_peel ();
+        r_render ();
+        r_vol ();
+        r_grid ())
+    ~summarize:(fun () ->
+      {
+        mma = summarize_mma_cells c;
+        peel = summarize_peel_cells c;
+        render = summarize_render_cells c;
+        volatility = summarize_volatility_cells c;
+        grid = summarize_grid_cells c;
+      })
+    f
+
+let with_census f =
+  let c = census_cells () in
+  with_bracket ~enter:(fun () -> enter_mma c) ~summarize:(fun () -> summarize_mma_cells c) f
+
+let with_peel_census f =
+  let c = census_cells () in
+  with_bracket ~enter:(fun () -> enter_peel c) ~summarize:(fun () -> summarize_peel_cells c) f
+
+let with_render_census f =
+  let c = census_cells () in
+  with_bracket ~enter:(fun () -> enter_render c) ~summarize:(fun () -> summarize_render_cells c) f
+
+let with_volatility_census f =
+  let c = census_cells () in
+  with_bracket
+    ~enter:(fun () -> enter_volatility c)
+    ~summarize:(fun () -> summarize_volatility_cells c)
+    f
 
 (* The names a blend binds its arms to, in its own block, so an inner blend shadows an outer one's
    and no arm can mention them. *)
@@ -2606,35 +2588,33 @@ struct
     in
     c_keywords @ c_stdlib_macros @ c_names
 
-  let kernel_log_param = Some ("const char*", "log_file_name")
-  let log_involves_file_management = true
-
-  let for_log_trace_tree =
-    Utils.get_global_flag ~default:false ~arg_name:"debug_log_to_stream_files"
-
-  let pp_log_statement ~log_param_c_expr_doc:_ ~base_message_literal ~args_docs =
-    let open PPrint in
-    let log_file_check =
-      match kernel_log_param with
-      | Some (_, lname) -> string ("if (" ^ lname ^ " && log_file) ")
-      | None ->
-          string "if (log_file) " (* Should not happen if log_involves_file_management is true *)
-    in
-    let base_message_literal =
-      let with_ = if for_log_trace_tree then "$" else "\\n" in
-      let res = String.substr_replace_all base_message_literal ~pattern:"\n" ~with_ in
-      if for_log_trace_tree && String.is_suffix res ~suffix:"$" then
-        String.drop_suffix res 1 ^ "\\n"
-      else res
-    in
-    log_file_check
-    ^^ group
-         (string "fprintf(log_file, "
-         ^^ dquotes (string base_message_literal)
-         ^^ (if List.is_empty args_docs then empty
-             else comma ^^ nest 4 (break 1 ^^ separate (comma ^^ break 1) args_docs))
-         ^^ rparen ^^ semi)
+  let log_channel = Log_file { param_typ = "const char*"; param_name = "log_file_name" }
 end
+
+(* Escape literal newlines in a routine-log format string for the backend's log channel: -
+   [Log_file]: under [debug_log_to_stream_files] ([for_log_trace_tree]), internal newlines become
+   ['$'] while a trailing ['$'] turns into ["\\n"] so each record is one line; otherwise every
+   newline becomes ["\\n"]. - [Log_id]: newlines become ['$'] for trace-tree log capture, with a
+   trailing ['$'] turned into ["\\n"] under [for_log_trace_tree] so stream-file capture splits
+   records on newlines. - [Log_os]: Metal [os_log] terminates each message itself, so a trailing
+   newline is stripped and any internal newline becomes ['$']. *)
+let escape_log_newlines ~for_log_trace_tree channel base =
+  let escape_with ~internal ~trailing_newline =
+    let res = String.substr_replace_all base ~pattern:"\n" ~with_:internal in
+    if trailing_newline && String.is_suffix res ~suffix:"$" then String.drop_suffix res 1 ^ "\\n"
+    else res
+  in
+  match channel with
+  | Log_file _ ->
+      escape_with
+        ~internal:(if for_log_trace_tree then "$" else "\\n")
+        ~trailing_newline:for_log_trace_tree
+  | Log_id _ -> escape_with ~internal:"$" ~trailing_newline:for_log_trace_tree
+  | Log_os _ ->
+      let trimmed =
+        if String.is_suffix base ~suffix:"\n" then String.drop_suffix base 1 else base
+      in
+      String.substr_replace_all trimmed ~pattern:"\n" ~with_:"$"
 
 (** Tokens used for builtin and vendor-header selection. Comments and quoted literals cannot create
     uses, and qualified markers match across whitespace without matching longer names. *)
@@ -5273,15 +5253,40 @@ module C_syntax (Raw : C_syntax_config) = struct
         [ styled_log_arg (guarded widened) ]
     | _ -> [ styled_log_arg (guarded doc) ]
 
-  (* One routine-log statement, through the backend's log sink (the kernel's log parameter, on a
-     backend that passes one). [base_message_literal] is a printf format, so text spliced into it
-     goes through {!log_literal}. *)
-  let log_statement =
-    let log_param_c_expr_doc =
-      Option.map B.kernel_log_param ~f:(fun (_, name) -> PPrint.string name)
+  (* Resolved once per renderer instantiation rather than per emitted log statement, matching the
+     per-compile config resolution cost [Pure_C_config] previously paid. *)
+  let for_log_trace_tree =
+    Utils.get_global_flag ~default:false ~arg_name:"debug_log_to_stream_files"
+
+  (* One routine-log statement, through the backend's {!C_syntax_config.log_channel}.
+     [base_message_literal] is a printf format, so text spliced into it goes through
+     {!log_literal}. *)
+  let log_statement ~base_message_literal args_docs =
+    let open PPrint in
+    let format_args args =
+      if List.is_empty args then empty
+      else comma ^^ nest 4 (break 1 ^^ separate (comma ^^ break 1) args)
     in
-    fun ~base_message_literal args_docs ->
-      B.pp_log_statement ~log_param_c_expr_doc ~base_message_literal ~args_docs
+    let escaped = escape_log_newlines ~for_log_trace_tree B.log_channel base_message_literal in
+    match B.log_channel with
+    | Log_file { param_name; _ } ->
+        string ("if (" ^ param_name ^ " && log_file) ")
+        ^^ group
+             (string "fprintf(log_file, "
+             ^^ dquotes (string escaped)
+             ^^ format_args args_docs ^^ rparen ^^ semi)
+    | Log_id { param_name; _ } ->
+        let fmt = !Utils.captured_log_prefix ^ "%d: " ^ escaped in
+        let all_args = string param_name :: args_docs in
+        group (string "printf(" ^^ dquotes (string fmt) ^^ format_args all_args ^^ rparen ^^ semi)
+    | Log_os { object_name } ->
+        let base_doc = dquotes (string escaped) in
+        if List.is_empty args_docs then
+          string object_name ^^ string ".log_debug(" ^^ base_doc ^^ rparen ^^ semi
+        else
+          group
+            (string object_name ^^ string ".log_debug(" ^^ base_doc ^^ format_args args_docs
+           ^^ rparen ^^ semi)
 
   (* The per-iteration trace line of loop index [i]. [For_loop] and [Scan_loop] bodies both open
      with it, index width included, so the two loop kinds' traces read side by side. *)
@@ -5297,7 +5302,10 @@ module C_syntax (Raw : C_syntax_config) = struct
     let open PPrint in
     log_statement ~base_message_literal:comment []
     ^^ hardline ^^ separate hardline value_logs ^^ hardline
-    ^^ if B.log_involves_file_management then string "fflush(log_file);" else empty
+    ^^
+    match B.log_channel with
+    | Log_file _ -> string "fflush(log_file);"
+    | Log_id _ | Log_os _ -> empty
 
   (* gh-ocannl-2213: the backend facts the scope emission order reads, for [Access_fold]'s [Emitted]
      mode ({!Low_level.Scope_order.emission}): this functor's own select decision and precisions,
@@ -9719,9 +9727,10 @@ module C_syntax (Raw : C_syntax_config) = struct
     in
     let log_file_param =
       if Utils.debug_log_from_routines () then
-        match B.kernel_log_param with
-        | Some (typ, name) -> [ (typ ^ " " ^ name, Log_file_name) ]
-        | None -> []
+        match B.log_channel with
+        | Log_file { param_typ; param_name } | Log_id { param_typ; param_name } ->
+            [ (param_typ ^ " " ^ param_name, Log_file_name) ]
+        | Log_os _ -> []
       else []
     in
     let merge_param =
@@ -9901,18 +9910,14 @@ module C_syntax (Raw : C_syntax_config) = struct
     in
     let body = ref empty in
 
-    if Utils.debug_log_from_routines () && B.log_involves_file_management then
-      let log_file_var_name =
-        match B.kernel_log_param with
-        | Some (_, name) -> name
-        | None -> "log_file_name" (* Should ideally not be reached if management is true *)
-      in
-      body :=
-        !body ^^ string "FILE* log_file = NULL;" ^^ hardline
-        ^^ string ("if (" ^ log_file_var_name ^ ") ")
-        ^^ brace_block (string ("log_file = fopen(" ^ log_file_var_name ^ ", \"w\");"))
-        ^^ hardline
-    else body := !body ^^ hardline;
+    (match (Utils.debug_log_from_routines (), B.log_channel) with
+    | true, Log_file { param_name; _ } ->
+        body :=
+          !body ^^ string "FILE* log_file = NULL;" ^^ hardline
+          ^^ string ("if (" ^ param_name ^ ") ")
+          ^^ brace_block (string ("log_file = fopen(" ^ param_name ^ ", \"w\");"))
+          ^^ hardline
+    | _ -> body := !body ^^ hardline);
 
     (if Utils.debug_log_from_routines () then
        let debug_init_doc =
@@ -10307,11 +10312,13 @@ module C_syntax (Raw : C_syntax_config) = struct
     List.iter declared ~f:(fun (tn, _) ->
         if Set.mem heap tn then body := !body ^^ hardline ^^ heap_local_free tn);
 
-    if Utils.debug_log_from_routines () && B.log_involves_file_management then
-      body :=
-        !body ^^ hardline
-        ^^ string "if (log_file) { fclose(log_file); log_file = NULL; }"
-        ^^ hardline;
+    (match (Utils.debug_log_from_routines (), B.log_channel) with
+    | true, Log_file _ ->
+        body :=
+          !body ^^ hardline
+          ^^ string "if (log_file) { fclose(log_file); log_file = NULL; }"
+          ^^ hardline
+    | _ -> ());
 
     let func_doc = func_header () ^^ space ^^ brace_block !body in
     let units =

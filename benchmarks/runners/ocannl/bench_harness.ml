@@ -751,8 +751,8 @@ let step_census routines =
     (List.map (compiled_step_routines routines) ~f:(fun r -> r.Context.mma))
 
 (** The Grid census of the same routines (gh-ocannl-1702), concatenated as
-    {!Ir.C_syntax.with_grid_census} nests compiles: the loops in order, the pool available when any
-    compile had it. *)
+    {!Ir.C_syntax.with_compile_census} nests compiles: the loops in order, the pool available when
+    any compile had it. *)
 let step_grid_census routines =
   let grids = List.map (compiled_step_routines routines) ~f:(fun r -> r.Context.grid) in
   let sum f = List.sum (module Int) grids ~f in
