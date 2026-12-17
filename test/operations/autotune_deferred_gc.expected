@@ -1,0 +1,14 @@
+timing_ctx deferred: cold search completed: true
+timing_ctx deferred: timing snapshot was taken via D.to_host: true
+timing_ctx deferred: search lowering was captured via D.lower_outcome: true
+timing_ctx deferred: timing snapshot is collected while deferred is live: true
+timing_ctx deferred: search lowering is collected while deferred is live: true
+timing_ctx deferred: deferred compile ships and computes reference values: true
+cache-hit deferred: warm call hit the cache: true
+cache-hit deferred: base lowering was captured via D.lower_outcome: true
+cache-hit deferred: base lowering is collected while deferred relink is live: true
+cache-hit deferred: deferred compile ships and computes reference values: true
+in-place deferred: cold search completed: true
+in-place deferred: timing snapshot was taken via D.to_host: true
+in-place deferred: timing snapshot is collected while deferred is live: true
+in-place deferred: deferred compile ships and computes reference values: true

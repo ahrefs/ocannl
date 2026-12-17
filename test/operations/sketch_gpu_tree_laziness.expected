@@ -1,0 +1,14 @@
+unbatched GPU matmul: fusion=unfused child is live and unforced at tree construction: true
+unbatched GPU matmul: forcing fusion leaves Blocktile pipeline live and unforced without reading pad_waste: true
+unbatched GPU matmul: forcing fusion leaves Tensorized pipeline live and unforced without reading pad_waste: true
+unbatched GPU matmul: forcing Blocktile pipeline evaluates geometry menu (reads autotune_pad_waste_max): true
+unbatched GPU matmul: forcing Tensorized pipeline evaluates geometry menu (reads autotune_pad_waste_max): true
+unbatched GPU matmul: valid tree yields GPU blocktile leaves when forced: true
+unbatched GPU matmul: valid tree yields GPU tensorized leaves when forced: true
+batched GPU matmul: fusion=unfused child is live and unforced at tree construction: true
+batched GPU matmul: forcing fusion leaves Blocktile pipeline live and unforced without reading pad_waste: true
+batched GPU matmul: forcing fusion leaves Tensorized pipeline live and unforced without reading pad_waste: true
+batched GPU matmul: forcing Blocktile pipeline evaluates geometry menu (reads autotune_pad_waste_max): true
+batched GPU matmul: forcing Tensorized pipeline evaluates geometry menu (reads autotune_pad_waste_max): true
+batched GPU matmul: valid tree yields GPU blocktile leaves when forced: true
+batched GPU matmul: valid tree yields GPU tensorized leaves when forced: true

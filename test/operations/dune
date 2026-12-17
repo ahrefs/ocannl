@@ -1603,6 +1603,26 @@
  (action
   (run %{test} "--ocannl_autotune_log=crown")))
 
+(test
+ ; cc-vector-width: independent -- a pointwise add seeds no sketch family; claims check GC
+ ; collection of timing snapshots and search lowerings.
+ (name autotune_deferred_gc)
+ ; ocannl-backend: cc -- Context.cpu (); deferred-closure GC retention is backend-independent
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules autotune_deferred_gc)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  gc_witness
+  ll_test
+  arrayjit.autotune
+  arrayjit.context)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 ; gh-ocannl-1326: a search on a simulated device with room for one and a half routine footprints.
 
 (test
@@ -1936,6 +1956,24 @@
      autotune_mma_companion-tf32.actual
      (run %{dep:autotune_mma_companion.exe} --ocannl_tf32_matmuls=true))
     (diff autotune_mma_companion.expected autotune_mma_companion-tf32.actual)))))
+
+(test
+ (name autotune_model_explain_order)
+ ; ocannl-backend: cc -- Context.cpu (); model_explain setting validation order is backend-independent
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules autotune_model_explain_order)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  arrayjit.utils
+  arrayjit.autotune
+  arrayjit.context)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
 
 (test
  ; cc-vector-width: independent -- on cc the driver admits only the baseline or no candidate,
@@ -2330,6 +2368,26 @@
   stdio
   arrayjit.verdict
   test_utils
+  ll_test
+  arrayjit.autotune
+  arrayjit.context)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
+(test
+ (name autotune_setup_ms_span)
+ ; ocannl-backend: cc -- Context.cpu (); time_routine setup_ms accounting is backend-independent
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules autotune_setup_ms_span)
+ (libraries
+  base
+  ocannl
+  stdio
+  unix
+  mtime
+  mtime.clock.os
+  arrayjit.verdict
   ll_test
   arrayjit.autotune
   arrayjit.context)
@@ -18128,6 +18186,23 @@
  (modules site_tag_projection)
  (libraries base ocannl stdio arrayjit.verdict))
 
+(test
+ (name sketch_depth_twin_lift)
+ ; ocannl-backend: cc -- Context.cpu () captures the lowering; tree construction uses synthetic GPU limits
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules sketch_depth_twin_lift)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  arrayjit.autotune
+  arrayjit.context)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 ; The matmul sketch family as a refinement tree (gh-ocannl-514 phase 1): golden of the seed
 ; enumeration under synthetic limits (pure in the lowering, so GPU legs need no GPU).
 
@@ -18148,6 +18223,24 @@
   scripted_search
   arrayjit.context
   arrayjit.autotune)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
+(test
+ (name sketch_gpu_tree_laziness)
+ ; ocannl-backend: cc -- Context.cpu () captures the lowering; tree construction uses synthetic GPU limits
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules sketch_gpu_tree_laziness)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  arrayjit.utils
+  arrayjit.autotune
+  arrayjit.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 

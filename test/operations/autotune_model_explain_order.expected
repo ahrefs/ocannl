@@ -1,0 +1,6 @@
+setup: computation carries no derivable name: true
+Wrapped.model_explain rejects malformed model_peak_flops with Invalid_config_value: true
+Wrapped.model_explain never called D.program_name before validating settings: true
+Wrapped.model_explain never called D.lowered_for_decisions before validating settings: true
+Wrapped.model_explain never called D.lowered_transform_input before validating settings: true
+Autotune.model_explain rejects malformed model_peak_flops on nameless comp before lowering: true
