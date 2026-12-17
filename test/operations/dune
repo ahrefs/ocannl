@@ -17796,13 +17796,7 @@
   %{dep:../../tensor/tensor.pp.ml}
   %{lib:base:base.cmi})
  (modules shape_private_compile_control)
- (libraries
-  base
-  stdio
-  unix
-  compiler-libs.common
-  arrayjit.verdict
-  fresh_process)
+ (libraries base stdio compiler-libs.common compile_control)
  (action
   (run
    %{test}
@@ -18970,7 +18964,7 @@
   %{lib:arrayjit.utils:utils.cmi}
   %{lib:base:base.cmi})
  (modules terminal_slice_compile_control)
- (libraries base stdio unix arrayjit.verdict fresh_process)
+ (libraries base compile_control)
  (action
   (run
    %{test}

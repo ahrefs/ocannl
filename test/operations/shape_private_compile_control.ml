@@ -15,25 +15,9 @@
    diagnostic it expects. *)
 open Base
 open Stdio
-open Verdict.Claims
 
-let compile ?(flags = []) ~compiler ~include_dirs code =
-  let source = Stdlib.Filename.temp_file "shape_private_control" ".ml" in
-  let output = Stdlib.Filename.chop_suffix source ".ml" ^ ".cmo" in
-  Exn.protect
-    ~f:(fun () ->
-      Out_channel.write_all source ~data:code;
-      let ((status, _, _) as child) =
-        Fresh_process.run ~exe:compiler
-          ([ "-color"; "never"; "-w"; "-a" ] @ flags
-          @ List.concat_map include_dirs ~f:(fun dir -> [ "-I"; dir ])
-          @ [ "-c"; "-o"; output; source ])
-      in
-      (status, Fresh_process.output child))
-    ~finally:(fun () ->
-      List.iter
-        [ source; output; Stdlib.Filename.chop_suffix source ".ml" ^ ".cmi" ]
-        ~f:(fun path -> if Stdlib.Sys.file_exists path then Stdlib.Sys.remove path))
+let compile ?flags ~compiler ~include_dirs code =
+  Compile_control.compile ~prefix:"shape_private_control" ?flags ~compiler ~include_dirs code
 
 (* Compile a real preprocessed frontend module with an appended in-file probe (gh-ocannl-2876).
    Workspace interfaces come from the declared [%{lib:...}] include directories (staged inside the
@@ -50,40 +34,15 @@ let load_in_file_target ~include_dirs ~pp_file ~cmt_file =
   (base_ast, visible, hidden)
 
 let compile_in_file ~flags ~compiler (base_ast, visible, hidden) probe_code =
-  let source = Stdlib.Filename.temp_file "shape_in_file_control" ".pp.ml" in
-  let output = Stdlib.Filename.chop_suffix source ".pp.ml" ^ ".cmo" in
-  let cmi = Stdlib.Filename.chop_suffix source ".pp.ml" ^ ".cmi" in
-  Exn.protect
-    ~f:(fun () ->
+  Compile_control.compile_file ~prefix:"shape_in_file_control" ~suffix:".pp.ml"
+    ~flags:([ "-no-alias-deps"; "-opaque"; "-open"; "Ocannl_tensor" ] @ flags)
+    ~compiler ~include_dirs:visible ~hidden_dirs:hidden
+    ~write:(fun source ->
       let lexbuf = Lexing.from_string probe_code in
       Lexing.set_filename lexbuf "<in-file-probe>";
       let probe_ast = Parse.implementation lexbuf in
-      Pparse.write_ast Pparse.Structure source (base_ast @ probe_ast);
-      let ((status, _, _) as child) =
-        Fresh_process.run ~exe:compiler
-          ([ "-color"; "never"; "-w"; "-a"; "-no-alias-deps"; "-opaque"; "-open"; "Ocannl_tensor" ]
-          @ flags
-          @ List.concat_map visible ~f:(fun dir -> [ "-I"; dir ])
-          @ List.concat_map hidden ~f:(fun dir -> [ "-H"; dir ])
-          @ [ "-c"; "-o"; output; "-impl"; source ])
-      in
-      (status, Fresh_process.output child))
-    ~finally:(fun () ->
-      List.iter [ source; output; cmi ] ~f:(fun path ->
-          if Stdlib.Sys.file_exists path then Stdlib.Sys.remove path))
-
-(* The words of the log's text, punctuation and quoting dropped: how a release delimits a name is
-   presentation (gh-ocannl-1223). *)
-let words text =
-  String.split_on_chars text ~on:[ ' '; '\t'; '\n'; '\r'; ':'; '"'; '.'; ','; '('; ')' ]
-  |> List.filter ~f:(Fn.non String.is_empty)
-
-let contains_run text run =
-  let rec go = function
-    | [] -> false
-    | _ :: rest as ws -> List.is_prefix ws ~prefix:run ~equal:String.equal || go rest
-  in
-  go (words text)
+      Pparse.write_ast Pparse.Structure source (base_ast @ probe_ast))
+    ()
 
 let prelude =
   "type shape = Ocannl_tensor.Shape.t\n\
@@ -119,54 +78,39 @@ let () =
   let include_dirs =
     List.map (List.drop (Array.to_list Stdlib.Sys.argv) 9) ~f:Stdlib.Filename.dirname
   in
-  let positive, positive_log =
-    compile ~compiler ~include_dirs
-      (prelude
-     ^ "let read (sh : shape) = sh.closed && sh.id >= 0 && Option.is_none sh.discarded_by\n\
-        let matched (sh : shape) = match sh with { closed; batch = _; _ } -> closed\n")
-  in
-  if not (Poly.equal positive (Unix.WEXITED 0)) then eprintf "%s" positive_log;
-  p "reading and pattern-matching a shape's fields compiles" (Poly.equal positive (Unix.WEXITED 0));
-  let frontier, frontier_log =
-    compile ~compiler ~include_dirs
-      (prelude
-     ^ "let read_step (s : step) = Option.is_none s.unsafe_projections && s.neutral_elem = None\n\
-        let match_step (s : step) = match s with { unsafe_projections = None; _ } -> true | _ -> \
-        false\n\
-        let read_ref (r : dref) =\n\
-       \  match r with\n\
-       \  | { var = `Not_set_yet; var_ref = { solved_dim = None; _ }; _ } -> true\n\
-       \  | _ -> Option.is_some r.var_ref.solved_sym\n\
-        let read_vref (v : vref) = v.ref_label\n\
-        let fresh_ref : dref = Ocannl_tensor.Shape.get_variable_ref \"d\"\n\
-        let fresh_vref : vref = Ir.Indexing.variable_ref \"d\"\n\
-        let make = Ocannl_tensor.Shape.make_update_step\n\
-        let read_ssym (s : ssym) = s.used_as_extent || s.used_as_slice || Option.is_some \
-        s.static_range\n\
-        let match_ssym (s : ssym) = match s with { used_as_extent = true; _ } -> true | _ -> false\n\
-        let fresh_ssym : ssym =\n\
-       \  Ir.Indexing.make_static_symbol ~static_range:2 ~used_as:`Extent (Ir.Indexing.get_symbol \
-        ())\n\
-        let range (s : ssym) = Ir.Indexing.set_static_range s (Some 3)\n\
-        let read_prec (tn : tnode) = Ir.Tnode.Prec_cell.get tn.delayed_prec_unsafe\n")
-  in
-  if not (Poly.equal frontier (Unix.WEXITED 0)) then eprintf "%s" frontier_log;
-  p
-    "reading and matching an update step, a capture reference and its variable_ref, a static \
-     symbol and a node's delayed precision compiles, and so do their public constructors"
-    (Poly.equal frontier (Unix.WEXITED 0));
-  (* By default the diagnostic's words must follow [Error] directly. [~anywhere:true] matches them
-     anywhere in the log, apart from an [Error] that is still required: for a refusal printed among
-     other lines whose wording before the run varies across compiler releases. *)
-  let rejected ?(anywhere = false) ?flags name code expected =
-    let status, log = compile ?flags ~compiler ~include_dirs (prelude ^ code) in
-    let matched =
-      if anywhere then contains_run log [ "Error" ] && contains_run log expected
-      else contains_run log ("Error" :: expected)
-    in
-    let ok = Poly.equal status (Unix.WEXITED 2) && matched in
-    if not ok then eprintf "%s:\n%s\n" name log;
-    p name ok
+  Compile_control.assert_compiles ~name:"reading and pattern-matching a shape's fields compiles"
+    (compile ~compiler ~include_dirs
+       (prelude
+      ^ "let read (sh : shape) = sh.closed && sh.id >= 0 && Option.is_none sh.discarded_by\n\
+         let matched (sh : shape) = match sh with { closed; batch = _; _ } -> closed\n"));
+  Compile_control.assert_compiles
+    ~name:
+      "reading and matching an update step, a capture reference and its variable_ref, a static \
+       symbol and a node's delayed precision compiles, and so do their public constructors"
+    (compile ~compiler ~include_dirs
+       (prelude
+      ^ "let read_step (s : step) = Option.is_none s.unsafe_projections && s.neutral_elem = None\n\
+         let match_step (s : step) = match s with { unsafe_projections = None; _ } -> true | _ -> \
+         false\n\
+         let read_ref (r : dref) =\n\
+        \  match r with\n\
+        \  | { var = `Not_set_yet; var_ref = { solved_dim = None; _ }; _ } -> true\n\
+        \  | _ -> Option.is_some r.var_ref.solved_sym\n\
+         let read_vref (v : vref) = v.ref_label\n\
+         let fresh_ref : dref = Ocannl_tensor.Shape.get_variable_ref \"d\"\n\
+         let fresh_vref : vref = Ir.Indexing.variable_ref \"d\"\n\
+         let make = Ocannl_tensor.Shape.make_update_step\n\
+         let read_ssym (s : ssym) = s.used_as_extent || s.used_as_slice || Option.is_some \
+         s.static_range\n\
+         let match_ssym (s : ssym) = match s with { used_as_extent = true; _ } -> true | _ -> false\n\
+         let fresh_ssym : ssym =\n\
+        \  Ir.Indexing.make_static_symbol ~static_range:2 ~used_as:`Extent (Ir.Indexing.get_symbol \
+         ())\n\
+         let range (s : ssym) = Ir.Indexing.set_static_range s (Some 3)\n\
+         let read_prec (tn : tnode) = Ir.Tnode.Prec_cell.get tn.delayed_prec_unsafe\n"));
+  let rejected ?anywhere ?flags name code expected =
+    Compile_control.assert_rejected ?anywhere ~name ~expected
+      (compile ?flags ~compiler ~include_dirs (prelude ^ code))
   in
   List.iter
     [
@@ -259,22 +203,19 @@ let () =
     "let parse = Ocannl_tensor.Shape.t_of_sexp\n"
     [ "Unbound"; "value"; "Ocannl_tensor"; "Shape"; "t_of_sexp" ];
   (* Row E5 (FND-15): Tnode.t is a private record, so construction and mutation go through Tnode. *)
-  let tnode_pos, tnode_pos_log =
-    compile ~compiler ~include_dirs
-      (prelude
-     ^ "let read_tn (tn : tnode) =\n\
-       \  tn.id >= 0 && tn.uid >= 0 && tn.observable && tn.context_owned && tn.host_constant\n\
-       \  && tn.zero_valid && Option.is_none tn.memory_mode_intent && Option.is_none tn.alias_of\n\
-       \  && Option.is_none tn.slice_of && Option.is_none tn.code_name\n\
-        let match_tn (tn : tnode) = match tn with { observable; bounds = _; backend_info = _; _ } \
-        -> observable\n\
-        let mutate_tn (tn : tnode) =\n\
-       \  Ir.Tnode.add_backend_info tn (Base.Sexp.Atom \"x\");\n\
-       \  Ir.Tnode.register_before_accessibility_snapshot (fun () -> ())\n")
-  in
-  if not (Poly.equal tnode_pos (Unix.WEXITED 0)) then eprintf "%s" tnode_pos_log;
-  p "reading and pattern-matching a tensor node's fields compiles"
-    (Poly.equal tnode_pos (Unix.WEXITED 0));
+  Compile_control.assert_compiles
+    ~name:"reading and pattern-matching a tensor node's fields compiles"
+    (compile ~compiler ~include_dirs
+       (prelude
+      ^ "let read_tn (tn : tnode) =\n\
+        \  tn.id >= 0 && tn.uid >= 0 && tn.observable && tn.context_owned && tn.host_constant\n\
+        \  && tn.zero_valid && Option.is_none tn.memory_mode_intent && Option.is_none tn.alias_of\n\
+        \  && Option.is_none tn.slice_of && Option.is_none tn.code_name\n\
+         let match_tn (tn : tnode) = match tn with { observable; bounds = _; backend_info = _; _ } \
+         -> observable\n\
+         let mutate_tn (tn : tnode) =\n\
+        \  Ir.Tnode.add_backend_info tn (Base.Sexp.Atom \"x\");\n\
+        \  Ir.Tnode.register_before_accessibility_snapshot (fun () -> ())\n"));
   List.iter
     [
       "bounds";
@@ -313,16 +254,13 @@ let () =
      followed by the flags the frontend library includes from [tensor/frontend_alert_flags.sexp]. A
      reference applied or not is refused; the waived reference compiles under the same flags. *)
   let frontend = [ "-alert"; "-frontend_unrecorded" ] @ frontend_flags in
-  let waived, waived_log =
-    compile ~flags:frontend ~compiler ~include_dirs
-      (prelude
-     ^ "let create = (Ir.Tnode.create [@alert \"-frontend_unrecorded\"])\n\
-        let padded = (Ir.Tnode.create_from_padded [@alert \"-frontend_unrecorded\"])\n\
-        let reshaped = (Ir.Tnode.create_with_reshape [@alert \"-frontend_unrecorded\"])\n")
-  in
-  if not (Poly.equal waived (Unix.WEXITED 0)) then eprintf "%s" waived_log;
-  p "a waived reference to each node creator compiles under the frontend's alert flags"
-    (Poly.equal waived (Unix.WEXITED 0));
+  Compile_control.assert_compiles
+    ~name:"a waived reference to each node creator compiles under the frontend's alert flags"
+    (compile ~flags:frontend ~compiler ~include_dirs
+       (prelude
+      ^ "let create = (Ir.Tnode.create [@alert \"-frontend_unrecorded\"])\n\
+         let padded = (Ir.Tnode.create_from_padded [@alert \"-frontend_unrecorded\"])\n\
+         let reshaped = (Ir.Tnode.create_with_reshape [@alert \"-frontend_unrecorded\"])\n"));
   rejected ~flags:frontend "an applied node creator is refused by the frontend's alert"
     "let make d = Ir.Tnode.create d ~id:0 ~label:Ir.Tnode.Label.empty ~unpadded_dims:(lazy [||]) \
      ~padding:(lazy None) ()\n"
@@ -336,17 +274,15 @@ let () =
      frontend library: an ordinary writer that reaches for one in place of [Session.set] does not
      compile, and a boundary that waives it does. *)
   let frontend = [ "-alert"; "-session_boundary" ] @ frontend in
-  let waived, waived_log =
-    compile ~flags:frontend ~compiler ~include_dirs
-      (prelude
-     ^ "let reset (c : int Ocannl_tensor.Session.cell) =\n\
-       \  (Ocannl_tensor.Session.set_at_boundary [@alert \"-session_boundary\"]) c 0\n\
-        let rollback s = (Ocannl_tensor.Session.restore [@alert \"-session_boundary\"]) s\n\
-        let drop () = Ocannl_tensor.Row.drop_symbol_roles () [@@alert \"-session_boundary\"]\n")
-  in
-  if not (Poly.equal waived (Unix.WEXITED 0)) then eprintf "%s" waived_log;
-  p "a boundary waiving the alert writes the session uncounted under the frontend's alert flags"
-    (Poly.equal waived (Unix.WEXITED 0));
+  Compile_control.assert_compiles
+    ~name:
+      "a boundary waiving the alert writes the session uncounted under the frontend's alert flags"
+    (compile ~flags:frontend ~compiler ~include_dirs
+       (prelude
+      ^ "let reset (c : int Ocannl_tensor.Session.cell) =\n\
+        \  (Ocannl_tensor.Session.set_at_boundary [@alert \"-session_boundary\"]) c 0\n\
+         let rollback s = (Ocannl_tensor.Session.restore [@alert \"-session_boundary\"]) s\n\
+         let drop () = Ocannl_tensor.Row.drop_symbol_roles () [@@alert \"-session_boundary\"]\n"));
   rejected ~flags:frontend "an ordinary writer's uncounted write is refused by the frontend's alert"
     "let claim (c : int Ocannl_tensor.Session.cell) = Ocannl_tensor.Session.set_at_boundary c 1\n"
     [ "alert"; "session_boundary"; "Ocannl_tensor"; "Session"; "set_at_boundary" ];
@@ -368,16 +304,11 @@ let () =
   (* gh-ocannl-2876: in-file later callers of internal and nested raw boundaries are refused against
      the real preprocessed frontend modules, while explicitly waived references compile. *)
   let in_file_ok name target probe =
-    let status, log = compile_in_file ~flags:frontend ~compiler target probe in
-    let ok = Poly.equal status (Unix.WEXITED 0) in
-    if not ok then eprintf "%s:\n%s\n" name log;
-    p name ok
+    Compile_control.assert_compiles ~name (compile_in_file ~flags:frontend ~compiler target probe)
   in
   let in_file_rejected name target probe expected =
-    let status, log = compile_in_file ~flags:frontend ~compiler target probe in
-    let ok = Poly.equal status (Unix.WEXITED 2) && contains_run log ("Error" :: expected) in
-    if not ok then eprintf "%s:\n%s\n" name log;
-    p name ok
+    Compile_control.assert_rejected ~name ~expected
+      (compile_in_file ~flags:frontend ~compiler target probe)
   in
   let shape_target = load_in_file_target ~include_dirs ~pp_file:shape_pp ~cmt_file:shape_cmt in
   in_file_ok "in-file waived references to Shape's internal boundaries compile" shape_target
@@ -438,36 +369,32 @@ let () =
      Composition, rendering, sexp serialization, and namespace comparison compile; matching tn.label
      as a list, calling the retired label/label_name projections, or passing a debug name where a
      Label.t is expected are rejected at compile time. *)
-  let label_pos, label_pos_log =
-    compile ~compiler ~include_dirs
-      (prelude
-     ^ "let compose (tn : tnode) =\n\
-       \  let l1 = Ir.Tnode.Label.of_string \"w\" in\n\
-       \  let l2 = Ir.Tnode.Label.of_list [ \"a\"; \"b\" ] in\n\
-       \  let l3 = Ir.Tnode.Label.cons \"tile\" tn.label in\n\
-       \  let l4 = Ir.Tnode.Label.append l1 l2 in\n\
-       \  let l5 = Ir.Tnode.Label.concat [ Ir.Tnode.Label.empty; l3; l4 ] in\n\
-       \  let _s = Stdlib.Format.asprintf \"%a %a\" (Ir.Tnode.Label.pp ~sep:\"_\") l5 \
-        Ir.Tnode.pp_label_name tn in\n\
-       \  let _sx = Ir.Tnode.Label.sexp_of_t l5 in\n\
-       \  Base.String.equal tn.namespace \"ocannl\"\n")
-  in
-  if not (Poly.equal label_pos (Unix.WEXITED 0)) then eprintf "%s" label_pos_log;
-  p "composing, printing, serializing Ir.Tnode.Label.t and comparing tn.namespace compiles"
-    (Poly.equal label_pos (Unix.WEXITED 0));
-  let term_init_pos, term_init_pos_log =
-    compile ~compiler ~include_dirs
-      (prelude
-     ^ "open Ocannl_tensor.Operation.DSL_modules\n\
-        let offsets_init () = TDSL.param ~param_init:NTDSL.offsets \"w\" ~output_dims:[ 4 ] ()\n\
-        let custom_term_init () =\n\
-       \  Tensor.param\n\
-       \    ~t:(Tensor.term ?init_data:None ~fetch_op:(Constant 0.) ~grad_spec:Prohibit_grad)\n\
-       \    \"w\" ~output_dims:[ 4 ] ()\n")
-  in
-  if not (Poly.equal term_init_pos (Unix.WEXITED 0)) then eprintf "%s" term_init_pos_log;
-  p "NTDSL.offsets and partially applied Tensor.term preserve Tensor.op_fun for param initializers"
-    (Poly.equal term_init_pos (Unix.WEXITED 0));
+  Compile_control.assert_compiles
+    ~name:"composing, printing, serializing Ir.Tnode.Label.t and comparing tn.namespace compiles"
+    (compile ~compiler ~include_dirs
+       (prelude
+      ^ "let compose (tn : tnode) =\n\
+        \  let l1 = Ir.Tnode.Label.of_string \"w\" in\n\
+        \  let l2 = Ir.Tnode.Label.of_list [ \"a\"; \"b\" ] in\n\
+        \  let l3 = Ir.Tnode.Label.cons \"tile\" tn.label in\n\
+        \  let l4 = Ir.Tnode.Label.append l1 l2 in\n\
+        \  let l5 = Ir.Tnode.Label.concat [ Ir.Tnode.Label.empty; l3; l4 ] in\n\
+        \  let _s = Stdlib.Format.asprintf \"%a %a\" (Ir.Tnode.Label.pp ~sep:\"_\") l5 \
+         Ir.Tnode.pp_label_name tn in\n\
+        \  let _sx = Ir.Tnode.Label.sexp_of_t l5 in\n\
+        \  Base.String.equal tn.namespace \"ocannl\"\n"));
+  Compile_control.assert_compiles
+    ~name:
+      "NTDSL.offsets and partially applied Tensor.term preserve Tensor.op_fun for param \
+       initializers"
+    (compile ~compiler ~include_dirs
+       (prelude
+      ^ "open Ocannl_tensor.Operation.DSL_modules\n\
+         let offsets_init () = TDSL.param ~param_init:NTDSL.offsets \"w\" ~output_dims:[ 4 ] ()\n\
+         let custom_term_init () =\n\
+        \  Tensor.param\n\
+        \    ~t:(Tensor.term ?init_data:None ~fetch_op:(Constant 0.) ~grad_spec:Prohibit_grad)\n\
+        \    \"w\" ~output_dims:[ 4 ] ()\n"));
   rejected ~anywhere:true "matching tn.label as a string list is rejected as a type error"
     "let is_fragment (tn : tnode) = match tn.label with \"fragment\" :: _ -> true | _ -> false\n"
     [ "which"; "matches"; "values"; "of"; "type"; "Ir"; "Tnode"; "Label"; "t" ];
@@ -490,24 +417,21 @@ let () =
     [ "expected"; "of"; "type"; "Ir"; "Tnode"; "Label"; "t" ];
   (* gh-ocannl-2846 (Y4c-2): Ir.Tnode.Debug_name.t is abstract with no equality, ordering, or string
      projection, sealing Tnode.debug_name, tn.code_name, and Tensor.debug_name. *)
-  let dn_pos, dn_pos_log =
-    compile ~compiler ~include_dirs
-      (prelude
-     ^ "let render (tn : tnode) (t : Ocannl_tensor.Tensor.t) =\n\
-       \  let dn : Ir.Tnode.Debug_name.t = Ir.Tnode.debug_name tn in\n\
-       \  let tdn : Ir.Tnode.Debug_name.t = Ocannl_tensor.Tensor.debug_name t in\n\
-       \  let _s = Stdlib.Format.asprintf \"%a %a\" Ir.Tnode.Debug_name.pp dn \
-        Ir.Tnode.Debug_name.pp tdn in\n\
-       \  Stdlib.Printf.fprintf Stdlib.stderr \"%a\" Ir.Tnode.Debug_name.output dn;\n\
-       \  let _sx = Ir.Tnode.Debug_name.sexp_of_t dn in\n\
-       \  Option.iter (fun cn -> Stdlib.Printf.fprintf Stdlib.stderr \"%a\" \
-        Ir.Tnode.Debug_name.output cn) tn.code_name\n")
-  in
-  if not (Poly.equal dn_pos (Unix.WEXITED 0)) then eprintf "%s" dn_pos_log;
-  p
-    "rendering and serializing Ir.Tnode.Debug_name.t (debug_name, code_name, Tensor.debug_name) \
-     compiles"
-    (Poly.equal dn_pos (Unix.WEXITED 0));
+  Compile_control.assert_compiles
+    ~name:
+      "rendering and serializing Ir.Tnode.Debug_name.t (debug_name, code_name, Tensor.debug_name) \
+       compiles"
+    (compile ~compiler ~include_dirs
+       (prelude
+      ^ "let render (tn : tnode) (t : Ocannl_tensor.Tensor.t) =\n\
+        \  let dn : Ir.Tnode.Debug_name.t = Ir.Tnode.debug_name tn in\n\
+        \  let tdn : Ir.Tnode.Debug_name.t = Ocannl_tensor.Tensor.debug_name t in\n\
+        \  let _s = Stdlib.Format.asprintf \"%a %a\" Ir.Tnode.Debug_name.pp dn \
+         Ir.Tnode.Debug_name.pp tdn in\n\
+        \  Stdlib.Printf.fprintf Stdlib.stderr \"%a\" Ir.Tnode.Debug_name.output dn;\n\
+        \  let _sx = Ir.Tnode.Debug_name.sexp_of_t dn in\n\
+        \  Option.iter (fun cn -> Stdlib.Printf.fprintf Stdlib.stderr \"%a\" \
+         Ir.Tnode.Debug_name.output cn) tn.code_name\n"));
   rejected ~anywhere:true "matching Ir.Tnode.debug_name as a string is rejected as a type error"
     "let is_fragment (tn : tnode) = match Ir.Tnode.debug_name tn with \"fragment\" -> true | _ -> \
      false\n"
