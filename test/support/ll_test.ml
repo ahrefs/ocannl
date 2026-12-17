@@ -557,18 +557,25 @@ let with_virtualize_settings settings f =
     The IR goes where a backend's own lowering leaves it, under that lowering's gate: with
     [output_debug_files_in_build_directory] on (for one run,
     [OCANNL_OUTPUT_DEBUG_FILES_IN_BUILD_DIRECTORY=true dune build @test/operations/runtest-<name>])
-    [build_files/<exe>/] gets [<name>-unoptimized.ll] and [<name>.ll]. *)
+    [build_files/<exe>/] gets [<name>-unoptimized.ll] and [<name>.ll], unless [~dump:false] is
+    passed. Pass [~dump:false] for auxiliary hand-built fixtures inside a test that sets
+    [output_debug_files_in_build_directory <- true] (e.g. for [Generated.read]) or lives in
+    [codegen_text_inventory], so those fixtures emit no extra [.ll] files into [build_files/]. *)
 let optimize_in ?(materialized = []) ?(static_indices = []) ?blends_value_selects ?accum_prec
-    (ctx : LL.optimize_ctx) ~name llc : LL.optimized =
+    ?(dump = true) (ctx : LL.optimize_ctx) ~name llc : LL.optimized =
   LL.decide_materialized ~provenance:(Tn.Site "589:test-ll-materialize") ctx materialized;
-  LL.optimize ?blends_value_selects ?accum_prec ctx
-    ~unoptim_ll_source:(Utils.output_to_build_file ~suffix:"-unoptimized" ~extension:".ll" name)
-    ~ll_source:(Utils.output_to_build_file ~extension:".ll" name)
-    ~name static_indices llc
+  let unoptim_ll_source, ll_source =
+    if dump then
+      ( Utils.output_to_build_file ~suffix:"-unoptimized" ~extension:".ll" name,
+        Utils.output_to_build_file ~extension:".ll" name )
+    else (None, None)
+  in
+  LL.optimize ?blends_value_selects ?accum_prec ctx ~unoptim_ll_source ~ll_source ~name
+    static_indices llc
 
 (** [optimize ~name llc] is {!optimize_in} in a fresh lineage. *)
-let optimize ?materialized ?static_indices ?blends_value_selects ?accum_prec ~name llc =
-  optimize_in ?materialized ?static_indices ?blends_value_selects ?accum_prec
+let optimize ?materialized ?static_indices ?blends_value_selects ?accum_prec ?dump ~name llc =
+  optimize_in ?materialized ?static_indices ?blends_value_selects ?accum_prec ?dump
     (LL.empty_optimize_ctx ()) ~name llc
 
 (** [optimize_scoped ~name ~raw scoped] is the supported route for hand-built IR in the
@@ -584,18 +591,25 @@ let optimize ?materialized ?static_indices ?blends_value_selects ?accum_prec ~na
     the value's operands cannot be annotated validly at both the scope's precision and the slot's
     ([run]'s [two_loops] in [test/operations/integer_scope_collapse.ml] is the pattern).
 
-    Its [.ll] dumps (see {!optimize_in}) are therefore [raw]'s. The program that executes is
-    [scoped]: the backend's source for the routine, under the same gate, is what shows it.
+    Its [.ll] dumps (see {!optimize_in}, controlled by [?dump]) are therefore [raw]'s. The program
+    that executes is [scoped]: the backend's source for the routine, under the same gate, is what
+    shows it.
 
-    Since [scoped] replaces the schedule AFTER {!Ir.Low_level.optimize}, the entry gate of
+    Since [scoped] replaces the schedule AFTER {!Ir.Low_level.optimize}, most of the entry gate of
     [Low_level.optimize_proc] ([validate_scope_bodies], [validate_guarded_reads] and the other
     [validate_*] checks) never sees it: only [raw] passes that gate, and [scoped] meets only the
     checks downstream of it (schedule ops, codegen's exit gates). A validator author must not count
     a row routed through this seam, such as most of [test/operations/where_arm_scopes.ml]'s, as
     entry-gate coverage: an entry-gate claim needs a program that goes through [optimize] itself.
 
-    The same bypass is how a test hands a schedule op or the backend a program the entry gate would
-    refuse, such as a [Local_scope] whose body writes a tensor:
+    The one entry check this seam DOES run on [scoped] is {!Ir.Low_level.validate_scan_loops}
+    against [o.optimize_ctx.placements] (default [~validate_scans:true]), so a malformed [Scan_loop]
+    test fixture fails here instead of slipping past silently. Negative tests that intentionally
+    hand a malformed [Scan_loop] through this seam to pin codegen's exit gate or a downstream check
+    pass [~validate_scans:false].
+
+    The same bypass of the remaining entry checks is how a test hands a schedule op or the backend a
+    program the entry gate would refuse, such as a [Local_scope] whose body writes a tensor:
     [test/operations/epilogue_fusion_scope_purity.ml] routes its impure-body program through this
     seam to pin [Fuse_epilogue]'s own purity check.
 
@@ -603,8 +617,10 @@ let optimize ?materialized ?static_indices ?blends_value_selects ?accum_prec ~na
     — green for the wrong reason, which is how two [accum_width.ml] legs passed while executing
     [acc[0] = acc[0]]. This seam is what gh-ocannl-693's codegen accumulator peel will replace as
     the one localization route. *)
-let optimize_scoped ?materialized ?static_indices ~name ~raw scoped : LL.optimized =
-  let o = optimize ?materialized ?static_indices ~name raw in
+let optimize_scoped ?materialized ?static_indices ?dump ?(validate_scans = true) ~name ~raw scoped :
+    LL.optimized =
+  let o = optimize ?materialized ?static_indices ?dump ~name raw in
+  if validate_scans then LL.validate_scan_loops o.LL.optimize_ctx.placements scoped;
   { o with LL.llc = scoped }
 
 (** Post-optimization placement probes. Decisions live on the [optimize_ctx]'s placements
@@ -1116,7 +1132,16 @@ let interp_memory (entries : (Tn.t * float array) list) =
     adds the blended-arm probe above. [~merge_inputs] supplies separate read-only merge-buffer
     arrays keyed by node for [LL.Get_merge_buffer]: a merge read of a node not listed raises
     {!Interp_fault}, and a merge read of a node the program also writes reads the merge buffer
-    rather than [memory]. *)
+    rather than [memory].
+
+    [LL.Scan_loop] evaluates all carried [init]s in the enclosing environment before binding any
+    carried local, runs [body] for [index] over [from_ .. to_] ([Forward]) or [to_ .. from_]
+    ([Backward]) with every [c.next] cleared before each iteration, rotates all [c.prev <- c.next]
+    simultaneously after [body], and clears every carried id on exit. It raises {!Interp_fault} on
+    an empty range ([to_ < from_]), duplicate or already-bound carried ids, a read of an unassigned
+    [c.next], or a read of carried state after the scan; static well-formedness (virtual state node,
+    read-only [prev], single top-level [next] write, no [Staged_compilation]) remains
+    {!Ir.Low_level.validate_scan_loops}'s contract. *)
 let interpret ?(launch = []) ?(strict = false) ?(merge_inputs = []) memory (llc : LL.t) =
   let cells tn =
     Hashtbl.find_or_add memory tn ~default:(fun () -> Array.create ~len:(Tn.num_elems tn) Float.nan)
@@ -1175,9 +1200,10 @@ let interpret ?(launch = []) ?(strict = false) ?(merge_inputs = []) memory (llc 
   in
   let local id =
     match Hashtbl.find locals id with
-    | Some v -> v
-    | None when !probing -> 0.
-    | None -> interp_fault "a read of a local of %s with no assignment" (label_name id.LL.tn)
+    | Some (Some v) -> v
+    | (None | Some None) when !probing -> 0.
+    | None | Some None ->
+        interp_fault "a read of a local of %s with no assignment" (label_name id.LL.tn)
   in
   let rec stmt env : LL.t -> unit = function
     | LL.Noop | LL.Comment _ -> ()
@@ -1196,11 +1222,40 @@ let interpret ?(launch = []) ?(strict = false) ?(merge_inputs = []) memory (llc 
         let v = scalar env llsc in
         let off = offset env tn idcs in
         if not !probing then (cells tn).(off) <- v
-    | LL.Set_local (id, llsc) -> Hashtbl.set locals ~key:id ~data:(scalar env llsc)
+    | LL.Set_local (id, llsc) -> Hashtbl.set locals ~key:id ~data:(Some (scalar env llsc))
     | LL.Declare_local { id; needs_init } ->
-        if needs_init then Hashtbl.set locals ~key:id ~data:0. else Hashtbl.remove locals id
+        Hashtbl.set locals ~key:id ~data:(if needs_init then Some 0. else None)
     | LL.If { cond = cond, _; body } -> if Float.(scalar env cond <> 0.) then stmt env body
-    | LL.Scan_loop _ -> interp_fault "a Scan_loop"
+    | LL.Scan_loop { index; from_; to_; direction; carried; body } ->
+        if to_ < from_ then
+          interp_fault "Scan_loop over %s has empty range %d..%d" (Idx.symbol_ident index) from_ to_;
+        let ids = List.concat_map carried ~f:(fun c -> [ c.LL.prev; c.LL.next ]) in
+        List.iteri ids ~f:(fun k id ->
+            if List.mem (List.take ids k) id ~equal:LL.equal_scope_id then
+              interp_fault "Scan_loop over %s has duplicate carried id for %s"
+                (Idx.symbol_ident index) (label_name id.LL.tn);
+            if Hashtbl.mem locals id then
+              interp_fault "Scan_loop over %s reuses already-bound local of %s"
+                (Idx.symbol_ident index) (label_name id.LL.tn));
+        let inits = List.map carried ~f:(fun c -> (c.LL.prev, scalar env c.LL.init)) in
+        let clear_carried () = List.iter ids ~f:(Hashtbl.remove locals) in
+        Exn.protect ~finally:clear_carried ~f:(fun () ->
+            List.iter inits ~f:(fun (prev, v) -> Hashtbl.set locals ~key:prev ~data:(Some v));
+            let step i =
+              List.iter carried ~f:(fun c -> Hashtbl.set locals ~key:c.LL.next ~data:None);
+              stmt (Map.set env ~key:index ~data:i) body;
+              let nexts = List.map carried ~f:(fun c -> (c.LL.prev, local c.LL.next)) in
+              List.iter nexts ~f:(fun (prev, v) -> Hashtbl.set locals ~key:prev ~data:(Some v))
+            in
+            match direction with
+            | LL.Forward ->
+                for i = from_ to to_ do
+                  step i
+                done
+            | LL.Backward ->
+                for i = to_ downto from_ do
+                  step i
+                done)
     | LL.Set_dynamic _ -> interp_fault "a Set_dynamic"
     | LL.Set_from_vec _ -> interp_fault "a Set_from_vec"
     | LL.Tile_mma _ -> interp_fault "a Tile_mma"
@@ -1233,7 +1288,7 @@ let interpret ?(launch = []) ?(strict = false) ?(merge_inputs = []) memory (llc 
           (Array.mapi idcs ~f:(fun a idx -> if a = dyn_axis then Idx.Fixed_idx row else idx))
     | LL.Get_local id -> local id
     | LL.Local_scope { id; body; orig_indices = _; mint = _ } ->
-        Hashtbl.remove locals id;
+        Hashtbl.set locals ~key:id ~data:None;
         stmt env body;
         local id
     | LL.Ternop (Ops.Where, (cond, _), ((a, _) as arm_a), ((b, _) as arm_b)) ->

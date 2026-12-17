@@ -369,7 +369,9 @@ let () =
   let acc_ss = node ~dims:[| 2 |] "dup_acc_ss" and out_ss = node ~dims:[| 2 |] "dup_out_ss" in
   List.iter [ acc_ss; out_ss ] ~f:materialize;
   let i = sym () and p_sym = sym () and k = sym () and s = sym () and t = sym () in
-  let scan_write = scan ~upto:0 s ~carried:[] (set acc_ss [| iter i |] (add (c 20.) (embed i))) in
+  let scan_write =
+    scan ~upto:0 s ~carried:[] (set acc_ss [| iter i |] (add (c 20.) (add (embed i) (embed k))))
+  in
   let body_ss =
     seq
       (if_
@@ -402,4 +404,17 @@ let () =
     fused_ss;
   p "duplicated binder (Set then Scan_loop): epilogue lands after the Scan_loop sibling"
     (List.equal Poly.equal (List.rev !events) [ `Set_acc; `Scan; `Set_acc; `Set_out ]);
+  let interp_ss llc =
+    let memory =
+      interp_memory [ (acc_ss, Array.create ~len:2 (-99.)); (out_ss, Array.create ~len:2 (-99.)) ]
+    in
+    interpret memory llc;
+    Array.copy (Hashtbl.find_exn memory out_ss)
+  in
+  let want_ss = interp_ss llc_ss in
+  let got_ss = interp_ss fused_ss in
+  p_all2 "duplicated binder (Set then Scan_loop): unfused reference computes [22, 23]" want_ss
+    [| 22.; 23. |] ~f:Float.equal;
+  p_all2 "duplicated binder (Set then Scan_loop): fused values equal the unfused program" got_ss
+    want_ss ~f:Float.equal;
   Stdio.printf "epilogue_fusion_loop_dependence: done\n"

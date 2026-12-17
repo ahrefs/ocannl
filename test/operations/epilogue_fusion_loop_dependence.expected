@@ -21,4 +21,6 @@ duplicated binder (Zero_out then Set): fused values equal the unfused program: t
 duplicated binder (Set then Zero_out): unfused reference computes [1, 1]: true
 duplicated binder (Set then Zero_out): fused values equal the unfused program: true
 duplicated binder (Set then Scan_loop): epilogue lands after the Scan_loop sibling: true
+duplicated binder (Set then Scan_loop): unfused reference computes [22, 23]: true
+duplicated binder (Set then Scan_loop): fused values equal the unfused program: true
 epilogue_fusion_loop_dependence: done

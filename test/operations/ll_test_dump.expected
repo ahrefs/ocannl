@@ -3,3 +3,9 @@ gate off: no -unoptimized.ll: true
 gate on: -unoptimized.ll is the IR as handed in: true
 gate on: .ll is the IR the pipeline left: true
 optimize_scoped: .ll is raw's, not the scoped program: true
+optimize_in: no .ll when ~dump:false: true
+optimize_in: no -unoptimized.ll when ~dump:false: true
+optimize: no .ll when ~dump:false: true
+optimize: no -unoptimized.ll when ~dump:false: true
+optimize_scoped: no .ll when ~dump:false: true
+optimize_scoped: no -unoptimized.ll when ~dump:false: true

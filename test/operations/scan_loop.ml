@@ -75,6 +75,18 @@ let rejected f =
     false
   with Invalid_argument msg -> String.is_substring msg ~substring:"validate_scan_loops"
 
+(* Whether [f] raises [Ll_test.Interp_fault] mentioning [sub]. *)
+let interp_faults ~sub f =
+  try
+    ignore (f ());
+    false
+  with Interp_fault msg -> String.is_substring msg ~substring:sub
+
+let interp_out ?strict ~seed ~out llc =
+  let memory = interp_memory seed in
+  interpret ?strict memory llc;
+  Array.copy (Hashtbl.find_exn memory out)
+
 (* Whether a schedule op declined for want of a [For_loop] to target. *)
 let declines f =
   try
@@ -104,7 +116,9 @@ let cumsum_leg ~direction ~label ~want =
   let ctx, routine = link ~name:label o in
   let ctx = run_linked (ctx, routine) ~seed:[ (x, xs); (out, Array.create ~len:n sentinel) ] in
   let got = Context.get_values ctx out in
+  let interp = interp_out ~seed:[ (x, xs); (out, Array.create ~len:n sentinel) ] ~out o.LL.llc in
   p_all2 (label ^ ": every cell equals the host cumulative sum") got want ~f:Float.equal;
+  p_all2 (label ^ ": Ll_test.interpret agrees with the executed run") interp got ~f:Float.equal;
   p
     (label ^ ": the scan survives optimize as exactly one Scan_loop")
     (count_stmt ~f:is_scan o.LL.llc = 1);
@@ -177,6 +191,12 @@ let () =
   let close_tol w = Float.(1e-5 *. max 1. (abs w)) in
   p_close "every running normalizer is within 1e-5 relative of the host recurrence" got want
     ~tol:close_tol;
+  let interp_sm =
+    interp_out ~seed:[ (x, scores); (out, Array.create ~len:n sentinel) ] ~out o.LL.llc
+  in
+  p_close "Ll_test.interpret agrees with the executed online-softmax run within 1e-5 relative"
+    interp_sm got ~tol:close_tol;
+  p_all2 "Ll_test.interpret equals the f64 host recurrence" interp_sm want ~f:Float.equal;
   p_close "the final normalizer equals the direct sum of exp(x - max x) within 1e-5 relative"
     [| got.(n - 1) |]
     [| final_direct |] ~tol:close_tol;
@@ -226,16 +246,25 @@ let () =
         }
     in
     let o = optimize ~name:label llc in
-    List.hd_exn
-      (execute ~name:label o
-         ~seed:[ (x, seed_x); (out, Array.create ~len:(rows * cols) sentinel) ]
-         ~read:[ out ])
+    ( o,
+      out,
+      List.hd_exn
+        (execute ~name:label o
+           ~seed:[ (x, seed_x); (out, Array.create ~len:(rows * cols) sentinel) ]
+           ~read:[ out ]) )
   in
-  let serial = build ~axis:LL.Serial ~label:"sl_rows_serial" in
-  let grid = build ~axis:LL.Grid ~label:"sl_rows_grid" in
+  let serial_opt, serial_out, serial = build ~axis:LL.Serial ~label:"sl_rows_serial" in
+  let _, _, grid = build ~axis:LL.Grid ~label:"sl_rows_grid" in
+  let interp_rows =
+    interp_out
+      ~seed:[ (x, seed_x); (serial_out, Array.create ~len:(rows * cols) sentinel) ]
+      ~out:serial_out serial_opt.LL.llc
+  in
   p_all2 "serial outer loop: every cell equals the host per-row prefix sum" serial want
     ~f:Float.equal;
   p_all2 "Grid-annotated outer loop: every cell agrees with the serial twin" grid serial
+    ~f:Float.equal;
+  p_all2 "per-row scan: Ll_test.interpret agrees with the executed run" interp_rows serial
     ~f:Float.equal
 
 (* --- Leg 5: the placement contract for a scan's output. --- *)
@@ -267,6 +296,9 @@ let () =
     && count_scalar ~f:(function LL.Local_scope _ -> true | _ -> false) o.LL.llc = 0);
   p_all2 "the consumer computes twice the prefix sums" (List.hd_exn got)
     (Array.map prefix_sums ~f:(fun v -> 2. *. v))
+    ~f:Float.equal;
+  let interp_y = interp_out ~seed:[ (x, xs); (y, Array.create ~len:n sentinel) ] ~out:y o.LL.llc in
+  p_all2 "scan placement: Ll_test.interpret agrees with the executed run" interp_y (List.hd_exn got)
     ~f:Float.equal
 
 (* --- Leg 5b: a scan feeding a candidate's value through a scope local. --- *)
@@ -319,7 +351,12 @@ let () =
   p_all2 "the consumer reads each row's total from the buffer" (List.hd_exn got)
     (Array.init rows ~f:(fun r ->
          Array.fold (Array.sub seed_w ~pos:(r * cols) ~len:cols) ~init:0. ~f:( +. )))
-    ~f:Float.equal
+    ~f:Float.equal;
+  let interp_y =
+    interp_out ~seed:[ (w, seed_w); (y, Array.create ~len:rows sentinel) ] ~out:y o.LL.llc
+  in
+  p_all2 "scan inside Local_scope: Ll_test.interpret agrees with the executed run" interp_y
+    (List.hd_exn got) ~f:Float.equal
 
 (* --- Leg 6: the well-formedness contract at both gates. --- *)
 
@@ -507,7 +544,40 @@ let () =
   in
   let o = optimize ~name:"sl_exit" good in
   p "the backend refuses a malformed scan handed through the prelowered seam"
-    (rejected (fun () -> link ~name:"sl_exit" { o with LL.llc = bad }))
+    (rejected (fun () -> link ~name:"sl_exit" { o with LL.llc = bad }));
+  let raw_ok = loop_n i n (set_at out (iter i) (get x [| iter i |])) in
+  let opt_good = optimize_scoped ~dump:false ~name:"sl_scoped_good" ~raw:raw_ok good in
+  p "optimize_scoped accepts a well-formed scan" (count_stmt ~f:is_scan opt_good.LL.llc = 1);
+  p "optimize_scoped refuses a malformed scan by default"
+    (rejected (fun () -> optimize_scoped ~dump:false ~name:"sl_scoped_bad" ~raw:raw_ok bad));
+  (* Positive/negative pair over [o.optimize_ctx.placements]: [st_inf] has no declared intent, so
+     optimizing [raw_inf] places it [Virtual] in [o.optimize_ctx.placements] and [optimize_scoped]
+     accepts it as a scan state node; passing [~materialized:[ st_inf ]] flips that placement to
+     [On_device], so [optimize_scoped] refuses the same scan. *)
+  let st_inf = mk ~dims:[| 1 |] "sl_scoped_inf_s" in
+  let raw_inf =
+    seq
+      (set_at st_inf (fixed 0) (get x [| fixed 0 |]))
+      (set_at out (fixed 0) (get st_inf [| fixed 0 |]))
+  in
+  let scan_inf =
+    let s = carry ~init:(c 0.) st_inf in
+    scan ~upto:(n - 1) i ~carried:[ s ]
+      (seq (set_next s (add (prev s) (get x [| iter i |]))) (set_at out (iter i) (next s)))
+  in
+  let opt_inf = optimize_scoped ~dump:false ~name:"sl_scoped_inf_ok" ~raw:raw_inf scan_inf in
+  p "optimize_scoped accepts a scan whose state node was inferred virtual from raw"
+    (count_stmt ~f:is_scan opt_inf.LL.llc = 1);
+  p "optimize_scoped refuses the same scan when ~materialized overrides that placement"
+    (rejected (fun () ->
+         optimize_scoped ~materialized:[ st_inf ] ~dump:false ~name:"sl_scoped_inf_mat" ~raw:raw_inf
+           scan_inf));
+  let opt_bad =
+    optimize_scoped ~validate_scans:false ~dump:false ~name:"sl_scoped_optout" ~raw:raw_ok bad
+  in
+  p "optimize_scoped ~validate_scans:false lets a negative test reach the backend exit gate"
+    (count_stmt ~f:is_scan opt_bad.LL.llc = 1
+    && rejected (fun () -> link ~name:"sl_scoped_optout" opt_bad))
 
 (* --- Leg 6a: a dead range is malformed. --- *)
 
@@ -533,7 +603,14 @@ let () =
   in
   let o = optimize ~name:"sl_dead_live" live in
   p "a scan over an empty range is refused by the backend through the prelowered seam"
-    (rejected (fun () -> link ~name:"sl_dead_live" { o with LL.llc = dead () }))
+    (rejected (fun () -> link ~name:"sl_dead_live" { o with LL.llc = dead () }));
+  p "optimize_scoped refuses a dead-range scan by default"
+    (rejected (fun () -> optimize_scoped ~dump:false ~name:"sl_dead_scoped" ~raw:live (dead ())));
+  let opt_dead =
+    optimize_scoped ~validate_scans:false ~dump:false ~name:"sl_dead_optout" ~raw:live (dead ())
+  in
+  p "optimize_scoped ~validate_scans:false admits a dead-range scan for the exit gate"
+    (rejected (fun () -> link ~name:"sl_dead_optout" opt_dead))
 
 (* --- Leg 6b: carried state resides at its node's precision. --- *)
 
@@ -621,6 +698,11 @@ let () =
     Array.init (n * 3) ~f:(fun idx -> prefix_sums.(idx / 3) *. Float.of_int (1 + (idx % 3)))
   in
   p_all2 "the nested loop computes prefix sum times (1 + k) in every cell" got want ~f:Float.equal;
+  let interp_z =
+    interp_out ~seed:[ (x, xs); (z, Array.create ~len:(n * 3) sentinel) ] ~out:z o2.LL.llc
+  in
+  p_all2 "nested loop inside scan: Ll_test.interpret agrees with the executed run" interp_z got
+    ~f:Float.equal;
   ignore (out : Tn.t)
 
 (* --- Leg 8: digest identity. --- *)
@@ -664,3 +746,250 @@ let () =
   p "Forward and Backward render differently" (not (String.equal fwd bwd));
   p "swapping a carried pair's prev and next renders differently" (not (String.equal fwd swapped));
   printf "rendering: %s\n" fwd
+
+(* --- Leg 9: Ll_test.interpret on Scan_loop (rotation, bounds, nesting, probing, faults). --- *)
+
+let () =
+  printf "--- leg 9: Ll_test.interpret on Scan_loop ---\n";
+  let run_and_pin ~label ~seed ~out llc =
+    let o = optimize ~dump:false ~name:label llc in
+    let exec = List.hd_exn (execute ~name:label o ~seed ~read:[ out ]) in
+    let interp = interp_out ~seed ~out o.LL.llc in
+    (o, exec, interp)
+  in
+  (* 9a. Simultaneous phi-style swap of two carried scalars: [a.next = b.prev + i], [b.next =
+     a.prev], [out[i] = 10 * a.next + b.next]. Discriminates against non-simultaneous rotation and
+     in-place overwrite of [prev]. *)
+  let m = 5 in
+  let out_swap = mk ~dims:[| m |] "sl_interp_swap_out" in
+  materialize out_swap;
+  let a = carry ~init:(c 1.) (state "sl_interp_swap_a") in
+  let b = carry ~init:(c 2.) (state "sl_interp_swap_b") in
+  let i = sym () in
+  let swap_llc =
+    scan ~upto:(m - 1) i ~carried:[ a; b ]
+      (seq
+         (set_next a (add (prev b) (embed i)))
+         (seq
+            (set_next b (prev a))
+            (set_at out_swap (iter i) (add (mul (c 10.) (next a)) (next b)))))
+  in
+  let _, swap_exec, swap_interp =
+    run_and_pin ~label:"sl_interp_swap" ~seed:[ (out_swap, blank m) ] ~out:out_swap swap_llc
+  in
+  p_all2 "phi-style swap: Ll_test.interpret agrees with materialized execution" swap_interp
+    swap_exec ~f:Float.equal;
+  p_all2 "phi-style swap: values equal the expected alternating recurrence" swap_interp
+    [| 21.; 22.; 42.; 54.; 85. |] ~f:Float.equal;
+
+  (* 9b. Non-zero [from_] ([2 .. 5]) in both directions: cells outside [2 .. 5] keep [sentinel]. *)
+  let check_slice ~direction ~label =
+    let x = mk (label ^ "_x") and out = mk (label ^ "_out") in
+    materialize x;
+    materialize out;
+    let s = carry ~init:(c 0.) (state (label ^ "_s")) and idx = sym () in
+    let llc =
+      scan ~from_:2 ~upto:5 ~direction idx ~carried:[ s ]
+        (seq (set_next s (add (prev s) (get x [| iter idx |]))) (set_at out (iter idx) (next s)))
+    in
+    let _, exec, interp = run_and_pin ~label ~seed:[ (x, xs); (out, blank n) ] ~out llc in
+    p_all2
+      (label ^ ": Ll_test.interpret agrees with materialized execution")
+      interp exec ~f:Float.equal;
+    p
+      (label ^ ": cells outside from_..to_ stay at sentinel")
+      (Float.equal interp.(0) sentinel
+      && Float.equal interp.(1) sentinel
+      && Float.equal interp.(6) sentinel)
+  in
+  check_slice ~direction:LL.Forward ~label:"sl_interp_slice_fwd";
+  check_slice ~direction:LL.Backward ~label:"sl_interp_slice_bwd";
+
+  (* 9c. Empty [carried:[]] scan. *)
+  let x_empty = mk "sl_interp_empty_x" and out_empty = mk "sl_interp_empty_out" in
+  materialize x_empty;
+  materialize out_empty;
+  let i_e = sym () in
+  let empty_llc =
+    scan ~upto:(n - 1) i_e ~carried:[]
+      (set_at out_empty (iter i_e) (add (get x_empty [| iter i_e |]) (c 10.)))
+  in
+  let _, empty_exec, empty_interp =
+    run_and_pin ~label:"sl_interp_empty"
+      ~seed:[ (x_empty, xs); (out_empty, blank n) ]
+      ~out:out_empty empty_llc
+  in
+  p_all2 "empty carried list: Ll_test.interpret agrees with materialized execution" empty_interp
+    empty_exec ~f:Float.equal;
+
+  (* 9d. [c.init] reading a tensor node. *)
+  let base_tn = mk ~dims:[| 1 |] "sl_interp_init_base" in
+  let x_init = mk "sl_interp_init_x" and out_init = mk "sl_interp_init_out" in
+  List.iter [ base_tn; x_init; out_init ] ~f:materialize;
+  let s_init = carry ~init:(get base_tn [| fixed 0 |]) (state "sl_interp_init_s") in
+  let i_init = sym () in
+  let init_llc =
+    scan ~upto:(n - 1) i_init ~carried:[ s_init ]
+      (seq
+         (set_next s_init (add (prev s_init) (get x_init [| iter i_init |])))
+         (set_at out_init (iter i_init) (next s_init)))
+  in
+  let _, init_exec, init_interp =
+    run_and_pin ~label:"sl_interp_init"
+      ~seed:[ (base_tn, [| 100. |]); (x_init, xs); (out_init, blank n) ]
+      ~out:out_init init_llc
+  in
+  p_all2 "tensor-reading init: Ll_test.interpret agrees with materialized execution" init_interp
+    init_exec ~f:Float.equal;
+
+  (* 9e. Nested [Scan_loop] inside [Scan_loop]. *)
+  let rows = 3 and cols = 3 in
+  let x_nest = mk ~dims:[| rows; cols |] "sl_interp_nest_x" in
+  let out_nest = mk ~dims:[| rows; cols |] "sl_interp_nest_out" in
+  materialize x_nest;
+  materialize out_nest;
+  let seed_nest =
+    Array.init (rows * cols) ~f:(fun k -> Float.of_int (1 + (10 * (k / cols)) + (k % cols)))
+  in
+  let outer_s = carry ~init:(c 0.) (state "sl_interp_nest_outer") in
+  let inner_s = carry ~init:(prev outer_s) (state "sl_interp_nest_inner") in
+  let r = sym () and c_idx = sym () in
+  let nest_llc =
+    scan ~upto:(rows - 1) r ~carried:[ outer_s ]
+      (seq
+         (scan ~upto:(cols - 1) c_idx ~carried:[ inner_s ]
+            (seq
+               (set_next inner_s (add (prev inner_s) (get x_nest [| iter r; iter c_idx |])))
+               (set out_nest [| iter r; iter c_idx |] (next inner_s))))
+         (set_next outer_s (get out_nest [| iter r; fixed (cols - 1) |])))
+  in
+  let _, nest_exec, nest_interp =
+    run_and_pin ~label:"sl_interp_nest"
+      ~seed:[ (x_nest, seed_nest); (out_nest, blank (rows * cols)) ]
+      ~out:out_nest nest_llc
+  in
+  p_all2 "nested Scan_loop: Ll_test.interpret agrees with materialized execution" nest_interp
+    nest_exec ~f:Float.equal;
+
+  (* 9f. [~strict:true] probing a blendable [Where] inside a [Scan_loop]. Use a runtime tensor
+     condition and distinct arms so [fold_llc] keeps the [Where] alive past [optimize]. *)
+  let x_str = mk "sl_interp_strict_x" and cond_str = mk "sl_interp_strict_cond" in
+  let out_str = mk "sl_interp_strict_out" in
+  List.iter [ x_str; cond_str; out_str ] ~f:materialize;
+  let cond_vals = [| 1.; 0.; 1.; 0.; 1.; 0.; 1. |] in
+  let where_scan ~oob =
+    let s = carry ~init:(c 0.) (state (if oob then "sl_interp_str_oob" else "sl_interp_str_ok")) in
+    let idx = sym () in
+    let cond = if oob then c 1. else get cond_str [| iter idx |] in
+    let discarded =
+      if oob then get x_str [| fixed n |] else add (get x_str [| iter idx |]) (c 100.)
+    in
+    let picked = where_own cond (get x_str [| iter idx |]) discarded in
+    scan ~upto:(n - 1) idx ~carried:[ s ]
+      (seq (set_next s (add (prev s) picked)) (set_at out_str (iter idx) (next s)))
+  in
+  let strict_seed = [ (x_str, xs); (cond_str, cond_vals); (out_str, blank n) ] in
+  let strict_ok_opt, strict_exec, _ =
+    run_and_pin ~label:"sl_interp_strict_ok" ~seed:strict_seed ~out:out_str (where_scan ~oob:false)
+  in
+  p "strict probe in Scan_loop: the blendable Where survives optimize"
+    (count_where strict_ok_opt = 1);
+  let strict_ok = interp_out ~strict:true ~seed:strict_seed ~out:out_str strict_ok_opt.LL.llc in
+  p_all2 "strict probe in Scan_loop (in-bounds discarded arm) agrees with execution" strict_ok
+    strict_exec ~f:Float.equal;
+  let oob_scan = where_scan ~oob:true in
+  let lazy_oob = interp_out ~strict:false ~seed:strict_seed ~out:out_str oob_scan in
+  p_all2 "non-strict interpret skips out-of-bounds discarded Where arm in Scan_loop" lazy_oob
+    prefix_sums ~f:Float.equal;
+  p "strict interpret faults on out-of-bounds discarded Where arm in Scan_loop"
+    (interp_faults ~sub:"blendable Where" (fun () ->
+         interp_out ~strict:true ~seed:strict_seed ~out:out_str oob_scan));
+
+  (* 9g. Negative controls: runtime faults on malformed Scan_loop contracts. *)
+  let x_f = mk "sl_interp_fault_x" and out_f = mk "sl_interp_fault_out" in
+  let seed_f = [ (x_f, xs); (out_f, blank n) ] in
+  p "interpret faults on empty scan range (to_ < from_)"
+    (interp_faults ~sub:"empty range" (fun () ->
+         let s = carry ~init:(c 0.) (state "sl_f_empty") and idx = sym () in
+         interp_out ~seed:seed_f ~out:out_f
+           (scan ~upto:(-1) idx ~carried:[ s ] (set_next s (prev s)))));
+  p "interpret faults on duplicate carried pairs"
+    (interp_faults ~sub:"duplicate carried id" (fun () ->
+         let s = carry ~init:(c 0.) (state "sl_f_dup") and idx = sym () in
+         interp_out ~seed:seed_f ~out:out_f
+           (scan ~upto:1 idx ~carried:[ s; s ] (set_next s (prev s)))));
+  p "interpret faults when a carried pair has prev = next"
+    (interp_faults ~sub:"duplicate carried id" (fun () ->
+         let id = LL.get_scope (state "sl_f_same") and idx = sym () in
+         let s : LL.carried = { prev = id; next = id; init = c 0. } in
+         interp_out ~seed:seed_f ~out:out_f (scan ~upto:1 idx ~carried:[ s ] (set_next s (prev s)))));
+  p "interpret faults when a carried id is already bound before the scan"
+    (interp_faults ~sub:"already-bound local" (fun () ->
+         let s = carry ~init:(c 0.) (state "sl_f_bound") and idx = sym () in
+         let prog =
+           seq
+             (LL.Set_local (s.LL.prev, c 5.))
+             (scan ~upto:1 idx ~carried:[ s ] (set_next s (prev s)))
+         in
+         interp_out ~seed:seed_f ~out:out_f prog));
+  p "interpret faults when a carried id was declared uninitialized before the scan"
+    (interp_faults ~sub:"already-bound local" (fun () ->
+         let s = carry ~init:(c 0.) (state "sl_f_decl") and idx = sym () in
+         let prog =
+           seq (declare_local s.LL.prev) (scan ~upto:1 idx ~carried:[ s ] (set_next s (prev s)))
+         in
+         interp_out ~seed:seed_f ~out:out_f prog));
+  p "interpret faults when a nested scan reuses an enclosing scan's carried next"
+    (interp_faults ~sub:"already-bound local" (fun () ->
+         let st = state "sl_f_nest_next" in
+         let outer = carry ~init:(c 0.) st in
+         let inner : LL.carried = { prev = outer.LL.next; next = LL.get_scope st; init = c 0. } in
+         let i1 = sym () and i2 = sym () in
+         let prog =
+           scan ~upto:1 i1 ~carried:[ outer ]
+             (seq
+                (scan ~upto:0 i2 ~carried:[ inner ] (set_next inner (prev inner)))
+                (set_next outer (prev outer)))
+         in
+         interp_out ~seed:seed_f ~out:out_f prog));
+  p "interpret faults when a carried init reads an earlier carried prev"
+    (interp_faults ~sub:"no assignment" (fun () ->
+         let a = carry ~init:(c 1.) (state "sl_f_init_a") in
+         let b = carry ~init:(prev a) (state "sl_f_init_b") in
+         let idx = sym () in
+         interp_out ~seed:seed_f ~out:out_f
+           (scan ~upto:1 idx ~carried:[ a; b ] (seq (set_next a (prev a)) (set_next b (prev b))))));
+  p "interpret faults when next is read before its write on iteration 0"
+    (interp_faults ~sub:"no assignment" (fun () ->
+         let s = carry ~init:(c 0.) (state "sl_f_early0") and idx = sym () in
+         interp_out ~seed:seed_f ~out:out_f
+           (scan ~upto:2 idx ~carried:[ s ]
+              (seq (set_at out_f (iter idx) (next s)) (set_next s (add (prev s) (c 1.)))))));
+  p "interpret faults when next is read before its write on iteration 1 (cleared per iteration)"
+    (interp_faults ~sub:"no assignment" (fun () ->
+         let s = carry ~init:(c 0.) (state "sl_f_early1") and idx = sym () in
+         interp_out ~seed:seed_f ~out:out_f
+           (scan ~upto:2 idx ~carried:[ s ]
+              (seq
+                 (if_idx (le (ic 1) (embed idx)) (set_at out_f (iter idx) (next s)))
+                 (set_next s (add (prev s) (c 1.)))))));
+  p "interpret faults when next is not written on iteration 1 (cannot reuse prior iteration's next)"
+    (interp_faults ~sub:"no assignment" (fun () ->
+         let s = carry ~init:(c 0.) (state "sl_f_miss1") and idx = sym () in
+         interp_out ~seed:seed_f ~out:out_f
+           (scan ~upto:2 idx ~carried:[ s ]
+              (if_idx (eq (embed idx) (ic 0)) (set_next s (add (prev s) (c 1.)))))));
+  p "interpret faults when carried prev is read after the scan exits"
+    (interp_faults ~sub:"no assignment" (fun () ->
+         let s = carry ~init:(c 0.) (state "sl_f_after_prev") and idx = sym () in
+         interp_out ~seed:seed_f ~out:out_f
+           (seq
+              (scan ~upto:1 idx ~carried:[ s ] (set_next s (add (prev s) (c 1.))))
+              (set_at out_f (fixed 0) (prev s)))));
+  p "interpret faults when carried next is read after the scan exits"
+    (interp_faults ~sub:"no assignment" (fun () ->
+         let s = carry ~init:(c 0.) (state "sl_f_after_next") and idx = sym () in
+         interp_out ~seed:seed_f ~out:out_f
+           (seq
+              (scan ~upto:1 idx ~carried:[ s ] (set_next s (add (prev s) (c 1.))))
+              (set_at out_f (fixed 0) (next s)))))

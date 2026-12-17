@@ -696,15 +696,14 @@ let () =
             (Ll_test.get mid2 [| Ll_test.iter i3 |])))
   in
   let ctx = LL.empty_optimize_ctx () in
-  LL.decide_materialized ~provenance:(Ir.Tnode.Site "589:test-ll-materialize") ctx [ src; dst ];
   Ir.Tnode.Placements.update ctx.LL.placements mid Ir.Tnode.Local (Ir.Tnode.Site "49:test-setup");
   Ir.Tnode.Placements.update ctx.LL.placements mid2 Ir.Tnode.Local (Ir.Tnode.Site "49:test-setup");
-  (* Optimize without file-dump callbacks so Section 8 adds no build_files/ artifact to the codegen
-     corpus. Two crossing locals ensure [promote_statement_crossing_locals] and [promote_crossing]
-     still allocate after mutating the first placement, so an unprotected pre-promotion phase is
-     caught by [Interrupt_sweep]. *)
+  (* Optimize with [~dump:false] so Section 8 adds no build_files/ artifact to the codegen corpus.
+     Two crossing locals ensure [promote_statement_crossing_locals] and [promote_crossing] still
+     allocate after mutating the first placement, so an unprotected pre-promotion phase is caught by
+     [Interrupt_sweep]. *)
   let base_opt =
-    LL.optimize ctx ~unoptim_ll_source:None ~ll_source:None ~name:"replay_contract" []
+    Ll_test.optimize_in ~materialized:[ src; dst ] ~dump:false ctx ~name:"replay_contract"
       (Ll_test.seq s1 (Ll_test.seq s2 s3))
   in
   let is_on_device opt tn =
