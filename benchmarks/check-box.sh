@@ -101,10 +101,11 @@ fleet_row() {
     minix-amd-linux) echo minix ;;
     tuf-amd-linux) echo tuf ;;
     macbook-pro) echo m4-pro ;;
+    elite-nv-wsl) echo - ;;
     *) return 1 ;;
   esac
 }
-fleet_names="mac-studio rog-nv-linux minix-amd-linux tuf-amd-linux macbook-pro" # fleet_row's domain
+fleet_names="mac-studio rog-nv-linux minix-amd-linux tuf-amd-linux macbook-pro elite-nv-wsl" # fleet_row's domain
 # The measurement box a fleet name stands for; fails for a non-fleet name and a non-measuring box.
 fleet_box() {
   local b

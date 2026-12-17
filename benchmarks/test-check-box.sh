@@ -593,26 +593,19 @@ if harness_leg 'fleet names'; then
   got=$("$SUBJECT" --canonical-box macbook-pro)
   [ "$got" = m4-pro ]
   report $? 'a driver given macbook-pro records m4-pro' "got $got"
-  # A fleet box mapped to `-` in fleet_row is still refused by name (exercised on a scratch copy
-  # now that every current fleet box measures).
-  non_meas=$TMP/non-measuring/benchmarks
-  mkdir -p "$non_meas"
-  cp "$here/bench_venv.py" "$here/fixture_digest.py" "$non_meas/"
-  sed 's/macbook-pro) echo m4-pro ;;/macbook-pro) echo - ;;/' "$SUBJECT" >"$non_meas/check-box.sh"
-  chmod +x "$non_meas/check-box.sh"
-  rc=0
-  "$non_meas/check-box.sh" --venv "$venv" --fixture-dir "$TMP/fixtures" --digests "$TMP/DIGESTS.txt" \
-    --box macbook-pro >"$TMP/runs/fleet-non-measuring" 2>&1 || rc=$?
+  # A fleet box mapped to `-` in fleet_row (elite-nv-wsl) is refused by name, with nothing judged.
+  check fleet-non-measuring --box elite-nv-wsl
   usage_leg 'a fleet box mapped to - is refused by name, as no measurement box' fleet-non-measuring \
-    "^check-box: 'macbook-pro' is a fleet box that measures nothing, so not a measurement box: there is nothing to check"
+    "^check-box: 'elite-nv-wsl' is a fleet box that measures nothing, so not a measurement box: there is nothing to check"
   ! grep -q '^check-box: [a-z-]*: \(ok\|GAP\|skip\) -- ' "$TMP/runs/fleet-non-measuring"
   report $? 'and nothing is judged for it'
-  got=$("$non_meas/check-box.sh" --canonical-box macbook-pro)
-  [ "$got" = macbook-pro ]
+  got=$("$SUBJECT" --canonical-box elite-nv-wsl)
+  [ "$got" = elite-nv-wsl ]
   report $? 'a driver given a non-measuring fleet box records the name it was given, which check-box refuses' "got $got"
+  measuring=$(awk '$2 != "-" { printf "%s%s", sep, $1; sep = " " }' <<<"$("$SUBJECT" --fleet-names)")
   check fleet-wsl --box rog-nv-wsl
-  usage_leg 'a WSL alias is no measurement box, and the refusal lists the fleet names' fleet-wsl \
-    "nor the fleet's name for one \(mac-studio rog-nv-linux"
+  usage_leg 'a non-fleet WSL alias is no measurement box, and the refusal lists only measuring fleet names' fleet-wsl \
+    "nor the fleet's name for one \($measuring\)"
   # rog-nv's row alone, so the file can stop declaring minix but not rog-nv.
   sed 's/^# measurement-boxes: .*/# measurement-boxes: rog-nv/' "$TMP/DIGESTS-rog-only.txt" >"$TMP/DIGESTS-rog.txt"
   rc=0
