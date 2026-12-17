@@ -230,7 +230,7 @@ let () =
               p_all label
                 (List.filter (Lazy.force results) ~f:(fun r -> not (decided_by_special c r)))
                 ~f:(judge c));
-          if not (Ops.equal_prec c.prec Ops.double) then
+          if Ops.equal_prec c.prec Ops.single then
             Verdict.in_leg
               ~leg:(Verdict.leg ~when_:(estimates c) ~on:backend_name ())
               (Printf.sprintf
