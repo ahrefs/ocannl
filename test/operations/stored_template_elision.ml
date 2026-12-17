@@ -715,7 +715,8 @@ let case_capture ~lineage:lin ~label ~tag build =
       let got = execute ~name:("sts_" ^ tag ^ "_b") o_b ~seed ~read:(List.map reads ~f:fst) in
       List.iter2_exn got reads ~f:(fun got (tn, expected) ->
           p_all2
-            (label ^ ": " ^ Tn.debug_name tn ^ " executes to the live arm's values")
+            (Stdlib.Format.asprintf "%s: %a executes to the live arm's values" label
+               Tn.Debug_name.pp (Tn.debug_name tn))
             got expected ~f:Float.equal);
       let v_m = mk (tag ^ "vm") in
       materialize v_m;
@@ -904,7 +905,8 @@ let case_local_accepted ?stored ~label ~tag build =
       let got = execute ~name:("sts_" ^ tag ^ "_b") o_b ~seed ~read:(List.map reads ~f:fst) in
       List.iter2_exn got reads ~f:(fun got (tn, expected) ->
           p_all2
-            (label ^ ": " ^ Tn.debug_name tn ^ " executes to its expected values")
+            (Stdlib.Format.asprintf "%s: %a executes to its expected values" label Tn.Debug_name.pp
+               (Tn.debug_name tn))
             got expected ~f:Float.equal);
       let v_m = mk (tag ^ "vm") in
       materialize v_m;
@@ -1270,7 +1272,8 @@ let case_replayed ?v_code ?(w_code = loop_w) ?(read_w = loop_read_w) ~label ~tag
       p
         (label ^ ": routine C is refused, naming v routine-local scratch")
         (String.is_substring msg ~substring:"routine-local scratch"
-        && String.is_substring msg ~substring:(Tn.debug_name v))
+        && String.is_substring msg
+             ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name v)))
   | Refused msg, `Accepted _ -> p (label ^ ": routine C compiles (refused: " ^ msg ^ ")") false
   | Compiled o_c, `Accepted expected ->
       p

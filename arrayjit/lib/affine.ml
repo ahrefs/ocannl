@@ -1781,6 +1781,7 @@ let crosscheck_enabled = lazy (Utils.get_global_flag ~default:false ~arg_name:"l
 
 let crosscheck ~site ~context ~(procedural_safe : unit -> bool) ~query_safe ~witness =
   if Lazy.force crosscheck_enabled && Bool.(procedural_safe () <> query_safe) then
+    let context = context () in
     if not query_safe then
       invalid_arg
         (Printf.sprintf

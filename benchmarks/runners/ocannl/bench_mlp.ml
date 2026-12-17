@@ -175,7 +175,8 @@ let () =
         Context.compile
           ~lowered_transform:(fun o ->
             List.iteri o.Ir.Low_level.flip_candidates ~f:(fun i fc ->
-                Stdlib.Printf.eprintf "flip candidate %d: %s uid=%d prec=%s default=%s -> %s\n%!" i
+                Stdlib.Printf.eprintf "flip candidate %d: %a uid=%d prec=%s default=%s -> %s\n%!" i
+                  Ir.Tnode.Debug_name.output
                   (Ir.Tnode.debug_name fc.Ir.Low_level.fc_tn)
                   fc.Ir.Low_level.fc_tn.Ir.Tnode.uid
                   (Ir.Ops.prec_string

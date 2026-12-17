@@ -105,10 +105,11 @@ let main () =
       PrintBox_text.output Stdio.stdout plot_lr;
       Stdio.print_endline "";
       (* Testing how the syntax extension %op creates labels for the resulting tensors: *)
-      Stdio.printf "mlp_result's name: %s\n%!" @@ Tensor.debug_name result.mlp_result;
+      Stdio.printf "mlp_result's name: %a\n%!" Ir.Tnode.Debug_name.output
+      @@ Tensor.debug_name result.mlp_result;
       (* Note: mlp_result is not included in the resulting tensor's label, because the identifier
          label does not propagate across function calls. *)
-      Stdio.printf "(mlp moons_input) name: %s\n%!"
+      Stdio.printf "(mlp moons_input) name: %a\n%!" Ir.Tnode.Debug_name.output
       @@ Tensor.debug_name
       @@
       match result.margin_loss.children with

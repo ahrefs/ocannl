@@ -76,10 +76,7 @@ let () =
           in
           let expected =
             List.concat_map outputs ~f:(fun (_, out) ->
-                let name =
-                  (Tn.debug_name out
-                   [@rendered_name "the census prints each write by its display name"])
-                in
+                let name = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name out) in
                 [ name; name ])
           in
           p "the printed per-kernel rows retain exact destination ownership in launch order"

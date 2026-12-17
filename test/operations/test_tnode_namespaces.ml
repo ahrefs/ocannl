@@ -38,13 +38,13 @@ let () =
   Tensor.unsafe_reinitialize ();
   let ctx = Context.cpu () in
   let _ctx, tn0 = make_tn ctx ~id:0 ~label:[] Ops.single [| 2 |] [| 1.0; 2.0 |] in
-  Stdio.printf "default: id=%s debug_name=%s namespace=%s\n" (Tn.id tn0) (Tn.debug_name tn0)
-    tn0.Tn.namespace;
+  Stdio.printf "default: id=%s debug_name=%a namespace=%s\n" (Tn.id tn0) Tn.Debug_name.output
+    (Tn.debug_name tn0) tn0.Tn.namespace;
   Tensor.unsafe_reinitialize ~namespace:"snap1" ();
   let ctx = Context.cpu () in
   let _ctx, tn1 = make_tn ctx ~id:0 ~label:[] Ops.single [| 2 |] [| 1.0; 2.0 |] in
-  Stdio.printf "snap1: id=%s debug_name=%s namespace=%s\n" (Tn.id tn1) (Tn.debug_name tn1)
-    tn1.Tn.namespace;
+  Stdio.printf "snap1: id=%s debug_name=%a namespace=%s\n" (Tn.id tn1) Tn.Debug_name.output
+    (Tn.debug_name tn1) tn1.Tn.namespace;
   (* Plain reinitialization resets the namespace back to the default. *)
   Tensor.unsafe_reinitialize ();
   Stdio.printf "after plain reinit: current namespace=%s\n" (Tn.get_current_namespace ());

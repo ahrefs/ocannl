@@ -146,9 +146,14 @@ let filter_out_grad_zeroing ~grads (comp : Asgns.comp) =
   let stated = Set.inter grads comp.Asgns.zeroes in
   let removed = Set.of_list (module Tn) (Hash_set.to_list removed) in
   let drift what nodes =
-    invalid_arg @@ "Train.filter_out_grad_zeroing: " ^ what ^ ": "
-    ^ String.concat ~sep:", " (List.map (Set.to_list nodes) ~f:Tn.debug_name)
-    ^ " -- the shape of the zero_grads code changed, gradient accumulation would be corrupted"
+    invalid_arg
+      (Stdlib.Format.asprintf
+         "Train.filter_out_grad_zeroing: %s: %s -- the shape of the zero_grads code changed, \
+          gradient accumulation would be corrupted"
+         what
+         (String.concat ~sep:", "
+            (List.map (Set.to_list nodes) ~f:(fun tn ->
+                 Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)))))
   in
   let missing = Set.diff stated removed in
   if not (Set.is_empty missing) then drift "no zeroing found for accumulated gradient(s)" missing;
@@ -345,12 +350,14 @@ let refuse_reestablished ~fn_name loss stepped =
       if Set.mem fetched p.Tensor.value then
         raise
         @@ Tensor.Session_error
-             ( fn_name ^ ": " ^ Tensor.debug_name p
-               ^ " is fetch-defined: the loss's forward code re-establishes its value on every run \
-                  (a [Tensor.term_init] or literal with at most [limit_constant_fill_size] values \
-                  is a fetch, not data, and a slice of one follows it), which would silently undo \
-                  each step. Build an optimized input data-backed, with [Operation.init \
-                  ~mutable_:true ~grad_spec:Require_grad], or make it a parameter",
+             ( Stdlib.Format.asprintf
+                 "%s: %a is fetch-defined: the loss's forward code re-establishes its value on \
+                  every run (a [Tensor.term_init] or literal with at most \
+                  [limit_constant_fill_size] values is a fetch, not data, and a slice of one \
+                  follows it), which would silently undo each step. Build an optimized input \
+                  data-backed, with [Operation.init ~mutable_:true ~grad_spec:Require_grad], or \
+                  make it a parameter"
+                 fn_name Tn.Debug_name.pp (Tensor.debug_name p),
                Some p ))
 
 let sgd_update ~learning_rate ?momentum ?weight_decay ?nesterov ?grad_unscale ?grad_scale
@@ -1746,11 +1753,9 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
                    that the group exists for would be cut short by an exhausted budget. *)
                 let consider (fa : LL.flip_alternative) =
                   let arm =
-                    Printf.sprintf "flip %s %s (cost %d%s)"
+                    Stdlib.Format.asprintf "flip %s %a (cost %d%s)"
                       (LL.reading_to_string fa.LL.fa_flip)
-                      (Tn.debug_name tn
-                       [@message_only "the arm's name in this search's log and progress lines"])
-                      fa.LL.fa_recompute_cost
+                      Tn.Debug_name.pp (Tn.debug_name tn) fa.LL.fa_recompute_cost
                       (if Set.mem surface.Autotune.ps_enablement tn then ", enablement" else "")
                   in
                   let identity =
@@ -1856,7 +1861,7 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
                     logf
                       "flip group %s: cut by the call budget after %d of its %d alternative(s); \
                        nothing of it is committed"
-                      (Tn.debug_name tn [@message_only "a tune_placements log line"])
+                      (Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn))
                       (List.length results)
                       (List.length fc.LL.fc_alternatives)
                 | _ when group_cut -> ()
@@ -1865,7 +1870,7 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
                     accepted := (tn, bfa.LL.fa_flip) :: !accepted;
                     if List.length fc.LL.fc_alternatives > 1 then
                       logf "flip group %s: %s wins at %.4f ms"
-                        (Tn.debug_name tn [@message_only "a tune_placements log line"])
+                        (Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn))
                         (LL.reading_to_string bfa.LL.fa_flip)
                         ms;
                     match bfa.LL.fa_flip with

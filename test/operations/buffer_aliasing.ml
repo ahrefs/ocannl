@@ -387,7 +387,8 @@ let () =
     let placements = lowered.LL.optimize_ctx.placements in
     let reads self source =
       p_exists
-        (name ^ ": stored replay reads " ^ Tn.debug_name source)
+        (Stdlib.Format.asprintf "%s: stored replay reads %a" name Tn.Debug_name.pp
+           (Tn.debug_name source))
         (Hashtbl.find_multi lowered.LL.optimize_ctx.computations self)
         ~f:(fun (_, code) -> Set.mem (LL.replay_facts ~placements ~self code).replay_reads source)
     in

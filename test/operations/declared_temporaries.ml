@@ -239,7 +239,7 @@ let scope_ids (llc : LL.t) =
   List.dedup_and_sort !acc ~compare:LL.Scope_id.compare
 
 let code_name tn =
-  match tn.Tn.code_name with
+  match Test_utils.Node_lookup.code_name tn with
   | Some name -> name
   | None -> failwith "declared_temporaries: a node of a compiled routine has no code name"
 

@@ -733,8 +733,8 @@ let link_finalized ?ctx ?program ~placements ~name (o : LL.optimized) =
       if Tn.Placements.mode_is_unspecified o.LL.optimize_ctx.placements tn then
         raise
           (Invalid_argument
-             (Printf.sprintf "Ll_test.link_finalized: backend compile left %s undecided"
-                (Tn.debug_name tn))));
+             (Stdlib.Format.asprintf "Ll_test.link_finalized: backend compile left %a undecided"
+                Tn.Debug_name.pp (Tn.debug_name tn))));
   linked
 
 (** [unowned_copy ?name c] is [c]'s program without its tensor metadata (gh-ocannl-1741): the same
@@ -855,13 +855,14 @@ let run_linked ?(fresh_zero : (Tn.t * string) list = []) (ctx, routine)
   List.iter fresh_zero ~f:(fun (tn, reason) ->
       if String.is_empty (String.strip reason) then
         invalid_arg
-          (Printf.sprintf "Ll_test.run_linked: ~fresh_zero %s carries no reason" (Tn.debug_name tn));
+          (Stdlib.Format.asprintf "Ll_test.run_linked: ~fresh_zero %a carries no reason"
+             Tn.Debug_name.pp (Tn.debug_name tn));
       if not (Set.mem candidates tn) then
         invalid_arg
-          (Printf.sprintf
-             "Ll_test.run_linked: ~fresh_zero %s is not a node routine %s writes before reading, \
+          (Stdlib.Format.asprintf
+             "Ll_test.run_linked: ~fresh_zero %a is not a node routine %s writes before reading, \
               so no prefill would have reached it"
-             (Tn.debug_name tn) routine.Context.name));
+             Tn.Debug_name.pp (Tn.debug_name tn) routine.Context.name));
   let named tns tn = List.exists tns ~f:(fun (tn', _) -> Tn.equal tn tn') in
   let ctx =
     Set.fold candidates ~init:ctx ~f:(fun ctx tn ->
@@ -938,19 +939,19 @@ let execute_with_census ?ctx ?program ?bindings ?launch ?fresh_zero ~name (o : L
     | Context.Stored -> ()
     | Context.Recomputable ->
         invalid_arg
-          (Printf.sprintf
-             "Ll_test.execute_with_census: node %s is placed %s and recomputable on read in \
+          (Stdlib.Format.asprintf
+             "Ll_test.execute_with_census: node %a is placed %s and recomputable on read in \
               routine %s rather than stored; materialize it before optimization"
-             (Tn.debug_name tn)
+             Tn.Debug_name.pp (Tn.debug_name tn)
              (if Tn.Placements.known_virtual (Context.placements ctx) tn then "Virtual"
               else "non-materialized")
              routine.Context.name)
     | Context.Host_init ->
         invalid_arg
-          (Printf.sprintf
-             "Ll_test.execute_with_census: node %s has only host-init data and no stored device \
+          (Stdlib.Format.asprintf
+             "Ll_test.execute_with_census: node %a has only host-init data and no stored device \
               buffer in routine %s; materialize it before optimization"
-             (Tn.debug_name tn) routine.Context.name)
+             Tn.Debug_name.pp (Tn.debug_name tn) routine.Context.name)
     | Context.Unobservable_local _ | Context.Unobservable_aliased _ | Context.Unobservable_merge _
     | Context.Launch_bound _ | Context.Needs_context _ | Context.Slice_view _ | Context.Not_computed
       ->
@@ -958,8 +959,9 @@ let execute_with_census ?ctx ?program ?bindings ?launch ?fresh_zero ~name (o : L
            full [User_error] diagnostic (provenance, cap advice, dependency path, launch index). *)
         ignore (Context.get_values ctx tn : float array);
         invalid_arg
-          (Printf.sprintf "Ll_test.execute_with_census: node %s is not Stored in routine %s (%s)"
-             (Tn.debug_name tn) routine.Context.name
+          (Stdlib.Format.asprintf
+             "Ll_test.execute_with_census: node %a is not Stored in routine %s (%s)"
+             Tn.Debug_name.pp (Tn.debug_name tn) routine.Context.name
              (Option.value (Context.observability_tag obs) ~default:"unreadable"))
   in
   List.iter read ~f:check_stored;
@@ -1123,14 +1125,14 @@ let interpret ?(launch = []) ?(strict = false) ?(merge_inputs = []) memory (llc 
   List.iter merge_inputs ~f:(fun (tn, vs) ->
       if Hashtbl.mem merge_memory tn then
         invalid_arg
-          (Printf.sprintf "Ll_test.interpret: duplicate ~merge_inputs entry for %s"
-             (Tn.debug_name tn));
+          (Stdlib.Format.asprintf "Ll_test.interpret: duplicate ~merge_inputs entry for %a"
+             Tn.Debug_name.pp (Tn.debug_name tn));
       let expected = Tn.num_elems tn in
       if Array.length vs <> expected then
         invalid_arg
-          (Printf.sprintf
-             "Ll_test.interpret: ~merge_inputs entry for %s has %d elements, expected %d"
-             (Tn.debug_name tn) (Array.length vs) expected);
+          (Stdlib.Format.asprintf
+             "Ll_test.interpret: ~merge_inputs entry for %a has %d elements, expected %d"
+             Tn.Debug_name.pp (Tn.debug_name tn) (Array.length vs) expected);
       Hashtbl.set merge_memory ~key:tn ~data:(Array.copy vs));
   let locals = Hashtbl.create (module LL.Scope_id) in
   (* Inside a probe: accesses are checked, values are whatever a backend would discard. *)

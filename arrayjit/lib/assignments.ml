@@ -120,8 +120,12 @@ module Fragment = struct
 
   let describe ((tn, side) : t) =
     match side with
-    | Fwd -> "the forward code of " ^ Tn.debug_name tn ^ " (defining it)"
-    | Bprop -> "the backprop code propagating from " ^ Tn.debug_name tn
+    | Fwd ->
+        Stdlib.Format.asprintf "the forward code of %a (defining it)" Tn.Debug_name.pp
+          (Tn.debug_name tn)
+    | Bprop ->
+        Stdlib.Format.asprintf "the backprop code propagating from %a" Tn.Debug_name.pp
+          (Tn.debug_name tn)
 end
 
 type comp = {
@@ -561,8 +565,9 @@ let describe_leaf : leaf -> string = function
         | Block _ -> "Block"
         | Rev_sides _ -> "Rev_sides"
       in
-      "Accum_op (" ^ form ^ ") with lhs " ^ Tn.debug_name lhs
-  | Set_vec_unop { lhs; _ } -> "Set_vec_unop into " ^ Tn.debug_name lhs
+      Stdlib.Format.asprintf "Accum_op (%s) with lhs %a" form Tn.Debug_name.pp (Tn.debug_name lhs)
+  | Set_vec_unop { lhs; _ } ->
+      Stdlib.Format.asprintf "Set_vec_unop into %a" Tn.Debug_name.pp (Tn.debug_name lhs)
   | Fetch { array; fetch_op; _ } ->
       let op =
         match fetch_op with
@@ -575,7 +580,7 @@ let describe_leaf : leaf -> string = function
         | Embed_self_id -> "Embed_self_id"
         | Embed_dim _ -> "Embed_dim"
       in
-      "Fetch (" ^ op ^ ") into " ^ Tn.debug_name array
+      Stdlib.Format.asprintf "Fetch (%s) into %a" op Tn.Debug_name.pp (Tn.debug_name array)
 
 type aliases_marked = Aliases_marked of t [@@unboxed]
 
@@ -656,11 +661,11 @@ let apply_padding_offset (tn : Tn.t) (idcs : Indexing.axis_index array) : Indexi
               | Concat _ ->
                   raise
                   @@ Utils.User_error
-                       [%string
-                         "Assignments.to_low_level: a concatenated axis cannot carry a padding \
-                          shift (node %{Tn.debug_name tn}, axis %{i#Int}); the segments of a \
-                          concatenation are iterated one loop each, so an access index is always a \
-                          segment's own iterator"])
+                       (Stdlib.Format.asprintf
+                          "Assignments.to_low_level: a concatenated axis cannot carry a padding \
+                           shift (node %a, axis %d); the segments of a concatenation are iterated \
+                           one loop each, so an access index is always a segment's own iterator"
+                          Tn.Debug_name.pp (Tn.debug_name tn) i))
 
 let is_padded tn = Option.is_some (Tn.get_padding tn)
 
@@ -787,9 +792,8 @@ let conform_rank (tn : Tn.t) (idcs : Indexing.axis_index array) =
      let dims = Indexing.dims_to_string dims in
      let idcs = Sexp.to_string_hum ([%sexp_of: Indexing.axis_index array] idcs) in
      invalid_arg
-       [%string
-         "Assignments.to_low_level: indexing mismatch for %{Tn.debug_name tn}: shape %{dims} vs. \
-          %{idcs}"]);
+       (Stdlib.Format.asprintf "Assignments.to_low_level: indexing mismatch for %a: shape %s vs. %s"
+          Tn.Debug_name.pp (Tn.debug_name tn) dims idcs));
   idcs
 
 (* Conform at the view, before [resolve_alias] prepends its batch index: the parent's rank is the
@@ -817,7 +821,8 @@ let reset_padding_regions tn neutral_value : Low_level.t list =
   | None -> []
   | Some (padding_arr, _) ->
       Low_level.Comment
-        ("reset padding margins of " ^ Tnode.debug_name tn ^ " to " ^ Float.to_string neutral_value)
+        (Stdlib.Format.asprintf "reset padding margins of %a to %s" Tnode.Debug_name.pp
+           (Tnode.debug_name tn) (Float.to_string neutral_value))
       :: [
            Low_level.loop_over_padding_region ~dims:(Lazy.force tn.dims) ~padding:padding_arr
              ~body:(fun idcs ->
@@ -826,7 +831,9 @@ let reset_padding_regions tn neutral_value : Low_level.t list =
                    tn;
                    idcs;
                    llsc = Low_level.Constant neutral_value;
-                   debug = Tn.debug_name tn ^ " padding := " ^ Float.to_string neutral_value;
+                   debug =
+                     Stdlib.Format.asprintf "%a padding := %s" Tn.Debug_name.pp (Tn.debug_name tn)
+                       (Float.to_string neutral_value);
                  });
          ]
 
@@ -1093,12 +1100,14 @@ let%track4_sexp with_product_loops ~static_indices ~(projections : Indexing.proj
   if not (List.is_empty unguardable) then
     raise
     @@ Utils.User_error
-         [%string
-           "Accum_op (%{role} lowering) of %{Tn.debug_name lhs}: bound symbolic extent(s) \
-            %{String.concat ~sep:\", \" unguardable} have no iterator, so the runtime extent \
-            cannot be guarded and the axis is read and written at element zero whatever the extent \
-            is bound to. This is the maximum-one symbolic axis: use a concrete dimension of 1, or \
-            leave the extent unbound to generate the declared maximum shape"];
+         (Stdlib.Format.asprintf
+            "Accum_op (%s lowering) of %a: bound symbolic extent(s) %s have no iterator, so the \
+             runtime extent cannot be guarded and the axis is read and written at element zero \
+             whatever the extent is bound to. This is the maximum-one symbolic axis: use a \
+             concrete dimension of 1, or leave the extent unbound to generate the declared maximum \
+             shape"
+            role Tn.Debug_name.pp (Tn.debug_name lhs)
+            (String.concat ~sep:", " unguardable));
   let iter_sizes = Indexing.iterator_sizes projections in
   let selector = block_selector ~arity projections in
   let basecase block_iters rev_iters =
@@ -1221,12 +1230,13 @@ let%track4_sexp lower_fetch ~array ~(fetch_op : fetch_op) ~dims : Low_level.t =
       if size > limit_constant_fill_size then
         raise
         @@ Utils.User_error
-             [%string
-               "Constant_fill size is too large to unroll for %{Tn.debug_name array} (size: \
-                %{size#Int}, limit: %{limit_constant_fill_size#Int}): either increase \
-                ocannl_limit_constant_fill_size, or build the values as host data -- a literal \
-                built while the limit is below its size is host-backed, and a node to be set with \
-                Context.set_values is built as mutable data (Operation.init ~mutable_:true)"];
+             (Stdlib.Format.asprintf
+                "Constant_fill size is too large to unroll for %a (size: %d, limit: %d): either \
+                 increase ocannl_limit_constant_fill_size, or build the values as host data -- a \
+                 literal built while the limit is below its size is host-backed, and a node to be \
+                 set with Context.set_values is built as mutable data (Operation.init \
+                 ~mutable_:true)"
+                Tn.Debug_name.pp (Tn.debug_name array) size limit_constant_fill_size);
       default_padding_before array
       @@ Low_level.unroll_dims dims ~body:(fun idcs ~offset ->
           set array idcs @@ Low_level.Constant values.(offset % size))
@@ -1338,15 +1348,16 @@ let%track4_sexp loop_accum ~static_indices ~initialize_neutral ~accum ~(op : Ops
             in
             raise
             @@ Utils.User_error
-                 [%string
-                   "Concatenation in einsum spec \"%{projections.debug_info.spec}\" of \
-                    %{Tn.debug_name lhs}: operand(s) %{missing} (counted from 1) take no part in \
-                    the block of %{describe_block ()}, but the operation combines %{arity#Int} \
-                    operands at every position it writes. A position of a concatenated axis lies \
-                    in one segment, and an operand that does not use that segment has nothing \
-                    there to combine. To place tensors side by side along the axis, concatenate \
-                    them: (x, y) ++^ \"a; b => a^b\"; to combine them, have every operand use each \
-                    segment the result writes: x +* \"a^b; a^b => a^b\" y"]
+                 (Stdlib.Format.asprintf
+                    "Concatenation in einsum spec \"%s\" of %a: operand(s) %s (counted from 1) \
+                     take no part in the block of %s, but the operation combines %d operands at \
+                     every position it writes. A position of a concatenated axis lies in one \
+                     segment, and an operand that does not use that segment has nothing there to \
+                     combine. To place tensors side by side along the axis, concatenate them: (x, \
+                     y) ++^ \"a; b => a^b\"; to combine them, have every operand use each segment \
+                     the result writes: x +* \"a^b; a^b => a^b\" y"
+                    projections.debug_info.spec Tn.Debug_name.pp (Tn.debug_name lhs) missing
+                    (describe_block ()) arity)
           else if Array.length rhses_ll > arity then
             raise
             @@ Utils.User_error
@@ -1370,12 +1381,13 @@ let%track4_sexp loop_accum ~static_indices ~initialize_neutral ~accum ~(op : Ops
       let unreached = String.concat_array ~sep:", " (Array.map unreached ~f:Int.to_string) in
       raise
       @@ Utils.User_error
-           [%string
-             "Concatenation in einsum spec \"%{projections.debug_info.spec}\" of %{Tn.debug_name \
-              lhs}: no segment of a concatenated axis reaches operand(s) %{unreached} (counted \
-              from 1). A position of that axis lies in one segment, and the result and each \
-              operand can only use the segment it lies in: the result or the operand needs another \
-              one, or two at once, so the operand would never be read"]);
+           (Stdlib.Format.asprintf
+              "Concatenation in einsum spec \"%s\" of %a: no segment of a concatenated axis \
+               reaches operand(s) %s (counted from 1). A position of that axis lies in one \
+               segment, and the result and each operand can only use the segment it lies in: the \
+               result or the operand needs another one, or two at once, so the operand would never \
+               be read"
+              projections.debug_info.spec Tn.Debug_name.pp (Tn.debug_name lhs) unreached));
   (* Need initialization if: initialize_neutral is true AND (not surjective OR not injective)
 
      Not surjective: some positions never written (need init to avoid garbage)
@@ -1634,9 +1646,10 @@ let refuse_unclippable_vec_target ~static_indices ~(lhs : Tn.t)
   | Some _ ->
       raise
       @@ Utils.User_error
-           [%string
-             "Set_vec_unop (packed uniform): target %{Tn.debug_name lhs} is padded; materialize \
-              the random tensor into an unpadded node and copy it into the padded one instead"]);
+           (Stdlib.Format.asprintf
+              "Set_vec_unop (packed uniform): target %a is padded; materialize the random tensor \
+               into an unpadded node and copy it into the padded one instead"
+              Tn.Debug_name.pp (Tn.debug_name lhs)));
   (* gh-ocannl-817: a packed vector store cannot be clipped at a runtime extent one lane at a time.
      Shape inference currently rejects this combination earlier because the packed sampler's
      round-up [Total_elems] relation cannot include [Row.Sym], but keep the lowering boundary loud:
@@ -1652,11 +1665,12 @@ let refuse_unclippable_vec_target ~static_indices ~(lhs : Tn.t)
   if not (List.is_empty bound_extent_symbols) then
     raise
     @@ Utils.User_error
-         [%string
-           "Set_vec_unop (packed uniform): target %{Tn.debug_name lhs} has bound symbolic \
-            extent(s) %{String.concat ~sep:\", \" bound_extent_symbols}; packed vector stores \
-            cannot honor a runtime extent safely. Use a concrete extent or leave the extent \
-            unbound to generate the declared maximum shape"]
+         (Stdlib.Format.asprintf
+            "Set_vec_unop (packed uniform): target %a has bound symbolic extent(s) %s; packed \
+             vector stores cannot honor a runtime extent safely. Use a concrete extent or leave \
+             the extent unbound to generate the declared maximum shape"
+            Tn.Debug_name.pp (Tn.debug_name lhs)
+            (String.concat ~sep:", " bound_extent_symbols))
 
 let%track4_sexp lower_set_vec_unop ~static_indices ~(op : Ops.vec_unop) ~(lhs : Tn.t)
     ~(rhs : buffer) (projections : Indexing.projections Lazy.t) : Low_level.t =

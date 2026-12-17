@@ -35,4 +35,5 @@ let () =
       p "the refusal names the function raising it"
         (String.is_prefix msg ~prefix:"Low_level.trace_node_facts: ");
       p_all "the refusal names both nodes" [ a; b ] ~f:(fun tn ->
-          String.is_substring msg ~substring:(Tn.debug_name tn))
+          String.is_substring msg
+            ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)))

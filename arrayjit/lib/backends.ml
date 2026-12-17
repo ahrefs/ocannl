@@ -216,8 +216,8 @@ let plan_alias_spans ~(name : string) ~(limits : hardware_limits) ~(lowered : Lo
               (Hashtbl.to_alist spans
               |> List.sort ~compare:(fun (_, (a, _)) (_, (b, _)) -> compare_int a b))
               ~f:(fun (tn, (lo, hi)) ->
-                Stdlib.Printf.eprintf "buffer aliasing: %s: candidate %s live [%d, %d]\n%!" name
-                  (Tn.debug_name tn) lo hi);
+                Stdlib.Printf.eprintf "buffer aliasing: %s: candidate %a live [%d, %d]\n%!" name
+                  Tn.Debug_name.output (Tn.debug_name tn) lo hi);
           Some spans)
 
 (* {2 The shared layout head (gh-ocannl-767)}
@@ -419,9 +419,7 @@ let score_footprint ~(facts : backend_facts) ~(limits : hardware_limits)
     let _, segment_sizes =
       plan_pool_segments ~cap ~what
         ~debug_name:(fun i ->
-          (Tn.debug_name
-             (fst (List.nth_exn group i))
-           [@message_only "names a pool member in the segment planner's log"]))
+          Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name (fst (List.nth_exn group i))))
         (layout_items group)
     in
     List.fold segment_sizes ~init:0 ~f:( + )
@@ -467,13 +465,13 @@ let buffer_aliased (ctx_buffers : Backend_intf.ctx_buffers) tn =
 let aliased_read_error ~what tn =
   raise
   @@ Utils.User_error
-       (Printf.sprintf
-          "%s: tensor node %s was buffer-aliased by the liveness memory planner (config \
+       (Stdlib.Format.asprintf
+          "%s: tensor node %a was buffer-aliased by the liveness memory planner (config \
            buffer_aliasing): its buffer is shared with other nodes and its values are not \
            preserved past its last read within the routine that computes it. Mark it as observable \
            or materialized-and-read (e.g. via Tnode.set_observable) before compiling that routine, \
            or disable buffer_aliasing."
-          what (Tnode.debug_name tn))
+          what Tnode.Debug_name.pp (Tnode.debug_name tn))
 
 (* Dynamic backstop for merge-buffer verification: runs as the first work of a consumer's schedule
    and checks the node most recently scheduled into the stream's merge buffer. The primary check is
@@ -481,7 +479,7 @@ let aliased_read_error ~what tn =
    as a defensive backstop for transfers that are scheduled without a downstream link. *)
 let check_merge_buffer device ~code_node =
   let name = function
-    | Some tn -> ( Tnode.debug_name tn [@message_only "names the node in the mismatch error"])
+    | Some tn -> Stdlib.Format.asprintf "%a" Tnode.Debug_name.pp (Tnode.debug_name tn)
     | None -> "none"
   in
   match (device.updating_for_merge_buffer, code_node) with
@@ -501,7 +499,7 @@ let check_merge_buffer device ~code_node =
    the transfer routine's context chains naturally into the consumer's link. *)
 let check_merge_buffer_static ~merge_buffer_node ~code_node =
   let name = function
-    | Some tn -> ( Tnode.debug_name tn [@message_only "names the node in the mismatch error"])
+    | Some tn -> Stdlib.Format.asprintf "%a" Tnode.Debug_name.pp (Tnode.debug_name tn)
     | None -> "none"
   in
   match (merge_buffer_node, code_node) with
@@ -532,7 +530,12 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
     match Map.find ctx.ctx_buffers tn with
     | Some loc ->
         if buffer_overlaps ctx.ctx_buffers tn loc then aliased_read_error ~what:"reading to host" tn;
-        [%log "copying", Tn.debug_name tn, "at", (loc : Backend_intf.buffer_loc), "to host"];
+        [%log
+          "copying",
+          (Tn.debug_name tn : Tn.Debug_name.t),
+          "at",
+          (loc : Backend_intf.buffer_loc),
+          "to host"];
         (* No cross-stream writer synchronization needed: multi-streaming was removed
            (gh-ocannl-341). Only one stream exists per device, so there are no concurrent
            cross-stream writes to wait for before this device-to-host copy. *)
@@ -576,7 +579,12 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
         (* No cross-stream reader synchronization needed: multi-streaming was removed
            (gh-ocannl-341). Only one stream exists per device, so there are no concurrent
            cross-stream readers to wait for before this host-to-device upload. *)
-        [%log "copying", Tn.debug_name tn, "to", (dst : Backend_intf.buffer_loc), "from host"];
+        [%log
+          "copying",
+          (Tn.debug_name tn : Tn.Debug_name.t),
+          "to",
+          (dst : Backend_intf.buffer_loc),
+          "from host"];
         Resource_fault_injection.hit
           ~artifact:
             (Pool { device_id = ctx.device.device_id; pool_id = dst.pool_id; constant = None })
@@ -726,7 +734,12 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
                      constant = Some false;
                    })
               Transfer_pool_allocated;
-            [%log "copying", Tn.debug_name tn, "to", (dst : Backend_intf.buffer_loc), "from host"];
+            [%log
+              "copying",
+              (Tn.debug_name tn : Tn.Debug_name.t),
+              "to",
+              (dst : Backend_intf.buffer_loc),
+              "from host"];
             Resource_fault_injection.hit
               ~artifact:
                 (Pool { device_id = ctx.device.device_id; pool_id = dst.pool_id; constant = None })
@@ -752,8 +765,9 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
     | Some _ ->
         raise
         @@ Utils.User_error
-             ("init_from_host: input context already contains tensor node " ^ Tn.debug_name tn
-            ^ ", for device " ^ Backend.get_name ctx.device)
+             (Stdlib.Format.asprintf
+                "init_from_host: input context already contains tensor node %a, for device %s"
+                Tn.Debug_name.pp (Tn.debug_name tn) (Backend.get_name ctx.device))
 
   (* [device_to_device] builds a transfer routine instead of scheduling the copy directly. The
      caller schedules it (via [Task.run r.schedule]) or links a consumer against [r.context]. For
@@ -782,8 +796,8 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
                      every ancestor alive. *)
                   let context = dst in
                   let description =
-                    "device_to_device " ^ Tn.debug_name tn ^ " from " ^ Backend.get_name src.device
-                    ^ " to " ^ Backend.get_name dst.device
+                    Stdlib.Format.asprintf "device_to_device %a from %s to %s" Tn.Debug_name.pp
+                      (Tn.debug_name tn) (Backend.get_name src.device) (Backend.get_name dst.device)
                   in
                   let work () =
                     wait_for_ready ~dst ~src tn;
@@ -794,7 +808,7 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
                     update_writer_event ~prune:false dst @@ Node tn;
                     [%log
                       "copying",
-                      Tn.debug_name tn,
+                      (Tn.debug_name tn : Tn.Debug_name.t),
                       "from",
                       Backend.get_name src.device,
                       "to",
@@ -817,15 +831,19 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
                [merge_buffer_node] (the record-update shape of a linear upload), not a child. *)
             let context = { dst with merge_buffer_node = Some tn } in
             let description =
-              "device_to_device " ^ Tn.debug_name tn ^ " into merge buffer from "
-              ^ Backend.get_name src.device
+              Stdlib.Format.asprintf "device_to_device %a into merge buffer from %s"
+                Tn.Debug_name.pp (Tn.debug_name tn) (Backend.get_name src.device)
             in
             let work () =
               wait_for_ready ~dst ~src tn;
               Backend.(
                 device_to_device tn ~into_merge_buffer ~dst_loc:None ~dst ~src_loc:s_loc ~src);
               update_writer_event dst @@ Merge_buffer tn;
-              [%log "copy into merge buffer", Tn.debug_name tn, "from", Backend.get_name src.device]
+              [%log
+                "copy into merge buffer",
+                (Tn.debug_name tn : Tn.Debug_name.t),
+                "from",
+                Backend.get_name src.device]
             in
             let schedule = Task.Task { context_lifetime = (src, dst); description; work } in
             Some
@@ -844,8 +862,10 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
     | None ->
         raise
         @@ Utils.User_error
-             ("init_from_device: tensor node " ^ Tn.debug_name tn ^ " is not in input context "
-            ^ Backend.get_name src.device ^ ", for device " ^ Backend.get_name dst.device)
+             (Stdlib.Format.asprintf
+                "init_from_device: tensor node %a is not in input context %s, for device %s"
+                Tn.Debug_name.pp (Tn.debug_name tn) (Backend.get_name src.device)
+                (Backend.get_name dst.device))
     | Some s_loc -> (
         (* gh-ocannl-489: same source-read guard as [device_to_device] -- an aliased node's bytes
            are clobbered, so copying them into a fresh context would silently preserve the wrong
@@ -857,9 +877,10 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
         | Some _ ->
             raise
             @@ Utils.User_error
-                 ("init_from_device: tensor node " ^ Tn.debug_name tn
-                ^ " already in output context " ^ Backend.get_name dst.device ^ ", for device "
-                ^ Backend.get_name src.device)
+                 (Stdlib.Format.asprintf
+                    "init_from_device: tensor node %a already in output context %s, for device %s"
+                    Tn.Debug_name.pp (Tn.debug_name tn) (Backend.get_name dst.device)
+                    (Backend.get_name src.device))
         | None ->
             (* No zero-init: we are immediately copying from another device. *)
             let d_loc, release = upload_slot dst tn in
@@ -879,7 +900,7 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
                 update_writer_event dst @@ Node tn;
                 [%log
                   "copying",
-                  Tn.debug_name tn,
+                  (Tn.debug_name tn : Tn.Debug_name.t),
                   "from",
                   Backend.get_name src.device,
                   "to",
@@ -972,7 +993,10 @@ exception Prior_context_lacks of Tn.t
 
 let () =
   Stdlib.Printexc.register_printer (function
-    | Prior_context_lacks tn -> Some ("The linked context lacks node " ^ Tnode.debug_name tn)
+    | Prior_context_lacks tn ->
+        Some
+          (Stdlib.Format.asprintf "The linked context lacks node %a" Tnode.Debug_name.pp
+             (Tnode.debug_name tn))
     | _ -> None)
 
 let%debug3_sexp verify_prior_context ~(plc : Tn.Placements.t) ~ctx_arrays ~from_prior_context : unit
@@ -1191,8 +1215,8 @@ struct
           fun () -> buffer_to_buffer ~dst:dst_ptr ~src:src_ptr ~size_in_bytes
     in
     let description =
-      "device_to_device " ^ Tnode.debug_name tn ^ " dst " ^ get_name s ^ " src "
-      ^ get_name src.device
+      Stdlib.Format.asprintf "device_to_device %a dst %s src %s" Tnode.Debug_name.pp
+        (Tnode.debug_name tn) (get_name s) (get_name src.device)
     in
     schedule_task s (Task.Task { context_lifetime = (src, dst); description; work })
 end
@@ -1391,10 +1415,10 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
           if not (Set.mem present tn) then
             raise
               (Schedule_outcome.Link_floor_violation
-                 (Printf.sprintf
-                    "%s: link floor counted %s node %s before scheduling; the compiled layout \
+                 (Stdlib.Format.asprintf
+                    "%s: link floor counted %s node %a before scheduling; the compiled layout \
                      omits it"
-                    name group (Tn.debug_name tn))))
+                    name group Tn.Debug_name.pp (Tn.debug_name tn))))
     in
     check "working" working (floor.dedicated @ floor.eligible);
     check "constant" constants floor.kept
@@ -1628,9 +1652,8 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
           let assignments, segment_sizes =
             plan_pool_segments ~cap ~what:"Backends.allocate_delta"
               ~debug_name:(fun i ->
-                (Tn.debug_name
-                   (fst (List.nth_exn group i))
-                 [@message_only "names a pool member in the segment planner's log"]))
+                Stdlib.Format.asprintf "%a" Tn.Debug_name.pp
+                  (Tn.debug_name (fst (List.nth_exn group i))))
               (layout_items group)
           in
           Some
@@ -1886,9 +1909,8 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
         let _, bump_sizes =
           plan_pool_segments ~cap:(pool_cap ()) ~what:"Backends.allocate_delta"
             ~debug_name:(fun i ->
-              (Tn.debug_name
-                 (fst (List.nth_exn gl.gl_group i))
-               [@message_only "names a pool member in the segment planner's log"]))
+              Stdlib.Format.asprintf "%a" Tn.Debug_name.pp
+                (Tn.debug_name (fst (List.nth_exn gl.gl_group i))))
             (layout_items gl.gl_group)
         in
         let dedicated = List.fold bump_sizes ~init:0 ~f:( + ) in

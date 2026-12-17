@@ -44,9 +44,9 @@ let snapshot ctx phase nodes =
             sum := !sum +. v;
             squares := !squares +. (v *. v)));
       Stdio.printf
-        "snapshot %s %d %s count=%d finite=%d hash=%Lx min=%h max=%h sum=%h squares=%h\n%!" phase
-        tn.Ir.Tnode.id (Ir.Tnode.debug_name tn) (Array.length values) !finite !hash !lo !hi !sum
-        !squares;
+        "snapshot %s %d %a count=%d finite=%d hash=%Lx min=%h max=%h sum=%h squares=%h\n%!" phase
+        tn.Ir.Tnode.id Ir.Tnode.Debug_name.output (Ir.Tnode.debug_name tn) (Array.length values)
+        !finite !hash !lo !hi !sum !squares;
       dump_replay_values phase tn values)
 
 let () =
@@ -101,7 +101,8 @@ let () =
        coalesced site (gh-ocannl-1414) splits its two reduction loops merged into one. *)
     List.iter sites ~f:(fun s ->
         Stdio.printf
-          "  %s: reduction extent %d, target cells %d, est. segment cost %d, chain %d, swaps %d%s\n"
+          "  %a: reduction extent %d, target cells %d, est. segment cost %d, chain %d, swaps %d%s\n"
+          Ir.Tnode.Debug_name.output
           (Ir.Tnode.debug_name s.Autotune.sr_target)
           s.Autotune.sr_red s.Autotune.sr_out s.Autotune.sr_cost
           (s.Autotune.sr_cost / s.Autotune.sr_out)

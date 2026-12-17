@@ -318,7 +318,7 @@ let () =
     let opt = hand_built ~stmts:[ body ] ~tns_on_device:[ a; b ] ~tns_local:[] in
     match Sched.op_legality opt (Sched.Retype { axis = i; ty = LL.Grid }) with
     | Sched.Op_illegal witness ->
-        let name = (Tn.debug_name first [@message_only "the diagnostic text this case checks"]) in
+        let name = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name first) in
         String.is_prefix witness ~prefix:(name ^ ":")
     | Sched.Op_legal | Sched.Op_unknown _ -> false
   in

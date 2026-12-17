@@ -101,7 +101,10 @@ let () =
     (part_definitions split_source >= 6);
   p "the split compile is compiled as more than one translation unit" (units >= 2);
   List.iter2_exn outputs (List.zip_exn whole split) ~f:(fun tn (whole, split) ->
-      p_all2 ("split and whole agree bit for bit on " ^ Tn.debug_name tn) split whole ~f:Float.equal);
+      p_all2
+        (Stdlib.Format.asprintf "split and whole agree bit for bit on %a" Tn.Debug_name.pp
+           (Tn.debug_name tn))
+        split whole ~f:Float.equal);
   (* gh-ocannl-1678: a test reading a kernel's statements out of its source follows its parts. The
      split kernel's main logic only calls them, so the text after its marker -- how such tests read
      before [Generated.main_logic] -- holds none of its statements, which the whole kernel's

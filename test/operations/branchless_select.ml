@@ -787,7 +787,7 @@ let () =
   p_all2 "causal fill: the mask selects scaled scores and negative infinities" got want ~f:same_bits;
   in_leg ~leg:hip_leg "causal fill: HIP keeps the score load in the selected arm" (fun claim ->
       let text = kernel_text name in
-      let ident = Option.value_exn score.Tn.code_name in
+      let ident = Option.value_exn (Test_utils.Node_lookup.code_name score) in
       let score_access = facts.node_ident_prefix ^ ident ^ "[" in
       let after_question_mark = String.lsplit2 text ~on:'?' in
       p claim
@@ -865,7 +865,8 @@ let () =
       let condition, _ = List.hd_exn leg.seed in
       let text = kernel_text name in
       pf "%s: reads the condition once" name
-        (Option.value_map condition.Tn.code_name ~default:false ~f:(fun ident ->
+        (Option.value_map (Test_utils.Node_lookup.code_name condition) ~default:false
+           ~f:(fun ident ->
              let ident = facts.node_ident_prefix ^ ident in
              let reads suffix =
                List.length
@@ -987,7 +988,9 @@ let () =
       p claim (has text blend_marker && has text guard_spelling));
   in_leg ~leg:hip_leg (name ^ ": HIP keeps both conditionals around the nested load") (fun claim ->
       let text = kernel_text name in
-      let store = facts.node_ident_prefix ^ Option.value_exn out.Tn.code_name ^ "[" in
+      let store =
+        facts.node_ident_prefix ^ Option.value_exn (Test_utils.Node_lookup.code_name out) ^ "["
+      in
       let statement =
         Option.bind (String.substr_index text ~pattern:store) ~f:(fun pos ->
             String.lsplit2 (String.drop_prefix text pos) ~on:';')

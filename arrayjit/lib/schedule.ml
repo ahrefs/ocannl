@@ -658,9 +658,11 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
               | For_loop { index; from_; to_; axis; _ } ->
                   Printf.sprintf "For_loop %s[%d..%d] %s" (Indexing.symbol_ident index) from_ to_
                     (Low_level.axis_type_label axis)
-              | Set { tn; _ } -> "Set " ^ Tn.debug_name tn
-              | Zero_out tn -> "Zero_out " ^ Tn.debug_name tn
-              | Tile_mma { d = tn, _; _ } -> "Tile_mma " ^ Tn.debug_name tn
+              | Set { tn; _ } -> Stdlib.Format.asprintf "Set %a" Tn.Debug_name.pp (Tn.debug_name tn)
+              | Zero_out tn ->
+                  Stdlib.Format.asprintf "Zero_out %a" Tn.Debug_name.pp (Tn.debug_name tn)
+              | Tile_mma { d = tn, _; _ } ->
+                  Stdlib.Format.asprintf "Tile_mma %a" Tn.Debug_name.pp (Tn.debug_name tn)
               | other -> List.hd_exn (String.split ~on:' ' (Sexp.to_string (sexp_of_t other)))))
         in
         let nested ~of_ sym body =
@@ -712,8 +714,10 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
           | Some ops -> ops
           | None ->
               refuse
-                ("Schedule.Tensorize: the micro-kernel must accumulate a product of reads into "
-               ^ Tn.debug_name d_tn ^ " (d[...] += a[...] * b[...], plain-add or FMA form)")
+                (Stdlib.Format.asprintf
+                   "Schedule.Tensorize: the micro-kernel must accumulate a product of reads into \
+                    %a (d[...] += a[...] * b[...], plain-add or FMA form)"
+                   Tn.Debug_name.pp (Tn.debug_name d_tn))
         in
         let resolved =
           match
@@ -727,20 +731,20 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
                 "Schedule.Tensorize: a flattened (Sub_axis) micro-kernel access is unsupported (v1)"
           | Error (`Bad_acc tn) ->
               refuse
-                ("Schedule.Tensorize: accumulator " ^ Tn.debug_name tn
-               ^ " must be indexed [..., i, ..., j] with [j] on its last axis (unit coefficients)")
+                (Stdlib.Format.asprintf
+                   "Schedule.Tensorize: accumulator %a must be indexed [..., i, ..., j] with [j] \
+                    on its last axis (unit coefficients)"
+                   Tn.Debug_name.pp (Tn.debug_name tn))
           | Error `Bad_operands ->
               (* Naming the two tnodes is not enough to act on: the discipline is about the INDEX
                  EXPRESSIONS, so report them against the micro-kernel symbols. *)
               let show (tn, idcs) =
                 let dims = Lazy.force tn.Tn.dims in
-                Tn.debug_name tn ^ ":"
-                ^ Sexp.to_string ([%sexp_of: int array] dims)
-                ^ "["
-                ^ String.concat ~sep:", "
-                    (Array.to_list idcs
-                    |> List.map ~f:(fun idx -> Sexp.to_string (Indexing.sexp_of_axis_index idx)))
-                ^ "]"
+                Stdlib.Format.asprintf "%a:%s[%s]" Tn.Debug_name.pp (Tn.debug_name tn)
+                  (Sexp.to_string ([%sexp_of: int array] dims))
+                  (String.concat ~sep:", "
+                     (Array.to_list idcs
+                     |> List.map ~f:(fun idx -> Sexp.to_string (Indexing.sexp_of_axis_index idx))))
               in
               refuse
                 ("Schedule.Tensorize: operands of the product must be indexed [..., i, ..., k] (or \
@@ -767,10 +771,10 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
           if Array.exists idcs ~f:(mentions s) then (
             if not (zero_fringe tn) then
               refuse
-                ("Schedule.Tensorize: pad guard on " ^ Indexing.symbol_ident s
-               ^ " requires operand " ^ Tn.debug_name tn
-               ^ " to be a zero-fringe staged tile (Stage the operand over the padded loops first)"
-                );
+                (Stdlib.Format.asprintf
+                   "Schedule.Tensorize: pad guard on %s requires operand %a to be a zero-fringe \
+                    staged tile (Stage the operand over the padded loops first)"
+                   (Indexing.symbol_ident s) Tn.Debug_name.pp (Tn.debug_name tn));
             let dims = Lazy.force tn.Tn.dims in
             (* An affine read [s + outer terms] covers too when every value it takes over [s]'s
                padded extent and the enclosing loops' ranges lies inside the tile (gh-ocannl-1631):
@@ -799,9 +803,10 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
                   | Indexing.Affine aff when covering_affine p aff -> ()
                   | _ ->
                       refuse
-                        ("Schedule.Tensorize: pad guard on " ^ Indexing.symbol_ident s
-                       ^ " requires operand " ^ Tn.debug_name tn
-                       ^ " to read the padded axis as a plain covering iterator")))
+                        (Stdlib.Format.asprintf
+                           "Schedule.Tensorize: pad guard on %s requires operand %a to read the \
+                            padded axis as a plain covering iterator"
+                           (Indexing.symbol_ident s) Tn.Debug_name.pp (Tn.debug_name tn))))
         in
         let parse_mask (c : Low_level.scalar_t) =
           let reject () =
@@ -875,9 +880,8 @@ let coalesce_body ~outer ~inner ~merged ~p ~q (body : Low_level.t) : Low_level.t
   let mentions idx = Indexing.axis_index_mentions_any [ outer; inner ] idx in
   let mentioned idcs = Array.exists idcs ~f:mentions in
   let show tn idcs =
-    Tn.debug_name tn ^ "["
-    ^ String.concat_array ~sep:"; " (Array.map idcs ~f:Affine.axis_index_to_string)
-    ^ "]"
+    Stdlib.Format.asprintf "%a[%s]" Tn.Debug_name.pp (Tn.debug_name tn)
+      (String.concat_array ~sep:"; " (Array.map idcs ~f:Affine.axis_index_to_string))
   in
   let access what tn idcs =
     match
@@ -1264,7 +1268,9 @@ let apply_expand_zero ~tn ~indices (llc : Low_level.t) : Low_level.t =
     match llc with
     | Zero_out tn' when Tn.equal tn tn' ->
         if !found then
-          refuse ("Schedule.Expand_zero: multiple Zero_out statements for " ^ Tn.debug_name tn);
+          refuse
+            (Stdlib.Format.asprintf "Schedule.Expand_zero: multiple Zero_out statements for %a"
+               Tn.Debug_name.pp (Tn.debug_name tn));
         found := true;
         nest
     | Seq (a, b) -> Seq (go a, go b)
@@ -1273,7 +1279,10 @@ let apply_expand_zero ~tn ~indices (llc : Low_level.t) : Low_level.t =
     | other -> other
   in
   let result = go llc in
-  if not !found then refuse ("Schedule.Expand_zero: no Zero_out of " ^ Tn.debug_name tn);
+  if not !found then
+    refuse
+      (Stdlib.Format.asprintf "Schedule.Expand_zero: no Zero_out of %a" Tn.Debug_name.pp
+         (Tn.debug_name tn));
   result
 
 (** {2 [Stage]: tile staging (schedule-ir-optops §5)}
@@ -1370,7 +1379,9 @@ let collect_source_accesses ~source (llc : Low_level.t) :
   let scope_at = ref None in
   let reject_write tn =
     if Tn.equal tn source then
-      refuse ("Schedule.Stage: source " ^ Tn.debug_name source ^ " is written in the routine")
+      refuse
+        (Stdlib.Format.asprintf "Schedule.Stage: source %a is written in the routine"
+           Tn.Debug_name.pp (Tn.debug_name source))
   in
   let rec code stack () llc =
     match llc with
@@ -1385,8 +1396,9 @@ let collect_source_accesses ~source (llc : Low_level.t) :
            like any other; a scan elsewhere in the routine is none of the op's business. *)
         if code_mentions_tn ~merge_buffer:false source llc then
           refuse
-            ("Schedule.Stage: a Scan_loop accesses the source " ^ Tn.debug_name source
-           ^ ", which is unsupported")
+            (Stdlib.Format.asprintf
+               "Schedule.Stage: a Scan_loop accesses the source %a, which is unsupported"
+               Tn.Debug_name.pp (Tn.debug_name source))
     | _ ->
         Option.iter (direct_write llc) ~f:reject_write;
         fold_stmt_children ~stmt:(code stack) ~scalar:(scalar stack) ~init:() llc
@@ -1572,8 +1584,8 @@ let exact_widening ?holds ~what (tn : Tn.t) (p : Ops.prec) : Ops.prec =
   | (Ops.Single_prec _ | Ops.Double_prec _) when Ops.is_narrow_float storage -> p
   | _ ->
       refuse
-        (Printf.sprintf "%s %s is not an exact widening of %s storage for %s" what
-           (Ops.prec_string p) (Ops.prec_string storage) (Tn.debug_name tn))
+        (Stdlib.Format.asprintf "%s %s is not an exact widening of %s storage for %a" what
+           (Ops.prec_string p) (Ops.prec_string storage) Tn.Debug_name.pp (Tn.debug_name tn))
 
 (* One [Stage] op judged against one program: what both arms read, computed by {!stage_plan}, which
    refuses before either arm mints, so a refused [Stage] leaves the placements, the traced store and
@@ -1708,18 +1720,25 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
   in
   let idcs0, stack0, scope0, round0 =
     match (staged, accesses) with
-    | [], [] -> refuse ("Schedule.Stage: no reads of " ^ Tn.debug_name source ^ " in the routine")
+    | [], [] ->
+        refuse
+          (Stdlib.Format.asprintf "Schedule.Stage: no reads of %a in the routine" Tn.Debug_name.pp
+             (Tn.debug_name source))
     | hd :: _, _ | [], hd :: _ -> hd
   in
   List.iter staged ~f:(fun (idcs, _, _, round) ->
       if not (Array.equal Indexing.equal_axis_index idcs idcs0) then
         refuse
-          ("Schedule.Stage: v1 requires all reads of " ^ Tn.debug_name source
-         ^ " under the tile loops to use identical index vectors");
+          (Stdlib.Format.asprintf
+             "Schedule.Stage: v1 requires all reads of %a under the tile loops to use identical \
+              index vectors"
+             Tn.Debug_name.pp (Tn.debug_name source));
       if not (Option.equal Ops.equal_prec round round0) then
         refuse
-          ("Schedule.Stage: reads of " ^ Tn.debug_name source
-         ^ " under the tile loops round differently, and one tile holds one value per cell"));
+          (Stdlib.Format.asprintf
+             "Schedule.Stage: reads of %a under the tile loops round differently, and one tile \
+              holds one value per cell"
+             Tn.Debug_name.pp (Tn.debug_name source)));
   (* A tile holds the read's rounded value. In-kernel staging rounds in the load nest; a hoisted
      panel must have a host conversion with the same one-step semantics. *)
   let round_value =
@@ -1730,8 +1749,9 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
           | Some round -> round
           | None ->
               refuse
-                ("Schedule.Stage: no verified host rounding for hoisted source "
-               ^ Tn.debug_name source))
+                (Stdlib.Format.asprintf
+                   "Schedule.Stage: no verified host rounding for hoisted source %a"
+                   Tn.Debug_name.pp (Tn.debug_name source)))
   in
   (* [tile_prec] admits exact widenings only (gh-ocannl-575): a widening is value-preserving and its
      round-trip is the identity, so the transform stays numerics-preserving no matter which
@@ -1862,17 +1882,20 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
          (v1) — its link-time packing program addresses each source axis by its own dim";
     if not (Host_inits.mem source) then
       refuse
-        ("Schedule.Stage: hoisted staging requires registered host-init data for "
-       ^ Tn.debug_name source);
+        (Stdlib.Format.asprintf
+           "Schedule.Stage: hoisted staging requires registered host-init data for %a"
+           Tn.Debug_name.pp (Tn.debug_name source));
     if not (hoist_known_constant opt.Low_level.optimize_ctx.placements source) then
       refuse
-        ("Schedule.Stage: hoisted staging requires a known-constant source, got "
-       ^ Tn.debug_name source);
+        (Stdlib.Format.asprintf
+           "Schedule.Stage: hoisted staging requires a known-constant source, got %a"
+           Tn.Debug_name.pp (Tn.debug_name source));
     (match Lazy.force source.Tn.padding with
     | Some _ ->
         refuse
-          ("Schedule.Stage: hoisted staging does not support a padded source: "
-         ^ Tn.debug_name source)
+          (Stdlib.Format.asprintf
+             "Schedule.Stage: hoisted staging does not support a padded source: %a" Tn.Debug_name.pp
+             (Tn.debug_name source))
     | None -> ());
     (* Packing runs at link time, outside the routine: every outer-part symbol must be an enclosing
        loop with a known extent (static/dynamic indices have no binding there), and the affine maps
@@ -1980,16 +2003,17 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
                       |> List.map ~f:(fun fl -> Indexing.symbol_ident fl.index)
                     in
                     refuse
-                      ("Schedule.Stage: the staging anchor " ^ Indexing.symbol_ident anchor
-                     ^ " (the deepest loop the staged index of " ^ Tn.debug_name source
-                     ^ " varies with outside tile_loops) is bound inside the body of local scope "
-                      ^ Low_level.scope_local_prefix id.Low_level.scope_id
-                      ^ Tn.debug_name id.Low_level.tn
-                      ^ ": the loads would land in a scope body, which writes no tensor node, and \
-                         hoisted ahead of the scope they could not see the anchor (gh-ocannl-1534) \
-                         -- add "
-                      ^ String.concat ~sep:", " bound_inside
-                      ^ " to tile_loops to stage the scope's whole footprint ahead of it")
+                      (Stdlib.Format.asprintf
+                         "Schedule.Stage: the staging anchor %s (the deepest loop the staged index \
+                          of %a varies with outside tile_loops) is bound inside the body of local \
+                          scope %s%a: the loads would land in a scope body, which writes no tensor \
+                          node, and hoisted ahead of the scope they could not see the anchor \
+                          (gh-ocannl-1534) -- add %s to tile_loops to stage the scope's whole \
+                          footprint ahead of it"
+                         (Indexing.symbol_ident anchor) Tn.Debug_name.pp (Tn.debug_name source)
+                         (Low_level.scope_local_prefix id.Low_level.scope_id)
+                         Tn.Debug_name.pp (Tn.debug_name id.Low_level.tn)
+                         (String.concat ~sep:", " bound_inside))
                 | _ -> ())));
     (* Serial tile loops may sit above or below L*: the load nest iterates them under fresh symbols,
        so only outer-part symbols and reused workgroup axes pin the staging point. *)
@@ -2202,12 +2226,13 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
        in
        if not (List.is_empty missing) then
          refuse
-           ("Schedule.Stage: workgroup slot(s) "
-           ^ String.concat ~sep:", " (List.map missing ~f:Int.to_string)
-           ^ " are active in this kernel but no loop binding them encloses the staging point for "
-           ^ Tn.debug_name source
-           ^ ": their threads would race on the shared tile; restructure the schedule so the \
-              workgroup loops enclose the staging point (or reuse them as tile loops)"));
+           (Stdlib.Format.asprintf
+              "Schedule.Stage: workgroup slot(s) %s are active in this kernel but no loop binding \
+               them encloses the staging point for %a: their threads would race on the shared \
+               tile; restructure the schedule so the workgroup loops enclose the staging point (or \
+               reuse them as tile loops)"
+              (String.concat ~sep:", " (List.map missing ~f:Int.to_string))
+              Tn.Debug_name.pp (Tn.debug_name source)));
     (* The rotor of a pipelined stage (gh-ocannl-487; the restructure is in {!stage_in_kernel}). *)
     let pipeline_rotor =
       if pipeline_depth = 1 then None
@@ -2243,9 +2268,11 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
               ^ " to be Serial (the buffer rotation needs a well-defined iteration order)")
         | None ->
             refuse
-              ("Schedule.Stage: pipeline_depth > 1 requires an anchored staging point (a serial \
-                loop carrying an outer-part symbol) for " ^ Tn.debug_name source
-             ^ "; an unanchored (broadcast) staging has no loop to rotate the buffers with")
+              (Stdlib.Format.asprintf
+                 "Schedule.Stage: pipeline_depth > 1 requires an anchored staging point (a serial \
+                  loop carrying an outer-part symbol) for %a; an unanchored (broadcast) staging \
+                  has no loop to rotate the buffers with"
+                 Tn.Debug_name.pp (Tn.debug_name source))
     in
     let splice =
       match (lstar_depth, pipeline_rotor) with
@@ -2338,7 +2365,7 @@ let stage_hoisted ~(site : Tn.provenance) (opt : Low_level.optimized) ~access ~r
   in
   let sym_extents = Array.map syms ~f:snd in
   let src_dims = Lazy.force source.Tn.dims in
-  let debug = (Tn.debug_name tile [@message_only "the packed tile's ndarray description"]) in
+  let debug = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tile) in
   Host_inits.register tile
     (lazy
       (let src_nd =
@@ -2348,16 +2375,19 @@ let stage_hoisted ~(site : Tn.provenance) (opt : Low_level.optimized) ~access ~r
              (* invariant: forced at link time; [apply] refused a source without host-init data (the
                 [Host_inits.mem] check above), so its absence here is a broken registry. *)
              invalid_arg
-               ("Schedule.Stage: host-init data for " ^ Tn.debug_name source
-              ^ " disappeared before link")
+               (Stdlib.Format.asprintf
+                  "Schedule.Stage: host-init data for %a disappeared before link" Tn.Debug_name.pp
+                  (Tn.debug_name source))
        in
        (* Admission happened at apply, but a replacement registration may arrive before link. *)
        if Option.is_some round_value && not (Host_inits.single_nan_free source) then
          (* invariant: this panel was admitted for NaN-free f32 data; replacing that registration
             with incompatible data requires applying the schedule again before linking. *)
          invalid_arg
-           ("Schedule.Stage: host-init data for " ^ Tn.debug_name source
-          ^ " lost NaN-free f32 rounding eligibility before link");
+           (Stdlib.Format.asprintf
+              "Schedule.Stage: host-init data for %a lost NaN-free f32 rounding eligibility before \
+               link"
+              Tn.Debug_name.pp (Tn.debug_name source));
        pack_constant_tile ~round_value ~debug ~src_nd ~src_dims ~src_prec:source_prec ~prec
          ~packed_dims ~sym_extents ~src_prog ~packed_prog));
   let llc =
@@ -2786,8 +2816,10 @@ let is_privatize_index_vectors_refusal = function
   | _ -> false
 
 let privatize_index_vectors_refusal target =
-  "Schedule.Privatize: v1 requires all accesses of " ^ Tn.debug_name target
-  ^ " under the loop to use identical index vectors"
+  Stdlib.Format.asprintf
+    "Schedule.Privatize: v1 requires all accesses of %a under the loop to use identical index \
+     vectors"
+    Tn.Debug_name.pp (Tn.debug_name target)
 
 (* What one execution of a loop covers, relative to the loops of the program an {!apply} started
    from — the record [Privatize]'s width judgment needs of its [over] loop, since its tile narrows
@@ -3079,13 +3111,15 @@ let privatize_plan ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : pr
            match !accesses with
            | [] ->
                refuse
-                 ("Schedule.Privatize: no accesses of " ^ Tn.debug_name target
-                ^ " under the accumulation loop")
+                 (Stdlib.Format.asprintf
+                    "Schedule.Privatize: no accesses of %a under the accumulation loop"
+                    Tn.Debug_name.pp (Tn.debug_name target))
            | (idcs, _, _) :: _ -> idcs
          in
          if List.is_empty !write_sites then
            refuse
-             ("Schedule.Privatize: " ^ Tn.debug_name target ^ " is not written (no accumulation)");
+             (Stdlib.Format.asprintf "Schedule.Privatize: %a is not written (no accumulation)"
+                Tn.Debug_name.pp (Tn.debug_name target));
          List.iter !accesses ~f:(fun (idcs, _, _) ->
              if not (Array.equal Indexing.equal_axis_index idcs idcs0) then
                refuse ~check:privatize_index_vectors_check (privatize_index_vectors_refusal target));
@@ -3123,8 +3157,9 @@ let privatize_plan ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : pr
          List.iter !accesses ~f:(fun (_, _, conds) ->
              if not (List.equal equal_scalar_arg conds conds0) then
                refuse
-                 ("Schedule.Privatize: accesses of " ^ Tn.debug_name target
-                ^ " sit under differing If guards"));
+                 (Stdlib.Format.asprintf
+                    "Schedule.Privatize: accesses of %a sit under differing If guards"
+                    Tn.Debug_name.pp (Tn.debug_name target)));
          let bound_inside =
            let rec go acc llc =
              match llc with
@@ -3184,10 +3219,12 @@ let privatize_plan ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : pr
                | Some syms when hardware_free syms || output_mask c -> false
                | _ ->
                    refuse
-                     ("Schedule.Privatize: accesses of " ^ Tn.debug_name target
-                    ^ " sit under an If guard that is neither invariant across the accumulation \
-                       nor a mask on one thread's own iterations (it reads memory, or restricts \
-                       threads); cannot gate the init/store-back with it"))
+                     (Stdlib.Format.asprintf
+                        "Schedule.Privatize: accesses of %a sit under an If guard that is neither \
+                         invariant across the accumulation nor a mask on one thread's own \
+                         iterations (it reads memory, or restricts threads); cannot gate the \
+                         init/store-back with it"
+                        Tn.Debug_name.pp (Tn.debug_name target)))
          in
          (* Loops bound inside the subtree, by index symbol (union over access paths). *)
          let inner_loop s =
@@ -3281,10 +3318,11 @@ let privatize_plan ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : pr
                in
                if not (List.equal equal_sa bound serialized) then
                  refuse
-                   ("Schedule.Privatize: whether the serial rendering widens "
-                  ^ Tn.debug_name target
-                  ^ "'s accumulation depends on whether the backend renders a hardware-typed level \
-                     serially, which the transform cannot know");
+                   (Stdlib.Format.asprintf
+                      "Schedule.Privatize: whether the serial rendering widens %a's accumulation \
+                       depends on whether the backend renders a hardware-typed level serially, \
+                       which the transform cannot know"
+                      Tn.Debug_name.pp (Tn.debug_name target));
                (* An untouched write still has its entry identity after a sibling Privatize removes
                   an accumulation to the same target. Otherwise use position when the counts agree:
                   schedule ops rewrite a statement's loops in place. When neither identifies the
@@ -3357,10 +3395,11 @@ let privatize_plan ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : pr
                  when Tn.equal tn target
                       && Option.is_some (Low_level.guarded_accum_scope ~tn ~idcs llsc) ->
                    refuse ~check:privatize_guarded_scope_check
-                     ("Schedule.Privatize: guarded Schedule_minted Local_scope update of "
-                    ^ Tn.debug_name target
-                    ^ " cannot track per-cell writes inside a pure scope body; apply Privatize \
-                       before materializing Unroll/Partition")
+                     (Stdlib.Format.asprintf
+                        "Schedule.Privatize: guarded Schedule_minted Local_scope update of %a \
+                         cannot track per-cell writes inside a pure scope body; apply Privatize \
+                         before materializing Unroll/Partition"
+                        Tn.Debug_name.pp (Tn.debug_name target))
                | _ -> ());
          (* gh-ocannl-2546, gh-ocannl-2573: when [dropped_conds] is non-empty, [transfer] hoists [0
             <= src_idcs.(a) && src_idcs.(a) < tgt_dims.(a)] outside the dropped update guards.
@@ -3388,10 +3427,11 @@ let privatize_plan ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : pr
                         && Low_level.interval_safe_at iprec (Interval.of_int tgt_dims.(a)))
                     then
                       refuse ~check:privatize_transfer_index_overflow_check
-                        ("Schedule.Privatize: target index on axis " ^ Int.to_string a ^ " of "
-                       ^ Tn.debug_name target
-                       ^ " cannot be proved overflow-free at index precision outside its dropped \
-                          update guards; cannot hoist guarded transfer")));
+                        (Stdlib.Format.asprintf
+                           "Schedule.Privatize: target index on axis %d of %a cannot be proved \
+                            overflow-free at index precision outside its dropped update guards; \
+                            cannot hoist guarded transfer"
+                           a Tn.Debug_name.pp (Tn.debug_name target))));
          (* gh-ocannl-2546: whether every in-bounds cell transferred by [transfer] is guaranteed to
             receive at least one update inside [over]. Only needed when [wide = true]: a
             storage-width tile ([wide = false]) transfers via plain same-precision [Get] copies (no
@@ -3749,7 +3789,9 @@ let split_reduce_static_plan ~target ~prec ~axis ~combine_indices ~enclosing ~gu
     ~idcs ~llsc : split_reduce_kind =
   let open Low_level in
   if not (List.is_empty accesses.sr_dyn_reads) then
-    refuse ("Schedule.Split_reduce: mixed static write and dynamic reads of " ^ Tn.debug_name target);
+    refuse
+      (Stdlib.Format.asprintf "Schedule.Split_reduce: mixed static write and dynamic reads of %a"
+         Tn.Debug_name.pp (Tn.debug_name target));
   if guarded_path then
     refuse
       "Schedule.Split_reduce: the reduction loop sits under an If guard (v1 supports unguarded \
@@ -3765,8 +3807,9 @@ let split_reduce_static_plan ~target ~prec ~axis ~combine_indices ~enclosing ~gu
     | Ternop (Ops.FMA, _, _, (t, _)) when acc_is t -> Ops.Add
     | _ ->
         refuse
-          ("Schedule.Split_reduce: the write of " ^ Tn.debug_name target
-         ^ " is not a read-modify-write accumulation")
+          (Stdlib.Format.asprintf
+             "Schedule.Split_reduce: the write of %a is not a read-modify-write accumulation"
+             Tn.Debug_name.pp (Tn.debug_name target))
   in
   let identity =
     match op with
@@ -3780,8 +3823,10 @@ let split_reduce_static_plan ~target ~prec ~axis ~combine_indices ~enclosing ~gu
   | [ ridcs ] when [%equal: Indexing.axis_index array] ridcs idcs -> ()
   | _ ->
       refuse
-        ("Schedule.Split_reduce: v1 requires the only read of " ^ Tn.debug_name target
-       ^ " under the reduction loop to be the accumulation's own running total"));
+        (Stdlib.Format.asprintf
+           "Schedule.Split_reduce: v1 requires the only read of %a under the reduction loop to be \
+            the accumulation's own running total"
+           Tn.Debug_name.pp (Tn.debug_name target)));
   (* Injectivity discipline: every enclosing loop pins exactly one component of the accumulation
      cell, each component mentions at most one symbol, and only enclosing symbols occur — distinct
      enclosing iterations then hit distinct partial cells (the per-block init runs once per cell)
@@ -3864,7 +3909,9 @@ let split_reduce_scatter_plan ~target ~tgt_dims ~combine_indices ~accesses ~idcs
     ~dv_scalar ~llsc : split_reduce_kind =
   let open Low_level in
   if not (List.is_empty accesses.sr_reads) then
-    refuse ("Schedule.Split_reduce: mixed dynamic write and static reads of " ^ Tn.debug_name target);
+    refuse
+      (Stdlib.Format.asprintf "Schedule.Split_reduce: mixed dynamic write and static reads of %a"
+         Tn.Debug_name.pp (Tn.debug_name target));
   let acc_is = function
     | Get_dynamic { tn = g; idcs = gi; dyn_axis = ga; dyn_value = gv, _ } ->
         Tn.equal g target && ga = dyn_axis
@@ -3877,14 +3924,18 @@ let split_reduce_scatter_plan ~target ~tgt_dims ~combine_indices ~accesses ~idcs
   | Binop (Ops.Add, _, (t, _)) when acc_is t -> ()
   | _ ->
       refuse
-        ("Schedule.Split_reduce: the dynamic write of " ^ Tn.debug_name target
-       ^ " is not an add-accumulation of its own row (the gh-466 scatter form)"));
+        (Stdlib.Format.asprintf
+           "Schedule.Split_reduce: the dynamic write of %a is not an add-accumulation of its own \
+            row (the gh-466 scatter form)"
+           Tn.Debug_name.pp (Tn.debug_name target)));
   (match accesses.sr_dyn_reads with
   | [ (ridcs, ra) ] when ra = dyn_axis && [%equal: Indexing.axis_index array] ridcs idcs -> ()
   | _ ->
       refuse
-        ("Schedule.Split_reduce: v1 requires the only read of " ^ Tn.debug_name target
-       ^ " under the reduction loop to be the scatter's own row"));
+        (Stdlib.Format.asprintf
+           "Schedule.Split_reduce: v1 requires the only read of %a under the reduction loop to be \
+            the scatter's own row"
+           Tn.Debug_name.pp (Tn.debug_name target)));
   let c_idcs = Array.of_list_map combine_indices ~f:(fun s -> Indexing.Iterator s) in
   let loops = List.mapi combine_indices ~f:(fun a s -> (s, 0, tgt_dims.(a) - 1)) in
   Split_reduce_scatter { sr_combine_loops = loops; sr_combine_idcs = c_idcs }
@@ -3943,9 +3994,10 @@ let split_reduce_plan ~axis ~target ~num_blocks ~combine_indices (opt : Low_leve
       (rewrite_loop ~what:"Schedule.Split_reduce" ~sym:axis stmt ~f:(fun _ -> Noop))
   then
     refuse
-      ("Schedule.Split_reduce: " ^ Tn.debug_name target
-     ^ " is accessed in the same statement outside the reduction loop — its combined value only \
-        exists after the combine statement");
+      (Stdlib.Format.asprintf
+         "Schedule.Split_reduce: %a is accessed in the same statement outside the reduction loop — \
+          its combined value only exists after the combine statement"
+         Tn.Debug_name.pp (Tn.debug_name target));
   (* Loops and If guards enclosing the axis loop within the statement. *)
   let rec enclosing_path path guarded llc =
     match llc with
@@ -3978,8 +4030,9 @@ let split_reduce_plan ~axis ~target ~num_blocks ~combine_indices (opt : Low_leve
     match (accesses.sr_writes, accesses.sr_dyn_writes) with
     | [], [] ->
         refuse
-          ("Schedule.Split_reduce: " ^ Tn.debug_name target
-         ^ " is not written under the reduction loop")
+          (Stdlib.Format.asprintf
+             "Schedule.Split_reduce: %a is not written under the reduction loop" Tn.Debug_name.pp
+             (Tn.debug_name target))
     | [ (idcs, llsc) ], [] ->
         split_reduce_static_plan ~target ~prec ~axis ~combine_indices ~enclosing ~guarded_path
           ~accesses ~idcs ~llsc
@@ -3988,8 +4041,10 @@ let split_reduce_plan ~axis ~target ~num_blocks ~combine_indices (opt : Low_leve
           ~dv_scalar ~llsc
     | _ ->
         refuse
-          ("Schedule.Split_reduce: multiple writes of " ^ Tn.debug_name target
-         ^ " under the reduction loop (v1 supports a single accumulation)")
+          (Stdlib.Format.asprintf
+             "Schedule.Split_reduce: multiple writes of %a under the reduction loop (v1 supports a \
+              single accumulation)"
+             Tn.Debug_name.pp (Tn.debug_name target))
   in
   {
     srp_stmts = stmts;
@@ -4502,8 +4557,9 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
             | [ Tile_mma { d = target, _; a = a, _; b = b, _; _ } ]
               when Tn.equal target a || Tn.equal target b ->
                 refuse
-                  ("Schedule.Tensorize: pad-masked accumulator " ^ Tn.debug_name target
-                 ^ " coincides with an operand")
+                  (Stdlib.Format.asprintf
+                     "Schedule.Tensorize: pad-masked accumulator %a coincides with an operand"
+                     Tn.Debug_name.pp (Tn.debug_name target))
             | [ Tile_mma { d = target, d_base; m; n; fallback; _ } ] -> (
                 match
                   contract_around ~site:`Statement ~target ~d_base ~m ~n ~fallback
@@ -4737,7 +4793,8 @@ let parse_epilogue_tail ~target ~dims ~red_stmt (tail_stmt : Low_level.t) : epil
   List.iter operands ~f:(fun tn ->
       if writes_tn tn red_stmt then
         refuse_fuse_epilogue
-          ("tail operand " ^ Tn.debug_name tn ^ " is written by the reduction statement"));
+          (Stdlib.Format.asprintf "tail operand %a is written by the reduction statement"
+             Tn.Debug_name.pp (Tn.debug_name tn)));
   { out; syms = tail_syms; idcs = tail_idcs; llsc = tail_llsc; debug = tail_debug }
 
 (* The relocated tail: substitute each tail symbol by the store-back site's index for that axis.
@@ -5217,7 +5274,10 @@ let fuse_at_plain_write ~target ~dims ~tail red_stmt : Low_level.t =
   let open Low_level in
   let rank = Array.length dims in
   match find_plain_write ~target [] [] red_stmt with
-  | None -> refuse_fuse_epilogue ("no plain write site of " ^ Tn.debug_name target ^ " found")
+  | None ->
+      refuse_fuse_epilogue
+        (Stdlib.Format.asprintf "no plain write site of %a found" Tn.Debug_name.pp
+           (Tn.debug_name target))
   | Some (path, guards, w_idcs) -> (
       let needed s = Array.exists w_idcs ~f:(Indexing.axis_index_mentions_symbol s) in
       let rec split_path above = function
@@ -5358,27 +5418,34 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
   in
   let r =
     match List.last writer_idcs with
-    | None -> refuse_fuse_epilogue (Tn.debug_name target ^ " is never written in this routine")
+    | None ->
+        refuse_fuse_epilogue
+          (Stdlib.Format.asprintf "%a is never written in this routine" Tn.Debug_name.pp
+             (Tn.debug_name target))
     | Some r -> r
   in
   let red_stmt = List.nth_exn stmts r in
   (match red_stmt with
   | Zero_out _ ->
       refuse_fuse_epilogue
-        ("the last write of " ^ Tn.debug_name target ^ " is a whole-node Zero_out")
+        (Stdlib.Format.asprintf "the last write of %a is a whole-node Zero_out" Tn.Debug_name.pp
+           (Tn.debug_name target))
   | _ -> ());
   let t_idx =
     match List.findi stmts ~f:(fun i s -> i > r && is_real s) with
     | Some (i, _) -> i
     | None ->
-        refuse_fuse_epilogue ("no statement follows the reduction over " ^ Tn.debug_name target)
+        refuse_fuse_epilogue
+          (Stdlib.Format.asprintf "no statement follows the reduction over %a" Tn.Debug_name.pp
+             (Tn.debug_name target))
   in
   let tail_stmt = List.nth_exn stmts t_idx in
   List.iteri stmts ~f:(fun i s ->
       (* Fusion also counts merge-buffer reads, which name the node but access a separate buffer. *)
       if i > t_idx && code_mentions_tn ~merge_buffer:true target s then
         refuse_fuse_epilogue
-          ("the tail is not the sole consumer: a later statement mentions " ^ Tn.debug_name target));
+          (Stdlib.Format.asprintf "the tail is not the sole consumer: a later statement mentions %a"
+             Tn.Debug_name.pp (Tn.debug_name target)));
   let tail = parse_epilogue_tail ~target ~dims ~red_stmt tail_stmt in
   let iprec = Ops.index_prec () in
   let red_stmt', fused_at_fragment =
@@ -5736,7 +5803,7 @@ let fold_mma_plan ~query ~block ~width (opt : Low_level.optimized) : fold_mma_pl
       match node with
       | Fold_score_tile -> prospective_tile_name site.fs_s
       | Fold_value_tile -> prospective_tile_name site.fs_u
-      | Fold_existing tn -> Tn.debug_name tn ^ ""
+      | Fold_existing tn -> Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)
     in
     label ^ ":"
     ^ Sexp.to_string ([%sexp_of: int array] d)
@@ -5761,7 +5828,7 @@ let fold_mma_plan ~query ~block ~width (opt : Low_level.optimized) : fold_mma_pl
             match acc with
             | Fold_score_tile -> prospective_tile_name site.fs_s
             | Fold_value_tile -> prospective_tile_name site.fs_u
-            | Fold_existing tn -> Tn.debug_name tn ^ ""
+            | Fold_existing tn -> Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)
           in
           refuse
             ("Schedule.Tensorize: accumulator " ^ acc_label
@@ -6130,14 +6197,15 @@ let scope_grammar_added ~(before : Low_level.t) ~(after : Low_level.t) =
 
 let scope_grammar_message ~op = function
   | Hardware_loop_in_scope { loop; axis; scope } ->
-      "Schedule." ^ optop_name op ^ ": leaves the hardware-annotated loop "
-      ^ Indexing.symbol_ident loop ^ " ("
-      ^ Sexp.to_string (Low_level.sexp_of_axis_type axis)
-      ^ ") inside the body of local scope "
-      ^ Low_level.scope_local_prefix scope.Low_level.scope_id
-      ^ Tn.debug_name scope.Low_level.tn
-      ^ " -- a scope body is hoisted out of its position and is in no kernel's hardware-axis table \
-         (gh-ocannl-1467)"
+      Stdlib.Format.asprintf
+        "Schedule.%s: leaves the hardware-annotated loop %s (%s) inside the body of local scope \
+         %s%a -- a scope body is hoisted out of its position and is in no kernel's hardware-axis \
+         table (gh-ocannl-1467)"
+        (optop_name op) (Indexing.symbol_ident loop)
+        (Sexp.to_string (Low_level.sexp_of_axis_type axis))
+        (Low_level.scope_local_prefix scope.Low_level.scope_id)
+        Tn.Debug_name.pp
+        (Tn.debug_name scope.Low_level.tn)
   | Impure_scope_body msg -> "Schedule." ^ optop_name op ^ ": leaves an impure scope body: " ^ msg
 
 (* gh-ocannl-2314: a schedule's entry program must have pure scope bodies. Several ops read writes
@@ -6225,14 +6293,14 @@ let apply_opt_op ~app (opt : Low_level.optimized) (op : optop) : Low_level.optim
   List.iter !(app.privatized) ~f:(fun (target, tile) ->
       Option.iter (privatized_tile_split ~tile llc) ~f:(fun (loop, axis) ->
           refuse ~check:"privatize_tile_lifetime"
-            ("Schedule." ^ optop_name op ^ ": the hardware-typed loop " ^ Indexing.symbol_ident loop
-           ^ " ("
-            ^ Sexp.to_string (Low_level.sexp_of_axis_type axis)
-            ^ ") lies inside the per-thread lifetime of the Privatize tile of "
-            ^ Tn.debug_name target
-            ^ " (between its init-load and its store-back): each thread would accumulate only its \
-               own iterations into its private tile and store that partial back over the others' \
-               (gh-ocannl-1467)")));
+            (Stdlib.Format.asprintf
+               "Schedule.%s: the hardware-typed loop %s (%s) lies inside the per-thread lifetime \
+                of the Privatize tile of %a (between its init-load and its store-back): each \
+                thread would accumulate only its own iterations into its private tile and store \
+                that partial back over the others' (gh-ocannl-1467)"
+               (optop_name op) (Indexing.symbol_ident loop)
+               (Sexp.to_string (Low_level.sexp_of_axis_type axis))
+               Tn.Debug_name.pp (Tn.debug_name target))));
   applied
 
 (* One op applied on its own, outside {!apply_classified}: the legality probes and the
@@ -6384,8 +6452,10 @@ let confirm_privatized_tiles ~wide_tiles (llc : Low_level.t) =
   List.iter wide_tiles ~f:(fun (target, tile) ->
       if not (privatized_tile_widens ~tile llc) then
         refuse
-          ("Schedule.Privatize: the later ops or the finalization passes left the accumulation of "
-         ^ Tn.debug_name target ^ "'s wide tile one the shared decision does not widen"))
+          (Stdlib.Format.asprintf
+             "Schedule.Privatize: the later ops or the finalization passes left the accumulation \
+              of %a's wide tile one the shared decision does not widen"
+             Tn.Debug_name.pp (Tn.debug_name target)))
 
 (* The candidate-facing application: an op precondition refusal arrives typed ({!refuse}), every
    other exception as raised. Every op sees the program the schedule started from as its [entry]:
@@ -6667,8 +6737,10 @@ let access_rows_verdict ~plc ~(syms : Indexing.symbol list) ~(outside : (int, bo
         if written_outside then
           combine_verdicts v
             (Op_unknown
-               (Tn.debug_name tn
-              ^ ": written outside the parallelized statement (cross-nest alignment not modeled)"))
+               (Stdlib.Format.asprintf
+                  "%a: written outside the parallelized statement (cross-nest alignment not \
+                   modeled)"
+                  Tn.Debug_name.pp (Tn.debug_name tn)))
         else v
       else
         let is_mat = Tn.Placements.is_materialized_peek plc tn in
@@ -6687,12 +6759,15 @@ let access_rows_verdict ~plc ~(syms : Indexing.symbol list) ~(outside : (int, bo
         if illegal then
           combine_verdicts v
             (Op_illegal
-               (Tn.debug_name tn
-              ^ ": a write provably independent of a parallelized loop rewrites the same cells on \
-                 every iteration"))
+               (Stdlib.Format.asprintf
+                  "%a: a write provably independent of a parallelized loop rewrites the same cells \
+                   on every iteration"
+                  Tn.Debug_name.pp (Tn.debug_name tn)))
         else if not (List.for_all accs ~f:acc_interpretable) then
           combine_verdicts v
-            (Op_unknown (Tn.debug_name tn ^ ": statically unknown access under the loop"))
+            (Op_unknown
+               (Stdlib.Format.asprintf "%a: statically unknown access under the loop"
+                  Tn.Debug_name.pp (Tn.debug_name tn)))
         else
           let node_v =
             List.fold writes ~init:Op_legal ~f:(fun nv w ->
@@ -6708,14 +6783,18 @@ let access_rows_verdict ~plc ~(syms : Indexing.symbol list) ~(outside : (int, bo
                       with
                       | Affine.Disjoint | Affine.Same_thread -> nv
                       | Affine.Cross_thread wit ->
-                          combine_verdicts nv (Op_unknown (Tn.debug_name tn ^ ": " ^ wit))))
+                          combine_verdicts nv
+                            (Op_unknown
+                               (Stdlib.Format.asprintf "%a: %s" Tn.Debug_name.pp (Tn.debug_name tn)
+                                  wit))))
           in
           let node_v =
             if equal_op_verdict node_v Op_legal && Hashtbl.mem outside uid then
               Op_unknown
-                (Tn.debug_name tn
-               ^ ": also accessed outside the parallelized statement (cross-nest alignment not \
-                  modeled)")
+                (Stdlib.Format.asprintf
+                   "%a: also accessed outside the parallelized statement (cross-nest alignment not \
+                    modeled)"
+                   Tn.Debug_name.pp (Tn.debug_name tn))
             else node_v
           in
           combine_verdicts v node_v)
@@ -6760,7 +6839,9 @@ let loop_verdict ~plc ~(syms : Indexing.symbol list) ~(outside : (int, bool) Has
         | Affine.Staged -> Some "staged code, whose accesses are not enumerated"
         | Affine.Local_write { local_tn; local_id }
           when not (Hash_set.mem bound { Low_level.tn = local_tn; scope_id = local_id }) ->
-            Some ("a write of the scope local " ^ Tn.debug_name local_tn ^ " bound outside it")
+            Some
+              (Stdlib.Format.asprintf "a write of the scope local %a bound outside it"
+                 Tn.Debug_name.pp (Tn.debug_name local_tn))
         | Affine.Local_write _ | Affine.Local_read _ | Affine.Local_declare _ | Affine.Scope_body
         | Affine.Merge_read _ | Affine.Barrier | Affine.Mma ->
             None
@@ -6872,8 +6953,8 @@ let stage_legality ~shared ~hoisted (opt : Low_level.optimized) (op : optop) : o
             match uncovered with
             | Some witness ->
                 Op_unknown
-                  (Tn.debug_name tile ^ ": a staged read is not proven covered by the loads: "
-                 ^ witness)
+                  (Stdlib.Format.asprintf "%a: a staged read is not proven covered by the loads: %s"
+                     Tn.Debug_name.pp (Tn.debug_name tile) witness)
             | None ->
                 if shared then
                   Op_unknown
@@ -6903,14 +6984,14 @@ let pipeline_violation_feature = function
 
 let pipeline_violation_message = function
   | Read_outside_rotor { tile; rotor } ->
-      "pipelined tile " ^ Tn.debug_name tile ^ " is read outside its rotor loop "
-      ^ Indexing.symbol_ident rotor
-      ^ " (the buffer rotation only remaps reads within the staging scope)"
+      Stdlib.Format.asprintf
+        "pipelined tile %a is read outside its rotor loop %s (the buffer rotation only remaps \
+         reads within the staging scope)"
+        Tn.Debug_name.pp (Tn.debug_name tile) (Indexing.symbol_ident rotor)
   | Rotor_not_serial { tile; rotor; axis } ->
-      "the rotor loop " ^ Indexing.symbol_ident rotor ^ " of pipelined tile " ^ Tn.debug_name tile
-      ^ " is no longer Serial (it is "
-      ^ Sexp.to_string (Low_level.sexp_of_axis_type axis)
-      ^ ")"
+      Stdlib.Format.asprintf "the rotor loop %s of pipelined tile %a is no longer Serial (it is %s)"
+        (Indexing.symbol_ident rotor) Tn.Debug_name.pp (Tn.debug_name tile)
+        (Sexp.to_string (Low_level.sexp_of_axis_type axis))
 
 let pipeline_violation_cause ~site v =
   Schedule_outcome.Unsupported
@@ -6976,21 +7057,24 @@ type fragment_scope_violation =
 
 let fragment_scope_violation_message = function
   | Tile_replicated { fragment; tiles } ->
-      "the scope of simdgroup fragment " ^ Tn.debug_name fragment ^ " holds " ^ Int.to_string tiles
-      ^ " Tile_mma statements (the renderer maps a fragment scope to exactly one; a materializing \
-         Unroll or a Partition of a loop inside the scope replicates it), so each renders as the \
-         lane-0 scalar fallback"
+      Stdlib.Format.asprintf
+        "the scope of simdgroup fragment %a holds %d Tile_mma statements (the renderer maps a \
+         fragment scope to exactly one; a materializing Unroll or a Partition of a loop inside the \
+         scope replicates it), so each renders as the lane-0 scalar fallback"
+        Tn.Debug_name.pp (Tn.debug_name fragment) tiles
   | Scope_not_leading { fragment } ->
-      "the scope of simdgroup fragment " ^ Tn.debug_name fragment
-      ^ " is intact but does not lead its statement sequence (the renderer recognizes a scope only \
-         at the head of a sequence and renders the statements after a recognized scope one by one; \
-         a materializing Unroll of a loop around the scope leaves its copies there), so its \
-         Tile_mma renders as the lane-0 scalar fallback"
+      Stdlib.Format.asprintf
+        "the scope of simdgroup fragment %a is intact but does not lead its statement sequence \
+         (the renderer recognizes a scope only at the head of a sequence and renders the \
+         statements after a recognized scope one by one; a materializing Unroll of a loop around \
+         the scope leaves its copies there), so its Tile_mma renders as the lane-0 scalar fallback"
+        Tn.Debug_name.pp (Tn.debug_name fragment)
   | Tile_unbracketed { fragment } ->
-      "a Tile_mma into simdgroup fragment " ^ Tn.debug_name fragment
-      ^ " has no recognizable fragment load and store-back around it (a retyped copy or lane loop \
-         of the transfers, or a statement moved out of the bracket), so it renders as the lane-0 \
-         scalar fallback"
+      Stdlib.Format.asprintf
+        "a Tile_mma into simdgroup fragment %a has no recognizable fragment load and store-back \
+         around it (a retyped copy or lane loop of the transfers, or a statement moved out of the \
+         bracket), so it renders as the lane-0 scalar fallback"
+        Tn.Debug_name.pp (Tn.debug_name fragment)
 
 (* One violation per [Tile_mma] into a marked fragment that no recognized scope covers, in program
    order. Coverage is decided the way [C_syntax.pp_ll] reaches the recognizer: on a [Seq], the whole
@@ -7658,9 +7742,9 @@ let nest_hazards ~plc (n : nest_info) (syms : Indexing.symbol list) : unit =
                they used to bail first), so the crosscheck compares only static nodes. *)
             if not has_dynamic then
               Affine.crosscheck ~site:"schedule per-nest hazard"
-                ~context:
-                  (Tn.debug_name (List.hd_exn accs).a_tn
-                   [@message_only "the crosscheck's disagreement report"])
+                ~context:(fun () ->
+                  Stdlib.Format.asprintf "%a" Tn.Debug_name.pp
+                    (Tn.debug_name (List.hd_exn accs).a_tn))
                 ~procedural_safe:(fun () -> agreement_ok accs)
                 ~query_safe ~witness:!witness;
             if not query_safe then raise Bail)
@@ -7827,7 +7911,7 @@ let analyze_parallel_chains ?(max_chain = 2) ?(select_chain = Fn.id) ?(lanes = f
       in
       let query_safe = match verdict with Affine.Cross_thread _ -> false | _ -> true in
       Affine.crosscheck ~site:"schedule cross-nest alignment"
-        ~context:(Tn.debug_name a.a_tn [@message_only "the crosscheck's disagreement report"])
+        ~context:(fun () -> Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name a.a_tn))
         ~procedural_safe:(fun () -> pair_aligned_procedural ~l gi gj a b)
         ~query_safe
         ~witness:(match verdict with Affine.Cross_thread w -> w | _ -> "");
@@ -8006,7 +8090,7 @@ let crosscheck_scratch_containment (opt : Low_level.optimized) (chains : chain_l
                     false)
           in
           Affine.crosscheck ~site:"schedule per-thread scratch containment"
-            ~context:(Tn.debug_name tn [@message_only "the crosscheck's disagreement report"])
+            ~context:(fun () -> Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn))
             ~procedural_safe:(fun () -> true)
             ~query_safe ~witness:!witness))
 

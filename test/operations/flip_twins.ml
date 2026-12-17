@@ -106,7 +106,8 @@ let clean_cache = Scripted_search.clear_cache_dir
 
 (* An arm label names its node as [flip <reading> <debug name> (cost ...)]. *)
 let names (t : Tensor.t) label =
-  String.is_substring label ~substring:(" " ^ Tn.debug_name t.Tensor.value ^ " (")
+  String.is_substring label
+    ~substring:(Stdlib.Format.asprintf " %a (" Tn.Debug_name.pp (Tn.debug_name t.Tensor.value))
 
 let () =
   let n = 8 and m = 4 in
@@ -149,7 +150,8 @@ let () =
   Stdio.printf "ranked surface (node, default -> alternative, cost, twin class):\n";
   List.iter surface.Autotune.ps_candidates ~f:(fun fc ->
       List.iter fc.LL.fc_alternatives ~f:(fun fa ->
-          Stdio.printf "  %-10s %-11s -> %-11s cost %-5d class %s\n" (Tn.debug_name fc.LL.fc_tn)
+          Stdio.printf "  %-10s %-11s -> %-11s cost %-5d class %s\n"
+            (Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name fc.LL.fc_tn))
             (LL.reading_to_string fc.LL.fc_default)
             (LL.reading_to_string fa.LL.fa_flip)
             fa.LL.fa_recompute_cost
@@ -248,7 +250,9 @@ let () =
     List.find_mapi surface.Autotune.ps_candidates ~f:(fun i fc ->
         Option.some_if
           (List.exists cold.twins ~f:(fun (arm, _) ->
-               String.is_substring arm ~substring:(" " ^ Tn.debug_name fc.LL.fc_tn ^ " (")))
+               String.is_substring arm
+                 ~substring:
+                   (Stdlib.Format.asprintf " %a (" Tn.Debug_name.pp (Tn.debug_name fc.LL.fc_tn))))
           i)
   in
   p "the surface ranks a twin among its first three candidates"
@@ -262,7 +266,9 @@ let () =
         let id label =
           List.find_map surface.Autotune.ps_candidates ~f:(fun fc ->
               Option.some_if
-                (String.is_substring label ~substring:(" " ^ Tn.debug_name fc.LL.fc_tn ^ " ("))
+                (String.is_substring label
+                   ~substring:
+                     (Stdlib.Format.asprintf " %a (" Tn.Debug_name.pp (Tn.debug_name fc.LL.fc_tn)))
                 fc)
           |> Option.bind ~f:(fun fc ->
               Option.bind (List.hd fc.LL.fc_alternatives) ~f:(fun fa ->

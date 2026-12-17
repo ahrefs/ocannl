@@ -74,7 +74,7 @@ let gather_row ~tbl ~idx ~out =
 let read_before_write (o : LL.optimized) tn =
   match Hashtbl.find o.LL.traced_store tn with
   | Some traced -> traced.LL.read_before_write
-  | None -> failwith ("untraced node " ^ Tn.debug_name tn)
+  | None -> failwith (Stdlib.Format.asprintf "untraced node %a" Tn.Debug_name.pp (Tn.debug_name tn))
 
 let is_input (o : LL.optimized) tn =
   let (inputs, _), _ = LL.input_and_output_nodes o in

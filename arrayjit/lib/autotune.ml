@@ -4181,7 +4181,7 @@ let search_seeding ?census ?(scatter_packets = false) ~capabilities ~is_gpu ~is_
    s-expression, so a new field fails there until it is rendered here. No token contains [','], the
    entries' separator. *)
 let split_site_label (s, num_blocks) =
-  let name = (Ir.Tnode.debug_name s.sr_target [@message_only "spells the split site's row label"])
+  let name = Stdlib.Format.asprintf "%a" Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name s.sr_target)
   and id = Ir.Tnode.id s.sr_target in
   Printf.sprintf "%s %s red%d out%d cost%d b%d%s%s%s%s"
     (if String.equal name id then name else name ^ "#" ^ id)
@@ -4214,9 +4214,9 @@ let split_sites_label ?(staff = []) sites =
 let seeded_plan_digest (plan : seeded_plan) =
   let split =
     List.map plan.sp_split ~f:(fun (s, b) ->
-        Printf.sprintf "split %s red%d out%d cost%d b%d swaps%d hoist%d%s"
-          (Ir.Tnode.debug_name s.sr_target) s.sr_red s.sr_out s.sr_cost b (List.length s.sr_swaps)
-          (List.length s.sr_block_hoist)
+        Stdlib.Format.asprintf "split %a red%d out%d cost%d b%d swaps%d hoist%d%s"
+          Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name s.sr_target) s.sr_red s.sr_out s.sr_cost b
+          (List.length s.sr_swaps) (List.length s.sr_block_hoist)
           (if s.sr_dynamic then " dyn" else ""))
   in
   let segments =
@@ -5629,8 +5629,9 @@ let seeded_candidates_judged ?capabilities ~limits ~min_reduction ~rank_coalesce
   | None -> Error "no matmul site"
   | Some (site, _, _) when site_reduction_extent site < min_reduction ->
       Error
-        (Printf.sprintf "site %s: reduction extent %d is under the seeding threshold %d"
-           (Ir.Tnode.debug_name site.m_d) (site_reduction_extent site) min_reduction)
+        (Stdlib.Format.asprintf "site %a: reduction extent %d is under the seeding threshold %d"
+           Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name site.m_d) (site_reduction_extent site)
+           min_reduction)
   | Some (site, prefix, _) -> (
       match matmul_sketch_tree ?capabilities ~is_gpu:true ~is_cpu:false ~limits seg with
       | None -> Error "no matmul site"
@@ -5730,10 +5731,10 @@ let seeded_candidates_judged ?capabilities ~limits ~min_reduction ~rank_coalesce
           let candidates = uncoalesced @ coalesced in
           if List.is_empty candidates then
             Error
-              (Printf.sprintf
-                 "site %s: no seeded geometry is a scalar blocktile leaf of its family tree (%d \
+              (Stdlib.Format.asprintf
+                 "site %a: no seeded geometry is a scalar blocktile leaf of its family tree (%d \
                   such leaves, %d refutations)"
-                 (Ir.Tnode.debug_name site.m_d) (List.length leaves)
+                 Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name site.m_d) (List.length leaves)
                  (List.length (Sspace.refutations tree)))
           else Ok candidates)
 
@@ -7120,8 +7121,8 @@ let with_timing_state_restored f =
 let placements_label (mat, inl, fp) label =
   let names tns =
     String.concat ~sep:","
-      (List.map tns ~f:Ir.Tnode.debug_name
-       [@message_only "spells the placements in the choice's report label"])
+      (List.map tns ~f:(fun tn ->
+           Stdlib.Format.asprintf "%a" Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name tn)))
   in
   Printf.sprintf "placements[mat:%s inl:%s fp:%s] %s" (names mat) (names inl) (names fp) label
 
@@ -7807,8 +7808,8 @@ let model_selection_of ~target ~static_indices ~placement_surface ~selection_inp
           if List.is_empty cands then (None, None)
           else
             let level_name (fc : LL.flip_candidate) =
-              Printf.sprintf "placement#%d %s %s" fc.LL.fc_tn.Ir.Tnode.uid
-                (Ir.Tnode.debug_name fc.LL.fc_tn)
+              Stdlib.Format.asprintf "placement#%d %a %s" fc.LL.fc_tn.Ir.Tnode.uid
+                Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name fc.LL.fc_tn)
                 (String.concat ~sep:"/"
                    (List.map fc.LL.fc_alternatives ~f:(fun fa -> LL.reading_to_string fa.LL.fa_flip)))
             in
@@ -7868,8 +7869,8 @@ let model_selection_of ~target ~static_indices ~placement_surface ~selection_inp
                 let mat, inl, fp = LL.partition_readings vector in
                 let names tns =
                   String.concat ~sep:","
-                    (List.map tns ~f:Ir.Tnode.debug_name
-                     [@message_only "names the placement pick in the logf line below"])
+                    (List.map tns ~f:(fun tn ->
+                         Stdlib.Format.asprintf "%a" Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name tn)))
                 in
                 logf
                   "model_default: placement pick: materialize [%s], inline [%s], footprint [%s] \
@@ -8900,7 +8901,7 @@ module Make (D : Driver) = struct
   let on_privatize_drops (base : base) drops =
     List.iter drops ~f:(fun (d : privatize_drop) ->
         logf "privatize proposal for %s over %s dropped: %s"
-          (Ir.Tnode.debug_name d.pd_target [@message_only "an autotune log line"])
+          (Stdlib.Format.asprintf "%a" Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name d.pd_target))
           (Idx.symbol_ident d.pd_over)
           (Outcome.detail_of_cause d.pd_cause);
         record_decline ~warn:false base.privatize_declines
@@ -11349,9 +11350,10 @@ module Make (D : Driver) = struct
                cap. *)
             List.iter (List.drop sr_ranked cfg.max_split_reduce_sites) ~f:(fun s ->
                 let detail =
-                  Printf.sprintf
-                    "site %s red%d out%d cost%d%s%s evicted by autotune_split_reduce_max_sites=%d"
-                    (Ir.Tnode.debug_name s.sr_target) s.sr_red s.sr_out s.sr_cost
+                  Stdlib.Format.asprintf
+                    "site %a red%d out%d cost%d%s%s evicted by autotune_split_reduce_max_sites=%d"
+                    Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name s.sr_target) s.sr_red s.sr_out
+                    s.sr_cost
                     (match List.length s.sr_swaps with 0 -> "" | n -> Printf.sprintf " swap%d" n)
                     (if Option.is_some s.sr_coalesce then " coalesced" else "")
                     cfg.max_split_reduce_sites

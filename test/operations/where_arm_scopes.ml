@@ -160,18 +160,21 @@ let guarded_but_store name source x ~out =
         else (false, l :: acc))
   in
   p_all
-    (name ^ ": every read of " ^ Tn.debug_name x ^ " ahead of the store sits under its conditions")
+    (Stdlib.Format.asprintf "%s: every read of %a ahead of the store sits under its conditions" name
+       Tn.Debug_name.pp (Tn.debug_name x))
     (reads_of (String.concat ~sep:"\n" (List.rev lines)) x)
     ~f:Fn.id
 
 let guarded name source x =
   p_all
-    (name ^ ": every read of " ^ Tn.debug_name x ^ " sits under its condition")
+    (Stdlib.Format.asprintf "%s: every read of %a sits under its condition" name Tn.Debug_name.pp
+       (Tn.debug_name x))
     (reads_of source x) ~f:Fn.id
 
 let unguarded name source x =
   p_none
-    (name ^ ": the reads of " ^ Tn.debug_name x ^ " run unconditionally")
+    (Stdlib.Format.asprintf "%s: the reads of %a run unconditionally" name Tn.Debug_name.pp
+       (Tn.debug_name x))
     (reads_of source x) ~f:Fn.id
 
 let values name got expected = p (name ^ ": the values are the closed form's") (same got expected)

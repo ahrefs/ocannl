@@ -242,8 +242,8 @@ let execute case =
 let check_values case got =
   List.iter2_exn (List.zip_exn case.read got) case.expected ~f:(fun (tn, got) want ->
       p_all2
-        (Printf.sprintf "%s: every cell of %s holds the serial order's exact value" case.name
-           (Ir.Tnode.debug_name tn))
+        (Stdlib.Format.asprintf "%s: every cell of %a holds the serial order's exact value"
+           case.name Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name tn))
         got want ~f:Float.equal)
 
 (* The rewritten attention, for leg 5 (online_softmax.ml's model at a size the presets alone leave

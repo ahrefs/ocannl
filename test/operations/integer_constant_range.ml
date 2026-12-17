@@ -42,7 +42,8 @@ let report label = function
   | Raised msg -> Stdio.eprintf "%s: raised %s\n" label msg
   | Accepted -> Stdio.eprintf "%s: accepted\n" label
   | Refused { tn = Some tn; prec; _ } ->
-      Stdio.eprintf "%s: refused naming %s at %s\n" label (Tn.debug_name tn) (Ops.prec_string prec)
+      Stdio.eprintf "%s: refused naming %a at %s\n" label Tn.Debug_name.output (Tn.debug_name tn)
+        (Ops.prec_string prec)
   | Refused { tn = None; prec; _ } ->
       Stdio.eprintf "%s: refused naming no node at %s\n" label (Ops.prec_string prec)
 
@@ -143,7 +144,8 @@ let () =
   let%op r = a + 300. in
   let message = match compile r () with _ -> "" | exception e -> Exn.to_string e in
   p "the refusal's message names the stored node and the precision"
-    (String.is_substring message ~substring:("tensor node " ^ Tn.debug_name r.value)
+    (String.is_substring message
+       ~substring:(Stdlib.Format.asprintf "tensor node %a" Tn.Debug_name.pp (Tn.debug_name r.value))
     && String.is_substring message ~substring:"renders at byte")
 
 (* The cutoff key does not gate the refusal. *)

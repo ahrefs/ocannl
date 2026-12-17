@@ -122,7 +122,7 @@ let () =
     List.filter_map (Ir.Cost_model.analyze o.Ir.Low_level.llc).Ir.Cost_model.per_node
       ~f:(fun (tn, fp) ->
         if fp.Ir.Cost_model.fp_write_bytes > 0 && Ir.Cost_model.global_in o tn then
-          Some (Ir.Tnode.debug_name tn)
+          Some (Stdlib.Format.asprintf "%a" Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name tn))
         else None)
     |> String.concat ~sep:","
   in

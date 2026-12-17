@@ -1,19 +1,18 @@
 let namespace = "schedule"
 
-(* Refused: the pre-gh-ocannl-1721 masked-fragment test through the display name, and namespace
-   reads in match, let binding, table key, destructuring, and local open. Matching on [Tn.label]
-   itself is now rejected by the type checker (Ir.Tnode.Label.t, gh-ocannl-2846). *)
-let is_fragment_by_name frag = String.is_prefix (Tn.debug_name frag) ~prefix:"fragment"
+(* Refused: namespace reads in match, let binding, table key, destructuring, and local open.
+   Matching on [Tn.label], [Tn.debug_name], and [tn.code_name] is now rejected by the type checker
+   (Ir.Tnode.Label.t and Ir.Tnode.Debug_name.t, gh-ocannl-2846). *)
 let is_tile_ns frag = match frag.Tn.namespace with "tile" -> true | _ -> false
 let ns_of frag = let ns = frag.Tn.namespace in String.length ns
-let remember table tn = Hashtbl.set table ~key:(Tn.debug_name tn) ~data:tn
+let remember table tn = Hashtbl.set table ~key:tn.Tn.namespace ~data:tn
 let namespace_of { Tn.namespace; _ } = namespace
 let is_tile tn = String.equal Tn.(namespace tn) "tile"
 
-(* Accepted, the nearest honest uses: a display name shown in a refusal, a log payload, a parameter
+(* Accepted, the nearest honest uses: a namespace shown in a refusal, a log payload, a parameter
    that happens to be named namespace, a marked identity read. *)
-let refuse tn = failwith ("Schedule: cannot tile " ^ Tn.debug_name tn)
-let trace tn = [%log "tiling", Tn.debug_name tn]
+let refuse tn = failwith ("Schedule: cannot tile in " ^ tn.Tn.namespace)
+let trace tn = [%log "tiling", tn.Tn.namespace]
 let named ~namespace = String.equal namespace "tile"
 let key tn = (tn.Tn.namespace [@label_read "the registry's presentational key, for debug lookup"])
 
@@ -22,4 +21,4 @@ let short tn = (tn.Tn.namespace [@label_read "identity"])
 let stray x = (List.length x [@label_read "a stray marker on nothing"])
 
 (* Refused: a [%string] whose interpolation does not parse, mentioning a tracked reference. *)
-let unreadable tn = [%string "tile %{Tn.debug_name (tn}"]
+let unreadable tn = [%string "tile %{tn.Tn.namespace (}"]

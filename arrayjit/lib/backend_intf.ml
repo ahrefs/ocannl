@@ -101,10 +101,10 @@ let upload_arena_violations (u : upload_arenas) : string list =
               if List.exists owners ~f:(fun owner -> holds_tenant !owner a t) then None
               else
                 Some
-                  (Printf.sprintf
-                     "tenant %s at pool %d offset %d is held there by none of the pool's %d \
+                  (Stdlib.Format.asprintf
+                     "tenant %a at pool %d offset %d is held there by none of the pool's %d \
                       owner(s)"
-                     (Tnode.debug_name t.tenant) a.arena_pool_id t.tenant_offset
+                     Tnode.Debug_name.pp (Tnode.debug_name t.tenant) a.arena_pool_id t.tenant_offset
                      (List.length owners))))
 
 exception Backend_unavailable of { backend : string; detail : string }

@@ -8208,44 +8208,39 @@ box.
   asked about (a merge buffer's source), which broke `batch_norm_running`'s data-parallel lookup of
   the owner's `running_mean_parallel` with `Not_found_s` when dumps were on because the shard
   broadcast `n53_running_mean_parallel =: n13_running_mean_parallel.merge` had renamed the owner
-  (gh-ocannl-1552; dumps stopped registering names in gh-ocannl-2854). `Ir.Tnode.Label.t` is
-  abstract with no equality or string projection; its stable display spelling is rendered through
-  `Ir.Tnode.pp_label_name` (the identifier the default style mints when no other node of the
-  routine shares the label, keeping spellings such as `w1`, `q.grad`,
-  `kernel_downsample_downsample`; `Label.pp` joins raw components including operator labels such as
-  `*._w1`). A debug name read before any code name is minted equals the `pp_label_name` spelling
-  (gh-ocannl-1686: `pp_label_name` and `Tnode.Ident_minter` share one label-to-name function), so
-  only minting moves it. `debug_name_scan` (gh-ocannl-1606, in `@test/operations/scans`) holds
-  every `.ml` under `test/`, `arrayjit/test/`, `lib/` and
-  `tensor/` to this: a debug name may be printed or raised (a `Session_error` message included), be
-  a `Verdict` claim's label, or be the `~substring` needle of a check that some rendered text names
-  the node, directly or through `^`, `sprintf`, `String.concat`, a `[%string]` interpolation or a
-  `List.map ~f:` of it. Anything else is refused -- an equality, a find, an association key, a
-  bound or returned name -- with the closed list in its reader's header. A comparison with text a
-  renderer of the same process produced under the display name (a census row) marks the
-  application `[@rendered_name "<reason>"]`.
-- In the library the same scan keeps a debug name out of every name that outlives the moment it is
-  composed: a tensor label (`Parallel.shard_along`'s shards), a block comment of generated code,
-  which also seeds routine names (`Train.forward`, `init_params`, the `%cd` `~~(...)` comment), an
-  ndarray's `~debug` description, a shape-constraint origin or a taint provenance all render
-  `Ir.Tnode.pp_label_name`. A message composed when it is shown keeps `debug_name`, which then
-  names the node as the code emitted so far does; one the scan cannot follow to its sink (a refusal
-  a function returns, a local `logf`) is marked `[@message_only "<reason>"]`, on the application or
-  on its `[%string]` (post-wave task post-1-task-6).
-- In the compiler (`arrayjit/lib`) a node's `label` is now sealed by the abstract type
-  `Ir.Tnode.Label.t` (gh-ocannl-2846, pinned by `shape_private_compile_control`), so matching on
-  `tn.label` or projecting it as a string fails to compile (residual escapes past the type are
-  `Stdlib.(=)`, capturing `Label.pp`/`pp_label_name` into a string, and inspecting
-  `Label.sexp_of_t`). A node's `namespace`, its `debug_name` (until Y4c-2 seals it) and a backend's
-  name remain comparable strings that a user's tensor or a backend can forge. One wave fixed the
-  same defect three times (`Online_softmax`'s tile roles by namespace and label head,
-  gh-ocannl-1722; `Schedule`'s masked fragment by a `"fragment"` label head, which a user's
+  (gh-ocannl-1552; dumps stopped registering names in gh-ocannl-2854). Both `Ir.Tnode.Label.t` and
+  `Ir.Tnode.Debug_name.t` (`Tnode.debug_name`, `tn.code_name`, `Tensor.debug_name`,
+  `Tensor.debug_grad`) are abstract with no equality, ordering, or string projection (pinned by
+  `shape_private_compile_control`), so `debug_name_scan` (gh-ocannl-1606) has been retired. A
+  node's stable display spelling is rendered through `Ir.Tnode.pp_label_name` (the identifier the
+  default style mints when no other node of the routine shares the label, keeping spellings such as
+  `w1`, `q.grad`, `kernel_downsample_downsample`; `Label.pp` joins raw components including
+  operator labels such as `*._w1`). A debug name read before any code name is minted renders the
+  same text as `pp_label_name` (gh-ocannl-1686: `pp_label_name` and `Tnode.Ident_minter` share one
+  label-to-name function), so only minting moves it; render `Debug_name.t` through
+  `Ir.Tnode.Debug_name.pp` or `Ir.Tnode.Debug_name.output`.
+- In the library, any name that outlives the moment it is composed -- a tensor label
+  (`Parallel.shard_along`'s shards), a block comment of generated code, which also seeds routine
+  names (`Train.forward`, `init_params`, the `%cd` `~~(...)` comment), an ndarray's `~debug`
+  description, a shape-constraint origin or a taint provenance -- renders `Ir.Tnode.pp_label_name`
+  so it does not depend on what a renderer minted first. Diagnostic messages composed when shown
+  render `Ir.Tnode.debug_name` through `Ir.Tnode.Debug_name.pp` / `Debug_name.output`, which names
+  the node as the code emitted so far does.
+- In the compiler (`arrayjit/lib`) a node's `label`, `debug_name` and `code_name` are sealed by the
+  abstract types `Ir.Tnode.Label.t` and `Ir.Tnode.Debug_name.t` (gh-ocannl-2846, pinned by
+  `shape_private_compile_control`), so matching on or string-comparing them fails to compile
+  (residual escapes past OCaml's abstract types are polymorphic `Stdlib.(=)`, capturing formatter
+  output into a string via `Stdlib.Format.asprintf`, inspecting `sexp_of_t`, and the codegen
+  renderer boundary `Tnode.Ident_minter` / `Low_level.get_ident_within_code`). A node's `namespace`
+  and a backend's name remain comparable strings that a user's tensor or a backend can forge. One
+  wave fixed the same defect three times (`Online_softmax`'s tile roles by namespace and label
+  head, gh-ocannl-1722; `Schedule`'s masked fragment by a `"fragment"` label head, which a user's
   `{ fragment }` tensor also has, gh-ocannl-1721; backend kind by substrings of the backend name,
   gh-ocannl-1723), each by replacing the spelling with a uid membership the compiler fills or with
   the `Backend_intf` capability facts. `label_dispatch_scan` (gh-ocannl-1783, narrowed in
-  gh-ocannl-2846, in `@test/operations/scans`) reuses `debug_name_scan`'s walker over `namespace`,
-  `debug_name` and `backend_name` and reads fail-closed: a read sits in a display position (printed
-  or raised, composed into a message by `^`/`sprintf`/`[%string]`, a `[%log...]` payload), is a
+  gh-ocannl-2846, in `@test/operations/scans`) reuses `Debug_name_scan`'s walker over `namespace`
+  and `backend_name` and reads fail-closed: a read sits in a display position (printed or raised,
+  composed into a message by `^`/`sprintf`/`[%string]`, a `[%log...]` payload), is a
   `~backend_name` forwarded under its own label, or is marked at the site -- `[@message_only
   "<reason>"]` for a message the walker cannot follow, `[@label_read "<reason>"]` for a read that
   decides nothing a forged name could steer (`Tnode` spelling its own names and its debug

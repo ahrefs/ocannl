@@ -849,60 +849,66 @@ let compare_step ~dry ~step_segments ~calls step =
         if step_segments then (
           let (short_ctx, short_routine), _ = get "short" in
           let (blend_ctx, blend_routine), _ = get "blend" in
-          let seg_identity i (seg : Ir.Low_level.optimized) =
-            let writes =
-              List.map (Bench_harness.writes_of seg.Ir.Low_level.llc) ~f:Ir.Tnode.debug_name
-              |> List.sort ~compare:String.compare
+          let seg_identity ~routine_segments i (seg : Ir.Low_level.optimized) =
+            let key = Bench_harness.segment_writer_key ~routine_segments seg in
+            let display =
+              Bench_harness.written_tensor_names seg
+              |> List.sort ~compare:String.compare |> String.concat ~sep:","
             in
-            let key = String.concat ~sep:"," writes in
             let geom = Bench_harness.segment_geometry seg in
             let stmts = List.length (Ir.Low_level.flat_lines [ seg.Ir.Low_level.llc ]) in
             let io = Bench_harness.segment_io seg in
-            (i, seg, key, geom, stmts, io)
+            (i, seg, key, display, geom, stmts, io)
           in
-          let short_ids = List.mapi short_routine.Context.segments ~f:seg_identity in
-          let blend_ids = List.mapi blend_routine.Context.segments ~f:seg_identity in
+          let short_ids =
+            List.mapi short_routine.Context.segments
+              ~f:(seg_identity ~routine_segments:short_routine.Context.segments)
+          in
+          let blend_ids =
+            List.mapi blend_routine.Context.segments
+              ~f:(seg_identity ~routine_segments:blend_routine.Context.segments)
+          in
           let group_by_key xs =
             let tbl = Hashtbl.create (module String) in
-            List.iter xs ~f:(fun ((_, _, key, _, _, _) as entry) ->
+            List.iter xs ~f:(fun ((_, _, key, _, _, _, _) as entry) ->
                 Hashtbl.add_multi tbl ~key ~data:entry);
             tbl
           in
           let short_by_key = group_by_key short_ids in
           let blend_by_key = group_by_key blend_ids in
           let matched_blend_indices = Hash_set.create (module Int) in
-          let report_unmatched ~arm ~idx ~reason ~geom ~stmts ~io ~key =
+          let report_unmatched ~arm ~idx ~reason ~geom ~stmts ~io ~display =
             p "%s/unmatched_segment arm=%s idx=%d reason=%s %s stmts=%d %s w:%s\n" label arm idx
               reason geom stmts io
-              (if String.is_empty key then "<none>" else key)
+              (if String.is_empty display then "<none>" else display)
           in
-          List.iter short_ids ~f:(fun (si, s_seg, key, s_geom, s_stmts, s_io) ->
+          List.iter short_ids ~f:(fun (si, s_seg, key, display, s_geom, s_stmts, s_io) ->
               let s_group = Hashtbl.find_multi short_by_key key in
               let b_group = Hashtbl.find_multi blend_by_key key in
               if String.is_empty key then
                 report_unmatched ~arm:"short" ~idx:si ~reason:"no_writes" ~geom:s_geom
-                  ~stmts:s_stmts ~io:s_io ~key
+                  ~stmts:s_stmts ~io:s_io ~display
               else if List.length s_group <> 1 then
                 report_unmatched ~arm:"short" ~idx:si ~reason:"duplicate_short_writes" ~geom:s_geom
-                  ~stmts:s_stmts ~io:s_io ~key
+                  ~stmts:s_stmts ~io:s_io ~display
               else
                 match b_group with
                 | [] ->
                     report_unmatched ~arm:"short" ~idx:si ~reason:"missing_in_blend" ~geom:s_geom
-                      ~stmts:s_stmts ~io:s_io ~key
+                      ~stmts:s_stmts ~io:s_io ~display
                 | _ :: _ :: _ ->
                     report_unmatched ~arm:"short" ~idx:si ~reason:"duplicate_blend_writes"
-                      ~geom:s_geom ~stmts:s_stmts ~io:s_io ~key
-                | [ (bi, b_seg, _, b_geom, b_stmts, b_io) ] ->
+                      ~geom:s_geom ~stmts:s_stmts ~io:s_io ~display
+                | [ (bi, b_seg, _, b_display, b_geom, b_stmts, b_io) ] ->
                     if
                       not
                         (String.equal s_geom b_geom && Int.equal s_stmts b_stmts
                        && String.equal s_io b_io)
                     then (
                       report_unmatched ~arm:"short" ~idx:si ~reason:"identity_mismatch" ~geom:s_geom
-                        ~stmts:s_stmts ~io:s_io ~key;
+                        ~stmts:s_stmts ~io:s_io ~display;
                       report_unmatched ~arm:"blend" ~idx:bi ~reason:"identity_mismatch" ~geom:b_geom
-                        ~stmts:b_stmts ~io:b_io ~key;
+                        ~stmts:b_stmts ~io:b_io ~display:b_display;
                       Hash_set.add matched_blend_indices bi)
                     else (
                       Hash_set.add matched_blend_indices bi;
@@ -929,11 +935,12 @@ let compare_step ~dry ~step_segments ~calls step =
                             ~f:(fun () ->
                               if has_local b_src then
                                 compare_times ~calls
-                                  ~label:(Printf.sprintf "%s/seg%d(blend=%d)[w:%s]" label si bi key)
+                                  ~label:
+                                    (Printf.sprintf "%s/seg%d(blend=%d)[w:%s]" label si bi display)
                                   ~arms:[ ("short", sc); ("blend", bc) ]
                                   ~ratios:[ ("blend", "short") ]
                                   ()))));
-          List.iter blend_ids ~f:(fun (bi, _, key, b_geom, b_stmts, b_io) ->
+          List.iter blend_ids ~f:(fun (bi, _, key, b_display, b_geom, b_stmts, b_io) ->
               if not (Hash_set.mem matched_blend_indices bi) then
                 let reason =
                   if String.is_empty key then "no_writes"
@@ -944,7 +951,7 @@ let compare_step ~dry ~step_segments ~calls step =
                   else "duplicate_short_writes"
                 in
                 report_unmatched ~arm:"blend" ~idx:bi ~reason ~geom:b_geom ~stmts:b_stmts ~io:b_io
-                  ~key))))
+                  ~display:b_display))))
 
 let () =
   let args = Bench_args.create "bench_metal_select" in

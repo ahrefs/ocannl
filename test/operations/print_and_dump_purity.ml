@@ -28,8 +28,7 @@ module Tn = Ir.Tnode
 let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
 
 (* The display name, read as the claims below compare it. *)
-let shown tn =
-  Tn.debug_name tn [@rendered_name "the test compares display names directly for purity checks"]
+let shown tn = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)
 
 let render doc =
   let b = Buffer.create 256 in

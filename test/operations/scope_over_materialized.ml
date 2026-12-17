@@ -56,7 +56,8 @@ let () =
   p "optimizing a Local_scope over a materialized node is refused" (Option.is_some rejection);
   p "the refusal names the node"
     (Option.value_map rejection ~default:false ~f:(fun msg ->
-         String.is_substring msg ~substring:(Tn.debug_name acc)));
+         String.is_substring msg
+           ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name acc))));
   (* gh-ocannl-687 added a mint field to [Local_scope], and it is deliberately NOT what decides this
      rejection. The mint records which pass BUILT a scope; this contract is about which side of
      [optimize] a program was handed to, a per-call fact that {!Low_level.input_scope_ids} answers.
@@ -306,7 +307,9 @@ let () =
   p "an equivalent scope HANDED to the same optimize call is still rejected"
     (match Ll_test.optimize ~materialized:[ out; flag ] ~name:"smr_handed" handed with
     | (_ : LL.optimized) -> false
-    | exception Invalid_argument msg -> String.is_substring msg ~substring:(Tn.debug_name v))
+    | exception Invalid_argument msg ->
+        String.is_substring msg
+          ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name v)))
 
 let () =
   (* Witness 2, consumption time. The other rejection family reaches the same branch: a producer

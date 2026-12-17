@@ -2554,8 +2554,8 @@ module Impl = struct
                    in-context node (including constants) is allocated in [ctx_buffers] by the
                    allocator, which uploads any host initialization data there. *)
                 failwith
-                  [%string
-                    "Kparam_ptr %{Tn.debug_name tn} not found in ctx_buffers for %{func_name}"]
+                  (Stdlib.Format.asprintf "Kparam_ptr %a not found in ctx_buffers for %s"
+                     Tn.Debug_name.pp (Tn.debug_name tn) func_name)
             | Kparam_serial_scratch _ -> invalid_arg "Metal_backend.link: CUDA scratch parameter"
             | Kparam_pool_slab i ->
                 (* Bind pool param [i] to the slab assigned index [i]; the unused tail (i >= number

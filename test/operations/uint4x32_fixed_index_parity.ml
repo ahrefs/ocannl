@@ -72,7 +72,9 @@ let check ~name ~prec ~packed output_dims =
   let mat_vals, mat_src, counter = run ~virtual_counter:false ~prec ~packed output_dims in
   let vir_vals, vir_src, _ = run ~virtual_counter:true ~prec ~packed output_dims in
   let stores_counter src =
-    String.is_substring (body src) ~substring:(Ir.Tnode.debug_name counter ^ "[")
+    String.is_substring (body src)
+      ~substring:
+        (Stdlib.Format.asprintf "%a" Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name counter) ^ "[")
   in
   Stdio.printf "%s: %d values drawn\n" name (Array.length mat_vals);
   p (name ^ ": the materialized run stores the counter") (stores_counter mat_src);

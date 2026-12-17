@@ -701,10 +701,7 @@ let record_persist_roles ctx id (comp : Asgns.comp) =
     Set.to_list (Set.map (module Tn) nodes ~f:persist_storage)
     |> List.filter_map ~f:(fun tn ->
         Option.map (buffer_key ctx tn) ~f:(fun pb_key ->
-            {
-              pb_key;
-              pb_name = Tn.debug_name tn [@message_only "the refusal names the node by it"];
-            }))
+            { pb_key; pb_name = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn) }))
   in
   let pr_persists = buffers comp.Asgns.persists in
   let pr_recomputes =
@@ -764,10 +761,10 @@ let finish_link ctx comp wrapped
         Set.add deps transfer_id
     | Some input, _ ->
         failwith
-          (Printf.sprintf
-             "Context.compile: backend accepted merge-buffer input %s without a matching \
+          (Stdlib.Format.asprintf
+             "Context.compile: backend accepted merge-buffer input %a without a matching \
               execution-frontier transfer"
-             (Tn.debug_name input))
+             Tn.Debug_name.pp (Tn.debug_name input))
   in
 
   (* WAW + WAR: for each backend output, depend on last writer and all last readers *)
@@ -852,8 +849,7 @@ let finish_link ctx comp wrapped
              {
                ua_key;
                ua_uid = tn.Tn.uid;
-               ua_name =
-                 Tn.debug_name tn [@message_only "the refusal shows it as the gradient's name"];
+               ua_name = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn);
                ua_runs =
                  Option.value (Map.find comp.Asgns.accumulation_runs tn) ~default:1 |> Int.max 1;
              }))
@@ -987,7 +983,7 @@ let check_persists_kept ?name (comp : Asgns.comp) =
             (match name with None -> "" | Some n -> " (" ^ n ^ ")")
             (String.concat ~sep:", "
                (List.map (Set.to_list undone) ~f:(fun tn ->
-                    (Tn.debug_name tn [@message_only "the refusal names the node by it"])))))
+                    Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)))))
 
 (* The stale-node check alone, for the entry points over one node (host transfers, copies): run
    before anything of [tn] is forced, for the same reason (gh-ocannl-1505). *)
@@ -1014,18 +1010,19 @@ let check_no_fetch_overwrite ?name ctx (comp : Asgns.comp) =
         with
         | true, true, _, _ ->
             Some
-              (Tn.debug_name tn
-             ^ ": this computation carries its forward code, a fetch, and also writes it")
+              (Stdlib.Format.asprintf
+                 "%a: this computation carries its forward code, a fetch, and also writes it"
+                 Tn.Debug_name.pp (Tn.debug_name tn))
         | false, true, Some owner, _ ->
             Some
-              (Printf.sprintf
-                 "%s: %s carries its forward code, a fetch, and this computation writes it"
-                 (Tn.debug_name tn) (routine owner))
+              (Stdlib.Format.asprintf
+                 "%a: %s carries its forward code, a fetch, and this computation writes it"
+                 Tn.Debug_name.pp (Tn.debug_name tn) (routine owner))
         | true, false, _, Some writer ->
             Some
-              (Printf.sprintf
-                 "%s: %s writes it, and this computation carries its forward code, a fetch"
-                 (Tn.debug_name tn) (routine writer))
+              (Stdlib.Format.asprintf
+                 "%a: %s writes it, and this computation carries its forward code, a fetch"
+                 Tn.Debug_name.pp (Tn.debug_name tn) (routine writer))
         | _ -> None)
   in
   if not (List.is_empty conflicts) then
@@ -1071,8 +1068,9 @@ let check_no_literal_write ?name (comp : Asgns.comp) =
     Set.to_list (overwritten ~include_ndarray_fetches:true comp)
     |> List.filter_map ~f:(fun tn ->
         Option.map (literal_of tn) ~f:(fun lit ->
-            Printf.sprintf "%s%s" (Tn.debug_name tn)
-              (if Tn.equal lit tn then "" else Printf.sprintf " (a view of %s)" (Tn.debug_name lit))))
+            Stdlib.Format.asprintf "%a%s" Tn.Debug_name.pp (Tn.debug_name tn)
+              (if Tn.equal lit tn then ""
+               else Stdlib.Format.asprintf " (a view of %a)" Tn.Debug_name.pp (Tn.debug_name lit))))
   in
   if not (List.is_empty conflicts) then
     raise
@@ -1155,17 +1153,17 @@ let check_shared_gradient_reset ?name ctx (comp : Asgns.comp) =
     let propagation = Map.find ctx.frontier.owners (Fragment_key.of_fragment (grad, Asgns.Bprop)) in
     let shared reason (other : grad_role) =
       Some
-        (Printf.sprintf "%s, also accumulated into by routine %s: %s" (Tn.debug_name grad)
-           (routine other) reason)
+        (Stdlib.Format.asprintf "%a, also accumulated into by routine %s: %s" Tn.Debug_name.pp
+           (Tn.debug_name grad) (routine other) reason)
     in
     match (propagation, List.last accumulators) with
     | Some (owner_id, owner), _ when not (Set.mem comp.owned (grad, Asgns.Bprop)) ->
         Some
-          (Printf.sprintf
-             "%s: routine %s (id=%d) already propagates from it, so this contribution is compiled \
+          (Stdlib.Format.asprintf
+             "%a: routine %s (id=%d) already propagates from it, so this contribution is compiled \
               after the propagation and never reaches the gradients below it -- compile the \
               contributing routine first and the one carrying that backprop last"
-             (Tn.debug_name grad) owner owner_id)
+             Tn.Debug_name.pp (Tn.debug_name grad) owner owner_id)
     | _, None -> None
     | _, Some first -> (
         let zeroers = List.filter roles ~f:(fun r -> r.gr_zeroes && not r.gr_accumulates) in
@@ -1284,18 +1282,20 @@ let check_requirements ctx routine =
    reclaimed with its backprop unconsumed gives the reset back (gh-ocannl-1804), so a computation
    built after that lands here only if the GC had not got to it yet: the message says so. *)
 let lacks_node_error ctx (comp : Asgns.comp) tn =
-  let base = "The linked context lacks node " ^ Tn.debug_name tn in
+  let base =
+    Stdlib.Format.asprintf "The linked context lacks node %a" Tn.Debug_name.pp (Tn.debug_name tn)
+  in
   let fragment = (tn, Asgns.Bprop) in
   if
     Set.mem comp.requires fragment
     && not (Map.mem ctx.frontier.owners (Fragment_key.of_fragment fragment))
   then
     Utils.User_error
-      (Printf.sprintf
-         "%s: no routine in this lineage propagates from %s -- this computation accumulates into \
+      (Stdlib.Format.asprintf
+         "%s: no routine in this lineage propagates from %a -- this computation accumulates into \
           it, but %s. Compile the routine carrying that backprop first, and compile this one from \
           the context its compile returned."
-         base (Tn.debug_name tn)
+         base Tn.Debug_name.pp (Tn.debug_name tn)
          (describe_unmet ctx ctx.frontier fragment))
   else if
     Set.mem comp.accumulates tn
@@ -1335,7 +1335,9 @@ let lacks_node_error ctx (comp : Asgns.comp) tn =
           that (gh-ocannl-1804), so until then this outcome depends on GC timing: rebuilding this \
           computation after Gc.full_major () settles it. Losses summed over one reset spell \
           Train.grad_update ~accum_steps:1, which holds whether or not the reset came back."
-         base (Tn.debug_name tn) outside)
+         base
+         (Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn))
+         outside)
   else Utils.User_error base
 
 (* {2 The compile stages}
@@ -1699,7 +1701,8 @@ let check_lineage_runnable ctx routine =
      let missing_names =
        Set.to_list missing_inputs
        |> List.map ~f:(fun tn ->
-           Tn.debug_name tn ^ if Set.mem routine.outputs tn then " (read before written)" else "")
+           Stdlib.Format.asprintf "%a%s" Tn.Debug_name.pp (Tn.debug_name tn)
+             (if Set.mem routine.outputs tn then " (read before written)" else ""))
        |> String.concat ~sep:", "
      in
      raise
@@ -1721,8 +1724,8 @@ let check_lineage_runnable ctx routine =
   (if not (Set.is_empty stale_inputs) then
      let stale_names =
        String.concat ~sep:", "
-         (List.map (Set.to_list stale_inputs) ~f:Tn.debug_name
-          [@message_only "names the stale inputs in the User_error below"])
+         (List.map (Set.to_list stale_inputs) ~f:(fun tn ->
+              Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)))
      in
      raise
      @@ Utils.User_error
@@ -1910,7 +1913,7 @@ let record_accumulations ledger routine_id gb =
 (* A fresh temporary host buffer matching the node's (padded) device buffer. *)
 let host_buffer (tn : Tn.t) =
   Nd.create_array
-    ~debug:("Context host buffer for " ^ Tn.debug_name tn)
+    ~debug:(Stdlib.Format.asprintf "Context host buffer for %a" Tn.Debug_name.pp (Tn.debug_name tn))
     (Lazy.force tn.Tn.storage_prec) ~dims:(Lazy.force tn.Tn.dims)
     ~padding:(Lazy.force tn.Tn.padding)
 
@@ -2237,13 +2240,14 @@ let refuse_local ~fn ctx (tn : Tn.t) prov =
   in
   raise
   @@ Utils.User_error
-       (Printf.sprintf
-          "Context.%s: node %s is placed Local in this context's lineage (provenance %s): \
+       (Stdlib.Format.asprintf
+          "Context.%s: node %a is placed Local in this context's lineage (provenance %s): \
            routine-scoped scratch with no context buffer, so host access to it cannot observe (or \
            reach) what the routines compute. Request materialization -- e.g. \
            Train.set_materialized, Context.decide_materialized, or Tnode.set_observable -- before \
            the first routine using the node is compiled.%s Backend: %s"
-          fn (Tn.debug_name tn) (Tn.provenance_to_string prov) alternative (backend_name ctx))
+          fn Tn.Debug_name.pp (Tn.debug_name tn) (Tn.provenance_to_string prov) alternative
+          (backend_name ctx))
 
 (* {2 Observability (gh-ocannl-777)}
 
@@ -2301,10 +2305,10 @@ let combine_verdicts v1 v2 =
 
 let observability_internal_error tn what =
   failwith
-    (Printf.sprintf
-       "Context.observability: internal error: %s %s (a compile that stored the computation \
+    (Stdlib.Format.asprintf
+       "Context.observability: internal error: %a %s (a compile that stored the computation \
         reading it should have decided it)"
-       (Tn.debug_name tn) what)
+       Tn.Debug_name.pp (Tn.debug_name tn) what)
 
 let has_authoritative_host_init tn = Tn.known_host_constant tn && Ir.Host_inits.mem tn
 
@@ -2394,32 +2398,41 @@ let observability ctx (tn : Tn.t) : observability =
 
 let path_to_string path =
   String.concat ~sep:" -> "
-    (List.map path ~f:Tn.debug_name [@message_only "spells a dependency path for the messages"])
+    (List.map path ~f:(fun tn -> Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)))
 
 let observability_tag = function
   | Stored | Host_init | Recomputable -> None
   | Needs_context leaves ->
       Some
         ("<not-in-context: needs "
-        ^ String.concat ~sep:", " (List.map leaves ~f:Tn.debug_name)
+        ^ String.concat ~sep:", "
+            (List.map leaves ~f:(fun tn ->
+                 Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)))
         ^ ">")
   | Unobservable_local [ _ ] -> Some "<unobservable: Local>"
   | Unobservable_local path ->
-      Some ("<unobservable: reads Local " ^ Tn.debug_name (List.last_exn path) ^ ">")
+      Some
+        (Stdlib.Format.asprintf "<unobservable: reads Local %a>" Tn.Debug_name.pp
+           (Tn.debug_name (List.last_exn path)))
   | Unobservable_aliased path ->
-      Some ("<unobservable: buffer of " ^ Tn.debug_name (List.last_exn path) ^ " aliased>")
+      Some
+        (Stdlib.Format.asprintf "<unobservable: buffer of %a aliased>" Tn.Debug_name.pp
+           (Tn.debug_name (List.last_exn path)))
   | Unobservable_merge path ->
-      Some ("<unobservable: " ^ Tn.debug_name (List.last_exn path) ^ " reads a merge buffer>")
+      Some
+        (Stdlib.Format.asprintf "<unobservable: %a reads a merge buffer>" Tn.Debug_name.pp
+           (Tn.debug_name (List.last_exn path)))
   | Launch_bound (_, syms) ->
       Some
         ("<unobservable: depends on launch index "
         ^ String.concat ~sep:", " (List.map syms ~f:Idx.symbol_ident)
         ^ ">")
-  | Slice_view parent -> Some ("<slice-view: read " ^ Tn.debug_name parent ^ ">")
+  | Slice_view parent ->
+      Some (Stdlib.Format.asprintf "<slice-view: read %a>" Tn.Debug_name.pp (Tn.debug_name parent))
   | Not_computed -> Some "<not-computed>"
 
 let explain_observability ctx (tn : Tn.t) (obs : observability) : string option =
-  let name = (Tn.debug_name tn [@message_only "names the node in the explanation"]) in
+  let name = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn) in
   match obs with
   | Stored | Host_init | Recomputable -> None
   | Needs_context [ leaf ] when Tn.equal leaf tn ->
@@ -2434,7 +2447,9 @@ let explain_observability ctx (tn : Tn.t) (obs : observability) : string option 
            "node %s is virtual and would be recomputed, but its computation reads %s, materialized \
             in this lineage yet absent from this context: read it from a context holding %s"
            name
-           (String.concat ~sep:", " (List.map leaves ~f:Tn.debug_name))
+           (String.concat ~sep:", "
+              (List.map leaves ~f:(fun tn ->
+                   Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn))))
            (if List.length leaves = 1 then "that node" else "those nodes"))
   | Unobservable_local [ _ ] ->
       (* The root itself is Local: [to_host] reports it through [refuse_local], with its provenance
@@ -2448,15 +2463,17 @@ let explain_observability ctx (tn : Tn.t) (obs : observability) : string option 
         | None -> "undecided"
       in
       Some
-        (Printf.sprintf
-           "node %s is virtual, and recomputing it reads %s, which this lineage placed Local \
+        (Stdlib.Format.asprintf
+           "node %s is virtual, and recomputing it reads %a, which this lineage placed Local \
             (provenance %s): routine-scoped scratch, kept by no routine, so %s cannot be observed \
-            (dependency path %s). Materialize %s -- e.g. Train.set_materialized or \
+            (dependency path %s). Materialize %a -- e.g. Train.set_materialized or \
             Context.decide_materialized -- before the first routine using it is compiled, or \
             materialize %s itself."
-           name (Tn.debug_name local) prov name (path_to_string path) (Tn.debug_name local) name)
+           name Tn.Debug_name.pp (Tn.debug_name local) prov name (path_to_string path)
+           Tn.Debug_name.pp (Tn.debug_name local) name)
   | Unobservable_aliased path ->
       let victim = List.last_exn path in
+      let victim_name = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name victim) in
       Some
         (Printf.sprintf
            "%s: tensor node %s was buffer-aliased by the liveness memory planner (config \
@@ -2465,16 +2482,16 @@ let explain_observability ctx (tn : Tn.t) (obs : observability) : string option 
             Mark %s observable (Tnode.set_observable) before compiling that routine, or disable \
             buffer_aliasing."
            (if Tn.equal victim tn then "node " ^ name ^ " cannot be read"
-            else "node " ^ name ^ " is virtual, and recomputing it reads " ^ Tn.debug_name victim)
-           (Tn.debug_name victim) (path_to_string path) (Tn.debug_name victim))
+            else "node " ^ name ^ " is virtual, and recomputing it reads " ^ victim_name)
+           victim_name (path_to_string path) victim_name)
   | Unobservable_merge path ->
       Some
-        (Printf.sprintf
+        (Stdlib.Format.asprintf
            "node %s is virtual, and recomputing it replays a read of a merge buffer (in the stored \
-            computation of %s, dependency path %s): merge-buffer contents are transient to the \
+            computation of %a, dependency path %s): merge-buffer contents are transient to the \
             routine receiving the transfer, so %s cannot be observed by recomputation. Materialize \
             %s to observe it."
-           name
+           name Tn.Debug_name.pp
            (Tn.debug_name (List.last_exn path))
            (path_to_string path) name name)
   | Launch_bound (path, syms) ->
@@ -2489,8 +2506,8 @@ let explain_observability ctx (tn : Tn.t) (obs : observability) : string option 
            name name)
   | Slice_view parent ->
       Some
-        (Printf.sprintf "node %s is an @| slice view; read its parent %s instead" name
-           (Tn.debug_name parent))
+        (Stdlib.Format.asprintf "node %s is an @| slice view; read its parent %a instead" name
+           Tn.Debug_name.pp (Tn.debug_name parent))
   | Not_computed ->
       Some
         (Printf.sprintf
@@ -2742,8 +2759,7 @@ let identity_copy ~(lhs : Tn.t) ~(rhs : Tn.t) : Asgns.t =
       debug_info =
         {
           spec = "recompute-on-read";
-          derived_for =
-            Sexp.Atom (Tn.debug_name rhs [@message_only "the projection's debug provenance"]);
+          derived_for = Tn.Debug_name.sexp_of_t (Tn.debug_name rhs);
           trace = [];
         };
     }
@@ -2823,11 +2839,11 @@ let recompute_all_to_host ctx (reads : (Tn.t * Nd.t) list) : Nd.t list =
   in
   let describe =
     match reads with
-    | [ (tn, _, _) ] -> Tn.debug_name tn [@message_only "describes the recomputed read"]
+    | [ (tn, _, _) ] -> Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)
     | _ ->
         String.concat ~sep:", "
           (List.map reads ~f:(fun (tn, _, _) ->
-               (Tn.debug_name tn [@message_only "describes the recomputed reads"])))
+               Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)))
   in
   let name =
     match reads with
@@ -2854,9 +2870,9 @@ let recompute_all_to_host ctx (reads : (Tn.t * Nd.t) list) : Nd.t list =
         in
         if not copied then
           failwith
-            (Printf.sprintf
-               "Context.to_host: internal error: the recompute of %s left no buffer for it"
-               (Tn.debug_name tn));
+            (Stdlib.Format.asprintf
+               "Context.to_host: internal error: the recompute of %a left no buffer for it"
+               Tn.Debug_name.pp (Tn.debug_name tn));
         (* The fringe of a padded node holds its committed padding value, whatever the scratch
            buffer's fringe held: the interior is moved into a freshly allocated buffer, which
            [host_buffer] fills with that value. *)
@@ -2918,7 +2934,8 @@ let read_device_buffer_to_host ctx tn =
   if copied then nd
   else
     failwith
-      (Printf.sprintf "Context.to_host: internal error: no transfer for %s, which has a buffer"
+      (Stdlib.Format.asprintf
+         "Context.to_host: internal error: no transfer for %a, which has a buffer" Tn.Debug_name.pp
          (Tn.debug_name tn))
 
 (** Transfers [tn]'s value into a fresh host [Ndarray] and returns it: its device buffer, its
@@ -2949,7 +2966,8 @@ let to_host ctx (tn : Tn.t) : Nd.t =
       refuse_local ~fn:"to_host" ctx tn (Option.value_exn ~here:[%here] (local_placement ctx tn))
   | Needs_context _ | Not_computed ->
       refuse
-        (Printf.sprintf "node %s is not present in context: %s" (Tn.debug_name tn)
+        (Stdlib.Format.asprintf "node %a is not present in context: %s" Tn.Debug_name.pp
+           (Tn.debug_name tn)
            (Option.value_exn ~here:[%here] (explain_observability ctx tn obs)))
   | Unobservable_local _ | Unobservable_aliased _ | Unobservable_merge _ | Launch_bound _
   | Slice_view _ ->
@@ -2998,8 +3016,8 @@ let check_host_write_lasts ~fn ctx (tn : Tn.t) =
   | None, Some (id, name) ->
       raise
       @@ Utils.User_error
-           (Printf.sprintf
-              "Context.%s: node %s is fetch-defined in this lineage: routine %s (id=%d) carries \
+           (Stdlib.Format.asprintf
+              "Context.%s: node %a is fetch-defined in this lineage: routine %s (id=%d) carries \
                its forward code, a fetch, so this write would be silently lost: a run fetches the \
                node again, or reads a literal's own values, inlined or hoisted (gh-ocannl-1959). A \
                fetch-defined node -- a Tensor.term_init or literal with at most \
@@ -3007,23 +3025,25 @@ let check_host_write_lasts ~fn ctx (tn : Tn.t) =
                Build a node the host writes data-backed, with Operation.init ~mutable_:true or \
                Train.host_scalar, or make it a parameter. A seed for a routine that reads the node \
                before the forward runs goes in before the forward's routine is compiled."
-              fn (Tn.debug_name tn) name id)
+              fn Tn.Debug_name.pp (Tn.debug_name tn) name id)
   | _ -> (
       match literal_of tn with
       | None -> ()
       | Some lit ->
           raise
           @@ Utils.User_error
-               (Printf.sprintf
-                  "Context.%s: node %s is %s with constant host values (gh-ocannl-2021). A hoisted \
+               (Stdlib.Format.asprintf
+                  "Context.%s: node %a is %s with constant host values (gh-ocannl-2021). A hoisted \
                    schedule reads its registered values, and a routine inlines or fetches them, so \
                    a host write would be silently ignored, regardless of limit_constant_fill_size \
                    or whether a routine is compiled. Build mutable data with Operation.init \
                    ~mutable_:true or Train.host_scalar, use TDSL.wrap or TDSL.rebatch for ndarray \
                    data, or make it a parameter."
-                  fn (Tn.debug_name tn)
+                  fn Tn.Debug_name.pp (Tn.debug_name tn)
                   (if Tn.equal lit tn then "a literal"
-                   else "an @| slice view of " ^ Tn.debug_name lit ^ ", a literal")))
+                   else
+                     Stdlib.Format.asprintf "an @| slice view of %a, a literal" Tn.Debug_name.pp
+                       (Tn.debug_name lit))))
 
 (* gh-ocannl-2022: {!check_host_write_lasts}'s rule for a {!copy} into an ordinary buffer. A copy
    into a node [dst]'s lineage fetch-defines lasts only until the routine carrying the fetch next
@@ -3080,8 +3100,8 @@ let check_copy_lasts ~src ~dst (tn : Tn.t) =
       | Some reason ->
           raise
           @@ Utils.User_error
-               (Printf.sprintf
-                  "Context.copy: node %s is fetch-defined in the destination's lineage: routine %s \
+               (Stdlib.Format.asprintf
+                  "Context.copy: node %a is fetch-defined in the destination's lineage: routine %s \
                    (id=%d) carries its forward code, a fetch, so a copy of any other value would \
                    be silently undone by its next run (gh-ocannl-2022, gh-ocannl-1959), and %s. A \
                    copy into it is accepted when it brings the fetch's own value: from a context \
@@ -3091,7 +3111,7 @@ let check_copy_lasts ~src ~dst (tn : Tn.t) =
                    code, not data: build a node whose values move between contexts data-backed, \
                    with Operation.init ~mutable_:true or Train.host_scalar, or make it a \
                    parameter."
-                  (Tn.debug_name tn) name id reason))
+                  Tn.Debug_name.pp (Tn.debug_name tn) name id reason))
 
 (** Uploads the host buffer [nd] into [tn]'s device buffer, allocating it if needed, and returns a
     context in which [tn] is marked initialized (so a subsequent {!run} reading [tn] succeeds). *)
@@ -3108,9 +3128,9 @@ let upload ?persist ctx (tn : Tn.t) (nd : Nd.t) : t =
   | Some (parent, _) ->
       raise
       @@ Utils.User_error
-           (Printf.sprintf
-              "Context.from_host: node %s is an @| slice view; write its parent %s instead"
-              (Tn.debug_name tn) (Tn.debug_name parent))
+           (Stdlib.Format.asprintf
+              "Context.from_host: node %a is an @| slice view; write its parent %a instead"
+              Tn.Debug_name.pp (Tn.debug_name tn) Tn.Debug_name.pp (Tn.debug_name parent))
   | None -> ());
   (* gh-ocannl-599: refuse the write too, rather than only reporting on the read. Seeding a [Local]
      node is a no-op from the routine's point of view -- the routine reads its own local storage --
@@ -3178,8 +3198,8 @@ let copy ?(into_merge_buffer = BI.No) ~src ~dst tn =
     | BI.Copy ->
         raise
         @@ Utils.User_error
-             (Printf.sprintf "Context.copy: cannot fill the merge buffer with node %s: %s"
-                (Tn.debug_name tn) what)
+             (Stdlib.Format.asprintf "Context.copy: cannot fill the merge buffer with node %a: %s"
+                Tn.Debug_name.pp (Tn.debug_name tn) what)
   in
   (* A same-backend merge transfer reads the source node immediately. If that source context was
      obtained by compiling a writer but the writer has not run, device synchronization has no event
@@ -3205,10 +3225,10 @@ let copy ?(into_merge_buffer = BI.No) ~src ~dst tn =
           Option.value (Hashtbl.find src.ledger.routine_names writer_id) ~default:"<unknown>"
         in
         failwith
-          (Printf.sprintf
-             "Context.copy: cannot fill the merge buffer from node %s before source writer %s \
+          (Stdlib.Format.asprintf
+             "Context.copy: cannot fill the merge buffer from node %a before source writer %s \
               (id=%d) executes"
-             (Tn.debug_name tn) writer_name writer_id)
+             Tn.Debug_name.pp (Tn.debug_name tn) writer_name writer_id)
     | _ -> ()
   in
   (* The merge buffer is single-tenant. Compiling a consumer registers it against the current

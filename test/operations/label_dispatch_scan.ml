@@ -1,8 +1,9 @@
-(* gh-ocannl-1783: the compiler under arrayjit/lib/ reads a node's label or namespace, and a
-   backend's name, only to show them, to copy a label onto a node it mints, or at a site whose
-   marker says why the read decides nothing -- both are public spellings a user's tensor or a
-   backend can forge (gh-ocannl-1721, gh-ocannl-1722, gh-ocannl-1723). The reading, its closed list
-   of accepted forms and what it deliberately does not read are in
+(* gh-ocannl-1783, narrowed by gh-ocannl-2846: the compiler under arrayjit/lib/ reads a node's
+   namespace and a backend's name only to show them or at a site whose marker says why the read
+   decides nothing -- both are public spellings a user's tensor or a backend can forge
+   (gh-ocannl-1722, gh-ocannl-1723). A node's [label], [debug_name], and [code_name] are sealed by
+   abstract types ({!Ir.Tnode.Label.t}, {!Ir.Tnode.Debug_name.t}). The reading, its closed list of
+   accepted forms and what it deliberately does not read are in
    test/support/label_dispatch_scan.ml's header; the walker is Debug_name_scan's.
 
    Live: [label_dispatch_scan.exe <root> <generated>...] reads a dune sandbox holding the source
@@ -135,14 +136,14 @@ let () =
         List.exists accepted ~f:(fun (f, g) -> String.equal f file && String.equal g form)
       in
       let module D = Test_scan.Debug_name_scan in
-      p "the scan reads backends' [%log] payloads" (accepts "arrayjit/lib/backends.ml" D.logged);
+      p "the scan reads context's backend_name alias" (accepts "arrayjit/lib/context.ml" D.alias);
       p "the scan reads context's ~backend_name forwarding"
         (accepts "arrayjit/lib/context.ml" D.forwarded);
       p "the scan reads tnode's [@label_read] markers"
         (accepts "arrayjit/lib/tnode.ml" D.label_read);
-      p "the scan reads memory_budget's [@message_only] log lines"
-        (accepts "arrayjit/lib/memory_budget.ml" D.message_only);
-      p "the scan reads low_level's composed refusal messages"
-        (accepts "arrayjit/lib/low_level.ml" D.composed);
+      p "the scan reads backends' [@message_only] markers"
+        (accepts "arrayjit/lib/backends.ml" D.message_only);
+      p "the scan reads context's composed refusal messages"
+        (accepts "arrayjit/lib/context.ml" D.composed);
       Test_scan.Refusal_control_manifest.print "label_dispatch_scan.ml"
   | _ -> Stdlib.exit 2

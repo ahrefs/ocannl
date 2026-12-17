@@ -614,7 +614,7 @@ val crosscheck_enabled : bool lazy_t
 
 val crosscheck :
   site:string ->
-  context:string ->
+  context:(unit -> string) ->
   procedural_safe:(unit -> bool) ->
   query_safe:bool ->
   witness:string ->

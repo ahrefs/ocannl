@@ -87,3 +87,12 @@ retired Ir.Tnode.label_name projection is unbound: true
 Ir.Tnode.Label exports no equal: true
 Ir.Tnode.Label exports no to_string: true
 passing debug_name where Ir.Tnode.Label.t is expected is a type error: true
+rendering and serializing Ir.Tnode.Debug_name.t (debug_name, code_name, Tensor.debug_name) compiles: true
+matching Ir.Tnode.debug_name as a string is rejected as a type error: true
+comparing Ir.Tnode.debug_name with String.equal is rejected as a type error: true
+matching tn.code_name payload as a string is rejected as a type error: true
+comparing Tensor.debug_name with String.starts_with is rejected as a type error: true
+passing debug_name as a string component of Label.cons is a type error: true
+Ir.Tnode.Debug_name exports no equal: true
+Ir.Tnode.Debug_name exports no compare: true
+Ir.Tnode.Debug_name exports no to_string: true
