@@ -325,9 +325,15 @@ variant liar_backend "$cfg/ocannl_read_config" .ml \
 variant liar_log "$cfg/ocannl_read_config" .ml \
   's/print_endline \(env "OCANNL_AUTOTUNE_LOG"\)/print_endline "false"/' 'reader lies about autotune_log' || fixture_ok=0
 variant baddune "$ops/dune" '' 's/$/\n(unclosed/' 'unbalanced dune file' || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  git -C "$R" checkout -q --orphan orphan_branch &&
+  printf 'orphan history\n' >"$R/README" &&
+  commit orphan 'orphan history with identical tests' &&
+  git -C "$R" checkout -q base &&
+  git -C "$R" branch -q -D orphan_branch; } || fixture_ok=0
 git -C "$R" checkout -q base || fixture_ok=0
 
-for t in same reordered dropped_stage plan_changed unbatched_ctrl parent_swapped retried_changed stdout_diff status_diff added_test empty_tests silent_both structural_only menu_only model_default_only block_str sleeper broken noconfig liar_backend liar_log baddune; do
+for t in same reordered dropped_stage plan_changed unbatched_ctrl parent_swapped retried_changed stdout_diff status_diff added_test empty_tests silent_both structural_only menu_only model_default_only block_str sleeper broken noconfig liar_backend liar_log baddune orphan; do
   [ "$(git -C "$R" rev-parse "$t^{tree}" 2>/dev/null)" != "$(git -C "$R" rev-parse "base^{tree}" 2>/dev/null)" ] ||
     fixture_ok=0
 done
@@ -571,13 +577,13 @@ leg3() {
     "tuner-trace-parity: 1 of 3 test(s) differ between $(short base) and $(short added_test) (backend cc; 0 DIFFERS, 1 ADDED, 0 REMOVED; 3 expected-noise skipped)"
   untouched
 
-  run added_test base
+  run --allow-non-ancestor added_test base
   expect_rc "removed scripted test on head" 1
   has "reports tuner_gamma as REMOVED" "$err" 'tuner-trace-parity: REMOVED  tuner_gamma (exit 0 at base only)'
   untouched
 
   # Adding the first scripted tests or removing the last ones reports ADDED/REMOVED, not exit 2.
-  run empty_tests base
+  run --allow-non-ancestor empty_tests base
   expect_rc "adding first scripted tests (empty base vs non-empty head)" 1
   has "reports tuner_alpha ADDED from empty base" "$err" 'tuner-trace-parity: ADDED    tuner_alpha (exit 0 at head only)'
   has "reports tuner_beta ADDED from empty base" "$err" 'tuner-trace-parity: ADDED    tuner_beta (exit 0 at head only)'
@@ -631,19 +637,19 @@ leg5() {
   expect_rc "build failure on head" 2 'tuner-trace-parity: head: dune failed to build'
   untouched
 
-  run noconfig base
+  run --allow-non-ancestor noconfig base
   expect_rc "missing ocannl_config on base" 2 'dune failed to build'
   untouched
 
-  run liar_backend base
+  run --allow-non-ancestor liar_backend base
   expect_rc "misresolved backend" 2 "configuration resolves backend 'cuda' where 'cc' was pinned"
   untouched
 
-  run liar_log base
+  run --allow-non-ancestor liar_log base
   expect_rc "misresolved autotune_log" 2 "configuration resolves autotune_log 'false' where 'true' was pinned"
   untouched
 
-  run baddune base
+  run --allow-non-ancestor baddune base
   expect_rc "unbalanced dune file" 2 "cannot parse ${ops#"$R"/}/dune"
   untouched
 
@@ -964,5 +970,65 @@ leg7() {
   untouched
 }
 harness_leg_run '7: TERM forwards to process groups, escalates on SIGSTOP, reaps all parallel leaders, and masks the fork window (gh-ocannl-1141)' leg7
+
+leg8() {
+  fixture || return
+  # Diverged commits (reordered and same both branch from base): default refuses immediately.
+  run reordered same
+  expect_rc "non-ancestor BASE refuses by default" 2 'is not an ancestor of HEAD'
+  has_sub "non-ancestor refusal names merge-base" "$err" "their merge-base $(short base)"
+  has_sub "non-ancestor refusal suggests --merge-base" "$err" '--merge-base'
+  has_sub "non-ancestor refusal suggests --allow-non-ancestor" "$err" '--allow-non-ancestor'
+  untouched
+
+  # --merge-base resolves reordered+same to base and compares base vs same (identical, exit 0).
+  run --merge-base reordered same
+  expect_rc "--merge-base compares merge-base against HEAD" 0
+  no_diff "no diff when --merge-base resolves reordered+same to base"
+  has_sub "--merge-base announces resolved merge-base" "$err" \
+    "tuner-trace-parity: --merge-base: comparing with merge-base $(short base)"
+  has "verdict names resolved merge-base" "$err" \
+    "tuner-trace-parity: no difference between $(short base) and $(short same) over 2 test(s) (backend cc; 3 expected-noise skipped)"
+  untouched
+
+  # --allow-non-ancestor compares reordered vs same directly (differs, exit 1), proving --merge-base moved BASE.
+  run --allow-non-ancestor reordered same
+  expect_rc "--allow-non-ancestor compares diverged commits directly" 1
+  has_sub "--allow-non-ancestor catches trace diff between reordered and same" "$err" \
+    'tuner-trace-parity: DIFFERS  tuner_alpha'
+  untouched
+
+  # --merge-base works with --list too.
+  run --merge-base --list reordered same
+  expect_rc "--merge-base --list on diverged commits" 0
+  has "--merge-base --list lists tuner_alpha" "$out" 'tuner_alpha'
+  untouched
+
+  # Mutually exclusive flags refused.
+  run --merge-base --allow-non-ancestor base same
+  expect_rc "--merge-base and --allow-non-ancestor together refused" 2 \
+    '--merge-base and --allow-non-ancestor are mutually exclusive'
+  untouched
+
+  # Unrelated (orphan) history: default refuses naming no common ancestor, --merge-base refuses,
+  # --allow-non-ancestor succeeds.
+  run orphan base
+  expect_rc "orphan BASE refuses by default" 2 '(no common ancestor)'
+  run --merge-base orphan base
+  expect_rc "--merge-base with orphan history refuses" 2 'share no common ancestor'
+  run --allow-non-ancestor orphan base
+  expect_rc "--allow-non-ancestor compares orphan history directly" 0
+  no_diff "no diff between orphan and base tests"
+  untouched
+
+  # Negative control: disabling the ancestry guard lets diverged reordered vs same run instead of refusing.
+  local m
+  m=$(mutated noanc 'elif [ "$allow_non_ancestor" = 0 ]; then' 'elif false; then') ||
+    { harness_abandon "cannot write noanc mutant"; return; }
+  run_with "$m" reordered same
+  expect_rc "mutant without ancestry guard runs diverged comparison instead of refusing" 1
+  untouched
+}
+harness_leg_run '8: non-ancestor BASE refusal, --merge-base resolution, --allow-non-ancestor override, and orphan history' leg8
 
 finish

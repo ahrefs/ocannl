@@ -1,0 +1,19 @@
+chain: cold search completed and crowned a fissioned candidate: true
+chain: default reference measured and winner beats default: true
+chain: second call hits the cache and preserves fissioned crown and default_ms: true
+chain: searched values match expected: true
+chain: cached replay values match expected: true
+chain: stale default_fingerprint drops default_ms while keeping cache hit: true
+chain: stale-fingerprint replay values match expected: true
+matmul: whole-routine sketch and MMA candidates seeded outside fission counter: true
+matmul: second call replays cached crown: true
+matmul: searched routine matches serial twin on double run: true
+matmul: cached replay matches serial twin on double run: true
+fission sketch: per-segment sketch and MMA candidates seeded and timed: true
+fission sketch: tuned fissioned matmul matches serial twin on double run: true
+menu: the pre-filtered seeding keys two segments: true
+menu: each segment offers three or more singles: true
+multi-site: both sites seed multiple per-segment sketches: true
+multi-site: unmasked singles combo count equals a + b: true
+multi-site: best-timed singles recombined into a timed composite: true
+multi-site: tuned two-matmul chain matches serial twin on double run: true

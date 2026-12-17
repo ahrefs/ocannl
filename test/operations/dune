@@ -1713,6 +1713,28 @@
      (run %{dep:autotune_fission_sketch.exe}))
     (diff autotune_fission_sketch.expected autotune_fission_sketch.actual)))))
 
+; Fast scripted cc twin of autotune_fission_sketch: links scripted_search with un-silenced streams
+; so tools/tuner-trace-parity.sh covers fission-sketch candidate generation and ranking.
+
+(test
+ (name autotune_fission_sketch_scripted)
+ ; ocannl-backend: cc -- Context.cpu (); fast scripted cc twin of autotune_fission_sketch
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules autotune_fission_sketch_scripted)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  fissioned_chain
+  scripted_search
+  arrayjit.autotune
+  arrayjit.context)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 ; gh-ocannl-1702: an autotune report carries each candidate's Grid census, and a test forcing
 ; cc_grid_private_bytes_cap below a Grid seed's footprint sees the serial record in the report.
 
