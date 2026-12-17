@@ -403,10 +403,7 @@ let () =
 
 (* The children's environment: the ambient one without any pin, plus [pin] where given. *)
 let child ?pin mode =
-  let ambient =
-    Array.filter (Unix.environment ()) ~f:(fun kv ->
-        not (String.is_prefix kv ~prefix:(pin_env ^ "=")))
-  in
+  let ambient = Fresh_process.strip_env_vars ~names:[ pin_env ] (Unix.environment ()) in
   let env =
     match pin with Some dir -> Array.append [| pin_env ^ "=" ^ dir |] ambient | None -> ambient
   in

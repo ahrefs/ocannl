@@ -13,16 +13,23 @@ let rec wait pid =
   | _, status -> status
   | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait pid
 
+let strip_env_vars ~names env =
+  List.iter names ~f:(fun name ->
+      if String.is_empty name || String.contains name '=' then
+        invalid_arg (Printf.sprintf "Fresh_process.strip_env_vars: invalid variable name %S" name));
+  let names = Set.of_list (module String.Caseless) names in
+  Array.filter env ~f:(fun binding ->
+      match String.lsplit2 binding ~on:'=' with
+      | Some (name, _) -> not (Set.mem names name)
+      | None -> true)
+
 (* Dune sets these in every action's environment: [INSIDE_DUNE] changes how a Dune reading it finds
    its root, configuration and output paths, and a Dune exiting with [DUNE_ACTION_TRACE_DIR] set
    copies its own trace into that directory, which the parent collects as the action's trace. *)
 let dune_action_variables = [ "INSIDE_DUNE"; "DUNE_ACTION_TRACE_DIR" ]
 
 let nested_dune_environment ?(env = Unix.environment ()) () =
-  Array.filter env ~f:(fun binding ->
-      not
-        (List.exists dune_action_variables ~f:(fun var ->
-             String.is_prefix binding ~prefix:(var ^ "="))))
+  strip_env_vars ~names:dune_action_variables env
 
 let strip_ocannl_env env =
   Array.filter env ~f:(fun binding ->
