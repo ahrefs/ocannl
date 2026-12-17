@@ -7742,9 +7742,9 @@ let nest_hazards ~plc (n : nest_info) (syms : Indexing.symbol list) : unit =
                they used to bail first), so the crosscheck compares only static nodes. *)
             if not has_dynamic then
               Affine.crosscheck ~site:"schedule per-nest hazard"
-                ~context:
-                  (Stdlib.Format.asprintf "%a" Tn.Debug_name.pp
-                     (Tn.debug_name (List.hd_exn accs).a_tn))
+                ~context:(fun () ->
+                  Stdlib.Format.asprintf "%a" Tn.Debug_name.pp
+                    (Tn.debug_name (List.hd_exn accs).a_tn))
                 ~procedural_safe:(fun () -> agreement_ok accs)
                 ~query_safe ~witness:!witness;
             if not query_safe then raise Bail)
@@ -7911,7 +7911,7 @@ let analyze_parallel_chains ?(max_chain = 2) ?(select_chain = Fn.id) ?(lanes = f
       in
       let query_safe = match verdict with Affine.Cross_thread _ -> false | _ -> true in
       Affine.crosscheck ~site:"schedule cross-nest alignment"
-        ~context:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name a.a_tn))
+        ~context:(fun () -> Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name a.a_tn))
         ~procedural_safe:(fun () -> pair_aligned_procedural ~l gi gj a b)
         ~query_safe
         ~witness:(match verdict with Affine.Cross_thread w -> w | _ -> "");
@@ -8090,7 +8090,7 @@ let crosscheck_scratch_containment (opt : Low_level.optimized) (chains : chain_l
                     false)
           in
           Affine.crosscheck ~site:"schedule per-thread scratch containment"
-            ~context:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn))
+            ~context:(fun () -> Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn))
             ~procedural_safe:(fun () -> true)
             ~query_safe ~witness:!witness))
 

@@ -5918,9 +5918,9 @@ module C_syntax (Raw : C_syntax_config) = struct
                                false))
                  in
                  Affine.crosscheck ~site:"cc pool-parallel shared rule"
-                   ~context:
-                     (Stdlib.Format.asprintf "%a under Grid loop %s" Tn.Debug_name.pp
-                        (Tn.debug_name info.gl_tn) loop_ident)
+                   ~context:(fun () ->
+                     Stdlib.Format.asprintf "%a under Grid loop %s" Tn.Debug_name.pp
+                       (Tn.debug_name info.gl_tn) loop_ident)
                    ~procedural_safe:procedural_shared_ok ~query_safe:q ~witness:!witness;
                  q)
             in
