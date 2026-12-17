@@ -62,7 +62,9 @@
 # it contributes no flags while preserving other calibration cells' fits (the ranking arm is named
 # as above).
 # CAPACITY_ONLY=1 (gh-ocannl-1687) runs the bandwidth and calibrate cells alone and stops: the
-# DRAM rate and the cache capacity, and nothing else. It is the only mode BACKEND cc takes: cc's
+# DRAM rate and the cache capacity, and nothing else. It refuses ranking-only override knobs
+# (FILL_CHAINS, SHARED_LOAD_RATE, FILL_LANE_WIDTH, STAGED_COPY_RATE, STAGED_IDLE_RATE, BARRIER_RATE)
+# before building and prints only flags fitted by calibration cells. It is the only mode BACKEND cc takes: cc's
 # advisory model_cache_capacity is that cell's fit, on the plain default pipeline, whose Grid
 # iterations the score reads as resident blocks (ahrefs/ocannl#1610). On cc the calibrate cell
 # splits on its sweep's own rate contrast, over finer extents, not against the STREAM rate: the
@@ -274,9 +276,17 @@ if [[ -n "${EXPLAIN_ONLY:-}" ]]; then
   done
   if [[ $missing -gt 0 ]]; then exit 2; fi
 fi
-if [[ ${CAPACITY_ONLY:-0} == 1 && ( ${RANK_ONLY:-0} == 1 || -n "$rows_dir" ) ]]; then
-  echo "$0: CAPACITY_ONLY runs the calibration cells alone; it takes neither RANK_ONLY nor EXPLAIN_ONLY" >&2
-  exit 2
+if [[ ${CAPACITY_ONLY:-0} == 1 ]]; then
+  if [[ ${RANK_ONLY:-0} == 1 || -n "$rows_dir" ]]; then
+    echo "$0: CAPACITY_ONLY runs the calibration cells alone; it takes neither RANK_ONLY nor EXPLAIN_ONLY" >&2
+    exit 2
+  fi
+  for knob in FILL_CHAINS SHARED_LOAD_RATE FILL_LANE_WIDTH STAGED_COPY_RATE STAGED_IDLE_RATE BARRIER_RATE; do
+    if [[ -n "${!knob:-}" ]]; then
+      echo "$0: CAPACITY_ONLY runs only bandwidth and calibrate, so $knob conflicts with this mode" >&2
+      exit 2
+    fi
+  done
 fi
 case "$backend" in
 cuda | hip) ;;
@@ -445,8 +455,10 @@ tiers=()
 # inherit `fitted`, and caller-stated `ilp_flag` overrides do not count (gh-ocannl-2812,
 # gh-ocannl-2869).
 fitted_arm=shipped
+fitted_flags=()
 add_fitted_flag() {
   model+=("$1")
+  fitted_flags+=("$1")
   fitted_arm=fitted
 }
 # The issue cell's fitted constants: the rate always, the launch fill's two when its fit held.
@@ -511,7 +523,7 @@ else
   cache_bw=$(fitted model_cache_bandwidth "$out/calibrate.out")
   if [[ -n "$cache_bw" ]]; then add_fitted_flag "--ocannl_model_cache_bandwidth=$cache_bw"; fi
   if [[ ${CAPACITY_ONLY:-0} == 1 ]]; then
-    echo "gh1253_cells: CAPACITY_ONLY: fitted ${model[*]:-nothing}; $failed cell(s) failed"
+    echo "gh1253_cells: CAPACITY_ONLY: fitted ${fitted_flags[*]:-nothing}; $failed cell(s) failed"
     if [[ $failed -gt 0 ]]; then exit 1; fi
     exit 0
   fi

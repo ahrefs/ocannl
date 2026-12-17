@@ -950,6 +950,7 @@ leg_122() {
   # The real affected entry point takes the lock, then execs this stand-in.
   cat >"$life_root/tools/affected-tests.sh" <<'EOF'
 #!/usr/bin/env bash
+[ "${OCANNL_TOOL_AFFECTED_NEEDS_DUNE:-0}" = 1 ] && exit 0
 exec perl -e '
   alarm 60;
   open my $f, ">", "$ARGV[0].query-ready" or die $!;
@@ -990,6 +991,7 @@ leg_123() {
   cp "$life_bin/dune" "$TMP/123-dune-before"
   cat >"$life_root/tools/affected-tests.sh" <<'EOF'
 #!/usr/bin/env bash
+[ "${OCANNL_TOOL_AFFECTED_NEEDS_DUNE:-0}" = 1 ] && exit 0
 exec dune query-retain
 EOF
   cat >"$life_bin/dune" <<'EOF'
@@ -1275,6 +1277,7 @@ leg_124() {
   cp "$TMP/124-subject" "$life_root/tools/test-run.sh"
   cat >"$life_root/tools/affected-tests.sh" <<'EOF'
 #!/usr/bin/env bash
+[ "${OCANNL_TOOL_AFFECTED_NEEDS_DUNE:-0}" = 1 ] && exit 0
 exec dune query-probe
 EOF
   cat >"$life_bin/dune" <<'EOF'

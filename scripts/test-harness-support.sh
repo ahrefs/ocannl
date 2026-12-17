@@ -186,6 +186,16 @@ case $MODE in
         printf "%s\n" "$2" >"$FLEET_LEG_RECEIPT_LINK"
       fi
     ' _ "$RECORD.fleet-env" "$TMP" ;;
+  scrub-ocannl)
+    harness_scrub_ocannl_env
+    printf 'self=%s|%s|%s|%s|%s\n' \
+      "${OCANNL_BACKEND-unset}" "${ocannl_default_prec-unset}" \
+      "${OCANNL_TOOL_TEST_FORCE_TILE_MMA_DECLINE-unset}" \
+      "${OCANNL_TOOL_HARNESS_NAME-unset}" "${UNRELATED_KEEP-unset}" >"$RECORD.scrub-env"
+    sh -c 'printf "child=%s|%s|%s|%s|%s\n" \
+      "${OCANNL_BACKEND-unset}" "${ocannl_default_prec-unset}" \
+      "${OCANNL_TOOL_TEST_FORCE_TILE_MMA_DECLINE-unset}" \
+      "${OCANNL_TOOL_HARNESS_NAME-unset}" "${UNRELATED_KEEP-unset}" >>"$1"' _ "$RECORD.scrub-env" ;;
 esac
 finish
 PROBE
@@ -866,6 +876,46 @@ for variant in cleared leaked; do
           "exit $rc; seen=$(printf '%s' "$seen" | tr '\n' ' '); link=$(ls -ld "$decoy_link" 2>/dev/null || echo absent); target=${leaked_target:-none}; $(cat "$TMP/out")"
       fi
       rm -f "$decoy_link" ;;
+  esac
+done
+# harness_scrub_ocannl_env clears ambient OCANNL_* (case-insensitively,
+# including non-harness OCANNL_TOOL_*) while preserving OCANNL_TOOL_HARNESS_*
+# and unrelated variables (lukstafi/ocannl-staging#2816).
+for variant in scrubbed leaked; do
+  support=$SRC
+  if [ "$variant" = leaked ]; then
+    support=$(mutant no-ocannl-scrub '
+      /^harness_scrub_ocannl_env\(\) \{/ { in_fn = 1; print "harness_scrub_ocannl_env() { :; }"; next }
+      in_fn && /^\}$/ { in_fn = 0; next }
+      !in_fn { print }') ||
+      { report 1 'the ocannl-scrub control builds' 'awk or bash -n refused the mutant'; continue; }
+    cmp -s "$support" "$SRC" && { report 1 'the ocannl-scrub control builds' 'the mutant did not disable harness_scrub_ocannl_env'; continue; }
+  fi
+  rm -f "$RECORD.scrub-env"
+  rc=0
+  (
+    export OCANNL_BACKEND=cuda ocannl_default_prec=double \
+      OCANNL_TOOL_TEST_FORCE_TILE_MMA_DECLINE=1 OCANNL_TOOL_HARNESS_NAME=probe UNRELATED_KEEP=stay
+    SUPPORT=$support MODE=scrub-ocannl "$BASH" "$TMP/probe.sh"
+  ) >"$TMP/out" 2>&1 || rc=$?
+  seen=$(cat "$RECORD.scrub-env" 2>/dev/null)
+  case $variant in
+    scrubbed)
+      want_scrubbed=$'self=unset|unset|unset|probe|stay\nchild=unset|unset|unset|probe|stay'
+      if [ "$rc" = 0 ] && [ "$seen" = "$want_scrubbed" ]; then
+        report 0 'harness_scrub_ocannl_env clears ambient OCANNL_* (case-insensitively) and preserves OCANNL_TOOL_HARNESS_* and unrelated vars'
+      else
+        report 1 'harness_scrub_ocannl_env clears ambient OCANNL_* (case-insensitively) and preserves OCANNL_TOOL_HARNESS_* and unrelated vars' \
+          "exit $rc; seen=$(printf '%s' "$seen" | tr '\n' ' '); $(cat "$TMP/out")"
+      fi ;;
+    leaked)
+      want_leaked=$'self=cuda|double|1|probe|stay\nchild=cuda|double|1|probe|stay'
+      if [ "$rc" = 0 ] && [ "$seen" = "$want_leaked" ]; then
+        report 0 'control: disabling harness_scrub_ocannl_env leaks ambient OCANNL_* into self and child'
+      else
+        report 1 'control: disabling harness_scrub_ocannl_env leaks ambient OCANNL_* into self and child' \
+          "exit $rc; seen=$(printf '%s' "$seen" | tr '\n' ' '); $(cat "$TMP/out")"
+      fi ;;
   esac
 done
 printf '\033[1mFile "dune"\033[0m\n\033[31mError\033[0m: missing\n' >"$TMP/ansi"
