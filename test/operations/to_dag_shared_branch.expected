@@ -1,2 +1,6 @@
 before to_printbox: host-backed leaf shape is still open: true
 after to_printbox: shared-branch read forced host-backed leaf dims and closed inference: true
+shared leaf under an elided branch is shown once under the surviving branch: true
+shared leaf is not elided under the surviving branch: true
+embedded branch is elided once at its non-embedded occurrence: true
+shared leaf across an elided branch and two surviving branches is shown once and elided once: true
