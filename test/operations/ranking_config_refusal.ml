@@ -17,11 +17,6 @@ let mma_keys =
    backend-free contract. *)
 let invalid_backend_flag = "--ocannl_backend=ranking_config_refusal_no_such_backend"
 
-let clean_child_env ~strip_keys =
-  let prefixes = List.map strip_keys ~f:(fun key -> Utils.env_var_name key ^ "=") in
-  Array.filter (Unix.environment ()) ~f:(fun binding ->
-      not (List.exists prefixes ~f:(fun prefix -> String.Caseless.is_prefix binding ~prefix)))
-
 let () =
   if Array.length Stdlib.Sys.argv >= 2 && String.equal Stdlib.Sys.argv.(1) probe_direct_flag then
     match Autotune.ranking_config_refusal () with
@@ -43,7 +38,7 @@ let () =
   and capacity_exe = Stdlib.Sys.argv.(2)
   and bandwidth_exe = Stdlib.Sys.argv.(3) in
   let keys = Autotune.ranking_override_keys () in
-  let env = clean_child_env ~strip_keys:(keys @ mma_keys) in
+  let env = Fresh_process.strip_ocannl_env (Unix.environment ()) in
   Stdio.eprintf "Registered ranking overrides (not part of the golden): %d (%s)\n%!"
     (List.length keys) (String.concat ~sep:", " keys);
 

@@ -39,6 +39,15 @@
  (modules fresh_process)
  (libraries base stdio unix))
 
+; Shared ocamlc snippet-compilation and diagnostic-matching helpers for interface compile controls
+; (gh-ocannl-1506, gh-ocannl-2853, gh-ocannl-2876). Links no backend and no compiler-libs.
+
+(library
+ (name compile_control)
+ (package neural_nets_lib)
+ (modules compile_control)
+ (libraries base stdio unix fresh_process arrayjit.verdict))
+
 ; A test's own stderr, captured exception-safely, and the tuner's `autotune-progress:` lines read off
 ; it (gh-ocannl-1296). The same dependency floor as [fresh_process]: reading stderr is no reason to
 ; link a backend.

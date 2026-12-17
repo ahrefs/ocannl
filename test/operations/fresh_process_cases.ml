@@ -41,6 +41,32 @@ let test () =
         (Poly.equal
            (run ~env:[| "FRESH_PROCESS_PROBE=planted" |] [ "--env" ])
            (Unix.WEXITED 0, "probe=planted inherited=", ""));
+      p
+        "strip_ocannl_env removes OCANNL_* bindings regardless of case while keeping unrelated \
+         entries"
+        (let filtered =
+           Fresh_process.strip_ocannl_env
+             [|
+               "OCANNL_AUTOTUNE_TIMING=isolated";
+               "ocannl_autotune_timing=queued";
+               "Ocannl_Cc_Parallel_Grid=none";
+               "OCANNL_=empty-key";
+               "OCANNL=no-underscore";
+               "UNRELATED_OCANNL_VAR=keep";
+               "VALUE_ONLY=OCANNL_BACKEND=cc";
+               "PATH=/usr/bin";
+               "OCANNL_LOG_LEVEL";
+             |]
+           |> Array.to_list
+         in
+         List.equal String.equal filtered
+           [
+             "OCANNL=no-underscore";
+             "UNRELATED_OCANNL_VAR=keep";
+             "VALUE_ONLY=OCANNL_BACKEND=cc";
+             "PATH=/usr/bin";
+             "OCANNL_LOG_LEVEL";
+           ]);
       let discarded, leaked =
         Stderr_capture.capture ~temp_dir:root ~echo:false (fun () ->
             run ~stderr:`Discard [ "--split" ])
