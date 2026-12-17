@@ -661,7 +661,10 @@ let library_reach_cases =
       ],
       [ "Caller"; "g" ],
       [],
-      [ ("Unknown_wrapper", "Unknown_wrapper.Target.f") ] );
+      [
+        Scan.Unknown_wrapper
+          { wrapper = "Unknown_wrapper"; path = [ "Unknown_wrapper"; "Target"; "f" ] };
+      ] );
     ( "path through a known wrapper without top-level include whose next module is unknown is \
        reported",
       [
@@ -671,7 +674,24 @@ let library_reach_cases =
       ],
       [ "Caller"; "g" ],
       [],
-      [ ("Context", "Context.Short.f") ] );
+      [
+        Scan.Unresolved_submodule
+          { wrapper = "Context"; submodule = "Short"; path = [ "Context"; "Short"; "f" ] };
+      ] );
+    ( "path through nested known wrappers whose next module is unknown reports the inner wrapper \
+       and full path",
+      [
+        ("context.ml", "module Ir = Ir\n");
+        ("ir.ml", "module Short = Target\n");
+        ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"nested_key\" ~default:\"\"\n");
+        ("caller.ml", "let g () = Context.Ir.Short.f ()\n");
+      ],
+      [ "Caller"; "g" ],
+      [],
+      [
+        Scan.Unresolved_submodule
+          { wrapper = "Ir"; submodule = "Short"; path = [ "Context"; "Ir"; "Short"; "f" ] };
+      ] );
     ( "path through a known wrapper with a top-level include is not falsely reported",
       [ ("utils.ml", "include Datatypes\n"); ("caller.ml", "let g () = Utils.Tree_map.add ()\n") ],
       [ "Caller"; "g" ],
@@ -707,6 +727,154 @@ let library_reach_cases =
       [],
       [] );
   ]
+
+(* Local [settings] variables vs escaping [Utils.settings] reads: bare [settings] bound lexically
+   with no intervening [open]/[include] is accepted; any intervening [open]/[include], aliasing of
+   [Utils.settings], or qualified [M.settings] other than [Utils.settings.field] is refused. *)
+let unqualified_settings_cases =
+  [
+    ("local parameter named settings", {ocaml|let f settings = settings.field|ocaml}, 0);
+    ( "local let binding named settings",
+      {ocaml|let f () = let settings = { field = 1 } in settings.field|ocaml},
+      0 );
+    ( "top-level value named settings",
+      {ocaml|let settings = { field = 1 }
+let f () = settings.field|ocaml},
+      0 );
+    ( "local parameter shadows outer open Utils",
+      {ocaml|open Utils
+let f settings = settings.field|ocaml},
+      0 );
+    ( "match pattern binding named settings",
+      {ocaml|type wrap = { settings : record }
+let f x = match x with { settings } -> settings.field|ocaml},
+      0 );
+    ("qualified Utils.settings field read", {ocaml|let f () = Utils.settings.large_models|ocaml}, 0);
+    ( "record field named settings",
+      {ocaml|type wrap = { settings : record }
+let f r = r.settings|ocaml},
+      0 );
+    ( "bare settings under open Utils is refused",
+      {ocaml|open Utils
+let f () = settings.large_models|ocaml},
+      1 );
+    ( "bare settings under let open Utils is refused",
+      {ocaml|let f () = let open Utils in settings.large_models|ocaml},
+      1 );
+    ( "local settings shadowed by let open Utils is refused",
+      {ocaml|let f settings = let open Utils in settings.large_models|ocaml},
+      1 );
+    ( "local settings shadowed by Utils.(...) is refused",
+      {ocaml|let f settings = Utils.(settings.large_models)|ocaml},
+      1 );
+    ( "local settings shadowed by any open fails closed",
+      {ocaml|let f settings = let open Other in settings.field|ocaml},
+      1 );
+    ( "binding local settings to Utils.settings flags the RHS",
+      {ocaml|let f () = let settings = Utils.settings in settings.large_models|ocaml},
+      1 );
+    ( "non-recursive let settings = settings under open Utils flags the RHS",
+      {ocaml|let f () = let open Utils in let settings = settings in settings.large_models|ocaml},
+      1 );
+    ( "optional default settings under open Utils flags the default",
+      {ocaml|open Utils
+let f ?(settings = settings) () = settings.large_models|ocaml},
+      1 );
+    ( "qualified alias U.settings is refused",
+      {ocaml|module U = Utils
+let f () = U.settings.large_models|ocaml},
+      1 );
+    ("handing on Utils.settings is refused", {ocaml|let f () = ignore Utils.settings|ocaml}, 1);
+    ( "handing on bare settings under open Utils is refused",
+      {ocaml|open Utils
+let f () = ignore settings|ocaml},
+      1 );
+    ( "functor body reading open Utils settings before later local settings is refused",
+      {ocaml|open Utils
+module Make (_ : S) = struct
+  let x = settings.large_models
+end
+let settings = { field = 1 }
+module Arg = struct end
+include Make (Arg)|ocaml},
+      1 );
+    ( "object val initializer reading open Utils settings is refused",
+      {ocaml|open Utils
+class c = object
+  val settings = settings.large_models
+  method enabled = settings
+end|ocaml},
+      1 );
+    ( "object method reading its own val settings is allowed",
+      {ocaml|open Utils
+class c = object
+  val settings = { field = 1 }
+  method width = settings.field
+end|ocaml},
+      0 );
+  ]
+
+(* End-to-end diagnostic checks for B4: - test_config_consistency names the holding lazy binding
+   when a process-lifetime read is missing; - both test_config_consistency and digest_completeness
+   report an unresolved submodule under a known wrapper without advising the user to add that
+   wrapper to library_wrappers. *)
+let diagnostic_tree ~consistency_src ~digest_src =
+  let filler_keys =
+    List.init 20 ~f:(fun i -> Printf.sprintf "`filler_%02d`" i) |> String.concat ~sep:", "
+  in
+  [
+    ("test_config_consistency.ml", consistency_src);
+    ("digest_completeness.ml", digest_src);
+    ("reference", "#backend=\n");
+    ( "docs/agent-notes/build-and-test.md",
+      Printf.sprintf "### Process-lifetime settings\n\n- `other.ml`: %s.\n" filler_keys );
+    ("arrayjit/lib/context.ml", "module Short = Target\n");
+    ( "arrayjit/lib/target.ml",
+      "let f () = Utils.get_global_arg ~arg_name:\"backend\" ~default:\"\"\n" );
+    ( "arrayjit/lib/demo.ml",
+      "let hardware_limits = lazy (ignore (Context.Short.f ()); Utils.get_global_arg \
+       ~arg_name:\"backend\" ~default:\"\")\n" );
+    ("arrayjit/lib/autotune.ml", "let tune () = Context.Short.f ()\n");
+  ]
+
+let scanner_diagnostic_controls ~digest_exe ~consistency_exe =
+  let module Manifest = Test_scan.Refusal_control_manifest in
+  let consistency_src = Stdio.In_channel.read_all "test_config_consistency.ml" in
+  let digest_src = Stdio.In_channel.read_all "digest_completeness.ml" in
+  Manifest.with_tree (diagnostic_tree ~consistency_src ~digest_src) (fun root ->
+      let _, _, consistency_err =
+        Fresh_process.run ~cwd:root ~exe:consistency_exe
+          [
+            "reference";
+            "docs/agent-notes/build-and-test.md";
+            "arrayjit/lib/context.ml";
+            "arrayjit/lib/target.ml";
+            "arrayjit/lib/demo.ml";
+          ]
+      in
+      let _, _, digest_err =
+        Fresh_process.run ~cwd:root ~exe:digest_exe
+          [ "arrayjit/lib/context.ml"; "arrayjit/lib/target.ml"; "arrayjit/lib/autotune.ml" ]
+      in
+      Verdict.p "test_config_consistency names the holding lazy in missing process-lifetime reads"
+        (String.is_substring consistency_err
+           ~substring:
+             "process-lifetime read missing from docs/agent-notes/build-and-test.md: demo.ml: \
+              backend (held by demo.ml:hardware_limits)");
+      Verdict.p
+        "test_config_consistency reports an unresolved submodule under a known wrapper without \
+         suggesting adding it to library_wrappers"
+        (String.is_substring consistency_err
+           ~substring:
+             "unresolved submodule Short under known library wrapper Context in Context.Short.f"
+        && not (String.is_substring consistency_err ~substring:"unknown library wrapper Context"));
+      Verdict.p
+        "digest_completeness reports an unresolved submodule under a known wrapper without \
+         suggesting adding it to library_wrappers"
+        (String.is_substring digest_err
+           ~substring:
+             "unresolved submodule Short under known library wrapper Context in Context.Short.f"
+        && not (String.is_substring digest_err ~substring:"unknown library wrapper Context")))
 
 (* gh-ocannl-1207: the two scanners' own refusals, executed rather than vouched for by the lexer
    cases above, which pass on input the scanners ACCEPT. Each scanner runs as a child process over
@@ -876,28 +1044,49 @@ let () =
               Scan.library_reach ~library_modules ()
             in
             let keys = List.sort ~compare:String.compare (external_keys entry) in
-            let unknown =
-              List.map (unknown_wrappers ()) ~f:(fun { Scan.wrapper; path } ->
-                  (wrapper, String.concat ~sep:"." path))
-            in
-            (keys, unknown))
+            (keys, unknown_wrappers ()))
       in
       let expected_keys = List.sort ~compare:String.compare expected_keys in
-      let eq_pair (w1, p1) (w2, p2) = String.equal w1 w2 && String.equal p1 p2 in
-      let show_pairs ps = String.concat ~sep:"; " (List.map ps ~f:(fun (w, p) -> w ^ ":" ^ p)) in
+      let show_item = function
+        | Scan.Unknown_wrapper { wrapper; path } ->
+            "unknown:" ^ wrapper ^ ":" ^ String.concat ~sep:"." path
+        | Scan.Unresolved_submodule { wrapper; submodule; path } ->
+            "unresolved:" ^ wrapper ^ "." ^ submodule ^ ":" ^ String.concat ~sep:"." path
+      in
+      let show_items items = String.concat ~sep:"; " (List.map items ~f:show_item) in
       if
         List.equal String.equal found_keys expected_keys
-        && List.equal eq_pair found_unknown expected_unknown
+        && List.equal Poly.equal found_unknown expected_unknown
       then printf "ok: library_reach -- %s\n" name
       else
         fail "library_reach -- %s: expected keys [%s] unknown [%s], found keys [%s] unknown [%s]"
           name
           (String.concat ~sep:"; " expected_keys)
-          (show_pairs expected_unknown)
+          (show_items expected_unknown)
           (String.concat ~sep:"; " found_keys)
-          (show_pairs found_unknown));
+          (show_items found_unknown));
+  Verdict.p "format_unknown_wrapper suggests library_wrappers only for unknown wrappers"
+    (let unknown_msg =
+       Scan.format_unknown_wrapper
+         (Scan.Unknown_wrapper
+            { wrapper = "Unknown_wrapper"; path = [ "Unknown_wrapper"; "Target"; "f" ] })
+     in
+     let unresolved_msg =
+       Scan.format_unknown_wrapper
+         (Scan.Unresolved_submodule
+            { wrapper = "Context"; submodule = "Short"; path = [ "Context"; "Short"; "f" ] })
+     in
+     String.is_substring unknown_msg ~substring:"Config_key_scan.library_wrappers"
+     && (not (String.is_substring unresolved_msg ~substring:"Config_key_scan.library_wrappers"))
+     && String.is_substring unresolved_msg ~substring:"unresolved submodule Short");
+  List.iter unqualified_settings_cases ~f:(fun (name, source, expected) ->
+      let found = List.length (Scan.unqualified_settings_reads source) in
+      if found = expected then printf "ok: unqualified_settings_reads -- %s\n" name
+      else fail "unqualified_settings_reads -- %s: expected %d, found %d" name expected found);
   (match Stdlib.Sys.argv with
-  | [| _; digest_exe; consistency_exe |] -> scanner_refusal_controls ~digest_exe ~consistency_exe
+  | [| _; digest_exe; consistency_exe |] ->
+      scanner_diagnostic_controls ~digest_exe ~consistency_exe;
+      scanner_refusal_controls ~digest_exe ~consistency_exe
   | _ ->
       Verdict.fail
         "usage: config_scan_lexing <digest_completeness.exe> <test_config_consistency.exe>");

@@ -222,11 +222,8 @@ let () =
   eprintf "Autotune.tune reach (%d keys, not part of the golden): %s\n" (Set.length tune_reach)
     (listing tune_reach);
   let unknown_wrapper_paths = unknown_wrappers () in
-  List.iter unknown_wrapper_paths ~f:(fun { Config_key_scan.wrapper; path } ->
-      eprintf
-        "unknown library wrapper %s in %s (add to Config_key_scan.library_wrappers if this is a \
-         library wrapper)\n"
-        wrapper (String.concat ~sep:"." path));
+  List.iter unknown_wrapper_paths ~f:(fun item ->
+      eprintf "%s\n" (Config_key_scan.format_unknown_wrapper item));
   Verdict.p_empty "no path in Autotune.tune's reach goes through an unknown library wrapper"
     ~over:library_modules unknown_wrapper_paths;
   let class_keys cls =

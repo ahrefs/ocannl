@@ -6174,7 +6174,7 @@
    %{test}
    %{dep:digest_completeness.exe}
    %{dep:test_config_consistency.exe}))
- (libraries base stdio test_scan arrayjit.verdict))
+ (libraries base stdio fresh_process test_scan arrayjit.verdict))
 
 ; gh-ocannl-2354: a key a test states in process (Utils.state_config) is the value it reads,
 ; whatever the caller exported. The commandline below picks a profile, states the key the

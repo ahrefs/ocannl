@@ -1697,6 +1697,8 @@ let settings_keys_in_source content =
   iterator#structure (structure_of content);
   List.rev !keys
 
+type settings_binding = Local_binding | Unknown_binding
+
 (** Where a file reads a field of a record called [settings] without the [Utils.] receiver that
     {!settings_keys_in_source} recognises — a bare [settings.large_models], or one through an alias
     ([module U = Utils], [let open Utils in …], [include Utils], at any depth).
@@ -1706,14 +1708,19 @@ let settings_keys_in_source content =
     pass [digest_completeness] unchallenged, which is the misclassification that test exists to
     catch (Codex P2, rounds 14 and 15 of PR #343).
 
-    Resolving aliases and opens is the other way to close this, and a bigger machine than the
-    convention needs — no source spells a read that way today, so the convention is checked instead,
-    exactly as the string-literal one for [arg_name] is. Policing the READ rather than the scope is
-    what makes it precise: [module Lazy = Utils.Lazy] and a qualified record expression such as
-    [Utils.{ value; unique_id }] introduce no such read and do not appear here, while
-    [Low_level.virtualize_settings.max_visits] is a different record and never did.
+    {b Boundary (closed).} A bare [settings] identifier bound by an enclosing value binding ([let],
+    function parameter, [match]/[try] case, [for] index, binding operator, or class/object self or
+    [val]) with no intervening [open] or [include] is recognised as a local variable and not
+    flagged. Any [open] or [include] (structure, expression, or class) resets [settings] to unknown
+    (fail-closed), so a bare [settings] inside an opened scope without a closer local binding is
+    flagged. An [external settings] declaration is likewise treated as unknown. Any qualified
+    [M.settings] other than [Utils.settings] in field-access or field-set receiver position is
+    always flagged, [Utils.settings] outside field-access or field-set receiver position is always
+    flagged (so [let settings = Utils.settings in …] flags the right-hand side), and settings
+    predicates ({!settings_predicate_names}) outside application-function position are always
+    flagged.
 
-    [offset] is where the read sits, for the caller's report. *)
+    [offset] is where the escaping identifier sits, for the caller's report. *)
 let unqualified_settings_reads content =
   let found = ref [] in
   let is_utils_settings path =
@@ -1737,48 +1744,79 @@ let unqualified_settings_reads content =
   let ends_in names path =
     List.last path |> Option.value_map ~default:false ~f:(List.mem names ~equal:String.equal)
   in
-  let iterator =
-    object
-      inherit Ast_traverse.iter as super
+  let walker =
+    object (self)
+      inherit [settings_binding, unit] Lexical_scope.scoped as super
+      method local = Local_binding
+      method module_path _ _ = None
+      method! declare ~top:_ _ _ = Unknown_binding
 
-      method! expression expr =
+      (* Any [open] or [include] could bring [Utils.settings] into scope, so fail closed by clearing
+         any outer local [settings] binding for the opened scope. *)
+      method! opened ~top:_ ~include_:_ env _ =
+        Lexical_scope.bind_values env [ "settings" ] Unknown_binding
+
+      (* In OCaml, [val] initializers and [inherit] expressions see the outer scope, before [self]
+         or instance variables enter scope; only methods and class initializers see [self], [val]s
+         and [inherit ... as alias]. *)
+      method! class_structure env cs =
+        ignore (self#pattern env cs.pcstr_self : pattern);
+        let vals =
+          List.filter_map cs.pcstr_fields ~f:(fun field ->
+              match field.pcf_desc with
+              | Pcf_val ({ txt; _ }, _, _) | Pcf_inherit (_, _, Some { txt; _ }) -> Some txt
+              | _ -> None)
+        in
+        let inner =
+          Lexical_scope.bind_values (self#bind_patterns env [ cs.pcstr_self ]) vals self#local
+        in
+        List.iter cs.pcstr_fields ~f:(fun field ->
+            let field_env =
+              match field.pcf_desc with Pcf_val _ | Pcf_inherit _ -> env | _ -> inner
+            in
+            ignore (self#class_field field_env field : class_field));
+        cs
+
+      method! expression env expr =
         (match expr.pexp_desc with
-        | Pexp_apply (f, _) -> (
-            match longident_of f with
-            | Some path when ends_in predicates path ->
-                Hash_set.add blessed f.pexp_loc.loc_start.pos_cnum
-            | _ -> ())
-        | _ -> ());
-        (match expr.pexp_desc with
+        | Pexp_apply ({ pexp_desc = Pexp_ident { txt; loc }; _ }, _)
+          when ends_in predicates (flatten_longident txt) ->
+            Hash_set.add blessed loc.loc_start.pos_cnum
         (* A write is not a read -- the census counts none of these -- but it is the same qualified
            use of the record, and `Utils.settings.k <- v` is how train.ml sets a few. *)
-        | Pexp_field (receiver, _) | Pexp_setfield (receiver, _, _) -> (
-            match longident_of receiver with
-            | Some path when is_utils_settings path ->
-                Hash_set.add blessed receiver.pexp_loc.loc_start.pos_cnum
-            | Some path
-              when List.last path |> Option.value_map ~default:false ~f:(String.equal "settings") ->
-                (* A field read of something CALLED settings but not `Utils.settings`: a bare
-                   `settings.k` under an open, or `U.settings.k` under an alias. *)
-                found := expr.pexp_loc.loc_start.pos_cnum :: !found
-            | _ -> ())
-        | Pexp_ident { txt; _ } when ends_in predicates (flatten_longident txt) ->
-            (* Blessed above if this is the function of an application. *)
-            found := expr.pexp_loc.loc_start.pos_cnum :: !found
-        | Pexp_ident { txt; _ }
-          when List.last (flatten_longident txt)
-               |> Option.value_map ~default:false ~f:(String.equal "settings") ->
-            (* Any identifier ending in `settings`, not only the qualified one: under a local open
-               the record is spelled bare, and `read settings` hands it on just as `read
-               Utils.settings` does (Codex P2, round 18). Recorded now and discarded below if it
-               turns out to be a blessed receiver -- a field access is visited before its
-               receiver. *)
-            found := expr.pexp_loc.loc_start.pos_cnum :: !found
+        | Pexp_field ({ pexp_desc = Pexp_ident { txt; loc }; _ }, _)
+        | Pexp_setfield ({ pexp_desc = Pexp_ident { txt; loc }; _ }, _, _)
+          when is_utils_settings (flatten_longident txt) ->
+            Hash_set.add blessed loc.loc_start.pos_cnum
         | _ -> ());
-        super#expression expr
+        super#expression env expr
+
+      method! ident env { txt; loc } =
+        let path = flatten_longident txt in
+        if ends_in predicates path then
+          (* Blessed above if this is the function of an application. *)
+          found := loc.loc_start.pos_cnum :: !found
+        else if is_utils_settings path then
+          (* Blessed above if this is the direct receiver of a field read or write. *)
+          found := loc.loc_start.pos_cnum :: !found
+        else
+          match path with
+          | [ "settings" ] -> (
+              match Lexical_scope.lookup env "settings" with
+              | Some Local_binding -> ()
+              | Some Unknown_binding | None -> found := loc.loc_start.pos_cnum :: !found)
+          | _ when List.last path |> Option.value_map ~default:false ~f:(String.equal "settings") ->
+              (* A qualified `M.settings` other than `Utils.settings`, e.g. through a module
+                 alias. *)
+              found := loc.loc_start.pos_cnum :: !found
+          | _ -> ()
     end
   in
-  iterator#structure (structure_of content);
+  let env = { Lexical_scope.frames = []; modules = Map.empty (module String) } in
+  (* Walk the original parsed structure rather than {!structure_of}: inlining a functor body at its
+     [include] site would move the body past a later [let settings = …] and change its lexical
+     scope. *)
+  ignore (walker#structure env (Parse.implementation (Lexing.from_string content)) : structure);
   List.rev !found |> List.filter ~f:(fun offset -> not (Hash_set.mem blessed offset))
 
 (** Every configuration read of a file — [arg_name] call sites and {!settings_keys_in_source} —
@@ -1814,11 +1852,29 @@ let structure_has_module_alias content =
           match (unwrap_module_expr pmb_expr).pmod_desc with Pmod_ident _ -> true | _ -> false)
       | _ -> false)
 
-type unknown_wrapper = { wrapper : string; path : string list }
-(** A 3+-component path that {!library_reach} could not resolve: either a path whose leading
-    non-wrapper prefix peels to a known library module/value, or a path starting at a known wrapper
-    with no top-level [include] whose next module is neither a library module, a wrapper, nor an
-    inline submodule of that wrapper. *)
+type unknown_wrapper =
+  | Unknown_wrapper of { wrapper : string; path : string list }
+      (** A 3+-component path whose leading non-wrapper prefix peels to a known library
+          module/value. *)
+  | Unresolved_submodule of { wrapper : string; submodule : string; path : string list }
+      (** A 3+-component path starting at a known wrapper with no top-level [include] whose next
+          module is neither a library module, another wrapper, nor an inline submodule of that
+          wrapper. *)
+
+(** Human-readable diagnostic for an {!unknown_wrapper}, telling apart an unlisted wrapper (which
+    may belong in {!library_wrappers}) from an unresolved submodule under a wrapper already on the
+    list. *)
+let format_unknown_wrapper = function
+  | Unknown_wrapper { wrapper; path } ->
+      Printf.sprintf
+        "unknown library wrapper %s in %s (add to Config_key_scan.library_wrappers if this is a \
+         library wrapper)"
+        wrapper (String.concat ~sep:"." path)
+  | Unresolved_submodule { wrapper; submodule; path } ->
+      Printf.sprintf
+        "unresolved submodule %s under known library wrapper %s in %s (library_reach only follows \
+         direct re-exports under a module's own name, not renamed aliases)"
+        submodule wrapper (String.concat ~sep:"." path)
 
 type library_reach = {
   external_keys : string list -> string list;
@@ -1938,21 +1994,29 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
           else
             let has_inc, subs = inspect_wrapper wrapper in
             if (not (is_library_module next)) && (not has_inc) && not (Set.mem subs next) then
-              Some wrapper
+              Some (wrapper, next)
             else None
       | _ -> None
     in
+    let sort_key = function
+      | Unknown_wrapper { wrapper; path } -> (0, wrapper, "", path)
+      | Unresolved_submodule { wrapper; submodule; path } -> (1, wrapper, submodule, path)
+    in
     List.filter_map (Set.to_list !observed_unresolved) ~f:(fun encoded ->
         Option.bind (decode_unresolved encoded) ~f:(fun path ->
-            let found =
-              match find_unknown_prefix [] path with
-              | Some _ as w -> w
-              | None -> unresolved_known_wrapper path
-            in
-            Option.map found ~f:(fun wrapper -> { wrapper; path })))
+            match find_unknown_prefix [] path with
+            | Some wrapper -> Some (Unknown_wrapper { wrapper; path })
+            | None ->
+                Option.map (unresolved_known_wrapper path) ~f:(fun (wrapper, submodule) ->
+                    Unresolved_submodule { wrapper; submodule; path })))
     |> List.sort ~compare:(fun a b ->
-        match String.compare a.wrapper b.wrapper with
-        | 0 -> List.compare String.compare a.path b.path
+        let k1, w1, s1, p1 = sort_key a and k2, w2, s2, p2 = sort_key b in
+        match Int.compare k1 k2 with
+        | 0 -> (
+            match String.compare w1 w2 with
+            | 0 -> (
+                match String.compare s1 s2 with 0 -> List.compare String.compare p1 p2 | c -> c)
+            | c -> c)
         | c -> c)
   in
   { external_keys; settings_field_keys; unknown_wrappers }
