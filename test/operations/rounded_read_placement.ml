@@ -96,6 +96,14 @@ let every_backend = Verdict.leg ~when_:true ~on:backend ()
 let f64_leg =
   Verdict.leg ~when_:(Context.codegen_capabilities (Context.auto ())).supports_f64 ~on:backend ()
 
+(* HIP's default [-ffast-math] implies [-fno-signed-zeros] (sum_signed_zero.ml): the sign of an
+   exact zero is only pinned where signed zeros are kept (cc, Metal, CUDA, and HIP with
+   [hip_fast_math=false]). *)
+let signs_kept =
+  not (String.equal (String.lowercase backend) "hip" && Ir.Cuda_like_config.hip_fast_math ())
+
+let sign_leg = Verdict.leg ~when_:signs_kept ~on:"hip under its fast-math umbrella" ()
+
 (* [?ctx] makes the context each run executes in (leg 7's carries a merge buffer). *)
 let check ?wrong ?(leg = every_backend) ?ctx ~label ~first_id ~(build : node:node -> _) ~want () =
   let run ~name ~first_id ~placement =
@@ -964,8 +972,9 @@ let () =
     run_signed_zero ~label:"rrp_one_hot_sz_unbounded" ~first_id:10820 ~virtual_lookup:true
       ~bounded:false
   in
-  p_all2 "rrp_one_hot_signed_zero: materialized reduction turns -0.0 into +0.0 (by bits)" got_sz_mat
-    pos_zero_want ~f:same_bits;
+  in_leg ~leg:sign_leg
+    "rrp_one_hot_signed_zero: materialized reduction turns -0.0 into +0.0 (by bits)" (fun l ->
+      p_all2 l got_sz_mat pos_zero_want ~f:same_bits);
   p_all2 "rrp_one_hot_signed_zero: bounded virtual matches materialized reduction by bits"
     got_sz_bounded got_sz_mat ~f:same_bits;
   p_all2 "rrp_one_hot_signed_zero: unbounded virtual matches materialized reduction by bits"
