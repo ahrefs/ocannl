@@ -31,9 +31,14 @@ AGENTS.md's dependency-pin guidance.
   *GPU boxes: job caps and runtime refusals* notes own width limits and device-health refusals.
   Add `--short` on `fleet-worker.sh execution slot` before the `--` (never on
   `tools/test-run.sh`, which refuses it) for `dune fmt`, one-alias `runtest-*` runs,
-  `@test/operations/scans` and a warm `dune build @check`; omit it for a worktree's first
-  cold build, `slow-`/`train-` aliases and any full-suite or GPU-wide batch (short batches
-  are ended at 1800 s).
+  `@test/operations/scans`, a warm `tools/fmt-check.sh` and a warm `dune build @check`; omit it
+  for a worktree's first cold build, `slow-`/`train-` aliases and any full-suite or GPU-wide
+  batch (short batches are ended at 1800 s).
+- When running `run-against-base.sh --mutants` around `tools/test-run.sh`, pass
+  `--red '^[[:space:]]*FAIL:'`: `tools/test-run.sh`'s digest indents echoed `FAIL:` lines (four
+  spaces under `fingerprint:`, two spaces under `batch context`), so `run-against-base.sh`'s
+  column-one default (`^(FAIL|ERROR)[: ]`) matches nothing and reports killed mutants as
+  `MISSED`.
 - Before pushing, run `tools/test-run.sh prepush --since origin/@@MAIN@@ build -j 4`, then
   `dune build @check -j 4`, each slot-wrapped. If the default list is CROSS-CUTTING, run
   `tools/test-run.sh prepush --referenced-only --since origin/@@MAIN@@ build -j 4` for its first

@@ -1823,7 +1823,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   cc-36, where `where_scope_generator` failed its wall-time claim beside a passing
   archive-refusal control's fatal error, gh-ocannl-2299). Legs 36b, 36c and 36d of
   `tools/test-test-run-digest.sh` pin the parser forms, option injection/suppression and real
-  quiet Dune runs.
+  quiet Dune runs. Because the digest indents echoed `FAIL:` lines (four spaces under
+  `fingerprint:`, two spaces under `batch context`), wrapping `tools/test-run.sh` in
+  `run-against-base.sh --mutants` needs `--red '^[[:space:]]*FAIL:'`: the default
+  `^(FAIL|ERROR)[: ]` matches nothing there and reports killed mutants as `MISSED`.
   One refusal is asked of dune BEFORE the batch (gh-ocannl-1448): a `dune build` alias operand dune
   does not know (`@test/operations/runtest-misspelt`) used to surface only after the launch had
   resolved the backends, waited for and taken the fleet slot and probed the device. `_resolve`
