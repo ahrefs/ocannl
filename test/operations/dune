@@ -18059,7 +18059,7 @@
 (executable
  (name shell_scripts_parse)
  (modules shell_scripts_parse)
- (libraries base stdio test_scan arrayjit.verdict unix))
+ (libraries base stdio test_scan arrayjit.verdict fresh_process unix))
 
 (rule
  ; ocannl-backend: none -- links no backend: it hands shell scripts to `bash -n`/`sh -n` and runs no kernels.

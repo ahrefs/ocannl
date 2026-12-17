@@ -447,10 +447,7 @@ end
 let cleared_variables = [ "BASH_ENV"; "ENV"; "SHELLOPTS"; "BASHOPTS" ]
 
 let isolated_environment =
-  lazy
-    (Array.filter (Unix.environment ()) ~f:(fun binding ->
-         let name = List.hd_exn (String.split binding ~on:'=') in
-         not (List.mem cleared_variables name ~equal:String.equal)))
+  lazy (Fresh_process.strip_env_vars ~names:cleared_variables (Unix.environment ()))
 
 (** Run [prog -n args… path] with stdin closed, an isolated environment, and both output streams
     captured; return the exit status together with what the shell said.
