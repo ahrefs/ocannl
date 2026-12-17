@@ -2074,6 +2074,25 @@
   (pps ppx_here ppx_ocannl)))
 
 (test
+ ; cc-vector-width: independent -- a pointwise add seeds no sketch family; claims check context
+ ; and pool release when building a cache-hit report raises.
+ (name autotune_replay_hit_release)
+ ; ocannl-backend: cc -- Context.cpu (); cache-hit replay cleanup on exception is backend-independent
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules autotune_replay_hit_release)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  arrayjit.autotune
+  arrayjit.context)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
+(test
  ; cc-vector-width: independent -- the refusals happen at cache replay and at the baseline, before
  ; any sketch is seeded.
  (name autotune_replay_refusal)
