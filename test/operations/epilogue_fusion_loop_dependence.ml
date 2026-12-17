@@ -369,7 +369,9 @@ let () =
   let acc_ss = node ~dims:[| 2 |] "dup_acc_ss" and out_ss = node ~dims:[| 2 |] "dup_out_ss" in
   List.iter [ acc_ss; out_ss ] ~f:materialize;
   let i = sym () and p_sym = sym () and k = sym () and s = sym () and t = sym () in
-  let scan_write = scan ~upto:0 s ~carried:[] (set acc_ss [| iter i |] (add (c 20.) (embed i))) in
+  let scan_write =
+    scan ~upto:0 s ~carried:[] (set acc_ss [| iter i |] (add (c 20.) (add (embed i) (embed k))))
+  in
   let body_ss =
     seq
       (if_
@@ -411,8 +413,8 @@ let () =
   in
   let want_ss = interp_ss llc_ss in
   let got_ss = interp_ss fused_ss in
-  p_all2 "duplicated binder (Set then Scan_loop): unfused reference computes [21, 22]" want_ss
-    [| 21.; 22. |] ~f:Float.equal;
+  p_all2 "duplicated binder (Set then Scan_loop): unfused reference computes [22, 23]" want_ss
+    [| 22.; 23. |] ~f:Float.equal;
   p_all2 "duplicated binder (Set then Scan_loop): fused values equal the unfused program" got_ss
     want_ss ~f:Float.equal;
   Stdio.printf "epilogue_fusion_loop_dependence: done\n"
