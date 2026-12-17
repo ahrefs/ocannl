@@ -12663,22 +12663,19 @@ let rewrite_one_hot_reductions ?(static_indices = []) (llc : t) : t =
         let body = loop_proc ~ienv body in
         match try_rewrite_local_scope ~ienv id body with
         | None -> Read_local_scope { scope with body }
-        | Some gather -> (
-            match (read_of_scalar gather, stored_read_prec gather) with
-            | Some r', Some from when Ops.widens_exactly ~from ~to_:(tn_prec id.tn) -> r'
-            | _ ->
-                (* Preserve the original reduction's accumulator residency ([C_syntax.scope_census]
-                   marks [id] in [accum], not [narrowing]), so discharging the index guard into a
-                   bare [Get_dynamic] cannot switch a narrow scope from [accum_prec] to storage
-                   precision. *)
-                let eval_prec = tn_prec id.tn in
-                let body =
-                  Seq
-                    ( Set_local (id, Constant 0.),
-                      Set_local (id, Binop (Ops.Add, (Get_local id, eval_prec), (gather, eval_prec)))
-                    )
-                in
-                Read_local_scope { scope with body }))
+        | Some gather ->
+            (* Keep the accumulator-shaped scope for rounded gathers: 1. Preserves accumulator
+               residency ([C_syntax.scope_census] marks [id] in [accum], not [narrowing]) whether
+               bounds discharge the [Where] guard or not. 2. Preserves IEEE signed-zero semantics
+               ([+0.0 + (-0.0) = +0.0]) matching the original zero-initialized reduction loop. 3.
+               Preserves the scope binder [id] for any sibling [Get_local id] reader. *)
+            let eval_prec = tn_prec id.tn in
+            let body =
+              Seq
+                ( Set_local (id, Constant 0.),
+                  Set_local (id, Binop (Ops.Add, (Get_local id, eval_prec), (gather, eval_prec))) )
+            in
+            Read_local_scope { scope with body })
     | _ ->
         map_read_children ~stmt:(loop_proc ~ienv) ~scalar:(loop_scalar ~ienv)
           ~read:(loop_read ~ienv) r

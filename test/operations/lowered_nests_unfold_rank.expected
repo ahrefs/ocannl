@@ -3,6 +3,10 @@ rank-0 leaf-scalar node read at [| Fixed_idx 0 |] declines unfolding cleanly: tr
 shared rank-0 compound node read twice at [| Fixed_idx 0 |] declines cleanly: true
 rank-0 compound node read at matching [||] unfolds its definition: true
 1D node read with 2D subscripts declines unfolding cleanly: true
+blocked Round_read inside a definition aborts unfold without leaking defs: true
+blocked Round_read after a shared compound operand aborts unfold without leaking bindings: true
+Round_read over a stop node still unfolds surrounding definitions cleanly: true
+blocked Round_read on a depth-30 shared diamond aborts cleanly in linear time: true
 rank-0 scalar write uses []: true
 rank-0 scalar read uses []: true
 singleton write and read both use [0]: true

@@ -292,6 +292,7 @@ let unfold r ~stop ~before (s : LL.scalar_t) : unfolded option =
   let bindings = ref [] in
   let next_slot = ref 0 in
   let defs = ref [] in
+  let exception Unfold_blocked in
   let rec go ~before (s : LL.scalar_t) : LL.scalar_t option =
     let get tn idcs =
       if List.mem stop tn ~equal:Tn.equal then None
@@ -317,7 +318,11 @@ let unfold r ~stop ~before (s : LL.scalar_t) : unfolded option =
                           (not (is_leaf_scalar n.llsc))
                           && Hashtbl.find refcount key |> Option.value ~default:0 > 1
                         in
-                        let* rhs = go ~before:pos body in
+                        let rhs =
+                          match go ~before:pos body with
+                          | Some rhs -> rhs
+                          | None -> raise Unfold_blocked
+                        in
                         defs := pos :: !defs;
                         if shared then (
                           let scope_id = !next_slot in
@@ -349,8 +354,9 @@ let unfold r ~stop ~before (s : LL.scalar_t) : unfolded option =
     in
     Some s
   in
-  let* expr = go ~before s in
-  Some { bindings = List.rev !bindings; expr; defs = List.rev !defs }
+  match go ~before s with
+  | Some expr -> Some { bindings = List.rev !bindings; expr; defs = List.rev !defs }
+  | None | (exception Unfold_blocked) -> None
 
 (* {2 Index arithmetic} *)
 

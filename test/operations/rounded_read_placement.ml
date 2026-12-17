@@ -724,14 +724,14 @@ let () =
   (* Include both in-bounds IDs (0..3) and OOB IDs (-1, vocab) so the index guard is live. *)
   let ids_seed = [| 0.; 1.; 2.; 3.; Float.of_int vocab; -1.; 2.; 1. |] in
   let mask_seed = [| 1.; 1.; 1.; 1.; 1.; 1.; 0.; 1. |] in
-  let build ~(node : node) =
+  let build ~virtual_lookup ~(node : node) =
     let tbl = node ~dims:[| vocab |] "oh_tbl"
     and ids = node ~prec:Ops.int32 "oh_ids"
     and m = node "oh_m"
     and lookup = node "oh_lookup"
     and u = node ~prec:half "oh_u"
     and out = node "oh_out" in
-    Ll_test.virtualize lookup;
+    if virtual_lookup then Ll_test.virtualize lookup;
     let i1 = Ll_test.sym ()
     and k = Ll_test.sym ()
     and i2 = Ll_test.sym ()
@@ -766,15 +766,33 @@ let () =
                (Ll_test.mul_own (Ll_test.get u [| Ll_test.iter i3 |]) (Ll_test.c 3.)));
         ]
     in
-    (u, [ (tbl, tbl_seed); (ids, ids_seed); (m, mask_seed) ], out, llc)
+    (u, lookup, [ (tbl, tbl_seed); (ids, ids_seed); (m, mask_seed) ], out, llc)
   in
   let want =
     Array.init n ~f:(fun i ->
         let id = Int.of_float ids_seed.(i) in
         if Float.(mask_seed.(i) = 0.) || id < 0 || id >= vocab then 0. else 3. *. whole id)
   in
-  check ~label:"rrp_one_hot_selected" ~first_id:10660 ~build ~want ();
-  let u, inputs, out, llc = build ~node:(node_maker ~first_id:10700) in
+  (* Materialized-lookup reference: neither [lookup] nor [u] is virtual. *)
+  let mat_u, mat_lookup, mat_inputs, mat_out, mat_llc =
+    build ~virtual_lookup:false ~node:(node_maker ~first_id:10640)
+  in
+  let _, got_mat_lookup =
+    with_pinned_virtualize_settings (fun () ->
+        Ll_test.optimize_and_execute
+          ~materialized:(mat_u :: mat_lookup :: mat_out :: List.map mat_inputs ~f:fst)
+          ~name:"rrp_one_hot_selected_mat_lookup" mat_llc
+          ~seed:(mat_inputs @ [ (mat_out, Ll_test.blank n) ])
+          ~read:[ mat_out ])
+  in
+  p_all2 "rrp_one_hot_selected: materialized lookup+u twin matches host arithmetic bitwise"
+    (List.hd_exn got_mat_lookup) want ~f:Float.equal;
+  check ~label:"rrp_one_hot_selected" ~first_id:10660
+    ~build:(fun ~node ->
+      let u, _, inputs, out, llc = build ~virtual_lookup:true ~node in
+      (u, inputs, out, llc))
+    ~want ();
+  let u, _, inputs, out, llc = build ~virtual_lookup:true ~node:(node_maker ~first_id:10700) in
   Ll_test.virtualize u;
   let opt =
     with_pinned_virtualize_settings (fun () ->
@@ -882,4 +900,122 @@ let () =
   p_all2 "rrp_one_hot_bounds: proved and unproved bounds agree bitwise" got_bounded got_unbounded
     ~f:Float.equal;
   p_all2 "rrp_one_hot_bounds: both match the backend's accumulator precision bitwise" got_bounded
-    want ~f:Float.equal
+    want ~f:Float.equal;
+  (* Signed-zero parity by bits: f32 one-hot lookup over an f32 table containing [-0.0] under
+     [Round_read (..., bf16)]. Materialized, bounded virtual, and unbounded virtual reductions must
+     all compute [+0.0 + (-0.0) = +0.0] (sign bit 0), never preserving [-0.0]. *)
+  let same_bits a b = Int64.equal (Int64.bits_of_float a) (Int64.bits_of_float b) in
+  let neg_zero_tbl = Array.init n ~f:(fun i -> if i % 2 = 0 then -0.0 else Float.of_int (i + 1)) in
+  let pos_zero_want = Array.init n ~f:(fun i -> if i % 2 = 0 then 0.0 else Float.of_int (i + 1)) in
+  let run_signed_zero ~label ~first_id ~virtual_lookup ~bounded =
+    let node = node_maker ~first_id in
+    let tbl = node "ohz_tbl"
+    and ids = node ~prec:Ops.int32 "ohz_ids"
+    and lookup = node "ohz_lookup"
+    and out = node "ohz_out" in
+    if virtual_lookup then Ll_test.virtualize lookup;
+    let i1 = Ll_test.sym () and k = Ll_test.sym () and i2 = Ll_test.sym () in
+    let idx_expr =
+      if bounded then (LL.Embed_index (Ll_test.iter i1), Ops.int32)
+      else (Ll_test.get ids [| Ll_test.iter i1 |], Ops.int32)
+    in
+    let contribution =
+      LL.Ternop
+        ( Ops.Where,
+          (LL.Binop (Ops.Cmpeq, (LL.Embed_index (Ll_test.iter k), Ops.int32), idx_expr), Ops.int32),
+          (Ll_test.get tbl [| Ll_test.iter k |], Ops.single),
+          (LL.Constant 0., Ops.single) )
+    in
+    let llc =
+      LL.unflat_lines
+        [
+          LL.Zero_out lookup;
+          Ll_test.loop_n i1 n
+            (Ll_test.loop_n k n
+               (Ll_test.set_at lookup (Ll_test.iter i1)
+                  (Ll_test.add_own (Ll_test.get lookup [| Ll_test.iter i1 |]) contribution)));
+          Ll_test.loop_n i2 n
+            (Ll_test.set_at out (Ll_test.iter i2)
+               (round_to Ops.bfloat16 lookup [| Ll_test.iter i2 |]));
+        ]
+    in
+    let materialized =
+      (if virtual_lookup then [] else [ lookup ])
+      @ if bounded then [ tbl; out ] else [ tbl; ids; out ]
+    in
+    let seed =
+      if bounded then [ (tbl, neg_zero_tbl); (out, Ll_test.blank n) ]
+      else [ (tbl, neg_zero_tbl); (ids, ids_seed); (out, Ll_test.blank n) ]
+    in
+    let _, got =
+      with_pinned_virtualize_settings (fun () ->
+          Ll_test.optimize_and_execute ~materialized ~name:label llc ~seed ~read:[ out ])
+    in
+    List.hd_exn got
+  in
+  let got_sz_mat =
+    run_signed_zero ~label:"rrp_one_hot_sz_mat" ~first_id:10780 ~virtual_lookup:false ~bounded:true
+  in
+  let got_sz_bounded =
+    run_signed_zero ~label:"rrp_one_hot_sz_bounded" ~first_id:10800 ~virtual_lookup:true
+      ~bounded:true
+  in
+  let got_sz_unbounded =
+    run_signed_zero ~label:"rrp_one_hot_sz_unbounded" ~first_id:10820 ~virtual_lookup:true
+      ~bounded:false
+  in
+  p_all2 "rrp_one_hot_signed_zero: materialized reduction turns -0.0 into +0.0 (by bits)" got_sz_mat
+    pos_zero_want ~f:same_bits;
+  p_all2 "rrp_one_hot_signed_zero: bounded virtual matches materialized reduction by bits"
+    got_sz_bounded got_sz_mat ~f:same_bits;
+  p_all2 "rrp_one_hot_signed_zero: unbounded virtual matches materialized reduction by bits"
+    got_sz_unbounded got_sz_mat ~f:same_bits;
+  (* Sibling-reader control: a [Read_local_scope] holding a bounded one-hot reduction paired with a
+     sibling [Get_local id] in the same expression must retain its binder after
+     [rewrite_one_hot_reductions] so [validate_local_binders] passes. *)
+  let sib_node = node_maker ~first_id:10840 in
+  let sib_tbl = sib_node "ohs_tbl"
+  and sib_acc = sib_node "ohs_acc"
+  and sib_out = sib_node "ohs_out" in
+  let sib_id = LL.get_scope sib_acc in
+  let si = Ll_test.sym () and sk = Ll_test.sym () in
+  let sib_contrib =
+    LL.Ternop
+      ( Ops.Where,
+        ( LL.Binop
+            ( Ops.Cmpeq,
+              (LL.Embed_index (Ll_test.iter sk), Ops.int32),
+              (LL.Embed_index (Ll_test.iter si), Ops.int32) ),
+          Ops.int32 ),
+        (Ll_test.get sib_tbl [| Ll_test.iter sk |], Ops.single),
+        (LL.Constant 0., Ops.single) )
+  in
+  let sib_scope_body =
+    LL.Seq
+      ( LL.Set_local (sib_id, LL.Constant 0.),
+        Ll_test.loop_n sk n
+          (LL.Set_local (sib_id, Ll_test.add_own (LL.Get_local sib_id) sib_contrib)) )
+  in
+  let sib_llc =
+    Ll_test.loop_n si n
+      (Ll_test.set_at sib_out (Ll_test.iter si)
+         (Ll_test.add_own
+            (LL.Round_read
+               ( LL.Read_local_scope
+                   {
+                     id = sib_id;
+                     body = sib_scope_body;
+                     orig_indices = [| Ll_test.iter si |];
+                     mint = LL.Inlined_computation;
+                   },
+                 Ops.bfloat16 ))
+            (LL.Get_local sib_id)))
+  in
+  let sib_rewritten = LL.rewrite_one_hot_reductions sib_llc in
+  let sib_gathers =
+    Ll_test.count_scalar sib_rewritten ~f:(function LL.Get_dynamic _ -> true | _ -> false)
+  in
+  p "rrp_one_hot_sibling_reader: bounded one-hot under Read_local_scope rewrites to Get_dynamic"
+    (sib_gathers = 1);
+  p "rrp_one_hot_sibling_reader: Read_local_scope keeps its binder for sibling Get_local"
+    (Option.is_none (LL.unbound_local_violation sib_rewritten))
