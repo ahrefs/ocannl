@@ -23,7 +23,10 @@ open Verdict.Claims
    (gh-ocannl-2127), rather than storing a stale [divided_by = [d]] on [v2]. 7. Single-call
    [Row.unify_row] emission count for stored constraints: discharged constraints and unconstrained
    [Bounds_row] entries emit zero [Rows_constr]s, while a pending closed-row constraint emits
-   exactly one (no duplicate from [result]). *)
+   exactly one (no duplicate from [result]). 8. Late-stage ([Stage3+]) transfer to an open row still
+   requeues the stored constraint once so [eliminate_rows_constraint] can close [v2] even without a
+   separate [Shape_row], while still emitting zero [Rows_constr]s for closed rows and exactly one
+   for [Given_up]. *)
 
 let origin : Row.constraint_origin list = []
 let dim_default d = Row.get_default_dim ~d ()
@@ -307,13 +310,81 @@ let () =
      (count_rows_constrs pending = 1));
 
   (* 7c. Bounds_row with Unconstrained constraint -> 0 Rows_constr emitted. *)
-  let v = Row.get_row_var () and r_res = Row.get_row_var () in
+  (let v = Row.get_row_var () and r_res = Row.get_row_var () in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [ Row.Row_ineq { res = open_row r_res; opnd = open_row v; origin } ]
+       Row.empty_env
+   in
+   let pending, _ =
+     Row.unify_row ~stage:Stage1 origin (open_row v, closed_row ~dims:[ dim_default 3 ] ()) env
+   in
+   p "unconstrained Bounds_row unify_row emits zero Rows_constr" (count_rows_constrs pending = 0));
+
+  (* 8. Stage7 incremental transfer to an open row preserves late-stage elimination. *)
+  (* 8a. Exact [2] stored on v at Stage1, then Row_eq (v, v2) alone at Stage7 closes v2 to [2]. *)
+  (let v = Row.get_row_var () and v2 = Row.get_row_var () in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [ Row.Rows_constr { r = One_row (open_row v); constr = Exact [ dim_default 2 ]; origin } ]
+       Row.empty_env
+   in
+   let leftover, env =
+     Row.solve_inequalities ~stage:Stage7
+       [ Row.Row_eq { r1 = open_row v; r2 = open_row v2; origin } ]
+       env
+   in
+   p "Stage7 Row_eq (v, v2) leaves no constraints after Exact [2] transfer"
+     (List.length leftover = 0);
+   p "Stage7 Row_eq (v, v2) closes v2 to [2]" (String.equal (row_dims_str env v2) "[2(default)]");
+   p "Stage7 Row_eq (v, v2) resolves v to [2]" (String.equal (row_dims_str env v) "[2(default)]"));
+
+  (* 8b. Exact [3; 2] stored on v at Stage1, then Row_eq (v, <v2>.[d]) at Stage7 closes both. *)
+  (let v = Row.get_row_var () and v2 = Row.get_row_var () and d = Row.get_var () in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [
+         Row.Rows_constr
+           { r = One_row (open_row v); constr = Exact [ dim_default 3; dim_default 2 ]; origin };
+       ]
+       Row.empty_env
+   in
+   let leftover, env =
+     Row.solve_inequalities ~stage:Stage7
+       [ Row.Row_eq { r1 = open_row v; r2 = open_row ~dims:[ Row.Var d ] v2; origin } ]
+       env
+   in
+   p "Stage7 Row_eq (v, <v2>.[d]) leaves no constraints" (List.length leftover = 0);
+   p "Stage7 Row_eq (v, <v2>.[d]) solves d = 2" (String.equal (dim_str env d) "2(default)");
+   p "Stage7 Row_eq (v, <v2>.[d]) closes v2 to [3]"
+     (String.equal (row_dims_str env v2) "[3(default)]"));
+
+  (* 8c. At Stage7, closed-row discharge still emits 0 Rows_constr and open-row Given_up emits 1. *)
+  (let v = Row.get_row_var () in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [ Row.Rows_constr { r = One_row (open_row v); constr = Exact [ dim_default 2 ]; origin } ]
+       Row.empty_env
+   in
+   let pending, _ =
+     Row.unify_row ~stage:Stage7 origin (open_row v, closed_row ~dims:[ dim_default 2 ] ()) env
+   in
+   p "Stage7 closed-row unify_row discharging Exact emits zero Rows_constr"
+     (count_rows_constrs pending = 0));
+
+  let v = Row.get_row_var ()
+  and v2 = Row.get_row_var ()
+  and a = Row.get_var ()
+  and b = Row.get_var () in
   let _, env =
     Row.solve_inequalities ~stage:Stage1
-      [ Row.Row_ineq { res = open_row r_res; opnd = open_row v; origin } ]
+      [ Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } ]
       Row.empty_env
   in
   let pending, _ =
-    Row.unify_row ~stage:Stage1 origin (open_row v, closed_row ~dims:[ dim_default 3 ] ()) env
+    Row.unify_row ~stage:Stage7 origin
+      (open_row v, open_row ~dims:[ Row.Concat [ Row.Var a; Row.Var b ] ] v2)
+      env
   in
-  p "unconstrained Bounds_row unify_row emits zero Rows_constr" (count_rows_constrs pending = 0)
+  p "Stage7 open-row Given_up unify_row emits exactly one Rows_constr"
+    (count_rows_constrs pending = 1)

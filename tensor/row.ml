@@ -5030,9 +5030,9 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
           (* From now on, we have no use for un-reduced r2 since we deal with the row variable. *)
           let r2 : row = value in
           let ineqs : constraint_ list ref = ref ineqs in
-          let env =
+          let transferred_constr_origin, env =
             match find_row env.row_env v with
-            | None -> env
+            | None -> (None, env)
             | Some (Solved_row _) -> assert false
             | Some (Bounds_row { is_in_param = _; res; opnd; glb; constr; origin = origin1 }) ->
                 let origin = merge_origins origin origin1 in
@@ -5049,7 +5049,7 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
                 in
                 ineqs := extras @ !ineqs;
                 let _bound_elim_ineqs : constraint_ list = !ineqs in
-                env
+                ((if is_unconstrained constr then None else Some origin), env)
           in
           (* [v = value] makes [value]'s axes [v]'s own, so they take [v]'s role: a row that
              resolves at its use sites passes the mark to the variables that determine the extents
@@ -5087,7 +5087,35 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
           let env = solve_row env ~key:v value in
           if (not !subst_whole_env) && substitution_cross_checked () then
             check_index ~what:"solve_row" env;
-          List.fold ~init:([], env) ~f:solve !ineqs)
+          let unsolved, env = List.fold ~init:([], env) ~f:solve !ineqs in
+          (* At Stage3+, [solve_inequalities] dispatches [Rows_constr] to
+             [eliminate_rows_constraint], which can close an open row from its stored constraint
+             (e.g. [Exact] or [Total_elems] when [v2] has no separate [Shape_row]). Requeue [v2]'s
+             stored constraint once when [apply_row_constraint] stored it on [v2] rather than
+             requeuing it; closed rows, [Stage1]/[Stage2], [Unconstrained], and already-requeued
+             constraints need no extra emission. *)
+          match (transferred_constr_origin, value.bcast) with
+          | Some bound_origin, Row_var v2 when is_stage3_up stage -> (
+              let already_requeued =
+                List.exists unsolved ~f:(function
+                  | Rows_constr { r = One_row { bcast = Row_var u; _ }; _ } -> equal_row_var u v2
+                  | _ -> false)
+              in
+              if already_requeued then (unsolved, env)
+              else
+                match find_row env.row_env v2 with
+                | Some (Bounds_row { constr = stored; origin = stored_origin; _ })
+                  when not (is_unconstrained stored) ->
+                    ( Rows_constr
+                        {
+                          r = One_row (row_of_var v2 value.prov);
+                          constr = stored;
+                          origin = merge_origins bound_origin stored_origin;
+                        }
+                      :: unsolved,
+                      env )
+                | _ -> (unsolved, env))
+          | _ -> (unsolved, env))
         else (
           (match find_row env.row_env v with Some (Solved_row _) -> assert false | _ -> ());
           (* From now on, we have no use for un-reduced r2 since we deal with the row variable. *)
