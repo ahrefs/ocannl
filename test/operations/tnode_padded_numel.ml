@@ -62,18 +62,25 @@ let expect_refused ~what ~large_models ?padding ~substrings ?forbidden dims =
           p (what ^ ": refused with User_error") false
       | Error msg ->
           let has_node = String.is_substring msg ~substring:node_name in
-          let has_all =
-            (not (List.is_empty substrings))
-            && List.for_all substrings ~f:(fun sub -> String.is_substring msg ~substring:sub)
-          in
           let has_no_forbidden =
             match forbidden with
             | None -> true
             | Some sub -> not (String.is_substring msg ~substring:sub)
           in
-          if not (has_node && has_all && has_no_forbidden) then
-            Stdio.eprintf "UNEXPECTED MESSAGE (%s): %s\n" what msg;
-          p (what ^ ": refused with User_error") (has_node && has_all && has_no_forbidden))
+          let reported = ref false in
+          let report () =
+            if not !reported then (
+              reported := true;
+              Stdio.eprintf "UNEXPECTED MESSAGE (%s): %s\n" what msg)
+          in
+          if not (has_node && has_no_forbidden) then (
+            report ();
+            p (what ^ ": refused with User_error") false)
+          else
+            p_all (what ^ ": refused with User_error") substrings ~f:(fun sub ->
+                let ok = String.is_substring msg ~substring:sub in
+                if not ok then report ();
+                ok))
 
 let pad l r = Ops.{ left = l; right = r }
 
