@@ -9795,33 +9795,50 @@ module C_syntax (Raw : C_syntax_config) = struct
        whenever a fresh build's numbers straddle a power of ten. *)
     (ptr_params, log_file_param @ merge_param @ idx_params @ kparams)
 
-  (** {!compile_proc} as the separately compilable units of the kernel's definition, in emission
-      order: the kernel alone, or -- outlined (gh-ocannl-1603) -- its parts, then the kernel with
-      their declarations. Any partition of them into translation units compiles to the same code,
-      every part being a [noinline] function the kernel calls. *)
-  let compile_proc_units ?(avoid = []) ~name idx_params
-      (Low_level.
-         {
-           traced_store = _;
-           llc;
-           merge_node;
-           optimize_ctx;
-           workgroup_shared;
-           simdgroup_fragments = _;
-           masked_fragments = _;
-           swizzled = _;
-           pipelined;
-           zero_fringe = _;
-           flip_candidates = _;
-           spliced_rbw = _;
-           source = _;
-         } as proc) :
-      (string * kparam_source) list
-      * PPrint.document list
-      * string list
-      * string list
-      * Low_level.launch_dims =
-    let open PPrint in
+  type validated_llc = Validated_llc of Low_level.t [@@unboxed]
+  type rotor_checked_llc = Rotor_checked_llc of Low_level.t [@@unboxed]
+
+  type launch_plan = {
+    lp_proc : Low_level.optimized;
+    lp_launch : Low_level.launch_dims;
+    lp_grid_loops : (Indexing.symbol * int) list;
+    lp_minted_bound_names : string list;
+  }
+
+  type rendered_proc_body = {
+    rb_raw_main_doc : PPrint.document;
+    rb_part_docs : PPrint.document list;
+    rb_suppressed_simdgroup_fragments : Set.M(Tn).t;
+    rb_emitted_mma_triples : (Ops.prec * Ops.prec * Ops.prec) list;
+    rb_widest_vector_bytes : int;
+  }
+
+  type local_storage_plan = {
+    sp_heap : Set.M(Tn).t;
+    sp_scratch_frame : (int * (int * int) Map.M(Tn).t) option;
+    sp_scratch_arrays : (int * int) Map.M(Tn).t;
+  }
+
+  type proc_headers = {
+    ph_params : (string * kparam_source) list;
+    ph_func_header : PPrint.document;
+    ph_mma_prologue : PPrint.document;
+    ph_part_name : int -> string;
+    ph_part_header : int -> PPrint.document;
+    ph_call_args : string;
+    ph_touched_idents : string list;
+  }
+
+  let shared_total_elems ctx tn =
+    Tn.num_elems tn
+    *
+    match Map.find ctx.current_pipelined tn with
+    | Some { Low_level.pt_depth; _ } -> pt_depth
+    | None -> 1
+
+  (* Step 1: exit gates and [collapse_exact_scopes]. *)
+  let validate_and_collapse ~name ~idx_params ~workgroup_shared ~placements llc :
+      validated_llc * bool =
     (* gh-ocannl-678: backends without hardware workgroups/shared memory lower workgroup-shared
        staging and explicit barriers to serial loop-fissioned C code rather than rejecting at
        compile. Bare CPU [Tile_mma] schedules (including hoisted CPU register tiles in
@@ -9855,7 +9872,7 @@ module C_syntax (Raw : C_syntax_config) = struct
        shape is what a pass leaves behind (a hoist or rename that misses a reader), and this is
        where all of them have run. *)
     Low_level.validate_local_binders ~site:"C_syntax.compile_proc" llc;
-    Low_level.validate_scan_loops optimize_ctx.Low_level.placements llc;
+    Low_level.validate_scan_loops placements llc;
     (* gh-ocannl-1485: the exit gate of the slice-alias invariant ([optimize_proc] holds the entry
        one), for what a schedule transform constructs and for an as-written routine that never went
        through [optimize]. Covers every access, not only the kernel parameters below, which noticed
@@ -9875,7 +9892,7 @@ module C_syntax (Raw : C_syntax_config) = struct
            joined pool dispatch (or a serial loop), so code outside [Grid] loops runs once. *)
       ~fork_join:
         (Option.is_none (B.hardware_index ~kind:`Grid ~slot:0) && not serial_workgroup_staging)
-      optimize_ctx.Low_level.placements llc;
+      placements llc;
     (* gh-ocannl-1887: past the gates, which judge what the caller built, and ahead of the render
        context, so that every analysis below reads the tree that renders. *)
     let llc = collapse_exact_scopes llc in
@@ -9897,6 +9914,10 @@ module C_syntax (Raw : C_syntax_config) = struct
       llc;
     if !(scope_order_oracles_enabled ()) then
       scope_order_oracles () := (name, (oracle, llc)) :: !(scope_order_oracles ());
+    (Validated_llc llc, serial_workgroup_staging)
+
+  (* Step 2: pipelined-tile rotor check. *)
+  let check_rotors ~pipelined (Validated_llc llc) : rotor_checked_llc =
     (* gh-487 sanity: the rotation renders off the rotor loop's serial counter; a schedule that
        later retyped the rotor to a hardware axis would otherwise silently freeze the buffer
        selection at copy 0 ([serial_loop_stack] only tracks serial loops). Checked before serial
@@ -9926,89 +9947,117 @@ module C_syntax (Raw : C_syntax_config) = struct
          | other -> Low_level.fold_stmt_children ~stmt:scan ~scalar:(fun () _ -> ()) ~init:() other
        in
        scan () llc);
-    let proc, launch, grid_loops, minted_bound_names =
-      if serial_workgroup_staging then
-        let launch = Low_level.launch_dims llc in
-        let scope_prec = scope_prec_in ~accum_scope_ids:census.accum in
-        let { Low_level.sw_proc; sw_grid_loops; sw_minted_tns } =
-          Low_level.serialize_workgroup_barriers ~scope_prec
-            ~set_local_value_prec:(fun id value ->
-              set_local_value_prec ~scope_prec:(scope_prec id) id value)
-            ~reassociable:Online_softmax.reassociable_local { proc with llc }
-        in
-        (sw_proc, launch, sw_grid_loops, List.map sw_minted_tns ~f:get_ident)
-      else
-        (* Launch-extent guards (construct-then-fold, axis-types proposal §2), only for kinds this
-           backend binds in hardware -- the serial fallback iterates the true extent. *)
-        let llc =
-          Low_level.guard_annotated_extents
-            ~should_guard:(fun kind -> Option.is_some (B.hardware_index ~kind ~slot:0))
-            llc
-        in
-        let launch = Low_level.launch_dims llc in
-        ({ proc with llc }, launch, [], [])
-    in
-    let { Low_level.traced_store; llc; optimize_ctx; workgroup_shared; _ } = proc in
-    let ctx = render_ctx_of ~grid_loops ~name proc in
+    Rotor_checked_llc llc
+
+  (* Step 3: workgroup barrier serialization or hardware launch-extent guards. *)
+  let prepare_launch ~serial_workgroup_staging (Rotor_checked_llc llc) (proc : Low_level.optimized)
+      : launch_plan =
+    if serial_workgroup_staging then
+      let lp_launch = Low_level.launch_dims llc in
+      let scope_prec = scope_prec_in ~accum_scope_ids:census.accum in
+      let { Low_level.sw_proc; sw_grid_loops; sw_minted_tns } =
+        Low_level.serialize_workgroup_barriers ~scope_prec
+          ~set_local_value_prec:(fun id value ->
+            set_local_value_prec ~scope_prec:(scope_prec id) id value)
+          ~reassociable:Online_softmax.reassociable_local { proc with llc }
+      in
+      {
+        lp_proc = sw_proc;
+        lp_launch;
+        lp_grid_loops = sw_grid_loops;
+        lp_minted_bound_names = List.map sw_minted_tns ~f:get_ident;
+      }
+    else
+      (* Launch-extent guards (construct-then-fold, axis-types proposal §2), only for kinds this
+         backend binds in hardware -- the serial fallback iterates the true extent. *)
+      let llc =
+        Low_level.guard_annotated_extents
+          ~should_guard:(fun kind -> Option.is_some (B.hardware_index ~kind ~slot:0))
+          llc
+      in
+      let lp_launch = Low_level.launch_dims llc in
+      { lp_proc = { proc with llc }; lp_launch; lp_grid_loops = []; lp_minted_bound_names = [] }
+
+  (* Step 4: render context, hardware-binding race check, and kernel parameters. *)
+  let prepare_render ~name ~merge_node ~idx_params (launch_plan : launch_plan) =
+    let proc = launch_plan.lp_proc in
+    let ctx = render_ctx_of ~grid_loops:launch_plan.lp_grid_loops ~name proc in
     (refuse_unseparated_thread_write ctx)
       ~site:"C_syntax.compile_proc: the hardware binding of the kernel's Grid/Workgroup axes"
       ~deferred:ctx.current_deferred_lanes;
     let ptr_params, params =
-      derive_kparams ctx ~llc ~alias_candidates:optimize_ctx.Low_level.alias_candidates ~merge_node
+      derive_kparams ctx ~llc:proc.Low_level.llc
+        ~alias_candidates:proc.Low_level.optimize_ctx.Low_level.alias_candidates ~merge_node
         ~idx_params
     in
-    let body = ref empty in
+    (ctx, ptr_params, params)
 
-    (match (Utils.debug_log_from_routines (), B.log_channel) with
-    | true, Log_file { param_name; _ } ->
-        body :=
-          !body ^^ string "FILE* log_file = NULL;" ^^ hardline
+  (* Step 5: routine-logging prologue (file open + initial parameter state) and epilogue. *)
+  let routine_logging_docs ~merge_node params : PPrint.document * PPrint.document =
+    let open PPrint in
+    let open_doc =
+      match (Utils.debug_log_from_routines (), B.log_channel) with
+      | true, Log_file { param_name; _ } ->
+          string "FILE* log_file = NULL;" ^^ hardline
           ^^ string ("if (" ^ param_name ^ ") ")
           ^^ brace_block (string ("log_file = fopen(" ^ param_name ^ ", \"w\");"))
           ^^ hardline
-    | _ -> body := !body ^^ hardline);
+      | _ -> hardline
+    in
+    let prologue =
+      if Utils.debug_log_from_routines () then
+        let debug_init_doc =
+          string "/* Debug initial parameter state. */"
+          ^^ hardline
+          ^^ separate_map hardline
+               (fun (p_name_and_type, source) ->
+                 match source with
+                 | Merge_buffer ->
+                     let merge_tn = Option.value_exn ~here:[%here] merge_node in
+                     let base_msg =
+                       Printf.sprintf "%s &[%d] = %%p\n" p_name_and_type (Tnode.num_elems merge_tn)
+                     in
+                     log_statement ~base_message_literal:base_msg
+                       [ string @@ "(" ^ B.buffer_prefix ^ "void*)merge_buffer" ]
+                 | Kparam_serial_scratch _ | Log_file_name -> empty
+                 | Kparam_ptr tn ->
+                     let base_msg =
+                       Printf.sprintf "%s &[%d] = %%p\n" p_name_and_type (Tnode.num_elems tn)
+                     in
+                     let ident_doc = string (get_ident tn) in
+                     log_statement ~base_message_literal:base_msg
+                       [ string ("(" ^ B.buffer_prefix ^ "void*)") ^^ ident_doc ]
+                 | Static_idx s ->
+                     let base_msg = Printf.sprintf "%s = %%d\n" p_name_and_type in
+                     let ident_doc = pp_symbol s.static_symbol in
+                     log_statement ~base_message_literal:base_msg [ ident_doc ]
+                 | Kparam_pool_slab _ | Kparam_pool_slots _ ->
+                     (* Pooled (Metal): the per-node pointers are materialized as locals in the pool
+                        prologue and logged at their first [Set]; the pool bases / slot table
+                        themselves are not separately logged here. *)
+                     empty)
+               params
+        in
+        open_doc ^^ debug_init_doc ^^ hardline
+      else open_doc
+    in
+    let epilogue =
+      match (Utils.debug_log_from_routines (), B.log_channel) with
+      | true, Log_file _ ->
+          hardline ^^ string "if (log_file) { fclose(log_file); log_file = NULL; }" ^^ hardline
+      | _ -> empty
+    in
+    (prologue, epilogue)
 
-    (if Utils.debug_log_from_routines () then
-       let debug_init_doc =
-         string "/* Debug initial parameter state. */"
-         ^^ hardline
-         ^^ separate_map hardline
-              (fun (p_name_and_type, source) ->
-                match source with
-                | Merge_buffer ->
-                    let merge_tn = Option.value_exn ~here:[%here] merge_node in
-                    let base_msg =
-                      Printf.sprintf "%s &[%d] = %%p\n" p_name_and_type (Tnode.num_elems merge_tn)
-                    in
-                    log_statement ~base_message_literal:base_msg
-                      [ string @@ "(" ^ B.buffer_prefix ^ "void*)merge_buffer" ]
-                | Kparam_serial_scratch _ | Log_file_name -> empty
-                | Kparam_ptr tn ->
-                    let base_msg =
-                      Printf.sprintf "%s &[%d] = %%p\n" p_name_and_type (Tnode.num_elems tn)
-                    in
-                    let ident_doc = string (get_ident tn) in
-                    log_statement ~base_message_literal:base_msg
-                      [ string ("(" ^ B.buffer_prefix ^ "void*)") ^^ ident_doc ]
-                | Static_idx s ->
-                    let base_msg = Printf.sprintf "%s = %%d\n" p_name_and_type in
-                    let ident_doc = pp_symbol s.static_symbol in
-                    log_statement ~base_message_literal:base_msg [ ident_doc ]
-                | Kparam_pool_slab _ | Kparam_pool_slots _ ->
-                    (* Pooled (Metal): the per-node pointers are materialized as locals in the pool
-                       prologue and logged at their first [Set]; the pool bases / slot table
-                       themselves are not separately logged here. *)
-                    empty)
-              params
-       in
-       body := !body ^^ debug_init_doc ^^ hardline);
-
+  (* Step 6: pooled-pointer prologue (Metal). *)
+  let pooled_pointer_prologue ctx ~ptr_params : PPrint.document =
+    let open PPrint in
     (* Pooled (Metal) prologue: build the local pool-base array from the bound pool params, then
        form each materialized node's typed pointer from its slot. Indices match the
        [Kparam_pool_slots] order (= [ptr_params]). The rest of the body indexes [get_ident tn]
        exactly as in the per-param style. *)
-    (match B.ptr_param_style with
-    | `Per_param -> ()
+    match B.ptr_param_style with
+    | `Per_param -> empty
     | `Pooled n_pools when not (List.is_empty ptr_params) ->
         let pools_decl =
           Printf.sprintf "%schar* __pools[%d] = { %s };" B.buffer_prefix n_pools
@@ -10030,14 +10079,15 @@ module C_syntax (Raw : C_syntax_config) = struct
                 typ (2 * k)
                 ((2 * k) + 1))
         in
-        body :=
-          !body
-          ^^ string "/* Pool base pointers. */"
-          ^^ hardline
-          ^^ separate_map hardline string (pools_decl :: defs)
-          ^^ hardline
-    | `Pooled _ -> ());
+        string "/* Pool base pointers. */"
+        ^^ hardline
+        ^^ separate_map hardline string (pools_decl :: defs)
+        ^^ hardline
+    | `Pooled _ -> empty
 
+  (* Step 7: main render (with optional outlining) and volatility census flush. *)
+  let render_main ctx ~serial_workgroup_staging ~grid_loops llc : rendered_proc_body =
+    let open PPrint in
     (* gh-ocannl-1603: an outlined kernel's main logic is its parts, rendered in program order on
        this one context, so every occurrence-level fact ([zero_out_seen], the census) flows from one
        part to the next exactly as through a single rendering. Not under routine logging, whose
@@ -10050,16 +10100,9 @@ module C_syntax (Raw : C_syntax_config) = struct
             Kernel_outline.groups ~part (Low_level.flat_lines [ llc ])
         | _ -> None
     in
-    let shared_total_elems tn =
-      Tn.num_elems tn
-      *
-      match Map.find ctx.current_pipelined tn with
-      | Some { Low_level.pt_depth; _ } -> pt_depth
-      | None -> 1
-    in
     (* Render before declarations so accepted marked-fragment regions can suppress their otherwise
        dead scalar local arrays. Declining/debug paths leave the set empty and keep the arrays. *)
-    let raw_main_doc, part_docs =
+    let rb_raw_main_doc, rb_part_docs =
       if serial_workgroup_staging then (
         let saved_stack = !(ctx.serial_loop_stack) in
         ctx.serial_loop_stack := List.rev_map grid_loops ~f:fst @ saved_stack;
@@ -10087,59 +10130,68 @@ module C_syntax (Raw : C_syntax_config) = struct
                 else Plain_accumulator (scope_local_ident id) )
           | Site site -> (ctx.current_kernel_name, site))
         @ !(ctx.volatility_census);
+    {
+      rb_raw_main_doc;
+      rb_part_docs;
+      rb_suppressed_simdgroup_fragments =
+        Set.diff !(ctx.rendered_simdgroup_fragments) !(ctx.unscoped_simdgroup_fragments);
+      rb_emitted_mma_triples = !(ctx.emitted_mma_triples);
+      rb_widest_vector_bytes = !(ctx.widest_vector_bytes);
+    }
+
+  (* Step 8: function-scope declared local/shared arrays in canonical [store_order]. *)
+  let declared_locals ctx ~(rendered_body : rendered_proc_body) =
     let grid_privatized =
       Map.fold ctx.current_grid_private
         ~init:(Set.empty (module Tn))
         ~f:(fun ~key:_ ~data acc -> List.fold data ~init:acc ~f:Set.add)
     in
-    (* The function-scope local arrays, in declaration order: an outlined kernel's parts reach them
-       through pointer parameters of the same names (a dispatch-aliased one is already accessed
-       through its pointer [ident]), so the statements render the same in a part as in place. *)
-    let outlined_locals = ref [] in
-    let declared =
-      let plc = ctx.current_placements in
-      let touched, untouched = ctx.store_order in
-      List.filter_map (touched @ untouched) ~f:(fun tn ->
-          Option.some_if
-            ((not
-                (Tn.Placements.is_virtual_force plc tn (Site "333:local-decl-virtual-query")
-                || Tn.Placements.is_materialized_force plc tn
-                     (Site "336:local-decl-materialized-query")))
-            (* Privatized to a pool-parallel [Grid] loop: declared per chunk inside that loop's body
-               instead (see [parallel_grid_loop]). *)
-            && (not (Set.mem grid_privatized tn))
-            && not
-                 (Set.mem !(ctx.rendered_simdgroup_fragments) tn
-                 && not (Set.mem !(ctx.unscoped_simdgroup_fragments) tn)))
-            (tn, Hashtbl.find_exn traced_store tn))
-    in
-    let main_logic_doc =
-      if serial_workgroup_staging then
-        (* Poison every declared workgroup-shared tile with 0xFF bytes (quiet NaN for every float
-           format, non-zero sentinel for integers) on entry to each workgroup: derived from
-           [declared] so the poisoned set cannot drift from the declared set (gh-ocannl-678). *)
-        let poison_docs =
-          List.filter_map declared ~f:(fun (tn, _) ->
-              if Set.mem workgroup_shared tn then
-                let total_bytes =
-                  shared_total_elems tn * Ops.prec_in_bytes (Lazy.force tn.Tn.storage_prec)
-                in
-                Some (string (shared_poison_line ~ident:(get_ident tn) ~total_bytes))
-              else None)
-        in
-        let inner_doc =
-          match poison_docs with
-          | [] -> raw_main_doc
-          | _ -> separate hardline poison_docs ^^ hardline ^^ raw_main_doc
-        in
-        List.fold_right grid_loops ~init:inner_doc ~f:(fun (sym, ext) body ->
-            group
-              (string ("for (" ^ B.loop_index_type)
-              ^^ pp_symbol sym ^^ string " = 0; " ^^ pp_symbol sym ^^ string " <= "
-              ^^ PPrint.OCaml.int (ext - 1)
-              ^^ string "; ++" ^^ pp_symbol sym ^^ string ") " ^^ brace_block body))
-      else raw_main_doc
-    in
+    let plc = ctx.current_placements in
+    let touched, untouched = ctx.store_order in
+    List.filter_map (touched @ untouched) ~f:(fun tn ->
+        Option.some_if
+          ((not
+              (Tn.Placements.is_virtual_force plc tn (Site "333:local-decl-virtual-query")
+              || Tn.Placements.is_materialized_force plc tn
+                   (Site "336:local-decl-materialized-query")))
+          (* Privatized to a pool-parallel [Grid] loop: declared per chunk inside that loop's body
+             instead (see [parallel_grid_loop]). *)
+          && (not (Set.mem grid_privatized tn))
+          && not (Set.mem rendered_body.rb_suppressed_simdgroup_fragments tn))
+          (tn, Hashtbl.find_exn ctx.current_traced_store tn))
+
+  (* Step 9: shared-tile poisoning and grid-loop wrap under [serial_workgroup_staging]. *)
+  let wrap_main ctx ~serial_workgroup_staging ~grid_loops ~declared raw_main_doc : PPrint.document =
+    let open PPrint in
+    if serial_workgroup_staging then
+      (* Poison every declared workgroup-shared tile with 0xFF bytes (quiet NaN for every float
+         format, non-zero sentinel for integers) on entry to each workgroup: derived from [declared]
+         so the poisoned set cannot drift from the declared set (gh-ocannl-678). *)
+      let poison_docs =
+        List.filter_map declared ~f:(fun (tn, _) ->
+            if Set.mem ctx.current_workgroup_shared tn then
+              let total_bytes =
+                shared_total_elems ctx tn * Ops.prec_in_bytes (Lazy.force tn.Tn.storage_prec)
+              in
+              Some (string (shared_poison_line ~ident:(get_ident tn) ~total_bytes))
+            else None)
+      in
+      let inner_doc =
+        match poison_docs with
+        | [] -> raw_main_doc
+        | _ -> separate hardline poison_docs ^^ hardline ^^ raw_main_doc
+      in
+      List.fold_right grid_loops ~init:inner_doc ~f:(fun (sym, ext) body ->
+          group
+            (string ("for (" ^ B.loop_index_type)
+            ^^ pp_symbol sym ^^ string " = 0; " ^^ pp_symbol sym ^^ string " <= "
+            ^^ PPrint.OCaml.int (ext - 1)
+            ^^ string "; ++" ^^ pp_symbol sym ^^ string ") " ^^ brace_block body))
+    else raw_main_doc
+
+  (* Step 10: heap-spilled locals and serial device scratch-frame plan. *)
+  let plan_local_storage ctx ~(launch : Low_level.launch_dims) ~declared : local_storage_plan =
+    let workgroup_shared = ctx.current_workgroup_shared in
     let private_arrays =
       List.filter_map declared ~f:(fun (tn, _) ->
           Option.some_if (not (Set.mem workgroup_shared tn)) tn)
@@ -10147,19 +10199,19 @@ module C_syntax (Raw : C_syntax_config) = struct
     (* gh-ocannl-1669: the function-scope arrays past the stack budget are heap arrays, freed after
        the main logic. On backends without [shared_decl_prefix], workgroup-shared tiles are plain
        function-scope arrays too and share the same stack budget. *)
-    let heap =
+    let sp_heap =
       match B.shared_decl_prefix with
       | Some _ -> heap_locals ~budget:routine_stack_locals_bytes private_arrays
       | None ->
           let bytes tn =
-            (if Set.mem workgroup_shared tn then shared_total_elems tn else Tn.num_elems tn)
+            (if Set.mem workgroup_shared tn then shared_total_elems ctx tn else Tn.num_elems tn)
             * Ops.prec_in_bytes (Lazy.force tn.Tn.storage_prec)
           in
           heap_locals ~bytes ~budget:routine_stack_locals_bytes (List.map declared ~f:fst)
     in
     (* A single private array left in a CUDA depot can still cost a copy per resident thread. Once
        the combined frame exceeds the budget, give all of its arrays device slices. *)
-    let scratch_frame =
+    let sp_scratch_frame =
       let one = Array.for_all ~f:(Int.equal 1) in
       if one launch.grid && one launch.block then
         Option.bind (B.serial_device_scratch_budget ()) ~f:(fun budget ->
@@ -10183,98 +10235,122 @@ module C_syntax (Raw : C_syntax_config) = struct
             Option.some_if (bytes > budget) (bytes, frame))
       else None
     in
-    let scratch_arrays = Option.value_map scratch_frame ~default:(Map.empty (module Tn)) ~f:snd in
+    let sp_scratch_arrays =
+      Option.value_map sp_scratch_frame ~default:(Map.empty (module Tn)) ~f:snd
+    in
+    { sp_heap; sp_scratch_frame; sp_scratch_arrays }
+
+  (* Step 11: local/shared array declarations, outlined local-array parameters, and heap frees. *)
+  let local_declarations ctx ~(storage_plan : local_storage_plan) ~declared :
+      PPrint.document * (string * string) list * PPrint.document =
+    let open PPrint in
+    let { sp_heap = heap; sp_scratch_arrays = scratch_arrays; _ } = storage_plan in
+    let shared_decl tn =
+      let total_elems = shared_total_elems ctx tn in
+      let typ = B.typ_of_prec @@ Lazy.force tn.storage_prec in
+      match B.shared_decl_prefix with
+      | Some prefix ->
+          (* Workgroup-shared placement (axis-types proposal §3): one tile per workgroup instead of
+             one per thread. [= {0}] is not allowed for shared declarations, so zero-initialization
+             stays as explicit [Zero_out] code (never elided for shared nodes; see
+             [zero_out_loop_redundant]); shared placements otherwise keep the backend's default
+             layout (no [aligned_local_attr]).
+
+             A [Swizzle_b128] tile or any rank >= 2 shared array whose non-power-of-two minor dim is
+             a 16-byte multiple (bank-padded tiles such as 12/36/68 f32 as well as unpadded
+             non-power-of-two 16B-multiple tiles such as 12/24/48 f32, gh-ocannl-1842) is the
+             exception: row starts must stay 16-byte aligned for [ldmatrix] (gh-ocannl-481 item 3)
+             and 128-bit [LDS.128] loads, whereas nvcc drops to element alignment on
+             non-power-of-two shared arrays without the attribute. The GNU attribute spelling is
+             understood by every compiler that has a shared address space here (nvcc, hipcc, MSL's
+             clang). *)
+          (match (swizzle_of ctx) tn with
+            | Some Low_level.Swizzle_b128 -> string "__attribute__((aligned(16))) "
+            | Some Low_level.Swizzle_elem -> empty
+            | None ->
+                let dims = Lazy.force tn.Tn.dims in
+                let n = Array.length dims in
+                if
+                  n >= 2
+                  &&
+                  let c = dims.(n - 1) in
+                  c > 0
+                  && c land (c - 1) <> 0
+                  && c * Ops.prec_in_bytes (Lazy.force tn.storage_prec) % 16 = 0
+                then string "__attribute__((aligned(16))) "
+                else empty)
+          ^^ string prefix ^^ string typ ^^ space
+          ^^ string (get_ident tn)
+          (* A pipelined tile is [pt_depth] rotating copies (gh-487); the accesses select the copy
+             via [pp_pipelined_rotation]. [Schedule.check_hardware_limits] accounts the same
+             multiplier. *)
+          ^^ brackets (OCaml.int total_elems)
+          ^^ semi ^^ hardline
+      | None ->
+          (* gh-ocannl-678: serial barrier-fission rendering on backends without a shared address
+             space declares one plain block-scope (or heap-spilled) array per shared tile, poisoned
+             on entry to each workgroup. *)
+          if Set.mem heap tn then
+            separate_map hardline string
+              (heap_local_lines ~typ ~ident:(get_ident tn) ~elems:total_elems ~zero_init:false)
+            ^^ hardline
+          else
+            (match (swizzle_of ctx) tn with
+              | Some Low_level.Swizzle_b128 -> string "__attribute__((aligned(16))) "
+              | Some Low_level.Swizzle_elem | None -> empty)
+            ^^ string typ ^^ space
+            ^^ string (get_ident tn)
+            ^^ brackets (OCaml.int total_elems)
+            ^^ semi ^^ hardline
+    in
+    let private_decl tn node =
+      let typ = local_array_type ctx tn in
+      let ident = get_ident tn in
+      let zero_init = node.Low_level.zero_initialized_by_code in
+      let decl =
+        match Map.find scratch_arrays tn with
+        | None ->
+            local_array_decl
+              ~alias_ptr:(Set.mem ctx.current_local_ptr_alias tn)
+              ~heap:(Set.mem heap tn) ~typ ~zero_init tn
+        | Some (offset, bytes) ->
+            let decl =
+              string
+                (Printf.sprintf "%s *const %s = (%s *)(%s + %d);" typ ident typ serial_scratch_ident
+                   offset)
+            in
+            if zero_init then
+              decl ^^ hardline ^^ string (Printf.sprintf "memset(%s, 0, %d);" ident bytes)
+            else decl
+      in
+      (decl ^^ hardline, Some (typ, ident))
+    in
+    (* The function-scope local arrays, in declaration order: an outlined kernel's parts reach them
+       through pointer parameters of the same names (a dispatch-aliased one is already accessed
+       through its pointer [ident]), so the statements render the same in a part as in place. *)
+    let decl_docs, outlined_local_opts =
+      List.map declared ~f:(fun (tn, node) ->
+          if Set.mem ctx.current_workgroup_shared tn then (shared_decl tn, None)
+          else private_decl tn node)
+      |> List.unzip
+    in
     let local_decls =
       string "/* Local declarations and initialization. */"
-      ^^ hardline
-      ^^ separate_map empty
-           (fun (tn, node) ->
-             let is_shared = Set.mem workgroup_shared tn in
-             if is_shared then
-               let total_elems = shared_total_elems tn in
-               let typ = B.typ_of_prec @@ Lazy.force tn.storage_prec in
-               match B.shared_decl_prefix with
-               | Some prefix ->
-                   (* Workgroup-shared placement (axis-types proposal §3): one tile per workgroup
-                      instead of one per thread. [= {0}] is not allowed for shared declarations, so
-                      zero-initialization stays as explicit [Zero_out] code (never elided for shared
-                      nodes; see [zero_out_loop_redundant]); shared placements otherwise keep the
-                      backend's default layout (no [aligned_local_attr]).
-
-                      A [Swizzle_b128] tile or any rank >= 2 shared array whose non-power-of-two
-                      minor dim is a 16-byte multiple (bank-padded tiles such as 12/36/68 f32 as
-                      well as unpadded non-power-of-two 16B-multiple tiles such as 12/24/48 f32,
-                      gh-ocannl-1842) is the exception: row starts must stay 16-byte aligned for
-                      [ldmatrix] (gh-ocannl-481 item 3) and 128-bit [LDS.128] loads, whereas nvcc
-                      drops to element alignment on non-power-of-two shared arrays without the
-                      attribute. The GNU attribute spelling is understood by every compiler that has
-                      a shared address space here (nvcc, hipcc, MSL's clang). *)
-                   (match (swizzle_of ctx) tn with
-                     | Some Low_level.Swizzle_b128 -> string "__attribute__((aligned(16))) "
-                     | Some Low_level.Swizzle_elem -> empty
-                     | None ->
-                         let dims = Lazy.force tn.Tn.dims in
-                         let n = Array.length dims in
-                         if
-                           n >= 2
-                           &&
-                           let c = dims.(n - 1) in
-                           c > 0
-                           && c land (c - 1) <> 0
-                           && c * Ops.prec_in_bytes (Lazy.force tn.storage_prec) % 16 = 0
-                         then string "__attribute__((aligned(16))) "
-                         else empty)
-                   ^^ string prefix ^^ string typ ^^ space
-                   ^^ string (get_ident tn)
-                   (* A pipelined tile is [pt_depth] rotating copies (gh-487); the accesses select
-                      the copy via [pp_pipelined_rotation]. [Schedule.check_hardware_limits]
-                      accounts the same multiplier. *)
-                   ^^ brackets (OCaml.int total_elems)
-                   ^^ semi ^^ hardline
-               | None ->
-                   (* gh-ocannl-678: serial barrier-fission rendering on backends without a shared
-                      address space declares one plain block-scope (or heap-spilled) array per
-                      shared tile, poisoned on entry to each workgroup. *)
-                   if Set.mem heap tn then
-                     separate_map hardline string
-                       (heap_local_lines ~typ ~ident:(get_ident tn) ~elems:total_elems
-                          ~zero_init:false)
-                     ^^ hardline
-                   else
-                     (match (swizzle_of ctx) tn with
-                       | Some Low_level.Swizzle_b128 -> string "__attribute__((aligned(16))) "
-                       | Some Low_level.Swizzle_elem | None -> empty)
-                     ^^ string typ ^^ space
-                     ^^ string (get_ident tn)
-                     ^^ brackets (OCaml.int total_elems)
-                     ^^ semi ^^ hardline
-             else
-               let typ = local_array_type ctx tn in
-               outlined_locals := (typ, get_ident tn) :: !outlined_locals;
-               let zero_init = node.Low_level.zero_initialized_by_code in
-               let decl =
-                 match Map.find scratch_arrays tn with
-                 | None ->
-                     local_array_decl
-                       ~alias_ptr:(Set.mem ctx.current_local_ptr_alias tn)
-                       ~heap:(Set.mem heap tn) ~typ ~zero_init tn
-                 | Some (offset, bytes) ->
-                     let ident = get_ident tn in
-                     let decl =
-                       string
-                         (Printf.sprintf "%s *const %s = (%s *)(%s + %d);" typ ident typ
-                            serial_scratch_ident offset)
-                     in
-                     if zero_init then
-                       decl ^^ hardline ^^ string (Printf.sprintf "memset(%s, 0, %d);" ident bytes)
-                     else decl
-               in
-               decl ^^ hardline)
-           declared
+      ^^ hardline ^^ separate empty decl_docs ^^ hardline
     in
-    body := !body ^^ local_decls ^^ hardline;
-    let params =
-      match scratch_frame with
+    let heap_frees =
+      List.fold declared ~init:empty ~f:(fun acc (tn, _) ->
+          if Set.mem heap tn then acc ^^ hardline ^^ heap_local_free tn else acc)
+    in
+    (local_decls, List.filter_opt outlined_local_opts, heap_frees)
+
+  (* Step 12: final parameter list, kernel/part headers, call arguments, and MMA scratch
+     prologue. *)
+  let kernel_headers ctx ~avoid ~name ~launch ~params ~(storage_plan : local_storage_plan)
+      ~(rendered_body : rendered_proc_body) ~outlined_locals : proc_headers =
+    let open PPrint in
+    let ph_params =
+      match storage_plan.sp_scratch_frame with
       | None -> params
       | Some (bytes, _) ->
           params
@@ -10284,15 +10360,16 @@ module C_syntax (Raw : C_syntax_config) = struct
             ]
     in
     let args_docs =
-      List.mapi params ~f:(fun pos (name, _) ->
+      List.mapi ph_params ~f:(fun pos (name, _) ->
           string (B.buffer_prefix ^ name ^ B.buffer_suffix ~pos))
       @ List.map B.extra_args ~f:string
     in
     (* Built once the body has rendered: whether the kernel needs [OCANNL_WIDE_VECTOR_KERNEL] is
        which vectors its renderings declared (gh-ocannl-1103). *)
-    let func_header () =
+    let wide = rendered_body.rb_widest_vector_bytes > 32 in
+    let ph_func_header =
       string
-        (if !(ctx.widest_vector_bytes) <= 32 then B.main_kernel_prefix
+        (if not wide then B.main_kernel_prefix
          else if String.is_empty B.main_kernel_prefix then "OCANNL_WIDE_VECTOR_KERNEL"
          else "OCANNL_WIDE_VECTOR_KERNEL " ^ B.main_kernel_prefix)
       ^^ space ^^ string "void" ^^ space ^^ string name
@@ -10301,75 +10378,78 @@ module C_syntax (Raw : C_syntax_config) = struct
     (* gh-ocannl-1255, gh-ocannl-2372: kernel-scope scratch of the accepted tile-MMA emissions
        (Metal's converted destination boundary's per-simdgroup staging scratch), declared once
        before the main logic. *)
-    (match
-       B.mma_kernel_prologue
-         ~workgroup_threads:(Low_level.launch_block_threads launch)
-         ~triples:!(ctx.emitted_mma_triples)
-     with
-    | [] -> ()
-    | lines ->
-        body :=
-          !body
-          ^^ string "/* Kernel-scope tile-MMA scratch. */"
+    let ph_mma_prologue =
+      match
+        B.mma_kernel_prologue
+          ~workgroup_threads:(Low_level.launch_block_threads launch)
+          ~triples:rendered_body.rb_emitted_mma_triples
+      with
+      | [] -> empty
+      | lines ->
+          string "/* Kernel-scope tile-MMA scratch. */"
           ^^ hardline
           ^^ separate_map hardline string lines
-          ^^ hardline ^^ hardline);
-
+          ^^ hardline ^^ hardline
+    in
     (* gh-ocannl-1603: an outlined kernel's parts take the kernel's own parameters and a pointer per
        function-scope local array, and the kernel calls them in order. *)
     (* A part's name is a file-scope symbol of the library, so it must name nothing else the
        library or the kernel does: another routine of the batch ([avoid]), a node of this kernel
        (a parameter or local would shadow the call), a reserved word, builtin or library name. *)
-    let touched_idents = List.map ctx.touched_tns ~f:get_ident in
+    let ph_touched_idents = List.map ctx.touched_tns ~f:get_ident in
     let taken =
-      lazy (Hash_set.of_list (module String) (avoid @ routine_ident_blacklist @ touched_idents))
+      lazy (Hash_set.of_list (module String) (avoid @ routine_ident_blacklist @ ph_touched_idents))
     in
-    let part_name k =
+    let ph_part_name k =
       let rec free s = if Hash_set.mem (Lazy.force taken) s then free (s ^ "_") else s in
       free (Kernel_outline.part_name ~kernel:name k)
     in
-    let locals = List.rev !outlined_locals in
-    let part_header k =
-      let wide = !(ctx.widest_vector_bytes) > 32 in
+    let ph_part_header k =
       string
         ((if wide then "OCANNL_WIDE_VECTOR_KERNEL " else "")
-        ^ Kernel_outline.part_attribute ^ " void " ^ part_name k)
+        ^ Kernel_outline.part_attribute ^ " void " ^ ph_part_name k)
       ^^ nest 4
            (lparen ^^ hardline
            ^^ separate (comma ^^ hardline)
                 (args_docs
-                @ List.map locals ~f:(fun (typ, ident) ->
+                @ List.map outlined_locals ~f:(fun (typ, ident) ->
                     string (typ ^ " *" ^ B.restrict_keyword ^ " " ^ ident)))
            ^^ rparen)
     in
-    let call_args =
+    let ph_call_args =
       String.concat ~sep:", "
-        (List.map params ~f:(fun (decl, _) -> Kernel_outline.trailing_ident decl)
+        (List.map ph_params ~f:(fun (decl, _) -> Kernel_outline.trailing_ident decl)
         @ List.map B.extra_args ~f:Kernel_outline.trailing_ident
-        @ List.map locals ~f:snd)
+        @ List.map outlined_locals ~f:snd)
     in
+    {
+      ph_params;
+      ph_func_header;
+      ph_mma_prologue;
+      ph_part_name;
+      ph_part_header;
+      ph_call_args;
+      ph_touched_idents;
+    }
+
+  (* Step 13: compose kernel body and separately compilable translation units. *)
+  let assemble_units ~log_prologue ~pooled_prologue ~local_decls ~main_logic_doc ~part_docs
+      ~heap_frees ~log_epilogue ~minted_bound_names ~launch ~(headers : proc_headers) =
+    let open PPrint in
     let main_logic =
       string main_logic_marker ^^ hardline
       ^^
       if List.is_empty part_docs then main_logic_doc
       else
         separate_map hardline
-          (fun k -> string (Printf.sprintf "%s(%s);" (part_name k) call_args))
+          (fun k -> string (Printf.sprintf "%s(%s);" (headers.ph_part_name k) headers.ph_call_args))
           (List.init (List.length part_docs) ~f:Fn.id)
     in
-    body := !body ^^ main_logic;
-    List.iter declared ~f:(fun (tn, _) ->
-        if Set.mem heap tn then body := !body ^^ hardline ^^ heap_local_free tn);
-
-    (match (Utils.debug_log_from_routines (), B.log_channel) with
-    | true, Log_file _ ->
-        body :=
-          !body ^^ hardline
-          ^^ string "if (log_file) { fclose(log_file); log_file = NULL; }"
-          ^^ hardline
-    | _ -> ());
-
-    let func_doc = func_header () ^^ space ^^ brace_block !body in
+    let body =
+      log_prologue ^^ pooled_prologue ^^ local_decls ^^ headers.ph_mma_prologue ^^ main_logic
+      ^^ heap_frees ^^ log_epilogue
+    in
+    let func_doc = headers.ph_func_header ^^ space ^^ brace_block body in
     let units =
       if List.is_empty part_docs then [ func_doc ]
       else
@@ -10380,20 +10460,74 @@ module C_syntax (Raw : C_syntax_config) = struct
           ^^ hardline
         in
         List.mapi part_docs ~f:(fun k part_doc ->
-            guard ^^ part_header k ^^ space ^^ brace_block part_doc)
+            guard ^^ headers.ph_part_header k ^^ space ^^ brace_block part_doc)
         @ [
             guard
             ^^ separate_map hardline
-                 (fun k -> part_header k ^^ semi)
+                 (fun k -> headers.ph_part_header k ^^ semi)
                  (List.init (List.length part_docs) ~f:Fn.id)
             ^^ hardline ^^ func_doc;
           ]
     in
-    ( params,
+    ( headers.ph_params,
       units,
-      List.init (List.length part_docs) ~f:part_name @ minted_bound_names,
-      touched_idents,
+      List.init (List.length part_docs) ~f:headers.ph_part_name @ minted_bound_names,
+      headers.ph_touched_idents,
       launch )
+
+  (** {!compile_proc} as the separately compilable units of the kernel's definition, in emission
+      order: the kernel alone, or -- outlined (gh-ocannl-1603) -- its parts, then the kernel with
+      their declarations. Any partition of them into translation units compiles to the same code,
+      every part being a [noinline] function the kernel calls. *)
+  let compile_proc_units ?(avoid = []) ~name idx_params
+      (Low_level.
+         {
+           traced_store = _;
+           llc;
+           merge_node;
+           optimize_ctx;
+           workgroup_shared;
+           simdgroup_fragments = _;
+           masked_fragments = _;
+           swizzled = _;
+           pipelined;
+           zero_fringe = _;
+           flip_candidates = _;
+           spliced_rbw = _;
+           source = _;
+         } as proc) :
+      (string * kparam_source) list
+      * PPrint.document list
+      * string list
+      * string list
+      * Low_level.launch_dims =
+    let validated, serial_workgroup_staging =
+      validate_and_collapse ~name ~idx_params ~workgroup_shared
+        ~placements:optimize_ctx.Low_level.placements llc
+    in
+    let rotor_checked = check_rotors ~pipelined validated in
+    let launch_plan = prepare_launch ~serial_workgroup_staging rotor_checked proc in
+    let ctx, ptr_params, params = prepare_render ~name ~merge_node ~idx_params launch_plan in
+    let log_prologue, log_epilogue = routine_logging_docs ~merge_node params in
+    let pooled_prologue = pooled_pointer_prologue ctx ~ptr_params in
+    let rendered_body =
+      render_main ctx ~serial_workgroup_staging ~grid_loops:launch_plan.lp_grid_loops
+        launch_plan.lp_proc.Low_level.llc
+    in
+    let declared = declared_locals ctx ~rendered_body in
+    let main_logic_doc =
+      wrap_main ctx ~serial_workgroup_staging ~grid_loops:launch_plan.lp_grid_loops ~declared
+        rendered_body.rb_raw_main_doc
+    in
+    let storage_plan = plan_local_storage ctx ~launch:launch_plan.lp_launch ~declared in
+    let local_decls, outlined_locals, heap_frees = local_declarations ctx ~storage_plan ~declared in
+    let headers =
+      kernel_headers ctx ~avoid ~name ~launch:launch_plan.lp_launch ~params ~storage_plan
+        ~rendered_body ~outlined_locals
+    in
+    assemble_units ~log_prologue ~pooled_prologue ~local_decls ~main_logic_doc
+      ~part_docs:rendered_body.rb_part_docs ~heap_frees ~log_epilogue
+      ~minted_bound_names:launch_plan.lp_minted_bound_names ~launch:launch_plan.lp_launch ~headers
 
   let compile_proc ~name idx_params proc =
     let params, units, _, _, launch = compile_proc_units ~name idx_params proc in
