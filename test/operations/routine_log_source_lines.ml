@@ -87,6 +87,21 @@ let with_routine_logging enabled f =
 let lhs_ident_of_source source =
   Option.map (String.lsplit2 source ~on:'[') ~f:(fun (lhs, _) -> String.strip lhs)
 
+let identity_proj ~n_rhs () =
+  let s = Idx.get_symbol () in
+  let it = Idx.Iterator s in
+  lazy
+    Idx.
+      {
+        components = [| [ (n, s) ] |];
+        lhs_dims = [| n |];
+        rhs_dims = Array.create ~len:n_rhs [| n |];
+        project_lhs = [| it |];
+        project_rhs = Array.create ~len:n_rhs [| it |];
+        extent_syms = [];
+        debug_info = { spec = ""; derived_for = Sexp.Atom ""; trace = [] };
+      }
+
 let () =
   Stdio.eprintf "routine_log_source_lines: backend %s (not part of the golden)\n%!" backend_name;
   p "the run logs its routines to stream files and requests no .ll dumps"
@@ -271,19 +286,6 @@ let () =
   let low_in = mk "rlsl_low_in" and low_out = mk "rlsl_low_out" in
   List.iter [ low_in; low_out ] ~f:Ll_test.materialize;
   let low_comp =
-    let s = Idx.get_symbol () in
-    let it = Idx.Iterator s in
-    let proj : Idx.projections =
-      {
-        components = [| [ (n, s) ] |];
-        lhs_dims = [| n |];
-        rhs_dims = [| [| n |] |];
-        project_lhs = [| it |];
-        project_rhs = [| [| it |] |];
-        extent_syms = [];
-        debug_info = { spec = ""; derived_for = Sexp.Atom ""; trace = [] };
-      }
-    in
     Asgns.to_comp
       (Asgns.Leaf
          (Asgns.Accum_op
@@ -292,7 +294,7 @@ let () =
               accum = Ops.Arg2;
               lhs = low_out;
               rhs = Asgns.Unop { op = Ops.Neg; rhs = Asgns.Node low_in };
-              projections = lazy proj;
+              projections = identity_proj ~n_rhs:1 ();
               projections_debug = "neg";
             }))
   in
@@ -772,4 +774,152 @@ let () =
     (Array.map av ~f:(fun v -> v +. 3.))
     ~f:Float.equal;
   p_all ~min:n "consecutive optimize (annotated -> different) logs the current annotation" ca_src_aa
-    ~f:(String.equal "rlsl_ca_second")
+    ~f:(String.equal "rlsl_ca_second");
+  (* A4 (follow-up to B16): padding-reset stores from [Assignments.reset_padding_regions] leave
+     [debug] blank so [C_syntax]'s batch-wide [store_source_printer] names padded twin nodes and
+     ["__"]-suffixed padded nodes identically on their padding-reset stores and regular stores. *)
+  let mk_padded ~id ~label ~neutral =
+    let tn =
+      Tn.create (Tn.Specified Ops.single) ~id ~label:(Tn.Label.of_string label)
+        ~unpadded_dims:(lazy [| n |])
+        ~padding:(lazy (Some ([| Ops.{ left = 1; right = 1 } |], neutral)))
+        ()
+    in
+    Ll_test.materialize tn;
+    tn
+  in
+  let pad_in = mk "rlsl_pad_in" and pad_bias = mk "rlsl_pad_bias" in
+  List.iter [ pad_in; pad_bias ] ~f:Ll_test.materialize;
+  let bias_v = [| 10.; 20.; 30.; 40. |] in
+  let pad_a = mk_padded ~id:2660201 ~label:"rlsl_pad_twin" ~neutral:7. in
+  let pad_b = mk_padded ~id:2660202 ~label:"rlsl_pad_twin" ~neutral:9. in
+  let pad_twins_comp =
+    Asgns.to_comp
+      (Asgns.Seq
+         ( Asgns.Leaf
+             (Asgns.Accum_op
+                {
+                  initialize_neutral = false;
+                  accum = Ops.Arg2;
+                  lhs = pad_a;
+                  rhs = Asgns.Unop { op = Ops.Neg; rhs = Asgns.Node pad_in };
+                  projections = identity_proj ~n_rhs:1 ();
+                  projections_debug = "pad_a_neg";
+                }),
+           Asgns.Leaf
+             (Asgns.Accum_op
+                {
+                  initialize_neutral = false;
+                  accum = Ops.Arg2;
+                  lhs = pad_b;
+                  rhs =
+                    Asgns.Binop
+                      { op = Ops.Add; rhs1 = Asgns.Node pad_in; rhs2 = Asgns.Node pad_bias };
+                  projections = identity_proj ~n_rhs:2 ();
+                  projections_debug = "pad_b_add";
+                }) ))
+  in
+  let pad_root =
+    let ctx = Context.auto () in
+    let ctx = Context.set_values ctx pad_in av in
+    let ctx = Context.set_values ctx pad_bias bias_v in
+    let ctx = Context.set_values ctx pad_a (Ll_test.blank n) in
+    Context.set_values ctx pad_b (Ll_test.blank n)
+  in
+  let pad_lowering = Context.lower ~name:"rlsl_pad_twins" pad_root pad_twins_comp Idx.Empty in
+  let pad_lowered_stores = stores (Context.lowered pad_lowering).LL.llc in
+  p_all ~min:4 "lowering padded twin assignments leaves every store's debug text empty"
+    pad_lowered_stores ~f:(fun s -> Option.equal String.equal (debug_of s) (Some ""));
+  let (pad_a_vals, pad_b_vals), pad_lines =
+    new_stream_lines ~backend_prefix (fun () ->
+        let pad_code =
+          Utils.with_stated_config
+            [ ("ll_ident_style", "heuristic") ]
+            (fun () -> Context.compile_lowered pad_root pad_lowering)
+        in
+        let pad_ctx, pad_routine = Context.link pad_code in
+        let pad_ctx = Context.run pad_ctx pad_routine in
+        (Context.get_values pad_ctx pad_a, Context.get_values pad_ctx pad_b))
+  in
+  let pad_sources = store_sources_of pad_lines in
+  p_all2 "the padded-twins routine computes twin a's values" pad_a_vals (Array.map av ~f:Float.neg)
+    ~f:Float.equal;
+  p_all2 "the padded-twins routine computes twin b's values" pad_b_vals
+    (Array.map2_exn av bias_v ~f:( +. ))
+    ~f:Float.equal;
+  let pad_a_reg =
+    List.filter pad_sources ~f:(fun s -> String.is_substring s ~substring:"neg(rlsl_pad_in")
+  in
+  let pad_b_reg =
+    List.filter pad_sources ~f:(fun s -> String.is_substring s ~substring:"rlsl_pad_bias")
+  in
+  let pad_a_resets =
+    List.filter pad_sources ~f:(fun s -> String.is_substring s ~substring:":= 7.")
+  in
+  let pad_b_resets =
+    List.filter pad_sources ~f:(fun s -> String.is_substring s ~substring:":= 9.")
+  in
+  let same_lhs_ident expected s =
+    match expected with
+    | Some id -> Option.equal String.equal (lhs_ident_of_source s) (Some id)
+    | None -> false
+  in
+  let pad_a_id = Option.bind (List.hd pad_a_reg) ~f:lhs_ident_of_source in
+  let pad_b_id = Option.bind (List.hd pad_b_reg) ~f:lhs_ident_of_source in
+  p "padded twins take distinct disambiguated source names on their regular stores"
+    (match (pad_a_id, pad_b_id) with
+    | Some id_a, Some id_b ->
+        (not (String.equal id_a "rlsl_pad_twin"))
+        && (not (String.equal id_b "rlsl_pad_twin"))
+        && not (String.equal id_a id_b)
+    | _ -> false);
+  p_all ~min:2 "every padding-reset store for twin a names twin a identically to its regular stores"
+    pad_a_resets ~f:(same_lhs_ident pad_a_id);
+  p_all ~min:2 "every padding-reset store for twin b names twin b identically to its regular stores"
+    pad_b_resets ~f:(same_lhs_ident pad_b_id);
+  let pad_suf = mk_padded ~id:2660203 ~label:"rlsl_pad_suf__" ~neutral:13. in
+  let pad_suf_comp =
+    Asgns.to_comp
+      (Asgns.Leaf
+         (Asgns.Accum_op
+            {
+              initialize_neutral = false;
+              accum = Ops.Arg2;
+              lhs = pad_suf;
+              rhs = Asgns.Unop { op = Ops.Neg; rhs = Asgns.Node pad_in };
+              projections = identity_proj ~n_rhs:1 ();
+              projections_debug = "pad_suf_neg";
+            }))
+  in
+  let pad_suf_root =
+    let ctx = Context.auto () in
+    let ctx = Context.set_values ctx pad_in av in
+    Context.set_values ctx pad_suf (Ll_test.blank n)
+  in
+  let pad_suf_lowering = Context.lower ~name:"rlsl_pad_suf" pad_suf_root pad_suf_comp Idx.Empty in
+  let pad_suf_vals, pad_suf_lines =
+    new_stream_lines ~backend_prefix (fun () ->
+        let pad_suf_code =
+          Utils.with_stated_config
+            [ ("ll_ident_style", "heuristic") ]
+            (fun () -> Context.compile_lowered pad_suf_root pad_suf_lowering)
+        in
+        let pad_suf_ctx, pad_suf_routine = Context.link pad_suf_code in
+        let pad_suf_ctx = Context.run pad_suf_ctx pad_suf_routine in
+        Context.get_values pad_suf_ctx pad_suf)
+  in
+  let pad_suf_sources = store_sources_of pad_suf_lines in
+  p_all2 "the __-suffixed padded routine computes its values" pad_suf_vals
+    (Array.map av ~f:Float.neg) ~f:Float.equal;
+  let pad_suf_reg =
+    List.filter pad_suf_sources ~f:(fun s -> String.is_substring s ~substring:"neg(rlsl_pad_in")
+  in
+  let pad_suf_resets =
+    List.filter pad_suf_sources ~f:(fun s -> String.is_substring s ~substring:":= 13.")
+  in
+  let pad_suf_id = Option.bind (List.hd pad_suf_reg) ~f:lhs_ident_of_source in
+  p "a __-suffixed padded node takes a disambiguated source name on its regular stores"
+    (match pad_suf_id with Some id -> not (String.equal id "rlsl_pad_suf__") | None -> false);
+  p_all ~min:2
+    "every padding-reset store for a __-suffixed node names it identically to its regular stores"
+    pad_suf_resets ~f:(same_lhs_ident pad_suf_id)

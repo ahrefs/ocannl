@@ -50,3 +50,12 @@ consecutive optimize (blank -> annotated) computes its values: true
 consecutive optimize (blank -> annotated) preserves the explicit annotation: true
 consecutive optimize (annotated -> different) computes its values: true
 consecutive optimize (annotated -> different) logs the current annotation: true
+lowering padded twin assignments leaves every store's debug text empty: true
+the padded-twins routine computes twin a's values: true
+the padded-twins routine computes twin b's values: true
+padded twins take distinct disambiguated source names on their regular stores: true
+every padding-reset store for twin a names twin a identically to its regular stores: true
+every padding-reset store for twin b names twin b identically to its regular stores: true
+the __-suffixed padded routine computes its values: true
+a __-suffixed padded node takes a disambiguated source name on its regular stores: true
+every padding-reset store for a __-suffixed node names it identically to its regular stores: true
