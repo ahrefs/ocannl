@@ -3635,10 +3635,20 @@ if harness_leg 'GPU-gated reach'; then
 (test (name plain) (modules plain) (libraries gpu_core)
  ; ocannl-backend: cc -- CPU marker is a negative control
 )
+(test (name bad_marker) (modules bad_marker) (libraries gpu_core)
+ ; ocannl-backend: cuda,bogus -- malformed backend vocabulary must be ignored
+)
+(test (name contra_marker) (modules contra_marker) (libraries gpu_core)
+ (deps (env_var OCANNL_BACKEND))
+ ; ocannl-backend: cuda -- contradictory env_var and marker must be ignored
+)
 (test (name unrelated) (modules unrelated) (libraries gpu_core))
 (executable (name runner) (modules runner) (libraries gpu_core))
 (rule (alias runtest-rule) (action (run %{exe:runner.exe}))
  ; ocannl-backend: metal -- marker on the alias's own rule
+)
+(rule (alias runtest-bad_rule) (action (run %{exe:runner.exe}))
+ ; ocannl-backend: metal
 )
 DUNE
   printf 'let on_gpu = false\nlet () = if on_gpu then ignore Gpu_core.used\n' >"$repo/tests/gpu.ml"
@@ -3654,6 +3664,8 @@ ML
   printf 'module Verdict = struct let leg ~when_:_ ~on:_ () = () end\nlet on_cpu = true\nlet () = Verdict.leg ~when_:on_cpu ~on:"runtime" (); ignore Gpu_core.used\n' >"$repo/tests/cpu_leg.ml"
   printf 'module Verdict = struct let skipped ~backend:_ _ = () end\nlet backend = "cc"\nlet () = if backend <> "cuda" then Verdict.skipped ~backend "GPU claim" else ignore Gpu_core.used\n' >"$repo/tests/skipped_gpu.ml"
   printf 'let () = ignore Gpu_core.used\n' >"$repo/tests/marked.ml"
+  cp "$repo/tests/marked.ml" "$repo/tests/bad_marker.ml"
+  cp "$repo/tests/marked.ml" "$repo/tests/contra_marker.ml"
   cp "$repo/tests/marked.ml" "$repo/tests/runner.ml"
   printf '(* on_gpu; binds_hardware_grid; leg in_leg skipped "cuda" *)\nlet text = "on_gpu binds_hardware_grid leg in_leg skipped cuda"\nlet () = ignore Gpu_core.used\n' >"$repo/tests/plain.ml"
   printf 'let on_gpu = false\nlet () = if on_gpu then ignore Gpu_core.other\n' >"$repo/tests/unrelated.ml"
@@ -3685,6 +3697,31 @@ ML
   if run_affected_mutant "$gpu_label" 'if ($gpu_gated) {'"$gpu_discovery" 'if (0) {'"$gpu_discovery" \
       --gpu-gated --referenced-only HEAD -- lib/gpu_core.ml; then
     expect_mutant "$gpu_label" 0
+  fi
+  gpu_bad_label='negative control: ignoring affected_bad_backend_marker leaks malformed GPU markers into --gpu-gated'
+  if run_affected_mutant "$gpu_bad_label" \
+      'return "bad" if defined dfield($ds->{x}, "affected_bad_backend_marker");' \
+      'return "bad" if 0;' \
+      --gpu-gated --referenced-only HEAD -- lib/gpu_core.ml; then
+    if [ "$rc" = 0 ] && grep -qxF '@tests/runtest-bad_marker' "$out" &&
+       grep -qxF '@tests/runtest-bad_rule' "$out"; then
+      report_mutant 0 "$gpu_bad_label"
+    else
+      report_mutant 1 "$gpu_bad_label" "exit $rc; out: $(tr '\n' ' ' <"$out")"
+    fi
+  fi
+  gpu_contra_label='negative control: bypassing stanza_backend_decl leaks malformed and contradictory GPU markers into --gpu-gated'
+  if run_affected_mutant "$gpu_contra_label" \
+      'my $decl = stanza_backend_decl($ds);' \
+      'my $decl = [ map { @$_ } dfields($ds->{x}, $ds->{kind} eq "rule" ? "affected_rule_backends" : "affected_stanza_backends") ];' \
+      --gpu-gated --referenced-only HEAD -- lib/gpu_core.ml; then
+    if [ "$rc" = 0 ] && grep -qxF '@tests/runtest-bad_marker' "$out" &&
+       grep -qxF '@tests/runtest-contra_marker' "$out" &&
+       grep -qxF '@tests/runtest-bad_rule' "$out"; then
+      report_mutant 0 "$gpu_contra_label"
+    else
+      report_mutant 1 "$gpu_contra_label" "exit $rc; out: $(tr '\n' ' ' <"$out")"
+    fi
   fi
   repo=$saved_repo
 fi
@@ -4094,15 +4131,64 @@ WANT
        [ -e "$repo/rel-since.targets" ]; then
       rel_ok=0
     fi
+    rc=0
+    (cd "$caller_sub" && "$repo/tools/test-run.sh" affected --targets-out=rel-eq.targets HEAD) >"$out" 2>"$err" || rc=$?
+    if [ "$rc" != 0 ] || ! cmp -s "$TMP/ts-base-out" "$out" ||
+       ! grep -v '^#' "$caller_sub/rel-eq.targets" | cmp -s - "$TMP/ts-want-direct" ||
+       [ -e "$repo/rel-eq.targets" ]; then
+      rel_ok=0
+    fi
   else
     rel_ok=0
   fi
   if [ "$rel_ok" = 1 ]; then
-    report 0 'test-run.sh affected resolves relative --targets-out from caller cwd (also after --since) and replaces an existing regular file'
+    report 0 'test-run.sh affected resolves relative --targets-out from caller cwd (also after --since and with =) and replaces an existing regular file'
   else
-    report 1 'test-run.sh affected resolves relative --targets-out from caller cwd (also after --since) and replaces an existing regular file' \
-      "exit $rc; file: $(cat "$caller_sub/rel.targets" "$caller_sub/rel-since.targets" 2>&1); stderr: $(tail -n 5 "$err" | tr '\n' '|')"
+    report 1 'test-run.sh affected resolves relative --targets-out from caller cwd (also after --since and with =) and replaces an existing regular file' \
+      "exit $rc; file: $(cat "$caller_sub/rel.targets" "$caller_sub/rel-since.targets" "$caller_sub/rel-eq.targets" 2>&1); stderr: $(tail -n 5 "$err" | tr '\n' '|')"
   fi
+  # Negative control: dropping OCANNL_TOOL_CALLER_PWD resolution writes into repo root instead of caller cwd.
+  cp "$repo/tools/affected-tests.sh" "$TMP/ts-affected.orig" || exit 2
+  perl -0777 -pe 's/if \[ -n "\$\{OCANNL_TOOL_CALLER_PWD:-\}" \]; then/if false; then/' \
+    "$TMP/ts-affected.orig" >"$repo/tools/affected-tests.sh" && chmod +x "$repo/tools/affected-tests.sh" || exit 2
+  if cmp -s "$TMP/ts-affected.orig" "$repo/tools/affected-tests.sh"; then
+    report 1 'negative control: dropping OCANNL_TOOL_CALLER_PWD misplaces relative --targets-out' 'edit matched nothing'
+  else
+    rm -f "$caller_sub/rel-ctrl.targets" "$repo/rel-ctrl.targets"
+    rc=0
+    (cd "$caller_sub" && "$repo/tools/test-run.sh" affected --targets-out rel-ctrl.targets HEAD) >"$out" 2>"$err" || rc=$?
+    if [ "$rc" = 0 ] && [ ! -e "$caller_sub/rel-ctrl.targets" ] && [ -f "$repo/rel-ctrl.targets" ]; then
+      report 0 'negative control: dropping OCANNL_TOOL_CALLER_PWD writes relative --targets-out to repo root instead of caller cwd'
+    else
+      report 1 'negative control: dropping OCANNL_TOOL_CALLER_PWD writes relative --targets-out to repo root instead of caller cwd' \
+        "exit $rc; caller=$(ls -l "$caller_sub/rel-ctrl.targets" 2>&1); repo=$(ls -l "$repo/rel-ctrl.targets" 2>&1)"
+    fi
+    rm -f "$caller_sub/rel-ctrl.targets" "$repo/rel-ctrl.targets"
+  fi
+  cp "$TMP/ts-affected.orig" "$repo/tools/affected-tests.sh" && chmod +x "$repo/tools/affected-tests.sh" || exit 2
+  # Operand-aware dune-skip scan: `--targets-out --harnesses` treats `--harnesses`
+  # as the filename operand (still selecting dune / resolving against caller cwd),
+  # not as the no-dune `--harnesses` flag.
+  rm -f "$caller_sub/--harnesses" "$repo/--harnesses"
+  rc=0
+  (cd "$caller_sub" && "$repo/tools/test-run.sh" affected --targets-out --harnesses HEAD) >"$out" 2>"$err" || rc=$?
+  nodune_bin=$TMP/ts-nodune
+  mkdir -p "$nodune_bin"
+  for t in bash env perl git sed grep cat rm mktemp dirname basename pwd mkdir tr sort awk; do
+    tp=$(command -v "$t" 2>/dev/null) && [ -x "$tp" ] && ln -sf "$tp" "$nodune_bin/$t" || :
+  done
+  nd_rc=0
+  (cd "$caller_sub" && PATH="$nodune_bin" "$repo/tools/test-run.sh" affected --targets-out --harnesses HEAD) \
+    >"$TMP/ts-nd.out" 2>"$TMP/ts-nd.err" || nd_rc=$?
+  if [ "$rc" = 0 ] && [ -f "$caller_sub/--harnesses" ] && [ ! -e "$repo/--harnesses" ] &&
+     grep -v '^#' "$caller_sub/--harnesses" | cmp -s - "$TMP/ts-want-direct" &&
+     [ "$nd_rc" = 2 ] && grep -qF 'test-run: dune not found' "$TMP/ts-nd.err"; then
+    report 0 'test-run.sh affected treats --harnesses after --targets-out as a filename operand and still selects dune'
+  else
+    report 1 'test-run.sh affected treats --harnesses after --targets-out as a filename operand and still selects dune' \
+      "rc=$rc nd_rc=$nd_rc nd_err=$(tr '\n' '|' <"$TMP/ts-nd.err")"
+  fi
+  rm -f "$caller_sub/--harnesses" "$repo/--harnesses"
 
   # 4. --referenced-only omits link-only slow- aliases from both stdout and slow- stderr lines.
   affected --referenced-only HEAD
@@ -4348,6 +4434,37 @@ DUNE
       report_mutant 1 "$m_op_label" "exit $rc; file: $(cat "$comma_target" 2>&1); stderr: $(tail -n 3 "$err" | tr '\n' '|')"
     fi
   fi
+  # Shared allowlist proof: changing TARGETS_OPERAND_RE in tools/test-run.sh alone
+  # changes both affected --targets-out and test-run.sh --targets-file together, and
+  # removing it fails closed without touching the destination file.
+  cp "$repo/tools/test-run.sh" "$TMP/ts-test-run.orig" || exit 2
+  awk -v q="'" '/^TARGETS_OPERAND_RE=/ { print "TARGETS_OPERAND_RE=" q "^@@?[A-Za-z0-9_.+,/-]+$" q; next } { print }' \
+    "$TMP/ts-test-run.orig" >"$repo/tools/test-run.sh" && chmod +x "$repo/tools/test-run.sh" || exit 2
+  if cmp -s "$TMP/ts-test-run.orig" "$repo/tools/test-run.sh"; then
+    report 1 'shared TARGETS_OPERAND_RE: mutating test-run.sh updates both producer and consumer' 'edit matched nothing'
+  else
+    rm -f "$comma_target"
+    affected --targets-out "$comma_target" --files 'tests,extra/dune'
+    tr_rc=0
+    (cd "$TMP" && OCANNL_BACKEND=cc "$repo/tools/test-run.sh" plan --targets-file "$comma_target") >"$TMP/tr-comma-ok.out" 2>"$TMP/tr-comma-ok.err" || tr_rc=$?
+    if [ "$rc" = 0 ] && grep -qxF '@tests,extra/slow-comma' "$comma_target" &&
+       [ "$tr_rc" = 0 ] && grep -qF '@tests,extra/slow-comma' "$TMP/tr-comma-ok.out"; then
+      report 0 'shared TARGETS_OPERAND_RE: widening it in test-run.sh alone updates both affected --targets-out and test-run.sh --targets-file'
+    else
+      report 1 'shared TARGETS_OPERAND_RE: widening it in test-run.sh alone updates both affected --targets-out and test-run.sh --targets-file' \
+        "affected rc=$rc; tr_rc=$tr_rc; file=$(cat "$comma_target" 2>&1); tr_out=$(cat "$TMP/tr-comma-ok.out"); tr_err=$(cat "$TMP/tr-comma-ok.err")"
+    fi
+  fi
+  grep -v '^TARGETS_OPERAND_RE=' "$TMP/ts-test-run.orig" >"$repo/tools/test-run.sh" && chmod +x "$repo/tools/test-run.sh" || exit 2
+  printf 'keep-missing\n' >"$comma_target"
+  affected --targets-out "$comma_target" --files 'tests,extra/dune'
+  if [ "$rc" = 2 ] && grep -qF 'TARGETS_OPERAND_RE' "$err" && [ "$(cat "$comma_target")" = keep-missing ]; then
+    report 0 'shared TARGETS_OPERAND_RE: missing definition in test-run.sh fails closed and preserves existing destination'
+  else
+    report 1 'shared TARGETS_OPERAND_RE: missing definition in test-run.sh fails closed and preserves existing destination' \
+      "exit $rc; file=$(cat "$comma_target" 2>&1); stderr=$(tail -n 3 "$err" | tr '\n' '|')"
+  fi
+  cp "$TMP/ts-test-run.orig" "$repo/tools/test-run.sh" && chmod +x "$repo/tools/test-run.sh" || exit 2
   rm -rf "$repo/tests,extra" "$comma_target"
 
   repo=$saved_repo

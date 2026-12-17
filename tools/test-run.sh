@@ -676,8 +676,11 @@ reject_misplaced_options() {
 # comma once ended a batch in a misleading backend refusal). A file with no
 # alias at all is refused: `dune build` with no target builds the default
 # alias, a long build that tests nothing.
+# Single authoritative --targets-file operand allowlist, also read by
+# tools/affected-tests.sh --targets-out so producer and consumer cannot drift.
+TARGETS_OPERAND_RE='^@@?[A-Za-z0-9_.+/-]+$'
 read_targets_files() { # FILE... -> targets_list
-  local f path line n operand_re='^@@?[A-Za-z0-9_.+/-]+$'
+  local f path line n
   targets_list=()
   for f do
     case $f in
@@ -696,7 +699,7 @@ read_targets_files() { # FILE... -> targets_list
       case $line in
         *[[:space:]]*) die "--targets-file $f:$n: one alias per line, not: $line" ;;
       esac
-      [[ $line =~ $operand_re ]] ||
+      [[ $line =~ $TARGETS_OPERAND_RE ]] ||
         die "--targets-file $f:$n: not an alias operand (@DIR/NAME): $line"
       targets_list+=("$line")
     done <"$path" || die "--targets-file $f: cannot read $path"
@@ -5144,50 +5147,26 @@ case $sub in
     # `--harnesses` (gh-ocannl-1900) and `--harness-census` (gh-ocannl-2342)
     # read the shell harnesses' own text and ask dune nothing, so they neither
     # contend for `_build` nor need a dune: no query lock, no dune selected.
-    # Read as the helper reads them, anywhere before a `--`, and resolve a
-    # relative `--targets-out` path against the caller's directory (since this
-    # script already cd'd to the repo root).
+    # Read as the helper reads them, anywhere before a `--` (skipping operands
+    # of its two first-pass value flags `--targets-out` and `--why` so e.g.
+    # `--targets-out --harnesses` still takes the lock and selects dune); hand
+    # `$caller_pwd` to `affected-tests.sh` so its own parser resolves relative
+    # paths.
     aff_dune=1
-    aff_args=()
-    aff_seen_dd=0
-    while [ $# -gt 0 ]; do
-      if [ "$aff_seen_dd" = 1 ]; then
-        aff_args+=("$1"); shift; continue
-      fi
-      case $1 in
-        --) aff_seen_dd=1; aff_args+=("$1"); shift ;;
-        --harnesses | --harness-census | --harness-census=*)
-          aff_dune=0; aff_args+=("$1"); shift ;;
-        --targets-out)
-          if [ $# -ge 2 ]; then
-            aff_v=$2
-            case $aff_v in
-              '' | - | /* | [A-Za-z]:[/\\]*) ;;
-              *) aff_v=$caller_pwd/$aff_v ;;
-            esac
-            aff_args+=("$1" "$aff_v"); shift 2
-          else
-            aff_args+=("$1"); shift
-          fi ;;
-        --targets-out=?*)
-          aff_v=${1#--targets-out=}
-          case $aff_v in
-            - | /* | [A-Za-z]:[/\\]*) ;;
-            *) aff_v=$caller_pwd/$aff_v ;;
-          esac
-          aff_args+=("--targets-out=$aff_v"); shift ;;
-        --why)
-          if [ $# -ge 2 ]; then aff_args+=("$1" "$2"); shift 2
-          else aff_args+=("$1"); shift; fi ;;
-        *) aff_args+=("$1"); shift ;;
+    aff_skip=0
+    for aff_arg in "$@"; do
+      if [ "$aff_skip" = 1 ]; then aff_skip=0; continue; fi
+      case $aff_arg in
+        --) break ;;
+        --targets-out | --why) aff_skip=1 ;;
+        --harnesses | --harness-census | --harness-census=*) aff_dune=0 ;;
       esac
     done
-    set -- ${aff_args[@]+"${aff_args[@]}"}
     if [ "$aff_dune" = 1 ]; then
       hold_query_lock "$@"
       select_dune
     fi
-    exec bash tools/affected-tests.sh "$@"
+    exec env OCANNL_TOOL_CALLER_PWD="$caller_pwd" bash tools/affected-tests.sh "$@"
     ;;
   aliases)
     # A test's aliases by family (gh-ocannl-1740): see the header. Paths are

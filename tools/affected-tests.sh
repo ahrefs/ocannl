@@ -29,10 +29,12 @@
 # `tools/test-run.sh run --targets-file` and `plan --targets-file` read (`#`
 # header comment followed by one bare `@alias` per line, sorted), from the same
 # invocation that prints the full list on stdout. Every direct alias is checked
-# against `test-run.sh --targets-file`'s operand allowlist (`^@@?[A-Za-z0-9_.+/-]+$`)
-# before writing; an unrepresentable operand refuses with exit 2 and leaves the
+# against `test-run.sh --targets-file`'s operand allowlist (derived from
+# `TARGETS_OPERAND_RE` in `tools/test-run.sh`) before writing; an unrepresentable
+# operand refuses with exit 2 and leaves the
 # destination untouched. Relative FILE resolves from
-# the caller's working directory. Closed list of destination kinds (checked by
+# the caller's working directory (passed via `OCANNL_TOOL_CALLER_PWD` when
+# invoked through `tools/test-run.sh affected`). Closed list of destination kinds (checked by
 # lstat pre-flight and again before atomic rename):
 #   - absent path in an existing writable parent directory: created atomically
 #     via a same-directory temporary file (O_CREAT|O_EXCL) and rename.
@@ -70,8 +72,10 @@
 # `--gpu-gated` filters the ranked reach to aliases whose owner sources name
 # binds_hardware_grid or on_gpu, or name leg/in_leg/skipped alongside
 # on_cuda/on_hip/on_metal
-# or a literal GPU backend, or whose owner/rule has a stanza-local GPU
-# ocannl-backend marker, or whose owner reads a declared `; ocannl-backend-default:`
+# or a literal GPU backend, or whose owner/rule has a valid stanza-local GPU
+# ocannl-backend marker (using the same strict rule as slow- backend reporting:
+# malformed, duplicate, or contradictory markers are ignored), or whose owner
+# reads a declared `; ocannl-backend-default:`
 # naming a GPU backend (cuda, hip, metal) whose listed `Module.def` targets match
 # the current diff (gh-ocannl-2382).
 # Comments are ignored for source tokens; this reads whole files, not scopes or
@@ -581,7 +585,13 @@ die() { echo "affected: $*" >&2; exit 2; }
 # One collation everywhere: `sort` and Perl's `sort` then agree bytewise, so
 # the printed order never depends on the caller's locale (gh-ocannl-1431).
 export LC_ALL=C
-caller_pwd=$(pwd -P 2>/dev/null) || caller_pwd=$PWD
+if [ -n "${OCANNL_TOOL_CALLER_PWD:-}" ]; then
+  caller_pwd=$OCANNL_TOOL_CALLER_PWD
+else
+  caller_pwd=$(pwd -P 2>/dev/null) || caller_pwd=$PWD
+fi
+unset OCANNL_TOOL_CALLER_PWD
+script_dir=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd) || die "cannot resolve script directory"
 
 reader_kind=
 reader_fixtures=()
@@ -591,14 +601,14 @@ if [ "${1:-}" = --reader-dump ]; then
   case $reader_kind in dune | sh) ;; *) die "unknown fixture reader: $reader_kind" ;; esac
   shift 2
   for fixture do
-    case $fixture in /*) ;; *) fixture=$PWD/$fixture ;; esac
+    case $fixture in /*) ;; *) fixture=$caller_pwd/$fixture ;; esac
     [ -f "$fixture" ] || die "cannot read fixture $fixture"
     reader_fixtures+=("$fixture")
   done
   set --
 fi
 
-CDPATH= cd -P "$(dirname "$0")/.." || die "cannot cd to the repository root"
+CDPATH= cd -P "$script_dir/.." || die "cannot cd to the repository root"
 command -v perl >/dev/null 2>&1 || die "perl not found"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/affected.XXXXXX") || die "cannot create a temporary directory"
@@ -991,7 +1001,6 @@ sub parse_dune {
                 my $bstr = defined $decl ? $decl : ($rest =~ /^([a-z_]+(?:[ \t]*,[ \t]*[a-z_]+)*)/ ? $1 : "");
                 my @bks = ($bstr =~ /^[a-z_]+(?:[ \t]*,[ \t]*[a-z_]+)*$/) ? (split /[ \t]*,[ \t]*/, $bstr) : ();
                 if (@bks) {
-                  push @$el, ["affected_gpu_backend"] if grep { /^(?:cuda|hip|metal)$/ } @bks;
                   push @$el, ["affected_rule_backends", @bks] if $head eq "rule";
                   push @$el, ["affected_stanza_backends", @bks] if $head ne "rule";
                 }
@@ -3934,8 +3943,9 @@ listings
 cat >"$tmp/main.pl" <<'PERL'
 use strict; use warnings;
 use Digest::SHA qw(sha1_hex sha256_hex);
-my ($tmp, $referenced_only, $probe_ok, $qroot, $old_root, $gpu_gated, $for_prepush, $targets_out) = @ARGV;
+my ($tmp, $referenced_only, $probe_ok, $qroot, $old_root, $gpu_gated, $for_prepush, $targets_out, $script_dir) = @ARGV;
 $targets_out //= "";
+$script_dir //= "tools";
 require "$tmp/dune-source.pl";
 require "$tmp/targets-out.pl";
 # While a dune answer is being read, a refusal keeps a copy of it (see keep_raw).
@@ -4391,6 +4401,47 @@ sub rpath {   # BASE/P normalized, repository-relative; undef when it leaves the
   }
   return @parts ? join("/", @parts) : ".";
 }
+# Backend declaration resolution shared by `--gpu-gated` and `slow-` backend
+# reporting: reuses `parse_dune`'s `; ocannl-backend:` tags and reads
+# `(deps ... (env_var OCANNL_BACKEND))` through `:NAME`/`file` forms, matching
+# `Dune_stanza_scan`.
+sub deps_has_env_var {
+  my ($args, $name) = @_;
+  return 0 unless $args;
+  my $rec;
+  $rec = sub {
+    my ($x) = @_;
+    return 0 unless ref $x && @$x && !ref $x->[0];
+    return 1 if @$x == 2 && $x->[0] eq "env_var" && !ref $x->[1] && $x->[1] eq $name;
+    if (($x->[0] =~ /^:/ && $x->[0] ne ":include") || $x->[0] eq "file") {
+      return 1 if grep { $rec->($_) } @$x[1 .. $#$x];
+    }
+    return 0;
+  };
+  return (grep { $rec->($_) } @$args) ? 1 : 0;
+}
+sub stanza_backend_decl {
+  my ($ds) = @_;
+  # Strict vocabulary, duplicate, `none`-alone, reason, and single-marker checks
+  # were already performed once in `parse_dune` via `affected_bad_backend_marker`.
+  return "bad" if defined dfield($ds->{x}, "affected_bad_backend_marker");
+  my $tag = $ds->{kind} eq "rule" ? "affected_rule_backends" : "affected_stanza_backends";
+  my @mfields = dfields($ds->{x}, $tag);
+  return "bad" if @mfields > 1;
+  my @mbks = map { @$_ } @mfields;
+  my $has_ev = 0;
+  if ($ds->{kind} eq "library") {
+    for my $it (dfields($ds->{x}, "inline_tests")) {
+      $has_ev = 1 if grep { deps_has_env_var($_, "OCANNL_BACKEND") } dfields(["inline_tests", @$it], "deps");
+    }
+  } else {
+    $has_ev = 1 if grep { deps_has_env_var($_, "OCANNL_BACKEND") } dfields($ds->{x}, "deps");
+  }
+  return "bad" if @mbks && $has_ev;
+  return ["any"] if $has_ev;
+  return [sort @mbks] if @mbks;
+  return undef;
+}
 my @gpu_stanzas; # stanza-local backend markers, kept out of the build reading
 my @rule_backend_stanzas; # rules with explicit ocannl-backend: markers
 my %default_defs; # default name -> { backends => [...], targets => [[Mod, def], ...], has_gpu => bool, where => str }
@@ -4411,7 +4462,10 @@ for my $f (grep { $_ ne "" } split /\n/, slurp("$tmp/dune-files")) {
     my $mitems = eval { parse_dune($dune_text{$f}, $f, 1) } or fail($@ =~ s/\n$//r);
     for my $ds (dune_stanzas($fdir, $mitems)) {
       push @{$backend_by_dir{$ds->{dir}}}, $ds;
-      push @gpu_stanzas, $ds if $gpu_gated && defined dfield($ds->{x}, "affected_gpu_backend");
+      if ($gpu_gated) {
+        my $decl = stanza_backend_decl($ds);
+        push @gpu_stanzas, $ds if ref $decl && grep { /^(?:cuda|hip|metal)$/ } @$decl;
+      }
       push @rule_backend_stanzas, $ds if $ds->{kind} eq "rule" && defined dfield($ds->{x}, "affected_rule_backends");
       for my $def (dfields($ds->{x}, "affected_default_def")) {
         my ($dname, $bstr, $tstr, $where) = @$def;
@@ -6477,46 +6531,8 @@ sub cross_reason {
   splice @top, 3 if @top > 3;
   return join(", ", map { sprintf "%s (%d aliases)", s/[^[:print:]]/?/gr, $count{$_} } @top);
 }
-# Backend declaration resolution for `slow-` aliases (gh-ocannl-2882): reuses
-# `parse_dune`'s `; ocannl-backend:` tags and reads `(deps ... (env_var
-# OCANNL_BACKEND))` through `:NAME`/`file` forms, matching `Dune_stanza_scan`.
-sub deps_has_env_var {
-  my ($args, $name) = @_;
-  return 0 unless $args;
-  my $rec;
-  $rec = sub {
-    my ($x) = @_;
-    return 0 unless ref $x && @$x && !ref $x->[0];
-    return 1 if @$x == 2 && $x->[0] eq "env_var" && !ref $x->[1] && $x->[1] eq $name;
-    if (($x->[0] =~ /^:/ && $x->[0] ne ":include") || $x->[0] eq "file") {
-      return 1 if grep { $rec->($_) } @$x[1 .. $#$x];
-    }
-    return 0;
-  };
-  return (grep { $rec->($_) } @$args) ? 1 : 0;
-}
-sub stanza_backend_decl {
-  my ($ds) = @_;
-  # Strict vocabulary, duplicate, `none`-alone, reason, and single-marker checks
-  # were already performed once in `parse_dune` via `affected_bad_backend_marker`.
-  return "bad" if defined dfield($ds->{x}, "affected_bad_backend_marker");
-  my $tag = $ds->{kind} eq "rule" ? "affected_rule_backends" : "affected_stanza_backends";
-  my @mfields = dfields($ds->{x}, $tag);
-  return "bad" if @mfields > 1;
-  my @mbks = map { @$_ } @mfields;
-  my $has_ev = 0;
-  if ($ds->{kind} eq "library") {
-    for my $it (dfields($ds->{x}, "inline_tests")) {
-      $has_ev = 1 if grep { deps_has_env_var($_, "OCANNL_BACKEND") } dfields(["inline_tests", @$it], "deps");
-    }
-  } else {
-    $has_ev = 1 if grep { deps_has_env_var($_, "OCANNL_BACKEND") } dfields($ds->{x}, "deps");
-  }
-  return "bad" if @mbks && $has_ev;
-  return ["any"] if $has_ev;
-  return [sort @mbks] if @mbks;
-  return undef;
-}
+# Backend declaration resolution for `slow-` aliases (gh-ocannl-2882) delegates
+# stanza-level checks to `stanza_backend_decl` above.
 sub rule_aliases {
   my ($ds) = @_;
   return map { grep { !ref } @$_ } dfields($ds->{x}, "alias"), dfields($ds->{x}, "aliases");
@@ -6628,11 +6644,24 @@ my @direct_selected = grep { !$gpu_gated || $gpu_reason{$_} } sort keys %out;
 my @link_selected = grep { !$gpu_gated || $gpu_reason{$_} } @link_only;
 my @selected = (@direct_selected, $omit_link_by ? () : @link_selected);
 if (length $targets_out && !$verdict{incomplete}) {
-  # Match `tools/test-run.sh` (`read_targets_files`): every written line must
-  # pass the consumer's operand allowlist before replacing the destination.
-  my $targets_operand_re = qr/^@@?[A-Za-z0-9_.+\/-]+$/;
+  # Derive the --targets-file operand allowlist from its single owner in
+  # `tools/test-run.sh` so producer and consumer cannot drift.
+  my $runner_path = "$script_dir/test-run.sh";
+  open my $rfh, "<", $runner_path
+    or fail("--targets-out: cannot read $runner_path for TARGETS_OPERAND_RE: $!");
+  my @pats;
+  while (my $line = <$rfh>) {
+    push @pats, $1 if $line =~ /^TARGETS_OPERAND_RE='([^'\r\n]+)'\r?$/;
+  }
+  close $rfh;
+  fail("--targets-out: expected exactly one TARGETS_OPERAND_RE='...' definition in $runner_path (found " . scalar(@pats) . ")")
+    unless @pats == 1;
+  my $targets_operand_pat = $pats[0];
+  my $targets_operand_re = eval { qr/\A(?:$targets_operand_pat)\z/ };
+  fail("--targets-out: invalid TARGETS_OPERAND_RE `$targets_operand_pat` in $runner_path: $@")
+    unless defined $targets_operand_re;
   for my $op (@direct_selected) {
-    fail("--targets-out: direct alias `$op` is not a valid --targets-file operand (must match ^@@?[A-Za-z0-9_.+/-]+\$); refusing to write $targets_out")
+    fail("--targets-out: direct alias `$op` is not a valid --targets-file operand (must match $targets_operand_pat); refusing to write $targets_out")
       unless $op =~ $targets_operand_re;
   }
   my $hdr = sprintf("# affected: direct tier (%s%d alias(es), %d link-only omitted)\n",
@@ -6760,7 +6789,7 @@ printf STDERR "affected: verdict=%s\n", join(",", grep { $verdict{$_} } qw(cross
 exit($verdict{incomplete} ? 3 : 0);
 PERL
 rc=0
-perl "$tmp/main.pl" "$tmp" "$referenced_only" "$probe_ok" "$qroot" "$tmp/probe-old" "$gpu_gated" "$for_prepush" "$targets_out" || rc=$?
+perl "$tmp/main.pl" "$tmp" "$referenced_only" "$probe_ok" "$qroot" "$tmp/probe-old" "$gpu_gated" "$for_prepush" "$targets_out" "$script_dir" || rc=$?
 # 4: the probe loaded, but dune could not print a rule there (an input the copy
 # lacks, say): the whole reading again, without the probe.
 if [ "$rc" = 4 ] && [ "$probe_ok" = 1 ]; then
@@ -6773,6 +6802,6 @@ if [ "$rc" = 4 ] && [ "$probe_ok" = 1 ]; then
   fi
   listings
   rc=0
-  perl "$tmp/main.pl" "$tmp" "$referenced_only" "$probe_ok" "$qroot" "$tmp/probe-old" "$gpu_gated" "$for_prepush" "$targets_out" || rc=$?
+  perl "$tmp/main.pl" "$tmp" "$referenced_only" "$probe_ok" "$qroot" "$tmp/probe-old" "$gpu_gated" "$for_prepush" "$targets_out" "$script_dir" || rc=$?
 fi
 exit "$rc"
