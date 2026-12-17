@@ -13,6 +13,7 @@ open Ocannl
 open Ocannl.Operation.DSL_modules
 module SC = Ir.Schedule_cache
 module Asgns = Ir.Assignments
+module Cache_plant = Test_utils.Cache_plant
 open Verdict.Claims
 
 let () = Fissioned_chain.small_menu ()
@@ -45,27 +46,30 @@ let serial_values ~tag comp (output : Tensor.t) =
 
 let double_run_tune ?settings ?timing_ctx ~beam_width ~rounds ~cache_dir ~measure ~output comp =
   let report = ref None in
-  let got, record =
+  let (got, identity, ios), record =
     Scripted_search.scripted ?settings ~measure (fun () ->
         let root = Context.cpu () in
         let tctx = Option.map timing_ctx ~f:(fun mk -> mk ()) in
+        let search_ctx = Option.value tctx ~default:root in
+        let identity = Option.is_some (Context.timing_identity search_ctx) in
         Exn.protect
           ~finally:(fun () ->
             Option.iter tctx ~f:Context.release;
             Context.release root)
           ~f:(fun () ->
-            let ctx, routine =
-              Autotune.tune ~beam_width ~rounds ~repeats:1 ~cache_dir ?timing_ctx:tctx
-                ~report:(fun r -> report := Some r)
-                root comp Ir.Indexing.Empty
+            let (ctx, routine), ios =
+              SC.recording_cache_io (fun () ->
+                  Autotune.tune ~beam_width ~rounds ~repeats:1 ~cache_dir ?timing_ctx:tctx
+                    ~report:(fun r -> report := Some r)
+                    root comp Ir.Indexing.Empty)
             in
             let ctx = Context.run (Context.run ctx routine) routine in
             let values = Context.get_values ctx output.Tensor.value in
             Context.release ctx;
-            values))
+            (values, identity, ios)))
   in
   let report = Option.value_exn ~here:[%here] !report in
-  (report, got, Scripted_search.measured record.windows)
+  (report, got, Scripted_search.measured record.windows, identity, ios)
 
 let () =
   let cache_chain = "autotune_cache_fss_chain" in
@@ -114,7 +118,10 @@ let () =
     (match obs_c1.report.Autotune.default_ms with
     | Some d_ms -> Float.(obs_c1.report.Autotune.best_ms <= d_ms)
     | None -> false);
-  p "chain: second call hits the cache and preserves fissioned crown and default_ms"
+  Cache_plant.unless_unkeyed_or_refused
+    ~identity:(obs_c1.identity && obs_c2.identity)
+    (obs_c1.ios @ obs_c2.ios)
+    "chain: second call hits the cache and preserves fissioned crown and default_ms"
     (replayed obs_c2.report && obs_c2.report.Autotune.fissioned
     && Option.is_some obs_c2.report.Autotune.default_ms);
   p_close "chain: searched values match expected" obs_c1.output expected_e ~tol:approx_tol;
@@ -123,6 +130,7 @@ let () =
   (* Rewrite stored entry's default_fingerprint to verify stale reference is dropped while hit
      survives. *)
   let bctx = Context.cpu () in
+  let bctx_identity = Option.is_some (Context.timing_identity bctx) in
   let base_opt = ref None in
   let bctx2, _ =
     Context.compile
@@ -140,17 +148,40 @@ let () =
   let key_chain = SC.cache_key ~timing_identity:(Context.timing_identity bctx) ~regime base_canon in
   Context.release bctx2;
   Context.release bctx;
-  let stale_entry = Option.value_exn ~here:[%here] (SC.lookup ~dir:cache_chain ~key:key_chain) in
-  SC.store ~dir:cache_chain ~key:key_chain
-    { stale_entry with SC.default_fingerprint = Some "a-different-config" };
-  let obs_c3 =
-    Scripted_search.search ~output:e ~cache_dir:cache_chain ~beam_width:2 ~rounds:1 ~tag:"fss_c3"
-      ~measure:chain_measure chain_comp
+  let stale_lookup, stale_lookup_ios =
+    SC.recording_cache_io (fun () -> SC.lookup ~dir:cache_chain ~key:key_chain)
   in
-  p "chain: stale default_fingerprint drops default_ms while keeping cache hit"
-    (replayed obs_c3.report && Option.is_none obs_c3.report.Autotune.default_ms);
-  p_close "chain: stale-fingerprint replay values match expected" obs_c3.output expected_e
-    ~tol:approx_tol;
+  (match stale_lookup with
+  | Some stale_entry ->
+      let (), stale_store_ios =
+        SC.recording_cache_io (fun () ->
+            SC.store ~dir:cache_chain ~key:key_chain
+              { stale_entry with SC.default_fingerprint = Some "a-different-config" })
+      in
+      let obs_c3 =
+        Scripted_search.search ~output:e ~cache_dir:cache_chain ~beam_width:2 ~rounds:1
+          ~tag:"fss_c3" ~measure:chain_measure chain_comp
+      in
+      Cache_plant.unless_unkeyed_or_refused
+        ~identity:(obs_c1.identity && bctx_identity && obs_c3.identity)
+        (obs_c1.ios @ stale_lookup_ios @ stale_store_ios @ obs_c3.ios)
+        "chain: stale default_fingerprint drops default_ms while keeping cache hit"
+        (replayed obs_c3.report && Option.is_none obs_c3.report.Autotune.default_ms);
+      p_close "chain: stale-fingerprint replay values match expected" obs_c3.output expected_e
+        ~tol:approx_tol;
+      Cache_plant.not_every_store_refused
+        ~expected:(obs_c1.identity && bctx_identity)
+        "chain: not every schedule-cache store was refused" (obs_c1.ios @ stale_store_ios)
+  | None ->
+      let chain_ios = obs_c1.ios @ stale_lookup_ios in
+      Cache_plant.unless_unkeyed_or_refused
+        ~identity:(obs_c1.identity && bctx_identity)
+        chain_ios "chain: stale default_fingerprint drops default_ms while keeping cache hit" false;
+      Cache_plant.unless_unkeyed_or_refused
+        ~identity:(obs_c1.identity && bctx_identity)
+        chain_ios "chain: stale-fingerprint replay values match expected" false;
+      Cache_plant.not_every_store_refused ~expected:false
+        "chain: not every schedule-cache store was refused" obs_c1.ios);
 
   (* === Leg 2: whole-routine 32x32 matmul sketch with timing_ctx (search -> hit) === *)
   let m = 32 in
@@ -176,11 +207,11 @@ let () =
     else if String.is_prefix w.label ~prefix:"W_sketch[" then 1.5 +. (0.01 *. Float.of_int w.ordinal)
     else 3.0 +. (0.01 *. Float.of_int w.ordinal)
   in
-  let mr1, got_mm1, _ =
+  let mr1, got_mm1, _, mm1_id, mm1_ios =
     double_run_tune ~timing_ctx:Context.cpu ~beam_width:2 ~rounds:0 ~cache_dir:cache_mm
       ~measure:mm_measure ~output:mc1 mm_comp
   in
-  let mr2, got_mm2, _ =
+  let mr2, got_mm2, _, mm2_id, mm2_ios =
     double_run_tune ~timing_ctx:Context.cpu ~beam_width:2 ~rounds:0 ~cache_dir:cache_mm
       ~measure:mm_measure ~output:mc1 mm_comp
   in
@@ -189,7 +220,8 @@ let () =
     && mr1.Autotune.sketch_candidates > 0
     && mr1.Autotune.mma_candidates > 0
     && mr1.Autotune.fiss_mma_candidates < mr1.Autotune.mma_candidates);
-  p "matmul: second call replays cached crown" (replayed mr2);
+  Cache_plant.unless_unkeyed_or_refused ~identity:(mm1_id && mm2_id) (mm1_ios @ mm2_ios)
+    "matmul: second call replays cached crown" (replayed mr2);
   p_close "matmul: searched routine matches serial twin on double run" got_mm1 got_mm_serial
     ~tol:approx_tol;
   p_close "matmul: cached replay matches serial twin on double run" got_mm2 got_mm_serial
@@ -226,7 +258,7 @@ let () =
     else if String.is_prefix w.label ~prefix:"F_sketch[" then 1.5 +. (0.01 *. Float.of_int w.ordinal)
     else 3.0 +. (0.01 *. Float.of_int w.ordinal)
   in
-  let fs_report, got_fs, _ =
+  let fs_report, got_fs, _, _, _ =
     double_run_tune
       ~settings:[ ("autotune_seeded_singles", "false") ]
       ~beam_width:2 ~rounds:0 ~cache_dir:"" ~measure:fs_measure ~output:qe1
@@ -261,12 +293,12 @@ let () =
   let%op qd3 = qa + qb in
   Train.set_materialized qd3.Tensor.value;
   let%op qf3 = qc16 * qd3 in
-  let report_b, _, _ = tune_ms "fss_ms_b" (Train.forward qf3) qf3 in
+  let report_b, _, _, _, _ = tune_ms "fss_ms_b" (Train.forward qf3) qf3 in
   let qg_ab, ms_comp = Fissioned_chain.chain_with_output () in
   let got_ms_serial =
     serial_values ~tag:"fss_ms_serial" (named "fss_ms_serial" (Ll_test.unowned_copy ms_comp)) qg_ab
   in
-  let report_ab, got_ms, measured_ab = tune_ms "fss_ms_ab" ms_comp qg_ab in
+  let report_ab, got_ms, measured_ab, _, _ = tune_ms "fss_ms_ab" ms_comp qg_ab in
   Fissioned_chain.menu_claim measured_ab;
   (* Reuse Leg 3's single-site [qd * qc] search as site A rather than searching the same site
      twice. *)

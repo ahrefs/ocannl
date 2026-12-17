@@ -3,6 +3,8 @@ control: warm call hit the cache: true
 control: replayed routine computes the reference values: true
 control: releasing the replayed winner returns live working pools to baseline: true
 control: releasing the replayed winner returns unreleased contexts to baseline: true
+setup: second cold search populated cache for fault legs: true
+setup: not every schedule-cache store was refused: true
 hit-report fault: on_seeded_plan fired once during cache replay: true
 hit-report fault: injected exception propagates unwrapped: true
 hit-report fault: replayed context was allocated before the fault: true

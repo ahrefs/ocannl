@@ -19,6 +19,8 @@
 open Base
 open Ocannl
 open Ocannl.Operation.DSL_modules
+module SC = Ir.Schedule_cache
+module Cache_plant = Test_utils.Cache_plant
 open Verdict.Claims
 
 let approx_tol _ = 1e-4
@@ -100,25 +102,27 @@ let () =
      can retain [timing_ctx], its snapshot, or its lowering across [Gc_witness.reclaimed]. *)
   let[@inline never] start_with_timing_ctx caller_ctx =
     let timing_root, timing_ctx = make_warm_ctx () in
+    let timing_id = Option.is_some (Context.timing_identity timing_ctx) in
     let rep = ref None in
     reset_tracking ();
     recording := true;
-    let deferred =
+    let deferred, ios =
       Exn.protect
         ~finally:(fun () ->
           recording := false;
           Context.release timing_ctx;
           Context.release timing_root)
         ~f:(fun () ->
-          with_deterministic_search (fun () ->
-              Wrapped.tune_deferred ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir ~timing_ctx
-                ~report:(fun r -> rep := Some r)
-                caller_ctx comp Ir.Indexing.Empty))
+          SC.recording_cache_io (fun () ->
+              with_deterministic_search (fun () ->
+                  Wrapped.tune_deferred ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir ~timing_ctx
+                    ~report:(fun r -> rep := Some r)
+                    caller_ctx comp Ir.Indexing.Empty)))
     in
-    (deferred, !rep)
+    (deferred, !rep, timing_id, ios)
   in
   let root1, caller1 = make_warm_ctx () in
-  let deferred1, rep1 = start_with_timing_ctx caller1 in
+  let deferred1, rep1, timing_id1, ios1 = start_with_timing_ctx caller1 in
   let snaps1 = !snapshot_weaks and lows1 = !lowering_weaks in
   p "timing_ctx deferred: cold search completed"
     (match rep1 with Some { Autotune.outcome = Autotune.Searched; _ } -> true | _ -> false);
@@ -135,27 +139,38 @@ let () =
 
   (* --- Leg 2: tune_deferred on warm cache hit (no timing_ctx) --- *)
   let[@inline never] start_cache_hit caller_ctx =
+    let caller_id = Option.is_some (Context.timing_identity caller_ctx) in
     let rep = ref None in
     reset_tracking ();
     recording := true;
-    let deferred =
+    let deferred, ios =
       Exn.protect
         ~finally:(fun () -> recording := false)
         ~f:(fun () ->
-          Wrapped.tune_deferred ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
-            ~report:(fun r -> rep := Some r)
-            caller_ctx comp Ir.Indexing.Empty)
+          SC.recording_cache_io (fun () ->
+              with_deterministic_search (fun () ->
+                  Wrapped.tune_deferred ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+                    ~report:(fun r -> rep := Some r)
+                    caller_ctx comp Ir.Indexing.Empty)))
     in
-    (deferred, !rep)
+    (deferred, !rep, caller_id, ios)
   in
   let root2, caller2 = make_warm_ctx () in
-  let deferred2, rep2 = start_cache_hit caller2 in
+  let deferred2, rep2, caller_id2, ios2 = start_cache_hit caller2 in
   let lows2 = !lowering_weaks in
-  p "cache-hit deferred: warm call hit the cache"
+  let hit_identity = timing_id1 && caller_id2 and hit_ios = ios1 @ ios2 in
+  Cache_plant.unless_unkeyed_or_refused ~identity:hit_identity hit_ios
+    "cache-hit deferred: warm call hit the cache"
     (match rep2 with Some { Autotune.outcome = Autotune.Cache_replay; _ } -> true | _ -> false);
   p "cache-hit deferred: base lowering was captured via D.lower_outcome" (not (List.is_empty lows2));
-  p_all "cache-hit deferred: base lowering is collected while deferred relink is live" lows2
-    ~f:(fun w -> Gc_witness.reclaimed w);
+  let gc_label = "cache-hit deferred: base lowering is collected while deferred relink is live" in
+  let gc_on =
+    if not hit_identity then Cache_plant.unkeyed_on
+    else if Cache_plant.refused_in hit_ios gc_label then Cache_plant.refused_on
+    else ""
+  in
+  Verdict.gated_all ~aggregation:`Environment ~when_:(String.is_empty gc_on) ~on:gc_on gc_label
+    lows2 ~f:(fun w -> Gc_witness.reclaimed w);
   verify_shipped ~tag:"cache-hit deferred" deferred2;
   Context.release caller2;
   Context.release root2;

@@ -5,6 +5,7 @@ chain: searched values match expected: true
 chain: cached replay values match expected: true
 chain: stale default_fingerprint drops default_ms while keeping cache hit: true
 chain: stale-fingerprint replay values match expected: true
+chain: not every schedule-cache store was refused: true
 matmul: whole-routine sketch and MMA candidates seeded outside fission counter: true
 matmul: second call replays cached crown: true
 matmul: searched routine matches serial twin on double run: true

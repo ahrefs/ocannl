@@ -1618,6 +1618,7 @@
   arrayjit.verdict
   gc_witness
   ll_test
+  test_utils
   arrayjit.autotune
   arrayjit.context)
  (preprocess
@@ -1730,6 +1731,7 @@
   ll_test
   fissioned_chain
   scripted_search
+  test_utils
   arrayjit.autotune
   arrayjit.context)
  (preprocess
@@ -2147,6 +2149,7 @@
   stdio
   arrayjit.verdict
   ll_test
+  test_utils
   arrayjit.autotune
   arrayjit.context)
  (preprocess
