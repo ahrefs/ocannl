@@ -15361,7 +15361,7 @@
  ; ocannl-backend: none -- links no backend: it parses embedded scanner source and the manifest's text.
  (name refusal_manifest_sync_cases)
  (package neural_nets_lib)
- (deps ocannl_config ../support/refusal_control_manifest.ml)
+ (deps ocannl_config dune ../support/refusal_control_manifest.ml)
  (modules refusal_manifest_sync_cases)
  (libraries base stdio test_scan arrayjit.verdict))
 

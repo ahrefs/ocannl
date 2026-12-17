@@ -32,6 +32,8 @@
 #   8. a plan naming no golden runs nothing and hands nothing to the offers.
 #   9. --accept-offer hands the engine its KEY=CLAIM as ONE argument, spaces and `=` in the claim
 #      and all, and refuses a missing one before anything runs (gh-ocannl-1840).
+#   10. a scanner with two goldens (including an alias whose name differs from `runtest-<stem>`,
+#      and two goldens under one alias) runs each alias once and promotes every golden.
 #   1b. leg 1 under the host's /bin/bash, which on macOS is Bash 3.2: an empty array expanded under
 #      `set -u` is an unbound variable there, which ended the second round. Not applicable
 #      (gh-ocannl-1839) where the probe sees that /bin/bash expand one, as Bash 4.4 on does (CI's
@@ -94,7 +96,7 @@ echo "run $ROUND" >"$run/log"
 . ./scenario
 : >"$run/promotions"
 rc=0
-for out in $(cd out && find . -type f | sort); do
+for out in $(cd out && find . -type f | LC_ALL=C sort); do
   path=${out#./}
   cmp -s "out/$path" "$path" 2>/dev/null && continue
   echo "$path" >>"$run/promotions"
@@ -323,5 +325,42 @@ leg_9() {
   fi
 }
 harness_leg_run '9: --accept-offer reaches the engine as one argument' leg_9
+
+leg_10() {
+  local r=$TMP/10 plan scenario runs
+  plan='rerun: @test/operations/runtest-scanner
+rerun: @test/operations/runtest-scanner-drifted test/operations/scanner_drifted.expected
+rerun: @test/operations/runtest-scanner-drifted test/operations/scanner_extra.expected
+rerun: @test/operations/runtest-audit
+'
+  scenario='echo "primary: new" >out/test/operations/scanner.expected
+echo "drifted: new" >out/test/operations/scanner_drifted.expected
+echo "extra: new" >out/test/operations/scanner_extra.expected
+{ echo "audit saw:"; cat test/operations/scanner.expected; } >out/test/operations/audit.expected'
+  fixture "$r" "$scenario" "$plan"
+  echo "primary: old" >"$r/test/operations/scanner.expected"
+  echo "drifted: old" >"$r/test/operations/scanner_drifted.expected"
+  echo "extra: old" >"$r/test/operations/scanner_extra.expected"
+  printf 'audit saw:\nprimary: old\n' >"$r/test/operations/audit.expected"
+  sync "$r"
+  runs=$(grep '^test-run run build' "$r/calls")
+  if [ "$(cat "$r/rc")" = 0 ] && [ "$(cat "$r/round")" = 3 ] &&
+    printf '%s\n' "$runs" | head -1 |
+      grep -qx 'test-run run build --force @test/operations/runtest-scanner @test/operations/runtest-scanner-drifted @test/operations/runtest-audit' &&
+    grep -q '^promote .*test/operations/scanner\.expected' "$r/calls" &&
+    grep -q '^promote .*test/operations/scanner_drifted\.expected' "$r/calls" &&
+    grep -q '^promote .*test/operations/scanner_extra\.expected' "$r/calls" &&
+    grep -qx 'promote test/operations/audit.expected' "$r/calls" &&
+    ! grep -q 'outside the goldens' "$r/stdout" &&
+    [ "$(cat "$r/test/operations/scanner_drifted.expected")" = "drifted: new" ] &&
+    [ "$(cat "$r/test/operations/scanner_extra.expected")" = "extra: new" ] &&
+    printf 'audit saw:\nprimary: new\n' | cmp -s - "$r/test/operations/audit.expected"; then
+    report 0 "10: a scanner with two goldens runs every diff alias once and promotes every golden"
+  else
+    report 1 "10: a scanner with two goldens runs every diff alias once and promotes every golden" \
+      "see $r (rc $(cat "$r/rc"))"
+  fi
+}
+harness_leg_run '10: a scanner with two goldens runs and promotes every golden' leg_10
 
 finish
