@@ -784,7 +784,7 @@ let dump prog =
 let () =
   let started = Mtime_clock.counter () in
   let seconds () = Mtime.Span.to_float_ns (Mtime_clock.count started) /. 1e9 in
-  let batch_seconds = ref [] in
+  let batch_records = ref [] in
   match only with
   | Some sub ->
       List.iter programs ~f:(fun prog ->
@@ -802,7 +802,7 @@ let () =
                 let name = Printf.sprintf "wsg_%s%d" (prec_name prec) k in
                 let before = seconds () in
                 let outcomes = run_batch ~name progs in
-                batch_seconds := (name, seconds () -. before) :: !batch_seconds;
+                batch_records := (name, progs, seconds () -. before) :: !batch_records;
                 outcomes))
       in
       let checked =
@@ -903,25 +903,65 @@ let () =
         (List.count checked ~f:(fun o -> o.operand_out_of_order))
         (List.count checked ~f:(fun o -> o.shared))
         (seconds ());
-      p_empty ~min:floor "every disagreement is a known finding" ~over:checked !findings;
-      (* The wall-time claim is relative to this run, so a slow or loaded box cannot fail it: a cost
-         blow-up in part of the grammar lands in the batches holding it, and stands out against the
-         run's own median batch (the slowest is 1.5 medians on cc, multidev_cc and Metal); so does a
-         refused batch's retry, one compile per program, where a compile's fixed cost dominates (cc:
-         about 26 medians). A slowdown every batch shares is the box's or the backend's, not this
-         generator's to judge: no absolute bound or single-compile unit holds across boxes and
-         backends (multidev_cc on minix took 185 s, Metal 20 s; Metal's shader cache makes a lone
-         compile 4-13 ms). *)
-      let times = List.map !batch_seconds ~f:snd |> List.sort ~compare:Float.compare in
+      (* The wall-time claim is relative to this run's median, so a steady slowdown shared by every
+         batch -- a slower box or constant background load -- leaves the ratio unchanged: a cost
+         blow-up in part of the grammar lands in the batches holding it and stands out against the
+         median (the slowest is ~1.5 medians on cc, multidev_cc and Metal), as does a refused
+         batch's one-by-one retry (cc: ~26 medians). A transient load burst on a shared box CAN
+         stall a single batch past 10 medians (seen on macbook-pro: median 0.587 s, slowest 6.019 s,
+         wsg_i3227, 3/3 reruns green). Re-time up to [max_retimes] outlier batches once under
+         [Kernel_code_cache.with_cold_caches] with a distinct routine name ([<name>_retime], so
+         neither the in-process kernel cache nor an OS shader cache can mask a genuine blow-up),
+         accepting the re-time only when every retried program succeeds cleanly and stopping early
+         once an outlier reproduces. A slowdown every batch shares is the box's or the backend's,
+         not this generator's to judge: no absolute bound or single-compile unit holds across boxes
+         and backends (multidev_cc on minix took 185 s, Metal 20 s; Metal's shader cache makes a
+         lone compile 4-13 ms). *)
+      let times =
+        List.map !batch_records ~f:(fun (_, _, t) -> t) |> List.sort ~compare:Float.compare
+      in
       let median = List.nth_exn times (List.length times / 2) in
-      let slowest_name, slowest =
+      let slowest_name, _, slowest =
         Option.value_exn
-          (List.max_elt !batch_seconds ~compare:(fun (_, a) (_, b) -> Float.compare a b))
+          (List.max_elt !batch_records ~compare:(fun (_, _, a) (_, _, b) -> Float.compare a b))
       in
       Stdio.eprintf
         "where_scope_generator batch times: median %.3f s, slowest %.3f s (%s) (not part of the \
          golden)\n\
          %!"
         median slowest slowest_name;
-      p_all ~min:floor_batches "no batch took more than 10 times the median batch" !batch_seconds
+      let max_retimes = 3 in
+      let outcome_clean o =
+        List.mem known_findings (descriptor o.prog) ~equal:String.equal
+        || Option.is_none o.refused && o.values_ok && o.twin_ok && o.order_ok && o.text_deps_ok
+           && o.walk_deps_ok && o.dead_ok
+      in
+      let effective_times =
+        let retimes_left = ref max_retimes in
+        let confirmed_slow = ref false in
+        List.map (List.rev !batch_records) ~f:(fun (name, progs, t) ->
+            if Float.(t <= 10. * median) || !confirmed_slow || !retimes_left <= 0 then (name, t)
+            else (
+              Int.decr retimes_left;
+              let retime_name = name ^ "_retime" in
+              let before = seconds () in
+              let retime_outcomes =
+                Ir.Kernel_code_cache.with_cold_caches (fun () -> run_batch ~name:retime_name progs)
+              in
+              let retimed = seconds () -. before in
+              let retime_ok =
+                Int.equal (List.length retime_outcomes) (List.length progs)
+                && List.for_all retime_outcomes ~f:outcome_clean
+              in
+              Stdio.eprintf
+                "where_scope_generator retimed outlier %s: %.3f s -> %.3f s (ok=%b, median %.3f s) \
+                 (not part of the golden)\n\
+                 %!"
+                name t retimed retime_ok median;
+              let best = if retime_ok then Float.min t retimed else t in
+              if Float.(best > 10. * median) then confirmed_slow := true;
+              (name, best)))
+      in
+      p_empty ~min:floor "every disagreement is a known finding" ~over:checked !findings;
+      p_all ~min:floor_batches "no batch took more than 10 times the median batch" effective_times
         ~f:(fun (_, t) -> Float.(t <= 10. * median))
