@@ -573,6 +573,65 @@ let () =
           has_all (Shape.error_to_string_hum msg trace) composite_needles
       in
       p "get_dim_index on (2*5)<+0 reports output extent 10 and input extent 9" ok_dim_to_proj;
+      (* Solved composite outputs behind projection variables in [proj_env.v_env]: strided [y = 2*x]
+         (extents 10 and 9) and concatenated [y = Concat [x; 1]] (extents 6 and 5). *)
+      let fresh_dim d =
+        let r =
+          Row.fresh_row_proj
+            {
+              beg_dims = [];
+              dims = [ Row.get_default_dim ~d () ];
+              bcast = Broadcastable;
+              prov = Row.empty_provenance;
+            }
+        in
+        List.hd_exn r.dims
+      in
+      let check_var_composite label rhs ~out_d ~in_d =
+        let y = Row.get_var ~name:"y" () in
+        let eqs =
+          Row.get_proj_equations
+            [ Row.Dim_eq { d1 = Var y; d2 = rhs; origin = [] } ]
+            Row.dim_map_empty Row.empty_env
+        in
+        let penv = Row.solve_proj_equations eqs ~resolved_padding:[] in
+        let win_y =
+          Row.Affine
+            {
+              stride = 1;
+              over = Var y;
+              conv =
+                Some { dilation = 1; kernel = Row.get_default_dim ~d:0 (); use_padding = false };
+              stride_offset = 0;
+            }
+        in
+        let needles =
+          [
+            "valid window conv(y+0)";
+            "kernel size at least 1, got 0";
+            Printf.sprintf "output extent %d" out_d;
+            Printf.sprintf "input extent %d" in_d;
+          ]
+        in
+        let ok =
+          try
+            ignore (Row.get_dim_index penv win_y : Ir.Indexing.axis_index);
+            false
+          with Row.Shape_error (msg, trace) ->
+            has_all (Shape.error_to_string_hum msg trace) needles
+        in
+        p label ok
+      in
+      let x5 = fresh_dim 5 and d1 = fresh_dim 1 in
+      check_var_composite
+        "get_dim_index on y<+0 with y = 2*5 in v_env reports output extent 10 and input extent 9"
+        (Row.Affine { stride = 2; over = x5; conv = None; stride_offset = 0 })
+        ~out_d:10 ~in_d:9;
+      check_var_composite
+        "get_dim_index on y<+0 with y = Concat [5; 1] in v_env reports output extent 6 and input \
+         extent 5"
+        (Row.Concat [ x5; d1 ])
+        ~out_d:6 ~in_d:5;
       (* Positive control: k = 1 neighbour succeeds. *)
       let o = Row.get_default_dim ~d:5 () in
       let o_row =

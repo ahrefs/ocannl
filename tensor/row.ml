@@ -8766,6 +8766,9 @@ let symbolic_concat_error dim =
    had size 1, and below 0 projection lookup fails late as an unknown projection. Refuse where
    solved windows become projections ([to_proj] and [dim_to_proj]), where every size is already
    solved, naming the window, the kernel axis, and both extents. *)
+let valid_window_extent ~stride ~dilation ~out_d ~kernel_size =
+  (stride * (out_d - 1)) + effective_kernel_span ~dilation ~kernel_size
+
 let rec solved_extent_of_dim ~var_extent = function
   | Dim { d; _ } -> Some d
   | Sym s -> Some (sym_dim_extent_exn s)
@@ -8778,8 +8781,7 @@ let rec solved_extent_of_dim ~var_extent = function
       Option.map (solved_extent_of_dim ~var_extent over) ~f:(fun d -> stride * d)
   | Affine { stride; over; conv = Some { dilation; kernel; use_padding = false }; _ } ->
       Option.map2 (solved_extent_of_dim ~var_extent over) (solved_extent_of_dim ~var_extent kernel)
-        ~f:(fun out_d k_d ->
-          (stride * (out_d - 1)) + effective_kernel_span ~dilation ~kernel_size:k_d)
+        ~f:(fun out_d kernel_size -> valid_window_extent ~stride ~dilation ~out_d ~kernel_size)
 
 let check_valid_window_kernel_size ?spec ~window ~stride ~dilation ~use_padding ~kernel ~kernel_size
     ~output_extent () =
@@ -8793,7 +8795,7 @@ let check_valid_window_kernel_size ?spec ~window ~stride ~dilation ~use_padding 
     let extents =
       match output_extent () with
       | Some out_d ->
-          let in_d = (stride * (out_d - 1)) + effective_kernel_span ~dilation ~kernel_size in
+          let in_d = valid_window_extent ~stride ~dilation ~out_d ~kernel_size in
           let stride_part = if stride = 1 then "" else [%string ", stride %{stride#Int}"] in
           let dilation_part = if dilation = 1 then "" else [%string ", dilation %{dilation#Int}"] in
           [%string
@@ -8866,7 +8868,10 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
                      [ Dim_mismatch [ dim ] ] )
         in
         let output_extent () =
-          solved_extent_of_dim ~var_extent:(fun _ -> None) (subst_dim env over)
+          solved_extent_of_dim
+            ~var_extent:(fun v ->
+              match Map.find proj_axis_env v with Some (Fixed_idx _) -> Some 1 | _ -> None)
+            (subst_dim env over)
         in
         check_valid_window_kernel_size ?spec ~window ~stride ~dilation ~use_padding ~kernel
           ~kernel_size ~output_extent ();
@@ -9232,9 +9237,24 @@ let rec dim_to_proj proj_env : dim -> proj = function
                  ( "projection_of_solved_dims: a window kernel must be a single axis",
                    [ Dim_mismatch [ kernel ] ] )
       in
+      let rec proj_extent visited : proj -> int option = function
+        | Proj (_, { d; _ }) -> Some d
+        | Var v ->
+            if List.mem visited v ~equal:equal_dim_var then None
+            else Option.bind (Hashtbl.find proj_env.v_env v) ~f:(proj_extent (v :: visited))
+        | Solved (Fixed_idx _) -> Some 1
+        | Solved _ -> None
+        | Conv_input { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
+            Option.map (proj_extent visited over) ~f:(fun d -> stride * d)
+        | Conv_input
+            { stride; over; conv = Some { dilation; kernel_size; use_padding = false; _ }; _ } ->
+            Option.map (proj_extent visited over) ~f:(fun out_d ->
+                valid_window_extent ~stride ~dilation ~out_d ~kernel_size)
+        | Concat proj_dims -> Some (List.sum (module Int) proj_dims ~f:(fun (_, { d; _ }) -> d))
+      in
       check_valid_window_kernel_size ~window ~stride ~dilation ~use_padding ~kernel ~kernel_size
         ~output_extent:(fun () ->
-          solved_extent_of_dim ~var_extent:(fun v -> extent_of_proj (Var v)) over)
+          solved_extent_of_dim ~var_extent:(fun v -> proj_extent [] (Var v)) over)
         ();
       Conv_input
         {

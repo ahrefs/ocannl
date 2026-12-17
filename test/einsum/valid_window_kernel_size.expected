@@ -60,5 +60,7 @@ get_dim_index on 5<+0 refused naming extents: true
 get_dim_index on 5<+-1 refused naming extents: true
 get_proj_equations on (2*5)<+0 reports output extent 10 and input extent 9: true
 get_dim_index on (2*5)<+0 reports output extent 10 and input extent 9: true
+get_dim_index on y<+0 with y = 2*5 in v_env reports output extent 10 and input extent 9: true
+get_dim_index on y<+0 with y = Concat [5; 1] in v_env reports output extent 6 and input extent 5: true
 get_dim_index on 5<+1 (k=1 neighbour) succeeds: true
 plain a => a on [0] still solves to [0]: true
