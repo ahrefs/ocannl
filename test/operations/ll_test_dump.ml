@@ -1,6 +1,7 @@
 (** [Ll_test]'s IR dump: hand-built IR leaves [<name>-unoptimized.ll] and [<name>.ll] under the gate
-    a backend's own lowering uses, and nothing with it off. [optimize_scoped] optimizes [raw] and
-    only then swaps in [scoped], so its dump is [raw]'s, as its documentation says. *)
+    a backend's own lowering uses, and nothing with it off or when [~dump:false] is passed.
+    [optimize_scoped] optimizes [raw] and only then swaps in [scoped], so its dump is [raw]'s, as
+    its documentation says. *)
 
 open Base
 module Ll = Ll_test
@@ -10,7 +11,7 @@ open Verdict.Claims
 let node = Ll.node_factory ~first_id:17230 ~dims:[| 1 |] ()
 let out = node "out"
 let store v = Ll.set out [| Ll.fixed 0 |] v
-let optimize ~name llc = Ll.optimize ~materialized:[ out ] ~name llc
+let optimize ?dump ~name llc = Ll.optimize ~materialized:[ out ] ?dump ~name llc
 
 let with_gate on f =
   let saved = Utils.settings.output_debug_files_in_build_directory in
@@ -48,4 +49,26 @@ let () =
             (Ll.optimize_scoped ~materialized:[ out ] ~name ~raw:(store (Ll.c 7.)) (store (Ll.c 9.))
               : Ir.Low_level.optimized));
       p "optimize_scoped: .ll is raw's, not the scoped program"
-        (holds ~ext:".ll" name "out[0] := 7.0"))
+        (holds ~ext:".ll" name "out[0] := 7.0"));
+  case "no_dump" (fun () ->
+      let check_suppressed label name run =
+        with_gate true run;
+        p (label ^ ": no .ll when ~dump:false") (not (dumped ~ext:".ll" name));
+        p
+          (label ^ ": no -unoptimized.ll when ~dump:false")
+          (not (dumped ~suffix:"-unoptimized" ~ext:".ll" name))
+      in
+      check_suppressed "optimize_in" "ltd_nodump_in" (fun () ->
+          ignore
+            (Ll.optimize_in ~materialized:[ out ] ~dump:false
+               (Ir.Low_level.empty_optimize_ctx ())
+               ~name:"ltd_nodump_in" sum
+              : Ir.Low_level.optimized));
+      check_suppressed "optimize" "ltd_nodump_opt" (fun () ->
+          ignore (optimize ~dump:false ~name:"ltd_nodump_opt" sum : Ir.Low_level.optimized));
+      check_suppressed "optimize_scoped" "ltd_nodump_scoped" (fun () ->
+          ignore
+            (Ll.optimize_scoped ~materialized:[ out ] ~dump:false ~name:"ltd_nodump_scoped"
+               ~raw:(store (Ll.c 7.))
+               (store (Ll.c 9.))
+              : Ir.Low_level.optimized)))

@@ -557,18 +557,25 @@ let with_virtualize_settings settings f =
     The IR goes where a backend's own lowering leaves it, under that lowering's gate: with
     [output_debug_files_in_build_directory] on (for one run,
     [OCANNL_OUTPUT_DEBUG_FILES_IN_BUILD_DIRECTORY=true dune build @test/operations/runtest-<name>])
-    [build_files/<exe>/] gets [<name>-unoptimized.ll] and [<name>.ll]. *)
+    [build_files/<exe>/] gets [<name>-unoptimized.ll] and [<name>.ll], unless [~dump:false] is
+    passed. Pass [~dump:false] for auxiliary hand-built fixtures inside a test that sets
+    [output_debug_files_in_build_directory <- true] (e.g. for [Generated.read]) or lives in
+    [codegen_text_inventory], so those fixtures emit no extra [.ll] files into [build_files/]. *)
 let optimize_in ?(materialized = []) ?(static_indices = []) ?blends_value_selects ?accum_prec
-    (ctx : LL.optimize_ctx) ~name llc : LL.optimized =
+    ?(dump = true) (ctx : LL.optimize_ctx) ~name llc : LL.optimized =
   LL.decide_materialized ~provenance:(Tn.Site "589:test-ll-materialize") ctx materialized;
-  LL.optimize ?blends_value_selects ?accum_prec ctx
-    ~unoptim_ll_source:(Utils.output_to_build_file ~suffix:"-unoptimized" ~extension:".ll" name)
-    ~ll_source:(Utils.output_to_build_file ~extension:".ll" name)
-    ~name static_indices llc
+  let unoptim_ll_source, ll_source =
+    if dump then
+      ( Utils.output_to_build_file ~suffix:"-unoptimized" ~extension:".ll" name,
+        Utils.output_to_build_file ~extension:".ll" name )
+    else (None, None)
+  in
+  LL.optimize ?blends_value_selects ?accum_prec ctx ~unoptim_ll_source ~ll_source ~name
+    static_indices llc
 
 (** [optimize ~name llc] is {!optimize_in} in a fresh lineage. *)
-let optimize ?materialized ?static_indices ?blends_value_selects ?accum_prec ~name llc =
-  optimize_in ?materialized ?static_indices ?blends_value_selects ?accum_prec
+let optimize ?materialized ?static_indices ?blends_value_selects ?accum_prec ?dump ~name llc =
+  optimize_in ?materialized ?static_indices ?blends_value_selects ?accum_prec ?dump
     (LL.empty_optimize_ctx ()) ~name llc
 
 (** [optimize_scoped ~name ~raw scoped] is the supported route for hand-built IR in the
@@ -584,8 +591,9 @@ let optimize ?materialized ?static_indices ?blends_value_selects ?accum_prec ~na
     the value's operands cannot be annotated validly at both the scope's precision and the slot's
     ([run]'s [two_loops] in [test/operations/integer_scope_collapse.ml] is the pattern).
 
-    Its [.ll] dumps (see {!optimize_in}) are therefore [raw]'s. The program that executes is
-    [scoped]: the backend's source for the routine, under the same gate, is what shows it.
+    Its [.ll] dumps (see {!optimize_in}, controlled by [?dump]) are therefore [raw]'s. The program
+    that executes is [scoped]: the backend's source for the routine, under the same gate, is what
+    shows it.
 
     Since [scoped] replaces the schedule AFTER {!Ir.Low_level.optimize}, the entry gate of
     [Low_level.optimize_proc] ([validate_scope_bodies], [validate_guarded_reads] and the other
@@ -603,8 +611,8 @@ let optimize ?materialized ?static_indices ?blends_value_selects ?accum_prec ~na
     — green for the wrong reason, which is how two [accum_width.ml] legs passed while executing
     [acc[0] = acc[0]]. This seam is what gh-ocannl-693's codegen accumulator peel will replace as
     the one localization route. *)
-let optimize_scoped ?materialized ?static_indices ~name ~raw scoped : LL.optimized =
-  let o = optimize ?materialized ?static_indices ~name raw in
+let optimize_scoped ?materialized ?static_indices ?dump ~name ~raw scoped : LL.optimized =
+  let o = optimize ?materialized ?static_indices ?dump ~name raw in
   { o with LL.llc = scoped }
 
 (** Post-optimization placement probes. Decisions live on the [optimize_ctx]'s placements
