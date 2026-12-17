@@ -283,6 +283,13 @@ module Label = struct
   let pp ?(sep = "_") fmt l = Stdlib.Format.pp_print_string fmt (String.concat ~sep l)
 end
 
+module Debug_name = struct
+  type t = string [@@deriving sexp_of]
+
+  let pp = Stdlib.Format.pp_print_string
+  let output = Stdlib.Out_channel.output_string
+end
+
 type t = {
   storage_prec : Ops.prec Lazy.t;
   dims : int array Lazy.t;
@@ -303,7 +310,7 @@ type t = {
   mutable alias_of : ((t * Indexing.static_symbol) option[@sexp.opaque]);
   mutable slice_of : ((t * Indexing.static_symbol) option[@sexp.opaque]);
   mutable backend_info : Sexp.t;
-  mutable code_name : string option;
+  mutable code_name : Debug_name.t option;
 }
 [@@deriving sexp_of]
 
@@ -520,20 +527,14 @@ let transition_memory_mode ~debug_name:name current mode provenance =
 
 let update_memory_mode tn mode provenance =
   tn.memory_mode_intent <-
-    Some
-      (transition_memory_mode
-         ~debug_name:(debug_name tn [@message_only "names the node in the transition's refusal"])
-         tn.memory_mode_intent mode provenance)
+    Some (transition_memory_mode ~debug_name:(debug_name tn) tn.memory_mode_intent mode provenance)
 
 let add_backend_info tn elem =
   if not @@ Utils.sexp_mem ~elem tn.backend_info then
     tn.backend_info <- Utils.sexp_append ~elem tn.backend_info
 
 let update_prec ?only_if tn prec =
-  try
-    Prec_cell.update_prec ?only_if
-      ~name:(fun () -> (debug_name tn [@message_only "names the node in a precision conflict"]))
-      tn.delayed_prec_unsafe prec
+  try Prec_cell.update_prec ?only_if ~name:(fun () -> debug_name tn) tn.delayed_prec_unsafe prec
   with Utils.User_error message when tn.precision_from_data ->
     raise
     @@ Utils.User_error
@@ -543,18 +544,14 @@ let update_prec ?only_if tn prec =
 
 let update_infer_prec ?only_if tn delayed_prec =
   Prec_cell.update_infer_prec ?only_if
-    ~name:(fun () -> (debug_name tn [@message_only "names the node in a precision conflict"]))
+    ~name:(fun () -> debug_name tn)
     tn.delayed_prec_unsafe delayed_prec
 
 let follow_prec ?only_if tn delayed_prec =
-  Prec_cell.follow ?only_if
-    ~name:(fun () -> (debug_name tn [@message_only "names the node in a precision conflict"]))
-    tn.delayed_prec_unsafe delayed_prec
+  Prec_cell.follow ?only_if ~name:(fun () -> debug_name tn) tn.delayed_prec_unsafe delayed_prec
 
 let follow_prec_if_free tn delayed_prec =
-  Prec_cell.follow_if_free
-    ~name:(fun () -> (debug_name tn [@message_only "names the node in a precision conflict"]))
-    tn.delayed_prec_unsafe delayed_prec
+  Prec_cell.follow_if_free ~name:(fun () -> debug_name tn) tn.delayed_prec_unsafe delayed_prec
 
 let bottom_up_prec tn = Prec_cell.bottom_up tn.delayed_prec_unsafe
 let stated_prec tn = Prec_cell.stated tn.delayed_prec_unsafe
@@ -815,9 +812,8 @@ module Placements = struct
   type nonrec t = { table : (tn, memory_mode * provenance) Hashtbl.t }
 
   let sexp_of_t p =
-    [%sexp_of: (string * (memory_mode * provenance)) list]
-      (List.map (Hashtbl.to_alist p.table) ~f:(fun (tn, d) ->
-           ((debug_name tn [@message_only "the placements' sexp shows each node by name"]), d)))
+    [%sexp_of: (Debug_name.t * (memory_mode * provenance)) list]
+      (List.map (Hashtbl.to_alist p.table) ~f:(fun (tn, d) -> (debug_name tn, d)))
 
   let create () = { table = Hashtbl.create (module Key) }
   let copy p = { table = Hashtbl.copy p.table }
@@ -827,10 +823,7 @@ module Placements = struct
 
   let update p tn mode provenance =
     Hashtbl.set p.table ~key:tn
-      ~data:
-        (transition_memory_mode
-           ~debug_name:(debug_name tn [@message_only "names the node in the transition's refusal"])
-           (get p tn) mode provenance)
+      ~data:(transition_memory_mode ~debug_name:(debug_name tn) (get p tn) mode provenance)
 
   let promote_local_to_device p tn provenance =
     match get p tn with

@@ -86,7 +86,10 @@ let names_entry ?(caller = "Schedule.apply") ~what ~acc msg =
   Stdio.eprintf "%s: %s (not part of the golden)\n%!" what msg;
   String.is_substring msg ~substring:(caller ^ ": the program entering the schedule")
   && String.is_substring msg ~substring:"impure scope body"
-  && String.is_substring msg ~substring:("Set writes the tensor node " ^ Tn.debug_name acc)
+  && String.is_substring msg
+       ~substring:
+         (Stdlib.Format.asprintf "Set writes the tensor node %a" Tn.Debug_name.pp
+            (Tn.debug_name acc))
 
 let entry_refusal ~what ~acc f =
   match counting (fun () -> Result.try_with f) with
@@ -177,7 +180,8 @@ let () =
     [ hidden; twin ] ~f:(fun c ->
       match Sched.op_legality c.opt (fst (Sched.coalesce ~outer:c.r ~inner:c.i)) with
       | Sched.Op_illegal why ->
-          String.is_substring why ~substring:(Tn.debug_name c.acc ^ "[")
+          String.is_substring why
+            ~substring:(Stdlib.Format.asprintf "%a[" Tn.Debug_name.pp (Tn.debug_name c.acc))
           && String.is_substring why ~substring:"as two adjacent plain iterators"
       | _ -> false);
   (* The statement-level twin: the op reads the write and refuses. *)

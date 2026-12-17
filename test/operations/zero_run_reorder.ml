@@ -121,7 +121,8 @@ let execute ~name ~transform =
 let check_values ~what got =
   List.iter2_exn nodes got ~f:(fun tn values ->
       p_all2
-        (Printf.sprintf "%s: %s holds the reference's values" what (Tn.debug_name tn))
+        (Stdlib.Format.asprintf "%s: %a holds the reference's values" what Tn.Debug_name.pp
+           (Tn.debug_name tn))
         values (expected tn) ~f:Float.equal)
 
 type arm = {
@@ -188,7 +189,9 @@ let () =
         (String.concat ~sep:" "
            (List.map !segments ~f:(fun (k, pre, _, _) ->
                 Printf.sprintf "%s%d" (kind k) (List.length (LL.flat_lines [ pre.LL.llc ])))))
-        (String.concat ~sep:" " (List.map order ~f:Tn.debug_name));
+        (String.concat ~sep:" "
+           (List.map order ~f:(fun tn ->
+                Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn))));
       p (arm ^ ": the zero runs are reordered") (not (List.equal Tn.equal order original_order));
       if folds then
         p

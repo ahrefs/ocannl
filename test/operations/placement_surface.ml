@@ -126,7 +126,8 @@ let enablement_fixture =
   let show ordering =
     let ranked = Autotune.rank_flip_candidates ~ordering ~enablement ~disablement candidates in
     List.iter ranked ~f:(fun fc ->
-        Stdio.printf "  %-12s %-11s -> %s%s\n" (Tn.debug_name fc.LL.fc_tn)
+        Stdio.printf "  %-12s %-11s -> %s%s\n"
+          (Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name fc.LL.fc_tn))
           (LL.reading_to_string fc.LL.fc_default)
           (String.concat ~sep:", "
              (List.map fc.LL.fc_alternatives ~f:(fun fa ->
@@ -291,8 +292,12 @@ let () =
                 ~allmat
             in
             Stdio.eprintf "%s enablement={%s} disablement={%s}\n%!" (tag label)
-              (String.concat ~sep:", " (List.map (Set.to_list en) ~f:Tn.debug_name))
-              (String.concat ~sep:", " (List.map (Set.to_list dis) ~f:Tn.debug_name));
+              (String.concat ~sep:", "
+                 (List.map (Set.to_list en) ~f:(fun tn ->
+                      Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn))))
+              (String.concat ~sep:", "
+                 (List.map (Set.to_list dis) ~f:(fun tn ->
+                      Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn))));
             (en, dis)
           in
           let en, dis = measure "bare" ~base ~allmat in

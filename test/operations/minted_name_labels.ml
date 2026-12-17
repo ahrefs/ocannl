@@ -54,7 +54,7 @@ let input k = Array.init n ~f:(fun i -> Float.of_int ((((i * 5) + (k * 3)) % 11)
 
 let code_name tn =
   match tn.Tn.code_name with
-  | Some name -> name
+  | Some name -> Stdlib.Format.asprintf "%a" Tn.Debug_name.pp name
   | None -> failwith "minted_name_labels: a node of a compiled routine has no code name"
 
 (* One twin of a leg: its routine, inputs (each seeded with [input]), outputs, the hostile nodes and

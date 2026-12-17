@@ -33,17 +33,17 @@ let report_refusal ~rewrite (tn, root) =
       | Observable -> "observable flag"
       | Reader pos -> Printf.sprintf "raw reader at statement %d" pos
     in
-    Stdio.eprintf "online_softmax: %s declined for %s [%s] (%s)\n%!" rewrite (Tn.debug_name tn)
-      (Tn.id tn) why
+    Stdio.eprintf "online_softmax: %s declined for %a [%s] (%s)\n%!" rewrite Tn.Debug_name.output
+      (Tn.debug_name tn) (Tn.id tn) why
 
 let report_reader_shape ~expected tn positions =
   if Utils.settings.log_level > 1 then
     let statements = String.concat ~sep:", " (List.map positions ~f:Int.to_string) in
     Stdio.eprintf
-      "online_softmax: backward fusion reader shape miss for %s [%s] (expected %s, reader \
+      "online_softmax: backward fusion reader shape miss for %a [%s] (expected %s, reader \
        statements [%s])\n\
        %!"
-      (Tn.debug_name tn) (Tn.id tn) expected statements
+      Tn.Debug_name.output (Tn.debug_name tn) (Tn.id tn) expected statements
 
 let allow_unobserved ~rewrite nodes =
   match List.find_map nodes ~f:intent_root with

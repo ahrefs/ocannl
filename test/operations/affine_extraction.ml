@@ -75,7 +75,7 @@ let show (a : Tn.t Aff.access) =
   in
   Stdio.printf "%-2s %-3s %-14s loops=[%s] path=[%s] %s\n"
     (if a.a_write then "wr" else "rd")
-    (Tn.debug_name a.a_tn)
+    (Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name a.a_tn))
     (Printf.sprintf "[%s]" (String.concat_array ~sep:";" (Array.map a.a_map ~f:show_idx)))
     (show_loops a.a_loops) (show_path a.a_path) flags
 

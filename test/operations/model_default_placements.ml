@@ -46,7 +46,8 @@ let () =
    let show title candidates =
      Stdio.printf "%s:\n" title;
      List.iter candidates ~f:(fun fc ->
-         Stdio.printf "  %-8s %-11s -> %s\n" (Tn.debug_name fc.LL.fc_tn)
+         Stdio.printf "  %-8s %-11s -> %s\n"
+           (Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name fc.LL.fc_tn))
            (LL.reading_to_string fc.LL.fc_default)
            (String.concat ~sep:", "
               (List.map fc.LL.fc_alternatives ~f:(fun fa ->

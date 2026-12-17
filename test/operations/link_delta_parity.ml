@@ -509,7 +509,9 @@ let straight_line () =
     in
     match result with
     | Error (SO.Fatal { exn = SO.Link_floor_violation msg; _ }) ->
-        hits = 0 && String.is_substring msg ~substring:(Tn.debug_name a)
+        hits = 0
+        && String.is_substring msg
+             ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name a))
     | Ok (c, _) ->
         Context.release c;
         false

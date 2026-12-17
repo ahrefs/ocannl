@@ -432,15 +432,14 @@ let session_error_printer = function
   | Session_error (msg, None) -> Some msg
   | Session_error (msg, Some m) ->
       Some
-        ([%string "For #%{m.value.id#Int} %{Tn.debug_name m.value}: %{msg}"]
-        [@message_only "the exception printer's message"])
+        (Stdlib.Format.asprintf "For #%d %a: %s" m.value.id Tn.Debug_name.pp (Tn.debug_name m.value)
+           msg)
   | _ -> None
 
 let discarded_message (tn : Tn.t) provenance =
-  [%string
-    "tensor node %{Tn.debug_name tn} was discarded by the rewind after %{provenance}; re-run its \
-     definition"]
-  [@message_only "the refusal its callers raise at once"]
+  Stdlib.Format.asprintf
+    "tensor node %a was discarded by the rewind after %s; re-run its definition" Tn.Debug_name.pp
+    (Tn.debug_name tn) provenance
 
 (** {2 Checkpoints and rewind (gh-ocannl-1301, gh-ocannl-903)}
 
@@ -807,8 +806,7 @@ let checkpoint_refusal ck =
       List.find_map ck.ck_nodes ~f:(fun s ->
           if Tn.open_snapshot_settled s then
             let name =
-              (Tn.debug_name (Tn.open_snapshot_node s)
-               [@message_only "the refusal checkpoint raises at once"])
+              Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name (Tn.open_snapshot_node s))
             in
             Some
               [%string
@@ -1076,10 +1074,11 @@ let check_operand_prec t prec =
   then
     raise
     @@ Session_error
-         ( [%string
-             "the operand %{Tn.debug_name tn} is closed (committed by an earlier \
-              finish_inference), but this operation would set its precision to \
-              %{Ir.Ops.prec_string prec}; build the operation before closing the operand"],
+         ( Stdlib.Format.asprintf
+             "the operand %a is closed (committed by an earlier finish_inference), but this \
+              operation would set its precision to %s; build the operation before closing the \
+              operand"
+             Tn.Debug_name.pp (Tn.debug_name tn) (Ir.Ops.prec_string prec),
            Some t )
 
 (** Sets the operands' precision; every operand is validated before any is written. *)
@@ -1288,11 +1287,11 @@ let order_operands ~next_id (orig_ts : t list) : t list =
               List.concat_map remaining ~f:(fun (other, _, other_defines) ->
                   Set.inter requires other_defines |> Set.to_list
                   |> List.map ~f:(fun tn ->
-                      ([%string "%{Tn.debug_name tn} (in #%{other.value.id#Int})"]
-                      [@message_only "the fragment-cycle diagnostic printed below"])))
+                      Stdlib.Format.asprintf "%a (in #%d)" Tn.Debug_name.pp (Tn.debug_name tn)
+                        other.value.id))
             in
-            Stdlib.Printf.eprintf "  fragment #%d %s waits for: %s\n%!" ti.value.id
-              (Tn.debug_name ti.value)
+            Stdlib.Printf.eprintf "  fragment #%d %a waits for: %s\n%!" ti.value.id
+              Tn.Debug_name.output (Tn.debug_name ti.value)
               (String.concat ~sep:", " blockers));
         raise
         @@ Session_error
@@ -1547,10 +1546,10 @@ let%track7_sexp op ~(label : Tn.Label.t) ~shape_logic ?terminal_op ?(terminal_ba
         check_not_discarded ~what:"Tensor.op: operand" t;
         raise
         @@ Session_error
-             ( [%string
-                 "Tensor #%{t.value.id#Int} %{Tn.debug_name t.value} has an id greater than the \
-                  last id #%{session_state.next_id - 1#Int} -- check your uses of \
-                  Tensor.unsafe_reinitialize, if all your uses are valid, report this as a bug."],
+             ( Stdlib.Format.asprintf
+                 "Tensor #%d %a has an id greater than the last id #%d -- check your uses of \
+                  Tensor.unsafe_reinitialize, if all your uses are valid, report this as a bug."
+                 t.value.id Tn.Debug_name.pp (Tn.debug_name t.value) (session_state.next_id - 1),
                Some t )));
   Shape.check_untainted ();
   List.iter orig_ts ~f:(check_not_discarded ~what:"Tensor.op: operand");
@@ -2026,10 +2025,10 @@ let%debug7_sexp param ?(require_grad = true) ~t (name : string) ?(more_label = [
   if t.shape.Shape.closed then
     raise
     @@ Session_error
-         ( [%string
-             "Tensor.param %{name}: the initializer returned #%{t.value.id#Int} %{Tn.debug_name \
-              t.value}, whose shape inference is already closed; a parameter must be a tensor \
-              built for it"],
+         ( Stdlib.Format.asprintf
+             "Tensor.param %s: the initializer returned #%d %a, whose shape inference is already \
+              closed; a parameter must be a tensor built for it"
+             name t.value.id Tn.Debug_name.pp (Tn.debug_name t.value),
            Some t );
   (* Parameterization's writes, and the post-processing hook, are a taint boundary like
      [Tensor.op]'s (gh-ocannl-1301). *)
@@ -2130,10 +2129,11 @@ let check_forward_root_owners t ~conflicting_roots =
     if not (List.is_empty missed) then
       let names = String.concat ~sep:", " @@ List.map missed ~f:(fun r -> label_name_of r.value) in
       failwith
-        [%string
-          "Tensor.consume_forward_code (debug_check_forward_root_owners) for %{debug_name t}: the \
-           live forward roots %{names} own nodes it reads, and no owner cell says so: a source of \
-           these roots' embedded nodes added no owner edge"]
+        (Stdlib.Format.asprintf
+           "Tensor.consume_forward_code (debug_check_forward_root_owners) for %a: the live forward \
+            roots %s own nodes it reads, and no owner cell says so: a source of these roots' \
+            embedded nodes added no owner edge"
+           Tn.Debug_name.pp (debug_name t) names)
 
 let consume_forward_code t =
   Shape.check_untainted ();
@@ -2149,7 +2149,7 @@ let consume_forward_code t =
       raise
       @@ Session_error
            ( not_a_root_reason ~handout:t.consumption.fwd ~what:"forward"
-               ~name:(Tn.debug_name t.value [@message_only "the refusal raised here"])
+               ~name:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name t.value))
                t,
              Some t );
     let conflicting_roots = forward_conflicts t in
@@ -2157,10 +2157,13 @@ let consume_forward_code t =
     if not @@ List.is_empty conflicting_roots then
       raise
       @@ Session_error
-           ( [%string
-               {|Tensor.consume_forward_code for %{debug_name t}:
-found conflicting roots with shared non-embedded descendants: %{String.concat ~sep:", " @@ List.map ~f:(fun c -> c.oc_name) conflicting_roots}
-(consume them first; a root dropped before its forward code was consumed can never be, so rebuild this tensor's computation)|}],
+           ( Stdlib.Format.asprintf
+               "Tensor.consume_forward_code for %a:\n\
+                found conflicting roots with shared non-embedded descendants: %s\n\
+                (consume them first; a root dropped before its forward code was consumed can never \
+                be, so rebuild this tensor's computation)"
+               Tn.Debug_name.pp (debug_name t)
+               (String.concat ~sep:", " @@ List.map ~f:(fun c -> c.oc_name) conflicting_roots),
              Some t );
     note_external_handout ~fwd:true t;
     embed_forward_code t)
@@ -2172,8 +2175,9 @@ let consume_backprop_code t =
     Option.value_or_thunk t.diff ~default:(fun () ->
         raise
         @@ Session_error
-             ( "Tensor.consume_backprop_code: tensor is not differentiable for value: "
-               ^ debug_name t,
+             ( Stdlib.Format.asprintf
+                 "Tensor.consume_backprop_code: tensor is not differentiable for value: %a"
+                 Tn.Debug_name.pp (debug_name t),
                Some t ))
   in
   if equal_handout t.consumption.bprop Taken then (
@@ -2184,7 +2188,7 @@ let consume_backprop_code t =
       raise
       @@ Session_error
            ( not_a_root_reason ~handout:t.consumption.bprop ~what:"backprop"
-               ~name:(debug_grad t [@message_only "the refusal raised here"])
+               ~name:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (debug_grad t))
                t,
              Some t );
     (* Check if any non-embedded grad descendants of t are embedded in other roots *)
@@ -2209,9 +2213,13 @@ let consume_backprop_code t =
     if not @@ List.is_empty conflicting_roots then
       raise
       @@ Session_error
-           ( [%string
-               {|Tensor.consume_backprop_code for %{debug_grad t}:
-found conflicting roots with shared non-embedded grad descendants: %{String.concat ~sep:", " @@ List.map ~f:debug_grad conflicting_roots}|}],
+           ( Stdlib.Format.asprintf
+               "Tensor.consume_backprop_code for %a:\n\
+                found conflicting roots with shared non-embedded grad descendants: %s"
+               Tn.Debug_name.pp (debug_grad t)
+               (String.concat ~sep:", "
+               @@ List.map conflicting_roots ~f:(fun r ->
+                   Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (debug_grad r))),
              Some t );
     note_external_handout ~fwd:false t;
     remove_bprop_root t;

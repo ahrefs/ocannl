@@ -470,8 +470,8 @@ let () =
   let values = Context.get_values ctx g in
   let r = Option.value_exn ~here:[%here] !report in
   List.iter r.Autotune.sd_split ~f:(fun (tn, blocks) ->
-      Stdio.eprintf "split: %s into %d blocks (not part of the golden)\n" (Ir.Tnode.debug_name tn)
-        blocks);
+      Stdio.eprintf "split: %a into %d blocks (not part of the golden)\n" Ir.Tnode.Debug_name.output
+        (Ir.Tnode.debug_name tn) blocks);
   let split_leg = Verdict.leg ~when_:splits_here ~on:backend_name () in
   Verdict.in_leg ~leg:split_leg
     "on GPU backends the untuned plan splits the batch-8 bias gradient into 32 blocks" (fun label ->

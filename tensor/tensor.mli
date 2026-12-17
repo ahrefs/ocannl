@@ -906,4 +906,4 @@ val print_tree :
     (gh-ocannl-1737); an unreadable node is shown as a placeholder naming why
     ({!Context.observability_tag}). [print] reads the value and gradient it shows the same way. *)
 
-val debug_name : t -> string
+val debug_name : t -> Ir.Tnode.Debug_name.t

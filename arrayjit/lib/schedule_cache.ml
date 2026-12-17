@@ -387,8 +387,10 @@ let resolve_tn_exn r tn =
   | Some i -> i
   | None ->
       invalid_arg
-        ("Schedule_cache.to_saved: cannot resolve tensor node " ^ Tn.debug_name tn
-       ^ " (absent from the canonicalized code)")
+        (Stdlib.Format.asprintf
+           "Schedule_cache.to_saved: cannot resolve tensor node %a (absent from the canonicalized \
+            code)"
+           Tn.Debug_name.pp (Tn.debug_name tn))
 
 let unresolve_exn r sref =
   match Map.find r.bwd sref with

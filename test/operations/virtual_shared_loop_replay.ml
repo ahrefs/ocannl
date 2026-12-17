@@ -510,7 +510,8 @@ let case_cyclic_retained_reads () =
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"cyclic virtual replay"
-        && String.is_substring msg ~substring:(Tn.debug_name av)
+        && String.is_substring msg
+             ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name av))
   in
   p "cyclic retained reads (declared virtual): raises named User_error" refused
 
@@ -656,7 +657,8 @@ let case_mid_write_read () =
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"shared-loop mid-write read"
-        && String.is_substring msg ~substring:(Tn.debug_name av)
+        && String.is_substring msg
+             ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name av))
   in
   p "mid-write read (declared virtual): raises named User_error" refused
 
@@ -839,7 +841,8 @@ let case_disjoint_cell_replay () =
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"19:declare-local"
-        && String.is_substring msg ~substring:(Tn.debug_name tap_dv)
+        && String.is_substring msg
+             ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tap_dv))
   in
   p
     "disjoint cell replay (local): declared-virtual observable tap is refused in R1 with \
@@ -1075,7 +1078,8 @@ let case_dead_arm_mid_write_read () =
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"shared-loop mid-write read"
-        && String.is_substring msg ~substring:(Tn.debug_name al)
+        && String.is_substring msg
+             ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name al))
   in
   p "dead-arm mid-write read (live-arm control): raises named User_error" live_refused;
   let xlm, alm, blm, wlm, out_wlm, out_alm, out_blm, llc_lm =
@@ -1111,7 +1115,8 @@ let case_dead_arm_mid_write_read () =
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"shared-loop mid-write read"
-        && String.is_substring msg ~substring:(Tn.debug_name av)
+        && String.is_substring msg
+             ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name av))
   in
   p "dead-arm mid-write read (declared-virtual w): raises named User_error" dv_refused;
 

@@ -277,9 +277,6 @@ Ambient environment gates, by dune file and every alias whose build runs one:
   test/operations/dune                     @runtest-cuda_wmma_floor-missing
   test/operations/dune                     @runtest-dead_export_scan
   test/operations/dune                     @runtest-dead_export_scan_control
-  test/operations/dune                     @runtest-debug_name_scan
-  test/operations/dune                     @runtest-debug_name_scan_control
-  test/operations/dune                     @runtest-debug_name_scan_refusal_control
   test/operations/dune                     @runtest-declared_temporaries-logged
   test/operations/dune                     @runtest-declared_temporaries-plain
   test/operations/dune                     @runtest-device_init_deadline

@@ -81,8 +81,8 @@ let () =
   let get ctx (t : Tensor.t) =
     try Context.get_values ctx t.value
     with Utils.User_error msg ->
-      Stdio.eprintf "read of %s refused: %s (not part of the golden)\n%!" (Tn.debug_name t.value)
-        msg;
+      Stdio.eprintf "read of %a refused: %s (not part of the golden)\n%!" Tn.Debug_name.output
+        (Tn.debug_name t.value) msg;
       [||]
   in
   p_all2 "v recomputed equals v stored, bitwise" (get ctx v) (get mctx mv) ~f:Float.equal;

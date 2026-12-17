@@ -159,9 +159,6 @@
   (alias runtest-config_usage_scan_script_hint)
   (alias runtest-dead_export_scan)
   (alias runtest-dead_export_scan_control)
-  (alias runtest-debug_name_scan)
-  (alias runtest-debug_name_scan_control)
-  (alias runtest-debug_name_scan_refusal_control)
   (alias runtest-digest_completeness)
   (alias runtest-doc_examples)
   (alias runtest-doc_examples_compile_control)
@@ -487,9 +484,6 @@
   (alias runtest-cost_model_selection)
   (alias runtest-dead_export_scan)
   (alias runtest-dead_export_scan_control)
-  (alias runtest-debug_name_scan)
-  (alias runtest-debug_name_scan_control)
-  (alias runtest-debug_name_scan_refusal_control)
   (alias runtest-device_init_deadline)
   (alias runtest-digest_completeness)
   (alias runtest-division_special_values-reproducible)
@@ -7562,93 +7556,6 @@
  (modules debug_name_before_minting)
  (libraries base arrayjit.ir stdio arrayjit.verdict))
 
-; gh-ocannl-1606: a test reads a node's debug name only to show it, never to find the node -- the
-; debug name is a display name a renderer can change (gh-ocannl-1552). The reader states its closed
-; list of accepted forms in test/support/debug_name_scan.ml. The corpus is every .ml under test/,
-; arrayjit/test/, lib/ and tensor/ as a source tree holds it; in the library the rule also keeps a
-; debug name out of the labels and generated-code comments it stores (post-wave task post-1-task-6).
-
-(executable
- (name debug_name_scan)
- (modules debug_name_scan)
- (libraries base stdio test_scan arrayjit.verdict))
-
-(rule
- ; ocannl-backend: none -- parses test sources without running a backend.
- (target debug_name_scan.actual)
- (package neural_nets_lib)
- (deps
-  (alias runtest-env_spelling_gate)
-  ocannl_config
-  (sandbox always)
-  (source_tree ..)
-  (source_tree ../../arrayjit/test)
-  (source_tree ../../lib)
-  (source_tree ../../tensor))
- (action
-  (with-stdout-to
-   %{target}
-   (run
-    %{dep:debug_name_scan.exe}
-    %{workspace_root}
-    %{dep:debug_name_scan.exe}
-    %{target}
-    %{dep:ocannl_config}))))
-
-(rule
- (alias runtest-debug_name_scan)
- (package neural_nets_lib)
- (action
-  (diff debug_name_scan.expected debug_name_scan.actual)))
-
-; The shipping scanner on a committed tree: each refused form beside the nearest accepted one. Its
-; golden is the refusals, so a scanner that stopped reading cannot pass.
-
-(rule
- ; ocannl-backend: none -- parses a committed fixture tree without running a backend.
- (target debug_name_scan_control.actual)
- (package neural_nets_lib)
- (deps
-  (alias runtest-env_spelling_gate)
-  ocannl_config
-  (source_tree debug_name_scan_fixture))
- (action
-  (with-stdout-to
-   %{target}
-   (ignore-stderr
-    (with-accepted-exit-codes
-     1
-     (run %{dep:debug_name_scan.exe} --fixture debug_name_scan_fixture))))))
-
-(rule
- (alias runtest-debug_name_scan_control)
- (package neural_nets_lib)
- (action
-  (diff debug_name_scan_control.expected debug_name_scan_control.actual)))
-
-; Each of the scanner's own refusals, reached through a synthetic input (gh-ocannl-800).
-
-(rule
- ; ocannl-backend: none -- feeds synthetic sources to the scanner without running a backend.
- (target debug_name_scan_refusal_control.actual)
- (package neural_nets_lib)
- (deps
-  (alias runtest-env_spelling_gate)
-  ocannl_config
-  debug_name_scan.ml)
- (action
-  (with-stdout-to
-   %{target}
-   (run %{dep:debug_name_scan.exe} --refusal-control))))
-
-(rule
- (alias runtest-debug_name_scan_refusal_control)
- (package neural_nets_lib)
- (action
-  (diff
-   debug_name_scan_refusal_control.expected
-   debug_name_scan_refusal_control.actual)))
-
 ; gh-ocannl-2102: the identifiers cc declares in register-tiled, vectorized and scope-local
 ; kernels, read off their sources, are node parameters, loop indices, scope locals or names the
 ; node-name rules reserve, as the code-name minter itself answers.
@@ -11056,10 +10963,11 @@
  (modules kernel_code_cache)
  (libraries base unix arrayjit.ir arrayjit.verdict gc_witness))
 
-; gh-ocannl-1783: the compiler under arrayjit/lib/ reads a node's label or namespace, and a
-; backend's name, only to show them, to copy a label onto a node it mints, or at a marked site --
-; never to decide (gh-ocannl-1721, gh-ocannl-1722, gh-ocannl-1723). The reading states its closed
-; list of accepted forms in test/support/label_dispatch_scan.ml; the walker is debug_name_scan's.
+; gh-ocannl-1783, narrowed by gh-ocannl-2846: the compiler under arrayjit/lib/ reads a node's
+; namespace and a backend's name only to show them or at a marked site -- never to decide
+; (gh-ocannl-1722, gh-ocannl-1723). A node's label, debug_name, and code_name are sealed by types
+; (Ir.Tnode.Label.t, Ir.Tnode.Debug_name.t). The reading states its closed list of accepted forms in
+; test/support/label_dispatch_scan.ml; the walker is Debug_name_scan's.
 
 (executable
  (name label_dispatch_scan)
@@ -15212,10 +15120,6 @@
   sweep_owner_scan.expected
   sweep_owner_scan_refusal_control.expected
   sweep_owner_scan_cases.expected
-  debug_name_scan.ml
-  debug_name_scan.expected
-  debug_name_scan_control.expected
-  debug_name_scan_refusal_control.expected
   label_dispatch_scan.ml
   label_dispatch_scan.expected
   label_dispatch_scan_control.expected
@@ -15311,8 +15215,6 @@
    open_node_scan.expected,open_node_scan_control.expected,open_node_scan_refusal_control.expected,open_node_scan_cases.expected
    sweep_owner_scan.ml
    sweep_owner_scan.expected,sweep_owner_scan_refusal_control.expected,sweep_owner_scan_cases.expected
-   debug_name_scan.ml
-   debug_name_scan.expected,debug_name_scan_control.expected,debug_name_scan_refusal_control.expected
    label_dispatch_scan.ml
    label_dispatch_scan.expected,label_dispatch_scan_control.expected,label_dispatch_scan_refusal_control.expected
    render_decline_inventory.ml

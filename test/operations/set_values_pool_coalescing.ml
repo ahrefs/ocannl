@@ -416,8 +416,8 @@ struct
     match Context.get_values ctx tn with
     | got -> Array.equal Float.equal got (values k)
     | exception e ->
-        Stdio.eprintf "reading %s raised %s (not part of the golden)\n%!" (Ir.Tnode.debug_name tn)
-          (Exn.to_string e);
+        Stdio.eprintf "reading %a raised %s (not part of the golden)\n%!" Ir.Tnode.Debug_name.output
+          (Ir.Tnode.debug_name tn) (Exn.to_string e);
         false
 
   let releases_everything ~(before : Ir.Alloc_census.t) what =

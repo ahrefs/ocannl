@@ -108,12 +108,6 @@ let allowed =
          moving only with that fixture";
     };
     {
-      golden = Golden "test/operations/debug_name_scan_control.expected";
-      pattern = {|^FAIL: \(test/operations/lookups\|lib/parallel\|tensor/tensor\)\.ml:[0-9]+:|};
-      reason =
-        "the line of the committed fixture tree a refusal names, moving only with that fixture";
-    };
-    {
       golden = Golden "test/operations/label_dispatch_scan_control.expected";
       pattern = {|^FAIL: arrayjit/lib/\(autotune\|online_softmax\|schedule\)\.ml:[0-9]+:|};
       reason =

@@ -30,7 +30,10 @@ let check_sums label products got =
 let get_stored_values ctx node =
   match Context.observability ctx node with
   | Context.Stored -> Context.get_values ctx node
-  | _ -> failwith ("premise reference has no stored value for " ^ Ir.Tnode.debug_name node)
+  | _ ->
+      failwith
+        (Stdlib.Format.asprintf "premise reference has no stored value for %a"
+           Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name node))
 
 (* The label [exact_sum]'s comparison of host sums and executed values carries. *)
 let premise_label label = label ^ ": the premise's host sums are the executed values"

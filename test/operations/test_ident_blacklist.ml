@@ -18,7 +18,7 @@ let mk label =
     ()
 
 let print_code_name label tn =
-  match tn.Tn.code_name with
+  match Test_utils.Node_lookup.code_name tn with
   | Some name ->
       Stdio.printf "%s -> %s\n" label name;
       if String.equal name label then

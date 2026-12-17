@@ -105,12 +105,18 @@ let both_arms ~name ~virtuals ~w ~outs llc =
   let seed = (w, weights) :: List.map outs ~f:(fun o -> (o, blank n)) in
   let o = optimize ~name llc in
   List.iter virtuals ~f:(fun v ->
-      p (name ^ ": " ^ Ir.Tnode.debug_name v ^ " virtualizes") (known_virtual o v));
+      p
+        (Stdlib.Format.asprintf "%s: %a virtualizes" name Ir.Tnode.Debug_name.pp
+           (Ir.Tnode.debug_name v))
+        (known_virtual o v));
   let got = execute ~name o ~seed ~read:outs in
   let mat_name = name ^ "_mat" in
   let mat = optimize ~materialized:virtuals ~name:mat_name llc in
   List.iter virtuals ~f:(fun v ->
-      p (mat_name ^ ": " ^ Ir.Tnode.debug_name v ^ " stays a buffer") (known_non_virtual mat v));
+      p
+        (Stdlib.Format.asprintf "%s: %a stays a buffer" mat_name Ir.Tnode.Debug_name.pp
+           (Ir.Tnode.debug_name v))
+        (known_non_virtual mat v));
   let want = execute ~name:mat_name mat ~seed ~read:outs in
   (o, got, want)
 

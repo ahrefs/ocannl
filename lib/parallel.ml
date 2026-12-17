@@ -21,10 +21,10 @@ let host_data (tn : Tn.t) =
       (nd, padding)
   | None ->
       invalid_arg
-        (Printf.sprintf
-           "Parallel: tensor %s has no host-side data; only ndarray-backed (literal) tensors can \
+        (Stdlib.Format.asprintf
+           "Parallel: tensor %a has no host-side data; only ndarray-backed (literal) tensors can \
             be sharded/gathered at the host level"
-           (Tn.debug_name tn))
+           Tn.Debug_name.pp (Tn.debug_name tn))
 
 (* Copy one axis-0 slice without converting integer values through float. [apply2] refuses mixed
    precisions; the padding offsets address logical cells and leave the host source's halo alone. *)
@@ -63,7 +63,8 @@ let host_values (t : Tensor.t) : float array =
       Nd.retrieve_flat_values ?padding nd
   | None ->
       invalid_arg
-        (Printf.sprintf "Parallel.host_values: tensor %s has no host-side data" (Tn.debug_name tn))
+        (Stdlib.Format.asprintf "Parallel.host_values: tensor %a has no host-side data"
+           Tn.Debug_name.pp (Tn.debug_name tn))
 
 let shard_along ~axis ~n_shards (t : Tensor.t) : Tensor.t array =
   if n_shards <= 0 then invalid_arg "Parallel.shard_along: n_shards must be > 0";

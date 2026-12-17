@@ -3864,9 +3864,8 @@ let refuse_unseparated_thread_write ctx ~site ~(deferred : Indexing.symbol list)
   | None -> ()
   | Some (tn, idcs, why) ->
       let cell =
-        Tn.debug_name tn ^ "["
-        ^ String.concat_array ~sep:", " (Array.map idcs ~f:Affine.axis_index_to_string)
-        ^ "]"
+        Stdlib.Format.asprintf "%a[%s]" Tn.Debug_name.pp (Tn.debug_name tn)
+          (String.concat_array ~sep:", " (Array.map idcs ~f:Affine.axis_index_to_string))
       in
       raise
         (Schedule_outcome.Cause_at
@@ -5919,7 +5918,9 @@ module C_syntax (Raw : C_syntax_config) = struct
                                false))
                  in
                  Affine.crosscheck ~site:"cc pool-parallel shared rule"
-                   ~context:(Tn.debug_name info.gl_tn ^ " under Grid loop " ^ loop_ident)
+                   ~context:
+                     (Stdlib.Format.asprintf "%a under Grid loop %s" Tn.Debug_name.pp
+                        (Tn.debug_name info.gl_tn) loop_ident)
                    ~procedural_safe:procedural_shared_ok ~query_safe:q ~witness:!witness;
                  q)
             in
@@ -5942,13 +5943,13 @@ module C_syntax (Raw : C_syntax_config) = struct
                 failed :=
                   Some
                     (Grid_local_accessed_outside
-                       (Tn.debug_name info.gl_tn [@message_only "the decline cause's message"]));
+                       (Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name info.gl_tn)));
                 false)
               else if not (first_access_standalone_covering info.gl_tn body) then (
                 failed :=
                   Some
                     (Grid_local_not_covering
-                       (Tn.debug_name info.gl_tn [@message_only "the decline cause's message"]));
+                       (Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name info.gl_tn)));
                 false)
               else (
                 private_bytes :=
@@ -6774,7 +6775,7 @@ module C_syntax (Raw : C_syntax_config) = struct
       (declinef ctx)
         "marked simdgroup fragment %s rendered outside its recognized fragment scope; falling back \
          from the intended persistent intrinsic path"
-        (Tn.debug_name d_tn [@message_only "a declinef message"]));
+        (Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name d_tn)));
     (* [ld] is the statement's recorded leading-dimension stride for this operand
        ([Tile_mma.ldd]/[lda]/[ldb]) — the minor dim of the tnode's last axis in the plain case, a
        larger stride when interior batch axes sit between the tile roles (gh-ocannl-528). *)
@@ -6835,8 +6836,8 @@ module C_syntax (Raw : C_syntax_config) = struct
       in
       let op_str role ld (tn, idcs) =
         let prec, (_, ld, space, layout) = operand ld (tn, idcs) in
-        Printf.sprintf "%s=%s:%s[ld=%d,%s%s]" role (Tn.debug_name tn) (Ops.prec_string prec) ld
-          (space_str space) (layout_str layout)
+        Stdlib.Format.asprintf "%s=%a:%s[ld=%d,%s%s]" role Tn.Debug_name.pp (Tn.debug_name tn)
+          (Ops.prec_string prec) ld (space_str space) (layout_str layout)
       in
       Printf.sprintf "%dx%dx%d ta=%b tb=%b %s %s %s" m n k ta tb (op_str "d" ldd d)
         (op_str "a" lda a) (op_str "b" ldb b)
@@ -8840,8 +8841,10 @@ module C_syntax (Raw : C_syntax_config) = struct
        in range before this statement executes. *)
     if (is_swizzled ctx) tn || (is_pipelined ctx) tn then
       invalid_arg
-        ("C_syntax: Set_dynamic targets swizzled or pipelined node " ^ Tn.debug_name tn
-       ^ " (dynamic offsets are not swizzle-remapped)");
+        (Stdlib.Format.asprintf
+           "C_syntax: Set_dynamic targets swizzled or pipelined node %a (dynamic offsets are not \
+            swizzle-remapped)"
+           Tn.Debug_name.pp (Tn.debug_name tn));
     let ident_doc = string (get_ident tn) in
     let dims = Lazy.force tn.Tn.dims in
     let store_prec = Lazy.force tn.storage_prec in
@@ -8892,8 +8895,10 @@ module C_syntax (Raw : C_syntax_config) = struct
        miscompile if that invariant is ever broken. *)
     if (is_swizzled ctx) tn || (is_pipelined ctx) tn then
       invalid_arg
-        ("C_syntax: Set_from_vec targets swizzled or pipelined node " ^ Tn.debug_name tn
-       ^ " (row-major multi-element write into an XOR-swizzled layout)");
+        (Stdlib.Format.asprintf
+           "C_syntax: Set_from_vec targets swizzled or pipelined node %a (row-major multi-element \
+            write into an XOR-swizzled layout)"
+           Tn.Debug_name.pp (Tn.debug_name tn));
     let ident_doc = string (get_ident tn) in
     let dims = Lazy.force tn.Tn.dims in
     let prec = Lazy.force tn.storage_prec in
@@ -9293,8 +9298,10 @@ module C_syntax (Raw : C_syntax_config) = struct
            truncation for very large table/vocabulary axes. *)
         if (is_swizzled ctx) tn || (is_pipelined ctx) tn then
           invalid_arg
-            ("C_syntax: Get_dynamic reads swizzled or pipelined node " ^ Tn.debug_name tn
-           ^ " (dynamic offsets are not swizzle-remapped)");
+            (Stdlib.Format.asprintf
+               "C_syntax: Get_dynamic reads swizzled or pipelined node %a (dynamic offsets are not \
+                swizzle-remapped)"
+               Tn.Debug_name.pp (Tn.debug_name tn));
         let ident_doc = string (get_ident tn) in
         let dims = Lazy.force tn.dims in
         let from_prec = Lazy.force tn.storage_prec in
@@ -9729,9 +9736,11 @@ module C_syntax (Raw : C_syntax_config) = struct
                pointer. Fail loudly (gh-ocannl-164). *)
             if Tn.is_alias tn then
               invalid_arg
-                ("C_syntax.compile_proc: alias view " ^ Tn.debug_name tn
-               ^ " as a kernel parameter: accesses must be rewritten to the buffer-owning parent \
-                  (aliased parameters would falsify the restrict qualifier)");
+                (Stdlib.Format.asprintf
+                   "C_syntax.compile_proc: alias view %a as a kernel parameter: accesses must be \
+                    rewritten to the buffer-owning parent (aliased parameters would falsify the \
+                    restrict qualifier)"
+                   Tn.Debug_name.pp (Tn.debug_name tn));
             (* gh-ocannl-489: an aliasing candidate may be placed at bytes overlapping another
                parameter's by the link-time liveness planner, so its pointer must not promise
                [restrict] -- whether a candidate pair actually shares bytes is unknowable at codegen

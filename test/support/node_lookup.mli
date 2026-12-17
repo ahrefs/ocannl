@@ -1,12 +1,16 @@
-(** Test-only lookup and label inspection over {!Ir.Tnode.t} (gh-ocannl-2846).
+(** Test-only lookup and label/debug-name inspection over {!Ir.Tnode.t} (gh-ocannl-2846).
 
-    Production code never reads a node's label back as a string: {!Ir.Tnode.Label.t} is abstract
-    with no equality or string projection. Tests that locate a parameter or compiler-minted tile by
-    the name a fixture gave it go through this single owner, which reads through the public
-    formatters and sexp encoding once. *)
+    Production code never reads a node's label or debug name back as a string: {!Ir.Tnode.Label.t}
+    and {!Ir.Tnode.Debug_name.t} are abstract with no equality or string projection. Tests that
+    locate a parameter or compiler-minted tile by the name a fixture gave it, or inspect a minted
+    code name / diagnostic display name, go through this single owner, which reads through the
+    public formatters and sexp encoding once. *)
 
 val stable_name : Ir.Tnode.t -> string
 (** Renders {!Ir.Tnode.pp_label_name} once (for diagnostic needles and display sorting). *)
+
+val code_name : Ir.Tnode.t -> string option
+(** Renders {!Ir.Tnode.field-code_name} once (for tests verifying emitted identifier names). *)
 
 val raw_label : ?sep:string -> Ir.Tnode.t -> string
 (** Renders {!Ir.Tnode.Label.pp} once (default [~sep:"_"]). *)

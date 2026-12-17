@@ -67,7 +67,7 @@ let () =
   let kc1 () =
     match
       Base.Set.find batch_loss.Tensor.params ~f:(fun p ->
-          let dn = Ir.Tnode.debug_name p.Tensor.value in
+          let dn = H.tensor_label_name p.Tensor.value in
           String.is_substring dn ~substring:"kernel_conv1"
           || String.is_substring dn ~substring:"kernel_stem")
     with
@@ -185,7 +185,8 @@ let () =
         LL.Canonical_render.emit_tn =
           (fun tn ->
             Option.iter !pending ~f:(fun s ->
-                Hash_set.add shadowed (s ^ "@" ^ Ir.Tnode.debug_name tn);
+                Hash_set.add shadowed
+                  (Stdlib.Format.asprintf "%s@%a" s Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name tn));
                 pending := None));
         emit_free_sym = (fun s -> Hash_set.add free (Ir.Indexing.symbol_ident s));
         on_bind_loop =
@@ -213,7 +214,8 @@ let () =
     let sites = Autotune.split_reduce_sites opt in
     Stdio.printf "split-reduce sites detected: %d\n" (List.length sites);
     List.iter sites ~f:(fun s ->
-        Stdio.printf "  %s: reduction extent %d, target cells %d, est. segment cost %d%s%s%s\n"
+        Stdio.printf "  %a: reduction extent %d, target cells %d, est. segment cost %d%s%s%s\n"
+          Ir.Tnode.Debug_name.output
           (Ir.Tnode.debug_name s.Autotune.sr_target)
           s.Autotune.sr_red s.Autotune.sr_out s.Autotune.sr_cost
           (if s.Autotune.sr_dynamic then " (scatter)" else "")
@@ -279,13 +281,15 @@ let () =
     Hashtbl.iter_keys opt.Ir.Low_level.traced_store ~f:(fun tn ->
         match Context.get_values ctx tn with
         | vs ->
-            Stdio.printf "node %s sum: %.6g first: %.6g\n" (Ir.Tnode.debug_name tn)
+            Stdio.printf "node %a sum: %.6g first: %.6g\n" Ir.Tnode.Debug_name.output
+              (Ir.Tnode.debug_name tn)
               (Array.fold vs ~init:0. ~f:( +. ))
               vs.(0);
             if H.env_flag "BENCH_DUMP" then (
               let f =
                 Stdio.Out_channel.create
-                  (Printf.sprintf "/tmp/probe_%s.txt" (Ir.Tnode.debug_name tn))
+                  (Stdlib.Format.asprintf "/tmp/probe_%a.txt" Ir.Tnode.Debug_name.pp
+                     (Ir.Tnode.debug_name tn))
               in
               Array.iter vs ~f:(fun v -> Stdio.Out_channel.fprintf f "%.9g\n" v);
               Stdio.Out_channel.close f)
@@ -293,6 +297,7 @@ let () =
     Base.Set.iter batch_loss.Tensor.params ~f:(fun p ->
         let tn = p.Tensor.value in
         let vs = Context.get_values ctx tn in
-        Stdio.printf "param %s sum: %.6g first: %.6g\n" (Ir.Tnode.debug_name tn)
+        Stdio.printf "param %a sum: %.6g first: %.6g\n" Ir.Tnode.Debug_name.output
+          (Ir.Tnode.debug_name tn)
           (Array.fold vs ~init:0. ~f:( +. ))
           vs.(0)))

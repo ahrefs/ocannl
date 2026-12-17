@@ -1496,11 +1496,11 @@ let shared_folded_zero ~(p : sketch_params) ~(target : Ir.Tnode.t) (opt : LL.opt
         | Some _ as found -> found
         | None ->
             refuse
-              (Printf.sprintf
-                 "Autotune sketch: the fused twin places %s in workgroup-shared storage, but its \
+              (Stdlib.Format.asprintf
+                 "Autotune sketch: the fused twin places %a in workgroup-shared storage, but its \
                   folded zero is not a single perfect nest storing it at its own loop symbols, so \
                   the site's geometry cannot be mapped onto it (gh-ocannl-1453)"
-                 (Ir.Tnode.debug_name target)))
+                 Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name target)))
 
 (* Zero-geometry ops shared by the sketch pipelines: expand the whole-node [Zero_out] of the output
    and give the resulting nest a compatible parallel geometry, via [mk_zops] on its two fresh loop
@@ -1657,8 +1657,8 @@ let materialized_written ~plc (stmt : LL.t) : Ir.Tnode.t list =
 
 (* The same nodes by debug name: what a companion witness names. *)
 let materialized_writes ~plc (stmt : LL.t) : string =
-  (List.map (materialized_written ~plc stmt) ~f:Ir.Tnode.debug_name
-   [@message_only "names the written nodes in a companion witness"])
+  List.map (materialized_written ~plc stmt) ~f:(fun tn ->
+      Stdlib.Format.asprintf "%a" Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name tn))
   |> List.dedup_and_sort ~compare:String.compare
   |> String.concat ~sep:","
 
@@ -5692,9 +5692,13 @@ let seeding_census_lines ~where (c : seeding_census) : string list =
     match c.sc_family with
     | Seeding_none -> ("none", "", "")
     | Seeding_matmul { site; tree } ->
-        ("matmul", " site=" ^ Ir.Tnode.debug_name site.m_d, verdicts tree)
+        ( "matmul",
+          Stdlib.Format.asprintf " site=%a" Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name site.m_d),
+          verdicts tree )
     | Seeding_conv { site; tree; _ } ->
-        ("conv", " site=" ^ Ir.Tnode.debug_name site.c_d, verdicts tree)
+        ( "conv",
+          Stdlib.Format.asprintf " site=%a" Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name site.c_d),
+          verdicts tree )
   in
   let head =
     line "where=%S stmts=%d whole_zeros=%d family=%s%s seeds=%d%s%s" where c.sc_stmts
@@ -5727,7 +5731,7 @@ let seeding_census_lines ~where (c : seeding_census) : string list =
     | Seeding_matmul { tree; _ } -> refutation_lines tree
     | Seeding_conv { site; real_stmts; tree } ->
         detail "conv site %s: zeroed=%b real_stmts=%d"
-          (Ir.Tnode.debug_name site.c_d [@message_only "a seeding report line"])
+          (Stdlib.Format.asprintf "%a" Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name site.c_d))
           site.c_zeroed real_stmts
         :: refutation_lines tree
   in
@@ -5784,7 +5788,9 @@ let seeding_census_lines ~where (c : seeding_census) : string list =
         [
           detail "conv nests ([Z] = zeroed in this lowering): %s"
             (String.concat ~sep:" "
-               (List.map nests ~f:(fun (tn, z) -> Ir.Tnode.debug_name tn ^ if z then "[Z]" else "")));
+               (List.map nests ~f:(fun (tn, z) ->
+                    Stdlib.Format.asprintf "%a%s" Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name tn)
+                      (if z then "[Z]" else ""))));
         ]
   in
   let coalesced =

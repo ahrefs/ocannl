@@ -209,6 +209,24 @@ module Label : sig
   (** Renders the raw label components joined by [sep] (default ["_"]). *)
 end
 
+(** Display-only tensor debug name (gh-ocannl-2846). Renders for humans; exports no equality,
+    ordering, hashing, [string] projection, or conversion to {!Label.t}, so code cannot branch on a
+    node's debug name or minted code name.
+
+    Residuals that OCaml's abstract type cannot prevent: polymorphic [Stdlib.(=)], capturing {!pp}
+    output through [Stdlib.Format.asprintf], inspecting {!sexp_of_t}, and the codegen renderer
+    boundary ({!module-Ident_minter}, [Low_level.get_ident_within_code]). *)
+module Debug_name : sig
+  type t [@@deriving sexp_of]
+
+  val pp : Stdlib.Format.formatter -> t -> unit
+  (** Renders the debug name onto a [Format] formatter (e.g.
+      [Stdlib.Format.asprintf "%a" Debug_name.pp]). *)
+
+  val output : Stdlib.Out_channel.t -> t -> unit
+  (** Writes the debug name to an output channel (e.g. [Stdio.printf "%a" Debug_name.output]). *)
+end
+
 type t = private {
   storage_prec : Ops.prec Utils.Lazy.t;
   dims : int array Utils.Lazy.t;
@@ -305,7 +323,7 @@ type t = private {
           copy. Used to reject direct host access (read/write the parent instead) -- including the
           window before lowering decides eligibility, where {!field-alias_of} is still [None]. *)
   mutable backend_info : Sexp.t;
-  mutable code_name : string option;
+  mutable code_name : Debug_name.t option;
 }
 [@@deriving sexp_of]
 
@@ -368,7 +386,7 @@ val pp_label_name_of : ?namespace:string -> id:int -> Stdlib.Format.formatter ->
 (** Like {!pp_label_name}, from the node's parts before the node is constructed (used for shape
     diagnostics in [Tensor.op]). *)
 
-val debug_name : t -> string
+val debug_name : t -> Debug_name.t
 (** [debug_name tn] is a display name, not an identity. Before the emitter has minted an identifier
     for [tn] it spells the same name as {!pp_label_name} (gh-ocannl-1686). Once it has
     ({!Ident_minter.finish}[ ~register:true]) it is that code name, and the name can change over the

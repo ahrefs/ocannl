@@ -810,7 +810,9 @@ let () =
             eprintf "raising read (not part of the golden): %s\n%!" message;
             String.is_prefix message ~prefix:"Context.to_host: node "
             && String.is_substring message
-                 ~substring:(Ir.Tnode.debug_name stray.value ^ " is not present in context"))
+                 ~substring:
+                   (Stdlib.Format.asprintf "%a is not present in context" Ir.Tnode.Debug_name.pp
+                      (Ir.Tnode.debug_name stray.value)))
   in
   p
     "raising output read: the read of the uncomputed output is refused, and every context the \

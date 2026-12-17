@@ -284,7 +284,8 @@ let parent () =
       let n_params = List.length prog.params in
       let extra_state = Set.diff prog.state (Set.of_list (module Tn) prog.params) |> Set.to_list in
       List.iter extra_state ~f:(fun tn ->
-          eprintf "(not part of the golden) carried beyond the parameters: %s\n" (Tn.debug_name tn));
+          eprintf "(not part of the golden) carried beyond the parameters: %a\n"
+            Tn.Debug_name.output (Tn.debug_name tn));
       (* Each parameter is trained with a momentum buffer the update carries between runs. *)
       p "the training state carries a momentum buffer for every parameter beyond the parameters"
         (List.length extra_state >= n_params);

@@ -401,7 +401,8 @@ let worst_difference ~reference ~candidate =
                   else if Float.equal w g then e
                   else Float.infinity)
           in
-          if Float.(err > worst) || String.is_empty at then (err, Tn.debug_name tn, n + 1)
+          if Float.(err > worst) || String.is_empty at then
+            (err, Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn), n + 1)
           else (worst, at, n + 1))
 
 (* A mismatch's anatomy, for diagnosis: each compared node with cells over [tol] (normalized as in
@@ -442,8 +443,8 @@ let mismatch_detail ~tol ~reference ~candidate emit =
   List.iteri bad ~f:(fun k (tn, want, got, cells) ->
       if k < 16 then
         emit
-          (Printf.sprintf "  %s: %d of %d cells over tolerance; first: %s" (Tn.debug_name tn)
-             (List.length cells) (Array.length want)
+          (Stdlib.Format.asprintf "  %a: %d of %d cells over tolerance; first: %s" Tn.Debug_name.pp
+             (Tn.debug_name tn) (List.length cells) (Array.length want)
              (String.concat ~sep:" "
                 (List.map (List.take cells 4) ~f:(fun i ->
                      Printf.sprintf "[%d] %.9g/%.9g" i want.(i) got.(i))))));
@@ -452,12 +453,14 @@ let mismatch_detail ~tol ~reference ~candidate emit =
   | (tn, want, _, cells) :: _ ->
       List.iter (List.take cells 3) ~f:(fun i ->
           emit
-            (Printf.sprintf "  at %s[%d], same-sized nodes (reference/candidate): %s"
-               (Tn.debug_name tn) i
+            (Stdlib.Format.asprintf "  at %a[%d], same-sized nodes (reference/candidate): %s"
+               Tn.Debug_name.pp (Tn.debug_name tn) i
                (String.concat ~sep:"; "
                   (List.filter_map pairs ~f:(fun (tn', w, g) ->
                        if Array.length w = Array.length want then
-                         Some (Printf.sprintf "%s %.9g/%.9g" (Tn.debug_name tn') w.(i) g.(i))
+                         Some
+                           (Stdlib.Format.asprintf "%a %.9g/%.9g" Tn.Debug_name.pp
+                              (Tn.debug_name tn') w.(i) g.(i))
                        else None)))))
 
 (* An [@|] slice view has no host access of its own (its parent is read or written instead), so it
@@ -501,7 +504,11 @@ let decision_nodes (code : LL.t) =
   in
   let operand ~into = function
     | LL.Get (tn, _) -> add (Operand tn)
-    | _ -> unreachable := ("an expression compared into " ^ Tn.debug_name into) :: !unreachable
+    | _ ->
+        unreachable :=
+          Stdlib.Format.asprintf "an expression compared into %a" Tn.Debug_name.pp
+            (Tn.debug_name into)
+          :: !unreachable
   in
   let rec stmt (c : LL.t) =
     match c with
@@ -516,7 +523,10 @@ let decision_nodes (code : LL.t) =
     | Set_local (id, llsc) ->
         (match llsc with
         | Binop (op, _, _) when is_comparison op ->
-            unreachable := ("comparison into the inlined " ^ Tn.debug_name id.LL.tn) :: !unreachable
+            unreachable :=
+              Stdlib.Format.asprintf "comparison into the inlined %a" Tn.Debug_name.pp
+                (Tn.debug_name id.LL.tn)
+              :: !unreachable
         | _ -> ());
         scalar llsc
     | Seq (a, b) ->
@@ -670,7 +680,9 @@ let parity ?tol ?(perturb = false) ?(round = true) ?(replay = true) ?replay_frac
     in
     ( reachable,
       unreachable
-      @ List.map unreached ~f:(fun d -> "decision node " ^ Tn.debug_name (decision_tn d)) )
+      @ List.map unreached ~f:(fun d ->
+          Stdlib.Format.asprintf "decision node %a" Tn.Debug_name.pp (Tn.debug_name (decision_tn d)))
+    )
   in
   let replayed_tns =
     List.dedup_and_sort ~compare:Tn.compare
@@ -775,11 +787,13 @@ let parity ?tol ?(perturb = false) ?(round = true) ?(replay = true) ?replay_frac
                     | [ tn ] -> Ok (add tn)
                     | cands ->
                         Error
-                          (Printf.sprintf
-                             "the tensor-core statement accumulating into %s replaced one of %d \
+                          (Stdlib.Format.asprintf
+                             "the tensor-core statement accumulating into %a replaced one of %d \
                               product accumulations the reference writes (%s)"
-                             (Tn.debug_name d) (List.length cands)
-                             (String.concat ~sep:" " (List.map cands ~f:Tn.debug_name)))))
+                             Tn.Debug_name.pp (Tn.debug_name d) (List.length cands)
+                             (String.concat ~sep:" "
+                                (List.map cands ~f:(fun tn ->
+                                     Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)))))))
   in
   let one ~fine ~plan key p =
     let label = Autotune.fiss_sketch_label ~fine [ (key, p) ] in
@@ -843,7 +857,9 @@ let parity ?tol ?(perturb = false) ?(round = true) ?(replay = true) ?replay_frac
         tensorized;
         mma = !census;
         compared;
-        rounded = List.map rounded ~f:Tn.debug_name;
+        rounded =
+          List.map rounded ~f:(fun tn ->
+              Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn));
         rounded_stmts;
         flipped;
         replayed;
@@ -920,7 +936,11 @@ let parity ?tol ?(perturb = false) ?(round = true) ?(replay = true) ?replay_frac
                   | Mismatch _, Some emit ->
                       List.iter (List.rev !segs)
                         ~f:(fun ((pre : LL.optimized), (post : LL.optimized)) ->
-                          let names l = String.concat ~sep:" " (List.map l ~f:Tn.debug_name) in
+                          let names l =
+                            String.concat ~sep:" "
+                              (List.map l ~f:(fun tn ->
+                                   Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)))
+                          in
                           emit
                             (Printf.sprintf
                                "  seeded segment: product accumulations into %s; tensor-core \
@@ -1034,10 +1054,14 @@ let parity ?tol ?(perturb = false) ?(round = true) ?(replay = true) ?replay_frac
       ref_compared = List.length plain;
       ref_restored = List.length snapshot;
       ref_poisoned;
-      ref_poison_unsafe = List.map unsafe ~f:Tn.debug_name;
+      ref_poison_unsafe =
+        List.map unsafe ~f:(fun tn ->
+            Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn));
       ref_rounded_compiles = !rounded_compiles;
       ref_replay_compiles = !replay_compiles;
-      ref_decisions = List.map replayed_tns ~f:Tn.debug_name;
+      ref_decisions =
+        List.map replayed_tns ~f:(fun tn ->
+            Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn));
       ref_decision_cells = decision_cells;
       ref_unreplayable = unreplayable;
     }

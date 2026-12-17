@@ -91,7 +91,10 @@ let names_purity ~what ~acc msg =
   Stdio.eprintf "%s: %s (not part of the golden)\n%!" what msg;
   String.is_substring msg ~substring:"Schedule.Fuse_epilogue"
   && String.is_substring msg ~substring:"impure scope body"
-  && String.is_substring msg ~substring:("Set writes the tensor node " ^ Tn.debug_name acc)
+  && String.is_substring msg
+       ~substring:
+         (Stdlib.Format.asprintf "Set writes the tensor node %a" Tn.Debug_name.pp
+            (Tn.debug_name acc))
 
 let () =
   let impure = program "i" ~impure:true in
@@ -103,7 +106,9 @@ let () =
         Stdio.eprintf "entry gate: %s (not part of the golden)\n%!" msg;
         String.is_substring msg ~substring:"Low_level.validate_scope_bodies"
         && String.is_substring msg
-             ~substring:("Set writes the tensor node " ^ Tn.debug_name impure.acc));
+             ~substring:
+               (Stdlib.Format.asprintf "Set writes the tensor node %a" Tn.Debug_name.pp
+                  (Tn.debug_name impure.acc)));
   (* Past the entry gate. *)
   p "prelowered: Fuse_epilogue's probe refuses the impure scope body, naming scope purity"
     (match Sched.fuse_epilogue_witness ~target:impure.acc (record ~name:"ep2266_probe" impure) with
@@ -119,7 +124,9 @@ let () =
         (* The message's full shape is [schedule_entry_scope_purity]'s to pin. *)
         String.is_substring msg ~substring:"the program entering the schedule"
         && String.is_substring msg
-             ~substring:("Set writes the tensor node " ^ Tn.debug_name impure.acc));
+             ~substring:
+               (Stdlib.Format.asprintf "Set writes the tensor node %a" Tn.Debug_name.pp
+                  (Tn.debug_name impure.acc)));
   (* The premise: the fusion the base performed changes the program's values. *)
   let relocated = program "r" ~relocated:true ~impure:true in
   p_exists "premise: the base's relocation computes different values from the unfused program"

@@ -86,10 +86,7 @@ let () =
   Tn.Ident_minter.visit minter twin.Tensor.value;
   let ident = Tn.Ident_minter.finish ~register:true minter in
   ignore (ident minted.Tensor.value : string);
-  let shown =
-    (Tn.debug_name minted.Tensor.value
-     [@rendered_name "the precondition compares the minted display name with label_name"])
-  in
+  let shown = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name minted.Tensor.value) in
   Verdict.p "precondition: the repeated label moved the debug name away from label_name"
     (String.equal (label_name_of twin.Tensor.value) label_name
     && not (String.equal shown label_name));

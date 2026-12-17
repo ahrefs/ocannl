@@ -104,7 +104,8 @@ let () =
   in
   Verdict.p_empty "probabilities and other [batch, vocab] intermediates stay virtual"
     ~over:big_nodes unexpected;
-  List.iter unexpected ~f:(fun tn -> printf "  unexpectedly materialized: %s\n" (Tn.debug_name tn));
+  List.iter unexpected ~f:(fun tn ->
+      printf "  unexpectedly materialized: %a\n" Tn.Debug_name.output (Tn.debug_name tn));
   Verdict.p_all "logits value and gradient are materialized" allowed ~f:(fun tn ->
       not (Tn.Placements.known_virtual plc tn));
 

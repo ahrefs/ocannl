@@ -261,7 +261,8 @@ let named_exclusion ~what ~companion opt =
   List.exists (exclusions opt) ~f:(fun w ->
       String.is_substring w ~substring:"gh-ocannl-1609"
       && String.is_substring w ~substring:what
-      && String.is_substring w ~substring:(Tn.debug_name companion))
+      && String.is_substring w
+           ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name companion)))
 
 let companion_leg ~tag ~n ~k ~grid =
   let x = ints (tag ^ "_x") ~rows:n ~cols:k 7 in

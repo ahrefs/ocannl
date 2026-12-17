@@ -1,97 +1,58 @@
-(** The reader behind [test/operations/debug_name_scan] (gh-ocannl-1606): a test, and the library
-    code under [lib/] and [tensor/], reads a tensor node's debug name only to show it, never to find
-    the node or to spell a name that outlives the moment it is shown.
+(** The shared fail-closed AST walker behind {!Label_dispatch_scan} (gh-ocannl-1783, originally
+    built for [debug_name_scan], gh-ocannl-1606).
 
-    [Tnode.debug_name] is a display name. Once a renderer has minted a code name for a node, the
-    debug name IS that code name: a label two nodes of one routine share becomes [n<id>_<label>],
-    and with [output_debug_files_in_build_directory] the [.cd]/[.ll] printers mint names the C
-    emitter never asks for. [batch_norm_running] found its owner's [running_mean_parallel] by debug
-    name and raised [Not_found_s] once debug files were on (gh-ocannl-1552). A test finds a node
-    through [Test_utils.Node_lookup] (which renders {!Ir.Tnode.pp_label_name}, stable across
-    minting). The same holds for a name the library stores rather than shows -- a tensor label
-    ([Parallel.shard_along]'s shards), a block comment that lands in generated code
-    ([Train.forward]), an ndarray's debug description, a shape-constraint origin: those render
-    {!Ir.Tnode.pp_label_name} too, so they do not depend on what a renderer minted first. This scan
-    refuses a debug name used any other way than the closed list below.
+    [Ir.Tnode.Label.t] and [Ir.Tnode.Debug_name.t] (gh-ocannl-2846) now hold the label and
+    debug-name display-only invariants at compile time (pinned by [shape_private_compile_control]),
+    so [debug_name_scan] has been retired. This module keeps the parameterized walker for
+    {!Label_dispatch_scan}, which enforces the same anti-dispatch rule over [namespace] and
+    [backend_name] under [arrayjit/lib/].
 
-    {1 What it reads}
+    {1 What the walker reads}
 
     The parse tree (ppxlib's) of every [.ml] of the corpus the driver hands it, a quotation's
-    payload ([[%expr ...]] in a ppx) included and read as the code it is: a debug-name read a ppx
-    generates is held to the rule of one written by hand.
+    payload ([[%expr ...]] in a ppx) included and read as the code it is.
 
-    - {b A reference} is any value identifier whose last component is [debug_name] or [debug_grad],
-      under any module path: [Tn.debug_name], [Ir.Tnode.debug_name], [Tensor.debug_name],
-      [Tensor.debug_grad], a bare [debug_name] after an open. Shadowing by a [let] is NOT resolved:
-      a value a [let] names [debug_name] is read as the library's, the loud direction, which is also
-      what makes an alias's callers references. A bare name a parameter or a pattern binds
-      ([Shape.of_rows ~debug_name], a punned [{ debug_name }]) is not a reference: it is not the
-      library's function, and the value it holds was judged where it was produced.
-    - {b An accepted use} is an application of a reference to exactly one positional argument (the
-      node), directly or through [f @@ x] / [x |> f], whose value sits in one of these positions:
+    - {b References} are configured by [rule]: value identifiers ([references],
+      [parameter_references], [qualified_references]), unapplied values ([values]), and record
+      fields ([fields]). Shadowing by a [let] is NOT resolved for [references]: a value a [let]
+      names after a reference is read as the tracked function, which is also what makes an alias's
+      callers references. A bare name a parameter or a pattern binds is not a reference unless
+      listed in [parameter_references].
+    - {b Shared accepted positions} (extended by [rule]'s knobs in {!Label_dispatch_scan}):
 
     + {e printed or raised}: any argument of [printf], [eprintf], [print_endline], [prerr_endline],
       [failwith], [failwithf], [invalid_arg] or [invalid_argf], unqualified or under [Stdio],
       [Printf], [Stdlib], [Stdlib.Printf], [Base.Printf] or [Stdio.Out_channel]; the payload of a
       [Failure] or [Invalid_argument] constructor (unqualified); the message (a tuple's first
-      component) of a [Session_error] payload, the framework's session exception, under any module
-      path;
+      component) of a [Session_error] payload, under any module path;
     + {e a claim label}: the FIRST positional argument of a [Verdict.Claims] member, as
-      {!Verdict_callee} resolves it to [Verdict]. A callee that reaches [Verdict] only past an
-      [open] of a module the resolver cannot read ([Ambiguous]) is read as [Verdict]'s, as the other
-      [Verdict] readers read it: refusing it would refuse every claim of a test that opens
-      [Verdict.Claims] before its DSL modules, and such a module exporting its own [p] whose label
-      is a lookup is outside what this scan guards against;
+      {!Verdict_callee} resolves it to [Verdict];
     + {e a needle}: the [~substring] argument of [String.is_substring] (or
-      [Base.String.is_substring]) -- a claim that some text names the node;
-    + {e marked}: the application carries [[\@rendered_name "<reason>"]], whose payload is one
-      string literal of at least two words. It is for a comparison with text a renderer of the same
-      process produced under the display name (a census row, a refusal message), which no position
-      above can express;
-    + {e marked message-only}: the application, or a [[%string]] whose interpolations apply a
-      reference, carries [[\@message_only "<reason>"]] (the same payload rule). It is for a debug
-      name that reaches a message by a road no position above follows -- a refusal message a
-      function returns for its caller to raise, a log line through a local formatter, an autotune
-      arm's name on the progress stream -- and that is composed when it is shown, so it names the
-      node as the code emitted by then does;
-    + {e an alias}: the body of a one-parameter function bound to a reference name
-      ([let debug_name t = Tn.debug_name t.value] in [Tensor]), whose callers this scan reads as
-      references in turn.
+      [Base.String.is_substring]);
+    + {e marked}: an application, field read, unapplied value, or [[%string]] carrying one of
+      [rule.rule_markers] with a single string-literal reason of at least two words;
+    + {e an alias}: the body of a one-parameter function bound to a reference name, whose callers
+      this walker reads as references in turn.
 
     - {b Transparent forms}, whose value takes the position the form itself sits in: an operand of
       [^]; any argument of [sprintf] (unqualified, or under [Printf], [Stdlib.Printf] or
-      [Base.Printf]); any argument of [String.concat] (or [Base.String.concat],
-      [Stdlib.String.concat]); [List.map] (or [Base.List.map]) whose [~f] is a reference itself,
-      unapplied (a marker may sit on that application); a list literal's elements, when the list
-      itself sits in an accepted position; a type constraint or coercion; a local open's body
-      ([Tn.( ... )]); a partial application standing for the whole one; and each [%{...}]
-      interpolation of a [[%string ...]], which the scan parses out of the literal as ppx_string
-      v0.17 splits it (from [%{] to the next [}], the value before the last [#]). Its lines are
-      counted in the decoded literal, so within a literal with escapes or line continuations a
-      finding's line can be early.
+      [Base.Printf]) or [asprintf] (under [Format] or [Stdlib.Format]); any argument of
+      [String.concat] (or [Base.String.concat], [Stdlib.String.concat]); [List.map] (or
+      [Base.List.map]) whose [~f] is a reference itself, unapplied; a list literal's elements, when
+      the list itself sits in an accepted position; a type constraint or coercion; a local open's
+      body; a partial application standing for the whole one; and each [%{...}] interpolation of a
+      [[%string ...]], which the walker parses out of the literal as ppx_string v0.17 splits it.
     - {b Trust in the names above}: a sink, transparent function, operator or module head spelled
       unqualified is trusted only when no binding of the source is in scope for it (resolved by
-      {!Lexical_scope}: a [let printf = ...], a parameter named [printf], a [module String = ...]
-      all make it untrusted, and an untrusted name is an ordinary function). An [open] of a module
-      brings no names in, so a sink name an opened module redefines is read as the standard one.
-    - {b Refused}: every other reference -- used as an argument of any other function
-      ([String.equal], [List.find], [Map.find], a local helper), bound by a [let], returned from a
-      function, put in a tuple, list, record or array, compared with [=], referenced without being
-      applied ([~f:Tn.debug_name] anywhere but [List.map] in an accepted position), or applied to
-      anything but one positional argument. Also refused: a [[\@rendered_name]] marker that is
-      malformed or attached to anything but a reference's application (an accounting check over
-      every attribute of either name in the file), and a [[%string ...]] payload that mentions a
-      reference name in an interpolation that does not parse.
+      {!Lexical_scope}). An [open] of a module brings no names in.
+    - {b Refused}: every other reference, malformed or stray markers, destructured tracked fields,
+      renamed forwarded parameters, and unparsed [[%string ...]] payloads mentioning a tracked name.
 
     {1 What it deliberately does not read}
 
-    - Flow beyond the positions above: a message raised through [failwith] and caught, or a needle
-      check written as a [List.find] predicate, is accepted. The rule is "the debug name reaches
-      display or a claim about rendered text", not a data-flow proof.
-    - A record field named [debug_name] ([Shape.t]'s, spelled from the label when the shape is
-      made), a [~debug_name:] argument label, string literals and comments.
-    - Exception constructors the source redefines ([exception Failure of string]), which are read as
-      the standard ones. *)
+    - Flow beyond the positions above: a string bound from an accepted position or a message built
+      and then compared is not followed.
+    - String literals and comments, and exception constructors the source redefines. *)
 
 open Base
 open Ppxlib
@@ -104,9 +65,8 @@ type report = {
 let printed = "printed or raised"
 let claim_label = "a claim label"
 let needle = "a needle"
-let marked = "marked [@rendered_name]"
 let message_only = "marked [@message_only]"
-let alias = "a debug-name alias"
+let alias = "a reference alias"
 let logged = "a log payload"
 let forwarded = "forwarded under its own label"
 let label_read = "marked [@label_read]"
@@ -150,41 +110,7 @@ type rule = {
   marker_targets : string;
       (** What a marker may be attached to, as a stray marker's refusal says. *)
 }
-(** What one reading refuses and accepts. [debug_name_rule] is the reading this header describes; a
-    second rule ([Label_dispatch_scan]'s, gh-ocannl-1783) reuses the walker with the knobs below,
-    each of which adds references or accepted positions and none of which the default turns on. *)
-
-let debug_name_rule =
-  {
-    references = [ "debug_name"; "debug_grad" ];
-    parameter_references = [];
-    qualified_references = [];
-    values = [];
-    fields = [];
-    rule_markers =
-      [
-        {
-          attr = "rendered_name";
-          position = marked;
-          says = "which rendered text the display name is compared with";
-        };
-        {
-          attr = "message_only";
-          position = message_only;
-          says = "which message the display name reaches";
-        };
-      ];
-    raised = [];
-    composed_is_display = false;
-    log_regions = false;
-    remedy =
-      "a debug name is a display name a renderer can change (gh-ocannl-1552), so find a node \
-       through Test_utils.Node_lookup or render Tnode.pp_label_name; the accepted forms are in \
-       test/support/debug_name_scan.ml";
-    node_argument = "the node argument of debug_name";
-    unparsed_mention = "a debug-name reference";
-    marker_targets = "an application of debug_name to a node or a [%string] interpolating one";
-  }
+(** What one reading refuses and accepts ({!Label_dispatch_scan}'s rule, gh-ocannl-1783). *)
 
 (** Every position name a report of [rule] can carry, in a stable order. *)
 let positions_of rule =
@@ -194,9 +120,6 @@ let positions_of rule =
   @ (if rule.composed_is_display then [ composed ] else [])
   @ (if rule.log_regions then [ logged ] else [])
   @ if List.is_empty rule.parameter_references then [] else [ forwarded ]
-
-(** Every position name a report can carry, in a stable order. *)
-let positions = positions_of debug_name_rule
 
 (* The extension a [[%string ...]] becomes once its interpolations are parsed: one [Pstr_eval] item
    per interpolation, in order. A [[%string]] whose literal does not split and parse keeps its own
@@ -382,6 +305,7 @@ let sink_modules =
   ]
 
 let sprintf_modules = [ []; [ "Printf" ]; [ "Stdlib"; "Printf" ]; [ "Base"; "Printf" ] ]
+let asprintf_modules = [ [ "Format" ]; [ "Stdlib"; "Format" ] ]
 let string_modules = [ [ "String" ]; [ "Base"; "String" ]; [ "Stdlib"; "String" ] ]
 let base_string_modules = [ [ "String" ]; [ "Base"; "String" ] ]
 let list_modules = [ [ "List" ]; [ "Base"; "List" ] ]
@@ -400,7 +324,7 @@ type position = Accepted of string | Consumed | Refused of string
 
 let spelled txt = Longident.name txt
 
-let scan ?(rule = debug_name_rule) ~file source =
+let scan ~rule ~file source =
   let structure = expand_strings#structure (parse ~file source) in
   let bound = bound_by_source structure in
   let parameters = bound_as_parameter structure in
@@ -460,7 +384,10 @@ let scan ?(rule = debug_name_rule) ~file source =
         | Some { ownership = Verdicts | Ambiguous; _ } -> Claim
         | _ when not (trusted loc) -> Other (spelled txt)
         | _ when List.exists sink_names ~f:(under sink_modules) -> Sink
-        | _ when under [ [] ] "^" || under sprintf_modules "sprintf" -> Composing
+        | _
+          when under [ [] ] "^" || under sprintf_modules "sprintf"
+               || under asprintf_modules "asprintf" ->
+            Composing
         | _ when under string_modules "concat" -> Transparent
         | _ when under list_modules "map" -> List_map
         | _ when under base_string_modules "is_substring" -> Is_substring

@@ -920,8 +920,9 @@ let floats_of_gen g =
   let a1 = Bigarray.reshape_1 g n in
   Array.init n ~f:(Bigarray.Array1.get a1)
 
-(* Debug-name token matching: a param matches a fixture key when every required token appears among
-   the underscore-separated tokens of its debug name. *)
+(* Stable-name token matching: a param matches a fixture key when every required token appears among
+   the underscore-separated tokens of its stable label name. *)
+let tensor_label_name tn = Stdlib.Format.asprintf "%a" Tn.pp_label_name tn
 let tokens_of dn = String.split dn ~on:'_' |> List.filter ~f:(Fn.non String.is_empty)
 
 let matches ~required dn =
@@ -929,13 +930,13 @@ let matches ~required dn =
   List.for_all required ~f:(fun t -> List.mem toks t ~equal:String.equal)
 
 (** [inject ctx st loss mapping] overwrites each param of [loss] with the fixture tensor whose
-    required tokens all appear in the param's debug name. [mapping]: (fixture_key, required tokens).
-    Every param must match exactly one mapping entry (and sizes must agree). Params matching no
-    entry are left at their initialization (pass them deliberately!). *)
+    required tokens all appear in the param's stable label name. [mapping]: (fixture_key, required
+    tokens). Every param must match exactly one mapping entry (and sizes must agree). Params
+    matching no entry are left at their initialization (pass them deliberately!). *)
 let inject ctx st loss mapping =
   Set.fold loss.Tensor.params ~init:ctx ~f:(fun ctx p ->
       let tn = p.Tensor.value in
-      let dn = Tn.debug_name tn in
+      let dn = tensor_label_name tn in
       match List.filter mapping ~f:(fun (_, required) -> matches ~required dn) with
       | [] -> failwith ("bench: no fixture entry matches param " ^ dn)
       | [ (key, _) ] ->
@@ -1043,7 +1044,7 @@ let weight_swap ~blocks ~steps_per_block ~ctx ~routine ~sets ~prepare_step =
 let dump_params loss =
   Set.iter loss.Tensor.params ~f:(fun p ->
       let tn = p.Tensor.value in
-      Stdio.printf "param %s dims [%s]\n" (Tn.debug_name tn)
+      Stdio.printf "param %a dims [%s]\n" Tn.Debug_name.output (Tn.debug_name tn)
         (String.concat ~sep:";"
            (Array.to_list (Array.map (Lazy.force tn.Tn.dims) ~f:Int.to_string))))
 
@@ -1116,7 +1117,7 @@ let print_census ?promote_locals ~backend ~limits ~static_indices opt =
     in
     code stmt;
     let tn_s tn =
-      Printf.sprintf "%s%s(%d)" (Tn.debug_name tn)
+      Stdlib.Format.asprintf "%a%s(%d)" Tn.Debug_name.pp (Tn.debug_name tn)
         (if Tn.Placements.is_materialized_peek plc tn then "!" else "~")
         (Tn.num_elems tn)
     in
@@ -1180,7 +1181,7 @@ let print_split_reduce_verdicts opt =
     | (LL.Set { tn; _ } | LL.Set_dynamic { tn; _ }) as stmt ->
         let cells = try Tn.num_elems tn with _ -> 0 in
         if cells >= 1 && cells <= out_max then (
-          Stdio.printf "  w:%s(%d) loops[%s]\n" (Tn.debug_name tn) cells
+          Stdio.printf "  w:%a(%d) loops[%s]\n" Tn.Debug_name.output (Tn.debug_name tn) cells
             (String.concat ~sep:","
                (List.map enclosing ~f:(fun (s, n, ty) ->
                     Printf.sprintf "%s=%d%s" (Idx.symbol_ident s) n
@@ -1403,7 +1404,11 @@ let time_segments ?promote_locals ?calls ~backend ~limits ~static_indices ~ctx ~
   let censuses = ref [] in
   List.iteri segs ~f:(fun i (kind, pre, _sched, post) ->
       let kind_s = match kind with `Normal -> "N" | `Zeros -> "Z" | `Solo -> "S" in
-      let ws = String.concat ~sep:" " (List.map (writes_of pre.LL.llc) ~f:Tn.debug_name) in
+      let ws =
+        String.concat ~sep:" "
+          (List.map (writes_of pre.LL.llc) ~f:(fun tn ->
+               Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)))
+      in
       (* Substituted for the compile's fresh lowering of [comp] through the [lowered_transform]
          seam, autotune-style: the analysis layer still reads that lowering. *)
       let compile () =
@@ -1530,8 +1535,6 @@ let compile_shipped_kernel ~ctx ~bindings ~i (shipped : Context.routine) seg =
   in
   (bind, compile)
 
-let tensor_label_name tn = Stdlib.Format.asprintf "%a" Tn.pp_label_name tn
-
 (** Renderer-independent tensor identifiers written by [seg] ({!Ir.Tnode.pp_label_name},
     gh-ocannl-2538), one entry per distinct {!Ir.Tnode.uid} (parallel to {!written_tensor_ids}) so a
     kernel writing two distinct nodes with the same label keeps both writers in the census. *)
@@ -1609,7 +1612,9 @@ let print_shipped_census ?(out = Stdio.stdout) routines =
   List.iteri kernels ~f:(fun i (_, seg) ->
       Stdio.Out_channel.fprintf out "  seg%-3d %s stmts=%d w:%s\n" i (segment_geometry seg)
         (List.length (Ir.Low_level.flat_lines [ seg.Ir.Low_level.llc ]))
-        (String.concat ~sep:" " (List.map (writes_of seg.Ir.Low_level.llc) ~f:Tn.debug_name)));
+        (String.concat ~sep:" "
+           (List.map (writes_of seg.Ir.Low_level.llc) ~f:(fun tn ->
+                Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)))));
   Stdio.Out_channel.flush out
 
 (** One timing loop and row format for both the standalone diagnostic and the benchmark's
@@ -1651,7 +1656,9 @@ let time_shipped_kernels ?out ?calls ?(stop = fun () -> false)
     in
     Option.iter row_out ~f:(fun out ->
         let ws =
-          String.concat ~sep:" " (List.map (writes_of seg.Ir.Low_level.llc) ~f:Tn.debug_name)
+          String.concat ~sep:" "
+            (List.map (writes_of seg.Ir.Low_level.llc) ~f:(fun tn ->
+                 Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)))
         in
         (match result with
         | Error failure ->
@@ -1800,7 +1807,10 @@ let dominant_kernel_record ~segment ~segments ~declined ~seg_ms ?(seg_ms_lo = Fl
   let written_tensor_ids = written_tensor_ids seg in
   let launch_geometry = segment_launch_geometry seg in
   let writes =
-    let names = List.map (writes_of seg.Ir.Low_level.llc) ~f:Tn.debug_name in
+    let names =
+      List.map (writes_of seg.Ir.Low_level.llc) ~f:(fun tn ->
+          Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn))
+    in
     let shown = List.take names label_writes in
     String.concat ~sep:" " shown
     ^
@@ -2662,7 +2672,7 @@ let print_site_census ~limits ~static_indices opt =
                                     { (scratch pre) with LL.llc = stmt })
                           in
                           if alone_site then Int.incr alone;
-                          Printf.sprintf "%s%s(%d,d%d)" (Tn.debug_name tn)
+                          Stdlib.Format.asprintf "%a%s(%d,d%d)" Tn.Debug_name.pp (Tn.debug_name tn)
                             (if is_site then "*" else if alone_site then "+" else "")
                             (Tn.num_elems tn) depth)
                     in

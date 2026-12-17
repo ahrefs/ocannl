@@ -226,29 +226,16 @@ let raw_entries =
         "[scanner-refusal:b21f3d3c938e6d7a30b09d738c7be301] cc_temp_library_sweep";
         "[scanner-refusal:9fd940ff3d9f45509ae4d01b3bc7efdb] resolves a plain-run";
       ] );
-    ( "debug_name_scan.ml",
-      [
-        "[scanner-refusal:fe40918919ee07d96a2c92a926ae0b28] does not parse";
-        "[scanner-refusal:035b75b8ce8b0d0f0b1b390267c227e7] debug-name reader raised";
-        "[scanner-refusal:9168a34c28bab17307d7535ed07d097f] tree matches nothing";
-        "[scanner-refusal:cdb9f02e250554d24674371724942ae4] test_tnode_namespaces'";
-        "[scanner-refusal:693fe71b6aeb6d44bd88787308cf5017] cc_kernel_outline's";
-        "[scanner-refusal:94cdb1a16d792be58f07d154224626df] scope_over_materialized's";
-        "[scanner-refusal:f4f4d81c0884b6209eccd072274b494d] rewind_to_last_closure's";
-        "[scanner-refusal:faf8bd39d9f3358220e041edafe252a2] Session_error";
-        "[scanner-refusal:c622584e09b7ad9b23646841eb389ca9] @message_only";
-        "[scanner-refusal:3c688ea5897f696f0882bff06b550c6e] debug_name";
-      ] );
     ( "label_dispatch_scan.ml",
       [
         "[scanner-refusal:7fe4eca3a2beb271d0627103af78040c] does not parse";
         "[scanner-refusal:1705e6ff4f79cfed2aa6028e5b60cadc] label-dispatch reader raised";
         "[scanner-refusal:20abdf23cc9b4767a5eb4f75bb006965] source under arrayjit/lib/";
-        "[scanner-refusal:a134c194b11e19f42951ac9ae0496f39] scan reads backends'";
+        "[scanner-refusal:d34380a254edf00c5ab8aaf5c0118d1d] backend_name";
         "[scanner-refusal:5478be505fa459772de23c278bbd2980] ~backend_name";
         "[scanner-refusal:1953375f4f82df9f942fae5674bb2e4d] @label_read";
-        "[scanner-refusal:753c4e61524edee33f56c2a0183bca9f] memory_budget's";
-        "[scanner-refusal:17bc0c94b9ab448cbc75a7f5df828695] low_level's";
+        "[scanner-refusal:b2eb32ffcffa382b183c9392d7a50efe] @message_only";
+        "[scanner-refusal:a125195420132efc6a1ac4ad6e254bb6] context's composed refusal";
       ] );
     ( "render_decline_inventory.ml",
       [

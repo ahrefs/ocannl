@@ -41,8 +41,9 @@ let it = Ll_test.iter
 let show_summary name (s : CM.summary) =
   Stdio.printf "== %s ==\n" name;
   List.iter s.CM.per_node ~f:(fun (tn, fp) ->
-      Stdio.printf "  %-3s rd=%-4d wr=%-4d rmw=%-4d %s\n" (Tn.debug_name tn) fp.CM.fp_read_bytes
-        fp.CM.fp_write_bytes fp.CM.fp_rmw_bytes
+      Stdio.printf "  %-3s rd=%-4d wr=%-4d rmw=%-4d %s\n"
+        (Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn))
+        fp.CM.fp_read_bytes fp.CM.fp_write_bytes fp.CM.fp_rmw_bytes
         (if fp.CM.fp_approx then "approx" else "exact"));
   Stdio.printf "  flops=%d%s read=%d write=%d intensity=%.3f%s\n" s.CM.flops
     (if s.CM.flops_approx then "~" else "")

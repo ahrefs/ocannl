@@ -406,8 +406,7 @@ let context_entry_points () =
     [
       discarded;
       "rw: discarding an open draw";
-      (Ir.Tnode.debug_name tn
-       [@rendered_name "the refusal names the node as the library renders it"]);
+      Stdlib.Format.asprintf "%a" Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name tn);
     ]
   in
   p "the discarded draw's dims were never forced" (not (Lazy.is_val tn.Ir.Tnode.dims));

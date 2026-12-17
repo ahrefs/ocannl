@@ -38,7 +38,10 @@ let () =
   in
   p "the seam refusal names the pass boundary" (says "virtual_llc decision-coverage seam");
   p "the seam refusal names the undecided node"
-    (Option.exists rejection ~f:(String.is_substring ~substring:(Tn.debug_name candidate)));
+    (Option.exists rejection
+       ~f:
+         (String.is_substring
+            ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name candidate))));
   p "the seam refusal states the missing decision" (says "no virtualization decision");
   p "the seam refusal states which reads carry the obligation" (says "Get / Get_dynamic");
 
@@ -66,7 +69,8 @@ let () =
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"survived inlining"
-        && String.is_substring msg ~substring:(Tn.debug_name candidate)
+        && String.is_substring msg
+             ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name candidate))
         && String.is_substring msg ~substring:placement
   in
   p "cleanup names the surviving virtual read and its placement" named_refusal

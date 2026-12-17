@@ -133,7 +133,9 @@ let shipped ~name ~nodes ((compiled : Context.t), (routine : Context.routine)) =
   in
   eprintf "%s (not part of the golden): %d segment(s), schedule-minted nodes: %s\n%!" name
     (List.length routine.segments)
-    (String.concat ~sep:" " (List.map minted ~f:Tn.debug_name));
+    (String.concat ~sep:" "
+       (List.map minted ~f:(fun tn ->
+            Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn))));
   ( Generated.normalize_minted ~facts:(Context.backend_facts compiled) (Generated.read source),
     List.map nodes ~f:(fun tn ->
         Printf.sprintf "%d %s" tn.Tn.id

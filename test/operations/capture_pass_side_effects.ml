@@ -782,7 +782,8 @@ let case_top_level_local_two_routines () =
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"19:declare-local"
-        && String.is_substring msg ~substring:(Tn.debug_name y_dv)
+        && String.is_substring msg
+             ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name y_dv))
   in
   p
     (label ^ ": declared-virtual observable y referencing top-level local is rejected in R1")
@@ -878,7 +879,8 @@ let case_top_level_local_two_routines () =
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"19:declare-local"
-        && String.is_substring msg ~substring:(Tn.debug_name tr_dv)
+        && String.is_substring msg
+             ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tr_dv))
   in
   p
     (label ^ ": declared-virtual transitive observable r is rejected in R1 after late y local write")
@@ -1238,7 +1240,8 @@ let case_top_level_local_two_routines () =
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"19:declare-local"
-        && String.is_substring msg ~substring:(Tn.debug_name yu)
+        && String.is_substring msg
+             ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name yu))
   in
   p
     (label ^ ": R2 reading unread unobservable y without tmp is refused with 19:declare-local")
@@ -1397,7 +1400,8 @@ let case_top_level_local_two_routines () =
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"19:declare-local"
-        && String.is_substring msg ~substring:(Tn.debug_name yu)
+        && String.is_substring msg
+             ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name yu))
   in
   p
     (label
@@ -1602,7 +1606,8 @@ let case_top_level_local_two_routines () =
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"19:declare-local"
-        && String.is_substring msg ~substring:(Tn.debug_name yu)
+        && String.is_substring msg
+             ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name yu))
   in
   p
     (label ^ ": R2 one-arm Where Local_scope does not authorize outer sibling read of y")
@@ -1777,7 +1782,8 @@ let case_top_level_local_two_routines () =
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"19:declare-local"
-        && String.is_substring msg ~substring:(Tn.debug_name yu)
+        && String.is_substring msg
+             ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name yu))
   in
   p
     (label
@@ -2044,7 +2050,8 @@ let case_top_level_local_two_routines () =
     | _ -> false
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"19:declare-local"
-        && String.is_substring msg ~substring:(Tn.debug_name yr)
+        && String.is_substring msg
+             ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name yr))
   in
   p (label ^ ": R2 reading read-in-R1 unobservable y is refused with 19:declare-local") r2_rejected;
 

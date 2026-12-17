@@ -466,7 +466,7 @@ let () =
   in
   let tile_nodes = Set.to_list (tiles o.LL.llc) in
   List.iter tile_nodes ~f:(fun tn ->
-      eprintf "%s: %s (not part of the golden)\n%!" (Tn.debug_name tn)
+      eprintf "%a: %s (not part of the golden)\n%!" Tn.Debug_name.output (Tn.debug_name tn)
         (Option.value_map (B.rejection_code o tn) ~default:"undecided" ~f:Tn.provenance_to_string));
   p "the forward writes the two tiles" (List.length tile_nodes = 2);
   p_all "with the caps lifted, each tile is refused by a structural rule (147 or 148)" tile_nodes

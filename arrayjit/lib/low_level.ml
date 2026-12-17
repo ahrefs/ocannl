@@ -3060,9 +3060,11 @@ let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indic
             if not (Tn.equal merge_node source) then
               raise
               @@ Utils.User_error
-                   [%string
-                     "Low_level.trace_node_facts: currently only one merge buffer per routine is \
-                      allowed, found nodes %{Tn.debug_name source} and %{Tn.debug_name merge_node}"]);
+                   (Stdlib.Format.asprintf
+                      "Low_level.trace_node_facts: currently only one merge buffer per routine is \
+                       allowed, found nodes %a and %a"
+                      Tn.Debug_name.pp (Tn.debug_name source) Tn.Debug_name.pp
+                      (Tn.debug_name merge_node)));
         merge_node_ref := Some source
     | _ -> ());
     Continue ()
@@ -3113,12 +3115,12 @@ let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indic
    consumption-time check ([inline_computation]) and the store that a capture walk's merge-tainted
    read refuses on a node that cannot fall back to materialization (gh-ocannl-1514). *)
 let cross_routine_merge_splice_rejection (tn : Tn.t) : string =
-  [%string
-    "the deferred computation of %{Tn.debug_name tn} was stored by an earlier routine of this \
-     compilation lineage and reads a merge buffer: merge-buffer contents are transient to the \
-     routine receiving the transfer, so the computation cannot be consumed across routines. Mark \
-     %{Tn.debug_name tn} as materialized (e.g. via Train.set_materialized) in the routine that \
-     computes it."]
+  Stdlib.Format.asprintf
+    "the deferred computation of %a was stored by an earlier routine of this compilation lineage \
+     and reads a merge buffer: merge-buffer contents are transient to the routine receiving the \
+     transfer, so the computation cannot be consumed across routines. Mark %a as materialized \
+     (e.g. via Train.set_materialized) in the routine that computes it."
+    Tn.Debug_name.pp (Tn.debug_name tn) Tn.Debug_name.pp (Tn.debug_name tn)
 
 (* gh-ocannl-1620: whether [tn] is routine-local scratch ([Local] is only ever an earlier routine's
    finalization decision, never declared intent or a mid-optimization placement). *)
@@ -3131,13 +3133,14 @@ let routine_local (plc : Tn.Placements.t) (tn : Tn.t) =
    emitted-code check of every read of it ([refuse_uncovered_local_reads], gh-ocannl-1646, which
    also reaches the reads a stored template replays). *)
 let inherited_local_read_rejection (tn : Tn.t) : string =
-  [%string
-    "the node %{Tn.debug_name tn} was computed as routine-local scratch by an earlier routine of \
-     this compilation lineage: its buffer does not persist, so a later routine can read it only \
-     where its own earlier writes cover every cell read, and this routine reads it (directly, or \
-     through a deferred computation that reads it) without such writes. Write %{Tn.debug_name tn} \
-     in this routine before the read, or mark it as materialized (e.g. via Train.set_materialized) \
-     in the routine that computes it."]
+  Stdlib.Format.asprintf
+    "the node %a was computed as routine-local scratch by an earlier routine of this compilation \
+     lineage: its buffer does not persist, so a later routine can read it only where its own \
+     earlier writes cover every cell read, and this routine reads it (directly, or through a \
+     deferred computation that reads it) without such writes. Write %a in this routine before the \
+     read, or mark it as materialized (e.g. via Train.set_materialized) in the routine that \
+     computes it."
+    Tn.Debug_name.pp (Tn.debug_name tn) Tn.Debug_name.pp (Tn.debug_name tn)
 
 (* gh-ocannl-793: an inlined read of a virtual node for which neither this routine nor an earlier
    routine of the lineage stored a computation. The decider never virtualizes a read-before-write
@@ -3145,7 +3148,7 @@ let inherited_local_read_rejection (tn : Tn.t) : string =
    elsewhere: an intent, or an earlier routine. *)
 let missing_computation_rejection (plc : Tn.Placements.t) (traced : traced_array) : string =
   let tn = traced.tn in
-  let name = (Tn.debug_name tn [@message_only "names the node in the returned rejection"]) in
+  let name = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn) in
   let cause =
     if traced.has_assignment || traced.zeroed_out then
       [%string
@@ -3174,48 +3177,54 @@ let uninlinable_causes =
 (* gh-ocannl-1551: the refusal of an INHERITED computation that cannot be instantiated at a read
    site ([code] is [instantiate_computations]' rejection), shared like the one above. *)
 let inherited_uninlinable_rejection (tn : Tn.t) ~(code : string) : string =
-  [%string
-    "the deferred computation of %{Tn.debug_name tn}, stored by an earlier routine of this \
-     compilation lineage, could not be inlined at a read site of this routine (rejection %{code}: \
-     %{uninlinable_causes}): no routine writes the node's buffer, so the read cannot fall back to \
-     a materialized access. Mark %{Tn.debug_name tn} as materialized (e.g. via \
-     Train.set_materialized) in the routine that computes it."]
+  Stdlib.Format.asprintf
+    "the deferred computation of %a, stored by an earlier routine of this compilation lineage, \
+     could not be inlined at a read site of this routine (rejection %s: %s): no routine writes the \
+     node's buffer, so the read cannot fall back to a materialized access. Mark %a as materialized \
+     (e.g. via Train.set_materialized) in the routine that computes it."
+    Tn.Debug_name.pp (Tn.debug_name tn) code uninlinable_causes Tn.Debug_name.pp (Tn.debug_name tn)
 
 (* gh-ocannl-1897: the same refusal for a node DECLARED virtual, which has no materialization to
    decline to either -- before, it surfaced as the placement table's "already virtual" collision. *)
 let declared_uninlinable_rejection (tn : Tn.t) ~(code : string) : string =
-  [%string
-    "%{Tn.debug_name tn} is declared virtual, but its computation could not be inlined at a read \
-     site of this routine (rejection %{code}: %{uninlinable_causes}), and a node declared virtual \
-     has no buffer to read instead. Initialize every cell the routine reads (e.g. with an =: \
-     assignment covering the node), or mark %{Tn.debug_name tn} as materialized (e.g. via \
-     Train.set_materialized)."]
+  Stdlib.Format.asprintf
+    "%a is declared virtual, but its computation could not be inlined at a read site of this \
+     routine (rejection %s: %s), and a node declared virtual has no buffer to read instead. \
+     Initialize every cell the routine reads (e.g. with an =: assignment covering the node), or \
+     mark %a as materialized (e.g. via Train.set_materialized)."
+    Tn.Debug_name.pp (Tn.debug_name tn) code uninlinable_causes Tn.Debug_name.pp (Tn.debug_name tn)
 
 (* Storage refuses before any read site is considered. A virtual decision may be declared intent or
    an earlier routine's commitment; retain its provenance and give only the materialization remedy,
    since initializing cells cannot repair a store-time legality refusal (gh-ocannl-2048). *)
 let virtual_unstorable_rejection (tn : Tn.t) ~(decided_by : Tn.provenance) ~(code : string) : string
     =
-  [%string
-    "%{Tn.debug_name tn} is virtual in this compilation lineage (decision \
-     %{Tn.provenance_to_string decided_by}), but its computation could not be stored for inlining \
-     (rejection %{code}: store-time inlining check failed). Mark %{Tn.debug_name tn} as \
-     materialized (e.g. via Train.set_materialized) before compiling the routine that computes it."]
+  Stdlib.Format.asprintf
+    "%a is virtual in this compilation lineage (decision %s), but its computation could not be \
+     stored for inlining (rejection %s: store-time inlining check failed). Mark %a as materialized \
+     (e.g. via Train.set_materialized) before compiling the routine that computes it."
+    Tn.Debug_name.pp (Tn.debug_name tn)
+    (Tn.provenance_to_string decided_by)
+    code Tn.Debug_name.pp (Tn.debug_name tn)
 
 let virtual_replay_remedy (tn : Tn.t) ~(placement : string) : string =
-  [%string
-    "%{Tn.debug_name tn} is virtual (%{placement}) and has no buffer. Materialize %{Tn.debug_name \
-     tn} (e.g. via Train.set_materialized) in the routine that computes it."]
+  Stdlib.Format.asprintf
+    "%a is virtual (%s) and has no buffer. Materialize %a (e.g. via Train.set_materialized) in the \
+     routine that computes it."
+    Tn.Debug_name.pp (Tn.debug_name tn) placement Tn.Debug_name.pp (Tn.debug_name tn)
 
 let cyclic_virtual_replay_rejection (tn : Tn.t) ~(placement : string) : string =
-  [%string
-    "cyclic virtual replay: expanding a retained read of %{Tn.debug_name tn} reached \
-     %{Tn.debug_name tn} itself, but %{virtual_replay_remedy tn ~placement}"]
+  Stdlib.Format.asprintf
+    "cyclic virtual replay: expanding a retained read of %a reached %a itself, but %s"
+    Tn.Debug_name.pp (Tn.debug_name tn) Tn.Debug_name.pp (Tn.debug_name tn)
+    (virtual_replay_remedy tn ~placement)
 
 let shared_loop_mid_write_rejection (tn : Tn.t) ~(placement : string) : string =
-  [%string
-    "shared-loop mid-write read: cannot inline %{Tn.debug_name tn} between two writes of \
-     %{Tn.debug_name tn} in the same shared loop, because %{virtual_replay_remedy tn ~placement}"]
+  Stdlib.Format.asprintf
+    "shared-loop mid-write read: cannot inline %a between two writes of %a in the same shared \
+     loop, because %s"
+    Tn.Debug_name.pp (Tn.debug_name tn) Tn.Debug_name.pp (Tn.debug_name tn)
+    (virtual_replay_remedy tn ~placement)
 
 (* gh-ocannl-1514, gh-ocannl-1551, gh-ocannl-2510: a read a capture walk (see [virtual_llc]'s
    [capture]) met and left un-inlined, because the read would refuse the routine where it executes
@@ -4729,9 +4738,10 @@ let normalize_component_layout ~(self : Tn.t) (def_args : Indexing.axis_index ar
   let n = Array.length def_args_arr in
   if n > Array.length call_args then
     failwith
-      [%string
-        "inline_computation: call_args too short, maybe stale optimization context? Tnode: \
-         %{Tn.debug_name self} #%{self.Tn.id#Int} n: %{n#Int}"];
+      (Stdlib.Format.asprintf
+         "inline_computation: call_args too short, maybe stale optimization context? Tnode: %a #%d \
+          n: %d"
+         Tn.Debug_name.pp (Tn.debug_name self) self.Tn.id n);
   if same_coordinate_layout def_args_arr call_args then Ok (def_args_arr, call_args)
   else
     match Affine.common_layout ~dims:(Lazy.force self.Tn.dims) def_args_arr call_args with
@@ -5679,14 +5689,16 @@ let proc_contains_set_from_vec tn (c : t) =
     which runs after both arms — so it is reached only from hand-built IR through [optimize] /
     [Ll_test], which is a supported input class for the analysis probes. *)
 let virtualized_gather_table_rejection (tn : Tn.t) ~(decided_by : string) : string =
-  [%string
-    "the program reads %{Tn.debug_name tn} as a dynamic-gather table (Get_dynamic), but \
-     %{Tn.debug_name tn} is virtual in this routine (%{decided_by}). A dynamically-indexed read \
-     cannot be served by inlining -- the gathered row is only known at runtime, so there is no \
-     computation to replay at the read site -- while a virtual node has no buffer to load from, so \
-     the two readings cannot both hold. Materialize %{Tn.debug_name tn} (e.g. via \
-     Train.set_materialized, or Ll_test's ~materialized for hand-built IR) instead of declaring it \
-     virtual; a table whose placement is merely undecided is materialized for you by this arm."]
+  Stdlib.Format.asprintf
+    "the program reads %a as a dynamic-gather table (Get_dynamic), but %a is virtual in this \
+     routine (%s). A dynamically-indexed read cannot be served by inlining -- the gathered row is \
+     only known at runtime, so there is no computation to replay at the read site -- while a \
+     virtual node has no buffer to load from, so the two readings cannot both hold. Materialize %a \
+     (e.g. via Train.set_materialized, or Ll_test's ~materialized for hand-built IR) instead of \
+     declaring it virtual; a table whose placement is merely undecided is materialized for you by \
+     this arm."
+    Tn.Debug_name.pp (Tn.debug_name tn) Tn.Debug_name.pp (Tn.debug_name tn) decided_by
+    Tn.Debug_name.pp (Tn.debug_name tn)
 
 (* gh-ocannl-616: footprint-scoped scratch nodes live in their own namespace, like the schedule's
    tiles, so their session ids are independent of tensor-land ids — and so a test can tell them from
@@ -6831,12 +6843,13 @@ and virtual_walk_scalar env (pos : walk_pos) ~in_scope_locals ~footprint_ok ~pre
       then
         raise
           (Utils.User_error
-             [%string
-               "the deferred computation of %{Tn.debug_name tn}, stored by an earlier routine of \
-                this compilation lineage, is read as a dynamic-gather table in this routine: \
-                dynamically-indexed reads cannot be served by inlining, and no routine writes a \
-                persistent buffer for the node. Mark %{Tn.debug_name tn} as materialized (e.g. via \
-                Train.set_materialized) in the routine that computes it."]);
+             (Stdlib.Format.asprintf
+                "the deferred computation of %a, stored by an earlier routine of this compilation \
+                 lineage, is read as a dynamic-gather table in this routine: dynamically-indexed \
+                 reads cannot be served by inlining, and no routine writes a persistent buffer for \
+                 the node. Mark %a as materialized (e.g. via Train.set_materialized) in the \
+                 routine that computes it."
+                Tn.Debug_name.pp (Tn.debug_name tn) Tn.Debug_name.pp (Tn.debug_name tn)));
       (* gh-ocannl-734: the LOCAL table's materialization, which the paragraph above always asserted
          but never performed. Leaving it undecided here let the node stay a virtualization
          candidate: its setter then reached [cleanup_virtual_llc]'s [Set] arm first, was committed
@@ -7059,8 +7072,8 @@ let validate_virtualization_decision_coverage ?retractable_observable_scopes (pl
   ignore (proc llc : bool);
   if not (Set.is_empty !undecided) then
     let names =
-      (List.map (Set.to_list !undecided) ~f:Tn.debug_name
-       [@message_only "names the undecided nodes in the invalid_arg below"])
+      List.map (Set.to_list !undecided) ~f:(fun tn ->
+          Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn))
       |> String.concat ~sep:", "
     in
     invalid_arg
@@ -7107,17 +7120,17 @@ let validate_virtualization_decision_coverage ?retractable_observable_scopes (pl
     [optimize] refuse IR it built itself; [test/operations/scope_over_materialized.ml] pins one
     witness of each family, with executed parity against the materialized reading. *)
 let scope_target_rejection (id : scope_id) : string =
-  [%string
-    "the program wraps a computation of %{Tn.debug_name id.tn} in a Local_scope \
-     (v%{id.scope_id#Int}), but %{Tn.debug_name id.tn} is materialized in this routine. A \
-     Local_scope over a node denotes the INLINED computation of that node, which is meaningful \
-     only while the node is virtual: materialized, its own setter writes the buffer, the scope \
-     body is not what a read of it yields, and honouring the scope would mean discarding the body. \
-     Note that a node with no setter at all is decided non-virtual, so a scope over a freshly \
-     created node lands here too -- declare such a scope's node virtual. Localizing a MATERIALIZED \
-     accumulator is codegen's accumulator peel (gh-ocannl-693), not the virtualizer's business: \
-     hand that form to a backend past the optimizer, through the Context.lowering_as_written seam \
-     (Ll_test.optimize_scoped)."]
+  Stdlib.Format.asprintf
+    "the program wraps a computation of %a in a Local_scope (v%d), but %a is materialized in this \
+     routine. A Local_scope over a node denotes the INLINED computation of that node, which is \
+     meaningful only while the node is virtual: materialized, its own setter writes the buffer, \
+     the scope body is not what a read of it yields, and honouring the scope would mean discarding \
+     the body. Note that a node with no setter at all is decided non-virtual, so a scope over a \
+     freshly created node lands here too -- declare such a scope's node virtual. Localizing a \
+     MATERIALIZED accumulator is codegen's accumulator peel (gh-ocannl-693), not the virtualizer's \
+     business: hand that form to a backend past the optimizer, through the \
+     Context.lowering_as_written seam (Ll_test.optimize_scoped)."
+    Tn.Debug_name.pp (Tn.debug_name id.tn) id.scope_id Tn.Debug_name.pp (Tn.debug_name id.tn)
 
 (** The [Local_scope] ids occurring anywhere in [llc], at any depth: the scopes the optimization was
     handed, as opposed to the ones it mints. See {!scope_target_rejection}. Ids are collected whole
@@ -7244,10 +7257,12 @@ let cleanup_virtual_llc ?retractable_observable_scopes plc ~input_scopes ~static
         if Tn.Placements.known_virtual plc a then
           raise
             (Utils.User_error
-               [%string
-                 "a buffer read of %{Tn.debug_name a} survived inlining, but the node is virtual \
-                  (%{Tn.Placements.debug plc a}) and has no buffer. Mark %{Tn.debug_name a} as \
-                  materialized (e.g. via Train.set_materialized) in the routine that computes it."]);
+               (Stdlib.Format.asprintf
+                  "a buffer read of %a survived inlining, but the node is virtual (%s) and has no \
+                   buffer. Mark %a as materialized (e.g. via Train.set_materialized) in the \
+                   routine that computes it."
+                  Tn.Debug_name.pp (Tn.debug_name a) (Tn.Placements.debug plc a) Tn.Debug_name.pp
+                  (Tn.debug_name a)));
         Tn.Placements.update plc a Never_virtual Surviving_read;
         assert (
           Array.for_all indices ~f:(function Indexing.Iterator s -> Set.mem env_dom s | _ -> true));
@@ -7798,15 +7813,22 @@ let () =
               range %s, or give %s a precision that holds it"
              (Float.to_string value) p
              (match tn with
-             | Some tn -> "in the value stored to tensor node " ^ Tn.debug_name tn
+             | Some tn ->
+                 Stdlib.Format.asprintf "in the value stored to tensor node %a" Tn.Debug_name.pp
+                   (Tn.debug_name tn)
              | None -> "in a guard condition")
              (match scope with
-             | Some scope -> " (in the inlined computation of " ^ Tn.debug_name scope ^ ")"
+             | Some scope ->
+                 Stdlib.Format.asprintf " (in the inlined computation of %a)" Tn.Debug_name.pp
+                   (Tn.debug_name scope)
              | None -> "")
              (if Float.is_finite value then "its truncation toward zero is outside the range"
               else "it is not finite")
              p range
-             (match tn with Some tn -> "tensor node " ^ Tn.debug_name tn | None -> "the operand"))
+             (match tn with
+             | Some tn ->
+                 Stdlib.Format.asprintf "tensor node %a" Tn.Debug_name.pp (Tn.debug_name tn)
+             | None -> "the operand"))
     | _ -> None)
 
 (* Top-down algebraic simplification and interval-driven comparison folding (pass 1 of
@@ -8272,9 +8294,10 @@ let close_constants (llc : t) : t =
         then
           raise
           @@ Utils.User_error
-               ("Constant " ^ Float.to_string c
-              ^ " is too big for FP16 aka. half precision, risk of overflow; increase precision of \
-                 tensor node " ^ Tn.debug_name tn)
+               (Stdlib.Format.asprintf
+                  "Constant %s is too big for FP16 aka. half precision, risk of overflow; increase \
+                   precision of tensor node %a"
+                  (Float.to_string c) Tn.Debug_name.pp (Tn.debug_name tn))
   in
   (* gh-ocannl-2085: at the same slot precision, and whatever the fp16 cutoff says, a constant whose
      conversion to a scalar integer [eval] is undefined is refused. [tn] is the statement's
@@ -8424,12 +8447,16 @@ let scope_purity_violation_gen (root : [ `Proc of t | `Scalar of scalar_t ]) : s
   let reject scope what =
     raise
       (Impure_scope
-         (what ^ " inside the body of local scope v" ^ Int.to_string scope.scope_id ^ "_"
-        ^ Tn.debug_name scope.tn
-        ^ " -- a scope body is hoisted out of the position it is written in, so its only effect \
-           may be on the locals it owns (gh-ocannl-584)"))
+         (Stdlib.Format.asprintf
+            "%s inside the body of local scope v%d_%a -- a scope body is hoisted out of the \
+             position it is written in, so its only effect may be on the locals it owns \
+             (gh-ocannl-584)"
+            what scope.scope_id Tn.Debug_name.pp (Tn.debug_name scope.tn)))
   in
-  let wrote construct tn () = construct ^ " writes the tensor node " ^ Tn.debug_name tn in
+  let wrote construct tn () =
+    Stdlib.Format.asprintf "%s writes the tensor node %a" construct Tn.Debug_name.pp
+      (Tn.debug_name tn)
+  in
   (* [owned] carries the ids the enclosing body may write, extended lexically by [Declare_local];
      [proc] threads it along a [Seq] and returns it. Declarations inside a loop or guard body do not
      escape it. Membership is by whole {!scope_id} ([equal_scope_id]), not by the [scope_id]
@@ -8460,8 +8487,8 @@ let scope_purity_violation_gen (root : [ `Proc of t | `Scalar of scalar_t ]) : s
     | Set_local (id, llsc) ->
         if Option.is_some scope && not (owns owned id) then
           ban (fun () ->
-              "a Set_local of " ^ scope_local_prefix id.scope_id ^ Tn.debug_name id.tn
-              ^ ", a local the body does not own,");
+              Stdlib.Format.asprintf "a Set_local of %s%a, a local the body does not own,"
+                (scope_local_prefix id.scope_id) Tn.Debug_name.pp (Tn.debug_name id.tn));
         scalar ~scope ~owned llsc;
         owned
     | Zero_out tn ->
@@ -9436,7 +9463,10 @@ let collect_local_binders_and_accesses ?emission (llc : t) : collected_local_bin
 (* Pass 2 of {!unbound_local_violation}: judges each collected access in program order against the
    collected binders and formats the first stranded-access violation. *)
 let judge_unbound_local_accesses ?emission (collected : collected_local_binders) : string option =
-  let local (id : scope_id) = scope_local_prefix id.scope_id ^ Tn.debug_name id.tn in
+  let local (id : scope_id) =
+    Stdlib.Format.asprintf "%s%a" (scope_local_prefix id.scope_id) Tn.Debug_name.pp
+      (Tn.debug_name id.tn)
+  in
   List.find_map collected.clb_accesses
     ~f:(fun { la_what = what; la_id = id; la_scope = scope; la_pos } ->
       let declarations = Hashtbl.find_multi collected.clb_lexical id in
@@ -9883,9 +9913,9 @@ let unguarded_read_violation ?(inline_single_assignments = false)
   let local s =
     match Hashtbl.find mints s with
     | Some (id, mint) ->
-        scope_local_prefix s ^ Tn.debug_name id.tn ^ " ("
-        ^ Sexp.to_string (sexp_of_scope_mint mint)
-        ^ ")"
+        Stdlib.Format.asprintf "%s%a (%s)" (scope_local_prefix s) Tn.Debug_name.pp
+          (Tn.debug_name id.tn)
+          (Sexp.to_string (sexp_of_scope_mint mint))
     | None -> Int.to_string s
   in
   (* Why a scope runs unprotected: the first such occurrence's construct, outermost scope last. *)
@@ -9909,10 +9939,11 @@ let unguarded_read_violation ?(inline_single_assignments = false)
           | Some s -> " in the body of local scope " ^ local s ^ placement s
         in
         Some
-          ("a read of " ^ Tn.debug_name node ^ " can be out of range -- " ^ what
-         ^ " -- and no index guard protects it where it renders:" ^ where
-         ^ ". Lowering emits a read that can leave its node only under an index guard of its own \
-            (gh-ocannl-2258)"))
+          (Stdlib.Format.asprintf
+             "a read of %a can be out of range -- %s -- and no index guard protects it where it \
+              renders:%s. Lowering emits a read that can leave its node only under an index guard \
+              of its own (gh-ocannl-2258)"
+             Tn.Debug_name.pp (Tn.debug_name node) what where))
 
 let validate_guarded_reads ?(site = "Low_level.validate_guarded_reads") ?inline_single_assignments
     ?static_indices (llc : t) : unit =
@@ -11748,11 +11779,12 @@ let check_parallel ~warp_size ~reassociable ~fork_join plc (llc : t) : unit =
         && Tn.Placements.is_materialized_force plc tn (Site "160:parallel-validation")
       then
         violation
-          ("write to materialized node " ^ Tn.debug_name tn
-         ^ " is not nested under annotated loops covering all active hardware dimensions (missing: "
-          ^ String.concat ~sep:", " (List.map missing ~f:describe_pair)
-          ^ "): every hardware index of an uncovered dimension executes it, racing or repeating \
-             the update"
+          (Stdlib.Format.asprintf
+             "write to materialized node %a is not nested under annotated loops covering all \
+              active hardware dimensions (missing: %s): every hardware index of an uncovered \
+              dimension executes it, racing or repeating the update"
+             Tn.Debug_name.pp (Tn.debug_name tn)
+             (String.concat ~sep:", " (List.map missing ~f:describe_pair))
           ^
           (* gh-ocannl-633: a constant's in-kernel init normally moves to a link-time [Host_inits]
              upload before this check ([hosted_constant_inits_to_link_time]); when a bail-out kept
@@ -11813,11 +11845,12 @@ let check_parallel ~warp_size ~reassociable ~fork_join plc (llc : t) : unit =
                 && Tn.Placements.is_materialized_force plc tn (Site "160:parallel-validation")
               then
                 violation
-                  ("Zero_out of materialized node " ^ Tn.debug_name tn
-                 ^ " in a multi-threaded kernel: whole-node zeroing is not distributed across \
-                    hardware threads; zero via per-element writes under the annotated loops \
-                    instead (Schedule.Expand_zero expands the init into a loop nest the same \
-                    geometry ops can annotate)");
+                  (Stdlib.Format.asprintf
+                     "Zero_out of materialized node %a in a multi-threaded kernel: whole-node \
+                      zeroing is not distributed across hardware threads; zero via per-element \
+                      writes under the annotated loops instead (Schedule.Expand_zero expands the \
+                      init into a loop nest the same geometry ops can annotate)"
+                     Tn.Debug_name.pp (Tn.debug_name tn));
               Access_fold.Continue ()
           | Indexed_write (tn, _) | Dynamic_write tn ->
               if gpu_coverage_rule then check_covered_write ~covered:(covered_for ctx.loops) tn;
@@ -13065,14 +13098,15 @@ let log_fanin_alternatives ~entered ~groups tn ~alts ~fanin ~capped =
   (* gh-ocannl-2228: the most setters one read replays in sequence. *)
   let sequenced = List.fold groups ~init:1 ~f:(fun k g -> Int.max k (List.length g)) in
   if List.length alts > 1 || sequenced > 1 || not (Map.is_empty multi) then
-    Stdio.eprintf "fan-in alternatives: %s keeps %d (own charge %d%s%s%s)\n%!" (Tn.debug_name tn)
-      (List.length alts) fanin
+    Stdio.eprintf "fan-in alternatives: %a keeps %d (own charge %d%s%s%s)\n%!" Tn.Debug_name.output
+      (Tn.debug_name tn) (List.length alts) fanin
       (if capped then ", capped" else "")
       (if sequenced > 1 then Printf.sprintf ", sequenced setters %d" sequenced else "")
       (String.concat
          (List.map (Map.to_alist multi) ~f:(fun (q, k) ->
-              if k = Int.max_value then Printf.sprintf ", multi-site %s iterated" (Tn.debug_name q)
-              else Printf.sprintf ", multi-site %s x%d" (Tn.debug_name q) k)))
+              if k = Int.max_value then
+                Stdlib.Format.asprintf ", multi-site %a iterated" Tn.Debug_name.pp (Tn.debug_name q)
+              else Stdlib.Format.asprintf ", multi-site %a x%d" Tn.Debug_name.pp (Tn.debug_name q) k)))
 
 type placement_env = {
   optim_ctx : optimize_ctx;
@@ -13882,14 +13916,14 @@ let reconcile_traced_store (plc : Tn.Placements.t) (traced_store : traced_store)
                 | _ ->
                     raise
                       (Utils.User_error
-                         [%string
-                           "an inlined cross-routine computation reads the merge buffer of \
-                            %{Tn.debug_name source}, which is not this routine's declared merge \
-                            node: merge-buffer contents are transient to the routine receiving the \
-                            transfer, so a computation reading them must not be deferred across \
-                            routines. Mark the node computed from the merge buffer as materialized \
-                            (e.g. via Train.set_materialized) in the routine that reads the \
-                            transfer."]));
+                         (Stdlib.Format.asprintf
+                            "an inlined cross-routine computation reads the merge buffer of %a, \
+                             which is not this routine's declared merge node: merge-buffer \
+                             contents are transient to the routine receiving the transfer, so a \
+                             computation reading them must not be deferred across routines. Mark \
+                             the node computed from the merge buffer as materialized (e.g. via \
+                             Train.set_materialized) in the routine that reads the transfer."
+                            Tn.Debug_name.pp (Tn.debug_name source))));
                 uses_merge := true)
           | Get (tn, _) | Get_dynamic { tn; _ } -> read ~live tn
           | _ -> ());
@@ -14097,7 +14131,9 @@ let walk_operand_precisions ~(mode : [ `Refuse | `Describe ]) (llc : t) : t =
                      %s, make the destination (a node, or a local over one) %s"
                     what
                     (match dest with
-                    | Some tn -> "in the value stored to " ^ Tn.debug_name tn
+                    | Some tn ->
+                        Stdlib.Format.asprintf "in the value stored to %a" Tn.Debug_name.pp
+                          (Tn.debug_name tn)
                     | None -> "in a guard condition")
                     (ps ann) (ps prec) (ps natural) descriptive (ps ann) (ps ann)))
     in
@@ -14163,10 +14199,13 @@ let lane_bounds_violation ?(comp_prec = Fn.id) (llc : t) : string option =
   let exception Lane_bounds_malformed of string in
   let where_str ~tn ~scope =
     match (tn, scope) with
-    | Some tn, None -> "tensor node " ^ Tn.debug_name tn
+    | Some tn, None -> Stdlib.Format.asprintf "tensor node %a" Tn.Debug_name.pp (Tn.debug_name tn)
     | Some tn, Some scope ->
-        "tensor node " ^ Tn.debug_name scope ^ " (inlined into " ^ Tn.debug_name tn ^ ")"
-    | None, Some scope -> "tensor node " ^ Tn.debug_name scope ^ " (in a guard condition)"
+        Stdlib.Format.asprintf "tensor node %a (inlined into %a)" Tn.Debug_name.pp
+          (Tn.debug_name scope) Tn.Debug_name.pp (Tn.debug_name tn)
+    | None, Some scope ->
+        Stdlib.Format.asprintf "tensor node %a (in a guard condition)" Tn.Debug_name.pp
+          (Tn.debug_name scope)
     | None, None -> "a guard condition"
   in
   let rec unwrap_transparent = function
@@ -15639,7 +15678,10 @@ and scalar_has_staged (llsc : scalar_t) : bool =
     which only the rotation assigns. *)
 let scan_loop_violation (plc : Tn.Placements.t) (root : t) : string option =
   let exception Malformed of string in
-  let name (id : scope_id) = scope_local_prefix id.scope_id ^ Tn.debug_name id.tn in
+  let name (id : scope_id) =
+    Stdlib.Format.asprintf "%s%a" (scope_local_prefix id.scope_id) Tn.Debug_name.pp
+      (Tn.debug_name id.tn)
+  in
   let has_staged = has_staged_compilation in
   (* Every scope id a subtree mentions -- binders, reads and writes -- at any depth. *)
   let rec scope_ids_in acc (llc : t) : scope_id list =
@@ -15754,15 +15796,18 @@ let scan_loop_violation (plc : Tn.Placements.t) (root : t) : string option =
               reject ("the carried pair " ^ name prev ^ " / " ^ name next ^ " names two nodes");
             if not (Tn.Placements.known_virtual plc prev.tn) then
               reject
-                ("the state node " ^ Tn.debug_name prev.tn
-               ^ " is not declared virtual -- carried state lives in per-iteration locals, never a \
-                  buffer");
+                (Stdlib.Format.asprintf
+                   "the state node %a is not declared virtual -- carried state lives in \
+                    per-iteration locals, never a buffer"
+                   Tn.Debug_name.pp (Tn.debug_name prev.tn));
             (* The node names and types the state; a tensor access to it anywhere in the routine
                would ask placement to give it a buffer, against the virtual declaration. *)
             if code_mentions_tn ~merge_buffer:false prev.tn root then
               reject
-                ("the state node " ^ Tn.debug_name prev.tn
-               ^ " is accessed as a tensor buffer in the routine; it only names carried state");
+                (Stdlib.Format.asprintf
+                   "the state node %a is accessed as a tensor buffer in the routine; it only names \
+                    carried state"
+                   Tn.Debug_name.pp (Tn.debug_name prev.tn));
             if scalar_mentions_symbol index init then
               reject
                 ("the init of " ^ name prev ^ " mentions the scan index "
@@ -15849,7 +15894,10 @@ let loop_binder_violation (static_indices : Indexing.static_symbol list) (root :
   in
   let idx ~scope ~where i = List.iter (Indexing.symbols_of_index i) ~f:(use ~scope ~where) in
   let idcs ~scope ~where tn a =
-    Array.iter a ~f:(idx ~scope ~where:(where ^ " of " ^ Tn.debug_name tn))
+    Array.iter a
+      ~f:
+        (idx ~scope
+           ~where:(Stdlib.Format.asprintf "%s of %a" where Tn.Debug_name.pp (Tn.debug_name tn)))
   in
   let rec proc ~scope (llc : t) =
     match llc with
@@ -15937,10 +15985,10 @@ let slice_alias_violation (root : t) : string option =
     | Some (parent, _) ->
         raise
           (Malformed
-             (Printf.sprintf
-                "%s names the slice-alias view %s, which owns no buffer: every access of a view \
-                 must be rewritten to its parent %s (Assignments.resolve_alias)"
-                what (Tn.debug_name tn) (Tn.debug_name parent)))
+             (Stdlib.Format.asprintf
+                "%s names the slice-alias view %a, which owns no buffer: every access of a view \
+                 must be rewritten to its parent %a (Assignments.resolve_alias)"
+                what Tn.Debug_name.pp (Tn.debug_name tn) Tn.Debug_name.pp (Tn.debug_name parent)))
   in
   let rec proc (llc : t) =
     (match classify_statement llc with
@@ -16970,8 +17018,10 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
       List.iter (List.rev !touched_private) ~f:(fun tn ->
           if Map.mem proc.swizzled tn || Map.mem proc.pipelined tn then
             invalid_arg
-              ("Low_level.serialize_workgroup_barriers: non-shared swizzled or pipelined local "
-             ^ Tn.debug_name tn ^ " is not supported");
+              (Stdlib.Format.asprintf
+                 "Low_level.serialize_workgroup_barriers: non-shared swizzled or pipelined local \
+                  %a is not supported"
+                 Tn.Debug_name.pp (Tn.debug_name tn));
           let prec = Lazy.force tn.Tn.storage_prec in
           let orig_dims = Lazy.force tn.Tn.dims in
           let rep_id = fresh_serial_wg_id () in

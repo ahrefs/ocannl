@@ -124,8 +124,8 @@ let () =
   Stdio.eprintf "max error vs f64: default %g, seeded %g (not part of the golden)\n"
     (max_error default) (max_error split);
   List.iter r.Autotune.sd_split ~f:(fun (tn, blocks) ->
-      Stdio.eprintf "split: %s into %d blocks (not part of the golden)\n" (Ir.Tnode.debug_name tn)
-        blocks);
+      Stdio.eprintf "split: %a into %d blocks (not part of the golden)\n" Ir.Tnode.Debug_name.output
+        (Ir.Tnode.debug_name tn) blocks);
   let split_leg = Verdict.leg ~when_:splits_here ~on:backend_name () in
   Verdict.in_leg ~leg:split_leg
     "on GPU backends the seeded default splits the bias gradient at a threshold below its serial \

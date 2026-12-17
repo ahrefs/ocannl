@@ -851,8 +851,7 @@ let compare_step ~dry ~step_segments ~calls step =
           let (blend_ctx, blend_routine), _ = get "blend" in
           let seg_identity i (seg : Ir.Low_level.optimized) =
             let writes =
-              List.map (Bench_harness.writes_of seg.Ir.Low_level.llc) ~f:Ir.Tnode.debug_name
-              |> List.sort ~compare:String.compare
+              Bench_harness.written_tensor_names seg |> List.sort ~compare:String.compare
             in
             let key = String.concat ~sep:"," writes in
             let geom = Bench_harness.segment_geometry seg in

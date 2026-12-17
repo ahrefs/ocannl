@@ -40,10 +40,7 @@ let mint ~register style nodes =
   Tn.Ident_minter.finish ~register m
 
 (* The display name, read as the claim under test compares it. *)
-let shown tn =
-  Tn.debug_name tn
-  [@rendered_name "the test compares the display name itself with label_name, its subject"]
-
+let shown tn = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)
 let label_name tn = Stdlib.Format.asprintf "%a" Tn.pp_label_name tn
 
 let () =

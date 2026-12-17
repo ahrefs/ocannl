@@ -95,7 +95,8 @@ let () =
   in
   List.iter2_exn read (List.zip_exn joint split) ~f:(fun t (joint, split) ->
       p
-        ("split and joint agree bit for bit on " ^ Ir.Tnode.debug_name t.Tensor.value)
+        (Stdlib.Format.asprintf "split and joint agree bit for bit on %a" Ir.Tnode.Debug_name.pp
+           (Ir.Tnode.debug_name t.Tensor.value))
         (bitwise_equal split joint));
   (* [w1] is [d_hid] outputs by [d_in] inputs, row-major; its single-precision values are within
      1e-6 of the initializer's, so a move past 1e-4 is the step's. *)

@@ -2,6 +2,7 @@ open Base
 module Tn = Ir.Tnode
 
 let stable_name tn = Stdlib.Format.asprintf "%a" Tn.pp_label_name tn
+let code_name tn = Option.map tn.Tn.code_name ~f:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp)
 let raw_label ?(sep = "_") tn = Stdlib.Format.asprintf "%a" (Tn.Label.pp ~sep) tn.Tn.label
 
 let components tn =

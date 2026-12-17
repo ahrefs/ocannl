@@ -1,20 +1,18 @@
-accepted position in use: printed or raised
 accepted position in use: marked [@message_only]
 accepted position in use: marked [@label_read]
-accepted position in use: a debug-name alias
+accepted position in use: a reference alias
 accepted position in use: composed into a message
-accepted position in use: a log payload
 accepted position in use: forwarded under its own label
-the scan reads backends' [%log] payloads: true
+the scan reads context's backend_name alias: true
 the scan reads context's ~backend_name forwarding: true
 the scan reads tnode's [@label_read] markers: true
-the scan reads memory_budget's [@message_only] log lines: true
-the scan reads low_level's composed refusal messages: true
+the scan reads backends' [@message_only] markers: true
+the scan reads context's composed refusal messages: true
 
 Synthetic controls: scanner refusal diagnostics exercised by this control golden:
-  [scanner-refusal:a134c194b11e19f42951ac9ae0496f39] scan reads backends'
+  [scanner-refusal:d34380a254edf00c5ab8aaf5c0118d1d] backend_name
   [scanner-refusal:5478be505fa459772de23c278bbd2980] ~backend_name
   [scanner-refusal:1953375f4f82df9f942fae5674bb2e4d] @label_read
-  [scanner-refusal:753c4e61524edee33f56c2a0183bca9f] memory_budget's
-  [scanner-refusal:17bc0c94b9ab448cbc75a7f5df828695] low_level's
+  [scanner-refusal:b2eb32ffcffa382b183c9392d7a50efe] @message_only
+  [scanner-refusal:a125195420132efc6a1ac4ad6e254bb6] context's composed refusal
 End of synthetic controls.

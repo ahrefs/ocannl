@@ -487,4 +487,53 @@ let () =
     [ "Unbound"; "value"; "Ir"; "Tnode"; "Label"; "to_string" ];
   rejected ~anywhere:true "passing debug_name where Ir.Tnode.Label.t is expected is a type error"
     "let bad (tn : tnode) = Ir.Tnode.Label.cons \"tile\" (Ir.Tnode.debug_name tn)\n"
-    [ "expected"; "of"; "type"; "Ir"; "Tnode"; "Label"; "t" ]
+    [ "expected"; "of"; "type"; "Ir"; "Tnode"; "Label"; "t" ];
+  (* gh-ocannl-2846 (Y4c-2): Ir.Tnode.Debug_name.t is abstract with no equality, ordering, or string
+     projection, sealing Tnode.debug_name, tn.code_name, and Tensor.debug_name. *)
+  let dn_pos, dn_pos_log =
+    compile ~compiler ~include_dirs
+      (prelude
+     ^ "let render (tn : tnode) (t : Ocannl_tensor.Tensor.t) =\n\
+       \  let dn : Ir.Tnode.Debug_name.t = Ir.Tnode.debug_name tn in\n\
+       \  let tdn : Ir.Tnode.Debug_name.t = Ocannl_tensor.Tensor.debug_name t in\n\
+       \  let _s = Stdlib.Format.asprintf \"%a %a\" Ir.Tnode.Debug_name.pp dn \
+        Ir.Tnode.Debug_name.pp tdn in\n\
+       \  Stdlib.Printf.fprintf Stdlib.stderr \"%a\" Ir.Tnode.Debug_name.output dn;\n\
+       \  let _sx = Ir.Tnode.Debug_name.sexp_of_t dn in\n\
+       \  Option.iter (fun cn -> Stdlib.Printf.fprintf Stdlib.stderr \"%a\" \
+        Ir.Tnode.Debug_name.output cn) tn.code_name\n")
+  in
+  if not (Poly.equal dn_pos (Unix.WEXITED 0)) then eprintf "%s" dn_pos_log;
+  p
+    "rendering and serializing Ir.Tnode.Debug_name.t (debug_name, code_name, Tensor.debug_name) \
+     compiles"
+    (Poly.equal dn_pos (Unix.WEXITED 0));
+  rejected ~anywhere:true "matching Ir.Tnode.debug_name as a string is rejected as a type error"
+    "let is_fragment (tn : tnode) = match Ir.Tnode.debug_name tn with \"fragment\" -> true | _ -> \
+     false\n"
+    [ "which"; "matches"; "values"; "of"; "type"; "Ir"; "Tnode"; "Debug_name"; "t" ];
+  rejected ~anywhere:true
+    "comparing Ir.Tnode.debug_name with String.equal is rejected as a type error"
+    "let eq (tn : tnode) = Stdlib.String.equal (Ir.Tnode.debug_name tn) \"w\"\n"
+    [ "This"; "expression"; "has"; "type"; "Ir"; "Tnode"; "Debug_name"; "t" ];
+  rejected ~anywhere:true "matching tn.code_name payload as a string is rejected as a type error"
+    "let is_x (tn : tnode) = match tn.code_name with Some \"x\" -> true | _ -> false\n"
+    [ "which"; "matches"; "values"; "of"; "type"; "Ir"; "Tnode"; "Debug_name"; "t" ];
+  rejected ~anywhere:true
+    "comparing Tensor.debug_name with String.starts_with is rejected as a type error"
+    "let pref (t : Ocannl_tensor.Tensor.t) = Stdlib.String.starts_with ~prefix:\"w\" \
+     (Ocannl_tensor.Tensor.debug_name t)\n"
+    [ "but"; "an"; "expression"; "was"; "expected"; "of"; "type"; "string" ];
+  rejected ~anywhere:true "passing debug_name as a string component of Label.cons is a type error"
+    "let bad (tn : tnode) = Ir.Tnode.Label.cons (Ir.Tnode.debug_name tn) tn.label\n"
+    [ "This"; "expression"; "has"; "type"; "Ir"; "Tnode"; "Debug_name"; "t" ];
+  rejected "Ir.Tnode.Debug_name exports no equal"
+    "let eq (a : Ir.Tnode.Debug_name.t) (b : Ir.Tnode.Debug_name.t) = Ir.Tnode.Debug_name.equal a b\n"
+    [ "Unbound"; "value"; "Ir"; "Tnode"; "Debug_name"; "equal" ];
+  rejected "Ir.Tnode.Debug_name exports no compare"
+    "let cmp (a : Ir.Tnode.Debug_name.t) (b : Ir.Tnode.Debug_name.t) = Ir.Tnode.Debug_name.compare \
+     a b\n"
+    [ "Unbound"; "value"; "Ir"; "Tnode"; "Debug_name"; "compare" ];
+  rejected "Ir.Tnode.Debug_name exports no to_string"
+    "let s (d : Ir.Tnode.Debug_name.t) = Ir.Tnode.Debug_name.to_string d\n"
+    [ "Unbound"; "value"; "Ir"; "Tnode"; "Debug_name"; "to_string" ]

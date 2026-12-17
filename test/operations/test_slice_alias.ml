@@ -263,7 +263,9 @@ let () =
   let names_view ~gate ~construct msg =
     String.is_substring msg ~substring:gate
     && String.is_substring msg
-         ~substring:(construct ^ " names the slice-alias view " ^ Ir.Tnode.debug_name bv.value)
+         ~substring:
+           (Stdlib.Format.asprintf "%s names the slice-alias view %a" construct
+              Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name bv.value))
   in
   (* The assignments-level gate. A merge-buffer read is the one access [to_low_level] does not
      redirect (a view has no buffer to transfer), so it is the leg that reaches this gate without a

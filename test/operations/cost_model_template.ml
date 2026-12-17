@@ -517,7 +517,8 @@ let () =
   Stdio.printf "  flip candidates:\n";
   List.iter o.LL.flip_candidates ~f:(fun fc ->
       List.iter fc.LL.fc_alternatives ~f:(fun fa ->
-          Stdio.printf "    %-4s %-11s -> %-11s cost %d %s\n" (Tn.debug_name fc.LL.fc_tn)
+          Stdio.printf "    %-4s %-11s -> %-11s cost %d %s\n"
+            (Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name fc.LL.fc_tn))
             (LL.reading_to_string fc.LL.fc_default)
             (LL.reading_to_string fa.LL.fa_flip)
             fa.LL.fa_recompute_cost
