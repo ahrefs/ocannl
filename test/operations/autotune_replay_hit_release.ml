@@ -66,32 +66,36 @@ let () =
   in
   let module Wrapped = Autotune.Make (Replay_driver) in
   (* Populate the schedule cache deterministically so the stored entry carries [best_steps]. *)
-  let seed_cache () =
-    let seed_parent = Context.cpu () in
-    let seed_id = Option.is_some (Context.timing_identity seed_parent) in
+  let seed_cache ~parent () =
     let seed_report = ref None in
-    let ((seed_ctx, _seed_routine), seed_ios), _record =
-      Exn.protect
-        ~finally:(fun () -> Context.release seed_parent)
-        ~f:(fun () ->
-          Scripted_search.scripted
-            ~measure:(fun _ -> 1.0)
-            (fun () ->
-              SC.recording_cache_io (fun () ->
-                  Wrapped.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
-                    ~report:(fun r -> seed_report := Some r)
-                    seed_parent comp Ir.Indexing.Empty)))
+    let seed_ios, _record =
+      Scripted_search.scripted
+        ~measure:(fun _ -> 1.0)
+        (fun () ->
+          let (seed_ctx, _seed_routine), seed_ios =
+            SC.recording_cache_io (fun () ->
+                Wrapped.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+                  ~report:(fun r -> seed_report := Some r)
+                  parent comp Ir.Indexing.Empty)
+          in
+          Context.release seed_ctx;
+          seed_ios)
     in
-    Context.release seed_ctx;
     let searched_ok =
       match !seed_report with
       | Some { Autotune.outcome = Autotune.Searched; _ } -> true
       | _ -> false
     in
-    (searched_ok, seed_id, seed_ios)
+    (searched_ok, seed_ios)
   in
 
-  let seed1_ok, seed1_id, seed1_ios = seed_cache () in
+  let seed1_parent = Context.cpu () in
+  let seed1_id = Option.is_some (Context.timing_identity seed1_parent) in
+  let seed1_ok, seed1_ios =
+    Exn.protect
+      ~finally:(fun () -> Context.release seed1_parent)
+      ~f:(fun () -> seed_cache ~parent:seed1_parent ())
+  in
   p "setup: cold search completed and populated cache" seed1_ok;
 
   (* --- Leg 1: uninjected cache-hit control --- *)
@@ -132,16 +136,19 @@ let () =
 
   (* Second seeding store in the same directory gives [not_every_store_refused] two attempts. *)
   Scripted_search.clear_cache_dir cache_dir;
-  let seed2_ok, seed2_id, seed2_ios = seed_cache () in
+  let seed2_parent = Context.cpu () in
+  let seed2_id = Option.is_some (Context.timing_identity seed2_parent) in
+  let seed2_ok, seed2_ios =
+    Exn.protect
+      ~finally:(fun () -> Context.release seed2_parent)
+      ~f:(fun () -> seed_cache ~parent:seed2_parent ())
+  in
   p "setup: second cold search populated cache for fault legs" seed2_ok;
   Cache_plant.not_every_store_refused ~expected:(seed1_id && seed2_id)
     "setup: not every schedule-cache store was refused" (seed1_ios @ seed2_ios);
 
-  let identity_root = Context.cpu () in
-  let has_timing_identity = Option.is_some (Context.timing_identity identity_root) in
-  Context.release identity_root;
   let fault_leg =
-    Verdict.leg ~aggregation:`Environment ~when_:has_timing_identity ~on:Cache_plant.unkeyed_on ()
+    Verdict.leg ~aggregation:`Environment ~when_:seed2_id ~on:Cache_plant.unkeyed_on ()
   in
   let fault_claim ~id ~ios label b =
     Cache_plant.unless_unkeyed_or_refused ~identity:(seed2_id && id) (seed2_ios @ ios) label b
