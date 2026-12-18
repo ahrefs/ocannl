@@ -13149,6 +13149,11 @@ module Make (D : Driver) = struct
                           Stdlib.Printexc.raise_with_backtrace exn backtrace
                       | SC.Published ->
                           let kept_code = !kept_code in
+                          (* Capture only narrow values so a deferred pinned [relink] closure never
+                             retains [ship_t.st_real_target.crt_lowering] (which holds [Some
+                             base.held] for an in-place search). *)
+                          let relink_settings_guard = ship_t.st_settings_guard in
+                          let relink_routine_name = ship_t.st_inst.routine_name in
                           let relink () =
                             match
                               match kept_code with
@@ -13163,7 +13168,7 @@ module Make (D : Driver) = struct
                                   (check_or_release
                                      ~what:"a deferred pinned replay whose settings changed"
                                      ~check:(fun () ->
-                                       SC.check_settings_guard ship_t.st_settings_guard)
+                                       SC.check_settings_guard relink_settings_guard)
                                      result)
                             | Error (Outcome.Classified classified) ->
                                 Stdio.eprintf
@@ -13171,7 +13176,7 @@ module Make (D : Driver) = struct
                                    refused (%s): failing the compile rather than shipping the \
                                    untuned default (gh-ocannl-2797)\n\
                                    %!"
-                                  (Lazy.force ship_t.st_inst.routine_name)
+                                  (Lazy.force relink_routine_name)
                                   (Outcome.detail_of_cause classified.cause);
                                 Outcome.raise_failure (Outcome.Classified classified)
                             | Error (Outcome.Fatal _ as failure) -> Outcome.raise_failure failure
