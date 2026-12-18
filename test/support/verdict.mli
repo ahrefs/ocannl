@@ -610,12 +610,6 @@ val measure : string -> (string * string) list -> unit
     stdout. Keys and values are escaped onto one line; a key should carry no [=], since the first
     one in a field is where a reader splits it. *)
 
-val gate :
-  ?aggregation:skip_aggregation -> when_:bool -> on:string -> string -> (unit -> unit) -> unit
-(** [gate ~when_ ~on label evaluate] runs [evaluate ()] when [when_] is true, and otherwise skips
-    [label] via {!skipped} with [~backend:on] without calling [evaluate]. Prefer {!gated},
-    {!gated_all} and siblings, or a {!type-leg}, where they apply. *)
-
 val leg : ?aggregation:skip_aggregation -> when_:bool -> on:string -> unit -> leg
 (** [leg ~when_ ~on ()] is a leg open where [when_] holds and closed elsewhere, skipping as
     [SKIPPED on <on>]; [~on] and [?aggregation] mean what they mean for {!gated}. [when_] is a gate:

@@ -58,6 +58,10 @@ let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~d
 let () = Unix.putenv "OCANNL_GPU_DEFAULT_SKETCH_MIN_REDUCTION" "32"
 let seeds_here = Autotune.seeded_default_backend (Context.backend_facts_of_name backend_name)
 
+(* The searches' leg: open where the untuned compile seeds. One claim per label, written once
+   (gh-ocannl-1703): evaluated there over the search, skipped elsewhere. *)
+let seeded_leg = Verdict.leg ~when_:seeds_here ~on:backend_name ()
+
 (* [autotune_seeded_seed]'s fixture: one dense layer with a bias, backpropagated, whose weight
    gradient (4096 rows) and forward product (96) both reach the seeding threshold. *)
 let nb = 1024
@@ -464,22 +468,6 @@ let () =
     in
     (Option.value_exn ~here:[%here] !report, record.Scripted_search.windows)
   in
-  let searched = if seeds_here then Some (search ()) else None in
-  let searched_claim label f =
-    Verdict.gate ~when_:seeds_here ~on:backend_name label (fun () ->
-        match searched with
-        | None -> p (label ^ " (no search ran)") false
-        | Some (report, windows) ->
-            let windows =
-              List.map windows ~f:(fun (w, ms) -> (w.Scripted_search.label, w.digest, ms))
-            in
-            f report windows)
-  in
-  let swaps windows = List.filter windows ~f:(fun (label, _, _) -> is_swap label) in
-  let plan_digest windows =
-    List.find_map windows ~f:(fun (label, digest, _) ->
-        if is_seeded label then Some digest else None)
-  in
   let print_decline_census ~tag (r : Autotune.report) =
     Stdio.eprintf "%s declines (not part of the golden): candidates_failed=%d entries=%d\n%!" tag
       r.Autotune.candidates_failed (List.length r.Autotune.declines);
@@ -488,68 +476,88 @@ let () =
           (Sexp.to_string_hum (Ir.Schedule_outcome.sexp_of_rejection_key d.key))
           d.count)
   in
-  Option.iter searched ~f:(fun ((r : Autotune.report), windows) ->
-      Stdio.eprintf
-        "scripted search (not part of the golden): %d windows, %d seeded singles proposed, %d \
-         timed, %d joined, %d refused in all\n\
-         %!"
-        (List.length windows) r.seeded_single_candidates r.seeded_single_timed r.seeded_single_joins
-        r.timings_contended;
-      print_decline_census ~tag:"scripted search" r);
+  let searched =
+    lazy
+      (let (((r : Autotune.report), windows) as result) = search () in
+       Stdio.eprintf
+         "scripted search (not part of the golden): %d windows, %d seeded singles proposed, %d \
+          timed, %d joined, %d refused in all\n\
+          %!"
+         (List.length windows) r.seeded_single_candidates r.seeded_single_timed
+         r.seeded_single_joins r.timings_contended;
+       print_decline_census ~tag:"scripted search" r;
+       result)
+  in
+  let searched_claim label f =
+    in_leg ~leg:seeded_leg label (fun label ->
+        let report, windows = Lazy.force searched in
+        let windows =
+          List.map windows ~f:(fun (w, ms) -> (w.Scripted_search.label, w.digest, ms))
+        in
+        f label report windows)
+  in
+  let swaps windows = List.filter windows ~f:(fun (label, _, _) -> is_swap label) in
+  let plan_digest windows =
+    List.find_map windows ~f:(fun (label, digest, _) ->
+        if is_seeded label then Some digest else None)
+  in
   searched_claim "the search seeds seeded singles, and no single over its own segmentation"
-    (fun r _ ->
-      p "the search seeds seeded singles, and no single over its own segmentation"
-        (r.Autotune.seeded_single_candidates > 0 && r.fiss_sketch_candidates = 0));
-  searched_claim "no window is a single over the search's own segmentation" (fun _ windows ->
-      p_none "no window is a single over the search's own segmentation" windows
-        ~f:(fun (label, _, _) -> String.is_prefix label ~prefix:"F_sketch["));
-  searched_claim "the report counts every seeded single's window" (fun r windows ->
-      p "the report counts every seeded single's window"
+    (fun label r _ ->
+      p label (r.Autotune.seeded_single_candidates > 0 && r.fiss_sketch_candidates = 0));
+  searched_claim "no window is a single over the search's own segmentation" (fun label _ windows ->
+      p_none label windows ~f:(fun (w_label, _, _) -> String.is_prefix w_label ~prefix:"F_sketch["));
+  searched_claim "the report counts every seeded single's window" (fun label r windows ->
+      p label
         (r.Autotune.seeded_single_timed = List.count !timed ~f:is_swap
         && List.count !timed ~f:is_swap >= List.length (swaps windows)
         && not (List.is_empty (swaps windows))));
-  searched_claim "every seeded single compiles to the plan's segment count" (fun _ windows ->
+  searched_claim "every seeded single compiles to the plan's segment count" (fun label _ windows ->
       match plan_digest windows with
-      | None -> p "every seeded single compiles to the plan's segment count (no plan window)" false
+      | None ->
+          Stdio.eprintf "%s: no plan window (not part of the golden)\n%!" label;
+          p label false
       | Some plan ->
-          p_all "every seeded single compiles to the plan's segment count" (swaps windows)
-            ~f:(fun (_, digest, _) -> List.length (segments digest) = List.length (segments plan)));
+          p_all label (swaps windows) ~f:(fun (_, digest, _) ->
+              List.length (segments digest) = List.length (segments plan)));
   searched_claim "a single swapped alone differs from the plan in at most its key's segments"
-    (fun _ windows ->
+    (fun label _ windows ->
       match plan_digest windows with
-      | None -> p "a single swapped alone differs from the plan (no plan window)" false
+      | None ->
+          Stdio.eprintf "%s: no plan window (not part of the golden)\n%!" label;
+          p label false
       | Some plan ->
-          p_all "a single swapped alone differs from the plan in at most its key's segments"
-            (List.filter (swaps windows) ~f:(fun (label, _, _) ->
-                 Option.is_none (snd (focus_and_staff label))))
-            ~f:(fun (label, digest, _) ->
+          p_all label
+            (List.filter (swaps windows) ~f:(fun (w_label, _, _) ->
+                 Option.is_none (snd (focus_and_staff w_label))))
+            ~f:(fun (w_label, digest, _) ->
               let d = differing plan digest in
-              d >= 1 && d <= focus_units (fst (focus_and_staff label))));
+              d >= 1 && d <= focus_units (fst (focus_and_staff w_label))));
   searched_claim "the faster single joined the running seeded composite and was crowned"
-    (fun r windows ->
-      p "the faster single joined the running seeded composite and was crowned"
+    (fun label r windows ->
+      p label
         (r.Autotune.seeded_single_joins = 1
         && Option.exists !first_swap ~f:(String.equal r.best_label)
         && Float.equal r.best_ms 9.
         && Option.exists
              (List.hd (swaps windows))
-             ~f:(fun (label, _, _) -> Option.exists !first_swap ~f:(String.equal label))));
+             ~f:(fun (w_label, _, _) -> Option.exists !first_swap ~f:(String.equal w_label))));
   (* The joined key's focus tag: the part after its sketch's [" @"]. *)
   let key_of focus = Option.map (String.rsplit2 focus ~on:'@') ~f:snd in
-  searched_claim "every later key's single carries the joined single as its staff" (fun _ windows ->
+  searched_claim "every later key's single carries the joined single as its staff"
+    (fun label _ windows ->
       let joined = Option.map !first_swap ~f:(fun l -> fst (focus_and_staff l)) in
       let joined_key = Option.bind joined ~f:key_of in
       let after_join =
-        List.drop_while (swaps windows) ~f:(fun (label, _, _) ->
-            not (Option.exists !first_swap ~f:(String.equal label)))
+        List.drop_while (swaps windows) ~f:(fun (w_label, _, _) ->
+            not (Option.exists !first_swap ~f:(String.equal w_label)))
       in
       let later =
-        List.filter after_join ~f:(fun (label, _, _) ->
-            not (Option.equal String.equal (key_of (fst (focus_and_staff label))) joined_key))
+        List.filter after_join ~f:(fun (w_label, _, _) ->
+            not (Option.equal String.equal (key_of (fst (focus_and_staff w_label))) joined_key))
       in
       (* The fixture keys at least two segments, so some key is swept after the join. *)
-      p_all "every later key's single carries the joined single as its staff" later
-        ~f:(fun (label, _, _) -> Option.equal String.equal (snd (focus_and_staff label)) joined))
+      p_all label later ~f:(fun (w_label, _, _) ->
+          Option.equal String.equal (snd (focus_and_staff w_label)) joined))
 
 (* === gh-ocannl-1697: the seeded split singles, and the seeded singles' hopeless cut. === *)
 
@@ -586,10 +594,6 @@ let scripted_search measure =
           (Context.auto ()) comp Ir.Indexing.Empty)
   in
   (Option.value_exn ~here:[%here] !report, record, List.rev !timed)
-
-(* The searches' leg: open where the untuned compile seeds. One claim per label, written once
-   (gh-ocannl-1703): evaluated there over the search, skipped elsewhere. *)
-let seeded_leg = Verdict.leg ~when_:seeds_here ~on:backend_name ()
 
 let claim searched label f =
   in_leg ~leg:seeded_leg label (fun label ->
