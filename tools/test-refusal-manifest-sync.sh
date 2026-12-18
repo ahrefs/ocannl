@@ -34,6 +34,8 @@
 #      and all, and refuses a missing one before anything runs (gh-ocannl-1840).
 #   10. a scanner with two goldens (including an alias whose name differs from `runtest-<stem>`,
 #      and two goldens under one alias) runs each alias once and promotes every golden.
+#   11. engine usage refusals (exit 64) are distinguished from engine crashes (exit 2) for both the
+#      plan step and `--offers`.
 #   1b. leg 1 under the host's /bin/bash, which on macOS is Bash 3.2: an empty array expanded under
 #      `set -u` is an unbound variable there, which ended the second round. Not applicable
 #      (gh-ocannl-1839) where the probe sees that /bin/bash expand one, as Bash 4.4 on does (CI's
@@ -77,8 +79,14 @@ case $1 in
     shift
     while [ "$1" != -- ]; do shift; done
     shift
-    if [ "${1-}" = --offers ]; then shift; echo "offers $*" >>"$repo/calls"; exit 0; fi
+    if [ "${1-}" = --offers ]; then
+      shift; echo "offers $*" >>"$repo/calls"
+      [ -z "${OFFERS_STDERR-}" ] || printf '%s\n' "$OFFERS_STDERR" >&2
+      exit "${OFFERS_RC:-0}"
+    fi
     printf '%s\n' "$@" >"$repo/engine-args"
+    [ -z "${ENGINE_STDERR-}" ] || printf '%s\n' "$ENGINE_STDERR" >&2
+    if [ "${ENGINE_RC:-0}" != 0 ]; then exit "$ENGINE_RC"; fi
     cat "$repo/plan" ;;
 esac
 STUB
@@ -363,5 +371,34 @@ echo "extra: new" >out/test/operations/scanner_extra.expected
   fi
 }
 harness_leg_run '10: a scanner with two goldens runs and promotes every golden' leg_10
+
+leg_11() {
+  local r=$TMP/11 ok=1
+  fixture "$r" "$chain" "$two_goldens"
+  seed_chain "$r"
+  ENGINE_RC=64 ENGINE_STDERR='refusal-manifest-sync: unknown argument --bogus' sync "$r" --bogus
+  [ "$(cat "$r/rc")" = 64 ] && grep -qF 'unknown argument --bogus' "$r/stdout" &&
+    ! grep -qF 'engine failed unexpectedly' "$r/stdout" && ! grep -q '^test-run' "$r/calls" || ok=0
+  rm -f "$r/calls"
+  ENGINE_RC=2 ENGINE_STDERR='Fatal error: exception Failure("boom")' sync "$r"
+  [ "$(cat "$r/rc")" = 2 ] && grep -qF 'refusal-manifest-sync.sh: engine failed unexpectedly (exit 2)' "$r/stdout" &&
+    ! grep -q '^test-run' "$r/calls" || ok=0
+  fixture "$r/offers-64" "$chain" "$two_goldens"
+  seed_chain "$r/offers-64"
+  OFFERS_RC=64 OFFERS_STDERR='refusal-manifest-sync: no run log /missing' sync "$r/offers-64"
+  [ "$(cat "$r/offers-64/rc")" = 64 ] && grep -qF 'no run log /missing' "$r/offers-64/stdout" &&
+    ! grep -qF 'engine failed unexpectedly' "$r/offers-64/stdout" || ok=0
+  fixture "$r/offers-2" "$chain" "$two_goldens"
+  seed_chain "$r/offers-2"
+  OFFERS_RC=2 OFFERS_STDERR='Fatal error: exception Failure("boom")' sync "$r/offers-2"
+  [ "$(cat "$r/offers-2/rc")" = 2 ] &&
+    grep -qF 'refusal-manifest-sync.sh: --offers engine failed unexpectedly (exit 2)' "$r/offers-2/stdout" || ok=0
+  if [ "$ok" = 1 ]; then
+    report 0 "11: wrapper distinguishes engine usage refusal (64) from engine crash (2) on plan and --offers"
+  else
+    report 1 "11: wrapper distinguishes engine usage refusal (64) from engine crash (2) on plan and --offers" "see $r"
+  fi
+}
+harness_leg_run '11: wrapper distinguishes engine usage refusal (64) from engine crash (2)' leg_11
 
 finish

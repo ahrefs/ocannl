@@ -73,9 +73,9 @@ held_lock_abandons() {
   [ "$rc" != 75 ] || harness_abandon_run \
     "another dune holds the build directory's lock, so the subject checked nothing: run this again when that dune is done ($(grep -m1 -F 'LOCK HELD' "$err"))"
 }
-expect_rc() { # LABEL WANT [STDERR-REASON]; exit 2 always needs its reason
+expect_rc() { # LABEL WANT [STDERR-REASON]; exit 2 and 64 always need their reason
   if [ "$rc" = "$2" ] &&
-    { [ "$2" != 2 ] || { [ -n "${3:-}" ] && grep -qF -- "$3" "$err"; }; }; then
+    { { [ "$2" != 2 ] && [ "$2" != 64 ]; } || { [ -n "${3:-}" ] && grep -qF -- "$3" "$err"; }; }; then
     report 0 "$1 exits $2${3:+: $3}"
   else report 1 "$1 exits $2${3:+: $3}" "exited $rc; stdout: $(tr '\n' '|' <"$out") stderr: $(tr '\n' '|' <"$err")"
   fi
@@ -571,5 +571,44 @@ leg16() {
   fi
 }
 harness_leg_run '16: a checkout reached through a symbolic link checks as the direct one does #project' leg16
+
+leg17() {
+  local second="$TMP/t/second_table.ml" bad_stub="$TMP/t/bad_stub.txt" broken="$TMP/t/broken17.mli"
+  local root build_dir engine
+  printf 'let cases = [ ("ok", {ocaml|let x = 1|ocaml}) ]\n' >"$second"
+  printf 'val x : int\n' >"$bad_stub"
+  printf 'val stand_in : no_such_type\n' >"$broken"
+
+  # Wrapper stops on engine exit 64 before reaching later tables.
+  run --stub "$bad_stub" "$table" "$second"
+  expect_rc "wrapper given a --stub outside .ml/.mli" 64 "expected a .ml or .mli file"
+  has "wrapper visits the first table" "== $table"
+  lacks "wrapper stops on exit 64 before the second table" "== $second"
+
+  # Wrapper continues across tables on engine exit 2 (a broken stub), telling 64 from 2.
+  run --stub "$broken" "$table" "$second"
+  expect_rc "wrapper given a broken stub over two tables" 2 "the stub $broken does not compile"
+  has "wrapper visits the first table on exit 2" "== $table"
+  has "wrapper also visits the second table on exit 2" "== $second"
+
+  # Direct engine probes for every CLI usage refusal path (must exit 64, never 2).
+  root=$(CDPATH= cd -- "$script_dir/.." && pwd -P)
+  build_dir=${DUNE_BUILD_DIR:-_build}
+  case $build_dir in /*) ;; *) build_dir=$root/$build_dir ;; esac
+  engine=$build_dir/default/tools/scan_case_snippets.exe
+  rc=0
+  "$engine" --bogus "$table" >"$out" 2>"$err" || rc=$?
+  expect_rc "engine given an unknown option" 64 "unknown option '--bogus'"
+  rc=0
+  "$engine" >"$out" 2>"$err" || rc=$?
+  expect_rc "engine given no cases module" 64 "no cases module given"
+  rc=0
+  "$engine" --stub "$bad_stub" "$table" >"$out" 2>"$err" || rc=$?
+  expect_rc "engine given a --stub outside .ml/.mli" 64 "expected a .ml or .mli file"
+  rc=0
+  "$engine" --stub "$pstub" "$ptable" >"$out" 2>"$err" || rc=$?
+  expect_rc "engine given [@@@owning_module] without --root" 64 "--root names the workspace"
+}
+harness_leg_run '17: engine usage refusals exit 64 and stop the wrapper before later tables' leg17
 
 finish

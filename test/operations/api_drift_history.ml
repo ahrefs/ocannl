@@ -86,10 +86,11 @@ let () =
         ignore (git [ "commit"; "-m"; subject ] : string);
         git [ "rev-parse"; "HEAD" ]
       in
-      let read ?(args = []) ?(until = "HEAD") ?(success = true) since =
+      let read ?(args = []) ?(until = "HEAD") ?(expect_exit = 0) since =
         let status, output = command reader (args @ [ since; until ]) in
-        if Bool.equal (Poly.equal status (Unix.WEXITED 0)) success then output
-        else failwith ("unexpected reader status: " ^ output)
+        if Poly.equal status (Unix.WEXITED expect_exit) then output
+        else
+          failwith (Printf.sprintf "unexpected reader status (expected %d): %s" expect_exit output)
       in
       let has report text = String.is_substring report ~substring:text in
       ignore (git [ "init"; "-b"; "master" ] : string);
@@ -177,8 +178,8 @@ let () =
       p "documentation-only edits, empty windows and invalid endpoints"
         (prose_only
         && has (read ~until:floating documented) "0 declaration changes"
-        && has (read ~success:false side) "first-parent history"
-        && has (read ~success:false "missing-revision") "git failed"
+        && has (read ~expect_exit:1 side) "first-parent history"
+        && has (read ~expect_exit:1 "missing-revision") "git failed"
         && has (read ~until:base base) "0 declaration changes across 0");
       ignore (git [ "rm"; "arrayjit/lib/impl.mli" ] : string);
       let exposed = commit "Expose selected implementation" in
@@ -341,12 +342,15 @@ let () =
         (has full "step5 = 5" && has full "step20 = 2000"
         && (not (has full "\n~ "))
         && not (has full "Compact rendering"));
-      p "an invalid context count refuses with usage"
-        (has (read ~args:[ "--context"; "-1" ] ~success:false long) "non-negative"
-        && has (read ~args:[ "--context" ] ~success:false long) "Usage");
+      let missing_args_status, missing_args_out = command reader [] in
+      p "invalid context counts or missing arguments refuse with usage and exit 64"
+        (has (read ~args:[ "--context"; "-1" ] ~expect_exit:64 long) "non-negative"
+        && has (read ~args:[ "--context" ] ~expect_exit:64 long) "Usage"
+        && Poly.equal missing_args_status (Unix.WEXITED 64)
+        && has missing_args_out "Usage");
       write "arrayjit/lib/cap.mli" "val";
       let invalid = commit "Invalid source must refuse" in
-      let refusal = read ~success:false moved in
+      let refusal = read ~expect_exit:1 moved in
       p "invalid source refuses the real historical reader, naming the file and the commit"
         (has refusal "api-drift: arrayjit/lib/cap.mli at commit "
         && has refusal invalid && has refusal "does not parse"

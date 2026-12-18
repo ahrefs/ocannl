@@ -593,6 +593,7 @@ tools/test-typecheck-scan-cases.sh	test/operations/config_scan_lexing.ml	declare
 tools/test-typecheck-scan-cases.sh	test/operations/scan_case_stubs/*	declares	--only '^(1|10):'
 tools/test-typecheck-scan-cases.sh	tools/credential-env.sh
 tools/test-typecheck-scan-cases.sh	tools/opam-env.sh
+tools/test-typecheck-scan-cases.sh	tools/scan_case_snippets.ml
 tools/test-typecheck-scan-cases.sh	tools/scan_case_snippets.ml	declares	-
 tools/test-typecheck-scan-cases.sh	tools/test-typecheck-scan-cases.sh
 tools/test-typecheck-scan-cases.sh	tools/typecheck-scan-cases.sh

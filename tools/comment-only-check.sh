@@ -46,9 +46,10 @@
 #
 # Exit status: 0 every file is SAME, MOVED or PROSE (stderr's last line, `comment-only-check:
 # comment-only ...`, counts them); 1 some file is not (`comment-only-check: NOT comment-only ...`);
-# 2 a usage error, an unresolvable revision, no changed file in scope (an empty diff is no
-# verdict), or a failure of git or the engine, its build included; 75 (LOCK HELD) another dune
-# holds the lock of the build directory the engine is built in: nothing was checked.
+# 2 a shell usage error, an unresolvable revision, no changed file in scope (an empty diff is no
+# verdict), or a failure of git or the engine, its build included; 64 (EX_USAGE) the engine refused
+# its arguments; 75 (LOCK HELD) another dune holds the lock of the build directory the engine is
+# built in: nothing was checked.
 set -u
 # Name a locale before any subshell forks (gh-ocannl-2002, gh-ocannl-2462, gh-ocannl-2484).
 [ -n "${LANG:-}" ] || [ -n "${LC_ALL:-}" ] || export LANG=C
@@ -156,8 +157,16 @@ if [ "${#args[@]}" -gt 0 ]; then
     die "the engine did not build"
   fi
   engine=$build_dir/default/tools/comment_only_check.exe
-  "$engine" "${args[@]}" >"$tmp/engine" 2>"$tmp/err" || {
-    cat "$tmp/err" >&2; die "the engine ($engine) failed"; }
+  engine_rc=0
+  "$engine" "${args[@]}" >"$tmp/engine" 2>"$tmp/err" || engine_rc=$?
+  if [ "$engine_rc" = 64 ]; then
+    cat "$tmp/err" >&2
+    echo "$me: the engine ($engine) refused its arguments (exit 64)" >&2
+    exit 64
+  elif [ "$engine_rc" != 0 ]; then
+    cat "$tmp/err" >&2
+    die "the engine ($engine) failed (exit $engine_rc)"
+  fi
   [ "$(wc -l <"$tmp/engine" | tr -d ' ')" = "$k" ] || {
     cat "$tmp/engine" "$tmp/err" >&2; die "the engine classified $(wc -l <"$tmp/engine" | tr -d ' ') of $k source(s)"; }
   cat "$tmp/engine" >>"$tmp/report"

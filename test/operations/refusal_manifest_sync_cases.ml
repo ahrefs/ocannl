@@ -676,4 +676,24 @@ let () =
        [
          ("runtest-harness_real_dune_legs", "harness_real_dune_legs.expected");
          ("runtest-shell_scripts_parse", "shell_scripts_parse.expected");
-       ])
+       ]);
+  (* Real engine CLI usage refusals exit 64 (EX_USAGE, tools/usage_refusal.ml), distinct from
+     OCaml's exit 2 for an uncaught exception. *)
+  let sync_exe =
+    match Sys.get_argv () with
+    | [| _; exe |] -> exe
+    | _ -> failwith "refusal_manifest_sync_cases: expected path to tools/refusal_manifest_sync.exe"
+  in
+  p_all ~min:4
+    "refusal_manifest_sync.exe refuses malformed CLI arguments with exit 64 and stderr reason"
+    [
+      ([ "--bogus" ], "unknown argument --bogus");
+      ([ "--accept-offer"; "not-a-pair" ], "is no KEY=CLAIM");
+      ([ "--accept-offer" ], "needs KEY=CLAIM");
+      ([ "--offers"; "/nonexistent-ocannl-refusal-sync-log" ], "no run log");
+    ]
+    ~f:(fun (args, contains) ->
+      let res = Fresh_process.run ~exe:sync_exe args in
+      let ok = Fresh_process.matches ~stream:`Stderr ~exit:64 ~contains:[ contains ] res in
+      if not ok then Fresh_process.report ~label:"refusal_manifest_sync usage" res;
+      ok)

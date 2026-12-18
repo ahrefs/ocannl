@@ -15471,8 +15471,10 @@
  (name refusal_manifest_sync_cases)
  (package neural_nets_lib)
  (deps ocannl_config dune ../support/refusal_control_manifest.ml)
+ (action
+  (run %{test} %{dep:../../tools/refusal_manifest_sync.exe}))
  (modules refusal_manifest_sync_cases)
- (libraries base stdio test_scan arrayjit.verdict))
+ (libraries base stdio test_scan fresh_process arrayjit.verdict))
 
 (test
  ; ocannl-backend: none -- pure Dune action controls and captured fresh-child refusal probes.
@@ -19033,6 +19035,7 @@
   ../../tools/environment-refusals.sh
   ../../tools/opam-env.sh
   ../../tools/vendor-idents-check.sh
+  ../../tools/vendor_idents.exe
   (env_var ProgramFiles)
   (env_var ProgramW6432)
   (env_var "ProgramFiles(x86)")

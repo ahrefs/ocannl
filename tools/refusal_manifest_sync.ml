@@ -29,11 +29,7 @@ let diagnostics_of source =
   if Stdlib.Sys.file_exists path then Some (Scan.diagnostics (In_channel.read_all path)) else None
 
 let refuse fmt =
-  Printf.ksprintf
-    (fun message ->
-      eprintf "refusal-manifest-sync: %s\n" message;
-      Stdlib.exit 2)
-    fmt
+  Printf.ksprintf (fun message -> Usage_refusal.refuse ("refusal-manifest-sync: " ^ message)) fmt
 
 (* The control claims reworded since [base] in the test sources the working tree changed, and the
    old ones nothing replaced one for one. A [base] git cannot diff against refuses: read as "nothing
@@ -147,9 +143,7 @@ let () =
         named := Stdlib.Filename.basename source :: !named;
         parse rest
     | [] -> ()
-    | argument :: _ ->
-        eprintf "refusal-manifest-sync: unknown argument %s\n" argument;
-        Stdlib.exit 2
+    | argument :: _ -> refuse "unknown argument %s" argument
   in
   parse (List.tl_exn (Array.to_list (Sys.get_argv ())));
   (* Every argument is checked before anything is written: a refusal leaves the tree as it was. *)

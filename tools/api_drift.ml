@@ -91,10 +91,7 @@ let run ?context since until =
 let usage = "Usage: tools/api-drift.sh [--context N] <since-rev> [until-rev]"
 
 let () =
-  let fail message =
-    eprintf "%s\n" message;
-    Stdlib.exit 2
-  in
+  let fail = Usage_refusal.refuse in
   match List.tl_exn (Array.to_list Stdlib.Sys.argv) with
   | [ ("--help" | "-h") ] ->
       printf

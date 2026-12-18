@@ -32,7 +32,8 @@
    them through (missing from the table), the table entries that compile as kernel names
    (superfluous), and the generated table module between BEGIN and END lines. Exit status 0 when the
    table holds -- a generated table exactly, a hand-kept one (Metal's grammar, a deliberate
-   superset) at least -- 1 when it does not, 2 when the measurement could not be taken.
+   superset) at least -- 1 when it does not, 2 when the measurement could not be taken, 64
+   (EX_USAGE) on a command-line usage error.
 
    A point-in-time measurement of ONE toolchain on ONE box: a name an SDK adds later, or a header
    only another configuration includes, fails through [C_syntax.attribute_routine_name_failure]
@@ -123,14 +124,18 @@ let () =
   let args = List.tl_exn (Array.to_list (Sys.get_argv ())) in
   let rec parse ~backend ~dirs ~batch ~names = function
     | "--include-dir" :: d :: rest -> parse ~backend ~dirs:(dirs @ [ d ]) ~batch ~names rest
-    | "--batch" :: b :: rest -> parse ~backend ~dirs ~batch:(Int.of_string b) ~names rest
+    | "--batch" :: b :: rest -> (
+        match Int.of_string_opt b with
+        | Some n when n > 0 -> parse ~backend ~dirs ~batch:n ~names rest
+        | _ ->
+            Usage_refusal.refuse
+              (Printf.sprintf "vendor_idents: --batch needs a positive integer, got %s" b))
     | "--names" :: ns :: rest ->
         parse ~backend ~dirs ~batch ~names:(Some (String.split ns ~on:',')) rest
-    | b :: rest when Option.is_none backend -> parse ~backend:(Some b) ~dirs ~batch ~names rest
+    | b :: rest when Option.is_none backend && not (String.is_prefix b ~prefix:"-") ->
+        parse ~backend:(Some b) ~dirs ~batch ~names rest
     | [] -> (backend, dirs, batch, names)
-    | arg :: _ ->
-        Stdio.eprintf "vendor_idents: unexpected argument %s\n" arg;
-        Stdlib.exit 2
+    | arg :: _ -> Usage_refusal.refuse (Printf.sprintf "vendor_idents: unexpected argument %s" arg)
   in
   let backend, extra_dirs, batch, spot_names =
     parse ~backend:None ~dirs:[] ~batch:256 ~names:None args

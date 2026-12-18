@@ -27,10 +27,12 @@
 # the snippet is REFUSED by name and not compiled.
 #
 # Exit status: the worst over the tables -- 0 clean, 1 a rejected snippet or a stale known
-# rejection, 2 a usage error, a build or stub that fails (an owning module's context included), or a
-# table in which nothing was checked. 75, whatever the tables before it said: another dune holds the
-# build directory's lock, so a build here was refused before it started and the run says nothing
-# about the tables (gh-ocannl-1940) -- run it again once that dune is done.
+# rejection, 2 a shell usage error, a build or stub that fails (an owning module's context
+# included), or a table in which nothing was checked. 64 (EX_USAGE), stopping before later tables:
+# the engine refused its command-line arguments (e.g. a --stub outside .ml/.mli). 75, whatever the
+# tables before it said: another dune holds the build directory's lock, so a build here was refused
+# before it started and the run says nothing about the tables (gh-ocannl-1940) -- run it again once
+# that dune is done.
 set -u
 # The physical path: dune names its workspace by it, and refuses an owning module named through a
 # symbolic link ("is not in dune workspace"). Every checkout under macOS's $TMPDIR is reached
@@ -127,6 +129,7 @@ for table in "${tables[@]}"; do
   "$engine" --root "$root" ${verbose[@]+"${verbose[@]}"} ${context[@]+"${context[@]}"} \
     ${stub_args[@]+"${stub_args[@]}"} ${includes[@]+"${includes[@]}"} "$table" 2>"$engine_err" || rc=$?
   cat "$engine_err" >&2
+  [ "$rc" != 64 ] || exit 64
   [ "$rc" != 2 ] || ! dune_lock_held "$engine_err" || lock_held
   [ "$rc" -le "$worst" ] || worst=$rc
 done
