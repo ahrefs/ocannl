@@ -2295,8 +2295,9 @@ let privatize_proposals (post : LL.optimized) : (Ir.Tnode.t * Idx.symbol) list =
    the op's own would. No workload in the tuning corpus reaches a real refusal on cc
    ([test/operations/privatize_census]), so this is how a test puts a dropped proposal through a
    real search. Not a production seam: default no-op, and no config key selects it. *)
-let on_privatize_proposal : (target:Ir.Tnode.t -> over:Idx.symbol -> unit) Seam.t =
-  Seam.make (fun ~target:_ ~over:_ -> ())
+let on_privatize_proposal :
+    (target:Ir.Tnode.t -> over:Idx.symbol -> (unit, Outcome.cause) Result.t) Seam.t =
+  Seam.make (fun ~target:_ ~over:_ -> Ok ())
 
 (** The preset schedule extended with a [Privatize] per detected accumulator, beside the proposals
     it dropped. Proposals are detected on the preset-scheduled segment and validated one at a time
@@ -2308,19 +2309,19 @@ let on_privatize_proposal : (target:Ir.Tnode.t -> over:Idx.symbol -> unit) Seam.
 let privatize_extension ~accum_prec ~static_indices sched (seg : LL.optimized) :
     Sched.schedule * privatize_drop list =
   match Sched.apply_classified ~static_indices sched (LL.hermetic_copy seg) with
-  | exception Outcome.Cause_at _ -> (sched, [])
-  | post ->
+  | Error _ -> (sched, [])
+  | Ok post ->
       let sched, drops =
         List.fold (privatize_proposals post) ~init:(sched, [])
           ~f:(fun (acc, drops) (target, over) ->
             let acc' = acc @ [ Sched.privatize ~accum_prec ~target ~over ] in
             match
-              (Seam.get on_privatize_proposal) ~target ~over;
-              Sched.apply_classified ~static_indices acc' (LL.hermetic_copy seg)
+              Result.bind
+                ((Seam.get on_privatize_proposal) ~target ~over)
+                ~f:(fun () -> Sched.apply_classified ~static_indices acc' (LL.hermetic_copy seg))
             with
-            | (_ : LL.optimized) -> (acc', drops)
-            | exception Outcome.Cause_at (_, cause) ->
-                (acc, { pd_target = target; pd_over = over; pd_cause = cause } :: drops))
+            | Ok (_ : LL.optimized) -> (acc', drops)
+            | Error cause -> (acc, { pd_target = target; pd_over = over; pd_cause = cause } :: drops))
       in
       (sched, List.rev drops)
 
@@ -2465,8 +2466,8 @@ let sr_block_hoist ~static_indices (opt : LL.optimized) ~axis ~tn ~swaps ~coales
       (sr_split_ops ~swaps ~coalesce ~axis split)
       (LL.hermetic_copy opt)
   with
-  | exception Outcome.Cause_at _ -> []
-  | split_opt -> (
+  | Error _ -> []
+  | Ok split_opt -> (
       match sr_loops_above block split_opt.LL.llc with
       | None | Some [] -> []
       | Some cells ->
@@ -2484,8 +2485,8 @@ let sr_block_hoist ~static_indices (opt : LL.optimized) ~axis ~tn ~swaps ~coales
    where building the schedule or applying it refuses. *)
 let apply_on_copy ~static_indices schedule opt =
   match Sched.apply_classified ~static_indices (schedule ()) (LL.hermetic_copy opt) with
-  | exception Outcome.Cause_at _ -> None
-  | post -> Some post
+  | Error _ -> None
+  | Ok post -> Some post
 
 (* [coalesce_reduction_pair] (gh-ocannl-1414) lives in {!Sketch_families}, which this module
    includes: the contraction layout of the coalesced sketch branch (gh-ocannl-1279) prepares its
@@ -4104,8 +4105,8 @@ let configured_segment ~is_gpu ~is_cpu ~limits ~static_indices (pre : LL.optimiz
       (segment_preset ~presets:`Config ~is_gpu ~is_cpu ~limits seg)
       seg
   with
-  | exception Outcome.Cause_at _ -> None
-  | configured -> Some configured
+  | Error _ -> None
+  | Ok configured -> Some configured
 
 (* gh-ocannl-1490: the search's seeding, as one value a driver can take without a search -- the
    seeding census without a budget hack, and the seeds a per-seed parity check executes. [tune]
@@ -4396,7 +4397,7 @@ let seeded_replay ?(fallback = true) ~scatter_packets ~limits ~accum_prec ~admit
       let schedule i seg =
         match segs.(i) with
         | Seeded_sketch { digest = d; params = p } when String.equal d (digest seg) ->
-            Some (sketch_schedule ~accum_prec ~p seg)
+            Some (Sched.or_raise_transform (sketch_schedule ~accum_prec ~p seg))
         | Seeded_sunk { digest = d; _ } when String.equal d (digest seg) ->
             Option.map
               (seeded_sunk_schedule ~limits ~accum_prec ~admit_narrow ~static_indices seg)
@@ -4430,7 +4431,9 @@ let not_dispatched_origin = function
    output. *)
 let apply_before_fission ~static_indices prelude (opt : LL.optimized) =
   if List.is_empty prelude then opt
-  else LL.without_node_bounds (fun () -> Sched.apply_classified ~static_indices prelude opt)
+  else
+    LL.without_node_bounds (fun () ->
+        Sched.or_raise_transform (Sched.apply_classified ~static_indices prelude opt))
 
 (* gh-ocannl-1664: the seeded singles' menu -- the keyed segments of the seeded plan's OWN
    segmentation, cut as an [F_seeded] candidate cuts it (the plan's split prelude applied
@@ -5319,6 +5322,10 @@ let model_operand_loads ~(capabilities : Ir.Backend_intf.codegen_capabilities) (
     =
   CM.operand_load_count ~capabilities opt
 
+let apply_seeded_candidate ~accum_prec ~static_indices p pre =
+  Result.bind (sketch_schedule ~accum_prec ~p pre) ~f:(fun sched ->
+      Sched.apply_classified ~static_indices sched (LL.hermetic_copy pre))
+
 (* The branch-and-bound walk over the factored matmul family (gh-ocannl-514 phase 4), shared by
    [model_default] and the tests that drive it with stand-in limits and load rules: verdict-carrying
    children are the construction-time fathoms, and the bound is the schedule-invariant roofline
@@ -5357,9 +5364,7 @@ let model_family_search ?(on_rejected = fun () -> ()) ?(admit = fun _ -> true)
         CM.roofline_seconds ?peak_flops ?peak_memory_bandwidth ~flops:f.CM.fr_flops
           ~bytes:(f.CM.fr_bytes + inc) ()
       in
-      let applied p =
-        apply_on_copy ~static_indices (fun () -> sketch_schedule ~accum_prec ~p base_opt) base_opt
-      in
+      let applied p = Result.ok (apply_seeded_candidate ~accum_prec ~static_indices p base_opt) in
       let score_sketch p =
         if not (admit p) then (
           on_excluded ();
@@ -5770,9 +5775,6 @@ let seeded_candidate_refusals () =
   in
   (first_refusal, record)
 
-let apply_seeded_candidate ~accum_prec ~static_indices p pre =
-  Sched.apply_classified ~static_indices (sketch_schedule ~accum_prec ~p pre) (LL.hermetic_copy pre)
-
 (* [valid] is the candidates that validated, in preference order, forced only as far as [admit]
    needs. *)
 let admitted_seeded_candidate ?admit ~first_refusal
@@ -5798,14 +5800,17 @@ let first_viable_seeded_candidate ?admit ~limits ~accum_prec ~static_indices
       let first_refusal, record_refusal = seeded_candidate_refusals () in
       let viable =
         List.find_map candidates ~f:(fun p ->
-            match
-              let post = apply_seeded_candidate ~accum_prec ~static_indices p pre in
-              match validate_segments_for_model ~limits [ post ] with [ post ] -> post | _ -> post
-            with
-            | exception Outcome.Cause_at (_, cause) ->
+            match apply_seeded_candidate ~accum_prec ~static_indices p pre with
+            | Error cause ->
                 record_refusal p cause;
                 None
-            | post -> Some (p, post))
+            | Ok post -> (
+                match validate_segments_for_model ~limits [ post ] with
+                | exception Outcome.Cause_at (_, cause) ->
+                    record_refusal p cause;
+                    None
+                | [ post ] -> Some (p, post)
+                | _ -> Some (p, post)))
       in
       admitted_seeded_candidate ?admit ~first_refusal (Sequence.of_list (Option.to_list viable)))
 
@@ -5817,14 +5822,16 @@ let best_ranked_seeded_candidate ?admit ~limits ~accum_prec ~static_indices ~sco
       let first_refusal, record_refusal = seeded_candidate_refusals () in
       let probed =
         List.filter_mapi candidates ~f:(fun idx p ->
-            match
-              let post = apply_seeded_candidate ~accum_prec ~static_indices p pre in
-              (post, score post)
-            with
-            | exception Outcome.Cause_at (_, cause) ->
+            match apply_seeded_candidate ~accum_prec ~static_indices p pre with
+            | Error cause ->
                 record_refusal p cause;
                 None
-            | post, s -> Some (idx, p, post, s))
+            | Ok post -> (
+                match score post with
+                | exception Outcome.Cause_at (_, cause) ->
+                    record_refusal p cause;
+                    None
+                | s -> Some (idx, p, post, s)))
       in
       let ranked =
         List.sort probed ~compare:(fun (i1, _, _, s1) (i2, _, _, s2) ->
@@ -6246,14 +6253,17 @@ let seeded_decisions ?memo ?(print_census = true) ~facts ~scatter_packets ~capab
         match seeded_sunk_schedule ~limits ~accum_prec ~admit_narrow ~static_indices pre with
         | None -> None
         | Some (n_swaps, sched) -> (
-            match
-              validate_segments_for_model ~limits
-                [ Sched.apply_classified ~static_indices sched (LL.hermetic_copy pre) ]
-            with
-            | _ -> Some n_swaps
-            | exception Outcome.Cause_at _ ->
+            match Sched.apply_classified ~static_indices sched (LL.hermetic_copy pre) with
+            | Error _ ->
                 logf "seeded_default: the reduction sink declined on a segment; keeping the preset";
-                None))
+                None
+            | Ok post -> (
+                match validate_segments_for_model ~limits [ post ] with
+                | _ -> Some n_swaps
+                | exception Outcome.Cause_at _ ->
+                    logf
+                      "seeded_default: the reduction sink declined on a segment; keeping the preset";
+                    None)))
   in
   (* A segmentation derived on a hermetic copy, as [(first unit, kind, units, pre-schedule slice)]
      per segment. *)
@@ -6566,16 +6576,12 @@ let model_seeded_anchors ~limits ~accum_prec ~static_indices ~(seeded : sketch_p
   List.dedup_and_sort seeded ~compare:(fun a b ->
       String.compare (sketch_params_label a) (sketch_params_label b))
   |> List.filter_map ~f:(fun p ->
-      match
-        validate_segments_for_model ~limits
-          [
-            Sched.apply_classified ~static_indices
-              (sketch_schedule ~accum_prec ~p prog)
-              (LL.hermetic_copy prog);
-          ]
-      with
-      | segs -> Some (p, segs)
-      | exception Outcome.Cause_at _ -> None)
+      match apply_seeded_candidate ~accum_prec ~static_indices p prog with
+      | Error _ -> None
+      | Ok post -> (
+          match validate_segments_for_model ~limits [ post ] with
+          | segs -> Some (p, segs)
+          | exception Outcome.Cause_at _ -> None))
 
 (* The seeded plan's record ([sd_seeded]: first unit, parameters) for one keyed segment of a fission
    of the same routine ([plan]): the entries whose unit lies in one of the segment's occurrences.
@@ -7307,11 +7313,11 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
                 let saved, registry = SC.to_saved (SC.base_registry canon) sched in
                 (sched, saved, registry)
             | W_sketch p ->
-                let sched = sketch_schedule ~accum_prec ~p opt in
+                let sched = Sched.or_raise_transform (sketch_schedule ~accum_prec ~p opt) in
                 let saved, registry = SC.to_saved (SC.base_registry canon) sched in
                 (sched, saved, registry)
           in
-          let opt' = Sched.apply_classified ~static_indices sched opt in
+          let opt' = Sched.or_raise_transform (Sched.apply_classified ~static_indices sched opt) in
           let digest_after = SC.digest (SC.canonicalize ~static_indices opt') in
           captured :=
             Some
@@ -7396,7 +7402,8 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
             | F_sketch { plan; entries; staff; _ } ->
                 let plan, schedule =
                   sketch_replay ~static_indices
-                    ~sketch:(fun p seg -> sketch_schedule ~accum_prec ~p seg)
+                    ~sketch:(fun p seg ->
+                      Sched.or_raise_transform (sketch_schedule ~accum_prec ~p seg))
                     plan (entries @ staff)
                 in
                 tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
@@ -7565,7 +7572,7 @@ let model_selection_of ~target ~static_indices ~placement_surface ~selection_inp
     let apply_fiss ~plan ~entries opt =
       let plan, schedule =
         sketch_replay ~static_indices
-          ~sketch:(fun p seg -> sketch_schedule ~accum_prec ~p seg)
+          ~sketch:(fun p seg -> Sched.or_raise_transform (sketch_schedule ~accum_prec ~p seg))
           plan entries
       in
       List.map
@@ -7760,7 +7767,11 @@ let model_selection_of ~target ~static_indices ~placement_surface ~selection_inp
         | `Whole p ->
             let opt = prelude ~hermetic:false opt in
             validate_segments_for_model ~fork_join:is_cpu ~limits
-              [ Sched.apply_classified ~static_indices (sketch_schedule ~accum_prec ~p opt) opt ]
+              [
+                Sched.or_raise_transform
+                  (Result.bind (sketch_schedule ~accum_prec ~p opt) ~f:(fun sched ->
+                       Sched.apply_classified ~static_indices sched opt));
+              ]
         | `Fiss (plan, entries) ->
             let opt = prelude ~hermetic:false opt in
             validate_segments_for_model ~fork_join:is_cpu ~limits (apply_fiss ~plan ~entries opt)
@@ -8022,16 +8033,12 @@ let model_explain_of ~coalesced ~target ~static_indices ~selection_input =
        apply, or whose scheduled form fails validation, is excluded from its ranking too. *)
     let explain_leaves ~label ~admits prog leaves =
       List.filter_map leaves ~f:(fun p ->
-          match
-            validate_segments_for_model ~fork_join:is_cpu ~limits
-              [
-                Sched.apply_classified ~static_indices
-                  (sketch_schedule ~accum_prec ~p prog)
-                  (LL.hermetic_copy prog);
-              ]
-          with
-          | exception Outcome.Cause_at _ -> None
-          | segs -> Some (label p, explain ~ex_admitted:(admits p) segs))
+          match apply_seeded_candidate ~accum_prec ~static_indices p prog with
+          | Error _ -> None
+          | Ok post -> (
+              match validate_segments_for_model ~fork_join:is_cpu ~limits [ post ] with
+              | exception Outcome.Cause_at _ -> None
+              | segs -> Some (label p, explain ~ex_admitted:(admits p) segs)))
     in
     let record = record.sd_seeded in
     (* gh-ocannl-1278: the coalesced tuner branch's whole-routine leaves, listed on request to check
@@ -8589,7 +8596,11 @@ module Make (D : Driver) = struct
                     matches")
           | Some p ->
               validate_segments_for_model ~limits
-                [ Sched.apply_classified ~static_indices (sketch_schedule ~accum_prec ~p opt) opt ])
+                [
+                  Sched.or_raise_transform
+                    (Result.bind (sketch_schedule ~accum_prec ~p opt) ~f:(fun sched ->
+                         Sched.apply_classified ~static_indices sched opt));
+                ])
 
   (* The one way the tuner releases a context (gh-ocannl-550, gh-ocannl-1859). Best-effort: it runs
      on failure paths where the device may already be refusing work, and a failure to give memory
@@ -11294,14 +11305,18 @@ module Make (D : Driver) = struct
                 let scored =
                   List.filter_map params ~f:(fun p ->
                       match sketch_schedule ~accum_prec ~p seg_opt with
-                      | exception Outcome.Cause_at (phase, cause)
-                        when not (Outcome.uncontainable phase cause) ->
+                      | Error cause when not (Outcome.uncontainable Outcome.Transform cause) ->
                           logf "model pre-filter (%s): %s refused by its builder, declined: %s"
                             family (spec_label (Whole (W_sketch p))) (Outcome.detail_of_cause cause);
                           record_decline declines
-                            { Outcome.phase; cause; execution_effect = Outcome.No_device_writes };
+                            {
+                              Outcome.phase = Outcome.Transform;
+                              cause;
+                              execution_effect = Outcome.No_device_writes;
+                            };
                           None
-                      | sched -> Some (p, model_score ~static_indices ~limits seg_opt sched))
+                      | Error cause -> raise (Outcome.Cause_at (Outcome.Transform, cause))
+                      | Ok sched -> Some (p, model_score ~static_indices ~limits seg_opt sched))
                 in
                 n_model_scored :=
                   !n_model_scored + List.count scored ~f:(fun (_, s) -> Option.is_some s);
@@ -11914,8 +11929,8 @@ module Make (D : Driver) = struct
                              candidate compile would decline it. *)
                           List.filter_map ps ~f:(fun p ->
                               match sketch_schedule ~accum_prec ~p pre with
-                              | exception Outcome.Cause_at _ -> None
-                              | sched -> model_score ~static_indices ~limits pre sched)
+                              | Error _ -> None
+                              | Ok sched -> model_score ~static_indices ~limits pre sched)
                           |> List.min_elt ~compare:Float.compare
                           |> Option.map ~f:(fun s -> Float.of_int (List.length key.key_units) *. s))
                     in

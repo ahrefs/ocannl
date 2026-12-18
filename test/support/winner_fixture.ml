@@ -356,7 +356,9 @@ let validate_and_resolve_ops ~location ~static_indices (opt : LL.optimized)
 
 let apply_tracked ~queue ~last_exec f =
   Sched.with_transform_fault
-    (fun _op -> match Queue.dequeue queue with Some entry -> last_exec := Some entry | None -> ())
+    (fun _op ->
+      (match Queue.dequeue queue with Some entry -> last_exec := Some entry | None -> ());
+      Ok ())
     f
 
 let error_of_cause ~last_exec ?(default_anchor = "schedule") (cause : SO.cause) : anchor_error =
@@ -388,15 +390,17 @@ let apply_fixture ~is_gpu ~limits ~static_indices (fixture : t) (opt : LL.optimi
             let queue = Queue.create () in
             List.iteri fixture.prelude ~f:(fun idx op -> Queue.enqueue queue (Prelude, idx, op));
             let last_exec = ref None in
-            try
+            match
               apply_tracked ~queue ~last_exec (fun () ->
                   match fixture.segments with
                   | Some _ ->
                       LL.without_node_bounds (fun () ->
                           Sched.apply_classified ~static_indices prelude_sched opt)
                   | None -> Sched.apply_classified ~static_indices prelude_sched opt)
-            with SO.Cause_at (_, cause) ->
-              refuse_anchor (error_of_cause ~last_exec ~default_anchor:"prelude" cause)
+            with
+            | Ok opt -> opt
+            | Error cause ->
+                refuse_anchor (error_of_cause ~last_exec ~default_anchor:"prelude" cause)
         in
         match fixture.segments with
         | None -> Ok [ opt ]

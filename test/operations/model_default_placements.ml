@@ -142,7 +142,11 @@ let () =
   in
   let count () =
     let n = ref 0 in
-    ignore (run (fun _ -> Int.incr n) : Context.t * Context.routine);
+    ignore
+      (run (fun _ ->
+           Int.incr n;
+           Ok ())
+        : Context.t * Context.routine);
     !n
   in
   let calls = count () in
@@ -160,7 +164,8 @@ let () =
           Int.incr n;
           if !n = calls then (
             fired := true;
-            invalid_arg injected))
+            invalid_arg injected);
+          Ok ())
     with
     | (_ : Context.t * Context.routine) -> `Returned
     | exception Invalid_argument detail when String.equal detail injected -> `Propagated
@@ -208,7 +213,8 @@ let () =
            Ir.Schedule.with_transform_fault
              (fun _ ->
                Int.incr n;
-               if !n = calls then invalid_arg injected)
+               if !n = calls then invalid_arg injected;
+               Ok ())
              (fun () -> pick root)
          with
         | (_ : Context.t * Context.routine) -> false

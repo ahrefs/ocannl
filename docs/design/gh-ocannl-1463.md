@@ -8,13 +8,15 @@ Waiting issues addressed below: #963, #2642, #2646, #2656, #2661, #2662.
 
 **Date**: 2026-12-18
 **Base checked**: `d5237a4c6cea32214cb625399069604b0fedb822`
-**Status**: **Slices 1 and 2 implemented** (typed `Low_level.parallel_violation`, shared outer-local
-rule, #2662 `?static_indices` parity, `Backend_intf.legality_facts` + `?facts` on
+**Status**: **Slices 1, 2, and 3 implemented** (Slice 1–2: typed `Low_level.parallel_violation`,
+shared outer-local rule, #2662 `?static_indices` parity, `Backend_intf.legality_facts` + `?facts` on
 `Schedule.op_legality`/`schedule_legality`, persisted `Low_level.optimized.privatized_tiles`,
 shared `Schedule.resolve_bindings`/`decide_warp_reduce`, opaque `Schedule.Validated` + Stage A/B
-compilation gates, and retirement of `Compile_driver.binding_race`); `decide_register_tile`
-capability publication, scratch-frame overflow typing, §4 probe consolidation, `Result.t` transform
-refusals, and scan retirement remain for follow-up slices.
+compilation gates, and retirement of `Compile_driver.binding_race`; Slice 3: `Result.t`-returning
+schedule transforms in `schedule.ml`, sketch builders in `sketch_families.ml`, `Schedule.apply_classified`,
+`Sketch_families.sketch_schedule`, and `Result.t`-returning refusal fault seams, with
+`schedule_refusal_scan` retained); `decide_register_tile` capability publication, scratch-frame
+overflow typing, §4 probe consolidation, and scan retirement remain for follow-up slices.
 
 ## 1. Problem and current inventory
 
@@ -246,9 +248,16 @@ end
 
 ### 6.2 `schedule_refusal_scan` and `Result.t`-returning transforms
 
-In a follow-up slice, transform functions in `schedule.ml` and `sketch_families.ml` replace
-`raise (Schedule.refuse ...)` with `(Low_level.optimized, refusal) Result.t` threaded via `let*`,
-and `apply_classified` / `sketch_schedule` stop catching exceptions for candidate declines.
+In **Slice 3 (implemented)**, transform functions in `arrayjit/lib/schedule.ml` and sketch builders
+in `arrayjit/lib/sketch_families.ml` replace `raise (refuse ...)` with
+`('a, Schedule.refusal) Result.t` (where `type refusal = Schedule_outcome.cause`) threaded via
+locally scoped `Result_syntax` `let*`, and `Schedule.apply_classified` /
+`Sketch_families.sketch_schedule` return `Result.t` directly rather than catching exceptions for
+candidate declines. `Schedule.apply` preserves its public `Invalid_argument` contract via
+`Schedule_outcome.raise_cause`, and `Schedule.or_raise_transform` bridges only the remaining
+exception-transporting compilation, fission, and replay callbacks (`fission_segmented`,
+`maybe_default_schedule`, `candidate_transform`, `sketch_replay`, `apply_before_fission`,
+`pinned_sketch_transform`).
 
 `Result.t` types the declines a candidate makes on purpose and forces callers to handle them
 exhaustively. However, OCaml has no checked-exception or effect system: a transform returning
@@ -260,7 +269,8 @@ reachable.
 
 - **Scan retirement condition:** `schedule_refusal_scan` **remains active until a mechanism types
   the raise surface** (covering qualified and formatted raises, not merely unqualified shadows).
-  Slice 1 does not claim this retirement.
+  Slice 3 keeps the scan active and unloosened, with both `refuse` bindings retained as its typed
+  alternatives.
 
 ### 6.3 Longer-term path to retiring both checks (Option B, out of scope for Slice 1)
 
@@ -339,13 +349,22 @@ To unblock the six waiting issues consistently, compiler failures follow one thr
      `Set_from_vec.idcs`, `Get` index arrays, `Tn.dims`, and `traced_store` remain shared mutable
      handles across validation and emission, and `cc` `collect_parallel_grid` decides pool-parallel
      `Grid` bindings at render time.
-3. **Follow-up slices (deferred from Slice 2):**
+3. **Slice 3 (implemented):**
+   - Migrate `schedule.ml` transforms, `apply_classified`, `sketch_families.ml` builders, and
+     `sketch_schedule` to return `('a, Schedule.refusal) Result.t` (`type refusal =
+     Schedule_outcome.cause`), threaded with locally scoped `Result_syntax` `let*`, preserving every
+     `check`/`feature` key, detail string, competing-refusal evaluation order, and minting boundary;
+     retire private `exception Split_reduce_inner_cell` in favor of a private structured error
+     consumed directly by `split_reduce_hoist` and `apply_opt_op_unchecked`; convert
+     `Schedule.with_transform_fault`, `Sketch_families.with_sketch_builder_fault`, and
+     `Autotune.on_privatize_proposal` to return `(unit, refusal) Result.t`; add
+     `Schedule.or_raise_transform` for exception-transporting compilation/fission/replay callbacks;
+     keep `schedule_refusal_scan` active until a mechanism types the raise surface (§6.2–§6.3).
+4. **Follow-up slices (deferred from Slices 2–3):**
    - Extract and publish the static capability subset of `C_syntax.decide_register_tile` on
      `Backend_intf.codegen_capabilities`, type scratch-frame overflow as `Resource_exceeded`, and
      consolidate §4 `split_reduce_plan` / `stage_plan` probes (verified separately against emitted
      tile-UID naming stability).
-   - **Slice 3:** migrate `schedule.ml` and `sketch_families.ml` transforms to `Result.t`; keep
-     `schedule_refusal_scan` active until a mechanism types the raise surface (§6.2–§6.3).
    - **Slice 4 (if needed when guarded staged tiles arise):** unify `workgroup_reduce_sites` and
      `serialize_workgroup_barriers` uniformity predicates, extend `split_plain` for uniform
      conditional syncs, and relax `Barrier_under_guard`.

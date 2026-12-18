@@ -810,7 +810,10 @@ let () =
   p_empty "projection: the coalesced branch offers nothing off GPU" ~over:seeds
     (Autotune.coalesced_seed_params ~is_gpu:false ~is_cpu:true ~limits opt);
   let canon = SC.canonicalize opt in
-  let schedules = List.map seeds ~f:(fun q -> (q, Autotune.sketch_schedule ~accum_prec ~p:q opt)) in
+  let schedules =
+    List.map seeds ~f:(fun q ->
+        (q, Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q opt)))
+  in
   p_all
     "projection: every coalesced schedule constructs, validates and launches the merged column \
      blocks on .x"
@@ -845,7 +848,10 @@ let () =
   p_all "projection: every coalesced seed executes to the serial reference bitwise" schedules
     ~f:(fun (q, _) ->
       match
-        run_with fwd cand (fun o -> Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q o) o)
+        run_with fwd cand (fun o ->
+            Sched.apply
+              (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q o))
+              o)
       with
       | got -> Array.equal Float.equal got want
       | exception exn ->
@@ -948,7 +954,9 @@ let () =
       p_exists "folded: the branch seeds a column tile wider than one head" seeds ~f:(fun q ->
           q.Autotune.sk_bn > ee);
       p_all "folded: every coalesced schedule constructs and validates" seeds ~f:(fun q ->
-          match apply (Autotune.sketch_schedule ~accum_prec ~p:q pre) with
+          match
+            apply (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q pre))
+          with
           | o -> (
               match LL.validate_parallel o.LL.optimize_ctx.LL.placements o.LL.llc with
               | () -> true
@@ -959,7 +967,9 @@ let () =
               Stdio.eprintf "folded schedule FAILED: %s\n" (Exn.to_string exn);
               false);
       p_alli "folded: every coalesced seed executes to the materialized run" seeds ~f:(fun i q ->
-          let o = apply (Autotune.sketch_schedule ~accum_prec ~p:q pre) in
+          let o =
+            apply (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q pre))
+          in
           let got =
             List.hd_exn
               (L.execute
@@ -1067,7 +1077,10 @@ let contraction_leg ~tag ~bb ~ss ~jj ~hh ~ee =
   p_all (tag ^ ": every contraction seed is an unfused scalar blocktile seed") seeds ~f:(fun q ->
       blocktile q && not q.Autotune.sk_epilogue);
   let canon = SC.canonicalize opt in
-  let schedules = List.map seeds ~f:(fun q -> (q, Autotune.sketch_schedule ~accum_prec ~p:q opt)) in
+  let schedules =
+    List.map seeds ~f:(fun q ->
+        (q, Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q opt)))
+  in
   p_all (tag ^ ": every contraction schedule constructs and validates") schedules
     ~f:(fun (_, sched) ->
       match Sched.apply sched opt with
@@ -1130,7 +1143,10 @@ let contraction_leg ~tag ~bb ~ss ~jj ~hh ~ee =
     (tag ^ ": every contraction seed this device admits executes to the serial reference bitwise")
     device_seeds ~f:(fun q ->
       match
-        run_with fwd cand (fun o -> Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q o) o)
+        run_with fwd cand (fun o ->
+            Sched.apply
+              (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q o))
+              o)
       with
       | got -> Array.equal Float.equal got want
       | exception exn ->
@@ -1300,7 +1316,11 @@ let () =
     uncoalesced ~f:(fun q -> q.Autotune.sk_bk <= ee);
   let applied =
     List.map seeds ~f:(fun q ->
-        match Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q opt) opt with
+        match
+          Sched.apply
+            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q opt))
+            opt
+        with
         | o -> (
             match LL.validate_parallel o.LL.optimize_ctx.LL.placements o.LL.llc with
             | () -> Some o
@@ -1340,7 +1360,11 @@ let () =
     | [] -> false
     | q :: _ -> (
         let unstaged = { q with Autotune.sk_bk = 0; sk_bm = 16; sk_swizzle = None; sk_depth = 1 } in
-        match Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:unstaged opt) opt with
+        match
+          Sched.apply
+            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:unstaged opt))
+            opt
+        with
         | _ -> false
         | exception exn -> String.is_substring (Exn.to_string exn) ~substring:"Sub_axis"))
 
@@ -1451,7 +1475,12 @@ let tensorized_leg ~tag ~prec =
               let ctx, routine =
                 Context.compile
                   ~lowered_transform:(fun o ->
-                    [ Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q o) o ])
+                    [
+                      Sched.apply
+                        (Ir.Schedule.or_raise_transform
+                           (Autotune.sketch_schedule ~accum_prec ~p:q o))
+                        o;
+                    ])
                   (Context.auto ()) fwd Ir.Indexing.Empty
               in
               let got = Context.get_values (Context.run ctx routine) cand.Tensor.value in
@@ -1569,7 +1598,11 @@ let fused_leg ~tag ~bb ~ss ~jj ~hh ~ee =
       in
       let scheduled q =
         let scratch = LL.hermetic_copy opt in
-        match Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q scratch) scratch with
+        match
+          Sched.apply
+            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q scratch))
+            scratch
+        with
         | post -> (
             match LL.validate_parallel post.LL.optimize_ctx.placements post.LL.llc with
             | () -> Ok post
@@ -1601,7 +1634,12 @@ let fused_leg ~tag ~bb ~ss ~jj ~hh ~ee =
               let ctx, routine =
                 Context.compile
                   ~lowered_transform:(fun o ->
-                    [ Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q o) o ])
+                    [
+                      Sched.apply
+                        (Ir.Schedule.or_raise_transform
+                           (Autotune.sketch_schedule ~accum_prec ~p:q o))
+                        o;
+                    ])
                   (Context.auto ()) fwd Ir.Indexing.Empty
               in
               (Context.get_values (Context.run ctx routine) out.Tensor.value, routine.Context.mma)

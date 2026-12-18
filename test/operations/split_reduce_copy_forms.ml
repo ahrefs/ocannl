@@ -54,7 +54,7 @@ let minted_tile_id (opt, op) =
   let before = tiles opt in
   match
     List.filter
-      (tiles (Sched.apply_classified [ op ] opt))
+      (tiles (Sched.or_raise_transform (Sched.apply_classified [ op ] opt)))
       ~f:(fun tn -> not (List.mem before tn ~equal:Tn.equal))
   with
   | [ tile ] -> Some tile.Tn.id
@@ -67,9 +67,8 @@ let refuses_cleanly ~what ~bracket_id (opt : LL.optimized) op =
   let before = snapshot opt in
   let refusal =
     match Sched.apply_classified [ op ] opt with
-    | exception Outcome.Cause_at (Outcome.Transform, Outcome.Illegal_schedule { check; detail }) ->
-        Some (check, detail)
-    | _ -> None
+    | Error (Outcome.Illegal_schedule { check; detail }) -> Some (check, detail)
+    | Ok _ | Error _ -> None
   in
   let after = snapshot opt in
   let after_id = minted_tile_id second in

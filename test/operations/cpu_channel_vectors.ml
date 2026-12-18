@@ -334,12 +334,9 @@ let () =
   (* Only an op's typed refusal declines a site (gh-ocannl-1323): the same fault raised typed drops
      the site, raised untyped -- what a transform bug raises -- escapes the probe. *)
   let opt = optimized_of ~name:"cv_fault" y in
-  let at_pack fault = function Sched.Stage _ -> fault () | _ -> () in
+  let at_pack fault = function Sched.Stage _ -> fault () | _ -> Ok () in
   let typed () =
-    raise
-      (Ir.Schedule_outcome.Cause_at
-         ( Ir.Schedule_outcome.Transform,
-           Ir.Schedule_outcome.Illegal_schedule { check = "test"; detail = "injected" } ))
+    Error (Ir.Schedule_outcome.Illegal_schedule { check = "test"; detail = "injected" })
   in
   p_empty "an op's typed refusal declines the site" ~over:pos
     (Sched.with_transform_fault (at_pack typed) (fun () -> Sched.channel_vectors ~base:[] opt));

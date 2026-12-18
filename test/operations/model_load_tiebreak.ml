@@ -260,7 +260,9 @@ let score ~capabilities limits segs =
 let no_ldmatrix_rule ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ = (false, false)
 
 let schedule p =
-  Ir.Schedule.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p (hermetic base)) (hermetic base)
+  Ir.Schedule.apply
+    (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p (hermetic base)))
+    (hermetic base)
 
 let is_staged_plain_twin (p : Autotune.sketch_params) =
   p.Autotune.sk_mma && Option.is_none p.Autotune.sk_swizzle

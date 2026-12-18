@@ -199,7 +199,8 @@ let judge_site ?rows ?depth ?(shape = `Hoisted) n =
             ~lowered_transform:(fun opt ->
               let scheduled =
                 Ir.Schedule.apply
-                  (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p:sp opt)
+                  (Ir.Schedule.or_raise_transform
+                     (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p:sp opt))
                   opt
               in
               (match shape with
@@ -381,7 +382,8 @@ let judge_plain_grid ?bk (m, k, n) =
             ~lowered_transform:(fun opt ->
               [
                 Ir.Schedule.apply
-                  (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p:sp opt)
+                  (Ir.Schedule.or_raise_transform
+                     (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p:sp opt))
                   opt;
               ])
             (Context.auto ()) (Train.forward c) Ir.Indexing.Empty
@@ -471,7 +473,8 @@ let run_grid_vs_serial ~tag ~m ~k ~n (sp : Autotune.sketch_params) =
         ~lowered_transform:(fun opt ->
           [
             Ir.Schedule.apply
-              (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p opt)
+              (Ir.Schedule.or_raise_transform
+                 (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p opt))
               opt;
           ])
         (Context.auto ()) (Train.forward c) Ir.Indexing.Empty
@@ -562,8 +565,9 @@ let () =
                    ~lowered_transform:(fun opt ->
                      [
                        Ir.Schedule.apply
-                         (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec
-                            ~p:j.g_params opt)
+                         (Ir.Schedule.or_raise_transform
+                            (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec
+                               ~p:j.g_params opt))
                          opt;
                      ])
                    (Context.auto ()) (Train.forward cg) Ir.Indexing.Empty
@@ -588,7 +592,8 @@ let () =
                ~lowered_transform:(fun opt ->
                  [
                    Ir.Schedule.apply
-                     (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p:sp_s opt)
+                     (Ir.Schedule.or_raise_transform
+                        (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p:sp_s opt))
                      opt;
                  ])
                (Context.auto ()) (Train.forward cs) Ir.Indexing.Empty
@@ -724,7 +729,9 @@ let () =
                  run "grid" ~prefill:true (fun opt ->
                      [
                        Ir.Schedule.apply
-                         (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p:sp opt)
+                         (Ir.Schedule.or_raise_transform
+                            (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p:sp
+                               opt))
                          opt;
                      ])
                in
@@ -814,7 +821,9 @@ let () =
            Option.map fused_grid ~f:(fun sp ->
                let scheduled =
                  Ir.Schedule.apply
-                   (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p:sp lowering)
+                   (Ir.Schedule.or_raise_transform
+                      (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p:sp
+                         lowering))
                    lowering
                in
                let is_grid (site : Ll_test.loop_site) =
@@ -864,7 +873,9 @@ let () =
                  run "grid" ~prefill:true (fun opt ->
                      [
                        Ir.Schedule.apply
-                         (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p:sp opt)
+                         (Ir.Schedule.or_raise_transform
+                            (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p:sp
+                               opt))
                          opt;
                      ])
                in
@@ -1162,7 +1173,8 @@ let judge_conv_panel ~ic bm =
           Some
             ( List.mem seeds panel ~equal:equal_params,
               Autotune.cpu_conv_panel_chunk_bytes site panel );
-        Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p:panel seg)
+        Ir.Schedule.or_raise_transform
+          (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p:panel seg))
   in
   let ctx, routine =
     Context.compile ~name
@@ -1272,7 +1284,8 @@ let compile_site_census ~name ~comp ~census_order ?note p =
       ~lowered_transform:(fun opt ->
         let scheduled =
           Ir.Schedule.apply
-            (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p opt)
+            (Ir.Schedule.or_raise_transform
+               (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p opt))
             opt
         in
         site_loop := matmul_grid_loop scheduled.llc;
@@ -1563,7 +1576,8 @@ let () =
        List.map candidates ~f:(fun p ->
            let scheduled =
              Ir.Schedule.apply
-               (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p lowering)
+               (Ir.Schedule.or_raise_transform
+                  (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p lowering))
                lowering
            in
            let grid_loop =
@@ -1680,7 +1694,8 @@ let () =
                  let opt_i = Ll_test.optimize ~materialized:[ d; a; b ] ~name raw in
                  let scheduled =
                    Ir.Schedule.apply
-                     (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p opt_i)
+                     (Ir.Schedule.or_raise_transform
+                        (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p opt_i))
                      opt_i
                  in
                  let site_loop = matmul_grid_loop scheduled.llc in
@@ -1752,7 +1767,8 @@ let () =
        List.map candidates ~f:(fun p ->
            let scheduled =
              Ir.Schedule.apply
-               (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p opt)
+               (Ir.Schedule.or_raise_transform
+                  (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p opt))
                opt
            in
            let grid_loop =

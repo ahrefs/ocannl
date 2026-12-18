@@ -115,7 +115,12 @@ let () =
         ( Autotune.sketch_params_label q,
           false,
           fun o ->
-            [ Ir.Schedule.apply (Autotune.sketch_schedule ~accum_prec:caps.accum_prec ~p:q o) o ] ))
+            [
+              Ir.Schedule.apply
+                (Ir.Schedule.or_raise_transform
+                   (Autotune.sketch_schedule ~accum_prec:caps.accum_prec ~p:q o))
+                o;
+            ] ))
     @ List.map [ None; Some 64; Some 128; Some 256; Some 512 ] ~f:(fun block_size ->
         (* The tuner's [F_preset] seeds, fissioned whatever [schedule_fission] says, as the tuner's
            are. [None]: the configured thresholds -- under the default configuration the untuned

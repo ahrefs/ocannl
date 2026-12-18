@@ -493,7 +493,9 @@ let () =
      let tag = Printf.sprintf "cvs2_%d" i in
      let _, _, y = make_conv_s2v tag in
      let transform (opt : LL.optimized) =
-       Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:p_ opt) opt
+       Sched.apply
+         (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:p_ opt))
+         opt
      in
      let ctx = Context.auto () in
      let ctx, routine =
@@ -890,7 +892,9 @@ let () =
       let name = Printf.sprintf "%s_%d" tag i in
       let y = build name in
       let transform (opt : LL.optimized) =
-        Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:p_ opt) opt
+        Sched.apply
+          (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:p_ opt))
+          opt
       in
       match
         Context.compile
@@ -1027,7 +1031,7 @@ let () =
       let y = build name in
       let schedule _ (seg : LL.optimized) =
         Option.map (Autotune.detect_conv seg.LL.llc) ~f:(fun _ ->
-            Autotune.sketch_schedule ~accum_prec ~p:p_ seg)
+            Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:p_ seg))
       in
       let result =
         match
@@ -1356,7 +1360,8 @@ let () =
      let _, _, y = make_conv_s2_r12 tag in
      let got, census =
        run_fiss_sched tag y ~conv_sched:(fun site seg ->
-           if site.Autotune.c_zeroed then [] else Autotune.sketch_schedule ~accum_prec ~p:p_ seg)
+           if site.Autotune.c_zeroed then []
+           else Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:p_ seg))
      in
      ( Verdict.within ~what_ran:tag
          "cvs2b: the per-segment stride-2 candidate matches the natural form" got want12
@@ -1839,7 +1844,11 @@ let () =
     let ctx, routine =
       Context.compile
         ~lowered_transform:(fun o ->
-          [ Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:p_ o) o ])
+          [
+            Sched.apply
+              (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:p_ o))
+              o;
+          ])
         (Context.auto ())
         (named name (Train.forward y))
         Ir.Indexing.Empty

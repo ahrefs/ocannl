@@ -244,7 +244,7 @@ let conv_leg ~what opt =
   let accum_prec = (Context.codegen_capabilities (Context.auto ())).accum_prec in
   let built p =
     let o = scratch opt in
-    Sched.apply (Autotune.sketch_schedule ~accum_prec ~p o) o
+    Sched.apply (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p o)) o
   in
   let mixed =
     match
@@ -393,7 +393,11 @@ let family_leg ~what ~capabilities opt =
   let judged =
     List.map (seeds None) ~f:(fun seed ->
         let o = scratch opt in
-        let built = Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:seed o) o in
+        let built =
+          Sched.apply
+            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:seed o))
+            o
+        in
         { seed; estimate = Sched.workgroup_memory_bytes ~capabilities built; built })
   in
   let kept cap p = List.mem (seeds (Some cap)) p ~equal:Poly.equal in

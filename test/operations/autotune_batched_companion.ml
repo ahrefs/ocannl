@@ -130,10 +130,9 @@ let () =
   let constructed =
     List.map seeds ~f:(fun sp ->
         match Autotune.sketch_schedule ~accum_prec ~p:sp opt with
-        | sched -> Either.First sched
-        | exception Ir.Schedule_outcome.Cause_at (_, Ir.Schedule_outcome.Unsupported { detail; _ })
-          ->
-            Either.Second detail
+        | Ok sched -> Either.First sched
+        | Error (Ir.Schedule_outcome.Unsupported { detail; _ }) -> Either.Second detail
+        | Error cause -> Either.Second (Ir.Schedule_outcome.detail_of_cause cause)
         | exception exn -> Either.Second (Exn.to_string exn))
   in
   let declines =
@@ -198,8 +197,8 @@ let () =
          ~f:(fun sp -> not sp.Autotune.sk_epilogue))
       ~f:(fun sp ->
         match Autotune.sketch_schedule ~accum_prec ~p:sp opt with
-        | sched -> Some sched
-        | exception _ -> None)
+        | Ok sched -> Some sched
+        | Error _ -> None)
   in
   p_none "bc: the j-blocking detector rejects the CPU pipelines, which block the row axis instead"
     cpu_scheds ~f:(fun s -> blocks_j bounds s);
@@ -219,7 +218,10 @@ let () =
      Grid-blocks the minor output axis"
     (tensorized synthetic_limits) ~f:(fun sp ->
       match Autotune.sketch_schedule ~accum_prec ~p:sp opt with
-      | sched -> blocks_j bounds sched
+      | Ok sched -> blocks_j bounds sched
+      | Error cause ->
+          Stdio.eprintf "bc (structural) decline: %s\n" (Ir.Schedule_outcome.detail_of_cause cause);
+          false
       | exception exn ->
           Stdio.eprintf "bc (structural) decline: %s\n" (Exn.to_string exn);
           false);
@@ -240,7 +242,7 @@ let () =
     ~f:(fun idx ->
       let transform opt =
         let sp = List.nth_exn (gpu_seeds opt) idx in
-        Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:sp opt) opt
+        Sched.apply (Sched.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp opt)) opt
       in
       match
         let sctx, sroutine =
@@ -327,11 +329,10 @@ let () =
     (match seeds with
     | sp :: _ -> (
         match Autotune.sketch_schedule ~accum_prec ~p:sp opt2 with
-        | _ -> false
-        | exception Ir.Schedule_outcome.Cause_at (_, Ir.Schedule_outcome.Unsupported { feature; _ })
-          ->
+        | Ok _ -> false
+        | Error (Ir.Schedule_outcome.Unsupported { feature; _ }) ->
             String.equal feature "autotune_sketch_companion_coverage"
-        | exception _ -> false)
+        | Error _ -> false)
     | [] -> false)
 
 (* gh-ocannl-574 (the gh-569 residual): the boundary above is respected by CUTTING, not by coverage.
@@ -449,7 +450,11 @@ let () =
         let built =
           List.filter_map seeds ~f:(fun sp ->
               match Autotune.sketch_schedule ~accum_prec ~p:sp seg with
-              | sched -> Some (sp, sched)
+              | Ok sched -> Some (sp, sched)
+              | Error cause ->
+                  Stdio.eprintf "lm: fine seed FAILED to construct: %s\n"
+                    (Ir.Schedule_outcome.detail_of_cause cause);
+                  None
               | exception exn ->
                   Stdio.eprintf "lm: fine seed FAILED to construct: %s\n" (Exn.to_string exn);
                   None)
@@ -518,7 +523,7 @@ let () =
           (* The freed GEMM segment is the only one with GPU seeds; every other segment keeps the
              default preset. *)
           match List.nth (gpu_seeds seg) idx with
-          | Some sp -> Autotune.sketch_schedule ~accum_prec ~p:sp seg
+          | Some sp -> Sched.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp seg)
           | None -> Sched.default_gpu ~min_parallel:1 ~limits seg
         in
         let zero_sched = Sched.zero_expansion ~limits in

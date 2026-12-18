@@ -440,7 +440,9 @@ let seed_parity ~prec ~tag =
             List.find_exn (seeds_of opt) ~f:(fun p ->
                 String.equal (Autotune.sketch_params_label p) label)
           in
-          Sched.apply (Autotune.sketch_schedule ~accum_prec ~p opt) opt
+          Sched.apply
+            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p opt))
+            opt
         in
         match run ~prefill:true ~transform ~name:(Printf.sprintf "%s_seed%d" tag idx) t with
         | got, census ->

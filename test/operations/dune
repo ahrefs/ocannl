@@ -17311,8 +17311,9 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
-; gh-ocannl-1323: every untyped raise schedule application can reach in schedule.ml carries its own
-; `(* invariant: ... *)` marker; a precondition refusal is raised typed through `refuse`.
+; gh-ocannl-1323, gh-ocannl-1463: every untyped raise schedule application can reach in schedule.ml
+; carries its own `(* invariant: ... *)` marker; a precondition refusal returns `Error` through
+; `refuse`. The scan remains active until OCaml's raise surface is typed (docs/design/gh-ocannl-1463.md §6.2).
 ; gh-ocannl-1390: the same rule one level up, for the sketch builder in sketch_families.ml.
 
 (test
@@ -17353,6 +17354,17 @@
   arrayjit.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
+
+; gh-ocannl-1463 (Slice 3): pins competing-refusal evaluation order, short-circuiting chains,
+; split_reduce_hoist's structural error path, and Result-returning fault seams.
+
+(test
+ ; ocannl-backend: none -- hand-built IR is optimized and scheduled, never linked or executed.
+ (name schedule_result_refusal_order)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules schedule_result_refusal_order)
+ (libraries base ll_test arrayjit.autotune arrayjit.verdict arrayjit.ir))
 
 (test
  (name schedule_smem_matmul)

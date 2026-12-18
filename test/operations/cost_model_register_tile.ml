@@ -237,7 +237,8 @@ let () =
     List.filter_map leaves ~f:(fun (sp : Autotune.sketch_params) ->
         match
           Ir.Schedule.apply
-            (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (hermetic lowered))
+            (Ir.Schedule.or_raise_transform
+               (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (hermetic lowered)))
             (hermetic lowered)
         with
         | exception _ -> None

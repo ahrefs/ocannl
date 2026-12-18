@@ -23,19 +23,21 @@ module LL = Ir.Low_level
 module Idx = Ir.Indexing
 module Outcome = Ir.Schedule_outcome
 
-(* gh-ocannl-1390: a deliberate sketch-builder precondition refusal -- no site of the family's kind,
-   a companion nest the family's geometry cannot cover -- is a statement about the candidate, so it
-   is raised typed at its own site, as [Schedule.refuse] is one level down: a search reads it as a
-   declined candidate. Any OTHER exception escaping the builder (an array bound, a [List.zip_exn], a
-   bare [invalid_arg]) is a builder bug and stays untyped, fatal under
+module Result_syntax = struct
+  let ( let* ) x f = Result.bind x ~f
+  let ( let+ ) x f = Result.map x ~f
+end
+
+(* gh-ocannl-1390, gh-ocannl-1463: a deliberate sketch-builder precondition refusal -- no site of
+   the family's kind, a companion nest the family's geometry cannot cover -- is a statement about
+   the candidate, so it returns [Error] at its own site, as [Schedule.refuse] does one level down: a
+   search reads it as a declined candidate. Any OTHER exception escaping the builder (an array
+   bound, a [List.zip_exn], a bare [invalid_arg]) is a builder bug and stays untyped, fatal under
    [strict_failure_classification]. The cause and census key are the ones the builder's former
    blanket [Invalid_argument] conversion produced. Every [invalid_arg]/[failwith] bound before
-   [sketch_schedule] in this file is either this or carries an [(* invariant: ... *)] marker, which
+   [sketch_schedule] in this file carries an [(* invariant: ... *)] marker, which
    [test/operations/schedule_refusal_scan] enforces. *)
-let refuse detail =
-  raise
-    (Outcome.Cause_at
-       (Outcome.Transform, Outcome.Illegal_schedule { check = "Autotune.sketch"; detail }))
+let refuse detail = Error (Outcome.Illegal_schedule { check = "Autotune.sketch"; detail })
 
 (** {2 Matmul detection and sketch schedules}
 
@@ -1313,9 +1315,9 @@ let matmul_interchange (opt : LL.optimized) : (Sched.schedule * LL.optimized * m
       match candidate stmt with
       | Some ops when legal ops -> (
           match Sched.apply_classified ops (LL.hermetic_copy opt) with
-          | swapped ->
+          | Ok swapped ->
               Option.map (detect_matmul swapped.LL.llc) ~f:(fun site -> (ops, swapped, site))
-          | exception Outcome.Cause_at _ -> None)
+          | Error _ -> None)
       | _ -> None)
 
 (* The matmul site of [opt] as every seeding and schedule-construction entry point sees it: the
@@ -1458,11 +1460,11 @@ let epilogue_shared (p : sketch_params) = p.sk_gpu && p.sk_mma
    zero that is not a perfect nest storing [target] at its own loop symbols, one per axis, has no
    positional mapping onto the site's chain, and declines the candidate. *)
 let shared_folded_zero ~(p : sketch_params) ~(target : Ir.Tnode.t) (opt : LL.optimized) :
-    (Idx.symbol list * Idx.symbol list) option =
+    ((Idx.symbol list * Idx.symbol list) option, Sched.refusal) Result.t =
   if
     (not (p.sk_epilogue && epilogue_shared p))
     || Ir.Tnode.Placements.is_materialized_peek opt.LL.optimize_ctx.LL.placements target
-  then None
+  then Ok None
   else
     let real llc =
       List.filter (LL.flat_lines [ llc ]) ~f:(function
@@ -1474,7 +1476,7 @@ let shared_folded_zero ~(p : sketch_params) ~(target : Ir.Tnode.t) (opt : LL.opt
         | LL.Zero_out _ -> false
         | stmt -> Option.exists (LL.zero_initializer_target stmt) ~f:(Ir.Tnode.equal target))
     with
-    | [] -> None
+    | [] -> Ok None
     | nest :: rest -> (
         let rec perfect loops (llc : LL.t) =
           match (llc, real llc) with
@@ -1496,7 +1498,7 @@ let shared_folded_zero ~(p : sketch_params) ~(target : Ir.Tnode.t) (opt : LL.opt
           | _ -> None
         in
         match perfect [] nest with
-        | Some _ as found -> found
+        | Some _ as found -> Ok found
         | None ->
             refuse
               (Stdlib.Format.asprintf
@@ -1520,32 +1522,31 @@ let shared_folded_zero ~(p : sketch_params) ~(target : Ir.Tnode.t) (opt : LL.opt
    them. *)
 let zero_geometry ?(layout : batch_layout = `Serial) ?folded (site : matmul_site)
     ~(mk_zops : zi:Idx.symbol -> zj:Idx.symbol -> interior:Idx.symbol list -> Sched.schedule) :
-    Sched.schedule =
-  if (not site.m_zeroed) && Option.is_none folded then []
-  else (
-    if not (zero_rank_ok site) then
-      (* This is a known limitation of the generated sketch, not an arbitrary exception from a user
-         transform. Preserve that distinction at the narrow site so strict candidate failure
-         classification records a decline and continues trying the remaining seeds. *)
-      raise
-        (Outcome.Cause_at
-           ( Outcome.Transform,
-             Outcome.Unsupported
-               {
-                 feature = "autotune_sketch_output_rank";
-                 detail = "Autotune sketch: zero expansion needs a row axis before the minor axis";
-               } ));
-    let ez, zsyms =
+    (Sched.schedule, Sched.refusal) Result.t =
+  let open Result_syntax in
+  if (not site.m_zeroed) && Option.is_none folded then Ok []
+  else if not (zero_rank_ok site) then
+    (* This is a known limitation of the generated sketch, not an arbitrary exception from a user
+       transform. Preserve that distinction at the narrow site so strict candidate failure
+       classification records a decline and continues trying the remaining seeds. *)
+    Error
+      (Outcome.Unsupported
+         {
+           feature = "autotune_sketch_output_rank";
+           detail = "Autotune sketch: zero expansion needs a row axis before the minor axis";
+         })
+  else
+    let* ez, zsyms =
       match folded with
       | Some (nest_order, axis_order) when not site.m_zeroed ->
           if not (List.equal Idx.equal_symbol nest_order axis_order) then
             refuse
               "Autotune sketch: the folded zero's loops do not nest in the output's axis order \
-               (gh-ocannl-1453)";
-          ([], axis_order)
+               (gh-ocannl-1453)"
+          else Ok ([], axis_order)
       | _ ->
           let ez, zsyms = Sched.expand_zero ~tn:site.m_d in
-          ([ ez ], zsyms)
+          Ok ([ ez ], zsyms)
     in
     (* Batched outputs (gh-ocannl-528): the row/column zero loops get the accumulation's geometry;
        the batch-axis zero loops stay [Serial], like the batch loops of the accumulation nest —
@@ -1575,7 +1576,7 @@ let zero_geometry ?(layout : batch_layout = `Serial) ?folded (site : matmul_site
                 @ [ Sched.Retype { axis = zs; ty = LL.Grid } ])
     in
     let interior = match layout with `Grid_inner -> interior | `Serial | `Grid -> [] in
-    ez @ batch_ops @ mk_zops ~zi ~zj ~interior)
+    Ok (ez @ batch_ops @ mk_zops ~zi ~zj ~interior)
 
 (* The [For_loop] symbols of a statement, at statement positions ({!LL.write_demand}): loops beneath
    a [Scan_loop] included, the scan's own binder not -- it is no schedulable loop. *)
@@ -1763,17 +1764,15 @@ let companion_geometry ~(site_syms : (Idx.symbol * int) list) ~(skip : Idx.symbo
    the remaining seeds; a plain [invalid_arg] here aborts the whole search under the default
    [strict_failure_classification=true]. *)
 let companion_coverage_unsupported ~tensorized why =
-  raise
-    (Outcome.Cause_at
-       ( Outcome.Transform,
-         Outcome.Unsupported
-           {
-             feature = "autotune_sketch_companion_coverage";
-             detail =
-               Printf.sprintf "Autotune sketch: %sGPU matmul companion coverage (gh-521): %s"
-                 (if tensorized then "tensorized " else "")
-                 why;
-           } ))
+  Error
+    (Outcome.Unsupported
+       {
+         feature = "autotune_sketch_companion_coverage";
+         detail =
+           Printf.sprintf "Autotune sketch: %sGPU matmul companion coverage (gh-521): %s"
+             (if tensorized then "tensorized " else "")
+             why;
+       })
 
 (* The chain the GPU matmul sketches annotate, as [companion_geometry] wants it: the accumulation
    nest's own outer loops in nest order — batch loops included (gh-ocannl-528) — which is exactly
@@ -2209,7 +2208,8 @@ let gpu_sketch_schedule ~accum_prec ~(opt : LL.optimized) (site : matmul_site)
        sk_batch_grid;
        sk_no_bank_pad;
        _;
-     } as p) : Sched.schedule =
+     } as p) : (Sched.schedule, Sched.refusal) Result.t =
+  let open Result_syntax in
   let layout = batch_layout_of p in
   let split_wg_x = gpu_blocktile_split_wg_x ~bm ~bn ~bk ~tm ~tn in
   (* One geometry description drives the accumulation nest, the expanded zeroing nest and the
@@ -2243,17 +2243,17 @@ let gpu_sketch_schedule ~accum_prec ~(opt : LL.optimized) (site : matmul_site)
   in
   let roles = Array.of_list (matmul_chain_roles site) in
   let annotate = companion_role_ops ~roles ~annotate_role ~row_parts ~layout in
-  let cops =
+  let* cops =
     match
       companion_geometry ~site_syms:(matmul_site_chain site)
         ~skip:(if sk_epilogue then epilogue_tail_loop_syms ~target:site.m_d opt else [])
         ~expanded_zeros:(if site.m_zeroed then [ site.m_d ] else [])
         ~annotate opt
     with
-    | Ok ops -> ops
+    | Ok ops -> Ok ops
     | Error why -> companion_coverage_unsupported ~tensorized:false why
   in
-  let zops =
+  let* zops =
     zero_geometry ~layout site ~mk_zops:(fun ~zi ~zj ~interior ->
         let rp = row_parts ?extent:(if List.is_empty interior then None else Some site.m_ni) zi in
         rp.rp_block @ hoist_above ~outer:rp.rp_inner interior @ rp.rp_rest @ annotate_role `Col zj)
@@ -2292,18 +2292,19 @@ let gpu_sketch_schedule ~accum_prec ~(opt : LL.optimized) (site : matmul_site)
   and b_pad_stride =
     if sk_no_bank_pad then None else gpu_stage_bank_pad_stride ~prec:(operand_prec site site.m_b) bn
   in
-  hoists_before @ pads @ zops @ [ sp_i ] @ hoists_after @ [ sp_i2; sp_j; sp_j2 ] @ sp_j_wg
-  @ [ sp_k ] @ swaps
-  @ [
-      Sched.stage ~source:site.m_a ~tile_loops:[ i_w; i_t; k_i ] ~shared:true
-        ?pad_stride:a_pad_stride ();
-      Sched.stage ~source:site.m_b
-        ~tile_loops:((k_i :: j_wg_syms) @ [ j_t ])
-        ~shared:true ?pad_stride:b_pad_stride ();
-      Sched.privatize ~accum_prec ~target:site.m_d ~over:(List.hd_exn kb);
-      Sched.Unroll { axis = i_t; materialize = true };
-      Sched.Unroll { axis = j_t; materialize = true };
-    ]
+  Ok
+    (hoists_before @ pads @ zops @ [ sp_i ] @ hoists_after @ [ sp_i2; sp_j; sp_j2 ] @ sp_j_wg
+   @ [ sp_k ] @ swaps
+    @ [
+        Sched.stage ~source:site.m_a ~tile_loops:[ i_w; i_t; k_i ] ~shared:true
+          ?pad_stride:a_pad_stride ();
+        Sched.stage ~source:site.m_b
+          ~tile_loops:((k_i :: j_wg_syms) @ [ j_t ])
+          ~shared:true ?pad_stride:b_pad_stride ();
+        Sched.privatize ~accum_prec ~target:site.m_d ~over:(List.hd_exn kb);
+        Sched.Unroll { axis = i_t; materialize = true };
+        Sched.Unroll { axis = j_t; materialize = true };
+      ])
 
 (* A constant operand eligible for hoisted (out-of-routine) packing (gh-ocannl-470). The same
    predicate enters the canonical digest ([Schedule_cache.canonicalize]), so a cached winner for a
@@ -2392,7 +2393,8 @@ let gpu_mma_sketch_schedule ~(opt : LL.optimized) (site : matmul_site)
        sk_depth;
        sk_batch_grid;
        _;
-     } as p) : Sched.schedule =
+     } as p) : (Sched.schedule, Sched.refusal) Result.t =
+  let open Result_syntax in
   let layout = batch_layout_of p in
   (* The column role splits at the lane width, not at [bn]: the inner loop IS the workgroup slot the
      [Tile_mma]'s lane occupies, and a barrier-carrying kernel requires equal extents at a slot. The
@@ -2414,18 +2416,18 @@ let gpu_mma_sketch_schedule ~(opt : LL.optimized) (site : matmul_site)
   in
   let roles = Array.of_list (matmul_chain_roles site) in
   let annotate = companion_role_ops ~roles ~annotate_role ~row_parts ~layout in
-  let cops =
+  let* cops =
     match
       companion_geometry ~site_syms:(matmul_site_chain site)
         ~skip:(if sk_epilogue then epilogue_tail_loop_syms ~target:site.m_d opt else [])
         ~expanded_zeros:(if site.m_zeroed then [ site.m_d ] else [])
         ~annotate opt
     with
-    | Ok ops -> ops
+    | Ok ops -> Ok ops
     | Error why -> companion_coverage_unsupported ~tensorized:true why
   in
-  let zops =
-    let folded = shared_folded_zero ~p ~target:site.m_d opt in
+  let* folded = shared_folded_zero ~p ~target:site.m_d opt in
+  let* zops =
     zero_geometry ~layout ?folded site ~mk_zops:(fun ~zi ~zj ~interior ->
         let rp = row_parts ?extent:(if List.is_empty interior then None else Some site.m_ni) zi in
         rp.rp_block @ hoist_above ~outer:rp.rp_inner interior @ rp.rp_rest @ annotate_role `Col zj)
@@ -2438,8 +2440,9 @@ let gpu_mma_sketch_schedule ~(opt : LL.optimized) (site : matmul_site)
     (* Unsplit: the block statement spans [m_k]; a site's outer contraction loops stay above it. *)
     let kb = k_blocks site [] in
     let tz, _lane = Sched.tensorize ~i:i_i ~j:j_i ~k:site.m_k ~simd_width:w () in
-    hoists_before @ zops @ [ sp_i ] @ hoists_after @ [ sp_j ] @ sink i_i [ j_o ] @ sink j_i kb
-    @ sink i_i kb @ [ tz ]
+    Ok
+      (hoists_before @ zops @ [ sp_i ] @ hoists_after @ [ sp_j ] @ sink i_i [ j_o ] @ sink j_i kb
+     @ sink i_i kb @ [ tz ])
   else
     let sp_k, k_o, k_i = Sched.split ~axis:site.m_k ~factor:bk ~outer:LL.Serial ~inner:LL.Serial in
     let kb = k_blocks site [ k_o ] in
@@ -2455,18 +2458,19 @@ let gpu_mma_sketch_schedule ~(opt : LL.optimized) (site : matmul_site)
         @ pad_to ~axis:site.m_j ~extent:site.m_nj bn
         @ pad_to ~axis:site.m_k ~extent:site.m_nk bk
     in
-    hoists_before @ pads @ zops @ [ sp_i ] @ hoists_after @ [ sp_j; sp_k ] @ sink i_i [ j_o ]
-    @ sink j_i kb @ sink i_i kb
-    @ [
-        (* The swizzled twin (gh-ocannl-481 item 3, D3) marks BOTH operand tiles: the tile sizes and
-           the whole rest of the pipeline are identical to its plain sibling, so a timing difference
-           between the two is the layout's, and nothing else's. *)
-        Sched.stage ~source:site.m_a ~tile_loops:[ i_i; k_i ] ~shared:true ~cooperative:w
-          ?swizzle:sk_swizzle ~pipeline_depth:sk_depth ();
-        Sched.stage ~source:site.m_b ~tile_loops:[ k_i; j_i ] ~shared:true ~cooperative:w
-          ?swizzle:sk_swizzle ~pipeline_depth:sk_depth ();
-        tz;
-      ]
+    Ok
+      (hoists_before @ pads @ zops @ [ sp_i ] @ hoists_after @ [ sp_j; sp_k ] @ sink i_i [ j_o ]
+     @ sink j_i kb @ sink i_i kb
+      @ [
+          (* The swizzled twin (gh-ocannl-481 item 3, D3) marks BOTH operand tiles: the tile sizes
+             and the whole rest of the pipeline are identical to its plain sibling, so a timing
+             difference between the two is the layout's, and nothing else's. *)
+          Sched.stage ~source:site.m_a ~tile_loops:[ i_i; k_i ] ~shared:true ~cooperative:w
+            ?swizzle:sk_swizzle ~pipeline_depth:sk_depth ();
+          Sched.stage ~source:site.m_b ~tile_loops:[ k_i; j_i ] ~shared:true ~cooperative:w
+            ?swizzle:sk_swizzle ~pipeline_depth:sk_depth ();
+          tz;
+        ])
 
 (* Whole-triple tensorized CPU matmul (gh-ocannl-469; bin/schedule_bench.ml's [tensorize] variant):
    one [Tile_mma] statement the C backends render tinyBLAS-style — the C-tile in an RM×RN grid of
@@ -2475,9 +2479,10 @@ let gpu_mma_sketch_schedule ~(opt : LL.optimized) (site : matmul_site)
    renders serially on the C backends). With [sk_bm > 0] the row loops split into pool-parallel Grid
    blocks; [sk_bm = 0] keeps the single-statement form. Companions take {!cpu_companion_geometry}
    ([family_schedule]). *)
-let cpu_mma_sketch_schedule (site : matmul_site) { sk_bm = bm; sk_tile = tile; _ } : Sched.schedule
-    =
-  let zops =
+let cpu_mma_sketch_schedule (site : matmul_site) { sk_bm = bm; sk_tile = tile; _ } :
+    (Sched.schedule, Sched.refusal) Result.t =
+  let open Result_syntax in
+  let* zops =
     zero_geometry site ~mk_zops:(fun ~zi ~zj ~interior:_ ->
         let rz = Sched.Retype { axis = zj; ty = LL.Workgroup } in
         if bm = 0 then [ rz ]
@@ -2490,11 +2495,11 @@ let cpu_mma_sketch_schedule (site : matmul_site) { sk_bm = bm; sk_tile = tile; _
     let tz, _lane =
       Sched.tensorize ?tile ~i:site.m_i ~j:site.m_j ~k:site.m_k ~simd_width:site.m_nj ()
     in
-    batch_hoist_swaps site @ zops @ sink site.m_j kb @ sink site.m_i kb @ [ tz ]
+    Ok (batch_hoist_swaps site @ zops @ sink site.m_j kb @ sink site.m_i kb @ [ tz ])
   else
     let sp_i, _, i_i = Sched.split ~axis:site.m_i ~factor:bm ~outer:LL.Grid ~inner:LL.Serial in
     let tz, _lane = Sched.tensorize ?tile ~i:i_i ~j:site.m_j ~k:site.m_k ~simd_width:site.m_nj () in
-    batch_hoist_swaps site @ zops @ [ sp_i ] @ sink site.m_j kb @ sink i_i kb @ [ tz ]
+    Ok (batch_hoist_swaps site @ zops @ [ sp_i ] @ sink site.m_j kb @ sink i_i kb @ [ tz ])
 
 (* gh-ocannl-1676 / gh-ocannl-1706: the CPU packed composition's loop order and what it implies, one
    spelling for the family tree (which sets a leaf's flags from its packing shape), the builder
@@ -2888,7 +2893,8 @@ let cpu_mma_pack_sketch_schedule (site : matmul_site)
       sk_pack_prec;
       sk_tile = tile;
       _;
-    } : Sched.schedule =
+    } : (Sched.schedule, Sched.refusal) Result.t =
+  let open Result_syntax in
   let outer_i = if sk_grid then LL.Grid else LL.Serial in
   let grid_outermost = cpu_pack_grid_outermost ~sk_grid ~sk_hoist ~sk_pack_rest in
   let sp_i, i_o, i_i = Sched.split ~axis:site.m_i ~factor:bm ~outer:outer_i ~inner:LL.Serial in
@@ -2919,8 +2925,8 @@ let cpu_mma_pack_sketch_schedule (site : matmul_site)
         Option.map (cpu_pack_stage site ~sk_hoist ~sk_grid ~sk_pack_rest src) ~f:(fun kind ->
             stage ~hoisted:(Poly.equal kind `Hoisted) src tls))
   in
-  let zops =
-    if not sk_grid then []
+  let* zops =
+    if not sk_grid then Ok []
     else
       zero_geometry site ~mk_zops:(fun ~zi ~zj:_ ~interior:_ ->
           let sp_zi, _, _ = Sched.split ~axis:zi ~factor:bm ~outer:LL.Grid ~inner:LL.Serial in
@@ -2952,9 +2958,10 @@ let cpu_mma_pack_sketch_schedule (site : matmul_site)
   in
   let tz, _lane = Sched.tensorize ?tile ~i:i_i ~j:j_col ~k:k_i ~simd_width:1 () in
   let kb = k_blocks site [ k_o ] in
-  batch_hoist_swaps site @ pads @ zops @ splits @ j_swaps @ sink j_col kb @ sink i_i kb
-  @ (if grid_outermost then [] else sink i_o kb)
-  @ stages @ [ tz ] @ k_split
+  Ok
+    (batch_hoist_swaps site @ pads @ zops @ splits @ j_swaps @ sink j_col kb @ sink i_i kb
+    @ (if grid_outermost then [] else sink i_o kb)
+    @ stages @ [ tz ] @ k_split)
 
 (* Adjacent-transposition reorder of a perfect serial nest: [Swap]s that turn [current] (nest order,
    outermost first) into [target]. Selection sort — for each target position, bubble the wanted loop
@@ -3106,7 +3113,9 @@ let conv_split_row_current (site : conv_site) ~row_o ~row_i : Idx.symbol list =
    chunk. Both cases exclude whole-node [Zero_out] (the seeds gate accordingly). A covering per-cell
    zero companion follows the segment's aligned Grid geometry. *)
 let cpu_conv_sketch_schedule ~(opt : LL.optimized) (site : conv_site)
-    { sk_grid; sk_bm; sk_epilogue; sk_pack_prec; sk_tile = tile; _ } : Sched.schedule =
+    { sk_grid; sk_bm; sk_epilogue; sk_pack_prec; sk_tile = tile; _ } :
+    (Sched.schedule, Sched.refusal) Result.t =
+  let open Result_syntax in
   (* Both operands use an in-kernel Stage. A new in-place or hoisted flavor must refute [c_*_round]
      sites at seeding, as matmul's [reads_rounded] gates do. *)
   let stage source tile_loops =
@@ -3135,12 +3144,12 @@ let cpu_conv_sketch_schedule ~(opt : LL.optimized) (site : conv_site)
     let row_pads = pad_to ~axis:site.c_row ~extent:site.c_nrow sk_bm in
     (* On a merged segment the aligned whole-segment [Grid] annotation parallelizes; the panel loop
        is a serial cache block. On a conv-alone segment the panel loop is the parallel [Grid]. *)
-    let grid_ops, panel_axis =
+    let* grid_ops, panel_axis =
       if List.length (conv_real_stmts site opt) > 2 then
         match conv_aligned_grid site opt with
-        | Some sched -> (drop_tail_retypes sched, LL.Serial)
+        | Some sched -> Ok (drop_tail_retypes sched, LL.Serial)
         | None -> refuse "Autotune conv sketch: companion nests do not align for Grid"
-      else (conv_direct_companion_geometry ~opt ~fused:sk_epilogue site, LL.Grid)
+      else Ok (conv_direct_companion_geometry ~opt ~fused:sk_epilogue site, LL.Grid)
     in
     let sp_row, row_o, row_i =
       Sched.split ~axis:site.c_row ~factor:sk_bm ~outer:panel_axis ~inner:LL.Serial
@@ -3150,9 +3159,10 @@ let cpu_conv_sketch_schedule ~(opt : LL.optimized) (site : conv_site)
       List.map site.c_outer ~f:fst @ [ row_o ] @ site.c_kernel @ [ row_i; site.c_oc; site.c_red ]
     in
     let tz, _lane = Sched.tensorize ?tile ~i:row_i ~j:site.c_oc ~k:site.c_red ~simd_width:1 () in
-    row_pads @ grid_ops
-    @ (sp_row :: reorder_swaps ~current ~target)
-    @ [ stage site.c_a [ row_i; site.c_red ]; stage site.c_b [ site.c_red; site.c_oc ]; tz ]
+    Ok
+      (row_pads @ grid_ops
+      @ (sp_row :: reorder_swaps ~current ~target)
+      @ [ stage site.c_a [ row_i; site.c_red ]; stage site.c_b [ site.c_red; site.c_oc ]; tz ])
   else
     let loop_syms =
       List.map site.c_outer ~f:fst @ site.c_kernel @ [ site.c_row; site.c_oc; site.c_red ]
@@ -3160,14 +3170,14 @@ let cpu_conv_sketch_schedule ~(opt : LL.optimized) (site : conv_site)
     let tz, _lane =
       Sched.tensorize ?tile ~i:site.c_row ~j:site.c_oc ~k:site.c_red ~simd_width:1 ()
     in
-    let zops, grid_ops =
+    let* zops, grid_ops =
       if not sk_grid then
         (* The serial flavor: the conv nest stays serial, its companions take their own per-nest
            geometry (gh-ocannl-1843). *)
-        ([], conv_direct_companion_geometry ~opt ~fused:sk_epilogue site)
+        Ok ([], conv_direct_companion_geometry ~opt ~fused:sk_epilogue site)
       else if List.length (conv_real_stmts site opt) > 2 then
         match conv_aligned_grid site opt with
-        | Some sched -> ([], drop_tail_retypes sched)
+        | Some sched -> Ok ([], drop_tail_retypes sched)
         | None -> refuse "Autotune conv sketch: companion nests do not align for Grid"
       else
         match site.c_outer with
@@ -3181,13 +3191,16 @@ let cpu_conv_sketch_schedule ~(opt : LL.optimized) (site : conv_site)
                 | z0 :: _ -> [ ez; Sched.Retype { axis = z0; ty = LL.Grid } ]
                 | [] -> [ ez ]
             in
-            ( zops,
-              Sched.Retype { axis = outermost; ty = LL.Grid }
-              :: conv_direct_companion_geometry ~opt ~fused:sk_epilogue site )
+            Ok
+              ( zops,
+                Sched.Retype { axis = outermost; ty = LL.Grid }
+                :: conv_direct_companion_geometry ~opt ~fused:sk_epilogue site )
     in
-    zops @ grid_ops
-    @ reorder_swaps ~current:site.c_loops ~target:loop_syms
-    @ [ stage site.c_a [ site.c_row; site.c_red ]; stage site.c_b [ site.c_red; site.c_oc ]; tz ]
+    Ok
+      (zops @ grid_ops
+      @ reorder_swaps ~current:site.c_loops ~target:loop_syms
+      @ [ stage site.c_a [ site.c_row; site.c_red ]; stage site.c_b [ site.c_red; site.c_oc ]; tz ]
+      )
 
 (* The conv-rank generalization of [zero_geometry] (gh-ocannl-503): on a whole-routine lowering
    ([c_zeroed]) the conv output's whole-node [Zero_out] shares the annotated kernel, where
@@ -3244,7 +3257,9 @@ let conv_zero_geometry ?folded (site : conv_site) ~(site_syms : (Idx.symbol * in
    including the covering zero, follows the site's outer Grid coordinates, row-block split and
    tensorization lane through [companion_geometry]. *)
 let gpu_conv_sketch_schedule ~(opt : LL.optimized) (site : conv_site)
-    ({ sk_simd = w; sk_bm; sk_bn; sk_bk; sk_tm; sk_depth; sk_epilogue; _ } as p) : Sched.schedule =
+    ({ sk_simd = w; sk_bm; sk_bn; sk_bk; sk_tm; sk_depth; sk_epilogue; _ } as p) :
+    (Sched.schedule, Sched.refusal) Result.t =
+  let open Result_syntax in
   (* Both operands use an in-kernel Stage. A new in-place or hoisted flavor must refute [c_*_round]
      sites at seeding, as matmul's [reads_rounded] gates do. *)
   let stage source tile_loops =
@@ -3267,15 +3282,13 @@ let gpu_conv_sketch_schedule ~(opt : LL.optimized) (site : conv_site)
           let sp, _, _ = Sched.split ~axis:sym ~factor:w ~outer:LL.Serial ~inner:LL.Workgroup in
           [ sp ])
   in
-  let companions =
+  let* companions =
     match conv_companion_geometry ~opt ~fused:sk_epilogue ~annotate site with
-    | Ok ops -> ops
+    | Ok ops -> Ok ops
     | Error why -> companion_coverage_unsupported ~tensorized:true why
   in
-  let companions =
-    let folded = shared_folded_zero ~p ~target:site.c_d opt in
-    conv_zero_geometry ?folded site ~site_syms ~annotate @ companions
-  in
+  let* folded = shared_folded_zero ~p ~target:site.c_d opt in
+  let companions = conv_zero_geometry ?folded site ~site_syms ~annotate @ companions in
   let outer_grid =
     List.map site.c_outer ~f:(fun (s, _) -> Sched.Retype { axis = s; ty = LL.Grid })
   in
@@ -3298,8 +3311,9 @@ let gpu_conv_sketch_schedule ~(opt : LL.optimized) (site : conv_site)
       List.map site.c_outer ~f:fst @ [ row_o ] @ site.c_kernel @ [ row_i; site.c_oc; site.c_red ]
     in
     let tz, _lane = Sched.tensorize ~i:row_i ~j:site.c_oc ~k:site.c_red ~simd_width:w () in
-    companions @ pads @ (outer_grid @ [ sp_row ]) @ reorder_swaps ~current ~target
-    @ [ stage site.c_a [ row_i; site.c_red ]; stage site.c_b [ site.c_red; site.c_oc ]; tz ]
+    Ok
+      (companions @ pads @ (outer_grid @ [ sp_row ]) @ reorder_swaps ~current ~target
+      @ [ stage site.c_a [ row_i; site.c_red ]; stage site.c_b [ site.c_red; site.c_oc ]; tz ])
   else
     let pads =
       (if sk_tm > 0 then pad_to ~axis:site.c_row ~extent:site.c_nrow sk_tm else []) @ col_red_pads
@@ -3308,9 +3322,11 @@ let gpu_conv_sketch_schedule ~(opt : LL.optimized) (site : conv_site)
       List.map site.c_outer ~f:fst @ site.c_kernel @ [ site.c_row; site.c_oc; site.c_red ]
     in
     let tz, _lane = Sched.tensorize ~i:site.c_row ~j:site.c_oc ~k:site.c_red ~simd_width:w () in
-    companions @ pads @ outer_grid
-    @ reorder_swaps ~current:site.c_loops ~target:loop_syms
-    @ [ stage site.c_a [ site.c_row; site.c_red ]; stage site.c_b [ site.c_red; site.c_oc ]; tz ]
+    Ok
+      (companions @ pads @ outer_grid
+      @ reorder_swaps ~current:site.c_loops ~target:loop_syms
+      @ [ stage site.c_a [ site.c_row; site.c_red ]; stage site.c_b [ site.c_red; site.c_oc ]; tz ]
+      )
 
 (* Building a sketch is a narrow phase seam of its own (gh-ocannl-536). An applicability
    precondition -- no matmul site, a companion nest whose geometry the family cannot cover -- is the
@@ -3318,26 +3334,28 @@ let gpu_conv_sketch_schedule ~(opt : LL.optimized) (site : conv_site)
    is better off recording a decline. Escaping untyped they were unclassified and therefore FATAL
    under strict classification, so a single inapplicable GPU sketch family ended the whole search
    (reproducible on Metal with test/operations/autotune_fission_sketch before gh-ocannl-536). Each
-   is raised typed at its own site ([refuse], [companion_coverage_unsupported], [zero_geometry]'s
-   [Unsupported]) since gh-ocannl-1390, rather than by converting every [Invalid_argument] escaping
-   the builder: an arbitrary exception escaping a builder stays fatal, as one escaping a transform
-   does. *)
-let family_schedule ~accum_prec ~p (opt : LL.optimized) : Sched.schedule =
-  let sched, d =
+   returns [Error] at its own site ([refuse], [companion_coverage_unsupported], [zero_geometry]'s
+   [Unsupported]) since gh-ocannl-1463, rather than raising; an arbitrary exception escaping a
+   builder stays fatal, as one escaping a transform does. *)
+let family_schedule ~accum_prec ~p (opt : LL.optimized) : (Sched.schedule, Sched.refusal) Result.t =
+  let open Result_syntax in
+  let* sched, d =
     if p.sk_conv then
       match detect_conv opt.LL.llc with
       | None -> refuse "Autotune sketch: no convolution site detected"
       | Some site ->
-          ( (if p.sk_gpu then gpu_conv_sketch_schedule ~opt site p
-             else cpu_conv_sketch_schedule ~opt site p),
-            site.c_d )
+          let+ sched =
+            if p.sk_gpu then gpu_conv_sketch_schedule ~opt site p
+            else cpu_conv_sketch_schedule ~opt site p
+          in
+          (sched, site.c_d)
     else
       match detect_matmul_canonical opt with
       | None -> refuse "Autotune sketch: no matmul micro-kernel detected"
       | Some (site, prefix, opt) ->
           (* [opt] is now the code the site was detected on; [prefix] (the enabling interchange,
              empty for a site the plain matcher finds) takes the caller's code there. *)
-          let sched =
+          let+ sched =
             if p.sk_gpu then
               if p.sk_mma then gpu_mma_sketch_schedule ~opt site p
               else gpu_sketch_schedule ~accum_prec ~opt site p
@@ -3345,19 +3363,22 @@ let family_schedule ~accum_prec ~p (opt : LL.optimized) : Sched.schedule =
               (* Every CPU flavor's companions take the default preset's per-nest geometry
                  (gh-ocannl-1609, gh-ocannl-1843): the packed shapes, the whole-triple form and the
                  scalar blocktile alike ({!cpu_companion_geometry}). *)
-              (if not p.sk_mma then cpu_sketch_schedule ~accum_prec site p
-               else if p.sk_bk > 0 then cpu_mma_pack_sketch_schedule site p
-               else cpu_mma_sketch_schedule site p)
-              @ cpu_mma_companion_geometry ~opt ~fused:p.sk_epilogue site
+              let+ core =
+                if not p.sk_mma then Ok (cpu_sketch_schedule ~accum_prec site p)
+                else if p.sk_bk > 0 then cpu_mma_pack_sketch_schedule site p
+                else cpu_mma_sketch_schedule site p
+              in
+              core @ cpu_mma_companion_geometry ~opt ~fused:p.sk_epilogue site
           in
           (prefix @ sched, site.m_d)
   in
-  if p.sk_epilogue then
-    (* [shared] is the fragment-site knob: only the GPU MMA sketches store through the contracted
-       fragment; the block-tiling pipeline stores through [Privatize], where [Fuse_epilogue] rejects
-       [shared] outright and the twin would fail for the wrong reason. *)
-    sched @ [ Sched.Fuse_epilogue { target = d; shared = epilogue_shared p } ]
-  else sched
+  Ok
+    (if p.sk_epilogue then
+       (* [shared] is the fragment-site knob: only the GPU MMA sketches store through the contracted
+          fragment; the block-tiling pipeline stores through [Privatize], where [Fuse_epilogue]
+          rejects [shared] outright and the twin would fail for the wrong reason. *)
+       sched @ [ Sched.Fuse_epilogue { target = d; shared = epilogue_shared p } ]
+     else sched)
 
 (* {2 The coalesced layouts (gh-ocannl-1165, gh-ocannl-1279)}
 
@@ -3407,8 +3428,8 @@ let coalesce_reduction_pair ?(static_indices = []) (opt : LL.optimized) ~outer ~
   | Sched.Op_legal -> (
       let hermetic = LL.hermetic_copy opt in
       match Sched.apply_classified ~static_indices [ op ] hermetic with
-      | coalesced -> Some (merged, coalesced)
-      | exception Outcome.Cause_at _ -> None)
+      | Ok coalesced -> Some (merged, coalesced)
+      | Error _ -> None)
 
 let coalesced ~(layout : coalesce_layout) (opt : LL.optimized) :
     (Sched.schedule * LL.optimized) option =
@@ -3464,8 +3485,8 @@ let coalesced ~(layout : coalesce_layout) (opt : LL.optimized) :
               let prefix = zero_ops @ [ fst (Sched.coalesce ~outer:h ~inner:site.m_j) ] in
               let hermetic = LL.hermetic_copy opt in
               match Sched.apply_classified prefix hermetic with
-              | exception Outcome.Cause_at _ -> None
-              | prepared -> Some (prefix, prepared))))
+              | Error _ -> None
+              | Ok prepared -> Some (prefix, prepared))))
 
 let coalesce_prefix ~layout (opt : LL.optimized) : Sched.schedule option =
   Option.map (coalesced ~layout opt) ~f:fst
@@ -3477,22 +3498,25 @@ let coalesce_layout_name = function
 (* gh-ocannl-1390: the builder's fault-injection seam, the sketch-level twin of
    [Schedule.with_transform_fault]: a test makes the builder raise what a builder bug raises, since
    a genuine one has no stable trigger. Per domain; the default is a no-op. *)
-let builder_fault : (sketch_params -> unit) Stdlib.Domain.DLS.key =
-  Stdlib.Domain.DLS.new_key (fun () _ -> ())
+let builder_fault : (sketch_params -> (unit, Sched.refusal) Result.t) Stdlib.Domain.DLS.key =
+  Stdlib.Domain.DLS.new_key (fun () _ -> Ok ())
 
 let with_sketch_builder_fault fault body =
   let previous = Stdlib.Domain.DLS.get builder_fault in
   Stdlib.Domain.DLS.set builder_fault fault;
   Exn.protect ~f:body ~finally:(fun () -> Stdlib.Domain.DLS.set builder_fault previous)
 
-let sketch_schedule ~accum_prec ~p (opt : LL.optimized) : Sched.schedule =
-  Stdlib.Domain.DLS.get builder_fault p;
+let sketch_schedule ~accum_prec ~p (opt : LL.optimized) : (Sched.schedule, Sched.refusal) Result.t =
+  let open Result_syntax in
+  let* () = Stdlib.Domain.DLS.get builder_fault p in
   match p.sk_coalesce with
   | None -> family_schedule ~accum_prec ~p opt
   | Some layout -> (
       match coalesced ~layout opt with
       | None -> refuse ("Autotune sketch: no matmul site whose " ^ coalesce_layout_name layout)
-      | Some (prefix, prepared) -> prefix @ family_schedule ~accum_prec ~p prepared)
+      | Some (prefix, prepared) ->
+          let+ sched = family_schedule ~accum_prec ~p prepared in
+          prefix @ sched)
 
 (** {2 The matmul family tree's decisions}
 

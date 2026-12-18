@@ -960,24 +960,25 @@ val sketch_schedule :
   accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) ->
   p:sketch_params ->
   Ir.Low_level.optimized ->
-  Ir.Schedule.schedule
+  (Ir.Schedule.schedule, Ir.Schedule.refusal) Result.t
 (** Re-detect the site and instantiate the composed pipeline a seed parameterizes. A builder
     precondition that does not hold -- no site of the family's kind is recognized, or the parameters
-    do not fit -- is refused typed, as [Ir.Schedule_outcome.Cause_at (Transform, cause)]
-    ([Illegal_schedule] at check ["Autotune.sketch"], or [Unsupported] for a companion-coverage or
-    output-rank limitation); any other exception escaping the builder is a builder bug and
-    propagates untyped, fatal under [strict_failure_classification] (gh-ocannl-1390). [accum_prec]
-    is the rendering backend's accumulator resolution
+    do not fit -- returns [Error cause] ([Illegal_schedule] at check ["Autotune.sketch"], or
+    [Unsupported] for a companion-coverage or output-rank limitation); any other exception escaping
+    the builder is a builder bug and propagates untyped, fatal under [strict_failure_classification]
+    (gh-ocannl-1390, gh-ocannl-1463). [accum_prec] is the rendering backend's accumulator resolution
     ([(Context.codegen_capabilities ctx).accum_prec]): the scalar pipelines' [Privatize] mints its
     tile at it ({!Ir.Schedule.privatize}, gh-ocannl-1116). Exposed for tests (the pad-composition
     seeding of gh-ocannl-485 is executed directly). *)
 
-val with_sketch_builder_fault : (sketch_params -> unit) -> (unit -> 'a) -> 'a
-(** Test seam (gh-ocannl-1390), the sketch-level twin of {!Ir.Schedule.with_transform_fault}:
-    [with_sketch_builder_fault fault body] runs [body] with [fault] called on the parameters at the
-    start of each {!sketch_schedule}, inside the builder, so a test can make the builder raise what
-    a builder bug raises. The calling domain's previous fault is restored on return or exception;
-    the default is a no-op. *)
+val with_sketch_builder_fault :
+  (sketch_params -> (unit, Ir.Schedule.refusal) Result.t) -> (unit -> 'a) -> 'a
+(** Test seam (gh-ocannl-1390, gh-ocannl-1463), the sketch-level twin of
+    {!Ir.Schedule.with_transform_fault}: [with_sketch_builder_fault fault body] runs [body] with
+    [fault] called on the parameters at the start of each {!sketch_schedule}, inside the builder.
+    Returning [Error cause] injects a deliberate typed builder refusal; raising injects an untyped
+    builder bug. The calling domain's previous fault is restored on return or exception; the default
+    returns [Ok ()]. *)
 
 (**/**)
 

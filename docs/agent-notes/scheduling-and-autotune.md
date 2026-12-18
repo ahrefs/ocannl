@@ -2261,17 +2261,21 @@ files.
   without `timing_ctx`, and a search killed mid-way). Measured with `gh1557_cells.sh` (fixture
   weights, 200 s per arm, mac-studio window): arm A's crown-to-replay-p10 gap went from 9% to
   0.4% (99.61 vs 99.99 ms, inside its 1.2 ms p10-p50 spread), arm B's is 1.1%.
-- **A schedule op refuses typed; any other raise inside `apply` is a transform bug** (gh-ocannl-1323).
-  `Schedule.apply_classified` used to turn every `Invalid_argument` escaping application into an
-  `Illegal_schedule` decline, so an array bound or a `List.zip_exn` in a transform read as one more
-  declined candidate. Now an op precondition raises `Schedule.refuse` (the typed cause) at its own
-  site, the classified path passes only those through, and the public `Schedule.apply` re-renders
-  them as `Invalid_argument`. Internal probes (`op_legality`, `schedule_legality`,
-  `fuse_epilogue_witness`, the hermetic swap/coalesce probes) catch the typed cause, not
-  `Invalid_argument`. A new precondition written as a bare `invalid_arg` ends a strict search, on
-  GPU-only paths only on a GPU sweep: `schedule_refusal_scan` requires every untyped raise bound
-  before `apply_classified` to carry its own `(* invariant: ... *)` comment.
-  `Schedule.with_transform_fault` injects one for tests (`schedule_refusal_classification`).
+- **A schedule op refuses via `Result.t`; any raise inside `apply` is a transform bug**
+  (gh-ocannl-1323, gh-ocannl-1463 Slice 3). `Schedule.apply_classified` returns
+  `(Low_level.optimized, Schedule.refusal) Result.t` (`type refusal = Schedule_outcome.cause`): an
+  op precondition returns `Schedule.refuse` (`Error (Illegal_schedule ...)`) at its own site,
+  threaded via locally scoped `Result_syntax` `let*`, and the public `Schedule.apply` renders an
+  `Error` as `Invalid_argument` via `Schedule_outcome.raise_cause`. Internal probes (`op_legality`,
+  `schedule_legality`, `fuse_epilogue_witness`, `channel_vectors`, `split_reduce_hoist`) match
+  `Result.t` directly rather than catching exceptions, while exception-transporting compilation,
+  fission, and replay callbacks bridge explicitly through `Schedule.or_raise_transform`. Any
+  exception escaping a transform or finalization is a transform bug and stays untyped (fatal under
+  `strict_failure_classification`). Because OCaml has no checked exceptions, `schedule_refusal_scan`
+  remains active and requires every untyped raise bound before `apply_classified` to carry its own
+  `(* invariant: ... *)` comment. `Schedule.with_transform_fault` returns `(unit, refusal) Result.t`
+  so tests can inject either a typed refusal (`Error`) or an untyped bug (`invalid_arg`)
+  (`schedule_refusal_classification`, `schedule_result_refusal_order`).
 - **Materializing `Unroll` drops a dead loop before inspecting its body** (gh-ocannl-2031).
   Compare `to_ < from_` before computing the trip count: subtraction can wrap, and even a
   zero-copy accumulation must not mint an accumulator load/store. The pure-IR cases in
@@ -2281,21 +2285,20 @@ files.
   `Schedule.max_unroll_copies` (4096, a constant rather than a config key, since the menu unrolls
   extents of at most eight) the op refuses typed before building a copy. The same test pins the
   cap, cap + 1 and `max_int`, and that the refusal allocates less than materializing the cap.
-- **The same holds one level up, for the sketch builder and the advisory fallbacks** (gh-ocannl-1390).
-  `sketch_schedule` no longer converts every `Invalid_argument` escaping the builder into
-  `Illegal_schedule "Autotune.sketch"`: a builder precondition (no site of the family's kind, Grid
-  companions that do not align, no coalescible pair) raises `Sketch_families.refuse` — that same
-  cause and census key — at its own site, and `schedule_refusal_scan` holds `sketch_families.ml`
-  to the marker rule up to `sketch_schedule`. The catches around builder and apply calls in the
-  seeding probes (`seeded_ranker`, `seeded_segment_judgment`, the sink probe, the staffed weights)
-  take `Cause_at` only, and `model_default`'s placement pick falls back to the default placements
-  through `compile_advisory ~on_unrecovered`, which hands it the CLASSIFIED cause alone; it used to
-  catch `Invalid_argument`/`User_error` out of the whole compile, which is also what a fatal
-  failure re-raises as. A probe that needs "did not apply" catches `Cause_at`, never
-  `Invalid_argument`. Any builder call `tune` makes before a candidate's failure boundary needs the
-  same catch: the `keep_fraction < 1` model pre-filter scores every sketch by building it, and an
-  uncaught refusal there ended the search (gh-ocannl-1437); it now records the refusal in the
-  decline census, as the compile would have, and drops the candidate. Seams: `Autotune.with_sketch_builder_fault`; `model_default_placements`
+- **The same holds one level up, for the sketch builder and the advisory fallbacks**
+  (gh-ocannl-1390, gh-ocannl-1463 Slice 3). `Sketch_families.sketch_schedule` returns
+  `(Schedule.schedule, Schedule.refusal) Result.t`: a builder precondition (no site of the family's
+  kind, Grid companions that do not align, no coalescible pair, output-rank/companion-coverage
+  `Unsupported`) returns `Sketch_families.refuse` or `Error (Unsupported ...)` at its own site, and
+  `schedule_refusal_scan` holds `sketch_families.ml` to the marker rule up to `sketch_schedule`.
+  Speculative probes (`apply_seeded_candidate`, `model_seeded_anchors`, `explain_leaves`,
+  `model_prefilter_params`, `heaviest_first`) match `Result.t` directly (still catching `Cause_at`
+  around downstream `validate_segments_for_model` and `tuner_fission_replay`), while
+  `model_default`'s placement pick falls back to the default placements through
+  `compile_advisory ~on_unrecovered`, which hands it the CLASSIFIED cause alone. The
+  `keep_fraction < 1` model pre-filter matches `Error cause` directly to record the decline in the
+  census (gh-ocannl-1437) and drops the candidate. Seams: `Autotune.with_sketch_builder_fault` and
+  `Autotune.on_privatize_proposal` return `(unit, refusal) Result.t`; `model_default_placements`
   locates its injected fault by a clean run's op-application count (an elementwise graph: one whose
   consumers are scalar reductions applies no default-pipeline op on cc).
 ## Placement and dispatchable baselines

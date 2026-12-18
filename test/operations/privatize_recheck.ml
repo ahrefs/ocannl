@@ -247,10 +247,12 @@ let retype axis ty = Sched.Retype { axis; ty }
 (* The check and detail of the typed refusal, or [None] when the schedule applies. *)
 let refusal ~name sched o =
   match Sched.apply_classified sched o with
-  | (_ : LL.optimized) -> None
-  | exception Outcome.Cause_at (Outcome.Transform, Outcome.Illegal_schedule { check; detail }) ->
+  | Ok (_ : LL.optimized) -> None
+  | Error (Outcome.Illegal_schedule { check; detail }) ->
       Stdio.eprintf "privatize_recheck: %s refused: %s (not part of the golden)\n%!" name detail;
       Some (check, detail)
+  | Error cause ->
+      failwith ("unexpected non-Illegal_schedule refusal: " ^ Outcome.detail_of_cause cause)
 
 (* Refused at the op [op], the detail saying [what]. *)
 let refused ~name ~op ~check ~what sched o =
@@ -322,8 +324,8 @@ let scope_legs () =
    let staged =
      let o, acc, x, r, s, t = build_rsut "prc_adm_stage" in
      match Sched.apply_classified [ pz ~target:acc ~over:r; stage_over x t; unroll s ] o with
-     | applied -> Ll_test.count_scopes applied.LL.llc = 0
-     | exception Outcome.Cause_at _ -> false
+     | Ok applied -> Ll_test.count_scopes applied.LL.llc = 0
+     | Error _ -> false
    in
    let st, x, t_st =
      let o, acc, x, r, _, t = build_rsut "prc_adm_stage_oracle" in

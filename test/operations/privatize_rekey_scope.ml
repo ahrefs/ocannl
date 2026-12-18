@@ -77,17 +77,14 @@ let mk_node ~prec ~dims name =
   tn
 
 let declines_illegal_schedule ~sub f =
-  try
-    ignore (f () : LL.optimized);
-    false
-  with
-  | Outcome.Cause_at (Outcome.Transform, Outcome.Illegal_schedule { detail; _ }) ->
-      String.is_substring detail ~substring:sub
-  | _ -> false
+  match f () with
+  | Ok (_ : LL.optimized) -> false
+  | Error (Outcome.Illegal_schedule { detail; _ }) -> String.is_substring detail ~substring:sub
+  | Error _ -> false
 
 let raises_untyped_invalid_arg ~sub f =
   try
-    ignore (f () : LL.optimized);
+    ignore (f () : (LL.optimized, Sched.refusal) Result.t);
     false
   with
   | Invalid_argument msg -> String.is_substring msg ~substring:sub

@@ -152,7 +152,8 @@ let leg ~tag ~layout cand reversed =
         (Printf.sprintf "%s: the %s layout offers a scalar blocktile seed but for its coalescing"
            tag lt) scalar ~f:(fun _ -> true));
   let run q =
-    run_with fwd cand (fun o -> Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q o) o)
+    run_with fwd cand (fun o ->
+        Sched.apply (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q o)) o)
   in
   let label q = Autotune.sketch_params_label q in
   Stdio.eprintf
@@ -193,7 +194,9 @@ let leg ~tag ~layout cand reversed =
     | q :: _ ->
         let fwd_rev = named (tag ^ "_rev") (Train.forward reversed) in
         run_with fwd_rev reversed (fun o ->
-            Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q o) o)
+            Sched.apply
+              (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q o))
+              o)
     | [] -> [||]
   in
   p

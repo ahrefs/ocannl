@@ -134,9 +134,13 @@ let scalar_blocktiles =
       && q.Autotune.sk_depth = 1)
 
 let applied q =
-  match scheduled (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q (hermetic base)) with
-  | o -> Some o
-  | exception (Invalid_argument _ | Ir.Schedule_outcome.Cause_at _) -> None
+  match
+    Result.bind
+      (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q (hermetic base))
+      ~f:(fun sched -> Sched.apply_classified sched (hermetic base))
+  with
+  | Ok o -> Some o
+  | Error _ -> None
 
 let () =
   let exact =

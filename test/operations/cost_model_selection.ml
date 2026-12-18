@@ -175,11 +175,9 @@ let () =
             p
       in
       if Poly.equal p refused then
-        raise
-          (Ir.Schedule_outcome.Cause_at
-             ( Ir.Schedule_outcome.Transform,
-               Ir.Schedule_outcome.Illegal_schedule { check = "Autotune.sketch"; detail = injected }
-             ))
+        Error
+          (Ir.Schedule_outcome.Illegal_schedule { check = "Autotune.sketch"; detail = injected })
+      else Ok ()
     in
     let result =
       Autotune.Seam.with_value Autotune.on_candidate_attempt (fun label ->
@@ -551,7 +549,10 @@ let () =
               Autotune.segment_preset ~presets:`Config ~is_gpu:target.Ll_test.is_gpu
                 ~is_cpu:target.Ll_test.is_cpu ~limits:target.Ll_test.limits pre
             in
-            let o = Ir.Schedule.apply_classified ~static_indices:[] sched pre in
+            let o =
+              Ir.Schedule.or_raise_transform
+                (Ir.Schedule.apply_classified ~static_indices:[] sched pre)
+            in
             Cost_model_fixtures.ranking_seconds ~peak_flops:1e12 ~peak_memory_bandwidth:1e6
               ~rates:
                 {

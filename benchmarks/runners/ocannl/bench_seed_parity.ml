@@ -776,7 +776,8 @@ let parity ?tol ?(perturb = false) ?(round = true) ?(replay = true) ?replay_frac
       segs := [];
       let plan, schedule =
         Autotune.sketch_replay ~static_indices
-          ~sketch:(fun p seg -> Autotune.sketch_schedule ~accum_prec ~p seg)
+          ~sketch:(fun p seg ->
+            Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p seg))
           plan
           [ (key, p) ]
       in

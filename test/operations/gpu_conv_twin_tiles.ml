@@ -183,7 +183,8 @@ let () =
                (product `Virtual)
                ~transform:(fun o ->
                  Ir.Schedule.apply
-                   (Autotune.sketch_schedule ~accum_prec:capabilities.accum_prec ~p:q o)
+                   (Ir.Schedule.or_raise_transform
+                      (Autotune.sketch_schedule ~accum_prec:capabilities.accum_prec ~p:q o))
                    o)
            in
            Stdio.eprintf "%s: %s %s (not part of the golden)\n" backend

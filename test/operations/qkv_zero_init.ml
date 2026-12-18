@@ -83,7 +83,11 @@ let folded_seed_claims ~tag ~what ~pre ~out ~seed ~want ~matches =
      to the scalar fallback at codegen still matches, but it did not run the tensorized path. *)
   let results =
     List.mapi real ~f:(fun i q ->
-        let o = apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q pre) pre in
+        let o =
+          apply
+            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q pre))
+            pre
+        in
         let name = tag ^ Int.to_string i in
         match Ll_test.link_outcome ~name ~provenance:Outcome.User_schedule ~candidate:name o with
         | Error (Outcome.Classified { phase; cause; _ }) ->
@@ -146,7 +150,11 @@ let () =
   p_exists "qkv init companion preserves tensorized sketch eligibility" seeds ~f:(fun q ->
       q.Autotune.sk_mma);
   p_all "qkv tiled and tensorized sketches construct and validate" seeds ~f:(fun seed ->
-      match apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:seed pre) pre with
+      match
+        apply
+          (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:seed pre))
+          pre
+      with
       | o -> (
           match LL.validate_parallel o.LL.optimize_ctx.placements o.LL.llc with
           | () -> true
@@ -157,7 +165,11 @@ let () =
           Stdio.eprintf "qkv sketch construction FAILED: %s\n" (Exn.to_string exn);
           false);
   p_exists "a tiled qkv sketch forwards zero into the private accumulator" seeds ~f:(fun seed ->
-      let o = apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:seed pre) pre in
+      let o =
+        apply
+          (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:seed pre))
+          pre
+      in
       Ll_test.count_get o out.Tensor.value = 0 && Ll_test.count_set o out.Tensor.value = 1)
 
 let () =
@@ -190,7 +202,11 @@ let () =
       Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false
         ~limits:Ir.Backend_intf.no_hardware_limits pre
       |> List.find_map ~f:(fun p ->
-          let o = apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p pre) pre in
+          let o =
+            apply
+              (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p pre))
+              pre
+          in
           Option.some_if (Ll_test.count_get o out.Tensor.value = 0) o)
       |> Option.value_exn
     in
@@ -325,7 +341,12 @@ let () =
       let seeds = gpu_seeds ~limits:mma_limits pre in
       List.exists seeds ~f:(fun q -> q.Autotune.sk_mma)
       && List.for_all seeds ~f:(fun seed ->
-          match apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:seed pre) pre with
+          match
+            apply
+              (Ir.Schedule.or_raise_transform
+                 (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:seed pre))
+              pre
+          with
           | o -> (
               match LL.validate_parallel o.LL.optimize_ctx.placements o.LL.llc with
               | () -> true
@@ -451,7 +472,9 @@ let () =
   let outcome q =
     (* Replayed as a per-segment sketch candidate compiles: the derived plan, every segment
        sketched. *)
-    let schedule _ seg = Some (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q seg) in
+    let schedule _ seg =
+      Some (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q seg))
+    in
     match Ll_test.tuner_replay ~target ~plan ~schedule (LL.hermetic_copy opt) with
     | _ -> `Applied
     | exception Ir.Schedule_outcome.Cause_at _ -> `Declined

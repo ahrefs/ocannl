@@ -91,7 +91,9 @@ type verdict = Valid | Fuse_refused of string | Other_refused of string
 let judge opt sp =
   match
     let s = scratch opt in
-    let post = Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:sp s) s in
+    let post =
+      Sched.apply (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp s)) s
+    in
     LL.validate_parallel ~reassociable:Ir.Online_softmax.reassociable_local ~fork_join:true
       post.LL.optimize_ctx.placements post.LL.llc
   with
