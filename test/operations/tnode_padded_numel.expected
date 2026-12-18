@@ -48,6 +48,39 @@ negative dim with zero peer [-1; 0] (large_models=true): refused with User_error
 negative left padding (large_models=false): refused with User_error: true
 negative right padding (large_models=true): refused with User_error: true
 
+=== size_in_bytes_peek and header overflow ===
+precondition: (Int.max_value / 2) * 4 wraps negative (-4): true
+single [Int.max_value / 2] wrapping to -4: header reports <not-in-yet> without forcing dims: true
+single [Int.max_value / 2] wrapping to -4: dims pass large_models numel contract: true
+single [Int.max_value / 2] wrapping to -4: size_in_bytes_peek refused with User_error naming node: true
+single [Int.max_value / 2] wrapping to -4: header renders <overflow> without raising: true
+precondition: ((Int.max_value / 4) + 1) * 4 wraps to min_int: true
+single [(Int.max_value / 4) + 1] wrapping to min_int: header reports <not-in-yet> without forcing dims: true
+single [(Int.max_value / 4) + 1] wrapping to min_int: dims pass large_models numel contract: true
+single [(Int.max_value / 4) + 1] wrapping to min_int: size_in_bytes_peek refused with User_error naming node: true
+single [(Int.max_value / 4) + 1] wrapping to min_int: header renders <overflow> without raising: true
+precondition: ((Int.max_value / 2) + 1) * 4 wraps to 0: true
+single [(Int.max_value / 2) + 1] wrapping to 0: header reports <not-in-yet> without forcing dims: true
+single [(Int.max_value / 2) + 1] wrapping to 0: dims pass large_models numel contract: true
+single [(Int.max_value / 2) + 1] wrapping to 0: size_in_bytes_peek refused with User_error naming node: true
+single [(Int.max_value / 2) + 1] wrapping to 0: header renders <overflow> without raising: true
+precondition: ((Int.max_value / 2) + 2) * 4 wraps to +4: true
+single [(Int.max_value / 2) + 2] wrapping to +4: header reports <not-in-yet> without forcing dims: true
+single [(Int.max_value / 2) + 2] wrapping to +4: dims pass large_models numel contract: true
+single [(Int.max_value / 2) + 2] wrapping to +4: size_in_bytes_peek refused with User_error naming node: true
+single [(Int.max_value / 2) + 2] wrapping to +4: header renders <overflow> without raising: true
+control: exact single boundary [Int.max_value / 4]: size_in_bytes_peek and header report exact bytes: true
+control: byte [Int.max_value] fits in int bytes: size_in_bytes_peek and header report exact bytes: true
+control: void [Int.max_value] has 0 bytes: size_in_bytes_peek and header report exact bytes: true
+control: double [Int.max_value; 0] has 0 bytes: size_in_bytes_peek and header report exact bytes: true
+
 === create_with_reshape dims guard ===
 create_with_reshape refuses wrapping dims (large_models=false): true
+create_with_reshape init_buffer refuses wrapping dims (large_models=false): true
 create_with_reshape refuses wrapping dims (large_models=true): true
+create_with_reshape init_buffer refuses wrapping dims (large_models=true): true
+create_with_reshape (unpadded): size_in_bytes_peek refuses byte overflow: true
+create_with_reshape (unpadded): init_buffer reports exact mismatch without allocating: true
+create_with_reshape (padded): size_in_bytes_peek refuses byte overflow: true
+create_with_reshape (padded): init_buffer reports exact mismatch without allocating: true
+create_with_reshape (rank-0 scalar): init_buffer accepts 1-element source: true

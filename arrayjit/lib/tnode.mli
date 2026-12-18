@@ -353,12 +353,15 @@ val num_elems : t -> int
 
 val size_in_bytes_peek : t -> int
 (** [tn]'s size in bytes at its storage precision: its element count times the storage width,
-    computed on each call from the node's [dims] (padded, so its [padding] too) and [storage_prec]
-    lazies. The node caches no separate byte count. Forcing those lazies on a node still open has
-    their own effects: it can finish the shape inference its dims depend on, and settle the
-    precisions of the operands an inferred precision is computed from. {!header} prints it, so the
-    header reports a property of the node rather than whether some code path happened to force a
-    byte-size lazy (gh-ocannl-1369). The schedule-time estimates one backend alone runs
+    computed on each call with checked integer arithmetic from the node's [dims] (padded, so its
+    [padding] too) and [storage_prec] lazies. Raises [Utils.User_error], naming the node, when the
+    byte count overflows [int] (which can occur under [large_models = true], where the padded-numel
+    contract bounds only element count). The node caches no separate byte count. Forcing those
+    lazies on a node still open has their own effects: it can finish the shape inference its dims
+    depend on, and settle the precisions of the operands an inferred precision is computed from.
+    {!header} prints it (rendering ["<overflow>"] rather than raising on overflow), so the header
+    reports a property of the node rather than whether some code path happened to force a byte-size
+    lazy (gh-ocannl-1369). The schedule-time estimates one backend alone runs
     ([Schedule.thread_private_bytes], [Schedule.workgroup_memory_bytes]) read it too, over the nodes
     of a kernel every backend's codegen sizes the same way; and so do the backends' device-to-device
     transfers, of a node both contexts compiled, where there is no byte-size suspension for a second
