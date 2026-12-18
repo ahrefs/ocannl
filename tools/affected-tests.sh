@@ -233,15 +233,21 @@
 #         generated-doc libraries) are checked directly through their own alias
 #         owners. Any wholesale library reference (`open`/`include`/alias/
 #         `For_testing.(`), a dependent library with unresolved generated
-#         modules or `-open` opening `For_testing` (or unreadable compiler
-#         flags), or an unreadable/uncertain file marks all of that module's
-#         `For_testing` as library-referenced, keeping ordinary reach.
-# Deliberately NOT covered (fail-closed to ordinary or whole-module reach):
-# nested modules other than top-level `For_testing` (including `For_testing`
-# inside another submodule such as `Row.Proj_id.For_testing`), signature-
-# constrained `module For_testing : S = struct`, functors, multi-binding lines
-# (`let a = 1 and b = 2`), eager `let x = <expr>` initializers in `.ml`,
-# `--files`, added or deleted files, and mode changes.
+#         modules or any `-open` flag (in its own flags or an enclosing
+#         `(env ...)` stanza, or unreadable compiler flags), or an
+#         unreadable/uncertain file marks all of that module's `For_testing`
+#         as library-referenced, keeping ordinary reach.
+# Deliberately NOT covered (fail-closed to ordinary or whole-module reach, or
+# outside the claim where noted): nested modules other than top-level
+# `For_testing` (including `For_testing` inside another submodule such as
+# `Row.Proj_id.For_testing`), signature-constrained `module For_testing : S =
+# struct`, functors, eager `let x = <expr>` initializers in `.ml`, reached
+# non-leaf dependent libraries with any `-open` flag (refused to ordinary
+# reach), `--files`, added or deleted files, and mode changes. Multi-binding
+# detection relies on ocamlformat's line-start structure (matching top-level
+# `enclosing_def`: a structure item or `and` at depth-1 line start);
+# unformatted code and multiple bindings on a single line are outside the
+# claim (ahrefs/ocannl#2752 scope decision).
 #
 # What dune is asked (each answer is checked against the forms listed below,
 # and an answer of any other form stops the run, exit 2):
@@ -5973,19 +5979,6 @@ sub def_head {   # (HEADER-LINE, CHANGED-LINE) -> [NAME...], or undef: the whole
   return [$1] if $l =~ /^(?:module|class|exception)\s+(?:rec\s+|type\s+)?([A-Za-z_][\w']*)/;
   return undef;   # open, include, let () =, a pattern: the whole module
 }
-sub ft_span_has_multi_binding {
-  my ($head_cl, $span_cl) = @_;
-  my $tail = $span_cl =~ s/^\s*[a-z_][\w']*(?:%$ext_ident)?//r;
-  if ($head_cl =~ /^let(?![A-Za-z0-9_'])/) {
-    my $n_let = () = $span_cl =~ /(?<![A-Za-z0-9_'%.])let(?![A-Za-z0-9_'])/g;
-    my $n_in  = () = $span_cl =~ /(?<![A-Za-z0-9_'%.])in(?![A-Za-z0-9_'])/g;
-    return 1 if $n_let > $n_in + 1;
-    return 1 if $tail =~ /(?<![A-Za-z0-9_'%.])(?:and|val|external|exception|class|open|include|module|type)(?![A-Za-z0-9_'])/;
-    return 0;
-  }
-  return 1 if $tail =~ /(?<![A-Za-z0-9_'%.])(?:let|and|val|external|exception|class|open|include|module|type)(?![A-Za-z0-9_'])/;
-  return 0;
-}
 sub ft_binding_is_lazy {
   my ($rest_cl, $span_cl, $is_mli) = @_;
   return 1 if $is_mli;
@@ -6109,10 +6102,6 @@ sub for_testing_info {   # (LINES, CODE_LINES, CONTINUED, IN_STR, IS_MLI) -> { h
   my %member_at;
   for my $m (@members) {
     my $span_cl = join("\n", @{$m->{code_lines}});
-    if (!$m->{unsafe_group} && ft_span_has_multi_binding($m->{head_cl}, $span_cl)) {
-      $m->{unsafe_group} = 1;
-      $m->{names} = undef;
-    }
     # Use comment-blanked, payload-preserving text for dependency tokens so
     # ppx payloads like `[%string "%{prefix}"]` retain referenced identifiers.
     my $rtext = code_of(join("\n", @{$m->{raw_lines}}));
@@ -6440,28 +6429,19 @@ sub expand_flag_atoms {
   }
   return @out;
 }
-sub stanza_open_flags {   # STANZA-INDEX -> ($fatal_why | undef, \@open_targets)
+sub stanza_open_flags {   # STANZA-INDEX -> $fatal_why | undef
   my ($j) = @_;
-  my $ds = static_of($j) // return ("unread dune stanza for " . label($j), []);
-  return ("env -open flag above " . label($j), [])
+  my $ds = static_of($j) // return "unread dune stanza for " . label($j);
+  return "env -open flag above " . label($j)
     if grep { $_->{kind} eq "env" && under($ds->{dir}, $_->{dir}) && canon($_->{x}) =~ /"-open"/ } @dstanzas;
   my @atoms = expand_flag_atoms($ds->{dir}, {}, map { dfield($ds->{x}, $_) } qw(flags ocamlc_flags ocamlopt_flags));
-  my @opens;
-  for (my $k = 0; $k <= $#atoms; $k++) {
-    my $a = $atoms[$k];
+  for my $a (@atoms) {
     if (!defined $a || $a =~ /^:(?!standard$)/ || $a =~ /%\{/) {
-      return ("unreadable compiler flags in " . label($j), []);
+      return "unreadable compiler flags in " . label($j);
     }
-    if ($a eq "-open") {
-      my $target = $atoms[$k + 1];
-      if (!defined $target || $target !~ /^[A-Z][\w']*(?:\.[A-Z][\w']*)*$/ || $target =~ /(?:^|\.)For_testing(?:\.|\z)/) {
-        return ("compiler -open " . ($target // "<missing>") . " in " . label($j), []);
-      }
-      push @opens, $target;
-      $k++;
-    }
+    return "-open flag in " . label($j) if $a eq "-open";
   }
-  return (undef, \@opens);
+  return undef;
 }
 sub ft_lib_refs {   # MOD -> ($all_why, \%member_refs)
   my ($m) = @_;
@@ -6500,10 +6480,10 @@ sub ft_lib_refs {   # MOD -> ($all_why, \%member_refs)
     }
   }
   my $scan_other_raw = sub {
-    my ($f, $raw, $open_targets) = @_;
+    my ($f, $raw) = @_;
     return unless $raw =~ /\bFor_testing\b/;
     my %lex;
-    my $code_masked = code_of($raw, 1, \%lex);
+    code_of($raw, 1, \%lex);
     if ($lex{uncertain}) { $all_why = "uncertain lexer state in $f"; return }
     # Preserve string/quoted payloads for PPX interpolation references while
     # keeping comments blanked.
@@ -6511,12 +6491,6 @@ sub ft_lib_refs {   # MOD -> ($all_why, \%member_refs)
     return unless $code =~ /\bFor_testing\b/;
     my $sc = file_scope($code, $f);
     my ($open, $alias) = @$sc;
-    my %explicit_open = %$open;
-    my $j_has_open = @$open_targets ? 1 : 0;
-    for my $t (@$open_targets) {
-      my ($last) = $t =~ /([A-Z][\w']*)\z/;
-      $open->{$last} = 1 if defined $last;
-    }
     my %qtok = map { $_ => 1 } ($code =~ /\b([A-Za-z_][A-Za-z0-9_']*)/g), qual_keys($code, $sc);
     my %m_names = ($m => 1);
     for my $n (keys %changed_names) {
@@ -6539,35 +6513,17 @@ sub ft_lib_refs {   # MOD -> ($all_why, \%member_refs)
         if (grep { $m_names{$_} } keys %{$alias->{$a}}) { $m_names{$a} = $grew = 1 }
       }
     }
-    my $explicit_open_m = (grep { $explicit_open{$_} } keys %m_names) ? 1 : 0;
     my $opens_m = (grep { $open->{$_} } keys %m_names) ? 1 : 0;
-    # If this file defines its own top-level `module For_testing` and does not
-    # explicitly `open` M in its source, an `-open` compiler flag is shadowed by
-    # the file's own `For_testing` after that definition's closing `end`.
-    my $shadow_after;
-    if ($j_has_open && !$explicit_open_m) {
-      my @raw_lines = split /\n/, $raw, -1;
-      my @masked_lines = split /\n/, $code_masked, -1;
-      my @code_lines = split /\n/, $code, -1;
-      my $other_ft = for_testing_info(\@raw_lines, \@masked_lines, $lex{continued}, $lex{in_str}, ($f =~ /\.mli\z/ ? 1 : 0));
-      if ($other_ft) {
-        my $pos_end = 0;
-        $pos_end += length($code_lines[$_]) + 1 for 0 .. $other_ft->{end} - 1;
-        $shadow_after = $pos_end;
-      }
-    }
-    # Strip module definitions/sigs of another module's own For_testing block
-    # (preserving string length so byte offsets stay aligned with $shadow_after).
-    $code =~ s/(\bmodule\s+For_testing\s*(?:=\s*struct(?![A-Za-z0-9_'])|:\s*sig(?![A-Za-z0-9_'])))/' ' x length($1)/ge;
+    # Strip module definitions/sigs of another module's own For_testing block.
+    $code =~ s/\bmodule\s+For_testing\s*(?:=\s*struct(?![A-Za-z0-9_'])|:\s*sig(?![A-Za-z0-9_']))//g;
     while ($code =~ /(?:([A-Z][\w']*)\s*\.\s*|(\.)\s*)?(?<![A-Za-z0-9_'])For_testing(?![A-Za-z0-9_'])/g) {
-      my ($qual, $dot, $at) = ($1, $2, $-[0]);
+      my ($qual, $dot) = ($1, $2);
       if (defined $dot) {
         $all_why = "non-module dot For_testing in $f"; return;
       } elsif (defined $qual) {
         next unless $m_names{$qual};
       } else {
         next unless $opens_m;
-        next if defined $shadow_after && $at >= $shadow_after;
       }
       if ($code =~ /\G\s*\.\s*([A-Za-z_][\w']*)/gc) { $used{$1} = 1 }
       else { $all_why = "wholesale For_testing in $f"; return }
@@ -6591,7 +6547,7 @@ sub ft_lib_refs {   # MOD -> ($all_why, \%member_refs)
       @files = grep { !$own_files{$_} } @$sf;
     }
     next unless @files;
-    my ($flag_why, $open_targets) = stanza_open_flags($j);
+    my $flag_why = stanza_open_flags($j);
     if (defined $flag_why) {
       return ($flag_why, {}) if $reached{$j} && $lib_has_dependents{$j};
       next;
@@ -6600,11 +6556,11 @@ sub ft_lib_refs {   # MOD -> ($all_why, \%member_refs)
       if (-f "$tmp/old/$f" || -f "$tmp/new/$f") {
         for my $side (qw(old new)) {
           next unless -f "$tmp/$side/$f";
-          $scan_other_raw->($f, slurp("$tmp/$side/$f") // "", $open_targets);
+          $scan_other_raw->($f, slurp("$tmp/$side/$f") // "");
           return ($all_why, {}) if defined $all_why;
         }
       } elsif (-f $f) {
-        $scan_other_raw->($f, slurp($f) // "", $open_targets);
+        $scan_other_raw->($f, slurp($f) // "");
         return ($all_why, {}) if defined $all_why;
       }
     }

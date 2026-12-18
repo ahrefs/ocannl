@@ -5148,43 +5148,55 @@ DUNE
   fi
   git_q checkout -q -- ftlib/core.ml || exit 2
 
-  # 13. Multiple bindings across head or continuation lines fail closed to whole-module.
-  sed 's/let beta () = 2/let beta () = 2 and extra () = 9/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  # 13. Single-member OCaml syntax forms stay narrow; line-start `and` groups reach whole-module.
+  ft_base_sha=$(git_q rev-parse HEAD) || exit 2
+  perl -0777 -i -pe 's/  let gamma \(\) = 3\n/  let gamma () = 3\n  let poly_id (type a) (x : a) = x\n  let with_local_open x =\n    let open Inner in\n    let _ = For_testing.inner_only () in\n    x + 1\n  let with_local_and x =\n    let a = x + 1\n    and b = x + 2 in\n    a + b\n  let rec mut_a x = mut_b x\n  and mut_b x = x + 1\n/' "$repo/ftlib/core.ml" || exit 2
+  cat >>"$repo/fttests/dune" <<'DUNE'
+(test (name t_ft_poly) (modules t_ft_poly) (libraries ftlib))
+(test (name t_ft_open) (modules t_ft_open) (libraries ftlib))
+(test (name t_ft_and) (modules t_ft_and) (libraries ftlib))
+DUNE
+  printf 'let () = ignore (Core.For_testing.poly_id 1)\n' >"$repo/fttests/t_ft_poly.ml"
+  printf 'let () = ignore (Core.For_testing.with_local_open 1)\n' >"$repo/fttests/t_ft_open.ml"
+  printf 'let () = ignore (Core.For_testing.with_local_and 1)\n' >"$repo/fttests/t_ft_and.ml"
+  git_q add ftlib/core.ml fttests/dune fttests/t_ft_poly.ml fttests/t_ft_open.ml fttests/t_ft_and.ml &&
+    git_q commit -qm ft-syntax-forms || exit 2
+
+  sed 's/let poly_id (type a) (x : a) = x/let poly_id (type a) (x : a) = let y = x in y/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  expect 'a For_testing function with (type a) stays narrow' 0 \
+    @fttests/runtest-ft_leaf_gen @fttests/runtest-ft_scan @fttests/runtest-t_flag_open @fttests/runtest-t_ft_poly
+  git_q checkout -q -- ftlib/core.ml || exit 2
+
+  sed 's/    x + 1/    x + 10/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  expect 'a For_testing function with let open M in stays narrow' 0 \
+    @fttests/runtest-ft_leaf_gen @fttests/runtest-ft_scan @fttests/runtest-t_flag_open @fttests/runtest-t_ft_open
+  git_q checkout -q -- ftlib/core.ml || exit 2
+
+  sed 's/    a + b/    a + b + 1/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  expect 'a For_testing function with local let ... and ... in stays narrow' 0 \
+    @fttests/runtest-ft_leaf_gen @fttests/runtest-ft_scan @fttests/runtest-t_flag_open @fttests/runtest-t_ft_and
+  git_q checkout -q -- ftlib/core.ml || exit 2
+
+  sed 's/and mut_b x = x + 1/and mut_b x = x + 2/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
   affected --referenced-only HEAD
   if [ "$rc" = 0 ] && grep -qxF '@fttests/runtest-t_same_ident' "$out"; then
     affected HEAD
     trailer
     if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] && grep -qxF '@fttrain/train-ft_demo' "$out"; then
-      report 0 'negative control: a multi-binding line inside For_testing fails closed to whole-module reach'
+      report 0 'negative control: a line-start and group inside For_testing fails closed to whole-module reach'
     else
-      report 1 'negative control: a multi-binding line inside For_testing fails closed to whole-module reach' "full exit $rc, verdict $verdict"
+      report 1 'negative control: a line-start and group inside For_testing fails closed to whole-module reach' "full exit $rc, verdict $verdict"
     fi
   else
-    report 1 'negative control: a multi-binding line inside For_testing fails closed to whole-module reach' "ref-only exit $rc; got [$(tr '\n' ' ' <"$out")]"
+    report 1 'negative control: a line-start and group inside For_testing fails closed to whole-module reach' "ref-only exit $rc; got [$(tr '\n' ' ' <"$out")]"
   fi
-  git_q checkout -q -- ftlib/core.ml || exit 2
+  git_q reset -q --hard "$ft_base_sha" && rm -f "$repo/fttests/t_ft_poly.ml" "$repo/fttests/t_ft_open.ml" "$repo/fttests/t_ft_and.ml" || exit 2
 
-  sed 's/type status = Ok | Err/type status = Ok | Err let beta_inline () = 2/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
-  affected --referenced-only HEAD
-  if [ "$rc" = 0 ] && grep -qxF '@fttests/runtest-t_same_ident' "$out"; then
-    report 0 'negative control: a let binding trailing a type line inside For_testing fails closed to whole-module reach'
-  else
-    report 1 'negative control: a let binding trailing a type line inside For_testing fails closed to whole-module reach' "ref-only exit $rc; got [$(tr '\n' ' ' <"$out")]"
-  fi
-  git_q checkout -q -- ftlib/core.ml || exit 2
-
-  perl -0777 -i -pe 's/  let alpha \(\) = private_helper 0\n/  let alpha () =\n    private_helper 0 and beta_cont () = 2\n/' "$repo/ftlib/core.ml" || exit 2
-  affected --referenced-only HEAD
-  if [ "$rc" = 0 ] && grep -qxF '@fttests/runtest-t_same_ident' "$out"; then
-    report 0 'negative control: an and binding on a continuation line inside For_testing fails closed to whole-module reach'
-  else
-    report 1 'negative control: an and binding on a continuation line inside For_testing fails closed to whole-module reach' "ref-only exit $rc; got [$(tr '\n' ' ' <"$out")]"
-  fi
-  git_q checkout -q -- ftlib/core.ml || exit 2
-
-  # 14. Dependent library with `-open Core.For_testing`, `-open Ftlib.Wrap`, PPX string payload, or unresolved generated module fails closed.
-  ft_base_sha=$(git_q rev-parse HEAD) || exit 2
-  mkdir -p "$repo/ftdep_open" "$repo/ftdep_wrap" "$repo/ftdep_ppxstr" "$repo/ftdep_gen" || exit 2
+  # 14. Dependent library with any `-open` flag (stanza or env), PPX string payload, or unresolved generated module fails closed.
+  mkdir -p "$repo/ftdep_open" "$repo/ftdep_wrap" "$repo/ftdep_env" "$repo/ftdep_ppxstr" "$repo/ftdep_gen" || exit 2
   cat >"$repo/ftdep_open/dune" <<'DUNE'
 (library
  (name ftdep_open)
@@ -5202,10 +5214,11 @@ DUNE
   trailer
   if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
      grep -qxF '@ftdep_open/runtest-t_dep_open' "$out" &&
-     grep -qxF '@fttrain/train-ft_demo' "$out"; then
-    report 0 'negative control: a dependent library with -open Core.For_testing fails closed to ordinary reach'
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF -- '-open flag in library ftfx.ftdep_open (ftdep_open)' "$err"; then
+    report 0 'negative control: a dependent library with -open Core.For_testing refuses narrowing'
   else
-    report 1 'negative control: a dependent library with -open Core.For_testing fails closed to ordinary reach' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+    report 1 'negative control: a dependent library with -open Core.For_testing refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
   fi
   git_q reset -q --hard "$ft_base_sha" && rm -rf "$repo/ftdep_open" || exit 2
 
@@ -5218,7 +5231,7 @@ DUNE
  (flags (:standard -open Ftlib.Wrap)))
 (test (name t_dep_wrap) (modules t_dep_wrap) (libraries ftdep_wrap))
 DUNE
-  printf 'let run () = C.For_testing.alpha ()\n' >"$repo/ftdep_wrap/dep_wrap.ml"
+  printf 'let run () = For_testing.alpha ()\n' >"$repo/ftdep_wrap/dep_wrap.ml"
   printf 'let () = ignore (Dep_wrap.run ())\n' >"$repo/ftdep_wrap/t_dep_wrap.ml"
   git_q add ftdep_wrap && git_q commit -qm ft-dep-wrap || exit 2
   sed 's/private_helper 0/private_helper 13/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
@@ -5227,12 +5240,37 @@ DUNE
   if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
      grep -qxF '@ftdep_wrap/runtest-t_dep_wrap' "$out" &&
      grep -qxF '@fttrain/train-ft_demo' "$out" &&
-     grep -qF 'For_testing member(s) referenced by library code (alpha); keeping ordinary link-only reach' "$err"; then
-    report 0 'negative control: a dependent library with -open Ftlib.Wrap calling C.For_testing.alpha keeps ordinary reach'
+     grep -qF -- '-open flag in library ftfx.ftdep_wrap (ftdep_wrap)' "$err"; then
+    report 0 'negative control: any -open flag in a reached non-leaf dependent library refuses narrowing'
   else
-    report 1 'negative control: a dependent library with -open Ftlib.Wrap calling C.For_testing.alpha keeps ordinary reach' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+    report 1 'negative control: any -open flag in a reached non-leaf dependent library refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
   fi
   git_q reset -q --hard "$ft_base_sha" && rm -rf "$repo/ftdep_wrap" || exit 2
+
+  cat >"$repo/ftdep_env/dune" <<'DUNE'
+(env (_ (flags (:standard -open Ftlib))))
+(library
+ (name ftdep_env)
+ (public_name ftfx.ftdep_env)
+ (modules dep_env)
+ (libraries ftlib))
+(test (name t_dep_env) (modules t_dep_env) (libraries ftdep_env))
+DUNE
+  printf 'let run () = 0\n' >"$repo/ftdep_env/dep_env.ml"
+  printf 'let () = ignore (Dep_env.run ())\n' >"$repo/ftdep_env/t_dep_env.ml"
+  git_q add ftdep_env && git_q commit -qm ft-dep-env || exit 2
+  sed 's/private_helper 0/private_helper 16/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_env/runtest-t_dep_env' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'env -open flag above library ftfx.ftdep_env (ftdep_env)' "$err"; then
+    report 0 'negative control: an enclosing env -open flag above a reached dependent library refuses narrowing'
+  else
+    report 1 'negative control: an enclosing env -open flag above a reached dependent library refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  git_q reset -q --hard "$ft_base_sha" && rm -rf "$repo/ftdep_env" || exit 2
 
   cat >"$repo/ftdep_ppxstr/dune" <<'DUNE'
 (library
