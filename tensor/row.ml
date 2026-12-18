@@ -4193,14 +4193,11 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
     when not (Set.is_empty (vars_of_dim kernel)) ->
       ([ held ], env)
   (* gh-ocannl-2916: recognize a bare-variable neutral zero-padded identity symmetrically before the
-     occurs check, preserving basis claims on tagged zeros. Discharge immediately only when [v] is
-     already established non-zero; otherwise retain [held] so a later zero binding (including via a
-     late emptiable alias or incremental emptiable permission) still meets the strict [0_b =
-     0_default] check in every arrival order. *)
-  | Var v, Concat dims when is_zero_padded_var v dims ->
-      if is_non_zero env v then ([], env) else ([ held ], env)
-  | Concat dims, Var v when is_zero_padded_var v dims ->
-      if is_non_zero env v then ([], env) else ([ held ], env)
+     occurs check, discharging claim-free neutral zeros consistently with [s_dim_one]'s zero-erasure
+     (so [y = x; [y; 0] = [x; 0]] and [[y; 0] = [x; 0]; y = x] agree) while preserving basis claims
+     on tagged zeros. *)
+  | Var v, Concat dims when is_zero_padded_var v dims -> ([], env)
+  | Concat dims, Var v when is_zero_padded_var v dims -> ([], env)
   | Var v, dim2 | dim2, Var v ->
       if dim_var_occurs_in_dim v dim2 then
         raise

@@ -238,17 +238,20 @@ files.
     residuals recurse on the residuals only), preventing asymmetric `s_dim_one` zero-erasure from
     triggering the occurs check on `[y; 0] = [x; 0]` or manufacturing a stricter bare-variable
     identity when both variables later solve to `0_(bcast_if_1)` or `0_rgb`.
-  - For a directly stated bare-variable neutral zero-padded identity (`Var v = Concat [v; 0]`,
-    dropping claim-free `0_default` and `0_(bcast_if_1)` after `flatten_concat` while keeping
-    tagged zeros' `concat_claim`), `unify_dim` recognizes it symmetrically before the `Var` arm and
-    occurs check, discharging immediately only when `is_non_zero env v` holds and otherwise
-    retaining `held` so a later tagged-zero binding (including through a late emptiable alias or
-    incremental permission) is refused in every arrival order. Closing readers
-    (`eliminate_dim_entry`, `close_dim_terminal`, `pending_minimum_size`) treat any self-bound GLB
-    (`Var v` after `s_dim_one` normalization, or neutral zero-padded `Concat [v; 0]`) as absent
-    (`non_self_glb`) so closure cannot stall. Keep zero normalization local to `unify_dim` rather
-    than normalizing `Concat` globally in `subst_dim`, which would bypass `Concat [Var v], Dim 0`
-    (`may_be_empty`) and alter `solve_dim_ineq` GLB merges.
+  - For a bare-variable neutral zero-padded identity (`Var v = Concat [v; 0]`, dropping claim-free
+    `0_default` and `0_(bcast_if_1)` after `flatten_concat` while keeping tagged zeros'
+    `concat_claim`), `unify_dim` recognizes and discharges it symmetrically before the `Var` arm
+    and occurs check, matching `s_dim_one`'s existing zero-erasure so `y = x; [y; 0] = [x; 0]` and
+    `[y; 0] = [x; 0]; y = x` agree. Closing readers (`eliminate_dim_entry`, `close_dim_terminal`,
+    `pending_minimum_size`) treat any self-bound GLB (`Var v` after `s_dim_one` normalization, or
+    neutral zero-padded `Concat [v; 0]`) as absent (`non_self_glb`) so closure cannot stall.
+    Boundary: when every component of a zero-padded `Concat` solves to an empty or broadcast basis
+    (`0_(bcast_if_1)`, `0_rgb`, `1_(bcast_if_1)`), order-independence and answer-first replay stay
+    governed by `s_dim_one`'s existing zero-erasure (which drops every `Dim { d = 0; _ }` on
+    substitution, diverging from `sum_solved_components`) and are not claimed by gh-ocannl-2916.
+    Keep zero normalization local to `unify_dim` rather than normalizing `Concat` globally in
+    `subst_dim`, which would bypass `Concat [Var v], Dim 0` (`may_be_empty`) and alter
+    `solve_dim_ineq` GLB merges.
   - Pins: `test_concat_at_least_dim_retained` and `test_concat_zero_padded_equality` in
     `test/einsum/test_concat_dim_solver.ml` (Row-level in both arrival orders, plus a tensor-level
     `Shape.For_testing.with_closure_publication_hook` pin proving refusal precedes closure

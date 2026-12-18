@@ -44,4 +44,4 @@ bound merge [x; 0] <= v, [x] <= v solves v = x = 4 in both arrival orders: true
 tagged zero control: [y; 0(rgb)] = [x; 0(rgb)], x = 3(hsv) is refused: true
 genuine occurs-check controls: x = [x; 1] and x = [x; x] stay refused: true
 self-bound GLB (raw [v; 0], unrelated w = 7 visit, or [v; y] with y = 0) closes v to 5(default) at Stage 7: true
-bare-variable v = [v; 0_default] refuses 0_rgb and accepts 0_default in both orders (direct, late alias, incremental permission): true
+y = x before vs after [y; 0] = [x; 0] produces the same answer in both arrival orders: true

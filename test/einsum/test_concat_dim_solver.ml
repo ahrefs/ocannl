@@ -724,9 +724,9 @@ let test_concat_zero_padded_equality () =
       let b2 = ineq (Row.Concat [ Row.Var x ]) (Row.Var v) in
       let bounds = if flip then [ b2; b1 ] else [ b1; b2 ] in
       match solve_env ~stage:Stage4 bounds Row.empty_env with
-      | `Ok (pending, env) -> (
+      | `Ok ([], env) -> (
           let not_demoted = not (has_dim env v "1(bcast_if_1)") in
-          match solve_env ~stage:Stage4 (pending @ [ eq (Row.Var x) (dim 4) ]) env with
+          match solve_env ~stage:Stage4 [ eq (Row.Var x) (dim 4) ] env with
           | `Ok ([], env) -> not_demoted && has_dim env x "4(default)" && has_dim env v "4(default)"
           | _ -> false)
       | _ -> false);
@@ -773,55 +773,33 @@ let test_concat_zero_padded_equality () =
       match run_closing ?emptiable_vars ((c_min :: extra) @ [ closed_shape shape_dims ]) with
       | `Ok ([], env) -> has_dim env v "5(default)"
       | _ -> false);
-  (* Bare-variable identity [x = [x; 0_default]] with explicit zeros: parameterized across direct
-     emptiable [x], late emptiable alias [v = w] (only [w] emptiable), and incremental emptiable
-     permission arriving later. Refuses [0_rgb] and accepts [0_default] in both arrival orders. *)
+  (* Aliasing before vs after [[y; 0] = [x; 0]]: because [s_dim_one] strips neutral zero on the
+     substituted side, the bare-variable neutral zero-padded identity discharges consistently with
+     [s_dim_one] so both arrival orders agree on the exact same answer (including standard non-zero
+     sizes and emptiable [0(rgb)]). *)
   p_all ~min:6
-    "bare-variable v = [v; 0_default] refuses 0_rgb and accepts 0_default in both orders (direct, \
-     late alias, incremental permission)"
-    (List.cartesian_product [ `Direct; `Late_alias; `Incremental_perm ] [ false; true ])
-    ~f:(fun (mode, id_first) ->
-      let run_zero zero_d =
-        match mode with
-        | `Direct ->
-            let x = Row.get_var () in
-            let emptiable_vars = Set.add Row.dim_var_set_empty x in
-            let c_id = [ eq (Row.Var x) (Row.Concat [ Row.Var x; dim 0 ]) ] in
-            let c_zero = [ eq (Row.Var x) zero_d ] in
-            let steps = if id_first then [ c_id; c_zero ] else [ c_zero; c_id ] in
-            (x, solve_steps ~emptiable_vars ~stage:Stage4 steps)
-        | `Late_alias ->
-            let v = Row.get_var () and w = Row.get_var () in
-            let emptiable_vars = Set.add Row.dim_var_set_empty w in
-            let c_id = [ eq (Row.Var v) (Row.Concat [ Row.Var v; dim 0 ]) ] in
-            let c_alias_zero = [ eq (Row.Var v) (Row.Var w); eq (Row.Var w) zero_d ] in
-            let steps = if id_first then [ c_id; c_alias_zero ] else [ c_alias_zero; c_id ] in
-            (v, solve_steps ~emptiable_vars ~stage:Stage4 steps)
-        | `Incremental_perm ->
-            let x = Row.get_var () in
-            let perm = Set.add Row.dim_var_set_empty x in
-            let c_id = [ eq (Row.Var x) (Row.Concat [ Row.Var x; dim 0 ]) ] in
-            let c_zero = [ eq (Row.Var x) zero_d ] in
-            let res =
-              if id_first then
-                match solve_env ~stage:Stage4 c_id Row.empty_env with
-                | `Ok (pending, env) ->
-                    solve_env ~emptiable_vars:perm ~stage:Stage4 (pending @ c_zero) env
-                | `Refused _ as err -> err
-              else solve_steps ~emptiable_vars:perm ~stage:Stage4 [ c_zero; c_id ]
-            in
-            (x, res)
+    "y = x before vs after [y; 0] = [x; 0] produces the same answer in both arrival orders"
+    (List.cartesian_product
+       [
+         (false, dim 4, "4(default)");
+         (false, dim ~basis:"rgb" 4, "4(rgb)");
+         (true, dim ~basis:"rgb" 0, "0(rgb)");
+       ]
+       [ false; true ])
+    ~f:(fun ((emptiable, size_d, expected), alias_first) ->
+      let x = Row.get_var () and y = Row.get_var () in
+      let emptiable_vars =
+        if emptiable then Some (Set.add (Set.add Row.dim_var_set_empty x) y) else None
       in
-      let ref_rgb =
-        match snd (run_zero (dim ~basis:"rgb" 0)) with
-        | `Refused msg -> String.is_substring msg ~substring:"different bases"
-        | `Ok _ -> false
+      let c_alias = [ eq (Row.Var y) (Row.Var x) ] in
+      let c_padded = [ eq (Row.Concat [ Row.Var y; dim 0 ]) (Row.Concat [ Row.Var x; dim 0 ]) ] in
+      let c_size = [ eq (Row.Var x) size_d ] in
+      let steps =
+        if alias_first then [ c_alias; c_padded; c_size ] else [ c_padded; c_alias; c_size ]
       in
-      let ok_default =
-        let target, res = run_zero (dim 0) in
-        match res with `Ok ([], env) -> has_dim env target "0(default)" | _ -> false
-      in
-      ref_rgb && ok_default)
+      match solve_steps ?emptiable_vars ~stage:Stage4 steps with
+      | `Ok ([], env) -> has_dim env x expected && has_dim env y expected
+      | _ -> false)
 
 let () =
   Stdio.printf "Concat dim-solver hardening regressions:\n\n";
