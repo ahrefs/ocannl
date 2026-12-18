@@ -8198,17 +8198,24 @@ let max_parallel_size chains =
    stays this module's rule. *)
 let aligned_chains ?max_chain ?(expanded_zeros = []) (opt : Low_level.optimized) :
     (Low_level.t * (Indexing.symbol * int) list) list option =
-  (* A whole-node [Zero_out] is a bare materialized write, which the analysis rejects outright — but
-     a caller that pairs this query with {!Expand_zero} turns it into a per-element nest carrying
-     the caller's own geometry before the code is validated, so it is not the bare write the rule is
-     about. Drop those statements for the query; the resulting nest writes the whole node under the
-     same geometry as the accumulation nest that overwrites it, hence is aligned by construction. *)
+  (* A whole-node [Zero_out] of a materialized node is a bare materialized write, which the analysis
+     rejects outright — but a caller that pairs this query with {!Expand_zero} turns it into a
+     per-element nest carrying the caller's own geometry before the code is validated, so it is not
+     the bare write the rule is about. Drop only materialized [Zero_out] statements: a
+     non-materialized [Zero_out] does not bail {!analyze_parallel_chains}, keeps the same empty
+     chain/edge behavior as an expanded scratch zero nest, and is the prior write
+     {!crosscheck_scratch_containment} needs for an RMW accumulation into that scratch
+     (gh-ocannl-2917). *)
   let opt =
     if List.is_empty expanded_zeros then opt
     else
+      let plc = opt.optimize_ctx.placements in
       let rec drop (llc : Low_level.t) =
         match llc with
-        | Low_level.Zero_out tn when List.exists expanded_zeros ~f:(Tn.equal tn) -> Low_level.Noop
+        | Low_level.Zero_out tn
+          when Tn.Placements.is_materialized_peek plc tn
+               && List.exists expanded_zeros ~f:(Tn.equal tn) ->
+            Low_level.Noop
         | Low_level.Seq (a, b) -> Low_level.Seq (drop a, drop b)
         | _ -> llc
       in

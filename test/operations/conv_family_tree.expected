@@ -1,3 +1,4 @@
+legality crosscheck is active: true
 == 9x9 conv, CPU ==
   fusion = unfused
     conv-leg = cpu
@@ -166,6 +167,9 @@ tail, CPU: the fused Grid flavor is a leaf: true
 tail, GPU: the unfused flavor is refuted on companion coverage: true
 tail, GPU: the fused flavor keeps its leaves: true
 tail, GPU: no unfused leaf survives: true
+expanded_zeros: premise: the standalone conv output is materialized, the tailed intermediate is local: true
+expanded_zeros: a materialized Zero_out bails without expanded_zeros and aligns with it: true
+expanded_zeros: a local Zero_out stays in place under expanded_zeros and passes crosscheck: true
 == 4x4 conv over 4 images, GPU, grid cap 3 ==
   fusion = unfused
     conv-leg = gpu
