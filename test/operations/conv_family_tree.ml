@@ -43,9 +43,13 @@
    [Autotune.model_family_search] walks the conv tree (it returned [None] for every conv site
    before, when [model_default] scanned conv seeds flat): with an unbeatable incumbent it scores
    leaves, and its pick is the exhaustive first argmin over the same leaves scored the same way;
-   with the incumbent at the family's floor it fathoms instead of scoring. *)
+   with the incumbent at the family's floor it fathoms instead of scoring.
+
+   The affine legality crosscheck ([OCANNL_LEGALITY_CROSSCHECK=true]) is active throughout
+   (gh-ocannl-2917). *)
 
 let () = Unix.putenv "OCANNL_CC_BACKEND_FP_CONTRACT" "off"
+let () = Unix.putenv "OCANNL_LEGALITY_CROSSCHECK" "true"
 
 open Base
 open Ocannl
@@ -244,6 +248,7 @@ let section ?(refused = false) name ~is_gpu ~limits opt =
       Some tree
 
 let () =
+  p "legality crosscheck is active" (Lazy.force Ir.Affine.crosscheck_enabled);
   (* A 9x9 output: the row and the 4-channel reduction pad to the 8-row tile. *)
   let masked = lowering "cft_masked" (make_conv "cm" ~b:2 ~h:11 ~ic:4 ~oc:8) in
   let site = Option.value_exn (Autotune.detect_conv masked.LL.llc) in
@@ -306,6 +311,30 @@ let () =
         ~f:(fun (path, _) -> on_path (FD.Fusion `Fused) path);
       p_none "tail, GPU: no unfused leaf survives" (Sspace.enumerate tree) ~f:(fun (path, _) ->
           on_path (FD.Fusion `Unfused) path));
+  (* gh-ocannl-2917: [aligned_chains ~expanded_zeros] skips only materialized [Zero_out] statements
+     (which would otherwise bail as bare materialized writes) and preserves non-materialized scratch
+     [Zero_out]s so [crosscheck_scratch_containment] still sees the initializing write before an RMW
+     accumulation. *)
+  let tailed_site = Option.value_exn (Autotune.detect_conv tailed.LL.llc) in
+  p
+    "expanded_zeros: premise: the standalone conv output is materialized, the tailed intermediate \
+     is local"
+    (Ir.Tnode.Placements.is_materialized_peek masked.LL.optimize_ctx.LL.placements site.Autotune.c_d
+    && not
+         (Ir.Tnode.Placements.is_materialized_peek tailed.LL.optimize_ctx.LL.placements
+            tailed_site.Autotune.c_d));
+  p "expanded_zeros: a materialized Zero_out bails without expanded_zeros and aligns with it"
+    (Option.is_none (Sched.aligned_chains ~max_chain:4 masked)
+    &&
+    match Sched.aligned_chains ~max_chain:4 ~expanded_zeros:[ site.Autotune.c_d ] masked with
+    | Some [ (_, cs) ] -> List.length cs = 4
+    | _ -> false);
+  p "expanded_zeros: a local Zero_out stays in place under expanded_zeros and passes crosscheck"
+    (match
+       Sched.aligned_chains ~max_chain:4 ~expanded_zeros:[ tailed_site.Autotune.c_d ] tailed
+     with
+    | Some [ (_, []); (_, cs) ] -> List.length cs = 4
+    | _ -> false);
   (* Launch caps, at the leaf: a 4-image batch over a 4-row spatial loop puts the batch on grid.y.
      At a 4-wide cap the whole-extent geometry is admitted; at 3 it is refuted with the gate's
      sentence. *)

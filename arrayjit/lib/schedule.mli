@@ -1024,9 +1024,11 @@ val aligned_chains :
     slice in every linked nest.
 
     [expanded_zeros] names nodes whose whole-node [Zero_out] the caller's schedule will turn into a
-    per-element nest ({!Expand_zero}) carrying the caller's geometry. Such a statement is skipped
-    for the query instead of bailing it as a bare materialized write — the write it stands for is
-    not bare by the time the code is validated. *)
+    per-element nest ({!Expand_zero}) carrying the caller's geometry. Materialized [Zero_out]
+    statements for those nodes are skipped for the query instead of bailing it as a bare
+    materialized write — the write they stand for is not bare by the time the code is validated.
+    Non-materialized [Zero_out] statements are kept in place so per-thread scratch retains its
+    initializing write (gh-ocannl-2917). *)
 
 (** How the default GPU schedule's lane geometry treats a preamble reduction — a serial loop
     accumulating into the fused attention backward's [dp] scope local ahead of the lane loop,
