@@ -4978,14 +4978,16 @@ let combine_family_profit a b =
   | Pays x, Pays y | Loses x, Loses y -> if Float.(x <= y) then a else b
   | (Pays _ as p), Loses _ | Loses _, (Pays _ as p) -> p
 
+let flip_profit_margin_expected =
+  "a finite ratio of at least 1.0 (how much worse than a search's best the best tensorized \
+   candidate may be and still be worth a flip-budget slot)"
+
 let flip_profit_margin_of_string raw =
   let raw = String.strip raw in
   let bad () =
     raise
-    @@ Utils.User_error
-         ("Autotune: ocannl_tune_flip_profit_margin should be a ratio of at least 1.0 (how much \
-           worse than a search's best the best tensorized candidate may be and still be worth a \
-           flip-budget slot); found: " ^ raw)
+      (Utils.Invalid_config_value
+         { key = "tune_flip_profit_margin"; value = raw; expected = flip_profit_margin_expected })
   in
   (* An option, not a handler: a handler around the parse would also turn an interrupt into this
      refusal (gh-ocannl-2793). *)
@@ -4994,8 +4996,16 @@ let flip_profit_margin_of_string raw =
   | Some _ | None -> bad ()
 
 let flip_profit_margin () =
-  flip_profit_margin_of_string
-    (Utils.get_global_arg ~arg_name:"tune_flip_profit_margin" ~default:"1.25")
+  match Utils.registered_float ~arg_name:"tune_flip_profit_margin" with
+  | m when Float.(is_finite m && m >= 1.) -> m
+  | m ->
+      raise
+        (Utils.Invalid_config_value
+           {
+             key = "tune_flip_profit_margin";
+             value = Float.to_string m;
+             expected = flip_profit_margin_expected;
+           })
 
 let flip_abandon_ratio ?margin () =
   let margin = match margin with Some m -> m | None -> flip_profit_margin () in

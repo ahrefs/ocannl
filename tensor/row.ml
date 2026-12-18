@@ -1807,8 +1807,7 @@ let rec interleave l1 l2 =
 
 (* Read once per process: [merge_origins] runs at every merge of two constraints' origins, and a
    lookup there shows in a deep graph's profile (gh-ocannl-1891). *)
-let max_origins =
-  lazy (Int.of_string @@ Utils.get_global_arg ~default:"20" ~arg_name:"max_shape_error_origins")
+let max_origins = lazy (Utils.registered_int ~arg_name:"max_shape_error_origins")
 
 (* [o1] is the incoming constraint's origins, [o2] those an entry of the environment accumulated.
    Both are in arrival order, each one's most direct first: interleaved, so that neither crowds the

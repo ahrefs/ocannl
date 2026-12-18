@@ -10867,6 +10867,32 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-2920: every malformed integer setting (plus toc_entry_minimal_span and
+; tune_flip_profit_margin) fails with Utils.Invalid_config_value naming the key, virtualize_settings
+; is read on first use, and Sketch_families.cpu_grid_rendering_disabled propagates malformed values.
+
+(test
+ (name int_config_refusal)
+ ; ocannl-backend: cc,multidev_cc -- Context.cpu () (cc) and Context.cpu ~threads:2 () (multidev_cc) plus Cc_backend/IR/Row/Autotune probes in fresh child processes.
+ ; cc-vector-width: independent -- claims are on config refusal and lazy-first-use resolution.
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules int_config_refusal)
+ (libraries
+  base
+  ocannl
+  stdio
+  unix
+  fresh_process
+  ll_test
+  arrayjit.verdict
+  arrayjit.utils
+  arrayjit.ir
+  arrayjit.context
+  arrayjit.autotune)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 ; gh-ocannl-2147: integer narrowing must not double-round through f32 or f64.
 
 (test

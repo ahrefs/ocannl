@@ -1073,7 +1073,7 @@ files.
   resetting the fan-in downstream. This is the guard that breaks residual-stream-style running sums
   (per-cell multiplicity passes the visit cap because copy-position reads are rmw-exempt, yet each
   consumer re-sums the whole prefix); a structural expectation assuming a deep all-virtual chain
-  must disable it (`Low_level.virtualize_settings.max_inline_fanin <- -1`). Like the other caps it
+  must disable it (`(Low_level.virtualize_settings ()).max_inline_fanin <- -1`). Like the other caps it
   is a flippable policy prior, not legality (`test/operations/virtual_chain_fanin.ml`). **The cap's
   bite depends on how many distinct transitive materialized inputs a chain accumulates — which varies
   with depth AND with graph shape at constant depth — so a cap conclusion holds for the graph it was

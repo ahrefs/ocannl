@@ -30,13 +30,17 @@ let claim_sweep site f ~uninterrupted =
   p (escape_claim site) (Sweep.escapes (Lazy.force result))
 
 let refuses = function Error (Utils.User_error _) -> true | _ -> false
+let refuses_config = function Error (Utils.Invalid_config_value _) -> true | _ -> false
 
 (* --- the autotune config parses --- *)
 
 let () =
-  claim_sweep "flip margin, malformed"
-    (fun () -> Autotune.flip_profit_margin_of_string "fast")
-    ~uninterrupted:refuses;
+  Utils.with_stated_config
+    [ ("tune_flip_profit_margin", "fast") ]
+    (fun () ->
+      claim_sweep "flip margin, malformed"
+        (fun () -> Autotune.flip_abandon_ratio ())
+        ~uninterrupted:refuses_config);
   claim_sweep "rate override, malformed"
     (fun () -> Autotune.parse_rate ~key:"model_issue_rate" ~what:"rate" "fast")
     ~uninterrupted:refuses;

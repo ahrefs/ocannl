@@ -8568,8 +8568,9 @@ box.
 - Values computed EAGERLY at initialization are a different class, outside the list: they are read
   when the module is linked in, before any test code runs, so no in-process statement reaches
   them at all -- the bootstrap keys and the profile pick, the debug runtime's settings, and the
-  snapshots behind `Utils.settings` (`Utils.restore_settings`), `Low_level.virtualize_settings` and
-  `Tensor.default_value_prec`. Most of them land in a mutable handle a test sets directly instead.
+  snapshots behind `Utils.settings` (`Utils.restore_settings`) and `Tensor.default_value_prec`. Most
+  of them land in a mutable handle a test sets directly instead. (`Low_level.virtualize_settings`
+  moved to first-use lazy initialization in gh-ocannl-2920 and is listed below.)
 - What counts as a process-lifetime read is `Config_key_scan.process_lifetime_reads`' closed list
   of forms, over the libraries' sources (`arrayjit/lib`, `tensor`, `lib`): a `lazy e` or
   `Lazy.from_fun e` no `fun` encloses (a nested module's or a functor body's included), and the
@@ -8599,6 +8600,9 @@ box.
   `cc_pool_core_class`.
 - `cuda_backend.ml`: `cuda_kernel_cache_mib`.
 - `hip_backend.ml`: `hip_kernel_cache_mib`, `hip_scratch_validation`.
+- `low_level.ml`: `inline_complex_computations`, `inline_scalar_constexprs`,
+  `inline_simple_computations`, `virtualize_footprint_materialization`,
+  `virtualize_max_inline_fanin`, `virtualize_max_inline_reduction`, `virtualize_max_visits`.
 - `metal_backend.ml`: `metal_kernel_cache_mib`.
 - `persistence.ml`: `checkpoint_load_mmap`.
 - `row.ml`: `debug_check_retired_solver_vars`, `max_shape_error_origins`,

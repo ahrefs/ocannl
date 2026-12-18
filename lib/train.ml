@@ -1593,14 +1593,10 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
         Autotune.progressf "event=stage stage=flip_surface";
         match Autotune.placement_surface ?name ~evidence ctx comp bindings with
         | s -> Some s
-        (* This containment is for a lowering that declined, and for nothing else. A malformed
-           [tune_flip_profit_margin] raises {!Utils.User_error} from inside it (gh-ocannl-579): the
-           configuration asked for a refinement it also made impossible, and swallowing that would
-           silently skip the refinement and ship the A/B winner as though the setting had been
-           honored. The two process-level classes are not this containment's either, for the same
-           reasons they are not the arms'; nor is a malformed registered setting, which the surface
-           can be the first to read ([must_propagate]). *)
-        | exception exn when match exn with Utils.User_error _ -> true | _ -> must_propagate exn ->
+        (* This containment is for a lowering that declined, and for nothing else. The process-level
+           classes and any malformed registered setting (including [tune_flip_profit_margin],
+           gh-ocannl-2920) propagate via [must_propagate]. *)
+        | exception exn when must_propagate exn ->
             Stdlib.Printexc.raise_with_backtrace exn (Stdlib.Printexc.get_raw_backtrace ())
         | exception exn ->
             logf "flip refinement skipped: the decision-surface lowering failed: %s"

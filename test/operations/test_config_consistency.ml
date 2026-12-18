@@ -213,6 +213,7 @@ let () =
               "registered_canonical";
               "registered_flag";
               "registered_int";
+              "registered_int_or_unset";
               "registered_float";
               "registered_text";
               "registered_positive_float_or_unset";

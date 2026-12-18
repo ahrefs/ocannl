@@ -115,6 +115,9 @@ val bool_of_config_string : arg_name:String.t -> String.t -> bool
 type config_value_kind =
   | Flag  (** {!bool_of_config_string}: [true]/[1] and [false]/[0], any case, stripped *)
   | Integer  (** [Int.of_string] of the stripped text *)
+  | Integer_or_unset
+      (** an optional integer: empty after stripping means unset, otherwise [Int.of_string] of the
+          stripped text *)
   | Exact_integer
       (** [Int.of_string] of the text as stated, unstripped: a key whose reader refuses surrounding
           whitespace rather than reading past it ([Assignments.limit_constant_fill_size]) *)
@@ -319,6 +322,10 @@ val registered_flag : arg_name:string -> bool
 
 val registered_int : arg_name:string -> Int.t
 (** A registered [Integer] key's value; raises {!Invalid_config_value} on unparsable text. *)
+
+val registered_int_or_unset : arg_name:string -> Int.t option
+(** A registered [Integer_or_unset] key's value; [None] when empty after stripping, raises
+    {!Invalid_config_value} on unparsable text. *)
 
 val registered_float : arg_name:string -> Float.t
 (** A registered [Float_number] key's value; raises {!Invalid_config_value} on unparsable text. *)

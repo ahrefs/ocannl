@@ -25,7 +25,7 @@ let inline_view () =
   let b = TDSL.range_of_shape ~label:[ "b" ] ~input_dims:[ 4 ] ~output_dims:[ 5 ] () in
   let%op c1 = (a * b) ++ "...|i->j => ...|ij" in
   let%op d = c1 + 1 in
-  Ir.Low_level.virtualize_settings.inline_complex_computations <- false;
+  (Ir.Low_level.virtualize_settings ()).inline_complex_computations <- false;
   Train.set_materialized a.value;
   Train.set_materialized b.value;
   let ctx = Train.forward_once ctx d in

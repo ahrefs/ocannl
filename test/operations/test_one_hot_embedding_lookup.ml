@@ -19,7 +19,7 @@ open Ocannl.Operation.DSL_modules
 module LL = Ir.Low_level
 
 (* task-73617488: the gather rewrite now fires under the default max_visits = 1; no override. *)
-let () = assert (LL.virtualize_settings.max_visits = 1)
+let () = assert ((LL.virtualize_settings ()).max_visits = 1)
 
 (* Keep the generated C-family source in [build_files/<name>_fwd.c] so we can inspect it. *)
 let () = Utils.settings.output_debug_files_in_build_directory <- true

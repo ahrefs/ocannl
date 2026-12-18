@@ -174,10 +174,10 @@ let () =
     (n_fused = 1 && Set.length (square_buffers composed.optimized) > 1);
   p_close "rewritten output matches the composed output within 1e-5 relative" fused.values
     composed.values ~tol:(close_tol ~tol:1e-5);
-  let cap = LL.virtualize_settings.LL.max_inline_reduction in
-  LL.virtualize_settings.LL.max_inline_reduction <- d_k;
+  let cap = (LL.virtualize_settings ()).LL.max_inline_reduction in
+  (LL.virtualize_settings ()).LL.max_inline_reduction <- d_k;
   let recomputed = forward ~on:true ~layers:1 ~d_k ~prefix:0 () in
-  LL.virtualize_settings.LL.max_inline_reduction <- cap;
+  (LL.virtualize_settings ()).LL.max_inline_reduction <- cap;
   p "a cap admitting the head width recomputes the scores: no seq^2 buffer at all"
     (Set.is_empty (square_buffers recomputed.optimized));
   p_close "recomputed scores give the same output within 1e-5 relative" recomputed.values
@@ -851,10 +851,10 @@ let () =
   let square tn = Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = seq) >= 2 in
   p_none "no argument of the fused routine is seq^2-sized: the stored scores are routine scratch"
     (Set.to_list fused.interface) ~f:square;
-  let cap = LL.virtualize_settings.LL.max_inline_reduction in
-  LL.virtualize_settings.LL.max_inline_reduction <- d_k;
+  let cap = (LL.virtualize_settings ()).LL.max_inline_reduction in
+  (LL.virtualize_settings ()).LL.max_inline_reduction <- d_k;
   let recomputed = training ~d_k ~on:true ~bwd:true () in
-  LL.virtualize_settings.LL.max_inline_reduction <- cap;
+  (LL.virtualize_settings ()).LL.max_inline_reduction <- cap;
   p "a cap admitting the head width recomputes the scores too: no seq^2 buffer at all"
     (Set.is_empty (square_buffers recomputed.optimized));
   grads_agree ~tol:1e-5 ~what:"recomputed scores" recomputed.grads composed.grads;

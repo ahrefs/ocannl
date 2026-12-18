@@ -11,8 +11,9 @@ open Ocannl_tensor
 
 (** Virtualization settings and debug toggles, for configuring a session from code. *)
 module CDSL : sig
-  val virtualize_settings : Ir.Low_level.virtualize_settings
-  (** The process-wide virtualization settings ({!Ir.Low_level.virtualize_settings}). *)
+  val virtualize_settings : unit -> Ir.Low_level.virtualize_settings
+  (** The process-wide virtualization settings, resolved on first call
+      ({!Ir.Low_level.virtualize_settings}). *)
 
   val enable_all_debugs : ?debug_logs:bool -> unit -> unit
   (** Raises the log level to at least 2 and turns on the build-directory debug files; with
