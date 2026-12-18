@@ -9,10 +9,12 @@ Related issues: `#998`, `#514`, `#2921`; audit findings **RW-3**, **LL-6**, **LL
 
 Binding maintainer decisions:
 [2026-12-04 design comment](https://github.com/ahrefs/ocannl/issues/1000#issuecomment-7406941452)
-(no reader decides; no mutable placement values; the memory-mode hint leaves the node) and
+(no reader decides; no mutable placement values; the memory-mode hint leaves the node),
 [2026-12-18 update](https://github.com/ahrefs/ocannl/issues/1000#issuecomment-7840919354)
 (observation is an explicit input of the compile that computes a node; `alias_of` moves to
-per-compile proposals).
+per-compile proposals), and mid-wave scope decision
+[#1000 comment 7847849318](https://github.com/ahrefs/ocannl/issues/1000#issuecomment-7847849318)
+(single post-gate slice-storage resolution and single-predicate `Context.copy` source authorization).
 
 **Date**: 2026-12-18
 **Base checked**: `bacf1ed94d32670690830f650cc8d754c0dd1149` (all line numbers below refer to this
@@ -27,8 +29,9 @@ onward will cite this record from `tnode.mli` and `low_level.mli`.
    (`Operation.slice` sets it once at `@|` construction, `tensor/operation.ml:814`; `Context.from_host`,
    `Context.observability`, and `Assignments.construction_storage` read it before any compile exists,
    §6), while the per-compile **alias-vs-copy proposal** (`alias_of`) moves to `Placements.open_` /
-   `sealed` and is resolved once **before `Context.admit`** so admission, wrapper request resolution,
-   lowering, and linking all agree (§2.2, §3.2).
+   `sealed` and is resolved once inside `Context.admit` **after `frontend_gate` and before
+   `check_no_fetch_overwrite`** (and identically after `frontend_gate` in decision-only lowering) so
+   admission, wrapper request resolution, lowering, and linking all agree (§2.2, §3.2).
 2. `Parameter` promotion uses a **pre-closure `Kind_cell`** sealed exclusively at shape closure
    rather than pure creation-time `Tnode.create`, because `Tensor.param` (`tensor/tensor.ml:2017–2058`)
    parameterizes an already-created open initializer (§2.1, §6).
@@ -248,8 +251,8 @@ Key invariants of `Placements`:
 
 | Stage / consumer | Placement type | Notes |
 | --- | --- | --- |
-| `Placements.start` → `Assignments.resolve_slices` → `Context.admit` (`context.ml:1365–1381`) | `sealed` → `open_` | Runs **before** admission (`check_no_fetch_overwrite`) and lowering. Resolves each `Fetch (Slice { batch_idx; sliced })` once against shapes, precision, padding, `kind`, inherited `sealed`, and current-compile requests (`Inline` / `Require_virtual` on `sliced`): eligible slices call `propose_alias` + `propose sliced On_device`; ineligible or virtual/inline-parent slices stay copy-fallback. `check_no_fetch_overwrite` passes `alias_of_open` as `~view_aliases` into `Assignments.forward_fetched` (`assignments.ml:257–268`), so a data-backed slice whose parent gets `Inline`/`Require_virtual` is caught as a copy-fallback overwrite at admission (`require_grad_leaves.ml:259–310`), while writable aliases are exempted consistently with lowering. Resolves wrapper/guessed view requests against backing storage (§3.2). |
-| `Assignments.to_low_level`, `Assignments.lower` | `open_` → `open_` | Consumes `alias_of_open` from the pre-admission `open_` (replacing global `mark_aliases`, fixing RW-3 and `#2921`) and threads `open_` into lowering. |
+| `Context.admit` (`context.ml:1365–1381`): `frontend_gate` → `Placements.start` → `Assignments.resolve_slices` → `check_no_fetch_overwrite` (and same gate-first order in decision-only lowering `Context.lowered_for_decisions`) | `sealed` → `open_` | `frontend_gate` runs **strictly first**, before anything forces dimensions or precision (`rewind_to_last_closure.ml:251–268, 393–435`; [graph-and-autodiff.md](../agent-notes/graph-and-autodiff.md)). Then `Placements.start` and `Assignments.resolve_slices` run **once**, evaluating each `Fetch (Slice { batch_idx; sliced })` against shapes, precision, padding, `kind`, inherited `sealed` (including an inherited `Virtual` or `Local`), and this compile's `Inline` / `Require_virtual` requests: eligible slices call `propose_alias` + `propose sliced On_device`; ineligible or virtual/inline-parent slices stay copy-fallback. Next, `check_no_fetch_overwrite` passes `alias_of_open` as `~view_aliases` into `Assignments.forward_fetched` (`assignments.ml:257–268`), so a data-backed slice whose parent gets `Inline`/`Require_virtual` (or inherited `Virtual`) is caught as a copy-fallback overwrite at admission (`require_grad_leaves.ml:259–310`), while writable aliases are exempted consistently with lowering. Finally, backing-storage resolution (§3.2) runs on the same `open_`, which `Context.admit` returns into lowering. |
+| `Assignments.to_low_level`, `Assignments.lower` | `open_` → `open_` | Consumes `alias_of_open` from `Context.admit`'s `open_` (replacing global `mark_aliases`, fixing RW-3 and superseding `#2921`) and threads `open_` into lowering. |
 | `Ir.Rewrites` (`Online_softmax`, `Winograd`, `Prefix_scan`, `Fp_algebra`) | `open_` → `open_` | Minted nodes carry their `Minted _` role at `Tnode.create`. |
 | `Low_level.specialize_proc` (`decide_placements`, `virtual_llc`, `cleanup_virtual_llc`, `widen_narrow_scatters`, `reconcile_traced_store`, `compute_flip_candidates`) | `open_` → `open_` | Separate placement proposals from rewriting in `cleanup_virtual_llc`. `analyze_proc` stays placement-free. |
 | `Schedule` transforms, `apply_fuse_epilogue`, `maybe_default_schedules`, fission (`promote_crossing`, `promote_statement_crossing_locals`), `packetize_scatter`, `maybe_sink_zeros`, `maybe_elide_zeros` | `open_` → `open_` | Fission promotions are ordinary `propose ... On_device` calls before `seal`; backtracking drops `open_'` and keeps the prior `open_`, retiring `promote_local_to_device`, `raw_entry`, `unsafe_restore`, and `with_fission_state`'s rollback ref. A cut requiring promotion of an *inherited* `Local` declines. |
@@ -308,7 +311,7 @@ pass that needs ordinary device allocation or changes an existing decision must 
 | `Train.forward` (`train.ml:44`) | `set_materialized t.value` | Attach `[ t.value, Materialize; t.value, Observe ]` to returned comp (unread roots already fail `read_by_other` in `alias_eligible` at `backends.ml:192`, so zero aliasing regression; view roots redirect via backing-storage resolution below). |
 | `Train.grad_update` (`train.ml:170–181`) | `set_materialized loss.value; set_observable loss.value`; `set_materialized p.grad` when `setup_for_parallel \|\| accum_steps` | Attach `[ loss.value, Materialize; loss.value, Observe ]` (plus `(p.grad, Materialize)` for trained leaves when parallel/accum; their `Observe` rides on `backprop`) to returned comp. |
 | `Train.run_once` / `forward_once` / `update_once` (`train.ml:2259`) | `set_materialized t.value` | Merge `[ t.value, Materialize; t.value, Observe ]` with `?requests` and `comp.placement_requests` before budget planning (`train.ml:2161–2186`); view roots redirect via backing-storage resolution below. |
-| `Train.to_routine` (`train.ml:2182`) & `Train.init_params` (`train.ml:2223`) | `Set.iter (guess_materialized ...) set_materialized` | Merge `[ tn, Materialize; tn, Observe ]` for guessed written-not-read outputs into `comp.placement_requests` before budget planning, skipping any slice parent carrying `Require_virtual` or `Inline` (resolves `#2921`), and redirecting aliased views to their backing parent below. |
+| `Train.to_routine` (`train.ml:2182`) & `Train.init_params` (`train.ml:2223`) | `Set.iter (guess_materialized ...) set_materialized` | `Assignments.guess_materialized` (`assignments.ml:314–315`) stops emitting slice parents (`sliced`) unconditionally and returns only written-not-read outputs (`array`); merge `[ tn, Materialize; tn, Observe ]` for those outputs into `comp.placement_requests` before budget planning, and let post-gate `resolve_slices` + backing-storage resolution below be the sole decider of parent storage (supersedes `#2921`'s interim known-virtual skip). |
 | `Train.reduce_param_grads` (`train.ml:259`) | `set_observable acc.value` | Attach `[ acc.value, Materialize; acc.value, Observe ]` to returned comp. |
 | `Train.loss_accumulator` (`50`), `Train.host_scalar` (`446–447`) | `set_materialized`, `set_observable` | Created as `Host_data { mutable_ = true }`: intrinsically `On_device` and host-readable by `kind`; no request needed. |
 | `Mixed_prec.make_twin` (`mixed_prec.ml:29–30`) | `set_virtual` / `set_materialized` | Attach `Require_virtual` / `Materialize` to `twin.forward` comp. |
@@ -316,20 +319,25 @@ pass that needs ordinary device allocation or changes an existing decision must 
 | `Mixed_prec.gated_scaled_update` (`mixed_prec.ml:190–218`) | `set_materialized p.grad` (`195`) for all `trainable_params`; `set_observable wflag.value` (`203`) | Attach `(p.grad, Materialize)` for every `Train.trainable_params loss` and `(wflag.value, Observe)` to `gated_scaled_update`'s returned comp (`Mixed_prec.scaled_step` at `182–188` only runs already-compiled routines and attaches no requests). |
 
 **Backing-storage resolution for slice views:** An eligible `@|` slice view owns no device buffer
-and rejects direct host access (`test_slice_alias.ml:120–149, 223–230`). After `Assignments.resolve_slices`
-decides alias-vs-copy in `open_` (consulting both inherited `sealed` aliases — covering later writers
-such as `test_slice_alias.ml:138–149` — and current-compile `Fetch.Slice` proposals — covering
-slice-root forwards such as `test_slice_alias.ml:223–230`):
+and rejects direct host access (`test_slice_alias.ml:120–149, 223–230`). After `frontend_gate` and
+`Assignments.resolve_slices` decide alias-vs-copy once in `open_` (consulting inherited `sealed`
+aliases and decisions — covering later writers such as `test_slice_alias.ml:138–149` and parents
+sealed `Virtual` in an earlier raw `Context.compile` — alongside current-compile `Fetch.Slice`
+proposals and `Inline`/`Require_virtual` requests):
 
+- `Assignments.guess_materialized` emits only written-not-read outputs (`array` for `Fetch.Slice`),
+  never `sliced` unconditionally, so parent backing storage has a single source of truth.
 - If a wrapper-attached or guessed request (`Train.forward`, `Train.forward_once`, `Train.to_routine`)
   targets a node `tn` that resolves as an **aliased view** (`alias_of_open open_ tn = Some _`), walk
   `alias_of_open` to its ultimate non-view backing parent `p`: redirect `Materialize` and `Observe`
-  onto `p` (never placing a buffer on `tn` or authorizing direct host access to `tn`, which
-  `Slice_view` still refuses).
-- If `tn` is a **copy-fallback slice** (ineligible, or parent is `Inline` / `Require_virtual` /
-  inherited `Virtual`), `Materialize` stays on `tn`'s own copy buffer (while construction-time
-  `slice_of` continues to refuse unmediated host access to `tn`, and `check_no_fetch_overwrite`
-  refuses conflicting writes to `tn`, `require_grad_leaves.ml:259–310`).
+  onto `p` (`resolve_slices` already proposed `On_device` on `p`; never place a buffer on `tn` or
+  authorize direct host access to `tn`, which `Slice_view` still refuses).
+- If `tn` is a **copy-fallback slice** (for any reason: ineligible shape/precision/padding,
+  `Literal_constant`, inherited `Virtual`/`Local`, or current-compile `Inline`/`Require_virtual` on
+  its parent), `Materialize` stays on `tn`'s own copy buffer and **no** `Materialize` request is
+  emitted for the parent (while construction-time `slice_of` continues to refuse unmediated host
+  access to `tn`, and `check_no_fetch_overwrite` refuses conflicting writes to `tn`,
+  `require_grad_leaves.ml:259–310`).
 
 ### 3.3 Concrete before/after migration shapes (all "after" blocks are proposed API)
 
@@ -396,20 +404,29 @@ let ctx = Train.forward_once ~requests (Context.cpu ()) result
 - **Intrinsic and host-uploaded readability:** Nodes with `kind = Parameter | Host_data _ |
   Literal_constant`, and nodes explicitly uploaded via `Context.from_host` / `Context.set_values`,
   remain host-readable without a separate `Observe` request.
-- **Authorization transfer on `Context.copy` (`context.mli:727–759`, `context.ml:3287–3310`):**
-  - An ordinary copy (`Context.copy ~into_merge_buffer:No ~src ~dst tn` — whether allocating a fresh
-    buffer in `dst`, overwriting an existing buffer in `dst`, adopting a shared buffer, staying
-    on-device via `device_to_device`/`init_from_device`, or taking the cross-backend host round-trip)
-    **propagates** host-read authorization from `src` to `dst` without adding a lifecycle ancestor
-    (`lifecycle_depth` stays unchanged): if `tn` is host-readable in `src` (authorized by `Observe`,
-    upload, or an earlier copy, or intrinsic by `kind`), `dst`'s returned `sealed` records `tn` via
-    `Placements.authorize_observed`. Destination readability therefore never depends on whether the
-    copy took the same-backend device path or the cross-backend upload path
-    (`test/operations/context_copy.ml:33–47`), and copying an unobserved `Materialize`d node
-    on-device cannot launder it into an observed one (while a cross-backend/source-absent fallback
-    goes through `to_host` on `src`, enforcing `src`'s authorization).
-  - A merge-buffer fill (`~into_merge_buffer:Copy`) writes only the stream's transient transfer slab
-    and **never** authorizes host read-back on `dst`.
+- **Single-predicate authorization gate on `Context.copy` (`context.mli:727–759`, `context.ml:3287–3350`):**
+  - Every ordinary copy (`Context.copy ~into_merge_buffer:No ~src ~dst tn` — across all routes:
+    same-backend fresh allocation via `init_from_device`, in-place overwrite via `device_to_device`,
+    same-buffer adoption, cross-backend round-trip, and cross-backend staging through a detached
+    `Virtual` buffer via `read_device_buffer_to_host` at `context.ml:3337–3349`) is gated up front by
+    **one predicate**, `copy_source_authorized src tn`.
+  - `copy_source_authorized src tn` holds iff `tn` is intrinsic by `kind` (`Parameter | Host_data _
+    | Literal_constant`), was explicitly uploaded from the host in `src` (preserving host-seeded
+    detached `Virtual` buffers as in `test/operations/ll_test_execute_stored.ml:152–167`), or is in
+    `src`'s `sealed.observed` (via `Observe` or a prior authorized copy).
+  - If `copy_source_authorized src tn` is **false**, `Context.copy` raises `Utils.User_error`
+    (naming `tn` and the producing-compile `Observe` fix) **before touching `dst`'s buffer or
+    staging bytes to the host**. This single upfront check closes both unauthorized in-place
+    overwrite of an already-readable `dst` (`context.ml:3287–3300`) and detached-buffer laundering
+    (`backends.ml:860–899`, `context.ml:3337–3349`).
+  - If `copy_source_authorized src tn` is **true**, the transfer runs (preserving detached-buffer
+    copy semantics) and records `tn` in `dst`'s returned `sealed.observed` via
+    `Placements.authorize_observed` without adding a lifecycle ancestor (`lifecycle_depth` stays
+    unchanged). Destination readability therefore never depends on whether the copy took the
+    same-backend or cross-backend path (`test/operations/context_copy.ml:33–47`).
+  - A merge-buffer fill (`~into_merge_buffer:Copy`) remains a transient stream transfer that never
+    grants host read-back on `dst` (and `lib/parallel.ml:250` already dispatches
+    `Backend.device_to_device ~into_merge_buffer:Copy` directly).
 - **`Context.observability` precedence (`context.mli:822–870`):**
   1. **Structural and availability refusals run first, in their existing priority order:**
      `Slice_view`, `Unobservable_local` > `Unobservable_aliased` > `Unobservable_merge` >
@@ -599,9 +616,10 @@ taxonomy:
    inlining refusal during candidate search. Never mutates the parent `open_` or `sealed` value.
 2. **User API error (`Utils.User_error`):** conflicting hard requests (`Materialize` +
    `Require_virtual`), uninlinable `Require_virtual` node (`declared_uninlinable_rejection`),
-   read-back of an unobserved `Computed` node (`Not_observed`), host access to a `Local` node or an
-   `@|` slice view (`slice_of`), or late cross-routine read of an inherited `Local`. Always names
-   the node and the fix.
+   read-back of an unobserved `Computed` node (`Not_observed`), ordinary `Context.copy` from an
+   unauthorized source (`copy_source_authorized = false`), host access to a `Local` node or an `@|`
+   slice view (`slice_of`), or late cross-routine read of an inherited `Local`. Always names the
+   node and the fix.
 3. **Internal compiler invariant violation (`Invalid_argument` / `Assert_failure`):** a required
    routine member missing from `sealed` inside `C_syntax` / `Backends` (`decided_exn`), or mutating
    a `Kind_cell` after shape closure.
@@ -670,25 +688,26 @@ type, seal, and digest contracts are validated before churning ~300 test files.
      (`context_handle_refusals.ml:329`, `child_map_boundaries.ml:307`,
      `integer_host_relayout.ml:55`, `ll_test_execute_stored.ml:205`), and the `zero_valid` user
      remedy (`context.ml:1714`, `context.mli:492–500`).
-8. **Slice 8 (Y1e): move `alias_of` to `Placements.open_` / `sealed`, resolved before `Context.admit`.**
-   - *Goal:* Replace global `Tnode.set_alias_of` (`assignments.ml:599–600`) with pre-admission
-     `Assignments.resolve_slices` calling `Placements.propose_alias` on `open_`; feed
-     `alias_of_open` into `Context.admit`'s `check_no_fetch_overwrite` (`context.ml:1365–1381`,
-     `assignments.ml:257–268`) and thread that same `open_` through lowering and linking; delete
-     `alias_of` from `Tnode.t`; resolve RW-3 (lowering-time alias isolation). (Full end-to-end
-     resolution of `#2921` through `Train.to_routine` lands in Slice 9 once `to_routine` stops
-     calling `set_materialized` on `Assignments.guess_materialized` at `assignments.ml:314–315` /
-     `lib/train.ml:2182`, unless `#2921` lands independently first.)
+8. **Slice 8 (Y1e): move `alias_of` to `Placements.open_` / `sealed`, resolved after `frontend_gate` in `Context.admit`.**
+   - *Goal:* Replace global `Tnode.set_alias_of` (`assignments.ml:599–600`) with
+     `Assignments.resolve_slices` calling `Placements.propose_alias` on `open_` inside
+     `Context.admit` **after `frontend_gate` and before `check_no_fetch_overwrite`**
+     (`context.ml:1365–1381`, `assignments.ml:257–268`; identical gate-first order in
+     `Context.lowered_for_decisions`), threading that same `open_` through lowering and linking;
+     delete `alias_of` from `Tnode.t`; resolve RW-3 (lowering-time alias isolation).
 9. **Slice 9 (Y1f): unified `Tnode.request` API, `strict_observation_requests` switch, and non-test migration.**
    - *Goal:* Replace `Low_level.reading`, `partition_readings`, `lowered_for_decisions`'s three lists,
      and `decide_reading(s)` with `Tnode.request`; add `Assignments.comp.placement_requests`
      (`with_requests`), `Assignments.For_tests.with_seed_proposals` (§3.5), and backing-storage
-     view-request resolution (§3.2); propagate `diff.backprop.placement_requests` through
-     `Tensor.assemble_backprop` (`tensor.ml:1450–1455`) without re-introducing `Noop` leaves; add
-     `?requests` forwarders, `Context.copy` observation transfer (`authorize_observed`), and
-     `Not_observed` (in §3.4's precedence order) behind `strict_observation_requests` (default
-     `false`); migrate `Tensor.op`, `Tensor.param`, `Train` (including skipping
-     `Require_virtual`/`Inline` slice parents in `Train.to_routine`, resolving `#2921` end-to-end),
+     view-request resolution (§3.2); **remove unconditional slice-parent emission from
+     `Assignments.guess_materialized` (`assignments.ml:314–315`)** so post-gate `resolve_slices` +
+     backing-storage resolution is the sole decider of slice-parent storage (this supersedes
+     `#2921`'s interim skip of a known-virtual parent landed by `t2921` in `wave-20261218-ocannl`);
+     propagate `diff.backprop.placement_requests` through `Tensor.assemble_backprop`
+     (`tensor.ml:1450–1455`) without re-introducing `Noop` leaves; add `?requests` forwarders,
+     single-predicate `Context.copy` source authorization (`copy_source_authorized` +
+     `authorize_observed`, §3.4), and `Not_observed` (in §3.4's precedence order) behind
+     `strict_observation_requests` (default `false`); migrate `Tensor.op`, `Tensor.param`, `Train`,
      `Mixed_prec` (`make_twin`, `scaled_grad_update`, `gated_scaled_update`), `Calibrate`,
      `Parallel`, `bin/`, and `benchmarks/` (~57 sites in 21 files).
 10. **Slices 10a–10e: sharded test-suite migration (each PR green with the proposed `strict_observation_requests` switch enabled).**
@@ -719,6 +738,6 @@ type, seal, and digest contracts are validated before churning ~300 test files.
 | Immutable analysis | Slice 2 | Extend `test/operations/analysis_cache.ml` with opposite placement arms in both orders; assert unchanged source facts, shared raw analysis, and distinct sealed identities. |
 | Reader purity | Slices 3, 6 | Compile-control in `test/operations/shape_private_compile_control` rejecting `open_` in `C_syntax` / `Backends` / `validate_parallel_classified` / `input_and_output_nodes` and `sealed` in `Schedule` (base resolves via forcing readers). |
 | Lineage isolation | Slices 3–6 | Extend `test/operations/sibling_placements.ml` and `compile_stages.ml` with divergent requests, failed candidates, and repeated `Context.link` calls. |
-| View isolation & pre-admission slicing (RW-3; `#2921` in Slice 9) | Slices 8–9 | Extend `test/operations/scalar_slice_refusal.ml:226–239`, `test_slice_alias.ml:138–149, 223–230`, `slice_alias_scalar_access.ml`, and `require_grad_leaves.ml:259–310`, plus a purity test asserting `Tensor.to_doc ~with_low_level` mutates neither `alias_of` nor parent intent (base writes both at `assignments.ml:599–600`): pin pre-admission refusal when a data-backed slice's parent receives `Inline`/`Require_virtual`, backing-storage redirection on slice-root `Train.forward` and later-writer `Train.to_routine`, and `Train.to_routine` on a `Require_virtual` slice parent in Slice 9. |
-| Observation, `Context.copy`, precedence & mixed-prec | Slices 9–11 | Extend `test/operations/observability_query.ml:53–125, 180–204`, `recompute_on_read.ml`, `observable_grads.ml`, `buffer_aliasing.ml:170–187, 271, 350–359`, and `context_copy.ml:33–47`, plus run `@test/training/train-mixed_prec_parity` (legs D split and E2 fused; per `AGENTS.md`, `@train` does not run on PR CI): (a) fused and raw-split parameter gradients stay `Virtual` under `Observe` alone (`tensor.ml:2059–2064`); (b) `[ Observe; Materialize ]` preserves the producing run's value after a leaf mutates; (c) ordinary `Context.copy` (same-backend fresh/overwrite and cross-backend) transfers read authorization while merge-buffer fills do not; (d) structural refusals (`Unobservable_local`, `Unobservable_aliased`, `Unobservable_merge`, `Launch_bound`) precede `Not_observed`; (e) unrequested `Computed` read-back raises `Utils.User_error` naming the node and fix; (f) mixed-precision reduced-precision gradient storage rounding survives in both `scaled_grad_update` and `gated_scaled_update`. |
+| View isolation, post-gate slicing & `#2921` supersession | Slices 8–9 | Extend `test/operations/scalar_slice_refusal.ml:226–239`, `test_slice_alias.ml:138–149, 223–230`, `slice_alias_scalar_access.ml`, `require_grad_leaves.ml:259–310`, and `rewind_to_last_closure.ml:251–268, 393–435`, plus a purity test asserting `Tensor.to_doc ~with_low_level` mutates neither `alias_of` nor parent intent (base writes both at `assignments.ml:599–600`): pin (a) `frontend_gate` running before `resolve_slices` in `Context.admit` and decision-only lowering (discarded slice nodes and tainted sessions report the rewind/taint without forcing dims/precision); (b) admission refusal when a data-backed slice's parent receives `Inline`/`Require_virtual`; (c) backing-storage redirection on slice-root `Train.forward` and later-writer `Train.to_routine`; (d) a two-compile control alongside `scalar_slice_refusal.ml` where a parent sealed `Virtual` in an earlier raw `Context.compile` is sliced in a subsequent `Train.to_routine` compile and falls back to copy without requesting parent `Materialize` (Slice 9). |
+| Observation, `Context.copy`, precedence & mixed-prec | Slices 9–11 | Extend `test/operations/observability_query.ml:53–125, 180–204`, `recompute_on_read.ml`, `observable_grads.ml`, `buffer_aliasing.ml:170–187, 271, 350–359`, `context_copy.ml:33–47`, and `ll_test_execute_stored.ml:152–167`, plus run `@test/training/runtest-mixed_prec_parity` (`test/training/dune:674–684`, legs D split and E2 fused): (a) fused and raw-split parameter gradients stay `Virtual` under `Observe` alone (`tensor.ml:2059–2064`); (b) `[ Observe; Materialize ]` preserves the producing run's value after a leaf mutates; (c) ordinary `Context.copy` (same-backend fresh/overwrite and cross-backend) propagates authorization from authorized sources while merge-buffer fills grant none; (d) unauthorized overwrite control: copying a `Materialize`-only source into an already-readable `dst` raises `Utils.User_error` before touching `dst`'s buffer (leaving `dst` intact); (e) detached-buffer staging control: host-seeded `Virtual` buffers copy cleanly same-backend and cross-backend (`ll_test_execute_stored.ml:152–167`), while an unauthorized source is refused before populating or cross-backend-staging a detached buffer; (f) structural refusals (`Unobservable_local`, `Unobservable_aliased`, `Unobservable_merge`, `Launch_bound`) precede `Not_observed`; (g) unrequested `Computed` read-back raises `Utils.User_error` naming the node and fix; (h) mixed-precision reduced-precision gradient storage rounding survives in both `scaled_grad_update` and `gated_scaled_update`. |
 | Scratch proposals & fission / cache identity | Slices 4, 6, 9–10 | Extend `test/operations/fission_replay_segmentation.ml`, `schedule_cache_key_continuity.ml`, `schedule_cache_regime.ml`, `placement_store.ml`, `zero_out_local_decl.ml:16–25`, and `hip_scratch_tune_survives.ml:215–242`: rejected promotion leaves original `open_` intact; current-compile `Local`/`Never_virtual` test seeds stay revisable for fission promotion while preserving `Local` sealing and distinct cache keys; equivalent seals replay; differing storage classes miss; superseded cache regimes are ignored. |
