@@ -350,13 +350,22 @@ let () =
     cyclic_res.unresolved_includes;
   p "mutual include cycle terminates and collects both modules' exports"
     (Set.mem cyclic_res.exports "from_a" && Set.mem cyclic_res.exports "from_b");
-  let shadow_res =
-    Scan.mli_exports ~source:"shadow.mli" "module M : sig val from_first : int end\nmodule M = M\n"
+  let alias_shadow_res =
+    Scan.mli_exports ~source:"alias_shadow.mli"
+      {|
+module M : sig
+  val from_first : int
+end
+module Nested : sig
+  module M = M
+end
+|}
   in
-  p_empty "self-shadowing module alias produces zero unresolved entries"
-    ~over:(Set.to_list shadow_res.exports) shadow_res.unresolved_includes;
-  p "self-shadowing module alias keeps the prior module's exports"
-    (Set.mem shadow_res.exports "M.from_first");
+  p_empty "nested self-shadowing module alias produces zero unresolved entries"
+    ~over:(Set.to_list alias_shadow_res.exports)
+    alias_shadow_res.unresolved_includes;
+  p "nested self-shadowing module alias resolves the outer module's exports"
+    (Set.mem alias_shadow_res.exports "Nested.M.from_first");
 
   (* 13. Lexical declaration scope on module-type aliases under nested shadowing *)
   let nested_shadow_res =
@@ -450,4 +459,191 @@ end
     ~over:constrained_present_res.resolved_includes constrained_present_res.unresolved_includes;
   p "constrained include exports only the constraining signature and hides unsealed bindings"
     (Set.mem constrained_present_res.exports "pub"
-    && not (Set.mem constrained_present_res.exports "secret"))
+    && not (Set.mem constrained_present_res.exports "secret"));
+
+  (* 16. Functor applications and parameter signatures fail closed on unresolved includes *)
+  let functor_app_missing_res =
+    Scan.mli_exports ~source:"app_missing.mli"
+      {|
+module Make (D : sig end) : sig
+  val tune : unit -> unit
+end
+include module type of Make (Missing_driver)
+|}
+  in
+  p "functor application with a missing module argument fails closed naming the argument"
+    (match functor_app_missing_res.unresolved_includes with
+    | [ { includer = "app_missing.mli"; module_name = "Missing_driver" } ] -> true
+    | _ -> false);
+  let functor_app_struct_missing_res =
+    Scan.mli_exports ~source:"app_struct_missing.mli"
+      {|
+module Make (D : sig end) : sig
+  val tune : unit -> unit
+end
+include module type of Make (struct
+  include Missing_driver
+end)
+|}
+  in
+  p "functor application with an inline struct include of a missing module fails closed"
+    (match functor_app_struct_missing_res.unresolved_includes with
+    | [ { includer = "app_struct_missing.mli"; module_name = "Missing_driver" } ] -> true
+    | _ -> false);
+  let functor_param_missing_res =
+    let resolve = function
+      | "Impl_functor_params" ->
+          Some
+            (Scan.Implementation
+               {
+                 path = "impl_functor_params.ml";
+                 content =
+                   {|
+module G (X : sig
+  include module type of Missing_ml_param
+end) = struct end
+module G2 (_ : sig
+  include module type of Missing_anon_ml
+end) = struct end
+|};
+               })
+      | _ -> None
+    in
+    Scan.mli_exports ~source:"param_missing.mli" ~resolve_module:resolve
+      {|
+module F (X : sig
+  include module type of Missing_mli_param
+end) : sig end
+module F2 (_ : sig
+  include module type of Missing_anon_mli
+end) : sig end
+include module type of struct
+  include Impl_functor_params
+end
+|}
+  in
+  p "unused named and anonymous functor parameter includes fail closed in .mli and .ml"
+    (List.exists functor_param_missing_res.unresolved_includes ~f:(fun u ->
+         String.equal u.includer "param_missing.mli"
+         && String.equal u.module_name "Missing_mli_param")
+    && List.exists functor_param_missing_res.unresolved_includes ~f:(fun u ->
+        String.equal u.includer "param_missing.mli" && String.equal u.module_name "Missing_anon_mli")
+    && List.exists functor_param_missing_res.unresolved_includes ~f:(fun u ->
+        String.equal u.includer "impl_functor_params.ml"
+        && String.equal u.module_name "Missing_ml_param")
+    && List.exists functor_param_missing_res.unresolved_includes ~f:(fun u ->
+        String.equal u.includer "impl_functor_params.ml"
+        && String.equal u.module_name "Missing_anon_ml"));
+
+  (* 17. Destructive substitutions remove substituted names and descendants *)
+  let destructive_res =
+    Scan.mli_exports ~source:"destructive.mli"
+      {|
+module type S = sig
+  type t
+  module M : sig
+    type u
+    val x : int
+  end
+  module type T = sig
+    val y : int
+  end
+  val hook : int
+end
+module Other : sig
+  type u
+  val x : int
+end
+module type Other_sig = sig
+  val y : int
+end
+module Public_type : sig
+  include S with type t := int and type M.u := int
+end
+module Public_mod : sig
+  include S with module M := Other and module type T := Other_sig
+end
+module Public_eq : sig
+  include S with type t = int
+end
+|}
+  in
+  p_empty "destructive and equality with-constraints produce zero unresolved entries"
+    ~over:destructive_res.resolved_includes destructive_res.unresolved_includes;
+  p "destructive type substitution removes substituted type while keeping sibling items"
+    (Set.mem destructive_res.exports "Public_type.hook"
+    && (not (Set.mem destructive_res.exports "Public_type.t"))
+    && Set.mem destructive_res.exports "Public_type.M.x"
+    && not (Set.mem destructive_res.exports "Public_type.M.u"));
+  p "destructive module and module-type substitutions remove names and descendants"
+    (Set.mem destructive_res.exports "Public_mod.hook"
+    && (not (Set.mem destructive_res.exports "Public_mod.M"))
+    && (not (Set.mem destructive_res.exports "Public_mod.M.x"))
+    && (not (Set.mem destructive_res.exports "Public_mod.T"))
+    && not (Set.mem destructive_res.exports "Public_mod.T.y"));
+  p "ordinary with-type equality keeps the equated type exported"
+    (Set.mem destructive_res.exports "Public_eq.t"
+    && Set.mem destructive_res.exports "Public_eq.hook");
+
+  (* 18. Open brings known local modules and module types into scope without exporting them *)
+  let open_shadow_res =
+    let resolve = function
+      | "Seeded_memo" ->
+          Some
+            (Scan.Interface
+               { path = "arrayjit/lib/seeded_memo.mli"; content = "val create : unit -> unit\n" })
+      | "Impl_open" ->
+          Some
+            (Scan.Implementation
+               {
+                 path = "arrayjit/lib/impl_open.ml";
+                 content =
+                   {|
+module Wrapper = struct
+  module Seeded_memo = struct
+    let hook = 1
+  end
+  let unincluded = 2
+end
+module Public = struct
+  open! Wrapper
+  include Seeded_memo
+end
+module Ext_open = struct
+  open Unknown_ext.Seeded_memo
+  let local_only = 3
+end
+|};
+               })
+      | _ -> None
+    in
+    Scan.mli_exports ~source:"open_shadow.mli" ~resolve_module:resolve
+      {|
+include module type of struct
+  include Impl_open
+end
+module type Local_sig = sig
+  val outer_val : int
+end
+module Sig_wrapper : sig
+  module type Local_sig = sig
+    val inner_val : int
+  end
+end
+module Public_sig : sig
+  open Sig_wrapper
+  include Local_sig
+end
+|}
+  in
+  p_empty "opened local modules and module types resolve with zero unresolved entries"
+    ~over:open_shadow_res.resolved_includes open_shadow_res.unresolved_includes;
+  p "open in .ml resolves local shadowed module instead of same-named sibling"
+    (Set.mem open_shadow_res.exports "Public.hook"
+    && (not (Set.mem open_shadow_res.exports "Public.create"))
+    && (not (Set.mem open_shadow_res.exports "Public.unincluded"))
+    && Set.mem open_shadow_res.exports "Ext_open.local_only"
+    && not (Set.mem open_shadow_res.exports "Ext_open.create"));
+  p "open in .mli resolves opened module type instead of outer same-named module type"
+    (Set.mem open_shadow_res.exports "Public_sig.inner_val"
+    && not (Set.mem open_shadow_res.exports "Public_sig.outer_val"))
