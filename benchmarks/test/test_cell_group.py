@@ -471,13 +471,13 @@ class CellGroupTest(unittest.TestCase):
         # below stays here, since only POSIX has zombies.
         if not cell_group.process_is_alive(pid):
             return False
-        if Path("/proc/self/stat").exists():
-            try:
+        try:
+            if Path("/proc/self/stat").exists():
                 return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-            except OSError:
-                return False  # Exited or disappeared mid-probe on /proc (e.g. ESRCH, ENOENT).
-            except IndexError:
-                pass
+        except OSError:
+            return False  # Exited or failed mid-probe on /proc (e.g. ESRCH, ENOENT, ENOMEM).
+        except IndexError:
+            pass
         return True
 
     def wait_gone(self, pid, timeout=None):
@@ -1006,6 +1006,29 @@ class CellGroupTest(unittest.TestCase):
                     unittest.mock.patch.object(Path, "exists", return_value=True),
                     unittest.mock.patch.object(
                         Path, "read_text", autospec=True, side_effect=read_raising_only
+                    ),
+                ):
+                    self.assertFalse(self.alive(pid))
+
+        for exc in (
+            OSError(errno.ENOMEM, "Cannot allocate memory"),
+            ProcessLookupError(errno.ESRCH, "No such process"),
+        ):
+            with self.subTest(phase="self_stat_exists", exc=type(exc).__name__):
+                def self_stat_raising(path, _exc=exc):
+                    if path == self_stat:
+                        raise _exc
+                    raise AssertionError(f"unexpected exists({path})")
+
+                with (
+                    unittest.mock.patch.object(cell_group, "process_is_alive", return_value=True),
+                    unittest.mock.patch.object(
+                        Path, "exists", autospec=True, side_effect=self_stat_raising
+                    ),
+                    unittest.mock.patch.object(
+                        Path,
+                        "read_text",
+                        side_effect=AssertionError("read_text after failed exists"),
                     ),
                 ):
                     self.assertFalse(self.alive(pid))
