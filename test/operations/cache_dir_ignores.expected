@@ -25,6 +25,7 @@ Sources naming a schedule cache directory, all with the `autotune_cache` prefix 
   test/operations/autotune_split_reduce.ml
   test/operations/autotune_staffed_singles.ml
   test/operations/bench_splice_dirs.ml
+  test/operations/cache_plant_single_read.ml
   test/operations/deferred_hit_compiles.ml
   test/operations/fission_replay_segmentation.ml
   test/operations/flip_abandonment.ml

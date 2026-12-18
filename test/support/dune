@@ -446,3 +446,12 @@
  (libraries base stdio sexplib arrayjit.ir arrayjit.autotune)
  (preprocess
   (pps ppx_sexp_conv ppx_compare)))
+
+; Context-reading single-identity wrappers over [Test_utils.Cache_plant] (gh-ocannl-2927): lives
+; outside [test_utils] so [test_utils] keeps its backend-free dependency floor.
+
+(library
+ (name cache_plant_ctx)
+ (package neural_nets_lib)
+ (modules cache_plant_ctx)
+ (libraries base arrayjit.ir arrayjit.context test_utils))

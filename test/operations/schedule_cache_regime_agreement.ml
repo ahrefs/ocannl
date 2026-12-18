@@ -79,15 +79,16 @@ let timing_matches ~facts ~key_timing ~entry_objective =
 
 let timing_identity_hook : (unit -> unit) ref = ref Fn.id
 
-module Hooked_timing_driver = struct
-  include Autotune.Context_driver
+module Hooked_timing_driver : module type of Autotune.Context_driver = struct
+  include Scripted_search.Driver
 
   let timing_identity ctx =
     !timing_identity_hook ();
-    Autotune.Context_driver.timing_identity ctx
+    Scripted_search.Driver.timing_identity ctx
 end
 
 module Hooked_autotune = Autotune.Make (Hooked_timing_driver)
+module Observing = Autotune.Make (Scripted_search.Driver)
 
 let with_timing_identity_hook hook f =
   let prev = !timing_identity_hook in
@@ -100,20 +101,23 @@ let with_auto_ctx f =
 
 let initial_settings = [ ("buffer_aliasing", "false"); ("autotune_timing", "queued") ]
 
-let run_search_outcome ?(tune = Autotune.tune) ~policy ~measure comp =
+let run_search_outcome ?(tune = Observing.tune) ~policy ~measure comp =
   Test_utils.with_policy (fun _ -> policy) @@ fun () ->
   with_auto_ctx @@ fun ctx ->
-  let identity = Option.is_some (Context.timing_identity ctx) in
-  let (outcome, ios), record =
+  let ((outcome, observed), ios), record =
     Scripted_search.scripted ~settings:initial_settings ~measure (fun () ->
         SC.recording_cache_io (fun () ->
-            match tune ~beam_width:1 ~rounds:1 ~repeats:1 ~cache_dir ctx comp Ir.Indexing.Empty with
-            | child, _routine ->
-                Context.release child;
-                `Ok
-            | exception Utils.Settings_changed { operation; started_at; observed_at } ->
-                `Settings_changed (operation, started_at, observed_at)))
+            Scripted_search.with_observed_identity (fun () ->
+                match
+                  tune ~beam_width:1 ~rounds:1 ~repeats:1 ~cache_dir ctx comp Ir.Indexing.Empty
+                with
+                | child, _routine ->
+                    Context.release child;
+                    `Ok
+                | exception Utils.Settings_changed { operation; started_at; observed_at } ->
+                    `Settings_changed (operation, started_at, observed_at))))
   in
+  let identity = Option.value_exn ~here:[%here] observed in
   (outcome, ios, record.windows, identity)
 
 type placement_run = {

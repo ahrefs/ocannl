@@ -1641,6 +1641,8 @@
  (modules autotune_device_memory)
  (libraries
   test_utils
+  cache_plant_ctx
+  scripted_search
   base
   ocannl
   stdio
@@ -1674,6 +1676,7 @@
   stderr_capture
   arrayjit.verdict
   ll_test
+  scripted_search
   test_utils
   arrayjit.utils
   arrayjit.autotune
@@ -1691,6 +1694,8 @@
   stdio
   arrayjit.verdict
   test_utils
+  cache_plant_ctx
+  scripted_search
   ll_test
   fissioned_chain
   arrayjit.autotune
@@ -1735,6 +1740,7 @@
   fissioned_chain
   scripted_search
   test_utils
+  cache_plant_ctx
   arrayjit.autotune
   arrayjit.context)
  (preprocess
@@ -1813,6 +1819,7 @@
   stdio
   arrayjit.verdict
   ll_test
+  scripted_search
   test_utils
   arrayjit.autotune
   arrayjit.context)
@@ -2046,6 +2053,7 @@
   lowering_fingerprint
   scripted_search
   test_utils
+  cache_plant_ctx
   arrayjit.utils
   arrayjit.autotune
   arrayjit.context)
@@ -2173,6 +2181,8 @@
   stdio
   arrayjit.verdict
   test_utils
+  cache_plant_ctx
+  scripted_search
   ll_test
   tune_counts
   arrayjit.utils
@@ -2397,6 +2407,8 @@
   stdio
   arrayjit.verdict
   test_utils
+  cache_plant_ctx
+  scripted_search
   ll_test
   arrayjit.autotune
   arrayjit.context)
@@ -2460,6 +2472,7 @@
   arrayjit.verdict
   arrayjit.ll_builders
   ll_test
+  scripted_search
   arrayjit.autotune
   arrayjit.context)
  (preprocess
@@ -2480,6 +2493,8 @@
   stdio
   arrayjit.verdict
   test_utils
+  cache_plant_ctx
+  scripted_search
   ll_test
   arrayjit.autotune
   arrayjit.utils
@@ -3940,6 +3955,30 @@
  (package neural_nets_lib)
  (action
   (diff cache_key_agreement.expected cache_key_agreement-outranked.actual)))
+
+; gh-ocannl-2927: [Cache_plant_ctx] and [Scripted_search.search] read a context's timing identity
+; once, so a reader that flips between [Some] and [None] across calls still produces agreeing
+; eligibility, key, and planted cache I/O.
+
+(test
+ ; ocannl-backend: cc -- Context.cpu (); tests single-read identity agreement on cc.
+ ; cc-vector-width: independent -- asserts only on timing-identity read count and cache keying, not
+ ; the search menu.
+ (name cache_plant_single_read)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules cache_plant_single_read)
+ (libraries
+  base
+  ocannl
+  arrayjit.verdict
+  test_utils
+  cache_plant_ctx
+  scripted_search
+  arrayjit.context
+  arrayjit.autotune)
+ (preprocess
+  (pps ppx_ocannl)))
 
 ; The schedule cache's version constants each end a verbatim history naming the change that set
 ; their current value, so two branches bumping one constant in parallel conflict in git instead of
@@ -8862,6 +8901,8 @@
   unix
   arrayjit.verdict
   test_utils
+  cache_plant_ctx
+  scripted_search
   ll_test
   interrupt_sweep
   arrayjit.utils
@@ -10709,6 +10750,7 @@
   stdio
   arrayjit.verdict
   test_utils
+  scripted_search
   arrayjit.ll_builders
   arrayjit.autotune
   arrayjit.context)
@@ -14062,6 +14104,7 @@
   fresh_process
   arrayjit.verdict
   test_utils
+  scripted_search
   ll_test
   tune_counts
   arrayjit.context
@@ -16743,6 +16786,7 @@
   stdio
   arrayjit.verdict
   ll_test
+  scripted_search
   tune_counts
   arrayjit.autotune
   arrayjit.context)

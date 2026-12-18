@@ -200,34 +200,41 @@ let run_main () =
      made, for the waivers below. Pass 1 also tunes the forward-only step, a second padded-conv
      routine into the same directory, so the claim no refusal waives has two schedule stores to
      judge. *)
+  let module Observing = Autotune.Make (Scripted_search.Driver) in
   let tune_once ~with_forward () =
     let ctx = fresh () in
-    let identity = Option.is_some (Context.timing_identity ctx) in
-    let (grads, fwd_report), ios =
+    let (grads, identity, fwd_report, fwd_identity), ios =
       SC.recording_cache_io (fun () ->
-          let ctx, routine =
-            Autotune.tune ~beam_width:1 ~rounds:1 ~repeats:1 ~cache_dir
-              ~report:(fun r -> reports := r :: !reports)
-              ctx comp bindings
+          let (ctx, routine), observed =
+            Scripted_search.with_observed_identity (fun () ->
+                Observing.tune ~beam_width:1 ~rounds:1 ~repeats:1 ~cache_dir
+                  ~report:(fun r -> reports := r :: !reports)
+                  ctx comp bindings)
           in
+          let identity = Option.value_exn ~here:[%here] observed in
           let grads = grads_of (run_with ctx routine) in
           let fwd_report = ref None in
-          if with_forward then
-            ignore
-              (Autotune.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
-                 ~report:(fun r -> fwd_report := Some r)
-                 (fresh ()) fwd_comp bindings
-                : Context.t * Context.routine);
-          (grads, !fwd_report))
+          let fwd_identity =
+            if with_forward then
+              let (_ : Context.t * Context.routine), fwd_obs =
+                Scripted_search.with_observed_identity (fun () ->
+                    Observing.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+                      ~report:(fun r -> fwd_report := Some r)
+                      (fresh ()) fwd_comp bindings)
+              in
+              Option.value_exn ~here:[%here] fwd_obs
+            else false
+          in
+          (grads, identity, !fwd_report, fwd_identity))
     in
-    (grads, identity, ios, fwd_report)
+    (grads, identity, ios, fwd_report, fwd_identity)
   in
   let reference = untuned_grads () in
   (* An all-zero reference (a relu that killed everything) would let any routine match it. *)
   p_exists "the untuned gradients are not all zero" (Array.to_list reference) ~f:(fun g ->
       Float.(abs g > 1e-3));
-  let tuned1, identity1, ios1, fwd_report = tune_once ~with_forward:true () in
-  let tuned2, _identity2, ios2, _ = tune_once ~with_forward:false () in
+  let tuned1, identity1, ios1, fwd_report, fwd_identity = tune_once ~with_forward:true () in
+  let tuned2, identity2, ios2, _, _ = tune_once ~with_forward:false () in
   let r2, r1 =
     match !reports with [ r2; r1 ] -> (r2, r1) | _ -> failwith "expected two reports"
   in
@@ -254,18 +261,18 @@ let run_main () =
         (match io.op with SC.Store -> true | SC.Lookup -> false)
         && String.equal (Cache_plant.store_kind io) "schedule")
   in
-  let cache_claim ios label b =
-    if clean then Cache_plant.unless_unkeyed_or_refused ~identity:identity1 ios label b
+  let cache_claim ~identity ios label b =
+    if clean then Cache_plant.unless_unkeyed_or_refused ~identity ios label b
     else gated ~aggregation:`Environment ~when_:false ~on:(pass1_refused_on r1) label b
   in
-  cache_claim ios1 "pass 1 committed a schedule-cache entry"
+  cache_claim ~identity:identity1 ios1 "pass 1 committed a schedule-cache entry"
     (List.exists (schedule_stores ios1) ~f:(Fn.non Cache_plant.refused));
-  cache_claim (ios1 @ ios2) "pass 2 replayed the cached winner"
+  cache_claim ~identity:(identity1 && identity2) (ios1 @ ios2) "pass 2 replayed the cached winner"
     (match r2.Autotune.outcome with Autotune.Cache_replay -> true | _ -> false);
   (* The claim no refusal waives: pass 1's two clean, keyed searches were each bound to attempt a
      schedule store, and a cache that refuses every store fails here instead of skipping above. *)
   Cache_plant.not_every_store_refused
-    ~expected:(identity1 && clean && Option.exists fwd_report ~f:clean_search)
+    ~expected:(identity1 && fwd_identity && clean && Option.exists fwd_report ~f:clean_search)
     "not every schedule store pass 1 attempted was refused" ios1;
   (* --- Leg 4 (gh-ocannl-2530, gh-ocannl-2586): the contention hatch of ["pass 1 searched"]. --- *)
   let base = Autotune.no_search_report ~timing:Autotune.Isolated in

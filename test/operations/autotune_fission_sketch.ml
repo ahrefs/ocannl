@@ -202,26 +202,25 @@ let () =
         List.map tuples ~f:(fun (_, _, _, post) -> post))
       fctx chain_comp Ir.Indexing.Empty
   in
-  let blimits = Context.hardware_limits bctx in
-  let bcaps = Context.codegen_capabilities bctx in
+  let module Observing = Autotune.Make (Scripted_search.Driver) in
+  let bctx_snap = Cache_plant_ctx.snapshot bctx in
+  let plant_keyed = Cache_plant_ctx.keyed bctx_snap in
   (* Also pre-gh-579: no stored tensorized best, so a replay of it reports none. *)
   ignore
-    (Cache_plant.plant ~segments:!saved_segments ~cache_dir ~backend:(Context.backend_name bctx)
-       ~facts:(Context.backend_facts bctx) ~timing_identity:(Context.timing_identity bctx)
-       ~limits:blimits ~capabilities:bcaps base_canon
-      : SC.cache_io list);
+    (Cache_plant_ctx.plant ~segments:!saved_segments ~cache_dir bctx_snap base_canon
+      : Cache_plant.producer);
   let hit_report = ref None in
   let hctx = Context.auto () in
-  let hctx, hroutine =
-    Autotune.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
-      ~report:(fun r -> hit_report := Some r)
-      hctx chain_comp Ir.Indexing.Empty
+  let (hctx, hroutine), hit_observed =
+    Scripted_search.with_observed_identity (fun () ->
+        Observing.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+          ~report:(fun r -> hit_report := Some r)
+          hctx chain_comp Ir.Indexing.Empty)
   in
+  let hit_keyed = Option.value_exn ~here:[%here] hit_observed in
   let hctx = Context.run hctx hroutine in
   let got_hit = Context.get_values hctx e.Tensor.value in
-  let cache_claim =
-    Cache_plant.unless_unkeyed ~identity:(Option.is_some (Context.timing_identity bctx))
-  in
+  let cache_claim = Cache_plant.unless_unkeyed ~identity:(plant_keyed && hit_keyed) in
   (match !hit_report with
   | Some r ->
       cache_claim "hand-crafted fissioned entry hits the cache" (replayed r);
@@ -236,24 +235,25 @@ let () =
   let reports = ref [] in
   let tune_chain () =
     let ctx = Context.auto () in
-    let ctx, routine =
-      Autotune.tune ~beam_width:2 ~rounds:1 ~repeats:1 ~cache_dir:cache_dir2
-        ~report:(fun r -> reports := r :: !reports)
-        ctx chain_comp Ir.Indexing.Empty
+    let (ctx, routine), observed =
+      Scripted_search.with_observed_identity (fun () ->
+          Observing.tune ~beam_width:2 ~rounds:1 ~repeats:1 ~cache_dir:cache_dir2
+            ~report:(fun r -> reports := r :: !reports)
+            ctx chain_comp Ir.Indexing.Empty)
     in
+    let keyed = Option.value_exn ~here:[%here] observed in
     let ctx = Context.run ctx routine in
-    Context.get_values ctx e.Tensor.value
+    (Context.get_values ctx e.Tensor.value, keyed)
   in
-  let got_t1 = tune_chain () in
-  let got_t2 = tune_chain () in
+  let got_t1, t1_keyed = tune_chain () in
+  let got_t2, t2_keyed = tune_chain () in
   let r2, r1 =
     match !reports with [ r2; r1 ] -> (r2, r1) | _ -> failwith "expected two reports"
   in
   accounting "chain search" r1;
   accounting "chain second call" r2;
   p_close "tuned fissionable chain values correct" got_t1 expected_e ~tol:approx_tol;
-  let cache_available = Option.is_some (Context.timing_identity bctx) in
-  let chain_first_cacheable = cache_available && r1.Autotune.timings_contended = 0 in
+  let chain_first_cacheable = t1_keyed && t2_keyed && r1.Autotune.timings_contended = 0 in
   (* The load's own evidence, for the claims below that a refused search cannot satisfy — scoped to
      the report whose absence it explains, and within it to the candidate whose refusal explains it
      (Codex P2 on PR #608, twice). A refusal in one call says nothing about what the other could
@@ -269,7 +269,8 @@ let () =
   p "chain tune replays exactly after a contention-free search"
     (completed r1 && Bool.equal (replayed r2) chain_first_cacheable);
   let chain_cache_committed =
-    cache_available && (chain_first_cacheable || (completed r2 && r2.Autotune.timings_contended = 0))
+    (t1_keyed && r1.Autotune.timings_contended = 0)
+    || (t2_keyed && completed r2 && r2.Autotune.timings_contended = 0)
   in
   (* gh-ocannl-552: the untuned-default reference is measured by the search — the config-thresholds
      fissioned seed is the first candidate that binds a hardware dimension on GPU, and on CPU it is
@@ -296,13 +297,7 @@ let () =
      thresholds, so a config change can redefine the default pipeline without missing the cache.
      Simulated by rewriting the stored entry's fingerprint: the entry still hits — the winner replay
      is config-independent — but the config-relative default reference is dropped. *)
-  let key2 =
-    let regime =
-      SC.resolve_regime ~facts:(Context.backend_facts bctx) ~limits:blimits ~capabilities:bcaps
-        ~backend:(Context.backend_name bctx) ()
-    in
-    SC.cache_key ~timing_identity:(Context.timing_identity bctx) ~regime base_canon
-  in
+  let key2 = Cache_plant_ctx.key bctx_snap base_canon in
   (match SC.lookup ~dir:cache_dir2 ~key:key2 with
   | Some entry ->
       (* gh-ocannl-995: the old GPU fingerprint carried only config, so a changed default policy
@@ -320,19 +315,22 @@ let () =
         { entry with SC.default_fingerprint = Some stale_fingerprint };
       let r3 = ref None in
       let c3 = Context.auto () in
-      let c3, rt3 =
-        Autotune.tune ~beam_width:2 ~rounds:1 ~repeats:1 ~cache_dir:cache_dir2
-          ~report:(fun r -> r3 := Some r)
-          c3 chain_comp Ir.Indexing.Empty
+      let (c3, rt3), c3_observed =
+        Scripted_search.with_observed_identity (fun () ->
+            Observing.tune ~beam_width:2 ~rounds:1 ~repeats:1 ~cache_dir:cache_dir2
+              ~report:(fun r -> r3 := Some r)
+              c3 chain_comp Ir.Indexing.Empty)
       in
+      let c3_keyed = Option.value_exn ~here:[%here] c3_observed in
       let (_ : Context.t) = Context.run c3 rt3 in
-      p "a stored stale default fingerprint drops the reference but not the hit (gh-ocannl-552)"
+      Cache_plant.unless_unkeyed ~identity:c3_keyed
+        "a stored stale default fingerprint drops the reference but not the hit (gh-ocannl-552)"
         (match !r3 with
         | Some r -> replayed r && Option.is_none r.Autotune.default_ms
         | None -> false)
   | None ->
       (* Nothing is committed without a timing identity, so there this checks nothing. *)
-      gated ~aggregation:`Environment ~when_:cache_available ~on:"a device with no timing identity"
+      gated ~aggregation:`Environment ~when_:plant_keyed ~on:"a device with no timing identity"
         "a stored stale default fingerprint drops the reference but not the hit (gh-ocannl-552)"
         (not chain_cache_committed));
   (* gh-ocannl-543: [candidates_timed >= 2] is a cc-shaped assertion. This chain's candidate space
@@ -416,20 +414,22 @@ let () =
     let ctx = Context.auto () in
     (* [timing_ctx]: candidates compile and time against a scratch lineage; only the winner is
        compiled from [ctx] (the caller's buffers are never touched by timing runs). *)
-    let ctx, routine =
-      Autotune.tune ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir:cache_dir3
-        ~timing_ctx:(Context.auto ())
-        ~report:(fun r -> mm_reports := r :: !mm_reports)
-        ctx mm_comp Ir.Indexing.Empty
+    let (ctx, routine), observed =
+      Scripted_search.with_observed_identity (fun () ->
+          Observing.tune ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir:cache_dir3
+            ~timing_ctx:(Context.auto ())
+            ~report:(fun r -> mm_reports := r :: !mm_reports)
+            ctx mm_comp Ir.Indexing.Empty)
     in
+    let keyed = Option.value_exn ~here:[%here] observed in
     (* Run twice (the forward is idempotent): fresh buffers are already zero, so a winner's zero
        companion or zero segment that misses cells shows only over the first run's sums
        (gh-ocannl-1625). *)
     let ctx = Context.run (Context.run ctx routine) routine in
-    Context.get_values ctx mc1.Tensor.value
+    (Context.get_values ctx mc1.Tensor.value, keyed)
   in
-  let got_mm1 = tune_mm () in
-  let got_mm2 = tune_mm () in
+  let got_mm1, mm1_keyed = tune_mm () in
+  let got_mm2, mm2_keyed = tune_mm () in
   let mr2, mr1 =
     match !mm_reports with [ r2; r1 ] -> (r2, r1) | _ -> failwith "expected two mm reports"
   in
@@ -445,7 +445,7 @@ let () =
   p_close "tuned matmul matches the serial twin" got_mm1 got_serial ~tol:approx_tol;
   p "matmul tune replays exactly after a contention-free search"
     (completed mr1
-    && Bool.equal (replayed mr2) (cache_available && mr1.Autotune.timings_contended = 0));
+    && Bool.equal (replayed mr2) (mm1_keyed && mm2_keyed && mr1.Autotune.timings_contended = 0));
   p_close "matmul cache-hit values match the serial twin" got_mm2 got_serial ~tol:approx_tol;
   (* As in the split-reduce controls, Empty bindings and fatal CPU launch/sync failures make each
      observed family preflight a completed window at admission or normal return. Count all promised

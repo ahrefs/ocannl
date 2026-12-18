@@ -63,7 +63,7 @@ let () =
     lowering_weaks := []
   in
   let module Tracking_driver : module type of Autotune.Context_driver = struct
-    include Autotune.Context_driver
+    include Scripted_search.Driver
 
     let to_host ctx tn =
       let nd = Autotune.Context_driver.to_host ctx tn in
@@ -97,11 +97,10 @@ let () =
      can retain [timing_ctx], its snapshot, or its lowering across [Gc_witness.reclaimed]. *)
   let[@inline never] start_with_timing_ctx caller_ctx =
     let timing_root, timing_ctx = make_warm_ctx () in
-    let timing_id = Option.is_some (Context.timing_identity timing_ctx) in
     let rep = ref None in
     reset_tracking ();
     recording := true;
-    let deferred, ios =
+    let (deferred, observed), ios =
       Exn.protect
         ~finally:(fun () ->
           recording := false;
@@ -109,11 +108,14 @@ let () =
           Context.release timing_root)
         ~f:(fun () ->
           SC.recording_cache_io (fun () ->
-              with_deterministic_search (fun () ->
-                  Wrapped.tune_deferred ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir ~timing_ctx
-                    ~report:(fun r -> rep := Some r)
-                    caller_ctx comp Ir.Indexing.Empty)))
+              Scripted_search.with_observed_identity (fun () ->
+                  with_deterministic_search (fun () ->
+                      Wrapped.tune_deferred ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+                        ~timing_ctx
+                        ~report:(fun r -> rep := Some r)
+                        caller_ctx comp Ir.Indexing.Empty))))
     in
+    let timing_id = Option.value_exn ~here:[%here] observed in
     (deferred, !rep, timing_id, ios)
   in
   let root1, caller1 = make_warm_ctx () in
@@ -139,20 +141,21 @@ let () =
 
   (* --- Leg 2: tune_deferred on warm cache hit (no timing_ctx) --- *)
   let[@inline never] start_cache_hit caller_ctx =
-    let caller_id = Option.is_some (Context.timing_identity caller_ctx) in
     let rep = ref None in
     reset_tracking ();
     recording := true;
-    let deferred, ios =
+    let (deferred, observed), ios =
       Exn.protect
         ~finally:(fun () -> recording := false)
         ~f:(fun () ->
           SC.recording_cache_io (fun () ->
-              with_deterministic_search (fun () ->
-                  Wrapped.tune_deferred ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
-                    ~report:(fun r -> rep := Some r)
-                    caller_ctx comp Ir.Indexing.Empty)))
+              Scripted_search.with_observed_identity (fun () ->
+                  with_deterministic_search (fun () ->
+                      Wrapped.tune_deferred ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+                        ~report:(fun r -> rep := Some r)
+                        caller_ctx comp Ir.Indexing.Empty))))
     in
+    let caller_id = Option.value_exn ~here:[%here] observed in
     (deferred, !rep, caller_id, ios)
   in
   let root2, caller2 = make_warm_ctx () in
@@ -180,20 +183,21 @@ let () =
      giving [Cache_plant.not_every_store_refused] two independent store attempts. *)
   Scripted_search.clear_cache_dir cache_dir;
   let[@inline never] start_in_place caller_ctx =
-    let caller_id = Option.is_some (Context.timing_identity caller_ctx) in
     let rep = ref None in
     reset_tracking ();
     recording := true;
-    let deferred, ios =
+    let (deferred, observed), ios =
       Exn.protect
         ~finally:(fun () -> recording := false)
         ~f:(fun () ->
           SC.recording_cache_io (fun () ->
-              with_deterministic_search (fun () ->
-                  Wrapped.tune_deferred ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
-                    ~report:(fun r -> rep := Some r)
-                    caller_ctx comp Ir.Indexing.Empty)))
+              Scripted_search.with_observed_identity (fun () ->
+                  with_deterministic_search (fun () ->
+                      Wrapped.tune_deferred ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+                        ~report:(fun r -> rep := Some r)
+                        caller_ctx comp Ir.Indexing.Empty))))
     in
+    let caller_id = Option.value_exn ~here:[%here] observed in
     (deferred, !rep, caller_id, ios)
   in
   let root3, caller3 = make_warm_ctx () in
