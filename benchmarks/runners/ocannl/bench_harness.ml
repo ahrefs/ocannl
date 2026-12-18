@@ -2658,16 +2658,26 @@ let print_site_census ~limits ~static_indices opt =
         | _ -> None)
     | LL.If { body; _ } -> nest body depth
     | LL.Set { tn; idcs; llsc; _ } -> (
+        let has_dynamic = ref false in
         let gets =
           let open LL.Access_fold in
           let policy = { structural with local_scopes = Skip } in
           let scalar _ acc (sc : LL.scalar_t) =
-            Continue (match sc with LL.Get (t, i) -> (t, i) :: acc | _ -> acc)
+            match sc with
+            | LL.Get (t, i) -> Continue ((t, i) :: acc)
+            | LL.Get_dynamic _ ->
+                has_dynamic := true;
+                Prune acc
+            | _ -> Continue acc
           in
           fold_scalar ~policy ~hooks:{ (hooks ()) with scalar } ~init:[] llsc
         in
-        let self (t, i) = phys_equal t tn && Array.equal Ir.Indexing.equal_axis_index i idcs in
-        match List.partition_tf gets ~f:self with _ :: _, [ _; _ ] -> Some (tn, depth) | _ -> None)
+        if !has_dynamic then None
+        else
+          let self (t, i) = phys_equal t tn && Array.equal Ir.Indexing.equal_axis_index i idcs in
+          match List.partition_tf gets ~f:self with
+          | _ :: _, [ _; _ ] -> Some (tn, depth)
+          | _ -> None)
     | _ -> None
   in
   let products (pre : LL.optimized) =
