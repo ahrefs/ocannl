@@ -107,24 +107,8 @@ let rec count_stmts ~f (llc : LL.t) : int =
   | _ -> 0
 
 (* Per-element zero-fringe guards ([cond ? src : 0]) surviving in the statement tree. *)
-let rec where_guards (llc : LL.t) : int =
-  match llc with
-  | LL.Seq (a, b) -> where_guards a + where_guards b
-  | LL.For_loop { body; _ } | LL.If { body; _ } -> where_guards body
-  | LL.Tile_mma { fallback; _ } -> where_guards fallback
-  | LL.Set { llsc; _ } | LL.Set_local (_, llsc) -> where_guards_s llsc
-  | _ -> 0
-
-and where_guards_s (llsc : LL.scalar_t) : int =
-  match llsc with
-  | LL.Ternop (Ir.Ops.Where, (a, _), (b, _), (c, _)) ->
-      1 + where_guards_s a + where_guards_s b + where_guards_s c
-  | LL.Ternop (_, (a, _), (b, _), (c, _)) -> where_guards_s a + where_guards_s b + where_guards_s c
-  | LL.Binop (_, (a, _), (b, _)) -> where_guards_s a + where_guards_s b
-  | LL.Unop (_, (a, _)) -> where_guards_s a
-  | LL.Round_read (r, _) -> where_guards_s (LL.scalar_of_read r)
-  | LL.Local_scope { body; _ } -> where_guards body
-  | _ -> 0
+let where_guards (llc : LL.t) : int =
+  Ll_test.count_scalar llc ~f:(function LL.Ternop (Ir.Ops.Where, _, _, _) -> true | _ -> false)
 
 let rec writes_tile ~is_tile (llc : LL.t) : bool =
   match llc with

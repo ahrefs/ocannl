@@ -89,14 +89,12 @@ let conv ?(stride = 1) ?(dilation = 1) ~padded ~label x k =
    reads [kern], the product of its loop extents divided by the reduction extents (window and
    channel), i.e. the cells it covers. *)
 let direct_cells (llc : LL.t) ~(d : Tn.t) ~(kern : Tn.t) ~reduction =
-  let rec reads_kern (sc : LL.scalar_t) =
-    match sc with
-    | LL.Get (tn, _) -> Tn.equal tn kern
-    | LL.Binop (_, (a, _), (b, _)) -> reads_kern a || reads_kern b
-    | LL.Ternop (_, (a, _), (b, _), (c, _)) -> reads_kern a || reads_kern b || reads_kern c
-    | LL.Unop (_, (a, _)) -> reads_kern a
-    | LL.Round_read (r, _) -> reads_kern (LL.scalar_of_read r)
-    | _ -> false
+  let reads_kern (sc : LL.scalar_t) =
+    let found = ref false in
+    Ll_test.walk_scalar sc ~on_scalar:(function
+      | LL.Get (tn, _) when Tn.equal tn kern -> found := true
+      | _ -> ());
+    !found
   in
   let rec go extents (llc : LL.t) =
     match llc with

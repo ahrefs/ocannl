@@ -64,59 +64,22 @@ let inspect (update : Asgns.comp) : int * int * int =
       ~name:"onehot_bwd_probe" [] update.Asgns.asgns
   in
   let dyn = ref 0 and vocab_loops = ref 0 and guard_truncs = ref 0 in
-  let rec truncs_of (s : LL.scalar_t) =
-    match s with
-    | Unop (Ir.Ops.Trunc, (a, _)) -> 1 + truncs_of a
-    | Unop (_, (a, _)) -> truncs_of a
-    | Round_read (r, _) -> truncs_of (LL.scalar_of_read r)
-    | Binop (_, (a, _), (b, _)) -> truncs_of a + truncs_of b
-    | Ternop (_, (a, _), (b, _), (c, _)) -> truncs_of a + truncs_of b + truncs_of c
-    | Get_dynamic { dyn_value = v, _; _ } -> truncs_of v
-    | _ -> 0
+  let truncs_of (s : LL.scalar_t) =
+    let n = ref 0 in
+    Ll_test.walk_scalar s ~on_scalar:(function LL.Unop (Ir.Ops.Trunc, _) -> Int.incr n | _ -> ());
+    !n
   in
-  let rec proc_has_scatter (llc : LL.t) =
-    match llc with
-    | LL.Set_dynamic _ -> true
-    | LL.Seq (a, b) -> proc_has_scatter a || proc_has_scatter b
-    | LL.For_loop { body; _ } | LL.If { body; _ } -> proc_has_scatter body
-    | _ -> false
+  let proc_has_scatter (llc : LL.t) =
+    let found = ref false in
+    Ll_test.walk llc ~on_stmt:(function LL.Set_dynamic _ -> found := true | _ -> ());
+    !found
   in
-  let rec proc (llc : LL.t) =
-    match llc with
-    | LL.Seq (a, b) ->
-        proc a;
-        proc b
-    | LL.For_loop { body; to_; from_ = 0; _ } ->
-        if to_ = vocab - 1 then Int.incr vocab_loops;
-        proc body
-    | LL.For_loop { body; _ } -> proc body
-    | LL.If { cond = c, _; body } ->
-        if proc_has_scatter body then guard_truncs := !guard_truncs + truncs_of c;
-        proc body
-    | LL.Set_dynamic { dyn_value = v, _; llsc; _ } ->
-        Int.incr dyn;
-        scal v;
-        scal llsc
-    | LL.Set { llsc; _ } -> scal llsc
-    | LL.Set_from_vec { arg = s, _; _ } -> scal s
-    | LL.Set_local (_, s) -> scal s
-    | _ -> ()
-  and scal (s : LL.scalar_t) =
-    match s with
-    | Get_dynamic { dyn_value = v, _; _ } -> scal v
-    | Local_scope { body; _ } -> proc body
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        scal a;
-        scal b;
-        scal c
-    | Binop (_, (a, _), (b, _)) ->
-        scal a;
-        scal b
-    | Unop (_, (a, _)) -> scal a
-    | Round_read (r, _) -> scal (LL.scalar_of_read r)
-    | _ -> ()
-  in
-  proc opt.LL.llc;
+  Ll_test.walk opt.LL.llc ~on_stmt:(function
+    | LL.For_loop { to_; from_ = 0; _ } when to_ = vocab - 1 -> Int.incr vocab_loops
+    | LL.If { cond = c, _; body } when proc_has_scatter body ->
+        guard_truncs := !guard_truncs + truncs_of c
+    | LL.Set_dynamic _ -> Int.incr dyn
+    | _ -> ());
   (!dyn, !vocab_loops, !guard_truncs)
 
 (* Distinct per-(position, channel) upstream gradients so the scatter parity is not vacuous:

@@ -313,14 +313,21 @@ let reads_node name stmt =
   List.exists (LL.affine_accesses stmt) ~f:(fun (a : Tn.t Ir.Affine.access) ->
       (not a.a_write) && label_is name a.a_tn)
 
-let rec map_gets ~f (s : LL.scalar_t) : LL.scalar_t =
-  match s with
-  | LL.Get (tn, idcs) -> f tn idcs
-  | LL.Unop (op, (a, p)) -> LL.Unop (op, (map_gets ~f a, p))
-  | LL.Binop (op, (a, p), (b, q)) -> LL.Binop (op, (map_gets ~f a, p), (map_gets ~f b, q))
-  | LL.Ternop (op, (a, p), (b, q), (c, r)) ->
-      LL.Ternop (op, (map_gets ~f a, p), (map_gets ~f b, q), (map_gets ~f c, r))
-  | other -> other
+let map_gets ~f (s : LL.scalar_t) : LL.scalar_t =
+  let rec stmt (c : LL.t) : LL.t = LL.map_stmt_children ~stmt ~scalar:go c
+  and read (r : LL.read) : LL.read =
+    match r with
+    | LL.Read_get (tn, idcs) -> (
+        match LL.read_of_scalar (f tn idcs) with
+        | Some r' -> r'
+        | None -> invalid_arg "map_gets: non-read replacement inside Round_read")
+    | _ -> LL.map_read_children ~stmt ~scalar:go ~read r
+  and go (s : LL.scalar_t) : LL.scalar_t =
+    match s with
+    | LL.Get (tn, idcs) -> f tn idcs
+    | _ -> LL.map_scalar_children ~stmt ~scalar:go ~read s
+  in
+  go s
 
 let rec map_sets ~f (llc : LL.t) : LL.t =
   match llc with
