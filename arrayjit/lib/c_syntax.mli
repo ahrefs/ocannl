@@ -171,6 +171,9 @@ val with_compile_census : (unit -> 'a) -> 'a * compile_census
 val blend_local_a : string
 (** The local a [Blend_over_locals] blend binds its first arm to; tests find blends by it. *)
 
+val legality_facts : (module C_syntax_config) -> Backend_intf.legality_facts
+(** The stable schedule-legality facts derived from a backend's config (gh-ocannl-1463 §3). *)
+
 val codegen_capabilities : (module C_syntax_config) -> Backend_intf.codegen_capabilities
 (** The codegen capabilities a backend's config publishes, derived from its own hooks. *)
 

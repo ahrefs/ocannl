@@ -2065,6 +2065,23 @@ end) =
 
 module Cuda_like_driver = Ir.C_syntax.Compile_driver (Cuda_like_syntax)
 
+(** Stable legality facts for CUDA's binding dialect (binds [Grid]/[Workgroup], 32-lane warps,
+    workgroup staging), derived once from {!Cuda_like_syntax} without a device. *)
+let cuda_like_legality_facts () : Ir.Backend_intf.legality_facts =
+  let module Syntax = Cuda_like_syntax (struct
+    let procs = [||]
+  end) in
+  Ir.C_syntax.legality_facts (module Syntax)
+
+(** Stable legality facts for pure-C CPU backends (no hardware bindings, [warp_size = 0]), derived
+    once from {!Ir.C_syntax.Pure_C_config}. *)
+let cc_legality_facts () : Ir.Backend_intf.legality_facts =
+  let module Syntax = Ir.C_syntax.Pure_C_config (struct
+    let procs = [||]
+    let full_printf_support = true
+  end) in
+  Ir.C_syntax.legality_facts (module Syntax)
+
 (** [cuda_like_binding_race ~name o]: the binding-race refusal rendering [o] for CUDA raises
     ({!Ir.C_syntax.Compile_driver.binding_race}), on any host -- the cc-runnable premise of a
     GPU-gated binding-race claim (gh-ocannl-1780). [None] where the CUDA render succeeds; any other

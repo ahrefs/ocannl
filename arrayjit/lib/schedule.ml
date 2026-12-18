@@ -7403,12 +7403,166 @@ let access_legality (opt : Low_level.optimized) (op : optop) : op_verdict =
   | Privatize _ | Expand_zero _ | Fuse_epilogue _ | Fold_mma _ ->
       Op_unknown "not modeled by the oracle (the op's own preconditions apply)"
 
+let facts_bind_kind (facts : Backend_intf.legality_facts) = function
+  | `Grid -> facts.binds_grid
+  | `Workgroup -> facts.binds_workgroup
+
+let facts_bind_axis (facts : Backend_intf.legality_facts) = function
+  | Low_level.Grid -> facts.binds_grid
+  | Low_level.Workgroup | Low_level.Workgroup_reduce -> facts.binds_workgroup
+  | Low_level.Serial | Low_level.Vectorized | Low_level.Unrolled -> false
+
+let thread_storage_peek ~(workgroup_shared : Set.M(Tn).t) (plc : Tn.Placements.t) (tn : Tn.t) :
+    Low_level.thread_storage =
+  if Set.mem workgroup_shared tn then `Shared
+  else if Tn.Placements.is_materialized_peek plc tn then `Device
+  else `Thread
+
+let format_binding_race ~site ~tn ~idcs ~reason =
+  let cell =
+    Stdlib.Format.asprintf "%a[%s]" Tn.Debug_name.pp (Tn.debug_name tn)
+      (String.concat_array ~sep:", " (Array.map idcs ~f:Affine.axis_index_to_string))
+  in
+  site ^ " writes " ^ cell ^ " from more than one thread: " ^ reason
+  ^ ". A store to storage the threads share must own its cell: every active hardware slot needs a \
+     bound loop enclosing it, and the cell's index map has to separate those loops' symbols over \
+     every loop symbol in scope. Mentioning an axis is not separating it (acc[i + j] under two \
+     bound axes collides); a guard pinning an axis to a literal is one thread along that axis \
+     alone, and a cell it pins may not be touched by other threads from other statements. Keep the \
+     loop Serial, index the cell by the thread, or stage per-thread cells with a pinned final \
+     store (gh-ocannl-959)"
+
+(* Move-local hardware-binding checks enabled when [?facts] binds the axis kind introduced by a
+   [Retype] or [Split] (gh-ocannl-1463): 1. Outer-local write in an active (own live extent > 1)
+   bound loop, via the shared {!Low_level.outer_local_write_in_hardware_loop} helper. 2. Single-move
+   store separation ({!Low_level.unseparated_thread_write} with [active = []], preserving enclosing
+   guards and ranges while never checking sibling-nest coverage) for bound [Grid]/[Workgroup] moves.
+   [Retype] needs no IR application; only [Split] uses pure {!apply_split}. *)
+let hardware_move_verdict ~(facts : Backend_intf.legality_facts) (opt : Low_level.optimized)
+    (op : optop) : op_verdict option =
+  let storage =
+    thread_storage_peek ~workgroup_shared:opt.Low_level.workgroup_shared
+      opt.Low_level.optimize_ctx.placements
+  in
+  let bound_thread_of axes =
+    let pairs =
+      List.filter_map axes ~f:(fun (a : Low_level.hardware_axis_info) ->
+          if facts_bind_kind facts a.ha_kind then Some (a.ha_index, (a.ha_kind, a.ha_slot))
+          else None)
+    in
+    fun s -> List.Assoc.find pairs s ~equal:Indexing.equal_symbol
+  in
+  match op with
+  | Retype { axis; ty } when facts_bind_axis facts ty -> (
+      match
+        Low_level.outer_local_write_in_hardware_loop ~reassociable:Online_softmax.reassociable_local
+          ~active_loop:(fun ~index ~axis:_ ~from_ ~to_ ~body:_ ->
+            if Indexing.equal_symbol index axis && to_ - from_ + 1 > 1 then Some ty else None)
+          opt.Low_level.llc
+      with
+      | Some (loop, axis, local) ->
+          Some
+            (Op_illegal
+               (Low_level.parallel_violation_message
+                  (Low_level.Outer_local_write_in_hardware_loop { loop; axis; local })))
+      | None -> (
+          match ty with
+          | Low_level.Grid | Low_level.Workgroup -> (
+              let kind =
+                match ty with
+                | Low_level.Grid -> `Grid
+                | Low_level.Workgroup -> `Workgroup
+                | _ -> assert false
+              in
+              let existing = bound_thread_of (Low_level.hardware_axes opt.Low_level.llc) in
+              let thread s = if Indexing.equal_symbol s axis then Some (kind, 0) else existing s in
+              match
+                Low_level.unseparated_thread_write ~active:[] ~thread
+                  ~deferred:(fun s -> not (Indexing.equal_symbol s axis))
+                  ~storage opt.Low_level.llc
+              with
+              | None -> None
+              | Some (tn, idcs, reason) ->
+                  Some
+                    (Op_illegal
+                       (format_binding_race
+                          ~site:
+                            ("Schedule.Retype: hardware binding of " ^ Indexing.symbol_ident axis)
+                          ~tn ~idcs ~reason)))
+          | Low_level.Workgroup_reduce | Low_level.Serial | Low_level.Vectorized
+          | Low_level.Unrolled ->
+              None))
+  | Split { axis; factor; outer; inner; outer_index; inner_index }
+    when facts_bind_axis facts outer || facts_bind_axis facts inner -> (
+      if List.is_empty (find_loops axis opt.Low_level.llc) then None
+      else
+        match
+          apply_split ~axis ~factor ~outer ~inner ~outer_index ~inner_index opt.Low_level.llc
+        with
+        | exception Schedule_outcome.Cause_at _ -> None
+        | split_llc -> (
+            let outer_bound = facts_bind_axis facts outer in
+            let inner_bound = facts_bind_axis facts inner in
+            match
+              Low_level.outer_local_write_in_hardware_loop
+                ~reassociable:Online_softmax.reassociable_local
+                ~active_loop:(fun ~index ~axis:_ ~from_ ~to_ ~body:_ ->
+                  if to_ - from_ + 1 <= 1 then None
+                  else if outer_bound && Indexing.equal_symbol index outer_index then Some outer
+                  else if inner_bound && Indexing.equal_symbol index inner_index then Some inner
+                  else None)
+                split_llc
+            with
+            | Some (loop, axis, local) ->
+                Some
+                  (Op_illegal
+                     (Low_level.parallel_violation_message
+                        (Low_level.Outer_local_write_in_hardware_loop { loop; axis; local })))
+            | None -> (
+                let is_sep_axis = function
+                  | Low_level.Grid | Low_level.Workgroup -> true
+                  | Low_level.Workgroup_reduce | Low_level.Serial | Low_level.Vectorized
+                  | Low_level.Unrolled ->
+                      false
+                in
+                let newly_bound =
+                  (if outer_bound && is_sep_axis outer then [ outer_index ] else [])
+                  @ if inner_bound && is_sep_axis inner then [ inner_index ] else []
+                in
+                if List.is_empty newly_bound then None
+                else
+                  let thread = bound_thread_of (Low_level.hardware_axes split_llc) in
+                  match
+                    Low_level.unseparated_thread_write ~active:[] ~thread
+                      ~deferred:(fun s -> not (List.mem newly_bound s ~equal:Indexing.equal_symbol))
+                      ~storage split_llc
+                  with
+                  | None -> None
+                  | Some (tn, idcs, reason) ->
+                      Some
+                        (Op_illegal
+                           (format_binding_race
+                              ~site:
+                                ("Schedule.Split: hardware binding of " ^ Indexing.symbol_ident axis)
+                              ~tn ~idcs ~reason)))))
+  | _ -> None
+
 (* The staging-scope invariant first: a move that breaks it is unrenderable whatever the access
    queries would say about its races. *)
-let op_legality ?(static_indices = []) (opt : Low_level.optimized) (op : optop) : op_verdict =
-  match scope_verdict ~static_indices opt op with Some v -> v | None -> access_legality opt op
+let op_legality ?facts ?(static_indices = []) (opt : Low_level.optimized) (op : optop) : op_verdict
+    =
+  match scope_verdict ~static_indices opt op with
+  | Some v -> v
+  | None -> (
+      let v = access_legality opt op in
+      match facts with
+      | None -> v
+      | Some facts -> (
+          match hardware_move_verdict ~facts opt op with
+          | None -> v
+          | Some hv -> combine_verdicts v hv))
 
-let schedule_legality ?(static_indices = []) (opt : Low_level.optimized) (sched : schedule) :
+let schedule_legality ?facts ?(static_indices = []) (opt : Low_level.optimized) (sched : schedule) :
     (optop * op_verdict) list =
   let opt = Low_level.hermetic_copy opt in
   (* Applied the way {!apply_classified} applies it: an impure entry is refused before any op is
@@ -7421,7 +7575,7 @@ let schedule_legality ?(static_indices = []) (opt : Low_level.optimized) (sched 
   let rec go opt acc = function
     | [] -> List.rev acc
     | op :: tl -> (
-        let v = op_legality ~static_indices opt op in
+        let v = op_legality ?facts ~static_indices opt op in
         match v with
         | Op_illegal _ -> List.rev ((op, v) :: acc)
         | _ -> (

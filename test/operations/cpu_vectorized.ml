@@ -476,6 +476,22 @@ let () =
     let label_prefix =
       "outer scope local (" ^ Sexp.to_string (LL.sexp_of_axis_type ty) ^ " retype)"
     in
+    let retype_op = Sched.Retype { axis = outer_i; ty } in
+    p
+      (label_prefix ^ ": op_legality without facts stays Op_unknown")
+      (match Sched.op_legality outer_serial retype_op with
+      | Sched.Op_unknown _ -> true
+      | Sched.Op_legal | Sched.Op_illegal _ -> false);
+    p
+      (label_prefix ^ ": op_legality with CC facts stays Op_unknown")
+      (match Sched.op_legality ~facts:(cc_legality_facts ()) outer_serial retype_op with
+      | Sched.Op_unknown _ -> true
+      | Sched.Op_legal | Sched.Op_illegal _ -> false);
+    p
+      (label_prefix ^ ": op_legality with CUDA-like facts returns Op_illegal")
+      (match Sched.op_legality ~facts:(cuda_like_legality_facts ()) outer_serial retype_op with
+      | Sched.Op_illegal detail -> String.is_substring detail ~substring:"bound outside it"
+      | Sched.Op_legal | Sched.Op_unknown _ -> false);
     p
       (label_prefix
      ^ ": parallel_violation ~fork_join:false returns Outer_local_write_in_hardware_loop")

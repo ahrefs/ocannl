@@ -934,7 +934,11 @@ val loop_iterations_independent : plc:Tnode.Placements.t -> Low_level.t -> op_ve
     [Invalid_argument] on any other statement. *)
 
 val op_legality :
-  ?static_indices:Indexing.static_symbol list -> Low_level.optimized -> optop -> op_verdict
+  ?facts:Backend_intf.legality_facts ->
+  ?static_indices:Indexing.static_symbol list ->
+  Low_level.optimized ->
+  optop ->
+  op_verdict
 (** gh-494 waypoint 3: the op-legality oracle. A schedule op is a thread-pairing transform over the
     routine's access relations; its obligation is decided by the {!Affine} queries — pairing the
     op's loop symbol(s) as thread identity must leave every write-involving access pair of every
@@ -983,9 +987,19 @@ val op_legality :
     scope-grammar violation (gh-ocannl-1467, see {!apply}) is [Op_illegal] with the refusal {!apply}
     would raise — the race queries alone call a [Grid] retype of a scope-nested loop legal. The
     [Privatize] lifetime check needs the application's record of its tiles, so a single op judged
-    here does not get it; {!schedule_legality} does, as it applies the chain. *)
+    here does not get it; {!schedule_legality} does, as it applies the chain.
+
+    When [?facts] is supplied (gh-ocannl-1463) and binds the hardware axis kind introduced by a
+    [Retype] or [Split], two move-local rules upgrade [Op_unknown] to [Op_illegal] without checking
+    sibling-nest coverage or kernel-wide slot maxima: (1) an active (own live extent [> 1]) bound
+    loop writing a live outer scope local (exempting licensed [reassociable] [Workgroup_reduce] lane
+    all-reduces), and (2) single-move store separation ({!Low_level.unseparated_thread_write} with
+    [active = []] over the newly bound [Grid]/[Workgroup] symbol(s), preserving enclosing guards and
+    ranges). Without [?facts], or when [facts] does not bind the axis (e.g. CPU backends), those
+    cases stay [Op_unknown]. *)
 
 val schedule_legality :
+  ?facts:Backend_intf.legality_facts ->
   ?static_indices:Indexing.static_symbol list ->
   Low_level.optimized ->
   schedule ->

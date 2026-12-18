@@ -760,6 +760,27 @@ end
 let has_workgroup_staging (module Config : C_syntax_config) =
   Option.is_some Config.shared_decl_prefix && Option.is_some Config.barrier_syntax
 
+let legality_facts (module Config : C_syntax_config) : Backend_intf.legality_facts =
+  let binds kind =
+    let s0 = Option.is_some (Config.hardware_index ~kind ~slot:0) in
+    (* Every C_syntax_config binds slots 0..2 uniformly; assert so [binds_grid] / [binds_workgroup]
+       cannot drift from [bound_register]. *)
+    assert (
+      Bool.equal s0 (Option.is_some (Config.hardware_index ~kind ~slot:1))
+      && Bool.equal s0 (Option.is_some (Config.hardware_index ~kind ~slot:2)));
+    s0
+  in
+  let binds_grid = binds `Grid in
+  let binds_workgroup = binds `Workgroup in
+  {
+    Backend_intf.binds_grid;
+    binds_workgroup;
+    fork_join_default = not binds_grid;
+    warp_size = Config.warp_size;
+    has_workgroup_staging = has_workgroup_staging (module Config);
+    accum_prec = Config.accum_prec;
+  }
+
 let codegen_capabilities (module Config : C_syntax_config) =
   {
     Backend_intf.supports_f64 = Config.supports_f64;
@@ -858,6 +879,7 @@ let codegen_capabilities (module Config : C_syntax_config) =
         | None -> None
         | Some (Blend_truth _) -> Some `Blend_truth
         | Some (Blend_over_locals _) -> Some `Blend_over_locals);
+    legality_facts = Some (legality_facts (module Config));
   }
 
 (** Whether [c] lies exactly halfway between two adjacent f32 values, so that narrowing it to f32 is

@@ -987,6 +987,39 @@ type mma_fragments = {
 }
 (** An mma arm's fragment structure, as its emission loops load operands (gh-ocannl-1254). *)
 
+type legality_facts = {
+  binds_grid : bool;
+      (** Whether the backend binds [Grid] loops to hardware indices
+          ([Option.is_some (C_syntax_config.hardware_index ~kind:`Grid ~slot:0)]). *)
+  binds_workgroup : bool;
+      (** Whether the backend binds [Workgroup] / [Workgroup_reduce] loops to hardware indices
+          ([Option.is_some (C_syntax_config.hardware_index ~kind:`Workgroup ~slot:0)]). *)
+  fork_join_default : bool;
+      (** Default [Low_level.parallel_violation ~fork_join] mode ([not binds_grid]): true on
+          host-pool CPU backends when no workgroup-shared staging is present. *)
+  warp_size : int;
+      (** Hardware warp/simdgroup shuffle width ([0] on CPU; [32] on CUDA, Metal, and HIP —
+          [builtins_hip.ml] passes an explicit width of [32] to [__shfl_xor] even on wave64
+          devices). *)
+  has_workgroup_staging : bool;
+      (** Whether the backend provides hardware workgroup-shared declarations and barriers
+          ([Option.is_some shared_decl_prefix && Option.is_some barrier_syntax]). *)
+  accum_prec : Ops.prec -> Ops.prec;
+      (** Resolved accumulator residency for a storage precision, from [C_syntax_config.accum_prec],
+          read dynamically under the current numerics policy. *)
+}
+(** Stable per-backend legality facts derived once from {!Ir.C_syntax.C_syntax_config}
+    (gh-ocannl-1463 §3), separated from per-program resolved bindings. *)
+
+let equal_legality_facts a b =
+  Bool.equal a.binds_grid b.binds_grid
+  && Bool.equal a.binds_workgroup b.binds_workgroup
+  && Bool.equal a.fork_join_default b.fork_join_default
+  && Int.equal a.warp_size b.warp_size
+  && Bool.equal a.has_workgroup_staging b.has_workgroup_staging
+  && List.for_all Ops.storage_precs ~f:(fun prec ->
+      Ops.equal_prec (a.accum_prec prec) (b.accum_prec prec))
+
 type codegen_capabilities = {
   supports_f64 : bool;
       (** Whether the backend dialect can represent f64 tensor storage. This is explicit rather than
@@ -1131,6 +1164,11 @@ type codegen_capabilities = {
           [Some `Blend_over_locals] for a blend binding arms to locals before the dialect's ternary
           (CUDA, HIP), and [None] where the dialect short-circuits. Read per call, so it reflects
           any {!with_select_blend} override in effect on the calling domain. *)
+  legality_facts : legality_facts option;
+      (** Stable schedule-legality facts derived from the backend's {!Ir.C_syntax.C_syntax_config}
+          (gh-ocannl-1463). [None] on {!no_codegen_capabilities} (missing-toolkit placeholders and
+          mocks without a dialect), so callers without a real dialect retain backend-free behaviour.
+      *)
 }
 (** Stable code-generation facts callers need before compiling. Actual rendering decisions stay on
     the compiled routine's censuses. *)
@@ -1169,6 +1207,7 @@ let no_codegen_capabilities =
     lane_all_reduce_workgroup_bytes = (fun ~extent:_ ~prec:_ -> 0);
     warp_reduce_workgroup_bytes = (fun ~extent:_ ~prec:_ -> 0);
     select_blend = (fun _ -> None);
+    legality_facts = None;
   }
 
 (** A stable, exhaustive rendering of a capability record under the CURRENT numerics policy: its
@@ -1221,6 +1260,9 @@ let codegen_capabilities_fingerprint
       (* Fixed per backend (already in the schedule cache key), and {!with_select_blend} is
          deliberately outside the schedule cache's identity (gh-ocannl-2326, gh-ocannl-2386). *)
       select_blend = _;
+      (* Derived from dialect-fixed hardware/staging hooks (already in the backend identity of the
+         schedule cache key) plus [accum_prec] (already tabulated above). *)
+      legality_facts = _;
     } =
   let p = Ops.prec_string in
   let resolution f =

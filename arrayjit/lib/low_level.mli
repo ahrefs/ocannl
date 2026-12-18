@@ -2789,6 +2789,21 @@ val local_binders_of_effects : Tnode.t Affine.statement_effect list -> local_bin
 val local_bound_in_loop : local_binders -> loop_index:Indexing.symbol -> scope_id -> bool
 (** Whether [id] has a declaration enclosed by [loop_index] in [binders]. *)
 
+val outer_local_write_in_hardware_loop :
+  reassociable:(Tnode.t -> bool) ->
+  active_loop:
+    (index:Indexing.symbol -> axis:axis_type -> from_:int -> to_:int -> body:t -> axis_type option) ->
+  t ->
+  (Indexing.symbol * axis_type * scope_id) option
+(** Shared single-pass outer-local write analysis (gh-ocannl-1463): returns the first live
+    [(loop_symbol, axis, scope_id)] where a live [For_loop] selected by [active_loop] (returning
+    [Some effective_axis]) contains a live [Set_local] to a scope local [id] not bound inside that
+    loop ({!local_bound_in_loop}), exempting only [Workgroup_reduce] loops recognized by
+    {!lane_all_reduce_local} for [id]. Extracts {!affine_relations} at most once, and only when
+    [has_set_local] finds a candidate. Shared by {!parallel_violation} (which passes kernel-wide
+    slot-maximum activity) and [Schedule.op_legality ?facts] (which gates strictly on the moved
+    loop's own live extent [> 1]). *)
+
 val has_set_local : t -> bool
 (** Fast check whether [t] contains any [Set_local] statement (including inside [Local_scope]
     bodies), used to gate {!affine_relations} extraction in {!parallel_violation} and
