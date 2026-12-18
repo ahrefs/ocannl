@@ -953,6 +953,153 @@ let run_string_token_freshness cond =
    Train.set_materialized r_st.Tensor.value;
    (let ctx = run_comp (Context.cpu ()) cd_str_tok in
     Context.get_value ctx r_st.Tensor.value [|0|]))
+let run_proj_callback_nested_lhs lhs =
+  Tensor.unsafe_reinitialize ();
+  (let x = NTDSL.ndarray [|10.0;20.0;30.0;40.0|] ~output_dims:[4] () in
+   let b = NTDSL.ndarray [|7.0;9.0|] ~output_dims:[2] () in
+   let alt = NTDSL.ndarray [|1.0;2.0|] ~output_dims:[2] () in
+   let lhs_ = 2 in
+   let op_asn =
+     let open! NTDSL.O in
+       fun ~t ~t1:_ ~projections ->
+         let __cd_lhs = if Int.equal lhs_ 2 then t else alt in
+         (Option.value ~default:Ir.Assignments.empty_comp) @@
+           (Option.map (Some (__cd_lhs.Tensor.value))
+              ~f:(fun lhs__ ->
+                    let __cd_rhs1 =
+                      if lhs
+                      then
+                        let open! NTDSL.O in
+                          einsum1 ~spec_source:"lhs_*o => o"
+                            (String.concat ~sep:""
+                               [Int.to_string lhs_; "*"; "o"; " => "; "o"]) x
+                      else b in
+                    Ir.Assignments.sequence
+                      (let __cd_fwd1 =
+                         if Tensor.is_fwd_root __cd_lhs
+                         then Tensor.embed_forward_code __cd_lhs
+                         else Ir.Assignments.empty_comp in
+                       let __cd_fwd2 =
+                         if Tensor.is_fwd_root __cd_rhs1
+                         then Tensor.embed_forward_code __cd_rhs1
+                         else Ir.Assignments.empty_comp in
+                       [__cd_fwd1;
+                       __cd_fwd2;
+                       Ir.Assignments.to_comp
+                         (Option.value_map ~default:Ir.Assignments.Noop
+                            ~f:(fun leaf -> Ir.Assignments.Leaf leaf)
+                            (();
+                             Option.map
+                               (Some
+                                  (Ir.Assignments.Node
+                                     (__cd_rhs1.Tensor.value)))
+                               ~f:(fun rhs ->
+                                     Ir.Assignments.Accum_op
+                                       {
+                                         initialize_neutral = false;
+                                         accum = Ir.Ops.Arg2;
+                                         lhs = lhs__;
+                                         rhs =
+                                           (Unop
+                                              { op = Ir.Ops.Identity; rhs });
+                                         projections =
+                                           (projections.Tensor.projections);
+                                         projections_debug =
+                                           (projections.Tensor.projections_debug)
+                                       })))]))) in
+   let grad_asn =
+     let open! NTDSL.O in
+       fun ~t:_ ~g:_ ~t1:_ ~projections:_ -> Ir.Assignments.empty_comp in
+   let res =
+     Tensor.unop ~op_label:"cd_proj_nested_lhs"
+       ~transpose_op:Shape.Pointwise_un ~op_asn ~grad_asn
+       ~grad_spec:Tensor.Prohibit_grad b () in
+   let ctx = Train.forward_once (Context.cpu ()) res in
+   Context.get_value ctx res.Tensor.value [|1|])
+let run_proj_callback_nested_rhs rhs =
+  Tensor.unsafe_reinitialize ();
+  (let mk_x () = NTDSL.ndarray [|10.0;20.0;30.0;40.0|] ~output_dims:[4] () in
+   let a = NTDSL.ndarray [|5.0;6.0|] ~output_dims:[2] () in
+   let b = NTDSL.ndarray [|7.0;9.0|] ~output_dims:[2] () in
+   let rhs_ = 2 in
+   let captured = ref None in
+   let choose flag (extra : Tensor.t) p =
+     if flag && (Option.is_none (!captured)) then captured := (Some extra); p in
+   let op_asn =
+     let open! NTDSL.O in
+       fun ~t ~t1:_ ~projections ->
+         (Option.value ~default:Ir.Assignments.empty_comp) @@
+           (Option.map (Some (t.Tensor.value))
+              ~f:(fun lhs ->
+                    let __cd_rhs1 = if Int.equal rhs_ 2 then a else b in
+                    Ir.Assignments.sequence
+                      (let __cd_fwd1 =
+                         if Tensor.is_fwd_root t
+                         then Tensor.embed_forward_code t
+                         else Ir.Assignments.empty_comp in
+                       let __cd_fwd2 =
+                         if Tensor.is_fwd_root __cd_rhs1
+                         then Tensor.embed_forward_code __cd_rhs1
+                         else Ir.Assignments.empty_comp in
+                       [__cd_fwd1;
+                       __cd_fwd2;
+                       Ir.Assignments.to_comp
+                         (Option.value_map ~default:Ir.Assignments.Noop
+                            ~f:(fun leaf -> Ir.Assignments.Leaf leaf)
+                            (();
+                             Option.map
+                               (Some
+                                  (Ir.Assignments.Node
+                                     (__cd_rhs1.Tensor.value)))
+                               ~f:(fun rhs__ ->
+                                     Ir.Assignments.Accum_op
+                                       {
+                                         initialize_neutral = false;
+                                         accum = Ir.Ops.Arg2;
+                                         lhs;
+                                         rhs =
+                                           (Unop
+                                              {
+                                                op = Ir.Ops.Identity;
+                                                rhs = rhs__
+                                              });
+                                         projections =
+                                           ((choose rhs
+                                               (let open! NTDSL.O in
+                                                  einsum1
+                                                    ~spec_source:"rhs_*o => o"
+                                                    (String.concat ~sep:""
+                                                       [Int.to_string rhs_;
+                                                       "*";
+                                                       "o";
+                                                       " => ";
+                                                       "o"]) (mk_x ()))
+                                               projections).Tensor.projections);
+                                         projections_debug =
+                                           ((choose rhs
+                                               (let open! NTDSL.O in
+                                                  einsum1
+                                                    ~spec_source:"rhs_*o => o"
+                                                    (String.concat ~sep:""
+                                                       [Int.to_string rhs_;
+                                                       "*";
+                                                       "o";
+                                                       " => ";
+                                                       "o"]) (mk_x ()))
+                                               projections).Tensor.projections_debug)
+                                       })))]))) in
+   let grad_asn =
+     let open! NTDSL.O in
+       fun ~t:_ ~g:_ ~t1:_ ~projections:_ -> Ir.Assignments.empty_comp in
+   let res =
+     Tensor.unop ~op_label:"cd_proj_nested_rhs"
+       ~transpose_op:Shape.Pointwise_un ~op_asn ~grad_asn
+       ~grad_spec:Tensor.Prohibit_grad b () in
+   let ctx = Train.forward_once (Context.cpu ()) res in
+   let main_val = Context.get_value ctx res.Tensor.value [|1|] in
+   let extra = Option.value_exn (!captured) in
+   let ctx_extra = Train.forward_once (Context.cpu ()) extra in
+   (main_val, (Context.get_value ctx_extra extra.Tensor.value [|1|])))
 let () =
   let (v_false, a_root_after_false, b_root_after_false) =
     run_if_value_raw false in
@@ -1042,4 +1189,17 @@ let () =
              "projection callback avoids outer bool lhs + einsum stride lhs_ (false -> 9.0)"
              (Float.equal (run_proj_callback_einsum_lhs_underscore false) 9.0);
            p "make_fresh_ident avoids string-literal token __cd_rhs1 (131.0)"
-             (Float.equal (run_string_token_freshness true) 131.0))))))))))
+             (Float.equal (run_string_token_freshness true) 131.0);
+           p
+             "projection callback avoids nested %cd einsum stride lhs_ (true -> 30.0)"
+             (Float.equal (run_proj_callback_nested_lhs true) 30.0);
+           p
+             "projection callback avoids nested %cd einsum stride lhs_ (false -> 9.0)"
+             (Float.equal (run_proj_callback_nested_lhs false) 9.0);
+           (let (nr_main, nr_extra) = run_proj_callback_nested_rhs true in
+            p
+              "projection callback avoids nested %cd einsum stride rhs_ (main -> 6.0)"
+              (Float.equal nr_main 6.0);
+            p
+              "projection callback avoids nested %cd einsum stride rhs_ (nested -> 30.0)"
+              (Float.equal nr_extra 30.0)))))))))))

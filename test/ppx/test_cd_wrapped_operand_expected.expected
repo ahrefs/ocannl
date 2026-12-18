@@ -36,3 +36,7 @@ projection callback avoids einsum stride lhs (false -> 9.0): true
 projection callback avoids outer bool lhs + einsum stride lhs_ (true -> 30.0): true
 projection callback avoids outer bool lhs + einsum stride lhs_ (false -> 9.0): true
 make_fresh_ident avoids string-literal token __cd_rhs1 (131.0): true
+projection callback avoids nested %cd einsum stride lhs_ (true -> 30.0): true
+projection callback avoids nested %cd einsum stride lhs_ (false -> 9.0): true
+projection callback avoids nested %cd einsum stride rhs_ (main -> 6.0): true
+projection callback avoids nested %cd einsum stride rhs_ (nested -> 30.0): true

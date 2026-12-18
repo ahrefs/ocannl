@@ -288,6 +288,53 @@ let run_string_token_freshness cond =
   let ctx = run_comp (Context.cpu ()) cd_str_tok in
   Context.get_value ctx r_st.Tensor.value [| 0 |]
 
+(* 17. Nested [%cd] quotations inside projection callbacks do not have their einsum coefficients
+   captured by the enclosing [lhs] or [rhs] callback binder. *)
+let run_proj_callback_nested_lhs lhs =
+  Tensor.unsafe_reinitialize ();
+  let x = NTDSL.ndarray [| 10.0; 20.0; 30.0; 40.0 |] ~output_dims:[ 4 ] () in
+  let b = NTDSL.ndarray [| 7.0; 9.0 |] ~output_dims:[ 2 ] () in
+  let alt = NTDSL.ndarray [| 1.0; 2.0 |] ~output_dims:[ 2 ] () in
+  let lhs_ = 2 in
+  let%cd op_asn ~t ~t1:_ ~projections =
+    (if Int.equal lhs_ 2 then t else alt).value
+    =: (if lhs then [%cd x ++ "lhs_*o => o"].value else b.value) ~projections
+  in
+  let%cd grad_asn ~t:_ ~g:_ ~t1:_ ~projections:_ = Ir.Assignments.empty_comp in
+  let res =
+    Tensor.unop ~op_label:"cd_proj_nested_lhs" ~transpose_op:Shape.Pointwise_un ~op_asn ~grad_asn
+      ~grad_spec:Tensor.Prohibit_grad b ()
+  in
+  let ctx = Train.forward_once (Context.cpu ()) res in
+  Context.get_value ctx res.Tensor.value [| 1 |]
+
+let run_proj_callback_nested_rhs rhs =
+  Tensor.unsafe_reinitialize ();
+  let mk_x () = NTDSL.ndarray [| 10.0; 20.0; 30.0; 40.0 |] ~output_dims:[ 4 ] () in
+  let a = NTDSL.ndarray [| 5.0; 6.0 |] ~output_dims:[ 2 ] () in
+  let b = NTDSL.ndarray [| 7.0; 9.0 |] ~output_dims:[ 2 ] () in
+  let rhs_ = 2 in
+  let captured = ref None in
+  let choose flag (extra : Tensor.t) p =
+    if flag && Option.is_none !captured then captured := Some extra;
+    p
+  in
+  let%cd op_asn ~t ~t1:_ ~projections =
+    t
+    =: (if Int.equal rhs_ 2 then a.value else b.value)
+         ~projections:(choose rhs [%cd mk_x () ++ "rhs_*o => o"] projections)
+  in
+  let%cd grad_asn ~t:_ ~g:_ ~t1:_ ~projections:_ = Ir.Assignments.empty_comp in
+  let res =
+    Tensor.unop ~op_label:"cd_proj_nested_rhs" ~transpose_op:Shape.Pointwise_un ~op_asn ~grad_asn
+      ~grad_spec:Tensor.Prohibit_grad b ()
+  in
+  let ctx = Train.forward_once (Context.cpu ()) res in
+  let main_val = Context.get_value ctx res.Tensor.value [| 1 |] in
+  let extra = Option.value_exn !captured in
+  let ctx_extra = Train.forward_once (Context.cpu ()) extra in
+  (main_val, Context.get_value ctx_extra extra.Tensor.value [| 1 |])
+
 let () =
   let v_false, a_root_after_false, b_root_after_false = run_if_value_raw false in
   p "if .value (raw, false) reads b (7.0)" (Float.equal v_false 7.0);
@@ -348,4 +395,13 @@ let () =
   p "projection callback avoids outer bool lhs + einsum stride lhs_ (false -> 9.0)"
     (Float.equal (run_proj_callback_einsum_lhs_underscore false) 9.0);
   p "make_fresh_ident avoids string-literal token __cd_rhs1 (131.0)"
-    (Float.equal (run_string_token_freshness true) 131.0)
+    (Float.equal (run_string_token_freshness true) 131.0);
+  p "projection callback avoids nested %cd einsum stride lhs_ (true -> 30.0)"
+    (Float.equal (run_proj_callback_nested_lhs true) 30.0);
+  p "projection callback avoids nested %cd einsum stride lhs_ (false -> 9.0)"
+    (Float.equal (run_proj_callback_nested_lhs false) 9.0);
+  let nr_main, nr_extra = run_proj_callback_nested_rhs true in
+  p "projection callback avoids nested %cd einsum stride rhs_ (main -> 6.0)"
+    (Float.equal nr_main 6.0);
+  p "projection callback avoids nested %cd einsum stride rhs_ (nested -> 30.0)"
+    (Float.equal nr_extra 30.0)

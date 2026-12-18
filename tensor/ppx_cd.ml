@@ -461,19 +461,29 @@ let collect_ident_tokens used s =
   in
   scan 0
 
-let collect_string_ident_tokens used expr =
-  let visitor =
-    object
-      inherit Ast_traverse.iter as super
+let string_tokens_visitor used =
+  object
+    inherit Ast_traverse.iter as super
 
-      method! expression e =
-        (match e.pexp_desc with
-        | Pexp_constant (Pconst_string (s, _, _)) -> collect_ident_tokens used s
-        | _ -> ());
-        super#expression e
-    end
-  in
-  visitor#expression expr
+    method! expression e =
+      (match e.pexp_desc with
+      | Pexp_constant (Pconst_string (s, _, _)) -> collect_ident_tokens used s
+      | _ -> ());
+      super#expression e
+  end
+
+(* Collect identifier-shaped string tokens inside unexpanded nested quotations (e.g. nested [%cd] or
+   [%op] einsum specs that ppxlib expands after the enclosing [%cd]), skipping [%ocaml.error]
+   diagnostic payloads and plain non-extension strings such as [slot_permutation_suffix]. *)
+let nested_extension_string_tokens_visitor used =
+  let tok_visitor = string_tokens_visitor used in
+  object
+    inherit Ast_traverse.iter as super
+
+    method! extension ((name, payload) as ext) =
+      if not (String.equal name.txt "ocaml.error") then tok_visitor#payload payload;
+      super#extension ext
+  end
 
 (* Builds a binder name guaranteed absent from the enclosing [%cd] expression (including
    identifier-shaped tokens inside string literals, which [Ppx_shared.rebuild_einsum_spec] can turn
@@ -484,7 +494,7 @@ let make_fresh_ident expr =
     lazy
       (let used = Hash_set.create (module String) in
        (collect_idents_visitor used)#expression expr;
-       collect_string_ident_tokens used expr;
+       (string_tokens_visitor used)#expression expr;
        used)
   in
   fun base -> fresh_in_set (Lazy.force used) base
@@ -940,9 +950,22 @@ let process_assign ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~
   in
   let shape_infer_expr = shape_infer loc lhs_result in
   (* Freshen callback binders ([lhs], [rhs]/[rhs1..3]) directly against the translated scope sets,
-     so neither user identifiers nor identifiers synthesized during translation (such as einsum
-     stride/dilation coefficients) can be captured, while non-colliding expansions stay
-     byte-identical. *)
+     including string tokens inside unexpanded nested quotations (which ppxlib expands after this
+     assignment), so neither user identifiers nor einsum stride/dilation coefficients can be
+     captured while non-colliding expansions stay byte-identical. *)
+  let collect_scope used =
+    let idents = collect_idents_visitor used in
+    let ext_tokens = nested_extension_string_tokens_visitor used in
+    let visit e =
+      idents#expression e;
+      ext_tokens#expression e
+    in
+    let visit_vb vb =
+      idents#value_binding vb;
+      ext_tokens#value_binding vb
+    in
+    (visit, visit_vb)
+  in
   let visit_kind visit =
     match kind with
     | Accum_op { accum; operation; _ } -> (
@@ -952,10 +975,9 @@ let process_assign ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~
   in
   let lhs_scope_used =
     let used = Hash_set.create (module String) in
-    let visitor = collect_idents_visitor used in
-    let visit = visitor#expression in
+    let visit, visit_vb = collect_scope used in
     List.iter setup_rs ~f:(fun r ->
-        Option.iter r.vb ~f:visitor#value_binding;
+        Option.iter r.vb ~f:visit_vb;
         visit r.array_opt);
     List.iter (setup_l :: setup_rs) ~f:(fun s -> Option.iter s.fwd_code_or_noop ~f:visit);
     visit shape_infer_expr;
@@ -967,7 +989,7 @@ let process_assign ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~
   let lhs_var = fresh_in_set lhs_scope_used "lhs" in
   let rhs_scope_used =
     let used = Hash_set.create (module String) in
-    let visit = (collect_idents_visitor used)#expression in
+    let visit, _ = collect_scope used in
     visit_kind visit;
     visit projections_lazy;
     visit projections_debug;

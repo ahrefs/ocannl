@@ -291,7 +291,8 @@ files.
   identifiers via `collect_idents_visitor` plus identifier-shaped tokens in string literals so
   einsum spec coefficients cannot collide), and `process_assign`'s `Option.map` callback binders
   (`lhs`/`rhs`/`rhs1..3`) are chosen via `fresh_in_set` directly against their translated scope
-  sets, so neither user bindings nor translated einsum coefficients are captured. Pinned by
+  sets (including string-literal tokens inside unexpanded nested quotations), so neither user
+  bindings nor einsum coefficients are captured. Pinned by
   `test/ppx/test_cd_wrapped_operand.ml` (expansion and cc execution) and
   `test/ppx/test_cd_wrapped_operand_err.ml` (refusal expansions).
 
