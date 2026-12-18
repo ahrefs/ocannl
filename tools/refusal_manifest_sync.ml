@@ -46,21 +46,24 @@ let fail_engine fmt =
     fmt
 
 (* The control claims reworded since [base] in the test sources the working tree changed, and the
-   old ones nothing replaced one for one. Validate [base] first so an unknown revision is a usage
-   refusal (exit 64), whereas a git failure against a valid commit (a corrupt index, a signaled git
-   child, or running outside a repository) stays an engine failure (exit 2). A source new since
+   old ones nothing replaced one for one. Validate [base] as a tree first so both commits and tree
+   revisions (e.g. [HEAD^{tree}], [git write-tree]) stay accepted while an unresolvable revision is
+   a usage refusal (exit 64), and a git failure against a valid tree (a corrupt index, a signaled
+   git child, or running outside a repository) stays an engine failure (exit 2). A source new since
    [base] has no old claims; one renamed since [base] (git's rename detection, [-M]) is read under
    its old path there; one deleted since [base] leaves every old claim unpaired; one that does not
    parse on either side contributes nothing (the scans report it). *)
-let claim_changes base =
-  (match git_run [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; base ^ "^{commit}" ] with
-  | Ok _ -> ()
-  | Error (Unix.WEXITED 1) -> refuse "--base %s does not resolve to a commit" base
+let resolve_base base =
+  match git_run [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; base ^ "^{tree}" ] with
+  | Ok oid -> String.strip oid
+  | Error (Unix.WEXITED 1) -> refuse "--base %s does not resolve to a tree" base
   | Error status ->
-      fail_engine "git rev-parse failed for --base %s (%s)" base (describe_status status));
+      fail_engine "git rev-parse failed for --base %s (%s)" base (describe_status status)
+
+let claim_changes ~base ~resolved =
   let changed =
     match
-      git_run [ "diff"; "--name-status"; "-M"; base; "--"; "test/operations"; "test/support" ]
+      git_run [ "diff"; "--name-status"; "-M"; resolved; "--"; "test/operations"; "test/support" ]
     with
     | Error status ->
         fail_engine "git diff against --base %s failed (%s)" base (describe_status status)
@@ -86,7 +89,7 @@ let claim_changes base =
         match
           (* A source added since [base], or renamed into .ml, had no claims there. *)
           if (not added) && String.is_suffix old_path ~suffix:".ml" then
-            git [ "show"; base ^ ":" ^ old_path ]
+            git [ "show"; resolved ^ ":" ^ old_path ]
           else Some ""
         with
         | None -> ([], [])
@@ -175,7 +178,8 @@ let () =
   List.iter !named ~f:(fun source ->
       if not (List.Assoc.mem catalogue source ~equal:String.equal) then
         refuse "%s is no source the refusal_control_scan_cases stanza catalogues" source);
-  let renamed_claims, unpaired_claims = claim_changes !base in
+  let resolved_base = resolve_base !base in
+  let renamed_claims, unpaired_claims = claim_changes ~base:!base ~resolved:resolved_base in
   let accepted = List.rev !accepted in
   (* The accepted entries go in first, and the plan reads the text they are in: its edits are spans
      of that text, and its sources then include theirs. *)
@@ -209,7 +213,7 @@ let () =
   (* The scanner sources whose manifest entries differ from [base]'s: a hand edit settling an
      UNRESOLVED item is one, and the next run must still re-run its goldens and the audit. *)
   let since_base =
-    match git [ "show"; !base ^ ":" ^ manifest_path ] with
+    match git [ "show"; resolved_base ^ ":" ^ manifest_path ] with
     | None -> []
     | Some base_text -> (
         match Sync.read_tables base_text with

@@ -766,20 +766,23 @@ let () =
             "GIT_COMMITTER_EMAIL=fixture@example.invalid";
           |]
       in
-      let run_git ~cwd args =
+      let run_git_out ~cwd args =
         let here = Stdlib.Sys.getcwd () in
+        let out_file = Stdlib.Filename.temp_file "ocannl-git-out-" "" in
         let devnull = Unix.openfile Stdlib.Filename.null [ Unix.O_WRONLY ] 0 in
+        let out_fd = Unix.openfile out_file [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
         let status =
           Exn.protect
             ~finally:(fun () ->
               Unix.chdir here;
-              Unix.close devnull)
+              Unix.close devnull;
+              Unix.close out_fd)
             ~f:(fun () ->
               Unix.chdir cwd;
               let pid =
                 Unix.create_process_env "git"
                   (Array.of_list ("git" :: args))
-                  clean_git_env Unix.stdin devnull devnull
+                  clean_git_env Unix.stdin out_fd devnull
               in
               let rec wait () =
                 match Unix.waitpid [] pid with
@@ -788,21 +791,39 @@ let () =
               in
               wait ())
         in
+        let output =
+          Exn.protect
+            ~finally:(fun () -> Unix.unlink out_file)
+            ~f:(fun () -> String.strip (In_channel.read_all out_file))
+        in
         if not (Poly.equal status (Unix.WEXITED 0)) then
           failwith
             (Printf.sprintf "refusal_manifest_sync_cases: fixture git %s failed"
-               (String.concat ~sep:" " args))
+               (String.concat ~sep:" " args));
+        output
       in
+      let run_git ~cwd args = ignore (run_git_out ~cwd args : string) in
       run_git ~cwd:repo [ "init"; "-q" ];
       run_git ~cwd:repo [ "add"; "-A" ];
       run_git ~cwd:repo [ "commit"; "-q"; "-m"; "init" ];
+      let tree_oid = run_git_out ~cwd:repo [ "rev-parse"; "HEAD^{tree}" ] in
+      let tree_base =
+        Fresh_process.run ~exe:sync_exe ~cwd:repo ~env:clean_git_env
+          [ "--dry-run"; "--base"; tree_oid ]
+      in
+      let tree_base_ok =
+        Fresh_process.matches ~stream:`Stdout ~exit:0 ~contains:[ "nothing to sync" ] tree_base
+      in
+      if not tree_base_ok then
+        Fresh_process.report ~label:"refusal_manifest_sync tree base" tree_base;
+      p "refusal_manifest_sync.exe accepts a git tree object as --base" tree_base_ok;
       let bad_base =
         Fresh_process.run ~exe:sync_exe ~cwd:repo ~env:clean_git_env
           [ "--dry-run"; "--base"; "no-such-revision-2837" ]
       in
       let bad_base_ok =
         Fresh_process.matches ~stream:`Stderr ~exit:64
-          ~contains:[ "--base no-such-revision-2837 does not resolve to a commit" ]
+          ~contains:[ "--base no-such-revision-2837 does not resolve to a tree" ]
           bad_base
       in
       if not bad_base_ok then Fresh_process.report ~label:"refusal_manifest_sync bad base" bad_base;
