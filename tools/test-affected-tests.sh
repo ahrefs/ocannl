@@ -1141,6 +1141,124 @@ ML
     report 0 'a comment change in a CRLF worktree matches the LF Git patch'
   else report 1 'a comment change in a CRLF worktree matches the LF Git patch' "exit $rc, trailer $verdict; $(head -n 4 "$err")"; fi
   git_q config --local --unset core.autocrlf || exit 2
+
+  # Mixed changes (gh-ocannl-2733): each comment-only library module excludes its
+  # own link-only reach and train- attribution whatever else changed, while
+  # other changed paths and data reads keep their ordinary reach.
+  # 1. t2849 shape: comment-only library .mli + non-module, non-.md config file + Markdown.
+  git_q reset -q --hard "$comment_base" || exit 2
+  printf '(** Mixed-change interface note. *)\n' >>"$repo/lib/helper.mli"
+  printf 'mixed_config = true\n' >>"$repo/cfg/base.cfg"
+  printf 'Edited Markdown beside config.\n' >"$repo/docs/notes.md"
+  git_q commit -qam mixed-comment-config || exit 2
+  affected "$comment_base..HEAD"
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = ok ] &&
+     grep -qxF "affected: comment-only reason: $comment_reason" "$err" &&
+     grep -qxF '@t3/runtest-cfgread' "$out" &&
+     grep -qxF "affected: link-only: $comment_alias" "$err" &&
+     grep -qxF "affected: link-only: $comment_train" "$err"; then
+    report 0 'a comment-only library .mli beside a non-Markdown config file is not cross-cutting'
+  else report 1 'a comment-only library .mli beside a non-Markdown config file is not cross-cutting' "exit $rc, trailer $verdict; $(head -n 4 "$err")"; fi
+
+  rc=0
+  (cd "$repo" && tools/test-run.sh prepush --since "$comment_base..HEAD" --list) >"$out" 2>"$err" || rc=$?
+  if [ "$rc" = 0 ] && grep -qxF '@t3/runtest-cfgread' "$out" &&
+     grep -qxF '@t2/runtest-scan' "$out" &&
+     ! grep -qxF "$comment_alias" "$out" &&
+     ! grep -qxF "$comment_train" "$out" &&
+     grep -q '^test-run: prepush: .* left off: 0 train-' "$err"; then
+    report 0 'prepush for a mixed comment-only .mli + config keeps config/scan reach and drops train-'
+  else report 1 'prepush for a mixed comment-only .mli + config keeps config/scan reach and drops train-' "exit $rc; $(cat "$out"); $(tail -n 4 "$err")"; fi
+
+  comment_plan
+  if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$out" &&
+     grep -qxF "merge-build-check: tests tier: comment-only reason: $comment_reason" "$out"; then
+    report 0 'the merge plan for a mixed comment-only .mli + config owes no run or train-'
+  else report 1 'the merge plan for a mixed comment-only .mli + config owes no run or train-' "exit $rc; $(cat "$out"); $(tail -n 4 "$err")"; fi
+
+  # Negative control for t2849 shape: adding one code line to lib/helper.mli restores
+  # cross-cutting reach and train- attribution.
+  printf 'val extra : int\n' >>"$repo/lib/helper.mli"
+  git_q commit -qam mixed-code-config || exit 2
+  affected "$comment_base..HEAD"
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     ! grep -q '^affected: comment-only reason:' "$err" &&
+     grep -q '^affected: CROSS-CUTTING reason: lib/helper\.mli (' "$err"; then
+    report 0 'negative control: one code line in the mixed .mli restores cross-cutting reach'
+  else report 1 'negative control: one code line in the mixed .mli restores cross-cutting reach' "exit $rc, trailer $verdict; $(head -n 4 "$err")"; fi
+
+  rc=0
+  (cd "$repo" && tools/test-run.sh prepush --since "$comment_base..HEAD" --list) >"$out" 2>"$err" || rc=$?
+  if [ "$rc" = 2 ] && grep -qxF "test-run: prepush: train: $comment_train" "$err"; then
+    report 0 'negative control: one code line in the mixed .mli refuses prepush and attributes train-'
+  else report 1 'negative control: one code line in the mixed .mli refuses prepush and attributes train-' "exit $rc; $(tail -n 6 "$err")"; fi
+
+  comment_plan
+  if [ "$rc" = 0 ] && grep -q '^ship-pr-merge-plan: unadmitted .*runtest' "$out" &&
+     grep -q "ship-pr-merge-plan: unadmitted .*$comment_train" "$out"; then
+    report 0 'negative control: one code line in the mixed .mli owes runtest and train- in merge plan'
+  else report 1 'negative control: one code line in the mixed .mli owes runtest and train- in merge plan' "exit $rc; $(cat "$out"); $(tail -n 4 "$err")"; fi
+
+  # 2. Mixed library change: comment-only edit in wide library (core) plus a real code
+  # edit in a separate narrow library (leaf) keeps leaf's direct and link-only reach
+  # while excluding core's comment-only link-only reach and train-.
+  git_q reset -q --hard "$comment_base" || exit 2
+  printf 'let a = 1\nlet b = 2\n' >"$repo/lib/leaf.ml"
+  printf 'let () = ignore Leaf.a\n' >"$repo/t1/ta.ml"
+  printf 'let () = ()\n' >"$repo/t1/tb.ml"
+  git_q commit -qam mixed-two-libs-base || exit 2
+  two_libs_base=$(git_q rev-parse HEAD) || exit 2
+  printf '(** Wide library comment-only edit. *)\n' >>"$repo/lib/helper.mli"
+  printf 'let a = 10\nlet b = 2\n' >"$repo/lib/leaf.ml"
+  git_q commit -qam mixed-two-libs-head || exit 2
+  mixed_two_reason='comment-only library edit(s) (lib/helper.mli) add no link-only reach. Compile and scans cover their link-only reach.'
+  affected "$two_libs_base..HEAD"
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = ok ] &&
+     grep -qxF "affected: comment-only reason: $mixed_two_reason" "$err" &&
+     grep -qxF '@t1/runtest-ta' "$out" &&
+     grep -qxF '@t1/runtest-tb' "$out"; then
+    report 0 'a comment-only wide library beside a narrow library code edit is not cross-cutting'
+  else report 1 'a comment-only wide library beside a narrow library code edit is not cross-cutting' "exit $rc, trailer $verdict; $(head -n 4 "$err")"; fi
+
+  rc=0
+  (cd "$repo" && tools/test-run.sh prepush --since "$two_libs_base..HEAD" --list) >"$out" 2>"$err" || rc=$?
+  if [ "$rc" = 0 ] && grep -qxF '@t1/runtest-ta' "$out" &&
+     grep -qxF '@t1/runtest-tb' "$out" &&
+     grep -qxF '@t1/runtest-t_leaf' "$out" &&
+     ! grep -qxF "$comment_alias" "$out" &&
+     ! grep -qxF "$comment_train" "$out" &&
+     grep -q '^test-run: prepush: .* left off: 0 train-' "$err"; then
+    report 0 'prepush keeps the narrow library direct and link-only tests and drops the comment-only wide library reach'
+  else report 1 'prepush keeps the narrow library direct and link-only tests and drops the comment-only wide library reach' "exit $rc; $(cat "$out"); $(tail -n 4 "$err")"; fi
+
+  # 3. Same-library mixed change: comment-only lib/core.ml (sorts first) beside a real
+  # code edit in lib/helper.ml still stays cross-cutting and blames lib/helper.ml.
+  git_q reset -q --hard "$comment_base" || exit 2
+  printf '\n(* Same-library comment-only edit. *)\n' >>"$repo/lib/core.ml"
+  printf 'let used = 1\nlet unused = 3\n' >"$repo/lib/helper.ml"
+  affected "$comment_base"
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     ! grep -q '^affected: comment-only reason:' "$err" &&
+     grep -q '^affected: CROSS-CUTTING reason: lib/helper\.ml (' "$err"; then
+    report 0 'a comment-only sibling in the same library does not mask or take blame for a real code edit'
+  else report 1 'a comment-only sibling in the same library does not mask or take blame for a real code edit' "exit $rc, trailer $verdict; $(head -n 4 "$err")"; fi
+
+  # 4. An owner whose own code is not all known (-open Leaf on t1/t_leaf) still drops
+  # into comment-only link-only reach when its linked library only changed comments.
+  git_q reset -q --hard "$comment_base" || exit 2
+  printf '\n(* Leaf comment-only edit. *)\n' >>"$repo/lib/leaf.ml"
+  affected "$comment_base" --why @t1/runtest-t_leaf
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = ok ] &&
+     grep -qxF 'affected: link-only: @t1/runtest-t_leaf' "$err" &&
+     grep -qF 'affected: why @t1/runtest-t_leaf: LINK-ONLY: printed last' "$err"; then
+    report 0 'an unknown-code owner (-open) stays link-only for a comment-only edit to its library'
+  else report 1 'an unknown-code owner (-open) stays link-only for a comment-only edit to its library' "exit $rc, trailer $verdict; $(tail -n 8 "$err")"; fi
+
   git_q reset -q --hard "$comment_fixture_start" || exit 2
 fi
 
@@ -1749,7 +1867,7 @@ if harness_leg 'negative controls'; then
     --files t4/t_gate.ml -- @t4/runtest-gated @t4/runtest-t_gate @t4/runtest-t_gate-pre
   # shellcheck disable=SC2086
   control 'the guess tier'"'"'s rank is what lists an alias needing one listed blind' \
-    'my %rank = (main => 3, guess => 2, link => 1);' 'my %rank = (main => 3, link => 1);' \
+    'my %rank = (main => 4, guess => 3, link => 2, comment_link => 1);' 'my %rank = (main => 4, link => 2, comment_link => 1);' \
     --files docs/other.md -- $opaque_all
   # Both rankings read the fixture's re-export of Helper from Core, which the
   # git-forms leg's trunk commit replaces: without it, gen-v1 is link-only for
