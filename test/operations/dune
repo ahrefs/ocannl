@@ -11587,6 +11587,15 @@
  (libraries base stdio ll_test arrayjit.verdict arrayjit.ir pprint))
 
 (test
+ ; ocannl-backend: none -- renders IR documents through the pretty-printer and never creates a
+ ; context, so no configured backend can change what it prints.
+ (name ll_printer_styles)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules ll_printer_styles)
+ (libraries base ll_test arrayjit.verdict arrayjit.ir arrayjit.utils pprint))
+
+(test
  ; ocannl-backend: none -- compares host arrays without compiling or running a kernel.
  (name ll_test_close)
  (package neural_nets_lib)
