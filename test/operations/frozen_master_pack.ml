@@ -25,8 +25,10 @@ let half_twin master =
   t
 
 let constant ~label ~dims values =
-  let m = NTDSL.ndarray values ~label:[ label ] ~output_dims:dims ~top_down_prec:false () in
-  Tn.update_prec m.Tensor.value Ir.Ops.single;
+  let m =
+    NTDSL.ndarray ~prec:Ir.Ops.single values ~label:[ label ] ~output_dims:dims ~top_down_prec:false
+      ()
+  in
   Train.set_materialized m.Tensor.value;
   m
 
@@ -146,11 +148,10 @@ let () =
   let output () =
     let a = NTDSL.init ~l:"inference_input" ~prec:Ir.Ops.single ~i:[ n ] ~o:[ n ] ~f:a_cell () in
     let m =
-      NTDSL.ndarray
+      NTDSL.ndarray ~prec:Ir.Ops.single
         (Array.init (n * n) ~f:(fun i -> b_cell (Ll_test.unflat ~dims i) +. (2. **. -12.)))
         ~label:[ "inference_master" ] ~input_dims:[ n ] ~output_dims:[ n ] ~top_down_prec:false ()
     in
-    Tn.update_prec m.Tensor.value Ir.Ops.single;
     let b = half_twin m in
     let%op out = a * b in
     Tn.update_prec out.Tensor.value Ir.Ops.single;

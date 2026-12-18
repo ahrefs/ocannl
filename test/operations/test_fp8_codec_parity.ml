@@ -48,7 +48,7 @@ let narrow_on_device ?label ?(src_prec = Ir.Ops.single) values =
   Tensor.unsafe_reinitialize ();
   let ctx = Context.auto () in
   let src =
-    TDSL.ndarray values ~label:[ "codec_src" ]
+    TDSL.ndarray ~prec:src_prec values ~label:[ "codec_src" ]
       ~output_dims:[ Array.length values ]
       ~top_down_prec:false ()
   in
@@ -56,10 +56,9 @@ let narrow_on_device ?label ?(src_prec = Ir.Ops.single) values =
      destination's fp8 backwards into it, and then the kernel is [dst[i] = src[i]] over two fp8
      buffers — a byte copy, with the narrowing having happened on the host when the source was
      filled. The test then compares the host codec with itself and passes on every backend while
-     emitting no conversion at all. [~top_down_prec:false] and the explicit [update_prec] together
-     are what make the emitted statement a conversion; the generated source is the check (a
-     conversion of [src[i]] from a buffer declared at [src_prec]). *)
-  Ir.Tnode.update_prec src.Tensor.value src_prec;
+     emitting no conversion at all. [~top_down_prec:false] and [~prec:src_prec] together are what
+     make the emitted statement a conversion; the generated source is the check (a conversion of
+     [src[i]] from a buffer declared at [src_prec]). *)
   Train.set_materialized src.Tensor.value;
   let dst = TDSL.O.( *. ) ?label src (TDSL.number 1.0) in
   Ir.Tnode.update_prec dst.Tensor.value Ir.Ops.fp8;
@@ -177,17 +176,19 @@ let () =
   let pow_narrowed =
     Tensor.unsafe_reinitialize ();
     let ctx = Context.auto () in
-    let base = TDSL.ndarray [| two_pow (-16) |] ~label:[ "codec_pow" ] ~output_dims:[ 1 ] () in
+    let base =
+      TDSL.ndarray ~prec:Ir.Ops.fp8 [| two_pow (-16) |] ~label:[ "codec_pow" ] ~output_dims:[ 1 ] ()
+    in
     (* The exponent is a materialized TENSOR, not the literal [**. 5.0] takes. With a literal the
        optimizer expands the power into a multiplication chain, and on a backend that narrows every
        intermediate to fp8 (HIP: its arithmetic renders AT fp8, unlike cc's f32 compute seam) the
        first product already underflows to zero — the chain never reaches the window and the leg
        passes for the wrong reason. One [powf] over runtime operands is what puts a single
        operator's f32 result at 2^-80. *)
-    let expo = TDSL.ndarray [| 5.0 |] ~label:[ "codec_exp" ] ~output_dims:[ 1 ] () in
-    List.iter [ base; expo ] ~f:(fun t ->
-        Ir.Tnode.update_prec t.Tensor.value Ir.Ops.fp8;
-        Train.set_materialized t.Tensor.value);
+    let expo =
+      TDSL.ndarray ~prec:Ir.Ops.fp8 [| 5.0 |] ~label:[ "codec_exp" ] ~output_dims:[ 1 ] ()
+    in
+    List.iter [ base; expo ] ~f:(fun t -> Train.set_materialized t.Tensor.value);
     (* Named, so its debug artifacts do not collide with the narrowing routine's: a same-named
        routine silently overwrites the earlier one's .c/.ll (AGENTS.md), and reading the emitted
        kernel is how this leg was checked to be non-vacuous. *)
