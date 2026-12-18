@@ -1,0 +1,54 @@
+hazard 1 transposed self-read: unfused computes [1, 2, 13, 12]: true
+hazard 1 transposed self-read: hand-relocated miscomputes [1, 13, 11, 12] (premise): true
+hazard 1 transposed self-read: Fuse_epilogue refuses non-identity read of tail output: true
+hazard 1 transposed self-read: witness agrees: true
+hazard 1 transposed self-read: attempted fusion preserves unfused values: true
+hazard 1 Round_read transposed self-read: Fuse_epilogue refuses: true
+hazard 1 fixed-index self-read out[0, 0]: Fuse_epilogue refuses: true
+hazard 1 identity self-read without reading target: still refused: true
+hazard 1 control identity self-read: unfused computes [101, 202, 311, 412]: true
+hazard 1 control identity self-read: Fuse_epilogue admits: true
+hazard 1 control identity self-read: removes original tail loops: true
+hazard 1 control identity self-read: preserves output store: true
+hazard 1 control identity self-read: fused matches unfused: true
+hazard 2a leaf Zero_out: unfused matches closed form: true
+hazard 2a leaf Zero_out: hand-relocated miscomputes (premise): true
+hazard 2a leaf Zero_out: Fuse_epilogue refuses later write: true
+hazard 2a leaf Zero_out: witness agrees: true
+hazard 2a leaf Zero_out: attempted fusion preserves unfused values: true
+hazard 2b leaf Scan_loop: unfused matches closed form: true
+hazard 2b leaf Scan_loop: hand-relocated miscomputes (premise): true
+hazard 2b leaf Scan_loop: Fuse_epilogue refuses later write: true
+hazard 2b leaf Scan_loop: witness agrees: true
+hazard 2b leaf Scan_loop: attempted fusion preserves unfused values: true
+hazard 2c after Zero_out: unfused matches closed form: true
+hazard 2c after Zero_out: hand-relocated miscomputes (premise): true
+hazard 2c after Zero_out: Fuse_epilogue refuses later write: true
+hazard 2c after Zero_out: witness agrees: true
+hazard 2c after Zero_out: attempted fusion preserves unfused values: true
+hazard 2d after Scan_loop under distinct binder: unfused matches closed form: true
+hazard 2d after Scan_loop under distinct binder: hand-relocated miscomputes (premise): true
+hazard 2d after Scan_loop under distinct binder: Fuse_epilogue refuses later write: true
+hazard 2d after Scan_loop under distinct binder: witness agrees: true
+hazard 2d after Scan_loop under distinct binder: attempted fusion preserves unfused values: true
+hazard 2e after guarded duplicate binder: Fuse_epilogue refuses: true
+hazard 2e after alien-loop duplicate binder: Fuse_epilogue refuses: true
+hazard 2f leaf Staged_compilation: Fuse_epilogue refuses: true
+hazard 2 control leaf unrelated Zero_out/Scan_loop: unfused computes [11, 12]: true
+hazard 2 control leaf unrelated Zero_out/Scan_loop: Fuse_epilogue admits: true
+hazard 2 control leaf unrelated Zero_out/Scan_loop: removes original tail loop: true
+hazard 2 control leaf unrelated Zero_out/Scan_loop: preserves output store: true
+hazard 2 control leaf unrelated Zero_out/Scan_loop: fused matches unfused: true
+hazard 2 control after unrelated Zero_out/Scan_loop: unfused computes [11, 12]: true
+hazard 2 control after unrelated Zero_out/Scan_loop: Fuse_epilogue admits: true
+hazard 2 control after unrelated Zero_out/Scan_loop: removes original tail loop: true
+hazard 2 control after unrelated Zero_out/Scan_loop: preserves output store: true
+hazard 2 control after unrelated Zero_out/Scan_loop: fused matches unfused: true
+whole-K witness: accepted probe returns None: true
+whole-K witness: accepted probe mints 0 symbols: true
+whole-K can_fuse_epilogue: returns true and mints 0 symbols: true
+whole-K fuse_epilogue_result: succeeds and mints its two tile symbols: true
+whole-K fuse_epilogue_result: removes original tail loops: true
+whole-K fuse_epilogue_result: unfused computes [29, 32, 53, 60]: true
+whole-K fuse_epilogue_result: fused matches unfused: true
+epilogue_fusion_tail_hazards: done

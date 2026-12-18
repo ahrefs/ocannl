@@ -8575,6 +8575,22 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-2915: Fuse_epilogue refuses non-identity reads of the tail's own output, refuses plain
+; sites followed by a later write of the reduction output (Zero_out, Scan_loop, Staged_compilation,
+; or a duplicate reduction binder under a later guard/loop), and leaves Indexing's symbol counter
+; unchanged in fuse_epilogue_witness; hand-built IR executed through Ll_test.interpret.
+
+(test
+ ; ocannl-backend: none -- hand-built IR judged by Schedule and run by Ll_test.interpret; nothing
+ ; compiles or runs on a backend.
+ (name epilogue_fusion_tail_hazards)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules epilogue_fusion_tail_hazards)
+ (libraries base ocannl pprint stdio arrayjit.verdict ll_test)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 ; gh-ocannl-1729: prose claiming exact partial sums sits beside an `Ll_test.exact_partials`
 ; derivation. Same arrangement as verdict_ratchet: recursive globs over both packages' test
 ; directories, handed over as a response file. The reader's boundary is in
