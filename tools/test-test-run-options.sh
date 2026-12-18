@@ -19,7 +19,7 @@
 # header. Leg numbers are the harness's, not this file's: they stayed as they
 # were when it was one file, so a member's are not consecutive.
 #
-# Groups: #group-alive (1, 2-3, 4, 5), #stop (6-7, 8, 67, 101), #queries (39), #options (26-28, 37, 89, 120, 107, 103, 94, 119, 95, 96, 98, 125, 126, 127, 128), #hermetic (70).
+# Groups: #group-alive (1, 2-3, 4, 5), #stop (6-7, 8, 67, 101), #queries (39), #options (26-28, 37, 89, 120, 107, 103, 94, 119, 95, 96, 98, 125, 126, 127, 129), #hermetic (70).
 #
 # Legs:
 # 107. capped single-test builds retain stderr before timeout, with plan boundaries.
@@ -60,7 +60,7 @@
 #      and no run directory; fresh and repeat --direct, whose operands are
 #      aliases, still reach dune; a mutant cutting the arm turns every refusal
 #      probe red (gh-ocannl-2668).
-# 128. a green, clean git-backed run with `--expect-backend cc` whose command
+# 129. a green, clean git-backed run with `--expect-backend cc` whose command
 #      `owed-run.sh cmd-cover` admits ends by printing `record owed run:
 #      tools/owed-run.sh record <dir>` (shell-quoted); red, dirty, filtered,
 #      non-cc, missing-expect-backend, non-git, and missing-owed-run runs print
@@ -3835,9 +3835,9 @@ cp "$SRC" "$repeat_root/tools/test-run.sh"
 }
 harness_leg_run '127: a leading alias is refused before the slot #options' leg_127
 
-leg_128() {
+leg_129() {
   if ! command -v git >/dev/null 2>&1; then
-    skip 'owed-run record hint on green clean owed runs (leg 128)' 'no git on PATH'
+    skip 'owed-run record hint on green clean owed runs (leg 129)' 'no git on PATH'
     return
   fi
   local owed_root=$TMP/owed-hint-repo saved_repeat_root=$repeat_root
@@ -3845,6 +3845,7 @@ leg_128() {
   local owed_head last_line want_line rec_line rec_rc
   local space_runs="$TMP/owed hint runs"
   local oh_git_env=(env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null)
+  oh_git() { GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null harness_git "$@"; }
   rm -rf "$owed_root" "$space_runs"
   mkdir -p "$owed_root/tools" "$owed_root/scripts" "$owed_root/test/config" \
     "$owed_root/arrayjit/test" "$owed_root/_build"
@@ -3853,18 +3854,18 @@ leg_128() {
     cp "$HERE/owed-run.sh" "$owed_root/tools/owed-run.sh" &&
     chmod +x "$owed_root/tools/test-run.sh" "$owed_root/tools/owed-run.sh" &&
     printf 'clean\n' >"$owed_root/NOTES" ||
-    { report 1 'stage git-backed fixture for leg 128'; return; }
-  if ! { "${oh_git_env[@]}" git init -q "$owed_root" &&
-         "${oh_git_env[@]}" git -C "$owed_root" config user.name harness &&
-         "${oh_git_env[@]}" git -C "$owed_root" config user.email harness@invalid &&
-         "${oh_git_env[@]}" git -C "$owed_root" config commit.gpgsign false &&
-         "${oh_git_env[@]}" git -C "$owed_root" config core.autocrlf false &&
-         "${oh_git_env[@]}" git -C "$owed_root" add -A &&
-         "${oh_git_env[@]}" git -C "$owed_root" commit -q --no-verify -m fixture; }; then
-    report 1 'commit git-backed fixture for leg 128'
+    { report 1 'stage git-backed fixture for leg 129'; return; }
+  if ! { oh_git init -q "$owed_root" &&
+         oh_git -C "$owed_root" config user.name harness &&
+         oh_git -C "$owed_root" config user.email harness@invalid &&
+         oh_git -C "$owed_root" config commit.gpgsign false &&
+         oh_git -C "$owed_root" config core.autocrlf false &&
+         oh_git -C "$owed_root" add -A &&
+         oh_git -C "$owed_root" commit -q --no-verify -m fixture; }; then
+    report 1 'commit git-backed fixture for leg 129'
     return
   fi
-  owed_head=$("${oh_git_env[@]}" git -C "$owed_root" rev-parse HEAD)
+  owed_head=$(oh_git -C "$owed_root" rev-parse HEAD)
 
   repeat_root=$owed_root
   fixture_launcher=("${oh_git_env[@]}")
@@ -3880,7 +3881,7 @@ leg_128() {
     # shellcheck disable=SC2086 # probe arguments, split on purpose
     argv_probe "$pos_tag" $pos_args
     last_line=$(printf '%s\n' "$argv_out" | tail -n 1)
-    want_line="record owed run: tools/owed-run.sh record $argv_dir"
+    want_line=$(printf 'record owed run: tools/owed-run.sh record %q' "$argv_dir")
     rec_rc=0
     rec_line=$(cd "$owed_root" && "${oh_git_env[@]}" "${BASH:-bash}" tools/owed-run.sh record "$argv_dir" --print 2>&1) || rec_rc=$?
     if [ "$argv_rc" != 0 ] || [ -z "$argv_dir" ] || [ "$last_line" != "$want_line" ] ||
@@ -3895,7 +3896,8 @@ leg_128() {
   fi
 
   # Status on the finished eligible run prints the same line, and a run directory with spaces is shell-quoted.
-  local train_dir=$argv_dir status_out status_rc=0
+  local train_dir=$argv_dir train_want status_out status_rc=0
+  train_want=$(printf 'record owed run: tools/owed-run.sh record %q' "$train_dir")
   status_out=$("${oh_git_env[@]}" OCANNL_TOOL_TEST_RUNS="$TMP/argv-runs-oh-train" \
     "$owed_root/tools/test-run.sh" status "$train_dir" 2>&1) || status_rc=$?
   argv_runs=$space_runs
@@ -3906,13 +3908,13 @@ leg_128() {
   space_want=$(printf 'record owed run: tools/owed-run.sh record %q' "$argv_dir")
   space_rec_out=$(cd "$owed_root" && "${oh_git_env[@]}" "${BASH:-bash}" -c "${space_last#record owed run: } --print" 2>&1) || space_rec_rc=$?
   if [ "$status_rc" = 0 ] &&
-     [ "$(printf '%s\n' "$status_out" | tail -n 1)" = "record owed run: tools/owed-run.sh record $train_dir" ] &&
+     [ "$(printf '%s\n' "$status_out" | tail -n 1)" = "$train_want" ] &&
      [ "$argv_rc" = 0 ] && [ "$space_last" = "$space_want" ] && [ "$space_rec_rc" = 0 ] &&
      [[ $space_rec_out == "owed-run: v2 run head=$owed_head "* ]]; then
     report 0 'status reprints the owed-run record line and paths with spaces are shell-quoted for direct execution'
   else
     report 1 'status reprints the owed-run record line and paths with spaces are shell-quoted for direct execution' \
-      "status_rc=$status_rc status_last='$(printf '%s\n' "$status_out" | tail -n 1)' space_rc=$argv_rc space_last='$space_last' space_want='$space_want' rec_rc=$space_rec_rc rec='$space_rec_out'"
+      "status_rc=$status_rc status_last='$(printf '%s\n' "$status_out" | tail -n 1)' train_want='$train_want' space_rc=$argv_rc space_last='$space_last' space_want='$space_want' rec_rc=$space_rec_rc rec='$space_rec_out'"
   fi
 
   # Negative cases: red run, dirty tree, filtered form, non-cc backend, missing --expect-backend, non-git checkout, missing owed-run.sh.
@@ -3948,10 +3950,18 @@ leg_128() {
   argv_probe oh-neg-nogit run --expect-backend cc runtest -j 4
   check_no_hint no-git-head 0
 
+  # Commit the deletion of owed-run.sh so the missing-helper check runs on a clean tree.
   repeat_root=$owed_root
-  rm -f "$owed_root/tools/owed-run.sh"
-  argv_probe oh-neg-no-owed run --expect-backend cc runtest -j 4
-  check_no_hint missing-owed-run 0
+  if ! { oh_git -C "$owed_root" rm -q tools/owed-run.sh &&
+         oh_git -C "$owed_root" commit -q --no-verify -m 'remove owed-run.sh'; }; then
+    neg_bad="$neg_bad [missing-owed-run: could not commit removal of tools/owed-run.sh]"
+  else
+    argv_probe oh-neg-no-owed run --expect-backend cc runtest -j 4
+    check_no_hint missing-owed-run 0
+    if [ ! -f "$argv_dir/dirty" ] || [ -s "$argv_dir/dirty" ]; then
+      neg_bad="$neg_bad [missing-owed-run: checkout was not clean (dirty=$(cat "$argv_dir/dirty" 2>&1))]"
+    fi
+  fi
 
   fixture_launcher=()
   repeat_root=$saved_repeat_root
@@ -3964,6 +3974,6 @@ leg_128() {
     report 1 'red, dirty, filtered, non-cc, missing-expect-backend, non-git, and missing-owed-run runs print no record hint' "$neg_bad"
   fi
 }
-harness_leg_run '128: green clean owed runs print the exact owed-run.sh record command #options' leg_128
+harness_leg_run '129: green clean owed runs print the exact owed-run.sh record command #options' leg_129
 
 test_run_close
