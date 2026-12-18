@@ -896,8 +896,16 @@ files.
   substitution makes the consumed axes factorable (gh-ocannl-2127). `reduce_row_constraint` raises
   `Given_up` there; application and elimination keep the whole row and its total, as the closed-row
   path does. Storing `Unconstrained` on the tail loses the equation between incremental solves.
+  When a divisor already stored in `divided_by` later solves to a non-factorable composite
+  (`s_dim_one_in_bounds_constr` / `subst_total_elems_divided_by`, gh-ocannl-2930), bare
+  reapplication on the row variable is insufficient across incremental solves (`apply_row_constraint`
+  swallows the unchanged stored total via `On_var { updated = false }` while `a`/`b` are not
+  indexed on the row); instead, the stored total is cleared to `Unconstrained` and evicted onto a
+  whole-row `Rows_constr` with the substituted divisor list as flank axes (`divided_by = []`),
+  reusing `Given_up` retention and `Shape.refuse_unsolved`'s sizing remedy.
   `test/operations/row_total_pending` pins both flanks, every closing stage, a later wrong total
-  and inference of the remaining factor. A total still undecidable at closure is refused by
+  and inference of the remaining factor; `test/einsum/test_unify_row_stored_constraint` pins the
+  late-divisor handoff too. A total still undecidable at closure is refused by
   `Shape.refuse_unsolved` with the axis and a sizing remedy.
 - The packed sampler's round-up total (`Total_elems` over a `Strided_var { round_up = true }`,
   minted by `Uint4x32_to_prec`) has to wait for the same use-site bound, in

@@ -2115,7 +2115,7 @@ let rec row_conjunction ~prov ~origin stage constr1 constr2 =
             let c2_val = Utils.safe_force c2 in
             let lhs = c1_val * d2 in
             let rhs = c2_val * d1 in
-            if lhs = rhs then Some ([], constr2)
+            if lhs = rhs then Some ([ Dim_eq { d1 = Var v1; d2 = Var v2; origin } ], constr2)
             else if lhs % rhs = 0 then
               (* lhs = k * rhs, so c1 * v1 * d2 = k * c2 * v2 * d1 *)
               (* v1 = (k * c2 * d1) / (c1 * d2) * v2 *)
@@ -2687,10 +2687,18 @@ let s_dim_one_in_row v ~value in_ =
     dims = List.map in_.dims ~f:(fun in_ -> s_dim_one v ~value ~in_);
   }
 
-(* The substituted constraint, and whether a dimension solution should re-emit it: the arms that
-   learned something its stored form cannot show at once (a divisor or a solved counter) say [true]
-   ([s_dim_one_in_bounds_constr]). *)
-let subst_row_constraint_impl ~subst_in_dim ~get_dim_val stage constr : row_constraint * bool =
+type row_constr_subst_action =
+  | Keep
+  | Reapply
+  | Evict_to_flank of { numerator : total_elems; dims : dim list }
+
+(* The substituted constraint, and how a dimension solution should follow up on a stored bounds
+   entry ({!s_dim_one_in_bounds_constr}): [Keep] leaves it as-is, [Reapply] re-emits it on the bare
+   row variable (when a divisor factored or a [Strided_var] counter changed), and [Evict_to_flank]
+   hands an unfactorable substituted divisor list back to a whole-row [Rows_constr] so the existing
+   [Given_up] retention path (gh-ocannl-2127) keeps it alive until the composite parts resolve. *)
+let subst_row_constraint_impl ~subst_in_dim ~get_dim_val stage constr :
+    row_constraint * row_constr_subst_action =
   let subst_total_elems_divided_by numerator divided_by ~keep_axis =
     let substituted_divided_by = List.map divided_by ~f:(fun v -> subst_in_dim (Var v)) in
     fail_if_total_elems_over_sym substituted_divided_by;
@@ -2700,7 +2708,7 @@ let subst_row_constraint_impl ~subst_in_dim ~get_dim_val stage constr : row_cons
     match collect_factors substituted_divided_by with
     (* A solution that reaches no divisor says nothing new: reapplying here made every such row
        re-emit at every dimension solution (gh-ocannl-1977). *)
-    | _ when untouched -> (Total_elems { numerator; divided_by; keep_axis }, false)
+    | _ when untouched -> (Total_elems { numerator; divided_by; keep_axis }, Keep)
     | Some (known_product, residual_vars) ->
         ( Total_elems
             {
@@ -2708,10 +2716,18 @@ let subst_row_constraint_impl ~subst_in_dim ~get_dim_val stage constr : row_cons
               divided_by = List.rev residual_vars;
               keep_axis;
             },
-          true )
+          Reapply )
     | None ->
-        (* Fall back to preserving the original constraint *)
-        (Total_elems { numerator; divided_by; keep_axis }, false)
+        (* A divisor substituted to a non-factorable composite (e.g. an open [Concat] or unpadded
+           [Affine]) cannot stay in [divided_by] without losing its revisit when the composite's
+           parts solve: preserve the constraint for [subst_row_constraint] callers, and tell
+           [s_dim_one_in_bounds_constr] to evict it onto a whole-row [Rows_constr] flank
+           (gh-ocannl-2930). *)
+        ( Total_elems { numerator; divided_by; keep_axis },
+          Evict_to_flank { numerator; dims = substituted_divided_by } )
+  in
+  let reapply_unless_evict (constr, action) =
+    match action with Evict_to_flank _ -> (constr, action) | Keep | Reapply -> (constr, Reapply)
   in
   match constr with
   | Total_elems { numerator = Strided_var { coeff; var; denom; round_up }; divided_by; keep_axis }
@@ -2719,7 +2735,7 @@ let subst_row_constraint_impl ~subst_in_dim ~get_dim_val stage constr : row_cons
       let dim = Option.value_exn (get_dim_val var) in
       let coeff_val = Utils.safe_force coeff in
       let tot = coeff_val * dim in
-      let constr, _ =
+      let res =
         if round_up then
           (* The solved variable determines the total only up to the slack window [coeff*(var-1) <
              total*denom <= coeff*var]; an otherwise-unconstrained total defaults to [hi] (all
@@ -2736,7 +2752,7 @@ let subst_row_constraint_impl ~subst_in_dim ~get_dim_val stage constr : row_cons
                     %{denom#Int}"],
                  [ Rows_constr_failed { constr } ] )
       in
-      (constr, true)
+      reapply_unless_evict res
   | Total_elems { numerator = Strided_var { var; _ } as numerator; divided_by; keep_axis }
     when match subst_in_dim (Var var) with Affine _ | Concat _ -> true | _ -> false ->
       (* The tie's variable is solved to a window or a concatenation whose extent the substitution
@@ -2755,7 +2771,7 @@ let subst_row_constraint_impl ~subst_in_dim ~get_dim_val stage constr : row_cons
              [divided_by] too, matching the [get_dim_val] arm above. *)
           let coeff_val = Utils.safe_force coeff in
           let new_num = coeff_val * d in
-          let constr, _ =
+          let res =
             if round_up then
               let lo = (coeff_val * (d - 1) / denom) + 1 and hi = new_num / denom in
               subst_total_elems_divided_by (Range_elems { lo; hi }) divided_by ~keep_axis
@@ -2768,21 +2784,19 @@ let subst_row_constraint_impl ~subst_in_dim ~get_dim_val stage constr : row_cons
                       divisible",
                      [ Dim_mismatch [ value ] ] )
           in
-          (constr, true)
+          reapply_unless_evict res
       | Dim _ ->
           (* Stage 1: Don't force coeff yet, keep the constraint as-is *)
           ( Total_elems
               { numerator = Strided_var { coeff; var; denom; round_up }; divided_by; keep_axis },
-            true )
+            Reapply )
       | Var v' ->
           (* Substitute [divided_by] as well: a self-tied row holds [var] in both the numerator and
              [divided_by], so leaving [divided_by] untouched retains the solved [var]. *)
-          let constr, _ =
-            subst_total_elems_divided_by
-              (Strided_var { coeff; var = v'; denom; round_up })
-              divided_by ~keep_axis
-          in
-          (constr, true)
+          reapply_unless_evict
+          @@ subst_total_elems_divided_by
+               (Strided_var { coeff; var = v'; denom; round_up })
+               divided_by ~keep_axis
       | Sym _ as value ->
           (* gh-490 v1: symbolic dimensions do not participate in total-elements arithmetic. *)
           raise
@@ -2794,8 +2808,8 @@ let subst_row_constraint_impl ~subst_in_dim ~get_dim_val stage constr : row_cons
       subst_total_elems_divided_by numerator divided_by ~keep_axis
   | Exact dims ->
       (* The constraint update does not affect its applicability, so we don't need to reapply it. *)
-      (Exact (List.map dims ~f:subst_in_dim), false)
-  | Unconstrained -> (constr, false)
+      (Exact (List.map dims ~f:subst_in_dim), Keep)
+  | Unconstrained -> (constr, Keep)
 
 let s_dim_one_in_row_constr stage v ~value constr =
   let get_dim_val v' =
@@ -2809,14 +2823,24 @@ let s_dim_one_in_row_constr stage v ~value constr =
    re-emits ({!visit_rows_for_dim}). Re-emitting on a changed divisor or [Strided_var] counter is
    required (gh-ocannl-2858): at Stage 7 [process_shape_row] drops [Shape_row] ([keep = []]) on a
    row whose stored total cannot eliminate yet, so without re-emission a late divisor or counter
-   solution leaves the open row permanently unresolved ([row_reapply_emission_order]). *)
+   solution leaves the open row permanently unresolved ([row_reapply_emission_order]). When a
+   divisor solves to a non-factorable composite, evicting the total onto a whole-row [Rows_constr]
+   flank reuses gh-ocannl-2127's [Given_up] retention across incremental solves (gh-ocannl-2930). *)
 let s_dim_one_in_bounds_constr stage v ~value ~key ~origin constr :
     row_constraint * constraint_ list =
-  let constr, reapply = s_dim_one_in_row_constr stage v ~value constr in
-  let more =
-    if reapply then [ Rows_constr { r = One_row (row_of_var key []); constr; origin } ] else []
-  in
-  (constr, more)
+  match s_dim_one_in_row_constr stage v ~value constr with
+  | constr, Keep -> (constr, [])
+  | constr, Reapply -> (constr, [ Rows_constr { r = One_row (row_of_var key []); constr; origin } ])
+  | _, Evict_to_flank { numerator; dims } ->
+      ( Unconstrained,
+        [
+          Rows_constr
+            {
+              r = One_row { beg_dims = []; dims; bcast = Row_var key; prov = [] };
+              constr = Total_elems { numerator; divided_by = []; keep_axis = false };
+              origin;
+            };
+        ] )
 
 (* A concatenated axis of concrete components is a plain axis of their sum whatever brought it
    there: substituting a variable, or a spec with none to substitute ([2^3 =>], gh-ocannl-2019).
@@ -5096,12 +5120,10 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
                 (* Preserve the whole-row retry (at the base of the fold, ahead of [Row_ineq]s after
                    driver reversal) when transferring a non-[Unconstrained] constraint onto an open
                    row and [apply_row_constraint] did not already requeue it on [v2]:
-                   [row_conjunction] can drop one side's [Strided_var] tie or [keep_axis], an open
-                   [divided_by] variable later solved to [Concat] needs the whole-row [Given_up]
-                   retry (gh-ocannl-2127), and Stage3+ incremental solves need
-                   [eliminate_rows_constraint] to see [v2]. Closed rows, [Unconstrained] entries,
-                   and already-requeued open constraints ([In_extras] / [Unretained]) need no second
-                   [Rows_constr]. *)
+                   [row_conjunction] can drop [keep_axis] (Case 9c), and Stage3+ incremental solves
+                   need [eliminate_rows_constraint] to see [v2] (e.g. Stage7 [Exact] transfers,
+                   Cases 8a–8b). Closed rows, [Unconstrained] entries, and already-requeued open
+                   constraints ([In_extras] / [Unretained]) need no second [Rows_constr]. *)
                 let open_retry =
                   match value.bcast with
                   | Row_var v2
@@ -6831,6 +6853,10 @@ let%track5_sexp rec eliminate_row_constraint ~deferred_dims stage origin ~(glb :
               ~can_force:(fun coeff -> Utils.is_safe_val coeff || is_stage2_up stage)
               ~error_trace:[ Row_mismatch [ r ] ] numerator divided_by
           in
+          let trailing_glb_dims = function
+            | { bcast = Broadcastable; dims = []; beg_dims; _ } -> beg_dims
+            | { dims; _ } -> dims
+          in
           match (numerator, divided_by, glb) with
           | Num_elems 1, [], (None | Some { beg_dims = []; dims = []; _ })
             when keep_axis && is_stage5_up stage ->
@@ -6865,7 +6891,8 @@ let%track5_sexp rec eliminate_row_constraint ~deferred_dims stage origin ~(glb :
                       origin;
                     };
                 ]
-          | Num_elems d, [], Some { dims; _ } when d <> 1 && last_dim_is dims (( = ) d) ->
+          | Num_elems d, [], Some glb when d <> 1 && last_dim_is (trailing_glb_dims glb) (( = ) d)
+            ->
               let dim = get_default_dim ~d ~site:56 () in
               deferred
                 [
@@ -6883,9 +6910,13 @@ let%track5_sexp rec eliminate_row_constraint ~deferred_dims stage origin ~(glb :
           | Num_elems d, [ dv ], None when is_stage4_up stage ->
               deferred
                 (no_further_axes ~guess:true () :: [ single_factor_quotient ~site:65 ~origin dv d ])
-          | Num_elems d, [ v ], Some ({ dims; _ } as r2)
-            when last_dim_is dims (fun d2 -> d % d2 = 0) ->
-              let d2 = match List.last dims with Some (Dim { d; _ }) -> d | _ -> assert false in
+          | Num_elems d, [ v ], Some r2
+            when last_dim_is (trailing_glb_dims r2) (fun d2 -> d2 > 0 && d % d2 = 0) ->
+              let d2 =
+                match List.last (trailing_glb_dims r2) with
+                | Some (Dim { d; _ }) -> d
+                | _ -> assert false
+              in
               let row_eq =
                 if d = d2 && is_stage5_up stage then no_further_axes ~guess:false ()
                 else Row_eq { r1; r2; origin }

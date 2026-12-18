@@ -26,7 +26,12 @@ open Verdict.Claims
    [Given_up] ([In_extras]) emit exactly one (no duplicate). 8. Late-stage ([Stage7]) open-row
    [Exact] transfers preserve elimination. 9. Incremental open-row transfer regressions: unit-coeff
    [Strided_var] product-tie contradiction, delayed [Concat] factor retry (gh-ocannl-2127),
-   [keep_axis] rank preference, and retry-before-inequality order against a [beg_dims]-only GLB. *)
+   [keep_axis] rank preference, and retry-before-inequality order against a [beg_dims]-only GLB. 10.
+   Retry-independent direct/incremental regressions (gh-ocannl-2930): equal-ratio [Strided_var]
+   conjunction (unit, non-unit, named-basis, single-call [unify_row] before retry), incremental
+   composite divisor flank handoff ([Concat], unpadded [Affine], repeated divisor, closing-stage
+   survival and [Shape.refuse_unsolved]), and [eliminate_row_constraint] against closed vs. open
+   [beg_dims]-only GLBs (both zero-divisor and one-divisor arms). *)
 
 let origin : Row.constraint_origin list = []
 let dim_default d = Row.get_default_dim ~d ()
@@ -502,4 +507,377 @@ let () =
   in
   p "Stage3 retry-before-GLB transfer leaves no constraints" (List.length leftover = 0);
   p "Stage3 retry-before-GLB transfer closes v2 to [6]"
-    (String.equal (row_dims_str env v2) "[6(default)]")
+    (String.equal (row_dims_str env v2) "[6(default)]");
+
+  (* 10. Retry-independent direct/incremental regressions (gh-ocannl-2930). *)
+  (* 10a. Equal-ratio Strided_var conjunction emits Dim_eq (Var v1, Var v2) directly. *)
+  let strided_tie ~coeff ~denom var : Row.row_constraint =
+    Total_elems
+      {
+        numerator =
+          Strided_var
+            {
+              coeff =
+                Utils.safe_value (Printf.sprintf "test_unify_row_stored_constraint_%d" coeff) coeff;
+              var;
+              denom;
+              round_up = false;
+            };
+        divided_by = [];
+        keep_axis = false;
+      }
+  in
+  (let v = Row.get_row_var ()
+   and v2 = Row.get_row_var ()
+   and x = Row.get_var ()
+   and y = Row.get_var () in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [
+         Row.Rows_constr
+           { r = One_row (open_row v); constr = strided_tie ~coeff:1 ~denom:1 x; origin };
+         Row.Rows_constr
+           { r = One_row (open_row v2); constr = strided_tie ~coeff:1 ~denom:1 y; origin };
+       ]
+       Row.empty_env
+   in
+   (* Single-call unify_row at Stage2: ignore returned open_retry and check env directly. *)
+   let _, env_after = Row.unify_row ~stage:Stage2 origin (open_row v, open_row v2) env in
+   let _, env_eq =
+     Row.solve_inequalities ~stage:Stage2
+       [ Row.Dim_eq { d1 = Row.Var x; d2 = dim_default 2; origin } ]
+       env_after
+   in
+   p "Stage2 single-call unify_row equal-ratio tie links y to x before retry"
+     (String.equal (dim_str env_eq y) "2(default)");
+   let refused_after =
+     match
+       Row.solve_inequalities ~stage:Stage2
+         [
+           Row.Dim_eq { d1 = Row.Var x; d2 = dim_default 2; origin };
+           Row.Dim_eq { d1 = Row.Var y; d2 = dim_default 3; origin };
+         ]
+         env_after
+     with
+     | exception Row.Shape_error _ -> true
+     | _ -> false
+   in
+   p "Stage2 single-call unify_row equal-ratio tie refuses x=2, y=3 before retry" refused_after);
+
+  (* Two-step Stage2 transfer: Row_eq first (before Stage5 closes coeff/denom to default), then
+     contradictory or compatible dim equations. *)
+  (let v = Row.get_row_var ()
+   and v2 = Row.get_row_var ()
+   and x = Row.get_var ()
+   and y = Row.get_var () in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [
+         Row.Rows_constr
+           { r = One_row (open_row v); constr = strided_tie ~coeff:2 ~denom:3 x; origin };
+         Row.Rows_constr
+           { r = One_row (open_row v2); constr = strided_tie ~coeff:4 ~denom:6 y; origin };
+       ]
+       Row.empty_env
+   in
+   let pending, env =
+     Row.solve_inequalities ~stage:Stage2
+       [ Row.Row_eq { r1 = open_row v; r2 = open_row v2; origin } ]
+       env
+   in
+   let refused =
+     match
+       Row.solve_inequalities ~stage:Stage2
+         (pending
+         @ [
+             Row.Dim_eq { d1 = Row.Var x; d2 = dim_default 3; origin };
+             Row.Dim_eq { d1 = Row.Var y; d2 = dim_default 6; origin };
+           ])
+         env
+     with
+     | exception Row.Shape_error _ -> true
+     | _ -> false
+   in
+   p "two-step Stage2 non-unit equal-ratio tie (2/3 vs 4/6) refuses x=3, y=6" refused;
+   let ok_named =
+     match
+       Row.solve_inequalities ~stage:Stage2
+         (pending
+         @ [
+             Row.Dim_eq { d1 = Row.Var x; d2 = dim_rgb 3; origin };
+             Row.Dim_eq { d1 = Row.Var y; d2 = dim_rgb 3; origin };
+           ])
+         env
+     with
+     | _, env -> String.equal (dim_str env x) "3(rgb)" && String.equal (dim_str env y) "3(rgb)"
+     | exception Row.Shape_error _ -> false
+   in
+   p "two-step Stage2 non-unit equal-ratio tie accepts compatible x=3_rgb, y=3_rgb" ok_named);
+
+  (* 10b. Incremental delayed composite divisor evicts onto a whole-row Rows_constr flank. *)
+  (let v2 = Row.get_row_var ()
+   and d = Row.get_var ()
+   and a = Row.get_var ()
+   and b = Row.get_var () in
+   let pending, env =
+     Row.solve_inequalities ~stage:Stage1
+       [
+         Row.Rows_constr
+           { r = One_row (open_row ~dims:[ Row.Var d ] v2); constr = total_elems 6; origin };
+       ]
+       Row.empty_env
+   in
+   let pending, env =
+     Row.solve_inequalities ~stage:Stage1
+       (pending
+       @ [ Row.Dim_eq { d1 = Row.Var d; d2 = Row.Concat [ Row.Var a; Row.Var b ]; origin } ])
+       env
+   in
+   let v2_evicted =
+     match Row.find_row_entry env v2 with
+     | Some (Bounds_row { constr = Unconstrained; _ }) | None -> true
+     | _ -> false
+   in
+   p "incremental Concat divisor evicts Total_elems from v2 Bounds_row" v2_evicted;
+   p "incremental Concat divisor leaves whole-row Rows_constr pending"
+     (count_rows_constrs pending = 1);
+   let pending_after_close, _ =
+     List.fold [ Row.Stage2; Stage3; Stage4; Stage5; Stage6a; Stage6b; Stage7 ] ~init:(pending, env)
+       ~f:(fun (pending, env) stage -> Row.solve_inequalities ~stage pending env)
+   in
+   p "incremental Concat divisor survives closing stages"
+     (count_rows_constrs pending_after_close = 1);
+   let remedy_ok =
+     match Shape.refuse_unsolved ~where:"test_unify_row_stored_constraint" pending_after_close with
+     | () -> false
+     | exception Row.Shape_error (msg, _) ->
+         String.is_substring msg ~substring:"total-elements constraint"
+         && String.is_substring msg ~substring:"Shape.set_dim"
+   in
+   p "incremental Concat divisor triggers gh-ocannl-2127 sizing remedy" remedy_ok;
+   let refused_bad =
+     match
+       let pending, env =
+         Row.solve_inequalities ~stage:Stage1
+           (pending @ [ Row.Dim_eq { d1 = Row.Var a; d2 = dim_default 2; origin } ])
+           env
+       in
+       Row.solve_inequalities ~stage:Stage1
+         (pending @ [ Row.Dim_eq { d1 = Row.Var b; d2 = dim_default 2; origin } ])
+         env
+     with
+     | exception Row.Shape_error _ -> true
+     | _ -> false
+   in
+   p "incremental Concat divisor refuses 6 / (2 + 2) across separate solves" refused_bad;
+   let solved_good =
+     match
+       let pending, env =
+         Row.solve_inequalities ~stage:Stage1
+           (pending @ [ Row.Dim_eq { d1 = Row.Var a; d2 = dim_rgb 1; origin } ])
+           env
+       in
+       let pending, env =
+         Row.solve_inequalities ~stage:Stage1
+           (pending @ [ Row.Dim_eq { d1 = Row.Var b; d2 = dim_rgb 2; origin } ])
+           env
+       in
+       Row.solve_inequalities ~stage:Stage1
+         (pending
+         @ [ Row.Row_eq { r1 = open_row v2; r2 = closed_row ~dims:[ dim_default 2 ] (); origin } ])
+         env
+     with
+     | [], env -> String.equal (row_dims_str env v2) "[2(default)]"
+     | _ -> false
+   in
+   p "incremental Concat divisor accepts 6 / (1_rgb + 2_rgb) with v2 = [2]" solved_good;
+   let closed_before_parts =
+     match
+       let pending, env =
+         Row.solve_inequalities ~stage:Stage2
+           (pending
+           @ [ Row.Row_eq { r1 = open_row v2; r2 = closed_row ~dims:[ dim_default 2 ] (); origin } ]
+           )
+           env
+       in
+       Row.solve_inequalities ~stage:Stage2
+         (pending
+         @ [
+             Row.Dim_eq { d1 = Row.Var a; d2 = dim_rgb 1; origin };
+             Row.Dim_eq { d1 = Row.Var b; d2 = dim_rgb 2; origin };
+           ])
+         env
+     with
+     | [], _ -> true
+     | _ -> false
+     | exception Row.Shape_error _ -> false
+   in
+   p "incremental Concat divisor with v2=[2] closed at Stage2 before rgb parts solves"
+     closed_before_parts);
+
+  (* Unpadded Affine divisor eviction and repeated Concat divisor multiplicity. *)
+  (let v2 = Row.get_row_var () and d = Row.get_var () and a = Row.get_var () in
+   let unpadded_window =
+     Row.Affine
+       {
+         stride = 2;
+         over = Row.Var a;
+         conv = Some { dilation = 1; kernel = dim_default 3; use_padding = false };
+         stride_offset = 0;
+       }
+   in
+   let pending, env =
+     Row.solve_inequalities ~stage:Stage1
+       [
+         Row.Rows_constr
+           { r = One_row (open_row ~dims:[ Row.Var d ] v2); constr = total_elems 6; origin };
+       ]
+       Row.empty_env
+   in
+   let pending, env =
+     Row.solve_inequalities ~stage:Stage1
+       (pending @ [ Row.Dim_eq { d1 = Row.Var d; d2 = unpadded_window; origin } ])
+       env
+   in
+   let refused =
+     match
+       Row.solve_inequalities ~stage:Stage1
+         (pending @ [ Row.Dim_eq { d1 = Row.Var a; d2 = dim_default 2; origin } ])
+         env
+     with
+     | exception Row.Shape_error _ -> true
+     | _ -> false
+   in
+   p "incremental unpadded Affine divisor refuses 6 / (2*(2-1)+3 = 5)" refused);
+
+  (let v2 = Row.get_row_var ()
+   and d = Row.get_var ()
+   and a = Row.get_var ()
+   and b = Row.get_var () in
+   let pending, env =
+     Row.solve_inequalities ~stage:Stage1
+       [
+         Row.Rows_constr
+           {
+             r = One_row (open_row ~dims:[ Row.Var d; Row.Var d ] v2);
+             constr = total_elems 12;
+             origin;
+           };
+       ]
+       Row.empty_env
+   in
+   let pending, env =
+     Row.solve_inequalities ~stage:Stage1
+       (pending
+       @ [ Row.Dim_eq { d1 = Row.Var d; d2 = Row.Concat [ Row.Var a; Row.Var b ]; origin } ])
+       env
+   in
+   let refused_9 =
+     match
+       Row.solve_inequalities ~stage:Stage1
+         (pending
+         @ [
+             Row.Dim_eq { d1 = Row.Var a; d2 = dim_default 1; origin };
+             Row.Dim_eq { d1 = Row.Var b; d2 = dim_default 2; origin };
+           ])
+         env
+     with
+     | exception Row.Shape_error _ -> true
+     | _ -> false
+   in
+   p "incremental repeated Concat divisor refuses 12 / (3 * 3)" refused_9;
+   let solved_4 =
+     match
+       let pending, env =
+         Row.solve_inequalities ~stage:Stage1
+           (pending
+           @ [
+               Row.Dim_eq { d1 = Row.Var a; d2 = dim_default 1; origin };
+               Row.Dim_eq { d1 = Row.Var b; d2 = dim_default 1; origin };
+             ])
+           env
+       in
+       Row.solve_inequalities ~stage:Stage3 (pending @ [ Row.Shape_row (open_row v2, origin) ]) env
+     with
+     | [], env -> String.equal (row_dims_str env v2) "[3(default)]"
+     | _ -> false
+   in
+   p "incremental repeated Concat divisor solves 12 / (2 * 2) to v2 = [3]" solved_4);
+
+  (* 10d. eliminate_row_constraint reads closed beg_dims-only GLB in both last_dim_is arms, while
+     leaving an open beg_dims-only GLB open. *)
+  (let v2 = Row.get_row_var () in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [
+         Row.Row_ineq
+           { res = closed_row ~beg_dims:[ dim_default 6 ] (); opnd = open_row v2; origin };
+       ]
+       Row.empty_env
+   in
+   let leftover, env =
+     Row.solve_inequalities ~stage:Stage3
+       [ Row.Rows_constr { r = One_row (open_row v2); constr = total_elems 6; origin } ]
+       env
+   in
+   p "Stage3 direct closed beg_dims-only GLB with Total_elems 6 leaves no constraints"
+     (List.length leftover = 0);
+   p "Stage3 direct closed beg_dims-only GLB with Total_elems 6 closes v2 to [6]"
+     (String.equal (row_dims_str env v2) "[6(default)]"));
+
+  (let v2 = Row.get_row_var () and dv = Row.get_var () in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [
+         Row.Row_ineq
+           { res = closed_row ~beg_dims:[ dim_default 6 ] (); opnd = open_row v2; origin };
+       ]
+       Row.empty_env
+   in
+   let constr : Row.row_constraint =
+     Total_elems { numerator = Num_elems 12; divided_by = [ dv ]; keep_axis = false }
+   in
+   let leftover, env =
+     Row.solve_inequalities ~stage:Stage3
+       [ Row.Rows_constr { r = One_row (open_row v2); constr; origin } ]
+       env
+   in
+   p "Stage3 direct closed beg_dims-only GLB with Total_elems 12/dv leaves no constraints"
+     (List.length leftover = 0);
+   p "Stage3 direct closed beg_dims-only GLB with Total_elems 12/dv closes v2 to [6]"
+     (String.equal (row_dims_str env v2) "[6(default)]");
+   p "Stage3 direct closed beg_dims-only GLB with Total_elems 12/dv solves dv = 2"
+     (String.equal (dim_str env dv) "2(default)"));
+
+  let v2 = Row.get_row_var () and u = Row.get_row_var () in
+  let _, env =
+    Row.solve_inequalities ~stage:Stage1
+      [ Row.Row_ineq { res = open_row ~beg_dims:[ dim_default 6 ] u; opnd = open_row v2; origin } ]
+      Row.empty_env
+  in
+  let leftover, env =
+    Row.solve_inequalities ~stage:Stage3
+      [ Row.Rows_constr { r = One_row (open_row v2); constr = total_elems 6; origin } ]
+      env
+  in
+  p "Stage3 open beg_dims-only GLB leaves v2 open" (String.equal (row_dims_str env v2) "unsolved");
+  let solved_after_u =
+    match
+      Row.solve_inequalities ~stage:Stage3
+        (leftover
+        @ [
+            Row.Row_eq { r1 = open_row u; r2 = closed_row ~dims:[ dim_default 3 ] (); origin };
+            Row.Row_eq
+              {
+                r1 = open_row v2;
+                r2 = closed_row ~dims:[ dim_default 6; Row.get_bcast_dim ~d:1 () ] ();
+                origin;
+              };
+          ])
+        env
+    with
+    | [], env -> String.equal (row_dims_str env v2) "[6(default); 1(bcast_if_1)]"
+    | _ -> false
+    | exception Row.Shape_error _ -> false
+  in
+  p "Stage3 open beg_dims-only GLB still admits later u=[3], v2=[6; 1_bcast]" solved_after_u
