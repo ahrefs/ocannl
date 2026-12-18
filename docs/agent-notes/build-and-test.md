@@ -6553,18 +6553,24 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   `cell_group` to cancel during the active wait and confirms the group is
   gone before unwinding. The fixtures for both tools plant descendants that ignore TERM.
 - **What.** A finished, exit-0, clean-at-launch tools/test-run.sh run under `--expect-backend cc`
-  of `runtest`, `build @runtest [@train]`, `build @train` or `build @test/training/train-NAME...`
-  (each with an optional `-j N`), on the PR's head itself. Keyed by the head, not the merged
-  tree: a base that moved since leaves it standing (gh-ocannl-861), and any push after the run
-  stales it. So the owed run is the LAST run before the merge. A `run` record carries no OS field,
-  so a record from any OS (e.g. macOS or Linux) admits `runtest`, `train`, and
-  `@test/training/train-*` needs on a merge build running on any OS; only `linux:*` needs require
-  an `os=Linux` `linux-shell` receipt (which never covers `runtest` or `train`). `check` prints
-  the writer of every admitted record. The field identifies the publication path. Anyone with push
-  access can claim any writer. The script header states the limits of what the record certifies.
+  of `runtest`, `build @runtest`, `build @train`, `build @test/training/train-NAME...`,
+  `build @slow`, `build @<dir>/slow-<name>...`, or any combination of those `build` targets
+  (each with an optional `-j N` and `--no-buffer`; gh-ocannl-2776), on the PR's head itself.
+  Keyed by the head, not the merged tree: a base that moved since leaves it standing
+  (gh-ocannl-861), and any push after the run stales it. So the owed run is the LAST run before the
+  merge. A `run` record carries no OS field, so a record from any OS (e.g. macOS or Linux) admits
+  `runtest`, `train`, `@test/training/train-*`, `slow` and `@<dir>/slow-<name>` needs on a merge
+  build running on any OS; only `linux:*` needs require an `os=Linux` `linux-shell` receipt (which
+  never covers `runtest`, `train` or `slow`). The merge build does not itself owe `slow-` members.
+  `check` prints the writer of every admitted record. The field identifies the publication path.
+  Anyone with push access can claim any writer. The script header states the limits of what the
+  record certifies.
 - **Recipe.** On the box that ran it, from the run's own worktree:
   `env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`. A training run
-  uses `build @test/training/train-<name>... -j 1` or `build @train`. When such a run finishes
+  uses `build @test/training/train-<name>... -j 1` or `build @train`. A slow-only run uses
+  `build @<dir>/slow-<name>... -j 4` or `build @slow -j 4`, and a superset build such as
+  `build @runtest @train @<dir>/slow-<name>... -j 4` (or `build @runtest @train @slow -j 4`)
+  certifies the suite, training and slow targets in one record. When such a run finishes
   green on a clean git checkout, `tools/test-run.sh`'s digest asks `tools/owed-run.sh cmd-cover`
   and prints `record owed run: tools/owed-run.sh record <run dir>` rather than auto-recording
   (gh-ocannl-2775: a run does not know whether its head is final, and a fleet leg already

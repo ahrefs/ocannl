@@ -484,7 +484,10 @@ if harness_leg 'dune-project'; then
   # A first tier spanning most of the suite says so (gh-ocannl-1765), keeping the slow- aliases
   # no CI job runs local (slow-gen, slow-usesh); a narrow one does not.
   cross_label='a first tier over half the per-test aliases is called cross-cutting, a narrow one is not'
-  if [ "$rc" = 0 ] && grep -q '^affected: CROSS-CUTTING: 31 of the 31 per-test aliases rank first, so this change is cross-cutting: a full-suite run on a CPU-only box before the merge (`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, then `tools/owed-run.sh record <its run directory>`) owns the full list but its 2 slow- alias(es), which no CI job runs: run those locally too;' "$err"; then
+  if [ "$rc" = 0 ] &&
+     grep -q '^affected: CROSS-CUTTING: 31 of the 31 per-test aliases rank first, so this change is cross-cutting: a full-suite run on a CPU-only box before the merge (`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, then `tools/owed-run.sh record <its run directory>`) owns the full list but its 2 slow- alias(es) (listed below), which no CI job runs: run those locally or fold them into `build @runtest <slow-alias>...` (recordable via `tools/owed-run.sh record`);' "$err" &&
+     grep -qxF 'affected: CROSS-CUTTING slow: @t2/slow-gen' "$err" &&
+     grep -qxF 'affected: CROSS-CUTTING slow: @t5/slow-usesh' "$err"; then
     affected --files lib/leaf.ml
     if [ "$rc" = 0 ] && [ -s "$out" ] && ! grep -q 'CROSS-CUTTING' "$err"; then report 0 "$cross_label"
     else report 1 "$cross_label" "a narrow change: exit $rc; $(tr '\n' '|' <"$err")"; fi
@@ -494,7 +497,10 @@ if harness_leg 'dune-project'; then
     printf 'let used = 1\nlet unused = 3\n' >"$repo/lib/helper.ml"
     if run_affected_mutant "$local_slow_label" \
         'return $n_all && 2 * $n_first > $n_all;' 'return $n_all && $n_first;' HEAD -- lib; then
-      if [ "$rc" = 0 ] && grep -qx 'affected: link-only: @t2/slow-gen' "$err" && grep -q 'but its 2 slow- alias(es)' "$err"; then
+      if [ "$rc" = 0 ] && grep -qx 'affected: link-only: @t2/slow-gen' "$err" &&
+         grep -q 'but its 2 slow- alias(es) (listed below)' "$err" &&
+         grep -qxF 'affected: CROSS-CUTTING slow: @t2/slow-gen' "$err" &&
+         grep -qxF 'affected: CROSS-CUTTING slow: @t5/slow-usesh' "$err"; then
         report_mutant 0 "$local_slow_label"
       else report_mutant 1 "$local_slow_label" "exit $rc; $(tr '\n' '|' <"$err")"; fi
     fi
@@ -881,7 +887,10 @@ if harness_leg 'verdict trailer'; then
   affected --files lib/core.ml lib/leaf.ml lib/stubbed.ml lib/myppx.ml
   trailer
   if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] && [ "$(wc -l <"$out" | tr -d ' ')" = 16 ] &&
-     grep -q '^affected: CROSS-CUTTING: 16 of the 31 per-test aliases are listed, 6 of them link-only, so this change is cross-cutting by its list, though only 10 rank first: a full-suite run on a CPU-only box before the merge (`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, then `tools/owed-run.sh record <its run directory>`) owns the full list but its 2 slow- alias(es), which no CI job runs: run those locally too; locally run the tests that exercise the change, named in the PR body with that run -- the 10 that rank first (--referenced-only) are where to start -- and `dune build @check`$' "$err"; then
+     grep -q '^affected: CROSS-CUTTING: 16 of the 31 per-test aliases are listed, 6 of them link-only, so this change is cross-cutting by its list, though only 10 rank first: a full-suite run on a CPU-only box before the merge (`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, then `tools/owed-run.sh record <its run directory>`) owns the full list but its 2 slow- alias(es) (listed below), which no CI job runs: run those locally or fold them into `build @runtest <slow-alias>...` (recordable via `tools/owed-run.sh record`); locally run the tests that exercise the change, named in the PR body with that run -- the 10 that rank first (--referenced-only) are where to start -- and `dune build @check`$' "$err" &&
+     grep -qxF 'affected: CROSS-CUTTING slow: @t2/slow-gen' "$err" &&
+     grep -qxF 'affected: CROSS-CUTTING slow: @t5/slow-usesh' "$err" &&
+     ! grep -q '^affected: CROSS-CUTTING train:' "$err"; then
     report 0 "$vt_label"
   else report 1 "$vt_label" "exit $rc, trailer $verdict; $(tr '\n' '|' <"$err")"; fi
   # Without the list's threshold that change reads ok, as it did before it.
@@ -4730,6 +4739,159 @@ DUNE
   fi
 
   repo=$saved_repo
+fi
+
+if harness_leg 'CROSS-CUTTING advice names reached slow- and train- aliases including link-only'; then
+  saved_repo=$repo
+  repo=$TMP/cc-slow-train-repo
+  mkdir -p "$repo/tools" "$repo/lib" "$repo/other" "$repo/tests" "$repo/test/training" || exit 2
+  cp "$HERE/affected-tests.sh" "$repo/tools/" || exit 2
+  printf '(lang dune 3.20)\n' >"$repo/dune-project"
+  cat >"$repo/lib/dune" <<'DUNE'
+(library (name core_lib) (modules core helper))
+DUNE
+  printf 'let used = 1\nlet untouched = 2\n' >"$repo/lib/helper.ml"
+  printf 'let v = Helper.used\nlet u = Helper.untouched\n' >"$repo/lib/core.ml"
+  cat >"$repo/other/dune" <<'DUNE'
+(library (name other_lib) (modules other))
+DUNE
+  printf 'let k = 1\n' >"$repo/other/other.ml"
+  cat >"$repo/tests/dune" <<'DUNE'
+(test (name t1) (modules t1) (libraries core_lib))
+(test (name t2) (modules t2) (libraries core_lib))
+(test (name t3) (modules t3) (libraries core_lib))
+(test (name t4) (modules t4) (libraries core_lib))
+(executable (name s_direct) (modules s_direct) (libraries core_lib))
+(rule (target s_direct.actual) (action (with-stdout-to %{target} (run ./s_direct.exe))))
+(rule (alias slow-direct) (action (diff s_direct.expected s_direct.actual)))
+(executable (name s_link) (modules s_link) (libraries core_lib))
+(rule (target s_link.actual) (action (with-stdout-to %{target} (run ./s_link.exe))))
+(rule (alias slow-link) (action (diff s_link.expected s_link.actual)))
+(executable (name s_other) (modules s_other) (libraries other_lib))
+(rule (target s_other.actual) (action (with-stdout-to %{target} (run ./s_other.exe))))
+(rule (alias slow-other) (action (diff s_other.expected s_other.actual)))
+DUNE
+  for n in t1 t2 t3 t4; do
+    printf 'let () = ignore Core_lib.Helper.used\n' >"$repo/tests/$n.ml"
+    : >"$repo/tests/$n.expected"
+  done
+  printf 'let () = ignore Core_lib.Helper.used\n' >"$repo/tests/s_direct.ml"
+  printf 'let () = ignore Core_lib.Helper.untouched\n' >"$repo/tests/s_link.ml"
+  printf 'let () = ignore Other_lib.Other.k\n' >"$repo/tests/s_other.ml"
+  : >"$repo/tests/s_direct.expected"
+  : >"$repo/tests/s_link.expected"
+  : >"$repo/tests/s_other.expected"
+  cat >"$repo/test/training/dune" <<'DUNE'
+(executable (name tr_direct) (modules tr_direct) (libraries core_lib))
+(rule (target tr_direct.actual) (action (with-stdout-to %{target} (run ./tr_direct.exe))))
+(rule (alias train-direct) (action (diff tr_direct.expected tr_direct.actual)))
+(executable (name tr_link) (modules tr_link) (libraries core_lib))
+(rule (target tr_link.actual) (action (with-stdout-to %{target} (run ./tr_link.exe))))
+(rule (alias train-link) (action (diff tr_link.expected tr_link.actual)))
+(executable (name tr_other) (modules tr_other) (libraries other_lib))
+(rule (target tr_other.actual) (action (with-stdout-to %{target} (run ./tr_other.exe))))
+(rule (alias train-other) (action (diff tr_other.expected tr_other.actual)))
+DUNE
+  printf 'let () = ignore Core_lib.Helper.used\n' >"$repo/test/training/tr_direct.ml"
+  printf 'let () = ignore Core_lib.Helper.untouched\n' >"$repo/test/training/tr_link.ml"
+  printf 'let () = ignore Other_lib.Other.k\n' >"$repo/test/training/tr_other.ml"
+  : >"$repo/test/training/tr_direct.expected"
+  : >"$repo/test/training/tr_link.expected"
+  : >"$repo/test/training/tr_other.expected"
+  git_q init -q && mutant_ignored "$repo" && git_q add -A && git_q commit -qm fixture || exit 2
+
+  # 1. Edit only `Helper.used`: t1..t4, slow-direct, train-direct rank first (6 of 10 -> first-tier CROSS-CUTTING);
+  #    slow-link and train-link are link-only. Both direct and link-only slow-/train- aliases are named.
+  printf 'let used = 2\nlet untouched = 2\n' >"$repo/lib/helper.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qF 'build @runtest @train -j 4' "$err" &&
+     grep -qF '(including its 2 owed train- alias(es), listed below)' "$err" &&
+     grep -qF 'but its 2 slow- alias(es) (listed below)' "$err" &&
+     grep -qF 'build @runtest @train <slow-alias>...' "$err" &&
+     grep -qxF 'affected: CROSS-CUTTING train: @test/training/train-direct' "$err" &&
+     grep -qxF 'affected: CROSS-CUTTING train: @test/training/train-link' "$err" &&
+     grep -qxF 'affected: CROSS-CUTTING slow: @tests/slow-direct' "$err" &&
+     grep -qxF 'affected: CROSS-CUTTING slow: @tests/slow-link' "$err" &&
+     ! grep -qF '@tests/slow-other' "$err" &&
+     ! grep -qF '@test/training/train-other' "$err"; then
+    report 0 'CROSS-CUTTING advice recommends build @runtest @train and names direct and link-only slow- and train- aliases'
+  else
+    report 1 'CROSS-CUTTING advice recommends build @runtest @train and names direct and link-only slow- and train- aliases' \
+      "exit $rc verdict=$verdict; stderr: $(tail -n 15 "$err" | tr '\n' '|')"
+  fi
+
+  # 2. --referenced-only on a first-tier CROSS-CUTTING change still names link-only slow- and train- aliases.
+  affected --referenced-only HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     ! grep -qxF '@tests/slow-link' "$out" && ! grep -qxF '@test/training/train-link' "$out" &&
+     grep -qxF 'affected: CROSS-CUTTING train: @test/training/train-direct' "$err" &&
+     grep -qxF 'affected: CROSS-CUTTING train: @test/training/train-link' "$err" &&
+     grep -qxF 'affected: CROSS-CUTTING slow: @tests/slow-direct' "$err" &&
+     grep -qxF 'affected: CROSS-CUTTING slow: @tests/slow-link' "$err"; then
+    report 0 'CROSS-CUTTING advice under --referenced-only still names link-only slow- and train- aliases'
+  else
+    report 1 'CROSS-CUTTING advice under --referenced-only still names link-only slow- and train- aliases' \
+      "exit $rc verdict=$verdict; stderr: $(tail -n 15 "$err" | tr '\n' '|')"
+  fi
+
+  # 3. Mixed change with a comment-only edit on other_lib excludes comment-only link-only slow-/train- aliases.
+  printf '\n(* Comment-only edit on other_lib. *)\n' >>"$repo/other/other.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qF '(including its 2 owed train- alias(es), listed below)' "$err" &&
+     grep -qF 'but its 2 slow- alias(es) (listed below)' "$err" &&
+     ! grep -qxF 'affected: CROSS-CUTTING slow: @tests/slow-other' "$err" &&
+     ! grep -qxF 'affected: CROSS-CUTTING train: @test/training/train-other' "$err"; then
+    report 0 'CROSS-CUTTING advice excludes comment-only link-only slow- and train- aliases'
+  else
+    report 1 'CROSS-CUTTING advice excludes comment-only link-only slow- and train- aliases' \
+      "exit $rc verdict=$verdict; stderr: $(tail -n 15 "$err" | tr '\n' '|')"
+  fi
+  git_q checkout -q -- other/other.ml || exit 2
+
+  # 4. CROSS-CUTTING + INCOMPLETE notes that INCOMPLETE also owes @train.
+  affected --files lib/helper.ml nowhere/ghost.ml
+  trailer
+  if [ "$rc" = 3 ] && [ "$verdict" = 'cross-cutting,incomplete' ] &&
+     grep -qF 'build @runtest @train -j 4' "$err" &&
+     grep -qF '; INCOMPLETE also owes @train)' "$err" &&
+     grep -qxF 'affected: CROSS-CUTTING train: @test/training/train-direct' "$err" &&
+     grep -qxF 'affected: CROSS-CUTTING train: @test/training/train-link' "$err"; then
+    report 0 'CROSS-CUTTING + INCOMPLETE advice names reached train- aliases and notes INCOMPLETE owes @train'
+  else
+    report 1 'CROSS-CUTTING + INCOMPLETE advice names reached train- aliases and notes INCOMPLETE owes @train' \
+      "exit $rc verdict=$verdict; stderr: $(tail -n 15 "$err" | tr '\n' '|')"
+  fi
+
+  # 5. Non-CROSS-CUTTING change reaching slow- and train- aliases omits CROSS-CUTTING slow/train lines.
+  git_q checkout -q -- lib/helper.ml || exit 2
+  affected --files other/other.ml
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = ok ] &&
+     ! grep -q '^affected: CROSS-CUTTING' "$err"; then
+    report 0 'non-CROSS-CUTTING change reaching slow- and train- aliases emits no CROSS-CUTTING slow/train lines'
+  else
+    report 1 'non-CROSS-CUTTING change reaching slow- and train- aliases emits no CROSS-CUTTING slow/train lines' \
+      "exit $rc verdict=$verdict; stderr: $(tail -n 15 "$err" | tr '\n' '|')"
+  fi
+
+  # 6. CROSS-CUTTING + INCOMPLETE with zero reached train- aliases still advises build @runtest @train.
+  repo=$saved_repo
+  affected --files dune-project nowhere/ghost.ml
+  trailer
+  if [ "$rc" = 3 ] && [ "$verdict" = 'cross-cutting,incomplete' ] &&
+     grep -qF 'build @runtest @train -j 4' "$err" &&
+     grep -qF '(including @train because the list is INCOMPLETE)' "$err" &&
+     ! grep -q '^affected: CROSS-CUTTING train:' "$err"; then
+    report 0 'CROSS-CUTTING + INCOMPLETE with no reached train- aliases still advises build @runtest @train'
+  else
+    report 1 'CROSS-CUTTING + INCOMPLETE with no reached train- aliases still advises build @runtest @train' \
+      "exit $rc verdict=$verdict; stderr: $(tail -n 15 "$err" | tr '\n' '|')"
+  fi
 fi
 
 if [ -n "$pending_mutant" ]; then
