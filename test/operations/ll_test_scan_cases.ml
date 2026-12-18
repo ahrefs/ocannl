@@ -313,7 +313,59 @@ let () =
            let mod_ref () = let module _ = Ll_builders.LL in ()\n\
            let is_seq = function LL.(Seq (_, _)) -> true | _ -> false\n\
            let ty_open (x : LL.(t)) = x\n\
-           let nested_ty_open (x : Ll_builders.(LL.t)) = x\n" );
+           module LL = Other\n\
+           let outer_ll (x : LL.t) = x\n\
+           let nested_ty_open (x : Ll_builders.(LL.t)) = x\n\
+           let nested_pat_open = function Ll_builders.((x : LL.t)) -> x\n\
+           let nested_pat_open_seq = function Ll_builders.(LL.(Seq (_, _))) -> true | _ -> false\n\
+           let after_pat_open (x : LL.t) = x\n\
+           let cty_open () =\n\
+           let module M = struct\n\
+           class type c = let open Ll_builders in object method m : LL.t end\n\
+           end in ()\n\
+           let sig_open () =\n\
+           let module M : sig\n\
+           open Ll_builders\n\
+           val x : LL.t\n\
+           end = struct let x = Obj.magic () end in ()\n\
+           let sig_shadow () =\n\
+           let module M : sig\n\
+           open Ll_builders\n\
+           module LL : sig type t end\n\
+           val x : LL.t\n\
+           end = struct module LL = struct type t = int end let x = 0 end in ()\n\
+           let sig_alias_non_ir () =\n\
+           let module M : sig\n\
+           open Ll_builders\n\
+           module LL = Other\n\
+           val x : LL.t\n\
+           end = struct module LL = Other let x = Obj.magic () end in ()\n\
+           let sig_modsubst_non_ir () =\n\
+           let module M : sig\n\
+           open Ll_builders\n\
+           module LL := Other\n\
+           val x : LL.t\n\
+           end = struct let x = Obj.magic () end in ()\n\
+           let sig_alias_harness () =\n\
+           let module M : sig\n\
+           module B = Ll_builders\n\
+           open B\n\
+           val x : LL.t\n\
+           end = struct module B = Ll_builders let x = Obj.magic () end in ()\n\
+           let sig_modsubst_harness () =\n\
+           let module M : sig\n\
+           module B := Ll_builders\n\
+           open B\n\
+           val x : LL.t\n\
+           end = struct let x = Obj.magic () end in ()\n\
+           let mty_functor_shadow () =\n\
+           let module M : sig\n\
+           open Ll_builders\n\
+           module type F = functor (LL : sig type t end) -> sig val x : LL.t end\n\
+           end = struct\n\
+           open Ll_builders\n\
+           module type F = functor (LL : sig type t end) -> sig val x : LL.t end\n\
+           end in ()\n" );
       ]
   in
   p "a qualified constructor sharing an Ir alias name stays outside the IR surface"
@@ -325,7 +377,19 @@ let () =
     && Scan.is_ir ctor_vs_module "Ll_test" "mod_ref"
     && Scan.is_ir ctor_vs_module "Ll_test" "is_seq"
     && Scan.is_ir ctor_vs_module "Ll_test" "ty_open"
-    && Scan.is_ir ctor_vs_module "Ll_test" "nested_ty_open");
+    && (not (Scan.is_ir ctor_vs_module "Ll_test" "outer_ll"))
+    && Scan.is_ir ctor_vs_module "Ll_test" "nested_ty_open"
+    && Scan.is_ir ctor_vs_module "Ll_test" "nested_pat_open"
+    && Scan.is_ir ctor_vs_module "Ll_test" "nested_pat_open_seq"
+    && (not (Scan.is_ir ctor_vs_module "Ll_test" "after_pat_open"))
+    && Scan.is_ir ctor_vs_module "Ll_test" "cty_open"
+    && Scan.is_ir ctor_vs_module "Ll_test" "sig_open"
+    && (not (Scan.is_ir ctor_vs_module "Ll_test" "sig_shadow"))
+    && (not (Scan.is_ir ctor_vs_module "Ll_test" "sig_alias_non_ir"))
+    && (not (Scan.is_ir ctor_vs_module "Ll_test" "sig_modsubst_non_ir"))
+    && Scan.is_ir ctor_vs_module "Ll_test" "sig_alias_harness"
+    && Scan.is_ir ctor_vs_module "Ll_test" "sig_modsubst_harness"
+    && not (Scan.is_ir ctor_vs_module "Ll_test" "mty_functor_shadow"));
   let uses source = Scan.uses_surface ~surface source in
   p "a qualified builder call uses the IR surface" (uses "let _ = Ll_test.seq");
   p "linking for an operand helper alone uses nothing of the IR surface"
@@ -362,6 +426,10 @@ let () =
     && not (uses "open Ll_test\nclass c = object inherit p as seq method m = seq#x end"));
   p "a class-expression open of the harness reaches its builders"
     (uses "class c = let open Ll_test in object method m = seq end");
+  p "class val initializers, inherit expressions and earlier methods see the outer scope"
+    (uses "open Ll_test\nlet o = object val seq = seq method m = seq end"
+    && uses "open Ll_test\nclass c = object inherit p seq as seq method m = seq#x end"
+    && uses "open Ll_test\nlet o = object method before = seq val seq = 1 method after = seq end");
   p "a binding operator the harness defines is a call into it"
     (Scan.uses_surface
        ~surface:(harness "include Ll_builders\nlet ( let* ) m f : LL.t = f m\n")

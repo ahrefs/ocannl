@@ -49,6 +49,7 @@ a test's own binding shadows an open only where it is in scope, and a later open
 a constrained alias of the harness is still the harness: true
 functor parameters, unpacks, externals, instance variables and ancestors shadow the harness: true
 a class-expression open of the harness reaches its builders: true
+class val initializers, inherit expressions and earlier methods see the outer scope: true
 a binding operator the harness defines is a call into it: true
 an unreadable open after the harness's does not hide its builders: true
 an alias counts only where it is in scope and not rebound: true

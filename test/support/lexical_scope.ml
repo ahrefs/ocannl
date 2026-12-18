@@ -15,11 +15,22 @@
       with what each denotes, and whatever an [open]/[include] brought in, where the scan can model
       it. Every binding form scopes its names -- [let] (and [let rec] over its own right-hand
       sides), function parameters in order, match and [try] cases, [for] indices, binding operators,
-      [external]s, class parameters and [let]s, an object's self and instance variables -- and a
-      later structure item sees the earlier ones.
+      [external]s, class parameters and [let]s, an object's self and (for subsequent methods and
+      initializers, never [val] initializers or [inherit] expressions) its instance variables and
+      ancestor aliases -- and a later structure item sees the earlier ones.
     - a module name resolves through [modules]. A later binding of the name to anything else
       replaces what it denoted -- a module, a recursive module, a functor parameter in its body, a
-      [(module B)] unpack -- and a nested structure's bindings die with it, as do its opens.
+      [(module B)] unpack -- and a nested structure's or signature's bindings die with it, as do its
+      opens.
+
+    {b Recognised open and signature forms (closed).} All seven OCaml AST open forms propagate
+    [self#opened]: [Pstr_open], [Pexp_open], [Pcl_open], [Ppat_open], [Ptyp_open], [Pcty_open], and
+    [Psig_open] (plus [Pstr_include] for structure includes). Within a [signature], [Psig_open],
+    [Psig_module] (binding [Pmty_alias] paths and shadowing other module types), [Psig_modsubst],
+    and [Psig_recmodule] scope over later items of that signature alone; [Pmty_functor] parameters
+    shadow their name in the result module type. Deliberately not modelled: [Psig_include] (carries
+    a module type, not a module path), [Pmty_with] external constraints, and instance variables
+    inherited implicitly from a parent class.
 
     What an [open] of a module the scan cannot read brings in is not modelled: its exported names
     are unknown, so it is not taken to shadow anything. Each scan states what that costs it. *)
@@ -310,6 +321,24 @@ class virtual ['v, 'm] scoped =
           e
       | _ -> super#expression env e
 
+    method! pattern env p =
+      match p.ppat_desc with
+      | Ppat_open (({ txt = path; _ } as lid), inner) ->
+          ignore (self#longident_loc env lid : longident_loc);
+          let inner_env = self#opened ~top:false ~include_:false env (self#module_path env path) in
+          ignore (self#pattern inner_env inner : pattern);
+          p
+      | _ -> super#pattern env p
+
+    method! core_type env ty =
+      match ty.ptyp_desc with
+      | Ptyp_open (({ txt = path; _ } as lid), inner) ->
+          ignore (self#longident_loc env lid : longident_loc);
+          let inner_env = self#opened ~top:false ~include_:false env (self#module_path env path) in
+          ignore (self#core_type inner_env inner : core_type);
+          ty
+      | _ -> super#core_type env ty
+
     (* A functor's parameter shadows whatever its name denoted, in the functor's body. *)
     method! module_expr env me =
       match me.pmod_desc with
@@ -318,6 +347,58 @@ class virtual ['v, 'm] scoped =
           ignore (self#module_expr (self#forget env [ name ]) body : module_expr);
           me
       | _ -> super#module_expr env me
+
+    method! module_type env mt =
+      match mt.pmty_desc with
+      | Pmty_functor (Named ({ txt = Some name; _ }, parameter_type), body) ->
+          ignore (self#module_type env parameter_type : module_type);
+          ignore (self#module_type (self#forget env [ name ]) body : module_type);
+          mt
+      | _ -> super#module_type env mt
+
+    (* Module-level bindings in a signature scope over subsequent items of that signature alone;
+       [Psig_include] (which carries a module type, not a module path) and value declarations are
+       not modelled. *)
+    method! signature env items =
+      let bind_path env name path =
+        match self#module_path env path with
+        | Some denotes -> { env with modules = Map.set env.modules ~key:name ~data:denotes }
+        | None -> self#forget env [ name ]
+      in
+      ignore
+        (List.fold items ~init:env ~f:(fun env item ->
+             match item.psig_desc with
+             | Psig_open { popen_expr = { txt = path; _ }; _ } ->
+                 ignore (self#signature_item env item : signature_item);
+                 self#opened ~top:false ~include_:false env (self#module_path env path)
+             | Psig_module { pmd_name = { txt = Some name; _ }; pmd_type; _ } -> (
+                 ignore (self#signature_item env item : signature_item);
+                 match pmd_type.pmty_desc with
+                 | Pmty_alias { txt; _ } -> bind_path env name txt
+                 | _ -> self#forget env [ name ])
+             | Psig_modsubst { pms_name = { txt = name; _ }; pms_manifest = { txt; _ }; _ } ->
+                 ignore (self#signature_item env item : signature_item);
+                 bind_path env name txt
+             | Psig_recmodule declarations ->
+                 let env =
+                   self#forget env (List.filter_map declarations ~f:(fun d -> d.pmd_name.txt))
+                 in
+                 ignore (self#signature_item env item : signature_item);
+                 env
+             | _ ->
+                 ignore (self#signature_item env item : signature_item);
+                 env)
+          : ('v, 'm) env);
+      items
+
+    method! class_type env cty =
+      match cty.pcty_desc with
+      | Pcty_open (({ popen_expr = { txt = path; _ }; _ } as od), body) ->
+          ignore (self#open_description env od : open_description);
+          let inner = self#opened ~top:false ~include_:false env (self#module_path env path) in
+          ignore (self#class_type inner body : class_type);
+          cty
+      | _ -> super#class_type env cty
 
     method! class_expr env ce =
       match ce.pcl_desc with
@@ -329,25 +410,34 @@ class virtual ['v, 'm] scoped =
       | Pcl_let (rec_flag, bindings, body) ->
           ignore (self#class_expr (self#bindings env rec_flag bindings) body : class_expr);
           ce
-      | Pcl_open ({ popen_expr = { txt = path; _ }; _ }, body) ->
+      | Pcl_open (({ popen_expr = { txt = path; _ }; _ } as od), body) ->
+          ignore (self#open_description env od : open_description);
           let inner = self#opened ~top:false ~include_:false env (self#module_path env path) in
           ignore (self#class_expr inner body : class_expr);
           ce
       | _ -> super#class_expr env ce
 
-    (* An object's self, instance variables and ancestor names ([inherit c as a]) are in scope in
-       every field -- the whole body, which errs toward the source's own. *)
+    (* In OCaml, [val] initializers and [inherit] expressions are evaluated in the outer scope
+       before [self] or instance variables enter scope, and each [val] or [inherit ... as alias]
+       enters scope only for methods and class initializers that follow it. Inherited instance
+       variables from parent classes are not modelled. *)
     method! class_structure env cs =
       ignore (self#pattern env cs.pcstr_self : pattern);
-      let vals =
-        List.filter_map cs.pcstr_fields ~f:(fun field ->
-            match field.pcf_desc with
-            | Pcf_val ({ txt; _ }, _, _) | Pcf_inherit (_, _, Some { txt; _ }) -> Some txt
-            | _ -> None)
-      in
-      let inner = bind_values (self#bind_patterns env [ cs.pcstr_self ]) vals self#local in
-      List.iter cs.pcstr_fields ~f:(fun field ->
-          ignore (self#class_field inner field : class_field));
+      let body_env = self#bind_patterns env [ cs.pcstr_self ] in
+      ignore
+        (List.fold cs.pcstr_fields ~init:body_env ~f:(fun body_env field ->
+             match field.pcf_desc with
+             | Pcf_val ({ txt; _ }, _, _) ->
+                 ignore (self#class_field env field : class_field);
+                 bind_values body_env [ txt ] self#local
+             | Pcf_inherit (_, _, alias) ->
+                 ignore (self#class_field env field : class_field);
+                 Option.fold alias ~init:body_env ~f:(fun body_env { txt; _ } ->
+                     bind_values body_env [ txt ] self#local)
+             | _ ->
+                 ignore (self#class_field body_env field : class_field);
+                 body_env)
+          : ('v, 'm) env);
       cs
   end
 

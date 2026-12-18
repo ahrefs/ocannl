@@ -152,7 +152,12 @@ ok: unqualified_settings_reads -- handing on Utils.settings is refused
 ok: unqualified_settings_reads -- handing on bare settings under open Utils is refused
 ok: unqualified_settings_reads -- functor body reading open Utils settings before later local settings is refused
 ok: unqualified_settings_reads -- object val initializer reading open Utils settings is refused
+ok: unqualified_settings_reads -- object inherit expression reading open Utils settings is refused
+ok: unqualified_settings_reads -- object method before val settings reading open Utils settings is refused
+ok: unqualified_settings_reads -- object initializer before val settings reading open Utils settings is refused
 ok: unqualified_settings_reads -- object method reading its own val settings is allowed
+ok: unqualified_settings_reads -- object method reading self named settings is allowed
+ok: unqualified_settings_reads -- object method reading inherit alias named settings is allowed
 test_config_consistency names the holding lazy in missing process-lifetime reads: true
 test_config_consistency reports an unresolved submodule under a known wrapper without suggesting adding it to library_wrappers: true
 digest_completeness reports an unresolved submodule under a known wrapper without suggesting adding it to library_wrappers: true
