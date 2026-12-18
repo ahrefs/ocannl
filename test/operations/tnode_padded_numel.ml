@@ -1,12 +1,14 @@
-(* Overflow-checked padded dimensions and element counts in [Tnode.padded_dims],
-   [Tnode.validate_padded_numel_contract], and [Tnode.num_elems] (follow-up from ahrefs/ocannl#2867,
-   lukstafi/ocannl-staging#2836).
+(* Overflow-checked padded dimensions, element counts, and byte sizes in [Tnode.padded_dims],
+   [Tnode.validate_padded_numel_contract], [Tnode.num_elems], [Tnode.size_in_bytes_peek],
+   [Tnode.header], and [Tnode.create_with_reshape] (ahrefs/ocannl#2867, ahrefs/ocannl#2931).
 
    Plain [Array.fold dims ~init:1 ~f:( * )] wraps silently in 63-bit OCaml [int]: for instance, [[|
    4; 4; Int.max_value; 2; 2; 2 |]] wraps to [-128], [[| 1 lsl 21; 1 lsl 21; 1 lsl 21 |]] wraps to
    [0], and [[| 2097152; 2095105; 2099201 |]] wraps to [+2097152] -- all [<= 2147483647], so all
    three silently bypassed the int32 index-range guard. Similarly, unchecked [d + left + right] in
-   [padded_dims] wraps past [Int.max_value] to negative extents.
+   [padded_dims] wraps past [Int.max_value] to negative extents, and under [large_models = true] a
+   validated node with [num_elems > Int.max_value / prec_in_bytes] wraps [num_elems * prec_in_bytes]
+   in plain [int].
 
    This test pins: - wrapping products (negative, zero, and small-positive wraps) refused under both
    [large_models = false] and [large_models = true], - padding-induced overflows (both [d + left +
@@ -14,7 +16,9 @@
    standard [int32_max] boundary controls and rank-0 scalars, - zero-extent axes (order-independent
    acceptance when peer axes are in range, refusal when a peer axis exceeds [int32_max] under
    [large_models = false]), - negative extents and negative padding refused, -
-   [Tnode.create_with_reshape] inheriting the same dims guard. *)
+   [Tnode.size_in_bytes_peek] refusing byte-count overflow under [large_models = true] (and
+   [Tnode.header] rendering [<overflow>] without raising), - [Tnode.create_with_reshape] inheriting
+   the dims guard and using exact checked counts in [init_buffer]. *)
 
 open Base
 open Verdict.Claims
@@ -29,11 +33,11 @@ let with_large_models value f =
   Utils.settings.large_models <- value;
   Exn.protect ~f ~finally:(fun () -> Utils.settings.large_models <- prev)
 
-let make_node ?padding ~name dims =
+let make_node ?(prec = Ops.single) ?padding ~name dims =
   let id = !next_id in
   Int.incr next_id;
   let padding = Option.map padding ~f:(fun ps -> (ps, 0.0)) in
-  Tn.create (Tn.Default Ops.single) ~id ~label:(Tn.Label.of_string name)
+  Tn.create (Tn.Default prec) ~id ~label:(Tn.Label.of_string name)
     ~unpadded_dims:(lazy dims)
     ~padding:(lazy padding)
     ()
@@ -243,13 +247,100 @@ let () =
     ~padding:[| pad 0 (-1) |]
     ~substrings:[ "negative extent or padding" ] [| 4 |];
 
+  Stdio.printf "\n=== size_in_bytes_peek and header overflow ===\n";
+  let expect_bytes_refused ~what ~prec ~name dims =
+    with_large_models true (fun () ->
+        let tn = make_node ~prec ~name dims in
+        let header_before = Tn.header tn in
+        let dims_still_lazy = not (Lazy.is_val tn.Tn.dims) in
+        let header_not_in_yet =
+          String.is_substring header_before ~substring:"mem in bytes: <not-in-yet>"
+        in
+        let dims_ok =
+          match Lazy.force tn.Tn.dims with _ -> true | exception Utils.User_error _ -> false
+        in
+        let bytes_refused =
+          match Tn.size_in_bytes_peek tn with
+          | n ->
+              Stdio.eprintf "UNEXPECTED BYTE ACCEPT (%s): size_in_bytes_peek=%d\n" what n;
+              false
+          | exception Utils.User_error msg ->
+              let ok =
+                String.is_substring msg ~substring:name
+                && String.is_substring msg ~substring:"byte size"
+                && String.is_substring msg ~substring:"overflows int"
+              in
+              if not ok then Stdio.eprintf "UNEXPECTED BYTE MESSAGE (%s): %s\n" what msg;
+              ok
+        in
+        let header_overflow =
+          match Tn.header tn with
+          | h ->
+              let ok = String.is_substring h ~substring:"mem in bytes: <overflow>" in
+              if not ok then Stdio.eprintf "UNEXPECTED HEADER (%s): %s\n" what h;
+              ok
+          | exception exn ->
+              Stdio.eprintf "UNEXPECTED HEADER EXN (%s): %s\n" what (Exn.to_string exn);
+              false
+        in
+        p
+          (what ^ ": header reports <not-in-yet> without forcing dims")
+          (dims_still_lazy && header_not_in_yet);
+        p (what ^ ": dims pass large_models numel contract") dims_ok;
+        p (what ^ ": size_in_bytes_peek refused with User_error naming node") bytes_refused;
+        p (what ^ ": header renders <overflow> without raising") header_overflow)
+  in
+  let expect_bytes_accepted ~what ~prec ~expected_bytes dims =
+    with_large_models true (fun () ->
+        let tn = make_node ~prec ~name:"bytes_ok" dims in
+        ignore (Lazy.force tn.Tn.dims);
+        let bytes_ok =
+          match Tn.size_in_bytes_peek tn with
+          | n -> n = expected_bytes
+          | exception Utils.User_error msg ->
+              Stdio.eprintf "UNEXPECTED BYTE REFUSAL (%s): %s\n" what msg;
+              false
+        in
+        let header_ok =
+          String.is_substring (Tn.header tn)
+            ~substring:("mem in bytes: " ^ Int.to_string_hum expected_bytes)
+        in
+        p (what ^ ": size_in_bytes_peek and header report exact bytes") (bytes_ok && header_ok))
+  in
+  let half_m = m / 2 in
+  let quarter_m = m / 4 in
+  p "precondition: (Int.max_value / 2) * 4 wraps negative (-4)" (half_m * 4 = -4);
+  expect_bytes_refused ~what:"single [Int.max_value / 2] wrapping to -4" ~prec:Ops.single
+    ~name:"huge_neg_bytes" [| half_m |];
+  p "precondition: ((Int.max_value / 4) + 1) * 4 wraps to min_int"
+    ((quarter_m + 1) * 4 = Int.min_value);
+  expect_bytes_refused ~what:"single [(Int.max_value / 4) + 1] wrapping to min_int" ~prec:Ops.single
+    ~name:"huge_min_bytes"
+    [| quarter_m + 1 |];
+  p "precondition: ((Int.max_value / 2) + 1) * 4 wraps to 0" ((half_m + 1) * 4 = 0);
+  expect_bytes_refused ~what:"single [(Int.max_value / 2) + 1] wrapping to 0" ~prec:Ops.single
+    ~name:"huge_zero_bytes"
+    [| half_m + 1 |];
+  p "precondition: ((Int.max_value / 2) + 2) * 4 wraps to +4" ((half_m + 2) * 4 = 4);
+  expect_bytes_refused ~what:"single [(Int.max_value / 2) + 2] wrapping to +4" ~prec:Ops.single
+    ~name:"huge_pos_bytes"
+    [| half_m + 2 |];
+  expect_bytes_accepted ~what:"control: exact single boundary [Int.max_value / 4]" ~prec:Ops.single
+    ~expected_bytes:(quarter_m * 4) [| quarter_m |];
+  expect_bytes_accepted ~what:"control: byte [Int.max_value] fits in int bytes" ~prec:Ops.byte
+    ~expected_bytes:m [| m |];
+  expect_bytes_accepted ~what:"control: void [Int.max_value] has 0 bytes" ~prec:Ops.Void_prec
+    ~expected_bytes:0 [| m |];
+  expect_bytes_accepted ~what:"control: double [Int.max_value; 0] has 0 bytes" ~prec:Ops.double
+    ~expected_bytes:0 [| m; 0 |];
+
   Stdio.printf "\n=== create_with_reshape dims guard ===\n";
   let base_ndarray = Nd.create_array ~debug:"reshape_src" Ops.single ~dims:[| 1 |] ~padding:None in
   List.iter [ false; true ] ~f:(fun large_models ->
       with_large_models large_models (fun () ->
           let id = !next_id in
           Int.incr next_id;
-          let tn, _ =
+          let tn, init_buffer =
             Tn.create_with_reshape ~id
               ~label:(Tn.Label.of_string "reshape_bad")
               ~base_ndarray
@@ -257,11 +348,89 @@ let () =
               ~padding:(lazy None)
               ~from_padded:false ()
           in
-          let refused =
+          let dims_refused =
             match Lazy.force tn.Tn.dims with
             | _ -> false
             | exception Utils.User_error msg ->
                 String.is_substring msg ~substring:"reshape_bad"
                 && String.is_substring msg ~substring:"overflows int"
           in
-          pf "create_with_reshape refuses wrapping dims (large_models=%b)" large_models refused))
+          let buf_refused =
+            match Lazy.force init_buffer with
+            | _ -> false
+            | exception Utils.User_error msg ->
+                String.is_substring msg ~substring:"reshape_bad"
+                && String.is_substring msg ~substring:"overflows int"
+          in
+          pf "create_with_reshape refuses wrapping dims (large_models=%b)" large_models dims_refused;
+          pf "create_with_reshape init_buffer refuses wrapping dims (large_models=%b)" large_models
+            buf_refused));
+  with_large_models true (fun () ->
+      let id1 = !next_id in
+      Int.incr next_id;
+      let tn_unpadded, buf_unpadded =
+        Tn.create_with_reshape ~id:id1
+          ~label:(Tn.Label.of_string "reshape_huge_unpadded")
+          ~base_ndarray
+          ~unpadded_dims:(lazy [| half_m |])
+          ~padding:(lazy None)
+          ~from_padded:false ()
+      in
+      let unpadded_bytes_refused =
+        match Tn.size_in_bytes_peek tn_unpadded with
+        | _ -> false
+        | exception Utils.User_error msg ->
+            String.is_substring msg ~substring:"reshape_huge_unpadded"
+            && String.is_substring msg ~substring:"overflows int"
+      in
+      let unpadded_mismatch_refused =
+        match Lazy.force buf_unpadded with
+        | _ -> false
+        | exception Utils.User_error msg ->
+            String.is_substring msg ~substring:(Int.to_string half_m)
+            && String.is_substring msg ~substring:"source has 1 elements"
+      in
+      p "create_with_reshape (unpadded): size_in_bytes_peek refuses byte overflow"
+        unpadded_bytes_refused;
+      p "create_with_reshape (unpadded): init_buffer reports exact mismatch without allocating"
+        unpadded_mismatch_refused;
+      let id2 = !next_id in
+      Int.incr next_id;
+      let tn_padded, buf_padded =
+        Tn.create_with_reshape ~id:id2
+          ~label:(Tn.Label.of_string "reshape_huge_padded")
+          ~base_ndarray
+          ~unpadded_dims:(lazy [| half_m |])
+          ~padding:(lazy (Some ([| pad 1 1 |], 0.0)))
+          ~from_padded:false ()
+      in
+      let padded_bytes_refused =
+        match Tn.size_in_bytes_peek tn_padded with
+        | _ -> false
+        | exception Utils.User_error msg ->
+            String.is_substring msg ~substring:"reshape_huge_padded"
+            && String.is_substring msg ~substring:"overflows int"
+      in
+      let padded_mismatch_refused =
+        match Lazy.force buf_padded with
+        | _ -> false
+        | exception Invalid_argument msg ->
+            String.is_substring msg ~substring:"source has 1 elements"
+            && String.is_substring msg ~substring:(Int.to_string half_m)
+      in
+      p "create_with_reshape (padded): size_in_bytes_peek refuses byte overflow"
+        padded_bytes_refused;
+      p "create_with_reshape (padded): init_buffer reports exact mismatch without allocating"
+        padded_mismatch_refused;
+      let id3 = !next_id in
+      Int.incr next_id;
+      let _, buf_scalar =
+        Tn.create_with_reshape ~id:id3
+          ~label:(Tn.Label.of_string "reshape_scalar")
+          ~base_ndarray
+          ~unpadded_dims:(lazy [||])
+          ~padding:(lazy None)
+          ~from_padded:false ()
+      in
+      p "create_with_reshape (rank-0 scalar): init_buffer accepts 1-element source"
+        (Array.equal Int.equal (Nd.dims (Lazy.force buf_scalar)) [||]))
