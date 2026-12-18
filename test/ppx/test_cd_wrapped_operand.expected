@@ -22,3 +22,6 @@ lhs if .value (true) updates a (53.0): true
 lhs if .value (true) leaves b untouched (103.0): true
 user binding nondiff__for_rhs1 is not captured (59.0): true
 user binding __cd_rhs1 is not captured (61.0): true
+if code vs %oc empty_comp (false) leaves t as fwd root: true
+if code vs %oc empty_comp (true) consumes t fwd code: true
+wrapped non-ident .merge evaluates lookup once: true

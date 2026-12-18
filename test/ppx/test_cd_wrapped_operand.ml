@@ -173,6 +173,25 @@ let run_capture_new_name () =
   let ctx = run_comp ctx cd_capture_new in
   Context.get_value ctx __cd_rhs1.Tensor.value [| 0 |]
 
+(* 11. %oc escape in a code conditional keeps Unknown tag and combines with Code. *)
+let run_if_code_oc cond =
+  Tensor.unsafe_reinitialize ();
+  let t = mk_val 67.0 in
+  let%cd cd_if_code_oc = if cond then t.forward else [%oc Ir.Assignments.empty_comp] in
+  let _ = cd_if_code_oc in
+  Tensor.is_fwd_root t
+
+(* 12. Wrapped non-identifier .merge binds once so effectful lookup runs once. *)
+let check_wrapped_non_ident_merge cond a b =
+  let calls = ref 0 in
+  let lookup () =
+    Int.incr calls;
+    a
+  in
+  let%cd cd_wrapped_merge = { r_mg } =: if cond then [%oc lookup ()].merge else b.merge in
+  ignore (r_mg, cd_wrapped_merge);
+  !calls
+
 let () =
   let v_false, a_root_after_false, b_root_after_false = run_if_value_raw false in
   p "if .value (raw, false) reads b (7.0)" (Float.equal v_false 7.0);
@@ -205,4 +224,11 @@ let () =
   p "lhs if .value (true) leaves b untouched (103.0)" (Float.equal lhs_b_t 103.0);
   p "user binding nondiff__for_rhs1 is not captured (59.0)"
     (Float.equal (run_capture_old_name ()) 59.0);
-  p "user binding __cd_rhs1 is not captured (61.0)" (Float.equal (run_capture_new_name ()) 61.0)
+  p "user binding __cd_rhs1 is not captured (61.0)" (Float.equal (run_capture_new_name ()) 61.0);
+  p "if code vs %oc empty_comp (false) leaves t as fwd root" (run_if_code_oc false);
+  p "if code vs %oc empty_comp (true) consumes t fwd code" (not (run_if_code_oc true));
+  Tensor.unsafe_reinitialize ();
+  let ma = mk_val 71.0 in
+  let mb = mk_val 73.0 in
+  p "wrapped non-ident .merge evaluates lookup once"
+    (Int.equal (check_wrapped_non_ident_merge true ma mb) 1)

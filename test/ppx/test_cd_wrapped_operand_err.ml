@@ -49,3 +49,12 @@ let if_non_ident_value cond f b =
 let lhs_if_untagged_tensor cond a b x =
   let%cd _r = (if cond then a else b) =: x in
   _r
+
+(* Implicit projections: branches with conflicting projection slots (rhs1 vs rhs2) are refused. *)
+let%cd implicit_proj_conflicting_slots cond ~t ~t1 ~t2 ~projections =
+  v =: if cond then t1.value else t2.value
+
+(* Invalid accessor diagnostics inside a wrapper (e.g. repeated .merge) are preserved as Error. *)
+let if_repeated_merge cond c a b p =
+  let%cd _r = c =: (if cond then a.merge.merge else b.merge) ~projections:p in
+  _r

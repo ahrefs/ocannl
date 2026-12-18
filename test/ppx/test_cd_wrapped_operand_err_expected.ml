@@ -381,3 +381,106 @@ let lhs_if_untagged_tensor cond a b x =
              ("_r", (uncommented_comp.Ir.Assignments.asgns)))
       } in
   _r
+let implicit_proj_conflicting_slots =
+  let open! NTDSL.O in
+    fun cond ~t ~t1 ~t2 ~projections ->
+      (Option.value ~default:Ir.Assignments.empty_comp) @@
+        (Option.map (Some (t.Tensor.value))
+           ~f:(fun lhs ->
+                 let __cd_rhs1 = if cond then t1 else t2 in
+                 Ir.Assignments.sequence
+                   (let __cd_fwd1 =
+                      if Tensor.is_fwd_root __cd_rhs1
+                      then Tensor.embed_forward_code __cd_rhs1
+                      else Ir.Assignments.empty_comp in
+                    [__cd_fwd1;
+                    Ir.Assignments.to_comp
+                      (Option.value_map ~default:Ir.Assignments.Noop
+                         ~f:(fun leaf -> Ir.Assignments.Leaf leaf)
+                         (();
+                          Option.map
+                            (Some
+                               (Ir.Assignments.Node (__cd_rhs1.Tensor.value)))
+                            ~f:(fun rhs ->
+                                  Ir.Assignments.Accum_op
+                                    {
+                                      initialize_neutral = false;
+                                      accum = Ir.Ops.Arg2;
+                                      lhs;
+                                      rhs =
+                                        (Unop { op = Ir.Ops.Identity; rhs });
+                                      projections =
+                                        (lazy
+                                           (let p =
+                                              Lazy.force
+                                                projections.Tensor.projections in
+                                            let open Ir.Indexing in
+                                              {
+                                                components = (p.components);
+                                                extent_syms = (p.extent_syms);
+                                                lhs_dims = (p.lhs_dims);
+                                                rhs_dims =
+                                                  [|([%ocaml.error
+                                                       "ppx_ocannl %cd: branches at RHS1 have conflicting projection slots (rhs1, rhs2); pass ~projections explicitly or use branches with the same slot"])|];
+                                                project_lhs = (p.project_lhs);
+                                                project_rhs =
+                                                  [|([%ocaml.error
+                                                       "ppx_ocannl %cd: branches at RHS1 have conflicting projection slots (rhs1, rhs2); pass ~projections explicitly or use branches with the same slot"])|];
+                                                debug_info =
+                                                  {
+                                                    (p.debug_info) with
+                                                    trace =
+                                                      ((("ppx_cd " ^
+                                                           ("=:" ^
+                                                              (" " ^ "id"))),
+                                                         (Ir.Indexing.unique_debug_id
+                                                            ())) ::
+                                                      ((p.debug_info).trace))
+                                                  }
+                                              }));
+                                      projections_debug =
+                                        (projections.Tensor.projections_debug
+                                           ^ " [rhs1\226\134\144rhs1/rhs2]")
+                                    })))])))
+let if_repeated_merge cond c a b p =
+  let _r =
+    let open! NTDSL.O in
+      let uncommented_comp =
+        (Option.value ~default:Ir.Assignments.empty_comp) @@
+          (Option.map (Some (c.Tensor.value))
+             ~f:(fun lhs ->
+                   Ir.Assignments.sequence
+                     (let __cd_fwd1 =
+                        if Tensor.is_fwd_root c
+                        then Tensor.embed_forward_code c
+                        else Ir.Assignments.empty_comp in
+                      [__cd_fwd1;
+                      Ir.Assignments.to_comp
+                        (Option.value_map ~default:Ir.Assignments.Noop
+                           ~f:(fun leaf -> Ir.Assignments.Leaf leaf)
+                           (();
+                            Option.map
+                              (if cond
+                               then
+                                 [%ocaml.error
+                                   "ppx_ocannl %cd: repeated .merge not allowed"]
+                               else b.Tensor.value)
+                              ~f:(fun rhs ->
+                                    Ir.Assignments.Accum_op
+                                      {
+                                        initialize_neutral = false;
+                                        accum = Ir.Ops.Arg2;
+                                        lhs;
+                                        rhs =
+                                          (Unop { op = Ir.Ops.Identity; rhs });
+                                        projections = (p.Tensor.projections);
+                                        projections_debug =
+                                          (p.Tensor.projections_debug)
+                                      })))]))) in
+      {
+        uncommented_comp with
+        Ir.Assignments.asgns =
+          (Ir.Assignments.Block_comment
+             ("_r", (uncommented_comp.Ir.Assignments.asgns)))
+      } in
+  _r

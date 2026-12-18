@@ -90,9 +90,18 @@ let logic_spec expr =
 
 let is_unknown = function Unknown -> true | _ -> false
 
-type projections_slot = LHS | RHS1 | RHS2 | RHS3 | Prod | Scalar | Nonslot | Undet
+type projections_slot =
+  | LHS
+  | RHS1
+  | RHS2
+  | RHS3
+  | Prod
+  | Scalar
+  | Nonslot
+  | Undet
+  | Conflicting_slots of projections_slot list
 
-let equal_projections_slot a b =
+let rec equal_projections_slot a b =
   match (a, b) with
   | LHS, LHS
   | RHS1, RHS1
@@ -103,9 +112,10 @@ let equal_projections_slot a b =
   | Nonslot, Nonslot
   | Undet, Undet ->
       true
+  | Conflicting_slots a, Conflicting_slots b -> List.equal equal_projections_slot a b
   | _ -> false
 
-let slot_to_string = function
+let rec slot_to_string = function
   | LHS -> "lhs"
   | RHS1 -> "rhs1"
   | RHS2 -> "rhs2"
@@ -114,6 +124,7 @@ let slot_to_string = function
   | Scalar -> "scalar"
   | Nonslot -> "nonslot"
   | Undet -> "?"
+  | Conflicting_slots slots -> String.concat ~sep:"/" (List.map slots ~f:slot_to_string)
 
 (** Generate a slot permutation suffix for projections_debug when slots are permuted. Returns empty
     string for canonical assignment (lhs←lhs, rhs1←rhs1, etc.), otherwise returns something like "
@@ -349,6 +360,13 @@ let project_p_slot debug loc (setup : array_setup) =
            "ppx_ocannl %%cd: insufficient slot filler information at %s %s" debug
            "(incorporate one of: v, v1, v2, g, g1, g2, lhs, rhs, rhs1, rhs2, or a _pspace-suffixed \
             tensor)"
+  | Conflicting_slots slots ->
+      Ast_builder.Default.pexp_extension ~loc
+      @@ Location.error_extensionf ~loc
+           "ppx_ocannl %%cd: branches at %s have conflicting projection slots (%s); pass \
+            ~projections explicitly or use branches with the same slot"
+           debug
+           (String.concat ~sep:", " (List.map slots ~f:slot_to_string))
 
 let project_p_dims debug loc (setup : array_setup) =
   match setup.slot with
@@ -368,6 +386,13 @@ let project_p_dims debug loc (setup : array_setup) =
            "ppx_ocannl %%cd: insufficient slot filler information at %s %s" debug
            "(incorporate one of: v, v1, v2, g, g1, g2, lhs, rhs, rhs1, rhs2, or a _pspace-suffixed \
             tensor)"
+  | Conflicting_slots slots ->
+      Ast_builder.Default.pexp_extension ~loc
+      @@ Location.error_extensionf ~loc
+           "ppx_ocannl %%cd: branches at %s have conflicting projection slots (%s); pass \
+            ~projections explicitly or use branches with the same slot"
+           debug
+           (String.concat ~sep:", " (List.map slots ~f:slot_to_string))
 
 let guess_pun_hint ~no_filler_label ~punned ~bad_pun_hints filler_typ filler =
   let loc = filler.pexp_loc in
@@ -434,7 +459,7 @@ let make_fresh_temp expr =
       | RHS1 -> "__cd_rhs1"
       | RHS2 -> "__cd_rhs2"
       | RHS3 -> "__cd_rhs3"
-      | Prod | Scalar | Nonslot | Undet -> "__cd_tensor"
+      | Prod | Scalar | Nonslot | Undet | Conflicting_slots _ -> "__cd_tensor"
     in
     let used = Lazy.force used in
     let rec find name = if Hash_set.mem used name then find (name ^ "_") else name in
@@ -579,7 +604,7 @@ let setup_array ~fresh_temp ~punned ~bad_pun_hints ~for_slot
         @@ Location.error_extensionf ~loc "ppx_ocannl %%cd: merge buffers cannot be assigned to"
       in
       { (default_setup true) with array_opt = err; tensor = Some err }
-  | _, Merge_value (Wrapped t_expr) ->
+  | _, Merge_value (Wrapped t_expr | Non_ident t_expr) ->
       let vb, t = bind_temp t_expr in
       {
         (default_setup true) with
@@ -587,13 +612,13 @@ let setup_array ~fresh_temp ~punned ~bad_pun_hints ~for_slot
         array_opt = [%expr Some (Ir.Assignments.Merge_buffer [%e t].Tensor.value)];
         tensor = Some t;
       }
-  | _, Merge_value (Ident t | Non_ident t) ->
+  | _, Merge_value (Ident t) ->
       {
         (default_setup false) with
         array_opt = [%expr Some (Merge_buffer [%e filler])];
         tensor = Some t;
       }
-  | _, Merge_grad (Wrapped t_expr) ->
+  | _, Merge_grad (Wrapped t_expr | Non_ident t_expr) ->
       let vb, t = bind_temp t_expr in
       {
         (default_setup true) with
@@ -605,7 +630,7 @@ let setup_array ~fresh_temp ~punned ~bad_pun_hints ~for_slot
               ~f:(fun tn -> Ir.Assignments.Merge_buffer tn)];
         tensor = Some t;
       }
-  | _, Merge_grad (Ident t | Non_ident t) ->
+  | _, Merge_grad (Ident t) ->
       {
         (default_setup false) with
         array_opt = [%expr Option.map [%e filler] ~f:(fun tn -> Ir.Assignments.Merge_buffer tn)];
@@ -628,6 +653,8 @@ let args_for ~loc = function
 
 let compare_slots a b =
   match (a, b) with
+  | Conflicting_slots _, _ -> -1
+  | _, Conflicting_slots _ -> 1
   | Nonslot, _ -> 1
   | _, Nonslot -> -1
   | Undet, _ -> 1
@@ -635,6 +662,23 @@ let compare_slots a b =
   | Scalar, _ -> 1
   | _, Scalar -> -1
   | _ -> 0
+
+let combine_branch_slot ~typ slots =
+  match typ with
+  | Code _ -> Nonslot
+  | Function | Error -> Undet
+  | Array | Value_of_tensor _ | Grad_of_tensor _ | Merge_value _ | Merge_grad _ | Tensor | Unknown
+  | No_grad_tensor_intro _ -> (
+      let flat = List.concat_map slots ~f:(function Conflicting_slots ss -> ss | s -> [ s ]) in
+      let distinct =
+        List.fold_left flat ~init:[] ~f:(fun acc s ->
+            if List.mem acc s ~equal:equal_projections_slot then acc else s :: acc)
+        |> List.rev
+      in
+      match distinct with
+      | [ single ] -> single
+      | [] -> Undet
+      | multiple -> Conflicting_slots multiple)
 
 (* Combines the translated branch tags of [if ... then ... else ...] and [match ... with ...]
    wrappers (gh-ocannl-2918). Scope boundary: covers the four wrapper forms in [transl]
@@ -706,12 +750,11 @@ let combine_branch_types ~rebuild typs =
 
 let combine_branches ~loc ~form ~rebuild results =
   let vbs = reduce_vbss (List.map results ~f:(fun r -> r.vbs)) in
-  let slot =
-    List.hd_exn @@ List.sort (List.map results ~f:(fun r -> r.slot)) ~compare:compare_slots
-  in
   let expr = rebuild (List.map results ~f:(fun r -> r.expr)) in
   match combine_branch_types ~rebuild (List.map results ~f:(fun r -> r.typ)) with
-  | Ok typ -> { vbs; typ; slot; expr }
+  | Ok typ ->
+      let slot = combine_branch_slot ~typ (List.map results ~f:(fun r -> r.slot)) in
+      { vbs; typ; slot; expr }
   | Error kinds ->
       {
         vbs;
@@ -1327,11 +1370,13 @@ let translate ?ident_label (expr : expression) : result =
         let rhs = Option.value_exn (attach_logic_captures rhs) in
         loop ~proj_in_scope
           { expr with pexp_desc = Pexp_apply (op, [ (Nolabel, lhs); (Nolabel, rhs) ]) }
-    (* %oc anti-quotation: preserve the expression without transformation *)
-    | [%expr [%oc [%e? oc_expr]]] -> { default_result with expr = oc_expr }
+    (* %oc anti-quotation: preserve the expression without transformation. Its type is unknown to
+       the PPX (it may evaluate to code, a tensor, etc.), so it carries [Unknown]. *)
+    | [%expr [%oc [%e? oc_expr]]] -> { default_result with typ = Unknown; expr = oc_expr }
     | { pexp_desc = Pexp_extension ({ txt = "oc"; _ }, _); _ } ->
         {
           default_result with
+          typ = Error;
           expr =
             Ast_builder.Default.pexp_extension ~loc
             @@ Location.error_extensionf ~loc "%%oc expects a single expression";
@@ -1405,6 +1450,7 @@ let translate ?ident_label (expr : expression) : result =
         | Lident _tensor_name, _ ->
             {
               default_result with
+              typ = Error;
               expr =
                 Ast_builder.Default.pexp_extension ~loc
                 @@ Location.error_extensionf ~loc
@@ -1414,6 +1460,7 @@ let translate ?ident_label (expr : expression) : result =
         | _ ->
             {
               default_result with
+              typ = Error;
               expr =
                 Ast_builder.Default.pexp_extension ~loc
                 @@ Location.error_extensionf ~loc
@@ -1537,7 +1584,7 @@ let translate ?ident_label (expr : expression) : result =
         | Merge_value _ ->
             {
               res1 with
-              typ = Merge_grad (tensor_ref_of_expr expr1);
+              typ = Error;
               expr =
                 Ast_builder.Default.pexp_extension ~loc
                 @@ Location.error_extensionf ~loc
@@ -1546,7 +1593,7 @@ let translate ?ident_label (expr : expression) : result =
         | Function | Code _ | Array | Value_of_tensor _ | Grad_of_tensor _ | Merge_grad _ ->
             {
               res1 with
-              typ = Array;
+              typ = Error;
               expr =
                 Ast_builder.Default.pexp_extension ~loc
                 @@ Location.error_extensionf ~loc "ppx_ocannl %%cd: only tensors have a gradient";
@@ -1565,7 +1612,7 @@ let translate ?ident_label (expr : expression) : result =
         | Function | Code _ ->
             {
               res1 with
-              typ = Array;
+              typ = Error;
               expr =
                 Ast_builder.Default.pexp_extension ~loc
                 @@ Location.error_extensionf ~loc
@@ -1587,7 +1634,7 @@ let translate ?ident_label (expr : expression) : result =
         | Function | Array | Code _ ->
             {
               res1 with
-              typ = Array;
+              typ = Error;
               expr =
                 Ast_builder.Default.pexp_extension ~loc
                 @@ Location.error_extensionf ~loc
@@ -1597,6 +1644,7 @@ let translate ?ident_label (expr : expression) : result =
         | Merge_value _ | Merge_grad _ ->
             {
               res1 with
+              typ = Error;
               expr =
                 Ast_builder.Default.pexp_extension ~loc
                 @@ Location.error_extensionf ~loc "ppx_ocannl %%cd: repeated .merge not allowed";
@@ -1614,6 +1662,7 @@ let translate ?ident_label (expr : expression) : result =
         | _ ->
             {
               res1 with
+              typ = Error;
               expr =
                 Ast_builder.Default.pexp_extension ~loc
                 @@ Location.error_extensionf ~loc
@@ -1632,6 +1681,7 @@ let translate ?ident_label (expr : expression) : result =
         | _ ->
             {
               res1 with
+              typ = Error;
               expr =
                 Ast_builder.Default.pexp_extension ~loc
                 @@ Location.error_extensionf ~loc
@@ -1657,6 +1707,7 @@ let translate ?ident_label (expr : expression) : result =
         | _ ->
             {
               res1 with
+              typ = Error;
               expr =
                 Ast_builder.Default.pexp_extension ~loc
                 @@ Location.error_extensionf ~loc
@@ -1881,7 +1932,7 @@ let translate ?ident_label (expr : expression) : result =
     | { pexp_desc = Pexp_let (_recflag, _bindings, _body); _ } ->
         {
           default_result with
-          typ = Unknown;
+          typ = Error;
           expr =
             Ast_builder.Default.pexp_extension ~loc
             @@ Location.error_extensionf ~loc
