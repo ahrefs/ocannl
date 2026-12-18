@@ -451,12 +451,12 @@ let checked_size_in_bytes_peek tn =
       Indexing.Checked.Int.mul ~lo:0 elems (Ops.prec_in_bytes (Lazy.force tn.storage_prec)))
 
 let size_in_bytes_peek tn =
-  let elems = num_elems tn in
-  let prec = Lazy.force tn.storage_prec in
-  let elem_bytes = Ops.prec_in_bytes prec in
-  match Indexing.Checked.Int.mul ~lo:0 elems elem_bytes with
+  match checked_size_in_bytes_peek tn with
   | Some bytes -> bytes
   | None ->
+      let elems = num_elems tn in
+      let prec = Lazy.force tn.storage_prec in
+      let elem_bytes = Ops.prec_in_bytes prec in
       raise
       @@ Utils.User_error
            [%string
