@@ -1965,7 +1965,10 @@ elif leg == 'shape-cross-check':
     stub_dune.write_text(
         '#!/usr/bin/env bash\n'
         'if [ "$1 $2 $3" = "show aliases --display=quiet" ]; then\n'
-        '  [ "${STUB_ALIASES_RC:-0}" -eq 0 ] || exit "$STUB_ALIASES_RC"\n'
+        '  if [ "${STUB_ALIASES_RC:-0}" -ne 0 ]; then\n'
+        '    echo "synthetic dune alias discovery failure" >&2\n'
+        '    exit "$STUB_ALIASES_RC"\n'
+        '  fi\n'
         '  if [ "${STUB_ALIASES_STREAM:-stderr}" = "stderr" ]; then\n'
         '    printf "%s\\n" "$STUB_ALIASES" >&2\n'
         '  else\n'
@@ -1988,10 +1991,20 @@ elif leg == 'shape-cross-check':
     stub_exe = built_ops / 'shape_substitution_chains.exe'
     stub_exe.write_text(
         '#!/usr/bin/env bash\n'
-        'if [ "${OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK:-}" = "true" ] && [ "${STUB_SOURCING_TRUE:-1}" = "1" ]; then\n'
-        '  printf "Retrieving commandline, environment, or config file variable ocannl_shape_substitution_cross_check\\nFound true, environment OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK\\n" >&2\n'
-        'else\n'
-        '  printf "Retrieving commandline, environment, or config file variable ocannl_shape_substitution_cross_check\\nNot found, using default false\\n" >&2\n'
+        'if [ "${STUB_SOURCING_RC:-0}" -ne 0 ]; then\n'
+        '  echo "synthetic sourcing probe failure" >&2\n'
+        '  exit "$STUB_SOURCING_RC"\n'
+        'fi\n'
+        'has_flag=0\n'
+        'for arg in "$@"; do\n'
+        '  [ "$arg" = "--ocannl_log_config_sourcing=true" ] && has_flag=1\n'
+        'done\n'
+        'if [ "$has_flag" -eq 1 ]; then\n'
+        '  if [ "${OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK:-}" = "true" ] && [ "${STUB_SOURCING_TRUE:-1}" = "1" ]; then\n'
+        '    printf "Retrieving commandline, environment, or config file variable ocannl_shape_substitution_cross_check\\nFound true, environment OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK\\n" >&2\n'
+        '  else\n'
+        '    printf "Retrieving commandline, environment, or config file variable ocannl_shape_substitution_cross_check\\nNot found, using default false\\n" >&2\n'
+        '  fi\n'
         'fi\n'
     )
     stub_exe.chmod(0o755)
@@ -2009,7 +2022,7 @@ elif leg == 'shape-cross-check':
         'runtest-unrelated',
     ])
 
-    def run_step(**overrides):
+    def run_step(step_script=script, **overrides):
         args_file = work / 'build-args.txt'
         if args_file.exists():
             args_file.unlink()
@@ -2024,10 +2037,11 @@ elif leg == 'shape-cross-check':
             STUB_ALIASES_RC='0',
             STUB_BUILD_RC='0',
             STUB_EMIT_SKIP='1',
+            STUB_SOURCING_RC='0',
             STUB_SOURCING_TRUE='1',
         )
         env.update(overrides)
-        res = subprocess.run([sys.argv[5], '-eo', 'pipefail', '-c', script],
+        res = subprocess.run([sys.argv[5], '-eo', 'pipefail', '-c', step_script],
                              cwd=work, env=env, capture_output=True, text=True, timeout=15)
         built = args_file.read_text().splitlines() if args_file.exists() else []
         return res, built
@@ -2048,27 +2062,41 @@ elif leg == 'shape-cross-check':
         assert 'Found true, environment OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK' in res.stdout, res.stdout
     print('PASS shape-cross-check derives Row./Shape. operations aliases + test/einsum from stderr/stdout and verifies cross-check activation')
 
-    for label, overrides, needle in (
-            ('empty dune alias listing', dict(STUB_ALIASES='all\nruntest'), 'returned no runtest-* aliases'),
+    for label, overrides, expected_rc, needle in (
+            ('dune alias discovery failure preserves diagnostics and exit code',
+             dict(STUB_ALIASES_RC='7'), 7, 'synthetic dune alias discovery failure'),
+            ('empty dune alias listing', dict(STUB_ALIASES='all\nruntest'), None, 'returned no runtest-* aliases'),
             ('exit-0 dune load error diagnostic on stderr',
              dict(STUB_ALIASES=default_aliases + '\nFile "test/operations/dune", line 1:\nError: syntax error'),
-             'unexpected line in dune show aliases output'),
+             None, 'unexpected line in dune show aliases output'),
             ('missing canary alias',
              dict(STUB_ALIASES=default_aliases.replace('runtest-shape_substitution_chains\n', '')),
-             'expected canary @test/operations/runtest-shape_substitution_chains missing'),
-            ('dune build failure through tee', dict(STUB_BUILD_RC='1'), ''),
-            ('cross-check missing from dune build stderr', dict(STUB_EMIT_SKIP='0'),
+             None, 'expected canary @test/operations/runtest-shape_substitution_chains missing'),
+            ('dune build failure through tee', dict(STUB_BUILD_RC='1'), 1, ''),
+            ('cross-check missing from dune build stderr', dict(STUB_EMIT_SKIP='0'), None,
              "lacked 'SKIPPED on shape_substitution_cross_check=true'"),
-            ('cross-check missing from config-sourcing probe', dict(STUB_SOURCING_TRUE='0'),
+            ('sourcing probe failure preserves diagnostics and exit code',
+             dict(STUB_SOURCING_RC='9'), 9, 'synthetic sourcing probe failure'),
+            ('cross-check missing from config-sourcing probe', dict(STUB_SOURCING_TRUE='0'), None,
              "did not report 'Found true, environment OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK'"),
-            ('cross-check env unset', dict(OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK=''),
+            ('cross-check env unset', dict(OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK=''), None,
              "lacked 'SKIPPED on shape_substitution_cross_check=true'"),
     ):
         r, _ = run_step(**overrides)
-        assert r.returncode != 0, label + ' unexpectedly passed'
+        if expected_rc is not None:
+            assert r.returncode == expected_rc, (label, r.returncode, expected_rc, r.stdout, r.stderr)
+        else:
+            assert r.returncode != 0, label + ' unexpectedly passed'
         if needle:
             assert needle in (r.stdout + r.stderr), (label, r.stdout, r.stderr)
         print('PASS rejected negative control:', label)
+
+    missing_flag_script = script.replace(' --ocannl_log_config_sourcing=true', '', 1)
+    assert missing_flag_script != script, 'config-sourcing flag missing from extracted script'
+    r, _ = run_step(step_script=missing_flag_script)
+    assert r.returncode != 0 and "did not report 'Found true, environment OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK'" in (r.stdout + r.stderr), (
+        r.returncode, r.stdout, r.stderr)
+    print('PASS rejected mutant: sourcing probe drops --ocannl_log_config_sourcing=true')
 else:
     raise AssertionError('unknown CI contract leg: ' + leg)
 PY

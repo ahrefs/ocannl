@@ -2132,8 +2132,14 @@ jobs:
         # Dune 3.24.2 writes `dune show aliases` listings to stderr and can
         # exit 0 after a load error on the same stream (build-and-test.md,
         # gh-ocannl-1541), so capture both streams under `--display=quiet` and
-        # fail closed on any line outside the bare-alias form.
-        opam exec -- dune show aliases --display=quiet test/operations >"$RUNNER_TEMP/ops-aliases.txt" 2>&1
+        # fail closed on any line outside the bare-alias form. Print the
+        # captured diagnostics before exiting if discovery fails.
+        rc=0
+        opam exec -- dune show aliases --display=quiet test/operations >"$RUNNER_TEMP/ops-aliases.txt" 2>&1 || rc=$?
+        if [ "$rc" -ne 0 ]; then
+          cat "$RUNNER_TEMP/ops-aliases.txt" >&2
+          exit "$rc"
+        fi
         targets=$(python3 - "$RUNNER_TEMP/ops-aliases.txt" <<'PYTHON'
         from pathlib import Path
         import re
@@ -2197,7 +2203,12 @@ jobs:
           exit 1
         fi
         sourcing_log="$RUNNER_TEMP/shape-cross-check-sourcing.log"
-        (cd _build/default/test/operations && ./shape_substitution_chains.exe --ocannl_log_config_sourcing=true >/dev/null) 2>"$sourcing_log"
+        rc=0
+        (cd _build/default/test/operations && ./shape_substitution_chains.exe --ocannl_log_config_sourcing=true >/dev/null) 2>"$sourcing_log" || rc=$?
+        if [ "$rc" -ne 0 ]; then
+          cat "$sourcing_log" >&2
+          exit "$rc"
+        fi
         grep -A 1 'ocannl_shape_substitution_cross_check' "$sourcing_log" || true
         if ! grep -qxF 'Found true, environment OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK' "$sourcing_log"; then
           echo "::error::shape-cross-check: config sourcing trace did not report 'Found true, environment OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK'"
