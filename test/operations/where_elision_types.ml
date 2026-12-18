@@ -31,6 +31,13 @@ module LL = Ir.Low_level
 module Ops = Ir.Ops
 module Tn = Ir.Tnode
 
+let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
+let supports_f64 = (Context.codegen_capabilities (Context.auto ())).Ir.Backend_intf.supports_f64
+let f64_leg = Verdict.leg ~when_:supports_f64 ~on:backend_name ()
+
+let c_int_truth_leg =
+  Verdict.leg ~when_:(not (String.equal backend_name "metal")) ~on:backend_name ()
+
 let dim = 4
 let next_first_id = ref 29280
 
@@ -62,7 +69,7 @@ let raw_carrier ~out ins =
   loop_n s dim (set out at sum)
 
 let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected ?(check_opt = fun _ -> ())
-    () =
+    ?(c_int_worked = false) () =
   let x = fresh_node ~prec (name ^ "_x")
   and y = fresh_node ~prec (name ^ "_y")
   and z = fresh_node ~prec (name ^ "_z")
@@ -95,7 +102,10 @@ let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected ?(check
     |> List.hd_exn
   in
   p_all2 (label ^ ": optimized matches unelided") got_opt got_raw ~f:Float.equal;
-  p_all2 (label ^ ": optimized matches worked values") got_opt expected ~f:Float.equal
+  if c_int_worked then
+    in_leg ~leg:c_int_truth_leg (label ^ ": optimized matches worked values") (fun claim ->
+        p_all2 claim got_opt expected ~f:Float.equal)
+  else p_all2 (label ^ ": optimized matches worked values") got_opt expected ~f:Float.equal
 
 let case_int32_where () =
   let sx = Array.init dim ~f:(fun i -> Float.of_int ((2 * i) + 1)) in
@@ -297,9 +307,9 @@ let case_float_div_int_typed () =
   let sx = Array.init dim ~f:(fun i -> 1. +. Float.of_int i) in
   let sy = Array.init dim ~f:(fun i -> 10. +. Float.of_int i) in
   let sz = Array.init dim ~f:(fun i -> 20. +. Float.of_int i) in
-  let expected = Array.map sx ~f:(fun x -> x +. 0.5) in
+  let expected_float = Array.map sx ~f:(fun x -> x +. 0.5) in
   check_differential ~label:"single div over where(1, x < y, x)" ~name:"wet_f32_div_truth"
-    ~prec:Ops.single ~seed_vals:(sx, sy, sz) ~expected
+    ~prec:Ops.single ~seed_vals:(sx, sy, sz) ~expected:expected_float
     ~check_opt:(fun o ->
       p "single div over where(1, x < y, x): fold_llc keeps the Where" (count_where o > 0))
     ~make_rhs:(fun _ x y z ->
@@ -308,6 +318,32 @@ let case_float_div_int_typed () =
       let t3 = binop_own Ops.Cmplt y z in
       let denom = add_own t2 t3 in
       add_own x (binop_own Ops.Div (where_own (ic 1) t1 x) denom))
+    ();
+  (* Both arms [int_typed] under float [Div]: [walk_scalar_operands] must keep the dead truth arm
+     (rather than replacing it with float-typed [Constant 0.]), so [fold_llc] folds [Where] to the
+     truth and preserves C integer division ([0] on cc/CUDA/HIP, matching the unelided IR; Metal
+     casts float-slot truths to float, so the worked C-int value is gated by [c_int_truth_leg]). *)
+  check_differential ~label:"single div over where(1, x < y, x < z)" ~name:"wet_f32_div_both_true"
+    ~prec:Ops.single ~seed_vals:(sx, sy, sz) ~expected:sx ~c_int_worked:true
+    ~check_opt:(fun o ->
+      p "single div over where(1, x < y, x < z): fold_llc folds the Where" (count_where o = 0))
+    ~make_rhs:(fun _ x y z ->
+      let t1 = binop_own Ops.Cmplt x y in
+      let t2 = binop_own Ops.Cmplt x z in
+      let t3 = binop_own Ops.Cmplt y z in
+      let denom = add_own t2 t3 in
+      add_own x (binop_own Ops.Div (where_own (ic 1) t1 t2) denom))
+    ();
+  check_differential ~label:"single div over where(0, x < z, x < y)" ~name:"wet_f32_div_both_false"
+    ~prec:Ops.single ~seed_vals:(sx, sy, sz) ~expected:sx ~c_int_worked:true
+    ~check_opt:(fun o ->
+      p "single div over where(0, x < z, x < y): fold_llc folds the Where" (count_where o = 0))
+    ~make_rhs:(fun _ x y z ->
+      let t1 = binop_own Ops.Cmplt x y in
+      let t2 = binop_own Ops.Cmplt x z in
+      let t3 = binop_own Ops.Cmplt y z in
+      let denom = add_own t2 t3 in
+      add_own x (binop_own Ops.Div (where_own (ic 0) t2 t1) denom))
     ()
 
 let case_one_pass_nested_gates () =
@@ -339,11 +375,23 @@ let case_one_pass_nested_gates () =
     let ins = inputs o in
     let no_dead_inputs = (not (Set.mem ins gx)) && not (Set.mem ins z) in
     p (label ^ ": neither gx nor z is an input") no_dead_inputs;
+    let is_f64 = Ops.equal_prec prec Ops.double in
     if no_dead_inputs then
-      let got =
-        execute ~name:tag o ~seed:[ (ell, ell_vals); (out, blank dim) ] ~read:[ out ] |> List.hd_exn
-      in
-      p_all2 (label ^ ": executed values equal ell") got ell_vals ~f:Float.equal
+      if is_f64 then
+        let got =
+          if supports_f64 then
+            execute ~name:tag o ~seed:[ (ell, ell_vals); (out, blank dim) ] ~read:[ out ]
+            |> List.hd_exn
+          else [||]
+        in
+        in_leg ~leg:f64_leg (label ^ ": executed values equal ell") (fun claim ->
+            p_all2 claim got ell_vals ~f:Float.equal)
+      else
+        let got =
+          execute ~name:tag o ~seed:[ (ell, ell_vals); (out, blank dim) ] ~read:[ out ]
+          |> List.hd_exn
+        in
+        p_all2 (label ^ ": executed values equal ell") got ell_vals ~f:Float.equal
   in
   check_consumer ~prec:Ops.single ~prec_label:"single" ~depth:1;
   check_consumer ~prec:Ops.single ~prec_label:"single" ~depth:2;
@@ -430,25 +478,39 @@ let case_one_pass_nested_gates () =
       let ins_b = inputs o_b in
       let no_dead_inputs = (not (Set.mem ins_b gx)) && not (Set.mem ins_b z) in
       p (label ^ ": neither gx nor z is an input of routine B") no_dead_inputs;
+      let is_f64 = Ops.equal_prec prec Ops.double in
       if no_dead_inputs then (
-        let got =
-          execute ~name:(tag ^ "_b") o_b ~seed:[ (ell, ell_vals); (out, blank dim) ] ~read:[ out ]
-          |> List.hd_exn
+        let run_both () =
+          let got =
+            execute ~name:(tag ^ "_b") o_b ~seed:[ (ell, ell_vals); (out, blank dim) ] ~read:[ out ]
+            |> List.hd_exn
+          in
+          let gxm, zm, ellm, vm, outm, llc_am, llc_bm = build (tag ^ "_m") in
+          materialize vm;
+          let ctx_m = LL.empty_optimize_ctx () in
+          let o_am = optimize_in ctx_m ~name:(tag ^ "_ma") llc_am in
+          let o_bm = optimize_in ctx_m ~name:(tag ^ "_mb") llc_bm in
+          let after_am =
+            run ~name:(tag ^ "_ma") o_am ~seed:[ (ellm, ell_vals); (gxm, gx_vals); (zm, z_vals) ]
+          in
+          let got_m =
+            execute ~ctx:after_am ~name:(tag ^ "_mb") o_bm
+              ~seed:[ (outm, blank dim) ]
+              ~read:[ outm ]
+            |> List.hd_exn
+          in
+          (got, got_m)
         in
-        let gxm, zm, ellm, vm, outm, llc_am, llc_bm = build (tag ^ "_m") in
-        materialize vm;
-        let ctx_m = LL.empty_optimize_ctx () in
-        let o_am = optimize_in ctx_m ~name:(tag ^ "_ma") llc_am in
-        let o_bm = optimize_in ctx_m ~name:(tag ^ "_mb") llc_bm in
-        let after_am =
-          run ~name:(tag ^ "_ma") o_am ~seed:[ (ellm, ell_vals); (gxm, gx_vals); (zm, z_vals) ]
-        in
-        let got_m =
-          execute ~ctx:after_am ~name:(tag ^ "_mb") o_bm ~seed:[ (outm, blank dim) ] ~read:[ outm ]
-          |> List.hd_exn
-        in
-        p_all2 (label ^ ": deferred agrees with materialized") got got_m ~f:Float.equal;
-        p_all2 (label ^ ": executed values equal ell") got ell_vals ~f:Float.equal))
+        if is_f64 then (
+          let got, got_m = if supports_f64 then run_both () else ([||], [||]) in
+          in_leg ~leg:f64_leg (label ^ ": deferred agrees with materialized") (fun claim ->
+              p_all2 claim got got_m ~f:Float.equal);
+          in_leg ~leg:f64_leg (label ^ ": executed values equal ell") (fun claim ->
+              p_all2 claim got ell_vals ~f:Float.equal))
+        else
+          let got, got_m = run_both () in
+          p_all2 (label ^ ": deferred agrees with materialized") got got_m ~f:Float.equal;
+          p_all2 (label ^ ": executed values equal ell") got ell_vals ~f:Float.equal))
 
 let case_simplify_llc_direct () =
   let simp llc =
@@ -523,6 +585,15 @@ let case_simplify_llc_direct () =
              (where_own (ic 1) (binop_own Ops.Cmplt (get f_x at) (get f_y at)) (get f_x at))
              (binop_own Ops.Cmplt (get f_x at) (get f_z at)))))
     (fun llc -> count_scalar ~f:is_where llc = 1);
+  check_stmt "simplify_llc single div over where(1, x < y, x < z)"
+    (loop_n s dim
+       (set f_out at
+          (binop_own Ops.Div
+             (where_own (ic 1)
+                (binop_own Ops.Cmplt (get f_x at) (get f_y at))
+                (binop_own Ops.Cmplt (get f_x at) (get f_z at)))
+             (binop_own Ops.Cmplt (get f_x at) (get f_z at)))))
+    (fun llc -> count_scalar ~f:is_where llc = 0);
   (* Ensure [i32_x] is used cleanly in a safe control for completeness. *)
   check_stmt "simplify_llc int32 safe control where(0, x, y)"
     (loop_n s dim (set i32_out at (where_own (ic 0) (get i32_x at) (get i32_y at))))
