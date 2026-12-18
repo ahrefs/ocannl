@@ -10,7 +10,9 @@
 #                                                  #   @test/training/train-NAME | slow |
 #                                                  #   @<DIR>/slow-<NAME> | linux:harnesses |
 #                                                  #   linux:member:<MEMBER> | linux:@<DIR>/runtest-<NAME>)
-#   tools/owed-run.sh prune [HEAD...]              # delete the records of merged heads
+#   tools/owed-run.sh prune [--dry-run] [HEAD...]              # delete the records of merged heads
+#   tools/owed-run.sh prune [--dry-run] --superseded-by HEAD   # delete earlier heads' records/waivers of a merged PR
+#   tools/owed-run.sh prune [--dry-run] --pr N                 # same, naming the merged PR directly
 #   tools/owed-run.sh url                          # the repository the records live in
 #
 # Where a record lives: the ref refs/owed-runs/<head sha> on OWED_RUN_URL (below; the environment
@@ -119,9 +121,39 @@
 # so the merge log carries the decision. ship-pr's `--override` does not pass a refusal of this
 # reader: the merge build names the merged tree in it, which the base alone never shares.
 #
-# `prune` deletes refs/owed-runs/<head> for each head already reachable from the repository's
-# master (all of them when no HEAD is named): the landing recipe runs it after a merge, so the
-# refs do not accumulate. An unmerged head's record is kept.
+# `prune [--dry-run] [HEAD...]` deletes refs/owed-runs/<head> for each head already reachable from
+# the repository's master (all of them when no HEAD is named): the landing recipe runs it after a
+# merge, so the refs do not accumulate. An unmerged head's record is kept. `--dry-run` prints the
+# refs that would be deleted and pushes nothing.
+#
+# `prune [--dry-run] --superseded-by HEAD` and `prune [--dry-run] --pr N` (gh-ocannl-2884) delete
+# refs/owed-runs/<sha> (both run records and waivers, which share that ref) for earlier,
+# superseded heads of a merged PR (for instance, heads overwritten by a force-push before merge).
+# Recognized sources and boundary (fail-closed):
+#   - With `--superseded-by HEAD`, HEAD must be a full 40-hex SHA matching the `head` or `merge`
+#     commit of exactly one merged PR on the repository.
+#   - Earlier-head candidates come from that merged PR's GitHub GraphQL timeline
+#     (`HEAD_REF_FORCE_PUSHED_EVENT` before/after commits and `PULL_REQUEST_COMMIT` commits),
+#     plus non-master commits reachable from each force-push tip (`git rev-list <tip> ^master`
+#     when locally present or fetchable from OWED_RUN_URL, covering multi-commit pre-force-push
+#     branches whose owed-run ref sits below the overwritten tip).
+#   - Never deleted (explicitly kept): the PR's merged head (and merge commit / `--superseded-by`
+#     argument), any commit reachable from refs/heads/master on OWED_RUN_URL, and the current head
+#     of any open PR (`pullRequests(states:[OPEN])`).
+#   - Refused (exit 2, nothing deleted): an unmerged (open or closed-unmerged) PR, an unknown,
+#     non-head or ambiguous `--superseded-by` SHA, a shallow clone (cannot trust master ancestry),
+#     missing `gh` or a non-GitHub OWED_RUN_URL when no lookup override is set, or any failing or
+#     malformed lookup output.
+#   - Deliberately not covered: commits pushed and overwritten on a branch before the PR existed
+#     (GitHub records no PR timeline event for pre-PR force-pushes), refs of closed-unmerged
+#     (abandoned) PRs, and refs outside refs/owed-runs/*.
+#   - Offline test seam: `OCANNL_TOOL_OWED_RUN_PR_LOOKUP` names an executable that replaces the
+#     `gh api` calls, invoked under `bounded read` with one of three subcommands and closed line
+#     grammars:
+#       resolve-head <sha>  -> `pr <N> merged=<true|false> head=<sha|none> merge=<sha|none>`
+#       pr-info <N>         -> same `pr ...` line (identical across pages), plus
+#                              `force-push-before <sha>`, `force-push-after <sha>`, `pr-commit <sha>`
+#       open-pr-heads       -> `open-head <sha>`
 #
 # Exit status: 0 done or admitted, 1 record refused (`check`), 2 usage or write/certification error,
 #              3 transport unreadable (`check`).
@@ -733,6 +765,337 @@ record_linux_shell() {
   if [ "$print" = 1 ]; then printf '%s\n' "$line"; else publish "$h" "$line"; fi
 }
 
+is_pos_int() {
+  case $1 in '' | *[!0-9]* | 0 | 0?*) return 1 ;; esac
+}
+
+valid_github_repo() {
+  local LC_ALL=C owner name
+  case $1 in
+    */*/* | */ | /* | '' | *[!A-Za-z0-9_./-]*) return 1 ;;
+    */*) ;;
+    *) return 1 ;;
+  esac
+  owner=${1%%/*} name=${1#*/}
+  [ "$owner" != . ] && [ "$owner" != .. ] && [ "$name" != . ] && [ "$name" != .. ]
+}
+
+github_repo_of_url() {
+  local u=$1 repo=
+  case $u in
+    https://github.com/*) repo=${u#https://github.com/} ;;
+    git@github.com:*) repo=${u#git@github.com:} ;;
+    ssh://git@github.com/*) repo=${u#ssh://git@github.com/} ;;
+    *) return 1 ;;
+  esac
+  repo=${repo%.git}
+  valid_github_repo "$repo" || return 1
+  printf '%s\n' "$repo"
+}
+
+parse_pr_header() {
+  local line=$1 rest tok
+  ph_num= ph_merged= ph_head= ph_merge=
+  case $line in
+    *$'\t'* | *$'\r'* | *$'\n'*) return 1 ;;
+    'pr '*' merged='*' head='*' merge='*) ;;
+    *) return 1 ;;
+  esac
+  rest=${line#'pr '}
+  ph_num=${rest%% *} rest=${rest#"$ph_num "}
+  is_pos_int "$ph_num" || return 1
+  case $rest in 'merged='*' '*) ;; *) return 1 ;; esac
+  tok=${rest%% *} rest=${rest#"$tok "}
+  ph_merged=${tok#'merged='}
+  case $ph_merged in true | false) ;; *) return 1 ;; esac
+  case $rest in 'head='*' '*) ;; *) return 1 ;; esac
+  tok=${rest%% *} rest=${rest#"$tok "}
+  ph_head=${tok#'head='}
+  [ "$ph_head" = none ] || is_sha "$ph_head" || return 1
+  case $rest in 'merge='*) ;; *) return 1 ;; esac
+  ph_merge=${rest#'merge='}
+  case $ph_merge in *' '*) return 1 ;; esac
+  [ "$ph_merge" = none ] || is_sha "$ph_merge" || return 1
+}
+
+pr_lookup_init() {
+  local gh_repo
+  pr_lookup_cmd=${OCANNL_TOOL_OWED_RUN_PR_LOOKUP:-}
+  pr_lookup_owner= pr_lookup_repo=
+  if [ -n "$pr_lookup_cmd" ]; then
+    case $pr_lookup_cmd in *$'\n'*) die "prune: OCANNL_TOOL_OWED_RUN_PR_LOOKUP must be a single line" ;; esac
+    [ -x "$pr_lookup_cmd" ] && [ ! -d "$pr_lookup_cmd" ] ||
+      die "prune: OCANNL_TOOL_OWED_RUN_PR_LOOKUP is not an executable file: $pr_lookup_cmd"
+    return 0
+  fi
+  gh_repo=$(github_repo_of_url "$OWED_RUN_URL") ||
+    die "prune: cannot derive GitHub owner/repo from $OWED_RUN_URL (set OCANNL_TOOL_OWED_RUN_PR_LOOKUP to override)"
+  pr_lookup_owner=${gh_repo%%/*}
+  pr_lookup_repo=${gh_repo#*/}
+  command -v gh >/dev/null 2>&1 ||
+    die "prune: 'gh' is required for --superseded-by/--pr (or set OCANNL_TOOL_OWED_RUN_PR_LOOKUP)"
+}
+
+pr_lookup() {
+  local sub=$1 q jq_expr
+  ensure_scratch
+  if [ -n "$pr_lookup_cmd" ]; then
+    LC_ALL=C bounded read "$pr_lookup_cmd" "$@" >"$_owed_scratch/lookup.out" 2>"$_owed_scratch/lookup.err"
+    return $?
+  fi
+  case $sub in
+    resolve-head)
+      jq_expr='.[] | "pr " + (.number|tostring) + " merged=" + (if .merged_at != null then "true" else "false" end) + " head=" + (.head.sha // "none") + " merge=" + (.merge_commit_sha // "none")'
+      LC_ALL=C bounded read gh api --paginate "repos/$pr_lookup_owner/$pr_lookup_repo/commits/$2/pulls" \
+        --jq "$jq_expr" >"$_owed_scratch/lookup.out" 2>"$_owed_scratch/lookup.err" ;;
+    pr-info)
+      q='query($owner:String!, $repo:String!, $pr:Int!, $endCursor:String) {
+        repository(owner:$owner, name:$repo) {
+          pullRequest(number:$pr) {
+            number
+            merged
+            headRefOid
+            mergeCommit { oid }
+            timelineItems(first:100, after:$endCursor, itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT, PULL_REQUEST_COMMIT]) {
+              pageInfo { hasNextPage endCursor }
+              nodes {
+                __typename
+                ... on HeadRefForcePushedEvent {
+                  beforeCommit { oid }
+                  afterCommit { oid }
+                }
+                ... on PullRequestCommit {
+                  commit { oid }
+                }
+              }
+            }
+          }
+        }
+      }'
+      jq_expr='.data.repository.pullRequest | if . == null then "not-found" else ("pr " + (.number|tostring) + " merged=" + (.merged|tostring) + " head=" + (.headRefOid // "none") + " merge=" + (.mergeCommit.oid // "none")), (.timelineItems.nodes[]? | select(. != null) | if .__typename == "HeadRefForcePushedEvent" then ((.beforeCommit.oid // empty | "force-push-before " + .), (.afterCommit.oid // empty | "force-push-after " + .)) elif .__typename == "PullRequestCommit" then (.commit.oid // empty | "pr-commit " + .) else empty end) end'
+      LC_ALL=C bounded read gh api graphql --paginate \
+        -f owner="$pr_lookup_owner" -f repo="$pr_lookup_repo" -F pr="$2" \
+        -f query="$q" --jq "$jq_expr" >"$_owed_scratch/lookup.out" 2>"$_owed_scratch/lookup.err" ;;
+    open-pr-heads)
+      q='query($owner:String!, $repo:String!, $endCursor:String) {
+        repository(owner:$owner, name:$repo) {
+          pullRequests(first:100, states:[OPEN], after:$endCursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes { headRefOid }
+          }
+        }
+      }'
+      LC_ALL=C bounded read gh api graphql --paginate \
+        -f owner="$pr_lookup_owner" -f repo="$pr_lookup_repo" \
+        -f query="$q" --jq '.data.repository.pullRequests.nodes[]? | select(. != null) | .headRefOid // empty | "open-head " + .' \
+        >"$_owed_scratch/lookup.out" 2>"$_owed_scratch/lookup.err" ;;
+    *) die "prune: internal error: unknown lookup '$sub'" ;;
+  esac
+}
+
+add_prune_cand() {
+  case $prune_seen_cand in *" $1 "*) return 0 ;; esac
+  prune_seen_cand="$prune_seen_cand$1 "
+  prune_cand_list+=("$1")
+}
+
+prune_superseded() {
+  local dry_run=$1 superseded_by=$2 pr_num=$3
+  local tip rc line kind_tok sha h anc
+  local match_merged='' match_unmerged='' match_count=0
+  local pr_header='' pr_merged='' pr_head='' pr_merge=''
+  local fp_tips=() pr_commits=() remote_owed=' ' open_heads=' '
+  local dels=() del_heads=()
+  prune_cand_list=()
+  prune_seen_cand=' '
+
+  local shallow anc_rc
+  shallow=$(git -C "$root" rev-parse --is-shallow-repository 2>/dev/null) ||
+    die "prune: could not determine whether $root is a shallow clone"
+  [ "$shallow" = false ] || die "prune: cannot verify master ancestry in a shallow clone"
+  pr_lookup_init
+  ensure_scratch
+
+  remote_ref refs/heads/master || die "prune: could not read $OWED_RUN_URL"
+  tip=$remote_sha
+  is_sha "$tip" || die "prune: $OWED_RUN_URL has no master"
+  fetch_objects refs/heads/master || die "prune: could not fetch master from $OWED_RUN_URL"
+
+  if [ -n "$superseded_by" ]; then
+    rc=0
+    pr_lookup resolve-head "$superseded_by" || rc=$?
+    if [ "$rc" != 0 ]; then
+      cat "$_owed_scratch/lookup.err" >&2 2>/dev/null || true
+      die "prune: PR lookup failed for commit ${superseded_by:0:8} (exit $rc)"
+    fi
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      parse_pr_header "$line" || die "prune: malformed resolve-head line from PR lookup: $line"
+      if [ "$ph_head" = "$superseded_by" ] || [ "$ph_merge" = "$superseded_by" ]; then
+        if [ "$ph_merged" = true ]; then
+          case " $match_merged " in
+            *" $ph_num "*) ;;
+            *) match_merged="${match_merged:+$match_merged }$ph_num"; match_count=$((match_count + 1)) ;;
+          esac
+        else
+          case " $match_unmerged " in
+            *" $ph_num "*) ;;
+            *) match_unmerged="${match_unmerged:+$match_unmerged }$ph_num" ;;
+          esac
+        fi
+      fi
+    done <"$_owed_scratch/lookup.out"
+    if [ "$match_count" -gt 1 ]; then
+      die "prune: multiple merged PRs match ${superseded_by:0:8} ($match_merged); pass --pr N"
+    elif [ "$match_count" = 0 ]; then
+      if [ -n "$match_unmerged" ]; then
+        die "prune: PR #$match_unmerged matching ${superseded_by:0:8} is not merged"
+      fi
+      die "prune: no merged PR has head or merge commit ${superseded_by:0:8}"
+    fi
+    pr_num=$match_merged
+  fi
+
+  rc=0
+  pr_lookup pr-info "$pr_num" || rc=$?
+  if [ "$rc" != 0 ]; then
+    cat "$_owed_scratch/lookup.err" >&2 2>/dev/null || true
+    die "prune: could not read PR #$pr_num (exit $rc)"
+  fi
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    case $line in
+      'pr '*)
+        parse_pr_header "$line" || die "prune: malformed pr-info line: $line"
+        [ "$ph_num" = "$pr_num" ] || die "prune: pr-info returned PR #$ph_num for requested PR #$pr_num"
+        if [ -z "$pr_header" ]; then
+          pr_header=$line
+          pr_merged=$ph_merged
+          pr_head=$ph_head
+          pr_merge=$ph_merge
+        elif [ "$line" != "$pr_header" ]; then
+          die "prune: inconsistent pr-info header across pages for PR #$pr_num"
+        fi ;;
+      'force-push-before '* | 'force-push-after '*)
+        kind_tok=${line%% *}
+        sha=${line#"$kind_tok "}
+        is_sha "$sha" || die "prune: malformed pr-info line: $line"
+        fp_tips+=("$sha") ;;
+      'pr-commit '*)
+        sha=${line#'pr-commit '}
+        is_sha "$sha" || die "prune: malformed pr-info line: $line"
+        pr_commits+=("$sha") ;;
+      not-found)
+        die "prune: PR #$pr_num not found" ;;
+      *) die "prune: malformed pr-info line: $line" ;;
+    esac
+  done <"$_owed_scratch/lookup.out"
+
+  [ -n "$pr_header" ] || die "prune: PR #$pr_num not found"
+  [ "$pr_merged" = true ] || die "prune: PR #$pr_num is not merged"
+  is_sha "$pr_head" || die "prune: PR #$pr_num has no valid head SHA"
+  if [ -n "$superseded_by" ] && [ "$superseded_by" != "$pr_head" ] && [ "$superseded_by" != "$pr_merge" ]; then
+    die "prune: PR #$pr_num head (${pr_head:0:8}) and merge (${pr_merge:0:8}) do not match ${superseded_by:0:8}"
+  fi
+
+  rc=0
+  pr_lookup open-pr-heads || rc=$?
+  if [ "$rc" != 0 ]; then
+    cat "$_owed_scratch/lookup.err" >&2 2>/dev/null || true
+    die "prune: could not list open PR heads (exit $rc)"
+  fi
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    case $line in
+      'open-head '*)
+        sha=${line#'open-head '}
+        is_sha "$sha" || die "prune: malformed open-pr-heads line: $line"
+        open_heads="$open_heads$sha " ;;
+      *) die "prune: malformed open-pr-heads line: $line" ;;
+    esac
+  done <"$_owed_scratch/lookup.out"
+
+  rgit ls-remote "$OWED_RUN_URL" 'refs/owed-runs/*' >"$_owed_scratch/out" 2>"$_owed_scratch/err" ||
+    die "prune: could not list refs/owed-runs on $OWED_RUN_URL"
+  awk '$2 ~ /^refs\/owed-runs\// { sub("^refs/owed-runs/", "", $2); print $2 }' "$_owed_scratch/out" >"$_owed_scratch/owed-refs"
+  while IFS= read -r sha; do
+    is_sha "$sha" || continue
+    remote_owed="$remote_owed$sha "
+  done <"$_owed_scratch/owed-refs"
+
+  if [ ${#fp_tips[@]} -gt 0 ]; then
+    for sha in "${fp_tips[@]}"; do
+      add_prune_cand "$sha"
+      if [ "$remote_owed" != ' ' ]; then
+        if ! git -C "$root" cat-file -e "$sha^{commit}" 2>/dev/null; then
+          fetch_objects "$sha" || true
+        fi
+        if git -C "$root" cat-file -e "$sha^{commit}" 2>/dev/null; then
+          anc_rc=0
+          git -C "$root" merge-base --is-ancestor "$sha" "$tip" || anc_rc=$?
+          [ "$anc_rc" -le 1 ] || die "prune: could not compare ${sha:0:8} with master at ${tip:0:8} (exit $anc_rc)"
+          if [ "$anc_rc" = 1 ]; then
+            git -C "$root" rev-list "$sha" "^$tip" >"$_owed_scratch/anc" 2>/dev/null || : >"$_owed_scratch/anc"
+            while IFS= read -r anc; do
+              is_sha "$anc" || continue
+              add_prune_cand "$anc"
+            done <"$_owed_scratch/anc"
+          fi
+        fi
+      fi
+    done
+  fi
+  if [ ${#pr_commits[@]} -gt 0 ]; then
+    for sha in "${pr_commits[@]}"; do
+      add_prune_cand "$sha"
+    done
+  fi
+  add_prune_cand "$pr_head"
+
+  if [ ${#prune_cand_list[@]} -gt 0 ]; then
+    for h in "${prune_cand_list[@]}"; do
+      case $remote_owed in *" $h "*) ;; *) continue ;; esac
+      if [ "$h" = "$pr_head" ] || [ "$h" = "$pr_merge" ] ||
+         { [ -n "$superseded_by" ] && [ "$h" = "$superseded_by" ]; }; then
+        echo "$me: kept refs/owed-runs/$h: ${h:0:8} is the merged head of PR #$pr_num"
+        continue
+      fi
+      if git -C "$root" cat-file -e "$h^{commit}" 2>/dev/null; then
+        anc_rc=0
+        git -C "$root" merge-base --is-ancestor "$h" "$tip" || anc_rc=$?
+        if [ "$anc_rc" = 0 ]; then
+          echo "$me: kept refs/owed-runs/$h: ${h:0:8} is on master at ${tip:0:8}"
+          continue
+        elif [ "$anc_rc" != 1 ]; then
+          die "prune: could not compare ${h:0:8} with master at ${tip:0:8} (exit $anc_rc)"
+        fi
+      fi
+      case $open_heads in
+        *" $h "*)
+          echo "$me: kept refs/owed-runs/$h: ${h:0:8} is the current head of an open PR"
+          continue ;;
+      esac
+      dels+=(":refs/owed-runs/$h")
+      del_heads+=("$h")
+    done
+  fi
+
+  if [ "$dry_run" = 1 ]; then
+    if [ ${#del_heads[@]} -gt 0 ]; then
+      for h in "${del_heads[@]}"; do
+        echo "$me: dry-run: would prune refs/owed-runs/$h (superseded by PR #$pr_num)"
+      done
+    fi
+    echo "$me: dry-run: would prune ${#dels[@]} superseded record(s) of PR #$pr_num on $OWED_RUN_URL"
+    return 0
+  fi
+  if [ ${#dels[@]} -gt 0 ]; then
+    bounded push git -C "$root" push --quiet "$OWED_RUN_URL" "${dels[@]}" ||
+      die "prune: the delete push to $OWED_RUN_URL failed"
+  fi
+  echo "$me: pruned ${#dels[@]} superseded record(s) of PR #$pr_num on $OWED_RUN_URL"
+}
+
 verb=${1-}
 [ $# -gt 0 ] && shift
 case $verb in
@@ -917,27 +1280,73 @@ EOF
     [ -z "$missing" ] || refuse "$ref covers no run of:$missing"
     printf '%s' "$admitted" ;;
   prune)
-    remote_ref refs/heads/master || die "prune: could not read $OWED_RUN_URL"
-    tip=$remote_sha
-    is_sha "$tip" || die "prune: $OWED_RUN_URL has no master"
-    if [ $# = 0 ]; then
-      ensure_scratch
-      rgit ls-remote "$OWED_RUN_URL" 'refs/owed-runs/*' >"$_owed_scratch/out" 2>"$_owed_scratch/err" || die "prune: could not list refs/owed-runs on $OWED_RUN_URL"
-      set -- $(awk '{ sub("^refs/owed-runs/", "", $2); print $2 }' "$_owed_scratch/out")
-    fi
-    fetch_objects refs/heads/master || die "prune: could not fetch master from $OWED_RUN_URL"
-    dels=()
-    for h do
-      is_sha "$h" || die "prune: '$h' is not a full 40-hex commit"
-      if git -C "$root" cat-file -e "$h^{commit}" 2>/dev/null && git -C "$root" merge-base --is-ancestor "$h" "$tip"; then
-        dels+=(":refs/owed-runs/$h")
-      else
-        echo "$me: kept refs/owed-runs/$h: ${h:0:8} is not on master at ${tip:0:8} (or not in this checkout)"
-      fi
+    dry_run=0 superseded_by= pr_num=
+    pos_heads=()
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --dry-run) dry_run=1 ;;
+        --superseded-by)
+          [ $# -ge 2 ] || die "prune: --superseded-by takes a full 40-hex commit"
+          [ -z "$superseded_by" ] || die "prune: --superseded-by may be given only once"
+          superseded_by=$2
+          is_sha "$superseded_by" || die "prune: --superseded-by '$superseded_by' is not a full 40-hex commit"
+          shift ;;
+        --pr)
+          [ $# -ge 2 ] || die "prune: --pr takes a positive PR number"
+          [ -z "$pr_num" ] || die "prune: --pr may be given only once"
+          pr_num=$2
+          is_pos_int "$pr_num" || die "prune: --pr '$pr_num' is not a positive integer"
+          shift ;;
+        -*) die "prune: unknown option '$1'" ;;
+        *) pos_heads+=("$1") ;;
+      esac
+      shift
     done
-    if [ ${#dels[@]} -gt 0 ]; then
-      bounded push git -C "$root" push --quiet "$OWED_RUN_URL" "${dels[@]}" || die "prune: the delete push to $OWED_RUN_URL failed"
-      echo "$me: pruned ${#dels[@]} record(s) of merged heads on $OWED_RUN_URL"
+    if [ -n "$superseded_by" ] && [ -n "$pr_num" ]; then
+      die "prune: --superseded-by and --pr are mutually exclusive"
+    fi
+    if { [ -n "$superseded_by" ] || [ -n "$pr_num" ]; } && [ ${#pos_heads[@]} -gt 0 ]; then
+      die "prune: --superseded-by/--pr takes no positional HEAD arguments"
+    fi
+    if [ -n "$superseded_by" ] || [ -n "$pr_num" ]; then
+      prune_superseded "$dry_run" "$superseded_by" "$pr_num"
+    else
+      remote_ref refs/heads/master || die "prune: could not read $OWED_RUN_URL"
+      tip=$remote_sha
+      is_sha "$tip" || die "prune: $OWED_RUN_URL has no master"
+      if [ ${#pos_heads[@]} = 0 ]; then
+        ensure_scratch
+        rgit ls-remote "$OWED_RUN_URL" 'refs/owed-runs/*' >"$_owed_scratch/out" 2>"$_owed_scratch/err" || die "prune: could not list refs/owed-runs on $OWED_RUN_URL"
+        awk '$2 ~ /^refs\/owed-runs\// { sub("^refs/owed-runs/", "", $2); print $2 }' "$_owed_scratch/out" >"$_owed_scratch/owed-refs"
+        while IFS= read -r h; do
+          [ -n "$h" ] && pos_heads+=("$h")
+        done <"$_owed_scratch/owed-refs"
+      fi
+      fetch_objects refs/heads/master || die "prune: could not fetch master from $OWED_RUN_URL"
+      dels=()
+      del_heads=()
+      if [ ${#pos_heads[@]} -gt 0 ]; then
+        for h in "${pos_heads[@]}"; do
+          is_sha "$h" || die "prune: '$h' is not a full 40-hex commit"
+          if git -C "$root" cat-file -e "$h^{commit}" 2>/dev/null && git -C "$root" merge-base --is-ancestor "$h" "$tip"; then
+            dels+=(":refs/owed-runs/$h")
+            del_heads+=("$h")
+          else
+            echo "$me: kept refs/owed-runs/$h: ${h:0:8} is not on master at ${tip:0:8} (or not in this checkout)"
+          fi
+        done
+      fi
+      if [ "$dry_run" = 1 ]; then
+        if [ ${#del_heads[@]} -gt 0 ]; then
+          for h in "${del_heads[@]}"; do
+            echo "$me: dry-run: would prune refs/owed-runs/$h (on master at ${tip:0:8})"
+          done
+        fi
+        echo "$me: dry-run: would prune ${#dels[@]} record(s) of merged heads on $OWED_RUN_URL"
+      elif [ ${#dels[@]} -gt 0 ]; then
+        bounded push git -C "$root" push --quiet "$OWED_RUN_URL" "${dels[@]}" || die "prune: the delete push to $OWED_RUN_URL failed"
+        echo "$me: pruned ${#dels[@]} record(s) of merged heads on $OWED_RUN_URL"
+      fi
     fi ;;
   -h | --help) sed -n '2,${/^#/!q;p;}' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "usage: tools/owed-run.sh record|add|waive|check|prune|url ... (--help)" ;;
