@@ -160,24 +160,27 @@
 # non-CROSS-CUTTING changes are outside this trigger. The graph is always the
 # CURRENT worktree's, whatever revisions were named.
 #
-# Comment-only scope (gh-ocannl-2407). The allowlist is a Git diff with at least
-# one existing, regular library `.ml` or `.mli` edited in place and optionally
-# `.md` paths. Every OCaml hunk must have only blank or comment lines on
-# both sides using the definition reader's lexical pass, with unchanged lines
-# still reading the same. Both snapshots must match the patch's Git blob
-# IDs, with CRLF converted to LF when that matches Git's canonical content.
-# Quoted extensions use one or two percent signs, ASCII dotted identifiers,
-# and either an empty delimiter or a lowercase ASCII tag (letters and
-# underscores) separated from the name by horizontal whitespace. Payload
+# Comment-only scope (gh-ocannl-2407, gh-ocannl-2733). Evaluated per changed
+# library module, independent of whatever other files the diff touches. The
+# fail-closed allowlist for a module to qualify is an existing, regular library
+# `.ml` or `.mli` edited in place in a Git diff whose hunks have only blank or
+# comment lines on both sides under the definition reader's lexical pass, with
+# unchanged lines still reading the same and both snapshots matching the patch's
+# Git blob IDs (converting CRLF to LF when that matches Git's canonical
+# content). Quoted extensions use one or two percent signs, ASCII dotted
+# identifiers, and either an empty delimiter or a lowercase ASCII tag (letters
+# and underscores) separated from the name by horizontal whitespace. Payload
 # lines are literal code outside OCaml comments and do not start definitions.
-# Unrecognized brace-delimited openers at lexical boundaries and missing
-# closers keep ordinary reach, as do added or deleted sources, mode changes,
-# unreadable hunks, unknown owners and `--files`.
-# Compiler output, source locations and Markdown contents are outside this
-# check. Compile and scans cover the library edit's link-only reach. The
-# ordinary list still prints it, but only the first tier counts for width.
-# Internal `--for-prepush` leaves off that link-only tier for this diff alone.
-# The first tier still counts and runs normally (e.g. rules reading the files).
+# Link-only reach (and link-only `train-`/`slow-` attribution) that depends
+# solely on comment-only library modules does not count toward CROSS-CUTTING
+# and is omitted by internal `--for-prepush`, while plain `affected` still
+# prints it last for inspection. First-tier data reads (scans, odoc, doc rules,
+# generated-module and stub inputs) and reach from any other changed path stay.
+# Deliberately NOT covered (fail-closed, keeping ordinary reach): inline or
+# trailing comments on lines carrying code, unrecognized brace-delimited openers
+# at lexical boundaries, missing quote closers, added/deleted/mode-changed/
+# non-regular sources, non-library `.ml`/`.mli` files, shell-script comments,
+# unknown owners, `--files`, compiler output, and source locations.
 # Named value heads in the definition ranking include column-zero let%ext
 # and let%ext rec with an identifier extension (possibly dotted), read with
 # comments blanked so that `let%ext x (* c *), y` stays a pattern binding.
@@ -4801,16 +4804,19 @@ if (open my $hr, "<", "$tmp/harness-read") {
 # For `--why` (gh-ocannl-1711), the first changed path behind each of those:
 # a hit stanza's, a dune directory's, a data directory's, any data at all, and
 # per changed path and alias the own target whose rule reads it.
-my (%hit_why, %hit_path, %dune_why, %data_why, %read_via, %direct_why, %direct_path);
+my (%hit_why, %hit_path, %hit_sources, %dune_why, %data_why, %read_via, %direct_why, %direct_path);
 my $any_data_why;
 sub hit_reason {
-  my ($i, $path, $why) = @_;
+  my ($i, $path, $why, $is_lib_mod) = @_;
   $hit_path{$i} //= $path;
   $hit_why{$i} //= $why;
+  push @{$hit_sources{$i}}, [$path, $is_lib_mod ? 1 : 0] if defined $path;
 }
 # How a stanza was hit: by changed modules it owns (NAME => 1), or as a whole
 # (a generated module, a stub, a changed stanza, a tests directory's modules).
-my (%mod_hit, %whole_hit, %mod_paths);
+# `%lib_mod_hit` records library module-ownership hits (path => 1) that may
+# qualify as comment-only; `%other_hit` records every other stanza hit.
+my (%mod_hit, %whole_hit, %mod_paths, %lib_mod_hit, %other_hit);
 my $any_data = 0;
 sub label { my $s = $st[$_[0]]; "$s->{kind} @{$s->{names}} ($s->{dir})" }
 # A glob entry is [DIR, matcher over a file name, recursive?]; a recursive one
@@ -5117,7 +5123,7 @@ if (@scoped) {
     $whole{$_} = 1 for grep { $st[$_]{gen_mod} || !$st[$_]{mods} } keys %split;
     my @by_membership = grep { !$whole{$_} } sort { $a <=> $b } keys %split;
     for my $i (@by_membership) {
-      $hit{$i} = 1;
+      $hit{$i} = $other_hit{$i} = 1;
       hit_reason($i, $f, "$f (a compared dune edit changed only its modules or libraries)");
       for my $m (keys %{$st[$i]{mods}}, keys %{$split_mods{$i} // {}}) { $mod_hit{$i}{$m} = 1; $mod_paths{$m}{"\0membership"} = 1 }
     }
@@ -5252,7 +5258,7 @@ for my $p (@changed) {
     my $how = "module $mod of";
     @ix = @{$by_modkey{"$d\0$mod"} // []};
     $by_module = $mod if @ix;
-    $library_module{$p} = 1 if grep { $st[$_]{kind} eq "library" } @ix;
+    $library_module{$p} = 1 if @ix && !grep { $st[$_]{kind} ne "library" } @ix;
     unless (@ix) {
       my @tests = grep { $st[$_]{kind} eq "tests" && $st[$_]{dir} eq $d } 0 .. $#st;
       my @named = grep { $st[$_]{units}{lcfirst $mod} } @tests;
@@ -5333,10 +5339,20 @@ for my $p (@changed) {
   }
   $hit{$_} = 1 for @ix;
   $ppx_driver_changed{$p} = 1 if $b =~ /\.mli?$/ && grep { is_ppx_driver($_) } @ix;
+  if (defined $by_module) {
+    for my $i (@ix) {
+      if ($st[$i]{kind} eq "library") { $lib_mod_hit{$i}{$p} = 1 } else { $other_hit{$i} = 1 }
+    }
+  } else {
+    $other_hit{$_} = 1 for @ix;
+  }
   unless (@frag_of || $b =~ /^dune(?:-project|-workspace)?$/) {
-    hit_reason($_, $p, "$p (" . (defined $by_module ? "its module $by_module" : $unmapped ? "a module no stanza of this build owns"
-      : $gone ? "a module the change deleted from its directory"
-      : "a module of a tests stanza of its directory") . ")") for @ix;
+    for my $i (@ix) {
+      my $is_lib_mod = defined $by_module && $st[$i]{kind} eq "library";
+      hit_reason($i, $p, "$p (" . (defined $by_module ? "its module $by_module" : $unmapped ? "a module no stanza of this build owns"
+        : $gone ? "a module the change deleted from its directory"
+        : "a module of a tests stanza of its directory") . ")", $is_lib_mod);
+    }
   }
   if (defined $by_module) { $mod_hit{$_}{$by_module} = 1 for @ix; $mod_paths{$by_module}{$p} = 1 } else { $whole_hit{$_} = 1 for @ix }
   push @parts, "read by the rules of $n_read alias(es)" if $n_read;
@@ -5419,14 +5435,21 @@ if (%delta_paths) {
 }
 
 # Reach, to a fixpoint: a stanza requiring a reached library is reached.
-my %reached = %hit;
-for (my $grew = 1; $grew;) {
-  $grew = 0;
-  for my $i (0 .. $#st) {
-    next if $reached{$i};
-    if (grep { $reached{$_} } @{$st[$i]{to}}) { $reached{$i} = 1; $grew = 1 }
+sub reach_closure {
+  my (%r) = @_;
+  for (my $grew = 1; $grew;) {
+    $grew = 0;
+    for my $i (0 .. $#st) {
+      next if $r{$i};
+      if (grep { $r{$_} } @{$st[$i]{to}}) { $r{$i} = 1; $grew = 1 }
+    }
   }
+  return %r;
 }
+my %reached = reach_closure(%hit);
+# Substantive reach (populated once %comment_only_module is classified below):
+# every hit except module-ownership hits from comment-only library files.
+my (%code_hit, %code_reached, %code_hit_path);
 
 # The link-only ranking (gh-ocannl-1431). Link reach is sound and blunt: an
 # edit to one module of arrayjit reaches every test linking arrayjit, ~600
@@ -5753,8 +5776,9 @@ sub own_tokens {   # the names an owner's own code mentions, or undef when its c
             last if $n eq "--";
             next unless defined $lib_by_name{$n};
             # A rewriter that changed (or links what changed) rewrites this code
-            # under no name it shows: unknown.
-            $why_not->("its ppx rewriter $n is reached (changed, or links what changed)") if $reached{$lib_by_name{$n}};
+            # under no name it shows: unknown. Comment-only library edits leave
+            # the rewriter's output unchanged.
+            $why_not->("its ppx rewriter $n is reached (changed, or links what changed)") if $code_reached{$lib_by_name{$n}};
             my $pp_files = stanza_sources($lib_by_name{$n}) // ($why_not->("its ppx rewriter ${n}'s sources are not all known"), []);
             $kind{$_} //= "a source of its ppx rewriter $n" for @$pp_files;   # `--why`
             push @more, @$pp_files;
@@ -5778,8 +5802,10 @@ sub own_tokens {   # the names an owner's own code mentions, or undef when its c
       my @q = @{$st[$i]{to}};
       while (defined(my $j = shift @q)) {
         # A changed library is not the owner's own code, even when private: its modules
-        # name their own definitions.
-        next if $seen{$j}++ || $st[$j]{kind} ne "library" || !is_private($j) || $mod_hit{$j};
+        # name their own definitions. Skip a changed private library unless its own
+        # edit is comment-only and it forwards substantive reach from a library it links.
+        next if $seen{$j}++ || $st[$j]{kind} ne "library" || !is_private($j)
+          || ($mod_hit{$j} && ($code_hit{$j} || !$code_reached{$j}));
         # The same uncertainty checks as the owner's own stanza: a helper whose code
         # is not all known leaves the owner's unknown too.
         defined own_tokens($j) or do {
@@ -5946,8 +5972,20 @@ if (-f "$tmp/ml-diff") {
       && !$lex{old}{uncertain} && !$lex{new}{uncertain};
   }
 }
-my $comment_only = %comment_only_module && !grep { !$comment_only_module{$_} && !/\.md\z/ } @changed;
-my $omit_link_by = $referenced_only ? "--referenced-only" : $for_prepush && $comment_only ? "--for-prepush" : "";
+# Substantive hits and transitive reach, excluding module-ownership hits from
+# comment-only library modules (gh-ocannl-2733).
+%code_hit = (%other_hit, %whole_hit);
+for my $i (keys %lib_mod_hit) {
+  $code_hit{$i} = 1 if grep { !$comment_only_module{$_} } keys %{$lib_mod_hit{$i}};
+}
+%code_reached = reach_closure(%code_hit);
+for my $i (keys %hit_sources) {
+  for my $e (@{$hit_sources{$i}}) {
+    next if $e->[1] && $comment_only_module{$e->[0]};
+    $code_hit_path{$i} = $e->[0];
+    last;
+  }
+}
 # The names a changed module answers to: its own, and those re-exporting it,
 # each with the modules it is visible through (below).
 # A stanza reached from one hit as a whole is never link-only: no name says
@@ -5955,7 +5993,7 @@ my $omit_link_by = $referenced_only ? "--referenced-only" : $for_prepush && $com
 # So is one whose generated module or stub a reached generator writes: what the
 # generator changed is code the stanza compiles, under no name it would show.
 my %reached_whole = %whole_hit;
-$reached_whole{$_} = 1 for grep { my $i = $_; grep { $reached{$_} } @{$st[$i]{gen_to} // []} } 0 .. $#st;
+$reached_whole{$_} = 1 for grep { my $i = $_; grep { $code_reached{$_} } @{$st[$i]{gen_to} // []} } 0 .. $#st;
 for (my $grew = 1; $grew;) {
   $grew = 0;
   for my $i (0 .. $#st) {
@@ -6078,20 +6116,24 @@ sub read_owner_names {
   return (1, "it is itself reached by " . ($hit_why{$o} // "a changed path") . ", so no name says what changed there",
     [$hit_path{$o}]) if $hit{$o};
   if ($reached_whole{$o}) {
-    my @c = reach_chain($o, sub { $whole_hit{$_[0]} || grep { $reached{$_} } @{$st[$_[0]]{gen_to} // []} });
+    my @c = reach_chain($o, sub { $whole_hit{$_[0]} || grep { $code_reached{$_} } @{$st[$_[0]]{gen_to} // []} });
     return (1, "it links what a changed path reached as a whole, under no name it would show: "
       . chain_text(@c) . ", which " . ($hit_why{$c[-1]} // "a changed path") . " reached",
       [$hit_path{$c[-1]}]) if @c && $whole_hit{$c[-1]};
     if (@c) {
-      my ($g) = grep { $reached{$_} } @{$st[$c[-1]]{gen_to}};
-      my @gc = reach_chain($g, sub { $hit{$_[0]} });
+      my ($g) = grep { $code_reached{$_} } @{$st[$c[-1]]{gen_to}};
+      my @gc = reach_chain($g, sub { $code_hit{$_[0]} });
       return (1, "it compiles what a reached generator writes (a header, a module), under no name it would show: "
         . chain_text(@c, @gc) . ", which " . ($hit_why{$gc[-1] // $g} // "a changed path") . " reached",
-        [$hit_path{$gc[-1] // $g}]);
+        [$code_hit_path{$gc[-1] // $g} // $hit_path{$gc[-1] // $g}]);
     }
     return (1, "it links what a changed path reached as a whole (a stub, a generated module), under no name it would show");
   }
-  my $tok = own_tokens($o) // return (1, "its code is not all known: " . ($st[$o]{unknown_why} // "a reason not recorded"));
+  my $tok = own_tokens($o);
+  if (!defined $tok) {
+    return (0, "it links only comment-only library edits (compile and scans cover it)") unless $code_reached{$o};
+    return (1, "its code is not all known: " . ($st[$o]{unknown_why} // "a reason not recorded"));
+  }
   my @missed;
   my %aliases;   # X -> {the local aliases M of `module M = ...X` in this code => 1}
   for (keys %$tok) { $aliases{$2}{$1} = 1 if /^alias (\S+) (\S+):/ }
@@ -6102,7 +6144,10 @@ sub read_owner_names {
     my ($k) = grep { $tok->{$_} } "$x.$n", "open $x: $n", map { "alias $_ $x: $n" } sort keys %{$aliases{$x} // {}};
     return $k;
   };
-  for my $m (sort keys %mod_defs) {
+  my @mods = $code_reached{$o}
+    ? sort keys %mod_defs
+    : sort grep { defined $mod_defs{$_} && !%{$mod_defs{$_}} } keys %mod_defs;
+  for my $m (@mods) {
     my (@as, $why);
     for my $n (sort grep { $tok->{$_} && exists $changed_names{$_}{$m} } keys %changed_names) {
       my $via = $changed_names{$n}{$m};
@@ -6149,7 +6194,7 @@ my %declared_touch_cache;
 sub declared_touch {   # reached owner index -> arrayref of matched default records
   my ($o) = @_;
   return $declared_touch_cache{$o} if exists $declared_touch_cache{$o};
-  return $declared_touch_cache{$o} = [] unless $rank_links && @default_readers;
+  return $declared_touch_cache{$o} = [] unless $rank_links && @default_readers && $code_reached{$o};
   my %names = map { $_ => 1 } @{$st[$o]{names}};
   my %read_defaults; # dname -> undef (unpinned) or hashref of reader-pinned backends
   for my $dr (@default_readers) {
@@ -6259,9 +6304,10 @@ $touched{(dir_of($_))[0]} = 1 for @changed;
 my (%out, %unattributed, %opaque_hit, %total, %listed, %linked, %aliased, %blind_why);
 my %hidden = map { $_->{name} => 1 } grep { $_->{hidden} } @al;
 my %read_any = map { %{$read_by{$_}} } keys %read_by;
-# The tier of each listed alias: "main"; "link", reached only by linking a
-# library a changed module belongs to, never naming that module (see
-# link_only); "guess", listed only because its action is unknown.
+# The tier of each listed alias: "main"; "guess", listed only because its
+# action is unknown; "link", reached only by linking a library with a
+# substantive edit, never naming the changed part (see link_only);
+# "comment_link", link-only reach solely from comment-only library modules.
 my %tier;
 for my $a (@al) {
   my %owners = (%{$a->{owners}}, map { %{$runs{$_} // {}} } @{$a->{own}});
@@ -6281,8 +6327,12 @@ for my $a (@al) {
   my @default_touches = alias_default_touches($a, @by_owner);
   @$a{qw(unknown_touched opaque_listed by_owner default_touches)} = ($unknown_touched, $opaque_listed, \@by_owner, \@default_touches);
   if ($dune_dirs{$a->{dir}} || $read_any{$a->{name}} || $direct{$a->{name}}) { $tier{$a->{name}} = "main" }
-  elsif ($blind) { $tier{$a->{name}} = @by_owner ? "main" : "guess" }
-  elsif (@by_owner) { $tier{$a->{name}} = (@default_touches || !link_only(@by_owner)) ? "main" : "link" }
+  elsif ($blind) { $tier{$a->{name}} = (grep { $code_reached{$_} } @by_owner) ? "main" : "guess" }
+  elsif (@by_owner) {
+    if (@default_touches || !link_only(@by_owner)) { $tier{$a->{name}} = "main" }
+    elsif (grep { $code_reached{$_} } @by_owner) { $tier{$a->{name}} = "link" }
+    else { $tier{$a->{name}} = "comment_link" }
+  }
   $a->{own_tier} = $tier{$a->{name}};
 }
 # An alias whose own rules need a listed alias (an ambient gate such as
@@ -6290,14 +6340,14 @@ for my $a (@al) {
 # fixpoint: if the needed alias breaks, building the needing one fails. That
 # holds for one listed only blind as well (gh-ocannl-1431 review), so a blind
 # alias carries its dependents in its own tier.
-my %rank = (main => 3, guess => 2, link => 1);
+my %rank = (main => 4, guess => 3, link => 2, comment_link => 1);
 my %tier_of_rank = reverse %rank;
 my %by_alias;
 for (my $grew = 1; $grew;) {
   $grew = 0;
   for my $a (@al) {
     my $now = $rank{$tier{$a->{name}} // ""} // 0;
-    next if $now == 3;
+    next if $now == 4;
     my $best = 0;
     for my $t (@{$a->{own}}) {
       for my $n (keys %{$adeps{$t} // {}}) { my $r = $rank{$tier{$n} // ""} // 0; $best = $r if $r > $best }
@@ -6310,11 +6360,13 @@ for (my $grew = 1; $grew;) {
 }
 for my $n (grep { !$hidden{$_} } keys %tier) {
   my ($d) = $n =~ m{^\@(?:(.*)/)?[^/]+$};
-  if ($tier{$n} eq "link") { $linked{$d // "."}++; next }
+  if ($tier{$n} eq "link" || $tier{$n} eq "comment_link") { $linked{$d // "."}++; next }
   $out{$n} = 1;
   $listed{$d // "."}++;
 }
-my @link_only = sort grep { $tier{$_} eq "link" && !$hidden{$_} } keys %tier;
+my @link_only = sort grep { ($tier{$_} eq "link" || $tier{$_} eq "comment_link") && !$hidden{$_} } keys %tier;
+my @code_link_only = sort grep { $tier{$_} eq "link" && !$hidden{$_} } keys %tier;
+my @comment_link_only = sort grep { $tier{$_} eq "comment_link" && !$hidden{$_} } keys %tier;
 
 # `--why ALIAS|all` (gh-ocannl-1711): why each named alias is listed, or not,
 # read from the same facts the tiers above were computed from.
@@ -6326,7 +6378,8 @@ sub explain {
   my @r;
   push @r, $a->{hidden} ? "a helper alias that per-test aliases need, never printed itself" . ($t ? " (reached: what needs it carries its tier)" : "")
     : !$t ? "NOT LISTED: no changed path reaches it"
-    : $t eq "link" ? "LINK-ONLY: printed last" . ($omit_link_by ? ", and left off here by $omit_link_by" : "; --referenced-only leaves it off")
+    : $t eq "link" ? "LINK-ONLY: printed last" . ($referenced_only ? ", and left off here by --referenced-only" : "; --referenced-only leaves it off")
+    : $t eq "comment_link" ? "LINK-ONLY: printed last" . ($referenced_only ? ", and left off here by --referenced-only" : $for_prepush ? ", and left off here by --for-prepush (comment-only library edit)" : "; --referenced-only and prepush leave it off (comment-only library edit)")
     : $t eq "guess" ? "BLIND: printed first, since its action is not known here and may read a changed path"
     : "REFERENCED: printed first";
   push @r, "a dune file over its directory changed: $dune_why{$a->{dir}}" if $dune_dirs{$a->{dir}};
@@ -6353,7 +6406,7 @@ sub explain {
   push @r, "no owner of it is reached: " . join(", ", map { label($_) } @idle) if @idle && !@{$a->{by_owner} // []};
   for my $t2 (@{$a->{own}}) {
     for my $m (sort grep { $tier{$_} } keys %{$adeps{$t2} // {}}) {
-      push @r, own_target($t2) . " needs the alias $m, which is listed $tier{$m}" . ($by_alias{$n} ? " (it carries that tier here)" : "");
+      push @r, own_target($t2) . " needs the alias $m, which is listed " . ($tier{$m} eq "comment_link" ? "link (comment-only)" : $tier{$m}) . ($by_alias{$n} ? " (it carries that tier here)" : "");
     }
   }
   return @r;
@@ -6504,20 +6557,23 @@ sub cross_reason {
     $by_alias_path{$_}{$delta_paths{$p} // $p} = 1 for keys %{$read_by{$p}};
   }
   for my $i (nsort(keys %reached)) {
-    my @chain = reach_chain($i, sub { $hit_path{$_[0]} });
+    my @chain = $code_reached{$i}
+      ? reach_chain($i, sub { $code_hit_path{$_[0]} })
+      : reach_chain($i, sub { $hit_path{$_[0]} });
     next unless @chain;
-    $owner_path{$i} = $hit_path{$chain[-1]};
+    $owner_path{$i} = $code_reached{$i} ? $code_hit_path{$chain[-1]} : $hit_path{$chain[-1]};
     $dir_path{$st[$i]{dir}} //= $owner_path{$i};
   }
   $dir_path{(dir_of($_))[0]} = $_ for reverse @changed;
   for my $a (grep { $tier{$_->{name}} } @al) {
     my ($n, $d) = @$a{qw(name dir)};
-    my $first = $tier{$n} ne "link";
-    $needs_alias{$n} = [ sort grep { $tier{$_} && ($first ? $tier{$_} ne "link" : $tier{$_} eq "link") }
+    my $first = $tier{$n} ne "link" && $tier{$n} ne "comment_link";
+    $needs_alias{$n} = [ sort grep { $tier{$_} && ($first ? ($tier{$_} ne "link" && $tier{$_} ne "comment_link") : $tier{$_} eq "link") }
       map { keys %{$adeps{$_} // {}} } @{$a->{own}} ];
-    next if !$a->{own_tier} || ($first && $a->{own_tier} eq "link");
+    next if !$a->{own_tier} || ($first && ($a->{own_tier} eq "link" || $a->{own_tier} eq "comment_link"));
     my @owners;
     for my $o (@{$a->{by_owner}}) {
+      next if !$first && !$code_reached{$o};
       my ($named, undef, $witnesses) = owner_names($o);
       next if $first && !$named;
       push @owners, $first && $witnesses && @$witnesses ? @$witnesses : $owner_path{$o};
@@ -6652,11 +6708,14 @@ sub alias_backend {
 my $n_all = 0;
 $n_all += $_ for values %total;
 my $n_first = keys %out;
-my $n_listed = $n_first + ($omit_link_by ? 0 : @link_only);
-my %verdict = map { $_ => 1 } verdict($n_first, $comment_only ? $n_first : $n_listed, $n_all, scalar @unmapped);
+my @printed_link = $referenced_only ? () : $for_prepush ? @code_link_only : @link_only;
+my $n_listed = $n_first + @printed_link;
+my $n_verdict_listed = $n_first + ($referenced_only ? 0 : @code_link_only);
+my %verdict = map { $_ => 1 } verdict($n_first, $n_verdict_listed, $n_all, scalar @unmapped);
 my @direct_selected = grep { !$gpu_gated || $gpu_reason{$_} } sort keys %out;
-my @link_selected = grep { !$gpu_gated || $gpu_reason{$_} } @link_only;
-my @selected = (@direct_selected, $omit_link_by ? () : @link_selected);
+my @all_link_selected = grep { !$gpu_gated || $gpu_reason{$_} } @link_only;
+my @link_selected = grep { !$gpu_gated || $gpu_reason{$_} } @printed_link;
+my @selected = (@direct_selected, @link_selected);
 if (length $targets_out && !$verdict{incomplete}) {
   # Derive the --targets-file operand allowlist from its single owner in
   # `tools/test-run.sh` so producer and consumer cannot drift.
@@ -6679,17 +6738,17 @@ if (length $targets_out && !$verdict{incomplete}) {
       unless $op =~ $targets_operand_re;
   }
   my $hdr = sprintf("# affected: direct tier (%s%d alias(es), %d link-only omitted)\n",
-    $gpu_gated ? "--gpu-gated; " : "", scalar(@direct_selected), scalar(@link_selected));
+    $gpu_gated ? "--gpu-gated; " : "", scalar(@direct_selected), scalar(@all_link_selected));
   my $body = $hdr . join("", map { "$_\n" } @direct_selected);
   eval { write_targets_out($targets_out, $body); 1 } or fail($@ =~ s/\n$//r);
 }
 if ($verdict{"cross-cutting"}) {
   my $first_wide = first_tier_wide($n_first, $n_all);
-  my $reason = cross_reason(keys %out, $first_wide ? () : @link_only);
+  my $reason = cross_reason(keys %out, $first_wide ? () : @code_link_only);
   # FD 3 is the original stderr, before the shell buffered other diagnostics.
   open my $first, ">&=3" or die "cannot open first diagnostic: $!";
   printf $first "affected: CROSS-CUTTING: %s spans most of the suite (%d of %d aliases)\n",
-    $first_wide ? "first tier" : "full list", $first_wide ? $n_first : $n_listed, $n_all;
+    $first_wide ? "first tier" : "full list", $first_wide ? $n_first : $n_verdict_listed, $n_all;
   printf $first "affected: CROSS-CUTTING reason: %s\n", $reason if length $reason;
   close $first or die "cannot write first diagnostic: $!";
 }
@@ -6727,19 +6786,35 @@ for my $ob (@off_build) {
     $n, scalar(@$named), (@$named ? ", named below" : ""), $n_link, (@$seeds ? "" : "; nothing here links it");
   print STDERR "affected: off-build: $_\n" for @$named;
 }
-if ($comment_only) {
-  print STDERR "affected: comment-only reason: library edits change only comments or blank lines. Compile and scans cover link-only reach.\n";
+if (@comment_link_only) {
+  if (!grep { !$comment_only_module{$_} } keys %library_module) {
+    print STDERR "affected: comment-only reason: library edits change only comments or blank lines. Compile and scans cover link-only reach.\n";
+  } else {
+    my %excluded_co;
+    for my $i (keys %lib_mod_hit) {
+      next if $code_hit{$i};
+      $excluded_co{$_} = 1 for grep { $comment_only_module{$_} } keys %{$lib_mod_hit{$i}};
+    }
+    my $paths = join(", ", map { s/[^[:print:]]/?/gr } sort keys %excluded_co);
+    print STDERR "affected: comment-only reason: comment-only library edit(s) ($paths) add no link-only reach. Compile and scans cover their link-only reach.\n";
+  }
 }
 if (@link_only) {
   my $what = join("; ", map { $_ . (!$mod_defs{$_} ? "" : %{$mod_defs{$_}} ? " (" . join(", ", sort keys %{$mod_defs{$_}}) . ")"
                                     : " (no definition: only comments or blank lines changed)") }
                         sort keys %mod_defs);
+  my $link_disp = $referenced_only ? "NOT printed (--referenced-only)"
+    : $for_prepush && @comment_link_only && !@code_link_only ? "NOT printed (--for-prepush)"
+    : $for_prepush && @comment_link_only ? sprintf("%d printed LAST, %d NOT printed (--for-prepush, comment-only)", scalar(@code_link_only), scalar(@comment_link_only))
+    : "printed LAST, after the others";
+  my $link_tail = ($referenced_only || ($for_prepush && @comment_link_only && !@code_link_only))
+    ? "They are:"
+    : "--referenced-only leaves them off. They are:";
   printf STDERR "affected: %d LINK-ONLY alias(es), %s: each links the library of a changed module, %s, but no code of"
     . " its own names the changed part, so it is reached only through other library code. A change in what that"
     . " code does for its callers still breaks them (gh-ocannl-1235: Register_tile); run them before pushing such a"
     . " change. %s\n",
-    scalar(@link_only), $omit_link_by ? "NOT printed ($omit_link_by)" : "printed LAST, after the others",
-    $what, $omit_link_by ? "They are:" : "--referenced-only leaves them off. They are:";
+    scalar(@link_only), $link_disp, $what, $link_tail;
   print STDERR "affected: link-only: $_\n" for @link_only;
 }
 print STDERR "$_\n" for @why_lines;
@@ -6776,7 +6851,7 @@ my $n_harness = 0;
   # Compile and scans cover link-only reach for comment edits, including slow aliases.
   # The owed run must be one `tools/owed-run.sh record` accepts: started with `--expect-backend cc`.
   my $owed = q{ (`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, then `tools/owed-run.sh record <its run directory>`)};
-  my @slow = sort grep { m{(?:^\@|/)slow-[^/]*$} } keys %out, ($comment_only ? () : @link_only);
+  my @slow = sort grep { m{(?:^\@|/)slow-[^/]*$} } keys %out, @code_link_only;
   my $slow = @slow ? sprintf(" but its %d slow- alias(es), which no CI job runs: run those locally too", scalar @slow) : "";
   if (!$verdict{"cross-cutting"}) {
   } elsif (first_tier_wide($n_first, $n_all)) {
@@ -6787,15 +6862,20 @@ my $n_harness = 0;
     printf STDERR "affected: CROSS-CUTTING: %d of the %d per-test aliases are listed, %d of them link-only, so this change"
       . " is cross-cutting by its list, though only %d rank first: a full-suite run on a CPU-only box before the merge%s owns the full list%s;"
       . " locally run the tests that exercise the change, named in the PR body with that run -- the %d that rank first"
-      . " (--referenced-only) are where to start -- and `dune build \@check`\n", $n_listed, $n_all, scalar(@link_only), $n_first, $owed, $slow, $n_first;
+      . " (--referenced-only) are where to start -- and `dune build \@check`\n", $n_verdict_listed, $n_all, scalar(@code_link_only), $n_first, $owed, $slow, $n_first;
   }
   if ($verdict{"cross-cutting"} && %ppx_driver_changed) {
     printf STDERR "affected: CROSS-CUTTING ppx advice: changed ppx driver source(s) (%s): run `tools/ppx-output-diff.sh [--expect-source-changes] BASE HEAD` to verify expanded-source reach\n",
       join(", ", sort keys %ppx_driver_changed);
   }
 }
+my $n_omitted_link = scalar(@link_only) - scalar(@printed_link);
 printf STDERR "affected: %d alias(es) from %d changed path(s)%s%s%s\n", $n_listed,
-  scalar(@changed), (@link_only ? sprintf(", %d of them link-only%s", scalar(@link_only), $omit_link_by ? " and left off" : "") : ""),
+  scalar(@changed),
+  (@link_only ? sprintf(", %d of them link-only%s", scalar(@link_only),
+    $n_omitted_link == scalar(@link_only) ? " and left off"
+    : $n_omitted_link ? " ($n_omitted_link comment-only left off)"
+    : "") : ""),
   ($n_harness ? sprintf(", and %d harness command(s), named above", $n_harness) : ""),
   $verdict{incomplete} ? "; INCOMPLETE, see UNMAPPED above" : "";
 # The trailer: the last line of stderr, one line, in this order.
