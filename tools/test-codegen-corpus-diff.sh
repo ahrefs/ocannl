@@ -748,6 +748,25 @@ leg14() {
   OCANNL_BACKEND=cc run --logged --targets "$TMP/t-unlog-only" nckinds nckinds
   expect_rc "--targets containing only an unlogged-golden alias still classifies as unlogged-golden" 2 \
     "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): logged @emit/runtest-unlogged_gold (unlogged-golden)"
+  # Under CI=true, dune enables --always-show-command-line and echoes the diff command line
+  # between `File "...expected", line ...:` and `diff --git` / `--- ` (gh-ocannl-2922).
+  CI=true OCANNL_BACKEND=cc run --logged nckinds nckinds
+  expect_rc "under CI=true, inventory with all three NO CORPUS kinds exits 0" 0
+  has "under CI=true, unlogged-golden still named for golden diff in logged mode" "$err" \
+    'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_gold: exit 1 on both sides, no file'
+  CI=true OCANNL_BACKEND=cc run --logged --targets "$TMP/t-unlog" nckinds nckinds
+  expect_rc "under CI=true, --targets refusal still names unlogged-golden" 2 \
+    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): logged @emit/runtest-unlogged_gold (unlogged-golden)"
+  # Negative control: an unrecognised line between File "...expected" and "--- " stays plain NO CORPUS.
+  local stub_mid="$TMP/stub-mid-line"
+  mkdir -p "$stub_mid"
+  printf '#!/bin/sh\ncase "$*" in *@emit/runtest-always_fail*)\n  printf '\''File "emit/foo.expected", line 1, characters 0-0:\\nnot a diff command\\n--- a\\n'\'' >&2\n  exit 1 ;;\nesac\nexec "%s" "$@"\n' \
+    "$(command -v dune)" >"$stub_mid/dune"
+  chmod +x "$stub_mid/dune"
+  OCANNL_BACKEND=cc PATH="$stub_mid:$PATH" run nckinds nckinds
+  expect_rc "unrecognised line before --- in .expected log stays plain NO CORPUS" 0
+  has "unrecognised line before --- is not mislabelled as test-failure" "$err" \
+    'codegen-corpus-diff: NO CORPUS  plain @emit/runtest-always_fail: exit 1 on both sides, no file'
   untouched
 }
 harness_leg_run '14: NO CORPUS names empty-alias, unlogged-golden, test-failure, and keeps unrecognised plain' leg14

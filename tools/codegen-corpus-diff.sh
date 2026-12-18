@@ -41,7 +41,9 @@
 #                    with an optional `Hint: did you mean ...` line);
 #   unlogged-golden  in `logged` mode only, when the alias exited 0 in `plain` mode on both sides,
 #                    and the normalized log starts with a dune `.expected` golden diff
-#                    (`File "...expected", line ...:` followed by `diff --git ` or `--- `, with no
+#                    (`File "...expected", line ...:` followed optionally by dune's echoed
+#                    `git --no-pager diff --no-index` / `diff -u` command line under `CI=true` or
+#                    `--always-show-command-line`, then `diff --git ` or `--- `, with no
 #                    top-level `Error:`) or a dune test-stanza failure (`File "...dune",
 #                    line(s) ...:` with numbered stanza snippet and optional `^` underline, and no
 #                    top-level `Error:` line anywhere in the log, plus a `FAIL:`/`FAILED:` line)
@@ -790,7 +792,7 @@ classify_nocorpus() {
       if ($txt =~ /\AError:\s+Alias\s+"\Q$base\E"\s+specified\s+on\s+the\s+command\s+line\s+is\s+empty\.\s+It\s+is\s+not\s+defined\s+in\s+\Q$dir\E\s+or\s+any\s+of\s+its\s+descendants\.(?:\s+Hint:\s+did\s+you\s+mean[^\n]*)?\z/s) {
         return "empty-alias";
       }
-      if ($txt =~ /\AFile "[^"]+\.expected", line [0-9]+, characters [0-9]+-[0-9]+:\n(?:diff --git |--- )/s
+      if ($txt =~ /\AFile "[^"]+\.expected", line [0-9]+, characters [0-9]+-[0-9]+:\n(?:(?:\(cd [^\n]+ && )?[^\n]*(?:git --no-pager diff --no-index|diff -u) [^\n]*\n)?(?:diff --git |--- )/s
           && $txt !~ /^Error:/m) {
         return $plain_ok ? "unlogged-golden" : "test-failure";
       }
