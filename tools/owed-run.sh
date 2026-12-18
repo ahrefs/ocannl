@@ -370,18 +370,25 @@ cmd_cover() {
   [ $# -gt 0 ] || return 1
   sub=$1
   shift
+  case $sub in
+    runtest | build) ;;
+    *) return 1 ;;
+  esac
   for w do
     if [ "$jwant" = 1 ]; then
       case $w in '' | *[!0-9]*) return 1 ;; esac
       jwant=0
       continue
     fi
-    case $sub/$w in
+    case $w in
       # What tools/test-run.sh injects into the argv it records: a width, and --no-buffer for a
-      # single per-test build (capped_stderr). Neither filters what runs.
-      */--no-buffer) ;;
-      */-j) jwant=1 ;;
-      */-j[0-9]*) case ${w#-j} in *[!0-9]*) return 1 ;; esac ;;
+      # single per-test build (capped_stderr). Neither filters what runs. Match whole words
+      # directly so path-bearing options like `--build-dir=/tmp/--no-buffer` cannot match `*/...`.
+      --no-buffer) continue ;;
+      -j) jwant=1; continue ;;
+      -j[0-9]*) case ${w#-j} in *[!0-9]*) return 1 ;; esac; continue ;;
+    esac
+    case $sub/$w in
       build/@runtest) full=1 ;;
       build/@train) train=1 ;;
       build/@slow) slow=1 ;;

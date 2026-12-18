@@ -4523,6 +4523,10 @@ if harness_leg 'slow-only and superset owed-run commands, check NEEDs, leg-recor
     'build @test/training/slow-cifar_conv --force' \
     'build @test/training/slow-cifar_conv --filter foo' \
     'build --build-dir=_b @slow' \
+    'build @slow --build-dir=/tmp/--no-buffer' \
+    'build @slow --build-dir=/tmp/-j 4' \
+    'runtest --build-dir=/tmp/--no-buffer' \
+    'runtest --build-dir=/tmp/-j 4' \
     'runtest @slow' \
     'runtest @test/training/slow-cifar_conv' \
     'build @test/operations/slow' \
@@ -4687,15 +4691,20 @@ if harness_leg 'slow-only and superset owed-run commands, check NEEDs, leg-recor
   iso_repo=$TMP/owed-slow-iso.git
   git init -q --bare "$iso_repo"
   owed "$iso_repo" add "owed-run: v2 linux-shell head=$APART_HEAD writer=record exit=0 clean=yes os=Linux source=box:/r targets=harnesses"
+  iso_add_rc=$orc
+  owed "$iso_repo" check "$APART_HEAD" linux:harnesses
+  iso_ls_pos=$orc
   owed "$iso_repo" check "$APART_HEAD" @test/training/slow-cifar_conv
-  iso_ls_slow=$orc
+  iso_ls_slow=$orc iso_ls_slow_out=$(cat "$TMP/owed-out")
   owed "$sup_all_repo" check "$APART_HEAD" linux:harnesses
-  iso_run_linux=$orc
-  if [ "$iso_ls_slow" = 1 ] && [ "$iso_run_linux" = 1 ]; then
+  iso_run_linux=$orc iso_run_linux_out=$(cat "$TMP/owed-out")
+  if [ "$iso_add_rc" = 0 ] && [ "$iso_ls_pos" = 0 ] &&
+     [ "$iso_ls_slow" = 1 ] && grep -qF 'covers no run of: @test/training/slow-cifar_conv' <<<"$iso_ls_slow_out" &&
+     [ "$iso_run_linux" = 1 ] && grep -qF 'covers no run of: linux:harnesses' <<<"$iso_run_linux_out"; then
     report 0 'linux-shell records never cover slow NEEDs and slow run records never cover linux:* NEEDs'
   else
     report 1 'linux-shell records never cover slow NEEDs and slow run records never cover linux:* NEEDs' \
-      "linux-shell->slow=$iso_ls_slow run->linux=$iso_run_linux"
+      "add=$iso_add_rc pos=$iso_ls_pos linux-shell->slow=$iso_ls_slow($iso_ls_slow_out) run->linux=$iso_run_linux($iso_run_linux_out)"
   fi
 
   # 10. Fleet leg-record publishes a superset leg and marks a runtest- mixed leg ineligible.

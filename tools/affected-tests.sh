@@ -6852,20 +6852,30 @@ my $n_harness = 0;
   # The owed run must be one `tools/owed-run.sh record` accepts: started with `--expect-backend cc`.
   my @slow = sort grep { m{(?:^\@|/)slow-[^/]+$} } keys %out, @code_link_only;
   my @train = sort grep { m{(?:^\@|/)train-[^/]+$} } keys %out, @code_link_only;
-  my $needs_train = @train || $verdict{incomplete};
-  my $owed_cmd = $needs_train ? 'build @runtest @train -j 4' : 'runtest -j 4';
+  my $owed_cmd = @train ? 'build @runtest @train -j 4' : 'runtest -j 4';
   my $owed = " (`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc $owed_cmd`, then `tools/owed-run.sh record <its run directory>`)";
   my $train = @train
-    ? sprintf(" (including its %d owed train- alias(es), listed below%s)",
-        scalar(@train), $verdict{incomplete} ? '; INCOMPLETE also owes @train' : '')
-    : $verdict{incomplete}
-      ? ' (including @train because the list is INCOMPLETE)'
-      : '';
+    ? sprintf(" (including its %d owed train- alias(es), listed below)", scalar(@train))
+    : "";
   my $slow = @slow
     ? sprintf(" but its %d slow- alias(es) (listed below), which no CI job runs: run those locally or fold them into `build \@runtest%s <slow-alias>...` (recordable via `tools/owed-run.sh record`)",
-        scalar(@slow), $needs_train ? ' @train' : '')
+        scalar(@slow), @train ? ' @train' : '')
     : "";
   if (!$verdict{"cross-cutting"}) {
+  } elsif ($verdict{incomplete}) {
+    my @known;
+    push @known, sprintf("%d train-", scalar @train) if @train;
+    push @known, sprintf("%d slow-", scalar @slow) if @slow;
+    my $known = @known ? sprintf(" (known %s alias(es) listed below)", join(" and ", @known)) : "";
+    if (first_tier_wide($n_first, $n_all)) {
+      printf STDERR "affected: CROSS-CUTTING: %d of the %d per-test aliases rank first, and the list is INCOMPLETE (see UNMAPPED above):"
+        . " the merge gate refuses CROSS-CUTTING+INCOMPLETE until the UNMAPPED path is resolved; resolve it and re-plan before requesting an owed run%s\n",
+        $n_first, $n_all, $known;
+    } else {
+      printf STDERR "affected: CROSS-CUTTING: %d of the %d per-test aliases are listed, %d of them link-only, and the list is INCOMPLETE (see UNMAPPED above):"
+        . " the merge gate refuses CROSS-CUTTING+INCOMPLETE until the UNMAPPED path is resolved; resolve it and re-plan before requesting an owed run%s\n",
+        $n_verdict_listed, $n_all, scalar(@code_link_only), $known;
+    }
   } elsif (first_tier_wide($n_first, $n_all)) {
     printf STDERR "affected: CROSS-CUTTING: %d of the %d per-test aliases rank first, so this change is cross-cutting:"
       . " a full-suite run on a CPU-only box before the merge%s owns the full list%s%s; locally run the tests that exercise the change, named in"

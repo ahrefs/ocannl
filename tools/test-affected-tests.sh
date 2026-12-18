@@ -4853,17 +4853,20 @@ DUNE
   fi
   git_q checkout -q -- other/other.ml || exit 2
 
-  # 4. CROSS-CUTTING + INCOMPLETE notes that INCOMPLETE also owes @train.
+  # 4. CROSS-CUTTING + INCOMPLETE directs the worker to resolve UNMAPPED and re-plan before requesting a run,
+  #    while still listing known train- and slow- aliases.
   affected --files lib/helper.ml nowhere/ghost.ml
   trailer
   if [ "$rc" = 3 ] && [ "$verdict" = 'cross-cutting,incomplete' ] &&
-     grep -qF 'build @runtest @train -j 4' "$err" &&
-     grep -qF '; INCOMPLETE also owes @train)' "$err" &&
+     grep -qF 'the merge gate refuses CROSS-CUTTING+INCOMPLETE until the UNMAPPED path is resolved; resolve it and re-plan before requesting an owed run (known 2 train- and 2 slow- alias(es) listed below)' "$err" &&
+     ! grep -qF 'tools/owed-run.sh record' "$err" &&
      grep -qxF 'affected: CROSS-CUTTING train: @test/training/train-direct' "$err" &&
-     grep -qxF 'affected: CROSS-CUTTING train: @test/training/train-link' "$err"; then
-    report 0 'CROSS-CUTTING + INCOMPLETE advice names reached train- aliases and notes INCOMPLETE owes @train'
+     grep -qxF 'affected: CROSS-CUTTING train: @test/training/train-link' "$err" &&
+     grep -qxF 'affected: CROSS-CUTTING slow: @tests/slow-direct' "$err" &&
+     grep -qxF 'affected: CROSS-CUTTING slow: @tests/slow-link' "$err"; then
+    report 0 'CROSS-CUTTING + INCOMPLETE advice directs resolving UNMAPPED before requesting a run while listing known train-/slow- aliases'
   else
-    report 1 'CROSS-CUTTING + INCOMPLETE advice names reached train- aliases and notes INCOMPLETE owes @train' \
+    report 1 'CROSS-CUTTING + INCOMPLETE advice directs resolving UNMAPPED before requesting a run while listing known train-/slow- aliases' \
       "exit $rc verdict=$verdict; stderr: $(tail -n 15 "$err" | tr '\n' '|')"
   fi
 
@@ -4879,17 +4882,19 @@ DUNE
       "exit $rc verdict=$verdict; stderr: $(tail -n 15 "$err" | tr '\n' '|')"
   fi
 
-  # 6. CROSS-CUTTING + INCOMPLETE with zero reached train- aliases still advises build @runtest @train.
+  # 6. CROSS-CUTTING + INCOMPLETE with zero reached train- aliases also directs resolving UNMAPPED first.
   repo=$saved_repo
   affected --files dune-project nowhere/ghost.ml
   trailer
   if [ "$rc" = 3 ] && [ "$verdict" = 'cross-cutting,incomplete' ] &&
-     grep -qF 'build @runtest @train -j 4' "$err" &&
-     grep -qF '(including @train because the list is INCOMPLETE)' "$err" &&
-     ! grep -q '^affected: CROSS-CUTTING train:' "$err"; then
-    report 0 'CROSS-CUTTING + INCOMPLETE with no reached train- aliases still advises build @runtest @train'
+     grep -qF 'the merge gate refuses CROSS-CUTTING+INCOMPLETE until the UNMAPPED path is resolved; resolve it and re-plan before requesting an owed run (known 2 slow- alias(es) listed below)' "$err" &&
+     ! grep -qF 'tools/owed-run.sh record' "$err" &&
+     ! grep -q '^affected: CROSS-CUTTING train:' "$err" &&
+     grep -qxF 'affected: CROSS-CUTTING slow: @t2/slow-gen' "$err" &&
+     grep -qxF 'affected: CROSS-CUTTING slow: @t5/slow-usesh' "$err"; then
+    report 0 'CROSS-CUTTING + INCOMPLETE with no reached train- aliases directs resolving UNMAPPED before requesting a run'
   else
-    report 1 'CROSS-CUTTING + INCOMPLETE with no reached train- aliases still advises build @runtest @train' \
+    report 1 'CROSS-CUTTING + INCOMPLETE with no reached train- aliases directs resolving UNMAPPED before requesting a run' \
       "exit $rc verdict=$verdict; stderr: $(tail -n 15 "$err" | tr '\n' '|')"
   fi
 fi
