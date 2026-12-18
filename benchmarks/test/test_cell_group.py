@@ -571,8 +571,9 @@ class CellGroupTest(unittest.TestCase):
             remaining = limit - (time.monotonic() - started)
             if remaining <= 0:
                 if driver.poll() is not None:
-                    # Only drain pipes already ready at EOF; a surviving descendant still holding
-                    # an inherited pipe open must enter timeout diagnostics rather than receive a
+                    # Only drain pipes whose write ends are already closed (POLLHUP on POSIX); a
+                    # surviving descendant still holding an inherited pipe open -- even with
+                    # buffered output -- must enter timeout diagnostics rather than receive a
                     # fresh post-deadline window.
                     open_pipes = [
                         pipe
@@ -583,12 +584,18 @@ class CellGroupTest(unittest.TestCase):
                         if pipe is not None and not getattr(pipe, "closed", False)
                     ]
                     ready = True
-                    if os.name == "posix" and open_pipes:
-                        try:
-                            readable, _, _ = select.select(open_pipes, [], [], 0)
-                            ready = len(readable) == len(open_pipes)
-                        except (OSError, TypeError, ValueError):
-                            ready = False
+                    if os.name == "posix" and open_pipes and hasattr(select, "poll"):
+                        for pipe in open_pipes:
+                            try:
+                                poller = select.poll()
+                                poller.register(pipe, select.POLLIN)
+                                events = poller.poll(0)
+                                if not events or not (events[0][1] & select.POLLHUP):
+                                    ready = False
+                                    break
+                            except (OSError, TypeError, ValueError):
+                                ready = False
+                                break
                     if ready:
                         try:
                             return driver.communicate(timeout=1.0)
@@ -1004,7 +1011,7 @@ class CellGroupTest(unittest.TestCase):
     def test_reap_or_kill_does_not_hang_on_descendant_holding_pipes(self):
         pidfile = self.dir / "pipe-holder.pid"
         kill_the_group_on_cleanup(self, pidfile)
-        proc = subprocess.Popen(
+        group = cell_group.spawn(
             self.python(
                 "import subprocess, sys, time\n"
                 "kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'])\n"
@@ -1015,19 +1022,18 @@ class CellGroupTest(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            start_new_session=True,
         )
-        # LIFO cleanup: if wait_file fails before publication, kill the session while proc is
-        # still alive, then reap proc and close its pipes.
-        self.addCleanup(reap_or_kill, proc)
-        self.addCleanup(kill_the_group, proc.pid)
-        self.wait_file(pidfile, proc=proc)
+        # Retain the session pgid in ManagedProcess so cleanup collects the sleeper even if the
+        # leader exits before PID publication.
+        self.addCleanup(cell_group.terminate, group, 0.2)
+        self.addCleanup(reap_or_kill, group)
+        self.wait_file(pidfile, proc=group)
         descendant = int(pidfile.read_text())
         self.assertTrue(self.alive(descendant))
-        reap_or_kill(proc)
-        self.assertIsNotNone(proc.poll())
-        self.assertTrue(proc.stdout.closed)
-        self.assertTrue(proc.stderr.closed)
+        reap_or_kill(group)
+        self.assertIsNotNone(group.poll())
+        self.assertTrue(group.stdout.closed)
+        self.assertTrue(group.stderr.closed)
 
     def test_alive_treats_proc_oserror_as_not_alive(self):
         pid = 4242
@@ -1186,33 +1192,98 @@ class CellGroupTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "open-pipe descendant fixture requires POSIX")
     def test_communicate_with_load_cap_does_not_extend_expired_open_pipe(self):
-        # An exited driver whose pipe is still held open by a surviving descendant must not
-        # receive a fresh post-deadline success window: it enters timeout diagnostics.
-        pidfile = self.dir / "post-deadline-holder.pid"
+        # An exited driver whose pipe is still held open by a surviving descendant must enter
+        # timeout diagnostics immediately without another communicate drain attempt, whether the
+        # open pipes are empty or carry buffered output.
+        for buffered in (False, True):
+            with self.subTest(buffered=buffered):
+                pidfile = self.dir / f"post-deadline-holder-{buffered}.pid"
+                kill_the_group_on_cleanup(self, pidfile)
+                emit = (
+                    "sys.stdout.write('partial out\\n'); sys.stdout.flush()\n"
+                    "sys.stderr.write('partial err\\n'); sys.stderr.flush()\n"
+                    if buffered
+                    else ""
+                )
+                leaked = cell_group.spawn(
+                    self.python(
+                        "import subprocess, sys\n"
+                        + emit
+                        + "kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'])\n"
+                        + publish_pid("sys.argv[1]", "kid.pid"),
+                        pidfile,
+                    ),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                self.addCleanup(cell_group.terminate, leaked, 0.2)
+                self.addCleanup(reap_or_kill, leaked)
+                self.wait_file(pidfile, proc=leaked)
+                leaked.wait(timeout=load_tolerant_timeout(15.0))
+                holder_pid = int(pidfile.read_text())
+                events = []
+                real_communicate = leaked.proc.communicate
+                real_diagnostics = self.collect_driver_timeout_diagnostics
+
+                def record_communicate(*args, **kwargs):
+                    events.append("communicate")
+                    return real_communicate(*args, **kwargs)
+
+                def record_diagnostics(driver):
+                    events.append("diagnostics")
+                    return real_diagnostics(driver)
+
+                with (
+                    unittest.mock.patch.object(
+                        leaked.proc, "communicate", side_effect=record_communicate
+                    ),
+                    unittest.mock.patch.object(
+                        self, "collect_driver_timeout_diagnostics", side_effect=record_diagnostics
+                    ),
+                    self.assertRaises(AssertionError) as leaked_failure,
+                ):
+                    self.communicate_with_load_cap(
+                        leaked, holder_pid, label="open-pipe control", timeout=0
+                    )
+                self.assertTrue(events, "expected timeout diagnostics to run")
+                self.assertEqual(
+                    events[0],
+                    "diagnostics",
+                    f"open pipe attempted a post-deadline communicate before diagnostics: {events}",
+                )
+                self.assertIn("open-pipe control exceeded 0.0s", str(leaked_failure.exception))
+                self.assertIn("descendant_alive=True", str(leaked_failure.exception))
+
+    @unittest.skipUnless(os.name == "posix", "leader-exit group cleanup fixture requires POSIX")
+    def test_managed_fixture_cleanup_collects_sleeper_after_publication_failure(self):
+        # Force PID publication to fail after spawning a 300s sleeper so the leader exits and is
+        # reaped by wait_file before cleanup runs. kill_the_group(leader_pid) cannot reach the
+        # leaderless group via getpgid, whereas ManagedProcess retains the session pgid from spawn.
+        pidfile = self.dir / "pub-fail-witness.pid"
         kill_the_group_on_cleanup(self, pidfile)
-        leaked = subprocess.Popen(
-            self.python(
-                "import subprocess, sys\n"
-                "kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'])\n"
-                + publish_pid("sys.argv[1]", "kid.pid"),
-                pidfile,
-            ),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
+        bad_published = "missing-dir/never.pid"
+        bad_pidfile = self.dir / bad_published
+        builder = (
+            "import subprocess, sys\n"
+            "kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'],\n"
+            "  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            + publish_pid(repr(str(pidfile)), "kid.pid")
+            + publish_pid("sys.argv[1]", "kid.pid")
         )
-        self.addCleanup(reap_or_kill, leaked)
-        self.addCleanup(kill_the_group, leaked.pid)
-        self.wait_file(pidfile, proc=leaked)
-        leaked.wait(timeout=load_tolerant_timeout(15.0))
-        holder_pid = int(pidfile.read_text())
-        with self.assertRaises(AssertionError) as leaked_failure:
-            self.communicate_with_load_cap(
-                leaked, holder_pid, label="open-pipe control", timeout=0
-            )
-        self.assertIn("open-pipe control exceeded 0.0s", str(leaked_failure.exception))
-        self.assertIn("descendant_alive=True", str(leaked_failure.exception))
+        driver = self.gh1002_build_driver(builder, bad_published, bare=True)
+        with self.assertRaises(AssertionError):
+            self.wait_file(bad_pidfile, proc=driver)
+        self.assertIsNotNone(driver.poll())
+        self.assertFalse(bad_pidfile.exists())
+        sleeper = int(pidfile.read_text())
+        self.assertTrue(self.alive(sleeper), "expected sleeper to survive leader exit")
+        # Control: a leader-pid lookup cannot recover the group once the leader has been reaped.
+        kill_the_group(driver.pid)
+        self.assertTrue(self.alive(sleeper), "kill_the_group(reaped_pid) unexpectedly killed sleeper")
+        result = cell_group.terminate(driver, grace=0.2)
+        self.assertIs(result.observation, cell_group.GONE)
+        self.assertTrue(self.wait_gone(sleeper), "sleeper survived retained-pgid cleanup")
 
     @unittest.skipUnless(os.name == "posix", "SIGUSR1 stack diagnostics require POSIX")
     def test_lifecycle_waits_fail_loudly_on_surviving_or_exited_children(self):
@@ -2435,7 +2506,7 @@ class CellGroupTest(unittest.TestCase):
             if bare
             else "driver.build_bench_gpt()"
         )
-        driver = subprocess.Popen(
+        driver = cell_group.spawn(
             self.python(
                 "import faulthandler, pathlib, signal, subprocess, sys, gh1002_cells as driver\n"
                 "if hasattr(signal, 'SIGUSR1'):\n"
@@ -2461,9 +2532,11 @@ class CellGroupTest(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            start_new_session=os.name == "posix",
         )
 
+        # Retain the driver's session pgid/Job in ManagedProcess so cleanup collects descendants
+        # even if the driver exits before PID publication.
+        self.addCleanup(cell_group.terminate, driver, 0.2)
         self.addCleanup(reap_or_kill, driver)
         return driver
 
