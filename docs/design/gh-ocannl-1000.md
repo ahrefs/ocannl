@@ -295,7 +295,7 @@ pass that needs ordinary device allocation or changes an existing decision must 
 | Producer / wrapper | Current marking | New route & requests |
 | --- | --- | --- |
 | `Tensor.op` (`tensor.ml:1688–1689`, `Require_grad` terminal leaf) | `Tn.set_observable g; Tn.set_observable t.value` | Attach `(g, Observe)` to `backprop` comp and `(t.value, Observe)` to `forward` comp. |
-| `Tensor.param` (`tensor.ml:2068`) | `Tn.set_observable diff.grad` | Attach `(diff.grad, Observe)` to `diff.backprop` comp (tests opting out strip/override on the comp, retiring `unsafe_clear_observable`). |
+| `Tensor.param` (`tensor.ml:2068`) | `Tn.set_observable diff.grad` | Attach `(diff.grad, Observe)` to `diff.backprop` comp, and accumulate `diff.backprop.placement_requests` unconditionally inside `Tensor.assemble_backprop`'s `bprop` (`tensor.ml:1450–1455`, mirroring how `embedded_nodes` is retained at `1453` when `inert` drops `force_param_diff`'s `Noop` fragment per `gh-ocannl-1797`). Tests opting out strip/override on the comp, retiring `unsafe_clear_observable`. |
 | `Train.forward` (`train.ml:44`) | `set_materialized t.value` | Attach `[ t.value, Materialize; t.value, Observe ]` to returned comp (unread roots already fail `read_by_other` in `alias_eligible` at `backends.ml:192`, so zero aliasing regression). |
 | `Train.grad_update` (`train.ml:170–181`) | `set_materialized loss.value; set_observable loss.value`; `set_materialized p.grad` when `setup_for_parallel \|\| accum_steps` | Attach `[ loss.value, Materialize; loss.value, Observe ]` (plus `(p.grad, Materialize)` for trained leaves when parallel/accum; their `Observe` rides on `backprop`) to returned comp. |
 | `Train.run_once` / `forward_once` / `update_once` (`train.ml:2259`) | `set_materialized t.value` | Merge `[ t.value, Materialize; t.value, Observe ]` with `?requests` and `comp.placement_requests` before budget planning (`train.ml:2161–2186`). |
@@ -584,13 +584,19 @@ type, seal, and digest contracts are validated before churning ~300 test files.
      remedy (`context.ml:1714`, `context.mli:492–500`).
 8. **Slice 8 (Y1e): move `alias_of` to `Placements.open_` / `sealed`.**
    - *Goal:* Replace global `Tnode.set_alias_of` (`assignments.ml:599–600`) with per-compile
-     `Placements.propose_alias`; delete `alias_of` from `Tnode.t`; resolve RW-3 and `#2921`.
+     `Placements.propose_alias`; delete `alias_of` from `Tnode.t`; resolve RW-3 (lowering-time
+     alias isolation). (Full end-to-end resolution of `#2921` through `Train.to_routine` lands in
+     Slice 9 once `to_routine` stops calling `set_materialized` on `Assignments.guess_materialized`
+     at `assignments.ml:314–315` / `lib/train.ml:2182`, unless `#2921` lands independently first.)
 9. **Slice 9 (Y1f): unified `Tnode.request` API, `strict_observation_requests` switch, and non-test migration.**
    - *Goal:* Replace `Low_level.reading`, `partition_readings`, `lowered_for_decisions`'s three lists,
      and `decide_reading(s)` with `Tnode.request`; add `Assignments.comp.placement_requests`
-     (`with_requests`) and `?requests` forwarders; add `strict_observation_requests` (default
-     `false`); migrate `Tensor.op`, `Tensor.param`, `Train`, `Mixed_prec`, `Calibrate`, `Parallel`,
-     `bin/`, and `benchmarks/` (~57 sites in 21 files).
+     (`with_requests`), propagate `diff.backprop.placement_requests` through `Tensor.assemble_backprop`
+     (`tensor.ml:1450–1455`) without re-introducing `Noop` leaves, and add `?requests` forwarders;
+     add `strict_observation_requests` (default `false`); migrate `Tensor.op`, `Tensor.param`,
+     `Train` (including skipping `Require_virtual` slice parents in `Train.to_routine`, resolving
+     `#2921` end-to-end), `Mixed_prec`, `Calibrate`, `Parallel`, `bin/`, and `benchmarks/` (~57
+     sites in 21 files).
 10. **Slices 10a–10e: sharded test-suite migration (each PR green with the proposed `strict_observation_requests` switch enabled).**
     - **10a:** `test/support`, `arrayjit/test`, `test/einsum`, `test/training`, `test/gpt2` (44
       marked files, 155 marked sites, plus unmarked `Recomputable` read-backs in those directories).
@@ -616,6 +622,6 @@ type, seal, and digest contracts are validated before churning ~300 test files.
 | Immutable analysis | Slice 2 | Extend `test/operations/analysis_cache.ml` with opposite placement arms in both orders; assert unchanged source facts, shared raw analysis, and distinct sealed identities. |
 | Reader purity | Slices 3, 6 | Compile-control in `test/operations/shape_private_compile_control` rejecting `open_` in `C_syntax` / `Backends` / `validate_parallel_classified` / `input_and_output_nodes` and `sealed` in `Schedule` (base resolves via forcing readers). |
 | Lineage isolation | Slices 3–6 | Extend `test/operations/sibling_placements.ml` and `compile_stages.ml` with divergent requests, failed candidates, and repeated `Context.link` calls. |
-| View isolation (RW-3, `#2921`) | Slice 8 | Extend `test/operations/scalar_slice_refusal.ml:226–239`, `test_slice_alias.ml`, and `slice_alias_scalar_access.ml`, plus a new purity test asserting `Tensor.to_doc ~with_low_level` mutates neither `alias_of` nor parent intent (base writes both at `assignments.ml:599–600`). |
+| View isolation (RW-3; `#2921` in Slice 9) | Slices 8–9 | Extend `test/operations/scalar_slice_refusal.ml:226–239`, `test_slice_alias.ml`, and `slice_alias_scalar_access.ml`, plus a new purity test asserting `Tensor.to_doc ~with_low_level` mutates neither `alias_of` nor parent intent (base writes both at `assignments.ml:599–600`); pin `Train.to_routine` on a `Require_virtual` slice parent in Slice 9. |
 | Observation & orthogonality | Slices 9–11 | Extend `test/operations/observability_query.ml`, `recompute_on_read.ml`, `observable_grads.ml`, and `buffer_aliasing.ml`: (a) fused forward+backprop+update parameter gradient stays `Virtual` under `Observe` alone (`tensor.ml:2059–2064`); (b) `[ Observe; Materialize ]` preserves the producing run's value after a leaf mutates; (c) unrequested `Computed` read-back raises `Utils.User_error` naming the node and fix. |
 | Fission & cache identity | Slices 4, 6 | Extend `test/operations/fission_replay_segmentation.ml`, `schedule_cache_key_continuity.ml`, `schedule_cache_regime.ml`, and `placement_store.ml`: rejected promotion leaves original `open_` intact; equivalent seals replay; differing storage classes miss; superseded cache regimes are ignored. |
