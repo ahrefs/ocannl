@@ -34,7 +34,9 @@
 # --base-corpus reuse and key/count refusals; leg 13 --logged GPU refusal and --allow-gpu-logged;
 # leg 14 NO CORPUS kinds (empty-alias, unlogged-golden, test-failure, plain unrecognised) and
 # tolerated unlogged-golden under --targets; leg 15 --logged-only mode (no plain build, GPU guard,
-# --base-corpus modes key, and --targets unlogged-golden tolerance).
+# --base-corpus modes key, and --targets unlogged-golden tolerance); leg 16 canon minted-counter
+# derivations (lred_, wred_, vred_, ocannl_acc_touched_, t2852's Metal files) and negative controls;
+# leg 17 bounded STATUS failing-side dune log tails with and without --out.
 #
 # It needs git, dune and perl; without them every leg is a counted skip.
 
@@ -185,6 +187,89 @@ EOF
   { emit_rule runtest-emit kernel.txt 'case $OCANNL_DEBUG_LOG_FROM_ROUTINES in true) ;; *) exit 1 ;; esac; ' &&
     emit_rule runtest-emit-variant variant.txt 'case $OCANNL_DEBUG_LOG_FROM_ROUTINES in true) ;; *) exit 1 ;; esac; '
   } >"$R/emit/dune" && commit plainfail 'plain build fails unless routine logging is on'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  cat >"$R/emit/dune" <<'EOF'
+(rule
+ (alias runtest-emit)
+ (deps osbm_step__seg.metal osbm_step__seg.part0.metal kernel.txt)
+ (action
+  (system
+   "mkdir -p build_files/emit && cp osbm_step__seg.metal build_files/emit/osbm_step__seg.metal && cp osbm_step__seg.part0.metal build_files/emit/osbm_step__seg.part0.metal && cp kernel.txt build_files/emit/k.c")))
+(rule
+ (alias runtest-emit-variant)
+ (deps variant.txt)
+ (action
+  (system
+   "mkdir -p build_files/emit && cp variant.txt build_files/emit/k.c")))
+EOF
+  cat >"$R/emit/osbm_step__seg.metal" <<'EOF'
+kernel void osbm_step__seg() {
+  float lred_v_i17__ = 0.0f;
+  threadgroup float lred_partials_i17__[4];
+  lred_partials_i17__[0] = lred_v_i17__;
+  float wred_v_i19__ = lred_v_i17__;
+  threadgroup float wred_partials_i19__[2];
+  wred_partials_i19__[0] = wred_v_i19__;
+}
+EOF
+  cat >"$R/emit/osbm_step__seg.part0.metal" <<'EOF'
+kernel void osbm_step__seg_part0() {
+  float lred_v_i17__ = 1.0f;
+  float v7_acc = lred_v_i17__;
+  int ocannl_acc_touched_7 = 1;
+}
+EOF
+  cat >"$R/emit/kernel.txt" <<'EOF'
+float vred_i23_0_0__[4]; float vred_i23_0_1__[4];
+float vred_total_i23__ = vred_i23_0_0__[0] + vred_i23_0_1__[0];
+int ocannl_acc_touched_7 = 0; float v7_acc = vred_total_i23__;
+EOF
+  commit mbase 'emitters with lred_, wred_, vred_, and ocannl_acc_touched_ minted counters'; } || fixture_ok=0
+{ git -C "$R" checkout -q mbase &&
+  cat >"$R/emit/osbm_step__seg.metal" <<'EOF'
+kernel void osbm_step__seg() {
+  float lred_v_i21__ = 0.0f;
+  threadgroup float lred_partials_i21__[4];
+  lred_partials_i21__[0] = lred_v_i21__;
+  float wred_v_i25__ = lred_v_i21__;
+  threadgroup float wred_partials_i25__[2];
+  wred_partials_i25__[0] = wred_v_i25__;
+}
+EOF
+  cat >"$R/emit/osbm_step__seg.part0.metal" <<'EOF'
+kernel void osbm_step__seg_part0() {
+  float lred_v_i21__ = 1.0f;
+  float v2_acc = lred_v_i21__;
+  int ocannl_acc_touched_2 = 1;
+}
+EOF
+  cat >"$R/emit/kernel.txt" <<'EOF'
+float vred_i29_0_0__[4]; float vred_i29_0_1__[4];
+float vred_total_i29__ = vred_i29_0_0__[0] + vred_i29_0_1__[0];
+int ocannl_acc_touched_2 = 0; float v2_acc = vred_total_i29__;
+EOF
+  commit mrenum 'shifted lred_, wred_, vred_, and ocannl_acc_touched_ counters'; } || fixture_ok=0
+{ git -C "$R" checkout -q mbase &&
+  sed 's/lred_v_i17__/wred_v_i21__/g' "$R/emit/osbm_step__seg.part0.metal" >"$R/emit/osbm_step__seg.part0.metal.tmp" &&
+  mv "$R/emit/osbm_step__seg.part0.metal.tmp" "$R/emit/osbm_step__seg.part0.metal" &&
+  commit mbad_kind 'lred_v changed to wred_v'; } || fixture_ok=0
+{ git -C "$R" checkout -q mbase &&
+  sed 's/vred_i23_0_1__/vred_i29_0_2__/g; s/vred_i23_0_0__/vred_i29_0_0__/g; s/vred_total_i23__/vred_total_i29__/g' "$R/emit/kernel.txt" >"$R/emit/kernel.txt.tmp" &&
+  mv "$R/emit/kernel.txt.tmp" "$R/emit/kernel.txt" &&
+  commit mbad_chain 'vred_ chain index changed beside loop renumbering'; } || fixture_ok=0
+{ git -C "$R" checkout -q mbase &&
+  sed 's/v7_acc/v2_acc/g' "$R/emit/osbm_step__seg.part0.metal" >"$R/emit/osbm_step__seg.part0.metal.tmp" &&
+  mv "$R/emit/osbm_step__seg.part0.metal.tmp" "$R/emit/osbm_step__seg.part0.metal" &&
+  commit mbad_touched 'v<N>_ shifted without matching ocannl_acc_touched_<N>'; } || fixture_ok=0
+{ git -C "$R" checkout -q mbase &&
+  sed 's/lred_v_i17__/lred_v_i017__/g' "$R/emit/osbm_step__seg.part0.metal" >"$R/emit/osbm_step__seg.part0.metal.tmp" &&
+  mv "$R/emit/osbm_step__seg.part0.metal.tmp" "$R/emit/osbm_step__seg.part0.metal" &&
+  commit mbad_pad 'zero-padded lred_v counter'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  { emit_rule runtest-emit kernel.txt
+    printf '(rule\n (alias runtest-emit-variant)\n (action\n  (system\n   "i=1; while [ $i -le 35 ]; do printf '\''status-line-%%02d\\\\n'\'' $i; i=$((i+1)); done; echo FAIL_REASON_MARKER; exit 1")))\n'
+  } >"$R/emit/dune" &&
+  commit statusfail 'variant alias prints 35 lines plus marker and exits 1'; } || fixture_ok=0
 git -C "$R" checkout -q base || fixture_ok=0
 snapshot() {
   git -C "$R" rev-parse HEAD
@@ -864,5 +949,81 @@ leg15() {
   untouched
 }
 harness_leg_run '15: --logged-only skips plain, enforces GPU/modes guards, and tolerates unlogged-golden under --targets' leg15
+
+leg16() {
+  fixture || return
+  local seg=plain/emit/runtest-emit/emit/build_files/emit/osbm_step__seg.metal
+  local part0=plain/emit/runtest-emit/emit/build_files/emit/osbm_step__seg.part0.metal
+  run mbase mrenum
+  expect_rc "shifted lred_, wred_, vred_, and ocannl_acc_touched_ counters exit 1" 1
+  has "osbm_step__seg.metal reads RENUMBERED" "$err" "codegen-corpus-diff: RENUMBERED $seg"
+  has "osbm_step__seg.part0.metal reads RENUMBERED" "$err" "codegen-corpus-diff: RENUMBERED $part0"
+  has "vred_ + ocannl_acc_touched_ file reads RENUMBERED" "$err" "codegen-corpus-diff: RENUMBERED $kfile"
+  has "verdict counts 3 RENUMBERED and 0 DIFFERS" "$err" \
+    "codegen-corpus-diff: emitted code differs between $(short mbase) and $(short mrenum) over 2 alias(es) ($src at both revisions), modes: plain: 1 identical, 3 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS"
+  run mbase mbad_kind
+  expect_rc "negative control: lred_v changed to wred_v" 1
+  has "is DIFFERS: derivation prefix changed" "$err" "codegen-corpus-diff: DIFFERS    $part0"
+  run mbase mbad_chain
+  expect_rc "negative control: vred_ chain index changed" 1
+  has "is DIFFERS: chain index is not a loop counter" "$err" "codegen-corpus-diff: DIFFERS    $kfile"
+  run mbase mbad_touched
+  expect_rc "negative control: v<N>_ shifted without matching ocannl_acc_touched_<N>" 1
+  has "is DIFFERS: scope_id bijection broken" "$err" "codegen-corpus-diff: DIFFERS    $part0"
+  run mbase mbad_pad
+  expect_rc "negative control: zero-padded lred_v counter" 1
+  has "is DIFFERS: zero-padded lred_v is no minted counter" "$err" "codegen-corpus-diff: DIFFERS    $part0"
+  untouched
+}
+harness_leg_run '16: canon renumbers lred_, wred_, vred_, and ocannl_acc_touched_ counters with negative controls' leg16
+
+leg17() {
+  fixture || return
+  # Without --out: head fails, stderr carries bounded last 20 lines of head's dune log.
+  run base statusfail
+  expect_rc "STATUS when head alias fails (without --out)" 1
+  has "STATUS line names the differing exit codes" "$err" \
+    "codegen-corpus-diff: STATUS     plain @emit/runtest-emit-variant: base exit 0, head exit 1"
+  if grep -qE '^codegen-corpus-diff:   head log \(last 20 of [0-9]+ line\(s\)\):$' "$err"; then
+    report 0 "STATUS prints bounded head log header without --out"
+  else report 1 "STATUS prints bounded head log header without --out" "$(cat "$err")"
+  fi
+  has "STATUS tail includes failing marker" "$err" "codegen-corpus-diff:     | FAIL_REASON_MARKER"
+  has "STATUS tail includes final line" "$err" "codegen-corpus-diff:     | status-line-35"
+  lacks "STATUS tail drops earlier lines beyond the 20-line bound" "$err" "status-line-01"
+  lacks "STATUS does not print passing base side log" "$err" "codegen-corpus-diff:   base log"
+  # With --out: bounded tail on stderr AND full log kept on disk.
+  run --out "$TMP/kept17" base statusfail
+  expect_rc "STATUS when head alias fails (with --out)" 1
+  has "STATUS with --out prints failing marker on stderr" "$err" "codegen-corpus-diff:     | FAIL_REASON_MARKER"
+  lacks "STATUS with --out stays bounded on stderr" "$err" "status-line-01"
+  if grep -qF "status-line-01" "$TMP/kept17/logs/head.2.log"; then
+    report 0 "full log is still retained under --out/logs"
+  else report 1 "full log is still retained under --out/logs" "$(head -n 8 "$TMP/kept17/logs/head.2.log")"
+  fi
+  # Reverse direction (base fails, head passes) without --out, and reusing a kept base corpus.
+  OCANNL_BACKEND=cc run --out "$TMP/kept17b" statusfail base
+  expect_rc "STATUS when base alias fails" 1
+  has "STATUS base failure names exit codes" "$err" \
+    "codegen-corpus-diff: STATUS     plain @emit/runtest-emit-variant: base exit 1, head exit 0"
+  has "STATUS base failure prints failing marker" "$err" "codegen-corpus-diff:     | FAIL_REASON_MARKER"
+  lacks "STATUS base failure drops early lines" "$err" "status-line-01"
+  lacks "STATUS base failure omits passing head log" "$err" "codegen-corpus-diff:   head log"
+  OCANNL_BACKEND=cc run --base-corpus "$TMP/kept17b" statusfail base
+  expect_rc "STATUS base failure with --base-corpus also prints base log tail" 1
+  has "reused base STATUS prints failing marker" "$err" "codegen-corpus-diff:     | FAIL_REASON_MARKER"
+  # Both sides fail with different nonzero statuses: both failing sides' tails print.
+  local stub17="$TMP/stub-status-both"
+  mkdir -p "$stub17"
+  printf '#!/bin/sh\ncase "$*" in *@emit/runtest-emit-variant*)\n  if [ -f "%s/seen-base" ]; then echo HEAD_EXIT2_MARKER >&2; exit 2; else : >"%s/seen-base"; echo BASE_EXIT1_MARKER >&2; exit 1; fi ;;\nesac\nexec "%s" "$@"\n' \
+    "$stub17" "$stub17" "$(command -v dune)" >"$stub17/dune"
+  chmod +x "$stub17/dune"
+  PATH="$stub17:$PATH" run base base
+  expect_rc "STATUS when both sides fail with different nonzero exits" 1
+  has "both-failing STATUS prints base tail" "$err" "codegen-corpus-diff:     | BASE_EXIT1_MARKER"
+  has "both-failing STATUS prints head tail" "$err" "codegen-corpus-diff:     | HEAD_EXIT2_MARKER"
+  untouched
+}
+harness_leg_run '17: STATUS prints bounded failing-side dune log tails with and without --out' leg17
 
 finish

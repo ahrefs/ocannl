@@ -113,16 +113,19 @@
 # number of files compared is the number each side harvested. Every file that is not identical is
 # a difference, and stderr labels it to help the reader:
 #   RENUMBERED  equal to the other side's once the counters the lowering mints are renamed by first
-#               appearance in each file -- loop symbols `i<N>` (also inside the Grid rendering's
-#               `i<N>_chunk`, `i<N>_lo`, `i<N>_hi`) and scope-local ids `v<N>_`, each a counter the
-#               code outside string literals and comments names, spelled without a leading zero.
-#               The renaming is textual: a label printed verbatim that happens to spell a counter
-#               (an `Embed_dim` label, a tensor label) is renamed with it, so RENUMBERED is a hint
-#               for reading the diff, never a pass;
+#               appearance in each file -- loop symbols `i<N>` (plus their emitter derivations
+#               `i<N>_chunk`, `i<N>_lo`, `i<N>_hi`, `lred_v_i<N>__`, `lred_partials_i<N>__`,
+#               `wred_v_i<N>__`, `wred_partials_i<N>__`, `vred_total_i<N>__`, and
+#               `vred_i<N>_<r>_<c>__`) and scope-local ids (`v<N>_` and `ocannl_acc_touched_<N>`),
+#               each a counter the code outside string literals and comments names, spelled without
+#               a leading zero. The renaming is textual: a label printed verbatim that happens to
+#               spell a counter (an `Embed_dim` label, a tensor label) is renamed with it, so
+#               RENUMBERED is a hint for reading the diff, never a pass;
 #   DIFFERS     every other difference;
 #   ADDED / REMOVED  a file one side alone emits;
 #   STATUS      an alias whose `dune build` exit status differs between the sides (a test
-#               failing on one side only, an alias one side does not define);
+#               failing on one side only, an alias one side does not define), followed by the last
+#               20 lines of each failing side's dune log on stderr (with or without --out);
 #   INVENTORY   an alias the inventory lists at one revision only;
 # then a closing `codegen-corpus-diff:` verdict line with the counts. stdout is `diff -u` of every
 # file that is not identical (its raw text, labelled base/PATH and head/PATH) and an `Only in
@@ -605,13 +608,20 @@ fi
 mkdir -p "$out/logs" || die "cannot create $out"
 
 # canon FILE: FILE with the minted counters renamed canonically, by first appearance.
+# Covers both counter families emitted by C_syntax (arrayjit/lib/c_syntax.ml):
+#   - loop symbols `i<N>`, plus grid-chunk (`i<N>_chunk|_lo|_hi`), lane/warp/vectorized reduction
+#     (`lred_v_i<N>__`, `lred_partials_i<N>__`, `wred_v_i<N>__`, `wred_partials_i<N>__`,
+#     `vred_total_i<N>__`, `vred_i<N>_<r>_<c>__`) derivations;
+#   - scope-local ids `v<N>_` and guarded-accumulator flags `ocannl_acc_touched_<N>`.
 canon() {
   perl -0777 -ne 'my (%i, %v, $n);
+    my $re_i = qr/\b(?|()i(0|[1-9]\d*)(?=\b|_(?:chunk|lo|hi)\b)|((?:[lw]red_(?:v|partials)|vred_total)_)i(0|[1-9]\d*)(?=__\b)|(vred_)i(0|[1-9]\d*)(?=_(?:0|[1-9]\d*)_(?:0|[1-9]\d*)__\b))/;
+    my $re_v = qr/\b(?|(v)(0|[1-9]\d*)(?=_)|(ocannl_acc_touched_)(0|[1-9]\d*)\b)/;
     (my $code = $_) =~ s{"(?:\\.|[^"\\\n])*"|/\*.*?\*/|//[^\n]*}{ }gs;
-    $n = 0; $i{$1} //= $n++ while $code =~ /\bi(0|[1-9]\d*)(?=\b|_(?:chunk|lo|hi)\b)/g;
-    $n = 0; $v{$1} //= $n++ while $code =~ /\bv(0|[1-9]\d*)_/g;
-    s/\bi(0|[1-9]\d*)(?=\b|_(?:chunk|lo|hi)\b)/exists $i{$1} ? "\0i$i{$1}" : "i$1"/ge;
-    s/\bv(0|[1-9]\d*)_/exists $v{$1} ? "\0v$v{$1}_" : "v$1_"/ge;
+    $n = 0; $i{$2} //= $n++ while $code =~ /$re_i/g;
+    $n = 0; $v{$2} //= $n++ while $code =~ /$re_v/g;
+    s/$re_i/exists $i{$2} ? "$1\0i$i{$2}" : "$1i$2"/ge;
+    s/$re_v/exists $v{$2} ? "\0$1$v{$2}" : "$1$2"/ge;
     print' "$1"
 }
 
@@ -754,11 +764,53 @@ for role in base head; do
   [ ! -s "$tmp/$role.killed" ] ||
     die "$role: a build did not run to its end (exit 126 or more: not executable, not found, a signal): $(awk '{ printf "%s%s %s exit %s", (NR > 1 ? ", " : ""), $1, $2, $3 }' "$tmp/$role.killed")"
 done
+status_tail_lines=20
+# print_status_log_tail ROLE LOG: print the last $status_tail_lines lines of a failing side's dune
+# log on stderr (ANSI escapes stripped; the saved raw log under --out/logs is untouched).
+print_status_log_tail() {
+  local role=$1 log=$2
+  if [ ! -f "$log" ]; then
+    echo "$me:   $role log: (missing)" >&2
+    return 0
+  fi
+  if [ ! -s "$log" ]; then
+    echo "$me:   $role log: (empty)" >&2
+    return 0
+  fi
+  perl -e '
+    use strict; use warnings;
+    my ($me, $role, $log, $max) = @ARGV;
+    open my $fh, "<", $log or do { print STDERR "$me:   $role log: (unreadable: $!)\n"; exit 0; };
+    my @lines;
+    while (my $l = <$fh>) {
+      $l =~ s/\e\[[0-9;]*[A-Za-z]//g;
+      $l =~ s/\r?\n\z//;
+      push @lines, $l;
+    }
+    close $fh;
+    my $total = scalar @lines;
+    if ($total == 0) {
+      print STDERR "$me:   $role log: (empty)\n";
+      exit 0;
+    }
+    my $start = $total > $max ? $total - $max : 0;
+    if ($start > 0) {
+      print STDERR "$me:   $role log (last $max of $total line(s)):\n";
+    } else {
+      print STDERR "$me:   $role log ($total line(s)):\n";
+    }
+    for my $idx ($start .. $#lines) {
+      print STDERR "$me:     | $lines[$idx]\n";
+    }
+  ' "$me" "$role" "$log" "$status_tail_lines"
+}
 statuses=0
-awk 'FNR == NR { b[$1 " " $2] = $3; next } { k = $1 " " $2; if (b[k] != $3) print k, b[k], $3 }' \
+awk 'FNR == NR { b[$1 " " $2] = $3; next } { k = $1 " " $2; if (b[k] != $3) print FNR, k, b[k], $3 }' \
   "$base_status" "$out/head.status" >"$tmp/statuses" || die "cannot compare the statuses"
-while read -r mode alias bs hs; do
+while read -r row mode alias bs hs; do
   echo "$me: STATUS     $mode $alias: base exit $bs, head exit $hs" >&2
+  [ "$bs" = 0 ] || print_status_log_tail base "$base_logs/base.$row.log"
+  [ "$hs" = 0 ] || print_status_log_tail head "$out/logs/head.$row.log"
   statuses=$((statuses + 1))
 done <"$tmp/statuses"
 # An alias one revision's inventory lists and the other's does not is a difference of its own,
