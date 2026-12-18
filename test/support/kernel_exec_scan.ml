@@ -83,11 +83,12 @@
       [Canonical_render.emit]) are NOT backend compilation/execution entries; tests using them are
       covered by {!Codegen_text_scan}'s text-pinning census instead.
     - Support-module [open] shadowing derives nested submodule names from every exported value key
-      in {!harness} ([values], [compilers], [backend_carriers], [backend_callbacks], and
-      [exported]), so opening a support module shadows earlier same-named module bindings for any
-      value-exporting submodule (pure or executing). Support-module [.mli] hiding and value-free
-      (empty or type-only) submodules are not modelled separately (in well-typed OCaml a value-free
-      submodule cannot be called for a value).
+      in [harness.exported] (which records every exported key across [values], [compilers],
+      [backend_carriers], [backend_callbacks], and pure bindings), so opening a support module
+      shadows earlier same-named module bindings for any value-exporting submodule (pure or
+      executing). Support-module [.mli] hiding and value-free (empty or type-only) submodules are
+      not modelled separately (in well-typed OCaml a value-free submodule cannot be called for a
+      value).
     - Callback-dispatcher provenance tracks direct value aliases of [Backends.{with_backend, query}]
       (including lexical chains, local/support module exports, and transparent
       [open]/[let]/[let module]/constraint wrappers); partial applications (such as
@@ -309,8 +310,9 @@ let empty_harness =
   }
 
 (** The nested submodule paths present in [harness] (every [Parent.Sub] prefix of a key in
-    [harness.values], [harness.compilers], [harness.backend_carriers], [harness.backend_callbacks],
-    or [harness.exported]), as a set of dot-joined module paths. *)
+    [harness.exported], which records every exported value key across [values], [compilers],
+    [backend_carriers], [backend_callbacks], and pure bindings), as a set of dot-joined module
+    paths. *)
 let harness_submodules harness =
   let add_key acc key =
     match List.rev (String.split key ~on:'.') with
@@ -325,15 +327,7 @@ let harness_submodules harness =
         add_prefixes acc "" (List.rev rev_mods)
     | [] -> acc
   in
-  let acc =
-    Map.fold harness.values
-      ~init:(Set.empty (module String))
-      ~f:(fun ~key ~data:_ acc -> add_key acc key)
-  in
-  let acc = Set.fold harness.compilers ~init:acc ~f:add_key in
-  let acc = Set.fold harness.backend_carriers ~init:acc ~f:add_key in
-  let acc = Set.fold harness.backend_callbacks ~init:acc ~f:add_key in
-  Set.fold harness.exported ~init:acc ~f:add_key
+  Set.fold harness.exported ~init:(Set.empty (module String)) ~f:add_key
 
 (** Keep suffixes of length at most 2 when combining consecutive [open]s so the candidate set stays
     linear in the number of opens without dropping any 1- or 2-component entry prefix. Explicit
@@ -527,11 +521,14 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         | Some hp -> Set.mem harness.exported (hp ^ "." ^ v)
         | None -> false)
   in
-  let non_harness_exported_paths ps v =
-    List.filter ps ~f:(fun p ->
+  let is_known_harness_module ps =
+    List.exists ps ~f:(fun p ->
         match harness_path_of ~known p with
-        | Some hp -> not (Set.mem harness.exported (hp ^ "." ^ v))
-        | None -> true)
+        | Some hp -> known hp || Set.mem submodules hp
+        | None -> false)
+  in
+  let lib_paths_of ps v =
+    if is_known_harness_module ps || is_harness_exported_path ps v then [] else ps
   in
   let is_final_val_export v =
     !enclosing_final && !cur_item_idx > !cur_last_include
@@ -595,8 +592,9 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
     let emit_paths rev_pref ps =
       let pref_str = String.concat ~sep:"." (m_self :: List.rev rev_pref) in
       List.iter ps ~f:(fun p ->
-          Option.iter (harness_path_of ~known p) ~f:(fun inc -> on_include rev_pref inc);
-          emit_lib_path_under pref_str p)
+          Option.iter (harness_path_of ~known p) ~f:(fun inc -> on_include rev_pref inc));
+      if not (is_known_harness_module ps) then
+        List.iter ps ~f:(fun p -> emit_lib_path_under pref_str p)
     in
     List.iter (List.rev members) ~f:(function
       | Local_val
@@ -648,8 +646,9 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         match m with
         | Some (Paths ps) ->
             List.iter ps ~f:(fun p ->
-                Option.iter (harness_path_of ~known p) ~f:(fun inc -> on_include !module_prefix inc);
-                emit_lib_path_under prefix_str p)
+                Option.iter (harness_path_of ~known p) ~f:(fun inc -> on_include !module_prefix inc));
+            if not (is_known_harness_module ps) then
+              List.iter ps ~f:(fun p -> emit_lib_path_under prefix_str p)
         | Some (Self_sub (prefix, true, _)) ->
             on_include !module_prefix (String.concat ~sep:"." prefix)
         | Some (Self_sub (_, false, members)) -> emit_local_members m_self !module_prefix members
@@ -732,7 +731,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         let hit = match kind with Carrier -> is_carrier | Callback -> is_callback in
         if hit then Val_hit else Val_shadowed
     | Local_include (Paths ps) :: rest ->
-        let lib_ps = non_harness_exported_paths ps v in
+        let lib_ps = lib_paths_of ps v in
         let cands = dedup_paths (List.map lib_ps ~f:(fun p -> p @ [ v ])) in
         if matches_any_entry cands entries || harness_entry_hit ~kind ps v then Val_hit
         else if is_harness_exported_path ps v then Val_shadowed
@@ -784,7 +783,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         | (Val_hit | Val_shadowed) as r -> r
         | Val_not_found -> record_in_members ~self_prefix rest name)
     | Local_include (Paths ps) :: rest ->
-        let lib_ps = non_harness_exported_paths ps name in
+        let lib_ps = lib_paths_of ps name in
         let candidates = dedup_paths (List.map lib_ps ~f:(fun p -> p @ [ name ])) in
         let hit_entry = record_candidates candidates in
         let hit_harness =
@@ -831,6 +830,20 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         let _ = (top, item) in
         if Option.is_some self && !expr_depth = 0 then Int.incr cur_item_idx;
         env
+
+      method bind_local_module (env : (val_denotes, mod_denotes) Lexical_scope.env) name module_expr
+          =
+        let denotes = self_obj#module_of env module_expr in
+        let env =
+          {
+            env with
+            Lexical_scope.modules =
+              (match denotes with
+              | Some d -> Map.set env.Lexical_scope.modules ~key:name ~data:d
+              | None -> Map.remove env.Lexical_scope.modules name);
+          }
+        in
+        match denotes with Some d -> push_mod_frame env name d | None -> env
 
       method! bind_module (env : (val_denotes, mod_denotes) Lexical_scope.env) name module_expr =
         let walked = !last_walked_members in
@@ -977,7 +990,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                   | None -> (
                       match Map.find frame open_frame_key with
                       | Some (Opened (Paths ps)) ->
-                          let lib_ps = non_harness_exported_paths ps v in
+                          let lib_ps = lib_paths_of ps v in
                           let cands = dedup_paths (List.map lib_ps ~f:(fun p -> p @ [ v ])) in
                           if matches_any_entry cands entries || harness_entry_hit ~kind ps v then
                             true
@@ -1000,7 +1013,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         | Longident.Ldot (qualifier, v) -> (
             match self_obj#module_path env qualifier with
             | Some (Paths ps) ->
-                let lib_ps = non_harness_exported_paths ps v in
+                let lib_ps = lib_paths_of ps v in
                 matches_any_entry (dedup_paths (List.map lib_ps ~f:(fun p -> p @ [ v ]))) entries
                 || harness_entry_hit ~kind ps v
             | Some (Local_struct ls | Self_sub (_, _, ls)) -> (
@@ -1021,11 +1034,11 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
             self_obj#is_backend_callback (self_obj#bind_group env bindings denotes) body
         | Pexp_open ({ popen_expr; _ }, body) ->
             let inner =
-              self_obj#opened ~top:false ~include_:false env (self_obj#module_of env popen_expr)
+              match self_obj#module_of env popen_expr with Some m -> push_open env m | None -> env
             in
             self_obj#is_backend_callback inner body
         | Pexp_letmodule ({ txt = Some name; _ }, me, body) ->
-            self_obj#is_backend_callback (self_obj#bind_module env name me) body
+            self_obj#is_backend_callback (self_obj#bind_local_module env name me) body
         | _ -> false
 
       method is_backend_module_type env mty =
@@ -1077,11 +1090,11 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
             self_obj#is_backend_carrier (self_obj#bind_group env bindings denotes) body
         | Pexp_open ({ popen_expr; _ }, body) ->
             let inner =
-              self_obj#opened ~top:false ~include_:false env (self_obj#module_of env popen_expr)
+              match self_obj#module_of env popen_expr with Some m -> push_open env m | None -> env
             in
             self_obj#is_backend_carrier inner body
         | Pexp_letmodule ({ txt = Some name; _ }, me, body) ->
-            self_obj#is_backend_carrier (self_obj#bind_module env name me) body
+            self_obj#is_backend_carrier (self_obj#bind_local_module env name me) body
         | Pexp_sequence (_, rhs) -> self_obj#is_backend_carrier env rhs
         | Pexp_ifthenelse (_, then_, else_) ->
             self_obj#is_backend_carrier env then_
@@ -1533,7 +1546,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                           | Val_hit | Val_shadowed -> ()
                           | Val_not_found -> walk_frames rest)
                       | Some (Opened (Paths ps)) ->
-                          let lib_ps = non_harness_exported_paths ps name in
+                          let lib_ps = lib_paths_of ps name in
                           let candidates =
                             dedup_paths (List.map lib_ps ~f:(fun p -> p @ [ name ]))
                           in
@@ -1562,7 +1575,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
             | Some (Local_struct ls) ->
                 ignore (record_in_members ~self_prefix:None ls name : val_lookup)
             | Some (Paths ps) ->
-                let lib_ps = non_harness_exported_paths ps name in
+                let lib_ps = lib_paths_of ps name in
                 let candidates = dedup_paths (List.map lib_ps ~f:(fun p -> p @ [ name ])) in
                 ignore (record_candidates candidates : bool);
                 List.iter ps ~f:(fun p ->

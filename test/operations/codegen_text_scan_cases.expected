@@ -220,6 +220,7 @@ ok: support module -- an inline-test library's module is one too
 ok: support module -- a test's module is not
 ok: support module -- a module no stanza owns is not
 ok: harness -- the frontier closes under reference and include, and nothing else
+ok: harness callbacks -- exported backend callback dispatchers match expected set
 ok: helpers -- a support module's helpers are derived with the fragments each spells, and nothing else
 ok: helper -- a helper handed generated source is a pin through it
 ok: helper -- a caller's fragment through a helper's text parameter is the caller's pin
@@ -339,6 +340,14 @@ ok: executing -- a support dispatcher alias that also compiles a staged kernel k
 ok: executing -- opening a support module exporting a pure Context submodule does not match Context.compile
 ok: executing -- opening a support module exporting a pure Context submodule over an empty local Context stays pure
 ok: executing -- opening a support module whose Context submodule includes Context keeps reach
+ok: executing -- opening a bridge re-exporting a pure Context submodule stays pure
+ok: executing -- opening a bridge re-exporting a real Context submodule keeps reach
+ok: executing -- opening a bridge re-exporting a pure Backends submodule stays pure
+ok: executing -- opening a bridge re-exporting a real Backends submodule keeps callback reach
+ok: executing -- calling a pure Context submodule after opening another support module stays pure
+ok: executing -- calling a real Context submodule after opening another support module keeps reach
+ok: executing -- an expression-local module D inside a support module does not replace S.D.dispatch
+ok: executing -- an expression-local dispatcher module D does not replace a pure exported S.D.dispatch
 ok: executing -- a support helper in a let rec group capturing a later-rebound sibling compiler keeps reach
 ok: executing -- the rebound pure sibling after that let rec group does not qualify a dummy staged callback
 ok: executing -- a support helper capturing a nested submodule staged callback before outer rebinding keeps its route
