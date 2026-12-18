@@ -106,10 +106,6 @@ let rec count_stmts ~f (llc : LL.t) : int =
   | LL.For_loop { body; _ } | LL.If { body; _ } -> count_stmts ~f body
   | _ -> 0
 
-(* Per-element zero-fringe guards ([cond ? src : 0]) surviving in the statement tree. *)
-let where_guards (llc : LL.t) : int =
-  Ll_test.count_scalar llc ~f:(function LL.Ternop (Ir.Ops.Where, _, _, _) -> true | _ -> false)
-
 let rec writes_tile ~is_tile (llc : LL.t) : bool =
   match llc with
   | LL.Set { tn; _ } -> is_tile tn
@@ -376,7 +372,7 @@ let () =
      alone — pure overhead, and a measurement bias against pipelining. Neither depth carries one
      now. *)
   p "the depth-2 prefetch's edge guard folds under its If"
-    (where_guards opt_d2.LL.llc = 0 && where_guards opt_d1.LL.llc = 0);
+    (Ll_test.count_where opt_d2 = 0 && Ll_test.count_where opt_d1 = 0);
 
   (* --- Cache identity: canonical digests distinguish the depths. In phase 1 (depth <= 2) the
      depths already differ in the IR; the pipelined companion section is what keeps depths >= 2
