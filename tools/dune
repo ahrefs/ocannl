@@ -47,8 +47,7 @@
 
 (library
  (name usage_refusal)
- (modules usage_refusal)
- (libraries stdio))
+ (modules usage_refusal))
 
 (executable
  (name calibrate_bandwidth)
