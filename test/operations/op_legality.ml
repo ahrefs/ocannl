@@ -497,5 +497,8 @@ let () =
     Sched.schedule_legality ~facts:gpu_facts opt_two
       [ Sched.Retype { axis = ca; ty = LL.Grid }; Sched.Retype { axis = cb; ty = LL.Grid } ]
   in
-  p "facts: two-nest companion retype chain is not refused mid-chain for temporary coverage debt"
-    (List.length two_verdicts = 2 && List.for_all two_verdicts ~f:(fun (_, v) -> not_illegal v))
+  p "facts: two-nest companion retype chain returns verdicts for both retypes"
+    (List.length two_verdicts = 2);
+  p_all
+    "facts: two-nest companion retype chain is not refused mid-chain for temporary coverage debt"
+    two_verdicts ~f:(fun (_, v) -> not_illegal v)

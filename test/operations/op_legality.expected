@@ -52,4 +52,5 @@ facts: hardware Split with remainder guard refuses colliding store and admits se
 facts: duplicate occurrences on workgroup_shared tiles stay Op_unknown without facts and under CC facts: true
 facts: duplicate occurrences refuse when any occurrence collides: true
 facts: unit-extent outer-local loop beside wider Workgroup sibling stays Op_unknown per move: true
+facts: two-nest companion retype chain returns verdicts for both retypes: true
 facts: two-nest companion retype chain is not refused mid-chain for temporary coverage debt: true
