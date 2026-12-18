@@ -61,12 +61,24 @@ incremental Concat divisor accepts 6 / (1_rgb + 2_rgb) with v2 = [2]: true
 incremental Concat divisor with v2=[2] closed at Stage2 before rgb parts solves: true
 Stage7 pending evicted Concat total + a=1, b=2 + Shape_row v2 solves to [2]: true
 Stage7 pending evicted Concat total + a=1, b=2 + Terminal_row v2 solves to [2]: true
+queued open_retry does not reinstall evicted Concat divisor on v2: true
+queued open_retry + evicted Concat divisor carries into Stage7 (Shape_row before a=1, b=2) -> [2]: true
+queued Reapply retry does not reinstall evicted Concat divisor on v2: true
+queued Reapply + evicted Concat divisor carries into Stage7 (Shape_row before a=1, b=2) -> [2]: true
 incremental unpadded Affine divisor refuses 6 / (2*(2-1)+3 = 5): true
 incremental repeated Concat divisor refuses 12 / (3 * 3): true
 incremental repeated Concat divisor solves 12 / (2 * 2) to v2 = [3]: true
 Stage3 direct closed beg_dims-only GLB with Total_elems 6 leaves no constraints: true
 Stage3 direct closed beg_dims-only GLB with Total_elems 6 closes v2 to [6]: true
 Stage3 direct closed beg_dims-only [6_rgb] GLB with Total_elems 6 closes v2 to [6(rgb)]: true
+Stage3 retry-before-GLB transfer with [6_rgb] closes v2 to [6(rgb)]: true
+Stage3 closed beg_dims=[2; 6] GLB with Total_elems 12/dv leaves no constraints: true
+Stage3 closed beg_dims=[2; 6] GLB with Total_elems 12/dv closes v2 to [2; 6]: true
+Stage3 closed beg_dims=[2; 6] GLB with Total_elems 12/dv solves dv = 1 (product 12): true
+Stage3 closed beg_dims=[4; 6] GLB with Total_elems 12/dv defers (24 does not divide 12): true
+Stage5 closed beg_dims=[6] GLB with Total_elems 6/dv leaves no constraints: true
+Stage5 closed beg_dims=[6] GLB with Total_elems 6/dv closes v2 to []: true
+Stage5 closed beg_dims=[6] GLB with Total_elems 6/dv solves dv = 6 (product 6): true
 Stage3 direct closed beg_dims-only GLB with Total_elems 12/dv leaves no constraints: true
 Stage3 direct closed beg_dims-only GLB with Total_elems 12/dv closes v2 to [6]: true
 Stage3 direct closed beg_dims-only GLB with Total_elems 12/dv solves dv = 2: true
