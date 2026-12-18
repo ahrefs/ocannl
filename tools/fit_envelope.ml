@@ -51,7 +51,13 @@ let () =
   let malformed = ref 0 and legacy = ref 0 in
   let rows =
     List.concat_map files ~f:(fun file ->
-        List.filter_map (Stdio.In_channel.read_lines file) ~f:(fun line ->
+        let lines =
+          try Stdio.In_channel.read_lines file
+          with Sys_error msg ->
+            Stdio.eprintf "fit_envelope: cannot read %s: %s\n%!" file msg;
+            Stdlib.exit 1
+        in
+        List.filter_map lines ~f:(fun line ->
             let trimmed = String.strip line in
             if String.is_empty trimmed || String.is_prefix trimmed ~prefix:"#" then None
             else
