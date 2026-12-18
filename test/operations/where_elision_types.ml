@@ -16,8 +16,14 @@
    on local slot precision alone, and an accumulating [half] reduction under [Fp16_wide]
    discriminates numerically on CUDA and HIP as well as cc.
 
-   3. Under [Div] on a float slot, [fold_llc] must not collapse a [Where] whose kept arm is
-   [int_typed] and whose dropped arm is float-typed, or float division becomes integer division.
+   3. C-type promotion beyond integer [float_valued]: [fold_llc] must not collapse a [Where] when
+   the kept arm has a narrower C type ([c_int_typed] or [not renders_no_wider], e.g. [uint32]
+   [-Where (1, x < y, x) / denom], [single] [Neg (Where (1, x < y, x))], [single] [Div], or [double]
+   [Where (1, Tanh_approx x, y) + (x < y)]) than the ternary, and [walk_scalar_operands] must not
+   replace a dead arm with [elided_operand] when neither arm is [typed_at_slot] (both [c_int_typed]
+   or narrower). Child simplification in [fold_llc]'s [Where] arm must also preserve each child's
+   typing and RNG obligations ([sin z * 0], [1 < 2], [mul_own rng_draw (c 0.)], [Or (1, rng_draw)]),
+   and every fold route must keep the replaced [Where]'s annotation for heterogeneous consumers.
 
    4. On float slots ([single], [double]), [float_valued] cannot alter C arithmetic promotion, so
    nested shut gates over decided [Where] arms ([Relu_gate (-1., Where (1, gx, sin z))] and depth-2
@@ -37,6 +43,11 @@ let f64_leg = Verdict.leg ~when_:supports_f64 ~on:backend_name ()
 
 let c_int_truth_leg =
   Verdict.leg ~when_:(not (String.equal backend_name "metal")) ~on:backend_name ()
+
+let signed_zero_leg =
+  Verdict.leg
+    ~when_:(not (String.equal backend_name "hip" && Ir.Cuda_like_config.hip_fast_math ()))
+    ~on:backend_name ()
 
 let dim = 4
 let next_first_id = ref 29280
@@ -69,7 +80,7 @@ let raw_carrier ~out ins =
   loop_n s dim (set out at sum)
 
 let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected ?(check_opt = fun _ -> ())
-    ?(c_int_worked = false) () =
+    ?(c_int_worked = false) ?(signed_zero_worked = false) () =
   let x = fresh_node ~prec (name ^ "_x")
   and y = fresh_node ~prec (name ^ "_y")
   and z = fresh_node ~prec (name ^ "_z")
@@ -89,23 +100,48 @@ let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected ?(check
     optimize_scoped ~name:(name ^ "_raw") ~raw:(raw_carrier ~out:out_raw [ x; y; z ]) code_raw
   in
   let sx, sy, sz = seed_vals in
-  let got_opt =
-    execute ~name:(name ^ "_opt") o_opt
-      ~seed:[ (x, sx); (y, sy); (z, sz); (out_opt, blank dim) ]
-      ~read:[ out_opt ]
-    |> List.hd_exn
-  in
-  let got_raw =
-    execute ~name:(name ^ "_raw") o_raw
-      ~seed:[ (x, sx); (y, sy); (z, sz); (out_raw, blank dim) ]
-      ~read:[ out_raw ]
-    |> List.hd_exn
-  in
-  p_all2 (label ^ ": optimized matches unelided") got_opt got_raw ~f:Float.equal;
-  if c_int_worked then
-    in_leg ~leg:c_int_truth_leg (label ^ ": optimized matches worked values") (fun claim ->
-        p_all2 claim got_opt expected ~f:Float.equal)
-  else p_all2 (label ^ ": optimized matches worked values") got_opt expected ~f:Float.equal
+  let is_f64 = Ops.equal_prec prec Ops.double in
+  if is_f64 then (
+    let got_opt, got_raw =
+      if supports_f64 then
+        ( execute ~name:(name ^ "_opt") o_opt
+            ~seed:[ (x, sx); (y, sy); (z, sz); (out_opt, blank dim) ]
+            ~read:[ out_opt ]
+          |> List.hd_exn,
+          execute ~name:(name ^ "_raw") o_raw
+            ~seed:[ (x, sx); (y, sy); (z, sz); (out_raw, blank dim) ]
+            ~read:[ out_raw ]
+          |> List.hd_exn )
+      else ([||], [||])
+    in
+    in_leg ~leg:f64_leg (label ^ ": optimized matches unelided") (fun claim ->
+        p_all2 claim got_opt got_raw ~f:Float.equal);
+    in_leg ~leg:f64_leg (label ^ ": optimized matches worked values") (fun claim ->
+        p_all2 claim got_opt expected ~f:Float.equal))
+  else
+    let prefill =
+      if Ops.equal_prec prec Ops.uint32 then Array.create ~len:dim 777. else blank dim
+    in
+    let got_opt =
+      execute ~name:(name ^ "_opt") o_opt
+        ~seed:[ (x, sx); (y, sy); (z, sz); (out_opt, prefill) ]
+        ~read:[ out_opt ]
+      |> List.hd_exn
+    in
+    let got_raw =
+      execute ~name:(name ^ "_raw") o_raw
+        ~seed:[ (x, sx); (y, sy); (z, sz); (out_raw, prefill) ]
+        ~read:[ out_raw ]
+      |> List.hd_exn
+    in
+    p_all2 (label ^ ": optimized matches unelided") got_opt got_raw ~f:Float.equal;
+    if c_int_worked then
+      in_leg ~leg:c_int_truth_leg (label ^ ": optimized matches worked values") (fun claim ->
+          p_all2 claim got_opt expected ~f:Float.equal)
+    else if signed_zero_worked then
+      in_leg ~leg:signed_zero_leg (label ^ ": optimized matches worked values") (fun claim ->
+          p_all2 claim got_opt expected ~f:Float.equal)
+    else p_all2 (label ^ ": optimized matches worked values") got_opt expected ~f:Float.equal
 
 let case_int32_where () =
   let sx = Array.init dim ~f:(fun i -> Float.of_int ((2 * i) + 1)) in
@@ -131,6 +167,34 @@ let case_int32_where () =
       let sin_z = LL.apply_op (Ops.Unop Ops.Sin) [| z |] in
       let cond = binop_own Ops.Cmpeq (embed s) (embed s) in
       wrap x (where_own cond y sin_z))
+    ();
+  (* Dead arm [sin z * 0]: [fp_algebra_step] would fold [sin z * 0] to integer [0] and erase
+     [float_valued] before [preserves_where_fold] runs unless [preserve_where_arm] retains it. *)
+  check_differential ~label:"int32 where 1 (dead sin z * 0 else-arm)" ~name:"wet_i32_sin0_true"
+    ~prec:Ops.int32 ~seed_vals:(sx, sy, sz) ~expected
+    ~check_opt:(fun o ->
+      p "int32 where 1 (dead sin z * 0 else-arm): fold_llc keeps the Where" (count_where o > 0))
+    ~make_rhs:(fun _ x y z ->
+      let sin_z_zero = mul_own (LL.apply_op (Ops.Unop Ops.Sin) [| z |]) (c 0.) in
+      wrap x (where_own (ic 1) y sin_z_zero))
+    ();
+  check_differential ~label:"int32 where 0 (dead sin z * 0 then-arm)" ~name:"wet_i32_sin0_false"
+    ~prec:Ops.int32 ~seed_vals:(sx, sy, sz) ~expected
+    ~check_opt:(fun o ->
+      p "int32 where 0 (dead sin z * 0 then-arm): fold_llc keeps the Where" (count_where o > 0))
+    ~make_rhs:(fun _ x y z ->
+      let sin_z_zero = mul_own (LL.apply_op (Ops.Unop Ops.Sin) [| z |]) (c 0.) in
+      wrap x (where_own (ic 0) sin_z_zero y))
+    ();
+  check_differential ~label:"int32 where (i == i) (dead sin z * 0 else-arm)" ~name:"wet_i32_sin0_eq"
+    ~prec:Ops.int32 ~seed_vals:(sx, sy, sz) ~expected
+    ~check_opt:(fun o ->
+      p "int32 where (i == i) (dead sin z * 0 else-arm): fold_llc keeps the Where"
+        (count_where o > 0))
+    ~make_rhs:(fun s x y z ->
+      let sin_z_zero = mul_own (LL.apply_op (Ops.Unop Ops.Sin) [| z |]) (c 0.) in
+      let cond = binop_own Ops.Cmpeq (embed s) (embed s) in
+      wrap x (where_own cond y sin_z_zero))
     ();
   (* Deferred virtual producer across two routines. *)
   let build_deferred tag =
@@ -244,9 +308,40 @@ let case_half_where () =
             LL.Binop (Ops.Relu_gate, (LL.Constant (-1.), Ops.single), (rng_draw, Ops.single))
           in
           expr x y (LL.Ternop (Ops.Where, (cond, Ops.single), (z, Ops.half), (y, Ops.half))))
+        ();
+      (* Dead arm [mul_own rng_draw (c 0.)] has natural annotation [uint4x32], so [fp_algebra_step]
+         would fold it to [0] and drop the RNG pin unless [preserve_where_arm] keeps it. *)
+      check_differential ~label:"half where 1 (dead draw * 0 else-arm)" ~name:"wet_h_draw0_true"
+        ~prec:Ops.half ~seed_vals:(sx, sy, sz) ~expected:sy
+        ~check_opt:(check_rng "half where 1 (dead draw * 0 else-arm)")
+        ~make_rhs:(fun _ x y _ -> expr x y (where_own (ic 1) y (mul_own rng_draw (c 0.))))
+        ();
+      check_differential ~label:"half where 0 (dead draw * 0 then-arm)" ~name:"wet_h_draw0_false"
+        ~prec:Ops.half ~seed_vals:(sx, sy, sz) ~expected:sy
+        ~check_opt:(check_rng "half where 0 (dead draw * 0 then-arm)")
+        ~make_rhs:(fun _ x y _ -> expr x y (where_own (ic 0) (mul_own rng_draw (c 0.)) y))
+        ();
+      check_differential ~label:"half where (i == i) (dead draw * 0 else-arm)"
+        ~name:"wet_h_draw0_eq" ~prec:Ops.half ~seed_vals:(sx, sy, sz) ~expected:sy
+        ~check_opt:(check_rng "half where (i == i) (dead draw * 0 else-arm)")
+        ~make_rhs:(fun s x y _ ->
+          let cond = binop_own Ops.Cmpeq (embed s) (embed s) in
+          expr x y (where_own cond y (mul_own rng_draw (c 0.))))
+        ();
+      (* Condition [Or (1, draw)]: [try_interval_fold] would fold the condition to [1] and drop the
+         RNG pin unless [fold_llc]'s [Where] condition simplification retains it. *)
+      check_differential ~label:"half where (1 || draw) (condition RNG across interval fold)"
+        ~name:"wet_h_or_rng" ~prec:Ops.half ~seed_vals:(sx, sy, sz) ~expected:sy
+        ~check_opt:(check_rng "half where (1 || draw) (condition RNG across interval fold)")
+        ~make_rhs:(fun _ x y z ->
+          let cond = binop_own Ops.Or (ic 1) rng_draw in
+          expr x y (where_own cond y z))
         ());
   (* Accumulating half reduction under [Fp16_wide]: discriminates numerically on GPU backends (CUDA,
-     HIP) where [compute_prec half = half] natively, as well as on cc. *)
+     HIP) where [compute_prec half = half] natively, as well as on cc. Each delta has both an exact
+     half-representable increment [(k + 1 + i) * 2^-6] (so dropped updates fail both claims) and a
+     sub-ulp residue [(k + 1 + i) * 2^-12 < 2^-7] (dropped at every narrow half step, accumulated
+     under f32 widening). *)
   Test_utils.with_policy
     (fun pol ->
       { pol with Ir.Numerics.narrow_compute_f32 = true; fp16_arithmetic = Ir.Numerics.Fp16_wide })
@@ -256,7 +351,15 @@ let case_half_where () =
       let delta_vals =
         Array.init (dim * kdim) ~f:(fun flat ->
             let i = flat / kdim and k = flat % kdim in
-            Float.of_int (k + 1 + i) *. 0x1p-12)
+            Float.of_int (k + 1 + i) *. (0x1p-6 +. 0x1p-12))
+      in
+      let expected_narrow =
+        Array.init dim ~f:(fun i ->
+            let inc =
+              List.init kdim ~f:(fun k -> Float.of_int (k + 1 + i) *. 0x1p-6)
+              |> List.fold ~init:0. ~f:( +. )
+            in
+            base_vals.(i) +. inc)
       in
       let init_tn = fresh_node ~prec:Ops.half "wet_hacc_init"
       and delta_tn = fresh_node ~dims:[| dim; kdim |] ~prec:Ops.half "wet_hacc_delta"
@@ -300,8 +403,8 @@ let case_half_where () =
         |> List.hd_exn
       in
       p_all2 "half accum where RNG: optimized matches unelided" got_opt got_raw ~f:Float.equal;
-      p_all2 "half accum where RNG: stays pinned to half accumulation" got_opt base_vals
-        ~f:Float.equal)
+      p_all2 "half accum where RNG: matches narrow half sum (not base or f32)" got_opt
+        expected_narrow ~f:Float.equal)
 
 let case_float_div_int_typed () =
   let sx = Array.init dim ~f:(fun i -> 1. +. Float.of_int i) in
@@ -344,7 +447,130 @@ let case_float_div_int_typed () =
       let t3 = binop_own Ops.Cmplt y z in
       let denom = add_own t2 t3 in
       add_own x (binop_own Ops.Div (where_own (ic 0) t2 t1) denom))
+    ();
+  (* Dead constant comparison [1 < 2] is [c_int_typed]: [preserve_where_arm] must keep it from
+     folding to float [Constant 1.] so [Where (1, x < y, 1 < 2)] folds to [x < y] (integer division
+     [0] on cc/CUDA/HIP, matching raw). *)
+  check_differential ~label:"single div over where(1, x < y, 1 < 2)" ~name:"wet_f32_div_const_cmp"
+    ~prec:Ops.single ~seed_vals:(sx, sy, sz) ~expected:sx ~c_int_worked:true
+    ~check_opt:(fun o ->
+      p "single div over where(1, x < y, 1 < 2): fold_llc folds the Where" (count_where o = 0))
+    ~make_rhs:(fun _ x y z ->
+      let t1 = binop_own Ops.Cmplt x y in
+      let t2 = binop_own Ops.Cmplt x z in
+      let t3 = binop_own Ops.Cmplt y z in
+      let c_true = binop_own Ops.Cmplt (c 1.) (c 2.) in
+      let denom = add_own t2 t3 in
+      add_own x (binop_own Ops.Div (where_own (ic 1) t1 c_true) denom))
+    ();
+  (* Observable C conversions beyond float [Div]: (a) [uint32] unsigned wrap on [-Where (1, x < y,
+     x) / denom] (and dual both-truth case); (b) [single] signed zero on [Neg (Where (1, x < y, x))]
+     with [x > y], observed via [Recip]; (c) [double] [Tanh_approx] float-to-double promotion on
+     [Where (1, Tanh_approx x, y) + (x < y)]. *)
+  let expected_u32_wrap = Array.map sx ~f:(fun x -> x +. 2147483647.) in
+  check_differential ~label:"uint32 neg where(1, x < y, x) / denom" ~name:"wet_u32_neg_wrap"
+    ~prec:Ops.uint32 ~seed_vals:(sx, sy, sz) ~expected:expected_u32_wrap
+    ~check_opt:(fun o ->
+      p "uint32 neg where(1, x < y, x) / denom: fold_llc keeps the Where" (count_where o > 0))
+    ~make_rhs:(fun _ x y z ->
+      let t1 = binop_own Ops.Cmplt x y in
+      let t2 = binop_own Ops.Cmplt x z in
+      let t3 = binop_own Ops.Cmplt y z in
+      let denom = add_own t2 t3 in
+      let neg_sel = LL.apply_op (Ops.Unop Ops.Neg) [| where_own (ic 1) t1 x |] in
+      add_own x (binop_own Ops.Div neg_sel denom))
+    ();
+  check_differential ~label:"uint32 neg where(1, x < y, x < z) / denom" ~name:"wet_u32_neg_both_int"
+    ~prec:Ops.uint32 ~seed_vals:(sx, sy, sz) ~expected:sx ~c_int_worked:true
+    ~check_opt:(fun o ->
+      p "uint32 neg where(1, x < y, x < z) / denom: fold_llc folds the Where" (count_where o = 0))
+    ~make_rhs:(fun _ x y z ->
+      let t1 = binop_own Ops.Cmplt x y in
+      let t2 = binop_own Ops.Cmplt x z in
+      let t3 = binop_own Ops.Cmplt y z in
+      let denom = add_own t2 t3 in
+      let neg_sel = LL.apply_op (Ops.Unop Ops.Neg) [| where_own (ic 1) t1 t2 |] in
+      add_own x (binop_own Ops.Div neg_sel denom))
+    ();
+  let sx_gt = Array.init dim ~f:(fun i -> 10. +. Float.of_int i) in
+  let sy_lt = Array.init dim ~f:(fun i -> 1. +. Float.of_int i) in
+  let expected_neg_x = Array.map sx_gt ~f:Float.neg in
+  check_differential ~label:"single signed zero Neg (Where (1, x < y, x))" ~name:"wet_f32_neg_zero"
+    ~prec:Ops.single ~seed_vals:(sx_gt, sy_lt, sz) ~expected:expected_neg_x ~signed_zero_worked:true
+    ~check_opt:(fun o ->
+      p "single signed zero Neg (Where (1, x < y, x)): fold_llc keeps the inner Where"
+        (count_where o = 2))
+    ~make_rhs:(fun _ x y _ ->
+      let t1 = binop_own Ops.Cmplt x y in
+      let neg_zero = LL.apply_op (Ops.Unop Ops.Neg) [| where_own (ic 1) t1 x |] in
+      let recip = LL.apply_op (Ops.Unop Ops.Recip) [| neg_zero |] in
+      let is_neg = binop_own Ops.Cmplt recip (c 0.) in
+      where_own is_neg (LL.apply_op (Ops.Unop Ops.Neg) [| x |]) x)
+    ();
+  let sx_tiny = Array.init dim ~f:(fun i -> Float.ldexp 1. (-30 + i)) in
+  let sy_one = Array.create ~len:dim 1. in
+  let sz_two = Array.init dim ~f:(fun i -> 2. +. Float.of_int i) in
+  let expected_f64_tanh = Array.map sx_tiny ~f:(fun x -> 1. +. x) in
+  check_differential ~label:"double where(1, Tanh_approx x, y) + (x < y)" ~name:"wet_f64_tanh"
+    ~prec:Ops.double ~seed_vals:(sx_tiny, sy_one, sz_two) ~expected:expected_f64_tanh
+    ~check_opt:(fun o ->
+      p "double where(1, Tanh_approx x, y) + (x < y): fold_llc keeps the Where" (count_where o > 0))
+    ~make_rhs:(fun _ x y _ ->
+      let tanh_x = LL.apply_op (Ops.Unop Ops.Tanh_approx) [| x |] in
+      add_own (where_own (ic 1) tanh_x y) (binop_own Ops.Cmplt x y))
     ()
+
+let case_nested_where_cond_prec () =
+  let sx = Array.init dim ~f:(fun i -> Float.of_int ((2 * i) + 1)) in
+  let sy = Array.init dim ~f:(fun i -> Float.of_int ((4 * i) + 2)) in
+  let sz = Array.init dim ~f:(fun i -> Float.of_int (i + 9)) in
+  let sa = Array.init dim ~f:(fun i -> Float.of_int ((i + 1) * 10)) in
+  let sb = Array.init dim ~f:(fun i -> Float.of_int ((i + 1) * 100)) in
+  let run_route ~label ~name ~make_inner =
+    let x = fresh_node ~prec:Ops.int32 (name ^ "_x")
+    and y = fresh_node ~prec:Ops.int32 (name ^ "_y")
+    and z = fresh_node ~prec:Ops.int32 (name ^ "_z")
+    and a = fresh_node ~prec:Ops.int32 (name ^ "_a")
+    and b = fresh_node ~prec:Ops.int32 (name ^ "_b")
+    and out_opt = fresh_node ~prec:Ops.int32 (name ^ "_out_opt")
+    and out_raw = fresh_node ~prec:Ops.int32 (name ^ "_out_raw") in
+    List.iter [ x; y; z; a; b; out_opt; out_raw ] ~f:materialize;
+    let build out =
+      let s = sym () in
+      let at = [| iter s |] in
+      let inner = make_inner s (binop_own Ops.Div (get x at) (get y at)) (get z at) in
+      loop_n s dim (set out at (where_own inner (get a at) (get b at)))
+    in
+    let o_opt = optimize ~name:(name ^ "_opt") (build out_opt) in
+    p (label ^ ": inner Where folds while outer Where remains") (count_where o_opt = 1);
+    let o_raw =
+      optimize_scoped ~name:(name ^ "_raw")
+        ~raw:(raw_carrier ~out:out_raw [ x; y; z; a; b ])
+        (build out_raw)
+    in
+    let got_opt =
+      execute ~name:(name ^ "_opt") o_opt
+        ~seed:[ (x, sx); (y, sy); (z, sz); (a, sa); (b, sb); (out_opt, blank dim) ]
+        ~read:[ out_opt ]
+      |> List.hd_exn
+    in
+    let got_raw =
+      execute ~name:(name ^ "_raw") o_raw
+        ~seed:[ (x, sx); (y, sy); (z, sz); (a, sa); (b, sb); (out_raw, blank dim) ]
+        ~read:[ out_raw ]
+      |> List.hd_exn
+    in
+    p_all2 (label ^ ": optimized matches unelided") got_opt got_raw ~f:Float.equal;
+    p_all2 (label ^ ": folded condition stays single (selects a)") got_opt sa ~f:Float.equal
+  in
+  run_route ~label:"nested where condition (interval true)" ~name:"wet_cond_true"
+    ~make_inner:(fun _ div_xy z -> where_own (ic 1) div_xy z);
+  run_route ~label:"nested where condition (interval false)" ~name:"wet_cond_false"
+    ~make_inner:(fun _ div_xy z -> where_own (ic 0) z div_xy);
+  run_route ~label:"nested where condition (i == i shortcut)" ~name:"wet_cond_eq"
+    ~make_inner:(fun s div_xy z ->
+      let eq_f32 = LL.Binop (Ops.Cmpeq, (embed s, Ops.single), (embed s, Ops.single)) in
+      where_own eq_f32 div_xy z)
 
 let case_one_pass_nested_gates () =
   let ell_vals = Array.init dim ~f:(fun i -> 25. +. Float.of_int i) in
@@ -529,6 +755,12 @@ let case_simplify_llc_direct () =
   and f_y = fresh_node ~prec:Ops.single "wet_simp_f_y"
   and f_z = fresh_node ~prec:Ops.single "wet_simp_f_z"
   and f_out = fresh_node ~prec:Ops.single "wet_simp_f_out" in
+  let u32_x = fresh_node ~prec:Ops.uint32 "wet_simp_u32_x"
+  and u32_y = fresh_node ~prec:Ops.uint32 "wet_simp_u32_y"
+  and u32_out = fresh_node ~prec:Ops.uint32 "wet_simp_u32_out" in
+  let d_x = fresh_node ~prec:Ops.double "wet_simp_d_x"
+  and d_y = fresh_node ~prec:Ops.double "wet_simp_d_y"
+  and d_out = fresh_node ~prec:Ops.double "wet_simp_d_out" in
   let check_stmt label llc pred =
     let s1, stable = simp llc in
     p (label ^ ": expected shape") (pred s1);
@@ -597,11 +829,41 @@ let case_simplify_llc_direct () =
   (* Ensure [i32_x] is used cleanly in a safe control for completeness. *)
   check_stmt "simplify_llc int32 safe control where(0, x, y)"
     (loop_n s dim (set i32_out at (where_own (ic 0) (get i32_x at) (get i32_y at))))
-    (fun llc -> count_scalar ~f:is_where llc = 0 && count_scalar ~f:(read_of i32_x) llc = 0)
+    (fun llc -> count_scalar ~f:is_where llc = 0 && count_scalar ~f:(read_of i32_x) llc = 0);
+  check_stmt "simplify_llc int32 where(1, y, sin z * 0)"
+    (loop_n s dim (set i32_out at (where_own (ic 1) (get i32_y at) (mul_own sin_i32 (c 0.)))))
+    (fun llc -> count_scalar ~f:is_where llc = 1 && count_scalar ~f:is_sin llc = 1);
+  check_stmt "simplify_llc half where(1, y, draw * 0)"
+    (loop_n s dim (set h_out at (where_own (ic 1) (get h_y at) (mul_own rng_draw (c 0.)))))
+    (fun llc -> count_scalar ~f:is_where llc = 1 && has_rng_conversion llc);
+  check_stmt "simplify_llc half where(1 || draw, y, z)"
+    (loop_n s dim
+       (set h_out at (where_own (binop_own Ops.Or (ic 1) rng_draw) (get h_y at) (get h_z at))))
+    (fun llc -> count_scalar ~f:is_where llc = 1 && has_rng_conversion llc);
+  check_stmt "simplify_llc single div over where(1, x < y, 1 < 2)"
+    (loop_n s dim
+       (set f_out at
+          (binop_own Ops.Div
+             (where_own (ic 1)
+                (binop_own Ops.Cmplt (get f_x at) (get f_y at))
+                (binop_own Ops.Cmplt (c 1.) (c 2.)))
+             (binop_own Ops.Cmplt (get f_x at) (get f_z at)))))
+    (fun llc -> count_scalar ~f:is_where llc = 0);
+  check_stmt "simplify_llc uint32 where(1, x < y, x)"
+    (loop_n s dim
+       (set u32_out at
+          (where_own (ic 1) (binop_own Ops.Cmplt (get u32_x at) (get u32_y at)) (get u32_x at))))
+    (fun llc -> count_scalar ~f:is_where llc = 1);
+  check_stmt "simplify_llc double where(1, Tanh_approx x, y)"
+    (loop_n s dim
+       (set d_out at
+          (where_own (ic 1) (LL.apply_op (Ops.Unop Ops.Tanh_approx) [| get d_x at |]) (get d_y at))))
+    (fun llc -> count_scalar ~f:is_where llc = 1)
 
 let () =
   case_int32_where ();
   case_half_where ();
   case_float_div_int_typed ();
+  case_nested_where_cond_prec ();
   case_one_pass_nested_gates ();
   case_simplify_llc_direct ()

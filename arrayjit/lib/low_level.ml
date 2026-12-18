@@ -1143,6 +1143,35 @@ let gate_open ~decided ~prec op ((value, _) as gate) =
               (Some true)
   | _ -> false
 
+(* Whether the rendering at [prec] is no wider than [prec]'s C type: {!typed_at} but for
+   {!int_typed}. *)
+let rec renders_no_wider ~prec (value : scalar_t) =
+  let fits ((v, _) : scalar_arg) = renders_no_wider ~prec v in
+  let double = match prec with Ops.Double_prec _ -> true | _ -> false in
+  match value with
+  | Constant _ | Constant_bits _ | Embed_index _ | Get _ | Get_dynamic _ | Get_merge_buffer _
+  | Get_local _ | Local_scope _ | Round_read _ ->
+      true
+  | Unop ((Identity | Neg), a) -> fits a
+  | Unop
+      ( ( Relu | Satur01 | Exp | Log | Exp2 | Log2 | Sin | Cos | Sqrt | Trunc | Recip | Recip_sqrt
+        | Not | Uint4x32_to_prec_uniform1 ),
+        _ ) ->
+      true
+  | Unop (Tanh_approx, _) -> not double
+  | Binop (Arg1, a, _) | Binop (Arg2, _, a) -> fits a
+  | Binop ((Add | Sub | Mul | Div), a, b) -> fits a && fits b
+  | Binop
+      ( ( ToPowOf | Max | Min | Mod | Cmplt | Cmple | Cmpeq | Cmpne | Or | And | Relu_gate
+        | Satur01_gate | Uint4x32_to_prec_uniform_lane ),
+        _,
+        _ ) ->
+      true
+  | Binop ((Threefry4x32_crypto | Threefry4x32_light), _, _) -> false
+  | Ternop (Where, _, a, b) -> fits a && fits b
+  | Ternop (Mul3, a, b, c) -> fits a && fits b && fits c
+  | Ternop (FMA, _, _, _) -> true
+
 (* C [int] (CUDA and HIP [bool]) whatever the precision it renders at: a truth, and arithmetic over
    nothing else. Metal renders a truth at a float precision as that precision's type
    (gh-ocannl-2729), so on Metal this is conservative there. Exact in every float, so rounding it is
@@ -1156,84 +1185,116 @@ let rec int_typed = function
   | Ternop (Mul3, (a, _), (b, _), (c, _)) -> int_typed a && int_typed b && int_typed c
   | _ -> false
 
+let typed_at ~prec value = renders_no_wider ~prec value && not (int_typed value)
+
+(* Like {!int_typed}, extended for integer-precision operators whose C rendering stays [int] unless
+   [C_syntax.integer_op] converts a float-valued operand back to [prec]: [Not] renders [(a == 0)],
+   [Trunc]/[Relu]/[Satur01]/[Mod]/[Max]/[Min] preserve [int] operands, and
+   [Relu_gate]/[Satur01_gate] pair their second operand with an [int] [0]. *)
+let rec c_int_typed ~prec = function
+  | Binop ((Cmplt | Cmple | Cmpeq | Cmpne | Or | And), (a, _), (b, _)) ->
+      not (Ops.is_integer prec && (float_valued a || float_valued b))
+  | Unop (Not, (a, _)) when Ops.is_integer prec -> not (float_valued a)
+  | Unop ((Identity | Neg), (a, _)) | Binop (Arg1, (a, _), _) | Binop (Arg2, _, (a, _)) ->
+      c_int_typed ~prec a
+  | Unop ((Trunc | Relu | Satur01), (a, _)) when Ops.is_integer prec -> c_int_typed ~prec a
+  | Binop ((Relu_gate | Satur01_gate), (a, _), (b, _)) when Ops.is_integer prec ->
+      (not (float_valued a)) && c_int_typed ~prec b
+  | Binop ((Add | Sub | Mul | Div), (a, _), (b, _)) | Ternop (Where, _, (a, _), (b, _)) ->
+      c_int_typed ~prec a && c_int_typed ~prec b
+  | Binop ((Mod | Max | Min), (a, _), (b, _)) when Ops.is_integer prec ->
+      c_int_typed ~prec a && c_int_typed ~prec b
+  | Ternop (Mul3, (a, _), (b, _), (c, _)) ->
+      c_int_typed ~prec a && c_int_typed ~prec b && c_int_typed ~prec c
+  | _ -> false
+
+let typed_at_slot ~prec value = renders_no_wider ~prec value && not (c_int_typed ~prec value)
+
 (* An erased operand -- a shut gate's second operand or a decided [Where]'s dead arm -- can still
    type enclosing integer arithmetic (when [prec] is an integer slot and the operand is
-   [float_valued]), keep both arms of a [Where] under a float [Div] [int_typed] (since
-   [elided_operand] is float-typed [Constant 0.], which would promote a truth-valued [Where] to
-   float before [fold_llc] can see both original arms), or pin an enclosing store to its storage
-   width ([mentions_rng_conversion], which descends into heterogeneous sub-expressions such as a
-   [Where] condition and so is checked regardless of [prec]). Visit the operand normally when
-   erasing it would lose any of these properties. *)
-let preserves_elision_types ~prec ?(extra_rng = false) ?(preserve_int_typed = false)
+   [float_valued]), keep an expression's C type narrower than [prec] (since [elided_operand] is
+   [Constant 0.], which renders typed at [prec] and would promote a C-[int] or [tanhf]-typed [Where]
+   or integer [Relu_gate]/[Satur01_gate] to [prec]), or pin an enclosing store to its storage width
+   ([mentions_rng_conversion], which descends into heterogeneous sub-expressions such as a [Where]
+   condition and so is checked regardless of [prec]). Visit the operand normally when erasing it
+   would lose any of these properties. *)
+let preserves_elision_types ~prec ?(extra_rng = false) ?(where_arm = false) ?gate_op
     ((kept, _) : scalar_arg) ((dropped, _) : scalar_arg) =
-  ((not (Ops.is_integer prec)) || (not (float_valued dropped)) || float_valued kept)
-  && ((not (mentions_rng_conversion dropped)) || extra_rng || mentions_rng_conversion kept)
-  && not (preserve_int_typed && Ops.is_float prec && int_typed kept && int_typed dropped)
+  let preserves_int_float_prom =
+    (not (Ops.is_integer prec)) || (not (float_valued dropped)) || float_valued kept
+  in
+  let preserves_rng =
+    (not (mentions_rng_conversion dropped)) || extra_rng || mentions_rng_conversion kept
+  in
+  let preserves_c_type =
+    if where_arm then typed_at_slot ~prec kept || typed_at_slot ~prec dropped
+    else
+      match gate_op with
+      | Some (Ops.Relu_gate | Ops.Satur01_gate) when Ops.is_integer prec && not (float_valued kept)
+        ->
+          not (c_int_typed ~prec dropped)
+      | _ -> true
+  in
+  preserves_int_float_prom && preserves_rng && preserves_c_type
 
-let walk_scalar_operands ?walk_conditional ?(divided = false) ~decided ~prec ~walk
-    (value : scalar_t) =
+let walk_scalar_operands ?walk_conditional ~decided ~prec ~walk (value : scalar_t) =
   let walk_cond = Option.value walk_conditional ~default:walk in
-  let at ~divided prec (value, ann) = (walk ~divided ~prec value, ann) in
-  let at_cond ~divided prec (value, ann) = (walk_cond ~divided ~prec value, ann) in
+  let at prec (value, ann) = (walk ~prec value, ann) in
+  let at_cond prec (value, ann) = (walk_cond ~prec value, ann) in
   match value with
   | Ternop (op, ((_, pa) as a), ((_, pb) as b), ((_, pc) as c)) ->
       let slots = operand_eval_precisions ~eval:prec (Ops.Ternop op) [| pa; pb; pc |] in
-      let a_divided =
-        match op with Ops.Where -> false | _ -> divided && Ops.equal_prec slots.(0) prec
-      in
-      let arm_divided i = divided && Ops.equal_prec slots.(i) prec in
-      let a = at ~divided:a_divided slots.(0) a in
+      let a = at slots.(0) a in
       let selection = match op with Ops.Where -> decided (fst a, slots.(0)) | _ -> None in
       let b, c =
         match selection with
         | Some true ->
-            let b = at ~divided:(arm_divided 1) slots.(1) b in
+            let b = at slots.(1) b in
             let c =
               if
-                preserves_elision_types ~prec:slots.(2)
+                preserves_elision_types ~prec:slots.(2) ~where_arm:true
                   ~extra_rng:(mentions_rng_conversion (fst a))
-                  ~preserve_int_typed:divided b c
+                  b c
               then elided_operand
-              else at_cond ~divided:(arm_divided 2) slots.(2) c
+              else at_cond slots.(2) c
             in
             (b, c)
         | Some false ->
             if
-              preserves_elision_types ~prec:slots.(1)
+              preserves_elision_types ~prec:slots.(1) ~where_arm:true
                 ~extra_rng:(mentions_rng_conversion (fst a))
-                ~preserve_int_typed:divided c b
-            then (elided_operand, at ~divided:(arm_divided 2) slots.(2) c)
+                c b
+            then (elided_operand, at slots.(2) c)
             else
-              let b = at_cond ~divided:(arm_divided 1) slots.(1) b in
-              (b, at ~divided:(arm_divided 2) slots.(2) c)
+              let b = at_cond slots.(1) b in
+              (b, at slots.(2) c)
         | None -> (
             match Ops.ternop_conditionality op with
             | Ops.All_three ->
-                let b = at ~divided:(arm_divided 1) slots.(1) b in
-                (b, at ~divided:(arm_divided 2) slots.(2) c)
+                let b = at slots.(1) b in
+                (b, at slots.(2) c)
             | Ops.Cond_and_one_arm ->
-                let b = at_cond ~divided:(arm_divided 1) slots.(1) b in
-                (b, at_cond ~divided:(arm_divided 2) slots.(2) c))
+                let b = at_cond slots.(1) b in
+                (b, at_cond slots.(2) c))
       in
       Ternop (op, a, b, c)
   | Binop (op, ((_, pa) as a), ((_, pb) as b)) ->
       let slots = operand_eval_precisions ~eval:prec (Ops.Binop op) [| pa; pb |] in
-      let op_divided = divided || Ops.equal_binop op Ops.Div in
-      let d0 = op_divided && Ops.equal_prec slots.(0) prec in
-      let d1 = op_divided && Ops.equal_prec slots.(1) prec in
-      let a = at ~divided:d0 slots.(0) a in
+      let a = at slots.(0) a in
       let b =
-        if gate_shut ~decided ~prec:slots.(0) op a && preserves_elision_types ~prec:slots.(0) a b
+        if
+          gate_shut ~decided ~prec:slots.(0) op a
+          && preserves_elision_types ~prec:slots.(0) ~gate_op:op a b
         then elided_operand
         else
           match Ops.binop_conditionality op with
-          | Ops.Gated_second -> at_cond ~divided:d1 slots.(1) b
-          | Ops.Both_operands | Ops.Only_first | Ops.Only_second -> at ~divided:d1 slots.(1) b
+          | Ops.Gated_second -> at_cond slots.(1) b
+          | Ops.Both_operands | Ops.Only_first | Ops.Only_second -> at slots.(1) b
       in
       Binop (op, a, b)
   | Unop (op, ((_, ann) as a)) ->
       let slots = operand_eval_precisions ~eval:prec (Ops.Unop op) [| ann |] in
-      Unop (op, at ~divided:(divided && Ops.equal_prec slots.(0) prec) slots.(0) a)
+      Unop (op, at slots.(0) a)
   | _ -> value
 
 (* Shared operand-elision walk over [walk_scalar_operands] (audit LL-20): threads a caller-chosen
@@ -1284,17 +1345,17 @@ let elide_operands_walk (type env) ?(drop_dead_loops = false) ?(strip_projection
     | Read_local_scope ({ body; _ } as scope) ->
         Read_local_scope { scope with body = stmt ~env body }
     | Read_round (inner, t) -> Read_round (read ~env inner, t)
-  and scalar ~env ?(divided = false) ~prec (sc : scalar_t) : scalar_t =
+  and scalar ~env ~prec (sc : scalar_t) : scalar_t =
     match sc with
     | Constant _ | Constant_bits _ | Embed_index _ | Get _ | Get_local _ | Get_merge_buffer _ -> sc
     | Get_dynamic ({ dyn_value; _ } as g) -> Get_dynamic { g with dyn_value = own ~env dyn_value }
     | Local_scope ({ body; _ } as scope) -> Local_scope { scope with body = stmt ~env body }
     | Round_read (r, t) -> Round_read (read ~env r, t)
-    | Binop (Arg1, (a, _), _) when strip_projections -> scalar ~env ~divided ~prec a
-    | Binop (Arg2, _, (a, _)) when strip_projections -> scalar ~env ~divided ~prec a
+    | Binop (Arg1, (a, _), _) when strip_projections -> scalar ~env ~prec a
+    | Binop (Arg2, _, (a, _)) when strip_projections -> scalar ~env ~prec a
     | Ternop _ | Binop _ | Unop _ ->
-        walk_scalar_operands ~divided ~decided:(decided env) ~prec
-          ~walk:(fun ~divided ~prec s -> scalar ~env ~divided ~prec s)
+        walk_scalar_operands ~decided:(decided env) ~prec
+          ~walk:(fun ~prec s -> scalar ~env ~prec s)
           sc
   in
   stmt ~env:init llc
@@ -3712,7 +3773,7 @@ let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false)
   let note_read loops bound (free, reads) tn idcs_opt =
     if Tn.equal tn self then (free, reads) else (free, (tn, idcs_opt, loops, bound) :: reads)
   in
-  let rec scalar loops ?(divided = false) ~prec bound ((free, reads) as acc) (sc : scalar_t) =
+  let rec scalar loops ~prec bound ((free, reads) as acc) (sc : scalar_t) =
     match sc with
     | Get_local id -> if Set.mem bound id then acc else (Set.add free id, reads)
     | Local_scope { id; body; _ } ->
@@ -3720,19 +3781,13 @@ let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false)
         else fst (stmt loops (Set.add bound id) acc body)
     | Get (tn, idcs) -> note_read loops bound acc tn (Some idcs)
     | Get_dynamic { tn; dyn_value = v, vp; _ } ->
-        scalar loops ~divided:false ~prec:vp bound (note_read loops bound acc tn None) v
+        scalar loops ~prec:vp bound (note_read loops bound acc tn None) v
     | Ternop (op, (va, pa), ((vb, pb) as b), ((vc, pc) as c)) -> (
         let slots = operand_eval_precisions ~eval:prec (Ops.Ternop op) [| pa; pb; pc |] in
-        let a_divided =
-          match op with Ops.Where -> false | _ -> divided && Ops.equal_prec slots.(0) prec
-        in
-        let arm_divided i = divided && Ops.equal_prec slots.(i) prec in
-        let acc = scalar loops ~divided:a_divided ~prec:slots.(0) bound acc va in
+        let acc = scalar loops ~prec:slots.(0) bound acc va in
         match Ops.ternop_conditionality op with
         | Ops.All_three ->
-            scalar loops ~divided:(arm_divided 2) ~prec:slots.(2) bound
-              (scalar loops ~divided:(arm_divided 1) ~prec:slots.(1) bound acc vb)
-              vc
+            scalar loops ~prec:slots.(2) bound (scalar loops ~prec:slots.(1) bound acc vb) vc
         | Ops.Cond_and_one_arm -> (
             let selection =
               match op with Ops.Where -> decided loops (va, slots.(0)) | _ -> None
@@ -3740,57 +3795,46 @@ let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false)
             let extra_rng = mentions_rng_conversion va in
             match selection with
             | Some true ->
-                let acc = scalar loops ~divided:(arm_divided 1) ~prec:slots.(1) bound acc vb in
-                if
-                  preserves_elision_types ~prec:slots.(2) ~extra_rng ~preserve_int_typed:divided b c
-                then acc
-                else scalar_rhs loops ~divided:(arm_divided 2) ~prec:slots.(2) bound acc vc
+                let acc = scalar loops ~prec:slots.(1) bound acc vb in
+                if preserves_elision_types ~prec:slots.(2) ~where_arm:true ~extra_rng b c then acc
+                else scalar_rhs loops ~prec:slots.(2) bound acc vc
             | Some false ->
                 let acc =
-                  if
-                    preserves_elision_types ~prec:slots.(1) ~extra_rng ~preserve_int_typed:divided c
-                      b
-                  then acc
-                  else scalar_rhs loops ~divided:(arm_divided 1) ~prec:slots.(1) bound acc vb
+                  if preserves_elision_types ~prec:slots.(1) ~where_arm:true ~extra_rng c b then acc
+                  else scalar_rhs loops ~prec:slots.(1) bound acc vb
                 in
-                scalar loops ~divided:(arm_divided 2) ~prec:slots.(2) bound acc vc
+                scalar loops ~prec:slots.(2) bound acc vc
             | None ->
-                scalar_rhs loops ~divided:(arm_divided 2) ~prec:slots.(2) bound
-                  (scalar_rhs loops ~divided:(arm_divided 1) ~prec:slots.(1) bound acc vb)
+                scalar_rhs loops ~prec:slots.(2) bound
+                  (scalar_rhs loops ~prec:slots.(1) bound acc vb)
                   vc))
     | Binop (op, ((va, pa) as a), ((vb, pb) as b)) -> (
         let slots = operand_eval_precisions ~eval:prec (Ops.Binop op) [| pa; pb |] in
-        let op_divided = divided || Ops.equal_binop op Ops.Div in
-        let d0 = op_divided && Ops.equal_prec slots.(0) prec in
-        let d1 = op_divided && Ops.equal_prec slots.(1) prec in
         match Ops.binop_conditionality op with
         | Ops.Both_operands ->
-            scalar loops ~divided:d1 ~prec:slots.(1) bound
-              (scalar loops ~divided:d0 ~prec:slots.(0) bound acc va)
-              vb
-        | Ops.Only_first -> scalar loops ~divided:d0 ~prec:slots.(0) bound acc va
-        | Ops.Only_second -> scalar loops ~divided:d1 ~prec:slots.(1) bound acc vb
+            scalar loops ~prec:slots.(1) bound (scalar loops ~prec:slots.(0) bound acc va) vb
+        | Ops.Only_first -> scalar loops ~prec:slots.(0) bound acc va
+        | Ops.Only_second -> scalar loops ~prec:slots.(1) bound acc vb
         | Ops.Gated_second ->
-            let acc = scalar loops ~divided:d0 ~prec:slots.(0) bound acc va in
+            let acc = scalar loops ~prec:slots.(0) bound acc va in
             let decided = decided loops in
             if gate_open ~decided ~prec:slots.(0) op a then
-              scalar loops ~divided:d1 ~prec:slots.(1) bound acc vb
+              scalar loops ~prec:slots.(1) bound acc vb
             else if
-              gate_shut ~decided ~prec:slots.(0) op a && preserves_elision_types ~prec:slots.(0) a b
+              gate_shut ~decided ~prec:slots.(0) op a
+              && preserves_elision_types ~prec:slots.(0) ~gate_op:op a b
             then acc
-            else scalar_rhs loops ~divided:d1 ~prec:slots.(1) bound acc vb)
-    | Round_read (r, t) -> scalar loops ~divided:false ~prec:t bound acc (scalar_of_read r)
+            else scalar_rhs loops ~prec:slots.(1) bound acc vb)
+    | Round_read (r, t) -> scalar loops ~prec:t bound acc (scalar_of_read r)
     | Unop (op, (va, pa)) ->
         let slots = operand_eval_precisions ~eval:prec (Ops.Unop op) [| pa |] in
-        scalar loops
-          ~divided:(divided && Ops.equal_prec slots.(0) prec)
-          ~prec:slots.(0) bound acc va
+        scalar loops ~prec:slots.(0) bound acc va
     | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ -> acc
-  and scalar_rhs loops ?(divided = false) ~prec bound acc (sc : scalar_t) =
+  and scalar_rhs loops ~prec bound acc (sc : scalar_t) =
     let rhs_bound =
       scalar_sibling_scope_binders ~scope_retracts ~init:bound ~decided:(decided loops) ~prec sc
     in
-    scalar loops ~divided ~prec rhs_bound acc sc
+    scalar loops ~prec rhs_bound acc sc
   and stmt loops bound acc (c : t) :
       (Set.M(Scope_id).t
       * (Tn.t
@@ -6529,10 +6573,10 @@ and close_replay_read env ?on_unbound_local ~opaque ~outer_process_for ~replay_s
       r
 
 and close_replay_scalar env ?on_unbound_local ~opaque ~outer_process_for ~replay_stack ~enclosing
-    ~in_scope_locals ?(divided = false) ~prec (value : scalar_t) : scalar_t =
-  let loop ~divided ~prec sc =
+    ~in_scope_locals ~prec (value : scalar_t) : scalar_t =
+  let loop ~prec sc =
     close_replay_scalar env ?on_unbound_local ~opaque ~outer_process_for ~replay_stack ~enclosing
-      ~in_scope_locals ~divided ~prec sc
+      ~in_scope_locals ~prec sc
   in
   let walk_read =
     close_replay_read env ?on_unbound_local ~opaque ~outer_process_for ~replay_stack ~enclosing
@@ -6545,16 +6589,16 @@ and close_replay_scalar env ?on_unbound_local ~opaque ~outer_process_for ~replay
   | Get_dynamic { tn; idcs; dyn_axis; dyn_value } ->
       scalar_of_read (walk_read (Read_get_dynamic { tn; idcs; dyn_axis; dyn_value }))
   | Round_read (r, t) -> Round_read (walk_read r, t)
-  | Binop (Arg1, (a, _), _) | Binop (Arg2, _, (a, _)) -> loop ~divided ~prec a
+  | Binop (Arg1, (a, _), _) | Binop (Arg2, _, (a, _)) -> loop ~prec a
   | Ternop _ | Binop _ | Unop _ ->
-      let walk_conditional ~divided ~prec sub =
+      let walk_conditional ~prec sub =
         let sub_locals =
           Set.union in_scope_locals (env_sibling_scope_binders env ~opaque ~enclosing ~prec sub)
         in
         close_replay_scalar env ?on_unbound_local ~opaque ~outer_process_for ~replay_stack
-          ~enclosing ~in_scope_locals:sub_locals ~divided ~prec sub
+          ~enclosing ~in_scope_locals:sub_locals ~prec sub
       in
-      walk_scalar_operands ~walk_conditional ~divided ~decided:(decide env ~opaque ~enclosing) ~prec
+      walk_scalar_operands ~walk_conditional ~decided:(decide env ~opaque ~enclosing) ~prec
         ~walk:loop value
   | Constant _ | Constant_bits _ | Get_local _ | Get_merge_buffer _ | Embed_index _ -> value
 
@@ -7164,11 +7208,9 @@ and virtual_walk_read env (pos : walk_pos) ~in_scope_locals ~footprint_ok (r : r
   | Read_round (inner, t) ->
       Read_round (virtual_walk_read env pos ~in_scope_locals ~footprint_ok inner, t)
 
-and virtual_walk_scalar env (pos : walk_pos) ~in_scope_locals ~footprint_ok ?(divided = false) ~prec
-    (llsc : scalar_t) : scalar_t =
-  let loop ~divided ~prec sc =
-    virtual_walk_scalar env pos ~in_scope_locals ~footprint_ok ~divided ~prec sc
-  in
+and virtual_walk_scalar env (pos : walk_pos) ~in_scope_locals ~footprint_ok ~prec (llsc : scalar_t)
+    : scalar_t =
+  let loop ~prec sc = virtual_walk_scalar env pos ~in_scope_locals ~footprint_ok ~prec sc in
   let walk_read = virtual_walk_read env pos ~in_scope_locals ~footprint_ok in
   match llsc with
   | Constant _ | Constant_bits _ | Get_local _ | Get_merge_buffer _ | Embed_index _ -> llsc
@@ -7179,16 +7221,16 @@ and virtual_walk_scalar env (pos : walk_pos) ~in_scope_locals ~footprint_ok ?(di
       scalar_of_read (walk_read (Read_local_scope { id; body; orig_indices; mint }))
   | Round_read (r, t) -> Round_read (walk_read r, t)
   (* Projected operands never run, so do not instantiate their reads. *)
-  | Binop (Arg1, (value, _), _) | Binop (Arg2, _, (value, _)) -> loop ~divided ~prec value
+  | Binop (Arg1, (value, _), _) | Binop (Arg2, _, (value, _)) -> loop ~prec value
   | Ternop _ | Binop _ | Unop _ ->
-      let walk_conditional ~divided ~prec sub =
+      let walk_conditional ~prec sub =
         let sub_locals =
           Set.union in_scope_locals
             (env_sibling_scope_binders env ~opaque:pos.opaque ~enclosing:pos.enclosing ~prec sub)
         in
-        virtual_walk_scalar env pos ~in_scope_locals:sub_locals ~footprint_ok ~divided ~prec sub
+        virtual_walk_scalar env pos ~in_scope_locals:sub_locals ~footprint_ok ~prec sub
       in
-      walk_scalar_operands ~walk_conditional ~divided
+      walk_scalar_operands ~walk_conditional
         ~decided:(decide env ~opaque:pos.opaque ~enclosing:pos.enclosing)
         ~prec ~walk:loop llsc
 
@@ -7828,37 +7870,6 @@ let rec rendered_store_prec ~comp_prec ~store_prec (llsc : scalar_t) =
   | Round_read _ -> store_prec
   | Unop _ | Binop _ | Ternop _ -> comp_prec store_prec
 
-(* Whether the rendering at [prec] is no wider than [prec]'s C type: {!typed_at} but for
-   {!int_typed}. *)
-let rec renders_no_wider ~prec (value : scalar_t) =
-  let fits ((v, _) : scalar_arg) = renders_no_wider ~prec v in
-  let double = match prec with Ops.Double_prec _ -> true | _ -> false in
-  match value with
-  | Constant _ | Constant_bits _ | Embed_index _ | Get _ | Get_dynamic _ | Get_merge_buffer _
-  | Get_local _ | Local_scope _ | Round_read _ ->
-      true
-  | Unop ((Identity | Neg), a) -> fits a
-  | Unop
-      ( ( Relu | Satur01 | Exp | Log | Exp2 | Log2 | Sin | Cos | Sqrt | Trunc | Recip | Recip_sqrt
-        | Not | Uint4x32_to_prec_uniform1 ),
-        _ ) ->
-      true
-  | Unop (Tanh_approx, _) -> not double
-  | Binop (Arg1, a, _) | Binop (Arg2, _, a) -> fits a
-  | Binop ((Add | Sub | Mul | Div), a, b) -> fits a && fits b
-  | Binop
-      ( ( ToPowOf | Max | Min | Mod | Cmplt | Cmple | Cmpeq | Cmpne | Or | And | Relu_gate
-        | Satur01_gate | Uint4x32_to_prec_uniform_lane ),
-        _,
-        _ ) ->
-      true
-  | Binop ((Threefry4x32_crypto | Threefry4x32_light), _, _) -> false
-  | Ternop (Where, _, a, b) -> fits a && fits b
-  | Ternop (Mul3, a, b, c) -> fits a && fits b && fits c
-  | Ternop (FMA, _, _, _) -> true
-
-let typed_at ~prec value = renders_no_wider ~prec value && not (int_typed value)
-
 (* The value a projection passes on: [Identity], [Arg1] and [Arg2] compute nothing. *)
 let rec strip_projections = function
   | Unop (Identity, (v, _)) | Binop (Arg1, (v, _), _) | Binop (Arg2, _, (v, _)) ->
@@ -8315,7 +8326,20 @@ let fold_llc static_indices llc =
     let preserves_where_fold ~cond ~kept ~dropped =
       preserves_elision_types ~prec:eval kept dropped
       && ((not (mentions_rng_conversion (fst cond))) || mentions_rng_conversion (fst kept))
-      && not (Ops.is_float eval && divided && int_typed (fst kept) && not (int_typed (fst dropped)))
+      && renders_no_wider ~prec:eval (fst kept)
+      && ((not (c_int_typed ~prec:eval (fst kept))) || c_int_typed ~prec:eval (fst dropped))
+    in
+    let preserve_where_arm ~orig ~simp =
+      let o = fst orig and s = fst simp in
+      let keeps_float_val =
+        (not (Ops.is_integer eval)) || Bool.equal (float_valued o) (float_valued s)
+      in
+      let keeps_rng = (not (mentions_rng_conversion o)) || mentions_rng_conversion s in
+      let keeps_c_type =
+        Bool.equal (c_int_typed ~prec:eval o) (c_int_typed ~prec:eval s)
+        && Bool.equal (renders_no_wider ~prec:eval o) (renders_no_wider ~prec:eval s)
+      in
+      if keeps_float_val && keeps_rng && keeps_c_type then simp else orig
     in
     let local_scope_body, llsc' =
       match llsc with
@@ -8513,9 +8537,12 @@ let fold_llc static_indices llc =
       when Indexing.equal_axis_index a b && preserves_where_fold ~cond ~kept:then_ ~dropped:else_ ->
         (* gh-133 Stage A: a repeated-symbol equality guard whose two embedded indices are
            syntactically identical is always taken; fold it to its then-branch when dropping the
-           dead arm preserves integer-slot typing, float-division typing, and store-width RNG
-           pinning. *)
-        loop_scalar (at_slot then_)
+           dead arm preserves integer-slot typing, C-type promotion, and store-width RNG pinning.
+           Keep the replaced [Where]'s annotation [prec] so a heterogeneous consumer still evaluates
+           the folded expression at [prec]. *)
+        let orig = at_slot then_ in
+        let v = preserve_where_arm ~orig ~simp:(loop_scalar orig) in
+        (fst v, prec)
     | Ternop (op, llv1, llv2, llv3) ->
         (* A [Where]'s branches, and every operand of a homogeneous ternop, render at its slot. *)
         let ps = operand_eval_precisions ~eval (Ops.Ternop op) [| snd llv1; snd llv2; snd llv3 |] in
@@ -8523,31 +8550,44 @@ let fold_llc static_indices llc =
         let llv2 = at_slot llv2 and llv3 = at_slot llv3 in
         (* A condition is independent of an enclosing division, even at the same precision. *)
         let v1 =
-          match op with Ops.Where -> own (fst llv1, ps.(0)) | _ -> at_precision ps.(0) llv1
+          match op with
+          | Ops.Where ->
+              let simp = own (fst llv1, ps.(0)) in
+              if mentions_rng_conversion (fst llv1) && not (mentions_rng_conversion (fst simp)) then
+                llv1
+              else simp
+          | _ -> at_precision ps.(0) llv1
         in
-        let v2 = at_precision ps.(1) llv2 in
-        let v3 = at_precision ps.(2) llv3 in
+        let v2 =
+          let simp = at_precision ps.(1) llv2 in
+          match op with Ops.Where -> preserve_where_arm ~orig:llv2 ~simp | _ -> simp
+        in
+        let v3 =
+          let simp = at_precision ps.(2) llv3 in
+          match op with Ops.Where -> preserve_where_arm ~orig:llv3 ~simp | _ -> simp
+        in
         let result = (Ternop (op, v1, v2, v3), prec) in
-        if equal_scalar_arg llv1 v1 && equal_scalar_arg llv2 v2 then
+        if equal_scalar_arg llv1 v1 && equal_scalar_arg llv2 v2 && equal_scalar_arg llv3 v3 then
           match op with
           | Ops.Where ->
               (* Interval-decided condition: fold to the taken branch, settling any tensor-node
                  bounds the decision consumed (binding constraint 2), provided dropping the dead arm
-                 and the condition preserves integer-slot typing, float-division typing, and
-                 store-width RNG pinning. *)
+                 and the condition preserves integer-slot typing, C-type promotion, and store-width
+                 RNG pinning. Keep the replaced [Where]'s annotation [prec] for heterogeneous
+                 consumers. *)
               let c = interval_of ~ienv ~prec:(snd v1) (fst v1) in
               if
                 Interval.definitely_true c.ival
                 && preserves_where_fold ~cond:v1 ~kept:v2 ~dropped:v3
               then (
                 settle_srcs c;
-                loop_scalar v2)
+                (fst v2, prec))
               else if
                 Interval.definitely_false c.ival
                 && preserves_where_fold ~cond:v1 ~kept:v3 ~dropped:v2
               then (
                 settle_srcs c;
-                loop_scalar v3)
+                (fst v3, prec))
               else result
           | _ -> result
         else loop_scalar result

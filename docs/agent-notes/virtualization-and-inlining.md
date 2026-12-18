@@ -928,10 +928,14 @@ files.
   `walk_scalar_operands` likewise skips a decided-shut second operand (turning it into
   `elided_operand`) when `preserves_elision_types` permits it (`stored_template_elision.ml`, the
   consumer shut-gate cases; `where_elision_types.ml`, integer/half parity and one-pass nested
-  gates); `preserves_elision_types` checks `float_valued` only on integer slots and
-  `mentions_rng_conversion` unconditionally, matching `fold_llc`'s `Where` folds (which also guard
-  condition-RNG and `divided && int_typed`). A runtime-dependent gate or an erasure that would
-  change integer float-promotion or RNG store-width pinning is still walked.
+  gates); `preserves_elision_types` checks `float_valued` only on integer slots,
+  `mentions_rng_conversion` unconditionally, and C-type promotion (`typed_at_slot` / `c_int_typed` /
+  `renders_no_wider`) so erasing a dead arm or shut gate operand never promotes a C-`int` or
+  `tanhf`-typed expression to its slot's C type; `fold_llc`'s `Where` folds apply the same rule,
+  preserve typing and RNG properties across child simplification (`preserve_where_arm`), and keep
+  the replaced `Where`'s annotation for heterogeneous consumers. A runtime-dependent gate or an
+  erasure that would change integer float-promotion, C-type promotion, or RNG store-width pinning
+  is still walked.
   The capture walk's opacity can still meet such a read in an arm only the candidate's own
   write-index loop decides (gh-ocannl-1514): there the walk does not inline it but records a hit
   against the code's OWNER (the setter whose right-hand side holds it, else the candidate), and a
