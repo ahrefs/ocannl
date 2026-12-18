@@ -358,6 +358,15 @@ let () =
            open B\n\
            val x : LL.t\n\
            end = struct let x = Obj.magic () end in ()\n\
+           let sig_recmodule () =\n\
+           let module M : sig\n\
+           open Ll_builders\n\
+           module rec LL : sig type t = int end\n\
+           val x : LL.t\n\
+           end = struct\n\
+           module rec LL : sig type t = int end = struct type t = int end\n\
+           let x = 0\n\
+           end in ()\n\
            let mty_functor_shadow () =\n\
            let module M : sig\n\
            open Ll_builders\n\
@@ -374,22 +383,29 @@ let () =
     && (not (Scan.is_ir ctor_vs_module "Ll_test" "is_pat_open_marker"))
     && (not (Scan.is_ir ctor_vs_module "Ll_test" "bare_ctor"))
     && Scan.is_ir ctor_vs_module "Ll_test" "annotated"
-    && Scan.is_ir ctor_vs_module "Ll_test" "mod_ref"
-    && Scan.is_ir ctor_vs_module "Ll_test" "is_seq"
-    && Scan.is_ir ctor_vs_module "Ll_test" "ty_open"
-    && (not (Scan.is_ir ctor_vs_module "Ll_test" "outer_ll"))
-    && Scan.is_ir ctor_vs_module "Ll_test" "nested_ty_open"
+    && Scan.is_ir ctor_vs_module "Ll_test" "mod_ref");
+  p "pattern local opens resolve opened aliases and IR paths without leaking"
+    (Scan.is_ir ctor_vs_module "Ll_test" "is_seq"
     && Scan.is_ir ctor_vs_module "Ll_test" "nested_pat_open"
     && Scan.is_ir ctor_vs_module "Ll_test" "nested_pat_open_seq"
-    && (not (Scan.is_ir ctor_vs_module "Ll_test" "after_pat_open"))
-    && Scan.is_ir ctor_vs_module "Ll_test" "cty_open"
-    && Scan.is_ir ctor_vs_module "Ll_test" "sig_open"
-    && (not (Scan.is_ir ctor_vs_module "Ll_test" "sig_shadow"))
+    && not (Scan.is_ir ctor_vs_module "Ll_test" "after_pat_open"));
+  p "type local opens resolve opened aliases and IR paths over outer shadowing"
+    (Scan.is_ir ctor_vs_module "Ll_test" "ty_open"
+    && (not (Scan.is_ir ctor_vs_module "Ll_test" "outer_ll"))
+    && Scan.is_ir ctor_vs_module "Ll_test" "nested_ty_open");
+  p "class-type local opens resolve opened aliases" (Scan.is_ir ctor_vs_module "Ll_test" "cty_open");
+  p "signature opens resolve opened aliases" (Scan.is_ir ctor_vs_module "Ll_test" "sig_open");
+  p "signature module declarations and aliases shadow or rebind outer aliases"
+    ((not (Scan.is_ir ctor_vs_module "Ll_test" "sig_shadow"))
     && (not (Scan.is_ir ctor_vs_module "Ll_test" "sig_alias_non_ir"))
-    && (not (Scan.is_ir ctor_vs_module "Ll_test" "sig_modsubst_non_ir"))
-    && Scan.is_ir ctor_vs_module "Ll_test" "sig_alias_harness"
-    && Scan.is_ir ctor_vs_module "Ll_test" "sig_modsubst_harness"
-    && not (Scan.is_ir ctor_vs_module "Ll_test" "mty_functor_shadow"));
+    && Scan.is_ir ctor_vs_module "Ll_test" "sig_alias_harness");
+  p "signature module substitutions shadow or rebind outer aliases"
+    ((not (Scan.is_ir ctor_vs_module "Ll_test" "sig_modsubst_non_ir"))
+    && Scan.is_ir ctor_vs_module "Ll_test" "sig_modsubst_harness");
+  p "signature recursive modules shadow outer aliases"
+    (not (Scan.is_ir ctor_vs_module "Ll_test" "sig_recmodule"));
+  p "module-type functor parameters shadow outer aliases"
+    (not (Scan.is_ir ctor_vs_module "Ll_test" "mty_functor_shadow"));
   let uses source = Scan.uses_surface ~surface source in
   p "a qualified builder call uses the IR surface" (uses "let _ = Ll_test.seq");
   p "linking for an operand helper alone uses nothing of the IR surface"

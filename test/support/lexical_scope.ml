@@ -321,23 +321,27 @@ class virtual ['v, 'm] scoped =
           e
       | _ -> super#expression env e
 
-    method! pattern env p =
-      match p.ppat_desc with
-      | Ppat_open (({ txt = path; _ } as lid), inner) ->
+    method! pattern_desc env desc =
+      match desc with
+      | Ppat_open (lid, inner) ->
           ignore (self#longident_loc env lid : longident_loc);
-          let inner_env = self#opened ~top:false ~include_:false env (self#module_path env path) in
+          let inner_env =
+            self#opened ~top:false ~include_:false env (self#module_path env lid.txt)
+          in
           ignore (self#pattern inner_env inner : pattern);
-          p
-      | _ -> super#pattern env p
+          desc
+      | _ -> super#pattern_desc env desc
 
-    method! core_type env ty =
-      match ty.ptyp_desc with
-      | Ptyp_open (({ txt = path; _ } as lid), inner) ->
+    method! core_type_desc env desc =
+      match desc with
+      | Ptyp_open (lid, inner) ->
           ignore (self#longident_loc env lid : longident_loc);
-          let inner_env = self#opened ~top:false ~include_:false env (self#module_path env path) in
+          let inner_env =
+            self#opened ~top:false ~include_:false env (self#module_path env lid.txt)
+          in
           ignore (self#core_type inner_env inner : core_type);
-          ty
-      | _ -> super#core_type env ty
+          desc
+      | _ -> super#core_type_desc env desc
 
     (* A functor's parameter shadows whatever its name denoted, in the functor's body. *)
     method! module_expr env me =
@@ -348,13 +352,13 @@ class virtual ['v, 'm] scoped =
           me
       | _ -> super#module_expr env me
 
-    method! module_type env mt =
-      match mt.pmty_desc with
+    method! module_type_desc env desc =
+      match desc with
       | Pmty_functor (Named ({ txt = Some name; _ }, parameter_type), body) ->
           ignore (self#module_type env parameter_type : module_type);
           ignore (self#module_type (self#forget env [ name ]) body : module_type);
-          mt
-      | _ -> super#module_type env mt
+          desc
+      | _ -> super#module_type_desc env desc
 
     (* Module-level bindings in a signature scope over subsequent items of that signature alone;
        [Psig_include] (which carries a module type, not a module path) and value declarations are
@@ -391,14 +395,16 @@ class virtual ['v, 'm] scoped =
           : ('v, 'm) env);
       items
 
-    method! class_type env cty =
-      match cty.pcty_desc with
-      | Pcty_open (({ popen_expr = { txt = path; _ }; _ } as od), body) ->
+    method! class_type_desc env desc =
+      match desc with
+      | Pcty_open (od, body) ->
           ignore (self#open_description env od : open_description);
-          let inner = self#opened ~top:false ~include_:false env (self#module_path env path) in
+          let inner =
+            self#opened ~top:false ~include_:false env (self#module_path env od.popen_expr.txt)
+          in
           ignore (self#class_type inner body : class_type);
-          cty
-      | _ -> super#class_type env cty
+          desc
+      | _ -> super#class_type_desc env desc
 
     method! class_expr env ce =
       match ce.pcl_desc with

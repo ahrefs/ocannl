@@ -907,6 +907,14 @@ class c = object
   method width = settings#width
 end|ocaml},
       0 );
+    ( "attribute payload on a type local open reading open Utils settings is refused",
+      {ocaml|open Utils
+type r = { flag : (Bool.(t) [@sexp_drop_if fun _ -> settings.large_models]) }|ocaml},
+      1 );
+    ( "attribute payload on a pattern local open reading open Utils settings is refused",
+      {ocaml|open Utils
+let f x = match x with (Option.(Some _) [@attr fun _ -> settings.large_models]) -> 1 | _ -> 0|ocaml},
+      1 );
   ]
 
 (* End-to-end diagnostic checks for B4: - test_config_consistency names the holding lazy binding

@@ -304,9 +304,10 @@ let o = object
 end|ocaml},
       "+through(Kit.has_barrier)" );
     ( "a pattern local open does not leak its helper into the match branch body",
-      {ocaml|let f x =
-  match x with
-  | Kit.(A) -> p "b" (has_barrier (Generated.read "r"))|ocaml},
+      {ocaml|let has_barrier s = String.length s > 0
+let f (m : Kit.markers) =
+  match m with
+  | Kit.({ load; _ }) -> ignore load; p "b" (has_barrier (Generated.read "r"))|ocaml},
       "" );
   ]
 
