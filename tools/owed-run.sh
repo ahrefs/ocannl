@@ -6,7 +6,9 @@
 #   tools/owed-run.sh record [RUN|last] [--print]  # publish a finished tools/test-run.sh run
 #   tools/owed-run.sh add LINE                     # publish a line `record --print` printed
 #   tools/owed-run.sh waive --head SHA --reason TEXT  # publish a waiver for exactly that head
-#   tools/owed-run.sh check HEAD NEED...           # the merge build's reader (NEED below)
+#   tools/owed-run.sh check HEAD NEED...           # the merge build's reader (NEED: runtest | train |
+#                                                  #   @test/training/train-NAME | linux:harnesses |
+#                                                  #   linux:member:<MEMBER> | linux:@<DIR>/runtest-<NAME>)
 #   tools/owed-run.sh prune [HEAD...]              # delete the records of merged heads
 #   tools/owed-run.sh url                          # the repository the records live in
 #
@@ -62,8 +64,10 @@
 #   LINUX  `linux-shell` record with `os=Linux`: `targets` entry `harnesses` covers
 #          `linux:harnesses` and every `linux:member:<MEMBER>`; `member:<MEMBER>` covers
 #          `linux:member:<MEMBER>`; `@<DIR>/runtest-<NAME>` covers `linux:@<DIR>/runtest-<NAME>`.
-#          A `run` record carries no OS attestation and never covers a `linux:*` NEED, and a
-#          `linux-shell` record never covers `runtest`, `train` or `@test/training/train-*`.
+#          A `run` record carries no OS field, so a `run` record from any OS (e.g. macOS or Linux)
+#          admits `runtest`, `train` and `@test/training/train-*` on a merge build running on any
+#          OS, and never covers a `linux:*` NEED; a `linux-shell` record requires `os=Linux` and
+#          never covers `runtest`, `train` or `@test/training/train-*`.
 # Refused (exit 1, saying why and naming OWED_RUN_URL): no ref (missing); a commit whose parent is
 # not HEAD, whose tree is another, or a ref pointing to a non-commit (foreign: a record of another
 # head, i.e. of an older push or another PR, is under that head's own name and is never read for
@@ -312,12 +316,13 @@ fetch_objects() {
 }
 
 # cmd_cover CMD: sets `cover` to what a run of dune argv CMD covers (`runtest`, `train`, aliases,
-# space-separated), or fails when CMD is not an allowlisted form.
+# space-separated), or fails when CMD is not an allowlisted form. Exposed as the `cmd-cover`
+# subcommand so `tools/test-run.sh` shares the single allowlist.
 cmd_cover() {
   local w full=0 train=0 names= sub= jwant=0
   cover=
-  # No token may carry a quote, an escape or an expansion: `cmd` is printf %q output, never eval'd.
-  case $1 in *[\'\"\\\$\`]*) return 1 ;; esac
+  # No token may carry a quote, an escape, an expansion or a newline: `cmd` is printf %q output, never eval'd.
+  case $1 in *[\'\"\\\$\`]* | *$'\n'*) return 1 ;; esac
   set -f
   # shellcheck disable=SC2086 # the argv, split on purpose
   set -- $1
@@ -690,6 +695,10 @@ case $verb in
   linux-shell-pointer)
     [ $# -le 1 ] || die "linux-shell-pointer: at most one WORKTREE"
     linux_shell_last_pointer "${1:-$root}" || die "linux-shell-pointer: cannot determine receipt pointer (set HOME or OCANNL_TOOL_TEST_RUNS)" ;;
+  cmd-cover)
+    [ $# = 1 ] || die "cmd-cover: expected one CMD"
+    cmd_cover "$1" || exit 1
+    printf '%s\n' "$cover" ;;
   qualifies-receipt)
     [ $# = 1 ] && [ -d "$1" ] || exit 1
     [ -f "$1/exit" ] && [ "$(cat "$1/exit" 2>/dev/null)" = 0 ] || exit 1
@@ -764,7 +773,7 @@ case $verb in
     who=${who%% <*} who=${who:-$(id -un)} who=${who// /_}
     publish "$h" "$(waiver_line "$h" waive "$who" "$why")" ;;
   check)
-    [ $# -ge 2 ] || die "check: HEAD and at least one NEED"
+    [ $# -ge 2 ] || die "usage: tools/owed-run.sh check HEAD NEED... (NEED: runtest | train | @test/training/train-NAME | linux:harnesses | linux:member:<MEMBER> | linux:@<DIR>/runtest-<NAME>)"
     h=$1
     shift
     is_sha "$h" || die "check: HEAD must be a full 40-hex commit"

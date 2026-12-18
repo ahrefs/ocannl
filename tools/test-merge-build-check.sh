@@ -4391,4 +4391,84 @@ if harness_leg '--compile-only models #2170 x #2173 through real Dune #compile-o
   fi
 fi
 
+# Dedicated block for gh-ocannl-2775: owed-run.sh check usage and cmd-cover subcommand.
+if harness_leg 'owed-run.sh check prints NEED vocabulary on missing args and cmd-cover exposes the command allowlist #owed'; then
+  R=$APART
+  need_usage_ok() {
+    local desc=$1 rc_got=$2 out=$3 miss= tok
+    if [ "$rc_got" != 2 ]; then
+      report 1 "$desc" "exit $rc_got (want 2): $out"
+      return
+    fi
+    for tok in \
+      'usage: tools/owed-run.sh check HEAD NEED...' \
+      'runtest' 'train' '@test/training/train-NAME' \
+      'linux:harnesses' 'linux:member:<MEMBER>' 'linux:@<DIR>/runtest-<NAME>'; do
+      case $out in
+        *"$tok"*) ;;
+        *) miss="$miss $tok" ;;
+      esac
+    done
+    if [ -z "$miss" ]; then report 0 "$desc"
+    else report 1 "$desc" "missing:$miss; output: $out"; fi
+  }
+  owed "$OWED_EMPTY" check
+  need_usage_ok 'bare owed-run.sh check exits 2 with check HEAD NEED... usage and NEED vocabulary' \
+    "$orc" "$(cat "$TMP/owed-out")"
+  owed "$OWED_EMPTY" check "$APART_HEAD"
+  need_usage_ok 'owed-run.sh check HEAD with no NEED exits 2 with check HEAD NEED... usage and NEED vocabulary' \
+    "$orc" "$(cat "$TMP/owed-out")"
+
+  cc_bad=
+  for case_spec in \
+    'runtest|runtest' \
+    'runtest -j 4|runtest' \
+    'build @runtest -j 4|runtest' \
+    'build @runtest @train -j 4|runtest train' \
+    'build @train -j 1|train' \
+    'build --no-buffer @test/training/train-bigram -j 1|@test/training/train-bigram'; do
+    cc_in=${case_spec%%|*}
+    cc_want=${case_spec#*|}
+    owed "$OWED_EMPTY" cmd-cover "$cc_in"
+    cc_got=$(cat "$TMP/owed-out")
+    if [ "$orc" != 0 ] || [ "$cc_got" != "$cc_want" ]; then
+      cc_bad="$cc_bad [$cc_in -> rc=$orc out='$cc_got' want='$cc_want']"
+    fi
+  done
+  if [ -z "$cc_bad" ]; then
+    report 0 'owed-run.sh cmd-cover accepts FULL and TRAIN commands and prints their coverage'
+  else
+    report 1 'owed-run.sh cmd-cover accepts FULL and TRAIN commands and prints their coverage' "$cc_bad"
+  fi
+
+  cc_neg_bad=
+  for cc_in in \
+    'build @test/operations/runtest-focused' \
+    'build @check' \
+    'build --build-dir=_b @runtest' \
+    '' \
+    $'runtest\nbuild @train'; do
+    owed "$OWED_EMPTY" cmd-cover "$cc_in"
+    cc_got=$(cat "$TMP/owed-out")
+    if [ "$orc" != 1 ] || [ -n "$cc_got" ]; then
+      cc_neg_bad="$cc_neg_bad [$cc_in -> rc=$orc out='$cc_got']"
+    fi
+  done
+  if [ -z "$cc_neg_bad" ]; then
+    report 0 'owed-run.sh cmd-cover rejects filtered, fresh, empty, and multiline commands with exit 1'
+  else
+    report 1 'owed-run.sh cmd-cover rejects filtered, fresh, empty, and multiline commands with exit 1' "$cc_neg_bad"
+  fi
+
+  owed "$OWED_EMPTY" cmd-cover
+  cc_rc0=$orc
+  owed "$OWED_EMPTY" cmd-cover runtest extra
+  cc_rc2=$orc
+  if [ "$cc_rc0" = 2 ] && [ "$cc_rc2" = 2 ]; then
+    report 0 'owed-run.sh cmd-cover exits 2 on wrong argument counts'
+  else
+    report 1 'owed-run.sh cmd-cover exits 2 on wrong argument counts' "0-arg=$cc_rc0 2-arg=$cc_rc2"
+  fi
+fi
+
 finish
