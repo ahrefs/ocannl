@@ -1361,6 +1361,9 @@ let ref_dim_constraint ~origin var (delayed_ref : delayed_var_ref) size =
   | Some basis -> Row.Dim_eq { d1 = Row.Var var; d2 = Row.get_dim ~d:size ~basis (); origin }
   | None -> Row.Dim_size { dim = Row.Var var; size; fallback = Fallback_default; origin }
 
+let capture_origin ~lhs_name ~rhs_name operation =
+  [ { Row.lhs_name; lhs_kind = `Output; rhs_name; rhs_kind = `Output; operation = Some operation } ]
+
 (* The constraints binding [delayed_ref] to [binding] implies, given [previous_binding] and the
    reference's solution: equality with a value already solved for the reference, and a tie to the
    variable another operation bound the reference to (gh-ocannl-1545). [carried_row]: the row the
@@ -1374,17 +1377,7 @@ let binding_constraints ~for_projections ~as_input ~error_shapes ~previous_bindi
     if as_input then (None, None, None)
     else (delayed_ref.var_ref.solved_dim, delayed_ref.var_ref.solved_sym, carried_row)
   in
-  let origin operation =
-    [
-      {
-        Row.lhs_name = label;
-        lhs_kind = `Output;
-        rhs_name = delayed_ref.var_ref.ref_label;
-        rhs_kind = `Output;
-        operation = Some operation;
-      };
-    ]
-  in
+  let origin operation = capture_origin ~lhs_name:label ~rhs_name:label operation in
   let shared_origin = origin "shared capture reference" in
   let row_of var = Row.get_row_for_var Row.empty_provenance var in
   let product_is row_var dim_var = product_tie ~origin:shared_origin row_var dim_var in
@@ -1755,6 +1748,21 @@ let emptiable_and_required_of_bios ~bio_lhs:((b_lhs, i_lhs, o_lhs) as bio_lhs) ~
        while concat-bearing specs protect required components across shared captures. *)
     (Set.diff (Set.union from_rhs from_lhs) non_concat_vars, Set.inter non_concat_vars concat_vars)
 
+let spec_row_eq ~spec ~spec_side ~operation (sh : t) kind spec_row =
+  let sh_row = row_of_kind kind sh in
+  let r1, r2, lhs_name, rhs_name =
+    match spec_side with
+    | `Lhs -> (spec_row, sh_row, spec, sh.debug_name)
+    | `Rhs -> (sh_row, spec_row, sh.debug_name, spec)
+  in
+  Row.Row_eq
+    {
+      r1;
+      r2;
+      origin =
+        [ { Row.lhs_name; lhs_kind = kind; rhs_name; rhs_kind = kind; operation = Some operation } ];
+    }
+
 (** Shared n-ary einsum constraint builder used by [Broadcast (Einsum ...)],
     [Broadcast_tern (Einsum_tern ...)], and [Block]. Handles per-shape
     [einsum_slot_spec_to_dims_bio] calls, name-clash check, delayed-var binding, proj-env merge,
@@ -1797,104 +1805,13 @@ let einsum_n_constraints ?projection_sizing ~(spec : einsum_spec)
   in
   let rhs_constraints =
     List.concat_map rhs_results ~f:(fun (idx, sh, extras, _, (b_rhs, i_rhs, o_rhs)) ->
-        let arg_label = Printf.sprintf "%s %d" arg_label_prefix (idx + 1) in
-        extras
-        @ [
-            Row.Row_eq
-              {
-                r1 = b_rhs;
-                r2 = sh.batch;
-                origin =
-                  [
-                    {
-                      Row.lhs_name = spec;
-                      lhs_kind = `Batch;
-                      rhs_name = sh.debug_name;
-                      rhs_kind = `Batch;
-                      operation = Some arg_label;
-                    };
-                  ];
-              };
-            Row.Row_eq
-              {
-                r1 = i_rhs;
-                r2 = sh.input;
-                origin =
-                  [
-                    {
-                      Row.lhs_name = spec;
-                      lhs_kind = `Input;
-                      rhs_name = sh.debug_name;
-                      rhs_kind = `Input;
-                      operation = Some arg_label;
-                    };
-                  ];
-              };
-            Row.Row_eq
-              {
-                r1 = o_rhs;
-                r2 = sh.output;
-                origin =
-                  [
-                    {
-                      Row.lhs_name = spec;
-                      lhs_kind = `Output;
-                      rhs_name = sh.debug_name;
-                      rhs_kind = `Output;
-                      operation = Some arg_label;
-                    };
-                  ];
-              };
-          ])
+        let operation = Printf.sprintf "%s %d" arg_label_prefix (idx + 1) in
+        let eq = spec_row_eq ~spec ~spec_side:`Lhs ~operation sh in
+        extras @ [ eq `Batch b_rhs; eq `Input i_rhs; eq `Output o_rhs ])
   in
   let lhs_constraints =
-    [
-      Row.Row_eq
-        {
-          r1 = cur_sh.batch;
-          r2 = b_lhs;
-          origin =
-            [
-              {
-                Row.lhs_name = cur_sh.debug_name;
-                lhs_kind = `Batch;
-                rhs_name = spec;
-                rhs_kind = `Batch;
-                operation = Some result_label;
-              };
-            ];
-        };
-      Row.Row_eq
-        {
-          r1 = cur_sh.input;
-          r2 = i_lhs;
-          origin =
-            [
-              {
-                Row.lhs_name = cur_sh.debug_name;
-                lhs_kind = `Input;
-                rhs_name = spec;
-                rhs_kind = `Input;
-                operation = Some result_label;
-              };
-            ];
-        };
-      Row.Row_eq
-        {
-          r1 = cur_sh.output;
-          r2 = o_lhs;
-          origin =
-            [
-              {
-                Row.lhs_name = cur_sh.debug_name;
-                lhs_kind = `Output;
-                rhs_name = spec;
-                rhs_kind = `Output;
-                operation = Some result_label;
-              };
-            ];
-        };
-    ]
+    let eq = spec_row_eq ~spec ~spec_side:`Rhs ~operation:result_label cur_sh in
+    [ eq `Batch b_lhs; eq `Input i_lhs; eq `Output o_lhs ]
   in
   let bio_rhs_list = List.map rhs_results ~f:(fun (_, _, _, _, bio) -> bio) in
   let emptiable_vars, non_zero_vars = emptiable_and_required_of_bios ~bio_lhs ~bio_rhs_list in
@@ -1944,14 +1861,21 @@ let%debug4_sexp get_inequalities ?projection_sizing
   let _debug_logic : logic = logic in
   let open Row in
   let defaults ineqs = (dim_map_empty, no_empties, ineqs) in
-  let get_origin lhs_kind sh rhs_kind operation =
-    Row.
+  let ineq ?(res_sh = cur_sh) lhs_kind opnd_sh rhs_kind operation =
+    Row_ineq
       {
-        lhs_name = cur_sh.debug_name;
-        lhs_kind;
-        rhs_name = sh.debug_name;
-        rhs_kind;
-        operation = Some operation;
+        res = row_of_kind lhs_kind res_sh;
+        opnd = row_of_kind rhs_kind opnd_sh;
+        origin =
+          [
+            {
+              lhs_name = res_sh.debug_name;
+              lhs_kind;
+              rhs_name = opnd_sh.debug_name;
+              rhs_kind;
+              operation = Some operation;
+            };
+          ];
       }
   in
   let mark_terminal ~is_param =
@@ -1972,124 +1896,82 @@ let%debug4_sexp get_inequalities ?projection_sizing
     ]
   in
   let rows_of_shape sh = Row.Three_rows (sh.batch, sh.output, sh.input) in
+  let whole_shape_constr ~rhs_name ~operation constr =
+    Rows_constr
+      {
+        r = rows_of_shape cur_sh;
+        constr;
+        origin =
+          [
+            {
+              lhs_name = cur_sh.debug_name;
+              lhs_kind = `Batch;
+              rhs_name;
+              rhs_kind = `Output;
+              operation = Some operation;
+            };
+          ];
+      }
+  in
   match logic with
   | Terminal { is_param; logic = Fetch Range_over_offsets } -> defaults @@ mark_terminal ~is_param
   | Terminal { is_param; logic = Fetch (Constant _) | Data (Broadcast _) } ->
       defaults @@ mark_terminal ~is_param
   | Terminal { is_param; logic = Fetch (Constant_bits _) } -> defaults @@ mark_terminal ~is_param
   | Terminal { is_param; logic = Data (Reshape nd) } ->
-      ( dim_map_empty,
-        no_empties,
-        Rows_constr
-          {
-            r = rows_of_shape cur_sh;
-            constr =
-              (* [keep_axis]: a 1-element reshape prefers keeping a single dim-1 axis over
-                 collapsing to a scalar when nothing else constrains the rows (gh-460). *)
-              Total_elems
-                {
-                  numerator = Num_elems (Array.fold (Ir.Ndarray.dims nd) ~init:1 ~f:( * ));
-                  divided_by = [];
-                  keep_axis = true;
-                };
-            origin =
-              [
-                {
-                  lhs_name = cur_sh.debug_name;
-                  lhs_kind = `Batch;
-                  rhs_name = "Reshape";
-                  rhs_kind = `Output;
-                  operation = Some "Total_elems";
-                };
-              ];
-          }
-        :: mark_terminal ~is_param )
+      defaults
+      @@ whole_shape_constr ~rhs_name:"Reshape" ~operation:"Total_elems"
+           (* [keep_axis]: a 1-element reshape prefers keeping a single dim-1 axis over collapsing
+              to a scalar when nothing else constrains the rows (gh-460). *)
+           (Total_elems
+              {
+                numerator = Num_elems (Array.fold (Ir.Ndarray.dims nd) ~init:1 ~f:( * ));
+                divided_by = [];
+                keep_axis = true;
+              })
+         :: mark_terminal ~is_param
   | Terminal { is_param; logic = Data (Keep_shape_no_padding nd) } ->
       (* FIXME: constrain padding to "not padded". *)
-      ( dim_map_empty,
-        no_empties,
-        (if for_projections then []
-         else
-           [
-             Rows_constr
-               {
-                 r = rows_of_shape cur_sh;
-                 constr =
-                   Exact
-                     (Ir.Ndarray.dims nd
-                     |> Array.map ~f:(fun d -> get_default_dim ~d ())
-                     |> Array.to_list);
-                 origin =
-                   [
-                     {
-                       lhs_name = cur_sh.debug_name;
-                       lhs_kind = `Batch;
-                       rhs_name = "Keep_shape_no_padding";
-                       rhs_kind = `Output;
-                       operation = Some "Exact";
-                     };
-                   ];
-               };
-           ])
-        @ mark_terminal ~is_param )
+      defaults
+      @@ (if for_projections then []
+          else
+            [
+              whole_shape_constr ~rhs_name:"Keep_shape_no_padding" ~operation:"Exact"
+                (Exact
+                   (Ir.Ndarray.dims nd
+                   |> Array.map ~f:(fun d -> get_default_dim ~d ())
+                   |> Array.to_list));
+            ])
+      @ mark_terminal ~is_param
   | Terminal { is_param; logic = Data (Padded { data; padding; padded_value }) } ->
       ignore padded_value;
-      ( dim_map_empty,
-        no_empties,
-        (if for_projections then []
-         else
-           [
-             Rows_constr
-               {
-                 r = rows_of_shape cur_sh;
-                 constr =
-                   Exact
-                     (* The ndarray is padded as given: the shape's (logical) dims exclude the
-                        margins. The committed widths and neutral element themselves are enforced
-                        against later demands via the tnode's forced padding lazy (see
-                        [fresh_proj_ids]). *)
-                     (Ir.Ndarray.dims data
-                     |> Array.mapi ~f:(fun i d ->
-                         let d =
-                           if i < Array.length padding then
-                             d - padding.(i).Ir.Ops.left - padding.(i).Ir.Ops.right
-                           else d
-                         in
-                         get_default_dim ~d ())
-                     |> Array.to_list);
-                 origin =
-                   [
-                     {
-                       lhs_name = cur_sh.debug_name;
-                       lhs_kind = `Batch;
-                       rhs_name = "Padded";
-                       rhs_kind = `Output;
-                       operation = Some "Exact";
-                     };
-                   ];
-               };
-           ])
-        @ mark_terminal ~is_param )
+      defaults
+      @@ (if for_projections then []
+          else
+            [
+              whole_shape_constr ~rhs_name:"Padded" ~operation:"Exact"
+                (Exact
+                   (* The ndarray is padded as given: the shape's (logical) dims exclude the
+                      margins. The committed widths and neutral element themselves are enforced
+                      against later demands via the tnode's forced padding lazy (see
+                      [fresh_proj_ids]). *)
+                   (Ir.Ndarray.dims data
+                   |> Array.mapi ~f:(fun i d ->
+                       let d =
+                         if i < Array.length padding then
+                           d - padding.(i).Ir.Ops.left - padding.(i).Ir.Ops.right
+                         else d
+                       in
+                       get_default_dim ~d ())
+                   |> Array.to_list));
+            ])
+      @ mark_terminal ~is_param
   | Terminal { is_param; logic = Fetch (Constant_fill values) } ->
       let len = Array.length values in
-      ( dim_map_empty,
-        no_empties,
-        Rows_constr
-          {
-            r = rows_of_shape cur_sh;
-            constr = Total_elems { numerator = Num_elems len; divided_by = []; keep_axis = false };
-            origin =
-              [
-                {
-                  lhs_name = cur_sh.debug_name;
-                  lhs_kind = `Batch;
-                  rhs_name = "Constant_fill";
-                  rhs_kind = `Output;
-                  operation = Some "Total_elems";
-                };
-              ];
-          }
-        :: mark_terminal ~is_param )
+      defaults
+      @@ whole_shape_constr ~rhs_name:"Constant_fill" ~operation:"Total_elems"
+           (Total_elems { numerator = Num_elems len; divided_by = []; keep_axis = false })
+         :: mark_terminal ~is_param
   | Terminal { is_param; logic = Fetch (Embed_symbol _) } -> defaults @@ mark_terminal ~is_param
   | Terminal { is_param; logic = Fetch (Embed_dim _) } -> defaults @@ mark_terminal ~is_param
   | Terminal { is_param; logic = Fetch Embed_self_id } -> defaults @@ mark_terminal ~is_param
@@ -2097,24 +1979,9 @@ let%debug4_sexp get_inequalities ?projection_sizing
       unmark_unused sh.id;
       defaults
       @@ [
-           Row_ineq
-             {
-               res = cur_sh.batch;
-               opnd = sh.batch;
-               origin = [ get_origin `Batch sh `Batch "transpose" ];
-             };
-           Row_ineq
-             {
-               res = cur_sh.input;
-               opnd = sh.output;
-               origin = [ get_origin `Input sh `Output "transpose" ];
-             };
-           Row_ineq
-             {
-               res = cur_sh.output;
-               opnd = sh.input;
-               origin = [ get_origin `Output sh `Input "transpose" ];
-             };
+           ineq `Batch sh `Batch "transpose";
+           ineq `Input sh `Output "transpose";
+           ineq `Output sh `Input "transpose";
          ]
   | Transpose (Pointwise_un, sh) ->
       unmark_unused sh.id;
@@ -2122,24 +1989,9 @@ let%debug4_sexp get_inequalities ?projection_sizing
       add_var_used_in_pointwise sh.input.bcast;
       defaults
       @@ [
-           Row_ineq
-             {
-               res = cur_sh.batch;
-               opnd = sh.batch;
-               origin = [ get_origin `Batch sh `Batch "pointwise_unary" ];
-             };
-           Row_ineq
-             {
-               res = cur_sh.input;
-               opnd = sh.input;
-               origin = [ get_origin `Input sh `Input "pointwise_unary" ];
-             };
-           Row_ineq
-             {
-               res = cur_sh.output;
-               opnd = sh.output;
-               origin = [ get_origin `Output sh `Output "pointwise_unary" ];
-             };
+           ineq `Batch sh `Batch "pointwise_unary";
+           ineq `Input sh `Input "pointwise_unary";
+           ineq `Output sh `Output "pointwise_unary";
          ]
   | Broadcast (Compose, sh1, sh2) ->
       unmark_unused sh1.id;
@@ -2147,45 +1999,11 @@ let%debug4_sexp get_inequalities ?projection_sizing
       add_var_used_in_spec_or_compose sh1.input.bcast;
       defaults
       @@ [
-           Row_ineq
-             {
-               origin =
-                 [
-                   {
-                     lhs_name = sh1.debug_name;
-                     lhs_kind = `Input;
-                     rhs_name = sh2.debug_name;
-                     rhs_kind = `Output;
-                     operation = Some "compose";
-                   };
-                 ];
-               res = sh1.input;
-               opnd = sh2.output;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Batch sh1 `Batch "compose" ];
-               res = cur_sh.batch;
-               opnd = sh1.batch;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Batch sh2 `Batch "compose" ];
-               res = cur_sh.batch;
-               opnd = sh2.batch;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Input sh2 `Input "compose" ];
-               res = cur_sh.input;
-               opnd = sh2.input;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Output sh1 `Output "compose" ];
-               res = cur_sh.output;
-               opnd = sh1.output;
-             };
+           ineq ~res_sh:sh1 `Input sh2 `Output "compose";
+           ineq `Batch sh1 `Batch "compose";
+           ineq `Batch sh2 `Batch "compose";
+           ineq `Input sh2 `Input "compose";
+           ineq `Output sh1 `Output "compose";
          ]
   | Broadcast (Pointwise_bin, sh1, sh2) ->
       unmark_unused sh1.id;
@@ -2195,42 +2013,12 @@ let%debug4_sexp get_inequalities ?projection_sizing
       add_var_used_in_pointwise sh2.input.bcast;
       defaults
       @@ [
-           Row_ineq
-             {
-               origin = [ get_origin `Batch sh1 `Batch "pointwise_binary" ];
-               res = cur_sh.batch;
-               opnd = sh1.batch;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Batch sh2 `Batch "pointwise_binary" ];
-               res = cur_sh.batch;
-               opnd = sh2.batch;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Input sh1 `Input "pointwise_binary" ];
-               res = cur_sh.input;
-               opnd = sh1.input;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Input sh2 `Input "pointwise_binary" ];
-               res = cur_sh.input;
-               opnd = sh2.input;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Output sh1 `Output "pointwise_binary" ];
-               res = cur_sh.output;
-               opnd = sh1.output;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Output sh2 `Output "pointwise_binary" ];
-               res = cur_sh.output;
-               opnd = sh2.output;
-             };
+           ineq `Batch sh1 `Batch "pointwise_binary";
+           ineq `Batch sh2 `Batch "pointwise_binary";
+           ineq `Input sh1 `Input "pointwise_binary";
+           ineq `Input sh2 `Input "pointwise_binary";
+           ineq `Output sh1 `Output "pointwise_binary";
+           ineq `Output sh2 `Output "pointwise_binary";
          ]
   | Broadcast_tern (Compose_accumulate, sh1, sh2, sh3) ->
       unmark_unused sh1.id;
@@ -2239,63 +2027,14 @@ let%debug4_sexp get_inequalities ?projection_sizing
       add_var_used_in_spec_or_compose sh1.input.bcast;
       defaults
       @@ [
-           Row_ineq
-             {
-               origin =
-                 [
-                   {
-                     lhs_name = sh1.debug_name;
-                     lhs_kind = `Input;
-                     rhs_name = sh2.debug_name;
-                     rhs_kind = `Output;
-                     operation = Some "compose_accumulate";
-                   };
-                 ];
-               res = sh1.input;
-               opnd = sh2.output;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Batch sh1 `Batch "compose_accumulate" ];
-               res = cur_sh.batch;
-               opnd = sh1.batch;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Batch sh2 `Batch "compose_accumulate" ];
-               res = cur_sh.batch;
-               opnd = sh2.batch;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Input sh2 `Input "compose_accumulate" ];
-               res = cur_sh.input;
-               opnd = sh2.input;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Output sh1 `Output "compose_accumulate" ];
-               res = cur_sh.output;
-               opnd = sh1.output;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Batch sh3 `Batch "compose_accumulate" ];
-               res = cur_sh.batch;
-               opnd = sh3.batch;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Input sh3 `Input "compose_accumulate" ];
-               res = cur_sh.input;
-               opnd = sh3.input;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Output sh3 `Output "compose_accumulate" ];
-               res = cur_sh.output;
-               opnd = sh3.output;
-             };
+           ineq ~res_sh:sh1 `Input sh2 `Output "compose_accumulate";
+           ineq `Batch sh1 `Batch "compose_accumulate";
+           ineq `Batch sh2 `Batch "compose_accumulate";
+           ineq `Input sh2 `Input "compose_accumulate";
+           ineq `Output sh1 `Output "compose_accumulate";
+           ineq `Batch sh3 `Batch "compose_accumulate";
+           ineq `Input sh3 `Input "compose_accumulate";
+           ineq `Output sh3 `Output "compose_accumulate";
          ]
   | Broadcast_tern (Pointwise_tern, sh1, sh2, sh3) ->
       unmark_unused sh1.id;
@@ -2307,60 +2046,15 @@ let%debug4_sexp get_inequalities ?projection_sizing
       add_var_used_in_pointwise sh3.input.bcast;
       defaults
       @@ [
-           Row_ineq
-             {
-               origin = [ get_origin `Batch sh1 `Batch "pointwise_ternary" ];
-               res = cur_sh.batch;
-               opnd = sh1.batch;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Batch sh2 `Batch "pointwise_ternary" ];
-               res = cur_sh.batch;
-               opnd = sh2.batch;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Batch sh3 `Batch "pointwise_ternary" ];
-               res = cur_sh.batch;
-               opnd = sh3.batch;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Input sh1 `Input "pointwise_ternary" ];
-               res = cur_sh.input;
-               opnd = sh1.input;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Input sh2 `Input "pointwise_ternary" ];
-               res = cur_sh.input;
-               opnd = sh2.input;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Input sh3 `Input "pointwise_ternary" ];
-               res = cur_sh.input;
-               opnd = sh3.input;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Output sh1 `Output "pointwise_ternary" ];
-               res = cur_sh.output;
-               opnd = sh1.output;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Output sh2 `Output "pointwise_ternary" ];
-               res = cur_sh.output;
-               opnd = sh2.output;
-             };
-           Row_ineq
-             {
-               origin = [ get_origin `Output sh3 `Output "pointwise_ternary" ];
-               res = cur_sh.output;
-               opnd = sh3.output;
-             };
+           ineq `Batch sh1 `Batch "pointwise_ternary";
+           ineq `Batch sh2 `Batch "pointwise_ternary";
+           ineq `Batch sh3 `Batch "pointwise_ternary";
+           ineq `Input sh1 `Input "pointwise_ternary";
+           ineq `Input sh2 `Input "pointwise_ternary";
+           ineq `Input sh3 `Input "pointwise_ternary";
+           ineq `Output sh1 `Output "pointwise_ternary";
+           ineq `Output sh2 `Output "pointwise_ternary";
+           ineq `Output sh3 `Output "pointwise_ternary";
          ]
   | Broadcast (Defined_by_cd_logic, _, _)
   | Transpose (Defined_by_cd_logic, _)
@@ -2467,100 +2161,18 @@ let%debug4_sexp get_inequalities ?projection_sizing
         emptiable_and_required_of_bios ~bio_lhs:(b_lhs, i_lhs, o_lhs)
           ~bio_rhs_list:[ (b_rhs, i_rhs, o_rhs) ]
       in
+      let eq_res = spec_row_eq ~spec ~spec_side:`Rhs ~operation:"Permute RESULT" cur_sh in
+      let eq_arg = spec_row_eq ~spec ~spec_side:`Lhs ~operation:"Permute ARGUMENT" sh in
       ( proj_env,
         { discardable_vars = dim_var_set_empty; emptiable_vars; non_zero_vars },
         extras_dim_refs @ extras_rhs @ extras_lhs
         @ [
-            Row_eq
-              {
-                r1 = cur_sh.batch;
-                r2 = b_lhs;
-                origin =
-                  [
-                    {
-                      lhs_name = cur_sh.debug_name;
-                      lhs_kind = `Batch;
-                      rhs_name = spec;
-                      rhs_kind = `Batch;
-                      operation = Some "Permute RESULT";
-                    };
-                  ];
-              };
-            Row_eq
-              {
-                r1 = b_rhs;
-                r2 = sh.batch;
-                origin =
-                  [
-                    {
-                      lhs_name = spec;
-                      lhs_kind = `Batch;
-                      rhs_name = sh.debug_name;
-                      rhs_kind = `Batch;
-                      operation = Some "Permute ARGUMENT";
-                    };
-                  ];
-              };
-            Row_eq
-              {
-                r1 = cur_sh.input;
-                r2 = i_lhs;
-                origin =
-                  [
-                    {
-                      lhs_name = cur_sh.debug_name;
-                      lhs_kind = `Input;
-                      rhs_name = spec;
-                      rhs_kind = `Input;
-                      operation = Some "Permute RESULT";
-                    };
-                  ];
-              };
-            Row_eq
-              {
-                r1 = i_rhs;
-                r2 = sh.input;
-                origin =
-                  [
-                    {
-                      lhs_name = spec;
-                      lhs_kind = `Input;
-                      rhs_name = sh.debug_name;
-                      rhs_kind = `Input;
-                      operation = Some "Permute ARGUMENT";
-                    };
-                  ];
-              };
-            Row_eq
-              {
-                r1 = cur_sh.output;
-                r2 = o_lhs;
-                origin =
-                  [
-                    {
-                      lhs_name = cur_sh.debug_name;
-                      lhs_kind = `Output;
-                      rhs_name = spec;
-                      rhs_kind = `Output;
-                      operation = Some "Permute RESULT";
-                    };
-                  ];
-              };
-            Row_eq
-              {
-                r1 = o_rhs;
-                r2 = sh.output;
-                origin =
-                  [
-                    {
-                      lhs_name = spec;
-                      lhs_kind = `Output;
-                      rhs_name = sh.debug_name;
-                      rhs_kind = `Output;
-                      operation = Some "Permute ARGUMENT";
-                    };
-                  ];
-              };
+            eq_res `Batch b_lhs;
+            eq_arg `Batch b_rhs;
+            eq_res `Input i_lhs;
+            eq_arg `Input i_rhs;
+            eq_res `Output o_lhs;
+            eq_arg `Output o_rhs;
           ] )
   | Transpose (Uint4x32_to_prec, sh) ->
       let target_prec =
@@ -3185,17 +2797,7 @@ let capture_ties_for_proxy ~spec ~dim_var_env ~row_var_env (dim_refs : delayed_v
     Row.constraint_ list =
   List.concat_map dim_refs ~f:(fun delayed_ref ->
       let label = delayed_ref.var_ref.ref_label in
-      let origin =
-        [
-          {
-            Row.lhs_name = label;
-            lhs_kind = `Output;
-            rhs_name = spec;
-            rhs_kind = `Output;
-            operation = Some "product-space capture tie";
-          };
-        ]
-      in
+      let origin = capture_origin ~lhs_name:label ~rhs_name:spec "product-space capture tie" in
       let binding = if bound_before_closure delayed_ref then `Not_set_yet else delayed_ref.var in
       let row_of var = Row.get_row_for_var Row.empty_provenance var in
       match (Hashtbl.find dim_var_env label, Hashtbl.find row_var_env label) with
@@ -3275,27 +2877,8 @@ let product_space_shape ~(shape : t) ~(logic : logic) : t =
     let extras, _proj_env, ((b, i, o) as bio) =
       einsum_slot_spec_to_dims_bio ~spec_text:spec ~sh_id:sh.id ~row_var_env ~dim_var_env ls
     in
-    let row_eq kind r1 r2 =
-      Row.Row_eq
-        {
-          r1;
-          r2;
-          origin =
-            [
-              {
-                Row.lhs_name = spec;
-                lhs_kind = kind;
-                rhs_name = sh.debug_name;
-                rhs_kind = kind;
-                operation = Some label;
-              };
-            ];
-        }
-    in
-    constraints :=
-      extras
-      @ [ row_eq `Batch b sh.batch; row_eq `Input i sh.input; row_eq `Output o sh.output ]
-      @ !constraints;
+    let eq = spec_row_eq ~spec ~spec_side:`Lhs ~operation:label sh in
+    constraints := extras @ [ eq `Batch b; eq `Input i; eq `Output o ] @ !constraints;
     bio
   in
   let bio_rhs_list =
@@ -3496,15 +3079,8 @@ let%track7_sexp set_ref_dim ?basis (delayed_var_ref : delayed_var_ref) (dim : in
       Session.set active_constraints
       @@ ref_dim_constraint dim_var delayed_var_ref dim
            ~origin:
-             [
-               {
-                 lhs_name = delayed_var_ref.var_ref.ref_label;
-                 lhs_kind = `Output;
-                 rhs_name = Int.to_string dim;
-                 rhs_kind = `Output;
-                 operation = Some "Shape.set_dim Dim";
-               };
-             ]
+             (capture_origin ~lhs_name:delayed_var_ref.var_ref.ref_label
+                ~rhs_name:(Int.to_string dim) "Shape.set_dim Dim")
          :: Session.get active_constraints
   | { var_ref = { solved_sym = None; _ }; var = `Row row_var; _ } ->
       Delayed_ref.set_solved_dim ?basis delayed_var_ref dim;
@@ -3516,15 +3092,8 @@ let%track7_sexp set_ref_dim ?basis (delayed_var_ref : delayed_var_ref) (dim : in
              r = One_row (Row.get_row_for_var Row.empty_provenance row_var);
              constr = Total_elems { numerator = Num_elems dim; divided_by = []; keep_axis = false };
              origin =
-               [
-                 {
-                   lhs_name = delayed_var_ref.var_ref.ref_label;
-                   lhs_kind = `Output;
-                   rhs_name = Int.to_string dim;
-                   rhs_kind = `Output;
-                   operation = Some "Shape.set_dim Row";
-                 };
-               ];
+               capture_origin ~lhs_name:delayed_var_ref.var_ref.ref_label
+                 ~rhs_name:(Int.to_string dim) "Shape.set_dim Row";
            }
          :: Session.get active_constraints
 
@@ -3541,15 +3110,9 @@ let%track7_sexp set_sym_dim (delayed_var_ref : delayed_var_ref) (sym : Ir.Indexi
   (* Eagerly validate the declared range (raises [Utils.User_error] if absent or non-positive). *)
   let sym_dim = Row.get_sym_dim sym in
   let origin =
-    [
-      {
-        Row.lhs_name = delayed_var_ref.var_ref.ref_label;
-        lhs_kind = `Output;
-        rhs_name = Ir.Indexing.symbol_ident sym.Ir.Indexing.static_symbol;
-        rhs_kind = `Output;
-        operation = Some "Shape.set_sym_dim";
-      };
-    ]
+    capture_origin ~lhs_name:delayed_var_ref.var_ref.ref_label
+      ~rhs_name:(Ir.Indexing.symbol_ident sym.Ir.Indexing.static_symbol)
+      "Shape.set_sym_dim"
   in
   match delayed_var_ref with
   | { var_ref = { solved_sym = Some sym2; _ }; _ } when Ir.Indexing.equal_static_symbol sym2 sym ->
@@ -3650,16 +3213,7 @@ let set_equal delayed_ref1 delayed_ref2 =
         {
           r1;
           r2;
-          origin =
-            [
-              {
-                lhs_name = label1;
-                lhs_kind = `Output;
-                rhs_name = label2;
-                rhs_kind = `Output;
-                operation = Some "Shape.set_equal Row-Row";
-              };
-            ];
+          origin = capture_origin ~lhs_name:label1 ~rhs_name:label2 "Shape.set_equal Row-Row";
         }
     in
     (if bound_before_closure delayed_ref1 && bound_before_closure delayed_ref2 then
@@ -3687,15 +3241,8 @@ let set_equal delayed_ref1 delayed_ref2 =
                d1 = Row.Var dim_var1;
                d2 = Row.Var dim_var2;
                origin =
-                 [
-                   {
-                     lhs_name = delayed_ref1.var_ref.ref_label;
-                     lhs_kind = `Output;
-                     rhs_name = delayed_ref2.var_ref.ref_label;
-                     rhs_kind = `Output;
-                     operation = Some "Shape.set_equal Dim-Dim";
-                   };
-                 ];
+                 capture_origin ~lhs_name:delayed_ref1.var_ref.ref_label
+                   ~rhs_name:delayed_ref2.var_ref.ref_label "Shape.set_equal Dim-Dim";
              }
            :: Session.get active_constraints
     | _ -> ()
@@ -3761,15 +3308,8 @@ let set_equal delayed_ref1 delayed_ref2 =
       Session.set active_constraints
       @@ product_tie row_var dim_var
            ~origin:
-             [
-               {
-                 lhs_name = delayed_ref1.var_ref.ref_label;
-                 lhs_kind = `Output;
-                 rhs_name = delayed_ref2.var_ref.ref_label;
-                 rhs_kind = `Output;
-                 operation = Some "Shape.set_equal Dim-Row or Row-Dim";
-               };
-             ]
+             (capture_origin ~lhs_name:delayed_ref1.var_ref.ref_label
+                ~rhs_name:delayed_ref2.var_ref.ref_label "Shape.set_equal Dim-Row or Row-Dim")
          :: Session.get active_constraints
 
 let set_scale ~factor delayed_ref_large delayed_ref_small =
@@ -3848,15 +3388,9 @@ let set_scale ~factor delayed_ref_large delayed_ref_small =
                          stride_offset = 0;
                        };
                    origin =
-                     [
-                       {
-                         lhs_name = label_l;
-                         lhs_kind = `Output;
-                         rhs_name = Int.to_string factor ^ "*" ^ label_s;
-                         rhs_kind = `Output;
-                         operation = Some "Shape.set_scale Dim-Dim";
-                       };
-                     ];
+                     capture_origin ~lhs_name:label_l
+                       ~rhs_name:(Int.to_string factor ^ "*" ^ label_s)
+                       "Shape.set_scale Dim-Dim";
                  }
                :: Session.get active_constraints
         | `Not_set_yet, _ | _, `Not_set_yet ->
