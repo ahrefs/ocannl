@@ -5220,6 +5220,8 @@ case $sub in
     query_state_for "${2:-}"
     if [ "$field" = run ] || [ "$field" = executed ]; then
       resolve_run "${2:-last}"
+      read_query_record "$run_dir/runs" >/dev/null ||
+        die "run has unavailable or invalid path metadata: $run_dir"
       # Legacy last symlinks may spell a run through a symlinked directory.
       query_out=$(query_physical_path "$run_dir") || die "cannot resolve $run_dir"
       if [ "$field" = executed ]; then

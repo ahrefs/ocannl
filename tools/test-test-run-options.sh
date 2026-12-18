@@ -577,14 +577,20 @@ fi
 }
 harness_leg_run '6-7: the sentences stop prints #stop' leg_6_7
 
+# The real refusal and its unrelated-exit-2 subject (leg 39) share this predicate.
+query_refusal_matches() { # RC STDOUT STDERR_FILE REASON
+  [ "$1" = 2 ] && [ -z "$2" ] && grep -qF -- "$4" "$3"
+}
+
 # ---------------------------------------------------------------------------
 # Leg 8: a run directory without a `runs` record is refused without reading
 # an in-tree `.test-run.lock`
 # ---------------------------------------------------------------------------
 # Every managed run records its state root in `runs` (gh-ocannl-606); a run
-# directory without `runs` is only retention leftover. `paths`, `lock-status`,
-# `status` and `stop` must refuse it (exit 2, empty stdout) and never look up
-# or reap a held in-tree `.test-run.lock`.
+# directory without `runs` is only retention leftover. `paths` (all fields,
+# including `run` and `executed`), `lock-status`, `status` and `stop` must
+# refuse it (exit 2, empty stdout) and never look up or reap a held in-tree
+# `.test-run.lock`.
 leg_8() {
   [ -n "$stop_last" ] || { harness_abandon "stop: paths last named no pointer under $STOP_RUNS"; return; }
   local l_refuse="no-runs run dir: paths, lock-status, status and stop refuse without reading in-tree lock"
@@ -614,24 +620,35 @@ leg_8() {
   if [ ! -s "$TMP/no-runs.pid" ] || ! kill -0 "$legacy_holder" 2>/dev/null; then
     bad="the fixture holder did not take the in-tree lock"
   else
+    for verb in 'paths run' 'paths executed'; do
+      cmd_rc=0
+      # shellcheck disable=SC2086
+      cmd_out=$(OCANNL_TOOL_TEST_RUNS="$STOP_RUNS" "$SRC" $verb 2>"$TMP/no-runs.err") || cmd_rc=$?
+      cmd_err=$(cat "$TMP/no-runs.err" 2>/dev/null)
+      if ! query_refusal_matches "$cmd_rc" "$cmd_out" "$TMP/no-runs.err" \
+           "run has unavailable or invalid path metadata: $no_runs_real"; then
+        bad="$verb (default last): rc=$cmd_rc out=$cmd_out err=$cmd_err"; break
+      fi
+    done
     for ref in last "$no_runs_real"; do
-      for verb in 'paths worktree' 'paths runs' 'paths lock' 'paths owner' 'paths last' 'lock-status'; do
+      [ -z "$bad" ] || break
+      for verb in 'paths run' 'paths executed' 'paths worktree' 'paths runs' 'paths lock' 'paths owner' 'paths last' 'lock-status'; do
+        cmd_rc=0
         # shellcheck disable=SC2086
-        cmd_out=$(OCANNL_TOOL_TEST_RUNS="$STOP_RUNS" "$SRC" $verb "$ref" 2>"$TMP/no-runs.err")
-        cmd_rc=$?
+        cmd_out=$(OCANNL_TOOL_TEST_RUNS="$STOP_RUNS" "$SRC" $verb "$ref" 2>"$TMP/no-runs.err") || cmd_rc=$?
         cmd_err=$(cat "$TMP/no-runs.err" 2>/dev/null)
-        if [ "$cmd_rc" != 2 ] || [ -n "$cmd_out" ] ||
-           ! grep -Fq "run has unavailable or invalid path metadata: $no_runs_real" "$TMP/no-runs.err"; then
+        if ! query_refusal_matches "$cmd_rc" "$cmd_out" "$TMP/no-runs.err" \
+             "run has unavailable or invalid path metadata: $no_runs_real"; then
           bad="$verb $ref: rc=$cmd_rc out=$cmd_out err=$cmd_err"; break
         fi
       done
       [ -z "$bad" ] || break
       for verb in status stop; do
-        cmd_out=$(OCANNL_TOOL_TEST_RUNS="$STOP_RUNS" "$SRC" "$verb" "$ref" 2>"$TMP/no-runs.err")
-        cmd_rc=$?
+        cmd_rc=0
+        cmd_out=$(OCANNL_TOOL_TEST_RUNS="$STOP_RUNS" "$SRC" "$verb" "$ref" 2>"$TMP/no-runs.err") || cmd_rc=$?
         cmd_err=$(cat "$TMP/no-runs.err" 2>/dev/null)
-        if [ "$cmd_rc" != 2 ] || [ -n "$cmd_out" ] ||
-           ! grep -Fq "run has no state root (not a managed run): $no_runs_real" "$TMP/no-runs.err"; then
+        if ! query_refusal_matches "$cmd_rc" "$cmd_out" "$TMP/no-runs.err" \
+             "run has no state root (not a managed run): $no_runs_real"; then
           bad="$verb $ref: rc=$cmd_rc out=$cmd_out err=$cmd_err"; break
         fi
       done
@@ -992,10 +1009,7 @@ harness_leg_run '101: one rendering of a start token #stop' leg_101
 shared_through repeat_root
 # Read-only query contract: no state store, no first run, and no lock file yet.
 # The fixture root (not the caller's cwd) owns all omitted-RUN queries.
-# The real refusal and its unrelated-exit-2 subject use this same predicate.
-query_refusal_matches() { # RC STDOUT STDERR_FILE REASON
-  [ "$1" = 2 ] && [ -z "$2" ] && grep -qF -- "$4" "$3"
-}
+# Uses query_refusal_matches (defined above leg 8) for both real and control checks.
 query_refused() { # REASON; query_rc/query_out/query-error are the real result
   if query_refusal_matches "$query_control_rc" "$query_control_out" "$TMP/query-unrelated-error" "$1"; then
     report 1 "negative control: query refusal rejects unrelated exit 2: $1"
@@ -1535,7 +1549,7 @@ for query_metadata in missing empty relative multiline directory trailing_blank 
     nul) printf '%s\000\n' "$query_runs" >"$query_dir/runs" ;;
   esac
   for query_ref in last "$query_dir"; do
-    for query_command in 'paths runs' 'paths lock' 'lock-status'; do
+    for query_command in 'paths run' 'paths executed' 'paths runs' 'paths lock' 'lock-status'; do
       query_out=$(query $query_command "$query_ref" 2>"$TMP/query-error")
       query_rc=$?
       if ! query_refused "run has unavailable or invalid path metadata: $query_dir"; then
