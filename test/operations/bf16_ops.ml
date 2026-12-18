@@ -29,8 +29,9 @@ let () =
   let intermediates = [ dot; relued; reciped; saturated; notted ] in
   List.iter intermediates ~f:(fun t -> Tn.update_prec t.Tensor.value Ir.Ops.bfloat16);
   (* Materializing keeps each result in its own bfloat16 node, so the ops above are emitted at
-     bfloat16 rather than being inlined into a single-precision temporary. *)
-  List.iter intermediates ~f:(fun t -> Train.set_materialized t.Tensor.value);
+     bfloat16 rather than being inlined into a single-precision temporary. Materializing [a] and [b]
+     as well keeps [Train.printf_tree] independent of [limit_constant_fill_size]. *)
+  List.iter (a :: b :: intermediates) ~f:(fun t -> Train.set_materialized t.Tensor.value);
   Train.set_materialized combined.value;
   let ctx = Train.forward_once ctx combined in
   (* dot = 16, relu (16 - 20) = 0, recip 16 = 0.0625, sat01 16 = 1, not 16 = 0. *)
