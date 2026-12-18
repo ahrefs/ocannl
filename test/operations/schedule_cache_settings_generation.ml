@@ -320,29 +320,31 @@ let () =
   let comp_abandon = named "sgsg_abandon" (Train.forward nh_c) in
   let comp_deferred = named "sgsg_deferred" (Train.forward c) in
 
-  (* Prove [narrow_compute_f32] genuinely changes emitted C code on cc (via
-     [Test_utils.Generated]). *)
+  (* Prove [narrow_compute_f32] genuinely changes emitted C code on cc (via [Test_utils.Generated],
+     reusing one routine name with [Generated.arm] so the function name itself cannot differ). *)
   in_leg ~leg:cc_leg
     "precondition (cc): narrow_compute_f32 changes emitted C code for bfloat16 matmul" (fun label ->
+      let probe_name = "sgsg_probe_narrow" in
       let src_a =
         Test_utils.with_policy (fun _ -> policy_a) @@ fun () ->
         with_auto_ctx @@ fun ctx ->
-        let cctx, _ =
-          Context.compile ~name:"sgsg_probe_narrow_a" ctx comp_narrow Ir.Indexing.Empty
-        in
+        Generated.arm probe_name;
+        let cctx, _ = Context.compile ~name:probe_name ctx comp_narrow Ir.Indexing.Empty in
         Context.release cctx;
-        Generated.read "sgsg_probe_narrow_a"
+        Generated.read probe_name
       in
       let src_b =
         Test_utils.with_policy (fun _ -> policy_b) @@ fun () ->
         with_auto_ctx @@ fun ctx ->
-        let cctx, _ =
-          Context.compile ~name:"sgsg_probe_narrow_b" ctx comp_narrow Ir.Indexing.Empty
-        in
+        Generated.arm probe_name;
+        let cctx, _ = Context.compile ~name:probe_name ctx comp_narrow Ir.Indexing.Empty in
         Context.release cctx;
-        Generated.read "sgsg_probe_narrow_b"
+        Generated.read probe_name
       in
-      p label (not (String.equal src_a src_b)));
+      p label
+        (String.is_substring src_a ~substring:probe_name
+        && String.is_substring src_b ~substring:probe_name
+        && not (String.equal src_a src_b)));
 
   (* === Section 2: Clean controls + non-regime / Search_shaping controls === *)
   Scripted_search.clear_cache_dir cache_dir;
@@ -570,6 +572,7 @@ let () =
     && (not (has_schedule_store w4_ios))
     && is_settings_changed ~expected_op:"Autotune.tune" w4_out);
 
+  Scripted_search.clear_cache_dir cache_dir;
   let w4b_flipped = ref false in
   let w4b_out, w4b_ios, w4b_windows, w4b_id, _ =
     run_tune_outcome ~beam_width:2 ~rounds:1 ~policy:policy_a
@@ -816,10 +819,14 @@ let () =
   let check_deferred_memoized ~cache_dir =
     Test_utils.with_policy (fun _ -> policy_a) @@ fun () ->
     with_auto_ctx @@ fun ctx ->
-    let deferred =
-      Utils.with_stated_config initial_settings (fun () ->
-          Autotune.tune_deferred ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir ctx comp_deferred
-            Ir.Indexing.Empty)
+    let id = Option.is_some (Context.timing_identity ctx) in
+    let rep = ref None in
+    let deferred, ios =
+      SC.recording_cache_io (fun () ->
+          Utils.with_stated_config initial_settings (fun () ->
+              Autotune.tune_deferred ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+                ~report:(fun r -> rep := Some r)
+                ctx comp_deferred Ir.Indexing.Empty))
     in
     (* Scope exit above restored [buffer_aliasing] and [autotune_timing], advancing generation. *)
     let attempt () =
@@ -832,19 +839,28 @@ let () =
     in
     let first = attempt () in
     let second = attempt () in
-    is_settings_changed ~expected_op:"Autotune.tune_deferred" first
-    && is_settings_changed ~expected_op:"Autotune.tune_deferred" second
+    ( id,
+      ios,
+      !rep,
+      is_settings_changed ~expected_op:"Autotune.tune_deferred" first
+      && is_settings_changed ~expected_op:"Autotune.tune_deferred" second )
   in
+  let _, _, _, w8c_ok = check_deferred_memoized ~cache_dir:"" in
   p
     "window 8c (deferred compile): keyed scope exit before compile_deferred refuses and memoizes \
      failure on repeat call"
-    (check_deferred_memoized ~cache_dir:"");
+    w8c_ok;
   (* Warm cache hit -> deferred relink refusal *)
   Scripted_search.clear_cache_dir cache_dir;
-  let _, _, _, id_rel_seed, _ =
+  let rel_seed_out, ios_rel_seed, _, id_rel_seed, _ =
     run_tune_outcome ~rounds:0 ~policy:policy_a ~measure:(fun _ -> 1.0) comp_deferred
   in
-  Cache_plant.unless_unkeyed ~identity:id_rel_seed
-    "window 8d (deferred relink): keyed scope exit before cached compile_deferred refuses and \
+  let id_rel_warm, ios_rel_warm, rep_rel_warm, w8d_ok = check_deferred_memoized ~cache_dir in
+  Cache_plant.unless_unkeyed_or_refused ~identity:(id_rel_seed && id_rel_warm)
+    (schedule_stores ios_rel_seed @ schedule_lookups ios_rel_warm)
+    "window 8d (deferred relink): confirmed Cache_replay followed by keyed scope exit refuses and \
      memoizes failure"
-    (check_deferred_memoized ~cache_dir)
+    ((match rel_seed_out with `Ok _ -> true | _ -> false)
+    && has_schedule_lookup ios_rel_warm
+    && Option.exists rep_rel_warm ~f:replayed
+    && w8d_ok)

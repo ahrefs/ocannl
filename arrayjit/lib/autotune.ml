@@ -9578,7 +9578,6 @@ module Make (D : Driver) = struct
            raise; release [c.cctx] on exit so its buffers never stay rooted in the backend pool
            table. *)
         try
-          SC.check_settings_guard settings_guard;
           logf "cache hit: %s (best %.4f ms, baseline %.4f ms)" (spec_label spec) entry.SC.best_ms
             entry.SC.baseline_ms;
           let hit_report =
@@ -9695,12 +9694,24 @@ module Make (D : Driver) = struct
                   (Lazy.force routine_name)
                   (Outcome.detail_of_cause classified.cause);
                 Outcome.raise_failure (Outcome.Classified classified)
-            | Error (Outcome.Classified classified) ->
+            | Error (Outcome.Classified classified) -> (
                 logf "the deferred cache replay's link FAILED (%s), compiling the untuned default"
                   (Outcome.detail_of_cause classified.cause);
-                Substituted (on_relink_fallback relink_base)
+                let result = on_relink_fallback relink_base in
+                try
+                  SC.check_settings_guard settings_guard;
+                  Substituted result
+                with exn ->
+                  let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+                  release_quietly ~what:"a deferred relink fallback whose settings changed"
+                    (fst result);
+                  Stdlib.Printexc.raise_with_backtrace exn backtrace)
             | Error (Outcome.Fatal _ as failure) -> raise_pre_search inst ~base:relink_base failure
           in
+          (* Checked after [hit_report] (which can force [seeded_plan_value] / [on_seeded_plan]) so
+             any mutation during replay compile or report construction releases [c.cctx] and refuses
+             before handing the replay back. *)
+          SC.check_settings_guard settings_guard;
           Some
             {
               report = hit_report;
@@ -13163,7 +13174,13 @@ module Make (D : Driver) = struct
         (* The compile runs after this call's scope has closed, so it re-enters the streams the call
            ran under. *)
         let log = log_enabled () and progress = progress_enabled () in
-        { compile = (fun () -> with_streams ~log ~progress compile); outcome = ref None })
+        {
+          compile =
+            (fun () ->
+              SC.check_settings_guard settings_guard;
+              with_streams ~log ~progress compile);
+          outcome = ref None;
+        })
 
   let compile_deferred d =
     let outcome () =

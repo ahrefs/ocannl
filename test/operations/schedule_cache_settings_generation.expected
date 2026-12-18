@@ -33,4 +33,4 @@ window 7d (placement intra-arm, keyed): buffer_aliasing A -> B -> A inside arm A
 window 8a (placement post-report pre-compile): policy A -> B -> A in arm B report refuses before on_ship with zero placement stores: true
 window 8b (placement replay): buffer_aliasing A -> B -> A at placement lookup refuses before on_ship: true
 window 8c (deferred compile): keyed scope exit before compile_deferred refuses and memoizes failure on repeat call: true
-window 8d (deferred relink): keyed scope exit before cached compile_deferred refuses and memoizes failure: true
+window 8d (deferred relink): confirmed Cache_replay followed by keyed scope exit refuses and memoizes failure: true
