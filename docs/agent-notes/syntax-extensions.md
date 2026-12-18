@@ -275,6 +275,17 @@ files.
   meant to last wraps its `%cd` comp in `Asgns.persisting [ p.value ]` (gh-ocannl-2027; no syntax
   of its own); `Context.compile` refuses a routine re-establishing a node it marks
   (`Asgns.persists_undone`).
+- `%cd` operand wrappers and non-capturing temporaries (gh-ocannl-2918): `if`, `match`, `let open`
+  and `let module` around identifier-backed `.value`, `.grad`, `.merge` or `.grad.merge` operands
+  rebuild the wrapped tensor expression as `Wrapped` in `tensor_ref` and bind it once in
+  `setup_array` (emitting forward code only for the selected branch, and working on both
+  `~projections` and `Tensor.raw_accum` paths, LHS and RHS). Branches of `if`/`match` whose tags
+  disagree (e.g. `.value` vs `.grad`, tensor vs array) are refused at the wrapper with a located
+  error naming the form; `Code`/`Function`/`Tensor` still combine with `Unknown` (needed for
+  `Asgns.empty_comp` and plain tensor identifiers). Generated per-slot temporaries
+  (`__cd_lhs`/`__cd_rhs1..3`/`__cd_tensor`) use `make_fresh_temp` over `collect_idents_visitor` so
+  they never capture a user binding. Pinned by `test/ppx/test_cd_wrapped_operand.ml` (expansion and
+  cc execution) and `test/ppx/test_cd_wrapped_operand_err.ml` (refusal expansions).
 
 - Automatic shape schemes (gh-ocannl-1751, `Tensor.Scheme.For_ppx`): `Ppx_op` marks the function a
   `()` stage returns (or a unit body's tail `fun`) with an internal `ocannl.scheme` attribute

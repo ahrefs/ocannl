@@ -456,6 +456,8 @@ Ambient environment gates, by dune file and every alias whose build runs one:
   test/ppx/dune                            @runtest-env_spelling_gate
   test/ppx/dune                            @runtest-test_capture_errors-ppx
   test/ppx/dune                            @runtest-test_cd_code_operand_err-ppx
+  test/ppx/dune                            @runtest-test_cd_wrapped_operand-ppx
+  test/ppx/dune                            @runtest-test_cd_wrapped_operand_err-ppx
   test/ppx/dune                            @runtest-test_classification_constraints-ppx
   test/ppx/dune                            @runtest-test_compose_logic_err-ppx
   test/ppx/dune                            @runtest-test_eval_order-ppx

@@ -1,0 +1,24 @@
+if .value (raw, false) reads b (7.0): true
+if .value (raw, false) leaves untaken branch a as fwd root: true
+if .value (raw, false) consumes taken branch b fwd code: true
+if .value (raw, true) reads a (3.0): true
+if .value (raw, true) consumes taken branch a fwd code: true
+if .value (raw, true) leaves untaken branch b as fwd root: true
+if .value (~projections, false) reads b (7.0): true
+if .value (~projections, true) reads a (3.0): true
+match .value (Some x) reads a (5.0): true
+match .value (None) reads b (11.0): true
+let open .value reads shadowed module tensor (17.0): true
+let open .value reads module-only tensor (13.0): true
+let module .value reads module tensor (23.0): true
+let module .value evaluates module body once: true
+nested wrapper (true) reads opened tensor (29.0): true
+nested wrapper (false) reads matched tensor (31.0): true
+if .grad (raw, false) reads b.grad (43.0): true
+if .grad (raw, true) reads a.grad (41.0): true
+lhs if .value (false) updates b (53.0): true
+lhs if .value (false) leaves a untouched (101.0): true
+lhs if .value (true) updates a (53.0): true
+lhs if .value (true) leaves b untouched (103.0): true
+user binding nondiff__for_rhs1 is not captured (59.0): true
+user binding __cd_rhs1 is not captured (61.0): true

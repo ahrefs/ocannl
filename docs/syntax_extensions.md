@@ -813,6 +813,8 @@ The `%cd` syntax uses record-style notation to point to:
 
 The accessor `.value` can (almost?) always be dropped: by default, tensors in the `%cd` syntax refer to their value nodes. The forward and backprop code accesses manage roots (via the `Tensor.consume_forward_code` and `Tensor.consume_backprop_code` functions).
 
+An identifier-backed `.value`, `.grad`, `.merge` or `.grad.merge` operand may be wrapped in `if ... then ... else ...`, `match ... with ...`, `let open M in ...` or `let module M = ... in ...` (and nestings of those): `%cd` evaluates the wrapped expression once, binds the selected tensor to a fresh temporary that cannot capture user variables, and embeds forward code for the chosen branch only. All branches of an `if` or `match` must agree on their operand kind; mixing incompatible branches (for example `.value` and `.grad`, or a tensor and an array) is a compile-time error naming the form.
+
 For example, in a data-parallel computation, gradients of the same param `p` can be merged across devices using the code `p.grad =+ p.grad.merge`, combined with an explicit device-to-device transfer.
 
 ### Block comments

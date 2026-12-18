@@ -3,21 +3,55 @@ open Ppxlib
 open Ppx_shared
 module A = Ppxlib_ast.Ast_helper
 
+type tensor_ref = Ident of expression | Wrapped of expression | Non_ident of expression
+
 type expr_type =
   | Code of { is_commented : bool }
   | Array
-  | Value_of_tensor of expression
-  | Grad_of_tensor of expression
+  | Value_of_tensor of tensor_ref
+  | Grad_of_tensor of tensor_ref
   | Tensor
   | Unknown
-  | Merge_value of expression
-  | Merge_grad of expression
+  | Merge_value of tensor_ref
+  | Merge_grad of tensor_ref
   | No_grad_tensor_intro of {
       name : string;
       name_expr : expression;
       extra_args : (string * expression) list;
     }
   | Function
+  | Error
+
+let tensor_ref_of_expr expr =
+  match expr.pexp_desc with Pexp_ident _ -> Ident expr | _ -> Non_ident expr
+
+let tensor_ref_expr = function Ident e | Wrapped e | Non_ident e -> e
+let is_non_ident_ref = function Non_ident _ -> true | Ident _ | Wrapped _ -> false
+
+let wrap_tensor_ref ~wrap tref =
+  let wrapped_expr = wrap (tensor_ref_expr tref) in
+  match tref with
+  | Non_ident _ -> Non_ident wrapped_expr
+  | Ident _ | Wrapped _ -> Wrapped wrapped_expr
+
+let wrap_expr_type ~wrap = function
+  | Value_of_tensor t -> Value_of_tensor (wrap_tensor_ref ~wrap t)
+  | Grad_of_tensor t -> Grad_of_tensor (wrap_tensor_ref ~wrap t)
+  | Merge_value t -> Merge_value (wrap_tensor_ref ~wrap t)
+  | Merge_grad t -> Merge_grad (wrap_tensor_ref ~wrap t)
+  | (Code _ | Array | Tensor | Unknown | No_grad_tensor_intro _ | Function | Error) as typ -> typ
+
+let expr_type_kind_name = function
+  | Code _ -> "code"
+  | Array -> "array"
+  | Value_of_tensor _ -> "tensor `.value`"
+  | Grad_of_tensor _ -> "tensor `.grad`"
+  | Merge_value _ -> "tensor `.merge`"
+  | Merge_grad _ -> "tensor `.grad.merge`"
+  | Tensor | No_grad_tensor_intro _ -> "tensor"
+  | Unknown -> "untagged expression"
+  | Function -> "function"
+  | Error -> "error"
 
 let shortcut_logic_arities = function
   | "." -> Some [ 1; 2; 3 ]
@@ -128,9 +162,13 @@ type result = {
 
 type array_setup = {
   vb : value_binding option;
-      (** This binding is only generated for a tensor expression that is not an identifier, since
-          recomputing the expression (when copied) would generate a fresh tensor. It is discharged
-          when an assignment is built. *)
+      (** This binding is generated for a non-identifier tensor expression or a wrapped
+          [.value]/[.grad]/[.merge] expression, so the expression is evaluated once. It is
+          discharged when an assignment is built. *)
+  vb_is_new_tensor : bool;
+      (** True when [vb] binds a non-identifier [Tensor | Unknown] expression (which may construct a
+          fresh tensor and is therefore refused in assigned-to position). False when [vb] binds a
+          wrapped existing-tensor reference ([Value_of_tensor], [Grad_of_tensor], etc.). *)
   slot : projections_slot;
   filler_typ : expr_type;
   fwd_code_or_noop : expression option;  (** Of type: [Assignments.comp]. *)
@@ -219,7 +257,10 @@ let assignment ~punned ~lhs ~rhses ?body_for_lhs ?raw_body () =
     | _ -> assert false
   in
   let loc = body.pexp_loc in
-  let forward_args = List.filter_map setups ~f:(fun { fwd_code_or_noop; _ } -> fwd_code_or_noop) in
+  let forward_args =
+    if lhs.vb_is_new_tensor then []
+    else List.filter_map setups ~f:(fun { fwd_code_or_noop; _ } -> fwd_code_or_noop)
+  in
   let rhses_hints = List.filter_map rhses ~f:(fun sup -> sup.pun_hint_tnode) in
   let vbs, body =
     match lhs.filler_typ with
@@ -246,7 +287,7 @@ let assignment ~punned ~lhs ~rhses ?body_for_lhs ?raw_body () =
   in
   let body =
     (* Note: this is not a binding from an inline declaration, it's a temporary binding. *)
-    if Option.is_some lhs.vb then
+    if lhs.vb_is_new_tensor then
       Ast_builder.Default.pexp_extension ~loc
       @@ Location.error_extensionf ~loc
            "ppx_ocannl %%cd: the assigned-to position cannot be an expression building a new tensor"
@@ -270,6 +311,11 @@ let assignment ~punned ~lhs ~rhses ?body_for_lhs ?raw_body () =
         Option.value ~default:Ir.Assignments.empty_comp
         @@ Option.map [%e lhs.array_opt] ~f:(fun lhs -> [%e body])]
     else body
+  in
+  let expr =
+    match lhs.vb with
+    | Some vb when not lhs.vb_is_new_tensor -> A.Exp.let_ ~loc Nonrecursive [ vb ] expr
+    | _ -> expr
   in
   { vbs; typ = Code { is_commented = false }; slot = Nonslot; expr }
 
@@ -327,7 +373,7 @@ let guess_pun_hint ~no_filler_label ~punned ~bad_pun_hints filler_typ filler =
   let loc = filler.pexp_loc in
   let hint = [%expr [%e filler].Ir.Tnode.label] in
   match (filler_typ, filler, no_filler_label) with
-  | (Code _ | Function), _, _ -> None
+  | (Code _ | Function | Error), _, _ -> None
   | _, { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ }, _ when Set.mem bad_pun_hints name ->
       None
   | Array, _, false -> Some (hint, false)
@@ -337,31 +383,66 @@ let guess_pun_hint ~no_filler_label ~punned ~bad_pun_hints filler_typ filler =
   | (Tensor | Unknown), { pexp_desc = Pexp_ident _; _ }, _ ->
       Some ([%expr [%e filler].Tensor.value.Ir.Tnode.label], true)
   | (Tensor | Unknown), _, false -> Some ([%expr [%e filler].Tensor.value.Ir.Tnode.label], false)
-  | ( ( Value_of_tensor { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ }
-      | Grad_of_tensor { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ }
-      | Merge_value { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ }
-      | Merge_grad { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ } ),
+  | ( ( Value_of_tensor (Ident { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ })
+      | Grad_of_tensor (Ident { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ })
+      | Merge_value (Ident { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ })
+      | Merge_grad (Ident { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ }) ),
       _,
       _ )
     when Set.mem bad_pun_hints name ->
       None
-  | ( ( Value_of_tensor { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ }
-      | Grad_of_tensor { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ }
-      | Merge_value { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ }
-      | Merge_grad { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ } ),
+  | ( ( Value_of_tensor (Ident { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ })
+      | Grad_of_tensor (Ident { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ })
+      | Merge_value (Ident { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ })
+      | Merge_grad (Ident { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ }) ),
       _,
       _ )
     when Hashtbl.mem punned name ->
       Hashtbl.find punned name
-  | (Value_of_tensor t | Grad_of_tensor t | Merge_value t | Merge_grad t), _, false -> (
-      let hint = [%expr [%e t].Tensor.value.Ir.Tnode.label] in
-      match t with { pexp_desc = Pexp_ident _; _ } -> Some (hint, true) | _ -> Some (hint, false))
+  | ( ( Value_of_tensor (Ident t)
+      | Grad_of_tensor (Ident t)
+      | Merge_value (Ident t)
+      | Merge_grad (Ident t) ),
+      _,
+      false ) ->
+      Some ([%expr [%e t].Tensor.value.Ir.Tnode.label], true)
+  | ( ( Value_of_tensor (Wrapped _ | Non_ident _)
+      | Grad_of_tensor (Wrapped _ | Non_ident _)
+      | Merge_value (Wrapped _ | Non_ident _)
+      | Merge_grad (Wrapped _ | Non_ident _) ),
+      _,
+      _ ) ->
+      None
   | No_grad_tensor_intro { name; _ }, _, _ -> Hashtbl.find punned name
   | _, _, true -> None
 
 let empty_comp ~loc = [%expr Ir.Assignments.empty_comp]
 
-let setup_array ~punned ~bad_pun_hints ~for_slot { typ = filler_typ; slot; expr = filler; vbs } =
+(* Builds a per-slot temporary binder name guaranteed absent from the enclosing [%cd] expression, so
+   generated bindings never capture a user's variable (gh-ocannl-2918). *)
+let make_fresh_temp expr =
+  let used =
+    lazy
+      (let used = Hash_set.create (module String) in
+       (collect_idents_visitor used)#expression expr;
+       used)
+  in
+  fun ~loc ~for_slot ->
+    let base =
+      match for_slot with
+      | LHS -> "__cd_lhs"
+      | RHS1 -> "__cd_rhs1"
+      | RHS2 -> "__cd_rhs2"
+      | RHS3 -> "__cd_rhs3"
+      | Prod | Scalar | Nonslot | Undet -> "__cd_tensor"
+    in
+    let used = Lazy.force used in
+    let rec find name = if Hash_set.mem used name then find (name ^ "_") else name in
+    let name = find base in
+    (Ast_builder.Default.pvar ~loc name, Ast_builder.Default.evar ~loc name)
+
+let setup_array ~fresh_temp ~punned ~bad_pun_hints ~for_slot
+    { typ = filler_typ; slot; expr = filler; vbs } =
   let loc = filler.pexp_loc in
   let is_lhs = match for_slot with LHS -> true | _ -> false in
   let opt_buffer tn =
@@ -376,6 +457,7 @@ let setup_array ~punned ~bad_pun_hints ~for_slot { typ = filler_typ; slot; expr 
   let default_setup no_filler_label =
     {
       vb = None;
+      vb_is_new_tensor = false;
       fwd_code_or_noop = None;
       filler_typ;
       slot;
@@ -384,7 +466,17 @@ let setup_array ~punned ~bad_pun_hints ~for_slot { typ = filler_typ; slot; expr 
       pun_hint_tnode = pun_hint_tnode no_filler_label;
     }
   in
+  let fwd_code_of t =
+    Some
+      [%expr
+        if Tensor.is_fwd_root [%e t] then Tensor.embed_forward_code [%e t] else [%e empty_comp ~loc]]
+  in
+  let bind_temp expr =
+    let pat, t = fresh_temp ~loc ~for_slot in
+    (Some (A.Vb.mk ~loc pat expr), t)
+  in
   match (List.is_empty vbs, filler_typ) with
+  | _, Error -> { (default_setup true) with array_opt = filler; tensor = Some filler }
   | (false, _ | _, No_grad_tensor_intro _) when not is_lhs ->
       {
         (default_setup false) with
@@ -397,59 +489,39 @@ let setup_array ~punned ~bad_pun_hints ~for_slot { typ = filler_typ; slot; expr 
   | _, (Tensor | Unknown)
     when match filler with { pexp_desc = Pexp_ident _; _ } -> true | _ -> false ->
       let t = filler in
-      let fwd_code_or_noop =
-        Some
-          [%expr
-            if Tensor.is_fwd_root [%e t] then Tensor.embed_forward_code [%e t]
-            else [%e empty_comp ~loc]]
-      in
-      { (default_setup false) with fwd_code_or_noop; tensor = Some t }
-  | _, Value_of_tensor ({ pexp_desc = Pexp_ident _; _ } as t) ->
-      let fwd_code_or_noop =
-        Some
-          [%expr
-            if Tensor.is_fwd_root [%e t] then Tensor.embed_forward_code [%e t]
-            else [%e empty_comp ~loc]]
-      in
+      { (default_setup false) with fwd_code_or_noop = fwd_code_of t; tensor = Some t }
+  | _, Value_of_tensor (Ident t) ->
       {
         (default_setup false) with
-        fwd_code_or_noop;
+        fwd_code_or_noop = fwd_code_of t;
         array_opt = opt_buffer [%expr [%e t].Tensor.value];
         tensor = Some t;
       }
-  | _, Value_of_tensor t ->
-      {
-        (default_setup false) with
-        array_opt =
-          Ast_builder.Default.pexp_extension ~loc
-          @@ Location.error_extensionf ~loc
-               "ppx_ocannl %%cd: the <tensor>.value notation is only supported when <tensor> is an \
-                identifier";
-        tensor = Some t;
-      }
-  | _, (Tensor | Unknown) ->
-      (* Need to bind the expression computing the tensor so we don't recompute it. *)
-      let v =
-        (* We must use for_slot rather than slot, because the latter might not be unique. *)
-        match for_slot with
-        | LHS -> [%pat? nondiff__for_lhs]
-        | RHS1 -> [%pat? nondiff__for_rhs1]
-        | RHS2 -> [%pat? nondiff__for_rhs2]
-        | RHS3 -> [%pat? nondiff__for_rhs3]
-        | Prod | Scalar | Nonslot | Undet -> [%pat? nondiff__tensor]
-      in
-      let t = pat2expr v in
-      let vb = Some (A.Vb.mk ~loc v filler) in
-      let fwd_code_or_noop =
-        Some
-          [%expr
-            if Tensor.is_fwd_root [%e t] then Tensor.embed_forward_code [%e t]
-            else [%e empty_comp ~loc]]
-      in
+  | _, Value_of_tensor (Wrapped t_expr) ->
+      let vb, t = bind_temp t_expr in
       {
         (default_setup true) with
         vb;
-        fwd_code_or_noop;
+        fwd_code_or_noop = fwd_code_of t;
+        array_opt = opt_buffer [%expr [%e t].Tensor.value];
+        tensor = Some t;
+      }
+  | _, Value_of_tensor (Non_ident _) ->
+      let err =
+        Ast_builder.Default.pexp_extension ~loc
+        @@ Location.error_extensionf ~loc
+             "ppx_ocannl %%cd: the <tensor>.value notation is only supported when <tensor> is an \
+              identifier"
+      in
+      { (default_setup true) with array_opt = err; tensor = Some err }
+  | _, (Tensor | Unknown) ->
+      (* Need to bind the expression computing the tensor so we don't recompute it. *)
+      let vb, t = bind_temp filler in
+      {
+        (default_setup true) with
+        vb;
+        vb_is_new_tensor = true;
+        fwd_code_or_noop = fwd_code_of t;
         array_opt = opt_buffer [%expr [%e t].Tensor.value];
         tensor = Some t;
       }
@@ -483,32 +555,57 @@ let setup_array ~punned ~bad_pun_hints ~for_slot { typ = filler_typ; slot; expr 
                 target in an earlier statement, then reference that target";
       }
   | _, Array -> { (default_setup false) with array_opt = opt_buffer filler }
-  | _, Grad_of_tensor ({ pexp_desc = Pexp_ident _; _ } as t) ->
+  | _, Grad_of_tensor (Ident t) ->
       { (default_setup false) with array_opt = buffer filler; tensor = Some t }
-  | _, Grad_of_tensor t ->
+  | _, Grad_of_tensor (Wrapped t_expr) ->
+      let vb, t = bind_temp t_expr in
       {
-        (default_setup false) with
-        array_opt =
-          Ast_builder.Default.pexp_extension ~loc
-          @@ Location.error_extensionf ~loc
-               "ppx_ocannl %%cd: the <tensor>.grad notation is only supported when <tensor> is an \
-                identifier";
+        (default_setup true) with
+        vb;
+        array_opt = buffer [%expr Option.map [%e t].Tensor.diff ~f:(fun d -> d.Tensor.grad)];
         tensor = Some t;
       }
+  | _, Grad_of_tensor (Non_ident _) ->
+      let err =
+        Ast_builder.Default.pexp_extension ~loc
+        @@ Location.error_extensionf ~loc
+             "ppx_ocannl %%cd: the <tensor>.grad notation is only supported when <tensor> is an \
+              identifier"
+      in
+      { (default_setup true) with array_opt = err; tensor = Some err }
   | _, (Merge_value _ | Merge_grad _) when is_lhs ->
+      let err =
+        Ast_builder.Default.pexp_extension ~loc
+        @@ Location.error_extensionf ~loc "ppx_ocannl %%cd: merge buffers cannot be assigned to"
+      in
+      { (default_setup true) with array_opt = err; tensor = Some err }
+  | _, Merge_value (Wrapped t_expr) ->
+      let vb, t = bind_temp t_expr in
       {
-        (default_setup false) with
-        array_opt =
-          Ast_builder.Default.pexp_extension ~loc
-          @@ Location.error_extensionf ~loc "ppx_ocannl %%cd: merge buffers cannot be assigned to";
+        (default_setup true) with
+        vb;
+        array_opt = [%expr Some (Ir.Assignments.Merge_buffer [%e t].Tensor.value)];
+        tensor = Some t;
       }
-  | _, Merge_value t ->
+  | _, Merge_value (Ident t | Non_ident t) ->
       {
         (default_setup false) with
         array_opt = [%expr Some (Merge_buffer [%e filler])];
         tensor = Some t;
       }
-  | _, Merge_grad t ->
+  | _, Merge_grad (Wrapped t_expr) ->
+      let vb, t = bind_temp t_expr in
+      {
+        (default_setup true) with
+        vb;
+        array_opt =
+          [%expr
+            Option.map
+              (Option.map [%e t].Tensor.diff ~f:(fun d -> d.Tensor.grad))
+              ~f:(fun tn -> Ir.Assignments.Merge_buffer tn)];
+        tensor = Some t;
+      }
+  | _, Merge_grad (Ident t | Non_ident t) ->
       {
         (default_setup false) with
         array_opt = [%expr Option.map [%e filler] ~f:(fun tn -> Ir.Assignments.Merge_buffer tn)];
@@ -539,27 +636,99 @@ let compare_slots a b =
   | _, Scalar -> -1
   | _ -> 0
 
-(** Helper function to handle cases (for Pexp_match, Pexp_function with cases, etc.) *)
-let handle_cases ~bad_pun_hints ~proj_in_scope transl cases =
-  let fields, transformed_cases =
-    List.unzip
-    @@ List.map cases ~f:(fun ({ pc_rhs; _ } as c) ->
-        let res = transl ~bad_pun_hints ~proj_in_scope pc_rhs in
-        ((res.vbs, res.typ, res.slot), { c with pc_rhs = res.expr }))
+(* Combines the translated branch tags of [if ... then ... else ...] and [match ... with ...]
+   wrappers (gh-ocannl-2918). Scope boundary: covers the four wrapper forms in [transl]
+   ([Pexp_ifthenelse], [Pexp_match], [Pexp_open], [Pexp_letmodule]) over [Value_of_tensor],
+   [Grad_of_tensor], [Merge_value] and [Merge_grad], plus branch-kind checking across all
+   [expr_type] constructors. Deliberately does not cover [%op] operands, wrappers around plain
+   [Tensor]/[Unknown] expressions on LHS (still refused by [vb_is_new_tensor]), or other OCaml
+   expression wrappers ([try], [let exception], type constraints around [.value]). *)
+let combine_branch_types ~rebuild typs =
+  if List.exists typs ~f:(function Error -> true | _ -> false) then Ok Error
+  else
+    let all_tensor_refs extract wrap_ctor =
+      match Option.all (List.map typs ~f:extract) with
+      | None -> None
+      | Some trefs ->
+          let rebuilt = rebuild (List.map trefs ~f:tensor_ref_expr) in
+          let tref =
+            if List.exists trefs ~f:is_non_ident_ref then Non_ident rebuilt else Wrapped rebuilt
+          in
+          Some (Ok (wrap_ctor tref))
+    in
+    let first_match =
+      List.find_map
+        [
+          all_tensor_refs
+            (function Value_of_tensor r -> Some r | _ -> None)
+            (fun r -> Value_of_tensor r);
+          all_tensor_refs
+            (function Grad_of_tensor r -> Some r | _ -> None)
+            (fun r -> Grad_of_tensor r);
+          all_tensor_refs (function Merge_value r -> Some r | _ -> None) (fun r -> Merge_value r);
+          all_tensor_refs (function Merge_grad r -> Some r | _ -> None) (fun r -> Merge_grad r);
+        ]
+        ~f:Fn.id
+    in
+    match first_match with
+    | Some res -> res
+    | None ->
+        if List.for_all typs ~f:(function Array -> true | _ -> false) then Ok Array
+        else if List.for_all typs ~f:is_unknown then Ok Unknown
+        else if
+          List.for_all typs ~f:(function Code _ | Unknown -> true | _ -> false)
+          && List.exists typs ~f:(function Code _ -> true | _ -> false)
+        then
+          let is_commented =
+            List.for_all typs ~f:(function Code { is_commented = true } -> true | _ -> false)
+          in
+          Ok (Code { is_commented })
+        else if
+          List.for_all typs ~f:(function Function | Unknown -> true | _ -> false)
+          && List.exists typs ~f:(function Function -> true | _ -> false)
+        then Ok Function
+        else if
+          List.for_all typs ~f:(function
+            | Tensor | No_grad_tensor_intro _ | Unknown -> true
+            | _ -> false)
+        then Ok Tensor
+        else
+          let seen = Hash_set.create (module String) in
+          let kinds =
+            List.filter_map typs ~f:(fun typ ->
+                let name = expr_type_kind_name typ in
+                if Hash_set.mem seen name then None
+                else (
+                  Hash_set.add seen name;
+                  Some name))
+          in
+          Error (String.concat ~sep:", " kinds)
+
+let combine_branches ~loc ~form ~rebuild results =
+  let vbs = reduce_vbss (List.map results ~f:(fun r -> r.vbs)) in
+  let slot =
+    List.hd_exn @@ List.sort (List.map results ~f:(fun r -> r.slot)) ~compare:compare_slots
   in
-  let vbss, typs, slots = List.unzip3 fields in
-  (* TODO: make the inference of typ and slot more strict by detecting mismatches. *)
-  let typ = Option.value ~default:Unknown @@ List.find typs ~f:(Fn.non is_unknown) in
-  let slot = List.hd_exn @@ List.sort slots ~compare:compare_slots in
-  let loc = (List.hd_exn cases).pc_lhs.ppat_loc in
-  ( transformed_cases,
-    {
-      vbs = reduce_vbss vbss;
-      typ;
-      slot;
-      expr = [%expr ()];
-      (* This will be replaced by the caller *)
-    } )
+  let expr = rebuild (List.map results ~f:(fun r -> r.expr)) in
+  match combine_branch_types ~rebuild (List.map results ~f:(fun r -> r.typ)) with
+  | Ok typ -> { vbs; typ; slot; expr }
+  | Error kinds ->
+      {
+        vbs;
+        typ = Error;
+        slot = Undet;
+        expr =
+          Ast_builder.Default.pexp_extension ~loc
+          @@ Location.error_extensionf ~loc
+               "ppx_ocannl %%cd: %s branches have incompatible kinds (%s)" form kinds;
+      }
+
+(** Helper function to translate cases (for Pexp_match and Pfunction_cases). *)
+let translate_cases ~bad_pun_hints ~proj_in_scope transl cases =
+  List.unzip
+  @@ List.map cases ~f:(fun ({ pc_rhs; _ } as c) ->
+      let res = transl ~bad_pun_hints ~proj_in_scope pc_rhs in
+      (res, { c with pc_rhs = res.expr }))
 
 let table_keys tbl =
   Hashtbl.keys tbl |> List.sort ~compare:String.compare |> String.concat ~sep:", "
@@ -645,10 +814,10 @@ type assign_kind =
 (* An assignment whose projections are [projections] if given, else the enclosing definition's
    [projections] re-slotted by the operands' slots; [trace] is the string the projections' debug
    trace records for it. *)
-let process_assign ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~lhs ?projections ~proj_in_scope
-    () =
+let process_assign ~fresh_temp ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~lhs ?projections
+    ~proj_in_scope () =
   let lhs_result = loop ~proj_in_scope:true lhs in
-  let setup_l = setup_array ~punned ~bad_pun_hints ~for_slot:LHS lhs_result in
+  let setup_l = setup_array ~fresh_temp ~punned ~bad_pun_hints ~for_slot:LHS lhs_result in
   let rhses =
     match kind with
     | Accum_op { operation; _ } -> operands operation
@@ -661,7 +830,7 @@ let process_assign ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~lhs ?projecti
   in
   let setup_rs =
     List.map rhses ~f:(fun ((slot, _), rhs) ->
-        setup_array ~punned ~bad_pun_hints ~for_slot:slot @@ loop ~proj_in_scope rhs)
+        setup_array ~fresh_temp ~punned ~bad_pun_hints ~for_slot:slot @@ loop ~proj_in_scope rhs)
   in
   let projections_lazy, projections_debug =
     match projections with
@@ -765,8 +934,8 @@ let process_assign ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~lhs ?projecti
 
 (* [accu_op] accumulating [operation] with explicit projections (see [process_assign]). The
    projections' trace names a unary operation's operators as written, the others' as translated. *)
-let process_accum_op ~punned ~bad_pun_hints ~loop ~loc ~accu_op ~lhs ~operation ?projections
-    ~proj_in_scope () =
+let process_accum_op ~fresh_temp ~punned ~bad_pun_hints ~loop ~loc ~accu_op ~lhs ~operation
+    ?projections ~proj_in_scope () =
   let initialize_neutral, accum = lookup_assignment_op ~loc accu_op in
   let operation, trace =
     match operation with
@@ -785,14 +954,14 @@ let process_accum_op ~punned ~bad_pun_hints ~loop ~loc ~accu_op ~lhs ~operation 
           [%expr "ppx_cd " ^ [%e expr2string_or_empty accum] ^ " " ^ [%e expr2string_or_empty op]]
         )
   in
-  process_assign ~punned ~bad_pun_hints ~loop ~loc
+  process_assign ~fresh_temp ~punned ~bad_pun_hints ~loop ~loc
     ~kind:(Accum_op { initialize_neutral; accum; operation })
     ~trace ~lhs ?projections ~proj_in_scope ()
 
-let process_vec_unop ~punned ~bad_pun_hints ~loop ~loc ~lhs ~vec_un_op ~rhs ?projections
+let process_vec_unop ~fresh_temp ~punned ~bad_pun_hints ~loop ~loc ~lhs ~vec_un_op ~rhs ?projections
     ~proj_in_scope () =
   let _, op = lookup_vec_unary_op ~loc vec_un_op in
-  process_assign ~punned ~bad_pun_hints ~loop ~loc
+  process_assign ~fresh_temp ~punned ~bad_pun_hints ~loop ~loc
     ~kind:(Set_vec_unop { op; rhs })
     ~trace:[%expr "ppx_cd vec " ^ [%e string_expr ~loc vec_un_op]]
     ~lhs ?projections ~proj_in_scope ()
@@ -841,13 +1010,15 @@ let collect_logic_captures ~loc ~spec = function
       ([ Ast_builder.Default.value_binding ~loc ~pat:[%pat? _] ~expr:error ], [%expr []])
   | Some (head, rest) -> collect_capture_labels ~loc ~spec head rest
 
-let process_raw_accum ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope ~accu_op ~lhs ~rhses
-    ~rhs_of_buffers ~logic =
+let process_raw_accum ~fresh_temp ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope ~accu_op ~lhs
+    ~rhses ~rhs_of_buffers ~logic =
   let initialize_neutral, accu_op = lookup_assignment_op ~loc accu_op in
-  let setup_l = setup_array ~punned ~bad_pun_hints ~for_slot:LHS @@ loop ~proj_in_scope lhs in
+  let setup_l =
+    setup_array ~fresh_temp ~punned ~bad_pun_hints ~for_slot:LHS @@ loop ~proj_in_scope lhs
+  in
   let setup_rs =
     List.map rhses ~f:(fun (slot, rhs) ->
-        setup_array ~punned ~bad_pun_hints ~for_slot:slot @@ loop ~proj_in_scope rhs)
+        setup_array ~fresh_temp ~punned ~bad_pun_hints ~for_slot:slot @@ loop ~proj_in_scope rhs)
   in
   let initialize_neutral = if initialize_neutral then [%expr true] else [%expr false] in
   let t_expr, lhs_is_grad, _ = args_for ~loc setup_l in
@@ -867,8 +1038,8 @@ let process_raw_accum ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope ~accu_op 
 
 (* [accu_op] accumulating [operation] through [Tensor.raw_accum], with the shape logic of
    [logic_annot] (a [~logic] annotation read by [logic_spec]) or else of the operator. *)
-let process_logic_accum ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope ~accu_op ~lhs ~operation
-    logic_annot =
+let process_logic_accum ~fresh_temp ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope ~accu_op ~lhs
+    ~operation logic_annot =
   let capture_vbs, spec_logic =
     match logic_annot with
     | None -> (no_vbs, None)
@@ -932,8 +1103,8 @@ let process_logic_accum ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope ~accu_o
           broadcast_tern_of_tensors ~loc logic )
   in
   let res =
-    process_raw_accum ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope ~accu_op ~lhs ~rhses
-      ~rhs_of_buffers ~logic
+    process_raw_accum ~fresh_temp ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope ~accu_op ~lhs
+      ~rhses ~rhs_of_buffers ~logic
   in
   { res with vbs = reduce_vbss [ res.vbs; capture_vbs ] }
 
@@ -1071,19 +1242,19 @@ let recognize_assignment ~proj_in_scope expr =
       | _ -> None)
   | _ -> None
 
-let process_assignment ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope = function
+let process_assignment ~fresh_temp ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope = function
   | Set_vec { lhs; op; rhs; projections } ->
-      process_vec_unop ~punned ~bad_pun_hints ~loop ~loc ~lhs ~vec_un_op:op ~rhs ?projections
-        ~proj_in_scope:true ()
+      process_vec_unop ~fresh_temp ~punned ~bad_pun_hints ~loop ~loc ~lhs ~vec_un_op:op ~rhs
+        ?projections ~proj_in_scope:true ()
   | Accum { accu_op; lhs; operation; annotation = Projections projections } ->
-      process_accum_op ~punned ~bad_pun_hints ~loop ~loc ~accu_op ~lhs ~operation ?projections
-        ~proj_in_scope:true ()
+      process_accum_op ~fresh_temp ~punned ~bad_pun_hints ~loop ~loc ~accu_op ~lhs ~operation
+        ?projections ~proj_in_scope:true ()
   | Accum { accu_op; lhs; operation; annotation = Logic logic } ->
-      process_logic_accum ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope ~accu_op ~lhs ~operation
-        (Some logic)
+      process_logic_accum ~fresh_temp ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope ~accu_op ~lhs
+        ~operation (Some logic)
   | Accum { accu_op; lhs; operation; annotation = Derived } ->
-      process_logic_accum ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope ~accu_op ~lhs ~operation
-        None
+      process_logic_accum ~fresh_temp ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope ~accu_op ~lhs
+        ~operation None
 
 (* OCaml parses the trailing list as a positional argument of the RHS application, rather than an
    argument of the labelled spec. Move it onto the literal for [recognize_assignment]'s logic forms.
@@ -1136,11 +1307,14 @@ let attach_logic_captures rhs =
 
 let translate ?ident_label (expr : expression) : result =
   let punned = Hashtbl.create (module String) in
+  let fresh_temp = make_fresh_temp expr in
   let rec transl ~bad_pun_hints ~proj_in_scope (expr : expression) : result =
     let loc = expr.pexp_loc in
     let default_result = { vbs = no_vbs; typ = Tensor; slot = Undet; expr } in
     let loop = transl ~bad_pun_hints in
-    let process_assignment = process_assignment ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope in
+    let process_assignment =
+      process_assignment ~fresh_temp ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope
+    in
     match expr with
     | {
      pexp_desc =
@@ -1265,7 +1439,7 @@ let translate ?ident_label (expr : expression) : result =
     | [%expr g1] ->
         {
           default_result with
-          typ = Grad_of_tensor [%expr t1];
+          typ = Grad_of_tensor (Ident [%expr t1]);
           slot = RHS1;
           expr = [%expr Option.map t1.Tensor.diff ~f:(fun d -> d.Tensor.grad)];
         }
@@ -1275,7 +1449,7 @@ let translate ?ident_label (expr : expression) : result =
     | [%expr g2] ->
         {
           default_result with
-          typ = Grad_of_tensor [%expr t2];
+          typ = Grad_of_tensor (Ident [%expr t2]);
           slot = RHS2;
           expr = [%expr Option.map t2.Tensor.diff ~f:(fun d -> d.Tensor.grad)];
         }
@@ -1285,7 +1459,7 @@ let translate ?ident_label (expr : expression) : result =
     | [%expr g3] ->
         {
           default_result with
-          typ = Grad_of_tensor [%expr t3];
+          typ = Grad_of_tensor (Ident [%expr t3]);
           slot = RHS3;
           expr = [%expr Option.map t3.Tensor.diff ~f:(fun d -> d.Tensor.grad)];
         }
@@ -1352,17 +1526,18 @@ let translate ?ident_label (expr : expression) : result =
     | [%expr [%e? expr1].grad] -> (
         let res1 = loop ~proj_in_scope expr1 in
         match res1.typ with
+        | Error -> res1
         | Unknown | Tensor | No_grad_tensor_intro _ ->
             {
               res1 with
-              typ = Grad_of_tensor expr1;
+              typ = Grad_of_tensor (tensor_ref_of_expr res1.expr);
               expr = [%expr Option.map [%e res1.expr].Tensor.diff ~f:(fun d -> d.Tensor.grad)];
               (* It's never a good idea to embed backprop code outside of a proper backprop pass. *)
             }
         | Merge_value _ ->
             {
               res1 with
-              typ = Merge_grad expr1;
+              typ = Merge_grad (tensor_ref_of_expr expr1);
               expr =
                 Ast_builder.Default.pexp_extension ~loc
                 @@ Location.error_extensionf ~loc
@@ -1380,10 +1555,11 @@ let translate ?ident_label (expr : expression) : result =
         let res1 = loop ~proj_in_scope expr1 in
         (* TODO: maybe this is too permissive? E.g. [t1.grad.value] is accepted. *)
         match res1.typ with
+        | Error -> res1
         | Unknown | Tensor | No_grad_tensor_intro _ ->
             {
               res1 with
-              typ = Value_of_tensor res1.expr;
+              typ = Value_of_tensor (tensor_ref_of_expr res1.expr);
               expr = [%expr [%e res1.expr].Tensor.value];
             }
         | Function | Code _ ->
@@ -1400,10 +1576,14 @@ let translate ?ident_label (expr : expression) : result =
     | [%expr [%e? expr1].merge] -> (
         let res1 = loop ~proj_in_scope expr1 in
         match res1.typ with
+        | Error -> res1
         | Unknown | Tensor | No_grad_tensor_intro _ ->
-            { res1 with typ = Merge_value res1.expr; expr = [%expr [%e res1.expr].Tensor.value] }
-        | Value_of_tensor t ->
-            { res1 with typ = Merge_value t; expr = [%expr [%e res1.expr].Tensor.value] }
+            {
+              res1 with
+              typ = Merge_value (tensor_ref_of_expr res1.expr);
+              expr = [%expr [%e res1.expr].Tensor.value];
+            }
+        | Value_of_tensor t -> { res1 with typ = Merge_value t }
         | Function | Array | Code _ ->
             {
               res1 with
@@ -1424,6 +1604,7 @@ let translate ?ident_label (expr : expression) : result =
     | [%expr [%e? expr1].forward] -> (
         let res1 = loop ~proj_in_scope expr1 in
         match res1.typ with
+        | Error -> res1
         | Unknown | Tensor | No_grad_tensor_intro _ ->
             {
               res1 with
@@ -1441,6 +1622,7 @@ let translate ?ident_label (expr : expression) : result =
     | [%expr [%e? expr1].backprop] -> (
         let res1 = loop ~proj_in_scope expr1 in
         match res1.typ with
+        | Error -> res1
         | Unknown | Tensor | No_grad_tensor_intro _ ->
             {
               res1 with
@@ -1458,6 +1640,7 @@ let translate ?ident_label (expr : expression) : result =
     | [%expr [%e? expr1].zero_grads] -> (
         let res1 = loop ~proj_in_scope expr1 in
         match res1.typ with
+        | Error -> res1
         | Unknown | Tensor | No_grad_tensor_intro _ ->
             {
               res1 with
@@ -1485,7 +1668,7 @@ let translate ?ident_label (expr : expression) : result =
         let res2 = loop ~proj_in_scope expr2 in
         let block =
           match res2.typ with
-          | Code _ -> res2.expr
+          | Code _ | Error -> res2.expr
           | _ ->
               Ast_builder.Default.pexp_extension ~loc
               @@ Location.error_extensionf ~loc
@@ -1519,7 +1702,7 @@ let translate ?ident_label (expr : expression) : result =
         let res2 = loop ~proj_in_scope expr2 in
         let block =
           match res2.typ with
-          | Code _ -> res2.expr
+          | Code _ | Error -> res2.expr
           | _ ->
               Ast_builder.Default.pexp_extension ~loc
               @@ Location.error_extensionf ~loc
@@ -1598,12 +1781,18 @@ let translate ?ident_label (expr : expression) : result =
                   { expr with pexp_desc = Pexp_function (args, constr, Pfunction_body res.expr) };
               }
           | Pfunction_cases (cases, loc, attrs) ->
-              let transformed_cases, cases_result =
-                handle_cases ~bad_pun_hints ~proj_in_scope transl_bind_captures cases
+              let results, transformed_cases =
+                translate_cases ~bad_pun_hints ~proj_in_scope transl_bind_captures cases
+              in
+              let vbs = reduce_vbss (List.map results ~f:(fun r -> r.vbs)) in
+              let slot =
+                List.hd_exn
+                @@ List.sort (List.map results ~f:(fun r -> r.slot)) ~compare:compare_slots
               in
               {
-                cases_result with
+                vbs;
                 typ = Function;
+                slot;
                 expr =
                   {
                     expr with
@@ -1669,14 +1858,11 @@ let translate ?ident_label (expr : expression) : result =
     | [%expr if [%e? expr1] then [%e? expr2] else [%e? expr3]] ->
         let res2 = loop ~proj_in_scope expr2 in
         let res3 = loop ~proj_in_scope expr3 in
-        let typ = if is_unknown res2.typ then res3.typ else res2.typ in
-        let slot = List.hd_exn @@ List.sort [ res2.slot; res3.slot ] ~compare:compare_slots in
-        {
-          vbs = reduce_vbss [ res2.vbs; res3.vbs ];
-          typ;
-          slot;
-          expr = [%expr if [%e expr1] then [%e res2.expr] else [%e res3.expr]];
-        }
+        let rebuild = function
+          | [ e2; e3 ] -> [%expr if [%e expr1] then [%e e2] else [%e e3]]
+          | _ -> assert false
+        in
+        combine_branches ~loc ~form:"if-then-else" ~rebuild [ res2; res3 ]
     | [%expr if [%e? expr1] then [%e? expr2]] ->
         let res2 = loop ~proj_in_scope expr2 in
         {
@@ -1686,10 +1872,12 @@ let translate ?ident_label (expr : expression) : result =
           expr = [%expr if [%e expr1] then [%e res2.expr] else Ir.Assignments.empty_comp];
         }
     | { pexp_desc = Pexp_match (expr1, cases); _ } ->
-        let transformed_cases, cases_result =
-          handle_cases ~bad_pun_hints ~proj_in_scope transl cases
+        let results, _ = translate_cases ~bad_pun_hints ~proj_in_scope transl cases in
+        let rebuild rhses =
+          let cases = List.map2_exn cases rhses ~f:(fun c pc_rhs -> { c with pc_rhs }) in
+          { expr with pexp_desc = Pexp_match (expr1, cases) }
         in
-        { cases_result with expr = { expr with pexp_desc = Pexp_match (expr1, transformed_cases) } }
+        combine_branches ~loc ~form:"match" ~rebuild results
     | { pexp_desc = Pexp_let (_recflag, _bindings, _body); _ } ->
         {
           default_result with
@@ -1702,10 +1890,12 @@ let translate ?ident_label (expr : expression) : result =
         }
     | { pexp_desc = Pexp_open (decl, expr1); _ } ->
         let res1 = loop ~proj_in_scope expr1 in
-        { res1 with expr = { expr with pexp_desc = Pexp_open (decl, res1.expr) } }
+        let wrap inner = { expr with pexp_desc = Pexp_open (decl, inner) } in
+        { res1 with typ = wrap_expr_type ~wrap res1.typ; expr = wrap res1.expr }
     | { pexp_desc = Pexp_letmodule (name, module_expr, expr1); _ } ->
         let res1 = loop ~proj_in_scope expr1 in
-        { res1 with expr = { expr with pexp_desc = Pexp_letmodule (name, module_expr, res1.expr) } }
+        let wrap inner = { expr with pexp_desc = Pexp_letmodule (name, module_expr, inner) } in
+        { res1 with typ = wrap_expr_type ~wrap res1.typ; expr = wrap res1.expr }
     | _ ->
         (* A named einsum form's literal spec reads identifiers as an operator's does, here and in
            the application arms above (gh-ocannl-2060). *)
