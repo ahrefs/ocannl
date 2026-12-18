@@ -589,7 +589,7 @@ leg_8() {
   [ -n "$stop_last" ] || { harness_abandon "stop: paths last named no pointer under $STOP_RUNS"; return; }
   local l_refuse="no-runs run dir: paths, lock-status, status and stop refuse without reading in-tree lock"
   local no_runs_dir=$STOP_RUNS/19700101-000000-no-runs no_runs_real
-  local no_runs_holder= bad= ref verb cmd_out cmd_rc cmd_err
+  local bad= ref verb cmd_out cmd_rc cmd_err probe_rc
   rm -rf "$no_runs_dir"
   mkdir -p "$no_runs_dir" "$STOP_WT"
   no_runs_real=$(cd "$no_runs_dir" && pwd -P)
@@ -605,12 +605,13 @@ leg_8() {
            flock($fh, LOCK_EX | LOCK_NB) or exit 1;
            $| = 1; print "$$\n"; sleep 60' \
     "$STOP_WT/.test-run.lock" >"$TMP/no-runs.pid" 2>/dev/null </dev/null &
-  no_runs_holder=$!
+  # Registered in cleanup_fixture's shared slot (tools/test-test-run-common.sh).
+  legacy_holder=$!
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     [ -s "$TMP/no-runs.pid" ] && break
     sleep 0.1
   done
-  if [ ! -s "$TMP/no-runs.pid" ] || ! kill -0 "$no_runs_holder" 2>/dev/null; then
+  if [ ! -s "$TMP/no-runs.pid" ] || ! kill -0 "$legacy_holder" 2>/dev/null; then
     bad="the fixture holder did not take the in-tree lock"
   else
     for ref in last "$no_runs_real"; do
@@ -637,16 +638,23 @@ leg_8() {
       [ -z "$bad" ] || break
     done
     if [ -z "$bad" ]; then
-      if ! kill -0 "$no_runs_holder" 2>/dev/null; then
-        bad="in-tree lock holder $no_runs_holder was killed by stop"
-      elif perl -e 'use Fcntl ":flock"; open my $f, "+<", $ARGV[0] or exit 2; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 3)' \
-           "$STOP_WT/.test-run.lock"; then
-        bad="$STOP_WT/.test-run.lock was released instead of left untouched"
+      if ! kill -0 "$legacy_holder" 2>/dev/null; then
+        bad="in-tree lock holder $legacy_holder was killed by stop"
+      elif [ ! -f "$STOP_WT/.test-run.lock" ] || [ ! -f "$STOP_WT/.test-run.lock.owner" ]; then
+        bad="in-tree lock or owner file was removed"
+      else
+        probe_rc=0
+        perl -e 'use Fcntl ":flock"; open my $f, "+<", $ARGV[0] or exit 2; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 3)' \
+          "$STOP_WT/.test-run.lock" || probe_rc=$?
+        if [ "$probe_rc" != 3 ]; then
+          bad="$STOP_WT/.test-run.lock probe exited $probe_rc (want 3/held)"
+        fi
       fi
     fi
   fi
-  if kill -0 "$no_runs_holder" 2>/dev/null; then kill -KILL "$no_runs_holder" 2>/dev/null; fi
-  wait "$no_runs_holder" 2>/dev/null
+  if kill -0 "$legacy_holder" 2>/dev/null; then kill -KILL "$legacy_holder" 2>/dev/null; fi
+  wait "$legacy_holder" 2>/dev/null
+  legacy_holder=""
   rm -f "$STOP_WT/.test-run.lock" "$STOP_WT/.test-run.lock.owner" "$TMP/no-runs.pid" "$TMP/no-runs.err"
   if [ -z "$bad" ]; then
     report 0 "$l_refuse"
