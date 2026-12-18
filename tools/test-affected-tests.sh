@@ -1202,11 +1202,12 @@ ML
   else report 1 'negative control: one code line in the mixed .mli owes runtest and train- in merge plan' "exit $rc; $(cat "$out"); $(tail -n 4 "$err")"; fi
 
   # 2. Mixed library change: comment-only edit in wide library (core) plus a real code
-  # edit in a separate narrow library (leaf) keeps leaf's direct and link-only reach
-  # while excluding core's comment-only link-only reach and train-.
+  # edit in a separate narrow library (leaf) keeps leaf's direct (-open Leaf on t_leaf)
+  # and genuine link-only (ta, tb) reach while excluding core's comment-only link-only
+  # reach and train-.
   git_q reset -q --hard "$comment_base" || exit 2
   printf 'let a = 1\nlet b = 2\n' >"$repo/lib/leaf.ml"
-  printf 'let () = ignore Leaf.a\n' >"$repo/t1/ta.ml"
+  printf 'let () = ()\n' >"$repo/t1/ta.ml"
   printf 'let () = ()\n' >"$repo/t1/tb.ml"
   git_q commit -qam mixed-two-libs-base || exit 2
   two_libs_base=$(git_q rev-parse HEAD) || exit 2
@@ -1218,6 +1219,9 @@ ML
   trailer
   if [ "$rc" = 0 ] && [ "$verdict" = ok ] &&
      grep -qxF "affected: comment-only reason: $mixed_two_reason" "$err" &&
+     grep -qxF 'affected: link-only: @t1/runtest-ta' "$err" &&
+     grep -qxF 'affected: link-only: @t1/runtest-tb' "$err" &&
+     grep -qxF '@t1/runtest-t_leaf' "$out" &&
      grep -qxF '@t1/runtest-ta' "$out" &&
      grep -qxF '@t1/runtest-tb' "$out"; then
     report 0 'a comment-only wide library beside a narrow library code edit is not cross-cutting'
@@ -1225,9 +1229,9 @@ ML
 
   rc=0
   (cd "$repo" && tools/test-run.sh prepush --since "$two_libs_base..HEAD" --list) >"$out" 2>"$err" || rc=$?
-  if [ "$rc" = 0 ] && grep -qxF '@t1/runtest-ta' "$out" &&
+  if [ "$rc" = 0 ] && grep -qxF '@t1/runtest-t_leaf' "$out" &&
+     grep -qxF '@t1/runtest-ta' "$out" &&
      grep -qxF '@t1/runtest-tb' "$out" &&
-     grep -qxF '@t1/runtest-t_leaf' "$out" &&
      ! grep -qxF "$comment_alias" "$out" &&
      ! grep -qxF "$comment_train" "$out" &&
      grep -q '^test-run: prepush: .* left off: 0 train-' "$err"; then

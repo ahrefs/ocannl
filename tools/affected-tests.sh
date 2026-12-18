@@ -5987,7 +5987,13 @@ for my $i (keys %hit_sources) {
     last;
   }
 }
-delete $ppx_driver_changed{$_} for grep { $comment_only_module{$_} && !$ppx_driver_gen_changed{$_} } keys %ppx_driver_changed;
+for my $p (keys %ppx_driver_changed) {
+  next unless $comment_only_module{$p} && !$ppx_driver_gen_changed{$p};
+  # Retain advice when a ppx driver owning $p is still substantively reached
+  # (e.g. through a real code edit in a library that driver links).
+  next if grep { is_ppx_driver($_) && $code_reached{$_} && $lib_mod_hit{$_}{$p} } keys %lib_mod_hit;
+  delete $ppx_driver_changed{$p};
+}
 # The names a changed module answers to: its own, and those re-exporting it,
 # each with the modules it is visible through (below).
 # A stanza reached from one hit as a whole is never link-only: no name says
@@ -6301,7 +6307,7 @@ sub alias_default_touches {   # alias, reached owners -> matched default records
 # harness's `tools/sweep.sh`). One with no owner and no targets of its own
 # is unattributed and printed whenever its directory is touched at all, a
 # reached stanza included, since not even its executable is known.
-my %touched = map { $st[$_]{dir} => 1 } keys %code_reached;
+my %touched = map { $st[$_]{dir} => 1 } keys %reached;
 $touched{(dir_of($_))[0]} = 1 for @changed;
 my (%out, %unattributed, %opaque_hit, %total, %listed, %linked, %aliased, %blind_why);
 my %hidden = map { $_->{name} => 1 } grep { $_->{hidden} } @al;
