@@ -44,10 +44,14 @@
       mentioned only in type expressions (such as [type seeded_memo = Seeded_memo.t]) stay hidden;
       signature-constrained module expressions ([Pmod_constraint (_, mty)], including constrained
       functors) export only [mty] and hide implementation-only helpers.
-    - Recognised [include] targets: [Pmty_signature], [Pmty_functor], [Pmty_with], [Pmty_typeof]
-      (over [Pmod_constraint], [Pmod_structure], [Pmod_functor], and unqualified [Pmod_ident] /
-      [Pmod_apply] resolved against lexical [module] scopes or [~resolve_module]), and unqualified
-      [Pmty_ident] resolved against lexical [module type] scopes.
+    - Recognised [include] targets: [Pmty_signature], [Pmty_functor] (binding named parameters in a
+      lexical scope before walking the body), [Pmty_with], [Pmty_typeof] (over [Pmod_constraint] —
+      validating the constrained module expression without exporting its unexposed items before
+      exporting the constraining signature — [Pmod_structure], [Pmod_functor], and unqualified
+      [Pmod_ident] / [Pmod_apply] resolved against lexical [module] scopes or [~resolve_module]),
+      and unqualified [Pmty_ident] resolved against lexical [module type] scopes. Local module and
+      module-type aliases capture their declaration environment so nested shadowing does not rebind
+      them.
     - Fail-closed rule: any [include] target outside those resolved forms — an absent sibling
       module, a qualified module or module-type path, an unknown module-type name, or an
       unrecognised module expression or module type — is recorded in [unresolved_includes] with both
@@ -141,20 +145,30 @@ let resolve_in_inventory inventory ~dir =
 
 type local_module = Local_mty of Ppxlib.module_type | Local_me of Ppxlib.module_expr
 
-type scope = {
-  modules : (string, string * local_module) Hashtbl.t;
-  modtypes : (string, string * Ppxlib.module_type) Hashtbl.t;
+type env = {
+  modules : (int * string * local_module * env Lazy.t) Map.M(String).t;
+  modtypes : (int * string * Ppxlib.module_type * env Lazy.t) Map.M(String).t;
 }
 
-let create_scope () =
-  { modules = Hashtbl.create (module String); modtypes = Hashtbl.create (module String) }
+let empty_env = { modules = Map.empty (module String); modtypes = Map.empty (module String) }
 
-let find_module scopes name = List.find_map scopes ~f:(fun s -> Hashtbl.find s.modules name)
-let find_modtype scopes name = List.find_map scopes ~f:(fun s -> Hashtbl.find s.modtypes name)
+let merge_env ~base ~added =
+  {
+    modules = Map.merge_skewed base.modules added.modules ~combine:(fun ~key:_ _ v -> v);
+    modtypes = Map.merge_skewed base.modtypes added.modtypes ~combine:(fun ~key:_ _ v -> v);
+  }
 
-let merge_scope ~dst ~src =
-  Hashtbl.iteri src.modules ~f:(fun ~key ~data -> Hashtbl.set dst.modules ~key ~data);
-  Hashtbl.iteri src.modtypes ~f:(fun ~key ~data -> Hashtbl.set dst.modtypes ~key ~data)
+let bind_functor_param ~next_id ~current_source ~env (param : Ppxlib.functor_parameter) =
+  match param with
+  | Unit -> env
+  | Named ({ txt = Some param_name; _ }, param_mty) ->
+      {
+        env with
+        modules =
+          Map.set env.modules ~key:param_name
+            ~data:(next_id (), current_source, Local_mty param_mty, Lazy.from_val env);
+      }
+  | Named ({ txt = None; _ }, _) -> env
 
 type module_head = Head_ident of string | Head_qualified of string | Head_other
 
@@ -184,15 +198,21 @@ let lexbuf_of ~source content =
     [unresolved_includes]. *)
 let module_exports ?(resolve_module = fun _ -> None) root =
   let names = Hash_set.create (module String) in
+  let next_id_counter = ref 0 in
+  let next_id () =
+    Int.incr next_id_counter;
+    !next_id_counter
+  in
   let resolved_rev = ref [] in
   let resolved_seen = Hash_set.create (module String) in
   let unresolved_rev = ref [] in
   let unresolved_seen = Hash_set.create (module String) in
-  let add prefix name =
-    let qualified =
-      match prefix with [] -> name | _ -> String.concat ~sep:"." (List.rev (name :: prefix))
-    in
-    Hash_set.add names qualified
+  let add ~record_exports prefix name =
+    if record_exports then
+      let qualified =
+        match prefix with [] -> name | _ -> String.concat ~sep:"." (List.rev (name :: prefix))
+      in
+      Hash_set.add names qualified
   in
   let record_resolved ~includer ~module_name ~target_path =
     let key = includer ^ "\000" ^ module_name ^ "\000" ^ target_path in
@@ -206,200 +226,330 @@ let module_exports ?(resolve_module = fun _ -> None) root =
       Hash_set.add unresolved_seen key;
       unresolved_rev := { includer; module_name } :: !unresolved_rev)
   in
-  let rec visit_unit ~visiting prefix unit =
-    let scope = create_scope () in
-    (match unit with
+  let rec visit_unit ~record_exports ~visiting prefix unit =
+    match unit with
     | Interface { path; content } ->
         let sig_items = Ppxlib.Parse.interface (lexbuf_of ~source:path content) in
-        visit_sig ~current_source:path ~visiting:(Set.add visiting path)
-          ~visiting_locals:(Set.empty (module String))
-          ~visiting_modtypes:(Set.empty (module String))
-          ~scopes:[ scope ] prefix sig_items
+        visit_sig ~record_exports ~current_source:path ~visiting:(Set.add visiting path)
+          ~visiting_locals:(Set.empty (module Int))
+          ~visiting_modtypes:(Set.empty (module Int))
+          ~env:empty_env prefix sig_items
     | Implementation { path; content } ->
         let str_items = Ppxlib.Parse.implementation (lexbuf_of ~source:path content) in
-        visit_structure ~current_source:path ~visiting:(Set.add visiting path)
-          ~visiting_locals:(Set.empty (module String))
-          ~visiting_modtypes:(Set.empty (module String))
-          ~scopes:[ scope ] prefix str_items);
-    scope
-  and visit_sig ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~scopes prefix items =
-    List.iter items ~f:(fun (item : Ppxlib.signature_item) ->
-        match item.psig_desc with
-        | Psig_value vd -> add prefix vd.pval_name.txt
-        | Psig_type (_, tds) -> List.iter tds ~f:(fun td -> add prefix td.ptype_name.txt)
-        | Psig_exception te -> add prefix te.ptyexn_constructor.pext_name.txt
-        | Psig_module md -> (
-            match md.pmd_name.txt with
-            | Some mod_name ->
-                add prefix mod_name;
-                visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes
-                  ~in_include:false ~scopes:(create_scope () :: scopes) (mod_name :: prefix)
-                  md.pmd_type;
-                Hashtbl.set (List.hd_exn scopes).modules ~key:mod_name
-                  ~data:(current_source, Local_mty md.pmd_type)
-            | None ->
-                visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes
-                  ~in_include:false ~scopes:(create_scope () :: scopes) prefix md.pmd_type)
-        | Psig_recmodule mds ->
-            List.iter mds ~f:(fun md ->
-                Option.iter md.pmd_name.txt ~f:(fun mod_name ->
-                    add prefix mod_name;
-                    Hashtbl.set (List.hd_exn scopes).modules ~key:mod_name
-                      ~data:(current_source, Local_mty md.pmd_type)));
-            List.iter mds ~f:(fun md ->
-                Option.iter md.pmd_name.txt ~f:(fun mod_name ->
-                    visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes
-                      ~in_include:false ~scopes:(create_scope () :: scopes) (mod_name :: prefix)
-                      md.pmd_type))
-        | Psig_modtype mtd ->
-            add prefix mtd.pmtd_name.txt;
-            Option.iter mtd.pmtd_type ~f:(fun mty ->
-                visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes
-                  ~in_include:false ~scopes:(create_scope () :: scopes)
-                  (mtd.pmtd_name.txt :: prefix) mty;
-                Hashtbl.set (List.hd_exn scopes).modtypes ~key:mtd.pmtd_name.txt
-                  ~data:(current_source, mty))
-        | Psig_include id ->
-            visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~in_include:true
-              ~scopes prefix id.pincl_mod
-        | Psig_typesubst _ | Psig_typext _ | Psig_modsubst _ | Psig_modtypesubst _ | Psig_open _
-        | Psig_class _ | Psig_class_type _ | Psig_attribute _ | Psig_extension _ ->
-            ())
-  and visit_structure ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~scopes prefix
-      items =
-    List.iter items ~f:(fun (item : Ppxlib.structure_item) ->
-        match item.pstr_desc with
-        | Pstr_value (_, bindings) ->
-            List.iter bindings ~f:(fun binding ->
-                List.iter (Dead_export_scan.pattern_names binding.pvb_pat) ~f:(add prefix))
-        | Pstr_primitive vd -> add prefix vd.pval_name.txt
-        | Pstr_type (_, tds) -> List.iter tds ~f:(fun td -> add prefix td.ptype_name.txt)
-        | Pstr_exception te -> add prefix te.ptyexn_constructor.pext_name.txt
-        | Pstr_module mb -> (
-            match mb.pmb_name.txt with
-            | Some mod_name ->
-                add prefix mod_name;
-                visit_module_expr ~current_source ~visiting ~visiting_locals ~visiting_modtypes
-                  ~in_include:false ~scopes:(create_scope () :: scopes) (mod_name :: prefix)
-                  mb.pmb_expr;
-                Hashtbl.set (List.hd_exn scopes).modules ~key:mod_name
-                  ~data:(current_source, Local_me mb.pmb_expr)
-            | None -> ())
-        | Pstr_recmodule mbs ->
-            List.iter mbs ~f:(fun mb ->
-                Option.iter mb.pmb_name.txt ~f:(fun mod_name ->
-                    add prefix mod_name;
-                    Hashtbl.set (List.hd_exn scopes).modules ~key:mod_name
-                      ~data:(current_source, Local_me mb.pmb_expr)));
-            List.iter mbs ~f:(fun mb ->
-                Option.iter mb.pmb_name.txt ~f:(fun mod_name ->
-                    visit_module_expr ~current_source ~visiting ~visiting_locals ~visiting_modtypes
-                      ~in_include:false ~scopes:(create_scope () :: scopes) (mod_name :: prefix)
-                      mb.pmb_expr))
-        | Pstr_modtype mtd ->
-            add prefix mtd.pmtd_name.txt;
-            Option.iter mtd.pmtd_type ~f:(fun mty ->
-                visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes
-                  ~in_include:false ~scopes:(create_scope () :: scopes)
-                  (mtd.pmtd_name.txt :: prefix) mty;
-                Hashtbl.set (List.hd_exn scopes).modtypes ~key:mtd.pmtd_name.txt
-                  ~data:(current_source, mty))
-        | Pstr_include id ->
-            visit_module_expr ~current_source ~visiting ~visiting_locals ~visiting_modtypes
-              ~in_include:true ~scopes prefix id.pincl_mod
-        | Pstr_open _ | Pstr_eval _ | Pstr_typext _ | Pstr_class _ | Pstr_class_type _
-        | Pstr_attribute _ | Pstr_extension _ ->
-            ())
-  and resolve_and_visit_named_module ~current_source ~visiting ~visiting_locals ~visiting_modtypes
-      ~in_include ~scopes prefix mod_name =
-    match find_module scopes mod_name with
-    | Some (origin_source, body) -> (
+        visit_structure ~record_exports ~current_source:path ~visiting:(Set.add visiting path)
+          ~visiting_locals:(Set.empty (module Int))
+          ~visiting_modtypes:(Set.empty (module Int))
+          ~env:empty_env prefix str_items
+  and visit_sig ~record_exports ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~env
+      prefix items =
+    let _final_env, exported =
+      List.fold items ~init:(env, empty_env)
+        ~f:(fun (env, exported) (item : Ppxlib.signature_item) ->
+          match item.psig_desc with
+          | Psig_value vd ->
+              add ~record_exports prefix vd.pval_name.txt;
+              (env, exported)
+          | Psig_type (_, tds) ->
+              List.iter tds ~f:(fun td -> add ~record_exports prefix td.ptype_name.txt);
+              (env, exported)
+          | Psig_exception te ->
+              add ~record_exports prefix te.ptyexn_constructor.pext_name.txt;
+              (env, exported)
+          | Psig_module md -> (
+              match md.pmd_name.txt with
+              | Some mod_name ->
+                  add ~record_exports prefix mod_name;
+                  ignore
+                    (visit_mty ~record_exports ~current_source ~visiting ~visiting_locals
+                       ~visiting_modtypes ~in_include:false ~env (mod_name :: prefix) md.pmd_type
+                      : env);
+                  let entry =
+                    (next_id (), current_source, Local_mty md.pmd_type, Lazy.from_val env)
+                  in
+                  ( { env with modules = Map.set env.modules ~key:mod_name ~data:entry },
+                    { exported with modules = Map.set exported.modules ~key:mod_name ~data:entry }
+                  )
+              | None ->
+                  ignore
+                    (visit_mty ~record_exports ~current_source ~visiting ~visiting_locals
+                       ~visiting_modtypes ~in_include:false ~env prefix md.pmd_type
+                      : env);
+                  (env, exported))
+          | Psig_recmodule mds ->
+              let ids =
+                List.map mds ~f:(fun md ->
+                    Option.map md.pmd_name.txt ~f:(fun mod_name -> (mod_name, next_id (), md)))
+              in
+              let rec rec_env =
+                lazy
+                  (List.fold ids ~init:env ~f:(fun acc entry ->
+                       match entry with
+                       | Some (mod_name, id, md) ->
+                           {
+                             acc with
+                             modules =
+                               Map.set acc.modules ~key:mod_name
+                                 ~data:(id, current_source, Local_mty md.pmd_type, rec_env);
+                           }
+                       | None -> acc))
+              in
+              let env' = Lazy.force rec_env in
+              let exported' =
+                List.fold ids ~init:exported ~f:(fun acc entry ->
+                    match entry with
+                    | Some (mod_name, id, md) ->
+                        add ~record_exports prefix mod_name;
+                        ignore
+                          (visit_mty ~record_exports ~current_source ~visiting ~visiting_locals
+                             ~visiting_modtypes ~in_include:false ~env:env' (mod_name :: prefix)
+                             md.pmd_type
+                            : env);
+                        {
+                          acc with
+                          modules =
+                            Map.set acc.modules ~key:mod_name
+                              ~data:(id, current_source, Local_mty md.pmd_type, rec_env);
+                        }
+                    | None -> acc)
+              in
+              (env', exported')
+          | Psig_modtype mtd -> (
+              add ~record_exports prefix mtd.pmtd_name.txt;
+              match mtd.pmtd_type with
+              | None -> (env, exported)
+              | Some mty ->
+                  ignore
+                    (visit_mty ~record_exports ~current_source ~visiting ~visiting_locals
+                       ~visiting_modtypes ~in_include:false ~env (mtd.pmtd_name.txt :: prefix) mty
+                      : env);
+                  let entry = (next_id (), current_source, mty, Lazy.from_val env) in
+                  ( { env with modtypes = Map.set env.modtypes ~key:mtd.pmtd_name.txt ~data:entry },
+                    {
+                      exported with
+                      modtypes = Map.set exported.modtypes ~key:mtd.pmtd_name.txt ~data:entry;
+                    } ))
+          | Psig_include id ->
+              let added =
+                visit_mty ~record_exports ~current_source ~visiting ~visiting_locals
+                  ~visiting_modtypes ~in_include:true ~env prefix id.pincl_mod
+              in
+              (merge_env ~base:env ~added, merge_env ~base:exported ~added)
+          | Psig_typesubst _ | Psig_typext _ | Psig_modsubst _ | Psig_modtypesubst _ | Psig_open _
+          | Psig_class _ | Psig_class_type _ | Psig_attribute _ | Psig_extension _ ->
+              (env, exported))
+    in
+    exported
+  and visit_structure ~record_exports ~current_source ~visiting ~visiting_locals ~visiting_modtypes
+      ~env prefix items =
+    let _final_env, exported =
+      List.fold items ~init:(env, empty_env)
+        ~f:(fun (env, exported) (item : Ppxlib.structure_item) ->
+          match item.pstr_desc with
+          | Pstr_value (_, bindings) ->
+              List.iter bindings ~f:(fun binding ->
+                  List.iter
+                    (Dead_export_scan.pattern_names binding.pvb_pat)
+                    ~f:(add ~record_exports prefix));
+              (env, exported)
+          | Pstr_primitive vd ->
+              add ~record_exports prefix vd.pval_name.txt;
+              (env, exported)
+          | Pstr_type (_, tds) ->
+              List.iter tds ~f:(fun td -> add ~record_exports prefix td.ptype_name.txt);
+              (env, exported)
+          | Pstr_exception te ->
+              add ~record_exports prefix te.ptyexn_constructor.pext_name.txt;
+              (env, exported)
+          | Pstr_module mb -> (
+              match mb.pmb_name.txt with
+              | Some mod_name ->
+                  add ~record_exports prefix mod_name;
+                  ignore
+                    (visit_module_expr ~record_exports ~current_source ~visiting ~visiting_locals
+                       ~visiting_modtypes ~in_include:false ~env (mod_name :: prefix) mb.pmb_expr
+                      : env);
+                  let entry =
+                    (next_id (), current_source, Local_me mb.pmb_expr, Lazy.from_val env)
+                  in
+                  ( { env with modules = Map.set env.modules ~key:mod_name ~data:entry },
+                    { exported with modules = Map.set exported.modules ~key:mod_name ~data:entry }
+                  )
+              | None -> (env, exported))
+          | Pstr_recmodule mbs ->
+              let ids =
+                List.map mbs ~f:(fun mb ->
+                    Option.map mb.pmb_name.txt ~f:(fun mod_name -> (mod_name, next_id (), mb)))
+              in
+              let rec rec_env =
+                lazy
+                  (List.fold ids ~init:env ~f:(fun acc entry ->
+                       match entry with
+                       | Some (mod_name, id, mb) ->
+                           {
+                             acc with
+                             modules =
+                               Map.set acc.modules ~key:mod_name
+                                 ~data:(id, current_source, Local_me mb.pmb_expr, rec_env);
+                           }
+                       | None -> acc))
+              in
+              let env' = Lazy.force rec_env in
+              let exported' =
+                List.fold ids ~init:exported ~f:(fun acc entry ->
+                    match entry with
+                    | Some (mod_name, id, mb) ->
+                        add ~record_exports prefix mod_name;
+                        ignore
+                          (visit_module_expr ~record_exports ~current_source ~visiting
+                             ~visiting_locals ~visiting_modtypes ~in_include:false ~env:env'
+                             (mod_name :: prefix) mb.pmb_expr
+                            : env);
+                        {
+                          acc with
+                          modules =
+                            Map.set acc.modules ~key:mod_name
+                              ~data:(id, current_source, Local_me mb.pmb_expr, rec_env);
+                        }
+                    | None -> acc)
+              in
+              (env', exported')
+          | Pstr_modtype mtd -> (
+              add ~record_exports prefix mtd.pmtd_name.txt;
+              match mtd.pmtd_type with
+              | None -> (env, exported)
+              | Some mty ->
+                  ignore
+                    (visit_mty ~record_exports ~current_source ~visiting ~visiting_locals
+                       ~visiting_modtypes ~in_include:false ~env (mtd.pmtd_name.txt :: prefix) mty
+                      : env);
+                  let entry = (next_id (), current_source, mty, Lazy.from_val env) in
+                  ( { env with modtypes = Map.set env.modtypes ~key:mtd.pmtd_name.txt ~data:entry },
+                    {
+                      exported with
+                      modtypes = Map.set exported.modtypes ~key:mtd.pmtd_name.txt ~data:entry;
+                    } ))
+          | Pstr_include id ->
+              let added =
+                visit_module_expr ~record_exports ~current_source ~visiting ~visiting_locals
+                  ~visiting_modtypes ~in_include:true ~env prefix id.pincl_mod
+              in
+              (merge_env ~base:env ~added, merge_env ~base:exported ~added)
+          | Pstr_open _ | Pstr_eval _ | Pstr_typext _ | Pstr_class _ | Pstr_class_type _
+          | Pstr_attribute _ | Pstr_extension _ ->
+              (env, exported))
+    in
+    exported
+  and resolve_and_visit_named_module ~record_exports ~current_source ~visiting ~visiting_locals
+      ~visiting_modtypes ~in_include ~env prefix mod_name =
+    match Map.find env.modules mod_name with
+    | Some (id, origin_source, body, decl_env) ->
         if in_include then
           record_resolved ~includer:current_source ~module_name:mod_name ~target_path:origin_source;
-        let local_key = origin_source ^ "\000" ^ mod_name in
-        if not (Set.mem visiting_locals local_key) then
-          let visiting_locals = Set.add visiting_locals local_key in
-          let child_scopes = if in_include then scopes else create_scope () :: scopes in
-          match body with
-          | Local_mty mty ->
-              visit_mty ~current_source:origin_source ~visiting ~visiting_locals ~visiting_modtypes
-                ~in_include ~scopes:child_scopes prefix mty
-          | Local_me me ->
-              visit_module_expr ~current_source:origin_source ~visiting ~visiting_locals
-                ~visiting_modtypes ~in_include ~scopes:child_scopes prefix me)
+        if Set.mem visiting_locals id then empty_env
+        else
+          let visiting_locals = Set.add visiting_locals id in
+          let decl_env = Lazy.force decl_env in
+          let added =
+            match body with
+            | Local_mty mty ->
+                visit_mty ~record_exports ~current_source:origin_source ~visiting ~visiting_locals
+                  ~visiting_modtypes ~in_include ~env:decl_env prefix mty
+            | Local_me me ->
+                visit_module_expr ~record_exports ~current_source:origin_source ~visiting
+                  ~visiting_locals ~visiting_modtypes ~in_include ~env:decl_env prefix me
+          in
+          if in_include then added else empty_env
     | None -> (
         match resolve_module mod_name with
         | Some ((Interface { path; _ } | Implementation { path; _ }) as unit) ->
             if in_include then
               record_resolved ~includer:current_source ~module_name:mod_name ~target_path:path;
-            if not (Set.mem visiting path) then
-              let included_scope = visit_unit ~visiting prefix unit in
-              if in_include then merge_scope ~dst:(List.hd_exn scopes) ~src:included_scope
+            if Set.mem visiting path then empty_env
+            else
+              let included_env = visit_unit ~record_exports ~visiting prefix unit in
+              if in_include then included_env else empty_env
         | None ->
-            if in_include then record_unresolved ~includer:current_source ~module_name:mod_name)
-  and visit_module_expr ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~in_include
-      ~scopes prefix (me : Ppxlib.module_expr) =
+            if in_include then record_unresolved ~includer:current_source ~module_name:mod_name;
+            empty_env)
+  and visit_module_expr ~record_exports ~current_source ~visiting ~visiting_locals
+      ~visiting_modtypes ~in_include ~env prefix (me : Ppxlib.module_expr) =
     match me.pmod_desc with
-    | Pmod_constraint (_, body) ->
-        visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~in_include ~scopes
-          prefix body
+    | Pmod_constraint (inner_me, body) ->
+        ignore
+          (visit_module_expr ~record_exports:false ~current_source ~visiting ~visiting_locals
+             ~visiting_modtypes ~in_include ~env prefix inner_me
+            : env);
+        visit_mty ~record_exports ~current_source ~visiting ~visiting_locals ~visiting_modtypes
+          ~in_include ~env prefix body
     | Pmod_structure items ->
-        visit_structure ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~scopes prefix
-          items
-    | Pmod_functor (_, body) ->
-        visit_module_expr ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~in_include
-          ~scopes prefix body
+        visit_structure ~record_exports ~current_source ~visiting ~visiting_locals
+          ~visiting_modtypes ~env prefix items
+    | Pmod_functor (param, body) ->
+        let body_env = bind_functor_param ~next_id ~current_source ~env param in
+        visit_module_expr ~record_exports ~current_source ~visiting ~visiting_locals
+          ~visiting_modtypes ~in_include ~env:body_env prefix body
     | _ -> (
         match module_head me with
         | Head_ident mod_name ->
-            resolve_and_visit_named_module ~current_source ~visiting ~visiting_locals
-              ~visiting_modtypes ~in_include ~scopes prefix mod_name
+            resolve_and_visit_named_module ~record_exports ~current_source ~visiting
+              ~visiting_locals ~visiting_modtypes ~in_include ~env prefix mod_name
         | Head_qualified qname ->
-            if in_include then record_unresolved ~includer:current_source ~module_name:qname
+            if in_include then record_unresolved ~includer:current_source ~module_name:qname;
+            empty_env
         | Head_other ->
             if in_include then
               record_unresolved ~includer:current_source
-                ~module_name:"<unrecognised module expression>")
-  and visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~in_include ~scopes
-      prefix (mty : Ppxlib.module_type) =
+                ~module_name:"<unrecognised module expression>";
+            empty_env)
+  and visit_mty ~record_exports ~current_source ~visiting ~visiting_locals ~visiting_modtypes
+      ~in_include ~env prefix (mty : Ppxlib.module_type) =
     match mty.pmty_desc with
     | Pmty_signature items ->
-        visit_sig ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~scopes prefix items
-    | Pmty_functor (_, body) ->
-        visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~in_include ~scopes
-          prefix body
+        visit_sig ~record_exports ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~env
+          prefix items
+    | Pmty_functor (param, body) ->
+        let body_env = bind_functor_param ~next_id ~current_source ~env param in
+        visit_mty ~record_exports ~current_source ~visiting ~visiting_locals ~visiting_modtypes
+          ~in_include ~env:body_env prefix body
     | Pmty_with (body, _) ->
-        visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~in_include ~scopes
-          prefix body
+        visit_mty ~record_exports ~current_source ~visiting ~visiting_locals ~visiting_modtypes
+          ~in_include ~env prefix body
     | Pmty_typeof me ->
-        visit_module_expr ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~in_include
-          ~scopes prefix me
+        visit_module_expr ~record_exports ~current_source ~visiting ~visiting_locals
+          ~visiting_modtypes ~in_include ~env prefix me
     | Pmty_ident { txt = Lident name; _ } -> (
-        match find_modtype scopes name with
-        | Some (origin_source, body) ->
+        match Map.find env.modtypes name with
+        | Some (id, origin_source, body, decl_env) ->
             if in_include then
               record_resolved ~includer:current_source ~module_name:name ~target_path:origin_source;
-            let mt_key = origin_source ^ "\000" ^ name in
-            if not (Set.mem visiting_modtypes mt_key) then
-              let visiting_modtypes = Set.add visiting_modtypes mt_key in
-              let child_scopes = if in_include then scopes else create_scope () :: scopes in
-              visit_mty ~current_source:origin_source ~visiting ~visiting_locals ~visiting_modtypes
-                ~in_include ~scopes:child_scopes prefix body
-        | None -> if in_include then record_unresolved ~includer:current_source ~module_name:name)
+            if Set.mem visiting_modtypes id then empty_env
+            else
+              let visiting_modtypes = Set.add visiting_modtypes id in
+              let added =
+                visit_mty ~record_exports ~current_source:origin_source ~visiting ~visiting_locals
+                  ~visiting_modtypes ~in_include ~env:(Lazy.force decl_env) prefix body
+              in
+              if in_include then added else empty_env
+        | None ->
+            if in_include then record_unresolved ~includer:current_source ~module_name:name;
+            empty_env)
     | Pmty_ident { txt = lid; _ } ->
         if in_include then
-          record_unresolved ~includer:current_source ~module_name:(longident_name lid)
+          record_unresolved ~includer:current_source ~module_name:(longident_name lid);
+        empty_env
     | Pmty_alias { txt = Lident mod_name; _ } ->
-        resolve_and_visit_named_module ~current_source ~visiting ~visiting_locals ~visiting_modtypes
-          ~in_include ~scopes prefix mod_name
+        resolve_and_visit_named_module ~record_exports ~current_source ~visiting ~visiting_locals
+          ~visiting_modtypes ~in_include ~env prefix mod_name
     | Pmty_alias { txt = lid; _ } ->
         if in_include then
-          record_unresolved ~includer:current_source ~module_name:(longident_name lid)
+          record_unresolved ~includer:current_source ~module_name:(longident_name lid);
+        empty_env
     | Pmty_extension _ ->
         if in_include then
-          record_unresolved ~includer:current_source ~module_name:"<module type extension>"
+          record_unresolved ~includer:current_source ~module_name:"<module type extension>";
+        empty_env
   in
-  ignore (visit_unit ~visiting:(Set.empty (module String)) [] root : scope);
+  ignore (visit_unit ~record_exports:true ~visiting:(Set.empty (module String)) [] root : env);
   {
     exports = Set.of_list (module String) (Hash_set.to_list names);
     resolved_includes = List.rev !resolved_rev;

@@ -356,4 +356,98 @@ let () =
   p_empty "self-shadowing module alias produces zero unresolved entries"
     ~over:(Set.to_list shadow_res.exports) shadow_res.unresolved_includes;
   p "self-shadowing module alias keeps the prior module's exports"
-    (Set.mem shadow_res.exports "M.from_first")
+    (Set.mem shadow_res.exports "M.from_first");
+
+  (* 13. Lexical declaration scope on module-type aliases under nested shadowing *)
+  let nested_shadow_res =
+    Scan.mli_exports ~source:"nested_shadow.mli"
+      {|
+module type S = sig
+  val a : int
+end
+module type T = S
+module Nested : sig
+  module type S = sig
+    val b : int
+  end
+  include T
+end
+|}
+  in
+  p_empty "module-type alias under nested shadowing produces zero unresolved entries"
+    ~over:nested_shadow_res.resolved_includes nested_shadow_res.unresolved_includes;
+  p "module-type alias preserves its declaration scope under nested shadowing"
+    (Set.mem nested_shadow_res.exports "Nested.a"
+    && not (Set.mem nested_shadow_res.exports "Nested.b"));
+
+  (* 14. Functor parameters bind in lexical scope and shadow siblings (mli and ml) *)
+  let functor_resolve = function
+    | "X" -> Some (Scan.Interface { path = "x.mli"; content = "val from_sibling : int\n" })
+    | "Impl_functor" ->
+        Some
+          (Scan.Implementation
+             {
+               path = "impl_functor.ml";
+               content =
+                 "module G (X : sig val from_ml_param : int end) = struct\n  include X\nend\n";
+             })
+    | _ -> None
+  in
+  let functor_res =
+    Scan.mli_exports ~source:"functor.mli" ~resolve_module:functor_resolve
+      {|
+module F (X : sig
+  val from_mli_param : int
+end) : sig
+  include module type of X
+end
+include module type of struct
+  include Impl_functor
+end
+|}
+  in
+  p_empty "functor parameter includes resolve with zero unresolved entries"
+    ~over:functor_res.resolved_includes functor_res.unresolved_includes;
+  p "functor parameter bindings shadow same-named sibling modules in .mli and .ml"
+    (Set.mem functor_res.exports "F.from_mli_param"
+    && (not (Set.mem functor_res.exports "F.from_sibling"))
+    && Set.mem functor_res.exports "G.from_ml_param"
+    && not (Set.mem functor_res.exports "G.from_sibling"));
+
+  (* 15. Constrained includes validate the target without leaking unsealed helpers *)
+  let constrained_missing_res =
+    Scan.mli_exports ~source:"constrained_missing.mli"
+      {|
+include module type of struct
+  include (Missing_target : sig
+    val hook : int
+  end)
+end
+|}
+  in
+  p "constrained include of a missing module fails closed naming the target and .mli"
+    (match constrained_missing_res.unresolved_includes with
+    | [ { includer = "constrained_missing.mli"; module_name = "Missing_target" } ] -> true
+    | _ -> false);
+  let constrained_present_res =
+    let resolve = function
+      | "Impl_mod" ->
+          Some
+            (Scan.Implementation
+               { path = "impl_mod.ml"; content = "let secret = 0\nlet pub = secret\n" })
+      | _ -> None
+    in
+    Scan.mli_exports ~source:"constrained_present.mli" ~resolve_module:resolve
+      {|
+include module type of struct
+  include (Impl_mod : sig
+    val pub : int
+  end)
+end
+|}
+  in
+  p_empty "constrained include of a present .ml module resolves with zero unresolved entries"
+    ~over:constrained_present_res.resolved_includes constrained_present_res.unresolved_includes;
+  p "constrained include exports only the constraining signature and hides unsealed bindings"
+    (Set.mem constrained_present_res.exports "pub"
+    && not (Set.mem constrained_present_res.exports "secret"))

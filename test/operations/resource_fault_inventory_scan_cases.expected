@@ -25,3 +25,10 @@ mutual include cycle produces zero unresolved entries: true
 mutual include cycle terminates and collects both modules' exports: true
 self-shadowing module alias produces zero unresolved entries: true
 self-shadowing module alias keeps the prior module's exports: true
+module-type alias under nested shadowing produces zero unresolved entries: true
+module-type alias preserves its declaration scope under nested shadowing: true
+functor parameter includes resolve with zero unresolved entries: true
+functor parameter bindings shadow same-named sibling modules in .mli and .ml: true
+constrained include of a missing module fails closed naming the target and .mli: true
+constrained include of a present .ml module resolves with zero unresolved entries: true
+constrained include exports only the constraining signature and hides unsealed bindings: true
