@@ -1023,10 +1023,10 @@ class CellGroupTest(unittest.TestCase):
             stderr=subprocess.PIPE,
             text=True,
         )
-        # Retain the session pgid in ManagedProcess so cleanup collects the sleeper even if the
-        # leader exits before PID publication.
-        self.addCleanup(cell_group.terminate, group, 0.2)
+        # LIFO cleanup: terminate the managed group/Job first so surviving descendants release
+        # inherited pipes (unblocking Windows communicate reader threads) before closing handles.
         self.addCleanup(reap_or_kill, group)
+        self.addCleanup(cell_group.terminate, group, 0.2)
         self.wait_file(pidfile, proc=group)
         descendant = int(pidfile.read_text())
         self.assertTrue(self.alive(descendant))
@@ -1217,8 +1217,8 @@ class CellGroupTest(unittest.TestCase):
                     stderr=subprocess.PIPE,
                     text=True,
                 )
-                self.addCleanup(cell_group.terminate, leaked, 0.2)
                 self.addCleanup(reap_or_kill, leaked)
+                self.addCleanup(cell_group.terminate, leaked, 0.2)
                 self.wait_file(pidfile, proc=leaked)
                 leaked.wait(timeout=load_tolerant_timeout(15.0))
                 holder_pid = int(pidfile.read_text())
@@ -1271,7 +1271,13 @@ class CellGroupTest(unittest.TestCase):
             + publish_pid(repr(str(pidfile)), "kid.pid")
             + publish_pid("sys.argv[1]", "kid.pid")
         )
-        driver = self.gh1002_build_driver(builder, bad_published, bare=True)
+        with unittest.mock.patch.object(self, "addCleanup", wraps=self.addCleanup) as add_cleanup:
+            driver = self.gh1002_build_driver(builder, bad_published, bare=True)
+        # LIFO teardown must terminate the managed group/Job before reap_or_kill closes pipes
+        # (on Windows, closing a pipe while a descendant keeps communicate's reader thread blocked
+        # deadlocks on the buffered stream lock).
+        registered = [call.args[0] for call in add_cleanup.call_args_list]
+        self.assertEqual(registered, [reap_or_kill, cell_group.terminate])
         with self.assertRaises(AssertionError):
             self.wait_file(bad_pidfile, proc=driver)
         self.assertIsNotNone(driver.poll())
@@ -2534,10 +2540,10 @@ class CellGroupTest(unittest.TestCase):
             text=True,
         )
 
-        # Retain the driver's session pgid/Job in ManagedProcess so cleanup collects descendants
-        # even if the driver exits before PID publication.
-        self.addCleanup(cell_group.terminate, driver, 0.2)
+        # LIFO cleanup: terminate the managed group/Job first so surviving descendants release
+        # inherited pipes (unblocking Windows communicate reader threads) before closing handles.
         self.addCleanup(reap_or_kill, driver)
+        self.addCleanup(cell_group.terminate, driver, 0.2)
         return driver
 
     @unittest.skipUnless(os.name == "posix", "driver stack diagnostics require SIGUSR1")
