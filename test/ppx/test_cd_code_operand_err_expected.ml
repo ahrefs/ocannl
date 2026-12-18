@@ -5,7 +5,7 @@ let rhs_plain_assignment c a x p =
       let uncommented_comp =
         (Option.value ~default:Ir.Assignments.empty_comp) @@
           (Option.map (Some (c.Tensor.value))
-             ~f:(fun lhs ->
+             ~f:(fun lhs_ ->
                    Ir.Assignments.sequence
                      (let __cd_fwd_1 =
                         if Tensor.is_fwd_root c
@@ -69,7 +69,7 @@ let rhs_plain_assignment c a x p =
                                       {
                                         initialize_neutral = false;
                                         accum = Ir.Ops.Arg2;
-                                        lhs;
+                                        lhs = lhs_;
                                         rhs =
                                           (Unop { op = Ir.Ops.Identity; rhs });
                                         projections = (p.Tensor.projections);
@@ -91,7 +91,7 @@ let lhs_plain_assignment a x y p =
           (Option.map
              ([%ocaml.error
                 "ppx_ocannl %cd: code cannot be used as an assignment operand; assign to the target in an earlier statement, then reference that target"])
-             ~f:(fun lhs ->
+             ~f:(fun lhs_ ->
                    Ir.Assignments.sequence
                      (let __cd_fwd_1 =
                         (Option.value ~default:Ir.Assignments.empty_comp) @@
@@ -154,7 +154,7 @@ let lhs_plain_assignment a x y p =
                                       {
                                         initialize_neutral = false;
                                         accum = Ir.Ops.Arg2;
-                                        lhs;
+                                        lhs = lhs_;
                                         rhs =
                                           (Unop { op = Ir.Ops.Identity; rhs });
                                         projections = (p.Tensor.projections);
@@ -174,7 +174,7 @@ let rhs_sequence c a b x p =
       let uncommented_comp =
         (Option.value ~default:Ir.Assignments.empty_comp) @@
           (Option.map (Some (c.Tensor.value))
-             ~f:(fun lhs ->
+             ~f:(fun lhs_ ->
                    Ir.Assignments.sequence
                      (let __cd_fwd_1 =
                         if Tensor.is_fwd_root c
@@ -291,7 +291,7 @@ let rhs_sequence c a b x p =
                                       {
                                         initialize_neutral = false;
                                         accum = Ir.Ops.Arg2;
-                                        lhs;
+                                        lhs = lhs_;
                                         rhs =
                                           (Unop { op = Ir.Ops.Identity; rhs });
                                         projections = (p.Tensor.projections);
@@ -313,7 +313,7 @@ let lhs_sequence a b x y p =
           (Option.map
              ([%ocaml.error
                 "ppx_ocannl %cd: code cannot be used as an assignment operand; assign to the target in an earlier statement, then reference that target"])
-             ~f:(fun lhs ->
+             ~f:(fun lhs_ ->
                    Ir.Assignments.sequence
                      (let __cd_fwd_1 =
                         Ir.Assignments.sequence
@@ -429,7 +429,7 @@ let lhs_sequence a b x y p =
                                       {
                                         initialize_neutral = false;
                                         accum = Ir.Ops.Arg2;
-                                        lhs;
+                                        lhs = lhs_;
                                         rhs =
                                           (Unop { op = Ir.Ops.Identity; rhs });
                                         projections = (p.Tensor.projections);
@@ -449,7 +449,7 @@ let rhs_if_code_branches cond c a b x y p =
       let uncommented_comp =
         (Option.value ~default:Ir.Assignments.empty_comp) @@
           (Option.map (Some (c.Tensor.value))
-             ~f:(fun lhs ->
+             ~f:(fun lhs_ ->
                    Ir.Assignments.sequence
                      (let __cd_fwd_1 =
                         if Tensor.is_fwd_root c
@@ -561,7 +561,7 @@ let rhs_if_code_branches cond c a b x y p =
                                       {
                                         initialize_neutral = false;
                                         accum = Ir.Ops.Arg2;
-                                        lhs;
+                                        lhs = lhs_;
                                         rhs =
                                           (Unop { op = Ir.Ops.Identity; rhs });
                                         projections = (p.Tensor.projections);
@@ -583,7 +583,7 @@ let lhs_if_code_branches cond a b x y z p =
           (Option.map
              ([%ocaml.error
                 "ppx_ocannl %cd: code cannot be used as an assignment operand; assign to the target in an earlier statement, then reference that target"])
-             ~f:(fun lhs ->
+             ~f:(fun lhs_ ->
                    Ir.Assignments.sequence
                      (let __cd_fwd_1 =
                         if cond
@@ -694,7 +694,7 @@ let lhs_if_code_branches cond a b x y z p =
                                       {
                                         initialize_neutral = false;
                                         accum = Ir.Ops.Arg2;
-                                        lhs;
+                                        lhs = lhs_;
                                         rhs =
                                           (Unop { op = Ir.Ops.Identity; rhs });
                                         projections = (p.Tensor.projections);

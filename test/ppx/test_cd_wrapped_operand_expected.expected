@@ -1,0 +1,42 @@
+if .value (raw, false) reads b (7.0): true
+if .value (raw, false) leaves untaken branch a as fwd root: true
+if .value (raw, false) consumes taken branch b fwd code: true
+if .value (raw, true) reads a (3.0): true
+if .value (raw, true) consumes taken branch a fwd code: true
+if .value (raw, true) leaves untaken branch b as fwd root: true
+if .value (~projections, false) reads b (7.0): true
+if .value (~projections, true) reads a (3.0): true
+match .value (Some x) reads a (5.0): true
+match .value (None) reads b (11.0): true
+let open .value reads shadowed module tensor (17.0): true
+let open .value reads module-only tensor (13.0): true
+let module .value reads module tensor (23.0): true
+let module .value evaluates module body once: true
+nested wrapper (true) reads opened tensor (29.0): true
+nested wrapper (false) reads matched tensor (31.0): true
+if .grad (raw, false) reads b.grad (43.0): true
+if .grad (raw, true) reads a.grad (41.0): true
+lhs if .value (false) updates b (53.0): true
+lhs if .value (false) leaves a untouched (101.0): true
+lhs if .value (true) updates a (53.0): true
+lhs if .value (true) leaves b untouched (103.0): true
+user binding nondiff__for_rhs1 is not captured (59.0): true
+user binding __cd_rhs1 is not captured (61.0): true
+if code vs %oc empty_comp (false) leaves t as fwd root: true
+if code vs %oc empty_comp (true) consumes t fwd code: true
+wrapped non-ident .merge evaluates lookup once: true
+projection callback does not capture user lhs in wrapper condition (83.0): true
+(if c then a else b).value (false) reads b (101.0): true
+(if c then a else b).value evaluates condition once: true
+(if c then a else b).value (true) reads a (97.0): true
+(if c then a else b).grad =: src (false) updates b.grad (107.0): true
+(if c then a else b).grad =: src (false) leaves a.grad untouched (109.0): true
+projection callback avoids einsum stride lhs (true -> 30.0): true
+projection callback avoids einsum stride lhs (false -> 9.0): true
+projection callback avoids outer bool lhs + einsum stride lhs_ (true -> 30.0): true
+projection callback avoids outer bool lhs + einsum stride lhs_ (false -> 9.0): true
+make_fresh_ident avoids string-literal token __cd_rhs1 (131.0): true
+projection callback avoids nested %cd einsum stride lhs_ (true -> 30.0): true
+projection callback avoids nested %cd einsum stride lhs_ (false -> 9.0): true
+projection callback avoids nested %cd einsum stride rhs_ (main -> 6.0): true
+projection callback avoids nested %cd einsum stride rhs_ (nested -> 30.0): true
