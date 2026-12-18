@@ -588,30 +588,21 @@ let canon =
   SC.canonicalize (Option.value_exn ~here:[%here] !captured)
 
 let base_ctx = Context.cpu ()
-let timing_identity = Context.timing_identity base_ctx
-let keyed = Option.is_some timing_identity
+let base_snap = Cache_plant_ctx.snapshot base_ctx
+let keyed = Cache_plant_ctx.keyed base_snap
 
 (* Planting and lookup under the routine's own key; each call site names its directory as a
    literal-bound constant, so the cache-directory scan can check it. *)
-let plant =
-  Cache_plant.plant ~backend:backend_name
-    ~facts:(Context.backend_facts_of_name backend_name)
-    ~timing_identity
-    ~limits:(Context.hardware_limits base_ctx)
-    ~capabilities:(Context.codegen_capabilities base_ctx)
+let plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ~cache_dir canon =
+  (Cache_plant_ctx.plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ~cache_dir base_snap canon)
+    .Cache_plant.ios
 
 (* An entry's schedule as a report's [best_schedule] spells it: the prelude, then each segment's. *)
 let flat_saved (e : SC.entry) =
   e.saved
   @ Option.value_map e.segments ~default:[] ~f:(List.concat_map ~f:(fun seg -> seg.SC.seg_saved))
 
-let pin_key =
-  Cache_plant.key ~backend:backend_name
-    ~facts:(Context.backend_facts_of_name backend_name)
-    ~timing_identity
-    ~limits:(Context.hardware_limits base_ctx)
-    ~capabilities:(Context.codegen_capabilities base_ctx)
-    canon
+let pin_key = Cache_plant_ctx.key base_snap canon
 
 (* The in-process legs rest their claims on their own cache operations under the same shared rule,
    the lookups that verify a result among them; their real stores, all in [legs_dir], are judged
@@ -1051,14 +1042,7 @@ let () =
           Context.release ctx;
           SC.canonicalize (Option.value_exn ~here:[%here] !captured)
         in
-        let arm_a_key =
-          Cache_plant.key ~backend:backend_name
-            ~facts:(Context.backend_facts_of_name backend_name)
-            ~timing_identity
-            ~limits:(Context.hardware_limits base_ctx)
-            ~capabilities:(Context.codegen_capabilities base_ctx)
-            arm_a_canon
-        in
+        let arm_a_key = Cache_plant_ctx.key base_snap arm_a_canon in
         let n_arm = ref 0 in
         let rec_ios =
           snd
@@ -1571,14 +1555,10 @@ let gpu_leg_ios = ref []
 let () =
   let auto_ctx = Context.auto () in
   let is_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts auto_ctx) in
-  let gpu_keyed = Option.is_some (Context.timing_identity auto_ctx) in
+  let gpu_snap = Cache_plant_ctx.snapshot auto_ctx in
+  let gpu_keyed = Cache_plant_ctx.keyed gpu_snap in
   let gpu_leg = Verdict.leg ~when_:is_gpu ~on:"GPU backend" () in
   let pe, comp = placement_chain in
-  let gpu_backend = Context.backend_name auto_ctx in
-  let gpu_facts = Context.backend_facts auto_ctx in
-  let gpu_timing_id = Context.timing_identity auto_ctx in
-  let gpu_limits = Context.hardware_limits auto_ctx in
-  let gpu_caps = Context.codegen_capabilities auto_ctx in
   let approx_equal a b = Float.(abs (a -. b) <= 1e-4) in
   let run_gpu () =
     Scripted_search.clear_cache_dir gpu_legs_dir;
@@ -1596,10 +1576,7 @@ let () =
       Context.release ctx;
       SC.canonicalize (Option.value_exn ~here:[%here] !captured)
     in
-    let gpu_key =
-      Cache_plant.key ~backend:gpu_backend ~facts:gpu_facts ~timing_identity:gpu_timing_id
-        ~limits:gpu_limits ~capabilities:gpu_caps gpu_canon
-    in
+    let gpu_key = Cache_plant_ctx.key gpu_snap gpu_canon in
     let gpu_settings = [ ("autotune_pin_dir", gpu_legs_dir); ("autotune_keep_fraction", "1.0") ] in
     let _, _, _, rec_ios =
       search_with_segments ~ctx:auto_ctx ~known:gpu_known ~output:pe ~settings:gpu_settings
@@ -1665,9 +1642,8 @@ let () =
               (function
                 | FI.Autotune_before_winner_replay when List.is_empty !planted_serial ->
                     planted_serial :=
-                      Cache_plant.plant ~saved:[] ~cache_dir:gpu_legs_dir ~backend:gpu_backend
-                        ~facts:gpu_facts ~timing_identity:gpu_timing_id ~limits:gpu_limits
-                        ~capabilities:gpu_caps gpu_canon
+                      (Cache_plant_ctx.plant ~saved:[] ~cache_dir:gpu_legs_dir gpu_snap gpu_canon)
+                        .Cache_plant.ios
                 | _ -> ())
               ~f:(fun () ->
                 Scripted_search.scripted ~settings:gpu_settings ~measure:(measure `Forward)

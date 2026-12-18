@@ -98,18 +98,10 @@ let canon =
   in
   SC.canonicalize (Option.value_exn ~here:[%here] !captured)
 
-let backend = Context.backend_name base_ctx
-let timing_identity = Context.timing_identity base_ctx
-let limits = Context.hardware_limits base_ctx
-let capabilities = Context.codegen_capabilities base_ctx
-
-let key =
-  Cache_plant.key ~backend
-    ~facts:(Context.backend_facts_of_name backend)
-    ~timing_identity ~limits ~capabilities canon
+let base_snap = Cache_plant_ctx.snapshot base_ctx
 
 (* Timed-cache reuse needs a concrete device identity; without one nothing is looked up. *)
-let cache_available = Option.is_some key
+let cache_available = Cache_plant_ctx.keyed base_snap
 
 (* Each leg records its I/O, and a claim resting on the replay is waived where the plant's store or
    the call's lookup was refused ([Cache_plant.unless_unkeyed_or_refused]). *)
@@ -121,13 +113,9 @@ let replay_claim ?unless = Cache_plant.unless_unkeyed_or_refused ?unless ~identi
 let planted = ref []
 
 let plant ~saved ~segments =
-  let ios =
-    Cache_plant.plant ~saved ?segments ~cache_dir ~backend
-      ~facts:(Context.backend_facts_of_name backend)
-      ~timing_identity ~limits ~capabilities canon
-  in
-  planted := !planted @ ios;
-  ios
+  let p = Cache_plant_ctx.plant ~saved ?segments ~cache_dir base_snap canon in
+  planted := !planted @ p.Cache_plant.ios;
+  p.Cache_plant.ios
 
 (* The call's report and values, and its lookups -- what a replay claim rests on beside the plant
    (the re-search's own store does not). *)

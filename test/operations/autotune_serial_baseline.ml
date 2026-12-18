@@ -254,13 +254,9 @@ let () =
   let canon = Option.value_exn ~here:[%here] !canon in
   (* A pre-gh-552 entry, written before [default_ms] existed; also pre-gh-579: no stored tensorized
      best, so a replay of it reports none. *)
-  ignore
-    (Cache_plant.plant ~best_ms:1e-6 ~baseline_ms:1e-6 ~cache_dir ~backend
-       ~facts:(Context.backend_facts_of_name backend)
-       ~timing_identity:(Context.timing_identity ctx) ~limits:(Context.hardware_limits ctx)
-       ~capabilities:(Context.codegen_capabilities ctx)
-       canon
-      : SC.cache_io list);
+  let plant_producer =
+    Cache_plant_ctx.producer_of_ctx ~best_ms:1e-6 ~baseline_ms:1e-6 ~cache_dir ctx canon
+  in
   let report = ref None in
   let ctx = Context.auto () in
   let ctx, routine =
@@ -272,7 +268,9 @@ let () =
   let got = Context.get_values ctx mc.Tensor.value in
   let r = Option.value_exn ~here:[%here] !report in
   accounting "poisoned-cache search" r;
-  let cache_available = Option.is_some (Context.timing_identity ctx) in
+  let cache_available =
+    plant_producer.Cache_plant.keyed && Option.is_some (Context.timing_identity ctx)
+  in
   Cache_plant.unless_unkeyed ~identity:cache_available
     "a serial cache entry is rejected on GPU backends and honoured on CPU ones"
     (Bool.equal (replayed r) (not is_gpu));

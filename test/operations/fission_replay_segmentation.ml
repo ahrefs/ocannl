@@ -108,9 +108,8 @@ let pre_digests tuples =
 (* A routine under test: its base lowering (what [Autotune.tune] replays against) and the context
    facts its cache key is made of. *)
 type routine = {
-  base_ctx : Context.t;
+  snap : Cache_plant_ctx.snapshot;
   limits : Ir.Backend_intf.hardware_limits;
-  caps : Ir.Backend_intf.codegen_capabilities;
   base_opt : LL.optimized;
   base_canon : SC.canonical;
 }
@@ -127,9 +126,8 @@ let lower comp =
   in
   let base_opt = Option.value_exn ~here:[%here] !captured in
   {
-    base_ctx;
+    snap = Cache_plant_ctx.snapshot base_ctx;
     limits = Context.hardware_limits base_ctx;
-    caps = Context.codegen_capabilities base_ctx;
     base_opt;
     base_canon = SC.canonicalize base_opt;
   }
@@ -153,22 +151,11 @@ let replay_fission rut ~plan () =
     ~schedule:(fun _ _ -> Some [])
     ~preset:(preset rut) ~zero_sched:(zero_sched rut) ~static_indices:[] (copy rut.base_opt)
 
-let cache_key rut =
-  Cache_plant.key
-    ~backend:(Context.backend_name rut.base_ctx)
-    ~facts:(Context.backend_facts rut.base_ctx)
-    ~timing_identity:(Context.timing_identity rut.base_ctx)
-    ~limits:rut.limits ~capabilities:rut.caps rut.base_canon
+let cache_key rut = Cache_plant_ctx.key rut.snap rut.base_canon
 
 (* A fissioned winner stored the way [Autotune.tune] stores one. *)
 let store ~cache_dir rut segments =
-  ignore
-    (Cache_plant.plant ~segments ~cache_dir
-       ~backend:(Context.backend_name rut.base_ctx)
-       ~facts:(Context.backend_facts rut.base_ctx)
-       ~timing_identity:(Context.timing_identity rut.base_ctx)
-       ~limits:rut.limits ~capabilities:rut.caps rut.base_canon
-      : SC.cache_io list)
+  ignore (Cache_plant_ctx.plant ~segments ~cache_dir rut.snap rut.base_canon : Cache_plant.producer)
 
 let tune ?search ~name ~cache_dir comp ~read =
   let report = ref None in

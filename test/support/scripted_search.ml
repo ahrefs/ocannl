@@ -122,27 +122,58 @@ type observed = {
   identity : bool;  (** Whether the search's context had a timing identity to key the cache on. *)
 }
 
+let observed_identity : bool option ref = ref None
+
+(* Records the single timing identity read a search actually keyed under so [search] derives
+   [observed.identity] from that read rather than querying [Context.timing_identity] a second time
+   (gh-ocannl-2927). *)
+let observe_timing_identity tid =
+  observed_identity := Some (Option.is_some tid);
+  tid
+
+module Driver = struct
+  include Autotune.Context_driver
+
+  let timing_identity ctx = observe_timing_identity (Autotune.Context_driver.timing_identity ctx)
+end
+
+module Observing_autotune = Autotune.Make (Driver)
+
+let observe_tune tune = if phys_equal tune Autotune.tune then Observing_autotune.tune else tune
+
+let with_observed_identity f =
+  let prev = !observed_identity in
+  observed_identity := None;
+  Exn.protect
+    ~finally:(fun () -> observed_identity := prev)
+    ~f:(fun () ->
+      let result = f () in
+      (result, !observed_identity))
+
 (* One [Autotune.tune] of [comp] in [?ctx] (a fresh [Context.cpu ()] by default) under [scripted],
    at one repeat, with [?beam_width] (2), [?rounds] (0) and [?cache_dir] (none); [?log] and
-   [?progress] are passed through. [?tune] is the tuner to call, [Autotune.tune] by default: a test
-   injecting a fault into a driver call passes its [Autotune.Make (Wrapped_driver)]'s [tune]. With
-   [?output] the shipped routine is run and that tensor's values read; without, the routine is
+   [?progress] are passed through. [?tune] is the tuner to call, [Autotune.tune] (observed through
+   {!Observing_autotune} so the timing identity is read once) by default: a test injecting a fault
+   into a driver call passes its [Autotune.Make (Wrapped_driver)]'s [tune] (wrapping {!Driver} or
+   calling {!observe_timing_identity} so [observed.identity] still follows the search's own read).
+   With [?output] the shipped routine is run and that tensor's values read; without, the routine is
    released unrun. The harness releases what it owns, on a return or a raise alike, every release
    attempted and the first failure kept: the latest context the search shipped, then the root it
    created when no [?ctx] was given -- a supplied [ctx] stays the caller's, usable after a raise.
    [tag] names the search in a failure. *)
 let search ?settings ?attempt_clock ?ctx ?output ?(cache_dir = "") ?(beam_width = 2) ?(rounds = 0)
     ?log ?progress ?(tune = Autotune.tune) ~tag ~measure comp =
+  let tune = observe_tune tune in
   with_root ?ctx @@ fun root ->
   let report = ref None in
-  let identity = Option.is_some (Context.timing_identity root) in
-  let (output, ios), record =
+  let (output, ios, observed), record =
     scripted ?settings ?attempt_clock ~measure (fun () ->
-        let (child, routine), ios =
+        let ((child, routine), observed), ios =
           SC.recording_cache_io (fun () ->
-              tune ~beam_width ~rounds ~repeats:1 ~cache_dir ?log ?progress
-                ~report:(fun r -> report := Some r)
-                root comp Ir.Indexing.Empty)
+              with_observed_identity (fun () ->
+                  tune ~beam_width ~rounds ~repeats:1 ~cache_dir ?log ?progress
+                    ~report:(fun r -> report := Some r)
+                    root comp Ir.Indexing.Empty))
         in
         (* The latest context the search shipped: released before the root it derives from. *)
         let shipped = ref child in
@@ -150,11 +181,12 @@ let search ?settings ?attempt_clock ?ctx ?output ?(cache_dir = "") ?(beam_width 
           (fun () -> !shipped)
           (fun () ->
             match output with
-            | None -> ([||], ios)
+            | None -> ([||], ios, observed)
             | Some (t : Tensor.t) ->
                 shipped := Context.run child routine;
-                (Context.get_values !shipped t.value, ios)))
+                (Context.get_values !shipped t.value, ios, observed)))
   in
+  let identity = match observed with Some b -> b | None -> not (List.is_empty ios) in
   match !report with
   | Some report ->
       {

@@ -202,14 +202,11 @@ let () =
         List.map tuples ~f:(fun (_, _, _, post) -> post))
       fctx chain_comp Ir.Indexing.Empty
   in
-  let blimits = Context.hardware_limits bctx in
-  let bcaps = Context.codegen_capabilities bctx in
+  let bctx_snap = Cache_plant_ctx.snapshot bctx in
   (* Also pre-gh-579: no stored tensorized best, so a replay of it reports none. *)
   ignore
-    (Cache_plant.plant ~segments:!saved_segments ~cache_dir ~backend:(Context.backend_name bctx)
-       ~facts:(Context.backend_facts bctx) ~timing_identity:(Context.timing_identity bctx)
-       ~limits:blimits ~capabilities:bcaps base_canon
-      : SC.cache_io list);
+    (Cache_plant_ctx.plant ~segments:!saved_segments ~cache_dir bctx_snap base_canon
+      : Cache_plant.producer);
   let hit_report = ref None in
   let hctx = Context.auto () in
   let hctx, hroutine =
@@ -219,9 +216,8 @@ let () =
   in
   let hctx = Context.run hctx hroutine in
   let got_hit = Context.get_values hctx e.Tensor.value in
-  let cache_claim =
-    Cache_plant.unless_unkeyed ~identity:(Option.is_some (Context.timing_identity bctx))
-  in
+  let cache_available = Cache_plant_ctx.keyed bctx_snap in
+  let cache_claim = Cache_plant.unless_unkeyed ~identity:cache_available in
   (match !hit_report with
   | Some r ->
       cache_claim "hand-crafted fissioned entry hits the cache" (replayed r);
@@ -252,7 +248,6 @@ let () =
   accounting "chain search" r1;
   accounting "chain second call" r2;
   p_close "tuned fissionable chain values correct" got_t1 expected_e ~tol:approx_tol;
-  let cache_available = Option.is_some (Context.timing_identity bctx) in
   let chain_first_cacheable = cache_available && r1.Autotune.timings_contended = 0 in
   (* The load's own evidence, for the claims below that a refused search cannot satisfy — scoped to
      the report whose absence it explains, and within it to the candidate whose refusal explains it
@@ -296,13 +291,7 @@ let () =
      thresholds, so a config change can redefine the default pipeline without missing the cache.
      Simulated by rewriting the stored entry's fingerprint: the entry still hits — the winner replay
      is config-independent — but the config-relative default reference is dropped. *)
-  let key2 =
-    let regime =
-      SC.resolve_regime ~facts:(Context.backend_facts bctx) ~limits:blimits ~capabilities:bcaps
-        ~backend:(Context.backend_name bctx) ()
-    in
-    SC.cache_key ~timing_identity:(Context.timing_identity bctx) ~regime base_canon
-  in
+  let key2 = Cache_plant_ctx.key bctx_snap base_canon in
   (match SC.lookup ~dir:cache_dir2 ~key:key2 with
   | Some entry ->
       (* gh-ocannl-995: the old GPU fingerprint carried only config, so a changed default policy

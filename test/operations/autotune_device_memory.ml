@@ -306,18 +306,10 @@ let floor_scenarios ~backend_name ~on_gpu ~baseline_links ~check_values comp =
       let canon =
         SC.canonicalize (Context.lowered_for_decisions ctx fused_comp Ir.Indexing.Empty)
       in
-      let backend = Context.backend_name ctx
-      and facts = Context.backend_facts ctx
-      and limits = Context.hardware_limits ctx
-      and capabilities = Context.codegen_capabilities ctx
-      and timing_identity = Context.timing_identity ctx in
-      let identity =
-        Option.is_some (Plant.key ~backend ~facts ~limits ~capabilities ~timing_identity canon)
-      in
-      let writes =
-        Plant.plant
+      let planted =
+        Cache_plant_ctx.producer_of_ctx
           ~saved:[ SC.Fuse_epilogue { target = -1; shared = true } ]
-          ~cache_dir:cache_dir_6c ~backend ~facts ~limits ~capabilities ~timing_identity canon
+          ~cache_dir:cache_dir_6c ctx canon
       in
       let capacity = live_working () + ((f.lf_working_bytes + exact.ld_working_bytes) / 2) in
       let report = ref None in
@@ -328,7 +320,7 @@ let floor_scenarios ~backend_name ~on_gpu ~baseline_links ~check_values comp =
                   ~report:(fun r -> report := Some r)
                   fused_comp))
       in
-      Plant.unless_unkeyed_or_refused ~identity (writes @ reads) label
+      Plant.unless_unkeyed_or_refused ~identity:planted.keyed (planted.ios @ reads) label
         (Option.exists !report ~f:(fun r ->
              refused_for_memory r
              &&

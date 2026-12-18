@@ -79,11 +79,11 @@ let timing_matches ~facts ~key_timing ~entry_objective =
 let timing_identity_hook : (unit -> unit) ref = ref Fn.id
 
 module Hooked_timing_driver = struct
-  include Autotune.Context_driver
+  include Scripted_search.Driver
 
   let timing_identity ctx =
     !timing_identity_hook ();
-    Autotune.Context_driver.timing_identity ctx
+    Scripted_search.Driver.timing_identity ctx
 end
 
 module Hooked_autotune = Autotune.Make (Hooked_timing_driver)

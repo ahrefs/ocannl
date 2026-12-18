@@ -62,24 +62,13 @@ let serial_values_and_plant ~tag comp (output : Tensor.t) =
   let ctx = Context.run ctx routine in
   let values = Context.get_values ctx output.Tensor.value in
   let canon = SC.canonicalize (Option.value_exn ~here:[%here] !opt_ref) in
-  let root_tid = Context.timing_identity root in
-  let plant_info =
-    ( Option.is_some root_tid,
-      Context.backend_name root,
-      Context.backend_facts root,
-      root_tid,
-      Context.hardware_limits root,
-      Context.codegen_capabilities root,
-      canon )
-  in
+  let plant_info = (Cache_plant_ctx.snapshot root, canon) in
   Context.release ctx;
   Context.release root;
   (nonzero tag values, plant_info)
 
 let serial_values ~tag comp (output : Tensor.t) = fst (serial_values_and_plant ~tag comp output)
-
-let plant_entry ~cache_dir (_id, backend, facts, timing_identity, limits, capabilities, canon) =
-  Cache_plant.plant ~cache_dir ~backend ~facts ~timing_identity ~limits ~capabilities canon
+let plant_entry ~cache_dir (snap, canon) = Cache_plant_ctx.plant ~cache_dir snap canon
 
 let double_run_tune ?settings ?timing_ctx ~beam_width ~rounds ~cache_dir ~measure ~output comp =
   let report = ref None in
@@ -87,19 +76,20 @@ let double_run_tune ?settings ?timing_ctx ~beam_width ~rounds ~cache_dir ~measur
     Scripted_search.scripted ?settings ~measure (fun () ->
         let root = Context.cpu () in
         let tctx = Option.map timing_ctx ~f:(fun mk -> mk ()) in
-        let search_ctx = Option.value tctx ~default:root in
-        let identity = Option.is_some (Context.timing_identity search_ctx) in
         Exn.protect
           ~finally:(fun () ->
             Option.iter tctx ~f:Context.release;
             Context.release root)
           ~f:(fun () ->
-            let (ctx, routine), ios =
+            let ((ctx, routine), observed), ios =
               SC.recording_cache_io (fun () ->
-                  Autotune.tune ~beam_width ~rounds ~repeats:1 ~cache_dir ?timing_ctx:tctx
-                    ~report:(fun r -> report := Some r)
-                    root comp Ir.Indexing.Empty)
+                  Scripted_search.with_observed_identity (fun () ->
+                      (Scripted_search.observe_tune Autotune.tune)
+                        ~beam_width ~rounds ~repeats:1 ~cache_dir ?timing_ctx:tctx
+                        ~report:(fun r -> report := Some r)
+                        root comp Ir.Indexing.Empty))
             in
+            let identity = match observed with Some b -> b | None -> not (List.is_empty ios) in
             let ctx = Context.run (Context.run ctx routine) routine in
             let values = Context.get_values ctx output.Tensor.value in
             Context.release ctx;
@@ -168,8 +158,8 @@ let () =
   (* Rewrite stored entry's default_fingerprint to verify stale reference is dropped while hit
      survives. *)
   let bctx = Context.cpu () in
-  let bctx_tid = Context.timing_identity bctx in
-  let bctx_identity = Option.is_some bctx_tid in
+  let bctx_snap = Cache_plant_ctx.snapshot bctx in
+  let bctx_identity = Cache_plant_ctx.keyed bctx_snap in
   let base_opt = ref None in
   let bctx2, _ =
     Context.compile
@@ -179,21 +169,13 @@ let () =
       bctx chain_comp Ir.Indexing.Empty
   in
   let base_canon = SC.canonicalize (Option.value_exn ~here:[%here] !base_opt) in
-  let bctx_backend = Context.backend_name bctx
-  and bctx_facts = Context.backend_facts bctx
-  and bctx_limits = Context.hardware_limits bctx
-  and bctx_caps = Context.codegen_capabilities bctx in
-  let regime =
-    SC.resolve_regime ~facts:bctx_facts ~limits:bctx_limits ~capabilities:bctx_caps
-      ~backend:bctx_backend ()
-  in
-  let key_chain = SC.cache_key ~timing_identity:bctx_tid ~regime base_canon in
+  let key_chain = Cache_plant_ctx.key bctx_snap base_canon in
   Context.release bctx2;
   Context.release bctx;
   let stale_lookup, stale_lookup_ios =
     SC.recording_cache_io (fun () -> SC.lookup ~dir:cache_chain ~key:key_chain)
   in
-  let chain_extra_store_ios =
+  let chain_extra_store_producer =
     match stale_lookup with
     | Some stale_entry ->
         let (), stale_store_ios =
@@ -212,7 +194,7 @@ let () =
           (replayed obs_c3.report && Option.is_none obs_c3.report.Autotune.default_ms);
         p_close "chain: stale-fingerprint replay values match expected" obs_c3.output expected_e
           ~tol:approx_tol;
-        stale_store_ios
+        { Cache_plant.keyed = bctx_identity; ios = stale_store_ios }
     | None ->
         let chain_ios = obs_c1.ios @ stale_lookup_ios in
         Cache_plant.unless_unkeyed_or_refused
@@ -224,15 +206,13 @@ let () =
           chain_ios "chain: stale-fingerprint replay values match expected" false;
         (* Attempt a second independent keyed store into [cache_chain] even when [stale_lookup]
            missed so [not_every_store_refused] always judges two attempts in [cache_chain]. *)
-        Cache_plant.plant ~cache_dir:cache_chain ~backend:bctx_backend ~facts:bctx_facts
-          ~timing_identity:bctx_tid ~limits:bctx_limits ~capabilities:bctx_caps base_canon
+        Cache_plant_ctx.plant ~cache_dir:cache_chain bctx_snap base_canon
   in
   Cache_plant.charge ledger ~dir:cache_chain ~bound:1
     { Cache_plant.keyed = obs_c1.identity; ios = obs_c1.ios };
   Cache_plant.charge ledger ~dir:cache_chain ~bound:0
     { Cache_plant.keyed = obs_c2.identity; ios = obs_c2.ios };
-  Cache_plant.charge ledger ~dir:cache_chain ~bound:1
-    { Cache_plant.keyed = bctx_identity; ios = chain_extra_store_ios };
+  Cache_plant.charge ledger ~dir:cache_chain ~bound:1 chain_extra_store_producer;
   Cache_plant.judge_stores ledger ~dir:cache_chain
     "chain: not every schedule-cache store was refused";
 
@@ -250,7 +230,6 @@ let () =
   let got_mm_serial, mm_plant_info =
     serial_values_and_plant ~tag:"fss_mm_serial" (named "fss_mm_serial" (Train.forward mc0)) mc0
   in
-  let mm_plant_id, _, _, _, _, _, _ = mm_plant_info in
   let%op mc1 = ma * mb in
   let mm_comp = named "fss_mm_tuned" (Train.forward mc1) in
   let mm_measure (w : Scripted_search.window) =
@@ -282,11 +261,10 @@ let () =
     ~tol:approx_tol;
   (* Second independent keyed store into [cache_mm] after [mr2] has replayed, so persistent store
      refusals in [cache_mm] cannot turn replay coverage into a permanent skip. *)
-  let mm_plant_ios = plant_entry ~cache_dir:cache_mm mm_plant_info in
+  let mm_plant_producer = plant_entry ~cache_dir:cache_mm mm_plant_info in
   Cache_plant.charge ledger ~dir:cache_mm ~bound:1 { Cache_plant.keyed = mm1_id; ios = mm1_ios };
   Cache_plant.charge ledger ~dir:cache_mm ~bound:0 { Cache_plant.keyed = mm2_id; ios = mm2_ios };
-  Cache_plant.charge ledger ~dir:cache_mm ~bound:1
-    { Cache_plant.keyed = mm_plant_id; ios = mm_plant_ios };
+  Cache_plant.charge ledger ~dir:cache_mm ~bound:1 mm_plant_producer;
   Cache_plant.judge_stores ledger ~dir:cache_mm "matmul: not every schedule-cache store was refused";
 
   (* === Leg 3: single-site per-fission-segment sketches (F_sketch) === *)
