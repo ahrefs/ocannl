@@ -119,15 +119,26 @@ def wait_zombie(proc, timeout=None):
 
 
 def reap_or_kill(proc):
-    """Kill `proc` if it is still running, then reap it within a load-tolerant bound."""
-    if proc.poll() is None:
-        with contextlib.suppress(OSError):
-            proc.kill()
-    timeout = load_tolerant_timeout(10.0)
+    """Kill `proc` if it is still running, then reap it within a load-tolerant bound.
+
+    Reaps via `wait` rather than `communicate` so a surviving descendant that inherited `proc`'s
+    pipes cannot hang cleanup after `proc` itself has been killed, then closes any pipe handles.
+    """
     try:
-        proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired as exc:
-        raise TimeoutError(f"failed to reap child pid {proc.pid} within {timeout:.1f}s") from exc
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.kill()
+        timeout = load_tolerant_timeout(10.0)
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise TimeoutError(f"failed to reap child pid {proc.pid} within {timeout:.1f}s") from exc
+    finally:
+        for name in ("stdin", "stdout", "stderr"):
+            pipe = getattr(proc, name, None)
+            if pipe is not None:
+                with contextlib.suppress(OSError):
+                    pipe.close()
 
 
 def publish_pid(path, pid):
@@ -522,6 +533,11 @@ class CellGroupTest(unittest.TestCase):
 
     def collect_driver_timeout_diagnostics(self, driver):
         """Request a SIGUSR1 Python stack dump, then kill and reap `driver`, returning `(out, err)`."""
+        def decode_partial(value):
+            if isinstance(value, bytes) and getattr(driver, "text_mode", False):
+                return value.decode(driver.encoding or "utf-8", errors="replace")
+            return value
+
         if driver.poll() is None and hasattr(signal, "SIGUSR1"):
             with contextlib.suppress(ProcessLookupError, OSError):
                 driver.send_signal(signal.SIGUSR1)
@@ -529,13 +545,18 @@ class CellGroupTest(unittest.TestCase):
             return driver.communicate(timeout=load_tolerant_timeout(1.0, cap_s=10.0))
         except subprocess.TimeoutExpired:
             driver.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                driver.wait(timeout=load_tolerant_timeout(10.0))
             try:
-                return driver.communicate(timeout=load_tolerant_timeout(10.0))
+                # A surviving descendant (e.g. an uncollected bare builder) may still hold
+                # inherited pipes after the driver is reaped; drain briefly instead of waiting
+                # out the full reap cap on EOF.
+                return driver.communicate(timeout=load_tolerant_timeout(1.0, cap_s=5.0))
             except subprocess.TimeoutExpired as exc:
-                return exc.output, exc.stderr
+                return decode_partial(exc.output), decode_partial(exc.stderr)
 
     def communicate_with_load_cap(
-        self, driver, pid, *, label, base_s=15.0, cap_s=120.0, timeout=None
+        self, driver, pid=None, *, label, base_s=15.0, cap_s=120.0, timeout=None
     ):
         """Wait for `driver` to exit and drain its streams within a load-tolerant cap.
 
@@ -550,17 +571,43 @@ class CellGroupTest(unittest.TestCase):
             remaining = limit - (time.monotonic() - started)
             if remaining <= 0:
                 if driver.poll() is not None:
-                    try:
-                        return driver.communicate(timeout=load_tolerant_timeout(5.0))
-                    except subprocess.TimeoutExpired:
-                        break
+                    # Only drain pipes whose write ends are already closed (POLLHUP on POSIX); a
+                    # surviving descendant still holding an inherited pipe open -- even with
+                    # buffered output -- must enter timeout diagnostics rather than receive a
+                    # fresh post-deadline window.
+                    open_pipes = [
+                        pipe
+                        for pipe in (
+                            getattr(driver, "stdout", None),
+                            getattr(driver, "stderr", None),
+                        )
+                        if pipe is not None and not getattr(pipe, "closed", False)
+                    ]
+                    ready = True
+                    if os.name == "posix" and open_pipes and hasattr(select, "poll"):
+                        for pipe in open_pipes:
+                            try:
+                                poller = select.poll()
+                                poller.register(pipe, select.POLLIN)
+                                events = poller.poll(0)
+                                if not events or not (events[0][1] & select.POLLHUP):
+                                    ready = False
+                                    break
+                            except (OSError, TypeError, ValueError):
+                                ready = False
+                                break
+                    if ready:
+                        try:
+                            return driver.communicate(timeout=1.0)
+                        except subprocess.TimeoutExpired:
+                            break
                 break
             step = remaining if timeout is not None else min(1.0, remaining)
             try:
                 return driver.communicate(timeout=step)
             except subprocess.TimeoutExpired:
                 continue
-        descendant_alive = self.alive(pid)
+        descendant_alive = None if pid is None else self.alive(pid)
         out, err = self.collect_driver_timeout_diagnostics(driver)
         self.fail(
             f"{label} exceeded {limit:.1f}s (load_ratio={_host_load_ratio():.2f}, "
@@ -679,7 +726,7 @@ class CellGroupTest(unittest.TestCase):
             stderr=subprocess.PIPE,
             text=True,
         )
-        child.communicate(timeout=10)
+        child.communicate(timeout=load_tolerant_timeout(10.0))
         self.wait_file(pidfile)
         orphan = int(pidfile.read_text())
         # On POSIX the group kill registered above collects the orphan on every path; Windows has
@@ -748,7 +795,7 @@ class CellGroupTest(unittest.TestCase):
                 watch_driver=True, pass_fds=(descriptor.fileno(),), stdout=subprocess.PIPE,
             )
             try:
-                stdout, _ = group.communicate(timeout=10)
+                stdout, _ = group.communicate(timeout=load_tolerant_timeout(10.0))
                 self.assertEqual((group.returncode, stdout), (0, b"caller data\n"))
             finally:
                 cell_group.terminate(group, grace=0.2)
@@ -820,7 +867,7 @@ class CellGroupTest(unittest.TestCase):
                 self.wait_file(ready)
                 if mode == "thread":
                     self.wait_file(after_thread)
-                out, err = proc.communicate(input=b"x", timeout=10)
+                out, err = proc.communicate(input=b"x", timeout=load_tolerant_timeout(10.0))
                 self.assertEqual(proc.returncode, 0, err)
                 return out, err
             finally:
@@ -956,6 +1003,37 @@ class CellGroupTest(unittest.TestCase):
         with self.assertRaisesRegex(TimeoutError, "4242"):
             reap_or_kill(proc)
         proc.kill.assert_called_once_with()
+        proc.stdin.close.assert_called_once_with()
+        proc.stdout.close.assert_called_once_with()
+        proc.stderr.close.assert_called_once_with()
+
+    @unittest.skipUnless(os.name == "posix", "pipe-holding descendant reap fixture requires POSIX")
+    def test_reap_or_kill_does_not_hang_on_descendant_holding_pipes(self):
+        pidfile = self.dir / "pipe-holder.pid"
+        kill_the_group_on_cleanup(self, pidfile)
+        group = cell_group.spawn(
+            self.python(
+                "import subprocess, sys, time\n"
+                "kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'])\n"
+                + publish_pid("sys.argv[1]", "kid.pid")
+                + "time.sleep(300)\n",
+                pidfile,
+            ),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        # LIFO cleanup: terminate the managed group/Job first so surviving descendants release
+        # inherited pipes (unblocking Windows communicate reader threads) before closing handles.
+        self.addCleanup(reap_or_kill, group)
+        self.addCleanup(cell_group.terminate, group, 0.2)
+        self.wait_file(pidfile, proc=group)
+        descendant = int(pidfile.read_text())
+        self.assertTrue(self.alive(descendant))
+        reap_or_kill(group)
+        self.assertIsNotNone(group.poll())
+        self.assertTrue(group.stdout.closed)
+        self.assertTrue(group.stderr.closed)
 
     def test_alive_treats_proc_oserror_as_not_alive(self):
         pid = 4242
@@ -1111,6 +1189,107 @@ class CellGroupTest(unittest.TestCase):
             close_fd.assert_called_once_with(99)
             if hasattr(os, "WNOWAIT"):
                 waitid.assert_called_once_with(os.P_PID, 12345, os.WEXITED | os.WNOWAIT)
+
+    @unittest.skipUnless(os.name == "posix", "open-pipe descendant fixture requires POSIX")
+    def test_communicate_with_load_cap_does_not_extend_expired_open_pipe(self):
+        # An exited driver whose pipe is still held open by a surviving descendant must enter
+        # timeout diagnostics immediately without another communicate drain attempt, whether the
+        # open pipes are empty or carry buffered output.
+        for buffered in (False, True):
+            with self.subTest(buffered=buffered):
+                pidfile = self.dir / f"post-deadline-holder-{buffered}.pid"
+                kill_the_group_on_cleanup(self, pidfile)
+                emit = (
+                    "sys.stdout.write('partial out\\n'); sys.stdout.flush()\n"
+                    "sys.stderr.write('partial err\\n'); sys.stderr.flush()\n"
+                    if buffered
+                    else ""
+                )
+                leaked = cell_group.spawn(
+                    self.python(
+                        "import subprocess, sys\n"
+                        + emit
+                        + "kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'])\n"
+                        + publish_pid("sys.argv[1]", "kid.pid"),
+                        pidfile,
+                    ),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                self.addCleanup(reap_or_kill, leaked)
+                self.addCleanup(cell_group.terminate, leaked, 0.2)
+                self.wait_file(pidfile, proc=leaked)
+                leaked.wait(timeout=load_tolerant_timeout(15.0))
+                holder_pid = int(pidfile.read_text())
+                events = []
+                real_communicate = leaked.proc.communicate
+                real_diagnostics = self.collect_driver_timeout_diagnostics
+
+                def record_communicate(*args, **kwargs):
+                    events.append("communicate")
+                    return real_communicate(*args, **kwargs)
+
+                def record_diagnostics(driver):
+                    events.append("diagnostics")
+                    return real_diagnostics(driver)
+
+                with (
+                    unittest.mock.patch.object(
+                        leaked.proc, "communicate", side_effect=record_communicate
+                    ),
+                    unittest.mock.patch.object(
+                        self, "collect_driver_timeout_diagnostics", side_effect=record_diagnostics
+                    ),
+                    self.assertRaises(AssertionError) as leaked_failure,
+                ):
+                    self.communicate_with_load_cap(
+                        leaked, holder_pid, label="open-pipe control", timeout=0
+                    )
+                self.assertTrue(events, "expected timeout diagnostics to run")
+                self.assertEqual(
+                    events[0],
+                    "diagnostics",
+                    f"open pipe attempted a post-deadline communicate before diagnostics: {events}",
+                )
+                self.assertIn("open-pipe control exceeded 0.0s", str(leaked_failure.exception))
+                self.assertIn("descendant_alive=True", str(leaked_failure.exception))
+
+    @unittest.skipUnless(os.name == "posix", "leader-exit group cleanup fixture requires POSIX")
+    def test_managed_fixture_cleanup_collects_sleeper_after_publication_failure(self):
+        # Force PID publication to fail after spawning a 300s sleeper so the leader exits and is
+        # reaped by wait_file before cleanup runs. kill_the_group(leader_pid) cannot reach the
+        # leaderless group via getpgid, whereas ManagedProcess retains the session pgid from spawn.
+        pidfile = self.dir / "pub-fail-witness.pid"
+        kill_the_group_on_cleanup(self, pidfile)
+        bad_published = "missing-dir/never.pid"
+        bad_pidfile = self.dir / bad_published
+        builder = (
+            "import subprocess, sys\n"
+            "kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'],\n"
+            "  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            + publish_pid(repr(str(pidfile)), "kid.pid")
+            + publish_pid("sys.argv[1]", "kid.pid")
+        )
+        with unittest.mock.patch.object(self, "addCleanup", wraps=self.addCleanup) as add_cleanup:
+            driver = self.gh1002_build_driver(builder, bad_published, bare=True)
+        # LIFO teardown must terminate the managed group/Job before reap_or_kill closes pipes
+        # (on Windows, closing a pipe while a descendant keeps communicate's reader thread blocked
+        # deadlocks on the buffered stream lock).
+        registered = [call.args[0] for call in add_cleanup.call_args_list]
+        self.assertEqual(registered, [reap_or_kill, cell_group.terminate])
+        with self.assertRaises(AssertionError):
+            self.wait_file(bad_pidfile, proc=driver)
+        self.assertIsNotNone(driver.poll())
+        self.assertFalse(bad_pidfile.exists())
+        sleeper = int(pidfile.read_text())
+        self.assertTrue(self.alive(sleeper), "expected sleeper to survive leader exit")
+        # Control: a leader-pid lookup cannot recover the group once the leader has been reaped.
+        kill_the_group(driver.pid)
+        self.assertTrue(self.alive(sleeper), "kill_the_group(reaped_pid) unexpectedly killed sleeper")
+        result = cell_group.terminate(driver, grace=0.2)
+        self.assertIs(result.observation, cell_group.GONE)
+        self.assertTrue(self.wait_gone(sleeper), "sleeper survived retained-pgid cleanup")
 
     @unittest.skipUnless(os.name == "posix", "SIGUSR1 stack diagnostics require POSIX")
     def test_lifecycle_waits_fail_loudly_on_surviving_or_exited_children(self):
@@ -2139,12 +2318,7 @@ class CellGroupTest(unittest.TestCase):
             text=True,
         )
 
-        def cleanup():
-            if driver.poll() is None:
-                driver.kill()
-            driver.communicate(timeout=10)
-
-        self.addCleanup(cleanup)
+        self.addCleanup(reap_or_kill, driver)
         return driver
 
     def communicate_direct_term(self, driver, pid, marker, timeout=10):
@@ -2223,12 +2397,19 @@ class CellGroupTest(unittest.TestCase):
                     + publish_pid("sys.argv[1]", "os.getpid()")
                     + "time.sleep(300)\n",
                     pidfile,
+                    timeout=300,
                 )
                 self.wait_file(pidfile)
                 pid = int(pidfile.read_text())
                 driver.send_signal(signum)
-                out, err = driver.communicate(timeout=10)
+                out, err = self.communicate_with_load_cap(
+                    driver, pid, label=f"gh1002 driver (signal={signum})", base_s=10.0
+                )
                 self.assertNotEqual(driver.returncode, 0, (out, err))
+                if signum == signal.SIGINT:
+                    self.assertIn("KeyboardInterrupt", err)
+                else:
+                    self.assertIn(f"gh1002_cells: terminated by signal {signum}", err)
                 self.assertTrue(self.wait_gone(pid), "cell outlived driver cancellation")
 
     def test_gh1002_timeout_collects_the_cell(self):
@@ -2243,7 +2424,9 @@ class CellGroupTest(unittest.TestCase):
         )
         self.wait_file(pidfile)
         pid = int(pidfile.read_text())
-        out, err = driver.communicate(timeout=10)
+        out, err = self.communicate_with_load_cap(
+            driver, pid, label="gh1002 timeout driver", base_s=10.0
+        )
         self.assertEqual(driver.returncode, 0, err)
         self.assertEqual(out.strip(), "timeout")
         self.assertTrue(self.wait_gone(pid))
@@ -2261,7 +2444,9 @@ class CellGroupTest(unittest.TestCase):
         )
         self.wait_file(pidfile)
         pid = int(pidfile.read_text())
-        out, err = driver.communicate(timeout=10)
+        out, err = self.communicate_with_load_cap(
+            driver, pid, label="gh1002 completed-cell driver", base_s=10.0
+        )
         self.assertEqual(driver.returncode, 0, err)
         self.assertEqual(out.strip(), "0")
         self.assertTrue(self.wait_gone(pid), "descendant outlived the completed cell")
@@ -2327,9 +2512,11 @@ class CellGroupTest(unittest.TestCase):
             if bare
             else "driver.build_bench_gpt()"
         )
-        driver = subprocess.Popen(
+        driver = cell_group.spawn(
             self.python(
-                "import pathlib, signal, subprocess, sys, gh1002_cells as driver\n"
+                "import faulthandler, pathlib, signal, subprocess, sys, gh1002_cells as driver\n"
+                "if hasattr(signal, 'SIGUSR1'):\n"
+                "    faulthandler.register(signal.SIGUSR1)\n"
                 "from test.test_cell_group import cap_counted_from\n"
                 # Same terminal-driver SIGHUP disposition as gh1002_driver.
                 "if hasattr(signal, 'SIGHUP'):\n"
@@ -2351,16 +2538,42 @@ class CellGroupTest(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            start_new_session=os.name == "posix",
         )
 
-        def cleanup():
-            if driver.poll() is None:
-                driver.kill()
-            driver.communicate(timeout=10)
-
-        self.addCleanup(cleanup)
+        # LIFO cleanup: terminate the managed group/Job first so surviving descendants release
+        # inherited pipes (unblocking Windows communicate reader threads) before closing handles.
+        self.addCleanup(reap_or_kill, driver)
+        self.addCleanup(cell_group.terminate, driver, 0.2)
         return driver
+
+    @unittest.skipUnless(os.name == "posix", "driver stack diagnostics require SIGUSR1")
+    def test_gh1002_build_driver_timeout_fails_loudly_and_cleans_up(self):
+        builder = (
+            "import subprocess, sys, time\n"
+            "kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'],\n"
+            "  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            + publish_pid("sys.argv[1]", "kid.pid")
+            + "time.sleep(300)\n"
+        )
+        published = "builder-stuck.pid"
+        pidfile = self.dir / published
+        kill_the_group_on_cleanup(self, pidfile)
+        driver = self.gh1002_build_driver(builder, published, bare=True)
+        self.wait_file(pidfile, proc=driver)
+        sleeper = int(pidfile.read_text())
+        # Withhold cancellation: a stuck build driver must still fail within the cap with its
+        # SIGUSR1 stack, and cleanup must reap the driver without blocking on the bare builder's
+        # inherited pipes.
+        with self.assertRaises(AssertionError) as failure:
+            self.communicate_with_load_cap(
+                driver, sleeper, label="gh1002 stuck build driver", timeout=0.1
+            )
+        message = str(failure.exception)
+        self.assertIn("gh1002 stuck build driver exceeded 0.1s", message)
+        self.assertIn("descendant_alive=True", message)
+        self.assertIn("driver stderr (SIGUSR1 stack):", message)
+        self.assertIn("subprocess", message)
+        self.assertIn("in run", message)
 
     @unittest.skipUnless(os.name == "posix", "driver signal fixtures require POSIX")
     def test_gh1002_build_cancellation_collects_the_builders_descendants(self):
@@ -2381,13 +2594,24 @@ class CellGroupTest(unittest.TestCase):
                     published = f"builder-{'bare' if bare else 'managed'}-{signum}.pid"
                     pidfile = self.dir / published
                     kill_the_group_on_cleanup(self, pidfile)
-                    driver = self.gh1002_build_driver(builder, published, bare=bare)
+                    driver = self.gh1002_build_driver(
+                        builder, published, timeout=300, bare=bare
+                    )
                     self.wait_file(pidfile)
                     sleeper = int(pidfile.read_text())
                     driver.send_signal(signum)
-                    out, err = driver.communicate(timeout=10)
+                    out, err = self.communicate_with_load_cap(
+                        driver,
+                        sleeper,
+                        label=f"gh1002 build driver (bare={bare}, signal={signum})",
+                        base_s=10.0,
+                    )
                     self.assertNotEqual(driver.returncode, 0, (out, err))
                     self.assertNotIn("built", out)
+                    if signum == signal.SIGINT:
+                        self.assertIn("KeyboardInterrupt", err)
+                    else:
+                        self.assertIn(f"gh1002_cells: terminated by signal {signum}", err)
                     if bare:
                         # The control: the old path killed the builder and left its descendant.
                         self.assertTrue(self.alive(sleeper), "the bare build leaked nothing")
@@ -2408,7 +2632,9 @@ class CellGroupTest(unittest.TestCase):
         )
         self.wait_file(pidfile)
         sleeper = int(pidfile.read_text())
-        out, err = driver.communicate(timeout=20)
+        out, err = self.communicate_with_load_cap(
+            driver, sleeper, label="gh1002 build timeout driver", base_s=20.0
+        )
         self.assertEqual(driver.returncode, 1, (out, err))
         self.assertNotIn("built", out)
         self.assertIn("failed (status timeout)", err)
@@ -2424,7 +2650,9 @@ class CellGroupTest(unittest.TestCase):
             + publish_pid("sys.argv[1]", "kid.pid"),
             pidfile.name,
         )
-        out, err = driver.communicate(timeout=20)
+        out, err = self.communicate_with_load_cap(
+            driver, None, label="gh1002 completed-build driver", base_s=20.0
+        )
         self.assertEqual(driver.returncode, 0, err)
         self.assertEqual(out.strip(), "built")
         # Published relative to the builder's working directory: the build ran from ROOT.
