@@ -107,8 +107,11 @@ let () =
   in
   let r_fp8_raise, d_fp8_raise =
     Context_test.census_delta_exn (fun () ->
-        Ll_test.execute_fp8 ~name:"hcc_fp8_raise" ~raw:fp8_code ~out:x
-          ~initial:[| 0x3c; 0x40; 0x42; 0x44 |] fp8_code)
+        FI.with_callback
+          (fun pt -> if FI.equal_point pt FI.From_host_before_copy then raise Probe_abort)
+          ~f:(fun () ->
+            Ll_test.execute_fp8 ~name:"hcc_fp8_raise" ~raw:fp8_code ~out:fp8_out
+              ~initial:[| 0x3c; 0x40; 0x42; 0x44 |] fp8_code))
   in
 
   let msrc = node "hcc_msrc" and mout = node "hcc_mout" in
@@ -286,21 +289,22 @@ let () =
     ];
 
   let raised = function Error _ -> true | Ok _ -> false in
+  let raised_probe = function Error Probe_abort -> true | _ -> false in
   let raising_controls =
     [
       ("Ll_test/captured_lowering", raised r_cap_raise);
       ("Ll_test/execute", raised r_exec_raise);
       ("Ll_test/execute_with_census", raised r_census_raise);
-      ("Ll_test/execute_fp8", raised r_fp8_raise);
-      ("Ll_test/with_merge_buffer_ctx", raised r_merge_raise);
+      ("Ll_test/execute_fp8", raised_probe r_fp8_raise);
+      ("Ll_test/with_merge_buffer_ctx", raised_probe r_merge_raise);
       ("Ll_test/link_finalized", raised r_lf_raise);
-      ("Scripted_search/with_root", raised r_ss_root_raise);
+      ("Scripted_search/with_root", raised_probe r_ss_root_raise);
       ("Scripted_search/untuned", raised r_ss_untuned_raise);
-      ("Scripted_search/search_measure", raised r_ss_search_raise);
+      ("Scripted_search/search_measure", raised_probe r_ss_search_raise);
       ("Scripted_search/search_output", raised r_ss_search_out_raise);
-      ("Exact_sums/exact_sum", raised r_es_raise);
-      ("Wait_wedge_fixture/make_ctx", raised r_ww_ctx_raise);
-      ("Wait_wedge_fixture/with_setup", raised r_ww_setup_raise);
+      ("Exact_sums/exact_sum", raised_probe r_es_raise);
+      ("Wait_wedge_fixture/make_ctx", raised_probe r_ww_ctx_raise);
+      ("Wait_wedge_fixture/with_setup", raised_probe r_ww_setup_raise);
     ]
   in
   p_all "every raising control path actually raised" raising_controls ~f:(fun (tag, ok) ->

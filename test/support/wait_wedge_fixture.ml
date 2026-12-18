@@ -327,8 +327,29 @@ let placements () =
 let cross_device () =
   with_setup ~make_context:(fun () -> Context.cpu ~threads:2 ()) @@ fun _ _ mark ->
   let module Backend = B.Multidev_cc_b in
-  let src_root = Backend.make_context (Backend.get_device ~ordinal:0) in
-  let dst_root = Backend.make_context (Backend.get_device ~ordinal:1) in
+  let finalize_quietly ~tolerate_wedged ctx =
+    try B.finalize (module Backend) ctx with
+    | Ir.Backend_intf.Device_wedged _ when tolerate_wedged -> ()
+    | exn when not (Ir.Schedule_outcome.must_propagate exn) ->
+        Stdio.eprintf "Wait_wedge_fixture: releasing cross-device context failed: %s\n%!"
+          (Exn.to_string exn)
+  in
+  let owning_raw ~tolerate_wedged held f =
+    match f () with
+    | result ->
+        if tolerate_wedged then
+          try B.finalize (module Backend) (held ()) with Ir.Backend_intf.Device_wedged _ -> ()
+        else B.finalize (module Backend) (held ());
+        result
+    | exception exn ->
+        let bt = Stdlib.Printexc.get_raw_backtrace () in
+        finalize_quietly ~tolerate_wedged (held ());
+        Stdlib.Printexc.raise_with_backtrace exn bt
+  in
+  let src_latest = ref (Backend.make_context (Backend.get_device ~ordinal:0)) in
+  owning_raw ~tolerate_wedged:true (fun () -> !src_latest) @@ fun () ->
+  let dst_latest = ref (Backend.make_context (Backend.get_device ~ordinal:1)) in
+  owning_raw ~tolerate_wedged:false (fun () -> !dst_latest) @@ fun () ->
   let tensor =
     Operation.init ~mutable_:true ~l:"wedge_cross_device" ~prec:Ir.Ops.single ~o:[ 4 ]
       ~f:(fun i -> Float.of_int (i.(0) + 1))
@@ -341,44 +362,38 @@ let cross_device () =
   in
   let values = host (fun i -> Float.of_int (i.(0) + 1)) in
   let zeros = host (fun _ -> 0.) in
-  let src = Backend.init_from_host src_root tn values in
-  let dst = Backend.init_from_host dst_root tn zeros in
-  Exn.protect
-    ~finally:(fun () ->
-      B.finalize (module Backend) dst;
-      try B.finalize (module Backend) src with Ir.Backend_intf.Device_wedged _ -> ())
-    ~f:(fun () ->
-      let copy () =
-        let routine =
-          Option.value_exn (Backend.device_to_device tn ~into_merge_buffer:No ~dst ~src)
-        in
-        Ir.Task.run routine.schedule
-      in
-      copy ();
-      Backend.await dst.device;
-      let downloaded = host (fun _ -> -1.) in
-      p "the healthy cross-device copy is available for readback"
-        (Backend.to_host dst tn downloaded);
-      Backend.await dst.device;
-      p_all "the healthy cross-device copy computes the source values" [ 0; 1; 2; 3 ] ~f:(fun i ->
-          Float.(Ir.Ndarray.get_as_float downloaded [| i |] = Float.of_int (Int.succ i)));
-      let pending = ref (Backend.all_work src.device) in
-      mark
-        ~before_wait:(fun () ->
-          let event = Backend.all_work src.device in
-          pending := event;
-          Hashtbl.set src.device.updating_for ~key:tn ~data:event)
-        ();
-      p "the marked source has a pending writer event" (not (Backend.is_done !pending));
-      let before = AC.snapshot () in
-      p "a cross-device copy of the marked source raises Device_wedged" (refused copy);
-      p "the copy refusal frees no pools" ((AC.snapshot ()).pools_freed = before.pools_freed);
-      p "a queued wait on the marked source event raises Device_wedged"
-        (refused (fun () -> Backend.will_wait_for dst !pending));
-      p "the destination still completes its bounded wait"
-        (Backend.await_within dst.device ~seconds:60.);
-      let healthy_event = Backend.all_work dst.device in
-      Backend.sync healthy_event;
-      p "an event from the other device remains usable" (Backend.is_done healthy_event);
-      p "a marked destination refuses even a healthy source event"
-        (refused (fun () -> Backend.will_wait_for src healthy_event)))
+  let src = Backend.init_from_host !src_latest tn values in
+  src_latest := src;
+  let dst = Backend.init_from_host !dst_latest tn zeros in
+  dst_latest := dst;
+  let copy () =
+    let routine = Option.value_exn (Backend.device_to_device tn ~into_merge_buffer:No ~dst ~src) in
+    Ir.Task.run routine.schedule
+  in
+  copy ();
+  Backend.await dst.device;
+  let downloaded = host (fun _ -> -1.) in
+  p "the healthy cross-device copy is available for readback" (Backend.to_host dst tn downloaded);
+  Backend.await dst.device;
+  p_all "the healthy cross-device copy computes the source values" [ 0; 1; 2; 3 ] ~f:(fun i ->
+      Float.(Ir.Ndarray.get_as_float downloaded [| i |] = Float.of_int (Int.succ i)));
+  let pending = ref (Backend.all_work src.device) in
+  mark
+    ~before_wait:(fun () ->
+      let event = Backend.all_work src.device in
+      pending := event;
+      Hashtbl.set src.device.updating_for ~key:tn ~data:event)
+    ();
+  p "the marked source has a pending writer event" (not (Backend.is_done !pending));
+  let before = AC.snapshot () in
+  p "a cross-device copy of the marked source raises Device_wedged" (refused copy);
+  p "the copy refusal frees no pools" ((AC.snapshot ()).pools_freed = before.pools_freed);
+  p "a queued wait on the marked source event raises Device_wedged"
+    (refused (fun () -> Backend.will_wait_for dst !pending));
+  p "the destination still completes its bounded wait"
+    (Backend.await_within dst.device ~seconds:60.);
+  let healthy_event = Backend.all_work dst.device in
+  Backend.sync healthy_event;
+  p "an event from the other device remains usable" (Backend.is_done healthy_event);
+  p "a marked destination refuses even a healthy source event"
+    (refused (fun () -> Backend.will_wait_for src healthy_event))
