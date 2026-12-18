@@ -38,10 +38,21 @@ let child mode =
   else
     let waiting = ref None in
     let reads = ref 0 in
+    let signal_seen = ref false in
+    let signal_in_this_reap = ref false in
+    let post_signal_reads = ref 0 in
     MF.For_testing.with_reap_status
       (fun ~what ->
-        if String.is_substring what ~substring:"kernel bounded_finite" then (
+        if String.is_substring what ~substring:"all-work signal" then (
+          (* [runner.in_flight] is newest-first, so the signalling buffer is visited before the
+             kernel buffer on every [reap] until it completes and is dropped. *)
+          signal_seen := true;
+          signal_in_this_reap := true;
+          None)
+        else if String.is_substring what ~substring:"kernel bounded_finite" then (
           Stdlib.incr reads;
+          if !signal_seen && not !signal_in_this_reap then Stdlib.incr post_signal_reads;
+          signal_in_this_reap := false;
           let fail =
             String.equal mode "failure"
             && Option.value_map !waiting ~default:false ~f:(fun clock ->
@@ -59,9 +70,12 @@ let child mode =
         in
         let seconds = elapsed clock in
         let reads_during_wait = !reads in
+        let post_signal_during_wait = !post_signal_reads in
         Stdio.eprintf
-          "bounded %s: %.6f s, bound %.2f s, status reads %d (not part of the golden)\n%!" mode
-          seconds bound reads_during_wait;
+          "bounded %s: %.6f s, bound %.2f s, status reads %d (post-signal %d) (not part of the \
+           golden)\n\
+           %!"
+          mode seconds bound reads_during_wait post_signal_during_wait;
         match (mode, result) with
         | ( "failure",
             `Raised
@@ -81,7 +95,7 @@ let child mode =
             in
             let abandoned_ok = latched && Float.(seconds >= bound && seconds < 2.) in
             let reads_ok =
-              reads_during_wait >= min_timeout_reads && reads_during_wait <= max_timeout_reads
+              post_signal_during_wait >= min_timeout_reads && reads_during_wait <= max_timeout_reads
             in
             match (abandoned_ok, reads_ok) with
             | true, true -> 0
