@@ -4769,18 +4769,7 @@ module Harness_contract = struct
     | Missing_finish
     | Redefines of string
 
-  let equal_violation a b =
-    match (a, b) with
-    | Empty, Empty
-    | Missing_support_source, Missing_support_source
-    | Missing_harness_args, Missing_harness_args
-    | Missing_harness_scratch, Missing_harness_scratch
-    | Missing_finish, Missing_finish ->
-        true
-    | Redefines a, Redefines b -> String.equal a b
-    | _ -> false
-
-  let equal_outcome = Result.equal Unit.equal equal_violation
+  let equal_outcome = Result.equal Unit.equal Poly.equal
 
   let describe_violation = function
     | Empty -> "empty script"
