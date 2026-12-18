@@ -4735,8 +4735,45 @@ if harness_leg 'slow-only and superset owed-run commands, check NEEDs, leg-recor
       report 1 'fleet leg-record publishes FULL/TRAIN+slow superset legs and logs extra runtest- targets as ineligible' \
         "ok=$sl_rc/$sl_check_rc ($(cat "$TMP/sl-hook-out")); bad=$sl_bad_rc ($(cat "$TMP/sl-bad-out"))"
     fi
+    # 11. qualifies-receipt preserves merge-gating receipts over trailing slow-only runs.
+    sl_only_run=$(rundir sl-only 0 '' cc 'build @test/training/slow-cifar_conv -j 4' "$sl_head")
+    printf '%s\n' "$sl_leg_path" >"$sl_only_run/fleet-leg-run-record"
+    printf '%s\n' 'build @test/training/slow-cifar_conv -j 4' >"$sl_only_run/fleet-leg-command"
+    sl_agg_run=$(rundir sl-agg 0 '' cc 'build @slow -j 4' "$sl_head")
+    printf '%s\n' "$sl_leg_path" >"$sl_agg_run/fleet-leg-run-record"
+    printf '%s\n' 'build @slow -j 4' >"$sl_agg_run/fleet-leg-command"
+    owed "$OWED_EMPTY" qualifies-receipt "$sl_run"
+    qr_sup=$orc
+    owed "$OWED_EMPTY" qualifies-receipt "$sl_only_run"
+    qr_slow_only=$orc
+    owed "$OWED_EMPTY" qualifies-receipt "$sl_agg_run"
+    qr_slow_agg=$orc
+    if [ "$qr_sup" = 0 ] && [ "$qr_slow_only" = 1 ] && [ "$qr_slow_agg" = 1 ]; then
+      report 0 'qualifies-receipt accepts FULL/TRAIN+slow supersets and rejects slow-only receipts so trailing slow runs cannot overwrite merge-gating leg receipts'
+    else
+      report 1 'qualifies-receipt accepts FULL/TRAIN+slow supersets and rejects slow-only receipts so trailing slow runs cannot overwrite merge-gating leg receipts' \
+        "sup=$qr_sup slow_only=$qr_slow_only slow_agg=$qr_slow_agg"
+    fi
   else
     harness_abandon 'could not create owed-slow-leg fixture'
+  fi
+
+  # 12. Disambiguate a slow alias under a train-* directory prefix from train- aliases.
+  R=$APART
+  tr_prefix_slow='@test/training/train-fixtures/slow-example'
+  owed "$OWED_EMPTY" cmd-cover "build $tr_prefix_slow -j 4"
+  tps_cc_rc=$orc tps_cc_out=$(cat "$TMP/owed-out")
+  owed "$OWED_FULL" check "$APART_HEAD" "$tr_prefix_slow"
+  tps_train_rc=$orc tps_train_out=$(cat "$TMP/owed-out")
+  owed "$sup_all_repo" check "$APART_HEAD" "$tr_prefix_slow"
+  tps_slow_rc=$orc
+  if [ "$tps_cc_rc" = 0 ] && [ "$tps_cc_out" = "$tr_prefix_slow" ] &&
+     [ "$tps_train_rc" = 1 ] && grep -qF "covers no run of: $tr_prefix_slow" <<<"$tps_train_out" &&
+     [ "$tps_slow_rc" = 0 ]; then
+    report 0 'slow alias under a train-* directory prefix is classified by final component (never admitted by @train alone)'
+  else
+    report 1 'slow alias under a train-* directory prefix is classified by final component (never admitted by @train alone)' \
+      "cc=$tps_cc_rc($tps_cc_out) train=$tps_train_rc($tps_train_out) slow=$tps_slow_rc"
   fi
 fi
 

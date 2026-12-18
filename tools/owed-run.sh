@@ -327,6 +327,16 @@ fetch_objects() {
   return "$rc"
 }
 
+# valid_train_alias ALIAS: strict allowlist for canonical `@test/training/train-<NAME>` operands.
+valid_train_alias() {
+  local LC_ALL=C
+  case $1 in
+    @test/training/train-?*)
+      case ${1#@test/training/train-} in *[!A-Za-z0-9_]*) return 1 ;; esac ;;
+    *) return 1 ;;
+  esac
+}
+
 # valid_slow_alias ALIAS: strict allowlist for canonical `@<DIR>/slow-<NAME>` operands (gh-ocannl-2776).
 valid_slow_alias() {
   local LC_ALL=C dir name
@@ -375,12 +385,16 @@ cmd_cover() {
       build/@runtest) full=1 ;;
       build/@train) train=1 ;;
       build/@slow) slow=1 ;;
-      build/@test/training/train-?*)
-        case ${w#@test/training/train-} in *[!A-Za-z0-9_]*) return 1 ;; esac
-        names="$names $w" ;;
-      build/@?*/slow-?*)
-        valid_slow_alias "$w" || return 1
-        slow_names="$slow_names $w" ;;
+      build/@*)
+        case ${w##*/} in
+          train-?*)
+            valid_train_alias "$w" || return 1
+            names="$names $w" ;;
+          slow-?*)
+            valid_slow_alias "$w" || return 1
+            slow_names="$slow_names $w" ;;
+          *) return 1 ;;
+        esac ;;
       *) return 1 ;;
     esac
   done
@@ -735,6 +749,9 @@ case $verb in
     cmd_cover "$1" || exit 1
     printf '%s\n' "$cover" ;;
   qualifies-receipt)
+    # Used by tools/test-run.sh's register_fleet_leg_receipt to preserve a merge-gating
+    # (FULL/TRAIN, including supersets with slow-) receipt when a non-gating or slow-only
+    # run follows in the same fleet leg.
     [ $# = 1 ] && [ -d "$1" ] || exit 1
     [ -f "$1/exit" ] && [ "$(cat "$1/exit" 2>/dev/null)" = 0 ] || exit 1
     [ -f "$1/dirty" ] && [ ! -s "$1/dirty" ] || exit 1
@@ -744,7 +761,17 @@ case $verb in
     [[ $req_cmd != *$'\n'* ]] && [ -n "${req_cmd% }" ] && cmd_cover "$req_cmd" || exit 1
     req_cover=$cover
     eff_cmd=$(sed -n 1p "$1/cmd" 2>/dev/null) eff_cmd=${eff_cmd% }
-    cmd_cover "$eff_cmd" && [ "$cover" = "$req_cover" ] || exit 1 ;;
+    cmd_cover "$eff_cmd" && [ "$cover" = "$req_cover" ] || exit 1
+    gating=0
+    set -f
+    for tok in $cover; do
+      case $tok in
+        runtest | train) gating=1 ;;
+        @*) valid_train_alias "$tok" && gating=1 ;;
+      esac
+    done
+    set +f
+    [ "$gating" = 1 ] || exit 1 ;;
   record)
     run= print=0
     for a do
@@ -814,10 +841,15 @@ case $verb in
     is_sha "$h" || die "check: HEAD must be a full 40-hex commit"
     for n do
       case $n in
-        runtest | train | slow | @test/training/train-?* | linux:harnesses) ;;
-        @?*/slow-?*) valid_slow_alias "$n" || die "check: unknown NEED '$n'" ;;
+        runtest | train | slow | linux:harnesses) ;;
         linux:member:*) valid_harness_member "${n#linux:member:}" || die "check: unknown NEED '$n'" ;;
         linux:@*) valid_runtest_alias "${n#linux:}" || die "check: unknown NEED '$n'" ;;
+        @*)
+          case ${n##*/} in
+            train-?*) valid_train_alias "$n" || die "check: unknown NEED '$n'" ;;
+            slow-?*) valid_slow_alias "$n" || die "check: unknown NEED '$n'" ;;
+            *) die "check: unknown NEED '$n'" ;;
+          esac ;;
         *) die "check: unknown NEED '$n'" ;;
       esac
     done
@@ -866,9 +898,12 @@ EOF
     for n do
       case $got in *" $n "*) continue ;; esac
       case $n in
-        @test/training/train-*) case $got in *' train '*) continue ;; esac ;;
-        @?*/slow-?*) case $got in *' slow '*) continue ;; esac ;;
         linux:member:*) case $got in *' linux:harnesses '*) continue ;; esac ;;
+        @*)
+          case ${n##*/} in
+            train-?*) case $got in *' train '*) continue ;; esac ;;
+            slow-?*) case $got in *' slow '*) continue ;; esac ;;
+          esac ;;
       esac
       missing="$missing $n"
     done
