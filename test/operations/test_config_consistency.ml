@@ -241,7 +241,12 @@ let () =
      `tensor/utils.ml` inherit `arrayjit/lib/utils.ml`'s exemptions in silence (Codex P2, round 10),
      the ambiguity fails here, where the fix is either a rename or a switch to paths. Precautionary
      while the list was written by hand; load-bearing now that whole directories are globbed. *)
-  let duplicate_basenames = Config_key_scan.duplicate_basenames source_files in
+  (* gh-ocannl-2929: [arrayjit/autotune/autotune.ml] is the thin [Context_driver] wrapper
+     re-exporting [arrayjit/lib/autotune.ml]; neither sits in [forwarding_exempt] or [utils.ml]. *)
+  let is_autotune_wrapper path = String.is_suffix path ~suffix:"arrayjit/autotune/autotune.ml" in
+  let duplicate_basenames =
+    Config_key_scan.duplicate_basenames (List.filter source_files ~f:(Fn.non is_autotune_wrapper))
+  in
   if not (List.is_empty duplicate_basenames) then
     fail
       (Printf.sprintf
@@ -502,17 +507,19 @@ let () =
      reach, and a field of [Utils.settings] stands for every key [restore_settings] initializes it
      from (round 2 of PR #1366). Wrapper stripping uses [Config_key_scan.library_wrappers] centrally
      (gh-ocannl-2833). *)
-  let library_roots = [ "arrayjit/lib"; "tensor"; "lib" ] in
+  let library_roots = [ "arrayjit/autotune"; "arrayjit/lib"; "tensor"; "lib" ] in
   let in_library path =
     List.mem library_roots (Test_scan.Scan_floors.directory_of path) ~equal:String.equal
   in
   let library_modules =
-    List.filter_map source_files ~f:(fun path ->
-        if in_library path then
-          Some
-            ( String.capitalize (Stdlib.Filename.remove_extension (Stdlib.Filename.basename path)),
-              path )
-        else None)
+    List.concat_map library_roots ~f:(fun root ->
+        List.filter_map source_files ~f:(fun path ->
+            if String.equal (Test_scan.Scan_floors.directory_of path) root then
+              Some
+                ( String.capitalize
+                    (Stdlib.Filename.remove_extension (Stdlib.Filename.basename path)),
+                  path )
+            else None))
   in
   let { Config_key_scan.external_keys; settings_field_keys; unknown_wrappers } =
     Config_key_scan.library_reach ~library_modules

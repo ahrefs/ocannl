@@ -57,7 +57,7 @@ let codegen_read_floor = 15
    [Config_key_scan.library_wrappers] (gh-ocannl-2833). Floors under the two key sets the check
    holds, as above: 30 and 16 keys on 2026-10-19. *)
 let tune_entry = [ "Autotune"; "tune" ]
-let library_root = "arrayjit/lib"
+let library_roots = [ "arrayjit/autotune"; "arrayjit/lib" ]
 let search_key_floor = 20
 let unread_class_floor = 6
 
@@ -152,8 +152,13 @@ let () =
   let by_file = Config_key_scan.keys_by_file source_files in
   let listing keys = String.concat ~sep:", " (Set.to_list keys) in
   (* [codegen_stage_modules] selects by basename, so two scanned files sharing a name would make the
-     selection ambiguous -- possible only since the globs replaced the enumerated list. *)
-  let duplicate_basenames = Config_key_scan.duplicate_basenames source_files in
+     selection ambiguous -- possible only since the globs replaced the enumerated list.
+     [arrayjit/autotune/autotune.ml] is the thin [Context_driver] wrapper re-exporting
+     [arrayjit/lib/autotune.ml] (gh-ocannl-2929); neither sits in [codegen_stage_modules]. *)
+  let is_autotune_wrapper path = String.is_suffix path ~suffix:"arrayjit/autotune/autotune.ml" in
+  let duplicate_basenames =
+    Config_key_scan.duplicate_basenames (List.filter source_files ~f:(Fn.non is_autotune_wrapper))
+  in
   if not (List.is_empty duplicate_basenames) then
     fail
       (Printf.sprintf
@@ -208,12 +213,14 @@ let () =
      [Autotune.model_default], which [tune] never names. The two cache-model keys the seeded plan
      reads are the exception, with their reason ([reached_unread_exemptions]). *)
   let library_modules =
-    List.filter_map source_files ~f:(fun path ->
-        if String.equal (Test_scan.Scan_floors.directory_of path) library_root then
-          Some
-            ( String.capitalize (Stdlib.Filename.remove_extension (Stdlib.Filename.basename path)),
-              path )
-        else None)
+    List.concat_map library_roots ~f:(fun root ->
+        List.filter_map source_files ~f:(fun path ->
+            if String.equal (Test_scan.Scan_floors.directory_of path) root then
+              Some
+                ( String.capitalize
+                    (Stdlib.Filename.remove_extension (Stdlib.Filename.basename path)),
+                  path )
+            else None))
   in
   let { Config_key_scan.external_keys; settings_field_keys = _; unknown_wrappers } =
     Config_key_scan.library_reach ~library_modules ()

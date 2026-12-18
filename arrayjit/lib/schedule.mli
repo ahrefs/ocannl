@@ -472,13 +472,18 @@ type optop =
           nest (the tail slides inside the output loops after the serial reduction loop). The tail
           must be the first real statement after the last statement writing [target]: a perfect
           Serial nest over exactly [target]'s dims, assigning a different node at the identity index
-          tuple, elementwise, with every read of [target] at that tuple, and no later statement
-          mentioning [target]. Elementwise means the assigned value is built only from constants,
-          embedded indices, plain reads of nodes and unary, binary or ternary ops: a local scope, a
-          dynamic read or a merge-buffer read refuses. The tail must read [target]; the reduction
-          statement must not mention the tail's output, nor write any other node the tail reads.
-          Sole consumption is judged by node identity: nodes related through buffer aliasing
-          ([Tnode.alias_of]) are not analyzed.
+          tuple, elementwise, with every read of [target] and any read of the tail's own output at
+          that same identity tuple (gh-ocannl-2915), and no later statement mentioning [target]. A
+          read of the tail's own output at any other index is refused, because relocation changes
+          traversal order across cells; a read at the identity tuple itself (e.g. an in-place
+          residual update) is admitted because the reduction statement cannot mention the tail's
+          output and every site executes once per cell, though it does not satisfy the requirement
+          that the tail read [target]. Elementwise means the assigned value is built only from
+          constants, embedded indices, plain reads of nodes and unary, binary or ternary ops: a
+          local scope, a dynamic read or a merge-buffer read refuses. The tail must read [target];
+          the reduction statement must not mention the tail's output, nor write any other node the
+          tail reads. Sole consumption is judged by node identity: nodes related through buffer
+          aliasing ([Tnode.alias_of]) are not analyzed.
 
           At every site the relocated tail is to write each output element exactly once, from the
           completed accumulation. Each axis of the site's index must be an exact mixed radix over
@@ -489,21 +494,29 @@ type optop =
           minted, since at unguarded sites it visits strictly fewer cells than [target] has (and
           conservatively at pad-masked sites as well). Extent-1 symbols are exempt, since they
           contribute a single iteration (value 0) and degenerate tile loops may share one
-          harmlessly. At the plain sites this cover is the whole check, since no loop that does not
-          index the write encloses the tail: the [Privatize] store-back has none on its path, and in
-          the accumulation nest the tail follows the outermost one, the serial reduction loop. At
-          the fragment and whole-K sites the store-back must complete [target]: one under an
-          enclosing loop of extent > 1 that does not index it, or followed by another write of
-          [target] (a later segment of a [Partition]ed block loop, gh-ocannl-1670), is refused, and
-          the site is the last one: a site a later sibling writes [target] after is passed over. A
-          later segment that is itself the last writer — the edge segment of a k-split, batched or
-          not — is judged: its store-back completes [target] and takes the tail (gh-ocannl-1733),
-          unless it runs more than once or its own index covers only part of the output. Every
-          enclosing loop of extent > 1 must separate the site from [target]'s other writes inside it
-          (gh-ocannl-1844): {!Affine.pair_conflict} proves that no such write, in another iteration
-          of the loop, touches a cell the relocated tail read — a write textually before the site
-          runs again after it in the next iteration. An undecided write (whole-node, opaque staged
-          code, an index the engine cannot separate) refuses. A routine holding an impure scope body
+          harmlessly. At the plain sites, relocation requires both this bijective cover and that no
+          write of [target] (including whole-node [Zero_out], a [Scan_loop] body writing [target],
+          or opaque [Staged_compilation]) follows the chosen placement site textually
+          (gh-ocannl-2915): no loop that does not index the write encloses the tail — the
+          [Privatize] store-back has none on its path, and in the accumulation nest the tail follows
+          the last writing copy of the outermost one, the serial reduction loop, provided any
+          replacement enclosing output loops match the proved bounds and axis types and the
+          replacement reduction loop is [Serial] — a later write outside that site (under another
+          binder, mismatched loop bounds or axis types, a guard, or no loop) refuses fusion. Writes
+          textually before a plain site are not analyzed for cross-iteration dependence at plain
+          sites (the fragment and whole-K sites below carry that check). At the fragment and whole-K
+          sites the store-back must complete [target]: one under an enclosing loop of extent > 1
+          that does not index it, or followed by another write of [target] (a later segment of a
+          [Partition]ed block loop, gh-ocannl-1670), is refused, and the site is the last one: a
+          site a later sibling writes [target] after is passed over. A later segment that is itself
+          the last writer — the edge segment of a k-split, batched or not — is judged: its
+          store-back completes [target] and takes the tail (gh-ocannl-1733), unless it runs more
+          than once or its own index covers only part of the output. Every enclosing loop of extent
+          > 1 must separate the site from [target]'s other writes inside it (gh-ocannl-1844):
+          {!Affine.pair_conflict} proves that no such write, in another iteration of the loop,
+          touches a cell the relocated tail read — a write textually before the site runs again
+          after it in the next iteration. An undecided write (whole-node, opaque staged code, an
+          index the engine cannot separate) refuses. A routine holding an impure scope body
           ({!Low_level.scope_purity_violation}, e.g. a tensor write inside a [Local_scope], which
           only an as-written routine brings past [optimize]'s entry gate) is refused before any
           write is read (gh-ocannl-2266). The store-back of [target] itself is kept. Elementwise
@@ -744,16 +757,19 @@ val split_reduce_hoist : Low_level.optimized -> optop -> Indexing.symbol list
 val fuse_epilogue_result :
   target:Tnode.t -> Low_level.optimized -> (Low_level.optimized, string) Result.t
 (** Probe {!constructor-Fuse_epilogue} with no change to placement. On success the returned IR
-    includes the relocated store. On refusal the error carries the recognizer's own message. *)
+    includes the relocated store and owns any fresh symbols minted for it (such as a whole-K
+    [Tile_mma] site's tile indices). On refusal the error carries the recognizer's own message. *)
 
 val fuse_epilogue_witness : target:Tnode.t -> Low_level.optimized -> string option
 (** Why {!constructor-Fuse_epilogue} on [target] would fail on this code — the recognizer's own
-    refusal message, probed hermetically like {!split_reduce_hoist} — or [None] when an eligible
-    elementwise tail immediately follows the reduction over [target] and the fusion applies. The
-    autotune family tree judges its fused-flavor branch with it (the check runs on the pre-schedule
-    code, where the plain accumulation-nest site applies), so a site without a fusable tail carries
-    the recognizer's reason as a construction-time refutation rather than silently minting no twins.
-*)
+    refusal message, probed hermetically under [Indexing.discarding_symbols] so the global symbol
+    counter is left unchanged on both acceptance and refusal (gh-ocannl-2915, unlike
+    {!fuse_epilogue_result}, whose returned IR uses its freshly minted symbols) — or [None] when an
+    eligible elementwise tail immediately follows the reduction over [target] and the fusion
+    applies. The autotune family tree judges its fused-flavor branch with it (the check runs on the
+    pre-schedule code, where the plain accumulation-nest site applies), so a site without a fusable
+    tail carries the recognizer's reason as a construction-time refutation rather than silently
+    minting no twins. *)
 
 val can_fuse_epilogue : target:Tnode.t -> Low_level.optimized -> bool
 (** [Option.is_none (fuse_epilogue_witness ~target opt)]: whether the fusion applies. *)

@@ -143,6 +143,80 @@ ps_narrow_f16_undecided (a computed f32 source nobody placed): the unrounded pay
 ps_narrow_f16_undecided (a computed f32 source nobody placed): the rewrite is idempotent: true
 ps_narrow_f16_bf16_virtual (a computed, virtual bf16 source): the rewrite emits one scan: true
 ps_narrow_f16_bf16_virtual (a computed, virtual bf16 source): rewritten equals the composed execution bitwise: true
+ps_narrow_f16_computed_expr: the rewrite emits one scan: true
+ps_narrow_f16_computed_expr: the scan wraps its computed payload in a narrow half scope: true
+ps_narrow_f16_computed_expr: the scan survives optimization: true
+ps_narrow_f16_computed_expr: the rewritten routine writes no n x n node: true
+ps_narrow_f16_computed_expr: rewritten equals the composed execution bitwise: true
+ps_narrow_f16_computed_expr: rewritten equals the host oracle: true
+ps_narrow_f16_computed_expr: the unrounded payloads' sum is more than half an ulp off somewhere: true
+ps_narrow_f16_computed_expr: the rewrite is idempotent: true
+ps_narrow_f16_computed_rows: the rewrite emits one scan: true
+ps_narrow_f16_computed_rows: the scan wraps its computed payload in a narrow half scope: true
+ps_narrow_f16_computed_rows: the scan survives optimization: true
+ps_narrow_f16_computed_rows: rewritten equals the composed execution bitwise: true
+ps_narrow_f16_computed_rows: rewritten equals the host oracle: true
+ps_narrow_f16_computed_rows: the unrounded payloads' sum is more than half an ulp off somewhere: true
+ps_narrow_f16_computed_rows: the rewrite is idempotent: true
+ps_narrow_bf16_computed_expr: the rewrite emits one scan: true
+ps_narrow_bf16_computed_expr: the scan wraps its computed payload in a narrow bfloat16 scope: true
+ps_narrow_bf16_computed_expr: the scan survives optimization: true
+ps_narrow_bf16_computed_expr: the rewritten routine writes no n x n node: true
+ps_narrow_bf16_computed_expr: rewritten equals the composed execution bitwise: true
+ps_narrow_bf16_computed_expr: rewritten equals the host oracle: true
+ps_narrow_bf16_computed_expr: the unrounded payloads' sum is more than half an ulp off somewhere: true
+ps_narrow_bf16_computed_expr: the rewrite is idempotent: true
+ps_narrow_f16_computed_virtual (computed payload over virtual f32 source): the rewrite emits one scan: true
+ps_narrow_f16_computed_virtual (computed payload over virtual f32 source): the scan wraps its computed payload in a narrow half scope: true
+ps_narrow_f16_computed_virtual (computed payload over virtual f32 source): the scan survives optimization: true
+ps_narrow_f16_computed_virtual (computed payload over virtual f32 source): the rewritten routine writes no n x n node: true
+ps_narrow_f16_computed_virtual (computed payload over virtual f32 source): the f32 source stays virtual: true
+ps_narrow_f16_computed_virtual (computed payload over virtual f32 source): rewritten equals the composed execution bitwise: true
+ps_narrow_f16_computed_virtual (computed payload over virtual f32 source): rewritten equals the host oracle: true
+ps_narrow_f16_computed_virtual (computed payload over virtual f32 source): the unrounded payloads' sum is more than half an ulp off somewhere: true
+ps_narrow_f16_computed_virtual (computed payload over virtual f32 source): the rewrite is idempotent: true
+ps_narrow_f16_computed_undecided (computed payload over undecided f32 source): the rewrite emits one scan: true
+ps_narrow_f16_computed_undecided (computed payload over undecided f32 source): the scan wraps its computed payload in a narrow half scope: true
+ps_narrow_f16_computed_undecided (computed payload over undecided f32 source): the scan survives optimization: true
+ps_narrow_f16_computed_undecided (computed payload over undecided f32 source): the rewritten routine writes no n x n node: true
+ps_narrow_f16_computed_undecided (computed payload over undecided f32 source): the f32 source stays virtual: true
+ps_narrow_f16_computed_undecided (computed payload over undecided f32 source): rewritten equals the composed execution bitwise: true
+ps_narrow_f16_computed_undecided (computed payload over undecided f32 source): rewritten equals the host oracle: true
+ps_narrow_f16_computed_undecided (computed payload over undecided f32 source): the unrounded payloads' sum is more than half an ulp off somewhere: true
+ps_narrow_f16_computed_undecided (computed payload over undecided f32 source): the rewrite is idempotent: true
+ps_narrow_f16_computed_exclusive (exclusive computed f16 payload): the rewrite emits one scan: true
+ps_narrow_f16_computed_exclusive (exclusive computed f16 payload): the scan wraps its computed payload in a narrow half scope: true
+ps_narrow_f16_computed_exclusive (exclusive computed f16 payload): the exclusive step is guarded at the scan's end: true
+ps_narrow_f16_computed_exclusive (exclusive computed f16 payload): the scan survives optimization: true
+ps_narrow_f16_computed_exclusive (exclusive computed f16 payload): the rewritten routine writes no n x n node: true
+ps_narrow_f16_computed_exclusive (exclusive computed f16 payload): rewritten equals the composed execution bitwise: true
+ps_narrow_f16_computed_exclusive (exclusive computed f16 payload): rewritten equals the host oracle: true
+ps_narrow_f16_computed_exclusive (exclusive computed f16 payload): the unrounded payloads' sum is more than half an ulp off somewhere: true
+ps_narrow_f16_computed_exclusive (exclusive computed f16 payload): the rewrite is idempotent: true
+ps_f16_native_vs_f32_first: rewritten emits one narrow-scoped scan: true
+ps_f16_native_vs_f32_first: rewritten equals composed bitwise: true
+ps_f16_native_vs_f32_first: rewritten equals the native-f16 oracle bitwise: true
+ps_f16_native_vs_f32_first: an f32-first-then-f16 variant differs bitwise from composed: true
+ps_f16_neutral_arm_direct: left alone (2049 is not exact in the enclosing f16 store): true
+ps_f16_neutral_arm_direct: rewritten equals composed bitwise: true
+ps_f16_neutral_arm_direct: rejected arm evaluates to -1 on native f16 (cell 0 is 2): true
+ps_f16_neutral_arm_flipped: left alone (2049 is not exact in the enclosing f16 store): true
+ps_f16_neutral_arm_flipped: rewritten equals composed bitwise: true
+ps_f16_neutral_arm_flipped: rejected arm evaluates to -1 on native f16 (cell 0 is 2): true
+ps_narrow_f16_masked_rounded: the rewrite emits one scan: true
+ps_narrow_f16_masked_rounded: the scan keeps exactly one rounding to f16: true
+ps_narrow_f16_masked_rounded: the scan survives optimization: true
+ps_narrow_f16_masked_rounded: rewritten equals the composed execution bitwise: true
+ps_narrow_f16_masked_rounded: rewritten equals the host oracle: true
+ps_narrow_f16_masked_rounded: the unrounded payloads' sum is more than half an ulp off somewhere: true
+ps_narrow_f16_masked_rounded: the rewrite is idempotent: true
+ps_narrow_f16_masked_rounded_zero: the rewrite emits one scan: true
+ps_narrow_f16_masked_rounded_zero: the scan keeps exactly one rounding to f16: true
+ps_narrow_f16_masked_rounded_zero: the scan survives optimization: true
+ps_narrow_f16_masked_rounded_zero: rewritten equals the composed execution bitwise: true
+ps_narrow_f16_masked_rounded_zero: rewritten equals the host oracle: true
+ps_narrow_f16_masked_rounded_zero: the unrounded payloads' sum is more than half an ulp off somewhere: true
+ps_narrow_f16_masked_rounded_zero: the rewrite is idempotent: true
 --- leg 4: near misses are left alone ---
 a shifted triangle (r <= q + 1): left alone: true
 a band (r <= q and q - r < 3): left alone: true
@@ -159,8 +233,13 @@ an integer target (an f32 state would round its sums): left alone: true
 a rejected arm that is zero only before f32 rounding: left alone: true
 staged code ahead of the reduction (it may write what the proof read): left alone: true
 a copy unfolded through a definition written after the copy: left alone: true
-an f16 stored operand computing its payload (a rounding cannot hold the arithmetic): left alone: true
 an f16 stored operand over an f64 payload (an f32 value arm rounds it twice): left alone: true
+an f16 stored operand computing over an f64 source: left alone: true
+an fp8 stored operand computing its payload: left alone: true
+an f16 stored operand with a mismatched Round_read target (bf16): left alone: true
+an f16 stored operand computing over a mismatched Round_read (bf16): left alone: true
+a Round_read neutral arm whose intermediate (2049) is not exact in f16: left alone: true
+an f16 stored operand with a flattened multi-factor product: left alone: true
 a min whose rejected cells are 0, not +inf: left alone: true
 --- leg 5: an infinite payload ---
 rewritten: the prefix before the infinity is the finite cumulative sum: true
@@ -241,9 +320,31 @@ gg_prec (the gate's product is f16, the target f32): rewritten equals the compos
 gg_narrow (the gate's equality is f16, the extremum f32): the gate is left composed: true
 gg_narrow (the gate's equality is f16, the extremum f32): rewritten equals the composed execution bitwise: true
 gg_wide_payload: distinct f32 payloads store as one f16 extremum of the forward: true
-gg_wide_payload (the payload is f32, the forward and its gate f16): the gate is left composed: true
+gg_wide_payload: comparing unrounded f32 payloads would miss ties: true
+gg_wide_payload (the payload is f32, the forward and its gate f16): the rewrite emits the forward scan and its gate scan: true
+gg_wide_payload (the payload is f32, the forward and its gate f16): the forward scan reads the payload rounded to f16: true
+gg_wide_payload (the payload is f32, the forward and its gate f16): the gate comparison reads the payload rounded to f16: true
+gg_wide_payload (the payload is f32, the forward and its gate f16): the gate scan survives optimization: true
 gg_wide_payload (the payload is f32, the forward and its gate f16): rewritten equals the composed execution bitwise: true
-gg_wide_payload: the forward scan reads the payload rounded to f16: true
+gg_wide_payload (the payload is f32, the forward and its gate f16): rewritten equals the tie-rule oracle: true
+gg_wide_payload (the payload is f32, the forward and its gate f16): the rewrite is idempotent: true
+gg_masked_rounded_payload (the forward already carries Round_read): the rewrite emits the forward scan and its gate scan: true
+gg_masked_rounded_payload (the forward already carries Round_read): the forward scan reads the payload rounded to f16: true
+gg_masked_rounded_payload (the forward already carries Round_read): the gate comparison reads the payload rounded to f16: true
+gg_masked_rounded_payload (the forward already carries Round_read): the gate scan survives optimization: true
+gg_masked_rounded_payload (the forward already carries Round_read): rewritten equals the composed execution bitwise: true
+gg_masked_rounded_payload (the forward already carries Round_read): rewritten equals the tie-rule oracle: true
+gg_masked_rounded_payload (the forward already carries Round_read): the rewrite is idempotent: true
+gg_computed_payload (computed f16 payload in forward and gate): the rewrite emits the forward scan and its gate scan: true
+gg_computed_payload (computed f16 payload in forward and gate): the forward scan wraps its computed payload in an f16 scope: true
+gg_computed_payload (computed f16 payload in forward and gate): the gate comparison wraps its computed payload in an f16 scope: true
+gg_computed_payload (computed f16 payload in forward and gate): the gate scan survives optimization: true
+gg_computed_payload (computed f16 payload in forward and gate): rewritten equals the composed execution bitwise: true
+gg_computed_payload (computed f16 payload in forward and gate): rewritten equals the tie-rule oracle: true
+gg_computed_payload (computed f16 payload in forward and gate): the rewrite is idempotent: true
+gg_computed_payload (unforced P): rewritten writes no n x n node: true
+gg_wide_payload_overwritten (intervening write to v between forward and gate): the gate is left composed: true
+gg_wide_payload_overwritten (intervening write to v between forward and gate): rewritten equals the composed execution bitwise: true
 gg_row_from_i (the gate reads the forward's row at the input position): the gate is left composed: true
 gg_row_from_i (the gate reads the forward's row at the input position): rewritten equals the composed execution bitwise: true
 gg_wide_grad (the upstream gradient is f32, the gate's product f16): the gate is left composed: true

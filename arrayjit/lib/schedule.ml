@@ -4797,8 +4797,8 @@ type epilogue_tail = {
 }
 
 (* Parse and vet the tail: a perfect Serial nest over [target]'s dims, leaf assigning [out] at the
-   identity tuple, elementwise, all reads of [target] at that same tuple, with no write hazard
-   against [red_stmt]. *)
+   identity tuple, elementwise, all reads of [target] and any read of [out] at that same tuple, with
+   no write hazard against [red_stmt]. *)
 let parse_epilogue_tail ~target ~dims ~red_stmt (tail_stmt : Low_level.t) : epilogue_tail =
   let open Low_level in
   let rank = Array.length dims in
@@ -4836,6 +4836,11 @@ let parse_epilogue_tail ~target ~dims ~red_stmt (tail_stmt : Low_level.t) : epil
             refuse_fuse_epilogue
               "every tail read of the reduction output must use the tail's own index tuple";
           (true, operands))
+        else if Tn.equal tn out then (
+          if not (Array.equal Indexing.equal_axis_index g_idcs tail_idcs) then
+            refuse_fuse_epilogue
+              "every tail read of the tail's own output must use the tail's own index tuple";
+          (saw_target, operands))
         else (saw_target, tn :: operands)
     | Constant _ | Constant_bits _ | Embed_index _ -> (saw_target, operands)
     | Binop (_, (a, _), (b, _)) -> vet_scalar (vet_scalar (saw_target, operands) a) b
@@ -5301,7 +5306,10 @@ let rec fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted ~encl ~env ~fu
 (* --- Sites 2 and 3: the unique plain [Set] writing [target] — the [Privatize] tile store-back (all
    path loops appear in the write indices: fuse per-element after the store) or the direct
    accumulation nest (the outermost path loop absent from the write indices is the serial reduction
-   loop: fuse right after it, re-binding the inner output loops). --- *)
+   loop: fuse right after it, re-binding the inner output loops). Unrecognized statements return
+   [None] as non-candidates, though they may still write [target] (e.g. [Zero_out], [Scan_loop],
+   opaque [Staged_compilation]); [fuse_at_plain_write] enforces at placement time that no such write
+   follows the chosen site. --- *)
 let rec find_plain_write ~target path guards llc :
     (floop list * Low_level.scalar_t list * Indexing.axis_index array) option =
   match llc with
@@ -5365,6 +5373,28 @@ let fuse_at_plain_write ~target ~dims ~tail red_stmt : Low_level.t =
       let env_of loops =
         List.map loops ~f:(fun (fc : floop) -> (fc.index, fc.to_ - fc.from_ + 1))
       in
+      let place_at_last_write ~allow_if ~at_site ~epilogue above llc =
+        (* Descend toward the rightmost [target]-writing subtree (mirroring [fuse_at_fragment])
+           along the validated [above] loop spine, never falling back to an earlier sibling once a
+           later one writes [target]. If the rightmost writing subtree holds no eligible site at the
+           expected spine position, refuse rather than placing the tail ahead of a later write. *)
+        let rec go above llc =
+          match (above, llc) with
+          | _, Seq (a, b) ->
+              if writes_target ~target b then Seq (a, go above b) else Seq (go above a, b)
+          | _, If ({ body; _ } as i) when allow_if -> If { i with body = go above body }
+          | (a : floop) :: rest, For_loop fc
+            when Indexing.equal_symbol fc.index a.index
+                 && fc.from_ = a.from_ && fc.to_ = a.to_ && equal_axis_type fc.axis a.axis ->
+              For_loop { fc with body = go rest fc.body }
+          | [], stmt when at_site stmt -> Seq (stmt, epilogue)
+          | _ ->
+              refuse_fuse_epilogue
+                "the reduction output is written again after the site the tail would follow — the \
+                 tail would read stale values"
+        in
+        go above llc
+      in
       match split_path [] path with
       | `Leaf above ->
           let guarded = Array.create ~len:rank false in
@@ -5378,24 +5408,9 @@ let fuse_at_plain_write ~target ~dims ~tail red_stmt : Low_level.t =
           require_bijective_cover ~dims ~what:"store-back writes" ~guarded ~env:(env_of above)
             w_idcs;
           let epilogue = subst_tail tail ~site_idcs:w_idcs in
-          let rec at_leaf seen llc =
-            match llc with
-            | Set { tn; _ } when Tn.equal tn target && not seen -> (Seq (llc, epilogue), true)
-            | Seq (a, b) ->
-                let a', seen = at_leaf seen a in
-                let b', seen = at_leaf seen b in
-                (Seq (a', b'), seen)
-            | For_loop fc ->
-                let body, seen = at_leaf seen fc.body in
-                (For_loop { fc with body }, seen)
-            | If ({ body; _ } as i) ->
-                let body, seen = at_leaf seen body in
-                (If { i with body }, seen)
-            | other -> (other, seen)
-          in
-          let res, seen = at_leaf false red_stmt in
-          assert seen;
-          res
+          place_at_last_write ~allow_if:true
+            ~at_site:(function Set { tn; _ } -> Tn.equal tn target | _ -> false)
+            ~epilogue above red_stmt
       | `After (above, red_loop, below) ->
           if not (List.is_empty guards) then
             refuse_fuse_epilogue "guarded writes of the reduction output are unsupported";
@@ -5413,30 +5428,13 @@ let fuse_at_plain_write ~target ~dims ~tail red_stmt : Low_level.t =
               ~f:(fun (fc : floop) body ->
                 For_loop { index = fc.index; from_ = 0; to_ = fc.to_; body; axis = Serial })
           in
-          let rec after_loop seen llc =
-            match llc with
-            | For_loop fc
-              when Indexing.equal_symbol fc.index red_loop.index
-                   && writes_tn target fc.body && not seen ->
-                (Seq (For_loop fc, epilogue), true)
-            | Seq (a, b) ->
-                (* Visit [b] before [a] so the epilogue lands after the last sibling loop writing
-                   [target] when a duplicated binder (e.g. a materialized [Unroll]) leaves multiple
-                   copies, preserving the base right-to-left placement. *)
-                let b', seen = after_loop seen b in
-                let a', seen = after_loop seen a in
-                (Seq (a', b'), seen)
-            | For_loop fc ->
-                let body, seen = after_loop seen fc.body in
-                (For_loop { fc with body }, seen)
-            | If ({ body; _ } as i) ->
-                let body, seen = after_loop seen body in
-                (If { i with body }, seen)
-            | other -> (other, seen)
-          in
-          let res, seen = after_loop false red_stmt in
-          assert seen;
-          res)
+          place_at_last_write ~allow_if:false
+            ~at_site:(function
+              | For_loop fc ->
+                  Indexing.equal_symbol fc.index red_loop.index
+                  && equal_axis_type fc.axis Serial && writes_tn target fc.body
+              | _ -> false)
+            ~epilogue above red_stmt)
 
 (** Epilogue fusion (gh-ocannl-486); contract in schedule.mli. Sites are tried in order: the lane-0
     fragment store-back synthesized by [contract_tensorized_accumulator] (site 1; the extended
@@ -5546,7 +5544,8 @@ let fuse_epilogue_result ~target opt =
   with Schedule_outcome.Cause_at (_, cause) -> Error (Schedule_outcome.detail_of_cause cause)
 
 let fuse_epilogue_witness ~target opt =
-  match fuse_epilogue_result ~target opt with Ok _ -> None | Error why -> Some why
+  Indexing.discarding_symbols (fun () ->
+      match fuse_epilogue_result ~target opt with Ok _ -> None | Error why -> Some why)
 
 let can_fuse_epilogue ~target opt = Option.is_none (fuse_epilogue_witness ~target opt)
 
