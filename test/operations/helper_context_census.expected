@@ -1,6 +1,7 @@
 Ll_test.base_ctx: first force creates exactly one process-lifetime root: true
 Ll_test.base_ctx: later force creates no additional context: true
 Ll_test: every call balances created and released contexts (created - released = 0): true
+Ll_test.merge_buffer_ctx releases dst independently when source release raises: true
 Scripted_search: every call balances created and released contexts (created - released = 0): true
 hcc_exact_ok: every partial sum of every cell is exact in f32: true
 hcc_exact_ok: extent: true
@@ -11,5 +12,7 @@ Exact_sums: every call balances created and released contexts (created - release
 the healthy wait completes: true
 the healthy wait completes: true
 the healthy wait completes: true
+the healthy wait completes: true
 Wait_wedge_fixture: every call balances created and released contexts (created - released = 0): true
+Wait_wedge_fixture.transfer pre-mark failure frees all working and constant pools: true
 every raising control path actually raised: true

@@ -5626,7 +5626,8 @@
   arrayjit.verdict
   ll_test
   arrayjit.utils
-  arrayjit.context)
+  arrayjit.context
+  arrayjit.context_test)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 

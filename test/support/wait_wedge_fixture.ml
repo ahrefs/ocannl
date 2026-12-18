@@ -220,10 +220,35 @@ let event () =
   p "another bounded wait on the mark raises Device_wedged"
     (refused (fun () -> Backend.await_within ctx.device ~seconds:60.))
 
-let transfer ~cleanup ~device_copy =
-  with_setup @@ fun _ raw mark ->
-  let (B.Unwrapped (impl, ctx)) = B.unwrap raw in
+let transfer_with ?(comp = comp) ?(with_watchdog = true) ~cleanup ~device_copy () =
+  with_setup ~comp ~with_watchdog @@ fun _ raw mark ->
+  let (B.Unwrapped (impl, setup_raw)) = B.unwrap raw in
   let module Backend = (val impl.bi_module) in
+  let device = setup_raw.device in
+  let wedged_now = ref false in
+  let mark ?before_wait () =
+    wedged_now := true;
+    mark ?before_wait ()
+  in
+  let finalize_quietly ~tolerate_wedged ctx =
+    try B.finalize (module Backend) ctx with
+    | Ir.Backend_intf.Device_wedged _ when tolerate_wedged -> ()
+    | exn when not (Ir.Schedule_outcome.must_propagate exn) ->
+        Stdio.eprintf "Wait_wedge_fixture: releasing transfer context failed: %s\n%!"
+          (Exn.to_string exn)
+  in
+  let owning_raw ~tolerate_wedged held f =
+    match f () with
+    | result ->
+        if tolerate_wedged () then
+          try B.finalize (module Backend) (held ()) with Ir.Backend_intf.Device_wedged _ -> ()
+        else B.finalize (module Backend) (held ());
+        result
+    | exception exn ->
+        let bt = Stdlib.Printexc.get_raw_backtrace () in
+        finalize_quietly ~tolerate_wedged:(tolerate_wedged ()) (held ());
+        Stdlib.Printexc.raise_with_backtrace exn bt
+  in
   let tensor =
     Operation.init ~mutable_:true ~l:"wedge_upload" ~prec:Ir.Ops.single ~o:[ 4 ]
       ~f:(fun i -> Float.of_int (i.(0) + 1))
@@ -234,20 +259,30 @@ let transfer ~cleanup ~device_copy =
     Ir.Ndarray.init_array ~debug:"wedge upload" Ir.Ops.single ~dims:[| 4 |] ~padding:None
       ~f:(fun i -> Float.of_int (i.(0) + 1))
   in
-  let src = Backend.init_from_host ctx tn host in
+  let src_latest = ref (Backend.make_context device) in
+  owning_raw ~tolerate_wedged:(fun () -> !wedged_now) (fun () -> !src_latest) @@ fun () ->
+  let src = Backend.init_from_host !src_latest tn host in
+  src_latest := src;
   let control_before = AC.snapshot () in
-  let control =
-    if device_copy then Backend.init_from_device ~dst:ctx ~src tn
-    else Backend.init_from_host ctx tn host
+  let () =
+    let control_latest = ref (Backend.make_context device) in
+    owning_raw ~tolerate_wedged:(fun () -> false) (fun () -> !control_latest) @@ fun () ->
+    let control =
+      if device_copy then Backend.init_from_device ~dst:!control_latest ~src tn
+      else Backend.init_from_host !control_latest tn host
+    in
+    control_latest := control;
+    Backend.await control.device
   in
-  Backend.await control.device;
-  B.finalize (module Backend) control;
   let control_after = AC.snapshot () in
   p "the healthy transfer allocates and frees its destination pool"
     (control_after.working_pools_allocated = control_before.working_pools_allocated + 1
     && control_after.pools_freed = control_before.pools_freed + 1);
-  (* [ctx] was a parent of the control; use a fresh root rather than a finalized upload arena. *)
-  let ctx = Backend.make_context ctx.device in
+  (* Use a fresh root for the marked trials, bracketed so pre-mark failures release cleanly while
+     post-mark exit tolerates the deliberate [Device_wedged] refusal without freeing outstanding
+     work. *)
+  let marked_latest = ref (Backend.make_context device) in
+  owning_raw ~tolerate_wedged:(fun () -> !wedged_now) (fun () -> !marked_latest) @@ fun () ->
   let before = AC.snapshot () in
   let fired = ref false and cleanup_seen = ref false in
   let point = if device_copy then FI.Init_from_device_before_await else FI.From_host_before_await in
@@ -261,8 +296,8 @@ let transfer ~cleanup ~device_copy =
               mark ();
               if cleanup then failwith "wedge transfer injection"))
           ~f:(fun () ->
-            if device_copy then Backend.init_from_device ~dst:ctx ~src tn
-            else Backend.init_from_host ctx tn host))
+            if device_copy then Backend.init_from_device ~dst:!marked_latest ~src tn
+            else Backend.init_from_host !marked_latest tn host))
   in
   let after = AC.snapshot () in
   p "the transfer seam expired the wait" !fired;
@@ -274,9 +309,11 @@ let transfer ~cleanup ~device_copy =
   p_all "marked transfer preserves injected uncontainable failures or refuses earlier"
     uncontainable_failures ~f:(fun failure ->
       preserves_failure_or_refuses_early FI.Transfer_pool_allocated failure (fun () ->
-          Backend.init_from_host ctx tn host));
+          Backend.init_from_host !marked_latest tn host));
   p "these marked transfer trials leave every pool allocated"
     ((AC.snapshot ()).pools_freed = after.pools_freed)
+
+let transfer ~cleanup ~device_copy = transfer_with ~cleanup ~device_copy ()
 
 (* The arm keeps its original failure; the caller's later release deliberately propagates the
    independent device-wide refusal. No handler reclassifies a failed release as an arm's cause. *)

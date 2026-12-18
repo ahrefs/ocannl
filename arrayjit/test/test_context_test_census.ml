@@ -74,14 +74,17 @@ let () =
   in
   let exn_run, d_run_raise =
     Context_test.census_delta_exn (fun () ->
-        let bad_node =
-          (B.node_factory ~prec:Ops.single ~first_id:289350 ~dims:[| 4 |] ()) "ct_bad"
-        in
-        B.materialize bad_node;
-        Context_test.run_lowered
-          ~seed:[ (x, x_vals); (out, prefill) ]
-          ~read:[ bad_node ]
-          (Context.lowering_as_written ~name:"ct_run_raise" opt))
+        Ir.Resource_fault_injection.with_callback
+          (fun pt ->
+            if
+              Ir.Resource_fault_injection.equal_point pt
+                Ir.Resource_fault_injection.To_host_before_copy
+            then raise Probe_abort)
+          ~f:(fun () ->
+            Context_test.run_lowered
+              ~seed:[ (x, x_vals); (out, prefill) ]
+              ~read:[ out ]
+              (Context.lowering_as_written ~name:"ct_run_raise" opt)))
   in
   let calls =
     [
@@ -106,4 +109,4 @@ let () =
     | Error Probe_abort -> true
     | _ -> false);
   p "Context_test.run_lowered propagates a readback failure after releasing"
-    (match exn_run with Error _ -> true | Ok _ -> false)
+    (match exn_run with Error Probe_abort -> true | _ -> false)

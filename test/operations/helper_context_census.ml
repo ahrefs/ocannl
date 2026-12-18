@@ -131,6 +131,21 @@ let () =
     Context_test.census_delta_exn (fun () ->
         Ll_test.with_merge_buffer_ctx ~src:msrc x_vals (fun _ctx -> raise Probe_abort))
   in
+  let merge_src_release_hits = ref 0 in
+  let r_merge_src_fail, d_merge_src_fail =
+    Context_test.census_delta_exn (fun () ->
+        FI.with_callback
+          (fun pt ->
+            if FI.equal_point pt FI.Finalize_before_await then (
+              Int.incr merge_src_release_hits;
+              if !merge_src_release_hits = 1 then raise Probe_abort))
+          ~f:(fun () -> Ll_test.with_merge_buffer_ctx ~src:msrc x_vals (fun _ctx -> ())))
+  in
+  Stdio.eprintf
+    "Ll_test/merge_buffer_ctx_src_release_fail (not part of the golden): hits=%d created=%d \
+     released=%d\n\
+     %!"
+    !merge_src_release_hits d_merge_src_fail.created d_merge_src_fail.released;
 
   let lf_out = node "hcc_lf_out" and lf_undecided = node "hcc_lf_undecided" in
   Ll_test.materialize lf_out;
@@ -167,6 +182,11 @@ let () =
       record_delta "Ll_test" "link_finalized/return" d_lf_ok;
       record_delta "Ll_test" "link_finalized/raise" d_lf_raise;
     ];
+  p "Ll_test.merge_buffer_ctx releases dst independently when source release raises"
+    (match r_merge_src_fail with
+    | Error Probe_abort ->
+        !merge_src_release_hits = 2 && d_merge_src_fail.created = 2 && d_merge_src_fail.released = 1
+    | _ -> false);
 
   (* === 2. Scripted_search family === *)
   let ss_y, ss_comp = Wait_wedge_fixture.small () in
@@ -279,6 +299,30 @@ let () =
           ~comp:ww_comp ~with_watchdog:false
           (fun _ _ _ -> ()))
   in
+  let ww_transfer_allocs = ref 0 in
+  let pool_before = Ir.Alloc_census.snapshot () in
+  let r_ww_transfer_raise, d_ww_transfer_raise =
+    Context_test.census_delta_exn (fun () ->
+        FI.with_callback
+          (fun pt ->
+            if FI.equal_point pt FI.Transfer_pool_allocated then (
+              Int.incr ww_transfer_allocs;
+              if !ww_transfer_allocs = 2 then raise Probe_abort))
+          ~f:(fun () ->
+            Wait_wedge_fixture.transfer_with ~comp:ww_comp ~with_watchdog:false ~cleanup:false
+              ~device_copy:false ()))
+  in
+  let pool_after = Ir.Alloc_census.snapshot () in
+  let working_alloc = pool_after.working_pools_allocated - pool_before.working_pools_allocated
+  and total_alloc =
+    pool_after.working_pools_allocated + pool_after.constant_pools_allocated
+    - pool_before.working_pools_allocated - pool_before.constant_pools_allocated
+  and pools_freed = pool_after.pools_freed - pool_before.pools_freed in
+  Stdio.eprintf
+    "Wait_wedge_fixture/transfer_pre_mark_raise (not part of the golden): working_alloc=%d \
+     total_alloc=%d pools_freed=%d created=%d released=%d\n\
+     %!"
+    working_alloc total_alloc pools_freed d_ww_transfer_raise.created d_ww_transfer_raise.released;
   balanced_claim "Wait_wedge_fixture"
     [
       record_delta "Wait_wedge_fixture" "make_ctx/return" d_ww_ctx_ok;
@@ -286,7 +330,10 @@ let () =
       record_delta "Wait_wedge_fixture" "with_setup/return" d_ww_setup_ok;
       record_delta "Wait_wedge_fixture" "with_setup/raise" d_ww_setup_raise;
       record_delta "Wait_wedge_fixture" "with_setup/multidev" d_ww_setup_mdev;
+      record_delta "Wait_wedge_fixture" "transfer/pre_mark_raise" d_ww_transfer_raise;
     ];
+  p "Wait_wedge_fixture.transfer pre-mark failure frees all working and constant pools"
+    (working_alloc > 0 && total_alloc = pools_freed);
 
   let raised = function Error _ -> true | Ok _ -> false in
   let raised_probe = function Error Probe_abort -> true | _ -> false in
@@ -305,6 +352,7 @@ let () =
       ("Exact_sums/exact_sum", raised_probe r_es_raise);
       ("Wait_wedge_fixture/make_ctx", raised_probe r_ww_ctx_raise);
       ("Wait_wedge_fixture/with_setup", raised_probe r_ww_setup_raise);
+      ("Wait_wedge_fixture/transfer_pre_mark", raised_probe r_ww_transfer_raise);
     ]
   in
   p_all "every raising control path actually raised" raising_controls ~f:(fun (tag, ok) ->

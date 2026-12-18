@@ -1076,18 +1076,24 @@ let execute_fp8 ~name ~raw ~out ~initial ?(sched = []) code =
     must release it via {!Context.release} (after releasing any children compiled from it). Prefer
     {!with_merge_buffer_ctx} for scoped use. *)
 let merge_buffer_ctx ~(src : Tn.t) (values : float array) =
-  let src_ctx = ref (Context.auto ()) in
-  Context_test.owning
-    (fun () -> !src_ctx)
-    (fun () ->
-      src_ctx := Context.set_values !src_ctx src values;
-      let dst = ref (Context.auto ()) in
-      Context_test.release_on_raise
-        (fun () -> !dst)
-        (fun () ->
-          dst := Context.copy ~into_merge_buffer:Copy ~src:!src_ctx ~dst:!dst src;
-          Context.sync !dst;
-          !dst))
+  let dst = ref None in
+  let release_dst_quietly () = Option.iter !dst ~f:Context_test.release_quietly in
+  try
+    let src_ctx = ref (Context.auto ()) in
+    Context_test.owning
+      (fun () -> !src_ctx)
+      (fun () ->
+        src_ctx := Context.set_values !src_ctx src values;
+        let d = Context.auto () in
+        dst := Some d;
+        let d = Context.copy ~into_merge_buffer:Copy ~src:!src_ctx ~dst:d src in
+        dst := Some d;
+        Context.sync d);
+    Option.value_exn !dst
+  with exn ->
+    let bt = Stdlib.Printexc.get_raw_backtrace () in
+    release_dst_quietly ();
+    Stdlib.Printexc.raise_with_backtrace exn bt
 
 (** Scoped {!merge_buffer_ctx}: creates a fresh context holding [values] in its merge buffer for
     [src], passes it to [f], and releases it on return or raise. *)
