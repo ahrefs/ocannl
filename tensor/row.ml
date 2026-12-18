@@ -2466,8 +2466,9 @@ let rec solved_extent_of_dim = function
       Option.map2 (solved_extent_of_dim over) (solved_extent_of_dim kernel)
         ~f:(fun out_d kernel_size -> valid_window_extent ~stride ~dilation ~out_d ~kernel_size)
 
-let%track5_sexp rec apply_dim_constraint ~(source : source) ~(stage : stage) (dim : dim)
+let%track5_sexp apply_dim_constraint ~(source : source) ~(stage : stage) (dim : dim)
     (constr : dim_constraint) env : constraint_ list * dim_constraint =
+  let (_ : stage) = stage in
   let extras, constr =
     match (dim, constr) with
     | Dim { d; _ }, At_least_dim { d_min; _ } ->
@@ -2477,25 +2478,6 @@ let%track5_sexp rec apply_dim_constraint ~(source : source) ~(stage : stage) (di
                ( "At_least_dim constraint failed, expected " ^ Int.to_string d_min,
                  [ Dim_mismatch [ dim ] ] )
         else ([], constr)
-    | Affine { stride; over; conv; stride_offset = _ }, At_least_dim { d_min; sites } -> (
-        if d_min <= 0 then ([], Unconstrained_dim)
-        else
-          let quotient = if d_min % stride = 0 then d_min / stride else (d_min / stride) + 1 in
-          match conv with
-          | Some { dilation; kernel = Dim { d = d_k; _ }; use_padding = false } ->
-              let d_min = d_min - (dilation * d_k) in
-              if d_min <= 0 then ([], Unconstrained_dim)
-              else
-                let quotient =
-                  if d_min % stride = 0 then d_min / stride else (d_min / stride) + 1
-                in
-                apply_dim_constraint ~source ~stage over
-                  (At_least_dim { d_min = quotient; sites })
-                  env
-          | _ ->
-              apply_dim_constraint ~source ~stage over
-                (At_least_dim { d_min = quotient; sites })
-                env)
     | Var v, _ -> (
         match find_dim env.dim_env v with
         | None -> ([], constr)
@@ -2513,12 +2495,13 @@ let%track5_sexp rec apply_dim_constraint ~(source : source) ~(stage : stage) (di
                ( "At_least_dim constraint failed, expected " ^ Int.to_string d_min,
                  [ Dim_mismatch [ dim ] ] )
         else ([], constr)
-    | Concat _, At_least_dim { d_min; _ } -> (
+    | (Concat _ | Affine _), At_least_dim { d_min; _ } -> (
         if
-          (* For concatenation, the minimum applies to the whole sum: check immediately once every
-             component has a known extent (including rigid symbolic components), and otherwise
-             retain [constr] unchanged so [Dim_constr] in [solve_inequalities] keeps it pending
-             until the components solve (gh-ocannl-2916). *)
+          (* For composite axes ([Concat] and [Affine]), the minimum applies to the whole extent:
+             check immediately once [solved_extent_of_dim] knows the extent (including rigid
+             symbolic components), and otherwise retain [constr] unchanged so [unify_dim] and
+             [Dim_constr] in [solve_inequalities] keep the original whole-extent minimum pending
+             until all components and window kernels solve (gh-ocannl-2916). *)
           d_min <= 0
         then ([], Unconstrained_dim)
         else
@@ -3533,9 +3516,11 @@ let is_zero_padded_var v dims =
   | [ Var w ] -> equal_dim_var v w
   | _ -> false
 
-(* A neutral zero-padded self-bound ([v; 0] <= v) carries no sizing target: closing [v] to it would
-   discharge as an identity and leave [v] unsolved. *)
+(* A self-bound ([v <= v], including after [s_dim_one] collapses [[v; 0]] or [[v; y]] with [y = 0]
+   to [Var v], or a neutral zero-padded [[v; 0] <= v]) carries no sizing target: closing [v] to it
+   would discharge without sizing [v] and leave [v] unsolved. *)
 let non_self_glb v = function
+  | Some (Var w) when equal_dim_var v w -> None
   | Some (Concat dims) when is_zero_padded_var v dims -> None
   | glb -> glb
 
@@ -4207,16 +4192,15 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
   | _, Affine { conv = Some { kernel; use_padding = false; _ }; _ }
     when not (Set.is_empty (vars_of_dim kernel)) ->
       ([ held ], env)
-  (* gh-ocannl-2916: [s_dim_one] drops zero components when substituting a solved variable, whereas
-     an unsubstituted side keeps them. For [[y; 0] = [x; 0]], pairing [y := x] reduces the LHS to
-     [Var x] while leaving the RHS as [Concat [Var x; Dim 0]]. Recognize neutral zero-padded
-     identities symmetrically before the occurs check, preserving basis claims on tagged zeros. When
-     [v] may be empty, defer rather than discharging immediately so [v = 0_rgb] meets the same
-     strict [0_rgb = 0_default] check in both arrival orders. *)
+  (* gh-ocannl-2916: recognize a bare-variable neutral zero-padded identity symmetrically before the
+     occurs check, preserving basis claims on tagged zeros. Discharge immediately only when [v] is
+     already established non-zero; otherwise retain [held] so a later zero binding (including via a
+     late emptiable alias or incremental emptiable permission) still meets the strict [0_b =
+     0_default] check in every arrival order. *)
   | Var v, Concat dims when is_zero_padded_var v dims ->
-      if may_be_empty env v then ([ held ], env) else ([], env)
+      if is_non_zero env v then ([], env) else ([ held ], env)
   | Concat dims, Var v when is_zero_padded_var v dims ->
-      if may_be_empty env v then ([ held ], env) else ([], env)
+      if is_non_zero env v then ([], env) else ([ held ], env)
   | Var v, dim2 | dim2, Var v ->
       if dim_var_occurs_in_dim v dim2 then
         raise
@@ -4375,8 +4359,15 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
           let vx = Option.value_exn ~here:[%here] (oldest rest_x) in
           let vy = Option.value_exn ~here:[%here] (oldest rest_y) in
           let eq_constr, env = unify_dim ~stage origin (Var vx, Var vy) env in
-          let more, env = unify_dim ~stage origin (dim1, dim2) env in
-          (eq_constr @ more, env)
+          (* Every cancelled component is claim-free and structurally identical on both sides, so
+             when this was the sole residual pair the equation is already discharged. Re-running on
+             [(dim1, dim2)] when a side carries neutral zero padding would asymmetrically strip the
+             substituted side to bare [Var vy] and manufacture the stricter [vy = [vy; 0]] check
+             (gh-ocannl-2916). For longer residuals, recurse on the residual lists only. *)
+          if List.length rest_x = 1 then (eq_constr, env)
+          else
+            let more, env = unify_dim ~stage origin (Concat rest_x, Concat rest_y) env in
+            (eq_constr @ more, env)
       | _, _ -> (
           (* Both sides still have unsolved residuals (and at least one side carries a solved size
              or a non-variable residual). Normalize the solved [Dim] components by cancelling the
@@ -5476,7 +5467,7 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
                   match find_dim env'.dim_env opnd_v with
                   | Some (Solved_dim _) -> (incoming :: more, env')
                   | Some (Bounds_dim { glb = Some glb'; _ }) ->
-                      commit ~glb:glb' ~extra:(Dim_eq { d1 = opnd; d2 = glb2; origin } :: more) env'
+                      commit ~glb:glb' ~extra:(Dim_eq { d1 = opnd; d2 = glb'; origin } :: more) env'
                   | Some (Bounds_dim { glb = None; _ }) | None -> assert false
                 else (
                   (Restore.globals [@alert "-session_boundary"]) saved;

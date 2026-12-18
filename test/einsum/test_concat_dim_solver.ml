@@ -321,21 +321,58 @@ let test_glb_merge_bounded_operand_linked_var () =
     ]
     ~checks:[ ("w", w, "4(default)"); ("x", x, "4(default)"); ("v", v, "4(default)") ]
 
-(* gh-ocannl-2916: an [At_least_dim] meeting an open [Concat] stays on the worklist until the
-   concatenation's extent is known, then checks the whole sum (or attaches if it reduces to a [Var],
-   or discharges immediately for a rigid symbolic concat). *)
-let test_concat_at_least_dim_retained () =
-  let open Verdict.Claims in
-  let dim ?(basis = Row.default_basis) d = Row.get_dim ~d ~basis () in
-  let eq d1 d2 = Row.Dim_eq { d1; d2; origin = dummy_origin } in
-  let ineq res opnd = Row.Dim_ineq { res; opnd; from_ = Sexp.List []; origin = dummy_origin } in
-  let site : Row.fixed_index_site = { spec = "4 => 0"; kind = `Input } in
+(* Shared Row-level test fixtures for gh-ocannl-2916. *)
+module Row_fixtures = struct
+  let dim ?(basis = Row.default_basis) d = Row.get_dim ~d ~basis ()
+  let bcast d = Row.get_bcast_dim ~d ()
+  let eq d1 d2 = Row.Dim_eq { d1; d2; origin = dummy_origin }
+  let ineq res opnd = Row.Dim_ineq { res; opnd; from_ = Sexp.List []; origin = dummy_origin }
+  let site : Row.fixed_index_site = { spec = "4 => 0"; kind = `Input }
+
   let at_least ?(sites = [ site ]) d d_min =
     Row.Dim_constr { d; constr = At_least_dim { d_min; sites }; origin = dummy_origin }
-  in
-  let solve_env ~stage cs env =
-    try `Ok (Row.solve_inequalities ~stage cs env) with Row.Shape_error (msg, _) -> `Refused msg
-  in
+
+  let solve_env ?emptiable_vars ?non_zero_vars ~stage cs env =
+    try `Ok (Row.solve_inequalities ~stage ?emptiable_vars ?non_zero_vars cs env)
+    with Row.Shape_error (msg, _) -> `Refused msg
+
+  let solve_steps ?emptiable_vars ~stage steps =
+    List.fold steps
+      ~init:(`Ok ([], Row.empty_env))
+      ~f:(fun acc cs ->
+        match acc with
+        | `Ok (pending, env) -> solve_env ?emptiable_vars ~stage (pending @ cs) env
+        | `Refused _ as err -> err)
+
+  let run_closing ?emptiable_vars cs =
+    let stages = [ (Row.Stage1, cs); (Stage4, []); (Stage6a, []); (Stage6b, []); (Stage7, []) ] in
+    List.fold stages
+      ~init:(`Ok ([], Row.empty_env))
+      ~f:(fun acc (stage, extra) ->
+        match acc with
+        | `Ok (pending, env) -> solve_env ?emptiable_vars ~stage (pending @ extra) env
+        | `Refused _ as err -> err)
+
+  let closed_shape dims =
+    Row.Shape_row
+      ( {
+          beg_dims = [];
+          dims;
+          bcast = Broadcastable;
+          prov = Row.provenance ~sh_id:2916 ~kind:`Output;
+        },
+        dummy_origin )
+
+  let has_dim env vv expected = String.equal (binding env vv) expected
+  let bool_pairs = List.cartesian_product [ false; true ] [ false; true ]
+end
+
+(* gh-ocannl-2916: an [At_least_dim] meeting an open [Concat] or [Affine] stays on the worklist
+   until the extent is known, then checks the whole extent (or attaches if it reduces to a [Var], or
+   discharges immediately for a rigid symbolic concat). *)
+let test_concat_at_least_dim_retained () =
+  let open Verdict.Claims in
+  let open Row_fixtures in
   let has_pending_min ~d_min ~site = function
     | [ Row.Dim_constr { d = Row.Concat _; constr = At_least_dim { d_min = d; sites }; _ } ] ->
         d = d_min && List.mem sites site ~equal:(fun a b -> Row.compare_fixed_index_site a b = 0)
@@ -347,8 +384,6 @@ let test_concat_at_least_dim_retained () =
         && String.is_substring msg ~substring:(Int.to_string d_min)
     | `Ok _ -> false
   in
-  let has_dim env vv expected = String.equal (binding env vv) expected in
-  let bool_pairs = List.cartesian_product [ false; true ] [ false; true ] in
   (* Direct equality [v = [x; y]] + [At_least_dim(v, 5)]: staged solves in both arrival orders and
      both component sizing orders. *)
   p_all ~min:4
@@ -434,25 +469,6 @@ let test_concat_at_least_dim_retained () =
       | _ -> false);
   (* Stage 6/7 closing route: single bound [x; y] <= v with use-site bounds 2 <= x, 2 <= y closed by
      Shape_row through closing stages refuses (and 3 <= x, 2 <= y accepts with v = 5). *)
-  let run_closing cs =
-    let stages = [ (Row.Stage1, cs); (Stage4, []); (Stage6a, []); (Stage6b, []); (Stage7, []) ] in
-    List.fold stages
-      ~init:(`Ok ([], Row.empty_env))
-      ~f:(fun acc (stage, extra) ->
-        match acc with
-        | `Ok (pending, env) -> solve_env ~stage (pending @ extra) env
-        | `Refused _ as err -> err)
-  in
-  let closed_shape dims =
-    Row.Shape_row
-      ( {
-          beg_dims = [];
-          dims;
-          bcast = Broadcastable;
-          prov = Row.provenance ~sh_id:2916 ~kind:`Output;
-        },
-        dummy_origin )
-  in
   p_all ~min:2 "Stage 6/7 closure: At_least_dim(v, 5), [x; y] <= v, 2 <= x, 2 <= y refuses naming 5"
     [ false; true ] ~f:(fun min_first ->
       let v = Row.get_var () and x = Row.get_var () and y = Row.get_var () in
@@ -559,54 +575,72 @@ let test_concat_at_least_dim_retained () =
      match run_closing cs with
      | `Ok ([], env) -> has_dim env u "3(default)" && has_dim env k "5(default)"
      | _ -> false);
-  (* Zero erasure exposing an open affine component: [At_least_dim([2*z; y], 5)] with emptiable [y =
-     0] retains the minimum on [2*z] and refuses [z = 2] (extent 4), while accepting [z = 3] (extent
+  (* Zero erasure exposing an open affine component in both orders: (a) affine inside concat before
+     [y = 0], and (b) [At_least_dim([x; y], 5)] + [y = 0] attaching to [x], followed by [x = 2*z].
+     Both retain the whole minimum 5 and refuse [z = 2] (extent 4) while accepting [z = 3] (extent
      6). *)
-  p
-    "zero erasure exposing open affine: At_least_dim([2*z; y], 5), y = 0 refuses z = 2, accepts z \
+  p_all ~min:2
+    "zero erasure exposing open affine (both orders): retains minimum 5, refuses z = 2, accepts z \
      = 3"
-    (let run_case z_size =
-       let y = Row.get_var () and z = Row.get_var () in
+    [ false; true ] ~f:(fun bind_after_erasure ->
+      let run_case z_size =
+        let y = Row.get_var () and z = Row.get_var () in
+        let emptiable_vars = Set.add Row.dim_var_set_empty y in
+        let aff = Row.Affine { stride = 2; over = Row.Var z; conv = None; stride_offset = 0 } in
+        let steps =
+          if bind_after_erasure then
+            let x = Row.get_var () in
+            [
+              [ at_least (Row.Concat [ Row.Var x; Row.Var y ]) 5; eq (Row.Var y) (dim 0) ];
+              [ eq (Row.Var x) aff ];
+              [ eq (Row.Var z) (dim z_size) ];
+            ]
+          else
+            [
+              [ at_least (Row.Concat [ aff; Row.Var y ]) 5; eq (Row.Var y) (dim 0) ];
+              [ eq (Row.Var z) (dim z_size) ];
+            ]
+        in
+        solve_steps ~emptiable_vars ~stage:Stage4 steps
+      in
+      let ref_2 = refused_naming ~d_min:5 (run_case 2) in
+      let ok_3 = match run_case 3 with `Ok ([], _) -> true | _ -> false in
+      ref_2 && ok_3);
+  (* Zero erasure exposing an unpadded window with an unsolved kernel: must defer until [k] solves
+     rather than applying a plain-stride fallback against [over = Dim 1]. *)
+  p
+    "zero erasure exposing open-kernel unpadded window: At_least_dim([(1*1)<+k; y], 5), y = 0 \
+     accepts k = 5 and refuses k = 4"
+    (let run_case k_size =
+       let y = Row.get_var () and k = Row.get_var () in
        let emptiable_vars = Set.add Row.dim_var_set_empty y in
-       let aff = Row.Affine { stride = 2; over = Row.Var z; conv = None; stride_offset = 0 } in
-       let step1 =
-         try
-           `Ok
-             (Row.solve_inequalities ~stage:Stage4 ~emptiable_vars
-                [ at_least (Row.Concat [ aff; Row.Var y ]) 5; eq (Row.Var y) (dim 0) ]
-                Row.empty_env)
-         with Row.Shape_error (msg, _) -> `Refused msg
+       let window =
+         Row.Affine
+           {
+             stride = 1;
+             over = dim 1;
+             conv = Some { dilation = 1; kernel = Row.Var k; use_padding = false };
+             stride_offset = 0;
+           }
        in
-       match step1 with
-       | `Ok (pending, env) -> (
-           try
-             `Ok
-               (Row.solve_inequalities ~stage:Stage4 ~emptiable_vars
-                  (pending @ [ eq (Row.Var z) (dim z_size) ])
-                  env)
-           with Row.Shape_error (msg, _) -> `Refused msg)
-       | `Refused _ as err -> err
+       solve_steps ~emptiable_vars ~stage:Stage4
+         [
+           [ at_least (Row.Concat [ window; Row.Var y ]) 5; eq (Row.Var y) (dim 0) ];
+           [ eq (Row.Var k) (dim k_size) ];
+         ]
      in
-     let ref_2 = refused_naming ~d_min:5 (run_case 2) in
-     let ok_3 = match run_case 3 with `Ok ([], _) -> true | _ -> false in
-     ref_2 && ok_3)
+     let ok_5 = match run_case 5 with `Ok ([], _) -> true | _ -> false in
+     let ref_4 = refused_naming ~d_min:5 (run_case 4) in
+     ok_5 && ref_4)
 
-(* gh-ocannl-2916: neutral zero-padded identities ([y; 0] = [x; 0], [y; 0] <= v & [x; 0] <= v, Var x
+(* gh-ocannl-2916: neutral zero-padded equalities ([y; 0] = [x; 0], [y; 0] <= v & [x; 0] <= v, Var x
    = [x; 0]) solve cleanly without triggering the occurs check or demoting to broadcast 1, while
    tagged zeros keep their basis claim and genuine cycles stay refused. Reachability note:
    [Shape.concat_component_dim] rejects literal 0 segments in einsum specs and [s_dim_one] already
    erases solved 0 captures, so Defect 2 is pinned at the [Row] solver layer. *)
 let test_concat_zero_padded_equality () =
   let open Verdict.Claims in
-  let dim ?(basis = Row.default_basis) d = Row.get_dim ~d ~basis () in
-  let bcast d = Row.get_bcast_dim ~d () in
-  let eq d1 d2 = Row.Dim_eq { d1; d2; origin = dummy_origin } in
-  let ineq res opnd = Row.Dim_ineq { res; opnd; from_ = Sexp.List []; origin = dummy_origin } in
-  let solve_env ~stage cs env =
-    try `Ok (Row.solve_inequalities ~stage cs env) with Row.Shape_error (msg, _) -> `Refused msg
-  in
-  let has_dim env vv expected = String.equal (binding env vv) expected in
-  let bool_pairs = List.cartesian_product [ false; true ] [ false; true ] in
+  let open Row_fixtures in
   (* Direct equality [y; 0] = [x; 0] (trailing, leading, mixed, nested, and bcast_if_1 zero) in both
      orientations and both sizing choices. *)
   p_all ~min:4 "[y; 0] = [x; 0] solves y = x in both orientations and sizes both to 4(default)"
@@ -636,6 +670,22 @@ let test_concat_zero_padded_equality () =
           match solve_env ~stage:Stage4 [ eq (Row.Var x) (dim 4) ] env with
           | `Ok ([], env) -> has_dim env x "4(default)" && has_dim env y "4(default)"
           | _ -> false)
+      | _ -> false);
+  (* Symmetric padded equality with emptiable components sized to [0_(bcast_if_1)] or [0_rgb]: must
+     accept in both orders (equality first or sizes first) with matching bindings. *)
+  p_all ~min:4
+    "emptiable [y; 0] = [x; 0] with x = y = 0(bcast_if_1) or 0(rgb) accepts in both orders"
+    (List.cartesian_product
+       [ (bcast 0, "0(bcast_if_1)"); (dim ~basis:"rgb" 0, "0(rgb)") ]
+       [ false; true ])
+    ~f:(fun ((zero_d, expected), eq_first) ->
+      let x = Row.get_var () and y = Row.get_var () in
+      let emptiable_vars = Set.add (Set.add Row.dim_var_set_empty x) y in
+      let c_eq = [ eq (Row.Concat [ Row.Var y; dim 0 ]) (Row.Concat [ Row.Var x; dim 0 ]) ] in
+      let c_sizes = [ eq (Row.Var x) zero_d; eq (Row.Var y) zero_d ] in
+      let steps = if eq_first then [ c_eq; c_sizes ] else [ c_sizes; c_eq ] in
+      match solve_steps ~emptiable_vars ~stage:Stage4 steps with
+      | `Ok ([], env) -> has_dim env x expected && has_dim env y expected
       | _ -> false);
   (* Bound merge: [y; 0] <= v, [x; 0] <= v in both arrival orders solves v = x = y (no demotion to
      1(bcast_if_1)). *)
@@ -674,9 +724,10 @@ let test_concat_zero_padded_equality () =
       let b2 = ineq (Row.Concat [ Row.Var x ]) (Row.Var v) in
       let bounds = if flip then [ b2; b1 ] else [ b1; b2 ] in
       match solve_env ~stage:Stage4 bounds Row.empty_env with
-      | `Ok ([], env) -> (
-          match solve_env ~stage:Stage4 [ eq (Row.Var x) (dim 4) ] env with
-          | `Ok ([], env) -> has_dim env x "4(default)" && has_dim env v "4(default)"
+      | `Ok (pending, env) -> (
+          let not_demoted = not (has_dim env v "1(bcast_if_1)") in
+          match solve_env ~stage:Stage4 (pending @ [ eq (Row.Var x) (dim 4) ]) env with
+          | `Ok ([], env) -> not_demoted && has_dim env x "4(default)" && has_dim env v "4(default)"
           | _ -> false)
       | _ -> false);
   (* Controls: tagged zero keeps its basis claim; genuine cycles stay refused by occurs check. *)
@@ -697,79 +748,80 @@ let test_concat_zero_padded_equality () =
       match solve_env ~stage:Stage4 [ c ] Row.empty_env with
       | `Refused msg -> String.is_substring msg ~substring:"occurs check"
       | `Ok _ -> false);
-  (* Neutral zero-padded self-bound [[v; 0] <= v] must not stall Stage 6/7 closure: with
-     [At_least_dim(v, 5)] and [Shape_row [v]], [v] closes to [5(default)] rather than staying
-     unsolved. *)
-  p "neutral self-bound [v; 0] <= v with At_least_dim(v, 5) closes v to 5(default) at Stage 7"
-    (let v = Row.get_var () in
-     let shape =
-       Row.Shape_row
-         ( {
-             beg_dims = [];
-             dims = [ Row.Var v ];
-             bcast = Broadcastable;
-             prov = Row.provenance ~sh_id:2916 ~kind:`Output;
-           },
-           dummy_origin )
-     in
-     let cs =
-       [
-         Row.Dim_constr
-           { d = Row.Var v; constr = At_least_dim { d_min = 5; sites = [] }; origin = dummy_origin };
-         ineq (Row.Concat [ Row.Var v; dim 0 ]) (Row.Var v);
-         shape;
-       ]
-     in
-     let res =
-       List.fold
-         [ (Row.Stage1, cs); (Stage4, []); (Stage6a, []); (Stage6b, []); (Stage7, []) ]
-         ~init:(`Ok ([], Row.empty_env))
-         ~f:(fun acc (stage, extra) ->
-           match acc with
-           | `Ok (pending, env) -> solve_env ~stage (pending @ extra) env
-           | `Refused _ as err -> err)
-     in
-     match res with `Ok ([], env) -> has_dim env v "5(default)" | _ -> false);
-  (* Emptiable variable with explicit tagged zero: [x = [x; 0_default]] and [x = 0_rgb] refuse in
-     both arrival orders, while [x = 0_default] accepts in both arrival orders. *)
-  p_all ~min:2 "emptiable x: x = [x; 0_default] and x = 0_rgb refuse in both arrival orders"
-    [ false; true ] ~f:(fun id_first ->
-      let x = Row.get_var () in
-      let emptiable_vars = Set.add Row.dim_var_set_empty x in
-      let c_id = eq (Row.Var x) (Row.Concat [ Row.Var x; dim 0 ]) in
-      let c_zero = eq (Row.Var x) (dim ~basis:"rgb" 0) in
-      let steps = if id_first then [ c_id; c_zero ] else [ c_zero; c_id ] in
-      let res =
-        List.fold steps
-          ~init:(`Ok ([], Row.empty_env))
-          ~f:(fun acc c ->
-            match acc with
-            | `Ok (pending, env) -> (
-                try `Ok (Row.solve_inequalities ~stage:Stage4 ~emptiable_vars (pending @ [ c ]) env)
-                with Row.Shape_error (msg, _) -> `Refused msg)
-            | `Refused _ as err -> err)
+  (* Self-bound GLBs (direct [[v; 0] <= v], [[v; 0] <= v] normalized to [Var v] by an unrelated [w =
+     7] visit, and [[v; y] <= v] normalized to [Var v] by an emptiable [y = 0]) must all close [v]
+     to [5(default)] at Stage 7 rather than stalling. *)
+  p_all ~min:3
+    "self-bound GLB (raw [v; 0], unrelated w = 7 visit, or [v; y] with y = 0) closes v to \
+     5(default) at Stage 7" [ `Raw; `Unrelated_visit; `Emptiable_y ] ~f:(fun mode ->
+      let v = Row.get_var () in
+      let c_min = at_least ~sites:[] (Row.Var v) 5 in
+      let emptiable_vars, extra, shape_dims =
+        match mode with
+        | `Raw -> (None, [ ineq (Row.Concat [ Row.Var v; dim 0 ]) (Row.Var v) ], [ Row.Var v ])
+        | `Unrelated_visit ->
+            let w = Row.get_var () in
+            ( None,
+              [ ineq (Row.Concat [ Row.Var v; dim 0 ]) (Row.Var v); eq (Row.Var w) (dim 7) ],
+              [ Row.Var v ] )
+        | `Emptiable_y ->
+            let y = Row.get_var () in
+            ( Some (Set.add Row.dim_var_set_empty y),
+              [ ineq (Row.Concat [ Row.Var v; Row.Var y ]) (Row.Var v); eq (Row.Var y) (dim 0) ],
+              [ Row.Var v ] )
       in
-      match res with
-      | `Refused msg -> String.is_substring msg ~substring:"different bases"
-      | `Ok _ -> false);
-  p_all ~min:2 "emptiable x: x = [x; 0_default] and x = 0_default accept in both arrival orders"
-    [ false; true ] ~f:(fun id_first ->
-      let x = Row.get_var () in
-      let emptiable_vars = Set.add Row.dim_var_set_empty x in
-      let c_id = eq (Row.Var x) (Row.Concat [ Row.Var x; dim 0 ]) in
-      let c_zero = eq (Row.Var x) (dim 0) in
-      let steps = if id_first then [ c_id; c_zero ] else [ c_zero; c_id ] in
-      let res =
-        List.fold steps
-          ~init:(`Ok ([], Row.empty_env))
-          ~f:(fun acc c ->
-            match acc with
-            | `Ok (pending, env) -> (
-                try `Ok (Row.solve_inequalities ~stage:Stage4 ~emptiable_vars (pending @ [ c ]) env)
-                with Row.Shape_error (msg, _) -> `Refused msg)
-            | `Refused _ as err -> err)
+      match run_closing ?emptiable_vars ((c_min :: extra) @ [ closed_shape shape_dims ]) with
+      | `Ok ([], env) -> has_dim env v "5(default)"
+      | _ -> false);
+  (* Bare-variable identity [x = [x; 0_default]] with explicit zeros: parameterized across direct
+     emptiable [x], late emptiable alias [v = w] (only [w] emptiable), and incremental emptiable
+     permission arriving later. Refuses [0_rgb] and accepts [0_default] in both arrival orders. *)
+  p_all ~min:6
+    "bare-variable v = [v; 0_default] refuses 0_rgb and accepts 0_default in both orders (direct, \
+     late alias, incremental permission)"
+    (List.cartesian_product [ `Direct; `Late_alias; `Incremental_perm ] [ false; true ])
+    ~f:(fun (mode, id_first) ->
+      let run_zero zero_d =
+        match mode with
+        | `Direct ->
+            let x = Row.get_var () in
+            let emptiable_vars = Set.add Row.dim_var_set_empty x in
+            let c_id = [ eq (Row.Var x) (Row.Concat [ Row.Var x; dim 0 ]) ] in
+            let c_zero = [ eq (Row.Var x) zero_d ] in
+            let steps = if id_first then [ c_id; c_zero ] else [ c_zero; c_id ] in
+            (x, solve_steps ~emptiable_vars ~stage:Stage4 steps)
+        | `Late_alias ->
+            let v = Row.get_var () and w = Row.get_var () in
+            let emptiable_vars = Set.add Row.dim_var_set_empty w in
+            let c_id = [ eq (Row.Var v) (Row.Concat [ Row.Var v; dim 0 ]) ] in
+            let c_alias_zero = [ eq (Row.Var v) (Row.Var w); eq (Row.Var w) zero_d ] in
+            let steps = if id_first then [ c_id; c_alias_zero ] else [ c_alias_zero; c_id ] in
+            (v, solve_steps ~emptiable_vars ~stage:Stage4 steps)
+        | `Incremental_perm ->
+            let x = Row.get_var () in
+            let perm = Set.add Row.dim_var_set_empty x in
+            let c_id = [ eq (Row.Var x) (Row.Concat [ Row.Var x; dim 0 ]) ] in
+            let c_zero = [ eq (Row.Var x) zero_d ] in
+            let res =
+              if id_first then
+                match solve_env ~stage:Stage4 c_id Row.empty_env with
+                | `Ok (pending, env) ->
+                    solve_env ~emptiable_vars:perm ~stage:Stage4 (pending @ c_zero) env
+                | `Refused _ as err -> err
+              else solve_steps ~emptiable_vars:perm ~stage:Stage4 [ c_zero; c_id ]
+            in
+            (x, res)
       in
-      match res with `Ok ([], env) -> has_dim env x "0(default)" | _ -> false)
+      let ref_rgb =
+        match snd (run_zero (dim ~basis:"rgb" 0)) with
+        | `Refused msg -> String.is_substring msg ~substring:"different bases"
+        | `Ok _ -> false
+      in
+      let ok_default =
+        let target, res = run_zero (dim 0) in
+        match res with `Ok ([], env) -> has_dim env target "0(default)" | _ -> false
+      in
+      ref_rgb && ok_default)
 
 let () =
   Stdio.printf "Concat dim-solver hardening regressions:\n\n";

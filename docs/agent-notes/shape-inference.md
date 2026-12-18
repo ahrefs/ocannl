@@ -223,23 +223,32 @@ files.
     the stage 2-4 fixpoints where `settle_window` probes it, so a mutant settling arm firing on a
     bare `Var = Dim` turns the stated-0 refusals among them red.
 - Whole-sum minimum and zero-padded identity for concatenated axes (gh-ocannl-2916):
-  - An `At_least_dim` meeting an open `Concat` (or an open `Affine` exposed when zero erasure
-    unwraps a `Concat`) stays on the `solve_inequalities` worklist (`Dim_constr` re-emits it with
-    its original minimum) until `solved_extent_of_dim` knows the extent or substitution reduces it
-    to a `Var`; `apply_dim_constraint` checks the sum once every component's extent is known
-    (including rigid symbolic components, so `concat_axis_consumers`'s symbolic fixed-index case
-    discharges and reaches its projection diagnostic rather than staying pending forever). Retained
+  - An `At_least_dim` meeting an open `Concat` or `Affine` stays on the `solve_inequalities`
+    worklist (`Dim_constr` re-emits it with its original whole-extent minimum) until
+    `solved_extent_of_dim` knows the extent or substitution reduces it to a `Var`;
+    `apply_dim_constraint` checks the whole extent once known (including rigid symbolic components,
+    so `concat_axis_consumers`'s symbolic fixed-index case discharges and reaches its projection
+    diagnostic rather than staying pending forever) and never weakens an open `Affine` into a
+    quotient or applies a plain-stride fallback to an unpadded window with an open kernel. Retained
     `At_least_dim` constraints supply no basis and are excluded from `concat_bounded_waiting`'s
     competing-equation check. Never distribute a whole-sum minimum onto individual components.
-  - `unify_dim` recognizes the symmetric neutral zero-padded identity (`Var v = Concat [v; 0]`,
+  - In `unify_dim`'s equal-arity variable-pairing arm for `Concat = Concat`, once `cancel_common_dims`
+    has cancelled all structurally identical claim-free components (including neutral `0`s), pairing
+    the sole residual pair discharges directly without re-running on `(dim1, dim2)` (and longer
+    residuals recurse on the residuals only), preventing asymmetric `s_dim_one` zero-erasure from
+    triggering the occurs check on `[y; 0] = [x; 0]` or manufacturing a stricter bare-variable
+    identity when both variables later solve to `0_(bcast_if_1)` or `0_rgb`.
+  - For a directly stated bare-variable neutral zero-padded identity (`Var v = Concat [v; 0]`,
     dropping claim-free `0_default` and `0_(bcast_if_1)` after `flatten_concat` while keeping
-    tagged zeros' `concat_claim`) immediately before the `Var` arm and occurs check, deferring it
-    when `may_be_empty env v` so an explicit tagged zero (`0_rgb`) is refused in both arrival
-    orders. Closing readers (`eliminate_dim_entry`, `close_dim_terminal`, `pending_minimum_size`)
-    treat a neutral zero-padded self-bound (`[v; 0] <= v`) as an absent GLB so closure cannot stall
-    by emitting a no-op identity. Keep this check local to `unify_dim` rather than normalizing
-    `Concat` globally in `subst_dim`, which would bypass `Concat [Var v], Dim 0` (`may_be_empty`)
-    and alter `solve_dim_ineq` GLB merges.
+    tagged zeros' `concat_claim`), `unify_dim` recognizes it symmetrically before the `Var` arm and
+    occurs check, discharging immediately only when `is_non_zero env v` holds and otherwise
+    retaining `held` so a later tagged-zero binding (including through a late emptiable alias or
+    incremental permission) is refused in every arrival order. Closing readers
+    (`eliminate_dim_entry`, `close_dim_terminal`, `pending_minimum_size`) treat any self-bound GLB
+    (`Var v` after `s_dim_one` normalization, or neutral zero-padded `Concat [v; 0]`) as absent
+    (`non_self_glb`) so closure cannot stall. Keep zero normalization local to `unify_dim` rather
+    than normalizing `Concat` globally in `subst_dim`, which would bypass `Concat [Var v], Dim 0`
+    (`may_be_empty`) and alter `solve_dim_ineq` GLB merges.
   - Pins: `test_concat_at_least_dim_retained` and `test_concat_zero_padded_equality` in
     `test/einsum/test_concat_dim_solver.ml` (Row-level in both arrival orders, plus a tensor-level
     `Shape.For_testing.with_closure_publication_hook` pin proving refusal precedes closure

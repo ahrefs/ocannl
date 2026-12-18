@@ -33,14 +33,15 @@ rigid symbolic concat [Sym(4); 2] discharges At_least_dim 5 and refuses At_least
 tensor-level: a => a^b (a = 2, set_dim b = 2) with fixed index 4 => 0 refuses before closure publication: true
 tensor-level companion: a => a^b (a = 2, set_dim b = 2) with fixed index 3 => 0 publishes [4]: true
 retained At_least_dim on [u; 4_a] does not disable joint concat closure for plain GLBs u = 3, k = 5: true
-zero erasure exposing open affine: At_least_dim([2*z; y], 5), y = 0 refuses z = 2, accepts z = 3: true
+zero erasure exposing open affine (both orders): retains minimum 5, refuses z = 2, accepts z = 3: true
+zero erasure exposing open-kernel unpadded window: At_least_dim([(1*1)<+k; y], 5), y = 0 accepts k = 5 and refuses k = 4: true
 [y; 0] = [x; 0] solves y = x in both orientations and sizes both to 4(default): true
 leading, mismatched, nested, and bcast_if_1 neutral zero padding solve y = x: true
+emptiable [y; 0] = [x; 0] with x = y = 0(bcast_if_1) or 0(rgb) accepts in both orders: true
 bound merge [y; 0] <= v, [x; 0] <= v does not demote to broadcast 1; sizing x or y gives 4: true
 Var x = [x; 0] solves in both orientations without occurs check: true
 bound merge [x; 0] <= v, [x] <= v solves v = x = 4 in both arrival orders: true
 tagged zero control: [y; 0(rgb)] = [x; 0(rgb)], x = 3(hsv) is refused: true
 genuine occurs-check controls: x = [x; 1] and x = [x; x] stay refused: true
-neutral self-bound [v; 0] <= v with At_least_dim(v, 5) closes v to 5(default) at Stage 7: true
-emptiable x: x = [x; 0_default] and x = 0_rgb refuse in both arrival orders: true
-emptiable x: x = [x; 0_default] and x = 0_default accept in both arrival orders: true
+self-bound GLB (raw [v; 0], unrelated w = 7 visit, or [v; y] with y = 0) closes v to 5(default) at Stage 7: true
+bare-variable v = [v; 0_default] refuses 0_rgb and accepts 0_default in both orders (direct, late alias, incremental permission): true
