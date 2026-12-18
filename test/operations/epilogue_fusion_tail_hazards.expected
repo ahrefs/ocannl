@@ -33,6 +33,21 @@ hazard 2d after Scan_loop under distinct binder: witness agrees: true
 hazard 2d after Scan_loop under distinct binder: attempted fusion preserves unfused values: true
 hazard 2e after guarded duplicate binder: Fuse_epilogue refuses: true
 hazard 2e after alien-loop duplicate binder: Fuse_epilogue refuses: true
+hazard 2g shorter replacement spine: unfused computes [17, 12]: true
+hazard 2g shorter replacement spine: hand-relocated leaves second cell untouched (premise): true
+hazard 2g shorter replacement spine: Fuse_epilogue refuses: true
+hazard 2g shorter replacement spine: attempted fusion preserves unfused values: true
+hazard 2g shifted replacement spine: unfused computes [11, 17]: true
+hazard 2g shifted replacement spine: hand-relocated faults out of bounds (premise): true
+hazard 2g shifted replacement spine: Fuse_epilogue refuses: true
+hazard 2g shifted replacement spine: attempted fusion stays in bounds and preserves unfused: true
+hazard 2g mismatched output-spine axis type: Fuse_epilogue refuses: true
+hazard 2g mismatched reduction-loop axis type: Fuse_epilogue refuses: true
+hazard 2g control equal-geometry replacement spine: unfused computes [17, 17]: true
+hazard 2g control equal-geometry replacement spine: Fuse_epilogue admits: true
+hazard 2g control equal-geometry replacement spine: removes original tail loops: true
+hazard 2g control equal-geometry replacement spine: preserves output store: true
+hazard 2g control equal-geometry replacement spine: fused matches unfused: true
 hazard 2f leaf Staged_compilation: Fuse_epilogue refuses: true
 hazard 2 control leaf unrelated Zero_out/Scan_loop: unfused computes [11, 12]: true
 hazard 2 control leaf unrelated Zero_out/Scan_loop: Fuse_epilogue admits: true

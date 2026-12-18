@@ -21,14 +21,15 @@ let lane_loop ~lane body = loop ~axis:LL.Workgroup ~upto:0 lane body
 let sets_of tn = function LL.Set { tn = t; _ } -> Tn.equal t tn | _ -> false
 
 (* Build the [LL.optimized] record handed to [Fuse_epilogue]: optimize a [Tile_mma]/[Staged]-free
-   twin and restore the hand-built [llc] so [optimize] cannot fold away the hazardous shape. *)
+   twin and restore the hand-built [llc] via [optimize_scoped] (which also validates restored
+   [Scan_loop]s) so [optimize] cannot fold away the hazardous shape. *)
 let make_opt ?base_llc ~name nodes llc =
-  List.iter nodes ~f:materialize;
-  let o = optimize ~name (Option.value base_llc ~default:(scalar_fallbacks llc)) in
-  { o with LL.llc }
+  optimize_scoped ~materialized:nodes ~name
+    ~raw:(Option.value base_llc ~default:(scalar_fallbacks llc))
+    llc
 
 let interp ~out ~seed llc =
-  let memory = interp_memory (List.map seed ~f:(fun (tn, arr) -> (tn, Array.copy arr))) in
+  let memory = interp_memory seed in
   interpret memory (scalar_fallbacks llc);
   Array.copy (Hashtbl.find_exn memory out)
 
@@ -263,6 +264,129 @@ let test_later_target_writes () =
   p "hazard 2e after alien-loop duplicate binder: Fuse_epilogue refuses"
     (refused_with ~what:"h2e alien dup" ~substring:"written again after the site"
        (Sched.fuse_epilogue_result ~target:d_al opt_al));
+
+  (* 2g. Replacement output-spine bounds / axis-type mismatches on a duplicated spine (blocking
+     finding on PR #2845): a shorter or shifted sibling loop sharing the output binder invalidates
+     the bijective cover proved on the original [Set]'s loops, and a mismatched axis type bypasses
+     [split_path]'s axis check. Equal bounds and axis types still fuse. *)
+  let mk2 = node_factory ~first_id:2915150 ~dims:[| 1; 2 |] () in
+  let make_dup_spine ~lo ~hi ?(x_axis = LL.Serial) ?(k_axis = LL.Serial) ?(relocated = false) suffix
+      =
+    let d = mk2 ("d_sp_" ^ suffix) and out = mk2 ("out_sp_" ^ suffix) in
+    let z = sym () and x = sym () and k = sym () and s = sym () in
+    let x_opt = sym () and k_opt = sym () and t = sym () and u = sym () in
+    let first_nest = loop_n x 2 (loop_n k 1 (set d [| iter z; iter x |] (tick x))) in
+    let scan_body sx =
+      scan ~upto:0 s ~carried:[]
+        (if_idx (lt (embed sx) (ic 2)) (set d [| iter z; iter sx |] (c 7.)))
+    in
+    let tail_at sx = set out [| iter z; iter sx |] (add (get d [| iter z; iter sx |]) (c 10.)) in
+    let second_nest ~sx ~sk ~with_reloc =
+      let k_loop = loop ~axis:k_axis ~upto:0 sk (scan_body sx) in
+      loop ~from_:lo ~axis:x_axis ~upto:hi sx
+        (if with_reloc then seq k_loop (tail_at sx) else k_loop)
+    in
+    let tail =
+      loop_n t 1
+        (loop_n u 2 (set out [| iter t; iter u |] (add (get d [| iter t; iter u |]) (c 10.))))
+    in
+    let llc =
+      if relocated then loop_n z 1 (seq first_nest (second_nest ~sx:x ~sk:k ~with_reloc:true))
+      else seq (loop_n z 1 (seq first_nest (second_nest ~sx:x ~sk:k ~with_reloc:false))) tail
+    in
+    let base_llc =
+      seq (loop_n z 1 (seq first_nest (second_nest ~sx:x_opt ~sk:k_opt ~with_reloc:false))) tail
+    in
+    (d, out, [ t; u ], llc, base_llc)
+  in
+  let spine_seed d out = [ (d, Array.create ~len:2 (-99.)); (out, Array.create ~len:2 (-500.)) ] in
+  (* Shorter sibling (lo=0, hi=0): unfused [17, 12], hand-relocated leaves out[0, 1] at -500. *)
+  let d_sh, out_sh, _, llc_sh, base_sh = make_dup_spine ~lo:0 ~hi:0 "short" in
+  let d_shr, out_shr, _, reloc_sh, _ = make_dup_spine ~lo:0 ~hi:0 ~relocated:true "short_r" in
+  let unfused_sh = interp ~out:out_sh ~seed:(spine_seed d_sh out_sh) llc_sh in
+  let reloc_sh_vals = interp ~out:out_shr ~seed:(spine_seed d_shr out_shr) reloc_sh in
+  p_all2 "hazard 2g shorter replacement spine: unfused computes [17, 12]" unfused_sh [| 17.; 12. |]
+    ~f:Float.equal;
+  p_all2
+    "hazard 2g shorter replacement spine: hand-relocated leaves second cell untouched (premise)"
+    reloc_sh_vals [| 17.; -500. |] ~f:Float.equal;
+  let opt_sh = make_opt ~base_llc:base_sh ~name:"ep2915_h2g_short" [ d_sh; out_sh ] llc_sh in
+  let res_sh = Sched.fuse_epilogue_result ~target:d_sh opt_sh in
+  p "hazard 2g shorter replacement spine: Fuse_epilogue refuses"
+    (refused_with ~what:"h2g short" ~substring:"written again after the site" res_sh);
+  let cand_sh = match res_sh with Ok f -> f.LL.llc | Error _ -> llc_sh in
+  p_all2 "hazard 2g shorter replacement spine: attempted fusion preserves unfused values"
+    (interp ~out:out_sh ~seed:(spine_seed d_sh out_sh) cand_sh)
+    unfused_sh ~f:Float.equal;
+
+  (* Shifted sibling (lo=1, hi=2): unfused [11, 17] stays in bounds; hand-relocated faults OOB. *)
+  let d_sf, out_sf, _, llc_sf, base_sf = make_dup_spine ~lo:1 ~hi:2 "shift" in
+  let d_sfr, out_sfr, _, reloc_sf, _ = make_dup_spine ~lo:1 ~hi:2 ~relocated:true "shift_r" in
+  let unfused_sf = interp ~out:out_sf ~seed:(spine_seed d_sf out_sf) llc_sf in
+  p_all2 "hazard 2g shifted replacement spine: unfused computes [11, 17]" unfused_sf [| 11.; 17. |]
+    ~f:Float.equal;
+  let reloc_faulted =
+    match interp ~out:out_sfr ~seed:(spine_seed d_sfr out_sfr) reloc_sf with
+    | _ -> false
+    | exception Interp_fault _ -> true
+  in
+  p "hazard 2g shifted replacement spine: hand-relocated faults out of bounds (premise)"
+    reloc_faulted;
+  let opt_sf = make_opt ~base_llc:base_sf ~name:"ep2915_h2g_shift" [ d_sf; out_sf ] llc_sf in
+  let res_sf = Sched.fuse_epilogue_result ~target:d_sf opt_sf in
+  p "hazard 2g shifted replacement spine: Fuse_epilogue refuses"
+    (refused_with ~what:"h2g shift" ~substring:"written again after the site" res_sf);
+  let cand_sf_ok =
+    match res_sf with
+    | Error _ ->
+        Array.equal Float.equal
+          (interp ~out:out_sf ~seed:(spine_seed d_sf out_sf) llc_sf)
+          unfused_sf
+    | Ok f -> (
+        match interp ~out:out_sf ~seed:(spine_seed d_sf out_sf) f.LL.llc with
+        | vals -> Array.equal Float.equal vals unfused_sf
+        | exception Interp_fault _ -> false)
+  in
+  p "hazard 2g shifted replacement spine: attempted fusion stays in bounds and preserves unfused"
+    cand_sf_ok;
+
+  (* Mismatched axis type on replacement output loop (Vectorized vs Serial) or reduction loop
+     (Workgroup vs Serial). *)
+  let d_ax, out_ax, _, llc_ax, base_ax =
+    make_dup_spine ~lo:0 ~hi:1 ~x_axis:LL.Vectorized "x_axis"
+  in
+  let opt_ax = make_opt ~base_llc:base_ax ~name:"ep2915_h2g_x_axis" [ d_ax; out_ax ] llc_ax in
+  p "hazard 2g mismatched output-spine axis type: Fuse_epilogue refuses"
+    (refused_with ~what:"h2g x_axis" ~substring:"written again after the site"
+       (Sched.fuse_epilogue_result ~target:d_ax opt_ax));
+
+  let d_ka, out_ka, _, llc_ka, base_ka = make_dup_spine ~lo:0 ~hi:1 ~k_axis:LL.Workgroup "k_axis" in
+  let opt_ka = make_opt ~base_llc:base_ka ~name:"ep2915_h2g_k_axis" [ d_ka; out_ka ] llc_ka in
+  p "hazard 2g mismatched reduction-loop axis type: Fuse_epilogue refuses"
+    (refused_with ~what:"h2g k_axis" ~substring:"written again after the site"
+       (Sched.fuse_epilogue_result ~target:d_ka opt_ka));
+
+  (* Equal-geometry duplicated-spine positive control (lo=0, hi=1, Serial): fuses with equal values
+     [17, 17]. *)
+  let d_eq, out_eq, tail_syms_eq, llc_eq, base_eq = make_dup_spine ~lo:0 ~hi:1 "equal" in
+  let seed_eq = spine_seed d_eq out_eq in
+  let unfused_eq = interp ~out:out_eq ~seed:seed_eq llc_eq in
+  p_all2 "hazard 2g control equal-geometry replacement spine: unfused computes [17, 17]" unfused_eq
+    [| 17.; 17. |] ~f:Float.equal;
+  let opt_eq = make_opt ~base_llc:base_eq ~name:"ep2915_h2g_equal" [ d_eq; out_eq ] llc_eq in
+  (match Sched.fuse_epilogue_result ~target:d_eq opt_eq with
+  | Error msg ->
+      Stdio.eprintf "h2g equal ctrl unexpected refusal: %s (not part of the golden)\n%!" msg;
+      p "hazard 2g control equal-geometry replacement spine: Fuse_epilogue admits" false
+  | Ok fused ->
+      p "hazard 2g control equal-geometry replacement spine: Fuse_epilogue admits" true;
+      p_none "hazard 2g control equal-geometry replacement spine: removes original tail loops"
+        tail_syms_eq ~f:(fun s -> binds_loop s fused.LL.llc);
+      p "hazard 2g control equal-geometry replacement spine: preserves output store"
+        (count_stmt fused.LL.llc ~f:(sets_of out_eq) = 1);
+      p_all2 "hazard 2g control equal-geometry replacement spine: fused matches unfused"
+        (interp ~out:out_eq ~seed:seed_eq fused.LL.llc)
+        unfused_eq ~f:Float.equal);
 
   (* 2f. Opaque Staged_compilation after plain Set is refused via [writes_target]. *)
   let d_st = mk "d_leaf_staged" and out_st = mk "out_leaf_staged" in

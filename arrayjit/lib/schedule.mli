@@ -499,8 +499,10 @@ type optop =
           or opaque [Staged_compilation]) follows the chosen placement site textually
           (gh-ocannl-2915): no loop that does not index the write encloses the tail — the
           [Privatize] store-back has none on its path, and in the accumulation nest the tail follows
-          the last writing copy of the outermost one, the serial reduction loop — and a later write
-          outside that site (under another binder, a guard, or no loop) refuses fusion. Writes
+          the last writing copy of the outermost one, the serial reduction loop, provided any
+          replacement enclosing output loops match the proved bounds and axis types and the
+          replacement reduction loop is [Serial] — a later write outside that site (under another
+          binder, mismatched loop bounds or axis types, a guard, or no loop) refuses fusion. Writes
           textually before a plain site are not analyzed for cross-iteration dependence at plain
           sites (the fragment and whole-K sites below carry that check). At the fragment and whole-K
           sites the store-back must complete [target]: one under an enclosing loop of extent > 1

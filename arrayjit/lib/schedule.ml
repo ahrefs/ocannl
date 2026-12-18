@@ -5383,7 +5383,9 @@ let fuse_at_plain_write ~target ~dims ~tail red_stmt : Low_level.t =
           | _, Seq (a, b) ->
               if writes_target ~target b then Seq (a, go above b) else Seq (go above a, b)
           | _, If ({ body; _ } as i) when allow_if -> If { i with body = go above body }
-          | (a : floop) :: rest, For_loop fc when Indexing.equal_symbol fc.index a.index ->
+          | (a : floop) :: rest, For_loop fc
+            when Indexing.equal_symbol fc.index a.index
+                 && fc.from_ = a.from_ && fc.to_ = a.to_ && equal_axis_type fc.axis a.axis ->
               For_loop { fc with body = go rest fc.body }
           | [], stmt when at_site stmt -> Seq (stmt, epilogue)
           | _ ->
@@ -5429,7 +5431,8 @@ let fuse_at_plain_write ~target ~dims ~tail red_stmt : Low_level.t =
           place_at_last_write ~allow_if:false
             ~at_site:(function
               | For_loop fc ->
-                  Indexing.equal_symbol fc.index red_loop.index && writes_tn target fc.body
+                  Indexing.equal_symbol fc.index red_loop.index
+                  && equal_axis_type fc.axis Serial && writes_tn target fc.body
               | _ -> false)
             ~epilogue above red_stmt)
 
