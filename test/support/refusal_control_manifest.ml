@@ -1042,6 +1042,7 @@ let raw_entries =
         "[scanner-refusal:2a0fdaf225cc691ffc63804ceb591d29] production test-run is";
         "[scanner-refusal:fd1b281d075e1e22e4fe44bc8642e4c7] duplicate harness";
         "[scanner-refusal:523d1f69c7bf5fef964dbf38dc8de10c] comment mentioning support";
+        "[scanner-refusal:a4b485e8d82bb4895b6c802ba93277a5] harness-contract control";
         "[scanner-refusal:a48a6f670d78b54474bb65d5fcb18df5] real-Dune discovery";
         "[scanner-refusal:47b05fb7e20317a656356f55a1eae51b] real-Dune discovery";
         "[scanner-refusal:8571c9a75c93d8eb2ac6cfad83067cc8] unread harness manifest";
@@ -1049,7 +1050,7 @@ let raw_entries =
         "[scanner-refusal:b83b170fbabf212570a39f460686a130] real-Dune manifest refuses";
         "[scanner-refusal:ac074b168e19f7f99423326fcdea5669] shebang";
         "[scanner-refusal:8743bc48ff2a3da0c15e40f654ad6ff7] shebang";
-        "[scanner-refusal:3184b30e46c2d310e18bbae7c1c8ae9e] shared harness contract";
+        "[scanner-refusal:5939f55575c43fadef8c835ea339a4b3] shared harness contract";
         "[scanner-refusal:15ee2c44c18fee32abb92315075e99ab] parses";
         "[scanner-refusal:f574a9b9751d21a02afcc893a83b2dbe] below the repository's";
         "[scanner-refusal:8d61869dcd0de680f0aead692a642ebe] the scan reached";
