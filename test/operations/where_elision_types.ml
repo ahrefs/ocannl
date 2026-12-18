@@ -80,7 +80,7 @@ let raw_carrier ~out ins =
   loop_n s dim (set out at sum)
 
 let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected ?(check_opt = fun _ -> ())
-    ?(c_int_worked = false) ?(signed_zero_worked = false) () =
+    ?(c_int_worked = false) ?(signed_zero_worked = false) ?(f64_worked = false) () =
   let x = fresh_node ~prec (name ^ "_x")
   and y = fresh_node ~prec (name ^ "_y")
   and z = fresh_node ~prec (name ^ "_z")
@@ -140,6 +140,9 @@ let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected ?(check
           p_all2 claim got_opt expected ~f:Float.equal)
     else if signed_zero_worked then
       in_leg ~leg:signed_zero_leg (label ^ ": optimized matches worked values") (fun claim ->
+          p_all2 claim got_opt expected ~f:Float.equal)
+    else if f64_worked then
+      in_leg ~leg:f64_leg (label ^ ": optimized matches worked values") (fun claim ->
           p_all2 claim got_opt expected ~f:Float.equal)
     else p_all2 (label ^ ": optimized matches worked values") got_opt expected ~f:Float.equal
 
@@ -508,16 +511,38 @@ let case_float_div_int_typed () =
       where_own is_neg (LL.apply_op (Ops.Unop Ops.Neg) [| x |]) x)
     ();
   let sx_tiny = Array.init dim ~f:(fun i -> Float.ldexp 1. (-30 + i)) in
-  let sy_one = Array.create ~len:dim 1. in
+  let sy_gt = Array.init dim ~f:(fun i -> 1. +. Float.of_int i) in
   let sz_two = Array.init dim ~f:(fun i -> 2. +. Float.of_int i) in
   let expected_f64_tanh = Array.map sx_tiny ~f:(fun x -> 1. +. x) in
   check_differential ~label:"double where(1, Tanh_approx x, y) + (x < y)" ~name:"wet_f64_tanh"
-    ~prec:Ops.double ~seed_vals:(sx_tiny, sy_one, sz_two) ~expected:expected_f64_tanh
+    ~prec:Ops.double ~seed_vals:(sx_tiny, sy_gt, sz_two) ~expected:expected_f64_tanh
     ~check_opt:(fun o ->
       p "double where(1, Tanh_approx x, y) + (x < y): fold_llc keeps the Where" (count_where o > 0))
     ~make_rhs:(fun _ x y _ ->
       let tanh_x = LL.apply_op (Ops.Unop Ops.Tanh_approx) [| x |] in
       add_own (where_own (ic 1) tanh_x y) (binop_own Ops.Cmplt x y))
+    ();
+  (* Integer-slot real arithmetic: [C_syntax.integer_op] routes [Real_valued] ops to [int_math_prec
+     = double] on f64 backends, where cc still renders [Tanh_approx] as [tanhf] ([float]). [Where
+     (1, Tanh_approx (x - i), Sin y)] promotes [tanhf(9)] to [double], so [tanhf(9) + tanhf(10 + i)]
+     stays [< 2] (truncating to [1]) instead of rounding to [2.0f]. *)
+  let sx_i32_tanh = Array.init dim ~f:(fun i -> Float.of_int (9 + i)) in
+  let sy_i32_tanh = Array.init dim ~f:(fun i -> Float.of_int (1 + i)) in
+  let sz_i32_tanh = Array.init dim ~f:(fun i -> Float.of_int (10 + i)) in
+  let expected_i32_tanh = Array.init dim ~f:(fun i -> Float.of_int ((10 * i) + 1)) in
+  check_differential ~label:"int32 where(1, Tanh_approx (x - i), Sin y) + Tanh_approx z"
+    ~name:"wet_i32_tanh" ~prec:Ops.int32
+    ~seed_vals:(sx_i32_tanh, sy_i32_tanh, sz_i32_tanh)
+    ~expected:expected_i32_tanh ~f64_worked:true
+    ~check_opt:(fun o ->
+      p "int32 where(1, Tanh_approx (x - i), Sin y) + Tanh_approx z: fold_llc keeps the Where"
+        (count_where o > 0))
+    ~make_rhs:(fun s x y z ->
+      let tanh_9 = LL.apply_op (Ops.Unop Ops.Tanh_approx) [| binop_own Ops.Sub x (embed s) |] in
+      let sin_y = LL.apply_op (Ops.Unop Ops.Sin) [| y |] in
+      let tanh_z = LL.apply_op (Ops.Unop Ops.Tanh_approx) [| z |] in
+      let base_off = mul_own (embed s) (c 10.) in
+      add_own base_off (add_own (where_own (ic 1) tanh_9 sin_y) tanh_z))
     ()
 
 let case_nested_where_cond_prec () =
@@ -858,6 +883,13 @@ let case_simplify_llc_direct () =
     (loop_n s dim
        (set d_out at
           (where_own (ic 1) (LL.apply_op (Ops.Unop Ops.Tanh_approx) [| get d_x at |]) (get d_y at))))
+    (fun llc -> count_scalar ~f:is_where llc = 1);
+  check_stmt "simplify_llc int32 where(1, Tanh_approx x, Sin y)"
+    (loop_n s dim
+       (set i32_out at
+          (where_own (ic 1)
+             (LL.apply_op (Ops.Unop Ops.Tanh_approx) [| get i32_x at |])
+             (LL.apply_op (Ops.Unop Ops.Sin) [| get i32_y at |]))))
     (fun llc -> count_scalar ~f:is_where llc = 1)
 
 let () =

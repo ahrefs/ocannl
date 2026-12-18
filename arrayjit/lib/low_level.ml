@@ -1208,7 +1208,15 @@ let rec c_int_typed ~prec = function
       c_int_typed ~prec a && c_int_typed ~prec b && c_int_typed ~prec c
   | _ -> false
 
-let typed_at_slot ~prec value = renders_no_wider ~prec value && not (c_int_typed ~prec value)
+(* [C_syntax.integer_op] renders real-valued integer arithmetic at [int_math_prec] ([double] on f64
+   backends), where [Tanh_approx] still renders as [tanhf] ([float]) on cc. Check [renders_no_wider]
+   at [double] there so a [Where] promoting [Tanh_approx] to [double] is not collapsed. *)
+let renders_no_wider_at_slot ~prec value =
+  let eff_prec = if Ops.is_integer prec && float_valued value then Ops.double else prec in
+  renders_no_wider ~prec:eff_prec value
+
+let typed_at_slot ~prec value =
+  renders_no_wider_at_slot ~prec value && not (c_int_typed ~prec value)
 
 (* An erased operand -- a shut gate's second operand or a decided [Where]'s dead arm -- can still
    type enclosing integer arithmetic (when [prec] is an integer slot and the operand is
@@ -8326,7 +8334,7 @@ let fold_llc static_indices llc =
     let preserves_where_fold ~cond ~kept ~dropped =
       preserves_elision_types ~prec:eval kept dropped
       && ((not (mentions_rng_conversion (fst cond))) || mentions_rng_conversion (fst kept))
-      && renders_no_wider ~prec:eval (fst kept)
+      && renders_no_wider_at_slot ~prec:eval (fst kept)
       && ((not (c_int_typed ~prec:eval (fst kept))) || c_int_typed ~prec:eval (fst dropped))
     in
     let preserve_where_arm ~orig ~simp =
@@ -8337,7 +8345,9 @@ let fold_llc static_indices llc =
       let keeps_rng = (not (mentions_rng_conversion o)) || mentions_rng_conversion s in
       let keeps_c_type =
         Bool.equal (c_int_typed ~prec:eval o) (c_int_typed ~prec:eval s)
-        && Bool.equal (renders_no_wider ~prec:eval o) (renders_no_wider ~prec:eval s)
+        && Bool.equal
+             (renders_no_wider_at_slot ~prec:eval o)
+             (renders_no_wider_at_slot ~prec:eval s)
       in
       if keeps_float_val && keeps_rng && keeps_c_type then simp else orig
     in
