@@ -72,6 +72,7 @@ Stage3 direct closed beg_dims-only GLB with Total_elems 6 leaves no constraints:
 Stage3 direct closed beg_dims-only GLB with Total_elems 6 closes v2 to [6]: true
 Stage3 direct closed beg_dims-only [6_rgb] GLB with Total_elems 6 closes v2 to [6(rgb)]: true
 Stage3 retry-before-GLB transfer with [6_rgb] closes v2 to [6(rgb)]: true
+Stage3..Stage7 two-consumer transfer ([x]>=v, [y]>=v2, Total_elems 6) solves v2=[6], x=y=6: true
 Stage3 closed beg_dims=[2; 6] GLB with Total_elems 12/dv leaves no constraints: true
 Stage3 closed beg_dims=[2; 6] GLB with Total_elems 12/dv closes v2 to [2; 6]: true
 Stage3 closed beg_dims=[2; 6] GLB with Total_elems 12/dv solves dv = 1 (product 12): true

@@ -1006,6 +1006,41 @@ let () =
    in
    p "Stage3 retry-before-GLB transfer with [6_rgb] closes v2 to [6(rgb)]" rgb_transfer_ok);
 
+  (* Review checkpoint #5: unresolved variable bounds ([x] >= v, [y] >= v2, retained by
+     gh-ocannl-2180) must not trigger pending_closed_glb_rows deferral or stall closing. *)
+  (let v = Row.get_row_var ()
+   and v2 = Row.get_row_var ()
+   and x = Row.get_var ()
+   and y = Row.get_var () in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [
+         Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin };
+         Row.Row_ineq { res = closed_row ~dims:[ Row.Var x ] (); opnd = open_row v; origin };
+         Row.Row_ineq { res = closed_row ~dims:[ Row.Var y ] (); opnd = open_row v2; origin };
+       ]
+       Row.empty_env
+   in
+   let two_consumer_ok =
+     match
+       let pending, env =
+         Row.solve_inequalities ~stage:Stage3
+           [ Row.Row_eq { r1 = open_row v; r2 = open_row v2; origin } ]
+           env
+       in
+       List.fold [ Row.Stage4; Stage5; Stage6a; Stage6b; Stage7 ] ~init:(pending, env)
+         ~f:(fun (pending, env) stage -> Row.solve_inequalities ~stage pending env)
+     with
+     | [], env ->
+         String.equal (row_dims_str env v2) "[6(default)]"
+         && String.equal (dim_str env x) "6(default)"
+         && String.equal (dim_str env y) "6(default)"
+     | _ -> false
+     | exception Row.Shape_error _ -> false
+   in
+   p "Stage3..Stage7 two-consumer transfer ([x]>=v, [y]>=v2, Total_elems 6) solves v2=[6], x=y=6"
+     two_consumer_ok);
+
   (* Review checkpoint #1: one-divisor GLB arm computes the quotient from the full product of the
      row actually selected (including empty product = 1 at Stage5) and defers when indivisible. *)
   (let v2 = Row.get_row_var () and dv = Row.get_var () in

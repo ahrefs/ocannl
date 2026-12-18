@@ -6605,9 +6605,17 @@ let pending_one_row_totals ?(init = row_var_set_empty) ineqs =
         Set.add acc v
     | _ -> acc)
 
+(* Bare closed-row inequalities whose result axes are all concrete [Dim]s: [solve_row_ineq] always
+   consumes such a bound in one pass (never retaining it via [hold_incoming]) and {!elimination_glb}
+   accepts it. Unresolved variable bounds (e.g. [[Var x] >= v2] retained by gh-ocannl-2180) are
+   excluded so {!eliminate_row_constraint} cannot mutually defer with a held inequality. *)
 let pending_closed_glb_rows env ?(init = row_var_set_empty) ineqs =
+  let all_concrete_dims r =
+    is_broadcastable r.bcast
+    && List.for_all (r.beg_dims @ r.dims) ~f:(function Dim _ -> true | _ -> false)
+  in
   List.fold ineqs ~init ~f:(fun acc -> function
-    | Row_ineq { res; opnd; _ } when is_broadcastable (subst_row env res).bcast -> (
+    | Row_ineq { res; opnd; _ } when all_concrete_dims (subst_row env res) -> (
         match subst_row env opnd with
         | { beg_dims = []; dims = []; bcast = Row_var v; _ } -> Set.add acc v
         | _ -> acc)
@@ -7953,61 +7961,48 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
             held_totals_cache := Some (cached_dim_env, Set.union vars (subst_dim_vars env emitted))
         | _ -> held_totals_cache := None)
     in
-    let pass_total_rows = lazy (pending_one_row_totals ~init:(Lazy.force extra_total_rows) ineqs) in
-    let emitted_total_rows = ref row_var_set_empty in
-    let held_total_rows_cache = ref None in
-    let resolve_total_rows env ~init rows =
+    let resolve_row_vars env ~init rows =
       Set.fold rows ~init ~f:(fun acc u ->
           match (subst_row env (row_of_var u [])).bcast with
           | Row_var u' -> Set.add acc u'
           | Broadcastable -> acc)
     in
-    let has_pending_total_row env v =
-      let rows =
-        match !held_total_rows_cache with
-        | Some (cached_row_env, rows) when phys_equal cached_row_env env.row_env -> rows
-        | _ ->
-            let raw = Set.union (Lazy.force pass_total_rows) !emitted_total_rows in
-            let rows = resolve_total_rows env ~init:row_var_set_empty raw in
-            held_total_rows_cache := Some (env.row_env, rows);
-            rows
+    let make_pending_row_tracker ~collect ~extra =
+      let pass_rows = lazy (collect env ~init:(Lazy.force extra) ineqs) in
+      let emitted_rows = ref row_var_set_empty in
+      let cache = ref None in
+      let has env v =
+        let rows =
+          match !cache with
+          | Some (cached_row_env, rows) when phys_equal cached_row_env env.row_env -> rows
+          | _ ->
+              let raw = Set.union (Lazy.force pass_rows) !emitted_rows in
+              let rows = resolve_row_vars env ~init:row_var_set_empty raw in
+              cache := Some (env.row_env, rows);
+              rows
+        in
+        Set.mem rows v
       in
-      Set.mem rows v
-    in
-    let remember_emitted_total_rows env ineqs =
-      let emitted = pending_one_row_totals ineqs in
-      if not (Set.is_empty emitted) then (
-        emitted_total_rows := Set.union !emitted_total_rows emitted;
-        match !held_total_rows_cache with
-        | Some (cached_row_env, rows) when phys_equal cached_row_env env.row_env ->
-            held_total_rows_cache := Some (cached_row_env, resolve_total_rows env ~init:rows emitted)
-        | _ -> held_total_rows_cache := None)
-    in
-    let pass_glb_rows =
-      lazy (pending_closed_glb_rows env ~init:(Lazy.force extra_glb_rows) ineqs)
-    in
-    let emitted_glb_rows = ref row_var_set_empty in
-    let held_glb_rows_cache = ref None in
-    let has_pending_glb_row env v =
-      let rows =
-        match !held_glb_rows_cache with
-        | Some (cached_row_env, rows) when phys_equal cached_row_env env.row_env -> rows
-        | _ ->
-            let raw = Set.union (Lazy.force pass_glb_rows) !emitted_glb_rows in
-            let rows = resolve_total_rows env ~init:row_var_set_empty raw in
-            held_glb_rows_cache := Some (env.row_env, rows);
-            rows
+      let remember env more =
+        let emitted = collect env ~init:row_var_set_empty more in
+        if not (Set.is_empty emitted) then (
+          emitted_rows := Set.union !emitted_rows emitted;
+          match !cache with
+          | Some (cached_row_env, rows) when phys_equal cached_row_env env.row_env ->
+              cache := Some (cached_row_env, resolve_row_vars env ~init:rows emitted)
+          | _ -> cache := None)
       in
-      Set.mem rows v
+      (has, remember)
     in
-    let remember_emitted_glb_rows env ineqs =
-      let emitted = pending_closed_glb_rows env ineqs in
-      if not (Set.is_empty emitted) then (
-        emitted_glb_rows := Set.union !emitted_glb_rows emitted;
-        match !held_glb_rows_cache with
-        | Some (cached_row_env, rows) when phys_equal cached_row_env env.row_env ->
-            held_glb_rows_cache := Some (cached_row_env, resolve_total_rows env ~init:rows emitted)
-        | _ -> held_glb_rows_cache := None)
+    let has_pending_total_row, remember_emitted_total_rows =
+      make_pending_row_tracker
+        ~collect:(fun _env ~init cs -> pending_one_row_totals ~init cs)
+        ~extra:extra_total_rows
+    in
+    let has_pending_glb_row, remember_emitted_glb_rows =
+      make_pending_row_tracker
+        ~collect:(fun env ~init cs -> pending_closed_glb_rows env ~init cs)
+        ~extra:extra_glb_rows
     in
     (* A held-size pass checks many relations. Attribute each refusal to the relation being compared
        or inverted, before the per-constraint handler can prefix it. *)
