@@ -105,7 +105,9 @@ let site_segment ~limits ~is_site segs =
 let validates ~label seg sp =
   match
     let s = scratch seg in
-    let post = Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:sp s) s in
+    let post =
+      Sched.apply (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp s)) s
+    in
     LL.validate_parallel post.LL.optimize_ctx.placements post.LL.llc
   with
   | () -> true
@@ -156,7 +158,7 @@ let run_seed ~label ~idx ~limits ~keep_mapping ~is_target ~build ~reference =
         match List.nth (gpu_seeds ~limits seg) idx with
         | Some sp ->
             applied := true;
-            Autotune.sketch_schedule ~accum_prec ~p:sp seg
+            Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp seg)
         | None -> failwith (Printf.sprintf "%s: seed %d is gone from the target segment" label idx)
       else Sched.default_gpu ~min_parallel:1 ~limits seg
     in

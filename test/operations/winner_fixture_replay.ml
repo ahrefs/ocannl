@@ -364,7 +364,9 @@ let () =
   let prelude_sched = [ sr_op ] in
   let sr_canon = SC.canonicalize ~with_placements:false opt_sr in
   let prelude_saved, _ = SC.to_saved (SC.base_registry sr_canon) prelude_sched in
-  let post_prelude = Sched.apply_classified prelude_sched (Ll_test.hermetic_copy opt_sr) in
+  let post_prelude =
+    Sched.or_raise_transform (Sched.apply_classified prelude_sched (Ll_test.hermetic_copy opt_sr))
+  in
   (* Give each split-reduce segment a non-empty schedule so [fission_segmented] retains the
      two-kernel boundary instead of coalescing adjacent unannotated segments into one kernel. *)
   let sr_seg_preset (seg : LL.optimized) =

@@ -1969,6 +1969,258 @@ jobs:
         .venv/bin/python -c 'import numpy, safetensors, torch; print("torch", torch.__version__, "safetensors", safetensors.__version__, "numpy", numpy.__version__)'
         python test_orchestrate.py -v
 
+  # Nightly shape-inference substitution cross-check (gh-ocannl-2889).
+  # `OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK=true` runs both the indexed and
+  # whole-environment substitution at every solution and checks index
+  # completeness / stale solved-variable writes (`Bounds_env.index_misses`,
+  # gh-ocannl-2888). Running it as a dedicated scheduled job rather than a
+  # step inside `run` keeps the 45-minute Ubuntu `main` shards clear of the
+  # cross-check's deep-model tail (`scheme_payoff` and `bench_model_schemes`)
+  # and gives CI-red triage a self-explanatory top-level job and step name.
+  #
+  # Target derivation boundary: selects `@test/einsum/runtest` (all of
+  # `test/einsum/`), `@test/operations/runtest-env_spelling_gate`, and every
+  # `runtest-<stem>` / `runtest-<stem>-*` alias Dune defines in
+  # `test/operations` whose `test/operations/<stem>.ml` directly references
+  # `Row.` or `Shape.` (`\b(Row|Shape)\.`). Deliberately does not use
+  # `tools/test-run.sh affected --referenced-only --files tensor/row.ml
+  # tensor/shape.ml` (`tensor/ppx_shared.ml` in `ppx_ocannl` mentions `Row`,
+  # marking 765 of 1147 aliases cross-cutting), and does not select
+  # `test/operations/*.ml` tests that exercise shapes solely through `%op`/
+  # `Tensor` without naming `Row.` or `Shape.`, nor `test/training/` or
+  # `@slow` aliases. Fails closed if `dune show aliases` fails, produces no
+  # `Row.`/`Shape.` targets, or omits the `shape_substitution_chains` /
+  # `shape_program_sweep` canaries, or if the setting fails to reach the test
+  # processes.
+  shape-cross-check:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && inputs.ocaml_compiler == '5.5.x' && (!inputs.expected_sha || inputs.expected_sha == github.sha)
+    name: Shape substitution cross-check
+    runs-on: ubuntu-latest
+    # Deep-model cross-check tests (`scheme_payoff`, `bench_model_schemes`) run
+    # in parallel across 4 vCPUs; 75 minutes clears the single-core
+    # `scheme_payoff` tail plus a cold opam switch while still catching a hang.
+    timeout-minutes: 75
+    env:
+      DUNE_CACHE: disabled
+      OMP_WAIT_POLICY: passive
+    steps:
+    - name: Set git to use LF
+      run: |
+        git config --global core.autocrlf false
+        git config --global core.eol lf
+        git config --global core.ignorecase false
+    - name: Update apt package index
+      # Capped and retried: ci.yml's matrix-job copy says why (gh-ocannl-1809).
+      run: |
+        mirror=$(python3 - <<'PYTHON'
+        from pathlib import Path
+        import re
+        paths = (Path("/etc/apt/sources.list.d/ubuntu.sources"), Path("/etc/apt/sources.list"),
+                 Path("/etc/apt/apt-mirrors.txt"))
+        source = "\n".join(line for p in paths if p.exists() for line in p.read_text().splitlines()
+                           if not line.lstrip().startswith("#"))
+        print(" / ".join(sorted(set(re.findall(r"https?://([^/\s]+)", source)))))
+        PYTHON
+        )
+        for attempt in 1 2; do
+          if [ "$attempt" -eq 2 ]; then
+            # Both source layouts occur on hosted images. Split mixed deb822 suites
+            # so the security pocket uses security.ubuntu.com, including over HTTPS.
+            sudo python3 - <<'PYTHON'
+        from pathlib import Path
+        import re
+
+        host = "azure.archive.ubuntu.com"
+        mirror_uri = "mirror+file:/etc/apt/apt-mirrors.txt"
+        mirror_list = Path("/etc/apt/apt-mirrors.txt")
+        azure_list = mirror_list.exists() and host in mirror_list.read_text()
+
+        def uses_azure(text):
+            return host in text or (azure_list and mirror_uri in text)
+
+        def fallback(text, security):
+            target = "security.ubuntu.com" if security else "archive.ubuntu.com"
+            text = text.replace(host, target)
+            return text.replace(mirror_uri, f"https://{target}/ubuntu") if azure_list else text
+
+        found = False
+        for path in (Path("/etc/apt/sources.list.d/ubuntu.sources"), Path("/etc/apt/sources.list")):
+            if not path.exists():
+                continue
+            source = path.read_text()
+            if not uses_azure(source):
+                continue
+            found = True
+            if path.suffix == ".sources":
+                blocks = []
+                for block in source.split("\n\n"):
+                    if not uses_azure(block):
+                        blocks.append(block)
+                        continue
+                    suites = re.search(r"^Suites: (.+)$", block, re.M)
+                    if not suites:
+                        raise SystemExit(f"::error::Cannot find Suites in {path}'s Azure source")
+                    names = suites[1].split()
+                    for security in (False, True):
+                        selected = [s for s in names if s.endswith("-security") == security]
+                        if selected:
+                            part = re.sub(r"^Suites: .+$", "Suites: " + " ".join(selected), block, flags=re.M)
+                            blocks.append(fallback(part, security))
+                source = "\n\n".join(blocks)
+            else:
+                source = "\n".join(
+                    fallback(line, bool(re.search(r"\S+-security(?:\s|$)", line)))
+                    for line in source.split("\n")
+                )
+            path.write_text(source)
+            print(f"Fallback Ubuntu sources in {path}:\n{source}", flush=True)
+        if not found:
+            raise SystemExit("::error title=apt-get update::Cannot switch mirrors: neither Ubuntu source file contains Azure or references its verified apt-mirrors.txt list")
+        PYTHON
+            mirror="archive.ubuntu.com / security.ubuntu.com"
+          fi
+          echo "apt-get update attempt $attempt of 2 using $mirror"
+          rc=0
+          sudo timeout --kill-after=15 240 apt-get update -o Acquire::Retries=3 \
+            -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
+            -o APT::Update::Error-Mode=any || rc=$?
+          [ "$rc" -eq 0 ] && exit 0
+          case $rc in 124|137) last="stalled past 240s (apt mirror stall)" ;; *) last="failed with exit $rc" ;; esac
+          echo "::warning title=apt-get update::attempt $attempt of 2 using $mirror $last"
+        done
+        echo "::error title=apt-get update::sudo apt-get update did not complete in 2 capped attempts; the last $last. The apt index refresh precedes the change under test: re-run the job."
+        exit 1
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ inputs.expected_sha }}
+    - name: Pre-install setup-ocaml's apt packages
+      uses: ./.github/actions/setup-ocaml-debs
+    - uses: ocaml/setup-ocaml@v3
+      with:
+        ocaml-compiler: 5.5.x
+        allow-prerelease-opam: false
+    - name: Route archive fetches through the opam.ocaml.org cache
+      shell: bash
+      run: opam option 'archive-mirrors="https://opam.ocaml.org/cache"'
+    - run: opam pin -n printbox-text https://github.com/c-cube/printbox.git
+    - run: opam pin -n pcre https://github.com/mmottl/pcre-ocaml.git
+    - run: opam pin -n .
+    - name: Resolve opam dependency source revisions
+      id: pins
+      uses: ./.github/actions/pin-revisions
+    - name: Cache opam dependencies
+      id: opam-cache
+      uses: actions/cache@v6
+      with:
+        path: _opam
+        key: opam-deps-ubuntu-latest-5.5.x-${{ hashFiles('*.opam') }}-${{ steps.pins.outputs.solution-digest }}-${{ steps.pins.outputs.digest }}
+    - name: Install system dependencies (shape cross-check)
+      run: opam install . -y --deps-only --with-test --with-doc --depext-only
+    - name: Install opam dependencies (shape cross-check)
+      if: steps.opam-cache.outputs.cache-hit != 'true'
+      run: opam install . -y --deps-only --with-test --with-doc
+    - name: Prune sources from the switch before caching (shape cross-check)
+      if: steps.opam-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: rm -rf _opam/.opam-switch/sources _opam/.opam-switch/build
+    - name: Run shape-touching tests under shape_substitution_cross_check
+      shell: bash
+      env:
+        OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK: "true"
+      run: |
+        : > "$RUNNER_TEMP/dune-build.log"
+        # Dune 3.24.2 writes `dune show aliases` listings to stderr and can
+        # exit 0 after a load error on the same stream (build-and-test.md,
+        # gh-ocannl-1541), so capture both streams under `--display=quiet` and
+        # fail closed on any line outside the bare-alias form. Print the
+        # captured diagnostics before exiting if discovery fails.
+        rc=0
+        opam exec -- dune show aliases --display=quiet test/operations >"$RUNNER_TEMP/ops-aliases.txt" 2>&1 || rc=$?
+        if [ "$rc" -ne 0 ]; then
+          cat "$RUNNER_TEMP/ops-aliases.txt" >&2
+          exit "$rc"
+        fi
+        targets=$(python3 - "$RUNNER_TEMP/ops-aliases.txt" <<'PYTHON'
+        from pathlib import Path
+        import re
+        import sys
+
+        raw_lines = [
+            line.strip()
+            for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        bad = [line for line in raw_lines if not re.fullmatch(r"[A-Za-z0-9_.-]+", line)]
+        if bad:
+            raise SystemExit(
+                f"shape-cross-check: unexpected line in dune show aliases output: {bad[0]!r}"
+            )
+        aliases = sorted({line for line in raw_lines if line.startswith("runtest-")})
+        if not aliases:
+            raise SystemExit("shape-cross-check: dune show aliases test/operations returned no runtest-* aliases")
+
+        stems = sorted(
+            p.stem
+            for p in Path("test/operations").glob("*.ml")
+            if re.search(r"\b(Row|Shape)\.", p.read_text(encoding="utf-8"))
+        )
+        selected = set()
+        for stem in stems:
+            prefix = f"runtest-{stem}-"
+            exact = f"runtest-{stem}"
+            for alias in aliases:
+                if alias == exact or alias.startswith(prefix):
+                    selected.add(f"@test/operations/{alias}")
+
+        for canary in (
+            "@test/operations/runtest-shape_substitution_chains",
+            "@test/operations/runtest-shape_program_sweep",
+        ):
+            if canary not in selected:
+                raise SystemExit(f"shape-cross-check: expected canary {canary} missing from derived targets")
+
+        result = [
+            "@test/einsum/runtest",
+            "@test/operations/runtest-env_spelling_gate",
+            *sorted(selected),
+        ]
+        print("\n".join(result))
+        PYTHON
+        )
+        target_list=()
+        while IFS= read -r target; do
+          [ -n "$target" ] && target_list+=("$target")
+        done <<< "$targets"
+        echo "::group::Shape substitution cross-check targets (${#target_list[@]})"
+        printf '%s\n' "${target_list[@]}"
+        echo "::endgroup::"
+        opam exec -- dune build "${target_list[@]}" 2>&1 | tee -a "$RUNNER_TEMP/dune-build.log"
+        # Prove OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK=true actually reached both
+        # the Dune-executed test processes (not served from an un-checked cache or
+        # dropped env) and a direct config-sourcing trace.
+        if ! grep -qF 'SKIPPED on shape_substitution_cross_check=true' "$RUNNER_TEMP/dune-build.log"; then
+          echo "::error::shape-cross-check: dune build output lacked 'SKIPPED on shape_substitution_cross_check=true'; cross-check may not have reached test processes"
+          exit 1
+        fi
+        sourcing_log="$RUNNER_TEMP/shape-cross-check-sourcing.log"
+        rc=0
+        (cd _build/default/test/operations && ./shape_substitution_chains.exe --ocannl_log_config_sourcing=true >/dev/null) 2>"$sourcing_log" || rc=$?
+        if [ "$rc" -ne 0 ]; then
+          cat "$sourcing_log" >&2
+          exit "$rc"
+        fi
+        grep -A 1 'ocannl_shape_substitution_cross_check' "$sourcing_log" || true
+        if ! grep -qxF 'Found true, environment OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK' "$sourcing_log"; then
+          echo "::error::shape-cross-check: config sourcing trace did not report 'Found true, environment OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK'"
+          exit 1
+        fi
+    - name: List failed shape cross-check rules
+      if: ${{ failure() }}
+      shell: bash
+      run: |
+        tools/ci-failed-rules.sh --github "$RUNNER_TEMP/dune-build.log"
+        exit 1
+
   # A red on master is nobody's to sit and watch: merging sessions do not poll
   # CI after landing (roll-forward, ahrefs/ocannl#861). Instead this job fires
   # the "ocannl-staging CI-red triage" Claude Code routine, which claims the
@@ -1989,7 +2241,7 @@ jobs:
   # run).
   notify-triage-routine:
     name: Fire CI-red triage routine
-    needs: [run, shard-balance, fmt, promotion-floor, harnesses, harness-real-dune, harness-affected-self-check, harness-legs-alone, torch-runner]
+    needs: [run, shard-balance, fmt, promotion-floor, harnesses, harness-real-dune, harness-affected-self-check, harness-legs-alone, torch-runner, shape-cross-check]
     if: >-
       failure() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
       && !(github.event_name == 'workflow_dispatch' && inputs.expected_sha)

@@ -1287,7 +1287,8 @@ let privatized_seed ~storage_tile ~seeded (opt : LL.optimized) : Sched.schedule 
     (if p.sk_gpu then "GPU blocktiling" else "CPU packing")
     p.sk_bm p.sk_bn p.sk_bk;
   let sched =
-    Autotune.sketch_schedule ~accum_prec:codegen_capabilities.Ir.Backend_intf.accum_prec ~p opt
+    Ir.Schedule.or_raise_transform
+      (Autotune.sketch_schedule ~accum_prec:codegen_capabilities.Ir.Backend_intf.accum_prec ~p opt)
   in
   List.map sched ~f:(function
     | Sched.Privatize { target; over; acc_prec } ->

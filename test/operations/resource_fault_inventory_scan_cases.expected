@@ -11,3 +11,43 @@ unclosed backtick in table row is refused: true
 included sibling .mli hooks resolve: true
 without sibling resolution, included hooks are refused (negative control): true
 unknown member of included sibling submodule is refused: true
+resolved sibling .mli and .ml includes produce zero unresolved entries: true
+included sibling .ml signature items and Driver members resolve: true
+private helpers, opened modules, and type-only Seeded_memo stay hidden: true
+resolve_in_dir resolves both .mli and .ml siblings with zero unresolved entries: true
+resolve_in_dir prefers .mli over .ml and hides implementation-only bindings: true
+resolve_in_dir returns None when neither .mli nor .ml exists: true
+without sibling resolution, every unresolved include names its module and .mli: true
+unresolved include inside an included .mli names the inner .mli and module: true
+unresolved include inside an included .ml names that .ml and module: true
+qualified and unknown module-type includes fail closed naming each target: true
+mutual include cycle produces zero unresolved entries: true
+mutual include cycle terminates and collects both modules' exports: true
+nested self-shadowing module alias produces zero unresolved entries: true
+nested self-shadowing module alias resolves the outer module's exports: true
+module-type alias under nested shadowing produces zero unresolved entries: true
+module-type alias preserves its declaration scope under nested shadowing: true
+functor parameter includes resolve with zero unresolved entries: true
+functor parameter bindings shadow same-named sibling modules in .mli and .ml: true
+constrained include of a missing module fails closed naming the target and .mli: true
+constrained include of a present .ml module resolves with zero unresolved entries: true
+constrained include exports only the constraining signature and hides unsealed bindings: true
+functor application with a missing module argument fails closed naming the argument: true
+functor application with an inline struct include of a missing module fails closed: true
+unused named and anonymous functor parameter includes fail closed in .mli and .ml: true
+destructive with-substitutions are refused naming form, path, and site: true
+ordinary with-type equality produces zero unresolved entries: true
+ordinary with-type equality keeps the equated type exported: true
+opened local modules and module types resolve with zero unresolved entries: true
+open in .ml resolves local shadowed module instead of same-named sibling: true
+qualified open with unknown prefix never falls back to a same-named sibling: true
+open in .mli resolves opened module type instead of outer same-named module type: true
+abstract module type shadowing an opened concrete one produces zero unresolved entries: true
+abstract module type shadows an opened concrete module type: true
+opened abstract module type shadowing an outer concrete one produces zero unresolved entries: true
+opened abstract module type shadows an enclosing concrete module type: true
+including an abstract module type fails closed naming the abstract module type: true
+ordinary with type equality produces zero unresolved entries: true
+ordinary with type equality exports the constrained signature: true
+with module type equalities fail closed without partially resolving dependent bindings: true
+with module equalities fail closed without leaking RHS members: true

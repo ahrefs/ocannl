@@ -134,7 +134,9 @@ let check_leg ~tag ~serial ~tensorized =
               q.Autotune.sk_bm = 0 && q.Autotune.sk_bk = 0)
         in
         seed := Some q;
-        Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q opt) opt
+        Sched.apply
+          (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q opt))
+          opt
       in
       let opt, ctx, routine = with_lowering ~name:(tag ^ "_mma") tensorized ~transform in
       (opt, Option.is_some !seed, Some (ctx, routine))
@@ -179,7 +181,11 @@ let () =
     let ctx, routine =
       Context.compile
         ~lowered_transform:(fun o ->
-          [ Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q o) o ])
+          [
+            Sched.apply
+              (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q o))
+              o;
+          ])
         (Context.auto ())
         (named name (Train.forward cand))
         Ir.Indexing.Empty
@@ -230,7 +236,8 @@ let () =
   let staged_ib_seed = List.find staged_ib ~f:(fun q -> q.Autotune.sk_bk > 0) in
   p "interior-batch: gpu staged sketch builds"
     (match
-       Option.map staged_ib_seed ~f:(fun q -> Autotune.sketch_schedule ~accum_prec ~p:q opt_ib)
+       Option.map staged_ib_seed ~f:(fun q ->
+           Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q opt_ib))
      with
     | Some (_ :: _) -> true
     | Some [] | None -> false
@@ -359,7 +366,11 @@ let () =
           let ctx, routine =
             Context.compile
               ~lowered_transform:(fun o ->
-                [ Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q o) o ])
+                [
+                  Sched.apply
+                    (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q o))
+                    o;
+                ])
               (Context.auto ()) fwd Ir.Indexing.Empty
           in
           (Context.get_values (Context.run ctx routine) cand.Tensor.value, routine.mma)

@@ -2024,6 +2024,75 @@ module C = struct
   let compile x = x
 end|}
       );
+      ( "Mod_compile_capture",
+        {|module C = struct
+  let compile = Context.compile
+end
+let execute = C.compile|} );
+      ( "Mod_nonfinal_sub_open",
+        {|module Sub = struct
+  let x = 1
+end
+module C = Context
+open Sub
+let execute = C.compile
+include struct
+  module Sub = struct
+    module C = struct
+      let compile x = x
+    end
+  end
+end|}
+      );
+      ("Dispatch_kit", {|let dispatch = Backends.with_backend
+let run_query = Backends.query|});
+      ( "Dispatch_compile_kit",
+        {|let compile_staged () =
+  let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;") in
+  Context.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings
+let dispatch =
+  let _ = compile_staged () in
+  Backends.query
+let saved = dispatch|}
+      );
+      ("Outer_trunc", {|module Kit_trunc = struct
+  module Sub = struct
+    let y = 1
+  end
+end|});
+      ("Kit_trunc", {|module Sub = struct
+  module Context = struct
+    let x = 1
+  end
+end|});
+      ("Cc_backend", {|let helper = 1|});
+      ( "Local_mod_dispatch_kit",
+        {|module S = struct
+  module D = struct
+    let dispatch = Backends.query
+  end
+  let n =
+    let module D = struct
+      let n = 1
+    end in
+    D.n
+end
+let saved = S.D.dispatch|}
+      );
+      ( "Local_mod_pure_dispatch_kit",
+        {|module S = struct
+  module D = struct
+    let dispatch renderer op = op.q renderer
+  end
+  let n =
+    let module D = struct
+      let dispatch = Backends.query
+    end in
+    ignore D.dispatch;
+    1
+end
+let saved = S.D.dispatch|}
+      );
       ( "Rec_capture",
         {|let rec compile x = Context.compile x
 and execute x = compile x
@@ -2120,14 +2189,21 @@ let exec_frontier_expected =
    Bench_harness.compile_shipped_kernel [as-written lowering]; Bench_harness.time_shipped_kernels \
    [through Bench_harness.compile_shipped_kernel]; Bridge.Ll_test.execute [through \
    Ll_test.execute]; Bridge.Ll_test.link [through Ll_test.link]; Bridge.Ll_test.run [through \
-   Ll_test.run]; Kit.Inner.run [as-written lowering]; Kit.Pure.run [as-written lowering]; \
-   Ll_test.execute [through Ll_test.run]; Ll_test.link [as-written lowering]; Ll_test.run [through \
-   Ll_test.link]; Ll_wrap.execute [through Ll_test.execute]; Ll_wrap.link [through Ll_test.link]; \
-   Ll_wrap.run [through Ll_test.run]; Mod_harness_alias.Saved.execute [through Ll_test.execute]; \
+   Ll_test.run]; Dispatch_compile_kit.compile_staged [staged callback]; \
+   Dispatch_compile_kit.dispatch [through Dispatch_compile_kit.compile_staged]; \
+   Dispatch_compile_kit.saved [through Dispatch_compile_kit.dispatch]; Kit.Inner.run [as-written \
+   lowering]; Kit.Pure.run [as-written lowering]; Ll_test.execute [through Ll_test.run]; \
+   Ll_test.link [as-written lowering]; Ll_test.run [through Ll_test.link]; Ll_wrap.execute \
+   [through Ll_test.execute]; Ll_wrap.link [through Ll_test.link]; Ll_wrap.run [through \
+   Ll_test.run]; Mod_harness_alias.Saved.execute [through Ll_test.execute]; \
    Mod_harness_alias.Saved.link [through Ll_test.link]; Mod_harness_alias.Saved.run [through \
    Ll_test.run]; Mod_internal_capture.execute [staged callback]; Mod_nested_capture.execute \
    [staged callback]; Rebind_cycle.a [through Rebind_cycle.b]; Rebind_cycle.b [staged callback]; \
    Run_kit.run [through Bench_harness.time_shipped_kernels]"
+
+let exec_callbacks_expected =
+  "Dispatch_compile_kit.dispatch; Dispatch_compile_kit.saved; Dispatch_kit.dispatch; \
+   Dispatch_kit.run_query; Local_mod_dispatch_kit.S.D.dispatch; Local_mod_dispatch_kit.saved"
 
 let exec_cases =
   [
@@ -2492,6 +2568,149 @@ let _ = Mod_capture.execute ~lowered_transform:(fun o -> [ { o with llc } ]) ctx
     ( "the rebound pure submodule in that support module does not qualify a dummy staged callback",
       {|let _ = Mod_capture.C.compile (LL.Staged_compilation (fun () -> assert false))|},
       "none" );
+    (* gh-ocannl-2590: pure-submodule open shadowing and value-aliased backend dispatchers. *)
+    ( "opening a support module with a pure submodule C shadows an earlier C = Context alias",
+      {ocaml|module C = Context
+open Mod_capture
+let _ = C.compile (LL.Staged_compilation (fun () -> assert false))|ocaml},
+      "none" );
+    ( "a local open of a support module with a pure submodule C shadows C = Context in its body",
+      {ocaml|module C = Context
+let _ =
+  let open Mod_capture in
+  C.compile (LL.Staged_compilation (fun () -> assert false))|ocaml},
+      "none" );
+    ( "rebinding C = Context after opening a support module with a pure submodule C restores reach",
+      {ocaml|open Mod_capture
+module C = Context
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = C.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|ocaml},
+      "staged callback" );
+    ( "opening a support module whose submodule C exports a compiler keeps reach",
+      {ocaml|module C = struct
+  let compile x = x
+end
+open Mod_compile_capture
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = C.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|ocaml},
+      "staged callback" );
+    ( "opening a non-final submodule inside a support module does not inherit a later rebound pure C",
+      {ocaml|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Mod_nonfinal_sub_open.execute ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|ocaml},
+      "staged callback" );
+    ( "a staged callback compiled through a value alias of Backends.with_backend is a member",
+      {ocaml|type ('d, 'r, 'e) bm = ('d, 'r, 'e) Backends.backend_module
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ =
+  let dispatch = Backends.with_backend in
+  dispatch ctx
+    {
+      f =
+        (fun (type d r e) ((module B) : (d, r, e) bm) raw ->
+          ignore (B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering);
+          (raw, ()));
+    }|ocaml},
+      "staged callback" );
+    ( "a staged callback compiled through a chained value alias of Backends.query is a member",
+      {ocaml|type ('d, 'r, 'e) bm = ('d, 'r, 'e) Backends.backend_module
+let q1 = Backends.query
+let q2 = q1
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ =
+  q2 ctx
+    {
+      q =
+        (fun (type d r e) ((module B) : (d, r, e) bm) _raw ->
+          ignore (B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering));
+    }|ocaml},
+      "staged callback" );
+    ( "a staged callback compiled through a local-module value alias of Backends.with_backend is a \
+       member",
+      {ocaml|type ('d, 'r, 'e) bm = ('d, 'r, 'e) Backends.backend_module
+module D = struct
+  let dispatch = Backends.with_backend
+end
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ =
+  D.dispatch ctx
+    {
+      f =
+        (fun (type d r e) ((module B) : (d, r, e) bm) raw ->
+          ignore (B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering);
+          (raw, ()));
+    }|ocaml},
+      "staged callback" );
+    ( "a staged callback compiled through a support-module alias of Backends.with_backend is a \
+       member",
+      {ocaml|type ('d, 'r, 'e) bm = ('d, 'r, 'e) Backends.backend_module
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ =
+  Dispatch_kit.dispatch ctx
+    {
+      f =
+        (fun (type d r e) ((module B) : (d, r, e) bm) raw ->
+          ignore (B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering);
+          (raw, ()));
+    }|ocaml},
+      "staged callback" );
+    ( "a dummy staged callback in a shadowing local dispatch function is not a member",
+      {ocaml|let dispatch = fun renderer op -> op.f renderer
+let dummy = LL.Staged_compilation (fun () -> assert false)
+let _ = dispatch renderer { f = (fun (module R) -> R.compile_lowered dummy) }|ocaml},
+      "none" );
+    ( "re-shadowing a Backends.with_backend alias with a local function drops callback provenance",
+      {ocaml|let dispatch = Backends.with_backend
+let dummy = LL.Staged_compilation (fun () -> assert false)
+let _ =
+  let dispatch = fun renderer op -> op.f renderer in
+  dispatch renderer { f = (fun (module R) -> R.compile_lowered dummy) }|ocaml},
+      "none" );
+    ( "a dummy staged callback through a Backends.with_backend alias without compile or link is \
+       not a member",
+      {ocaml|type ('d, 'r, 'e) bm = ('d, 'r, 'e) Backends.backend_module
+let dispatch = Backends.with_backend
+let _ = LL.Staged_compilation (fun () -> assert false)
+let _ =
+  dispatch ctx
+    { f = (fun (type d r e) ((module B) : (d, r, e) bm) raw -> (raw, B.num_devices ())) }|ocaml},
+      "none" );
+    ( "a support dispatcher alias that also compiles a staged kernel preserves its route",
+      {ocaml|let _ = Dispatch_compile_kit.saved|ocaml},
+      "through Dispatch_compile_kit.saved" );
+    ( "a support dispatcher alias that also compiles a staged kernel keeps callback provenance",
+      {ocaml|type ('d, 'r, 'e) bm = ('d, 'r, 'e) Backends.backend_module
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ =
+  Dispatch_compile_kit.saved ctx
+    {
+      q =
+        (fun (type d r e) ((module B) : (d, r, e) bm) _raw ->
+          ignore (B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering));
+    }|ocaml},
+      "staged callback; through Dispatch_compile_kit.saved" );
+    ( "an open of a deep pure support submodule does not suppress library Context.compile",
+      {ocaml|open Outer_trunc.Kit_trunc.Sub
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Context.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|ocaml},
+      "staged callback" );
+    ( "a support module named Cc_backend does not suppress Context.Cc_backend.compiler_command",
+      {ocaml|let _ = Context.Cc_backend.compiler_command ()|ocaml},
+      "calls cc's compiler" );
+    ( "an expression-local module D inside a support module does not replace S.D.dispatch",
+      {ocaml|type ('d, 'r, 'e) bm = ('d, 'r, 'e) Backends.backend_module
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ =
+  Local_mod_dispatch_kit.saved ctx
+    {
+      q =
+        (fun (type d r e) ((module B) : (d, r, e) bm) _raw ->
+          ignore (B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering));
+    }|ocaml},
+      "staged callback" );
+    ( "an expression-local dispatcher module D does not replace a pure exported S.D.dispatch",
+      {ocaml|let dummy = LL.Staged_compilation (fun () -> assert false)
+let _ = Local_mod_pure_dispatch_kit.saved renderer { q = (fun (module R) -> R.compile_lowered dummy) }|ocaml},
+      "none" );
     ( "a support helper in a let rec group capturing a later-rebound sibling compiler keeps reach",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = Rec_capture.execute ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},
@@ -2755,6 +2974,12 @@ let () =
   if String.equal frontier exec_frontier_expected then
     printf "ok: harness -- the frontier closes under reference and include, and nothing else\n"
   else fail "harness: expected [%s], found [%s]" exec_frontier_expected frontier;
+  let callback_frontier =
+    String.concat ~sep:"; " (Set.to_list exec_harness.Exec.backend_callbacks)
+  in
+  if String.equal callback_frontier exec_callbacks_expected then
+    printf "ok: harness callbacks -- exported backend callback dispatchers match expected set\n"
+  else fail "harness callbacks: expected [%s], found [%s]" exec_callbacks_expected callback_frontier;
   let helper_frontier = List.map helpers ~f:render_helper in
   if List.equal String.equal helper_frontier helper_frontier_expected then
     printf

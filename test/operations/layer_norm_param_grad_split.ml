@@ -144,9 +144,10 @@ let () =
          && has_split plan.Autotune.sp_split beta_grad 32));
   let metal_split_segs =
     let split_opt =
-      Sched.apply_classified ~static_indices:[]
-        (Autotune.split_reduce_prelude metal_sites)
-        (copy_opt opt)
+      Sched.or_raise_transform
+        (Sched.apply_classified ~static_indices:[]
+           (Autotune.split_reduce_prelude metal_sites)
+           (copy_opt opt))
     in
     Sched.maybe_default_schedules ~facts:metal_facts ~limits:no_hardware_limits ~static_indices:[]
       split_opt

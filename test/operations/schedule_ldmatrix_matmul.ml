@@ -319,32 +319,33 @@ let () =
       let%op t = mab * mbb in
       t)
     ~schedule_of:(fun opt ->
-      Autotune.sketch_schedule ~accum_prec
-        ~p:
-          {
-            Autotune.sk_gpu = true;
-            sk_mma = true;
-            sk_simd = simd_width;
-            sk_bm = bm;
-            sk_bn = n;
-            sk_bk = n;
-            sk_tm = 0;
-            sk_tn = 0;
-            sk_hoist = false;
-            sk_grid = false;
-            sk_pack_rest = false;
-            sk_conv = false;
-            sk_epilogue = false;
-            sk_swizzle = Some LL.Swizzle_b128;
-            sk_depth = 1;
-            sk_batch_grid = false;
-            sk_batch_inner = false;
-            sk_coalesce = None;
-            sk_pack_prec = None;
-            sk_tile = None;
-            sk_no_bank_pad = false;
-          }
-        opt)
+      Sched.or_raise_transform
+        (Autotune.sketch_schedule ~accum_prec
+           ~p:
+             {
+               Autotune.sk_gpu = true;
+               sk_mma = true;
+               sk_simd = simd_width;
+               sk_bm = bm;
+               sk_bn = n;
+               sk_bk = n;
+               sk_tm = 0;
+               sk_tn = 0;
+               sk_hoist = false;
+               sk_grid = false;
+               sk_pack_rest = false;
+               sk_conv = false;
+               sk_epilogue = false;
+               sk_swizzle = Some LL.Swizzle_b128;
+               sk_depth = 1;
+               sk_batch_grid = false;
+               sk_batch_inner = false;
+               sk_coalesce = None;
+               sk_pack_prec = None;
+               sk_tile = None;
+               sk_no_bank_pad = false;
+             }
+           opt))
     ~check:(bf16_check ~a_trans:false ~b_trans:true)
     ();
   (* fp8, A-side only: staged in the A role's orientation, A's 4 fp8 bytes per register are

@@ -123,7 +123,11 @@ let seeds_of ~limits (lowering : LL.optimized) =
       let label = Autotune.sketch_params_label sp in
       let applied =
         let o = Ll_test.hermetic_copy lowering in
-        match Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:sp o) o with
+        match
+          Sched.apply
+            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp o))
+            o
+        with
         | applied -> Some applied
         | exception exn ->
             Stdio.eprintf "%s: did not apply (not part of the golden): %s\n" label
@@ -234,7 +238,12 @@ let execute ?(select = loop_site) ~tag ~make (seeds : seed list) =
         match
           run ~name
             ~transform:(fun opt ->
-              [ Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:s.sp opt) opt ])
+              [
+                Sched.apply
+                  (Ir.Schedule.or_raise_transform
+                     (Autotune.sketch_schedule ~accum_prec ~p:s.sp opt))
+                  opt;
+              ])
             (make name)
         with
         | got, census -> Some { ex_seed = s; got; census; src = Generated.read name }
@@ -315,7 +324,11 @@ let accumulating_claim ~leg =
       let seed = List.find_exn (seeds_of ~limits:(seed_limits ~d_prec:single) opt) ~f:loop_site in
       let got, _ =
         run_accum "acc_masked" (fun o ->
-            [ Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:seed.sp o) o ])
+            [
+              Sched.apply
+                (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:seed.sp o))
+                o;
+            ])
       in
       p_all2 label got want ~f:Float.equal)
 

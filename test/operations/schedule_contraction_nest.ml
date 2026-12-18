@@ -137,7 +137,11 @@ let constructs_and_validates ~fork_join ~tag ~what seeds opt =
   let ok = ref true in
   let valid, invalid =
     List.partition_tf seeds ~f:(fun q ->
-        match Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q opt) opt with
+        match
+          Sched.apply
+            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q opt))
+            opt
+        with
         | o -> (
             match LL.validate_parallel ~fork_join o.LL.optimize_ctx.LL.placements o.LL.llc with
             | () -> true
@@ -152,7 +156,9 @@ let constructs_and_validates ~fork_join ~tag ~what seeds opt =
   (valid, invalid)
 
 let binds_hardware q opt =
-  let o = Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q opt) opt in
+  let o =
+    Sched.apply (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q opt)) opt
+  in
   let dims = LL.launch_dims o.LL.llc in
   let product = Array.fold ~init:1 ~f:( * ) in
   (product dims.LL.grid, product dims.LL.block)
@@ -169,7 +175,11 @@ let execute_seeds ?(on_routine = fun (_ : Autotune.sketch_params) (_ : Context.r
         let ctx, r =
           Context.compile
             ~lowered_transform:(fun o ->
-              [ Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q o) o ])
+              [
+                Sched.apply
+                  (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q o))
+                  o;
+              ])
             (Context.auto ()) fwd Ir.Indexing.Empty
         in
         let ctx = Context.run ctx r in
@@ -309,7 +319,11 @@ let leg ~tag ~ko_extents ~nk ?(companion = false) ~build () =
       let _ctx, _r =
         Context.compile
           ~lowered_transform:(fun o ->
-            [ Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q o) o ])
+            [
+              Sched.apply
+                (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q o))
+                o;
+            ])
           (Context.auto ()) fwd Ir.Indexing.Empty
       in
       Generated.assert_emits ~routine:(tag ^ "_sched") ~contains:shared label);
@@ -638,9 +652,9 @@ let padded_leg ~tag ~nk ~build () =
     (not (List.is_empty seeds));
   p_all (tag ^ ": every seeded geometry pads rather than gating on the contraction extent") seeds
     ~f:(fun q ->
-      List.exists (Autotune.sketch_schedule ~accum_prec ~p:q opt) ~f:(function
-        | Sched.Pad _ -> true
-        | _ -> false));
+      List.exists
+        (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q opt))
+        ~f:(function Sched.Pad _ -> true | _ -> false));
   let _, invalid =
     constructs_and_validates ~fork_join:false ~tag ~what:"padded GPU blocktile" seeds opt
   in

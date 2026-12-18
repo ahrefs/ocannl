@@ -206,7 +206,8 @@ let () =
       let rank =
         match
           Ir.Schedule.apply
-            (Autotune.sketch_schedule ~accum_prec:Fn.id ~p (hermetic base))
+            (Ir.Schedule.or_raise_transform
+               (Autotune.sketch_schedule ~accum_prec:Fn.id ~p (hermetic base)))
             (hermetic base)
         with
         | exception e -> "refused: " ^ Exn.to_string e
@@ -335,7 +336,8 @@ let () =
     | Some sp ->
         let post =
           Ir.Schedule.apply
-            (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (LL.hermetic_copy base))
+            (Ir.Schedule.or_raise_transform
+               (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (LL.hermetic_copy base)))
             (LL.hermetic_copy base)
         in
         let dims = LL.launch_dims post.LL.llc in

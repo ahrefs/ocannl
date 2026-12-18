@@ -7467,25 +7467,51 @@ my $n_harness = 0;
   }
 }
 {
-  # Compile and scans cover link-only reach for comment edits, including slow aliases.
+  # Compile and scans cover link-only reach for comment edits, including slow and train aliases.
   # The owed run must be one `tools/owed-run.sh record` accepts: started with `--expect-backend cc`.
-  my $owed = q{ (`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`, then `tools/owed-run.sh record <its run directory>`)};
-  my @slow = sort grep { m{(?:^\@|/)slow-[^/]*$} } keys %out, @code_link_only;
-  my $slow = @slow ? sprintf(" but its %d slow- alias(es), which no CI job runs: run those locally too", scalar @slow) : "";
+  my @slow = sort grep { m{(?:^\@|/)slow-[^/]+$} } keys %out, @code_link_only;
+  my @train = sort grep { m{(?:^\@|/)train-[^/]+$} } keys %out, @code_link_only;
+  my $owed_cmd = @train ? 'build @runtest @train -j 4' : 'runtest -j 4';
+  my $owed = " (`env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc $owed_cmd`, then `tools/owed-run.sh record <its run directory>`)";
+  my $train = @train
+    ? sprintf(" (including its %d owed train- alias(es), listed below)", scalar(@train))
+    : "";
+  my $slow = @slow
+    ? sprintf(" but its %d slow- alias(es) (listed below), which no CI job runs: run those locally or fold them into `build \@runtest%s <slow-alias>...` (recordable via `tools/owed-run.sh record`)",
+        scalar(@slow), @train ? ' @train' : '')
+    : "";
   if (!$verdict{"cross-cutting"}) {
+  } elsif ($verdict{incomplete}) {
+    my @known;
+    push @known, sprintf("%d train-", scalar @train) if @train;
+    push @known, sprintf("%d slow-", scalar @slow) if @slow;
+    my $known = @known ? sprintf(" (known %s alias(es) listed below)", join(" and ", @known)) : "";
+    if (first_tier_wide($n_first, $n_all)) {
+      printf STDERR "affected: CROSS-CUTTING: %d of the %d per-test aliases rank first, and the list is INCOMPLETE (see UNMAPPED above):"
+        . " the merge gate refuses CROSS-CUTTING+INCOMPLETE until the UNMAPPED path is resolved; resolve it and re-plan before requesting an owed run%s\n",
+        $n_first, $n_all, $known;
+    } else {
+      printf STDERR "affected: CROSS-CUTTING: %d of the %d per-test aliases are listed, %d of them link-only, and the list is INCOMPLETE (see UNMAPPED above):"
+        . " the merge gate refuses CROSS-CUTTING+INCOMPLETE until the UNMAPPED path is resolved; resolve it and re-plan before requesting an owed run%s\n",
+        $n_verdict_listed, $n_all, scalar(@code_link_only), $known;
+    }
   } elsif (first_tier_wide($n_first, $n_all)) {
     printf STDERR "affected: CROSS-CUTTING: %d of the %d per-test aliases rank first, so this change is cross-cutting:"
-      . " a full-suite run on a CPU-only box before the merge%s owns the full list%s; locally run the tests that exercise the change, named in"
-      . " the PR body with that run, and `dune build \@check`\n", $n_first, $n_all, $owed, $slow;
+      . " a full-suite run on a CPU-only box before the merge%s owns the full list%s%s; locally run the tests that exercise the change, named in"
+      . " the PR body with that run, and `dune build \@check`\n", $n_first, $n_all, $owed, $train, $slow;
   } else {
     printf STDERR "affected: CROSS-CUTTING: %d of the %d per-test aliases are listed, %d of them link-only, so this change"
-      . " is cross-cutting by its list, though only %d rank first: a full-suite run on a CPU-only box before the merge%s owns the full list%s;"
+      . " is cross-cutting by its list, though only %d rank first: a full-suite run on a CPU-only box before the merge%s owns the full list%s%s;"
       . " locally run the tests that exercise the change, named in the PR body with that run -- the %d that rank first"
-      . " (--referenced-only) are where to start -- and `dune build \@check`\n", $n_verdict_listed, $n_all, scalar(@code_link_only), $n_first, $owed, $slow, $n_first;
+      . " (--referenced-only) are where to start -- and `dune build \@check`\n", $n_verdict_listed, $n_all, scalar(@code_link_only), $n_first, $owed, $train, $slow, $n_first;
   }
-  if ($verdict{"cross-cutting"} && %ppx_driver_changed) {
-    printf STDERR "affected: CROSS-CUTTING ppx advice: changed ppx driver source(s) (%s): run `tools/ppx-output-diff.sh [--expect-source-changes] BASE HEAD` to verify expanded-source reach\n",
-      join(", ", sort keys %ppx_driver_changed);
+  if ($verdict{"cross-cutting"}) {
+    print STDERR "affected: CROSS-CUTTING train: $_\n" for @train;
+    print STDERR "affected: CROSS-CUTTING slow: $_\n" for @slow;
+    if (%ppx_driver_changed) {
+      printf STDERR "affected: CROSS-CUTTING ppx advice: changed ppx driver source(s) (%s): run `tools/ppx-output-diff.sh [--expect-source-changes] BASE HEAD` to verify expanded-source reach\n",
+        join(", ", sort keys %ppx_driver_changed);
+    }
   }
 }
 my $n_omitted_link = scalar(@link_only) - scalar(@printed_link);

@@ -22,6 +22,10 @@
 # single-line if conditions with explicit job status and baseline outcome.
 # The census check excludes workflow scheduling and cache actions.
 # The shard-balance job's closed guard is the first uncancelled scheduled attempt.
+# The shape-cross-check leg reads the shape-cross-check job's guard, its named
+# test step's shell and OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK env binding, and
+# executes the extracted script against hermetic opam/dune/test stubs in scratch
+# (no real OCaml build or test binary is executed).
 # Named legs are independent; shared readers/setup run before each selected leg.
 # The renamed-gate fixture reads only top-level literal `harness_leg_run 'name'
 # run_contract` lines with lowercase, digit and hyphen names, and replaces one
@@ -1886,6 +1890,213 @@ elif leg == 'unknown-contract':
     assert not refused and result.returncode == 0 and diagnostic not in result.stderr.splitlines(), (
         result.returncode, result.stdout, result.stderr)
     print(f'PASS rejected guard removal for {name}: exit {result.returncode}, diagnostic absent')
+elif leg == 'shape-cross-check':
+    def check_shape_cross_check(text):
+        job = job_block(text, 'shape-cross-check')
+        guard_line = job.splitlines()[0]
+        assert guard_line.startswith('    if: ' + SCHEDULED_GUARD), \
+            'shape-cross-check must be a scheduled side job: ' + guard_line
+        guard = guard_line.removeprefix('    if: ')
+        _, ordinary = compiler_input(text)
+        head, ancestor = 'a' * 40, 'b' * 40
+        assert expression(guard, 'schedule', compiler=ordinary), \
+            'shape-cross-check must run on schedule'
+        assert expression(guard, 'workflow_dispatch', compiler=ordinary), \
+            'shape-cross-check must run on ordinary dispatch'
+        assert expression(guard, 'workflow_dispatch', compiler=ordinary, expected_sha=head, sha=head), \
+            'shape-cross-check must run when dispatch pins its own head'
+        assert not expression(guard, 'workflow_dispatch', compiler=ordinary, expected_sha=ancestor, sha=head), \
+            'shape-cross-check must skip an ancestor expected_sha dispatch'
+        assert not expression(guard, 'pull_request', compiler=ordinary), \
+            'shape-cross-check must not run on pull_request'
+        assert not expression(guard, 'workflow_dispatch', windows=True, compiler=ordinary), \
+            'shape-cross-check must not run in windows_only fallback'
+        step = workflow_step(job, 'Run shape-touching tests under shape_substitution_cross_check')
+        assert '      shell: bash\n' in step, \
+            'shape-cross-check step needs shell: bash for pipefail'
+        assert '        OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK: "true"\n' in step, \
+            'shape-cross-check step must set OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK: "true"'
+        return workflow_script(step), job, step
+
+    script, job_text, step_text = check_shape_cross_check(source)
+    for label, old, new, reason in (
+            ('missing pipefail shell', '      shell: bash\n', '', 'shell: bash for pipefail'),
+            ('cross-check disabled in env',
+             '        OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK: "true"\n',
+             '        OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK: "false"\n',
+             'OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK: "true"'),
+            ('runs on ancestor expected_sha dispatch',
+             ' && (!inputs.expected_sha || inputs.expected_sha == github.sha)',
+             '',
+             'skip an ancestor expected_sha dispatch'),
+    ):
+        assert old in (step_text if 'expected_sha' not in label else job_text), label
+        if 'expected_sha' not in label:
+            mutant_step = step_text.replace(old, new, 1)
+            mutant = source.replace(step_text, mutant_step, 1)
+        else:
+            mutant_job = job_text.replace(old, new, 1)
+            mutant = source.replace(job_text, mutant_job, 1)
+        assert mutant != source, label
+        rejects_order(check_shape_cross_check, mutant, label, reason)
+
+    work = Path(sys.argv[2]) / 'shape-cross-check'
+    bin_dir = work / 'bin'
+    ops_dir = work / 'test' / 'operations'
+    built_ops = work / '_build' / 'default' / 'test' / 'operations'
+    runner_temp = work / 'runner-temp'
+    for d in (bin_dir, ops_dir, built_ops, runner_temp):
+        d.mkdir(parents=True)
+
+    # Synthetic operations sources covering Row., Shape., non-shape, prefix-sharing,
+    # and helper (no runtest- alias) files.
+    (ops_dir / 'shape_substitution_chains.ml').write_text('let _ = Row.substitution_cross_checked ()\n')
+    (ops_dir / 'shape_program_sweep.ml').write_text('let _ = Shape.make\n')
+    (ops_dir / 'row_probe.ml').write_text('let _ = Row.solve_inequalities\n')
+    (ops_dir / 'row_probe_other.ml').write_text('let _ = 42\n')
+    (ops_dir / 'unrelated.ml').write_text('let _ = 1\n')
+    (ops_dir / 'row_helper_only.ml').write_text('let _ = Row.solve_inequalities\n')
+
+    stub_opam = bin_dir / 'opam'
+    stub_opam.write_text('#!/usr/bin/env bash\nshift\nshift\nexec "$@"\n')
+    stub_opam.chmod(0o755)
+
+    stub_dune = bin_dir / 'dune'
+    stub_dune.write_text(
+        '#!/usr/bin/env bash\n'
+        'if [ "$1 $2 $3" = "show aliases --display=quiet" ]; then\n'
+        '  if [ "${STUB_ALIASES_RC:-0}" -ne 0 ]; then\n'
+        '    echo "synthetic dune alias discovery failure" >&2\n'
+        '    exit "$STUB_ALIASES_RC"\n'
+        '  fi\n'
+        '  if [ "${STUB_ALIASES_STREAM:-stderr}" = "stderr" ]; then\n'
+        '    printf "%s\\n" "$STUB_ALIASES" >&2\n'
+        '  else\n'
+        '    printf "%s\\n" "$STUB_ALIASES"\n'
+        '  fi\n'
+        '  exit 0\n'
+        'fi\n'
+        'if [ "$1" = "build" ]; then\n'
+        '  shift\n'
+        '  printf "%s\\n" "$@" > "$STUB_BUILD_ARGS"\n'
+        '  if [ "${OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK:-}" = "true" ] && [ "${STUB_EMIT_SKIP:-1}" = "1" ]; then\n'
+        '    echo "SKIPPED on shape_substitution_cross_check=true (vacuous): synthetic claim" >&2\n'
+        '  fi\n'
+        '  exit "${STUB_BUILD_RC:-0}"\n'
+        'fi\n'
+        'exit 2\n'
+    )
+    stub_dune.chmod(0o755)
+
+    stub_exe = built_ops / 'shape_substitution_chains.exe'
+    stub_exe.write_text(
+        '#!/usr/bin/env bash\n'
+        'if [ "${STUB_SOURCING_RC:-0}" -ne 0 ]; then\n'
+        '  echo "synthetic sourcing probe failure" >&2\n'
+        '  exit "$STUB_SOURCING_RC"\n'
+        'fi\n'
+        'has_flag=0\n'
+        'for arg in "$@"; do\n'
+        '  [ "$arg" = "--ocannl_log_config_sourcing=true" ] && has_flag=1\n'
+        'done\n'
+        'if [ "$has_flag" -eq 1 ]; then\n'
+        '  if [ "${OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK:-}" = "true" ] && [ "${STUB_SOURCING_TRUE:-1}" = "1" ]; then\n'
+        '    printf "Retrieving commandline, environment, or config file variable ocannl_shape_substitution_cross_check\\nFound true, environment OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK\\n" >&2\n'
+        '  else\n'
+        '    printf "Retrieving commandline, environment, or config file variable ocannl_shape_substitution_cross_check\\nNot found, using default false\\n" >&2\n'
+        '  fi\n'
+        'fi\n'
+    )
+    stub_exe.chmod(0o755)
+
+    default_aliases = '\n'.join([
+        'all',
+        'runtest',
+        'runtest-env_spelling_gate',
+        'runtest-row_probe',
+        'runtest-row_probe-variant',
+        'runtest-row_probe_other',
+        'runtest-shape_program_sweep',
+        'runtest-shape_program_sweep-list-known',
+        'runtest-shape_substitution_chains',
+        'runtest-unrelated',
+    ])
+
+    def run_step(step_script=script, **overrides):
+        args_file = work / 'build-args.txt'
+        if args_file.exists():
+            args_file.unlink()
+        env = dict(
+            os.environ,
+            PATH=str(bin_dir) + os.pathsep + os.environ.get('PATH', ''),
+            RUNNER_TEMP=str(runner_temp),
+            OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK='true',
+            STUB_ALIASES=default_aliases,
+            STUB_ALIASES_STREAM='stderr',
+            STUB_BUILD_ARGS=str(args_file),
+            STUB_ALIASES_RC='0',
+            STUB_BUILD_RC='0',
+            STUB_EMIT_SKIP='1',
+            STUB_SOURCING_RC='0',
+            STUB_SOURCING_TRUE='1',
+        )
+        env.update(overrides)
+        res = subprocess.run([sys.argv[5], '-eo', 'pipefail', '-c', step_script],
+                             cwd=work, env=env, capture_output=True, text=True, timeout=15)
+        built = args_file.read_text().splitlines() if args_file.exists() else []
+        return res, built
+
+    want_targets = [
+        '@test/einsum/runtest',
+        '@test/operations/runtest-env_spelling_gate',
+        '@test/operations/runtest-row_probe',
+        '@test/operations/runtest-row_probe-variant',
+        '@test/operations/runtest-shape_program_sweep',
+        '@test/operations/runtest-shape_program_sweep-list-known',
+        '@test/operations/runtest-shape_substitution_chains',
+    ]
+    for stream in ('stderr', 'stdout'):
+        res, built = run_step(STUB_ALIASES_STREAM=stream)
+        assert res.returncode == 0, (stream, res.returncode, res.stdout, res.stderr)
+        assert built == want_targets, (stream, built, want_targets)
+        assert 'Found true, environment OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK' in res.stdout, res.stdout
+    print('PASS shape-cross-check derives Row./Shape. operations aliases + test/einsum from stderr/stdout and verifies cross-check activation')
+
+    for label, overrides, expected_rc, needle in (
+            ('dune alias discovery failure preserves diagnostics and exit code',
+             dict(STUB_ALIASES_RC='7'), 7, 'synthetic dune alias discovery failure'),
+            ('empty dune alias listing', dict(STUB_ALIASES='all\nruntest'), None, 'returned no runtest-* aliases'),
+            ('exit-0 dune load error diagnostic on stderr',
+             dict(STUB_ALIASES=default_aliases + '\nFile "test/operations/dune", line 1:\nError: syntax error'),
+             None, 'unexpected line in dune show aliases output'),
+            ('missing canary alias',
+             dict(STUB_ALIASES=default_aliases.replace('runtest-shape_substitution_chains\n', '')),
+             None, 'expected canary @test/operations/runtest-shape_substitution_chains missing'),
+            ('dune build failure through tee', dict(STUB_BUILD_RC='1'), 1, ''),
+            ('cross-check missing from dune build stderr', dict(STUB_EMIT_SKIP='0'), None,
+             "lacked 'SKIPPED on shape_substitution_cross_check=true'"),
+            ('sourcing probe failure preserves diagnostics and exit code',
+             dict(STUB_SOURCING_RC='9'), 9, 'synthetic sourcing probe failure'),
+            ('cross-check missing from config-sourcing probe', dict(STUB_SOURCING_TRUE='0'), None,
+             "did not report 'Found true, environment OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK'"),
+            ('cross-check env unset', dict(OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK=''), None,
+             "lacked 'SKIPPED on shape_substitution_cross_check=true'"),
+    ):
+        r, _ = run_step(**overrides)
+        if expected_rc is not None:
+            assert r.returncode == expected_rc, (label, r.returncode, expected_rc, r.stdout, r.stderr)
+        else:
+            assert r.returncode != 0, label + ' unexpectedly passed'
+        if needle:
+            assert needle in (r.stdout + r.stderr), (label, r.stdout, r.stderr)
+        print('PASS rejected negative control:', label)
+
+    missing_flag_script = script.replace(' --ocannl_log_config_sourcing=true', '', 1)
+    assert missing_flag_script != script, 'config-sourcing flag missing from extracted script'
+    r, _ = run_step(step_script=missing_flag_script)
+    assert r.returncode != 0 and "did not report 'Found true, environment OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK'" in (r.stdout + r.stderr), (
+        r.returncode, r.stdout, r.stderr)
+    print('PASS rejected mutant: sourcing probe drops --ocannl_log_config_sourcing=true')
 else:
     raise AssertionError('unknown CI contract leg: ' + leg)
 PY
@@ -1910,4 +2121,5 @@ harness_leg_run 'dispatch-guard' run_contract
 harness_leg_run 'disk-watchdog' run_contract
 harness_leg_run 'harness-logs' run_contract
 harness_leg_run 'unknown-contract' run_contract
+harness_leg_run 'shape-cross-check' run_contract
 finish

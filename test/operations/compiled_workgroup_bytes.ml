@@ -189,7 +189,11 @@ let fixture ?(materialize = true) ?(fp16_wide = false) ?scratch_triple tag build
         let outcome =
           compile_and_measure ~capabilities ~no_scratch ~candidate:label
             ~lowered_transform:(fun o ->
-              [ Sched.apply_classified (Autotune.sketch_schedule ~accum_prec ~p:q o) o ])
+              [
+                Sched.or_raise_transform
+                  (Result.bind (Autotune.sketch_schedule ~accum_prec ~p:q o) ~f:(fun sched ->
+                       Sched.apply_classified sched o));
+              ])
             (Context.auto ()) fwd
         in
         report ~granule ~tag ~label outcome;

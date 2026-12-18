@@ -192,7 +192,12 @@ let merged_leg ~leg ?oc ?(row_masked = false) ~tag ~rows () =
                (Autotune.sketch_params_label sp);
              execute_seed ~name ~want
                ~transform:(fun opt ->
-                 [ Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:sp opt) opt ])
+                 [
+                   Sched.apply
+                     (Ir.Schedule.or_raise_transform
+                        (Autotune.sketch_schedule ~accum_prec ~p:sp opt))
+                     opt;
+                 ])
                (make_merged ~rows name))
        in
        let seg_results =
@@ -208,7 +213,9 @@ let merged_leg ~leg ?oc ?(row_masked = false) ~tag ~rows () =
                  match List.nth (gpu_seeds seg) i with
                  | Some sp ->
                      applied := true;
-                     Some (Autotune.sketch_schedule ~accum_prec ~p:sp seg)
+                     Some
+                       (Ir.Schedule.or_raise_transform
+                          (Autotune.sketch_schedule ~accum_prec ~p:sp seg))
                  | None -> failwith (Printf.sprintf "%s: seed %d is gone from the segment" name i)
                else None
              in

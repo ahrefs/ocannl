@@ -126,7 +126,9 @@ let () =
       in
       p_all (label ^ ": GPU seeds judge the rounded operand formats and stage both operands")
         gpu_seeds ~f:(fun q ->
-          let sched = Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q opt in
+          let sched =
+            Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q opt)
+          in
           q.Autotune.sk_conv
           && List.count sched ~f:(function Sched.Stage _ -> true | _ -> false) = 2);
       let backing_only =
@@ -174,7 +176,9 @@ let () =
             compile
               (Printf.sprintf "cvt_pack_%s_%d" label i)
               ~transform:(fun o ->
-                let sched = Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q o in
+                let sched =
+                  Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q o)
+                in
                 p_all
                   (label ^ ": stages use compute precision for rounded reads")
                   (List.filter_map sched ~f:(function

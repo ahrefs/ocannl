@@ -447,32 +447,35 @@ let () =
    environment skip where its sequence's cache I/O was refused or its contexts were unkeyed
    ([Test_utils.Cache_plant]), and one claim no refusal waives says not every store was refused. *)
 let () =
+  let module Observing = Autotune.Make (Scripted_search.Driver) in
   let seed_b f = Autotune.Seam.with_value Autotune.on_seeded_plan (fun _ -> None) f in
   (* One call: what it did, its report, the windows it timed, its cache I/O, and whether its own
      context had a timing identity to key that I/O on. *)
   let tuned ?abandon ~cache_dir ~seed () =
     let report = ref None in
     let ctx = Context.auto () in
-    let identity = Option.is_some (Context.timing_identity ctx) in
-    let (outcome, ios), record =
+    let ((outcome, observed), ios), record =
       Scripted_search.scripted
         ~measure:(fun w -> match abandon with Some _ -> 100.0 | None -> w.reading)
         (fun () ->
           let body () =
             SC.recording_cache_io (fun () ->
-                match
-                  Autotune.tune ~search:true ~beam_width:2 ~rounds:0 ~repeats:1 ~seed_block_sizes:[]
-                    ~timing:Autotune.Isolated ~cache_dir ?abandon ~log:false
-                    ~report:(fun r -> report := Some r)
-                    ctx comp Ir.Indexing.Empty
-                with
-                | ctx, _routine ->
-                    Context.release ctx;
-                    `Completed
-                | exception Autotune.Search_abandoned _ -> `Abandoned)
+                Scripted_search.with_observed_identity (fun () ->
+                    match
+                      Observing.tune ~search:true ~beam_width:2 ~rounds:0 ~repeats:1
+                        ~seed_block_sizes:[] ~timing:Autotune.Isolated ~cache_dir ?abandon
+                        ~log:false
+                        ~report:(fun r -> report := Some r)
+                        ctx comp Ir.Indexing.Empty
+                    with
+                    | ctx, _routine ->
+                        Context.release ctx;
+                        `Completed
+                    | exception Autotune.Search_abandoned _ -> `Abandoned))
           in
           match seed with `A -> body () | `B -> seed_b body)
     in
+    let identity = Option.value_exn ~here:[%here] observed in
     ((outcome, !report, List.length record.windows), (ios, identity))
   in
   let outcome_is ~f = function Some r -> f r.Autotune.outcome | None -> false in

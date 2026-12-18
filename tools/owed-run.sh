@@ -7,7 +7,8 @@
 #   tools/owed-run.sh add LINE                     # publish a line `record --print` printed
 #   tools/owed-run.sh waive --head SHA --reason TEXT  # publish a waiver for exactly that head
 #   tools/owed-run.sh check HEAD NEED...           # the merge build's reader (NEED: runtest | train |
-#                                                  #   @test/training/train-NAME | linux:harnesses |
+#                                                  #   @test/training/train-NAME | slow |
+#                                                  #   @<DIR>/slow-<NAME> | linux:harnesses |
 #                                                  #   linux:member:<MEMBER> | linux:@<DIR>/runtest-<NAME>)
 #   tools/owed-run.sh prune [HEAD...]              # delete the records of merged heads
 #   tools/owed-run.sh url                          # the repository the records live in
@@ -31,7 +32,7 @@
 #   - For a tools/test-run.sh run record (under ~/.ocannl-test-runs or a private
 #     OCANNL_TOOL_TEST_RUNS): `exit` present (the run finished) and 0; `dirty` present and empty
 #     (clean at launch); `head`, the commit; `expect-backend` exactly `cc`; and `cmd`, dune's
-#     argv, one of FULL or TRAIN below.
+#     argv, one of FULL, TRAIN or SLOW below (or a combination of them in one `build` command).
 #   - For a tools/linux-shell-leg.sh receipt (`kind` = `linux-shell`, gh-ocannl-2414): `exit`
 #     present and 0; `dirty` present and empty; `os` exactly `Linux`; `head`, the commit; and
 #     `targets`, a comma-separated canonical list of `harnesses`, `member:<MEMBER>` and/or
@@ -44,30 +45,41 @@
 # nothing (no receipt registered for this leg)` and exits 0 (assuming the fleet reports an
 # unresolvable `FLEET_LEG_RECEIPT_LINK` itself rather than leaving `FLEET_LEG_RECEIPT_DIR`
 # unset). A validly bound, clean, exit-0 receipt for this leg and observed SHA whose backend is
-# not `cc` or whose recorded request is not a FULL/TRAIN command logs `ineligible leg` instead of
+# not `cc` or whose recorded request is not a FULL/TRAIN/SLOW command logs `ineligible leg` instead of
 # `record refused`; malformed or missing `FLEET_LEG_RECEIPT_DIR` values, broken bindings, stale
 # receipts, wrong heads, and dirty/failed runs log `record refused`.
 #
 # What `check HEAD NEED...` admits (exit 0, one `owed-run: admitted ...` line per record it
 # used), as a fail-closed allowlist. NEED is `runtest` (the full suite), `train` (every `train-`
-# alias: `@train`), `@test/training/train-NAME`, `linux:harnesses`, `linux:member:<MEMBER>`, or
-# `linux:@<DIR>/runtest-<NAME>`. The ref must exist on OWED_RUN_URL
-# and be fetched within FETCH_CAP seconds; its commit must have HEAD as its only parent and
-# HEAD's tree; every `owed-run:` line in its message must parse as v1 or v2 and name HEAD; and together
-# the run records must cover every NEED, or one waiver must stand:
-#   FULL   cmd `runtest [-j N]`, or `build @runtest [@train] [-j N]`: covers `runtest`;
+# alias: `@train`), `@test/training/train-NAME`, `slow` (every `slow-` alias: `@slow`),
+# `@<DIR>/slow-<NAME>` (canonical directory path, no dot segments or `..`, suffix `[A-Za-z0-9_-]+`),
+# `linux:harnesses`, `linux:member:<MEMBER>`, or `linux:@<DIR>/runtest-<NAME>`. The ref must exist
+# on OWED_RUN_URL and be fetched within FETCH_CAP seconds; its commit must have HEAD as its only
+# parent and HEAD's tree; every `owed-run:` line in its message must parse as v1 or v2 and name
+# HEAD; and together the run records must cover every NEED, or one waiver must stand:
+#   FULL   cmd `runtest [-j N]`, or `build @runtest ... [-j N]`: covers `runtest`;
 #          (in every form, `-j N` and `--no-buffer` may stand anywhere after the subcommand, as
 #          tools/test-run.sh injects them: neither filters what runs; a `fresh` run's injected
 #          `--build-dir=...` is refused like any other option, so record a `run`);
-#   TRAIN  cmd `build @train [-j N]` (with or without @runtest): covers `train` and every alias;
+#   TRAIN  cmd `build @train ... [-j N]` (alone or combined with FULL/SLOW targets): covers `train`
+#          and every `@test/training/train-*` alias;
 #          cmd `build @test/training/train-NAME... [-j N]` covers the aliases it names;
+#   SLOW   cmd `build @slow ... [-j N]` (alone or combined with FULL/TRAIN targets): covers `slow`
+#          and every `@<DIR>/slow-<NAME>` alias;
+#          cmd `build @<DIR>/slow-<NAME>... [-j N]` (alone or combined with FULL/TRAIN targets in one
+#          `build` command) covers the slow aliases it names. The `run` record's `cmd=` field carries
+#          the exact slow targets that ran. Deliberately refused (fail-closed): any extra `runtest-`
+#          alias, directory-scoped `@<DIR>/slow`, root-level `@slow-<NAME>`, non-recursive `@@...`,
+#          path traversal / dot segments, glob characters, filters, `--force`, or `@...` operands
+#          under `runtest`;
 #   LINUX  `linux-shell` record with `os=Linux`: `targets` entry `harnesses` covers
 #          `linux:harnesses` and every `linux:member:<MEMBER>`; `member:<MEMBER>` covers
 #          `linux:member:<MEMBER>`; `@<DIR>/runtest-<NAME>` covers `linux:@<DIR>/runtest-<NAME>`.
 #          A `run` record carries no OS field, so a `run` record from any OS (e.g. macOS or Linux)
-#          admits `runtest`, `train` and `@test/training/train-*` on a merge build running on any
-#          OS, and never covers a `linux:*` NEED; a `linux-shell` record requires `os=Linux` and
-#          never covers `runtest`, `train` or `@test/training/train-*`.
+#          admits `runtest`, `train`, `@test/training/train-*`, `slow` and `@<DIR>/slow-<NAME>` on
+#          a merge build running on any OS, and never covers a `linux:*` NEED; a `linux-shell`
+#          record requires `os=Linux` and never covers `runtest`, `train`, `@test/training/train-*`,
+#          `slow` or `@<DIR>/slow-<NAME>`.
 # Refused (exit 1, saying why and naming OWED_RUN_URL): no ref (missing); a commit whose parent is
 # not HEAD, whose tree is another, or a ref pointing to a non-commit (foreign: a record of another
 # head, i.e. of an older push or another PR, is under that head's own name and is never read for
@@ -315,11 +327,39 @@ fetch_objects() {
   return "$rc"
 }
 
-# cmd_cover CMD: sets `cover` to what a run of dune argv CMD covers (`runtest`, `train`, aliases,
-# space-separated), or fails when CMD is not an allowlisted form. Exposed as the `cmd-cover`
-# subcommand so `tools/test-run.sh` shares the single allowlist.
+# valid_train_alias ALIAS: strict allowlist for canonical `@test/training/train-<NAME>` operands.
+valid_train_alias() {
+  local LC_ALL=C
+  case $1 in
+    @test/training/train-?*)
+      case ${1#@test/training/train-} in *[!A-Za-z0-9_]*) return 1 ;; esac ;;
+    *) return 1 ;;
+  esac
+}
+
+# valid_slow_alias ALIAS: strict allowlist for canonical `@<DIR>/slow-<NAME>` operands (gh-ocannl-2776).
+valid_slow_alias() {
+  local LC_ALL=C dir name
+  case $1 in
+    '' | *[!A-Za-z0-9_@./-]* | *..* | *//* | @/* | @.* | */.* | *@*@*) return 1 ;;
+    @?*/slow-?*) ;;
+    *) return 1 ;;
+  esac
+  name=${1##*/}
+  case $name in
+    slow-?*)
+      case ${name#slow-} in *[!A-Za-z0-9_-]*) return 1 ;; esac ;;
+    *) return 1 ;;
+  esac
+  dir=${1%/*} dir=${dir#@}
+  [ -n "$dir" ]
+}
+
+# cmd_cover CMD: sets `cover` to what a run of dune argv CMD covers (`runtest`, `train`, `slow`,
+# aliases, space-separated), or fails when CMD is not an allowlisted form. Exposed as the
+# `cmd-cover` subcommand so `tools/test-run.sh` shares the single allowlist.
 cmd_cover() {
-  local w full=0 train=0 names= sub= jwant=0
+  local w full=0 train=0 slow=0 names= slow_names= sub= jwant=0
   cover=
   # No token may carry a quote, an escape, an expansion or a newline: `cmd` is printf %q output, never eval'd.
   case $1 in *[\'\"\\\$\`]* | *$'\n'*) return 1 ;; esac
@@ -330,35 +370,51 @@ cmd_cover() {
   [ $# -gt 0 ] || return 1
   sub=$1
   shift
+  case $sub in
+    runtest | build) ;;
+    *) return 1 ;;
+  esac
   for w do
     if [ "$jwant" = 1 ]; then
       case $w in '' | *[!0-9]*) return 1 ;; esac
       jwant=0
       continue
     fi
-    case $sub/$w in
+    case $w in
       # What tools/test-run.sh injects into the argv it records: a width, and --no-buffer for a
-      # single per-test build (capped_stderr). Neither filters what runs.
-      */--no-buffer) ;;
-      */-j) jwant=1 ;;
-      */-j[0-9]*) case ${w#-j} in *[!0-9]*) return 1 ;; esac ;;
+      # single per-test build (capped_stderr). Neither filters what runs. Match whole words
+      # directly so path-bearing options like `--build-dir=/tmp/--no-buffer` cannot match `*/...`.
+      --no-buffer) continue ;;
+      -j) jwant=1; continue ;;
+      -j[0-9]*) case ${w#-j} in *[!0-9]*) return 1 ;; esac; continue ;;
+    esac
+    case $sub/$w in
       build/@runtest) full=1 ;;
       build/@train) train=1 ;;
-      build/@test/training/train-?*)
-        case ${w#@test/training/train-} in *[!A-Za-z0-9_]*) return 1 ;; esac
-        names="$names $w" ;;
+      build/@slow) slow=1 ;;
+      build/@*)
+        case ${w##*/} in
+          train-?*)
+            valid_train_alias "$w" || return 1
+            names="$names $w" ;;
+          slow-?*)
+            valid_slow_alias "$w" || return 1
+            slow_names="$slow_names $w" ;;
+          *) return 1 ;;
+        esac ;;
       *) return 1 ;;
     esac
   done
   [ "$jwant" = 0 ] || return 1
   case $sub in
     runtest) full=1 ;;
-    build) [ "$full$train" != 00 ] || [ -n "$names" ] || return 1 ;;
+    build) [ "$full$train$slow" != 000 ] || [ -n "$names" ] || [ -n "$slow_names" ] || return 1 ;;
     *) return 1 ;;
   esac
   [ "$full" = 0 ] || cover="$cover runtest"
   [ "$train" = 0 ] || cover="$cover train"
-  cover="$cover$names"
+  [ "$slow" = 0 ] || cover="$cover slow"
+  cover="$cover$names$slow_names"
   cover=${cover# }
 }
 
@@ -700,6 +756,9 @@ case $verb in
     cmd_cover "$1" || exit 1
     printf '%s\n' "$cover" ;;
   qualifies-receipt)
+    # Used by tools/test-run.sh's register_fleet_leg_receipt to preserve a merge-gating
+    # (FULL/TRAIN, including supersets with slow-) receipt when a non-gating or slow-only
+    # run follows in the same fleet leg.
     [ $# = 1 ] && [ -d "$1" ] || exit 1
     [ -f "$1/exit" ] && [ "$(cat "$1/exit" 2>/dev/null)" = 0 ] || exit 1
     [ -f "$1/dirty" ] && [ ! -s "$1/dirty" ] || exit 1
@@ -709,7 +768,17 @@ case $verb in
     [[ $req_cmd != *$'\n'* ]] && [ -n "${req_cmd% }" ] && cmd_cover "$req_cmd" || exit 1
     req_cover=$cover
     eff_cmd=$(sed -n 1p "$1/cmd" 2>/dev/null) eff_cmd=${eff_cmd% }
-    cmd_cover "$eff_cmd" && [ "$cover" = "$req_cover" ] || exit 1 ;;
+    cmd_cover "$eff_cmd" && [ "$cover" = "$req_cover" ] || exit 1
+    gating=0
+    set -f
+    for tok in $cover; do
+      case $tok in
+        runtest | train) gating=1 ;;
+        @*) valid_train_alias "$tok" && gating=1 ;;
+      esac
+    done
+    set +f
+    [ "$gating" = 1 ] || exit 1 ;;
   record)
     run= print=0
     for a do
@@ -773,15 +842,21 @@ case $verb in
     who=${who%% <*} who=${who:-$(id -un)} who=${who// /_}
     publish "$h" "$(waiver_line "$h" waive "$who" "$why")" ;;
   check)
-    [ $# -ge 2 ] || die "usage: tools/owed-run.sh check HEAD NEED... (NEED: runtest | train | @test/training/train-NAME | linux:harnesses | linux:member:<MEMBER> | linux:@<DIR>/runtest-<NAME>)"
+    [ $# -ge 2 ] || die "usage: tools/owed-run.sh check HEAD NEED... (NEED: runtest | train | @test/training/train-NAME | slow | @<DIR>/slow-<NAME> | linux:harnesses | linux:member:<MEMBER> | linux:@<DIR>/runtest-<NAME>)"
     h=$1
     shift
     is_sha "$h" || die "check: HEAD must be a full 40-hex commit"
     for n do
       case $n in
-        runtest | train | @test/training/train-?* | linux:harnesses) ;;
+        runtest | train | slow | linux:harnesses) ;;
         linux:member:*) valid_harness_member "${n#linux:member:}" || die "check: unknown NEED '$n'" ;;
         linux:@*) valid_runtest_alias "${n#linux:}" || die "check: unknown NEED '$n'" ;;
+        @*)
+          case ${n##*/} in
+            train-?*) valid_train_alias "$n" || die "check: unknown NEED '$n'" ;;
+            slow-?*) valid_slow_alias "$n" || die "check: unknown NEED '$n'" ;;
+            *) die "check: unknown NEED '$n'" ;;
+          esac ;;
         *) die "check: unknown NEED '$n'" ;;
       esac
     done
@@ -818,7 +893,7 @@ case $verb in
         continue
       fi
       [ "$backend" = cc ] || refuse "$ref holds a run on backend $backend, not cc"
-      cmd_cover "$cmd" || refuse "$ref holds a run of '$cmd', which is no full or train- run (a filtered or first-tier run)"
+      cmd_cover "$cmd" || refuse "$ref holds a run of '$cmd', which is no full, train- or slow- run (a filtered or first-tier run)"
       got="$got$cover "
       admitted+="owed-run: admitted run of '$cmd' for ${h:0:8} ($source, writer=$writer)"$'\n'
     done <<EOF
@@ -830,8 +905,12 @@ EOF
     for n do
       case $got in *" $n "*) continue ;; esac
       case $n in
-        @test/training/train-*) case $got in *' train '*) continue ;; esac ;;
         linux:member:*) case $got in *' linux:harnesses '*) continue ;; esac ;;
+        @*)
+          case ${n##*/} in
+            train-?*) case $got in *' train '*) continue ;; esac ;;
+            slow-?*) case $got in *' slow '*) continue ;; esac ;;
+          esac ;;
       esac
       missing="$missing $n"
     done

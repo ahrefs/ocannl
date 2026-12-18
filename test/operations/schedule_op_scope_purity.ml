@@ -51,11 +51,12 @@ let program ?(scope_axis = LL.Serial) ?(hidden_write = false) ~duplicate_anchor 
 
 let stage_refuses_scope_write opt stage =
   match Sched.apply_classified [ stage ] opt with
-  | exception Outcome.Cause_at (Outcome.Transform, Outcome.Illegal_schedule { detail; _ }) ->
+  | Error (Outcome.Illegal_schedule { detail; _ }) ->
       Stdio.eprintf "%s\n%!" detail;
       String.is_prefix detail
         ~prefix:"Schedule.Stage: leaves an impure scope body: Set writes the tensor node "
-  | applied ->
+  | Error _ -> false
+  | Ok applied ->
       Option.iter (LL.scope_purity_violation applied.llc) ~f:(fun detail ->
           Stdio.eprintf "Stage applied with a scope purity violation: %s\n%!" detail);
       false
@@ -67,7 +68,7 @@ let () =
   p "Stage is refused at transform time for leaving a tensor write inside a scope body"
     (stage_refuses_scope_write opt stage);
   let opt, stage, _ = program ~duplicate_anchor:false "op_scope_distinct" in
-  let applied = Sched.apply_classified [ stage ] opt in
+  let applied = Sched.or_raise_transform (Sched.apply_classified [ stage ] opt) in
   let tile_writes =
     count_stmt ~in_scopes:false applied.llc ~f:(function
       | LL.Set { tn; _ } -> String.equal tn.namespace Sched.tile_namespace
@@ -86,7 +87,7 @@ let () =
   let opt, stage, axis =
     program ~scope_axis:LL.Grid ~duplicate_anchor:false "op_scope_grid_distinct"
   in
-  let applied = Sched.apply_classified [ stage ] opt in
+  let applied = Sched.or_raise_transform (Sched.apply_classified [ stage ] opt) in
   p "Stage outside the scope is admitted and leaves only the pre-existing Grid loop violation"
     (match LL.scope_hardware_loop applied.llc with
     | Some (loop, LL.Grid, _) ->

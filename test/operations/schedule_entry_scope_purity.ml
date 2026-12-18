@@ -77,7 +77,13 @@ let gap c = [ pz c; Sched.Retype { axis = c.i; ty = LL.Grid } ]
 (* [f ()] with the number of ops it dispatched. *)
 let counting f =
   let n = ref 0 in
-  let result = Sched.with_transform_fault (fun (_ : Sched.optop) -> Int.incr n) f in
+  let result =
+    Sched.with_transform_fault
+      (fun (_ : Sched.optop) ->
+        Int.incr n;
+        Ok ())
+      f
+  in
   (result, !n)
 
 (* [msg] names the entry point that refused, the entry program, and the hidden write. A contained
@@ -141,14 +147,18 @@ let () =
           (List.length verdicts) n;
         false);
   p "strict: the entry refusal is fatal, untyped (Invalid_argument, no cause)"
-    (match classify ~strict:true (fun () -> Sched.apply_classified (gap hidden) hidden.opt) with
+    (match
+       classify ~strict:true (fun () ->
+           Sched.or_raise_transform (Sched.apply_classified (gap hidden) hidden.opt))
+     with
     | Error (Outcome.Fatal { exn = Invalid_argument msg; cause = None; _ }) ->
         names_entry ~what:"strict" ~acc:hidden.acc msg
     | Ok _ | Error _ -> false);
   p "permissive: it is contained as Unclassified, never as Illegal_schedule, with no op dispatched"
     (match
        counting (fun () ->
-           classify ~strict:false (fun () -> Sched.apply_classified (gap hidden) hidden.opt))
+           classify ~strict:false (fun () ->
+               Sched.or_raise_transform (Sched.apply_classified (gap hidden) hidden.opt)))
      with
     | ( Error
           (Outcome.Classified
