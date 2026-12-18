@@ -471,15 +471,13 @@ class CellGroupTest(unittest.TestCase):
         # below stays here, since only POSIX has zombies.
         if not cell_group.process_is_alive(pid):
             return False
-        if Path(f"/proc/{pid}/stat").exists():
+        if Path("/proc/self/stat").exists():
             try:
                 return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-            except FileNotFoundError:
-                return False  # Reaped between probing and reading /proc.
-            except (OSError, IndexError):
+            except OSError:
+                return False  # Exited or disappeared mid-probe on /proc (e.g. ESRCH, ENOENT).
+            except IndexError:
                 pass
-        elif sys.platform == "linux":
-            return cell_group.process_is_alive(pid)
         return True
 
     def wait_gone(self, pid, timeout=None):
@@ -958,6 +956,81 @@ class CellGroupTest(unittest.TestCase):
         with self.assertRaisesRegex(TimeoutError, "4242"):
             reap_or_kill(proc)
         proc.kill.assert_called_once_with()
+
+    def test_alive_treats_proc_oserror_as_not_alive(self):
+        pid = 4242
+        target_stat = Path(f"/proc/{pid}/stat")
+        self_stat = Path("/proc/self/stat")
+
+        for exc in (
+            ProcessLookupError(errno.ESRCH, "No such process"),
+            OSError(errno.EIO, "Input/output error"),
+        ):
+            with self.subTest(phase="exists_or_read", exc=type(exc).__name__):
+                def exists_raising(path, _exc=exc):
+                    if path == self_stat:
+                        return True
+                    if path == target_stat:
+                        raise _exc
+                    return False
+
+                def read_raising(path, _exc=exc):
+                    if path == target_stat:
+                        raise _exc
+                    raise AssertionError(f"unexpected read_text({path})")
+
+                with (
+                    unittest.mock.patch.object(cell_group, "process_is_alive", return_value=True),
+                    unittest.mock.patch.object(
+                        Path, "exists", autospec=True, side_effect=exists_raising
+                    ),
+                    unittest.mock.patch.object(
+                        Path, "read_text", autospec=True, side_effect=read_raising
+                    ),
+                ):
+                    self.assertFalse(self.alive(pid))
+
+        for exc in (
+            ProcessLookupError(errno.ESRCH, "No such process"),
+            FileNotFoundError(errno.ENOENT, "No such file or directory"),
+            OSError(errno.EIO, "Input/output error"),
+        ):
+            with self.subTest(phase="read_only", exc=type(exc).__name__):
+                def read_raising_only(path, _exc=exc):
+                    if path == target_stat:
+                        raise _exc
+                    raise AssertionError(f"unexpected read_text({path})")
+
+                with (
+                    unittest.mock.patch.object(cell_group, "process_is_alive", return_value=True),
+                    unittest.mock.patch.object(Path, "exists", return_value=True),
+                    unittest.mock.patch.object(
+                        Path, "read_text", autospec=True, side_effect=read_raising_only
+                    ),
+                ):
+                    self.assertFalse(self.alive(pid))
+
+        for content, expected in (
+            ("4242 (malformed without paren", True),
+            ("4242 (cmd) S 1 4242", True),
+            ("4242 (cmd with ) paren) Z 1 4242", False),
+        ):
+            with self.subTest(content=content):
+                with (
+                    unittest.mock.patch.object(cell_group, "process_is_alive", return_value=True),
+                    unittest.mock.patch.object(Path, "exists", return_value=True),
+                    unittest.mock.patch.object(Path, "read_text", return_value=content),
+                ):
+                    self.assertIs(self.alive(pid), expected)
+
+        with (
+            unittest.mock.patch.object(cell_group, "process_is_alive", return_value=True),
+            unittest.mock.patch.object(Path, "exists", return_value=False),
+            unittest.mock.patch.object(
+                Path, "read_text", side_effect=AssertionError("procfs absent")
+            ),
+        ):
+            self.assertTrue(self.alive(pid))
 
     def test_post_deadline_ready_events_and_monotonic_limits(self):
         # A real completed driver with piped stdout/stderr observed past its deadline must drain
