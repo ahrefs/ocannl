@@ -6346,6 +6346,10 @@ let exempt_leg_gate_calls : (string * int * string) list =
       1,
       "host OS preemption-instrument capability constant (Linux vs macOS), independent of the \
        self-test assertions" );
+    ( "test/operations/branchless_select.ml:Ir.Cuda_mma.current_ptx_target",
+      1,
+      "reads the configured cuda_ptx_target setting (floor vs native) to scope CUDA's floor-target \
+       SASS branchless claim, independent of select emission" );
     ( "test/operations/cc_half_excess_precision.ml:<unresolved-param:lib>",
       2,
       "local bracket helper with_probe passes a Ctypes Dl.dlopen handle of a standalone host C \

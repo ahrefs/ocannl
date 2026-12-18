@@ -506,50 +506,57 @@ let air_pinned_leg =
    floor PTX target policy only, including the pool kernel (gh-ocannl-1822), and the census's
    [cuda_branch_free_pairs] only (gh-ocannl-2609), an environment skip elsewhere. On Metal, the AIR
    census's pin follows the zero-branch claim's row. *)
+let cuda_leg = Verdict.leg ~when_:(String.equal backend_name "cuda") ~on:backend_name ()
+
+let cuda_native_ptx =
+  lazy
+    (match Ir.Cuda_mma.current_ptx_target () with
+    | Ir.Cuda_mma.Native -> true
+    | Ir.Cuda_mma.Floor -> false)
+
+let cuda_floor_ptx_leg =
+  Verdict.sub_leg ~aggregation:`Environment cuda_leg
+    ~when_:(lazy (not (Lazy.force cuda_native_ptx)))
+    ~on:"CUDA native PTX target"
+
 let census_claim ~patterns ~gpu_patterns ?(air_expected = Some air_branches) ~air_claim ~air_skip
     claim name =
   let claim = claim ^ " (CUDA: floor PTX target only)" in
-  let native_cuda =
-    String.equal backend_name "cuda"
-    && Ir.Cuda_mma.equal_ptx_target (Ir.Cuda_mma.current_ptx_target ()) Native
-  in
-  if native_cuda then
-    Stdio.eprintf
-      "branchless_select: %s: native PTX is outside the floor-target claim (gh-ocannl-1822: seen \
-       with ptxas 13.4 at sm_120); value claims remain active\n"
-      name;
   let air_readings = lazy (gpu_census Asm.Air ~patterns:gpu_patterns name) in
   (* Metal's census runs wherever the toolchain does, its counts on stderr, pinned or not. *)
   if air_census_runs () then ignore (Lazy.force air_readings : gpu_reading list);
-  Verdict.gate ~aggregation:`Environment ~when_:(not native_cuda) ~on:"CUDA native PTX target" claim
-    (fun () ->
-      if on_cc then p claim (compiled_branch_free ~patterns name)
-      else
-        match gpu_dialect with
-        | Some Asm.Air -> (
-            match air_expected with
-            | None ->
-                Verdict.in_leg ~leg:air_toolchain_leg claim (fun label ->
-                    p_all label (Lazy.force air_readings) ~f:branch_free)
-            | Some _ ->
-                Verdict.skipped claim
-                  ~backend:(Printf.sprintf "metal (%s, %s)" air_skip air_boundary))
-        | Some Asm.Amdgpu ->
-            Verdict.in_leg ~leg:single_loaded_blend_leg claim (fun label ->
-                p_all label (gpu_census Asm.Amdgpu ~patterns:gpu_patterns name) ~f:branch_free)
-        | Some Asm.Sass ->
-            (* The census runs, its reading on stderr, on every pair; the claim on established
-               ones. *)
-            let readings = gpu_census Asm.Sass ~patterns:gpu_patterns name in
-            Verdict.gated_all ~aggregation:`Environment
-              ~when_:(Lazy.force cuda_pair_established)
-              ~on:(Lazy.force cuda_pair_scope) claim readings ~f:branch_free
-        | None ->
-            Stdio.eprintf
-              "branchless_select: %s: no census on %s: no tool here reads its compiler's output \
-               (not part of the golden)\n"
-              name backend_name;
-            skipped claim);
+  (if on_cc then p claim (compiled_branch_free ~patterns name)
+   else
+     match gpu_dialect with
+     | Some Asm.Air -> (
+         match air_expected with
+         | None ->
+             Verdict.in_leg ~leg:air_toolchain_leg claim (fun label ->
+                 p_all label (Lazy.force air_readings) ~f:branch_free)
+         | Some _ ->
+             Verdict.skipped claim ~backend:(Printf.sprintf "metal (%s, %s)" air_skip air_boundary))
+     | Some Asm.Amdgpu ->
+         Verdict.in_leg ~leg:single_loaded_blend_leg claim (fun label ->
+             p_all label (gpu_census Asm.Amdgpu ~patterns:gpu_patterns name) ~f:branch_free)
+     | Some Asm.Sass ->
+         if Lazy.force cuda_native_ptx then
+           Stdio.eprintf
+             "branchless_select: %s: native PTX is outside the floor-target claim (gh-ocannl-1822: \
+              seen with ptxas 13.4 at sm_120); value claims remain active\n"
+             name;
+         Verdict.in_leg ~leg:cuda_floor_ptx_leg claim (fun label ->
+             (* The census runs, its reading on stderr, on every pair; the claim on established
+                ones. *)
+             let readings = gpu_census Asm.Sass ~patterns:gpu_patterns name in
+             Verdict.gated_all ~aggregation:`Environment
+               ~when_:(Lazy.force cuda_pair_established)
+               ~on:(Lazy.force cuda_pair_scope) label readings ~f:branch_free)
+     | None ->
+         Stdio.eprintf
+           "branchless_select: %s: no census on %s: no tool here reads its compiler's output (not \
+            part of the golden)\n"
+           name backend_name;
+         skipped claim);
   Option.iter air_expected ~f:(fun expected ->
       in_legf ~leg:air_pinned_leg "%s (pinned on Metal Toolchain %s; %s)" (air_claim expected)
         (String.concat ~sep:", " air_pinned_toolchains) air_boundary (fun label ->
