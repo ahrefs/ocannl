@@ -8931,6 +8931,104 @@ module Make (D : Driver) = struct
       crt_is_cpu = base.is_cpu;
     }
 
+  (* Immutable inputs to the searching arm of {!tune_in_stream_scope} (G13 stage c, AT-5 step 6):
+     stages a and b's records plus the caller inputs, timing snapshot callback, settings guard,
+     abandonment rule, and derived search-arm constants. [routine_name] lives on [inst] and
+     [timing_ctx] is already resolved into [base.search_ctx] and [real_target.crt_lowering]. Bare
+     [cache_dir] stays outside at [SC.* ~dir:cache_dir] call sites ([cache_dir_ignores]). *)
+  type search_env = {
+    cfg : search_settings;
+    inst : call_instrumentation;
+    base : base;
+    ctx : D.ctx;
+    comp : D.program;
+    bindings : Idx.unit_bindings;
+    name : string option;
+    static_indices : Idx.static_symbol list;
+    facts : Ir.Backend_intf.backend_facts;
+    backend : string;
+    device : int;
+    settings_guard : SC.settings_guard;
+    abandon : abandon_rule option;
+    before_timing_window : unit -> unit;
+    real_target : compile_real_target;
+    auto_sched : bool;
+    default_candidate_label : string option;
+    floor_bound_ms : float option Lazy.t;
+  }
+
+  let make_search_env ~cfg ~inst ~base ~ctx ~comp ~bindings ?name ~static_indices ~facts ~backend
+      ~device ~settings_guard ?abandon ~before_timing_window () : search_env =
+    let real_target = compile_target_of ~ctx base in
+    let auto_sched = Sched.automatic_schedule_active ~facts in
+    (* A candidate label only when scheduling is active: inactive, the default is the base digest
+       attributed right here, never a seed. *)
+    let default_candidate_label = if auto_sched then default_seed_label ~facts else None in
+    (* The schedule-invariant floor (gh-ocannl-514 phases 3-4): sketch completions share the base
+       program's semantics, so one floor bounds every prunable candidate; computed once, only under
+       the explicit gate. *)
+    let floor_bound_ms =
+      lazy
+        (if not (Lazy.force bound_pruning_enabled) then None
+         else
+           let peak_flops, peak_memory_bandwidth = envelope ~limits:base.limits in
+           let f = CM.completion_floor base.base_opt.LL.llc in
+           Option.map
+             (CM.roofline_seconds ?peak_flops ?peak_memory_bandwidth ~flops:f.CM.fr_flops
+                ~bytes:f.CM.fr_bytes ()) ~f:(fun sec -> sec *. 1e3))
+    in
+    {
+      cfg;
+      inst;
+      base;
+      ctx;
+      comp;
+      bindings;
+      name;
+      static_indices;
+      facts;
+      backend;
+      device;
+      settings_guard;
+      abandon;
+      before_timing_window;
+      real_target;
+      auto_sched;
+      default_candidate_label;
+      floor_bound_ms;
+    }
+
+  (* Narrow immutable shipping inputs derived from {!search_env}: excludes [base], [search_ctx]
+     (when distinct from [ctx]), [base_pristine], [seeded_memo_v], and [before_timing_window] so a
+     deferred {!tune_deferred} shipping closure never retains them (lukstafi/ocannl-staging#2817,
+     [test/operations/autotune_deferred_gc]). *)
+  type ship_target = {
+    st_cfg : search_settings;
+    st_inst : call_instrumentation;
+    st_ctx : D.ctx;
+    st_comp : D.program;
+    st_bindings : Idx.unit_bindings;
+    st_name : string option;
+    st_static_indices : Idx.static_symbol list;
+    st_settings_guard : SC.settings_guard;
+    st_real_target : compile_real_target;
+    st_seeded_plan_value : seeded_plan option Lazy.t;
+  }
+
+  let ship_target_of (env : search_env) : ship_target =
+    {
+      st_cfg = env.cfg;
+      st_inst = env.inst;
+      st_ctx = env.ctx;
+      st_comp = env.comp;
+      st_bindings = env.bindings;
+      st_name = env.name;
+      st_static_indices = env.static_indices;
+      st_settings_guard = env.settings_guard;
+      st_real_target = env.real_target;
+      st_seeded_plan_value = env.base.seeded_plan_value;
+    }
+
   (* A stored shape whose settings already differ is decided without deriving the plan. *)
   let same_search_shape (base : base) stored =
     String.is_prefix stored ~prefix:base.search_shape_settings
@@ -9989,36 +10087,19 @@ module Make (D : Driver) = struct
           ships ~base:reached ~settings_guard inst reached (fun () ->
               compile_untuned_default ~base:reached ())
       | None, None, None -> (
-          let {
-            search_ctx;
-            is_gpu;
-            is_cpu;
-            limits;
-            capabilities;
-            accum_prec;
-            held;
-            base_opt;
-            base_pristine;
-            canon;
-            base_digest;
-            regime;
-            key;
-            use_cache;
-            seeded_memo_v;
-            seeded_plan_value;
-            search_shape;
-            declines;
-            privatize_declines;
-            cache_replay_refusal;
-            _;
-          } =
-            base
-          in
-          let real_target = compile_target_of ~ctx base in
+          let cache_replay_refusal = base.cache_replay_refusal in
           (* A rejected explicit schedule cannot justify admitting its smaller footprint for the
              generated candidates about to run. *)
           if Option.is_some cache_replay_refusal && Lazy.force shared_replay then
             probe_for_baseline ?name ~inst base Ir.Backend_intf.Seeded_search;
+          let env =
+            make_search_env ~cfg ~inst ~base ~ctx ~comp ~bindings ?name ~static_indices ~facts
+              ~backend ~device ~settings_guard ?abandon ~before_timing_window ()
+          in
+          let ship_t = ship_target_of env in
+          let base_digest = env.base.base_digest
+          and declines = env.base.declines
+          and privatize_declines = env.base.privatize_declines in
           let seen = Hash_set.create (module String) in
           Hash_set.add seen base_digest;
           (* Every gh-ocannl-532 refusal enters the same decline census (gh-ocannl-543). Without it
@@ -10041,15 +10122,17 @@ module Make (D : Driver) = struct
              [baseline] is [None] when undispatched or declined (gh-ocannl-533): there is no routine
              to time and none to return, and the search runs on the scheduled candidates alone. *)
           let baseline, baseline_decline =
-            if dispatchable ~is_gpu [ base_opt ] then (
-              progress_stage inst "baseline_compile";
+            if dispatchable ~is_gpu:env.base.is_gpu [ env.base.base_opt ] then (
+              progress_stage env.inst "baseline_compile";
               let compiled =
-                budget_compile inst @@ fun () ->
-                costed inst ~attempt:"baseline" ~verdict_of:outcome_verdict (fun () ->
-                    compile_candidate ?name ~label:"baseline"
-                      ~on_privatize_drops:(on_privatize_drops base) ~lowering:held ~static_indices
-                      ~base_opt ~canon ~limits ~is_gpu ~is_cpu ~provenance:Outcome.Candidate
-                      search_ctx comp bindings
+                budget_compile env.inst @@ fun () ->
+                costed env.inst ~attempt:"baseline" ~verdict_of:outcome_verdict (fun () ->
+                    compile_candidate ?name:env.name ~label:"baseline"
+                      ~on_privatize_drops:(on_privatize_drops env.base) ~lowering:env.base.held
+                      ~static_indices:env.static_indices ~base_opt:env.base.base_opt
+                      ~canon:env.base.canon ~limits:env.base.limits ~is_gpu:env.base.is_gpu
+                      ~is_cpu:env.base.is_cpu ~provenance:Outcome.Candidate env.base.search_ctx
+                      env.comp env.bindings
                       (Whole (W_saved ([], None))))
               in
               match compiled with
@@ -10064,24 +10147,25 @@ module Make (D : Driver) = struct
                             {
                               u_segment = None;
                               u_saved = [];
-                              u_registry = SC.base_registry canon;
-                              u_opt = base_opt;
+                              u_registry = SC.base_registry env.base.canon;
+                              u_opt = env.base.base_opt;
                             };
                           ];
-                        all_opts = [ base_opt ];
-                        digest_after = base_digest;
+                        all_opts = [ env.base.base_opt ];
+                        digest_after = env.base.base_digest;
                       },
                     None )
               | Error (Outcome.Classified classified) ->
-                  record_decline declines classified;
-                  base.baseline_declined_so_far <- true;
+                  record_decline env.base.declines classified;
+                  env.base.baseline_declined_so_far <- true;
                   (* The same footprint question as the base compile's (gh-ocannl-1554): a link the
                      device refused bounds no candidate from below, the floor does. *)
                   if is_device_memory classified then
-                    probe_floor ?name ~inst base ~account:false Ir.Backend_intf.Seeded_search;
+                    probe_floor ?name:env.name ~inst:env.inst env.base ~account:false
+                      Ir.Backend_intf.Seeded_search;
                   (None, Some classified)
               | Error (Outcome.Fatal _ as failure) ->
-                  raise_pre_search inst ~base:(census base) failure)
+                  raise_pre_search env.inst ~base:(census env.base) failure)
             else (None, None)
           in
           (* Baseline timing failures are the user's bug (e.g. uninitialized inputs) and propagate
@@ -10099,7 +10183,7 @@ module Make (D : Driver) = struct
           let baseline_settle = ref None in
           let on_baseline_call (call : timing_call) =
             baseline_settle := Some call.decision.settle;
-            on_call inst call
+            on_call env.inst call
           in
           let baseline_ms =
             match baseline with
@@ -10156,17 +10240,18 @@ module Make (D : Driver) = struct
                        pre-dispatch like the check above: nothing has run, so a failure here
                        withdraws nothing and condemns nothing, and propagates as the pre-search
                        failure. *)
-                    Outcome.tag Outcome.Preflight before_timing_window;
-                    progress_stage inst "baseline_timing";
+                    Outcome.tag Outcome.Preflight env.before_timing_window;
+                    progress_stage env.inst "baseline_timing";
                     (* gh-ocannl-1666: the one window that is bounded ({!window_bounded}). *)
-                    time_routine ~label:"baseline" ~on_retry:(on_retry inst)
+                    time_routine ~label:"baseline" ~on_retry:(on_retry env.inst)
                       ~on_call:on_baseline_call ~tag_failures:true
-                      ~window_bound_ms:baseline_window_ms ~timing:cfg.timing ~repeats:cfg.repeats
-                      b.cctx b.routine
+                      ~window_bound_ms:baseline_window_ms ~timing:env.cfg.timing
+                      ~repeats:env.cfg.repeats b.cctx b.routine
                   with
                   | timing_result -> (
                       let timing_result =
-                        apply_measurement_seam ~label:"baseline" ~digest:base_digest timing_result
+                        apply_measurement_seam ~label:"baseline" ~digest:env.base.base_digest
+                          timing_result
                       in
                       baseline_timing_result := Some timing_result;
                       match admitted_timing_ms timing_result with
@@ -10178,13 +10263,13 @@ module Make (D : Driver) = struct
                           Float.infinity)
                   | exception Outcome.Raised_at (phase, exn, backtrace) ->
                       condemn phase exn;
-                      emit_pre_search_failure inst ~base:(census base) ~phase
+                      emit_pre_search_failure env.inst ~base:(census env.base) ~phase
                         ~candidate:(Some "baseline") ~detail:(Exn.to_string exn) ();
                       Stdlib.Printexc.raise_with_backtrace exn backtrace
                   | exception exn ->
                       let backtrace = Stdlib.Printexc.get_raw_backtrace () in
                       condemn Outcome.Launch exn;
-                      emit_pre_search_failure inst ~base:(census base) ~phase:Outcome.Launch
+                      emit_pre_search_failure env.inst ~base:(census env.base) ~phase:Outcome.Launch
                         ~candidate:(Some "baseline") ~detail:(Exn.to_string exn) ();
                       Stdlib.Printexc.raise_with_backtrace exn backtrace
                 in
@@ -10202,24 +10287,27 @@ module Make (D : Driver) = struct
           (* A contended timing established nothing about this digest. Let an identical seed retry
              it later in the search; successful timing and every definitive structural refusal keep
              the ordinary dedup ownership. *)
-          if Option.is_some !baseline_refusal then Hash_set.remove seen base_digest;
+          if Option.is_some !baseline_refusal then Hash_set.remove seen env.base.base_digest;
           (match baseline_decline with
           | Some classified ->
               logf "baseline: DECLINED at %s %s" (phase_label classified.phase)
                 (Outcome.detail_of_cause classified.cause)
           | None ->
               if baseline_timed then (
-                logf "baseline: %.4f ms (digest %s)" baseline_ms (dshort base_digest);
-                emit_calibration ~backend ~device ~limits ~routine:(Lazy.force routine_name)
-                  ~label:"baseline" ~digest:base_digest
+                logf "baseline: %.4f ms (digest %s)" baseline_ms (dshort env.base.base_digest);
+                emit_calibration ~backend:env.backend ~device:env.device ~limits:env.base.limits
+                  ~routine:(Lazy.force env.inst.routine_name)
+                  ~label:"baseline" ~digest:env.base.base_digest
                   ~settle:(Option.value_exn !baseline_settle)
                   ~timing_result:(Option.value_exn !baseline_timing_result)
-                  [ base_opt ])
+                  [ env.base.base_opt ])
               else if baseline_dispatched then
                 match (!baseline_settle, !baseline_timing_result) with
                 | Some settle, Some timing_result ->
-                    emit_calibration ~backend ~device ~limits ~routine:(Lazy.force routine_name)
-                      ~label:"baseline" ~digest:base_digest ~settle ~timing_result [ base_opt ]
+                    emit_calibration ~backend:env.backend ~device:env.device ~limits:env.base.limits
+                      ~routine:(Lazy.force env.inst.routine_name)
+                      ~label:"baseline" ~digest:env.base.base_digest ~settle ~timing_result
+                      [ env.base.base_opt ]
                 | _ -> ()
               else (
                 (* Refused before codegen ([base_undispatched], gh-ocannl-1340), so nothing is
@@ -10229,12 +10317,12 @@ module Make (D : Driver) = struct
                   "baseline: NOT DISPATCHED, binds no hardware dimension on %s -- the whole \
                    routine would run in one work-item (gh-ocannl-532); refused before codegen \
                    (digest %s)"
-                  backend (dshort base_digest);
+                  env.backend (dshort env.base.base_digest);
                 record_not_dispatched ~origin:"baseline"
                   ~detail:
                     (Printf.sprintf
                        "the serial baseline binds no hardware dimension on %s (gh-ocannl-532)"
-                       backend)));
+                       env.backend)));
           let n_timed = ref (if baseline_timed then 1 else 0) in
           (* Fired from the counter itself rather than from the admission match above, so the
              reported [timed_so_far] is the accounting value and not a restatement of it. *)
@@ -10320,19 +10408,6 @@ module Make (D : Driver) = struct
           in
           let n_model_scored = ref 0 and n_model_pruned = ref 0 in
           let n_bound_pruned = ref 0 in
-          (* The schedule-invariant floor (gh-ocannl-514 phases 3-4): sketch completions share the
-             base program's semantics, so one floor bounds every prunable candidate; computed once,
-             only under the explicit gate. *)
-          let floor_bound_ms =
-            lazy
-              (if not (Lazy.force bound_pruning_enabled) then None
-               else
-                 let peak_flops, peak_memory_bandwidth = envelope ~limits in
-                 let f = CM.completion_floor base_opt.LL.llc in
-                 Option.map
-                   (CM.roofline_seconds ?peak_flops ?peak_memory_bandwidth ~flops:f.CM.fr_flops
-                      ~bytes:f.CM.fr_bytes ()) ~f:(fun sec -> sec *. 1e3))
-          in
           let n_fiss_sketch_timed = ref 0
           and fs_composite = ref `Ineligible
           and n_playoff_timed = ref 0
@@ -10428,7 +10503,7 @@ module Make (D : Driver) = struct
           in
           (* The beam and a round each keep their [beam_width] fastest. *)
           let keep_fastest acc entry =
-            acc := List.take (List.sort (entry :: !acc) ~compare:by_time) cfg.beam_width
+            acc := List.take (List.sort (entry :: !acc) ~compare:by_time) env.cfg.beam_width
           in
           let admit entry = keep_fastest beam entry in
           (* The exit sweep: whatever the search still owns when it stops. Every ranked candidate
@@ -10465,13 +10540,9 @@ module Make (D : Driver) = struct
              [schedule_fission] off, the untuned default is the whole-routine config-thresholds
              annotation, which no candidate reproduces (the whole-routine presets are ungated): no
              attribution, rather than labeling a differently-scheduled pipeline as the default. *)
-          let auto_sched = Sched.automatic_schedule_active ~facts in
-          (* A candidate label only when scheduling is active: inactive, the default is the base
-             digest attributed right here, never a seed. *)
-          let default_candidate_label = if auto_sched then default_seed_label ~facts else None in
           let timed_ms_by_digest = Hashtbl.create (module String) in
           if baseline_timed then Hashtbl.set timed_ms_by_digest ~key:base_digest ~data:baseline_ms;
-          let default_seed_digest = ref (if auto_sched then None else Some base_digest) in
+          let default_seed_digest = ref (if env.auto_sched then None else Some base_digest) in
           let default_ms () =
             Option.bind !default_seed_digest ~f:(Hashtbl.find timed_ms_by_digest)
           in
@@ -10501,16 +10572,16 @@ module Make (D : Driver) = struct
           let report_of_state ~winner:(best_c, best_ms) outcome : report =
             {
               outcome;
-              timing = cfg.timing;
+              timing = ship_t.st_cfg.timing;
               candidates_timed = !n_timed;
               timings_contended = !n_timings_contended;
-              timings_retried = inst.n_timings_retried;
+              timings_retried = ship_t.st_inst.n_timings_retried;
               timings_unbatched = !n_timings_unbatched;
               timings_unreadable = !n_timings_unreadable;
               timings_dispersed = !n_timings_dispersed;
               timings_hopeless = !n_timings_hopeless;
               timings_retimed = !n_timings_retimed;
-              timing_decisions = timing_decisions inst;
+              timing_decisions = timing_decisions ship_t.st_inst;
               candidates_contended = candidates_contended ();
               default_refused = default_refused ();
               candidates_failed = failed_count declines;
@@ -10526,12 +10597,12 @@ module Make (D : Driver) = struct
               finals_admitted = !n_finals_admitted;
               finals_outcome = !finals_outcome;
               budget_cut = !budget_cut;
-              budget_s = cfg.budget_s;
-              call_budget_s = cfg.call_budget_s;
-              call_share_s = cfg.call_share_s;
+              budget_s = ship_t.st_cfg.budget_s;
+              call_budget_s = ship_t.st_cfg.call_budget_s;
+              call_share_s = ship_t.st_cfg.call_share_s;
               compiles = 0 (* Stamped by [emit_report]. *);
               replay_compiles = 0;
-              beam_width = cfg.beam_width;
+              beam_width = ship_t.st_cfg.beam_width;
               sketch_candidates = !n_sketch_candidates;
               epilogue_sketch_candidates = !n_epilogue_sketch_candidates;
               fiss_sketch_candidates = !n_fiss_sketch_candidates;
@@ -10597,7 +10668,7 @@ module Make (D : Driver) = struct
             (* Reporting is best-effort on the exceptional path and must not replace the compiler
                failure or its raw backtrace. *)
             partial_emitted := true;
-            (try emit_report inst partial_report
+            (try emit_report ship_t.st_inst partial_report
              with report_exn when not (process_fatal_exn report_exn) ->
                Stdio.eprintf "autotune: partial-report callback failed: %s\n%!"
                  (Exn.to_string report_exn));
@@ -10651,9 +10722,11 @@ module Make (D : Driver) = struct
              does. *)
           let plain_default_or_raise () =
             match
-              costed inst ~attempt:"untuned default" ~verdict_of:outcome_verdict (fun () ->
-                  D.compile_outcome ?name ~provenance:Ir.Schedule_outcome.User_schedule ctx comp
-                    bindings)
+              costed ship_t.st_inst ~attempt:"untuned default" ~verdict_of:outcome_verdict
+                (fun () ->
+                  D.compile_outcome ?name:ship_t.st_name
+                    ~provenance:Ir.Schedule_outcome.User_schedule ship_t.st_ctx ship_t.st_comp
+                    ship_t.st_bindings)
             with
             | Ok result -> result
             | Error (Outcome.Fatal fatal) -> emit_partial_and_raise fatal
@@ -10666,16 +10739,19 @@ module Make (D : Driver) = struct
              [F_seeded] candidate is, from the plan already in the trajectory identity -- and keep
              the seeded floor. A replay that fails or degenerates ends on the plain default. *)
           let untuned_default_or_raise () =
-            progress_stage inst "untuned_default_compile";
-            match Lazy.force seeded_plan_value with
+            progress_stage ship_t.st_inst "untuned_default_compile";
+            match Lazy.force ship_t.st_seeded_plan_value with
             | None -> plain_default_or_raise ()
             | Some plan -> (
                 let spec = Fiss (F_seeded plan) in
                 match
-                  compile_spec_real ?name ~label:(spec_label spec) ~inst ~static_indices real_target
-                    ctx comp bindings Outcome.Candidate spec
+                  compile_spec_real ?name:ship_t.st_name ~label:(spec_label spec)
+                    ~inst:ship_t.st_inst ~static_indices:ship_t.st_static_indices
+                    ship_t.st_real_target ship_t.st_ctx ship_t.st_comp ship_t.st_bindings
+                    Outcome.Candidate spec
                 with
-                | Ok c when shipped_dispatchable ~is_gpu c -> (c.cctx, c.routine)
+                | Ok c when shipped_dispatchable ~is_gpu:ship_t.st_real_target.crt_is_gpu c ->
+                    (c.cctx, c.routine)
                 | Ok c ->
                     release_quietly ~what:"the degenerate seeded fallback" c.cctx;
                     plain_default_or_raise ()
@@ -10704,7 +10780,7 @@ module Make (D : Driver) = struct
           in
           let exception Abandon_now of abandonment in
           let search () =
-            progress_stage inst "seed_enumeration";
+            progress_stage env.inst "seed_enumeration";
             (* gh-ocannl-1061: where the search is, on the [autotune_progress] stream (the rest of
                its state is defined with [progress_phase_begin] below), and passed to each
                candidate's timing call for the trace's decisions (gh-ocannl-1199). *)
@@ -10728,7 +10804,7 @@ module Make (D : Driver) = struct
             let on_window_call (call : timing_call) =
               last_window_depth := Some call.decision.depth;
               last_window_settle := Some call.decision.settle;
-              on_call inst call
+              on_call env.inst call
             in
             (* gh-ocannl-1409, gh-ocannl-1556, gh-ocannl-1604: the search's wall-clock budget,
                measured from the start of the call ([budget_clock]), so the base compile and the
@@ -10758,18 +10834,18 @@ module Make (D : Driver) = struct
               budget_spent := true;
               logf "budget of %gs %s (%.1f s elapsed, %d timed): crowning the incumbent" b reason
                 elapsed !n_timed;
-              progress_line inst "budget_spent"
-                (Printf.sprintf "budget_s=%g timed=%d %s" b !n_timed (progress_costs inst))
+              progress_line env.inst "budget_spent"
+                (Printf.sprintf "budget_s=%g timed=%d %s" b !n_timed (progress_costs env.inst))
             in
             let budget_allows ~what ~floor =
-              match cfg.budget with
+              match env.cfg.budget with
               | None -> true
               | Some b ->
                   (if not !budget_spent then
-                     let elapsed = budget_clock inst in
+                     let elapsed = budget_clock env.inst in
                      if Float.(elapsed >= b) then spend_budget ~b ~elapsed "spent"
                      else
-                       let projected = projected_compile_s inst in
+                       let projected = projected_compile_s env.inst in
                        if Float.(elapsed + (2. * projected) > b) then
                          spend_budget ~b ~elapsed
                            (Printf.sprintf
@@ -10786,18 +10862,18 @@ module Make (D : Driver) = struct
             let budget_floor spec =
               match spec with
               | Fiss (F_seeded _) -> true
-              | _ -> Option.exists default_candidate_label ~f:(String.equal (spec_label spec))
+              | _ -> Option.exists env.default_candidate_label ~f:(String.equal (spec_label spec))
             in
             (* Every candidate compile is the projection's evidence ([budget_compile]). Floors' compiles
              count -- they are compiles of the same computation. *)
             (* The timing check, for a non-floor candidate: [time_routine] raises [Timing_stopped]
              before the first batch it starts past the budget less the winner's reserve. *)
             let budget_stop spec =
-              match cfg.budget with
+              match env.cfg.budget with
               | Some b when not (budget_floor spec) ->
                   fun () ->
-                    let elapsed = budget_clock inst in
-                    Float.(elapsed + projected_compile_s inst > b)
+                    let elapsed = budget_clock env.inst in
+                    Float.(elapsed + projected_compile_s env.inst > b)
                     &&
                     (if not !budget_spent then
                        spend_budget ~b ~elapsed
@@ -10844,20 +10920,20 @@ module Make (D : Driver) = struct
               Outcome.tag Outcome.Preflight (fun () -> D.check_lineage_runnable c.cctx c.routine);
               (* gh-ocannl-1621: the state every window starts from, restored outside the boundary
                  for the same reason -- it is the lineage's, not this candidate's. *)
-              Outcome.tag Outcome.Preflight before_timing_window;
+              Outcome.tag Outcome.Preflight env.before_timing_window;
               Outcome.protect ~classify_backend:(D.failure_classifier c.cctx)
                 ~provenance:Outcome.Candidate ~phase:Outcome.Launch ~candidate:label (fun () ->
-                  timed_timing inst (fun () ->
+                  timed_timing env.inst (fun () ->
                       (* gh-ocannl-1556: [`Stopped] is a timing the budget stopped, and
                          gh-ocannl-1527: [`Hopeless] a window cut as out of the running -- neither a
                          failure of the candidate, so caught inside the boundary. *)
                       match
-                        time_routine ~label ~on_retry:(on_retry inst) ~on_call:on_window_call
+                        time_routine ~label ~on_retry:(on_retry env.inst) ~on_call:on_window_call
                           ~tag_failures:true
                           ~phase:(search_phase_name !progress_phase)
                           ~stop ?hopeless_against ?hopeless_ratio ?prior_depth
-                          ~incumbent_ms:(snd !best_so_far) ~timing:cfg.timing ~repeats:cfg.repeats
-                          c.cctx c.routine
+                          ~incumbent_ms:(snd !best_so_far) ~timing:env.cfg.timing
+                          ~repeats:env.cfg.repeats c.cctx c.routine
                       with
                       | timing_result -> `Timed timing_result
                       | exception Timing_stopped -> `Stopped
@@ -10873,14 +10949,14 @@ module Make (D : Driver) = struct
               Seam.get on_candidate_attempt (spec_label spec);
               let pruned_by_bound =
                 bound_prunable spec
-                && Option.value_map (Lazy.force floor_bound_ms) ~default:false ~f:(fun fb ->
+                && Option.value_map (Lazy.force env.floor_bound_ms) ~default:false ~f:(fun fb ->
                     (* Equality prunes: displacing the incumbent needs strict improvement. *)
                     Float.(fb >= snd !best_so_far))
               in
               if pruned_by_bound then (
                 Int.incr n_bound_pruned;
                 logf "%s: BOUND-PRUNED (floor %.4f ms >= best %.4f ms)" (spec_label spec)
-                  (Option.value_exn (Lazy.force floor_bound_ms))
+                  (Option.value_exn (Lazy.force env.floor_bound_ms))
                   (snd !best_so_far);
                 Unranked)
               else (
@@ -10901,7 +10977,8 @@ module Make (D : Driver) = struct
                    the digest, not the seed (gh-ocannl-552). Which seed, if any, is
                    [default_seed_label]'s to say. *)
                 let attribute digest_after =
-                  if Option.exists default_candidate_label ~f:(String.equal (spec_label spec)) then (
+                  if Option.exists env.default_candidate_label ~f:(String.equal (spec_label spec))
+                  then (
                     if
                       log_seeding_enabled ()
                       && not (Option.exists !default_seed_digest ~f:(String.equal digest_after))
@@ -10917,16 +10994,17 @@ module Make (D : Driver) = struct
                   | _ -> ()
                 in
                 match
-                  timed_compile inst (fun () ->
-                      budget_compile inst @@ fun () ->
-                      costed inst ~stage:"candidate" ~attempt:(spec_label spec)
+                  timed_compile env.inst (fun () ->
+                      budget_compile env.inst @@ fun () ->
+                      costed env.inst ~stage:"candidate" ~attempt:(spec_label spec)
                         ~verdict_of:(function
                           | Compiled _ -> "compiled"
                           | Duplicate _ -> "dedup"
                           | Failed failure when is_not_dispatched failure -> "refused"
                           | Failed _ -> "failed")
                         (fun () ->
-                          compile_spec_deduped ?name ~static_indices base ~seen comp bindings spec))
+                          compile_spec_deduped ?name:env.name ~static_indices:env.static_indices
+                            env.base ~seen env.comp env.bindings spec))
                 with
                 | Duplicate digest_after ->
                     (* Decided before codegen (gh-ocannl-1340): a duplicate pays for the transform
@@ -10958,7 +11036,7 @@ module Make (D : Driver) = struct
                 | Compiled c ->
                     pending := Some c;
                     attribute c.digest_after;
-                    if not (shipped_dispatchable ~is_gpu c) then (
+                    if not (shipped_dispatchable ~is_gpu:env.base.is_gpu c) then (
                       (* The post-codegen check: the gate admitted the transform's forms, but the
                          kernels codegen shipped bind no hardware dimension (zero-only segments are
                          elided after the transform). *)
@@ -11060,9 +11138,11 @@ module Make (D : Driver) = struct
                             (refusal_reason refusal) (dshort c.digest_after);
                           release_candidate c;
                           Option.iter !last_window_settle ~f:(fun settle ->
-                              emit_calibration ~backend ~device ~limits
-                                ~routine:(Lazy.force routine_name) ~label:(spec_label spec)
-                                ~digest:c.digest_after ~settle ~timing_result c.all_opts);
+                              emit_calibration ~backend:env.backend ~device:env.device
+                                ~limits:env.base.limits
+                                ~routine:(Lazy.force env.inst.routine_name)
+                                ~label:(spec_label spec) ~digest:c.digest_after ~settle
+                                ~timing_result c.all_opts);
                           Unranked
                       | Ok (`Timed timing_result) ->
                           (* gh-ocannl-1326: the timing is all a candidate is for, the
@@ -11132,9 +11212,10 @@ module Make (D : Driver) = struct
                             (dshort c.digest_after) (grid_timing_note grid);
                           Seam.get on_candidate_callback `Calibration ~candidate_ms:ms
                             ~incumbent_ms:(snd !best_so_far);
-                          emit_calibration ~backend ~device ~limits
-                            ~routine:(Lazy.force routine_name) ~label:(spec_label spec)
-                            ~digest:c.digest_after
+                          emit_calibration ~backend:env.backend ~device:env.device
+                            ~limits:env.base.limits
+                            ~routine:(Lazy.force env.inst.routine_name)
+                            ~label:(spec_label spec) ~digest:c.digest_after
                             ~settle:(Option.value_exn !last_window_settle)
                             ~timing_result c.all_opts;
                           (* The rendering census next to the timing (gh-ocannl-479): a candidate
@@ -11194,7 +11275,7 @@ module Make (D : Driver) = struct
               if log_enabled () then
                 logf "census after %s: %s | device %.1f MiB" (spec_label spec)
                   (Ir.Alloc_census.to_string (Ir.Alloc_census.snapshot ()))
-                  (Float.of_int (D.get_used_memory search_ctx) /. 1048576.);
+                  (Float.of_int (D.get_used_memory env.base.search_ctx) /. 1048576.);
               result
             in
             (* gh-ocannl-1061: where the search is, on the [autotune_progress] stream. A phase is
@@ -11218,16 +11299,17 @@ module Make (D : Driver) = struct
                 (search_phase_name !progress_phase)
                 !progress_tried
                 (Option.value_map !progress_total ~default:"?" ~f:Int.to_string)
-                !n_timed (progress_costs inst) (progress_best ())
+                !n_timed (progress_costs env.inst) (progress_best ())
             in
             let progress_phase_begin phase total =
               progress_phase := phase;
               progress_total := total;
               progress_tried := 0;
               Option.iter total ~f:(fun n ->
-                  progress_line inst "phase"
+                  progress_line env.inst "phase"
                     (Printf.sprintf "phase=%s candidates=%d timed=%d %s %s"
-                       (search_phase_name phase) n !n_timed (progress_costs inst) (progress_best ())))
+                       (search_phase_name phase) n !n_timed (progress_costs env.inst)
+                       (progress_best ())))
             in
             (* gh-ocannl-1110: the caller's abandonment rule, decided once, as soon as the search
                has [beam_width] admitted timings. Checked as the NEXT attempt starts, so every
@@ -11235,10 +11317,10 @@ module Make (D : Driver) = struct
                short. *)
             let abandon_decided = ref false in
             let check_abandon () =
-              match abandon with
-              | Some rule when (not !abandon_decided) && !n_timed >= cfg.beam_width -> (
+              match env.abandon with
+              | Some rule when (not !abandon_decided) && !n_timed >= env.cfg.beam_width -> (
                   abandon_decided := true;
-                  match abandon_verdict rule ~k:cfg.beam_width ~steps:!best_steps with
+                  match abandon_verdict rule ~k:env.cfg.beam_width ~steps:!best_steps with
                   | Some ab -> raise (Abandon_now ab)
                   | None -> ())
               | Some _ | None -> ()
@@ -11252,12 +11334,12 @@ module Make (D : Driver) = struct
               if not (budget_allows ~what:(spec_label spec) ~floor:(budget_floor spec)) then
                 Unranked
               else (
-                incr_attempts inst;
+                incr_attempts env.inst;
                 Int.incr progress_tried;
                 (* Guarded here, not only inside [progress_line]: its arguments render a label and
                    read the best-so-far table on every attempt of a search that prints nothing. *)
                 if progress_enabled () then
-                  progress_line inst "candidate"
+                  progress_line env.inst "candidate"
                     (Printf.sprintf "%s attempt=%S" (progress_where ()) (spec_label spec));
                 compile_and_time_censused ?hopeless_against ?hopeless_ratio ?prior_depth spec)
             in
@@ -11267,13 +11349,16 @@ module Make (D : Driver) = struct
                structural [Coalesce] prefix. *)
             let seeding =
               search_seeding
-                ~scatter_packets:(Sched.scatter_packets_enabled ~facts)
-                ~capabilities:(D.codegen_capabilities ctx) ~is_gpu ~is_cpu ~limits ~static_indices
-                base_opt
+                ~scatter_packets:(Sched.scatter_packets_enabled ~facts:env.facts)
+                ~capabilities:(D.codegen_capabilities env.ctx) ~is_gpu:env.base.is_gpu
+                ~is_cpu:env.base.is_cpu ~limits:env.base.limits ~static_indices:env.static_indices
+                env.base.base_opt
             in
             let block_size_presets mk =
               mk None
-              :: (if is_gpu then List.map cfg.seed_block_sizes ~f:(fun bs -> mk (Some bs)) else [])
+              ::
+              (if env.base.is_gpu then List.map env.cfg.seed_block_sizes ~f:(fun bs -> mk (Some bs))
+               else [])
             in
             (* The model pre-filter of the sketch seeding (gh-ocannl-491 task 3): rank each
                candidate family (the whole-routine sketches; each fission segment's sketches) with
@@ -11289,32 +11374,37 @@ module Make (D : Driver) = struct
                where the refusal used to end the search. An untyped raise is a builder bug and still
                propagates. *)
             let model_prefilter_params ~seg_opt ~family params =
-              if Float.(cfg.keep_fraction >= 1.) || List.length params <= 1 then params
+              if Float.(env.cfg.keep_fraction >= 1.) || List.length params <= 1 then params
               else
                 let scored =
                   List.filter_map params ~f:(fun p ->
-                      match sketch_schedule ~accum_prec ~p seg_opt with
+                      match sketch_schedule ~accum_prec:env.base.accum_prec ~p seg_opt with
                       | exception Outcome.Cause_at (phase, cause)
                         when not (Outcome.uncontainable phase cause) ->
                           logf "model pre-filter (%s): %s refused by its builder, declined: %s"
                             family (spec_label (Whole (W_sketch p))) (Outcome.detail_of_cause cause);
-                          record_decline declines
+                          record_decline env.base.declines
                             { Outcome.phase; cause; execution_effect = Outcome.No_device_writes };
                           None
-                      | sched -> Some (p, model_score ~static_indices ~limits seg_opt sched))
+                      | sched ->
+                          Some
+                            ( p,
+                              model_score ~static_indices:env.static_indices ~limits:env.base.limits
+                                seg_opt sched ))
                 in
                 n_model_scored :=
                   !n_model_scored + List.count scored ~f:(fun (_, s) -> Option.is_some s);
-                let kept = model_prefilter ~keep_fraction:cfg.keep_fraction scored in
+                let kept = model_prefilter ~keep_fraction:env.cfg.keep_fraction scored in
                 List.iter scored ~f:(fun ((p, s) as entry) ->
                     if not (List.mem kept entry ~equal:phys_equal) then (
                       Int.incr n_model_pruned;
-                      logf "model prune (%s, keep %.2f): %s scored %.3e s" family cfg.keep_fraction
-                        (spec_label (Whole (W_sketch p))) (Option.value_exn s)));
+                      logf "model prune (%s, keep %.2f): %s scored %.3e s" family
+                        env.cfg.keep_fraction (spec_label (Whole (W_sketch p))) (Option.value_exn s)));
                 List.map kept ~f:fst
             in
             let sketch_params =
-              model_prefilter_params ~seg_opt:base_opt ~family:"whole-routine" seeding.ss_whole
+              model_prefilter_params ~seg_opt:env.base.base_opt ~family:"whole-routine"
+                seeding.ss_whole
             in
             n_sketch_candidates := List.length sketch_params;
             n_epilogue_sketch_candidates := List.count sketch_params ~f:(fun p -> p.sk_epilogue);
@@ -11342,9 +11432,9 @@ module Make (D : Driver) = struct
                coarse and fine, bare or staffed -- are not seeded then: the plan's segmentation
                already took the finer pieces where more of them seed (gh-ocannl-1413). *)
             let seeded_singles_plan =
-              if not cfg.seeded_singles then None
+              if not env.cfg.seeded_singles then None
               else
-                match Lazy.force seeded_plan_value with
+                match Lazy.force env.base.seeded_plan_value with
                 | Some ({ sp_segments = Some _; _ } as plan) -> Some plan
                 | Some { sp_segments = None; _ } | None -> None
             in
@@ -11354,9 +11444,11 @@ module Make (D : Driver) = struct
             let seeded_menu plan =
               let seeds =
                 seeded_single_seeds
-                  ~scatter_packets:(Sched.scatter_packets_enabled ~facts)
-                  ~capabilities ~is_gpu ~is_cpu ~limits ~static_indices plan
-                  (Option.value base_pristine ~default:base_opt)
+                  ~scatter_packets:(Sched.scatter_packets_enabled ~facts:env.facts)
+                  ~capabilities:env.base.capabilities ~is_gpu:env.base.is_gpu
+                  ~is_cpu:env.base.is_cpu ~limits:env.base.limits ~static_indices:env.static_indices
+                  plan
+                  (Option.value env.base.base_pristine ~default:env.base.base_opt)
               in
               ( prefilter_entries ~tag:"seeded segment " seeds,
                 List.map seeds ~f:(fun (key, pre, _) -> (key, pre)) )
@@ -11421,15 +11513,17 @@ module Make (D : Driver) = struct
                saturates at core counts. Multi-site combination is recovered below by recombining
                the best-timed singles. *)
             let sr_ranked =
-              if is_gpu || is_cpu then split_reduce_sites ~static_indices base_opt else []
+              if env.base.is_gpu || env.base.is_cpu then
+                split_reduce_sites ~static_indices:env.static_indices env.base.base_opt
+              else []
             in
-            let sr_sites = List.take sr_ranked cfg.max_split_reduce_sites in
+            let sr_sites = List.take sr_ranked env.cfg.max_split_reduce_sites in
             (* The candidate-volume cap binding is an eviction, not a judgement about the site: it
                was reachable and ranked, and lost only to the cap. Record each evicted site in the
                decline census — the gh-ocannl-541 blind spot was exactly a previously-seeded site
                silently dropping out of the proposal set when newly-reachable sites filled the
                cap. *)
-            List.iter (List.drop sr_ranked cfg.max_split_reduce_sites) ~f:(fun s ->
+            List.iter (List.drop sr_ranked env.cfg.max_split_reduce_sites) ~f:(fun s ->
                 let detail =
                   Stdlib.Format.asprintf
                     "site %a red%d out%d cost%d%s%s evicted by autotune_split_reduce_max_sites=%d"
@@ -11437,16 +11531,16 @@ module Make (D : Driver) = struct
                     s.sr_cost
                     (match List.length s.sr_swaps with 0 -> "" | n -> Printf.sprintf " swap%d" n)
                     (if Option.is_some s.sr_coalesce then " coalesced" else "")
-                    cfg.max_split_reduce_sites
+                    env.cfg.max_split_reduce_sites
                 in
                 logf "split_reduce: %s" detail;
-                record_decline declines
+                record_decline env.base.declines
                   {
                     Outcome.phase = Outcome.Transform;
                     cause = Outcome.Seed_evicted { family = "split_reduce"; detail };
                     execution_effect = Outcome.No_device_writes;
                   });
-            let sr_num_blocks = if is_gpu then gpu_split_blocks else [ 8; 32; 128 ] in
+            let sr_num_blocks = if env.base.is_gpu then gpu_split_blocks else [ 8; 32; 128 ] in
             (* gh-ocannl-1697: with the seeded sweep, the split singles are the seeded plan's own
                ([F_resplit], the seeded split sweep below), so none is timed around presets. *)
             let sr_specs =
@@ -11466,7 +11560,7 @@ module Make (D : Driver) = struct
                [config_thresholds] preset seed reproduces, so those searches keep their candidate
                order. *)
             let seeded_specs =
-              match Lazy.force seeded_plan_value with
+              match Lazy.force env.base.seeded_plan_value with
               | None -> []
               | Some plan -> [ Fiss (F_seeded plan) ]
             in
@@ -11475,11 +11569,11 @@ module Make (D : Driver) = struct
                swept key by key against the running composite (below), where the list would time
                them: after the whole-routine sketches, before the fine singles. The seeded sweep
                replaces that sweep with the seeded plan's. *)
-            let staffed = cfg.staffed_singles in
+            let staffed = env.cfg.staffed_singles in
             let pre_sweep_specs =
               seeded_specs
               @ block_size_presets (fun block_size -> Whole (W_preset { block_size }))
-              @ (if is_gpu || is_cpu then
+              @ (if env.base.is_gpu || env.base.is_cpu then
                    (* Each fissioned preset is seeded plain and privatized (the latter dedups away
                       by digest when no accumulator is eligible). The [config_thresholds] seeds
                       reproduce the untuned default pipeline exactly (plus its privatized variant),
@@ -11513,8 +11607,8 @@ module Make (D : Driver) = struct
               match spec with
               | (Whole (W_preset _ | W_sketch _) | Fiss (F_preset _)) when not (budget_floor spec)
                 ->
-                  if cfg.rounds = 0 then Option.map (List.hd !beam) ~f:snd
-                  else if List.length !beam >= cfg.beam_width then
+                  if env.cfg.rounds = 0 then Option.map (List.hd !beam) ~f:snd
+                  else if List.length !beam >= env.cfg.beam_width then
                     Option.map (List.last !beam) ~f:snd
                   else None
               | Whole (W_preset _ | W_sketch _ | W_saved _)
@@ -11558,13 +11652,16 @@ module Make (D : Driver) = struct
                the search as cut. Returns each contender's admitted readings, in contender order;
                [timed] and [admitted] count the windows. *)
             let finals_stop () =
-              match cfg.budget with Some b -> Float.(budget_clock inst > b) | None -> false
+              match env.cfg.budget with
+              | Some b -> Float.(budget_clock env.inst > b)
+              | None -> false
             in
             let budget_allows_finals () =
-              match cfg.budget with
+              match env.cfg.budget with
               | None -> true
               | Some b ->
-                  (not !budget_spent) && Float.(budget_clock inst +. projected_compile_s inst <= b)
+                  (not !budget_spent)
+                  && Float.(budget_clock env.inst +. projected_compile_s env.inst <= b)
             in
             let finals_readings ~what ~timed ~admitted contenders =
               let readings = Array.create ~len:(List.length contenders) [] in
@@ -11579,9 +11676,11 @@ module Make (D : Driver) = struct
                     cut := true)
                   else
                     match
-                      timed_compile inst (fun () ->
-                          budget_compile inst (fun () ->
-                              compile_spec ?name ~inst ~static_indices base comp bindings spec))
+                      timed_compile env.inst (fun () ->
+                          budget_compile env.inst (fun () ->
+                              compile_spec ?name:env.name ~inst:env.inst
+                                ~static_indices:env.static_indices env.base env.comp env.bindings
+                                spec))
                     with
                     | Error (Outcome.Fatal fatal) -> emit_partial_and_raise fatal
                     | Error (Outcome.Classified classified) ->
@@ -11659,7 +11758,7 @@ module Make (D : Driver) = struct
                 ~challenger:(challenger, challenger_ms) =
               let by_readings why = `Readings (Float.(challenger_ms < incumbent_ms), why) in
               let near =
-                finals_contenders ~margin:cfg.finals_margin ~width:2
+                finals_contenders ~margin:env.cfg.finals_margin ~width:2
                   [ (`Incumbent, incumbent_ms); (`Challenger, challenger_ms) ]
               in
               if List.is_empty near then by_readings ""
@@ -11913,9 +12012,11 @@ module Make (D : Driver) = struct
                           (* A sketch that does not construct here is left unscored, as the
                              candidate compile would decline it. *)
                           List.filter_map ps ~f:(fun p ->
-                              match sketch_schedule ~accum_prec ~p pre with
+                              match sketch_schedule ~accum_prec:env.base.accum_prec ~p pre with
                               | exception Outcome.Cause_at _ -> None
-                              | sched -> model_score ~static_indices ~limits pre sched)
+                              | sched ->
+                                  model_score ~static_indices:env.static_indices
+                                    ~limits:env.base.limits pre sched)
                           |> List.min_elt ~compare:Float.compare
                           |> Option.map ~f:(fun s -> Float.of_int (List.length key.key_units) *. s))
                     in
@@ -11984,14 +12085,14 @@ module Make (D : Driver) = struct
               if not seeded_cut_on then None
               else
                 Option.bind running_ms ~f:(fun running ->
-                    let full = List.length !beam >= cfg.beam_width in
+                    let full = List.length !beam >= env.cfg.beam_width in
                     let slowest () = Option.map (List.last !beam) ~f:snd in
                     let beam_bar =
-                      if cfg.rounds = 0 then
+                      if env.cfg.rounds = 0 then
                         Option.map (List.hd !beam) ~f:(fun (_, head) ->
                             let finals =
-                              if Float.(cfg.finals_margin > 0.) then
-                                head *. (1. +. cfg.finals_margin)
+                              if Float.(env.cfg.finals_margin > 0.) then
+                                head *. (1. +. env.cfg.finals_margin)
                               else head
                             in
                             match slowest () with
@@ -12035,9 +12136,11 @@ module Make (D : Driver) = struct
                re-cuts the segments the segment sweep's keys address: that sweep enumerates its menu
                on the plan this one leaves. Returns that plan and its reading. *)
             let seeded_split_sweep (plan : seeded_plan) =
-              let pristine = Option.value base_pristine ~default:base_opt in
+              let pristine = Option.value env.base.base_pristine ~default:env.base.base_opt in
               let sites =
-                List.take (split_reduce_sites ~static_indices pristine) cfg.max_split_reduce_sites
+                List.take
+                  (split_reduce_sites ~static_indices:env.static_indices pristine)
+                  env.cfg.max_split_reduce_sites
               in
               let same = same_split_site in
               let running = ref plan and running_ms = ref (seeded_ms ()) in
@@ -12069,7 +12172,9 @@ module Make (D : Driver) = struct
                         (* No derivation once the budget is spent: the attempt would not start. *)
                         if not (budget_allows ~what:label ~floor:false) then None
                         else
-                          match seeded_resplit ~memo:seeded_memo_v !running split pristine with
+                          match
+                            seeded_resplit ~memo:env.base.seeded_memo_v !running split pristine
+                          with
                           | None ->
                               logf "seeded split: %s: the plan does not re-derive; not seeded" label;
                               None
@@ -12117,7 +12222,7 @@ module Make (D : Driver) = struct
                seeds nothing ([gpu_default_sketch_min_reduction=0], another backend) no key has a
                start. *)
             let seeded_choice ~pre_of key =
-              Option.bind (Lazy.force seeded_plan_value) ~f:(fun plan ->
+              Option.bind (Lazy.force env.base.seeded_plan_value) ~f:(fun plan ->
                   Option.bind plan.sp_start ~f:(fun start ->
                       Option.bind (List.Assoc.find pre_of ~equal:equal_seg_key key) ~f:(fun pre ->
                           Option.map (start.decide pre) ~f:(fun p -> (key, p)))))
@@ -12374,13 +12479,13 @@ module Make (D : Driver) = struct
               | (_, best_ms) :: _ ->
                   List.fold singles ~init:[] ~f:(fun acc (p, ms) ->
                       if
-                        Float.(ms <= best_ms *. (1. +. cfg.playoff_margin))
+                        Float.(ms <= best_ms *. (1. +. env.cfg.playoff_margin))
                         && (not (Poly.equal p current))
                         && not (List.mem acc p ~equal:Poly.equal)
                       then p :: acc
                       else acc)
                   |> List.rev
-                  |> Fn.flip List.take cfg.playoff_width
+                  |> Fn.flip List.take env.cfg.playoff_width
             in
             (* gh-ocannl-1665: whether [alternate] (read [alt_ms]) replaces [incumbent] (read
                [incumbent_ms]), each with the digest its window timed when known. *)
@@ -12418,7 +12523,7 @@ module Make (D : Driver) = struct
                  (List.filter_opt [ coarse_composite; fine_composite ])
                  ~compare:(fun (_, _, a, _) (_, _, b, _) -> Float.compare a b)
              with
-            | _ when cfg.playoff_width = 0 -> ()
+            | _ when env.cfg.playoff_width = 0 -> ()
             | None -> ()
             | Some (entries, fine, ms, digest) ->
                 progress_phase_begin Playoff None;
@@ -12472,7 +12577,7 @@ module Make (D : Driver) = struct
             let displaced = ref [] in
             let continue_ = ref true in
             while
-              !continue_ && !rounds_run < cfg.rounds
+              !continue_ && !rounds_run < env.cfg.rounds
               && budget_allows ~what:(Printf.sprintf "round %d" (!rounds_run + 1)) ~floor:false
             do
               Int.incr rounds_run;
@@ -12488,7 +12593,7 @@ module Make (D : Driver) = struct
                        paying for its transform, codegen, compile and link (16 such compiles per
                        round on the gh-ocannl-543 chain). Pruned moves are still counted in the
                        census, so the refusal stays visible where it was before. *)
-                    let elem_dispatchable = dispatchable ~is_gpu elem.all_opts in
+                    let elem_dispatchable = dispatchable ~is_gpu:env.base.is_gpu elem.all_opts in
                     (* Passed INTO [menu] so the refusal precedes its per-unit cap (gh-ocannl-685
                        review): applied afterwards, the cap would first share its 48 slots across
                        categories whose moves this predicate is about to reject, and a
@@ -12513,13 +12618,13 @@ module Make (D : Driver) = struct
                        The head always expands in full. Units outside the scope are not even offered
                        to [menu], so they cost no legality check and leave no census record. *)
                     let differing =
-                      match (cfg.round_expansion, head) with
+                      match (env.cfg.round_expansion, head) with
                       | Expand_differing, Some head when i > 0 ->
                           segments_differing head.form elem.form
                       | _ -> None
                     in
                     let expanded (u : unit_gen) =
-                      match (cfg.round_expansion, differing) with
+                      match (env.cfg.round_expansion, differing) with
                       | _ when i = 0 -> true
                       | Expand_full, _ | Expand_differing, None -> true
                       | Expand_head, _ -> false
@@ -12534,7 +12639,8 @@ module Make (D : Driver) = struct
                             ( u,
                               true,
                               List.filter_map
-                                (menu ~admits ~is_cpu ~is_gpu ~limits ~registry:u.u_registry u.u_opt)
+                                (menu ~admits ~is_cpu:env.base.is_cpu ~is_gpu:env.base.is_gpu
+                                   ~limits:env.base.limits ~registry:u.u_registry u.u_opt)
                                 ~f:(fun op ->
                                   extend_spec ~digest_after:elem.digest_after elem.form u op) )
                           else (u, false, []))
@@ -12565,7 +12671,7 @@ module Make (D : Driver) = struct
               round_moves :=
                 {
                   round_index = !rounds_run;
-                  round_expansion_rule = round_expansion_name cfg.round_expansion;
+                  round_expansion_rule = round_expansion_name env.cfg.round_expansion;
                   round_entries = List.map per_entry ~f:(fun (_, _, _, _, e) -> e);
                 }
                 :: !round_moves;
@@ -12581,7 +12687,7 @@ module Make (D : Driver) = struct
               | (head, _, _, _, _) :: _ ->
                   logf "round %d: %d candidate(s) from a beam of %d, expansion %s: %s" !rounds_run
                     (List.length cands) (List.length per_entry)
-                    (round_expansion_name cfg.round_expansion)
+                    (round_expansion_name env.cfg.round_expansion)
                     (String.concat ~sep:"; "
                        (List.map per_entry ~f:(fun (elem, ms, n_units, c, _) ->
                             Printf.sprintf
@@ -12601,7 +12707,8 @@ module Make (D : Driver) = struct
                  keeps its [beam_width] fastest; once that is full, a reading over its slowest
                  enters nothing, so that is its window's hopeless reference. *)
               let round_hopeless_against () =
-                if List.length !round >= cfg.beam_width then Option.map (List.last !round) ~f:snd
+                if List.length !round >= env.cfg.beam_width then
+                  Option.map (List.last !round) ~f:snd
                 else None
               in
               List.iter cands ~f:(fun spec ->
@@ -12642,7 +12749,7 @@ module Make (D : Driver) = struct
                      true))
              in
              let contenders =
-               finals_contenders ~margin:cfg.finals_margin ~width:cfg.beam_width finals_pool
+               finals_contenders ~margin:env.cfg.finals_margin ~width:env.cfg.beam_width finals_pool
              in
              let label_of (c : compiled) =
                Option.value
@@ -12704,7 +12811,8 @@ module Make (D : Driver) = struct
             let nothing_timed = Float.is_inf best_ms in
             (* gh-ocannl-1409: see [budget_floor_unmeasured]. *)
             let floor_unmeasured =
-              budget_floor_unmeasured ~budget_cut:!budget_cut ~auto_sched ~baseline_dispatched
+              budget_floor_unmeasured ~budget_cut:!budget_cut ~auto_sched:env.auto_sched
+                ~baseline_dispatched
                 ~floor_measured:(Option.is_some (default_ms ()) || Option.is_some (seeded_ms ()))
             in
             let budget_fallback = floor_unmeasured && not nothing_timed in
@@ -12714,8 +12822,8 @@ module Make (D : Driver) = struct
             let pin_crown = ref None in
             (* gh-ocannl-2919: refuse before storing or pinning if any tracked regime-affecting
                setting changed (including A -> B -> A) since this operation started. *)
-            SC.check_settings_guard settings_guard;
-            if use_cache then
+            SC.check_settings_guard env.settings_guard;
+            if env.base.use_cache then
               if floor_unmeasured then
                 logf
                   "the budget cut the search before it measured the untuned default: storing no \
@@ -12723,7 +12831,7 @@ module Make (D : Driver) = struct
               else if nothing_timed then
                 logf "nothing was timed: storing no cache entry (gh-ocannl-532)"
               else if
-                (not cfg.pinning)
+                (not env.cfg.pinning)
                 && not
                      (search_measurements_cacheable ~nothing_timed
                         ~timings_contended:!n_timings_contended)
@@ -12736,7 +12844,7 @@ module Make (D : Driver) = struct
                    promises is that every later call ships it, not that its search was clean. An
                    ordinary cache must not hold such an entry, which is why the directory never
                    doubles as one. *)
-                if cfg.pinning && !n_timings_contended > 0 then
+                if env.cfg.pinning && !n_timings_contended > 0 then
                   logf "%d timing window(s) were refused as unusable: pinning the crown anyway"
                     !n_timings_contended;
                 let saved, segments =
@@ -12749,11 +12857,11 @@ module Make (D : Driver) = struct
                 let entry =
                   {
                     SC.version = SC.entry_version;
-                    backend = SC.regime_backend regime;
-                    numerics = SC.regime_numerics regime;
-                    codegen = SC.regime_codegen regime;
-                    objective = SC.regime_objective regime;
-                    source_digest = base_digest;
+                    backend = SC.regime_backend env.base.regime;
+                    numerics = SC.regime_numerics env.base.regime;
+                    codegen = SC.regime_codegen env.base.regime;
+                    objective = SC.regime_objective env.base.regime;
+                    source_digest = env.base.base_digest;
                     saved;
                     segments;
                     best_ms;
@@ -12766,10 +12874,13 @@ module Make (D : Driver) = struct
                     default_ms = default_ms ();
                     default_fingerprint =
                       Option.map (default_ms ()) ~f:(fun _ ->
-                          Sched.default_schedule_fingerprint ~facts);
+                          Sched.default_schedule_fingerprint ~facts:env.facts);
                     best_steps =
                       Some
-                        { SC.search_shape = Lazy.force search_shape; steps = List.rev !best_steps };
+                        {
+                          SC.search_shape = Lazy.force env.base.search_shape;
+                          steps = List.rev !best_steps;
+                        };
                     budget_cut = !budget_cut;
                     (* gh-ocannl-1725: what explains [best_ms] against the other readings above, so
                        the replay can explain it too. *)
@@ -12787,7 +12898,8 @@ module Make (D : Driver) = struct
                        else None);
                   }
                 in
-                if cfg.pinning then pin_crown := Some entry else SC.store ~dir:cache_dir ~key entry);
+                if env.cfg.pinning then pin_crown := Some entry
+                else SC.store ~dir:cache_dir ~key:env.base.key entry);
             (* Validated as the search ends, not as the shipped routine compiles: a deferred call's
                compile may never run -- [Train.tune_placements] compiles only the arm it ships, and
                the arm it does not ship must be pinned too, or the next process re-times it.
@@ -12808,7 +12920,8 @@ module Make (D : Driver) = struct
                       "autotune: routine %S: the crown %s did not replay (%s): not pinning it \
                        (gh-ocannl-2797)\n\
                        %!"
-                      (Lazy.force routine_name) label why;
+                      (Lazy.force env.inst.routine_name)
+                      label why;
                     `Not_pinned
                   in
                   Ir.Resource_fault_injection.hit
@@ -12816,14 +12929,15 @@ module Make (D : Driver) = struct
                     Ir.Resource_fault_injection.Autotune_before_winner_replay;
                   let kept_code = ref None in
                   match
-                    compile_spec_real ?name ~label
+                    compile_spec_real ?name:env.name ~label
                       ~keep_code:(fun code -> kept_code := Some code)
-                      ~inst ~static_indices real_target ctx comp bindings Outcome.Candidate spec
+                      ~inst:env.inst ~static_indices:env.static_indices env.real_target env.ctx
+                      env.comp env.bindings Outcome.Candidate spec
                   with
                   | Error (Outcome.Fatal fatal) -> emit_partial_and_raise fatal
                   | Error (Outcome.Classified classified) ->
                       not_pinned (Outcome.detail_of_cause classified.cause)
-                  | Ok c when not (shipped_dispatchable ~is_gpu c) ->
+                  | Ok c when not (shipped_dispatchable ~is_gpu:env.base.is_gpu c) ->
                       release_quietly ~what:"the pinned crown's validating replay" c.cctx;
                       not_pinned "an unparallelized routine"
                   | Ok c -> (
@@ -12834,14 +12948,16 @@ module Make (D : Driver) = struct
                       (* The validating compile is this call's until it is handed back as the
                          shipped replay: a settings mismatch or a publication that raises releases
                          it before publishing anything. *)
-                      (try SC.check_settings_guard settings_guard
+                      (try SC.check_settings_guard env.settings_guard
                        with exn ->
                          let backtrace = Stdlib.Printexc.get_raw_backtrace () in
                          release_quietly ~what:"the pinned crown's validating replay" c.cctx;
                          Stdlib.Printexc.raise_with_backtrace exn backtrace);
                       match
-                        SC.publish ~dir:cache_dir ~key
-                          ~keep:(entry_replayable ~regime ~cfg ~digest:base_digest)
+                        SC.publish ~dir:cache_dir ~key:env.base.key
+                          ~keep:
+                            (entry_replayable ~regime:env.base.regime ~cfg:env.cfg
+                               ~digest:env.base.base_digest)
                           entry
                       with
                       | exception exn ->
@@ -12863,7 +12979,8 @@ module Make (D : Driver) = struct
                                 As_reported
                                   (check_or_release
                                      ~what:"a deferred pinned replay whose settings changed"
-                                     ~check:(fun () -> SC.check_settings_guard settings_guard)
+                                     ~check:(fun () ->
+                                       SC.check_settings_guard ship_t.st_settings_guard)
                                      result)
                             | Error (Outcome.Classified classified) ->
                                 Stdio.eprintf
@@ -12871,7 +12988,7 @@ module Make (D : Driver) = struct
                                    refused (%s): failing the compile rather than shipping the \
                                    untuned default (gh-ocannl-2797)\n\
                                    %!"
-                                  (Lazy.force routine_name)
+                                  (Lazy.force ship_t.st_inst.routine_name)
                                   (Outcome.detail_of_cause classified.cause);
                                 Outcome.raise_failure (Outcome.Classified classified)
                             | Error (Outcome.Fatal _ as failure) -> Outcome.raise_failure failure
@@ -12884,7 +13001,8 @@ module Make (D : Driver) = struct
                             "autotune: routine %S: another process pinned a crown in %s while this \
                              one searched; replaying that pin (gh-ocannl-2874)\n\
                              %!"
-                            (Lazy.force routine_name) cfg.cache_dir;
+                            (Lazy.force env.inst.routine_name)
+                            env.cfg.cache_dir;
                           `Pinned_kept kept
                       | SC.Not_published (Some why) ->
                           let res = unpublished () in
@@ -12892,7 +13010,8 @@ module Make (D : Driver) = struct
                             "autotune: routine %S: the crown could not be pinned in %s (%s) \
                              (gh-ocannl-2797)\n\
                              %!"
-                            (Lazy.force routine_name) cfg.cache_dir why;
+                            (Lazy.force env.inst.routine_name)
+                            env.cfg.cache_dir why;
                           res))
             in
             let pin_outcome = ref `Not_pinned in
@@ -12903,15 +13022,15 @@ module Make (D : Driver) = struct
                #140 round 6: same digest, 3.4x runtime difference across processes on cuda). *)
             (if log_enabled () then
                match
-                 progress_stage inst "untuned_control";
-                 costed inst ~attempt:"untuned control"
+                 progress_stage env.inst "untuned_control";
+                 costed env.inst ~attempt:"untuned control"
                    ~verdict_of:(fun _ -> "compiled")
-                   (fun () -> D.compile ?name search_ctx comp bindings)
+                   (fun () -> D.compile ?name:env.name env.base.search_ctx env.comp env.bindings)
                with
                | cctx, croutine ->
                    (match
-                      before_timing_window ();
-                      time_routine ~timing:cfg.timing ~repeats:cfg.repeats cctx croutine
+                      env.before_timing_window ();
+                      time_routine ~timing:env.cfg.timing ~repeats:env.cfg.repeats cctx croutine
                     with
                    | timing_result -> (
                        match admitted_timing_ms timing_result with
@@ -12999,15 +13118,17 @@ module Make (D : Driver) = struct
                 release_all_candidates ();
                 pin_outcome := publish_pin ~label spec;
                 fun () ->
-                  progress_stage inst "winner_compile";
+                  progress_stage ship_t.st_inst "winner_compile";
                   Ir.Resource_fault_injection.hit
                     ~artifact:(Routine { name = label })
                     Ir.Resource_fault_injection.Autotune_before_winner_replay;
                   match
-                    compile_spec_real ?name ~label ~inst ~static_indices real_target ctx comp
-                      bindings Outcome.Candidate spec
+                    compile_spec_real ?name:ship_t.st_name ~label ~inst:ship_t.st_inst
+                      ~static_indices:ship_t.st_static_indices ship_t.st_real_target ship_t.st_ctx
+                      ship_t.st_comp ship_t.st_bindings Outcome.Candidate spec
                   with
-                  | Ok c when not (shipped_dispatchable ~is_gpu c) ->
+                  | Ok c when not (shipped_dispatchable ~is_gpu:ship_t.st_real_target.crt_is_gpu c)
+                    ->
                       (* Completes the invariant rather than fixing an observed bug: the winner was
                          timed, so it was dispatchable when measured, and the replay is
                          digest-guarded. But this is the last of the three ways [tune] hands back a
@@ -13037,7 +13158,8 @@ module Make (D : Driver) = struct
                         "autotune: WARNING: routine %S: the searched winner %s did not replay \
                          (%s); shipping the untuned default in its place\n\
                          %!"
-                        (Lazy.force routine_name) label
+                        (Lazy.force ship_t.st_inst.routine_name)
+                        label
                         (Outcome.detail_of_cause classified.cause);
                       Substituted (untuned_default_or_raise ())
                   | Error (Outcome.Fatal fatal) -> emit_partial_and_raise fatal
@@ -13056,17 +13178,19 @@ module Make (D : Driver) = struct
             let ship () =
               try
                 check_shipped_or_release ~what:"a shipped routine whose settings changed"
-                  ~check:(fun () -> SC.check_settings_guard settings_guard)
+                  ~check:(fun () -> SC.check_settings_guard ship_t.st_settings_guard)
                   (ship ())
-              with exn when not inst.sealed -> escaped exn (Stdlib.Printexc.get_raw_backtrace ())
+              with exn when not ship_t.st_inst.sealed ->
+                escaped exn (Stdlib.Printexc.get_raw_backtrace ())
             in
             match !pin_outcome with
             | `Pinned_kept kept -> `Replay_kept_pin kept
             | `Pinned_own pinned ->
-                `Search_done { report = completed_report; ship = pinned; instrumentation = inst }
+                `Search_done
+                  { report = completed_report; ship = pinned; instrumentation = env.inst }
             | `Not_pinned ->
                 `Search_done
-                  { report = completed_report; ship = Compile ship; instrumentation = inst }
+                  { report = completed_report; ship = Compile ship; instrumentation = env.inst }
           in
           match
             try search () with
@@ -13080,22 +13204,22 @@ module Make (D : Driver) = struct
                    can spare a replay this same search (gh-ocannl-1136). *)
                 let r = partial_report (Abandoned ab) in
                 release_all_candidates ();
-                (try SC.check_settings_guard settings_guard
+                (try SC.check_settings_guard env.settings_guard
                  with exn -> escaped exn (Stdlib.Printexc.get_raw_backtrace ()));
                 if
-                  use_cache
+                  env.base.use_cache
                   && search_measurements_cacheable ~nothing_timed:false
                        ~timings_contended:r.timings_contended
                 then
-                  SC.store_abandonment ~dir:cache_dir ~key
+                  SC.store_abandonment ~dir:cache_dir ~key:env.base.key
                     {
                       SC.version = SC.entry_version;
-                      source_digest = base_digest;
+                      source_digest = env.base.base_digest;
                       trajectory =
-                        { SC.search_shape = Lazy.force search_shape; steps = r.best_steps };
+                        { SC.search_shape = Lazy.force env.base.search_shape; steps = r.best_steps };
                     };
                 (* The callback's own exception propagates, as on the completion path. *)
-                emit_report inst r;
+                emit_report env.inst r;
                 raise (Search_abandoned ab)
             | exn -> escaped exn (Stdlib.Printexc.get_raw_backtrace ())
           with
@@ -13106,8 +13230,10 @@ module Make (D : Driver) = struct
                  [Search_died] report. All search candidates and this process's validating compile
                  are already released. *)
               match
-                replay_cache_entry ?name ~settings_guard ~cfg ~inst ~facts ~routine_name
-                  ~static_indices ~on_relink_fallback ctx comp bindings base kept_entry
+                replay_cache_entry ?name:env.name ~settings_guard:env.settings_guard ~cfg:env.cfg
+                  ~inst:env.inst ~facts:env.facts ~routine_name:env.inst.routine_name
+                  ~static_indices:env.static_indices ~on_relink_fallback env.ctx env.comp
+                  env.bindings env.base kept_entry
               with
               | Some result -> result
               | None ->
