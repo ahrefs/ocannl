@@ -1,0 +1,96 @@
+int32 where 1 (dead sin else-arm): optimized matches unelided: true
+int32 where 1 (dead sin else-arm): optimized matches worked values: true
+int32 where 0 (dead sin then-arm): optimized matches unelided: true
+int32 where 0 (dead sin then-arm): optimized matches worked values: true
+int32 where (i == i) (dead sin else-arm): optimized matches unelided: true
+int32 where (i == i) (dead sin else-arm): optimized matches worked values: true
+int32 deferred where: routine A defers v: true
+int32 deferred where: stored template keeps sin z: true
+int32 deferred where: deferred agrees with materialized: true
+int32 deferred where: deferred matches worked values: true
+int32 float-kept control: routine A defers v: true
+int32 float-kept control: dead sin z is elided from template: true
+int32 float-kept control: z is not an input of routine B: true
+half where 1 (dead draw else-arm): optimized IR retains mentions_rng_conversion: true
+half where 1 (dead draw else-arm): optimized matches unelided: true
+half where 1 (dead draw else-arm): optimized matches worked values: true
+half where 0 (dead draw then-arm): optimized IR retains mentions_rng_conversion: true
+half where 0 (dead draw then-arm): optimized matches unelided: true
+half where 0 (dead draw then-arm): optimized matches worked values: true
+half where (i == i) (dead draw else-arm): optimized IR retains mentions_rng_conversion: true
+half where (i == i) (dead draw else-arm): optimized matches unelided: true
+half where (i == i) (dead draw else-arm): optimized matches worked values: true
+half where (1 + Relu_gate (-1, draw)) (condition RNG in fold_llc): optimized IR retains mentions_rng_conversion: true
+half where (1 + Relu_gate (-1, draw)) (condition RNG in fold_llc): optimized matches unelided: true
+half where (1 + Relu_gate (-1, draw)) (condition RNG in fold_llc): optimized matches worked values: true
+half where with single-annotated shut RNG gate condition: optimized IR retains mentions_rng_conversion: true
+half where with single-annotated shut RNG gate condition: optimized matches unelided: true
+half where with single-annotated shut RNG gate condition: optimized matches worked values: true
+half accum where RNG: optimized IR retains mentions_rng_conversion: true
+half accum where RNG: optimized matches unelided: true
+half accum where RNG: stays pinned to half accumulation: true
+single div over where(1, x < y, x): fold_llc keeps the Where: true
+single div over where(1, x < y, x): optimized matches unelided: true
+single div over where(1, x < y, x): optimized matches worked values: true
+one-pass consumer (single, depth 1): gx is elided in pass 1: true
+one-pass consumer (single, depth 1): z is elided in pass 1: true
+one-pass consumer (single, depth 1): ell stays live: true
+one-pass consumer (single, depth 1): neither gx nor z is an input: true
+one-pass consumer (single, depth 1): executed values equal ell: true
+one-pass consumer (single, depth 2): gx is elided in pass 1: true
+one-pass consumer (single, depth 2): z is elided in pass 1: true
+one-pass consumer (single, depth 2): ell stays live: true
+one-pass consumer (single, depth 2): neither gx nor z is an input: true
+one-pass consumer (single, depth 2): executed values equal ell: true
+one-pass consumer (double, depth 1): gx is elided in pass 1: true
+one-pass consumer (double, depth 1): z is elided in pass 1: true
+one-pass consumer (double, depth 1): ell stays live: true
+one-pass consumer (double, depth 1): neither gx nor z is an input: true
+one-pass consumer (double, depth 1): executed values equal ell: true
+one-pass consumer (double, depth 2): gx is elided in pass 1: true
+one-pass consumer (double, depth 2): z is elided in pass 1: true
+one-pass consumer (double, depth 2): ell stays live: true
+one-pass consumer (double, depth 2): neither gx nor z is an input: true
+one-pass consumer (double, depth 2): executed values equal ell: true
+one-pass merge consumer (depth 1): routine A defers v: true
+one-pass merge consumer (depth 1): routine B compiles legally: true
+one-pass merge consumer (depth 1): routine B declares no merge buffer: true
+one-pass merge consumer (depth 1): executed values equal ell: true
+one-pass merge consumer (depth 2): routine A defers v: true
+one-pass merge consumer (depth 2): routine B compiles legally: true
+one-pass merge consumer (depth 2): routine B declares no merge buffer: true
+one-pass merge consumer (depth 2): executed values equal ell: true
+deferred depth-2 gate (single): routine A defers v: true
+deferred depth-2 gate (single): stored template elides gx and z: true
+deferred depth-2 gate (single): neither gx nor z is an input of routine B: true
+deferred depth-2 gate (single): deferred agrees with materialized: true
+deferred depth-2 gate (single): executed values equal ell: true
+deferred depth-2 gate (double): routine A defers v: true
+deferred depth-2 gate (double): stored template elides gx and z: true
+deferred depth-2 gate (double): neither gx nor z is an input of routine B: true
+deferred depth-2 gate (double): deferred agrees with materialized: true
+deferred depth-2 gate (double): executed values equal ell: true
+simplify_llc int32 where(1, y, sin z): expected shape: true
+simplify_llc int32 where(1, y, sin z): simplify_llc is idempotent: true
+simplify_llc int32 where(0, sin z, y): expected shape: true
+simplify_llc int32 where(0, sin z, y): simplify_llc is idempotent: true
+simplify_llc int32 where(i == i, y, sin z): expected shape: true
+simplify_llc int32 where(i == i, y, sin z): simplify_llc is idempotent: true
+simplify_llc int32 safe control where(1, cos y, sin z): expected shape: true
+simplify_llc int32 safe control where(1, cos y, sin z): simplify_llc is idempotent: true
+simplify_llc int32 safe control where(1, y, z): expected shape: true
+simplify_llc int32 safe control where(1, y, z): simplify_llc is idempotent: true
+simplify_llc half where(1, y, draw): expected shape: true
+simplify_llc half where(1, y, draw): simplify_llc is idempotent: true
+simplify_llc half where(0, draw, y): expected shape: true
+simplify_llc half where(0, draw, y): simplify_llc is idempotent: true
+simplify_llc half where(i == i, y, draw): expected shape: true
+simplify_llc half where(i == i, y, draw): simplify_llc is idempotent: true
+simplify_llc half where(1 + Relu_gate(-1, draw), y, z): expected shape: true
+simplify_llc half where(1 + Relu_gate(-1, draw), y, z): simplify_llc is idempotent: true
+simplify_llc single safe control where(1, y, sin z): expected shape: true
+simplify_llc single safe control where(1, y, sin z): simplify_llc is idempotent: true
+simplify_llc single div over where(1, x < y, x): expected shape: true
+simplify_llc single div over where(1, x < y, x): simplify_llc is idempotent: true
+simplify_llc int32 safe control where(0, x, y): expected shape: true
+simplify_llc int32 safe control where(0, x, y): simplify_llc is idempotent: true

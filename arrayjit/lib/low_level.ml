@@ -1143,11 +1143,15 @@ let gate_open ~decided ~prec op ((value, _) as gate) =
               (Some true)
   | _ -> false
 
-(* A shut operand can still type the gate's integer arithmetic or pin an entire store to its storage
-   width. Visit the operand normally when erasing it would lose either property. *)
-let preserves_gate_types ((a, _) : scalar_arg) ((b, _) : scalar_arg) =
-  ((not (float_valued b)) || float_valued a)
-  && ((not (mentions_rng_conversion b)) || mentions_rng_conversion a)
+(* An erased operand -- a shut gate's second operand or a decided [Where]'s dead arm -- can still
+   type enclosing integer arithmetic (when [prec] is an integer slot and the operand is
+   [float_valued]) or pin an enclosing store to its storage width ([mentions_rng_conversion], which
+   descends into heterogeneous sub-expressions such as a [Where] condition and so is checked
+   regardless of [prec]). Visit the operand normally when erasing it would lose either property. *)
+let preserves_elision_types ~prec ?(extra_rng = false) ((kept, _) : scalar_arg)
+    ((dropped, _) : scalar_arg) =
+  ((not (Ops.is_integer prec)) || (not (float_valued dropped)) || float_valued kept)
+  && ((not (mentions_rng_conversion dropped)) || extra_rng || mentions_rng_conversion kept)
 
 let walk_scalar_operands ?walk_conditional ~decided ~prec ~walk (value : scalar_t) =
   let walk_cond = Option.value walk_conditional ~default:walk in
@@ -1160,8 +1164,26 @@ let walk_scalar_operands ?walk_conditional ~decided ~prec ~walk (value : scalar_
       let selection = match op with Ops.Where -> decided (fst a, slots.(0)) | _ -> None in
       let b, c =
         match selection with
-        | Some true -> (at slots.(1) b, elided_operand)
-        | Some false -> (elided_operand, at slots.(2) c)
+        | Some true ->
+            let b = at slots.(1) b in
+            let c =
+              if
+                preserves_elision_types ~prec:slots.(2)
+                  ~extra_rng:(mentions_rng_conversion (fst a))
+                  b c
+              then elided_operand
+              else at_cond slots.(2) c
+            in
+            (b, c)
+        | Some false ->
+            if
+              preserves_elision_types ~prec:slots.(1)
+                ~extra_rng:(mentions_rng_conversion (fst a))
+                c b
+            then (elided_operand, at slots.(2) c)
+            else
+              let b = at_cond slots.(1) b in
+              (b, at slots.(2) c)
         | None -> (
             match Ops.ternop_conditionality op with
             | Ops.All_three ->
@@ -1176,7 +1198,8 @@ let walk_scalar_operands ?walk_conditional ~decided ~prec ~walk (value : scalar_
       let slots = operand_eval_precisions ~eval:prec (Ops.Binop op) [| pa; pb |] in
       let a = at slots.(0) a in
       let b =
-        if gate_shut ~decided ~prec:slots.(0) op a && preserves_gate_types a b then elided_operand
+        if gate_shut ~decided ~prec:slots.(0) op a && preserves_elision_types ~prec:slots.(0) a b
+        then elided_operand
         else
           match Ops.binop_conditionality op with
           | Ops.Gated_second -> at_cond slots.(1) b
@@ -3671,7 +3694,7 @@ let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false)
     | Get (tn, idcs) -> note_read loops bound acc tn (Some idcs)
     | Get_dynamic { tn; dyn_value = v, vp; _ } ->
         scalar loops ~prec:vp bound (note_read loops bound acc tn None) v
-    | Ternop (op, (va, pa), (vb, pb), (vc, pc)) -> (
+    | Ternop (op, (va, pa), ((vb, pb) as b), ((vc, pc) as c)) -> (
         let slots = operand_eval_precisions ~eval:prec (Ops.Ternop op) [| pa; pb; pc |] in
         let acc = scalar loops ~prec:slots.(0) bound acc va in
         match Ops.ternop_conditionality op with
@@ -3681,9 +3704,18 @@ let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false)
             let selection =
               match op with Ops.Where -> decided loops (va, slots.(0)) | _ -> None
             in
+            let extra_rng = mentions_rng_conversion va in
             match selection with
-            | Some true -> scalar loops ~prec:slots.(1) bound acc vb
-            | Some false -> scalar loops ~prec:slots.(2) bound acc vc
+            | Some true ->
+                let acc = scalar loops ~prec:slots.(1) bound acc vb in
+                if preserves_elision_types ~prec:slots.(2) ~extra_rng b c then acc
+                else scalar_rhs loops ~prec:slots.(2) bound acc vc
+            | Some false ->
+                let acc =
+                  if preserves_elision_types ~prec:slots.(1) ~extra_rng c b then acc
+                  else scalar_rhs loops ~prec:slots.(1) bound acc vb
+                in
+                scalar loops ~prec:slots.(2) bound acc vc
             | None ->
                 scalar_rhs loops ~prec:slots.(2) bound
                   (scalar_rhs loops ~prec:slots.(1) bound acc vb)
@@ -3700,7 +3732,9 @@ let computation_free_locals_and_reads ?(scope_retracts = fun _ -> false)
             let decided = decided loops in
             if gate_open ~decided ~prec:slots.(0) op a then
               scalar loops ~prec:slots.(1) bound acc vb
-            else if gate_shut ~decided ~prec:slots.(0) op a && preserves_gate_types a b then acc
+            else if
+              gate_shut ~decided ~prec:slots.(0) op a && preserves_elision_types ~prec:slots.(0) a b
+            then acc
             else scalar_rhs loops ~prec:slots.(1) bound acc vb)
     | Round_read (r, t) -> scalar loops ~prec:t bound acc (scalar_of_read r)
     | Unop (op, (va, pa)) ->
@@ -3781,12 +3815,12 @@ let computation_free_locals ?scope_retracts ?decide_where ?init_loops ~self code
    (gh-ocannl-625). The legality walk judges the computation as captured: the elision changes what
    the table's readers see, not which candidates are accepted. This pass remains load-bearing even
    though [virtual_llc]'s [walk_scalar_operands] already elides decided [Where] arms and shut gates
-   during capture: (1) [Set_from_vec] producers are captured raw without walking their operands
-   (gh-509 task 4), and (2) [walk_scalar_operands] checks [preserves_gate_types] before walking a
-   shut gate's second operand, so a float-valued or RNG-conversion sub-expression sitting only in a
-   dead [Where] arm blocks first-pass elision of the gate; the capture walk still descends into the
-   [Where] and erases that dead arm, after which this second pass sees [preserves_gate_types] hold
-   and elides the enclosing gate's second operand.
+   during capture (using the same precision-aware [preserves_elision_types] rule, so float-slot
+   nested gates over [Where] elide in pass 1 and integer-slot ones stay aligned): (1) [Set_from_vec]
+   producers are captured raw without walking their operands (gh-509 task 4), and (2) a shut gate
+   whose operand is an [Arg1]/[Arg2] projection discarding an RNG conversion blocks pass 1 before
+   [virtual_walk_scalar] strips the projection, after which this second pass elides the gate's
+   operand.
 
    [capture_hit] (gh-ocannl-1514, gh-ocannl-1551) is an inherited read that the capture walk
    producing [top_llc] met in the candidate's own code and left un-inlined (see [virtual_llc]'s
@@ -8244,6 +8278,11 @@ let fold_llc static_indices llc =
     let rng_collapsible (id : scope_id) v =
       (not (mentions_rng_conversion v)) || Ops.equal_prec (Lazy.force id.tn.Tn.storage_prec) render
     in
+    let preserves_where_fold ~cond ~kept ~dropped =
+      preserves_elision_types ~prec:eval kept dropped
+      && ((not (mentions_rng_conversion (fst cond))) || mentions_rng_conversion (fst kept))
+      && not (Ops.is_float eval && divided && int_typed (fst kept) && not (int_typed (fst dropped)))
+    in
     let local_scope_body, llsc' =
       match llsc with
       | Local_scope opts ->
@@ -8435,10 +8474,13 @@ let fold_llc static_indices llc =
               | Some c -> (c, prec)
               | None -> result
             else loop_scalar result)
-    | Ternop (Where, (Binop (Cmpeq, (Embed_index a, _), (Embed_index b, _)), _), then_, _)
-      when Indexing.equal_axis_index a b ->
+    | Ternop
+        (Where, ((Binop (Cmpeq, (Embed_index a, _), (Embed_index b, _)), _) as cond), then_, else_)
+      when Indexing.equal_axis_index a b && preserves_where_fold ~cond ~kept:then_ ~dropped:else_ ->
         (* gh-133 Stage A: a repeated-symbol equality guard whose two embedded indices are
-           syntactically identical is always taken; fold it to its then-branch. *)
+           syntactically identical is always taken; fold it to its then-branch when dropping the
+           dead arm preserves integer-slot typing, float-division typing, and store-width RNG
+           pinning. *)
         loop_scalar (at_slot then_)
     | Ternop (op, llv1, llv2, llv3) ->
         (* A [Where]'s branches, and every operand of a homogeneous ternop, render at its slot. *)
@@ -8456,12 +8498,20 @@ let fold_llc static_indices llc =
           match op with
           | Ops.Where ->
               (* Interval-decided condition: fold to the taken branch, settling any tensor-node
-                 bounds the decision consumed (binding constraint 2). *)
+                 bounds the decision consumed (binding constraint 2), provided dropping the dead arm
+                 and the condition preserves integer-slot typing, float-division typing, and
+                 store-width RNG pinning. *)
               let c = interval_of ~ienv ~prec:(snd v1) (fst v1) in
-              if Interval.definitely_true c.ival then (
+              if
+                Interval.definitely_true c.ival
+                && preserves_where_fold ~cond:v1 ~kept:v2 ~dropped:v3
+              then (
                 settle_srcs c;
                 loop_scalar v2)
-              else if Interval.definitely_false c.ival then (
+              else if
+                Interval.definitely_false c.ival
+                && preserves_where_fold ~cond:v1 ~kept:v3 ~dropped:v2
+              then (
                 settle_srcs c;
                 loop_scalar v3)
               else result

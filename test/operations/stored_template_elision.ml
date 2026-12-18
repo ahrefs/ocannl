@@ -225,13 +225,13 @@ let case_precision_dependent_gate () =
   p "precision-dependent gate: the operand behind it is kept"
     (Option.equal Int.equal (template_count ctx v ~f:(read_of gx)) (Some 1))
 
-(* Templates where [check_and_store_virtual]'s [elide_unevaluated_operands] pass is load-bearing
-   past [virtual_llc]'s own [walk_scalar_operands] capture walk: (1) A shut gate whose second
-   operand holds a float-valued expression only in a dead [Where] arm: pass 1 sees [float_valued] on
-   the unwalked [Where] and declines to elide the gate operand, descending to erase [sin z]; pass 2
-   then sees [preserves_gate_types] hold and elides the whole gated operand ([gx] or [merge(msrc)]).
-   (2) A [Set_from_vec] producer, which [virtual_llc] captures raw without walking its argument:
-   only pass 2 elides a dead arm in its stored template. *)
+(* Nested shut gates over decided [Where] arms and raw-captured [Set_from_vec] templates: (1) A shut
+   gate on a float slot whose second operand holds a float-valued expression in a dead [Where] arm
+   now elides in pass 1 ([virtual_llc]'s [walk_scalar_operands], since [preserves_elision_types]
+   checks [float_valued] only on integer slots), leaving neither [gx] nor [z] (or [merge(msrc)]) in
+   the stored template. (2) A [Set_from_vec] producer, which [virtual_llc] captures raw without
+   walking its argument: only pass 2 ([check_and_store_virtual]'s [elide_unevaluated_operands])
+   elides a dead arm in its stored template. *)
 let case_second_pass_elision () =
   let build_gx () =
     let gx = mk "sp_gx" and z = mk "sp_z" and ell = mk "sp_ell" in

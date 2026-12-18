@@ -1061,6 +1061,7 @@ test/operations/virtual_shared_loop.ml [through Ll_test.execute; run by @test/op
 test/operations/virtual_shared_loop_replay.ml [through Ll_test.execute; through Ll_test.run; run by @test/operations/runtest-virtual_shared_loop_replay]
 test/operations/virtual_uncaptured_loop.ml [through Ll_test.execute; run by @test/operations/runtest-virtual_uncaptured_loop]
 test/operations/where_arm_scopes.ml [through Ll_test.execute; through Ll_test.link; through Ll_test.optimize_and_execute; run by @test/operations/runtest-where_arm_scopes]
+test/operations/where_elision_types.ml [through Ll_test.execute; through Ll_test.run; run by @test/operations/runtest-where_elision_types]
 test/operations/where_scope_generator.ml [through Ll_test.execute; run by @test/operations/runtest-where_scope_generator, @test/operations/slow-where_scope_generator-widen]
 test/operations/winograd_conv.ml [through Ll_test.optimize_and_execute; run by @test/operations/runtest-winograd_conv]
 test/operations/zero_elision.ml [through Ll_test.link; run by @test/operations/runtest-zero_elision]
@@ -1253,6 +1254,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @test/operations/runtest-virtual_shared_loop_replay
 @test/operations/runtest-virtual_uncaptured_loop
 @test/operations/runtest-where_arm_scopes
+@test/operations/runtest-where_elision_types
 @test/operations/runtest-where_scope_generator
 @test/operations/runtest-winograd_conv
 @test/operations/runtest-zero_elision
