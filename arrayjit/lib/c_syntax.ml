@@ -10538,6 +10538,7 @@ module C_syntax (Raw : C_syntax_config) = struct
            masked_fragments = _;
            swizzled = _;
            pipelined;
+           privatized_tiles = _;
            zero_fringe = _;
            flip_candidates = _;
            spliced_rbw = _;

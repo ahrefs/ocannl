@@ -123,6 +123,7 @@ let sections ?known
        masked_fragments;
        swizzled;
        pipelined;
+       privatized_tiles;
        zero_fringe;
        flip_candidates;
        spliced_rbw;
@@ -166,6 +167,9 @@ let sections ?known
     ("masked_fragments", uids (Set.to_list masked_fragments));
     ("swizzled", uids (Map.keys swizzled));
     ("pipelined", uids (Map.keys pipelined));
+    ( "privatized_tiles",
+      String.concat ~sep:" "
+        (List.map privatized_tiles ~f:(fun (target, tile) -> name target ^ "->" ^ name tile)) );
     ("zero_fringe", uids (Set.to_list zero_fringe));
     ( "flip_candidates",
       String.concat ~sep:" "

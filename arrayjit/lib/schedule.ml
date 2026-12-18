@@ -2890,7 +2890,6 @@ type application = {
   entry_loops : Affine.Loop_ranges.t Lazy.t;
   static_indices : Indexing.static_symbol list;
   wide_tiles : (Tn.t * Tn.t) list ref;
-  privatized : (Tn.t * Tn.t) list ref;
   minted_origins : loop_origin Map.M(Indexing.Symbol).t ref;
 }
 
@@ -2902,7 +2901,6 @@ let start_application ~static_indices entry =
     entry_loops = lazy (Low_level.loop_ranges entry);
     static_indices;
     wide_tiles = ref [];
-    privatized = ref [];
     minted_origins = ref (Map.empty (module Indexing.Symbol));
   }
 
@@ -3573,6 +3571,7 @@ let privatize_rewrite ~app ~target ~over ~(acc_site : Tn.provenance) ~(touched_s
   let open Low_level in
   let iprec = Ops.index_prec () in
   let pending = ref plan.pp_copies in
+  let privatized_tiles = ref opt.Low_level.privatized_tiles in
   rewrite_loop ~what:"Schedule.Privatize" ~sym:over plan.pp_program ~f:(fun fc ->
       let pc =
         match !pending with
@@ -3610,7 +3609,7 @@ let privatize_rewrite ~app ~target ~over ~(acc_site : Tn.provenance) ~(touched_s
       in
       place_local_tile opt tile acc_site;
       if wide then app.wide_tiles := (target, tile) :: !(app.wide_tiles);
-      app.privatized := (target, tile) :: !(app.privatized);
+      privatized_tiles := (target, tile) :: !privatized_tiles;
       let touched =
         if not needs_touched_flag then None
         else
@@ -3731,7 +3730,7 @@ let privatize_rewrite ~app ~target ~over ~(acc_site : Tn.provenance) ~(touched_s
         [
           transfer ~into_tile:true; for_loop { fc with body = remapped }; transfer ~into_tile:false;
         ])
-  |> fun llc -> { opt with llc }
+  |> fun llc -> { opt with llc; privatized_tiles = !privatized_tiles }
 
 let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : Low_level.optimized =
   privatize_plan ~app ~target ~over ~acc_prec opt
@@ -6347,9 +6346,38 @@ let privatized_tile_split ~tile (llc : Low_level.t) : (Indexing.symbol * Low_lev
   in
   find None llc
 
-(* The op, then the checks of the program it left (gh-ocannl-1467): the scope grammar, and the
-   per-thread lifetime of every tile a [Privatize] of this application minted. Both refuse typed,
-   naming the op. Every path that applies an op comes through here — {!apply_classified},
+type privatize_tile_violation =
+  | Privatize_tile_split of {
+      target : Tn.t;
+      tile : Tn.t;
+      loop : Indexing.symbol;
+      axis : Low_level.axis_type;
+    }
+[@@deriving sexp_of, variants, equal]
+
+let privatize_tile_violation (opt : Low_level.optimized) : privatize_tile_violation option =
+  List.find_map opt.Low_level.privatized_tiles ~f:(fun (target, tile) ->
+      Option.map (privatized_tile_split ~tile opt.Low_level.llc) ~f:(fun (loop, axis) ->
+          Privatize_tile_split { target; tile; loop; axis }))
+
+let privatize_tile_violation_message ?op (Privatize_tile_split { target; tile = _; loop; axis }) =
+  let prefix = match op with Some op -> "Schedule." ^ optop_name op ^ ": " | None -> "" in
+  Stdlib.Format.asprintf
+    "%sthe hardware-typed loop %s (%s) lies inside the per-thread lifetime of the Privatize tile \
+     of %a (between its init-load and its store-back): each thread would accumulate only its own \
+     iterations into its private tile and store that partial back over the others' \
+     (gh-ocannl-1467)"
+    prefix (Indexing.symbol_ident loop)
+    (Sexp.to_string (Low_level.sexp_of_axis_type axis))
+    Tn.Debug_name.pp (Tn.debug_name target)
+
+let privatize_tile_violation_cause ~site v =
+  Schedule_outcome.Illegal_schedule
+    { check = "privatize_tile_lifetime"; detail = site ^ ": " ^ privatize_tile_violation_message v }
+
+(* The op, then the checks of the program it left (gh-ocannl-1467, gh-ocannl-1463): the scope
+   grammar, and the per-thread lifetime of every tile persisted in [privatized_tiles]. Both refuse
+   typed, naming the op. Every path that applies an op comes through here — {!apply_classified},
    {!schedule_legality} and the hermetic probes — so an [Op_illegal] from a probing arm carries the
    refusal too. *)
 let apply_opt_op ~app (opt : Low_level.optimized) (op : optop) : Low_level.optimized =
@@ -6357,17 +6385,8 @@ let apply_opt_op ~app (opt : Low_level.optimized) (op : optop) : Low_level.optim
   let llc = applied.Low_level.llc in
   Option.iter (scope_grammar_added ~before:opt.Low_level.llc ~after:llc) ~f:(fun v ->
       refuse ~check:"scope_grammar" (scope_grammar_message ~op v));
-  List.iter !(app.privatized) ~f:(fun (target, tile) ->
-      Option.iter (privatized_tile_split ~tile llc) ~f:(fun (loop, axis) ->
-          refuse ~check:"privatize_tile_lifetime"
-            (Stdlib.Format.asprintf
-               "Schedule.%s: the hardware-typed loop %s (%s) lies inside the per-thread lifetime \
-                of the Privatize tile of %a (between its init-load and its store-back): each \
-                thread would accumulate only its own iterations into its private tile and store \
-                that partial back over the others' (gh-ocannl-1467)"
-               (optop_name op) (Indexing.symbol_ident loop)
-               (Sexp.to_string (Low_level.sexp_of_axis_type axis))
-               Tn.Debug_name.pp (Tn.debug_name target))));
+  Option.iter (privatize_tile_violation applied) ~f:(fun v ->
+      refuse ~check:"privatize_tile_lifetime" (privatize_tile_violation_message ~op v));
   applied
 
 (* One op applied on its own, outside {!apply_classified}: the legality probes and the
@@ -7248,8 +7267,9 @@ let scope_verdict ?(static_indices = []) (opt : Low_level.optimized) (op : optop
     op_verdict option =
   let pipelined = not (Map.is_empty opt.Low_level.pipelined) in
   let fragmented = not (Set.is_empty opt.Low_level.simdgroup_fragments) in
+  let privatized = not (List.is_empty opt.Low_level.privatized_tiles) in
   let scoped = scope_bodies_hold_loops opt.Low_level.llc in
-  if not (pipelined || fragmented || scoped) then None
+  if not (pipelined || fragmented || privatized || scoped) then None
   else
     let before = if fragmented then fragment_scope_violations opt else [] in
     let probe =
@@ -7271,26 +7291,30 @@ let scope_verdict ?(static_indices = []) (opt : Low_level.optimized) (op : optop
         match grammar with
         | Some v -> Some (Op_illegal (scope_grammar_message ~op v))
         | None -> (
-            match if pipelined then pipeline_violation applied else None with
-            | Some v -> Some (Op_illegal (pipeline_violation_message v))
-            | None ->
-                if not fragmented then None
-                else
-                  let after = fragment_scope_violations applied in
-                  if List.length after <= List.length before then None
-                  else
-                    (* The first violation the op added: [after] minus [before], as multisets. *)
-                    let added =
-                      List.fold before ~init:after ~f:(fun remaining v ->
-                          let rec drop = function
-                            | [] -> []
-                            | x :: xs ->
-                                if equal_fragment_scope_violation x v then xs else x :: drop xs
-                          in
-                          drop remaining)
-                    in
-                    Option.map (List.hd added) ~f:(fun v ->
-                        Op_illegal (fragment_scope_violation_message v))))
+            match if privatized then privatize_tile_violation applied else None with
+            | Some v -> Some (Op_illegal (privatize_tile_violation_message ~op v))
+            | None -> (
+                match if pipelined then pipeline_violation applied else None with
+                | Some v -> Some (Op_illegal (pipeline_violation_message v))
+                | None ->
+                    if not fragmented then None
+                    else
+                      let after = fragment_scope_violations applied in
+                      if List.length after <= List.length before then None
+                      else
+                        (* The first violation the op added: [after] minus [before], as
+                           multisets. *)
+                        let added =
+                          List.fold before ~init:after ~f:(fun remaining v ->
+                              let rec drop = function
+                                | [] -> []
+                                | x :: xs ->
+                                    if equal_fragment_scope_violation x v then xs else x :: drop xs
+                              in
+                              drop remaining)
+                        in
+                        Option.map (List.hd added) ~f:(fun v ->
+                            Op_illegal (fragment_scope_violation_message v)))))
 
 let access_legality (opt : Low_level.optimized) (op : optop) : op_verdict =
   let open Low_level in
@@ -9815,6 +9839,8 @@ let segment_optimized (full : Low_level.optimized) (llc : Low_level.t) : Low_lev
     masked_fragments = Set.filter full.Low_level.masked_fragments ~f:(Set.mem tns);
     swizzled = Map.filter_keys full.Low_level.swizzled ~f:(Set.mem tns);
     pipelined = Map.filter_keys full.Low_level.pipelined ~f:(Set.mem tns);
+    privatized_tiles =
+      List.filter full.Low_level.privatized_tiles ~f:(fun (_target, tile) -> Set.mem tns tile);
     zero_fringe = Set.filter full.Low_level.zero_fringe ~f:(Set.mem tns);
     flip_candidates = full.Low_level.flip_candidates;
     spliced_rbw = Set.filter full.Low_level.spliced_rbw ~f:(Set.mem tns);

@@ -914,6 +914,26 @@ val fragment_scope_violations : Low_level.optimized -> fragment_scope_violation 
 
 val fragment_scope_violation_message : fragment_scope_violation -> string
 
+(** gh-ocannl-1467 / gh-ocannl-1463: a hardware-typed loop sitting inside the per-thread lifetime of
+    a {!constructor-Privatize} tile (between its init-load and store-back). *)
+type privatize_tile_violation =
+  | Privatize_tile_split of {
+      target : Tnode.t;
+      tile : Tnode.t;
+      loop : Indexing.symbol;
+      axis : Low_level.axis_type;
+    }
+[@@deriving sexp_of, variants, equal]
+
+val privatize_tile_violation : Low_level.optimized -> privatize_tile_violation option
+(** The first lifetime violation over {!Low_level.optimized.privatized_tiles} in [opt.llc]; [None]
+    when [opt] records no privatized tiles or every tile's lifetime stays serial. *)
+
+val privatize_tile_violation_message : ?op:optop -> privatize_tile_violation -> string
+
+val privatize_tile_violation_cause :
+  site:string -> privatize_tile_violation -> Schedule_outcome.cause
+
 val written_nodes : Low_level.t -> Set.M(Tnode).t
 (** The nodes the code writes: [Set]-family and [Zero_out] statements, [Tile_mma] accumulators, and
     the statements inside [Local_scope] bodies and scan-loop inits. *)
@@ -985,9 +1005,10 @@ val op_legality :
     than it found is [Op_illegal] with {!fragment_scope_violation_message} of the first it added.
     First of all, on code where some [Local_scope] body holds a loop: an op whose application adds a
     scope-grammar violation (gh-ocannl-1467, see {!apply}) is [Op_illegal] with the refusal {!apply}
-    would raise — the race queries alone call a [Grid] retype of a scope-nested loop legal. The
-    [Privatize] lifetime check needs the application's record of its tiles, so a single op judged
-    here does not get it; {!schedule_legality} does, as it applies the chain.
+    would raise — the race queries alone call a [Grid] retype of a scope-nested loop legal.
+    Likewise, on code recording {!Low_level.optimized.privatized_tiles} (gh-ocannl-1463): an op
+    whose application leaves a {!privatize_tile_violation} is [Op_illegal] with the refusal {!apply}
+    would raise, for bare [op_legality] and multi-[apply] chains alike.
 
     When [?facts] is supplied (gh-ocannl-1463) and binds the hardware axis kind introduced by a
     [Retype] or [Split], two move-local rules upgrade [Op_unknown] to [Op_illegal] without checking

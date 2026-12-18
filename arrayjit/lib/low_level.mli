@@ -2185,6 +2185,13 @@ type optimized = {
           codegen multiplies the tile's allocation by the depth and rotates a buffer-selection
           offset with the [pt_rotor] loop counter. Renderings that assume single-copy storage
           (vectorized/contiguous multi-element accesses) must decline pipelined nodes. *)
+  privatized_tiles : (Tnode.t * Tnode.t) list;
+      (** gh-ocannl-1463: [(target, tile)] pairs minted by [Schedule.Privatize] (newest-first),
+          persisted on [optimized] alongside [pipelined] and [simdgroup_fragments] so bare
+          [Schedule.op_legality], multi-[apply] chains, and [Schedule.Validated.check] enforce every
+          privatized tile's per-thread lifetime (gh-ocannl-1467). Registers only the privatized
+          accumulator tile itself (never [acc_touched], [Stage] tiles, split-reduce partials, or
+          fragments). *)
   zero_fringe : Set.M(Tnode).t;
       (** Schedule-minted staged tiles whose whole index space is safe to read: slots outside the
           staged source region (edge tiles of a non-dividing or padded staging, gh-ocannl-485) hold

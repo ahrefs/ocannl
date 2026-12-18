@@ -17,13 +17,13 @@
    them at its exit gates, untyped. A hardware-typed loop inside the tile's per-thread lifetime
    (between its init-load and its store-back) is refused at the later op too, wide tile or not,
    whether the cell omits the loop or mentions it, and for the privatized loop itself: through
-   [apply_classified] and [schedule_legality], which apply the chain; a single op judged by
-   [op_legality] has no record of the tile ([Op_unknown] -- the tile is routine-local scratch the
-   race queries exempt). The neighbours stay admitted: a [Vectorized] retype or an in-place [Unroll]
-   of the scope-nested loop, a [Stage] whose loads stay outside the scope, a [Grid] retype of a loop
-   enclosing the tile's transfers, a [Vectorized] retype of the omitted loop. The control is the
-   same schedule without the breaking op: the tile stays wide and executes to the entry program's
-   once-narrowed 258.
+   [apply_classified] and [schedule_legality], which apply the chain, AND through a bare
+   [op_legality] or a second [apply_classified] on the privatized program, because
+   [Low_level.optimized.privatized_tiles] persists the [(target, tile)] provenance across calls. The
+   neighbours stay admitted: a [Vectorized] retype or an in-place [Unroll] of the scope-nested loop,
+   a [Stage] whose loads stay outside the scope, a [Grid] retype of a loop enclosing the tile's
+   transfers, a [Vectorized] retype of the omitted loop. The control is the same schedule without
+   the breaking op: the tile stays wide and executes to the entry program's once-narrowed 258.
 
    2. Provenance for loops a [Split] mints. The tile narrows once per execution of [over], which
    matches the serial rendering of the program [apply] was handed only where one execution of [over]
@@ -118,8 +118,8 @@ let claim_lifetime_omitted =
    schedule_legality"
 
 let claim_lifetime_single_op =
-  "op_legality judging that Retype alone, on the program an earlier apply privatized, does not \
-   call it illegal: it has no record of the tile"
+  "op_legality and a second apply_classified judging that Retype alone, on the program an earlier \
+   apply privatized, refuse it as privatize_tile_lifetime (while admitting a Vectorized Retype)"
 
 let claim_lifetime_storage =
   "on a storage-precision tile, a Grid Retype of an inner loop its cell mentions, or of the \
@@ -374,7 +374,14 @@ let lifetime_legs () =
   p claim_lifetime_omitted (omitted "prc_life_grid" LL.Grid && omitted "prc_life_wg" LL.Workgroup);
   (let o, acc, _, r, _, t = build_rst "prc_life_single" in
    let privatized = Sched.apply [ pz ~target:acc ~over:r ] o in
-   p claim_lifetime_single_op (not_illegal (Sched.op_legality privatized (retype t LL.Grid))));
+   p claim_lifetime_single_op
+     (illegal_with ~what:lifetime (Sched.op_legality privatized (retype t LL.Grid))
+     && illegal_with ~what:lifetime (Sched.op_legality privatized (retype t LL.Workgroup))
+     && refused ~name:"prc_life_single_second_apply" ~op:"Retype" ~check:"privatize_tile_lifetime"
+          ~what:lifetime
+          [ retype t LL.Grid ]
+          privatized
+     && not_illegal (Sched.op_legality privatized (retype t LL.Vectorized))));
   let f32 name ~inner_mentioned ops =
     let o, acc, r, i = build_f32 name ~inner_mentioned in
     (o, pz ~target:acc ~over:r :: ops ~r ~i)

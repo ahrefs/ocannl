@@ -1661,6 +1661,7 @@ type optimized = {
   masked_fragments : Set.M(Tnode).t;
   swizzled : swizzle_kind Map.M(Tnode).t;
   pipelined : pipelined_tile Map.M(Tnode).t;
+  privatized_tiles : (Tnode.t * Tnode.t) list;
   zero_fringe : Set.M(Tnode).t;
   flip_candidates : flip_candidate list;
   spliced_rbw : Set.M(Tnode).t;
@@ -16012,6 +16013,7 @@ let%diagn2_sexp specialize_proc ?(blends_value_selects = false) ?(accum_prec = F
     masked_fragments = Set.empty (module Tnode);
     swizzled = Map.empty (module Tnode);
     pipelined = Map.empty (module Tnode);
+    privatized_tiles = [];
     zero_fringe = Set.empty (module Tnode);
     flip_candidates;
     spliced_rbw;
@@ -17450,6 +17452,7 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
   let placements = Tn.Placements.copy proc.optimize_ctx.placements in
   let simdgroup_fragments = ref proc.simdgroup_fragments in
   let masked_fragments = ref proc.masked_fragments in
+  let privatized_tiles = ref proc.privatized_tiles in
   (* Step 4: when the workgroup has multiple threads and contains synchronization points, replicate
      thread-private [Local] arrays and barrier-crossing statement-level locals per workgroup thread,
      and lower sync-bearing [Scan_loop]s into explicit carried-state arrays + serial loops. *)
@@ -17498,6 +17501,9 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
             fragment_scope_tiles := Set.add (Set.remove !fragment_scope_tiles tn) rep;
           simdgroup_fragments := Set.remove !simdgroup_fragments tn;
           masked_fragments := Set.remove !masked_fragments tn;
+          privatized_tiles :=
+            List.map !privatized_tiles ~f:(fun (target, tile) ->
+                (target, if Tn.equal tile tn then rep else tile));
           Hashtbl.set tn_replicas ~key:tn.Tn.uid ~data:rep);
       let promoted_locals : Tn.t Hashtbl.M(Scope_id).t = Hashtbl.create (module Scope_id) in
       let promote_scope_id id =
@@ -18156,6 +18162,7 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
       optimize_ctx = { proc.optimize_ctx with placements };
       simdgroup_fragments = !simdgroup_fragments;
       masked_fragments = !masked_fragments;
+      privatized_tiles = !privatized_tiles;
     }
   in
   { sw_proc; sw_grid_loops; sw_minted_tns = List.rev !minted_tns }
