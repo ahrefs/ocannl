@@ -421,18 +421,23 @@ let () =
   (* Search_shaping scope around tune_deferred + compile_deferred outside succeeds. *)
   let search_shaping_deferred_ok =
     Test_utils.with_policy (fun _ -> policy_a) @@ fun () ->
-    Utils.with_stated_config initial_settings @@ fun () ->
-    with_auto_ctx @@ fun ctx ->
-    let deferred =
-      Utils.with_stated_config
-        [ ("autotune_rounds", "0") ]
+    let ok, _ =
+      Scripted_search.scripted ~settings:initial_settings
+        ~measure:(fun _ -> 1.0)
         (fun () ->
-          Autotune.tune_deferred ~beam_width:1 ~repeats:1 ~cache_dir:"" ctx comp_deferred
-            Ir.Indexing.Empty)
+          with_auto_ctx @@ fun ctx ->
+          let deferred =
+            Utils.with_stated_config
+              [ ("autotune_rounds", "0") ]
+              (fun () ->
+                Autotune.tune_deferred ~beam_width:1 ~repeats:1 ~cache_dir:"" ctx comp_deferred
+                  Ir.Indexing.Empty)
+          in
+          let child, _ = Autotune.compile_deferred deferred in
+          Context.release child;
+          true)
     in
-    let child, _ = Autotune.compile_deferred deferred in
-    Context.release child;
-    true
+    ok
   in
   p "clean control: Search_shaping scope exit between tune_deferred and compile_deferred succeeds"
     search_shaping_deferred_ok;
@@ -894,9 +899,11 @@ let () =
     with_auto_ctx @@ fun ctx ->
     let id = Option.is_some (Context.timing_identity ctx) in
     let rep = ref None in
-    let deferred, ios =
+    let (deferred, _), ios =
       SC.recording_cache_io (fun () ->
-          Utils.with_stated_config initial_settings (fun () ->
+          Scripted_search.scripted ~settings:initial_settings
+            ~measure:(fun _ -> 1.0)
+            (fun () ->
               Autotune.tune_deferred ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
                 ~report:(fun r -> rep := Some r)
                 ctx comp_deferred Ir.Indexing.Empty))
@@ -980,11 +987,14 @@ let () =
     let id = Option.is_some (Context.timing_identity ctx) in
     let rep = ref None in
     Utils.with_stated_config initial_settings @@ fun () ->
-    let deferred, ios =
+    let (deferred, _), ios =
       SC.recording_cache_io (fun () ->
-          Hooked_autotune.tune_deferred ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
-            ~report:(fun r -> rep := Some r)
-            ctx comp_deferred Ir.Indexing.Empty)
+          Scripted_search.scripted
+            ~measure:(fun _ -> 1.0)
+            (fun () ->
+              Hooked_autotune.tune_deferred ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+                ~report:(fun r -> rep := Some r)
+                ctx comp_deferred Ir.Indexing.Empty))
     in
     let attempt () =
       match Hooked_autotune.compile_deferred deferred with
