@@ -342,10 +342,14 @@ let () =
         (has full "step5 = 5" && has full "step20 = 2000"
         && (not (has full "\n~ "))
         && not (has full "Compact rendering"));
+      let lone_context_status, lone_context_out = command reader [ "--context" ] in
       let missing_args_status, missing_args_out = command reader [] in
       p "invalid context counts or missing arguments refuse with usage and exit 64"
         (has (read ~args:[ "--context"; "-1" ] ~expect_exit:64 long) "non-negative"
         && has (read ~args:[ "--context" ] ~expect_exit:64 long) "Usage"
+        && Poly.equal lone_context_status (Unix.WEXITED 64)
+        && has lone_context_out "non-negative"
+        && has lone_context_out "Usage"
         && Poly.equal missing_args_status (Unix.WEXITED 64)
         && has missing_args_out "Usage");
       write "arrayjit/lib/cap.mli" "val";

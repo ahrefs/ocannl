@@ -15474,7 +15474,7 @@
  (action
   (run %{test} %{dep:../../tools/refusal_manifest_sync.exe}))
  (modules refusal_manifest_sync_cases)
- (libraries base stdio test_scan fresh_process arrayjit.verdict))
+ (libraries base stdio unix test_scan fresh_process arrayjit.verdict))
 
 (test
  ; ocannl-backend: none -- pure Dune action controls and captured fresh-child refusal probes.

@@ -28,7 +28,7 @@
 #
 # It needs git and dune, and the engine (ppxlib and the repository's test_scan library) built in
 # this checkout; without them every leg is a counted skip.
-# affected-reads: tools/comment_only_check.ml test/support/scan_attempt.ml
+# affected-reads: tools/comment_only_check.ml tools/usage_refusal.ml test/support/scan_attempt.ml
 
 set -u
 

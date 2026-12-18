@@ -103,6 +103,7 @@ let () =
   | args -> (
       let context, positional =
         match args with
+        | [ "--context" ] -> fail ("api-drift: --context needs a non-negative line count\n" ^ usage)
         | "--context" :: count :: rest -> (
             match Int.of_string_opt count with
             | Some n when n >= 0 -> (Some n, rest)

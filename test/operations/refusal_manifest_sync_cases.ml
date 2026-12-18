@@ -696,4 +696,141 @@ let () =
       let res = Fresh_process.run ~exe:sync_exe args in
       let ok = Fresh_process.matches ~stream:`Stderr ~exit:64 ~contains:[ contains ] res in
       if not ok then Fresh_process.report ~label:"refusal_manifest_sync usage" res;
-      ok)
+      ok);
+  (* Distinguish an invalid --base revision (exit 64) from a git failure against a valid commit
+     (corrupt .git/index, exit 2) or outside a git repository (exit 2). *)
+  let scratch = Stdlib.Filename.temp_dir "ocannl-refusal-sync-" "" in
+  let rec rm_rf path =
+    let st = Unix.lstat path in
+    match st.Unix.st_kind with
+    | Unix.S_DIR ->
+        Unix.chmod path 0o700;
+        Array.iter (Stdlib.Sys.readdir path) ~f:(fun child ->
+            rm_rf (Stdlib.Filename.concat path child));
+        Unix.rmdir path
+    | _ ->
+        (try Unix.chmod path 0o600 with Unix.Unix_error _ -> ());
+        Unix.unlink path
+  in
+  let ( / ) = Stdlib.Filename.concat in
+  let mkdir_p dir =
+    let rec go d =
+      if not (Stdlib.Sys.file_exists d) then (
+        go (Stdlib.Filename.dirname d);
+        Unix.mkdir d 0o700)
+    in
+    go dir
+  in
+  Exn.protect
+    ~finally:(fun () -> rm_rf scratch)
+    ~f:(fun () ->
+      let repo = scratch / "repo" in
+      let non_repo = scratch / "non_repo" in
+      let seed_tree root =
+        mkdir_p (root / "test" / "operations");
+        mkdir_p (root / "test" / "support");
+        Out_channel.write_all
+          (root / "test" / "operations" / "dune")
+          ~data:"(test (name refusal_control_scan_cases) (action (run %{test})))\n";
+        Out_channel.write_all
+          (root / "test" / "support" / "refusal_control_manifest.ml")
+          ~data:"let raw_entries = []\nlet raw_direct_evidence = []\nlet raw_catalogue_only = []\n"
+      in
+      seed_tree repo;
+      seed_tree non_repo;
+      let clean_git_env =
+        let stripped =
+          Fresh_process.strip_env_vars
+            ~names:
+              [
+                "GIT_DIR";
+                "GIT_WORK_TREE";
+                "GIT_INDEX_FILE";
+                "GIT_OBJECT_DIRECTORY";
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES";
+                "GIT_COMMON_DIR";
+                "GIT_CEILING_DIRECTORIES";
+                "GIT_CONFIG_GLOBAL";
+                "GIT_CONFIG_NOSYSTEM";
+              ]
+            (Unix.environment ())
+        in
+        Array.append stripped
+          [|
+            "GIT_CONFIG_NOSYSTEM=1";
+            "GIT_CONFIG_GLOBAL=" ^ Stdlib.Filename.null;
+            "GIT_CEILING_DIRECTORIES=" ^ scratch;
+            "GIT_AUTHOR_NAME=Fixture";
+            "GIT_AUTHOR_EMAIL=fixture@example.invalid";
+            "GIT_COMMITTER_NAME=Fixture";
+            "GIT_COMMITTER_EMAIL=fixture@example.invalid";
+          |]
+      in
+      let run_git ~cwd args =
+        let here = Stdlib.Sys.getcwd () in
+        let devnull = Unix.openfile Stdlib.Filename.null [ Unix.O_WRONLY ] 0 in
+        let status =
+          Exn.protect
+            ~finally:(fun () ->
+              Unix.chdir here;
+              Unix.close devnull)
+            ~f:(fun () ->
+              Unix.chdir cwd;
+              let pid =
+                Unix.create_process_env "git"
+                  (Array.of_list ("git" :: args))
+                  clean_git_env Unix.stdin devnull devnull
+              in
+              let rec wait () =
+                match Unix.waitpid [] pid with
+                | _, st -> st
+                | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
+              in
+              wait ())
+        in
+        if not (Poly.equal status (Unix.WEXITED 0)) then
+          failwith
+            (Printf.sprintf "refusal_manifest_sync_cases: fixture git %s failed"
+               (String.concat ~sep:" " args))
+      in
+      run_git ~cwd:repo [ "init"; "-q" ];
+      run_git ~cwd:repo [ "add"; "-A" ];
+      run_git ~cwd:repo [ "commit"; "-q"; "-m"; "init" ];
+      let bad_base =
+        Fresh_process.run ~exe:sync_exe ~cwd:repo ~env:clean_git_env
+          [ "--dry-run"; "--base"; "no-such-revision-2837" ]
+      in
+      let bad_base_ok =
+        Fresh_process.matches ~stream:`Stderr ~exit:64
+          ~contains:[ "--base no-such-revision-2837 does not resolve to a commit" ]
+          bad_base
+      in
+      if not bad_base_ok then Fresh_process.report ~label:"refusal_manifest_sync bad base" bad_base;
+      p "refusal_manifest_sync.exe refuses an unresolvable --base revision with exit 64" bad_base_ok;
+      (* Corrupt the git index so rev-parse HEAD still succeeds while git diff fails (exit 128). *)
+      Out_channel.write_all (repo / ".git" / "index") ~data:"corrupt index\n";
+      let diff_fail =
+        Fresh_process.run ~exe:sync_exe ~cwd:repo ~env:clean_git_env
+          [ "--dry-run"; "--base"; "HEAD" ]
+      in
+      let diff_fail_ok =
+        Fresh_process.matches ~stream:`Stderr ~exit:2
+          ~contains:[ "git diff against --base HEAD failed" ]
+          diff_fail
+      in
+      if not diff_fail_ok then
+        Fresh_process.report ~label:"refusal_manifest_sync diff fail" diff_fail;
+      p "refusal_manifest_sync.exe keeps exit 2 when git diff fails against a valid --base"
+        diff_fail_ok;
+      let non_repo_fail =
+        Fresh_process.run ~exe:sync_exe ~cwd:non_repo ~env:clean_git_env
+          [ "--dry-run"; "--base"; "HEAD" ]
+      in
+      let non_repo_ok =
+        Fresh_process.matches ~stream:`Stderr ~exit:2
+          ~contains:[ "git rev-parse failed for --base HEAD" ]
+          non_repo_fail
+      in
+      if not non_repo_ok then
+        Fresh_process.report ~label:"refusal_manifest_sync non-repo" non_repo_fail;
+      p "refusal_manifest_sync.exe keeps exit 2 when git rev-parse fails fatally" non_repo_ok)
