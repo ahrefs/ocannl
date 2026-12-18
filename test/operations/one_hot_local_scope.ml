@@ -89,56 +89,58 @@ let neg_zero_tbl = [| -0.0; 1.5; -0.0; -2.25; -0.0; 3.75; -0.0; -4.5 |]
    n). *)
 let unbounded_ids = [| 0.; 1.; 2.; -1.; 4.; 5.; Float.of_int n; 6. |]
 
-let one_hot_contrib ~form ~tbl ~idx_expr ~k ~val_prec =
+let one_hot_contrib ~form ~tbl ~idx_expr ~k ~tbl_prec ~zero_prec =
   let cmpeq = LL.Binop (Ops.Cmpeq, (LL.Embed_index (Ll_test.iter k), Ops.int32), idx_expr) in
   let tbl_read = Ll_test.get tbl [| Ll_test.iter k |] in
   match form with
   | `Where ->
-      LL.Ternop (Ops.Where, (cmpeq, Ops.int32), (tbl_read, val_prec), (LL.Constant 0., val_prec))
-  | `Mul -> LL.Binop (Ops.Mul, (cmpeq, Ops.int32), (tbl_read, val_prec))
+      LL.Ternop (Ops.Where, (cmpeq, Ops.int32), (tbl_read, tbl_prec), (LL.Constant 0., zero_prec))
+  | `Mul -> LL.Binop (Ops.Mul, (cmpeq, Ops.int32), (tbl_read, tbl_prec))
+
+let run_one_hot_reduction ?(tbl_prec = Ops.single) ?(lookup_prec = Ops.single)
+    ?(out_prec = Ops.single) ?(form = `Where)
+    ?(consumer = fun lookup i2 -> Ll_test.get lookup [| Ll_test.iter i2 |]) ~prefix ~label ~first_id
+    ~virtual_lookup ~bounded ~tbl_seed () =
+  let node = node_maker ~first_id in
+  let tbl = node ~prec:tbl_prec (prefix ^ "_tbl")
+  and ids = node ~prec:Ops.int32 (prefix ^ "_ids")
+  and lookup = node ~prec:lookup_prec (prefix ^ "_lookup")
+  and out = node ~prec:out_prec (prefix ^ "_out") in
+  if virtual_lookup then Ll_test.virtualize lookup;
+  let i1 = Ll_test.sym () and k = Ll_test.sym () and i2 = Ll_test.sym () in
+  let idx_expr =
+    if bounded then (LL.Embed_index (Ll_test.iter i1), Ops.int32)
+    else (Ll_test.get ids [| Ll_test.iter i1 |], Ops.int32)
+  in
+  let contribution = one_hot_contrib ~form ~tbl ~idx_expr ~k ~tbl_prec ~zero_prec:lookup_prec in
+  let llc =
+    LL.unflat_lines
+      [
+        LL.Zero_out lookup;
+        Ll_test.loop_n i1 n
+          (Ll_test.loop_n k n
+             (Ll_test.set_at lookup (Ll_test.iter i1)
+                (Ll_test.add_own (Ll_test.get lookup [| Ll_test.iter i1 |]) contribution)));
+        Ll_test.loop_n i2 n (Ll_test.set_at out (Ll_test.iter i2) (consumer lookup i2));
+      ]
+  in
+  let materialized =
+    (if virtual_lookup then [] else [ lookup ])
+    @ if bounded then [ tbl; out ] else [ tbl; ids; out ]
+  in
+  let seed =
+    if bounded then [ (tbl, tbl_seed); (out, Ll_test.blank n) ]
+    else [ (tbl, tbl_seed); (ids, unbounded_ids); (out, Ll_test.blank n) ]
+  in
+  let opt, got =
+    with_pinned_virtualize_settings (fun () ->
+        Ll_test.optimize_and_execute ~materialized ~name:label llc ~seed ~read:[ out ])
+  in
+  (List.hd_exn got, opt, lookup)
 
 let () =
   (* === Case 1: signed-zero bit-level parity on unrounded Local_scope === *)
   Verdict.case "unrounded Local_scope: signed-zero bit parity against materialized" (fun () ->
-      let run_one_hot ~label ~first_id ~virtual_lookup ~bounded ~form =
-        let node = node_maker ~first_id in
-        let tbl = node "ohls_tbl"
-        and ids = node ~prec:Ops.int32 "ohls_ids"
-        and lookup = node "ohls_lookup"
-        and out = node "ohls_out" in
-        if virtual_lookup then Ll_test.virtualize lookup;
-        let i1 = Ll_test.sym () and k = Ll_test.sym () and i2 = Ll_test.sym () in
-        let idx_expr =
-          if bounded then (LL.Embed_index (Ll_test.iter i1), Ops.int32)
-          else (Ll_test.get ids [| Ll_test.iter i1 |], Ops.int32)
-        in
-        let contribution = one_hot_contrib ~form ~tbl ~idx_expr ~k ~val_prec:Ops.single in
-        let llc =
-          LL.unflat_lines
-            [
-              LL.Zero_out lookup;
-              Ll_test.loop_n i1 n
-                (Ll_test.loop_n k n
-                   (Ll_test.set_at lookup (Ll_test.iter i1)
-                      (Ll_test.add_own (Ll_test.get lookup [| Ll_test.iter i1 |]) contribution)));
-              Ll_test.loop_n i2 n
-                (Ll_test.set_at out (Ll_test.iter i2) (Ll_test.get lookup [| Ll_test.iter i2 |]));
-            ]
-        in
-        let materialized =
-          (if virtual_lookup then [] else [ lookup ])
-          @ if bounded then [ tbl; out ] else [ tbl; ids; out ]
-        in
-        let seed =
-          if bounded then [ (tbl, neg_zero_tbl); (out, Ll_test.blank n) ]
-          else [ (tbl, neg_zero_tbl); (ids, unbounded_ids); (out, Ll_test.blank n) ]
-        in
-        let opt, got =
-          with_pinned_virtualize_settings (fun () ->
-              Ll_test.optimize_and_execute ~materialized ~name:label llc ~seed ~read:[ out ])
-        in
-        (List.hd_exn got, opt, lookup)
-      in
       let want_bounded = Array.map neg_zero_tbl ~f:(fun x -> if Float.(x = 0.) then 0.0 else x) in
       let want_unbounded =
         Array.map unbounded_ids ~f:(fun idf ->
@@ -157,12 +159,12 @@ let () =
         ~f:(fun (tag, bounded, form, want, expected_wheres, base_id) ->
           let safe_tag = String.tr ~target:' ' ~replacement:'_' tag in
           let got_mat, _, _ =
-            run_one_hot ~label:("ohls_sz_mat_" ^ safe_tag) ~first_id:base_id ~virtual_lookup:false
-              ~bounded ~form
+            run_one_hot_reduction ~form ~prefix:"ohls" ~label:("ohls_sz_mat_" ^ safe_tag)
+              ~first_id:base_id ~virtual_lookup:false ~bounded ~tbl_seed:neg_zero_tbl ()
           in
           let got_virt, opt_virt, lookup_virt =
-            run_one_hot ~label:("ohls_sz_virt_" ^ safe_tag) ~first_id:(base_id + 10)
-              ~virtual_lookup:true ~bounded ~form
+            run_one_hot_reduction ~form ~prefix:"ohls" ~label:("ohls_sz_virt_" ^ safe_tag)
+              ~first_id:(base_id + 10) ~virtual_lookup:true ~bounded ~tbl_seed:neg_zero_tbl ()
           in
           let c = inspect_ir opt_virt.LL.llc in
           Stdio.eprintf
@@ -186,50 +188,15 @@ let () =
       let run_sibling ~tag ~bounded ~base_id =
         let safe_tag = String.tr ~target:' ' ~replacement:'_' tag in
         (* Materialized twin: [lookup] is materialized; [out[i] = lookup[i] + lookup[i] * 2.0]. *)
-        let mat_node = node_maker ~first_id:base_id in
-        let mat_tbl = mat_node "ohs_mtbl"
-        and mat_ids = mat_node ~prec:Ops.int32 "ohs_mids"
-        and mat_lookup = mat_node "ohs_mlookup"
-        and mat_out = mat_node "ohs_mout" in
-        let mi1 = Ll_test.sym () and mk = Ll_test.sym () and mi2 = Ll_test.sym () in
-        let mat_idx =
-          if bounded then (LL.Embed_index (Ll_test.iter mi1), Ops.int32)
-          else (Ll_test.get mat_ids [| Ll_test.iter mi1 |], Ops.int32)
+        let got_mat, _, _ =
+          run_one_hot_reduction ~prefix:"ohs_m" ~label:("ohls_sib_mat_" ^ safe_tag)
+            ~first_id:base_id ~virtual_lookup:false ~bounded ~tbl_seed:neg_zero_tbl
+            ~consumer:(fun lookup i2 ->
+              Ll_test.add_own
+                (Ll_test.get lookup [| Ll_test.iter i2 |])
+                (Ll_test.mul_own (Ll_test.get lookup [| Ll_test.iter i2 |]) (Ll_test.c 2.)))
+            ()
         in
-        let mat_contrib =
-          one_hot_contrib ~form:`Where ~tbl:mat_tbl ~idx_expr:mat_idx ~k:mk ~val_prec:Ops.single
-        in
-        let mat_llc =
-          LL.unflat_lines
-            [
-              LL.Zero_out mat_lookup;
-              Ll_test.loop_n mi1 n
-                (Ll_test.loop_n mk n
-                   (Ll_test.set_at mat_lookup (Ll_test.iter mi1)
-                      (Ll_test.add_own (Ll_test.get mat_lookup [| Ll_test.iter mi1 |]) mat_contrib)));
-              Ll_test.loop_n mi2 n
-                (Ll_test.set_at mat_out (Ll_test.iter mi2)
-                   (Ll_test.add_own
-                      (Ll_test.get mat_lookup [| Ll_test.iter mi2 |])
-                      (Ll_test.mul_own
-                         (Ll_test.get mat_lookup [| Ll_test.iter mi2 |])
-                         (Ll_test.c 2.))));
-            ]
-        in
-        let mat_materialized =
-          if bounded then [ mat_tbl; mat_lookup; mat_out ]
-          else [ mat_tbl; mat_ids; mat_lookup; mat_out ]
-        in
-        let mat_seed =
-          if bounded then [ (mat_tbl, neg_zero_tbl); (mat_out, Ll_test.blank n) ]
-          else [ (mat_tbl, neg_zero_tbl); (mat_ids, unbounded_ids); (mat_out, Ll_test.blank n) ]
-        in
-        let _, got_mat_list =
-          with_pinned_virtualize_settings (fun () ->
-              Ll_test.optimize_and_execute ~materialized:mat_materialized
-                ~name:("ohls_sib_mat_" ^ safe_tag) mat_llc ~seed:mat_seed ~read:[ mat_out ])
-        in
-        let got_mat = List.hd_exn got_mat_list in
 
         (* Sibling-reader IR: unrounded [Local_scope id] paired with sibling [Get_local id *
            2.0]. *)
@@ -246,7 +213,8 @@ let () =
           else (Ll_test.get sib_ids [| Ll_test.iter si |], Ops.int32)
         in
         let sib_contrib =
-          one_hot_contrib ~form:`Where ~tbl:sib_tbl ~idx_expr:sib_idx ~k:sk ~val_prec:Ops.single
+          one_hot_contrib ~form:`Where ~tbl:sib_tbl ~idx_expr:sib_idx ~k:sk ~tbl_prec:Ops.single
+            ~zero_prec:Ops.single
         in
         let sib_scope_body =
           LL.Seq
@@ -315,51 +283,15 @@ let () =
           (* [1 + 2^-25] is distinct from [1] in f64, and rounds to [1] in f32. *)
           let tbl_seed = Array.init n ~f:(fun i -> s i *. (1. +. Float.ldexp 1. (-25))) in
           let want = Array.init n ~f:s in
-          let run_narrow ~label ~first_id ~virtual_lookup =
-            let node = node_maker ~first_id in
-            let tbl = node ~prec:Ops.double "ohn_tbl"
-            and lookup = node ~prec:Ops.single "ohn_lookup"
-            and out = node ~prec:Ops.double "ohn_out" in
-            if virtual_lookup then Ll_test.virtualize lookup;
-            let i1 = Ll_test.sym () and k = Ll_test.sym () and i2 = Ll_test.sym () in
-            let contrib =
-              LL.Ternop
-                ( Ops.Where,
-                  ( LL.Binop
-                      ( Ops.Cmpeq,
-                        (LL.Embed_index (Ll_test.iter k), Ops.int32),
-                        (LL.Embed_index (Ll_test.iter i1), Ops.int32) ),
-                    Ops.int32 ),
-                  (Ll_test.get tbl [| Ll_test.iter k |], Ops.double),
-                  (LL.Constant 0., Ops.single) )
-            in
-            let llc =
-              LL.unflat_lines
-                [
-                  LL.Zero_out lookup;
-                  Ll_test.loop_n i1 n
-                    (Ll_test.loop_n k n
-                       (Ll_test.set_at lookup (Ll_test.iter i1)
-                          (Ll_test.add_own (Ll_test.get lookup [| Ll_test.iter i1 |]) contrib)));
-                  Ll_test.loop_n i2 n
-                    (Ll_test.set_at out (Ll_test.iter i2)
-                       (Ll_test.get lookup [| Ll_test.iter i2 |]));
-                ]
-            in
-            let materialized = if virtual_lookup then [ tbl; out ] else [ tbl; lookup; out ] in
-            let opt, got =
-              with_pinned_virtualize_settings (fun () ->
-                  Ll_test.optimize_and_execute ~materialized ~name:label llc
-                    ~seed:[ (tbl, tbl_seed); (out, Ll_test.blank n) ]
-                    ~read:[ out ])
-            in
-            (List.hd_exn got, opt, lookup)
-          in
           let got_mat, _, _ =
-            run_narrow ~label:"ohls_narrow_mat" ~first_id:29800 ~virtual_lookup:false
+            run_one_hot_reduction ~tbl_prec:Ops.double ~lookup_prec:Ops.single ~out_prec:Ops.double
+              ~prefix:"ohn" ~label:"ohls_narrow_mat" ~first_id:29800 ~virtual_lookup:false
+              ~bounded:true ~tbl_seed ()
           in
           let got_virt, opt_virt, lookup_virt =
-            run_narrow ~label:"ohls_narrow_virt" ~first_id:29810 ~virtual_lookup:true
+            run_one_hot_reduction ~tbl_prec:Ops.double ~lookup_prec:Ops.single ~out_prec:Ops.double
+              ~prefix:"ohn" ~label:"ohls_narrow_virt" ~first_id:29810 ~virtual_lookup:true
+              ~bounded:true ~tbl_seed ()
           in
           let c = inspect_ir opt_virt.LL.llc in
           Stdio.eprintf
