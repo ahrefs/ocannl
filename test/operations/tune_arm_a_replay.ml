@@ -107,6 +107,8 @@ let replay (r : Autotune.report) =
 let searched (r : Autotune.report) =
   match r.Autotune.outcome with Autotune.Searched -> true | _ -> false
 
+let identity = Option.is_some (Context.timing_identity (Context.auto ()))
+let hit_claim ios label b = Cache_plant.unless_unkeyed_or_refused ~identity ios label b
 let is_cc = String.equal backend "cc"
 let cache_dir = "autotune_cache_tune_arm_a_replay"
 
@@ -118,13 +120,7 @@ let scenario ~timing =
   let cold = run ~timing ~cache_dir (tag "cold") in
   let warm = run ~timing ~cache_dir (tag "warm") in
   let bypass = run ~timing ~cache_dir ~placement_store:false (tag "bypass") in
-  let cold_keyed = Cache_plant_ctx.placement_keyed cold.ios in
-  let cold_p = { Cache_plant.keyed = cold_keyed; ios = cold.ios } in
-  let warm_p = { Cache_plant.keyed = Cache_plant_ctx.placement_keyed warm.ios; ios = warm.ios } in
-  let bypass_p =
-    { Cache_plant.keyed = Cache_plant_ctx.schedule_keyed bypass.ios; ios = bypass.ios }
-  in
-  Cache_plant.not_every_store_refused ~expected:cold_keyed
+  Cache_plant.not_every_store_refused ~expected:identity
     (tag "cold: not every schedule-cache store was refused")
     cold.ios;
   p
@@ -144,12 +140,14 @@ let scenario ~timing =
   gated ~when_:is_cc ~on:backend
     (tag "cold: on cc, arm A's crown is a fissioned form")
     (match cold.reports with a_report :: _ -> a_report.Autotune.fissioned | [] -> false);
-  Cache_plant.rests_on [ cold_p; warm_p ]
+  let warm_ios = cold.ios @ warm.ios in
+  hit_claim warm_ios
     (tag "warm: the recorded decision replayed arm A's schedule from the cache, unsubstituted")
     (warm.shipped.ship_replayed
     && (not warm.shipped.ship_substituted)
     && match warm.reports with [ r ] -> replay r | _ -> false);
-  Cache_plant.rests_on [ cold_p; bypass_p ]
+  let bypass_ios = cold.ios @ bypass.ios in
+  hit_claim bypass_ios
     (tag "bypass: both arms replayed their cached schedules, and arm A shipped unsubstituted")
     (List.length bypass.reports = 2
     && List.for_all bypass.reports ~f:replay

@@ -1125,7 +1125,6 @@
   stdio
   arrayjit.verdict
   ll_test
-  cache_plant_ctx
   arrayjit.autotune
   arrayjit.context)
  (preprocess
@@ -7843,7 +7842,6 @@
   arrayjit.verdict
   ll_test
   scripted_search
-  cache_plant_ctx
   test_utils
   arrayjit.context
   arrayjit.autotune)
@@ -14341,7 +14339,6 @@
   unix
   arrayjit.verdict
   test_utils
-  cache_plant_ctx
   ll_test
   arrayjit.autotune
   arrayjit.context)
@@ -16807,7 +16804,6 @@
   arrayjit.verdict
   scripted_search
   test_utils
-  cache_plant_ctx
   arrayjit.autotune
   arrayjit.context
   arrayjit.ir
@@ -20680,7 +20676,6 @@
   arrayjit.verdict
   ll_test
   scripted_search
-  cache_plant_ctx
   test_utils
   arrayjit.context
   arrayjit.autotune)
@@ -20706,7 +20701,6 @@
   ll_test
   scripted_search
   test_utils
-  cache_plant_ctx
   arrayjit.context
   arrayjit.autotune
   arrayjit.utils)

@@ -55,21 +55,3 @@ let producer_of_ctx ?(timing_identity = Context.timing_identity) ?saved ?segment
     ?baseline_ms ?refusals ~cache_dir ctx canon : Cache_plant.producer =
   let snap = snapshot ~timing_identity ctx in
   plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ~cache_dir snap canon
-
-(** [placement_keyed ios] is whether a [Train.tune_placements] call keyed its placement store: when
-    the placement store is enabled, [Train.tune_placements] unconditionally performs a placement
-    lookup whenever its single [Context.timing_identity] read succeeds, before any arm search or
-    store, so checking for a placement [Lookup] derives eligibility from that read independently of
-    whether any store was attempted or committed (gh-ocannl-2927). *)
-let placement_keyed ios =
-  List.exists ios ~f:(fun (io : Ir.Schedule_cache.cache_io) ->
-      (match io.op with Ir.Schedule_cache.Lookup -> true | Ir.Schedule_cache.Store -> false)
-      && String.equal (Cache_plant.store_kind io) "placement")
-
-(** [schedule_keyed ios] is whether a search recorded a schedule [Lookup], independent of any store
-    attempt (for [Train.tune_placements] calls with the placement store disabled that still tune arm
-    schedules). *)
-let schedule_keyed ios =
-  List.exists ios ~f:(fun (io : Ir.Schedule_cache.cache_io) ->
-      (match io.op with Ir.Schedule_cache.Lookup -> true | Ir.Schedule_cache.Store -> false)
-      && String.equal (Cache_plant.store_kind io) "schedule")

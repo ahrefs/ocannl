@@ -117,6 +117,7 @@ let run ?call_budget ?(settings = []) ?(placement_store = false) ?(jump = 0.) ?(
       ~measure:(fun _ -> script ())
       (fun () ->
         let root = Context.cpu () in
+        let keyed = Option.is_some (Context.timing_identity root) in
         let compiled, ios =
           SC.recording_cache_io (fun () ->
               Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir ~placement_store
@@ -128,7 +129,6 @@ let run ?call_budget ?(settings = []) ?(placement_store = false) ?(jump = 0.) ?(
                 ~flip_report:(fun r -> reports := (true, r) :: !reports)
                 root loss comp Ir.Indexing.Empty)
         in
-        let keyed = Cache_plant_ctx.placement_keyed ios in
         (root, compiled, keyed, ios))
   in
   let ctx = Context.run ctx routine in

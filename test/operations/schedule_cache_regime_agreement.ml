@@ -130,6 +130,7 @@ type placement_run = {
 let run_placements ?on_ship ~policy ~measure loss comp =
   Test_utils.with_policy (fun _ -> policy) @@ fun () ->
   with_auto_ctx @@ fun ctx ->
+  let identity = Option.is_some (Context.timing_identity ctx) in
   let shipped = ref None in
   let ios, record =
     Scripted_search.scripted ~settings:initial_settings ~measure (fun () ->
@@ -144,7 +145,6 @@ let run_placements ?on_ship ~policy ~measure loss comp =
         Context.release child;
         ios)
   in
-  let identity = Cache_plant_ctx.placement_keyed ios in
   { shipped = Option.value_exn ~here:[%here] !shipped; windows = record.windows; ios; identity }
 
 let () =

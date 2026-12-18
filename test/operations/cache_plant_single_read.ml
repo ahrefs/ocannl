@@ -156,14 +156,4 @@ let () =
         | exception Failure msg ->
             String.is_substring msg ~substring:"did not observe timing_identity"
       in
-      p "Scripted_search.search: uninstrumented custom driver fails loudly" unobserved_raised;
-
-      (* placement_keyed distinguishes a placement lookup from stores and schedule lookups. *)
-      let pl_lookup = { SC.op = SC.Lookup; dir = cache_dir; key = "placements-k"; refusal = None }
-      and pl_store = { SC.op = SC.Store; dir = cache_dir; key = "placements-k"; refusal = None }
-      and sc_lookup = { SC.op = SC.Lookup; dir = cache_dir; key = "sched-k"; refusal = None } in
-      p "placement_keyed: true on placement lookup even with no store"
-        (Cache_plant_ctx.placement_keyed [ pl_lookup ]);
-      p "placement_keyed: false on schedule lookup or placement store alone"
-        ((not (Cache_plant_ctx.placement_keyed [ sc_lookup ]))
-        && not (Cache_plant_ctx.placement_keyed [ pl_store ])))
+      p "Scripted_search.search: uninstrumented custom driver fails loudly" unobserved_raised)

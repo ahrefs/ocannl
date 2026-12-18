@@ -209,6 +209,7 @@ let run_placements ~ranking ~cache_dir =
   let producer, record =
     Scripted_search.scripted ~measure:(measure ranking) (fun () ->
         let root = Context.cpu () in
+        let keyed = Option.is_some (Context.timing_identity root) in
         let (), ios =
           SC.recording_cache_io (fun () ->
               let ctx, _routine =
@@ -223,7 +224,6 @@ let run_placements ~ranking ~cache_dir =
               Context.release ctx;
               Context.release root)
         in
-        let keyed = Cache_plant_ctx.placement_keyed ios in
         { Cache_plant.keyed; ios })
   in
   let s = Option.value_exn ~here:[%here] !shipped in
@@ -288,6 +288,7 @@ let run_budget_placements ?call_budget ?(jump = 0.) ?(contend_arm_a = false) ~pi
     Autotune.Seam.with_value Autotune.budget_elapsed (fun _real -> 0.) @@ fun () ->
     Scripted_search.scripted ~measure:script (fun () ->
         let root = Context.cpu () in
+        let keyed = Option.is_some (Context.timing_identity root) in
         let values, ios =
           SC.recording_cache_io (fun () ->
               let ctx, routine =
@@ -304,7 +305,6 @@ let run_budget_placements ?call_budget ?(jump = 0.) ?(contend_arm_a = false) ~pi
               Context.release root;
               values)
         in
-        let keyed = Cache_plant_ctx.placement_keyed ios in
         (values, { Cache_plant.keyed; ios }))
   in
   let s = Option.value_exn ~here:[%here] !shipped in
@@ -1072,28 +1072,25 @@ let () =
         in
         let arm_a_key = Cache_plant_ctx.key base_snap arm_a_canon in
         let n_arm = ref 0 in
-        let rec_ios =
-          snd
-            (fst
-               (Scripted_search.scripted
-                  ~settings:[ ("autotune_pin_dir", legs_dir) ]
-                  ~measure:(fun _ -> if !n_arm = 0 then 4.0 else 50.0)
-                  (fun () ->
-                    let root = Context.cpu () in
-                    let (), ios =
-                      SC.recording_cache_io (fun () ->
-                          let ctx, _ =
-                            Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~inline_flips:0
-                              ~report:(fun _ -> Int.incr n_arm)
-                              root loss comp Ir.Indexing.Empty
-                          in
-                          Context.release ctx;
-                          Context.release root)
-                    in
-                    ((), ios))))
-        in
         let rec_p =
-          { Cache_plant.keyed = Cache_plant_ctx.placement_keyed rec_ios; ios = rec_ios }
+          fst
+            (Scripted_search.scripted
+               ~settings:[ ("autotune_pin_dir", legs_dir) ]
+               ~measure:(fun _ -> if !n_arm = 0 then 4.0 else 50.0)
+               (fun () ->
+                 let root = Context.cpu () in
+                 let keyed = Option.is_some (Context.timing_identity root) in
+                 let (), ios =
+                   SC.recording_cache_io (fun () ->
+                       let ctx, _ =
+                         Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~inline_flips:0
+                           ~report:(fun _ -> Int.incr n_arm)
+                           root loss comp Ir.Indexing.Empty
+                       in
+                       Context.release ctx;
+                       Context.release root)
+                 in
+                 { Cache_plant.keyed; ios }))
         in
         let planted =
           plant
@@ -1111,14 +1108,15 @@ let () =
               | _ -> None)
         in
         let reports = ref [] in
-        let ((raised, ios), record), balanced =
+        let ((raised, replay_p), record), balanced =
           counted "strict pinned placement replay" (fun () ->
               Scripted_search.scripted
                 ~settings:[ ("autotune_pin_dir", legs_dir) ]
                 ~measure:(fun _ -> 1.0)
                 (fun () ->
                   let root = Context.cpu () in
-                  let res =
+                  let keyed = Option.is_some (Context.timing_identity root) in
+                  let res, ios =
                     SC.recording_cache_io (fun () ->
                         match
                           Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~inline_flips:0
@@ -1131,9 +1129,8 @@ let () =
                         | exception exn when not (Ir.Schedule_outcome.is_process_fatal exn) -> true)
                   in
                   Context.release root;
-                  res))
+                  (res, { Cache_plant.keyed; ios })))
         in
-        let replay_p = { Cache_plant.keyed = Cache_plant_ctx.placement_keyed ios; ios } in
         let (pl_after, sched_after), verify_after =
           SC.recording_cache_io (fun () ->
               let pl =
@@ -1177,7 +1174,7 @@ let () =
       ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
       (fun () ->
         let n_arm = ref 0 and shipped = ref None and attempts = ref 0 in
-        let (), ios =
+        let unm_p =
           Autotune.Seam.with_value Autotune.on_candidate_attempt (fun _ -> Int.incr attempts)
           @@ fun () ->
           Autotune.Seam.with_value Autotune.call_budget_elapsed (fun _real ->
@@ -1190,6 +1187,7 @@ let () =
                ~measure:(fun _ -> if !n_arm = 0 then 4.0 else Float.nan)
                (fun () ->
                  let root = Context.cpu () in
+                 let keyed = Option.is_some (Context.timing_identity root) in
                  let (), ios =
                    SC.recording_cache_io (fun () ->
                        let ctx, _ =
@@ -1202,11 +1200,10 @@ let () =
                        Context.release ctx;
                        Context.release root)
                  in
-                 ((), ios)))
+                 { Cache_plant.keyed; ios }))
         in
         let s = Option.value_exn ~here:[%here] !shipped in
-        ( (s.Train.ship_arm, committed `Placement legs_dir ios),
-          [ { Cache_plant.keyed = Cache_plant_ctx.placement_keyed ios; ios } ] ))
+        ((s.Train.ship_arm, committed `Placement legs_dir unm_p.ios), [ unm_p ]))
   in
   leg_claim unm_producers
     "placements (unmeasured arm): a cut chain over an unmeasured arm records no placement decision"
@@ -1248,6 +1245,7 @@ let () =
         in
         Context.release pl_ctx;
         let root = Context.cpu () in
+        let root_keyed = Option.is_some (Context.timing_identity root) in
         let planted_ios = ref [] and n_arm = ref 0 and shipped = ref None in
         let (), ios =
           fst
@@ -1284,7 +1282,7 @@ let () =
         ( (s.Train.ship_arm, loser_stores, Option.map stored ~f:(fun e -> e.SC.decision)),
           [
             { Cache_plant.keyed = pl_keyed; ios = !planted_ios @ verify };
-            { Cache_plant.keyed = Cache_plant_ctx.placement_keyed ios; ios };
+            { Cache_plant.keyed = root_keyed; ios };
           ] ))
   in
   leg_claim kf_producers
@@ -1470,6 +1468,17 @@ let () =
 let raising_publication ?ctx tag =
   Scripted_search.clear_cache_dir legs_dir;
   let fired = ref false in
+  let observed = ref None in
+  let module Raising_driver : module type of Autotune.Context_driver = struct
+    include Scripted_search.Driver
+
+    let timing_identity ctx =
+      let tid = Scripted_search.Driver.timing_identity ctx in
+      observed := Some (Option.is_some tid);
+      tid
+  end
+  in
+  let module Raising_autotune = Autotune.Make (Raising_driver) in
   let raised, ios =
     SC.recording_cache_io (fun () ->
         match
@@ -1487,14 +1496,14 @@ let raising_publication ?ctx tag =
                        })
               | _ -> ())
             ~f:(fun () ->
-              Scripted_search.search ?ctx
+              Scripted_search.search ?ctx ~tune:Raising_autotune.tune
                 ~settings:[ ("autotune_pin_dir", legs_dir) ]
                 ~tag ~measure:(measure `Forward) (snd chain))
         with
         | (_ : Scripted_search.observed) -> false
         | exception exn when not (Ir.Schedule_outcome.is_process_fatal exn) -> true)
   in
-  (!fired, raised, { Cache_plant.keyed = Cache_plant_ctx.schedule_keyed ios; ios })
+  (!fired, raised, { Cache_plant.keyed = Option.value_exn ~here:[%here] !observed; ios })
 
 (* The publication raising releases the validating compile it would have shipped, and the harness
    its root. *)

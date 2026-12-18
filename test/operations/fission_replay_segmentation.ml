@@ -176,6 +176,14 @@ let tune ?search ~name ~cache_dir comp ~read =
   Context.release ctx;
   (values, !report, { Cache_plant.keyed; ios })
 
+let lookups_only (p : Cache_plant.producer) =
+  {
+    p with
+    ios =
+      List.filter p.ios ~f:(fun (io : SC.cache_io) ->
+          match io.op with SC.Lookup -> true | SC.Store -> false);
+  }
+
 let can_read_generated producers =
   List.for_all producers ~f:(fun (p : Cache_plant.producer) ->
       p.keyed && List.for_all p.ios ~f:(Fn.non Cache_plant.refused))
@@ -279,12 +287,15 @@ let () =
   p "the stored segmentation fissions the routine" (List.length saved >= 2);
   p_exists "the stored segmentation carries a zeros segment" saved ~f:(fun s ->
       match s.SC.seg_kind with `Zeros -> true | `Normal | `Solo | `Unfolded -> false);
+  let ledger = Cache_plant.store_ledger () in
   let key_before = cache_key rut in
   let planted_a = store saved in
+  Cache_plant.charge ledger ~dir:cache_dir ~bound:1 planted_a;
 
   (* --- 2-3. Replay under the configuration the entry was stored under. --- *)
   Generated.arm fissioned_source;
   let values_a, report_a, search_a = tune () in
+  let search_a = lookups_only search_a in
   let source_a =
     if can_read_generated [ planted_a; search_a ] then Some (Generated.read fissioned_source)
     else None
@@ -326,15 +337,21 @@ let () =
     (Option.equal String.equal key_before (cache_key rut));
   Generated.arm fissioned_source;
   let values_b, report_b, search_b = tune () in
+  let search_b = lookups_only search_b in
   Cache_plant.rests_on [ planted_a; search_b ]
     "after the policy change the winner still replays from the cache"
     (Option.value_map report_b ~default:false ~f:replayed);
   correct "after the policy change the replay computes the right values" values_b;
+  let source_b =
+    if can_read_generated [ planted_a; search_a; search_b ] then
+      Some (Generated.read fissioned_source)
+    else None
+  in
   Cache_plant.rests_on [ planted_a; search_a; search_b ]
     "after the policy change the replay emits identical code"
-    (match source_a with
-    | Some a -> String.equal (alpha_normalize a) (alpha_normalize (Generated.read fissioned_source))
-    | None -> false);
+    (match (source_a, source_b) with
+    | Some a, Some b -> String.equal (alpha_normalize a) (alpha_normalize b)
+    | _ -> false);
 
   (* --- 4. Replay validity. --- *)
   let refused = function
@@ -367,12 +384,17 @@ let () =
              (List.map merged ~f:(fun s -> s.SC.seg_digest)))
     | None -> false);
   let planted_c = store merged in
+  Cache_plant.charge ledger ~dir:cache_dir ~bound:1 planted_c;
   (* Legs 2-3 showed this store path hitting under this key, and the entry differs from that one
-     only in its boundaries, so a search here is the replay declining, not a lookup miss. *)
+     only in its boundaries, so a search here is the replay declining, not a lookup miss. Scope the
+     waiver to lookups so a store refusal from the fallback re-search cannot waive the claim. *)
   let values_c, report_c, search_c = tune () in
+  let search_c = lookups_only search_c in
   Cache_plant.rests_on [ planted_c; search_c ]
     "a stored segmentation that no longer applies declines to a re-search"
     (Option.value_map report_c ~default:false ~f:completed);
+  Cache_plant.judge_stores ledger ~dir:cache_dir
+    "not every planted schedule-cache store was refused";
   correct "the re-searched routine computes the right values" values_c
 
 (* --- 5. Segments are matched by position, not by digest. --- *)
@@ -443,6 +465,7 @@ let () =
   let got, report, search_twins =
     tune ~name:"seg_twins" ~cache_dir comp ~read:(fun ctx -> Context.get_values ctx z2.Tensor.value)
   in
+  let search_twins = lookups_only search_twins in
   Cache_plant.rests_on [ planted_twins; search_twins ] "the twins' entry replays from the cache"
     (Option.value_map report ~default:false ~f:replayed);
   Cache_plant.rests_on [ planted_twins; search_twins ] "each twin replays its own schedule"
@@ -573,6 +596,7 @@ let () =
   in
   Generated.arm source;
   let got_a, report_a, search_a = tune () in
+  let search_a = lookups_only search_a in
   let source_a =
     if can_read_generated [ planted_folded; search_a ] then Some (Generated.read source) else None
   in
@@ -600,18 +624,24 @@ let () =
       let leg = match search with None -> "with search" | Some _ -> "with search disabled" in
       Generated.arm source;
       let got, report, search_p = tune ?search () in
+      let search_p = lookups_only search_p in
       Cache_plant.rests_on [ planted_folded; search_p ]
         ("under the raised threshold the folded winner replays from the cache, " ^ leg)
         (Option.value_map report ~default:false ~f:replayed);
       p_close
         ("under the raised threshold the folded replay computes the right values, " ^ leg)
         got expected ~tol:approx_tol;
+      let source_p =
+        if can_read_generated [ planted_folded; search_a; search_p ] then
+          Some (Generated.read source)
+        else None
+      in
       Cache_plant.rests_on
         [ planted_folded; search_a; search_p ]
         ("under the raised threshold the folded replay emits identical code, " ^ leg)
-        (match source_a with
-        | Some a -> String.equal (alpha_normalize a) (alpha_normalize (Generated.read source))
-        | None -> false))
+        (match (source_a, source_p) with
+        | Some a, Some b -> String.equal (alpha_normalize a) (alpha_normalize b)
+        | _ -> false))
 
 (* --- 7. The unfissioned routine's one segment replays with its head zero as recorded
    (gh-ocannl-1480). A reduction into a scalar is one kernel, opened by its target's whole-node

@@ -229,6 +229,7 @@ let arm s = s.s.Train.ship_arm
 let tune_in ?ship_arm ?placement_store ?timing_ctx ?(rank_fissioned_first = false) ?ctx
     ?on_arm_report ~cache_dir (mc, t2, comp) =
   let ctx = match ctx with Some ctx -> ctx | None -> Context.auto () in
+  let identity = Option.is_some (Context.timing_identity ctx) in
   let arms = ref [] and flips = ref [] and shipped = ref None in
   let tune () =
     Train.tune_placements ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir ~inline_flips:2
@@ -244,11 +245,6 @@ let tune_in ?ship_arm ?placement_store ?timing_ctx ?(rank_fissioned_first = fals
         if rank_fissioned_first then
           Autotune.Seam.with_value Autotune.on_candidate_measured fissioned_first_ranking tune
         else tune ())
-  in
-  let identity =
-    match (placement_store, ship_arm) with
-    | Some false, _ | _, Some _ -> Cache_plant_ctx.schedule_keyed io
-    | _ -> Cache_plant_ctx.placement_keyed io
   in
   let ctx_t = Context.run ctx_t routine_t in
   let got = Context.get_values ctx_t t2.Tensor.value in
