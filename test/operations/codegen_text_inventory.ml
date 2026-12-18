@@ -64,7 +64,14 @@
     alone. gh-ocannl-1338 ran every text pin on CUDA and HIP and master still went red on one of
     these (gh-ocannl-1685). They are listed in a section of their own, with the support values that
     reach such text DERIVED from the sources ({!Test_scan.Kernel_exec_scan}) and their own closing
-    list of aliases, which a codegen change runs on every GPU backend.
+    list of aliases, which a codegen change runs on every GPU backend. Every entry of
+    {!Test_scan.Kernel_exec_scan}'s closed entry tables ([compile_entries],
+    [backend_selector_entries], [backend_callback_entries], [seam_callees], and every non-optional
+    parent of [known_library_exports]) is verified against the compiled [.cmi] interfaces of [Ir],
+    [Context], [Autotune_core], [Autotune], and [Ocannl] via {!Cmi_exports} (ahrefs/ocannl#2857);
+    optional external/backend roots in [optional_backend_export_roots] ([Hip_backend], [Cudajit],
+    [Metal]) are outside the always-built [.cmi] set and covered via [compiler_entries]'s
+    {!Test_scan.Kernel_exec_scan.entries_named} check instead.
 
     {1 Slow HIP batches}
 
@@ -293,6 +300,35 @@ let refuse_stale_entries ~fail stale =
             drop it (gh-ocannl-1772)"
            (Exec.entry_name entry) entry.Exec.entry_backend))
 
+(* Libraries handed over only for [Kernel_exec_scan] entry verification against compiled interfaces
+   (ahrefs/ocannl#2857), kept out of [Emitter_frontier] so the emitter frontier census continues to
+   read only the compiler libraries. *)
+let entry_only_libraries = [ "Context"; "Autotune_core"; "Autotune"; "Ocannl" ]
+let entry_libraries = "Ir" :: entry_only_libraries
+let is_cmi_of libs path = List.mem libs (Cmi_exports.library_of_cmi path) ~equal:String.equal
+
+let check_kernel_exec_entries ~interfaces ~compile_entries ~backend_selector_entries
+    ~backend_callback_entries ~seam_callees ~known_library_exports =
+  let root_aliases = Exec.entry_root_aliases in
+  Cmi_exports.check_values interfaces ~root_aliases ~role:"compile_entries" compile_entries
+  @ Cmi_exports.check_values interfaces ~root_aliases ~role:"backend_selector_entries"
+      backend_selector_entries
+  @ Cmi_exports.check_values interfaces ~root_aliases ~role:"backend_callback_entries"
+      backend_callback_entries
+  @ Cmi_exports.check_values interfaces ~root_aliases ~role:"seam_callees"
+      (List.map seam_callees ~f:(fun name -> [ "Context"; name ]))
+  @ Cmi_exports.check_modules interfaces ~root_aliases
+      ~optional_roots:Exec.optional_backend_export_roots ~role:"known_library_exports"
+      known_library_exports
+
+let refuse_unresolved_kernel_exec_entries ~fail unresolved =
+  List.iter unresolved ~f:(fun (u : Cmi_exports.unresolved) ->
+      fail
+        (Printf.sprintf
+           "Kernel_exec_scan.%s entry %s does not resolve in the compiled interfaces: %s \
+            (ahrefs/ocannl#2857)"
+           u.role (String.concat ~sep:"." u.entry) u.reason))
+
 let refuse_raised ~fail raised =
   List.iter raised ~f:(fun (path, exn) ->
       fail
@@ -380,7 +416,7 @@ let refuse_stale_after_marker_exemptions ~fail stale =
             Main logic banner -- drop it"
            path reason))
 
-let refusal_control ~wrapper =
+let refusal_control ~wrapper ~entry_cmis =
   let source = "test/operations/codegen_text_inventory.ml" in
   let stanzas =
     Rerun.stanzas_of
@@ -668,11 +704,129 @@ let refusal_control ~wrapper =
          "@t/runtest-plain";
          "@t/runtest-shared";
        ]);
+  (* ahrefs/ocannl#2857: every Kernel_exec_scan entry resolves against the real compiled [.cmi]
+     interfaces, and planted stale entries (including F7's [Autotune.Context_driver.run] and
+     [Context.run_nonexistent], non-value names, private modules, and missing [.cmi]s) reach the
+     unresolved-entry refusal naming the offending entry. *)
+  let entry_interfaces = Cmi_exports.load entry_cmis in
+  let live_unresolved =
+    check_kernel_exec_entries ~interfaces:entry_interfaces ~compile_entries:Exec.compile_entries
+      ~backend_selector_entries:Exec.backend_selector_entries
+      ~backend_callback_entries:Exec.backend_callback_entries ~seam_callees:Exec.seam_callees
+      ~known_library_exports:Exec.known_library_exports
+  in
+  let exec_entry_messages = ref [] in
+  let fail message =
+    exec_entry_messages := message :: !exec_entry_messages;
+    Test_scan.Refusal_control_manifest.observe_failure ~source
+      ~format:
+        "Kernel_exec_scan.%s entry %s does not resolve in the compiled interfaces: %s \
+         (ahrefs/ocannl#2857)"
+  in
+  let planted_unresolved =
+    check_kernel_exec_entries ~interfaces:entry_interfaces
+      ~compile_entries:
+        [
+          [ "Context"; "run_nonexistent" ];
+          [ "Autotune"; "Context_driver"; "run" ];
+          [ "Context"; "t" ];
+          [ "Context"; "Backends" ];
+          [ "Autotune"; "Make"; "nonexistent_fn" ];
+          [ "Autotune_core"; "Make"; "nonexistent_fn" ];
+          [ "Context__Backends"; "backend_module" ];
+        ]
+      ~backend_selector_entries:[ [ "Backends"; "nonexistent_selector" ] ]
+      ~backend_callback_entries:[ [ "Backends"; "nonexistent_callback" ] ]
+      ~seam_callees:[ "nonexistent_seam" ]
+      ~known_library_exports:
+        [
+          ("Autotune", [ "Ghost_sub" ]);
+          ("Autotune_core", [ "Seeded_memo" ]);
+          ("Autotune_core__", [ "Seeded_memo" ]);
+          ("No_such_root", [ "Sub" ]);
+          ("Context", []);
+          ("Hip_backend", [ "Impl" ]);
+        ]
+  in
+  refuse_unresolved_kernel_exec_entries ~fail planted_unresolved;
+  let planted_entries =
+    List.map planted_unresolved ~f:(fun (u : Cmi_exports.unresolved) ->
+        String.concat ~sep:"." u.entry)
+  in
+  let expected_planted =
+    [
+      "Context.run_nonexistent";
+      "Autotune.Context_driver.run";
+      "Context.t";
+      "Context.Backends";
+      "Autotune.Make.nonexistent_fn";
+      "Autotune_core.Make.nonexistent_fn";
+      "Context__Backends.backend_module";
+      "Backends.nonexistent_selector";
+      "Backends.nonexistent_callback";
+      "Context.nonexistent_seam";
+      "Autotune.Ghost_sub";
+      "Autotune_core.Seeded_memo";
+      "Autotune_core__.Seeded_memo";
+      "No_such_root.Sub";
+      "Context";
+    ]
+  in
+  Verdict.p_empty
+    "every live Kernel_exec_scan entry resolves against the refusal-control compiled interfaces"
+    ~over:Exec.compile_entries live_unresolved;
+  Verdict.p_all
+    "every planted stale, non-value, private, or unknown-root Kernel_exec_scan entry reaches the \
+     compiled-interface refusal naming it"
+    expected_planted ~f:(fun name ->
+      List.equal String.equal planted_entries expected_planted
+      && List.exists !exec_entry_messages ~f:(String.is_substring ~substring:name));
+  let missing_cmi_unresolved =
+    check_kernel_exec_entries ~interfaces:(Cmi_exports.load [])
+      ~compile_entries:[ [ "Context"; "compile" ] ]
+      ~backend_selector_entries:[] ~backend_callback_entries:[] ~seam_callees:[]
+      ~known_library_exports:[]
+  in
+  let missing_member_fails =
+    match
+      ( List.find entry_cmis ~f:(fun p -> String.equal (Stdlib.Filename.basename p) "context.cmi"),
+        List.find entry_cmis ~f:(fun p -> String.equal (Stdlib.Filename.basename p) "context__.cmi")
+      )
+    with
+    | Some ctx_cmi, Some ctx_alias_cmi ->
+        Test_scan.Refusal_control_manifest.with_tree
+          [ ("lib/context.cmi", read ctx_cmi); ("lib/context__.cmi", read ctx_alias_cmi) ]
+          (fun root ->
+            let partial =
+              Cmi_exports.load
+                [
+                  Stdlib.Filename.concat root "lib/context.cmi";
+                  Stdlib.Filename.concat root "lib/context__.cmi";
+                ]
+            in
+            match
+              check_kernel_exec_entries ~interfaces:partial ~compile_entries:[]
+                ~backend_selector_entries:[ [ "Backends"; "backend_module" ] ]
+                ~backend_callback_entries:[] ~seam_callees:[] ~known_library_exports:[]
+            with
+            | [ u ] -> String.is_substring u.Cmi_exports.reason ~substring:"Context__Backends.cmi"
+            | _ -> false)
+    | _ -> false
+  in
+  Verdict.p
+    "missing compiled interfaces (empty hand-over or wrapper without member .cmi) fail closed for \
+     Kernel_exec_scan entries"
+    (List.length missing_cmi_unresolved = 1 && missing_member_fails);
   Test_scan.Refusal_control_manifest.print source
 
 let () =
-  if Array.length argv = 3 && String.equal argv.(1) "--refusal-control" then (
-    refusal_control ~wrapper:argv.(2);
+  if Array.length argv >= 3 && String.equal argv.(1) "--refusal-control" then (
+    let entry_cmis =
+      Array.to_list (Array.subo argv ~pos:3)
+      |> List.filter ~f:(fun path ->
+          String.is_suffix path ~suffix:".cmi" && is_cmi_of entry_libraries path)
+    in
+    refusal_control ~wrapper:argv.(2) ~entry_cmis;
     Stdlib.exit 0);
   let emit_gpu_targets = Array.length argv > 1 && String.equal argv.(1) "--gpu-targets" in
   let root_pos = if emit_gpu_targets then 2 else 1 in
@@ -714,7 +868,20 @@ let () =
      the header: the derivation is what keeps a renderer added to a library from silently widening
      the blind spot, and the module-coverage claim below is what keeps the derivation from failing
      silently in its turn. *)
-  let frontier = Emitter_frontier.derive (List.map (of_suffix ".cmi") ~f:snd) in
+  let all_cmis = List.map (of_suffix ".cmi") ~f:snd in
+  let emitter_cmis =
+    List.filter all_cmis ~f:(fun path -> not (is_cmi_of entry_only_libraries path))
+  in
+  let entry_cmis = List.filter all_cmis ~f:(is_cmi_of entry_libraries) in
+  let frontier = Emitter_frontier.derive emitter_cmis in
+  let entry_interfaces = Cmi_exports.load entry_cmis in
+  let unresolved_exec_entries =
+    check_kernel_exec_entries ~interfaces:entry_interfaces ~compile_entries:Exec.compile_entries
+      ~backend_selector_entries:Exec.backend_selector_entries
+      ~backend_callback_entries:Exec.backend_callback_entries ~seam_callees:Exec.seam_callees
+      ~known_library_exports:Exec.known_library_exports
+  in
+  refuse_unresolved_kernel_exec_entries ~fail:Verdict.fail unresolved_exec_entries;
   let emitters =
     List.map frontier.Emitter_frontier.emitters ~f:(fun e ->
         {
@@ -1244,6 +1411,15 @@ let () =
   Verdict.p_empty "every compiler entry is still spelled by some source handed over"
     ~over:(List.map Exec.compiler_entries ~f:Exec.entry_name)
     (List.map stale_entry_list ~f:Exec.entry_name);
+  Verdict.p_empty
+    "every Kernel_exec_scan entry resolves to an exported value or module in the compiled \
+     interfaces"
+    ~over:
+      (List.map
+         (Exec.compile_entries @ Exec.backend_selector_entries @ Exec.backend_callback_entries)
+         ~f:(String.concat ~sep:"."))
+    (List.map unresolved_exec_entries ~f:(fun (u : Cmi_exports.unresolved) ->
+         u.role ^ ":" ^ String.concat ~sep:"." u.entry));
   Verdict.p_all "every compiler entry names a backend the configuration reader writes"
     Exec.compiler_entries ~f:(fun e ->
       List.mem Rerun.backends e.Exec.entry_backend ~equal:String.equal);
