@@ -10855,7 +10855,7 @@
 
 (test
  (name int_config_refusal)
- ; ocannl-backend: cc -- Context.cpu () and Cc_backend/IR/Row/Autotune probes in fresh child processes.
+ ; ocannl-backend: cc,multidev_cc -- Context.cpu () (cc) and Context.cpu ~threads:2 () (multidev_cc) plus Cc_backend/IR/Row/Autotune probes in fresh child processes.
  ; cc-vector-width: independent -- claims are on config refusal and lazy-first-use resolution.
  (package neural_nets_lib)
  (deps ocannl_config)

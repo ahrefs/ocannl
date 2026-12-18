@@ -1480,7 +1480,9 @@ type virtualize_settings = {
 }
 
 (* Resolved on first use so linking [arrayjit.ir] without compiling reads no [virtualize_*] /
-   [inline_*] keys and a typo does not stop an unrelated program (gh-ocannl-2920). *)
+   [inline_*] keys and a typo does not stop an unrelated program (gh-ocannl-2920). Kept as a
+   top-level [lazy] (so [Config_key_scan.process_lifetime_reads] tracks the 7 keys) behind a
+   double-checked mutex + atomic memo so concurrent domains cannot hit [Lazy.Undefined]. *)
 let virtualize_settings_lazy =
   lazy
     (let max_visits = Utils.registered_int ~arg_name:"virtualize_max_visits" in
@@ -1508,7 +1510,19 @@ let virtualize_settings_lazy =
        footprint_materialization;
      })
 
-let virtualize_settings () = Lazy.force virtualize_settings_lazy
+let virtualize_settings =
+  let lock = Stdlib.Mutex.create () and memo = Atomic.make None in
+  fun () ->
+    match Atomic.get memo with
+    | Some s -> s
+    | None ->
+        Stdlib.Mutex.protect lock (fun () ->
+            match Atomic.get memo with
+            | Some s -> s
+            | None ->
+                let s = Lazy.force virtualize_settings_lazy in
+                Atomic.set memo (Some s);
+                s)
 
 (* gh-ocannl-2196: where one evaluation reads a contributor -- the index expression of a [Get], or a
    gather's static indices with its spliced value. Two equal keys are one cell, so one setter. *)

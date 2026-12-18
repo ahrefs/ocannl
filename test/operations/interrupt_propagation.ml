@@ -35,9 +35,12 @@ let refuses_config = function Error (Utils.Invalid_config_value _) -> true | _ -
 (* --- the autotune config parses --- *)
 
 let () =
-  claim_sweep "flip margin, malformed"
-    (fun () -> Autotune.flip_profit_margin_of_string "fast")
-    ~uninterrupted:refuses_config;
+  Utils.with_stated_config
+    [ ("tune_flip_profit_margin", "fast") ]
+    (fun () ->
+      claim_sweep "flip margin, malformed"
+        (fun () -> Autotune.flip_abandon_ratio ())
+        ~uninterrupted:refuses_config);
   claim_sweep "rate override, malformed"
     (fun () -> Autotune.parse_rate ~key:"model_issue_rate" ~what:"rate" "fast")
     ~uninterrupted:refuses;
