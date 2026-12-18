@@ -1019,7 +1019,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
 
 - Where a check needs an EXEMPTION per site, prefer an in-place marker comment to a central list,
   and give it a grammar rigid enough to be wrong out loud (gh-ocannl-659, the XOR between
-  `(env_var OCANNL_BACKEND)` and `; ocannl-backend: <word> -- <reason>`). Two reasons, and the
+  `(env_var OCANNL_BACKEND)` — uppercase only, for a stanza that can select a backend — and
+  `; ocannl-backend: <word> -- <reason>` — for one that names its backend or links none — placed
+  on the rule of an `(executable)` plus `(rule)` pair). Two reasons, and the
   second is the one that decides it. A central per-site list is the churn and conflict magnet the
   bullet above is about. But the recurrence mechanism is that the next author copies the stanza
   NEXT TO the one they are writing — so the classification has to live there, in the file they are
@@ -1031,7 +1033,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   left a note between two rules. (ii) A MALFORMED MARKER IS A FAILURE, never a shrug: a grammar that
   silently declines to parse leaves its stanza declaring nothing and reports it as if the author had
   written none, which is the worst of both. So the vocabulary is closed (`none|cc|multidev_cc|cuda|
-  hip|metal`), the reason is required and must be more than one word, and the separator is the
+  hip|metal`, several only where the stanza honestly names them), the reason is required and must be more than one word, and the separator is the
   EARLIEST of the spellings admitted rather than the first one that occurs anywhere. The sharper
   form of the same rule, and the one a first draft gets wrong: NEVER NORMALISE WHAT YOU COULD
   REJECT. Filtering empty elements out of a comma list reads `cc,` and `cc,,metal` as a clean
@@ -1782,7 +1784,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   The harness uses path queries for fixture pointers, run discovery, and repeat lock assertions;
   deliberately tested process predicates/identity fixtures still extract functions. Prefer foreground `run` launched through the agent harness's background mode
   (the harness notifies on exit); `start`/`status`/
-  `wait`/`stop` are only for runs that must outlive the launching session. Its own options go
+  `wait`/`stop` are only for runs that must outlive the launching session. A native wave worker
+  follows its brief's `execution slot --bg` plus `bg-run.sh wait` form; `wait last` is only for a
+  run launched without `--bg`. Find a run by `list` or `paths run last`, never by position in
+  `~/.ocannl-test-runs`. Its own options go
   BETWEEN the subcommand and the dune arguments (`run --cap 900 build @alias`); both
   misplacements are refused with exit 2 having run nothing — the option written AFTER the target
   by a guard that knows the correct order and names it, before dune is spawned. Every OTHER
@@ -3185,7 +3190,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   or a `pf` format, written with a line break is refused by `verdict_ratchet`
   (`Verdict_scan.line_break_census`) -- a blank line before a claim goes in a `printf` of its own.
   `Verdict.fail` takes a message, not a label, and stays multi-line with every line prefixed.
-- One claim surface, opened rather than copied. Every test that decides a verdict reaches the claim
+- One claim surface, opened rather than copied. Every test that decides a verdict declares
+  `arrayjit.verdict` (`test/support/verdict.ml`) in `(libraries ...)` -- the bare name fails under
+  `dune build -p` -- phrases every claim so `true` passes (a failed claim exits 1, so it cannot be
+  promoted into the golden), and reaches the claim
   names through `open Verdict.Claims`; nothing in the tree rebinds them per file any more
   (gh-ocannl-815). The aliases the population used to carry were a maintenance defect with a
   demonstrated failure: `Ll_test` re-exported six of the names for the hand-built-IR tests, and the
@@ -6255,7 +6263,7 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
 - Windows CI runs independently on the daily schedule, together with an ubuntu job
   on the OCaml floor the opam files claim (`>= 5.3.0`, against 5.5 everywhere else).
   PR, push and ordinary `workflow_dispatch` runs use the Linux/macOS matrix.
-  AGENTS.md's *Windows verification placement* gives the order. Native Windows answers in
+  The placement order below governs native Windows verification. Native Windows answers in
   minutes where hosted Windows CI takes one to three hours (gh-ocannl-1042).
 - **Native Windows witness readiness and recovery.** For a wave witness, use Ludics'
   [worker request template](https://github.com/lukstafi/ludics/blob/main/issue-wave/templates/shared/requests.md#requests-anything-beyond-your-standing-reservations)
@@ -6340,12 +6348,15 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   (ahrefs/ocannl#1349; staging#1120 did). hipjit 0.3.0.1 and later (arrayjit pins 0.3.0.3) load
   `amdhip64` and `hiprtc` at first use instead of linking them, so an executable starts without
   them; a Windows switch still on 0.2.0 keeps the old failure until it is upgraded.
-- Telling the user that CI is taking the check withdraws the boot request. If a box becomes
-  available after dispatch, let the run finish. Cancelling it leaves a no-verdict that blocks the merge.
-  The fallback dispatches `ci.yml` on the chosen branch with
-  `windows_only: true` and the full `expected_sha`; this opt-in runs only Windows main/training,
-  without duplicating Linux/macOS, formatting or floor jobs (the floor job has its own
-  dispatch, `ocaml_compiler: 5.3.x`; the OCaml and dune traps section says when). Each job rejects a missing or
+- If an unattended witness is unavailable, the coordinator or standalone agent asks the user to boot
+  `rog-nv-win` or `minix-amd-win`, naming the box, commit and check. After 30 unanswered minutes,
+  tell the user through the same channel that CI is taking the check (which withdraws the boot
+  request), dispatch `ci.yml` on the chosen branch with `windows_only: true` and the full
+  `expected_sha`, and cite the run. For a Windows-centered issue, dispatch at most once, then wait
+  for a box. An explicit dispatch gates the head; if a box becomes available after dispatch, let the
+  run finish — cancelling it leaves a no-verdict that blocks the merge. This opt-in runs only
+  Windows main/training, without duplicating Linux/macOS, formatting or floor jobs (the floor job
+  has its own dispatch, `ocaml_compiler: 5.3.x`; the OCaml and dune traps section says when). Each job rejects a missing or
   mismatched intended SHA before dependency setup. Verify the run's `head_sha` and both jobs'
   executed results before counting that evidence; an existing commit needs no new push.
   Do not wait for the independent scheduled sweep to merge a PR. Ordinary current-head PR checks
