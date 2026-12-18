@@ -18353,6 +18353,17 @@
  (modules slice_materialization_order)
  (libraries base ocannl arrayjit.verdict ll_test arrayjit.context))
 
+(test
+ (name slice_virtual_parent)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules slice_virtual_parent)
+ (libraries base ocannl arrayjit.verdict arrayjit.context)
+ (preprocess
+  (pps ppx_ocannl)))
+
 ; gh-ocannl-1004: what Test_scan.Slot_kind says a dune argv reaches -- the half of the fleet slot's
 ; --cpu/--gpu decision that reads the backend markers -- on fixture trees built to separate the
 ; cases: per-test and aggregate aliases, @ and @@, runtest directories, compilation products, the
