@@ -287,7 +287,8 @@ let run_whole_candidate name s q =
   candidate name s (fun opt ->
       [
         Sched.or_raise_transform
-          (Sched.apply_classified (Autotune.sketch_schedule ~accum_prec ~p:q opt) opt);
+          (Result.bind (Autotune.sketch_schedule ~accum_prec ~p:q opt) ~f:(fun sched ->
+               Sched.apply_classified sched opt));
       ])
 
 (* The [F_sketch] candidate scheduling the segment keyed [key] by [q]; also whether a final
@@ -298,7 +299,8 @@ let run_seg_candidate name s ~arity_cuts ~key q =
   Option.map
     (candidate name s (fun opt ->
          let preset seg =
-           if String.equal (seg_key seg) key then Autotune.sketch_schedule ~accum_prec ~p:q seg
+           if String.equal (seg_key seg) key then
+             Sched.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q seg)
            else default_preset seg
          in
          let tuples = fission ~arity_cuts ~preset opt in

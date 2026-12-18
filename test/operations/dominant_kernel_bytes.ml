@@ -64,9 +64,13 @@ let scheduled sched = Sched.apply sched (hermetic base)
 let untiled = scheduled (Sched.default_gpu ~limits (hermetic base))
 
 let applied q =
-  match scheduled (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q (hermetic base)) with
-  | o -> Some o
-  | exception (Invalid_argument _ | Ir.Schedule_outcome.Cause_at _) -> None
+  match
+    Result.bind
+      (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q (hermetic base))
+      ~f:(fun sched -> Sched.apply_classified sched (hermetic base))
+  with
+  | Ok o -> Some o
+  | Error _ -> None
 
 let plans =
   List.filter_map (Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false ~limits base) ~f:applied

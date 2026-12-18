@@ -809,7 +809,8 @@ let () =
     List.filter_map leaves ~f:(fun (sp : Autotune.sketch_params) ->
         match
           Ir.Schedule.apply
-            (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (hermetic lowered))
+            (Ir.Schedule.or_raise_transform
+               (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (hermetic lowered)))
             (hermetic lowered)
         with
         | exception _ -> None
@@ -867,7 +868,8 @@ let () =
     wg_64x8 ~f:(fun sp ->
       let post =
         Ir.Schedule.apply
-          (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (hermetic wg_lowered))
+          (Ir.Schedule.or_raise_transform
+             (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (hermetic wg_lowered)))
           (hermetic wg_lowered)
       in
       let census = CM.operand_census ~is_staged:(CM.staged_in post) post.LL.llc in
@@ -878,7 +880,8 @@ let () =
   let barrier_total sp =
     let post =
       Ir.Schedule.apply
-        (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (hermetic lowered))
+        (Ir.Schedule.or_raise_transform
+           (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (hermetic lowered)))
         (hermetic lowered)
     in
     List.sum (module Float) (CMF.workgroup_barriers post.LL.llc) ~f:(fun b -> b.CM.cx_count)

@@ -191,7 +191,8 @@ let fixture ?(materialize = true) ?(fp16_wide = false) ?scratch_triple tag build
             ~lowered_transform:(fun o ->
               [
                 Sched.or_raise_transform
-                  (Sched.apply_classified (Autotune.sketch_schedule ~accum_prec ~p:q o) o);
+                  (Result.bind (Autotune.sketch_schedule ~accum_prec ~p:q o) ~f:(fun sched ->
+                       Sched.apply_classified sched o));
               ])
             (Context.auto ()) fwd
         in

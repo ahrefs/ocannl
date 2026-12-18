@@ -394,7 +394,11 @@ let () =
     List.fold (Autotune.sketch_seed_params ~is_gpu:false ~is_cpu:true ~limits base) ~init:None
       ~f:(fun best p ->
         let sc =
-          match Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p base) (scratch base) with
+          match
+            Sched.apply
+              (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p base))
+              (scratch base)
+          with
           | post -> score [ post ]
           | exception _ -> None
         in
@@ -566,7 +570,11 @@ let rank_with (limits : Ir.Backend_intf.hardware_limits) (o : LL.optimized) =
     ?peak_memory_bandwidth:limits.peak_memory_bandwidth ~is_global:(CM.global_in o) o.LL.llc
 
 let apply_leaf base p =
-  match Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p base) (scratch base) with
+  match
+    Sched.apply
+      (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p base))
+      (scratch base)
+  with
   | post -> Some post
   | exception _ -> None
 
@@ -1070,7 +1078,8 @@ let () =
           | Some q' when Poly.equal q' q ->
               [
                 Sched.apply
-                  (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p:q' opt)
+                  (Ir.Schedule.or_raise_transform
+                     (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p:q' opt))
                   opt;
               ]
           | _ -> failwith (Printf.sprintf "leaf %d is gone from the compile's lowering" idx)

@@ -150,20 +150,21 @@ let builder_fault (_ : Autotune.sketch_params) = invalid_arg builder_injected
 let () =
   let opt, _, _ = program () in
   let build () = Autotune.sketch_schedule ~accum_prec:Fn.id ~p:conv_params opt in
+  let build_exn () = Sched.or_raise_transform (build ()) in
   let refusal () =
     match build () with
-    | (_ : Sched.schedule) -> None
-    | exception Outcome.Cause_at (Outcome.Transform, Outcome.Illegal_schedule { check; detail })
-      when String.equal check "Autotune.sketch" ->
+    | Ok (_ : Sched.schedule) -> None
+    | Error (Outcome.Illegal_schedule { check; detail }) when String.equal check "Autotune.sketch"
+      ->
         Some detail
-    | exception (_ : exn) -> None
+    | Error _ -> None
   in
   let builder_detail = refusal () in
   p "the builder's no-conv-site precondition refuses typed, as Illegal_schedule \"Autotune.sketch\""
     (Option.exists builder_detail ~f:(String.is_substring ~substring:"no convolution site"));
   List.iter [ true; false ] ~f:(fun strict ->
       pf "strict=%b: the builder refusal reads as a classified decline carrying the refusal" strict
-        (match classify ~strict build with
+        (match classify ~strict build_exn with
         | Error
             (Outcome.Classified
                { phase = Outcome.Transform; cause = Outcome.Illegal_schedule { detail; _ }; _ }) ->
@@ -172,18 +173,18 @@ let () =
   p "an injected Invalid_argument escapes the builder untyped"
     (Autotune.with_sketch_builder_fault builder_fault (fun () ->
          match build () with
-         | (_ : Sched.schedule) -> false
+         | Ok (_ : Sched.schedule) | Error _ -> false
          | exception Invalid_argument detail -> String.equal detail builder_injected
          | exception (_ : exn) -> false));
   p "strict: an untyped builder exception is fatal, its own exception and no cause"
     (Autotune.with_sketch_builder_fault builder_fault (fun () ->
-         match classify ~strict:true build with
+         match classify ~strict:true build_exn with
          | Error (Outcome.Fatal { exn = Invalid_argument detail; cause = None; phase; _ }) ->
              String.equal detail builder_injected && Outcome.equal_phase phase Outcome.Transform
          | Ok _ | Error _ -> false));
   p "permissive: the same exception is contained as Unclassified, never as Illegal_schedule"
     (Autotune.with_sketch_builder_fault builder_fault (fun () ->
-         match classify ~strict:false build with
+         match classify ~strict:false build_exn with
          | Error
              (Outcome.Classified
                 { cause = Outcome.Unclassified { exn_constructor = "Invalid_argument"; _ }; _ }) ->

@@ -172,7 +172,11 @@ let () =
     && List.exists all_gpu ~f:(fun q -> q.Autotune.sk_batch_grid));
   let unfaithful =
     List.filter all_gpu ~f:(fun q ->
-        match Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q opt) opt with
+        match
+          Sched.apply
+            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q opt))
+            opt
+        with
         | o ->
             let actual = Sched.launch_geometry_of_dims (LL.launch_dims o.LL.llc) in
             let predicted = Autotune.matmul_launch_geometry site q in
@@ -221,7 +225,11 @@ let () =
     && List.exists proj_gpu ~f:(fun q -> q.Autotune.sk_batch_inner && not q.Autotune.sk_mma));
   p_all "prediction: every projection GPU seed launches with exactly the predicted geometry"
     proj_gpu ~f:(fun q ->
-      match Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q popt) popt with
+      match
+        Sched.apply
+          (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q popt))
+          popt
+      with
       | o ->
           let actual = Sched.launch_geometry_of_dims (LL.launch_dims o.LL.llc) in
           let ok = Poly.equal (Autotune.matmul_launch_geometry psite q) actual in
@@ -250,7 +258,9 @@ let () =
         && Bool.equal q.Autotune.sk_batch_grid batch_grid)
   in
   let serial_seed = blocktile ~batch_grid:false and twin_seed = blocktile ~batch_grid:true in
-  let applied q = Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q opt) opt in
+  let applied q =
+    Sched.apply (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q opt)) opt
+  in
   let sdims = LL.launch_dims (applied serial_seed).LL.llc in
   let tdims = LL.launch_dims (applied twin_seed).LL.llc in
   p
@@ -368,7 +378,9 @@ let () =
     |> List.filter ~f:(fun q -> q.Autotune.sk_gpu && q.Autotune.sk_conv)
   in
   let apply_conv pre q =
-    Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:q pre) (LL.hermetic_copy pre)
+    Sched.apply
+      (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q pre))
+      (LL.hermetic_copy pre)
   in
   let valid_conv pre q =
     match apply_conv pre q with

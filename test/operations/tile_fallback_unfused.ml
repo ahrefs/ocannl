@@ -165,7 +165,11 @@ let results =
      let runs =
        List.mapi (List.take !seeds 3) ~f:(fun i (p : Autotune.sketch_params) ->
            let nc = mk cpu (Printf.sprintf "tfu%d" (i + 1)) in
-           let transform opt = Sched.apply (Autotune.sketch_schedule ~accum_prec ~p opt) opt in
+           let transform opt =
+             Sched.apply
+               (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p opt))
+               opt
+           in
            let ctx, routine =
              Context.compile
                ~lowered_transform:(fun o -> [ transform o ])

@@ -308,7 +308,7 @@ let leg (c : case) ~expect_prefix ~ko_extents ~nk =
         (tag ^ ": tensorized GPU seeds are proposed under an mma capability")
         (not (List.is_empty mma_seeds));
       p (tag ^ ": CPU sketch seeds are proposed") (not (List.is_empty cpu_seeds));
-      let sched q = Autotune.sketch_schedule ~accum_prec ~p:q o in
+      let sched q = Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q o) in
       p_all
         (tag ^ ": every seed's schedule starts with the enabling prefix")
         (gpu_seeds @ mma_seeds @ cpu_seeds)

@@ -553,7 +553,9 @@ let () =
       let try_seed (s : Autotune.sketch_params) =
         let copy = Ir.Low_level.hermetic_copy opt in
         try
-          let sched = Autotune.sketch_schedule ~accum_prec:Fn.id ~p:s copy in
+          let sched =
+            Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:s copy)
+          in
           let out = Ir.Schedule.apply sched copy in
           Some out
         with _ -> None

@@ -359,7 +359,9 @@ let soundness_pins name ~limits tree (opt : LL.optimized) =
   let applied =
     List.filter_map paths ~f:(fun (path, p) ->
         match
-          Ir.Schedule.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p opt) (scratch opt)
+          Ir.Schedule.apply
+            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p opt))
+            (scratch opt)
         with
         | post -> Some (path, p, Ir.Cost_model.analyze post.LL.llc)
         | exception _ -> None)
@@ -399,7 +401,9 @@ let fragment_pins ?(contracting = true) ?(scratching = false) name ~m_extent ~n_
   let applied, refused =
     List.partition_map tensorized ~f:(fun (path, p) ->
         match
-          Ir.Schedule.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p opt) (scratch opt)
+          Ir.Schedule.apply
+            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p opt))
+            (scratch opt)
         with
         | post -> First (path, p, post, Ir.Cost_model.analyze post.LL.llc)
         | exception _ -> Second p)
@@ -517,7 +521,9 @@ let pick_audit ?(is_gpu = false) name ~limits (opt : LL.optimized) =
   | Some tree -> (
       let score_p p =
         match
-          Ir.Schedule.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p opt) (scratch opt)
+          Ir.Schedule.apply
+            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p opt))
+            (scratch opt)
         with
         | post -> score [ post ]
         | exception _ -> None

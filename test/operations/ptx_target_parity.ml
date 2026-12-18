@@ -152,7 +152,13 @@ let () =
          ("natural", fun opt -> [ opt ])
          :: List.map (Lazy.force seeds) ~f:(fun sp ->
              ( Autotune.sketch_params_label sp,
-               fun opt -> [ Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:sp opt) opt ] ))
+               fun opt ->
+                 [
+                   Sched.apply
+                     (Ir.Schedule.or_raise_transform
+                        (Autotune.sketch_schedule ~accum_prec ~p:sp opt))
+                     opt;
+                 ] ))
        in
        let results =
          List.mapi variants ~f:(fun i (label, transform) ->

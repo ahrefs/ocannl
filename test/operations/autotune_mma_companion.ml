@@ -103,7 +103,11 @@ let () =
      (tensorized synthetic_limits) ~f:(fun sp ->
        match
          let s = Ll_test.hermetic_copy opt in
-         let post = Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:sp s) s in
+         let post =
+           Sched.apply
+             (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp s))
+             s
+         in
          Ir.Low_level.validate_parallel post.Ir.Low_level.optimize_ctx.placements post.llc
        with
        | () -> true
@@ -137,7 +141,9 @@ let () =
       (List.init n_seeds ~f:(fun k ->
            let transform opt =
              let p = List.nth_exn (seeds_of opt) k in
-             Sched.apply (Autotune.sketch_schedule ~accum_prec ~p opt) opt
+             Sched.apply
+               (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p opt))
+               opt
            in
            match
              let sctx, sroutine =

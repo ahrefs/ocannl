@@ -175,11 +175,9 @@ let () =
             p
       in
       if Poly.equal p refused then
-        raise
-          (Ir.Schedule_outcome.Cause_at
-             ( Ir.Schedule_outcome.Transform,
-               Ir.Schedule_outcome.Illegal_schedule { check = "Autotune.sketch"; detail = injected }
-             ))
+        Error
+          (Ir.Schedule_outcome.Illegal_schedule { check = "Autotune.sketch"; detail = injected })
+      else Ok ()
     in
     let result =
       Autotune.Seam.with_value Autotune.on_candidate_attempt (fun label ->
