@@ -16,10 +16,11 @@
    the staging scope, and a split of a loop outside it.
 
    The base is the staged + tensorized matmul composition of schedule_pipelined_matmul (both stages
-   anchored at k_o). The legality claims are structural and run on every backend. On a GPU backend
-   the compile legs also show the oracle agrees with the renderer: each refused move, compiled
-   anyway as a candidate, is C_syntax's typed Backend_codegen decline, while the admitted move
-   compiles and computes the serial twin's values.
+   anchored at k_o). The legality claims are structural and run on every backend; the compile legs
+   also run on every backend (including cc's serialized workgroup-staging path, gh-ocannl-1463),
+   showing the oracle agrees with the renderer: each refused move, compiled anyway as a candidate,
+   is C_syntax's typed Backend_codegen decline, while the admitted move compiles and computes the
+   serial twin's values.
 
    The cross-reference (post-wave task of #1119): the oracle and the renderer state the same two
    facts, so each side's vocabulary is DERIVED here, never restated — the oracle's reasons from
@@ -43,9 +44,6 @@ module Numerics = Ir.Numerics
 let () = Numerics.set_policy { (Numerics.get ()) with tf32_matmuls = false }
 
 open Verdict.Claims
-
-let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
-let on_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name backend_name)
 
 let named name (comp : Asgns.comp) : Asgns.comp =
   { comp with asgns = Asgns.Block_comment (name, comp.asgns) }
@@ -298,14 +296,13 @@ let () =
     in
     (mcm, Option.value_map !compiled_ir ~default:[] ~f:violations, outcome)
   in
-  (* The C backends reject the workgroup-shared composition before either renderer check, so the
-     population exists only on a GPU backend. *)
+  (* Both GPU backends and cc (via [serialize_workgroup_barriers]) compile the workgroup-shared
+     composition, so every backend checks oracle/renderer agreement on the compiled IR — including
+     cc's serialized workgroup-staging path (gh-ocannl-1463). *)
   let compiled =
-    if on_gpu then
-      List.mapi moves ~f:(fun idx (_, _, mk) ->
-          let mcm, vs, outcome = compile_move ~idx mk in
-          (idx, mcm, vs, outcome))
-    else []
+    List.mapi moves ~f:(fun idx (_, _, mk) ->
+        let mcm, vs, outcome = compile_move ~idx mk in
+        (idx, mcm, vs, outcome))
   in
   let renderer_agrees (idx, mcm, vs, outcome) =
     match (vs, outcome) with
@@ -339,7 +336,7 @@ let () =
           (Sexp.to_string_hum (List.sexp_of_t Sched.sexp_of_pipeline_violation vs));
         false
   in
-  gated_all ~when_:on_gpu ~on:backend_name
+  p_all
     "on the IR it was compiled from, each renderer decline states one of the oracle's violations, \
      and a fixture with none compiles and runs"
     compiled ~f:renderer_agrees;
@@ -354,10 +351,8 @@ let () =
                  (List.find vs ~f:(decline_states cause))
            | _ -> None))
   in
-  if on_gpu then
-    Stdio.eprintf "reasons: [%s]; stated by the renderer's declines: [%s]\n%!"
-      (String.concat ~sep:"; " reasons)
-      (String.concat ~sep:"; " declined);
-  gated ~when_:on_gpu ~on:backend_name
-    "the reasons the renderer's declines state are exactly pipeline_violation's"
+  Stdio.eprintf "reasons: [%s]; stated by the renderer's declines: [%s]\n%!"
+    (String.concat ~sep:"; " reasons)
+    (String.concat ~sep:"; " declined);
+  p "the reasons the renderer's declines state are exactly pipeline_violation's"
     (List.equal String.equal declined reasons)

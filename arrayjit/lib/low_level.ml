@@ -1674,6 +1674,7 @@ type optimized = {
   masked_fragments : Set.M(Tnode).t;
   swizzled : swizzle_kind Map.M(Tnode).t;
   pipelined : pipelined_tile Map.M(Tnode).t;
+  privatized_tiles : (Tnode.t * Tnode.t) list;
   zero_fringe : Set.M(Tnode).t;
   flip_candidates : flip_candidate list;
   spliced_rbw : Set.M(Tnode).t;
@@ -12088,6 +12089,90 @@ and scalar_has_set_local (sc : scalar_t) =
    bug it is instead of reading as a refused schedule. *)
 exception Parallel_violation of parallel_violation
 
+let outer_local_write_in_hardware_loop ~(reassociable : Tn.t -> bool)
+    ~(active_loop :
+       index:Indexing.symbol -> axis:axis_type -> from_:int -> to_:int -> body:t -> axis_type option)
+    (llc : t) : (Indexing.symbol * axis_type * scope_id) option =
+  if not (has_set_local llc) then None
+  else
+    let unlicensed_axis : axis_type Hashtbl.M(Scope_id).t Hashtbl.M(Indexing.Symbol).t =
+      Hashtbl.create (module Indexing.Symbol)
+    in
+    let record_unlicensed ~loop_sym ~axis id =
+      let per_loop =
+        Hashtbl.find_or_add unlicensed_axis loop_sym ~default:(fun () ->
+            Hashtbl.create (module Scope_id))
+      in
+      ignore (Hashtbl.add per_loop ~key:id ~data:axis)
+    in
+    let hooks =
+      {
+        (Access_fold.hooks ()) with
+        statement =
+          (fun _ctx stack stmt ->
+            match classify_statement stmt with
+            | Local_write -> (
+                match stmt with
+                | Set_local (id, _) ->
+                    List.iter stack ~f:(function
+                      | Some (loop_sym, axis, licensed_id)
+                        when not (Option.equal Scope_id.equal licensed_id (Some id)) ->
+                          record_unlicensed ~loop_sym ~axis id
+                      | Some _ | None -> ());
+                    Access_fold.Continue stack
+                | _ -> Access_fold.Continue stack)
+            | Structural -> (
+                match stmt with
+                | For_loop { index; from_; to_; axis; body; _ } ->
+                    if to_ < from_ then Access_fold.Prune stack
+                    else
+                      let entry =
+                        match active_loop ~index ~axis ~from_ ~to_ ~body with
+                        | Some effective_axis ->
+                            let licensed_id =
+                              match effective_axis with
+                              | Workgroup_reduce ->
+                                  lane_all_reduce_local ~reassociable ~index
+                                    ~extent:(to_ - from_ + 1)
+                                    body
+                              | Grid | Workgroup | Serial | Unrolled | Vectorized -> None
+                            in
+                            Some (index, effective_axis, licensed_id)
+                        | None -> None
+                      in
+                      Access_fold.Continue (entry :: stack)
+                | _ -> Access_fold.Continue stack)
+            | Benign | Local_decl | Guard | Scan | Sync_effect | Opaque_effect | Zero_write _
+            | Indexed_write _ | Dynamic_write _ | Cooperative_write _ ->
+                Access_fold.Continue stack);
+        after_statement =
+          (fun _ctx stack stmt ->
+            match stmt with
+            | For_loop _ -> ( match stack with _ :: rest -> rest | [] -> [])
+            | _ -> stack);
+      }
+    in
+    ignore (Access_fold.fold ~policy:Access_fold.live ~hooks ~init:[] llc);
+    if Hashtbl.is_empty unlicensed_axis then None
+    else
+      let _, effects = affine_relations llc in
+      let binders = local_binders_of_effects effects in
+      List.find_map effects ~f:(fun (e : _ Affine.statement_effect) ->
+          match e.Affine.e_kind with
+          | Affine.Local_write { local_tn; local_id } when Affine.loops_live e.Affine.e_loops ->
+              let id = { tn = local_tn; scope_id = local_id } in
+              List.find_map (Affine.Loop_chain.to_alist e.Affine.e_loops) ~f:(fun (sym, _) ->
+                  match Hashtbl.find unlicensed_axis sym with
+                  | Some by_id -> (
+                      match Hashtbl.find by_id id with
+                      | Some axis when not (local_bound_in_loop binders ~loop_index:sym id) ->
+                          Some (sym, axis, id)
+                      | _ -> None)
+                  | None -> None)
+          | Affine.Local_write _ | Affine.Local_declare _ | Affine.Local_read _ | Affine.Scope_body
+          | Affine.Merge_read _ | Affine.Barrier | Affine.Staged | Affine.Mma ->
+              None)
+
 let check_parallel ~warp_size ~reassociable ~fork_join plc (llc : t) : unit =
   let violation v = raise (Parallel_violation v) in
   let axes = hardware_axes llc in
@@ -12150,88 +12235,18 @@ let check_parallel ~warp_size ~reassociable ~fork_join plc (llc : t) : unit =
        [affine_relations] at most once for the kernel, and only when the kernel contains a
        [Set_local]. Under [fork_join], cc keeps its serial [Grid_scope_local_escapes] fallback and
        serial nested-Grid / Workgroup loops. *)
-    if (not fork_join) && (not (List.is_empty active)) && has_set_local llc then (
-      let unlicensed_axis : axis_type Hashtbl.M(Scope_id).t Hashtbl.M(Indexing.Symbol).t =
-        Hashtbl.create (module Indexing.Symbol)
-      in
-      let record_unlicensed ~loop_sym ~axis id =
-        let per_loop =
-          Hashtbl.find_or_add unlicensed_axis loop_sym ~default:(fun () ->
-              Hashtbl.create (module Scope_id))
-        in
-        ignore (Hashtbl.add per_loop ~key:id ~data:axis)
-      in
-      let hooks =
-        {
-          (Access_fold.hooks ()) with
-          statement =
-            (fun _ctx stack stmt ->
-              match classify_statement stmt with
-              | Local_write -> (
-                  match stmt with
-                  | Set_local (id, _) ->
-                      List.iter stack ~f:(function
-                        | Some (loop_sym, axis, licensed_id)
-                          when not (Option.equal Scope_id.equal licensed_id (Some id)) ->
-                            record_unlicensed ~loop_sym ~axis id
-                        | Some _ | None -> ());
-                      Access_fold.Continue stack
-                  | _ -> Access_fold.Continue stack)
-              | Structural -> (
-                  match stmt with
-                  | For_loop { index; from_; to_; axis; body; _ } ->
-                      if to_ < from_ then Access_fold.Prune stack
-                      else
-                        let entry =
-                          match hardware_kind_of_axis axis with
-                          | Some kind ->
-                              let slot = hardware_depth kind body in
-                              if List.mem active (kind, slot) ~equal:pair_equal then
-                                let licensed_id =
-                                  match axis with
-                                  | Workgroup_reduce ->
-                                      lane_all_reduce_local ~reassociable ~index
-                                        ~extent:(to_ - from_ + 1)
-                                        body
-                                  | Grid | Workgroup | Serial | Unrolled | Vectorized -> None
-                                in
-                                Some (index, axis, licensed_id)
-                              else None
-                          | None -> None
-                        in
-                        Access_fold.Continue (entry :: stack)
-                  | _ -> Access_fold.Continue stack)
-              | Benign | Local_decl | Guard | Scan | Sync_effect | Opaque_effect | Zero_write _
-              | Indexed_write _ | Dynamic_write _ | Cooperative_write _ ->
-                  Access_fold.Continue stack);
-          after_statement =
-            (fun _ctx stack stmt ->
-              match stmt with
-              | For_loop _ -> ( match stack with _ :: rest -> rest | [] -> [])
-              | _ -> stack);
-        }
-      in
-      ignore (Access_fold.fold ~policy:Access_fold.live ~hooks ~init:[] llc);
-      if not (Hashtbl.is_empty unlicensed_axis) then
-        let _, effects = affine_relations llc in
-        let binders = local_binders_of_effects effects in
-        List.iter effects ~f:(fun (e : _ Affine.statement_effect) ->
-            match e.Affine.e_kind with
-            | Affine.Local_write { local_tn; local_id } when Affine.loops_live e.Affine.e_loops ->
-                let id = { tn = local_tn; scope_id = local_id } in
-                List.iter (Affine.Loop_chain.to_alist e.Affine.e_loops) ~f:(fun (sym, _) ->
-                    match Hashtbl.find unlicensed_axis sym with
-                    | Some by_id -> (
-                        match Hashtbl.find by_id id with
-                        | Some axis when not (local_bound_in_loop binders ~loop_index:sym id) ->
-                            violation
-                              (Outer_local_write_in_hardware_loop { loop = sym; axis; local = id })
-                        | _ -> ())
-                    | None -> ())
-            | Affine.Local_write _ | Affine.Local_declare _ | Affine.Local_read _
-            | Affine.Scope_body | Affine.Merge_read _ | Affine.Barrier | Affine.Staged | Affine.Mma
-              ->
-                ()));
+    if (not fork_join) && not (List.is_empty active) then
+      Option.iter
+        (outer_local_write_in_hardware_loop ~reassociable
+           ~active_loop:(fun ~index:_ ~axis ~from_:_ ~to_:_ ~body ->
+             match hardware_kind_of_axis axis with
+             | Some kind ->
+                 let slot = hardware_depth kind body in
+                 if List.mem active (kind, slot) ~equal:pair_equal then Some axis else None
+             | None -> None)
+           llc)
+        ~f:(fun (loop, axis, local) ->
+          violation (Outer_local_write_in_hardware_loop { loop; axis; local }));
     let slot_of_index = List.map axes ~f:(fun a -> (a.ha_index, (a.ha_kind, a.ha_slot))) in
     let check_covered_write ~covered tn =
       let missing = List.filter active ~f:(fun p -> not (List.mem covered p ~equal:pair_equal)) in
@@ -16012,6 +16027,7 @@ let%diagn2_sexp specialize_proc ?(blends_value_selects = false) ?(accum_prec = F
     masked_fragments = Set.empty (module Tnode);
     swizzled = Map.empty (module Tnode);
     pipelined = Map.empty (module Tnode);
+    privatized_tiles = [];
     zero_fringe = Set.empty (module Tnode);
     flip_candidates;
     spliced_rbw;
@@ -17374,6 +17390,7 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
   let placements = Tn.Placements.copy proc.optimize_ctx.placements in
   let simdgroup_fragments = ref proc.simdgroup_fragments in
   let masked_fragments = ref proc.masked_fragments in
+  let privatized_tiles = ref proc.privatized_tiles in
   (* Step 4: when the workgroup has multiple threads and contains synchronization points, replicate
      thread-private [Local] arrays and barrier-crossing statement-level locals per workgroup thread,
      and lower sync-bearing [Scan_loop]s into explicit carried-state arrays + serial loops. *)
@@ -17422,6 +17439,9 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
             fragment_scope_tiles := Set.add (Set.remove !fragment_scope_tiles tn) rep;
           simdgroup_fragments := Set.remove !simdgroup_fragments tn;
           masked_fragments := Set.remove !masked_fragments tn;
+          privatized_tiles :=
+            List.map !privatized_tiles ~f:(fun (target, tile) ->
+                (target, if Tn.equal tile tn then rep else tile));
           Hashtbl.set tn_replicas ~key:tn.Tn.uid ~data:rep);
       let promoted_locals : Tn.t Hashtbl.M(Scope_id).t = Hashtbl.create (module Scope_id) in
       let promote_scope_id id =
@@ -18080,6 +18100,7 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
       optimize_ctx = { proc.optimize_ctx with placements };
       simdgroup_fragments = !simdgroup_fragments;
       masked_fragments = !masked_fragments;
+      privatized_tiles = !privatized_tiles;
     }
   in
   { sw_proc; sw_grid_loops; sw_minted_tns = List.rev !minted_tns }

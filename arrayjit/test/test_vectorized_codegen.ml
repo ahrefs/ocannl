@@ -34,6 +34,7 @@ let make_optimized llc tns : LL.optimized =
     masked_fragments = Base.Set.empty (module Tn);
     swizzled = Base.Map.empty (module Tn);
     pipelined = Base.Map.empty (module Tn);
+    privatized_tiles = [];
     zero_fringe = Base.Set.empty (module Tn);
     flip_candidates = [];
     spliced_rbw = Base.Set.empty (module Tn);

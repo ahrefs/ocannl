@@ -292,3 +292,97 @@ let () =
               (LL.hermetic_copy opt)
           in
           List.concat_map tuples ~f:(fun (_, pre, _, post) -> [ pre; post ])))
+
+(* Leg 5 (gh-ocannl-1463): fact-aware [op_legality] and finished-kernel [Validated.check] leave both
+   [traced_store] and [optimize_ctx.placements] untouched, and never invoke a [Staged_compilation]
+   callback embedded in the IR. *)
+let placements_snapshot (plc : Ir.Tnode.Placements.t) =
+  Hashtbl.to_alist plc.table
+  |> List.map ~f:(fun (tn, (mode, prov)) ->
+      ( tn.Ir.Tnode.uid,
+        Sexp.to_string
+          (Sexp.List [ Ir.Tnode.sexp_of_memory_mode mode; Ir.Tnode.sexp_of_provenance prov ]) ))
+  |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
+
+let () =
+  let a = NTDSL.ndarray (values ~n:32 ~stride:17) ~label:[ "pri_v_a" ] ~output_dims:[ 32 ] () in
+  let%op s = a ++ "i=>0" in
+  let opt = capture (named "pri_validated" (Train.forward s)) in
+  (* Include a node whose placement is still undecided ([raw_entry = None] with [Never_virtual]
+     intent) written under a [Zero_out], so a forcing query inside [Validated.check] would settle it
+     into the caller's placements table. *)
+  let unsettled =
+    Ir.Tnode.create (Ir.Tnode.Specified Ir.Ops.single) ~id:262_500_001
+      ~label:(Ir.Tnode.Label.of_string "pri_unsettled")
+      ~unpadded_dims:(lazy [| 4 |])
+      ~padding:(lazy None)
+      ()
+  in
+  Ir.Tnode.update_memory_mode unsettled Ir.Tnode.Never_virtual (Site "999:test-setup");
+  let loop_sym = List.hd_exn (List.hd_exn (Ll_test.nest_paths opt.LL.llc)) in
+  let grid_opt =
+    Sched.apply [ Sched.Retype { axis = loop_sym; ty = LL.Grid } ] (LL.hermetic_copy opt)
+  in
+  let callback_ran = ref false in
+  let with_staged =
+    {
+      opt with
+      LL.llc =
+        LL.Seq
+          ( LL.Staged_compilation
+              (fun () ->
+                callback_ran := true;
+                failwith "Staged_compilation callback invoked by legality probe"),
+            LL.Seq (LL.Zero_out unsettled, opt.LL.llc) );
+    }
+  in
+  let validated_input =
+    {
+      grid_opt with
+      LL.llc =
+        LL.Seq
+          ( LL.Staged_compilation
+              (fun () ->
+                callback_ran := true;
+                failwith "Staged_compilation callback invoked by legality probe"),
+            LL.Seq (LL.Zero_out unsettled, grid_opt.LL.llc) );
+    }
+  in
+  let facts = Ll_test.cuda_like_legality_facts () in
+  let plc = with_staged.LL.optimize_ctx.LL.placements in
+  let vplc = validated_input.LL.optimize_ctx.LL.placements in
+  let raw_before = Ir.Tnode.Placements.raw_entry plc unsettled in
+  let vraw_before = Ir.Tnode.Placements.raw_entry vplc unsettled in
+  let before_records = records with_staged.LL.traced_store in
+  let before_placements = placements_snapshot plc in
+  let vbefore_records = records validated_input.LL.traced_store in
+  let vbefore_placements = placements_snapshot vplc in
+  ignore
+    (Sched.op_legality ~facts with_staged (Sched.Retype { axis = loop_sym; ty = LL.Grid })
+      : Sched.op_verdict);
+  let sp, _, _ = Sched.split ~axis:loop_sym ~factor:8 ~outer:LL.Grid ~inner:LL.Serial in
+  ignore (Sched.op_legality ~facts with_staged sp : Sched.op_verdict);
+  let validated_hit_zero_out =
+    match Sched.Validated.check ~facts validated_input with
+    | Error (Sched.Parallel_violation (LL.Zero_out_in_parallel _)) -> true
+    | _ -> false
+  in
+  let raw_after = Ir.Tnode.Placements.raw_entry plc unsettled in
+  let vraw_after = Ir.Tnode.Placements.raw_entry vplc unsettled in
+  let after_records = records with_staged.LL.traced_store in
+  let after_placements = placements_snapshot plc in
+  let vafter_records = records validated_input.LL.traced_store in
+  let vafter_placements = placements_snapshot vplc in
+  let equal_pairs =
+    List.equal (fun (id1, s1) (id2, s2) -> Int.equal id1 id2 && String.equal s1 s2)
+  in
+  p
+    "fact-aware op_legality and Validated.check leave traced records and placements untouched \
+     (including undecided Never_virtual nodes) and never invoke Staged_compilation callbacks"
+    (validated_hit_zero_out && Option.is_none raw_before && Option.is_none raw_after
+   && Option.is_none vraw_before && Option.is_none vraw_after
+    && equal_pairs before_records after_records
+    && equal_pairs before_placements after_placements
+    && equal_pairs vbefore_records vafter_records
+    && equal_pairs vbefore_placements vafter_placements
+    && not !callback_ran)

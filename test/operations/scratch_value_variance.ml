@@ -45,6 +45,7 @@ let hand_built ~stmts ~tns_on_device ~tns_local =
     masked_fragments = Set.empty (module Tn);
     swizzled = Map.empty (module Tn);
     pipelined = Map.empty (module Tn);
+    privatized_tiles = [];
     zero_fringe = Set.empty (module Tn);
     flip_candidates = [];
     spliced_rbw = Base.Set.empty (module Tn);

@@ -8334,11 +8334,11 @@ box.
   `structural` and carries a control in the same leg (the host's backend, a threshold above the
   fixture, no matrix unit, the unfolded pipeline) under which the premise must be absent. What stays
   GPU-only is what needs the device: emitted dialect text, execution, device numerics, timing and
-  driver refusals. The renderer's binding-race check, whose thread and storage environment is
-  renderer state, is asked through the render itself: `C_syntax.Compile_driver.binding_race`
-  renders a routine in a dialect without compiling and answers the refusal's detail, and
-  `Ll_test.cuda_like_binding_race` asks it of `Cuda_like_config`'s CUDA syntax on any host
-  (gh-ocannl-1780; `hardware_warp_shuffle` judges every racing body and every rendering one). A
+  driver refusals. Finished-kernel binding legality is asked directly without rendering through
+  `Schedule.Validated.check` under a backend's `Backend_intf.legality_facts`, and
+  `Ll_test.cuda_like_binding_race` asks it of `Cuda_like_config`'s CUDA facts on any host
+  (gh-ocannl-1780, gh-ocannl-1463; `hardware_warp_shuffle` judges every racing body and every
+  rendering one). A
   test-local seeding helper that reads the running backend takes an optional
   `Ll_test.tuner_target` defaulting to it, so the same probe feeds the device leg and the stand-in
   one (`schedule_strided_1x1`'s f16 sites). A model decision is judged for a stand-in target

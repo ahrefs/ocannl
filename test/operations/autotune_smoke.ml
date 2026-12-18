@@ -157,6 +157,7 @@ let () =
         masked_fragments = Set.empty (module Ir.Tnode);
         swizzled = Map.empty (module Ir.Tnode);
         pipelined = Map.empty (module Ir.Tnode);
+        privatized_tiles = [];
         zero_fringe = Set.empty (module Ir.Tnode);
         flip_candidates = [];
         spliced_rbw = Base.Set.empty (module Ir.Tnode);

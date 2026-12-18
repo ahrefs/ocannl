@@ -110,8 +110,19 @@ let show (p : Autotune.sketch_params) =
   (* Likewise (gh-ocannl-619): only a schedule-carried geometry prints. *)
   match p.Autotune.sk_tile with None -> "" | Some t -> " tile:" ^ Ir.Register_tile.to_string t
 
+let report_seed_count ?fusion name seeds =
+  match fusion with
+  | None ->
+      Stdio.eprintf "sketch_family_tree (not part of the golden): %s seeds=%d\n%!" name
+        (List.length seeds)
+  | Some (unfused, fused) ->
+      Stdio.eprintf
+        "sketch_family_tree (not part of the golden): %s seeds=%d (%d unfused + %d fused)\n%!" name
+        (List.length seeds) (List.length unfused) (List.length fused)
+
 let section name ~is_gpu ~is_cpu ~limits opt =
   let seeds = Autotune.sketch_seed_params ~is_gpu ~is_cpu ~limits opt in
+  report_seed_count name seeds;
   Stdio.printf "== %s: %d seeds ==\n" name (List.length seeds);
   List.iteri seeds ~f:(fun i p -> Stdio.printf "%2d  %s\n" i (show p));
   seeds
@@ -557,6 +568,7 @@ let awkward_section name ~is_gpu ~is_cpu ~limits opt =
   | None -> Stdio.printf "== %s: no site detected ==\n" name
   | Some tree ->
       let seeds = Autotune.sketch_seed_params ~is_gpu ~is_cpu ~limits opt in
+      report_seed_count name seeds;
       Stdio.printf "== %s: %d seeds ==\n" name (List.length seeds);
       Verdict.p "tree leaves = flat enumeration"
         (List.equal (fun a b -> String.equal (show a) (show b)) (Sspace.leaves tree) seeds);
@@ -1132,6 +1144,7 @@ let () =
     | Some tree ->
         let seeds = Autotune.sketch_seed_params ~is_gpu ~is_cpu ~limits opt in
         let unfused, fused = List.partition_tf seeds ~f:(fun p -> not p.Autotune.sk_epilogue) in
+        report_seed_count ~fusion:(unfused, fused) name seeds;
         Stdio.printf "== %s: %d seeds (%d unfused + %d fused), %d choice nodes, depth %d ==\n" name
           (List.length seeds) (List.length unfused) (List.length fused) (Sspace.count_choices tree)
           (Sspace.depth tree);

@@ -42,7 +42,9 @@ let narrow_cpu_limits =
   { cpu_limits with Ir.Backend_intf.simd_vector = { Ir.Vector_file.bytes = 4; registers = 16 } }
 
 (* The census lines on stderr for reading, outside the golden. *)
-let show ~where c = List.iter (Autotune.seeding_census_lines ~where c) ~f:(Stdio.eprintf "%s\n")
+let show ~where c =
+  List.iter (Autotune.seeding_census_lines ~where c) ~f:(fun line ->
+      Stdio.eprintf "seeding_census (not part of the golden): %s\n%!" line)
 
 let census ~where ~is_gpu ~limits opt =
   let c = Autotune.seeding_census ~is_gpu ~is_cpu:(not is_gpu) ~limits opt in

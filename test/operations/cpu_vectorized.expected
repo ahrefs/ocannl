@@ -37,8 +37,14 @@ outer scope local leaves a Workgroup retype unproven: true
 inner scope local keeps a Workgroup retype proven: true
 inner scope local: the Workgroup retype matches the materialized serial loop: true
 inner scope local: Workgroup retype binds the loop to a hardware register: true
+outer scope local (Workgroup retype): op_legality without facts stays Op_unknown: true
+outer scope local (Workgroup retype): op_legality with CC facts stays Op_unknown: true
+outer scope local (Workgroup retype): op_legality with CUDA-like facts returns Op_illegal: true
 outer scope local (Workgroup retype): parallel_violation ~fork_join:false returns Outer_local_write_in_hardware_loop: true
 outer scope local (Workgroup retype): refused on GPU or falls back to exact serial values on CPU: true
+outer scope local (Grid retype): op_legality without facts stays Op_unknown: true
+outer scope local (Grid retype): op_legality with CC facts stays Op_unknown: true
+outer scope local (Grid retype): op_legality with CUDA-like facts returns Op_illegal: true
 outer scope local (Grid retype): parallel_violation ~fork_join:false returns Outer_local_write_in_hardware_loop: true
 outer scope local (Grid retype): refused on GPU or falls back to exact serial values on CPU: true
 default_gpu leaves a loop writing an outer scope local unannotated: true

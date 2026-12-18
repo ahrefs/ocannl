@@ -6,7 +6,7 @@ op_legality asked of the program the Privatize and the Unroll left calls all thr
 a Vectorized retype or an in-place Unroll of that scope-nested loop, and the same Stage applied ahead of the Unroll (its loads then keep the nest from minting a scope), are admitted by apply and not called illegal by op_legality: true
 without a breaking op the privatized tile stays f32, passes the re-check, and executes to the entry program's once-narrowed value (258): true
 after a Privatize, a Grid or Workgroup Retype of a loop the tile's cell omits, between the tile's transfers and its update, is refused at the Retype, typed, through apply_classified and schedule_legality: true
-op_legality judging that Retype alone, on the program an earlier apply privatized, does not call it illegal: it has no record of the tile: true
+op_legality and a second apply_classified judging that Retype alone, on the program an earlier apply privatized, refuse it as privatize_tile_lifetime (while admitting a Vectorized Retype): true
 on a storage-precision tile, a Grid Retype of an inner loop its cell mentions, or of the privatized loop itself, is refused at the Retype too: true
 a Grid Retype of a loop enclosing the tile's transfers, and a Vectorized Retype of the omitted loop, are admitted: true
 a Privatize over the outer half of a Split of the localizing loop widens like that loop (258 with the serial rendering, on an f32 tile): true
