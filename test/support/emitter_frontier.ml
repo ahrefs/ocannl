@@ -103,19 +103,46 @@ type aliases = { documents : Set.M(String).t; buffers : Set.M(String).t }
 
 let no_aliases = { documents = Set.empty (module String); buffers = Set.empty (module String) }
 
+(** The library a module belongs to: itself, with dune's trailing [__] taken off. A library whose
+    modules include one of its own name ([utils.ml] in [arrayjit.utils]) keeps that module as
+    [Utils] and puts the aliases in [Utils__]; one that does not ([arrayjit.ir]) puts them in [Ir].
+    Stripping the underscores files both under one library. *)
+let library_of_module m = Option.value (String.chop_suffix m ~suffix:"__") ~default:m
+
+(** Normalises a path spelled through a scanned wrapped library's alias module
+    ([Ir.C_syntax.C_syntax_config], [Utils__.Cpu_topology.S]) to the member-module key this scan
+    stores ([Ir__C_syntax.C_syntax_config], [Utils__Cpu_topology.S]) (gh-ocannl-2878).
+
+    [libraries] is derived from the scanned wrapped libraries in {!derive}, never hand-maintained.
+    Returns [None] for paths with fewer than three components (which name a wrapper-top-level
+    binding rather than a member's), paths whose leading component is not a scanned library (or its
+    [<Lib>__] alias wrapper), and paths already spelled with a member prefix ([Ir__C_syntax.*]). *)
+let normalise_library_alias ~libraries path_name =
+  match String.split path_name ~on:'.' with
+  | lib :: member :: (_ :: _ as rest) when not (String.is_empty member) ->
+      let library = library_of_module lib in
+      if Set.mem libraries library then
+        Some (String.concat ~sep:"." ((library ^ "__" ^ member) :: rest))
+      else None
+  | _ -> None
+
 (** The keys a type path could name, innermost scope first.
 
-    [scope] is where the type is USED, as a path prefix ["Ir__Low_level.Canonical_render."]. A path
-    with a dot in it already says which module it came from and is looked up as it stands; a bare
-    one is a type in scope, so every enclosing module is a candidate -- [policy] inside
-    [Canonical_render] and [t] inside [Low_level] are both spelled bare where they are used.
+    [scope] is where the type is USED, as a path prefix ["Ir__Low_level.Canonical_render."]. A bare
+    name is in scope, so every enclosing module is a candidate -- [policy] inside [Canonical_render]
+    and [t] inside [Low_level] are both spelled bare where they are used. A dotted path can be
+    relative to an enclosing scope ([Outer.t]), spelled with a member-interface prefix
+    ([Ir__Low_level.rendered]), or spelled through a scanned library's wrapper alias
+    ([Ir.C_syntax.mma_emission], [Utils__.Cpu_topology.t]), which {!normalise_library_alias} maps to
+    the member-interface prefix ([Ir__C_syntax.mma_emission], [Utils__Cpu_topology.t]).
 
-    What this cannot resolve is a path through a local module alias: [C_syntax] binds
-    [module Tn = Tnode] and its interface records [Tn.t], which names no module this scan reads.
-    Resolving those wants a typing environment; the cost of not doing it is that a transparent alias
-    reached that way is not expanded, which is the same limit -- and the same direction -- as the
-    rest of this module's path reading. *)
-let alias_keys ~scope path_name =
+    Boundary -- what this deliberately does NOT resolve: paths through local or renamed module
+    aliases ([module Tn = Tnode] recording [Tn.t], or a hand-written wrapper alias to a differently
+    named member), paths into libraries not handed to {!derive}, and functor applications inside a
+    path. Resolving arbitrary aliases wants a typing environment; the cost of not doing it is that
+    an alias reached that way is not expanded, which is the same limit -- and the same direction --
+    as the rest of this module's path reading. *)
+let alias_keys ~libraries ~scope path_name =
   let rec enclosing components acc =
     let acc = String.concat ~sep:"." (components @ [ path_name ]) :: acc in
     match List.drop_last components with
@@ -127,27 +154,28 @@ let alias_keys ~scope path_name =
     | [] -> []
     | components -> List.rev (enclosing components [])
   in
-  (* The enclosing scopes first, innermost outwards, then the path as it stands. A dotted path can
-     be either: [Ir__Low_level.rendered] starts at a module this scan reads, while [Outer.NESTED] is
-     relative to the interface it appears in, and only trying both places them both. *)
-  scoped @ [ path_name ]
+  let normalised = Option.to_list (normalise_library_alias ~libraries path_name) in
+  (* Enclosing scopes first, innermost outwards, then the path as it stands (so a submodule defined
+     directly on a wrapper like [Utils] wins over a member module of the same name), then the
+     dune-wrapped library-alias normalisation (<Lib>.<Module>. -> <Lib>__<Module>.). *)
+  scoped @ (path_name :: normalised)
 
 (** The type every renderer in this tree produces. Matched on the path's shape rather than on one
     spelling of it: the same type prints as [PPrint.document] and as [PPrint.ToBuffer.document]
     depending on which alias the interface reached for -- or under a name of the library's own, if
     it declared one transparently. *)
-let is_document ~aliases ~scope path =
+let is_document ~libraries ~aliases ~scope path =
   (match List.rev (path_components path) with
     | "document" :: _ -> List.exists (path_components path) ~f:(String.equal "PPrint")
     | _ -> false)
-  || List.exists (alias_keys ~scope (Path.name path)) ~f:(Set.mem aliases.documents)
+  || List.exists (alias_keys ~libraries ~scope (Path.name path)) ~f:(Set.mem aliases.documents)
 
 (** A buffer the caller supplies for the text to land in. [Buffer.t] arrives under whichever module
     the defining file had open -- [Stdlib.Buffer.t], [Base.Buffer.t], bare [Buffer.t] -- so the last
     two components are what identifies it, and a transparent alias of it counts as well. *)
-let is_buffer ~aliases ~scope path =
+let is_buffer ~libraries ~aliases ~scope path =
   (match List.rev (path_components path) with "t" :: "Buffer" :: _ -> true | _ -> false)
-  || List.exists (alias_keys ~scope (Path.name path)) ~f:(Set.mem aliases.buffers)
+  || List.exists (alias_keys ~libraries ~scope (Path.name path)) ~f:(Set.mem aliases.buffers)
 
 (** The arrow spine of a type: what the value is applied to, and what is left when it is. *)
 let rec spine ty =
@@ -188,19 +216,22 @@ and children ~want ty =
     an arrow only on the way out: [Utils.output_to_build_file], whose result is
     [(PPrint.document -> unit) option], takes documents from its caller and prints them; it renders
     nothing. *)
-let rec produces_document ~aliases ~scope ty =
+let rec produces_document ~libraries ~aliases ~scope ty =
   match Types.get_desc ty with
   | Types.Tconstr (path, args, _) ->
-      is_document ~aliases ~scope path || List.exists args ~f:(produces_document ~aliases ~scope)
-  | Types.Tlink t | Types.Tsubst (t, _) | Types.Tpoly (t, _) -> produces_document ~aliases ~scope t
-  | Types.Tarrow (_, _, cod, _) -> produces_document ~aliases ~scope cod
+      is_document ~libraries ~aliases ~scope path
+      || List.exists args ~f:(produces_document ~libraries ~aliases ~scope)
+  | Types.Tlink t | Types.Tsubst (t, _) | Types.Tpoly (t, _) ->
+      produces_document ~libraries ~aliases ~scope t
+  | Types.Tarrow (_, _, cod, _) -> produces_document ~libraries ~aliases ~scope cod
   | _ ->
       (* A tuple's components and anything else composite, through the compiler's own traversal --
          see {!children}, whose reasoning this shares. The arrow is the one case that must NOT go
          through it: what a result accepts is not what it produces. *)
       let found = ref false in
       Btype.iter_type_expr
-        (fun component -> if produces_document ~aliases ~scope component then found := true)
+        (fun component ->
+          if produces_document ~libraries ~aliases ~scope component then found := true)
         ty;
       !found
 
@@ -218,16 +249,16 @@ let rec produces_document ~aliases ~scope ty =
     libraries could declare that name for different types, and the second would be read as an alias
     of the first. That direction costs an inventory line; keying by path would need the path as each
     USE site spells it, which inside its own interface is the bare name again. *)
-let transparent_aliases manifests =
+let transparent_aliases ~libraries manifests =
   let rec settle aliases =
     let next =
       List.fold manifests ~init:aliases ~f:(fun acc (key, scope, manifest) ->
           let acc =
-            if produces_document ~aliases ~scope manifest then
+            if produces_document ~libraries ~aliases ~scope manifest then
               { acc with documents = Set.add acc.documents key }
             else acc
           in
-          if mentions ~want:(is_buffer ~aliases ~scope) manifest then
+          if mentions ~want:(is_buffer ~libraries ~aliases ~scope) manifest then
             { acc with buffers = Set.add acc.buffers key }
           else acc)
     in
@@ -282,14 +313,14 @@ type kind = Renders | Combines
     The limit that leaves: a renderer of something CONSTANT -- [unit -> PPrint.document] for a fixed
     preamble -- is given nothing and would not be derived. None exists today, and the shape is
     visible in this rule rather than hidden in a list. *)
-let classify_value ~aliases ~scope ~origin ~name val_type =
+let classify_value ~libraries ~aliases ~scope ~origin ~name val_type =
   let doms, result = spine val_type in
   let destinations =
     List.folding_map doms ~init:0 ~f:(fun position (label, dom) ->
         let unlabelled = match label with Asttypes.Nolabel -> true | _ -> false in
         let next = if unlabelled then position + 1 else position in
         ( next,
-          if mentions ~want:(is_buffer ~aliases ~scope) dom then
+          if mentions ~want:(is_buffer ~libraries ~aliases ~scope) dom then
             Some (if unlabelled then At_position position else At_label (label_name label))
           else None ))
     |> List.filter_opt
@@ -298,7 +329,7 @@ let classify_value ~aliases ~scope ~origin ~name val_type =
   let given_something_to_render =
     List.exists doms ~f:(fun (_, dom) -> mentions ~want:is_rendered_type dom)
   in
-  if produces_document ~aliases ~scope result || not (List.is_empty destinations) then
+  if produces_document ~libraries ~aliases ~scope result || not (List.is_empty destinations) then
     Some
       ( (if given_something_to_render then Renders else Combines),
         { name; origins = [ origin ]; destinations } )
@@ -309,18 +340,33 @@ let classify_value ~aliases ~scope ~origin ~name val_type =
 type tables = { renders : (string, emitter) Hashtbl.t; combines : (string, emitter) Hashtbl.t }
 (** The two buckets, filled once every interface has been read. *)
 
+type modtype_def = {
+  def_key : string;
+  def_unit : string;
+  def_scope : string;
+  def_mty : Types.module_type;
+}
+
 type collected = {
-  mutable modtypes : (string * Types.module_type) list;
-      (** Every named module type, by its scope-qualified name. A module declared AS one of them
-          exports its values under the module's own name, so resolving these is what gives such a
-          value an origin a call site could spell. *)
-  mutable pending : (string * string * string) list;
-      (** Modules declared as a named module type -- [module M : S] -- as prefix, scope and the
-          module type's path. Resolved once every interface has been read, since [S] may be declared
-          in another one. *)
+  mutable modtypes : (string * modtype_def) list;
+      (** Every named module type, by its scope-qualified export name, carrying its defining
+          interface unit and lexical scope so bare type and module-type references inside its body
+          resolve in the defining interface (gh-ocannl-2878). *)
+  mutable modtypes_by_ident : (string * Ident.t * modtype_def) list;
+      (** Module-type declarations recorded directly from each [.cmi], keyed by [(unit, Ident.t)].
+          Bare [Mty_ident (Path.Pident id)] references resolve here by {!Ident.same}, so a shadowing
+          module type or alias of the same name cannot capture its own RHS. *)
+  mutable modules_by_ident : (string * Ident.t * string) list;
+      (** Module declarations recorded directly from each [.cmi], mapping [(unit, Ident.t)] to their
+          export scope prefix, so local qualified [Mty_ident (Path.Pdot (Pident m, ...))] paths
+          resolve against the exact module OCaml bound. *)
+  mutable pending : (string * string * string * Path.t) list;
+      (** Modules declared as a named module type -- [module M : S] -- as prefix, export scope,
+          defining interface unit, and the compiler's [Path.t]. Resolved once every interface has
+          been read, since [S] may be declared in another one. *)
   mutable values : (string * string * string * Types.type_expr) list;
-      (** Origin, scope, name and type of every exported value, in reading order. The scope is the
-          module path the value is declared in, as the interfaces spell it
+      (** Origin, lexical scope, name and type of every exported value, in reading order. The scope
+          is the module path where the value's signature was defined, as the interfaces spell it
           ([Ir__Low_level.Canonical_render.]), which is what a bare type name in its type resolves
           against. *)
   mutable manifests : (string * string * Types.type_expr) list;
@@ -336,46 +382,94 @@ type collected = {
     Module types are walked as well as modules: a signature is what some module implements, and the
     backends implement [C_syntax_config] -- so a renderer declared only there is still one a call
     site can reach. *)
-let rec walk_signature ~prefix ~scope ~into items =
+let rec walk_signature ~register_ident ~prefix ~export_scope ~unit ~type_scope ~into items =
   List.iter items ~f:(fun item ->
       match item with
       | Types.Sig_value (id, vd, _) ->
           let name = Ident.name id in
-          into.values <- (prefix ^ name, scope, name, vd.Types.val_type) :: into.values
+          into.values <- (prefix ^ name, type_scope, name, vd.Types.val_type) :: into.values
       | Types.Sig_type (id, declaration, _, _) ->
           Option.iter declaration.Types.type_manifest ~f:(fun manifest ->
-              into.manifests <- (scope ^ Ident.name id, scope, manifest) :: into.manifests)
+              into.manifests <-
+                (export_scope ^ Ident.name id, type_scope, manifest) :: into.manifests)
       | Types.Sig_module (id, _, md, _, _) ->
-          walk_module_type
+          let sub_export_scope = export_scope ^ Ident.name id ^ "." in
+          if register_ident then
+            into.modules_by_ident <- (unit, id, sub_export_scope) :: into.modules_by_ident;
+          walk_module_type ~register_ident
             ~prefix:(prefix ^ Ident.name id ^ ".")
-            ~scope:(scope ^ Ident.name id ^ ".")
+            ~export_scope:sub_export_scope ~unit
+            ~type_scope:(type_scope ^ Ident.name id ^ ".")
             ~into md.Types.md_type
       | Types.Sig_modtype (id, md, _) ->
-          into.modtypes <-
-            (scope ^ Ident.name id, Option.value md.Types.mtd_type ~default:(Types.Mty_signature []))
-            :: into.modtypes;
+          let export_key = export_scope ^ Ident.name id in
+          let def_scope = type_scope ^ Ident.name id ^ "." in
+          let def_mty = Option.value md.Types.mtd_type ~default:(Types.Mty_signature []) in
+          let def = { def_key = export_key; def_unit = unit; def_scope; def_mty } in
+          into.modtypes <- (export_key, def) :: into.modtypes;
+          if register_ident then into.modtypes_by_ident <- (unit, id, def) :: into.modtypes_by_ident;
           Option.iter md.Types.mtd_type
             ~f:
-              (walk_module_type
+              (walk_module_type ~register_ident
                  ~prefix:(prefix ^ Ident.name id ^ ".")
-                 ~scope:(scope ^ Ident.name id ^ ".")
-                 ~into)
+                 ~export_scope:(export_key ^ ".") ~unit ~type_scope:def_scope ~into)
       | Types.Sig_typext _ | Types.Sig_class _ | Types.Sig_class_type _ -> ())
 
-and walk_module_type ~prefix ~scope ~into = function
-  | Types.Mty_signature items -> walk_signature ~prefix ~scope ~into items
+and walk_module_type ~register_ident ~prefix ~export_scope ~unit ~type_scope ~into = function
+  | Types.Mty_signature items ->
+      walk_signature ~register_ident ~prefix ~export_scope ~unit ~type_scope ~into items
   (* A functor's parameter is what the caller supplies; its BODY is what the application exports,
      and [C_syntax.C_syntax] -- where [compile_proc] lives -- is exactly such a body. *)
-  | Types.Mty_functor (_, body) -> walk_module_type ~prefix ~scope ~into body
+  | Types.Mty_functor (_, body) ->
+      walk_module_type ~register_ident ~prefix ~export_scope ~unit ~type_scope ~into body
   (* [module M : S] exports S's values under M's OWN name, which is the name a call site spells and
      an [open] brings into scope -- so the module type is walked again under this module's prefix
      rather than only where it was declared (Codex round 3 on lukstafi/ocannl-staging#487). It may
      be declared in an interface not yet read, so the resolution waits until they all are. *)
-  | Types.Mty_ident path -> into.pending <- (prefix, scope, Path.name path) :: into.pending
+  | Types.Mty_ident path -> into.pending <- (prefix, export_scope, unit, path) :: into.pending
   (* An alias points at a module of the library, walked in its own right; its values are on the
      frontier under the name they are declared with. Open for the same reason the type match above
      is: [Types.module_type] differs between the compilers this builds on. *)
   | _ -> ()
+
+let rec path_head_and_fields acc = function
+  | Path.Pdot (base, field) -> path_head_and_fields (field :: acc) base
+  | head -> (head, acc)
+
+(** Resolves an [Mty_ident] path using compiler binding identity where the target lives in the same
+    interface unit, and Dune library-alias normalisation for cross-module paths (gh-ocannl-2878):
+    - [Path.Pident id]: resolved strictly by {!Ident.same} within [unit]'s declarations, never by
+      name, so a shadowing signature or alias cannot capture its own RHS;
+    - [Path.Pdot] with a persistent head ([Ir.C_syntax.C_syntax_config], [Utils__.Cpu_topology.S]):
+      looked up as spelled and with {!normalise_library_alias};
+    - [Path.Pdot] with a local module head ([Outer.NESTED], [Box.RENDERER]): the head module is
+      resolved by {!Ident.same} within [unit], and the trailing fields are looked up under its
+      export scope;
+    - functor applications ([Path.Papply]), local module aliases, and external libraries not handed
+      to {!derive} are deliberately not resolved ([None]). *)
+let resolve_modtype_path ~libraries ~into ~unit = function
+  | Path.Pident id ->
+      List.find_map into.modtypes_by_ident ~f:(fun (u, decl_id, def) ->
+          if String.equal u unit && Ident.same decl_id id then Some def else None)
+  | Path.Pdot _ as path -> (
+      match path_head_and_fields [] path with
+      | Path.Pident mod_id, _ when Ident.persistent mod_id ->
+          let path_name = Path.name path in
+          let candidates =
+            path_name :: Option.to_list (normalise_library_alias ~libraries path_name)
+          in
+          List.find_map candidates ~f:(fun candidate ->
+              List.Assoc.find into.modtypes candidate ~equal:String.equal)
+      | Path.Pident mod_id, fields ->
+          Option.bind
+            (List.find_map into.modules_by_ident ~f:(fun (u, decl_id, mod_export_scope) ->
+                 if String.equal u unit && Ident.same decl_id mod_id then Some mod_export_scope
+                 else None))
+            ~f:(fun mod_export_scope ->
+              let candidate = mod_export_scope ^ String.concat ~sep:"." fields in
+              List.Assoc.find into.modtypes candidate ~equal:String.equal)
+      | _ -> None)
+  | _ -> None
 
 (** The modules a wrapper interface aliases: [module C_syntax = Ir__C_syntax], one per module of the
     library. Top-level aliases only -- an alias inside a member module is that module's local
@@ -411,12 +505,6 @@ let member_of ~library target =
 let module_of_path path =
   String.capitalize (Stdlib.Filename.remove_extension (Stdlib.Filename.basename path))
 
-(** The library a module belongs to: itself, with dune's trailing [__] taken off. A library whose
-    modules include one of its own name ([utils.ml] in [arrayjit.utils]) keeps that module as
-    [Utils] and puts the aliases in [Utils__]; one that does not ([arrayjit.ir]) puts them in [Ir].
-    Stripping the underscores files both under one library. *)
-let library_of_module m = Option.value (String.chop_suffix m ~suffix:"__") ~default:m
-
 (** A wrapper interface is a library's own top-level module rather than a member: [ir.cmi] and
     [utils.cmi] / [utils__.cmi], beside [ir__Low_level.cmi]. Dune's naming is what tells them apart,
     and a change to it does not pass silently -- the wrappers are where the module list comes from,
@@ -435,7 +523,16 @@ let read_signature path = (Cmi_format.read_cmi path).Cmi_format.cmi_sign
     the whole installed directory is on disk, while an in-workspace build hands over the object
     directory. Whatever is still missing is reported, never assumed absent. *)
 let derive paths =
-  let into = { modtypes = []; pending = []; values = []; manifests = [] } in
+  let into =
+    {
+      modtypes = [];
+      modtypes_by_ident = [];
+      modules_by_ident = [];
+      pending = [];
+      values = [];
+      manifests = [];
+    }
+  in
   let available =
     List.map paths ~f:(fun path -> (module_of_path path, path))
     |> Map.of_alist_reduce (module String) ~f:(fun first _ -> first)
@@ -460,8 +557,9 @@ let derive paths =
         let declared =
           List.concat_map group ~f:(fun (wrapper_module, wrapper) ->
               let items = read_signature wrapper in
-              walk_signature ~prefix:(prefix_of wrapper_module) ~scope:(wrapper_module ^ ".") ~into
-                items;
+              let scope = wrapper_module ^ "." in
+              walk_signature ~register_ident:true ~prefix:(prefix_of wrapper_module)
+                ~export_scope:scope ~unit:wrapper_module ~type_scope:scope ~into items;
               List.filter_map (top_level_aliases items) ~f:(member_of ~library))
           |> List.dedup_and_sort ~compare:String.compare
         in
@@ -481,9 +579,15 @@ let derive paths =
               | None, None -> Second target)
         in
         List.iter read ~f:(fun (target, path) ->
-            walk_signature ~prefix:(prefix_of target) ~scope:(target ^ ".") ~into
-              (read_signature path));
+            let scope = target ^ "." in
+            walk_signature ~register_ident:true ~prefix:(prefix_of target) ~export_scope:scope
+              ~unit:target ~type_scope:scope ~into (read_signature path));
         { library; declared; read = List.map read ~f:fst; missing })
+  in
+  let libraries =
+    List.filter_map interfaces ~f:(fun i ->
+        Option.some_if (not (List.is_empty i.declared)) i.library)
+    |> Set.of_list (module String)
   in
   (* Every interface has been read before anything is resolved or classified: a module type, like an
      abbreviation, may be declared in one interface and used in another. Each round of resolution
@@ -496,36 +600,34 @@ let derive paths =
     into.pending <- [];
     let unresolved, progressed =
       List.fold pending ~init:([], false)
-        ~f:(fun (unresolved, progressed) ((prefix, scope, path_name) as entry) ->
-          let key = prefix ^ "|" ^ path_name in
-          if Hash_set.mem resolved key then (unresolved, progressed)
-          else
-            match
-              List.find_map (alias_keys ~scope path_name) ~f:(fun candidate ->
-                  List.Assoc.find into.modtypes candidate ~equal:String.equal)
-            with
-            (* Kept rather than dropped: a module type can be exposed by resolving ANOTHER pending
-               module ([module Outer : OUTER] declaring [NESTED], and [module M : Outer.NESTED]
-               reached first), so an entry that finds nothing this round may find it the next (Codex
-               round 4 on lukstafi/ocannl-staging#487). Requeued only when some other entry made
-               progress, since a round that resolved nothing will not resolve it either. *)
-            | None -> (entry :: unresolved, progressed)
-            | Some module_type ->
+        ~f:(fun (unresolved, progressed) ((prefix, export_scope, unit, path) as entry) ->
+          match resolve_modtype_path ~libraries ~into ~unit path with
+          (* Kept rather than dropped: a module type can be exposed by resolving ANOTHER pending
+             module ([module Outer : OUTER] declaring [NESTED], and [module M : Outer.NESTED]
+             reached first), so an entry that finds nothing this round may find it the next (Codex
+             round 4 on lukstafi/ocannl-staging#487). Requeued only when some other entry made
+             progress, since a round that resolved nothing will not resolve it either. *)
+          | None -> (entry :: unresolved, progressed)
+          | Some { def_key; def_unit; def_scope; def_mty } ->
+              let key = prefix ^ "|" ^ def_key in
+              if Hash_set.mem resolved key then (unresolved, progressed)
+              else (
                 Hash_set.add resolved key;
-                walk_module_type ~prefix ~scope ~into module_type;
-                (unresolved, true))
+                walk_module_type ~register_ident:false ~prefix ~export_scope ~unit:def_unit
+                  ~type_scope:def_scope ~into def_mty;
+                (unresolved, true)))
     in
     if progressed then (
       into.pending <- unresolved @ into.pending;
       resolve_pending ())
   in
   resolve_pending ();
-  let aliases = transparent_aliases into.manifests in
+  let aliases = transparent_aliases ~libraries into.manifests in
   let buckets =
     { renders = Hashtbl.create (module String); combines = Hashtbl.create (module String) }
   in
   List.iter (List.rev into.values) ~f:(fun (origin, scope, name, val_type) ->
-      match classify_value ~aliases ~scope ~origin ~name val_type with
+      match classify_value ~libraries ~aliases ~scope ~origin ~name val_type with
       | None -> ()
       | Some (kind, value) ->
           (* One name, one entry per bucket: [to_doc] is three modules' renderer, and a name that

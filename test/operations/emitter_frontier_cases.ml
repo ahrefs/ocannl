@@ -58,10 +58,13 @@ let () =
       [
         "renders_a_document";
         "renders_a_triple";
+        "renders_aliased_under_a_cross_module_type";
         "renders_from_a_nested_module_type";
         "renders_through_a_chain";
         "renders_through_an_alias";
         "renders_through_an_option";
+        "renders_through_shadowing_alias";
+        "renders_under_a_cross_module_type";
         "renders_under_a_module_type";
         "renders_without_an_annotation";
         "writes_into_a_buffer";
@@ -100,13 +103,40 @@ let () =
         "Emitter_fixture.Emitter_fixture_a.OUTER.NESTED.renders_from_a_nested_module_type";
         "Emitter_fixture.Emitter_fixture_a.Outer.NESTED.renders_from_a_nested_module_type";
         "Emitter_fixture.Emitter_fixture_a.Uses_nested.renders_from_a_nested_module_type";
+        "Emitter_fixture.Emitter_fixture_b.Functor_uses_cross_module_nested.renders_from_a_nested_module_type";
       ];
   same "a value exported under a module type is attributed to the module exporting it"
     ~derived:(origins_of "renders_under_a_module_type")
     ~declared:
       [
+        "Emitter_fixture.Emitter_fixture_a.Box.RENDERER.renders_under_a_module_type";
+        "Emitter_fixture.Emitter_fixture_a.Box_nested.RENDERER.Inner.renders_under_a_module_type";
+        "Emitter_fixture.Emitter_fixture_a.Local.renders_under_a_module_type";
         "Emitter_fixture.Emitter_fixture_a.Named.renders_under_a_module_type";
         "Emitter_fixture.Emitter_fixture_a.RENDERER.renders_under_a_module_type";
+        "Emitter_fixture.Emitter_fixture_b.Functor_box.renders_under_a_module_type";
+      ];
+  same "a functor constrained by a library-aliased module type keeps its renderers' origins"
+    ~derived:(origins_of "renders_under_a_cross_module_type")
+    ~declared:
+      [
+        "Emitter_fixture.Emitter_fixture_a.CROSS_MODULE_RENDERER.renders_under_a_cross_module_type";
+        "Emitter_fixture.Emitter_fixture_b.Functor_under_a_cross_module_type.renders_under_a_cross_module_type";
+      ];
+  same "a cross-module module type keeps its defining scope for bare type aliases"
+    ~derived:(origins_of "renders_aliased_under_a_cross_module_type")
+    ~declared:
+      [
+        "Emitter_fixture.Emitter_fixture_a.CROSS_MODULE_RENDERER.renders_aliased_under_a_cross_module_type";
+        "Emitter_fixture.Emitter_fixture_b.Functor_under_a_cross_module_type.renders_aliased_under_a_cross_module_type";
+      ];
+  same "a module-type alias resolves its RHS in its enclosing scope despite shadowing"
+    ~derived:(origins_of "renders_through_shadowing_alias")
+    ~declared:
+      [
+        "Emitter_fixture.Emitter_fixture_a.SHADOWED_SELF.renders_through_shadowing_alias";
+        "Emitter_fixture.Emitter_fixture_a.SHADOWED_SELF_ALIAS.renders_through_shadowing_alias";
+        "Emitter_fixture.Emitter_fixture_a.Uses_shadowed_alias.renders_through_shadowing_alias";
       ];
   let declared = List.concat_map derived.F.interfaces ~f:(fun i -> i.F.declared) in
   let read = List.concat_map derived.F.interfaces ~f:(fun i -> i.F.read) in
