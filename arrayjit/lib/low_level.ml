@@ -1190,22 +1190,25 @@ let typed_at ~prec value = renders_no_wider ~prec value && not (int_typed value)
 (* Like {!int_typed}, extended for integer-precision operators whose C rendering stays [int] unless
    [C_syntax.integer_op] converts a float-valued operand back to [prec]: [Not] renders [(a == 0)],
    [Trunc]/[Relu]/[Satur01]/[Mod]/[Max]/[Min] preserve [int] operands, and
-   [Relu_gate]/[Satur01_gate] pair their second operand with an [int] [0]. *)
-let rec c_int_typed ~prec = function
+   [Relu_gate]/[Satur01_gate] pair their second operand with an [int] [0] on cc and Metal (while
+   CUDA and HIP emit [0u]/[0ULL]/[0LL] for unsigned and 64-bit precisions). When [strict = false]
+   ("may be C [int]"), those gates are included; when [strict = true] ("must be C [int] on every
+   backend"), they are excluded so a cross-backend gate is never assumed to be C [int]. *)
+let rec c_int_typed ~strict ~prec = function
   | Binop ((Cmplt | Cmple | Cmpeq | Cmpne | Or | And), (a, _), (b, _)) ->
       not (Ops.is_integer prec && (float_valued a || float_valued b))
   | Unop (Not, (a, _)) when Ops.is_integer prec -> not (float_valued a)
   | Unop ((Identity | Neg), (a, _)) | Binop (Arg1, (a, _), _) | Binop (Arg2, _, (a, _)) ->
-      c_int_typed ~prec a
-  | Unop ((Trunc | Relu | Satur01), (a, _)) when Ops.is_integer prec -> c_int_typed ~prec a
-  | Binop ((Relu_gate | Satur01_gate), (a, _), (b, _)) when Ops.is_integer prec ->
-      (not (float_valued a)) && c_int_typed ~prec b
+      c_int_typed ~strict ~prec a
+  | Unop ((Trunc | Relu | Satur01), (a, _)) when Ops.is_integer prec -> c_int_typed ~strict ~prec a
+  | Binop ((Relu_gate | Satur01_gate), (a, _), (b, _)) when (not strict) && Ops.is_integer prec ->
+      (not (float_valued a)) && c_int_typed ~strict ~prec b
   | Binop ((Add | Sub | Mul | Div), (a, _), (b, _)) | Ternop (Where, _, (a, _), (b, _)) ->
-      c_int_typed ~prec a && c_int_typed ~prec b
+      c_int_typed ~strict ~prec a && c_int_typed ~strict ~prec b
   | Binop ((Mod | Max | Min), (a, _), (b, _)) when Ops.is_integer prec ->
-      c_int_typed ~prec a && c_int_typed ~prec b
+      c_int_typed ~strict ~prec a && c_int_typed ~strict ~prec b
   | Ternop (Mul3, (a, _), (b, _), (c, _)) ->
-      c_int_typed ~prec a && c_int_typed ~prec b && c_int_typed ~prec c
+      c_int_typed ~strict ~prec a && c_int_typed ~strict ~prec b && c_int_typed ~strict ~prec c
   | _ -> false
 
 (* [C_syntax.integer_op] renders real-valued integer arithmetic at [int_math_prec] ([double] on f64
@@ -1216,7 +1219,7 @@ let renders_no_wider_at_slot ~prec value =
   renders_no_wider ~prec:eff_prec value
 
 let typed_at_slot ~prec value =
-  renders_no_wider_at_slot ~prec value && not (c_int_typed ~prec value)
+  renders_no_wider_at_slot ~prec value && not (c_int_typed ~strict:false ~prec value)
 
 (* An erased operand -- a shut gate's second operand or a decided [Where]'s dead arm -- can still
    type enclosing integer arithmetic (when [prec] is an integer slot and the operand is
@@ -1240,7 +1243,7 @@ let preserves_elision_types ~prec ?(extra_rng = false) ?(where_arm = false) ?gat
       match gate_op with
       | Some (Ops.Relu_gate | Ops.Satur01_gate) when Ops.is_integer prec && not (float_valued kept)
         ->
-          not (c_int_typed ~prec dropped)
+          not (c_int_typed ~strict:false ~prec dropped)
       | _ -> true
   in
   preserves_int_float_prom && preserves_rng && preserves_c_type
@@ -8335,7 +8338,8 @@ let fold_llc static_indices llc =
       preserves_elision_types ~prec:eval kept dropped
       && ((not (mentions_rng_conversion (fst cond))) || mentions_rng_conversion (fst kept))
       && renders_no_wider_at_slot ~prec:eval (fst kept)
-      && ((not (c_int_typed ~prec:eval (fst kept))) || c_int_typed ~prec:eval (fst dropped))
+      && ((not (c_int_typed ~strict:false ~prec:eval (fst kept)))
+         || c_int_typed ~strict:true ~prec:eval (fst dropped))
     in
     let preserve_where_arm ~orig ~simp =
       let o = fst orig and s = fst simp in
@@ -8344,7 +8348,10 @@ let fold_llc static_indices llc =
       in
       let keeps_rng = (not (mentions_rng_conversion o)) || mentions_rng_conversion s in
       let keeps_c_type =
-        Bool.equal (c_int_typed ~prec:eval o) (c_int_typed ~prec:eval s)
+        Bool.equal (c_int_typed ~strict:false ~prec:eval o) (c_int_typed ~strict:false ~prec:eval s)
+        && Bool.equal
+             (c_int_typed ~strict:true ~prec:eval o)
+             (c_int_typed ~strict:true ~prec:eval s)
         && Bool.equal
              (renders_no_wider_at_slot ~prec:eval o)
              (renders_no_wider_at_slot ~prec:eval s)

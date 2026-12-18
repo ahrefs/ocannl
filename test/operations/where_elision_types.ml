@@ -49,6 +49,16 @@ let signed_zero_leg =
     ~when_:(not (String.equal backend_name "hip" && Ir.Cuda_like_config.hip_fast_math ()))
     ~on:backend_name ()
 
+let gpu_unsigned_gate_leg =
+  Verdict.leg
+    ~when_:(String.equal backend_name "cuda" || String.equal backend_name "hip")
+    ~on:backend_name ()
+
+let cpu_signed_gate_leg =
+  Verdict.leg
+    ~when_:(not (String.equal backend_name "cuda" || String.equal backend_name "hip"))
+    ~on:backend_name ()
+
 let dim = 4
 let next_first_id = ref 29280
 
@@ -80,7 +90,8 @@ let raw_carrier ~out ins =
   loop_n s dim (set out at sum)
 
 let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected ?(check_opt = fun _ -> ())
-    ?(c_int_worked = false) ?(signed_zero_worked = false) ?(f64_worked = false) () =
+    ?(c_int_worked = false) ?(signed_zero_worked = false) ?(f64_worked = false) ?expected_gpu_gate
+    () =
   let x = fresh_node ~prec (name ^ "_x")
   and y = fresh_node ~prec (name ^ "_y")
   and z = fresh_node ~prec (name ^ "_z")
@@ -120,7 +131,9 @@ let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected ?(check
         p_all2 claim got_opt expected ~f:Float.equal))
   else
     let prefill =
-      if Ops.equal_prec prec Ops.uint32 then Array.create ~len:dim 777. else blank dim
+      if Ops.equal_prec prec Ops.uint32 || Ops.equal_prec prec Ops.uint64 then
+        Array.create ~len:dim 777.
+      else blank dim
     in
     let got_opt =
       execute ~name:(name ^ "_opt") o_opt
@@ -135,16 +148,23 @@ let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected ?(check
       |> List.hd_exn
     in
     p_all2 (label ^ ": optimized matches unelided") got_opt got_raw ~f:Float.equal;
-    if c_int_worked then
-      in_leg ~leg:c_int_truth_leg (label ^ ": optimized matches worked values") (fun claim ->
-          p_all2 claim got_opt expected ~f:Float.equal)
-    else if signed_zero_worked then
-      in_leg ~leg:signed_zero_leg (label ^ ": optimized matches worked values") (fun claim ->
-          p_all2 claim got_opt expected ~f:Float.equal)
-    else if f64_worked then
-      in_leg ~leg:f64_leg (label ^ ": optimized matches worked values") (fun claim ->
-          p_all2 claim got_opt expected ~f:Float.equal)
-    else p_all2 (label ^ ": optimized matches worked values") got_opt expected ~f:Float.equal
+    match expected_gpu_gate with
+    | Some expected_gpu ->
+        in_leg ~leg:gpu_unsigned_gate_leg (label ^ ": GPU unsigned gate matches worked values")
+          (fun claim -> p_all2 claim got_opt expected_gpu ~f:Float.equal);
+        in_leg ~leg:cpu_signed_gate_leg (label ^ ": CPU/Metal signed gate matches worked values")
+          (fun claim -> p_all2 claim got_opt expected ~f:Float.equal)
+    | None ->
+        if c_int_worked then
+          in_leg ~leg:c_int_truth_leg (label ^ ": optimized matches worked values") (fun claim ->
+              p_all2 claim got_opt expected ~f:Float.equal)
+        else if signed_zero_worked then
+          in_leg ~leg:signed_zero_leg (label ^ ": optimized matches worked values") (fun claim ->
+              p_all2 claim got_opt expected ~f:Float.equal)
+        else if f64_worked then
+          in_leg ~leg:f64_leg (label ^ ": optimized matches worked values") (fun claim ->
+              p_all2 claim got_opt expected ~f:Float.equal)
+        else p_all2 (label ^ ": optimized matches worked values") got_opt expected ~f:Float.equal
 
 let case_int32_where () =
   let sx = Array.init dim ~f:(fun i -> Float.of_int ((2 * i) + 1)) in
@@ -495,6 +515,60 @@ let case_float_div_int_typed () =
       let neg_sel = LL.apply_op (Ops.Unop Ops.Neg) [| where_own (ic 1) t1 t2 |] in
       add_own x (binop_own Ops.Div neg_sel denom))
     ();
+  (* Cross-backend unsigned gates: CUDA and HIP emit [0u] / [0ULL] for unsigned [Relu_gate] and
+     [Satur01_gate], promoting [Where (1, x < y, gate)] (and arithmetic around [gate]) to unsigned
+     on GPU while cc and Metal keep it signed [int]. [c_int_typed ~strict:true] excludes those gates
+     so [fold_llc] retains the [Where] and matches the raw backend type everywhere. *)
+  check_differential ~label:"uint32 neg where(1, x < y, Relu_gate(x, x < z)) / denom"
+    ~name:"wet_u32_relu_gate" ~prec:Ops.uint32 ~seed_vals:(sx, sy, sz) ~expected:sx
+    ~expected_gpu_gate:expected_u32_wrap
+    ~check_opt:(fun o ->
+      p "uint32 neg where(1, x < y, Relu_gate(x, x < z)) / denom: fold_llc keeps the Where"
+        (count_where o > 0))
+    ~make_rhs:(fun _ x y z ->
+      let t1 = binop_own Ops.Cmplt x y in
+      let t2 = binop_own Ops.Cmplt x z in
+      let t3 = binop_own Ops.Cmplt y z in
+      let denom = add_own t2 t3 in
+      let gate = binop_own Ops.Relu_gate x t2 in
+      let neg_sel = LL.apply_op (Ops.Unop Ops.Neg) [| where_own (ic 1) t1 gate |] in
+      add_own x (binop_own Ops.Div neg_sel denom))
+    ();
+  check_differential ~label:"uint32 neg where(1, x < y, (x < z) + Satur01_gate(x, x < z)) / denom"
+    ~name:"wet_u32_sat01_gate_add" ~prec:Ops.uint32 ~seed_vals:(sx, sy, sz) ~expected:sx
+    ~expected_gpu_gate:expected_u32_wrap
+    ~check_opt:(fun o ->
+      p
+        "uint32 neg where(1, x < y, (x < z) + Satur01_gate(x, x < z)) / denom: fold_llc keeps the \
+         Where"
+        (count_where o > 0))
+    ~make_rhs:(fun _ x y z ->
+      let t1 = binop_own Ops.Cmplt x y in
+      let t2 = binop_own Ops.Cmplt x z in
+      let t3 = binop_own Ops.Cmplt y z in
+      let denom = add_own t2 t3 in
+      let gate_sum = add_own t2 (binop_own Ops.Satur01_gate x t2) in
+      let neg_sel = LL.apply_op (Ops.Unop Ops.Neg) [| where_own (ic 1) t1 gate_sum |] in
+      add_own x (binop_own Ops.Div neg_sel denom))
+    ();
+  let expected_u64_wrap = Array.map sx ~f:(fun x -> x +. 100.) in
+  check_differential ~label:"uint64 neg where(1, x < y, Relu_gate(x, x < z)) / denom"
+    ~name:"wet_u64_relu_gate" ~prec:Ops.uint64 ~seed_vals:(sx, sy, sz) ~expected:sx
+    ~expected_gpu_gate:expected_u64_wrap
+    ~check_opt:(fun o ->
+      p "uint64 neg where(1, x < y, Relu_gate(x, x < z)) / denom: fold_llc keeps the inner Where"
+        (count_where o = 2))
+    ~make_rhs:(fun _ x y z ->
+      let t1 = binop_own Ops.Cmplt x y in
+      let t2 = binop_own Ops.Cmplt x z in
+      let t3 = binop_own Ops.Cmplt y z in
+      let denom = add_own t2 t3 in
+      let gate = binop_own Ops.Relu_gate x t2 in
+      let neg_sel = LL.apply_op (Ops.Unop Ops.Neg) [| where_own (ic 1) t1 gate |] in
+      let quot = binop_own Ops.Div neg_sel denom in
+      let wrapped = binop_own Ops.Cmplt (c 1000.) quot in
+      where_own wrapped (add_own x (c 100.)) x)
+    ();
   let sx_gt = Array.init dim ~f:(fun i -> 10. +. Float.of_int i) in
   let sy_lt = Array.init dim ~f:(fun i -> 1. +. Float.of_int i) in
   let expected_neg_x = Array.map sx_gt ~f:Float.neg in
@@ -782,7 +856,12 @@ let case_simplify_llc_direct () =
   and f_out = fresh_node ~prec:Ops.single "wet_simp_f_out" in
   let u32_x = fresh_node ~prec:Ops.uint32 "wet_simp_u32_x"
   and u32_y = fresh_node ~prec:Ops.uint32 "wet_simp_u32_y"
+  and u32_z = fresh_node ~prec:Ops.uint32 "wet_simp_u32_z"
   and u32_out = fresh_node ~prec:Ops.uint32 "wet_simp_u32_out" in
+  let u64_x = fresh_node ~prec:Ops.uint64 "wet_simp_u64_x"
+  and u64_y = fresh_node ~prec:Ops.uint64 "wet_simp_u64_y"
+  and u64_z = fresh_node ~prec:Ops.uint64 "wet_simp_u64_z"
+  and u64_out = fresh_node ~prec:Ops.uint64 "wet_simp_u64_out" in
   let d_x = fresh_node ~prec:Ops.double "wet_simp_d_x"
   and d_y = fresh_node ~prec:Ops.double "wet_simp_d_y"
   and d_out = fresh_node ~prec:Ops.double "wet_simp_d_out" in
@@ -890,6 +969,32 @@ let case_simplify_llc_direct () =
           (where_own (ic 1)
              (LL.apply_op (Ops.Unop Ops.Tanh_approx) [| get i32_x at |])
              (LL.apply_op (Ops.Unop Ops.Sin) [| get i32_y at |]))))
+    (fun llc -> count_scalar ~f:is_where llc = 1);
+  check_stmt "simplify_llc uint32 where(1, x < y, Relu_gate(x, x < z))"
+    (loop_n s dim
+       (set u32_out at
+          (where_own (ic 1)
+             (binop_own Ops.Cmplt (get u32_x at) (get u32_y at))
+             (binop_own Ops.Relu_gate (get u32_x at)
+                (binop_own Ops.Cmplt (get u32_x at) (get u32_z at))))))
+    (fun llc -> count_scalar ~f:is_where llc = 1);
+  check_stmt "simplify_llc uint32 where(1, x < y, (x < z) + Satur01_gate(x, x < z))"
+    (loop_n s dim
+       (set u32_out at
+          (where_own (ic 1)
+             (binop_own Ops.Cmplt (get u32_x at) (get u32_y at))
+             (add_own
+                (binop_own Ops.Cmplt (get u32_x at) (get u32_z at))
+                (binop_own Ops.Satur01_gate (get u32_x at)
+                   (binop_own Ops.Cmplt (get u32_x at) (get u32_z at)))))))
+    (fun llc -> count_scalar ~f:is_where llc = 1);
+  check_stmt "simplify_llc uint64 where(1, x < y, Relu_gate(x, x < z))"
+    (loop_n s dim
+       (set u64_out at
+          (where_own (ic 1)
+             (binop_own Ops.Cmplt (get u64_x at) (get u64_y at))
+             (binop_own Ops.Relu_gate (get u64_x at)
+                (binop_own Ops.Cmplt (get u64_x at) (get u64_z at))))))
     (fun llc -> count_scalar ~f:is_where llc = 1)
 
 let () =
