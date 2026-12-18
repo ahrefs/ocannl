@@ -1739,7 +1739,7 @@ let unqualified_settings_reads content =
     List.last path |> Option.value_map ~default:false ~f:(List.mem names ~equal:String.equal)
   in
   let walker =
-    object (self)
+    object
       inherit [settings_binding, unit] Lexical_scope.scoped as super
       method local = Local_binding
       method module_path _ _ = None
@@ -1749,27 +1749,6 @@ let unqualified_settings_reads content =
          any outer local [settings] binding for the opened scope. *)
       method! opened ~top:_ ~include_:_ env _ =
         Lexical_scope.bind_values env [ "settings" ] Unknown_binding
-
-      (* In OCaml, [val] initializers and [inherit] expressions see the outer scope, before [self]
-         or instance variables enter scope; only methods and class initializers see [self], [val]s
-         and [inherit ... as alias]. *)
-      method! class_structure env cs =
-        ignore (self#pattern env cs.pcstr_self : pattern);
-        let vals =
-          List.filter_map cs.pcstr_fields ~f:(fun field ->
-              match field.pcf_desc with
-              | Pcf_val ({ txt; _ }, _, _) | Pcf_inherit (_, _, Some { txt; _ }) -> Some txt
-              | _ -> None)
-        in
-        let inner =
-          Lexical_scope.bind_values (self#bind_patterns env [ cs.pcstr_self ]) vals self#local
-        in
-        List.iter cs.pcstr_fields ~f:(fun field ->
-            let field_env =
-              match field.pcf_desc with Pcf_val _ | Pcf_inherit _ -> env | _ -> inner
-            in
-            ignore (self#class_field field_env field : class_field));
-        cs
 
       method! expression env expr =
         (match expr.pexp_desc with

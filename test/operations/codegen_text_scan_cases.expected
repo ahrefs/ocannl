@@ -230,6 +230,10 @@ ok: helper -- a helper passed as a callback is listed, unvalidated
 ok: helper -- a helper's bare name under an open of its module
 ok: helper -- a helper reached through an alias of a library's qualifier
 ok: helper -- a test's own value of a helper's name, nothing opened, is not
+ok: helper -- an object val initializer sees an opened helper even when the val shadows its name
+ok: helper -- an object method sees its own val shadowing an opened helper
+ok: helper -- an object method before a shadowing val still sees an opened helper
+ok: helper -- a pattern local open does not leak its helper into the match branch body
 ok: support aliases -- top-level aliases close over include and respect .mli hiding, and nothing else
 ok: support alias -- an emitter called through an alias exported by an opened support module is recognized
 ok: support alias -- an inline pin through an opened support module's emitter alias records its fragment
@@ -237,6 +241,7 @@ ok: support alias -- an emitter alias re-exported through a support module's inc
 ok: support alias -- a functor-application alias exported by a support module is recognized
 ok: support alias -- a buffer-writing emitter reached through an opened support alias seeds its buffer
 ok: support alias -- a local let open brings a support module's aliases into that body alone
+ok: support alias -- a class-expression open brings a support module's aliases into that class body
 ok: support alias -- a support alias does not leak past a local let open
 ok: support alias -- a dotted path through a support module resolves its exported alias without an open
 ok: support alias -- a dotted path through a local alias of a support module resolves its exported alias

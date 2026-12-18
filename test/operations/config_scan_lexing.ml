@@ -861,6 +861,30 @@ class c = object
   method enabled = settings
 end|ocaml},
       1 );
+    ( "object inherit expression reading open Utils settings is refused",
+      {ocaml|open Utils
+class parent (_ : bool) = object method x = 1 end
+class c = object
+  inherit parent settings.large_models as settings
+  method enabled = settings#x
+end|ocaml},
+      1 );
+    ( "object method before val settings reading open Utils settings is refused",
+      {ocaml|open Utils
+class c = object
+  method before = settings.large_models
+  val settings = { field = 1 }
+  method after = settings.field
+end|ocaml},
+      1 );
+    ( "object initializer before val settings reading open Utils settings is refused",
+      {ocaml|open Utils
+class c = object
+  initializer ignore settings.large_models
+  val settings = { field = 1 }
+  initializer ignore settings.field
+end|ocaml},
+      1 );
     ( "object method reading its own val settings is allowed",
       {ocaml|open Utils
 class c = object
@@ -868,6 +892,29 @@ class c = object
   method width = settings.field
 end|ocaml},
       0 );
+    ( "object method reading self named settings is allowed",
+      {ocaml|open Utils
+class c = object (settings)
+  method width = 1
+  method copy = settings#width
+end|ocaml},
+      0 );
+    ( "object method reading inherit alias named settings is allowed",
+      {ocaml|open Utils
+class parent = object method width = 1 end
+class c = object
+  inherit parent as settings
+  method width = settings#width
+end|ocaml},
+      0 );
+    ( "attribute payload on a type local open reading open Utils settings is refused",
+      {ocaml|open Utils
+type r = { flag : (Bool.(t) [@sexp_drop_if fun _ -> settings.large_models]) }|ocaml},
+      1 );
+    ( "attribute payload on a pattern local open reading open Utils settings is refused",
+      {ocaml|open Utils
+let f x = match x with (Option.(Some _) [@attr fun _ -> settings.large_models]) -> 1 | _ -> 0|ocaml},
+      1 );
   ]
 
 (* End-to-end diagnostic checks for B4: - test_config_consistency names the holding lazy binding

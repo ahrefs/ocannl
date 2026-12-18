@@ -138,6 +138,7 @@ class virtual scoped (surface : surface) =
     method! opened ~top ~include_ env denoted =
       (match denoted with
       | Some (Harness_module h) when top && include_ -> self#included h
+      | Some Ir_root -> self#mentions_ir
       | _ -> ());
       open_denoted surface env denoted
 
@@ -167,41 +168,13 @@ class virtual scoped (surface : surface) =
       self#check_ir_module env ms.pms_manifest.txt;
       super#module_substitution env ms
 
-    method! class_expr env ce =
-      (match ce.pcl_desc with
-      | Pcl_open ({ popen_expr = { txt; _ }; _ }, _) -> self#check_ir_module env txt
-      | _ -> ());
-      super#class_expr env ce
-
-    method! pattern env p =
-      match p.ppat_desc with
-      | Ppat_open ({ txt; _ }, inner) ->
-          self#check_ir_module env txt;
-          ignore
-            (self#pattern
-               (self#opened ~top:false ~include_:false env (self#module_path env txt))
-               inner
-              : pattern);
-          p
-      | _ -> super#pattern env p
-
-    method! core_type env ty =
-      match ty.ptyp_desc with
-      | Ptyp_open ({ txt; _ }, inner) ->
-          self#check_ir_module env txt;
-          ignore
-            (self#core_type
-               (self#opened ~top:false ~include_:false env (self#module_path env txt))
-               inner
-              : core_type);
-          ty
-      | _ -> super#core_type env ty
-
     (* Non-module paths (values, constructors, labels, types) mention [Ir] only through their module
        qualifier; full-path checks stay confined to all module-position AST nodes above
        ([Pmod_ident], [Pmty_alias], [Pwith_module]/[Pwith_modsubst], [open_description],
-       [module_substitution], [Pcl_open], [Ppat_open], [Ptyp_open]) so a constructor sharing a
-       module alias's name ([Ll_builders.LL]) is not read as [Ir]. *)
+       [module_substitution]) plus {!opened} (which {!Lexical_scope.scoped} invokes on every open
+       form: [Pstr_open], [Pexp_open], [Pcl_open], [Ppat_open], [Ptyp_open], [Pcty_open],
+       [Psig_open]) so a constructor sharing a module alias's name ([Ll_builders.LL]) is not read as
+       [Ir]. *)
     method! longident env l =
       (match l with
       | Ldot (qualifier, _) -> self#check_ir_module env qualifier

@@ -281,6 +281,34 @@ let () = p "b" (K.has_barrier (Generated.read "r"))|ocaml},
       {ocaml|let has_barrier s = String.length s > 0
 let () = p "b" (has_barrier (Generated.read "r"))|ocaml},
       "" );
+    ( "an object val initializer sees an opened helper even when the val shadows its name",
+      {ocaml|open Kit
+let o = object
+  val has_barrier = has_barrier (Generated.read "r")
+  method m = has_barrier
+end|ocaml},
+      "+through(Kit.has_barrier)" );
+    ( "an object method sees its own val shadowing an opened helper",
+      {ocaml|open Kit
+let o = object
+  val has_barrier = fun _ -> true
+  method m = p "b" (has_barrier (Generated.read "r"))
+end|ocaml},
+      "" );
+    ( "an object method before a shadowing val still sees an opened helper",
+      {ocaml|open Kit
+let o = object
+  method before = p "b" (has_barrier (Generated.read "r"))
+  val has_barrier = fun _ -> true
+  method after = p "b" (has_barrier (Generated.read "r"))
+end|ocaml},
+      "+through(Kit.has_barrier)" );
+    ( "a pattern local open does not leak its helper into the match branch body",
+      {ocaml|let has_barrier s = String.length s > 0
+let f (m : Kit.markers) =
+  match m with
+  | Kit.({ load; _ }) -> ignore load; p "b" (has_barrier (Generated.read "r"))|ocaml},
+      "" );
   ]
 
 (** Support-module top-level aliases derived by {!Scan.support_module_aliases} (gh-ocannl-2178).
@@ -394,6 +422,13 @@ let () =
       {ocaml|let rendered llc =
   let open Ll_builders in
   LL.to_doc () llc|ocaml},
+      "+rendered" );
+    ( "a class-expression open brings a support module's aliases into that class body",
+      {ocaml|class c =
+  let open Ll_builders in
+  object
+    method render llc = PPrint.ToChannel.pretty 0.9 100 Stdio.stdout (LL.to_doc () llc)
+  end|ocaml},
       "+rendered" );
     ( "a support alias does not leak past a local let open",
       {ocaml|let describe () =
