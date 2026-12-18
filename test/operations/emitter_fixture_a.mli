@@ -58,6 +58,20 @@ end
 
 module Named : RENDERER
 
+module type CROSS_MODULE_RENDERER = sig
+  val renders_under_a_cross_module_type : ir -> PPrint.document
+  (** Declared here and named through the wrapped library's alias from [Emitter_fixture_b]
+      (gh-ocannl-2878): OCaml records [Mty_ident] as
+      [Emitter_fixture.Emitter_fixture_a.CROSS_MODULE_RENDERER] while the frontier keys module types
+      under [Emitter_fixture__Emitter_fixture_a.CROSS_MODULE_RENDERER]. *)
+
+  val renders_aliased_under_a_cross_module_type : ir -> rendered
+  (** Returns this module's transparent [rendered] alias, which [Emitter_fixture_b] shadows as [int]
+      -- pinning that resolving [CROSS_MODULE_RENDERER] in [Emitter_fixture_b] keeps this module's
+      defining scope for bare type names in its body ([C_syntax_config.mma_syntax]'s [mma_emission]
+      shape, gh-ocannl-2878). *)
+end
+
 module type OUTER = sig
   module type NESTED = sig
     val renders_from_a_nested_module_type : ir -> PPrint.document
@@ -70,6 +84,18 @@ module Uses_nested : Outer.NESTED
 (** A module type that exists only once ANOTHER module has been resolved, and declared after the
     module whose resolution exposes it -- so an entry that finds nothing on the first pass must
     survive to the second. *)
+
+module type SHADOWED_SELF = sig
+  module type SHADOWED_SELF
+
+  val renders_through_shadowing_alias : ir -> PPrint.document
+end
+
+module type SHADOWED_SELF_ALIAS = SHADOWED_SELF
+
+module Uses_shadowed_alias : SHADOWED_SELF_ALIAS
+(** A module-type alias whose target declares a nested module type of the same name: the alias's RHS
+    must resolve in its enclosing lexical scope rather than inside the alias itself. *)
 
 val combines_documents : int -> PPrint.document
 (** [Doc_helpers.int]'s shape: a document out of a number. Given nothing of the library to render,

@@ -17,3 +17,17 @@ type rendered = int
 
 let counts_the_code (code : Emitter_fixture_a.ir) : rendered =
   String.length (Emitter_fixture_a.describes_the_code code)
+
+(* Functors constrained by module types from a sibling module in the same wrapped library
+   (gh-ocannl-2878). OCaml records [Mty_ident] through the wrapper alias
+   ([Emitter_fixture.Emitter_fixture_a.*]), while [Emitter_frontier] keys module types under the
+   member interface's name ([Emitter_fixture__Emitter_fixture_a.*]). *)
+module Functor_under_a_cross_module_type (_ : sig end) : Emitter_fixture_a.CROSS_MODULE_RENDERER =
+struct
+  let renders_under_a_cross_module_type code = Emitter_fixture_a.renders_a_document code
+  let renders_aliased_under_a_cross_module_type code = Emitter_fixture_a.renders_a_document code
+end
+
+module Functor_uses_cross_module_nested (_ : sig end) : Emitter_fixture_a.Outer.NESTED = struct
+  let renders_from_a_nested_module_type code = Emitter_fixture_a.renders_a_document code
+end
