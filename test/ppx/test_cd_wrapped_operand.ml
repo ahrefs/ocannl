@@ -192,6 +192,54 @@ let check_wrapped_non_ident_merge cond a b =
   ignore (r_mg, cd_wrapped_merge);
   !calls
 
+(* 13. Projection callback binder [lhs] does not capture a user [lhs] in a wrapper condition. *)
+let run_proj_callback_lhs_no_capture () =
+  Tensor.unsafe_reinitialize ();
+  let a = mk_val 83.0 in
+  let b = mk_val 89.0 in
+  let lhs = a.Tensor.value in
+  let%cd op_asn ~t ~t1:_ ~t2:_ ~projections =
+    t =: fst (if Base.phys_equal lhs a.Tensor.value then a.value else b.value) b ~projections
+  in
+  let%cd grad_asn ~t:_ ~g:_ ~t1:_ ~t2:_ ~projections:_ = Ir.Assignments.empty_comp in
+  let res =
+    Tensor.binop ~op_label:"cd_proj_lhs_nocapture" ~compose_op:Shape.Pointwise_bin ~op_asn ~grad_asn
+      ~grad_spec:Tensor.Prohibit_grad a b ()
+  in
+  let ctx = Train.forward_once (Context.cpu ()) res in
+  Context.get_value ctx res.Tensor.value [| 0 |]
+
+(* 14. Direct non-identifier (if c then a else b).value and .grad bind once on raw_accum. *)
+let run_non_ident_value_raw cond =
+  Tensor.unsafe_reinitialize ();
+  let a = mk_val 97.0 in
+  let b = mk_val 101.0 in
+  let cond_calls = ref 0 in
+  let check () =
+    Int.incr cond_calls;
+    cond
+  in
+  let%cd cd_non_ident_val = { r_nv } =: (if check () then a else b).value + 0 in
+  Train.set_materialized r_nv.Tensor.value;
+  let ctx = run_comp (Context.cpu ()) cd_non_ident_val in
+  (Context.get_value ctx r_nv.Tensor.value [| 0 |], !cond_calls)
+
+let run_non_ident_lhs_grad_raw cond =
+  Tensor.unsafe_reinitialize ();
+  let a = mk_diff_val 1.0 in
+  let b = mk_diff_val 2.0 in
+  let src = mk_val 107.0 in
+  let a_grad = (Option.value_exn a.Tensor.diff).Tensor.grad in
+  let b_grad = (Option.value_exn b.Tensor.diff).Tensor.grad in
+  Train.set_materialized a_grad;
+  Train.set_materialized b_grad;
+  let%cd cd_non_ident_lhs_grad = (if cond then a else b).grad =: src in
+  let ctx = Context.cpu () in
+  let ctx = Context.set_values ctx a_grad [| 109.0 |] in
+  let ctx = Context.set_values ctx b_grad [| 113.0 |] in
+  let ctx = run_comp ctx cd_non_ident_lhs_grad in
+  (Context.get_value ctx a_grad [| 0 |], Context.get_value ctx b_grad [| 0 |])
+
 let () =
   let v_false, a_root_after_false, b_root_after_false = run_if_value_raw false in
   p "if .value (raw, false) reads b (7.0)" (Float.equal v_false 7.0);
@@ -231,4 +279,15 @@ let () =
   let ma = mk_val 71.0 in
   let mb = mk_val 73.0 in
   p "wrapped non-ident .merge evaluates lookup once"
-    (Int.equal (check_wrapped_non_ident_merge true ma mb) 1)
+    (Int.equal (check_wrapped_non_ident_merge true ma mb) 1);
+  p "projection callback does not capture user lhs in wrapper condition (83.0)"
+    (Float.equal (run_proj_callback_lhs_no_capture ()) 83.0);
+  let nv_f, nv_f_calls = run_non_ident_value_raw false in
+  p "(if c then a else b).value (false) reads b (101.0)" (Float.equal nv_f 101.0);
+  p "(if c then a else b).value evaluates condition once" (Int.equal nv_f_calls 1);
+  let nv_t, _ = run_non_ident_value_raw true in
+  p "(if c then a else b).value (true) reads a (97.0)" (Float.equal nv_t 97.0);
+  let ng_a_f, ng_b_f = run_non_ident_lhs_grad_raw false in
+  p "(if c then a else b).grad =: src (false) updates b.grad (107.0)" (Float.equal ng_b_f 107.0);
+  p "(if c then a else b).grad =: src (false) leaves a.grad untouched (109.0)"
+    (Float.equal ng_a_f 109.0)

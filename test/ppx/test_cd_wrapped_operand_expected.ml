@@ -618,6 +618,166 @@ let check_wrapped_non_ident_merge cond a b =
              ("cd_wrapped_merge", (uncommented_comp.Ir.Assignments.asgns)))
       } in
   ignore (r_mg, cd_wrapped_merge); !calls
+let run_proj_callback_lhs_no_capture () =
+  Tensor.unsafe_reinitialize ();
+  (let a = mk_val 83.0 in
+   let b = mk_val 89.0 in
+   let lhs = a.Tensor.value in
+   let op_asn =
+     let open! NTDSL.O in
+       fun ~t ~t1:_ ~t2:_ ~projections ->
+         (Option.value ~default:Ir.Assignments.empty_comp) @@
+           (Option.map (Some (t.Tensor.value))
+              ~f:(fun lhs_ ->
+                    let __cd_rhs1 =
+                      if Base.phys_equal lhs a.Tensor.value then a else b in
+                    Ir.Assignments.sequence
+                      (let __cd_fwd1 =
+                         if Tensor.is_fwd_root t
+                         then Tensor.embed_forward_code t
+                         else Ir.Assignments.empty_comp in
+                       let __cd_fwd2 =
+                         if Tensor.is_fwd_root __cd_rhs1
+                         then Tensor.embed_forward_code __cd_rhs1
+                         else Ir.Assignments.empty_comp in
+                       let __cd_fwd3 =
+                         if Tensor.is_fwd_root b
+                         then Tensor.embed_forward_code b
+                         else Ir.Assignments.empty_comp in
+                       [__cd_fwd1;
+                       __cd_fwd2;
+                       __cd_fwd3;
+                       Ir.Assignments.to_comp
+                         (Option.value_map ~default:Ir.Assignments.Noop
+                            ~f:(fun leaf -> Ir.Assignments.Leaf leaf)
+                            (();
+                             Option.map2
+                               (Some
+                                  (Ir.Assignments.Node
+                                     (__cd_rhs1.Tensor.value)))
+                               (Some (Ir.Assignments.Node (b.Tensor.value)))
+                               ~f:(fun rhs1 rhs2 ->
+                                     Ir.Assignments.Accum_op
+                                       {
+                                         initialize_neutral = false;
+                                         accum = Ir.Ops.Arg2;
+                                         lhs = lhs_;
+                                         rhs =
+                                           (Binop
+                                              { op = Ir.Ops.Arg1; rhs1; rhs2
+                                              });
+                                         projections =
+                                           (projections.Tensor.projections);
+                                         projections_debug =
+                                           (projections.Tensor.projections_debug)
+                                       })))]))) in
+   let grad_asn =
+     let open! NTDSL.O in
+       fun ~t:_ ~g:_ ~t1:_ ~t2:_ ~projections:_ -> Ir.Assignments.empty_comp in
+   let res =
+     Tensor.binop ~op_label:"cd_proj_lhs_nocapture"
+       ~compose_op:Shape.Pointwise_bin ~op_asn ~grad_asn
+       ~grad_spec:Tensor.Prohibit_grad a b () in
+   let ctx = Train.forward_once (Context.cpu ()) res in
+   Context.get_value ctx res.Tensor.value [|0|])
+let run_non_ident_value_raw cond =
+  Tensor.unsafe_reinitialize ();
+  (let a = mk_val 97.0 in
+   let b = mk_val 101.0 in
+   let cond_calls = ref 0 in
+   let check () = Int.incr cond_calls; cond in
+   let r_nv = (NTDSL.term ~label:["r_nv"] ?fetch_op:None) () in
+   let cd_non_ident_val =
+     let open! NTDSL.O in
+       let uncommented_comp =
+         let __cd_rhs1 = if check () then a else b
+         and __cd_rhs2 = NTDSL.number (Float.of_int 0) in
+         Ir.Assignments.sequence
+           (let __cd_fwd1 =
+              Ir.Assignments.comp
+                ~embedded:(Base.Set.singleton (module Ir.Tnode)
+                             r_nv.Tensor.value) Ir.Assignments.Noop in
+            let __cd_fwd2 =
+              if Tensor.is_fwd_root __cd_rhs1
+              then Tensor.embed_forward_code __cd_rhs1
+              else Ir.Assignments.empty_comp in
+            let __cd_fwd3 =
+              if Tensor.is_fwd_root __cd_rhs2
+              then Tensor.embed_forward_code __cd_rhs2
+              else Ir.Assignments.empty_comp in
+            [__cd_fwd1;
+            __cd_fwd2;
+            __cd_fwd3;
+            Ir.Assignments.to_comp
+              (Tensor.raw_accum ~initialize_neutral:false ~accum:Ir.Ops.Arg2
+                 ~t:r_nv ~lhs_is_grad:false
+                 ~shape_logic:(Shape.Broadcast
+                                 (Shape.Pointwise_bin,
+                                   (__cd_rhs1.Tensor.shape),
+                                   (__cd_rhs2.Tensor.shape)))
+                 ~rhs:(Ir.Assignments.Binop
+                         {
+                           op = Ir.Ops.Add;
+                           rhs1 =
+                             (Tensor.buffer_of ~is_grad:false ~is_merge:false
+                                __cd_rhs1);
+                           rhs2 =
+                             (Tensor.buffer_of ~is_grad:false ~is_merge:false
+                                __cd_rhs2)
+                         }))]) in
+       {
+         uncommented_comp with
+         Ir.Assignments.asgns =
+           (Ir.Assignments.Block_comment
+              ("cd_non_ident_val", (uncommented_comp.Ir.Assignments.asgns)))
+       } in
+   Train.set_materialized r_nv.Tensor.value;
+   (let ctx = run_comp (Context.cpu ()) cd_non_ident_val in
+    ((Context.get_value ctx r_nv.Tensor.value [|0|]), (!cond_calls))))
+let run_non_ident_lhs_grad_raw cond =
+  Tensor.unsafe_reinitialize ();
+  (let a = mk_diff_val 1.0 in
+   let b = mk_diff_val 2.0 in
+   let src = mk_val 107.0 in
+   let a_grad = (Option.value_exn a.Tensor.diff).Tensor.grad in
+   let b_grad = (Option.value_exn b.Tensor.diff).Tensor.grad in
+   Train.set_materialized a_grad;
+   Train.set_materialized b_grad;
+   (let cd_non_ident_lhs_grad =
+      let open! NTDSL.O in
+        let uncommented_comp =
+          let __cd_lhs = if cond then a else b in
+          Ir.Assignments.sequence
+            (let __cd_fwd1 =
+               if Tensor.is_fwd_root src
+               then Tensor.embed_forward_code src
+               else Ir.Assignments.empty_comp in
+             [__cd_fwd1;
+             Ir.Assignments.to_comp
+               (Tensor.raw_accum ~initialize_neutral:false ~accum:Ir.Ops.Arg2
+                  ~t:__cd_lhs ~lhs_is_grad:true
+                  ~shape_logic:(Shape.Transpose
+                                  (Shape.Pointwise_un, (src.Tensor.shape)))
+                  ~rhs:(Ir.Assignments.Unop
+                          {
+                            op = Ir.Ops.Identity;
+                            rhs =
+                              (Tensor.buffer_of ~is_grad:false
+                                 ~is_merge:false src)
+                          }))]) in
+        {
+          uncommented_comp with
+          Ir.Assignments.asgns =
+            (Ir.Assignments.Block_comment
+               ("cd_non_ident_lhs_grad",
+                 (uncommented_comp.Ir.Assignments.asgns)))
+        } in
+    let ctx = Context.cpu () in
+    let ctx = Context.set_values ctx a_grad [|109.0|] in
+    let ctx = Context.set_values ctx b_grad [|113.0|] in
+    let ctx = run_comp ctx cd_non_ident_lhs_grad in
+    ((Context.get_value ctx a_grad [|0|]),
+      (Context.get_value ctx b_grad [|0|]))))
 let () =
   let (v_false, a_root_after_false, b_root_after_false) =
     run_if_value_raw false in
@@ -677,4 +837,22 @@ let () =
        (let ma = mk_val 71.0 in
         let mb = mk_val 73.0 in
         p "wrapped non-ident .merge evaluates lookup once"
-          (Int.equal (check_wrapped_non_ident_merge true ma mb) 1)))))))
+          (Int.equal (check_wrapped_non_ident_merge true ma mb) 1);
+        p
+          "projection callback does not capture user lhs in wrapper condition (83.0)"
+          (Float.equal (run_proj_callback_lhs_no_capture ()) 83.0);
+        (let (nv_f, nv_f_calls) = run_non_ident_value_raw false in
+         p "(if c then a else b).value (false) reads b (101.0)"
+           (Float.equal nv_f 101.0);
+         p "(if c then a else b).value evaluates condition once"
+           (Int.equal nv_f_calls 1);
+         (let (nv_t, _) = run_non_ident_value_raw true in
+          p "(if c then a else b).value (true) reads a (97.0)"
+            (Float.equal nv_t 97.0);
+          (let (ng_a_f, ng_b_f) = run_non_ident_lhs_grad_raw false in
+           p
+             "(if c then a else b).grad =: src (false) updates b.grad (107.0)"
+             (Float.equal ng_b_f 107.0);
+           p
+             "(if c then a else b).grad =: src (false) leaves a.grad untouched (109.0)"
+             (Float.equal ng_a_f 109.0))))))))))

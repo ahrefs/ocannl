@@ -1,6 +1,7 @@
-(* Pins that %cd refuses if/match expressions whose branches disagree in kind, and keeps refusing
-   non-identifier .value/.grad and non-identifier Tensor LHS expressions (gh-ocannl-2918). Expansion
-   only: the refusals emit [%ocaml.error] nodes and do not compile. *)
+(* Pins that %cd refuses if/match expressions whose branches disagree in kind, preserves diagnostics
+   and applications inside wrappers, refuses conflicting projection slots under implicit
+   ~projections, and keeps refusing non-identifier Tensor LHS expressions (gh-ocannl-2918).
+   Expansion only: the refusals emit [%ocaml.error] nodes and do not compile. *)
 open Ocannl.Operation.DSL_modules
 
 (* Differing branches in if-then-else: .value vs .grad (raw_accum and ~projections). *)
@@ -40,9 +41,22 @@ let if_code_vs_value cond c a b x p =
   let%cd _r = c =: (if cond then a =: x ~projections:p else b.value) ~projections:p in
   _r
 
-(* Non-identifier .value inside a wrapper stays refused. *)
-let if_non_ident_value cond f b =
-  let%cd _r = { r } =: (if cond then (f ()).value else b.value) + 0 in
+(* Rejected block comment inside a wrapper keeps its Error diagnostic instead of Grad_of_tensor. *)
+let if_comment_non_code cond c a b p =
+  let%cd _r =
+    c
+    =: (if cond then
+          ~~("bad";
+             a.grad)
+        else b.grad)
+         ~projections:p
+  in
+  _r
+
+(* Application of an accessor does not inherit the accessor tag, so wrapping it fails as
+   mismatch. *)
+let if_applied_grad cond c a b p =
+  let%cd _r = c =: (if cond then a.grad () else b.grad) ~projections:p in
   _r
 
 (* Boundary: non-identifier Tensor/Unknown wrapper on LHS stays refused. *)

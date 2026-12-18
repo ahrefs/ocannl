@@ -25,3 +25,9 @@ user binding __cd_rhs1 is not captured (61.0): true
 if code vs %oc empty_comp (false) leaves t as fwd root: true
 if code vs %oc empty_comp (true) consumes t fwd code: true
 wrapped non-ident .merge evaluates lookup once: true
+projection callback does not capture user lhs in wrapper condition (83.0): true
+(if c then a else b).value (false) reads b (101.0): true
+(if c then a else b).value evaluates condition once: true
+(if c then a else b).value (true) reads a (97.0): true
+(if c then a else b).grad =: src (false) updates b.grad (107.0): true
+(if c then a else b).grad =: src (false) leaves a.grad untouched (109.0): true
