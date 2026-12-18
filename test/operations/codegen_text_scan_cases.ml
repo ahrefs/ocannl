@@ -2055,22 +2055,17 @@ let dispatch =
   Backends.query
 let saved = dispatch|}
       );
-      ("Pure_context_kit", {|module Context = struct
-  let compile x = x
+      ("Outer_trunc", {|module Kit_trunc = struct
+  module Sub = struct
+    let y = 1
+  end
 end|});
-      ("Real_context_kit", {|module Context = struct
-  include Context
+      ("Kit_trunc", {|module Sub = struct
+  module Context = struct
+    let x = 1
+  end
 end|});
-      ("Bridge_pure_context", {|module C = Pure_context_kit.Context|});
-      ("Bridge_real_context", {|module C = Real_context_kit.Context|});
-      ("Pure_backends_kit", {|module Backends = struct
-  let query renderer op = op.q renderer
-end|});
-      ("Real_backends_kit", {|module Backends = struct
-  include Backends
-end|});
-      ("Bridge_pure_backends", {|module B = Pure_backends_kit.Backends|});
-      ("Bridge_real_backends", {|module B = Real_backends_kit.Backends|});
+      ("Cc_backend", {|let helper = 1|});
       ( "Local_mod_dispatch_kit",
         {|module S = struct
   module D = struct
@@ -2207,10 +2202,8 @@ let exec_frontier_expected =
    Run_kit.run [through Bench_harness.time_shipped_kernels]"
 
 let exec_callbacks_expected =
-  "Bridge_real_backends.B.query; Bridge_real_backends.B.with_backend; \
-   Dispatch_compile_kit.dispatch; Dispatch_compile_kit.saved; Dispatch_kit.dispatch; \
-   Dispatch_kit.run_query; Local_mod_dispatch_kit.S.D.dispatch; Local_mod_dispatch_kit.saved; \
-   Real_backends_kit.Backends.query; Real_backends_kit.Backends.with_backend"
+  "Dispatch_compile_kit.dispatch; Dispatch_compile_kit.saved; Dispatch_kit.dispatch; \
+   Dispatch_kit.run_query; Local_mod_dispatch_kit.S.D.dispatch; Local_mod_dispatch_kit.saved"
 
 let exec_cases =
   [
@@ -2695,56 +2688,14 @@ let _ =
           ignore (B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering));
     }|ocaml},
       "staged callback; through Dispatch_compile_kit.saved" );
-    ( "opening a support module exporting a pure Context submodule does not match Context.compile",
-      {ocaml|open Pure_context_kit
-let _ = Context.compile (LL.Staged_compilation (fun () -> assert false))|ocaml},
-      "none" );
-    ( "opening a support module exporting a pure Context submodule over an empty local Context \
-       stays pure",
-      {ocaml|module Context = struct end
-open Pure_context_kit
-let _ = Context.compile (LL.Staged_compilation (fun () -> assert false))|ocaml},
-      "none" );
-    ( "opening a support module whose Context submodule includes Context keeps reach",
-      {ocaml|open Real_context_kit
+    ( "an open of a deep pure support submodule does not suppress library Context.compile",
+      {ocaml|open Outer_trunc.Kit_trunc.Sub
 let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = Context.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|ocaml},
       "staged callback" );
-    ( "opening a bridge re-exporting a pure Context submodule stays pure",
-      {ocaml|open Bridge_pure_context
-let _ = C.compile (LL.Staged_compilation (fun () -> assert false))|ocaml},
-      "none" );
-    ( "opening a bridge re-exporting a real Context submodule keeps reach",
-      {ocaml|open Bridge_real_context
-let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
-let _ = C.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|ocaml},
-      "staged callback" );
-    ( "opening a bridge re-exporting a pure Backends submodule stays pure",
-      {ocaml|open Bridge_pure_backends
-let dummy = LL.Staged_compilation (fun () -> assert false)
-let _ = B.query renderer { q = (fun (module R) -> R.compile_lowered dummy) }|ocaml},
-      "none" );
-    ( "opening a bridge re-exporting a real Backends submodule keeps callback reach",
-      {ocaml|type ('d, 'r, 'e) bm = ('d, 'r, 'e) Backends.backend_module
-let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
-let _ =
-  let open Bridge_real_backends in
-  B.query ctx
-    {
-      q =
-        (fun (type d r e) ((module B) : (d, r, e) bm) _raw ->
-          ignore (B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering));
-    }|ocaml},
-      "staged callback" );
-    ( "calling a pure Context submodule after opening another support module stays pure",
-      {ocaml|open Pure_compile
-let _ = Pure_context_kit.Context.compile (LL.Staged_compilation (fun () -> assert false))|ocaml},
-      "none" );
-    ( "calling a real Context submodule after opening another support module keeps reach",
-      {ocaml|open Pure_compile
-let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
-let _ = Real_context_kit.Context.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|ocaml},
-      "staged callback" );
+    ( "a support module named Cc_backend does not suppress Context.Cc_backend.compiler_command",
+      {ocaml|let _ = Context.Cc_backend.compiler_command ()|ocaml},
+      "calls cc's compiler" );
     ( "an expression-local module D inside a support module does not replace S.D.dispatch",
       {ocaml|type ('d, 'r, 'e) bm = ('d, 'r, 'e) Backends.backend_module
 let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")

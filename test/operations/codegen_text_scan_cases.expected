@@ -337,15 +337,8 @@ ok: executing -- re-shadowing a Backends.with_backend alias with a local functio
 ok: executing -- a dummy staged callback through a Backends.with_backend alias without compile or link is not a member
 ok: executing -- a support dispatcher alias that also compiles a staged kernel preserves its route
 ok: executing -- a support dispatcher alias that also compiles a staged kernel keeps callback provenance
-ok: executing -- opening a support module exporting a pure Context submodule does not match Context.compile
-ok: executing -- opening a support module exporting a pure Context submodule over an empty local Context stays pure
-ok: executing -- opening a support module whose Context submodule includes Context keeps reach
-ok: executing -- opening a bridge re-exporting a pure Context submodule stays pure
-ok: executing -- opening a bridge re-exporting a real Context submodule keeps reach
-ok: executing -- opening a bridge re-exporting a pure Backends submodule stays pure
-ok: executing -- opening a bridge re-exporting a real Backends submodule keeps callback reach
-ok: executing -- calling a pure Context submodule after opening another support module stays pure
-ok: executing -- calling a real Context submodule after opening another support module keeps reach
+ok: executing -- an open of a deep pure support submodule does not suppress library Context.compile
+ok: executing -- a support module named Cc_backend does not suppress Context.Cc_backend.compiler_command
 ok: executing -- an expression-local module D inside a support module does not replace S.D.dispatch
 ok: executing -- an expression-local dispatcher module D does not replace a pure exported S.D.dispatch
 ok: executing -- a support helper in a let rec group capturing a later-rebound sibling compiler keeps reach
