@@ -6573,6 +6573,12 @@ let pending_total_vars ?(init = dim_var_set_empty) ineqs =
         Set.union acc (row_constraint_dim_vars constr)
     | _ -> acc)
 
+let pending_one_row_totals ?(init = row_var_set_empty) ineqs =
+  List.fold ineqs ~init ~f:(fun acc -> function
+    | Rows_constr { r = One_row { bcast = Row_var v; _ }; constr = Total_elems _; _ } ->
+        Set.add acc v
+    | _ -> acc)
+
 (* gh-ocannl-2370: the blocks of [counter] the packed draw [w] needs once its GLB's axes close at
    their least sizes: a concrete axis at its size, a {!pending_minimum} at its minimum when stage 7
    closes it there first -- not an axis a held window or concatenation equation defers
@@ -6893,7 +6899,11 @@ let%track5_sexp rec eliminate_row_constraint ~deferred_dims stage origin ~(glb :
                 ]
           | Num_elems d, [], Some glb when d <> 1 && last_dim_is (trailing_glb_dims glb) (( = ) d)
             ->
-              let dim = get_default_dim ~d ~site:56 () in
+              let dim =
+                match List.last (trailing_glb_dims glb) with
+                | Some (Dim { d; basis; _ }) -> get_dim ~d ~basis ~site:56 ()
+                | _ -> assert false
+              in
               deferred
                 [
                   Row_eq
@@ -7244,8 +7254,8 @@ let update_dim_is_param ~origin d is_p env =
         add_param_dim_sites env ~direct:true (param_sites_of_origin origin) [ v ]
     | _ -> env
 
-let%track5_sexp close_row_terminal ~deferred_dims ~(stage : stage) ~is_param origin env
-    (r_subst : Substituted_row.t) : Env_result.t =
+let%track5_sexp close_row_terminal ~deferred_dims ~has_pending_total_row ~(stage : stage) ~is_param
+    origin env (r_subst : Substituted_row.t) : Env_result.t =
   let ({ beg_dims; dims; bcast; prov } as _r : row) = (r_subst :> row) in
   let suffix () = List.map dims ~f:(fun d -> Terminal_dim (is_param, d, origin)) in
   match bcast with
@@ -7263,6 +7273,12 @@ let%track5_sexp close_row_terminal ~deferred_dims ~(stage : stage) ~is_param ori
          preserved through substitution via s_row_one's uniform composition. *)
       let no_further_axes = close_row_var_empty ~origin v prov in
       match entry_for_closing env v with
+      | (Some (Bounds_row { glb = None; constr = Unconstrained; _ }) | None)
+        when is_stage4_up stage && has_pending_total_row env v ->
+          (* Keep [Terminal_row] while a single-row [Total_elems] on [v] is pending on the worklist
+             (e.g. after [Evict_to_flank] or [Given_up], gh-ocannl-2930): closing [v] empty here
+             conflicts with the retried total once its composite divisor solves. *)
+          Env_result.make (Terminal_row (is_param, r1, origin) :: term_dims ()) env
       | Some (Bounds_row { is_in_param; glb = None; constr = Unconstrained; _ })
         when is_stage4_up stage ->
           if (is_param || is_in_param) && not (is_safe_to_guess v) then
@@ -7371,8 +7387,8 @@ let%debug5_sexp eliminate_dim_entry stage origin env v ~defer_guess ~glb constr 
       Some (Dim_eq { d1 = Var v; d2 = guess_dim (); origin })
   | _ -> None
 
-let%track5_sexp process_shape_row ~deferred_dims ~held_totals ~(stage : stage) origin env
-    (r_subst : Substituted_row.t) : Env_result.t =
+let%track5_sexp process_shape_row ~deferred_dims ~held_totals ~has_pending_total_row
+    ~(stage : stage) origin env (r_subst : Substituted_row.t) : Env_result.t =
   let ({ beg_dims; dims; bcast; prov } as r : row) = (r_subst :> row) in
   let final = is_stage7 stage in
   let rec finalize_dim_bounds = function
@@ -7437,6 +7453,10 @@ let%track5_sexp process_shape_row ~deferred_dims ~held_totals ~(stage : stage) o
          would leave them unresolved forever. *)
       let keep = if final && not pending_window then [] else [ Shape_row (r, origin) ] in
       match entry_for_closing env v with
+      | (Some (Bounds_row { constr = Unconstrained; _ }) | None) when has_pending_total_row env v ->
+          (* Do not close [v] as unconstrained while a single-row [Total_elems] on [v] sits pending
+             on the worklist (e.g. after [Evict_to_flank] or [Given_up], gh-ocannl-2930). *)
+          Env_result.make (Shape_row (r, origin) :: dim_eqs) env
       | Some (Bounds_row { glb = None; is_in_param = true; _ })
         when (not (is_safe_to_guess v)) && not final ->
           Env_result.make (Shape_row (r, origin) :: dim_eqs) env
@@ -7825,8 +7845,9 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
   (* Counts the unit-claim decisions [solve] has started, so a branch can tell a refusal of its own
      consequences from one after a later decision. *)
   let decisions = ref 0 in
-  let rec solve ?(extra_total_vars = lazy dim_var_set_empty) ?(unblocked_dims = dim_var_set_empty)
-      ineqs (env : environment) : constraint_ list * _ =
+  let rec solve ?(extra_total_vars = lazy dim_var_set_empty)
+      ?(extra_total_rows = lazy row_var_set_empty) ?(unblocked_dims = dim_var_set_empty) ineqs
+      (env : environment) : constraint_ list * _ =
     let sizes, ineqs = List.partition_tf ineqs ~f:(function Dim_size _ -> true | _ -> false) in
     (* gh-ocannl-2677: a unit quotient's broadcast top satisfies a setter's size-only claim on the
        same axis, while a setter's [default] would refuse the top's consequences. So the top claims
@@ -7879,6 +7900,36 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
         | Some (cached_dim_env, vars) when phys_equal cached_dim_env env.dim_env ->
             held_totals_cache := Some (cached_dim_env, Set.union vars (subst_dim_vars env emitted))
         | _ -> held_totals_cache := None)
+    in
+    let pass_total_rows = lazy (pending_one_row_totals ~init:(Lazy.force extra_total_rows) ineqs) in
+    let emitted_total_rows = ref row_var_set_empty in
+    let held_total_rows_cache = ref None in
+    let resolve_total_rows env ~init rows =
+      Set.fold rows ~init ~f:(fun acc u ->
+          match (subst_row env (row_of_var u [])).bcast with
+          | Row_var u' -> Set.add acc u'
+          | Broadcastable -> acc)
+    in
+    let has_pending_total_row env v =
+      let rows =
+        match !held_total_rows_cache with
+        | Some (cached_row_env, rows) when phys_equal cached_row_env env.row_env -> rows
+        | _ ->
+            let raw = Set.union (Lazy.force pass_total_rows) !emitted_total_rows in
+            let rows = resolve_total_rows env ~init:row_var_set_empty raw in
+            held_total_rows_cache := Some (env.row_env, rows);
+            rows
+      in
+      Set.mem rows v
+    in
+    let remember_emitted_total_rows env ineqs =
+      let emitted = pending_one_row_totals ineqs in
+      if not (Set.is_empty emitted) then (
+        emitted_total_rows := Set.union !emitted_total_rows emitted;
+        match !held_total_rows_cache with
+        | Some (cached_row_env, rows) when phys_equal cached_row_env env.row_env ->
+            held_total_rows_cache := Some (cached_row_env, resolve_total_rows env ~init:rows emitted)
+        | _ -> held_total_rows_cache := None)
     in
     (* A held-size pass checks many relations. Attribute each refusal to the relation being compared
        or inverted, before the per-constraint handler can prefix it. *)
@@ -8152,10 +8203,12 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
           (* Terminal (leaf and parameter) rows resolve at their use sites — protect them from the
              close-down default of [process_shape_row] (gh-ocannl-544). *)
           (match r.bcast with Row_var v -> add_resolve_at_use v | Broadcastable -> ());
-          Env_result.to_pair (close_row_terminal ~deferred_dims ~stage ~is_param origin env r_subst)
+          Env_result.to_pair
+            (close_row_terminal ~deferred_dims ~has_pending_total_row ~stage ~is_param origin env
+               r_subst)
       | Shape_row (r, origin) ->
           Env_result.to_pair
-            (process_shape_row ~deferred_dims ~held_totals ~stage origin env
+            (process_shape_row ~deferred_dims ~held_totals ~has_pending_total_row ~stage origin env
             @@ Substituted_row.subst env r)
     in
 
@@ -8168,6 +8221,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
       try
         let more_ineqs, env = process_constraint env ineq in
         if is_stage6_up stage then remember_emitted_totals env more_ineqs;
+        if is_stage4_up stage then remember_emitted_total_rows env more_ineqs;
         (more_ineqs @ ineqs, env)
       with Shape_error (s, trace) ->
         (* Add the failing constraint to the error trace *)
@@ -8376,7 +8430,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
               in
               match
                 let out, env' = commit env branch in
-                solve ~extra_total_vars ~unblocked_dims
+                solve ~extra_total_vars ~extra_total_rows ~unblocked_dims
                   (ineqs' @ List.rev out @ others @ default_sizes)
                   env'
               with
@@ -8420,7 +8474,9 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
       match spend_top env with
       | `Solved result -> result
       | `Changed (top_sizes', top_env) ->
-          solve ~extra_total_vars ~unblocked_dims (ineqs' @ top_sizes' @ default_sizes) top_env
+          solve ~extra_total_vars ~extra_total_rows ~unblocked_dims
+            (ineqs' @ top_sizes' @ default_sizes)
+            top_env
       | `Unchanged (top_sizes', top_env) -> (
           let sizes', sized_env = List.fold default_sizes ~init:([], top_env) ~f in
           let sizes' = top_sizes' @ List.rev sizes' in
@@ -8429,10 +8485,11 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
           if
             (not (List.equal equal_constraint_up_to_origin sizes' sizes))
             || ((not (List.is_empty ineqs')) && not (bindings_unchanged pass_env sized_env))
-          then solve ~extra_total_vars ~unblocked_dims (ineqs' @ sizes') sized_env
+          then solve ~extra_total_vars ~extra_total_rows ~unblocked_dims (ineqs' @ sizes') sized_env
           else
             match if is_stage2_up stage then settle () else None with
-            | Some (ineqs', env) -> solve ~extra_total_vars ~unblocked_dims (ineqs' @ sizes) env
+            | Some (ineqs', env) ->
+                solve ~extra_total_vars ~extra_total_rows ~unblocked_dims (ineqs' @ sizes) env
             | None -> (
                 (* Only at the final fixpoint, when nothing else can close, let one waiting
                    dimension use ordinary closing and retry. Prefer a kernel, but a cycle with no
@@ -8447,13 +8504,13 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
                 in
                 match next_guess with
                 | Some dim ->
-                    solve ~extra_total_vars ~unblocked_dims:(Set.add unblocked_dims dim)
-                      (ineqs' @ sizes) env
+                    solve ~extra_total_vars ~extra_total_rows
+                      ~unblocked_dims:(Set.add unblocked_dims dim) (ineqs' @ sizes) env
                 | None -> (ineqs' @ sizes, env)))
     in
     if List.is_empty ineqs' || List.equal equal_constraint_up_to_origin ineqs' ineqs then
       finish_pass ()
-    else solve ~extra_total_vars ~unblocked_dims (ineqs' @ sizes) env
+    else solve ~extra_total_vars ~extra_total_rows ~unblocked_dims (ineqs' @ sizes) env
   in
   (* gh-ocannl-1961: what closes a draw's rows reads the environment, which mid-pass lies: a solved
      bound has left its operands' [res] while the [Row_ineq] carrying it is still in the list. So
@@ -8593,8 +8650,18 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
     let draws, others =
       List.partition_tf ineqs ~f:(fun c -> is_draw_total c || is_draw_row env c)
     in
-    let others, env = solve ~extra_total_vars:(lazy (pending_total_vars draws)) others env in
-    let draws', env = solve ~extra_total_vars:(lazy (pending_total_vars others)) draws env in
+    let others, env =
+      solve
+        ~extra_total_vars:(lazy (pending_total_vars draws))
+        ~extra_total_rows:(lazy (pending_one_row_totals draws))
+        others env
+    in
+    let draws', env =
+      solve
+        ~extra_total_vars:(lazy (pending_total_vars others))
+        ~extra_total_rows:(lazy (pending_one_row_totals others))
+        draws env
+    in
     if not (List.equal equal_constraint_up_to_origin draws' draws) then
       draws_at_quiescence (others @ draws') env
     else

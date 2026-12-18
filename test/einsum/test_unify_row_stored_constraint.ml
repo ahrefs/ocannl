@@ -713,7 +713,43 @@ let () =
      | exception Row.Shape_error _ -> false
    in
    p "incremental Concat divisor with v2=[2] closed at Stage2 before rgb parts solves"
-     closed_before_parts);
+     closed_before_parts;
+   (* Local Codex review P1: Shape_row / Terminal_row must not close v2 empty while its evicted
+      whole-row total sits pending in the same Stage7 pass ahead of a=1, b=2. *)
+   let stage7_shape_row_ok =
+     match
+       Row.solve_inequalities ~stage:Stage7
+         (pending
+         @ [
+             Row.Dim_eq { d1 = Row.Var a; d2 = dim_default 1; origin };
+             Row.Dim_eq { d1 = Row.Var b; d2 = dim_default 2; origin };
+             Row.Shape_row (open_row v2, origin);
+           ])
+         env
+     with
+     | [], env -> String.equal (row_dims_str env v2) "[2(default)]"
+     | _ -> false
+     | exception Row.Shape_error _ -> false
+   in
+   p "Stage7 pending evicted Concat total + a=1, b=2 + Shape_row v2 solves to [2]"
+     stage7_shape_row_ok;
+   let stage7_terminal_row_ok =
+     match
+       Row.solve_inequalities ~stage:Stage7
+         (pending
+         @ [
+             Row.Dim_eq { d1 = Row.Var a; d2 = dim_default 1; origin };
+             Row.Dim_eq { d1 = Row.Var b; d2 = dim_default 2; origin };
+             Row.Terminal_row (false, open_row v2, origin);
+           ])
+         env
+     with
+     | [], env -> String.equal (row_dims_str env v2) "[2(default)]"
+     | _ -> false
+     | exception Row.Shape_error _ -> false
+   in
+   p "Stage7 pending evicted Concat total + a=1, b=2 + Terminal_row v2 solves to [2]"
+     stage7_terminal_row_ok);
 
   (* Unpadded Affine divisor eviction and repeated Concat divisor multiplicity. *)
   (let v2 = Row.get_row_var () and d = Row.get_var () and a = Row.get_var () in
@@ -824,6 +860,26 @@ let () =
      (List.length leftover = 0);
    p "Stage3 direct closed beg_dims-only GLB with Total_elems 6 closes v2 to [6]"
      (String.equal (row_dims_str env v2) "[6(default)]"));
+
+  (* Local Codex review P2: preserve the named basis of a matching closed beg_dims-only GLB. *)
+  (let v2 = Row.get_row_var () in
+   let _, env =
+     Row.solve_inequalities ~stage:Stage1
+       [ Row.Row_ineq { res = closed_row ~beg_dims:[ dim_rgb 6 ] (); opnd = open_row v2; origin } ]
+       Row.empty_env
+   in
+   let rgb_ok =
+     match
+       Row.solve_inequalities ~stage:Stage3
+         [ Row.Rows_constr { r = One_row (open_row v2); constr = total_elems 6; origin } ]
+         env
+     with
+     | [], env -> String.equal (row_dims_str env v2) "[6(rgb)]"
+     | _ -> false
+     | exception Row.Shape_error _ -> false
+   in
+   p "Stage3 direct closed beg_dims-only [6_rgb] GLB with Total_elems 6 closes v2 to [6(rgb)]"
+     rgb_ok);
 
   (let v2 = Row.get_row_var () and dv = Row.get_var () in
    let _, env =
