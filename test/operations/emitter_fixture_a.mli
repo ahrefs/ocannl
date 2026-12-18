@@ -58,6 +58,25 @@ end
 
 module Named : RENDERER
 
+(** A nested module type whose body references the outer signature of the same name: resolving
+    [Inner]'s bare [RENDERER] by compiler identity reaches the outer [RENDERER] instead of looping
+    unboundedly on [Box_nested.RENDERER]. *)
+module Box_nested : sig
+  module type RENDERER = sig
+    module Inner : RENDERER
+  end
+end
+
+(** A nested module-type alias carrying the same name as its outer target: resolving
+    [Box.RENDERER]'s RHS by compiler identity rather than by name avoids self-capture and keeps
+    origins for both {!Local} and sibling functors constrained by [Emitter_fixture_a.Box.RENDERER].
+*)
+module Box : sig
+  module type RENDERER = RENDERER
+end
+
+module Local : Box.RENDERER
+
 module type CROSS_MODULE_RENDERER = sig
   val renders_under_a_cross_module_type : ir -> PPrint.document
   (** Declared here and named through the wrapped library's alias from [Emitter_fixture_b]

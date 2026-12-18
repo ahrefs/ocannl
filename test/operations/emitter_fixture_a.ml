@@ -27,6 +27,20 @@ module Named = struct
   let renders_under_a_module_type code = PPrint.string code
 end
 
+module Box_nested = struct
+  module type RENDERER = sig
+    module Inner : RENDERER
+  end
+end
+
+module Box = struct
+  module type RENDERER = RENDERER
+end
+
+module Local = struct
+  let renders_under_a_module_type code = PPrint.string code
+end
+
 module type CROSS_MODULE_RENDERER = sig
   val renders_under_a_cross_module_type : ir -> PPrint.document
   val renders_aliased_under_a_cross_module_type : ir -> rendered

@@ -31,3 +31,7 @@ end
 module Functor_uses_cross_module_nested (_ : sig end) : Emitter_fixture_a.Outer.NESTED = struct
   let renders_from_a_nested_module_type code = Emitter_fixture_a.renders_a_document code
 end
+
+module Functor_box (_ : sig end) : Emitter_fixture_a.Box.RENDERER = struct
+  let renders_under_a_module_type code = Emitter_fixture_a.renders_a_document code
+end

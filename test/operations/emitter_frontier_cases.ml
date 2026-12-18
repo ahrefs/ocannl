@@ -109,8 +109,12 @@ let () =
     ~derived:(origins_of "renders_under_a_module_type")
     ~declared:
       [
+        "Emitter_fixture.Emitter_fixture_a.Box.RENDERER.renders_under_a_module_type";
+        "Emitter_fixture.Emitter_fixture_a.Box_nested.RENDERER.Inner.renders_under_a_module_type";
+        "Emitter_fixture.Emitter_fixture_a.Local.renders_under_a_module_type";
         "Emitter_fixture.Emitter_fixture_a.Named.renders_under_a_module_type";
         "Emitter_fixture.Emitter_fixture_a.RENDERER.renders_under_a_module_type";
+        "Emitter_fixture.Emitter_fixture_b.Functor_box.renders_under_a_module_type";
       ];
   same "a functor constrained by a library-aliased module type keeps its renderers' origins"
     ~derived:(origins_of "renders_under_a_cross_module_type")
