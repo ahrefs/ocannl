@@ -32,7 +32,11 @@
 # POSIX cksum collides; leg 11 aliases of a directory dune creates, reached by path and
 # recursively, and an inventory alias enabled only under routine logging (`modedep`); leg 12
 # --base-corpus reuse and key/count refusals; leg 13 --logged GPU refusal and --allow-gpu-logged;
-# leg 14 NO CORPUS kinds (empty-alias, unlogged-golden, test-failure, and plain unrecognised).
+# leg 14 NO CORPUS kinds (empty-alias, unlogged-golden, test-failure, plain unrecognised) and
+# tolerated unlogged-golden under --targets; leg 15 --logged-only mode (no plain build, GPU guard,
+# --base-corpus modes key, and --targets unlogged-golden tolerance); leg 16 canon minted-counter
+# derivations (lred_, wred_, vred_, ocannl_acc_touched_, t2852's Metal files) and negative controls;
+# leg 17 bounded STATUS failing-side dune log tails with and without --out.
 #
 # It needs git, dune and perl; without them every leg is a counted skip.
 
@@ -179,6 +183,93 @@ EOF
   printf 'let () = match Sys.getenv_opt "OCANNL_DEBUG_LOG_FROM_ROUTINES" with Some "true" -> print_endline "FAIL: unlogged claim: false"; exit 1 | _ -> ()\n' >"$R/emit/unlogged_verdict.ml" &&
   inventory @emit/runtest-emit @emit/runtest-emit-variant @emit/runtest-elsewhere @emit/runtest-unlogged_gold @emit/runtest-unlogged_verdict @emit/runtest-always_fail &&
   commit nckinds 'inventory with empty-alias, unlogged-golden, and test-failure aliases'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  { emit_rule runtest-emit kernel.txt 'case $OCANNL_DEBUG_LOG_FROM_ROUTINES in true) ;; *) exit 1 ;; esac; ' &&
+    emit_rule runtest-emit-variant variant.txt 'case $OCANNL_DEBUG_LOG_FROM_ROUTINES in true) ;; *) exit 1 ;; esac; '
+  } >"$R/emit/dune" && commit plainfail 'plain build fails unless routine logging is on'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  cat >"$R/emit/dune" <<'EOF'
+(rule
+ (alias runtest-emit)
+ (deps osbm_step__seg.metal osbm_step__seg.part0.metal kernel.txt)
+ (action
+  (system
+   "mkdir -p build_files/emit && cp osbm_step__seg.metal build_files/emit/osbm_step__seg.metal && cp osbm_step__seg.part0.metal build_files/emit/osbm_step__seg.part0.metal && cp kernel.txt build_files/emit/k.c")))
+(rule
+ (alias runtest-emit-variant)
+ (deps variant.txt)
+ (action
+  (system
+   "mkdir -p build_files/emit && cp variant.txt build_files/emit/k.c")))
+EOF
+  cat >"$R/emit/osbm_step__seg.metal" <<'EOF'
+kernel void osbm_step__seg() {
+  float lred_v_i17__ = 0.0f;
+  threadgroup float lred_partials_i17__[4];
+  lred_partials_i17__[0] = lred_v_i17__;
+  float wred_v_i19__ = lred_v_i17__;
+  threadgroup float wred_partials_i19__[2];
+  wred_partials_i19__[0] = wred_v_i19__;
+}
+EOF
+  cat >"$R/emit/osbm_step__seg.part0.metal" <<'EOF'
+kernel void osbm_step__seg_part0() {
+  float lred_v_i17__ = 1.0f;
+  float v7_acc = lred_v_i17__;
+  int ocannl_acc_touched_7 = 1;
+}
+EOF
+  cat >"$R/emit/kernel.txt" <<'EOF'
+float vred_i23_0_0__[4]; float vred_i23_0_1__[4];
+float vred_total_i23__ = vred_i23_0_0__[0] + vred_i23_0_1__[0];
+int ocannl_acc_touched_7 = 0; float v7_acc = vred_total_i23__;
+EOF
+  commit mbase 'emitters with lred_, wred_, vred_, and ocannl_acc_touched_ minted counters'; } || fixture_ok=0
+{ git -C "$R" checkout -q mbase &&
+  cat >"$R/emit/osbm_step__seg.metal" <<'EOF'
+kernel void osbm_step__seg() {
+  float lred_v_i21__ = 0.0f;
+  threadgroup float lred_partials_i21__[4];
+  lred_partials_i21__[0] = lred_v_i21__;
+  float wred_v_i25__ = lred_v_i21__;
+  threadgroup float wred_partials_i25__[2];
+  wred_partials_i25__[0] = wred_v_i25__;
+}
+EOF
+  cat >"$R/emit/osbm_step__seg.part0.metal" <<'EOF'
+kernel void osbm_step__seg_part0() {
+  float lred_v_i21__ = 1.0f;
+  float v2_acc = lred_v_i21__;
+  int ocannl_acc_touched_2 = 1;
+}
+EOF
+  cat >"$R/emit/kernel.txt" <<'EOF'
+float vred_i29_0_0__[4]; float vred_i29_0_1__[4];
+float vred_total_i29__ = vred_i29_0_0__[0] + vred_i29_0_1__[0];
+int ocannl_acc_touched_2 = 0; float v2_acc = vred_total_i29__;
+EOF
+  commit mrenum 'shifted lred_, wred_, vred_, and ocannl_acc_touched_ counters'; } || fixture_ok=0
+{ git -C "$R" checkout -q mbase &&
+  sed 's/lred_v_i17__/wred_v_i21__/g' "$R/emit/osbm_step__seg.part0.metal" >"$R/emit/osbm_step__seg.part0.metal.tmp" &&
+  mv "$R/emit/osbm_step__seg.part0.metal.tmp" "$R/emit/osbm_step__seg.part0.metal" &&
+  commit mbad_kind 'lred_v changed to wred_v'; } || fixture_ok=0
+{ git -C "$R" checkout -q mbase &&
+  sed 's/vred_i23_0_1__/vred_i29_0_2__/g; s/vred_i23_0_0__/vred_i29_0_0__/g; s/vred_total_i23__/vred_total_i29__/g' "$R/emit/kernel.txt" >"$R/emit/kernel.txt.tmp" &&
+  mv "$R/emit/kernel.txt.tmp" "$R/emit/kernel.txt" &&
+  commit mbad_chain 'vred_ chain index changed beside loop renumbering'; } || fixture_ok=0
+{ git -C "$R" checkout -q mbase &&
+  sed 's/v7_acc/v2_acc/g' "$R/emit/osbm_step__seg.part0.metal" >"$R/emit/osbm_step__seg.part0.metal.tmp" &&
+  mv "$R/emit/osbm_step__seg.part0.metal.tmp" "$R/emit/osbm_step__seg.part0.metal" &&
+  commit mbad_touched 'v<N>_ shifted without matching ocannl_acc_touched_<N>'; } || fixture_ok=0
+{ git -C "$R" checkout -q mbase &&
+  sed 's/lred_v_i17__/lred_v_i017__/g' "$R/emit/osbm_step__seg.part0.metal" >"$R/emit/osbm_step__seg.part0.metal.tmp" &&
+  mv "$R/emit/osbm_step__seg.part0.metal.tmp" "$R/emit/osbm_step__seg.part0.metal" &&
+  commit mbad_pad 'zero-padded lred_v counter'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  { emit_rule runtest-emit kernel.txt
+    printf '(rule\n (alias runtest-emit-variant)\n (action\n  (system\n   "i=1; while [ $i -le 35 ]; do printf '\''status-line-%%02d\\\\n'\'' $i; i=$((i+1)); done; echo FAIL_REASON_MARKER; exit 1")))\n'
+  } >"$R/emit/dune" &&
+  commit statusfail 'variant alias prints 35 lines plus marker and exits 1'; } || fixture_ok=0
 git -C "$R" checkout -q base || fixture_ok=0
 snapshot() {
   git -C "$R" rev-parse HEAD
@@ -740,16 +831,213 @@ leg14() {
   run --targets "$TMP/t-fail" nckinds nckinds
   expect_rc "--targets refusal names test-failure" 2 \
     "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): plain @emit/runtest-always_fail (test-failure)"
-  printf '@emit/runtest-emit\n@emit/runtest-unlogged_gold\n' >"$TMP/t-unlog"
+  printf '@emit/runtest-emit\n@emit/runtest-unlogged_gold\n@emit/runtest-unlogged_verdict\n' >"$TMP/t-unlog"
   OCANNL_BACKEND=cc run --logged --targets "$TMP/t-unlog" nckinds nckinds
-  expect_rc "--targets refusal names unlogged-golden" 2 \
-    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): logged @emit/runtest-unlogged_gold (unlogged-golden)"
+  expect_rc "--targets tolerates unlogged-golden aliases by default" 0
+  has "--targets names tolerated unlogged-golden golden diff on its own line" "$err" \
+    'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_gold: exit 1 on both sides, no file'
+  has "--targets names tolerated unlogged-golden verdict failure on its own line" "$err" \
+    'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_verdict: exit 1 on both sides, no file'
+  has "--targets verdict counts tolerated unlogged-golden aliases" "$err" \
+    "codegen-corpus-diff: no difference between $(short nckinds) and $(short nckinds) over 6 file(s) from 3 alias(es) (--targets $TMP/t-unlog), modes: plain logged: 6 identical, 0 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS; 2 alias build(s) with NO CORPUS (2 unlogged-golden)"
   printf '@emit/runtest-unlogged_gold\n' >"$TMP/t-unlog-only"
   OCANNL_BACKEND=cc run --logged --targets "$TMP/t-unlog-only" nckinds nckinds
-  expect_rc "--targets containing only an unlogged-golden alias still classifies as unlogged-golden" 2 \
+  expect_rc "--targets containing only an unlogged-golden alias still refuses blind corpus" 2 \
+    "no emitted source under any build_files/ of 1 alias(es) in the plain build: nothing to compare"
+  has "--targets blind refusal still names the tolerated unlogged-golden alias" "$err" \
+    'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_gold: exit 1 on both sides, no file'
+  printf '@emit/runtest-emit\n@emit/runtest-unlogged_gold\n@emit/runtest-elsewhere\n' >"$TMP/t-mixed"
+  OCANNL_BACKEND=cc run --logged --targets "$TMP/t-mixed" nckinds nckinds
+  expect_rc "--targets with unlogged-golden beside empty-alias still refuses empty-alias" 2 \
+    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): plain @emit/runtest-elsewhere (empty-alias), logged @emit/runtest-elsewhere (empty-alias)"
+  # Mismatched nonzero exits on an unlogged-golden alias under --targets are refused, never tolerated.
+  local stub_mm="$TMP/stub-unlog-mismatch"
+  mkdir -p "$stub_mm"
+  printf '#!/bin/sh\ncase "$*" in *@emit/runtest-unlogged_gold*)\n  if [ "${OCANNL_DEBUG_LOG_FROM_ROUTINES:-}" = true ]; then\n    printf '\''File "emit/unlogged_gold.expected", line 1, characters 0-0:\\n--- a\\n'\'' >&2\n    if [ -f "%s/seen-base" ]; then exit 2; else : >"%s/seen-base"; exit 1; fi\n  fi ;;\nesac\nexec "%s" "$@"\n' \
+    "$stub_mm" "$stub_mm" "$(command -v dune)" >"$stub_mm/dune"
+  chmod +x "$stub_mm/dune"
+  OCANNL_BACKEND=cc PATH="$stub_mm:$PATH" run --logged --targets "$TMP/t-unlog" nckinds nckinds
+  expect_rc "--targets refuses unlogged-golden when base and head exit statuses differ" 2 \
     "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): logged @emit/runtest-unlogged_gold (unlogged-golden)"
+  # Under CI=true, dune enables --always-show-command-line and echoes the diff command line
+  # between `File "...expected", line ...:` and `diff --git` / `--- ` (gh-ocannl-2922).
+  CI=true OCANNL_BACKEND=cc run --logged nckinds nckinds
+  expect_rc "under CI=true, inventory with all three NO CORPUS kinds exits 0" 0
+  has "under CI=true, unlogged-golden still named for golden diff in logged mode" "$err" \
+    'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_gold: exit 1 on both sides, no file'
+  CI=true OCANNL_BACKEND=cc run --logged --targets "$TMP/t-unlog" nckinds nckinds
+  expect_rc "under CI=true, --targets still tolerates unlogged-golden" 0
+  has "under CI=true, --targets names tolerated unlogged-golden golden diff" "$err" \
+    'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_gold: exit 1 on both sides, no file'
+  # Negative control: an unrecognised line (or prose mentioning `diff -u`) between File "...expected" and "--- " stays plain NO CORPUS.
+  local stub_mid="$TMP/stub-mid-line"
+  mkdir -p "$stub_mid"
+  printf '#!/bin/sh\ncase "$*" in *@emit/runtest-always_fail*)\n  printf '\''File "emit/foo.expected", line 1, characters 0-0:\\nwarning: failed to run diff -u a b\\n--- a\\n'\'' >&2\n  exit 1 ;;\nesac\nexec "%s" "$@"\n' \
+    "$(command -v dune)" >"$stub_mid/dune"
+  chmod +x "$stub_mid/dune"
+  OCANNL_BACKEND=cc PATH="$stub_mid:$PATH" run nckinds nckinds
+  expect_rc "diagnostic line mentioning diff -u before --- in .expected log stays plain NO CORPUS" 0
+  has "diagnostic line mentioning diff -u before --- is not mislabelled as test-failure" "$err" \
+    'codegen-corpus-diff: NO CORPUS  plain @emit/runtest-always_fail: exit 1 on both sides, no file'
+  OCANNL_BACKEND=cc PATH="$stub_mid:$PATH" run --logged-only --targets "$TMP/t-fail" nckinds nckinds
+  expect_rc "diagnostic line mentioning diff -u is not tolerated as unlogged-golden under --logged-only --targets" 2 \
+    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): logged @emit/runtest-always_fail (NO CORPUS)"
   untouched
 }
 harness_leg_run '14: NO CORPUS names empty-alias, unlogged-golden, test-failure, and keeps unrecognised plain' leg14
+
+leg15() {
+  fixture || return
+  # --logged-only runs only the logged pass, never plain.
+  OCANNL_BACKEND=cc run --logged-only --out "$TMP/kept15" base base
+  expect_rc "--logged-only, a revision against itself" 0
+  has "--logged-only verdict says modes: logged" "$err" \
+    "codegen-corpus-diff: no difference between $(short base) and $(short base) over 6 file(s) from 2 alias(es) ($src at both revisions), modes: logged: 6 identical, 0 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS"
+  has "--logged-only ran with routine logging on" "$TMP/kept15/head/logged/emit/runtest-emit/emit/build_files/emit/k.c" \
+    'debug=true search=false log=true'
+  if [ ! -e "$TMP/kept15/head/plain" ] && [ ! -e "$TMP/kept15/base/plain" ] &&
+     ! grep -q '^plain ' "$TMP/kept15/head.status" && [ "$(wc -l <"$TMP/kept15/head.status" | tr -d ' ')" = 2 ]; then
+    report 0 "--logged-only keeps only logged trees and status rows (no plain build)"
+  else
+    report 1 "--logged-only keeps only logged trees and status rows (no plain build)" \
+      "status: $(tr '\n' '|' <"$TMP/kept15/head.status")"
+  fi
+  has "--logged-only base.key records modes=logged" "$TMP/kept15/base.key" 'modes=logged'
+  # Proof that no plain build ran: plainfail fails unless OCANNL_DEBUG_LOG_FROM_ROUTINES=true.
+  OCANNL_BACKEND=cc run --logged-only plainfail plainfail
+  expect_rc "--logged-only succeeds when plain build would fail (no plain build ran)" 0
+  has "--logged-only on plainfail verdict says modes: logged" "$err" \
+    "codegen-corpus-diff: no difference between $(short plainfail) and $(short plainfail) over 6 file(s) from 2 alias(es) ($src at both revisions), modes: logged: 6 identical, 0 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS"
+  OCANNL_BACKEND=cc run --logged plainfail plainfail
+  expect_rc "control: --logged fails on plainfail because it runs the plain pass" 2 \
+    "in the plain build: nothing to compare"
+  # --base-corpus reuse with modes=logged.
+  OCANNL_BACKEND=cc run --logged-only --base-corpus "$TMP/kept15" base base
+  expect_rc "--base-corpus reuse matches --logged-only" 0
+  OCANNL_BACKEND=cc run --logged --base-corpus "$TMP/kept15" base base
+  expect_rc "--base-corpus from --logged-only is refused by --logged" 2 "modes mismatch"
+  OCANNL_BACKEND=cc run --base-corpus "$TMP/kept15" base base
+  expect_rc "--base-corpus from --logged-only is refused by plain run" 2 "modes mismatch"
+  # GPU refusal and mutually exclusive --logged / --logged-only.
+  OCANNL_BACKEND=cuda run --logged-only base base
+  expect_rc "--logged-only with GPU backend is refused" 2 \
+    "codegen-corpus-diff: --logged-only with GPU backend 'cuda' is refused"
+  OCANNL_BACKEND=cuda run --logged-only --allow-gpu-logged base base
+  expect_rc "--logged-only --allow-gpu-logged overrides GPU refusal" 0
+  OCANNL_BACKEND=cc run --logged --logged-only base base
+  expect_rc "--logged and --logged-only together are refused" 2 \
+    "codegen-corpus-diff: --logged and --logged-only are mutually exclusive"
+  # --logged-only --targets tolerates unlogged-golden, refuses empty-alias and test-failure.
+  printf '@emit/runtest-emit\n@emit/runtest-unlogged_gold\n@emit/runtest-unlogged_verdict\n' >"$TMP/t15-unlog"
+  OCANNL_BACKEND=cc run --logged-only --targets "$TMP/t15-unlog" nckinds nckinds
+  expect_rc "--logged-only --targets tolerates unlogged-golden aliases" 0
+  has "--logged-only --targets names tolerated unlogged-golden golden diff" "$err" \
+    'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_gold: exit 1 on both sides, no file'
+  has "--logged-only --targets names tolerated unlogged-golden verdict failure" "$err" \
+    'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_verdict: exit 1 on both sides, no file'
+  has "--logged-only --targets verdict counts tolerated unlogged-golden aliases" "$err" \
+    "codegen-corpus-diff: no difference between $(short nckinds) and $(short nckinds) over 3 file(s) from 3 alias(es) (--targets $TMP/t15-unlog), modes: logged: 3 identical, 0 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS; 2 alias build(s) with NO CORPUS (2 unlogged-golden)"
+  printf '@emit/runtest-emit\n@emit/runtest-always_fail\n' >"$TMP/t15-fail"
+  OCANNL_BACKEND=cc run --logged-only --targets "$TMP/t15-fail" nckinds nckinds
+  expect_rc "--logged-only --targets still refuses test-failure" 2 \
+    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): logged @emit/runtest-always_fail (test-failure)"
+  printf '@emit/runtest-emit\n@emit/runtest-elsewhere\n' >"$TMP/t15-empty"
+  OCANNL_BACKEND=cc run --logged-only --targets "$TMP/t15-empty" nckinds nckinds
+  expect_rc "--logged-only --targets still refuses empty-alias" 2 \
+    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): logged @emit/runtest-elsewhere (empty-alias)"
+  printf '@emit/runtest-unlogged_gold\n' >"$TMP/t15-only"
+  OCANNL_BACKEND=cc run --logged-only --targets "$TMP/t15-only" nckinds nckinds
+  expect_rc "--logged-only --targets with only unlogged-golden still refuses blind corpus" 2 \
+    "in the logged build: nothing to compare"
+  untouched
+}
+harness_leg_run '15: --logged-only skips plain, enforces GPU/modes guards, and tolerates unlogged-golden under --targets' leg15
+
+leg16() {
+  fixture || return
+  local seg=plain/emit/runtest-emit/emit/build_files/emit/osbm_step__seg.metal
+  local part0=plain/emit/runtest-emit/emit/build_files/emit/osbm_step__seg.part0.metal
+  run mbase mrenum
+  expect_rc "shifted lred_, wred_, vred_, and ocannl_acc_touched_ counters exit 1" 1
+  has "osbm_step__seg.metal reads RENUMBERED" "$err" "codegen-corpus-diff: RENUMBERED $seg"
+  has "osbm_step__seg.part0.metal reads RENUMBERED" "$err" "codegen-corpus-diff: RENUMBERED $part0"
+  has "vred_ + ocannl_acc_touched_ file reads RENUMBERED" "$err" "codegen-corpus-diff: RENUMBERED $kfile"
+  has "verdict counts 3 RENUMBERED and 0 DIFFERS" "$err" \
+    "codegen-corpus-diff: emitted code differs between $(short mbase) and $(short mrenum) over 2 alias(es) ($src at both revisions), modes: plain: 1 identical, 3 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS"
+  run mbase mbad_kind
+  expect_rc "negative control: lred_v changed to wred_v" 1
+  has "is DIFFERS: derivation prefix changed" "$err" "codegen-corpus-diff: DIFFERS    $part0"
+  run mbase mbad_chain
+  expect_rc "negative control: vred_ chain index changed" 1
+  has "is DIFFERS: chain index is not a loop counter" "$err" "codegen-corpus-diff: DIFFERS    $kfile"
+  run mbase mbad_touched
+  expect_rc "negative control: v<N>_ shifted without matching ocannl_acc_touched_<N>" 1
+  has "is DIFFERS: scope_id bijection broken" "$err" "codegen-corpus-diff: DIFFERS    $part0"
+  run mbase mbad_pad
+  expect_rc "negative control: zero-padded lred_v counter" 1
+  has "is DIFFERS: zero-padded lred_v is no minted counter" "$err" "codegen-corpus-diff: DIFFERS    $part0"
+  untouched
+}
+harness_leg_run '16: canon renumbers lred_, wred_, vred_, and ocannl_acc_touched_ counters with negative controls' leg16
+
+leg17() {
+  fixture || return
+  # Without --out: head fails, stderr carries bounded last 20 lines of head's dune log.
+  run base statusfail
+  expect_rc "STATUS when head alias fails (without --out)" 1
+  has "STATUS line names the differing exit codes" "$err" \
+    "codegen-corpus-diff: STATUS     plain @emit/runtest-emit-variant: base exit 0, head exit 1"
+  if grep -qE '^codegen-corpus-diff:   head log \(last 20 of [0-9]+ line\(s\)\):$' "$err"; then
+    report 0 "STATUS prints bounded head log header without --out"
+  else report 1 "STATUS prints bounded head log header without --out" "$(cat "$err")"
+  fi
+  has "STATUS tail includes failing marker" "$err" "codegen-corpus-diff:     | FAIL_REASON_MARKER"
+  has "STATUS tail includes final line" "$err" "codegen-corpus-diff:     | status-line-35"
+  lacks "STATUS tail drops earlier lines beyond the 20-line bound" "$err" "status-line-01"
+  lacks "STATUS does not print passing base side log" "$err" "codegen-corpus-diff:   base log"
+  # With --out: bounded tail on stderr AND full log kept on disk.
+  run --out "$TMP/kept17" base statusfail
+  expect_rc "STATUS when head alias fails (with --out)" 1
+  has "STATUS with --out prints failing marker on stderr" "$err" "codegen-corpus-diff:     | FAIL_REASON_MARKER"
+  lacks "STATUS with --out stays bounded on stderr" "$err" "status-line-01"
+  if grep -qF "status-line-01" "$TMP/kept17/logs/head.2.log"; then
+    report 0 "full log is still retained under --out/logs"
+  else report 1 "full log is still retained under --out/logs" "$(head -n 8 "$TMP/kept17/logs/head.2.log")"
+  fi
+  # Reverse direction (base fails, head passes) without --out, and reusing a kept base corpus.
+  OCANNL_BACKEND=cc run --out "$TMP/kept17b" statusfail base
+  expect_rc "STATUS when base alias fails" 1
+  has "STATUS base failure names exit codes" "$err" \
+    "codegen-corpus-diff: STATUS     plain @emit/runtest-emit-variant: base exit 1, head exit 0"
+  has "STATUS base failure prints failing marker" "$err" "codegen-corpus-diff:     | FAIL_REASON_MARKER"
+  lacks "STATUS base failure drops early lines" "$err" "status-line-01"
+  lacks "STATUS base failure omits passing head log" "$err" "codegen-corpus-diff:   head log"
+  OCANNL_BACKEND=cc run --base-corpus "$TMP/kept17b" statusfail base
+  expect_rc "STATUS base failure with --base-corpus also prints base log tail" 1
+  has "reused base STATUS prints failing marker" "$err" "codegen-corpus-diff:     | FAIL_REASON_MARKER"
+  # Both sides fail with different nonzero statuses: both failing sides' tails print.
+  local stub17="$TMP/stub-status-both"
+  mkdir -p "$stub17"
+  printf '#!/bin/sh\ncase "$*" in *@emit/runtest-emit-variant*)\n  if [ -f "%s/seen-base" ]; then echo HEAD_EXIT2_MARKER >&2; exit 2; else : >"%s/seen-base"; echo BASE_EXIT1_MARKER >&2; exit 1; fi ;;\nesac\nexec "%s" "$@"\n' \
+    "$stub17" "$stub17" "$(command -v dune)" >"$stub17/dune"
+  chmod +x "$stub17/dune"
+  PATH="$stub17:$PATH" run base base
+  expect_rc "STATUS when both sides fail with different nonzero exits" 1
+  local want_both_tail got_both_tail
+  want_both_tail='codegen-corpus-diff: STATUS     plain @emit/runtest-emit-variant: base exit 1, head exit 2
+codegen-corpus-diff:   base log (1 line(s)):
+codegen-corpus-diff:     | BASE_EXIT1_MARKER
+codegen-corpus-diff:   head log (1 line(s)):
+codegen-corpus-diff:     | HEAD_EXIT2_MARKER'
+  got_both_tail=$(grep -E '^codegen-corpus-diff: (STATUS|  (base|head) log|    \|)' "$err")
+  if [ "$got_both_tail" = "$want_both_tail" ]; then
+    report 0 "both-failing short STATUS prints exact 1-line base and head tails (no fabricated line)"
+  else
+    report 1 "both-failing short STATUS prints exact 1-line base and head tails (no fabricated line)" \
+      "got: $(printf '%s' "$got_both_tail" | tr '\n' '|')"
+  fi
+  untouched
+}
+harness_leg_run '17: STATUS prints bounded failing-side dune log tails with and without --out' leg17
 
 finish
