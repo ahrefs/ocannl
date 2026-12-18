@@ -37,6 +37,21 @@ let named_forward name t =
   let fwd = Train.forward t in
   { fwd with Asgns.asgns = Asgns.Block_comment (name, fwd.Asgns.asgns) }
 
+let check_batch_rows ~label ~offset ~virt_rows ~mat_rows =
+  let row_len = out_dim * in_dim in
+  p_all ~min:batches (label ^ ": all batch rows have expected length")
+    (List.zip_exn virt_rows mat_rows) ~f:(fun (v, m) ->
+      Array.length v = row_len && Array.length m = row_len);
+  let virt_all = Array.concat virt_rows in
+  let mat_all = Array.concat mat_rows in
+  let exp_all = Array.concat (List.init batches ~f:(expected_row ~offset)) in
+  p_all2 ~min:(batches * row_len)
+    (label ^ ": virtual-parent values match materialized reference")
+    virt_all mat_all ~f:Float.equal;
+  p_all2 ~min:(batches * row_len)
+    (label ^ ": virtual-parent values match exact formula")
+    virt_all exp_all ~f:Float.equal
+
 (* 1. Structural contract of [guess_materialized]: a virtual slice parent is excluded both on a bare
    [Fetch.Slice] and when written earlier in the same [Seq], while a non-virtual slice parent stays
    in the guess to back a zero-copy alias view (gh-ocannl-293 293a). Uses unforced shapes. *)
@@ -141,12 +156,7 @@ let () =
   p "direct slice: slice of virtual parent lowers via copy (not alias)" (not virt_alias);
   p "direct slice: copying slice owns a context buffer" virt_slice_mem;
   p "direct slice: materialized reference aliases its parent" (mat_alias && mat_parent_mem);
-  p_all "direct slice: virtual-parent values match materialized reference and exact formula"
-    (List.init batches ~f:Fn.id) ~f:(fun b ->
-      let got_v = List.nth_exn virt_rows b in
-      let got_m = List.nth_exn mat_rows b in
-      let exp = expected_row ~offset:0. b in
-      Array.equal Float.equal got_v got_m && Array.equal Float.equal got_v exp)
+  check_batch_rows ~label:"direct slice" ~offset:0. ~virt_rows ~mat_rows
 
 (* 3. Single-routine consumer: [out = (parent @| batch_n) + 5] compiled in one [Train.to_routine]
    with [parent] virtual. *)
@@ -176,12 +186,7 @@ let () =
   let virt_rows, virt_in_ctx = run_fused_consumer ~tag:"virt" ~virtual_parent:true in
   let mat_rows, _ = run_fused_consumer ~tag:"mat" ~virtual_parent:false in
   p "fused consumer: virtual parent stays virtual in compiled context" virt_in_ctx;
-  p_all "fused consumer: virtual-parent values match materialized reference and exact formula"
-    (List.init batches ~f:Fn.id) ~f:(fun b ->
-      let got_v = List.nth_exn virt_rows b in
-      let got_m = List.nth_exn mat_rows b in
-      let exp = expected_row ~offset:5. b in
-      Array.equal Float.equal got_v got_m && Array.equal Float.equal got_v exp)
+  check_batch_rows ~label:"fused consumer" ~offset:5. ~virt_rows ~mat_rows
 
 (* 4. [Train.init_params] on a parameter initialized from a [@|] slice of a virtual parent. *)
 let run_param_init ~tag ~virtual_parent =
@@ -208,9 +213,11 @@ let run_param_init ~tag ~virtual_parent =
 let () =
   let virt_vals = run_param_init ~tag:"virt" ~virtual_parent:true in
   let mat_vals = run_param_init ~tag:"mat" ~virtual_parent:false in
-  p "init_params: virtual-parent slice matches materialized reference and row-0 formula"
-    (Array.equal Float.equal virt_vals mat_vals
-    && Array.equal Float.equal virt_vals (expected_row ~offset:0. 0))
+  let min = out_dim * in_dim in
+  p_all2 ~min "init_params: virtual-parent slice matches materialized reference" virt_vals mat_vals
+    ~f:Float.equal;
+  p_all2 ~min "init_params: virtual-parent slice matches row-0 formula" virt_vals
+    (expected_row ~offset:0. 0) ~f:Float.equal
 
 (* 5. Deferred virtual parent: Routine 1 defers [parent] via [Context.compile], Routine 2 slices it
    via [Train.to_routine] (bare [Fetch.Slice] with no parent write in Routine 2). *)
@@ -229,11 +236,20 @@ let () =
   let ctx2, slice_routine = Train.to_routine ctx1 bindings (named_forward "svp_defer_slice" out) in
   p "deferred virtual parent: stays virtual across the slicing routine"
     (Tn.Placements.known_virtual (Context.placements ctx2) parent.Tensor.value);
-  p_all "deferred virtual parent: sliced values match exact formula across batches"
-    (List.init batches ~f:Fn.id) ~f:(fun b ->
-      IDX.find_exn slice_routine.Context.bindings batch_n := b;
-      Train.run ctx2 slice_routine;
-      Array.equal Float.equal (Context.get_values ctx2 out.Tensor.value) (expected_row ~offset:1. b));
+  let row_len = out_dim * in_dim in
+  let defer_rows =
+    List.init batches ~f:(fun b ->
+        IDX.find_exn slice_routine.Context.bindings batch_n := b;
+        Train.run ctx2 slice_routine;
+        Context.get_values ctx2 out.Tensor.value)
+  in
+  p_all ~min:batches "deferred virtual parent: all batch rows have expected length" defer_rows
+    ~f:(fun r -> Array.length r = row_len);
+  p_all2 ~min:(batches * row_len)
+    "deferred virtual parent: sliced values match exact formula across batches"
+    (Array.concat defer_rows)
+    (Array.concat (List.init batches ~f:(expected_row ~offset:1.)))
+    ~f:Float.equal;
   Context.release ctx2;
   Context.release ctx1;
   Context.release base
