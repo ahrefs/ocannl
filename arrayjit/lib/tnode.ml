@@ -458,9 +458,7 @@ let debug_memory_mode = function
       ^ "/" ^ provenance_to_string prov
 
 let most_local_materialized_mode tn =
-  let stack_threshold_in_bytes =
-    Int.of_string @@ Utils.get_global_arg ~default:"16384" ~arg_name:"stack_threshold_in_bytes"
-  in
+  let stack_threshold_in_bytes = Utils.registered_int ~arg_name:"stack_threshold_in_bytes" in
   if
     stack_threshold_in_bytes > 0
     && num_elems tn > stack_threshold_in_bytes / (Ops.prec_in_bytes @@ Lazy.force tn.storage_prec)

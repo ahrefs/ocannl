@@ -194,7 +194,7 @@ let () =
   let rejects raw =
     match Autotune.flip_profit_margin_of_string raw with
     | _ -> false
-    | exception Utils.User_error _ -> true
+    | exception Utils.Invalid_config_value { key = "tune_flip_profit_margin"; _ } -> true
   in
   p "a well-formed margin parses"
     (Float.equal (Autotune.flip_profit_margin_of_string " 1.25 ") 1.25);

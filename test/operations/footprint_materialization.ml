@@ -41,9 +41,9 @@ let n = 4
 let kk = 32
 let mk = node_factory ~first_id:3000 ~dims:[| n; n |] ()
 let loop s body = loop_n s n body
-let () = assert (LL.virtualize_settings.max_inline_reduction = 16)
-let () = assert (LL.virtualize_settings.max_visits = 1)
-let () = assert LL.virtualize_settings.footprint_materialization
+let () = assert ((LL.virtualize_settings ()).max_inline_reduction = 16)
+let () = assert ((LL.virtualize_settings ()).max_visits = 1)
+let () = assert (LL.virtualize_settings ()).footprint_materialization
 
 let scratches (o : LL.optimized) =
   Hashtbl.keys o.LL.traced_store

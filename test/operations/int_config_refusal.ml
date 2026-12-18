@@ -1,0 +1,431 @@
+(* gh-ocannl-2920: every malformed integer setting (and [toc_entry_minimal_span] and
+   [tune_flip_profit_margin]) fails with [Utils.Invalid_config_value] naming the key, rather than
+   raising a bare [Failure "Int.of_string"] or [Utils.User_error].
+
+   Also pins: - [Low_level.virtualize_settings] is read on first use, so linking [arrayjit.ir]
+   without compiling exits 0 even under [OCANNL_VIRTUALIZE_MAX_VISITS=x] and populates no
+   [virtualize_*] records in [Utils.resolved_config ()]; -
+   [Sketch_families.cpu_grid_rendering_disabled] propagates malformed [cc_parallel_chunks]
+   ([Invalid_config_value]) and [cc_parallel_grid] ([Invalid_argument]) instead of swallowing them
+   into [None]; - [Train.tune_placements] propagates malformed [tune_flip_profit_margin] via
+   [must_propagate] without a [Utils.User_error] special case. *)
+
+open Base
+open Stdio
+open Ocannl
+open Ocannl.Operation.DSL_modules
+open Verdict.Claims
+module Sspace = Ir.Schedule_space
+
+let run_probe_action f =
+  match f () with
+  | label ->
+      printf "OK:%s\n%!" label;
+      Stdlib.exit 0
+  | exception (Utils.Invalid_config_value { key; value; expected } as exn) ->
+      eprintf "INVALID_CONFIG key=%s value=%S expected=%s printed=%s\n%!" key value expected
+        (Exn.to_string exn);
+      Stdlib.exit 10
+  | exception (Invalid_argument msg as exn) ->
+      eprintf "INVALID_ARG msg=%s printed=%s\n%!" msg (Exn.to_string exn);
+      Stdlib.exit 12
+  | exception exn ->
+      eprintf "OTHER_EXN %s\n%!" (Exn.to_string exn);
+      Stdlib.exit 11
+
+let is_integer_kind = function
+  | Utils.Integer | Utils.Exact_integer | Utils.Integer_or_unset -> true
+  | Flag | Float_number | Keyword | Text | Positive_float_or_unset | Float_at_least _ -> false
+
+let registered_integer_keys =
+  List.filter_map Utils.config_key_defaults ~f:(fun (key, (kind, _)) ->
+      Option.some_if (is_integer_kind kind) (key, kind))
+
+let virtualize_config_keys =
+  Set.of_list
+    (module String)
+    [
+      "virtualize_max_visits";
+      "virtualize_max_inline_reduction";
+      "virtualize_max_inline_fanin";
+      "virtualize_footprint_materialization";
+      "inline_scalar_constexprs";
+      "inline_simple_computations";
+      "inline_complex_computations";
+    ]
+
+(* Pure IR matmul lowering -- no [Context.compile] -- so [Autotune.matmul_sketch_tree] is the first
+   and only call site that forces [Sketch_families.cpu_grid_rendering_disabled]. *)
+let make_small_matmul_opt () =
+  let open Ll_test in
+  let nn = 64 in
+  let mk = node_factory ~first_id:29210 ~dims:[| nn; nn |] () in
+  let a = mk "icr_mm_a" in
+  let b = mk "icr_mm_b" in
+  let c = mk "icr_mm_c" in
+  materialize a;
+  materialize b;
+  materialize c;
+  let i = sym () and j = sym () and k = sym () in
+  let llc =
+    loop_n i nn
+      (loop_n j nn
+         (seq
+            (set c [| iter i; iter j |] (Ir.Low_level.Constant 0.))
+            (loop_n k nn
+               (set c
+                  [| iter i; iter j |]
+                  (add
+                     (get c [| iter i; iter j |])
+                     (mul (get a [| iter i; iter k |]) (get b [| iter k; iter j |])))))))
+  in
+  optimize ~materialized:[ a; b; c ] ~name:"icr_mm" llc
+
+let make_tune_problem () =
+  let n = 8 in
+  let mav =
+    Array.init (n * n) ~f:(Ll_test.cycle_flat ~dims:[| n; n |] ~modulus:7 ~offset:0. ~stride:0.5)
+  in
+  let mbv =
+    Array.init (n * n) ~f:(Ll_test.cycle_flat ~dims:[| n; n |] ~modulus:5 ~offset:(-2.) ~stride:1.)
+  in
+  let ma = TDSL.ndarray mav ~label:[ "icr_ma" ] ~input_dims:[ n ] ~output_dims:[ n ] () in
+  let mb = TDSL.ndarray mbv ~label:[ "icr_mb" ] ~input_dims:[ n ] ~output_dims:[ n ] () in
+  let%op mc = ma * mb in
+  let%op t2 = relu mc in
+  (t2, Train.forward t2)
+
+let cpu_limits =
+  {
+    Ir.Backend_intf.no_hardware_limits with
+    simd_vector = { Ir.Vector_file.bytes = 32; registers = 16 };
+  }
+
+let run_child mode extra =
+  match mode with
+  | "noop" ->
+      run_probe_action (fun () ->
+          let virt_records =
+            List.count (Utils.resolved_config ()) ~f:(fun r ->
+                Set.mem virtualize_config_keys r.Utils.key)
+          in
+          Printf.sprintf "noop virt_records=%d" virt_records)
+  | "cc-codegen-tag" ->
+      run_probe_action (fun () ->
+          Context.Cc_backend.codegen_tag_with ~probed_compiler:"cc" ~probed_target_fp:"fp"
+            ~probed_arch:"" ~probed_simd:"" ~probed_fma_chain:"" ~probed_avx512:false
+            ~probed_native_vector_file:(16, 16) ~probed_fp16:`None ~probed_parallel_grid:`None ())
+  | "cc-vector-bytes" ->
+      run_probe_action (fun () -> Int.to_string (Context.Cc_backend.vector_bytes_setting ()))
+  | "cc-vector-registers" ->
+      run_probe_action (fun () ->
+          Int.to_string (Context.Cc_backend.vector_file_setting ()).registers)
+  | "cc-parallel-chunks" ->
+      run_probe_action (fun () ->
+          match Ir.C_syntax.explicit_parallel_chunks () with
+          | None -> "none"
+          | Some n -> Int.to_string n)
+  | "cc-grid-cap" ->
+      run_probe_action (fun () ->
+          Int.to_string (Lazy.force Ir.C_syntax.per_chunk_private_bytes_cap))
+  | "cc-grid-floor" -> run_probe_action (fun () -> Int.to_string (Ir.C_syntax.grid_min_updates ()))
+  | "virtualize-settings" ->
+      run_probe_action (fun () ->
+          let s = Ir.Low_level.virtualize_settings () in
+          Printf.sprintf "%d:%d:%d" s.max_visits s.max_inline_reduction s.max_inline_fanin)
+  | "virtualize-optimize" ->
+      run_probe_action (fun () ->
+          let open Ll_test in
+          let mk = node_factory ~first_id:29200 ~dims:[| 4 |] () in
+          let out = mk "icr_out" in
+          materialize out;
+          let i = sym () in
+          let llc = loop_n i 4 (set out [| iter i |] (Ir.Low_level.Constant 1.)) in
+          ignore (optimize ~materialized:[ out ] ~name:"icr_virt" llc : Ir.Low_level.optimized);
+          "optimized")
+  | "virtualize-mutate-then-optimize" ->
+      run_probe_action (fun () ->
+          let initial = (Ir.Low_level.virtualize_settings ()).max_visits in
+          (Ir.Low_level.virtualize_settings ()).max_visits <- 1;
+          let open Ll_test in
+          let mk = node_factory ~first_id:29201 ~dims:[| 4 |] () in
+          let out = mk "icr_out2" in
+          materialize out;
+          let i = sym () in
+          let llc = loop_n i 4 (set out [| iter i |] (Ir.Low_level.Constant 1.)) in
+          ignore (optimize ~materialized:[ out ] ~name:"icr_virt2" llc : Ir.Low_level.optimized);
+          let after = (Ir.Low_level.virtualize_settings ()).max_visits in
+          Printf.sprintf "initial=%d after=%d" initial after)
+  | "multidev-num-devices" ->
+      run_probe_action (fun () ->
+          let ctx = Context.cpu ~threads:2 () in
+          Context.release ctx;
+          "multidev")
+  | "stack-threshold" ->
+      run_probe_action (fun () ->
+          let tn = Ll_test.node_factory ~first_id:29202 ~dims:[| 4 |] () "icr_stack_tn" in
+          match Ir.Tnode.most_local_materialized_mode tn with
+          | Local -> "local"
+          | On_device -> "on_device"
+          | Virtual | Never_virtual | Effectively_constant -> "other")
+  | "max-shape-error-origins" ->
+      run_probe_action (fun () ->
+          let a = TDSL.range 4 in
+          let b = TDSL.range 4 in
+          let%op c = a + b in
+          ignore (Train.forward c : Ir.Assignments.comp);
+          "inferred")
+  | "sketch-tree" ->
+      run_probe_action (fun () ->
+          let opt = make_small_matmul_opt () in
+          match Autotune.matmul_sketch_tree ~is_gpu:false ~is_cpu:true ~limits:cpu_limits opt with
+          | None -> "no-site"
+          | Some tree ->
+              let has_chunk_witness =
+                List.exists (Sspace.refutations tree) ~f:(fun (_, w) ->
+                    String.is_prefix w ~prefix:"cc_parallel_chunks=1:")
+              in
+              if has_chunk_witness then "tree-chunk-witnessed" else "tree-unwitnessed")
+  | "flip-abandon-ratio" ->
+      run_probe_action (fun () -> Printf.sprintf "%.4f" (Autotune.flip_abandon_ratio ()))
+  | "tune-placements" ->
+      run_probe_action (fun () ->
+          let t2, comp = make_tune_problem () in
+          let ctx, _routine =
+            Train.tune_placements ~inline_flips:1 ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir:""
+              ~placement_store:false ~log:false ~progress:false (Context.cpu ()) t2 comp
+              Ir.Indexing.Empty
+          in
+          Context.release ctx;
+          "tuned")
+  | "registered-getter" -> (
+      match extra with
+      | Some key ->
+          run_probe_action (fun () ->
+              match Utils.registered_config_default key with
+              | Some ((Utils.Integer | Utils.Exact_integer), _) ->
+                  Int.to_string (Utils.registered_int ~arg_name:key)
+              | Some (Utils.Integer_or_unset, _) ->
+                  Option.value_map
+                    (Utils.registered_int_or_unset ~arg_name:key)
+                    ~default:"" ~f:Int.to_string
+              | _ -> invalid_arg ("not a registered integer key: " ^ key))
+      | None ->
+          eprintf "registered-getter requires --key <name>\n%!";
+          Stdlib.exit 2)
+  | other ->
+      eprintf "unknown probe mode: %s\n%!" other;
+      Stdlib.exit 2
+
+let clean_env = Fresh_process.strip_ocannl_env (Unix.environment ())
+
+let run_probe ?(extra_env = []) ?key mode extra_args =
+  let env = Array.append clean_env (Array.of_list extra_env) in
+  let key_args = match key with Some k -> [ "--key"; k ] | None -> [] in
+  Fresh_process.run ~env (("--probe" :: mode :: key_args) @ extra_args)
+
+let refused_runtime ~label ~key ~expected_substrings result =
+  let ok =
+    Fresh_process.matches ~stream:`Stderr ~exit:10
+      ~contains:(("INVALID_CONFIG key=" ^ key) :: ("ocannl_" ^ key) :: expected_substrings)
+      result
+  in
+  if not ok then Fresh_process.report ~label result;
+  ok
+
+let refused_startup ~label ~key ~value ~expected ((_, stdout, _) as result) =
+  let expected_msg =
+    Printf.sprintf "OCANNL: invalid setting ocannl_%s=%S: expected %s" key (String.strip value)
+      expected
+  in
+  let ok =
+    String.is_empty stdout
+    && Fresh_process.matches ~stream:`Stderr ~exit:2 ~contains:[ expected_msg ] result
+  in
+  if not ok then Fresh_process.report ~label result;
+  ok
+
+let succeeded_with ~label ~stdout_substring result =
+  let ok = Fresh_process.matches ~stream:`Stdout ~exit:0 ~contains:[ stdout_substring ] result in
+  if not ok then Fresh_process.report ~label result;
+  ok
+
+(* Real read-site probes for every non-startup integer key this issue migrates (plus the cc_grid
+   siblings). Any other registered non-startup integer key is probed through its registered getter
+   below, so the claim derives its list from [Utils.config_key_defaults]. *)
+let real_site_probe_for =
+  Map.of_alist_exn
+    (module String)
+    [
+      ("cc_backend_optimization_level", "cc-codegen-tag");
+      ("cc_vector_bytes", "cc-vector-bytes");
+      ("cc_vector_registers", "cc-vector-registers");
+      ("cc_parallel_chunks", "cc-parallel-chunks");
+      ("cc_grid_private_bytes_cap", "cc-grid-cap");
+      ("cc_grid_min_updates", "cc-grid-floor");
+      ("virtualize_max_visits", "virtualize-settings");
+      ("virtualize_max_inline_reduction", "virtualize-settings");
+      ("virtualize_max_inline_fanin", "virtualize-settings");
+      ("multidev_num_devices", "multidev-num-devices");
+      ("stack_threshold_in_bytes", "stack-threshold");
+      ("max_shape_error_origins", "max-shape-error-origins");
+    ]
+
+let run_parent () =
+  (* 1. Registry-derived refusal claim over every registered integer key ([Integer],
+     [Exact_integer], [Integer_or_unset]). Non-startup keys in [real_site_probe_for] are driven
+     through their real library read sites; startup keys are driven through real [Utils]
+     initialization. *)
+  p_all ~min:30
+    "every registered integer key refuses a malformed value with Invalid_config_value naming the \
+     key"
+    registered_integer_keys ~f:(fun (key, kind) ->
+      let malformed = match kind with Utils.Exact_integer -> "2 " | _ -> "abc" in
+      let expected =
+        match kind with
+        | Utils.Integer_or_unset -> "an integer, or nothing to leave it unset"
+        | _ -> "an integer"
+      in
+      let flag = Printf.sprintf "--ocannl_%s=%s" key malformed in
+      if Set.mem Utils.eager_config_keys key then
+        refused_startup ~label:("startup/" ^ key) ~key ~value:malformed ~expected
+          (run_probe "noop" [ flag ])
+      else
+        match Map.find real_site_probe_for key with
+        | Some mode ->
+            refused_runtime ~label:("real-site/" ^ key) ~key ~expected_substrings:[ expected ]
+              (run_probe mode [ flag ])
+        | None ->
+            refused_runtime ~label:("getter/" ^ key) ~key ~expected_substrings:[ expected ]
+              (run_probe ~key "registered-getter" [ flag ]));
+
+  (* Pin that every real-site probe key is actually registered as an integer kind in the registry:
+     leaving any of them [plain] removes it from [registered_integer_keys] above and fails here. *)
+  let registered_set = Set.of_list (module String) (List.map registered_integer_keys ~f:fst) in
+  p_all
+    "every integer key with a real-site probe (plus the five unset-allowed debug integer keys) is \
+     registered as an integer kind"
+    (Map.keys real_site_probe_for
+    @ [
+        "diff_max_distance_factor";
+        "debug_log_prune_upto";
+        "debug_log_truncate_children";
+        "toc_entry_minimal_depth";
+        "toc_entry_minimal_size";
+      ])
+    ~f:(fun key -> Set.mem registered_set key);
+
+  (* 2. [virtualize_settings] read on first use: linking [arrayjit.ir] without compiling exits 0
+     even under a malformed virtualize cap env var and records no [virtualize_*] reads. *)
+  p_all
+    "linking arrayjit.ir without compiling exits 0 under malformed virtualize cap env vars and \
+     reads no virtualize keys"
+    [
+      "OCANNL_VIRTUALIZE_MAX_VISITS=x";
+      "OCANNL_VIRTUALIZE_MAX_INLINE_REDUCTION=x";
+      "OCANNL_VIRTUALIZE_MAX_INLINE_FANIN=x";
+    ] ~f:(fun env_var ->
+      succeeded_with ~label:("lazy-noop/" ^ env_var) ~stdout_substring:"OK:noop virt_records=0"
+        (run_probe ~extra_env:[ env_var ] "noop" []));
+  p "first optimization under OCANNL_VIRTUALIZE_MAX_VISITS=x refuses with Invalid_config_value"
+    (refused_runtime ~label:"virtualize-optimize" ~key:"virtualize_max_visits"
+       ~expected_substrings:[ "an integer" ]
+       (run_probe ~extra_env:[ "OCANNL_VIRTUALIZE_MAX_VISITS=x" ] "virtualize-optimize" []));
+  p
+    "virtualize_settings resolves OCANNL_VIRTUALIZE_MAX_VISITS=3 on first call and preserves an \
+     in-process mutation to 1 across optimization"
+    (succeeded_with ~label:"virtualize-mutate" ~stdout_substring:"OK:initial=3 after=1"
+       (run_probe
+          ~extra_env:[ "OCANNL_VIRTUALIZE_MAX_VISITS=3" ]
+          "virtualize-mutate-then-optimize" []));
+
+  (* 3. [toc_entry_minimal_span]: malformed spellings fail at startup with [Invalid_config_value]
+     naming the key; valid ns/us/ms and empty spellings succeed. *)
+  p_all "malformed toc_entry_minimal_span is refused at startup naming the key"
+    [ "abms"; "ms"; "10s"; "x"; "-5ms" ] ~f:(fun value ->
+      refused_startup ~label:("span=" ^ value) ~key:"toc_entry_minimal_span" ~value
+        ~expected:"a non-negative integer followed by ns, us or ms, or nothing to leave it unset"
+        (run_probe "noop" [ "--ocannl_toc_entry_minimal_span=" ^ value ]));
+  p_all "valid toc_entry_minimal_span spellings (ns, us, ms, stripped/case, empty) succeed"
+    [ "10ms"; "500us"; "100ns"; " 25MS "; "" ] ~f:(fun value ->
+      succeeded_with ~label:("span-ok=" ^ value) ~stdout_substring:"OK:noop"
+        (run_probe "noop" [ "--ocannl_toc_entry_minimal_span=" ^ value ]));
+
+  (* 4. [Sketch_families.cpu_grid_rendering_disabled]: malformed [cc_parallel_chunks] and
+     [cc_parallel_grid] propagate rather than being swallowed into [None]. *)
+  p
+    "Autotune.matmul_sketch_tree propagates Invalid_config_value on malformed cc_parallel_chunks \
+     naming the key"
+    (refused_runtime ~label:"sketch-tree/chunks=abc" ~key:"cc_parallel_chunks"
+       ~expected_substrings:[ "an integer" ]
+       (run_probe "sketch-tree"
+          [ "--ocannl_cc_parallel_grid=auto"; "--ocannl_cc_parallel_chunks=abc" ]));
+  p
+    "Autotune.matmul_sketch_tree propagates Invalid_argument on malformed cc_parallel_grid naming \
+     the key"
+    (let result = run_probe "sketch-tree" [ "--ocannl_cc_parallel_grid=bogus" ] in
+     let ok =
+       Fresh_process.matches ~stream:`Stderr ~exit:12
+         ~contains:[ "INVALID_ARG"; "cc_parallel_grid" ]
+         result
+     in
+     if not ok then Fresh_process.report ~label:"sketch-tree/grid=bogus" result;
+     ok);
+  p "Autotune.matmul_sketch_tree with cc_parallel_chunks=1 still refutes CPU Grid shapes"
+    (succeeded_with ~label:"sketch-tree/chunks=1" ~stdout_substring:"OK:tree-chunk-witnessed"
+       (run_probe "sketch-tree"
+          [
+            "--ocannl_cc_parallel_grid=auto";
+            "--ocannl_cc_parallel_chunks=1";
+            "--ocannl_cc_grid_min_updates=0";
+          ]));
+
+  (* 5. [tune_flip_profit_margin]: malformed values raise [Invalid_config_value] naming the key,
+     both directly and propagating through [Train.tune_placements] without a [User_error] arm. *)
+  p_all
+    "Autotune.flip_abandon_ratio refuses malformed, <1.0, non-finite and empty \
+     tune_flip_profit_margin with Invalid_config_value" [ "abc"; "0.5"; "inf"; "nan"; "" ]
+    ~f:(fun value ->
+      refused_runtime ~label:("margin=" ^ value) ~key:"tune_flip_profit_margin"
+        ~expected_substrings:[]
+        (run_probe "flip-abandon-ratio" [ "--ocannl_tune_flip_profit_margin=" ^ value ]));
+  p_all
+    "Train.tune_placements propagates Invalid_config_value for malformed tune_flip_profit_margin"
+    [ "abc"; "0.5"; "inf" ] ~f:(fun value ->
+      refused_runtime
+        ~label:("tune-placements/margin=" ^ value)
+        ~key:"tune_flip_profit_margin" ~expected_substrings:[]
+        (run_probe "tune-placements" [ "--ocannl_tune_flip_profit_margin=" ^ value ]));
+  p "Train.tune_placements accepts a valid tune_flip_profit_margin=1.5"
+    (succeeded_with ~label:"tune-placements/margin=1.5" ~stdout_substring:"OK:tuned"
+       (run_probe "tune-placements" [ "--ocannl_tune_flip_profit_margin=1.5" ]));
+
+  (* 6. Positive controls for stripped valid integers and unset [Integer_or_unset]. *)
+  p_all "valid stripped integers and unset Integer_or_unset settings are accepted"
+    [
+      ("cc-codegen-tag", [ "--ocannl_cc_backend_optimization_level= 2 " ], "OK:");
+      ("cc-vector-bytes", [ "--ocannl_cc_vector_bytes= 16 " ], "OK:16");
+      ("cc-vector-registers", [ "--ocannl_cc_vector_registers= 8 " ], "OK:8");
+      ("cc-parallel-chunks", [ "--ocannl_cc_parallel_chunks= 4 " ], "OK:4");
+      ("stack-threshold", [ "--ocannl_stack_threshold_in_bytes= 8192 " ], "OK:local");
+      ("noop", [ "--ocannl_debug_log_prune_upto= 4 " ], "OK:noop");
+      ("noop", [ "--ocannl_debug_log_prune_upto=" ], "OK:noop");
+      ("noop", [ "--ocannl_diff_max_distance_factor= 3 " ], "OK:noop");
+      ("noop", [ "--ocannl_toc_entry_minimal_depth= 2 " ], "OK:noop");
+      ("noop", [ "--ocannl_toc_entry_minimal_size= 10 " ], "OK:noop");
+      ("noop", [ "--ocannl_debug_log_truncate_children= 5 " ], "OK:noop");
+    ]
+    ~f:(fun (mode, args, expected_out) ->
+      succeeded_with
+        ~label:("positive/" ^ mode ^ "/" ^ String.concat ~sep:" " args)
+        ~stdout_substring:expected_out (run_probe mode args))
+
+let () =
+  let argv = Stdlib.Sys.argv in
+  let probe_mode = ref None in
+  let probe_key = ref None in
+  for i = 1 to Array.length argv - 2 do
+    if String.equal argv.(i) "--probe" then probe_mode := Some argv.(i + 1)
+    else if String.equal argv.(i) "--key" then probe_key := Some argv.(i + 1)
+  done;
+  match !probe_mode with Some mode -> run_child mode !probe_key | None -> run_parent ()

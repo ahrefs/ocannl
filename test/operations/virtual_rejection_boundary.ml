@@ -263,7 +263,7 @@ let row_symbol_free_observer () =
             (set out [| iter k |] (get x [| fixed 0 |]))))
   in
   (* Reach legality even though this accumulator is read once per reduction iteration. *)
-  let settings = Ir.Low_level.virtualize_settings in
+  let settings = Ir.Low_level.virtualize_settings () in
   let saved = settings.max_visits in
   settings.max_visits <- Int.max_value;
   Exn.protect
@@ -1694,7 +1694,7 @@ let row_constexpr_cap_exempt () =
       (set x [| fixed 0 |] (c 7.))
       (loop_n t n (set out [| iter t |] (add (get x [| fixed 0 |]) (tick t))))
   in
-  let settings = Ir.Low_level.virtualize_settings in
+  let settings = Ir.Low_level.virtualize_settings () in
   let saved = settings.Ir.Low_level.inline_simple_computations in
   settings.Ir.Low_level.inline_simple_computations <- false;
   Exn.protect

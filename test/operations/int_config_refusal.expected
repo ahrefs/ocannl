@@ -1,0 +1,14 @@
+every registered integer key refuses a malformed value with Invalid_config_value naming the key: true
+every integer key with a real-site probe (plus the five unset-allowed debug integer keys) is registered as an integer kind: true
+linking arrayjit.ir without compiling exits 0 under malformed virtualize cap env vars and reads no virtualize keys: true
+first optimization under OCANNL_VIRTUALIZE_MAX_VISITS=x refuses with Invalid_config_value: true
+virtualize_settings resolves OCANNL_VIRTUALIZE_MAX_VISITS=3 on first call and preserves an in-process mutation to 1 across optimization: true
+malformed toc_entry_minimal_span is refused at startup naming the key: true
+valid toc_entry_minimal_span spellings (ns, us, ms, stripped/case, empty) succeed: true
+Autotune.matmul_sketch_tree propagates Invalid_config_value on malformed cc_parallel_chunks naming the key: true
+Autotune.matmul_sketch_tree propagates Invalid_argument on malformed cc_parallel_grid naming the key: true
+Autotune.matmul_sketch_tree with cc_parallel_chunks=1 still refutes CPU Grid shapes: true
+Autotune.flip_abandon_ratio refuses malformed, <1.0, non-finite and empty tune_flip_profit_margin with Invalid_config_value: true
+Train.tune_placements propagates Invalid_config_value for malformed tune_flip_profit_margin: true
+Train.tune_placements accepts a valid tune_flip_profit_margin=1.5: true
+valid stripped integers and unset Integer_or_unset settings are accepted: true

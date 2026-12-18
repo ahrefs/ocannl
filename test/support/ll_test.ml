@@ -485,7 +485,7 @@ let virtualize_settings_snapshot () : Ir.Low_level.virtualize_settings =
     inline_complex_computations;
     footprint_materialization;
   } =
-    Ir.Low_level.virtualize_settings
+    Ir.Low_level.virtualize_settings ()
   in
   {
     max_visits;
@@ -509,7 +509,7 @@ let install_virtualize_settings (src : Ir.Low_level.virtualize_settings) =
   } =
     src
   in
-  let dst = Ir.Low_level.virtualize_settings in
+  let dst = Ir.Low_level.virtualize_settings () in
   dst.max_visits <- max_visits;
   dst.max_inline_reduction <- max_inline_reduction;
   dst.max_inline_fanin <- max_inline_fanin;

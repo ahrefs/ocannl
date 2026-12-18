@@ -453,7 +453,7 @@ let () =
   p_all "under the default caps, each tile is non-virtual"
     (Set.to_list (tiles under_defaults.LL.llc))
     ~f:(B.known_non_virtual under_defaults);
-  let vs = LL.virtualize_settings in
+  let vs = LL.virtualize_settings () in
   let caps = (vs.LL.max_inline_reduction, vs.LL.max_visits, vs.LL.max_inline_fanin) in
   vs.LL.max_inline_reduction <- -1;
   vs.LL.max_visits <- 1_000_000;
@@ -939,7 +939,7 @@ let observed_values ?(check_placement = false) ?(materialize = false)
   if check_placement then (
     let composed =
       with_rewrite ~on:false (fun () ->
-          let settings = LL.virtualize_settings in
+          let settings = LL.virtualize_settings () in
           let max_reduction = settings.max_inline_reduction and max_visits = settings.max_visits in
           settings.max_inline_reduction <- -1;
           settings.max_visits <- 1;

@@ -1100,7 +1100,7 @@ let pool_reference =
 
 let () =
   let inlined = run_pool ~name:"bs_pool_inlined" in
-  let settings = LL.virtualize_settings in
+  let settings = LL.virtualize_settings () in
   let simple = settings.inline_simple_computations
   and complex = settings.inline_complex_computations in
   settings.inline_simple_computations <- false;

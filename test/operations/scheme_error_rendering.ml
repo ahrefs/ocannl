@@ -179,7 +179,7 @@ let names_scheme_tensor ~label (o : Row.constraint_origin) =
   scheme_tensor o.lhs_name || scheme_tensor o.rhs_name
 
 let full_sexp = Utils.get_global_flag ~default:false ~arg_name:"shape_error_full_sexp"
-let cap = Int.of_string (Utils.get_global_arg ~default:"20" ~arg_name:"max_shape_error_origins")
+let cap = Utils.registered_int ~arg_name:"max_shape_error_origins"
 
 (* The run whose command line lowers the cap below the application error's origin count. *)
 let trimmed = Array.mem (Sys.get_argv ()) "trimmed" ~equal:String.equal

@@ -300,8 +300,8 @@ files.
   staging#2405's first version did on CUDA/HIP, or a backend-specific knob inside
   `Cc_backend.codegen_tag`, `Cuda.codegen_tag`, or `Hip.codegen_tag`) fails on `cc` before merge. `digest_identity_flips` calibrates one representative per class against a real
   compile; when picking a code-borne representative note that many optimizer keys
-  (`virtualize_max_visits` and its neighbors) are read ONCE into `Low_level.virtualize_settings`
-  at module init, so stating them at runtime (`Utils.state_config`) does not move them. Caches with an
+  (`virtualize_max_visits` and its neighbors) are read ONCE into `Low_level.virtualize_settings ()`
+  on first use, so stating them at runtime (`Utils.state_config`) after first use does not move them. Caches with an
   identity of their own still state their own extra inputs (the analysis cache's
   `inline_complex_computations`, the cc probe cache's compiler/arch/simd settings).
 - The device description is classified per FIELD the same way (gh-ocannl-1253):

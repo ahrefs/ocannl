@@ -132,6 +132,7 @@ Programs starting a search with a run that can select cc, each pinning the cc ve
   test/operations/dune, test fission_replay_segmentation (Autotune.tune): independent, by its marker
   test/operations/dune, test gpu_kernel_cache (Autotune.tune): independent, by its marker
   test/operations/dune, test inline_flip_tune (Train.tune_placements): independent, by its marker
+  test/operations/dune, test int_config_refusal (Train.tune_placements): independent, by its marker
   test/operations/dune, test metal_hang_declines (Autotune.Make(_).tune): pinned: every run that can select cc pins `OCANNL_CC_VECTOR_BYTES`; every run that can select cc pins `OCANNL_CC_VECTOR_REGISTERS`
   test/operations/dune, test never_zeroed_grad (Autotune.tune): independent, by its marker
   test/operations/dune, test padded_conv_cache (Autotune.tune): independent, by its marker

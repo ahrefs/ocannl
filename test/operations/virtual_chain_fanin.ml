@@ -130,7 +130,7 @@ let find_flip (o : LL.optimized) tn =
 (* === Phase 1: hand-built chain, one routine === *)
 
 let phase1 () =
-  assert (LL.virtualize_settings.max_inline_fanin = 8);
+  assert ((LL.virtualize_settings ()).max_inline_fanin = 8);
   let c = build_chain ~first_id:3000 () in
   let llc = List.reduce_exn ~f:seq (c.links @ [ c.consumer ]) in
   let o = optimize ~name:"vcf_chain" llc in
@@ -1949,7 +1949,7 @@ let phase7 () =
 let phase8 () =
   with_virtualize_settings (virtualize_settings_snapshot ()) @@ fun () ->
   let check label groups ~first_id ~cap =
-    LL.virtualize_settings.max_inline_fanin <- cap;
+    (LL.virtualize_settings ()).max_inline_fanin <- cap;
     let cells = dim * List.length groups in
     let mk = node_factory ~first_id ~dims:[| cells |] () in
     let ws = Array.init 5 ~f:(fun k -> mk (Printf.sprintf "tw%d" k)) in
@@ -2003,9 +2003,9 @@ let phase8 () =
         p
           (prefix ^ "execution matches the reference and materialized reading")
           (same got expected && same got got_mat);
-        LL.virtualize_settings.max_inline_fanin <- 2;
+        (LL.virtualize_settings ()).max_inline_fanin <- 2;
         let own_cap = optimize ~name:(name ^ "_own_cap") llc in
-        LL.virtualize_settings.max_inline_fanin <- cap;
+        (LL.virtualize_settings ()).max_inline_fanin <- cap;
         p
           (prefix ^ "producer stays virtual at its own per-read cap")
           (known_virtual own_cap a && (Hashtbl.find_exn own_cap.traced_store a).LL.inline_fanin = 2))
@@ -2020,7 +2020,7 @@ let phase8 () =
 
 let phase9 () =
   with_virtualize_settings (virtualize_settings_snapshot ()) @@ fun () ->
-  LL.virtualize_settings.max_inline_fanin <- 4;
+  (LL.virtualize_settings ()).max_inline_fanin <- 4;
   List.iteri [ false; true ] ~f:(fun inherited_order reverse_inherited ->
       List.iteri [ false; true ] ~f:(fun local_order reverse_local ->
           let cells = 2 * dim in
@@ -2158,7 +2158,7 @@ let phase10 () =
     loop_n k dim (set out [| iter k |] (get c_ [| iter k |]))
   in
   let expected = [ Array.init dim ~f:(fun i -> select_ref i +. xv.(i) +. wv.(i)) ] in
-  LL.virtualize_settings.max_inline_fanin <- 4;
+  (LL.virtualize_settings ()).max_inline_fanin <- 4;
   (* One routine, both readings. *)
   List.iter [ false; true ] ~f:(fun blends ->
       let reading = if blends then "blended" else "short-circuiting" in
@@ -2192,9 +2192,9 @@ let phase10 () =
               (prefix ^ "execution matches the reference and the materialized reading")
               (same got expected && same got got_mat);
             if not blends then (
-              LL.virtualize_settings.max_inline_fanin <- 3;
+              (LL.virtualize_settings ()).max_inline_fanin <- 3;
               let own = optimize ~name:(name ^ "_own_cap") llc in
-              LL.virtualize_settings.max_inline_fanin <- 4;
+              (LL.virtualize_settings ()).max_inline_fanin <- 4;
               p
                 (prefix ^ "the producer stays virtual at its own per-read cap (3)")
                 (known_virtual own p_ && fanin own p_ = 3));
@@ -2329,7 +2329,7 @@ let phase11 () =
     let got_mat = execute ~name:mat_name mat ~seed ~read:[ out ] in
     same got expected && same got got_mat
   in
-  LL.virtualize_settings.max_inline_fanin <- 4;
+  (LL.virtualize_settings ()).max_inline_fanin <- 4;
   List.iter [ false; true ] ~f:(fun blends ->
       let reading = if blends then "blended" else "short-circuiting" in
       List.iter [ false; true ] ~f:(fun inverted ->
@@ -2433,7 +2433,7 @@ let phase11 () =
     loop_n j cells
       (set d idx (List.fold extra ~init:(get a idx) ~f:(fun acc tn -> add acc (get tn idx))))
   in
-  LL.virtualize_settings.max_inline_fanin <- 3;
+  (LL.virtualize_settings ()).max_inline_fanin <- 3;
   List.iter [ false; true ] ~f:(fun reverse ->
       let order = if reverse then "reverse" else "forward" in
       let a = smk ("nsa_" ^ order) and d = smk ("nsd_" ^ order) and out = smk ("nso_" ^ order) in
@@ -2486,7 +2486,7 @@ let phase11 () =
   (* Ordered by cardinality, then by the sets: [{a,b}], then the singletons in node order. The cap
      keeps [cap_n - 1] -- the pair and [cap_n - 2] singletons -- and unions the other three. *)
   let merged = n_single - (cap_n - 2) in
-  LL.virtualize_settings.max_inline_fanin <- merged;
+  (LL.virtualize_settings ()).max_inline_fanin <- merged;
   List.iter [ false; true ] ~f:(fun reverse ->
       let order = if reverse then "reverse" else "forward" in
       let a = bmk ("nbx_" ^ order) and d = bmk ("nbd_" ^ order) and out = bmk ("nbo_" ^ order) in
@@ -2567,7 +2567,7 @@ let no_footprint_scratch name (o : LL.optimized) =
 
 let phase12 () =
   with_virtualize_settings (virtualize_settings_snapshot ()) @@ fun () ->
-  let saved_cap = LL.virtualize_settings.max_inline_fanin in
+  let saved_cap = (LL.virtualize_settings ()).max_inline_fanin in
   let cells = 2 * dim in
   let lmk = node_factory ~first_id:9200 ~dims:[| 3 * dim |] () in
   let cmk = node_factory ~first_id:9300 ~dims:[| dim |] () in
@@ -2630,7 +2630,7 @@ let phase12 () =
   (* The concat: two sites, then the same index twice, then the cap-equality leg. *)
   let concat_parts = [ [ x; y ]; [ z ] ] in
   let concat_leg ~label ~reverse ~cap ~offsets =
-    LL.virtualize_settings.max_inline_fanin <- cap;
+    (LL.virtualize_settings ()).max_inline_fanin <- cap;
     let a = lmk ~dims:[| cells |] ("ma_" ^ label)
     and c_ = cmk ("mc_" ^ label)
     and out = cmk ("mo_" ^ label) in
@@ -2667,7 +2667,7 @@ let phase12 () =
      exec_ok);
   (* Tightness: three slices read at two sites cost the widest pair (3), not the union (4). *)
   (let parts = [ [ x; y ]; [ z ]; [ u ] ] in
-   LL.virtualize_settings.max_inline_fanin <- 3;
+   (LL.virtualize_settings ()).max_inline_fanin <- 3;
    let a = lmk "ma_three" and c_ = cmk "mc_three" and out = cmk "mo_three" in
    materialize out;
    let setters = List.mapi parts ~f:(fun part ks -> slice_setter a part ks) in
@@ -2699,7 +2699,7 @@ let phase12 () =
           let spelling = if inverted then "inverted" else "plain" in
           let reading = if blends then "blended" else "short-circuiting" in
           let label = (if blends then "blend_" else "branch_") ^ spelling in
-          LL.virtualize_settings.max_inline_fanin <- 4;
+          (LL.virtualize_settings ()).max_inline_fanin <- 4;
           let p_ = lmk ~dims:[| cells |] ("mp_" ^ label)
           and c_ = cmk ("mq_" ^ label)
           and out = cmk ("mr_" ^ label) in
@@ -2749,9 +2749,9 @@ let phase12 () =
     Array.init dim ~f:(fun j -> total +. (Float.of_int cells *. v w j))
   in
   let reduced = reduction_ref ~src:(slice_ref concat_parts) in
-  let saved_visits = LL.virtualize_settings.max_visits in
-  (LL.virtualize_settings.max_inline_fanin <- 3;
-   LL.virtualize_settings.max_visits <- dim;
+  let saved_visits = (LL.virtualize_settings ()).max_visits in
+  ((LL.virtualize_settings ()).max_inline_fanin <- 3;
+   (LL.virtualize_settings ()).max_visits <- dim;
    let a = lmk ~dims:[| cells |] "ma_red" and c_ = cmk "mc_red" and out = cmk "mo_red" in
    materialize out;
    let setters = List.mapi concat_parts ~f:(fun part ks -> slice_setter a part ks) in
@@ -2770,7 +2770,7 @@ let phase12 () =
      "a reduction over a concat's two slices: execution matches the reference and the materialized \
       reading"
      (check_exec ~name:"vcf_sites_red" ~materialized:[ a; c_ ] ~out ~expected:reduced llc o);
-   LL.virtualize_settings.max_visits <- saved_visits);
+   (LL.virtualize_settings ()).max_visits <- saved_visits);
   (* The landing rule the leg above steps around (gh-ocannl-616, [Low_level.decide_placements]'s
      [land_on_cap]): at the default visit cap, the reduction's [dim] reads of each cell of [a] trip
      it, and WHERE it lands depends on [a]'s size. Sized exactly [2*dim], the reader's box holds as
@@ -2779,13 +2779,13 @@ let phase12 () =
      cells than [a]: [a] is footprint-scoped, every read served from one scratch node (the
      [footprint] namespace) of the box's [2*dim] cells. [c] is explicitly materialized to observe
      the scratch reading and its charge. *)
-  let saved_footprint = LL.virtualize_settings.footprint_materialization in
+  let saved_footprint = (LL.virtualize_settings ()).footprint_materialization in
   List.iter
     [ cells; 3 * dim ]
     ~f:(fun size ->
-      LL.virtualize_settings.max_inline_fanin <- 3;
-      LL.virtualize_settings.max_visits <- 1;
-      LL.virtualize_settings.footprint_materialization <- true;
+      (LL.virtualize_settings ()).max_inline_fanin <- 3;
+      (LL.virtualize_settings ()).max_visits <- 1;
+      (LL.virtualize_settings ()).footprint_materialization <- true;
       let label = Printf.sprintf "land%d" size in
       let a = lmk ~dims:[| size |] ("ma_" ^ label) and c_ = cmk ("mc_" ^ label) in
       materialize c_;
@@ -2819,7 +2819,7 @@ let phase12 () =
         (prefix ^ "execution matches the reference and the materialized reading")
         (check_exec ~name ~materialized:[ a ] ~out:c_ ~expected:reduced llc o));
   let exact_observed ~label ~cap ~inline ~persistent ~transitive =
-    LL.virtualize_settings.max_inline_fanin <- cap;
+    (LL.virtualize_settings ()).max_inline_fanin <- cap;
     let a = lmk ~dims:[| cells |] ("ma_exact_" ^ label)
     and b = cmk ("mb_exact_" ^ label)
     and c_ = cmk ("mc_exact_" ^ label)
@@ -2954,7 +2954,7 @@ let phase12 () =
      | _ -> false));
   (* The visit-cap landing still costs one load if [c] is inlined: a stored reader cannot refer to
      routine-private scratch, so [a] retracts to the visit cap's whole buffer. *)
-  (LL.virtualize_settings.max_inline_fanin <- 3;
+  ((LL.virtualize_settings ()).max_inline_fanin <- 3;
    let a = lmk ~dims:[| 3 * dim |] "ma_footprint"
    and c_ = cmk "mc_footprint"
    and out = cmk "mo_footprint" in
@@ -3023,11 +3023,11 @@ let phase12 () =
    observed_leg ~label:"" ~what:"at the default fan-in cap" (LL.empty_optimize_ctx ());
    (* Over the cap (its charge, [a] and [w], is 2), the verdict still takes precedence: a cap
       landing would offer an [`Inline] flip the verdict then refuses. *)
-   LL.virtualize_settings.max_inline_fanin <- 1;
+   (LL.virtualize_settings ()).max_inline_fanin <- 1;
    observed_leg ~label:"_over_cap" ~what:"over the fan-in cap" (LL.empty_optimize_ctx ());
-   LL.virtualize_settings.max_inline_fanin <- -1;
+   (LL.virtualize_settings ()).max_inline_fanin <- -1;
    observed_leg ~label:"_cap_off" ~what:"with the fan-in cap disabled" (LL.empty_optimize_ctx ());
-   LL.virtualize_settings.max_inline_fanin <- 3;
+   (LL.virtualize_settings ()).max_inline_fanin <- 3;
    let inline_ctx = LL.empty_optimize_ctx () in
    Hash_set.add inline_ctx.LL.inline_preferences c_;
    observed_leg ~label:"_inline" ~what:"under an explicit Inline preference on the reader"
@@ -3078,7 +3078,7 @@ let phase12 () =
          if Float.equal (Float.of_int (c % cells)) (perm (c / cells)) then 1. else 0.)
    in
    let name = "vcf_sites_footprint_onehot" in
-   LL.virtualize_settings.max_visits <- 1;
+   (LL.virtualize_settings ()).max_visits <- 1;
    let o = optimize ~name llc in
    let what = "an observable one-hot selector over a cap-backed footprint" in
    p
@@ -3104,8 +3104,8 @@ let phase12 () =
          let got = List.map [ s; out ] ~f:(Context.get_values ctx) in
          same got [ expected; expected ] && same got got_mat
      | _ -> false));
-  LL.virtualize_settings.max_visits <- saved_visits;
-  LL.virtualize_settings.footprint_materialization <- saved_footprint;
+  (LL.virtualize_settings ()).max_visits <- saved_visits;
+  (LL.virtualize_settings ()).footprint_materialization <- saved_footprint;
   (* Across routines: A commits the concat and its two-site reader [c] [Virtual] with the cap off;
      B's [d := c + w] replays [c]'s stored computation, read through [read_charge_of_proc]. The
      stored computation already carries [a] inlined at both sites, so its loads name both slices and
@@ -3117,14 +3117,14 @@ let phase12 () =
   and out = cmk "mo_x" in
   materialize out;
   let ctx = LL.empty_optimize_ctx () in
-  LL.virtualize_settings.max_inline_fanin <- -1;
+  (LL.virtualize_settings ()).max_inline_fanin <- -1;
   let offsets = [ 0; dim ] in
   let setters = List.mapi concat_parts ~f:(fun part ks -> slice_setter a part ks) in
   let o_a =
     optimize_in ctx ~name:"vcf_sites_x_a"
       (List.reduce_exn ~f:seq (setters @ [ consumer ~extra:[] ~offsets c_ a ]))
   in
-  LL.virtualize_settings.max_inline_fanin <- 3;
+  (LL.virtualize_settings ()).max_inline_fanin <- 3;
   let o_b =
     optimize_in ctx ~name:"vcf_sites_x_b" (seq (consumer ~offsets:[ 0 ] d c_) (copy out d))
   in
@@ -3251,10 +3251,10 @@ let phase13 () =
      phase 12's reduction leg, the cap is lifted to [dim] so [a] is inlined and the fan-in guard
      decides [c]. At the default, the cap would land on [a] first (materializing it whole: phase
      12's landing legs) and reset [c]'s fan-in. *)
-  let saved_visits = LL.virtualize_settings.max_visits in
+  let saved_visits = (LL.virtualize_settings ()).max_visits in
   List.iter [ 3; 4 ] ~f:(fun cap ->
-      LL.virtualize_settings.max_inline_fanin <- cap;
-      LL.virtualize_settings.max_visits <- dim;
+      (LL.virtualize_settings ()).max_inline_fanin <- cap;
+      (LL.virtualize_settings ()).max_visits <- dim;
       let label = Printf.sprintf "red_cap%d" cap in
       let a = cmk ("sa_" ^ label) and c = rmk ("sc_" ^ label) and out = rmk ("so_" ^ label) in
       materialize out;
@@ -3277,7 +3277,7 @@ let phase13 () =
         (prefix ^ "execution matches the reference and the materialized reading")
         (parity ~name ~seed:(f.sseed ~n:dim out) ~materialized:[ a; c ] ~out
            ~expected:(Array.init dim ~f:reduce_ref) llc o);
-      LL.virtualize_settings.max_visits <- saved_visits);
+      (LL.virtualize_settings ()).max_visits <- saved_visits);
   (* The plain chain: three overlapping setters sharing inputs. *)
   let chain c ks_list =
     List.mapi ks_list ~f:(fun n ks ->
@@ -3288,7 +3288,7 @@ let phase13 () =
   let chain_ks = [ [ f.sx; f.sy ]; [ f.sy; f.sz ]; [ f.sz; f.sw ] ] in
   let sum_ref ks i = List.fold ks ~init:0. ~f:(fun acc tn -> acc +. v tn i) in
   List.iter [ 3; 4 ] ~f:(fun cap ->
-      LL.virtualize_settings.max_inline_fanin <- cap;
+      (LL.virtualize_settings ()).max_inline_fanin <- cap;
       let label = Printf.sprintf "chain_cap%d" cap in
       let c = cmk ("sc_" ^ label) and out = cmk ("so_" ^ label) in
       materialize out;
@@ -3306,7 +3306,7 @@ let phase13 () =
         (parity ~name ~seed:(f.sseed out) ~materialized:[ c ] ~out
            ~expected:(Array.init cells ~f:(sum_ref (List.concat chain_ks)))
            llc o));
-  LL.virtualize_settings.max_inline_fanin <- 3;
+  (LL.virtualize_settings ()).max_inline_fanin <- 3;
   (* Two slice groups, each an init and an update: [{x,y}] and [{z,u,v}]. *)
   let slice_chain c part ks_list =
     List.mapi ks_list ~f:(fun n ks ->
@@ -3367,15 +3367,15 @@ let phase13 () =
   (let a = cmk "sa_x" and c = rmk "sc_x" and d = rmk "sd_x" and out = rmk "so_x" in
    materialize out;
    let ctx = LL.empty_optimize_ctx () in
-   LL.virtualize_settings.max_inline_fanin <- -1;
+   (LL.virtualize_settings ()).max_inline_fanin <- -1;
    (* Nothing reads [c] in A, so the reduction's [dim] reads of each cell of [a] are what the visit
       cap sees: lift it there, so A defers the concat too. *)
-   LL.virtualize_settings.max_visits <- dim;
+   (LL.virtualize_settings ()).max_visits <- dim;
    let o_a =
      optimize_in ctx ~name:"vcf_seq_x_a" (List.reduce_exn ~f:seq (concat a @ init_reduce c a))
    in
-   LL.virtualize_settings.max_visits <- saved_visits;
-   LL.virtualize_settings.max_inline_fanin <- 3;
+   (LL.virtualize_settings ()).max_visits <- saved_visits;
+   (LL.virtualize_settings ()).max_inline_fanin <- 3;
    let o_b =
      optimize_in ctx ~name:"vcf_seq_x_b"
        (seq (copy_cells ~cells:dim d c) (copy_cells ~cells:dim out d))
@@ -3395,9 +3395,9 @@ let phase13 () =
   let a = cmk "sa_xd" and d = cmk "sd_xd" and out = cmk "so_xd" in
   materialize out;
   let ctx = LL.empty_optimize_ctx () in
-  LL.virtualize_settings.max_inline_fanin <- -1;
+  (LL.virtualize_settings ()).max_inline_fanin <- -1;
   let o_a = optimize_in ctx ~name:"vcf_seq_xd_a" (List.reduce_exn ~f:seq (concat a)) in
-  LL.virtualize_settings.max_inline_fanin <- 3;
+  (LL.virtualize_settings ()).max_inline_fanin <- 3;
   let reader =
     let j = sym () in
     loop_n j cells (set d [| iter j |] (add (get a [| iter j |]) (get f.sw [| iter j |])))
@@ -3445,7 +3445,7 @@ let phase14 () =
   in
   let pick cond arm = if Float.(cond <> 0.) then arm else 1. in
   let leg ~label ~blends ~cap ~extent ~rhs ~expected =
-    LL.virtualize_settings.max_inline_fanin <- cap;
+    (LL.virtualize_settings ()).max_inline_fanin <- cap;
     let omk = if extent = cells then cmk else dmk in
     let a = cmk ("ra_" ^ label) and c = omk ("rc_" ^ label) and out = omk ("ro_" ^ label) in
     materialize out;

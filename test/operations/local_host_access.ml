@@ -69,7 +69,7 @@ let build_single_read () =
 (* [virtualize_settings] is a process-wide mutable record (the established way to exercise a cap --
    see [virtual_chain_fanin]); restore it however the body exits. *)
 let with_max_inline_reduction cap f =
-  let s = Ir.Low_level.virtualize_settings in
+  let s = Ir.Low_level.virtualize_settings () in
   let saved = s.Ir.Low_level.max_inline_reduction in
   s.Ir.Low_level.max_inline_reduction <- cap;
   Exn.protect ~f ~finally:(fun () -> s.Ir.Low_level.max_inline_reduction <- saved)

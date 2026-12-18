@@ -892,9 +892,9 @@ val placement_enablement :
 val flip_profit_margin_of_string : string -> float
 (** Parse config [tune_flip_profit_margin] (gh-ocannl-579): a ratio of at least 1.0. Anything else —
     unparseable, non-finite, or below 1.0, which would demote a family that WON — raises
-    {!Utils.User_error} rather than falling back to the default, since a run that asked for a
-    profitability policy it also made impossible should not quietly get a different one. Exposed for
-    tests. *)
+    {!Utils.Invalid_config_value} rather than falling back to the default, since a run that asked
+    for a profitability policy it also made impossible should not quietly get a different one.
+    Exposed for tests. *)
 
 (** {2 Abandoning a hopeless flip (gh-ocannl-1110)}
 
@@ -932,7 +932,7 @@ val flip_abandon_ratio : ?margin:float -> unit -> float
     family; squared, a flip must trail by that much once more than the rest of its search could be
     granted to catch up. That separates gh-719's hopeless flips (2.0x, 1.7x at equal depth) from arm
     B's 1.07x with room on both sides. [margin] overrides the configured one; a malformed configured
-    value raises {!Utils.User_error} as {!flip_profit_margin_of_string} does. *)
+    value raises {!Utils.Invalid_config_value} as {!flip_profit_margin_of_string} does. *)
 
 val family_profit_of_reports : ?margin:float -> report list -> family_profit
 (** What completed searches measured about the tensorized family's profitability on this device
