@@ -107,7 +107,7 @@ let injected : string option ref = ref None
 let injected_rejection : (SO.phase * SO.cause) option ref = ref None
 
 module Injecting_driver : module type of Autotune.Context_driver = struct
-  include Autotune.Context_driver
+  include Scripted_search.Driver
 
   (* Whether the compile in progress is the one that got the scratch kernel, for its link. *)
   let judging = ref false
@@ -307,20 +307,21 @@ let () =
   let tune_cached () =
     let r = ref None in
     arm ();
-    let ctx, routine =
-      Injecting.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
-        ~report:(fun rep -> r := Some rep)
-        (Context.auto ()) comp Idx.Empty
+    let (ctx, routine), observed =
+      Scripted_search.with_observed_identity (fun () ->
+          Injecting.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+            ~report:(fun rep -> r := Some rep)
+            (Context.auto ()) comp Idx.Empty)
     in
     let ctx = Context.run ctx routine in
-    (Option.value_exn ~here:[%here] !r, Context.get_values ctx total.Tensor.value)
+    ( Option.value_exn ~here:[%here] !r,
+      Context.get_values ctx total.Tensor.value,
+      Option.value_exn ~here:[%here] observed )
   in
-  let populate, _ = tune_cached () in
-  let hit, hit_got = tune_cached () in
+  let populate, _, populate_id = tune_cached () in
+  let hit, hit_got, hit_id = tune_cached () in
   print_census "cache hit" hit;
-  let cache_claim =
-    Test_utils.Cache_plant.unless_unkeyed ~identity:(Option.is_some (Context.timing_identity ctx))
-  in
+  let cache_claim = Test_utils.Cache_plant.unless_unkeyed ~identity:(populate_id && hit_id) in
   cache_claim "scratch/tune: the second run replays exactly after contention-free timing"
     (Bool.equal (replayed hit) (populate.Autotune.timings_contended = 0));
   (* The populating search met the over-budget candidate too, so what it stored was chosen past a

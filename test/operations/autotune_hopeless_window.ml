@@ -213,18 +213,20 @@ let search ~rounds comp =
   if Stdlib.Sys.file_exists cache_dir && Stdlib.Sys.is_directory cache_dir then
     Array.iter (Stdlib.Sys.readdir cache_dir) ~f:(fun f ->
         Stdlib.Sys.remove (Stdlib.Filename.concat cache_dir f));
+  let module Observing = Autotune.Make (Scripted_search.Driver) in
   let ctx = Context.cpu () in
-  let identity = Option.is_some (Context.timing_identity ctx) in
-  let ctx, ios =
+  let (ctx, observed), ios =
     SC.recording_cache_io (fun () ->
-        Autotune.Seam.with_value Autotune.on_candidate_attempt on_attempt (fun () ->
-            Autotune.Seam.with_value Autotune.on_batch_wall clock (fun () ->
-                fst
-                  (Autotune.tune ~search:true ~rounds ~repeats:1 ~timing:Autotune.Isolated
-                     ~cache_dir
-                     ~report:(fun r -> report := Some r)
-                     ctx comp Ir.Indexing.Empty))))
+        Scripted_search.with_observed_identity (fun () ->
+            Autotune.Seam.with_value Autotune.on_candidate_attempt on_attempt (fun () ->
+                Autotune.Seam.with_value Autotune.on_batch_wall clock (fun () ->
+                    fst
+                      (Observing.tune ~search:true ~rounds ~repeats:1 ~timing:Autotune.Isolated
+                         ~cache_dir
+                         ~report:(fun r -> report := Some r)
+                         ctx comp Ir.Indexing.Empty)))))
   in
+  let identity = Option.value_exn ~here:[%here] observed in
   Context.release ctx;
   let r = Option.value_exn ~here:[%here] !report in
   let attempts = List.rev !attempts in

@@ -1124,6 +1124,7 @@
   stdio
   arrayjit.verdict
   ll_test
+  cache_plant_ctx
   arrayjit.autotune
   arrayjit.context)
  (preprocess
@@ -1644,6 +1645,7 @@
  (libraries
   test_utils
   cache_plant_ctx
+  scripted_search
   base
   ocannl
   stdio
@@ -1677,6 +1679,7 @@
   stderr_capture
   arrayjit.verdict
   ll_test
+  scripted_search
   test_utils
   arrayjit.utils
   arrayjit.autotune
@@ -1819,6 +1822,7 @@
   stdio
   arrayjit.verdict
   ll_test
+  scripted_search
   test_utils
   arrayjit.autotune
   arrayjit.context)
@@ -2181,6 +2185,7 @@
   arrayjit.verdict
   test_utils
   cache_plant_ctx
+  scripted_search
   ll_test
   tune_counts
   arrayjit.utils
@@ -2470,6 +2475,7 @@
   arrayjit.verdict
   arrayjit.ll_builders
   ll_test
+  scripted_search
   arrayjit.autotune
   arrayjit.context)
  (preprocess
@@ -7836,6 +7842,7 @@
   arrayjit.verdict
   ll_test
   scripted_search
+  cache_plant_ctx
   test_utils
   arrayjit.context
   arrayjit.autotune)
@@ -8864,6 +8871,7 @@
   arrayjit.verdict
   test_utils
   cache_plant_ctx
+  scripted_search
   ll_test
   interrupt_sweep
   arrayjit.utils
@@ -10711,6 +10719,7 @@
   stdio
   arrayjit.verdict
   test_utils
+  scripted_search
   arrayjit.ll_builders
   arrayjit.autotune
   arrayjit.context)
@@ -14018,6 +14027,7 @@
   fresh_process
   arrayjit.verdict
   test_utils
+  scripted_search
   ll_test
   tune_counts
   arrayjit.context
@@ -14284,6 +14294,7 @@
   unix
   arrayjit.verdict
   test_utils
+  cache_plant_ctx
   ll_test
   arrayjit.autotune
   arrayjit.context)
@@ -16699,6 +16710,7 @@
   stdio
   arrayjit.verdict
   ll_test
+  scripted_search
   tune_counts
   arrayjit.autotune
   arrayjit.context)
@@ -16748,6 +16760,7 @@
   arrayjit.verdict
   scripted_search
   test_utils
+  cache_plant_ctx
   arrayjit.autotune
   arrayjit.context
   arrayjit.ir
@@ -20585,6 +20598,7 @@
   arrayjit.verdict
   ll_test
   scripted_search
+  cache_plant_ctx
   test_utils
   arrayjit.context
   arrayjit.autotune)
@@ -20610,6 +20624,7 @@
   ll_test
   scripted_search
   test_utils
+  cache_plant_ctx
   arrayjit.context
   arrayjit.autotune
   arrayjit.utils)

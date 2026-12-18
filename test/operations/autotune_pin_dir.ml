@@ -158,25 +158,28 @@ let run_search ~ranking ~cache_dir ~tag =
   Cache_plant.print_producer { Cache_plant.keyed = o.identity; ios = o.ios };
   emit "output_matches" (Bool.to_string (Array.equal Float.equal o.output reference))
 
+module Observing = Autotune.Make (Scripted_search.Driver)
+
 let run_deferred () =
   let qg, comp = chain in
   let report = ref None in
   let (substitute, values, producer), record =
     Scripted_search.scripted ~measure:(measure `Reversed) (fun () ->
         let root = Context.cpu () in
-        let keyed = Option.is_some (Context.timing_identity root) in
-        let deferred, ios =
+        let (deferred, observed), ios =
           SC.recording_cache_io (fun () ->
-              Autotune.tune_deferred ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir:ordinary_dir
-                ~report:(fun r -> report := Some r)
-                root comp Ir.Indexing.Empty)
+              Scripted_search.with_observed_identity (fun () ->
+                  Observing.tune_deferred ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir:ordinary_dir
+                    ~report:(fun r -> report := Some r)
+                    root comp Ir.Indexing.Empty))
         in
-        let ctx, routine = Autotune.compile_deferred deferred in
+        let keyed = Option.value_exn ~here:[%here] observed in
+        let ctx, routine = Observing.compile_deferred deferred in
         let ctx = Context.run ctx routine in
         let values = Context.get_values ctx qg.Tensor.value in
         Context.release ctx;
         Context.release root;
-        (Autotune.shipped_substitute deferred, values, { Cache_plant.keyed; ios }))
+        (Observing.shipped_substitute deferred, values, { Cache_plant.keyed; ios }))
   in
   let r = Option.value_exn ~here:[%here] !report in
   emit "outcome" (outcome_tag r);
@@ -206,7 +209,6 @@ let run_placements ~ranking ~cache_dir =
   let producer, record =
     Scripted_search.scripted ~measure:(measure ranking) (fun () ->
         let root = Context.cpu () in
-        let keyed = Option.is_some (Context.timing_identity root) in
         let (), ios =
           SC.recording_cache_io (fun () ->
               let ctx, _routine =
@@ -221,6 +223,7 @@ let run_placements ~ranking ~cache_dir =
               Context.release ctx;
               Context.release root)
         in
+        let keyed = Cache_plant_ctx.placement_keyed ios in
         { Cache_plant.keyed; ios })
   in
   let s = Option.value_exn ~here:[%here] !shipped in
@@ -285,7 +288,6 @@ let run_budget_placements ?call_budget ?(jump = 0.) ?(contend_arm_a = false) ~pi
     Autotune.Seam.with_value Autotune.budget_elapsed (fun _real -> 0.) @@ fun () ->
     Scripted_search.scripted ~measure:script (fun () ->
         let root = Context.cpu () in
-        let keyed = Option.is_some (Context.timing_identity root) in
         let values, ios =
           SC.recording_cache_io (fun () ->
               let ctx, routine =
@@ -302,6 +304,7 @@ let run_budget_placements ?call_budget ?(jump = 0.) ?(contend_arm_a = false) ~pi
               Context.release root;
               values)
         in
+        let keyed = Cache_plant_ctx.placement_keyed ios in
         (values, { Cache_plant.keyed; ios }))
   in
   let s = Option.value_exn ~here:[%here] !shipped in
@@ -594,8 +597,7 @@ let keyed = Cache_plant_ctx.keyed base_snap
 (* Planting and lookup under the routine's own key; each call site names its directory as a
    literal-bound constant, so the cache-directory scan can check it. *)
 let plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ~cache_dir canon =
-  (Cache_plant_ctx.plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ~cache_dir base_snap canon)
-    .Cache_plant.ios
+  Cache_plant_ctx.plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ~cache_dir base_snap canon
 
 (* An entry's schedule as a report's [best_schedule] spells it: the prelude, then each segment's. *)
 let flat_saved (e : SC.entry) =
@@ -604,18 +606,24 @@ let flat_saved (e : SC.entry) =
 
 let pin_key = Cache_plant_ctx.key base_snap canon
 
-(* The in-process legs rest their claims on their own cache operations under the same shared rule,
-   the lookups that verify a result among them; their real stores, all in [legs_dir], are judged
-   together by the unwaived check at the end of the file. *)
+(* The in-process legs rest their claims on their own producers (each producer's observed timing
+   identity and cache operations), the lookups that verify a result among them; their real stores,
+   all in [legs_dir], are judged together by the unwaived check at the end of the file. *)
 let leg_ios = ref []
+let all_ios producers = List.concat_map producers ~f:(fun (p : Cache_plant.producer) -> p.ios)
+
+let producer_of_observed (o : Scripted_search.observed) =
+  { Cache_plant.keyed = o.identity; ios = o.ios }
+
+let key_producer ios = { Cache_plant.keyed; ios }
 
 let in_process ~reset run =
   reset ();
-  let ((_, ios) as result) = run () in
-  leg_ios := !leg_ios @ ios;
+  let ((_, producers) as result) = run () in
+  leg_ios := !leg_ios @ all_ios producers;
   result
 
-let leg_claim ios label b = Cache_plant.unless_unkeyed_or_refused ~identity:keyed ios label b
+let leg_claim producers label b = Cache_plant.rests_on producers label b
 
 (* --- Strict replay: a pinned entry that cannot replay fails the call. --- *)
 
@@ -624,7 +632,7 @@ let () =
   List.iter [ true; false ] ~f:(fun search ->
       let label = if search then "search on" else "search off" in
       let report = ref None in
-      let (raised, attempts), ios =
+      let (raised, attempts), producers =
         in_process
           ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
           (fun () ->
@@ -634,30 +642,34 @@ let () =
                 ~saved:[ SC.Swap { outer = SC.Minted (0, SC.Split_outer); inner = SC.Base 0 } ]
                 ~cache_dir:legs_dir canon
             in
-            let (raised, ios), record =
+            let ((raised, observed), ios), record =
               Scripted_search.scripted
                 ~settings:[ ("autotune_pin_dir", legs_dir) ]
                 ~measure:(fun _ -> 1.)
                 (fun () ->
                   SC.recording_cache_io (fun () ->
-                      match
-                        Autotune.tune ~search ~beam_width:2 ~rounds:0 ~repeats:1
-                          ~report:(fun r -> report := Some r)
-                          (Context.cpu ()) comp Ir.Indexing.Empty
-                      with
-                      | ctx, _routine ->
-                          Context.release ctx;
-                          false
-                      | exception exn when not (Ir.Schedule_outcome.is_process_fatal exn) -> true))
+                      Scripted_search.with_observed_identity (fun () ->
+                          match
+                            Observing.tune ~search ~beam_width:2 ~rounds:0 ~repeats:1
+                              ~report:(fun r -> report := Some r)
+                              (Context.cpu ()) comp Ir.Indexing.Empty
+                          with
+                          | ctx, _routine ->
+                              Context.release ctx;
+                              false
+                          | exception exn when not (Ir.Schedule_outcome.is_process_fatal exn) ->
+                              true)))
             in
-            ((raised, record.Scripted_search.attempts), planted @ ios))
+            let search_p = { Cache_plant.keyed = Option.value_exn ~here:[%here] observed; ios } in
+            ((raised, record.Scripted_search.attempts), [ planted; search_p ]))
       in
-      leg_claim ios
+      let ios = all_ios producers in
+      leg_claim producers
         ("strict (" ^ label ^ "): a pinned crown that does not replay fails the call")
         (raised
         && Option.exists !report ~f:(fun (r : Autotune.report) ->
             match r.Autotune.outcome with Autotune.Pre_search_failure _ -> true | _ -> false));
-      leg_claim ios
+      leg_claim producers
         ("strict (" ^ label
        ^ "): nothing past the base lowering was attempted, and nothing was stored over the pin")
         (List.equal String.equal attempts [ "baseline" ]
@@ -739,24 +751,26 @@ let same_segments a b =
 let search_with_segments ?ctx ~known ~output ~settings ~tag ~measure comp =
   Scripted_search.with_root ?ctx @@ fun root ->
   let report = ref None in
-  let (values, segs, ios), _ =
+  let (values, segs, producer), _ =
     Scripted_search.scripted ~settings ~measure (fun () ->
-        let (child, routine), ios =
+        let ((child, routine), observed), ios =
           SC.recording_cache_io (fun () ->
-              Autotune.tune ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir:""
-                ~report:(fun r -> report := Some r)
-                root comp Ir.Indexing.Empty)
+              Scripted_search.with_observed_identity (fun () ->
+                  Observing.tune ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir:""
+                    ~report:(fun r -> report := Some r)
+                    root comp Ir.Indexing.Empty))
         in
+        let producer = { Cache_plant.keyed = Option.value_exn ~here:[%here] observed; ios } in
         let segs = segment_fingerprints ~known routine in
         let shipped = ref child in
         Scripted_search.owning
           (fun () -> !shipped)
           (fun () ->
             shipped := Context.run child routine;
-            (Context.get_values !shipped output.Tensor.value, segs, ios)))
+            (Context.get_values !shipped output.Tensor.value, segs, producer)))
   in
   match !report with
-  | Some report -> (report, values, segs, ios)
+  | Some report -> (report, values, segs, producer)
   | None -> failwith (tag ^ ": the search delivered no report")
 
 let () =
@@ -771,29 +785,29 @@ let () =
       ~settings:[ ("autotune_pin_dir", ""); ("autotune_cache_dir", "") ]
       ~tag:"race (local control)" ~measure:(measure `Forward) comp
   in
-  let planted_replay_segs, planted_replay_ios =
+  let planted_replay_segs, planted_replay_producers =
     Scripted_search.clear_cache_dir legs_dir;
-    let plant_ios = plant_race_entry ~cache_dir:legs_dir in
-    let _, _, segs, replay_ios =
+    let plant_p = plant_race_entry ~cache_dir:legs_dir in
+    let _, _, segs, replay_p =
       search_with_segments ~known:chain_known ~output:qg
         ~settings:[ ("autotune_pin_dir", legs_dir) ]
         ~tag:"race (planted replay)" ~measure:(measure `Forward) comp
     in
-    (segs, plant_ios @ replay_ios)
+    (segs, [ plant_p; replay_p ])
   in
-  let ((race_report, race_output, race_segs, stored), balanced), ios =
+  let ((race_report, race_output, race_segs, stored), balanced), producers =
     in_process
       ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
       (fun () ->
-        let planted = ref [] in
-        let (race_report, race_output, race_segs, race_ios), balanced =
+        let planted = ref None in
+        let (race_report, race_output, race_segs, race_p), balanced =
           counted "race (tune)" (fun () ->
               FI.with_callback
                 (function
                   (* The winner-replay point before publication: the search is over, nothing is
                      published. *)
-                  | FI.Autotune_before_winner_replay when List.is_empty !planted ->
-                      planted := plant_race_entry ~cache_dir:legs_dir
+                  | FI.Autotune_before_winner_replay when Option.is_none !planted ->
+                      planted := Some (plant_race_entry ~cache_dir:legs_dir)
                   | _ -> ())
                 ~f:(fun () ->
                   search_with_segments ~known:chain_known ~output:qg
@@ -804,10 +818,10 @@ let () =
           SC.recording_cache_io (fun () -> SC.lookup ~dir:legs_dir ~key:pin_key)
         in
         ( ((race_report, race_output, race_segs, stored), balanced),
-          planted_replay_ios @ !planted @ race_ios @ verify ))
+          planted_replay_producers @ Option.to_list !planted @ [ race_p; key_producer verify ] ))
   in
   let local_differs_from_planted = not (same_segments local_control_segs planted_replay_segs) in
-  leg_claim ios
+  leg_claim producers
     "race (tune): the loser ships the kept pin's routine as Cache_replay with its schedule, times \
      and refusals"
     (report_matches_planted race_report
@@ -820,73 +834,78 @@ let () =
      refusal of the kept pin. *)
   let ( ( (def_report, def_values, def_segs, def_sub, relink_raised, relink_refused, relink_sub),
           def_balanced ),
-        def_ios ) =
+        def_producers ) =
     in_process
       ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
       (fun () ->
-        let planted1 = ref [] and planted2 = ref [] in
-        let (res, ios), balanced =
+        let planted1 = ref None and planted2 = ref None in
+        let (res, producers), balanced =
           counted "race (tune_deferred)" (fun () ->
               let rep1 = ref None in
-              let (values, segs1, sub1), ios1 =
+              let (values, segs1, sub1), p1 =
                 FI.with_callback
                   (function
-                    | FI.Autotune_before_winner_replay when List.is_empty !planted1 ->
-                        planted1 := plant_race_entry ~cache_dir:legs_dir
+                    | FI.Autotune_before_winner_replay when Option.is_none !planted1 ->
+                        planted1 := Some (plant_race_entry ~cache_dir:legs_dir)
                     | _ -> ())
                   ~f:(fun () ->
-                    let (deferred, ios), _ =
+                    let (deferred, p), _ =
                       Scripted_search.scripted
                         ~settings:[ ("autotune_pin_dir", legs_dir) ]
                         ~measure:(measure `Forward)
                         (fun () ->
                           let root = Context.cpu () in
-                          let deferred, ios =
+                          let (deferred, observed), ios =
                             SC.recording_cache_io (fun () ->
-                                Autotune.tune_deferred ~beam_width:2 ~rounds:0 ~repeats:1
-                                  ~report:(fun r -> rep1 := Some r)
-                                  root comp Ir.Indexing.Empty)
+                                Scripted_search.with_observed_identity (fun () ->
+                                    Observing.tune_deferred ~beam_width:2 ~rounds:0 ~repeats:1
+                                      ~report:(fun r -> rep1 := Some r)
+                                      root comp Ir.Indexing.Empty))
                           in
-                          let ctx, routine = Autotune.compile_deferred deferred in
+                          let keyed = Option.value_exn ~here:[%here] observed in
+                          let ctx, routine = Observing.compile_deferred deferred in
                           let segs = segment_fingerprints ~known:chain_known routine in
                           let ctx = Context.run ctx routine in
                           let values = Context.get_values ctx qg.Tensor.value in
                           Context.release ctx;
                           Context.release root;
-                          ((values, segs, Autotune.shipped_substitute deferred), ios))
+                          ( (values, segs, Observing.shipped_substitute deferred),
+                            { Cache_plant.keyed; ios } ))
                     in
-                    (deferred, ios))
+                    (deferred, p))
               in
               Scripted_search.clear_cache_dir legs_dir;
-              let (relink_raised, relink_refused, relink_sub), ios2 =
-                let deferred, ios =
+              let (relink_raised, relink_refused, relink_sub), p2 =
+                let deferred, p =
                   FI.with_callback
                     (function
-                      | FI.Autotune_before_winner_replay when List.is_empty !planted2 ->
-                          planted2 := plant_race_entry ~cache_dir:legs_dir
+                      | FI.Autotune_before_winner_replay when Option.is_none !planted2 ->
+                          planted2 := Some (plant_race_entry ~cache_dir:legs_dir)
                       | _ -> ())
                     ~f:(fun () ->
-                      let (deferred, ios), _ =
+                      let (deferred, p), _ =
                         Scripted_search.scripted
                           ~settings:[ ("autotune_pin_dir", legs_dir) ]
                           ~measure:(measure `Forward)
                           (fun () ->
                             let root = Context.cpu () in
-                            let res =
+                            let (deferred, observed), ios =
                               SC.recording_cache_io (fun () ->
-                                  Autotune.tune_deferred ~beam_width:2 ~rounds:0 ~repeats:1 root
-                                    comp Ir.Indexing.Empty)
+                                  Scripted_search.with_observed_identity (fun () ->
+                                      Observing.tune_deferred ~beam_width:2 ~rounds:0 ~repeats:1
+                                        root comp Ir.Indexing.Empty))
                             in
-                            ((root, fst res), snd res))
+                            let keyed = Option.value_exn ~here:[%here] observed in
+                            ((root, deferred), { Cache_plant.keyed; ios }))
                       in
-                      (deferred, ios))
+                      (deferred, p))
                 in
                 let root, deferred = deferred in
                 let callback, refused = refuse_first_pool () in
                 callback FI.Autotune_before_winner_replay;
                 let raised =
                   match
-                    FI.with_callback callback ~f:(fun () -> Autotune.compile_deferred deferred)
+                    FI.with_callback callback ~f:(fun () -> Observing.compile_deferred deferred)
                   with
                   | ctx, _routine ->
                       Context.release ctx;
@@ -894,14 +913,15 @@ let () =
                   | exception exn when not (Ir.Schedule_outcome.is_process_fatal exn) -> true
                 in
                 Context.release root;
-                ((raised, !refused, Autotune.shipped_substitute deferred), ios)
+                ((raised, !refused, Observing.shipped_substitute deferred), p)
               in
               ( (!rep1, values, segs1, sub1, relink_raised, relink_refused, relink_sub),
-                planted_replay_ios @ !planted1 @ ios1 @ !planted2 @ ios2 ))
+                planted_replay_producers @ Option.to_list !planted1 @ [ p1 ]
+                @ Option.to_list !planted2 @ [ p2 ] ))
         in
-        ((res, balanced), ios))
+        ((res, balanced), producers))
   in
-  leg_claim def_ios
+  leg_claim def_producers
     "race (tune_deferred): the loser ships the kept pin's routine, computes untuned values, fails \
      strict relink, and releases every context"
     (Option.exists def_report ~f:report_matches_planted
@@ -911,24 +931,26 @@ let () =
     && (not def_sub) && relink_raised && relink_refused = 1 && (not relink_sub) && def_balanced);
   (* An unreplayable kept pin fails the loser strictly with ONE [Pre_search_failure] report, leaves
      the planted pin untouched, and releases every search and validating context. *)
-  let ((bad_raised, bad_reports, bad_stored), bad_balanced), bad_ios =
+  let ((bad_raised, bad_reports, bad_stored), bad_balanced), bad_producers =
     in_process
       ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
       (fun () ->
-        let planted = ref [] and reports = ref [] in
-        let (raised, ios), balanced =
+        let planted = ref None and reports = ref [] in
+        let (raised, search_p), balanced =
           counted "race (unreplayable kept pin)" (fun () ->
-              let (raised, ios), _ =
+              let (raised, search_p), _ =
                 FI.with_callback
                   (function
-                    | FI.Autotune_before_winner_replay when List.is_empty !planted ->
+                    | FI.Autotune_before_winner_replay when Option.is_none !planted ->
                         planted :=
-                          plant
-                            ~saved:
-                              [
-                                SC.Swap { outer = SC.Minted (0, SC.Split_outer); inner = SC.Base 0 };
-                              ]
-                            ~cache_dir:legs_dir canon
+                          Some
+                            (plant
+                               ~saved:
+                                 [
+                                   SC.Swap
+                                     { outer = SC.Minted (0, SC.Split_outer); inner = SC.Base 0 };
+                                 ]
+                               ~cache_dir:legs_dir canon)
                     | _ -> ())
                   ~f:(fun () ->
                     Scripted_search.scripted
@@ -936,30 +958,34 @@ let () =
                       ~measure:(measure `Forward)
                       (fun () ->
                         let root = Context.cpu () in
-                        let res =
+                        let (raised, observed), ios =
                           SC.recording_cache_io (fun () ->
-                              match
-                                Autotune.tune ~beam_width:2 ~rounds:0 ~repeats:1
-                                  ~report:(fun r -> reports := r :: !reports)
-                                  root comp Ir.Indexing.Empty
-                              with
-                              | ctx, _routine ->
-                                  Context.release ctx;
-                                  false
-                              | exception exn when not (Ir.Schedule_outcome.is_process_fatal exn) ->
-                                  true)
+                              Scripted_search.with_observed_identity (fun () ->
+                                  match
+                                    Observing.tune ~beam_width:2 ~rounds:0 ~repeats:1
+                                      ~report:(fun r -> reports := r :: !reports)
+                                      root comp Ir.Indexing.Empty
+                                  with
+                                  | ctx, _routine ->
+                                      Context.release ctx;
+                                      false
+                                  | exception exn
+                                    when not (Ir.Schedule_outcome.is_process_fatal exn) ->
+                                      true))
                         in
                         Context.release root;
-                        res))
+                        ( raised,
+                          { Cache_plant.keyed = Option.value_exn ~here:[%here] observed; ios } )))
               in
-              (raised, ios))
+              (raised, search_p))
         in
         let stored, verify =
           SC.recording_cache_io (fun () -> SC.lookup ~dir:legs_dir ~key:pin_key)
         in
-        (((raised, List.rev !reports, stored), balanced), !planted @ ios @ verify))
+        ( ((raised, List.rev !reports, stored), balanced),
+          Option.to_list !planted @ [ search_p; key_producer verify ] ))
   in
-  leg_claim bad_ios
+  leg_claim bad_producers
     "race (unreplayable kept pin): fails strictly with one Pre_search_failure report, keeps the \
      pin, and releases every context"
     (bad_raised
@@ -973,18 +999,18 @@ let () =
     && bad_balanced);
   (* A raising report callback after replaying the kept pin releases the kept pin's replay
      context. *)
-  let (cb_raised, cb_balanced), cb_ios =
+  let (cb_raised, cb_balanced), cb_producers =
     in_process
       ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
       (fun () ->
-        let planted = ref [] in
-        let (raised, ios), balanced =
+        let planted = ref None in
+        let (raised, search_p), balanced =
           counted "race (raising report callback)" (fun () ->
-              let (raised, ios), _ =
+              let (raised, search_p), _ =
                 FI.with_callback
                   (function
-                    | FI.Autotune_before_winner_replay when List.is_empty !planted ->
-                        planted := plant_race_entry ~cache_dir:legs_dir
+                    | FI.Autotune_before_winner_replay when Option.is_none !planted ->
+                        planted := Some (plant_race_entry ~cache_dir:legs_dir)
                     | _ -> ())
                   ~f:(fun () ->
                     Scripted_search.scripted
@@ -992,27 +1018,29 @@ let () =
                       ~measure:(measure `Forward)
                       (fun () ->
                         let root = Context.cpu () in
-                        let res =
+                        let (raised, observed), ios =
                           SC.recording_cache_io (fun () ->
-                              match
-                                Autotune.tune ~beam_width:2 ~rounds:0 ~repeats:1
-                                  ~report:(fun _ -> failwith "gh-ocannl-2874 report boom")
-                                  root comp Ir.Indexing.Empty
-                              with
-                              | ctx, _routine ->
-                                  Context.release ctx;
-                                  false
-                              | exception Failure msg ->
-                                  String.equal msg "gh-ocannl-2874 report boom")
+                              Scripted_search.with_observed_identity (fun () ->
+                                  match
+                                    Observing.tune ~beam_width:2 ~rounds:0 ~repeats:1
+                                      ~report:(fun _ -> failwith "gh-ocannl-2874 report boom")
+                                      root comp Ir.Indexing.Empty
+                                  with
+                                  | ctx, _routine ->
+                                      Context.release ctx;
+                                      false
+                                  | exception Failure msg ->
+                                      String.equal msg "gh-ocannl-2874 report boom"))
                         in
                         Context.release root;
-                        res))
+                        ( raised,
+                          { Cache_plant.keyed = Option.value_exn ~here:[%here] observed; ios } )))
               in
-              (raised, ios))
+              (raised, search_p))
         in
-        ((raised, balanced), !planted @ ios))
+        ((raised, balanced), Option.to_list !planted @ [ search_p ]))
   in
-  leg_claim cb_ios
+  leg_claim cb_producers
     "race (raising report callback): the failure propagates and the kept pin's context is released"
     (cb_raised && cb_balanced)
 
@@ -1026,7 +1054,7 @@ let () =
      falling back to the arms or touching either entry. *)
   let ( ( (strict_raised, strict_reports, strict_windows, strict_pl_kept, strict_sched_kept),
           strict_balanced ),
-        strict_ios ) =
+        strict_producers ) =
     in_process
       ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
       (fun () ->
@@ -1063,6 +1091,9 @@ let () =
                           Context.release root)
                     in
                     ((), ios))))
+        in
+        let rec_p =
+          { Cache_plant.keyed = Cache_plant_ctx.placement_keyed rec_ios; ios = rec_ios }
         in
         let planted =
           plant
@@ -1102,6 +1133,7 @@ let () =
                   Context.release root;
                   res))
         in
+        let replay_p = { Cache_plant.keyed = Cache_plant_ctx.placement_keyed ios; ios } in
         let (pl_after, sched_after), verify_after =
           SC.recording_cache_io (fun () ->
               let pl =
@@ -1126,9 +1158,9 @@ let () =
               pl_kept,
               sched_kept ),
             balanced ),
-          rec_ios @ planted @ verify_before @ ios @ verify_after ))
+          [ rec_p; planted; key_producer verify_before; replay_p; key_producer verify_after ] ))
   in
-  leg_claim strict_ios
+  leg_claim strict_producers
     "placements (strict replay): an unreplayable pinned arm fails strictly with no arm search, \
      keeps both entries, and releases every context"
     (strict_raised
@@ -1140,7 +1172,7 @@ let () =
     && strict_windows = 0 && strict_pl_kept && strict_sched_kept && strict_balanced);
   (* Unmeasured arm under a cut chain: arm B refuses every window ([Searched_untimed]), so even
      under a pin directory no placement decision is recorded. *)
-  let (unm_arm, unm_decisions), unm_ios =
+  let (unm_arm, unm_decisions), unm_producers =
     in_process
       ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
       (fun () ->
@@ -1173,28 +1205,29 @@ let () =
                  ((), ios)))
         in
         let s = Option.value_exn ~here:[%here] !shipped in
-        ((s.Train.ship_arm, committed `Placement legs_dir ios), ios))
+        ( (s.Train.ship_arm, committed `Placement legs_dir ios),
+          [ { Cache_plant.keyed = Cache_plant_ctx.placement_keyed ios; ios } ] ))
   in
-  leg_claim unm_ios
+  leg_claim unm_producers
     "placements (unmeasured arm): a cut chain over an unmeasured arm records no placement decision"
     (String.equal unm_arm "A" && unm_decisions = 0);
   (* Keep-first concurrent placement publication: plant a valid [Materialize_all] entry inside
      [on_ship] (right before [persist] calls [SC.publish_placements]); the competing entry stays and
      the loser records no committed placement store. *)
-  let (kf_shipped, kf_loser_stores, kf_stored_decision), kf_ios =
+  let (kf_shipped, kf_loser_stores, kf_stored_decision), kf_producers =
     in_process
       ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
       (fun () ->
-        let root = Context.cpu () in
-        let problem = Train.placement_problem root loss comp Ir.Indexing.Empty in
-        let facts = Context.backend_facts root in
+        let pl_ctx = Context.cpu () in
+        let problem = Train.placement_problem pl_ctx loss comp Ir.Indexing.Empty in
+        let facts = Context.backend_facts pl_ctx in
         let regime =
-          SC.resolve_regime ~facts ~limits:(Context.hardware_limits root)
-            ~capabilities:(Context.codegen_capabilities root)
+          SC.resolve_regime ~facts ~limits:(Context.hardware_limits pl_ctx)
+            ~capabilities:(Context.codegen_capabilities pl_ctx)
             ~backend:backend_name ()
         in
         let pl_key =
-          SC.placement_key ~timing_identity:(Context.timing_identity root) ~regime problem
+          SC.placement_key ~timing_identity:(Context.timing_identity pl_ctx) ~regime problem
         in
         let competing : SC.placement_entry =
           {
@@ -1206,13 +1239,15 @@ let () =
             problem_digest = SC.digest problem;
             decision = SC.Materialize_all;
             outcome_digest =
-              Train.placement_outcome_digest root loss comp Ir.Indexing.Empty SC.Materialize_all;
+              Train.placement_outcome_digest pl_ctx loss comp Ir.Indexing.Empty SC.Materialize_all;
             shipped_ms = 2.0;
             arm_a_ms = 4.0;
             arm_b_ms = 2.0;
             call_budget_stopped_flips = true;
           }
         in
+        Context.release pl_ctx;
+        let root = Context.cpu () in
         let planted_ios = ref [] and n_arm = ref 0 and shipped = ref None in
         let (), ios =
           fst
@@ -1245,10 +1280,14 @@ let () =
           committed `Placement legs_dir ios - committed `Placement legs_dir !planted_ios
         in
         let s = Option.value_exn ~here:[%here] !shipped in
+        let pl_keyed = Option.is_some pl_key in
         ( (s.Train.ship_arm, loser_stores, Option.map stored ~f:(fun e -> e.SC.decision)),
-          ios @ verify ))
+          [
+            { Cache_plant.keyed = pl_keyed; ios = !planted_ios @ verify };
+            { Cache_plant.keyed = Cache_plant_ctx.placement_keyed ios; ios };
+          ] ))
   in
-  leg_claim kf_ios
+  leg_claim kf_producers
     "placements (keep-first race): a competing valid decision committed before persist stays"
     (String.equal kf_shipped "A" && kf_loser_stores = 0
     && Option.equal SC.equal_placement_decision kf_stored_decision (Some SC.Materialize_all))
@@ -1256,7 +1295,7 @@ let () =
 (* --- A crown whose saved form did not replay is never pinned. --- *)
 
 let () =
-  let (o, refused, stored), ios =
+  let (o, refused, stored), producers =
     in_process
       ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
       (fun () ->
@@ -1270,11 +1309,12 @@ let () =
         let stored, verify =
           SC.recording_cache_io (fun () -> SC.lookup ~dir:legs_dir ~key:pin_key)
         in
-        ((o, !refused, stored), o.ios @ verify))
+        ((o, !refused, stored), [ producer_of_observed o; key_producer verify ]))
   in
+  let ios = all_ios producers in
   (* The refusal hits the validating replay before publication; the shipped replay after it is not
      refused, so the process ships its own crown. *)
-  leg_claim ios "unreplayed: a crown whose validating replay was refused is not pinned"
+  leg_claim producers "unreplayed: a crown whose validating replay was refused is not pinned"
     (refused = 1
     && (match o.report.Autotune.outcome with Autotune.Searched -> true | _ -> false)
     && (not (stores_in legs_dir ios))
@@ -1283,7 +1323,7 @@ let () =
 (* --- A deferred pinned replay whose final link is refused fails the compile, never substitutes. *)
 
 let () =
-  let (outcome, refused, raised, substitute), ios =
+  let (outcome, refused, raised, substitute), producers =
     in_process
       ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
       (fun () ->
@@ -1294,28 +1334,33 @@ let () =
             ~tag:"relink record" ~measure:(measure `Forward) (snd chain)
         in
         let report = ref None in
-        let deferred, ios =
+        let (deferred, observed), ios =
           Scripted_search.with_settings
             [ ("autotune_pin_dir", legs_dir) ]
             (fun () ->
               SC.recording_cache_io (fun () ->
-                  Autotune.tune_deferred ~beam_width:2 ~rounds:0 ~repeats:1
-                    ~report:(fun r -> report := Some r)
-                    (Context.cpu ()) (snd chain) Ir.Indexing.Empty))
+                  Scripted_search.with_observed_identity (fun () ->
+                      Observing.tune_deferred ~beam_width:2 ~rounds:0 ~repeats:1
+                        ~report:(fun r -> report := Some r)
+                        (Context.cpu ()) (snd chain) Ir.Indexing.Empty)))
         in
         let callback, refused = refuse_first_pool () in
         (* The relink is the compile's first pool: armed from the start. *)
         callback FI.Autotune_before_winner_replay;
         let raised =
-          match FI.with_callback callback ~f:(fun () -> Autotune.compile_deferred deferred) with
+          match FI.with_callback callback ~f:(fun () -> Observing.compile_deferred deferred) with
           | ctx, _routine ->
               Context.release ctx;
               false
           | exception exn when not (Ir.Schedule_outcome.is_process_fatal exn) -> true
         in
-        ((!report, !refused, raised, Autotune.shipped_substitute deferred), recording.ios @ ios))
+        ( (!report, !refused, raised, Observing.shipped_substitute deferred),
+          [
+            producer_of_observed recording;
+            { Cache_plant.keyed = Option.value_exn ~here:[%here] observed; ios };
+          ] ))
   in
-  leg_claim ios
+  leg_claim producers
     "deferred relink: a refused link of the pinned replay fails the compile, shipping no substitute"
     (Option.exists outcome ~f:(fun (r : Autotune.report) ->
          match r.Autotune.outcome with Autotune.Cache_replay -> true | _ -> false)
@@ -1324,7 +1369,7 @@ let () =
 (* --- A budget-cut crown, pinned, replays into an unbudgeted call. --- *)
 
 let () =
-  let (cut, replay), ios =
+  let (cut, replay), producers =
     in_process
       ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
       (fun () ->
@@ -1338,12 +1383,12 @@ let () =
             ~settings:[ ("autotune_pin_dir", legs_dir) ]
             ~tag:"budget replay" ~measure:(measure `Reversed) (snd chain)
         in
-        ((cut, replay), cut.ios @ replay.ios))
+        ((cut, replay), [ producer_of_observed cut; producer_of_observed replay ]))
   in
   p "budget: the budgeted search was cut and crowned"
     (cut.report.Autotune.budget_cut
     && match cut.report.Autotune.outcome with Autotune.Searched -> true | _ -> false);
-  leg_claim ios "budget: an unbudgeted pinned call replays the cut crown, timing nothing"
+  leg_claim producers "budget: an unbudgeted pinned call replays the cut crown, timing nothing"
     ((match replay.report.Autotune.outcome with Autotune.Cache_replay -> true | _ -> false)
     && String.equal (schedule_text replay.report) (schedule_text cut.report)
     && List.is_empty replay.windows)
@@ -1353,7 +1398,7 @@ let () =
 
 let () =
   let reset () = Scripted_search.clear_cache_dir legs_dir in
-  let (o, hits, stored), ios =
+  let (o, hits, stored), producers =
     in_process ~reset (fun () ->
         let hits = ref 0 in
         let (o : Scripted_search.observed) =
@@ -1367,9 +1412,9 @@ let () =
         let stored, verify =
           SC.recording_cache_io (fun () -> SC.lookup ~dir:legs_dir ~key:pin_key)
         in
-        ((o, !hits, stored), o.ios @ verify))
+        ((o, !hits, stored), [ producer_of_observed o; key_producer verify ]))
   in
-  leg_claim ios
+  leg_claim producers
     "cold (tune): the pinned crown ships from the compile that validated it, compiled once"
     (hits = 1
     && (match o.report.Autotune.outcome with Autotune.Searched -> true | _ -> false)
@@ -1377,23 +1422,24 @@ let () =
         String.equal
           (Sexp.to_string (SC.sexp_of_saved_schedule (flat_saved e)))
           (schedule_text o.report)));
-  let (windows, outcome, refused, raised, substitute), ios =
+  let (windows, outcome, refused, raised, substitute), producers =
     in_process ~reset (fun () ->
         let report = ref None in
-        let (deferred, ios), record =
+        let ((deferred, observed), ios), record =
           Scripted_search.scripted
             ~settings:[ ("autotune_pin_dir", legs_dir) ]
             ~measure:(measure `Forward)
             (fun () ->
               SC.recording_cache_io (fun () ->
-                  Autotune.tune_deferred ~beam_width:2 ~rounds:0 ~repeats:1
-                    ~report:(fun r -> report := Some r)
-                    (Context.cpu ()) (snd chain) Ir.Indexing.Empty))
+                  Scripted_search.with_observed_identity (fun () ->
+                      Observing.tune_deferred ~beam_width:2 ~rounds:0 ~repeats:1
+                        ~report:(fun r -> report := Some r)
+                        (Context.cpu ()) (snd chain) Ir.Indexing.Empty)))
         in
         let callback, refused = refuse_first_pool () in
         callback FI.Autotune_before_winner_replay;
         let raised =
-          match FI.with_callback callback ~f:(fun () -> Autotune.compile_deferred deferred) with
+          match FI.with_callback callback ~f:(fun () -> Observing.compile_deferred deferred) with
           | ctx, _routine ->
               Context.release ctx;
               false
@@ -1403,10 +1449,11 @@ let () =
             !report,
             !refused,
             raised,
-            Autotune.shipped_substitute deferred ),
-          ios ))
+            Observing.shipped_substitute deferred ),
+          [ { Cache_plant.keyed = Option.value_exn ~here:[%here] observed; ios } ] ))
   in
-  leg_claim ios
+  let ios = all_ios producers in
+  leg_claim producers
     "cold (tune_deferred): a refused link of the freshly pinned crown fails the compile, shipping \
      no substitute"
     ((not (List.is_empty windows))
@@ -1419,7 +1466,7 @@ let () =
 (* [raising_publication ?ctx tag]: a pinned search whose publication raises at its commit point, in
    [?ctx] when given. Returns whether the injection fired (a publication whose cache-open the
    filesystem refused returns before its commit point, and such a run has exercised nothing),
-   whether the call raised, and its cache operations. *)
+   whether the call raised, and its producer. *)
 let raising_publication ?ctx tag =
   Scripted_search.clear_cache_dir legs_dir;
   let fired = ref false in
@@ -1447,15 +1494,15 @@ let raising_publication ?ctx tag =
         | (_ : Scripted_search.observed) -> false
         | exception exn when not (Ir.Schedule_outcome.is_process_fatal exn) -> true)
   in
-  (!fired, raised, ios)
+  (!fired, raised, { Cache_plant.keyed = Cache_plant_ctx.schedule_keyed ios; ios })
 
 (* The publication raising releases the validating compile it would have shipped, and the harness
    its root. *)
 let () =
-  let (fired, raised, ios), balanced =
+  let (fired, raised, producer), balanced =
     counted "raising" (fun () -> raising_publication "raising")
   in
-  leg_claim ios
+  leg_claim [ producer ]
     "raising publication: the injected failure fired, the call fails, and every context it created \
      was released"
     (fired && raised && balanced)
@@ -1492,11 +1539,11 @@ let () =
    chain, and is released here. The reference's root is its own ([Scripted_search.untuned] creates
    and releases it), so the census counts every context the leg created. *)
 let () =
-  let (fired, raised, ios, usable), balanced =
+  let (fired, raised, producer, usable), balanced =
     counted "raising (supplied context)" (fun () ->
         let reference = Scripted_search.untuned (fst chain) (snd chain) in
         let ctx = Context.cpu () in
-        let fired, raised, ios = raising_publication ~ctx "raising (supplied context)" in
+        let fired, raised, producer = raising_publication ~ctx "raising (supplied context)" in
         let usable =
           match Scripted_search.untuned ~ctx (fst chain) (snd chain) with
           | values -> Array.equal Float.equal values reference
@@ -1506,9 +1553,9 @@ let () =
               false
         in
         Context.release ctx;
-        (fired, raised, ios, usable))
+        (fired, raised, producer, usable))
   in
-  leg_claim ios
+  leg_claim [ producer ]
     "raising publication, a supplied context: the call fails, the caller's context still compiles \
      and runs the chain, and every context the leg created was released"
     (fired && raised && usable && balanced)
@@ -1578,7 +1625,7 @@ let () =
     in
     let gpu_key = Cache_plant_ctx.key gpu_snap gpu_canon in
     let gpu_settings = [ ("autotune_pin_dir", gpu_legs_dir); ("autotune_keep_fraction", "1.0") ] in
-    let _, _, _, rec_ios =
+    let _, _, _, rec_p =
       search_with_segments ~ctx:auto_ctx ~known:gpu_known ~output:pe ~settings:gpu_settings
         ~tag:"gpu record" ~measure:(measure `Forward) comp
     in
@@ -1588,7 +1635,7 @@ let () =
     (* Independent replay of the recorded dispatchable crown, and unpinned local control under
        [`Reversed]: proves the concurrent race loser ships the kept pin's segments rather than its
        own [`Reversed] winner. *)
-    let _, _, gpu_planted_replay_segs, planted_replay_ios =
+    let _, _, gpu_planted_replay_segs, planted_replay_p =
       search_with_segments ~ctx:auto_ctx ~known:gpu_known ~output:pe ~settings:gpu_settings
         ~tag:"gpu planted replay" ~measure:(measure `Reversed) comp
     in
@@ -1606,7 +1653,7 @@ let () =
        [Autotune_before_winner_replay]. *)
     Scripted_search.clear_cache_dir gpu_legs_dir;
     let planted_valid = ref [] in
-    let (race_report, race_output, race_segs, race_ios), race_balanced =
+    let (race_report, race_output, race_segs, race_p), race_balanced =
       counted "gpu race (valid crown)" (fun () ->
           FI.with_callback
             (function
@@ -1634,36 +1681,45 @@ let () =
        []]), which [candidate_transform]'s pre-codegen [dispatchable ~is_gpu:true] gate rejects at
        [Transform] as [Not_dispatched]. *)
     Scripted_search.clear_cache_dir gpu_legs_dir;
-    let planted_serial = ref [] and bad_reports = ref [] in
-    let (bad_raised, bad_ios), bad_balanced =
+    let planted_serial = ref None and bad_reports = ref [] in
+    let (bad_raised, bad_p), bad_balanced =
       counted "gpu race (unparallelized pin)" (fun () ->
-          let (raised, ios), _ =
+          let ((raised, observed), ios), _ =
             FI.with_callback
               (function
-                | FI.Autotune_before_winner_replay when List.is_empty !planted_serial ->
+                | FI.Autotune_before_winner_replay when Option.is_none !planted_serial ->
                     planted_serial :=
-                      (Cache_plant_ctx.plant ~saved:[] ~cache_dir:gpu_legs_dir gpu_snap gpu_canon)
-                        .Cache_plant.ios
+                      Some
+                        (Cache_plant_ctx.plant ~saved:[] ~cache_dir:gpu_legs_dir gpu_snap gpu_canon)
                 | _ -> ())
               ~f:(fun () ->
                 Scripted_search.scripted ~settings:gpu_settings ~measure:(measure `Forward)
                   (fun () ->
                     SC.recording_cache_io (fun () ->
-                        match
-                          Autotune.tune ~beam_width:2 ~rounds:0 ~repeats:1
-                            ~report:(fun r -> bad_reports := r :: !bad_reports)
-                            auto_ctx comp Ir.Indexing.Empty
-                        with
-                        | ctx, _ ->
-                            Context.release ctx;
-                            false
-                        | exception exn when not (Ir.Schedule_outcome.is_process_fatal exn) -> true)))
+                        Scripted_search.with_observed_identity (fun () ->
+                            match
+                              Observing.tune ~beam_width:2 ~rounds:0 ~repeats:1
+                                ~report:(fun r -> bad_reports := r :: !bad_reports)
+                                auto_ctx comp Ir.Indexing.Empty
+                            with
+                            | ctx, _ ->
+                                Context.release ctx;
+                                false
+                            | exception exn when not (Ir.Schedule_outcome.is_process_fatal exn) ->
+                                true))))
           in
-          (raised, ios))
+          (raised, { Cache_plant.keyed = Option.value_exn ~here:[%here] observed; ios }))
     in
-    let valid_ios = rec_ios @ verify_rec @ planted_replay_ios @ !planted_valid @ race_ios in
-    let serial_ios = !planted_serial @ bad_ios in
-    gpu_leg_ios := valid_ios @ serial_ios;
+    let valid_producers =
+      [
+        rec_p;
+        { Cache_plant.keyed = gpu_keyed; ios = verify_rec @ !planted_valid };
+        planted_replay_p;
+        race_p;
+      ]
+    in
+    let serial_producers = Option.to_list !planted_serial @ [ bad_p ] in
+    gpu_leg_ios := all_ios valid_producers @ all_ios serial_producers;
     ( reference,
       recorded_entry,
       gpu_planted_replay_segs,
@@ -1672,11 +1728,11 @@ let () =
       race_output,
       race_segs,
       race_balanced,
-      valid_ios,
+      valid_producers,
       bad_raised,
       List.rev !bad_reports,
       bad_balanced,
-      serial_ios )
+      serial_producers )
   in
   let gpu_res = if is_gpu then Some (run_gpu ()) else None in
   in_leg ~leg:gpu_leg
@@ -1690,14 +1746,14 @@ let () =
             race_output,
             race_segs,
             race_balanced,
-            valid_ios,
+            valid_producers,
             _,
             _,
             _,
             _ ) =
         Option.value_exn ~here:[%here] gpu_res
       in
-      Cache_plant.unless_unkeyed_or_refused ~identity:gpu_keyed valid_ios label
+      Cache_plant.rests_on valid_producers label
         ((match race_report.Autotune.outcome with Autotune.Cache_replay -> true | _ -> false)
         && Option.exists recorded_entry ~f:(fun (e : SC.entry) ->
             String.equal
@@ -1714,10 +1770,10 @@ let () =
   in_leg ~leg:gpu_leg
     "gpu race (unparallelized kept pin): pre-codegen dispatchable gate rejects it at Transform \
      with one Pre_search_failure report and balanced contexts" (fun label ->
-      let _, _, _, _, _, _, _, _, _, bad_raised, bad_reports, bad_balanced, serial_ios =
+      let _, _, _, _, _, _, _, _, _, bad_raised, bad_reports, bad_balanced, serial_producers =
         Option.value_exn ~here:[%here] gpu_res
       in
-      Cache_plant.unless_unkeyed_or_refused ~identity:gpu_keyed serial_ios label
+      Cache_plant.rests_on serial_producers label
         (bad_raised
         && List.length bad_reports = 1
         && (match bad_reports with

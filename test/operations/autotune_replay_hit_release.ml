@@ -54,7 +54,7 @@ let () =
 
   let replay_links = ref 0 in
   let module Replay_driver : module type of Autotune.Context_driver = struct
-    include Autotune.Context_driver
+    include Scripted_search.Driver
 
     let link_outcome ~provenance ?candidate code =
       let res = Autotune.Context_driver.link_outcome ~provenance ?candidate code in
@@ -68,30 +68,30 @@ let () =
   (* Populate the schedule cache deterministically so the stored entry carries [best_steps]. *)
   let seed_cache ~parent () =
     let seed_report = ref None in
-    let seed_ios, _record =
+    let (seed_id, seed_ios), _record =
       Scripted_search.scripted
         ~measure:(fun _ -> 1.0)
         (fun () ->
-          let (seed_ctx, _seed_routine), seed_ios =
+          let ((seed_ctx, _seed_routine), observed), seed_ios =
             SC.recording_cache_io (fun () ->
-                Wrapped.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
-                  ~report:(fun r -> seed_report := Some r)
-                  parent comp Ir.Indexing.Empty)
+                Scripted_search.with_observed_identity (fun () ->
+                    Wrapped.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+                      ~report:(fun r -> seed_report := Some r)
+                      parent comp Ir.Indexing.Empty))
           in
           Context.release seed_ctx;
-          seed_ios)
+          (Option.value_exn ~here:[%here] observed, seed_ios))
     in
     let searched_ok =
       match !seed_report with
       | Some { Autotune.outcome = Autotune.Searched; _ } -> true
       | _ -> false
     in
-    (searched_ok, seed_ios)
+    (searched_ok, seed_id, seed_ios)
   in
 
   let seed1_parent = Context.cpu () in
-  let seed1_id = Option.is_some (Context.timing_identity seed1_parent) in
-  let seed1_ok, seed1_ios =
+  let seed1_ok, seed1_id, seed1_ios =
     Exn.protect
       ~finally:(fun () -> Context.release seed1_parent)
       ~f:(fun () -> seed_cache ~parent:seed1_parent ())
@@ -101,15 +101,16 @@ let () =
   (* --- Leg 1: uninjected cache-hit control --- *)
   replay_links := 0;
   let parent_ctrl = Context.cpu () in
-  let ctrl_id = Option.is_some (Context.timing_identity parent_ctrl) in
   let before_ctrl = Ir.Alloc_census.snapshot () in
   let report_ctrl = ref None in
-  let (ctx_ctrl, routine_ctrl), ctrl_ios =
+  let ((ctx_ctrl, routine_ctrl), ctrl_observed), ctrl_ios =
     SC.recording_cache_io (fun () ->
-        Wrapped.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
-          ~report:(fun r -> report_ctrl := Some r)
-          parent_ctrl comp Ir.Indexing.Empty)
+        Scripted_search.with_observed_identity (fun () ->
+            Wrapped.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+              ~report:(fun r -> report_ctrl := Some r)
+              parent_ctrl comp Ir.Indexing.Empty))
   in
+  let ctrl_id = Option.value_exn ~here:[%here] ctrl_observed in
   let ctrl_replayed =
     !replay_links = 1
     &&
@@ -137,8 +138,7 @@ let () =
   (* Second seeding store in the same directory gives [not_every_store_refused] two attempts. *)
   Scripted_search.clear_cache_dir cache_dir;
   let seed2_parent = Context.cpu () in
-  let seed2_id = Option.is_some (Context.timing_identity seed2_parent) in
-  let seed2_ok, seed2_ios =
+  let seed2_ok, seed2_id, seed2_ios =
     Exn.protect
       ~finally:(fun () -> Context.release seed2_parent)
       ~f:(fun () -> seed_cache ~parent:seed2_parent ())
@@ -147,9 +147,6 @@ let () =
   Cache_plant.not_every_store_refused ~expected:(seed1_id && seed2_id)
     "setup: not every schedule-cache store was refused" (seed1_ios @ seed2_ios);
 
-  let fault_leg =
-    Verdict.leg ~aggregation:`Environment ~when_:seed2_id ~on:Cache_plant.unkeyed_on ()
-  in
   let fault_claim ~id ~ios label b =
     Cache_plant.unless_unkeyed_or_refused ~identity:(seed2_id && id) (seed2_ios @ ios) label b
   in
@@ -162,56 +159,59 @@ let () =
        Exn.protect
          ~finally:(fun () -> Context.release parent_fail)
          ~f:(fun () ->
-           let fail_id = Option.is_some (Context.timing_identity parent_fail) in
            let before_fail = Ir.Alloc_census.snapshot () in
            let seam_hits = ref 0 in
-           let raised_injected, fail_ios =
+           let (raised_injected, fail_observed), fail_ios =
              SC.recording_cache_io (fun () ->
-                 Autotune.Seam.with_value Autotune.on_seeded_plan
-                   (fun plan ->
-                     if !replay_links > 0 then (
-                       Int.incr seam_hits;
-                       raise Injected_seeded_plan)
-                     else plan)
-                   (fun () ->
-                     match
-                       Wrapped.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir parent_fail comp
-                         Ir.Indexing.Empty
-                     with
-                     | ctx, _ ->
-                         Context.release ctx;
-                         false
-                     | exception Injected_seeded_plan -> true
-                     | exception _ -> false))
+                 Scripted_search.with_observed_identity (fun () ->
+                     Autotune.Seam.with_value Autotune.on_seeded_plan
+                       (fun plan ->
+                         if !replay_links > 0 then (
+                           Int.incr seam_hits;
+                           raise Injected_seeded_plan)
+                         else plan)
+                       (fun () ->
+                         match
+                           Wrapped.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir parent_fail
+                             comp Ir.Indexing.Empty
+                         with
+                         | ctx, _ ->
+                             Context.release ctx;
+                             false
+                         | exception Injected_seeded_plan -> true
+                         | exception _ -> false)))
            in
+           let fail_id = Option.value_exn ~here:[%here] fail_observed in
            let after_fail = Ir.Alloc_census.snapshot () in
            (fail_id, fail_ios, !replay_links, !seam_hits, raised_injected, before_fail, after_fail)))
   in
-  in_leg ~leg:fault_leg
-    "hit-report fault: Cache_replay link succeeded and on_seeded_plan fired once" (fun label ->
+  let run_fault_leg label f =
+    if seed2_id then f label else Cache_plant.unless_unkeyed ~identity:false label false
+  in
+  run_fault_leg "hit-report fault: Cache_replay link succeeded and on_seeded_plan fired once"
+    (fun label ->
       let id, ios, links, hits, _, _, _ = Lazy.force leg2 in
       fault_claim ~id ~ios label (links = 1 && hits = 1));
-  in_leg ~leg:fault_leg "hit-report fault: injected exception propagates unwrapped" (fun label ->
+  run_fault_leg "hit-report fault: injected exception propagates unwrapped" (fun label ->
       let id, ios, _, _, raised_injected, _, _ = Lazy.force leg2 in
       fault_claim ~id ~ios label raised_injected);
-  in_leg ~leg:fault_leg "hit-report fault: replayed context was allocated before the fault"
-    (fun label ->
+  run_fault_leg "hit-report fault: replayed context was allocated before the fault" (fun label ->
       let id, ios, _, _, _, before_fail, after_fail = Lazy.force leg2 in
       fault_claim ~id ~ios label
         (after_fail.Ir.Alloc_census.contexts_created > before_fail.Ir.Alloc_census.contexts_created));
-  in_leg ~leg:fault_leg "hit-report fault: replayed working pools are freed" (fun label ->
+  run_fault_leg "hit-report fault: replayed working pools are freed" (fun label ->
       let id, ios, _, _, _, before_fail, after_fail = Lazy.force leg2 in
       fault_claim ~id ~ios label
         (after_fail.Ir.Alloc_census.live_working_pools
          - before_fail.Ir.Alloc_census.live_working_pools
         = 0));
-  in_leg ~leg:fault_leg "hit-report fault: replayed context is released" (fun label ->
+  run_fault_leg "hit-report fault: replayed context is released" (fun label ->
       let id, ios, _, _, _, before_fail, after_fail = Lazy.force leg2 in
       fault_claim ~id ~ios label
         (Ir.Alloc_census.unreleased_contexts after_fail
          - Ir.Alloc_census.unreleased_contexts before_fail
         = 0));
-  in_leg ~leg:fault_leg "hit-report fault: pool free ran for the released replay" (fun label ->
+  run_fault_leg "hit-report fault: pool free ran for the released replay" (fun label ->
       let id, ios, _, _, _, before_fail, after_fail = Lazy.force leg2 in
       fault_claim ~id ~ios label
         (after_fail.Ir.Alloc_census.pools_freed > before_fail.Ir.Alloc_census.pools_freed));
@@ -221,45 +221,47 @@ let () =
     lazy
       (replay_links := 0;
        let parent_nf = Context.cpu () in
-       let nf_id = Option.is_some (Context.timing_identity parent_nf) in
        let seam_hits_nf = ref 0 and free_hits_nf = ref 0 in
-       let kept_original, nf_ios =
+       let (kept_original, nf_observed), nf_ios =
          Exn.protect
            ~finally:(fun () -> Context.release parent_nf)
            ~f:(fun () ->
              SC.recording_cache_io (fun () ->
-                 Autotune.Seam.with_value Autotune.on_seeded_plan
-                   (fun plan ->
-                     if !replay_links > 0 then (
-                       Int.incr seam_hits_nf;
-                       raise Injected_seeded_plan)
-                     else plan)
-                   (fun () ->
-                     FI.with_callback
-                       (function
-                         | FI.Finalize_before_free when !seam_hits_nf = 1 && !free_hits_nf = 0 ->
-                             Int.incr free_hits_nf;
-                             failwith "injected non-fatal cache-replay release failure"
-                         | _ -> ())
-                       ~f:(fun () ->
-                         match
-                           Wrapped.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir parent_nf comp
-                             Ir.Indexing.Empty
-                         with
-                         | ctx, _ ->
-                             Context.release ctx;
-                             false
-                         | exception Injected_seeded_plan -> true
-                         | exception _ -> false))))
+                 Scripted_search.with_observed_identity (fun () ->
+                     Autotune.Seam.with_value Autotune.on_seeded_plan
+                       (fun plan ->
+                         if !replay_links > 0 then (
+                           Int.incr seam_hits_nf;
+                           raise Injected_seeded_plan)
+                         else plan)
+                       (fun () ->
+                         FI.with_callback
+                           (function
+                             | FI.Finalize_before_free when !seam_hits_nf = 1 && !free_hits_nf = 0
+                               ->
+                                 Int.incr free_hits_nf;
+                                 failwith "injected non-fatal cache-replay release failure"
+                             | _ -> ())
+                           ~f:(fun () ->
+                             match
+                               Wrapped.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir parent_nf
+                                 comp Ir.Indexing.Empty
+                             with
+                             | ctx, _ ->
+                                 Context.release ctx;
+                                 false
+                             | exception Injected_seeded_plan -> true
+                             | exception _ -> false)))))
        in
+       let nf_id = Option.value_exn ~here:[%here] nf_observed in
        (nf_id, nf_ios, !replay_links, !seam_hits_nf, !free_hits_nf, kept_original))
   in
-  in_leg ~leg:fault_leg
+  run_fault_leg
     "non-fatal double failure: Cache_replay link and on_seeded_plan preceded replay cleanup"
     (fun label ->
       let id, ios, links, seam_hits, free_hits, _ = Lazy.force leg3 in
       fault_claim ~id ~ios label (links = 1 && seam_hits = 1 && free_hits = 1));
-  in_leg ~leg:fault_leg
+  run_fault_leg
     "non-fatal double failure: release_quietly absorbs cleanup error and propagates injected exn"
     (fun label ->
       let id, ios, _, _, _, kept_original = Lazy.force leg3 in
@@ -270,49 +272,50 @@ let () =
     lazy
       (replay_links := 0;
        let parent_fatal = Context.cpu () in
-       let fatal_id = Option.is_some (Context.timing_identity parent_fatal) in
        let seam_hits_fatal = ref 0 and free_hits_fatal = ref 0 in
-       let propagated_break, fatal_ios =
+       let (propagated_break, fatal_observed), fatal_ios =
          Exn.protect
            ~finally:(fun () -> Context.release parent_fatal)
            ~f:(fun () ->
              SC.recording_cache_io (fun () ->
-                 Autotune.Seam.with_value Autotune.on_seeded_plan
-                   (fun plan ->
-                     if !replay_links > 0 then (
-                       Int.incr seam_hits_fatal;
-                       raise Injected_seeded_plan)
-                     else plan)
-                   (fun () ->
-                     FI.with_callback
-                       (function
-                         | FI.Finalize_before_free when !seam_hits_fatal = 1 && !free_hits_fatal = 0
-                           ->
-                             Int.incr free_hits_fatal;
-                             raise Stdlib.Sys.Break
-                         | _ -> ())
-                       ~f:(fun () ->
-                         match
-                           Wrapped.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir parent_fatal
-                             comp Ir.Indexing.Empty
-                         with
-                         | ctx, _ ->
-                             Context.release ctx;
-                             false
-                         | exception Stdlib.Sys.Break -> true
-                         | exception exn ->
-                             Stdio.eprintf "unexpected exception (not part of the golden): %s\n%!"
-                               (Exn.to_string exn);
-                             false))))
+                 Scripted_search.with_observed_identity (fun () ->
+                     Autotune.Seam.with_value Autotune.on_seeded_plan
+                       (fun plan ->
+                         if !replay_links > 0 then (
+                           Int.incr seam_hits_fatal;
+                           raise Injected_seeded_plan)
+                         else plan)
+                       (fun () ->
+                         FI.with_callback
+                           (function
+                             | FI.Finalize_before_free
+                               when !seam_hits_fatal = 1 && !free_hits_fatal = 0 ->
+                                 Int.incr free_hits_fatal;
+                                 raise Stdlib.Sys.Break
+                             | _ -> ())
+                           ~f:(fun () ->
+                             match
+                               Wrapped.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+                                 parent_fatal comp Ir.Indexing.Empty
+                             with
+                             | ctx, _ ->
+                                 Context.release ctx;
+                                 false
+                             | exception Stdlib.Sys.Break -> true
+                             | exception exn ->
+                                 Stdio.eprintf
+                                   "unexpected exception (not part of the golden): %s\n%!"
+                                   (Exn.to_string exn);
+                                 false)))))
        in
+       let fatal_id = Option.value_exn ~here:[%here] fatal_observed in
        (fatal_id, fatal_ios, !replay_links, !seam_hits_fatal, !free_hits_fatal, propagated_break))
   in
-  in_leg ~leg:fault_leg
-    "fatal double failure: Cache_replay link and on_seeded_plan preceded replay cleanup"
+  run_fault_leg "fatal double failure: Cache_replay link and on_seeded_plan preceded replay cleanup"
     (fun label ->
       let id, ios, links, seam_hits, free_hits, _ = Lazy.force leg4 in
       fault_claim ~id ~ios label (links = 1 && seam_hits = 1 && free_hits = 1));
-  in_leg ~leg:fault_leg "fatal double failure: Sys.Break propagates unwrapped (not Exn.Finally)"
+  run_fault_leg "fatal double failure: Sys.Break propagates unwrapped (not Exn.Finally)"
     (fun label ->
       let id, ios, _, _, _, propagated_break = Lazy.force leg4 in
       fault_claim ~id ~ios label propagated_break)

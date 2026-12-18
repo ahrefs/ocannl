@@ -151,29 +151,34 @@ let replay_fission rut ~plan () =
     ~schedule:(fun _ _ -> Some [])
     ~preset:(preset rut) ~zero_sched:(zero_sched rut) ~static_indices:[] (copy rut.base_opt)
 
+module Observing = Autotune.Make (Scripted_search.Driver)
+
 let cache_key rut = Cache_plant_ctx.key rut.snap rut.base_canon
 
 (* A fissioned winner stored the way [Autotune.tune] stores one. *)
 let store ~cache_dir rut segments =
-  ignore (Cache_plant_ctx.plant ~segments ~cache_dir rut.snap rut.base_canon : Cache_plant.producer)
+  Cache_plant_ctx.plant ~segments ~cache_dir rut.snap rut.base_canon
 
 let tune ?search ~name ~cache_dir comp ~read =
   let report = ref None in
-  let ctx, routine =
-    Autotune.tune ?search ~name ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
-      ~report:(fun rep -> report := Some rep)
-      (Context.auto ()) comp Ir.Indexing.Empty
+  let ((ctx, routine), observed), ios =
+    SC.recording_cache_io (fun () ->
+        Scripted_search.with_observed_identity (fun () ->
+            Observing.tune ?search ~name ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+              ~report:(fun rep -> report := Some rep)
+              (Context.auto ()) comp Ir.Indexing.Empty))
   in
+  let keyed = Option.value_exn ~here:[%here] observed in
   (* Run twice: the forward is idempotent, but fresh buffers are already zero, so a replayed zero
      that never runs shows only on the second run, as a doubled sum (gh-ocannl-1625). *)
   let ctx = Context.run (Context.run ctx routine) routine in
   let values = read ctx in
   Context.release ctx;
-  (values, !report)
+  (values, !report, { Cache_plant.keyed; ios })
 
-(* Timed-cache reuse needs a concrete device identity; without one every cache claim is vacuous. *)
-let cache_available = Option.is_some (Context.timing_identity (Context.auto ()))
-let cache_claim = Cache_plant.unless_unkeyed ~identity:cache_available
+let can_read_generated producers =
+  List.for_all producers ~f:(fun (p : Cache_plant.producer) ->
+      p.keyed && List.for_all p.ios ~f:(Fn.non Cache_plant.refused))
 
 let () =
   clean_cache cache_dir;
@@ -275,15 +280,18 @@ let () =
   p_exists "the stored segmentation carries a zeros segment" saved ~f:(fun s ->
       match s.SC.seg_kind with `Zeros -> true | `Normal | `Solo | `Unfolded -> false);
   let key_before = cache_key rut in
-  store saved;
+  let planted_a = store saved in
 
   (* --- 2-3. Replay under the configuration the entry was stored under. --- *)
   Generated.arm fissioned_source;
-  let values_a, report_a = tune () in
-  let source_a = if cache_available then Some (Generated.read fissioned_source) else None in
-  cache_claim "the stored winner replays from the cache"
+  let values_a, report_a, search_a = tune () in
+  let source_a =
+    if can_read_generated [ planted_a; search_a ] then Some (Generated.read fissioned_source)
+    else None
+  in
+  Cache_plant.rests_on [ planted_a; search_a ] "the stored winner replays from the cache"
     (Option.value_map report_a ~default:false ~f:replayed);
-  cache_claim "the replay is fissioned"
+  Cache_plant.rests_on [ planted_a; search_a ] "the replay is fissioned"
     (Option.value_map report_a ~default:false ~f:(fun r -> r.Autotune.fissioned));
   correct "the replay computes the right values" values_a;
 
@@ -317,11 +325,13 @@ let () =
   p "the cache key does not move with the segmentation policy"
     (Option.equal String.equal key_before (cache_key rut));
   Generated.arm fissioned_source;
-  let values_b, report_b = tune () in
-  cache_claim "after the policy change the winner still replays from the cache"
+  let values_b, report_b, search_b = tune () in
+  Cache_plant.rests_on [ planted_a; search_b ]
+    "after the policy change the winner still replays from the cache"
     (Option.value_map report_b ~default:false ~f:replayed);
   correct "after the policy change the replay computes the right values" values_b;
-  cache_claim "after the policy change the replay emits identical code"
+  Cache_plant.rests_on [ planted_a; search_a; search_b ]
+    "after the policy change the replay emits identical code"
     (match source_a with
     | Some a -> String.equal (alpha_normalize a) (alpha_normalize (Generated.read fissioned_source))
     | None -> false);
@@ -356,11 +366,12 @@ let () =
              (List.map segs ~f:(fun s -> s.SC.seg_digest))
              (List.map merged ~f:(fun s -> s.SC.seg_digest)))
     | None -> false);
-  store merged;
+  let planted_c = store merged in
   (* Legs 2-3 showed this store path hitting under this key, and the entry differs from that one
      only in its boundaries, so a search here is the replay declining, not a lookup miss. *)
-  let values_c, report_c = tune () in
-  cache_claim "a stored segmentation that no longer applies declines to a re-search"
+  let values_c, report_c, search_c = tune () in
+  Cache_plant.rests_on [ planted_c; search_c ]
+    "a stored segmentation that no longer applies declines to a re-search"
     (Option.value_map report_c ~default:false ~f:completed);
   correct "the re-searched routine computes the right values" values_c
 
@@ -428,13 +439,13 @@ let () =
     (not
        (SC.equal_saved_schedule (List.nth_exn stored i).SC.seg_saved
           (List.nth_exn stored j).SC.seg_saved));
-  store ~cache_dir rut stored;
-  let got, report =
+  let planted_twins = store ~cache_dir rut stored in
+  let got, report, search_twins =
     tune ~name:"seg_twins" ~cache_dir comp ~read:(fun ctx -> Context.get_values ctx z2.Tensor.value)
   in
-  cache_claim "the twins' entry replays from the cache"
+  Cache_plant.rests_on [ planted_twins; search_twins ] "the twins' entry replays from the cache"
     (Option.value_map report ~default:false ~f:replayed);
-  cache_claim "each twin replays its own schedule"
+  Cache_plant.rests_on [ planted_twins; search_twins ] "each twin replays its own schedule"
     (Option.value_map report ~default:false ~f:(fun r ->
          SC.equal_saved_schedule r.Autotune.best_schedule
            (List.concat_map stored ~f:(fun s -> s.SC.seg_saved))));
@@ -554,16 +565,18 @@ let () =
   if not is_gpu then Verdict.skipped ~backend:backend_name folded_label
   else p folded_label (folded && List.length tuples >= 2);
   let stored = List.map (SC.save_segments segmentation tuples) ~f:fst in
-  store ~cache_dir rut stored;
+  let planted_folded = store ~cache_dir rut stored in
   let name = "seg_folded" in
   let source = name ^ "__seg" in
   let tune ?search () =
     tune ?search ~name ~cache_dir comp ~read:(fun ctx -> Context.get_values ctx q.Tensor.value)
   in
   Generated.arm source;
-  let got_a, report_a = tune () in
-  let source_a = if cache_available then Some (Generated.read source) else None in
-  cache_claim "the folded winner replays from the cache"
+  let got_a, report_a, search_a = tune () in
+  let source_a =
+    if can_read_generated [ planted_folded; search_a ] then Some (Generated.read source) else None
+  in
+  Cache_plant.rests_on [ planted_folded; search_a ] "the folded winner replays from the cache"
     (Option.value_map report_a ~default:false ~f:replayed);
   p_close "the folded replay computes the right values" got_a expected ~tol:approx_tol;
   Unix.putenv "OCANNL_GPU_SCHEDULE_MIN_PARALLEL" "1000000";
@@ -586,14 +599,15 @@ let () =
   List.iter [ None; Some false ] ~f:(fun search ->
       let leg = match search with None -> "with search" | Some _ -> "with search disabled" in
       Generated.arm source;
-      let got, report = tune ?search () in
-      cache_claim
+      let got, report, search_p = tune ?search () in
+      Cache_plant.rests_on [ planted_folded; search_p ]
         ("under the raised threshold the folded winner replays from the cache, " ^ leg)
         (Option.value_map report ~default:false ~f:replayed);
       p_close
         ("under the raised threshold the folded replay computes the right values, " ^ leg)
         got expected ~tol:approx_tol;
-      cache_claim
+      Cache_plant.rests_on
+        [ planted_folded; search_a; search_p ]
         ("under the raised threshold the folded replay emits identical code, " ^ leg)
         (match source_a with
         | Some a -> String.equal (alpha_normalize a) (alpha_normalize (Generated.read source))

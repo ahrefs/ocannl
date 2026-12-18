@@ -302,25 +302,30 @@ let floor_scenarios ~backend_name ~on_gpu ~baseline_links ~check_values comp =
     (fun label ->
       let module SC = Ir.Schedule_cache in
       let module Plant = Test_utils.Cache_plant in
-      let ctx = Context.auto () in
+      let module Observing = Autotune.Make (Scripted_search.Driver) in
+      let plant_ctx = Context.auto () in
       let canon =
-        SC.canonicalize (Context.lowered_for_decisions ctx fused_comp Ir.Indexing.Empty)
+        SC.canonicalize (Context.lowered_for_decisions plant_ctx fused_comp Ir.Indexing.Empty)
       in
       let planted =
         Cache_plant_ctx.producer_of_ctx
           ~saved:[ SC.Fuse_epilogue { target = -1; shared = true } ]
-          ~cache_dir:cache_dir_6c ctx canon
+          ~cache_dir:cache_dir_6c plant_ctx canon
       in
       let capacity = live_working () + ((f.lf_working_bytes + exact.ld_working_bytes) / 2) in
       let report = ref None in
-      let (_, _), reads =
+      let (_, observed), reads =
         SC.recording_cache_io (fun () ->
-            with_capacity ~capacity (fun () ->
-                tune_with ~ctx ~cache_dir:cache_dir_6c
-                  ~report:(fun r -> report := Some r)
-                  fused_comp))
+            Scripted_search.with_observed_identity (fun () ->
+                with_capacity ~capacity (fun () ->
+                    Observing.tune ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir:cache_dir_6c
+                      ~report:(fun r -> report := Some r)
+                      (Context.auto ()) fused_comp Ir.Indexing.Empty)))
       in
-      Plant.unless_unkeyed_or_refused ~identity:planted.keyed (planted.ios @ reads) label
+      let search_producer =
+        { Plant.keyed = Option.value_exn ~here:[%here] observed; ios = reads }
+      in
+      Plant.rests_on [ planted; search_producer ] label
         (Option.exists !report ~f:(fun r ->
              refused_for_memory r
              &&

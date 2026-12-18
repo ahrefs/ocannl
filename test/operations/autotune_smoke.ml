@@ -241,19 +241,23 @@ let () =
   if Stdlib.Sys.file_exists cache_dir && Stdlib.Sys.is_directory cache_dir then
     Array.iter (Stdlib.Sys.readdir cache_dir) ~f:(fun f ->
         Stdlib.Sys.remove (Stdlib.Filename.concat cache_dir f));
+  let module Observing = Autotune.Make (Scripted_search.Driver) in
   let reports = ref [] in
   let tune_once () =
     let ctx = Context.auto () in
-    let ctx, routine =
-      Autotune.tune ~beam_width:2 ~rounds:1 ~repeats:1 ~cache_dir
-        ~report:(fun r -> reports := r :: !reports)
-        ctx tune_comp Ir.Indexing.Empty
+    let (ctx, routine), observed =
+      Scripted_search.with_observed_identity (fun () ->
+          Observing.tune ~beam_width:2 ~rounds:1 ~repeats:1 ~cache_dir
+            ~report:(fun r -> reports := r :: !reports)
+            ctx tune_comp Ir.Indexing.Empty)
     in
     let ctx = Context.run ctx routine in
-    (Context.get_values ctx tc1.Tensor.value, Context.get_values ctx tc2.Tensor.value)
+    ( Context.get_values ctx tc1.Tensor.value,
+      Context.get_values ctx tc2.Tensor.value,
+      Option.value_exn ~here:[%here] observed )
   in
-  let got1, got_mm1 = tune_once () in
-  let got2, got_mm2 = tune_once () in
+  let got1, got_mm1, id1 = tune_once () in
+  let got2, got_mm2, id2 = tune_once () in
   let r2, r1 =
     match !reports with [ r2; r1 ] -> (r2, r1) | _ -> failwith "expected two reports"
   in
@@ -280,8 +284,7 @@ let () =
   p "decline census sums to candidates_failed"
     (r1.Autotune.candidates_failed
     = List.sum (module Int) r1.Autotune.declines ~f:(fun d -> d.Autotune.count));
-  let cache_available = Option.is_some (Context.timing_identity ctx) in
-  let first_cacheable = cache_available && r1.Autotune.timings_contended = 0 in
+  let first_cacheable = id1 && id2 && r1.Autotune.timings_contended = 0 in
   p "second tune call replays exactly when the first search had no contention refusals"
     (Bool.equal (replayed r2) first_cacheable);
   p "a replayed second report has no declines"
@@ -471,17 +474,19 @@ let () =
   let tune_no_search ~cache_dir () =
     let ctx = Context.auto () in
     let report = ref None in
-    let ctx, routine =
-      Autotune.tune ~search:false ~cache_dir
-        ~report:(fun r -> report := Some r)
-        ctx tune_comp Ir.Indexing.Empty
+    let (ctx, routine), observed =
+      Scripted_search.with_observed_identity (fun () ->
+          Observing.tune ~search:false ~cache_dir
+            ~report:(fun r -> report := Some r)
+            ctx tune_comp Ir.Indexing.Empty)
     in
     let ctx = Context.run ctx routine in
     ( Option.value_exn ~here:[%here] !report,
       Context.get_values ctx tc1.Tensor.value,
-      Context.get_values ctx tc2.Tensor.value )
+      Context.get_values ctx tc2.Tensor.value,
+      observed )
   in
-  let r3, got3, got_mm3 = tune_no_search ~cache_dir:"" () in
+  let r3, got3, got_mm3, _ = tune_no_search ~cache_dir:"" () in
   p "search off without a cache times nothing"
     (r3.Autotune.candidates_timed = 0 && r3.Autotune.rounds_run = 0
     && List.is_empty r3.Autotune.best_schedule
@@ -490,10 +495,13 @@ let () =
     ~tol:approx_tol;
   p_close "search off without a cache returns correct untuned matmul values" got_mm3 mm_expected
     ~tol:approx_tol;
+  let r4, got4, got_mm4, id4 = tune_no_search ~cache_dir () in
+  let id4 = Option.value_exn ~here:[%here] id4 in
   let cache_committed =
-    cache_available && (first_cacheable || (completed r2 && r2.Autotune.timings_contended = 0))
+    id4
+    && ((id1 && r1.Autotune.timings_contended = 0)
+       || (id2 && completed r2 && r2.Autotune.timings_contended = 0))
   in
-  let r4, got4, got_mm4 = tune_no_search ~cache_dir () in
   p "search off replays exactly when a complete search committed a cache entry"
     (Bool.equal (replayed r4) cache_committed && r4.Autotune.candidates_timed = 0);
   p_close "cache replay under search off gives correct elementwise values" got4 expected_c
@@ -550,16 +558,19 @@ let () =
   let default_cache_dir = "autotune_cache" in
   let default_search_report = ref None in
   let ctx = Context.auto () in
-  let _ctx, _routine =
-    Autotune.tune ~beam_width:2 ~rounds:1 ~repeats:1
-      ~report:(fun r -> default_search_report := Some r)
-      ctx tune_comp Ir.Indexing.Empty
+  let (_ctx, _routine), id_default =
+    Scripted_search.with_observed_identity (fun () ->
+        Observing.tune ~beam_width:2 ~rounds:1 ~repeats:1
+          ~report:(fun r -> default_search_report := Some r)
+          ctx tune_comp Ir.Indexing.Empty)
   in
+  let id_default = Option.value_exn ~here:[%here] id_default in
   let default_search_report = Option.value_exn ~here:[%here] !default_search_report in
-  let r5, _, _ = tune_no_search ~cache_dir:default_cache_dir () in
+  let r5, _, _, id5 = tune_no_search ~cache_dir:default_cache_dir () in
+  let id5 = Option.value_exn ~here:[%here] id5 in
   p "search off replays the chosen default cache exactly after a complete search"
     (Bool.equal (replayed r5)
-       (cache_available && default_search_report.Autotune.timings_contended = 0));
+       (id_default && id5 && default_search_report.Autotune.timings_contended = 0));
   let r6 = ref None in
   let ctx = Context.auto () in
   let ctx, routine =

@@ -70,6 +70,8 @@ let serial_values_and_plant ~tag comp (output : Tensor.t) =
 let serial_values ~tag comp (output : Tensor.t) = fst (serial_values_and_plant ~tag comp output)
 let plant_entry ~cache_dir (snap, canon) = Cache_plant_ctx.plant ~cache_dir snap canon
 
+module Observing = Autotune.Make (Scripted_search.Driver)
+
 let double_run_tune ?settings ?timing_ctx ~beam_width ~rounds ~cache_dir ~measure ~output comp =
   let report = ref None in
   let (got, identity, ios), record =
@@ -84,8 +86,7 @@ let double_run_tune ?settings ?timing_ctx ~beam_width ~rounds ~cache_dir ~measur
             let ((ctx, routine), observed), ios =
               SC.recording_cache_io (fun () ->
                   Scripted_search.with_observed_identity (fun () ->
-                      (Scripted_search.observe_tune Autotune.tune)
-                        ~beam_width ~rounds ~repeats:1 ~cache_dir ?timing_ctx:tctx
+                      Observing.tune ~beam_width ~rounds ~repeats:1 ~cache_dir ?timing_ctx:tctx
                         ~report:(fun r -> report := Some r)
                         root comp Ir.Indexing.Empty))
             in

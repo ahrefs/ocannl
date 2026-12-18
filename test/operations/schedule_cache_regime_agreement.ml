@@ -78,7 +78,7 @@ let timing_matches ~facts ~key_timing ~entry_objective =
 
 let timing_identity_hook : (unit -> unit) ref = ref Fn.id
 
-module Hooked_timing_driver = struct
+module Hooked_timing_driver : module type of Autotune.Context_driver = struct
   include Scripted_search.Driver
 
   let timing_identity ctx =
@@ -99,10 +99,10 @@ let with_auto_ctx f =
 
 let initial_settings = [ ("buffer_aliasing", "false"); ("autotune_timing", "queued") ]
 
-let run_search ?(tune = Autotune.tune) ~policy ~tag ~measure comp =
+let run_search ?tune ~policy ~tag ~measure comp =
   Test_utils.with_policy (fun _ -> policy) @@ fun () ->
   with_auto_ctx @@ fun ctx ->
-  Scripted_search.search ~settings:initial_settings ~ctx ~cache_dir ~beam_width:1 ~rounds:1 ~tune
+  Scripted_search.search ~settings:initial_settings ~ctx ~cache_dir ~beam_width:1 ~rounds:1 ?tune
     ~tag ~measure comp
 
 type placement_run = {
@@ -115,7 +115,6 @@ type placement_run = {
 let run_placements ?on_ship ~policy ~measure loss comp =
   Test_utils.with_policy (fun _ -> policy) @@ fun () ->
   with_auto_ctx @@ fun ctx ->
-  let identity = Option.is_some (Context.timing_identity ctx) in
   let shipped = ref None in
   let ios, record =
     Scripted_search.scripted ~settings:initial_settings ~measure (fun () ->
@@ -130,6 +129,7 @@ let run_placements ?on_ship ~policy ~measure loss comp =
         Context.release child;
         ios)
   in
+  let identity = Cache_plant_ctx.placement_keyed ios in
   { shipped = Option.value_exn ~here:[%here] !shipped; windows = record.windows; ios; identity }
 
 let () =

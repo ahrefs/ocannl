@@ -156,10 +156,11 @@ let () =
      dispatchable that is its baseline plus one candidate, and on one whose baseline is not (Metal
      here) it is two candidates — either way arm B has a timed best of its own to lose, which is the
      point of this scenario. *)
-  let ctx_t, routine_t =
-    with_injected_failure ~arms_reported ~after_arm_timed:2 ~at:1 ~message (fun () ->
-        Train.tune_placements ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir ~report
-          (Context.auto ()) t2 comp Ir.Indexing.Empty)
+  let (ctx_t, routine_t), ios1 =
+    SC.recording_cache_io (fun () ->
+        with_injected_failure ~arms_reported ~after_arm_timed:2 ~at:1 ~message (fun () ->
+            Train.tune_placements ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir ~report
+              (Context.auto ()) t2 comp Ir.Indexing.Empty))
   in
   let reports1 = List.rev !reports in
   p "the failing arm did not take the tune down with it" true;
@@ -221,22 +222,21 @@ let () =
      complete. A contention-refused window keeps the search cache-cold (gh-ocannl-855), so this run
      retries instead. --- *)
   let reports = ref [] in
-  let ctx_2, routine_2 =
-    Train.tune_placements ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir
-      ~report:(fun r -> reports := r :: !reports)
-      (Context.auto ()) t2 comp Ir.Indexing.Empty
+  let (ctx_2, routine_2), ios2 =
+    SC.recording_cache_io (fun () ->
+        Train.tune_placements ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir
+          ~report:(fun r -> reports := r :: !reports)
+          (Context.auto ()) t2 comp Ir.Indexing.Empty)
   in
   let arm_a2 = List.nth_exn (List.rev !reports) 0 in
-  let cache_available = Option.is_some (Context.timing_identity ctx_t) in
-  let arm_a1_cacheable = cache_available && arm_a.Autotune.timings_contended = 0 in
+  let run1_keyed = Cache_plant_ctx.schedule_keyed ios1 in
+  let run2_keyed = Cache_plant_ctx.schedule_keyed ios2 in
+  let arm_a1_cacheable = run1_keyed && run2_keyed && arm_a.Autotune.timings_contended = 0 in
   p "arm A replays exactly when its first search had no contention refusals"
     (Bool.equal (replayed arm_a2) arm_a1_cacheable);
   p "a replay is the very schedule run 1 crowned"
     ((not (replayed arm_a2))
     || SC.equal_saved_schedule arm_a.Autotune.best_schedule arm_a2.Autotune.best_schedule);
-  let arm_a_cached =
-    cache_available && (arm_a1_cacheable || arm_a2.Autotune.timings_contended = 0)
-  in
   let ctx_2 = Context.run ctx_2 routine_2 in
   let got_2 = Context.get_values ctx_2 t2.Tensor.value in
   p_close "the cached winner replays to the right values" got_2 expected ~tol:approx_tol;
@@ -255,10 +255,17 @@ let () =
     Int.incr arms_reported;
     reports := r :: !reports
   in
-  let ctx_3, routine_3 =
-    with_injected_failure ~arms_reported ~at:1 ~message (fun () ->
-        Train.tune_placements ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir ~report
-          (Context.auto ()) t2 comp Ir.Indexing.Empty)
+  let (ctx_3, routine_3), ios3 =
+    SC.recording_cache_io (fun () ->
+        with_injected_failure ~arms_reported ~at:1 ~message (fun () ->
+            Train.tune_placements ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir ~report
+              (Context.auto ()) t2 comp Ir.Indexing.Empty))
+  in
+  let run3_keyed = Cache_plant_ctx.schedule_keyed ios3 in
+  let arm_a_cached =
+    run3_keyed
+    && ((run1_keyed && arm_a.Autotune.timings_contended = 0)
+       || (run2_keyed && arm_a2.Autotune.timings_contended = 0))
   in
   let reports3 = List.rev !reports in
   p "an arm failing before its search starts still occupies its slot" (List.length reports3 = 2);

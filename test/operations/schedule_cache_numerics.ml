@@ -84,7 +84,6 @@ let () =
   let tune_comp = named "scn_matmul" (Train.forward mc) in
   let ctx = Context.auto () in
   let backend = Context.backend_name ctx in
-  let cache_available = Option.is_some (Context.timing_identity ctx) in
 
   (* --- The key is a function of the policy --- *)
   let base = Numerics.get () in
@@ -121,20 +120,22 @@ let () =
     (String.is_prefix key_a ~prefix:(SC.digest canon ^ "-" ^ backend));
 
   (* --- Regime A: a search from cold, then a replay --- *)
+  let module Observing = Autotune.Make (Scripted_search.Driver) in
   let tune () =
     let report = ref None in
     let ctx = Context.auto () in
-    let ctx, routine =
-      Autotune.tune ~beam_width:1 ~rounds:1 ~repeats:1 ~cache_dir
-        ~report:(fun r -> report := Some r)
-        ctx tune_comp Ir.Indexing.Empty
+    let (ctx, routine), observed =
+      Scripted_search.with_observed_identity (fun () ->
+          Observing.tune ~beam_width:1 ~rounds:1 ~repeats:1 ~cache_dir
+            ~report:(fun r -> report := Some r)
+            ctx tune_comp Ir.Indexing.Empty)
     in
     let ctx = Context.run ctx routine in
     let got = Context.get_values ctx mc.Tensor.value in
-    (Option.value_exn ~here:[%here] !report, got)
+    (Option.value_exn ~here:[%here] !report, got, Option.value_exn ~here:[%here] observed)
   in
   Numerics.set_policy policy_a;
-  let r, got = tune () in
+  let r, got, id_a1 = tune () in
   (* On a loaded host every timing window may be refused, leaving the search untimed
      (gh-ocannl-2586): that bypasses the claims that a search ran and timed, never the replay and
      value claims ([Tune_counts.searched]). *)
@@ -147,15 +148,16 @@ let () =
   let stored_a = entry_count () = 1 in
   p "the search stores exactly when it timed a complete candidate set"
     (Bool.equal stored_a
-       (cache_available && r.Autotune.candidates_timed > 0 && r.Autotune.timings_contended = 0));
-  let r_a2, got = tune () in
-  p "the entry replays under the policy that wrote it" (Bool.equal (replayed r_a2) stored_a);
+       (id_a1 && r.Autotune.candidates_timed > 0 && r.Autotune.timings_contended = 0));
+  let r_a2, got, id_a2 = tune () in
+  p "the entry replays under the policy that wrote it"
+    (Bool.equal (replayed r_a2) (stored_a && id_a2));
   p_close "the replayed routine computes correct values" got mm_expected ~tol:approx_tol;
-  let stored_a_after_retry = cache_available && (stored_a || r_a2.Autotune.timings_contended = 0) in
+  let stored_a_after_retry = stored_a || (id_a2 && r_a2.Autotune.timings_contended = 0) in
 
   (* --- Regime B: the same code, the same directory, the other policy --- *)
   Numerics.set_policy policy_b;
-  let r, got = tune () in
+  let r, got, _id_b = tune () in
   p "the entry does NOT replay under a different policy (gh-ocannl-568)" (not (replayed r));
   p_unless
     ~unless:(Tune_counts.unless_untimed (Some r))
@@ -165,7 +167,7 @@ let () =
 
   (* --- The regimes coexist rather than overwriting each other --- *)
   Numerics.set_policy policy_a;
-  let r, _got = tune () in
+  let r, _got, id_a3 = tune () in
   p "regime B's search did not overwrite regime A's winner"
-    (Bool.equal (replayed r) stored_a_after_retry);
+    (Bool.equal (replayed r) (stored_a_after_retry && id_a3));
   Numerics.set_policy base

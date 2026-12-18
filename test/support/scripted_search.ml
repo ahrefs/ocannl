@@ -131,15 +131,13 @@ let observe_timing_identity tid =
   observed_identity := Some (Option.is_some tid);
   tid
 
-module Driver = struct
+module Driver : module type of Autotune.Context_driver = struct
   include Autotune.Context_driver
 
   let timing_identity ctx = observe_timing_identity (Autotune.Context_driver.timing_identity ctx)
 end
 
 module Observing_autotune = Autotune.Make (Driver)
-
-let observe_tune tune = if phys_equal tune Autotune.tune then Observing_autotune.tune else tune
 
 let with_observed_identity f =
   let prev = !observed_identity in
@@ -152,18 +150,19 @@ let with_observed_identity f =
 
 (* One [Autotune.tune] of [comp] in [?ctx] (a fresh [Context.cpu ()] by default) under [scripted],
    at one repeat, with [?beam_width] (2), [?rounds] (0) and [?cache_dir] (none); [?log] and
-   [?progress] are passed through. [?tune] is the tuner to call, [Autotune.tune] (observed through
-   {!Observing_autotune} so the timing identity is read once) by default: a test injecting a fault
-   into a driver call passes its [Autotune.Make (Wrapped_driver)]'s [tune] (wrapping {!Driver} or
-   calling {!observe_timing_identity} so [observed.identity] still follows the search's own read).
-   With [?output] the shipped routine is run and that tensor's values read; without, the routine is
+   [?progress] are passed through. [?tune] defaults syntactically to [Autotune.tune] so
+   [env_var_deps]'s documented wrapper pass (which does not follow [Autotune.Make] in
+   [test/support/]) still discovers [Scripted_search.search], and dispatches the default to
+   [Observing_autotune.tune] so the timing identity is read once; a test passing a custom
+   [Autotune.Make (Wrapped_driver).tune] wraps {!Driver} or calls {!observe_timing_identity}. With
+   [?output] the shipped routine is run and that tensor's values read; without, the routine is
    released unrun. The harness releases what it owns, on a return or a raise alike, every release
    attempted and the first failure kept: the latest context the search shipped, then the root it
    created when no [?ctx] was given -- a supplied [ctx] stays the caller's, usable after a raise.
    [tag] names the search in a failure. *)
 let search ?settings ?attempt_clock ?ctx ?output ?(cache_dir = "") ?(beam_width = 2) ?(rounds = 0)
     ?log ?progress ?(tune = Autotune.tune) ~tag ~measure comp =
-  let tune = observe_tune tune in
+  let tune = if phys_equal tune Autotune.tune then Observing_autotune.tune else tune in
   with_root ?ctx @@ fun root ->
   let report = ref None in
   let (output, ios, observed), record =

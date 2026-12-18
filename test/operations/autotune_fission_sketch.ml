@@ -202,6 +202,7 @@ let () =
         List.map tuples ~f:(fun (_, _, _, post) -> post))
       fctx chain_comp Ir.Indexing.Empty
   in
+  let module Observing = Autotune.Make (Scripted_search.Driver) in
   let bctx_snap = Cache_plant_ctx.snapshot bctx in
   let plant_keyed = Cache_plant_ctx.keyed bctx_snap in
   (* Also pre-gh-579: no stored tensorized best, so a replay of it reports none. *)
@@ -212,8 +213,7 @@ let () =
   let hctx = Context.auto () in
   let (hctx, hroutine), hit_observed =
     Scripted_search.with_observed_identity (fun () ->
-        (Scripted_search.observe_tune Autotune.tune)
-          ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+        Observing.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
           ~report:(fun r -> hit_report := Some r)
           hctx chain_comp Ir.Indexing.Empty)
   in
@@ -237,8 +237,7 @@ let () =
     let ctx = Context.auto () in
     let (ctx, routine), observed =
       Scripted_search.with_observed_identity (fun () ->
-          (Scripted_search.observe_tune Autotune.tune)
-            ~beam_width:2 ~rounds:1 ~repeats:1 ~cache_dir:cache_dir2
+          Observing.tune ~beam_width:2 ~rounds:1 ~repeats:1 ~cache_dir:cache_dir2
             ~report:(fun r -> reports := r :: !reports)
             ctx chain_comp Ir.Indexing.Empty)
     in
@@ -318,8 +317,7 @@ let () =
       let c3 = Context.auto () in
       let (c3, rt3), c3_observed =
         Scripted_search.with_observed_identity (fun () ->
-            (Scripted_search.observe_tune Autotune.tune)
-              ~beam_width:2 ~rounds:1 ~repeats:1 ~cache_dir:cache_dir2
+            Observing.tune ~beam_width:2 ~rounds:1 ~repeats:1 ~cache_dir:cache_dir2
               ~report:(fun r -> r3 := Some r)
               c3 chain_comp Ir.Indexing.Empty)
       in
@@ -418,8 +416,8 @@ let () =
        compiled from [ctx] (the caller's buffers are never touched by timing runs). *)
     let (ctx, routine), observed =
       Scripted_search.with_observed_identity (fun () ->
-          (Scripted_search.observe_tune Autotune.tune)
-            ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir:cache_dir3 ~timing_ctx:(Context.auto ())
+          Observing.tune ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir:cache_dir3
+            ~timing_ctx:(Context.auto ())
             ~report:(fun r -> mm_reports := r :: !mm_reports)
             ctx mm_comp Ir.Indexing.Empty)
     in

@@ -257,12 +257,12 @@ let () =
   let plant_producer =
     Cache_plant_ctx.producer_of_ctx ~best_ms:1e-6 ~baseline_ms:1e-6 ~cache_dir ctx canon
   in
+  let module Observing = Autotune.Make (Scripted_search.Driver) in
   let report = ref None in
   let ctx = Context.auto () in
   let (ctx, routine), observed =
     Scripted_search.with_observed_identity (fun () ->
-        (Scripted_search.observe_tune Autotune.tune)
-          ~beam_width:1 ~rounds:1 ~repeats:1 ~cache_dir
+        Observing.tune ~beam_width:1 ~rounds:1 ~repeats:1 ~cache_dir
           ~report:(fun r -> report := Some r)
           ctx tune_comp Ir.Indexing.Empty)
   in

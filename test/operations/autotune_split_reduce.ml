@@ -275,12 +275,12 @@ let () =
     Cache_plant_ctx.producer_of_ctx ~saved:!prelude_saved ~segments:!saved_segments ~cache_dir sctx
       base_canon
   in
+  let module Observing = Autotune.Make (Scripted_search.Driver) in
   let hit_report = ref None in
   let hctx = Context.auto () in
   let (hctx, hroutine), hit_observed =
     Scripted_search.with_observed_identity (fun () ->
-        (Scripted_search.observe_tune Autotune.tune)
-          ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+        Observing.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
           ~report:(fun r -> hit_report := Some r)
           hctx hc_comp Ir.Indexing.Empty)
   in
