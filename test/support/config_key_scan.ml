@@ -1034,14 +1034,8 @@ let top_level_key_reach ?(external_keys = fun (_ : string list) -> [])
     in
     finder#expression expr
   in
-  (* A functor's body, walked only under [functor_bodies]: its parameters' values are another
-     module's, so a key reached through one is not found. *)
-  let rec functor_body module_expr =
-    match (unwrap_module_expr module_expr).pmod_desc with
-    | Pmod_functor (_, body) -> functor_body body
-    | Pmod_structure items -> Some items
-    | _ -> None
-  in
+  (* A functor's body (via {!functor_body}) is walked only under [functor_bodies]: its parameters'
+     values are another module's, so a key reached through one is not found. *)
   let rec walk ~scope env items =
     List.fold items ~init:env ~f:(fun env item ->
         match item.pstr_desc with
@@ -1896,8 +1890,23 @@ type library_reach = {
     gh-ocannl-2833). Wrapper stripping uses {!library_wrappers} exclusively so callers cannot drift
     apart. *)
 let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~library_modules () =
+  let dir_of path = Stdlib.Filename.dirname path in
+  let module_name_of_path path =
+    String.capitalize (Stdlib.Filename.remove_extension (Stdlib.Filename.basename path))
+  in
+  let find_module ?prefer_dir name =
+    match prefer_dir with
+    | Some dir -> (
+        match
+          List.find library_modules ~f:(fun (m, p) ->
+              String.equal m name && String.equal (dir_of p) dir)
+        with
+        | Some (_, p) -> Some p
+        | None -> List.Assoc.find library_modules name ~equal:String.equal)
+    | None -> List.Assoc.find library_modules name ~equal:String.equal
+  in
   let settings_initializers =
-    match List.Assoc.find library_modules "Utils" ~equal:String.equal with
+    match find_module "Utils" with
     | Some on_disk -> settings_field_initializers (Stdio.In_channel.read_all on_disk)
     | None -> []
   in
@@ -1915,12 +1924,85 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
   let decode_unresolved s =
     Option.map (String.chop_prefix s ~prefix:"\000") ~f:(String.split ~on:'\000')
   in
+  let rec applied_functor_path me =
+    match (unwrap_module_expr me).pmod_desc with
+    | Pmod_apply (fn, _) -> (
+        match (unwrap_module_expr fn).pmod_desc with
+        | Pmod_ident { txt; _ } -> flatten_module_path txt
+        | _ -> applied_functor_path fn)
+    | _ -> None
+  in
+  let file_includes_cache = Hashtbl.create (module String) in
+  let top_level_includes on_disk =
+    Hashtbl.find_or_add file_includes_cache on_disk ~default:(fun () ->
+        let mods = ref [] and functors = ref [] in
+        List.iter
+          (structure_of (Stdio.In_channel.read_all on_disk))
+          ~f:(fun item ->
+            match item.pstr_desc with
+            | Pstr_include { pincl_mod; _ } -> (
+                match (unwrap_module_expr pincl_mod).pmod_desc with
+                | Pmod_ident { txt = Lident name; _ } -> mods := name :: !mods
+                | Pmod_apply _ ->
+                    Option.iter (applied_functor_path pincl_mod) ~f:(fun path ->
+                        functors := path :: !functors)
+                | _ -> ())
+            | _ -> ());
+        (List.rev !mods, List.rev !functors))
+  in
   let module_reaches = Hashtbl.create (module String) in
   let observed_unresolved = ref (Set.empty (module String)) in
-  let rec lookup_in module_name value =
-    match module_reach module_name with
-    | Some reach -> List.Assoc.find reach (String.concat ~sep:"." value) ~equal:String.equal
-    | None -> None
+  let rec module_reach ~functor_bodies on_disk =
+    let key = (if functor_bodies then "1:" else "0:") ^ on_disk in
+    match Hashtbl.find module_reaches key with
+    | Some reach -> reach
+    | None ->
+        Hashtbl.set module_reaches ~key ~data:[];
+        let reach =
+          (top_level_key_reach ~external_keys:external_tagged ~settings_field_keys
+             ~opaque:(opaque (module_name_of_path on_disk))
+             ~functor_bodies
+             (Stdio.In_channel.read_all on_disk))
+            .reach
+        in
+        Hashtbl.set module_reaches ~key ~data:reach;
+        reach
+  and lookup_in_path ~visiting ~functor_bodies on_disk value =
+    let dotted = String.concat ~sep:"." value in
+    let visit_key =
+      Printf.sprintf "%c:%s:%s" (if functor_bodies then '1' else '0') on_disk dotted
+    in
+    if Set.mem visiting visit_key then None
+    else
+      let visiting = Set.add visiting visit_key in
+      match List.Assoc.find (module_reach ~functor_bodies on_disk) dotted ~equal:String.equal with
+      | Some _ as found -> found
+      | None -> (
+          let included_modules, included_functors = top_level_includes on_disk in
+          let from_functor =
+            if functor_bodies then None
+            else
+              List.find_map included_functors ~f:(fun fpath ->
+                  match fpath with
+                  | [ fname ] ->
+                      lookup_in_path ~visiting ~functor_bodies:true on_disk (fname :: value)
+                  | mod_name :: (_ :: _ as rest) ->
+                      Option.bind
+                        (find_module ~prefer_dir:(dir_of on_disk) mod_name)
+                        ~f:(fun target ->
+                          lookup_in_path ~visiting ~functor_bodies:true target (rest @ value))
+                  | [] -> None)
+          in
+          match from_functor with
+          | Some _ as found -> found
+          | None ->
+              List.find_map included_modules ~f:(fun inc_mod ->
+                  Option.bind
+                    (find_module ~prefer_dir:(dir_of on_disk) inc_mod)
+                    ~f:(fun target -> lookup_in_path ~visiting ~functor_bodies target value)))
+  and lookup_in module_name value =
+    Option.bind (find_module module_name) ~f:(fun on_disk ->
+        lookup_in_path ~visiting:(Set.empty (module String)) ~functor_bodies:false on_disk value)
   and resolve_known path =
     match settings_predicate_keys path with
     | Some keys when match path with [ "Utils"; _ ] -> true | _ -> false -> Some keys
@@ -1937,21 +2019,6 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
     match resolve_known path with
     | Some items -> items
     | None -> ( match path with _ :: _ :: _ :: _ -> [ encode_unresolved path ] | _ -> [])
-  and module_reach module_name =
-    match Hashtbl.find module_reaches module_name with
-    | Some reach -> reach
-    | None ->
-        Option.map (List.Assoc.find library_modules module_name ~equal:String.equal)
-          ~f:(fun on_disk ->
-            Hashtbl.set module_reaches ~key:module_name ~data:(Some []);
-            let reach =
-              (top_level_key_reach ~external_keys:external_tagged ~settings_field_keys
-                 ~opaque:(opaque module_name)
-                 (Stdio.In_channel.read_all on_disk))
-                .reach
-            in
-            Hashtbl.set module_reaches ~key:module_name ~data:(Some reach);
-            reach)
   in
   let external_keys path =
     List.filter (external_tagged path) ~f:(fun item ->
@@ -1963,7 +2030,7 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
   let wrapper_info = Hashtbl.create (module String) in
   let inspect_wrapper wrapper =
     Hashtbl.find_or_add wrapper_info wrapper ~default:(fun () ->
-        match List.Assoc.find library_modules wrapper ~equal:String.equal with
+        match find_module wrapper with
         | None -> (false, Set.empty (module String))
         | Some on_disk ->
             List.fold

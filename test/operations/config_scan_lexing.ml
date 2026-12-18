@@ -753,6 +753,35 @@ let library_reach_cases =
       [ "Caller"; "g" ],
       [],
       [] );
+    (* gh-ocannl-2929: the public tuner in [arrayjit/autotune/autotune.ml] includes [Autotune_core]
+       and instantiates [Make (Context_driver)]; [library_reach] follows the split across
+       directories while keeping uninstantiated functors opaque. *)
+    ( "key read through split public tuner instantiation is credited",
+      [
+        ("arrayjit/autotune/autotune.ml", "include Autotune_core\ninclude Make (Driver)\n");
+        ("arrayjit/lib/autotune_core.ml", "include Autotune\n");
+        ( "arrayjit/lib/autotune.ml",
+          "module Make (D : sig end) = struct\n\
+           let tune () = Utils.get_global_arg ~arg_name:\"tuner_key\" ~default:\"\"\n\
+           end\n" );
+        ("lib/calibrate.ml", "let stream () = Autotune.tune ()\n");
+      ],
+      [ "Calibrate"; "stream" ],
+      [ "tuner_key" ],
+      [] );
+    ( "uninstantiated functor in included core stays opaque",
+      [
+        ("arrayjit/autotune/autotune.ml", "include Autotune_core\n");
+        ("arrayjit/lib/autotune_core.ml", "include Autotune\n");
+        ( "arrayjit/lib/autotune.ml",
+          "module Make (D : sig end) = struct\n\
+           let tune () = Utils.get_global_arg ~arg_name:\"tuner_key\" ~default:\"\"\n\
+           end\n" );
+        ("lib/calibrate.ml", "let stream () = Autotune.tune ()\n");
+      ],
+      [ "Calibrate"; "stream" ],
+      [],
+      [] );
   ]
 
 (* Local [settings] variables vs escaping [Utils.settings] reads: bare [settings] bound lexically
@@ -864,6 +893,27 @@ let diagnostic_tree ~consistency_src ~digest_src =
     ("arrayjit/lib/autotune.ml", "let tune () = Context.Short.f ()\n");
   ]
 
+let split_tuner_lazy_tree ~consistency_src =
+  let filler_keys =
+    List.init 20 ~f:(fun i -> Printf.sprintf "`filler_%02d`" i) |> String.concat ~sep:", "
+  in
+  [
+    ("test_config_consistency.ml", consistency_src);
+    ("reference", "#autotune_beam_width=\n");
+    ( "docs/agent-notes/build-and-test.md",
+      Printf.sprintf "### Process-lifetime settings\n\n- `other.ml`: %s.\n" filler_keys );
+    ("arrayjit/autotune/autotune.ml", "include Autotune_core\ninclude Make (Context_driver)\n");
+    ("arrayjit/lib/autotune_core.ml", "include Autotune\n");
+    ( "arrayjit/lib/autotune.ml",
+      "let resolve_search_settings () = Utils.get_global_arg ~arg_name:\"autotune_beam_width\" \
+       ~default:\"\"\n\
+       module Make (D : sig end) = struct\n\
+       let tune () = resolve_search_settings ()\n\
+       end\n" );
+    ("lib/calibrate.ml", "let stream () = Autotune.tune ()\n");
+    ("lib/demo.ml", "let calibration = lazy (Calibrate.stream ())\n");
+  ]
+
 let scanner_diagnostic_controls ~digest_exe ~consistency_exe =
   let module Manifest = Test_scan.Refusal_control_manifest in
   let consistency_src = Stdio.In_channel.read_all "test_config_consistency.ml" in
@@ -901,7 +951,26 @@ let scanner_diagnostic_controls ~digest_exe ~consistency_exe =
         (String.is_substring digest_err
            ~substring:
              "unresolved submodule Short under known library wrapper Context in Context.Short.f"
-        && not (String.is_substring digest_err ~substring:"unknown library wrapper Context")))
+        && not (String.is_substring digest_err ~substring:"unknown library wrapper Context")));
+  Manifest.with_tree (split_tuner_lazy_tree ~consistency_src) (fun root ->
+      let _, _, split_err =
+        Fresh_process.run ~cwd:root ~exe:consistency_exe
+          [
+            "reference";
+            "docs/agent-notes/build-and-test.md";
+            "arrayjit/autotune/autotune.ml";
+            "arrayjit/lib/autotune_core.ml";
+            "arrayjit/lib/autotune.ml";
+            "lib/calibrate.ml";
+            "lib/demo.ml";
+          ]
+      in
+      Verdict.p
+        "test_config_consistency traces a process-lifetime lazy through public Autotune.tune"
+        (String.is_substring split_err
+           ~substring:
+             "process-lifetime read missing from docs/agent-notes/build-and-test.md: demo.ml: \
+              autotune_beam_width (held by demo.ml:calibration)"))
 
 (* gh-ocannl-1207: the two scanners' own refusals, executed rather than vouched for by the lexer
    cases above, which pass on input the scanners ACCEPT. Each scanner runs as a child process over

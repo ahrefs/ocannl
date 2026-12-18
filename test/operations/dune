@@ -7957,6 +7957,7 @@
  (deps
   (alias runtest-env_spelling_gate)
   ocannl_config
+  (glob_files_rec ../../arrayjit/autotune/*.ml)
   (glob_files_rec ../../arrayjit/lib/*.ml)
   (glob_files_rec ../../tensor/*.ml)
   (glob_files_rec ../../lib/*.ml)
@@ -8362,6 +8363,7 @@
   ocannl_config
   (glob_files_rec ../../dune)
   (glob_files_rec ../../ocannl_config)
+  (glob_files_rec ../../arrayjit/autotune/*.ml)
   (glob_files_rec ../../arrayjit/lib/*.ml)
   ; gh-ocannl-1652: the `copy_files#` copies of the GPU backends compiled against the vendor
   ; stubs. Their libraries declare the same tracing gates as the real ones, which this check
@@ -11431,6 +11433,7 @@
  (deps
   (alias runtest-env_spelling_gate)
   ocannl_config
+  (glob_files_rec ../../arrayjit/autotune/*.ml)
   (glob_files_rec ../../arrayjit/lib/*.ml)
   (glob_files_rec ../../tensor/*.ml)
   (glob_files_rec ../../lib/*.ml)
@@ -19273,12 +19276,15 @@
   (alias runtest-env_spelling_gate)
   ocannl_config
   ../../docs/agent-notes/build-and-test.md
+  ../../arrayjit/autotune/dune
   ../../arrayjit/lib/dune
   ../../tensor/dune
   ../../lib/dune
+  (glob_files ../../arrayjit/autotune/*.mli)
   (glob_files ../../arrayjit/lib/*.mli)
   (glob_files ../../tensor/*.mli)
   (glob_files ../../lib/*.mli)
+  (glob_files_rec ../../arrayjit/autotune/*.ml)
   (glob_files_rec ../../arrayjit/lib/*.ml)
   (glob_files_rec ../../tensor/*.ml)
   (glob_files_rec ../../lib/*.ml)

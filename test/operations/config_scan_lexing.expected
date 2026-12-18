@@ -129,6 +129,8 @@ ok: library_reach -- path through a known wrapper with a top-level include is no
 ok: library_reach -- main-module wrapper's own nested submodule wins over a colliding compilation unit
 ok: library_reach -- unreachable binding's unknown wrapper does not pollute another entry's reach
 ok: library_reach -- external library path colliding with a library module name is not falsely reported
+ok: library_reach -- key read through split public tuner instantiation is credited
+ok: library_reach -- uninstantiated functor in included core stays opaque
 format_unknown_wrapper suggests library_wrappers only for unknown wrappers: true
 ok: unqualified_settings_reads -- local parameter named settings
 ok: unqualified_settings_reads -- local let binding named settings
@@ -154,6 +156,7 @@ ok: unqualified_settings_reads -- object method reading its own val settings is 
 test_config_consistency names the holding lazy in missing process-lifetime reads: true
 test_config_consistency reports an unresolved submodule under a known wrapper without suggesting adding it to library_wrappers: true
 digest_completeness reports an unresolved submodule under a known wrapper without suggesting adding it to library_wrappers: true
+test_config_consistency traces a process-lifetime lazy through public Autotune.tune: true
 digest_completeness refuses the malformed tree, exiting 1: true
 test_config_consistency refuses the malformed tree, exiting 1: true
 
