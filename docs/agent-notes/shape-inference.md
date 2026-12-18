@@ -222,6 +222,22 @@ files.
     `zero_waits`' invariant that no settling arm binds a held stated 0: each holds its 0 through
     the stage 2-4 fixpoints where `settle_window` probes it, so a mutant settling arm firing on a
     bare `Var = Dim` turns the stated-0 refusals among them red.
+- Whole-sum minimum and zero-padded identity for concatenated axes (gh-ocannl-2916):
+  - An `At_least_dim` meeting an open `Concat` stays on the `solve_inequalities` worklist
+    (`Dim_constr` re-emits it) until `solved_extent_of_dim` knows the sum or substitution reduces
+    it to a `Var`; `apply_dim_constraint` checks the sum once every component's extent is known
+    (including rigid symbolic components, so `concat_axis_consumers`'s symbolic fixed-index case
+    discharges and reaches its projection diagnostic rather than staying pending forever). Never
+    distribute a whole-sum minimum onto individual components.
+  - `unify_dim` recognizes the symmetric neutral zero-padded identity (`Var v = Concat [v; 0]`,
+    dropping claim-free `0_default` and `0_(bcast_if_1)` after `flatten_concat` while keeping
+    tagged zeros' `concat_claim`) immediately before the `Var` arm and occurs check. Keep this
+    check local to `unify_dim` rather than normalizing `Concat` globally in `subst_dim`, which
+    would bypass `Concat [Var v], Dim 0` (`may_be_empty`) and alter `solve_dim_ineq` GLB merges.
+  - Pins: `test_concat_at_least_dim_retained` and `test_concat_zero_padded_equality` in
+    `test/einsum/test_concat_dim_solver.ml` (Row-level in both arrival orders, plus a tensor-level
+    `Shape.For_testing.with_closure_publication_hook` pin proving refusal precedes closure
+    publication).
 - A nonidentity plain or padded stride derives `default` from a claim-free extent
   (gh-ocannl-2245), through `stride_input_basis` in substitution and unification. Copying
   `1_(bcast_if_1)`'s tag onto size 2 created a concatenation claim from a filler: 20 of

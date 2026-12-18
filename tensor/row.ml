@@ -2449,6 +2449,23 @@ let rec row_conjunction ~prov ~origin stage constr1 constr2 =
                   elems_mismatch numerator (Num_elems known_product)
               else None))
 
+let valid_window_extent ~stride ~dilation ~out_d ~kernel_size =
+  (stride * (out_d - 1)) + effective_kernel_span ~dilation ~kernel_size
+
+let rec solved_extent_of_dim = function
+  | Dim { d; _ } -> Some d
+  | Sym s -> Some (sym_dim_extent_exn s)
+  | Var _ -> None
+  | Concat dims ->
+      Option.map
+        (Option.all (List.map dims ~f:solved_extent_of_dim))
+        ~f:(List.sum (module Int) ~f:Fn.id)
+  | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
+      Option.map (solved_extent_of_dim over) ~f:(fun d -> stride * d)
+  | Affine { stride; over; conv = Some { dilation; kernel; use_padding = false }; _ } ->
+      Option.map2 (solved_extent_of_dim over) (solved_extent_of_dim kernel)
+        ~f:(fun out_d kernel_size -> valid_window_extent ~stride ~dilation ~out_d ~kernel_size)
+
 let%track5_sexp rec apply_dim_constraint ~(source : source) ~(stage : stage) (dim : dim)
     (constr : dim_constraint) env : constraint_ list * dim_constraint =
   let extras, constr =
@@ -2496,11 +2513,24 @@ let%track5_sexp rec apply_dim_constraint ~(source : source) ~(stage : stage) (di
                ( "At_least_dim constraint failed, expected " ^ Int.to_string d_min,
                  [ Dim_mismatch [ dim ] ] )
         else ([], constr)
-    | Concat _dims, At_least_dim _ ->
-        (* FIXME: reconsider if we can make progress *)
-        (* For concatenation, the constraint applies to the sum of component dimensions. We don't
-           propagate constraints to components here; they'll be resolved during unification. *)
-        ([], constr)
+    | Concat _, At_least_dim { d_min; _ } -> (
+        if
+          (* For concatenation, the minimum applies to the whole sum: check immediately once every
+             component has a known extent (including rigid symbolic components), and otherwise
+             retain [constr] unchanged so [Dim_constr] in [solve_inequalities] keeps it pending
+             until the components solve (gh-ocannl-2916). *)
+          d_min <= 0
+        then ([], Unconstrained_dim)
+        else
+          match solved_extent_of_dim dim with
+          | Some d ->
+              if d < d_min then
+                raise
+                @@ Shape_error
+                     ( "At_least_dim constraint failed, expected " ^ Int.to_string d_min,
+                       [ Dim_mismatch [ dim ] ] )
+              else ([], constr)
+          | None -> ([], constr))
     | _, Unconstrained_dim -> ([], constr)
   in
   (extras, constr)
@@ -3492,6 +3522,17 @@ let rec dim_var_occurs_in_dim (v : dim_var) (d : dim) : bool =
 let rec flatten_concat (dims : dim list) : dim list =
   List.concat_map dims ~f:(function Concat inner -> flatten_concat inner | d -> [ d ])
 
+(* Whether [Concat dims] reduces to [Var v] after dropping neutral (claim-free) zero-extent
+   components (gh-ocannl-2916). *)
+let is_zero_padded_var v dims =
+  match
+    List.filter (flatten_concat dims) ~f:(function
+      | Dim s when s.d = 0 && Option.is_none (concat_claim s) -> false
+      | _ -> true)
+  with
+  | [ Var w ] -> equal_dim_var v w
+  | _ -> false
+
 (* Multiset cancellation of structurally-equal components from both sides. A solved component that
    claims a tag stays: its claim belongs to both sides' bases, and cancelled away it would leave
    [[u; 2_a] = [k; 2_a]] as [u = k], which says nothing of [a] (gh-ocannl-2191). *)
@@ -4160,6 +4201,12 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
   | _, Affine { conv = Some { kernel; use_padding = false; _ }; _ }
     when not (Set.is_empty (vars_of_dim kernel)) ->
       ([ held ], env)
+  (* gh-ocannl-2916: [s_dim_one] drops zero components when substituting a solved variable, whereas
+     an unsubstituted side keeps them. For [[y; 0] = [x; 0]], pairing [y := x] reduces the LHS to
+     [Var x] while leaving the RHS as [Concat [Var x; Dim 0]]. Recognize neutral zero-padded
+     identities symmetrically before the occurs check, preserving basis claims on tagged zeros. *)
+  | Var v, Concat dims when is_zero_padded_var v dims -> ([], env)
+  | Concat dims, Var v when is_zero_padded_var v dims -> ([], env)
   | Var v, dim2 | dim2, Var v ->
       if dim_var_occurs_in_dim v dim2 then
         raise
@@ -5397,14 +5444,14 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
              diverge after zero erasure ([[u; v] ⊑ v], [[u; B(1)] ⊑ v], [u = 0]). Omitting
              [apply_dim_constraint ~source:Res] on the solved branch drops no check: for a concrete
              solution [unify_dim] checked [constr2] immediately and any [res] below [d_min] then
-             fails [res ⊑ opnd]; for an open [Concat] solution or [res], [apply_dim_constraint]
-             returns [constr2] unchecked anyway (a pre-existing limitation: [solve_inequalities]
-             discards a re-emitted [Dim_constr] on an open [Concat]). The merge remains incomplete:
-             when the attempt solves [opnd_v] to a non-top value violating the bounds (e.g. [4 ⊑ v],
-             [[v; 1] ⊑ v] -> [v = 3]), the re-checked inequality refuses it rather than searching
-             for another solution. The attempt's module-level effects (a use-site mark shared across
-             a [Var = Var] merge, say) go with its environment: put back on a refusal, and on a
-             postponement, which drops [env'] (gh-ocannl-2129). *)
+             fails [res ⊑ opnd]; for an open [Concat] solution [unify_dim] re-emitted [Dim_constr]
+             into [more], which [solve_inequalities] retains until the components solve
+             (gh-ocannl-2916). The merge remains incomplete: when the attempt solves [opnd_v] to a
+             non-top value violating the bounds (e.g. [4 ⊑ v], [[v; 1] ⊑ v] -> [v = 3]), the
+             re-checked inequality refuses it rather than searching for another solution. The
+             attempt's module-level effects (a use-site mark shared across a [Var = Var] merge, say)
+             go with its environment: put back on a refusal, and on a postponement, which drops
+             [env'] (gh-ocannl-2129). *)
           let merge_by_equality () =
             let saved = capture_globals () in
             let incoming = Dim_ineq { res; opnd; from_ = Sexp.List []; origin } in
@@ -8022,16 +8069,19 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
       | Dim_constr { d; constr; origin } ->
           let d = subst_dim env d in
           let extras, constr = apply_dim_constraint ~source:Direct ~stage d constr env in
-          let env =
+          let extras, env =
             match (constr, d) with
-            | Unconstrained_dim, _ | _, Dim _ | _, Sym _ | _, Affine _ | _, Concat _ -> env
+            | Unconstrained_dim, _ | _, Dim _ | _, Sym _ | _, Affine _ -> (extras, env)
+            | At_least_dim _, Concat _ ->
+                if Option.is_some (solved_extent_of_dim d) then (extras, env)
+                else (Dim_constr { d; constr; origin } :: extras, env)
             | _, Var v -> (
                 match find_dim env.dim_env v with
                 | Some (Solved_dim _) -> assert false
                 | Some (Bounds_dim bounds) ->
                     let origin = merge_origins origin bounds.origin in
-                    update_dim_bounds env ~key:v ~constr ~origin ()
-                | None -> set_fresh_dim env ~key:v ~constr ~origin ())
+                    (extras, update_dim_bounds env ~key:v ~constr ~origin ())
+                | None -> (extras, set_fresh_dim env ~key:v ~constr ~origin ()))
           in
           (extras, env)
       | Rows_constr { r = rows; constr; origin } ->
@@ -8755,23 +8805,6 @@ let symbolic_concat_error dim =
    solved, naming the window, the kernel axis, the kernel size, and both extents when read from
    solved dimensions (omitting extents rather than reconstructing them from a projection when [over]
    is a variable known only to [proj_env]). *)
-let valid_window_extent ~stride ~dilation ~out_d ~kernel_size =
-  (stride * (out_d - 1)) + effective_kernel_span ~dilation ~kernel_size
-
-let rec solved_extent_of_dim = function
-  | Dim { d; _ } -> Some d
-  | Sym s -> Some (sym_dim_extent_exn s)
-  | Var _ -> None
-  | Concat dims ->
-      Option.map
-        (Option.all (List.map dims ~f:solved_extent_of_dim))
-        ~f:(List.sum (module Int) ~f:Fn.id)
-  | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
-      Option.map (solved_extent_of_dim over) ~f:(fun d -> stride * d)
-  | Affine { stride; over; conv = Some { dilation; kernel; use_padding = false }; _ } ->
-      Option.map2 (solved_extent_of_dim over) (solved_extent_of_dim kernel)
-        ~f:(fun out_d kernel_size -> valid_window_extent ~stride ~dilation ~out_d ~kernel_size)
-
 let check_valid_window_kernel_size ?spec ~window ~stride ~dilation ~use_padding ~kernel ~kernel_size
     ~output_extent () =
   if (not use_padding) && kernel_size < 1 then
