@@ -224,11 +224,26 @@ let sync event =
       if tracked.seq <= event.seq then Me.CommandBuffer.wait_until_completed tracked.buffer);
   raise_on_failure runner
 
+(* gh-ocannl-2235: backoff while [sync_until]'s [wait_for_buffers] waits for already-signaled
+   command buffers to publish a final status. After the shared event wakes, Metal's host-side
+   command-buffer status typically catches up within a few tens of polls (~10 us); a brief
+   [Domain.cpu_relax] spin absorbs that lag without adding sleep latency to short kernels. If every
+   covered buffer remains pending past the spin, exponential sleeps up to 10 ms keep the host core
+   idle. The 10 ms cap is one-tenth of [failure_poll_ms] (100 ms) and one-hundredth of
+   [victim_grace_seconds] (1 s), so post-signal failures are still noticed promptly relative to both
+   bounds. *)
+let buffer_poll_spin_count = 64
+let buffer_poll_initial_sleep_s = 0.00025
+let buffer_poll_max_sleep_s = 0.01
+
 (* gh-ocannl-2134: [sync] bounded by the monotonic [deadline] (seconds of [clock]): [true] as [sync]
    returns, [false] once the deadline passes with covered work unfinished, which latches
    [runner.abandoned]. Both of [sync]'s waits are bounded: each event wait is capped by the time
-   left, and the covered buffers' completion, which [sync] waits for with [wait_until_completed], is
-   read off their statuses instead. Every poll starts by reaping and raising a reported failure;
+   left (in slices of [failure_poll_ms]), and the covered buffers' completion, which [sync] waits
+   for with [wait_until_completed], is read off their statuses instead. While covered buffers stay
+   pending after the event signals, [wait_for_buffers] spins briefly then backs off in doubling
+   sleeps up to [buffer_poll_max_sleep_s], clamped to [remaining ()] so it never sleeps past the
+   deadline (gh-ocannl-2235). Every poll starts by reaping and raising a reported failure;
    completion is read before expiry, so a typed gh-ocannl-2089 hang report stays one, and work that
    finished while the host was descheduled is not abandoned. *)
 let sync_until event ~clock ~deadline =
@@ -266,18 +281,25 @@ let sync_until event ~clock ~deadline =
     raise_on_failure runner;
     List.exists runner.in_flight ~f:(fun tracked -> tracked.seq <= event.seq)
   in
-  let rec wait_for_buffers () =
+  let rec wait_for_buffers ~spins_left ~sleep_s =
     if not (covered_unfinished ()) then true
-    else if Float.(remaining () <= 0.) then (
-      (* A failure may become observable between this poll's reap and the deadline check. Give it
-         precedence over latching abandonment, as before. *)
-      raise_on_failure runner;
-      abandon ())
-    else (
-      Stdlib.Domain.cpu_relax ();
-      wait_for_buffers ())
+    else
+      let left = remaining () in
+      if not Float.(left > 0.) then (
+        (* A failure may become observable between this poll's reap and the deadline check. Give it
+           precedence over latching abandonment, as before. *)
+        raise_on_failure runner;
+        abandon ())
+      else if spins_left > 0 then (
+        Stdlib.Domain.cpu_relax ();
+        wait_for_buffers ~spins_left:(spins_left - 1) ~sleep_s)
+      else (
+        Unix.sleepf (Float.min sleep_s left);
+        let next_sleep_s = Float.min buffer_poll_max_sleep_s (sleep_s *. 2.) in
+        wait_for_buffers ~spins_left:0 ~sleep_s:next_sleep_s)
   in
-  wait_for_signal () && wait_for_buffers ()
+  wait_for_signal ()
+  && wait_for_buffers ~spins_left:buffer_poll_spin_count ~sleep_s:buffer_poll_initial_sleep_s
 
 (* Makes [buffer] signal the next value of the runner's event, and commits it. *)
 let commit_signalling runner ~what buffer =
