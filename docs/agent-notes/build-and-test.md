@@ -6685,10 +6685,11 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   [--dry-run] --superseded-by <merged head>` (accepting either the merged PR's head SHA or its
   merge commit SHA) or `tools/owed-run.sh prune [--dry-run] --pr <N>` deletes the
   `refs/owed-runs/<sha>` refs (covering both run records and waivers) of that merged PR's earlier
-  heads from its GitHub GraphQL force-push and commit timeline (plus non-master ancestors of each
-  force-push tip). It never deletes the merged head itself, any head reachable from master, or the
-  current head of any open PR; unmerged PRs, ambiguous/unmatched SHAs, shallow clones and lookup
-  errors fail closed (exit 2, nothing deleted). Commits force-pushed before a PR existed leave no
+  heads from its GitHub GraphQL force-push and commit timeline (pinned to `--hostname github.com`,
+  plus non-master ancestors of each force-push tip). It never deletes the merged head itself, any
+  head reachable from master, or the current head of any open PR (snapshotted right before
+  deletion, with `--force-with-lease` against each ref's observed OID); unmerged PRs,
+  ambiguous/unmatched SHAs, shallow clones and lookup errors fail closed (exit 2, nothing deleted). Commits force-pushed before a PR existed leave no
   GitHub PR timeline event and are outside its scope. `--dry-run` prints what would be deleted and
   pushes nothing; offline harnesses override the GitHub lookup with
   `OCANNL_TOOL_OWED_RUN_PR_LOOKUP`.

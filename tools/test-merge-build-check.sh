@@ -4926,8 +4926,15 @@ case "\$cmd" in
       *) echo "not-found" ;;
     esac ;;
   open-pr-heads)
-    echo "open-head $sp_open_shared"
-    echo "open-head $sp_pr200_head" ;;
+    case "\$mode" in
+      no-nl-open)
+        printf 'open-head %s\nopen-head %s' "$sp_pr200_head" "$sp_open_shared" ;;
+      bad-no-nl-open)
+        printf 'open-head %s\ngarbage-no-newline' "$sp_pr200_head" ;;
+      *)
+        echo "open-head $sp_open_shared"
+        echo "open-head $sp_pr200_head" ;;
+    esac ;;
   *) echo "unknown subcmd: \$cmd" >&2; exit 2 ;;
 esac
 LOOKUP
@@ -5041,34 +5048,41 @@ LOOKUP
       "rc=$sq_rc out=$sq_out; after=$sq_after"
   fi
 
-  # 5. Fail-closed checks: CLI usage errors, malformed/failing lookups, non-GitHub URL without
-  #    override, non-executable override, and shallow clone refusal all exit 2 and delete nothing.
+  # 5. Fail-closed checks: CLI usage errors (with working lookup override and specific diagnostics),
+  #    malformed/failing lookups (including unterminated final lines), non-GitHub URL without
+  #    override, non-executable override, shallow clone refusal, and leased delete refusal on
+  #    concurrent update all exit 2 and protect records.
   sp_seed_all
   sp_fc_before=$(sp_refs)
   bad_fc=
-  sp_owed prune --superseded-by "$sp_pr101_head" --pr 101
-  [ "$orc" = 2 ] || bad_fc+=" [both:$orc]"
-  sp_owed prune --pr 101 "$sp_pr101_head"
-  [ "$orc" = 2 ] || bad_fc+=" [pr+pos:$orc]"
-  sp_owed prune --pr 0
-  [ "$orc" = 2 ] || bad_fc+=" [pr0:$orc]"
-  sp_owed prune --pr 01
-  [ "$orc" = 2 ] || bad_fc+=" [pr01:$orc]"
-  sp_owed prune --superseded-by notasha
-  [ "$orc" = 2 ] || bad_fc+=" [badsha:$orc]"
-  sp_owed prune --bogus
-  [ "$orc" = 2 ] || bad_fc+=" [bogus:$orc]"
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --superseded-by "$sp_pr101_head" --pr 101
+  [ "$orc" = 2 ] && grep -qF 'mutually exclusive' "$TMP/owed-out" || bad_fc+=" [both:$orc:$(cat "$TMP/owed-out")]"
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --pr 101 "$sp_pr101_head"
+  [ "$orc" = 2 ] && grep -qF 'takes no positional HEAD' "$TMP/owed-out" || bad_fc+=" [pr+pos:$orc:$(cat "$TMP/owed-out")]"
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --pr 0
+  [ "$orc" = 2 ] && grep -qF 'not a positive integer' "$TMP/owed-out" || bad_fc+=" [pr0:$orc:$(cat "$TMP/owed-out")]"
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --pr 01
+  [ "$orc" = 2 ] && grep -qF 'not a positive integer' "$TMP/owed-out" || bad_fc+=" [pr01:$orc:$(cat "$TMP/owed-out")]"
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --superseded-by notasha
+  [ "$orc" = 2 ] && grep -qF 'not a full 40-hex commit' "$TMP/owed-out" || bad_fc+=" [badsha:$orc:$(cat "$TMP/owed-out")]"
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --bogus
+  [ "$orc" = 2 ] && grep -qF "unknown option '--bogus'" "$TMP/owed-out" || bad_fc+=" [bogus:$orc:$(cat "$TMP/owed-out")]"
   # Non-GitHub local URL without OCANNL_TOOL_OWED_RUN_PR_LOOKUP fails closed.
   sp_owed prune --pr 101
   [ "$orc" = 2 ] && grep -qF 'cannot derive GitHub owner/repo' "$TMP/owed-out" || bad_fc+=" [non-gh:$orc:$(cat "$TMP/owed-out")]"
   # Non-executable lookup override fails closed.
   OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$TMP/no-such-lookup sp_owed prune --pr 101
   [ "$orc" = 2 ] && grep -qF 'not an executable file' "$TMP/owed-out" || bad_fc+=" [bad-exec:$orc:$(cat "$TMP/owed-out")]"
-  # Failing or malformed open-pr-heads / pr-info fails closed without deleting anything.
-  for bad_mode in fail-open bad-open bad-info mismatch-pages; do
+  # Failing or malformed open-pr-heads / pr-info (including unterminated malformed final line) fails closed.
+  for bad_mode in fail-open bad-open bad-no-nl-open bad-info mismatch-pages; do
     FAKE_LOOKUP_MODE=$bad_mode OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --pr 101
     [ "$orc" = 2 ] || bad_fc+=" [$bad_mode:$orc:$(cat "$TMP/owed-out")]"
   done
+  # Unterminated valid final open-head line still protects that open PR head.
+  FAKE_LOOKUP_MODE=no-nl-open OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --dry-run --pr 101
+  [ "$orc" = 0 ] && grep -qF "kept refs/owed-runs/$sp_open_shared:" "$TMP/owed-out" &&
+    ! grep -qF "would prune refs/owed-runs/$sp_open_shared" "$TMP/owed-out" ||
+    bad_fc+=" [no-nl-open:$orc:$(cat "$TMP/owed-out")]"
   # Shallow clone refuses without deleting.
   sp_shallow=$TMP/owed-superseded-shallow
   git clone -q --depth=1 "file://$sp_remote" "$sp_shallow"
@@ -5079,10 +5093,33 @@ LOOKUP
     OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup "$BASH" tools/owed-run.sh prune --pr 101) >"$TMP/owed-out" 2>&1 || sh_rc=$?
   [ "$sh_rc" = 2 ] && grep -qF 'shallow clone' "$TMP/owed-out" || bad_fc+=" [shallow:$sh_rc:$(cat "$TMP/owed-out")]"
   [ "$(sp_refs)" = "$sp_fc_before" ] || bad_fc+=" [fc changed refs!]"
+  # Concurrent record update before the delete push is rejected by --force-with-lease.
+  sp_lease_bin=$TMP/sp-lease-gitbin
+  mkdir -p "$sp_lease_bin"
+  sp_new_commit=$(printf 'owed-run record\n\n%s\n' "$(run_line "$sp_tip1" 'build @train -j 1')" |
+    git -C "$sp_work" commit-tree "$sp_tip1^{tree}" -p "$sp_tip1")
+  cat >"$sp_lease_bin/git" <<LEASEGIT
+#!/bin/sh
+for a do
+  case \$a in
+    push)
+      "$GIT" -C "$sp_work" push -q -f "$sp_remote" "$sp_new_commit:refs/owed-runs/$sp_tip1"
+      exec "$GIT" "\$@" ;;
+  esac
+done
+exec "$GIT" "\$@"
+LEASEGIT
+  chmod +x "$sp_lease_bin/git"
+  lease_rc=0
+  (cd "$sp_work" && PATH=$sp_lease_bin:$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$sp_remote \
+    OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup "$BASH" tools/owed-run.sh prune --pr 101) >"$TMP/owed-out" 2>&1 || lease_rc=$?
+  lease_oid=$(git -C "$sp_work" ls-remote "$sp_remote" "refs/owed-runs/$sp_tip1" | awk '{ print $1 }')
+  [ "$lease_rc" = 2 ] && [ "$lease_oid" = "$sp_new_commit" ] ||
+    bad_fc+=" [lease:rc=$lease_rc oid=$lease_oid expected=$sp_new_commit out=$(cat "$TMP/owed-out")]"
   if [ -z "$bad_fc" ]; then
-    report 0 'prune fails closed on CLI errors, lookup failures/malformed output, non-GitHub URLs and shallow clones'
+    report 0 'prune fails closed on CLI errors, lookup failures/malformed output, non-GitHub URLs, shallow clones and concurrent updates'
   else
-    report 1 'prune fails closed on CLI errors, lookup failures/malformed output, non-GitHub URLs and shallow clones' "$bad_fc"
+    report 1 'prune fails closed on CLI errors, lookup failures/malformed output, non-GitHub URLs, shallow clones and concurrent updates' "$bad_fc"
   fi
 fi
 
