@@ -15,14 +15,17 @@ module Outcome = Ir.Schedule_outcome
 module Idx = Ir.Indexing
 
 let node = Ll_test.node_factory ~first_id:1_463_300_000 ~dims:[| 4 |] ()
-let refusal_detail = function Ok _ -> None | Error cause -> Some (Outcome.detail_of_cause cause)
+
+let refusal_detail = function
+  | Ok _ -> None
+  | Error (Outcome.Illegal_schedule { detail; _ }) -> Some detail
+  | Error cause ->
+      failwith ("unexpected non-Illegal_schedule refusal: " ^ Outcome.detail_of_cause cause)
 
 let has_sub ~sub res =
   match refusal_detail res with
   | Some detail -> String.is_substring detail ~substring:sub
   | None -> false
-
-let apply_detail sched opt = refusal_detail (Sched.apply_classified sched opt)
 
 (* Every refusal's [Schedule.apply] exception text agrees byte-for-byte with [apply_classified]'s
    [Error] detail. *)
@@ -63,13 +66,16 @@ let () =
     (has_sub ~sub:"Staged_compilation" (Sched.apply_classified sched_ts opt_ts)
     && agrees_with_apply sched_ts opt_ts)
 
-(* --- 2. [coalesce_body]: right-to-left on [Seq], [Set], [Binop], and [If]. --- *)
+(* --- 2. [coalesce_body]: right-to-left on [Seq], [Set], [Set_dynamic], [Binop], [Ternop], [If],
+   and [orig_indices]-before-[body] on [Local_scope] and [Read_local_scope]. --- *)
 let () =
   let open Ll_test in
   let x = node ~dims:[| 4; 4 |] "coal_x"
   and y = node ~dims:[| 4; 4 |] "coal_y"
+  and z = node ~dims:[| 4; 4 |] "coal_z"
+  and ls_tn = node ~dims:[| 4; 4 |] "coal_ls"
   and out = node ~dims:[| 4; 4 |] "coal_out" in
-  List.iter [ x; y; out ] ~f:materialize;
+  List.iter [ x; y; z; ls_tn; out ] ~f:materialize;
   let coalesce_of name build =
     let o = sym () and i = sym () in
     let raw = loop_n o 4 (loop_n i 4 (set out [| iter o; iter i |] (get x [| iter o; iter i |]))) in
@@ -141,7 +147,111 @@ let () =
   p "coalesce_body If: body refusal wins before cond refusal"
     (has_sub ~sub:"the write " (Sched.apply_classified sch_if_both opt_if_both));
   p "coalesce_body If twin: fixing body exposes cond read refusal"
-    (has_sub ~sub:"the read " (Sched.apply_classified sch_if_cond opt_if_cond))
+    (has_sub ~sub:"the read " (Sched.apply_classified sch_if_cond opt_if_cond));
+  (* 2e. Set_dynamic: [mentioned idcs] wins before [llsc], which wins before [dyn_value]. *)
+  let opt_sd_idcs, sch_sd_idcs =
+    coalesce_of "coal_sd_idcs" (fun o i ->
+        scatter ~tn:out
+          ~idcs:[| fixed 0; iter i |]
+          ~dyn_axis:0
+          ~dyn_value:(get y [| iter i; iter o |], Ir.Ops.single)
+          (get x [| iter i; iter o |]))
+  in
+  let opt_sd_both, sch_sd_both =
+    coalesce_of "coal_sd_both" (fun o i ->
+        scatter ~tn:out
+          ~idcs:[| fixed 0; fixed 0 |]
+          ~dyn_axis:0
+          ~dyn_value:(get y [| iter i; iter o |], Ir.Ops.single)
+          (get x [| iter i; iter o |]))
+  in
+  let opt_sd_dyn, sch_sd_dyn =
+    coalesce_of "coal_sd_dyn" (fun o i ->
+        scatter ~tn:out
+          ~idcs:[| fixed 0; fixed 0 |]
+          ~dyn_axis:0
+          ~dyn_value:(get y [| iter i; iter o |], Ir.Ops.single)
+          (get x [| iter o; iter i |]))
+  in
+  p "coalesce_body Set_dynamic: opaque dynamic-write idcs wins before RHS llsc"
+    (has_sub ~sub:"a dynamic write" (Sched.apply_classified sch_sd_idcs opt_sd_idcs));
+  p "coalesce_body Set_dynamic: RHS llsc refusal (x) wins before dyn_value refusal (y)"
+    (has_sub ~sub:"coal_x" (Sched.apply_classified sch_sd_both opt_sd_both));
+  p "coalesce_body Set_dynamic twin: fixing llsc exposes dyn_value refusal (y)"
+    (has_sub ~sub:"coal_y" (Sched.apply_classified sch_sd_dyn opt_sd_dyn));
+  (* 2f. Ternop: right-to-left (c -> b -> a). *)
+  let opt_ter_all, sch_ter_all =
+    coalesce_of "coal_ter_all" (fun o i ->
+        set out
+          [| iter o; iter i |]
+          (where_
+             (get x [| iter i; iter o |])
+             (get y [| iter i; iter o |])
+             (get z [| iter i; iter o |])))
+  in
+  let opt_ter_ab, sch_ter_ab =
+    coalesce_of "coal_ter_ab" (fun o i ->
+        set out
+          [| iter o; iter i |]
+          (where_
+             (get x [| iter i; iter o |])
+             (get y [| iter i; iter o |])
+             (get z [| iter o; iter i |])))
+  in
+  let opt_ter_a, sch_ter_a =
+    coalesce_of "coal_ter_a" (fun o i ->
+        set out
+          [| iter o; iter i |]
+          (where_
+             (get x [| iter i; iter o |])
+             (get y [| iter o; iter i |])
+             (get z [| iter o; iter i |])))
+  in
+  p "coalesce_body Ternop: third operand refusal (z) wins before second (y) and first (x)"
+    (has_sub ~sub:"coal_z" (Sched.apply_classified sch_ter_all opt_ter_all));
+  p "coalesce_body Ternop twin 1: fixing third operand exposes second operand refusal (y)"
+    (has_sub ~sub:"coal_y" (Sched.apply_classified sch_ter_ab opt_ter_ab));
+  p
+    "coalesce_body Ternop twin 2: fixing third and second operands exposes first operand refusal \
+     (x)"
+    (has_sub ~sub:"coal_x" (Sched.apply_classified sch_ter_a opt_ter_a));
+  (* 2g. Local_scope: [orig_indices] wins before [body]; fixing [orig_indices] exposes [body]. *)
+  let opt_ls_both, sch_ls_both =
+    coalesce_of "coal_ls_both" (fun o i ->
+        set out
+          [| iter o; iter i |]
+          (scope ~orig_indices:[| iter i; iter o |] ls_tn (get x [| iter i; iter o |])))
+  in
+  let opt_ls_body, sch_ls_body =
+    coalesce_of "coal_ls_body" (fun o i ->
+        set out
+          [| iter o; iter i |]
+          (scope ~orig_indices:[| iter o; iter i |] ls_tn (get x [| iter i; iter o |])))
+  in
+  p "coalesce_body Local_scope: orig_indices refusal wins before body refusal"
+    (has_sub ~sub:"the scope " (Sched.apply_classified sch_ls_both opt_ls_both));
+  p "coalesce_body Local_scope twin: fixing orig_indices exposes body read refusal (x)"
+    (has_sub ~sub:"coal_x" (Sched.apply_classified sch_ls_body opt_ls_body));
+  (* 2h. Read_local_scope (via Round_read): [orig_indices] wins before [body]. *)
+  let round_scope ~orig_indices v =
+    LL.Round_read (Option.value_exn (LL.read_of_scalar (scope ~orig_indices ls_tn v)), Ir.Ops.single)
+  in
+  let opt_rls_both, sch_rls_both =
+    coalesce_of "coal_rls_both" (fun o i ->
+        set out
+          [| iter o; iter i |]
+          (round_scope ~orig_indices:[| iter i; iter o |] (get x [| iter i; iter o |])))
+  in
+  let opt_rls_body, sch_rls_body =
+    coalesce_of "coal_rls_body" (fun o i ->
+        set out
+          [| iter o; iter i |]
+          (round_scope ~orig_indices:[| iter o; iter i |] (get x [| iter i; iter o |])))
+  in
+  p "coalesce_body Read_local_scope: orig_indices refusal wins before body refusal"
+    (has_sub ~sub:"the scope " (Sched.apply_classified sch_rls_both opt_rls_both));
+  p "coalesce_body Read_local_scope twin: fixing orig_indices exposes body read refusal (x)"
+    (has_sub ~sub:"coal_x" (Sched.apply_classified sch_rls_body opt_rls_body))
 
 (* --- 3. [find_plain_write] (Fuse_epilogue): [Seq (a, b)] evaluates [b] before [a]. --- *)
 let () =
@@ -352,5 +462,4 @@ let () =
        (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:coal_p opt));
   p "sketch_schedule twin with sk_coalesce=None reaches family_schedule's no-matmul refusal"
     (has_sub ~sub:"no matmul micro-kernel detected"
-       (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:plain_p opt));
-  ignore (apply_detail [ refusing ] opt : string option)
+       (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:plain_p opt))

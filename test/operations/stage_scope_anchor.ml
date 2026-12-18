@@ -133,7 +133,8 @@ let refusal ~name sched o =
   | Error (Outcome.Illegal_schedule { detail; _ }) ->
       Stdio.eprintf "stage_scope_anchor: %s refused: %s (not part of the golden)\n%!" name detail;
       Some detail
-  | Error _ -> None
+  | Error cause ->
+      failwith ("unexpected non-Illegal_schedule refusal: " ^ Outcome.detail_of_cause cause)
 
 let names_anchor ~anchor detail =
   String.is_prefix detail ~prefix:"Schedule.Stage:"

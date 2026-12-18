@@ -251,7 +251,8 @@ let refusal ~name sched o =
   | Error (Outcome.Illegal_schedule { check; detail }) ->
       Stdio.eprintf "privatize_recheck: %s refused: %s (not part of the golden)\n%!" name detail;
       Some (check, detail)
-  | Error _ -> None
+  | Error cause ->
+      failwith ("unexpected non-Illegal_schedule refusal: " ^ Outcome.detail_of_cause cause)
 
 (* Refused at the op [op], the detail saying [what]. *)
 let refused ~name ~op ~check ~what sched o =

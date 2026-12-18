@@ -62,7 +62,7 @@ let () =
     | Ok (_ : LL.optimized) -> None
     | Error (Outcome.Illegal_schedule { check; detail }) when String.equal check "Schedule.apply" ->
         Some detail
-    | Error _ -> None
+    | Error cause -> failwith ("unexpected refusal cause: " ^ Outcome.detail_of_cause cause)
   in
   p "the Fuse_epilogue precondition refusal is raised typed, as Illegal_schedule at Transform"
     (Option.exists refusal_detail ~f:(String.is_prefix ~prefix:refusal_prefix));
@@ -157,7 +157,7 @@ let () =
     | Error (Outcome.Illegal_schedule { check; detail }) when String.equal check "Autotune.sketch"
       ->
         Some detail
-    | Error _ -> None
+    | Error cause -> failwith ("unexpected refusal cause: " ^ Outcome.detail_of_cause cause)
   in
   let builder_detail = refusal () in
   p "the builder's no-conv-site precondition refuses typed, as Illegal_schedule \"Autotune.sketch\""
@@ -271,7 +271,8 @@ let () =
       match Sched.apply_classified [ Sched.Unroll { axis; materialize = true } ] opt with
       | Ok result -> Ok result.LL.llc
       | Error (Outcome.Illegal_schedule { detail; _ }) -> Error detail
-      | Error cause -> Error (Outcome.detail_of_cause cause)
+      | Error cause ->
+          failwith ("unexpected non-Illegal_schedule refusal: " ^ Outcome.detail_of_cause cause)
     in
     (result, Stdlib.Gc.minor_words () -. before)
   in

@@ -8,6 +8,16 @@ coalesce_body Binop: right operand refusal (y) wins before left operand refusal 
 coalesce_body Binop twin: fixing right operand exposes left operand refusal (x): true
 coalesce_body If: body refusal wins before cond refusal: true
 coalesce_body If twin: fixing body exposes cond read refusal: true
+coalesce_body Set_dynamic: opaque dynamic-write idcs wins before RHS llsc: true
+coalesce_body Set_dynamic: RHS llsc refusal (x) wins before dyn_value refusal (y): true
+coalesce_body Set_dynamic twin: fixing llsc exposes dyn_value refusal (y): true
+coalesce_body Ternop: third operand refusal (z) wins before second (y) and first (x): true
+coalesce_body Ternop twin 1: fixing third operand exposes second operand refusal (y): true
+coalesce_body Ternop twin 2: fixing third and second operands exposes first operand refusal (x): true
+coalesce_body Local_scope: orig_indices refusal wins before body refusal: true
+coalesce_body Local_scope twin: fixing orig_indices exposes body read refusal (x): true
+coalesce_body Read_local_scope: orig_indices refusal wins before body refusal: true
+coalesce_body Read_local_scope twin: fixing orig_indices exposes body read refusal (x): true
 find_plain_write Seq(Set_dynamic, non-range If): later guarded-write refusal wins: true
 find_plain_write Seq(non-range If, Set_dynamic): later dynamic-write refusal wins: true
 privatize_plan multi-copy Seq(Scan, no-acc): later no-accesses copy wins (right-to-left): true

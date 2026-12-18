@@ -39,7 +39,8 @@ let privatize_refusal ?(static_indices = []) ~name ~target ~over llc =
   with
   | Ok (_ : LL.optimized) -> None
   | Error (Outcome.Illegal_schedule { check; _ }) -> Some check
-  | Error _ -> None
+  | Error cause ->
+      failwith ("unexpected non-Illegal_schedule refusal: " ^ Outcome.detail_of_cause cause)
 
 let simplify_and_count ~static_indices cond =
   let ip = Ops.index_prec () in

@@ -5322,6 +5322,10 @@ let model_operand_loads ~(capabilities : Ir.Backend_intf.codegen_capabilities) (
     =
   CM.operand_load_count ~capabilities opt
 
+let apply_seeded_candidate ~accum_prec ~static_indices p pre =
+  Result.bind (sketch_schedule ~accum_prec ~p pre) ~f:(fun sched ->
+      Sched.apply_classified ~static_indices sched (LL.hermetic_copy pre))
+
 (* The branch-and-bound walk over the factored matmul family (gh-ocannl-514 phase 4), shared by
    [model_default] and the tests that drive it with stand-in limits and load rules: verdict-carrying
    children are the construction-time fathoms, and the bound is the schedule-invariant roofline
@@ -5360,11 +5364,7 @@ let model_family_search ?(on_rejected = fun () -> ()) ?(admit = fun _ -> true)
         CM.roofline_seconds ?peak_flops ?peak_memory_bandwidth ~flops:f.CM.fr_flops
           ~bytes:(f.CM.fr_bytes + inc) ()
       in
-      let applied p =
-        Result.ok
-          (Result.bind (sketch_schedule ~accum_prec ~p base_opt) ~f:(fun sched ->
-               Sched.apply_classified ~static_indices sched (LL.hermetic_copy base_opt)))
-      in
+      let applied p = Result.ok (apply_seeded_candidate ~accum_prec ~static_indices p base_opt) in
       let score_sketch p =
         if not (admit p) then (
           on_excluded ();
@@ -5774,10 +5774,6 @@ let seeded_candidate_refusals () =
         Some (sketch_params_label p ^ " declined on the segment: " ^ Outcome.detail_of_cause cause)
   in
   (first_refusal, record)
-
-let apply_seeded_candidate ~accum_prec ~static_indices p pre =
-  Result.bind (sketch_schedule ~accum_prec ~p pre) ~f:(fun sched ->
-      Sched.apply_classified ~static_indices sched (LL.hermetic_copy pre))
 
 (* [valid] is the candidates that validated, in preference order, forced only as far as [admit]
    needs. *)

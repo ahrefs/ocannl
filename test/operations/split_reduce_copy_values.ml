@@ -70,6 +70,13 @@ let run_twice ~name opt ~x ~y =
 
 let remedy_phrase = "apply Split_reduce before materializing Unroll or Partition"
 
+let apply_illegal sched opt =
+  match Sched.apply_classified sched opt with
+  | Ok accepted -> Ok accepted
+  | Error (Outcome.Illegal_schedule { check; detail }) -> Error (check, detail)
+  | Error cause ->
+      failwith ("unexpected non-Illegal_schedule refusal: " ^ Outcome.detail_of_cause cause)
+
 let is_copy_refusal = function
   | Error (check, detail) ->
       String.equal check "Schedule.apply"
@@ -110,12 +117,7 @@ let () =
   in
   let sr_op, _, _, _ = Sched.split_reduce ~axis:k ~target:y ~num_blocks:2 in
   let before = snapshot unrolled in
-  let outcome =
-    match Sched.apply_classified [ sr_op ] unrolled with
-    | Ok accepted -> Ok accepted
-    | Error (Outcome.Illegal_schedule { check; detail }) -> Error (check, detail)
-    | Error cause -> Error ("", Outcome.detail_of_cause cause)
-  in
+  let outcome = apply_illegal [ sr_op ] unrolled in
   let after = snapshot unrolled in
   (match outcome with
   | Error _ -> p "nested Unroll then Split_reduce produces no wrong executed value" true
@@ -141,12 +143,7 @@ let () =
   let sr_c, _, _, _ = Sched.split_reduce ~axis:k_c ~target:y_c ~num_blocks:2 in
   let before_c = snapshot opt_chain in
   let chain_outcome =
-    match
-      Sched.apply_classified [ Sched.Unroll { axis = j_c; materialize = true }; sr_c ] opt_chain
-    with
-    | Ok accepted -> Ok accepted
-    | Error (Outcome.Illegal_schedule { check; detail }) -> Error (check, detail)
-    | Error cause -> Error ("", Outcome.detail_of_cause cause)
+    apply_illegal [ Sched.Unroll { axis = j_c; materialize = true }; sr_c ] opt_chain
   in
   let after_c = snapshot opt_chain in
   (match chain_outcome with
@@ -190,12 +187,7 @@ let () =
     (List.length (LL.flat_lines [ partitioned.LL.llc ]) = 1 && count_loops k partitioned.LL.llc = 2);
   let sr_op, _, _, _ = Sched.split_reduce ~axis:k ~target:y ~num_blocks:2 in
   let before = snapshot partitioned in
-  let outcome =
-    match Sched.apply_classified [ sr_op ] partitioned with
-    | Ok accepted -> Ok accepted
-    | Error (Outcome.Illegal_schedule { check; detail }) -> Error (check, detail)
-    | Error cause -> Error ("", Outcome.detail_of_cause cause)
-  in
+  let outcome = apply_illegal [ sr_op ] partitioned in
   let after = snapshot partitioned in
   p "nested Partition then Split_reduce refuses as Illegal_schedule naming copy count and remedy"
     (is_copy_refusal outcome);
@@ -212,12 +204,7 @@ let () =
   let part_pc, _ = Sched.partition ~axis:j_pc ~breakpoints:[ 1 ] in
   let sr_pc, _, _, _ = Sched.split_reduce ~axis:k_pc ~target:y_pc ~num_blocks:2 in
   let before_pc = snapshot opt_pc in
-  let pc_outcome =
-    match Sched.apply_classified [ part_pc; sr_pc ] opt_pc with
-    | Ok accepted -> Ok accepted
-    | Error (Outcome.Illegal_schedule { check; detail }) -> Error (check, detail)
-    | Error cause -> Error ("", Outcome.detail_of_cause cause)
-  in
+  let pc_outcome = apply_illegal [ part_pc; sr_pc ] opt_pc in
   let after_pc = snapshot opt_pc in
   p
     "single-chain [Partition; Split_reduce] refuses as Illegal_schedule naming copy count and \

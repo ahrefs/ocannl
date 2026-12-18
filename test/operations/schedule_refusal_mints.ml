@@ -84,7 +84,11 @@ let minted_tile_id (opt, op) =
   | _ -> None
 
 let refusal_detail f =
-  match f () with Error (Outcome.Illegal_schedule { detail; _ }) -> Some detail | _ -> None
+  match f () with
+  | Ok (_ : LL.optimized) -> None
+  | Error (Outcome.Illegal_schedule { detail; _ }) -> Some detail
+  | Error cause ->
+      failwith ("unexpected non-Illegal_schedule refusal: " ^ Outcome.detail_of_cause cause)
 
 (* [op] refuses on [opt] with a detail starting [prefix] (and containing [substring], if given),
    leaving [opt] as it was and consuming no tile or symbol id. *)
