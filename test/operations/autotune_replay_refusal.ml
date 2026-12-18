@@ -98,22 +98,16 @@ let canon =
   in
   SC.canonicalize (Option.value_exn ~here:[%here] !captured)
 
-let backend = Context.backend_name base_ctx
-let timing_identity = Context.timing_identity base_ctx
-let limits = Context.hardware_limits base_ctx
-let capabilities = Context.codegen_capabilities base_ctx
+module Observing = Autotune.Make (Scripted_search.Driver)
 
-let key =
-  Cache_plant.key ~backend
-    ~facts:(Context.backend_facts_of_name backend)
-    ~timing_identity ~limits ~capabilities canon
+let base_snap = Cache_plant_ctx.snapshot base_ctx
 
 (* Timed-cache reuse needs a concrete device identity; without one nothing is looked up. *)
-let cache_available = Option.is_some key
+let cache_available = Cache_plant_ctx.keyed base_snap
 
-(* Each leg records its I/O, and a claim resting on the replay is waived where the plant's store or
-   the call's lookup was refused ([Cache_plant.unless_unkeyed_or_refused]). *)
-let replay_claim ?unless = Cache_plant.unless_unkeyed_or_refused ?unless ~identity:cache_available
+(* Each leg records its producers, and a claim resting on the replay is waived where the plant or
+   the search was unkeyed or its cache I/O was refused ([Cache_plant.rests_on]). *)
+let replay_claim ?unless producers label b = Cache_plant.rests_on ?unless producers label b
 
 (* Every planted store, for the one claim no refusal waives: a deterministic refusal (a rejected
    filename, a commit that always fails) would otherwise turn every claim above into a permanent
@@ -121,25 +115,23 @@ let replay_claim ?unless = Cache_plant.unless_unkeyed_or_refused ?unless ~identi
 let planted = ref []
 
 let plant ~saved ~segments =
-  let ios =
-    Cache_plant.plant ~saved ?segments ~cache_dir ~backend
-      ~facts:(Context.backend_facts_of_name backend)
-      ~timing_identity ~limits ~capabilities canon
-  in
-  planted := !planted @ ios;
-  ios
+  let p = Cache_plant_ctx.plant ~saved ?segments ~cache_dir base_snap canon in
+  planted := !planted @ p.Cache_plant.ios;
+  p
 
-(* The call's report and values, and its lookups -- what a replay claim rests on beside the plant
+(* The call's report, values, and lookup producer -- what a replay claim rests on beside the plant
    (the re-search's own store does not). *)
 let tune ~search =
   let report = ref None in
-  let (ctx, routine), ios =
+  let ((ctx, routine), observed), ios =
     SC.recording_cache_io (fun () ->
-        Autotune.tune ~search ~name:"replay_refusal" ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
-          ~log:false ~progress:false
-          ~report:(fun r -> report := Some r)
-          (Context.cpu ()) comp Ir.Indexing.Empty)
+        Scripted_search.with_observed_identity (fun () ->
+            Observing.tune ~search ~name:"replay_refusal" ~beam_width:1 ~rounds:0 ~repeats:1
+              ~cache_dir ~log:false ~progress:false
+              ~report:(fun r -> report := Some r)
+              (Context.cpu ()) comp Ir.Indexing.Empty))
   in
+  let keyed = Option.value_exn ~here:[%here] observed in
   let ctx = Context.run ctx routine in
   let values = Context.get_values ctx c.Tensor.value in
   Context.release ctx;
@@ -147,7 +139,7 @@ let tune ~search =
     List.filter ios ~f:(fun (io : SC.cache_io) ->
         match io.SC.op with SC.Lookup -> true | SC.Store -> false)
   in
-  (values, Option.value_exn ~here:[%here] !report, lookups)
+  (values, Option.value_exn ~here:[%here] !report, { Cache_plant.keyed; ios = lookups })
 
 let approx_tol _ = 1e-4
 
@@ -192,19 +184,20 @@ let baseline_claim (r : Autotune.report) ios label b =
 let () =
   (* --- 1. A whole-routine winner with a dangling minted-symbol reference. --- *)
   let dangling = [ SC.Swap { outer = SC.Minted (0, SC.Split_outer); inner = SC.Base 0 } ] in
-  let planted_io = plant ~saved:dangling ~segments:None in
-  let values, r, lookups = tune ~search:false in
-  let ios = planted_io @ lookups in
-  replay_claim ios "with search off, the corrupt winner's replay is refused with a typed cause"
+  let planted_p = plant ~saved:dangling ~segments:None in
+  let values, r, search_p = tune ~search:false in
+  let producers = [ planted_p; search_p ] in
+  replay_claim producers
+    "with search off, the corrupt winner's replay is refused with a typed cause"
     (refused_by ~check:"Schedule_cache.of_saved" r);
-  replay_claim ios "with search off, the call compiles the untuned default"
+  replay_claim producers "with search off, the call compiles the untuned default"
     (outcome_is "search-disabled" r);
   p_close "with search off, the untuned default computes the right values" values expected
     ~tol:approx_tol;
   (* Re-run, from a fresh plant, while the host refuses the relinked baseline's window. *)
   let rec re_search attempt =
-    let planted_io = plant ~saved:dangling ~segments:None in
-    let values, r, lookups = tune ~search:true in
+    let planted_p = plant ~saved:dangling ~segments:None in
+    let values, r, search_p = tune ~search:true in
     if Option.is_some r.Autotune.baseline_refusal && attempt < baseline_attempts then (
       Stdio.eprintf
         "re-search attempt %d of %d (not part of the golden): the baseline's timing window was \
@@ -213,18 +206,19 @@ let () =
         attempt baseline_attempts
         (Option.value_map r.Autotune.baseline_refusal ~default:"-" ~f:Autotune.batch_admission_name);
       re_search (attempt + 1))
-    else (planted_io @ lookups, values, r)
+    else ([ planted_p; search_p ], values, r)
   in
-  let ios, values, r = re_search 1 in
-  replay_claim ios "the corrupt winner's replay is refused with a typed cause"
+  let producers, values, r = re_search 1 in
+  replay_claim producers "the corrupt winner's replay is refused with a typed cause"
     (refused_by ~check:"Schedule_cache.of_saved" r);
   replay_claim
     ~unless:(Tune_counts.unless_untimed (Some r))
-    ios "the refused replay re-searches" (outcome_is "searched" r);
+    producers "the refused replay re-searches" (outcome_is "searched" r);
   (* gh-ocannl-1326: the baseline is released before a replay compile, so that the two are never
      resident together; the re-search a refused replay leads to relinks it, and on cc, where it is
      dispatched, times it. *)
-  baseline_claim r ios "the re-search times the baseline the replay released" (baseline_timed r);
+  baseline_claim r producers "the re-search times the baseline the replay released"
+    (baseline_timed r);
   p_close "the re-searched routine computes the right values" values expected ~tol:approx_tol;
 
   (* --- 2. A split-reduce winner whose prelude names a tensor node the routine lacks. --- *)
@@ -232,18 +226,18 @@ let () =
     (match SC.tn_of_ref canon 99 with
     | _ -> false
     | exception Outcome.Cause_at (_, Outcome.Illegal_schedule _) -> true);
-  let planted_io =
+  let planted_p =
     plant
       ~saved:[ SC.Split_reduce { axis = SC.Base 0; target = 99; num_blocks = 2 } ]
       ~segments:(Some [ { SC.seg_kind = `Normal; seg_units = 1; seg_digest = ""; seg_saved = [] } ])
   in
-  let values, r, lookups = tune ~search:true in
-  let ios = planted_io @ lookups in
-  replay_claim ios "the corrupt split-reduce prelude's replay is refused with a typed cause"
+  let values, r, search_p = tune ~search:true in
+  let producers = [ planted_p; search_p ] in
+  replay_claim producers "the corrupt split-reduce prelude's replay is refused with a typed cause"
     (refused_by ~check:"Schedule_cache.tn_of_ref" r);
   replay_claim
     ~unless:(Tune_counts.unless_untimed (Some r))
-    ios "the refused prelude re-searches" (outcome_is "searched" r);
+    producers "the refused prelude re-searches" (outcome_is "searched" r);
   p_close "the routine re-searched past the refused prelude computes the right values" values
     expected ~tol:approx_tol;
   (* --- 3. gh-ocannl-1326: the baseline a replay released is relinked when the replay is refused,
@@ -256,7 +250,7 @@ let () =
      lookup (the stale replay is refused at its transform, before it allocates) is the relink's, the
      next one the floor's. --- *)
   let relink_leg ~refusals =
-    let planted_io = plant ~saved:dangling ~segments:None in
+    let planted_p = plant ~saved:dangling ~segments:None in
     let report = ref None and attempts = ref [] in
     let looked_up = ref false and refused = ref 0 in
     let refuse_relink (point : Ir.Resource_fault_injection.point) =
@@ -269,26 +263,28 @@ let () =
                { backend = "simulated"; requested = 1; free = Some 0; detail = "gh-ocannl-1326" })
       | _ -> ()
     in
-    let raised, ios =
+    let (raised, observed), ios =
       SC.recording_cache_io (fun () ->
-          match
-            Autotune.Seam.with_value Autotune.on_candidate_attempt
-              (fun label -> attempts := label :: !attempts)
-              (fun () ->
-                Ir.Resource_fault_injection.with_callback refuse_relink ~f:(fun () ->
-                    Autotune.tune ~search:true ~name:"replay_refusal" ~beam_width:1 ~rounds:0
-                      ~repeats:1 ~cache_dir ~log:false ~progress:false
-                      ~report:(fun r -> report := Some r)
-                      (Context.cpu ()) comp Ir.Indexing.Empty))
-          with
-          | _ -> false
-          | exception Utils.User_error _ -> true)
+          Scripted_search.with_observed_identity (fun () ->
+              match
+                Autotune.Seam.with_value Autotune.on_candidate_attempt
+                  (fun label -> attempts := label :: !attempts)
+                  (fun () ->
+                    Ir.Resource_fault_injection.with_callback refuse_relink ~f:(fun () ->
+                        Observing.tune ~search:true ~name:"replay_refusal" ~beam_width:1 ~rounds:0
+                          ~repeats:1 ~cache_dir ~log:false ~progress:false
+                          ~report:(fun r -> report := Some r)
+                          (Context.cpu ()) comp Ir.Indexing.Empty))
+              with
+              | _ -> false
+              | exception Utils.User_error _ -> true))
     in
+    let keyed = Option.value_exn ~here:[%here] observed in
     let lookups =
       List.filter ios ~f:(fun (io : SC.cache_io) ->
           match io.SC.op with SC.Lookup -> true | SC.Store -> false)
     in
-    ( planted_io @ lookups,
+    ( [ planted_p; { Cache_plant.keyed; ios = lookups } ],
       raised,
       !refused,
       Option.value_exn ~here:[%here] !report,
@@ -299,35 +295,38 @@ let () =
         Outcome.equal_rejection_key d.Autotune.key
           (Outcome.Resource_exceeded_key Outcome.Device_memory))
   in
-  let ios, raised, refused, r, attempts = relink_leg ~refusals:1 in
-  replay_claim ios
+  let producers, raised, refused, r, attempts = relink_leg ~refusals:1 in
+  replay_claim producers
     "a device that refuses the relinked baseline alone, admitting the floor, still searches"
     (refused = 1 && (not raised) && outcome_is "searched" r && r.Autotune.baseline_declined);
-  replay_claim ios "the refused relink is the baseline's device-memory decline" (memory_decline r);
-  replay_claim ios "candidates are compiled after the refused relink"
+  replay_claim producers "the refused relink is the baseline's device-memory decline"
+    (memory_decline r);
+  replay_claim producers "candidates are compiled after the refused relink"
     (List.exists attempts ~f:(fun l -> not (String.equal l "baseline")));
-  let ios, raised, refused, r, attempts = relink_leg ~refusals:2 in
-  replay_claim ios "a device that refuses the relinked baseline and the floor refuses the search"
+  let producers, raised, refused, r, attempts = relink_leg ~refusals:2 in
+  replay_claim producers
+    "a device that refuses the relinked baseline and the floor refuses the search"
     (raised && refused = 2 && outcome_is "pre-search-failure" r && r.Autotune.baseline_declined);
-  replay_claim ios "the refusal carries the device-memory decline" (memory_decline r);
-  replay_claim ios "no candidate is compiled after the refused floor"
+  replay_claim producers "the refusal carries the device-memory decline" (memory_decline r);
+  replay_claim producers "no candidate is compiled after the refused floor"
     (List.equal String.equal attempts [ "baseline" ]);
   (* --- 4. gh-ocannl-1423's control: the relinked baseline's window refused at admission, as a
      loaded host refuses it, here on every host. The record names the baseline's refusal, and the
      claim that record gates would have failed, so leg 1 skips it rather than passing it. Waived
      like the other replay claims: where the plant was refused, an earlier leg's winner can replay
      and time nothing. --- *)
-  let planted_io = plant ~saved:dangling ~segments:None in
-  let _values, r, lookups =
+  let planted_p = plant ~saved:dangling ~segments:None in
+  let _values, r, search_p =
     Autotune.Seam.with_value Autotune.on_candidate_measured
       (fun ~label ~digest:_ ms -> if String.equal label "baseline" then Float.nan else ms)
       (fun () -> Autotune.with_uncontended_test_windows (fun () -> tune ~search:true))
   in
-  let ios = planted_io @ lookups in
-  replay_claim ios
+  let producers = [ planted_p; search_p ] in
+  replay_claim producers
     "a refused baseline window is recorded as the baseline's refusal, by a degenerate clock reading"
     (Option.equal Poly.equal r.Autotune.baseline_refusal (Some Autotune.Refused_unreadable));
-  replay_claim ios "a refused baseline window leaves the baseline untimed" (not (baseline_timed r));
+  replay_claim producers "a refused baseline window leaves the baseline untimed"
+    (not (baseline_timed r));
   (* A keyed plant always attempts its store. *)
   Cache_plant.not_every_store_refused ~expected:cache_available
     "not every planted entry's store was refused" !planted

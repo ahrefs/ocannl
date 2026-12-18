@@ -583,7 +583,8 @@ let () =
     List.filter_map leaves ~f:(fun p ->
         match
           Ir.Schedule.apply
-            (Autotune.sketch_schedule ~accum_prec:Fn.id ~p (hermetic lowered))
+            (Ir.Schedule.or_raise_transform
+               (Autotune.sketch_schedule ~accum_prec:Fn.id ~p (hermetic lowered)))
             (hermetic lowered)
         with
         | exception _ -> None
@@ -717,7 +718,11 @@ let () =
   p_all ~min:(List.length geometries)
     "every launch-sweep geometry's scheduled reduction carries 16 chains a thread" leaves
     ~f:(fun p ->
-      match Ir.Schedule.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p lowered) lowered with
+      match
+        Ir.Schedule.apply
+          (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p lowered))
+          lowered
+      with
       | exception _ -> false
       | post ->
           CM.launch_contexts ~is_private:(CM.private_in post) post.LL.llc

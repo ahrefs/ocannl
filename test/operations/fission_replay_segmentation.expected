@@ -17,6 +17,7 @@ a segmentation with an empty segment is refused: true
 a segmentation at other boundaries still partitions the routine: true
 its segments are not the ones the schedules were saved against: true
 a stored segmentation that no longer applies declines to a re-search: true
+not every planted schedule-cache store was refused: true
 the re-searched routine computes the right values: true
 the routine has two segments with one structural digest: true
 the twins carry different schedules: true

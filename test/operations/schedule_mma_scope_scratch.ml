@@ -285,7 +285,9 @@ let () =
   let accum_prec = (Context.codegen_capabilities (Context.auto ())).accum_prec in
   let estimate p =
     Sched.workgroup_memory_bytes ~capabilities:charging
-      (Sched.apply (Autotune.sketch_schedule ~accum_prec ~p lowered) lowered)
+      (Sched.apply
+         (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p lowered))
+         lowered)
   in
   let kept ?capabilities cap sexp =
     List.mem (leaves ?capabilities (Some cap)) sexp ~equal:Sexp.equal

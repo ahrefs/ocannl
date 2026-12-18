@@ -1,0 +1,17 @@
+producer_of_ctx (Some -> None): reads timing_identity exactly once: true
+producer_of_ctx (Some -> None): producer is keyed from the first read: true
+producer_of_ctx (Some -> None): store committed under the first read's key: true
+producer_of_ctx (None -> Some): reads timing_identity exactly once: true
+producer_of_ctx (None -> Some): producer is unkeyed from the first read: true
+producer_of_ctx (None -> Some): no cache I/O is attempted: true
+producer_of_ctx (None -> Some): no entry is stored: true
+snapshot (Some -> None): reads timing_identity once across keyed, key and plant: true
+snapshot (Some -> None): keyed, key and plant all agree on the first read: true
+producer_of_ctx/snapshot: not every schedule-cache store was refused: true
+Scripted_search.search (Some -> None): driver timing_identity called once: true
+Scripted_search.search (Some -> None): observed.identity follows the single read: true
+Scripted_search.search (Some -> None): cache I/O attempted under the first read: true
+Scripted_search.search (None -> Some): driver timing_identity called once: true
+Scripted_search.search (None -> Some): observed.identity follows the single read: true
+Scripted_search.search (None -> Some): no cache I/O attempted: true
+Scripted_search.search: uninstrumented custom driver fails loudly: true

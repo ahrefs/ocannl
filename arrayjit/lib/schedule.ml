@@ -285,19 +285,107 @@ let find_loops ?in_scopes axis (llc : Low_level.t) : Low_level.t list =
 let find_loop ?in_scopes axis (llc : Low_level.t) : Low_level.t option =
   List.hd (find_loops ?in_scopes axis llc)
 
-(* gh-ocannl-1323: a deliberate schedule-op precondition refusal -- the op is not applicable to this
-   code, which is a statement about the candidate, not about the transform. It is raised typed at
-   its own site, so {!apply_classified} passes it through as a declined candidate while any OTHER
-   exception escaping a transform (an array bound, a [List.zip_exn], a bare [invalid_arg]) stays
-   untyped and is fatal under [strict_failure_classification]: that is what lets a search find a
-   transform bug instead of counting it as a decline. {!apply} re-renders the refusal as the
-   [Invalid_argument] its direct callers expect. Every [invalid_arg]/[failwith] that schedule
-   application can reach in this file is either this or carries an [(* invariant: ... *)] marker,
-   which [test/operations/schedule_refusal_scan] enforces. *)
+type refusal = Schedule_outcome.cause
+
+module Result_syntax = struct
+  let ( let* ) r f = Result.bind r ~f
+  let ( let+ ) r f = Result.map r ~f
+end
+
+let result_list_iter xs ~f = List.fold_result xs ~init:() ~f:(fun () x -> f x)
+
+let result_list_iteri xs ~f =
+  let rec go i = function
+    | [] -> Ok ()
+    | x :: xs -> Result.bind (f i x) ~f:(fun () -> go (i + 1) xs)
+  in
+  go 0 xs
+
+let result_list_map xs ~f =
+  let rec go acc = function
+    | [] -> Ok (List.rev acc)
+    | x :: xs -> Result.bind (f x) ~f:(fun y -> go (y :: acc) xs)
+  in
+  go [] xs
+
+let result_list_filter_map xs ~f =
+  let rec go acc = function
+    | [] -> Ok (List.rev acc)
+    | x :: xs -> Result.bind (f x) ~f:(function Some y -> go (y :: acc) xs | None -> go acc xs)
+  in
+  go [] xs
+
+let result_list_partition xs ~f =
+  let rec go trues falses = function
+    | [] -> Ok (List.rev trues, List.rev falses)
+    | x :: xs ->
+        Result.bind (f x) ~f:(fun keep ->
+            if keep then go (x :: trues) falses xs else go trues (x :: falses) xs)
+  in
+  go [] [] xs
+
+let result_array_iteri arr ~f =
+  let len = Array.length arr in
+  let rec go i = if i >= len then Ok () else Result.bind (f i arr.(i)) ~f:(fun () -> go (i + 1)) in
+  go 0
+
+let result_array_iter arr ~f = result_array_iteri arr ~f:(fun _ x -> f x)
+
+let result_array_map arr ~f =
+  let len = Array.length arr in
+  let rec go i acc =
+    if i >= len then Ok (Array.of_list_rev acc)
+    else Result.bind (f arr.(i)) ~f:(fun y -> go (i + 1) (y :: acc))
+  in
+  go 0 []
+
+let result_array_filter_mapi arr ~f =
+  let len = Array.length arr in
+  let rec go i acc =
+    if i >= len then Ok (Array.of_list_rev acc)
+    else
+      Result.bind
+        (f i arr.(i))
+        ~f:(function Some y -> go (i + 1) (y :: acc) | None -> go (i + 1) acc)
+  in
+  go 0 []
+
+let result_array_foldi arr ~init ~f =
+  let len = Array.length arr in
+  let rec go i acc =
+    if i >= len then Ok acc else Result.bind (f i acc arr.(i)) ~f:(fun acc' -> go (i + 1) acc')
+  in
+  go 0 init
+
+let result_option_iter o ~f = match o with None -> Ok () | Some x -> f x
+
+let result_option_map o ~f =
+  match o with None -> Ok None | Some x -> Result.map (f x) ~f:Option.some
+
+let fold_stmt_children_result ~stmt ~scalar llc =
+  Low_level.fold_stmt_children
+    ~stmt:(fun acc l -> Result.bind acc ~f:(fun () -> stmt l))
+    ~scalar:(fun acc s -> Result.bind acc ~f:(fun () -> scalar s))
+    ~init:(Ok ()) llc
+
+let fold_scalar_children_result ~stmt ~scalar llsc =
+  Low_level.fold_scalar_children
+    ~stmt:(fun acc l -> Result.bind acc ~f:(fun () -> stmt l))
+    ~scalar:(fun acc s -> Result.bind acc ~f:(fun () -> scalar s))
+    ~init:(Ok ()) llsc
+
+(* gh-ocannl-1323, gh-ocannl-1463 Slice 3: a deliberate schedule-op precondition refusal -- the op
+   is not applicable to this code, which is a statement about the candidate, not about the
+   transform. Returned as a typed [Result.Error] value at its own site, so {!apply_classified}
+   returns it as data while any exception escaping a transform (an array bound, a [List.zip_exn], a
+   bare [invalid_arg]) stays untyped and is fatal under [strict_failure_classification]: that is
+   what lets a search find a transform bug instead of counting it as a decline. {!apply} re-renders
+   the refusal as the [Invalid_argument] its direct callers expect. Every [invalid_arg]/[failwith]
+   that schedule application can reach in this file still carries an [(* invariant: ... *)] marker,
+   which [test/operations/schedule_refusal_scan] enforces until a mechanism types the raise
+   surface. *)
 let refuse ?(check = "Schedule.apply") detail =
-  raise
-    (Schedule_outcome.Cause_at
-       (Schedule_outcome.Transform, Schedule_outcome.Illegal_schedule { check; detail }))
+  Error (Schedule_outcome.Illegal_schedule { check; detail })
 
 (* Rewrites every [For_loop] whose index is [sym] (a materializing transform duplicates a loop per
    copy, and a later op must reach all the copies). Loops inside [Local_scope] bodies are IN scope
@@ -306,73 +394,89 @@ let refuse ?(check = "Schedule.apply") detail =
    subsequent left-to-right schedule operations ([Schedule.partition] returns the segment symbols
    precisely so callers can target them). An op that annotates such a loop with a hardware type is
    refused by the scope grammar {!apply_opt_op} checks (gh-ocannl-1467). *)
-let rewrite_loop_with_guards ~what ~sym ~(f : Low_level.scalar_arg list -> floop -> Low_level.t)
-    (llc : Low_level.t) : Low_level.t =
+let rewrite_loop_with_guards ~what ~sym
+    ~(f : Low_level.scalar_arg list -> floop -> (Low_level.t, refusal) Result.t) (llc : Low_level.t)
+    : (Low_level.t, refusal) Result.t =
   let open Low_level in
+  let open Result_syntax in
   let found = ref false in
   let rec go guards llc =
     match llc with
     | For_loop { index; from_; to_; body; axis } when Indexing.equal_symbol index sym ->
         found := true;
         f guards { index; from_; to_; body; axis }
-    | For_loop fc -> For_loop { fc with body = go guards fc.body }
+    | For_loop fc ->
+        let+ body = go guards fc.body in
+        For_loop { fc with body }
     | Seq (a, b) ->
         (* gh-ocannl-1974: last to first, spelled. [f] runs once per copy of the loop an earlier
            materializing operation left, and mints scopes or refuses there, so the order numbers the
            copies' scopes and picks the refusal; it is the one OCaml's unspecified argument
            evaluation gave in practice, kept so that no kernel moves. *)
-        let b = go guards b in
-        let a = go guards a in
+        let* b = go guards b in
+        let+ a = go guards a in
         Seq (a, b)
-    | If { cond; body } -> If { cond; body = go (cond :: guards) body }
+    | If { cond; body } ->
+        let+ body = go (cond :: guards) body in
+        If { cond; body }
     | Set s ->
-        let llsc' = go_scalar guards s.llsc in
+        let+ llsc' = go_scalar guards s.llsc in
         if phys_equal llsc' s.llsc then llc else Set { s with llsc = llsc' }
     | Set_dynamic ({ dyn_value = v, vp; llsc; _ } as s) ->
-        let llsc = go_scalar guards llsc in
-        let v = go_scalar guards v in
+        let* llsc = go_scalar guards llsc in
+        let+ v = go_scalar guards v in
         Set_dynamic { s with dyn_value = (v, vp); llsc }
-    | Set_local (id, llsc) -> Set_local (id, go_scalar guards llsc)
+    | Set_local (id, llsc) ->
+        let+ llsc = go_scalar guards llsc in
+        Set_local (id, llsc)
     | Set_from_vec ({ arg = a, ap; _ } as s) ->
-        Set_from_vec { s with arg = (go_scalar guards a, ap) }
-    | other -> other
-  and go_scalar guards (llsc : scalar_t) : scalar_t =
+        let+ a = go_scalar guards a in
+        Set_from_vec { s with arg = (a, ap) }
+    | other -> Ok other
+  and go_scalar guards (llsc : scalar_t) : (scalar_t, refusal) Result.t =
     match llsc with
-    | Local_scope ls -> Local_scope { ls with body = go guards ls.body }
+    | Local_scope ls ->
+        let+ body = go guards ls.body in
+        Local_scope { ls with body }
     | Get_dynamic ({ dyn_value = v, vp; _ } as g) ->
-        Get_dynamic { g with dyn_value = (go_scalar guards v, vp) }
+        let+ v = go_scalar guards v in
+        Get_dynamic { g with dyn_value = (v, vp) }
     | Ternop (op, (a, pa), (b, pb), (c, pc)) ->
-        let c' = go_scalar guards c in
-        let b' = go_scalar guards b in
-        let a' = go_scalar guards a in
+        let* c' = go_scalar guards c in
+        let* b' = go_scalar guards b in
+        let+ a' = go_scalar guards a in
         if phys_equal a a' && phys_equal b b' && phys_equal c c' then llsc
         else Ternop (op, (a', pa), (b', pb), (c', pc))
     | Binop (op, (a, pa), (b, pb)) ->
-        let b' = go_scalar guards b in
-        let a' = go_scalar guards a in
+        let* b' = go_scalar guards b in
+        let+ a' = go_scalar guards a in
         if phys_equal a a' && phys_equal b b' then llsc else Binop (op, (a', pa), (b', pb))
     | Unop (op, (a, pa)) ->
-        let a' = go_scalar guards a in
+        let+ a' = go_scalar guards a in
         if phys_equal a a' then llsc else Unop (op, (a', pa))
     | Round_read (r, t) ->
-        let r' = go_read guards r in
+        let+ r' = go_read guards r in
         if phys_equal r r' then llsc else Round_read (r', t)
     | Get_local _ | Get _ | Get_merge_buffer _ | Constant _ | Constant_bits _ | Embed_index _ ->
-        llsc
-  and go_read guards (r : read) : read =
+        Ok llsc
+  and go_read guards (r : read) : (read, refusal) Result.t =
     match r with
-    | Read_local_scope ls -> Read_local_scope { ls with body = go guards ls.body }
+    | Read_local_scope ls ->
+        let+ body = go guards ls.body in
+        Read_local_scope { ls with body }
     | Read_get_dynamic ({ dyn_value = v, vp; _ } as g) ->
-        Read_get_dynamic { g with dyn_value = (go_scalar guards v, vp) }
+        let+ v = go_scalar guards v in
+        Read_get_dynamic { g with dyn_value = (v, vp) }
     | Read_round (inner, t) ->
-        let inner' = go_read guards inner in
+        let+ inner' = go_read guards inner in
         if phys_equal inner inner' then r else Read_round (inner', t)
-    | Read_local _ | Read_get _ | Read_merge_buffer _ | Read_constant _ | Read_constant_bits _ -> r
+    | Read_local _ | Read_get _ | Read_merge_buffer _ | Read_constant _ | Read_constant_bits _ ->
+        Ok r
   in
-  let result = go [] llc in
+  let* result = go [] llc in
   if not !found then
-    refuse (what ^ ": no For_loop with index " ^ Indexing.symbol_ident sym ^ " in this routine");
-  result
+    refuse (what ^ ": no For_loop with index " ^ Indexing.symbol_ident sym ^ " in this routine")
+  else Ok result
 
 let rewrite_loop ~what ~sym ~f llc = rewrite_loop_with_guards ~what ~sym llc ~f:(fun _ -> f)
 
@@ -381,9 +485,10 @@ let rewrite_loop ~what ~sym ~f llc = rewrite_loop_with_guards ~what ~sym llc ~f:
    (gh-ocannl-1534). A scope body is hoisted out of its position, so code that must run ahead of
    such a loop without becoming part of the scope -- a shared [Stage]'s load nest and barriers --
    goes around the statement holding the scope. Covers every copy, like {!rewrite_loop}. *)
-let rewrite_loop_holder ~what ~sym ~(f : Low_level.t -> Low_level.t) (llc : Low_level.t) :
-    Low_level.t =
+let rewrite_loop_holder ~what ~sym ~(f : Low_level.t -> (Low_level.t, refusal) Result.t)
+    (llc : Low_level.t) : (Low_level.t, refusal) Result.t =
   let open Low_level in
+  let open Result_syntax in
   let found = ref false in
   let hit llc =
     found := true;
@@ -392,22 +497,26 @@ let rewrite_loop_holder ~what ~sym ~(f : Low_level.t -> Low_level.t) (llc : Low_
   let rec go llc =
     match llc with
     | For_loop { index; _ } when Indexing.equal_symbol index sym -> hit llc
-    | For_loop fc -> For_loop { fc with body = go fc.body }
+    | For_loop fc ->
+        let+ body = go fc.body in
+        For_loop { fc with body }
     | Seq (a, b) ->
         (* gh-ocannl-1974: last to first, spelled, as in {!rewrite_loop}. *)
-        let b = go b in
-        let a = go a in
+        let* b = go b in
+        let+ a = go a in
         Seq (a, b)
-    | If { cond; body } -> If { cond; body = go body }
+    | If { cond; body } ->
+        let+ body = go body in
+        If { cond; body }
     | (Set _ | Set_dynamic _ | Set_local _ | Set_from_vec _) when Option.is_some (find_loop sym llc)
       ->
         hit llc
-    | other -> other
+    | other -> Ok other
   in
-  let result = go llc in
+  let* result = go llc in
   if not !found then
-    refuse (what ^ ": no For_loop with index " ^ Indexing.symbol_ident sym ^ " in this routine");
-  result
+    refuse (what ^ ": no For_loop with index " ^ Indexing.symbol_ident sym ^ " in this routine")
+  else Ok result
 
 (* Fresh scope ids for scalar locals declared within [llc] (binders: [Declare_local],
    [Local_scope]). Materializing [Unroll] duplicates its body: without refreshing, sibling copies
@@ -651,13 +760,17 @@ let tile_mma_of_resolved ~i ~j ~k ~m ~n ~k_ext ~tile ~lane ~(d : Tn.t mma_operan
     }
 
 let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile (llc : Low_level.t)
-    : Low_level.t * pad_mask list =
+    : (Low_level.t * pad_mask list, refusal) Result.t =
   let open Low_level in
+  let open Result_syntax in
   let out_masks = ref [] in
   let enclosing_ranges = lazy (Low_level.loop_ranges llc) in
-  let llc =
+  let+ llc =
     rewrite_loop ~what:"Schedule.Tensorize" ~sym:i llc ~f:(fun ifc ->
-        if simd_width <= 0 then refuse "Schedule.Tensorize: simd_width must be positive";
+        let* () =
+          if simd_width <= 0 then refuse "Schedule.Tensorize: simd_width must be positive"
+          else Ok ()
+        in
         (* Pad/remainder guards may wrap the inner loops or the accumulation itself; skim them off,
            collecting the conditions for mask parsing below. *)
         let guard_conds = ref [] in
@@ -687,7 +800,7 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
         let nested ~of_ sym body =
           match skim body with
           | [ For_loop { index; from_; to_; body; axis } ] when Indexing.equal_symbol index sym ->
-              { index; from_; to_; body; axis }
+              Ok { index; from_; to_; body; axis }
           | stmts ->
               refuse
                 ("Schedule.Tensorize: loop " ^ Indexing.symbol_ident sym
@@ -695,18 +808,21 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
                ^ " (a perfectly nested i x j x k micro-kernel); that body is instead: "
                ^ describe stmts)
         in
-        let jfc = nested ~of_:i j ifc.body in
-        let kfc = nested ~of_:j k jfc.body in
-        List.iter
-          [ { ifc with body = Noop }; { jfc with body = Noop }; { kfc with body = Noop } ]
-          ~f:(fun fc ->
-            if (not (equal_axis_type fc.axis Serial)) || fc.from_ <> 0 then
-              refuse
-                ("Schedule.Tensorize: loop " ^ Indexing.symbol_ident fc.index
-               ^ " must be Serial starting at 0"));
-        let d_tn, d_idcs, llsc =
+        let* jfc = nested ~of_:i j ifc.body in
+        let* kfc = nested ~of_:j k jfc.body in
+        let* () =
+          result_list_iter
+            [ { ifc with body = Noop }; { jfc with body = Noop }; { kfc with body = Noop } ]
+            ~f:(fun fc ->
+              if (not (equal_axis_type fc.axis Serial)) || fc.from_ <> 0 then
+                refuse
+                  ("Schedule.Tensorize: loop " ^ Indexing.symbol_ident fc.index
+                 ^ " must be Serial starting at 0")
+              else Ok ())
+        in
+        let* d_tn, d_idcs, llsc =
           match skim kfc.body with
-          | [ Set { tn; idcs; llsc; _ } ] -> (tn, idcs, llsc)
+          | [ Set { tn; idcs; llsc; _ } ] -> Ok (tn, idcs, llsc)
           | _ ->
               refuse "Schedule.Tensorize: the micro-kernel body must be a single accumulation Set"
         in
@@ -728,9 +844,9 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
               Option.both (get_operand x) (get_operand y)
           | _ -> None
         in
-        let x_op, y_op =
+        let* x_op, y_op =
           match operands with
-          | Some ops -> ops
+          | Some ops -> Ok ops
           | None ->
               refuse
                 (Stdlib.Format.asprintf
@@ -738,13 +854,13 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
                     %a (d[...] += a[...] * b[...], plain-add or FMA form)"
                    Tn.Debug_name.pp (Tn.debug_name d_tn))
         in
-        let resolved =
+        let* resolved =
           match
             resolve_mma_operands
               ~dims:(fun tn -> Lazy.force tn.Tn.dims)
               ~i ~j ~k ~d:(d_tn, d_idcs) ~x:x_op ~y:y_op
           with
-          | Ok r -> r
+          | Ok r -> Ok r
           | Error `Sub_axis ->
               refuse
                 "Schedule.Tensorize: a flattened (Sub_axis) micro-kernel access is unsupported (v1)"
@@ -787,13 +903,17 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
           else kfc.to_ + 1
         in
         let validate_padded_operand s (tn, idcs) =
-          if Array.exists idcs ~f:(mentions s) then (
-            if not (zero_fringe tn) then
-              refuse
-                (Stdlib.Format.asprintf
-                   "Schedule.Tensorize: pad guard on %s requires operand %a to be a zero-fringe \
-                    staged tile (Stage the operand over the padded loops first)"
-                   (Indexing.symbol_ident s) Tn.Debug_name.pp (Tn.debug_name tn));
+          if not (Array.exists idcs ~f:(mentions s)) then Ok ()
+          else
+            let* () =
+              if not (zero_fringe tn) then
+                refuse
+                  (Stdlib.Format.asprintf
+                     "Schedule.Tensorize: pad guard on %s requires operand %a to be a zero-fringe \
+                      staged tile (Stage the operand over the padded loops first)"
+                     (Indexing.symbol_ident s) Tn.Debug_name.pp (Tn.debug_name tn))
+              else Ok ()
+            in
             let dims = Lazy.force tn.Tn.dims in
             (* An affine read [s + outer terms] covers too when every value it takes over [s]'s
                padded extent and the enclosing loops' ranges lies inside the tile (gh-ocannl-1631):
@@ -815,17 +935,18 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
                   | _ -> None)
               |> Option.exists ~f:(fun (lo, hi) -> lo >= 0 && hi < dims.(p))
             in
-            Array.iteri idcs ~f:(fun p idx ->
+            result_array_iteri idcs ~f:(fun p idx ->
                 if mentions s idx then
                   match idx with
-                  | Indexing.Iterator _ when dims.(p) >= extent_of s -> ()
-                  | Indexing.Affine aff when covering_affine p aff -> ()
+                  | Indexing.Iterator _ when dims.(p) >= extent_of s -> Ok ()
+                  | Indexing.Affine aff when covering_affine p aff -> Ok ()
                   | _ ->
                       refuse
                         (Stdlib.Format.asprintf
                            "Schedule.Tensorize: pad guard on %s requires operand %a to read the \
                             padded axis as a plain covering iterator"
-                           (Indexing.symbol_ident s) Tn.Debug_name.pp (Tn.debug_name tn))))
+                           (Indexing.symbol_ident s) Tn.Debug_name.pp (Tn.debug_name tn))
+                else Ok ())
         in
         let parse_mask (c : Low_level.scalar_t) =
           let reject () =
@@ -836,8 +957,8 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
           match range_guard_view c with
           | Some (idx, bound) when Float.is_integer bound -> (
               (* A [Fixed_idx] has no micro term, so the match below rejects it too. *)
-              let terms, offset =
-                match Indexing.affine_terms idx with Some form -> form | None -> reject ()
+              let* terms, offset =
+                match Indexing.affine_terms idx with Some form -> Ok form | None -> reject ()
               in
               let is_micro s = List.exists [ i; j; k ] ~f:(Indexing.equal_symbol s) in
               let micro_terms, outer_terms =
@@ -846,8 +967,8 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
               match micro_terms with
               | [ (1, s) ] ->
                   let bound = Float.to_int bound in
-                  validate_padded_operand s a_op;
-                  validate_padded_operand s b_op;
+                  let* () = validate_padded_operand s a_op in
+                  let* () = validate_padded_operand s b_op in
                   let role =
                     if Indexing.equal_symbol s i then Pad_row
                     else if Indexing.equal_symbol s j then Pad_column
@@ -856,20 +977,24 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
                   if not (acc_masked role) then
                     (* Both operands' padded [k] slots are exact zeros, so the extra accumulated
                        contributions are exact zeros: the guard is discharged, not represented. *)
-                    None
+                    Ok None
                   else
-                    Some
-                      {
-                        pm_row =
-                          (match role with Pad_row -> true | Pad_column | Pad_reduction -> false);
-                        pm_terms = outer_terms;
-                        pm_offset = offset;
-                        pm_bound = bound;
-                      }
+                    Ok
+                      (Some
+                         {
+                           pm_row =
+                             (match role with
+                             | Pad_row -> true
+                             | Pad_column | Pad_reduction -> false);
+                           pm_terms = outer_terms;
+                           pm_offset = offset;
+                           pm_bound = bound;
+                         })
               | _ -> reject ())
           | _ -> reject ()
         in
-        out_masks := List.filter_map !guard_conds ~f:parse_mask;
+        let+ masks = result_list_filter_map !guard_conds ~f:parse_mask in
+        out_masks := masks;
         (* The fallback states the block's arithmetic in the form the contraction licence left it
            (gh-ocannl-1457): the renderer fuses it ({!Low_level.fuse_tile_fallback}) unless the
            backend's compile pins contraction off, where the tile and its fallback both keep the
@@ -892,8 +1017,10 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
    Iterator merged] there; any other mention declines. The axes' dims are checked against the LOOP
    extents because the composed index is only the address when the inner axis's stride is [q] -- a
    padded inner axis (dim > q, or an offset iterator) is exactly the case that is not. *)
-let coalesce_body ~outer ~inner ~merged ~p ~q (body : Low_level.t) : Low_level.t =
+let coalesce_body ~outer ~inner ~merged ~p ~q (body : Low_level.t) : (Low_level.t, refusal) Result.t
+    =
   let open Low_level in
+  let open Result_syntax in
   let fail why = refuse ("Schedule.Coalesce: " ^ why) in
   let pair = Indexing.symbol_ident outer ^ ", " ^ Indexing.symbol_ident inner in
   let mentions idx = Indexing.axis_index_mentions_any [ outer; inner ] idx in
@@ -906,92 +1033,131 @@ let coalesce_body ~outer ~inner ~merged ~p ~q (body : Low_level.t) : Low_level.t
     match
       Array.to_list (Array.filter_mapi idcs ~f:(fun a idx -> Option.some_if (mentions idx) a))
     with
-    | [] -> idcs
+    | [] -> Ok idcs
     | [ a; a' ]
       when a' = a + 1
            && Indexing.equal_axis_index idcs.(a) (Indexing.Iterator outer)
            && Indexing.equal_axis_index idcs.(a') (Indexing.Iterator inner) ->
         let dims = Lazy.force tn.Tn.dims in
         if Array.length dims <> Array.length idcs then
-          fail (Printf.sprintf "the %s %s is not a full-rank access" what (show tn idcs));
-        (* After an existing [Sub_axis] run the outer iterator is already a flattened index over
-           that run, and the merged one would flatten over it too: the view would read [merged] over
-           the run's extent times [p * q], not the [p * q] it ranges over, and every per-axis bound
-           derived from the view ([Affine.axis_extents]: Stage's edge guards, Privatize's transfer
-           guards) would admit neighbouring cells as in range. *)
-        if a > 0 && Indexing.equal_axis_index idcs.(a - 1) Indexing.Sub_axis then
+          fail (Printf.sprintf "the %s %s is not a full-rank access" what (show tn idcs))
+        else if a > 0 && Indexing.equal_axis_index idcs.(a - 1) Indexing.Sub_axis then
+          (* After an existing [Sub_axis] run the outer iterator is already a flattened index over
+             that run, and the merged one would flatten over it too: the view would read [merged]
+             over the run's extent times [p * q], not the [p * q] it ranges over, and every per-axis
+             bound derived from the view ([Affine.axis_extents]: Stage's edge guards, Privatize's
+             transfer guards) would admit neighbouring cells as in range. *)
           fail
             (Printf.sprintf "the %s %s reads the pair right after a flattened (Sub_axis) run" what
-               (show tn idcs));
-        if dims.(a) <> p || dims.(a') <> q then
+               (show tn idcs))
+        else if dims.(a) <> p || dims.(a') <> q then
           fail
             (Printf.sprintf
                "the %s %s reads the pair on axes of dims %d x %d, not the loop extents %d x %d (a \
                 padded axis has no %d-strided composed index)"
-               what (show tn idcs) dims.(a) dims.(a') p q q);
-        let idcs = Array.copy idcs in
-        idcs.(a) <- Indexing.Sub_axis;
-        idcs.(a') <- Indexing.Iterator merged;
-        idcs
+               what (show tn idcs) dims.(a) dims.(a') p q q)
+        else
+          let idcs = Array.copy idcs in
+          idcs.(a) <- Indexing.Sub_axis;
+          idcs.(a') <- Indexing.Iterator merged;
+          Ok idcs
     | _ ->
         fail
           (Printf.sprintf "the %s %s does not read (%s) as two adjacent plain iterators" what
              (show tn idcs) pair)
   in
   let opaque what = fail (Printf.sprintf "%s mentions (%s)" what pair) in
+  (* Multi-child constructors spell the exact right-to-left evaluation order OCaml gave the
+     pre-Result code (matching {!rewrite_loop_with_guards}, gh-ocannl-1974), so no competing refusal
+     order changes silently. *)
   let rec code llc =
     match llc with
-    | Noop | Comment _ | Declare_local _ | Workgroup_barrier | Zero_out _ -> llc
+    | Noop | Comment _ | Declare_local _ | Workgroup_barrier | Zero_out _ -> Ok llc
     | Staged_compilation _ -> fail "opaque Staged_compilation in the nest"
     | Scan_loop _ -> fail "a Scan_loop in the nest"
-    | Seq (a, b) -> Seq (code a, code b)
-    | For_loop fc -> For_loop { fc with body = code fc.body }
+    | Seq (a, b) ->
+        let* b = code b in
+        let+ a = code a in
+        Seq (a, b)
+    | For_loop fc ->
+        let+ body = code fc.body in
+        For_loop { fc with body }
     | Set { tn; idcs; llsc; debug } ->
-        Set { tn; idcs = access "write" tn idcs; llsc = scalar llsc; debug }
+        let* llsc = scalar llsc in
+        let+ idcs = access "write" tn idcs in
+        Set { tn; idcs; llsc; debug }
     | Set_dynamic ({ idcs; dyn_value = v, vp; llsc; _ } as sd) ->
-        if mentioned idcs then opaque "a dynamic write";
-        Set_dynamic { sd with dyn_value = (scalar v, vp); llsc = scalar llsc }
+        let* () = if mentioned idcs then opaque "a dynamic write" else Ok () in
+        let* llsc = scalar llsc in
+        let+ v = scalar v in
+        Set_dynamic { sd with dyn_value = (v, vp); llsc }
     | Set_from_vec ({ idcs; arg = a, ap; _ } as sv) ->
-        if mentioned idcs then opaque "a vector write";
-        Set_from_vec { sv with arg = (scalar a, ap) }
-    | Set_local (id, llsc) -> Set_local (id, scalar llsc)
+        let* () = if mentioned idcs then opaque "a vector write" else Ok () in
+        let+ a = scalar a in
+        Set_from_vec { sv with arg = (a, ap) }
+    | Set_local (id, llsc) ->
+        let+ llsc = scalar llsc in
+        Set_local (id, llsc)
     | Tile_mma _ -> fail "a Tile_mma in the nest (apply Coalesce before Tensorize)"
-    | If { cond = c, cp; body } -> If { cond = (scalar c, cp); body = code body }
-  and scalar (llsc : scalar_t) : scalar_t =
+    | If { cond = c, cp; body } ->
+        let* body = code body in
+        let+ c = scalar c in
+        If { cond = (c, cp); body }
+  and scalar (llsc : scalar_t) : (scalar_t, refusal) Result.t =
     match llsc with
     | Local_scope ({ id; body; orig_indices; _ } as ls) ->
-        Local_scope
-          { ls with body = code body; orig_indices = access "scope" id.Scope_id.tn orig_indices }
-    | Get (tn, idcs) -> Get (tn, access "read" tn idcs)
+        let* orig_indices = access "scope" id.Scope_id.tn orig_indices in
+        let+ body = code body in
+        Local_scope { ls with body; orig_indices }
+    | Get (tn, idcs) ->
+        let+ idcs = access "read" tn idcs in
+        Get (tn, idcs)
     | Get_dynamic ({ idcs; dyn_value = v, vp; _ } as gd) ->
-        if mentioned idcs then opaque "a dynamic read";
-        Get_dynamic { gd with dyn_value = (scalar v, vp) }
+        let* () = if mentioned idcs then opaque "a dynamic read" else Ok () in
+        let+ v = scalar v in
+        Get_dynamic { gd with dyn_value = (v, vp) }
     | Get_merge_buffer (_, idcs) ->
-        if mentioned idcs then opaque "a merge-buffer read";
+        let+ () = if mentioned idcs then opaque "a merge-buffer read" else Ok () in
         llsc
     | Embed_index idx ->
-        if mentions idx then opaque "an index expression";
+        let+ () = if mentions idx then opaque "an index expression" else Ok () in
         llsc
-    | Get_local _ | Constant _ | Constant_bits _ -> llsc
+    | Get_local _ | Constant _ | Constant_bits _ -> Ok llsc
     | Ternop (op, (a, pa), (b, pb), (c, pc)) ->
-        Ternop (op, (scalar a, pa), (scalar b, pb), (scalar c, pc))
-    | Binop (op, (a, pa), (b, pb)) -> Binop (op, (scalar a, pa), (scalar b, pb))
-    | Unop (op, (a, pa)) -> Unop (op, (scalar a, pa))
-    | Round_read (r, t) -> Round_read (read r, t)
-  and read (r : read) : read =
+        let* c = scalar c in
+        let* b = scalar b in
+        let+ a = scalar a in
+        Ternop (op, (a, pa), (b, pb), (c, pc))
+    | Binop (op, (a, pa), (b, pb)) ->
+        let* b = scalar b in
+        let+ a = scalar a in
+        Binop (op, (a, pa), (b, pb))
+    | Unop (op, (a, pa)) ->
+        let+ a = scalar a in
+        Unop (op, (a, pa))
+    | Round_read (r, t) ->
+        let+ r = read r in
+        Round_read (r, t)
+  and read (r : read) : (read, refusal) Result.t =
     match r with
     | Read_local_scope ({ id; body; orig_indices; _ } as ls) ->
-        Read_local_scope
-          { ls with body = code body; orig_indices = access "scope" id.Scope_id.tn orig_indices }
-    | Read_get (tn, idcs) -> Read_get (tn, access "read" tn idcs)
+        let* orig_indices = access "scope" id.Scope_id.tn orig_indices in
+        let+ body = code body in
+        Read_local_scope { ls with body; orig_indices }
+    | Read_get (tn, idcs) ->
+        let+ idcs = access "read" tn idcs in
+        Read_get (tn, idcs)
     | Read_get_dynamic ({ idcs; dyn_value = v, vp; _ } as gd) ->
-        if mentioned idcs then opaque "a dynamic read";
-        Read_get_dynamic { gd with dyn_value = (scalar v, vp) }
+        let* () = if mentioned idcs then opaque "a dynamic read" else Ok () in
+        let+ v = scalar v in
+        Read_get_dynamic { gd with dyn_value = (v, vp) }
     | Read_merge_buffer (_, idcs) ->
-        if mentioned idcs then opaque "a merge-buffer read";
+        let+ () = if mentioned idcs then opaque "a merge-buffer read" else Ok () in
         r
-    | Read_local _ | Read_constant _ | Read_constant_bits _ -> r
-    | Read_round (inner, t) -> Read_round (read inner, t)
+    | Read_local _ | Read_constant _ | Read_constant_bits _ -> Ok r
+    | Read_round (inner, t) ->
+        let+ inner = read inner in
+        Read_round (inner, t)
   in
   code body
 
@@ -1055,110 +1221,116 @@ let accumulate_in_scope ~program_ranges ~guards ~axis (fc : floop) ~replicate =
   | None -> unflat_lines (replicate (fun () -> fc.body))
 
 let apply_split ~axis ~factor ~outer ~inner ~outer_index ~inner_index (llc : Low_level.t) :
-    Low_level.t =
+    (Low_level.t, refusal) Result.t =
   let open Low_level in
   rewrite_loop ~what:"Schedule.Split" ~sym:axis llc ~f:(fun fc ->
-      if factor <= 0 then refuse "Schedule.Split: factor must be positive";
-      if fc.from_ <> 0 then
+      if factor <= 0 then refuse "Schedule.Split: factor must be positive"
+      else if fc.from_ <> 0 then
         refuse
           ("Schedule.Split: loop " ^ Indexing.symbol_ident axis
-         ^ " must start at 0 (lowering guarantees this)");
-      let n = fc.to_ + 1 in
-      let terms = [ (factor, outer_index); (1, inner_index) ] in
-      let by = { terms; offset = 0 } in
-      let body = map_code ~fidx:(subst_axis_index ~sym:axis ~by) fc.body in
-      let body =
-        if n % factor = 0 then body
-        else
-          (* Remainder guard, construct-then-fold: [apply]'s trailing [simplify_llc] erases it when
-             the loop extents prove it (i.e. exactly when [factor] divides [n]; here it does not, so
-             the guard survives interval folding — but a later transform of an enclosing loop can
-             still change the environment, so we keep the uniform discipline of always folding
-             rather than special-casing). *)
-          let iprec = Ops.index_prec () in
-          let cond = range_guard ~iprec (Indexing.affine ~symbols:terms ~offset:0) n in
-          If { cond = (cond, iprec); body }
-      in
-      For_loop
-        {
-          index = outer_index;
-          from_ = 0;
-          to_ = ((n + factor - 1) / factor) - 1;
-          axis = outer;
-          body = For_loop { index = inner_index; from_ = 0; to_ = factor - 1; axis = inner; body };
-        })
+         ^ " must start at 0 (lowering guarantees this)")
+      else
+        let n = fc.to_ + 1 in
+        let terms = [ (factor, outer_index); (1, inner_index) ] in
+        let by = { terms; offset = 0 } in
+        let body = map_code ~fidx:(subst_axis_index ~sym:axis ~by) fc.body in
+        let body =
+          if n % factor = 0 then body
+          else
+            (* Remainder guard, construct-then-fold: [apply]'s trailing [simplify_llc] erases it
+               when the loop extents prove it (i.e. exactly when [factor] divides [n]; here it does
+               not, so the guard survives interval folding — but a later transform of an enclosing
+               loop can still change the environment, so we keep the uniform discipline of always
+               folding rather than special-casing). *)
+            let iprec = Ops.index_prec () in
+            let cond = range_guard ~iprec (Indexing.affine ~symbols:terms ~offset:0) n in
+            If { cond = (cond, iprec); body }
+        in
+        Ok
+          (For_loop
+             {
+               index = outer_index;
+               from_ = 0;
+               to_ = ((n + factor - 1) / factor) - 1;
+               axis = outer;
+               body =
+                 For_loop { index = inner_index; from_ = 0; to_ = factor - 1; axis = inner; body };
+             }))
 
-let apply_swap ~outer ~inner (llc : Low_level.t) : Low_level.t =
+let apply_swap ~outer ~inner (llc : Low_level.t) : (Low_level.t, refusal) Result.t =
   let open Low_level in
   rewrite_loop ~what:"Schedule.Swap" ~sym:outer llc ~f:(fun ofc ->
       match ofc.body with
       | For_loop { index; from_; to_; body; axis } when Indexing.equal_symbol index inner ->
-          for_loop { index; from_; to_; axis; body = for_loop { ofc with body } }
+          Ok (for_loop { index; from_; to_; axis; body = for_loop { ofc with body } })
       | _ ->
           refuse
             ("Schedule.Swap: loops " ^ Indexing.symbol_ident outer ^ " and "
            ^ Indexing.symbol_ident inner
            ^ " are not perfectly nested (the outer body must be exactly the inner loop)"))
 
-let apply_retype ~axis ~ty (llc : Low_level.t) : Low_level.t =
+let apply_retype ~axis ~ty (llc : Low_level.t) : (Low_level.t, refusal) Result.t =
   let open Low_level in
   rewrite_loop ~what:"Schedule.Retype" ~sym:axis llc ~f:(fun fc ->
-      (match ty with
-      | Grid | Workgroup | Workgroup_reduce ->
-          if fc.from_ <> 0 then
-            refuse
-              ("Schedule.Retype: hardware-annotated loop " ^ Indexing.symbol_ident axis
-             ^ " must start at 0")
-      | Serial | Unrolled | Vectorized -> ());
-      for_loop { fc with axis = ty })
+      match ty with
+      | (Grid | Workgroup | Workgroup_reduce) when fc.from_ <> 0 ->
+          refuse
+            ("Schedule.Retype: hardware-annotated loop " ^ Indexing.symbol_ident axis
+           ^ " must start at 0")
+      | Grid | Workgroup | Workgroup_reduce | Serial | Unrolled | Vectorized ->
+          Ok (for_loop { fc with axis = ty }))
 
-let apply_unroll ~axis ~materialize (llc : Low_level.t) : Low_level.t =
+let apply_unroll ~axis ~materialize (llc : Low_level.t) : (Low_level.t, refusal) Result.t =
   let program_ranges = lazy (Low_level.loop_ranges llc) in
   let open Low_level in
   if not materialize then
     rewrite_loop ~what:"Schedule.Unroll" ~sym:axis llc ~f:(fun fc ->
-        for_loop { fc with axis = Unrolled })
+        Ok (for_loop { fc with axis = Unrolled }))
   else
     rewrite_loop_with_guards ~what:"Schedule.Unroll" ~sym:axis llc ~f:(fun guards fc ->
         (* A dead loop has no effects: do not mint an accumulator load/store for it. Compare bounds
            before subtracting, so even extreme dead ranges stay empty. *)
-        if fc.to_ < fc.from_ then Noop
+        if fc.to_ < fc.from_ then Ok Noop
         else
           let span = fc.to_ - fc.from_ in
-          if span < 0 then refuse "Schedule.Unroll: trip count exceeds the integer range";
-          (* gh-ocannl-2099: bound the copies before building any of them. [span] is below [max_int]
-             here, so [span + 1] cannot wrap. *)
-          if span >= max_unroll_copies then
+          if span < 0 then refuse "Schedule.Unroll: trip count exceeds the integer range"
+          else if span >= max_unroll_copies then
+            (* gh-ocannl-2099: bound the copies before building any of them. [span] is below
+               [max_int] here, so [span + 1] cannot wrap. *)
             refuse
               (Printf.sprintf
                  "Schedule.Unroll: trip count %s exceeds the materialization budget of %d copies"
                  (if span = Int.max_value then "beyond max_int" else Int.to_string (span + 1))
-                 max_unroll_copies);
-          let count = span + 1 in
-          let copy k body =
-            refresh_scopes
-            @@ map_code
-                 ~fidx:(subst_axis_index ~sym:axis ~by:{ terms = []; offset = fc.from_ + k })
-                 body
-          in
-          (* gh-ocannl-639: when the unrolled loop is (a nest ending in) a single accumulation
-             statement, unroll into the scope-local form virtualization gives virtual accumulators —
-             one [Local_scope] holding the running value, one copy of the update per iteration, one
-             store — instead of one read-modify-write [Set] per copy. This is where the provenance
-             lives: only genuine unrolled copies of ONE source assignment may share an accumulator
-             residency (a codegen pass looking at adjacent same-cell [Set]s cannot tell them apart
-             from two user-authored assignments, whose separate stores are their semantics). The
-             rewrite is numerics-neutral relative to the not-unrolled loop under every
-             compute-precision policy: the scope renders at the same precision the policy gives a
-             serial reduction's accumulator ([C_syntax.scope_prec_of], including the rng-census and
-             storage=compute cases where that is the storage precision), so the unrolled candidate
-             computes exactly what the serial baseline computes — which is the invariant autotune's
-             menu depends on (candidates compete on speed, never numerics). *)
-          accumulate_in_scope ~program_ranges ~guards ~axis fc ~replicate:(fun body ->
-              init_last_first count ~f:(fun k -> copy k (body ()))))
+                 max_unroll_copies)
+          else
+            let count = span + 1 in
+            let copy k body =
+              refresh_scopes
+              @@ map_code
+                   ~fidx:(subst_axis_index ~sym:axis ~by:{ terms = []; offset = fc.from_ + k })
+                   body
+            in
+            (* gh-ocannl-639: when the unrolled loop is (a nest ending in) a single accumulation
+               statement, unroll into the scope-local form virtualization gives virtual accumulators
+               — one [Local_scope] holding the running value, one copy of the update per iteration,
+               one store — instead of one read-modify-write [Set] per copy. This is where the
+               provenance lives: only genuine unrolled copies of ONE source assignment may share an
+               accumulator residency (a codegen pass looking at adjacent same-cell [Set]s cannot
+               tell them apart from two user-authored assignments, whose separate stores are their
+               semantics). The rewrite is numerics-neutral relative to the not-unrolled loop under
+               every compute-precision policy: the scope renders at the same precision the policy
+               gives a serial reduction's accumulator ([C_syntax.scope_prec_of], including the
+               rng-census and storage=compute cases where that is the storage precision), so the
+               unrolled candidate computes exactly what the serial baseline computes — which is the
+               invariant autotune's menu depends on (candidates compete on speed, never
+               numerics). *)
+            Ok
+              (accumulate_in_scope ~program_ranges ~guards ~axis fc ~replicate:(fun body ->
+                   init_last_first count ~f:(fun k -> copy k (body ())))))
 
-let apply_pad ~axis ~to_multiple_of (llc : Low_level.t) : Low_level.t =
+let apply_pad ~axis ~to_multiple_of (llc : Low_level.t) : (Low_level.t, refusal) Result.t =
   let open Low_level in
+  let open Result_syntax in
   (* gh-ocannl-485 (PADTO): extend the loop extent to the next multiple of [to_multiple_of] and
      guard each effectful leaf statement of the body with [If (axis < N)] — the pad iterations are
      no-ops, so the op is unconditionally semantics-preserving. Guards go on the leaves, not around
@@ -1168,77 +1340,81 @@ let apply_pad ~axis ~to_multiple_of (llc : Low_level.t) : Low_level.t =
      after a [Partition] of a block loop at the last fully valid block); [Tensorize] recognizes them
      as pad masks (see {!optop}). *)
   rewrite_loop ~what:"Schedule.Pad" ~sym:axis llc ~f:(fun fc ->
-      if to_multiple_of <= 0 then refuse "Schedule.Pad: to_multiple_of must be positive";
-      if not (equal_axis_type fc.axis Serial) then
-        refuse ("Schedule.Pad: loop " ^ Indexing.symbol_ident axis ^ " must be Serial");
-      if fc.from_ <> 0 then
+      if to_multiple_of <= 0 then refuse "Schedule.Pad: to_multiple_of must be positive"
+      else if not (equal_axis_type fc.axis Serial) then
+        refuse ("Schedule.Pad: loop " ^ Indexing.symbol_ident axis ^ " must be Serial")
+      else if fc.from_ <> 0 then
         refuse
           ("Schedule.Pad: loop " ^ Indexing.symbol_ident axis
-         ^ " must start at 0 (lowering guarantees this)");
-      let n = fc.to_ + 1 in
-      let m = (n + to_multiple_of - 1) / to_multiple_of * to_multiple_of in
-      if m = n then for_loop fc
+         ^ " must start at 0 (lowering guarantees this)")
       else
-        let iprec = Ops.index_prec () in
-        let cond = range_guard ~iprec (Indexing.Iterator axis) n in
-        let guard body = If { cond = (cond, iprec); body } in
-        let rec mask stmt =
-          match stmt with
-          | Seq (a, b) ->
-              (* The second statement first, as the refusals below have always been reached: of two
-                 refused statements, the later one is reported. *)
-              let b = mask b in
-              let a = mask a in
-              Seq (a, b)
-          (* A guard's condition is kept; only its body is masked. *)
-          | For_loop _ | If _ | Noop | Comment _ | Declare_local _ ->
-              map_stmt_bodies ~stmt:mask stmt
-          (* gh-ocannl-696: guarded whole -- a padded iteration runs none of the scan, and a guard
-             inside its body would make the carried update conditional, which the construct
-             forbids. *)
-          | (Set _ | Set_dynamic _ | Set_from_vec _ | Set_local _ | Zero_out _ | Scan_loop _) as
-            stmt ->
-              guard stmt
-          | Workgroup_barrier ->
-              (* Uniformly reached with or without the guard (the padded loop is Serial), and must
-                 stay so: never guard a barrier. *)
-              stmt
-          | Staged_compilation _ ->
-              refuse
-                ("Schedule.Pad: opaque Staged_compilation in the body of "
-               ^ Indexing.symbol_ident axis)
-          | Tile_mma _ ->
-              refuse
-                ("Schedule.Pad: apply Pad before Tensorize (Tile_mma in the body of "
-               ^ Indexing.symbol_ident axis ^ ")")
-        in
-        for_loop { fc with to_ = m - 1; body = mask fc.body })
+        let n = fc.to_ + 1 in
+        let m = (n + to_multiple_of - 1) / to_multiple_of * to_multiple_of in
+        if m = n then Ok (for_loop fc)
+        else
+          let iprec = Ops.index_prec () in
+          let cond = range_guard ~iprec (Indexing.Iterator axis) n in
+          let guard body = If { cond = (cond, iprec); body } in
+          let rec mask stmt =
+            match stmt with
+            | Seq (a, b) ->
+                (* The second statement first, as the refusals below have always been reached: of
+                   two refused statements, the later one is reported. *)
+                let* b = mask b in
+                let+ a = mask a in
+                Seq (a, b)
+            (* A guard's condition is kept; only its body is masked. *)
+            | For_loop fc ->
+                let+ body = mask fc.body in
+                For_loop { fc with body }
+            | If { cond; body } ->
+                let+ body = mask body in
+                If { cond; body }
+            | Noop | Comment _ | Declare_local _ -> Ok stmt
+            (* gh-ocannl-696: guarded whole -- a padded iteration runs none of the scan, and a guard
+               inside its body would make the carried update conditional, which the construct
+               forbids. *)
+            | (Set _ | Set_dynamic _ | Set_from_vec _ | Set_local _ | Zero_out _ | Scan_loop _) as
+              stmt ->
+                Ok (guard stmt)
+            | Workgroup_barrier ->
+                (* Uniformly reached with or without the guard (the padded loop is Serial), and must
+                   stay so: never guard a barrier. *)
+                Ok stmt
+            | Staged_compilation _ ->
+                refuse
+                  ("Schedule.Pad: opaque Staged_compilation in the body of "
+                 ^ Indexing.symbol_ident axis)
+            | Tile_mma _ ->
+                refuse
+                  ("Schedule.Pad: apply Pad before Tensorize (Tile_mma in the body of "
+                 ^ Indexing.symbol_ident axis ^ ")")
+          in
+          let+ body = mask fc.body in
+          for_loop { fc with to_ = m - 1; body })
 
-let apply_coalesce ~outer ~inner ~merged (llc : Low_level.t) : Low_level.t =
+let apply_coalesce ~outer ~inner ~merged (llc : Low_level.t) : (Low_level.t, refusal) Result.t =
   let open Low_level in
+  let open Result_syntax in
   rewrite_loop ~what:"Schedule.Coalesce" ~sym:outer llc ~f:(fun ofc ->
       match ofc.body with
       | For_loop ({ index; _ } as ifc) when Indexing.equal_symbol index inner ->
           if not (equal_axis_type ofc.axis Serial && equal_axis_type ifc.axis Serial) then
-            refuse "Schedule.Coalesce: both loops must be Serial";
-          if ofc.from_ <> 0 || ifc.from_ <> 0 then
-            refuse "Schedule.Coalesce: both loops must start at 0";
-          let p = ofc.to_ + 1 and q = ifc.to_ + 1 in
-          For_loop
-            {
-              index = merged;
-              from_ = 0;
-              to_ = (p * q) - 1;
-              axis = Serial;
-              body = coalesce_body ~outer ~inner ~merged ~p ~q ifc.body;
-            }
+            refuse "Schedule.Coalesce: both loops must be Serial"
+          else if ofc.from_ <> 0 || ifc.from_ <> 0 then
+            refuse "Schedule.Coalesce: both loops must start at 0"
+          else
+            let p = ofc.to_ + 1 and q = ifc.to_ + 1 in
+            let+ body = coalesce_body ~outer ~inner ~merged ~p ~q ifc.body in
+            For_loop { index = merged; from_ = 0; to_ = (p * q) - 1; axis = Serial; body }
       | _ ->
           refuse
             ("Schedule.Coalesce: loops " ^ Indexing.symbol_ident outer ^ " and "
            ^ Indexing.symbol_ident inner
            ^ " are not perfectly nested (the outer body must be exactly the inner loop)"))
 
-let apply_partition ~axis ~breakpoints ~segment_indices (llc : Low_level.t) : Low_level.t =
+let apply_partition ~axis ~breakpoints ~segment_indices (llc : Low_level.t) :
+    (Low_level.t, refusal) Result.t =
   let program_ranges = lazy (Low_level.loop_ranges llc) in
   let open Low_level in
   (* gh-ocannl-508: index-set splitting. Segment ranges stay absolute (no rebasing to 0), so the
@@ -1248,48 +1424,59 @@ let apply_partition ~axis ~breakpoints ~segment_indices (llc : Low_level.t) : Lo
      specialized segment nests without any specialization logic here. *)
   rewrite_loop_with_guards ~what:"Schedule.Partition" ~sym:axis llc ~f:(fun guards fc ->
       if not (equal_axis_type fc.axis Serial) then
-        refuse ("Schedule.Partition: loop " ^ Indexing.symbol_ident axis ^ " must be Serial");
-      if List.is_empty breakpoints then refuse "Schedule.Partition: breakpoints must be non-empty";
-      if List.length segment_indices <> List.length breakpoints + 1 then
-        refuse "Schedule.Partition: needs one segment index per segment (see {!partition})";
-      let starts = fc.from_ :: breakpoints in
-      let stops = List.map breakpoints ~f:(fun b -> b - 1) @ [ fc.to_ ] in
-      if not (List.for_all2_exn starts stops ~f:(fun lo hi -> lo <= hi)) then
-        refuse
-          (Printf.sprintf
-             "Schedule.Partition: breakpoints must be strictly increasing and strictly inside the \
-              loop range [%d, %d]"
-             fc.from_ fc.to_);
-      let segment s lo hi body =
-        (* Sibling segments duplicate the body: refresh scalar-local scope ids exactly as
-           materializing [Unroll] does, so copies do not redeclare the same scope id. *)
-        let body =
-          refresh_scopes
-          @@ map_code ~fidx:(subst_axis_index ~sym:axis ~by:{ terms = [ (1, s) ]; offset = 0 }) body
-        in
-        For_loop { index = s; from_ = lo; to_ = hi; body; axis = Serial }
-      in
-      (* gh-ocannl-639: partitioning a recognized accumulation nest carries ONE accumulator scope
-         across all the segments — Partition is an index-set specialization, not a partial-reduction
-         boundary, so the segment seams must not become narrowing points (unlike a Split, whose
-         halves stay one nest the widening covers whole). *)
-      accumulate_in_scope ~program_ranges ~guards ~axis fc ~replicate:(fun body ->
-          List.map3_exn segment_indices starts stops ~f:(fun s lo hi -> segment s lo hi (body ()))))
+        refuse ("Schedule.Partition: loop " ^ Indexing.symbol_ident axis ^ " must be Serial")
+      else if List.is_empty breakpoints then
+        refuse "Schedule.Partition: breakpoints must be non-empty"
+      else if List.length segment_indices <> List.length breakpoints + 1 then
+        refuse "Schedule.Partition: needs one segment index per segment (see {!partition})"
+      else
+        let starts = fc.from_ :: breakpoints in
+        let stops = List.map breakpoints ~f:(fun b -> b - 1) @ [ fc.to_ ] in
+        if not (List.for_all2_exn starts stops ~f:(fun lo hi -> lo <= hi)) then
+          refuse
+            (Printf.sprintf
+               "Schedule.Partition: breakpoints must be strictly increasing and strictly inside \
+                the loop range [%d, %d]"
+               fc.from_ fc.to_)
+        else
+          let segment s lo hi body =
+            (* Sibling segments duplicate the body: refresh scalar-local scope ids exactly as
+               materializing [Unroll] does, so copies do not redeclare the same scope id. *)
+            let body =
+              refresh_scopes
+              @@ map_code
+                   ~fidx:(subst_axis_index ~sym:axis ~by:{ terms = [ (1, s) ]; offset = 0 })
+                   body
+            in
+            For_loop { index = s; from_ = lo; to_ = hi; body; axis = Serial }
+          in
+          (* gh-ocannl-639: partitioning a recognized accumulation nest carries ONE accumulator
+             scope across all the segments — Partition is an index-set specialization, not a
+             partial-reduction boundary, so the segment seams must not become narrowing points
+             (unlike a Split, whose halves stay one nest the widening covers whole). *)
+          Ok
+            (accumulate_in_scope ~program_ranges ~guards ~axis fc ~replicate:(fun body ->
+                 List.map3_exn segment_indices starts stops ~f:(fun s lo hi ->
+                     segment s lo hi (body ())))))
 
-let apply_expand_zero ~tn ~indices (llc : Low_level.t) : Low_level.t =
+let apply_expand_zero ~tn ~indices (llc : Low_level.t) : (Low_level.t, refusal) Result.t =
   let open Low_level in
+  let open Result_syntax in
   (* Whole-node [Zero_out] is never distributed across hardware threads ([validate_parallel] rejects
      it in multi-threaded kernels); expand it into an ordinary loop nest — over the caller-supplied
      symbols, so subsequent ops in the schedule can split and annotate the zeroing with the same
      geometry as the computation. *)
   let dims = Lazy.force tn.Tn.dims in
-  if Array.length dims <> List.length indices then
-    refuse
-      ("Schedule.Expand_zero: "
-      ^ Int.to_string (List.length indices)
-      ^ " indices for a rank-"
-      ^ Int.to_string (Array.length dims)
-      ^ " node");
+  let* () =
+    if Array.length dims <> List.length indices then
+      refuse
+        ("Schedule.Expand_zero: "
+        ^ Int.to_string (List.length indices)
+        ^ " indices for a rank-"
+        ^ Int.to_string (Array.length dims)
+        ^ " node")
+    else Ok ()
+  in
   let idcs = Array.of_list_map indices ~f:(fun s -> Indexing.Iterator s) in
   let nest =
     List.fold_right
@@ -1304,20 +1491,28 @@ let apply_expand_zero ~tn ~indices (llc : Low_level.t) : Low_level.t =
         if !found then
           refuse
             (Stdlib.Format.asprintf "Schedule.Expand_zero: multiple Zero_out statements for %a"
-               Tn.Debug_name.pp (Tn.debug_name tn));
-        found := true;
-        nest
-    | Seq (a, b) -> Seq (go a, go b)
-    | For_loop fc -> For_loop { fc with body = go fc.body }
-    | If { cond; body } -> If { cond; body = go body }
-    | other -> other
+               Tn.Debug_name.pp (Tn.debug_name tn))
+        else (
+          found := true;
+          Ok nest)
+    | Seq (a, b) ->
+        let* b = go b in
+        let+ a = go a in
+        Seq (a, b)
+    | For_loop fc ->
+        let+ body = go fc.body in
+        For_loop { fc with body }
+    | If { cond; body } ->
+        let+ body = go body in
+        If { cond; body }
+    | other -> Ok other
   in
-  let result = go llc in
+  let* result = go llc in
   if not !found then
     refuse
       (Stdlib.Format.asprintf "Schedule.Expand_zero: no Zero_out of %a" Tn.Debug_name.pp
-         (Tn.debug_name tn));
-  result
+         (Tn.debug_name tn))
+  else Ok result
 
 (** {2 [Stage]: tile staging (schedule-ir-optops §5)}
 
@@ -1406,24 +1601,27 @@ let add_symbol (idx : Indexing.axis_index) (s : Indexing.symbol) : Indexing.axis
    rejected. The last component is the precision the read rounds to, if a [Round_prec] holds it
    directly (gh-ocannl-1975). *)
 let collect_source_accesses ~source (llc : Low_level.t) :
-    (Indexing.axis_index array * floop list * (int * Low_level.scope_id) option * Ops.prec option)
-    list =
+    ( (Indexing.axis_index array * floop list * (int * Low_level.scope_id) option * Ops.prec option)
+      list,
+      refusal )
+    Result.t =
   let open Low_level in
+  let open Result_syntax in
   let acc = ref [] in
-  let scope_at = ref None in
   let reject_write tn =
     if Tn.equal tn source then
       refuse
         (Stdlib.Format.asprintf "Schedule.Stage: source %a is written in the routine"
            Tn.Debug_name.pp (Tn.debug_name source))
+    else Ok ()
   in
-  let rec code stack () llc =
+  let rec code stack scope_at llc =
     match llc with
     | Tile_mma _ ->
         (* Cooperative-tile operands are not remappable reads in v1. *)
         refuse "Schedule.Stage: apply Stage before Tensorize"
     | For_loop { index; from_; to_; body; axis } ->
-        code ({ index; from_; to_; body = Noop; axis } :: stack) () body
+        code ({ index; from_; to_; body = Noop; axis } :: stack) scope_at body
     | Scan_loop _ ->
         (* gh-ocannl-696: this walk covers the whole routine, so a scan is refused only when it
            touches the source -- staging its reads is out of scope for v1, and a write is refused
@@ -1433,28 +1631,33 @@ let collect_source_accesses ~source (llc : Low_level.t) :
             (Stdlib.Format.asprintf
                "Schedule.Stage: a Scan_loop accesses the source %a, which is unsupported"
                Tn.Debug_name.pp (Tn.debug_name source))
+        else Ok ()
     | _ ->
-        Option.iter (direct_write llc) ~f:reject_write;
-        fold_stmt_children ~stmt:(code stack) ~scalar:(scalar stack) ~init:() llc
-  and scalar stack () (llsc : scalar_t) =
+        let* () = result_option_iter (direct_write llc) ~f:reject_write in
+        fold_stmt_children_result ~stmt:(code stack scope_at) ~scalar:(scalar stack scope_at) llc
+  and scalar stack scope_at (llsc : scalar_t) =
     match llsc with
     | Local_scope { id; body; _ } ->
-        let outer = !scope_at in
-        if Option.is_none outer then scope_at := Some (List.length stack, id);
-        code stack () body;
-        scope_at := outer
+        let scope_at' =
+          match scope_at with Some _ -> scope_at | None -> Some (List.length stack, id)
+        in
+        code stack scope_at' body
     | Round_read (Read_get (tn, idcs), t) when Tn.equal tn source ->
-        acc := (idcs, List.rev stack, !scope_at, Some t) :: !acc
+        acc := (idcs, List.rev stack, scope_at, Some t) :: !acc;
+        Ok ()
     | _ ->
-        (match direct_read llsc with
-        | Some (tn, idcs, Read_site.Static _) when Tn.equal tn source ->
-            acc := (idcs, List.rev stack, !scope_at, None) :: !acc
-        | Some (tn, _, Read_site.Gather _) when Tn.equal tn source ->
-            refuse "Schedule.Stage: dynamically indexed source reads are unsupported"
-        | Some _ | None -> ());
-        fold_scalar_children ~stmt:(code stack) ~scalar:(scalar stack) ~init:() llsc
+        let* () =
+          match direct_read llsc with
+          | Some (tn, idcs, Read_site.Static _) when Tn.equal tn source ->
+              acc := (idcs, List.rev stack, scope_at, None) :: !acc;
+              Ok ()
+          | Some (tn, _, Read_site.Gather _) when Tn.equal tn source ->
+              refuse "Schedule.Stage: dynamically indexed source reads are unsupported"
+          | Some _ | None -> Ok ()
+        in
+        fold_scalar_children_result ~stmt:(code stack scope_at) ~scalar:(scalar stack scope_at) llsc
   in
-  code [] () llc;
+  let+ () = code [] None llc in
   !acc
 
 (* Replaces reads [Get (source, idcs)] — and, when [writes] is set, writes [Set { tn = source; idcs;
@@ -1620,11 +1823,11 @@ let written_nodes (llc : Low_level.t) : Set.M(Tn).t =
    [tn]'s storage precision unless they are read rounded ([holds], gh-ocannl-1975), or an exact
    widening of it (a narrow float to f32/f64). [Stage.tile_prec] and [Privatize.acc_prec] share it:
    a narrowing tile would change values the schedule is not licensed to change. *)
-let exact_widening ?holds ~what (tn : Tn.t) (p : Ops.prec) : Ops.prec =
+let exact_widening ?holds ~what (tn : Tn.t) (p : Ops.prec) : (Ops.prec, refusal) Result.t =
   let storage = Option.value holds ~default:(Lazy.force tn.Tn.storage_prec) in
   match p with
-  | _ when Ops.equal_prec p storage -> p
-  | (Ops.Single_prec _ | Ops.Double_prec _) when Ops.is_narrow_float storage -> p
+  | _ when Ops.equal_prec p storage -> Ok p
+  | (Ops.Single_prec _ | Ops.Double_prec _) when Ops.is_narrow_float storage -> Ok p
   | _ ->
       refuse
         (Stdlib.Format.asprintf "%s %s is not an exact widening of %s storage for %a" what
@@ -1719,35 +1922,42 @@ let stage_copy_candidate ~dense ~slot ~width loops =
 (* [Stage]'s judgment: every precondition of both arms, in the order the op has always checked them,
    and nothing minted -- no tile, no fresh symbol, no placement. *)
 let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_stride
-    ~pipeline_depth ~tile_prec (opt : Low_level.optimized) : stage_plan =
+    ~pipeline_depth ~tile_prec (opt : Low_level.optimized) : (stage_plan, refusal) Result.t =
   let open Low_level in
-  if List.is_empty tile_loops then refuse "Schedule.Stage: empty tile_loops";
+  let open Result_syntax in
+  let* () = if List.is_empty tile_loops then refuse "Schedule.Stage: empty tile_loops" else Ok () in
   let source_prec = Lazy.force source.Tn.storage_prec in
-  Option.iter cooperative ~f:(fun w ->
-      if not shared then refuse "Schedule.Stage: cooperative staging requires shared = true";
-      if w <= 0 then refuse "Schedule.Stage: cooperative simd width must be positive");
-  if pipeline_depth < 1 then
-    refuse (Printf.sprintf "Schedule.Stage: pipeline_depth must be >= 1, got %d" pipeline_depth);
-  if pipeline_depth > 1 && Option.is_none cooperative then
-    refuse
-      "Schedule.Stage: pipeline_depth > 1 requires cooperative staging (the rotation pipelines the \
-       cooperative copy against the compute; packing and reused-workgroup stagings have no \
-       prefetch to overlap)";
-  if pipeline_depth > max_pipeline_depth then
-    refuse
-      (Printf.sprintf
-         "Schedule.Stage: pipeline_depth %d is not implemented in gh-ocannl-487: both the portable \
-          form and the cp.async arm have single-step lookahead (one prefetch per iteration, \
-          completed behind one barrier resp. one wait-all), keeping at most one block in flight — \
-          copies beyond 2 would only consume shared memory; deeper pipelines need \
-          commit-group/wait-group bookkeeping in the async arms"
-         pipeline_depth);
-  if hoisted && shared then
-    refuse "Schedule.Stage: hoisted staging requires shared = false (it emits no load nest)";
-  if Option.is_some swizzle && not shared then
-    refuse
-      "Schedule.Stage: swizzle is a shared-memory bank-conflict layout, it requires shared = true";
-  let accesses = collect_source_accesses ~source opt.llc in
+  let* () =
+    result_option_iter cooperative ~f:(fun w ->
+        if not shared then refuse "Schedule.Stage: cooperative staging requires shared = true"
+        else if w <= 0 then refuse "Schedule.Stage: cooperative simd width must be positive"
+        else Ok ())
+  in
+  let* () =
+    if pipeline_depth < 1 then
+      refuse (Printf.sprintf "Schedule.Stage: pipeline_depth must be >= 1, got %d" pipeline_depth)
+    else if pipeline_depth > 1 && Option.is_none cooperative then
+      refuse
+        "Schedule.Stage: pipeline_depth > 1 requires cooperative staging (the rotation pipelines \
+         the cooperative copy against the compute; packing and reused-workgroup stagings have no \
+         prefetch to overlap)"
+    else if pipeline_depth > max_pipeline_depth then
+      refuse
+        (Printf.sprintf
+           "Schedule.Stage: pipeline_depth %d is not implemented in gh-ocannl-487: both the \
+            portable form and the cp.async arm have single-step lookahead (one prefetch per \
+            iteration, completed behind one barrier resp. one wait-all), keeping at most one block \
+            in flight — copies beyond 2 would only consume shared memory; deeper pipelines need \
+            commit-group/wait-group bookkeeping in the async arms"
+           pipeline_depth)
+    else if hoisted && shared then
+      refuse "Schedule.Stage: hoisted staging requires shared = false (it emits no load nest)"
+    else if Option.is_some swizzle && not shared then
+      refuse
+        "Schedule.Stage: swizzle is a shared-memory bank-conflict layout, it requires shared = true"
+    else Ok ()
+  in
+  let* accesses = collect_source_accesses ~source opt.llc in
   (* The staged reads are the ones whose index vector mentions a tile loop (gh-ocannl-1147). Every
      other read of [source] keeps reading the source: a second consumer in another nest (the max
      pool or 3x3 conv beside a strided 1x1 shortcut, the K and V projections beside Q), or a read
@@ -1761,35 +1971,38 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
     List.filter accesses ~f:(fun (idcs, _, _, _) ->
         Array.exists idcs ~f:(Indexing.axis_index_mentions_any tile_loops))
   in
-  let idcs0, stack0, scope0, round0 =
+  let* idcs0, stack0, scope0, round0 =
     match (staged, accesses) with
     | [], [] ->
         refuse
           (Stdlib.Format.asprintf "Schedule.Stage: no reads of %a in the routine" Tn.Debug_name.pp
              (Tn.debug_name source))
-    | hd :: _, _ | [], hd :: _ -> hd
+    | hd :: _, _ | [], hd :: _ -> Ok hd
   in
-  List.iter staged ~f:(fun (idcs, _, _, round) ->
-      if not (Array.equal Indexing.equal_axis_index idcs idcs0) then
-        refuse
-          (Stdlib.Format.asprintf
-             "Schedule.Stage: v1 requires all reads of %a under the tile loops to use identical \
-              index vectors"
-             Tn.Debug_name.pp (Tn.debug_name source));
-      if not (Option.equal Ops.equal_prec round round0) then
-        refuse
-          (Stdlib.Format.asprintf
-             "Schedule.Stage: reads of %a under the tile loops round differently, and one tile \
-              holds one value per cell"
-             Tn.Debug_name.pp (Tn.debug_name source)));
+  let* () =
+    result_list_iter staged ~f:(fun (idcs, _, _, round) ->
+        if not (Array.equal Indexing.equal_axis_index idcs idcs0) then
+          refuse
+            (Stdlib.Format.asprintf
+               "Schedule.Stage: v1 requires all reads of %a under the tile loops to use identical \
+                index vectors"
+               Tn.Debug_name.pp (Tn.debug_name source))
+        else if not (Option.equal Ops.equal_prec round round0) then
+          refuse
+            (Stdlib.Format.asprintf
+               "Schedule.Stage: reads of %a under the tile loops round differently, and one tile \
+                holds one value per cell"
+               Tn.Debug_name.pp (Tn.debug_name source))
+        else Ok ())
+  in
   (* A tile holds the read's rounded value. In-kernel staging rounds in the load nest; a hoisted
      panel must have a host conversion with the same one-step semantics. *)
-  let round_value =
-    if not hoisted then None
+  let* round_value =
+    if not hoisted then Ok None
     else
-      Option.map round0 ~f:(fun round_prec ->
+      result_option_map round0 ~f:(fun round_prec ->
           match hoisted_read_rounding ~source ~round_prec with
-          | Some round -> round
+          | Some round -> Ok round
           | None ->
               refuse
                 (Stdlib.Format.asprintf
@@ -1799,9 +2012,9 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
   (* [tile_prec] admits exact widenings only (gh-ocannl-575): a widening is value-preserving and its
      round-trip is the identity, so the transform stays numerics-preserving no matter which
      precision the consumers compute at. *)
-  let stage_prec =
+  let* stage_prec =
     match tile_prec with
-    | None -> Option.value round0 ~default:source_prec
+    | None -> Ok (Option.value round0 ~default:source_prec)
     | Some p -> exact_widening ?holds:round0 ~what:"Schedule.Stage: tile_prec" source p
   in
   let stack0 =
@@ -1810,9 +2023,9 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
   in
   let is_tile s = List.mem tile_loops s ~equal:Indexing.equal_symbol in
   let depth_of s = Array.findi stack0 ~f:(fun _ fl -> Indexing.equal_symbol fl.index s) in
-  let floop_of_exn s =
+  let floop_of s =
     match depth_of s with
-    | Some (_, fl) -> fl
+    | Some (_, fl) -> Ok fl
     | None ->
         refuse
           ("Schedule.Stage: tile loop " ^ Indexing.symbol_ident s
@@ -1824,31 +2037,41 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
      {!Indexing.rename_symbols}, which keeps the [Sub_axis], and its edge guard bounds that
      component by the run's extent product ({!Affine.axis_extents}). The hoisted path refuses a
      flattened access below. *)
-  let decomp =
-    Array.map idcs0 ~f:(fun idx ->
+  let* decomp =
+    result_array_map idcs0 ~f:(fun idx ->
         match Indexing.terms_of_index idx with
         | Indexing.Concatenated -> refuse "Schedule.Stage: Concat indices are unsupported"
-        | Indexing.Flattened -> ([], [], 0)
+        | Indexing.Flattened -> Ok ([], [], 0)
         | Indexing.Terms (terms, offset) ->
             let tile_part, outer_part = List.partition_tf terms ~f:(fun (_, s) -> is_tile s) in
-            (tile_part, outer_part, offset))
+            Ok (tile_part, outer_part, offset))
   in
-  Array.iter decomp ~f:(fun (tp, _, _) ->
-      List.iter tp ~f:(fun (c, s) ->
-          if c <= 0 then refuse "Schedule.Stage: nonpositive coefficient on a tile loop index";
-          let fl = floop_of_exn s in
-          if fl.from_ <> 0 then refuse "Schedule.Stage: tile loops must start at 0"));
-  List.iter tile_loops ~f:(fun s ->
-      if
-        not
-          (Array.exists decomp ~f:(fun (tp, _, _) ->
-               List.exists tp ~f:(fun (_, s') -> Indexing.equal_symbol s s')))
-      then
-        refuse
-          ("Schedule.Stage: tile loop " ^ Indexing.symbol_ident s
-         ^ " does not occur in the source access"));
+  let* () =
+    result_array_iter decomp ~f:(fun (tp, _, _) ->
+        result_list_iter tp ~f:(fun (c, s) ->
+            let* () =
+              if c <= 0 then refuse "Schedule.Stage: nonpositive coefficient on a tile loop index"
+              else Ok ()
+            in
+            let* fl = floop_of s in
+            if fl.from_ <> 0 then refuse "Schedule.Stage: tile loops must start at 0" else Ok ()))
+  in
+  let* () =
+    result_list_iter tile_loops ~f:(fun s ->
+        if
+          not
+            (Array.exists decomp ~f:(fun (tp, _, _) ->
+                 List.exists tp ~f:(fun (_, s') -> Indexing.equal_symbol s s')))
+        then
+          refuse
+            ("Schedule.Stage: tile loop " ^ Indexing.symbol_ident s
+           ^ " does not occur in the source access")
+        else Ok ())
+  in
+  (* Every tile-part symbol was validated in [stack0] above, and hoisted outer-part symbols are
+     validated against [depth_of] before [outer_axes] calls [extent]. *)
   let extent s =
-    let fl = floop_of_exn s in
+    let _, fl = Option.value_exn (depth_of s) in
     fl.to_ - fl.from_ + 1
   in
   let compacted = stage_compacted decomp and tile_terms = stage_tile_terms decomp in
@@ -1880,21 +2103,25 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
   in
   (* Classify tile loops: Workgroup-typed loops are reused as cooperating thread indices in the load
      nest; Serial ones are iterated under fresh symbols. *)
-  let reused, iterated =
-    List.partition_tf tile_loops ~f:(fun s ->
-        match (floop_of_exn s).axis with
-        | Workgroup | Workgroup_reduce -> true
-        | Serial | Vectorized -> false
+  let* reused, iterated =
+    result_list_partition tile_loops ~f:(fun s ->
+        let* fl = floop_of s in
+        match fl.axis with
+        | Workgroup | Workgroup_reduce -> Ok true
+        | Serial | Vectorized -> Ok false
         | Grid -> refuse "Schedule.Stage: a Grid-typed loop cannot be a tile loop"
         | Unrolled ->
             refuse "Schedule.Stage: apply Stage before (materializing) Unroll of a tile loop")
   in
-  if (not shared) && not (List.is_empty reused) then
-    refuse "Schedule.Stage: non-shared (packing) staging requires Serial tile loops";
-  if Option.is_some cooperative && not (List.is_empty reused) then
-    refuse
-      "Schedule.Stage: cooperative staging requires Serial tile loops (the fresh lane loop is the \
-       cooperating axis; reusing Workgroup tile loops is the non-cooperative mode)";
+  let* () =
+    if (not shared) && not (List.is_empty reused) then
+      refuse "Schedule.Stage: non-shared (packing) staging requires Serial tile loops"
+    else if Option.is_some cooperative && not (List.is_empty reused) then
+      refuse
+        "Schedule.Stage: cooperative staging requires Serial tile loops (the fresh lane loop is \
+         the cooperating axis; reusing Workgroup tile loops is the non-cooperative mode)"
+    else Ok ()
+  in
   let access =
     {
       st_source = source;
@@ -1908,84 +2135,104 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
       st_iterated = iterated;
     }
   in
-  if hoisted then (
+  if hoisted then
     (* Hoisted (out-of-routine) packing for a compile-time-constant source (gh-ocannl-470): the
        packed layout covers the whole source — one packed axis per outer coordinate followed by the
        tile axes — so no load nest is emitted; the reads are remapped to a fresh host-initialized
        constant whose buffer is packed on the host at link time and uploaded once per device into
        the constant pool. *)
-    Array.iteri decomp ~f:(fun a _ ->
-        if Option.is_some (compacted a) then
-          refuse
-            "Schedule.Stage: hoisted staging does not support compacting a strided tile part (v1) \
-             — its blocked outer decomposition assumes the tile part addresses the source densely");
-    if Array.exists idcs0 ~f:(function Indexing.Sub_axis -> true | _ -> false) then
-      refuse
-        "Schedule.Stage: hoisted staging does not support a flattened (Sub_axis) source access \
-         (v1) — its link-time packing program addresses each source axis by its own dim";
-    if not (Host_inits.mem source) then
-      refuse
-        (Stdlib.Format.asprintf
-           "Schedule.Stage: hoisted staging requires registered host-init data for %a"
-           Tn.Debug_name.pp (Tn.debug_name source));
-    if not (hoist_known_constant opt.Low_level.optimize_ctx.placements source) then
-      refuse
-        (Stdlib.Format.asprintf
-           "Schedule.Stage: hoisted staging requires a known-constant source, got %a"
-           Tn.Debug_name.pp (Tn.debug_name source));
-    (match Lazy.force source.Tn.padding with
-    | Some _ ->
+    let* () =
+      result_array_iteri decomp ~f:(fun a _ ->
+          if Option.is_some (compacted a) then
+            refuse
+              "Schedule.Stage: hoisted staging does not support compacting a strided tile part \
+               (v1) — its blocked outer decomposition assumes the tile part addresses the source \
+               densely"
+          else Ok ())
+    in
+    let* () =
+      if Array.exists idcs0 ~f:(function Indexing.Sub_axis -> true | _ -> false) then
+        refuse
+          "Schedule.Stage: hoisted staging does not support a flattened (Sub_axis) source access \
+           (v1) — its link-time packing program addresses each source axis by its own dim"
+      else if not (Host_inits.mem source) then
         refuse
           (Stdlib.Format.asprintf
-             "Schedule.Stage: hoisted staging does not support a padded source: %a" Tn.Debug_name.pp
-             (Tn.debug_name source))
-    | None -> ());
+             "Schedule.Stage: hoisted staging requires registered host-init data for %a"
+             Tn.Debug_name.pp (Tn.debug_name source))
+      else if not (hoist_known_constant opt.Low_level.optimize_ctx.placements source) then
+        refuse
+          (Stdlib.Format.asprintf
+             "Schedule.Stage: hoisted staging requires a known-constant source, got %a"
+             Tn.Debug_name.pp (Tn.debug_name source))
+      else
+        match Lazy.force source.Tn.padding with
+        | Some _ ->
+            refuse
+              (Stdlib.Format.asprintf
+                 "Schedule.Stage: hoisted staging does not support a padded source: %a"
+                 Tn.Debug_name.pp (Tn.debug_name source))
+        | None -> Ok ()
+    in
     (* Packing runs at link time, outside the routine: every outer-part symbol must be an enclosing
        loop with a known extent (static/dynamic indices have no binding there), and the affine maps
        below need nonnegative source coordinates. *)
-    Array.iter decomp ~f:(fun (_, op_, off) ->
-        if off < 0 then refuse "Schedule.Stage: hoisted staging requires nonnegative index offsets";
-        List.iter op_ ~f:(fun (c, s) ->
-            if c <= 0 then
-              refuse "Schedule.Stage: hoisted staging requires positive outer-part coefficients";
-            if Option.is_none (depth_of s) then
-              refuse
-                ("Schedule.Stage: hoisted staging requires outer-part symbol "
-               ^ Indexing.symbol_ident s ^ " to be bound by an enclosing loop")));
+    let* () =
+      result_array_iter decomp ~f:(fun (_, op_, off) ->
+          let* () =
+            if off < 0 then
+              refuse "Schedule.Stage: hoisted staging requires nonnegative index offsets"
+            else Ok ()
+          in
+          result_list_iter op_ ~f:(fun (c, s) ->
+              if c <= 0 then
+                refuse "Schedule.Stage: hoisted staging requires positive outer-part coefficients"
+              else if Option.is_none (depth_of s) then
+                refuse
+                  ("Schedule.Stage: hoisted staging requires outer-part symbol "
+                 ^ Indexing.symbol_ident s ^ " to be bound by an enclosing loop")
+              else Ok ()))
+    in
     let tile_dim a = Array.find_map tile_axes ~f:(fun (a', d) -> Option.some_if (a = a') d) in
     (* Packed outer axes, in source-axis order: on a tiled axis the outer part (plus offset) divided
        by the tile dim is the tile-count coordinate (divisibility required — the standard blocked
        decomposition [k := bk*KT + k_i] satisfies it); an axis without a tile part keeps its outer
        index expression as-is. Raw [(terms, offset, extent)] — the terms drive both the consumer's
        remapped reads and the host-side packing program. *)
-    let outer_axes =
-      Array.filter_mapi decomp ~f:(fun a (_tp, op_, off) ->
-          if List.is_empty op_ && off = 0 then None
+    let+ outer_axes =
+      result_array_filter_mapi decomp ~f:(fun a (_tp, op_, off) ->
+          if List.is_empty op_ && off = 0 then Ok None
           else
             match tile_dim a with
             | None ->
                 let ext =
                   List.fold op_ ~init:(off + 1) ~f:(fun acc (c, s) -> acc + (c * (extent s - 1)))
                 in
-                Some (op_, off, ext)
+                Ok (Some (op_, off, ext))
             | Some t_a ->
-                List.iter op_ ~f:(fun (c, _) ->
-                    if c % t_a <> 0 then
-                      refuse
-                        "Schedule.Stage: hoisted staging requires outer-part coefficients \
-                         divisible by the tile dim of their axis");
-                if off % t_a <> 0 then
-                  refuse
-                    "Schedule.Stage: hoisted staging requires the index offset divisible by the \
-                     tile dim of its axis";
+                let* () =
+                  result_list_iter op_ ~f:(fun (c, _) ->
+                      if c % t_a <> 0 then
+                        refuse
+                          "Schedule.Stage: hoisted staging requires outer-part coefficients \
+                           divisible by the tile dim of their axis"
+                      else Ok ())
+                in
+                let* () =
+                  if off % t_a <> 0 then
+                    refuse
+                      "Schedule.Stage: hoisted staging requires the index offset divisible by the \
+                       tile dim of its axis"
+                  else Ok ()
+                in
                 let q = List.map op_ ~f:(fun (c, s) -> (c / t_a, s)) in
                 let qoff = off / t_a in
                 let ext =
                   List.fold q ~init:(qoff + 1) ~f:(fun acc (c, s) -> acc + (c * (extent s - 1)))
                 in
-                Some (q, qoff, ext))
+                Ok (Some (q, qoff, ext)))
     in
-    Stage_hoisted { access; round_value; outer_axes })
+    Stage_hoisted { access; round_value; outer_axes }
   else
     (* The insertion point L*: the deepest loop that must stay outside the tile — carrying an
        outer-part symbol or a reused workgroup tile axis. *)
@@ -2030,34 +2277,36 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
        [Split_reduce]). So at a shipped [Stage] the anchor has one binder, the one on the staged
        reads' path, and the gate is a backstop for user-written chains. A selective splice (only the
        binders on staged reads' paths) waits for a chain that needs it. *)
-    Option.iter lstar_depth ~f:(fun ld ->
-        let anchor = stack0.(ld).index in
-        List.iter staged ~f:(fun (_, stack, scope, _) ->
-            match scope with
-            | None -> ()
-            | Some (d, id) -> (
-                match List.findi stack ~f:(fun _ fl -> Indexing.equal_symbol fl.index anchor) with
-                | Some (depth, _) when depth >= d ->
-                    let bound_inside =
-                      List.drop stack d
-                      |> List.filter ~f:(fun fl ->
-                          Array.exists decomp ~f:(fun (_, op_, _) ->
-                              List.exists op_ ~f:(fun (_, s) -> Indexing.equal_symbol s fl.index)))
-                      |> List.map ~f:(fun fl -> Indexing.symbol_ident fl.index)
-                    in
-                    refuse
-                      (Stdlib.Format.asprintf
-                         "Schedule.Stage: the staging anchor %s (the deepest loop the staged index \
-                          of %a varies with outside tile_loops) is bound inside the body of local \
-                          scope %s%a: the loads would land in a scope body, which writes no tensor \
-                          node, and hoisted ahead of the scope they could not see the anchor \
-                          (gh-ocannl-1534) -- add %s to tile_loops to stage the scope's whole \
-                          footprint ahead of it"
-                         (Indexing.symbol_ident anchor) Tn.Debug_name.pp (Tn.debug_name source)
-                         (Low_level.scope_local_prefix id.Low_level.scope_id)
-                         Tn.Debug_name.pp (Tn.debug_name id.Low_level.tn)
-                         (String.concat ~sep:", " bound_inside))
-                | _ -> ())));
+    let* () =
+      result_option_iter lstar_depth ~f:(fun ld ->
+          let anchor = stack0.(ld).index in
+          result_list_iter staged ~f:(fun (_, stack, scope, _) ->
+              match scope with
+              | None -> Ok ()
+              | Some (d, id) -> (
+                  match List.findi stack ~f:(fun _ fl -> Indexing.equal_symbol fl.index anchor) with
+                  | Some (depth, _) when depth >= d ->
+                      let bound_inside =
+                        List.drop stack d
+                        |> List.filter ~f:(fun fl ->
+                            Array.exists decomp ~f:(fun (_, op_, _) ->
+                                List.exists op_ ~f:(fun (_, s) -> Indexing.equal_symbol s fl.index)))
+                        |> List.map ~f:(fun fl -> Indexing.symbol_ident fl.index)
+                      in
+                      refuse
+                        (Stdlib.Format.asprintf
+                           "Schedule.Stage: the staging anchor %s (the deepest loop the staged \
+                            index of %a varies with outside tile_loops) is bound inside the body \
+                            of local scope %s%a: the loads would land in a scope body, which \
+                            writes no tensor node, and hoisted ahead of the scope they could not \
+                            see the anchor (gh-ocannl-1534) -- add %s to tile_loops to stage the \
+                            scope's whole footprint ahead of it"
+                           (Indexing.symbol_ident anchor) Tn.Debug_name.pp (Tn.debug_name source)
+                           (Low_level.scope_local_prefix id.Low_level.scope_id)
+                           Tn.Debug_name.pp (Tn.debug_name id.Low_level.tn)
+                           (String.concat ~sep:", " bound_inside))
+                  | _ -> Ok ())))
+    in
     (* Serial tile loops may sit above or below L*: the load nest iterates them under fresh symbols,
        so only outer-part symbols and reused workgroup axes pin the staging point. *)
     let prec = stage_prec in
@@ -2075,9 +2324,9 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
        staged SOURCE region within the iterated space, which is unaffected). Under a swizzle they do
        carry data — the XOR is a bijection of the whole padded row — and reads use the same map, so
        that case is coherent too. *)
-    let tile_dims =
+    let* tile_dims =
       match pad_stride with
-      | None -> tile_dims
+      | None -> Ok tile_dims
       | Some p ->
           let n = Array.length tile_dims in
           if p <= 1 then refuse (Printf.sprintf "Schedule.Stage: pad_stride must be > 1, got %d" p)
@@ -2088,46 +2337,52 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
           else begin
             let padded = Array.copy tile_dims in
             padded.(n - 1) <- (tile_dims.(n - 1) + p - 1) / p * p;
-            padded
+            Ok padded
           end
     in
-    Option.iter swizzle ~f:(fun kind ->
-        let n = Array.length tile_dims in
-        if n < 2 then
-          refuse
-            "Schedule.Stage: swizzle requires a tile with at least two axes (the minor axis is \
-             XORed against the row prefix)";
-        let c = tile_dims.(n - 1) in
-        (* Each flavor's XOR must stay inside the row, so the count of units it permutes must be a
-           power of two > 1 — elements for [Swizzle_elem], 16-byte groups for [Swizzle_b128]
-           (gh-ocannl-481 item 3, D1). The b128 count is NOT implied by the element one: it is
-           coarser, so it admits minor extents the element flavor rejects (a 24-element f16 row is 3
-           units, rejected; a 12-element f32 row is 3 units, rejected) and rejects extents the
-           element flavor accepts (a 2-element f32 row does not fill one unit). Item 4's
-           [pad_stride] is the knob for shapes whose natural minor extent misses it: pad first, then
-           check — this validation runs on the padded dims. *)
-        match kind with
-        | Low_level.Swizzle_elem ->
-            if c < 2 || c land (c - 1) <> 0 then
-              refuse
-                (Printf.sprintf
-                   "Schedule.Stage: swizzle requires a power-of-two minor tile dim > 1, got %d" c)
-        | Low_level.Swizzle_b128 ->
-            let row_bytes = c * Ops.prec_in_bytes prec in
-            if row_bytes % 16 <> 0 then
-              refuse
-                (Printf.sprintf
-                   "Schedule.Stage: Swizzle_b128 requires the minor tile dim to span a multiple of \
-                    16 bytes, got %d elements of %s (%d bytes)"
-                   c (Ops.prec_string prec) row_bytes)
-            else
-              let units = row_bytes / 16 in
-              if units < 2 || units land (units - 1) <> 0 then
-                refuse
-                  (Printf.sprintf
-                     "Schedule.Stage: Swizzle_b128 requires a power-of-two count > 1 of 16-byte \
-                      units per row, got %d"
-                     units));
+    let* () =
+      result_option_iter swizzle ~f:(fun kind ->
+          let n = Array.length tile_dims in
+          if n < 2 then
+            refuse
+              "Schedule.Stage: swizzle requires a tile with at least two axes (the minor axis is \
+               XORed against the row prefix)"
+          else
+            let c = tile_dims.(n - 1) in
+            (* Each flavor's XOR must stay inside the row, so the count of units it permutes must be
+               a power of two > 1 — elements for [Swizzle_elem], 16-byte groups for [Swizzle_b128]
+               (gh-ocannl-481 item 3, D1). The b128 count is NOT implied by the element one: it is
+               coarser, so it admits minor extents the element flavor rejects (a 24-element f16 row
+               is 3 units, rejected; a 12-element f32 row is 3 units, rejected) and rejects extents
+               the element flavor accepts (a 2-element f32 row does not fill one unit). Item 4's
+               [pad_stride] is the knob for shapes whose natural minor extent misses it: pad first,
+               then check — this validation runs on the padded dims. *)
+            match kind with
+            | Low_level.Swizzle_elem ->
+                if c < 2 || c land (c - 1) <> 0 then
+                  refuse
+                    (Printf.sprintf
+                       "Schedule.Stage: swizzle requires a power-of-two minor tile dim > 1, got %d"
+                       c)
+                else Ok ()
+            | Low_level.Swizzle_b128 ->
+                let row_bytes = c * Ops.prec_in_bytes prec in
+                if row_bytes % 16 <> 0 then
+                  refuse
+                    (Printf.sprintf
+                       "Schedule.Stage: Swizzle_b128 requires the minor tile dim to span a \
+                        multiple of 16 bytes, got %d elements of %s (%d bytes)"
+                       c (Ops.prec_string prec) row_bytes)
+                else
+                  let units = row_bytes / 16 in
+                  if units < 2 || units land (units - 1) <> 0 then
+                    refuse
+                      (Printf.sprintf
+                         "Schedule.Stage: Swizzle_b128 requires a power-of-two count > 1 of \
+                          16-byte units per row, got %d"
+                         units)
+                  else Ok ())
+    in
     let stage_axes = if shared then hardware_axes opt.llc else [] in
     (* A dense, separable tile can use one copy coordinate per tile axis, independently of the
        Workgroup/register decomposition the consumer uses. Keep the allocation and reads unchanged:
@@ -2243,42 +2498,46 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
        cooperative load or bound by an enclosing loop at the staging point (restricted to [w == 0]
        below): hardware threads differing only in an uncovered slot would all execute the loads,
        writing the same shared addresses concurrently — a same-value race is still a race. *)
-    (if shared then
-       let axes = stage_axes in
-       let wg_axes =
-         List.filter axes ~f:(fun a -> match a.ha_kind with `Workgroup -> true | `Grid -> false)
-       in
-       let active_slots =
-         List.filter_map wg_axes ~f:(fun a -> if a.ha_extent > 1 then Some a.ha_slot else None)
-         |> List.dedup_and_sort ~compare:Int.compare
-       in
-       let covered =
-         List.filter_map in_scope ~f:(fun fl ->
-             match fl.axis with
-             | Workgroup | Workgroup_reduce ->
-                 List.find_map wg_axes ~f:(fun a ->
-                     if Indexing.equal_symbol a.ha_index fl.index then Some a.ha_slot else None)
-             | Serial | Grid | Unrolled | Vectorized -> None)
-       in
-       (* Cooperative staging covers slot 0 by construction: the fresh lane loop is the innermost
-          Workgroup loop of the load nest, and extent agreement with the kernel's other slot-0 loops
-          is enforced downstream by [validate_parallel]'s barrier-strength uniformity. *)
-       let covered = if Option.is_some cooperative then 0 :: covered else covered in
-       let missing =
-         List.filter active_slots ~f:(fun s -> not (List.mem covered s ~equal:Int.equal))
-       in
-       if not (List.is_empty missing) then
-         refuse
-           (Stdlib.Format.asprintf
-              "Schedule.Stage: workgroup slot(s) %s are active in this kernel but no loop binding \
-               them encloses the staging point for %a: their threads would race on the shared \
-               tile; restructure the schedule so the workgroup loops enclose the staging point (or \
-               reuse them as tile loops)"
-              (String.concat ~sep:", " (List.map missing ~f:Int.to_string))
-              Tn.Debug_name.pp (Tn.debug_name source)));
+    let* () =
+      if not shared then Ok ()
+      else
+        let axes = stage_axes in
+        let wg_axes =
+          List.filter axes ~f:(fun a -> match a.ha_kind with `Workgroup -> true | `Grid -> false)
+        in
+        let active_slots =
+          List.filter_map wg_axes ~f:(fun a -> if a.ha_extent > 1 then Some a.ha_slot else None)
+          |> List.dedup_and_sort ~compare:Int.compare
+        in
+        let covered =
+          List.filter_map in_scope ~f:(fun fl ->
+              match fl.axis with
+              | Workgroup | Workgroup_reduce ->
+                  List.find_map wg_axes ~f:(fun a ->
+                      if Indexing.equal_symbol a.ha_index fl.index then Some a.ha_slot else None)
+              | Serial | Grid | Unrolled | Vectorized -> None)
+        in
+        (* Cooperative staging covers slot 0 by construction: the fresh lane loop is the innermost
+           Workgroup loop of the load nest, and extent agreement with the kernel's other slot-0
+           loops is enforced downstream by [validate_parallel]'s barrier-strength uniformity. *)
+        let covered = if Option.is_some cooperative then 0 :: covered else covered in
+        let missing =
+          List.filter active_slots ~f:(fun s -> not (List.mem covered s ~equal:Int.equal))
+        in
+        if not (List.is_empty missing) then
+          refuse
+            (Stdlib.Format.asprintf
+               "Schedule.Stage: workgroup slot(s) %s are active in this kernel but no loop binding \
+                them encloses the staging point for %a: their threads would race on the shared \
+                tile; restructure the schedule so the workgroup loops enclose the staging point \
+                (or reuse them as tile loops)"
+               (String.concat ~sep:", " (List.map missing ~f:Int.to_string))
+               Tn.Debug_name.pp (Tn.debug_name source))
+        else Ok ()
+    in
     (* The rotor of a pipelined stage (gh-ocannl-487; the restructure is in {!stage_in_kernel}). *)
-    let pipeline_rotor =
-      if pipeline_depth = 1 then None
+    let* pipeline_rotor =
+      if pipeline_depth = 1 then Ok None
       else
         match lstar_depth with
         | Some ld when match stack0.(ld).axis with Serial -> true | _ -> false ->
@@ -2291,19 +2550,19 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
               refuse
                 ("Schedule.Stage: pipeline_depth > 1 requires the staging anchor loop "
                 ^ Indexing.symbol_ident stack0.(ld).index
-                ^ " to start at 0 (the prologue fills buffer copy 0)");
-            (* A dead anchor ([to_ < from_], supported by the IR) never executes its body, so the
-               unconditional prologue would run a load the unpipelined form never runs — an
-               unreachable body may even carry accesses that are only valid because they never
-               execute (Codex P2 on PR #303). Unreachable from real tensors (a k-block loop has at
-               least one block); defensive like the bounds check above. *)
-            if stack0.(ld).to_ < stack0.(ld).from_ then
+                ^ " to start at 0 (the prologue fills buffer copy 0)")
+            else if stack0.(ld).to_ < stack0.(ld).from_ then
+              (* A dead anchor ([to_ < from_], supported by the IR) never executes its body, so the
+                 unconditional prologue would run a load the unpipelined form never runs — an
+                 unreachable body may even carry accesses that are only valid because they never
+                 execute (Codex P2 on PR #303). Unreachable from real tensors (a k-block loop has at
+                 least one block); defensive like the bounds check above. *)
               refuse
                 ("Schedule.Stage: pipeline_depth > 1 requires the staging anchor loop "
                 ^ Indexing.symbol_ident stack0.(ld).index
                 ^ " to have at least one iteration (a dead anchor cannot execute the prologue copy)"
-                );
-            Some stack0.(ld).index
+                )
+            else Ok (Some stack0.(ld).index)
         | Some ld ->
             refuse
               ("Schedule.Stage: pipeline_depth > 1 requires the staging anchor loop "
@@ -2327,12 +2586,14 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
     (* The splice's own walk must reach its binder: [collect_source_accesses] also reads the
        conditions of [If]s, which the rewriting walks do not descend into. Probed here with those
        very walks, so their refusal comes before the tile is minted. *)
-    (match splice with
-    | Splice_pipelined sym | Splice_anchor sym ->
-        ignore (rewrite_loop ~what:"Schedule.Stage" ~sym opt.llc ~f:for_loop : Low_level.t)
-    | Splice_holder sym ->
-        ignore (rewrite_loop_holder ~what:"Schedule.Stage" ~sym opt.llc ~f:Fn.id : Low_level.t)
-    | Splice_root -> ());
+    let+ (_ : Low_level.t) =
+      match splice with
+      | Splice_pipelined sym | Splice_anchor sym ->
+          rewrite_loop ~what:"Schedule.Stage" ~sym opt.llc ~f:(fun fc -> Ok (for_loop fc))
+      | Splice_holder sym ->
+          rewrite_loop_holder ~what:"Schedule.Stage" ~sym opt.llc ~f:Result.return
+      | Splice_root -> Ok opt.llc
+    in
     Stage_in_kernel
       {
         sk_access = access;
@@ -2444,7 +2705,7 @@ let stage_hoisted ~(site : Tn.provenance) (opt : Low_level.optimized) ~access ~r
 (* In-kernel [Stage]'s rewrite: mint the tile, build its load nest and splice it where {!stage_plan}
    chose. Refuses nothing: the plan judged the op. *)
 let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : stage_kernel) :
-    Low_level.optimized =
+    (Low_level.optimized, refusal) Result.t =
   let open Low_level in
   let {
     sk_access = access;
@@ -2736,7 +2997,8 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
           List.for_all loads ~f:is_staged_load
           (* No read of [source] in the load phase: otherwise the remap below would place a read of
              this stage's tile before the barrier that orders its writes. *)
-          && List.for_all loads ~f:(fun s -> List.is_empty (collect_source_accesses ~source s))
+          && List.for_all loads ~f:(fun s ->
+              match collect_source_accesses ~source s with Ok [] -> true | Ok _ | Error _ -> false)
           && ends_with_barrier (unflat_lines rest)
         then Some (loads, rest)
         else None
@@ -2796,15 +3058,18 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
         let body = unflat_lines [ Workgroup_barrier; guarded_prefetch; remap fc.body ] in
         unflat_lines [ prologue; for_loop { fc with body }; Workgroup_barrier ]
   in
-  let llc =
+  let open Result_syntax in
+  let+ llc =
     match splice with
     | Splice_pipelined rotor ->
-        rewrite_loop ~what:"Schedule.Stage" ~sym:rotor opt.llc ~f:(build_pipelined rotor)
+        rewrite_loop ~what:"Schedule.Stage" ~sym:rotor opt.llc ~f:(fun fc ->
+            Ok (build_pipelined rotor fc))
     | Splice_anchor anchor ->
         rewrite_loop ~what:"Schedule.Stage" ~sym:anchor opt.llc ~f:(fun fc ->
-            for_loop { fc with body = build ~group:true fc.body })
-    | Splice_holder sym -> rewrite_loop_holder ~what:"Schedule.Stage" ~sym opt.llc ~f:build
-    | Splice_root -> build opt.llc
+            Ok (for_loop { fc with body = build ~group:true fc.body }))
+    | Splice_holder sym ->
+        rewrite_loop_holder ~what:"Schedule.Stage" ~sym opt.llc ~f:(fun s -> Ok (build s))
+    | Splice_root -> Ok (build opt.llc)
   in
   {
     opt with
@@ -2823,13 +3088,16 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
   }
 
 let apply_stage ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_stride
-    ~pipeline_depth ~tile_prec (opt : Low_level.optimized) : Low_level.optimized =
-  match
+    ~pipeline_depth ~tile_prec (opt : Low_level.optimized) : (Low_level.optimized, refusal) Result.t
+    =
+  let open Result_syntax in
+  let* plan =
     stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_stride
       ~pipeline_depth ~tile_prec opt
-  with
+  in
+  match plan with
   | Stage_hoisted { access; round_value; outer_axes } ->
-      stage_hoisted ~site:(Site "176:stage-packed-tile") opt ~access ~round_value ~outer_axes
+      Ok (stage_hoisted ~site:(Site "176:stage-packed-tile") opt ~access ~round_value ~outer_axes)
   | Stage_in_kernel kp -> stage_in_kernel ~site:(Site "175:stage-shared-tile") opt kp
 
 (** {2 [Privatize]: accumulator privatization}
@@ -2999,10 +3267,12 @@ type privatize_plan = {
 (* Every refusal of [Privatize], and nothing minted: the callback runs once per copy of [over] an
    earlier op left, so judging all of them before any is rewritten is what keeps a refusing copy
    from following a copy's mint (gh-ocannl-2663). *)
-let privatize_plan ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : privatize_plan =
+let privatize_plan ~app ~target ~over ~acc_prec (opt : Low_level.optimized) :
+    (privatize_plan, refusal) Result.t =
   let entry = app.entry in
   let open Low_level in
-  let acc_prec = exact_widening ~what:"Schedule.Privatize: acc_prec" target acc_prec in
+  let open Result_syntax in
+  let* acc_prec = exact_widening ~what:"Schedule.Privatize: acc_prec" target acc_prec in
   let iprec = Ops.index_prec () in
   let node_dims = Lazy.force target.Tn.dims in
   (* Every loop of the routine by index symbol, with its axis type, plus the enclosing loop ranges
@@ -3080,385 +3350,418 @@ let privatize_plan ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : pr
   in
   let program = llc in
   let copies = ref [] in
-  ignore
-    (rewrite_loop ~what:"Schedule.Privatize" ~sym:over llc ~f:(fun fc ->
-         if not (equal_axis_type fc.axis Serial) then
-           refuse "Schedule.Privatize: the accumulation loop must be Serial";
-         (* Accesses of [target] within the loop's subtree, with their loop stacks and enclosing
-            [If] guard chains relative to it. Guards matter (PR #91 review): the remap keeps a guard
-            on the update itself, but a thread-identifying guard (e.g. [w == 0] lane restriction)
-            means only some threads' private accumulators receive updates — the init-load and
-            store-back must then run under the {e same} predicate, or stale lanes clobber the
-            result. *)
-         let accesses = ref [] in
-         let write_sites = ref [] in
-         let rec scan stack conds () llc =
-           match llc with
-           | For_loop { index; from_; to_; body; axis } ->
-               scan ({ index; from_; to_; body = Noop; axis } :: stack) conds () body
-           | If { cond = (c, _) as cond; body } ->
-               scan_scalar stack conds () c;
-               scan stack (cond :: conds) () body
-           | _ ->
-               (match classify_statement llc with
-               | Cooperative_write _ ->
-                   refuse "Schedule.Privatize: apply Privatize before Tensorize"
-               | Zero_write tn ->
-                   if Tn.equal tn target then
-                     refuse
-                       "Schedule.Privatize: Zero_out of the target inside the accumulation loop"
-               | Scan ->
-                   refuse
-                     "Schedule.Privatize: a Scan_loop inside the privatized loop is unsupported"
-               | Dynamic_write tn ->
-                   if Tn.equal tn target then
-                     refuse "Schedule.Privatize: dynamically indexed target writes are unsupported"
-               | Indexed_write (tn, _) when Tn.equal tn target -> (
-                   match llc with
-                   | Set { idcs; _ } ->
-                       (* A hardware-typed loop the cell does not mention, between [over] and the
-                          update, is a cross-thread reduction level: each thread would fold only its
-                          own lanes' contributions into its private accumulator, and whether a
-                          backend serializes the level instead (cc's [Workgroup_reduce]) is a
-                          codegen fact this backend-independent transform cannot see (round 5). *)
-                       List.iter stack ~f:(fun (fl : floop) ->
-                           match fl.axis with
-                           | (Grid | Workgroup | Workgroup_reduce)
-                             when not
-                                    (Array.exists idcs
-                                       ~f:(Indexing.axis_index_mentions_symbol fl.index)) ->
-                               refuse
-                                 ("Schedule.Privatize: the hardware-typed reduction loop "
-                                ^ Indexing.symbol_ident fl.index
-                                ^ " inside the privatized loop would split the accumulation across \
-                                   threads")
-                           | _ -> ());
-                       write_sites := (llc, stack) :: !write_sites;
-                       accesses := (idcs, stack, conds) :: !accesses
-                   | Set_from_vec _ ->
-                       refuse "Schedule.Privatize: vector writes to the target are unsupported"
-                   | _ ->
-                       refuse
-                         "Schedule.Privatize: unsupported target write inside the accumulation loop"
-                   )
-               | Indexed_write _ | Benign | Structural | Local_write | Local_decl | Guard
-               | Sync_effect | Opaque_effect ->
-                   ());
-               fold_stmt_children ~stmt:(scan stack conds) ~scalar:(scan_scalar stack conds)
-                 ~init:() llc
-         and scan_scalar stack conds () (llsc : scalar_t) =
-           (match direct_read llsc with
-           | Some (tn, idcs, Read_site.Static _) when Tn.equal tn target ->
-               accesses := (idcs, stack, conds) :: !accesses
-           | Some (tn, _, Read_site.Gather _) when Tn.equal tn target ->
-               refuse "Schedule.Privatize: dynamically indexed target accesses are unsupported"
-           | Some _ | None -> ());
-           fold_scalar_children ~stmt:(scan stack conds) ~scalar:(scan_scalar stack conds) ~init:()
-             llsc
-         in
-         scan [] [] () fc.body;
-         let idcs0 =
-           match !accesses with
-           | [] ->
-               refuse
-                 (Stdlib.Format.asprintf
-                    "Schedule.Privatize: no accesses of %a under the accumulation loop"
-                    Tn.Debug_name.pp (Tn.debug_name target))
-           | (idcs, _, _) :: _ -> idcs
-         in
-         if List.is_empty !write_sites then
-           refuse
-             (Stdlib.Format.asprintf "Schedule.Privatize: %a is not written (no accumulation)"
-                Tn.Debug_name.pp (Tn.debug_name target));
-         List.iter !accesses ~f:(fun (idcs, _, _) ->
-             if not (Array.equal Indexing.equal_axis_index idcs idcs0) then
-               refuse ~check:privatize_index_vectors_check (privatize_index_vectors_refusal target));
-         (* Per axis, the extent its component ranges over — a component flattened over a [Sub_axis]
-            run (gh-ocannl-1165) addresses the run's whole extent product — for the transfers' edge
-            guards and the output-mask bound below. *)
-         let tgt_dims = Affine.axis_extents ~dims:node_dims idcs0 in
-         (* Guard chains must agree across accesses; each condition is then classified for what it
-            may do to the accumulator's lifecycle (PR #91 review; gh-ocannl-730). Three admissible
-            kinds:
+  let+ (_ : Low_level.t) =
+    rewrite_loop ~what:"Schedule.Privatize" ~sym:over llc ~f:(fun fc ->
+        let* () =
+          if not (equal_axis_type fc.axis Serial) then
+            refuse "Schedule.Privatize: the accumulation loop must be Serial"
+          else Ok ()
+        in
+        (* Accesses of [target] within the loop's subtree, with their loop stacks and enclosing [If]
+           guard chains relative to it. Guards matter (PR #91 review): the remap keeps a guard on
+           the update itself, but a thread-identifying guard (e.g. [w == 0] lane restriction) means
+           only some threads' private accumulators receive updates — the init-load and store-back
+           must then run under the {e same} predicate, or stale lanes clobber the result. *)
+        let accesses = ref [] in
+        let write_sites = ref [] in
+        let rec scan stack conds llc =
+          match llc with
+          | For_loop { index; from_; to_; body; axis } ->
+              scan ({ index; from_; to_; body = Noop; axis } :: stack) conds body
+          | If { cond = (c, _) as cond; body } ->
+              let* () = scan_scalar stack conds c in
+              scan stack (cond :: conds) body
+          | _ ->
+              let* () =
+                match classify_statement llc with
+                | Cooperative_write _ ->
+                    refuse "Schedule.Privatize: apply Privatize before Tensorize"
+                | Zero_write tn ->
+                    if Tn.equal tn target then
+                      refuse
+                        "Schedule.Privatize: Zero_out of the target inside the accumulation loop"
+                    else Ok ()
+                | Scan ->
+                    refuse
+                      "Schedule.Privatize: a Scan_loop inside the privatized loop is unsupported"
+                | Dynamic_write tn ->
+                    if Tn.equal tn target then
+                      refuse "Schedule.Privatize: dynamically indexed target writes are unsupported"
+                    else Ok ()
+                | Indexed_write (tn, _) when Tn.equal tn target -> (
+                    match llc with
+                    | Set { idcs; _ } ->
+                        (* A hardware-typed loop the cell does not mention, between [over] and the
+                           update, is a cross-thread reduction level: each thread would fold only
+                           its own lanes' contributions into its private accumulator, and whether a
+                           backend serializes the level instead (cc's [Workgroup_reduce]) is a
+                           codegen fact this backend-independent transform cannot see (round 5). *)
+                        let+ () =
+                          result_list_iter stack ~f:(fun (fl : floop) ->
+                              match fl.axis with
+                              | (Grid | Workgroup | Workgroup_reduce)
+                                when not
+                                       (Array.exists idcs
+                                          ~f:(Indexing.axis_index_mentions_symbol fl.index)) ->
+                                  refuse
+                                    ("Schedule.Privatize: the hardware-typed reduction loop "
+                                   ^ Indexing.symbol_ident fl.index
+                                   ^ " inside the privatized loop would split the accumulation \
+                                      across threads")
+                              | _ -> Ok ())
+                        in
+                        write_sites := (llc, stack) :: !write_sites;
+                        accesses := (idcs, stack, conds) :: !accesses
+                    | Set_from_vec _ ->
+                        refuse "Schedule.Privatize: vector writes to the target are unsupported"
+                    | _ ->
+                        refuse
+                          "Schedule.Privatize: unsupported target write inside the accumulation \
+                           loop")
+                | Indexed_write _ | Benign | Structural | Local_write | Local_decl | Guard
+                | Sync_effect | Opaque_effect ->
+                    Ok ()
+              in
+              fold_stmt_children_result ~stmt:(scan stack conds) ~scalar:(scan_scalar stack conds)
+                llc
+        and scan_scalar stack conds (llsc : scalar_t) =
+          let* () =
+            match direct_read llsc with
+            | Some (tn, idcs, Read_site.Static _) when Tn.equal tn target ->
+                accesses := (idcs, stack, conds) :: !accesses;
+                Ok ()
+            | Some (tn, _, Read_site.Gather _) when Tn.equal tn target ->
+                refuse "Schedule.Privatize: dynamically indexed target accesses are unsupported"
+            | Some _ | None -> Ok ()
+          in
+          fold_scalar_children_result ~stmt:(scan stack conds) ~scalar:(scan_scalar stack conds)
+            llsc
+        in
+        let* () = scan [] [] fc.body in
+        let* idcs0 =
+          match !accesses with
+          | [] ->
+              refuse
+                (Stdlib.Format.asprintf
+                   "Schedule.Privatize: no accesses of %a under the accumulation loop"
+                   Tn.Debug_name.pp (Tn.debug_name target))
+          | (idcs, _, _) :: _ -> Ok idcs
+        in
+        let* () =
+          if List.is_empty !write_sites then
+            refuse
+              (Stdlib.Format.asprintf "Schedule.Privatize: %a is not written (no accumulation)"
+                 Tn.Debug_name.pp (Tn.debug_name target))
+          else Ok ()
+        in
+        let* () =
+          result_list_iter !accesses ~f:(fun (idcs, _, _) ->
+              if not (Array.equal Indexing.equal_axis_index idcs idcs0) then
+                refuse ~check:privatize_index_vectors_check (privatize_index_vectors_refusal target)
+              else Ok ())
+        in
+        (* Per axis, the extent its component ranges over — a component flattened over a [Sub_axis]
+           run (gh-ocannl-1165) addresses the run's whole extent product — for the transfers' edge
+           guards and the output-mask bound below. *)
+        let tgt_dims = Affine.axis_extents ~dims:node_dims idcs0 in
+        (* Guard chains must agree across accesses; each condition is then classified for what it
+           may do to the accumulator's lifecycle (PR #91 review; gh-ocannl-730). Three admissible
+           kinds:
 
-            - {e Invariant}: free of memory reads and of symbols bound by [over] or any loop inside
-            its subtree. A thread-identifying guard (a [lane == 0] restriction) is of this kind, and
-            it means only some threads update their private accumulator — so the init-load and the
-            store-back must run under the {e same} predicate, or stale lanes clobber the result. -
-            {e Iteration mask}: hardware-free (every symbol it mentions is bound by a [Serial] or
-            [Unrolled] loop, or by no loop at all — a launch-uniform binding), mentioning at least
-            one symbol bound inside. It selects which iterations of one thread's own accumulation
-            fire; it cannot select threads. It stays on the update alone: a tile slot it never
-            updates is init-loaded from [target] and stored back unchanged, and every slot belongs
-            to the one thread that transfers it. A reduction-axis pad mask (gh-ocannl-485) is of
-            this kind. - {e Output mask}: literally [target]'s own index on some axis, compared
-            against a bound no larger than that axis's dimension — the shape a row/column pad mask
-            takes once the block and register [Split]s have substituted their hardware symbols into
-            it. The transfers already carry the per-axis edge guard [src_idcs.(a) < tgt_dims.(a)]
-            over that same expression, so they transfer every slot the mask updates and no update is
-            lost; a slot the mask skips round-trips through the accumulator unchanged. It too stays
-            on the update alone.
+           - {e Invariant}: free of memory reads and of symbols bound by [over] or any loop inside
+           its subtree. A thread-identifying guard (a [lane == 0] restriction) is of this kind, and
+           it means only some threads update their private accumulator — so the init-load and the
+           store-back must run under the {e same} predicate, or stale lanes clobber the result. - {e
+           Iteration mask}: hardware-free (every symbol it mentions is bound by a [Serial] or
+           [Unrolled] loop, or by no loop at all — a launch-uniform binding), mentioning at least
+           one symbol bound inside. It selects which iterations of one thread's own accumulation
+           fire; it cannot select threads. It stays on the update alone: a tile slot it never
+           updates is init-loaded from [target] and stored back unchanged, and every slot belongs to
+           the one thread that transfers it. A reduction-axis pad mask (gh-ocannl-485) is of this
+           kind. - {e Output mask}: literally [target]'s own index on some axis, compared against a
+           bound no larger than that axis's dimension — the shape a row/column pad mask takes once
+           the block and register [Split]s have substituted their hardware symbols into it. The
+           transfers already carry the per-axis edge guard [src_idcs.(a) < tgt_dims.(a)] over that
+           same expression, so they transfer every slot the mask updates and no update is lost; a
+           slot the mask skips round-trips through the accumulator unchanged. It too stays on the
+           update alone.
 
-            Anything else — a data-dependent guard, or one mixing a hardware symbol into a
-            comparison that is not [target]'s own index — is rejected: it can restrict which threads
-            accumulate while leaving the transfers to write back an accumulator that never received
-            the update. *)
-         let conds0 = match !accesses with (_, _, conds) :: _ -> conds | [] -> [] in
-         List.iter !accesses ~f:(fun (_, _, conds) ->
-             if not (List.equal equal_scalar_arg conds conds0) then
-               refuse
-                 (Stdlib.Format.asprintf
-                    "Schedule.Privatize: accesses of %a sit under differing If guards"
-                    Tn.Debug_name.pp (Tn.debug_name target)));
-         let bound_inside =
-           let rec go acc llc =
-             match llc with
-             | Tile_mma _ -> acc
-             | _ ->
-                 let init =
-                   match llc with
-                   | For_loop { index; _ } | Scan_loop { index; _ } -> index :: acc
-                   | _ -> acc
-                 in
-                 fold_stmt_children ~stmt:go ~scalar:go_scalar ~init llc
-           and go_scalar acc (llsc : scalar_t) =
-             fold_scalar_children ~stmt:go ~scalar:go_scalar ~init:acc llsc
-           in
-           go [ over ] fc.body
-         in
-         let sym_free s = not (List.mem bound_inside s ~equal:Indexing.equal_symbol) in
-         (* The symbols a condition mentions, or [None] when it reads memory (or a [Concat] index,
-            whose components this classification does not decompose). *)
-         let idx_syms = function
-           | Indexing.Fixed_idx _ | Indexing.Sub_axis -> Some []
-           | Indexing.Iterator s -> Some [ s ]
-           | Indexing.Affine { symbols; _ } -> Some (List.map symbols ~f:snd)
-           | Indexing.Concat _ -> None
-         in
-         let union a b = match (a, b) with Some x, Some y -> Some (x @ y) | _ -> None in
-         let rec cond_syms (llsc : scalar_t) =
-           match llsc with
-           | Constant _ | Constant_bits _ -> Some []
-           | Embed_index idx -> idx_syms idx
-           | Ternop (_, (a, _), (b, _), (c, _)) ->
-               union (cond_syms a) (union (cond_syms b) (cond_syms c))
-           | Binop (_, (a, _), (b, _)) -> union (cond_syms a) (cond_syms b)
-           | Unop (_, (a, _)) -> cond_syms a
-           | Round_read (r, _) -> cond_syms (scalar_of_read r)
-           | Get _ | Get_local _ | Get_dynamic _ | Get_merge_buffer _ | Local_scope _ -> None
-         in
-         let hardware_free syms =
-           List.for_all syms ~f:(fun s ->
-               match Map.find loop_axes s with
-               | None | Some Serial | Some Unrolled -> true
-               | Some (Grid | Workgroup | Workgroup_reduce | Vectorized) -> false)
-         in
-         let output_mask (c : scalar_t) =
-           match range_guard_view c with
-           | Some (e, n) ->
-               Array.existsi idcs0 ~f:(fun a idx ->
-                   Indexing.equal_axis_index idx e && Float.(n <= of_int tgt_dims.(a)))
-           | None -> false
-         in
-         (* Only the invariant conditions gate the transfers; the masks stay on the update, and
-            [dropped_conds] records them so we can decide whether untouched cells need a per-cell
-            touched guard on store-back when the tile widens (gh-ocannl-2546). *)
-         let transfer_conds, dropped_conds =
-           List.partition_tf conds0 ~f:(fun (c, _) ->
-               match cond_syms c with
-               | Some syms when List.for_all syms ~f:sym_free -> true
-               | Some syms when hardware_free syms || output_mask c -> false
-               | _ ->
-                   refuse
-                     (Stdlib.Format.asprintf
-                        "Schedule.Privatize: accesses of %a sit under an If guard that is neither \
-                         invariant across the accumulation nor a mask on one thread's own \
-                         iterations (it reads memory, or restricts threads); cannot gate the \
-                         init/store-back with it"
-                        Tn.Debug_name.pp (Tn.debug_name target)))
-         in
-         (* Loops bound inside the subtree, by index symbol (union over access paths). *)
-         let inner_loop s =
-           List.find_map !accesses ~f:(fun (_, stack, _) ->
-               List.find stack ~f:(fun fl -> Indexing.equal_symbol fl.index s))
-         in
-         (* Per axis: tile part (terms over inner loops) and outer part. The [over] symbol itself
-            must not occur — the accumulator is carried across that loop. A flattened ([Sub_axis])
-            axis carries no symbol of its own, so it has neither part and is no tile axis: the
-            component after it holds the flattened coordinate, the transfers address the target
-            through {!Indexing.rename_symbols}, which keeps the [Sub_axis], and their guards bound
-            that component by the run's extent product ({!Affine.axis_extents}). *)
-         let decomp =
-           Array.map idcs0 ~f:(fun idx ->
-               match Indexing.terms_of_index idx with
-               | Indexing.Concatenated ->
-                   refuse "Schedule.Privatize: Concat indices are unsupported"
-               | Indexing.Flattened -> ([], [], 0)
-               | Indexing.Terms (terms, offset) ->
-                   if List.exists terms ~f:(fun (_, s) -> Indexing.equal_symbol s over) then
-                     refuse
-                       ("Schedule.Privatize: the target's indices mention the accumulation loop "
-                      ^ Indexing.symbol_ident over ^ " — nothing to carry the accumulator across");
-                   let tile_part, outer_part =
-                     List.partition_tf terms ~f:(fun (_, s) -> Option.is_some (inner_loop s))
-                   in
-                   List.iter tile_part ~f:(fun (c, s) ->
-                       if c <= 0 then
-                         refuse "Schedule.Privatize: nonpositive coefficient on an inner index";
-                       let fl = Option.value_exn (inner_loop s) in
-                       if (not (equal_axis_type fl.axis Serial)) || fl.from_ <> 0 then
-                         refuse
-                           ("Schedule.Privatize: inner index loop " ^ Indexing.symbol_ident s
-                          ^ " must be Serial starting at 0 (a workgroup-indexed private tile would \
-                             store back other threads' elements)"));
-                   (tile_part, outer_part, offset))
-         in
-         let extent s =
-           let fl = Option.value_exn (inner_loop s) in
-           fl.to_ - fl.from_ + 1
-         in
-         let tile_axes =
-           Array.filter_mapi decomp ~f:(fun a (tp, _, _) ->
-               if List.is_empty tp then None
-               else Some (a, List.fold tp ~init:1 ~f:(fun acc (c, s) -> acc + (c * (extent s - 1)))))
-         in
-         let scalar_acc = Array.is_empty tile_axes in
-         let tile_dims = if scalar_acc then [| 1 |] else Array.map tile_axes ~f:snd in
-         (* Which width the tile takes (gh-ocannl-1116, gh-ocannl-1151). A STORAGE-precision tile is
-            rendered by code generation exactly as [target] would be — the same per-nest decision,
-            the same declines — so it narrows wherever the unprivatized schedule does. The residency
-            is for the case a reordering schedule breaks: a reduction the serial rendering holds
-            wide, laid out so that the tile's cell varies under inner loops where no peel reaches
-            it. Whether the serial rendering holds it wide is code generation's own decision
-            ([Low_level.decide_accum_width]), asked of [entry] — the program the schedule was
-            applied to, not the nest earlier ops of this schedule left — at every level code
-            generation asks it ([Low_level.serial_accum_widths]): every accumulating write of
-            [target] there must widen. Which hardware levels a backend renders serially is code
-            generation's knowledge, so the question is asked vouching for none and for every one,
-            and refused where the answers differ. The update as it now stands in [over]'s subtree
-            must itself be a base the decision widens ([accum_base_widens]); a scope-form one names
-            the scope to re-key below. Before gh-ocannl-1151 this rebuilt the peel's input from the
-            privatized subtree (scratch statements classified away, mentioned loops dropped), and
-            eight review rounds found it disagreeing with codegen one shape at a time. *)
-         let storage = Lazy.force target.Tn.storage_prec in
-         let updates = List.map !write_sites ~f:fst in
-         let update_bases =
-           List.map updates ~f:(fun st ->
-               match peel_accum_nest ~loop_ranges:Affine.Loop_ranges.empty ~free_of:[] st with
-               | Some (_, idcs, base, _, _) when accum_base_widens ~tn:target ~idcs base ->
-                   Some base
-               | _ -> None)
-         in
-         let wide =
-           (not (Ops.equal_prec acc_prec storage))
-           &&
-           match (updates, update_bases) with
-           | [ update ], [ Some _ ] -> (
-               (* ONE update: two sibling accumulations inside [over] narrow between each other in
-                  the serial rendering, which a tile wide across [over] would erase. *)
-               let judge serialized = serial_accum_widths ~serialized ~tn:target entry in
-               let bound = judge (fun _ _ -> false) in
-               let serialized =
-                 judge (fun _ -> function
-                   | Workgroup | Workgroup_reduce -> true
-                   | Serial | Unrolled | Vectorized | Grid -> false)
-               in
-               let equal_sa a b =
-                 Option.equal Indexing.equal_symbol a.sa_level b.sa_level
-                 && Bool.equal a.sa_widens b.sa_widens
-               in
-               if not (List.equal equal_sa bound serialized) then
-                 refuse
-                   (Stdlib.Format.asprintf
-                      "Schedule.Privatize: whether the serial rendering widens %a's accumulation \
-                       depends on whether the backend renders a hardware-typed level serially, \
-                       which the transform cannot know"
-                      Tn.Debug_name.pp (Tn.debug_name target));
-               (* An untouched write still has its entry identity after a sibling Privatize removes
-                  an accumulation to the same target. Otherwise use position when the counts agree:
-                  schedule ops rewrite a statement's loops in place. When neither identifies the
-                  entry write (e.g. materialization copied it), require every entry write to
-                  widen. *)
-               let unique_position writes =
-                 match
-                   List.filter_mapi writes ~f:(fun k st -> Option.some_if (phys_equal st update) k)
-                 with
-                 | [ k ] -> Some k
-                 | _ -> None
-               in
-               let identified =
-                 match unique_position (accumulating_writes ~tn:target entry) with
-                 | Some _ as k -> k
-                 | None -> (
-                     let current = accumulating_writes ~tn:target program in
-                     match unique_position current with
-                     | Some _ as k when List.length current = List.length bound -> k
-                     | _ -> None)
-               in
-               (* The tile narrows once per execution of [over], which matches the serial rendering
-                  only where one execution of [over] covers exactly the level localizing the write:
-                  [over] is that loop of [entry], the outer half of a [Split] of it (a
-                  [Split_reduce]'s block loop), or the loop a [Coalesce] merged from it as the outer
-                  of the pair. The inner half of a split (a [Split_reduce]'s in-block loop), or a
-                  segment of a [Partition], narrows once per execution of that part, where the
-                  serial rendering narrows once per execution of the whole loop, so its tile stays
-                  at storage. A loop another op minted carries no record and is judged by the
-                  decision alone. *)
-               let localizes_over =
-                 match loop_origin app over with
-                 | Some (Covers level) ->
-                     fun sa -> Option.equal Indexing.equal_symbol sa.sa_level (Some level)
-                 | Some Part -> fun _ -> false
-                 | None -> fun _ -> true
-               in
-               let widens sa = sa.sa_widens && localizes_over sa in
-               match identified with
-               | Some k -> widens (List.nth_exn bound k)
-               | None ->
-                   (* A rewritten write after sibling removal can no longer be assigned by position.
-                      A conflicting entry decision cannot safely select a narrow tile. *)
-                   let all_widen = List.for_all bound ~f:widens in
-                   if (not all_widen) && List.exists bound ~f:widens then
-                     refuse "Schedule.Privatize: the entry write's accumulator width is ambiguous";
-                   (not (List.is_empty bound)) && all_widen)
-           | _ -> false
-         in
-         let widened_scopes =
-           if wide then
-             List.filter_map update_bases ~f:(function
-               | Some (`Scope (id, _)) -> Some id
-               | _ -> None)
-           else []
-         in
-         let tile_prec = if wide then acc_prec else storage in
-         (* gh-ocannl-2546: codegen flags a guarded accumulator scope
-            ([Low_level.guarded_accum_scope], gh-ocannl-2500) per cell. When a wide tile absorbs a
-            pre-existing guarded [Schedule_minted] [Local_scope] (from materializing
-            [Unroll]/[Partition] before [Privatize]), the scope can skip every [Set_local] inside
-            its body while [scope_purity] forbids writing a per-cell touched flag inside a pure
-            scope body. Refuse typed before minting any tile. A storage-precision tile ([wide =
-            false]) keeps plain same-precision transfers and delegates the scope's conditional
-            write-back to codegen. *)
-         if wide then
-           List.iter !write_sites ~f:(fun (st, _) ->
-               match st with
-               | Set { tn; idcs; llsc; _ }
-                 when Tn.equal tn target
-                      && Option.is_some (Low_level.guarded_accum_scope ~tn ~idcs llsc) ->
-                   refuse ~check:privatize_guarded_scope_check
-                     (Stdlib.Format.asprintf
-                        "Schedule.Privatize: guarded Schedule_minted Local_scope update of %a \
-                         cannot track per-cell writes inside a pure scope body; apply Privatize \
-                         before materializing Unroll/Partition"
-                        Tn.Debug_name.pp (Tn.debug_name target))
-               | _ -> ());
-         (* gh-ocannl-2546, gh-ocannl-2573: when [dropped_conds] is non-empty, [transfer] hoists [0
-            <= src_idcs.(a) && src_idcs.(a) < tgt_dims.(a)] outside the dropped update guards.
-            Require every hoisted coordinate's affine arithmetic and bound to stay representable at
-            [Ops.index_prec ()] throughout the transfer's active domain
-            ({!Low_level.axis_index_total}), so the bounds check itself cannot overflow on an
-            iteration the original guard skipped. *)
-         (if not (List.is_empty dropped_conds) then
+           Anything else — a data-dependent guard, or one mixing a hardware symbol into a comparison
+           that is not [target]'s own index — is rejected: it can restrict which threads accumulate
+           while leaving the transfers to write back an accumulator that never received the
+           update. *)
+        let conds0 = match !accesses with (_, _, conds) :: _ -> conds | [] -> [] in
+        let* () =
+          result_list_iter !accesses ~f:(fun (_, _, conds) ->
+              if not (List.equal equal_scalar_arg conds conds0) then
+                refuse
+                  (Stdlib.Format.asprintf
+                     "Schedule.Privatize: accesses of %a sit under differing If guards"
+                     Tn.Debug_name.pp (Tn.debug_name target))
+              else Ok ())
+        in
+        let bound_inside =
+          let rec go acc llc =
+            match llc with
+            | Tile_mma _ -> acc
+            | _ ->
+                let init =
+                  match llc with
+                  | For_loop { index; _ } | Scan_loop { index; _ } -> index :: acc
+                  | _ -> acc
+                in
+                fold_stmt_children ~stmt:go ~scalar:go_scalar ~init llc
+          and go_scalar acc (llsc : scalar_t) =
+            fold_scalar_children ~stmt:go ~scalar:go_scalar ~init:acc llsc
+          in
+          go [ over ] fc.body
+        in
+        let sym_free s = not (List.mem bound_inside s ~equal:Indexing.equal_symbol) in
+        (* The symbols a condition mentions, or [None] when it reads memory (or a [Concat] index,
+           whose components this classification does not decompose). *)
+        let idx_syms = function
+          | Indexing.Fixed_idx _ | Indexing.Sub_axis -> Some []
+          | Indexing.Iterator s -> Some [ s ]
+          | Indexing.Affine { symbols; _ } -> Some (List.map symbols ~f:snd)
+          | Indexing.Concat _ -> None
+        in
+        let union a b = match (a, b) with Some x, Some y -> Some (x @ y) | _ -> None in
+        let rec cond_syms (llsc : scalar_t) =
+          match llsc with
+          | Constant _ | Constant_bits _ -> Some []
+          | Embed_index idx -> idx_syms idx
+          | Ternop (_, (a, _), (b, _), (c, _)) ->
+              union (cond_syms a) (union (cond_syms b) (cond_syms c))
+          | Binop (_, (a, _), (b, _)) -> union (cond_syms a) (cond_syms b)
+          | Unop (_, (a, _)) -> cond_syms a
+          | Round_read (r, _) -> cond_syms (scalar_of_read r)
+          | Get _ | Get_local _ | Get_dynamic _ | Get_merge_buffer _ | Local_scope _ -> None
+        in
+        let hardware_free syms =
+          List.for_all syms ~f:(fun s ->
+              match Map.find loop_axes s with
+              | None | Some Serial | Some Unrolled -> true
+              | Some (Grid | Workgroup | Workgroup_reduce | Vectorized) -> false)
+        in
+        let output_mask (c : scalar_t) =
+          match range_guard_view c with
+          | Some (e, n) ->
+              Array.existsi idcs0 ~f:(fun a idx ->
+                  Indexing.equal_axis_index idx e && Float.(n <= of_int tgt_dims.(a)))
+          | None -> false
+        in
+        (* Only the invariant conditions gate the transfers; the masks stay on the update, and
+           [dropped_conds] records them so we can decide whether untouched cells need a per-cell
+           touched guard on store-back when the tile widens (gh-ocannl-2546). *)
+        let* transfer_conds, dropped_conds =
+          result_list_partition conds0 ~f:(fun (c, _) ->
+              match cond_syms c with
+              | Some syms when List.for_all syms ~f:sym_free -> Ok true
+              | Some syms when hardware_free syms || output_mask c -> Ok false
+              | _ ->
+                  refuse
+                    (Stdlib.Format.asprintf
+                       "Schedule.Privatize: accesses of %a sit under an If guard that is neither \
+                        invariant across the accumulation nor a mask on one thread's own \
+                        iterations (it reads memory, or restricts threads); cannot gate the \
+                        init/store-back with it"
+                       Tn.Debug_name.pp (Tn.debug_name target)))
+        in
+        (* Loops bound inside the subtree, by index symbol (union over access paths). *)
+        let inner_loop s =
+          List.find_map !accesses ~f:(fun (_, stack, _) ->
+              List.find stack ~f:(fun fl -> Indexing.equal_symbol fl.index s))
+        in
+        (* Per axis: tile part (terms over inner loops) and outer part. The [over] symbol itself
+           must not occur — the accumulator is carried across that loop. A flattened ([Sub_axis])
+           axis carries no symbol of its own, so it has neither part and is no tile axis: the
+           component after it holds the flattened coordinate, the transfers address the target
+           through {!Indexing.rename_symbols}, which keeps the [Sub_axis], and their guards bound
+           that component by the run's extent product ({!Affine.axis_extents}). *)
+        let* decomp =
+          result_array_map idcs0 ~f:(fun idx ->
+              match Indexing.terms_of_index idx with
+              | Indexing.Concatenated -> refuse "Schedule.Privatize: Concat indices are unsupported"
+              | Indexing.Flattened -> Ok ([], [], 0)
+              | Indexing.Terms (terms, offset) ->
+                  let* () =
+                    if List.exists terms ~f:(fun (_, s) -> Indexing.equal_symbol s over) then
+                      refuse
+                        ("Schedule.Privatize: the target's indices mention the accumulation loop "
+                       ^ Indexing.symbol_ident over ^ " — nothing to carry the accumulator across")
+                    else Ok ()
+                  in
+                  let tile_part, outer_part =
+                    List.partition_tf terms ~f:(fun (_, s) -> Option.is_some (inner_loop s))
+                  in
+                  let+ () =
+                    result_list_iter tile_part ~f:(fun (c, s) ->
+                        if c <= 0 then
+                          refuse "Schedule.Privatize: nonpositive coefficient on an inner index"
+                        else
+                          let fl = Option.value_exn (inner_loop s) in
+                          if (not (equal_axis_type fl.axis Serial)) || fl.from_ <> 0 then
+                            refuse
+                              ("Schedule.Privatize: inner index loop " ^ Indexing.symbol_ident s
+                             ^ " must be Serial starting at 0 (a workgroup-indexed private tile \
+                                would store back other threads' elements)")
+                          else Ok ())
+                  in
+                  (tile_part, outer_part, offset))
+        in
+        let extent s =
+          let fl = Option.value_exn (inner_loop s) in
+          fl.to_ - fl.from_ + 1
+        in
+        let tile_axes =
+          Array.filter_mapi decomp ~f:(fun a (tp, _, _) ->
+              if List.is_empty tp then None
+              else Some (a, List.fold tp ~init:1 ~f:(fun acc (c, s) -> acc + (c * (extent s - 1)))))
+        in
+        let scalar_acc = Array.is_empty tile_axes in
+        let tile_dims = if scalar_acc then [| 1 |] else Array.map tile_axes ~f:snd in
+        (* Which width the tile takes (gh-ocannl-1116, gh-ocannl-1151). A STORAGE-precision tile is
+           rendered by code generation exactly as [target] would be — the same per-nest decision,
+           the same declines — so it narrows wherever the unprivatized schedule does. The residency
+           is for the case a reordering schedule breaks: a reduction the serial rendering holds
+           wide, laid out so that the tile's cell varies under inner loops where no peel reaches it.
+           Whether the serial rendering holds it wide is code generation's own decision
+           ([Low_level.decide_accum_width]), asked of [entry] — the program the schedule was applied
+           to, not the nest earlier ops of this schedule left — at every level code generation asks
+           it ([Low_level.serial_accum_widths]): every accumulating write of [target] there must
+           widen. Which hardware levels a backend renders serially is code generation's knowledge,
+           so the question is asked vouching for none and for every one, and refused where the
+           answers differ. The update as it now stands in [over]'s subtree must itself be a base the
+           decision widens ([accum_base_widens]); a scope-form one names the scope to re-key below.
+           Before gh-ocannl-1151 this rebuilt the peel's input from the privatized subtree (scratch
+           statements classified away, mentioned loops dropped), and eight review rounds found it
+           disagreeing with codegen one shape at a time. *)
+        let storage = Lazy.force target.Tn.storage_prec in
+        let updates = List.map !write_sites ~f:fst in
+        let update_bases =
+          List.map updates ~f:(fun st ->
+              match peel_accum_nest ~loop_ranges:Affine.Loop_ranges.empty ~free_of:[] st with
+              | Some (_, idcs, base, _, _) when accum_base_widens ~tn:target ~idcs base -> Some base
+              | _ -> None)
+        in
+        let* wide =
+          if Ops.equal_prec acc_prec storage then Ok false
+          else
+            match (updates, update_bases) with
+            | [ update ], [ Some _ ] -> (
+                (* ONE update: two sibling accumulations inside [over] narrow between each other in
+                   the serial rendering, which a tile wide across [over] would erase. *)
+                let judge serialized = serial_accum_widths ~serialized ~tn:target entry in
+                let bound = judge (fun _ _ -> false) in
+                let serialized =
+                  judge (fun _ -> function
+                    | Workgroup | Workgroup_reduce -> true
+                    | Serial | Unrolled | Vectorized | Grid -> false)
+                in
+                let equal_sa a b =
+                  Option.equal Indexing.equal_symbol a.sa_level b.sa_level
+                  && Bool.equal a.sa_widens b.sa_widens
+                in
+                let* () =
+                  if not (List.equal equal_sa bound serialized) then
+                    refuse
+                      (Stdlib.Format.asprintf
+                         "Schedule.Privatize: whether the serial rendering widens %a's \
+                          accumulation depends on whether the backend renders a hardware-typed \
+                          level serially, which the transform cannot know"
+                         Tn.Debug_name.pp (Tn.debug_name target))
+                  else Ok ()
+                in
+                (* An untouched write still has its entry identity after a sibling Privatize removes
+                   an accumulation to the same target. Otherwise use position when the counts agree:
+                   schedule ops rewrite a statement's loops in place. When neither identifies the
+                   entry write (e.g. materialization copied it), require every entry write to
+                   widen. *)
+                let unique_position writes =
+                  match
+                    List.filter_mapi writes ~f:(fun k st -> Option.some_if (phys_equal st update) k)
+                  with
+                  | [ k ] -> Some k
+                  | _ -> None
+                in
+                let identified =
+                  match unique_position (accumulating_writes ~tn:target entry) with
+                  | Some _ as k -> k
+                  | None -> (
+                      let current = accumulating_writes ~tn:target program in
+                      match unique_position current with
+                      | Some _ as k when List.length current = List.length bound -> k
+                      | _ -> None)
+                in
+                (* The tile narrows once per execution of [over], which matches the serial rendering
+                   only where one execution of [over] covers exactly the level localizing the write:
+                   [over] is that loop of [entry], the outer half of a [Split] of it (a
+                   [Split_reduce]'s block loop), or the loop a [Coalesce] merged from it as the
+                   outer of the pair. The inner half of a split (a [Split_reduce]'s in-block loop),
+                   or a segment of a [Partition], narrows once per execution of that part, where the
+                   serial rendering narrows once per execution of the whole loop, so its tile stays
+                   at storage. A loop another op minted carries no record and is judged by the
+                   decision alone. *)
+                let localizes_over =
+                  match loop_origin app over with
+                  | Some (Covers level) ->
+                      fun sa -> Option.equal Indexing.equal_symbol sa.sa_level (Some level)
+                  | Some Part -> fun _ -> false
+                  | None -> fun _ -> true
+                in
+                let widens sa = sa.sa_widens && localizes_over sa in
+                match identified with
+                | Some k -> Ok (widens (List.nth_exn bound k))
+                | None ->
+                    (* A rewritten write after sibling removal can no longer be assigned by
+                       position. A conflicting entry decision cannot safely select a narrow tile. *)
+                    let all_widen = List.for_all bound ~f:widens in
+                    if (not all_widen) && List.exists bound ~f:widens then
+                      refuse "Schedule.Privatize: the entry write's accumulator width is ambiguous"
+                    else Ok ((not (List.is_empty bound)) && all_widen))
+            | _ -> Ok false
+        in
+        let widened_scopes =
+          if wide then
+            List.filter_map update_bases ~f:(function
+              | Some (`Scope (id, _)) -> Some id
+              | _ -> None)
+          else []
+        in
+        let tile_prec = if wide then acc_prec else storage in
+        (* gh-ocannl-2546: codegen flags a guarded accumulator scope
+           ([Low_level.guarded_accum_scope], gh-ocannl-2500) per cell. When a wide tile absorbs a
+           pre-existing guarded [Schedule_minted] [Local_scope] (from materializing
+           [Unroll]/[Partition] before [Privatize]), the scope can skip every [Set_local] inside its
+           body while [scope_purity] forbids writing a per-cell touched flag inside a pure scope
+           body. Refuse typed before minting any tile. A storage-precision tile ([wide = false])
+           keeps plain same-precision transfers and delegates the scope's conditional write-back to
+           codegen. *)
+        let* () =
+          if not wide then Ok ()
+          else
+            result_list_iter !write_sites ~f:(fun (st, _) ->
+                match st with
+                | Set { tn; idcs; llsc; _ }
+                  when Tn.equal tn target
+                       && Option.is_some (Low_level.guarded_accum_scope ~tn ~idcs llsc) ->
+                    refuse ~check:privatize_guarded_scope_check
+                      (Stdlib.Format.asprintf
+                         "Schedule.Privatize: guarded Schedule_minted Local_scope update of %a \
+                          cannot track per-cell writes inside a pure scope body; apply Privatize \
+                          before materializing Unroll/Partition"
+                         Tn.Debug_name.pp (Tn.debug_name target))
+                | _ -> Ok ())
+        in
+        (* gh-ocannl-2546, gh-ocannl-2573: when [dropped_conds] is non-empty, [transfer] hoists [0
+           <= src_idcs.(a) && src_idcs.(a) < tgt_dims.(a)] outside the dropped update guards.
+           Require every hoisted coordinate's affine arithmetic and bound to stay representable at
+           [Ops.index_prec ()] throughout the transfer's active domain
+           ({!Low_level.axis_index_total}), so the bounds check itself cannot overflow on an
+           iteration the original guard skipped. *)
+        let* () =
+          if List.is_empty dropped_conds then Ok ()
+          else
             let sym_interval s =
               match inner_loop s with
               | Some fl -> Low_level.interval_of_loop_range ~from_:fl.from_ ~to_:fl.to_
@@ -3468,9 +3771,9 @@ let privatize_plan ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : pr
                   | None -> (
                       match Map.find static_bounds s with Some iv -> iv | None -> Interval.top))
             in
-            Array.iteri idcs0 ~f:(fun a idx ->
+            result_array_iteri idcs0 ~f:(fun a idx ->
                 match idx with
-                | Indexing.Sub_axis -> ()
+                | Indexing.Sub_axis -> Ok ()
                 | _ ->
                     if
                       not
@@ -3482,260 +3785,273 @@ let privatize_plan ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : pr
                            "Schedule.Privatize: target index on axis %d of %a cannot be proved \
                             overflow-free at index precision outside its dropped update guards; \
                             cannot hoist guarded transfer"
-                           a Tn.Debug_name.pp (Tn.debug_name target))));
-         (* gh-ocannl-2546: whether every in-bounds cell transferred by [transfer] is guaranteed to
-            receive at least one update inside [over]. Only needed when [wide = true]: a
-            storage-width tile ([wide = false]) transfers via plain same-precision [Get] copies (no
-            widening/narrowing round-trip) and must keep a single-statement body so codegen's
-            [peel_accum_nest] still localizes scalar tiles with [C_syntax.guarded_accum_scope].
-            Fail-closed on guard evaluation precision: only exact signed integer index precisions
-            ([Int32]/[Int64]) are evaluated, and output masks match [transfer]'s edge guards only at
-            [iprec]. *)
-         let needs_touched_flag =
-           wide
-           && not
-                (if Option.is_some zero_pos then true
-                 else if fc.to_ < fc.from_ then false
-                 else
-                   let tile_syms =
-                     Array.fold tile_axes
-                       ~init:(Set.empty (module Indexing.Symbol))
-                       ~f:(fun acc (a, _) ->
-                         let tp, _, _ = decomp.(a) in
-                         List.fold tp ~init:acc ~f:(fun acc (_, s) -> Set.add acc s))
-                   in
-                   let exact_output_mask (c, cprec) =
-                     Ops.equal_prec cprec iprec
-                     &&
-                     match range_guard_view c with
-                     | Some (e, n) ->
-                         Array.exists tile_axes ~f:(fun (a, _) ->
-                             Indexing.equal_axis_index idcs0.(a) e
-                             && Float.equal n (Float.of_int tgt_dims.(a)))
-                     | None -> false
-                   in
-                   let remaining_conds =
-                     List.filter dropped_conds ~f:(fun cond -> not (exact_output_mask cond))
-                   in
-                   let write_site_guaranteed (_, stack) =
-                     List.for_all stack ~f:(fun fl -> fl.to_ >= fl.from_)
-                     && Set.for_all tile_syms ~f:(fun s ->
-                         List.exists stack ~f:(fun fl -> Indexing.equal_symbol fl.index s))
-                     &&
-                     let red_env =
-                       (over, Int64.of_int fc.from_)
-                       :: List.filter_map stack ~f:(fun fl ->
-                           if Set.mem tile_syms fl.index then None
-                           else Some (fl.index, Int64.of_int fl.from_))
-                     in
-                     List.for_all remaining_conds ~f:(fun (c, cprec) ->
-                         Option.equal Bool.equal
-                           (Low_level.eval_index_condition ~prec:cprec ~env:red_env c)
-                           (Some true))
-                   in
-                   List.exists !write_sites ~f:write_site_guaranteed)
-         in
-         let extents =
-           Array.fold decomp
-             ~init:(Map.empty (module Indexing.Symbol))
-             ~f:(fun m (tp, _, _) ->
-               List.fold tp ~init:m ~f:(fun m (_, s) -> Map.set m ~key:s ~data:(extent s)))
-         in
-         copies :=
-           {
-             pc_loop = fc;
-             pc_idcs = idcs0;
-             pc_decomp = decomp;
-             pc_tile_axes = tile_axes;
-             pc_scalar_acc = scalar_acc;
-             pc_tile_dims = tile_dims;
-             pc_extents = extents;
-             pc_tgt_dims = tgt_dims;
-             pc_transfer_conds = transfer_conds;
-             pc_dropped_conds = dropped_conds;
-             pc_wide = wide;
-             pc_tile_prec = tile_prec;
-             pc_widened_scopes = widened_scopes;
-             pc_needs_touched_flag = needs_touched_flag;
-           }
-           :: !copies;
-         for_loop fc)
-      : Low_level.t);
+                           a Tn.Debug_name.pp (Tn.debug_name target))
+                    else Ok ())
+        in
+        (* gh-ocannl-2546: whether every in-bounds cell transferred by [transfer] is guaranteed to
+           receive at least one update inside [over]. Only needed when [wide = true]: a
+           storage-width tile ([wide = false]) transfers via plain same-precision [Get] copies (no
+           widening/narrowing round-trip) and must keep a single-statement body so codegen's
+           [peel_accum_nest] still localizes scalar tiles with [C_syntax.guarded_accum_scope].
+           Fail-closed on guard evaluation precision: only exact signed integer index precisions
+           ([Int32]/[Int64]) are evaluated, and output masks match [transfer]'s edge guards only at
+           [iprec]. *)
+        let needs_touched_flag =
+          wide
+          && not
+               (if Option.is_some zero_pos then true
+                else if fc.to_ < fc.from_ then false
+                else
+                  let tile_syms =
+                    Array.fold tile_axes
+                      ~init:(Set.empty (module Indexing.Symbol))
+                      ~f:(fun acc (a, _) ->
+                        let tp, _, _ = decomp.(a) in
+                        List.fold tp ~init:acc ~f:(fun acc (_, s) -> Set.add acc s))
+                  in
+                  let exact_output_mask (c, cprec) =
+                    Ops.equal_prec cprec iprec
+                    &&
+                    match range_guard_view c with
+                    | Some (e, n) ->
+                        Array.exists tile_axes ~f:(fun (a, _) ->
+                            Indexing.equal_axis_index idcs0.(a) e
+                            && Float.equal n (Float.of_int tgt_dims.(a)))
+                    | None -> false
+                  in
+                  let remaining_conds =
+                    List.filter dropped_conds ~f:(fun cond -> not (exact_output_mask cond))
+                  in
+                  let write_site_guaranteed (_, stack) =
+                    List.for_all stack ~f:(fun fl -> fl.to_ >= fl.from_)
+                    && Set.for_all tile_syms ~f:(fun s ->
+                        List.exists stack ~f:(fun fl -> Indexing.equal_symbol fl.index s))
+                    &&
+                    let red_env =
+                      (over, Int64.of_int fc.from_)
+                      :: List.filter_map stack ~f:(fun fl ->
+                          if Set.mem tile_syms fl.index then None
+                          else Some (fl.index, Int64.of_int fl.from_))
+                    in
+                    List.for_all remaining_conds ~f:(fun (c, cprec) ->
+                        Option.equal Bool.equal
+                          (Low_level.eval_index_condition ~prec:cprec ~env:red_env c)
+                          (Some true))
+                  in
+                  List.exists !write_sites ~f:write_site_guaranteed)
+        in
+        let extents =
+          Array.fold decomp
+            ~init:(Map.empty (module Indexing.Symbol))
+            ~f:(fun m (tp, _, _) ->
+              List.fold tp ~init:m ~f:(fun m (_, s) -> Map.set m ~key:s ~data:(extent s)))
+        in
+        copies :=
+          {
+            pc_loop = fc;
+            pc_idcs = idcs0;
+            pc_decomp = decomp;
+            pc_tile_axes = tile_axes;
+            pc_scalar_acc = scalar_acc;
+            pc_tile_dims = tile_dims;
+            pc_extents = extents;
+            pc_tgt_dims = tgt_dims;
+            pc_transfer_conds = transfer_conds;
+            pc_dropped_conds = dropped_conds;
+            pc_wide = wide;
+            pc_tile_prec = tile_prec;
+            pc_widened_scopes = widened_scopes;
+            pc_needs_touched_flag = needs_touched_flag;
+          }
+          :: !copies;
+        Ok (for_loop fc))
+  in
   { pp_program = program; pp_zero_seeded = Option.is_some zero_pos; pp_copies = List.rev !copies }
 
 (* [Privatize]'s rewrite: per copy of [over], in the plan's order, mint the tile (and its touched
    flags) and wrap the copy in its init-load and store-back. Refuses nothing: {!privatize_plan}
    judged every copy. *)
 let privatize_rewrite ~app ~target ~over ~(acc_site : Tn.provenance) ~(touched_site : Tn.provenance)
-    (opt : Low_level.optimized) (plan : privatize_plan) : Low_level.optimized =
+    (opt : Low_level.optimized) (plan : privatize_plan) : (Low_level.optimized, refusal) Result.t =
   let open Low_level in
+  let open Result_syntax in
   let iprec = Ops.index_prec () in
   let pending = ref plan.pp_copies in
   let privatized_tiles = ref opt.Low_level.privatized_tiles in
-  rewrite_loop ~what:"Schedule.Privatize" ~sym:over plan.pp_program ~f:(fun fc ->
-      let pc =
-        match !pending with
-        | pc :: rest when phys_equal pc.pc_loop.body fc.body ->
-            pending := rest;
-            pc
-        | _ ->
-            (* invariant: the plan walked this program with this walk, judging the copies in
-               visiting order. *)
-            invalid_arg "Schedule.privatize_rewrite: the copies differ from the planned ones"
-      in
-      let {
-        pc_idcs = idcs0;
-        pc_decomp = decomp;
-        pc_tile_axes = tile_axes;
-        pc_scalar_acc = scalar_acc;
-        pc_tile_dims = tile_dims;
-        pc_extents = extents;
-        pc_tgt_dims = tgt_dims;
-        pc_transfer_conds = transfer_conds;
-        pc_dropped_conds = dropped_conds;
-        pc_wide = wide;
-        pc_tile_prec = tile_prec;
-        pc_widened_scopes = widened_scopes;
-        pc_needs_touched_flag = needs_touched_flag;
-        pc_loop = _;
-      } =
-        pc
-      in
-      let extent s = Map.find_exn extents s in
-      let tile =
-        new_tile
-          (if wide then Tn.Default tile_prec else Tn.Specified tile_prec)
-          ~label:"acc" ~owner:target tile_dims
-      in
-      place_local_tile opt tile acc_site;
-      if wide then app.wide_tiles := (target, tile) :: !(app.wide_tiles);
-      privatized_tiles := (target, tile) :: !privatized_tiles;
-      let touched =
-        if not needs_touched_flag then None
-        else
-          let flag =
-            new_tile (Tn.Specified Ops.byte) ~label:"acc_touched" ~owner:target tile_dims
-          in
-          place_local_tile opt flag touched_site;
-          Some flag
-      in
-      let tile_read_idcs =
-        if scalar_acc then [| Indexing.Fixed_idx 0 |]
-        else
-          Array.map tile_axes ~f:(fun (a, _) ->
-              let tp, _, _ = decomp.(a) in
-              normalize_affine ~terms:tp ~offset:0)
-      in
-      (* Init-load and store-back nests over fresh serial symbols (two independent sets). *)
-      let transfer ~into_tile =
-        let fresh_syms =
-          Array.fold_right tile_axes
-            ~init:(Map.empty (module Indexing.Symbol))
-            ~f:(fun (a, _) m ->
-              let tp, _, _ = decomp.(a) in
-              List.fold tp ~init:m ~f:(fun m (_, s) ->
-                  if Map.mem m s then m else Map.set m ~key:s ~data:(Indexing.get_symbol ())))
+  let+ llc =
+    rewrite_loop ~what:"Schedule.Privatize" ~sym:over plan.pp_program ~f:(fun fc ->
+        let pc =
+          match !pending with
+          | pc :: rest when phys_equal pc.pc_loop.body fc.body ->
+              pending := rest;
+              pc
+          | _ ->
+              (* invariant: the plan walked this program with this walk, judging the copies in
+                 visiting order. *)
+              invalid_arg "Schedule.privatize_rewrite: the copies differ from the planned ones"
         in
-        let load_sym s = Option.value (Map.find fresh_syms s) ~default:s in
-        let subst_terms terms = List.map terms ~f:(fun (c, s) -> (c, load_sym s)) in
-        (* [load_sym] renames only inner loops, which occur in tile parts alone. *)
-        let src_idcs = Array.map idcs0 ~f:(Indexing.rename_symbols ~f:load_sym) in
-        let t_idcs =
+        let {
+          pc_idcs = idcs0;
+          pc_decomp = decomp;
+          pc_tile_axes = tile_axes;
+          pc_scalar_acc = scalar_acc;
+          pc_tile_dims = tile_dims;
+          pc_extents = extents;
+          pc_tgt_dims = tgt_dims;
+          pc_transfer_conds = transfer_conds;
+          pc_dropped_conds = dropped_conds;
+          pc_wide = wide;
+          pc_tile_prec = tile_prec;
+          pc_widened_scopes = widened_scopes;
+          pc_needs_touched_flag = needs_touched_flag;
+          pc_loop = _;
+        } =
+          pc
+        in
+        let extent s = Map.find_exn extents s in
+        let tile =
+          new_tile
+            (if wide then Tn.Default tile_prec else Tn.Specified tile_prec)
+            ~label:"acc" ~owner:target tile_dims
+        in
+        place_local_tile opt tile acc_site;
+        if wide then app.wide_tiles := (target, tile) :: !(app.wide_tiles);
+        privatized_tiles := (target, tile) :: !privatized_tiles;
+        let touched =
+          if not needs_touched_flag then None
+          else
+            let flag =
+              new_tile (Tn.Specified Ops.byte) ~label:"acc_touched" ~owner:target tile_dims
+            in
+            place_local_tile opt flag touched_site;
+            Some flag
+        in
+        let tile_read_idcs =
           if scalar_acc then [| Indexing.Fixed_idx 0 |]
           else
             Array.map tile_axes ~f:(fun (a, _) ->
                 let tp, _, _ = decomp.(a) in
-                normalize_affine ~terms:(subst_terms tp) ~offset:0)
+                normalize_affine ~terms:tp ~offset:0)
         in
-        let stmt =
-          if into_tile then
-            let init_tile =
-              Set
-                {
-                  tn = tile;
-                  idcs = t_idcs;
-                  llsc = (if plan.pp_zero_seeded then Constant 0. else Get (target, src_idcs));
-                  debug = "";
-                }
-            in
-            match touched with
-            | None -> init_tile
-            | Some flag ->
-                Seq (init_tile, Set { tn = flag; idcs = t_idcs; llsc = Constant 0.; debug = "" })
-          else
-            let store =
-              Set { tn = target; idcs = src_idcs; llsc = Get (tile, t_idcs); debug = "" }
-            in
-            match touched with
-            | None -> store
-            | Some flag -> If { cond = (Get (flag, t_idcs), Ops.byte); body = store }
+        (* Init-load and store-back nests over fresh serial symbols (two independent sets). *)
+        let transfer ~into_tile =
+          let fresh_syms =
+            Array.fold_right tile_axes
+              ~init:(Map.empty (module Indexing.Symbol))
+              ~f:(fun (a, _) m ->
+                let tp, _, _ = decomp.(a) in
+                List.fold tp ~init:m ~f:(fun m (_, s) ->
+                    if Map.mem m s then m else Map.set m ~key:s ~data:(Indexing.get_symbol ())))
+          in
+          let load_sym s = Option.value (Map.find fresh_syms s) ~default:s in
+          let subst_terms terms = List.map terms ~f:(fun (c, s) -> (c, load_sym s)) in
+          (* [load_sym] renames only inner loops, which occur in tile parts alone. *)
+          let src_idcs = Array.map idcs0 ~f:(Indexing.rename_symbols ~f:load_sym) in
+          let t_idcs =
+            if scalar_acc then [| Indexing.Fixed_idx 0 |]
+            else
+              Array.map tile_axes ~f:(fun (a, _) ->
+                  let tp, _, _ = decomp.(a) in
+                  normalize_affine ~terms:(subst_terms tp) ~offset:0)
+          in
+          let stmt =
+            if into_tile then
+              let init_tile =
+                Set
+                  {
+                    tn = tile;
+                    idcs = t_idcs;
+                    llsc = (if plan.pp_zero_seeded then Constant 0. else Get (target, src_idcs));
+                    debug = "";
+                  }
+              in
+              match touched with
+              | None -> init_tile
+              | Some flag ->
+                  Seq (init_tile, Set { tn = flag; idcs = t_idcs; llsc = Constant 0.; debug = "" })
+            else
+              let store =
+                Set { tn = target; idcs = src_idcs; llsc = Get (tile, t_idcs); debug = "" }
+              in
+              match touched with
+              | None -> store
+              | Some flag -> If { cond = (Get (flag, t_idcs), Ops.byte); body = store }
+          in
+          (* Per-axis bounds guards (construct-then-fold; [simplify_llc] folds statically in-bounds
+             ones away). Tile axes always carry the upper bound [< tgt_dims.(a)] for non-dividing
+             tiles. Whenever [dropped_conds] is non-empty, a dropped inner guard may have been what
+             kept a shifted or non-tile coordinate in bounds (e.g. [if d < i then out[i - 1] +=
+             ...], gh-ocannl-2546), so guard every non-flattened axis with [0 <= src_idcs.(a) <
+             tgt_dims.(a)] on both init-load and store-back — keeping loads valid for
+             [Low_level.validate_guarded_reads] and keeping store-back's outer bounds identical to
+             init-load's so [acc_touched] is never read uninitialized. *)
+          let stmt =
+            if List.is_empty dropped_conds then
+              Array.fold tile_axes ~init:stmt ~f:(fun stmt (a, _) ->
+                  let cond = range_guard ~iprec src_idcs.(a) tgt_dims.(a) in
+                  If { cond = (cond, iprec); body = stmt })
+            else
+              Array.foldi src_idcs ~init:stmt ~f:(fun a stmt idx ->
+                  match idx with
+                  | Indexing.Sub_axis -> stmt
+                  | _ ->
+                      let upper = range_guard ~iprec idx tgt_dims.(a) in
+                      let lower =
+                        Binop (Ops.Cmple, (Constant 0., iprec), (Embed_index idx, iprec))
+                      in
+                      If { cond = (lower, iprec); body = If { cond = (upper, iprec); body = stmt } })
+          in
+          let nest =
+            Map.fold fresh_syms ~init:stmt ~f:(fun ~key:s ~data:s' body ->
+                For_loop { index = s'; from_ = 0; to_ = extent s - 1; body; axis = Serial })
+          in
+          (* Carry the invariant part of the accesses' guard chain onto the transfers: only the
+             lanes that update their private accumulator may load and store it back (PR #91 review).
+             The iteration and output masks are deliberately absent — see the classification
+             above. *)
+          List.fold transfer_conds ~init:nest ~f:(fun body cond -> If { cond; body })
         in
-        (* Per-axis bounds guards (construct-then-fold; [simplify_llc] folds statically in-bounds
-           ones away). Tile axes always carry the upper bound [< tgt_dims.(a)] for non-dividing
-           tiles. Whenever [dropped_conds] is non-empty, a dropped inner guard may have been what
-           kept a shifted or non-tile coordinate in bounds (e.g. [if d < i then out[i - 1] += ...],
-           gh-ocannl-2546), so guard every non-flattened axis with [0 <= src_idcs.(a) <
-           tgt_dims.(a)] on both init-load and store-back — keeping loads valid for
-           [Low_level.validate_guarded_reads] and keeping store-back's outer bounds identical to
-           init-load's so [acc_touched] is never read uninitialized. *)
-        let stmt =
-          if List.is_empty dropped_conds then
-            Array.fold tile_axes ~init:stmt ~f:(fun stmt (a, _) ->
-                let cond = range_guard ~iprec src_idcs.(a) tgt_dims.(a) in
-                If { cond = (cond, iprec); body = stmt })
-          else
-            Array.foldi src_idcs ~init:stmt ~f:(fun a stmt idx ->
-                match idx with
-                | Indexing.Sub_axis -> stmt
-                | _ ->
-                    let upper = range_guard ~iprec idx tgt_dims.(a) in
-                    let lower = Binop (Ops.Cmple, (Constant 0., iprec), (Embed_index idx, iprec)) in
-                    If { cond = (lower, iprec); body = If { cond = (upper, iprec); body = stmt } })
+        let remapped =
+          remap_reads ~writes:true ~source:target ~from_idcs:idcs0 ~tile ~tile_idcs:tile_read_idcs
+            fc.body
         in
-        let nest =
-          Map.fold fresh_syms ~init:stmt ~f:(fun ~key:s ~data:s' body ->
-              For_loop { index = s'; from_ = 0; to_ = extent s - 1; body; axis = Serial })
+        (* A scope-form base keeps [target]'s scope id after the remap, and code generation types a
+           scope local — and narrows its opening init — by its id's node: re-key the accumulating
+           scope to the widened tile, or every iteration of [over] would re-narrow the tile's value
+           through [target]'s storage on entry (the round-4 two-axis leg on CUDA read that). Only
+           THE scope the peel accepted as the base: another scope keyed to [target] inside the
+           contribution is not the accumulator and keeps its typing (round 5). *)
+        let remapped = rekey_scope_ids ~base_ids:widened_scopes ~tile remapped in
+        let remapped =
+          match touched with
+          | None -> remapped
+          | Some flag ->
+              let rec mark (llc : t) : t =
+                match llc with
+                | Set { tn; idcs; _ } as st when Tn.equal tn tile ->
+                    Seq (st, Set { tn = flag; idcs; llsc = Constant 1.; debug = "" })
+                | Scan_loop _ | Tile_mma _ -> llc
+                (* Statement positions only: a tile store inside a scope body is not marked. *)
+                | _ -> map_stmt_bodies ~stmt:mark llc
+              in
+              mark remapped
         in
-        (* Carry the invariant part of the accesses' guard chain onto the transfers: only the lanes
-           that update their private accumulator may load and store it back (PR #91 review). The
-           iteration and output masks are deliberately absent — see the classification above. *)
-        List.fold transfer_conds ~init:nest ~f:(fun body cond -> If { cond; body })
-      in
-      let remapped =
-        remap_reads ~writes:true ~source:target ~from_idcs:idcs0 ~tile ~tile_idcs:tile_read_idcs
-          fc.body
-      in
-      (* A scope-form base keeps [target]'s scope id after the remap, and code generation types a
-         scope local — and narrows its opening init — by its id's node: re-key the accumulating
-         scope to the widened tile, or every iteration of [over] would re-narrow the tile's value
-         through [target]'s storage on entry (the round-4 two-axis leg on CUDA read that). Only THE
-         scope the peel accepted as the base: another scope keyed to [target] inside the
-         contribution is not the accumulator and keeps its typing (round 5). *)
-      let remapped = rekey_scope_ids ~base_ids:widened_scopes ~tile remapped in
-      let remapped =
-        match touched with
-        | None -> remapped
-        | Some flag ->
-            let rec mark (llc : t) : t =
-              match llc with
-              | Set { tn; idcs; _ } as st when Tn.equal tn tile ->
-                  Seq (st, Set { tn = flag; idcs; llsc = Constant 1.; debug = "" })
-              | Scan_loop _ | Tile_mma _ -> llc
-              (* Statement positions only: a tile store inside a scope body is not marked. *)
-              | _ -> map_stmt_bodies ~stmt:mark llc
-            in
-            mark remapped
-      in
-      unflat_lines
-        [
-          transfer ~into_tile:true; for_loop { fc with body = remapped }; transfer ~into_tile:false;
-        ])
-  |> fun llc -> { opt with llc; privatized_tiles = !privatized_tiles }
+        Ok
+          (unflat_lines
+             [
+               transfer ~into_tile:true;
+               for_loop { fc with body = remapped };
+               transfer ~into_tile:false;
+             ]))
+  in
+  { opt with llc; privatized_tiles = !privatized_tiles }
 
-let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : Low_level.optimized =
-  privatize_plan ~app ~target ~over ~acc_prec opt
-  |> privatize_rewrite ~app ~target ~over ~acc_site:(Site "185:privatize-acc-tile")
-       ~touched_site:(Site "2546:privatize-acc-touched") opt
+let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) :
+    (Low_level.optimized, refusal) Result.t =
+  let open Result_syntax in
+  let* plan = privatize_plan ~app ~target ~over ~acc_prec opt in
+  privatize_rewrite ~app ~target ~over ~acc_site:(Site "185:privatize-acc-tile")
+    ~touched_site:(Site "2546:privatize-acc-touched") opt plan
 
 (** {2 [Split_reduce]: deterministic two-pass split reduction (gh-ocannl-484)}
 
@@ -3744,13 +4060,17 @@ let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) : L
     partial cells, so no partial is re-initialized mid-accumulation, and the combine nest
     re-iterates exactly the written cells through per-component fresh symbols. *)
 
-exception Split_reduce_inner_cell of Indexing.symbol list
-(** Raised by {!apply_split_reduce}'s static-form pinning discipline when the accumulation cell
+(** Returned by {!split_reduce_plan}'s static-form pinning discipline when the accumulation cell
     mentions symbols bound {e inside} the reduction loop — the one rejection cause a loop
     interchange can remove (gh-ocannl-537). Carries the offending symbols so seeding can build the
     enabling [Swap] chain from the recognizer's own verdict rather than from its message;
-    {!apply_opt_op} converts it to the typed {!refuse} every other refusal raises, so this
-    constructor never escapes to schedule application. *)
+    {!apply_opt_op_unchecked} converts [Split_reduce_inner_cell] to the typed {!refuse} every other
+    refusal returns. *)
+type split_reduce_error =
+  | Split_reduce_inner_cell of Indexing.symbol list
+  | Split_reduce_refusal of refusal
+
+let sr_refuse r = Result.map_error r ~f:(fun e -> Split_reduce_refusal e)
 
 (* The accesses of [target] under a [Split_reduce] loop, latest first: the static writes as [(idcs,
    value)], the dynamic ones as [(idcs, dyn_axis, dyn_value, value)], then the static and dynamic
@@ -3763,48 +4083,55 @@ type split_reduce_accesses = {
 }
 
 (* Refuses a statement under the reduction loop that the op cannot carry. *)
-let split_reduce_accesses ~target (body : Low_level.t) : split_reduce_accesses =
+let split_reduce_accesses ~target (body : Low_level.t) : (split_reduce_accesses, refusal) Result.t =
   let open Low_level in
+  let open Result_syntax in
   let writes = ref [] and dyn_writes = ref [] in
   let reads = ref [] and dyn_reads = ref [] in
-  let rec scan () llc =
-    (match classify_statement llc with
-    | Opaque_effect ->
-        refuse "Schedule.Split_reduce: opaque Staged_compilation under the reduction loop"
-    | Cooperative_write _ -> refuse "Schedule.Split_reduce: apply Split_reduce before Tensorize"
-    | Zero_write tn ->
-        if Tn.equal tn target then
-          refuse "Schedule.Split_reduce: Zero_out of the target inside the reduction loop"
-    | Scan -> refuse "Schedule.Split_reduce: a Scan_loop under the reduction loop is unsupported"
-    | Indexed_write (tn, _) when Tn.equal tn target -> (
-        match llc with
-        | Set { idcs; llsc; _ } -> writes := (idcs, llsc) :: !writes
-        | Set_from_vec _ ->
-            refuse "Schedule.Split_reduce: vector writes to the target are unsupported"
-        | _ ->
-            refuse
-              "Schedule.Split_reduce: unsupported write to the target inside the reduction loop")
-    | Dynamic_write tn when Tn.equal tn target -> (
-        match llc with
-        | Set_dynamic { idcs; dyn_axis; dyn_value = v, _; llsc; _ } ->
-            dyn_writes := (idcs, dyn_axis, v, llsc) :: !dyn_writes
-        | _ ->
-            refuse
-              "Schedule.Split_reduce: unsupported dynamic write to the target inside the reduction \
-               loop")
-    | Indexed_write _ | Dynamic_write _ | Benign | Structural | Local_write | Local_decl | Guard
-    | Sync_effect ->
-        ());
-    fold_stmt_children ~stmt:scan ~scalar:scan_scalar ~init:() llc
-  and scan_scalar () (llsc : scalar_t) =
+  let rec scan llc =
+    let* () =
+      match classify_statement llc with
+      | Opaque_effect ->
+          refuse "Schedule.Split_reduce: opaque Staged_compilation under the reduction loop"
+      | Cooperative_write _ -> refuse "Schedule.Split_reduce: apply Split_reduce before Tensorize"
+      | Zero_write tn ->
+          if Tn.equal tn target then
+            refuse "Schedule.Split_reduce: Zero_out of the target inside the reduction loop"
+          else Ok ()
+      | Scan -> refuse "Schedule.Split_reduce: a Scan_loop under the reduction loop is unsupported"
+      | Indexed_write (tn, _) when Tn.equal tn target -> (
+          match llc with
+          | Set { idcs; llsc; _ } ->
+              writes := (idcs, llsc) :: !writes;
+              Ok ()
+          | Set_from_vec _ ->
+              refuse "Schedule.Split_reduce: vector writes to the target are unsupported"
+          | _ ->
+              refuse
+                "Schedule.Split_reduce: unsupported write to the target inside the reduction loop")
+      | Dynamic_write tn when Tn.equal tn target -> (
+          match llc with
+          | Set_dynamic { idcs; dyn_axis; dyn_value = v, _; llsc; _ } ->
+              dyn_writes := (idcs, dyn_axis, v, llsc) :: !dyn_writes;
+              Ok ()
+          | _ ->
+              refuse
+                "Schedule.Split_reduce: unsupported dynamic write to the target inside the \
+                 reduction loop")
+      | Indexed_write _ | Dynamic_write _ | Benign | Structural | Local_write | Local_decl | Guard
+      | Sync_effect ->
+          Ok ()
+    in
+    fold_stmt_children_result ~stmt:scan ~scalar:scan_scalar llc
+  and scan_scalar (llsc : scalar_t) =
     (match direct_read llsc with
     | Some (tn, idcs, Read_site.Static _) when Tn.equal tn target -> reads := idcs :: !reads
     | Some (tn, idcs, Read_site.Gather { dyn_axis; _ }) when Tn.equal tn target ->
         dyn_reads := (idcs, dyn_axis) :: !dyn_reads
     | Some _ | None -> ());
-    fold_scalar_children ~stmt:scan ~scalar:scan_scalar ~init:() llsc
+    fold_scalar_children_result ~stmt:scan ~scalar:scan_scalar llsc
   in
-  scan () body;
+  let+ () = scan body in
   { sr_writes = !writes; sr_dyn_writes = !dyn_writes; sr_reads = !reads; sr_dyn_reads = !dyn_reads }
 
 (* What {!split_reduce_plan} settles for {!split_reduce_rewrite} (gh-ocannl-2852): the form (static
@@ -3838,47 +4165,54 @@ type split_reduce_plan = {
 
 (* Plan the static form: [target[idcs] := target[idcs] ⊕ e]. Mints nothing. *)
 let split_reduce_static_plan ~target ~prec ~axis ~combine_indices ~enclosing ~guarded_path ~accesses
-    ~idcs ~llsc : split_reduce_kind =
+    ~idcs ~llsc : (split_reduce_kind, split_reduce_error) Result.t =
   let open Low_level in
-  if not (List.is_empty accesses.sr_dyn_reads) then
-    refuse
-      (Stdlib.Format.asprintf "Schedule.Split_reduce: mixed static write and dynamic reads of %a"
-         Tn.Debug_name.pp (Tn.debug_name target));
-  if guarded_path then
-    refuse
-      "Schedule.Split_reduce: the reduction loop sits under an If guard (v1 supports unguarded \
-       static accumulations)";
+  let open Result_syntax in
+  let fail msg = sr_refuse (refuse msg) in
+  let* () =
+    if not (List.is_empty accesses.sr_dyn_reads) then
+      fail
+        (Stdlib.Format.asprintf "Schedule.Split_reduce: mixed static write and dynamic reads of %a"
+           Tn.Debug_name.pp (Tn.debug_name target))
+    else if guarded_path then
+      fail
+        "Schedule.Split_reduce: the reduction loop sits under an If guard (v1 supports unguarded \
+         static accumulations)"
+    else Ok ()
+  in
   let acc_is = function
     | Get (g, gi) -> Tn.equal g target && [%equal: Indexing.axis_index array] gi idcs
     | _ -> false
   in
-  let op =
+  let* op =
     match llsc with
-    | Binop (op, (t, _), _) when acc_is t -> op
-    | Binop (op, _, (t, _)) when acc_is t -> op
-    | Ternop (Ops.FMA, _, _, (t, _)) when acc_is t -> Ops.Add
+    | Binop (op, (t, _), _) when acc_is t -> Ok op
+    | Binop (op, _, (t, _)) when acc_is t -> Ok op
+    | Ternop (Ops.FMA, _, _, (t, _)) when acc_is t -> Ok Ops.Add
     | _ ->
-        refuse
+        fail
           (Stdlib.Format.asprintf
              "Schedule.Split_reduce: the write of %a is not a read-modify-write accumulation"
              Tn.Debug_name.pp (Tn.debug_name target))
   in
-  let identity =
+  let* identity =
     match op with
-    | Ops.Add | Ops.Max | Ops.Min | Ops.Mul -> Low_level.neutral_scalar prec op
+    | Ops.Add | Ops.Max | Ops.Min | Ops.Mul -> Ok (Low_level.neutral_scalar prec op)
     | _ ->
-        refuse
+        fail
           ("Schedule.Split_reduce: unsupported accumulation operator "
           ^ Sexp.to_string (Ops.sexp_of_binop op))
   in
-  (match accesses.sr_reads with
-  | [ ridcs ] when [%equal: Indexing.axis_index array] ridcs idcs -> ()
-  | _ ->
-      refuse
-        (Stdlib.Format.asprintf
-           "Schedule.Split_reduce: v1 requires the only read of %a under the reduction loop to be \
-            the accumulation's own running total"
-           Tn.Debug_name.pp (Tn.debug_name target)));
+  let* () =
+    match accesses.sr_reads with
+    | [ ridcs ] when [%equal: Indexing.axis_index array] ridcs idcs -> Ok ()
+    | _ ->
+        fail
+          (Stdlib.Format.asprintf
+             "Schedule.Split_reduce: v1 requires the only read of %a under the reduction loop to \
+              be the accumulation's own running total"
+             Tn.Debug_name.pp (Tn.debug_name target))
+  in
   (* Injectivity discipline: every enclosing loop pins exactly one component of the accumulation
      cell, each component mentions at most one symbol, and only enclosing symbols occur — distinct
      enclosing iterations then hit distinct partial cells (the per-block init runs once per cell)
@@ -3888,46 +4222,57 @@ let split_reduce_static_plan ~target ~prec ~axis ~combine_indices ~enclosing ~gu
      component after it holds the flattened coordinate and is pinned like any other, and the combine
      nest's cell keeps the [Sub_axis] through {!Indexing.rename_symbols}, re-iterating that
      coordinate over its own loop's range. *)
-  let comp_terms =
-    Array.map idcs ~f:(fun idx ->
+  let* comp_terms =
+    result_array_map idcs ~f:(fun idx ->
         match Indexing.terms_of_index idx with
-        | Indexing.Concatenated -> refuse "Schedule.Split_reduce: Concat indices are unsupported"
-        | Indexing.Flattened -> ([], 0)
-        | Indexing.Terms (terms, off) -> (terms, off))
+        | Indexing.Concatenated -> fail "Schedule.Split_reduce: Concat indices are unsupported"
+        | Indexing.Flattened -> Ok ([], 0)
+        | Indexing.Terms (terms, off) -> Ok (terms, off))
   in
   let all_syms = Array.to_list comp_terms |> List.concat_map ~f:(fun (t, _) -> List.map t ~f:snd) in
-  if List.exists all_syms ~f:(Indexing.equal_symbol axis) then
-    refuse
-      ("Schedule.Split_reduce: the accumulation cell mentions the reduction loop "
-     ^ Indexing.symbol_ident axis ^ " — not a reduction over it");
+  let* () =
+    if List.exists all_syms ~f:(Indexing.equal_symbol axis) then
+      fail
+        ("Schedule.Split_reduce: the accumulation cell mentions the reduction loop "
+       ^ Indexing.symbol_ident axis ^ " — not a reduction over it")
+    else Ok ()
+  in
   (* The cause gh-ocannl-537 composes around: symbols bound INSIDE the reduction loop (OCANNL lowers
-     conv gradients with the accumulated channel loop innermost). Raised structurally with the whole
-     offending set, so seeding can ask for it by {!split_reduce_hoist} instead of parsing the
-     message; [apply_opt_op] converts it to the typed refusal every other caller expects. *)
-  (match
-     List.dedup_and_sort ~compare:Indexing.compare_symbol
-       (List.filter all_syms ~f:(fun s ->
-            not (List.mem enclosing_syms s ~equal:Indexing.equal_symbol)))
-   with
-  | [] -> ()
-  | inner -> raise (Split_reduce_inner_cell inner));
-  List.iter enclosing_syms ~f:(fun s ->
-      match List.count all_syms ~f:(Indexing.equal_symbol s) with
-      | 1 -> ()
-      | 0 ->
-          refuse
-            ("Schedule.Split_reduce: enclosing loop " ^ Indexing.symbol_ident s
-           ^ " does not index the accumulation cell — Swap it inside " ^ Indexing.symbol_ident axis
-           ^ " (or split-reduce it) first")
-      | _ ->
-          refuse
-            ("Schedule.Split_reduce: enclosing loop " ^ Indexing.symbol_ident s
-           ^ " indexes the accumulation cell more than once"));
-  Array.iter comp_terms ~f:(fun (terms, _) ->
-      if List.length terms > 1 then
-        refuse
-          "Schedule.Split_reduce: v1 requires each component of the accumulation cell to mention \
-           at most one symbol");
+     conv gradients with the accumulated channel loop innermost). Returned structurally with the
+     whole offending set, so seeding can ask for it by {!split_reduce_hoist} instead of parsing the
+     message; [apply_opt_op_unchecked] converts it to the typed refusal every other caller
+     expects. *)
+  let* () =
+    match
+      List.dedup_and_sort ~compare:Indexing.compare_symbol
+        (List.filter all_syms ~f:(fun s ->
+             not (List.mem enclosing_syms s ~equal:Indexing.equal_symbol)))
+    with
+    | [] -> Ok ()
+    | inner -> Error (Split_reduce_inner_cell inner)
+  in
+  let* () =
+    result_list_iter enclosing_syms ~f:(fun s ->
+        match List.count all_syms ~f:(Indexing.equal_symbol s) with
+        | 1 -> Ok ()
+        | 0 ->
+            fail
+              ("Schedule.Split_reduce: enclosing loop " ^ Indexing.symbol_ident s
+             ^ " does not index the accumulation cell — Swap it inside "
+             ^ Indexing.symbol_ident axis ^ " (or split-reduce it) first")
+        | _ ->
+            fail
+              ("Schedule.Split_reduce: enclosing loop " ^ Indexing.symbol_ident s
+             ^ " indexes the accumulation cell more than once"))
+  in
+  let+ () =
+    result_array_iter comp_terms ~f:(fun (terms, _) ->
+        if List.length terms > 1 then
+          fail
+            "Schedule.Split_reduce: v1 requires each component of the accumulation cell to mention \
+             at most one symbol"
+        else Ok ())
+  in
   let range_of s = List.find_exn enclosing ~f:(fun fl -> Indexing.equal_symbol fl.index s) in
   (* Each cell symbol with the combine index of the one component it pins, in component order (the
      combine nest's loop order). *)
@@ -3958,12 +4303,16 @@ let split_reduce_static_plan ~target ~prec ~axis ~combine_indices ~enclosing ~gu
    (possibly under guards — a guarded pad iteration merely leaves its partials at 0). Mints
    nothing. *)
 let split_reduce_scatter_plan ~target ~tgt_dims ~combine_indices ~accesses ~idcs ~dyn_axis
-    ~dv_scalar ~llsc : split_reduce_kind =
+    ~dv_scalar ~llsc : (split_reduce_kind, refusal) Result.t =
   let open Low_level in
-  if not (List.is_empty accesses.sr_reads) then
-    refuse
-      (Stdlib.Format.asprintf "Schedule.Split_reduce: mixed dynamic write and static reads of %a"
-         Tn.Debug_name.pp (Tn.debug_name target));
+  let open Result_syntax in
+  let* () =
+    if not (List.is_empty accesses.sr_reads) then
+      refuse
+        (Stdlib.Format.asprintf "Schedule.Split_reduce: mixed dynamic write and static reads of %a"
+           Tn.Debug_name.pp (Tn.debug_name target))
+    else Ok ()
+  in
   let acc_is = function
     | Get_dynamic { tn = g; idcs = gi; dyn_axis = ga; dyn_value = gv, _ } ->
         Tn.equal g target && ga = dyn_axis
@@ -3971,54 +4320,65 @@ let split_reduce_scatter_plan ~target ~tgt_dims ~combine_indices ~accesses ~idcs
         && equal_scalar_t gv dv_scalar
     | _ -> false
   in
-  (match llsc with
-  | Binop (Ops.Add, (t, _), _) when acc_is t -> ()
-  | Binop (Ops.Add, _, (t, _)) when acc_is t -> ()
-  | _ ->
-      refuse
-        (Stdlib.Format.asprintf
-           "Schedule.Split_reduce: the dynamic write of %a is not an add-accumulation of its own \
-            row (the gh-466 scatter form)"
-           Tn.Debug_name.pp (Tn.debug_name target)));
-  (match accesses.sr_dyn_reads with
-  | [ (ridcs, ra) ] when ra = dyn_axis && [%equal: Indexing.axis_index array] ridcs idcs -> ()
-  | _ ->
-      refuse
-        (Stdlib.Format.asprintf
-           "Schedule.Split_reduce: v1 requires the only read of %a under the reduction loop to be \
-            the scatter's own row"
-           Tn.Debug_name.pp (Tn.debug_name target)));
+  let* () =
+    match llsc with
+    | Binop (Ops.Add, (t, _), _) when acc_is t -> Ok ()
+    | Binop (Ops.Add, _, (t, _)) when acc_is t -> Ok ()
+    | _ ->
+        refuse
+          (Stdlib.Format.asprintf
+             "Schedule.Split_reduce: the dynamic write of %a is not an add-accumulation of its own \
+              row (the gh-466 scatter form)"
+             Tn.Debug_name.pp (Tn.debug_name target))
+  in
+  let+ () =
+    match accesses.sr_dyn_reads with
+    | [ (ridcs, ra) ] when ra = dyn_axis && [%equal: Indexing.axis_index array] ridcs idcs -> Ok ()
+    | _ ->
+        refuse
+          (Stdlib.Format.asprintf
+             "Schedule.Split_reduce: v1 requires the only read of %a under the reduction loop to \
+              be the scatter's own row"
+             Tn.Debug_name.pp (Tn.debug_name target))
+  in
   let c_idcs = Array.of_list_map combine_indices ~f:(fun s -> Indexing.Iterator s) in
   let loops = List.mapi combine_indices ~f:(fun a s -> (s, 0, tgt_dims.(a) - 1)) in
   Split_reduce_scatter { sr_combine_loops = loops; sr_combine_idcs = c_idcs }
 
 (* Every refusal of [Split_reduce], and nothing minted (gh-ocannl-2852). *)
 let split_reduce_plan ~axis ~target ~num_blocks ~combine_indices (opt : Low_level.optimized) :
-    split_reduce_plan =
+    (split_reduce_plan, split_reduce_error) Result.t =
   let open Low_level in
-  if num_blocks < 2 then refuse "Schedule.Split_reduce: num_blocks must be at least 2";
+  let open Result_syntax in
+  let fail msg = sr_refuse (refuse msg) in
+  let* () =
+    if num_blocks < 2 then fail "Schedule.Split_reduce: num_blocks must be at least 2" else Ok ()
+  in
   let tgt_dims = Lazy.force target.Tn.dims in
   let rank = Array.length tgt_dims in
-  if List.length combine_indices <> rank then
-    refuse
-      (Printf.sprintf
-         "Schedule.Split_reduce: %d combine indices for a rank-%d target (mint the op with \
-          Schedule.split_reduce)"
-         (List.length combine_indices) rank);
+  let* () =
+    if List.length combine_indices <> rank then
+      fail
+        (Printf.sprintf
+           "Schedule.Split_reduce: %d combine indices for a rank-%d target (mint the op with \
+            Schedule.split_reduce)"
+           (List.length combine_indices) rank)
+    else Ok ()
+  in
   let prec = Lazy.force target.Tn.storage_prec in
   (* Locate the first top-level statement holding a statement-level axis loop; the combine statement
      goes right after it (and the scatter form's scratch zeroing right before it). *)
   let stmts = flat_lines [ opt.llc ] in
-  let stmt_idx, stmt =
+  let* stmt_idx, stmt =
     (* [~in_scopes:false]: the combine (and the scatter form's zeroing) are inserted at statement
        level around [stmt], which only sequences correctly if the reduction itself runs there — a
        reduction nested in a [Local_scope] is consumed within its own statement, before the combine
        would run. So this op genuinely wants the statement-level walk, and its enclosing path below
        assumes it. *)
     match List.findi stmts ~f:(fun _ s -> Option.is_some (find_loop ~in_scopes:false axis s)) with
-    | Some pair -> pair
+    | Some pair -> Ok pair
     | None ->
-        refuse
+        fail
           ("Schedule.Split_reduce: no statement-level For_loop with index "
          ^ Indexing.symbol_ident axis ^ " in this routine")
   in
@@ -4027,12 +4387,12 @@ let split_reduce_plan ~axis ~target ~num_blocks ~combine_indices (opt : Low_leve
      multiple copies before anything is minted: splitting more than one copy inside one statement
      would require cross-copy combine ordering and per-copy enclosing paths, whereas splitting
      before materializing [Unroll] or [Partition] handles the loop once. *)
-  let fc : floop =
+  let* (fc : floop) =
     match find_loops axis stmt with
     | [ For_loop { index; from_; to_; body; axis = loop_axis } ] ->
-        { index; from_; to_; body; axis = loop_axis }
+        Ok { index; from_; to_; body; axis = loop_axis }
     | _ :: _ :: _ as copies ->
-        refuse
+        fail
           (Printf.sprintf
              "Schedule.Split_reduce: statement holds %d copies of reduction loop %s — apply \
               Split_reduce before materializing Unroll or Partition"
@@ -4041,15 +4401,18 @@ let split_reduce_plan ~axis ~target ~num_blocks ~combine_indices (opt : Low_leve
   in
   (* [target] accesses confined to the axis subtree: the rest of the statement (checked here on the
      statement with the subtree excised) must not touch it. *)
-  if
-    code_mentions_tn ~merge_buffer:false target
-      (rewrite_loop ~what:"Schedule.Split_reduce" ~sym:axis stmt ~f:(fun _ -> Noop))
-  then
-    refuse
-      (Stdlib.Format.asprintf
-         "Schedule.Split_reduce: %a is accessed in the same statement outside the reduction loop — \
-          its combined value only exists after the combine statement"
-         Tn.Debug_name.pp (Tn.debug_name target));
+  let* excised =
+    sr_refuse (rewrite_loop ~what:"Schedule.Split_reduce" ~sym:axis stmt ~f:(fun _ -> Ok Noop))
+  in
+  let* () =
+    if code_mentions_tn ~merge_buffer:false target excised then
+      fail
+        (Stdlib.Format.asprintf
+           "Schedule.Split_reduce: %a is accessed in the same statement outside the reduction loop \
+            — its combined value only exists after the combine statement"
+           Tn.Debug_name.pp (Tn.debug_name target))
+    else Ok ()
+  in
   (* Loops and If guards enclosing the axis loop within the statement. *)
   let rec enclosing_path path guarded llc =
     match llc with
@@ -4069,19 +4432,22 @@ let split_reduce_plan ~axis ~target ~num_blocks ~combine_indices (opt : Low_leve
   let enclosing, guarded_path =
     match enclosing_path [] false stmt with Some r -> r | None -> assert false
   in
-  if not (equal_axis_type fc.axis Serial) then
-    refuse "Schedule.Split_reduce: the reduction loop must be Serial";
-  if fc.from_ <> 0 then
-    refuse
-      ("Schedule.Split_reduce: loop " ^ Indexing.symbol_ident axis
-     ^ " must start at 0 (lowering guarantees this)");
+  let* () =
+    if not (equal_axis_type fc.axis Serial) then
+      fail "Schedule.Split_reduce: the reduction loop must be Serial"
+    else if fc.from_ <> 0 then
+      fail
+        ("Schedule.Split_reduce: loop " ^ Indexing.symbol_ident axis
+       ^ " must start at 0 (lowering guarantees this)")
+    else Ok ()
+  in
   let n = fc.to_ + 1 in
   (* Scan the subtree for the accumulation of [target]. *)
-  let accesses = split_reduce_accesses ~target fc.body in
-  let kind =
+  let* accesses = sr_refuse (split_reduce_accesses ~target fc.body) in
+  let+ kind =
     match (accesses.sr_writes, accesses.sr_dyn_writes) with
     | [], [] ->
-        refuse
+        fail
           (Stdlib.Format.asprintf
              "Schedule.Split_reduce: %a is not written under the reduction loop" Tn.Debug_name.pp
              (Tn.debug_name target))
@@ -4089,10 +4455,11 @@ let split_reduce_plan ~axis ~target ~num_blocks ~combine_indices (opt : Low_leve
         split_reduce_static_plan ~target ~prec ~axis ~combine_indices ~enclosing ~guarded_path
           ~accesses ~idcs ~llsc
     | [], [ (idcs, dyn_axis, dv_scalar, llsc) ] ->
-        split_reduce_scatter_plan ~target ~tgt_dims ~combine_indices ~accesses ~idcs ~dyn_axis
-          ~dv_scalar ~llsc
+        sr_refuse
+          (split_reduce_scatter_plan ~target ~tgt_dims ~combine_indices ~accesses ~idcs ~dyn_axis
+             ~dv_scalar ~llsc)
     | _ ->
-        refuse
+        fail
           (Stdlib.Format.asprintf
              "Schedule.Split_reduce: multiple writes of %a under the reduction loop (v1 supports a \
               single accumulation)"
@@ -4113,7 +4480,7 @@ let split_reduce_plan ~axis ~target ~num_blocks ~combine_indices (opt : Low_leve
    combine nest (and scatter zeroing). Refuses nothing: {!split_reduce_plan} judged the op. *)
 let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
     ~(partials_site : Tn.provenance) (opt : Low_level.optimized) (plan : split_reduce_plan) :
-    Low_level.optimized =
+    (Low_level.optimized, refusal) Result.t =
   let open Low_level in
   let prec = plan.srp_prec in
   let iprec = Ops.index_prec () in
@@ -4225,9 +4592,10 @@ let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
           build_combine ~op:Ops.Add ~c_idcs:sr_combine_idcs ~loops:sr_combine_loops,
           Some (Zero_out partials) )
   in
+  let open Result_syntax in
   let replacement = pass1 ~init:sr_init (guard sr_body) in
-  let rewritten =
-    rewrite_loop ~what:"Schedule.Split_reduce" ~sym:axis plan.srp_stmt ~f:(fun _ -> replacement)
+  let+ rewritten =
+    rewrite_loop ~what:"Schedule.Split_reduce" ~sym:axis plan.srp_stmt ~f:(fun _ -> Ok replacement)
   in
   let new_stmts =
     List.concat_mapi plan.srp_stmts ~f:(fun idx s ->
@@ -4237,10 +4605,12 @@ let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
   { opt with llc = unflat_lines new_stmts }
 
 let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~combine_indices
-    (opt : Low_level.optimized) : Low_level.optimized =
-  split_reduce_plan ~axis ~target ~num_blocks ~combine_indices opt
-  |> split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
-       ~partials_site:(Site "184:split-reduce-partials") opt
+    (opt : Low_level.optimized) : (Low_level.optimized, split_reduce_error) Result.t =
+  let open Result_syntax in
+  let* plan = split_reduce_plan ~axis ~target ~num_blocks ~combine_indices opt in
+  sr_refuse
+    (split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
+       ~partials_site:(Site "184:split-reduce-partials") opt plan)
 
 (** After [Tensorize] has replaced the inner micro-kernel, contract the enclosing chain of serial
     loops that carry the operands but not the accumulator — for a multi-window conv the whole
@@ -4252,8 +4622,9 @@ let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~comb
     it, and lane 0 stores it back. Metal recognizes the marked three-part region and maps the tile
     to persistent simdgroup fragments; unsupported backend calls keep the local-array fallback. *)
 let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_level.optimized) :
-    Low_level.optimized =
+    (Low_level.optimized, refusal) Result.t =
   let open Low_level in
+  let open Result_syntax in
   (* [Tensorize] currently identifies one micro-kernel site per scheduled routine. Keep contraction
      single-shot to avoid conflating independent accumulator lifetimes if multi-site tensorization
      is introduced; that extension should promote and mark each site explicitly. *)
@@ -4339,7 +4710,7 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
   in
   let add_symbol idx s =
     match add_symbol idx s with
-    | Some idx -> idx
+    | Some idx -> Ok idx
     | None ->
         refuse
           "Schedule.Tensorize: Concat and flattened (Sub_axis) accumulator indices are unsupported"
@@ -4360,7 +4731,10 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
         let fj = Indexing.get_symbol () in
         let target_idcs = Array.copy d_base in
         let rank = Array.length target_idcs in
-        if rank < 2 then refuse "Schedule.Tensorize: accumulator rank must be at least 2";
+        let* () =
+          if rank < 2 then refuse "Schedule.Tensorize: accumulator rank must be at least 2"
+          else Ok ()
+        in
         (* The row symbol's axis in the original accumulator indexing — the tnode's second-to-last
            axis in the plain case, further out when interior batch axes sit between the roles
            (gh-ocannl-528); the column is always the minor axis ([Tensorize]'s role discipline). *)
@@ -4370,8 +4744,10 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
           in
           match Array.to_list hits with [ p ] -> p | _ -> rank - 2
         in
-        target_idcs.(row_axis) <- add_symbol target_idcs.(row_axis) fi;
-        target_idcs.(rank - 1) <- add_symbol target_idcs.(rank - 1) fj;
+        let* row_idx = add_symbol target_idcs.(row_axis) fi in
+        target_idcs.(row_axis) <- row_idx;
+        let* col_idx = add_symbol target_idcs.(rank - 1) fj in
+        target_idcs.(rank - 1) <- col_idx;
         let prec = Lazy.force target.Tn.storage_prec in
         let mint ~label ~site =
           let tn = new_tile (Tn.Specified prec) ~label ~owner:target [| m; n |] in
@@ -4493,9 +4869,9 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
         in
         let tile = Option.value scratch ~default:fragment in
         let init = transfer ~tile ~into_fragment:true in
-        let init =
+        let+ init =
           match scratch with
-          | None -> lane0 simd_width init
+          | None -> Ok (lane0 simd_width init)
           | Some _ ->
               (* Split also guards the final partial chunk, including a tile narrower than the
                  workgroup. Its substitution covers the target, scratch and pad masks. *)
@@ -4513,7 +4889,7 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
              @ (if shared_frag then [ Workgroup_barrier ] else [])
              @ [ lane0 simd_width (transfer ~tile ~into_fragment:false) ]
              @ if shared_frag then [ Workgroup_barrier ] else []))
-    | _ -> None
+    | _ -> Ok None
   in
   (* Outermost-first: attempt the contraction at each serial loop before descending, so the
      transfers land around the outermost loop of the qualifying chain (an inner qualifying loop is
@@ -4525,15 +4901,23 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
     | For_loop { index; from_; to_; body; axis }
       when Option.is_none !promoted && equal_axis_type axis Serial && to_ > from_ -> (
         let fc : floop = { index; from_; to_; body; axis } in
-        match try_contract fc with
-        | Some replaced -> replaced
-        | None -> for_loop { fc with body = rewrite fc.body })
+        let* contracted = try_contract fc in
+        match contracted with
+        | Some replaced -> Ok replaced
+        | None ->
+            let+ body = rewrite fc.body in
+            for_loop { fc with body })
     | Seq (a, b) ->
-        let a = rewrite a in
-        Seq (a, rewrite b)
-    | For_loop fc -> For_loop { fc with body = rewrite fc.body }
-    | If ({ body; _ } as i) -> If { i with body = rewrite body }
-    | other -> other
+        let* a = rewrite a in
+        let+ b = rewrite b in
+        Seq (a, b)
+    | For_loop fc ->
+        let+ body = rewrite fc.body in
+        For_loop { fc with body }
+    | If ({ body; _ } as i) ->
+        let+ body = rewrite body in
+        If { i with body }
+    | other -> Ok other
   and try_contract (fc : floop) =
     match matching_tiles [] fc.body with
     | [ Tile_mma { d = target, d_base; a = a, _; b = b, _; m; n; fallback; _ } ]
@@ -4554,10 +4938,10 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
             contract_around ~site:`Loop ~target ~d_base ~m ~n ~fallback ~simd_width
               ~reloop:(fun body -> for_loop { fc with body })
               ~body:fc.body
-        | None -> None)
-    | _ -> None
+        | None -> Ok None)
+    | _ -> Ok None
   in
-  let llc = rewrite opt.llc in
+  let* llc = rewrite opt.llc in
   (* Where the statement-site contraction below can be confined to the edge blocks (gh-ocannl-1563):
      [Some (block, last_full)] when every mask is a range of one block symbol [block] (a positive
      multiple of it plus the micro index), the [Serial] loop binding [block] encloses the lane loop
@@ -4606,7 +4990,7 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
   (* Statement-site fallback for masked tensorization without a qualifying enclosing serial loop
      (e.g. a whole-extent block with no reduction blocking, or an extent-1 block loop): the
      transfers wrap the lane loop of the [Tile_mma] itself. *)
-  let llc =
+  let* llc =
     if masked && Option.is_none !promoted then
       let rec go llc =
         match llc with
@@ -4620,20 +5004,26 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
                      "Schedule.Tensorize: pad-masked accumulator %a coincides with an operand"
                      Tn.Debug_name.pp (Tn.debug_name target))
             | [ Tile_mma { d = target, d_base; m; n; fallback; _ } ] -> (
-                match
+                let+ contracted =
                   contract_around ~site:`Statement ~target ~d_base ~m ~n ~fallback
                     ~simd_width:(to_ - from_ + 1)
                     ~reloop:Fn.id ~body:(For_loop fc)
-                with
-                | Some replaced -> replaced
-                | None -> For_loop fc)
-            | _ -> For_loop { fc with body = go body })
+                in
+                match contracted with Some replaced -> replaced | None -> For_loop fc)
+            | _ ->
+                let+ body = go body in
+                For_loop { fc with body })
         | Seq (a, b) ->
-            let a = go a in
-            Seq (a, go b)
-        | For_loop fc -> For_loop { fc with body = go fc.body }
-        | If ({ body; _ } as x) -> If { x with body = go body }
-        | other -> other
+            let* a = go a in
+            let+ b = go b in
+            Seq (a, b)
+        | For_loop fc ->
+            let+ body = go fc.body in
+            For_loop { fc with body }
+        | If ({ body; _ } as x) ->
+            let+ body = go body in
+            If { x with body }
+        | other -> Ok other
       in
       match full_block_split llc with
       | Some (block, last_full) ->
@@ -4658,22 +5048,33 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
                          (subst_axis_index ~sym:block ~by:{ terms = [ (1, s_full) ]; offset = 0 })
                        body
                 in
+                let+ edge_body = go body in
                 Seq
                   ( For_loop { index = s_full; from_; to_ = last_full; body = full; axis = Serial },
-                    For_loop { fc with from_ = last_full + 1; to_; body = go body } )
-            | For_loop fc -> For_loop { fc with body = at_block fc.body }
-            | Seq (a, b) -> Seq (at_block a, at_block b)
-            | If ({ body; _ } as x) -> If { x with body = at_block body }
-            | other -> other
+                    For_loop { fc with from_ = last_full + 1; to_; body = edge_body } )
+            | For_loop fc ->
+                let+ body = at_block fc.body in
+                For_loop { fc with body }
+            | Seq (a, b) ->
+                let* b = at_block b in
+                let+ a = at_block a in
+                Seq (a, b)
+            | If ({ body; _ } as x) ->
+                let+ body = at_block body in
+                If { x with body }
+            | other -> Ok other
           in
           at_block llc
       | None -> go llc
-    else llc
+    else Ok llc
   in
-  if masked && Option.is_none !promoted then
-    refuse
-      "Schedule.Tensorize: pad masks require the accumulator contraction, but no contraction site \
-       qualified (an outer term of a pad guard may be bound inside the reduction loop)";
+  let+ () =
+    if masked && Option.is_none !promoted then
+      refuse
+        "Schedule.Tensorize: pad masks require the accumulator contraction, but no contraction \
+         site qualified (an outer term of a pad guard may be bound inside the reduction loop)"
+    else Ok ()
+  in
   match !promoted with
   | None -> { opt with llc }
   | Some (fragment, Some scratch) ->
@@ -4699,8 +5100,9 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
       else { opt with llc; simdgroup_fragments = Set.add opt.simdgroup_fragments fragment }
 
 let apply_tensorize ~i ~j ~k ~lane ~simd_width ~tile (opt : Low_level.optimized) :
-    Low_level.optimized =
-  let llc, masks =
+    (Low_level.optimized, refusal) Result.t =
+  let open Result_syntax in
+  let* llc, masks =
     tensorize_llc
       ~zero_fringe:(Set.mem opt.Low_level.zero_fringe)
       ~i ~j ~k ~lane ~simd_width ~tile opt.Low_level.llc
@@ -4798,8 +5200,10 @@ type epilogue_tail = {
 (* Parse and vet the tail: a perfect Serial nest over [target]'s dims, leaf assigning [out] at the
    identity tuple, elementwise, all reads of [target] and any read of [out] at that same tuple, with
    no write hazard against [red_stmt]. *)
-let parse_epilogue_tail ~target ~dims ~red_stmt (tail_stmt : Low_level.t) : epilogue_tail =
+let parse_epilogue_tail ~target ~dims ~red_stmt (tail_stmt : Low_level.t) :
+    (epilogue_tail, refusal) Result.t =
   let open Low_level in
+  let open Result_syntax in
   let rank = Array.length dims in
   let rec parse_tail loops = function
     | For_loop { index; from_ = 0; to_; axis = Serial; body; _ } -> (
@@ -4808,72 +5212,91 @@ let parse_epilogue_tail ~target ~dims ~red_stmt (tail_stmt : Low_level.t) : epil
         | _ ->
             refuse_fuse_epilogue
               "the epilogue tail must be a perfect nest with a single statement per level")
-    | Set { tn; idcs; llsc; debug } -> (List.rev loops, tn, idcs, llsc, debug)
+    | Set { tn; idcs; llsc; debug } -> Ok (List.rev loops, tn, idcs, llsc, debug)
     | _ ->
         refuse_fuse_epilogue
           "the statement after the reduction is not an elementwise tail (expected a perfect Serial \
            nest ending in a single assignment)"
   in
-  let tail_loops, out, tail_idcs, tail_llsc, tail_debug = parse_tail [] tail_stmt in
-  if Tn.equal out target then refuse_fuse_epilogue "the tail assigns the reduction output itself";
+  let* tail_loops, out, tail_idcs, tail_llsc, tail_debug = parse_tail [] tail_stmt in
+  let* () =
+    if Tn.equal out target then refuse_fuse_epilogue "the tail assigns the reduction output itself"
+    else Ok ()
+  in
   let tail_syms = Array.of_list_map tail_loops ~f:fst in
   let tail_extents = Array.of_list_map tail_loops ~f:snd in
-  if Array.length tail_syms <> rank then
-    refuse_fuse_epilogue "the tail nest's depth does not match the reduction output's rank";
-  if not (Array.equal ( = ) tail_extents dims) then
-    refuse_fuse_epilogue "the tail nest's extents do not match the reduction output's dims";
-  if not (Array.equal ( = ) (Lazy.force out.Tn.dims) dims) then
-    refuse_fuse_epilogue "the tail output's dims do not match the reduction output's dims";
-  Array.iteri tail_idcs ~f:(fun i idx ->
-      match idx with
-      | Indexing.Iterator s when Indexing.equal_symbol s tail_syms.(i) -> ()
-      | _ -> refuse_fuse_epilogue "the tail must assign its output at the identity index tuple");
+  let* () =
+    if Array.length tail_syms <> rank then
+      refuse_fuse_epilogue "the tail nest's depth does not match the reduction output's rank"
+    else if not (Array.equal ( = ) tail_extents dims) then
+      refuse_fuse_epilogue "the tail nest's extents do not match the reduction output's dims"
+    else if not (Array.equal ( = ) (Lazy.force out.Tn.dims) dims) then
+      refuse_fuse_epilogue "the tail output's dims do not match the reduction output's dims"
+    else Ok ()
+  in
+  let* () =
+    result_array_iteri tail_idcs ~f:(fun i idx ->
+        match idx with
+        | Indexing.Iterator s when Indexing.equal_symbol s tail_syms.(i) -> Ok ()
+        | _ -> refuse_fuse_epilogue "the tail must assign its output at the identity index tuple")
+  in
   let rec vet_scalar (saw_target, operands) = function
     | Get (tn, g_idcs) ->
-        if Tn.equal tn target then (
+        if Tn.equal tn target then
           if not (Array.equal Indexing.equal_axis_index g_idcs tail_idcs) then
             refuse_fuse_epilogue
-              "every tail read of the reduction output must use the tail's own index tuple";
-          (true, operands))
-        else if Tn.equal tn out then (
+              "every tail read of the reduction output must use the tail's own index tuple"
+          else Ok (true, operands)
+        else if Tn.equal tn out then
           if not (Array.equal Indexing.equal_axis_index g_idcs tail_idcs) then
             refuse_fuse_epilogue
-              "every tail read of the tail's own output must use the tail's own index tuple";
-          (saw_target, operands))
-        else (saw_target, tn :: operands)
-    | Constant _ | Constant_bits _ | Embed_index _ -> (saw_target, operands)
-    | Binop (_, (a, _), (b, _)) -> vet_scalar (vet_scalar (saw_target, operands) a) b
+              "every tail read of the tail's own output must use the tail's own index tuple"
+          else Ok (saw_target, operands)
+        else Ok (saw_target, tn :: operands)
+    | Constant _ | Constant_bits _ | Embed_index _ -> Ok (saw_target, operands)
+    | Binop (_, (a, _), (b, _)) ->
+        let* acc = vet_scalar (saw_target, operands) a in
+        vet_scalar acc b
     | Unop (_, (a, _)) -> vet_scalar (saw_target, operands) a
     | Round_read (r, _) -> vet_scalar (saw_target, operands) (scalar_of_read r)
     | Ternop (_, (a, _), (b, _), (c, _)) ->
-        vet_scalar (vet_scalar (vet_scalar (saw_target, operands) a) b) c
+        let* acc = vet_scalar (saw_target, operands) a in
+        let* acc = vet_scalar acc b in
+        vet_scalar acc c
     | Local_scope _ | Get_local _ | Get_merge_buffer _ | Get_dynamic _ ->
         refuse_fuse_epilogue
           "the tail must be elementwise (no local scopes, dynamic or merge-buffer reads)"
   in
-  let saw_target, operands = vet_scalar (false, []) tail_llsc in
-  if not saw_target then refuse_fuse_epilogue "the tail does not read the reduction output";
-  if code_mentions_tn ~merge_buffer:true out red_stmt then
-    refuse_fuse_epilogue "the reduction statement already mentions the tail output";
-  List.iter operands ~f:(fun tn ->
-      if writes_tn tn red_stmt then
-        refuse_fuse_epilogue
-          (Stdlib.Format.asprintf "tail operand %a is written by the reduction statement"
-             Tn.Debug_name.pp (Tn.debug_name tn)));
-  { out; syms = tail_syms; idcs = tail_idcs; llsc = tail_llsc; debug = tail_debug }
+  let* saw_target, operands = vet_scalar (false, []) tail_llsc in
+  let* () =
+    if not saw_target then refuse_fuse_epilogue "the tail does not read the reduction output"
+    else if code_mentions_tn ~merge_buffer:true out red_stmt then
+      refuse_fuse_epilogue "the reduction statement already mentions the tail output"
+    else Ok ()
+  in
+  let* () =
+    result_list_iter operands ~f:(fun tn ->
+        if writes_tn tn red_stmt then
+          refuse_fuse_epilogue
+            (Stdlib.Format.asprintf "tail operand %a is written by the reduction statement"
+               Tn.Debug_name.pp (Tn.debug_name tn))
+        else Ok ())
+  in
+  Ok { out; syms = tail_syms; idcs = tail_idcs; llsc = tail_llsc; debug = tail_debug }
 
 (* The relocated tail: substitute each tail symbol by the store-back site's index for that axis.
    Site indices never mention the (fresh, distinct) tail symbols, so per-symbol substitution
    composes. *)
-let subst_tail (tail : epilogue_tail) ~(site_idcs : Indexing.axis_index array) : Low_level.t =
+let subst_tail (tail : epilogue_tail) ~(site_idcs : Indexing.axis_index array) :
+    (Low_level.t, refusal) Result.t =
   let stmt =
     Low_level.Set { tn = tail.out; idcs = tail.idcs; llsc = tail.llsc; debug = tail.debug }
   in
-  Array.foldi site_idcs ~init:stmt ~f:(fun ax stmt idx ->
+  result_array_foldi site_idcs ~init:stmt ~f:(fun ax stmt idx ->
       match Indexing.terms_of_index idx with
       | Indexing.Flattened -> refuse_fuse_epilogue_flattened ()
       | Indexing.Terms (terms, offset) ->
-          map_code ~fidx:(subst_axis_index ~sym:tail.syms.(ax) ~by:{ terms; offset }) stmt
+          Ok (map_code ~fidx:(subst_axis_index ~sym:tail.syms.(ax) ~by:{ terms; offset }) stmt)
       | Indexing.Concatenated -> refuse_fuse_epilogue "the store-back site's indices must be affine")
 
 (* Does [idcs], with symbols ranging over [env] extents (zero-based loops), cover [dims]'s index
@@ -4888,19 +5311,20 @@ let subst_tail (tail : epilogue_tail) ~(site_idcs : Indexing.axis_index array) :
    because they contribute a single iteration (value 0) and degenerate tile loops may share one
    harmlessly. *)
 let covers_bijectively ~dims ?guarded ~env (idcs : Indexing.axis_index array) :
-    [ `Ok | `Per_axis | `Shared_symbol of Indexing.symbol * int ] =
+    ([ `Ok | `Per_axis | `Shared_symbol of Indexing.symbol * int ], refusal) Result.t =
+  let open Result_syntax in
   let rank = Array.length dims in
   let guarded = Option.value guarded ~default:(Array.create ~len:rank false) in
   (* Every component is decomposed before any is judged, so a flattened one is refused as such
      whichever axis the cover check would have failed on first. *)
-  let decomps =
-    Array.map idcs ~f:(fun idx ->
+  let* decomps =
+    result_array_map idcs ~f:(fun idx ->
         match Indexing.terms_of_index idx with
         | Indexing.Flattened -> refuse_fuse_epilogue_flattened ()
-        | Indexing.Concatenated -> None
-        | Indexing.Terms (terms, offset) -> Some (terms, offset))
+        | Indexing.Concatenated -> Ok None
+        | Indexing.Terms (terms, offset) -> Ok (Some (terms, offset)))
   in
-  if Array.length idcs <> rank then `Per_axis
+  if Array.length idcs <> rank then Ok `Per_axis
   else
     let resolved =
       Array.mapi decomps ~f:(fun ax decomp ->
@@ -4930,10 +5354,10 @@ let covers_bijectively ~dims ?guarded ~env (idcs : Indexing.axis_index array) :
                     if radix 1 sorted then Some cses else None))
     in
     match Option.all (Array.to_list resolved) with
-    | None -> `Per_axis
+    | None -> Ok `Per_axis
     | Some axes ->
         let rec check_disjoint seen = function
-          | [] -> `Ok
+          | [] -> Ok `Ok
           | cses :: rest -> (
               let rec check_terms seen = function
                 | [] -> Ok seen
@@ -4943,14 +5367,16 @@ let covers_bijectively ~dims ?guarded ~env (idcs : Indexing.axis_index array) :
                     else check_terms (Set.add seen s) tl
               in
               match check_terms seen cses with
-              | Error (s, e) -> `Shared_symbol (s, e)
+              | Error (s, e) -> Ok (`Shared_symbol (s, e))
               | Ok seen -> check_disjoint seen rest)
         in
         check_disjoint (Set.empty (module Indexing.Symbol)) axes
 
 let require_bijective_cover ~dims ~what ?guarded ~env idcs =
-  match covers_bijectively ~dims ?guarded ~env idcs with
-  | `Ok -> ()
+  let open Result_syntax in
+  let* res = covers_bijectively ~dims ?guarded ~env idcs in
+  match res with
+  | `Ok -> Ok ()
   | `Per_axis -> refuse_fuse_epilogue ("the " ^ what ^ " do not cover the output space bijectively")
   | `Shared_symbol (s, e) ->
       refuse_fuse_epilogue
@@ -4974,6 +5400,7 @@ let require_bijective_cover ~dims ~what ?guarded ~env idcs =
    undecided write refuses. *)
 let check_enclosing_dependence ~target ~dims ~what ~encl ~site_loops
     (site_idcs : Indexing.axis_index array) =
+  let open Result_syntax in
   let find_range stack s =
     List.find_map stack ~f:(fun (s', lo, hi, _) ->
         if Indexing.equal_symbol s s' then Some (lo, hi) else None)
@@ -4988,46 +5415,53 @@ let check_enclosing_dependence ~target ~dims ~what ~encl ~site_loops
   in
   let right = Affine.view ~range:site_range ~dims site_idcs in
   let rec go inner = function
-    | [] -> ()
+    | [] -> Ok ()
     | ((s, lo, hi, stmt) as here) :: outer ->
-        if hi > lo then (
-          let refuse_at why =
-            refuse_fuse_epilogue
-              ("the accumulator is written inside enclosing loop " ^ Indexing.symbol_ident s ^ " ("
-              ^ Int.to_string (hi - lo + 1)
-              ^ " iterations) " ^ why
-              ^ " -- a later iteration could overwrite cells the tail relocated to the " ^ what
-              ^ " already read")
-          in
-          let site_dup =
-            s
-            :: (List.map inner ~f:(fun (s', _, _, _) -> s')
-               @ List.map site_loops ~f:(fun (s', _, _) -> s'))
-          in
-          let writes, staged = target_writes ~target stmt in
-          if staged then refuse_at "by opaque staged code";
-          List.iter writes ~f:(fun (w : Tn.t Affine.access) ->
-              if w.a_whole then refuse_at "as a whole node (Zero_out)";
-              let left_range s' =
-                match Affine.Loop_chain.find w.a_loops s' with
-                | Some _ as r -> r
-                | None -> find_range outer s'
-              in
-              let left =
-                Affine.view ~range:left_range ?dyn_axis:w.a_dyn_axis
-                  ?vec:(if w.a_vec_last then Some (Affine.Run w.a_vec_len) else None)
-                  ~dims w.a_map
-              in
-              match
-                Affine.pair_conflict ~left_range ~right_range:site_range
-                  ~dup_left:(Affine.Loop_chain.mem w.a_loops)
-                  ~dup_right:(fun s' -> List.mem site_dup s' ~equal:Indexing.equal_symbol)
-                  ~pairs:[ (s, s) ]
-                  ~left ~right
-              with
-              | Affine.Disjoint | Affine.Same_thread -> ()
-              | Affine.Cross_thread witness ->
-                  refuse_at ("at cells its index does not separate from the site's: " ^ witness)));
+        let* () =
+          if hi > lo then
+            let refuse_at why =
+              refuse_fuse_epilogue
+                ("the accumulator is written inside enclosing loop " ^ Indexing.symbol_ident s
+               ^ " ("
+                ^ Int.to_string (hi - lo + 1)
+                ^ " iterations) " ^ why
+                ^ " -- a later iteration could overwrite cells the tail relocated to the " ^ what
+                ^ " already read")
+            in
+            let site_dup =
+              s
+              :: (List.map inner ~f:(fun (s', _, _, _) -> s')
+                 @ List.map site_loops ~f:(fun (s', _, _) -> s'))
+            in
+            let writes, staged = target_writes ~target stmt in
+            if staged then refuse_at "by opaque staged code"
+            else
+              result_list_iter writes ~f:(fun (w : Tn.t Affine.access) ->
+                  if w.a_whole then refuse_at "as a whole node (Zero_out)"
+                  else
+                    let left_range s' =
+                      match Affine.Loop_chain.find w.a_loops s' with
+                      | Some _ as r -> r
+                      | None -> find_range outer s'
+                    in
+                    let left =
+                      Affine.view ~range:left_range ?dyn_axis:w.a_dyn_axis
+                        ?vec:(if w.a_vec_last then Some (Affine.Run w.a_vec_len) else None)
+                        ~dims w.a_map
+                    in
+                    match
+                      Affine.pair_conflict ~left_range ~right_range:site_range
+                        ~dup_left:(Affine.Loop_chain.mem w.a_loops)
+                        ~dup_right:(fun s' -> List.mem site_dup s' ~equal:Indexing.equal_symbol)
+                        ~pairs:[ (s, s) ]
+                        ~left ~right
+                    with
+                    | Affine.Disjoint | Affine.Same_thread -> Ok ()
+                    | Affine.Cross_thread witness ->
+                        refuse_at
+                          ("at cells its index does not separate from the site's: " ^ witness))
+          else Ok ()
+        in
         go (here :: inner) outer
   in
   go [] encl
@@ -5136,8 +5570,9 @@ let recognize_epilogue_fragment_site ~target opt llc =
   | None -> Option.map (match_wholek_tile_mma ~target llc) ~f:(fun site -> Wholek_tile_mma site)
 
 let fuse_fragment_storeback ~target ~dims ~iprec ~tail ~shifted ~encl ~env
-    (site : fragment_storeback_site) site_stmt : Low_level.t =
+    (site : fragment_storeback_site) site_stmt : (Low_level.t, refusal) Result.t =
   let open Low_level in
+  let open Result_syntax in
   let rank = Array.length dims in
   let env' = site.loops @ env in
   (* Exactly-once discipline: an enclosing loop that does not index the store-back re-executes the
@@ -5145,55 +5580,73 @@ let fuse_fragment_storeback ~target ~dims ~iprec ~tail ~shifted ~encl ~env
      on the gh-ocannl-493 re-land). Since [contract_tensorized_accumulator] contracts across the
      whole qualifying chain (gh-ocannl-501), a surplus loop here means a hand-built schedule left
      the store-back genuinely partial; the check stays as the safety net. *)
-  List.iter env' ~f:(fun (s, e) ->
-      if e > 1 && not (Array.exists site.st_idcs ~f:(Indexing.axis_index_mentions_symbol s)) then
-        refuse_fuse_epilogue
-          ("the fragment store-back executes once per iteration of enclosing loop "
-         ^ Indexing.symbol_ident s
-         ^ " which does not index it — the tail would read partial accumulations"));
-  let guarded = Array.create ~len:rank false in
-  List.iter site.guards ~f:(fun cond ->
-      match guard_axis ~dims ~st_idcs:site.st_idcs cond with
-      | Some ax -> guarded.(ax) <- true
-      | None ->
+  let* () =
+    result_list_iter env' ~f:(fun (s, e) ->
+        if e > 1 && not (Array.exists site.st_idcs ~f:(Indexing.axis_index_mentions_symbol s)) then
           refuse_fuse_epilogue
-            "the fragment store-back carries a guard that is not a per-axis range mask of the \
-             output");
-  require_bijective_cover ~dims ~what:"fragment store-back tiles" ~guarded
-    ~env:(cover_env ~shifted env') site.st_idcs;
-  check_enclosing_dependence ~target ~dims ~what:"fragment store-back" ~encl
-    ~site_loops:
-      ((site.lane, 0, site.width - 1) :: List.map site.loops ~f:(fun (s, e) -> (s, 0, e - 1)))
-    site.st_idcs;
+            ("the fragment store-back executes once per iteration of enclosing loop "
+           ^ Indexing.symbol_ident s
+           ^ " which does not index it — the tail would read partial accumulations")
+        else Ok ())
+  in
+  let guarded = Array.create ~len:rank false in
+  let* () =
+    result_list_iter site.guards ~f:(fun cond ->
+        match guard_axis ~dims ~st_idcs:site.st_idcs cond with
+        | Some ax ->
+            guarded.(ax) <- true;
+            Ok ()
+        | None ->
+            refuse_fuse_epilogue
+              "the fragment store-back carries a guard that is not a per-axis range mask of the \
+               output")
+  in
+  let* () =
+    require_bijective_cover ~dims ~what:"fragment store-back tiles" ~guarded
+      ~env:(cover_env ~shifted env') site.st_idcs
+  in
+  let* () =
+    check_enclosing_dependence ~target ~dims ~what:"fragment store-back" ~encl
+      ~site_loops:
+        ((site.lane, 0, site.width - 1) :: List.map site.loops ~f:(fun (s, e) -> (s, 0, e - 1)))
+      site.st_idcs
+  in
+  let* tail_init = subst_tail tail ~site_idcs:site.st_idcs in
   let tail_leaf =
     (* Re-impose the store-back's own range guards: the relocated tail writes exactly the valid
        cells the (padded) store-back writes. *)
-    List.fold site.guards ~init:(subst_tail tail ~site_idcs:site.st_idcs) ~f:(fun body cond ->
-        If { cond = (cond, iprec); body })
+    List.fold site.guards ~init:tail_init ~f:(fun body cond -> If { cond = (cond, iprec); body })
   in
   let body =
     List.fold_right site.loops ~init:tail_leaf ~f:(fun (s, e) body ->
         For_loop { index = s; from_ = 0; to_ = e - 1; body; axis = Serial })
   in
-  Seq (site_stmt, lane0_loop ~iprec ~lane:site.lane ~width:site.width body)
+  Ok (Seq (site_stmt, lane0_loop ~iprec ~lane:site.lane ~width:site.width body))
 
 let fuse_wholek_tile_mma ~target ~dims ~iprec ~tail ~shifted ~encl ~env
-    (site : wholek_tile_mma_site) site_stmt : Low_level.t =
+    (site : wholek_tile_mma_site) site_stmt : (Low_level.t, refusal) Result.t =
   let open Low_level in
+  let open Result_syntax in
   let rank = Array.length dims in
-  if Array.length site.d_base <> rank || rank < 2 then
-    refuse_fuse_epilogue "the whole-K Tile_mma accumulator's rank does not match the output";
+  let* () =
+    if Array.length site.d_base <> rank || rank < 2 then
+      refuse_fuse_epilogue "the whole-K Tile_mma accumulator's rank does not match the output"
+    else Ok ()
+  in
   (* Exactly-once discipline, as for the fragment store-back: a surplus enclosing loop would re-run
      the intrinsic block (and hence the tail) per iteration. *)
-  List.iter env ~f:(fun (s, e) ->
-      if e > 1 && not (Array.exists site.d_base ~f:(Indexing.axis_index_mentions_symbol s)) then
-        refuse_fuse_epilogue
-          ("the Tile_mma block executes once per iteration of enclosing loop "
-         ^ Indexing.symbol_ident s
-         ^ " which does not index it — the tail would read partial accumulations"));
+  let* () =
+    result_list_iter env ~f:(fun (s, e) ->
+        if e > 1 && not (Array.exists site.d_base ~f:(Indexing.axis_index_mentions_symbol s)) then
+          refuse_fuse_epilogue
+            ("the Tile_mma block executes once per iteration of enclosing loop "
+           ^ Indexing.symbol_ident s
+           ^ " which does not index it — the tail would read partial accumulations")
+        else Ok ())
+  in
   let add_tile_symbol idx s =
     match add_symbol idx s with
-    | Some idx -> idx
+    | Some idx -> Ok idx
     | None ->
         refuse_fuse_epilogue
           "the accumulator's base indices must be affine (no Concat, no flattened Sub_axis)"
@@ -5205,18 +5658,26 @@ let fuse_wholek_tile_mma ~target ~dims ~iprec ~tail ~shifted ~encl ~env
     let fi = Indexing.get_symbol () in
     let fj = Indexing.get_symbol () in
     let site_idcs = Array.copy site.d_base in
-    site_idcs.(rank - 2) <- add_tile_symbol site_idcs.(rank - 2) fi;
-    site_idcs.(rank - 1) <- add_tile_symbol site_idcs.(rank - 1) fj;
-    (fi, fj, site_idcs)
+    let* idx_m = add_tile_symbol site_idcs.(rank - 2) fi in
+    site_idcs.(rank - 2) <- idx_m;
+    let* idx_n = add_tile_symbol site_idcs.(rank - 1) fj in
+    site_idcs.(rank - 1) <- idx_n;
+    Ok (fi, fj, site_idcs)
   in
-  Indexing.discarding_symbols (fun () ->
-      let fi, fj, site_idcs = mint_tile_site () in
-      let env' = ((fi, site.m) :: (fj, site.n) :: env : (Indexing.symbol * int) list) in
-      require_bijective_cover ~dims ~what:"Tile_mma tiles" ~env:(cover_env ~shifted env') site_idcs;
-      check_enclosing_dependence ~target ~dims ~what:"Tile_mma block" ~encl
-        ~site_loops:[ (site.lane, 0, site.width - 1); (fi, 0, site.m - 1); (fj, 0, site.n - 1) ]
-        site_idcs);
-  let fi, fj, site_idcs = mint_tile_site () in
+  let* () =
+    Indexing.discarding_symbols (fun () ->
+        let* fi, fj, site_idcs = mint_tile_site () in
+        let env' = ((fi, site.m) :: (fj, site.n) :: env : (Indexing.symbol * int) list) in
+        let* () =
+          require_bijective_cover ~dims ~what:"Tile_mma tiles" ~env:(cover_env ~shifted env')
+            site_idcs
+        in
+        check_enclosing_dependence ~target ~dims ~what:"Tile_mma block" ~encl
+          ~site_loops:[ (site.lane, 0, site.width - 1); (fi, 0, site.m - 1); (fj, 0, site.n - 1) ]
+          site_idcs)
+  in
+  let* fi, fj, site_idcs = mint_tile_site () in
+  let* tail_body = subst_tail tail ~site_idcs in
   let body =
     For_loop
       {
@@ -5224,22 +5685,16 @@ let fuse_wholek_tile_mma ~target ~dims ~iprec ~tail ~shifted ~encl ~env
         from_ = 0;
         to_ = site.m - 1;
         axis = Serial;
-        body =
-          For_loop
-            {
-              index = fj;
-              from_ = 0;
-              to_ = site.n - 1;
-              axis = Serial;
-              body = subst_tail tail ~site_idcs;
-            };
+        body = For_loop { index = fj; from_ = 0; to_ = site.n - 1; axis = Serial; body = tail_body };
       }
   in
-  Seq (site_stmt, lane0_loop ~iprec ~lane:site.lane ~width:site.width body)
+  Ok (Seq (site_stmt, lane0_loop ~iprec ~lane:site.lane ~width:site.width body))
 
 let rec fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted ~encl ~env ~fused llc :
-    Low_level.t * bool =
-  if fused then (
+    (Low_level.t * bool, refusal) Result.t =
+  let open Low_level in
+  let open Result_syntax in
+  if fused then
     (* Exactly-once, past the site: the relocated tail reads every output cell right after the
        site's store-back, so nothing that follows may write the accumulator again. A [Partition]ed
        block loop puts that second write in a later segment where no enclosing loop of extent > 1
@@ -5249,58 +5704,62 @@ let rec fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted ~encl ~env ~fu
     if writes_target ~target llc then
       refuse_fuse_epilogue
         "the accumulator is written again after the fragment store-back the tail would follow (a \
-         later segment of a partitioned loop) — the tail would read partial accumulations";
-    (llc, true))
+         later segment of a partitioned loop) — the tail would read partial accumulations"
+    else Ok (llc, true)
   else
     match llc with
     | Low_level.Seq (a, b) when writes_target ~target b ->
         (* The last site: a site inside [a] would be written again by [b], which the check above
            refuses, so only [b] is searched (gh-ocannl-1844: a batched k-split's last segment
            follows its first under the batch loop). *)
-        let b', fused =
+        let* b', fused =
           fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted ~encl ~env ~fused:false b
         in
-        (Seq (a, b'), fused)
+        Ok (Seq (a, b'), fused)
     | Seq (a, b) ->
-        let a', fused =
+        let* a', fused =
           fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted ~encl ~env ~fused:false a
         in
-        let b', fused =
+        let* b', fused =
           fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted ~encl ~env ~fused b
         in
-        (Seq (a', b'), fused)
+        Ok (Seq (a', b'), fused)
     | For_loop fc -> (
         match recognize_epilogue_fragment_site ~target opt llc with
         | Some (Fragment_storeback site) ->
-            (fuse_fragment_storeback ~target ~dims ~iprec ~tail ~shifted ~encl ~env site llc, true)
+            let* s =
+              fuse_fragment_storeback ~target ~dims ~iprec ~tail ~shifted ~encl ~env site llc
+            in
+            Ok (s, true)
         | Some (Wholek_tile_mma site) ->
-            (fuse_wholek_tile_mma ~target ~dims ~iprec ~tail ~shifted ~encl ~env site llc, true)
+            let* s = fuse_wholek_tile_mma ~target ~dims ~iprec ~tail ~shifted ~encl ~env site llc in
+            Ok (s, true)
         | None -> (
             match fc.axis with
-            | Workgroup | Workgroup_reduce -> (llc, false)
+            | Workgroup | Workgroup_reduce -> Ok (llc, false)
             | _ when fc.from_ = 0 ->
-                let body, fused =
+                let* body, fused =
                   fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted
                     ~encl:((fc.index, fc.from_, fc.to_, llc) :: encl)
                     ~env:((fc.index, fc.to_ + 1) :: env)
                     ~fused:false fc.body
                 in
-                (For_loop { fc with body }, fused)
+                Ok (For_loop { fc with body }, fused)
             (* A Serial loop starting above 0 — a [Partition]'s later segment, the last writer of a
                k-split (gh-ocannl-1733), batched or not (gh-ocannl-1844) — is judged too. An earlier
                segment's write of a later iteration of an enclosing loop would follow the site
                unseen by the textual written-again check: the dependence check over the enclosing
                loops proves it never touches the site's cells. *)
             | Serial when fc.from_ > 0 && fc.to_ >= fc.from_ ->
-                let body, fused =
+                let* body, fused =
                   fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted:(fc.index :: shifted)
                     ~encl:((fc.index, fc.from_, fc.to_, llc) :: encl)
                     ~env:((fc.index, fc.to_ - fc.from_ + 1) :: env)
                     ~fused:false fc.body
                 in
-                (For_loop { fc with body }, fused)
-            | _ -> (llc, false)))
-    | other -> (other, false)
+                Ok (For_loop { fc with body }, fused)
+            | _ -> Ok (llc, false)))
+    | other -> Ok (other, false)
 
 (* --- Sites 2 and 3: the unique plain [Set] writing [target] — the [Privatize] tile store-back (all
    path loops appear in the write indices: fuse per-element after the store) or the direct
@@ -5310,10 +5769,11 @@ let rec fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted ~encl ~env ~fu
    opaque [Staged_compilation]); [fuse_at_plain_write] enforces at placement time that no such write
    follows the chosen site. --- *)
 let rec find_plain_write ~target path guards llc :
-    (floop list * Low_level.scalar_t list * Indexing.axis_index array) option =
+    ((floop list * Low_level.scalar_t list * Indexing.axis_index array) option, refusal) Result.t =
+  let open Result_syntax in
   match llc with
   | Low_level.Set { tn; idcs; _ } when Tn.equal tn target ->
-      Some (List.rev path, List.rev guards, idcs)
+      Ok (Some (List.rev path, List.rev guards, idcs))
   | (Set_dynamic { tn; _ } | Set_from_vec { tn; _ }) when Tn.equal tn target ->
       refuse_fuse_epilogue "dynamic or vector writes of the reduction output are unsupported"
   | Tile_mma { d = d, _; _ } when Tn.equal d target ->
@@ -5321,14 +5781,17 @@ let rec find_plain_write ~target path guards llc :
         "the accumulator is a whole-K Tile_mma target; stage the reduction (split K) so it is \
          contracted to a fragment first"
   | Seq (a, b) -> (
-      match (find_plain_write ~target path guards a, find_plain_write ~target path guards b) with
+      (* Right-to-left matches OCaml's tuple evaluation order on the pre-Result form. *)
+      let* b_res = find_plain_write ~target path guards b in
+      let* a_res = find_plain_write ~target path guards a in
+      match (a_res, b_res) with
       | Some _, Some _ -> refuse_fuse_epilogue "multiple write sites of the reduction output"
-      | (Some _ as res), None | None, (Some _ as res) -> res
-      | None, None -> None)
+      | (Some _ as res), None | None, (Some _ as res) -> Ok res
+      | None, None -> Ok None)
   | For_loop { index; from_; to_; body; axis } ->
       find_plain_write ~target ({ index; from_; to_; body = Noop; axis } :: path) guards body
   | If { cond = cond, _; body } -> (
-      if not (writes_tn target body) then None
+      if not (writes_tn target body) then Ok None
       else
         match range_guard_view cond with
         (* A pad mask (gh-ocannl-485, gh-ocannl-730: the padded GPU block-tiling pipeline's
@@ -5336,12 +5799,14 @@ let rec find_plain_write ~target path guards llc :
            [guard_axis]'s form. *)
         | Some _ -> find_plain_write ~target path (cond :: guards) body
         | None -> refuse_fuse_epilogue "guarded writes of the reduction output are unsupported")
-  | _ -> None
+  | _ -> Ok None
 
-let fuse_at_plain_write ~target ~dims ~tail red_stmt : Low_level.t =
+let fuse_at_plain_write ~target ~dims ~tail red_stmt : (Low_level.t, refusal) Result.t =
   let open Low_level in
+  let open Result_syntax in
   let rank = Array.length dims in
-  match find_plain_write ~target [] [] red_stmt with
+  let* found = find_plain_write ~target [] [] red_stmt in
+  match found with
   | None ->
       refuse_fuse_epilogue
         (Stdlib.Format.asprintf "no plain write site of %a found" Tn.Debug_name.pp
@@ -5349,25 +5814,30 @@ let fuse_at_plain_write ~target ~dims ~tail red_stmt : Low_level.t =
   | Some (path, guards, w_idcs) -> (
       let needed s = Array.exists w_idcs ~f:(Indexing.axis_index_mentions_symbol s) in
       let rec split_path above = function
-        | [] -> `Leaf (List.rev above)
+        | [] -> Ok (`Leaf (List.rev above))
         | (fc : floop) :: below when needed fc.index ->
             (* A [Workgroup] loop is a thread coordinate like [Grid] a block one: the tail relocates
                per element after the thread's own store of that element, reading only what that
                store wrote (gh-ocannl-1325: the GPU block-tiling pipeline's [Privatize] store-back
                sits under its register split's [Workgroup] loops). *)
-            (match fc.axis with
-            | Serial | Grid | Workgroup -> ()
-            | _ ->
-                refuse_fuse_epilogue
-                  ("output loop " ^ Indexing.symbol_ident fc.index
-                 ^ " on the write path must be Serial, Grid or Workgroup"));
-            if fc.from_ <> 0 then refuse_fuse_epilogue "write-path loops must start at 0";
+            let* () =
+              match fc.axis with
+              | Serial | Grid | Workgroup -> Ok ()
+              | _ ->
+                  refuse_fuse_epilogue
+                    ("output loop " ^ Indexing.symbol_ident fc.index
+                   ^ " on the write path must be Serial, Grid or Workgroup")
+            in
+            let* () =
+              if fc.from_ <> 0 then refuse_fuse_epilogue "write-path loops must start at 0"
+              else Ok ()
+            in
             split_path (fc :: above) below
         | (fc : floop) :: below ->
             if not (equal_axis_type fc.axis Serial) then
               refuse_fuse_epilogue
-                ("reduction loop " ^ Indexing.symbol_ident fc.index ^ " must be Serial");
-            `After (List.rev above, fc, below)
+                ("reduction loop " ^ Indexing.symbol_ident fc.index ^ " must be Serial")
+            else Ok (`After (List.rev above, fc, below))
       in
       let env_of loops =
         List.map loops ~f:(fun (fc : floop) -> (fc.index, fc.to_ - fc.from_ + 1))
@@ -5380,13 +5850,21 @@ let fuse_at_plain_write ~target ~dims ~tail red_stmt : Low_level.t =
         let rec go above llc =
           match (above, llc) with
           | _, Seq (a, b) ->
-              if writes_target ~target b then Seq (a, go above b) else Seq (go above a, b)
-          | _, If ({ body; _ } as i) when allow_if -> If { i with body = go above body }
+              if writes_target ~target b then
+                let* b' = go above b in
+                Ok (Seq (a, b'))
+              else
+                let* a' = go above a in
+                Ok (Seq (a', b))
+          | _, If ({ body; _ } as i) when allow_if ->
+              let* body = go above body in
+              Ok (If { i with body })
           | (a : floop) :: rest, For_loop fc
             when Indexing.equal_symbol fc.index a.index
                  && fc.from_ = a.from_ && fc.to_ = a.to_ && equal_axis_type fc.axis a.axis ->
-              For_loop { fc with body = go rest fc.body }
-          | [], stmt when at_site stmt -> Seq (stmt, epilogue)
+              let* body = go rest fc.body in
+              Ok (For_loop { fc with body })
+          | [], stmt when at_site stmt -> Ok (Seq (stmt, epilogue))
           | _ ->
               refuse_fuse_epilogue
                 "the reduction output is written again after the site the tail would follow — the \
@@ -5394,37 +5872,50 @@ let fuse_at_plain_write ~target ~dims ~tail red_stmt : Low_level.t =
         in
         go above llc
       in
-      match split_path [] path with
+      let* split = split_path [] path in
+      match split with
       | `Leaf above ->
           let guarded = Array.create ~len:rank false in
-          List.iter guards ~f:(fun cond ->
-              match guard_axis ~dims ~st_idcs:w_idcs cond with
-              | Some ax -> guarded.(ax) <- true
-              | None ->
-                  refuse_fuse_epilogue "guarded writes of the reduction output are unsupported");
+          let* () =
+            result_list_iter guards ~f:(fun cond ->
+                match guard_axis ~dims ~st_idcs:w_idcs cond with
+                | Some ax ->
+                    guarded.(ax) <- true;
+                    Ok ()
+                | None ->
+                    refuse_fuse_epilogue "guarded writes of the reduction output are unsupported")
+          in
           (* The relocated tail lands inside the guards, beside the store it follows, so it writes
              exactly the cells the store-back writes. *)
-          require_bijective_cover ~dims ~what:"store-back writes" ~guarded ~env:(env_of above)
-            w_idcs;
-          let epilogue = subst_tail tail ~site_idcs:w_idcs in
+          let* () =
+            require_bijective_cover ~dims ~what:"store-back writes" ~guarded ~env:(env_of above)
+              w_idcs
+          in
+          let* epilogue = subst_tail tail ~site_idcs:w_idcs in
           place_at_last_write ~allow_if:true
             ~at_site:(function Set { tn; _ } -> Tn.equal tn target | _ -> false)
             ~epilogue above red_stmt
       | `After (above, red_loop, below) ->
-          if not (List.is_empty guards) then
-            refuse_fuse_epilogue "guarded writes of the reduction output are unsupported";
+          let* () =
+            if not (List.is_empty guards) then
+              refuse_fuse_epilogue "guarded writes of the reduction output are unsupported"
+            else Ok ()
+          in
           let rebuild = List.filter below ~f:(fun (fc : floop) -> needed fc.index) in
-          List.iter rebuild ~f:(fun (fc : floop) ->
-              if not (equal_axis_type fc.axis Serial) then
-                refuse_fuse_epilogue
-                  ("inner output loop " ^ Indexing.symbol_ident fc.index
-                 ^ " below the reduction loop must be Serial");
-              if fc.from_ <> 0 then refuse_fuse_epilogue "write-path loops must start at 0");
+          let* () =
+            result_list_iter rebuild ~f:(fun (fc : floop) ->
+                if not (equal_axis_type fc.axis Serial) then
+                  refuse_fuse_epilogue
+                    ("inner output loop " ^ Indexing.symbol_ident fc.index
+                   ^ " below the reduction loop must be Serial")
+                else if fc.from_ <> 0 then refuse_fuse_epilogue "write-path loops must start at 0"
+                else Ok ())
+          in
           let env = env_of above @ env_of rebuild in
-          require_bijective_cover ~dims ~what:"accumulation writes" ~env w_idcs;
+          let* () = require_bijective_cover ~dims ~what:"accumulation writes" ~env w_idcs in
+          let* tail_init = subst_tail tail ~site_idcs:w_idcs in
           let epilogue =
-            List.fold_right rebuild ~init:(subst_tail tail ~site_idcs:w_idcs)
-              ~f:(fun (fc : floop) body ->
+            List.fold_right rebuild ~init:tail_init ~f:(fun (fc : floop) body ->
                 For_loop { index = fc.index; from_ = 0; to_ = fc.to_; body; axis = Serial })
           in
           place_at_last_write ~allow_if:false
@@ -5452,14 +5943,18 @@ let fuse_at_plain_write ~target ~dims ~tail red_stmt : Low_level.t =
     included). The plain-write sites' scanners do not look inside scope bodies, hence the purity
     refusal first (gh-ocannl-2266). The store-back of [target] is kept (v1) because [target] may be
     observable; eliding it is a separate dead-store concern. *)
-let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.optimized =
+let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) :
+    (Low_level.optimized, refusal) Result.t =
   let open Low_level in
+  let open Result_syntax in
   (* gh-ocannl-2266: the write inventory below is complete only over pure scope bodies (see the
      scanners' comment), so purity is checked first, before anything reads a write. *)
-  Option.iter (scope_purity_violation opt.llc) ~f:(fun msg ->
-      refuse_fuse_epilogue
-        ("the routine holds an impure scope body (gh-ocannl-584), which this op's statement-level \
-          scanners do not look inside: " ^ msg));
+  let* () =
+    result_option_iter (scope_purity_violation opt.llc) ~f:(fun msg ->
+        refuse_fuse_epilogue
+          ("the routine holds an impure scope body (gh-ocannl-584), which this op's \
+            statement-level scanners do not look inside: " ^ msg))
+  in
   (* Earlier ops in the same schedule leave constructed-then-folded guards ([Split] remainders,
      [Stage] edge guards) that [apply]'s trailing simplify has not erased yet; fold them now so the
      recognition below sees the guard-free structure it targets (transforms fold their own guards,
@@ -5474,44 +5969,51 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
   let writer_idcs =
     List.filter_mapi stmts ~f:(fun i s -> if is_real s && writes_tn target s then Some i else None)
   in
-  let r =
+  let* r =
     match List.last writer_idcs with
     | None ->
         refuse_fuse_epilogue
           (Stdlib.Format.asprintf "%a is never written in this routine" Tn.Debug_name.pp
              (Tn.debug_name target))
-    | Some r -> r
+    | Some r -> Ok r
   in
   let red_stmt = List.nth_exn stmts r in
-  (match red_stmt with
-  | Zero_out _ ->
-      refuse_fuse_epilogue
-        (Stdlib.Format.asprintf "the last write of %a is a whole-node Zero_out" Tn.Debug_name.pp
-           (Tn.debug_name target))
-  | _ -> ());
-  let t_idx =
+  let* () =
+    match red_stmt with
+    | Zero_out _ ->
+        refuse_fuse_epilogue
+          (Stdlib.Format.asprintf "the last write of %a is a whole-node Zero_out" Tn.Debug_name.pp
+             (Tn.debug_name target))
+    | _ -> Ok ()
+  in
+  let* t_idx =
     match List.findi stmts ~f:(fun i s -> i > r && is_real s) with
-    | Some (i, _) -> i
+    | Some (i, _) -> Ok i
     | None ->
         refuse_fuse_epilogue
           (Stdlib.Format.asprintf "no statement follows the reduction over %a" Tn.Debug_name.pp
              (Tn.debug_name target))
   in
   let tail_stmt = List.nth_exn stmts t_idx in
-  List.iteri stmts ~f:(fun i s ->
-      (* Fusion also counts merge-buffer reads, which name the node but access a separate buffer. *)
-      if i > t_idx && code_mentions_tn ~merge_buffer:true target s then
-        refuse_fuse_epilogue
-          (Stdlib.Format.asprintf "the tail is not the sole consumer: a later statement mentions %a"
-             Tn.Debug_name.pp (Tn.debug_name target)));
-  let tail = parse_epilogue_tail ~target ~dims ~red_stmt tail_stmt in
+  let* () =
+    result_list_iteri stmts ~f:(fun i s ->
+        (* Fusion also counts merge-buffer reads, which name the node but access a separate
+           buffer. *)
+        if i > t_idx && code_mentions_tn ~merge_buffer:true target s then
+          refuse_fuse_epilogue
+            (Stdlib.Format.asprintf
+               "the tail is not the sole consumer: a later statement mentions %a" Tn.Debug_name.pp
+               (Tn.debug_name target))
+        else Ok ())
+  in
+  let* tail = parse_epilogue_tail ~target ~dims ~red_stmt tail_stmt in
   let iprec = Ops.index_prec () in
-  let red_stmt', fused_at_fragment =
+  let* red_stmt', fused_at_fragment =
     fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted:[] ~encl:[] ~env:[] ~fused:false
       red_stmt
   in
-  let red_stmt' =
-    if fused_at_fragment then red_stmt' else fuse_at_plain_write ~target ~dims ~tail red_stmt
+  let* red_stmt' =
+    if fused_at_fragment then Ok red_stmt' else fuse_at_plain_write ~target ~dims ~tail red_stmt
   in
   let llc =
     unflat_lines
@@ -5519,7 +6021,7 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
            if i = t_idx then None else if i = r then Some red_stmt' else Some s))
   in
   let opt = { opt with llc } in
-  if not shared then opt
+  if not shared then Ok opt
   else if not fused_at_fragment then
     refuse_fuse_epilogue
       "shared accumulator placement requires the fragment store-back site (apply after Tensorize's \
@@ -5532,15 +6034,16 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) : Low_level.
        alone (device pointers are loadable as-is). CPU backends reject shared placement, so CPU
        schedules must not set [shared]. *)
     settled_on_device opt.optimize_ctx.placements target
-  then opt
+  then Ok opt
   else (
     Tn.Placements.update opt.optimize_ctx.placements target Tn.Local
       (Site "486:epilogue-workgroup-shared");
-    { opt with workgroup_shared = Set.add opt.workgroup_shared target })
+    Ok { opt with workgroup_shared = Set.add opt.workgroup_shared target })
 
 let fuse_epilogue_result ~target opt =
-  try Ok (apply_fuse_epilogue ~target ~shared:false opt)
-  with Schedule_outcome.Cause_at (_, cause) -> Error (Schedule_outcome.detail_of_cause cause)
+  Result.map_error
+    (apply_fuse_epilogue ~target ~shared:false opt)
+    ~f:Schedule_outcome.detail_of_cause
 
 let fuse_epilogue_witness ~target opt =
   Indexing.discarding_symbols (fun () ->
@@ -5711,22 +6214,15 @@ let find_fold_site (stmt : Low_level.t) : fold_site option =
 
 (* Read-only check matching {!retile}'s statement-form refusal: called in {!fold_mma_plan} before
    any tile is minted (gh-ocannl-2852). *)
-let rec check_retileable (llc : Low_level.t) : unit =
+let rec check_retileable (llc : Low_level.t) : (unit, refusal) Result.t =
   let open Low_level in
   match llc with
   | Zero_out _ | Set_dynamic _ | Set_from_vec _ | Tile_mma _ ->
       refuse "Schedule.Fold_mma: unexpected statement in the fold's row body"
-  | _ ->
-      fold_stmt_children
-        ~stmt:(fun () l -> check_retileable l)
-        ~scalar:(fun () s -> check_retileable_scalar s)
-        ~init:() llc
+  | _ -> fold_stmt_children_result ~stmt:check_retileable ~scalar:check_retileable_scalar llc
 
-and check_retileable_scalar (s : Low_level.scalar_t) : unit =
-  Low_level.fold_scalar_children
-    ~stmt:(fun () l -> check_retileable l)
-    ~scalar:(fun () s -> check_retileable_scalar s)
-    ~init:() s
+and check_retileable_scalar (s : Low_level.scalar_t) : (unit, refusal) Result.t =
+  fold_scalar_children_result ~stmt:check_retileable ~scalar:check_retileable_scalar s
 
 (* [llc] with every access to [tile] (rank 1) redirected to [tile'] (rank 2) at row [lane].
    {!fold_mma_plan} already rejected any statement form this rewrite cannot carry. *)
@@ -5833,23 +6329,28 @@ let fold_value_operands ~query ~block ~width ~e ~j ~score_tile ~v ~i' ~e' ~k' =
 (* Every refusal of [Fold_mma], and nothing minted (gh-ocannl-2852): validates the site, query
    divisibility, every retiled statement and every contraction's [Tile_mma] operand discipline
    (through {!resolve_mma_operands}, without placing tiles or consuming tile/symbol ids). *)
-let fold_mma_plan ~query ~block ~width (opt : Low_level.optimized) : fold_mma_plan =
+let fold_mma_plan ~query ~block ~width (opt : Low_level.optimized) :
+    (fold_mma_plan, refusal) Result.t =
   let open Low_level in
+  let open Result_syntax in
   let fail msg = refuse ("Schedule.Fold_mma: " ^ msg) in
   let stmts = nonempty_stmts opt.llc in
-  let site =
+  let* site =
     match
       List.filter_map stmts ~f:(fun stmt ->
           Option.filter (find_fold_site stmt) ~f:(fun s -> Indexing.equal_symbol s.fs_query query))
     with
-    | [ site ] -> site
+    | [ site ] -> Ok site
     | [] -> fail ("no online-softmax block fold with query loop " ^ Indexing.symbol_ident query)
     | _ -> fail "more than one fold over one query loop"
   in
   let q_loop = List.find_exn site.fs_rows ~f:(fun r -> Indexing.equal_symbol r.index query) in
   let sq = q_loop.to_ + 1 in
-  if width <= 0 || sq % width <> 0 then
-    fail (Printf.sprintf "the query count %d is not a multiple of the width %d" sq width);
+  let* () =
+    if width <= 0 || sq % width <> 0 then
+      fail (Printf.sprintf "the query count %d is not a multiple of the width %d" sq width)
+    else Ok ()
+  in
   let dims tn = Lazy.force tn.Tn.dims in
   let bk = (dims site.fs_s).(0) and dv = (dims site.fs_u).(0) in
   let ref_dims = function
@@ -5880,11 +6381,11 @@ let fold_mma_plan ~query ~block ~width (opt : Low_level.optimized) : fold_mma_pl
   in
   let plan_contraction ~i' ~j' ~k' ~d_ref ~x_op ~y_op =
     let at = [| Indexing.Iterator i'; Indexing.Iterator j' |] in
-    let r =
+    let* r =
       match
         resolve_mma_operands ~dims:ref_dims ~i:i' ~j:j' ~k:k' ~d:(d_ref, at) ~x:x_op ~y:y_op
       with
-      | Ok r -> r
+      | Ok r -> Ok r
       | Error `Sub_axis ->
           refuse
             "Schedule.Tensorize: a flattened (Sub_axis) micro-kernel access is unsupported (v1)"
@@ -5907,19 +6408,20 @@ let fold_mma_plan ~query ~block ~width (opt : Low_level.optimized) : fold_mma_pl
            ^ Indexing.symbol_ident k' ^ " the operands are " ^ show_ref x_op ^ ", " ^ show_ref y_op
             )
     in
-    {
-      fmc_swapped = r.mma_swapped;
-      fmc_ta = r.mma_ta;
-      fmc_tb = r.mma_tb;
-      fmc_ldd = r.mma_d_ld;
-      fmc_lda = r.mma_a_ld;
-      fmc_ldb = r.mma_b_ld;
-    }
+    Ok
+      {
+        fmc_swapped = r.mma_swapped;
+        fmc_ta = r.mma_ta;
+        fmc_tb = r.mma_tb;
+        fmc_ldd = r.mma_d_ld;
+        fmc_lda = r.mma_a_ld;
+        fmc_ldb = r.mma_b_ld;
+      }
   in
   (* One discarded-symbol scope over the whole body walk reproduces {!fold_mma_rewrite}'s exact
      symbol allocation order (5 symbols per score nest, 3 per value nest) so refusal diagnostics
      keep their original symbol numbers while leaking zero symbol ids. *)
-  let plan_scan_stmt (stmt : t) : fold_mma_scan_stmt =
+  let plan_scan_stmt (stmt : t) : (fold_mma_scan_stmt, refusal) Result.t =
     match
       ( fold_score_nest ~s_tile:site.fs_s stmt,
         fold_value_nest ~s_tile:site.fs_s ~u_tile:site.fs_u stmt )
@@ -5930,23 +6432,24 @@ let fold_mma_plan ~query ~block ~width (opt : Low_level.optimized) : fold_mma_pl
         let k' = Indexing.get_symbol () in
         ignore (Indexing.get_symbol () : Indexing.symbol);
         ignore (Indexing.get_symbol () : Indexing.symbol);
-        check_retileable_scalar chain;
+        let* () = check_retileable_scalar chain in
         let x_op, y_op =
           fold_score_operands ~query ~block ~width ~j ~d ~x:(Fold_existing x_tn, x_idcs)
             ~y:(Fold_existing y_tn, y_idcs) ~i' ~j' ~k'
         in
-        let fms_mma = plan_contraction ~i' ~j' ~k' ~d_ref:Fold_score_tile ~x_op ~y_op in
-        Fold_score
-          {
-            fms_j = j;
-            fms_j_to = j_to;
-            fms_d = d;
-            fms_d_to = d_to;
-            fms_x = (x_tn, x_idcs);
-            fms_y = (y_tn, y_idcs);
-            fms_chain = chain;
-            fms_mma;
-          }
+        let* fms_mma = plan_contraction ~i' ~j' ~k' ~d_ref:Fold_score_tile ~x_op ~y_op in
+        Ok
+          (Fold_score
+             {
+               fms_j = j;
+               fms_j_to = j_to;
+               fms_d = d;
+               fms_d_to = d_to;
+               fms_x = (x_tn, x_idcs);
+               fms_y = (y_tn, y_idcs);
+               fms_chain = chain;
+               fms_mma;
+             })
     | None, Some (e, e_to, j, j_to, (v_tn, v_idcs)) ->
         let i' = Indexing.get_symbol () in
         let e' = Indexing.get_symbol () in
@@ -5955,45 +6458,49 @@ let fold_mma_plan ~query ~block ~width (opt : Low_level.optimized) : fold_mma_pl
           fold_value_operands ~query ~block ~width ~e ~j ~score_tile:Fold_score_tile
             ~v:(Fold_existing v_tn, v_idcs) ~i' ~e' ~k'
         in
-        let fmv_mma = plan_contraction ~i' ~j':e' ~k' ~d_ref:Fold_value_tile ~x_op ~y_op in
-        Fold_value
-          {
-            fmv_e = e;
-            fmv_e_to = e_to;
-            fmv_j = j;
-            fmv_j_to = j_to;
-            fmv_v = (v_tn, v_idcs);
-            fmv_mma;
-          }
+        let* fmv_mma = plan_contraction ~i' ~j':e' ~k' ~d_ref:Fold_value_tile ~x_op ~y_op in
+        Ok
+          (Fold_value
+             {
+               fmv_e = e;
+               fmv_e_to = e_to;
+               fmv_j = j;
+               fmv_j_to = j_to;
+               fmv_v = (v_tn, v_idcs);
+               fmv_mma;
+             })
     | None, None ->
-        check_retileable stmt;
-        Fold_plain stmt
+        let* () = check_retileable stmt in
+        Ok (Fold_plain stmt)
   in
-  let fmp_body =
+  let* fmp_body =
     Indexing.discarding_symbols (fun () ->
-        List.map site.fs_body ~f:(function
+        result_list_map site.fs_body ~f:(function
           | Scan_loop sc ->
-              Fold_scan
-                {
-                  fmsc_index = sc.index;
-                  fmsc_from = sc.from_;
-                  fmsc_to = sc.to_;
-                  fmsc_direction = sc.direction;
-                  fmsc_carried = sc.carried;
-                  fmsc_body = List.map (nonempty_stmts sc.body) ~f:plan_scan_stmt;
-                }
+              let* fmsc_body = result_list_map (nonempty_stmts sc.body) ~f:plan_scan_stmt in
+              Ok
+                (Fold_scan
+                   {
+                     fmsc_index = sc.index;
+                     fmsc_from = sc.from_;
+                     fmsc_to = sc.to_;
+                     fmsc_direction = sc.direction;
+                     fmsc_carried = sc.carried;
+                     fmsc_body;
+                   })
           | stmt ->
-              check_retileable stmt;
-              Fold_row_stmt stmt))
+              let* () = check_retileable stmt in
+              Ok (Fold_row_stmt stmt)))
   in
-  { fmp_site = site; fmp_sq = sq; fmp_bk = bk; fmp_dv = dv; fmp_body }
+  Ok { fmp_site = site; fmp_sq = sq; fmp_bk = bk; fmp_dv = dv; fmp_body }
 
 (* [Fold_mma]'s rewrite: mint the two workgroup-shared tiles, emit each planned [Tile_mma] between
    barriers and retile the remaining row statements. Refuses nothing: {!fold_mma_plan} judged the
    op. *)
 let fold_mma_rewrite ~query ~lane ~block ~width ~(tile_site : Tn.provenance)
-    (opt : Low_level.optimized) (plan : fold_mma_plan) : Low_level.optimized =
+    (opt : Low_level.optimized) (plan : fold_mma_plan) : (Low_level.optimized, refusal) Result.t =
   let open Low_level in
+  let open Result_syntax in
   let site = plan.fmp_site in
   let mint ~label ~like d =
     let tile = new_tile (Tn.Specified (Lazy.force like.Tn.storage_prec)) ~label ~owner:like d in
@@ -6148,16 +6655,20 @@ let fold_mma_rewrite ~query ~lane ~block ~width ~(tile_site : Tn.provenance)
         else for_loop { r with axis = Grid; body })
   in
   let outer = (List.hd_exn site.fs_rows).index in
-  let llc = rewrite_loop ~what:"Schedule.Fold_mma" ~sym:outer opt.llc ~f:(fun _ -> nest) in
-  { opt with llc; workgroup_shared = Set.add (Set.add opt.workgroup_shared s2) u2 }
+  let* llc = rewrite_loop ~what:"Schedule.Fold_mma" ~sym:outer opt.llc ~f:(fun _ -> Ok nest) in
+  Ok { opt with llc; workgroup_shared = Set.add (Set.add opt.workgroup_shared s2) u2 }
 
-let apply_fold_mma ~query ~lane ~block ~width (opt : Low_level.optimized) : Low_level.optimized =
-  fold_mma_plan ~query ~block ~width opt
-  |> fold_mma_rewrite ~query ~lane ~block ~width ~tile_site:(Site "1003:fold-mma-shared-tile") opt
+let apply_fold_mma ~query ~lane ~block ~width (opt : Low_level.optimized) :
+    (Low_level.optimized, refusal) Result.t =
+  let open Result_syntax in
+  let* plan = fold_mma_plan ~query ~block ~width opt in
+  fold_mma_rewrite ~query ~lane ~block ~width ~tile_site:(Site "1003:fold-mma-shared-tile") opt plan
 
 (* The op's own transform, unchecked: {!apply_opt_op} below adds the checks of the program it left.
    [scope_verdict] probes through this form, to judge the program itself. *)
-let apply_opt_op_unchecked ~app (opt : Low_level.optimized) (op : optop) : Low_level.optimized =
+let apply_opt_op_unchecked ~app (opt : Low_level.optimized) (op : optop) :
+    (Low_level.optimized, refusal) Result.t =
+  let open Result_syntax in
   match op with
   | Stage
       {
@@ -6179,41 +6690,48 @@ let apply_opt_op_unchecked ~app (opt : Low_level.optimized) (op : optop) : Low_l
   | Fold_mma { query; lane; block; width } -> apply_fold_mma ~query ~lane ~block ~width opt
   | Fuse_epilogue { target; shared } -> apply_fuse_epilogue ~target ~shared opt
   | Split_reduce { axis; target; num_blocks; block_index; inner_index; combine_indices } -> (
-      try
-        let opt =
-          apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~combine_indices
-            opt
-        in
-        record_split app ~axis ~outer_index:block_index ~inner_index;
-        opt
-      with Split_reduce_inner_cell syms ->
-        refuse
-          ("Schedule.Split_reduce: the accumulation cell mentions "
-          ^ String.concat ~sep:", " (List.map syms ~f:Indexing.symbol_ident)
-          ^ ", which is not bound by a loop enclosing the reduction loop in this statement — Swap \
-             it outside " ^ Indexing.symbol_ident axis ^ " first"))
+      match
+        apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~combine_indices opt
+      with
+      | Ok opt ->
+          record_split app ~axis ~outer_index:block_index ~inner_index;
+          Ok opt
+      | Error (Split_reduce_refusal err) -> Error err
+      | Error (Split_reduce_inner_cell syms) ->
+          refuse
+            ("Schedule.Split_reduce: the accumulation cell mentions "
+            ^ String.concat ~sep:", " (List.map syms ~f:Indexing.symbol_ident)
+            ^ ", which is not bound by a loop enclosing the reduction loop in this statement — \
+               Swap it outside " ^ Indexing.symbol_ident axis ^ " first"))
   | Split { axis; factor; outer; inner; outer_index; inner_index } ->
-      let llc =
+      let* llc =
         apply_split ~axis ~factor ~outer ~inner ~outer_index ~inner_index opt.Low_level.llc
       in
       record_split app ~axis ~outer_index ~inner_index;
-      { opt with llc }
+      Ok { opt with llc }
   | Coalesce { outer; inner; merged } ->
-      let llc = apply_coalesce ~outer ~inner ~merged opt.Low_level.llc in
+      let* llc = apply_coalesce ~outer ~inner ~merged opt.Low_level.llc in
       record_coalesce app ~outer ~merged;
-      { opt with llc }
+      Ok { opt with llc }
   | Partition { axis; breakpoints; segment_indices } ->
-      let llc = apply_partition ~axis ~breakpoints ~segment_indices opt.Low_level.llc in
+      let* llc = apply_partition ~axis ~breakpoints ~segment_indices opt.Low_level.llc in
       record_partition app ~axis ~segment_indices;
+      Ok { opt with llc }
+  | Swap { outer; inner } ->
+      let+ llc = apply_swap ~outer ~inner opt.Low_level.llc in
       { opt with llc }
-  | Swap { outer; inner } -> { opt with llc = apply_swap ~outer ~inner opt.Low_level.llc }
-  | Retype { axis; ty } -> { opt with llc = apply_retype ~axis ~ty opt.Low_level.llc }
+  | Retype { axis; ty } ->
+      let+ llc = apply_retype ~axis ~ty opt.Low_level.llc in
+      { opt with llc }
   | Unroll { axis; materialize } ->
-      { opt with llc = apply_unroll ~axis ~materialize opt.Low_level.llc }
+      let+ llc = apply_unroll ~axis ~materialize opt.Low_level.llc in
+      { opt with llc }
   | Pad { axis; to_multiple_of } ->
-      { opt with llc = apply_pad ~axis ~to_multiple_of opt.Low_level.llc }
+      let+ llc = apply_pad ~axis ~to_multiple_of opt.Low_level.llc in
+      { opt with llc }
   | Expand_zero { tn; indices } ->
-      { opt with llc = apply_expand_zero ~tn ~indices opt.Low_level.llc }
+      let+ llc = apply_expand_zero ~tn ~indices opt.Low_level.llc in
+      { opt with llc }
 
 (* gh-ocannl-1467: the scope grammar. A [Local_scope] body is hoisted out of the position it is
    written in, so it may hold neither a hardware-annotated loop (no kernel's hardware-axis table
@@ -6379,14 +6897,20 @@ let privatize_tile_violation_cause ~site v =
    typed, naming the op. Every path that applies an op comes through here — {!apply_classified},
    {!schedule_legality} and the hermetic probes — so an [Op_illegal] from a probing arm carries the
    refusal too. *)
-let apply_opt_op ~app (opt : Low_level.optimized) (op : optop) : Low_level.optimized =
-  let applied = apply_opt_op_unchecked ~app opt op in
+let apply_opt_op ~app (opt : Low_level.optimized) (op : optop) :
+    (Low_level.optimized, refusal) Result.t =
+  let open Result_syntax in
+  let* applied = apply_opt_op_unchecked ~app opt op in
   let llc = applied.Low_level.llc in
-  Option.iter (scope_grammar_added ~before:opt.Low_level.llc ~after:llc) ~f:(fun v ->
-      refuse ~check:"scope_grammar" (scope_grammar_message ~op v));
-  Option.iter (privatize_tile_violation applied) ~f:(fun v ->
-      refuse ~check:"privatize_tile_lifetime" (privatize_tile_violation_message ~op v));
-  applied
+  let* () =
+    result_option_iter (scope_grammar_added ~before:opt.Low_level.llc ~after:llc) ~f:(fun v ->
+        refuse ~check:"scope_grammar" (scope_grammar_message ~op v))
+  in
+  let* () =
+    result_option_iter (privatize_tile_violation applied) ~f:(fun v ->
+        refuse ~check:"privatize_tile_lifetime" (privatize_tile_violation_message ~op v))
+  in
+  Ok applied
 
 (* One op applied on its own, outside {!apply_classified}: the legality probes and the
    zero-expansion check. As in {!op_legality}, the chain entry owns the purity check: [apply_opt_op]
@@ -6395,7 +6919,8 @@ let apply_opt_op ~app (opt : Low_level.optimized) (op : optop) : Low_level.optim
    final re-check — a probe's result is discarded, or (zero expansion) mints no tile. *)
 (* [probe_opt_op] only serves [Stage], [Coalesce] and [Split_reduce] (never [Privatize]), none of
    which reads [app.static_indices]. *)
-let probe_opt_op (opt : Low_level.optimized) (op : optop) : Low_level.optimized =
+let probe_opt_op (opt : Low_level.optimized) (op : optop) : (Low_level.optimized, refusal) Result.t
+    =
   apply_opt_op ~app:(start_application ~static_indices:[] opt.Low_level.llc) opt op
 
 (* gh-ocannl-537: the recognizer's answer to "which loops would have to enclose the reduction for
@@ -6412,9 +6937,8 @@ let split_reduce_hoist (opt : Low_level.optimized) (op : optop) : Indexing.symbo
         apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~combine_indices
           hermetic
       with
-      | (_ : Low_level.optimized) -> []
-      | exception Split_reduce_inner_cell syms -> syms
-      | exception Schedule_outcome.Cause_at _ -> [])
+      | Ok (_ : Low_level.optimized) | Error (Split_reduce_refusal _) -> []
+      | Error (Split_reduce_inner_cell syms) -> syms)
   | _ -> []
 
 (* gh-ocannl-487 (Codex P2 on PR #303), widened to depth 1 by gh-ocannl-567: "[Tile_mma] is a
@@ -6491,8 +7015,8 @@ let elide_staged_barriers (opt : Low_level.optimized) : Low_level.optimized =
    {!schedule_legality} applies it. A genuine transform bug has no stable trigger, so the test that
    pins "an untyped exception inside [apply] is fatal" makes one here. One value per domain, as
    [Autotune.Seam]; the default is a no-op and no configuration selects it. *)
-let transform_fault : (optop -> unit) Stdlib.Domain.DLS.key =
-  Stdlib.Domain.DLS.new_key (fun () _op -> ())
+let transform_fault : (optop -> (unit, refusal) Result.t) Stdlib.Domain.DLS.key =
+  Stdlib.Domain.DLS.new_key (fun () _op -> Ok ())
 
 let with_transform_fault fault body =
   let previous = Stdlib.Domain.DLS.get transform_fault in
@@ -6535,24 +7059,26 @@ let privatized_tile_widens ~tile (llc : Low_level.t) =
 (* The re-check {!apply_classified} runs over the tiles its [Privatize]s minted wide, on the
    finalized program: a failure is refused typed — loudly, never by narrowing the tile, as a silent
    fallback would change a candidate's numerics with nothing to show for it. *)
-let confirm_privatized_tiles ~wide_tiles (llc : Low_level.t) =
-  List.iter wide_tiles ~f:(fun (target, tile) ->
+let confirm_privatized_tiles ~wide_tiles (llc : Low_level.t) : (unit, refusal) Result.t =
+  result_list_iter wide_tiles ~f:(fun (target, tile) ->
       if not (privatized_tile_widens ~tile llc) then
         refuse
           (Stdlib.Format.asprintf
              "Schedule.Privatize: the later ops or the finalization passes left the accumulation \
               of %a's wide tile one the shared decision does not widen"
-             Tn.Debug_name.pp (Tn.debug_name target)))
+             Tn.Debug_name.pp (Tn.debug_name target))
+      else Ok ())
 
-(* The candidate-facing application: an op precondition refusal arrives typed ({!refuse}), every
-   other exception as raised. Every op sees the program the schedule started from as its [entry]:
-   [Privatize] judges its tile's width there (gh-ocannl-1151). gh-ocannl-1323: no longer a blanket
-   conversion of [Invalid_argument]. Only the refusals the ops raise typed are declines; anything
-   else escaping a transform or the finalization passes ([elide_staged_barriers], [simplify_llc],
-   CSE) is a transform bug and stays untyped. *)
+(* The candidate-facing application: an op precondition refusal returns [Error] ({!refuse}), while
+   any other exception propagates untyped. Every op sees the program the schedule started from as
+   its [entry]: [Privatize] judges its tile's width there (gh-ocannl-1151). gh-ocannl-1323 and
+   gh-ocannl-1463: only the refusals the ops return as [Error] are declines; anything else escaping
+   a transform or the finalization passes ([elide_staged_barriers], [simplify_llc], CSE) is a
+   transform bug and stays untyped. *)
 let apply_classified ?(static_indices = []) (sched : schedule) (opt : Low_level.optimized) :
-    Low_level.optimized =
-  if List.is_empty sched then opt
+    (Low_level.optimized, refusal) Result.t =
+  let open Result_syntax in
+  if List.is_empty sched then Ok opt
   else (
     check_entry_scope_purity ~caller:"Schedule.apply" opt.Low_level.llc;
     let app = start_application ~static_indices opt.Low_level.llc in
@@ -6563,9 +7089,9 @@ let apply_classified ?(static_indices = []) (sched : schedule) (opt : Low_level.
        re-described wholesale; otherwise (as-written code carrying one) it is left for codegen's
        exit gate to refuse. *)
     let describe = Option.is_none (Low_level.operand_precision_violation opt.Low_level.llc) in
-    let opt =
-      List.fold sched ~init:opt ~f:(fun opt op ->
-          Stdlib.Domain.DLS.get transform_fault op;
+    let* opt =
+      List.fold_result sched ~init:opt ~f:(fun opt op ->
+          let* () = Stdlib.Domain.DLS.get transform_fault op in
           apply_opt_op ~app opt op)
     in
     let opt = elide_staged_barriers opt in
@@ -6583,13 +7109,17 @@ let apply_classified ?(static_indices = []) (sched : schedule) (opt : Low_level.
       else llc
     in
     let llc = if describe then Low_level.describe_operand_precisions llc else llc in
-    confirm_privatized_tiles ~wide_tiles:!(app.wide_tiles) llc;
-    { opt with llc })
+    let* () = confirm_privatized_tiles ~wide_tiles:!(app.wide_tiles) llc in
+    Ok { opt with llc })
+
+let or_raise_transform = function
+  | Ok value -> value
+  | Error cause -> raise (Schedule_outcome.Cause_at (Schedule_outcome.Transform, cause))
 
 let apply ?static_indices sched opt =
   match apply_classified ?static_indices sched opt with
-  | result -> result
-  | exception Schedule_outcome.Cause_at (_, cause) -> Schedule_outcome.raise_cause cause
+  | Ok result -> result
+  | Error cause -> Schedule_outcome.raise_cause cause
 
 (** {2 The op-legality oracle}
 
@@ -7002,9 +7532,8 @@ let loop_iterations_independent ~plc (loop : Low_level.t) : op_verdict =
 let stage_legality ~shared ~hoisted (opt : Low_level.optimized) (op : optop) : op_verdict =
   let hermetic = Low_level.hermetic_copy opt in
   match probe_opt_op hermetic op with
-  | exception Schedule_outcome.Cause_at (_, cause) ->
-      Op_illegal (Schedule_outcome.detail_of_cause cause)
-  | staged -> (
+  | Error cause -> Op_illegal (Schedule_outcome.detail_of_cause cause)
+  | Ok staged -> (
       if hoisted then
         Op_unknown "hoisted packing's link-time host-side program is not modeled by the queries"
       else
@@ -7294,8 +7823,8 @@ let scope_verdict ?(static_indices = []) (opt : Low_level.optimized) (op : optop
     match
       apply_opt_op_unchecked ~app:(start_application ~static_indices opt.Low_level.llc) probe op
     with
-    | exception Schedule_outcome.Cause_at _ -> None
-    | applied -> (
+    | Error _ -> None
+    | Ok applied -> (
         let grammar =
           if scoped then scope_grammar_added ~before:opt.Low_level.llc ~after:applied.Low_level.llc
           else None
@@ -7376,9 +7905,8 @@ let access_legality (opt : Low_level.optimized) (op : optop) : op_verdict =
          original addresses, so only applicability is in question -- the recognition is a pure
          function of the code, probed like [Split_reduce] below. *)
       match probe_opt_op opt op with
-      | exception Schedule_outcome.Cause_at (_, cause) ->
-          Op_illegal (Schedule_outcome.detail_of_cause cause)
-      | (_ : Low_level.optimized) -> Op_legal)
+      | Error cause -> Op_illegal (Schedule_outcome.detail_of_cause cause)
+      | Ok (_ : Low_level.optimized) -> Op_legal)
   | Swap { outer; inner } -> (
       (* Interchange reorders iterations; the optop contract licenses it for the
          associative-commutative accumulation patterns lowering emits (the rmw self-pairs). Beyond
@@ -7412,9 +7940,8 @@ let access_legality (opt : Low_level.optimized) (op : optop) : op_verdict =
           ~zero_fringe:(Set.mem opt.Low_level.zero_fringe)
           ~i ~j ~k ~lane ~simd_width ~tile opt.llc
       with
-      | exception Schedule_outcome.Cause_at (_, cause) ->
-          Op_illegal (Schedule_outcome.detail_of_cause cause)
-      | (_ : Low_level.t * pad_mask list) ->
+      | Error cause -> Op_illegal (Schedule_outcome.detail_of_cause cause)
+      | Ok (_ : Low_level.t * pad_mask list) ->
           (* Structure proven; the legality dimension is the affine query: the [Tile_mma] block
              distributes the [i x j] tile across the fresh hardware lane loop (whatever fragment
              mapping the intrinsic picks) and reassociates the [k] reduction — the same license as
@@ -7433,9 +7960,8 @@ let access_legality (opt : Low_level.optimized) (op : optop) : op_verdict =
          its own op — and the combine order is a fixed function of the schedule. *)
       let hermetic = Low_level.hermetic_copy opt in
       match probe_opt_op hermetic op with
-      | exception Schedule_outcome.Cause_at (_, cause) ->
-          Op_illegal (Schedule_outcome.detail_of_cause cause)
-      | (_ : Low_level.optimized) -> Op_legal)
+      | Error cause -> Op_illegal (Schedule_outcome.detail_of_cause cause)
+      | Ok (_ : Low_level.optimized) -> Op_legal)
   | Privatize _ | Expand_zero _ | Fuse_epilogue _ | Fold_mma _ ->
       Op_unknown "not modeled by the oracle (the op's own preconditions apply)"
 
@@ -7535,8 +8061,8 @@ let hardware_move_verdict ~(facts : Backend_intf.legality_facts) (opt : Low_leve
         match
           apply_split ~axis ~factor ~outer ~inner ~outer_index ~inner_index opt.Low_level.llc
         with
-        | exception Schedule_outcome.Cause_at _ -> None
-        | split_llc -> (
+        | Error _ -> None
+        | Ok split_llc -> (
             let outer_bound = facts_bind_axis facts outer in
             let inner_bound = facts_bind_axis facts inner in
             match
@@ -7617,13 +8143,13 @@ let schedule_legality ?facts ?(static_indices = []) (opt : Low_level.optimized) 
         | _ -> (
             match
               (* The fault seam, fired just before [apply_opt_op] as {!apply_classified}'s fold
-                 fires it (gh-ocannl-2314); inside the scrutinee, so an injected typed refusal reads
-                 as the op's own [Op_illegal] and an untyped one propagates. *)
-              Stdlib.Domain.DLS.get transform_fault op;
-              apply_opt_op ~app opt op
+                 fires it (gh-ocannl-2314); a returned [Error] reads as the op's own [Op_illegal]
+                 and an untyped exception propagates. *)
+              Result.bind (Stdlib.Domain.DLS.get transform_fault op) ~f:(fun () ->
+                  apply_opt_op ~app opt op)
             with
-            | opt' -> go opt' ((op, v) :: acc) tl
-            | exception Schedule_outcome.Cause_at (_, cause) ->
+            | Ok opt' -> go opt' ((op, v) :: acc) tl
+            | Error cause ->
                 (* Rendered as the exception {!apply} raises for it, so the message reads as before
                    gh-ocannl-1323; an untyped failure is a transform bug and propagates. *)
                 let exn = Schedule_outcome.exception_of_cause cause in
@@ -9120,8 +9646,8 @@ let fold_mma_schedule ~(limits : Backend_intf.hardware_limits) (opt : Low_level.
      for the same reason: a fold the driver would refuse is not a schedule to select. *)
   let hermetic = Low_level.hermetic_copy opt in
   match apply_fold_mma ~query:site.fs_query ~lane ~block ~width hermetic with
-  | exception Schedule_outcome.Cause_at _ -> None
-  | folded ->
+  | Error _ -> None
+  | Ok folded ->
       Option.some_if
         (Option.is_none
            (launch_geometry_excess ~limits
@@ -9463,8 +9989,8 @@ let channel_vectors ~(base : schedule) (opt : Low_level.optimized) : schedule =
     (* Only an op's typed refusal is a decline; anything else a transform raises is a bug and
        propagates (gh-ocannl-1323). *)
     match apply_classified sched scratch with
-    | _ -> true
-    | exception Schedule_outcome.Cause_at (Schedule_outcome.Transform, _) -> false
+    | Ok _ -> true
+    | Error _ -> false
   in
   let sites =
     List.filter_map (Low_level.flat_lines [ opt.llc ]) ~f:(channel_vector_site ~written)
@@ -10468,7 +10994,8 @@ let reduction_zero_fold ?zero_sched (opt : Low_level.optimized) (zero : Low_leve
          the same code whatever the policy; the policy (asked without keeping the symbols its
          schedule mints) only decides whether a NEW fold is proposed. Replay omits [zero_sched]. *)
       let expand () =
-        (probe_opt_op { opt with llc = zero } (fst (expand_zero ~tn))).Low_level.llc
+        (or_raise_transform (probe_opt_op { opt with llc = zero } (fst (expand_zero ~tn))))
+          .Low_level.llc
       in
       let proposed =
         Option.value_map zero_sched ~default:false ~f:(fun zero_sched ->
@@ -10879,7 +11406,7 @@ let fallback_single ~plc ~promoted ~schedule_of ~static_indices ~units ~units_ar
      collapses the routine to one segment (gh-ocannl-1175) -- and a transform precondition it
      violates is a declined candidate, never an uncaught [Invalid_argument]. *)
   ( [ (kind, List.length units) ],
-    [ (`Normal, opt, sched, apply_classified ~static_indices sched opt) ] )
+    [ (`Normal, opt, sched, or_raise_transform (apply_classified ~static_indices sched opt)) ] )
 
 let promote_and_schedule ~plc ~promoted ~schedule_of opt segs_with_replicas =
   promote_crossing ~promoted plc segs_with_replicas;
@@ -10920,7 +11447,8 @@ let finalize_segments ~plc ~promoted ~static_indices opt scheduled =
         ((seg.g_kind :> segment_kind), List.length seg.g_units)),
     List.map scheduled ~f:(fun (seg, replicas, sched) ->
         let pre = segment_optimized opt (seg_llc replicas seg) in
-        (seg.g_kind, pre, sched, apply_classified ~static_indices sched pre)) )
+        (seg.g_kind, pre, sched, or_raise_transform (apply_classified ~static_indices sched pre)))
+  )
 
 let resolve_derived_segments ?max_chain ~arity_cuts ~fold_zeros ?keep_mapping ~zero_sched opt units
     units_arr =
@@ -11173,8 +11701,8 @@ let maybe_default_schedule ~facts ?(limits = Backend_intf.no_hardware_limits) ~s
      line-interleaved under parallel execution, and serial logs stay deterministic and readable. *)
   if not (automatic_schedule_active ~facts) then opt
   else if Backend_intf.binds_hardware_grid facts then
-    apply_classified ~static_indices (default_gpu ~limits opt) opt
-  else apply_classified ~static_indices (cpu_preset opt) opt
+    or_raise_transform (apply_classified ~static_indices (default_gpu ~limits opt) opt)
+  else or_raise_transform (apply_classified ~static_indices (cpu_preset opt) opt)
 
 let maybe_default_schedules ~facts ?(limits = Backend_intf.no_hardware_limits) ~static_indices
     (opt : Low_level.optimized) : Low_level.optimized list =

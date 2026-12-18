@@ -117,7 +117,9 @@ let proposed = ref []
 
 let control =
   Autotune.Seam.with_value Autotune.on_privatize_proposal
-    (fun ~target ~over:_ -> proposed := Test_utils.Node_lookup.stable_name target :: !proposed)
+    (fun ~target ~over:_ ->
+      proposed := Test_utils.Node_lookup.stable_name target :: !proposed;
+      Ok ())
     (search ~tag:"control")
 
 let () =
@@ -137,7 +139,7 @@ let faulted =
   Autotune.Seam.with_value Autotune.on_privatize_proposal
     (fun ~target:_ ~over:_ ->
       Int.incr refused;
-      raise (Outcome.Cause_at (Outcome.Transform, fault_cause)))
+      Error fault_cause)
     (search ~tag:"faulted")
 
 let () =

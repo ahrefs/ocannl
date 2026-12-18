@@ -61,7 +61,9 @@ let () =
         (Autotune.sketch_params_label p0);
       let built =
         let o = scratch lowered in
-        Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:p0 o) o
+        Sched.apply
+          (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:p0 o))
+          o
       in
       let est = Sched.workgroup_memory_bytes ~capabilities:standin built in
       let exact =

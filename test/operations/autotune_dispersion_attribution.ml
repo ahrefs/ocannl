@@ -489,23 +489,26 @@ let executed_clock ~depth ~ordinal _wall =
 (* One directory for every leg, cleared before each leg that must start cold. *)
 let cache_dir = "autotune_cache_dispersion_attribution"
 
+module Observing = Autotune.Make (Scripted_search.Driver)
+
 let search ~tag ~foreign comp =
   let report = ref None in
   let events = ref [] in
   let ctx = Context.cpu () in
-  let identity = Option.is_some (Context.timing_identity ctx) in
-  let (ctx, ios), lines =
+  let ((ctx, observed), ios), lines =
     Stderr_capture.lines (fun () ->
         SC.recording_cache_io (fun () ->
-            Autotune.Seam.with_value Autotune.host_load_reading (scripted_host ~foreign events)
-              (fun () ->
-                Autotune.Seam.with_value Autotune.on_batch_wall executed_clock (fun () ->
-                    fst
-                      (Autotune.tune ~search:true ~rounds:0 ~repeats:1 ~timing:Autotune.Isolated
-                         ~cache_dir ~log:true
-                         ~report:(fun r -> report := Some r)
-                         ctx comp Ir.Indexing.Empty)))))
+            Scripted_search.with_observed_identity (fun () ->
+                Autotune.Seam.with_value Autotune.host_load_reading (scripted_host ~foreign events)
+                  (fun () ->
+                    Autotune.Seam.with_value Autotune.on_batch_wall executed_clock (fun () ->
+                        fst
+                          (Observing.tune ~search:true ~rounds:0 ~repeats:1
+                             ~timing:Autotune.Isolated ~cache_dir ~log:true
+                             ~report:(fun r -> report := Some r)
+                             ctx comp Ir.Indexing.Empty))))))
   in
+  let identity = Option.value_exn ~here:[%here] observed in
   Context.release ctx;
   let r = Option.value_exn ~here:[%here] !report in
   let admitted_lines =
@@ -544,8 +547,8 @@ let () =
   Cache_plant.unless_unkeyed_or_refused ~identity ios1
     "quiet: the search committed a schedule entry"
     (List.exists (schedule_stores ios1) ~f:(Fn.non Cache_plant.refused));
-  let r2, ios2, _, _ = search ~tag:"quiet, warm" ~foreign:0.125 comp in
-  Cache_plant.unless_unkeyed_or_refused ~identity (ios1 @ ios2)
+  let r2, ios2, id2, _ = search ~tag:"quiet, warm" ~foreign:0.125 comp in
+  Cache_plant.unless_unkeyed_or_refused ~identity:(identity && id2) (ios1 @ ios2)
     "quiet: the second call replays it, with the stored spread"
     (Poly.equal r2.outcome Autotune.Cache_replay
     && Option.equal Float.equal r2.best_spread (Some 4.));
@@ -553,7 +556,7 @@ let () =
      stores the store-refusal claim below judges, on any host -- the real-counter search stores only
      where every window is quiet, which a loaded suite box never sees. *)
   fresh_dir cache_dir;
-  let _, ios1b, _, _ = search ~tag:"quiet, cold again" ~foreign:0.125 comp in
+  let _, ios1b, id1b, _ = search ~tag:"quiet, cold again" ~foreign:0.125 comp in
   (* A co-tenant: the same windows are refused, and nothing is stored. *)
   fresh_dir cache_dir;
   let r3, ios3, _, _ = search ~tag:"co-tenant" ~foreign:4. comp in
@@ -594,20 +597,21 @@ let () =
   let real_search ~tag =
     let report = ref None in
     let ctx = Context.cpu () in
-    let identity = Option.is_some (Context.timing_identity ctx) in
-    let (ctx, ios), lines =
+    let ((ctx, observed), ios), lines =
       Stderr_capture.lines (fun () ->
           Utils.with_stated_config
             [ ("autotune_log_host_load", "true") ]
             (fun () ->
               SC.recording_cache_io (fun () ->
-                  Autotune.Seam.with_value Autotune.on_batch_wall real_executed_clock (fun () ->
-                      fst
-                        (Autotune.tune ~search:true ~beam_width:1 ~rounds:0 ~repeats:1
-                           ~timing:Autotune.Isolated ~cache_dir ~log:false
-                           ~report:(fun r -> report := Some r)
-                           ctx comp Ir.Indexing.Empty)))))
+                  Scripted_search.with_observed_identity (fun () ->
+                      Autotune.Seam.with_value Autotune.on_batch_wall real_executed_clock (fun () ->
+                          fst
+                            (Observing.tune ~search:true ~beam_width:1 ~rounds:0 ~repeats:1
+                               ~timing:Autotune.Isolated ~cache_dir ~log:false
+                               ~report:(fun r -> report := Some r)
+                               ctx comp Ir.Indexing.Empty))))))
     in
+    let identity = Option.value_exn ~here:[%here] observed in
     Context.release ctx;
     let r = Option.value_exn ~here:[%here] !report in
     let verdict_lines = host_load_lines lines in
@@ -636,14 +640,14 @@ let () =
     && (not (List.is_empty real_lines))
     && List.for_all real_lines ~f:is_quiet_line
   in
-  let r_real2, ios_real2, _, _ =
+  let r_real2, ios_real2, real_id2, _ =
     if all_quiet then real_search ~tag:"real host-load, warm" else (r_real1, [], real_identity, [])
   in
   let real_cache_label = "real host-load: a quiet dispersed cc search caches and replays" in
   let real_cache_skip =
     if not Host_load.supported then Some "a platform without a busy counter"
     else if not all_quiet then Some "host co-tenant load during the real-counter search"
-    else if not real_identity then Some Cache_plant.unkeyed_on
+    else if not (real_identity && real_id2) then Some Cache_plant.unkeyed_on
     else if Cache_plant.refused_in (ios_real1 @ ios_real2) real_cache_label then
       Some Cache_plant.refused_on
     else None
@@ -656,6 +660,14 @@ let () =
     && r_real1.timings_dispersed = r_real1.candidates_timed
     && List.exists (schedule_stores ios_real1) ~f:(Fn.non Cache_plant.refused)
     && Poly.equal r_real2.outcome Autotune.Cache_replay);
-  Cache_plant.not_every_store_refused ~expected:identity
-    "not every attempted schedule store was refused"
-    (ios1 @ ios1b @ ios_real1)
+  let ledger = Cache_plant.store_ledger () in
+  Cache_plant.charge ledger ~dir:cache_dir ~bound:1 { Cache_plant.keyed = identity; ios = ios1 };
+  Cache_plant.charge ledger ~dir:cache_dir ~bound:1 { Cache_plant.keyed = id1b; ios = ios1b };
+  let real_cacheable =
+    Poly.equal r_real1.outcome Autotune.Searched
+    && r_real1.candidates_timed > 0 && r_real1.timings_contended = 0
+  in
+  Cache_plant.charge ledger ~dir:cache_dir
+    ~bound:(if real_cacheable then 1 else 0)
+    { Cache_plant.keyed = real_identity; ios = ios_real1 };
+  Cache_plant.judge_stores ledger ~dir:cache_dir "not every attempted schedule store was refused"

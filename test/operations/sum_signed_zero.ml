@@ -140,7 +140,10 @@ let () =
         let%op c = ma * mb in
         let ctx =
           run ~name:(Printf.sprintf "ssz_seed_%d" i)
-            ~transform:(fun opt -> Sched.apply (Autotune.sketch_schedule ~accum_prec ~p opt) opt)
+            ~transform:(fun opt ->
+              Sched.apply
+                (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p opt))
+                opt)
             (Train.forward c)
         in
         Context.get_values ctx c.Tensor.value)

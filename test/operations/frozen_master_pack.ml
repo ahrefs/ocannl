@@ -198,7 +198,8 @@ let () =
                   ~name:
                     (Printf.sprintf "frozen_inference_%s_%d" (if grid then "grid" else "serial") i)
                   ~schedule:(fun opt ->
-                    Autotune.sketch_schedule ~accum_prec:caps.Ir.Backend_intf.accum_prec ~p opt)
+                    Ir.Schedule.or_raise_transform
+                      (Autotune.sketch_schedule ~accum_prec:caps.Ir.Backend_intf.accum_prec ~p opt))
                   (output ()))
           in
           p_all label runs ~f:(fun got -> Array.equal bits_equal got want)))

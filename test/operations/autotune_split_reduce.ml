@@ -271,25 +271,24 @@ let () =
   p "the hand-crafted entry has a prelude and per-segment schedules"
     ((not (List.is_empty !prelude_saved)) && List.length !saved_segments >= 2);
   (* Also pre-gh-579: no stored tensorized best, so a replay of it reports none. *)
-  ignore
-    (Cache_plant.plant ~saved:!prelude_saved ~segments:!saved_segments ~cache_dir
-       ~backend:backend_name
-       ~facts:(Context.backend_facts_of_name backend_name)
-       ~timing_identity:(Context.timing_identity sctx) ~limits:(Context.hardware_limits sctx)
-       ~capabilities:(Context.codegen_capabilities sctx)
-       base_canon
-      : SC.cache_io list);
+  let plant_producer =
+    Cache_plant_ctx.producer_of_ctx ~saved:!prelude_saved ~segments:!saved_segments ~cache_dir sctx
+      base_canon
+  in
+  let module Observing = Autotune.Make (Scripted_search.Driver) in
   let hit_report = ref None in
   let hctx = Context.auto () in
-  let hctx, hroutine =
-    Autotune.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
-      ~report:(fun r -> hit_report := Some r)
-      hctx hc_comp Ir.Indexing.Empty
+  let (hctx, hroutine), hit_observed =
+    Scripted_search.with_observed_identity (fun () ->
+        Observing.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+          ~report:(fun r -> hit_report := Some r)
+          hctx hc_comp Ir.Indexing.Empty)
   in
+  let hit_keyed = Option.value_exn ~here:[%here] hit_observed in
   let hctx = run_twice hctx hroutine in
   let got = Context.get_values hctx y1.Tensor.value in
   let cache_claim =
-    Cache_plant.unless_unkeyed ~identity:(Option.is_some (Context.timing_identity sctx))
+    Cache_plant.unless_unkeyed ~identity:(plant_producer.Cache_plant.keyed && hit_keyed)
   in
   (match !hit_report with
   | Some r ->

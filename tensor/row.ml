@@ -6729,7 +6729,7 @@ let%track5_sexp elimination_glb env v ~beg_dims ~dims (constr : row_constraint) 
    no constraint in the residue carries it -- an equation closing it waits for the next pass, or the
    constraint is stored on [v']. [close_row_terminal] keeps the row's terminal only on [Deferred
    v']. *)
-type elimination_outcome = Closed_in_place | Handed_off | Deferred of row_var
+type elimination_outcome = Closed_in_place | Handed_off | Deferred of row_var [@@deriving sexp_of]
 
 (* The outcome of a residue whose effect on [v] only the result shows: [keep_constr]'s application
    and the composite-parts revisit once its equations have run. *)
@@ -8828,6 +8828,10 @@ let check_valid_window_kernel_size ?spec ~window ~stride ~dilation ~use_padding 
               for kernel axis %{axis_str}%{extents}%{in_spec}"],
            [ Dim_mismatch [ window ] ] )
 
+(* Outside [let%track4_sexp]: [ppx_minidebug] wraps lambda bodies in an unannotated binding, where
+   [proj]'s later [Var] shadows [dim]'s. *)
+let dim_of_var (v : dim_var) : dim = Var v
+
 let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_axis_env env :
     proj_equation list =
   (* The difference between to_proj and dim_to_proj is that here we do not have a projection
@@ -8995,7 +8999,7 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
                       %{noun}: %{vars}"],
                    [
                      Constraint_failed ineq;
-                     Dim_mismatch (List.map residual_vars ~f:(fun v : dim -> Var v));
+                     Dim_mismatch (List.map residual_vars ~f:dim_of_var);
                      Row_mismatch subst_r;
                    ] )
         | Some (known_product, []) ->

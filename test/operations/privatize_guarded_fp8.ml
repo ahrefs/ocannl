@@ -335,9 +335,10 @@ let () =
           |> Sched.apply_classified
                [ Sched.privatize ~accum_prec:backend_accum_prec ~target:out_tovf ~over:td ]
         with
-        | (_ : LL.optimized) -> false
-        | exception Outcome.Cause_at (_, Outcome.Illegal_schedule { check; _ }) ->
+        | Ok (_ : LL.optimized) -> false
+        | Error (Outcome.Illegal_schedule { check; _ }) ->
             String.equal check "privatize_transfer_index_overflow"
+        | Error _ -> false
       in
       p
         "hoisted transfer index that can overflow int32 outside dropped guard is refused typed \
@@ -490,8 +491,8 @@ let () =
             ]
             opt_sc0
         with
-        | (_ : LL.optimized) -> None
-        | exception Outcome.Cause_at (_, cause) -> Some (Outcome.detail_of_cause cause)
+        | Ok (_ : LL.optimized) -> None
+        | Error cause -> Some (Outcome.detail_of_cause cause)
       in
       p "pre-existing guarded Schedule_minted Local_scope before Privatize is refused typed"
         (has_minted_scope

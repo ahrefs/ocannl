@@ -1344,7 +1344,13 @@ files.
   `Strided_var` numerator or `divided_by` -- checked per position by `Bounds_env.index_misses`
   regardless of bucket presence, at every `checked_visit`, `solve_dim` and `solve_row`, with
   `Total_elems` filtered before unioning with `glb` so a tie never masks a stale GLB mention;
-  gh-ocannl-2888), and `test/operations/shape_substitution_chains` for the chains. Narrowing that
+  gh-ocannl-2888), and `test/operations/shape_substitution_chains` for the chains. The daily
+  `.github/workflows/ci.yml` sweep also runs this check as its own Ubuntu job, `Shape substitution
+  cross-check` (`shape-cross-check`, step `Run shape-touching tests under
+  shape_substitution_cross_check`, gh-ocannl-2889), over `@test/einsum/runtest`,
+  `@test/operations/runtest-env_spelling_gate`, and every `runtest-<stem>` / `runtest-<stem>-*`
+  alias Dune defines in `test/operations` whose `<stem>.ml` directly references `Row.` or `Shape.`;
+  a red shows on that job and step in the scheduled run and fires `notify-triage-routine`. Narrowing that
   check from a blanket solved-variable exclusion exposed three stale writes: `subst_row_constraint_impl`'s
   `Var` and stage-2+ `Dim` arms now substitute `divided_by` too, `unify_row` substitutes `value`
   after flank unification before visiting and calling `solve_row`, and `solve_dim_ineq`'s

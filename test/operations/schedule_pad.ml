@@ -326,7 +326,10 @@ let () =
     in
     seeded := Some (staged_gpu, unstaged_gpu, packed_cpu);
     match packed_cpu with
-    | Some p when on_cpu -> Sched.apply (Autotune.sketch_schedule ~accum_prec ~p opt) opt
+    | Some p when on_cpu ->
+        Sched.apply
+          (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p opt))
+          opt
     | _ -> opt
   in
   let ctx, routine =
@@ -486,7 +489,7 @@ let () =
     let nc = mk (Printf.sprintf "nd%d%c" (i + 1) (if split then 's' else 'u')) in
     let applied = ref None in
     let transform opt =
-      let sched = Autotune.sketch_schedule ~accum_prec ~p opt in
+      let sched = Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p opt) in
       let partition =
         List.find_map sched ~f:(function
           | Sched.Partition { axis; breakpoints; segment_indices } ->

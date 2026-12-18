@@ -111,7 +111,7 @@ let site_writes opt (t : Tensor.t) =
 
 let applied opt sp =
   let s = scratch opt in
-  Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:sp s) s
+  Sched.apply (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp s)) s
 
 (* Whether a seed's schedule constructs, applies and passes [validate_parallel] in the given mode;
    with [~loud] a failure goes to stderr. *)
@@ -226,7 +226,9 @@ let p_executed ?(what = "recovered seed") ?(on_post = fun _ _ _ -> ()) ~tag ~enu
       let transform opt =
         match List.nth (enum opt) idx with
         | Some sp' when String.equal (label sp') (label sp) ->
-            Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:sp' opt) opt
+            Sched.apply
+              (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp' opt))
+              opt
         | _ ->
             failwith
               (Printf.sprintf "seed %d (%s) is gone from the compile's lowering" idx (label sp))
@@ -438,7 +440,7 @@ let () =
   p_none "tail64: no fused seed retypes a loop of the tail its fusion relocates" fused
     ~f:(fun (_, sp) ->
       List.exists
-        (Autotune.sketch_schedule ~accum_prec ~p:sp (scratch opt))
+        (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp (scratch opt)))
         ~f:(function
           | Sched.Retype { axis; _ } -> List.mem tail_loops axis ~equal:Ir.Indexing.equal_symbol
           | _ -> false));

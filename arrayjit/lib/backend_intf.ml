@@ -1361,7 +1361,7 @@ type grid_execution =
   | Host_pool
       (** [Grid] loops render as fork-join dispatches over the host CPU worker pool: the CPU default
           preset, zero segments as [memset], the register-tiled matmul rendering. *)
-[@@deriving equal]
+[@@deriving equal, sexp_of]
 
 (** The queued timing objective's policy ([Autotune]'s queued batches, and the cache key's [timing]
     component). *)
@@ -1373,10 +1373,10 @@ type queued_timing =
       (** Batches capped at depth 2048, so a sub-microsecond device kernel still amortizes the host
           round trip; the policy is versioned, and the key spells its generation ([queued-v<N>],
           [Schedule_cache.queued_objective_version]). *)
-[@@deriving equal]
+[@@deriving equal, sexp_of]
 
 type select_blend_policy = No_blend | Blend_load_free | Blend_serial_loop | Blend_speculable
-[@@deriving equal]
+[@@deriving equal, sexp_of]
 
 type backend_facts = {
   grid_execution : grid_execution;
@@ -1434,7 +1434,7 @@ type backend_facts = {
           loops fold offsets under unroll with lower VGPR pressure and stay unannotated. [true] on
           HIP; [false] on CUDA, Metal and CPU backends. *)
 }
-[@@deriving equal]
+[@@deriving equal, sexp_of]
 
 (* A load-free blend adds no arm loads, and a serial-loop-only blend leaves parallel GPU kernels
    short-circuiting, so the wider-arm charge suffices for both. Only an eager blend of loaded arms

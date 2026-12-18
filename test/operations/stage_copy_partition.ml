@@ -314,7 +314,9 @@ let () =
         && q.sk_bk = 8 && q.sk_tm = 4 && q.sk_tn = 4)
   in
   let transform opt =
-    let sched = Autotune.sketch_schedule ~accum_prec:Fn.id ~p:p_64 opt in
+    let sched =
+      Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:p_64 opt)
+    in
     Sched.apply sched opt
   in
   let post = transform base_opt in
@@ -390,9 +392,16 @@ let () =
   let p_32k = find_64 32768 and p_48k = find_64 49152 in
   p "fallback: 32 KiB cap sets sk_no_bank_pad on 64x64x64 f32" p_32k.sk_no_bank_pad;
   p "fallback: 48 KiB cap enables bank padding on 64x64x64 f32" (not p_48k.sk_no_bank_pad);
-  let opt_32k = Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:p_32k base_opt) base_opt
+  let opt_32k =
+    Sched.apply
+      (Ir.Schedule.or_raise_transform
+         (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:p_32k base_opt))
+      base_opt
   and opt_48k =
-    Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:p_48k base_opt) base_opt
+    Sched.apply
+      (Ir.Schedule.or_raise_transform
+         (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:p_48k base_opt))
+      base_opt
   in
   p "fallback: 32 KiB schedule fits in 32768 B"
     (Sched.workgroup_memory_bytes ~capabilities:Ir.Backend_intf.no_codegen_capabilities opt_32k
@@ -922,10 +931,16 @@ let () =
   let pad_p, nopad_p = match b256_tuf_64x32 with [ p0; p1 ] -> (p0, p1) | _ -> assert false in
   let pad_bytes =
     Sched.workgroup_memory_bytes ~capabilities:BI.no_codegen_capabilities
-      (Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:pad_p opt_b256) opt_b256)
+      (Sched.apply
+         (Ir.Schedule.or_raise_transform
+            (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:pad_p opt_b256))
+         opt_b256)
   and nopad_bytes =
     Sched.workgroup_memory_bytes ~capabilities:BI.no_codegen_capabilities
-      (Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:nopad_p opt_b256) opt_b256)
+      (Sched.apply
+         (Ir.Schedule.or_raise_transform
+            (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:nopad_p opt_b256))
+         opt_b256)
   in
   p "residency: 64x64x32 padded sibling uses 17920 B and nopad sibling uses 16384 B"
     (pad_bytes = 17920 && nopad_bytes = 16384);
@@ -965,7 +980,11 @@ let () =
     let ctx, routine =
       Context.compile ~name:routine_name
         ~lowered_transform:(fun o ->
-          [ Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p o) o ])
+          [
+            Sched.apply
+              (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p o))
+              o;
+          ])
         (Context.auto ()) comp_par Ir.Indexing.Empty
     in
     let prefill = Array.init (nb * ns * nj) ~f:(fun c -> Float.of_int (2000 + c)) in
@@ -1010,7 +1029,10 @@ let () =
     (List.equal Bool.equal (List.map out_tuf_16 ~f:(fun q -> q.sk_no_bank_pad)) [ false ]);
   let p_16_out = List.hd_exn out_rog_16 in
   let post_16_out =
-    Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:p_16_out opt_out_2552) opt_out_2552
+    Sched.apply
+      (Ir.Schedule.or_raise_transform
+         (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:p_16_out opt_out_2552))
+      opt_out_2552
   in
   let dims_16_out = LL.launch_dims post_16_out.LL.llc in
   p "gh2552: outproj b256 16x16x8/4x4 bgrid launches a (4, 4, 1) workgroup and allocates 1408 B"
@@ -1036,7 +1058,8 @@ let () =
     (List.equal Bool.equal (List.map qkv_rog_16 ~f:(fun q -> q.sk_no_bank_pad)) [ false ]);
   let post_16_qkv =
     Sched.apply
-      (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:(List.hd_exn qkv_rog_16) opt_qkv_b256)
+      (Ir.Schedule.or_raise_transform
+         (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:(List.hd_exn qkv_rog_16) opt_qkv_b256))
       opt_qkv_b256
   in
   p_all ~min:1 "gh2552: qkv b256 16x16x8/4x4 bgrid maps slot 0 unit-stride on w minor axis"
@@ -1053,7 +1076,11 @@ let () =
           q.sk_gpu && (not q.sk_mma) && not q.sk_epilogue)
     in
     List.map seeds ~f:(fun q ->
-        let post = Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q opt) opt in
+        let post =
+          Sched.apply
+            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q opt))
+            opt
+        in
         wg_unit_on_src_minor_reads ~source post)
   in
   let non_empty_all_true reads = (not (List.is_empty reads)) && List.for_all reads ~f:Fn.id in
@@ -1077,7 +1104,9 @@ let () =
      slot-0-on-source-minor 16x16x8/4x4 bgrid copy layout before executing it on GPU. *)
   let opt_par_16 =
     let base = Ll_test.captured_lowering ~name:"scp_2552_par_cap" comp_par in
-    Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:p_16_out base) base
+    Sched.apply
+      (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:p_16_out base))
+      base
   in
   let dims_par_16 = LL.launch_dims opt_par_16.LL.llc in
   let guards_par_16 = ref [] in
@@ -1110,7 +1139,10 @@ let () =
         && q.sk_bk = 8 && q.sk_tm = 4 && q.sk_tn = 4 && q.sk_batch_grid && not q.sk_batch_inner)
   in
   let post_64x8_out =
-    Sched.apply (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:p_64x8_out opt_out_2552) opt_out_2552
+    Sched.apply
+      (Ir.Schedule.or_raise_transform
+         (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:p_64x8_out opt_out_2552))
+      opt_out_2552
   in
   let dims_64x8 = LL.launch_dims post_64x8_out.LL.llc in
   let guards_64x8 = ref [] in

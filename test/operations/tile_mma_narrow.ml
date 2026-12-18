@@ -568,7 +568,8 @@ let () =
             let name = Printf.sprintf "nrw_seed_%d" i in
             run_census ~name
               ~schedule:(fun opt ->
-                Autotune.sketch_schedule ~accum_prec:caps.Ir.Backend_intf.accum_prec ~p opt)
+                Ir.Schedule.or_raise_transform
+                  (Autotune.sketch_schedule ~accum_prec:caps.Ir.Backend_intf.accum_prec ~p opt))
               (product ()))
       in
       p label

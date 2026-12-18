@@ -129,10 +129,12 @@ let claim_holder_exec =
 
 let refusal ~name sched o =
   match Sched.apply_classified sched o with
-  | (_ : LL.optimized) -> None
-  | exception Outcome.Cause_at (Outcome.Transform, Outcome.Illegal_schedule { detail; _ }) ->
+  | Ok (_ : LL.optimized) -> None
+  | Error (Outcome.Illegal_schedule { detail; _ }) ->
       Stdio.eprintf "stage_scope_anchor: %s refused: %s (not part of the golden)\n%!" name detail;
       Some detail
+  | Error cause ->
+      failwith ("unexpected non-Illegal_schedule refusal: " ^ Outcome.detail_of_cause cause)
 
 let names_anchor ~anchor detail =
   String.is_prefix detail ~prefix:"Schedule.Stage:"
@@ -179,8 +181,8 @@ let widened_legs () =
   let leg name pick =
     let o, acc, x, (r, s, u, t) = build_rsut name in
     match Sched.apply_classified [ unroll s; stage x (pick ~r ~u ~t) ] o with
-    | exception Outcome.Cause_at _ -> (false, [])
-    | staged -> (scopes_clean staged.LL.llc, exec ~name ~acc ~x ~n:8 staged)
+    | Error _ -> (false, [])
+    | Ok staged -> (scopes_clean staged.LL.llc, exec ~name ~acc ~x ~n:8 staged)
   in
   let anchored_ok, anchored = leg "ssa_wide_ut" (fun ~r:_ ~u ~t -> [ u; t ]) in
   let root_ok, root = leg "ssa_wide_rut" (fun ~r ~u ~t -> [ r; u; t ]) in
@@ -227,11 +229,11 @@ let holder_legs () =
     let o, acc, x, (r, s, u, t) = build_ut name ~s_extent in
     let structural, staged =
       match Sched.apply_classified [ unroll s; stage ~shared:true x [ u; t ] ] o with
-      | exception Outcome.Cause_at (_, cause) ->
+      | Error cause ->
           Stdio.eprintf "stage_scope_anchor: %s refused: %s (not part of the golden)\n%!" name
             (Outcome.detail_of_cause cause);
           (false, None)
-      | staged ->
+      | Ok staged ->
           ( scopes_clean staged.LL.llc
             && Ll_test.count_loops u staged.LL.llc = s_extent
             && loads_precede_holder ~r staged.LL.llc,

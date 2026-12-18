@@ -214,7 +214,8 @@ let () =
     let seed_schedule enum (o : LL.optimized) =
       let idx, (sp : Autotune.sketch_params) = Option.value_exn idx_sp in
       match List.nth (enum o) idx with
-      | Some sp' when Poly.equal sp' sp -> Autotune.sketch_schedule ~accum_prec ~p:sp' o
+      | Some sp' when Poly.equal sp' sp ->
+          Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp' o)
       | _ -> failwith (Printf.sprintf "seed %d is gone from the compile's lowering" idx)
     in
     let transform =

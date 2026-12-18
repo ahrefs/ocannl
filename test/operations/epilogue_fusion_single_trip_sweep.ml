@@ -124,7 +124,9 @@ let sweep ?(admits_partitioned = false) tag build =
         let ctx, routine =
           Context.compile
             ~lowered_transform:(fun opt ->
-              let sched = Autotune.sketch_schedule ~accum_prec ~p:q opt in
+              let sched =
+                Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q opt)
+              in
               partitioned := has_partition sched;
               [ Sched.apply sched opt ])
             (Context.auto ()) fwd Ir.Indexing.Empty

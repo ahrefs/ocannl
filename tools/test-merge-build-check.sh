@@ -1415,10 +1415,10 @@ FAKEGIT
     "$(run_line "$APART_HEAD" 'runtest -j 4' 1)|a run that exited 1|a failed run" \
     "$(run_line "$APART_HEAD" 'runtest -j 4' 0 no)|a run of a dirty checkout|a dirty run" \
     "$(run_line "$APART_HEAD" 'runtest -j 4' 0 yes metal)|a run on backend metal, not cc|a metal run" \
-    "$(run_line "$APART_HEAD" 'build @a/runtest-first -j 4')|which is no full or train- run|a first-tier list" \
-    "$(run_line "$APART_HEAD" 'runtest test/operations')|which is no full or train- run|a directory-scoped run" \
-    "$(run_line "$APART_HEAD" 'build @runtest --force')|which is no full or train- run|an option" \
-    "$(run_line "$APART_HEAD" "build '@runtest'")|which is no full or train- run|a quoted token" \
+    "$(run_line "$APART_HEAD" 'build @a/runtest-first -j 4')|which is no full, train- or slow- run|a first-tier list" \
+    "$(run_line "$APART_HEAD" 'runtest test/operations')|which is no full, train- or slow- run|a directory-scoped run" \
+    "$(run_line "$APART_HEAD" 'build @runtest --force')|which is no full, train- or slow- run|an option" \
+    "$(run_line "$APART_HEAD" "build '@runtest'")|which is no full, train- or slow- run|a quoted token" \
     "owed-run: v3 run head=$APART_HEAD exit=0|holds a line no v1 or v2 record reads|an unknown schema" \
     "owed-run: v1 run head=$APART_HEAD exit=0 cmd=runtest|holds a line no v1 or v2 record reads|a malformed line" \
     "owed-run: v2 run head=$APART_HEAD exit=0 clean=yes backend=cc source=fixture:/runs/1 cmd=runtest|holds a line no v1 or v2 record reads|a v2 line with no writer" \
@@ -4388,6 +4388,401 @@ if harness_leg '--compile-only models #2170 x #2173 through real Dune #compile-o
     else
       report 1 "$incompat_label" "union=$rc_union base=$rc_base; union: $(cat "$TMP/real-co-union"); base: $(cat "$TMP/real-co-base")"
     fi
+  fi
+fi
+
+# Dedicated block for gh-ocannl-2775: owed-run.sh check usage and cmd-cover subcommand.
+if harness_leg 'owed-run.sh check prints NEED vocabulary on missing args and cmd-cover exposes the command allowlist #owed'; then
+  R=$APART
+  need_usage_ok() {
+    local desc=$1 rc_got=$2 out=$3 need_list= framed miss= tok
+    if [ "$rc_got" != 2 ]; then
+      report 1 "$desc" "exit $rc_got (want 2): $out"
+      return
+    fi
+    case $out in
+      *'usage: tools/owed-run.sh check HEAD NEED... (NEED: '*?*')'*)
+        need_list=${out#*'usage: tools/owed-run.sh check HEAD NEED... (NEED: '}
+        need_list=${need_list%%')'*} ;;
+    esac
+    if [ -z "$need_list" ]; then
+      report 1 "$desc" "missing usage/NEED list; output: $out"
+      return
+    fi
+    framed=" | $need_list | "
+    for tok in \
+      'runtest' 'train' '@test/training/train-NAME' \
+      'slow' '@<DIR>/slow-<NAME>' \
+      'linux:harnesses' 'linux:member:<MEMBER>' 'linux:@<DIR>/runtest-<NAME>'; do
+      case $framed in
+        *" | $tok | "*) ;;
+        *) miss="$miss $tok" ;;
+      esac
+    done
+    if [ -z "$miss" ]; then report 0 "$desc"
+    else report 1 "$desc" "missing:$miss; output: $out"; fi
+  }
+  owed "$OWED_EMPTY" check
+  need_usage_ok 'bare owed-run.sh check exits 2 with check HEAD NEED... usage and NEED vocabulary' \
+    "$orc" "$(cat "$TMP/owed-out")"
+  owed "$OWED_EMPTY" check "$APART_HEAD"
+  need_usage_ok 'owed-run.sh check HEAD with no NEED exits 2 with check HEAD NEED... usage and NEED vocabulary' \
+    "$orc" "$(cat "$TMP/owed-out")"
+
+  cc_bad=
+  for case_spec in \
+    'runtest|runtest' \
+    'runtest -j 4|runtest' \
+    'build @runtest -j 4|runtest' \
+    'build @runtest @train -j 4|runtest train' \
+    'build @train -j 1|train' \
+    'build --no-buffer @test/training/train-bigram -j 1|@test/training/train-bigram'; do
+    cc_in=${case_spec%%|*}
+    cc_want=${case_spec#*|}
+    owed "$OWED_EMPTY" cmd-cover "$cc_in"
+    cc_got=$(cat "$TMP/owed-out")
+    if [ "$orc" != 0 ] || [ "$cc_got" != "$cc_want" ]; then
+      cc_bad="$cc_bad [$cc_in -> rc=$orc out='$cc_got' want='$cc_want']"
+    fi
+  done
+  if [ -z "$cc_bad" ]; then
+    report 0 'owed-run.sh cmd-cover accepts FULL and TRAIN commands and prints their coverage'
+  else
+    report 1 'owed-run.sh cmd-cover accepts FULL and TRAIN commands and prints their coverage' "$cc_bad"
+  fi
+
+  cc_neg_bad=
+  for cc_in in \
+    'build @test/operations/runtest-focused' \
+    'build @check' \
+    'build --build-dir=_b @runtest' \
+    '' \
+    $'runtest\n-j 4'; do
+    owed "$OWED_EMPTY" cmd-cover "$cc_in"
+    cc_got=$(cat "$TMP/owed-out")
+    if [ "$orc" != 1 ] || [ -n "$cc_got" ]; then
+      cc_neg_bad="$cc_neg_bad [$cc_in -> rc=$orc out='$cc_got']"
+    fi
+  done
+  if [ -z "$cc_neg_bad" ]; then
+    report 0 'owed-run.sh cmd-cover rejects filtered, fresh, empty, and multiline commands with exit 1'
+  else
+    report 1 'owed-run.sh cmd-cover rejects filtered, fresh, empty, and multiline commands with exit 1' "$cc_neg_bad"
+  fi
+
+  owed "$OWED_EMPTY" cmd-cover
+  cc_rc0=$orc cc_out0=$(cat "$TMP/owed-out")
+  owed "$OWED_EMPTY" cmd-cover runtest extra
+  cc_rc2=$orc cc_out2=$(cat "$TMP/owed-out")
+  if [ "$cc_rc0" = 2 ] && [ "$cc_rc2" = 2 ] &&
+     grep -qF 'cmd-cover: expected one CMD' <<<"$cc_out0" &&
+     grep -qF 'cmd-cover: expected one CMD' <<<"$cc_out2"; then
+    report 0 'owed-run.sh cmd-cover exits 2 with arity diagnostic on wrong argument counts'
+  else
+    report 1 'owed-run.sh cmd-cover exits 2 with arity diagnostic on wrong argument counts' \
+      "0-arg=$cc_rc0 ($cc_out0); 2-arg=$cc_rc2 ($cc_out2)"
+  fi
+fi
+
+# Dedicated block for gh-ocannl-2776: slow-only and superset owed-run records, check NEEDs,
+# leg-record superset publication, and fail-closed refusals.
+if harness_leg 'slow-only and superset owed-run commands, check NEEDs, leg-record, and fail-closed refusals #owed-slow'; then
+  R=$APART
+
+  # 1. cmd-cover admissions for slow-only and FULL/TRAIN+slow supersets.
+  slow_cc_bad=
+  for case_spec in \
+    'build @slow -j 4|slow' \
+    'build @test/training/slow-cifar_conv -j 4|@test/training/slow-cifar_conv' \
+    'build --no-buffer @test/operations/slow-autotune_mma_companion-tf32 @test/gpt2/slow-gpt2_dry_run -j 4|@test/operations/slow-autotune_mma_companion-tf32 @test/gpt2/slow-gpt2_dry_run' \
+    'build @runtest @test/operations/slow-tune_ship_arm -j 4|runtest @test/operations/slow-tune_ship_arm' \
+    'build @runtest @train @test/operations/slow-autotune_arm_containment @test/operations/slow-tune_ship_arm -j 4|runtest train @test/operations/slow-autotune_arm_containment @test/operations/slow-tune_ship_arm' \
+    'build @runtest @train @slow -j 4|runtest train slow' \
+    'build @train @test/training/slow-cifar_conv -j 1|train @test/training/slow-cifar_conv' \
+    'build @test/training/train-bigram @test/training/slow-cifar_conv -j 1|@test/training/train-bigram @test/training/slow-cifar_conv'; do
+    sc_in=${case_spec%%|*}
+    sc_want=${case_spec#*|}
+    owed "$OWED_EMPTY" cmd-cover "$sc_in"
+    sc_got=$(cat "$TMP/owed-out")
+    if [ "$orc" != 0 ] || [ "$sc_got" != "$sc_want" ]; then
+      slow_cc_bad="$slow_cc_bad [$sc_in -> rc=$orc out='$sc_got' want='$sc_want']"
+    fi
+  done
+  if [ -z "$slow_cc_bad" ]; then
+    report 0 'cmd-cover admits slow-only runs and FULL/TRAIN supersets with @slow or @<dir>/slow-<name>'
+  else
+    report 1 'cmd-cover admits slow-only runs and FULL/TRAIN supersets with @slow or @<dir>/slow-<name>' "$slow_cc_bad"
+  fi
+
+  # 2. Fail-closed cmd-cover refusals (one probe per disallowed shape).
+  slow_refuse_bad=
+  for sc_in in \
+    'build @runtest @test/operations/runtest-x -j 4' \
+    'build @test/training/slow-cifar_conv @test/operations/runtest-x -j 4' \
+    'build @runtest @train @slow --force' \
+    'build @test/training/slow-cifar_conv --force' \
+    'build @test/training/slow-cifar_conv --filter foo' \
+    'build --build-dir=_b @slow' \
+    'build @slow --build-dir=/tmp/--no-buffer' \
+    'build @slow --build-dir=/tmp/-j 4' \
+    'runtest --build-dir=/tmp/--no-buffer' \
+    'runtest --build-dir=/tmp/-j 4' \
+    'runtest @slow' \
+    'runtest @test/training/slow-cifar_conv' \
+    'build @test/operations/slow' \
+    'build @slow-cifar_conv' \
+    'build @test/training/slow-' \
+    'build @test/slow-a/b' \
+    'build @./slow-a' \
+    'build @../slow-a' \
+    'build @test/./slow-a' \
+    'build @test//slow-a' \
+    'build @/slow-a' \
+    'build @@test/training/slow-cifar_conv' \
+    'build @test/training/slow-a.b' \
+    'build @test/training/slow-*' \
+    "build '@slow'" \
+    'build @slow -j'; do
+    owed "$OWED_EMPTY" cmd-cover "$sc_in"
+    sc_got=$(cat "$TMP/owed-out")
+    if [ "$orc" != 1 ] || [ -n "$sc_got" ]; then
+      slow_refuse_bad="$slow_refuse_bad [$sc_in -> rc=$orc out='$sc_got']"
+    fi
+  done
+  if [ -z "$slow_refuse_bad" ]; then
+    report 0 'cmd-cover refuses extra runtest- targets, --force, filters, --build-dir, runtest @slow, and non-canonical slow targets'
+  else
+    report 1 'cmd-cover refuses extra runtest- targets, --force, filters, --build-dir, runtest @slow, and non-canonical slow targets' "$slow_refuse_bad"
+  fi
+
+  # 3. Record + check for a slow-only named run.
+  slow_only_repo=$TMP/owed-slow-only.git
+  git init -q --bare "$slow_only_repo"
+  slow_cmd='build --no-buffer @test/training/slow-cifar_conv @test/operations/slow-autotune_mma_companion-tf32 -j 4'
+  owed "$slow_only_repo" record "$(rundir slow-only 0 '' cc "$slow_cmd")" --print
+  slow_line=$(cat "$TMP/owed-out")
+  slow_print_rc=$orc
+  owed "$slow_only_repo" add "$slow_line"
+  slow_add_rc=$orc
+  owed "$slow_only_repo" check "$APART_HEAD" @test/training/slow-cifar_conv @test/operations/slow-autotune_mma_companion-tf32
+  slow_hit_rc=$orc slow_hit_out=$(cat "$TMP/owed-out")
+  owed "$slow_only_repo" check "$APART_HEAD" @test/training/slow-mnist_conv
+  slow_other_rc=$orc slow_other_out=$(cat "$TMP/owed-out")
+  owed "$slow_only_repo" check "$APART_HEAD" slow
+  slow_agg_rc=$orc slow_agg_out=$(cat "$TMP/owed-out")
+  owed "$slow_only_repo" check "$APART_HEAD" runtest
+  slow_runtest_rc=$orc slow_runtest_out=$(cat "$TMP/owed-out")
+  if [ "$slow_print_rc" = 0 ] && [ "$slow_add_rc" = 0 ] &&
+     [[ $slow_line == "owed-run: v2 run head=$APART_HEAD writer=record exit=0 clean=yes backend=cc source="*":$TMP/runs/slow-only cmd=$slow_cmd" ]] &&
+     [ "$slow_hit_rc" = 0 ] && grep -qF "admitted run of '$slow_cmd'" <<<"$slow_hit_out" &&
+     [ "$slow_other_rc" = 1 ] && grep -qF 'covers no run of: @test/training/slow-mnist_conv' <<<"$slow_other_out" &&
+     [ "$slow_agg_rc" = 1 ] && grep -qF 'covers no run of: slow' <<<"$slow_agg_out" &&
+     [ "$slow_runtest_rc" = 1 ] && grep -qF 'covers no run of: runtest' <<<"$slow_runtest_out"; then
+    report 0 'slow-only named record admits its named slow aliases and refuses unrun slow, aggregate slow, and runtest NEEDs'
+  else
+    report 1 'slow-only named record admits its named slow aliases and refuses unrun slow, aggregate slow, and runtest NEEDs' \
+      "print=$slow_print_rc add=$slow_add_rc hit=$slow_hit_rc other=$slow_other_rc agg=$slow_agg_rc rt=$slow_runtest_rc; $slow_line"
+  fi
+
+  # 4. Record + check for a slow-only aggregate (@slow) run.
+  slow_agg_repo=$TMP/owed-slow-agg.git
+  git init -q --bare "$slow_agg_repo"
+  owed "$slow_agg_repo" record "$(rundir slow-agg 0 '' cc 'build @slow -j 4')"
+  agg_rec_rc=$orc
+  owed "$slow_agg_repo" check "$APART_HEAD" slow @test/training/slow-cifar_conv @test/operations/slow-tune_ship_arm
+  agg_hit_rc=$orc agg_hit_out=$(cat "$TMP/owed-out")
+  owed "$slow_agg_repo" check "$APART_HEAD" runtest
+  agg_rt_rc=$orc
+  if [ "$agg_rec_rc" = 0 ] && [ "$agg_hit_rc" = 0 ] && grep -qF "admitted run of 'build @slow -j 4'" <<<"$agg_hit_out" &&
+     [ "$agg_rt_rc" = 1 ]; then
+    report 0 'build @slow record admits NEED slow and every @<dir>/slow-<name> while refusing runtest'
+  else
+    report 1 'build @slow record admits NEED slow and every @<dir>/slow-<name> while refusing runtest' \
+      "rec=$agg_rec_rc hit=$agg_hit_rc rt=$agg_rt_rc; $agg_hit_out"
+  fi
+
+  # 5. Superset FULL/TRAIN + named slow aliases record (d8-ctx/e4/f3/t2802 shape).
+  superset_repo=$TMP/owed-superset.git
+  git init -q --bare "$superset_repo"
+  sup_cmd='build @runtest @train @test/operations/slow-autotune_arm_containment @test/operations/slow-tune_ship_arm -j 4'
+  owed "$superset_repo" record "$(rundir sup-named 0 '' cc "$sup_cmd")"
+  sup_rec_rc=$orc
+  owed "$superset_repo" check "$APART_HEAD" runtest train @test/training/train-bigram \
+    @test/operations/slow-autotune_arm_containment @test/operations/slow-tune_ship_arm
+  sup_hit_rc=$orc sup_hit_out=$(cat "$TMP/owed-out")
+  owed "$superset_repo" check "$APART_HEAD" runtest @test/operations/slow-other
+  sup_miss_rc=$orc sup_miss_out=$(cat "$TMP/owed-out")
+  if [ "$sup_rec_rc" = 0 ] && [ "$sup_hit_rc" = 0 ] && grep -qF "admitted run of '$sup_cmd'" <<<"$sup_hit_out" &&
+     [ "$sup_miss_rc" = 1 ] && grep -qF 'covers no run of: @test/operations/slow-other' <<<"$sup_miss_out"; then
+    report 0 'FULL/TRAIN superset with named slow- aliases admits runtest, train, and named slow NEEDs while refusing unrun slow NEEDs'
+  else
+    report 1 'FULL/TRAIN superset with named slow- aliases admits runtest, train, and named slow NEEDs while refusing unrun slow NEEDs' \
+      "rec=$sup_rec_rc hit=$sup_hit_rc miss=$sup_miss_rc; $sup_hit_out; $sup_miss_out"
+  fi
+
+  # 6. Superset FULL/TRAIN + @slow record (y4 shape), plus FULL/TRAIN alone never covers slow,
+  #    and union of separate runtest + slow records admits both.
+  sup_all_repo=$TMP/owed-superset-all.git
+  git init -q --bare "$sup_all_repo"
+  owed "$sup_all_repo" record "$(rundir sup-all 0 '' cc 'build @runtest @train @slow -j 4')"
+  sup_all_rec_rc=$orc
+  owed "$sup_all_repo" check "$APART_HEAD" runtest train slow @test/training/train-bigram @test/training/slow-cifar_conv
+  sup_all_hit_rc=$orc
+  owed "$OWED_FULL" check "$APART_HEAD" slow
+  full_no_slow=$orc
+  owed "$OWED_FULL" check "$APART_HEAD" @test/training/slow-cifar_conv
+  full_no_slow_alias=$orc
+  owed "$slow_only_repo" record "$(rundir slow-union-rt 0 '' cc 'runtest -j 4')"
+  union_rt_rc=$orc
+  owed "$slow_only_repo" check "$APART_HEAD" runtest @test/training/slow-cifar_conv
+  union_check_rc=$orc union_check_out=$(cat "$TMP/owed-out")
+  if [ "$sup_all_rec_rc" = 0 ] && [ "$sup_all_hit_rc" = 0 ] &&
+     [ "$full_no_slow" = 1 ] && [ "$full_no_slow_alias" = 1 ] &&
+     [ "$union_rt_rc" = 0 ] && [ "$union_check_rc" = 0 ] &&
+     [ "$(grep -c 'owed-run: admitted run' <<<"$union_check_out")" = 2 ]; then
+    report 0 'FULL/TRAIN superset with @slow admits all; FULL/TRAIN alone refuses slow; union of runtest + slow records admits both'
+  else
+    report 1 'FULL/TRAIN superset with @slow admits all; FULL/TRAIN alone refuses slow; union of runtest + slow records admits both' \
+      "rec=$sup_all_rec_rc hit=$sup_all_hit_rc no_slow=$full_no_slow/$full_no_slow_alias union=$union_rt_rc/$union_check_rc"
+  fi
+
+  # 7. Record refuses dirty, failed, non-cc slow-only runs and extra-target supersets.
+  srec_bad=
+  for probe in \
+    'slow-dirty|0| M x.ml|cc|build @test/training/slow-cifar_conv -j 4' \
+    'slow-fail|1||cc|build @test/training/slow-cifar_conv -j 4' \
+    'slow-gpu|0||metal|build @test/training/slow-cifar_conv -j 4' \
+    'sup-runtest|0||cc|build @runtest @test/operations/slow-a @test/operations/runtest-x -j 4' \
+    'sup-force|0||cc|build @runtest @train @slow --force'; do
+    IFS='|' read -r sn se sd sb sc <<<"$probe"
+    owed "$superset_repo" record "$(rundir "$sn" "$se" "$sd" "$sb" "$sc")"
+    [ "$orc" = 2 ] && ! grep -q published "$TMP/owed-out" || srec_bad="$srec_bad [$sn: rc=$orc out=$(cat "$TMP/owed-out")]"
+  done
+  if [ -z "$srec_bad" ]; then
+    report 0 'record refuses dirty, failed, non-cc slow-only runs and supersets with extra runtest- or --force'
+  else
+    report 1 'record refuses dirty, failed, non-cc slow-only runs and supersets with extra runtest- or --force' "$srec_bad"
+  fi
+
+  # 8. check rejects malformed slow NEEDs with exit 2.
+  sneed_bad=
+  for bad_need in \
+    '@slow' \
+    '@test/operations/slow' \
+    '@test/operations/slow-' \
+    '@slow-cifar_conv' \
+    '@test/slow-a/b' \
+    '@./slow-a' \
+    '@../slow-a' \
+    '@test//slow-a' \
+    '@@test/training/slow-cifar_conv' \
+    '@test/training/slow-a.b'; do
+    owed "$sup_all_repo" check "$APART_HEAD" "$bad_need"
+    [ "$orc" = 2 ] && grep -qF "unknown NEED '$bad_need'" "$TMP/owed-out" ||
+      sneed_bad="$sneed_bad [$bad_need: rc=$orc out=$(cat "$TMP/owed-out")]"
+  done
+  if [ -z "$sneed_bad" ]; then
+    report 0 'check rejects malformed slow NEEDs with exit 2'
+  else
+    report 1 'check rejects malformed slow NEEDs with exit 2' "$sneed_bad"
+  fi
+
+  # 9. Cross-kind isolation: linux-shell never covers slow, and slow run never covers linux:*.
+  iso_repo=$TMP/owed-slow-iso.git
+  git init -q --bare "$iso_repo"
+  owed "$iso_repo" add "owed-run: v2 linux-shell head=$APART_HEAD writer=record exit=0 clean=yes os=Linux source=box:/r targets=harnesses"
+  iso_add_rc=$orc
+  owed "$iso_repo" check "$APART_HEAD" linux:harnesses
+  iso_ls_pos=$orc
+  owed "$iso_repo" check "$APART_HEAD" @test/training/slow-cifar_conv
+  iso_ls_slow=$orc iso_ls_slow_out=$(cat "$TMP/owed-out")
+  owed "$sup_all_repo" check "$APART_HEAD" linux:harnesses
+  iso_run_linux=$orc iso_run_linux_out=$(cat "$TMP/owed-out")
+  if [ "$iso_add_rc" = 0 ] && [ "$iso_ls_pos" = 0 ] &&
+     [ "$iso_ls_slow" = 1 ] && grep -qF 'covers no run of: @test/training/slow-cifar_conv' <<<"$iso_ls_slow_out" &&
+     [ "$iso_run_linux" = 1 ] && grep -qF 'covers no run of: linux:harnesses' <<<"$iso_run_linux_out"; then
+    report 0 'linux-shell records never cover slow NEEDs and slow run records never cover linux:* NEEDs'
+  else
+    report 1 'linux-shell records never cover slow NEEDs and slow run records never cover linux:* NEEDs' \
+      "add=$iso_add_rc pos=$iso_ls_pos linux-shell->slow=$iso_ls_slow($iso_ls_slow_out) run->linux=$iso_run_linux($iso_run_linux_out)"
+  fi
+
+  # 10. Fleet leg-record publishes a superset leg and marks a runtest- mixed leg ineligible.
+  if fixture owed-slow-leg && git -C "$R" checkout -q side; then
+    sl_hook=$(sed -n 's/^owed-record //p' "$HERE/../.github/fleet-leg")
+    cp "$HERE/../$sl_hook" "$R/tools/" && commit_on side
+    sl_head=$(git -C "$R" rev-parse HEAD)
+    sl_url=$TMP/owed-slow-leg.git
+    git init -q --bare "$sl_url"
+    git -C "$R" push -q "$sl_url" "$sl_head^:refs/heads/master"
+    sl_leg_path=$TMP/slow-leg-rec
+    touch "$sl_leg_path"
+    sl_run=$(rundir sl-sup 0 '' cc "$sup_cmd" "$sl_head")
+    printf '%s\n' "$sl_leg_path" >"$sl_run/fleet-leg-run-record"
+    printf '%s\n' "$sup_cmd" >"$sl_run/fleet-leg-command"
+    sl_rc=0
+    (cd "$R" && PATH=$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$sl_url \
+      OCANNL_TOOL_OWED_RUN_PUSH_BACKOFF=0 FLEET_LEG_RECEIPT_DIR=$sl_run \
+      "./$sl_hook" "$sl_leg_path" fixture-req "$sl_head") >"$TMP/sl-hook-out" 2>&1 || sl_rc=$?
+    owed "$sl_url" check "$sl_head" runtest train @test/operations/slow-autotune_arm_containment @test/operations/slow-tune_ship_arm
+    sl_check_rc=$orc sl_check_out=$(cat "$TMP/owed-out")
+    # Negative control on leg-record: adding a runtest- target is logged as ineligible leg.
+    sl_bad_run=$(rundir sl-bad 0 '' cc 'build @runtest @test/operations/slow-a @test/operations/runtest-x -j 4' "$sl_head")
+    printf '%s\n' "$sl_leg_path" >"$sl_bad_run/fleet-leg-run-record"
+    printf '%s\n' 'build @runtest @test/operations/slow-a @test/operations/runtest-x -j 4' >"$sl_bad_run/fleet-leg-command"
+    sl_bad_url=$TMP/owed-slow-leg-bad.git
+    git init -q --bare "$sl_bad_url"
+    sl_bad_rc=0
+    (cd "$R" && PATH=$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$sl_bad_url \
+      FLEET_LEG_RECEIPT_DIR=$sl_bad_run \
+      "./$sl_hook" "$sl_leg_path" fixture-req "$sl_head") >"$TMP/sl-bad-out" 2>&1 || sl_bad_rc=$?
+    if [ "$sl_rc" = 0 ] && [ "$sl_check_rc" = 0 ] && grep -qF 'writer=leg:' <<<"$sl_check_out" &&
+       [ "$sl_bad_rc" = 0 ] && grep -qF 'ineligible leg:' "$TMP/sl-bad-out" &&
+       [ -z "$(git -C "$R" ls-remote "$sl_bad_url" "refs/owed-runs/$sl_head")" ]; then
+      report 0 'fleet leg-record publishes FULL/TRAIN+slow superset legs and logs extra runtest- targets as ineligible'
+    else
+      report 1 'fleet leg-record publishes FULL/TRAIN+slow superset legs and logs extra runtest- targets as ineligible' \
+        "ok=$sl_rc/$sl_check_rc ($(cat "$TMP/sl-hook-out")); bad=$sl_bad_rc ($(cat "$TMP/sl-bad-out"))"
+    fi
+    # 11. qualifies-receipt preserves merge-gating receipts over trailing slow-only runs.
+    sl_only_run=$(rundir sl-only 0 '' cc 'build @test/training/slow-cifar_conv -j 4' "$sl_head")
+    printf '%s\n' "$sl_leg_path" >"$sl_only_run/fleet-leg-run-record"
+    printf '%s\n' 'build @test/training/slow-cifar_conv -j 4' >"$sl_only_run/fleet-leg-command"
+    sl_agg_run=$(rundir sl-agg 0 '' cc 'build @slow -j 4' "$sl_head")
+    printf '%s\n' "$sl_leg_path" >"$sl_agg_run/fleet-leg-run-record"
+    printf '%s\n' 'build @slow -j 4' >"$sl_agg_run/fleet-leg-command"
+    owed "$OWED_EMPTY" qualifies-receipt "$sl_run"
+    qr_sup=$orc
+    owed "$OWED_EMPTY" qualifies-receipt "$sl_only_run"
+    qr_slow_only=$orc
+    owed "$OWED_EMPTY" qualifies-receipt "$sl_agg_run"
+    qr_slow_agg=$orc
+    if [ "$qr_sup" = 0 ] && [ "$qr_slow_only" = 1 ] && [ "$qr_slow_agg" = 1 ]; then
+      report 0 'qualifies-receipt accepts FULL/TRAIN+slow supersets and rejects slow-only receipts so trailing slow runs cannot overwrite merge-gating leg receipts'
+    else
+      report 1 'qualifies-receipt accepts FULL/TRAIN+slow supersets and rejects slow-only receipts so trailing slow runs cannot overwrite merge-gating leg receipts' \
+        "sup=$qr_sup slow_only=$qr_slow_only slow_agg=$qr_slow_agg"
+    fi
+  else
+    harness_abandon 'could not create owed-slow-leg fixture'
+  fi
+
+  # 12. Disambiguate a slow alias under a train-* directory prefix from train- aliases.
+  R=$APART
+  tr_prefix_slow='@test/training/train-fixtures/slow-example'
+  owed "$OWED_EMPTY" cmd-cover "build $tr_prefix_slow -j 4"
+  tps_cc_rc=$orc tps_cc_out=$(cat "$TMP/owed-out")
+  owed "$OWED_FULL" check "$APART_HEAD" "$tr_prefix_slow"
+  tps_train_rc=$orc tps_train_out=$(cat "$TMP/owed-out")
+  owed "$sup_all_repo" check "$APART_HEAD" "$tr_prefix_slow"
+  tps_slow_rc=$orc
+  if [ "$tps_cc_rc" = 0 ] && [ "$tps_cc_out" = "$tr_prefix_slow" ] &&
+     [ "$tps_train_rc" = 1 ] && grep -qF "covers no run of: $tr_prefix_slow" <<<"$tps_train_out" &&
+     [ "$tps_slow_rc" = 0 ]; then
+    report 0 'slow alias under a train-* directory prefix is classified by final component (never admitted by @train alone)'
+  else
+    report 1 'slow alias under a train-* directory prefix is classified by final component (never admitted by @train alone)' \
+      "cc=$tps_cc_rc($tps_cc_out) train=$tps_train_rc($tps_train_out) slow=$tps_slow_rc"
   fi
 fi
 

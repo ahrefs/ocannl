@@ -845,7 +845,12 @@ let () =
           let ctx, routine =
             Context.compile
               ~lowered_transform:(fun o ->
-                [ Sched.apply (Autotune.sketch_schedule ~accum_prec ~p:seed o) o ])
+                [
+                  Sched.apply
+                    (Ir.Schedule.or_raise_transform
+                       (Autotune.sketch_schedule ~accum_prec ~p:seed o))
+                    o;
+                ])
               ctx comp Ir.Indexing.Empty
           in
           let _ctx = Context.run ctx routine in
