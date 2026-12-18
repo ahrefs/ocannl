@@ -9175,12 +9175,11 @@ module Make (D : Driver) = struct
       floor_bound_ms;
     }
 
-  (* Narrow immutable shipping inputs derived from {!search_env}: excludes [base], [search_ctx]
-     (when distinct from [ctx]), [base_pristine], [seeded_memo_v], and [before_timing_window] so a
-     deferred {!tune_deferred} shipping closure never retains them (lukstafi/ocannl-staging#2817,
-     [test/operations/autotune_deferred_gc]). *)
+  (* Narrow immutable shipping inputs derived from {!search_env}: excludes [cfg], [base],
+     [search_ctx] (when distinct from [ctx]), [base_pristine], [seeded_memo_v], and
+     [before_timing_window] so a deferred {!tune_deferred} shipping closure never retains them
+     (lukstafi/ocannl-staging#2817, [test/operations/autotune_deferred_gc]). *)
   type ship_target = {
-    st_cfg : search_settings;
     st_inst : call_instrumentation;
     st_ctx : D.ctx;
     st_comp : D.program;
@@ -9194,7 +9193,6 @@ module Make (D : Driver) = struct
 
   let ship_target_of (env : search_env) : ship_target =
     {
-      st_cfg = env.cfg;
       st_inst = env.inst;
       st_ctx = env.ctx;
       st_comp = env.comp;
@@ -9206,13 +9204,16 @@ module Make (D : Driver) = struct
       st_seeded_plan_value = env.base.seeded_plan_value;
     }
 
-  (* Live candidate pool, incumbent, and trajectory swept by {!release_all_candidates}. *)
+  (* Live candidate pool, incumbent, trajectory, and rounds-to-finals handoff swept by
+     {!release_all_candidates}. *)
   type pool_state = {
     mutable beam : (compiled * float) list;
     mutable round : (compiled * float) list;
     mutable pending : compiled option;
     mutable best_so_far : compiled option * float;
     mutable trajectory_steps : (int * float) list;
+    mutable best : (compiled * float) option;
+    mutable displaced : (compiled * float) list;
   }
 
   (* Mutable cross-phase and report-read state of one searching arm (G13 stage c, AT-5 step 6),
@@ -9297,6 +9298,8 @@ module Make (D : Driver) = struct
         pending = None;
         best_so_far = (baseline_incumbent, baseline_summary.bl_ms);
         trajectory_steps = (if baseline_timed then [ (1, baseline_summary.bl_ms) ] else []);
+        best = None;
+        displaced = [];
       }
     in
     {
@@ -9408,10 +9411,13 @@ module Make (D : Driver) = struct
     let live =
       List.map st.pool.beam ~f:fst @ List.map st.pool.round ~f:fst
       @ Option.to_list (fst st.pool.best_so_far)
-      @ Option.to_list st.pool.pending
+      @ Option.to_list (Option.map st.pool.best ~f:fst)
+      @ List.map st.pool.displaced ~f:fst @ Option.to_list st.pool.pending
     in
     st.pool.beam <- [];
     st.pool.round <- [];
+    st.pool.best <- None;
+    st.pool.displaced <- [];
     st.pool.pending <- None;
     List.iter live ~f:(release_candidate st)
 
@@ -9549,6 +9555,34 @@ module Make (D : Driver) = struct
     if st.control.partial_emitted then Stdlib.Printexc.raise_with_backtrace exn backtrace
     else
       emit_partial_and_raise ~cfg ~inst st { exn; backtrace; phase; candidate = None; cause = None }
+
+  (* Post-search shipping failure helpers: snapshot [base_partial] before building [ship] so a
+     deferred {!tune_deferred} shipping closure never retains {!search_state} or its search-only
+     digest sets, depth tables, coarse-single sets, or single-result lists. Every candidate was
+     already swept by {!release_all_candidates} before [ship] was constructed, and {!emit_report}
+     still stamps live compile counts and costs from [inst]. *)
+  let emit_ship_failure_and_raise ~inst ~(partial_emitted : bool ref) ~(base_partial : report)
+      (fatal : Outcome.fatal) =
+    let failure =
+      { phase = fatal.phase; candidate = fatal.candidate; detail = Exn.to_string fatal.exn }
+    in
+    let partial_report = { base_partial with outcome = Search_died failure } in
+    partial_emitted := true;
+    (try emit_report inst partial_report
+     with report_exn when not (process_fatal_exn report_exn) ->
+       Stdio.eprintf "autotune: partial-report callback failed: %s\n%!" (Exn.to_string report_exn));
+    Outcome.raise_failure (Outcome.Fatal fatal)
+
+  let ship_escaped ~inst ~partial_emitted ~base_partial exn backtrace =
+    let phase, exn, backtrace =
+      match exn with
+      | Outcome.Raised_at (phase, exn, backtrace) -> (phase, exn, backtrace)
+      | exn -> (Outcome.Transform, exn, backtrace)
+    in
+    if !partial_emitted then Stdlib.Printexc.raise_with_backtrace exn backtrace
+    else
+      emit_ship_failure_and_raise ~inst ~partial_emitted ~base_partial
+        { exn; backtrace; phase; candidate = None; cause = None }
 
   (* A stored shape whose settings already differ is decided without deriving the plan. *)
   let same_search_shape (base : base) stored =
@@ -10866,7 +10900,7 @@ module Make (D : Driver) = struct
                 D.poison_lineage c.cctx ~routine_name:(D.routine_name c.routine)
                   (Outcome.exception_of_cause classified.cause);
                 release_candidate st c;
-                emit_partial_and_raise ~cfg:ship_t.st_cfg ~inst:ship_t.st_inst st
+                emit_partial_and_raise ~cfg:env.cfg ~inst:env.inst st
                   (Outcome.fatal_of_classified ~candidate classified)
             | Fatal fatal ->
                 (* An unattributed launch/sync failure says nothing about what the device did, so
@@ -10874,56 +10908,7 @@ module Make (D : Driver) = struct
                    cannot reuse a ledger claiming the failed routine completed. *)
                 D.poison_lineage c.cctx ~routine_name:(D.routine_name c.routine) fatal.Outcome.exn;
                 release_candidate st c;
-                emit_partial_and_raise ~cfg:ship_t.st_cfg ~inst:ship_t.st_inst st fatal
-          in
-          (* The post-search fallbacks to the untuned default (nothing timed; the winner replay
-             failed or degenerated). Through the containment-aware form, so a failure here reports
-             the phase it carries — the outer catch-all would otherwise record every one of them as
-             [Transform], which for a link failure is simply wrong. The exception the caller sees is
-             unchanged: [emit_partial_and_raise] ends in [raise_failure], exactly as [D.compile]
-             does. *)
-          let plain_default_or_raise () =
-            match
-              costed ship_t.st_inst ~attempt:"untuned default" ~verdict_of:outcome_verdict
-                (fun () ->
-                  D.compile_outcome ?name:ship_t.st_name
-                    ~provenance:Ir.Schedule_outcome.User_schedule ship_t.st_ctx ship_t.st_comp
-                    ship_t.st_bindings)
-            with
-            | Ok result -> result
-            | Error (Outcome.Fatal fatal) ->
-                emit_partial_and_raise ~cfg:ship_t.st_cfg ~inst:ship_t.st_inst st fatal
-            | Error (Outcome.Classified classified) ->
-                emit_partial_and_raise ~cfg:ship_t.st_cfg ~inst:ship_t.st_inst st
-                  (Outcome.fatal_of_classified ~candidate:"untuned default fallback" classified)
-          in
-          (* gh-ocannl-1253: where the search derived a seeded plan, the untuned step the caller
-             would have shipped is that plan, so the fallbacks compile it -- replayed as its
-             [F_seeded] candidate is, from the plan already in the trajectory identity -- and keep
-             the seeded floor. A replay that fails or degenerates ends on the plain default. *)
-          let untuned_default_or_raise () =
-            progress_stage ship_t.st_inst "untuned_default_compile";
-            match Lazy.force ship_t.st_seeded_plan_value with
-            | None -> plain_default_or_raise ()
-            | Some plan -> (
-                let spec = Fiss (F_seeded plan) in
-                match
-                  compile_spec_real ?name:ship_t.st_name ~label:(spec_label spec)
-                    ~inst:ship_t.st_inst ~static_indices:ship_t.st_static_indices
-                    ship_t.st_real_target ship_t.st_ctx ship_t.st_comp ship_t.st_bindings
-                    Outcome.Candidate spec
-                with
-                | Ok c when shipped_dispatchable ~is_gpu:ship_t.st_real_target.crt_is_gpu c ->
-                    (c.cctx, c.routine)
-                | Ok c ->
-                    release_quietly ~what:"the degenerate seeded fallback" c.cctx;
-                    plain_default_or_raise ()
-                | Error (Outcome.Classified classified) ->
-                    logf "the seeded untuned fallback FAILED (%s); compiling the plain default"
-                      (Outcome.detail_of_cause classified.cause);
-                    plain_default_or_raise ()
-                | Error (Outcome.Fatal fatal) ->
-                    emit_partial_and_raise ~cfg:ship_t.st_cfg ~inst:ship_t.st_inst st fatal)
+                emit_partial_and_raise ~cfg:env.cfg ~inst:env.inst st fatal
           in
           let exception Abandon_now of abandonment in
           let search () =
@@ -11170,7 +11155,7 @@ module Make (D : Driver) = struct
                       (Outcome.detail_of_cause classified.cause);
                     Declined
                 | Failed (Outcome.Fatal fatal) ->
-                    emit_partial_and_raise ~cfg:ship_t.st_cfg ~inst:ship_t.st_inst st fatal
+                    emit_partial_and_raise ~cfg:env.cfg ~inst:env.inst st fatal
                 | Compiled c ->
                     st.pool.pending <- Some c;
                     attribute c.digest_after;
@@ -11842,7 +11827,7 @@ module Make (D : Driver) = struct
                                 spec))
                     with
                     | Error (Outcome.Fatal fatal) ->
-                        emit_partial_and_raise ~cfg:ship_t.st_cfg ~inst:ship_t.st_inst st fatal
+                        emit_partial_and_raise ~cfg:env.cfg ~inst:env.inst st fatal
                     | Error (Outcome.Classified classified) ->
                         record_decline st.census.sc_declines classified;
                         logf "%s: %s: recompile FAILED at %s %s" what label
@@ -12736,12 +12721,12 @@ module Make (D : Driver) = struct
             (* [None] iff the beam is empty: no candidate timed and the baseline was not eligible
                (an undispatched GPU baseline never enters the beam with a finite rank; a declined
                one does not enter it at all). *)
-            let best = ref (List.hd st.pool.beam) in
+            st.pool.best <- List.hd st.pool.beam;
             (* gh-ocannl-1635: the entries a round's decision set aside -- the beam an accepted
                round replaced, the round a rejected one discarded -- oldest first. That decision
                compares the round's readings with the incumbent's, taken in earlier windows, so the
                beam finals below re-time the near-ties among them beside the final beam. *)
-            let displaced = ref [] in
+            st.pool.displaced <- [];
             let continue_ = ref true in
             while
               !continue_
@@ -12891,15 +12876,15 @@ module Make (D : Driver) = struct
               match st.pool.round with
               | [] -> continue_ := false
               | (_, round_best_ms) :: _ ->
-                  let incumbent_ms = Option.value_map !best ~default:Float.infinity ~f:snd in
+                  let incumbent_ms = Option.value_map st.pool.best ~default:Float.infinity ~f:snd in
                   if Float.(round_best_ms < incumbent_ms *. (1. -. min_progress)) then (
-                    displaced := !displaced @ st.pool.beam;
+                    st.pool.displaced <- st.pool.displaced @ st.pool.beam;
                     st.pool.beam <- st.pool.round;
-                    best := List.hd st.pool.beam)
+                    st.pool.best <- List.hd st.pool.beam)
                   else (
                     (* The round did not beat the incumbent by enough: the beam is unchanged, and
                        the search stops. *)
-                    displaced := !displaced @ st.pool.round;
+                    st.pool.displaced <- st.pool.displaced @ st.pool.round;
                     continue_ := false;
                     st.pool.round <- [])
             done;
@@ -12915,7 +12900,7 @@ module Make (D : Driver) = struct
                menu proposed was already timed. *)
             (let finals_pool =
                let seen_digests = Hash_set.create (module String) in
-               List.filter (st.pool.beam @ !displaced) ~f:(fun ((c : compiled), _) ->
+               List.filter (st.pool.beam @ st.pool.displaced) ~f:(fun ((c : compiled), _) ->
                    if Hash_set.mem seen_digests c.digest_after then false
                    else (
                      Hash_set.add seen_digests c.digest_after;
@@ -12956,7 +12941,7 @@ module Make (D : Driver) = struct
                          contender_finals_ms = List.min_elt rs ~compare:Float.compare;
                        });
                  let incumbent_digest =
-                   Option.map !best ~f:(fun ((c : compiled), _) -> c.digest_after)
+                   Option.map st.pool.best ~f:(fun ((c : compiled), _) -> c.digest_after)
                  in
                  match finals_crown scored with
                  | None ->
@@ -12964,7 +12949,7 @@ module Make (D : Driver) = struct
                      logf
                        "finals: inconclusive, a contender has no admitted reading: the crown stays \
                         %s"
-                       (Option.value_map !best ~default:"none" ~f:(fun (c, _) -> label_of c))
+                       (Option.value_map st.pool.best ~default:"none" ~f:(fun (c, _) -> label_of c))
                  | Some ((((crown : compiled), first_ms) as e), finals_ms) ->
                      let kept =
                        Option.exists incumbent_digest ~f:(String.equal crown.digest_after)
@@ -12974,9 +12959,9 @@ module Make (D : Driver) = struct
                      logf "finals: %s %s (%.4f ms in the finals, %.4f ms in the search)"
                        (if kept then "kept" else "crowned")
                        (label_of crown) finals_ms first_ms;
-                     best := Some e));
+                     st.pool.best <- Some e));
             let best_c, best_ms =
-              match !best with Some (c, ms) -> (Some c, ms) | None -> (None, Float.infinity)
+              match st.pool.best with Some (c, ms) -> (Some c, ms) | None -> (None, Float.infinity)
             in
             (* Nothing was timed exactly when every candidate failed and (on GPU) the serial
                baseline was never run — or, since gh-ocannl-533, was itself declined. Nothing
@@ -13117,7 +13102,7 @@ module Make (D : Driver) = struct
                       env.comp env.bindings Outcome.Candidate spec
                   with
                   | Error (Outcome.Fatal fatal) ->
-                      emit_partial_and_raise ~cfg:ship_t.st_cfg ~inst:ship_t.st_inst st fatal
+                      emit_partial_and_raise ~cfg:env.cfg ~inst:env.inst st fatal
                   | Error (Outcome.Classified classified) ->
                       not_pinned (Outcome.detail_of_cause classified.cause)
                   | Ok c when not (shipped_dispatchable ~is_gpu:env.base.is_gpu c) ->
@@ -13264,6 +13249,67 @@ module Make (D : Driver) = struct
               report_of_state ~cfg:env.cfg ~inst:env.inst st ~winner:(best_c, best_ms)
                 (if nothing_timed then Searched_untimed else Searched)
             in
+            (* Snapshot the partial-report template before returning [ship] so a deferred
+               {!tune_deferred} shipping closure never retains [st] or its search-only collections
+               ([seen], [departed_digests], [contended_digests], [timed_depth_by_digest],
+               [coarse_single_*], [fiss_single_results], [sr_single_results]). *)
+            let ship_partial_base =
+              partial_report ~cfg:env.cfg ~inst:env.inst st
+                (if nothing_timed then Searched_untimed else Searched)
+            in
+            let ship_partial_emitted = ref st.control.partial_emitted in
+            (* The post-search fallbacks to the untuned default (nothing timed; the winner replay
+               failed or degenerated). Through the containment-aware form, so a failure here reports
+               the phase it carries — the outer catch-all would otherwise record every one of them
+               as [Transform], which for a link failure is simply wrong. The exception the caller
+               sees is unchanged: {!emit_ship_failure_and_raise} ends in [raise_failure], exactly as
+               [D.compile] does. *)
+            let plain_default_or_raise () =
+              match
+                costed ship_t.st_inst ~attempt:"untuned default" ~verdict_of:outcome_verdict
+                  (fun () ->
+                    D.compile_outcome ?name:ship_t.st_name
+                      ~provenance:Ir.Schedule_outcome.User_schedule ship_t.st_ctx ship_t.st_comp
+                      ship_t.st_bindings)
+              with
+              | Ok result -> result
+              | Error (Outcome.Fatal fatal) ->
+                  emit_ship_failure_and_raise ~inst:ship_t.st_inst
+                    ~partial_emitted:ship_partial_emitted ~base_partial:ship_partial_base fatal
+              | Error (Outcome.Classified classified) ->
+                  emit_ship_failure_and_raise ~inst:ship_t.st_inst
+                    ~partial_emitted:ship_partial_emitted ~base_partial:ship_partial_base
+                    (Outcome.fatal_of_classified ~candidate:"untuned default fallback" classified)
+            in
+            (* gh-ocannl-1253: where the search derived a seeded plan, the untuned step the caller
+               would have shipped is that plan, so the fallbacks compile it -- replayed as its
+               [F_seeded] candidate is, from the plan already in the trajectory identity -- and keep
+               the seeded floor. A replay that fails or degenerates ends on the plain default. *)
+            let untuned_default_or_raise () =
+              progress_stage ship_t.st_inst "untuned_default_compile";
+              match Lazy.force ship_t.st_seeded_plan_value with
+              | None -> plain_default_or_raise ()
+              | Some plan -> (
+                  let spec = Fiss (F_seeded plan) in
+                  match
+                    compile_spec_real ?name:ship_t.st_name ~label:(spec_label spec)
+                      ~inst:ship_t.st_inst ~static_indices:ship_t.st_static_indices
+                      ship_t.st_real_target ship_t.st_ctx ship_t.st_comp ship_t.st_bindings
+                      Outcome.Candidate spec
+                  with
+                  | Ok c when shipped_dispatchable ~is_gpu:ship_t.st_real_target.crt_is_gpu c ->
+                      (c.cctx, c.routine)
+                  | Ok c ->
+                      release_quietly ~what:"the degenerate seeded fallback" c.cctx;
+                      plain_default_or_raise ()
+                  | Error (Outcome.Classified classified) ->
+                      logf "the seeded untuned fallback FAILED (%s); compiling the plain default"
+                        (Outcome.detail_of_cause classified.cause);
+                      plain_default_or_raise ()
+                  | Error (Outcome.Fatal fatal) ->
+                      emit_ship_failure_and_raise ~inst:ship_t.st_inst
+                        ~partial_emitted:ship_partial_emitted ~base_partial:ship_partial_base fatal)
+            in
             (* What ships, as the compile that produces it (gh-ocannl-1408). Every branch sweeps the
                candidates first, so a deferred call leaves nothing of its search resident. *)
             let ship =
@@ -13351,7 +13397,8 @@ module Make (D : Driver) = struct
                         (Outcome.detail_of_cause classified.cause);
                       Substituted (untuned_default_or_raise ())
                   | Error (Outcome.Fatal fatal) ->
-                      emit_partial_and_raise ~cfg:ship_t.st_cfg ~inst:ship_t.st_inst st fatal
+                      emit_ship_failure_and_raise ~inst:ship_t.st_inst
+                        ~partial_emitted:ship_partial_emitted ~base_partial:ship_partial_base fatal
             in
             (* The budget fallback discarded the search's timed candidates and ships the untuned
                default unmeasured. Keep the search census without crediting the default with a crown
@@ -13370,7 +13417,8 @@ module Make (D : Driver) = struct
                   ~check:(fun () -> SC.check_settings_guard ship_t.st_settings_guard)
                   (ship ())
               with exn when not ship_t.st_inst.sealed ->
-                escaped ~cfg:ship_t.st_cfg ~inst:ship_t.st_inst st exn
+                ship_escaped ~inst:ship_t.st_inst ~partial_emitted:ship_partial_emitted
+                  ~base_partial:ship_partial_base exn
                   (Stdlib.Printexc.get_raw_backtrace ())
             in
             match !pin_outcome with
