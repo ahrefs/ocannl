@@ -6350,15 +6350,13 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   them; a Windows switch still on 0.2.0 keeps the old failure until it is upgraded.
 - If an unattended witness is unavailable, the coordinator or standalone agent asks the user to boot
   `rog-nv-win` or `minix-amd-win`, naming the box, commit and check. After 30 unanswered minutes,
-  tell the user through the same channel that CI is taking the check, then dispatch `ci.yml` with
-  `windows_only: true` and the full `expected_sha`, and cite the run. For a Windows-centered issue,
-  dispatch at most once, then wait for a box. An explicit dispatch gates the head. Telling the user
-  that CI is taking the check withdraws the boot request. If a box becomes
-  available after dispatch, let the run finish. Cancelling it leaves a no-verdict that blocks the merge.
-  The fallback dispatches `ci.yml` on the chosen branch with
-  `windows_only: true` and the full `expected_sha`; this opt-in runs only Windows main/training,
-  without duplicating Linux/macOS, formatting or floor jobs (the floor job has its own
-  dispatch, `ocaml_compiler: 5.3.x`; the OCaml and dune traps section says when). Each job rejects a missing or
+  tell the user through the same channel that CI is taking the check (which withdraws the boot
+  request), dispatch `ci.yml` on the chosen branch with `windows_only: true` and the full
+  `expected_sha`, and cite the run. For a Windows-centered issue, dispatch at most once, then wait
+  for a box. An explicit dispatch gates the head; if a box becomes available after dispatch, let the
+  run finish — cancelling it leaves a no-verdict that blocks the merge. This opt-in runs only
+  Windows main/training, without duplicating Linux/macOS, formatting or floor jobs (the floor job
+  has its own dispatch, `ocaml_compiler: 5.3.x`; the OCaml and dune traps section says when). Each job rejects a missing or
   mismatched intended SHA before dependency setup. Verify the run's `head_sha` and both jobs'
   executed results before counting that evidence; an existing commit needs no new push.
   Do not wait for the independent scheduled sweep to merge a PR. Ordinary current-head PR checks
