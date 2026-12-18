@@ -178,7 +178,7 @@ let is_unwrapped_process_fatal exn =
 
 let is_unwrapped_must_propagate exn =
   is_unwrapped_process_fatal exn
-  || match exn with Utils.Invalid_config_value _ -> true | _ -> false
+  || match exn with Utils.Invalid_config_value _ | Utils.Settings_changed _ -> true | _ -> false
 
 let is_process_fatal = through_finally_wrappers is_unwrapped_process_fatal
 let must_propagate = through_finally_wrappers is_unwrapped_must_propagate

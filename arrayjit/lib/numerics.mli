@@ -170,17 +170,14 @@ val default : unit -> t
 val fingerprint : t -> string
 (** Exhaustive, stable policy rendering for cache keys and digests. *)
 
-val policy : t option ref
-(** The process-wide cached policy. Retained for compatibility with direct overrides and resets;
-    prefer {!get} and {!set_policy} for ordinary use. [None] makes the next {!get} reload the global
-    configuration. Changing this reference does not affect already compiled routines. *)
-
 val get : unit -> t
-(** Current policy; reads and caches the global configuration on first use. *)
+(** Current policy; reads and caches the global configuration on first use without advancing
+    {!Utils.settings_generation}. *)
 
 val set_policy : t -> unit
-(** Override the current policy before compilation. Already compiled routines retain their
-    compilation policy. *)
+(** Override the current policy before compilation and advance {!Utils.settings_generation}
+    atomically with the update (gh-ocannl-2919). Already compiled routines retain their compilation
+    policy; to reload from global configuration, call [set_policy (default ())]. *)
 
 val fp16_mode_accum_wide : auto_wide:bool -> narrow_floored:bool -> fp16_mode -> bool
 (** Whether f16 reduction accumulators reside in f32 under the mode on a backend whose {!Fp16_auto}

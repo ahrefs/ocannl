@@ -2494,15 +2494,19 @@ module Make (D : Driver) : sig
 
       The difference from {!tune} is the order of the report and the compile: the report is
       delivered before the compile, so a failure of {!compile_deferred} raises without a report of
-      its own -- it comes after the search has reported its outcome. What the compile runs is what
-      {!tune} would have: the winner's saved schedule replayed from [ctx] (falling back to the
-      untuned default where {!tune}'s winner replay would), the untuned default where the search
-      shipped that, and for a cache hit the entry's replay. A cache hit compiles that replay once
-      (gh-ocannl-1440): the replay that tells a stale entry from a sound one, and supplies the
-      report's emission census, is released but its compiled code is kept, and {!compile_deferred}
-      links it again on [ctx] ({!Context.link_outcome}) -- a link, not a compile. A searched winner
-      is still compiled again from its saved form, since its candidate was compiled in the search
-      lineage.
+      its own -- it comes after the search has reported its outcome. Call {!compile_deferred} within
+      the same [Code_borne]/[Keyed] settings scope that ran {!tune_deferred}: mutating a tracked
+      regime-affecting setting ({!Utils.key_affects_regime} or {!Ir.Numerics.set_policy}, including
+      via {!Utils.with_stated_config} scope exit) before the first {!compile_deferred} causes it to
+      refuse with {!Utils.Settings_changed}, and that failure is memoized for the deferred handle
+      (gh-ocannl-2919). What the compile runs is what {!tune} would have: the winner's saved
+      schedule replayed from [ctx] (falling back to the untuned default where {!tune}'s winner
+      replay would), the untuned default where the search shipped that, and for a cache hit the
+      entry's replay. A cache hit compiles that replay once (gh-ocannl-1440): the replay that tells
+      a stale entry from a sound one, and supplies the report's emission census, is released but its
+      compiled code is kept, and {!compile_deferred} links it again on [ctx]
+      ({!Context.link_outcome}) -- a link, not a compile. A searched winner is still compiled again
+      from its saved form, since its candidate was compiled in the search lineage.
 
       [call_budget] (gh-ocannl-1440) is this search's share of an enclosing call's wall-clock
       budget, [Train.tune_placements]' [tune_call_budget_seconds]: the search is cut at the tighter

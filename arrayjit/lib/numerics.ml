@@ -206,20 +206,25 @@ let default () =
     against is precisely a policy field that a cache key forgot about. *)
 let fingerprint p = Sexp.to_string (sexp_of_t p)
 
-let policy : t option ref = ref None
+(* Private atomic cell so every policy override flows through {!set_policy} and advances
+   {!Utils.settings_generation} (gh-ocannl-2919). *)
+let policy : t option Atomic.t = Atomic.make None
 
-(** The current policy; reads the global config on first use. *)
+(** The current policy; reads and caches the global configuration on first use without advancing the
+    settings generation. [default ()] runs outside any lock because it acquires
+    [Utils.global_args_lock]. *)
 let get () =
-  match !policy with
+  match Atomic.get policy with
   | Some p -> p
-  | None ->
+  | None -> (
       let p = default () in
-      policy := Some p;
-      p
+      ignore (Atomic.compare_and_set policy None (Some p) : bool);
+      match Atomic.get policy with Some p -> p | None -> p)
 
 (** Programmatic override, e.g. per-experiment toggles from training scripts. Call before
-    compilation; routines already compiled keep the numerics they were compiled with. *)
-let set_policy p = policy := Some p
+    compilation; routines already compiled keep the numerics they were compiled with. Advances
+    {!Utils.settings_generation} atomically with the update. *)
+let set_policy p = Utils.with_settings_mutation (fun () -> Atomic.set policy (Some p))
 
 (** Whether f16 reduction accumulators reside in f32 under [mode] on a backend whose {!Fp16_auto}
     resolves wide exactly when [auto_wide] and which floors {!Fp16_prefer_narrow} exactly when

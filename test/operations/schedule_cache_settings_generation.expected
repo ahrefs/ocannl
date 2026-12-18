@@ -1,0 +1,43 @@
+unit: Numerics.set_policy A -> B -> A advances generation monotonically: true
+unit: idempotent same-value state_config does not bump generation: true
+unit: keyed state_config A -> B -> A bumps generation twice: true
+unit: unstate_config on absent key does not bump generation: true
+unit: Code_borne state_config and unstate_config both bump generation: true
+unit: exceptional with_stated_config bumps on entry and restoration: true
+unit: rejected state_config does not bump generation: true
+unit: Execution_neutral, Search_shaping, Placement_shaping and Untimed_model do not bump: true
+unit: second-domain keyed mutation is observed by main domain: true
+unit: Settings_changed satisfies must_propagate bare and wrapped: true
+unit: Settings_changed is not process-fatal bare or wrapped: true
+precondition (cc): narrow_compute_f32 changes normalized emitted C code for bfloat16 matmul (with same-policy control): true
+clean control: unchanged Autotune.tune stores and warm call replays: true
+clean control: mid-search Execution_neutral flip succeeds and stores normally: true
+clean control: Search_shaping scope exit between tune_deferred and compile_deferred succeeds: true
+clean control: unchanged Train.tune_placements stores and warm call replays: true
+clean control: both keyed placement runs succeeded and attempted a placement store: true
+clean controls: not every schedule store attempted was refused: true
+clean controls: not every placement store attempted was refused: true
+window 1 (cache replay): policy A -> B -> A during replay compile refuses with Settings_changed and stores nothing: true
+window 2 (pinned replay): policy A -> B -> A during pinned replay refuses with Settings_changed without searching over the pin: true
+window 3a (before search, buffer_aliasing): A -> B -> A in timing_identity refuses and stores nothing: true
+window 3b (before search, hardware_limits): cc_grid_min_updates A -> B -> A refuses and stores nothing: true
+window 4a (search policy A -> B -> A): B-compiled candidate won, policy restored, refuses with Settings_changed and balanced contexts: true
+window 4a (search policy A -> B -> A): no schedule entry persisted under policy A: true
+window 4b (search keyed state_config A -> B -> A): buffer_aliasing refuses and stores nothing: true
+window 5 (pin publication): policy A -> B -> A at Autotune_before_winner_replay refuses and publishes nothing: true
+window 6a (abandonment replay): buffer_aliasing A -> B -> A at lookup refuses instead of Search_abandoned: true
+window 6b (cold abandonment): policy A -> B -> A during abandoning search refuses and stores no abandonment entry: true
+window 7a (placement between arms, keyed): autotune_timing A -> B -> A in arm A report refuses with no placement store and no on_ship: true
+window 7b (placement between arms, policy): policy A -> B -> A in arm A report refuses with no placement store and no on_ship: true
+window 7c (placement intra-arm, policy): A -> B -> A inside arm A propagates through contain with zero stores of any kind: true
+window 7d (placement intra-arm, keyed): buffer_aliasing A -> B -> A inside arm A propagates through contain with zero stores of any kind: true
+window 8a (placement post-report pre-compile): policy A -> B -> A in arm B report refuses before on_ship with zero placement stores: true
+window 8b (placement replay): buffer_aliasing A -> B -> A at placement lookup refuses before on_ship: true
+window 8c (deferred compile): keyed scope exit before compile_deferred refuses and memoizes failure on repeat call: true
+window 8d (deferred relink): confirmed Cache_replay followed by keyed scope exit refuses and memoizes failure: true
+window 8e (placement deliver release): warm replay report flip+restore refuses before on_ship with balanced contexts: true
+window 8f (deferred relink post-link release): flip+restore during D.link_outcome refuses, memoizes, and releases linked context: true
+window 9a (refused replay, search:false): policy A -> B -> A at lookup refuses fallback with one Pre_search_failure report and balanced contexts: true
+window 9b (cache miss, search:false): buffer_aliasing A -> B -> A in timing_identity refuses fallback with one Pre_search_failure report and balanced contexts: true
+window 9c (lineage refusal, direct tune): buffer_aliasing A -> B -> A in timing_identity refuses untuned fallback with one Pre_search_failure report and balanced contexts: true
+window 9d (search:false, cache-free): policy A -> B -> A during untuned compile refuses, emits one Pre_search_failure report, and releases context: true

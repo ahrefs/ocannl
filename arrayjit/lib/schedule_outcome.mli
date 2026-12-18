@@ -234,10 +234,11 @@ val is_process_fatal : exn -> bool
     is; and through the {!tag} transport (gh-ocannl-2821): [Raised_at (_, e, _)] when [e] is. *)
 
 val must_propagate : exn -> bool
-(** {!is_process_fatal}, plus an invalid registered setting. Cleanup and placement-arm containment
-    preserve configuration failures too: unlike a reporting callback's failure, an invalid setting
-    belongs to the whole call, not to the schedule that happened to read it first. Seen through the
-    same cleanup wrappers and transport as {!is_process_fatal}. *)
+(** {!is_process_fatal}, plus {!Utils.Invalid_config_value} and {!Utils.Settings_changed}. Cleanup
+    and placement-arm containment preserve configuration and settings-generation failures too:
+    unlike a reporting callback's failure, an invalid setting or mid-operation regime change belongs
+    to the whole call, not to the schedule or arm that happened to observe it first. Seen through
+    the same cleanup wrappers and transport as {!is_process_fatal}. *)
 
 val protect :
   ?strict:bool ->
