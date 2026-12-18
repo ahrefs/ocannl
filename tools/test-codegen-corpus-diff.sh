@@ -1023,8 +1023,19 @@ leg17() {
   chmod +x "$stub17/dune"
   PATH="$stub17:$PATH" run base base
   expect_rc "STATUS when both sides fail with different nonzero exits" 1
-  has "both-failing STATUS prints base tail" "$err" "codegen-corpus-diff:     | BASE_EXIT1_MARKER"
-  has "both-failing STATUS prints head tail" "$err" "codegen-corpus-diff:     | HEAD_EXIT2_MARKER"
+  local want_both_tail got_both_tail
+  want_both_tail='codegen-corpus-diff: STATUS     plain @emit/runtest-emit-variant: base exit 1, head exit 2
+codegen-corpus-diff:   base log (1 line(s)):
+codegen-corpus-diff:     | BASE_EXIT1_MARKER
+codegen-corpus-diff:   head log (1 line(s)):
+codegen-corpus-diff:     | HEAD_EXIT2_MARKER'
+  got_both_tail=$(grep -E '^codegen-corpus-diff: (STATUS|  (base|head) log|    \|)' "$err")
+  if [ "$got_both_tail" = "$want_both_tail" ]; then
+    report 0 "both-failing short STATUS prints exact 1-line base and head tails (no fabricated line)"
+  else
+    report 1 "both-failing short STATUS prints exact 1-line base and head tails (no fabricated line)" \
+      "got: $(printf '%s' "$got_both_tail" | tr '\n' '|')"
+  fi
   untouched
 }
 harness_leg_run '17: STATUS prints bounded failing-side dune log tails with and without --out' leg17

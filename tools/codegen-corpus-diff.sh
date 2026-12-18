@@ -34,8 +34,9 @@
 # backend-specific aliases out of a --targets list for the selected backend.
 #
 # NO CORPUS kind classification (closed allowlist over the dune build logs): logs are read ONLY
-# for aliases with nonzero exit and 0 harvested files on both sides, to name a kind; they never
-# alter byte comparisons or exit codes. After stripping ANSI escapes, optional dune
+# for aliases with nonzero exit and 0 harvested files on both sides, to name a kind; classification
+# never alters byte comparisons or recorded build statuses, and under --targets determines only
+# whether an equal-status fileless failure is tolerated (`unlogged-golden`) or refuses (exit 2). After stripping ANSI escapes, optional dune
 # `Entering/Leaving directory` banners, and leading/trailing blank lines, each side's log is
 # matched against four closed forms:
 #   empty-alias      the entire normalized log is dune's empty-alias diagnostic for that exact
@@ -781,7 +782,8 @@ print_status_log_tail() {
     use strict; use warnings;
     my ($me, $role, $log, $max) = @ARGV;
     open my $fh, "<", $log or do { print STDERR "$me:   $role log: (unreadable: $!)\n"; exit 0; };
-    my (@ring, $total) = ((), 0);
+    my @ring;
+    my $total = 0;
     while (my $l = <$fh>) {
       $l =~ s/\e\[[0-9;]*[A-Za-z]//g;
       $l =~ s/\r?\n\z//;
