@@ -223,17 +223,23 @@ files.
     the stage 2-4 fixpoints where `settle_window` probes it, so a mutant settling arm firing on a
     bare `Var = Dim` turns the stated-0 refusals among them red.
 - Whole-sum minimum and zero-padded identity for concatenated axes (gh-ocannl-2916):
-  - An `At_least_dim` meeting an open `Concat` stays on the `solve_inequalities` worklist
-    (`Dim_constr` re-emits it) until `solved_extent_of_dim` knows the sum or substitution reduces
-    it to a `Var`; `apply_dim_constraint` checks the sum once every component's extent is known
+  - An `At_least_dim` meeting an open `Concat` (or an open `Affine` exposed when zero erasure
+    unwraps a `Concat`) stays on the `solve_inequalities` worklist (`Dim_constr` re-emits it with
+    its original minimum) until `solved_extent_of_dim` knows the extent or substitution reduces it
+    to a `Var`; `apply_dim_constraint` checks the sum once every component's extent is known
     (including rigid symbolic components, so `concat_axis_consumers`'s symbolic fixed-index case
-    discharges and reaches its projection diagnostic rather than staying pending forever). Never
-    distribute a whole-sum minimum onto individual components.
+    discharges and reaches its projection diagnostic rather than staying pending forever). Retained
+    `At_least_dim` constraints supply no basis and are excluded from `concat_bounded_waiting`'s
+    competing-equation check. Never distribute a whole-sum minimum onto individual components.
   - `unify_dim` recognizes the symmetric neutral zero-padded identity (`Var v = Concat [v; 0]`,
     dropping claim-free `0_default` and `0_(bcast_if_1)` after `flatten_concat` while keeping
-    tagged zeros' `concat_claim`) immediately before the `Var` arm and occurs check. Keep this
-    check local to `unify_dim` rather than normalizing `Concat` globally in `subst_dim`, which
-    would bypass `Concat [Var v], Dim 0` (`may_be_empty`) and alter `solve_dim_ineq` GLB merges.
+    tagged zeros' `concat_claim`) immediately before the `Var` arm and occurs check, deferring it
+    when `may_be_empty env v` so an explicit tagged zero (`0_rgb`) is refused in both arrival
+    orders. Closing readers (`eliminate_dim_entry`, `close_dim_terminal`, `pending_minimum_size`)
+    treat a neutral zero-padded self-bound (`[v; 0] <= v`) as an absent GLB so closure cannot stall
+    by emitting a no-op identity. Keep this check local to `unify_dim` rather than normalizing
+    `Concat` globally in `subst_dim`, which would bypass `Concat [Var v], Dim 0` (`may_be_empty`)
+    and alter `solve_dim_ineq` GLB merges.
   - Pins: `test_concat_at_least_dim_retained` and `test_concat_zero_padded_equality` in
     `test/einsum/test_concat_dim_solver.ml` (Row-level in both arrival orders, plus a tensor-level
     `Shape.For_testing.with_closure_publication_hook` pin proving refusal precedes closure

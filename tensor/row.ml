@@ -3533,6 +3533,12 @@ let is_zero_padded_var v dims =
   | [ Var w ] -> equal_dim_var v w
   | _ -> false
 
+(* A neutral zero-padded self-bound ([v; 0] <= v) carries no sizing target: closing [v] to it would
+   discharge as an identity and leave [v] unsolved. *)
+let non_self_glb v = function
+  | Some (Concat dims) when is_zero_padded_var v dims -> None
+  | glb -> glb
+
 (* Multiset cancellation of structurally-equal components from both sides. A solved component that
    claims a tag stays: its claim belongs to both sides' bases, and cancelled away it would leave
    [[u; 2_a] = [k; 2_a]] as [u = k], which says nothing of [a] (gh-ocannl-2191). *)
@@ -4204,9 +4210,13 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
   (* gh-ocannl-2916: [s_dim_one] drops zero components when substituting a solved variable, whereas
      an unsubstituted side keeps them. For [[y; 0] = [x; 0]], pairing [y := x] reduces the LHS to
      [Var x] while leaving the RHS as [Concat [Var x; Dim 0]]. Recognize neutral zero-padded
-     identities symmetrically before the occurs check, preserving basis claims on tagged zeros. *)
-  | Var v, Concat dims when is_zero_padded_var v dims -> ([], env)
-  | Concat dims, Var v when is_zero_padded_var v dims -> ([], env)
+     identities symmetrically before the occurs check, preserving basis claims on tagged zeros. When
+     [v] may be empty, defer rather than discharging immediately so [v = 0_rgb] meets the same
+     strict [0_rgb = 0_default] check in both arrival orders. *)
+  | Var v, Concat dims when is_zero_padded_var v dims ->
+      if may_be_empty env v then ([ held ], env) else ([], env)
+  | Concat dims, Var v when is_zero_padded_var v dims ->
+      if may_be_empty env v then ([ held ], env) else ([], env)
   | Var v, dim2 | dim2, Var v ->
       if dim_var_occurs_in_dim v dim2 then
         raise
@@ -6205,14 +6215,10 @@ let pending_minimum_size env v =
   match find_dim env.dim_env v with
   | Some
       (Bounds_dim
-         {
-           is_in_param = false;
-           glb = None;
-           constr = At_least_dim { d_min; _ };
-           has_uniq_constr_unless;
-           _;
-         })
-    when d_min > 1 && can_guess_dim_to_one env has_uniq_constr_unless ->
+         { is_in_param = false; glb; constr = At_least_dim { d_min; _ }; has_uniq_constr_unless; _ })
+    when Option.is_none (non_self_glb v glb)
+         && d_min > 1
+         && can_guess_dim_to_one env has_uniq_constr_unless ->
       Some d_min
   | _ -> None
 
@@ -6416,12 +6422,12 @@ let%debug5_sexp rec close_dim_terminal ~deferred_dims ~(stage : stage) ~is_param
   | Var v -> (
       match find_dim env.dim_env v with
       | Some (Solved_dim _) -> assert false
-      | Some (Bounds_dim { glb = Some glb; _ }) when is_stage4_up stage ->
-          [ Dim_eq { d1 = dim; d2 = glb; origin } ]
+      | Some (Bounds_dim { glb; _ }) when is_stage4_up stage && Option.is_some (non_self_glb v glb)
+        ->
+          [ Dim_eq { d1 = dim; d2 = Option.value_exn (non_self_glb v glb); origin } ]
       | Some
-          (Bounds_dim
-             { is_in_param; has_uniq_constr_unless; glb = None; constr = Unconstrained_dim; _ })
-        when is_stage5_up stage ->
+          (Bounds_dim { is_in_param; has_uniq_constr_unless; glb; constr = Unconstrained_dim; _ })
+        when is_stage5_up stage && Option.is_none (non_self_glb v glb) ->
           (* Check if we can guess this variable to 1 (or 0 for discardable_vars) *)
           if not (can_guess_dim_to_one env has_uniq_constr_unless) then
             [ Terminal_dim (is_param, dim, origin) ]
@@ -7309,6 +7315,7 @@ let%track5_sexp close_row_terminal ~deferred_dims ~(stage : stage) ~is_param ori
           Env_result.make (Terminal_row (is_param, r1, origin) :: term_dims ()) env)
 
 let%debug5_sexp eliminate_dim_entry stage origin env v ~defer_guess ~glb constr =
+  let glb = non_self_glb v glb in
   let guess_dim () =
     refuse_concat_component_guess env v;
     if closure_guesses_empty env v then get_default_dim ~d:0 ~site:56 ()
@@ -7667,6 +7674,9 @@ let concat_bounded_waiting ~parameter_axes ineqs env =
          Set.union (dim_vars_of_row r) bound_vars
        in
        let shape_only = function
+         | Dim_constr { constr = At_least_dim _; _ } ->
+             (* A retained whole-sum minimum post-checks the extent and supplies no basis. *)
+             true
          | Shape_row (r, _) -> (
              (* A shape-only row asks for ordinary closure. Its banked bounds or product can supply
                 dimensions independently, just as an explicit row constraint can. *)
@@ -8066,15 +8076,15 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
           let _ineq : constraint_ = ineq in
           let res = subst_row env res and opnd = subst_row env opnd in
           solve_row_ineq ~stage origin ~res ~opnd env
-      | Dim_constr { d; constr; origin } ->
+      | Dim_constr { d; constr = orig_constr; origin } ->
           let d = subst_dim env d in
-          let extras, constr = apply_dim_constraint ~source:Direct ~stage d constr env in
+          let extras, constr = apply_dim_constraint ~source:Direct ~stage d orig_constr env in
           let extras, env =
             match (constr, d) with
-            | Unconstrained_dim, _ | _, Dim _ | _, Sym _ | _, Affine _ -> (extras, env)
-            | At_least_dim _, Concat _ ->
+            | Unconstrained_dim, _ | _, Dim _ | _, Sym _ -> (extras, env)
+            | At_least_dim _, (Concat _ | Affine _) ->
                 if Option.is_some (solved_extent_of_dim d) then (extras, env)
-                else (Dim_constr { d; constr; origin } :: extras, env)
+                else (Dim_constr { d; constr = orig_constr; origin } :: extras, env)
             | _, Var v -> (
                 match find_dim env.dim_env v with
                 | Some (Solved_dim _) -> assert false
