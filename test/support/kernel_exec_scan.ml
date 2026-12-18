@@ -384,15 +384,25 @@ let with_parent_finality parent_final = function
   | Self_sub (prefix, is_final, members) -> Self_sub (prefix, parent_final && is_final, members)
   | (Paths _ | Local_struct _ | Unpacked_backend | Shadowed) as d -> d
 
+type top_self_info = {
+  bid : int;
+  key : string;
+  is_final : bool;
+  routes : route list;
+  compiles : bool;
+  is_carrier : bool;
+  is_callback : bool;
+}
+(** A binding of the harness module currently being scanned: its unique binding id, exported key,
+    whether it is still the structure's final visible binding of that name (never rebound or
+    followed by an [include]), the routes and compilation reach computed for that specific binding,
+    and whether it carries a backend module/impl or directly aliases a callback dispatcher. *)
+
 type val_denotes =
   | Local
   | Backend_val
   | Backend_callback
-  | Top_self of int * string * bool * route list * bool
-      (** a binding of the harness module currently being scanned: its unique binding id, exported
-          key, whether it is still the structure's final visible binding of that name (never rebound
-          or followed by an [include]), and the routes and compilation reach computed for that
-          specific binding *)
+  | Top_self of top_self_info
   | Opened of mod_denotes
   | Mod_bound of mod_denotes
 
@@ -516,6 +526,12 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         match harness_path_of ~known p with
         | Some hp -> Set.mem harness.exported (hp ^ "." ^ v)
         | None -> false)
+  in
+  let non_harness_exported_paths ps v =
+    List.filter ps ~f:(fun p ->
+        match harness_path_of ~known p with
+        | Some hp -> not (Set.mem harness.exported (hp ^ "." ^ v))
+        | None -> true)
   in
   let is_final_val_export v =
     !enclosing_final && !cur_item_idx > !cur_last_include
@@ -716,7 +732,8 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         let hit = match kind with Carrier -> is_carrier | Callback -> is_callback in
         if hit then Val_hit else Val_shadowed
     | Local_include (Paths ps) :: rest ->
-        let cands = dedup_paths (List.map ps ~f:(fun p -> p @ [ v ])) in
+        let lib_ps = non_harness_exported_paths ps v in
+        let cands = dedup_paths (List.map lib_ps ~f:(fun p -> p @ [ v ])) in
         if matches_any_entry cands entries || harness_entry_hit ~kind ps v then Val_hit
         else if is_harness_exported_path ps v then Val_shadowed
         else check_members_entries ~kind rest v entries
@@ -767,7 +784,8 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         | (Val_hit | Val_shadowed) as r -> r
         | Val_not_found -> record_in_members ~self_prefix rest name)
     | Local_include (Paths ps) :: rest ->
-        let candidates = dedup_paths (List.map ps ~f:(fun p -> p @ [ name ])) in
+        let lib_ps = non_harness_exported_paths ps name in
+        let candidates = dedup_paths (List.map lib_ps ~f:(fun p -> p @ [ name ])) in
         let hit_entry = record_candidates candidates in
         let hit_harness =
           List.fold ps ~init:false ~f:(fun acc p ->
@@ -953,11 +971,14 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                   | Some Backend_val -> ( match kind with Carrier -> true | Callback -> false)
                   | Some Backend_callback -> (
                       match kind with Callback -> true | Carrier -> false)
-                  | Some (Local | Top_self _ | Opened _ | Mod_bound _) -> false
+                  | Some (Top_self { is_carrier; is_callback; _ }) -> (
+                      match kind with Carrier -> is_carrier | Callback -> is_callback)
+                  | Some (Local | Opened _ | Mod_bound _) -> false
                   | None -> (
                       match Map.find frame open_frame_key with
                       | Some (Opened (Paths ps)) ->
-                          let cands = dedup_paths (List.map ps ~f:(fun p -> p @ [ v ])) in
+                          let lib_ps = non_harness_exported_paths ps v in
+                          let cands = dedup_paths (List.map lib_ps ~f:(fun p -> p @ [ v ])) in
                           if matches_any_entry cands entries || harness_entry_hit ~kind ps v then
                             true
                           else if is_harness_exported_path ps v then false
@@ -979,7 +1000,8 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
         | Longident.Ldot (qualifier, v) -> (
             match self_obj#module_path env qualifier with
             | Some (Paths ps) ->
-                matches_any_entry (dedup_paths (List.map ps ~f:(fun p -> p @ [ v ]))) entries
+                let lib_ps = non_harness_exported_paths ps v in
+                matches_any_entry (dedup_paths (List.map lib_ps ~f:(fun p -> p @ [ v ]))) entries
                 || harness_entry_hit ~kind ps v
             | Some (Local_struct ls | Self_sub (_, _, ls)) -> (
                 match check_members_entries ~kind ls v entries with
@@ -1273,7 +1295,14 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                 Map.of_alist_reduce
                   (module String)
                   (List.map all_vars ~f:(fun (name, is_backend) ->
-                       (name, if is_backend then Backend_val else default_denote name)))
+                       let denote =
+                         if is_backend then
+                           match default_denote name with
+                           | Top_self info -> Top_self { info with is_carrier = true }
+                           | _ -> Backend_val
+                         else default_denote name
+                       in
+                       (name, denote)))
                   ~f:(fun _ later -> later)
               in
               Lexical_scope.push_frame env frame
@@ -1309,7 +1338,11 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
 
       method! bind_group env bindings denotes =
         List.fold2_exn bindings denotes ~init:env ~f:(fun env b denote ->
-            let carrier = match denote with Backend_val -> true | _ -> false in
+            let carrier =
+              match denote with
+              | Backend_val | Top_self { is_carrier = true; _ } -> true
+              | _ -> false
+            in
             self_obj#bind_classified env ~default_denote:(fun _ -> denote) ~carrier [ b.pvb_pat ])
 
       method self_item_key v =
@@ -1365,10 +1398,18 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                   let rec close_rec prev =
                     let rec_denotes =
                       List.map3_exn base meta prev ~f:(fun d (bid, _, key, final) (rs, cs) ->
-                          match d with
-                          | Backend_val -> Backend_val
-                          | Backend_callback -> Backend_callback
-                          | _ -> Top_self (bid, key, final, rs, cs))
+                          let is_carrier = match d with Backend_val -> true | _ -> false in
+                          let is_callback = match d with Backend_callback -> true | _ -> false in
+                          Top_self
+                            {
+                              bid;
+                              key;
+                              is_final = final;
+                              routes = rs;
+                              compiles = cs;
+                              is_carrier;
+                              is_callback;
+                            })
                     in
                     let cur_inner = self_obj#bind_group env bindings rec_denotes in
                     let next =
@@ -1410,10 +1451,17 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                         }
                       :: !cur_self_members);
                 match (d, result) with
-                | Backend_val, _ -> Backend_val
-                | Backend_callback, _ -> Backend_callback
                 | _, Some (item_routes, item_compiles) ->
-                    Top_self (bid, key, final, item_routes, item_compiles)
+                    Top_self
+                      {
+                        bid;
+                        key;
+                        is_final = final;
+                        routes = item_routes;
+                        compiles = item_compiles;
+                        is_carrier = carrier;
+                        is_callback = callback;
+                      }
                 | _, None -> d)
         | _ ->
             List.iter bindings ~f:(walk env);
@@ -1452,7 +1500,16 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
               | [] -> ()
               | frame :: rest -> (
                   match Map.find frame name with
-                  | Some (Top_self (bid, key, is_final, binding_routes, binding_compiles)) ->
+                  | Some
+                      (Top_self
+                         {
+                           bid;
+                           key;
+                           is_final;
+                           routes = binding_routes;
+                           compiles = binding_compiles;
+                           _;
+                         }) ->
                       if not (Option.equal Int.equal !exclude_id (Some bid)) then (
                         if not (List.is_empty binding_routes) then
                           if is_final && (not (String.is_empty key)) && keep_key key then
@@ -1476,7 +1533,10 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
                           | Val_hit | Val_shadowed -> ()
                           | Val_not_found -> walk_frames rest)
                       | Some (Opened (Paths ps)) ->
-                          let candidates = dedup_paths (List.map ps ~f:(fun p -> p @ [ name ])) in
+                          let lib_ps = non_harness_exported_paths ps name in
+                          let candidates =
+                            dedup_paths (List.map lib_ps ~f:(fun p -> p @ [ name ]))
+                          in
                           let hit_entry = record_candidates candidates in
                           let hit_harness =
                             List.fold ps ~init:false ~f:(fun acc p ->
@@ -1502,7 +1562,8 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
             | Some (Local_struct ls) ->
                 ignore (record_in_members ~self_prefix:None ls name : val_lookup)
             | Some (Paths ps) ->
-                let candidates = dedup_paths (List.map ps ~f:(fun p -> p @ [ name ])) in
+                let lib_ps = non_harness_exported_paths ps name in
+                let candidates = dedup_paths (List.map lib_ps ~f:(fun p -> p @ [ name ])) in
                 ignore (record_candidates candidates : bool);
                 List.iter ps ~f:(fun p ->
                     Option.iter (harness_path_of ~known p) ~f:(fun hp ->

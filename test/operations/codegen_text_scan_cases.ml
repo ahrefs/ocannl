@@ -2046,6 +2046,21 @@ end|}
       );
       ("Dispatch_kit", {|let dispatch = Backends.with_backend
 let run_query = Backends.query|});
+      ( "Dispatch_compile_kit",
+        {|let compile_staged () =
+  let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;") in
+  Context.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings
+let dispatch =
+  let _ = compile_staged () in
+  Backends.query
+let saved = dispatch|}
+      );
+      ("Pure_context_kit", {|module Context = struct
+  let compile x = x
+end|});
+      ("Real_context_kit", {|module Context = struct
+  include Context
+end|});
       ( "Rec_capture",
         {|let rec compile x = Context.compile x
 and execute x = compile x
@@ -2142,10 +2157,13 @@ let exec_frontier_expected =
    Bench_harness.compile_shipped_kernel [as-written lowering]; Bench_harness.time_shipped_kernels \
    [through Bench_harness.compile_shipped_kernel]; Bridge.Ll_test.execute [through \
    Ll_test.execute]; Bridge.Ll_test.link [through Ll_test.link]; Bridge.Ll_test.run [through \
-   Ll_test.run]; Kit.Inner.run [as-written lowering]; Kit.Pure.run [as-written lowering]; \
-   Ll_test.execute [through Ll_test.run]; Ll_test.link [as-written lowering]; Ll_test.run [through \
-   Ll_test.link]; Ll_wrap.execute [through Ll_test.execute]; Ll_wrap.link [through Ll_test.link]; \
-   Ll_wrap.run [through Ll_test.run]; Mod_harness_alias.Saved.execute [through Ll_test.execute]; \
+   Ll_test.run]; Dispatch_compile_kit.compile_staged [staged callback]; \
+   Dispatch_compile_kit.dispatch [through Dispatch_compile_kit.compile_staged]; \
+   Dispatch_compile_kit.saved [through Dispatch_compile_kit.dispatch]; Kit.Inner.run [as-written \
+   lowering]; Kit.Pure.run [as-written lowering]; Ll_test.execute [through Ll_test.run]; \
+   Ll_test.link [as-written lowering]; Ll_test.run [through Ll_test.link]; Ll_wrap.execute \
+   [through Ll_test.execute]; Ll_wrap.link [through Ll_test.link]; Ll_wrap.run [through \
+   Ll_test.run]; Mod_harness_alias.Saved.execute [through Ll_test.execute]; \
    Mod_harness_alias.Saved.link [through Ll_test.link]; Mod_harness_alias.Saved.run [through \
    Ll_test.run]; Mod_internal_capture.execute [staged callback]; Mod_nested_capture.execute \
    [staged callback]; Rebind_cycle.a [through Rebind_cycle.b]; Rebind_cycle.b [staged callback]; \
@@ -2610,6 +2628,34 @@ let _ =
 let _ = LL.Staged_compilation (fun () -> assert false)
 let _ = dispatch ctx { f = (fun (module B) raw -> (raw, B.num_devices ())) }|ocaml},
       "none" );
+    ( "a support dispatcher alias that also compiles a staged kernel preserves its route",
+      {ocaml|let _ = Dispatch_compile_kit.saved|ocaml},
+      "through Dispatch_compile_kit.saved" );
+    ( "a support dispatcher alias that also compiles a staged kernel keeps callback provenance",
+      {ocaml|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ =
+  Dispatch_compile_kit.saved ctx
+    {
+      q =
+        (fun (module B) _raw ->
+          B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering);
+    }|ocaml},
+      "staged callback; through Dispatch_compile_kit.saved" );
+    ( "opening a support module exporting a pure Context submodule does not match Context.compile",
+      {ocaml|open Pure_context_kit
+let _ = Context.compile (LL.Staged_compilation (fun () -> assert false))|ocaml},
+      "none" );
+    ( "opening a support module exporting a pure Context submodule over an empty local Context \
+       stays pure",
+      {ocaml|module Context = struct end
+open Pure_context_kit
+let _ = Context.compile (LL.Staged_compilation (fun () -> assert false))|ocaml},
+      "none" );
+    ( "opening a support module whose Context submodule includes Context keeps reach",
+      {ocaml|open Real_context_kit
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Context.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|ocaml},
+      "staged callback" );
     ( "a support helper in a let rec group capturing a later-rebound sibling compiler keeps reach",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
 let _ = Rec_capture.execute ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|},

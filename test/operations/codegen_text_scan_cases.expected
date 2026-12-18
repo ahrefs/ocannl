@@ -334,6 +334,11 @@ ok: executing -- a staged callback compiled through a support-module alias of Ba
 ok: executing -- a dummy staged callback in a shadowing local dispatch function is not a member
 ok: executing -- re-shadowing a Backends.with_backend alias with a local function drops callback provenance
 ok: executing -- a dummy staged callback through a Backends.with_backend alias without compile or link is not a member
+ok: executing -- a support dispatcher alias that also compiles a staged kernel preserves its route
+ok: executing -- a support dispatcher alias that also compiles a staged kernel keeps callback provenance
+ok: executing -- opening a support module exporting a pure Context submodule does not match Context.compile
+ok: executing -- opening a support module exporting a pure Context submodule over an empty local Context stays pure
+ok: executing -- opening a support module whose Context submodule includes Context keeps reach
 ok: executing -- a support helper in a let rec group capturing a later-rebound sibling compiler keeps reach
 ok: executing -- the rebound pure sibling after that let rec group does not qualify a dummy staged callback
 ok: executing -- a support helper capturing a nested submodule staged callback before outer rebinding keeps its route
