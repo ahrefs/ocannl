@@ -660,6 +660,14 @@ let () =
     && r_real1.timings_dispersed = r_real1.candidates_timed
     && List.exists (schedule_stores ios_real1) ~f:(Fn.non Cache_plant.refused)
     && Poly.equal r_real2.outcome Autotune.Cache_replay);
-  Cache_plant.not_every_store_refused ~expected:(identity && id1b)
-    "not every attempted schedule store was refused"
-    (ios1 @ ios1b @ ios_real1)
+  let ledger = Cache_plant.store_ledger () in
+  Cache_plant.charge ledger ~dir:cache_dir ~bound:1 { Cache_plant.keyed = identity; ios = ios1 };
+  Cache_plant.charge ledger ~dir:cache_dir ~bound:1 { Cache_plant.keyed = id1b; ios = ios1b };
+  let real_cacheable =
+    Poly.equal r_real1.outcome Autotune.Searched
+    && r_real1.candidates_timed > 0 && r_real1.timings_contended = 0
+  in
+  Cache_plant.charge ledger ~dir:cache_dir
+    ~bound:(if real_cacheable then 1 else 0)
+    { Cache_plant.keyed = real_identity; ios = ios_real1 };
+  Cache_plant.judge_stores ledger ~dir:cache_dir "not every attempted schedule store was refused"

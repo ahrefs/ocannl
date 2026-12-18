@@ -147,8 +147,15 @@ let () =
   Cache_plant.not_every_store_refused ~expected:(seed1_id && seed2_id)
     "setup: not every schedule-cache store was refused" (seed1_ios @ seed2_ios);
 
-  let fault_claim ~id ~ios label b =
-    Cache_plant.unless_unkeyed_or_refused ~identity:(seed2_id && id) (seed2_ios @ ios) label b
+  (* Gate fault legs without [Verdict.leg ~when_:seed2_id]: [seed2_id] is observed from
+     [Wrapped.tune] (outside [Verdict_scan.leg_gate_allowed_paths]), so [run_fault_leg] evaluates
+     its thunk lazily only when [seed2_id] holds and always emits exactly one claim under
+     [label]. *)
+  let run_fault_leg label f =
+    if not seed2_id then Cache_plant.unless_unkeyed ~identity:false label false
+    else
+      let id, ios, ok = f () in
+      Cache_plant.unless_unkeyed_or_refused ~identity:(seed2_id && id) (seed2_ios @ ios) label ok
   in
 
   (* --- Leg 2: fault via on_seeded_plan while building hit_report releases c.cctx --- *)
@@ -185,36 +192,36 @@ let () =
            let after_fail = Ir.Alloc_census.snapshot () in
            (fail_id, fail_ios, !replay_links, !seam_hits, raised_injected, before_fail, after_fail)))
   in
-  let run_fault_leg label f =
-    if seed2_id then f label else Cache_plant.unless_unkeyed ~identity:false label false
-  in
   run_fault_leg "hit-report fault: Cache_replay link succeeded and on_seeded_plan fired once"
-    (fun label ->
+    (fun () ->
       let id, ios, links, hits, _, _, _ = Lazy.force leg2 in
-      fault_claim ~id ~ios label (links = 1 && hits = 1));
-  run_fault_leg "hit-report fault: injected exception propagates unwrapped" (fun label ->
+      (id, ios, links = 1 && hits = 1));
+  run_fault_leg "hit-report fault: injected exception propagates unwrapped" (fun () ->
       let id, ios, _, _, raised_injected, _, _ = Lazy.force leg2 in
-      fault_claim ~id ~ios label raised_injected);
-  run_fault_leg "hit-report fault: replayed context was allocated before the fault" (fun label ->
+      (id, ios, raised_injected));
+  run_fault_leg "hit-report fault: replayed context was allocated before the fault" (fun () ->
       let id, ios, _, _, _, before_fail, after_fail = Lazy.force leg2 in
-      fault_claim ~id ~ios label
-        (after_fail.Ir.Alloc_census.contexts_created > before_fail.Ir.Alloc_census.contexts_created));
-  run_fault_leg "hit-report fault: replayed working pools are freed" (fun label ->
+      ( id,
+        ios,
+        after_fail.Ir.Alloc_census.contexts_created > before_fail.Ir.Alloc_census.contexts_created
+      ));
+  run_fault_leg "hit-report fault: replayed working pools are freed" (fun () ->
       let id, ios, _, _, _, before_fail, after_fail = Lazy.force leg2 in
-      fault_claim ~id ~ios label
-        (after_fail.Ir.Alloc_census.live_working_pools
-         - before_fail.Ir.Alloc_census.live_working_pools
-        = 0));
-  run_fault_leg "hit-report fault: replayed context is released" (fun label ->
+      ( id,
+        ios,
+        after_fail.Ir.Alloc_census.live_working_pools
+        - before_fail.Ir.Alloc_census.live_working_pools
+        = 0 ));
+  run_fault_leg "hit-report fault: replayed context is released" (fun () ->
       let id, ios, _, _, _, before_fail, after_fail = Lazy.force leg2 in
-      fault_claim ~id ~ios label
-        (Ir.Alloc_census.unreleased_contexts after_fail
-         - Ir.Alloc_census.unreleased_contexts before_fail
-        = 0));
-  run_fault_leg "hit-report fault: pool free ran for the released replay" (fun label ->
+      ( id,
+        ios,
+        Ir.Alloc_census.unreleased_contexts after_fail
+        - Ir.Alloc_census.unreleased_contexts before_fail
+        = 0 ));
+  run_fault_leg "hit-report fault: pool free ran for the released replay" (fun () ->
       let id, ios, _, _, _, before_fail, after_fail = Lazy.force leg2 in
-      fault_claim ~id ~ios label
-        (after_fail.Ir.Alloc_census.pools_freed > before_fail.Ir.Alloc_census.pools_freed));
+      (id, ios, after_fail.Ir.Alloc_census.pools_freed > before_fail.Ir.Alloc_census.pools_freed));
 
   (* --- Leg 3: double failure with non-fatal release error keeps original exception --- *)
   let leg3 =
@@ -258,14 +265,14 @@ let () =
   in
   run_fault_leg
     "non-fatal double failure: Cache_replay link and on_seeded_plan preceded replay cleanup"
-    (fun label ->
+    (fun () ->
       let id, ios, links, seam_hits, free_hits, _ = Lazy.force leg3 in
-      fault_claim ~id ~ios label (links = 1 && seam_hits = 1 && free_hits = 1));
+      (id, ios, links = 1 && seam_hits = 1 && free_hits = 1));
   run_fault_leg
     "non-fatal double failure: release_quietly absorbs cleanup error and propagates injected exn"
-    (fun label ->
+    (fun () ->
       let id, ios, _, _, _, kept_original = Lazy.force leg3 in
-      fault_claim ~id ~ios label kept_original);
+      (id, ios, kept_original));
 
   (* --- Leg 4: double failure with process-fatal Sys.Break propagates unwrapped --- *)
   let leg4 =
@@ -312,10 +319,9 @@ let () =
        (fatal_id, fatal_ios, !replay_links, !seam_hits_fatal, !free_hits_fatal, propagated_break))
   in
   run_fault_leg "fatal double failure: Cache_replay link and on_seeded_plan preceded replay cleanup"
-    (fun label ->
+    (fun () ->
       let id, ios, links, seam_hits, free_hits, _ = Lazy.force leg4 in
-      fault_claim ~id ~ios label (links = 1 && seam_hits = 1 && free_hits = 1));
-  run_fault_leg "fatal double failure: Sys.Break propagates unwrapped (not Exn.Finally)"
-    (fun label ->
+      (id, ios, links = 1 && seam_hits = 1 && free_hits = 1));
+  run_fault_leg "fatal double failure: Sys.Break propagates unwrapped (not Exn.Finally)" (fun () ->
       let id, ios, _, _, _, propagated_break = Lazy.force leg4 in
-      fault_claim ~id ~ios label propagated_break)
+      (id, ios, propagated_break))
