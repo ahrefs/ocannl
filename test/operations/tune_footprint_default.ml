@@ -42,8 +42,8 @@ let n = 8
 
 (* Above the reduction cap's default of 16. *)
 let k = 32
-let () = assert (LL.virtualize_settings.max_inline_reduction = 16)
-let () = assert LL.virtualize_settings.footprint_materialization
+let () = assert ((LL.virtualize_settings ()).max_inline_reduction = 16)
+let () = assert (LL.virtualize_settings ()).footprint_materialization
 
 (* Hosted constants rather than [range_of_shape]: a computed input would be a flip candidate of its
    own. Small integers, so every sum of products is exact in single precision. *)

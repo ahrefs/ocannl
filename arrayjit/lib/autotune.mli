@@ -892,9 +892,9 @@ val placement_enablement :
 val flip_profit_margin_of_string : string -> float
 (** Parse config [tune_flip_profit_margin] (gh-ocannl-579): a ratio of at least 1.0. Anything else —
     unparseable, non-finite, or below 1.0, which would demote a family that WON — raises
-    {!Utils.User_error} rather than falling back to the default, since a run that asked for a
-    profitability policy it also made impossible should not quietly get a different one. Exposed for
-    tests. *)
+    {!Utils.Invalid_config_value} rather than falling back to the default, since a run that asked
+    for a profitability policy it also made impossible should not quietly get a different one.
+    Exposed for tests. *)
 
 (** {2 Abandoning a hopeless flip (gh-ocannl-1110)}
 
@@ -932,7 +932,7 @@ val flip_abandon_ratio : ?margin:float -> unit -> float
     family; squared, a flip must trail by that much once more than the rest of its search could be
     granted to catch up. That separates gh-719's hopeless flips (2.0x, 1.7x at equal depth) from arm
     B's 1.07x with room on both sides. [margin] overrides the configured one; a malformed configured
-    value raises {!Utils.User_error} as {!flip_profit_margin_of_string} does. *)
+    value raises {!Utils.Invalid_config_value} as {!flip_profit_margin_of_string} does. *)
 
 val family_profit_of_reports : ?margin:float -> report list -> family_profit
 (** What completed searches measured about the tensorized family's profitability on this device
@@ -2494,15 +2494,19 @@ module Make (D : Driver) : sig
 
       The difference from {!tune} is the order of the report and the compile: the report is
       delivered before the compile, so a failure of {!compile_deferred} raises without a report of
-      its own -- it comes after the search has reported its outcome. What the compile runs is what
-      {!tune} would have: the winner's saved schedule replayed from [ctx] (falling back to the
-      untuned default where {!tune}'s winner replay would), the untuned default where the search
-      shipped that, and for a cache hit the entry's replay. A cache hit compiles that replay once
-      (gh-ocannl-1440): the replay that tells a stale entry from a sound one, and supplies the
-      report's emission census, is released but its compiled code is kept, and {!compile_deferred}
-      links it again on [ctx] ({!Context.link_outcome}) -- a link, not a compile. A searched winner
-      is still compiled again from its saved form, since its candidate was compiled in the search
-      lineage.
+      its own -- it comes after the search has reported its outcome. Call {!compile_deferred} within
+      the same [Code_borne]/[Keyed] settings scope that ran {!tune_deferred}: mutating a tracked
+      regime-affecting setting ({!Utils.key_affects_regime} or {!Ir.Numerics.set_policy}, including
+      via {!Utils.with_stated_config} scope exit) before the first {!compile_deferred} causes it to
+      refuse with {!Utils.Settings_changed}, and that failure is memoized for the deferred handle
+      (gh-ocannl-2919). What the compile runs is what {!tune} would have: the winner's saved
+      schedule replayed from [ctx] (falling back to the untuned default where {!tune}'s winner
+      replay would), the untuned default where the search shipped that, and for a cache hit the
+      entry's replay. A cache hit compiles that replay once (gh-ocannl-1440): the replay that tells
+      a stale entry from a sound one, and supplies the report's emission census, is released but its
+      compiled code is kept, and {!compile_deferred} links it again on [ctx]
+      ({!Context.link_outcome}) -- a link, not a compile. A searched winner is still compiled again
+      from its saved form, since its candidate was compiled in the search lineage.
 
       [call_budget] (gh-ocannl-1440) is this search's share of an enclosing call's wall-clock
       budget, [Train.tune_placements]' [tune_call_budget_seconds]: the search is cut at the tighter

@@ -134,6 +134,7 @@ Programs starting a search with a run that can select cc, each pinning the cc ve
   test/operations/dune, test fission_replay_segmentation (Autotune.Make(_).tune): independent, by its marker
   test/operations/dune, test gpu_kernel_cache (Autotune.tune): independent, by its marker
   test/operations/dune, test inline_flip_tune (Train.tune_placements): independent, by its marker
+  test/operations/dune, test int_config_refusal (Train.tune_placements): independent, by its marker
   test/operations/dune, test metal_hang_declines (Autotune.Make(_).tune): pinned: every run that can select cc pins `OCANNL_CC_VECTOR_BYTES`; every run that can select cc pins `OCANNL_CC_VECTOR_REGISTERS`
   test/operations/dune, test never_zeroed_grad (Autotune.tune): independent, by its marker
   test/operations/dune, test padded_conv_cache (Autotune.Make(_).tune, Autotune.tune): independent, by its marker
@@ -141,7 +142,8 @@ Programs starting a search with a run that can select cc, each pinning the cc ve
   test/operations/dune, test privatize_census (Autotune.tune): independent, by its marker
   test/operations/dune, test schedule_cache_device (Autotune.Make(_).tune, Autotune.tune): independent, by its marker
   test/operations/dune, test schedule_cache_numerics (Autotune.Make(_).tune): independent, by its marker
-  test/operations/dune, test schedule_cache_regime_agreement (Autotune.Make(_).tune, Scripted_search.search, Train.tune_placements): independent, by its marker
+  test/operations/dune, test schedule_cache_regime_agreement (Autotune.Make(_).tune, Train.tune_placements): independent, by its marker
+  test/operations/dune, test schedule_cache_settings_generation (Autotune.Make(_).tune, Autotune.Make(_).tune_deferred, Autotune.tune, Autotune.tune_deferred, Train.tune_placements): independent, by its marker
   test/operations/dune, test schedule_conv_gemm (Autotune.tune): independent, by its marker
   test/operations/dune, test schedule_epilogue_fusion (Autotune.tune): independent, by its marker
   test/operations/dune, test seeding_census (Autotune.tune): independent, by its marker

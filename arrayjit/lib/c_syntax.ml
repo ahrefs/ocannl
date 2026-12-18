@@ -161,7 +161,7 @@ let explicit_parallel_grid () =
         invalid_arg ("cc_parallel_grid: expected auto | dispatch | openmp | none, got " ^ setting)
 
 let explicit_parallel_chunks () =
-  match Int.of_string @@ Utils.get_global_arg ~default:"0" ~arg_name:"cc_parallel_chunks" with
+  match Utils.registered_int ~arg_name:"cc_parallel_chunks" with
   | n when n > 0 -> Some n
   | _ -> None
 

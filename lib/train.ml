@@ -758,6 +758,9 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
      search, so another domain's [tune] cannot slip in between two arms, and a call made while
      another domain searches raises {!Autotune.Concurrent_search} before it does anything. *)
   Autotune.exclusive_search @@ fun () ->
+  let settings_guard =
+    Ir.Schedule_cache.capture_settings_guard ~operation:"Train.tune_placements" ()
+  in
   Autotune.with_streams ?log ?progress @@ fun () ->
   (* Arm attribution on the same stderr trace as Autotune's [autotune: ] lines — winner-arm
      ambiguity misdirected the CUDA benchmark debugging on PR #140. *)
@@ -1275,6 +1278,17 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
   in
   (* gh-ocannl-638: the one place that knows what shipped, on the one path that ships. *)
   let deliver ?(replayed = false) ?(substituted = false) ~what ~report ~commit compiled =
+    (* gh-ocannl-2919: universal publication gate right before [on_ship] and [commit ()] — every
+       cold decision, replayed decision, forced arm and fallback converges here. [on_ship] sits
+       after this gate so a post-compilation mutation inside [on_ship] does not abort the
+       already-shipped routine and [commit ()] records the frozen initial [regime]. *)
+    (try SC.check_settings_guard settings_guard
+     with exn ->
+       let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+       (try Context.release (fst compiled)
+        with exn2 when not (must_propagate exn2) ->
+          logf "release after a settings-changed refusal failed: %s" (Exn.to_string exn2));
+       Stdlib.Printexc.raise_with_backtrace exn backtrace);
     (* gh-ocannl-638: the one place that knows what shipped, on the one path that ships.
 
        A raising callback is the caller's failure and propagates, like [report]'s — but it
@@ -1411,6 +1425,7 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
       tune ~left:(2 + planned_flips) "A (default placements)" ctx timing_ctx
     in
     propagate_if_poisoned "A" a;
+    SC.check_settings_guard settings_guard;
     let b, b_ms, b_report =
       tune ~left:(1 + planned_flips) "B (materialize-all)" (materialize ctx)
         (Option.map timing_ctx ~f:materialize)
@@ -1588,19 +1603,16 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
         List.filter_opt [ a_report; b_report ]
       in
       let surface =
+        SC.check_settings_guard settings_guard;
         (* Outside the tuner's failure containment; a lowering failure (the A/B searches above can
            still have crowned a winner) must skip the refinement, not fail the tune. *)
         Autotune.progressf "event=stage stage=flip_surface";
         match Autotune.placement_surface ?name ~evidence ctx comp bindings with
         | s -> Some s
-        (* This containment is for a lowering that declined, and for nothing else. A malformed
-           [tune_flip_profit_margin] raises {!Utils.User_error} from inside it (gh-ocannl-579): the
-           configuration asked for a refinement it also made impossible, and swallowing that would
-           silently skip the refinement and ship the A/B winner as though the setting had been
-           honored. The two process-level classes are not this containment's either, for the same
-           reasons they are not the arms'; nor is a malformed registered setting, which the surface
-           can be the first to read ([must_propagate]). *)
-        | exception exn when match exn with Utils.User_error _ -> true | _ -> must_propagate exn ->
+        (* This containment is for a lowering that declined, and for nothing else. The process-level
+           classes and any malformed registered setting (including [tune_flip_profit_margin],
+           gh-ocannl-2920) propagate via [must_propagate]. *)
+        | exception exn when must_propagate exn ->
             Stdlib.Printexc.raise_with_backtrace exn (Stdlib.Printexc.get_raw_backtrace ())
         | exception exn ->
             logf "flip refinement skipped: the decision-surface lowering failed: %s"
@@ -1798,6 +1810,7 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
                           (* An abandoned flip spent a budget slot: it was measured, briefly, and
                              lost. *)
                           Int.incr measured;
+                          SC.check_settings_guard settings_guard;
                           (match r with
                           | Error (Autotune.Search_abandoned _, _) -> Int.incr abandoned
                           | Ok _ | Error _ -> ());
@@ -1924,6 +1937,7 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
   settle_decided ~minted @@ fun () ->
   match replay with
   | Some (e, decisions) -> (
+      SC.check_settings_guard settings_guard;
       (* The recorded decision, applied as the search applied it, then the one search the decision
          produces -- normally a schedule-cache replay too, and a search when the schedule entry is
          cold (contention kept it so, or the directory was swept). Exactly one report reaches

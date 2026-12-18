@@ -380,6 +380,7 @@
   (alias runtest-reduction_forms)
   (alias runtest-schedule_cache_numerics)
   (alias runtest-schedule_cache_regime_agreement)
+  (alias runtest-schedule_cache_settings_generation)
   (alias runtest-schedule_coalesce)
   (alias runtest-schedule_contraction_nest)
   (alias runtest-schedule_mma_matmul)
@@ -10911,6 +10912,32 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-2920: every malformed integer setting (plus toc_entry_minimal_span and
+; tune_flip_profit_margin) fails with Utils.Invalid_config_value naming the key, virtualize_settings
+; is read on first use, and Sketch_families.cpu_grid_rendering_disabled propagates malformed values.
+
+(test
+ (name int_config_refusal)
+ ; ocannl-backend: cc,multidev_cc -- Context.cpu () (cc) and Context.cpu ~threads:2 () (multidev_cc) plus Cc_backend/IR/Row/Autotune probes in fresh child processes.
+ ; cc-vector-width: independent -- claims are on config refusal and lazy-first-use resolution.
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules int_config_refusal)
+ (libraries
+  base
+  ocannl
+  stdio
+  unix
+  fresh_process
+  ll_test
+  arrayjit.verdict
+  arrayjit.utils
+  arrayjit.ir
+  arrayjit.context
+  arrayjit.autotune)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 ; gh-ocannl-2147: integer narrowing must not double-round through f32 or f64.
 
 (test
@@ -13418,6 +13445,26 @@
   test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
+
+; gh-ocannl-2924: unrounded Local_scope arm of rewrite_one_hot_reductions preserves accumulator
+; shape (signed-zero bit parity, sibling Get_local binder, narrowing scope precision) against
+; materialized twins. Picks its backend from the environment.
+
+(test
+ (name one_hot_local_scope)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules one_hot_local_scope)
+ (libraries
+  base
+  stdio
+  arrayjit.ir
+  arrayjit.verdict
+  arrayjit.utils
+  arrayjit.context
+  ll_test))
 
 ; gh-ocannl-483: the online-softmax attention rewrite -- executed parity of the rewritten model
 ; against the same model composed (forward, masked prefixes, and training through the composed
@@ -16788,6 +16835,30 @@
   arrayjit.ir))
 
 (test
+ ; cc-vector-width: independent -- claims verify settings-generation counter bumps and mid-operation
+ ; refusal across cache replay, search, pin publication, abandonment, and placement tuning.
+ (name schedule_cache_settings_generation)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules schedule_cache_settings_generation)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  scripted_search
+  test_utils
+  arrayjit.autotune
+  arrayjit.context
+  arrayjit.ir
+  arrayjit.utils)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
+(test
  (name schedule_coalesce)
  (package neural_nets_lib)
  (deps
@@ -18412,6 +18483,17 @@
   (env_var OCANNL_BACKEND))
  (modules slice_materialization_order)
  (libraries base ocannl arrayjit.verdict ll_test arrayjit.context))
+
+(test
+ (name slice_virtual_parent)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules slice_virtual_parent)
+ (libraries base ocannl arrayjit.verdict arrayjit.context)
+ (preprocess
+  (pps ppx_ocannl)))
 
 ; gh-ocannl-1004: what Test_scan.Slot_kind says a dune argv reaches -- the half of the fleet slot's
 ; --cpu/--gpu decision that reads the backend markers -- on fixture trees built to separate the

@@ -13,10 +13,7 @@ include Backend_impl.No_device_buffer_and_copying ()
 open Backend_intf
 
 let name = "cc"
-
-let optimization_level () =
-  Int.of_string @@ Utils.get_global_arg ~default:"3" ~arg_name:"cc_backend_optimization_level"
-
+let optimization_level () = Utils.registered_int ~arg_name:"cc_backend_optimization_level"
 let fast_math_enabled () = Utils.get_global_flag ~default:false ~arg_name:"cc_backend_fast_math"
 
 (* The flag as passed to the compiler, shared by the compile line and the codegen tag so that the
@@ -683,7 +680,7 @@ let auto_vector_bytes_with ?probed_simd ?probed_avx512 () =
 let auto_vector_bytes () = auto_vector_bytes_with ()
 
 let vector_bytes_setting_with ?probed_simd ?probed_avx512 () =
-  match Int.of_string @@ Utils.get_global_arg ~default:"-1" ~arg_name:"cc_vector_bytes" with
+  match Utils.registered_int ~arg_name:"cc_vector_bytes" with
   | n when n >= 0 -> n
   | _ -> auto_vector_bytes_with ?probed_simd ?probed_avx512 ()
 
@@ -741,7 +738,7 @@ let native_vector_file =
 let vector_file_setting_with ?probed_simd ?probed_avx512 ?probed_native_vector_file () =
   let bytes = vector_bytes_setting_with ?probed_simd ?probed_avx512 () in
   let registers =
-    match Int.of_string @@ Utils.get_global_arg ~default:"-1" ~arg_name:"cc_vector_registers" with
+    match Utils.registered_int ~arg_name:"cc_vector_registers" with
     | n when n > 256 ->
         (* No vector register file has more than 64 registers; a count past that is a typo, and the
            register-tile arithmetic over it would overflow. *)

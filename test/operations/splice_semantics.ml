@@ -221,7 +221,7 @@ let phase1 () =
      values, so it is read-before-write whatever the cap decides, and the placement search must not
      offer an [`Inline] flip -- a virtual reading would accumulate from the neutral element instead
      of the seed, changing the value (gh-ocannl-793). *)
-  assert (LL.virtualize_settings.max_inline_reduction = 16);
+  assert ((LL.virtualize_settings ()).max_inline_reduction = 16);
   let r = mk "r" in
   Tn.set_observable r;
   let ar = mk ~dims:[| 2; 20 |] "ar" in

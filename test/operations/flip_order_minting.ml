@@ -348,7 +348,7 @@ let () =
    minted before the program -- [mint] of them -- decided, on a traversal of the traced store, which
    node was cut. *)
 let cycle ~mint ~b_first =
-  let cap = LL.virtualize_settings.max_inline_fanin in
+  let cap = (LL.virtualize_settings ()).max_inline_fanin in
   let n_x = (cap / 2) + 1 in
   let n_y = cap - n_x + 1 in
   let first_id = 18770 + (100 * mint) + if b_first then 50 else 0 in
@@ -441,7 +441,7 @@ let () =
 let n_sink_builds = ref 0
 
 let sink ~order ~materialized_cycle =
-  let cap = LL.virtualize_settings.max_inline_fanin in
+  let cap = (LL.virtualize_settings ()).max_inline_fanin in
   let n_x = (cap / 2) + 1 in
   let n_y = cap - n_x + 1 in
   Int.incr n_sink_builds;

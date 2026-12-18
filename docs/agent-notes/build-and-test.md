@@ -4513,26 +4513,34 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   file. The verdict is byte identity: exit 0 only when every file has a byte-identical
   counterpart, every alias's status agrees, and the files compared add up to those harvested.
   Every other file is a difference that exits 1. stderr labels it `RENUMBERED` when it is equal
-  after the minted counters (`i<N>`, `i<N>_chunk/_lo/_hi`, `v<N>_`) are renamed by first
+  after the minted counters (`i<N>`, `i<N>_chunk/_lo/_hi`, `lred_v_i<N>__`/`lred_partials_i<N>__`,
+  `wred_v_i<N>__`/`wred_partials_i<N>__`, `vred_total_i<N>__`, `vred_i<N>_<r>_<c>__`, `v<N>_`, and
+  `ocannl_acc_touched_<N>`) are renamed by first
   appearance; this is a reading hint, never a pass, because the renaming is textual and a
   verbatim label can spell a counter. Other labels are `DIFFERS`, `ADDED`, `REMOVED`, and a
-  per-alias `STATUS` (an exit status that differs, on every row, fileless failures included), and
-  `INVENTORY` (an alias one revision's inventory lists and the other's does not). Every alias is
+  per-alias `STATUS` (an exit status that differs, on every row, fileless failures included,
+  followed by the last 20 lines of each failing side's dune log on stderr, with or without `--out`),
+  and `INVENTORY` (an alias one revision's inventory lists and the other's does not). Every alias is
   built as dune builds it. An alias failing alike on both sides with no file contributes no corpus:
   its build logs are read ONLY against a closed allowlist to name its `NO CORPUS` kind
-  (gh-ocannl-2861) on stderr and in the verdict line (`empty-alias` when dune's entire log is the
-  empty-alias error for that alias/dir; `unlogged-golden` in `logged` mode when `plain` passed on
-  both sides and the logged log is a `.expected` diff or `FAIL:`/`FAILED:` test failure, covering
-  arrayjit's in-memory codegen goldens; `test-failure` for other golden/action failures; an
-  unrecognised log stays plain `NO CORPUS`). Exit 2 covers an inventory a revision cannot supply, a
-  `--targets` alias built at neither revision (refusal names the alias and its kind; filter
-  `--targets` for the selected backend), a build that did not run to its end (exit 126 or more), a
-  requested mode whose corpus is empty on either side, a `--logged` run on a GPU backend (`cuda`,
-  `hip`, `metal`, or unresolved `auto`: device printf costs 13 to 22 minutes per alias; run
-  `--logged` on `cc` or pass `--allow-gpu-logged`), a `--base-corpus DIR` key/count mismatch, and a
-  comparison step that fails. `--logged` adds a routine-logging build (the emitters' logging
-  paths), `--out DIR` keeps both trees plus `DIR/base.key`, and `--base-corpus DIR` reuses a kept
-  base side read-only (keyed by base SHA, resolved backend — unresolved `auto` is refused for
+  (gh-ocannl-2861, gh-ocannl-2922) on stderr and in the verdict line (`empty-alias` when dune's
+  entire log is the empty-alias error for that alias/dir; `unlogged-golden` in `logged` mode when
+  `plain` passed on both sides — or in `--logged-only` without a `plain` pass — and the logged log
+  is a `.expected` diff, allowing dune's `CI=true` echoed diff command line, or a `FAIL:`/`FAILED:`
+  test failure, covering arrayjit's in-memory codegen goldens; `test-failure` for other
+  golden/action failures; an unrecognised log stays plain `NO CORPUS`). Under `--targets`,
+  equal-status `unlogged-golden` aliases are tolerated by default (named on stderr and counted in
+  the verdict), while `empty-alias`, `test-failure`, unclassified `NO CORPUS`, and differing
+  nonzero statuses still refuse with exit 2 (filter backend-specific aliases out of `--targets`).
+  Exit 2 covers an inventory a revision cannot supply, a refused `--targets` alias built at neither
+  revision (naming the alias and its kind), a build that did not run to its end (exit 126 or more),
+  a requested mode whose corpus is empty on either side, a `--logged` or `--logged-only` run on a
+  GPU backend (`cuda`, `hip`, `metal`, or unresolved `auto`: device printf costs 13 to 22 minutes
+  per alias; run them on `cc` or pass `--allow-gpu-logged`), a `--base-corpus DIR` key/count
+  mismatch, and a comparison step that fails. `--logged` adds a routine-logging build (the emitters'
+  logging paths), `--logged-only` runs only that logged pass (`modes: logged`, mutually exclusive
+  with `--logged`), `--out DIR` keeps both trees plus `DIR/base.key`, and `--base-corpus DIR` reuses
+  a kept base side read-only (keyed by base SHA, resolved backend — unresolved `auto` is refused for
   reuse, modes, worktree-path embedding — required to be `no`, every reaching `OCANNL_*` env
   setting including build-reaching `OCANNL_TOOL_*` hooks, exact alias list, and `base.status` file
   counts; `--out` inside `DIR` and any mismatch refuse with exit 2 naming the field). The search is off because a timed
@@ -8560,8 +8568,9 @@ box.
 - Values computed EAGERLY at initialization are a different class, outside the list: they are read
   when the module is linked in, before any test code runs, so no in-process statement reaches
   them at all -- the bootstrap keys and the profile pick, the debug runtime's settings, and the
-  snapshots behind `Utils.settings` (`Utils.restore_settings`), `Low_level.virtualize_settings` and
-  `Tensor.default_value_prec`. Most of them land in a mutable handle a test sets directly instead.
+  snapshots behind `Utils.settings` (`Utils.restore_settings`) and `Tensor.default_value_prec`. Most
+  of them land in a mutable handle a test sets directly instead. (`Low_level.virtualize_settings`
+  moved to first-use lazy initialization in gh-ocannl-2920 and is listed below.)
 - What counts as a process-lifetime read is `Config_key_scan.process_lifetime_reads`' closed list
   of forms, over the libraries' sources (`arrayjit/lib`, `tensor`, `lib`): a `lazy e` or
   `Lazy.from_fun e` no `fun` encloses (a nested module's or a functor body's included), and the
@@ -8591,6 +8600,9 @@ box.
   `cc_pool_core_class`.
 - `cuda_backend.ml`: `cuda_kernel_cache_mib`.
 - `hip_backend.ml`: `hip_kernel_cache_mib`, `hip_scratch_validation`.
+- `low_level.ml`: `inline_complex_computations`, `inline_scalar_constexprs`,
+  `inline_simple_computations`, `virtualize_footprint_materialization`,
+  `virtualize_max_inline_fanin`, `virtualize_max_inline_reduction`, `virtualize_max_visits`.
 - `metal_backend.ml`: `metal_kernel_cache_mib`.
 - `persistence.ml`: `checkpoint_load_mmap`.
 - `row.ml`: `debug_check_retired_solver_vars`, `max_shape_error_origins`,

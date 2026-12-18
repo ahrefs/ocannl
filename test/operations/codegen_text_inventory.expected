@@ -359,6 +359,8 @@ test/operations/runtime_integer_power.ml [run by @test/operations/runtest-runtim
     "ocannl_powi_"
 test/operations/scan_loop.ml [renders generated text in memory; run by @test/operations/runtest-scan_loop]
 test/operations/schedule_batch_grid.ml [run by @test/operations/runtest-schedule_batch_grid; also pins text this scan cannot name: untraced callback]
+test/operations/schedule_cache_settings_generation.ml [run by @test/operations/runtest-schedule_cache_settings_generation]
+    "sgsg_probe_narrow"
 test/operations/schedule_contraction_nest.ml [run by @test/operations/runtest-schedule_contraction_nest; also pins text this scan cannot name: computed fragment, untraced callback]
 test/operations/schedule_conv_gemm.ml [run by @test/operations/runtest-schedule_conv_gemm, @test/operations/runtest-schedule_conv_gemm-tf32; also pins text this scan cannot name: untraced callback]
     "fragment_"
@@ -786,6 +788,7 @@ so, listed next, and the goldens' families say which backends a change has to be
 @test/operations/runtest-runtime_integer_power
 @test/operations/runtest-scan_loop
 @test/operations/runtest-schedule_batch_grid
+@test/operations/runtest-schedule_cache_settings_generation
 @test/operations/runtest-schedule_contraction_nest
 @test/operations/runtest-schedule_conv_gemm
 @test/operations/runtest-schedule_conv_gemm-tf32
@@ -1004,6 +1007,7 @@ test/operations/narrow_storage_compute.ml [through Ll_test.link; run by @test/op
 test/operations/narrow_uniform_bound.ml [through Ll_test.execute; run by @test/operations/runtest-narrow_uniform_bound]
 test/operations/observability_query.ml [through Ll_test.link; run by @test/operations/runtest-observability_query]
 test/operations/one_hot_cast_twin.ml [through Ll_test.execute; run by @test/operations/runtest-one_hot_cast_twin]
+test/operations/one_hot_local_scope.ml [through Ll_test.optimize_and_execute; run by @test/operations/runtest-one_hot_local_scope]
 test/operations/online_softmax.ml [staged callback; through Ll_test.execute; run by @test/operations/runtest-online_softmax, @test/operations/runtest-online_softmax_fast_math, @test/operations/runtest-online_softmax_fp_licences]
 test/operations/online_softmax_block.ml [through Ll_test.link; run by @test/operations/runtest-online_softmax_block, @test/operations/runtest-online_softmax_block_fast_math]
 test/operations/op_table_compile.ml [as-written lowering; through Ll_test.execute; run by @test/operations/runtest-op_table_compile]
@@ -1187,6 +1191,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @test/operations/runtest-narrow_uniform_bound
 @test/operations/runtest-observability_query
 @test/operations/runtest-one_hot_cast_twin
+@test/operations/runtest-one_hot_local_scope
 @test/operations/runtest-online_softmax
 @test/operations/runtest-online_softmax_block
 @test/operations/runtest-online_softmax_block_fast_math

@@ -1,29 +1,33 @@
-(* gh-ocannl-2875: one resolved cache regime per schedule-cache and placement-store operation.
+(* gh-ocannl-2875, gh-ocannl-2919: one resolved cache regime per schedule-cache and placement-store
+   operation, paired with the settings-generation guard.
 
    A cache operation uses one resolved [Schedule_cache.regime] for its filename key, its stored
    entry self-description, and its replay guard. Re-evaluating [Schedule_cache.codegen_tag],
-   [Schedule_cache.numerics_tag] or [Schedule_cache.objective_tag] between those steps lets a
+   [Schedule_cache.numerics_tag] or [Schedule_cache.objective_tag] between those steps would let a
    configuration or numerics change split the filename key from the entry stored under it, leaving
-   an entry that no regime can replay.
+   an entry that no regime can replay. Since gh-ocannl-2919, mutating a tracked regime-affecting
+   setting mid-operation (before or during a search) also refuses the operation with
+   [Utils.Settings_changed] rather than storing or shipping across regimes, while a post-compilation
+   flip inside [Train.tune_placements]'s [~on_ship] callback still persists consistent initial
+   [regime] metadata.
 
    Note on the codegen key flipped here: [buffer_aliasing] is read per call by
    [Schedule_cache.codegen_tag] on every backend (unlike [cc_grid_min_updates], which is read once
    when [Context.hardware_limits] constructs [limits.codegen_tag]).
 
-   Three legs using [Scripted_search] and [Test_utils.with_policy], with refusal waivers filtered by
+   Four legs using [Scripted_search] and [Test_utils.with_policy], with refusal waivers filtered by
    operation and entry kind, absence-of-store-attempt checks kept independent of store refusals, and
    two clean placement recordings so [not_every_store_refused] judges both schedule and placement
-   store groups: 1. [Autotune.Make] (codegen flip between resolution and [key_of]): flip
-   [buffer_aliasing] inside [timing_identity] on a pointwise graph (no intermediates to alias):
-   filename key, stored [entry.codegen], and warm replay all agree on the initial codegen tag. 2.
-   [Autotune.tune] (store-time numerics check): flip [Ir.Numerics.set_policy] once from A to B
-   during a search: require a recorded keyed schedule lookup so caching was active, and assert that
-   no schedule store is attempted (waiving only on lookup refusals, never store refusals). 3.
-   [Train.tune_placements] (post-search [~on_ship] flip): flip [buffer_aliasing],
+   store groups: 0. Pure [Schedule_cache.resolve_regime]: flipping [buffer_aliasing] after
+   resolution leaves [SC.cache_key ~regime], [SC.regime_codegen], and [SC.entry_matches_regime]
+   agreed on the initial tag. 1. [Autotune.Make] (pre-search codegen flip inside [timing_identity]):
+   refuses with [Utils.Settings_changed] and attempts no schedule store. 2. [Autotune.tune]
+   (mid-search numerics flip): refuses with [Utils.Settings_changed] and attempts no schedule store.
+   3. [Train.tune_placements] (post-compilation [~on_ship] flip): flip [buffer_aliasing],
    [Ir.Numerics.set_policy], and [autotune_timing] after all arms and compilation finish, right
    before [persist]: filename key, stored [placement_entry.{codegen,numerics,objective}], and warm
-   replay all agree on the initial regime, alongside a second clean placement recording so placement
-   stores have their own unwaived group. *)
+   replay all agree on the initial regime, alongside a second clean placement recording so both
+   schedule and placement store ledgers have two keyed producers. *)
 
 open Base
 open Ocannl
@@ -35,9 +39,6 @@ module Asgns = Ir.Assignments
 module Cache_plant = Test_utils.Cache_plant
 
 let cache_dir = "autotune_cache_regime_agreement"
-
-let replayed (r : Autotune.report) =
-  match r.Autotune.outcome with Autotune.Cache_replay -> true | _ -> false
 
 let named name (comp : Asgns.comp) : Asgns.comp =
   { comp with asgns = Asgns.Block_comment (name, comp.asgns) }
@@ -87,6 +88,7 @@ module Hooked_timing_driver : module type of Autotune.Context_driver = struct
 end
 
 module Hooked_autotune = Autotune.Make (Hooked_timing_driver)
+module Observing = Autotune.Make (Scripted_search.Driver)
 
 let with_timing_identity_hook hook f =
   let prev = !timing_identity_hook in
@@ -99,11 +101,24 @@ let with_auto_ctx f =
 
 let initial_settings = [ ("buffer_aliasing", "false"); ("autotune_timing", "queued") ]
 
-let run_search ?tune ~policy ~tag ~measure comp =
+let run_search_outcome ?(tune = Observing.tune) ~policy ~measure comp =
   Test_utils.with_policy (fun _ -> policy) @@ fun () ->
   with_auto_ctx @@ fun ctx ->
-  Scripted_search.search ~settings:initial_settings ~ctx ~cache_dir ~beam_width:1 ~rounds:1 ?tune
-    ~tag ~measure comp
+  let ((outcome, observed), ios), record =
+    Scripted_search.scripted ~settings:initial_settings ~measure (fun () ->
+        SC.recording_cache_io (fun () ->
+            Scripted_search.with_observed_identity (fun () ->
+                match
+                  tune ~beam_width:1 ~rounds:1 ~repeats:1 ~cache_dir ctx comp Ir.Indexing.Empty
+                with
+                | child, _routine ->
+                    Context.release child;
+                    `Ok
+                | exception Utils.Settings_changed { operation; started_at; observed_at } ->
+                    `Settings_changed (operation, started_at, observed_at))))
+  in
+  let identity = Option.value_exn ~here:[%here] observed in
+  (outcome, ios, record.windows, identity)
 
 type placement_run = {
   shipped : Train.shipped;
@@ -193,50 +208,80 @@ let () =
   let%op c2 = relu (a2 + b2) in
   let comp_placement_2 = named "scra_placement_2" (Train.forward c2) in
 
-  (* --- Leg 1: Autotune.Make flips buffer_aliasing between regime resolution and key_of --- *)
+  (* --- Leg 0: Pure Schedule_cache.resolve_regime freezes metadata against later flips --- *)
+  let regime_frozen_ok =
+    with_auto_ctx @@ fun ctx ->
+    let facts = Context.backend_facts ctx in
+    let limits = Context.hardware_limits ctx in
+    let backend = Context.backend_name ctx in
+    let timing_id =
+      Some
+        { Ir.Backend_intf.device_signature = "scra-synthetic-device"; toolchain_signature = None }
+    in
+    let canon = ref None in
+    let cctx, _ =
+      Context.compile
+        ~lowered_transform:(fun opt ->
+          canon := Some (SC.canonicalize ~static_indices:[] opt);
+          [ opt ])
+        ctx comp_codegen Ir.Indexing.Empty
+    in
+    Context.release cctx;
+    let canon = Option.value_exn ~here:[%here] !canon in
+    Test_utils.with_policy (fun _ -> policy_a) @@ fun () ->
+    Utils.with_stated_config initial_settings @@ fun () ->
+    let capabilities = Context.codegen_capabilities ctx in
+    let regime = SC.resolve_regime ~facts ~limits ~capabilities ~backend () in
+    Utils.state_config ~key:"buffer_aliasing" ~data:"true";
+    Utils.state_config ~key:"autotune_timing" ~data:"isolated";
+    Numerics.set_policy policy_b;
+    let key =
+      Option.value_exn ~here:[%here] (SC.cache_key ~timing_identity:timing_id ~regime canon)
+    in
+    let entry =
+      Cache_plant.entry ~backend:(SC.regime_backend regime) ~numerics:(SC.regime_numerics regime)
+        ~codegen:(SC.regime_codegen regime) ~objective:(SC.regime_objective regime)
+        ~source_digest:(SC.digest canon) ~best_ms:1.0 ~baseline_ms:2.0 ()
+    in
+    String.equal (SC.regime_codegen regime) codegen_off
+    && String.equal (SC.regime_numerics regime) numerics_a
+    && String.equal (SC.regime_objective regime) objective_queued
+    && String.is_substring key ~substring:("-c" ^ codegen_off ^ "-")
+    && String.is_substring key ~substring:("-n" ^ numerics_a ^ "-")
+    && SC.entry_matches_regime regime ~digest:(SC.digest canon) entry
+  in
+  p "resolve_regime freezes key, entry tags and entry_matches_regime against subsequent flips"
+    regime_frozen_ok;
+
+  (* --- Leg 1: Autotune.Make flips buffer_aliasing inside timing_identity (gh-ocannl-2919) --- *)
   Scripted_search.clear_cache_dir cache_dir;
   let cold1_hook_fired = ref false in
-  let cold1 =
+  let cold1_outcome, cold1_ios, cold1_windows, cold1_identity =
     with_timing_identity_hook
       (fun () ->
         cold1_hook_fired := true;
         Utils.state_config ~key:"buffer_aliasing" ~data:"true")
       (fun () ->
-        run_search ~tune:Hooked_autotune.tune ~policy:policy_a ~tag:"leg1_cold"
+        run_search_outcome ~tune:Hooked_autotune.tune ~policy:policy_a
           ~measure:(fun _ -> 1.0)
           comp_codegen)
   in
-  let leg1_key_and_entry, lookup1_ios =
-    SC.recording_cache_io (fun () ->
-        match
-          List.filter (SC.entry_keys ~dir:cache_dir) ~f:(fun k ->
-              not (String.is_prefix k ~prefix:"abandonment-"))
-        with
-        | [ k ] -> Option.map (SC.lookup ~dir:cache_dir ~key:(Some k)) ~f:(fun e -> (k, e))
-        | _ -> None)
-  in
-  let warm1 = run_search ~policy:policy_a ~tag:"leg1_warm" ~measure:(fun _ -> 1.0) comp_codegen in
-  Cache_plant.unless_unkeyed_or_refused ~identity:cold1.identity
-    (schedule_stores cold1.ios @ schedule_lookups lookup1_ios)
-    "autotune codegen flip: hook fired and filename/entry agree on initial codegen tag"
-    (!cold1_hook_fired
-    && (not (List.is_empty cold1.windows))
+  Cache_plant.unless_unkeyed_or_refused ~identity:cold1_identity (schedule_lookups cold1_ios)
+    "autotune pre-search codegen flip: hook fired, refuses with Settings_changed, and stores \
+     nothing"
+    (!cold1_hook_fired && has_schedule_lookup cold1_ios
+    && (not (List.is_empty cold1_windows))
+    && (not (has_schedule_store cold1_ios))
     &&
-    match leg1_key_and_entry with
-    | Some (key, entry) ->
-        String.equal entry.SC.codegen codegen_off
-        && String.is_substring key ~substring:("-c" ^ entry.SC.codegen ^ "-")
-    | None -> false);
-  Cache_plant.unless_unkeyed_or_refused
-    ~identity:(cold1.identity && warm1.identity)
-    (schedule_stores cold1.ios @ schedule_lookups warm1.ios)
-    "autotune codegen flip: warm tune replays under the initial regime" (replayed warm1.report);
+    match cold1_outcome with
+    | `Settings_changed (op, s, o) -> String.equal op "Autotune.tune" && o > s
+    | `Ok -> false);
 
-  (* --- Leg 2: Autotune.tune store-time numerics check (monotonic A -> B mid-search flip) --- *)
+  (* --- Leg 2: Autotune.tune mid-search numerics flip refuses via settings guard --- *)
   Scripted_search.clear_cache_dir cache_dir;
   let flipped_to_b = ref false in
-  let cold2 =
-    run_search ~policy:policy_a ~tag:"leg2_numerics"
+  let cold2_outcome, cold2_ios, cold2_windows, cold2_identity =
+    run_search_outcome ~policy:policy_a
       ~measure:(fun _ ->
         if not !flipped_to_b then (
           flipped_to_b := true;
@@ -247,11 +292,16 @@ let () =
   (* Require a recorded keyed lookup so caching was active on this run, and waive only on lookup
      refusals -- never store refusals -- so a refused attempted store cannot waive absence of a
      store attempt. *)
-  Cache_plant.unless_unkeyed_or_refused ~identity:cold2.identity (schedule_lookups cold2.ios)
-    "autotune mid-search numerics flip: keyed lookup ran, flip fired, and no store is attempted"
-    (has_schedule_lookup cold2.ios && !flipped_to_b
-    && (not (List.is_empty cold2.windows))
-    && not (has_schedule_store cold2.ios));
+  Cache_plant.unless_unkeyed_or_refused ~identity:cold2_identity (schedule_lookups cold2_ios)
+    "autotune mid-search numerics flip: keyed lookup ran, refuses with Settings_changed, and no \
+     store is attempted"
+    (has_schedule_lookup cold2_ios && !flipped_to_b
+    && (not (List.is_empty cold2_windows))
+    && (not (has_schedule_store cold2_ios))
+    &&
+    match cold2_outcome with
+    | `Settings_changed (op, s, o) -> String.equal op "Autotune.tune" && o > s
+    | `Ok -> false);
 
   (* --- Leg 3: Train.tune_placements post-search on_ship flip + second clean placement store --- *)
   Scripted_search.clear_cache_dir cache_dir;
@@ -326,7 +376,6 @@ let () =
   let schedule_store_ledger = Cache_plant.store_ledger () in
   List.iter
     [
-      { Cache_plant.keyed = cold1.identity; ios = schedule_stores cold1.ios };
       { Cache_plant.keyed = cold3.identity; ios = schedule_stores cold3.ios };
       { Cache_plant.keyed = cold3_second.identity; ios = schedule_stores cold3_second.ios };
     ]

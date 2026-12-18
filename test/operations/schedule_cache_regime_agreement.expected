@@ -1,9 +1,9 @@
 precondition: buffer_aliasing separates Schedule_cache.codegen_tag: true
 precondition: tf32_matmuls separates Schedule_cache.numerics_tag: true
 precondition: autotune_timing separates Schedule_cache.objective_tag: true
-autotune codegen flip: hook fired and filename/entry agree on initial codegen tag: true
-autotune codegen flip: warm tune replays under the initial regime: true
-autotune mid-search numerics flip: keyed lookup ran, flip fired, and no store is attempted: true
+resolve_regime freezes key, entry tags and entry_matches_regime against subsequent flips: true
+autotune pre-search codegen flip: hook fired, refuses with Settings_changed, and stores nothing: true
+autotune mid-search numerics flip: keyed lookup ran, refuses with Settings_changed, and no store is attempted: true
 placement store flip: on_ship fired and filename/entry agree on initial codegen tag: true
 placement store flip: filename key and stored entry agree on initial numerics tag: true
 placement store flip: filename key and stored entry agree on initial objective tag: true

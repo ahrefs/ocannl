@@ -253,9 +253,7 @@ module Multidev (Backend : For_add_scheduler) :
     let n =
       lazy
         (let policy_width = Cc_backend.effective_pool_width () in
-         let configured =
-           Int.of_string @@ Utils.get_global_arg ~default:"0" ~arg_name:"multidev_num_devices"
-         in
+         let configured = Utils.registered_int ~arg_name:"multidev_num_devices" in
          if configured > 0 then configured else policy_width)
     in
     fun () -> Lazy.force n

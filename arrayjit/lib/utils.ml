@@ -113,6 +113,9 @@ type config_key_class =
 type config_value_kind =
   | Flag  (** {!bool_of_config_string}: [true]/[1] and [false]/[0], any case, stripped *)
   | Integer  (** [Int.of_string] of the stripped text *)
+  | Integer_or_unset
+      (** an optional integer: empty after stripping means unset, otherwise [Int.of_string] of the
+          stripped text *)
   | Exact_integer
       (** [Int.of_string] of the text as stated, unstripped: a key whose reader refuses surrounding
           whitespace rather than reading past it ([Assignments.limit_constant_fill_size]) *)
@@ -167,22 +170,24 @@ let config_key_registry : config_key_group list =
       {
         why = "an optimizer decision: it changes the code that comes out of lowering";
         keys =
-          plain
-            [
-              "virtualize_max_visits";
-              "virtualize_max_inline_reduction";
-              "virtualize_max_inline_fanin";
-              "virtualize_footprint_materialization";
-              "inline_scalar_constexprs";
-              "inline_simple_computations";
-              "inline_complex_computations";
-              "memory_budget";
-              "online_softmax";
-              "online_softmax_backward";
-              "online_softmax_block";
-              "winograd_conv";
-              "prefix_scan";
-            ];
+          [
+            with_default "virtualize_max_visits" Integer "1";
+            with_default "virtualize_max_inline_reduction" Integer "16";
+            with_default "virtualize_max_inline_fanin" Integer "8";
+          ]
+          @ plain
+              [
+                "virtualize_footprint_materialization";
+                "inline_scalar_constexprs";
+                "inline_simple_computations";
+                "inline_complex_computations";
+                "memory_budget";
+                "online_softmax";
+                "online_softmax_backward";
+                "online_softmax_block";
+                "winograd_conv";
+                "prefix_scan";
+              ];
       };
     Code_borne_keys
       {
@@ -206,7 +211,7 @@ let config_key_registry : config_key_group list =
           "it decides a tensor node's placement class, which the canonical digest carries: \
            identical code over [Local] scratch and over an [On_device] buffer generates different \
            kernels";
-        keys = plain [ "stack_threshold_in_bytes" ];
+        keys = [ with_default "stack_threshold_in_bytes" Integer "16384" ];
       };
     Keyed_keys
       {
@@ -237,22 +242,23 @@ let config_key_registry : config_key_group list =
           "a cc-backend codegen knob: rendering or compiling a kernel reads it, after the lowered \
            code the digest names";
         keys =
-          plain
-            [
-              "cc_backend_optimization_level";
-              "cc_backend_compiler_command";
-              "cc_backend_arch_flags";
-              "cc_backend_simd_flags";
-              "cc_backend_fp_contract";
-              "cc_backend_fast_math";
-              "cc_kernel_part_weight";
-              "cc_vector_bytes";
-              "cc_vector_registers";
-              "cc_fp16_arithmetic";
-              "cc_parallel_grid";
-              "cc_parallel_chunks";
-            ]
+          [ with_default "cc_backend_optimization_level" Integer "3" ]
+          @ plain
+              [
+                "cc_backend_compiler_command";
+                "cc_backend_arch_flags";
+                "cc_backend_simd_flags";
+                "cc_backend_fp_contract";
+                "cc_backend_fast_math";
+                "cc_kernel_part_weight";
+              ]
           @ [
+              with_default "cc_vector_bytes" Integer "-1";
+              with_default "cc_vector_registers" Integer "-1";
+            ]
+          @ plain [ "cc_fp16_arithmetic"; "cc_parallel_grid" ]
+          @ [
+              with_default "cc_parallel_chunks" Integer "0";
               with_default "cc_grid_private_bytes_cap" Integer "262144";
               with_default "cc_grid_min_updates" Integer "16384";
             ];
@@ -486,8 +492,8 @@ let config_key_registry : config_key_group list =
           [
             with_default "tune_inline_flips" Integer "0";
             with_default "tune_flip_ordering" Keyword "profitable";
-          ]
-          @ plain [ "tune_flip_profit_margin" ];
+            with_default "tune_flip_profit_margin" Float_number "1.25";
+          ];
       };
     Placement_shaping_keys
       {
@@ -659,16 +665,18 @@ let config_key_registry : config_key_group list =
               "log_main_domain_to_stdout";
               "log_file_stem";
               "prev_run_prefix";
-              "toc_entry_minimal_depth";
-              "toc_entry_minimal_size";
-              "toc_entry_minimal_span";
-              "debug_highlights";
-              "debug_highlight_pcre";
-              "diff_ignore_pattern_pcre";
-              "diff_max_distance_factor";
-              "debug_scope_id_pairs";
-              "debug_log_truncate_children";
-              "debug_log_prune_upto";
+            ]
+          @ [
+              with_default "toc_entry_minimal_depth" Integer_or_unset "";
+              with_default "toc_entry_minimal_size" Integer_or_unset "";
+              with_default "toc_entry_minimal_span" Keyword "";
+            ]
+          @ plain [ "debug_highlights"; "debug_highlight_pcre"; "diff_ignore_pattern_pcre" ]
+          @ [ with_default "diff_max_distance_factor" Integer_or_unset "" ]
+          @ plain [ "debug_scope_id_pairs" ]
+          @ [
+              with_default "debug_log_truncate_children" Integer_or_unset "";
+              with_default "debug_log_prune_upto" Integer_or_unset "";
             ];
       };
     Execution_neutral_keys
@@ -686,11 +694,10 @@ let config_key_registry : config_key_group list =
                 "hip_scratch_validation";
                 "cc_backend_verify_codesign";
                 "cc_backend_post_compile_timeout";
-                "max_shape_error_origins";
-                "shape_error_full_sexp";
-                "shape_substitution_cross_check";
-                "device_init_deadline";
-              ];
+              ]
+          @ [ with_default "max_shape_error_origins" Integer "20" ]
+          @ plain
+              [ "shape_error_full_sexp"; "shape_substitution_cross_check"; "device_init_deadline" ];
       };
     Execution_neutral_keys
       {
@@ -755,16 +762,16 @@ let config_key_registry : config_key_group list =
            host memory. The kernels are unchanged, and every candidate of a search meets the same \
            mechanics as every other";
         keys =
-          plain
-            [
-              "multidev_num_devices";
-              "cuda_printf_fifo_size";
-              "cuda_host_register_min_bytes";
-              "hip_printf_fifo_size";
-              "exit_stream_teardown_timeout";
-              "fixed_state_for_init";
-              "checkpoint_load_mmap";
-            ];
+          [ with_default "multidev_num_devices" Integer "0" ]
+          @ plain
+              [
+                "cuda_printf_fifo_size";
+                "cuda_host_register_min_bytes";
+                "hip_printf_fifo_size";
+                "exit_stream_teardown_timeout";
+                "fixed_state_for_init";
+                "checkpoint_load_mmap";
+              ];
       };
     Execution_neutral_keys
       {
@@ -831,6 +838,8 @@ let canonical_config_value kind stated =
   match kind with
   | Flag -> Option.map (config_flag_of_string s) ~f:Bool.to_string
   | Integer -> Option.map (Int.of_string_opt s) ~f:Int.to_string
+  | Integer_or_unset ->
+      if String.is_empty s then Some "" else Option.map (Int.of_string_opt s) ~f:Int.to_string
   | Exact_integer -> Option.map (Int.of_string_opt stated) ~f:Int.to_string
   | Float_number -> Option.map (number s) ~f:Float.to_string
   | Keyword -> Some (String.lowercase s)
@@ -1466,9 +1475,52 @@ let stated_config_args : (string, string) Hashtbl.t = Hashtbl.create (module Str
    configuration back. *)
 let global_args_lock = Stdlib.Mutex.create ()
 
-(* [stated_config_args]'s lookup, for a caller already holding [global_args_lock]. *)
+(* gh-ocannl-2919: monotonic counter for tracked mutations of cache-identity-reaching settings
+   ([Code_borne | Keyed _] in [stated_config_args], plus [Ir.Numerics.set_policy]). Both reads and
+   mutation+increment commits hold [global_args_lock] so no domain observes a completed write paired
+   with the old generation or starts an operation between an increment and its write. *)
+let settings_generation_counter = ref 0
+
+let key_affects_regime key =
+  match classify_config_key key with
+  | Some ((Code_borne | Keyed _), _) -> true
+  | Some ((Aggregate | Search_shaping | Placement_shaping | Untimed_model | Execution_neutral), _)
+  | None ->
+      false
+
+let settings_generation () =
+  Stdlib.Mutex.protect global_args_lock (fun () -> !settings_generation_counter)
+
+let with_settings_mutation f =
+  Stdlib.Mutex.protect global_args_lock (fun () ->
+      let result = f () in
+      Int.incr settings_generation_counter;
+      result)
+
+exception Settings_changed of { operation : string; started_at : int; observed_at : int }
+
+let () =
+  Stdlib.Printexc.register_printer (function
+    | Settings_changed { operation; started_at; observed_at } ->
+        Some
+          (Printf.sprintf
+             "OCANNL: %s refused because regime-affecting settings changed during the operation \
+              (generation %d -> %d; gh-ocannl-2919)"
+             operation started_at observed_at)
+    | _ -> None)
+
+(* [stated_config_args]'s lookup and update helpers, for callers already holding
+   [global_args_lock]. *)
 let find_stated key = Hashtbl.find stated_config_args key
 let stated_config key = Stdlib.Mutex.protect global_args_lock (fun () -> find_stated key)
+
+let apply_stated_config_locked ~key next =
+  let prev = find_stated key in
+  if not (Option.equal String.equal prev next) then (
+    (match next with
+    | Some data -> Hashtbl.set stated_config_args ~key ~data
+    | None -> Hashtbl.remove stated_config_args key);
+    if key_affects_regime key then Int.incr settings_generation_counter)
 
 let state_config ~key ~data =
   (* The reads look a key up as it is registered: lowercase letters, digits and underscores, without
@@ -1505,10 +1557,10 @@ let state_config ~key ~data =
               a program's statement of its configuration and its commandline must agree \
               (gh-ocannl-2354)"
              key data arg));
-  Stdlib.Mutex.protect global_args_lock (fun () -> Hashtbl.set stated_config_args ~key ~data)
+  Stdlib.Mutex.protect global_args_lock (fun () -> apply_stated_config_locked ~key (Some data))
 
 let unstate_config key =
-  Stdlib.Mutex.protect global_args_lock (fun () -> Hashtbl.remove stated_config_args key)
+  Stdlib.Mutex.protect global_args_lock (fun () -> apply_stated_config_locked ~key None)
 
 let with_stated_config settings f =
   let saved =
@@ -1521,10 +1573,7 @@ let with_stated_config settings f =
       f ())
     ~finally:(fun () ->
       Stdlib.Mutex.protect global_args_lock (fun () ->
-          List.iter (List.rev saved) ~f:(fun (key, prior) ->
-              match prior with
-              | Some data -> Hashtbl.set stated_config_args ~key ~data
-              | None -> Hashtbl.remove stated_config_args key)))
+          List.iter (List.rev saved) ~f:(fun (key, prior) -> apply_stated_config_locked ~key prior)))
 
 (* The payloads are embedded rather than installed as files: the config search walks up from the
    working directory and would find the USER's config, so a shipped preset file would need
@@ -1993,6 +2042,7 @@ let unchecked_global_arg_with_source ~default ~arg_name:n =
 let registered_getter_of_kind = function
   | Flag -> "registered_flag"
   | Integer | Exact_integer -> "registered_int"
+  | Integer_or_unset -> "registered_int_or_unset"
   | Float_number -> "registered_float"
   | Keyword -> "registered_keyword"
   | Text -> "registered_text"
@@ -2055,6 +2105,7 @@ let registered_canonical ~getter ~arg_name =
             match kind with
             | Flag -> "a boolean: true, false, 1 or 0"
             | Integer | Exact_integer -> "an integer"
+            | Integer_or_unset -> "an integer, or nothing to leave it unset"
             | Float_number -> "a number"
             | Keyword -> "a mode name"
             | Text -> "text"
@@ -2069,6 +2120,11 @@ let registered_flag ~arg_name =
 
 let registered_int ~arg_name =
   Int.of_string (registered_canonical ~getter:"registered_int" ~arg_name)
+
+let registered_int_or_unset ~arg_name =
+  match registered_canonical ~getter:"registered_int_or_unset" ~arg_name with
+  | "" -> None
+  | n -> Some (Int.of_string n)
 
 let registered_float ~arg_name =
   Float.of_string (registered_canonical ~getter:"registered_float" ~arg_name)
@@ -2947,30 +3003,36 @@ let get_local_debug_runtime =
   in
   let toc_entry_minimal_depth =
     Option.to_list
-    @@ str_nonempty ~f:(fun arg -> Minidebug_runtime.Minimal_depth (Int.of_string arg))
-    @@ get_global_arg ~default:"" ~arg_name:"toc_entry_minimal_depth"
+    @@ Option.map ~f:(fun n -> Minidebug_runtime.Minimal_depth n)
+    @@ registered_int_or_unset ~arg_name:"toc_entry_minimal_depth"
   in
   let toc_entry_minimal_size =
     Option.to_list
-    @@ str_nonempty ~f:(fun arg -> Minidebug_runtime.Minimal_size (Int.of_string arg))
-    @@ get_global_arg ~default:"" ~arg_name:"toc_entry_minimal_size"
+    @@ Option.map ~f:(fun n -> Minidebug_runtime.Minimal_size n)
+    @@ registered_int_or_unset ~arg_name:"toc_entry_minimal_size"
   in
   let toc_entry_minimal_span =
-    let arg = get_global_arg ~default:"" ~arg_name:"toc_entry_minimal_span" in
-    if String.is_empty arg then []
-    else
-      let arg, period = (String.prefix arg (String.length arg - 2), String.suffix arg 2) in
-      let period =
-        match period with
-        | "ns" -> Mtime.Span.ns
-        | "us" -> Mtime.Span.us
-        | "ms" -> Mtime.Span.ms
-        | _ ->
-            invalid_arg
-            @@ "ocannl_toc_entry_minimal_span setting should end with one of: ns, us, ms; found: "
-            ^ period
-      in
-      [ Minidebug_runtime.Minimal_span Mtime.Span.(Int.of_string arg * period) ]
+    let parse arg =
+      if String.is_empty arg then Some []
+      else
+        let len = String.length arg in
+        if len < 3 then None
+        else
+          let count_s, unit_s = (String.prefix arg (len - 2), String.suffix arg 2) in
+          let period =
+            match unit_s with
+            | "ns" -> Some Mtime.Span.ns
+            | "us" -> Some Mtime.Span.us
+            | "ms" -> Some Mtime.Span.ms
+            | _ -> None
+          in
+          match (Int.of_string_opt count_s, period) with
+          | Some n, Some p when n >= 0 -> Some [ Minidebug_runtime.Minimal_span Mtime.Span.(n * p) ]
+          | _ -> None
+    in
+    registered_keyword ~arg_name:"toc_entry_minimal_span"
+      ~expected:"a non-negative integer followed by ns, us or ms, or nothing to leave it unset"
+      ~parse
   in
   let toc_entry =
     Minidebug_runtime.And (toc_entry_minimal_depth @ toc_entry_minimal_size @ toc_entry_minimal_span)
@@ -2987,9 +3049,7 @@ let get_local_debug_runtime =
   let diff_ignore_pattern =
     str_nonempty ~f:Re.Pcre.re @@ get_global_arg ~default:"" ~arg_name:"diff_ignore_pattern_pcre"
   in
-  let max_distance_factor =
-    str_nonempty ~f:Int.of_string @@ get_global_arg ~default:"" ~arg_name:"diff_max_distance_factor"
-  in
+  let max_distance_factor = registered_int_or_unset ~arg_name:"diff_max_distance_factor" in
   let scope_id_pairs =
     let pairs_str = get_global_arg ~default:"" ~arg_name:"debug_scope_id_pairs" in
     if String.is_empty pairs_str then []
@@ -3002,13 +3062,8 @@ let get_local_debug_runtime =
                   (Int.of_string (String.strip id1), Int.of_string (String.strip id2)))
           | _ -> None)
   in
-  let truncate_children =
-    str_nonempty ~f:Int.of_string
-    @@ get_global_arg ~default:"" ~arg_name:"debug_log_truncate_children"
-  in
-  let prune_upto =
-    str_nonempty ~f:Int.of_string @@ get_global_arg ~default:"" ~arg_name:"debug_log_prune_upto"
-  in
+  let truncate_children = registered_int_or_unset ~arg_name:"debug_log_truncate_children" in
+  let prune_upto = registered_int_or_unset ~arg_name:"debug_log_prune_upto" in
   let name = get_global_arg ~default:"debug" ~arg_name:"log_file_stem" in
   (* The log a file-backed runtime writes: the database backend writes one even when the main domain
      logs to stdout. *)

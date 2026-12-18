@@ -25,6 +25,8 @@ let read_registered_canonical (kind : Utils.config_value_kind) ~arg_name =
   match kind with
   | Flag -> Bool.to_string (Utils.registered_flag ~arg_name)
   | Integer | Exact_integer -> Int.to_string (Utils.registered_int ~arg_name)
+  | Integer_or_unset ->
+      Option.value_map (Utils.registered_int_or_unset ~arg_name) ~default:"" ~f:Int.to_string
   | Float_number -> Float.to_string (Utils.registered_float ~arg_name)
   | Keyword -> Utils.registered_keyword ~arg_name ~expected:"anything" ~parse:Option.some
   | Text -> Utils.registered_text ~arg_name

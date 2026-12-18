@@ -11,8 +11,9 @@ open Ocannl_tensor
 
 (** Virtualization settings and debug toggles, for configuring a session from code. *)
 module CDSL : sig
-  val virtualize_settings : Ir.Low_level.virtualize_settings
-  (** The process-wide virtualization settings ({!Ir.Low_level.virtualize_settings}). *)
+  val virtualize_settings : unit -> Ir.Low_level.virtualize_settings
+  (** The process-wide virtualization settings, resolved on first call
+      ({!Ir.Low_level.virtualize_settings}). *)
 
   val enable_all_debugs : ?debug_logs:bool -> unit -> unit
   (** Raises the log level to at least 2 and turns on the build-directory debug files; with
@@ -654,8 +655,15 @@ val tune_placements :
     [Stack_overflow]), the same classes {!Ir.Schedule_outcome.classify_raw} refuses to classify, and
     a malformed registered setting ([Utils.Invalid_config_value], typed and naming the key, from an
     arm, a flip or the decision surface alike: contained, it would ship whichever placement happened
-    not to read the key). A [report] callback's own exception likewise propagates rather than
-    counting as an arm failure, and so does a failure that poisoned the lineage the arms share
+    not to read the key), and a mid-operation mutation of a tracked regime-affecting setting
+    ([Utils.Settings_changed], gh-ocannl-2919: changing {!Ir.Numerics.set_policy} or a
+    [Code_borne]/[Keyed] {!Utils.state_config} key, including changing it back, during lowering,
+    placement lookup/replay, arms, flips, compilation, or a [report]/[flip_report] callback on
+    either cold or replay paths). The [on_ship] callback runs {e after} compilation and its
+    settings-generation check have completed, so a post-compilation mutation inside [on_ship] does
+    not abort the already-shipped routine and the placement store still records the frozen initial
+    regime. A [report] callback's own exception likewise propagates rather than counting as an arm
+    failure, and so does a failure that poisoned the lineage the arms share
     ({!Context.poisoned_failure}): every timing run in the sibling would then refuse to execute, so
     the second arm can only burn a search proving it. Consumers attributing arms by arrival order
     should read {!Autotune.terminal_failure} — or match the report's [outcome] — before [best_ms],

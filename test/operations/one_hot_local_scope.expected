@@ -1,0 +1,25 @@
+bounded Where: virtual lookup stays inlined and rewrites unrounded to Get_dynamic: true
+bounded Where: virtual matches materialized by value: true
+bounded Where: materialized turns -0.0 into +0.0 (by bits): true
+bounded Where: virtual matches materialized by bits: true
+unbounded Where: virtual lookup stays inlined and rewrites unrounded to Get_dynamic: true
+unbounded Where: virtual matches materialized by value: true
+unbounded Where: materialized turns -0.0 into +0.0 (by bits): true
+unbounded Where: virtual matches materialized by bits: true
+bounded Mul: virtual lookup stays inlined and rewrites unrounded to Get_dynamic: true
+bounded Mul: virtual matches materialized by value: true
+bounded Mul: materialized turns -0.0 into +0.0 (by bits): true
+bounded Mul: virtual matches materialized by bits: true
+sibling bounded: rewrite_one_hot_reductions lowers to Get_dynamic without vocab loop: true
+sibling bounded: unbound_local_violation accepts rewritten IR: true
+sibling bounded: full pipeline compiles and executes without validate_local_binders refusal: true
+sibling bounded: executed values equal materialized twin: true
+sibling bounded: executed values equal materialized twin by bits: true
+sibling unbounded: rewrite_one_hot_reductions lowers to Get_dynamic without vocab loop: true
+sibling unbounded: unbound_local_violation accepts rewritten IR: true
+sibling unbounded: full pipeline compiles and executes without validate_local_binders refusal: true
+sibling unbounded: executed values equal materialized twin: true
+sibling unbounded: executed values equal materialized twin by bits: true
+f64->f32->f64: virtual lookup stays inlined and rewrites unrounded to Get_dynamic: true
+f64->f32->f64: materialized reduction narrows to f32: true
+f64->f32->f64: virtual reduction matches materialized f32 narrowing: true

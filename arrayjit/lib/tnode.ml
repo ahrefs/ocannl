@@ -363,8 +363,6 @@ let num_elems tn =
         (Printf.sprintf "Tnode.num_elems: element count for dims %s overflows int or is negative"
            (Indexing.dims_to_string dims))
 
-let size_in_bytes_peek tn = num_elems tn * Ops.prec_in_bytes (Lazy.force tn.storage_prec)
-
 let dims_without_padding tn =
   match Lazy.force tn.padding with
   | None -> Lazy.force tn.dims
@@ -446,6 +444,25 @@ let debug_name tn =
     ~namespace:(tn.namespace [@label_read "Tnode spells display names from the namespace"])
     ~id:tn.id ~label:tn.label ()
 
+let checked_size_in_bytes_peek tn =
+  Option.bind
+    (checked_numel (Lazy.force tn.dims))
+    ~f:(fun elems ->
+      Indexing.Checked.Int.mul ~lo:0 elems (Ops.prec_in_bytes (Lazy.force tn.storage_prec)))
+
+let size_in_bytes_peek tn =
+  match checked_size_in_bytes_peek tn with
+  | Some bytes -> bytes
+  | None ->
+      let elems = num_elems tn in
+      let prec = Lazy.force tn.storage_prec in
+      let elem_bytes = Ops.prec_in_bytes prec in
+      raise
+      @@ Utils.User_error
+           [%string
+             "Tensor node %{debug_name tn}: byte size (%{elems#Int} elements * %{elem_bytes#Int} \
+              bytes at %{Ops.prec_string prec}) overflows int"]
+
 let debug_memory_mode = function
   | None -> "unknown"
   | Some (mem, prov) ->
@@ -458,9 +475,7 @@ let debug_memory_mode = function
       ^ "/" ^ provenance_to_string prov
 
 let most_local_materialized_mode tn =
-  let stack_threshold_in_bytes =
-    Int.of_string @@ Utils.get_global_arg ~default:"16384" ~arg_name:"stack_threshold_in_bytes"
-  in
+  let stack_threshold_in_bytes = Utils.registered_int ~arg_name:"stack_threshold_in_bytes" in
   if
     stack_threshold_in_bytes > 0
     && num_elems tn > stack_threshold_in_bytes / (Ops.prec_in_bytes @@ Lazy.force tn.storage_prec)
@@ -1059,9 +1074,14 @@ let get_style ?(arg_name = "ll_ident_style") ?(no_dots = false) () =
 let header tn =
   let debug = Utils.settings.log_level > 0 in
   (* Derived from the dims and the storage precision whenever the dims are resolved, the same
-     condition [dims_to_string] prints them on (gh-ocannl-1369). *)
+     condition [dims_to_string] prints them on (gh-ocannl-1369). Display-only: render [<overflow>]
+     instead of raising when the byte count overflows [int]. *)
   let mem_size =
-    if Lazy.is_val tn.dims then Int.to_string_hum @@ size_in_bytes_peek tn else "<not-in-yet>"
+    if Lazy.is_val tn.dims then
+      match checked_size_in_bytes_peek tn with
+      | Some bytes -> Int.to_string_hum bytes
+      | None -> "<overflow>"
+    else "<not-in-yet>"
   in
   let repeating_nograd_idents = Hashtbl.create ~size:1 (module String) in
   let repeating_grad_idents = Hashtbl.create ~size:1 (module String) in
@@ -1245,9 +1265,20 @@ let create_from_padded ?namespace ~id ~label ~ndarray ~padding () =
 
 let create_with_reshape ~id ~label ~base_ndarray ~unpadded_dims ~padding ~from_padded () =
   let namespace = !current_namespace in
-  let debug = "Host array for " ^ get_debug_name ~namespace ~id ~label () in
+  let node_name = get_debug_name ~namespace ~id ~label () in
+  let debug = "Host array for " ^ node_name in
   let prec_val = Nd.get_prec base_ndarray in
   let dims = padded_dims ~id ~label ~unpadded_dims ~padding in
+  let checked_count ~what d =
+    match checked_numel d with
+    | Some n -> n
+    | None ->
+        raise
+        @@ Utils.User_error
+             [%string
+               "Tensor node %{node_name}: %{what} element count for dims %{Indexing.dims_to_string \
+                d} overflows int or is negative"]
+  in
   let init_buffer =
     lazy
       (let semantic_dims = Lazy.force unpadded_dims in
@@ -1258,10 +1289,8 @@ let create_with_reshape ~id ~label ~base_ndarray ~unpadded_dims ~padding ~from_p
            (* Use reshape to conform to inferred dims. [Nd.reshape] rather than a bare
               [Bigarray.reshape]: the view shares the source's bytes, and only the former keeps the
               source -- and hence its host-memory accounting -- alive for the view's lifetime. *)
-           (* [fold ~init:1] rather than [reduce_exn]: rank-0 tensors (empty dims) hold 1
-              element. *)
-           let total_elems = Array.fold padded_dims ~init:1 ~f:( * ) in
-           let source_total = Array.fold (Nd.dims base_ndarray) ~init:1 ~f:( * ) in
+           let total_elems = checked_count ~what:"target" padded_dims in
+           let source_total = checked_count ~what:"source" (Nd.dims base_ndarray) in
            if total_elems <> source_total then
              raise
              @@ Utils.User_error
@@ -1270,18 +1299,18 @@ let create_with_reshape ~id ~label ~base_ndarray ~unpadded_dims ~padding ~from_p
                      %{total_elems#Int} elements but source has %{source_total#Int} elements"];
            Nd.reshape base_ndarray padded_dims
        | Some _, false ->
-           (* Create new bigarray with padding and copy source into non-padding parts. semantic_dims
-              are the data area dimensions (without padding). *)
-           let target = Nd.create_array ~debug prec_val ~dims:padded_dims ~padding:target_padding in
+           (* Check total elements match, allowing shape differences, before allocating target. *)
            let source_dims = Nd.dims base_ndarray in
-           (* Check total elements match, allowing shape differences *)
-           let source_total = Array.fold source_dims ~init:1 ~f:( * ) in
-           let data_total = Array.fold semantic_dims ~init:1 ~f:( * ) in
+           let source_total = checked_count ~what:"source" source_dims in
+           let data_total = checked_count ~what:"target data" semantic_dims in
            if source_total <> data_total then
              invalid_arg
                [%string
                  "create_with_reshape: source has %{source_total#Int} elements but target data \
                   area has %{data_total#Int} elements"];
+           (* Create new bigarray with padding and copy source into non-padding parts. semantic_dims
+              are the data area dimensions (without padding). *)
+           let target = Nd.create_array ~debug prec_val ~dims:padded_dims ~padding:target_padding in
            (* Use C function for efficient copying *)
            let source = Nd.reshape base_ndarray semantic_dims in
            Nd.copy_with_padding ~source ~target ~padding:(Option.value_exn target_padding |> fst);

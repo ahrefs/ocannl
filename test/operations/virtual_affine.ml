@@ -424,7 +424,7 @@ let case_scatter_replay ~name ~height ~reading ~policy ~capped () =
   if Poly.equal policy `Prefer_inline then Hash_set.add ctx.LL.inline_preferences tgt;
   if Poly.equal reading `Committed_observer then
     Tn.Placements.update ctx.placements matched Virtual (Site "99:test-setup");
-  let settings = LL.virtualize_settings in
+  let settings = LL.virtualize_settings () in
   let saved_cap = settings.LL.max_inline_reduction in
   let opt =
     Exn.protect

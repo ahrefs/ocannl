@@ -1780,7 +1780,9 @@ type virtualize_settings = {
           node an earlier routine committed [Virtual]. *)
 }
 
-val virtualize_settings : virtualize_settings
+val virtualize_settings : unit -> virtualize_settings
+(** The process-wide virtualization settings, resolved from configuration on first call so linking
+    [arrayjit.ir] without compiling reads no [virtualize_*] / [inline_*] keys (gh-ocannl-2920). *)
 
 val footprint_namespace : string
 (** gh-ocannl-616: the namespace of the scratch nodes footprint-scoped materialization mints — how a

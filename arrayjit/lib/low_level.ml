@@ -1479,37 +1479,50 @@ type virtualize_settings = {
   mutable footprint_materialization : bool;
 }
 
+(* Resolved on first use so linking [arrayjit.ir] without compiling reads no [virtualize_*] /
+   [inline_*] keys and a typo does not stop an unrelated program (gh-ocannl-2920). Kept as a
+   top-level [lazy] (so [Config_key_scan.process_lifetime_reads] tracks the 7 keys) behind a
+   double-checked mutex + atomic memo so concurrent domains cannot hit [Lazy.Undefined]. *)
+let virtualize_settings_lazy =
+  lazy
+    (let max_visits = Utils.registered_int ~arg_name:"virtualize_max_visits" in
+     let max_inline_reduction = Utils.registered_int ~arg_name:"virtualize_max_inline_reduction" in
+     let max_inline_fanin = Utils.registered_int ~arg_name:"virtualize_max_inline_fanin" in
+     let inline_scalar_constexprs =
+       Utils.get_global_flag ~default:true ~arg_name:"inline_scalar_constexprs"
+     in
+     let inline_simple_computations =
+       Utils.get_global_flag ~default:true ~arg_name:"inline_simple_computations"
+     in
+     let inline_complex_computations =
+       Utils.get_global_flag ~default:true ~arg_name:"inline_complex_computations"
+     in
+     let footprint_materialization =
+       Utils.get_global_flag ~default:true ~arg_name:"virtualize_footprint_materialization"
+     in
+     {
+       max_visits;
+       max_inline_reduction;
+       max_inline_fanin;
+       inline_scalar_constexprs;
+       inline_simple_computations;
+       inline_complex_computations;
+       footprint_materialization;
+     })
+
 let virtualize_settings =
-  let max_visits =
-    Int.of_string @@ Utils.get_global_arg ~arg_name:"virtualize_max_visits" ~default:"1"
-  in
-  let max_inline_reduction =
-    Int.of_string @@ Utils.get_global_arg ~arg_name:"virtualize_max_inline_reduction" ~default:"16"
-  in
-  let max_inline_fanin =
-    Int.of_string @@ Utils.get_global_arg ~arg_name:"virtualize_max_inline_fanin" ~default:"8"
-  in
-  let inline_scalar_constexprs =
-    Utils.get_global_flag ~default:true ~arg_name:"inline_scalar_constexprs"
-  in
-  let inline_simple_computations =
-    Utils.get_global_flag ~default:true ~arg_name:"inline_simple_computations"
-  in
-  let inline_complex_computations =
-    Utils.get_global_flag ~default:true ~arg_name:"inline_complex_computations"
-  in
-  let footprint_materialization =
-    Utils.get_global_flag ~default:true ~arg_name:"virtualize_footprint_materialization"
-  in
-  {
-    max_visits;
-    max_inline_reduction;
-    max_inline_fanin;
-    inline_scalar_constexprs;
-    inline_simple_computations;
-    inline_complex_computations;
-    footprint_materialization;
-  }
+  let lock = Stdlib.Mutex.create () and memo = Atomic.make None in
+  fun () ->
+    match Atomic.get memo with
+    | Some s -> s
+    | None ->
+        Stdlib.Mutex.protect lock (fun () ->
+            match Atomic.get memo with
+            | Some s -> s
+            | None ->
+                let s = Lazy.force virtualize_settings_lazy in
+                Atomic.set memo (Some s);
+                s)
 
 (* gh-ocannl-2196: where one evaluation reads a contributor -- the index expression of a [Get], or a
    gather's static indices with its spliced value. Two equal keys are one cell, so one setter. *)
@@ -3206,7 +3219,7 @@ let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indic
         (* The read-modify-write exemption: a read at the enclosing statement's write position is
            not a visit ([inline_complex_computations]), whichever node it reads. *)
         let exempt =
-          virtualize_settings.inline_complex_computations
+          (virtualize_settings ()).inline_complex_computations
           && Option.exists (current_lhs ()) ~f:(fun (_, w_idcs) ->
               same_position ~statics_set w_idcs indices)
         in
@@ -12861,6 +12874,19 @@ let try_rewrite_transposed_loop ~ienv (llc : t) : t option =
   | _ -> None
 
 let rewrite_one_hot_reductions ?(static_indices = []) (llc : t) : t =
+  (* Keep the accumulator-shaped scope for both rounded ([Read_local_scope], gh-ocannl-2871) and
+     unrounded ([Local_scope], gh-ocannl-2924) gathers: 1. Preserves accumulator residency
+     ([C_syntax.scope_census] marks [id] in [accum], not [narrowing]) and scope precision narrowing
+     whether bounds discharge the [Where] guard or not. 2. Preserves IEEE signed-zero semantics
+     ([+0.0 + (-0.0) = +0.0]) matching the original zero-initialized reduction loop without
+     depending on backend fast-math settings or settling table bounds. 3. Preserves the scope binder
+     [id] for any sibling [Get_local id] reader. *)
+  let accum_scope_body (id : scope_id) (gather : scalar_t) : t =
+    let eval_prec = tn_prec id.tn in
+    Seq
+      ( Set_local (id, Constant 0.),
+        Set_local (id, Binop (Ops.Add, (Get_local id, eval_prec), (gather, eval_prec))) )
+  in
   let rec loop_proc ~ienv (llc : t) : t =
     match try_rewrite_materialized_loop ~ienv llc with
     | Some replacement -> replacement
@@ -12885,31 +12911,19 @@ let rewrite_one_hot_reductions ?(static_indices = []) (llc : t) : t =
         let body = loop_proc ~ienv body in
         match try_rewrite_local_scope ~ienv id body with
         | None -> Read_local_scope { scope with body }
-        | Some gather ->
-            (* Keep the accumulator-shaped scope for rounded gathers: 1. Preserves accumulator
-               residency ([C_syntax.scope_census] marks [id] in [accum], not [narrowing]) whether
-               bounds discharge the [Where] guard or not. 2. Preserves IEEE signed-zero semantics
-               ([+0.0 + (-0.0) = +0.0]) matching the original zero-initialized reduction loop. 3.
-               Preserves the scope binder [id] for any sibling [Get_local id] reader. *)
-            let eval_prec = tn_prec id.tn in
-            let body =
-              Seq
-                ( Set_local (id, Constant 0.),
-                  Set_local (id, Binop (Ops.Add, (Get_local id, eval_prec), (gather, eval_prec))) )
-            in
-            Read_local_scope { scope with body })
+        | Some gather -> Read_local_scope { scope with body = accum_scope_body id gather })
     | _ ->
         map_read_children ~stmt:(loop_proc ~ienv) ~scalar:(loop_scalar ~ienv)
           ~read:(loop_read ~ienv) r
   and loop_scalar ~ienv (llsc : scalar_t) : scalar_t =
     match llsc with
     | Local_scope ({ id; body; _ } as scope) -> (
-        (* Recurse into the body first so inner reductions are handled, then try to collapse this
-           scope itself. *)
+        (* Recurse into the body first so inner reductions are handled, then rewrite this scope
+           while keeping its accumulator shape (see [accum_scope_body]). *)
         let body = loop_proc ~ienv body in
         match try_rewrite_local_scope ~ienv id body with
-        | Some gather -> gather
-        | None -> Local_scope { scope with body })
+        | None -> Local_scope { scope with body }
+        | Some gather -> Local_scope { scope with body = accum_scope_body id gather })
     | _ ->
         map_scalar_children ~stmt:(loop_proc ~ienv) ~scalar:(loop_scalar ~ienv)
           ~read:(loop_read ~ienv) llsc
@@ -12952,7 +12966,7 @@ and pin_scalar_written_bounds (llsc : scalar_t) : unit =
    values unless a prior write definitely covers them, so the coverage query reports
    exemption-dependent coverage as its own verdict rather than folding it into [`Covered]. *)
 let rmw_exempt ~statics_set (r : _ Affine.access) =
-  virtualize_settings.inline_complex_computations
+  (virtualize_settings ()).inline_complex_computations
   && Option.exists r.Affine.a_stmt_write ~f:(fun w ->
       (* [a_stmt_write] is recorded only where the read's dynamic coordinate agrees with the write's
          ({!stmt_write_for_read}), so a dynamic read's own slot is the agreed row on both sides — a
@@ -13587,7 +13601,7 @@ type inherited_footprints_done = Inherited_footprints_done of placement_env [@@u
 let exceeds_reduction_cap env extent = env.reduction_cap >= 0 && extent > env.reduction_cap
 
 let subject_to_visit_cap ~is_complex =
-  is_complex || not virtualize_settings.inline_simple_computations
+  is_complex || not (virtualize_settings ()).inline_simple_computations
 
 let exceeds_visit_cap env tn = (Lazy.force env.read_multiplicity) tn > env.max_visits
 
@@ -13711,7 +13725,7 @@ let decide_per_node_caps ~reads_covered ~affine_replay_cap
          [40:scalar-constexpr] once the walk has asked every site. A node already committed
          [Virtual] (by declared intent or an earlier routine) needs no commitment. *)
       if
-        virtualize_settings.inline_scalar_constexprs && traced.is_scalar_constexpr
+        (virtualize_settings ()).inline_scalar_constexprs && traced.is_scalar_constexpr
         && (not (Tn.Placements.known_non_virtual plc tn))
         && not (Tn.Placements.known_virtual plc tn)
       then Hash_set.add env.tentative_constexpr tn;
@@ -13854,7 +13868,7 @@ let land_inherited_footprints (Per_node_caps_done env) : inherited_footprints_do
 let guard_transitive_fanin ~blends_value_selects ~(program_position : (Tn.t, int) Hashtbl.t Lazy.t)
     (Inherited_footprints_done env) =
   let plc = env.optim_ctx.placements in
-  let fanin_cap_on = virtualize_settings.max_inline_fanin >= 0 in
+  let fanin_cap_on = (virtualize_settings ()).max_inline_fanin >= 0 in
   let guard_eligible traced =
     traced.has_assignment && traced.read_by_other && placement_undecided env traced.tn
     && not (Hashtbl.mem env.footprint_scoped traced.tn)
@@ -14053,7 +14067,7 @@ let guard_transitive_fanin ~blends_value_selects ~(program_position : (Tn.t, int
                   else if
                     fanin_cap_on
                     && (not (cap_exempt env traced))
-                    && fanin > virtualize_settings.max_inline_fanin
+                    && fanin > (virtualize_settings ()).max_inline_fanin
                   then land_on_cap env traced Inline_fanin_cap))
 
 let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_store ~reads_covered
@@ -14070,9 +14084,9 @@ let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_st
       footprint;
       footprint_scoped;
       tentative_constexpr;
-      max_visits = virtualize_settings.max_visits;
-      reduction_cap = virtualize_settings.max_inline_reduction;
-      footprint_on = virtualize_settings.footprint_materialization;
+      max_visits = (virtualize_settings ()).max_visits;
+      reduction_cap = (virtualize_settings ()).max_inline_reduction;
+      footprint_on = (virtualize_settings ()).footprint_materialization;
     }
   in
   (* Stage order is enforced by [per_node_caps_done] and [inherited_footprints_done] above. *)
@@ -15826,7 +15840,7 @@ let compute_flip_candidates ~(input_ctx : optimize_ctx) ~(an : analysis) ~traced
            count, the basis the inlined reading's multiplicity is on. *)
         let per_cell =
           if
-            virtualize_settings.footprint_materialization
+            (virtualize_settings ()).footprint_materialization
             && not (Hash_set.mem footprint_retracted tn)
           then
             match (Lazy.force an.an_footprint) tn with
@@ -16025,7 +16039,7 @@ let analysis_digest (static_indices : Indexing.static_symbol list) (llc : t) : s
   let cacheable = ref true in
   (* The read-modify-write exemption setting changes which reads the coverage and multiplicity
      queries count, so it is part of the analysis identity. *)
-  if virtualize_settings.inline_complex_computations then add "icc;";
+  if (virtualize_settings ()).inline_complex_computations then add "icc;";
   List.iter static_indices ~f:(fun ss ->
       add
         (Printf.sprintf "%s=[%s%s];"

@@ -115,6 +115,9 @@ val bool_of_config_string : arg_name:String.t -> String.t -> bool
 type config_value_kind =
   | Flag  (** {!bool_of_config_string}: [true]/[1] and [false]/[0], any case, stripped *)
   | Integer  (** [Int.of_string] of the stripped text *)
+  | Integer_or_unset
+      (** an optional integer: empty after stripping means unset, otherwise [Int.of_string] of the
+          stripped text *)
   | Exact_integer
       (** [Int.of_string] of the text as stated, unstripped: a key whose reader refuses surrounding
           whitespace rather than reading past it ([Assignments.limit_constant_fill_size]) *)
@@ -268,6 +271,34 @@ val with_stated_config : (String.t * String.t) List.t -> (unit -> 'a) -> 'a
     key while others read configuration (gh-ocannl-2817), but a scope's restoration is seen by every
     domain, so two domains scoping the same key at once restore each other's statements. *)
 
+val key_affects_regime : String.t -> bool
+(** Whether a configuration key's {!config_key_classification} class reaches the compilation/cache
+    identity ({!Code_borne} or {!Keyed _}). Exhaustive over {!config_key_class}: [Aggregate],
+    [Search_shaping], [Placement_shaping], [Untimed_model], [Execution_neutral], and unregistered
+    keys return [false]. *)
+
+val settings_generation : unit -> Int.t
+(** Monotonic process-wide counter incremented atomically under the configuration lock on every
+    tracked mutation of a cache-identity-reaching setting: {!state_config}, {!unstate_config}, and
+    {!with_stated_config} restoration whenever the stored binding of a {!key_affects_regime} key
+    changes, plus {!Ir.Numerics.set_policy} via {!with_settings_mutation} (gh-ocannl-2919).
+
+    Untracked (outside this counter's contract): direct assignments to mutable fields of {!settings}
+    — including the keyed fields [large_models], [debug_log_from_routines],
+    [output_debug_files_in_build_directory], [log_level], and [default_prng_variant] — as well as
+    {!set_log_level}, {!restore_settings}, {!force_tile_mma_decline}, and [Unix.putenv]. *)
+
+val with_settings_mutation : (unit -> 'a) -> 'a
+(** [with_settings_mutation f] runs [f ()] and increments the {!settings_generation} counter
+    atomically under the configuration lock. Intended for non-config-reading process-wide regime
+    setters ({!Ir.Numerics.set_policy}); [f] must not read configuration. *)
+
+exception Settings_changed of { operation : String.t; started_at : Int.t; observed_at : Int.t }
+(** Raised when a tracked regime-affecting setting changed (including changed and restored) between
+    an operation's start ([started_at]) and its validation point ([observed_at]) (gh-ocannl-2919).
+    Preserved by {!Ir.Schedule_outcome.must_propagate} so candidate, arm, and replay containment do
+    not absorb it. *)
+
 val config_file_path : string
 (** The path of the config file read, or [""] when none was. *)
 
@@ -319,6 +350,10 @@ val registered_flag : arg_name:string -> bool
 
 val registered_int : arg_name:string -> Int.t
 (** A registered [Integer] key's value; raises {!Invalid_config_value} on unparsable text. *)
+
+val registered_int_or_unset : arg_name:string -> Int.t option
+(** A registered [Integer_or_unset] key's value; [None] when empty after stripping, raises
+    {!Invalid_config_value} on unparsable text. *)
 
 val registered_float : arg_name:string -> Float.t
 (** A registered [Float_number] key's value; raises {!Invalid_config_value} on unparsable text. *)

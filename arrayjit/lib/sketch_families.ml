@@ -3711,8 +3711,8 @@ let decided_choice (children : (Family_decision.t * family_child) list) : family
    deterministically collect nothing, so the candidate runs serially under a Grid label. Only the
    explicit settings are mirrored here, read through the renderer's own parse — [auto] resolves
    through the backend's compiler probe and pool sizing, which stay render-settled (the same
-   seeding-vs-builder boundary as companion coverage). A setting the renderer refuses refutes
-   nothing here: the compile reports it. *)
+   seeding-vs-builder boundary as companion coverage). Malformed values propagate from the
+   renderer's parse rather than being swallowed into [None] (gh-ocannl-2920). *)
 let cpu_grid_rendering_disabled =
   lazy
     (match Ir.C_syntax.explicit_parallel_grid () with
@@ -3720,13 +3720,13 @@ let cpu_grid_rendering_disabled =
         Some
           "cc_parallel_grid=none: Grid loops render serially, the shape would time under a Grid \
            label"
-    | Some (`Dispatch | `Openmp) | None | (exception Invalid_argument _) -> (
+    | Some (`Dispatch | `Openmp) | None -> (
         match Ir.C_syntax.explicit_parallel_chunks () with
         | Some 1 ->
             Some
               "cc_parallel_chunks=1: a single chunk renders serially, the shape would time under a \
                Grid label"
-        | Some _ | None | (exception Failure _) -> None))
+        | Some _ | None -> None))
 
 (* gh-ocannl-514 phase 5: the witness marking the tile-size lattice branches beyond the curated
    geometry menus. [leaves] (the tuner's seed lists) never enumerate an [Excluded] branch, so the

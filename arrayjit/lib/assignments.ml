@@ -292,9 +292,11 @@ let%debug3_sexp context_candidates (asgns : t) : Tn.t_set =
       | Fetch { array; fetch_op = Slice { sliced; _ }; _ } -> acc + one array + one sliced
       | Fetch { array; _ } -> acc + one array)
 
-(** The subtraction term is private: unlike value reads it excludes slice parents, which the
-    materialization guess retains to back potential alias views. Keep the original recursive
-    subtraction, including its treatment of reads on either side of a [Seq]. *)
+(** The subtraction term is private: unlike value reads it excludes non-virtual slice parents, which
+    the materialization guess retains to back potential alias views; a slice parent already declared
+    virtual ({!Tnode.known_virtual}) cannot alias and enters the subtraction term as a read instead
+    (gh-ocannl-2921). Keep the original recursive subtraction, including its treatment of reads on
+    either side of a [Seq]. *)
 let%debug3_sexp guess_materialized (asgns : t) : Tn.t_set =
   let open Utils.Set_O in
   let empty = Set.empty (module Tn) in
@@ -310,9 +312,13 @@ let%debug3_sexp guess_materialized (asgns : t) : Tn.t_set =
         if is_rev_sides rhs then (one lhs, buffers) else (buffers, one lhs)
     | Set_vec_unop { lhs; rhs; _ } -> (of_node rhs, one lhs)
     (* Materialize the slice parent too, so it can back a zero-copy alias view of [array]; harmless
-       in the copy-fallback case where the parent is read by the copy loop (gh-ocannl-293 293a). *)
+       in the copy-fallback case where the parent is read by the copy loop (gh-ocannl-293 293a).
+       Skip a parent already declared virtual: it cannot back an alias view and lowering reads it
+       through the copy loop instead, so treat it as a read rather than a materialized output
+       (gh-ocannl-2921). *)
     | Fetch { array; fetch_op = Slice { sliced; _ }; _ } ->
-        (empty, Set.of_list (module Tn) [ array; sliced ])
+        if Tn.known_virtual sliced then (one sliced, one array)
+        else (empty, Set.of_list (module Tn) [ array; sliced ])
     | Fetch { array; _ } -> (empty, one array)
   in
   let rec loop = function
