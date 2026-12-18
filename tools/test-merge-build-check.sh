@@ -4395,17 +4395,26 @@ fi
 if harness_leg 'owed-run.sh check prints NEED vocabulary on missing args and cmd-cover exposes the command allowlist #owed'; then
   R=$APART
   need_usage_ok() {
-    local desc=$1 rc_got=$2 out=$3 miss= tok
+    local desc=$1 rc_got=$2 out=$3 need_list= framed miss= tok
     if [ "$rc_got" != 2 ]; then
       report 1 "$desc" "exit $rc_got (want 2): $out"
       return
     fi
+    case $out in
+      *'usage: tools/owed-run.sh check HEAD NEED... (NEED: '*?*')'*)
+        need_list=${out#*'usage: tools/owed-run.sh check HEAD NEED... (NEED: '}
+        need_list=${need_list%%')'*} ;;
+    esac
+    if [ -z "$need_list" ]; then
+      report 1 "$desc" "missing usage/NEED list; output: $out"
+      return
+    fi
+    framed=" | $need_list | "
     for tok in \
-      'usage: tools/owed-run.sh check HEAD NEED...' \
       'runtest' 'train' '@test/training/train-NAME' \
       'linux:harnesses' 'linux:member:<MEMBER>' 'linux:@<DIR>/runtest-<NAME>'; do
-      case $out in
-        *"$tok"*) ;;
+      case $framed in
+        *" | $tok | "*) ;;
         *) miss="$miss $tok" ;;
       esac
     done
@@ -4447,7 +4456,7 @@ if harness_leg 'owed-run.sh check prints NEED vocabulary on missing args and cmd
     'build @check' \
     'build --build-dir=_b @runtest' \
     '' \
-    $'runtest\nbuild @train'; do
+    $'runtest\n-j 4'; do
     owed "$OWED_EMPTY" cmd-cover "$cc_in"
     cc_got=$(cat "$TMP/owed-out")
     if [ "$orc" != 1 ] || [ -n "$cc_got" ]; then
@@ -4461,13 +4470,16 @@ if harness_leg 'owed-run.sh check prints NEED vocabulary on missing args and cmd
   fi
 
   owed "$OWED_EMPTY" cmd-cover
-  cc_rc0=$orc
+  cc_rc0=$orc cc_out0=$(cat "$TMP/owed-out")
   owed "$OWED_EMPTY" cmd-cover runtest extra
-  cc_rc2=$orc
-  if [ "$cc_rc0" = 2 ] && [ "$cc_rc2" = 2 ]; then
-    report 0 'owed-run.sh cmd-cover exits 2 on wrong argument counts'
+  cc_rc2=$orc cc_out2=$(cat "$TMP/owed-out")
+  if [ "$cc_rc0" = 2 ] && [ "$cc_rc2" = 2 ] &&
+     grep -qF 'cmd-cover: expected one CMD' <<<"$cc_out0" &&
+     grep -qF 'cmd-cover: expected one CMD' <<<"$cc_out2"; then
+    report 0 'owed-run.sh cmd-cover exits 2 with arity diagnostic on wrong argument counts'
   else
-    report 1 'owed-run.sh cmd-cover exits 2 on wrong argument counts' "0-arg=$cc_rc0 2-arg=$cc_rc2"
+    report 1 'owed-run.sh cmd-cover exits 2 with arity diagnostic on wrong argument counts' \
+      "0-arg=$cc_rc0 ($cc_out0); 2-arg=$cc_rc2 ($cc_out2)"
   fi
 fi
 

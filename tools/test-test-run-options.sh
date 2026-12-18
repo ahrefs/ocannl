@@ -3847,14 +3847,16 @@ leg_129() {
   local oh_git_env=(env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null)
   oh_git() { GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null harness_git "$@"; }
   rm -rf "$owed_root" "$space_runs"
-  mkdir -p "$owed_root/tools" "$owed_root/scripts" "$owed_root/test/config" \
-    "$owed_root/arrayjit/test" "$owed_root/_build"
-  cp "$SRC" "$owed_root/tools/test-run.sh" &&
-    stage_shared "$owed_root" &&
-    cp "$HERE/owed-run.sh" "$owed_root/tools/owed-run.sh" &&
-    chmod +x "$owed_root/tools/test-run.sh" "$owed_root/tools/owed-run.sh" &&
-    printf 'clean\n' >"$owed_root/NOTES" ||
-    { report 1 'stage git-backed fixture for leg 129'; return; }
+  if ! { mkdir -p "$owed_root/tools" "$owed_root/scripts" "$owed_root/test/config" \
+           "$owed_root/arrayjit/test" "$owed_root/_build" &&
+         cp "$SRC" "$owed_root/tools/test-run.sh" &&
+         cp "$HERE/owed-run.sh" "$owed_root/tools/owed-run.sh" &&
+         chmod +x "$owed_root/tools/test-run.sh" "$owed_root/tools/owed-run.sh" &&
+         printf 'clean\n' >"$owed_root/NOTES"; }; then
+    harness_abandon 'stage git-backed fixture for leg 129'
+    return
+  fi
+  stage_sourced "$owed_root" || { harness_abandon "$stage_error"; return; }
   if ! { oh_git init -q "$owed_root" &&
          oh_git -C "$owed_root" config user.name harness &&
          oh_git -C "$owed_root" config user.email harness@invalid &&
@@ -3862,7 +3864,7 @@ leg_129() {
          oh_git -C "$owed_root" config core.autocrlf false &&
          oh_git -C "$owed_root" add -A &&
          oh_git -C "$owed_root" commit -q --no-verify -m fixture; }; then
-    report 1 'commit git-backed fixture for leg 129'
+    harness_abandon 'commit git-backed fixture for leg 129'
     return
   fi
   owed_head=$(oh_git -C "$owed_root" rev-parse HEAD)
@@ -3954,13 +3956,17 @@ leg_129() {
   repeat_root=$owed_root
   if ! { oh_git -C "$owed_root" rm -q tools/owed-run.sh &&
          oh_git -C "$owed_root" commit -q --no-verify -m 'remove owed-run.sh'; }; then
-    neg_bad="$neg_bad [missing-owed-run: could not commit removal of tools/owed-run.sh]"
-  else
-    argv_probe oh-neg-no-owed run --expect-backend cc runtest -j 4
-    check_no_hint missing-owed-run 0
-    if [ ! -f "$argv_dir/dirty" ] || [ -s "$argv_dir/dirty" ]; then
-      neg_bad="$neg_bad [missing-owed-run: checkout was not clean (dirty=$(cat "$argv_dir/dirty" 2>&1))]"
-    fi
+    fixture_launcher=()
+    repeat_root=$saved_repeat_root
+    argv_runs=$saved_argv_runs
+    argv_mode=$saved_argv_mode
+    harness_abandon 'commit removal of tools/owed-run.sh in leg 129'
+    return
+  fi
+  argv_probe oh-neg-no-owed run --expect-backend cc runtest -j 4
+  check_no_hint missing-owed-run 0
+  if [ ! -f "$argv_dir/dirty" ] || [ -s "$argv_dir/dirty" ]; then
+    neg_bad="$neg_bad [missing-owed-run: checkout was not clean (dirty=$(cat "$argv_dir/dirty" 2>&1))]"
   fi
 
   fixture_launcher=()
