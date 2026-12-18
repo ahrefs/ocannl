@@ -13347,6 +13347,26 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-2924: unrounded Local_scope arm of rewrite_one_hot_reductions preserves accumulator
+; shape (signed-zero bit parity, sibling Get_local binder, narrowing scope precision) against
+; materialized twins. Picks its backend from the environment.
+
+(test
+ (name one_hot_local_scope)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules one_hot_local_scope)
+ (libraries
+  base
+  stdio
+  arrayjit.ir
+  arrayjit.verdict
+  arrayjit.utils
+  arrayjit.context
+  ll_test))
+
 ; gh-ocannl-483: the online-softmax attention rewrite -- executed parity of the rewritten model
 ; against the same model composed (forward, masked prefixes, and training through the composed
 ; backward), the scan count, and which seq^2 intermediates survive under the recompute cap.

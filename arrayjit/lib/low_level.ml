@@ -12861,6 +12861,19 @@ let try_rewrite_transposed_loop ~ienv (llc : t) : t option =
   | _ -> None
 
 let rewrite_one_hot_reductions ?(static_indices = []) (llc : t) : t =
+  (* Keep the accumulator-shaped scope for both rounded ([Read_local_scope], gh-ocannl-2871) and
+     unrounded ([Local_scope], gh-ocannl-2924) gathers: 1. Preserves accumulator residency
+     ([C_syntax.scope_census] marks [id] in [accum], not [narrowing]) and scope precision narrowing
+     whether bounds discharge the [Where] guard or not. 2. Preserves IEEE signed-zero semantics
+     ([+0.0 + (-0.0) = +0.0]) matching the original zero-initialized reduction loop without
+     depending on backend fast-math settings or settling table bounds. 3. Preserves the scope binder
+     [id] for any sibling [Get_local id] reader. *)
+  let accum_scope_body (id : scope_id) (gather : scalar_t) : t =
+    let eval_prec = tn_prec id.tn in
+    Seq
+      ( Set_local (id, Constant 0.),
+        Set_local (id, Binop (Ops.Add, (Get_local id, eval_prec), (gather, eval_prec))) )
+  in
   let rec loop_proc ~ienv (llc : t) : t =
     match try_rewrite_materialized_loop ~ienv llc with
     | Some replacement -> replacement
@@ -12885,31 +12898,19 @@ let rewrite_one_hot_reductions ?(static_indices = []) (llc : t) : t =
         let body = loop_proc ~ienv body in
         match try_rewrite_local_scope ~ienv id body with
         | None -> Read_local_scope { scope with body }
-        | Some gather ->
-            (* Keep the accumulator-shaped scope for rounded gathers: 1. Preserves accumulator
-               residency ([C_syntax.scope_census] marks [id] in [accum], not [narrowing]) whether
-               bounds discharge the [Where] guard or not. 2. Preserves IEEE signed-zero semantics
-               ([+0.0 + (-0.0) = +0.0]) matching the original zero-initialized reduction loop. 3.
-               Preserves the scope binder [id] for any sibling [Get_local id] reader. *)
-            let eval_prec = tn_prec id.tn in
-            let body =
-              Seq
-                ( Set_local (id, Constant 0.),
-                  Set_local (id, Binop (Ops.Add, (Get_local id, eval_prec), (gather, eval_prec))) )
-            in
-            Read_local_scope { scope with body })
+        | Some gather -> Read_local_scope { scope with body = accum_scope_body id gather })
     | _ ->
         map_read_children ~stmt:(loop_proc ~ienv) ~scalar:(loop_scalar ~ienv)
           ~read:(loop_read ~ienv) r
   and loop_scalar ~ienv (llsc : scalar_t) : scalar_t =
     match llsc with
     | Local_scope ({ id; body; _ } as scope) -> (
-        (* Recurse into the body first so inner reductions are handled, then try to collapse this
-           scope itself. *)
+        (* Recurse into the body first so inner reductions are handled, then rewrite this scope
+           while keeping its accumulator shape (see [accum_scope_body]). *)
         let body = loop_proc ~ienv body in
         match try_rewrite_local_scope ~ienv id body with
-        | Some gather -> gather
-        | None -> Local_scope { scope with body })
+        | None -> Local_scope { scope with body }
+        | Some gather -> Local_scope { scope with body = accum_scope_body id gather })
     | _ ->
         map_scalar_children ~stmt:(loop_proc ~ienv) ~scalar:(loop_scalar ~ienv)
           ~read:(loop_read ~ienv) llsc
