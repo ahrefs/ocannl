@@ -89,12 +89,13 @@ let with_pinned_virtualize_settings f =
 (* [build ~node] makes a program over fresh nodes and returns [(u, inputs, out, llc)]: [u] is the
    node read rounded, [inputs] the seeded inputs, [out] what is read back. The materialized twin
    runs over its own nodes, so the declared-virtual leg's [u] is never materialized. *)
-let backend = Context.backend_name (Context.auto ())
+let backend = Context.backend_name (Lazy.force Ll_test.base_ctx)
 let every_backend = Verdict.leg ~when_:true ~on:backend ()
 
 (* Leg 5 seeds an f64 input, which only a backend computing f64 can hold. *)
 let f64_leg =
-  Verdict.leg ~when_:(Context.codegen_capabilities (Context.auto ())).supports_f64 ~on:backend ()
+  Verdict.leg ~when_:(Context.codegen_capabilities (Lazy.force Ll_test.base_ctx)).supports_f64
+    ~on:backend ()
 
 (* HIP's default [-ffast-math] implies [-fno-signed-zeros] (sum_signed_zero.ml): the sign of an
    exact zero is only pinned where signed zeros are kept (cc, Metal, CUDA, and HIP with
@@ -104,8 +105,10 @@ let signs_kept =
 
 let sign_leg = Verdict.leg ~when_:signs_kept ~on:"hip under its fast-math umbrella" ()
 
-(* [?ctx] makes the context each run executes in (leg 7's carries a merge buffer). *)
-let check ?wrong ?(leg = every_backend) ?ctx ~label ~first_id ~(build : node:node -> _) ~want () =
+(* [?with_ctx] brackets each run with a context (leg 7's carries a merge buffer, released after the
+   run). *)
+let check ?wrong ?(leg = every_backend) ?with_ctx ~label ~first_id ~(build : node:node -> _) ~want
+    () =
   let run ~name ~first_id ~placement =
     let u, inputs, out, llc = build ~node:(node_maker ~first_id) in
     let materialized = out :: List.map inputs ~f:fst in
@@ -117,13 +120,16 @@ let check ?wrong ?(leg = every_backend) ?ctx ~label ~first_id ~(build : node:nod
           Ll_test.virtualize u;
           materialized
     in
-    let o, got =
+    let run_with ?ctx () =
       with_pinned_virtualize_settings (fun () ->
-          Ll_test.optimize_and_execute
-            ?ctx:(Option.map ctx ~f:(fun f -> f ()))
-            ~materialized ~name llc
+          Ll_test.optimize_and_execute ?ctx ~materialized ~name llc
             ~seed:(inputs @ [ (out, Ll_test.blank n) ])
             ~read:[ out ])
+    in
+    let o, got =
+      match with_ctx with
+      | None -> run_with ()
+      | Some bracket -> bracket (fun ctx -> run_with ~ctx ())
     in
     (Ll_test.known_virtual o u, List.hd_exn got)
   in
@@ -296,7 +302,7 @@ let () =
   let src = Ll_test.node_factory ~first_id:10140 ~dims:[| n |] () "rrp_msrc" in
   Ll_test.materialize src;
   let src_vals = Array.init n ~f:(fun i -> whole i +. Float.copysign delta (whole i)) in
-  let ctx () = Ll_test.merge_buffer_ctx ~src src_vals in
+  let with_ctx f = Ll_test.with_merge_buffer_ctx ~src src_vals f in
   let build ~(node : node) =
     let u = node "mu" and out = node "mout" in
     let k = Ll_test.sym () and i = Ll_test.sym () in
@@ -308,8 +314,8 @@ let () =
     in
     (u, [], out, llc)
   in
-  check ~ctx ~label:"rrp_merge" ~first_id:10150 ~build ~want:(Array.init n ~f:whole) ~wrong:src_vals
-    ();
+  check ~with_ctx ~label:"rrp_merge" ~first_id:10150 ~build ~want:(Array.init n ~f:whole)
+    ~wrong:src_vals ();
   (* Before, optimizing raised [Operand_precision_malformed]: the validator admitted no merge-buffer
      load under a rounding. *)
   let _, _, out, llc = build ~node:(node_maker ~first_id:10190) in
@@ -552,7 +558,10 @@ let () =
      as the backend computes [prec] -- [selected] where that is wider, [rounded] where it is not. *)
   let arithmetic_control ~label ~first_id ~prec ~build ~selected ~rounded =
     let wider =
-      not (Ops.equal_prec ((Context.codegen_capabilities (Context.auto ())).compute_prec prec) prec)
+      not
+        (Ops.equal_prec
+           ((Context.codegen_capabilities (Lazy.force Ll_test.base_ctx)).compute_prec prec)
+           prec)
     in
     let u, inputs, out, llc = build ~node:(node_maker ~first_id) in
     Ll_test.virtualize u;
@@ -833,7 +842,7 @@ let () =
     Array.init n ~f:(fun i -> s i *. (1. +. Float.ldexp 1. (-8) +. Float.ldexp 1. (-13)))
   in
   let ids_seed = Array.init n ~f:Float.of_int in
-  let caps = Context.codegen_capabilities (Context.auto ()) in
+  let caps = Context.codegen_capabilities (Lazy.force Ll_test.base_ctx) in
   let accum_wider = not (Ops.equal_prec (caps.accum_prec half) half) in
   let want =
     Array.init n ~f:(fun i -> if accum_wider then s i *. (1. +. Float.ldexp 1. (-7)) else s i)

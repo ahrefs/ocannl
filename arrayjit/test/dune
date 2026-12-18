@@ -77,6 +77,7 @@
  (name lifecycle)
  (deps
   (alias runtest-env_spelling_gate)
+  (alias runtest-test_context_test_census)
   (alias runtest-test_slab_free_on_grow)))
 
 (alias
@@ -515,6 +516,7 @@
  (modules test_cc_emulated_half)
  (libraries
   arrayjit.context
+  arrayjit.context_test
   arrayjit.ir
   arrayjit.ll_builders
   arrayjit.utils
@@ -561,6 +563,24 @@
  (modules test_backend_compile_driver)
  (deps ocannl_config ocannl_ambient)
  (libraries base pprint arrayjit.ir arrayjit.verdict))
+
+(test
+ ; ocannl-lifecycle: test_context_test_census -- pins context census balance for arrayjit.context_test.
+ (name test_context_test_census)
+ (package arrayjit)
+ (deps
+  ocannl_config
+  ocannl_ambient
+  (env_var OCANNL_BACKEND))
+ (modules test_context_test_census)
+ (libraries
+  base
+  stdio
+  arrayjit.ir
+  arrayjit.context
+  arrayjit.ll_builders
+  arrayjit.context_test
+  arrayjit.verdict))
 
 (test
  ; ocannl-backend: none -- tests the live CUDA/HIP scalar descriptors without optional runtimes.

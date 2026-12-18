@@ -133,6 +133,7 @@ Programs starting a search with a run that can select cc, each pinning the cc ve
   test/operations/dune, test deferred_hit_compiles (Autotune.tune_deferred, Train.tune_placements): independent, by its marker
   test/operations/dune, test fission_replay_segmentation (Autotune.Make(_).tune): independent, by its marker
   test/operations/dune, test gpu_kernel_cache (Autotune.tune): independent, by its marker
+  test/operations/dune, test helper_context_census (Scripted_search.search): independent, by its marker
   test/operations/dune, test inline_flip_tune (Train.tune_placements): independent, by its marker
   test/operations/dune, test int_config_refusal (Train.tune_placements): independent, by its marker
   test/operations/dune, test metal_hang_declines (Autotune.Make(_).tune): pinned: every run that can select cc pins `OCANNL_CC_VECTOR_BYTES`; every run that can select cc pins `OCANNL_CC_VECTOR_REGISTERS`
@@ -543,7 +544,7 @@ Focused aggregate families, by dune file (gh-ocannl-783). Each family alias is s
 identically in every directory that has members, so `dune build @<family>` from the workspace
 root runs the whole family; membership is derived from what a member stanza declares, and a
 member the family's `(alias (name <family>) (deps ...))` stanza omits fails this scan.
-  arrayjit/test/dune: metal-codegen, policy-invariance, routine-logging
+  arrayjit/test/dune: lifecycle, metal-codegen, policy-invariance, routine-logging
   benchmarks/runners/ocannl/dune: metal-codegen
   test/operations/dune: lifecycle, metal-codegen, policy-invariance, routine-logging
 

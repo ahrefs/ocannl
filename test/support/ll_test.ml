@@ -448,10 +448,12 @@ let cuda_compute_capability_of_fields fields =
     ~f:(fun major minor -> (major * 10) + minor)
 
 (** The attached devices' compute capabilities in ordinal order, each read by
-    {!cuda_compute_capability_of_fields} from [Context.static_properties (Context.auto ())] (ordinal
-    0 is the device [Context.auto] runs on); empty where none reads, as off CUDA. *)
+    {!cuda_compute_capability_of_fields} from [Context.static_properties] on a fresh
+    [Context.auto ()] root released after the query (ordinal 0 is the device [Context.auto] runs
+    on); empty where none reads, as off CUDA. *)
 let cuda_compute_capabilities () =
-  match Ir.Backend_intf.parse_static_properties (Context.static_properties (Context.auto ())) with
+  let props = Context_test.with_auto_root Context.static_properties in
+  match Ir.Backend_intf.parse_static_properties props with
   | Some { devices; _ } -> List.filter_map devices ~f:cuda_compute_capability_of_fields
   | None -> []
 
@@ -657,7 +659,9 @@ let rejection_code (o : LL.optimized) tn =
 (** {1 The executed leg} *)
 
 (* One root context per executable: [Context.compile] forks the lineage for each compile, so sibling
-   executions do not observe each other's decisions. *)
+   executions do not observe each other's decisions. Lazily created once and intentionally retained
+   for the process lifetime -- count it once in context-census checks rather than as a per-call
+   leak. *)
 let base_ctx = lazy (Context.auto ())
 
 (** [debug_counter ctx field] is the integer [field] of the backend's global debug info
@@ -742,16 +746,21 @@ let link ?ctx ?program ?bindings ?default_schedule ~name o =
 
     This deliberately does not seed the placements table by hand: overwriting a committed entry
     would bypass the provenance/conflict checks whose behavior the lineage test is meant to cover.
-*)
+
+    Ownership: on normal return the caller owns the returned linked context and is responsible for
+    releasing it; if validation raises, the linked context is released before re-raising. *)
 let link_finalized ?ctx ?program ~placements ~name (o : LL.optimized) =
-  let linked = link ?ctx ?program ~name o in
-  List.iter placements ~f:(fun tn ->
-      if Tn.Placements.mode_is_unspecified o.LL.optimize_ctx.placements tn then
-        raise
-          (Invalid_argument
-             (Stdlib.Format.asprintf "Ll_test.link_finalized: backend compile left %a undecided"
-                Tn.Debug_name.pp (Tn.debug_name tn))));
-  linked
+  let ((linked_ctx, _) as linked) = link ?ctx ?program ~name o in
+  Context_test.release_on_raise
+    (fun () -> linked_ctx)
+    (fun () ->
+      List.iter placements ~f:(fun tn ->
+          if Tn.Placements.mode_is_unspecified o.LL.optimize_ctx.placements tn then
+            raise
+              (Invalid_argument
+                 (Stdlib.Format.asprintf "Ll_test.link_finalized: backend compile left %a undecided"
+                    Tn.Debug_name.pp (Tn.debug_name tn))));
+      linked)
 
 (** [unowned_copy ?name c] is [c]'s program without its tensor metadata (gh-ocannl-1741): the same
     assignments and embedded nodes, no [owned] or [requires] fragments, and with them none of the
@@ -865,7 +874,7 @@ let state_dropped_zeros dropped_zeros ctx routine =
     (gh-ocannl-1873) the buffer would otherwise not start from zero. It raises on an empty reason,
     and on a node the routine does not write before reading, which a stale opt-out would otherwise
     pass through silently. *)
-let run_linked ?(fresh_zero : (Tn.t * string) list = []) (ctx, routine)
+let prepare_run_uploads ?(fresh_zero : (Tn.t * string) list = []) (current : Context.t ref) routine
     ~(seed : (Tn.t * float array) list) =
   let candidates = written_before_read routine in
   List.iter fresh_zero ~f:(fun (tn, reason) ->
@@ -880,17 +889,20 @@ let run_linked ?(fresh_zero : (Tn.t * string) list = []) (ctx, routine)
               so no prefill would have reached it"
              Tn.Debug_name.pp (Tn.debug_name tn) routine.Context.name));
   let named tns tn = List.exists tns ~f:(fun (tn', _) -> Tn.equal tn tn') in
-  let ctx =
-    Set.fold candidates ~init:ctx ~f:(fun ctx tn ->
-        if named seed tn || Context.is_initialized ctx tn then ctx
-        else if named fresh_zero tn then
-          (* Stated, not inherited: [debug_fill_fresh_outputs] may be on, and a run starts this
-             buffer from its pattern unless something wrote it. *)
-          Context.set_values ctx tn (Array.create ~len:(Tn.num_elems tn) 0.)
-        else match prefill tn with Some vs -> Context.set_values ctx tn vs | None -> ctx)
-  in
-  let ctx = List.fold seed ~init:ctx ~f:(fun ctx (tn, vs) -> Context.set_values ctx tn vs) in
-  Context.run ctx routine
+  Set.iter candidates ~f:(fun tn ->
+      if named seed tn || Context.is_initialized !current tn then ()
+      else if named fresh_zero tn then
+        (* Stated, not inherited: [debug_fill_fresh_outputs] may be on, and a run starts this buffer
+           from its pattern unless something wrote it. *)
+        current := Context.set_values !current tn (Array.create ~len:(Tn.num_elems tn) 0.)
+      else
+        match prefill tn with Some vs -> current := Context.set_values !current tn vs | None -> ());
+  List.iter seed ~f:(fun (tn, vs) -> current := Context.set_values !current tn vs)
+
+let run_linked ?fresh_zero (ctx, routine) ~seed =
+  let current = ref ctx in
+  prepare_run_uploads ?fresh_zero current routine ~seed;
+  Context.run !current routine
 
 (** Refuses a [launch] list that does not give EXACTLY ONE value to EACH bound symbol of [bindings].
     That invariant, not a list of the ways to break it, is what the check tests: it counts, so no
@@ -917,13 +929,21 @@ let check_launch ~bindings ~launch =
     (List.filter_map launch ~f:(fun (sym, _) ->
          Option.some_if (not (List.mem bound sym ~equal:Idx.equal_static_symbol)) sym))
 
-(* {!run}, keeping the routine for the census {!execute_with_census} returns. *)
+(* {!run}, keeping the routine for the census {!execute_with_census} returns. Releases the linked
+   child's latest handle if binding or execution raises; on normal return ownership transfers to the
+   caller. *)
 let run_routine ?ctx ?program ?(bindings = Idx.Empty) ?(launch = []) ?fresh_zero ~name
     (o : LL.optimized) ~seed =
   check_launch ~bindings ~launch;
   let ctx, routine = link ?ctx ?program ~bindings ~name o in
-  List.iter launch ~f:(fun (sym, v) -> Idx.find_exn routine.Context.bindings sym := v);
-  (run_linked ?fresh_zero (ctx, routine) ~seed, routine)
+  let current = ref ctx in
+  Context_test.release_on_raise
+    (fun () -> !current)
+    (fun () ->
+      List.iter launch ~f:(fun (sym, v) -> Idx.find_exn routine.Context.bindings sym := v);
+      prepare_run_uploads ?fresh_zero current routine ~seed;
+      current := Context.run !current routine;
+      (!current, routine))
 
 (** [run ~name o ~seed] is {!link} followed by {!run_linked}, for the tests that have no use for the
     routine itself. Same materialization requirement on [seed], and the same default prefill, with
@@ -949,39 +969,43 @@ let run ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed =
 let execute_with_census ?ctx ?program ?bindings ?launch ?fresh_zero ~name (o : LL.optimized) ~seed
     ~(read : Tn.t list) =
   let ctx, routine = run_routine ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed in
-  let check_stored tn =
-    let obs = Context.observability ctx tn in
-    match obs with
-    | Context.Stored -> ()
-    | Context.Recomputable ->
-        invalid_arg
-          (Stdlib.Format.asprintf
-             "Ll_test.execute_with_census: node %a is placed %s and recomputable on read in \
-              routine %s rather than stored; materialize it before optimization"
-             Tn.Debug_name.pp (Tn.debug_name tn)
-             (if Tn.Placements.known_virtual (Context.placements ctx) tn then "Virtual"
-              else "non-materialized")
-             routine.Context.name)
-    | Context.Host_init ->
-        invalid_arg
-          (Stdlib.Format.asprintf
-             "Ll_test.execute_with_census: node %a has only host-init data and no stored device \
-              buffer in routine %s; materialize it before optimization"
-             Tn.Debug_name.pp (Tn.debug_name tn) routine.Context.name)
-    | Context.Unobservable_local _ | Context.Unobservable_aliased _ | Context.Unobservable_merge _
-    | Context.Launch_bound _ | Context.Needs_context _ | Context.Slice_view _ | Context.Not_computed
-      ->
-        (* Every remaining observability outcome is already refused by [Context.get_values] with its
-           full [User_error] diagnostic (provenance, cap advice, dependency path, launch index). *)
-        ignore (Context.get_values ctx tn : float array);
-        invalid_arg
-          (Stdlib.Format.asprintf
-             "Ll_test.execute_with_census: node %a is not Stored in routine %s (%s)"
-             Tn.Debug_name.pp (Tn.debug_name tn) routine.Context.name
-             (Option.value (Context.observability_tag obs) ~default:"unreadable"))
-  in
-  List.iter read ~f:check_stored;
-  (List.map read ~f:(Context.get_values ctx), routine.Context.mma)
+  Context_test.owning
+    (fun () -> ctx)
+    (fun () ->
+      let check_stored tn =
+        let obs = Context.observability ctx tn in
+        match obs with
+        | Context.Stored -> ()
+        | Context.Recomputable ->
+            invalid_arg
+              (Stdlib.Format.asprintf
+                 "Ll_test.execute_with_census: node %a is placed %s and recomputable on read in \
+                  routine %s rather than stored; materialize it before optimization"
+                 Tn.Debug_name.pp (Tn.debug_name tn)
+                 (if Tn.Placements.known_virtual (Context.placements ctx) tn then "Virtual"
+                  else "non-materialized")
+                 routine.Context.name)
+        | Context.Host_init ->
+            invalid_arg
+              (Stdlib.Format.asprintf
+                 "Ll_test.execute_with_census: node %a has only host-init data and no stored \
+                  device buffer in routine %s; materialize it before optimization"
+                 Tn.Debug_name.pp (Tn.debug_name tn) routine.Context.name)
+        | Context.Unobservable_local _ | Context.Unobservable_aliased _
+        | Context.Unobservable_merge _ | Context.Launch_bound _ | Context.Needs_context _
+        | Context.Slice_view _ | Context.Not_computed ->
+            (* Every remaining observability outcome is already refused by [Context.get_values] with
+               its full [User_error] diagnostic (provenance, cap advice, dependency path, launch
+               index). *)
+            ignore (Context.get_values ctx tn : float array);
+            invalid_arg
+              (Stdlib.Format.asprintf
+                 "Ll_test.execute_with_census: node %a is not Stored in routine %s (%s)"
+                 Tn.Debug_name.pp (Tn.debug_name tn) routine.Context.name
+                 (Option.value (Context.observability_tag obs) ~default:"unreadable"))
+      in
+      List.iter read ~f:check_stored;
+      (List.map read ~f:(Context.get_values ctx), routine.Context.mma))
 
 (** {!run}, then read back [read] in order. Same materialization requirement, on both lists —
     enforced on [read] by {!execute_with_census}, which refuses [Virtual] and [Host_init] nodes
@@ -1024,10 +1048,15 @@ let execute_fp8 ~name ~raw ~out ~initial ?(sched = []) code =
   let opt = optimize_scoped ~name ~raw code in
   let opt = if List.is_empty sched then opt else Ir.Schedule.apply sched opt in
   let ctx, routine = link ~name opt in
-  let ctx = Context.from_host ctx out (Ir.Ndarray.Fp8_nd seed) in
-  let ctx = Context.run ctx routine in
-  let result = Context.to_host ctx out in
-  Context.release ctx;
+  let current = ref ctx in
+  let result =
+    Context_test.owning
+      (fun () -> !current)
+      (fun () ->
+        current := Context.from_host !current out (Ir.Ndarray.Fp8_nd seed);
+        current := Context.run !current routine;
+        Context.to_host !current out)
+  in
   let bytes =
     match result with
     | Ir.Ndarray.Fp8_nd arr ->
@@ -1041,22 +1070,30 @@ let execute_fp8 ~name ~raw ~out ~initial ?(sched = []) code =
     holds [values] for [src]: seeds [src] on a temporary source context via {!Context.set_values},
     copies it into a fresh destination context's merge buffer with [~into_merge_buffer:Copy],
     synchronizes the destination so the transfer finishes before releasing the temporary source
-    context, and returns the destination context. *)
+    context, and returns the destination context.
+
+    Ownership: transfers ownership of the returned destination root context to the caller, which
+    must release it via {!Context.release} (after releasing any children compiled from it). Prefer
+    {!with_merge_buffer_ctx} for scoped use. *)
 let merge_buffer_ctx ~(src : Tn.t) (values : float array) =
   let src_ctx = ref (Context.auto ()) in
-  Exn.protect
-    ~f:(fun () ->
+  Context_test.owning
+    (fun () -> !src_ctx)
+    (fun () ->
       src_ctx := Context.set_values !src_ctx src values;
       let dst = ref (Context.auto ()) in
-      try
-        dst := Context.copy ~into_merge_buffer:Copy ~src:!src_ctx ~dst:!dst src;
-        Context.sync !dst;
-        !dst
-      with exn ->
-        let bt = Stdlib.Printexc.get_raw_backtrace () in
-        Context.release !dst;
-        Stdlib.Printexc.raise_with_backtrace exn bt)
-    ~finally:(fun () -> Context.release !src_ctx)
+      Context_test.release_on_raise
+        (fun () -> !dst)
+        (fun () ->
+          dst := Context.copy ~into_merge_buffer:Copy ~src:!src_ctx ~dst:!dst src;
+          Context.sync !dst;
+          !dst))
+
+(** Scoped {!merge_buffer_ctx}: creates a fresh context holding [values] in its merge buffer for
+    [src], passes it to [f], and releases it on return or raise. *)
+let with_merge_buffer_ctx ~(src : Tn.t) (values : float array) f =
+  let dst = merge_buffer_ctx ~src values in
+  Context_test.owning (fun () -> dst) (fun () -> f dst)
 
 (** The value seeded into cells no writer is supposed to cover: distinct from every producer value
     the builders above generate, and from the zero-init. *)
@@ -1801,11 +1838,8 @@ let none_emitted ~what census =
 let advertised ?policy ~backend_name ~a_prec ~b_prec ~d_prec () =
   let check () =
     let is_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name backend_name) in
-    match
-      tensorized_capability ~is_gpu ~is_cpu:(not is_gpu)
-        ~limits:(Context.hardware_limits (Context.auto ()))
-        ~a_prec ~b_prec ~d_prec
-    with
+    let limits = Context_test.with_auto_root Context.hardware_limits in
+    match tensorized_capability ~is_gpu ~is_cpu:(not is_gpu) ~limits ~a_prec ~b_prec ~d_prec with
     | `Advertised -> true
     | `Withheld _ -> false
   in
@@ -1929,14 +1963,15 @@ let hermetic_copy (o : LL.optimized) = LL.hermetic_copy o
     lowering unscheduled, so no GPU-scheduled code reaches the host's renderer. *)
 let captured_lowering ?name comp =
   let captured = ref None in
-  let ctx, _routine =
-    Context.compile ?name
-      ~lowered_transform:(fun o ->
-        captured := Some (hermetic_copy o);
-        [ o ])
-      (Context.auto ()) comp Ir.Indexing.Empty
-  in
-  Context.release ctx;
+  Context_test.with_auto_root (fun root ->
+      let ctx, _routine =
+        Context.compile ?name
+          ~lowered_transform:(fun o ->
+            captured := Some (hermetic_copy o);
+            [ o ])
+          root comp Ir.Indexing.Empty
+      in
+      Context.release ctx);
   Option.value_exn !captured
 
 (** Every [If] of [llc] with the axis types of the loops enclosing it, outermost first, and the
