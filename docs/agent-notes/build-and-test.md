@@ -6556,12 +6556,19 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   of `runtest`, `build @runtest [@train]`, `build @train` or `build @test/training/train-NAME...`
   (each with an optional `-j N`), on the PR's head itself. Keyed by the head, not the merged
   tree: a base that moved since leaves it standing (gh-ocannl-861), and any push after the run
-  stales it. So the owed run is the LAST run before the merge. `check` prints the writer of
-  every admitted record. The field identifies the publication path. Anyone with push access
-  can claim any writer. The script header states the limits of what the record certifies.
+  stales it. So the owed run is the LAST run before the merge. A `run` record carries no OS field,
+  so a record from any OS (e.g. macOS or Linux) admits `runtest`, `train`, and
+  `@test/training/train-*` needs on a merge build running on any OS; only `linux:*` needs require
+  an `os=Linux` `linux-shell` receipt (which never covers `runtest` or `train`). `check` prints
+  the writer of every admitted record. The field identifies the publication path. Anyone with push
+  access can claim any writer. The script header states the limits of what the record certifies.
 - **Recipe.** On the box that ran it, from the run's own worktree:
   `env OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc runtest -j 4`. A training run
-  uses `build @test/training/train-<name>... -j 1` or `build @train`. After a clean, successful
+  uses `build @test/training/train-<name>... -j 1` or `build @train`. When such a run finishes
+  green on a clean git checkout, `tools/test-run.sh`'s digest asks `tools/owed-run.sh cmd-cover`
+  and prints `record owed run: tools/owed-run.sh record <run dir>` rather than auto-recording
+  (gh-ocannl-2775: a run does not know whether its head is final, and a fleet leg already
+  publishes its own record). After a clean, successful
   main leg, the fleet's `owed-record` hook (gh-ocannl-2359, gh-ocannl-2468) publishes with
   `writer=leg:<hostname>`. It skips heads already on the record repository's master.
   `tools/test-run.sh run` writes `FLEET_LEG_RUN_RECORD` into the receipt, registers the finished

@@ -4670,6 +4670,26 @@ digest() {
       # otherwise ride through `tail -n` whole.
       tail -c 4000 "$dir/log" | tail -n 25 | sed 's/^/  /'
     fi
+  elif [ "$verdict" = pass ] &&
+       [ -f "$dir/dirty" ] && [ ! -s "$dir/dirty" ] &&
+       [ "$(cat "$dir/expect-backend" 2>/dev/null)" = cc ]; then
+    # Prompt to record an eligible green owed run without auto-recording
+    # (gh-ocannl-2775): a run does not know whether its head is final, and a
+    # fleet leg publishes its own record. Ask `owed-run.sh cmd-cover` so both
+    # scripts share one allowlist; fail closed if `owed-run.sh` is absent.
+    local owed_head owed_cmd owed_sh=$runner_root/tools/owed-run.sh
+    owed_head=$(sed -n 1p "$dir/head" 2>/dev/null)
+    case $owed_head in
+      *[!0-9a-f]* | '') ;;
+      *)
+        if [ "${#owed_head}" = 40 ] && [ -r "$owed_sh" ]; then
+          owed_cmd=$(sed -n 1p "$dir/cmd" 2>/dev/null)
+          owed_cmd=${owed_cmd% }
+          if "${BASH:-bash}" "$owed_sh" cmd-cover "$owed_cmd" >/dev/null 2>&1; then
+            printf 'record owed run: tools/owed-run.sh record %q\n' "$dir"
+          fi
+        fi ;;
+    esac
   fi
 }
 
