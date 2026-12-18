@@ -2024,6 +2024,28 @@ module C = struct
   let compile x = x
 end|}
       );
+      ( "Mod_compile_capture",
+        {|module C = struct
+  let compile = Context.compile
+end
+let execute = C.compile|} );
+      ( "Mod_nonfinal_sub_open",
+        {|module Sub = struct
+  let x = 1
+end
+module C = Context
+open Sub
+let execute = C.compile
+include struct
+  module Sub = struct
+    module C = struct
+      let compile x = x
+    end
+  end
+end|}
+      );
+      ("Dispatch_kit", {|let dispatch = Backends.with_backend
+let run_query = Backends.query|});
       ( "Rec_capture",
         {|let rec compile x = Context.compile x
 and execute x = compile x
@@ -2491,6 +2513,102 @@ let _ = Mod_capture.execute ~lowered_transform:(fun o -> [ { o with llc } ]) ctx
       "staged callback" );
     ( "the rebound pure submodule in that support module does not qualify a dummy staged callback",
       {|let _ = Mod_capture.C.compile (LL.Staged_compilation (fun () -> assert false))|},
+      "none" );
+    (* gh-ocannl-2590: pure-submodule open shadowing and value-aliased backend dispatchers. *)
+    ( "opening a support module with a pure submodule C shadows an earlier C = Context alias",
+      {ocaml|module C = Context
+open Mod_capture
+let _ = C.compile (LL.Staged_compilation (fun () -> assert false))|ocaml},
+      "none" );
+    ( "a local open of a support module with a pure submodule C shadows C = Context in its body",
+      {ocaml|module C = Context
+let _ =
+  let open Mod_capture in
+  C.compile (LL.Staged_compilation (fun () -> assert false))|ocaml},
+      "none" );
+    ( "rebinding C = Context after opening a support module with a pure submodule C restores reach",
+      {ocaml|open Mod_capture
+module C = Context
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = C.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|ocaml},
+      "staged callback" );
+    ( "opening a support module whose submodule C exports a compiler keeps reach",
+      {ocaml|module C = struct
+  let compile x = x
+end
+open Mod_compile_capture
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = C.compile ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|ocaml},
+      "staged callback" );
+    ( "opening a non-final submodule inside a support module does not inherit a later rebound pure C",
+      {ocaml|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ = Mod_nonfinal_sub_open.execute ~lowered_transform:(fun o -> [ { o with llc } ]) ctx comp bindings|ocaml},
+      "staged callback" );
+    ( "a staged callback compiled through a value alias of Backends.with_backend is a member",
+      {ocaml|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ =
+  let dispatch = Backends.with_backend in
+  dispatch ctx
+    {
+      f =
+        (fun (module B) raw ->
+          (raw, B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering));
+    }|ocaml},
+      "staged callback" );
+    ( "a staged callback compiled through a chained value alias of Backends.query is a member",
+      {ocaml|let q1 = Backends.query
+let q2 = q1
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ =
+  q2 ctx
+    {
+      q =
+        (fun (module B) _raw ->
+          B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering);
+    }|ocaml},
+      "staged callback" );
+    ( "a staged callback compiled through a local-module value alias of Backends.with_backend is a \
+       member",
+      {ocaml|module D = struct
+  let dispatch = Backends.with_backend
+end
+let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ =
+  D.dispatch ctx
+    {
+      f =
+        (fun (module B) raw ->
+          (raw, B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering));
+    }|ocaml},
+      "staged callback" );
+    ( "a staged callback compiled through a support-module alias of Backends.with_backend is a \
+       member",
+      {ocaml|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")
+let _ =
+  Dispatch_kit.dispatch ctx
+    {
+      f =
+        (fun (module B) raw ->
+          (raw, B.compile_lowered ~lowered_transform:(fun o -> [ { o with llc } ]) lowering));
+    }|ocaml},
+      "staged callback" );
+    ( "a dummy staged callback in a shadowing local dispatch function is not a member",
+      {ocaml|let dispatch = fun renderer op -> op.f renderer
+let dummy = LL.Staged_compilation (fun () -> assert false)
+let _ = dispatch renderer { f = (fun (module R) -> R.compile_lowered dummy) }|ocaml},
+      "none" );
+    ( "re-shadowing a Backends.with_backend alias with a local function drops callback provenance",
+      {ocaml|let dispatch = Backends.with_backend
+let dummy = LL.Staged_compilation (fun () -> assert false)
+let _ =
+  let dispatch = fun renderer op -> op.f renderer in
+  dispatch renderer { f = (fun (module R) -> R.compile_lowered dummy) }|ocaml},
+      "none" );
+    ( "a dummy staged callback through a Backends.with_backend alias without compile or link is \
+       not a member",
+      {ocaml|let dispatch = Backends.with_backend
+let _ = LL.Staged_compilation (fun () -> assert false)
+let _ = dispatch ctx { f = (fun (module B) raw -> (raw, B.num_devices ())) }|ocaml},
       "none" );
     ( "a support helper in a let rec group capturing a later-rebound sibling compiler keeps reach",
       {|let llc = LL.Staged_compilation (fun () -> PPrint.string "sk_staged[0] = 2.0f;")

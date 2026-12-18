@@ -322,6 +322,18 @@ ok: executing -- a support module rebinding a staged helper through another bind
 ok: executing -- a support module rebinding a staged helper qualifies alongside compilation
 ok: executing -- a support helper capturing a submodule compiler before module rebinding keeps reach
 ok: executing -- the rebound pure submodule in that support module does not qualify a dummy staged callback
+ok: executing -- opening a support module with a pure submodule C shadows an earlier C = Context alias
+ok: executing -- a local open of a support module with a pure submodule C shadows C = Context in its body
+ok: executing -- rebinding C = Context after opening a support module with a pure submodule C restores reach
+ok: executing -- opening a support module whose submodule C exports a compiler keeps reach
+ok: executing -- opening a non-final submodule inside a support module does not inherit a later rebound pure C
+ok: executing -- a staged callback compiled through a value alias of Backends.with_backend is a member
+ok: executing -- a staged callback compiled through a chained value alias of Backends.query is a member
+ok: executing -- a staged callback compiled through a local-module value alias of Backends.with_backend is a member
+ok: executing -- a staged callback compiled through a support-module alias of Backends.with_backend is a member
+ok: executing -- a dummy staged callback in a shadowing local dispatch function is not a member
+ok: executing -- re-shadowing a Backends.with_backend alias with a local function drops callback provenance
+ok: executing -- a dummy staged callback through a Backends.with_backend alias without compile or link is not a member
 ok: executing -- a support helper in a let rec group capturing a later-rebound sibling compiler keeps reach
 ok: executing -- the rebound pure sibling after that let rec group does not qualify a dummy staged callback
 ok: executing -- a support helper capturing a nested submodule staged callback before outer rebinding keeps its route
