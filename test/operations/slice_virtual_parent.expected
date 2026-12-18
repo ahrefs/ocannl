@@ -1,0 +1,21 @@
+guess_materialized drops a virtual parent on a bare slice: true
+guess_materialized subtracts a virtual parent written earlier in a Seq: true
+guess_materialized retains a non-virtual parent on a bare slice: true
+guess_materialized retains a non-virtual parent written earlier in a Seq: true
+direct slice: virtual parent stays virtual in compiled context: true
+direct slice: virtual parent owns no context buffer: true
+direct slice: slice of virtual parent lowers via copy (not alias): true
+direct slice: copying slice owns a context buffer: true
+direct slice: materialized reference aliases its parent: true
+direct slice: all batch rows have expected length: true
+direct slice: virtual-parent values match materialized reference: true
+direct slice: virtual-parent values match exact formula: true
+fused consumer: virtual parent stays virtual in compiled context: true
+fused consumer: all batch rows have expected length: true
+fused consumer: virtual-parent values match materialized reference: true
+fused consumer: virtual-parent values match exact formula: true
+init_params: virtual-parent slice matches materialized reference: true
+init_params: virtual-parent slice matches row-0 formula: true
+deferred virtual parent: stays virtual across the slicing routine: true
+deferred virtual parent: all batch rows have expected length: true
+deferred virtual parent: sliced values match exact formula across batches: true

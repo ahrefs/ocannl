@@ -283,8 +283,9 @@ files.
   source-value dependencies: operand `Node`s, `Rev_sides`' `lhs`, and every `Fetch.Slice`'s parent,
   whether the slice copies or aliases (merge buffers and an accumulation's prior `lhs` value are
   out; it forces nothing). `guess_materialized` is what `Train.set_materialized` loops materialize,
-  slice parents included unless the sequence reads them again (the historical recursive `Seq`
-  subtraction is unchanged). Its private subtraction term misses slice parents and is not a reads
+  slice parents included unless declared virtual (gh-ocannl-2921) or read again by the sequence (the
+  historical recursive `Seq` subtraction is unchanged). Its private subtraction term misses
+  non-virtual slice parents and is not a reads
   API. A consumer ordering fragments, refusing a pending owner or finding read seeds uses
   `collect_value_reads`; one wanting every mentioned node (autotune's `program_nodes`, the splice's
   `mentioned`, `frontend_gate`, parameter program order) uses `collect_mentioned`, the union of

@@ -165,10 +165,13 @@ val context_candidates : t -> Tnode.t_set
 
 val guess_materialized : t -> Tnode.t_set
 (** The materialization guess: nodes written and not read elsewhere in a sequence, plus every
-    [Fetch.Slice]'s parent and view so a parent can back a zero-copy alias view (gh-ocannl-293). A
-    slice parent read elsewhere in the sequence is subtracted too. This preserves the historical
-    recursive [Seq] subtraction, not a source-value dependency analysis: use {!collect_value_reads}
-    for dependencies and {!collect_mentioned} for every node named by the code. *)
+    [Fetch.Slice]'s view and, unless {!Tnode.known_virtual}, its parent so the parent can back a
+    zero-copy alias view (gh-ocannl-293). A parent already declared virtual lowers through the copy
+    loop instead and is treated as a read, so it is neither added as an output nor kept when written
+    earlier in the sequence (gh-ocannl-2921). A non-virtual slice parent read elsewhere in the
+    sequence is subtracted too. This preserves the historical recursive [Seq] subtraction, not a
+    source-value dependency analysis: use {!collect_value_reads} for dependencies and
+    {!collect_mentioned} for every node named by the code. *)
 
 val collect_mentioned : t -> Tnode.t_set
 (** Every node the code mentions, including slice parents, views and written destinations, but
