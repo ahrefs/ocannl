@@ -14,29 +14,77 @@ let autotune_mli =
 include module type of struct
   include Sketch_families
 end
+include module type of struct
+  include Autotune_types
+end
 val on_candidate_measured : unit -> unit
 module Seam : sig
   val with_hook : unit -> unit
 end
-module Make (D : sig end) : sig
+module Context_driver : Driver with type ctx = unit
+module Make (D : Driver) : sig
   val tune : unit -> unit
 end
-include module type of Make (struct end)
+include module type of Make (Context_driver)
 |}
 
-let resolve_module = function
-  | "Sketch_families" ->
-      Some
-        {|
+let sketch_families_mli =
+  {|
 val with_sketch_builder_fault : (unit -> unit) -> (unit -> 'a) -> 'a
 module Family_decision : sig
   type t
 end
 |}
+
+let autotune_types_ml =
+  {|
+open Other_module
+
+type seeded_memo = Seeded_memo.t
+
+let exported_helper x =
+  let private_local = x + 1 in
+  private_local
+
+let _ = ()
+
+external prim_op : unit -> unit = "prim_op"
+
+exception Types_error
+
+module Sub = struct
+  let sub_val = 1
+end
+
+module Sealed : sig
+  val pub : int
+end = struct
+  let secret = 0
+  let pub = secret
+end
+
+module type Driver = sig
+  type ctx
+  val rollback_execution : ctx -> int -> unit
+end
+|}
+
+let resolve_module = function
+  | "Sketch_families" ->
+      Some
+        (Scan.Interface { path = "arrayjit/lib/sketch_families.mli"; content = sketch_families_mli })
+  | "Autotune_types" ->
+      Some
+        (Scan.Implementation
+           { path = "arrayjit/lib/autotune_types.ml"; content = autotune_types_ml })
   | _ -> None
 
-let autotune_exports = Scan.mli_exports ~resolve_module autotune_mli
-let autotune_exports_unresolved = Scan.mli_exports autotune_mli
+let autotune_res =
+  Scan.mli_exports ~source:"arrayjit/autotune/autotune.mli" ~resolve_module autotune_mli
+
+let autotune_exports = autotune_res.exports
+let autotune_res_unresolved = Scan.mli_exports ~source:"arrayjit/autotune/autotune.mli" autotune_mli
+let autotune_exports_unresolved = autotune_res_unresolved.exports
 
 let existing_files =
   Set.of_list (module String) [ "test/operations/real_test.ml"; "arrayjit/test/other_test.ml" ]
@@ -164,4 +212,148 @@ let () =
   p "unknown member of included sibling submodule is refused"
     (List.exists (run bad_included_nested).findings ~f:(function
       | Scan.Unknown_autotune_hook { token = "Autotune.Family_decision.nonexistent"; _ } -> true
-      | _ -> false))
+      | _ -> false));
+
+  (* 9. Included sibling .ml hooks and privacy (gh-ocannl-2725) *)
+  p_empty "resolved sibling .mli and .ml includes produce zero unresolved entries"
+    ~over:autotune_res.resolved_includes autotune_res.unresolved_includes;
+  let ml_included_doc =
+    valid_doc
+    ^ "| Seam K | ML-backed include | Covered: `test/operations/real_test.ml` uses \
+       `Autotune.Driver.rollback_execution`, `Autotune.Context_driver.rollback_execution`, \
+       `Autotune.seeded_memo`, `Autotune.exported_helper`, `Autotune.prim_op`, \
+       `Autotune.Types_error`, `Autotune.Sub.sub_val`, and `Autotune.Sealed.pub`. | None. |\n"
+  in
+  p_empty "included sibling .ml signature items and Driver members resolve" ~over:points
+    (run ml_included_doc).findings;
+  let hidden_tokens =
+    [
+      "Autotune.Seeded_memo";
+      "Autotune.Seeded_memo.t";
+      "Autotune.private_local";
+      "Autotune.Sealed.secret";
+      "Autotune.Other_module";
+    ]
+  in
+  p_all "private helpers, opened modules, and type-only Seeded_memo stay hidden" hidden_tokens
+    ~f:(fun token ->
+      let doc =
+        valid_doc
+        ^ Printf.sprintf
+            "| Seam K2 | Hidden | Covered: `test/operations/real_test.ml` uses `%s`. | None. |\n"
+            token
+      in
+      List.exists (run doc).findings ~f:(function
+        | Scan.Unknown_autotune_hook { token = found; _ } -> String.equal found token
+        | _ -> false));
+
+  (* 10. resolve_in_dir prefers .mli over .ml and falls back to .ml *)
+  let dir_files =
+    Map.of_alist_exn
+      (module String)
+      [
+        ("arrayjit/lib/both.mli", "val from_mli : unit -> unit\n");
+        ("arrayjit/lib/both.ml", "let from_ml () = ()\nlet from_mli () = ()\n");
+        ("arrayjit/lib/impl_only.ml", "let from_impl () = ()\n");
+      ]
+  in
+  let dir_resolver = Scan.resolve_in_dir ~read_file:(Map.find dir_files) ~dir:"arrayjit/lib" in
+  let both_res =
+    Scan.mli_exports ~source:"root.mli" ~resolve_module:dir_resolver
+      "include module type of struct include Both end\n\
+       include module type of struct include Impl_only end\n"
+  in
+  p_empty "resolve_in_dir resolves both .mli and .ml siblings with zero unresolved entries"
+    ~over:both_res.resolved_includes both_res.unresolved_includes;
+  p "resolve_in_dir prefers .mli over .ml and hides implementation-only bindings"
+    (Set.mem both_res.exports "from_mli"
+    && (not (Set.mem both_res.exports "from_ml"))
+    && Set.mem both_res.exports "from_impl");
+  p "resolve_in_dir returns None when neither .mli nor .ml exists"
+    (Option.is_none (dir_resolver "Absent_module"));
+
+  (* 11. Fail-closed unresolved includes naming module and includer (gh-ocannl-2725) *)
+  p "without sibling resolution, every unresolved include names its module and .mli"
+    (List.exists autotune_res_unresolved.unresolved_includes ~f:(fun u ->
+         String.equal u.includer "arrayjit/autotune/autotune.mli"
+         && String.equal u.module_name "Sketch_families")
+    && List.exists autotune_res_unresolved.unresolved_includes ~f:(fun u ->
+        String.equal u.includer "arrayjit/autotune/autotune.mli"
+        && String.equal u.module_name "Autotune_types"));
+  let nested_missing_res =
+    let resolve = function
+      | "Inner" ->
+          Some
+            (Scan.Interface
+               {
+                 path = "arrayjit/lib/inner.mli";
+                 content = "include module type of struct include Does_not_exist end\n";
+               })
+      | _ -> None
+    in
+    Scan.mli_exports ~source:"arrayjit/autotune/autotune.mli" ~resolve_module:resolve
+      "include module type of struct include Inner end\n"
+  in
+  p "unresolved include inside an included .mli names the inner .mli and module"
+    (match nested_missing_res.unresolved_includes with
+    | [ { includer = "arrayjit/lib/inner.mli"; module_name = "Does_not_exist" } ] -> true
+    | _ -> false);
+  let ml_missing_res =
+    let resolve = function
+      | "Impl_with_missing" ->
+          Some
+            (Scan.Implementation
+               { path = "arrayjit/lib/impl_with_missing.ml"; content = "include Missing_in_ml\n" })
+      | _ -> None
+    in
+    Scan.mli_exports ~source:"arrayjit/lib/autotune.mli" ~resolve_module:resolve
+      "include module type of struct include Impl_with_missing end\n"
+  in
+  p "unresolved include inside an included .ml names that .ml and module"
+    (match ml_missing_res.unresolved_includes with
+    | [ { includer = "arrayjit/lib/impl_with_missing.ml"; module_name = "Missing_in_ml" } ] -> true
+    | _ -> false);
+  let qualified_missing_res =
+    Scan.mli_exports ~source:"arrayjit/lib/autotune.mli"
+      "include module type of Foo.Bar\ninclude Unknown_sig\n"
+  in
+  p "qualified and unknown module-type includes fail closed naming each target"
+    (List.exists qualified_missing_res.unresolved_includes ~f:(fun u ->
+         String.equal u.includer "arrayjit/lib/autotune.mli" && String.equal u.module_name "Foo.Bar")
+    && List.exists qualified_missing_res.unresolved_includes ~f:(fun u ->
+        String.equal u.includer "arrayjit/lib/autotune.mli"
+        && String.equal u.module_name "Unknown_sig"));
+
+  (* 12. Mutual include cycles and module shadowing terminate cleanly *)
+  let cyclic_res =
+    let resolve = function
+      | "Cycle_b" ->
+          Some
+            (Scan.Interface
+               {
+                 path = "cycle_b.mli";
+                 content = "val from_b : unit\ninclude module type of struct include Cycle_a end\n";
+               })
+      | "Cycle_a" ->
+          Some
+            (Scan.Interface
+               {
+                 path = "cycle_a.mli";
+                 content = "val from_a : unit\ninclude module type of struct include Cycle_b end\n";
+               })
+      | _ -> None
+    in
+    Scan.mli_exports ~source:"cycle_a.mli" ~resolve_module:resolve
+      "val from_a : unit\ninclude module type of struct include Cycle_b end\n"
+  in
+  p_empty "mutual include cycle produces zero unresolved entries" ~over:cyclic_res.resolved_includes
+    cyclic_res.unresolved_includes;
+  p "mutual include cycle terminates and collects both modules' exports"
+    (Set.mem cyclic_res.exports "from_a" && Set.mem cyclic_res.exports "from_b");
+  let shadow_res =
+    Scan.mli_exports ~source:"shadow.mli" "module M : sig val from_first : int end\nmodule M = M\n"
+  in
+  p_empty "self-shadowing module alias produces zero unresolved entries"
+    ~over:(Set.to_list shadow_res.exports) shadow_res.unresolved_includes;
+  p "self-shadowing module alias keeps the prior module's exports"
+    (Set.mem shadow_res.exports "M.from_first")

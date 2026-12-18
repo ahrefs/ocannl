@@ -11,3 +11,17 @@ unclosed backtick in table row is refused: true
 included sibling .mli hooks resolve: true
 without sibling resolution, included hooks are refused (negative control): true
 unknown member of included sibling submodule is refused: true
+resolved sibling .mli and .ml includes produce zero unresolved entries: true
+included sibling .ml signature items and Driver members resolve: true
+private helpers, opened modules, and type-only Seeded_memo stay hidden: true
+resolve_in_dir resolves both .mli and .ml siblings with zero unresolved entries: true
+resolve_in_dir prefers .mli over .ml and hides implementation-only bindings: true
+resolve_in_dir returns None when neither .mli nor .ml exists: true
+without sibling resolution, every unresolved include names its module and .mli: true
+unresolved include inside an included .mli names the inner .mli and module: true
+unresolved include inside an included .ml names that .ml and module: true
+qualified and unknown module-type includes fail closed naming each target: true
+mutual include cycle produces zero unresolved entries: true
+mutual include cycle terminates and collects both modules' exports: true
+self-shadowing module alias produces zero unresolved entries: true
+self-shadowing module alias keeps the prior module's exports: true

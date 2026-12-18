@@ -26,16 +26,38 @@
       ["arrayjit/test/"] in that cell.
     - {b Cited [Autotune.*] hooks}: every backticked token starting with ["Autotune."] in a table
       row must name a full qualified value, module, type, or exception path (including nested
-      submodules such as [Autotune.Seam.<name>] or [Autotune.Family_decision.<name>]) declared in
-      [arrayjit/autotune/autotune.mli] (parsed via [Ppxlib.Parse.interface]), expanding same-file
-      and included-module [include module type of F (...)] declarations and [.mli] includes of the
-      form [include module type of struct include M end] / [include module type of M] when
-      [~resolve_module] resolves [M] (in [test/operations/resource_fault_inventory_scan.ml], sibling
-      files in the same directory or in [arrayjit/lib/], such as [arrayjit/lib/autotune_core.mli],
-      [arrayjit/lib/autotune.mli] and [arrayjit/lib/sketch_families.mli]).
+      submodules such as [Autotune.Seam.<name>], [Autotune.Family_decision.<name>],
+      [Autotune.Driver.<name>], or [Autotune.Context_driver.<name>]) declared in
+      [arrayjit/autotune/autotune.mli] or its transitive includes.
+    - {b Interface and implementation export resolution (closed boundary)}: sibling resolution is
+      source-parsed ([Ppxlib.Parse.interface] for [.mli], [Ppxlib.Parse.implementation] for [.ml]),
+      not compiled-interface ([.cmi]) based (cf. [test/operations/ppx_dsl_cmi.ml]; migrating scans
+      to [.cmi] inspection belongs to ahrefs/ocannl#2665). {!resolve_in_dir} /
+      {!resolve_in_inventory} looks up [<dir>/<uncapitalized_name>.mli] first and falls back to
+      [<dir>/<uncapitalized_name>.ml] only when no sibling [.mli] exists.
+    - Recognised [.mli] items: [Psig_value], [Psig_type], [Psig_exception], [Psig_module],
+      [Psig_recmodule], [Psig_modtype], [Psig_include].
+    - Recognised [.ml] items: top-level and submodule [Pstr_value] (bound variable names extracted
+      from [pvb_pat] via {!Dead_export_scan.pattern_names}, ignoring wildcard [_] and local
+      [let ... in ...] expressions), [Pstr_primitive], [Pstr_type], [Pstr_exception], [Pstr_module],
+      [Pstr_recmodule], [Pstr_modtype], [Pstr_include]. [Pstr_open] exports nothing; modules
+      mentioned only in type expressions (such as [type seeded_memo = Seeded_memo.t]) stay hidden;
+      signature-constrained module expressions ([Pmod_constraint (_, mty)], including constrained
+      functors) export only [mty] and hide implementation-only helpers.
+    - Recognised [include] targets: [Pmty_signature], [Pmty_functor], [Pmty_with], [Pmty_typeof]
+      (over [Pmod_constraint], [Pmod_structure], [Pmod_functor], and unqualified [Pmod_ident] /
+      [Pmod_apply] resolved against lexical [module] scopes or [~resolve_module]), and unqualified
+      [Pmty_ident] resolved against lexical [module type] scopes.
+    - Fail-closed rule: any [include] target outside those resolved forms — an absent sibling
+      module, a qualified module or module-type path, an unknown module-type name, or an
+      unrecognised module expression or module type — is recorded in [unresolved_includes] with both
+      the including file path and the unresolved module name, and fails the scan.
 
     Deliberately out of scope: relative Markdown links (enforced by [markdown_links]), prose outside
-    the pipe table, bare unbackticked identifiers, and runtime test execution. *)
+    the pipe table, bare unbackticked identifiers, runtime test execution, PPX-generated exports
+    ([@@deriving ...], extension payloads), class/class-type/type-extension items, cross-directory
+    qualified module paths outside [~resolve_module], and type-checker semantics beyond AST
+    structure. *)
 
 open Base
 
@@ -75,85 +97,317 @@ let derived_points () =
   List.map Ir.Resource_fault_injection.all_of_point ~f:(fun pt ->
       Sexp.to_string (Ir.Resource_fault_injection.sexp_of_point pt))
 
-(** Collects all value, module, type, and exception paths declared in an OCaml [.mli] signature,
-    retaining nested module qualification (e.g. ["Seam.with_hook"]) and expanding
-    [include module type of F (...)] against module signatures declared in the same [.mli], as well
-    as [include module type of struct include M end] / [include module type of M] against external
-    [.mli] signatures supplied by [~resolve_module]. *)
-let mli_exports ?(resolve_module = fun _ -> None) content =
+type resolved_module =
+  | Interface of { path : string; content : string }
+  | Implementation of { path : string; content : string }
+
+type resolved_include = { includer : string; module_name : string; target_path : string }
+type unresolved_include = { includer : string; module_name : string }
+
+type exports_result = {
+  exports : Set.M(String).t;
+  resolved_includes : resolved_include list;
+  unresolved_includes : unresolved_include list;
+}
+
+let describe_unresolved_include { includer; module_name } =
+  Printf.sprintf "%s: unresolved included module `%s`" includer module_name
+
+(** Resolves a sibling module name in [dir] through [~read_file], preferring [<name>.mli] when
+    present and falling back to [<name>.ml] only when no [.mli] exists.
+
+    Sibling resolution reads source files ([Ppxlib.Parse.interface] /
+    [Ppxlib.Parse.implementation]), not compiled [.cmi] interfaces (cf.
+    [test/operations/ppx_dsl_cmi.ml]); migrating scans to [.cmi] inspection belongs to
+    ahrefs/ocannl#2665. *)
+let resolve_in_dir ~read_file ~dir mod_name =
+  let base = String.uncapitalize mod_name in
+  let stem = if String.is_empty dir || String.equal dir "." then base else dir ^ "/" ^ base in
+  let mli_path = stem ^ ".mli" in
+  match read_file mli_path with
+  | Some content -> Some (Interface { path = mli_path; content })
+  | None ->
+      let ml_path = stem ^ ".ml" in
+      Option.map (read_file ml_path) ~f:(fun content -> Implementation { path = ml_path; content })
+
+let resolve_in_inventory inventory ~dir =
+  let files = Source_inventory.files inventory in
+  let read_file target =
+    Option.map
+      (List.find files ~f:(fun f -> String.equal f.Source_inventory.path target))
+      ~f:(fun f -> Stdio.In_channel.read_all f.on_disk)
+  in
+  resolve_in_dir ~read_file ~dir
+
+type local_module = Local_mty of Ppxlib.module_type | Local_me of Ppxlib.module_expr
+
+type scope = {
+  modules : (string, string * local_module) Hashtbl.t;
+  modtypes : (string, string * Ppxlib.module_type) Hashtbl.t;
+}
+
+let create_scope () =
+  { modules = Hashtbl.create (module String); modtypes = Hashtbl.create (module String) }
+
+let find_module scopes name = List.find_map scopes ~f:(fun s -> Hashtbl.find s.modules name)
+let find_modtype scopes name = List.find_map scopes ~f:(fun s -> Hashtbl.find s.modtypes name)
+
+let merge_scope ~dst ~src =
+  Hashtbl.iteri src.modules ~f:(fun ~key ~data -> Hashtbl.set dst.modules ~key ~data);
+  Hashtbl.iteri src.modtypes ~f:(fun ~key ~data -> Hashtbl.set dst.modtypes ~key ~data)
+
+type module_head = Head_ident of string | Head_qualified of string | Head_other
+
+let rec longident_name (lid : Ppxlib.Longident.t) =
+  match lid with
+  | Lident s -> s
+  | Ldot (parent, s) -> longident_name parent ^ "." ^ s
+  | Lapply (fn, arg) -> Printf.sprintf "%s(%s)" (longident_name fn) (longident_name arg)
+
+let rec module_head (me : Ppxlib.module_expr) =
+  match me.pmod_desc with
+  | Pmod_ident { txt = Lident name; _ } -> Head_ident name
+  | Pmod_ident { txt = lid; _ } -> Head_qualified (longident_name lid)
+  | Pmod_apply (fn, _) -> module_head fn
+  | _ -> Head_other
+
+let lexbuf_of ~source content =
+  let lexbuf = Lexing.from_string content in
+  lexbuf.lex_curr_p <- { lexbuf.lex_curr_p with pos_fname = source };
+  lexbuf
+
+(** Collects all value, module, module-type, type, and exception paths declared in an OCaml [.mli]
+    interface or [.ml] implementation, retaining nested module qualification (e.g.
+    ["Seam.with_hook"], ["Driver.rollback_execution"], ["Context_driver.rollback_execution"]),
+    expanding same-file and included-module declarations as well as external sibling [.mli] / [.ml]
+    includes supplied by [~resolve_module], and recording any unresolved [include] target in
+    [unresolved_includes]. *)
+let module_exports ?(resolve_module = fun _ -> None) root =
   let names = Hash_set.create (module String) in
+  let resolved_rev = ref [] in
+  let resolved_seen = Hash_set.create (module String) in
+  let unresolved_rev = ref [] in
+  let unresolved_seen = Hash_set.create (module String) in
   let add prefix name =
     let qualified =
       match prefix with [] -> name | _ -> String.concat ~sep:"." (List.rev (name :: prefix))
     in
     Hash_set.add names qualified
   in
-  let rec module_head_name (me : Ppxlib.module_expr) =
+  let record_resolved ~includer ~module_name ~target_path =
+    let key = includer ^ "\000" ^ module_name ^ "\000" ^ target_path in
+    if not (Hash_set.mem resolved_seen key) then (
+      Hash_set.add resolved_seen key;
+      resolved_rev := { includer; module_name; target_path } :: !resolved_rev)
+  in
+  let record_unresolved ~includer ~module_name =
+    let key = includer ^ "\000" ^ module_name in
+    if not (Hash_set.mem unresolved_seen key) then (
+      Hash_set.add unresolved_seen key;
+      unresolved_rev := { includer; module_name } :: !unresolved_rev)
+  in
+  let rec visit_unit ~visiting prefix unit =
+    let scope = create_scope () in
+    (match unit with
+    | Interface { path; content } ->
+        let sig_items = Ppxlib.Parse.interface (lexbuf_of ~source:path content) in
+        visit_sig ~current_source:path ~visiting:(Set.add visiting path)
+          ~visiting_locals:(Set.empty (module String))
+          ~visiting_modtypes:(Set.empty (module String))
+          ~scopes:[ scope ] prefix sig_items
+    | Implementation { path; content } ->
+        let str_items = Ppxlib.Parse.implementation (lexbuf_of ~source:path content) in
+        visit_structure ~current_source:path ~visiting:(Set.add visiting path)
+          ~visiting_locals:(Set.empty (module String))
+          ~visiting_modtypes:(Set.empty (module String))
+          ~scopes:[ scope ] prefix str_items);
+    scope
+  and visit_sig ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~scopes prefix items =
+    List.iter items ~f:(fun (item : Ppxlib.signature_item) ->
+        match item.psig_desc with
+        | Psig_value vd -> add prefix vd.pval_name.txt
+        | Psig_type (_, tds) -> List.iter tds ~f:(fun td -> add prefix td.ptype_name.txt)
+        | Psig_exception te -> add prefix te.ptyexn_constructor.pext_name.txt
+        | Psig_module md -> (
+            match md.pmd_name.txt with
+            | Some mod_name ->
+                add prefix mod_name;
+                visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes
+                  ~in_include:false ~scopes:(create_scope () :: scopes) (mod_name :: prefix)
+                  md.pmd_type;
+                Hashtbl.set (List.hd_exn scopes).modules ~key:mod_name
+                  ~data:(current_source, Local_mty md.pmd_type)
+            | None ->
+                visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes
+                  ~in_include:false ~scopes:(create_scope () :: scopes) prefix md.pmd_type)
+        | Psig_recmodule mds ->
+            List.iter mds ~f:(fun md ->
+                Option.iter md.pmd_name.txt ~f:(fun mod_name ->
+                    add prefix mod_name;
+                    Hashtbl.set (List.hd_exn scopes).modules ~key:mod_name
+                      ~data:(current_source, Local_mty md.pmd_type)));
+            List.iter mds ~f:(fun md ->
+                Option.iter md.pmd_name.txt ~f:(fun mod_name ->
+                    visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes
+                      ~in_include:false ~scopes:(create_scope () :: scopes) (mod_name :: prefix)
+                      md.pmd_type))
+        | Psig_modtype mtd ->
+            add prefix mtd.pmtd_name.txt;
+            Option.iter mtd.pmtd_type ~f:(fun mty ->
+                visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes
+                  ~in_include:false ~scopes:(create_scope () :: scopes)
+                  (mtd.pmtd_name.txt :: prefix) mty;
+                Hashtbl.set (List.hd_exn scopes).modtypes ~key:mtd.pmtd_name.txt
+                  ~data:(current_source, mty))
+        | Psig_include id ->
+            visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~in_include:true
+              ~scopes prefix id.pincl_mod
+        | Psig_typesubst _ | Psig_typext _ | Psig_modsubst _ | Psig_modtypesubst _ | Psig_open _
+        | Psig_class _ | Psig_class_type _ | Psig_attribute _ | Psig_extension _ ->
+            ())
+  and visit_structure ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~scopes prefix
+      items =
+    List.iter items ~f:(fun (item : Ppxlib.structure_item) ->
+        match item.pstr_desc with
+        | Pstr_value (_, bindings) ->
+            List.iter bindings ~f:(fun binding ->
+                List.iter (Dead_export_scan.pattern_names binding.pvb_pat) ~f:(add prefix))
+        | Pstr_primitive vd -> add prefix vd.pval_name.txt
+        | Pstr_type (_, tds) -> List.iter tds ~f:(fun td -> add prefix td.ptype_name.txt)
+        | Pstr_exception te -> add prefix te.ptyexn_constructor.pext_name.txt
+        | Pstr_module mb -> (
+            match mb.pmb_name.txt with
+            | Some mod_name ->
+                add prefix mod_name;
+                visit_module_expr ~current_source ~visiting ~visiting_locals ~visiting_modtypes
+                  ~in_include:false ~scopes:(create_scope () :: scopes) (mod_name :: prefix)
+                  mb.pmb_expr;
+                Hashtbl.set (List.hd_exn scopes).modules ~key:mod_name
+                  ~data:(current_source, Local_me mb.pmb_expr)
+            | None -> ())
+        | Pstr_recmodule mbs ->
+            List.iter mbs ~f:(fun mb ->
+                Option.iter mb.pmb_name.txt ~f:(fun mod_name ->
+                    add prefix mod_name;
+                    Hashtbl.set (List.hd_exn scopes).modules ~key:mod_name
+                      ~data:(current_source, Local_me mb.pmb_expr)));
+            List.iter mbs ~f:(fun mb ->
+                Option.iter mb.pmb_name.txt ~f:(fun mod_name ->
+                    visit_module_expr ~current_source ~visiting ~visiting_locals ~visiting_modtypes
+                      ~in_include:false ~scopes:(create_scope () :: scopes) (mod_name :: prefix)
+                      mb.pmb_expr))
+        | Pstr_modtype mtd ->
+            add prefix mtd.pmtd_name.txt;
+            Option.iter mtd.pmtd_type ~f:(fun mty ->
+                visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes
+                  ~in_include:false ~scopes:(create_scope () :: scopes)
+                  (mtd.pmtd_name.txt :: prefix) mty;
+                Hashtbl.set (List.hd_exn scopes).modtypes ~key:mtd.pmtd_name.txt
+                  ~data:(current_source, mty))
+        | Pstr_include id ->
+            visit_module_expr ~current_source ~visiting ~visiting_locals ~visiting_modtypes
+              ~in_include:true ~scopes prefix id.pincl_mod
+        | Pstr_open _ | Pstr_eval _ | Pstr_typext _ | Pstr_class _ | Pstr_class_type _
+        | Pstr_attribute _ | Pstr_extension _ ->
+            ())
+  and resolve_and_visit_named_module ~current_source ~visiting ~visiting_locals ~visiting_modtypes
+      ~in_include ~scopes prefix mod_name =
+    match find_module scopes mod_name with
+    | Some (origin_source, body) -> (
+        if in_include then
+          record_resolved ~includer:current_source ~module_name:mod_name ~target_path:origin_source;
+        let local_key = origin_source ^ "\000" ^ mod_name in
+        if not (Set.mem visiting_locals local_key) then
+          let visiting_locals = Set.add visiting_locals local_key in
+          let child_scopes = if in_include then scopes else create_scope () :: scopes in
+          match body with
+          | Local_mty mty ->
+              visit_mty ~current_source:origin_source ~visiting ~visiting_locals ~visiting_modtypes
+                ~in_include ~scopes:child_scopes prefix mty
+          | Local_me me ->
+              visit_module_expr ~current_source:origin_source ~visiting ~visiting_locals
+                ~visiting_modtypes ~in_include ~scopes:child_scopes prefix me)
+    | None -> (
+        match resolve_module mod_name with
+        | Some ((Interface { path; _ } | Implementation { path; _ }) as unit) ->
+            if in_include then
+              record_resolved ~includer:current_source ~module_name:mod_name ~target_path:path;
+            if not (Set.mem visiting path) then
+              let included_scope = visit_unit ~visiting prefix unit in
+              if in_include then merge_scope ~dst:(List.hd_exn scopes) ~src:included_scope
+        | None ->
+            if in_include then record_unresolved ~includer:current_source ~module_name:mod_name)
+  and visit_module_expr ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~in_include
+      ~scopes prefix (me : Ppxlib.module_expr) =
     match me.pmod_desc with
-    | Pmod_ident { txt = Lident name; _ } -> Some name
-    | Pmod_apply (fn, _) -> module_head_name fn
-    | _ -> None
+    | Pmod_constraint (_, body) ->
+        visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~in_include ~scopes
+          prefix body
+    | Pmod_structure items ->
+        visit_structure ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~scopes prefix
+          items
+    | Pmod_functor (_, body) ->
+        visit_module_expr ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~in_include
+          ~scopes prefix body
+    | _ -> (
+        match module_head me with
+        | Head_ident mod_name ->
+            resolve_and_visit_named_module ~current_source ~visiting ~visiting_locals
+              ~visiting_modtypes ~in_include ~scopes prefix mod_name
+        | Head_qualified qname ->
+            if in_include then record_unresolved ~includer:current_source ~module_name:qname
+        | Head_other ->
+            if in_include then
+              record_unresolved ~includer:current_source
+                ~module_name:"<unrecognised module expression>")
+  and visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~in_include ~scopes
+      prefix (mty : Ppxlib.module_type) =
+    match mty.pmty_desc with
+    | Pmty_signature items ->
+        visit_sig ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~scopes prefix items
+    | Pmty_functor (_, body) ->
+        visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~in_include ~scopes
+          prefix body
+    | Pmty_with (body, _) ->
+        visit_mty ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~in_include ~scopes
+          prefix body
+    | Pmty_typeof me ->
+        visit_module_expr ~current_source ~visiting ~visiting_locals ~visiting_modtypes ~in_include
+          ~scopes prefix me
+    | Pmty_ident { txt = Lident name; _ } -> (
+        match find_modtype scopes name with
+        | Some (origin_source, body) ->
+            if in_include then
+              record_resolved ~includer:current_source ~module_name:name ~target_path:origin_source;
+            let mt_key = origin_source ^ "\000" ^ name in
+            if not (Set.mem visiting_modtypes mt_key) then
+              let visiting_modtypes = Set.add visiting_modtypes mt_key in
+              let child_scopes = if in_include then scopes else create_scope () :: scopes in
+              visit_mty ~current_source:origin_source ~visiting ~visiting_locals ~visiting_modtypes
+                ~in_include ~scopes:child_scopes prefix body
+        | None -> if in_include then record_unresolved ~includer:current_source ~module_name:name)
+    | Pmty_ident { txt = lid; _ } ->
+        if in_include then
+          record_unresolved ~includer:current_source ~module_name:(longident_name lid)
+    | Pmty_alias { txt = Lident mod_name; _ } ->
+        resolve_and_visit_named_module ~current_source ~visiting ~visiting_locals ~visiting_modtypes
+          ~in_include ~scopes prefix mod_name
+    | Pmty_alias { txt = lid; _ } ->
+        if in_include then
+          record_unresolved ~includer:current_source ~module_name:(longident_name lid)
+    | Pmty_extension _ ->
+        if in_include then
+          record_unresolved ~includer:current_source ~module_name:"<module type extension>"
   in
-  let rec visit_interface ~visiting prefix content =
-    let lexbuf = Lexing.from_string content in
-    let sig_items = Ppxlib.Parse.interface lexbuf in
-    let module_bodies : (string, Ppxlib.module_type) Hashtbl.t = Hashtbl.create (module String) in
-    let rec visit_sig prefix items =
-      List.iter items ~f:(fun (item : Ppxlib.signature_item) ->
-          match item.psig_desc with
-          | Psig_value vd -> add prefix vd.pval_name.txt
-          | Psig_type (_, tds) -> List.iter tds ~f:(fun td -> add prefix td.ptype_name.txt)
-          | Psig_exception te -> add prefix te.ptyexn_constructor.pext_name.txt
-          | Psig_module md -> (
-              match md.pmd_name.txt with
-              | Some mod_name ->
-                  add prefix mod_name;
-                  if List.is_empty prefix then
-                    Hashtbl.set module_bodies ~key:mod_name ~data:md.pmd_type;
-                  visit_mty (mod_name :: prefix) md.pmd_type
-              | None -> visit_mty prefix md.pmd_type)
-          | Psig_modtype mtd ->
-              add prefix mtd.pmtd_name.txt;
-              Option.iter mtd.pmtd_type ~f:(visit_mty (mtd.pmtd_name.txt :: prefix))
-          | Psig_include id -> visit_mty prefix id.pincl_mod
-          | _ -> ())
-    and visit_included_me prefix (me : Ppxlib.module_expr) =
-      match me.pmod_desc with
-      | Pmod_constraint (_, body) -> visit_mty prefix body
-      | Pmod_structure items ->
-          List.iter items ~f:(fun (sitem : Ppxlib.structure_item) ->
-              match sitem.pstr_desc with
-              | Pstr_include { pincl_mod; _ } -> visit_included_me prefix pincl_mod
-              | _ -> ())
-      | _ ->
-          Option.iter (module_head_name me) ~f:(fun mod_name ->
-              match Hashtbl.find module_bodies mod_name with
-              | Some body -> visit_mty prefix body
-              | None ->
-                  if not (Set.mem visiting mod_name) then
-                    Option.iter (resolve_module mod_name) ~f:(fun included_content ->
-                        let included_bodies =
-                          visit_interface ~visiting:(Set.add visiting mod_name) prefix
-                            included_content
-                        in
-                        if List.is_empty prefix then
-                          Hashtbl.iteri included_bodies ~f:(fun ~key ~data ->
-                              Hashtbl.set module_bodies ~key ~data)))
-    and visit_mty prefix (mty : Ppxlib.module_type) =
-      match mty.pmty_desc with
-      | Pmty_signature items -> visit_sig prefix items
-      | Pmty_functor (_, body) -> visit_mty prefix body
-      | Pmty_with (body, _) -> visit_mty prefix body
-      | Pmty_typeof me -> visit_included_me prefix me
-      | _ -> ()
-    in
-    visit_sig prefix sig_items;
-    module_bodies
-  in
-  ignore
-    (visit_interface ~visiting:(Set.empty (module String)) [] content
-      : (string, Ppxlib.module_type) Hashtbl.t);
-  Set.of_list (module String) (Hash_set.to_list names)
+  ignore (visit_unit ~visiting:(Set.empty (module String)) [] root : scope);
+  {
+    exports = Set.of_list (module String) (Hash_set.to_list names);
+    resolved_includes = List.rev !resolved_rev;
+    unresolved_includes = List.rev !unresolved_rev;
+  }
+
+let mli_exports ?(source = "<interface>") ?resolve_module content =
+  module_exports ?resolve_module (Interface { path = source; content })
 
 let is_separator_cell cell =
   let s = String.strip cell in
