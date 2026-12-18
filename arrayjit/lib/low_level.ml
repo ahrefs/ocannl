@@ -1149,8 +1149,11 @@ let rec renders_no_wider ~prec (value : scalar_t) =
   let fits ((v, _) : scalar_arg) = renders_no_wider ~prec v in
   let double = match prec with Ops.Double_prec _ -> true | _ -> false in
   match value with
-  | Constant _ | Constant_bits _ | Embed_index _ | Get _ | Get_dynamic _ | Get_merge_buffer _
-  | Get_local _ | Local_scope _ | Round_read _ ->
+  (* C99 [INFINITY], [(-INFINITY)], and [NAN] macros have type [float], not [double]
+     ([C_syntax.c_float_literal]). *)
+  | Constant c -> (not double) || Float.is_finite c
+  | Constant_bits _ | Embed_index _ | Get _ | Get_dynamic _ | Get_merge_buffer _ | Get_local _
+  | Local_scope _ | Round_read _ ->
       true
   | Unop ((Identity | Neg), a) -> fits a
   | Unop
@@ -1238,7 +1241,7 @@ let preserves_elision_types ~prec ?(extra_rng = false) ?(where_arm = false) ?gat
     (not (mentions_rng_conversion dropped)) || extra_rng || mentions_rng_conversion kept
   in
   let preserves_c_type =
-    if where_arm then typed_at_slot ~prec kept || typed_at_slot ~prec dropped
+    if where_arm then typed_at_slot ~prec kept
     else
       match gate_op with
       | Some (Ops.Relu_gate | Ops.Satur01_gate) when Ops.is_integer prec && not (float_valued kept)
