@@ -535,14 +535,14 @@ end
         String.equal u.includer "impl_functor_params.ml"
         && String.equal u.module_name "Missing_anon_ml"));
 
-  (* 17. Destructive substitutions remove substituted names and descendants *)
-  let destructive_res =
+  (* 17. Destructive with-substitutions are refused naming form and site; ordinary = stays
+     supported *)
+  let destructive_refused_res =
     Scan.mli_exports ~source:"destructive.mli"
       {|
 module type S = sig
   type t
   module M : sig
-    type u
     val x : int
   end
   module type T = sig
@@ -551,47 +551,69 @@ module type S = sig
   val hook : int
 end
 module Other : sig
-  type u
   val x : int
 end
 module type Other_sig = sig
   val y : int
 end
 module Public_type : sig
-  include S with type t := int and type M.u := int
+  include S with type t := int
 end
 module Public_mod : sig
-  include S with module M := Other and module type T := Other_sig
+  include S with module M := Other
+end
+module Public_mty : sig
+  include S with module type T := Other_sig
+end
+|}
+  in
+  p "destructive with-substitutions are refused naming form, path, and site"
+    (List.exists destructive_refused_res.unresolved_includes ~f:(fun u ->
+         String.equal u.includer "destructive.mli"
+         && String.is_prefix u.module_name ~prefix:"destructive with type t := ... (line ")
+    && List.exists destructive_refused_res.unresolved_includes ~f:(fun u ->
+        String.equal u.includer "destructive.mli"
+        && String.is_prefix u.module_name ~prefix:"destructive with module M := ... (line ")
+    && List.exists destructive_refused_res.unresolved_includes ~f:(fun u ->
+        String.equal u.includer "destructive.mli"
+        && String.is_prefix u.module_name ~prefix:"destructive with module type T := ... (line ")
+    && (not (Set.mem destructive_refused_res.exports "Public_type.t"))
+    && (not (Set.mem destructive_refused_res.exports "Public_mod.M"))
+    && not (Set.mem destructive_refused_res.exports "Public_mty.T"));
+  let equality_with_res =
+    Scan.mli_exports ~source:"equality_with.mli"
+      {|
+module type S = sig
+  type t
+  val hook : int
 end
 module Public_eq : sig
   include S with type t = int
 end
 |}
   in
-  p_empty "destructive and equality with-constraints produce zero unresolved entries"
-    ~over:destructive_res.resolved_includes destructive_res.unresolved_includes;
-  p "destructive type substitution removes substituted type while keeping sibling items"
-    (Set.mem destructive_res.exports "Public_type.hook"
-    && (not (Set.mem destructive_res.exports "Public_type.t"))
-    && Set.mem destructive_res.exports "Public_type.M.x"
-    && not (Set.mem destructive_res.exports "Public_type.M.u"));
-  p "destructive module and module-type substitutions remove names and descendants"
-    (Set.mem destructive_res.exports "Public_mod.hook"
-    && (not (Set.mem destructive_res.exports "Public_mod.M"))
-    && (not (Set.mem destructive_res.exports "Public_mod.M.x"))
-    && (not (Set.mem destructive_res.exports "Public_mod.T"))
-    && not (Set.mem destructive_res.exports "Public_mod.T.y"));
+  p_empty "ordinary with-type equality produces zero unresolved entries"
+    ~over:equality_with_res.resolved_includes equality_with_res.unresolved_includes;
   p "ordinary with-type equality keeps the equated type exported"
-    (Set.mem destructive_res.exports "Public_eq.t"
-    && Set.mem destructive_res.exports "Public_eq.hook");
+    (Set.mem equality_with_res.exports "Public_eq.t"
+    && Set.mem equality_with_res.exports "Public_eq.hook");
 
   (* 18. Open brings known local modules and module types into scope without exporting them *)
+  let sibling_seeded_memo_calls = ref 0 in
   let open_shadow_res =
     let resolve = function
       | "Seeded_memo" ->
+          Int.incr sibling_seeded_memo_calls;
           Some
             (Scan.Interface
-               { path = "arrayjit/lib/seeded_memo.mli"; content = "val create : unit -> unit\n" })
+               {
+                 path = "arrayjit/lib/seeded_memo.mli";
+                 content =
+                   "val create : unit -> unit\n\
+                    module Sub : sig\n\
+                   \  val from_sibling_sub : int\n\
+                    end\n";
+               })
       | "Impl_open" ->
           Some
             (Scan.Implementation
@@ -599,6 +621,9 @@ end
                  path = "arrayjit/lib/impl_open.ml";
                  content =
                    {|
+module Sub = struct
+  let from_outer_sub = 1
+end
 module Wrapper = struct
   module Seeded_memo = struct
     let hook = 1
@@ -611,7 +636,7 @@ module Public = struct
 end
 module Ext_open = struct
   open Unknown_ext.Seeded_memo
-  let local_only = 3
+  include Sub
 end
 |};
                })
@@ -641,9 +666,71 @@ end
   p "open in .ml resolves local shadowed module instead of same-named sibling"
     (Set.mem open_shadow_res.exports "Public.hook"
     && (not (Set.mem open_shadow_res.exports "Public.create"))
-    && (not (Set.mem open_shadow_res.exports "Public.unincluded"))
-    && Set.mem open_shadow_res.exports "Ext_open.local_only"
-    && not (Set.mem open_shadow_res.exports "Ext_open.create"));
+    && not (Set.mem open_shadow_res.exports "Public.unincluded"));
+  p "qualified open with unknown prefix never falls back to a same-named sibling"
+    (!sibling_seeded_memo_calls = 0
+    && Set.mem open_shadow_res.exports "Ext_open.from_outer_sub"
+    && not (Set.mem open_shadow_res.exports "Ext_open.from_sibling_sub"));
   p "open in .mli resolves opened module type instead of outer same-named module type"
     (Set.mem open_shadow_res.exports "Public_sig.inner_val"
-    && not (Set.mem open_shadow_res.exports "Public_sig.outer_val"))
+    && not (Set.mem open_shadow_res.exports "Public_sig.outer_val"));
+
+  (* 19. Abstract module types shadow in both directions and cannot be included *)
+  let abstract_local_shadows_open_res =
+    Scan.mli_exports ~source:"abstract_local.mli"
+      {|
+module Wrapper : sig
+  module type S = sig
+    val ghost : int
+  end
+end
+module Public : sig
+  open Wrapper
+  module Before : S
+  module type S
+  module After : S
+end
+|}
+  in
+  p_empty "abstract module type shadowing an opened concrete one produces zero unresolved entries"
+    ~over:(Set.to_list abstract_local_shadows_open_res.exports)
+    abstract_local_shadows_open_res.unresolved_includes;
+  p "abstract module type shadows an opened concrete module type"
+    (Set.mem abstract_local_shadows_open_res.exports "Public.Before.ghost"
+    && Set.mem abstract_local_shadows_open_res.exports "Public.After"
+    && not (Set.mem abstract_local_shadows_open_res.exports "Public.After.ghost"));
+  let abstract_open_shadows_outer_res =
+    Scan.mli_exports ~source:"abstract_open.mli"
+      {|
+module type S = sig
+  val outer_ghost : int
+end
+module Wrapper : sig
+  module type S
+end
+module Public : sig
+  open Wrapper
+  module After : S
+end
+|}
+  in
+  p_empty
+    "opened abstract module type shadowing an outer concrete one produces zero unresolved entries"
+    ~over:(Set.to_list abstract_open_shadows_outer_res.exports)
+    abstract_open_shadows_outer_res.unresolved_includes;
+  p "opened abstract module type shadows an enclosing concrete module type"
+    (Set.mem abstract_open_shadows_outer_res.exports "Public.After"
+    && not (Set.mem abstract_open_shadows_outer_res.exports "Public.After.outer_ghost"));
+  let abstract_include_res =
+    Scan.mli_exports ~source:"abstract_include.mli"
+      {|
+module type S
+module Public : sig
+  include S
+end
+|}
+  in
+  p "including an abstract module type fails closed naming the abstract module type"
+    (match abstract_include_res.unresolved_includes with
+    | [ { includer = "abstract_include.mli"; module_name = "abstract module type S" } ] -> true
+    | _ -> false)
