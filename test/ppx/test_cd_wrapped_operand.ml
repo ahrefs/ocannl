@@ -240,6 +240,54 @@ let run_non_ident_lhs_grad_raw cond =
   let ctx = run_comp ctx cd_non_ident_lhs_grad in
   (Context.get_value ctx a_grad [| 0 |], Context.get_value ctx b_grad [| 0 |])
 
+(* 15. Projection callback binder [lhs] avoids identifiers synthesized from einsum spec strings
+   ([Int.to_string lhs] / [Int.to_string lhs_]). *)
+let run_proj_callback_einsum_lhs cond =
+  Tensor.unsafe_reinitialize ();
+  let x = NTDSL.ndarray [| 10.0; 20.0; 30.0; 40.0 |] ~output_dims:[ 4 ] () in
+  let b = NTDSL.ndarray [| 7.0; 9.0 |] ~output_dims:[ 2 ] () in
+  let lhs = 2 in
+  let%cd op_asn ~t ~t1:_ ~projections =
+    t =: (if cond then (x ++ "lhs*o => o").value else b.value) ~projections
+  in
+  let%cd grad_asn ~t:_ ~g:_ ~t1:_ ~projections:_ = Ir.Assignments.empty_comp in
+  let res =
+    Tensor.unop ~op_label:"cd_proj_einsum_lhs" ~transpose_op:Shape.Pointwise_un ~op_asn ~grad_asn
+      ~grad_spec:Tensor.Prohibit_grad b ()
+  in
+  let ctx = Train.forward_once (Context.cpu ()) res in
+  Context.get_value ctx res.Tensor.value [| 1 |]
+
+let run_proj_callback_einsum_lhs_underscore lhs =
+  Tensor.unsafe_reinitialize ();
+  let x = NTDSL.ndarray [| 10.0; 20.0; 30.0; 40.0 |] ~output_dims:[ 4 ] () in
+  let b = NTDSL.ndarray [| 7.0; 9.0 |] ~output_dims:[ 2 ] () in
+  let lhs_ = 2 in
+  let%cd op_asn ~t ~t1:_ ~projections =
+    t =: (if lhs then (x ++ "lhs_*o => o").value else b.value) ~projections
+  in
+  let%cd grad_asn ~t:_ ~g:_ ~t1:_ ~projections:_ = Ir.Assignments.empty_comp in
+  let res =
+    Tensor.unop ~op_label:"cd_proj_einsum_lhs_" ~transpose_op:Shape.Pointwise_un ~op_asn ~grad_asn
+      ~grad_spec:Tensor.Prohibit_grad b ()
+  in
+  let ctx = Train.forward_once (Context.cpu ()) res in
+  Context.get_value ctx res.Tensor.value [| 1 |]
+
+(* 16. make_fresh_ident avoids identifier-shaped tokens inside string literals in the payload. *)
+let run_string_token_freshness cond =
+  Tensor.unsafe_reinitialize ();
+  let b = mk_val 127.0 in
+  let%cd cd_str_tok =
+    { r_st }
+    =: (if cond then (NTDSL.ndarray [| 131.0 |] ~label:[ "__cd_rhs1" ] ~output_dims:[ 1 ] ()).value
+        else b.value)
+       + 0
+  in
+  Train.set_materialized r_st.Tensor.value;
+  let ctx = run_comp (Context.cpu ()) cd_str_tok in
+  Context.get_value ctx r_st.Tensor.value [| 0 |]
+
 let () =
   let v_false, a_root_after_false, b_root_after_false = run_if_value_raw false in
   p "if .value (raw, false) reads b (7.0)" (Float.equal v_false 7.0);
@@ -290,4 +338,14 @@ let () =
   let ng_a_f, ng_b_f = run_non_ident_lhs_grad_raw false in
   p "(if c then a else b).grad =: src (false) updates b.grad (107.0)" (Float.equal ng_b_f 107.0);
   p "(if c then a else b).grad =: src (false) leaves a.grad untouched (109.0)"
-    (Float.equal ng_a_f 109.0)
+    (Float.equal ng_a_f 109.0);
+  p "projection callback avoids einsum stride lhs (true -> 30.0)"
+    (Float.equal (run_proj_callback_einsum_lhs true) 30.0);
+  p "projection callback avoids einsum stride lhs (false -> 9.0)"
+    (Float.equal (run_proj_callback_einsum_lhs false) 9.0);
+  p "projection callback avoids outer bool lhs + einsum stride lhs_ (true -> 30.0)"
+    (Float.equal (run_proj_callback_einsum_lhs_underscore true) 30.0);
+  p "projection callback avoids outer bool lhs + einsum stride lhs_ (false -> 9.0)"
+    (Float.equal (run_proj_callback_einsum_lhs_underscore false) 9.0);
+  p "make_fresh_ident avoids string-literal token __cd_rhs1 (131.0)"
+    (Float.equal (run_string_token_freshness true) 131.0)

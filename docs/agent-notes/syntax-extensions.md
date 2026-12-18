@@ -287,9 +287,12 @@ files.
   combine with `Unknown` (needed for `Asgns.empty_comp`, `[%oc ...]` escapes and plain tensor
   identifiers). Under implicit `~projections`, branches whose projection slots disagree produce
   `Conflicting_slots` and are refused by `project_p_slot`/`project_p_dims`. Generated per-slot
-  temporaries (`__cd_lhs`/`__cd_rhs1..3`/`__cd_tensor`) and colliding `Option.map` callback binders
-  (`lhs`/`rhs`/`rhs1..3`) use `make_fresh_ident` over `collect_idents_visitor` so they never capture
-  a user binding. Pinned by `test/ppx/test_cd_wrapped_operand.ml` (expansion and cc execution) and
+  temporaries (`__cd_lhs`/`__cd_rhs1..3`/`__cd_tensor`) use `make_fresh_ident` (collecting AST
+  identifiers via `collect_idents_visitor` plus identifier-shaped tokens in string literals so
+  einsum spec coefficients cannot collide), and `process_assign`'s `Option.map` callback binders
+  (`lhs`/`rhs`/`rhs1..3`) are chosen via `fresh_in_set` directly against their translated scope
+  sets, so neither user bindings nor translated einsum coefficients are captured. Pinned by
+  `test/ppx/test_cd_wrapped_operand.ml` (expansion and cc execution) and
   `test/ppx/test_cd_wrapped_operand_err.ml` (refusal expansions).
 
 - Automatic shape schemes (gh-ocannl-1751, `Tensor.Scheme.For_ppx`): `Ppx_op` marks the function a

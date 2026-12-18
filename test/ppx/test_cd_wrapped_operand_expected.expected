@@ -31,3 +31,8 @@ projection callback does not capture user lhs in wrapper condition (83.0): true
 (if c then a else b).value (true) reads a (97.0): true
 (if c then a else b).grad =: src (false) updates b.grad (107.0): true
 (if c then a else b).grad =: src (false) leaves a.grad untouched (109.0): true
+projection callback avoids einsum stride lhs (true -> 30.0): true
+projection callback avoids einsum stride lhs (false -> 9.0): true
+projection callback avoids outer bool lhs + einsum stride lhs_ (true -> 30.0): true
+projection callback avoids outer bool lhs + einsum stride lhs_ (false -> 9.0): true
+make_fresh_ident avoids string-literal token __cd_rhs1 (131.0): true

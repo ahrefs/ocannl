@@ -438,19 +438,56 @@ let guess_pun_hint ~no_filler_label ~punned ~bad_pun_hints filler_typ filler =
 
 let empty_comp ~loc = [%expr Ir.Assignments.empty_comp]
 
-(* Builds a binder name guaranteed absent from the enclosing [%cd] expression, so generated bindings
-   never capture a user's variable (gh-ocannl-2918). *)
+let fresh_in_set used base =
+  let rec find name = if Hash_set.mem used name then find (name ^ "_") else name in
+  find base
+
+let collect_ident_tokens used s =
+  let is_start c = Char.is_alpha c || Char.equal c '_' in
+  let is_cont c = Char.is_alphanum c || Char.equal c '_' || Char.equal c '\'' in
+  let len = String.length s in
+  let rec scan i =
+    if i >= len then ()
+    else if is_start s.[i] then (
+      let j = ref (i + 1) in
+      while !j < len && is_cont s.[!j] do
+        Int.incr j
+      done;
+      let tok = String.sub s ~pos:i ~len:(!j - i) in
+      if (Char.is_lowercase tok.[0] || Char.equal tok.[0] '_') && not (String.equal tok "_") then
+        Hash_set.add used tok;
+      scan !j)
+    else scan (i + 1)
+  in
+  scan 0
+
+let collect_string_ident_tokens used expr =
+  let visitor =
+    object
+      inherit Ast_traverse.iter as super
+
+      method! expression e =
+        (match e.pexp_desc with
+        | Pexp_constant (Pconst_string (s, _, _)) -> collect_ident_tokens used s
+        | _ -> ());
+        super#expression e
+    end
+  in
+  visitor#expression expr
+
+(* Builds a binder name guaranteed absent from the enclosing [%cd] expression (including
+   identifier-shaped tokens inside string literals, which [Ppx_shared.rebuild_einsum_spec] can turn
+   into coefficient references), so generated bindings never capture a user's variable
+   (gh-ocannl-2918). *)
 let make_fresh_ident expr =
   let used =
     lazy
       (let used = Hash_set.create (module String) in
        (collect_idents_visitor used)#expression expr;
+       collect_string_ident_tokens used expr;
        used)
   in
-  fun base ->
-    let used = Lazy.force used in
-    let rec find name = if Hash_set.mem used name then find (name ^ "_") else name in
-    find base
+  fun base -> fresh_in_set (Lazy.force used) base
 
 let setup_array ~fresh_ident ~punned ~bad_pun_hints ~for_slot
     { typ = filler_typ; slot; expr = filler; vbs } =
@@ -902,36 +939,45 @@ let process_assign ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~
         (proj_lazy, proj_debug)
   in
   let shape_infer_expr = shape_infer loc lhs_result in
-  (* Freshen callback binders ([lhs], [rhs]/[rhs1..3]) only when an identifier of that name occurs
-     inside the callback's scope, so user conditions/scrutinees/projections are never captured while
-     non-colliding expansions stay byte-identical. *)
-  let lhs_scope_mentions_lhs =
+  (* Freshen callback binders ([lhs], [rhs]/[rhs1..3]) directly against the translated scope sets,
+     so neither user identifiers nor identifiers synthesized during translation (such as einsum
+     stride/dilation coefficients) can be captured, while non-colliding expansions stay
+     byte-identical. *)
+  let visit_kind visit =
+    match kind with
+    | Accum_op { accum; operation; _ } -> (
+        visit accum;
+        match operation with Unary { op; _ } | Binary { op; _ } | Ternary { op; _ } -> visit op)
+    | Set_vec_unop { op; _ } -> visit op
+  in
+  let lhs_scope_used =
     let used = Hash_set.create (module String) in
-    let visit = (collect_idents_visitor used)#expression in
+    let visitor = collect_idents_visitor used in
+    let visit = visitor#expression in
     List.iter setup_rs ~f:(fun r ->
-        Option.iter r.vb ~f:(fun vb -> visit vb.pvb_expr);
+        Option.iter r.vb ~f:visitor#value_binding;
         visit r.array_opt);
     List.iter (setup_l :: setup_rs) ~f:(fun s -> Option.iter s.fwd_code_or_noop ~f:visit);
     visit shape_infer_expr;
+    visit_kind visit;
     visit projections_lazy;
     visit projections_debug;
-    Hash_set.mem used "lhs"
+    used
   in
-  let lhs_var = if lhs_scope_mentions_lhs then fresh_ident "lhs" else "lhs" in
+  let lhs_var = fresh_in_set lhs_scope_used "lhs" in
   let rhs_scope_used =
     let used = Hash_set.create (module String) in
     let visit = (collect_idents_visitor used)#expression in
+    visit_kind visit;
     visit projections_lazy;
     visit projections_debug;
     Hash_set.add used lhs_var;
     used
   in
   let pick_rhs_var base =
-    if Hash_set.mem rhs_scope_used base then (
-      let name = fresh_ident base in
-      Hash_set.add rhs_scope_used name;
-      name)
-    else base
+    let name = fresh_in_set rhs_scope_used base in
+    Hash_set.add rhs_scope_used name;
+    name
   in
   let rhs_vars =
     match setup_rs with
