@@ -108,6 +108,7 @@ type domain = {
   q : Idx.symbol;
   lo : int;  (** The loops' common range... *)
   hi : int;  (** ...inclusive. *)
+  store_prec : Ops.prec;  (** Enclosing store precision of the expression being split. *)
   mutable precs : Ops.prec list;  (** Every precision a mask value was computed or stored at. *)
   mutable values : value list;  (** Every intermediate value, checked representable at the end. *)
   next_d_id : int ref;
@@ -462,8 +463,9 @@ let is_const rt dom ~before v s =
   | LL.Constant c -> Float.equal c v
   | _ -> (
       (* Held to the masks' standard: a constant derived through stored definitions is the value the
-         composed form reads only when every intermediate is exact where it was computed. *)
-      let scratch = { dom with precs = []; values = [] } in
+         composed form reads only when every intermediate is exact where it was computed, including
+         the enclosing store's precision (where native narrow backends evaluate the arm). *)
+      let scratch = { dom with precs = [ dom.store_prec ]; values = [] } in
       match eval rt scratch ~before (fun _ -> None) s with
       | Some (Lin { cr = 0; cq = 0; c }) ->
           Float.equal c v && Option.is_some (representable scratch)
@@ -631,18 +633,19 @@ let safe_round_read_arg (r : LL.read) =
       false
 
 (* Computed payloads safe to evaluate inside a minted narrow [Read_local_scope] wrapped in
-   [Round_read (_, prec)]: every read leaf widens into f32 without rounding, keeping f64,
-   [Constant_bits], wide integers, dynamic gathers, merge buffers, and pre-existing scopes out of
-   the narrow-scope admission (gh-ocannl-2810). *)
-let rec safe_narrow_computed (s : LL.scalar_t) =
+   [Round_read (_, prec)]: every read leaf widens into f32 without rounding, and any nested
+   [Round_read] targets [prec] over a safe read, keeping f64, [Constant_bits], wide integers,
+   dynamic gathers, merge buffers, mismatched rounding targets, and pre-existing scopes out of the
+   narrow-scope admission (gh-ocannl-2810). *)
+let rec safe_narrow_computed ~prec (s : LL.scalar_t) =
   match s with
   | LL.Get (src, _) -> Ops.widens_exactly ~from:(Lazy.force src.Tn.storage_prec) ~to_:Ops.single
-  | LL.Round_read (r, p) -> Ops.widens_exactly ~from:p ~to_:Ops.single && safe_round_read_arg r
+  | LL.Round_read (r, p) -> Ops.equal_prec p prec && safe_round_read_arg r
   | LL.Constant _ | LL.Embed_index _ -> true
-  | LL.Unop (_, (a, _)) -> safe_narrow_computed a
-  | LL.Binop (_, (a, _), (b, _)) -> safe_narrow_computed a && safe_narrow_computed b
+  | LL.Unop (_, (a, _)) -> safe_narrow_computed ~prec a
+  | LL.Binop (_, (a, _), (b, _)) -> safe_narrow_computed ~prec a && safe_narrow_computed ~prec b
   | LL.Ternop (_, (a, _), (b, _), (c, _)) ->
-      safe_narrow_computed a && safe_narrow_computed b && safe_narrow_computed c
+      safe_narrow_computed ~prec a && safe_narrow_computed ~prec b && safe_narrow_computed ~prec c
   | LL.Constant_bits _ | LL.Local_scope _ | LL.Get_local _ | LL.Get_dynamic _
   | LL.Get_merge_buffer _ ->
       false
@@ -682,7 +685,7 @@ let restore_store_rounding ~(y : Tn.t) ~unfolded ~intact (payload : LL.scalar_t)
       when intact
            && (match prec with Ops.Half_prec _ | Ops.Bfloat16_prec _ -> true | _ -> false)
            && (not (LL.mentions_rng_conversion payload))
-           && safe_narrow_computed payload ->
+           && safe_narrow_computed ~prec payload ->
         Some (payload, Some prec)
     | LL.Constant _ | LL.Round_read _ | LL.Constant_bits _ | LL.Local_scope _ | LL.Get_local _
     | LL.Get_merge_buffer _ | LL.Unop _ | LL.Binop _ | LL.Ternop _ | LL.Embed_index _ ->
@@ -717,13 +720,15 @@ let find_site rt pos (n : nest) : site option =
   List.find_map n.loops ~f:(fun q ->
       if (not (is_output q.index)) || q.from_ <> r.from_ || q.to_ <> r.to_ then None
       else
+        let y_prec = Lazy.force y.Tn.storage_prec in
         let dom =
           {
             r = r.index;
             q = q.index;
             lo = r.from_;
             hi = r.to_;
-            precs = [ Lazy.force y.Tn.storage_prec ];
+            store_prec = y_prec;
+            precs = [ y_prec ];
             values = [];
             next_d_id = ref 0;
           }
@@ -840,6 +845,7 @@ let find_gate rt pos (n : nest) : gate option =
             q = q.index;
             lo = r.from_;
             hi = r.to_;
+            store_prec = t_prec;
             precs = [ t_prec ];
             values = [];
             next_d_id = ref 0;

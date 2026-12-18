@@ -197,6 +197,12 @@ ps_f16_native_vs_f32_first: rewritten emits one narrow-scoped scan: true
 ps_f16_native_vs_f32_first: rewritten equals composed bitwise: true
 ps_f16_native_vs_f32_first: rewritten equals the native-f16 oracle bitwise: true
 ps_f16_native_vs_f32_first: an f32-first-then-f16 variant differs bitwise from composed: true
+ps_f16_neutral_arm_direct: left alone (2049 is not exact in the enclosing f16 store): true
+ps_f16_neutral_arm_direct: rewritten equals composed bitwise: true
+ps_f16_neutral_arm_direct: rejected arm evaluates to -1 on native f16 (cell 0 is 2): true
+ps_f16_neutral_arm_flipped: left alone (2049 is not exact in the enclosing f16 store): true
+ps_f16_neutral_arm_flipped: rewritten equals composed bitwise: true
+ps_f16_neutral_arm_flipped: rejected arm evaluates to -1 on native f16 (cell 0 is 2): true
 ps_narrow_f16_masked_rounded: the rewrite emits one scan: true
 ps_narrow_f16_masked_rounded: the scan keeps exactly one rounding to f16: true
 ps_narrow_f16_masked_rounded: the scan survives optimization: true
@@ -231,6 +237,7 @@ an f16 stored operand over an f64 payload (an f32 value arm rounds it twice): le
 an f16 stored operand computing over an f64 source: left alone: true
 an fp8 stored operand computing its payload: left alone: true
 an f16 stored operand with a mismatched Round_read target (bf16): left alone: true
+an f16 stored operand computing over a mismatched Round_read (bf16): left alone: true
 a Round_read neutral arm whose intermediate (2049) is not exact in f16: left alone: true
 an f16 stored operand with a flattened multi-factor product: left alone: true
 a min whose rejected cells are 0, not +inf: left alone: true
