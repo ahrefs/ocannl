@@ -141,4 +141,19 @@ let () =
       p "Scripted_search.search (None -> Some): observed.identity follows the single read"
         (not obs4b.Scripted_search.identity);
       p_empty ~over:[ obs4b ] "Scripted_search.search (None -> Some): no cache I/O attempted"
-        obs4b.ios)
+        obs4b.ios;
+
+      (* Uninstrumented custom driver must fail loudly rather than infer identity from [ios]. *)
+      let module Unobserved_autotune = Autotune.Make (Autotune.Context_driver) in
+      let unobserved_raised =
+        match
+          Scripted_search.search ~ctx ~cache_dir:"" ~beam_width:1 ~rounds:0
+            ~tune:Unobserved_autotune.tune ~tag:"unobserved"
+            ~measure:(fun _ -> 1.0)
+            comp
+        with
+        | (_ : Scripted_search.observed) -> false
+        | exception Failure msg ->
+            String.is_substring msg ~substring:"did not observe timing_identity"
+      in
+      p "Scripted_search.search: uninstrumented custom driver fails loudly" unobserved_raised)

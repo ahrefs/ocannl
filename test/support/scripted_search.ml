@@ -186,7 +186,15 @@ let search ?settings ?attempt_clock ?ctx ?output ?(cache_dir = "") ?(beam_width 
                 shipped := Context.run child routine;
                 (Context.get_values !shipped t.value, ios, observed)))
   in
-  let identity = match observed with Some b -> b | None -> not (List.is_empty ios) in
+  let identity =
+    match observed with
+    | Some b -> b
+    | None ->
+        failwith
+          (tag
+         ^ ": Scripted_search.search did not observe timing_identity (wrap Scripted_search.Driver \
+            or call Scripted_search.observe_timing_identity)")
+  in
   match !report with
   | Some report ->
       {

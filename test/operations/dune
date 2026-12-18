@@ -1695,6 +1695,7 @@
   arrayjit.verdict
   test_utils
   cache_plant_ctx
+  scripted_search
   ll_test
   fissioned_chain
   arrayjit.autotune
@@ -2405,6 +2406,7 @@
   arrayjit.verdict
   test_utils
   cache_plant_ctx
+  scripted_search
   ll_test
   arrayjit.autotune
   arrayjit.context)
@@ -2489,6 +2491,7 @@
   arrayjit.verdict
   test_utils
   cache_plant_ctx
+  scripted_search
   ll_test
   arrayjit.autotune
   arrayjit.utils

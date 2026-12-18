@@ -277,14 +277,19 @@ let () =
   in
   let hit_report = ref None in
   let hctx = Context.auto () in
-  let hctx, hroutine =
-    Autotune.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
-      ~report:(fun r -> hit_report := Some r)
-      hctx hc_comp Ir.Indexing.Empty
+  let (hctx, hroutine), hit_observed =
+    Scripted_search.with_observed_identity (fun () ->
+        (Scripted_search.observe_tune Autotune.tune)
+          ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+          ~report:(fun r -> hit_report := Some r)
+          hctx hc_comp Ir.Indexing.Empty)
   in
+  let hit_keyed = Option.value_exn ~here:[%here] hit_observed in
   let hctx = run_twice hctx hroutine in
   let got = Context.get_values hctx y1.Tensor.value in
-  let cache_claim = Cache_plant.unless_unkeyed ~identity:plant_producer.Cache_plant.keyed in
+  let cache_claim =
+    Cache_plant.unless_unkeyed ~identity:(plant_producer.Cache_plant.keyed && hit_keyed)
+  in
   (match !hit_report with
   | Some r ->
       cache_claim "split-reduce entry hits the cache" (replayed r);

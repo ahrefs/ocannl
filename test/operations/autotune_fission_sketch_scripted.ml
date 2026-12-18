@@ -89,7 +89,7 @@ let double_run_tune ?settings ?timing_ctx ~beam_width ~rounds ~cache_dir ~measur
                         ~report:(fun r -> report := Some r)
                         root comp Ir.Indexing.Empty))
             in
-            let identity = match observed with Some b -> b | None -> not (List.is_empty ios) in
+            let identity = Option.value_exn ~here:[%here] observed in
             let ctx = Context.run (Context.run ctx routine) routine in
             let values = Context.get_values ctx output.Tensor.value in
             Context.release ctx;

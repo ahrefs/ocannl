@@ -14,3 +14,4 @@ Scripted_search.search (Some -> None): cache I/O attempted under the first read:
 Scripted_search.search (None -> Some): driver timing_identity called once: true
 Scripted_search.search (None -> Some): observed.identity follows the single read: true
 Scripted_search.search (None -> Some): no cache I/O attempted: true
+Scripted_search.search: uninstrumented custom driver fails loudly: true
