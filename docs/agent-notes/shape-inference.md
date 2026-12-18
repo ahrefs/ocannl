@@ -222,6 +222,40 @@ files.
     `zero_waits`' invariant that no settling arm binds a held stated 0: each holds its 0 through
     the stage 2-4 fixpoints where `settle_window` probes it, so a mutant settling arm firing on a
     bare `Var = Dim` turns the stated-0 refusals among them red.
+- Whole-sum minimum and zero-padded identity for concatenated axes (gh-ocannl-2916):
+  - An `At_least_dim` meeting an open `Concat` or `Affine` stays on the `solve_inequalities`
+    worklist (`Dim_constr` re-emits it with its original whole-extent minimum) until
+    `solved_extent_of_dim` knows the extent or substitution reduces it to a `Var`;
+    `apply_dim_constraint` checks the whole extent once known (including rigid symbolic components,
+    so `concat_axis_consumers`'s symbolic fixed-index case discharges and reaches its projection
+    diagnostic rather than staying pending forever) and never weakens an open `Affine` into a
+    quotient or applies a plain-stride fallback to an unpadded window with an open kernel. Retained
+    `At_least_dim` constraints supply no basis and are excluded from `concat_bounded_waiting`'s
+    competing-equation check. Never distribute a whole-sum minimum onto individual components.
+  - In `unify_dim`'s equal-arity variable-pairing arm for `Concat = Concat`, once `cancel_common_dims`
+    has cancelled all structurally identical claim-free components (including neutral `0`s), pairing
+    the sole residual pair discharges directly without re-running on `(dim1, dim2)` (and longer
+    residuals recurse on the residuals only), preventing asymmetric `s_dim_one` zero-erasure from
+    triggering the occurs check on `[y; 0] = [x; 0]` or manufacturing a stricter bare-variable
+    identity when both variables later solve to `0_(bcast_if_1)` or `0_rgb`.
+  - For a bare-variable neutral zero-padded identity (`Var v = Concat [v; 0]`, dropping claim-free
+    `0_default` and `0_(bcast_if_1)` after `flatten_concat` while keeping tagged zeros'
+    `concat_claim`), `unify_dim` recognizes and discharges it symmetrically before the `Var` arm
+    and occurs check, matching `s_dim_one`'s existing zero-erasure so `y = x; [y; 0] = [x; 0]` and
+    `[y; 0] = [x; 0]; y = x` agree. Closing readers (`eliminate_dim_entry`, `close_dim_terminal`,
+    `pending_minimum_size`) treat any self-bound GLB (`Var v` after `s_dim_one` normalization, or
+    neutral zero-padded `Concat [v; 0]`) as absent (`non_self_glb`) so closure cannot stall.
+    Boundary: when every component of a zero-padded `Concat` solves to an empty or broadcast basis
+    (`0_(bcast_if_1)`, `0_rgb`, `1_(bcast_if_1)`), order-independence and answer-first replay stay
+    governed by `s_dim_one`'s existing zero-erasure (which drops every `Dim { d = 0; _ }` on
+    substitution, diverging from `sum_solved_components`) and are not claimed by gh-ocannl-2916.
+    Keep zero normalization local to `unify_dim` rather than normalizing `Concat` globally in
+    `subst_dim`, which would bypass `Concat [Var v], Dim 0` (`may_be_empty`) and alter
+    `solve_dim_ineq` GLB merges.
+  - Pins: `test_concat_at_least_dim_retained` and `test_concat_zero_padded_equality` in
+    `test/einsum/test_concat_dim_solver.ml` (Row-level in both arrival orders, plus a tensor-level
+    `Shape.For_testing.with_closure_publication_hook` pin proving refusal precedes closure
+    publication).
 - A nonidentity plain or padded stride derives `default` from a claim-free extent
   (gh-ocannl-2245), through `stride_input_basis` in substitution and unification. Copying
   `1_(bcast_if_1)`'s tag onto size 2 created a concatenation claim from a filler: 20 of
