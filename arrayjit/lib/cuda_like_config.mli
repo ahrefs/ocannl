@@ -163,9 +163,4 @@ module Make (_ : sig
   val builtins : (string * string * string list) list
 end) (_ : sig
   val procs : Low_level.t array
-end) : sig
-  (* Written as [sig include ... end] rather than a bare [C_syntax.C_syntax_config] so the compiled
-     [.cmi] expands the signature inline and [Emitter_frontier] keeps attributing the inherited
-     renderers to [Ir.Cuda_like_config.Make]. *)
-  include C_syntax.C_syntax_config
-end
+end) : C_syntax.C_syntax_config

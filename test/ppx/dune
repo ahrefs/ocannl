@@ -68,7 +68,9 @@
   (alias runtest-test_extend_dsls_newtype-ppx)
   (alias runtest-test_extend_dsls_optional-ppx)
   (alias runtest-test_extend_dsls_label-ppx)
-  (alias runtest-test_cd_code_operand_err-ppx)))
+  (alias runtest-test_cd_code_operand_err-ppx)
+  (alias runtest-test_cd_wrapped_operand-ppx)
+  (alias runtest-test_cd_wrapped_operand_err-ppx)))
 
 (executable
  (name pp)
@@ -525,3 +527,59 @@
   (diff
    test_cd_code_operand_err_expected.ml
    test_cd_code_operand_err_actual.ml)))
+
+; Wrapped .value/.grad operands and non-capturing temporaries (gh-ocannl-2918). Both sides of the
+; expansion golden compile and run on cc.
+
+(rule
+ ; ocannl-backend: none -- only prints a ppx AST.
+ (targets test_cd_wrapped_operand_actual.ml)
+ (package neural_nets_lib)
+ (deps
+  (alias runtest-env_spelling_gate)
+  (:pp pp.exe)
+  (:input test_cd_wrapped_operand.ml))
+ (action
+  (run ./%{pp} --impl %{input} -o %{targets})))
+
+(rule
+ (alias runtest-test_cd_wrapped_operand-ppx)
+ (package neural_nets_lib)
+ (action
+  (diff
+   test_cd_wrapped_operand_expected.ml
+   test_cd_wrapped_operand_actual.ml)))
+
+(tests
+ ; ocannl-backend: cc -- executes wrapped %cd operands through Context.cpu.
+ (names test_cd_wrapped_operand test_cd_wrapped_operand_expected)
+ (package neural_nets_lib)
+ (modules test_cd_wrapped_operand test_cd_wrapped_operand_expected)
+ (deps ocannl_config)
+ (libraries base ocannl arrayjit.context arrayjit.verdict)
+ (preprocess
+  (per_module
+   ((pps ppx_ocannl)
+    test_cd_wrapped_operand))))
+
+; Differing-branch refusals and non-identifier .value/.grad/LHS refusals (gh-ocannl-2918).
+; Expansion only: the refusals emit error nodes and do not compile.
+
+(rule
+ ; ocannl-backend: none -- only prints a ppx AST.
+ (targets test_cd_wrapped_operand_err_actual.ml)
+ (package neural_nets_lib)
+ (deps
+  (alias runtest-env_spelling_gate)
+  (:pp pp.exe)
+  (:input test_cd_wrapped_operand_err.ml))
+ (action
+  (run ./%{pp} --impl %{input} -o %{targets})))
+
+(rule
+ (alias runtest-test_cd_wrapped_operand_err-ppx)
+ (package neural_nets_lib)
+ (action
+  (diff
+   test_cd_wrapped_operand_err_expected.ml
+   test_cd_wrapped_operand_err_actual.ml)))

@@ -760,6 +760,27 @@ end
 let has_workgroup_staging (module Config : C_syntax_config) =
   Option.is_some Config.shared_decl_prefix && Option.is_some Config.barrier_syntax
 
+let legality_facts (module Config : C_syntax_config) : Backend_intf.legality_facts =
+  let binds kind =
+    let s0 = Option.is_some (Config.hardware_index ~kind ~slot:0) in
+    (* Every C_syntax_config binds slots 0..2 uniformly; assert so [binds_grid] / [binds_workgroup]
+       cannot drift from [bound_register]. *)
+    assert (
+      Bool.equal s0 (Option.is_some (Config.hardware_index ~kind ~slot:1))
+      && Bool.equal s0 (Option.is_some (Config.hardware_index ~kind ~slot:2)));
+    s0
+  in
+  let binds_grid = binds `Grid in
+  let binds_workgroup = binds `Workgroup in
+  {
+    Backend_intf.binds_grid;
+    binds_workgroup;
+    fork_join_default = not binds_grid;
+    warp_size = Config.warp_size;
+    has_workgroup_staging = has_workgroup_staging (module Config);
+    accum_prec = Config.accum_prec;
+  }
+
 let codegen_capabilities (module Config : C_syntax_config) =
   {
     Backend_intf.supports_f64 = Config.supports_f64;
@@ -858,6 +879,7 @@ let codegen_capabilities (module Config : C_syntax_config) =
         | None -> None
         | Some (Blend_truth _) -> Some `Blend_truth
         | Some (Blend_over_locals _) -> Some `Blend_over_locals);
+    legality_facts = Some (legality_facts (module Config));
   }
 
 (** Whether [c] lies exactly halfway between two adjacent f32 values, so that narrowing it to f32 is
@@ -3146,24 +3168,12 @@ type render_ctx = {
       (** Set by [create_render_ctx]: nodes placed in workgroup-shared memory. Their declarations
           carry [shared_decl_prefix] and cannot use [= {0}] (not allowed for
           [__shared__]/[threadgroup]), so their [Zero_out] is never elided. *)
-  current_thread_axes : (Indexing.symbol * Low_level.thread_slot) list;
-      (** gh-ocannl-959: the legality of every binding this renderer emits, asked of the cells the
-          bound threads write ([Low_level.unseparated_thread_write]). Set by [create_render_ctx]:
-          [current_active_slots] is the launch's thread identity — the slots register-bound loops of
-          extent above one occupy; [current_thread_axes] is every bound loop with its slot: those,
-          plus the outermost Grid loops cc renders as pool chunks (a per-loop binding, so a thread
-          axis but not a launch slot); a [Workgroup_reduce] lane is a thread only where the warp
-          shuffle declines it, which its own rendering decides and asks ([try_warp_reduce]), except
-          on a backend with registers but no shuffle, where the lane is bound like a plain axis and
-          judged here. [current_kernel_llc] is the whole kernel, which both sites walk: a store's
-          judgement needs every loop and guard enclosing it. Storage the threads share is
-          device-resident (by the placements) or workgroup-shared; a per-thread local array is one
-          array per thread. Raised as a typed schedule cause: under the autotuner one candidate's
-          decline, and [Invalid_argument] at the [Context.compile] boundary
-          ([Schedule_outcome.exception_of_cause]). *)
-  current_active_slots : Low_level.thread_slot list;
-  current_kernel_llc : Low_level.t;
-  current_deferred_lanes : Indexing.symbol list;
+  current_resolved_bindings : Schedule.resolved_bindings;
+      (** gh-ocannl-959 / gh-ocannl-1463: the hardware bindings resolved by
+          {!Schedule.resolve_bindings} (including cc's pool-parallel [Grid] loops after
+          [collect_parallel_grid]), shared between [render_ctx_of] and {!Schedule.check_resolved} so
+          validation and emission cannot disagree on which axes bind, which slots are active, or
+          which [Workgroup_reduce] lanes are deferred to the warp shuffle. *)
   current_simdgroup_fragments : Set.M(Tn).t;
       (** Marked local accumulator tiles and the one currently being rendered by a backend fragment
           scope. Outside such a scope they retain ordinary local-array semantics. *)
@@ -3822,13 +3832,9 @@ let hardware_axis_exn ctx i =
         ("C_syntax.pp_ll: hardware-annotated loop " ^ symbol_ident i
        ^ " missing from this render context's hardware-axis table")
 
-(* The launch width of the workgroup's [.x] dimension: the largest extent among the slot-0 workgroup
-   axes, 1 when there are none. *)
-let workgroup_x_extent axes =
-  List.fold axes ~init:1 ~f:(fun m a ->
-      match a.Low_level.ha_kind with
-      | `Workgroup when a.Low_level.ha_slot = 0 -> max m a.Low_level.ha_extent
-      | _ -> m)
+(* The launch width of the workgroup's [.x] dimension: delegates to {!Low_level.slot_max_extent} so
+   launch sizing, [Schedule.decide_warp_reduce], and [try_lane_all_reduce] share one owner. *)
+let workgroup_x_extent axes = Low_level.slot_max_extent axes `Workgroup 0
 
 (* The two warp-shuffle collectives, the cell-target warp reduce ([try_warp_reduce]) and the
    scope-local lane all-reduce ([try_lane_all_reduce]), emit the same lane-level C: what follows is
@@ -3879,37 +3885,6 @@ let touched_epilogue ctx (id : Low_level.scope_id) =
   match Hashtbl.find ctx.touched_flags id.scope_id with
   | Some (flag, _) -> PPrint.(hardline ^^ string (flag ^ " = 1;"))
   | None -> PPrint.empty
-
-let refuse_unseparated_thread_write ctx ~site ~(deferred : Indexing.symbol list) =
-  let thread s = List.Assoc.find ctx.current_thread_axes s ~equal:Indexing.equal_symbol in
-  let deferred s = List.mem deferred s ~equal:Indexing.equal_symbol in
-  match
-    Low_level.unseparated_thread_write ~active:ctx.current_active_slots ~thread ~deferred
-      ~storage:(thread_storage ctx) ctx.current_kernel_llc
-  with
-  | None -> ()
-  | Some (tn, idcs, why) ->
-      let cell =
-        Stdlib.Format.asprintf "%a[%s]" Tn.Debug_name.pp (Tn.debug_name tn)
-          (String.concat_array ~sep:", " (Array.map idcs ~f:Affine.axis_index_to_string))
-      in
-      raise
-        (Schedule_outcome.Cause_at
-           ( Schedule_outcome.Backend_codegen,
-             Schedule_outcome.Illegal_schedule
-               {
-                 check = "hardware_binding_race";
-                 detail =
-                   site ^ " writes " ^ cell ^ " from more than one thread: " ^ why
-                   ^ ". A store to storage the threads share must own its cell: every active \
-                      hardware slot needs a bound loop enclosing it, and the cell's index map has \
-                      to separate those loops' symbols over every loop symbol in scope. Mentioning \
-                      an axis is not separating it (acc[i + j] under two bound axes collides); a \
-                      guard pinning an axis to a literal is one thread along that axis alone, and \
-                      a cell it pins may not be touched by other threads from other statements. \
-                      Keep the loop Serial, index the cell by the thread, or stage per-thread \
-                      cells with a pinned final store (gh-ocannl-959)";
-               } ))
 
 let swizzle_of ctx tn = Map.find ctx.current_swizzled tn
 let is_swizzled ctx tn = Option.is_some ((swizzle_of ctx) tn)
@@ -4189,23 +4164,14 @@ let pp_pipelined_rotation ctx ~is_write tn =
         ^^ string (" * " ^ Int.to_string (Tn.num_elems tn) ^ " + ")
       else if is_write then (* The prologue load: copy 0 at offset 0. *) empty
       else
-        (* No copy of the rotating buffer is the right one here: outside the rotor loop there is no
-           rotor value to select with. A schedule that puts such a read there is one this renderer
-           cannot express, so it is a typed decline rather than a bare [invalid_arg]: reached as a
-           tuner candidate (a pipelined twin surviving into a beam round), an untyped exception is
-           classified [Fatal] under [strict_failure_classification] and ends the whole search. At
-           the public [Context.compile] boundary [Schedule_outcome.raise_cause] still renders it as
-           the same [Invalid_argument] carrying this message. Since gh-ocannl-1231
-           [Schedule.op_legality] refuses the moves that produce such a read
-           ([Schedule.pipeline_violation] states this fact and the rotor-Serial one below over the
-           applied IR), so this is the backstop for schedules that bypass the oracle — and the
-           decline is built from the oracle's own typed reason, so the two cannot drift apart in
-           wording. *)
-        raise
-          (Schedule_outcome.Cause_at
-             ( Schedule_outcome.Backend_codegen,
-               Schedule.pipeline_violation_cause ~site:"C_syntax"
-                 (Schedule.Read_outside_rotor { tile = tn; rotor = pt_rotor }) ))
+        (* Internal-invariant backstop (gh-ocannl-1463): Stage A ({!Schedule.check_entry}) and Stage
+           B ({!Schedule.check_resolved}) already refused every read outside the rotor loop before
+           emission started. Reaching this arm during rendering means validation and emission
+           drifted. *)
+        invalid_arg
+          ("C_syntax: "
+          ^ Schedule.pipeline_violation_message
+              (Schedule.Read_outside_rotor { tile = tn; rotor = pt_rotor }))
 
 let record_store_render ctx (tn : Tn.t) ~reads rendering =
   if !(ctx.render_census_enabled) then
@@ -4421,7 +4387,95 @@ module C_syntax (Raw : C_syntax_config) = struct
             Ops.ternop_conditionality:\n"
           ^ String.concat ~sep:"\n" violations)
 
+  let backend_legality_facts = legality_facts (module B)
   let serial_workgroup_lowering = not (has_workgroup_staging (module B))
+
+  (* Single exhaustive transport from {!Schedule.legality_violation} to {!Schedule_outcome.Cause_at}
+     at phase [Backend_codegen] (gh-ocannl-1463). Each arm is spelled in a form
+     [render_decline_inventory] reads statically: an oracle constructor passed syntactically to
+     [Schedule.*_cause] for per-move-paired rules, or a closed literal key for finished-kernel
+     rules. *)
+  let raise_legality_violation (v : Schedule.legality_violation) : 'a =
+    match v with
+    | Schedule.Parallel_violation pv ->
+        raise
+          (Schedule_outcome.Cause_at
+             ( Schedule_outcome.Backend_codegen,
+               Schedule_outcome.Illegal_schedule
+                 {
+                   check = "Low_level.validate_parallel";
+                   detail =
+                     "Low_level.validate_parallel: " ^ Low_level.parallel_violation_message pv;
+                 } ))
+    | Schedule.Pipeline_violation (Schedule.Rotor_not_serial { tile; rotor; axis }) ->
+        raise
+          (Schedule_outcome.Cause_at
+             ( Schedule_outcome.Backend_codegen,
+               Schedule.pipeline_violation_cause ~site:"C_syntax.compile_proc"
+                 (Schedule.Rotor_not_serial { tile; rotor; axis }) ))
+    | Schedule.Pipeline_violation (Schedule.Read_outside_rotor { tile; rotor }) ->
+        raise
+          (Schedule_outcome.Cause_at
+             ( Schedule_outcome.Backend_codegen,
+               Schedule.pipeline_violation_cause ~site:"C_syntax"
+                 (Schedule.Read_outside_rotor { tile; rotor }) ))
+    | Schedule.Privatize_tile_lifetime (Schedule.Privatize_tile_split { target; tile; loop; axis })
+      ->
+        raise
+          (Schedule_outcome.Cause_at
+             ( Schedule_outcome.Backend_codegen,
+               Schedule.privatize_tile_violation_cause ~site:"C_syntax.compile_proc"
+                 (Schedule.Privatize_tile_split { target; tile; loop; axis }) ))
+    | Schedule.Dynamic_access_of_transformed_tile _ as v ->
+        raise
+          (Schedule_outcome.Cause_at
+             ( Schedule_outcome.Backend_codegen,
+               Schedule_outcome.Unsupported
+                 {
+                   feature = "dynamic_access_of_swizzled_or_pipelined_tile";
+                   detail = Schedule.legality_violation_message v;
+                 } ))
+    | Schedule.Hardware_binding_race _ as v ->
+        raise
+          (Schedule_outcome.Cause_at
+             ( Schedule_outcome.Backend_codegen,
+               Schedule_outcome.Illegal_schedule
+                 { check = "hardware_binding_race"; detail = Schedule.legality_violation_message v }
+             ))
+    | Schedule.Warp_reduce_violation (Schedule.Warp_reduce_nested_accumulation _ as wv) ->
+        raise
+          (Schedule_outcome.Cause_at
+             ( Schedule_outcome.Backend_codegen,
+               Schedule_outcome.Illegal_schedule
+                 {
+                   check = "warp_shuffle_nested_accumulation";
+                   detail = Schedule.warp_reduce_violation_message ~site:"C_syntax.pp_ll" wv;
+                 } ))
+    | Schedule.Warp_reduce_violation
+        (( Schedule.Warp_reduce_nonzero_slot _ | Schedule.Warp_reduce_partial_workgroup_x _
+         | Schedule.Warp_reduce_extra_workgroup_axes _ | Schedule.Warp_reduce_non_uniform_control _
+         | Schedule.Warp_reduce_dead_level _ ) as wv) ->
+        raise
+          (Schedule_outcome.Cause_at
+             ( Schedule_outcome.Backend_codegen,
+               Schedule_outcome.Illegal_schedule
+                 {
+                   check = "warp_shuffle_launch_geometry";
+                   detail = Schedule.warp_reduce_violation_message ~site:"C_syntax.pp_ll" wv;
+                 } ))
+    | Schedule.Warp_reduce_violation
+        (( Schedule.Warp_reduce_extent_not_warp_multiple _ | Schedule.Warp_reduce_warps_not_pow2 _
+         | Schedule.Warp_reduce_too_many_warps _ | Schedule.Warp_reduce_no_workgroup_binding _
+         | Schedule.Warp_reduce_no_workgroup_staging _ | Schedule.Warp_reduce_narrow_residency _
+         | Schedule.Warp_reduce_rng_widened _ | Schedule.Warp_reduce_debug_logging _ ) as wv) ->
+        raise
+          (Schedule_outcome.Cause_at
+             ( Schedule_outcome.Backend_codegen,
+               Schedule_outcome.Unsupported
+                 {
+                   feature = "warp_shuffle_unsupported";
+                   detail = Schedule.warp_reduce_violation_message ~site:"C_syntax.pp_ll" wv;
+                 } ))
 
   (* Identifiers a tensor node's code name must not take: what the backend declares reserved (the
      language's keywords, its builtins, its intrinsic globals) plus what its own operator rendering
@@ -8119,260 +8173,115 @@ module C_syntax (Raw : C_syntax_config) = struct
      make every thread race the read-modify-write. *)
   let try_warp_reduce ctx ~render ({ i; from_; to_; body; _ } as loop) () : rendered_loop option =
     let open PPrint in
-    if B.warp_size <= 0 then None
-    else
-      let extent = to_ - from_ + 1 in
-      (* When this loop's extent is smaller than its slot's launch dimension,
-         [guard_annotated_extents] has already wrapped the body in the synthetic launch guard [If (i
-         < extent)]. Strip exactly that shape via {!Low_level.strip_launch_guard} — it is vacuous
-         with respect to the loop's own iteration space — so a guarded accumulation is still
-         recognized, and then rejected by the extent-coverage check below, instead of silently
-         racing under the hardware-binding fallback (PR #119 review). *)
-      let stmts = Low_level.strip_launch_guard ~index:i ~extent body in
-      let failure_detail msg =
-        "C_syntax.pp_ll: Workgroup_reduce loop " ^ symbol_ident i
-        ^ " is a recognized accumulation, but the warp-shuffle rendering requires " ^ msg
-        ^ " (a plain hardware binding would race the accumulator update)"
-      in
-      let fail msg = invalid_arg (failure_detail msg) in
-      let decision = (decide_accum_width ctx loop) ~body:(Low_level.unflat_lines stmts) () in
-      match statement_accumulation decision with
-      | None -> (
-          match decision with
-          | Accum_base { verdict = { guards = []; _ }; _ } ->
-              (* The shared decision found an accumulation into a cell every lane shares — a nest of
-                 levels below this one, or a schedule-minted scope — with no guard selecting among
-                 the lanes. The shuffle cannot render it, and binding the index would have every
-                 lane read-modify-write the one cell; before gh-ocannl-754 this fell through to that
-                 binding silently. *)
-              raise
-                (Schedule_outcome.Cause_at
-                   ( Backend_codegen,
-                     Illegal_schedule
-                       {
-                         check = "warp_shuffle_nested_accumulation";
-                         detail =
-                           failure_detail
-                             "a single accumulation statement as its body: the accumulation found \
-                              under this level (a nest of inner levels, or a schedule-minted \
-                              scope) is one the shuffle cannot render, and it is unguarded, so \
-                              every lane would update the same cell";
-                       } ))
-          | Accum_base _ | Accum_not_a_nest _ ->
-              (* Not an accumulation the shuffle owns. The hardware binding is the correct rendering
-                 of an explicitly staged tree (per-lane cells, lane-pinned final store) and of a
-                 per-lane update — and a silent race for a body that stores to a cell the lanes
-                 share: a level with a sibling statement, a data-dependent guard, or an inner nest,
-                 which the peel refuses as [Accum_not_a_nest] and which fell through to the binding
-                 until gh-ocannl-950. The binding is what makes the lane a thread, so the binding's
-                 legality question is asked here, of this lane alone (the kernel's other bound axes
-                 were judged before rendering): does every store under the level separate it
-                 ([Low_level.unseparated_thread_write], gh-ocannl-959)? *)
-              (match find_hardware_axis ctx i with
-              | Some a when Option.is_some (bound_register a) ->
-                  (refuse_unseparated_thread_write ctx)
-                    ~site:
-                      ("C_syntax.pp_ll: Workgroup_reduce loop " ^ symbol_ident i
-                     ^ " binds the lane index (its body is not a single accumulation the warp \
-                        shuffle can render: a sibling statement, a guard, or an inner nest), and \
-                        under that binding the kernel")
-                    ~deferred:
-                      (List.filter ctx.current_deferred_lanes ~f:(Fn.non (Indexing.equal_symbol i)))
-              | _ -> ());
-              None)
-      | Some ({ sa_tn = tn; sa_idcs = idcs; sa_op = op; sa_contrib = contrib; _ } as sa) ->
-          let warp = B.warp_size in
-          assert (warp > 1 && Int.is_pow2 warp);
-          (* gh-ocannl-682: the shuffle stages the accumulator at the backend's accumulator
-             RESIDENCY ([acc_prec], gh-ocannl-663), not at the node's storage precision — the same
-             residency every serial-rendered form of a recognized accumulation holds
-             (gh-ocannl-639), so a [Workgroup_reduce] retype does not change the width a reduction
-             accumulates at. [vname], the per-warp staging slots and the shuffle stages all live at
-             [prec]; the narrow cell is read widened and written narrowed once, in [fold_total]. The
-             gate is on the RESIDENCY, not on storage: where a backend's accumulators stay narrow
-             (f16 under the default policy everywhere, and bf16 on HIP and Metal under [Bf16_narrow]
-             — their defaults resolve wide since gh-ocannl-1051 and gh-ocannl-2029) there is no
-             wider value to shuffle and no [ocannl_shfl_xor] overload to shuffle it with, so those
-             keep the loud refusal rather than gaining an untested narrow-shuffle path. *)
-          let store_prec = Lazy.force tn.Tn.storage_prec in
-          let prec = acc_prec store_prec in
-          (match prec with
-          | Ops.Single_prec _ | Ops.Double_prec _ -> ()
-          | _ ->
-              fail
-                (Printf.sprintf
-                   "a single- or double-precision accumulator residency (accum_prec resolves %s \
-                    storage to %s)"
-                   (Ops.prec_string store_prec) (Ops.prec_string prec)));
-          (* gh-ocannl-754: the shuffle may widen only where the serial rendering widens, and the
-             shared decision is what says so. gh-ocannl-682's storage pin — an RNG-bearing update
-             keeps a storage-width accumulator in every rendering of its level — is one of the
-             shared decision's declines ([Low_level.decide_accum_width]'s [Skip_accum_pinned],
-             gh-ocannl-1151). An RNG conversion picks both its result type and which random bits it
-             consumes from the precision it renders at (gh-ocannl-517), so the serial rendering
-             accumulates such an update directly in the narrow cell, narrowing on EVERY iteration; a
-             rendering that instead accumulated the whole reduction at [accum_prec] and narrowed
-             once would change the accumulator's WIDTH, not merely the association. So a
-             storage-pinned statement is refused only where the residency is actually wider: at
-             f32/f64 storage, and on every backend that does not widen, the two coincide, and such a
-             reduction shuffles exactly as it did before gh-ocannl-682. *)
-          (match sa.sa_pinned with
-          | None -> ()
-          | Some Skip_debug_logging -> fail "debug_log_from_routines to be disabled"
-          | Some Skip_dead_level -> fail "a live extent (the level is dead: to_ < from_)"
-          | Some Skip_accum_pinned ->
-              if not (residency_is_storage tn) then
-                fail
-                  (Printf.sprintf
-                     "a contribution free of RNG conversions when the accumulator residency (%s) \
-                      is wider than storage (%s): the serial rendering of an RNG-bearing \
-                      accumulation declines localization and narrows its accumulator every \
-                      iteration, so shuffling this one at the residency would change the \
-                      accumulation width rather than only its association"
-                     (Ops.prec_string prec) (Ops.prec_string store_prec)));
-          if extent % warp <> 0 then
-            fail
-              (Printf.sprintf "the extent (%d) to be a multiple of the warp size (%d)" extent warp);
-          let num_warps = extent / warp in
-          let axes = ctx.current_hardware_axes in
-          if (hardware_axis_exn ctx i).Low_level.ha_slot <> 0 then
-            fail "the reduce axis at workgroup slot 0 (warp lanes are consecutive .x threads)";
-          if extent <> workgroup_x_extent axes then
-            fail
-              "the extent to cover the whole workgroup .x dimension (a smaller sibling extent \
-               would diverge the shuffles)";
-          let reg =
-            match B.hardware_index ~kind:`Workgroup ~slot:0 with
-            | Some reg -> reg
-            | None -> fail "the backend to bind workgroup slot 0"
-          in
-          if num_warps > 1 then (
-            if not (Int.is_pow2 num_warps) then
-              fail "a power-of-two number of warps (for the identity-free second phase)";
-            if num_warps > warp then fail "at most warp-size warps (one second-phase slot per warp)";
-            if serial_workgroup_lowering then fail "barrier and workgroup-shared support";
-            if
-              List.exists axes ~f:(fun a ->
-                  match a.Low_level.ha_kind with
-                  | `Workgroup -> not (Indexing.equal_symbol a.Low_level.ha_index i)
-                  | `Grid -> false)
-            then
-              fail
-                "the reduce axis to be the only workgroup axis (the per-warp staging slots are not \
-                 replicated per sibling workgroup thread)");
-          (* gh-ocannl-1238 / gh-ocannl-1334: every lane the collectives below span must reach them
-             -- past one warp every lane of the workgroup the two barriers, within one every lane of
-             the warp the shuffles. The notion of which statements insert a lane collective, and
-             whether control uniform across its lanes reaches them, is
-             [Low_level.inserted_collectives]' -- the one [validate_parallel] refused a divergent
-             entry by before rendering began. Asked again here, so this rendering emits a collective
-             only where that notion lists it: a site it does not list means the two recognizers
-             drifted apart, and the validator never saw this collective. *)
-          (let form, what =
-             if num_warps > 1 then (Low_level.Warp_reduce_partials, "multi-warp")
-             else (Low_level.Warp_reduce_shuffle, "single-warp")
-           in
-           match
-             List.filter (Lazy.force ctx.inserted_collectives) ~f:(fun ic ->
-                 Indexing.equal_symbol ic.Low_level.ic_index i
-                 && Low_level.equal_inserted_collective_form ic.Low_level.ic_form form)
-           with
-           | [] ->
+    let extent = to_ - from_ + 1 in
+    match
+      Schedule.decide_warp_reduce ~facts:backend_legality_facts
+        ~hardware_axes:ctx.current_hardware_axes ~loop_ranges:ctx.current_loop_ranges
+        ~dominating_guards:ctx.dominating_accum_guards
+        ~inserted_collectives:ctx.inserted_collectives ~index:i ~from_ ~to_ body
+    with
+    | Schedule.Wr_lane_all_reduce | Schedule.Wr_bound_lane -> None
+    | Schedule.Wr_violation wv ->
+        (* Internal-invariant backstop (gh-ocannl-1463): Stage B ({!Schedule.check_resolved})
+           already ran {!Schedule.decide_warp_reduce} over this prepared kernel and refused every
+           [Wr_violation] as a typed [Backend_codegen] decline. Reaching this arm during emission
+           means the walker or context drifted from validation. *)
+        invalid_arg (Schedule.warp_reduce_violation_message ~site:"C_syntax.pp_ll" wv)
+    | Schedule.Wr_shuffle
+        {
+          wr_tn = tn;
+          wr_idcs = idcs;
+          wr_op = op;
+          wr_contrib = contrib;
+          wr_store_prec = store_prec;
+          wr_prec = prec;
+          wr_num_warps = num_warps;
+          wr_pinned = pinned;
+        } ->
+        let warp = B.warp_size in
+        let reg = Option.value_exn ~here:[%here] (B.hardware_index ~kind:`Workgroup ~slot:0) in
+        let ident = symbol_ident i in
+        let ctyp = B.typ_of_prec prec in
+        let vname = derived_name (fst warp_reduce_derivations) ident in
+        let combine a b = B.binop_syntax prec op a b in
+        let acc_doc =
+          string (get_ident tn) ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))
+        in
+        (* The cell keeps its storage precision (a declaration or a buffer element type is never
+           [acc_prec]'d), so the one place the residency meets storage is this fold: read widened,
+           combined at [prec], narrowed once. Empty spellings where the two coincide, which is every
+           backend at f32/f64 storage. *)
+        let widen = B.convert_precision ~from:store_prec ~to_:prec in
+        let narrow = B.convert_precision ~from:prec ~to_:store_prec in
+        let fold_total =
+          let previous = wrap_conversion widen (load_cell ctx tn acc_doc) in
+          let updated = wrap_conversion narrow (combine previous (string vname)) in
+          group
+            (string "if (" ^^ pp_symbol i ^^ string " == 0) "
+            ^^ brace_block (acc_doc ^^ string " = " ^^ store_cell ctx tn updated ^^ semi))
+        in
+        let tail =
+          if num_warps = 1 then fold_total
+          else
+            let pname = derived_name (snd warp_reduce_derivations) ident in
+            (* gh-ocannl-1452: the schedule's workgroup-memory estimate charges this declaration
+               through the capability; a disagreement means the two have drifted apart. *)
+            (let charged =
+               (codegen_capabilities (module B)).warp_reduce_workgroup_bytes ~extent ~prec
+             in
+             if charged <> num_warps * Ops.prec_in_bytes prec then
                invalid_arg
-                 ("C_syntax.pp_ll: Workgroup_reduce loop " ^ symbol_ident i ^ " renders the " ^ what
-                ^ " warp-shuffle reduction, but Low_level.inserted_collectives does not list it: \
-                   the validator's notion of which statements insert a lane collective has drifted \
-                   from this renderer's")
-           | sites ->
-               if List.exists sites ~f:(fun ic -> not ic.Low_level.ic_uniform) then
-                 fail
-                   (if num_warps > 1 then
-                      "workgroup-uniform enclosing control (no enclosing workgroup loop, and no \
-                       enclosing guard reading a scope local, memory, or a workgroup symbol): \
-                       lanes on the other side of the guard would skip the cross-warp barrier"
-                    else
-                      "warp-uniform enclosing control (no enclosing guard reading a scope local, \
-                       memory, or a slot-0 workgroup symbol): lanes on the other side of the guard \
-                       would leave the rest shuffling with inactive lanes"));
-          let ident = symbol_ident i in
-          let ctyp = B.typ_of_prec prec in
-          let vname = derived_name (fst warp_reduce_derivations) ident in
-          let combine a b = B.binop_syntax prec op a b in
-          let acc_doc =
-            string (get_ident tn) ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))
-          in
-          (* The cell keeps its storage precision (a declaration or a buffer element type is never
-             [acc_prec]'d), so the one place the residency meets storage is this fold: read widened,
-             combined at [prec], narrowed once. Empty spellings where the two coincide, which is
-             every backend at f32/f64 storage. *)
-          let widen = B.convert_precision ~from:store_prec ~to_:prec in
-          let narrow = B.convert_precision ~from:prec ~to_:store_prec in
-          let fold_total =
-            let previous = wrap_conversion widen (load_cell ctx tn acc_doc) in
-            let updated = wrap_conversion narrow (combine previous (string vname)) in
-            group
-              (string "if (" ^^ pp_symbol i ^^ string " == 0) "
-              ^^ brace_block (acc_doc ^^ string " = " ^^ store_cell ctx tn updated ^^ semi))
-          in
-          let tail =
-            if num_warps = 1 then fold_total
-            else
-              let pname = derived_name (snd warp_reduce_derivations) ident in
-              (* gh-ocannl-1452: the schedule's workgroup-memory estimate charges this declaration
-                 through the capability; a disagreement means the two have drifted apart. *)
-              (let charged =
-                 (codegen_capabilities (module B)).warp_reduce_workgroup_bytes ~extent ~prec
+                 (Printf.sprintf
+                    "C_syntax.pp_ll: Workgroup_reduce loop %s declares %d %s partials, but the \
+                     warp_reduce_workgroup_bytes capability the workgroup-memory estimate charges \
+                     says %d bytes"
+                    ident num_warps (Ops.prec_string prec) charged));
+            stage_warp_partials ~ident ~ctyp ~vname ~pname ~num_warps
+            ^^ group
+                 (string (Printf.sprintf "if (%s < %d) " ident warp)
+                 ^^ brace_block
+                      (string
+                         (Printf.sprintf "if (%s < %d) { %s = %s[%s]; }" ident num_warps vname pname
+                            ident)
+                      ^^ hardline
+                      ^^ shuffle_stages ~combine ~vname ~width:num_warps
+                      ^^ hardline ^^ fold_total))
+            ^^ hardline ^^ workgroup_barrier ()
+        in
+        (* Past every refusal: the tree renders, and the census says which decision it took its
+           width from. *)
+        (record_peel_site ctx loop)
+          (match pinned with
+          | None -> Peel_ceded { levels = 1; guards = [] }
+          | Some skip -> Peel_not_attempted skip);
+        Some
+          (render_loop ctx loop
+             (Render_warp_shuffle { warps = num_warps })
+             (fun () ->
+               (* The contribution renders at the residency, deliberately: operand widenings are
+                  exact, so a narrow-times-narrow product is exact at [prec] — the same
+                  full-precision-product-into-f32 semantics the serial legs and the tensor cores
+                  apply (gh-ocannl-663's note in [Cuda_backend.accum_prec]). *)
+               let (local_defs, contrib_doc), emitted_reads =
+                 capture_stmt_reads ctx (fun () ->
+                     let local_defs, contrib_doc = render.scalar ctx prec contrib in
+                     let local_defs =
+                       pp_local_defs ctx ~check:(None, [ (prec, contrib) ]) local_defs
+                     in
+                     (local_defs, contrib_doc))
                in
-               if charged <> num_warps * Ops.prec_in_bytes prec then
-                 invalid_arg
+               let reads =
+                 if !(ctx.render_census_enabled) then reads_of_uids (tn.Tn.uid :: emitted_reads)
+                 else []
+               in
+               record_store_render ctx tn ~reads Store_warp_epilogue;
+               warp_shuffle_block
+                 ~header:
                    (Printf.sprintf
-                      "C_syntax.pp_ll: Workgroup_reduce loop %s declares %d %s partials, but the \
-                       warp_reduce_workgroup_bytes capability the workgroup-memory estimate \
-                       charges says %d bytes"
-                      ident num_warps (Ops.prec_string prec) charged));
-              stage_warp_partials ~ident ~ctyp ~vname ~pname ~num_warps
-              ^^ group
-                   (string (Printf.sprintf "if (%s < %d) " ident warp)
-                   ^^ brace_block
-                        (string
-                           (Printf.sprintf "if (%s < %d) { %s = %s[%s]; }" ident num_warps vname
-                              pname ident)
-                        ^^ hardline
-                        ^^ shuffle_stages ~combine ~vname ~width:num_warps
-                        ^^ hardline ^^ fold_total))
-              ^^ hardline ^^ workgroup_barrier ()
-          in
-          (* Past every refusal: the tree renders, and the census says which decision it took its
-             width from. *)
-          (record_peel_site ctx loop) (width_site sa);
-          Some
-            (render_loop ctx loop
-               (Render_warp_shuffle { warps = num_warps })
-               (fun () ->
-                 (* The contribution renders at the residency, deliberately: operand widenings are
-                    exact, so a narrow-times-narrow product is exact at [prec] — the same
-                    full-precision-product-into-f32 semantics the serial legs and the tensor cores
-                    apply (gh-ocannl-663's note in [Cuda_backend.accum_prec]). *)
-                 let (local_defs, contrib_doc), emitted_reads =
-                   capture_stmt_reads ctx (fun () ->
-                       let local_defs, contrib_doc = render.scalar ctx prec contrib in
-                       let local_defs =
-                         pp_local_defs ctx ~check:(None, [ (prec, contrib) ]) local_defs
-                       in
-                       (local_defs, contrib_doc))
-                 in
-                 let reads =
-                   if !(ctx.render_census_enabled) then reads_of_uids (tn.Tn.uid :: emitted_reads)
-                   else []
-                 in
-                 record_store_render ctx tn ~reads Store_warp_epilogue;
-                 warp_shuffle_block
-                   ~header:
-                     (Printf.sprintf
-                        "{ /* Workgroup_reduce warp-shuffle rendering: extent %d = %d simdgroup(s) \
-                         of %d. */"
-                        extent num_warps warp)
-                   ~i ~reg ~ctyp ~vname ~combine ~local_defs ~contrib_doc tail))
+                      "{ /* Workgroup_reduce warp-shuffle rendering: extent %d = %d simdgroup(s) \
+                       of %d. */"
+                      extent num_warps warp)
+                 ~i ~reg ~ctyp ~vname ~combine ~local_defs ~contrib_doc tail))
 
   (* gh-ocannl-639 / gh-ocannl-693: the plain-serial fallback of a reduction nest holds its
      accumulator in a scope LOCAL across the whole nest and stores once, after the nest — the same
@@ -9574,22 +9483,10 @@ module C_syntax (Raw : C_syntax_config) = struct
         (Low_level.inserted_collectives ~reassociable:Online_softmax.reassociable_local
            ~warp_size:B.warp_size llc)
     in
-    let hardware_axes = Low_level.hardware_axes llc in
+    let initial_bindings = Schedule.resolve_bindings ~facts:backend_legality_facts llc in
     let loop_ranges =
       List.fold grid_loops ~init:(Low_level.loop_ranges llc) ~f:(fun env (sym, ext) ->
           Affine.Loop_ranges.bind env sym (0, ext - 1))
-    in
-    let active_slots =
-      List.filter_map hardware_axes ~f:(fun a ->
-          if Option.is_some (bound_register a) && a.ha_extent > 1 then Some (a.ha_kind, a.ha_slot)
-          else None)
-      |> List.dedup_and_sort ~compare:Poly.compare
-    in
-    let deferred_lanes =
-      List.filter_map hardware_axes ~f:(fun a ->
-          if Low_level.equal_axis_type a.ha_axis Low_level.Workgroup_reduce && B.warp_size > 0 then
-            Some a.ha_index
-          else None)
     in
     (* gh-487 phase 2: which pipelined tiles stage asynchronously — backend hook present, no kernel
        logging (logged [Set]s read the written value back, which an in-flight copy cannot provide),
@@ -9626,14 +9523,11 @@ module C_syntax (Raw : C_syntax_config) = struct
         volatile_accumulation_scopes = Hash_set.create (module Int);
         rendered_accumulation_scopes = Hash_set.create (module Int);
         volatility_events = ref [];
-        current_hardware_axes = hardware_axes;
+        current_hardware_axes = initial_bindings.Schedule.rb_hardware_axes;
         current_loop_ranges = loop_ranges;
         dominating_accum_guards = [];
         current_workgroup_shared = workgroup_shared;
-        current_thread_axes = [];
-        current_active_slots = active_slots;
-        current_kernel_llc = llc;
-        current_deferred_lanes = deferred_lanes;
+        current_resolved_bindings = initial_bindings;
         current_simdgroup_fragments = simdgroup_fragments;
         rendered_simdgroup_fragments = ref (Set.empty (module Tn));
         unscoped_simdgroup_fragments = ref (Set.empty (module Tn));
@@ -9678,23 +9572,15 @@ module C_syntax (Raw : C_syntax_config) = struct
        cells, none of the facts it decides, so it runs over the context before they are filled
        in. *)
     let parallel_grid, grid_private, local_ptr_alias = (collect_parallel_grid ctx) llc in
-    (* gh-ocannl-959: the kernel's thread identity, and the bindings judged before rendering. A
-       [Workgroup_reduce] lane is left to its own rendering where the warp shuffle may own it; on cc
-       the outermost pool-parallel Grid loops bind their chunks the way a register binds threads. *)
-    let thread_axes =
-      List.filter_map hardware_axes ~f:(fun a ->
-          if
-            Option.is_some (bound_register a)
-            || (Poly.equal a.ha_kind `Grid && Set.mem parallel_grid a.ha_index)
-          then Some (a.ha_index, (a.ha_kind, a.ha_slot))
-          else None)
+    let resolved_bindings =
+      Schedule.resolve_bindings ~facts:backend_legality_facts ~parallel_grid llc
     in
     {
       ctx with
       current_parallel_grid = parallel_grid;
       current_grid_private = grid_private;
       current_local_ptr_alias = local_ptr_alias;
-      current_thread_axes = thread_axes;
+      current_resolved_bindings = resolved_bindings;
     }
 
   let create_render_ctx = render_ctx_of ~grid_loops:[]
@@ -9861,18 +9747,11 @@ module C_syntax (Raw : C_syntax_config) = struct
     | Some { Low_level.pt_depth; _ } -> pt_depth
     | None -> 1
 
-  (* Step 1: exit gates and [collapse_exact_scopes]. *)
-  let validate_and_collapse ~name ~idx_params ~workgroup_shared ~placements llc :
-      validated_llc * bool =
-    (* gh-ocannl-678: backends without hardware workgroups/shared memory lower workgroup-shared
-       staging and explicit barriers to serial loop-fissioned C code rather than rejecting at
-       compile. Bare CPU [Tile_mma] schedules (including hoisted CPU register tiles in
-       [simdgroup_fragments] with no shared storage and no explicit barrier) stay on the CPU
-       fork-join path. *)
-    let serial_workgroup_staging =
-      serial_workgroup_lowering
-      && ((not (Set.is_empty workgroup_shared)) || Low_level.contains_explicit_barrier llc)
-    in
+  (* Step 1: malformed-IR exit gates, Stage A schedule legality ({!Schedule.check_entry}), and
+     [collapse_exact_scopes]. *)
+  let validate_and_collapse ~name ~idx_params (proc : Low_level.optimized) : validated_llc * bool =
+    let llc = proc.Low_level.llc in
+    let placements = proc.Low_level.optimize_ctx.Low_level.placements in
     (* gh-ocannl-686: the routine name reaches the emitted [void <name>(] verbatim, so it must
        already be a legal, non-reserved identifier. Mangling it HERE would leave the caller's symbol
        lookup and artifact names pointing at the pre-mangling spelling, so the caller owns the
@@ -9907,17 +9786,14 @@ module C_syntax (Raw : C_syntax_config) = struct
        entry one, gh-ocannl-1709), for the optimizer's own output, what a schedule transform
        constructs, and an as-written routine that never went through [optimize]. *)
     Low_level.validate_operand_precisions ~site:"C_syntax.compile_proc" llc;
-    (* gh-ocannl-1238: with this backend's shuffle width, so the validator sees the barriers the
-       warp-shuffle and lane all-reduce renderings insert, not only the IR's own. Under
-       [serial_workgroup_staging], the hoisted grid/workgroup launch runs every top-level statement
-       per workgroup thread, so GPU write-coverage validation ([~fork_join:false]) applies. *)
-    Low_level.validate_parallel_classified ~warp_size:B.warp_size
-      ~reassociable:Online_softmax.reassociable_local
-        (* gh-ocannl-1458: a backend binding no hardware [Grid] index renders each [Grid] loop as a
-           joined pool dispatch (or a serial loop), so code outside [Grid] loops runs once. *)
-      ~fork_join:
-        (Option.is_none (B.hardware_index ~kind:`Grid ~slot:0) && not serial_workgroup_staging)
-      placements llc;
+    (* gh-ocannl-1463: Stage A finished-kernel legality (parallel validation with effective
+       fork-join, pipeline invariants, persisted [Privatize] tile lifetimes, and dynamic accesses of
+       swizzled/pipelined tiles). *)
+    let serial_workgroup_staging =
+      match Schedule.check_entry ~facts:backend_legality_facts proc with
+      | Ok s -> s
+      | Error v -> raise_legality_violation v
+    in
     (* gh-ocannl-1887: past the gates, which judge what the caller built, and ahead of the render
        context, so that every analysis below reads the tree that renders. *)
     let llc = collapse_exact_scopes llc in
@@ -9941,13 +9817,9 @@ module C_syntax (Raw : C_syntax_config) = struct
       scope_order_oracles () := (name, (oracle, llc)) :: !(scope_order_oracles ());
     (Validated_llc llc, serial_workgroup_staging)
 
-  (* Step 2: pipelined-tile rotor check. *)
+  (* Step 2: pipelined-tile rotor internal-invariant backstop (Stage A already enforced
+     {!Schedule.Rotor_not_serial} before collapse). *)
   let check_rotors ~pipelined (Validated_llc llc) : rotor_checked_llc =
-    (* gh-487 sanity: the rotation renders off the rotor loop's serial counter; a schedule that
-       later retyped the rotor to a hardware axis would otherwise silently freeze the buffer
-       selection at copy 0 ([serial_loop_stack] only tracks serial loops). Checked before serial
-       workgroup lowering eliminates hardware axes, so a non-Serial rotor still declines identically
-       on CPU and GPU. *)
     (if not (Map.is_empty pipelined) then
        let check_rotor index axis =
          Map.iteri pipelined ~f:(fun ~key:tn ~data:{ Low_level.pt_rotor; _ } ->
@@ -9955,20 +9827,19 @@ module C_syntax (Raw : C_syntax_config) = struct
                match axis with
                | Low_level.Serial -> ()
                | _ ->
-                   raise
-                     (Schedule_outcome.Cause_at
-                        ( Schedule_outcome.Backend_codegen,
-                          Schedule.pipeline_violation_cause ~site:"C_syntax.compile_proc"
-                            (Schedule.Rotor_not_serial { tile = tn; rotor = pt_rotor; axis }) )))
+                   invalid_arg
+                     ("C_syntax.compile_proc: "
+                     ^ Schedule.pipeline_violation_message
+                         (Schedule.Rotor_not_serial { tile = tn; rotor = pt_rotor; axis })))
        in
        let rec scan () (llc : Low_level.t) =
          match llc with
          | Low_level.For_loop { index; axis; body; _ } ->
              check_rotor index axis;
              scan () body
-         (* Statement positions only: [Scan_loop], [Tile_mma.fallback] and scalars are not
-            entered. *)
-         | Scan_loop _ | Tile_mma _ -> ()
+         | Scan_loop { body; _ } -> scan () body
+         (* Statement positions only: [Tile_mma.fallback] and scalars are not entered. *)
+         | Tile_mma _ -> ()
          | other -> Low_level.fold_stmt_children ~stmt:scan ~scalar:(fun () _ -> ()) ~init:() other
        in
        scan () llc);
@@ -10003,13 +9874,17 @@ module C_syntax (Raw : C_syntax_config) = struct
       let lp_launch = Low_level.launch_dims llc in
       { lp_proc = { proc with llc }; lp_launch; lp_grid_loops = []; lp_minted_bound_names = [] }
 
-  (* Step 4: render context, hardware-binding race check, and kernel parameters. *)
+  (* Step 4: render context, Stage B finished-kernel legality ({!Schedule.check_resolved}), and
+     kernel parameters. *)
   let prepare_render ~name ~merge_node ~idx_params (launch_plan : launch_plan) =
     let proc = launch_plan.lp_proc in
     let ctx = render_ctx_of ~grid_loops:launch_plan.lp_grid_loops ~name proc in
-    (refuse_unseparated_thread_write ctx)
-      ~site:"C_syntax.compile_proc: the hardware binding of the kernel's Grid/Workgroup axes"
-      ~deferred:ctx.current_deferred_lanes;
+    (match
+       Schedule.check_resolved ~facts:backend_legality_facts ~bindings:ctx.current_resolved_bindings
+         ~loop_ranges:ctx.current_loop_ranges ~inserted_collectives:ctx.inserted_collectives proc
+     with
+    | Ok () -> ()
+    | Error v -> raise_legality_violation v);
     let ptr_params, params =
       derive_kparams ctx ~llc:proc.Low_level.llc
         ~alias_candidates:proc.Low_level.optimize_ctx.Low_level.alias_candidates ~merge_node
@@ -10508,14 +10383,15 @@ module C_syntax (Raw : C_syntax_config) = struct
       (Low_level.
          {
            traced_store = _;
-           llc;
+           llc = _;
            merge_node;
-           optimize_ctx;
-           workgroup_shared;
+           optimize_ctx = _;
+           workgroup_shared = _;
            simdgroup_fragments = _;
            masked_fragments = _;
            swizzled = _;
            pipelined;
+           privatized_tiles = _;
            zero_fringe = _;
            flip_candidates = _;
            spliced_rbw = _;
@@ -10526,10 +10402,7 @@ module C_syntax (Raw : C_syntax_config) = struct
       * string list
       * string list
       * Low_level.launch_dims =
-    let validated, serial_workgroup_staging =
-      validate_and_collapse ~name ~idx_params ~workgroup_shared
-        ~placements:optimize_ctx.Low_level.placements llc
-    in
+    let validated, serial_workgroup_staging = validate_and_collapse ~name ~idx_params proc in
     let rotor_checked = check_rotors ~pipelined validated in
     let launch_plan = prepare_launch ~serial_workgroup_staging rotor_checked proc in
     let ctx, ptr_params, params = prepare_render ~name ~merge_node ~idx_params launch_plan in
@@ -10604,28 +10477,6 @@ struct
     bound_names : string list;
     compact_definition : string option;
   }
-
-  (* gh-ocannl-1780: the binding-race refusal of one routine, asked of the render [compile] would
-     run, with nothing compiled and no text kept. The refusal is raised twice over in rendering (at
-     the kernel's Grid/Workgroup bindings in [compile_proc_units], and at a [Workgroup_reduce] level
-     the warp shuffle declines, inside [pp_ll]), so the query is the render itself. *)
-  let binding_race ~name bindings lowered =
-    (* The check name [refuse_unseparated_thread_write] raises, spelled there as a literal because
-       [render_decline_inventory] keys the renderer's declines by it. A rename there lets the
-       refusal propagate from here, which [hardware_warp_shuffle]'s structural claims fail on. *)
-    let binding_race_check = "hardware_binding_race" in
-    let module Syntax = C_syntax (Config (struct
-      let procs = [| lowered.Low_level.llc |]
-    end))
-    in
-    let name = Syntax.kernel_ident name in
-    match
-      Syntax.compile_proc_units ~avoid:[ name ] ~name (Indexing.bound_symbols bindings) lowered
-    with
-    | _ -> None
-    | exception Schedule_outcome.Cause_at (_, Schedule_outcome.Illegal_schedule { check; detail })
-      when String.equal check binding_race_check ->
-        Some detail
 
   (** Renders a batch without compiling it: the kernels are rendered by one syntax instance over the
       whole batch, exactly as {!compile_batch} renders them, so a kernel's text is the same

@@ -1302,6 +1302,7 @@ let matmul_interchange (opt : LL.optimized) : (Sched.schedule * LL.optimized * m
     | _ -> None
   in
   let legal ops =
+    (* [?facts] omitted: [matmul_interchange] checks [Swap]-only chains. *)
     let verdicts = Sched.schedule_legality opt ops in
     List.length verdicts = List.length ops
     && List.for_all verdicts ~f:(fun (_, v) -> Sched.equal_op_verdict v Sched.Op_legal)
@@ -1373,6 +1374,7 @@ let reduction_sink ?(admit_narrow = false) ~(accum_prec : Ir.Ops.prec -> Ir.Ops.
   (* Statement by statement, each chain confirmed [Op_legal] after the chains kept before it, so a
      statement the oracle cannot clear costs only its own interchange. *)
   let legal ops =
+    (* [?facts] omitted: [reduction_sink] checks [Swap]-only chains. *)
     let verdicts = Sched.schedule_legality opt ops in
     List.length verdicts = List.length ops
     && List.for_all verdicts ~f:(fun (_, v) -> Sched.equal_op_verdict v Sched.Op_legal)
@@ -3399,6 +3401,7 @@ let family_schedule ~accum_prec ~p (opt : LL.optimized) : Sched.schedule =
 let coalesce_reduction_pair ?(static_indices = []) (opt : LL.optimized) ~outer ~inner :
     (Idx.symbol * LL.optimized) option =
   let op, merged = Sched.coalesce ~outer ~inner in
+  (* [?facts] omitted: [Coalesce] introduces no hardware-binding annotation. *)
   match Sched.op_legality opt op with
   | Sched.Op_illegal _ | Sched.Op_unknown _ -> None
   | Sched.Op_legal -> (

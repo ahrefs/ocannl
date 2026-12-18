@@ -36,6 +36,7 @@ let render (id : LL.scope_id) =
       masked_fragments = Set.empty (module Tn);
       swizzled = Map.empty (module Tn);
       pipelined = Map.empty (module Tn);
+      privatized_tiles = [];
       zero_fringe = Set.empty (module Tn);
       flip_candidates = [];
       spliced_rbw = Set.empty (module Tn);

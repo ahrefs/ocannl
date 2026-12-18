@@ -55,6 +55,7 @@ let compile_to_c ~name llc =
       masked_fragments = Base.Set.empty (module Tn);
       swizzled = Base.Map.empty (module Tn);
       pipelined = Base.Map.empty (module Tn);
+      privatized_tiles = [];
       zero_fringe = Base.Set.empty (module Tn);
       flip_candidates = [];
       spliced_rbw = Base.Set.empty (module Tn);

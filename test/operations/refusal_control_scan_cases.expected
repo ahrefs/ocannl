@@ -288,6 +288,7 @@ codegen_text_inventory.ml: [scanner-refusal:bbee5d2953722bf625614fa7741f472a] th
 codegen_text_inventory.ml: [scanner-refusal:6428d3507ac51411ea25280739f681fd] HIP batch estimate (direct failure) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
 codegen_text_inventory.ml: [scanner-refusal:83dfdd0395c402128515f27b2f3b1b1c] the exclusion for (direct failure) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
 codegen_text_inventory.ml: [scanner-refusal:24dcaa782a3b33780918bb1933206e78] the compiler entry (direct failure) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
+codegen_text_inventory.ml: [scanner-refusal:373d2abd64e6277d58493c87ec1569c7] Kernel_exec_scan (direct failure) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
 codegen_text_inventory.ml: [scanner-refusal:3f0b314f29005911be716581fa1a4f10] the scan raised (direct failure) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
 codegen_text_inventory.ml: [scanner-refusal:cf8b947a00d5153ebc294985137e0a8a] per-test alias gh-ocannl-1533 (direct failure) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
 codegen_text_inventory.ml: [scanner-refusal:8cd31f89229d140f44ef65da81a353ed] is re-run by (direct failure) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
@@ -306,6 +307,9 @@ codegen_text_inventory.ml: [scanner-refusal:82377b15fd7aac93b28c1deb390f5f55] re
 codegen_text_inventory.ml: [scanner-refusal:9009ac3e9d8c7293fc8dcced2a1d359c] reaches the unplaced-member (claim) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
 codegen_text_inventory.ml: [scanner-refusal:73dda4751ce6710ef3af65fa9d15b66a] unselected-route refusal through (claim) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
 codegen_text_inventory.ml: [scanner-refusal:a03797ad5f57f211f0090526091319ad] targets combine applicable (claim) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
+codegen_text_inventory.ml: [scanner-refusal:eafa8123890bcb1a901c885d274e2ccb] Kernel_exec_scan (claim) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
+codegen_text_inventory.ml: [scanner-refusal:9bf4684cca350974512f69e37d15c8c3] Kernel_exec_scan (claim) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
+codegen_text_inventory.ml: [scanner-refusal:c17ae2c0ed18aee00979e08d0271ef34] Kernel_exec_scan (claim) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
 codegen_text_inventory.ml: [scanner-refusal:123bedafe19167d3536ddb2ca1115d21] cannot say whether (direct failure) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
 codegen_text_inventory.ml: [scanner-refusal:532d3ed986dd6559fec87d780769ee1f] declares module (direct failure) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
 codegen_text_inventory.ml: [scanner-refusal:a59159ac0fd0f431da9519f8016e6762] every scanned root (claim) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
@@ -314,6 +318,7 @@ codegen_text_inventory.ml: [scanner-refusal:1b40c8a4f6d202c5b6563c1565f86060] te
 codegen_text_inventory.ml: [scanner-refusal:9daca1e74abb76588d6d48344619233f] a backend's compiler (claim) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
 codegen_text_inventory.ml: [scanner-refusal:be259785a66474faf20368ccde6692c0] support helpers pinning (claim) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
 codegen_text_inventory.ml: [scanner-refusal:6e6bfc66aed4b3a13a8be04373cff907] every compiler entry (claim) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
+codegen_text_inventory.ml: [scanner-refusal:ee305aa8b6bf64d1fbaf6e1500b28e98] Kernel_exec_scan (claim) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
 codegen_text_inventory.ml: [scanner-refusal:c278c7bc3f7af4c303d597336e94a1cc] configuration reader writes (claim) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
 codegen_text_inventory.ml: [scanner-refusal:d246f03ca5c483db40b94796658cf426] every source handed (claim) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
 codegen_text_inventory.ml: [scanner-refusal:87e46487d17e609858f4af46f001e1c3] backend whose build (claim) is catalogued beside codegen_text_scan_cases.expected, codegen_text_inventory_control.expected, codegen_text_inventory.expected: true
@@ -902,6 +907,7 @@ shell_scripts_parse.ml: [scanner-refusal:0d15e8eb18e96635004da2561ab0917c] harne
 shell_scripts_parse.ml: [scanner-refusal:2a0fdaf225cc691ffc63804ceb591d29] production test-run is (claim) is catalogued beside shell_scripts_parse.expected: true
 shell_scripts_parse.ml: [scanner-refusal:fd1b281d075e1e22e4fe44bc8642e4c7] duplicate harness (claim) is catalogued beside shell_scripts_parse.expected: true
 shell_scripts_parse.ml: [scanner-refusal:523d1f69c7bf5fef964dbf38dc8de10c] comment mentioning support (claim) is catalogued beside shell_scripts_parse.expected: true
+shell_scripts_parse.ml: [scanner-refusal:a4b485e8d82bb4895b6c802ba93277a5] harness-contract control (claim) is catalogued beside shell_scripts_parse.expected: true
 shell_scripts_parse.ml: [scanner-refusal:a48a6f670d78b54474bb65d5fcb18df5] real-Dune discovery (direct failure) is catalogued beside shell_scripts_parse.expected: true
 shell_scripts_parse.ml: [scanner-refusal:47b05fb7e20317a656356f55a1eae51b] real-Dune discovery (claim) is catalogued beside shell_scripts_parse.expected: true
 shell_scripts_parse.ml: [scanner-refusal:8571c9a75c93d8eb2ac6cfad83067cc8] unread harness manifest (direct failure) is catalogued beside shell_scripts_parse.expected: true
@@ -909,7 +915,7 @@ shell_scripts_parse.ml: [scanner-refusal:866e42eecb81b99a6c1bcf55a84b4020] real-
 shell_scripts_parse.ml: [scanner-refusal:b83b170fbabf212570a39f460686a130] real-Dune manifest refuses (claim) is catalogued beside shell_scripts_parse.expected: true
 shell_scripts_parse.ml: [scanner-refusal:ac074b168e19f7f99423326fcdea5669] shebang (claim) is catalogued beside shell_scripts_parse.expected: true
 shell_scripts_parse.ml: [scanner-refusal:8743bc48ff2a3da0c15e40f654ad6ff7] shebang (claim) is catalogued beside shell_scripts_parse.expected: true
-shell_scripts_parse.ml: [scanner-refusal:3184b30e46c2d310e18bbae7c1c8ae9e] shared harness contract (claim) is catalogued beside shell_scripts_parse.expected: true
+shell_scripts_parse.ml: [scanner-refusal:5939f55575c43fadef8c835ea339a4b3] shared harness contract (claim) is catalogued beside shell_scripts_parse.expected: true
 shell_scripts_parse.ml: [scanner-refusal:15ee2c44c18fee32abb92315075e99ab] parses (claim) is catalogued beside shell_scripts_parse.expected: true
 shell_scripts_parse.ml: [scanner-refusal:f574a9b9751d21a02afcc893a83b2dbe] below the repository's (claim) is catalogued beside shell_scripts_parse.expected: true
 shell_scripts_parse.ml: [scanner-refusal:8d61869dcd0de680f0aead692a642ebe] the scan reached (claim) is catalogued beside shell_scripts_parse.expected: true

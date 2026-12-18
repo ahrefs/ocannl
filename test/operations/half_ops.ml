@@ -43,8 +43,14 @@ let show ctx label t =
 let () =
   Tensor.unsafe_reinitialize ();
   let ctx = Context.auto () in
-  let x = Tensor.term_init [| 1.; -2.; 0.; 4. |] ~label:[ "x" ] ~grad_spec:Require_grad () in
-  let w = Tensor.term_init [| 0.5; 0.5; 0.5; 0.5 |] ~label:[ "w" ] ~grad_spec:Require_grad () in
+  let x =
+    Tensor.term_init ~prec:Ir.Ops.half [| 1.; -2.; 0.; 4. |] ~label:[ "x" ] ~grad_spec:Require_grad
+      ()
+  in
+  let w =
+    Tensor.term_init ~prec:Ir.Ops.half [| 0.5; 0.5; 0.5; 0.5 |] ~label:[ "w" ]
+      ~grad_spec:Require_grad ()
+  in
   (* [z] is the relu input: its value is [relu_gate]'s first operand, its gradient the assignment's
      target, and [y]'s gradient the second operand -- all three at half is the emission under
      test. *)
@@ -52,9 +58,8 @@ let () =
   let%op y = relu z in
   let%op loss = y ++ "i=>0" in
   let grad t = (Option.value_exn ~here:[%here] t.Tensor.diff).Tensor.grad in
-  List.iter [ x; w; z; y ] ~f:(fun t ->
-      Tn.update_prec t.Tensor.value Ir.Ops.half;
-      Tn.update_prec (grad t) Ir.Ops.half);
+  List.iter [ z; y ] ~f:(fun t -> Tn.update_prec t.Tensor.value Ir.Ops.half);
+  List.iter [ x; w; z; y ] ~f:(fun t -> Tn.update_prec (grad t) Ir.Ops.half);
   List.iter [ x; w; z; y ] ~f:(fun t ->
       Train.set_materialized t.Tensor.value;
       Train.set_materialized (grad t));

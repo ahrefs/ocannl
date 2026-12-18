@@ -2471,6 +2471,8 @@ let sr_block_hoist ~static_indices (opt : LL.optimized) ~axis ~tn ~swaps ~coales
       | None | Some [] -> []
       | Some cells ->
           let ops = sr_block_hoist_ops ~block cells in
+          (* [?facts] omitted: [sr_block_hoist_ops] emits [Swap]s only (no hardware-binding
+             move). *)
           let verdicts = Sched.schedule_legality ~static_indices split_opt ops in
           if
             List.length verdicts = List.length ops
@@ -2500,6 +2502,7 @@ let split_reduce_sites ?(static_indices = []) (opt : LL.optimized) : sr_site lis
      Anything short of all-legal drops the site. *)
   let apply_swaps swaps =
     let ops = List.map swaps ~f:(fun (outer, inner) -> Sched.Swap { outer; inner }) in
+    (* [?facts] omitted: [Swap]-only chain (no hardware-binding move). *)
     let verdicts = Sched.schedule_legality ~static_indices opt ops in
     if
       List.length verdicts <> List.length ops
@@ -2509,6 +2512,7 @@ let split_reduce_sites ?(static_indices = []) (opt : LL.optimized) : sr_site lis
   in
   let splittable o ~axis ~tn =
     let op, _, _, _ = Sched.split_reduce ~axis ~target:tn ~num_blocks:2 in
+    (* [?facts] omitted: [Split_reduce] introduces no hardware-binding annotation. *)
     match Sched.op_legality o op with
     | Sched.Op_legal -> `Legal
     | Sched.Op_illegal _ | Sched.Op_unknown _ -> (
@@ -4767,6 +4771,8 @@ let menu ?(admits = fun (_ : SC.saved_optop) -> true) ~is_cpu ~is_gpu
      can veto proven-illegal ones before they cost a candidate compile; [Op_unknown] proposals
      proceed to compile-and-time exactly as before (the oracle's Unknown is never a rejection). *)
   let gate (saved, raw) =
+    (* [?facts] omitted: [menu] proposes serial [Split], [Swap], [Unroll], [Vectorized], and
+       [Tensorize] only (no [Grid]/[Workgroup]/[Workgroup_reduce] move). *)
     match Sched.op_legality opt raw with
     | Sched.Op_illegal witness ->
         logf "menu prune (illegal): %s" witness;

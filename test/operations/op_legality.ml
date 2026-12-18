@@ -45,6 +45,7 @@ let hand_built ~stmts ~tns_on_device ~tns_local =
     masked_fragments = Set.empty (module Tn);
     swizzled = Map.empty (module Tn);
     pipelined = Map.empty (module Tn);
+    privatized_tiles = [];
     zero_fringe = Set.empty (module Tn);
     flip_candidates = [];
     spliced_rbw = Base.Set.empty (module Tn);
@@ -325,3 +326,179 @@ let () =
   Verdict.Claims.p_all "parallel-write refusal names the first write in program order"
     (List.init 16 ~f:(fun i -> i % 2 = 0))
     ~f:first_write_is_named
+
+(* gh-ocannl-1463 Slice 2: backend-parameterised per-move verdicts via [?facts]. *)
+let () =
+  let open Verdict.Claims in
+  let gpu_facts = Ll_test.cuda_like_legality_facts () in
+  let cc_facts = Ll_test.cc_legality_facts () in
+  let is_illegal = function
+    | Sched.Op_illegal _ -> true
+    | Sched.Op_legal | Sched.Op_unknown _ -> false
+  in
+  let is_unknown = function
+    | Sched.Op_unknown _ -> true
+    | Sched.Op_legal | Sched.Op_illegal _ -> false
+  in
+  let not_illegal v = not (is_illegal v) in
+  (* 1. Colliding affine map mentioning the proposed axis ([acc[i + j]] under Workgroup j),
+     separated twin ([acc[2*i + j]]), and enclosing pinned guard ([If (j == 0)]). *)
+  let acc_col = fresh_tn "f_acc_col" [| 16 |] in
+  let j1 = Idx.get_symbol () and i1 = Idx.get_symbol () in
+  let col_stmt =
+    Ll_test.loop_n ~axis:LL.Workgroup j1 2
+      (for_over ~extent:4 i1
+         (Ll_test.set acc_col
+            [| Idx.affine ~symbols:[ (1, i1); (1, j1) ] ~offset:0 |]
+            (LL.Constant 1.)))
+  in
+  let opt_col = hand_built ~stmts:[ col_stmt ] ~tns_on_device:[ acc_col ] ~tns_local:[] in
+  let retype_i1 = Sched.Retype { axis = i1; ty = LL.Workgroup } in
+  p "facts: colliding acc[i + j] under Workgroup j is Op_legal without facts and under CC facts"
+    (Sched.equal_op_verdict (Sched.op_legality opt_col retype_i1) Sched.Op_legal
+    && Sched.equal_op_verdict (Sched.op_legality ~facts:cc_facts opt_col retype_i1) Sched.Op_legal);
+  p "facts: colliding acc[i + j] under Workgroup j becomes Op_illegal under GPU facts"
+    (is_illegal (Sched.op_legality ~facts:gpu_facts opt_col retype_i1));
+  let sep_stmt =
+    Ll_test.loop_n ~axis:LL.Workgroup j1 2
+      (for_over ~extent:4 i1
+         (Ll_test.set acc_col
+            [| Idx.affine ~symbols:[ (2, i1); (1, j1) ] ~offset:0 |]
+            (LL.Constant 1.)))
+  in
+  let opt_sep = hand_built ~stmts:[ sep_stmt ] ~tns_on_device:[ acc_col ] ~tns_local:[] in
+  p "facts: separated twin acc[2*i + j] is not refused under GPU facts"
+    (not_illegal (Sched.op_legality ~facts:gpu_facts opt_sep retype_i1));
+  let pinned_stmt =
+    Ll_test.loop_n ~axis:LL.Workgroup j1 2
+      (Ll_test.if_idx
+         (Ll_test.eq (Ll_test.embed j1) (Ll_test.ic 0))
+         (for_over ~extent:4 i1
+            (Ll_test.set acc_col
+               [| Idx.affine ~symbols:[ (1, i1); (1, j1) ] ~offset:0 |]
+               (LL.Constant 1.))))
+  in
+  let opt_pinned = hand_built ~stmts:[ pinned_stmt ] ~tns_on_device:[ acc_col ] ~tns_local:[] in
+  p "facts: enclosing pinned guard If (j == 0) prevents false refusal on acc[i + j]"
+    (not_illegal (Sched.op_legality ~facts:gpu_facts opt_pinned retype_i1));
+  (* 2. Storage classes: workgroup_shared vs thread-private Local under Workgroup vs Grid. *)
+  let sh = fresh_tn "f_sh" [| 1 |] and priv = fresh_tn "f_priv" [| 1 |] in
+  let i2 = Idx.get_symbol () in
+  let sh_stmt = for_over ~extent:4 i2 (Ll_test.set sh [| Idx.Fixed_idx 0 |] (LL.Constant 2.)) in
+  let priv_stmt = for_over ~extent:4 i2 (Ll_test.set priv [| Idx.Fixed_idx 0 |] (LL.Constant 2.)) in
+  let opt_sh =
+    {
+      (hand_built ~stmts:[ sh_stmt ] ~tns_on_device:[] ~tns_local:[ sh ]) with
+      LL.workgroup_shared = Set.singleton (module Tn) sh;
+    }
+  in
+  let opt_priv = hand_built ~stmts:[ priv_stmt ] ~tns_on_device:[] ~tns_local:[ priv ] in
+  p "facts: unseparated workgroup_shared store is Op_illegal under Workgroup but not Grid"
+    (is_illegal
+       (Sched.op_legality ~facts:gpu_facts opt_sh (Sched.Retype { axis = i2; ty = LL.Workgroup }))
+    && not_illegal
+         (Sched.op_legality ~facts:gpu_facts opt_sh (Sched.Retype { axis = i2; ty = LL.Grid })));
+  p "facts: unseparated thread-private Local store is not refused under GPU Workgroup"
+    (not_illegal
+       (Sched.op_legality ~facts:gpu_facts opt_priv (Sched.Retype { axis = i2; ty = LL.Workgroup })));
+  (* 3. Hardware Split with remainder guard on colliding vs separated workgroup-shared stores. Using
+     a [workgroup_shared] tile (routine-local scratch) ensures the backend-free oracle leaves the
+     move [Op_unknown] (as do CC facts), so GPU facts alone are what refuse the colliding split. *)
+  let sp_sh = fresh_tn "f_sp_sh" [| 10 |] in
+  let k_sp = Idx.get_symbol () in
+  let sp_col_stmt =
+    for_over ~extent:10 k_sp (Ll_test.set sp_sh [| Idx.Fixed_idx 0 |] (LL.Constant 3.))
+  in
+  let sp_sep_stmt =
+    for_over ~extent:10 k_sp (Ll_test.set sp_sh [| Idx.Iterator k_sp |] (LL.Constant 3.))
+  in
+  let opt_sp_col =
+    {
+      (hand_built ~stmts:[ sp_col_stmt ] ~tns_on_device:[] ~tns_local:[ sp_sh ]) with
+      LL.workgroup_shared = Set.singleton (module Tn) sp_sh;
+    }
+  in
+  let opt_sp_sep =
+    {
+      (hand_built ~stmts:[ sp_sep_stmt ] ~tns_on_device:[] ~tns_local:[ sp_sh ]) with
+      LL.workgroup_shared = Set.singleton (module Tn) sp_sh;
+    }
+  in
+  let split_hw, _, _ = Sched.split ~axis:k_sp ~factor:3 ~outer:LL.Serial ~inner:LL.Workgroup in
+  p
+    "facts: hardware Split on a workgroup_shared tile stays Op_unknown without facts and under CC \
+     facts"
+    (is_unknown (Sched.op_legality opt_sp_col split_hw)
+    && is_unknown (Sched.op_legality ~facts:cc_facts opt_sp_col split_hw));
+  p "facts: hardware Split with remainder guard refuses colliding store and admits separated store"
+    (is_illegal (Sched.op_legality ~facts:gpu_facts opt_sp_col split_hw)
+    && not_illegal (Sched.op_legality ~facts:gpu_facts opt_sp_sep split_hw));
+  (* 4. Duplicate loop occurrences under the same symbol on workgroup_shared tiles: first copy
+     separated, second copy colliding. Backend-free [op_legality] and CC facts both leave it
+     [Op_unknown], so GPU facts must inspect every occurrence to refuse it. *)
+  let d_sep = fresh_tn "f_dup_sep" [| 4 |] and d_col = fresh_tn "f_dup_col" [| 1 |] in
+  let idup = Idx.get_symbol () in
+  let opt_dup =
+    {
+      (hand_built
+         ~stmts:
+           [
+             for_over ~extent:4 idup (Ll_test.set d_sep [| Idx.Iterator idup |] (LL.Constant 1.));
+             for_over ~extent:4 idup (Ll_test.set d_col [| Idx.Fixed_idx 0 |] (LL.Constant 1.));
+           ]
+         ~tns_on_device:[] ~tns_local:[ d_sep; d_col ])
+      with
+      LL.workgroup_shared = Set.of_list (module Tn) [ d_sep; d_col ];
+    }
+  in
+  let retype_idup = Sched.Retype { axis = idup; ty = LL.Workgroup } in
+  p
+    "facts: duplicate occurrences on workgroup_shared tiles stay Op_unknown without facts and \
+     under CC facts"
+    (is_unknown (Sched.op_legality opt_dup retype_idup)
+    && is_unknown (Sched.op_legality ~facts:cc_facts opt_dup retype_idup));
+  p "facts: duplicate occurrences refuse when any occurrence collides"
+    (is_illegal (Sched.op_legality ~facts:gpu_facts opt_dup retype_idup));
+  (* 5. Unit-extent outer-local loop beside a wider sibling stays Op_unknown per move (no
+     kernel-wide slot maxima imported into op_legality). *)
+  let u_out = fresh_tn "f_unit_out" [| 8 |] and u_loc_tn = fresh_tn "f_unit_loc" [| 1 |] in
+  let u_loc = LL.get_scope u_loc_tn in
+  let iw = Idx.get_symbol () and iu = Idx.get_symbol () in
+  let unit_outer_opt =
+    hand_built
+      ~stmts:
+        [
+          Ll_test.loop_n ~axis:LL.Workgroup iw 8
+            (Ll_test.set u_out [| Idx.Iterator iw |] (LL.Constant 1.));
+          Ll_test.declare_local u_loc;
+          LL.Set_local (u_loc, LL.Constant 0.);
+          for_over ~extent:1 iu (LL.Set_local (u_loc, LL.Constant 2.));
+        ]
+      ~tns_on_device:[ u_out ] ~tns_local:[]
+  in
+  p "facts: unit-extent outer-local loop beside wider Workgroup sibling stays Op_unknown per move"
+    (is_unknown
+       (Sched.op_legality ~facts:gpu_facts unit_outer_opt
+          (Sched.Retype { axis = iu; ty = LL.Workgroup })));
+  (* 6. Over-refusal control: two-nest schedule where move 1 leaves sibling nest temporarily
+     uncovered must not be refused by per-move op_legality. *)
+  let c1 = fresh_tn "f_comp_a" [| 4 |] and c2 = fresh_tn "f_comp_b" [| 4 |] in
+  let ca = Idx.get_symbol () and cb = Idx.get_symbol () in
+  let opt_two =
+    hand_built
+      ~stmts:
+        [
+          for_over ~extent:4 ca (Ll_test.set c1 [| Idx.Iterator ca |] (LL.Constant 1.));
+          for_over ~extent:4 cb (Ll_test.set c2 [| Idx.Iterator cb |] (LL.Constant 2.));
+        ]
+      ~tns_on_device:[ c1; c2 ] ~tns_local:[]
+  in
+  let two_verdicts =
+    Sched.schedule_legality ~facts:gpu_facts opt_two
+      [ Sched.Retype { axis = ca; ty = LL.Grid }; Sched.Retype { axis = cb; ty = LL.Grid } ]
+  in
+  p "facts: two-nest companion retype chain returns verdicts for both retypes"
+    (List.length two_verdicts = 2);
+  p_all
+    "facts: two-nest companion retype chain is not refused mid-chain for temporary coverage debt"
+    two_verdicts ~f:(fun (_, v) -> not_illegal v)

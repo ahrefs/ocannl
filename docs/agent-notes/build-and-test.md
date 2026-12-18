@@ -1756,10 +1756,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   absolute path: `run` defaults to the last recorded run; `worktree`, `runs`, `lock`, `owner`, and
   `last` default to this script's worktree, or use an explicit run's recorded metadata. `last`
   names the pointer file. An absolute run reference does not require a valid current state
-  root or `HOME`; relative current-state queries ignore `CDPATH`. `lock-status [RUN|last]` without a run probes this worktree's current
-  and legacy locks, with a run only its recorded lock; it prints `idle` (0) or `held` (3), with
-  inspection/argument errors 2. A present invalid `runs` entry is an error; only its absence
-  identifies legacy metadata. Recorded path entries must be exactly one LF-terminated absolute
+  root or `HOME`; relative current-state queries ignore `CDPATH`. `lock-status [RUN|last]` without a run probes this worktree's
+  lock, with a run only its recorded lock; it prints `idle` (0) or `held` (3), with
+  inspection/argument errors 2. Missing or invalid `runs` metadata is an error (exit 2). Recorded path entries must be exactly one LF-terminated absolute
   path valid on this host (drive forms are Windows-only). Query paths are line-oriented: CR/LF paths fail with exit 2;
   this does not redesign the existing launch metadata format. Queries create no state, even before the first run, and are
   snapshots, never reservations. Missing directories are supported; parent traversal
@@ -2050,7 +2049,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   status/stop/signals; completion checks verdict, sentinel, group and lock; competing launches
   create no run directory. POSIX legs cover INT/HUP/group TERM, orphan recovery and background
   children that close their locks. The forged publication window records settle sleeps before
-  checking reaping; `last` squatter/legacy lock cases end with a byte comparison of the fixture
+  checking reaping; `last` squatter cases end with a byte comparison of the fixture
   tree. Fixtures use `paths`/`lock-status`, identity-checked cleanup and bounded child waits.
 - `supervisor_perl` blocks INT/TERM/HUP/ALRM across its fork expression (gh-ocannl-1141): Perl
   can deliver a deferred signal before assigning the returned pid. The parent restores the original
@@ -4858,16 +4857,19 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     alone and is judged on it). Both thresholds are over half today; the lists found were under
     40% (`test/support/ll_test.ml`, 329) or over 76%. So `prepush` now runs for tests, test
     support, tools and docs, and refuses for a library code change.
-    For comment-only library edits (gh-ocannl-2407), the Git hunks must show only comments or
-    blank lines on both sides of existing, regular library `.ml` and `.mli` files, with unchanged
-    lines still reading the same. Snapshot bytes must match the patch's blob IDs. A CRLF worktree
-    can match after conversion to LF. The other paths may be Markdown. The default `affected` report
-    keeps its link-only list and explains why only the first tier counts toward CROSS-CUTTING.
-    `prepush` drops link-only `runtest-` aliases from its batch and link-only `train-` and
-    `slow-` aliases from its follow-up list. The merge build uses that plan with its compile
-    and scans tier. First-tier readers keep their ordinary
-    verification requirements. Delimiter changes that hide or expose code and files with quoted
-    forms outside the lexical reader's boundary keep the ordinary reach.
+    For comment-only library edits (gh-ocannl-2407, gh-ocannl-2733), each changed library `.ml` or
+    `.mli` is classified on its own, independent of whatever other paths (Markdown, config, dune,
+    tests, or other libraries) the diff also touches: its Git hunks must show only comments or
+    blank lines on both sides of an existing, regular file, with unchanged lines still reading the
+    same and snapshot bytes matching the patch's blob IDs (a CRLF worktree can match after
+    conversion to LF). Link-only reach (and link-only `train-` and `slow-` attribution) depending
+    solely on comment-only library modules does not count toward CROSS-CUTTING and is omitted by
+    `prepush` (`--for-prepush`), while the default `affected` report still prints it last for
+    inspection. First-tier data reads (scans, odoc, doc rules, generated-module or stub inputs) and
+    ordinary reach from any other changed path stay; the merge build uses that plan with its
+    compile and scans tier. Inline/trailing comments on code lines, delimiter changes that hide or
+    expose code, shell-script comments, and files with quoted forms outside the lexical reader's
+    boundary keep the ordinary reach.
     The source lexer recognizes ASCII quoted expressions and items (`{%ext|…|}` and
     `{%%ext tag|…|tag}`, gh-ocannl-2513). It marks even blank lines in their payloads as code
     and keeps quote contents inside OCaml comments inert. The lexer records quoted continuation
@@ -8335,11 +8337,11 @@ box.
   `structural` and carries a control in the same leg (the host's backend, a threshold above the
   fixture, no matrix unit, the unfolded pipeline) under which the premise must be absent. What stays
   GPU-only is what needs the device: emitted dialect text, execution, device numerics, timing and
-  driver refusals. The renderer's binding-race check, whose thread and storage environment is
-  renderer state, is asked through the render itself: `C_syntax.Compile_driver.binding_race`
-  renders a routine in a dialect without compiling and answers the refusal's detail, and
-  `Ll_test.cuda_like_binding_race` asks it of `Cuda_like_config`'s CUDA syntax on any host
-  (gh-ocannl-1780; `hardware_warp_shuffle` judges every racing body and every rendering one). A
+  driver refusals. Finished-kernel binding legality is asked directly without rendering through
+  `Schedule.Validated.check` under a backend's `Backend_intf.legality_facts`, and
+  `Ll_test.cuda_like_binding_race` asks it of `Cuda_like_config`'s CUDA facts on any host
+  (gh-ocannl-1780, gh-ocannl-1463; `hardware_warp_shuffle` judges every racing body and every
+  rendering one). A
   test-local seeding helper that reads the running backend takes an optional
   `Ll_test.tuner_target` defaulting to it, so the same probe feeds the device leg and the stand-in
   one (`schedule_strided_1x1`'s f16 sites). A model decision is judged for a stand-in target

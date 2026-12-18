@@ -1364,6 +1364,10 @@ val hardware_kind_of_axis : axis_type -> [ `Grid | `Workgroup ] option
 val hardware_axes : t -> hardware_axis_info list
 (** All hardware-annotated loops in pre-order, with their positional slots. *)
 
+val slot_max_extent : hardware_axis_info list -> [ `Grid | `Workgroup ] -> int -> int
+(** Maximum extent among axes matching [kind] and [slot], or [1] when none match. Shared by launch
+    dimension derivation, [Schedule.decide_warp_reduce], and [C_syntax.try_lane_all_reduce]. *)
+
 val scope_hardware_loop : t -> (Indexing.symbol * axis_type * scope_id) option
 (** The first hardware-annotated ([Grid], [Workgroup], [Workgroup_reduce]) loop inside a
     [Local_scope] body anywhere in [llc] — a scope body is hoisted out of its position and is in no
@@ -2187,6 +2191,13 @@ type optimized = {
           codegen multiplies the tile's allocation by the depth and rotates a buffer-selection
           offset with the [pt_rotor] loop counter. Renderings that assume single-copy storage
           (vectorized/contiguous multi-element accesses) must decline pipelined nodes. *)
+  privatized_tiles : (Tnode.t * Tnode.t) list;
+      (** gh-ocannl-1463: [(target, tile)] pairs minted by [Schedule.Privatize] (newest-first),
+          persisted on [optimized] alongside [pipelined] and [simdgroup_fragments] so bare
+          [Schedule.op_legality], multi-[apply] chains, and [Schedule.Validated.check] enforce every
+          privatized tile's per-thread lifetime (gh-ocannl-1467). Registers only the privatized
+          accumulator tile itself (never [acc_touched], [Stage] tiles, split-reduce partials, or
+          fragments). *)
   zero_fringe : Set.M(Tnode).t;
       (** Schedule-minted staged tiles whose whole index space is safe to read: slots outside the
           staged source region (edge tiles of a non-dividing or padded staging, gh-ocannl-485) hold
@@ -2791,10 +2802,31 @@ val local_binders_of_effects : Tnode.t Affine.statement_effect list -> local_bin
 val local_bound_in_loop : local_binders -> loop_index:Indexing.symbol -> scope_id -> bool
 (** Whether [id] has a declaration enclosed by [loop_index] in [binders]. *)
 
+val outer_local_write_in_hardware_loop :
+  reassociable:(Tnode.t -> bool) ->
+  active_loop:
+    (index:Indexing.symbol -> axis:axis_type -> from_:int -> to_:int -> body:t -> axis_type option) ->
+  t ->
+  (Indexing.symbol * axis_type * scope_id) option
+(** Shared single-pass outer-local write analysis (gh-ocannl-1463): returns the first live
+    [(loop_symbol, axis, scope_id)] where a live [For_loop] selected by [active_loop] (returning
+    [Some effective_axis]) contains a live [Set_local] to a scope local [id] not bound inside that
+    loop ({!local_bound_in_loop}), exempting only [Workgroup_reduce] loops recognized by
+    {!lane_all_reduce_local} for [id]. Extracts {!affine_relations} at most once, and only when
+    [has_set_local] finds a candidate. Shared by {!parallel_violation} (which passes kernel-wide
+    slot-maximum activity) and [Schedule.op_legality ?facts] (which gates strictly on the moved
+    loop's own live extent [> 1]). *)
+
 val has_set_local : t -> bool
 (** Fast check whether [t] contains any [Set_local] statement (including inside [Local_scope]
     bodies), used to gate {!affine_relations} extraction in {!parallel_violation} and
     [Schedule.nest_hazards]. *)
+
+val lane_all_reduce_local :
+  reassociable:(Tnode.t -> bool) -> index:Indexing.symbol -> extent:int -> t -> scope_id option
+(** Recognizes a [Workgroup_reduce] body whose single statement (after stripping any synthetic
+    launch guard) accumulates into a reassociable scope local. Shared by {!parallel_violation} and
+    [Schedule.decide_warp_reduce]. *)
 
 val affine_accesses : t -> Tnode.t Affine.access list
 (** The access half of {!affine_relations}. *)

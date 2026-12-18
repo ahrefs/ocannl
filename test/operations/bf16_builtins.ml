@@ -45,8 +45,10 @@ let finite ctx label t ~lo ~hi =
 let () =
   Tensor.unsafe_reinitialize ();
   let ctx = Context.auto () in
-  let x = bf16 @@ Tensor.term_init [| 4.; 16.; 0.25; 1. |] ~label:[ "x" ] () in
-  let y = bf16 @@ Tensor.term_init [| 2.; 0.5; 8.; 3. |] ~label:[ "y" ] () in
+  let x = Tensor.term_init ~prec:Ir.Ops.bfloat16 [| 4.; 16.; 0.25; 1. |] ~label:[ "x" ] () in
+  let y = Tensor.term_init ~prec:Ir.Ops.bfloat16 [| 2.; 0.5; 8.; 3. |] ~label:[ "y" ] () in
+  Train.set_materialized x.Tensor.value;
+  Train.set_materialized y.Tensor.value;
   (* [sqrt] -- the layer_norm site. *)
   let%op sqrt_x = sqrt x in
   (* [fmax] / [fmin] -- the softmax max-reduction site, and its dual. *)

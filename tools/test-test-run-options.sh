@@ -19,7 +19,7 @@
 # header. Leg numbers are the harness's, not this file's: they stayed as they
 # were when it was one file, so a member's are not consecutive.
 #
-# Groups: #group-alive (1, 2-3, 4, 5), #stop (6-8, 67, 101), #queries (39), #options (26-28, 37, 89, 120, 107, 103, 94, 119, 95, 96, 98, 125, 126, 127), #hermetic (70).
+# Groups: #group-alive (1, 2-3, 4, 5), #stop (6-7, 8, 67, 101), #queries (39), #options (26-28, 37, 89, 120, 107, 103, 94, 119, 95, 96, 98, 125, 126, 127), #hermetic (70).
 #
 # Legs:
 # 107. capped single-test builds retain stderr before timeout, with plan boundaries.
@@ -41,9 +41,9 @@
 #      processes, or a leader-only kill would pass for a group kill.
 #   7. `stop` on a group whose leader exits on TERM says the TERM went out and
 #      asks for a re-run, rather than claiming the group ignored it.
-#   8. `stop` on a run recorded by the version that kept its lock BESIDE the
-#      worktree (no `runs` root on record) still attributes a leftover holding
-#      that in-tree lock to the run, reaps it, and says so.
+#   8. a run directory without a `runs` record is refused by `paths`,
+#      `lock-status`, `status` and `stop` (exit 2) without reading or
+#      disturbing an in-tree `.test-run.lock`.
 #  26. an option written AFTER the dune arguments is refused, having run
 #      nothing -- the misplacement dune would otherwise digest as a red run.
 #  27. the same option in its documented place is consumed, not forwarded.
@@ -61,7 +61,7 @@
 #      aliases, still reach dune; a mutant cutting the arm turns every refusal
 #      probe red (gh-ocannl-2668).
 #  39. read-only paths and lock-status: absent state, invalid input, physical
-#      paths, recorded and legacy paths, held/released and uninspectable locks.
+#      paths, recorded paths, held/released and uninspectable locks.
 #  89-90 sit after leg 79 (gh-ocannl-1448).
 #  89. a `dune build` naming an alias dune does not know is ALIAS REFUSED
 #      (exit 2) before the backends' resolution, the slot and dune's build --
@@ -520,7 +520,7 @@ harness_leg_run '5: only a positive decimal integer is a pgid #group-alive' leg_
 
 
 shared_through stop
-leg_6_8() {
+leg_6_7() {
 [ -n "$stop_last" ] || { harness_abandon "stop: paths last named no pointer under $STOP_RUNS"; return; }
 if [ -n "$stop_skip" ]; then
   skip "$l_ignored" "$stop_skip"
@@ -573,72 +573,113 @@ else
     report 1 "$l_took" "$stop_err"
   fi
   end_leader
+fi
+}
+harness_leg_run '6-7: the sentences stop prints #stop' leg_6_7
 
-  # -------------------------------------------------------------------------
-  # Leg 8: a legacy run's leftover is reaped through its in-tree lock
-  # -------------------------------------------------------------------------
-  # The version before gh-ocannl-606 kept the lock and its owner pointer
-  # BESIDE the worktree, and a run directory it recorded has no `runs` root.
-  # Its leftovers -- a descendant dune holding the inherited lock fd -- hold
-  # THAT lock, so `stop` must read the run under those paths or it reports
-  # nothing to reap while the lock stays held. The fixture: a run directory
-  # with no `runs`, no pid and no pgid (only the lock can attribute
-  # anything), the in-tree owner pointer naming it, and a perl holding an
-  # flock on the in-tree lock file, which stop's census must find and TERM.
-  l_legacy="stop: a legacy run's leftover holding the in-tree lock is attributed and reaped"
-  legacy_dir=$STOP_RUNS/19700101-000000-legacy
-  mkdir -p "$legacy_dir" "$STOP_WT"
-  printf 'runtest (the harness fixture legacy)\n' >"$legacy_dir/cmd"
-  printf '0\n' >"$legacy_dir/cap"
-  printf '%s\n' "$STOP_WT" >"$legacy_dir/wt"
-  : >"$legacy_dir/log"
-  printf '%s\n' "$legacy_dir" >"$STOP_WT/.test-run.lock.owner"
-  printf '%s\n' "$legacy_dir" >"$stop_last"
-  rm -f "$TMP/legacy.pid"
+# The real refusal and its unrelated-exit-2 subject (leg 39) share this predicate.
+query_refusal_matches() { # RC STDOUT STDERR_FILE REASON
+  [ "$1" = 2 ] && [ -z "$2" ] && grep -qF -- "$4" "$3"
+}
+
+# ---------------------------------------------------------------------------
+# Leg 8: a run directory without a `runs` record is refused without reading
+# an in-tree `.test-run.lock`
+# ---------------------------------------------------------------------------
+# Every managed run records its state root in `runs` (gh-ocannl-606); a run
+# directory without `runs` is only retention leftover. `paths` (all fields,
+# including `run` and `executed`), `lock-status`, `status` and `stop` must
+# refuse it (exit 2, empty stdout) and never look up or reap a held in-tree
+# `.test-run.lock`.
+leg_8() {
+  [ -n "$stop_last" ] || { harness_abandon "stop: paths last named no pointer under $STOP_RUNS"; return; }
+  local l_refuse="no-runs run dir: paths, lock-status, status and stop refuse without reading in-tree lock"
+  local no_runs_dir=$STOP_RUNS/19700101-000000-no-runs no_runs_real
+  local bad= ref verb cmd_out cmd_rc cmd_err probe_rc
+  rm -rf "$no_runs_dir"
+  mkdir -p "$no_runs_dir" "$STOP_WT"
+  no_runs_real=$(cd "$no_runs_dir" && pwd -P)
+  printf 'runtest (the harness fixture no-runs)\n' >"$no_runs_dir/cmd"
+  printf '0\n' >"$no_runs_dir/cap"
+  printf '%s\n' "$STOP_WT" >"$no_runs_dir/wt"
+  : >"$no_runs_dir/log"
+  printf '%s\n' "$no_runs_real" >"$STOP_WT/.test-run.lock.owner"
+  printf '%s\n' "$no_runs_real" >"$stop_last"
+  rm -f "$TMP/no-runs.pid"
   perl -e 'use Fcntl ":flock";
            open(my $fh, ">>", $ARGV[0]) or exit 1;
            flock($fh, LOCK_EX | LOCK_NB) or exit 1;
-           $| = 1; print "$$\n"; sleep 600' \
-    "$STOP_WT/.test-run.lock" >"$TMP/legacy.pid" 2>/dev/null </dev/null &
+           $| = 1; print "$$\n"; sleep 60' \
+    "$STOP_WT/.test-run.lock" >"$TMP/no-runs.pid" 2>/dev/null </dev/null &
+  # Registered in cleanup_fixture's shared slot (tools/test-test-run-common.sh).
   legacy_holder=$!
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-    [ -s "$TMP/legacy.pid" ] && break
+    [ -s "$TMP/no-runs.pid" ] && break
     sleep 0.1
   done
-  # The premise, checked: the lock really is held before stop is asked.
-  legacy_lock_out=$(OCANNL_TOOL_TEST_RUNS="$STOP_RUNS" "$SRC" lock-status last)
-  legacy_lock_rc=$?
-  if [ ! -s "$TMP/legacy.pid" ] || [ "$legacy_lock_rc" != 3 ] || [ "$legacy_lock_out" != held ]; then
-    report 1 "$l_legacy" "the fixture holder did not take the in-tree lock"
+  if [ ! -s "$TMP/no-runs.pid" ] || ! kill -0 "$legacy_holder" 2>/dev/null; then
+    bad="the fixture holder did not take the in-tree lock"
   else
-    stop_out="$(OCANNL_TOOL_TEST_RUNS="$STOP_RUNS" "$SRC" stop last 2>"$TMP/legacy.stderr")"
-    stop_rc=$?
-    stop_diag="$(cat "$TMP/legacy.stderr" 2>/dev/null)"
-    said "$l_legacy" \
-      "run is dead without a verdict, but its leftover processes held the worktree lock; reaped them"
-    # The claim is about what stop DID: the holder must be gone and the lock free.
-    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-      kill -0 "$legacy_holder" 2>/dev/null || break
-      sleep 0.1
+    for verb in 'paths run' 'paths executed'; do
+      cmd_rc=0
+      # shellcheck disable=SC2086
+      cmd_out=$(OCANNL_TOOL_TEST_RUNS="$STOP_RUNS" "$SRC" $verb 2>"$TMP/no-runs.err") || cmd_rc=$?
+      cmd_err=$(cat "$TMP/no-runs.err" 2>/dev/null)
+      if ! query_refusal_matches "$cmd_rc" "$cmd_out" "$TMP/no-runs.err" \
+           "run has unavailable or invalid path metadata: $no_runs_real"; then
+        bad="$verb (default last): rc=$cmd_rc out=$cmd_out err=$cmd_err"; break
+      fi
     done
-    if kill -0 "$legacy_holder" 2>/dev/null; then
-      report 1 "$l_legacy (the holder is gone and the lock is free)" \
-        "pid $legacy_holder still holds $STOP_WT/.test-run.lock after stop"
-    elif OCANNL_TOOL_TEST_RUNS="$STOP_RUNS" "$SRC" lock-status last >"$TMP/legacy-lock-after" \
-         && [ "$(cat "$TMP/legacy-lock-after")" = idle ]; then
-      report 0 "$l_legacy (the holder is gone and the lock is free)"
-    else
-      report 1 "$l_legacy (the holder is gone and the lock is free)" \
-        "$STOP_WT/.test-run.lock is still locked after stop"
+    for ref in last "$no_runs_real"; do
+      [ -z "$bad" ] || break
+      for verb in 'paths run' 'paths executed' 'paths worktree' 'paths runs' 'paths lock' 'paths owner' 'paths last' 'lock-status'; do
+        cmd_rc=0
+        # shellcheck disable=SC2086
+        cmd_out=$(OCANNL_TOOL_TEST_RUNS="$STOP_RUNS" "$SRC" $verb "$ref" 2>"$TMP/no-runs.err") || cmd_rc=$?
+        cmd_err=$(cat "$TMP/no-runs.err" 2>/dev/null)
+        if ! query_refusal_matches "$cmd_rc" "$cmd_out" "$TMP/no-runs.err" \
+             "run has unavailable or invalid path metadata: $no_runs_real"; then
+          bad="$verb $ref: rc=$cmd_rc out=$cmd_out err=$cmd_err"; break
+        fi
+      done
+      [ -z "$bad" ] || break
+      for verb in status stop; do
+        cmd_rc=0
+        cmd_out=$(OCANNL_TOOL_TEST_RUNS="$STOP_RUNS" "$SRC" "$verb" "$ref" 2>"$TMP/no-runs.err") || cmd_rc=$?
+        cmd_err=$(cat "$TMP/no-runs.err" 2>/dev/null)
+        if ! query_refusal_matches "$cmd_rc" "$cmd_out" "$TMP/no-runs.err" \
+             "run has no state root (not a managed run): $no_runs_real"; then
+          bad="$verb $ref: rc=$cmd_rc out=$cmd_out err=$cmd_err"; break
+        fi
+      done
+      [ -z "$bad" ] || break
+    done
+    if [ -z "$bad" ]; then
+      if ! kill -0 "$legacy_holder" 2>/dev/null; then
+        bad="in-tree lock holder $legacy_holder was killed by stop"
+      elif [ ! -f "$STOP_WT/.test-run.lock" ] || [ ! -f "$STOP_WT/.test-run.lock.owner" ]; then
+        bad="in-tree lock or owner file was removed"
+      else
+        probe_rc=0
+        perl -e 'use Fcntl ":flock"; open my $f, "+<", $ARGV[0] or exit 2; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 3)' \
+          "$STOP_WT/.test-run.lock" || probe_rc=$?
+        if [ "$probe_rc" != 3 ]; then
+          bad="$STOP_WT/.test-run.lock probe exited $probe_rc (want 3/held)"
+        fi
+      fi
     fi
   fi
   if kill -0 "$legacy_holder" 2>/dev/null; then kill -KILL "$legacy_holder" 2>/dev/null; fi
   wait "$legacy_holder" 2>/dev/null
   legacy_holder=""
-  rm -f "$STOP_WT/.test-run.lock" "$STOP_WT/.test-run.lock.owner"
-fi
+  rm -f "$STOP_WT/.test-run.lock" "$STOP_WT/.test-run.lock.owner" "$TMP/no-runs.pid" "$TMP/no-runs.err"
+  if [ -z "$bad" ]; then
+    report 0 "$l_refuse"
+  else
+    report 1 "$l_refuse" "$bad"
+  fi
 }
-harness_leg_run '6-8: the sentences stop prints, and a legacy leftover reaped #stop' leg_6_8
+harness_leg_run '8: run without runs metadata is refused without reading in-tree locks #stop' leg_8
 
 # ---------------------------------------------------------------------------
 # Leg 67: a lock its acquirer left behind, held through an inherited descriptor
@@ -968,10 +1009,7 @@ harness_leg_run '101: one rendering of a start token #stop' leg_101
 shared_through repeat_root
 # Read-only query contract: no state store, no first run, and no lock file yet.
 # The fixture root (not the caller's cwd) owns all omitted-RUN queries.
-# The real refusal and its unrelated-exit-2 subject use this same predicate.
-query_refusal_matches() { # RC STDOUT STDERR_FILE REASON
-  [ "$1" = 2 ] && [ -z "$2" ] && grep -qF -- "$4" "$3"
-}
+# Uses query_refusal_matches (defined above leg 8) for both real and control checks.
 query_refused() { # REASON; query_rc/query_out/query-error are the real result
   if query_refusal_matches "$query_control_rc" "$query_control_out" "$TMP/query-unrelated-error" "$1"; then
     report 1 "negative control: query refusal rejects unrelated exit 2: $1"
@@ -1496,11 +1534,12 @@ else
   report 1 "queries: recorded drive paths follow host absolute-path semantics" "$query_bad"
 fi
 
-# Missing runs metadata is legacy; present broken metadata is an error.
+# Missing or malformed runs metadata is an error.
 query_bad=
-for query_metadata in empty relative multiline directory trailing_blank unterminated nul; do
+for query_metadata in missing empty relative multiline directory trailing_blank unterminated nul; do
   rm -f "$query_dir/runs"
   case $query_metadata in
+    missing) ;;
     empty) : >"$query_dir/runs" ;;
     relative) printf 'relative/runs\n' >"$query_dir/runs" ;;
     multiline) printf '%s\nextra\n' "$query_runs" >"$query_dir/runs" ;;
@@ -1510,7 +1549,7 @@ for query_metadata in empty relative multiline directory trailing_blank untermin
     nul) printf '%s\000\n' "$query_runs" >"$query_dir/runs" ;;
   esac
   for query_ref in last "$query_dir"; do
-    for query_command in 'paths runs' 'paths lock' 'lock-status'; do
+    for query_command in 'paths run' 'paths executed' 'paths runs' 'paths lock' 'lock-status'; do
       query_out=$(query $query_command "$query_ref" 2>"$TMP/query-error")
       query_rc=$?
       if ! query_refused "run has unavailable or invalid path metadata: $query_dir"; then
@@ -1523,9 +1562,9 @@ for query_metadata in empty relative multiline directory trailing_blank untermin
   [ -z "$query_bad" ] || break
 done
 if [ -z "$query_bad" ] && [ ! -e "$query_lock" ] && [ ! -e "$query_owner" ]; then
-  report 0 "queries: present malformed state metadata is never mistaken for a legacy run"
+  report 0 "queries: missing or malformed state metadata is refused"
 else
-  report 1 "queries: present malformed state metadata is never mistaken for a legacy run" "$query_bad"
+  report 1 "queries: missing or malformed state metadata is refused" "$query_bad"
 fi
 printf '%s\n' "$query_runs" >"$query_dir/runs"
 
@@ -1602,16 +1641,6 @@ if [ "$query_line_paths" = 1 ] && [ -L "$TMP/query-state-link" ]; then
   printf '%s\n' "$query_dir" >"$query_last"
 else
   skip "queries: legacy pointer symlinks retain physical identity before capture" "requires POSIX symlink filenames"
-fi
-
-# Legacy paths come from the recorded worktree, not the querying script's root.
-rm "$query_dir/runs"
-printf '%s\n' "$STOP_WT" >"$query_dir/wt"
-if [ "$(query paths lock last)" = "$STOP_WT/.test-run.lock" ] \
-   && [ "$(query paths owner last)" = "$STOP_WT/.test-run.lock.owner" ]; then
-  report 0 "queries: legacy runs retain their recorded in-tree lock paths"
-else
-  report 1 "queries: legacy runs retain their recorded in-tree lock paths"
 fi
 }
 harness_leg_run '39: read-only paths and lock-status queries #queries' leg_39

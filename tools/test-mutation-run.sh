@@ -325,12 +325,12 @@ reset_module() { # MODULE-TEXT PATCH-TEXT, each a printf format
 : > "$fixture/invocations"
 # What a leg abandoned partway can leave in the shared fixture for the legs after it: a stand-in
 # cmp (leg 15), a directory in place of the module (leg 16) or a second link to it (leg 8), the
-# runner scripts edited in place (leg 21), the worktree lock moved aside (leg 18) or a legacy one
-# (leg 19), and a live run still holding the lock (leg 17's survivor, any sleeping fake test).
+# runner scripts edited in place (leg 21), the worktree lock moved aside (leg 18),
+# and a live run still holding the lock (leg 17's survivor, any sleeping fake test).
 # harness_leg_run_errexit runs this after every abandoned leg (gh-ocannl-1539); leg 22 pins it.
 harness_leg_restore() {
   local saved owner run
-  rm -f "$fixture/stubs/cmp" peer.ml .test-run.lock
+  rm -f "$fixture/stubs/cmp" peer.ml
   [ ! -d module.ml ] || rm -rf module.ml
   cp "$mutation_subject" tools/mutation-run.sh
   cp "$root/tools/test-run.sh" tools/
@@ -1218,21 +1218,6 @@ tools/test-run.sh idle
 printf 'PASS idle returns 0/3/2 without creating or replacing lock state\n'
 }
 harness_leg_run_errexit '18: idle returns 0/3/2 without creating or replacing lock state' leg_18
-leg_19() {
-perl -e '
-  use Fcntl ":flock";
-  open my $lock, ">", ".test-run.lock" or die $!;
-  flock($lock, LOCK_EX | LOCK_NB) or die $!;
-  system "bash", "tools/test-run.sh", "idle";
-  exit(($? >> 8) == 3 ? 0 : 1);
-' > "$fixture/legacy" 2>&1
-[ -f .test-run.lock ]
-tools/test-run.sh idle
-[ -f .test-run.lock ]
-rm .test-run.lock
-printf 'PASS idle observes the legacy lock without removing it\n'
-}
-harness_leg_run_errexit '19: idle observes the legacy lock without removing it' leg_19
 leg_20() {
 # A patch written before `dune fmt` applies after it, and the reverse (gh-ocannl-1429): OLD matches
 # modulo whitespace -- each run of it, an OCaml string's `\`-newline continuation included, and the

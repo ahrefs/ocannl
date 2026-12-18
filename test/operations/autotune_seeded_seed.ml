@@ -67,9 +67,13 @@ let () =
    HIP, the split likewise ([Autotune.seeded_split_backend], gh-ocannl-1325, gh-ocannl-1412). *)
 let facts = Context.backend_facts_of_name backend_name
 let seeds_here = facts.Ir.Backend_intf.seeds_untuned_default
-let splits_here = Autotune.seeded_split_backend facts
+let splits_here = facts.Ir.Backend_intf.splits_untuned_reductions
 let sinks_here = facts.Ir.Backend_intf.sinks_untuned_reductions
 let has_plan = seeds_here || sinks_here || splits_here
+let seeds_leg = Verdict.leg ~when_:seeds_here ~on:backend_name ()
+let splits_leg = Verdict.leg ~when_:splits_here ~on:backend_name ()
+let plan_leg = Verdict.leg ~when_:has_plan ~on:backend_name ()
+let host_pool_leg = Verdict.leg ~when_:(not has_plan) ~on:backend_name ()
 
 (* The batch axis outermost and long: the split detector splits a reduction over its outermost loop,
    which at [nb = 4] would be too short to propose (the gpt2_mini_train b8 case). *)
@@ -235,19 +239,16 @@ let () =
 
 let () =
   let (w_untuned, b_untuned), untuned_digest, choice = untuned () in
-  let claim label evaluate = Verdict.gate ~when_:seeds_here ~on:backend_name label evaluate in
-  let plan_claim label evaluate = Verdict.gate ~when_:has_plan ~on:backend_name label evaluate in
-  claim "on CUDA/HIP the untuned plan seeds a contraction" (fun () ->
-      p "on CUDA/HIP the untuned plan seeds a contraction"
+  in_leg ~leg:seeds_leg "on CUDA/HIP the untuned plan seeds a contraction" (fun label ->
+      p label
         (match choice with Some c -> not (List.is_empty c.Autotune.sd_seeded) | None -> false));
-  Verdict.gate ~when_:splits_here ~on:backend_name
-    "where the untuned compile splits (GPU backends), the plan splits a reduction" (fun () ->
-      p "where the untuned compile splits (GPU backends), the plan splits a reduction"
+  in_leg ~leg:splits_leg
+    "where the untuned compile splits (GPU backends), the plan splits a reduction" (fun label ->
+      p label
         (match choice with Some c -> not (List.is_empty c.Autotune.sd_split) | None -> false));
   Verdict.gated ~when_:(not has_plan) ~on:backend_name
     "on the host pool the untuned compile is the plain default" (Option.is_none untuned_digest);
-  Verdict.gate ~when_:(not has_plan) ~on:backend_name
-    "on the host pool the search derives no seeded plan" (fun () ->
+  in_leg ~leg:host_pool_leg "on the host pool the search derives no seeded plan" (fun label ->
       (* The search's own derivation, on the lowering the plain default compiles: no plan. *)
       let plan = ref None in
       let ctx = Context.auto () in
@@ -264,23 +265,19 @@ let () =
              [ opt ])
            ctx comp Ir.Indexing.Empty
           : Context.t * Context.routine);
-      p "on the host pool the search derives no seeded plan"
-        (match !plan with Some None -> true | Some (Some _) | None -> false));
+      p label (match !plan with Some None -> true | Some (Some _) | None -> false));
   let quiet_host = "a host that refused a window of the seeded plan"
   and quiet_note label quiet =
     if not quiet then
       Stdio.eprintf "%s: the host refused a seeded window, so the scripted claims skip\n%!" label
   in
-  let tuned = if has_plan then Some (cut_search ()) else None in
+  let tuned = lazy (cut_search ()) in
   (* [f] gets the search; [quiet] gates the claims that read its windows. *)
   let with_tuned ?(scripted = true) label f =
-    plan_claim label (fun () ->
-        match tuned with
-        | None -> p (label ^ " (no search ran)") false
-        | Some ((_, _, _, _, quiet, _) as t) ->
-            quiet_note "cut search" quiet;
-            gated ~aggregation:`Environment ~when_:((not scripted) || quiet) ~on:quiet_host label
-              (f t))
+    in_leg ~leg:plan_leg label (fun label ->
+        let ((_, _, _, _, quiet, _) as t) = Lazy.force tuned in
+        quiet_note "cut search" quiet;
+        gated ~aggregation:`Environment ~when_:((not scripted) || quiet) ~on:quiet_host label (f t))
   in
   let seeded_windows windows =
     List.filter windows ~f:(fun (label, _, ms) -> is_seeded label && not (Float.is_nan ms))
@@ -293,9 +290,8 @@ let () =
   let sink_only_leg = Verdict.leg ~when_:(sinks_here && not seeds_here) ~on:backend_name () in
   Verdict.in_leg ~leg:sink_only_leg "a sink-only floor keeps the ordinary per-segment candidates"
     (fun label ->
-      p label
-        (Option.exists tuned ~f:(fun (_, _, _, r, _, _) ->
-             r.Autotune.fiss_sketch_candidates > 0 && r.seeded_single_candidates = 0)));
+      let _, _, _, r, _, _ = Lazy.force tuned in
+      p label (r.Autotune.fiss_sketch_candidates > 0 && r.seeded_single_candidates = 0));
   with_tuned ~scripted:false "every attempt of the seeded plan compiled and reached a timing window"
     (fun (_, _, _, _, _, reached) -> reached);
   with_tuned "its timed code is the untuned compile's, segment for segment"
@@ -315,36 +311,38 @@ let () =
           && Option.equal Float.equal r.seeded_ms (Some ms)
           && Float.equal r.best_ms ms
       | _ -> false);
-  (let label = "the crowned gradients are bitwise the untuned compile's" in
-   plan_claim label (fun () ->
-       match tuned with
-       | None -> p (label ^ " (no search ran)") false
-       | Some ((w_tuned, b_tuned), _, _, _, quiet, _) ->
-           Verdict.gate ~aggregation:`Environment ~when_:quiet ~on:quiet_host label (fun () ->
-               p_all2 label (Array.append w_tuned b_tuned)
-                 (Array.append w_untuned b_untuned)
-                 ~f:bitwise)));
+  in_leg ~leg:plan_leg "the crowned gradients are bitwise the untuned compile's" (fun label ->
+      let (w_tuned, b_tuned), _, _, _, quiet, _ = Lazy.force tuned in
+      let got = Array.append w_tuned b_tuned and want = Array.append w_untuned b_untuned in
+      match List.zip (Array.to_list got) (Array.to_list want) with
+      | Ok pairs ->
+          gated_all ~aggregation:`Environment ~when_:quiet ~on:quiet_host label pairs
+            ~f:(fun (a, b) -> bitwise a b)
+      | Unequal_lengths ->
+          gated ~aggregation:`Environment ~when_:quiet ~on:quiet_host
+            ~detail:(fun () ->
+              Printf.sprintf "length %d vs %d" (Array.length got) (Array.length want))
+            label false);
   (* Only the split reassociates anything: where the plan does not split, it is bitwise the default
      pipeline by construction, and the digest claim is what tells the two apart. *)
-  Verdict.gate ~when_:splits_here ~on:backend_name
-    "the control: the plain default pipeline's bias gradient differs in some cell" (fun () ->
+  in_leg ~leg:splits_leg
+    "the control: the plain default pipeline's bias gradient differs in some cell" (fun label ->
       let ctx, routine = Context.compile (Context.auto ()) comp Ir.Indexing.Empty in
       let _, b_default = run ctx routine in
-      p_exists "the control: the plain default pipeline's bias gradient differs in some cell"
+      p_exists label
         (List.zip_exn (Array.to_list b_default) (Array.to_list b_untuned))
         ~f:(fun (a, b) -> not (bitwise a b)));
-  let retried = if seeds_here then Some (refused_seed_search ()) else None in
+  let retried = lazy (refused_seed_search ()) in
   let with_retried label f =
-    claim label (fun () ->
-        match retried with
-        | None -> p (label ^ " (no search ran)") false
-        | Some ((_, _, _, _, quiet, _) as t) ->
-            quiet_note "refused-seed search" quiet;
-            gated ~aggregation:`Environment ~when_:quiet ~on:quiet_host label (f t))
+    in_leg ~leg:seeds_leg label (fun label ->
+        let ((_, _, _, _, quiet, _) as t) = Lazy.force retried in
+        quiet_note "refused-seed search" quiet;
+        gated ~aggregation:`Environment ~when_:quiet ~on:quiet_host label (f t))
   in
-  claim "in the refused-seed search too, every seeded attempt compiled and was timed" (fun () ->
-      p "in the refused-seed search too, every seeded attempt compiled and was timed"
-        (match retried with Some (_, _, _, _, _, reached) -> reached | None -> false));
+  in_leg ~leg:seeds_leg
+    "in the refused-seed search too, every seeded attempt compiled and was timed" (fun label ->
+      let _, _, _, _, _, reached = Lazy.force retried in
+      p label reached);
   (* gh-ocannl-1664: the seeded singles' incumbent is the plan's reading, so the retry precedes
      them. *)
   with_retried "a refused seeded window is retried once, before the singles inside it"
@@ -372,8 +370,8 @@ let () =
    (on CUDA the control above shows the plain default differs in the bias gradient). *)
 let () =
   let (w_untuned, b_untuned), _, _ = untuned () in
-  let label = "a search that times nothing returns the untuned compile's gradients, bitwise" in
-  Verdict.gate ~when_:seeds_here ~on:backend_name label (fun () ->
+  in_leg ~leg:seeds_leg
+    "a search that times nothing returns the untuned compile's gradients, bitwise" (fun label ->
       let (w_fallback, b_fallback), _, windows, r, _, _ =
         scripted_search ~reading:(fun ~index:_ ~label:_ _ -> Float.nan)
       in
@@ -415,8 +413,8 @@ let () =
     let w, b = run ctx routine in
     (Array.append w b, !report)
   in
-  let leg label ~cache_dir =
-    Verdict.gate ~when_:seeds_here ~on:backend_name label (fun () ->
+  let check_searchless label ~cache_dir =
+    in_leg ~leg:seeds_leg label (fun label ->
         let values, report = searchless ~cache_dir in
         let disabled =
           match report with
@@ -428,9 +426,10 @@ let () =
            else [])
           ~f:(fun (a, b) -> bitwise a b))
   in
-  leg "a search-less tune with no cache ships the untuned compile's gradients, bitwise"
+  check_searchless "a search-less tune with no cache ships the untuned compile's gradients, bitwise"
     ~cache_dir:"";
-  leg "a search-less tune whose cache misses ships the untuned compile's gradients, bitwise"
+  check_searchless
+    "a search-less tune whose cache misses ships the untuned compile's gradients, bitwise"
     ~cache_dir:"autotune_cache_seeded_searchless"
 
 (* gh-ocannl-1441: two seeds against one trajectory. The seeded plan's digest is in the trajectory
@@ -502,7 +501,7 @@ let () =
   (* [~cached:true]: the claim rests on the sequence's cache I/O, so it is waived where that I/O was
      refused or unkeyed. *)
   let seed_claim ?(cached = false) label legs f =
-    Verdict.gate ~when_:seeds_here ~on:backend_name label (fun () ->
+    in_leg ~leg:seeds_leg label (fun label ->
         let calls, (ios, identity) = Lazy.force legs in
         if cached then Cache_plant.unless_unkeyed_or_refused ~identity ios label (f calls)
         else p label (f calls))
@@ -543,7 +542,6 @@ let () =
   (* Not waived by a refusal: of the stores the sequences attempted, not every one was refused. Each
      keyed sequence is bound to attempt two: seed A's record and seed B's, both under the one
      key. *)
-  let label = "not every store of the two-seed sequences was refused" in
-  Verdict.gate ~when_:seeds_here ~on:backend_name label (fun () ->
+  in_leg ~leg:seeds_leg "not every store of the two-seed sequences was refused" (fun label ->
       let _, (ios_a, id_a) = Lazy.force abandonments and _, (ios_c, id_c) = Lazy.force crowns in
       Cache_plant.not_every_store_refused ~expected:(id_a && id_c) label (ios_a @ ios_c))

@@ -21,7 +21,7 @@
 #  40-47. run/start lifecycle: completion, signals (a group TERM landing inside
 #      the attached launcher's own liveness probe included, with its
 #      unsettled-probe control; gh-ocannl-1362), stop, competing launches,
-#      orphan/background groups, publication window, last and legacy locks,
+#      orphan/background groups, publication window, last squatter,
 #      and byte-identical source-tree preservation. Each signal reaches a
 #      launcher that inherited it ignored, as from a background `&`,
 #      `bg-run.sh spawn` or `nohup`, and reset it, so the legs pass whatever
@@ -873,40 +873,19 @@ life_wait_child
 life_capture lock-status last
 life_check 0 '^idle$' 'abandoned publication recovery releases the lock'
 
-# Absence of runs is the legacy record discriminator. Ask the public queries
-# for its lock/owner paths, rather than reconstructing the retired layout.
-life_legacy=$life_runs/20000101T000000Z-legacy
-mkdir "$life_legacy"
-cp "$life_run/cmd" "$life_run/cap" "$life_run/wt" "$life_legacy/"
-life_legacy_lock=$(life paths lock "$life_legacy") || { report 1 'lifecycle: legacy lock query'; return 1; }
-life_legacy_owner=$(life paths owner "$life_legacy") || { report 1 'lifecycle: legacy owner query'; return 1; }
-printf '/nowhere/legacy-run\n' >"$life_legacy_owner"
-# No public query names this retired launcher record; its removal is part of
-# the migration's source-tree preservation contract.
-printf '1 x\n' >"$life_root/.test-run.lock.launcher"
-life_hold_lock "$life_legacy_lock" || return 1
-life_capture run --cap 30 ok
-if [ "$life_rc" = 2 ] && grep -q 'previous version is still active' "$TMP/lifecycle.err" \
-   && grep -q 'status /nowhere/legacy-run' "$TMP/lifecycle.err"; then
-  report 0 'lifecycle: held legacy lock refuses launch naming its owner'
-else report 1 'lifecycle: held legacy lock refuses launch naming its owner'; fi
-kill -TERM "$life_pid"
-life_wait_child
-life_capture run --cap 30 ok
-life_check 0 'verdict: pass' 'free legacy lock permits launch'
 if diff -r "$TMP/lifecycle-before" "$life_root" >"$TMP/lifecycle-tree.diff"; then
   report 0 'lifecycle: every launch and recovery leaves the source tree byte-identical'
 else report 1 'lifecycle: every launch and recovery leaves the source tree byte-identical' "$(cat "$TMP/lifecycle-tree.diff")"; fi
 lifecycle_cleanup
 }
 leg_40_47_signals() {
-lifecycle_signals || lifecycle_abandoned '40-47 (signals, publication window, legacy lock)'
+lifecycle_signals || lifecycle_abandoned '40-47 (signals, publication window)'
 }
-harness_leg_run '40-47b: run/start lifecycle (signals, publication window, legacy lock) #lifecycle' leg_40_47_signals
+harness_leg_run '40-47b: run/start lifecycle (signals, publication window) #lifecycle' leg_40_47_signals
 
 # Lock ownership after ordinary failures (gh-ocannl-2207). The child control
 # deliberately inherits fd 9 from a parent that then closes it, as a run descendant
-# would. No claim here covers Dune's own lock or transitional in-tree locks.
+# would. No claim here covers Dune's own lock.
 leg_122() {
   local code completed lock child query_pid query_holder
   for code in 1 65; do

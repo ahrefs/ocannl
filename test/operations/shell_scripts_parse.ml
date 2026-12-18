@@ -4759,6 +4759,35 @@ module Harness_contract = struct
        || String.is_prefix path ~prefix:"scripts/test-"
        || String.is_substring text ~substring:"# ocannl-harness: standalone\n")
 
+  let reserved_functions = [ "report()"; "skip()"; "finish()"; "mutant()"; "expect_rejected()" ]
+
+  type violation =
+    | Empty
+    | Missing_support_source
+    | Missing_harness_args
+    | Missing_harness_scratch
+    | Missing_finish
+    | Redefines of string
+
+  let equal_outcome = Result.equal Unit.equal Poly.equal
+
+  let describe_violation = function
+    | Empty -> "empty script"
+    | Missing_support_source -> "does not source harness-support.sh"
+    | Missing_harness_args -> "missing harness_args \"$@\""
+    | Missing_harness_scratch -> "missing harness_scratch"
+    | Missing_finish -> "missing finish"
+    | Redefines name -> "redefines " ^ name
+
+  let failure_suffix = function
+    | Ok () -> ""
+    | Error violation -> " (" ^ describe_violation violation ^ ")"
+
+  (* Line-oriented check over stripped lines of the script and its sourced siblings
+     (gh-ocannl-2887): checks the six contract rules in fixed order -- non-empty, sources
+     [harness-support.sh], [harness_args "$@"], [harness_scratch ], [finish], and no redefinition of
+     the five reserved helpers in the three compacted spellings -- and returns the first failing
+     rule. Does not parse shell syntax, heredocs or comments beyond leading-line prefixes. *)
   let compliant text =
     let lines = String.split_lines text |> List.map ~f:String.strip in
     let source =
@@ -4766,19 +4795,23 @@ module Harness_contract = struct
           (String.is_prefix line ~prefix:". " || String.is_prefix line ~prefix:"source ")
           && String.is_substring line ~substring:"harness-support.sh")
     in
-    (not (List.is_empty lines))
-    && source
-    && List.mem lines "harness_args \"$@\"" ~equal:String.equal
-    && List.exists lines ~f:(fun line -> String.is_prefix line ~prefix:"harness_scratch ")
-    && List.mem lines "finish" ~equal:String.equal
-    && not
-         (List.exists lines ~f:(fun line ->
-              List.exists [ "report()"; "skip()"; "finish()"; "mutant()"; "expect_rejected()" ]
-                ~f:(fun name ->
-                  let compact = String.filter line ~f:(Fn.non Char.is_whitespace) in
-                  String.is_prefix compact ~prefix:name
-                  || String.is_prefix compact ~prefix:("function" ^ name)
-                  || String.is_prefix compact ~prefix:("function" ^ String.drop_suffix name 2 ^ "{"))))
+    let redefined () =
+      List.find_map lines ~f:(fun line ->
+          let compact = String.filter line ~f:(Fn.non Char.is_whitespace) in
+          List.find reserved_functions ~f:(fun name ->
+              String.is_prefix compact ~prefix:name
+              || String.is_prefix compact ~prefix:("function" ^ name)
+              || String.is_prefix compact ~prefix:("function" ^ String.drop_suffix name 2 ^ "{")))
+    in
+    if List.is_empty lines then Error Empty
+    else if not source then Error Missing_support_source
+    else if not (List.mem lines "harness_args \"$@\"" ~equal:String.equal) then
+      Error Missing_harness_args
+    else if
+      not (List.exists lines ~f:(fun line -> String.is_prefix line ~prefix:"harness_scratch "))
+    then Error Missing_harness_scratch
+    else if not (List.mem lines "finish" ~equal:String.equal) then Error Missing_finish
+    else match redefined () with Some name -> Error (Redefines name) | None -> Ok ()
 
   (* The scripts a text sources, by file name, the shared support aside: it defines the very
      functions a harness may not redefine. *)
@@ -4821,17 +4854,26 @@ module Harness_contract = struct
     let member_text = ". \"$HERE/common.sh\"\nleg\nclose\n" in
     let sibling ~common name = Option.some_if (String.equal name "common.sh") common in
     Verdict.p "a member takes its lifecycle from the file it sources"
-      ((not (compliant member_text))
-      && compliant (with_sourced ~sibling:(sibling ~common:correct) member_text));
+      (equal_outcome (compliant member_text) (Error Missing_support_source)
+      && equal_outcome
+           (compliant (with_sourced ~sibling:(sibling ~common:correct) member_text))
+           (Ok ()));
     Verdict.p "a member whose sourced file holds no lifecycle, or redefines it, does not comply"
-      ((not (compliant (with_sourced ~sibling:(sibling ~common:"helper() { :; }\n") member_text)))
-      && (not
-            (compliant
-               (with_sourced ~sibling:(sibling ~common:(correct ^ "report() { :; }\n")) member_text)))
-      && not (compliant (with_sourced ~sibling:(fun _ -> None) member_text)));
+      (equal_outcome
+         (compliant (with_sourced ~sibling:(sibling ~common:"helper() { :; }\n") member_text))
+         (Error Missing_support_source)
+      && equal_outcome
+           (compliant
+              (with_sourced ~sibling:(sibling ~common:(correct ^ "report() { :; }\n")) member_text))
+           (Error (Redefines "report()"))
+      && equal_outcome
+           (compliant (with_sourced ~sibling:(fun _ -> None) member_text))
+           (Error Missing_support_source));
     Verdict.p "the command running the members is outside the harness family"
       (not (member "tools/test-test-run.sh" ""));
-    Verdict.p "shared harness source and lifecycle are accepted" (compliant correct);
+    let correct_outcome = compliant correct in
+    Verdict.p "shared harness source and lifecycle are accepted"
+      (equal_outcome correct_outcome (Ok ()) && String.is_empty (failure_suffix correct_outcome));
     Verdict.p "new hand-run harnesses are discovered"
       (member "scripts/test-new.sh" ""
       && member "test/operations/new.sh" "# ocannl-harness: standalone\n"
@@ -4840,7 +4882,7 @@ module Harness_contract = struct
       ((not (member "tools/test-run.sh" "# ocannl-harness: standalone\n"))
       && (not (member "tools/test-harnesses.sh" ""))
       && member "tools/test-test-harnesses.sh" "");
-    List.iter [ "report()"; "skip()"; "finish()"; "mutant()"; "expect_rejected()" ] ~f:(fun name ->
+    List.iter reserved_functions ~f:(fun name ->
         List.iter
           [
             name ^ " { :; }";
@@ -4849,11 +4891,50 @@ module Harness_contract = struct
             "function " ^ String.drop_suffix name 2 ^ " { :; }";
           ]
           ~f:(fun definition ->
+            let outcome = compliant (correct ^ definition ^ "\n") in
             Verdict.pf "duplicate harness %s is refused" name
-              (not (compliant (correct ^ definition ^ "\n")))));
+              (equal_outcome outcome (Error (Redefines name))
+              && String.equal (failure_suffix outcome) (" (redefines " ^ name ^ ")"))));
     Verdict.p "a comment mentioning support cannot satisfy sourcing"
-      (not
-         (compliant "# harness-support.sh\nharness_args \"$@\"\nharness_scratch example\nfinish\n"))
+      (equal_outcome
+         (compliant "# harness-support.sh\nharness_args \"$@\"\nharness_scratch example\nfinish\n")
+         (Error Missing_support_source));
+    List.iter
+      [
+        ("empty script", "", Empty, "empty script");
+        ( "missing harness-support.sh source",
+          "harness_args \"$@\"\nharness_scratch example\nfinish\n",
+          Missing_support_source,
+          "does not source harness-support.sh" );
+        ( "missing harness_args",
+          ". \"$HERE/harness-support.sh\"\nharness_scratch example\nfinish\n",
+          Missing_harness_args,
+          "missing harness_args \"$@\"" );
+        ( "missing harness_scratch",
+          ". \"$HERE/harness-support.sh\"\nharness_args \"$@\"\nfinish\n",
+          Missing_harness_scratch,
+          "missing harness_scratch" );
+        ( "missing finish",
+          ". \"$HERE/harness-support.sh\"\nharness_args \"$@\"\nharness_scratch example\n",
+          Missing_finish,
+          "missing finish" );
+        ( "redefined reserved function",
+          correct ^ "mutant() { :; }\n",
+          Redefines "mutant()",
+          "redefines mutant()" );
+      ]
+      ~f:(fun (case_name, text, expected, expected_description) ->
+        let outcome = compliant text in
+        let ok =
+          equal_outcome outcome (Error expected)
+          && String.equal (failure_suffix outcome) (" (" ^ expected_description ^ ")")
+        in
+        if not ok then
+          eprintf "harness-contract control %s: got %s\n" case_name
+            (match outcome with
+            | Ok () -> "Ok ()"
+            | Error violation -> describe_violation violation);
+        Verdict.pf "harness-contract control (%s) reports `%s`" case_name expected_description ok)
 end
 
 (** Static real-Dune leg discovery reads literal runner calls and the successful branch of a literal
@@ -5336,8 +5417,10 @@ let scan_shell_scripts () =
            let beside = Stdlib.Filename.dirname rel ^ "/" ^ name in
            List.Assoc.find scripts beside ~equal:String.equal |> Option.map ~f:In_channel.read_all
          in
-         Verdict.pf "%s uses the shared harness contract" rel
-           (Harness_contract.compliant (Harness_contract.with_sourced ~sibling text)));
+         let outcome = Harness_contract.compliant (Harness_contract.with_sourced ~sibling text) in
+         Verdict.pf "%s uses the shared harness contract%s" rel
+           (Harness_contract.failure_suffix outcome)
+           (Result.is_ok outcome));
       let first_line = Option.value (first_line_of path) ~default:"" in
       let context = Shell_context.read text in
       Option.iter (Shell_context.note ~rel context) ~f:print_endline;

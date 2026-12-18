@@ -171,6 +171,9 @@ val with_compile_census : (unit -> 'a) -> 'a * compile_census
 val blend_local_a : string
 (** The local a [Blend_over_locals] blend binds its first arm to; tests find blends by it. *)
 
+val legality_facts : (module C_syntax_config) -> Backend_intf.legality_facts
+(** The stable schedule-legality facts derived from a backend's config (gh-ocannl-1463 §3). *)
+
 val codegen_capabilities : (module C_syntax_config) -> Backend_intf.codegen_capabilities
 (** The codegen capabilities a backend's config publishes, derived from its own hooks. *)
 
@@ -564,15 +567,6 @@ module Compile_driver
     unit ->
     (string * Backend_intf.kparam_source) list rendered
   (** Render a batch with one syntax instance over all of it, without compiling. *)
-
-  val binding_race : name:string -> 'a Indexing.bindings -> Low_level.optimized -> string option
-  (** [binding_race ~name bindings lowered]: the detail of the [hardware_binding_race] refusal
-      (gh-ocannl-959) that rendering [lowered] in this dialect raises, as {!compile} would render
-      it, or [None] where the render succeeds. Nothing is compiled and no text is returned. Any
-      other refusal or exception of the render propagates, so a premise judged through this query
-      cannot pass on an unrelated failure. The host-side seam of the GPU-gated binding-race premises
-      (gh-ocannl-1780): a dialect that binds hardware registers, such as {!Cuda_like_config},
-      answers the question on any host. *)
 
   val compile :
     name:string ->

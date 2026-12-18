@@ -273,13 +273,6 @@ let exempt_quantified_helpers =
     ( "test/operations/refused_action_scan_cases.ml:clean",
       "empty findings are the passing evidence for concrete accepted-action fixtures; adjacent \
        violating fixtures and captured shipping controls prove the scanner sees the obligation" );
-    ( "test/operations/shell_scripts_parse.ml:compliant",
-      "absence of private helper definitions is the passing evidence; missing lifecycle text is \
-       rejected separately, and negative controls deliberately accept malformed or empty text as a \
-       refusal" );
-    ( "test/operations/shell_scripts_parse.ml:Harness_contract.compliant",
-      "the qualified use of the same text classifier permits no private definitions; lifecycle \
-       presence and the nonempty source guard separately prevent an empty script from passing" );
     ( "test/operations/backend_golden_family_scan.ml:complete",
       "empty incomplete/error lists are the passing evidence; the non-empty synthetic-control \
        population is guarded in the same binding" );
@@ -6353,6 +6346,10 @@ let exempt_leg_gate_calls : (string * int * string) list =
       1,
       "host OS preemption-instrument capability constant (Linux vs macOS), independent of the \
        self-test assertions" );
+    ( "test/operations/branchless_select.ml:Ir.Cuda_mma.current_ptx_target",
+      1,
+      "reads the configured cuda_ptx_target setting (floor vs native) to scope CUDA's floor-target \
+       SASS branchless claim, independent of select emission" );
     ( "test/operations/cc_half_excess_precision.ml:<unresolved-param:lib>",
       2,
       "local bracket helper with_probe passes a Ctypes Dl.dlopen handle of a standalone host C \

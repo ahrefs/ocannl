@@ -29,8 +29,6 @@ each carrying its assertion separately through `Verdict.claim`/`claimf`:
 
 Quantified bindings exempted because emptiness is their passing meaning:
   test/operations/refused_action_scan_cases.ml:clean -- empty findings are the passing evidence for concrete accepted-action fixtures; adjacent violating fixtures and captured shipping controls prove the scanner sees the obligation
-  test/operations/shell_scripts_parse.ml:compliant -- absence of private helper definitions is the passing evidence; missing lifecycle text is rejected separately, and negative controls deliberately accept malformed or empty text as a refusal
-  test/operations/shell_scripts_parse.ml:Harness_contract.compliant -- the qualified use of the same text classifier permits no private definitions; lifecycle presence and the nonempty source guard separately prevent an empty script from passing
   test/operations/backend_golden_family_scan.ml:complete -- empty incomplete/error lists are the passing evidence; the non-empty synthetic-control population is guarded in the same binding
   test/operations/autotune_timing_modes.ml:kept -- an empty probe list is the passing evidence for a prior depth kept without probes; the same binding requires the record's settle to name the prior, and the paired prior-less calls claim the same device does probe
   test/operations/autotune_routine_name.ml:contributed -- a contended search may legitimately contribute no rows; its report counters separately prove whether that absence came from refused timings rather than a lost result
@@ -75,6 +73,7 @@ Non-allowlisted leg-gate calls exempted, with the reason each is exempted:
   test/operations/bench_seed_parity_smoke.ml:Bench_seed_parity.f32_reads_tf32 (1 site) -- reads hardware_limits.mma for whether f32 maps to tf32 under the active policy, independent of the parity runner under test
   test/operations/bench_seed_parity_smoke.ml:Bench_seed_parity.f32_reads_tf32_under_tf32_policy (1 site) -- classifies an unavailable tf32 leg as Environment vs Backend skip aggregation from hardware_limits.mma
   test/operations/bench_self_test.ml:Bench_harness.instrument_preemptible (1 site) -- host OS preemption-instrument capability constant (Linux vs macOS), independent of the self-test assertions
+  test/operations/branchless_select.ml:Ir.Cuda_mma.current_ptx_target (1 site) -- reads the configured cuda_ptx_target setting (floor vs native) to scope CUDA's floor-target SASS branchless claim, independent of select emission
   test/operations/cc_half_excess_precision.ml:<unresolved-param:lib> (2 sites) -- local bracket helper with_probe passes a Ctypes Dl.dlopen handle of a standalone host C compiler probe, independent of OCANNL codegen
   test/operations/exit_stream_teardown.ml:Exit_stream_teardown_marker.stream_teardown_backends (2 sites) -- a literal list of backend names, shared with the child so it is spelled once; the teardown's outcomes are the claims, and the gate reads no value the teardown computes
   test/operations/launch_predicate_parity.ml:Autotune.c_a (1 site) -- reads the conv site's input precision node from the test fixture lowering for Ll_test.tensorized_matmul_capability, independent of the sketch seed list under test
