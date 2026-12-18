@@ -1,0 +1,45 @@
+binop nice-infix (ToPowOf) in %cd: true
+binop nice-infix (ToPowOf) in cstyle single: true
+binop nice-infix (ToPowOf) in cstyle double: true
+binop nice-infix (Threefry4x32_light) in %cd: true
+binop nice-infix (Threefry4x32_light) in cstyle: true
+binop fallback (Relu_gate) in %cd: true
+binop fallback (Relu_gate) in cstyle single: true
+binop fallback (Relu_gate) in cstyle int32: true
+binop fallback (Max) in %cd: true
+binop fallback (Max) in cstyle single: true
+binop fallback (Max) in cstyle double: true
+binop Arg1/Arg2 unwrap in both styles: true
+binop Add spells infix in both styles: true
+ternop (Where) in %cd: true
+ternop (Where) in cstyle single: true
+ternop (Where) in cstyle int32: true
+ternop (FMA) in %cd: true
+ternop (FMA) in cstyle single: true
+ternop (FMA) in cstyle double: true
+unop Identity unwraps in both styles: true
+unop (Exp) in %cd: true
+unop (Exp) in cstyle single: true
+unop (Exp) in cstyle double: true
+unop (Relu) in %cd: true
+unop (Relu) in cstyle single: true
+unop (Relu) in cstyle int32: true
+Set_from_vec in %cd: true
+Set_from_vec in cstyle half: true
+Set_from_vec unsettled in cstyle shows single and unsettled note: true
+Scan_loop settled single in %cd: true
+Scan_loop settled single in cstyle: true
+Scan_loop unsettled in cstyle appends unsettled note on carry and Set_local: true
+If condition in %cd: true
+If condition threads cprec in cstyle (single vs double): true
+Set_dynamic in %cd: true
+Set_dynamic in cstyle threads dyn_value prec and target prec: true
+Set_dynamic unsettled in cstyle appends unsettled note: true
+Get_dynamic in %cd: true
+Get_dynamic in cstyle threads dyn_value prec: true
+Round_read in both styles: true
+Set_local settled in %cd vs cstyle: true
+Set_local unsettled in cstyle appends unsettled note: true
+Staged_compilation stays opaque in both public printers: true
+output_prec_in_ll_files prints <unsettled> and <single> in both styles: true
+unsettled node remains unforced after both printers: true
