@@ -501,6 +501,7 @@ let raw_entries =
         "[scanner-refusal:6428d3507ac51411ea25280739f681fd] HIP batch estimate";
         "[scanner-refusal:83dfdd0395c402128515f27b2f3b1b1c] the exclusion for";
         "[scanner-refusal:24dcaa782a3b33780918bb1933206e78] the compiler entry";
+        "[scanner-refusal:373d2abd64e6277d58493c87ec1569c7] Kernel_exec_scan";
         "[scanner-refusal:3f0b314f29005911be716581fa1a4f10] the scan raised";
         "[scanner-refusal:cf8b947a00d5153ebc294985137e0a8a] per-test alias gh-ocannl-1533";
         "[scanner-refusal:8cd31f89229d140f44ef65da81a353ed] is re-run by";
@@ -519,6 +520,9 @@ let raw_entries =
         "[scanner-refusal:9009ac3e9d8c7293fc8dcced2a1d359c] reaches the unplaced-member";
         "[scanner-refusal:73dda4751ce6710ef3af65fa9d15b66a] unselected-route refusal through";
         "[scanner-refusal:a03797ad5f57f211f0090526091319ad] targets combine applicable";
+        "[scanner-refusal:eafa8123890bcb1a901c885d274e2ccb] Kernel_exec_scan";
+        "[scanner-refusal:9bf4684cca350974512f69e37d15c8c3] Kernel_exec_scan";
+        "[scanner-refusal:c17ae2c0ed18aee00979e08d0271ef34] Kernel_exec_scan";
         "[scanner-refusal:123bedafe19167d3536ddb2ca1115d21] cannot say whether";
         "[scanner-refusal:532d3ed986dd6559fec87d780769ee1f] declares module";
         "[scanner-refusal:a59159ac0fd0f431da9519f8016e6762] every scanned root";
@@ -527,6 +531,7 @@ let raw_entries =
         "[scanner-refusal:9daca1e74abb76588d6d48344619233f] a backend's compiler";
         "[scanner-refusal:be259785a66474faf20368ccde6692c0] support helpers pinning";
         "[scanner-refusal:6e6bfc66aed4b3a13a8be04373cff907] every compiler entry";
+        "[scanner-refusal:ee305aa8b6bf64d1fbaf6e1500b28e98] Kernel_exec_scan";
         "[scanner-refusal:c278c7bc3f7af4c303d597336e94a1cc] configuration reader writes";
         "[scanner-refusal:d246f03ca5c483db40b94796658cf426] every source handed";
         "[scanner-refusal:87e46487d17e609858f4af46f001e1c3] backend whose build";

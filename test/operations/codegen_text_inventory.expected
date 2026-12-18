@@ -1372,6 +1372,7 @@ every scanned root meets its floor of tests building their own kernel text: true
 every scanned root meets its floor of tests calling a backend's compiler: true
 every scanned root meets its floor of support helpers pinning emitted text: true
 every compiler entry is still spelled by some source handed over: true
+every compile, selector, callback, seam, and non-optional export entry of Kernel_exec_scan resolves in the compiled interfaces: true
 every compiler entry names a backend the configuration reader writes: true
 every source handed over parsed as OCaml: true
 every condition a golden is re-run under names the backend whose build meets it: true
@@ -1395,6 +1396,7 @@ Synthetic controls: scanner refusal diagnostics exercised by this control golden
   [scanner-refusal:9daca1e74abb76588d6d48344619233f] a backend's compiler
   [scanner-refusal:be259785a66474faf20368ccde6692c0] support helpers pinning
   [scanner-refusal:6e6bfc66aed4b3a13a8be04373cff907] every compiler entry
+  [scanner-refusal:ee305aa8b6bf64d1fbaf6e1500b28e98] Kernel_exec_scan
   [scanner-refusal:c278c7bc3f7af4c303d597336e94a1cc] configuration reader writes
   [scanner-refusal:d246f03ca5c483db40b94796658cf426] every source handed
   [scanner-refusal:87e46487d17e609858f4af46f001e1c3] backend whose build

@@ -223,6 +223,16 @@
  (modules emitter_frontier)
  (libraries base compiler-libs.common))
 
+; Compiled-interface export resolution for scanner entry tables (ahrefs/ocannl#2857): verifies
+; qualified value and module entries against `.cmi` files through `compiler-libs.common`, kept out
+; of [test_scan] for the same namespace-collision reason as [emitter_frontier] and [prose_lexemes].
+
+(library
+ (name cmi_exports)
+ (package neural_nets_lib)
+ (modules cmi_exports)
+ (libraries base compiler-libs.common))
+
 ; The units a compiled module's typed tree names (gh-ocannl-2118), read from its `.cmt`/`.cmti`
 ; for `unused_compiler_deps`. Through `compiler-libs`, so outside [test_scan] for the same reason
 ; as the emitter frontier.

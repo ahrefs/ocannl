@@ -233,6 +233,26 @@ let staged_constructor = "Staged_compilation"
 
 let seam_callees = [ "lowering_as_written" ]
 
+(** Shorthand leading modules used in {!compile_entries}, {!backend_selector_entries},
+    {!backend_callback_entries}, and {!known_library_exports}, mapped to their top-level library
+    paths for compiled-interface ([.cmi]) verification in [codegen_text_inventory]
+    (ahrefs/ocannl#2857). Every intermediate module in these targets is itself verified through
+    {!known_library_exports}. *)
+let entry_root_aliases : (string * string list) list =
+  [
+    ("Backends", [ "Context"; "Backends" ]);
+    ("Train", [ "Ocannl"; "Train" ]);
+    ("Calibrate", [ "Ocannl"; "Calibrate" ]);
+    ("Mixed_prec", [ "Ocannl"; "Mixed_prec" ]);
+  ]
+  @ List.map named_backend_modules ~f:(fun m -> (m, [ "Context"; "Backends"; m ]))
+
+(** Closed allowlist of optional or external backend roots in {!known_library_exports} whose [.cmi]
+    interfaces are not built on every host; their {!compiler_entries} are verified by
+    {!entries_named} instead. Any other parent in {!known_library_exports} must resolve in the
+    compiled interfaces. *)
+let optional_backend_export_roots : string list = [ "Hip_backend"; "Cudajit"; "Metal" ]
+
 (** A source module's name: [ll_test.ml] is [Ll_test], and a [(select)] arm [x.real.ml] or
     [x.missing.ml] is the module [X] it stands for. *)
 let module_name_of_path path =

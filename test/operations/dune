@@ -5885,6 +5885,7 @@
   test_scan
   fresh_process
   emitter_frontier
+  cmi_exports
   arrayjit.verdict))
 
 ; The `.cmi` dependencies are the emitter frontier's source (gh-ocannl-748): the set of values that
@@ -5932,8 +5933,19 @@
   %{lib:arrayjit.ir:ir.cmi}
   %{lib:arrayjit.utils:utils.cmi}
   %{lib:arrayjit.utils:utils__.cmi}
+  %{lib:arrayjit.context:context.cmi}
+  %{lib:arrayjit.context:context__.cmi}
+  %{lib:arrayjit.autotune_core:autotune_core.cmi}
+  %{lib:arrayjit.autotune_core:autotune_core__.cmi}
+  %{lib:arrayjit.autotune:autotune.cmi}
+  %{lib:neural_nets_lib:ocannl.cmi}
+  %{lib:neural_nets_lib:ocannl__.cmi}
   (glob_files ../../arrayjit/lib/.ir.objs/byte/*.cmi)
   (glob_files ../../arrayjit/lib/.utils.objs/byte/*.cmi)
+  (glob_files ../../arrayjit/lib/.context.objs/byte/*.cmi)
+  (glob_files ../../arrayjit/lib/.autotune_core.objs/byte/*.cmi)
+  (glob_files ../../arrayjit/autotune/.autotune.objs/byte/*.cmi)
+  (glob_files ../../lib/.ocannl.objs/byte/*.cmi)
   (glob_files_rec ../../test/*.expected)
   (glob_files_rec ../../test/*.ml)
   (glob_files_rec ../../test/*.mli)
@@ -5965,22 +5977,45 @@
   (diff codegen_text_inventory.expected codegen_text_inventory.actual)))
 
 (rule
- ; ocannl-backend: none -- runs the scanner's synthetic stale-exclusion refusal branch.
+ ; ocannl-backend: none -- runs the scanner's synthetic stale-exclusion and interface-resolution
+ ; refusal branches.
  ; The fixture library's wrapper interface is what its declared-but-unread control copies alone
- ; into a tree of its own (gh-ocannl-1233).
- (target codegen_text_inventory_control.actual)
+ ; into a tree of its own (gh-ocannl-1233); the compiled library interfaces exercise the
+ ; Kernel_exec_scan entry-resolution negative controls against the real `.cmi` files
+ ; (ahrefs/ocannl#2857).
+ (targets
+  codegen_text_inventory_control.actual
+  codegen_text_inventory_control.filelist)
  (package neural_nets_lib)
  (deps
   (alias runtest-env_spelling_gate)
   ocannl_config
-  codegen_text_inventory.ml)
+  codegen_text_inventory.ml
+  %{lib:arrayjit.ir:ir.cmi}
+  %{lib:arrayjit.context:context.cmi}
+  %{lib:arrayjit.context:context__.cmi}
+  %{lib:arrayjit.autotune_core:autotune_core.cmi}
+  %{lib:arrayjit.autotune_core:autotune_core__.cmi}
+  %{lib:arrayjit.autotune:autotune.cmi}
+  %{lib:neural_nets_lib:ocannl.cmi}
+  %{lib:neural_nets_lib:ocannl__.cmi}
+  (glob_files ../../arrayjit/lib/.ir.objs/byte/*.cmi)
+  (glob_files ../../arrayjit/lib/.context.objs/byte/*.cmi)
+  (glob_files ../../arrayjit/lib/.autotune_core.objs/byte/*.cmi)
+  (glob_files ../../arrayjit/autotune/.autotune.objs/byte/*.cmi)
+  (glob_files ../../lib/.ocannl.objs/byte/*.cmi))
  (action
-  (with-stdout-to
-   %{target}
-   (run
-    %{dep:codegen_text_inventory.exe}
-    --refusal-control
-    %{dep:.emitter_fixture.objs/byte/emitter_fixture.cmi}))))
+  (progn
+   (with-stdout-to
+    codegen_text_inventory_control.filelist
+    (echo "%{deps}"))
+   (with-stdout-to
+    codegen_text_inventory_control.actual
+    (run
+     %{dep:codegen_text_inventory.exe}
+     --refusal-control
+     %{dep:.emitter_fixture.objs/byte/emitter_fixture.cmi}
+     @codegen_text_inventory_control.filelist)))))
 
 (rule
  (alias runtest-codegen_text_inventory_control)
