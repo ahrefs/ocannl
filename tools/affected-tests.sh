@@ -5200,7 +5200,7 @@ sub disabled_stanzas {
   return $disabled_here{$d} = \@forms;
 }
 
-my (%library_module, %ppx_driver_changed, %ppx_driver_gen_changed);
+my (%library_module, %ppx_driver_changed);
 for my $p (@changed) {
   my ($d, $b) = dir_of($p);
   for my $a (@al) {
@@ -5213,7 +5213,7 @@ for my $p (@changed) {
     my %seen_g;
     my @g = grep { !$seen_g{$_}++ } map { @{$generated{$_}} } @gen;
     $hit{$_} = $whole_hit{$_} = 1 for @g;
-    if (grep { is_ppx_driver($_) } @g) { $ppx_driver_changed{$p} = $ppx_driver_gen_changed{$p} = 1 }
+    $ppx_driver_changed{$p} = 1 if grep { is_ppx_driver($_) } @g;
     hit_reason($_, $p, "$p (the rule generating " . join(", ", @gen) . " reads it)") for @g;
     push @parts, "the rule generating " . join(", ", @gen) . " reads it: " . join(", ", map { label($_) } @g);
   }
@@ -5435,14 +5435,18 @@ if (%delta_paths) {
 }
 
 # Reach, to a fixpoint: a stanza requiring a reached library is reached.
-my %reached = %hit;
-for (my $grew = 1; $grew;) {
-  $grew = 0;
-  for my $i (0 .. $#st) {
-    next if $reached{$i};
-    if (grep { $reached{$_} } @{$st[$i]{to}}) { $reached{$i} = 1; $grew = 1 }
+sub reach_closure {
+  my (%r) = @_;
+  for (my $grew = 1; $grew;) {
+    $grew = 0;
+    for my $i (0 .. $#st) {
+      next if $r{$i};
+      if (grep { $r{$_} } @{$st[$i]{to}}) { $r{$i} = 1; $grew = 1 }
+    }
   }
+  return %r;
 }
+my %reached = reach_closure(%hit);
 # Substantive reach (populated once %comment_only_module is classified below):
 # every hit except module-ownership hits from comment-only library files.
 my (%code_hit, %code_reached, %code_hit_path);
@@ -5798,8 +5802,10 @@ sub own_tokens {   # the names an owner's own code mentions, or undef when its c
       my @q = @{$st[$i]{to}};
       while (defined(my $j = shift @q)) {
         # A changed library is not the owner's own code, even when private: its modules
-        # name their own definitions.
-        next if $seen{$j}++ || $st[$j]{kind} ne "library" || !is_private($j) || $mod_hit{$j};
+        # name their own definitions. Skip a changed private library unless its own
+        # edit is comment-only and it forwards substantive reach from a library it links.
+        next if $seen{$j}++ || $st[$j]{kind} ne "library" || !is_private($j)
+          || ($mod_hit{$j} && ($code_hit{$j} || !$code_reached{$j}));
         # The same uncertainty checks as the owner's own stanza: a helper whose code
         # is not all known leaves the owner's unknown too.
         defined own_tokens($j) or do {
@@ -5972,27 +5978,13 @@ if (-f "$tmp/ml-diff") {
 for my $i (keys %lib_mod_hit) {
   $code_hit{$i} = 1 if grep { !$comment_only_module{$_} } keys %{$lib_mod_hit{$i}};
 }
-%code_reached = %code_hit;
-for (my $grew = 1; $grew;) {
-  $grew = 0;
-  for my $i (0 .. $#st) {
-    next if $code_reached{$i};
-    if (grep { $code_reached{$_} } @{$st[$i]{to}}) { $code_reached{$i} = 1; $grew = 1 }
-  }
-}
+%code_reached = reach_closure(%code_hit);
 for my $i (keys %hit_sources) {
   for my $e (@{$hit_sources{$i}}) {
     next if $e->[1] && $comment_only_module{$e->[0]};
     $code_hit_path{$i} = $e->[0];
     last;
   }
-}
-for my $p (keys %ppx_driver_changed) {
-  next unless $comment_only_module{$p} && !$ppx_driver_gen_changed{$p};
-  # Retain advice when a ppx driver owning $p is still substantively reached
-  # (e.g. through a real code edit in a library that driver links).
-  next if grep { is_ppx_driver($_) && $code_reached{$_} && $lib_mod_hit{$_}{$p} } keys %lib_mod_hit;
-  delete $ppx_driver_changed{$p};
 }
 # The names a changed module answers to: its own, and those re-exporting it,
 # each with the modules it is visible through (below).

@@ -969,6 +969,11 @@ if harness_leg 'comment-only library reach and merge plan'; then
     : >"$repo/comment_ranked/uses_$i.expected"
   done
   printf 'let () = ignore Core.H.unused\n' >"$repo/comment_ranked/uses_32.ml"
+  cat >>"$repo/comment_ranked/dune" <<'DUNE'
+(rule (target scan_mli.actual) (deps %{project_root}/lib/helper.mli) (action (with-stdout-to %{target} (echo mli))))
+(rule (alias runtest-scan_mli) (action (diff scan_mli.expected scan_mli.actual)))
+DUNE
+  : >"$repo/comment_ranked/scan_mli.expected"
   cat >"$repo/test/training/dune" <<'DUNE'
 (rule (target fixture.actual) (action (with-stdout-to %{target} (run %{exe:../../t2/gen.exe} train))))
 (rule (alias train-fixture) (action (diff fixture.expected fixture.actual)))
@@ -1155,6 +1160,7 @@ ML
   trailer
   if [ "$rc" = 0 ] && [ "$verdict" = ok ] &&
      grep -qxF "affected: comment-only reason: $comment_reason" "$err" &&
+     grep -qxF '@comment_ranked/runtest-scan_mli' "$out" &&
      grep -qxF '@t3/runtest-cfgread' "$out" &&
      grep -qxF "affected: link-only: $comment_alias" "$err" &&
      grep -qxF "affected: link-only: $comment_train" "$err"; then
@@ -1164,6 +1170,7 @@ ML
   rc=0
   (cd "$repo" && tools/test-run.sh prepush --since "$comment_base..HEAD" --list) >"$out" 2>"$err" || rc=$?
   if [ "$rc" = 0 ] && grep -qxF '@t3/runtest-cfgread' "$out" &&
+     grep -qxF '@comment_ranked/runtest-scan_mli' "$out" &&
      grep -qxF '@t2/runtest-scan' "$out" &&
      ! grep -qxF "$comment_alias" "$out" &&
      ! grep -qxF "$comment_train" "$out" &&
@@ -1226,6 +1233,15 @@ ML
      grep -qxF '@t1/runtest-tb' "$out"; then
     report 0 'a comment-only wide library beside a narrow library code edit is not cross-cutting'
   else report 1 'a comment-only wide library beside a narrow library code edit is not cross-cutting' "exit $rc, trailer $verdict; $(head -n 4 "$err")"; fi
+
+  affected --referenced-only "$two_libs_base..HEAD"
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = ok ] &&
+     grep -qxF '@t1/runtest-t_leaf' "$out" &&
+     ! grep -qxF '@t1/runtest-ta' "$out" &&
+     ! grep -qxF '@t1/runtest-tb' "$out"; then
+    report 0 '--referenced-only ranks t_leaf first-tier while leaving ta and tb link-only'
+  else report 1 '--referenced-only ranks t_leaf first-tier while leaving ta and tb link-only' "exit $rc, trailer $verdict; $(cat "$out")"; fi
 
   rc=0
   (cd "$repo" && tools/test-run.sh prepush --since "$two_libs_base..HEAD" --list) >"$out" 2>"$err" || rc=$?
@@ -1530,6 +1546,18 @@ ML
   else report 1 'a payload line resembling a binding leaves the subsequent reference in the named helper definition' \
     "exit $rc; $(grep -F 't_hplain' "$err")"; fi
   git_q reset -q --hard HEAD~1 || exit 2
+  # A comment-only edit in a private helper library must not hide a substantive
+  # reference to a library that helper links (gh-ocannl-2733).
+  perl -pi -e 's/^let used = 1$/let used = 3/' "$repo/lib/helper.ml"
+  printf '\n(* Comment-only helper edit. *)\n' >>"$repo/t8/hlp.ml"
+  affected --referenced-only HEAD
+  if [ "$rc" = 0 ] && grep -qxF '@t8/runtest-t_hindirect' "$out" &&
+     grep -qxF '@t8/runtest-t_hnamed' "$out" &&
+     ! grep -qxF '@t8/runtest-t_hplain' "$out" &&
+     grep -qxF 'affected: link-only: @t8/runtest-t_hplain' "$err"; then
+    report 0 'a comment-only edit to a private helper keeps indirect references first-tier and plain callers link-only'
+  else report 1 'a comment-only edit to a private helper keeps indirect references first-tier and plain callers link-only' \
+    "exit $rc; out: $(grep -F 't8/' "$out" | tr '\n' ' '); err: $(grep -F 't_hplain' "$err")"; fi
   git_q reset -q --hard HEAD~1 && rm -rf "${repo:?}/t8" || exit 2
 fi
 
@@ -4698,6 +4726,19 @@ DUNE
     report 0 'non-CROSS-CUTTING ppx change omits CROSS-CUTTING ppx advice'
   else
     report 1 'non-CROSS-CUTTING ppx change omits CROSS-CUTTING ppx advice' \
+      "exit $rc; stderr: $(tail -n 10 "$err" | tr '\n' '|')"
+  fi
+
+  # 4. CROSS-CUTTING change to a library alongside a comment-only edit to a ppx_deriver still emits ppx advice.
+  printf 'let v = 2\n' >"$repo/lib/core.ml"
+  printf '\n(* Comment-only ppx driver edit. *)\n' >>"$repo/ppx/narrow_ppx.ml"
+  affected HEAD
+  if [ "$rc" = 0 ] &&
+     grep -qFx 'affected: verdict=cross-cutting' "$err" &&
+     grep -qFx "affected: CROSS-CUTTING ppx advice: changed ppx driver source(s) (ppx/narrow_ppx.ml): run \`$ppx_diff_cmd [--expect-source-changes] BASE HEAD\` to verify expanded-source reach" "$err"; then
+    report 0 'CROSS-CUTTING change beside a comment-only ppx_deriver edit still emits ppx advice'
+  else
+    report 1 'CROSS-CUTTING change beside a comment-only ppx_deriver edit still emits ppx advice' \
       "exit $rc; stderr: $(tail -n 10 "$err" | tr '\n' '|')"
   fi
 
