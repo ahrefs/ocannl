@@ -997,8 +997,7 @@ let () =
             let f, at_unit = events (fun () -> drawn ()) in
             let xv = Array.init n ~f:(fun i -> Float.of_int (i + 1)) in
             let x1 = TDSL.ndarray xv ~label:[ "x1" ] ~output_dims:[ n ] () in
-            let x2 = TDSL.ndarray xv ~label:[ "x2" ] ~output_dims:[ n ] () in
-            Ir.Tnode.update_prec x2.value Ir.Ops.half;
+            let x2 = TDSL.ndarray ~prec:Ir.Ops.half xv ~label:[ "x2" ] ~output_dims:[ n ] () in
             let y1, at1 = events (fun () -> f x1) in
             let y2, at2 = events (fun () -> f x2) in
             let ctx = Ocannl.Train.forward_once (Context.auto ()) y1 in

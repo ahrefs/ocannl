@@ -119,7 +119,9 @@ let detour pre ~m ~fail =
      (* A role claim on the symbol (Row's pending roles) and a symbolic solution. *)
      Shape.set_sym_dim pre.r_sym pre.sym;
      Train.set_materialized pre.y.value;
-     Tn.update_prec pre.x.value Ir.Ops.half;
+     (* Mutate the computed [pre.y], not the [term_init] literal [pre.x]: under a small
+        [limit_constant_fill_size], [pre.x]'s precision is fixed by its host data at creation. *)
+     Tn.update_prec pre.y.value Ir.Ops.half;
      ignore (note (Tensor.get_random_seed ()) : Tensor.t);
      let a = note (leaf "ck_a" m) in
      (* Sizes [w]'s open output axis to [m]: rows of [y] (and the solver's environment) rewritten in

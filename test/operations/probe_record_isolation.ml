@@ -202,10 +202,9 @@ let stage_n = 64
 
 let () =
   let m =
-    NTDSL.ndarray (values ~n:stage_n ~stride:211) ~label:[ "pri_m" ] ~output_dims:[ stage_n ]
-      ~top_down_prec:false ()
+    NTDSL.ndarray ~prec:Ir.Ops.single (values ~n:stage_n ~stride:211) ~label:[ "pri_m" ]
+      ~output_dims:[ stage_n ] ~top_down_prec:false ()
   in
-  Ir.Tnode.update_prec m.Tensor.value Ir.Ops.single;
   Train.set_materialized m.Tensor.value;
   let%op pri_sq = m *. m in
   Train.set_materialized pri_sq.Tensor.value;
