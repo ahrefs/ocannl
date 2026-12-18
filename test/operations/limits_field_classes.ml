@@ -55,17 +55,12 @@ module Ast_traverse = Ppxlib.Ast_traverse
    intra-file call graph over [autotune.ml] still sees [tune], [model_default], and
    [seeded_default]. *)
 let structure_of source =
-  let rec functor_body me =
-    match (Test_scan.Config_key_scan.unwrap_module_expr me).pmod_desc with
-    | Pmod_functor (_, inner) -> functor_body inner
-    | Pmod_structure items -> Some items
-    | _ -> None
-  in
   List.concat_map (Test_scan.Config_key_scan.structure_of source) ~f:(fun item ->
       match item.pstr_desc with
       | Pstr_module { pmb_name = { txt = Some "Make"; _ }; pmb_expr; _ } -> (
           match (Test_scan.Config_key_scan.unwrap_module_expr pmb_expr).pmod_desc with
-          | Pmod_functor _ -> Option.value (functor_body pmb_expr) ~default:[ item ]
+          | Pmod_functor _ ->
+              Option.value (Test_scan.Config_key_scan.functor_body pmb_expr) ~default:[ item ]
           | _ -> [ item ])
       | _ -> [ item ])
 

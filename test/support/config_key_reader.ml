@@ -83,6 +83,13 @@ let rec unwrap_module_expr module_expr =
   | Pmod_constraint (inner, _) -> unwrap_module_expr inner
   | _ -> module_expr
 
+(** Strip nested signature constraints and functor binders to the body structure, if any. *)
+let rec functor_body module_expr =
+  match (unwrap_module_expr module_expr).pmod_desc with
+  | Pmod_functor (_, inner) -> functor_body inner
+  | Pmod_structure items -> Some items
+  | _ -> None
+
 (** A top-level [include F (A)] of a functor [F] this structure defines -- [Autotune]'s
     [include Make (Context_driver)], gh-ocannl-1754 -- read as [F]'s body in place: the
     instantiation's values ARE the module's top-level values, so a scan asking what the module's
@@ -94,17 +101,11 @@ let rec unwrap_module_expr module_expr =
     [include], is left alone. {!instantiations} keeps each inlined body grouped under the functor it
     came from, for a scan that addresses sites by their source module path. *)
 let instantiations structure =
-  let rec body module_expr =
-    match (unwrap_module_expr module_expr).pmod_desc with
-    | Pmod_functor (_, inner) -> body inner
-    | Pmod_structure items -> Some items
-    | _ -> None
-  in
   let functor_of item =
     match item.pstr_desc with
     | Pstr_module { pmb_name = { txt = Some name; _ }; pmb_expr; _ } -> (
         match (unwrap_module_expr pmb_expr).pmod_desc with
-        | Pmod_functor _ -> Option.map (body pmb_expr) ~f:(fun items -> (name, items))
+        | Pmod_functor _ -> Option.map (functor_body pmb_expr) ~f:(fun items -> (name, items))
         | _ -> None)
     | _ -> None
   in

@@ -56,8 +56,8 @@ let codegen_read_floor = 15
    library [library_root] holds. Wrapper modules are owned centrally by
    [Config_key_scan.library_wrappers] (gh-ocannl-2833). Floors under the two key sets the check
    holds, as above: 30 and 16 keys on 2026-10-19. *)
-let tune_entry = [ "Autotune"; "Make"; "tune" ]
-let library_root = "arrayjit/lib"
+let tune_entry = [ "Autotune"; "tune" ]
+let library_roots = [ "arrayjit/autotune"; "arrayjit/lib" ]
 let search_key_floor = 20
 let unread_class_floor = 6
 
@@ -213,15 +213,17 @@ let () =
      [Autotune.model_default], which [tune] never names. The two cache-model keys the seeded plan
      reads are the exception, with their reason ([reached_unread_exemptions]). *)
   let library_modules =
-    List.filter_map source_files ~f:(fun path ->
-        if String.equal (Test_scan.Scan_floors.directory_of path) library_root then
-          Some
-            ( String.capitalize (Stdlib.Filename.remove_extension (Stdlib.Filename.basename path)),
-              path )
-        else None)
+    List.concat_map library_roots ~f:(fun root ->
+        List.filter_map source_files ~f:(fun path ->
+            if String.equal (Test_scan.Scan_floors.directory_of path) root then
+              Some
+                ( String.capitalize
+                    (Stdlib.Filename.remove_extension (Stdlib.Filename.basename path)),
+                  path )
+            else None))
   in
   let { Config_key_scan.external_keys; settings_field_keys = _; unknown_wrappers } =
-    Config_key_scan.library_reach ~functor_bodies:true ~library_modules ()
+    Config_key_scan.library_reach ~library_modules ()
   in
   let tune_reach = Set.of_list (module String) (external_keys tune_entry) in
   eprintf "Autotune.tune reach (%d keys, not part of the golden): %s\n" (Set.length tune_reach)

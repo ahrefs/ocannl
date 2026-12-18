@@ -506,17 +506,19 @@ let () =
      reach, and a field of [Utils.settings] stands for every key [restore_settings] initializes it
      from (round 2 of PR #1366). Wrapper stripping uses [Config_key_scan.library_wrappers] centrally
      (gh-ocannl-2833). *)
-  let library_roots = [ "arrayjit/lib"; "tensor"; "lib" ] in
+  let library_roots = [ "arrayjit/autotune"; "arrayjit/lib"; "tensor"; "lib" ] in
   let in_library path =
     List.mem library_roots (Test_scan.Scan_floors.directory_of path) ~equal:String.equal
   in
   let library_modules =
-    List.filter_map source_files ~f:(fun path ->
-        if in_library path then
-          Some
-            ( String.capitalize (Stdlib.Filename.remove_extension (Stdlib.Filename.basename path)),
-              path )
-        else None)
+    List.concat_map library_roots ~f:(fun root ->
+        List.filter_map source_files ~f:(fun path ->
+            if String.equal (Test_scan.Scan_floors.directory_of path) root then
+              Some
+                ( String.capitalize
+                    (Stdlib.Filename.remove_extension (Stdlib.Filename.basename path)),
+                  path )
+            else None))
   in
   let { Config_key_scan.external_keys; settings_field_keys; unknown_wrappers } =
     Config_key_scan.library_reach ~library_modules
@@ -543,14 +545,13 @@ let () =
      wrappers derived from the library dune files and main-module surfaces. *)
   let wrapper_errors =
     let module Dune = Test_scan.Dune_stanza_scan in
-    let wrapper_roots = "arrayjit/autotune" :: library_roots in
     let dep_by_rel =
       List.fold
         (Array.to_list (Array.subo argv ~pos:2))
         ~init:(Map.empty (module String))
         ~f:(fun acc path ->
           let dir = Test_scan.Scan_floors.directory_of path in
-          if List.mem wrapper_roots dir ~equal:String.equal then
+          if List.mem library_roots dir ~equal:String.equal then
             Map.set acc ~key:(dir ^ "/" ^ Stdlib.Filename.basename path) ~data:path
           else acc)
     in
@@ -603,7 +604,7 @@ let () =
             | _ -> err "%s/dune: library %s lacks plain (modules ...)" root lib)
         | _ -> err "%s/dune: library stanza has unsupported (wrapped)/(name) form" root
     in
-    List.iter wrapper_roots ~f:(fun root ->
+    List.iter library_roots ~f:(fun root ->
         match Map.find dep_by_rel (root ^ "/dune") with
         | None -> err "%s/dune is missing from rule deps" root
         | Some p -> List.iter (Dune.stanzas (In_channel.read_all p)) ~f:(check_stanza root));
