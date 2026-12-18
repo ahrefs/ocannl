@@ -7082,9 +7082,22 @@ let pipeline_violation (opt : Low_level.optimized) : pipeline_violation option =
   if Map.is_empty opt.Low_level.pipelined then None
   else
     let tiles = Map.to_alist opt.Low_level.pipelined in
+    (* Walk [For_loop] statements including inside [Scan_loop] bodies (matching [affine_accesses]
+       and [pp_scan_loop]), while skipping [Tile_mma.fallback] and scalars. *)
+    let find_rotor_loops rotor llc =
+      let rec go acc = function
+        | Low_level.For_loop { index; body; _ } as loop ->
+            let acc = if Indexing.equal_symbol index rotor then loop :: acc else acc in
+            go acc body
+        | Scan_loop { body; _ } -> go acc body
+        | Tile_mma _ -> acc
+        | other -> Low_level.fold_stmt_children ~stmt:go ~scalar:(fun acc _ -> acc) ~init:acc other
+      in
+      List.rev (go [] llc)
+    in
     let not_serial =
       List.find_map tiles ~f:(fun (tile, { Low_level.pt_rotor = rotor; _ }) ->
-          List.find_map (find_loops rotor opt.Low_level.llc) ~f:(function
+          List.find_map (find_rotor_loops rotor opt.Low_level.llc) ~f:(function
             | Low_level.For_loop { axis = Low_level.Serial; _ } -> None
             | Low_level.For_loop { axis; _ } -> Some (Rotor_not_serial { tile; rotor; axis })
             | _ -> None))
@@ -11717,6 +11730,11 @@ let dynamic_access_of_transformed_tile (opt : Low_level.optimized) : (Tn.t * boo
       | None -> (
           match sc with
           | Low_level.Get_dynamic { tn; _ } when is_transformed tn -> Some (tn, false)
+          | Low_level.Binop (op, (v1, _), (v2, _)) -> (
+              match Ops.binop_conditionality op with
+              | Ops.Only_first -> scan_scalar None v1
+              | Ops.Only_second -> scan_scalar None v2
+              | Ops.Both_operands | Ops.Gated_second -> scan_scalar (scan_scalar None v1) v2)
           | _ -> Low_level.fold_scalar_children ~stmt:scan_stmt ~scalar:scan_scalar ~init:None sc)
     in
     scan_stmt None opt.Low_level.llc
@@ -11729,10 +11747,13 @@ let check_entry ~(facts : Backend_intf.legality_facts) (opt : Low_level.optimize
        || Low_level.contains_explicit_barrier opt.Low_level.llc)
   in
   let fork_join = facts.fork_join_default && not serial_workgroup_staging in
+  (* Copy the placements table before handing it to [parallel_violation], whose uncovered-write and
+     zero-out checks call [Tn.Placements.is_materialized_force]: keeping [check_entry] side-effect
+     free preserves caller-owned undecided placements even when validation declines. *)
+  let placements_copy = Tn.Placements.copy opt.Low_level.optimize_ctx.placements in
   match
     Low_level.parallel_violation ~warp_size:facts.warp_size
-      ~reassociable:Online_softmax.reassociable_local ~fork_join
-      opt.Low_level.optimize_ctx.placements opt.Low_level.llc
+      ~reassociable:Online_softmax.reassociable_local ~fork_join placements_copy opt.Low_level.llc
   with
   | Some pv -> Error (Parallel_violation pv)
   | None -> (

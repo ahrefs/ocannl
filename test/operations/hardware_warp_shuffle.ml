@@ -1654,15 +1654,22 @@ let () =
              Outcome.Illegal_schedule { check = "warp_shuffle_launch_geometry"; _ } ) ->
          true
    in
-   let compile_classified =
-     if not on_gpu then true
-     else
-       match
-         Context.compile_lowered_outcome
-           ~lowered_transform:(fun x -> [ x ])
-           ~provenance:Outcome.User_schedule (Lazy.force L.base_ctx)
-           (Context.lowering_as_written ~name:"v1463_partial_x_gpu" o)
-       with
+   p
+     "Validated.check refuses 64-vs-128 .x sibling as Warp_reduce_partial_workgroup_x (host render \
+      classified warp_shuffle_launch_geometry) and admits it on CC"
+     (cuda_v && cc_ok && render_classified);
+   let gpu_claim =
+     "GPU compile_lowered_outcome classifies 64-vs-128 .x sibling as warp_shuffle_launch_geometry \
+      (not Fatal)"
+   in
+   if on_gpu then
+     p gpu_claim
+       (match
+          Context.compile_lowered_outcome
+            ~lowered_transform:(fun x -> [ x ])
+            ~provenance:Outcome.User_schedule (Lazy.force L.base_ctx)
+            (Context.lowering_as_written ~name:"v1463_partial_x_gpu" o)
+        with
        | Error
            (Outcome.Classified
               {
@@ -1671,12 +1678,8 @@ let () =
                 _;
               }) ->
            true
-       | _ -> false
-   in
-   p
-     "Validated.check refuses 64-vs-128 .x sibling as Warp_reduce_partial_workgroup_x (classified \
-      warp_shuffle_launch_geometry, not Fatal) and admits it on CC"
-     (cuda_v && cc_ok && render_classified && compile_classified));
+       | _ -> false)
+   else skipped gpu_claim);
   (* 2. Extra workgroup axes (64-lane multi-warp beside a sibling 64-lane Workgroup nest so the
      reduce has uniform enclosing control and full slot coverage and reaches Stage B's extra-axis
      check), missing staging capability, non-warp-multiple extent, debug_log_from_routines, and
@@ -1792,7 +1795,26 @@ let () =
         Tn.equal tn sw_tn
     | _ -> false
   in
+  let dyn_discarded_ok =
+    let out_tn = vnode ~dims:[| 32 |] "v1463_sw_out" in
+    L.materialize out_tn;
+    let raw_discard =
+      L.loop_n ~axis:LL.Serial dyn_i 32
+        (L.set_at out_tn (it dyn_i)
+           (L.binop Ir.Ops.Arg1 (L.c 1.0)
+              (L.gather ~tn:sw_tn ~idcs:[| f0 |] ~dyn_axis:0 ~dyn_value:(L.embed dyn_i, L.iprec ()))))
+    in
+    let raw_plain = L.loop_n ~axis:LL.Serial dyn_i 32 (L.set_at out_tn (it dyn_i) (L.c 1.0)) in
+    let base =
+      L.optimize_scoped ~materialized:[ sw_tn; out_tn ] ~name:"v1463_dyn_arg1" ~raw:raw_plain
+        raw_discard
+    in
+    let o_discard = { base with LL.swizzled = Map.singleton (module Tn) sw_tn LL.Swizzle_elem } in
+    Result.is_ok (Ir.Schedule.Validated.check ~facts:cuda_facts o_discard)
+  in
   p
     "Validated.check types extra workgroup axes, missing staging, non-warp-multiple, debug \
-     logging, and dynamic access of a swizzled tile (while admitting the valid 32-lane control)"
-    (extra_refused && no_staging_refused && mult_refused && debug_refused && o32_ok && dyn_refused)
+     logging, and dynamic access of a swizzled tile (while admitting the valid 32-lane and \
+     discarded-Arg1 controls)"
+    (extra_refused && no_staging_refused && mult_refused && debug_refused && o32_ok && dyn_refused
+   && dyn_discarded_ok)

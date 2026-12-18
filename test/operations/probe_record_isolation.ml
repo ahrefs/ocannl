@@ -309,6 +309,17 @@ let () =
   let a = NTDSL.ndarray (values ~n:32 ~stride:17) ~label:[ "pri_v_a" ] ~output_dims:[ 32 ] () in
   let%op s = a ++ "i=>0" in
   let opt = capture (named "pri_validated" (Train.forward s)) in
+  (* Include a node whose placement is still undecided ([raw_entry = None] with [Never_virtual]
+     intent) written under a [Zero_out], so a forcing query inside [Validated.check] would settle it
+     into the caller's placements table. *)
+  let unsettled =
+    Ir.Tnode.create (Ir.Tnode.Specified Ir.Ops.single) ~id:262_500_001
+      ~label:(Ir.Tnode.Label.of_string "pri_unsettled")
+      ~unpadded_dims:(lazy [| 4 |])
+      ~padding:(lazy None)
+      ()
+  in
+  Ir.Tnode.update_memory_mode unsettled Ir.Tnode.Never_virtual (Site "999:test-setup");
   let callback_ran = ref false in
   let with_staged =
     {
@@ -319,12 +330,14 @@ let () =
               (fun () ->
                 callback_ran := true;
                 failwith "Staged_compilation callback invoked by legality probe"),
-            opt.LL.llc );
+            LL.Seq (LL.Zero_out unsettled, opt.LL.llc) );
     }
   in
   let facts = Ll_test.cuda_like_legality_facts () in
+  let plc = with_staged.LL.optimize_ctx.LL.placements in
+  let raw_before = Ir.Tnode.Placements.raw_entry plc unsettled in
   let before_records = records with_staged.LL.traced_store in
-  let before_placements = placements_snapshot with_staged.LL.optimize_ctx.LL.placements in
+  let before_placements = placements_snapshot plc in
   let loop_sym = List.hd_exn (List.hd_exn (Ll_test.nest_paths opt.LL.llc)) in
   ignore
     (Sched.op_legality ~facts with_staged (Sched.Retype { axis = loop_sym; ty = LL.Grid })
@@ -334,14 +347,16 @@ let () =
   ignore
     (Sched.Validated.check ~facts with_staged
       : (Sched.Validated.t, Sched.legality_violation) Result.t);
+  let raw_after = Ir.Tnode.Placements.raw_entry plc unsettled in
   let after_records = records with_staged.LL.traced_store in
-  let after_placements = placements_snapshot with_staged.LL.optimize_ctx.LL.placements in
+  let after_placements = placements_snapshot plc in
   let equal_pairs =
     List.equal (fun (id1, s1) (id2, s2) -> Int.equal id1 id2 && String.equal s1 s2)
   in
   p
-    "fact-aware op_legality and Validated.check leave traced records and placements untouched and \
-     never invoke Staged_compilation callbacks"
-    (equal_pairs before_records after_records
+    "fact-aware op_legality and Validated.check leave traced records and placements untouched \
+     (including undecided Never_virtual nodes) and never invoke Staged_compilation callbacks"
+    (Option.is_none raw_before && Option.is_none raw_after
+    && equal_pairs before_records after_records
     && equal_pairs before_placements after_placements
     && not !callback_ran)

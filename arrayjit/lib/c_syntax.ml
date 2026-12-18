@@ -9841,9 +9841,9 @@ module C_syntax (Raw : C_syntax_config) = struct
          | Low_level.For_loop { index; axis; body; _ } ->
              check_rotor index axis;
              scan () body
-         (* Statement positions only: [Scan_loop], [Tile_mma.fallback] and scalars are not
-            entered. *)
-         | Scan_loop _ | Tile_mma _ -> ()
+         | Scan_loop { body; _ } -> scan () body
+         (* Statement positions only: [Tile_mma.fallback] and scalars are not entered. *)
+         | Tile_mma _ -> ()
          | other -> Low_level.fold_stmt_children ~stmt:scan ~scalar:(fun () _ -> ()) ~init:() other
        in
        scan () llc);

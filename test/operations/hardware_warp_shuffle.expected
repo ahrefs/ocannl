@@ -73,5 +73,6 @@ a vector store at a lane-invariant base (s[0 .. 3] = uniform(bits)) is every lan
 a Tile_mma under a bound Workgroup_reduce whose accumulator tile omits the reduce lane is judged through its fallback's stores and refused where the lane binds (GPU: every simdgroup would accumulate into the one tile) or accumulates once per serial iteration (CPU): true
 structural: rendered for CUDA on this host, every body a binding-register leg refuses is refused as a binding race (gh-ocannl-1780): true
 structural control: rendered for CUDA on this host, every body a binding-register leg renders renders, no binding race: true
-Validated.check refuses 64-vs-128 .x sibling as Warp_reduce_partial_workgroup_x (classified warp_shuffle_launch_geometry, not Fatal) and admits it on CC: true
-Validated.check types extra workgroup axes, missing staging, non-warp-multiple, debug logging, and dynamic access of a swizzled tile (while admitting the valid 32-lane control): true
+Validated.check refuses 64-vs-128 .x sibling as Warp_reduce_partial_workgroup_x (host render classified warp_shuffle_launch_geometry) and admits it on CC: true
+GPU compile_lowered_outcome classifies 64-vs-128 .x sibling as warp_shuffle_launch_geometry (not Fatal): true
+Validated.check types extra workgroup axes, missing staging, non-warp-multiple, debug logging, and dynamic access of a swizzled tile (while admitting the valid 32-lane and discarded-Arg1 controls): true
