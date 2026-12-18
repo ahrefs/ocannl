@@ -567,7 +567,7 @@ let case_float_div_int_typed () =
       let neg_sel = LL.apply_op (Ops.Unop Ops.Neg) [| where_own (ic 1) t1 gate |] in
       let quot = binop_own Ops.Div neg_sel denom in
       let wrapped = binop_own Ops.Cmplt (c 1000.) quot in
-      where_own wrapped (add_own x (c 100.)) x)
+      LL.Ternop (Ops.Where, (wrapped, Ops.uint64), (add_own x (c 100.), Ops.uint64), (x, Ops.uint64)))
     ();
   let sx_gt = Array.init dim ~f:(fun i -> 10. +. Float.of_int i) in
   let sy_lt = Array.init dim ~f:(fun i -> 1. +. Float.of_int i) in
