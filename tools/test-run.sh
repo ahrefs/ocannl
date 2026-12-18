@@ -5236,8 +5236,6 @@ case $sub in
       lock_paths_of "$run_dir" query || die "run has unavailable or invalid path metadata: $run_dir"
       query_wt=$run_wt query_lock=$run_lock query_owner=$run_owner
       query_runs=$run_runs
-      # Legacy runs have no stored state root; the run directory identifies it.
-      [ -n "$query_runs" ] || query_runs=$(query_physical_path "$run_dir/..") || die "cannot resolve legacy state root"
       query_last=$query_runs/last-$(wt_key_of "$query_wt")
     fi
     case $field in
