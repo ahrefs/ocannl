@@ -1670,3 +1670,155 @@ val check_hardware_limits_classified :
     {!Schedule_outcome.Resource_exceeded} causes, one variant per launch dimension
     ({!Schedule_outcome.Workgroup_x_extent} .. {!Schedule_outcome.Grid_z_extent}) so an autotune
     search's declines group by the dimension that asked too much. *)
+
+(** {1 Finished-kernel legality and shared binding/warp-reduce decisions} *)
+
+type resolved_bindings = {
+  rb_hardware_axes : Low_level.hardware_axis_info list;
+  rb_active_slots : Low_level.thread_slot list;
+  rb_thread_axes : (Indexing.symbol * Low_level.thread_slot) list;
+  rb_deferred_lanes : Indexing.symbol list;
+}
+(** Per-program hardware bindings derived from {!Backend_intf.legality_facts}, an optional cc
+    pool-parallel [Grid] set, and a lowered kernel. Shared by finished-kernel legality
+    ({!check_resolved}) and [C_syntax]'s render context so the two cannot disagree on which axes
+    bind, which slots are active, or which [Workgroup_reduce] lanes are deferred to the warp
+    shuffle. *)
+
+val resolve_bindings :
+  facts:Backend_intf.legality_facts ->
+  ?parallel_grid:Set.M(Indexing.Symbol).t ->
+  Low_level.t ->
+  resolved_bindings
+
+(** Typed reasons a recognized [Workgroup_reduce] accumulation cannot be rendered by the
+    warp-shuffle collective (gh-ocannl-1463 §2.2). Internal compiler invariants (invalid backend
+    [warp_size] and drift against {!Low_level.inserted_collectives}) remain untyped [invalid_arg]
+    assertions and are not represented here. *)
+type warp_reduce_violation =
+  | Warp_reduce_nested_accumulation of { index : Indexing.symbol }
+  | Warp_reduce_narrow_residency of {
+      index : Indexing.symbol;
+      store_prec : Ops.prec;
+      residency : Ops.prec;
+    }
+  | Warp_reduce_debug_logging of { index : Indexing.symbol }
+  | Warp_reduce_dead_level of { index : Indexing.symbol }
+  | Warp_reduce_rng_widened of {
+      index : Indexing.symbol;
+      store_prec : Ops.prec;
+      residency : Ops.prec;
+    }
+  | Warp_reduce_extent_not_warp_multiple of { index : Indexing.symbol; extent : int; warp : int }
+  | Warp_reduce_nonzero_slot of { index : Indexing.symbol; slot : int }
+  | Warp_reduce_partial_workgroup_x of { index : Indexing.symbol; extent : int; workgroup_x : int }
+  | Warp_reduce_no_workgroup_binding of { index : Indexing.symbol }
+  | Warp_reduce_warps_not_pow2 of { index : Indexing.symbol; num_warps : int }
+  | Warp_reduce_too_many_warps of { index : Indexing.symbol; num_warps : int; warp : int }
+  | Warp_reduce_no_workgroup_staging of { index : Indexing.symbol }
+  | Warp_reduce_extra_workgroup_axes of { index : Indexing.symbol }
+  | Warp_reduce_non_uniform_control of { index : Indexing.symbol; multi_warp : bool }
+[@@deriving sexp_of]
+
+val warp_reduce_violation_message : ?site:string -> warp_reduce_violation -> string
+
+type warp_reduce_plan = {
+  wr_tn : Tnode.t;
+  wr_idcs : Indexing.axis_index array;
+  wr_op : Ops.binop;
+  wr_contrib : Low_level.scalar_t;
+  wr_store_prec : Ops.prec;
+  wr_prec : Ops.prec;
+  wr_num_warps : int;
+  wr_pinned : Low_level.accum_skip option;
+}
+(** Pure shuffle-emission plan produced by {!decide_warp_reduce} and consumed directly by
+    [C_syntax]'s warp-shuffle emitter. *)
+
+type warp_reduce_decision =
+  | Wr_lane_all_reduce
+      (** Owned by the scope-local lane all-reduce path (either shuffle or serial fallback; never
+          bound as a hardware thread). *)
+  | Wr_shuffle of warp_reduce_plan
+      (** Owned by the warp-shuffle cell reduction, with all §2.2 preconditions satisfied. *)
+  | Wr_bound_lane
+      (** Not owned by either collective; falls through to ordinary hardware binding (when bound)
+          and requires store separation for this lane. *)
+  | Wr_violation of warp_reduce_violation
+      (** Recognized accumulation that the warp shuffle cannot render and whose plain hardware
+          binding would race. *)
+
+val decide_warp_reduce :
+  facts:Backend_intf.legality_facts ->
+  hardware_axes:Low_level.hardware_axis_info list ->
+  loop_ranges:Affine.Loop_ranges.t ->
+  dominating_guards:Low_level.scalar_arg list ->
+  inserted_collectives:Low_level.inserted_collective list Lazy.t ->
+  index:Indexing.symbol ->
+  from_:int ->
+  to_:int ->
+  Low_level.t ->
+  warp_reduce_decision
+(** One pure warp-reduce decision over explicit inputs, shared by {!check_resolved} and [C_syntax]'s
+    [try_warp_reduce]. *)
+
+(** Structured reasons a finished kernel is illegal for a given {!Backend_intf.legality_facts}. *)
+type legality_violation =
+  | Parallel_violation of Low_level.parallel_violation
+  | Pipeline_violation of pipeline_violation
+  | Privatize_tile_lifetime of privatize_tile_violation
+  | Dynamic_access_of_transformed_tile of { tn : Tnode.t; is_write : bool }
+  | Hardware_binding_race of {
+      site : string;
+      tn : Tnode.t;
+      idcs : Indexing.axis_index array;
+      reason : string;
+    }
+  | Warp_reduce_violation of warp_reduce_violation
+[@@deriving sexp_of]
+
+val legality_violation_message : legality_violation -> string
+
+val check_entry :
+  facts:Backend_intf.legality_facts -> Low_level.optimized -> (bool, legality_violation) Result.t
+(** Stage A of finished-kernel validation: judges the pre-collapse scheduled kernel (parallel
+    validation with effective fork-join, pipeline invariants, persisted [Privatize] tile lifetimes,
+    and dynamic accesses of swizzled/pipelined tiles). Returns [Ok serial_workgroup_staging] when
+    every entry check passes. Side-effect free: leaves placements and traced records untouched. *)
+
+val check_resolved :
+  facts:Backend_intf.legality_facts ->
+  ?bindings:resolved_bindings ->
+  ?parallel_grid:Set.M(Indexing.Symbol).t ->
+  ?loop_ranges:Affine.Loop_ranges.t ->
+  ?inserted_collectives:Low_level.inserted_collective list Lazy.t ->
+  Low_level.optimized ->
+  (unit, legality_violation) Result.t
+(** Stage B of finished-kernel validation: judges hardware-binding store separation and every
+    [Workgroup_reduce] collective decision over the prepared launch IR (including after cc
+    workgroup-barrier serialization, with any pool-parallel [Grid] loops supplied in [bindings] or
+    [parallel_grid]). Walks [Seq], [If] (pushing its condition onto dominating guards), [For_loop]
+    (recursing into the body unless a collective owns the loop), and [Scan_loop.body]; does not
+    enter [Tile_mma.fallback] or [Local_scope] bodies. Side-effect free: uses
+    {!Tnode.Placements.is_materialized_peek} and leaves placements and traced records untouched. *)
+
+(** Opaque attestation that a kernel passed finished-kernel legality under a specific
+    {!Backend_intf.legality_facts}. Exposes no mutable IR, placement table, or traced store.
+
+    What [t] attests: {!check} ran Stage A ({!check_entry}), applied
+    {!Low_level.guard_annotated_extents} for the backend's bound hardware kinds when not under
+    serial workgroup staging, and ran Stage B ({!check_resolved}) with an empty [parallel_grid] set
+    — all over [(facts, opt)] as given at the time of the call. On [cc], pool-parallel [Grid] loops
+    are selected during rendering by [C_syntax.collect_parallel_grid] and passed to
+    {!check_resolved} at the emission boundary, so standalone [check] does not adjudicate cc
+    pool-dispatch races. Because [Low_level.optimized] carries shared mutable handles
+    ([Tn.Placements.t], store/get index arrays, [Tn.dims]), a caller mutating [opt] after calling
+    {!check} invalidates the attestation. *)
+module Validated : sig
+  type t
+
+  val check :
+    facts:Backend_intf.legality_facts -> Low_level.optimized -> (t, legality_violation) Result.t
+
+  val facts : t -> Backend_intf.legality_facts
+end

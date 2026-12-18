@@ -2082,12 +2082,18 @@ let cc_legality_facts () : Ir.Backend_intf.legality_facts =
   end) in
   Ir.C_syntax.legality_facts (module Syntax)
 
-(** [cuda_like_binding_race ~name o]: the binding-race refusal rendering [o] for CUDA raises
-    ({!Ir.C_syntax.Compile_driver.binding_race}), on any host -- the cc-runnable premise of a
-    GPU-gated binding-race claim (gh-ocannl-1780). [None] where the CUDA render succeeds; any other
-    refusal propagates. *)
+(** [cuda_like_binding_race ~name o]: the binding-race refusal {!Ir.Schedule.Validated.check} finds
+    on [o] under {!cuda_like_legality_facts}, on any host -- without rendering or compiling
+    (gh-ocannl-1780, gh-ocannl-1463). [None] where validation succeeds; any other violation raises
+    [Invalid_argument] so a premise judged through this query cannot pass on an unrelated failure.
+*)
 let cuda_like_binding_race ?(bindings = Idx.Empty) ~name (o : LL.optimized) =
-  Cuda_like_driver.binding_race ~name bindings o
+  let _ = (bindings, name) in
+  match Ir.Schedule.Validated.check ~facts:(cuda_like_legality_facts ()) o with
+  | Ok _ -> None
+  | Error (Ir.Schedule.Hardware_binding_race _ as v) ->
+      Some (Ir.Schedule.legality_violation_message v)
+  | Error other -> invalid_arg (Ir.Schedule.legality_violation_message other)
 
 (** Stand-in rated ceilings at no other hardware limit: 20 TFLOP/s and 900 GB/s. The envelope the
     analytic model ranks under ({!Autotune.model_default}'s early exit is a target without them), on

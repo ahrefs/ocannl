@@ -2816,6 +2816,12 @@ val has_set_local : t -> bool
     bodies), used to gate {!affine_relations} extraction in {!parallel_violation} and
     [Schedule.nest_hazards]. *)
 
+val lane_all_reduce_local :
+  reassociable:(Tnode.t -> bool) -> index:Indexing.symbol -> extent:int -> t -> scope_id option
+(** Recognizes a [Workgroup_reduce] body whose single statement (after stripping any synthetic
+    launch guard) accumulates into a reassociable scope local. Shared by {!parallel_violation} and
+    [Schedule.decide_warp_reduce]. *)
+
 val affine_accesses : t -> Tnode.t Affine.access list
 (** The access half of {!affine_relations}. *)
 

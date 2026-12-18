@@ -11366,3 +11366,487 @@ let check_hardware_limits ~name ~limits ~capabilities opt =
   match check_hardware_limits_classified ~name ~limits ~capabilities opt with
   | () -> ()
   | exception Schedule_outcome.Cause_at (_, cause) -> Schedule_outcome.raise_cause cause
+
+(* --- Finished-kernel legality and shared binding/warp-reduce decisions (gh-ocannl-1463) --- *)
+
+type resolved_bindings = {
+  rb_hardware_axes : Low_level.hardware_axis_info list;
+  rb_active_slots : Low_level.thread_slot list;
+  rb_thread_axes : (Indexing.symbol * Low_level.thread_slot) list;
+  rb_deferred_lanes : Indexing.symbol list;
+}
+
+let axis_is_bound ~(facts : Backend_intf.legality_facts) (a : Low_level.hardware_axis_info) : bool =
+  match a.Low_level.ha_kind with
+  | `Grid -> facts.binds_grid
+  | `Workgroup -> facts.binds_workgroup && a.Low_level.ha_slot >= 0 && a.Low_level.ha_slot <= 2
+
+let resolve_bindings ~(facts : Backend_intf.legality_facts)
+    ?(parallel_grid = Set.empty (module Indexing.Symbol)) (llc : Low_level.t) : resolved_bindings =
+  let rb_hardware_axes = Low_level.hardware_axes llc in
+  let rb_active_slots =
+    List.filter_map rb_hardware_axes ~f:(fun a ->
+        if axis_is_bound ~facts a && a.ha_extent > 1 then Some (a.ha_kind, a.ha_slot) else None)
+    |> List.dedup_and_sort ~compare:Poly.compare
+  in
+  let rb_thread_axes =
+    List.filter_map rb_hardware_axes ~f:(fun a ->
+        if axis_is_bound ~facts a || (Poly.equal a.ha_kind `Grid && Set.mem parallel_grid a.ha_index)
+        then Some (a.ha_index, (a.ha_kind, a.ha_slot))
+        else None)
+  in
+  let rb_deferred_lanes =
+    List.filter_map rb_hardware_axes ~f:(fun a ->
+        if Low_level.equal_axis_type a.ha_axis Low_level.Workgroup_reduce && facts.warp_size > 0
+        then Some a.ha_index
+        else None)
+  in
+  { rb_hardware_axes; rb_active_slots; rb_thread_axes; rb_deferred_lanes }
+
+type warp_reduce_violation =
+  | Warp_reduce_nested_accumulation of { index : Indexing.symbol }
+  | Warp_reduce_narrow_residency of {
+      index : Indexing.symbol;
+      store_prec : Ops.prec;
+      residency : Ops.prec;
+    }
+  | Warp_reduce_debug_logging of { index : Indexing.symbol }
+  | Warp_reduce_dead_level of { index : Indexing.symbol }
+  | Warp_reduce_rng_widened of {
+      index : Indexing.symbol;
+      store_prec : Ops.prec;
+      residency : Ops.prec;
+    }
+  | Warp_reduce_extent_not_warp_multiple of { index : Indexing.symbol; extent : int; warp : int }
+  | Warp_reduce_nonzero_slot of { index : Indexing.symbol; slot : int }
+  | Warp_reduce_partial_workgroup_x of { index : Indexing.symbol; extent : int; workgroup_x : int }
+  | Warp_reduce_no_workgroup_binding of { index : Indexing.symbol }
+  | Warp_reduce_warps_not_pow2 of { index : Indexing.symbol; num_warps : int }
+  | Warp_reduce_too_many_warps of { index : Indexing.symbol; num_warps : int; warp : int }
+  | Warp_reduce_no_workgroup_staging of { index : Indexing.symbol }
+  | Warp_reduce_extra_workgroup_axes of { index : Indexing.symbol }
+  | Warp_reduce_non_uniform_control of { index : Indexing.symbol; multi_warp : bool }
+[@@deriving sexp_of]
+
+let warp_reduce_violation_message ?(site = "Schedule.Validated") (v : warp_reduce_violation) :
+    string =
+  let detail index msg =
+    site ^ ": Workgroup_reduce loop " ^ Indexing.symbol_ident index
+    ^ " is a recognized accumulation, but the warp-shuffle rendering requires " ^ msg
+    ^ " (a plain hardware binding would race the accumulator update)"
+  in
+  match v with
+  | Warp_reduce_nested_accumulation { index } ->
+      detail index
+        "a single accumulation statement as its body: the accumulation found under this level (a \
+         nest of inner levels, or a schedule-minted scope) is one the shuffle cannot render, and \
+         it is unguarded, so every lane would update the same cell"
+  | Warp_reduce_narrow_residency { index; store_prec; residency } ->
+      detail index
+        (Printf.sprintf
+           "a single- or double-precision accumulator residency (accum_prec resolves %s storage to \
+            %s)"
+           (Ops.prec_string store_prec) (Ops.prec_string residency))
+  | Warp_reduce_debug_logging { index } -> detail index "debug_log_from_routines to be disabled"
+  | Warp_reduce_dead_level { index } ->
+      detail index "a live extent (the level is dead: to_ < from_)"
+  | Warp_reduce_rng_widened { index; store_prec; residency } ->
+      detail index
+        (Printf.sprintf
+           "a contribution free of RNG conversions when the accumulator residency (%s) is wider \
+            than storage (%s): the serial rendering of an RNG-bearing accumulation declines \
+            localization and narrows its accumulator every iteration, so shuffling this one at the \
+            residency would change the accumulation width rather than only its association"
+           (Ops.prec_string residency) (Ops.prec_string store_prec))
+  | Warp_reduce_extent_not_warp_multiple { index; extent; warp } ->
+      detail index
+        (Printf.sprintf "the extent (%d) to be a multiple of the warp size (%d)" extent warp)
+  | Warp_reduce_nonzero_slot { index; slot = _ } ->
+      detail index "the reduce axis at workgroup slot 0 (warp lanes are consecutive .x threads)"
+  | Warp_reduce_partial_workgroup_x { index; extent = _; workgroup_x = _ } ->
+      detail index
+        "the extent to cover the whole workgroup .x dimension (a smaller sibling extent would \
+         diverge the shuffles)"
+  | Warp_reduce_no_workgroup_binding { index } ->
+      detail index "the backend to bind workgroup slot 0"
+  | Warp_reduce_warps_not_pow2 { index; num_warps = _ } ->
+      detail index "a power-of-two number of warps (for the identity-free second phase)"
+  | Warp_reduce_too_many_warps { index; num_warps = _; warp = _ } ->
+      detail index "at most warp-size warps (one second-phase slot per warp)"
+  | Warp_reduce_no_workgroup_staging { index } ->
+      detail index "barrier and workgroup-shared support"
+  | Warp_reduce_extra_workgroup_axes { index } ->
+      detail index
+        "the reduce axis to be the only workgroup axis (the per-warp staging slots are not \
+         replicated per sibling workgroup thread)"
+  | Warp_reduce_non_uniform_control { index; multi_warp } ->
+      detail index
+        (if multi_warp then
+           "workgroup-uniform enclosing control (no enclosing workgroup loop, and no enclosing \
+            guard reading a scope local, memory, or a workgroup symbol): lanes on the other side \
+            of the guard would skip the cross-warp barrier"
+         else
+           "warp-uniform enclosing control (no enclosing guard reading a scope local, memory, or a \
+            slot-0 workgroup symbol): lanes on the other side of the guard would leave the rest \
+            shuffling with inactive lanes")
+
+type warp_reduce_plan = {
+  wr_tn : Tnode.t;
+  wr_idcs : Indexing.axis_index array;
+  wr_op : Ops.binop;
+  wr_contrib : Low_level.scalar_t;
+  wr_store_prec : Ops.prec;
+  wr_prec : Ops.prec;
+  wr_num_warps : int;
+  wr_pinned : Low_level.accum_skip option;
+}
+
+type warp_reduce_decision =
+  | Wr_lane_all_reduce
+  | Wr_shuffle of warp_reduce_plan
+  | Wr_bound_lane
+  | Wr_violation of warp_reduce_violation
+
+let workgroup_x_extent (axes : Low_level.hardware_axis_info list) : int =
+  List.fold axes ~init:1 ~f:(fun m a ->
+      match a.Low_level.ha_kind with
+      | `Workgroup when a.Low_level.ha_slot = 0 -> Int.max m a.Low_level.ha_extent
+      | _ -> m)
+
+let decide_warp_reduce ~(facts : Backend_intf.legality_facts)
+    ~(hardware_axes : Low_level.hardware_axis_info list) ~(loop_ranges : Affine.Loop_ranges.t)
+    ~(dominating_guards : Low_level.scalar_arg list)
+    ~(inserted_collectives : Low_level.inserted_collective list Lazy.t) ~(index : Indexing.symbol)
+    ~from_ ~to_ (body : Low_level.t) : warp_reduce_decision =
+  let extent = to_ - from_ + 1 in
+  if
+    Option.is_some
+      (Low_level.lane_all_reduce_local ~reassociable:Online_softmax.reassociable_local ~index
+         ~extent body)
+  then Wr_lane_all_reduce
+  else if facts.warp_size <= 0 then Wr_bound_lane
+  else
+    let stmts = Low_level.strip_launch_guard ~index ~extent body in
+    let serialized_hardware sym = function
+      | Low_level.Workgroup_reduce -> (
+          match
+            List.find hardware_axes ~f:(fun a -> Indexing.equal_symbol a.Low_level.ha_index sym)
+          with
+          | Some a -> not (axis_is_bound ~facts a)
+          | None -> false)
+      | _ -> false
+    in
+    let decision =
+      Low_level.decide_accum_width ~extra_level:serialized_hardware ~dominating_guards ~loop_ranges
+        ~index ~from_ ~to_ (Low_level.unflat_lines stmts)
+    in
+    let single_stmt =
+      match decision with
+      | Low_level.Accum_base
+          { tn; idcs; base = `Update llsc; report = { levels = 0; guards = []; _ }; pinned; _ } ->
+          Option.map (Low_level.accum_update_parts ~tn ~idcs llsc) ~f:(fun (op, contrib) ->
+              (tn, idcs, op, contrib, pinned))
+      | Accum_base _ | Accum_not_a_nest _ -> None
+    in
+    match single_stmt with
+    | None -> (
+        match decision with
+        | Low_level.Accum_base { report = { guards = []; _ }; _ } ->
+            Wr_violation (Warp_reduce_nested_accumulation { index })
+        | Accum_base _ | Accum_not_a_nest _ -> Wr_bound_lane)
+    | Some (tn, idcs, op, contrib, pinned) -> (
+        let warp = facts.warp_size in
+        assert (warp > 1 && Int.is_pow2 warp);
+        let store_prec = Lazy.force tn.Tn.storage_prec in
+        let prec = facts.accum_prec store_prec in
+        let check () =
+          let ( let* ) r f = Result.bind r ~f in
+          let* () =
+            match prec with
+            | Ops.Single_prec _ | Ops.Double_prec _ -> Ok ()
+            | _ -> Error (Warp_reduce_narrow_residency { index; store_prec; residency = prec })
+          in
+          let* () =
+            match pinned with
+            | None -> Ok ()
+            | Some Low_level.Skip_debug_logging -> Error (Warp_reduce_debug_logging { index })
+            | Some Low_level.Skip_dead_level -> Error (Warp_reduce_dead_level { index })
+            | Some Low_level.Skip_accum_pinned ->
+                if Ops.equal_prec prec store_prec then Ok ()
+                else Error (Warp_reduce_rng_widened { index; store_prec; residency = prec })
+          in
+          let* () =
+            if extent % warp <> 0 then
+              Error (Warp_reduce_extent_not_warp_multiple { index; extent; warp })
+            else Ok ()
+          in
+          let num_warps = extent / warp in
+          let axis_info =
+            match
+              List.find hardware_axes ~f:(fun a -> Indexing.equal_symbol a.Low_level.ha_index index)
+            with
+            | Some a -> a
+            | None ->
+                invalid_arg
+                  ("Schedule.decide_warp_reduce: hardware axis " ^ Indexing.symbol_ident index
+                 ^ " missing from hardware-axis table")
+          in
+          let* () =
+            if axis_info.Low_level.ha_slot <> 0 then
+              Error (Warp_reduce_nonzero_slot { index; slot = axis_info.ha_slot })
+            else Ok ()
+          in
+          let wg_x = workgroup_x_extent hardware_axes in
+          let* () =
+            if extent <> wg_x then
+              Error (Warp_reduce_partial_workgroup_x { index; extent; workgroup_x = wg_x })
+            else Ok ()
+          in
+          let* () =
+            if not facts.binds_workgroup then Error (Warp_reduce_no_workgroup_binding { index })
+            else Ok ()
+          in
+          let* () =
+            if num_warps > 1 then
+              let* () =
+                if not (Int.is_pow2 num_warps) then
+                  Error (Warp_reduce_warps_not_pow2 { index; num_warps })
+                else Ok ()
+              in
+              let* () =
+                if num_warps > warp then
+                  Error (Warp_reduce_too_many_warps { index; num_warps; warp })
+                else Ok ()
+              in
+              let* () =
+                if not facts.has_workgroup_staging then
+                  Error (Warp_reduce_no_workgroup_staging { index })
+                else Ok ()
+              in
+              if
+                List.exists hardware_axes ~f:(fun a ->
+                    match a.Low_level.ha_kind with
+                    | `Workgroup -> not (Indexing.equal_symbol a.Low_level.ha_index index)
+                    | `Grid -> false)
+              then Error (Warp_reduce_extra_workgroup_axes { index })
+              else Ok ()
+            else Ok ()
+          in
+          (* Internal compiler drift invariant (gh-ocannl-1238 / gh-ocannl-1334): stays
+             [invalid_arg], never declined as a schedule violation. *)
+          let form, what =
+            if num_warps > 1 then (Low_level.Warp_reduce_partials, "multi-warp")
+            else (Low_level.Warp_reduce_shuffle, "single-warp")
+          in
+          let* () =
+            match
+              List.filter (Lazy.force inserted_collectives) ~f:(fun ic ->
+                  Indexing.equal_symbol ic.Low_level.ic_index index
+                  && Low_level.equal_inserted_collective_form ic.Low_level.ic_form form)
+            with
+            | [] ->
+                invalid_arg
+                  ("C_syntax.pp_ll: Workgroup_reduce loop " ^ Indexing.symbol_ident index
+                 ^ " renders the " ^ what
+                 ^ " warp-shuffle reduction, but Low_level.inserted_collectives does not list it: \
+                    the validator's notion of which statements insert a lane collective has \
+                    drifted from this renderer's")
+            | sites ->
+                if List.exists sites ~f:(fun ic -> not ic.Low_level.ic_uniform) then
+                  Error (Warp_reduce_non_uniform_control { index; multi_warp = num_warps > 1 })
+                else Ok ()
+          in
+          Ok
+            {
+              wr_tn = tn;
+              wr_idcs = idcs;
+              wr_op = op;
+              wr_contrib = contrib;
+              wr_store_prec = store_prec;
+              wr_prec = prec;
+              wr_num_warps = num_warps;
+              wr_pinned = pinned;
+            }
+        in
+        match check () with Ok plan -> Wr_shuffle plan | Error v -> Wr_violation v)
+
+type legality_violation =
+  | Parallel_violation of Low_level.parallel_violation
+  | Pipeline_violation of pipeline_violation
+  | Privatize_tile_lifetime of privatize_tile_violation
+  | Dynamic_access_of_transformed_tile of { tn : Tnode.t; is_write : bool }
+  | Hardware_binding_race of {
+      site : string;
+      tn : Tnode.t;
+      idcs : Indexing.axis_index array;
+      reason : string;
+    }
+  | Warp_reduce_violation of warp_reduce_violation
+[@@deriving sexp_of]
+
+let legality_violation_message = function
+  | Parallel_violation pv ->
+      "Low_level.validate_parallel: " ^ Low_level.parallel_violation_message pv
+  | Pipeline_violation pv -> pipeline_violation_message pv
+  | Privatize_tile_lifetime pv -> privatize_tile_violation_message pv
+  | Dynamic_access_of_transformed_tile { tn; is_write } ->
+      Stdlib.Format.asprintf
+        "C_syntax: %s %s swizzled or pipelined node %a (dynamic offsets are not swizzle-remapped)"
+        (if is_write then "Set_dynamic" else "Get_dynamic")
+        (if is_write then "targets" else "reads")
+        Tn.Debug_name.pp (Tn.debug_name tn)
+  | Hardware_binding_race { site; tn; idcs; reason } -> format_binding_race ~site ~tn ~idcs ~reason
+  | Warp_reduce_violation wv -> warp_reduce_violation_message wv
+
+let dynamic_access_of_transformed_tile (opt : Low_level.optimized) : (Tn.t * bool) option =
+  if Map.is_empty opt.Low_level.swizzled && Map.is_empty opt.Low_level.pipelined then None
+  else
+    let is_transformed tn =
+      Map.mem opt.Low_level.swizzled tn || Map.mem opt.Low_level.pipelined tn
+    in
+    let rec scan_stmt acc (stmt : Low_level.t) =
+      match acc with
+      | Some _ -> acc
+      | None -> (
+          match stmt with
+          | Low_level.Set_dynamic { tn; _ } when is_transformed tn -> Some (tn, true)
+          | _ -> Low_level.fold_stmt_children ~stmt:scan_stmt ~scalar:scan_scalar ~init:None stmt)
+    and scan_scalar acc (sc : Low_level.scalar_t) =
+      match acc with
+      | Some _ -> acc
+      | None -> (
+          match sc with
+          | Low_level.Get_dynamic { tn; _ } when is_transformed tn -> Some (tn, false)
+          | _ -> Low_level.fold_scalar_children ~stmt:scan_stmt ~scalar:scan_scalar ~init:None sc)
+    in
+    scan_stmt None opt.Low_level.llc
+
+let check_entry ~(facts : Backend_intf.legality_facts) (opt : Low_level.optimized) :
+    (bool, legality_violation) Result.t =
+  let serial_workgroup_staging =
+    (not facts.has_workgroup_staging)
+    && ((not (Set.is_empty opt.Low_level.workgroup_shared))
+       || Low_level.contains_explicit_barrier opt.Low_level.llc)
+  in
+  let fork_join = facts.fork_join_default && not serial_workgroup_staging in
+  match
+    Low_level.parallel_violation ~warp_size:facts.warp_size
+      ~reassociable:Online_softmax.reassociable_local ~fork_join
+      opt.Low_level.optimize_ctx.placements opt.Low_level.llc
+  with
+  | Some pv -> Error (Parallel_violation pv)
+  | None -> (
+      match pipeline_violation opt with
+      | Some pv -> Error (Pipeline_violation pv)
+      | None -> (
+          match privatize_tile_violation opt with
+          | Some pv -> Error (Privatize_tile_lifetime pv)
+          | None -> (
+              match dynamic_access_of_transformed_tile opt with
+              | Some (tn, is_write) -> Error (Dynamic_access_of_transformed_tile { tn; is_write })
+              | None -> Ok serial_workgroup_staging)))
+
+let check_resolved ~(facts : Backend_intf.legality_facts) ?bindings ?parallel_grid ?loop_ranges
+    ?inserted_collectives (opt : Low_level.optimized) : (unit, legality_violation) Result.t =
+  let llc = opt.Low_level.llc in
+  let bindings =
+    match bindings with Some b -> b | None -> resolve_bindings ~facts ?parallel_grid llc
+  in
+  let loop_ranges = match loop_ranges with Some r -> r | None -> Low_level.loop_ranges llc in
+  let inserted_collectives =
+    match inserted_collectives with
+    | Some ic -> ic
+    | None ->
+        lazy
+          (Low_level.inserted_collectives ~reassociable:Online_softmax.reassociable_local
+             ~warp_size:facts.warp_size llc)
+  in
+  let storage =
+    thread_storage_peek ~workgroup_shared:opt.Low_level.workgroup_shared
+      opt.Low_level.optimize_ctx.placements
+  in
+  let thread s = List.Assoc.find bindings.rb_thread_axes s ~equal:Indexing.equal_symbol in
+  let check_separation ~site ~deferred =
+    let deferred_pred s = List.mem deferred s ~equal:Indexing.equal_symbol in
+    match
+      Low_level.unseparated_thread_write ~active:bindings.rb_active_slots ~thread
+        ~deferred:deferred_pred ~storage llc
+    with
+    | None -> Ok ()
+    | Some (tn, idcs, reason) -> Error (Hardware_binding_race { site; tn; idcs; reason })
+  in
+  let ( let* ) r f = Result.bind r ~f in
+  let* () =
+    match pipeline_violation opt with Some pv -> Error (Pipeline_violation pv) | None -> Ok ()
+  in
+  (* Pass 1: kernel-wide Grid/Workgroup binding separation with [Workgroup_reduce] lanes
+     deferred. *)
+  let* () =
+    check_separation
+      ~site:"C_syntax.compile_proc: the hardware binding of the kernel's Grid/Workgroup axes"
+      ~deferred:bindings.rb_deferred_lanes
+  in
+  (* Pass 2: walk every [Workgroup_reduce] loop in [pp_ll]'s order with dominating [If] guards.
+     Visits [Seq], [If] (pushing its condition), [For_loop] (recursing into body unless a collective
+     owns the loop), and [Scan_loop.body]; does not enter [Tile_mma.fallback] or [Local_scope]
+     bodies. *)
+  let rec walk ~dominating_guards (stmt : Low_level.t) : (unit, legality_violation) Result.t =
+    match stmt with
+    | Low_level.Seq (c1, c2) ->
+        let* () = walk ~dominating_guards c1 in
+        walk ~dominating_guards c2
+    | If { cond; body } -> walk ~dominating_guards:(cond :: dominating_guards) body
+    | Scan_loop { body; _ } -> walk ~dominating_guards body
+    | For_loop { index; from_; to_; body; axis = Low_level.Workgroup_reduce } -> (
+        match
+          decide_warp_reduce ~facts ~hardware_axes:bindings.rb_hardware_axes ~loop_ranges
+            ~dominating_guards ~inserted_collectives ~index ~from_ ~to_ body
+        with
+        | Wr_lane_all_reduce | Wr_shuffle _ -> Ok ()
+        | Wr_violation wv -> Error (Warp_reduce_violation wv)
+        | Wr_bound_lane ->
+            let* () =
+              if
+                List.mem bindings.rb_deferred_lanes index ~equal:Indexing.equal_symbol
+                && Option.is_some (thread index)
+              then
+                check_separation
+                  ~site:
+                    ("C_syntax.pp_ll: Workgroup_reduce loop " ^ Indexing.symbol_ident index
+                   ^ " binds the lane index (its body is not a single accumulation the warp \
+                      shuffle can render: a sibling statement, a guard, or an inner nest), and \
+                      under that binding the kernel")
+                  ~deferred:
+                    (List.filter bindings.rb_deferred_lanes
+                       ~f:(Fn.non (Indexing.equal_symbol index)))
+              else Ok ()
+            in
+            walk ~dominating_guards body)
+    | For_loop { body; _ } -> walk ~dominating_guards body
+    | Noop | Zero_out _ | Set _ | Set_dynamic _ | Comment _ | Staged_compilation _ | Set_from_vec _
+    | Set_local _ | Declare_local _ | Workgroup_barrier | Tile_mma _ ->
+        Ok ()
+  in
+  walk ~dominating_guards:[] llc
+
+module Validated = struct
+  type t = { facts : Backend_intf.legality_facts }
+
+  let check ~(facts : Backend_intf.legality_facts) (opt : Low_level.optimized) :
+      (t, legality_violation) Result.t =
+    let ( let* ) r f = Result.bind r ~f in
+    let* serial_workgroup_staging = check_entry ~facts opt in
+    let opt_for_resolved =
+      if serial_workgroup_staging then opt
+      else
+        let should_guard = function
+          | `Grid -> facts.binds_grid
+          | `Workgroup -> facts.binds_workgroup
+        in
+        { opt with llc = Low_level.guard_annotated_extents ~should_guard opt.llc }
+    in
+    let* () = check_resolved ~facts opt_for_resolved in
+    Ok { facts }
+
+  let facts t = t.facts
+end

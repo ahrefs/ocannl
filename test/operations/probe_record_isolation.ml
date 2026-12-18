@@ -293,3 +293,55 @@ let () =
               (LL.hermetic_copy opt)
           in
           List.concat_map tuples ~f:(fun (_, pre, _, post) -> [ pre; post ])))
+
+(* Leg 5 (gh-ocannl-1463): fact-aware [op_legality] and finished-kernel [Validated.check] leave both
+   [traced_store] and [optimize_ctx.placements] untouched, and never invoke a [Staged_compilation]
+   callback embedded in the IR. *)
+let placements_snapshot (plc : Ir.Tnode.Placements.t) =
+  Hashtbl.to_alist plc.table
+  |> List.map ~f:(fun (tn, (mode, prov)) ->
+      ( tn.Ir.Tnode.uid,
+        Sexp.to_string
+          (Sexp.List [ Ir.Tnode.sexp_of_memory_mode mode; Ir.Tnode.sexp_of_provenance prov ]) ))
+  |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
+
+let () =
+  let a = NTDSL.ndarray (values ~n:32 ~stride:17) ~label:[ "pri_v_a" ] ~output_dims:[ 32 ] () in
+  let%op s = a ++ "i=>0" in
+  let opt = capture (named "pri_validated" (Train.forward s)) in
+  let callback_ran = ref false in
+  let with_staged =
+    {
+      opt with
+      LL.llc =
+        LL.Seq
+          ( LL.Staged_compilation
+              (fun () ->
+                callback_ran := true;
+                failwith "Staged_compilation callback invoked by legality probe"),
+            opt.LL.llc );
+    }
+  in
+  let facts = Ll_test.cuda_like_legality_facts () in
+  let before_records = records with_staged.LL.traced_store in
+  let before_placements = placements_snapshot with_staged.LL.optimize_ctx.LL.placements in
+  let loop_sym = List.hd_exn (List.hd_exn (Ll_test.nest_paths opt.LL.llc)) in
+  ignore
+    (Sched.op_legality ~facts with_staged (Sched.Retype { axis = loop_sym; ty = LL.Grid })
+      : Sched.op_verdict);
+  let sp, _, _ = Sched.split ~axis:loop_sym ~factor:8 ~outer:LL.Grid ~inner:LL.Serial in
+  ignore (Sched.op_legality ~facts with_staged sp : Sched.op_verdict);
+  ignore
+    (Sched.Validated.check ~facts with_staged
+      : (Sched.Validated.t, Sched.legality_violation) Result.t);
+  let after_records = records with_staged.LL.traced_store in
+  let after_placements = placements_snapshot with_staged.LL.optimize_ctx.LL.placements in
+  let equal_pairs =
+    List.equal (fun (id1, s1) (id2, s2) -> Int.equal id1 id2 && String.equal s1 s2)
+  in
+  p
+    "fact-aware op_legality and Validated.check leave traced records and placements untouched and \
+     never invoke Staged_compilation callbacks"
+    (equal_pairs before_records after_records
+    && equal_pairs before_placements after_placements
+    && not !callback_ran)

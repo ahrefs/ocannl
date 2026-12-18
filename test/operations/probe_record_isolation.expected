@@ -13,3 +13,4 @@ hoisted stage: every record of the probed code reads as it did before the probes
 scatter packets: the applied copy holds the scatter mask's record, minted there: true
 scatter packets: the probed code's store holds the same nodes after the probes: true
 scatter packets: every record of the probed code reads as it did before the probes: true
+fact-aware op_legality and Validated.check leave traced records and placements untouched and never invoke Staged_compilation callbacks: true

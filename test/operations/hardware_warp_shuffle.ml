@@ -352,6 +352,24 @@ let () =
     (match cuda_render ~name:"nested_wshfl" ~transform comp with
     | _ -> false
     | exception Outcome.Cause_at (phase, cause) -> is_nested_accumulation phase cause);
+  p
+    "Validated.check refuses the unguarded nested accumulation as Warp_reduce_nested_accumulation \
+     under CUDA facts and admits it under CC facts"
+    (let lower =
+       transform
+         (Context.lowered_for_decisions
+            ~facts:(Context.backend_facts_of_name "cuda")
+            (Context.auto ()) comp Ir.Indexing.Empty)
+     in
+     let cuda_refused =
+       match Ir.Schedule.Validated.check ~facts:(L.cuda_like_legality_facts ()) lower with
+       | Error (Ir.Schedule.Warp_reduce_violation (Ir.Schedule.Warp_reduce_nested_accumulation _))
+         ->
+           true
+       | _ -> false
+     in
+     let cc_ok = Result.is_ok (Ir.Schedule.Validated.check ~facts:(L.cc_legality_facts ()) lower) in
+     cuda_refused && cc_ok);
   let claim =
     "an unguarded accumulation nest under the Workgroup_reduce level (a Serial level inside it) is \
      refused loudly where a lane index is bound (GPU) or localized whole as a serial nest (CPU)"
@@ -1591,4 +1609,190 @@ let () =
   p_all ~min:12
     "structural control: rendered for CUDA on this host, every body a binding-register leg renders \
      renders, no binding race"
-    (List.rev !host_renders) ~f:(judged ~want:`Renders)
+    (List.rev !host_renders) ~f:(judged ~want:`Renders);
+  (* --- gh-ocannl-1463: direct Schedule.Validated.check coverage of §2.2 warp-shuffle
+     preconditions, dynamic access of transformed tiles, and Classified (not Fatal) launch-geometry
+     declines through compile_outcome. --- *)
+  let cuda_facts = L.cuda_like_legality_facts () in
+  let cc_facts = L.cc_legality_facts () in
+  let vnode = L.node_factory ~first_id:1463100 ~dims:[| 1 |] () in
+  let build_opt ~name ~materialized raw llc = L.optimize_scoped ~materialized ~name ~raw llc in
+  (* 1. Partial workgroup .x extent (64 vs 128 sibling) -> Warp_reduce_partial_workgroup_x. *)
+  (let v = vnode ~dims:[| 128 |] "v1463_px_v" and s = vnode "v1463_px_s" in
+   List.iter [ v; s ] ~f:L.materialize;
+   let j = L.sym () and i = L.sym () in
+   let mk ~wg ~red =
+     LL.Seq
+       ( L.loop_n ~axis:wg j 128 (L.set_at v (it j) (L.get v [| it j |])),
+         L.loop_n ~axis:red i 64 (L.set_at s f0 (L.add (L.get s [| f0 |]) (L.get v [| it i |]))) )
+   in
+   let o =
+     build_opt ~name:"v1463_partial_x" ~materialized:[ v; s ] (mk ~wg:LL.Serial ~red:LL.Serial)
+       (mk ~wg:LL.Workgroup ~red:LL.Workgroup_reduce)
+   in
+   let cuda_v =
+     match Ir.Schedule.Validated.check ~facts:cuda_facts o with
+     | Error
+         (Ir.Schedule.Warp_reduce_violation
+            (Ir.Schedule.Warp_reduce_partial_workgroup_x { extent = 64; workgroup_x = 128; _ })) ->
+         true
+     | _ -> false
+   in
+   let cc_ok = Result.is_ok (Ir.Schedule.Validated.check ~facts:cc_facts o) in
+   (* Verify that the renderer transports this launch-geometry failure as a Classified
+      [warp_shuffle_launch_geometry] decline (not untyped Fatal): checked on every host through
+      [Cuda_like_driver.render_batch] and on GPU through [Context.compile_lowered_outcome]. *)
+   let render_classified =
+     match
+       L.Cuda_like_driver.render_batch ~names:[| "v1463_partial_x" |] Ir.Indexing.Empty [| o |]
+         ~includes:"" ~builtins:[] ()
+     with
+     | _ -> false
+     | exception
+         Outcome.Cause_at
+           ( Outcome.Backend_codegen,
+             Outcome.Illegal_schedule { check = "warp_shuffle_launch_geometry"; _ } ) ->
+         true
+   in
+   let compile_classified =
+     if not on_gpu then true
+     else
+       match
+         Context.compile_lowered_outcome
+           ~lowered_transform:(fun x -> [ x ])
+           ~provenance:Outcome.User_schedule (Lazy.force L.base_ctx)
+           (Context.lowering_as_written ~name:"v1463_partial_x_gpu" o)
+       with
+       | Error
+           (Outcome.Classified
+              {
+                phase = Outcome.Backend_codegen;
+                cause = Outcome.Illegal_schedule { check = "warp_shuffle_launch_geometry"; _ };
+                _;
+              }) ->
+           true
+       | _ -> false
+   in
+   p
+     "Validated.check refuses 64-vs-128 .x sibling as Warp_reduce_partial_workgroup_x (classified \
+      warp_shuffle_launch_geometry, not Fatal) and admits it on CC"
+     (cuda_v && cc_ok && render_classified && compile_classified));
+  (* 2. Extra workgroup axes (64-lane multi-warp beside a sibling 64-lane Workgroup nest so the
+     reduce has uniform enclosing control and full slot coverage and reaches Stage B's extra-axis
+     check), missing staging capability, non-warp-multiple extent, debug_log_from_routines, and
+     dynamic access of a swizzled tile. *)
+  let v64 = vnode ~dims:[| 64 |] "v1463_ex_v" and s64 = vnode "v1463_ex_s" in
+  List.iter [ v64; s64 ] ~f:L.materialize;
+  let col = L.sym () and lane = L.sym () in
+  let mk64 ~col_ax ~red_ax =
+    LL.Seq
+      ( L.loop_n ~axis:col_ax col 64 (L.set_at v64 (it col) (L.get v64 [| it col |])),
+        L.loop_n ~axis:red_ax lane 64
+          (L.set_at s64 f0 (L.add (L.get s64 [| f0 |]) (L.get v64 [| it lane |]))) )
+  in
+  let o_extra =
+    build_opt ~name:"v1463_extra_wg" ~materialized:[ v64; s64 ]
+      (mk64 ~col_ax:LL.Serial ~red_ax:LL.Serial)
+      (mk64 ~col_ax:LL.Workgroup ~red_ax:LL.Workgroup_reduce)
+  in
+  let extra_refused =
+    match Ir.Schedule.Validated.check ~facts:cuda_facts o_extra with
+    | Error (Ir.Schedule.Warp_reduce_violation (Ir.Schedule.Warp_reduce_extra_workgroup_axes _)) ->
+        true
+    | _ -> false
+  in
+  (* Multi-warp without staging capability -> Warp_reduce_no_workgroup_staging. *)
+  let v_mw = vnode ~dims:[| 64 |] "v1463_mw_v" and s_mw = vnode "v1463_mw_s" in
+  List.iter [ v_mw; s_mw ] ~f:L.materialize;
+  let lane2 = L.sym () in
+  let mk_mw ~red_ax =
+    L.loop_n ~axis:red_ax lane2 64
+      (L.set_at s_mw f0 (L.add (L.get s_mw [| f0 |]) (L.get v_mw [| it lane2 |])))
+  in
+  let o_mw =
+    build_opt ~name:"v1463_no_stage" ~materialized:[ v_mw; s_mw ] (mk_mw ~red_ax:LL.Serial)
+      (mk_mw ~red_ax:LL.Workgroup_reduce)
+  in
+  let no_staging_refused =
+    match
+      Ir.Schedule.Validated.check ~facts:{ cuda_facts with has_workgroup_staging = false } o_mw
+    with
+    | Error (Ir.Schedule.Warp_reduce_violation (Ir.Schedule.Warp_reduce_no_workgroup_staging _)) ->
+        true
+    | _ -> false
+  in
+  (* Non-warp-multiple (48) -> Warp_reduce_extent_not_warp_multiple. *)
+  let v48 = vnode ~dims:[| 48 |] "v1463_48_v" and s48 = vnode "v1463_48_s" in
+  List.iter [ v48; s48 ] ~f:L.materialize;
+  let lane48 = L.sym () in
+  let mk48 ~red_ax =
+    L.loop_n ~axis:red_ax lane48 48
+      (L.set_at s48 f0 (L.add (L.get s48 [| f0 |]) (L.get v48 [| it lane48 |])))
+  in
+  let o48 =
+    build_opt ~name:"v1463_48" ~materialized:[ v48; s48 ] (mk48 ~red_ax:LL.Serial)
+      (mk48 ~red_ax:LL.Workgroup_reduce)
+  in
+  let mult_refused =
+    match Ir.Schedule.Validated.check ~facts:cuda_facts o48 with
+    | Error
+        (Ir.Schedule.Warp_reduce_violation
+           (Ir.Schedule.Warp_reduce_extent_not_warp_multiple { extent = 48; warp = 32; _ })) ->
+        true
+    | _ -> false
+  in
+  (* Debug logging enabled -> Warp_reduce_debug_logging. *)
+  let v32 = vnode ~dims:[| 32 |] "v1463_32_v" and s32 = vnode "v1463_32_s" in
+  List.iter [ v32; s32 ] ~f:L.materialize;
+  let lane32 = L.sym () in
+  let mk32 ~red_ax =
+    L.loop_n ~axis:red_ax lane32 32
+      (L.set_at s32 f0 (L.add (L.get s32 [| f0 |]) (L.get v32 [| it lane32 |])))
+  in
+  let o32 =
+    build_opt ~name:"v1463_32" ~materialized:[ v32; s32 ] (mk32 ~red_ax:LL.Serial)
+      (mk32 ~red_ax:LL.Workgroup_reduce)
+  in
+  let o32_ok = Result.is_ok (Ir.Schedule.Validated.check ~facts:cuda_facts o32) in
+  let debug_refused =
+    let saved_dbg = Utils.settings.debug_log_from_routines
+    and saved_lvl = Utils.settings.log_level in
+    Exn.protect
+      ~f:(fun () ->
+        Utils.settings.debug_log_from_routines <- true;
+        Utils.settings.log_level <- 2;
+        match Ir.Schedule.Validated.check ~facts:cuda_facts o32 with
+        | Error (Ir.Schedule.Warp_reduce_violation (Ir.Schedule.Warp_reduce_debug_logging _)) ->
+            true
+        | _ -> false)
+      ~finally:(fun () ->
+        Utils.settings.debug_log_from_routines <- saved_dbg;
+        Utils.settings.log_level <- saved_lvl)
+  in
+  (* Dynamic access of swizzled tile -> Dynamic_access_of_transformed_tile. *)
+  let sw_tn = vnode ~dims:[| 32 |] "v1463_sw_tn" in
+  L.materialize sw_tn;
+  let dyn_i = L.sym () in
+  let raw_dyn =
+    L.loop_n ~axis:LL.Serial dyn_i 32
+      (L.scatter ~tn:sw_tn ~idcs:[| f0 |] ~dyn_axis:0
+         ~dyn_value:(L.embed dyn_i, L.iprec ())
+         (L.c 1.0))
+  in
+  let o_dyn =
+    let raw_plain = L.loop_n ~axis:LL.Serial dyn_i 32 (L.set_at sw_tn (it dyn_i) (L.c 1.0)) in
+    let base =
+      L.optimize_scoped ~materialized:[ sw_tn ] ~name:"v1463_dyn_sw" ~raw:raw_plain raw_dyn
+    in
+    { base with LL.swizzled = Map.singleton (module Tn) sw_tn LL.Swizzle_elem }
+  in
+  let dyn_refused =
+    match Ir.Schedule.Validated.check ~facts:cuda_facts o_dyn with
+    | Error (Ir.Schedule.Dynamic_access_of_transformed_tile { tn; is_write = true }) ->
+        Tn.equal tn sw_tn
+    | _ -> false
+  in
+  p
+    "Validated.check types extra workgroup axes, missing staging, non-warp-multiple, debug \
+     logging, and dynamic access of a swizzled tile (while admitting the valid 32-lane control)"
+    (extra_refused && no_staging_refused && mult_refused && debug_refused && o32_ok && dyn_refused)
