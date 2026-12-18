@@ -47,6 +47,7 @@ abstract module type shadows an opened concrete module type: true
 opened abstract module type shadowing an outer concrete one produces zero unresolved entries: true
 opened abstract module type shadows an enclosing concrete module type: true
 including an abstract module type fails closed naming the abstract module type: true
-ordinary with module type equality produces zero unresolved entries: true
-ordinary with module type equality makes an abstract binding concrete in caller scope: true
-with module and nested with module type equalities fail closed without leaking RHS members: true
+ordinary with type equality produces zero unresolved entries: true
+ordinary with type equality exports the constrained signature: true
+with module type equalities fail closed without partially resolving dependent bindings: true
+with module equalities fail closed without leaking RHS members: true

@@ -49,26 +49,26 @@
       functors) export only [mty] and hide implementation-only helpers.
     - Recognised [include] targets: [Pmty_signature], [Pmty_functor] (validating every parameter
       signature — named or anonymous — without exporting its items and binding named parameters in
-      lexical scope before walking the body), [Pmty_with] (retaining ordinary [=] constraints
-      [Pwith_type] and unqualified [Pwith_modtype] — updating exported members and bindings with the
-      RHS in the caller's declaration scope — and refusing destructive [:=] constraints
-      [Pwith_typesubst], [Pwith_modsubst], [Pwith_modtypesubst], [Pwith_module], and nested
-      qualified [with module type] constraints as unsupported forms), [Pmty_typeof] (over
-      [Pmod_constraint], validating the constrained module expression without exporting its
-      unexposed items before exporting the constraining signature; [Pmod_structure]; [Pmod_functor],
-      validating parameter signatures and binding named parameters; [Pmod_apply], validating the
-      argument expression without exporting its items before resolving the functor;
-      [Pmod_apply_unit]; and unqualified [Pmod_ident] resolved against lexical [module] scopes or
-      [~resolve_module]), and unqualified [Pmty_ident] resolved against lexical [module type] scopes
-      (where abstract [module type S] declarations carry an explicit shadowing entry in both lookup
-      and exported environments, and an [include] of an abstract module type is refused). Local
-      module and module-type aliases capture their declaration environment so nested shadowing does
-      not rebind them.
+      lexical scope before walking the body), [Pmty_with] (retaining only ordinary type equalities
+      [Pwith_type], which cannot add, remove, or rebind modules, module types, or exported names,
+      and refusing destructive [:=] constraints [Pwith_typesubst], [Pwith_modsubst],
+      [Pwith_modtypesubst] as well as module and module-type equalities [Pwith_module] and
+      [Pwith_modtype] as unsupported forms), [Pmty_typeof] (over [Pmod_constraint], validating the
+      constrained module expression without exporting its unexposed items before exporting the
+      constraining signature; [Pmod_structure]; [Pmod_functor], validating parameter signatures and
+      binding named parameters; [Pmod_apply], validating the argument expression without exporting
+      its items before resolving the functor; [Pmod_apply_unit]; and unqualified [Pmod_ident]
+      resolved against lexical [module] scopes or [~resolve_module]), and unqualified [Pmty_ident]
+      resolved against lexical [module type] scopes (where abstract [module type S] declarations
+      carry an explicit shadowing entry in both lookup and exported environments, and an [include]
+      of an abstract module type is refused). Local module and module-type aliases capture their
+      declaration environment so nested shadowing does not rebind them.
     - Fail-closed rule: any [include] target outside those resolved forms — an absent sibling
       module, a qualified module or module-type path, an unknown or abstract module-type name, a
-      destructive [with ... := ...] constraint, or an unrecognised module expression or module type
-      — is recorded in [unresolved_includes] with both the including file path and the unresolved or
-      unsupported form, and fails the scan.
+      destructive [with ... := ...], [with module ... = ...], or [with module type ... = ...]
+      constraint, or an unrecognised module expression or module type — is recorded in
+      [unresolved_includes] with both the including file path and the unresolved or unsupported
+      form, and fails the scan.
 
     Deliberately out of scope: relative Markdown links (enforced by [markdown_links]), prose outside
     the pipe table, bare unbackticked identifiers, runtime test execution, PPX-generated exports
@@ -609,6 +609,7 @@ let module_exports ?(resolve_module = fun _ -> None) root =
     | Pmty_with (body, constraints) ->
         let has_unsupported = ref false in
         List.iter constraints ~f:(function
+          | Pwith_type _ -> ()
           | Pwith_typesubst ({ txt = lid; loc }, _) ->
               has_unsupported := true;
               record_unresolved ~includer:current_source
@@ -633,34 +634,16 @@ let module_exports ?(resolve_module = fun _ -> None) root =
                 ~module_name:
                   (Printf.sprintf "unsupported with module %s = ... (line %d)" (longident_name lid)
                      loc.loc_start.pos_lnum)
-          | Pwith_modtype ({ txt = (Ldot _ | Lapply _) as lid; loc }, _) ->
+          | Pwith_modtype ({ txt = lid; loc }, _) ->
               has_unsupported := true;
               record_unresolved ~includer:current_source
                 ~module_name:
-                  (Printf.sprintf "nested with module type %s = ... (line %d)" (longident_name lid)
-                     loc.loc_start.pos_lnum)
-          | Pwith_type _ | Pwith_modtype ({ txt = Lident _; _ }, _) -> ());
+                  (Printf.sprintf "unsupported with module type %s = ... (line %d)"
+                     (longident_name lid) loc.loc_start.pos_lnum));
         if !has_unsupported then empty_env
         else
-          let added =
-            visit_mty ~names ~record_exports ~current_source ~visiting ~visiting_locals
-              ~visiting_modtypes ~in_include ~env prefix body
-          in
-          List.fold constraints ~init:added ~f:(fun added (c : Ppxlib.with_constraint) ->
-              match c with
-              | Pwith_modtype ({ txt = Lident mt_name; _ }, rhs_mty) ->
-                  ignore
-                    (visit_mty ~names ~record_exports ~current_source ~visiting ~visiting_locals
-                       ~visiting_modtypes ~in_include:false ~env (mt_name :: prefix) rhs_mty
-                      : env);
-                  let entry =
-                    (next_id (), current_source, Concrete_mty rhs_mty, Lazy.from_val env)
-                  in
-                  { added with modtypes = Map.set added.modtypes ~key:mt_name ~data:entry }
-              | Pwith_type _ | Pwith_typesubst _ | Pwith_modsubst _ | Pwith_modtypesubst _
-              | Pwith_module _
-              | Pwith_modtype ({ txt = Ldot _ | Lapply _; _ }, _) ->
-                  added)
+          visit_mty ~names ~record_exports ~current_source ~visiting ~visiting_locals
+            ~visiting_modtypes ~in_include ~env prefix body
     | Pmty_typeof me ->
         visit_module_expr ~names ~record_exports ~current_source ~visiting ~visiting_locals
           ~visiting_modtypes ~in_include ~env prefix me

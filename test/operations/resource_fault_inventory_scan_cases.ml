@@ -735,35 +735,33 @@ end
     | [ { includer = "abstract_include.mli"; module_name = "abstract module type S" } ] -> true
     | _ -> false);
 
-  (* 20. Ordinary module-type equalities refine bindings; with module and nested forms fail
+  (* 20. Ordinary type equalities resolve; with module and with module type equalities fail
      closed *)
-  let with_modtype_eq_res =
-    Scan.mli_exports ~source:"with_modtype_eq.mli"
+  let with_type_eq_res =
+    Scan.mli_exports ~source:"with_type_eq.mli"
+      {|
+module type S = sig
+  type t
+  val hook : t -> unit
+end
+module Public : sig
+  include S with type t = int
+end
+|}
+  in
+  p_empty "ordinary with type equality produces zero unresolved entries"
+    ~over:with_type_eq_res.resolved_includes with_type_eq_res.unresolved_includes;
+  p "ordinary with type equality exports the constrained signature"
+    (Set.mem with_type_eq_res.exports "Public.t" && Set.mem with_type_eq_res.exports "Public.hook");
+  let unsupported_with_eq_res =
+    Scan.mli_exports ~source:"unsupported_with_eq.mli"
       {|
 module type S = sig
   val hook : int
 end
 module type Box = sig
   module type S
-end
-module Public : sig
-  include Box with module type S = S
-  module Via : S
-  include S
-end
-|}
-  in
-  p_empty "ordinary with module type equality produces zero unresolved entries"
-    ~over:with_modtype_eq_res.resolved_includes with_modtype_eq_res.unresolved_includes;
-  p "ordinary with module type equality makes an abstract binding concrete in caller scope"
-    (Set.mem with_modtype_eq_res.exports "Public.S.hook"
-    && Set.mem with_modtype_eq_res.exports "Public.Via.hook"
-    && Set.mem with_modtype_eq_res.exports "Public.hook");
-  let unsupported_with_eq_res =
-    Scan.mli_exports ~source:"unsupported_with_eq.mli"
-      {|
-module type S = sig
-  val hook : int
+  module M : S
 end
 module Real : sig
   val hidden : int
@@ -776,6 +774,9 @@ module type Outer = sig
     module type S
   end
 end
+module Public_mty : sig
+  include Box with module type S = S
+end
 module Public_mod : sig
   include Mod_box with module M = Real
 end
@@ -784,12 +785,19 @@ module Public_nested_mty : sig
 end
 |}
   in
-  p "with module and nested with module type equalities fail closed without leaking RHS members"
+  p "with module type equalities fail closed without partially resolving dependent bindings"
+    (List.exists unsupported_with_eq_res.unresolved_includes ~f:(fun u ->
+         String.equal u.includer "unsupported_with_eq.mli"
+         && String.is_prefix u.module_name ~prefix:"unsupported with module type S = ... (line ")
+    && List.exists unsupported_with_eq_res.unresolved_includes ~f:(fun u ->
+        String.equal u.includer "unsupported_with_eq.mli"
+        && String.is_prefix u.module_name
+             ~prefix:"unsupported with module type Inner.S = ... (line ")
+    && (not (Set.mem unsupported_with_eq_res.exports "Public_mty.M.hook"))
+    && not (Set.mem unsupported_with_eq_res.exports "Public_mty.S.hook"));
+  p "with module equalities fail closed without leaking RHS members"
     (List.exists unsupported_with_eq_res.unresolved_includes ~f:(fun u ->
          String.equal u.includer "unsupported_with_eq.mli"
          && String.is_prefix u.module_name ~prefix:"unsupported with module M = ... (line ")
-    && List.exists unsupported_with_eq_res.unresolved_includes ~f:(fun u ->
-        String.equal u.includer "unsupported_with_eq.mli"
-        && String.is_prefix u.module_name ~prefix:"nested with module type Inner.S = ... (line ")
     && (not (Set.mem unsupported_with_eq_res.exports "Public_mod.M.hidden"))
     && not (Set.mem unsupported_with_eq_res.exports "Public_mod.hidden"))
