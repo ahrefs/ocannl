@@ -77,17 +77,14 @@ let minted_tile_id (opt, op) =
   let before = tiles opt in
   match
     List.filter
-      (tiles (Sched.apply_classified [ op ] opt))
+      (tiles (Sched.or_raise_transform (Sched.apply_classified [ op ] opt)))
       ~f:(fun tn -> not (List.mem before tn ~equal:Tn.equal))
   with
   | [ tile ] -> Some tile.Tn.id
   | _ -> None
 
 let refusal_detail f =
-  match f () with
-  | exception Outcome.Cause_at (Outcome.Transform, Outcome.Illegal_schedule { detail; _ }) ->
-      Some detail
-  | _ -> None
+  match f () with Error (Outcome.Illegal_schedule { detail; _ }) -> Some detail | _ -> None
 
 (* [op] refuses on [opt] with a detail starting [prefix] (and containing [substring], if given),
    leaving [opt] as it was and consuming no tile or symbol id. *)
@@ -213,7 +210,7 @@ let () =
   refuses_cleanly ~what:"privatize, refusing left copy" ~prefix:"Schedule.Privatize: no accesses of"
     opt privatize;
   let opt, privatize = privatize_program ~both:true "g9_priv_both" in
-  let applied = Sched.apply_classified [ privatize ] opt in
+  let applied = Sched.or_raise_transform (Sched.apply_classified [ privatize ] opt) in
   (* Tile ids in order of first appearance in the result: the left copy's first. *)
   let seen = ref [] in
   walk applied.LL.llc ~on_set:(fun tn ->
@@ -282,7 +279,9 @@ let () =
   (* Positive control: the plain lowered fold applies [Fold_mma] and mints two shared tiles. *)
   let valid_opt, valid_op, q_tn, v_tn = fold_attention ~query_indexed_v:false ~name:"g9_fm_ok" in
   let before_tiles = tiles valid_opt in
-  let applied = Sched.apply_classified [ valid_op ] (LL.hermetic_copy valid_opt) in
+  let applied =
+    Sched.or_raise_transform (Sched.apply_classified [ valid_op ] (LL.hermetic_copy valid_opt))
+  in
   let minted =
     List.filter (tiles applied) ~f:(fun tn -> not (List.mem before_tiles tn ~equal:Tn.equal))
   in

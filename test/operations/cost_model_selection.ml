@@ -551,7 +551,10 @@ let () =
               Autotune.segment_preset ~presets:`Config ~is_gpu:target.Ll_test.is_gpu
                 ~is_cpu:target.Ll_test.is_cpu ~limits:target.Ll_test.limits pre
             in
-            let o = Ir.Schedule.apply_classified ~static_indices:[] sched pre in
+            let o =
+              Ir.Schedule.or_raise_transform
+                (Ir.Schedule.apply_classified ~static_indices:[] sched pre)
+            in
             Cost_model_fixtures.ranking_seconds ~peak_flops:1e12 ~peak_memory_bandwidth:1e6
               ~rates:
                 {

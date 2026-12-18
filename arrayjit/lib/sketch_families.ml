@@ -1313,9 +1313,9 @@ let matmul_interchange (opt : LL.optimized) : (Sched.schedule * LL.optimized * m
       match candidate stmt with
       | Some ops when legal ops -> (
           match Sched.apply_classified ops (LL.hermetic_copy opt) with
-          | swapped ->
+          | Ok swapped ->
               Option.map (detect_matmul swapped.LL.llc) ~f:(fun site -> (ops, swapped, site))
-          | exception Outcome.Cause_at _ -> None)
+          | Error _ -> None)
       | _ -> None)
 
 (* The matmul site of [opt] as every seeding and schedule-construction entry point sees it: the
@@ -3407,8 +3407,8 @@ let coalesce_reduction_pair ?(static_indices = []) (opt : LL.optimized) ~outer ~
   | Sched.Op_legal -> (
       let hermetic = LL.hermetic_copy opt in
       match Sched.apply_classified ~static_indices [ op ] hermetic with
-      | coalesced -> Some (merged, coalesced)
-      | exception Outcome.Cause_at _ -> None)
+      | Ok coalesced -> Some (merged, coalesced)
+      | Error _ -> None)
 
 let coalesced ~(layout : coalesce_layout) (opt : LL.optimized) :
     (Sched.schedule * LL.optimized) option =
@@ -3464,8 +3464,8 @@ let coalesced ~(layout : coalesce_layout) (opt : LL.optimized) :
               let prefix = zero_ops @ [ fst (Sched.coalesce ~outer:h ~inner:site.m_j) ] in
               let hermetic = LL.hermetic_copy opt in
               match Sched.apply_classified prefix hermetic with
-              | exception Outcome.Cause_at _ -> None
-              | prepared -> Some (prefix, prepared))))
+              | Error _ -> None
+              | Ok prepared -> Some (prefix, prepared))))
 
 let coalesce_prefix ~layout (opt : LL.optimized) : Sched.schedule option =
   Option.map (coalesced ~layout opt) ~f:fst

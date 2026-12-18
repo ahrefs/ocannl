@@ -1672,13 +1672,14 @@ val seeded_hopeless_cut : bool Seam.t
     split singles alone lost in none, and the 1.05 ratio is the suspect. Kept, and exercised by its
     tests, for the follow-up that measures another ratio. Exposed for tests. *)
 
-val on_privatize_proposal : (target:Ir.Tnode.t -> over:Ir.Indexing.symbol -> unit) Seam.t
-(** Fault-injection seam (gh-ocannl-1438): called with each proposal just before
-    {!privatize_extension} validates it, inside the validation's refusal boundary, so a typed
-    refusal ([Ir.Schedule_outcome.Cause_at]) raised from it drops the proposal as the op's own
-    refusal would. No workload of the tuning corpus reaches a real refusal on cc, so this is how a
-    test puts a dropped proposal through a real search. The default is a no-op and no configuration
-    selects it. *)
+val on_privatize_proposal :
+  (target:Ir.Tnode.t -> over:Ir.Indexing.symbol -> (unit, Ir.Schedule_outcome.cause) Result.t)
+  Seam.t
+(** Fault-injection seam (gh-ocannl-1438, gh-ocannl-1463): called with each proposal just before
+    {!privatize_extension} validates it; returning [Error cause] drops the proposal as the op's own
+    refusal would, while an untyped exception escapes as a bug. No workload of the tuning corpus
+    reaches a real refusal on cc, so this is how a test puts a dropped proposal through a real
+    search. The default returns [Ok ()] and no configuration selects it. *)
 
 val on_candidate_preflight : (string -> unit) Seam.t
 (** Fault-injection seam for the pre-dispatch containment tests (gh-ocannl-564), called with a

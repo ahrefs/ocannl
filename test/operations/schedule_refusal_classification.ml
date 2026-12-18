@@ -59,16 +59,19 @@ let () =
   let refusal_prefix = "Schedule.Fuse_epilogue: " in
   let refusal_detail =
     match Sched.apply_classified refused opt with
-    | (_ : LL.optimized) -> None
-    | exception Outcome.Cause_at (Outcome.Transform, Outcome.Illegal_schedule { check; detail })
-      when String.equal check "Schedule.apply" ->
+    | Ok (_ : LL.optimized) -> None
+    | Error (Outcome.Illegal_schedule { check; detail }) when String.equal check "Schedule.apply" ->
         Some detail
+    | Error _ -> None
   in
   p "the Fuse_epilogue precondition refusal is raised typed, as Illegal_schedule at Transform"
     (Option.exists refusal_detail ~f:(String.is_prefix ~prefix:refusal_prefix));
   List.iter [ true; false ] ~f:(fun strict ->
       pf "strict=%b: the refusal reads as a classified decline carrying the refusal" strict
-        (match classify ~strict (fun () -> Sched.apply_classified refused opt) with
+        (match
+           classify ~strict (fun () ->
+               Sched.or_raise_transform (Sched.apply_classified refused opt))
+         with
         | Error
             (Outcome.Classified
                { phase = Outcome.Transform; cause = Outcome.Illegal_schedule { detail; _ }; _ }) ->
@@ -79,23 +82,29 @@ let () =
     | (_ : LL.optimized) -> false
     | exception Invalid_argument detail -> Option.equal String.equal (Some detail) refusal_detail);
   let applies () =
-    match Sched.apply_classified benign opt with (_ : LL.optimized) -> true | exception _ -> false
+    match Sched.apply_classified benign opt with Ok (_ : LL.optimized) -> true | Error _ -> false
   in
   p "the benign schedule applies without the injection" (applies ());
   p "an injected Invalid_argument escapes apply_classified untyped"
     (Sched.with_transform_fault fault (fun () ->
          match Sched.apply_classified benign opt with
-         | (_ : LL.optimized) -> false
+         | Ok (_ : LL.optimized) | Error _ -> false
          | exception Invalid_argument detail -> String.equal detail injected));
   p "strict: an untyped transform exception is fatal, its own exception and no cause"
     (Sched.with_transform_fault fault (fun () ->
-         match classify ~strict:true (fun () -> Sched.apply_classified benign opt) with
+         match
+           classify ~strict:true (fun () ->
+               Sched.or_raise_transform (Sched.apply_classified benign opt))
+         with
          | Error (Outcome.Fatal { exn = Invalid_argument detail; cause = None; phase; _ }) ->
              String.equal detail injected && Outcome.equal_phase phase Outcome.Transform
          | Ok _ | Error _ -> false));
   p "permissive: the same exception is contained as Unclassified, never as Illegal_schedule"
     (Sched.with_transform_fault fault (fun () ->
-         match classify ~strict:false (fun () -> Sched.apply_classified benign opt) with
+         match
+           classify ~strict:false (fun () ->
+               Sched.or_raise_transform (Sched.apply_classified benign opt))
+         with
          | Error
              (Outcome.Classified
                 { cause = Outcome.Unclassified { exn_constructor = "Invalid_argument"; _ }; _ }) ->
@@ -196,7 +205,10 @@ let () =
   let axis = sym () in
   let live = loop_n axis 2 update in
   let opt = optimize_scoped ~name:"mintable_unroll" ~raw:store live in
-  let result = Sched.apply_classified [ Sched.Unroll { axis; materialize = true } ] opt in
+  let result =
+    Sched.or_raise_transform
+      (Sched.apply_classified [ Sched.Unroll { axis; materialize = true } ] opt)
+  in
   p "the live accumulation control mints a schedule accumulator scope"
     (match result.LL.llc with
     | LL.Set { llsc = LL.Local_scope { mint = LL.Schedule_minted; _ }; _ } -> true
@@ -212,12 +224,15 @@ let () =
           let opt = optimize_scoped ~name:"dead_unroll" ~raw:store dead in
           pf "%s [%d..%d]: materializing Unroll removes the dead body entirely" kind from_ upto
             (match Sched.apply_classified [ Sched.Unroll { axis; materialize = true } ] opt with
-            | result -> ( match result.LL.llc with LL.Noop -> true | _ -> false)
-            | exception _ -> false)));
+            | Ok result -> ( match result.LL.llc with LL.Noop -> true | _ -> false)
+            | Error _ -> false)));
   let axis = sym () in
   let live = loop ~from_:2 ~upto:2 axis store in
   let opt = optimize_scoped ~name:"singleton_unroll" ~raw:store live in
-  let result = Sched.apply_classified [ Sched.Unroll { axis; materialize = true } ] opt in
+  let result =
+    Sched.or_raise_transform
+      (Sched.apply_classified [ Sched.Unroll { axis; materialize = true } ] opt)
+  in
   p "materializing Unroll retains a singleton loop's store"
     (match result.LL.llc with LL.Set _ -> true | _ -> false);
   List.iter
@@ -228,8 +243,9 @@ let () =
       let opt = optimize_scoped ~name:"oversized_unroll" ~raw:store live in
       pf "live [%d..%d]: an unrepresentable trip count refuses typed" from_ upto
         (match Sched.apply_classified [ Sched.Unroll { axis; materialize = true } ] opt with
-        | _ -> false
-        | exception Outcome.Cause_at (Outcome.Transform, Outcome.Illegal_schedule _) -> true))
+        | Ok _ -> false
+        | Error (Outcome.Illegal_schedule _) -> true
+        | Error _ -> false))
 
 (* gh-ocannl-2099: a live range the integer type CAN represent may still ask for more copies than a
    process can build. Materializing Unroll refuses past [Sched.max_unroll_copies], typed and before
@@ -252,9 +268,9 @@ let () =
     let before = Stdlib.Gc.minor_words () in
     let result =
       match Sched.apply_classified [ Sched.Unroll { axis; materialize = true } ] opt with
-      | result -> Ok result.LL.llc
-      | exception Outcome.Cause_at (Outcome.Transform, Outcome.Illegal_schedule { detail; _ }) ->
-          Error detail
+      | Ok result -> Ok result.LL.llc
+      | Error (Outcome.Illegal_schedule { detail; _ }) -> Error detail
+      | Error cause -> Error (Outcome.detail_of_cause cause)
     in
     (result, Stdlib.Gc.minor_words () -. before)
   in

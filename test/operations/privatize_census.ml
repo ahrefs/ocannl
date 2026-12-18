@@ -118,7 +118,9 @@ let census ~what ctx comp (opt : LL.optimized) =
   let tuned, _ =
     Autotune.with_uncontended_test_windows (fun () ->
         Autotune.Seam.with_value Autotune.on_privatize_proposal
-          (fun ~target:_ ~over:_ -> Int.incr proposals)
+          (fun ~target:_ ~over:_ ->
+            Int.incr proposals;
+            Ok ())
           (fun () ->
             Autotune.tune ~search:true ~rounds:0 ~repeats:1 ~cache_dir:""
               ~report:(fun r -> report := Some r)
@@ -148,8 +150,8 @@ let census ~what ctx comp (opt : LL.optimized) =
                 let a_where = where ^ " " ^ Autotune.sketch_params_label p in
                 let a_refusal =
                   match Sched.apply_classified ~static_indices:[] sched (scratch seg) with
-                  | (_ : LL.optimized) -> None
-                  | exception Outcome.Cause_at (_, cause) -> Some cause
+                  | Ok (_ : LL.optimized) -> None
+                  | Error cause -> Some cause
                 in
                 sketch_seen := !sketch_seen @ [ { a_where; a_targets = targets; a_refusal } ]))
   in

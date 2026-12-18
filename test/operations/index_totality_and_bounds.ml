@@ -37,8 +37,9 @@ let privatize_refusal ?(static_indices = []) ~name ~target ~over llc =
       [ Sched.Privatize { target; over; acc_prec = single } ]
       opt
   with
-  | (_ : LL.optimized) -> None
-  | exception Outcome.Cause_at (_, Outcome.Illegal_schedule { check; _ }) -> Some check
+  | Ok (_ : LL.optimized) -> None
+  | Error (Outcome.Illegal_schedule { check; _ }) -> Some check
+  | Error _ -> None
 
 let simplify_and_count ~static_indices cond =
   let ip = Ops.index_prec () in

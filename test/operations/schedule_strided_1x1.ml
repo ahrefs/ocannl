@@ -285,7 +285,10 @@ let candidate name s transform =
 
 let run_whole_candidate name s q =
   candidate name s (fun opt ->
-      [ Sched.apply_classified (Autotune.sketch_schedule ~accum_prec ~p:q opt) opt ])
+      [
+        Sched.or_raise_transform
+          (Sched.apply_classified (Autotune.sketch_schedule ~accum_prec ~p:q opt) opt);
+      ])
 
 (* The [F_sketch] candidate scheduling the segment keyed [key] by [q]; also whether a final
    [`Normal] segment carried that key, so a segmentation that drifted from the enumerated one cannot

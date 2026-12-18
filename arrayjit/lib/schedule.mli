@@ -825,7 +825,8 @@ val apply :
     hardware loop the entry already holds inside a scope is left to the ops, which can repair it,
     and to the compile gates. Likewise when a [Privatize] tile minted earlier in the same
     application gets a hardware-typed loop inside its per-thread lifetime (see [Privatize] in
-    {!optop}); a tile minted by an earlier [apply] is not seen.
+    {!optop}); tiles persisted on {!Low_level.optimized.privatized_tiles} from earlier applications
+    are enforced as well (gh-ocannl-1463).
 
     The barrier elision (gh-ocannl-487, widened to every staged anchor by gh-ocannl-567) is a
     synchronization-only rewrite — bitwise identical output, on every backend path. It rests on the
@@ -837,19 +838,32 @@ val apply :
     (a rotor body's leading barrier, against the previous iteration's bracket) stays pipelined-only,
     and a depth-1 k-block keeps the barrier between its loads and its compute. *)
 
+type refusal = Schedule_outcome.cause
+(** A deliberate schedule-transform or sketch-builder decline returned as a value (gh-ocannl-1463
+    Slice 3): carries the exact {!Schedule_outcome.cause} ([Illegal_schedule] or [Unsupported])
+    whose census key and detail {!Schedule_outcome.key_of_cause} and
+    {!Schedule_outcome.detail_of_cause} read. *)
+
+val or_raise_transform : ('a, refusal) Result.t -> 'a
+(** Transport adapter for legacy/callback boundaries whose signature requires a value or a
+    classified exception (such as [?lowered_transform] and fission callbacks inside
+    {!Schedule_outcome.protect}): returns [v] on [Ok v], or raises {!Schedule_outcome.Cause_at}
+    [(Transform, cause)] on [Error cause]. *)
+
 val apply_classified :
   ?static_indices:Indexing.static_symbol list ->
   schedule ->
   Low_level.optimized ->
-  Low_level.optimized
+  (Low_level.optimized, refusal) Result.t
 (** Internal candidate-facing variant of {!apply}. An op precondition refusal (an op referencing a
-    loop absent at its point in the schedule, or violating a precondition of {!optop}) raises
-    {!Schedule_outcome.Cause_at} [(Transform, Illegal_schedule { check = "Schedule.apply"; _ })],
-    which a search counts as a declined candidate. Every other exception escaping the transforms or
-    the finalization passes -- a bare [Invalid_argument], an array bound, a [List.zip_exn] -- is a
-    transform bug and propagates untyped, hence fatal under [strict_failure_classification]
-    (gh-ocannl-1323); so does the refusal of an impure entry program, which is the routine's fault
-    rather than the candidate's (see {!apply}, gh-ocannl-2314). *)
+    loop absent at its point in the schedule, or violating a precondition of {!optop}) returns
+    [Error (Illegal_schedule { check; detail })] (with [check = "Schedule.apply"] by default), which
+    callers handle as a value or lift at {!Schedule_outcome.protect} boundaries via
+    {!or_raise_transform}. Every other exception escaping the transforms or the finalization passes
+    -- a bare [Invalid_argument], an array bound, a [List.zip_exn] -- is a transform bug and
+    propagates untyped, hence fatal under [strict_failure_classification] (gh-ocannl-1323); so does
+    the refusal of an impure entry program, which is the routine's fault rather than the candidate's
+    (see {!apply}, gh-ocannl-2314). *)
 
 val privatized_tile_widens : tile:Tnode.t -> Low_level.t -> bool
 (** The re-check of a [Privatize] tile minted at the accumulator residency (gh-ocannl-1151): every
@@ -864,12 +878,14 @@ val rekey_scope_ids : base_ids:Low_level.scope_id list -> tile:Tnode.t -> Low_le
     [Low_level.map_scalar_children]), leaving every other scope id untouched (gh-ocannl-2686). Used
     by [Privatize] when widening a scope-form accumulation base; exposed for tests. *)
 
-val with_transform_fault : (optop -> unit) -> (unit -> 'a) -> 'a
-(** Test seam (gh-ocannl-1323): [with_transform_fault fault body] runs [body] with [fault] called on
-    each op just before {!apply} / {!apply_classified} / {!schedule_legality} applies it (counting
-    its calls counts the ops dispatched), so a test can make a transform raise what a transform bug
-    raises — a genuine bug has no stable trigger. The calling domain's previous fault is restored on
-    return or exception; the default is a no-op and no configuration selects it. *)
+val with_transform_fault : (optop -> (unit, refusal) Result.t) -> (unit -> 'a) -> 'a
+(** Test seam (gh-ocannl-1323, gh-ocannl-1463): [with_transform_fault fault body] runs [body] with
+    [fault] called on each op just before {!apply} / {!apply_classified} / {!schedule_legality}
+    applies it (counting its calls counts the ops dispatched). Returning [Error refusal] injects a
+    deliberate candidate refusal through the typed [Result.t] path; raising an exception injects a
+    transform bug (untyped, fatal under strict classification) — a genuine bug has no stable
+    trigger. The calling domain's previous fault is restored on return or exception; the default
+    returns [Ok ()] and no configuration selects it. *)
 
 type op_verdict = Op_legal | Op_illegal of string | Op_unknown of string
 [@@deriving sexp_of, equal]
