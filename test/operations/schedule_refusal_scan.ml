@@ -1,15 +1,15 @@
-(* gh-ocannl-1323: a schedule op refuses typed, or the raise is an invariant -- never a bare
-   [invalid_arg] in between.
+(* gh-ocannl-1323, gh-ocannl-1463: a schedule op refuses via [Result.t], or the raise is an
+   invariant -- never a bare [invalid_arg] in between.
 
-   [Schedule.apply_classified] passes through only the refusals the ops raise typed
-   ([Schedule.refuse], a [Schedule_outcome.Cause_at (Transform, Illegal_schedule _)]); any other
-   exception escaping schedule application is a transform bug, fatal under
-   [strict_failure_classification]. A new op precondition written the old way, as a bare
-   [invalid_arg], would therefore end a search instead of declining one candidate -- loudly on the C
-   backends, but on the GPU-only paths (Tensorize, cooperative Stage, Fold_mma) only on a GPU sweep.
-   This scan makes the choice explicit where it is written: every untyped raise that schedule
-   application can reach in [arrayjit/lib/schedule.ml] carries its own [(* invariant: ... *)]
-   comment, saying why reaching it is a bug rather than a property of the candidate.
+   [Schedule.apply_classified] returns [Result.t] directly for the refusals the ops return through
+   [Schedule.refuse] ([Error (Illegal_schedule _)]); any exception escaping schedule application is
+   a transform bug, fatal under [strict_failure_classification]. Because OCaml has no checked
+   exceptions, a new op precondition written the old way, as a bare [invalid_arg], still type-checks
+   inside a [Result.t]-returning transform and would end a search instead of declining one candidate
+   -- loudly on the C backends, but on the GPU-only paths (Tensorize, cooperative Stage, Fold_mma)
+   only on a GPU sweep. This scan makes the choice explicit where it is written: every untyped raise
+   that schedule application can reach in [arrayjit/lib/schedule.ml] carries its own [(* invariant:
+   ... *)] comment, saying why reaching it is a bug rather than a property of the candidate.
 
    What "can reach" means here: everything bound before [apply_classified], the body of both
    [apply_classified] and [apply], which calls it. OCaml's definition order makes that the whole of
@@ -22,12 +22,12 @@
    [marker_window] lines above it, and each marker answers for one site only, so one comment cannot
    vouch for a neighbour it was not written about.
 
-   gh-ocannl-1390 lifts the same rule one level up, to the sketch builder: [Sketch_families]'
-   applicability preconditions refuse typed through its own [refuse] (an [Illegal_schedule] at check
-   ["Autotune.sketch"]) instead of a blanket conversion of every [Invalid_argument] escaping
-   [sketch_schedule], so every untyped raise bound before [sketch_schedule] in
-   [arrayjit/lib/sketch_families.ml] carries the same marker. Each scanned source is named on the
-   command line with its bound and its typed alternative. *)
+   gh-ocannl-1390 and gh-ocannl-1463 lift the same rule one level up, to the sketch builder:
+   [Sketch_families]' applicability preconditions return [Error] through its own [refuse] (an
+   [Illegal_schedule] at check ["Autotune.sketch"]) or [Unsupported] instead of raising, so every
+   untyped raise bound before [sketch_schedule] in [arrayjit/lib/sketch_families.ml] carries the
+   same marker. Each scanned source is named on the command line with its bound and its typed
+   alternative. *)
 
 open Base
 open Stdio

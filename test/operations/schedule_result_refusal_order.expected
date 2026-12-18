@@ -1,0 +1,25 @@
+apply_pad Seq(Staged, Tile_mma): later Tile_mma refusal wins (right-to-left): true
+apply_pad Seq(Tile_mma, Staged): later Staged_compilation refusal wins (right-to-left): true
+coalesce_body Seq(Scan, Tile_mma): later Tile_mma refusal wins (right-to-left): true
+coalesce_body Seq(Tile_mma, Scan): later Scan_loop refusal wins (right-to-left): true
+coalesce_body Set: RHS read refusal wins before LHS write refusal: true
+coalesce_body Set twin: fixing RHS read exposes LHS write refusal: true
+coalesce_body Binop: right operand refusal (y) wins before left operand refusal (x): true
+coalesce_body Binop twin: fixing right operand exposes left operand refusal (x): true
+coalesce_body If: body refusal wins before cond refusal: true
+coalesce_body If twin: fixing body exposes cond read refusal: true
+find_plain_write Seq(Set_dynamic, non-range If): later guarded-write refusal wins: true
+find_plain_write Seq(non-range If, Set_dynamic): later dynamic-write refusal wins: true
+privatize_plan multi-copy Seq(Scan, no-acc): later no-accesses copy wins (right-to-left): true
+privatize_plan multi-copy Seq(no-acc, Scan): later Scan_loop copy wins (right-to-left): true
+collect_source_accesses Seq(write, Get_dynamic): earlier write refusal wins (left-to-right): true
+collect_source_accesses Seq(Get_dynamic, write): earlier Get_dynamic refusal wins (left-to-right): true
+Split_reduce inner-cell obstruction returns typed Error naming Swap remedy: true
+split_reduce_hoist extracts the exact offending inner symbol from Result without raising: true
+ordinary Split_reduce refusal (duplicate copies) returns typed Error naming 2 copies: true
+split_reduce_hoist returns empty on an ordinary Split_reduce refusal (duplicate copies): true
+short-circuiting chain: first op refuses, second op is never dispatched: true
+with_transform_fault returning Error short-circuits on op 1 and returns that exact cause: true
+with_sketch_builder_fault returning Error short-circuits sketch_schedule with that exact cause: true
+sketch_schedule with sk_coalesce=Some refuses on coalesced layout before family_schedule: true
+sketch_schedule twin with sk_coalesce=None reaches family_schedule's no-matmul refusal: true
