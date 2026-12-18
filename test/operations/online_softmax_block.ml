@@ -313,14 +313,22 @@ let reads_node name stmt =
   List.exists (LL.affine_accesses stmt) ~f:(fun (a : Tn.t Ir.Affine.access) ->
       (not a.a_write) && label_is name a.a_tn)
 
-let rec map_gets ~f (s : LL.scalar_t) : LL.scalar_t =
-  match s with
-  | LL.Get (tn, idcs) -> f tn idcs
-  | LL.Unop (op, (a, p)) -> LL.Unop (op, (map_gets ~f a, p))
-  | LL.Binop (op, (a, p), (b, q)) -> LL.Binop (op, (map_gets ~f a, p), (map_gets ~f b, q))
-  | LL.Ternop (op, (a, p), (b, q), (c, r)) ->
-      LL.Ternop (op, (map_gets ~f a, p), (map_gets ~f b, q), (map_gets ~f c, r))
-  | other -> other
+let map_gets ~f (s : LL.scalar_t) : LL.scalar_t =
+  let rec stmt (c : LL.t) : LL.t = LL.map_stmt_children ~stmt ~scalar:go c
+  and read (r : LL.read) : LL.read =
+    match r with
+    | LL.Read_get (tn, idcs) ->
+        let tn, idcs = f tn idcs in
+        LL.Read_get (tn, idcs)
+    | _ -> LL.map_read_children ~stmt ~scalar:go ~read r
+  and go (s : LL.scalar_t) : LL.scalar_t =
+    match s with
+    | LL.Get (tn, idcs) ->
+        let tn, idcs = f tn idcs in
+        LL.Get (tn, idcs)
+    | _ -> LL.map_scalar_children ~stmt ~scalar:go ~read s
+  in
+  go s
 
 let rec map_sets ~f (llc : LL.t) : LL.t =
   match llc with
@@ -335,8 +343,7 @@ let rec replace_node ~from ~into (llc : LL.t) : LL.t =
   | LL.For_loop fl -> LL.For_loop { fl with body = replace_node ~from ~into fl.body }
   | LL.Set st ->
       let llsc =
-        map_gets st.llsc ~f:(fun tn i ->
-            if Tn.equal tn from then LL.Get (into, i) else LL.Get (tn, i))
+        map_gets st.llsc ~f:(fun tn i -> if Tn.equal tn from then (into, i) else (tn, i))
       in
       if Tn.equal st.tn from then LL.Set { st with tn = into; llsc } else LL.Set { st with llsc }
   | other -> other
@@ -359,8 +366,7 @@ module Value_alias = struct
       LL.unflat_lines
         (List.map (LL.flat_lines [ raw ]) ~f:(fun stmt ->
              if reads_node "softmax" stmt then
-               map_sets stmt ~f:(fun tn i ->
-                   if label_is "v" tn then LL.Get (where, i) else LL.Get (tn, i))
+               map_sets stmt ~f:(fun tn i -> if label_is "v" tn then (where, i) else (tn, i))
              else stmt))
     in
     p "a value operand aliasing the masked scores: no fold"
@@ -376,8 +382,7 @@ module Value_alias = struct
       LL.unflat_lines
         (List.map (LL.flat_lines [ raw ]) ~f:(fun stmt ->
              if reads_node "softmax" stmt then
-               map_sets stmt ~f:(fun tn i ->
-                   if label_is "v" tn then LL.Get (e, i) else LL.Get (tn, i))
+               map_sets stmt ~f:(fun tn i -> if label_is "v" tn then (e, i) else (tn, i))
              else stmt))
     in
     p "a value operand aliasing a live row-state definition (the exponentials): no fold"
@@ -513,7 +518,7 @@ let () =
     in
     let redirect stmt =
       if reads_node "softmax" stmt then
-        map_sets stmt ~f:(fun tn i -> if Tn.equal tn softmax then LL.Get (d, i) else LL.Get (tn, i))
+        map_sets stmt ~f:(fun tn i -> if Tn.equal tn softmax then (d, i) else (tn, i))
       else stmt
     in
     let with_copy = insert_before raw ~before:(reads_node "softmax") [ copy ] in
@@ -603,7 +608,7 @@ let () =
     | LL.For_loop fl -> LL.For_loop { fl with body = widen fl.body }
     | LL.Zero_out tn when Tn.equal tn o -> LL.Zero_out wide
     | LL.Set s ->
-        let get tn i = if Tn.equal tn o then LL.Get (wide, slot i) else LL.Get (tn, i) in
+        let get tn i = if Tn.equal tn o then (wide, slot i) else (tn, i) in
         let llsc = map_gets ~f:get s.llsc in
         if Tn.equal s.tn o then LL.Set { s with tn = wide; idcs = slot s.idcs; llsc }
         else LL.Set { s with llsc }

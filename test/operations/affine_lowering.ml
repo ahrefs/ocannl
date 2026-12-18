@@ -55,50 +55,15 @@ let scatter_asgn ~dst ~src proj =
 
 (* --- AC4: inspect the lowered Low_level.t --- *)
 let count_zero_out (llc : LL.t) tn =
-  let n = ref 0 in
-  let rec t = function
-    | LL.Seq (a, b) ->
-        t a;
-        t b
-    | LL.For_loop { body; _ } -> t body
-    | LL.Zero_out z -> if z.Tn.id = tn.Tn.id then Int.incr n
-    | LL.Comment _ | LL.Noop -> ()
-    | LL.Set { llsc; _ } -> ignore llsc
-    | _ -> ()
-  in
-  t llc;
-  !n
+  Ll_test.count_stmt llc ~f:(function LL.Zero_out z -> z.Tn.id = tn.Tn.id | _ -> false)
 
 (* Does the setter of [tn] read [tn] (read-modify-write accumulation)? *)
 let setter_reads_self (llc : LL.t) tn =
   let found = ref false in
-  let rec scal (s : LL.scalar_t) =
-    match s with
-    | LL.Get (g, _) -> if g.Tn.id = tn.Tn.id then found := true
-    | LL.Get_dynamic { tn = g; dyn_value = v, _; _ } ->
-        if g.Tn.id = tn.Tn.id then found := true;
-        scal v
-    | LL.Local_scope { body; _ } -> t body
-    | LL.Ternop (_, (a, _), (b, _), (c, _)) ->
-        scal a;
-        scal b;
-        scal c
-    | LL.Binop (_, (a, _), (b, _)) ->
-        scal a;
-        scal b
-    | LL.Unop (_, (a, _)) -> scal a
-    | LL.Round_read (r, _) -> scal (LL.scalar_of_read r)
-    | _ -> ()
-  and t = function
-    | LL.Seq (a, b) ->
-        t a;
-        t b
-    | LL.For_loop { body; _ } -> t body
-    | LL.Set { tn = stn; llsc; _ } -> if stn.Tn.id = tn.Tn.id then scal llsc
-    | LL.Set_local (_, s) -> scal s
-    | _ -> ()
-  in
-  t llc;
+  Ll_test.walk llc ~on_stmt:(function
+    | LL.Set { tn = stn; llsc; _ } when stn.Tn.id = tn.Tn.id ->
+        Ll_test.walk_scalar llsc ~on_get:(fun g -> if g.Tn.id = tn.Tn.id then found := true)
+    | _ -> ());
   !found
 
 open Verdict.Claims

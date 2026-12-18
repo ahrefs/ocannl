@@ -58,58 +58,21 @@ let inspect (t : Tensor.t) (index_tn : Ir.Tnode.t) : int * int * bool * int =
   let dyn = ref 0 and loops = ref 0 and index_read = ref false and truncs = ref 0 in
   (* Does scalar [s] read [index_tn] via a plain [Get]? Exercises that traversals descend into a
      [Get_dynamic]'s [dyn_value] sub-expression (gh-343 read-tracking). *)
-  let rec reads_index (s : LL.scalar_t) =
-    match s with
-    | Get (g, _) -> Ir.Tnode.equal g index_tn
-    | Get_dynamic { dyn_value = v, _; _ } -> reads_index v
-    | Local_scope { body; _ } -> proc_reads body
-    | Ternop (_, (a, _), (b, _), (c, _)) -> reads_index a || reads_index b || reads_index c
-    | Binop (_, (a, _), (b, _)) -> reads_index a || reads_index b
-    | Unop (_, (a, _)) -> reads_index a
-    | Round_read (r, _) -> reads_index (LL.scalar_of_read r)
-    | _ -> false
-  and proc_reads (llc : LL.t) =
-    match llc with
-    | LL.Seq (a, b) -> proc_reads a || proc_reads b
-    | For_loop { body; _ } -> proc_reads body
-    | Set { llsc; _ } -> reads_index llsc
-    | Set_from_vec { arg = s, _; _ } -> reads_index s
-    | Set_local (_, s) -> reads_index s
-    | _ -> false
+  let reads_index (s : LL.scalar_t) =
+    let found = ref false in
+    Ll_test.walk_scalar s ~on_scalar:(function
+      | LL.Get (g, _) when Ir.Tnode.equal g index_tn -> found := true
+      | _ -> ());
+    !found
   in
-  let rec proc (llc : LL.t) =
-    match llc with
-    | LL.Seq (a, b) ->
-        proc a;
-        proc b
-    | For_loop { body; _ } ->
-        Int.incr loops;
-        proc body
-    | Set { llsc; _ } -> scal llsc
-    | Set_from_vec { arg = s, _; _ } -> scal s
-    | Set_local (_, s) -> scal s
-    | _ -> ()
-  and scal (s : LL.scalar_t) =
-    match s with
-    | Get_dynamic { dyn_value = v, _; _ } ->
-        Int.incr dyn;
-        if reads_index v then index_read := true;
-        scal v
-    | Local_scope { body; _ } -> proc body
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        scal a;
-        scal b;
-        scal c
-    | Binop (_, (a, _), (b, _)) ->
-        scal a;
-        scal b
-    | Unop (op, (a, _)) ->
-        (match op with Ir.Ops.Trunc -> Int.incr truncs | _ -> ());
-        scal a
-    | Round_read (r, _) -> scal (LL.scalar_of_read r)
-    | _ -> ()
-  in
-  proc opt.LL.llc;
+  Ll_test.walk opt.LL.llc
+    ~on_stmt:(function LL.For_loop _ -> Int.incr loops | _ -> ())
+    ~on_scalar:(function
+      | LL.Get_dynamic { dyn_value = v, _; _ } ->
+          Int.incr dyn;
+          if reads_index v then index_read := true
+      | LL.Unop (Ir.Ops.Trunc, _) -> Int.incr truncs
+      | _ -> ());
   (!dyn, !loops, !index_read, !truncs)
 
 let build_embedding id_values =
@@ -367,34 +330,9 @@ let () =
       ~name:"onehot_probe_wide" [] comp_wide.Ir.Assignments.asgns
   in
   let found_iprec = ref None in
-  let rec scan_scalar (s : LL.scalar_t) =
-    begin match s with
+  Ll_test.walk opt_wide.LL.llc ~on_scalar:(function
     | LL.Get_dynamic { dyn_value = _, iprec; _ } -> found_iprec := Some iprec
-    | LL.Local_scope { body; _ } -> scan_ll body
-    | LL.Ternop (_, (a, _), (b, _), (c', _)) ->
-        scan_scalar a;
-        scan_scalar b;
-        scan_scalar c'
-    | LL.Binop (_, (a, _), (b, _)) ->
-        scan_scalar a;
-        scan_scalar b
-    | LL.Unop (_, (a, _)) -> scan_scalar a
-    | LL.Round_read (r, _) -> scan_scalar (LL.scalar_of_read r)
-    | _ -> ()
-    end
-  and scan_ll (ll : LL.t) =
-    begin match ll with
-    | LL.Seq (a, b) ->
-        scan_ll a;
-        scan_ll b
-    | LL.For_loop { body; _ } -> scan_ll body
-    | LL.Set { llsc; _ } -> scan_scalar llsc
-    | LL.Set_from_vec { arg = s, _; _ } -> scan_scalar s
-    | LL.Set_local (_, s) -> scan_scalar s
-    | _ -> ()
-    end
-  in
-  scan_ll opt_wide.LL.llc;
+    | _ -> ());
   p "large-index (IR): Get_dynamic.dyn_value iprec is double, not float32"
     (match !found_iprec with Some prec -> Ir.Ops.equal_prec prec Ir.Ops.double | None -> false);
   (* (2) C-level inspection: emb_wide kernel is [emb_wide_fwd.c]. The dynamic-index cast must track

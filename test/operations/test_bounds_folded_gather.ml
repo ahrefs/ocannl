@@ -59,36 +59,10 @@ let inspect (t : Tensor.t) : int * int * int =
       ~name:"bfg_probe" [] comp.Ir.Assignments.asgns
   in
   let dyn = ref 0 and wheres = ref 0 and truncs = ref 0 in
-  let rec proc (llc : LL.t) =
-    match llc with
-    | LL.Seq (a, b) ->
-        proc a;
-        proc b
-    | For_loop { body; _ } -> proc body
-    | Set { llsc; _ } -> scal llsc
-    | Set_from_vec { arg = s, _; _ } -> scal s
-    | Set_local (_, s) -> scal s
-    | _ -> ()
-  and scal (s : LL.scalar_t) =
-    match s with
-    | Get_dynamic { dyn_value = v, _; _ } ->
-        Int.incr dyn;
-        scal v
-    | Local_scope { body; _ } -> proc body
-    | Ternop (op, (a, _), (b, _), (c, _)) ->
-        (match op with Ir.Ops.Where -> Int.incr wheres | _ -> ());
-        scal a;
-        scal b;
-        scal c
-    | Binop (_, (a, _), (b, _)) ->
-        scal a;
-        scal b
-    | Unop (op, (a, _)) ->
-        (match op with Ir.Ops.Trunc -> Int.incr truncs | _ -> ());
-        scal a
-    | _ -> ()
-  in
-  proc opt.LL.llc;
+  Ll_test.walk opt.LL.llc
+    ~on_ternop:(function Ir.Ops.Where -> Int.incr wheres | _ -> ())
+    ~on_scalar:(function
+      | LL.Get_dynamic _ -> Int.incr dyn | LL.Unop (Ir.Ops.Trunc, _) -> Int.incr truncs | _ -> ());
   (!dyn, !wheres, !truncs)
 
 let () =

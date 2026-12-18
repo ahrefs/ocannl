@@ -286,33 +286,23 @@ let round_products ~targets (code : LL.t) : LL.t * int =
     | None -> llsc
   in
   let rec stmt (c : LL.t) : LL.t =
-    match c with
-    | Set s when is_target s.tn ->
-        let is_acc = function
-          | LL.Get (tn, idcs) ->
-              Tn.equal tn s.tn && Array.equal Ir.Indexing.equal_axis_index idcs s.idcs
-          | _ -> false
-        in
-        Set { s with llsc = scalar (rewrite ~is_acc s.llsc) }
-    | Set s -> Set { s with llsc = scalar s.llsc }
-    | Set_local (id, llsc) when is_target id.LL.tn ->
-        let is_acc = function LL.Get_local id' -> LL.equal_scope_id id id' | _ -> false in
-        Set_local (id, scalar (rewrite ~is_acc llsc))
-    | Set_local (id, llsc) -> Set_local (id, scalar llsc)
-    | Seq (a, b) -> Seq (stmt a, stmt b)
-    | For_loop f -> For_loop { f with body = stmt f.body }
-    | If i -> If { i with body = stmt i.body }
-    | Scan_loop s -> Scan_loop { s with body = stmt s.body }
-    | _ -> c
+    let c =
+      match c with
+      | LL.Set s when is_target s.tn ->
+          let is_acc = function
+            | LL.Get (tn, idcs) ->
+                Tn.equal tn s.tn && Array.equal Ir.Indexing.equal_axis_index idcs s.idcs
+            | _ -> false
+          in
+          LL.Set { s with llsc = rewrite ~is_acc s.llsc }
+      | LL.Set_local (id, llsc) when is_target id.LL.tn ->
+          let is_acc = function LL.Get_local id' -> LL.equal_scope_id id id' | _ -> false in
+          LL.Set_local (id, rewrite ~is_acc llsc)
+      | _ -> c
+    in
+    LL.map_stmt_children ~stmt ~scalar c
   and scalar (e : LL.scalar_t) : LL.scalar_t =
-    match e with
-    | Local_scope s -> Local_scope { s with body = stmt s.body }
-    | Ternop (op, (a, pa), (b, pb), (c, pc)) ->
-        Ternop (op, (scalar a, pa), (scalar b, pb), (scalar c, pc))
-    | Binop (op, (a, pa), (b, pb)) -> Binop (op, (scalar a, pa), (scalar b, pb))
-    | Unop (op, (a, pa)) -> Unop (op, (scalar a, pa))
-    | Round_read (r, t) -> Round_read (LL.descend_read ~stmt ~scalar r, t)
-    | _ -> e
+    LL.map_scalar_children ~stmt ~scalar ~read:(LL.descend_read ~stmt ~scalar) e
   in
   let code = stmt code in
   (code, !count)
@@ -511,51 +501,31 @@ let decision_nodes (code : LL.t) =
             (Tn.debug_name into)
           :: !unreachable
   in
-  let rec stmt (c : LL.t) =
-    match c with
-    | Set { tn; llsc; _ } ->
-        (match llsc with
-        | Binop (op, (a, _), (b, _)) when is_comparison op ->
-            add (Selection tn);
-            operand ~into:tn a;
-            operand ~into:tn b
-        | _ -> ());
-        scalar llsc
-    | Set_local (id, llsc) ->
-        (match llsc with
-        | Binop (op, _, _) when is_comparison op ->
-            unreachable :=
-              Stdlib.Format.asprintf "comparison into the inlined %a" Tn.Debug_name.pp
-                (Tn.debug_name id.LL.tn)
-              :: !unreachable
-        | _ -> ());
-        scalar llsc
-    | Seq (a, b) ->
-        stmt a;
-        stmt b
-    | For_loop { body; _ } | If { body; _ } | Scan_loop { body; _ } -> stmt body
-    | _ -> ()
-  and scalar (e : LL.scalar_t) =
-    match e with
-    | Local_scope { body; _ } -> stmt body
-    | Binop (((Ir.Ops.Relu_gate | Ir.Ops.Satur01_gate) as op), (a, _), (b, _)) ->
-        (match a with
-        | Get (tn, _) -> add (Gate (op, tn))
-        | _ -> unreachable := (Ir.Ops.binop_cd_syntax op ^ " of an expression") :: !unreachable);
-        scalar a;
-        scalar b
-    | Ternop (_, (a, _), (b, _), (c, _)) ->
-        scalar a;
-        scalar b;
-        scalar c
-    | Binop (_, (a, _), (b, _)) ->
-        scalar a;
-        scalar b
-    | Unop (_, (a, _)) -> scalar a
-    | Round_read (r, _) -> scalar (LL.scalar_of_read r)
-    | _ -> ()
+  let open LL.Access_fold in
+  let statement _ () (c : LL.t) =
+    (match c with
+    | Set { tn; llsc = Binop (op, (a, _), (b, _)); _ } when is_comparison op ->
+        add (Selection tn);
+        operand ~into:tn a;
+        operand ~into:tn b
+    | Set_local (id, Binop (op, _, _)) when is_comparison op ->
+        unreachable :=
+          Stdlib.Format.asprintf "comparison into the inlined %a" Tn.Debug_name.pp
+            (Tn.debug_name id.LL.tn)
+          :: !unreachable
+    | _ -> ());
+    Continue ()
   in
-  stmt code;
+  let scalar _ () (e : LL.scalar_t) =
+    (match e with
+    | Binop (((Ir.Ops.Relu_gate | Ir.Ops.Satur01_gate) as op), (a, _), _) -> (
+        match a with
+        | Get (tn, _) -> add (Gate (op, tn))
+        | _ -> unreachable := (Ir.Ops.binop_cd_syntax op ^ " of an expression") :: !unreachable)
+    | _ -> ());
+    Continue ()
+  in
+  fold ~policy:structural ~hooks:{ (hooks ()) with statement; scalar } ~init:() code;
   (List.rev !found, List.dedup_and_sort !unreachable ~compare:String.compare)
 
 (* The decision a cell takes: a selection's value, a gate's side of its threshold; an operand takes

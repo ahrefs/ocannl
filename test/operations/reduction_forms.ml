@@ -1127,24 +1127,12 @@ let execute ~name ~(prog : prog) ~(sched : Sched.schedule) =
 (* The axis kinds a statement's loops carry. What binds a member to the constructor its coverage
    entry credits it with: an op that names an axis kind must leave that kind in the IR it
    produced. *)
-let rec axis_kinds (llc : LL.t) : LL.axis_type list =
-  match llc with
-  | LL.For_loop { axis; body; _ } -> axis :: axis_kinds body
-  | LL.Seq (a, b) -> axis_kinds a @ axis_kinds b
-  | LL.If { body; _ } -> axis_kinds body
-  | LL.Set { llsc; _ } -> scalar_axis_kinds llsc
-  | LL.Set_local (_, llsc) -> scalar_axis_kinds llsc
-  | _ -> []
-
-and scalar_axis_kinds (llsc : LL.scalar_t) : LL.axis_type list =
-  match llsc with
-  | LL.Local_scope { body; _ } -> axis_kinds body
-  | LL.Ternop (_, (a, _), (b, _), (c, _)) ->
-      scalar_axis_kinds a @ scalar_axis_kinds b @ scalar_axis_kinds c
-  | LL.Binop (_, (a, _), (b, _)) -> scalar_axis_kinds a @ scalar_axis_kinds b
-  | LL.Unop (_, (a, _)) -> scalar_axis_kinds a
-  | LL.Round_read (r, _) -> scalar_axis_kinds (LL.scalar_of_read r)
-  | _ -> []
+let axis_kinds (llc : LL.t) : LL.axis_type list =
+  let kinds = ref [] in
+  Ll_test.walk llc ~on_stmt:(function
+    | LL.For_loop { axis; _ } -> kinds := axis :: !kinds
+    | _ -> ());
+  List.rev !kinds
 
 (* {1 The member table}
 

@@ -2658,19 +2658,26 @@ let print_site_census ~limits ~static_indices opt =
         | _ -> None)
     | LL.If { body; _ } -> nest body depth
     | LL.Set { tn; idcs; llsc; _ } -> (
-        let rec gets (sc : LL.scalar_t) =
-          let arg (s, _) = gets s in
-          match sc with
-          | LL.Get (t, i) -> [ (t, i) ]
-          | LL.Ternop (_, a, b, c) -> arg a @ arg b @ arg c
-          | LL.Binop (_, a, b) -> arg a @ arg b
-          | LL.Unop (_, a) -> arg a
-          | LL.Round_read (r, _) -> gets (LL.scalar_of_read r)
-          | _ -> []
+        let has_dynamic = ref false in
+        let gets =
+          let open LL.Access_fold in
+          let policy = { structural with local_scopes = Skip } in
+          let scalar _ acc (sc : LL.scalar_t) =
+            match sc with
+            | LL.Get (t, i) -> Continue ((t, i) :: acc)
+            | LL.Get_dynamic _ ->
+                has_dynamic := true;
+                Prune acc
+            | _ -> Continue acc
+          in
+          fold_scalar ~policy ~hooks:{ (hooks ()) with scalar } ~init:[] llsc
         in
-        let gets = gets llsc in
-        let self (t, i) = phys_equal t tn && Array.equal Ir.Indexing.equal_axis_index i idcs in
-        match List.partition_tf gets ~f:self with _ :: _, [ _; _ ] -> Some (tn, depth) | _ -> None)
+        if !has_dynamic then None
+        else
+          let self (t, i) = phys_equal t tn && Array.equal Ir.Indexing.equal_axis_index i idcs in
+          match List.partition_tf gets ~f:self with
+          | _ :: _, [ _; _ ] -> Some (tn, depth)
+          | _ -> None)
     | _ -> None
   in
   let products (pre : LL.optimized) =

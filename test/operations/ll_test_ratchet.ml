@@ -26,15 +26,6 @@ let exemptions =
     ( "test/operations/schedule_split_reduce.ml",
       Scan.Migration { records = 0; traversals = 7 },
       "links ll_test for operand helpers only; still hand-builds Low_level" );
-    ( "test/operations/test_bounds_folded_gather.ml",
-      Scan.Migration { records = 0; traversals = 2 },
-      "existing migration debt; adopt ll_test when touched" );
-    ( "test/operations/test_one_hot_embedding_backward.ml",
-      Scan.Migration { records = 0; traversals = 4 },
-      "existing migration debt; adopt ll_test when touched" );
-    ( "test/operations/test_one_hot_embedding_lookup.ml",
-      Scan.Migration { records = 0; traversals = 6 },
-      "existing migration debt; adopt ll_test when touched" );
     ( "test/support/ll_builders.ml",
       Scan.Permanent,
       "canonical pure IR builders shared by both packages" );
