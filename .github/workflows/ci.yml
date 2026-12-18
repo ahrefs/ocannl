@@ -962,6 +962,31 @@ jobs:
       env:
         OCANNL_LOG_LEVEL_CC_BACKEND: 3
       run: opam exec -- dune build "@check" "@test/operations/runtest-cc_backend_trace_name" 2>&1 | tee -a "$RUNNER_TEMP/dune-build.log"
+    # All-modules traced build (gh-ocannl-2862) and traced-UTILS runtime tests
+    # (gh-ocannl-2711): every `(env_var OCANNL_LOG_LEVEL_*)` gate declared in
+    # the library dune files is derived at run time and set to 9 (above the
+    # highest `let%track<N>`/`let%debug<N>` level in the tree, 7). A separate
+    # `--build-dir` keeps `_build` intact for the post-check harnesses and
+    # failure-artifact uploads below. `OCANNL_LOG_LEVEL_UTILS: 9` is also
+    # named in `env:` so `ci_matrix.sh`'s step-order check recognises this step
+    # as an OCANNL-configured dune step. Skipped on historical `expected_sha`
+    # dispatches (`!inputs.expected_sha || inputs.expected_sha == github.sha`)
+    # so bisecting pre-fix commits does not fail on missing trace-compile fixes.
+    - name: Check all-modules traced build and traced runtime tests
+      if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.ocaml-compiler == '5.5.x' && matrix.suite == 'main' && startsWith(matrix.shard, '1/') && (!inputs.expected_sha || inputs.expected_sha == github.sha) }}
+      shell: bash
+      env:
+        OCANNL_LOG_LEVEL_UTILS: 9
+      run: |
+        vars=$(sed 's/;.*//' arrayjit/lib/dune tensor/dune lib/dune | tr '\n' ' ' | grep -oE '\(env_var[[:space:]]+OCANNL_LOG_LEVEL_[A-Z0-9_]+\)' | sed -E 's/^\(env_var[[:space:]]+([^)]+)\)$/\1/' | LC_ALL=C sort -u)
+        [ -n "$vars" ] || { echo "No OCANNL_LOG_LEVEL_* declarations found" >&2; exit 1; }
+        printf '%s\n' "$vars" | grep -qx 'OCANNL_LOG_LEVEL_UTILS' || { echo "OCANNL_LOG_LEVEL_UTILS missing from derived gates" >&2; exit 1; }
+        env_args=()
+        for v in $vars; do
+          env_args+=("${v}=9")
+        done
+        echo "Traced build gates (${#env_args[@]}): ${env_args[*]}"
+        env "${env_args[@]}" opam exec -- dune build --build-dir="$RUNNER_TEMP/traced-build" "@check" "@test/operations/runtest-routine_artifact_paths" "@test/operations/runtest-flushing_location_format" 2>&1 | tee -a "$RUNNER_TEMP/dune-build.log"
     # The scan-case type check's project-syntax legs (gh-ocannl-1587): `let%op`
     # and other extension arms of the scan tables, type-checked in their owning
     # modules' contexts, which need the project's libraries the fmt job's
