@@ -47,3 +47,7 @@ abstract module type shadows an opened concrete module type: true
 opened abstract module type shadowing an outer concrete one produces zero unresolved entries: true
 opened abstract module type shadows an enclosing concrete module type: true
 including an abstract module type fails closed naming the abstract module type: true
+ordinary with module type and module equalities produce zero unresolved entries: true
+ordinary with module type equality makes an abstract binding concrete in caller scope: true
+ordinary with module equality updates the module binding in caller scope: true
+nested qualified with module and with module type equalities fail closed naming form and site: true

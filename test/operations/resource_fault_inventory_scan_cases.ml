@@ -733,4 +733,71 @@ end
   p "including an abstract module type fails closed naming the abstract module type"
     (match abstract_include_res.unresolved_includes with
     | [ { includer = "abstract_include.mli"; module_name = "abstract module type S" } ] -> true
-    | _ -> false)
+    | _ -> false);
+
+  (* 20. Ordinary module-type and module equalities refine bindings in caller scope *)
+  let with_modtype_eq_res =
+    Scan.mli_exports ~source:"with_modtype_eq.mli"
+      {|
+module type S = sig
+  val hook : int
+end
+module type Box = sig
+  module type S
+end
+module Real : sig
+  val mod_hook : int
+end
+module type Mod_box = sig
+  module M : sig end
+end
+module Public : sig
+  include Box with module type S = S
+  module Via : S
+  include S
+end
+module Public_mod : sig
+  include Mod_box with module M = Real
+  include module type of M
+end
+|}
+  in
+  p_empty "ordinary with module type and module equalities produce zero unresolved entries"
+    ~over:with_modtype_eq_res.resolved_includes with_modtype_eq_res.unresolved_includes;
+  p "ordinary with module type equality makes an abstract binding concrete in caller scope"
+    (Set.mem with_modtype_eq_res.exports "Public.S.hook"
+    && Set.mem with_modtype_eq_res.exports "Public.Via.hook"
+    && Set.mem with_modtype_eq_res.exports "Public.hook");
+  p "ordinary with module equality updates the module binding in caller scope"
+    (Set.mem with_modtype_eq_res.exports "Public_mod.M.mod_hook"
+    && Set.mem with_modtype_eq_res.exports "Public_mod.mod_hook");
+  let nested_with_eq_res =
+    Scan.mli_exports ~source:"nested_with_eq.mli"
+      {|
+module type S = sig
+  val hook : int
+end
+module Real : sig
+  val mod_hook : int
+end
+module type Outer = sig
+  module Inner : sig
+    module type S
+    module M : sig end
+  end
+end
+module Public_nested_mty : sig
+  include Outer with module type Inner.S = S
+end
+module Public_nested_mod : sig
+  include Outer with module Inner.M = Real
+end
+|}
+  in
+  p "nested qualified with module and with module type equalities fail closed naming form and site"
+    (List.exists nested_with_eq_res.unresolved_includes ~f:(fun u ->
+         String.equal u.includer "nested_with_eq.mli"
+         && String.is_prefix u.module_name ~prefix:"nested with module type Inner.S = ... (line ")
+    && List.exists nested_with_eq_res.unresolved_includes ~f:(fun u ->
+        String.equal u.includer "nested_with_eq.mli"
+        && String.is_prefix u.module_name ~prefix:"nested with module Inner.M = ... (line "))

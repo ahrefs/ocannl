@@ -50,8 +50,10 @@
     - Recognised [include] targets: [Pmty_signature], [Pmty_functor] (validating every parameter
       signature — named or anonymous — without exporting its items and binding named parameters in
       lexical scope before walking the body), [Pmty_with] (retaining ordinary [=] constraints
-      [Pwith_type], [Pwith_module], [Pwith_modtype], and refusing destructive [:=] constraints
-      [Pwith_typesubst], [Pwith_modsubst], [Pwith_modtypesubst] as unsupported forms), [Pmty_typeof]
+      [Pwith_type], unqualified [Pwith_module], and unqualified [Pwith_modtype] — updating exported
+      members and bindings with the RHS in the caller's declaration scope — and refusing destructive
+      [:=] constraints [Pwith_typesubst], [Pwith_modsubst], [Pwith_modtypesubst] as well as nested
+      qualified [with module]/[with module type] constraints as unsupported forms), [Pmty_typeof]
       (over [Pmod_constraint], validating the constrained module expression without exporting its
       unexposed items before exporting the constraining signature; [Pmod_structure]; [Pmod_functor],
       validating parameter signatures and binding named parameters; [Pmod_apply], validating the
@@ -605,36 +607,75 @@ let module_exports ?(resolve_module = fun _ -> None) root =
         visit_mty ~names ~record_exports ~current_source ~visiting ~visiting_locals
           ~visiting_modtypes ~in_include ~env:body_env prefix body
     | Pmty_with (body, constraints) ->
-        let has_destructive = ref false in
+        let has_unsupported = ref false in
         List.iter constraints ~f:(function
           | Pwith_typesubst ({ txt = lid; loc }, _) ->
-              has_destructive := true;
+              has_unsupported := true;
               record_unresolved ~includer:current_source
                 ~module_name:
                   (Printf.sprintf "destructive with type %s := ... (line %d)" (longident_name lid)
                      loc.loc_start.pos_lnum)
           | Pwith_modsubst ({ txt = lid; loc }, _) ->
-              has_destructive := true;
+              has_unsupported := true;
               record_unresolved ~includer:current_source
                 ~module_name:
                   (Printf.sprintf "destructive with module %s := ... (line %d)" (longident_name lid)
                      loc.loc_start.pos_lnum)
           | Pwith_modtypesubst ({ txt = lid; loc }, _) ->
-              has_destructive := true;
+              has_unsupported := true;
               record_unresolved ~includer:current_source
                 ~module_name:
                   (Printf.sprintf "destructive with module type %s := ... (line %d)"
                      (longident_name lid) loc.loc_start.pos_lnum)
-          | Pwith_modtype (_, rhs_mty) ->
-              ignore
-                (visit_mty ~names ~record_exports:false ~current_source ~visiting ~visiting_locals
-                   ~visiting_modtypes ~in_include:false ~env prefix rhs_mty
-                  : env)
-          | Pwith_type _ | Pwith_module _ -> ());
-        if !has_destructive then empty_env
+          | Pwith_module ({ txt = (Ldot _ | Lapply _) as lid; loc }, _) ->
+              has_unsupported := true;
+              record_unresolved ~includer:current_source
+                ~module_name:
+                  (Printf.sprintf "nested with module %s = ... (line %d)" (longident_name lid)
+                     loc.loc_start.pos_lnum)
+          | Pwith_modtype ({ txt = (Ldot _ | Lapply _) as lid; loc }, _) ->
+              has_unsupported := true;
+              record_unresolved ~includer:current_source
+                ~module_name:
+                  (Printf.sprintf "nested with module type %s = ... (line %d)" (longident_name lid)
+                     loc.loc_start.pos_lnum)
+          | Pwith_type _
+          | Pwith_module ({ txt = Lident _; _ }, _)
+          | Pwith_modtype ({ txt = Lident _; _ }, _) ->
+              ());
+        if !has_unsupported then empty_env
         else
-          visit_mty ~names ~record_exports ~current_source ~visiting ~visiting_locals
-            ~visiting_modtypes ~in_include ~env prefix body
+          let added =
+            visit_mty ~names ~record_exports ~current_source ~visiting ~visiting_locals
+              ~visiting_modtypes ~in_include ~env prefix body
+          in
+          List.fold constraints ~init:added ~f:(fun added (c : Ppxlib.with_constraint) ->
+              match c with
+              | Pwith_modtype ({ txt = Lident mt_name; _ }, rhs_mty) ->
+                  ignore
+                    (visit_mty ~names ~record_exports ~current_source ~visiting ~visiting_locals
+                       ~visiting_modtypes ~in_include:false ~env (mt_name :: prefix) rhs_mty
+                      : env);
+                  let entry =
+                    (next_id (), current_source, Concrete_mty rhs_mty, Lazy.from_val env)
+                  in
+                  { added with modtypes = Map.set added.modtypes ~key:mt_name ~data:entry }
+              | Pwith_module ({ txt = Lident mod_name; _ }, rhs_loc) ->
+                  let alias_mty : Ppxlib.module_type =
+                    { pmty_desc = Pmty_alias rhs_loc; pmty_loc = rhs_loc.loc; pmty_attributes = [] }
+                  in
+                  ignore
+                    (visit_mty ~names ~record_exports ~current_source ~visiting ~visiting_locals
+                       ~visiting_modtypes ~in_include:false ~env (mod_name :: prefix) alias_mty
+                      : env);
+                  let entry =
+                    (next_id (), current_source, Local_mty alias_mty, Lazy.from_val env)
+                  in
+                  { added with modules = Map.set added.modules ~key:mod_name ~data:entry }
+              | Pwith_type _ | Pwith_typesubst _ | Pwith_modsubst _ | Pwith_modtypesubst _
+              | Pwith_module ({ txt = Ldot _ | Lapply _; _ }, _)
+              | Pwith_modtype ({ txt = Ldot _ | Lapply _; _ }, _) ->
+                  added)
     | Pmty_typeof me ->
         visit_module_expr ~names ~record_exports ~current_source ~visiting ~visiting_locals
           ~visiting_modtypes ~in_include ~env prefix me
