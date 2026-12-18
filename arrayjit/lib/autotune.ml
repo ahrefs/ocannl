@@ -7048,6 +7048,16 @@ let emit_pre_search_failure (inst : call_instrumentation) ?base ~phase ~candidat
     Stdio.eprintf "autotune: pre-search failure report callback failed: %s\n%!"
       (Exn.to_string report_exn)
 
+(* gh-ocannl-2919: check the operation's settings guard on pre-search paths, emitting one
+   [Pre_search_failure] report before propagating [Utils.Settings_changed]. *)
+let check_settings_pre_search ~inst ~base settings_guard =
+  try SC.check_settings_guard settings_guard
+  with Utils.Settings_changed _ as exn ->
+    let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+    emit_pre_search_failure inst ~base ~phase:Outcome.Transform ~candidate:None
+      ~detail:(Exn.to_string exn) ();
+    Stdlib.Printexc.raise_with_backtrace exn backtrace
+
 (* gh-ocannl-1408: seals the report sink once the call's report is delivered. A {!tune_deferred}
    compile runs after that, and its failure paths ([raise_pre_search], [emit_partial_and_raise])
    would otherwise report a second time. *)
@@ -9504,9 +9514,9 @@ module Make (D : Driver) = struct
      entry directly (rather than performing an [SC.lookup]) so post-search pin-race replay
      (ahrefs/ocannl#2874) can invoke the same validation, hit-report, strict-pin refusal, and
      deferred-relink path on an entry another process committed. *)
-  let replay_cache_entry ?name ~(cfg : search_settings) ~(inst : call_instrumentation) ~facts
-      ~routine_name ~static_indices ~on_relink_fallback ctx comp bindings (base : base)
-      (entry : SC.entry) : searched option =
+  let replay_cache_entry ?name ~settings_guard ~(cfg : search_settings)
+      ~(inst : call_instrumentation) ~facts ~routine_name ~static_indices ~on_relink_fallback ctx
+      comp bindings (base : base) (entry : SC.entry) : searched option =
     let spec =
       match entry.SC.segments with
       (* A fissioned entry with a non-empty [saved] is a split-reduce winner: [saved] is the
@@ -9568,6 +9578,7 @@ module Make (D : Driver) = struct
            raise; release [c.cctx] on exit so its buffers never stay rooted in the backend pool
            table. *)
         try
+          SC.check_settings_guard settings_guard;
           logf "cache hit: %s (best %.4f ms, baseline %.4f ms)" (spec_label spec) entry.SC.best_ms
             entry.SC.baseline_ms;
           let hit_report =
@@ -9663,7 +9674,17 @@ module Make (D : Driver) = struct
               | Some code -> D.link_outcome ~provenance:Outcome.Cache_replay ~candidate code
               | None -> failwith "Autotune: a cache replay compiled without retaining its code"
             with
-            | Ok result -> As_reported result
+            | Ok result -> (
+                (* [D.link_outcome] reads keyed [buffer_aliasing] (backends.ml:1401) and
+                   [gpu_graph_capture] (cuda_backend.ml:1997, hip_backend.ml:2246). *)
+                try
+                  SC.check_settings_guard settings_guard;
+                  As_reported result
+                with exn ->
+                  let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+                  release_quietly ~what:"a deferred cache replay whose settings changed"
+                    (fst result);
+                  Stdlib.Printexc.raise_with_backtrace exn backtrace)
             | Error (Outcome.Classified classified) when pinning ->
                 (* gh-ocannl-2797: strict like the replay itself. The report went out before this
                    compile, so the failure raises without one of its own. *)
@@ -9689,6 +9710,11 @@ module Make (D : Driver) = struct
         with exn ->
           let backtrace = Stdlib.Printexc.get_raw_backtrace () in
           release_quietly ~what:"a cache replay whose hit report failed" c.cctx;
+          (match exn with
+          | Utils.Settings_changed _ ->
+              emit_pre_search_failure inst ~base:(census base) ~phase:Outcome.Transform
+                ~candidate:None ~detail:(Exn.to_string exn) ()
+          | _ -> ());
           Stdlib.Printexc.raise_with_backtrace exn backtrace)
     | Error (Outcome.Classified classified) ->
         (* Stale or corrupt entry: fall through to a fresh search, whose store then overwrites the
@@ -9702,13 +9728,13 @@ module Make (D : Driver) = struct
         None
     | Error (Outcome.Fatal _ as failure) -> raise_pre_search inst ~base:(census base) failure
 
-  let try_cache_replay ?name ~(cfg : search_settings) ~(inst : call_instrumentation) ~facts
-      ~routine_name ~static_indices ~on_relink_fallback ~lineage_refusal ~replay_entry ctx comp
-      bindings (base : base) : searched option =
+  let try_cache_replay ?name ~settings_guard ~(cfg : search_settings) ~(inst : call_instrumentation)
+      ~facts ~routine_name ~static_indices ~on_relink_fallback ~lineage_refusal ~replay_entry ctx
+      comp bindings (base : base) : searched option =
     if base.use_cache && Option.is_none lineage_refusal then
       match Lazy.force replay_entry with
       | Some entry when entry_replayable ~regime:base.regime ~cfg ~digest:base.base_digest entry ->
-          replay_cache_entry ?name ~cfg ~inst ~facts ~routine_name ~static_indices
+          replay_cache_entry ?name ~settings_guard ~cfg ~inst ~facts ~routine_name ~static_indices
             ~on_relink_fallback ctx comp bindings base entry
       | Some entry when entry.SC.budget_cut && String.equal entry.SC.source_digest base.base_digest
         ->
@@ -9741,9 +9767,9 @@ module Make (D : Driver) = struct
               else None))
     else None
 
-  let tune_in_stream_scope ~timing_state ?name ?search ?beam_width ?rounds ?repeats ?timing
-      ?seed_block_sizes ?cache_dir ?keep_fraction ?max_split_reduce_sites ?timing_ctx ?abandon
-      ?call_budget ?report ctx comp bindings : searched =
+  let tune_in_stream_scope ~settings_guard ~timing_state ?name ?search ?beam_width ?rounds ?repeats
+      ?timing ?seed_block_sizes ?cache_dir ?keep_fraction ?max_split_reduce_sites ?timing_ctx
+      ?abandon ?call_budget ?report ctx comp bindings : searched =
     (* gh-ocannl-559: with the search off, [tune] still replays an explicitly provided cache -- a
        pinned schedule is deterministic, and committing one is how a reproducible run keeps a tuned
        schedule -- but never times candidates, whose crowning is the largest cross-machine
@@ -9879,8 +9905,8 @@ module Make (D : Driver) = struct
          [@searchless "a cache hit's relink: no search ran, and nothing is timed or stored"])
       in
       let cached =
-        try_cache_replay ?name ~cfg ~inst ~facts ~routine_name ~static_indices ~on_relink_fallback
-          ~lineage_refusal ~replay_entry ctx comp bindings base
+        try_cache_replay ?name ~settings_guard ~cfg ~inst ~facts ~routine_name ~static_indices
+          ~on_relink_fallback ~lineage_refusal ~replay_entry ctx comp bindings base
       in
       let replayed_abandonment =
         try_abandonment_replay ~cfg ~cache_dir ~abandon ~lineage_refusal ~cached base
@@ -9901,6 +9927,7 @@ module Make (D : Driver) = struct
                [@searchless "a refused lineage: no search runs, and nothing is timed or stored"]))
       | None, Some result, _ -> result
       | None, None, Some (ab, entry) ->
+          check_settings_pre_search ~inst ~base:(census base) settings_guard;
           emit_report inst
             {
               (census base) with
@@ -12642,6 +12669,9 @@ module Make (D : Driver) = struct
                winner's saved form, when the search ships it ([publish_pin]): a pin that does not
                replay would fail every later call strictly, where an unpinned process falls back. *)
             let pin_crown = ref None in
+            (* gh-ocannl-2919: refuse before storing or pinning if any tracked regime-affecting
+               setting changed (including A -> B -> A) since this operation started. *)
+            SC.check_settings_guard settings_guard;
             if use_cache then
               if floor_unmeasured then
                 logf
@@ -12657,9 +12687,6 @@ module Make (D : Driver) = struct
               then
                 logf "%d timing window(s) were refused as unusable: storing no cache entry"
                   !n_timings_contended
-              else if not (String.equal (SC.numerics_tag ()) (SC.regime_numerics regime)) then
-                logf
-                  "numerics policy changed during search: storing no cache entry (gh-ocannl-2875)"
               else (
                 (* gh-ocannl-2797: a pin directory keeps the crown of a search whose other windows
                    were refused: the crown was timed in an admitted window, and what the pin
@@ -12762,7 +12789,13 @@ module Make (D : Driver) = struct
                         `Not_pinned
                       in
                       (* The validating compile is this call's until it is handed back as the
-                         shipped replay: a publication that raises releases it. *)
+                         shipped replay: a settings mismatch or a publication that raises releases
+                         it before publishing anything. *)
+                      (try SC.check_settings_guard settings_guard
+                       with exn ->
+                         let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+                         release_quietly ~what:"the pinned crown's validating replay" c.cctx;
+                         Stdlib.Printexc.raise_with_backtrace exn backtrace);
                       match
                         SC.publish ~dir:cache_dir ~key
                           ~keep:(entry_replayable ~regime ~cfg ~digest:base_digest)
@@ -12783,7 +12816,16 @@ module Make (D : Driver) = struct
                                   failwith
                                     "Autotune: a pinned crown compiled without retaining its code"
                             with
-                            | Ok result -> As_reported result
+                            | Ok result -> (
+                                try
+                                  SC.check_settings_guard settings_guard;
+                                  As_reported result
+                                with exn ->
+                                  let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+                                  release_quietly
+                                    ~what:"a deferred pinned replay whose settings changed"
+                                    (fst result);
+                                  Stdlib.Printexc.raise_with_backtrace exn backtrace)
                             | Error (Outcome.Classified classified) ->
                                 Stdio.eprintf
                                   "autotune: routine %S: its pinned crown's deferred link was \
@@ -12973,7 +13015,15 @@ module Make (D : Driver) = struct
                {!tune_deferred} compile runs after [deliver] sealed it, so its exception propagates
                as it was raised -- a [Raised_at] wrapper included -- with no second sweep. *)
             let ship () =
-              try ship ()
+              try
+                let result = ship () in
+                (try SC.check_settings_guard settings_guard
+                 with exn ->
+                   let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+                   release_quietly ~what:"a shipped routine whose settings changed"
+                     (fst (shipped_routine result));
+                   Stdlib.Printexc.raise_with_backtrace exn backtrace);
+                result
               with exn when not inst.sealed -> escaped exn (Stdlib.Printexc.get_raw_backtrace ())
             in
             match !pin_outcome with
@@ -12996,6 +13046,8 @@ module Make (D : Driver) = struct
                    can spare a replay this same search (gh-ocannl-1136). *)
                 let r = partial_report (Abandoned ab) in
                 release_all_candidates ();
+                (try SC.check_settings_guard settings_guard
+                 with exn -> escaped exn (Stdlib.Printexc.get_raw_backtrace ()));
                 if
                   use_cache
                   && search_measurements_cacheable ~nothing_timed:false
@@ -13020,8 +13072,8 @@ module Make (D : Driver) = struct
                  [Search_died] report. All search candidates and this process's validating compile
                  are already released. *)
               match
-                replay_cache_entry ?name ~cfg ~inst ~facts ~routine_name ~static_indices
-                  ~on_relink_fallback ctx comp bindings base kept_entry
+                replay_cache_entry ?name ~settings_guard ~cfg ~inst ~facts ~routine_name
+                  ~static_indices ~on_relink_fallback ctx comp bindings base kept_entry
               with
               | Some result -> result
               | None ->
@@ -13036,12 +13088,13 @@ module Make (D : Driver) = struct
       ?keep_fraction ?max_split_reduce_sites ?timing_ctx ?abandon ?log ?progress ?report ctx comp
       bindings =
     exclusive_search @@ fun () ->
+    let settings_guard = SC.capture_settings_guard ~operation:"Autotune.tune" () in
     with_streams ?log ?progress (fun () ->
         with_timing_state_restored (fun timing_state ->
             let { report; ship; instrumentation } =
-              tune_in_stream_scope ~timing_state ?name ?search ?beam_width ?rounds ?repeats ?timing
-                ?seed_block_sizes ?cache_dir ?keep_fraction ?max_split_reduce_sites ?timing_ctx
-                ?abandon ?report ctx comp bindings
+              tune_in_stream_scope ~settings_guard ~timing_state ?name ?search ?beam_width ?rounds
+                ?repeats ?timing ?seed_block_sizes ?cache_dir ?keep_fraction ?max_split_reduce_sites
+                ?timing_ctx ?abandon ?report ctx comp bindings
             in
             (* Shipped first, reported after: the report counts the shipping compile, and one that
                raises reports its own failure instead (gh-ocannl-550). A substitute for the searched
@@ -13080,15 +13133,17 @@ module Make (D : Driver) = struct
       ?keep_fraction ?max_split_reduce_sites ?timing_ctx ?abandon ?call_budget ?log ?progress
       ?report ctx comp bindings =
     exclusive_search @@ fun () ->
+    let settings_guard = SC.capture_settings_guard ~operation:"Autotune.tune_deferred" () in
     with_streams ?log ?progress (fun () ->
         let compile =
           (* The search runs here, so its lineage is restored here, before the compile is handed
              back. *)
           with_timing_state_restored (fun timing_state ->
               let { report; ship; instrumentation } =
-                tune_in_stream_scope ~timing_state ?name ?search ?beam_width ?rounds ?repeats
-                  ?timing ?seed_block_sizes ?cache_dir ?keep_fraction ?max_split_reduce_sites
-                  ?timing_ctx ?abandon ?call_budget ?report ctx comp bindings
+                tune_in_stream_scope ~settings_guard ~timing_state ?name ?search ?beam_width ?rounds
+                  ?repeats ?timing ?seed_block_sizes ?cache_dir ?keep_fraction
+                  ?max_split_reduce_sites ?timing_ctx ?abandon ?call_budget ?report ctx comp
+                  bindings
               in
               (* Reported first, compiled on demand (gh-ocannl-1408): nothing the search compiled
                  stays resident, a validating cache replay included, whose kept code the compile

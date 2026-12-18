@@ -42,6 +42,7 @@ Sources naming a schedule cache directory, all with the `autotune_cache` prefix 
   test/operations/schedule_cache_regime.ml
   test/operations/schedule_cache_regime_agreement.ml
   test/operations/schedule_cache_regime_race.ml
+  test/operations/schedule_cache_settings_generation.ml
   test/operations/schedule_conv_gemm.ml
   test/operations/schedule_epilogue_fusion.ml
   test/operations/symbolic_extent_launch.ml

@@ -864,6 +864,18 @@ let regime_numerics r = r.numerics
 let regime_codegen r = r.codegen
 let regime_objective r = r.objective
 
+(* gh-ocannl-2919: process-local operation guard over {!Utils.settings_generation}, kept separate
+   from {!regime} so paths that read settings before {!resolve_regime} or build no regime share the
+   exact same check. *)
+type settings_guard = { operation : string; started_at : int }
+
+let capture_settings_guard ~operation () = { operation; started_at = Utils.settings_generation () }
+
+let check_settings_guard { operation; started_at } =
+  let observed_at = Utils.settings_generation () in
+  if observed_at <> started_at then
+    raise (Utils.Settings_changed { operation; started_at; observed_at })
+
 let entry_matches_regime (r : regime) ~digest (e : entry) =
   String.equal e.source_digest digest
   && String.equal e.backend r.backend

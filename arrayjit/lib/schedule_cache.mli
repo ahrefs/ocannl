@@ -481,12 +481,35 @@ type regime
     Abstract so callers cannot forge a regime or pair a key with a tag resolved elsewhere.
 
     Boundary: [regime] freezes cache metadata, not the process-wide settings read live by backend
-    codegen ([Utils.get_global_flag], backend [hardware_limits], and {!Ir.Numerics.get}). As
-    {!Ir.Numerics} already requires the numerics policy to remain constant across sibling autotune
-    candidates, mutating the policy or a keyed codegen setting mid-operation (from a callback,
-    between placement arms, between a pin and its validating compile, or back and forth across
-    candidates) is outside this value's contract; only [Autotune.tune]'s store-time numerics check
-    guards against caching a search whose policy moved away from [regime] by store time. *)
+    codegen ([Utils.get_global_flag], backend [hardware_limits], and {!Ir.Numerics.get}); threading
+    a frozen compilation snapshot into backend codegen is deferred to row Y5's persistent compile
+    context (ahrefs/ocannl#2666). Instead, tuning and placement operations guard their execution
+    with a {!settings_guard} backed by {!Utils.settings_generation} (gh-ocannl-2919): any tracked
+    mutation — {!Ir.Numerics.set_policy}, or {!Utils.state_config} / {!Utils.unstate_config} /
+    {!Utils.with_stated_config} changing the stored binding of a {!Utils.key_affects_regime}
+    ([Code_borne | Keyed _]) key — including a change made and restored ([A -> B -> A]), causes the
+    operation to refuse with {!Utils.Settings_changed} before publishing, replaying, or shipping.
+
+    Untracked (outside {!settings_guard}'s contract): direct assignments to mutable fields of
+    {!Utils.settings} (including the keyed fields [large_models], [debug_log_from_routines],
+    [output_debug_files_in_build_directory], [log_level], and [default_prng_variant]),
+    {!Utils.set_log_level}, {!Utils.restore_settings}, {!Utils.force_tile_mma_decline},
+    [Unix.putenv], mutations to [Search_shaping] / [Execution_neutral] / [Placement_shaping] /
+    [Untimed_model] keys, and bare {!Context.compile} calls. *)
+
+type settings_guard
+(** A process-local settings generation captured at the entry of a tuning or placement operation
+    (gh-ocannl-2919). Kept separate from {!regime} (never part of cache keys, serialized entries,
+    metadata equality, or directory stamps) because operations read settings before
+    {!resolve_regime} and some paths never construct a {!regime}. *)
+
+val capture_settings_guard : operation:string -> unit -> settings_guard
+(** Captures {!Utils.settings_generation} at the start of [operation] (one name per public entry
+    point, e.g. ["Autotune.tune"], ["Autotune.tune_deferred"], ["Train.tune_placements"]). *)
+
+val check_settings_guard : settings_guard -> unit
+(** Compares the current {!Utils.settings_generation} against the generation captured in the guard,
+    raising {!Utils.Settings_changed} on any mismatch. *)
 
 val resolve_regime :
   ?objective:string ->

@@ -1466,9 +1466,52 @@ let stated_config_args : (string, string) Hashtbl.t = Hashtbl.create (module Str
    configuration back. *)
 let global_args_lock = Stdlib.Mutex.create ()
 
-(* [stated_config_args]'s lookup, for a caller already holding [global_args_lock]. *)
+(* gh-ocannl-2919: monotonic counter for tracked mutations of cache-identity-reaching settings
+   ([Code_borne | Keyed _] in [stated_config_args], plus [Ir.Numerics.set_policy]). Both reads and
+   mutation+increment commits hold [global_args_lock] so no domain observes a completed write paired
+   with the old generation or starts an operation between an increment and its write. *)
+let settings_generation_counter = ref 0
+
+let key_affects_regime key =
+  match classify_config_key key with
+  | Some ((Code_borne | Keyed _), _) -> true
+  | Some ((Aggregate | Search_shaping | Placement_shaping | Untimed_model | Execution_neutral), _)
+  | None ->
+      false
+
+let settings_generation () =
+  Stdlib.Mutex.protect global_args_lock (fun () -> !settings_generation_counter)
+
+let with_settings_mutation f =
+  Stdlib.Mutex.protect global_args_lock (fun () ->
+      let result = f () in
+      Int.incr settings_generation_counter;
+      result)
+
+exception Settings_changed of { operation : string; started_at : int; observed_at : int }
+
+let () =
+  Stdlib.Printexc.register_printer (function
+    | Settings_changed { operation; started_at; observed_at } ->
+        Some
+          (Printf.sprintf
+             "OCANNL: %s refused because regime-affecting settings changed during the operation \
+              (generation %d -> %d; gh-ocannl-2919)"
+             operation started_at observed_at)
+    | _ -> None)
+
+(* [stated_config_args]'s lookup and update helpers, for callers already holding
+   [global_args_lock]. *)
 let find_stated key = Hashtbl.find stated_config_args key
 let stated_config key = Stdlib.Mutex.protect global_args_lock (fun () -> find_stated key)
+
+let apply_stated_config_locked ~key next =
+  let prev = find_stated key in
+  if not (Option.equal String.equal prev next) then (
+    (match next with
+    | Some data -> Hashtbl.set stated_config_args ~key ~data
+    | None -> Hashtbl.remove stated_config_args key);
+    if key_affects_regime key then Int.incr settings_generation_counter)
 
 let state_config ~key ~data =
   (* The reads look a key up as it is registered: lowercase letters, digits and underscores, without
@@ -1505,10 +1548,10 @@ let state_config ~key ~data =
               a program's statement of its configuration and its commandline must agree \
               (gh-ocannl-2354)"
              key data arg));
-  Stdlib.Mutex.protect global_args_lock (fun () -> Hashtbl.set stated_config_args ~key ~data)
+  Stdlib.Mutex.protect global_args_lock (fun () -> apply_stated_config_locked ~key (Some data))
 
 let unstate_config key =
-  Stdlib.Mutex.protect global_args_lock (fun () -> Hashtbl.remove stated_config_args key)
+  Stdlib.Mutex.protect global_args_lock (fun () -> apply_stated_config_locked ~key None)
 
 let with_stated_config settings f =
   let saved =
@@ -1521,10 +1564,7 @@ let with_stated_config settings f =
       f ())
     ~finally:(fun () ->
       Stdlib.Mutex.protect global_args_lock (fun () ->
-          List.iter (List.rev saved) ~f:(fun (key, prior) ->
-              match prior with
-              | Some data -> Hashtbl.set stated_config_args ~key ~data
-              | None -> Hashtbl.remove stated_config_args key)))
+          List.iter (List.rev saved) ~f:(fun (key, prior) -> apply_stated_config_locked ~key prior)))
 
 (* The payloads are embedded rather than installed as files: the config search walks up from the
    working directory and would find the USER's config, so a shipped preset file would need

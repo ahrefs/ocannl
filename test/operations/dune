@@ -380,6 +380,7 @@
   (alias runtest-reduction_forms)
   (alias runtest-schedule_cache_numerics)
   (alias runtest-schedule_cache_regime_agreement)
+  (alias runtest-schedule_cache_settings_generation)
   (alias runtest-schedule_coalesce)
   (alias runtest-schedule_contraction_nest)
   (alias runtest-schedule_mma_matmul)
@@ -16726,6 +16727,30 @@
   arrayjit.verdict
   test_utils
   arrayjit.ir))
+
+(test
+ ; cc-vector-width: independent -- claims verify settings-generation counter bumps and mid-operation
+ ; refusal across cache replay, search, pin publication, abandonment, and placement tuning.
+ (name schedule_cache_settings_generation)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules schedule_cache_settings_generation)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  scripted_search
+  test_utils
+  arrayjit.autotune
+  arrayjit.context
+  arrayjit.ir
+  arrayjit.utils)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
 
 (test
  (name schedule_coalesce)

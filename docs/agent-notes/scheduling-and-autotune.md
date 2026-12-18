@@ -3478,6 +3478,20 @@ files.
   directory's regime and keys together under the read lock (gh-ocannl-1537). Derive the path with
   `cache_file`. The `entry_key` helper in `benchmarks/gh612_cells.sh` prints the key from the
   entry's first line, `((key <key>)`.
+- **One monotonic settings generation counter guards mid-operation regime mutations**
+  (gh-ocannl-2919). `Utils.settings_generation` is incremented under `Utils.global_args_lock` by
+  `Ir.Numerics.set_policy` (the exposed `Numerics.policy` ref is private now) and by
+  `Utils.state_config`, `unstate_config`, and `with_stated_config` restoration whenever the stored
+  binding of a `Code_borne | Keyed _` key changes (`Utils.key_affects_regime`; `Search_shaping` and
+  `Execution_neutral` keys stay uncounted so scoping search knobs around `tune_deferred` and
+  calling `compile_deferred` outside still works). `Autotune.tune`, `Autotune.tune_deferred`
+  (through its deferred `ship`/`relink` closures), and `Train.tune_placements` capture an abstract
+  `Schedule_cache.settings_guard` at entry and check it at each publication/return boundary,
+  raising `Utils.Settings_changed` (preserved by `Schedule_outcome.must_propagate`) on any
+  mismatch including `A -> B -> A`; in `Train.tune_placements`, `report` sits inside the boundary
+  and `on_ship` sits after the verified compilation gate in `deliver`. Direct writes to mutable
+  `Utils.settings` fields (`large_models`, `debug_log_from_routines`, `log_level`, etc.) and
+  `Utils.force_tile_mma_decline` remain untracked until row Y5 threads a frozen compile context.
 - **A version bump appends its own history line.** Each version constant in `schedule_cache.ml`
   (`entry_version`, `placement_entry_version`, `cache_regime_version`) sits under a verbatim
   `(*= <name> history` comment, one `<value>: gh-ocannl-<N> -- <what changed>` line per value,
