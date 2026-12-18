@@ -152,13 +152,11 @@
   (pps ppx_sexp_conv ppx_compare ppx_here)))
 
 (test
+ ; ocannl-backend: none -- pure Low_level cross-statement CSE and Pure_C_config rendering; selects no backend.
  (name test_cross_cse)
  (package arrayjit)
  (modules test_cross_cse)
- (deps
-  ocannl_config
-  ocannl_ambient
-  (env_var OCANNL_BACKEND))
+ (deps ocannl_config ocannl_ambient)
  (libraries
   arrayjit.ll_builders
   base
@@ -324,13 +322,11 @@
  (libraries base stdio ctypes arrayjit.ir arrayjit.verdict))
 
 (test
+ ; ocannl-backend: none -- pure C_syntax.compile_proc rendering over Pure_C_config; selects no backend.
  (name test_vectorized_codegen)
  (package arrayjit)
  (modules test_vectorized_codegen)
- (deps
-  ocannl_config
-  ocannl_ambient
-  (env_var OCANNL_BACKEND))
+ (deps ocannl_config ocannl_ambient)
  (libraries
   arrayjit.ll_builders
   base
