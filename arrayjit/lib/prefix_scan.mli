@@ -47,10 +47,17 @@
       [y]'s precision, that node's elementwise definition stands in for it (the masked operand of a
       max is stored before it is reduced), provided nothing the definition reads is written between
       it and the reduction. For a target narrower than its state (f16, bf16, fp8) the scan keeps the
-      rounding that definition's store performed (gh-ocannl-2730): a payload exact at [y]'s
-      precision stays as it is, a literal or a read of a declared non-virtual node exact in f32 is
-      read rounded to [y]'s precision ({!Low_level.Round_read}), and any other payload -- computed,
-      a source the optimizer may inline, an f64 source -- declines.
+      rounding that definition's store performed (gh-ocannl-2730, gh-ocannl-2809, gh-ocannl-2810): a
+      payload exact at [y]'s precision stays as it is; a read (including a virtual or undecided
+      source, which the optimizer inlines as a [Read_local_scope]) or f32-exact literal widening
+      into f32 is read rounded to [y]'s precision ({!Low_level.Round_read}); an already-rounded
+      {!Low_level.Round_read} at [y]'s precision over such a read stays as it is (gh-ocannl-2811);
+      and for f16/bf16 targets an intact computed payload whose read leaves all widen into f32 is
+      emitted inside a minted virtual {!Low_level.Read_local_scope} at [y]'s precision wrapped in
+      {!Low_level.Round_read} so native-narrow backends compute at [y]'s precision and wide-compute
+      cc rounds once at the store boundary. f64 sources, fp8 computed payloads, [Constant_bits],
+      wide integer leaves, mismatched rounding targets, and reassociated multi-factor products
+      decline.
 
     Everything else -- a band, a shifted or anti-diagonal triangle, a mask varying with a row, two
     reduced loops, ranges that differ, a guard or clamp, a mask in mutable host data or computed by
@@ -84,12 +91,14 @@
     [M'] the forward's relation read from the other side, the forward's rows mapped to indices free
     of both triangular coordinates (so the scan stays in one row), [A] at [T]'s precision and [C],
     [P] and [Y] at it too (the equality computes at its node's precision, the scan's at [T]'s), the
-    payload a plain read of a node stored at [P]'s precision and the gradient one at [A]'s (the
-    composed form compares and sums their stored, rounded values; a backend may compute an
-    expression wider), nothing writing what the scan reads between its readers and [T]. Only [T]'s
-    nest is replaced; the unread [C], [A] and [P] go with the optimizer. The tropical [@^+] backward
-    gates differently -- with no [where] filter, an output whose extremum is [-inf] gates its
-    rejected positions too -- and the [nonoverlapping] gate is another shape: both stay composed.
+    payload either a plain read of a node stored at [P]'s precision, a {!Low_level.Round_read} at
+    [P]'s precision over an f32-widening read, or an f16/bf16 computed payload wrapped in its narrow
+    scope (gh-ocannl-2810), and the gradient a plain read at [A]'s precision (the composed form
+    compares and sums their stored, rounded values; a backend may compute an expression wider),
+    nothing writing what the scan reads between its readers and [T]. Only [T]'s nest is replaced;
+    the unread [C], [A] and [P] go with the optimizer. The tropical [@^+] backward gates differently
+    -- with no [where] filter, an output whose extremum is [-inf] gates its rejected positions too
+    -- and the [nonoverlapping] gate is another shape: both stay composed.
 
     The gate's comparisons are the composed form's own, at its precisions; its sum is regrouped
     (from a run's end, as the suffix scan's), so it agrees bitwise on exact data and within rounding

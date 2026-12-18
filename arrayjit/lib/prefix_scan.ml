@@ -57,9 +57,11 @@ let state_prec_of_prec = function
 
 let state_prec (tn : Tn.t) = state_prec_of_prec (Lazy.force tn.Tn.storage_prec)
 
-(* [role] tells the carried values of one site apart: the gradient gate's scan carries the run's sum
-   and the previous extremum, which must not share a node. *)
-let state_node ?(role = "") ~(y : Tn.t) ~ordinal prec =
+(* [role] tells the carried values and minted locals of one site apart: the gradient gate's scan
+   carries the run's sum and the previous extremum, and a narrow computed payload mints its own
+   scope node (not registered in [owners], so [state_owner] and [existing_scans] count carried scan
+   states only). *)
+let minted_node ~register_owner ?(role = "") ~(y : Tn.t) ~ordinal prec =
   Hashtbl.find_or_add
     (Tn.memo_bucket minted y ~create:(fun () -> Hashtbl.create (module Site_key)))
     (y.Tn.uid, ordinal, role ^ Ops.prec_string prec)
@@ -75,8 +77,14 @@ let state_node ?(role = "") ~(y : Tn.t) ~ordinal prec =
           ()
       in
       Tn.update_memory_mode tn Tn.Virtual provenance;
-      Tn.Weak_table.replace owners tn y.Tn.uid;
+      if register_owner then Tn.Weak_table.replace owners tn y.Tn.uid;
       tn)
+
+let state_node ?role ~(y : Tn.t) ~ordinal prec =
+  minted_node ~register_owner:true ?role ~y ~ordinal prec
+
+let payload_scope_node ~(y : Tn.t) ~ordinal prec =
+  minted_node ~register_owner:false ~role:"payload_" ~y ~ordinal prec
 
 (* {1 The index-only domain}
 
@@ -100,6 +108,7 @@ type domain = {
   q : Idx.symbol;
   lo : int;  (** The loops' common range... *)
   hi : int;  (** ...inclusive. *)
+  store_prec : Ops.prec;  (** Enclosing store precision of the expression being split. *)
   mutable precs : Ops.prec list;  (** Every precision a mask value was computed or stored at. *)
   mutable values : value list;  (** Every intermediate value, checked representable at the end. *)
   next_d_id : int ref;
@@ -325,8 +334,12 @@ let eval (rt : routine) dom ~before sub (s : LL.scalar_t) : value option =
               let* v = host_constant_read dom tn idcs in
               note v
           | _ -> None)
-    (* Pointwise evaluation is in double, which has no rounding to a narrow precision. *)
-    | LL.Round_read _ -> None
+    (* Rounding to [p] is the identity whenever [representable dom] proves every intermediate exact
+       in [p]; non-integers, out-of-range integers, and fp8 decline at [representable]
+       (gh-ocannl-2810). *)
+    | LL.Round_read (r, p) ->
+        dom.precs <- p :: dom.precs;
+        go ~before sub (LL.scalar_of_read r)
     | LL.Unop (op, a) -> (
         let* a = arg a in
         match (op, a) with
@@ -450,8 +463,9 @@ let is_const rt dom ~before v s =
   | LL.Constant c -> Float.equal c v
   | _ -> (
       (* Held to the masks' standard: a constant derived through stored definitions is the value the
-         composed form reads only when every intermediate is exact where it was computed. *)
-      let scratch = { dom with precs = []; values = [] } in
+         composed form reads only when every intermediate is exact where it was computed, including
+         the enclosing store's precision (where native narrow backends evaluate the arm). *)
+      let scratch = { dom with precs = [ dom.store_prec ]; values = [] } in
       match eval rt scratch ~before (fun _ -> None) s with
       | Some (Lin { cr = 0; cq = 0; c }) ->
           Float.equal c v && Option.is_some (representable scratch)
@@ -541,11 +555,16 @@ type site = {
   scan : loop;  (** The output coordinate's loop, which the scan runs over. *)
   shape : triangle;
   payload : LL.scalar_t;  (** In the scan's symbols. *)
+  payload_scope_prec : Ops.prec option;
+      (** When [Some prec], [emit] wraps [payload] in a narrow [Read_local_scope] under
+          [Round_read (_, prec)]. *)
 }
 
-(* Split the operand into a payload and a triangle, for one choice of [r] and [q]. The mask's reads
-   ran at [pos] in the original: the reduction, or the earliest definition the operand unfolded. *)
-let split rt dom ~pos ~op (s : LL.scalar_t) : (LL.scalar_t * triangle) option =
+(* Split the operand into a payload, a triangle, and whether the payload expression stayed intact
+   (true for [Where], tropical [Add], and at most one multiplicative payload factor; false when
+   [factors] flattened and reassociated multiple payload factors). The mask's reads ran at [pos] in
+   the original: the reduction, or the earliest definition the operand unfolded. *)
+let split rt dom ~pos ~op (s : LL.scalar_t) : (LL.scalar_t * triangle * bool) option =
   let* fill = neutral op in
   let of_mask (f : int -> float) ~valid ~sel =
     let span = List.range ~stop:`inclusive (dom.lo - dom.hi) (dom.hi - dom.lo) in
@@ -557,11 +576,11 @@ let split rt dom ~pos ~op (s : LL.scalar_t) : (LL.scalar_t * triangle) option =
     | LL.Ternop (Ops.Where, (c, _), (a, _), (b, _)) when is_const rt dom ~before:pos fill b ->
         let* f = mask_of rt dom ~before:pos c in
         let* t = of_mask f ~valid:(fun _ -> true) ~sel:truthy in
-        Some (a, t)
+        Some (a, t, true)
     | LL.Ternop (Ops.Where, (c, _), (a, _), (b, _)) when is_const rt dom ~before:pos fill a ->
         let* f = mask_of rt dom ~before:pos c in
         let* t = of_mask f ~valid:(fun _ -> true) ~sel:(fun v -> not (truthy v)) in
-        Some (b, t)
+        Some (b, t, true)
     | LL.Binop (Ops.Add, (a, _), (b, _)) when not (Ops.equal_binop op Ops.Add) -> (
         (* The tropical form: a log-mask of [0] and the neutral element. *)
         let log_mask m v =
@@ -571,7 +590,7 @@ let split rt dom ~pos ~op (s : LL.scalar_t) : (LL.scalar_t * triangle) option =
               ~valid:(fun x -> Float.equal x 0. || Float.equal x fill)
               ~sel:(fun x -> Float.equal x 0.)
           in
-          Some (v, t)
+          Some (v, t, true)
         in
         match log_mask b a with Some _ as found -> found | None -> log_mask a b)
     | _ when Ops.equal_binop op Ops.Add -> (
@@ -584,47 +603,93 @@ let split rt dom ~pos ~op (s : LL.scalar_t) : (LL.scalar_t * triangle) option =
         | _ ->
             let f d = List.fold masks ~init:1. ~f:(fun acc g -> acc *. g d) in
             let* t = of_mask f ~valid:(fun x -> Float.equal x 0. || Float.equal x 1.) ~sel:truthy in
-            let v =
+            let v, intact =
               match payload with
-              | [] -> LL.Constant 1.
+              | [] -> (LL.Constant 1., true)
+              | [ x ] -> (x, true)
               | x :: xs ->
-                  List.fold xs ~init:x ~f:(fun acc x ->
-                      LL.apply_op (Ops.Binop Ops.Mul) [| acc; x |])
+                  ( List.fold xs ~init:x ~f:(fun acc x ->
+                        LL.apply_op (Ops.Binop Ops.Mul) [| acc; x |]),
+                    false )
             in
-            Some (v, t))
+            Some (v, t, intact))
     | _ -> None
   in
-  let* v, t = selected in
+  let* v, t, intact = selected in
   let* () = representable dom in
-  Some (v, t)
+  Some (v, t, intact)
 
-(* gh-ocannl-2730: an unfolded definition stored its value at [y]'s precision, which is the value
-   the composed reduction read; the scan computes the payload at the state's precision, wider for a
-   narrow target. A payload whose own precision widens exactly into [y]'s needs nothing. A read (or
-   literal) exact in f32 is rounded to [y]'s precision in one step, as the composed store does: its
-   value arm computes at [y]'s precision or at f32, both exact for it. The read must stay a read: a
-   [Round_prec] holds nothing else. A virtual source's read stays one too: the optimizer inlines its
-   computation as a scope, whose local holds the value at the source's precision (gh-ocannl-2809).
-   Anything else declines: arithmetic, which a [Round_prec] cannot hold and a native narrow backend
-   computes narrow in the composed form; and a wider source (f64), which an f32 value arm rounds
-   twice. *)
-let restore_store_rounding ~(y : Tn.t) ~unfolded (payload : LL.scalar_t) =
+let f32_exact_const c = Float.equal (Int32.float_of_bits (Int32.bits_of_float c)) c
+
+(* Stored reads that widen into f32 without rounding, so a single [Round_read (_, prec)] reproduces
+   the narrow store on every backend without double-rounding f64 or wide integer leaves. *)
+let safe_round_read_arg (r : LL.read) =
+  match r with
+  | LL.Read_get (src, _) ->
+      Ops.widens_exactly ~from:(Lazy.force src.Tn.storage_prec) ~to_:Ops.single
+  | LL.Read_constant c -> f32_exact_const c
+  | LL.Read_local_scope _ | LL.Read_local _ | LL.Read_get_dynamic _ | LL.Read_merge_buffer _
+  | LL.Read_constant_bits _ | LL.Read_round _ ->
+      false
+
+(* Computed payloads safe to evaluate inside a minted narrow [Read_local_scope] wrapped in
+   [Round_read (_, prec)]: every read leaf widens into f32 without rounding, and any nested
+   [Round_read] targets [prec] over a safe read, keeping f64, [Constant_bits], wide integers,
+   dynamic gathers, merge buffers, mismatched rounding targets, and pre-existing scopes out of the
+   narrow-scope admission (gh-ocannl-2810). *)
+let rec safe_narrow_computed ~prec (s : LL.scalar_t) =
+  match s with
+  | LL.Get (src, _) -> Ops.widens_exactly ~from:(Lazy.force src.Tn.storage_prec) ~to_:Ops.single
+  | LL.Round_read (r, p) -> Ops.equal_prec p prec && safe_round_read_arg r
+  | LL.Constant _ | LL.Embed_index _ -> true
+  | LL.Unop (_, (a, _)) -> safe_narrow_computed ~prec a
+  | LL.Binop (_, (a, _), (b, _)) -> safe_narrow_computed ~prec a && safe_narrow_computed ~prec b
+  | LL.Ternop (_, (a, _), (b, _), (c, _)) ->
+      safe_narrow_computed ~prec a && safe_narrow_computed ~prec b && safe_narrow_computed ~prec c
+  | LL.Constant_bits _ | LL.Local_scope _ | LL.Get_local _ | LL.Get_dynamic _
+  | LL.Get_merge_buffer _ ->
+      false
+
+(* gh-ocannl-2730, gh-ocannl-2810: an unfolded definition stored its value at [y]'s precision, which
+   is the value the composed reduction read; the scan computes the payload at the state's precision,
+   wider for a narrow target. A payload whose own precision widens exactly into [y]'s needs nothing.
+   A read (or f32-exact literal) widening into f32 is rounded to [y]'s precision in one step (a
+   virtual source stays a read and inlines as a [Read_local_scope], gh-ocannl-2809); an already-
+   rounded [Round_read] at [y]'s precision over such a read stays as-is with no double rounding
+   (gh-ocannl-2811). An intact computed payload for an f16 or bf16 target is flagged for emission
+   inside a minted narrow [Read_local_scope] wrapped in [Round_read (_, prec)]: native narrow
+   backends compute the scope at [prec] while wide-compute cc computes at f32 and rounds once at the
+   outer [Round_read], reproducing the materialized store on every backend. f64 sources, fp8
+   computed payloads, [Constant_bits], wide integer leaves, mismatched rounding targets, and
+   reassociated multi-factor products decline. *)
+let restore_store_rounding ~(y : Tn.t) ~unfolded ~intact (payload : LL.scalar_t) =
   let prec = Lazy.force y.Tn.storage_prec in
   let* state = state_prec y in
-  if (not unfolded) || Ops.equal_prec state prec then Some payload
+  if (not unfolded) || Ops.equal_prec state prec then Some (payload, None)
   else
-    let* own, read =
-      match payload with
-      | LL.Get (src, idcs) -> Some (Lazy.force src.Tn.storage_prec, LL.Read_get (src, idcs))
-      | LL.Get_dynamic { tn; idcs; dyn_axis; dyn_value } ->
-          Some (Lazy.force tn.Tn.storage_prec, LL.Read_get_dynamic { tn; idcs; dyn_axis; dyn_value })
-      | LL.Constant c when Float.equal (Int32.float_of_bits (Int32.bits_of_float c)) c ->
-          Some (Ops.single, LL.Read_constant c)
-      | _ -> None
+    let round_leaf own read =
+      if Ops.widens_exactly ~from:own ~to_:prec then Some (payload, None)
+      else if Ops.widens_exactly ~from:own ~to_:Ops.single then
+        Some (LL.Round_read (read, prec), None)
+      else None
     in
-    if Ops.widens_exactly ~from:own ~to_:prec then Some payload
-    else if Ops.widens_exactly ~from:own ~to_:Ops.single then Some (LL.Round_read (read, prec))
-    else None
+    match payload with
+    | LL.Get (src, idcs) -> round_leaf (Lazy.force src.Tn.storage_prec) (LL.Read_get (src, idcs))
+    | LL.Get_dynamic { tn; idcs; dyn_axis; dyn_value } ->
+        round_leaf (Lazy.force tn.Tn.storage_prec)
+          (LL.Read_get_dynamic { tn; idcs; dyn_axis; dyn_value })
+    | LL.Constant c when f32_exact_const c -> round_leaf Ops.single (LL.Read_constant c)
+    | LL.Round_read (r, p) when Ops.equal_prec p prec && safe_round_read_arg r ->
+        Some (payload, None)
+    | (LL.Unop _ | LL.Binop _ | LL.Ternop _ | LL.Embed_index _)
+      when intact
+           && (match prec with Ops.Half_prec _ | Ops.Bfloat16_prec _ -> true | _ -> false)
+           && (not (LL.mentions_rng_conversion payload))
+           && safe_narrow_computed ~prec payload ->
+        Some (payload, Some prec)
+    | LL.Constant _ | LL.Round_read _ | LL.Constant_bits _ | LL.Local_scope _ | LL.Get_local _
+    | LL.Get_merge_buffer _ | LL.Unop _ | LL.Binop _ | LL.Ternop _ | LL.Embed_index _ ->
+        None
 
 let find_site rt pos (n : nest) : site option =
   let* op, rhs = accumulation n in
@@ -655,30 +720,34 @@ let find_site rt pos (n : nest) : site option =
   List.find_map n.loops ~f:(fun q ->
       if (not (is_output q.index)) || q.from_ <> r.from_ || q.to_ <> r.to_ then None
       else
+        let y_prec = Lazy.force y.Tn.storage_prec in
         let dom =
           {
             r = r.index;
             q = q.index;
             lo = r.from_;
             hi = r.to_;
-            precs = [ Lazy.force y.Tn.storage_prec ];
+            store_prec = y_prec;
+            precs = [ y_prec ];
             values = [];
             next_d_id = ref 0;
           }
         in
-        let* v, shape = split rt dom ~pos:first ~op s in
+        let* v, shape, intact = split rt dom ~pos:first ~op s in
         let* () = Option.some_if (not (index_mentions q.index v)) () in
         let* payload =
           subst_scalar
             (fun s -> Option.some_if (Idx.equal_symbol s r.index) (Idx.Iterator q.index))
             v
         in
-        let* payload = restore_store_rounding ~y ~unfolded:(first < pos) payload in
+        let* payload, payload_scope_prec =
+          restore_store_rounding ~y ~unfolded:(first < pos) ~intact payload
+        in
         let rows =
           List.filter n.loops ~f:(fun lp ->
               not (Idx.equal_symbol lp.index r.index || Idx.equal_symbol lp.index q.index))
         in
-        Some { rows; y; y_idcs = n.idcs; op; scan = q; shape; payload })
+        Some { rows; y; y_idcs = n.idcs; op; scan = q; shape; payload; payload_scope_prec })
 
 (* {1 The extremum's gradient gate (gh-ocannl-1858)}
 
@@ -707,6 +776,9 @@ type gate = {
   g_y : LL.scalar_t;  (** [Y] at the forward output [p]. *)
   g_y_prec : Ops.prec;
   g_v : LL.scalar_t;  (** The forward payload at [p]. *)
+  g_v_scope_prec : Ops.prec option;
+      (** When [Some prec], [emit_gate] wraps [g_v] in a narrow [Read_local_scope] under
+          [Round_read (_, prec)]. *)
   g_eq : LL.scalar_t -> LL.scalar_t -> LL.scalar_t;
       (** [v == y] with [C]'s own operand order and precisions. *)
   g_u : LL.scalar_t;  (** The upstream gradient at the forward output [p]. *)
@@ -773,6 +845,7 @@ let find_gate rt pos (n : nest) : gate option =
             q = q.index;
             lo = r.from_;
             hi = r.to_;
+            store_prec = t_prec;
             precs = [ t_prec ];
             values = [];
             next_d_id = ref 0;
@@ -783,7 +856,7 @@ let find_gate rt pos (n : nest) : gate option =
             (fun s -> Option.some_if (Idx.equal_symbol s r.index) (Idx.Iterator q.index))
             s
         in
-        let* a, shape = split rt dom ~pos ~op:Ops.Add rhs in
+        let* a, shape, _intact = split rt dom ~pos ~op:Ops.Add rhs in
         (* [A[i, o]]: one zero fill, then one accumulation covering it, both ahead of [T]'s. *)
         let* a_tn, a_idcs = match a with LL.Get (tn, idcs) -> Some (tn, idcs) | _ -> None in
         let* () = Option.some_if (index_mentions q.index a) () in
@@ -932,15 +1005,19 @@ let find_gate rt pos (n : nest) : gate option =
             let* v = at_fwd_p fwd.payload in
             let* () = Option.some_if (not (LL.scalar_mentions_tn ~merge_buffer:true t v)) () in
             (* [C] compares the STORED [P]; the scan compares [v] itself, which a backend may
-               compute wider than [P] stores (the CPU's wide compute of a narrow precision). Only a
-               plain read of a node stored at [P]'s precision is the same value either way. *)
-            let* () =
-              Option.some_if
-                (match v with
-                | LL.Get (src, _) -> Ops.equal_prec (Lazy.force src.Tn.storage_prec) y_prec
-                | _ -> false)
-                ()
+               compute wider than [P] stores (the CPU's wide compute of a narrow precision). Accept
+               only forms guaranteed to equal stored [P] at every compute width: a plain read stored
+               at [P]'s precision, a [Round_read] at [P]'s precision over an f32-widening read
+               (gh-ocannl-2810), or a narrow computed payload whose emission wraps it in a narrow
+               [Read_local_scope] under [Round_read (_, y_prec)]. *)
+            let v_matches_stored_p =
+              match (fwd.payload_scope_prec, v) with
+              | Some p, _ -> Ops.equal_prec p y_prec
+              | None, LL.Get (src, _) -> Ops.equal_prec (Lazy.force src.Tn.storage_prec) y_prec
+              | None, LL.Round_read (r, p) -> Ops.equal_prec p y_prec && safe_round_read_arg r
+              | None, _ -> false
             in
+            let* () = Option.some_if v_matches_stored_p () in
             (* What the scan reads at [T]'s position: nothing writes it in between. *)
             let quiet ~from tns =
               List.for_all tns ~f:(fun tn ->
@@ -968,12 +1045,26 @@ let find_gate rt pos (n : nest) : gate option =
                 g_y = y_at;
                 g_y_prec = y_prec;
                 g_v = v;
+                g_v_scope_prec = fwd.payload_scope_prec;
                 g_eq = (fun v y -> eq ~v ~y);
                 g_u = u_at;
                 g_u_prec = u_prec;
               }))
 
 (* {1 Emission} *)
+
+let wrap_narrow_scope ~(y : Tn.t) ~ordinal ~prec (payload : LL.scalar_t) : LL.scalar_t =
+  let tn = payload_scope_node ~y ~ordinal prec in
+  let id = LL.get_scope tn in
+  LL.Round_read
+    ( LL.Read_local_scope
+        {
+          id;
+          body = LL.Set_local (id, payload);
+          orig_indices = [| Idx.Fixed_idx 0 |];
+          mint = LL.Inlined_computation;
+        },
+      prec )
 
 let emit ~ordinal (s : site) : LL.t =
   let open LL in
@@ -982,12 +1073,17 @@ let emit ~ordinal (s : site) : LL.t =
   let fill = Option.value_exn (neutral s.op) in
   let c = { prev = get_scope st; next = get_scope st; init = Constant fill } in
   let combine a b = apply_op (Ops.Binop s.op) [| a; b |] in
+  let raw_payload =
+    match s.payload_scope_prec with
+    | None -> s.payload
+    | Some p -> wrap_narrow_scope ~y:s.y ~ordinal ~prec:p s.payload
+  in
   (* An exclusive scan's last step folds in a payload no output reads -- [v] at the scan's final
      position, which the composed form never selected, so a payload selected by a [Where] may not
      even be in range there. That step folds the neutral element instead, behind an index guard, the
      form lowering's own clamps take, which the renderers honor as a guard. *)
   let payload =
-    if s.shape.inclusive then s.payload
+    if s.shape.inclusive then raw_payload
     else
       let iprec = Ops.index_prec () in
       let at = Embed_index (Idx.Iterator s.scan.index) in
@@ -996,7 +1092,7 @@ let emit ~ordinal (s : site) : LL.t =
         | Forward -> Binop (Ops.Cmplt, (at, iprec), (Constant (Float.of_int s.scan.to_), iprec))
         | Backward -> Binop (Ops.Cmplt, (Constant (Float.of_int s.scan.from_), iprec), (at, iprec))
       in
-      apply_op (Ops.Ternop Ops.Where) [| cond; s.payload; Constant fill |]
+      apply_op (Ops.Ternop Ops.Where) [| cond; raw_payload; Constant fill |]
   in
   let step = Set_local (c.next, combine (Get_local c.prev) payload) in
   let store x =
@@ -1045,10 +1141,15 @@ let emit_gate ~ordinal (g : gate) : LL.t =
         debug = "";
       }
   in
+  let g_v =
+    match g.g_v_scope_prec with
+    | None -> g.g_v
+    | Some p -> wrap_narrow_scope ~y:g.g_t ~ordinal ~prec:p g.g_v
+  in
   let body =
     if g.g_shape.inclusive then
       unflat_lines
-        [ sum_step; ext_step; store (where_ (g.g_eq g.g_v g.g_y) (Get_local s.next) (Constant 0.)) ]
+        [ sum_step; ext_step; store (where_ (g.g_eq g_v g.g_y) (Get_local s.next) (Constant 0.)) ]
     else
       (* A strict selection's first output is the one after [i]: the state before the step. The
          scan's first position selects nothing, and its payload -- which the composed form never
@@ -1064,7 +1165,7 @@ let emit_gate ~ordinal (g : gate) : LL.t =
         [
           store
             (where_ not_first
-               (where_ (g.g_eq g.g_v (Get_local e.prev)) (Get_local s.prev) (Constant 0.))
+               (where_ (g.g_eq g_v (Get_local e.prev)) (Get_local s.prev) (Constant 0.))
                (Constant 0.));
           sum_step;
           ext_step;
