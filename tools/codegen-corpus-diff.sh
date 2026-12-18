@@ -781,26 +781,26 @@ print_status_log_tail() {
     use strict; use warnings;
     my ($me, $role, $log, $max) = @ARGV;
     open my $fh, "<", $log or do { print STDERR "$me:   $role log: (unreadable: $!)\n"; exit 0; };
-    my @lines;
+    my (@ring, $total) = ((), 0);
     while (my $l = <$fh>) {
       $l =~ s/\e\[[0-9;]*[A-Za-z]//g;
       $l =~ s/\r?\n\z//;
-      push @lines, $l;
+      $total++;
+      push @ring, $l;
+      shift @ring if @ring > $max;
     }
     close $fh;
-    my $total = scalar @lines;
     if ($total == 0) {
       print STDERR "$me:   $role log: (empty)\n";
       exit 0;
     }
-    my $start = $total > $max ? $total - $max : 0;
-    if ($start > 0) {
+    if ($total > $max) {
       print STDERR "$me:   $role log (last $max of $total line(s)):\n";
     } else {
       print STDERR "$me:   $role log ($total line(s)):\n";
     }
-    for my $idx ($start .. $#lines) {
-      print STDERR "$me:     | $lines[$idx]\n";
+    for my $l (@ring) {
+      print STDERR "$me:     | $l\n";
     }
   ' "$me" "$role" "$log" "$status_tail_lines"
 }
@@ -862,7 +862,7 @@ classify_nocorpus() {
       if ($txt =~ /\AError:\s+Alias\s+"\Q$base\E"\s+specified\s+on\s+the\s+command\s+line\s+is\s+empty\.\s+It\s+is\s+not\s+defined\s+in\s+\Q$dir\E\s+or\s+any\s+of\s+its\s+descendants\.(?:\s+Hint:\s+did\s+you\s+mean[^\n]*)?\z/s) {
         return "empty-alias";
       }
-      if ($txt =~ /\AFile "[^"]+\.expected", line [0-9]+, characters [0-9]+-[0-9]+:\n(?:(?:\(cd [^\n]+ && )?[^\n]*(?:git --no-pager diff --no-index|diff -u) [^\n]*\n)?(?:diff --git |--- )/s
+      if ($txt =~ /\AFile "[^"]+\.expected", line [0-9]+, characters [0-9]+-[0-9]+:\n(?:(?:(?:\(cd (?:\x27[^\x27\n]+\x27|[^\s\x27\n]+) && )?(?:\x27(?:[^\x27\n]*\/)?git\x27|(?:[^\s\x27\n]*\/)?git) --no-pager diff --no-index [^\n]*\n)|(?:\(cd (?:\x27[^\x27\n]+\x27|[^\s\x27\n]+) && (?:\x27(?:[^\x27\n]*\/)?diff\x27|(?:[^\s\x27\n]*\/)?diff) -u [^\n]*\)\n)|(?:(?:\x27(?:[^\x27\n]*\/)?diff\x27|(?:[^\s\x27\n]*\/)?diff) -u [^\n]*\n))?(?:diff --git |--- )/s
           && $txt !~ /^Error:/m) {
         return $plain_ok ? "unlogged-golden" : "test-failure";
       }

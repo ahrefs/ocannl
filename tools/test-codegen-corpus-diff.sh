@@ -869,16 +869,19 @@ leg14() {
   expect_rc "under CI=true, --targets still tolerates unlogged-golden" 0
   has "under CI=true, --targets names tolerated unlogged-golden golden diff" "$err" \
     'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_gold: exit 1 on both sides, no file'
-  # Negative control: an unrecognised line between File "...expected" and "--- " stays plain NO CORPUS.
+  # Negative control: an unrecognised line (or prose mentioning `diff -u`) between File "...expected" and "--- " stays plain NO CORPUS.
   local stub_mid="$TMP/stub-mid-line"
   mkdir -p "$stub_mid"
-  printf '#!/bin/sh\ncase "$*" in *@emit/runtest-always_fail*)\n  printf '\''File "emit/foo.expected", line 1, characters 0-0:\\nnot a diff command\\n--- a\\n'\'' >&2\n  exit 1 ;;\nesac\nexec "%s" "$@"\n' \
+  printf '#!/bin/sh\ncase "$*" in *@emit/runtest-always_fail*)\n  printf '\''File "emit/foo.expected", line 1, characters 0-0:\\nwarning: failed to run diff -u a b\\n--- a\\n'\'' >&2\n  exit 1 ;;\nesac\nexec "%s" "$@"\n' \
     "$(command -v dune)" >"$stub_mid/dune"
   chmod +x "$stub_mid/dune"
   OCANNL_BACKEND=cc PATH="$stub_mid:$PATH" run nckinds nckinds
-  expect_rc "unrecognised line before --- in .expected log stays plain NO CORPUS" 0
-  has "unrecognised line before --- is not mislabelled as test-failure" "$err" \
+  expect_rc "diagnostic line mentioning diff -u before --- in .expected log stays plain NO CORPUS" 0
+  has "diagnostic line mentioning diff -u before --- is not mislabelled as test-failure" "$err" \
     'codegen-corpus-diff: NO CORPUS  plain @emit/runtest-always_fail: exit 1 on both sides, no file'
+  OCANNL_BACKEND=cc PATH="$stub_mid:$PATH" run --logged-only --targets "$TMP/t-fail" nckinds nckinds
+  expect_rc "diagnostic line mentioning diff -u is not tolerated as unlogged-golden under --logged-only --targets" 2 \
+    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): logged @emit/runtest-always_fail (NO CORPUS)"
   untouched
 }
 harness_leg_run '14: NO CORPUS names empty-alias, unlogged-golden, test-failure, and keeps unrecognised plain' leg14
