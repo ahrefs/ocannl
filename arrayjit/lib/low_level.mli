@@ -1364,6 +1364,10 @@ val hardware_kind_of_axis : axis_type -> [ `Grid | `Workgroup ] option
 val hardware_axes : t -> hardware_axis_info list
 (** All hardware-annotated loops in pre-order, with their positional slots. *)
 
+val slot_max_extent : hardware_axis_info list -> [ `Grid | `Workgroup ] -> int -> int
+(** Maximum extent among axes matching [kind] and [slot], or [1] when none match. Shared by launch
+    dimension derivation, [Schedule.decide_warp_reduce], and [C_syntax.try_lane_all_reduce]. *)
+
 val scope_hardware_loop : t -> (Indexing.symbol * axis_type * scope_id) option
 (** The first hardware-annotated ([Grid], [Workgroup], [Workgroup_reduce]) loop inside a
     [Local_scope] body anywhere in [llc] — a scope body is hoisted out of its position and is in no

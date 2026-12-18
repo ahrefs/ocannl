@@ -47,7 +47,9 @@ facts: separated twin acc[2*i + j] is not refused under GPU facts: true
 facts: enclosing pinned guard If (j == 0) prevents false refusal on acc[i + j]: true
 facts: unseparated workgroup_shared store is Op_illegal under Workgroup but not Grid: true
 facts: unseparated thread-private Local store is not refused under GPU Workgroup: true
+facts: hardware Split on a workgroup_shared tile stays Op_unknown without facts and under CC facts: true
 facts: hardware Split with remainder guard refuses colliding store and admits separated store: true
+facts: duplicate occurrences on workgroup_shared tiles stay Op_unknown without facts and under CC facts: true
 facts: duplicate occurrences refuse when any occurrence collides: true
 facts: unit-extent outer-local loop beside wider Workgroup sibling stays Op_unknown per move: true
 facts: two-nest companion retype chain is not refused mid-chain for temporary coverage debt: true

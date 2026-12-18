@@ -11520,12 +11520,6 @@ type warp_reduce_decision =
   | Wr_bound_lane
   | Wr_violation of warp_reduce_violation
 
-let workgroup_x_extent (axes : Low_level.hardware_axis_info list) : int =
-  List.fold axes ~init:1 ~f:(fun m a ->
-      match a.Low_level.ha_kind with
-      | `Workgroup when a.Low_level.ha_slot = 0 -> Int.max m a.Low_level.ha_extent
-      | _ -> m)
-
 let decide_warp_reduce ~(facts : Backend_intf.legality_facts)
     ~(hardware_axes : Low_level.hardware_axis_info list) ~(loop_ranges : Affine.Loop_ranges.t)
     ~(dominating_guards : Low_level.scalar_arg list)
@@ -11609,7 +11603,7 @@ let decide_warp_reduce ~(facts : Backend_intf.legality_facts)
               Error (Warp_reduce_nonzero_slot { index; slot = axis_info.ha_slot })
             else Ok ()
           in
-          let wg_x = workgroup_x_extent hardware_axes in
+          let wg_x = Low_level.slot_max_extent hardware_axes `Workgroup 0 in
           let* () =
             if extent <> wg_x then
               Error (Warp_reduce_partial_workgroup_x { index; extent; workgroup_x = wg_x })
@@ -11717,27 +11711,33 @@ let dynamic_access_of_transformed_tile (opt : Low_level.optimized) : (Tn.t * boo
     let is_transformed tn =
       Map.mem opt.Low_level.swizzled tn || Map.mem opt.Low_level.pipelined tn
     in
-    let rec scan_stmt acc (stmt : Low_level.t) =
-      match acc with
-      | Some _ -> acc
-      | None -> (
-          match stmt with
-          | Low_level.Set_dynamic { tn; _ } when is_transformed tn -> Some (tn, true)
-          | _ -> Low_level.fold_stmt_children ~stmt:scan_stmt ~scalar:scan_scalar ~init:None stmt)
-    and scan_scalar acc (sc : Low_level.scalar_t) =
-      match acc with
-      | Some _ -> acc
-      | None -> (
-          match sc with
-          | Low_level.Get_dynamic { tn; _ } when is_transformed tn -> Some (tn, false)
-          | Low_level.Binop (op, (v1, _), (v2, _)) -> (
-              match Ops.binop_conditionality op with
-              | Ops.Only_first -> scan_scalar None v1
-              | Ops.Only_second -> scan_scalar None v2
-              | Ops.Both_operands | Ops.Gated_second -> scan_scalar (scan_scalar None v1) v2)
-          | _ -> Low_level.fold_scalar_children ~stmt:scan_stmt ~scalar:scan_scalar ~init:None sc)
+    let policy =
+      { Low_level.Access_fold.structural with discarded_operands = Low_level.Access_fold.Skip }
     in
-    scan_stmt None opt.Low_level.llc
+    let hooks =
+      {
+        (Low_level.Access_fold.hooks ()) with
+        statement =
+          (fun _ acc stmt ->
+            match acc with
+            | Some _ -> Low_level.Access_fold.Prune acc
+            | None -> (
+                match stmt with
+                | Low_level.Set_dynamic { tn; _ } when is_transformed tn ->
+                    Low_level.Access_fold.Prune (Some (tn, true))
+                | _ -> Low_level.Access_fold.Continue None));
+        scalar =
+          (fun _ acc sc ->
+            match acc with
+            | Some _ -> Low_level.Access_fold.Prune acc
+            | None -> (
+                match sc with
+                | Low_level.Get_dynamic { tn; _ } when is_transformed tn ->
+                    Low_level.Access_fold.Prune (Some (tn, false))
+                | _ -> Low_level.Access_fold.Continue None));
+      }
+    in
+    Low_level.Access_fold.fold ~policy ~hooks ~init:None opt.Low_level.llc
 
 let check_entry ~(facts : Backend_intf.legality_facts) (opt : Low_level.optimized) :
     (bool, legality_violation) Result.t =

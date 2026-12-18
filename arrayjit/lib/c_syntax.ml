@@ -3832,13 +3832,9 @@ let hardware_axis_exn ctx i =
         ("C_syntax.pp_ll: hardware-annotated loop " ^ symbol_ident i
        ^ " missing from this render context's hardware-axis table")
 
-(* The launch width of the workgroup's [.x] dimension: the largest extent among the slot-0 workgroup
-   axes, 1 when there are none. *)
-let workgroup_x_extent axes =
-  List.fold axes ~init:1 ~f:(fun m a ->
-      match a.Low_level.ha_kind with
-      | `Workgroup when a.Low_level.ha_slot = 0 -> max m a.Low_level.ha_extent
-      | _ -> m)
+(* The launch width of the workgroup's [.x] dimension: delegates to {!Low_level.slot_max_extent} so
+   launch sizing, [Schedule.decide_warp_reduce], and [try_lane_all_reduce] share one owner. *)
+let workgroup_x_extent axes = Low_level.slot_max_extent axes `Workgroup 0
 
 (* The two warp-shuffle collectives, the cell-target warp reduce ([try_warp_reduce]) and the
    scope-local lane all-reduce ([try_lane_all_reduce]), emit the same lane-level C: what follows is

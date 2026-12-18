@@ -192,7 +192,9 @@ let () =
           (L.add (L.get s1.Tensor.value [| f0 |]) (L.get v.Tensor.value [| it i |])))
   in
   p "host CUDA render emits both phases of the four-warp shuffle"
-    (renders_shuffle ~warps:4 (cuda_render ~name:"sum_wshfl" ~transform:sum_transform sum_comp));
+    (match cuda_render ~name:"sum_wshfl" ~transform:sum_transform sum_comp with
+    | src -> renders_shuffle ~warps:4 src
+    | exception Outcome.Cause_at _ -> false);
   let got = run_comp ~transform:(record_zero s1.Tensor.value sum_transform) sum_comp s1 in
   p_close "warp-shuffle sum parity" [| got |] [| expected_sum |] ~tol;
   (let src = Generated.read "sum_wshfl" in
@@ -222,7 +224,9 @@ let () =
                (L.get d1.Tensor.value [| f0 |], single) )))
   in
   p "host CUDA render emits the single-warp shuffle without shared partials"
-    (renders_shuffle ~warps:1 (cuda_render ~name:"dot_wshfl" ~transform:dot_transform dot_comp));
+    (match cuda_render ~name:"dot_wshfl" ~transform:dot_transform dot_comp with
+    | src -> renders_shuffle ~warps:1 src
+    | exception Outcome.Cause_at _ -> false);
   let got_dot = run_comp ~transform:(record_zero d1.Tensor.value dot_transform) dot_comp d1 in
   p_close "warp-shuffle fma dot parity" [| got_dot |] [| expected_dot |] ~tol;
   (let src = Generated.read "dot_wshfl" in
@@ -1108,14 +1112,14 @@ let () =
   (* A refusal is the typed [hardware_binding_race] cause, [Invalid_argument] at the compile
      boundary; the phrase is the rule's own statement of what went wrong. *)
   let refusal_phrase = "from more than one thread" in
-  (* gh-ocannl-1780: the same bodies, rendered for CUDA on this host
-     ([Ll_test.cuda_like_binding_race]), whatever the backend: the binding-race premise of the
-     device legs, which per-PR CI (cc) can otherwise not check -- no register binds a Workgroup loop
-     there. Each body is recorded with the device verdict its claim states, and judged at the end of
-     this block in two directions: a query that always refused would fail the rendering bodies, one
-     that never did the racing ones. A render failing for any other reason is recorded as
-     neither. *)
-  let host_refused = ref [] and host_renders = ref [] in
+  (* gh-ocannl-1780 / gh-ocannl-1463: the same bodies, validated under CUDA legality facts on this
+     host ([Ll_test.cuda_like_binding_race], via [Schedule.Validated.check] with zero rendering),
+     whatever the backend: the binding-race premise of the device legs, which per-PR CI (cc) can
+     otherwise not check -- no register binds a Workgroup loop there. Each body is recorded with the
+     device verdict its claim states, and judged at the end of this block in two directions: a query
+     that always refused would fail the valid bodies, one that never did the racing ones. A
+     validation failing for any other reason is recorded as neither. *)
+  let host_refused = ref [] and host_valid = ref [] in
   let host_query ~into ~name ~transform t =
     let verdict =
       match
@@ -1124,7 +1128,7 @@ let () =
              (Context.lowered_for_decisions (Context.auto ()) (comp_of ~name t) Ir.Indexing.Empty))
       with
       | Some detail -> `Race detail
-      | None -> `Renders
+      | None -> `Valid
       | exception e -> `Failed (Exn.to_string e)
     in
     into := (name, verdict) :: !into
@@ -1140,7 +1144,7 @@ let () =
     else skipped claim
   in
   let renders_leg ?(index = 0) claim ~name ~transform t ~value =
-    host_query ~into:host_renders ~name ~transform t;
+    host_query ~into:host_valid ~name ~transform t;
     if on_gpu || on_cpu then
       p_close claim [| (run_values ~name ~transform t).(index) |] [| value |] ~tol
     else skipped claim
@@ -1334,7 +1338,7 @@ let () =
     in
     { opt with workgroup_shared = Set.add opt.workgroup_shared tile }
   in
-  host_query ~into:host_renders ~name:"race_staged_wshfl" ~transform:staged_transform hs;
+  host_query ~into:host_valid ~name:"race_staged_wshfl" ~transform:staged_transform hs;
   if on_gpu || on_cpu then
     p_close claim_staged_form_renders
       [| (run_values ~name:"race_staged_wshfl" ~transform:staged_transform hs).(0) |]
@@ -1528,7 +1532,7 @@ let () =
     reduce_transform ~n vs.Tensor.value ~body_of:(fun i ->
         vec_store ~target:vs ~base:(L.aff [ (4, i) ] 0))
   in
-  host_query ~into:host_renders ~name:"race_vec_aligned_wshfl" ~transform:vec_aligned_transform vs;
+  host_query ~into:host_valid ~name:"race_vec_aligned_wshfl" ~transform:vec_aligned_transform vs;
   if on_gpu || on_cpu then
     let v = run_values ~name:"race_vec_aligned_wshfl" ~transform:vec_aligned_transform vs in
     p claim_vec_aligned_runs_render (in_unit v.(1) && Float.equal v.(1) v.(5))
@@ -1591,25 +1595,26 @@ let () =
     let ok =
       match (verdict, want) with
       | `Race detail, `Race -> String.is_substring detail ~substring:refusal_phrase
-      | `Renders, `Renders -> true
-      | (`Race _ | `Renders | `Failed _), _ -> false
+      | `Valid, `Valid -> true
+      | (`Race _ | `Valid | `Failed _), _ -> false
     in
     if not ok then
-      Stdio.eprintf "%s: rendered for CUDA on the host, %s (not part of the golden)\n%!" name
+      Stdio.eprintf "%s: validated under CUDA facts on the host, %s (not part of the golden)\n%!"
+        name
         (match verdict with
         | `Race _ -> "refused as a binding race"
-        | `Renders -> "renders"
+        | `Valid -> "validated without binding race"
         | `Failed e -> "failed otherwise: " ^ e);
     ok
   in
   p_all ~min:9
-    "structural: rendered for CUDA on this host, every body a binding-register leg refuses is \
-     refused as a binding race (gh-ocannl-1780)"
+    "structural: validated under CUDA facts on this host, every body a binding-register leg \
+     refuses is refused as a binding race (gh-ocannl-1780)"
     (List.rev !host_refused) ~f:(judged ~want:`Race);
   p_all ~min:12
-    "structural control: rendered for CUDA on this host, every body a binding-register leg renders \
-     renders, no binding race"
-    (List.rev !host_renders) ~f:(judged ~want:`Renders);
+    "structural control: validated under CUDA facts on this host, every body a binding-register \
+     leg renders validates with no binding race"
+    (List.rev !host_valid) ~f:(judged ~want:`Valid);
   (* --- gh-ocannl-1463: direct Schedule.Validated.check coverage of §2.2 warp-shuffle
      preconditions, dynamic access of transformed tiles, and Classified (not Fatal) launch-geometry
      declines through compile_outcome. --- *)

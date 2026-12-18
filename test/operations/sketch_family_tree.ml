@@ -112,6 +112,8 @@ let show (p : Autotune.sketch_params) =
 
 let section name ~is_gpu ~is_cpu ~limits opt =
   let seeds = Autotune.sketch_seed_params ~is_gpu ~is_cpu ~limits opt in
+  Stdio.eprintf "sketch_family_tree (not part of the golden): %s seeds=%d\n%!" name
+    (List.length seeds);
   Stdio.printf "== %s: %d seeds ==\n" name (List.length seeds);
   List.iteri seeds ~f:(fun i p -> Stdio.printf "%2d  %s\n" i (show p));
   seeds

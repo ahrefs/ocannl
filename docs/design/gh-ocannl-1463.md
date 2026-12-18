@@ -145,11 +145,12 @@ advance `opt`, then the caller in `autotune.ml` / `sketch_families.ml`), perform
 
 Four measures keep the unified judgment cheaper than today's split checkers:
 
-1. **Reuse read-only planners for applicability:** G9 (#2708) and t2852 (#2796) already split
-   `Stage`, `Privatize`, `Split_reduce`, `Fold_mma`, and `Tensorize` into side-effect-free planners
-   (`stage_plan`, `privatize_plan`, `split_reduce_plan`, `fold_mma_plan`, `tensorize_llc`) that
-   refuse before minting any tile, touching placements/traced store, or consuming UIDs. Slice 2
-   switches `access_legality` and `split_reduce_hoist` to call those plans directly.
+1. **Reuse read-only planners for applicability (deferred from Slice 2):** G9 (#2708) and t2852
+   (#2796) already split `Stage`, `Privatize`, `Split_reduce`, `Fold_mma`, and `Tensorize` into
+   side-effect-free planners (`stage_plan`, `privatize_plan`, `split_reduce_plan`, `fold_mma_plan`,
+   `tensorize_llc`) that refuse before minting any tile, touching placements/traced store, or
+   consuming UIDs. Switching `access_legality` and `split_reduce_hoist` to call those plans directly
+   is deferred to a follow-up slice so Slice 2 preserves byte-identical emitted tile UIDs (§8).
 2. **One caller-owned hermetic application per step:** `schedule_legality` advances one copy and
    returns the applied state to callers (eliminating the caller's duplicate `apply_classified`),
    while preserving `scope_verdict`'s fast path when `not (pipelined || fragmented || scoped)`.
@@ -225,16 +226,23 @@ end
      representation owned exclusively by `Validated.t`, consumed directly by `C_syntax`, or
   2. run `Validated.check` immediately inside the emission boundary with no escaped `Validated.t`
      handle that outlives emission.
-- `C_syntax.compile_proc_units` consumes `Validated.t` (verifying `facts` matches `B`) and
-  constructs **zero** `Cause_at (Backend_codegen, Illegal_schedule | Unsupported)` declines.
-  Render-time checks stay as internal-invariant assertions (`assert` / `invalid_arg`) guarding
-  against compiler drift. External compiler failures (`nvrtc`/`hiprtc`/Metal) remain
-  `Backend_rejected` in the post-render compile stage.
-- **Scan retirement condition:** `render_decline_inventory` is retired only once (1) validation and
-  emission share zero mutable state across `Validated.t` (no aliased `Tn.Placements.t`,
-  `Set.idcs`, `Get` index arrays, or `Tn.dims`), (2) emission reads only that isolated evidence,
-  and (3) `C_syntax` constructs zero `Backend_codegen` legality declines. Slice 1 does not claim
-  this retirement.
+- **Slice 2 compilation boundary (current):** `Schedule.Validated.check` exposes the standalone
+  opaque attestation `(t, legality_violation) Result.t` over `(facts, opt)` (Stage A
+  `Schedule.check_entry` + `Low_level.guard_annotated_extents` + Stage B `Schedule.check_resolved`
+  with an empty `parallel_grid` set). Inside `C_syntax.compile_proc_units`, Stage A runs at
+  `validate_and_collapse` and Stage B runs at `prepare_render` (receiving `cc`'s
+  `collect_parallel_grid` set and `lp_proc`), both translated through one exhaustive
+  `raise_legality_violation` transport into `Cause_at (Backend_codegen, ...)`. Downstream
+  render-time checks (`check_rotors`, `pp_pipelined_rotation`, `try_warp_reduce`) stay as
+  internal-invariant `invalid_arg` assertions guarding against compiler drift.
+- **Future scan retirement target (not yet met in Slice 2):** `render_decline_inventory` is retired
+  only once (1) validation and emission share zero mutable state across `Validated.t` (no aliased
+  `Tn.Placements.t`, `Set.idcs`, `Set_from_vec.idcs`, `Get` index arrays, `Tn.dims`, or
+  `traced_store`), (2) emission reads only that isolated evidence (including `cc`'s pool-parallel
+  `Grid` decision), and (3) `C_syntax` constructs **zero** `Cause_at (Backend_codegen,
+  Illegal_schedule | Unsupported)` declines (leaving only external compiler failures as
+  `Backend_rejected` in the post-render compile stage). Until those three conditions hold,
+  `render_decline_inventory` remains active.
 
 ### 6.2 `schedule_refusal_scan` and `Result.t`-returning transforms
 

@@ -401,41 +401,64 @@ let () =
   p "facts: unseparated thread-private Local store is not refused under GPU Workgroup"
     (not_illegal
        (Sched.op_legality ~facts:gpu_facts opt_priv (Sched.Retype { axis = i2; ty = LL.Workgroup })));
-  (* 3. Hardware Split with remainder guard on colliding vs separated stores. *)
-  let sp_out = fresh_tn "f_sp_out" [| 10 |] in
+  (* 3. Hardware Split with remainder guard on colliding vs separated workgroup-shared stores. Using
+     a [workgroup_shared] tile (routine-local scratch) ensures the backend-free oracle leaves the
+     move [Op_unknown] (as do CC facts), so GPU facts alone are what refuse the colliding split. *)
+  let sp_sh = fresh_tn "f_sp_sh" [| 10 |] in
   let k_sp = Idx.get_symbol () in
   let sp_col_stmt =
-    for_over ~extent:10 k_sp (Ll_test.set sp_out [| Idx.Fixed_idx 0 |] (LL.Constant 3.))
+    for_over ~extent:10 k_sp (Ll_test.set sp_sh [| Idx.Fixed_idx 0 |] (LL.Constant 3.))
   in
   let sp_sep_stmt =
-    for_over ~extent:10 k_sp (Ll_test.set sp_out [| Idx.Iterator k_sp |] (LL.Constant 3.))
+    for_over ~extent:10 k_sp (Ll_test.set sp_sh [| Idx.Iterator k_sp |] (LL.Constant 3.))
+  in
+  let opt_sp_col =
+    {
+      (hand_built ~stmts:[ sp_col_stmt ] ~tns_on_device:[] ~tns_local:[ sp_sh ]) with
+      LL.workgroup_shared = Set.singleton (module Tn) sp_sh;
+    }
+  in
+  let opt_sp_sep =
+    {
+      (hand_built ~stmts:[ sp_sep_stmt ] ~tns_on_device:[] ~tns_local:[ sp_sh ]) with
+      LL.workgroup_shared = Set.singleton (module Tn) sp_sh;
+    }
   in
   let split_hw, _, _ = Sched.split ~axis:k_sp ~factor:3 ~outer:LL.Serial ~inner:LL.Workgroup in
+  p
+    "facts: hardware Split on a workgroup_shared tile stays Op_unknown without facts and under CC \
+     facts"
+    (is_unknown (Sched.op_legality opt_sp_col split_hw)
+    && is_unknown (Sched.op_legality ~facts:cc_facts opt_sp_col split_hw));
   p "facts: hardware Split with remainder guard refuses colliding store and admits separated store"
-    (is_illegal
-       (Sched.op_legality ~facts:gpu_facts
-          (hand_built ~stmts:[ sp_col_stmt ] ~tns_on_device:[ sp_out ] ~tns_local:[])
-          split_hw)
-    && not_illegal
-         (Sched.op_legality ~facts:gpu_facts
-            (hand_built ~stmts:[ sp_sep_stmt ] ~tns_on_device:[ sp_out ] ~tns_local:[])
-            split_hw));
-  (* 4. Duplicate loop occurrences under the same symbol: one separated, one colliding. *)
+    (is_illegal (Sched.op_legality ~facts:gpu_facts opt_sp_col split_hw)
+    && not_illegal (Sched.op_legality ~facts:gpu_facts opt_sp_sep split_hw));
+  (* 4. Duplicate loop occurrences under the same symbol on workgroup_shared tiles: first copy
+     separated, second copy colliding. Backend-free [op_legality] and CC facts both leave it
+     [Op_unknown], so GPU facts must inspect every occurrence to refuse it. *)
   let d_sep = fresh_tn "f_dup_sep" [| 4 |] and d_col = fresh_tn "f_dup_col" [| 1 |] in
   let idup = Idx.get_symbol () in
   let opt_dup =
-    hand_built
-      ~stmts:
-        [
-          for_over ~extent:4 idup (Ll_test.set d_sep [| Idx.Iterator idup |] (LL.Constant 1.));
-          for_over ~extent:4 idup (Ll_test.set d_col [| Idx.Fixed_idx 0 |] (LL.Constant 1.));
-        ]
-      ~tns_on_device:[ d_sep; d_col ] ~tns_local:[]
+    {
+      (hand_built
+         ~stmts:
+           [
+             for_over ~extent:4 idup (Ll_test.set d_sep [| Idx.Iterator idup |] (LL.Constant 1.));
+             for_over ~extent:4 idup (Ll_test.set d_col [| Idx.Fixed_idx 0 |] (LL.Constant 1.));
+           ]
+         ~tns_on_device:[] ~tns_local:[ d_sep; d_col ])
+      with
+      LL.workgroup_shared = Set.of_list (module Tn) [ d_sep; d_col ];
+    }
   in
+  let retype_idup = Sched.Retype { axis = idup; ty = LL.Workgroup } in
+  p
+    "facts: duplicate occurrences on workgroup_shared tiles stay Op_unknown without facts and \
+     under CC facts"
+    (is_unknown (Sched.op_legality opt_dup retype_idup)
+    && is_unknown (Sched.op_legality ~facts:cc_facts opt_dup retype_idup));
   p "facts: duplicate occurrences refuse when any occurrence collides"
-    (is_illegal
-       (Sched.op_legality ~facts:gpu_facts opt_dup
-          (Sched.Retype { axis = idup; ty = LL.Workgroup })));
+    (is_illegal (Sched.op_legality ~facts:gpu_facts opt_dup retype_idup));
   (* 5. Unit-extent outer-local loop beside a wider sibling stays Op_unknown per move (no
      kernel-wide slot maxima imported into op_legality). *)
   let u_out = fresh_tn "f_unit_out" [| 8 |] and u_loc_tn = fresh_tn "f_unit_loc" [| 1 |] in
