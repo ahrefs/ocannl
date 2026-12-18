@@ -264,7 +264,7 @@
 # matching test action, including when dune reused every test.
 # `paths worktree|runs|lock|owner|last [RUN|last]` without a run names THIS
 # script's worktree and state root, even before its first launch; with a run it
-# names that run's recorded worktree/state (including legacy in-tree locks).
+# names that run's recorded worktree/state.
 # Absolute run references do not inspect the unrelated current state root;
 # current relative paths are interpreted at this worktree, ignoring CDPATH.
 # `paths last` names the pointer FILE, not the run it points to. Output is one
@@ -272,7 +272,7 @@
 # no CR or LF (refused with exit 2); the launch metadata format is unchanged.
 # Exit 2 also means invalid input
 # or unavailable metadata. `lock-status` without a run probes THIS worktree's
-# current and legacy locks; with a run, only its recorded lock. It prints idle
+# lock; with a run, only its recorded lock. It prints idle
 # (0) or held (3); an unreadable lock is an error (2), never idle. These are
 # snapshots, not reservations or evidence that a particular process is alive.
 # Neither query creates state, publishes pointers, or launches a toolchain.
@@ -2551,31 +2551,6 @@ supervisor_perl=$lock_census_perl'
 # new_run creates the run directory BEFORE the lock is taken: the directory
 # is the pointer's target. Exit codes: 1 lock busy, 2 pointer unwritable.
 take_lock() {
-  # Transitional (delete, with the `.gitignore` rule for these files, once
-  # no run launched before gh-ocannl-606 can be in flight): a `start`/
-  # `repeat` of the previous version holds the lock that version kept
-  # beside the worktree, which this acquisition would not see -- and two
-  # managed runs in one worktree is what the lock exists to refuse. So
-  # where that file exists it is TAKEN, on fd 5, not merely probed: held
-  # through this acquisition and inherited by the run like fd 9, it keeps
-  # a launcher of the previous version refused for as long as this run
-  # holds the new lock. Its owner pointer sits beside it, so a refusal can
-  # still name the run. Once held, the residue that version left -- lock,
-  # owner and launcher record -- is removed: unlocked, it belongs to no run,
-  # and it is what made every worktree that ran a suite ignored-dirty.
-  if [ -e "$PWD/.test-run.lock" ]; then
-    exec 5>>"$PWD/.test-run.lock" || die "cannot open the previous version's lock file"
-    if ! perl -e 'use Fcntl ":flock"; exit(flock(STDIN, LOCK_EX | LOCK_NB) ? 0 : 1)' <&5; then
-      rm -rf "$run_dir"
-      owner=$(cat "$PWD/.test-run.lock.owner" 2>/dev/null)
-      owner=$(printf %q "${owner:-last}")
-      echo "test-run: a test-run of the previous version is still active in this worktree" >&2
-      echo "  (it holds $PWD/.test-run.lock); check it with: tools/test-run.sh status $owner" >&2
-      echo "(a stale one can be stopped with: tools/test-run.sh stop $owner)" >&2
-      exit 2
-    fi
-    rm -f "$PWD/.test-run.lock" "$PWD/.test-run.lock.owner" "$PWD/.test-run.lock.launcher"
-  fi
   exec 9>>"$LOCK" || die "cannot open lock file $LOCK"
   # The pointer is written aside and renamed into place: a reader refused by
   # the lock in the same instant sees the previous owner or this run, never
@@ -3252,8 +3227,7 @@ new_run() {
   # removes its directory, and its chain with it.
   # `runs` is the state root this run's lock and pointers live under: `stop`
   # and retention read them from there, whichever OCANNL_TOOL_TEST_RUNS the
-  # caller has -- and its absence marks a run of the version that kept them
-  # beside the worktree (see lock_paths_of).
+  # caller has (see lock_paths_of).
   # Runs are throwaway diagnostics; reap old ones so the directory cannot grow
   # without bound. Deletion demands the full run schema -- the timestamped
   # name AND this script's metadata files -- never mere position under $RUNS,
@@ -3374,35 +3348,24 @@ read_query_record() {
 }
 
 # Where run-dir $1's lock and owner pointer live: under the state root it
-# recorded in `runs`, keyed by its worktree. A run with no `runs` on record
-# was launched by the version that kept both BESIDE the worktree
-# (`.test-run.lock`, `.test-run.lock.owner`); its leftovers, if any, hold
-# THAT lock, and only those paths can attribute and reap them. Sets
-# run_wt, run_runs, run_lock, run_owner; fails when the run recorded no worktree.
-# Queries additionally reject present but invalid metadata rather than treating
-# it as an old run. Other callers retain their historical best-effort behavior.
+# recorded in `runs`, keyed by its worktree. Sets run_wt, run_runs, run_lock,
+# run_owner; fails when either `wt` or `runs` is absent (or, in query mode,
+# malformed).
 lock_paths_of() {
   local r k
   if [ "${2:-}" = query ]; then
     run_wt=$(read_query_record "$1/wt") || return 1
-    r=
-    if [ -e "$1/runs" ] || [ -L "$1/runs" ]; then
-      r=$(read_query_record "$1/runs") || return 1
-    fi
+    r=$(read_query_record "$1/runs") || return 1
   else
     run_wt=$(cat "$1/wt" 2>/dev/null) || return 1
     [ -n "$run_wt" ] || return 1
-    r=$(cat "$1/runs" 2>/dev/null)
+    r=$(cat "$1/runs" 2>/dev/null) || return 1
+    [ -n "$r" ] || return 1
   fi
   run_runs=$r
-  if [ -n "$r" ]; then
-    k=$(wt_key_of "$run_wt")
-    run_lock=$r/lock-$k
-    run_owner=$r/owner-$k
-  else
-    run_lock=$run_wt/.test-run.lock
-    run_owner=$run_wt/.test-run.lock.owner
-  fi
+  k=$(wt_key_of "$run_wt")
+  run_lock=$r/lock-$k
+  run_owner=$r/owner-$k
 }
 
 # One fixed rendering for start-time tokens: lstart is locale- AND
@@ -3460,13 +3423,7 @@ proc_alive() { # pid-file token-file
 }
 # The run's OWNER: the supervisor of a `run`/`start`, the coordinator of a
 # `repeat` -- the process that publishes the verdict and that `stop` TERMs.
-# Transitional: a run recorded by the previous version (no `runs`, see
-# lock_paths_of) kept its owner -- the wrapper subshell, or the repeat
-# coordinator, in `wpid`/`wtoken` -- apart from the supervisor in `pid`,
-# and that owner outlives the supervisor while it publishes, or between
-# repeat iterations; delete with the legacy paths.
-sup_alive() { proc_alive "$1/pid" "$1/ptoken" || legacy_owner_alive "$1"; }
-legacy_owner_alive() { [ ! -f "$1/runs" ] && proc_alive "$1/wpid" "$1/wtoken"; }
+sup_alive() { proc_alive "$1/pid" "$1/ptoken"; }
 # Group signaling demands a RECORDED leader token: proc_alive's empty-token
 # fallback exists for supervisor pids on platforms without lstart,
 # and is too weak to aim a signal at a whole, possibly recycled, process
@@ -4779,11 +4736,6 @@ hold_query_lock() {
     ' "$caller_pwd" "$BASH" "$PWD/tools/test-run.sh" "$sub" "$@"
   fi
   query_state_for ""
-  if [ -e "$PWD/.test-run.lock" ]; then
-    exec 5>>"$PWD/.test-run.lock" || die "cannot open the previous version's lock file"
-    perl -e 'use Fcntl ":flock"; exit(flock(STDIN, LOCK_EX | LOCK_NB) ? 0 : 3)' <&5 ||
-      die "a run of the previous version is active in this worktree; $sub asks dune too, so wait for it"
-  fi
   mkdir -p "$RUNS" || die "cannot create $RUNS"
   exec 9>>"$LOCK" || die "cannot open lock file $LOCK"
   perl -e "$lock_census_perl"'
@@ -5307,7 +5259,7 @@ case $sub in
       lock_paths_of "$run_dir" query || die "run has unavailable or invalid path metadata: $run_dir"
       probe_locks "$run_lock"
     else
-      probe_locks "$LOCK" "$PWD/.test-run.lock"
+      probe_locks "$LOCK"
     fi
     query_rc=$?
     case $query_rc in
@@ -6708,7 +6660,7 @@ case $sub in
     [ $# -eq 0 ] || die "idle takes no arguments"
     # Use the same flock as run/start/repeat, including inherited holders after
     # a launcher or supervisor dies. This snapshot does not reserve the tree.
-    probe_locks "$LOCK" "$PWD/.test-run.lock"
+    probe_locks "$LOCK"
     idle_rc=$?
     case $idle_rc in
       0) ;;
@@ -6740,6 +6692,8 @@ case $sub in
     else
       resolve_run "$query_ref"
     fi
+    [ -f "$run_dir/runs" ] && [ -n "$(cat "$run_dir/runs" 2>/dev/null)" ] ||
+      die "run has no state root (not a managed run): $run_dir"
     # One-shot and honest -- no sleeping in `status`. Ordered by LIVENESS,
     # never by pid-file presence: a supervisor killed after recording itself
     # must read as dead, not as running forever. The explicit `exit 0` on the
@@ -6749,15 +6703,9 @@ case $sub in
     if [ -f "$run_dir/exit" ]; then
       digest "$run_dir"
       exit 0
-    elif proc_alive "$run_dir/pid" "$run_dir/ptoken"; then
+    elif sup_alive "$run_dir"; then
       prepush_scan_alert "$run_dir"
       echo "running: dune $(cat "$run_dir/cmd")  (log: $run_dir/log)"
-      exit 3
-    elif legacy_owner_alive "$run_dir"; then
-      # A run of the previous version whose wrapper outlives its supervisor
-      # to publish the verdict (or, for a repeat, its coordinator between
-      # iterations): in flight, not dead.
-      echo "managed, verdict pending (the previous version's wrapper is publishing): $run_dir"
       exit 3
     elif [ -f "$run_dir/exit" ]; then
       digest "$run_dir" # published between the checks above
@@ -6932,6 +6880,8 @@ case $sub in
     # group cannot see. reap_cycle reports honestly when the lock is STILL
     # held afterwards (no lsof on this system, an lsof that did not answer,
     # or unkillable holders).
+    [ -f "$run_dir/runs" ] && [ -n "$(cat "$run_dir/runs" 2>/dev/null)" ] ||
+      die "run has no state root (not a managed run): $run_dir"
     lock_paths_of "$run_dir" || {
       # No worktree on record: nothing can attribute leftovers to this run,
       # so the leftover branches below stay closed and only the recorded
@@ -7014,28 +6964,15 @@ case $sub in
       # the cancellation; a repeat's coordinator owns the set-wide
       # cancellation bit -- killing only its current iteration's supervisor
       # would produce exit 143 and then let the outer loop launch every
-      # remaining iteration while stop claimed success. For a run of the
-      # previous version that coordinator is the recorded wrapper (see
-      # sup_alive), and its `pid` is only the current iteration.
+      # remaining iteration while stop claimed success.
       # Name the run explicitly (%q-quoted): `last` may resolve to a
       # DIFFERENT run when this stop targeted an identifier from another
       # worktree's history.
-      if [ "$(cat "$run_dir/mode" 2>/dev/null)" = repeat ] && legacy_owner_alive "$run_dir"; then
-        kill -TERM "$(cat "$run_dir/wpid")" 2>/dev/null
+      kill -TERM "$(cat "$run_dir/pid")" 2>/dev/null
+      if [ "$(cat "$run_dir/mode" 2>/dev/null)" = repeat ]; then
         echo "sent TERM to the repeat coordinator; confirm with: tools/test-run.sh wait $(printf %q "$run_dir")"
-      elif proc_alive "$run_dir/pid" "$run_dir/ptoken"; then
-        kill -TERM "$(cat "$run_dir/pid")" 2>/dev/null
-        if [ "$(cat "$run_dir/mode" 2>/dev/null)" = repeat ]; then
-          echo "sent TERM to the repeat coordinator; confirm with: tools/test-run.sh wait $(printf %q "$run_dir")"
-        else
-          echo "sent TERM; confirm with: tools/test-run.sh wait $(printf %q "$run_dir")"
-        fi
       else
-        # The previous version's wrapper, publishing its verdict after the
-        # supervisor exited: it ignores TERM by design, and there is nothing
-        # left to cancel.
-        echo "run is finishing (verdict publication in flight); confirm with:" \
-             "tools/test-run.sh wait $(printf %q "$run_dir")"
+        echo "sent TERM; confirm with: tools/test-run.sh wait $(printf %q "$run_dir")"
       fi
     elif group_verified "$run_dir" &&
          pg=$(cat "$run_dir/pgid") && kill -0 -- "-$pg" 2>/dev/null; then
