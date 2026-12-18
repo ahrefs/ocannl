@@ -4105,9 +4105,10 @@ files.
   driver-dependent part of `autotune.ml` (the compile, run and timing paths: `time_routine`,
   `placement_surface`, the seeded and model defaults, `tune` and its deferred form) is the functor
   `Autotune.Make (D : Driver)`; everything above it is driver-independent and stays at top level.
-  The file's last section, `Context_driver` plus `include Make (Context_driver)`, is the only code
-  in `autotune.ml`/`.mli` naming `Context` or `Ir.Assignments` -- the section gh-ocannl-852's move
-  carries with `Context`. A new context member the autotuner needs goes into `Driver` (declared once, in
+  The production instantiation (`Context_driver` plus `include Make (Context_driver)`) lives in
+  `arrayjit/autotune/` (`arrayjit.autotune`), which re-exports `arrayjit.autotune_core`
+  (`arrayjit/lib/autotune.ml` and its helpers) -- the library gh-ocannl-852's move carries with
+  `Context`. A new context member the autotuner needs goes into `Driver` (declared once, in
   `autotune_types.ml`) and `Context_driver`, never as a direct `Context.` call inside `Make`.
 - **What goes inside `Make` and what stays out is a contract, not layout.** Types `Make` declares
   are generative per instantiation, and its top-level effects run once per application; driver-free
@@ -4130,7 +4131,9 @@ files.
   `dune build @check` on the driver itself (warning 32, or `Unbound value` if the test calls it)
   rather than relying on Dune's empty main-module `.mli`, which misses both library/helper drivers
   without an `.mli` and members referenced by the test (as in `schedule_cache_device`).
-- **The boundary check, until gh-ocannl-852 makes it structural**: drop `context` from the
-  autotune stanza's `(libraries ...)` and cut both files at their production-instantiation
-  section; `dune build @arrayjit/lib/check` must still pass, and a `Context.ordinal` inside `Make`
-  must then fail as `Unbound module Context`.
+- **The boundary check is structural (gh-ocannl-2929)**: `arrayjit.autotune_core` (which holds
+  `autotune.ml`, `autotune_types.ml`, `seeded_memo.ml` and `sketch_families.ml`) does not list
+  `context` in its `(libraries ...)`, so any direct `Context.` reference inside `Make` or its
+  helpers fails `dune build @check` with `Unbound module Context`. Only `arrayjit.autotune`
+  (`arrayjit/autotune/`, holding `Context_driver` and `include Make (Context_driver)`) depends on
+  `context`.

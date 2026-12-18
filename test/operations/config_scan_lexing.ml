@@ -861,7 +861,8 @@ let diagnostic_tree ~consistency_src ~digest_src =
     ( "arrayjit/lib/demo.ml",
       "let hardware_limits = lazy (ignore (Context.Short.f ()); Utils.get_global_arg \
        ~arg_name:\"backend\" ~default:\"\")\n" );
-    ("arrayjit/lib/autotune.ml", "let tune () = Context.Short.f ()\n");
+    ( "arrayjit/lib/autotune.ml",
+      "module Make (D : sig end) = struct let tune () = Context.Short.f () end\n" );
   ]
 
 let scanner_diagnostic_controls ~digest_exe ~consistency_exe =

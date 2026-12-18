@@ -1895,7 +1895,8 @@ type library_reach = {
     and only when a path reaches it (gh-ocannl-1149, gh-ocannl-1331, gh-ocannl-1535,
     gh-ocannl-2833). Wrapper stripping uses {!library_wrappers} exclusively so callers cannot drift
     apart. *)
-let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~library_modules () =
+let library_reach ?(functor_bodies = false)
+    ?(opaque = fun (_ : string) -> Set.empty (module String)) ~library_modules () =
   let settings_initializers =
     match List.Assoc.find library_modules "Utils" ~equal:String.equal with
     | Some on_disk -> settings_field_initializers (Stdio.In_channel.read_all on_disk)
@@ -1946,7 +1947,7 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
             Hashtbl.set module_reaches ~key:module_name ~data:(Some []);
             let reach =
               (top_level_key_reach ~external_keys:external_tagged ~settings_field_keys
-                 ~opaque:(opaque module_name)
+                 ~opaque:(opaque module_name) ~functor_bodies
                  (Stdio.In_channel.read_all on_disk))
                 .reach
             in

@@ -360,10 +360,10 @@
 
 (library
  ; ocannl-backend-default: seeded-plan = cuda,hip Autotune.admission_rates,Autotune.leaf_rates,Autotune.seeded_ranker,Autotune.seeded_default_gate,Autotune.seeded_segment_judgment -- CUDA/HIP auto seeding gate decides whether searches time F_swap or F_sketch singles
- (name autotune)
- (public_name arrayjit.autotune)
- (libraries base stdio unix mtime mtime.clock.os utils ir context)
- (modules autotune autotune_types seeded_memo sketch_families)
+ (name autotune_core)
+ (public_name arrayjit.autotune_core)
+ (libraries base stdio unix mtime mtime.clock.os utils ir)
+ (modules autotune_core autotune autotune_types seeded_memo sketch_families)
  ; Private: outside the library [Autotune.seeded_memo] stays abstract under every path.
  (private_modules seeded_memo)
  (preprocess

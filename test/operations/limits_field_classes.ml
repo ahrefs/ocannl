@@ -48,6 +48,27 @@ let argv = Test_scan.Scan_argv.expand Stdlib.Sys.argv
 
 module Ast_traverse = Ppxlib.Ast_traverse
 
+(* gh-ocannl-2929: [Autotune.Make]'s production instantiation moved out of
+   [arrayjit/lib/autotune.ml] into [arrayjit/autotune/autotune.ml], so
+   [Config_key_scan.structure_of] no longer inlines [Make] on [autotune.ml] alone. Expand a
+   top-level [module Make (D : ...) = struct ... end] functor's body into top-level items so the
+   intra-file call graph over [autotune.ml] still sees [tune], [model_default], and
+   [seeded_default]. *)
+let structure_of source =
+  let rec functor_body me =
+    match (Test_scan.Config_key_scan.unwrap_module_expr me).pmod_desc with
+    | Pmod_functor (_, inner) -> functor_body inner
+    | Pmod_structure items -> Some items
+    | _ -> None
+  in
+  List.concat_map (Test_scan.Config_key_scan.structure_of source) ~f:(fun item ->
+      match item.pstr_desc with
+      | Pstr_module { pmb_name = { txt = Some "Make"; _ }; pmb_expr; _ } -> (
+          match (Test_scan.Config_key_scan.unwrap_module_expr pmb_expr).pmod_desc with
+          | Pmod_functor _ -> Option.value (functor_body pmb_expr) ~default:[ item ]
+          | _ -> [ item ])
+      | _ -> [ item ])
+
 (* A record with every field present (options [Some], the [[@sexp.option]] ones included), so its
    derived sexp names every field. A full literal, not a [with] update: a new field fails to compile
    here until it is given a value -- and a toggle below. *)
@@ -506,7 +527,7 @@ let offset (loc : Ppxlib.Location.t) = loc.loc_start.pos_cnum
    way the reach over-approximates. [drop] lists the start offsets of bare identifiers that are not
    references: the sanctioned spellings of {!searchless_fallback}, and nothing else. *)
 let top_level_graph ?(drop = []) (source : string) : (string * string list) list =
-  let structure = Test_scan.Config_key_scan.structure_of source in
+  let structure = structure_of source in
   let refs_of visit =
     let acc = ref [] in
     let iter =
@@ -798,7 +819,7 @@ let marked_head (e : expression) =
 (* [flag_holders]: the start offsets of the top-level bindings whose search parameter is the flag --
    [tune]'s and the tied ones'. *)
 let walk_fallback ~flag_holders (source : string) : fallback_walk =
-  let structure = Test_scan.Config_key_scan.structure_of source in
+  let structure = structure_of source in
   let branches = ref [] and sites = ref [] and locals = ref (Set.empty (module Int)) in
   let local_names = ref (Map.empty (module Int)) in
   let references = ref [] and qualified = ref [] and markers = ref [] in
@@ -994,7 +1015,7 @@ let walk_fallback ~flag_holders (source : string) : fallback_walk =
    them. *)
 let top_level_spans (source : string) : (string * int * int) list =
   let span name (loc : Ppxlib.Location.t) = (name, offset loc, loc.loc_end.pos_cnum) in
-  List.concat_map (Test_scan.Config_key_scan.structure_of source) ~f:(fun item ->
+  List.concat_map (structure_of source) ~f:(fun item ->
       match item.pstr_desc with
       | Pstr_value (_, bindings) ->
           List.filter_map bindings ~f:(fun vb ->
@@ -1017,7 +1038,7 @@ type fallback = {
 
 (* The top-level functions with a parameter labelled [search]. *)
 let flag_candidates (source : string) : (string * int) list =
-  List.concat_map (Test_scan.Config_key_scan.structure_of source) ~f:(fun item ->
+  List.concat_map (structure_of source) ~f:(fun item ->
       match item.pstr_desc with
       | Pstr_value (_, bindings) ->
           List.filter_map bindings ~f:(fun vb ->
@@ -1511,7 +1532,7 @@ let () =
       p "tune is a top-level definition of autotune.ml"
         (List.Assoc.mem (top_level_graph source) "tune" ~equal:String.equal);
       p "tune takes the ?search flag its search-less branches test"
-        (List.exists (Test_scan.Config_key_scan.structure_of source) ~f:(fun item ->
+        (List.exists (structure_of source) ~f:(fun item ->
              match item.pstr_desc with
              | Pstr_value (_, bindings) ->
                  List.exists bindings ~f:(fun vb ->

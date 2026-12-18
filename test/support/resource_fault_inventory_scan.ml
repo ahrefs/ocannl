@@ -27,11 +27,12 @@
     - {b Cited [Autotune.*] hooks}: every backticked token starting with ["Autotune."] in a table
       row must name a full qualified value, module, type, or exception path (including nested
       submodules such as [Autotune.Seam.<name>] or [Autotune.Family_decision.<name>]) declared in
-      [arrayjit/lib/autotune.mli] (parsed via [Ppxlib.Parse.interface]), expanding same-file
-      [include module type of F (...)] declarations and sibling [.mli] includes of the form
-      [include module type of struct include M end] / [include module type of M] when
+      [arrayjit/autotune/autotune.mli] (parsed via [Ppxlib.Parse.interface]), expanding same-file
+      and included-module [include module type of F (...)] declarations and [.mli] includes of the
+      form [include module type of struct include M end] / [include module type of M] when
       [~resolve_module] resolves [M] (in [test/operations/resource_fault_inventory_scan.ml], sibling
-      files in the same directory such as [arrayjit/lib/sketch_families.mli]).
+      files in the same directory or in [arrayjit/lib/], such as [arrayjit/lib/autotune_core.mli],
+      [arrayjit/lib/autotune.mli] and [arrayjit/lib/sketch_families.mli]).
 
     Deliberately out of scope: relative Markdown links (enforced by [markdown_links]), prose outside
     the pipe table, bare unbackticked identifiers, and runtime test execution. *)
@@ -65,8 +66,8 @@ let describe = function
         "line %d: Covered row %s cites no test `.ml` path under `test/` or `arrayjit/test/`" line
         seam
   | Unknown_autotune_hook { line; token } ->
-      Printf.sprintf "line %d: cited hook `%s` is not declared in arrayjit/lib/autotune.mli" line
-        token
+      Printf.sprintf "line %d: cited hook `%s` is not declared in arrayjit/autotune/autotune.mli"
+        line token
 
 (** All constructor names of {!Ir.Resource_fault_injection.point}, derived directly from the type.
 *)
@@ -93,10 +94,10 @@ let mli_exports ?(resolve_module = fun _ -> None) content =
     | Pmod_apply (fn, _) -> module_head_name fn
     | _ -> None
   in
+  let module_bodies : (string, Ppxlib.module_type) Hashtbl.t = Hashtbl.create (module String) in
   let rec visit_interface ~visiting prefix content =
     let lexbuf = Lexing.from_string content in
     let sig_items = Ppxlib.Parse.interface lexbuf in
-    let module_bodies : (string, Ppxlib.module_type) Hashtbl.t = Hashtbl.create (module String) in
     let rec visit_sig prefix items =
       List.iter items ~f:(fun (item : Ppxlib.signature_item) ->
           match item.psig_desc with

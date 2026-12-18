@@ -500,6 +500,7 @@ inside its parentheses. What is held here is which WORDS a file's markers use, n
 stanzas carry each: the per-stanza reasons live next to the stanzas, where the next author
 will copy them from, and the tallies go to stderr (gh-ocannl-659, gh-ocannl-665).
   .claude/dune: nothing that runs a test executable
+  arrayjit/autotune/dune: nothing that runs a test executable
   arrayjit/lib/dune: markers: none
   arrayjit/lib/gen_builtins/dune: nothing that runs a test executable
   arrayjit/lib/gen_config_keys/dune: nothing that runs a test executable

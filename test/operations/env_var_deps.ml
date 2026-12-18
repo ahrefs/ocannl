@@ -3156,9 +3156,11 @@ let main () =
     | Some on_disk ->
         let definitions = Sources.definitions (In_channel.read_all on_disk) in
         fun value ->
+          let fn = List.last_exn value in
+          let functor_fn = search_functor ^ "." ^ fn in
           List.exists definitions ~f:(fun d ->
-              d.Sources.top_level
-              && Option.equal String.equal d.Sources.name (Some (List.last_exn value)))
+              (d.Sources.top_level && Option.equal String.equal d.Sources.name (Some fn))
+              || Option.equal String.equal d.Sources.name (Some functor_fn))
   in
   let search_anchor_found = search_home_defines search_value in
   let search_values = search_value :: List.filter search_values_extra ~f:search_home_defines in
