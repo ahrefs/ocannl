@@ -962,10 +962,11 @@ module Impl = struct
      produced skips both the library compile and the pipeline creation -- the larger share of a
      Metal link. *)
   type program = {
-    library : Me.Library.t;
-    pipelines : (string, Me.Function.t * Me.ComputePipelineState.t) Hashtbl.t;
-    pipelines_lock : Stdlib.Mutex.t;
+    library : (Me.Library.t[@sexp.opaque]);
+    pipelines : ((string, Me.Function.t * Me.ComputePipelineState.t) Hashtbl.t[@sexp.opaque]);
+    pipelines_lock : (Stdlib.Mutex.t[@sexp.opaque]);
   }
+  [@@deriving sexp_of]
 
   let new_program library =
     { library; pipelines = Hashtbl.create (module String); pipelines_lock = Stdlib.Mutex.create () }

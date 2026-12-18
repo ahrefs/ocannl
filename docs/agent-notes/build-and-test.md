@@ -5465,6 +5465,20 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   routine name: `@check` alone only type-checks, so a trace expression that silently resolved a
   different in-scope binding would otherwise remain green (gh-ocannl-859). The test reports an
   explicit skip in ordinary level-0 suite runs, keeping the extra execution confined to this gate.
+  Immediately after it, a companion step (`Check all-modules traced build and traced runtime tests`)
+  derives every `(env_var OCANNL_LOG_LEVEL_*)` gate declared in `arrayjit/lib/dune`, `tensor/dune`
+  and `lib/dune` at run time, sets all of them to `9` (above the highest `let%track<N>`/`let%debug<N>`
+  level in the tree, 7 — intermediate levels `0 < level < K` currently trip an upstream
+  `ppx_minidebug` warning 27 on annotated `let` bindings inside `let%trackK`), and builds `@check`,
+  `@test/operations/runtest-routine_artifact_paths` and
+  `@test/operations/runtest-flushing_location_format` in a separate `--build-dir`
+  (`$RUNNER_TEMP/traced-build`) so it does not evict `_build` for the post-check harnesses or
+  failure-artifact uploads (gh-ocannl-2862, gh-ocannl-2711). It is skipped on historical
+  `expected_sha` dispatches (`!inputs.expected_sha || inputs.expected_sha == github.sha`) so
+  bisecting older commits does not fail on commits predating the trace-compile fixes. `@check` also
+  compiles the three `arrayjit/vendor_stubs/*/typecheck` libraries, so `cuda_backend.ml`,
+  `hip_backend.ml` and `metal_backend.ml` are type-checked at level 9 on Ubuntu without vendor
+  toolkits.
 - `cuda_backend.ml`, `hip_backend.ml` and `metal_backend.ml` each live in an `(optional)` library
   over `cudajit`/`hipjit`/`metal`, and `arrayjit.context` and the vendor-gated test and tool
   executables reach their vendor code through a dune `select` whose fallback arm is a

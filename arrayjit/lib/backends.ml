@@ -1612,6 +1612,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     gl_arena : bool;
         (** Laid out by the liveness planner (gh-ocannl-489) rather than bump-packed. *)
   }
+  [@@deriving sexp_of]
 
   type delta_plan = {
     dp_working : group_layout option;
