@@ -82,14 +82,44 @@ let with_auto_ctx f =
   let root = Context.auto () in
   Exn.protect ~f:(fun () -> f root) ~finally:(fun () -> Context.release root)
 
+let counted tag f =
+  let before = Ir.Alloc_census.snapshot () in
+  let result = f () in
+  let after = Ir.Alloc_census.snapshot () in
+  let created = after.Ir.Alloc_census.contexts_created - before.Ir.Alloc_census.contexts_created
+  and released =
+    after.Ir.Alloc_census.contexts_released - before.Ir.Alloc_census.contexts_released
+  in
+  Stdio.eprintf "%s (not part of the golden): created %d, released %d\n%!" tag created released;
+  (result, created, released)
+
+let is_pre_search_failure = function
+  | Some { Autotune.outcome = Autotune.Pre_search_failure _; _ } -> true
+  | Some _ | None -> false
+
 let initial_settings = [ ("buffer_aliasing", "false"); ("autotune_timing", "queued") ]
 
-(* Driver hooks for Windows 1, 2, 3, and 4. *)
+(* Driver hooks for Windows 1, 2, 3, 4, 8f, and 9. *)
 let timing_identity_hook : (unit -> unit) ref = ref Fn.id
 let hardware_limits_hook : (unit -> unit) ref = ref Fn.id
 
 let compile_lowered_hook :
-    (SO.provenance -> (unit -> Context.code SO.outcome) -> Context.code SO.outcome) ref =
+    (SO.provenance -> string option -> (unit -> Context.code SO.outcome) -> Context.code SO.outcome)
+    ref =
+  ref (fun _ _ run -> run ())
+
+let compile_outcome_hook :
+    (SO.provenance ->
+    (unit -> (Context.t * Context.routine) SO.outcome) ->
+    (Context.t * Context.routine) SO.outcome)
+    ref =
+  ref (fun _ run -> run ())
+
+let link_outcome_hook :
+    (SO.provenance ->
+    (unit -> (Context.t * Context.routine) SO.outcome) ->
+    (Context.t * Context.routine) SO.outcome)
+    ref =
   ref (fun _ run -> run ())
 
 module Hooked_driver = struct
@@ -104,9 +134,18 @@ module Hooked_driver = struct
     Autotune.Context_driver.hardware_limits ctx
 
   let compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx lowered =
-    !compile_lowered_hook provenance (fun () ->
+    !compile_lowered_hook provenance candidate (fun () ->
         Autotune.Context_driver.compile_lowered_outcome ?lowered_transform ~provenance ?candidate
           ctx lowered)
+
+  let compile_outcome ?name ?lowered_transform ~provenance ?candidate ctx comp bindings =
+    !compile_outcome_hook provenance (fun () ->
+        Autotune.Context_driver.compile_outcome ?name ?lowered_transform ~provenance ?candidate ctx
+          comp bindings)
+
+  let link_outcome ~provenance ?candidate code =
+    !link_outcome_hook provenance (fun () ->
+        Autotune.Context_driver.link_outcome ~provenance ?candidate code)
 end
 
 module Hooked_autotune = Autotune.Make (Hooked_driver)
@@ -321,30 +360,31 @@ let () =
   let comp_deferred = named "sgsg_deferred" (Train.forward c) in
 
   (* Prove [narrow_compute_f32] genuinely changes emitted C code on cc (via [Test_utils.Generated],
-     reusing one routine name with [Generated.arm] so the function name itself cannot differ). *)
+     reusing one routine name with [Generated.arm] under [Ir.Kernel_code_cache.with_cold_caches] and
+     normalizing minted identifiers with [Generated.normalize_minted], plus a same-policy control so
+     minted-id churn cannot make the diff vacuous). *)
   in_leg ~leg:cc_leg
-    "precondition (cc): narrow_compute_f32 changes emitted C code for bfloat16 matmul" (fun label ->
+    "precondition (cc): narrow_compute_f32 changes normalized emitted C code for bfloat16 matmul \
+     (with same-policy control)" (fun label ->
       let probe_name = "sgsg_probe_narrow" in
-      let src_a =
-        Test_utils.with_policy (fun _ -> policy_a) @@ fun () ->
+      let emit_normalized policy =
+        Test_utils.with_policy (fun _ -> policy) @@ fun () ->
         with_auto_ctx @@ fun ctx ->
-        Generated.arm probe_name;
-        let cctx, _ = Context.compile ~name:probe_name ctx comp_narrow Ir.Indexing.Empty in
-        Context.release cctx;
-        Generated.read probe_name
+        Ir.Kernel_code_cache.with_cold_caches (fun () ->
+            Generated.arm probe_name;
+            let cctx, _ = Context.compile ~name:probe_name ctx comp_narrow Ir.Indexing.Empty in
+            Context.release cctx;
+            Generated.normalize_minted ~facts:(Context.backend_facts ctx)
+              (Generated.read probe_name))
       in
-      let src_b =
-        Test_utils.with_policy (fun _ -> policy_b) @@ fun () ->
-        with_auto_ctx @@ fun ctx ->
-        Generated.arm probe_name;
-        let cctx, _ = Context.compile ~name:probe_name ctx comp_narrow Ir.Indexing.Empty in
-        Context.release cctx;
-        Generated.read probe_name
-      in
+      let src_a1 = emit_normalized policy_a in
+      let src_a2 = emit_normalized policy_a in
+      let src_b = emit_normalized policy_b in
       p label
-        (String.is_substring src_a ~substring:probe_name
+        (String.is_substring src_a1 ~substring:probe_name
         && String.is_substring src_b ~substring:probe_name
-        && not (String.equal src_a src_b)));
+        && String.equal src_a1 src_a2
+        && not (String.equal src_a1 src_b)));
 
   (* === Section 2: Clean controls + non-regime / Search_shaping controls === *)
   Scripted_search.clear_cache_dir cache_dir;
@@ -444,7 +484,7 @@ let () =
   let w1_fired = ref false in
   let w1_out, w1_ios, w1_windows, w1_id, _ =
     with_ref compile_lowered_hook
-      (fun prov run ->
+      (fun prov _candidate run ->
         match prov with
         | SO.Cache_replay ->
             w1_fired := true;
@@ -475,7 +515,7 @@ let () =
   let w2_fired = ref false in
   let w2_out, w2_ios, w2_windows, w2_id, _ =
     with_ref compile_lowered_hook
-      (fun prov run ->
+      (fun prov _candidate run ->
         match prov with
         | SO.Cache_replay ->
             w2_fired := true;
@@ -541,13 +581,16 @@ let () =
   (* === Window 4: Mid-search A -> B -> A (policy with B-compiled winner + keyed buffer_aliasing)
      === *)
   Scripted_search.clear_cache_dir cache_dir;
-  let w4_saw_b_compile = ref false in
+  let w4_b_candidates : string list ref = ref [] in
+  let w4_scripted_winner : string option ref = ref None in
   let w4_flipped = ref false in
   let w4_restored = ref false in
-  let w4_out, w4_ios, w4_windows, w4_id, _ =
+  let (w4_out, w4_ios, w4_windows, w4_id, w4_rep), w4_created, w4_released =
+    counted "window 4a" @@ fun () ->
     with_ref compile_lowered_hook
-      (fun _prov run ->
-        if Numerics.equal (Numerics.get ()) policy_b then w4_saw_b_compile := true;
+      (fun _prov candidate run ->
+        if Numerics.equal (Numerics.get ()) policy_b then
+          Option.iter candidate ~f:(fun lbl -> w4_b_candidates := lbl :: !w4_b_candidates);
         run ())
       (fun () ->
         run_tune_outcome ~tune:Hooked_autotune.tune ~beam_width:2 ~rounds:1 ~policy:policy_a
@@ -559,18 +602,48 @@ let () =
             else if w.Scripted_search.ordinal = 2 && !w4_flipped && not !w4_restored then (
               (* This candidate compiled under policy_b; script it to win, then restore policy_a. *)
               w4_restored := true;
+              w4_scripted_winner := Some w.Scripted_search.label;
               Numerics.set_policy policy_a;
               0.1)
             else 10.0)
           comp_narrow)
   in
+  let w4_winner_compiled_under_b =
+    Option.exists !w4_scripted_winner ~f:(fun lbl ->
+        List.mem !w4_b_candidates lbl ~equal:String.equal)
+  in
+  let w4_stores = schedule_stores w4_ios in
+  let w4_persisted_entries =
+    List.filter_map w4_stores ~f:(fun io ->
+        Option.map (SC.lookup ~dir:cache_dir ~key:(Some io.SC.key)) ~f:(fun entry ->
+            (io.SC.key, entry)))
+  in
+  if not (List.is_empty w4_persisted_entries) then
+    Test_utils.with_policy
+      (fun _ -> policy_a)
+      (fun () ->
+        let tag_a = SC.numerics_tag () in
+        let rep_winner =
+          Option.value_map w4_rep ~default:"<none>" ~f:(fun r -> r.Autotune.best_label)
+        in
+        let scripted_lbl = Option.value !w4_scripted_winner ~default:"<none>" in
+        List.iter w4_persisted_entries ~f:(fun (key, (entry : SC.entry)) ->
+            Stdio.eprintf
+              "window 4a persisted entry (not part of the golden): key=%s entry.numerics=%s \
+               policy_a_tag=%s best_ms=%.4f saved_ops=%d scripted_winner=%s report_winner=%s\n\
+               %!"
+              key entry.SC.numerics tag_a entry.SC.best_ms (List.length entry.SC.saved) scripted_lbl
+              rep_winner));
   Cache_plant.unless_unkeyed_or_refused ~identity:w4_id (schedule_lookups w4_ios)
-    "window 4a (search policy A -> B -> A): B-compiled candidate won, policy restored, refuses and \
-     stores nothing"
-    (has_schedule_lookup w4_ios && !w4_flipped && !w4_restored && !w4_saw_b_compile
+    "window 4a (search policy A -> B -> A): B-compiled candidate won, policy restored, refuses \
+     with Settings_changed and balanced contexts"
+    (has_schedule_lookup w4_ios && !w4_flipped && !w4_restored && w4_winner_compiled_under_b
     && List.length w4_windows >= 2
-    && (not (has_schedule_store w4_ios))
+    && w4_created > 0 && w4_created = w4_released
     && is_settings_changed ~expected_op:"Autotune.tune" w4_out);
+  Cache_plant.unless_unkeyed_or_refused ~identity:w4_id (schedule_lookups w4_ios)
+    "window 4a (search policy A -> B -> A): no schedule entry persisted under policy A"
+    ((not (has_schedule_store w4_ios)) && List.is_empty w4_persisted_entries);
 
   Scripted_search.clear_cache_dir cache_dir;
   let w4b_flipped = ref false in
@@ -863,4 +936,250 @@ let () =
     ((match rel_seed_out with `Ok _ -> true | _ -> false)
     && has_schedule_lookup ios_rel_warm
     && Option.exists rep_rel_warm ~f:replayed
-    && w8d_ok)
+    && w8d_ok);
+
+  (* 8e: warm placement replay where [report] flips+restores policy AFTER compilation, exercising
+     [Train.tune_placements]'s [deliver] guard and [Context.release (fst compiled)] *)
+  Scripted_search.clear_cache_dir cache_dir;
+  let w8e_seed, ios_w8e_seed, _, id_w8e_seed, _ =
+    run_placements_outcome ~policy:policy_a ~measure:(fun _ -> 1.0) c comp_place_1
+  in
+  let w8e_report_replayed = ref false and w8e_on_ship = ref false in
+  let (w8e_out, w8e_ios, _, w8e_id, _), w8e_created, w8e_released =
+    counted "window 8e" @@ fun () ->
+    run_placements_outcome ~policy:policy_a
+      ~measure:(fun _ -> 1.0)
+      ~report:(fun r ->
+        if replayed r && not !w8e_report_replayed then (
+          w8e_report_replayed := true;
+          Numerics.set_policy policy_b;
+          Numerics.set_policy policy_a))
+      ~on_ship:(fun _ -> w8e_on_ship := true)
+      c comp_place_1
+  in
+  Cache_plant.unless_unkeyed_or_refused ~identity:(id_w8e_seed && w8e_id)
+    (placement_stores ios_w8e_seed @ placement_lookups w8e_ios)
+    "window 8e (placement deliver release): warm replay report flip+restore refuses before on_ship \
+     with balanced contexts"
+    ((match w8e_seed with `Ok _ -> true | _ -> false)
+    && !w8e_report_replayed && (not !w8e_on_ship) && has_placement_lookup w8e_ios
+    && (not (has_placement_store w8e_ios))
+    && w8e_created > 0 && w8e_created = w8e_released
+    && is_settings_changed ~expected_op:"Train.tune_placements" w8e_out);
+
+  (* 8f: deferred relink with flip+restore DURING [D.link_outcome] inside a stable settings scope,
+     exercising [relink]'s post-link [check_or_release] and [release_quietly] *)
+  Scripted_search.clear_cache_dir cache_dir;
+  let w8f_seed, ios_w8f_seed, _, id_w8f_seed, _ =
+    run_tune_outcome ~rounds:0 ~policy:policy_a ~measure:(fun _ -> 1.0) comp_deferred
+  in
+  let w8f_link_fired = ref false in
+  let (w8f_id, ios_w8f_warm, rep_w8f_warm, w8f_first, w8f_second), w8f_created, w8f_released =
+    Test_utils.with_policy (fun _ -> policy_a) @@ fun () ->
+    with_auto_ctx @@ fun ctx ->
+    let id = Option.is_some (Context.timing_identity ctx) in
+    let rep = ref None in
+    Utils.with_stated_config initial_settings @@ fun () ->
+    let deferred, ios =
+      SC.recording_cache_io (fun () ->
+          Hooked_autotune.tune_deferred ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir
+            ~report:(fun r -> rep := Some r)
+            ctx comp_deferred Ir.Indexing.Empty)
+    in
+    let attempt () =
+      match Hooked_autotune.compile_deferred deferred with
+      | child, _ ->
+          Context.release child;
+          `Ok ()
+      | exception Utils.Settings_changed { operation; started_at; observed_at } ->
+          `Settings_changed (operation, started_at, observed_at)
+    in
+    let (first, second), created, released =
+      counted "window 8f" @@ fun () ->
+      with_ref link_outcome_hook
+        (fun prov run ->
+          let res = run () in
+          (match prov with
+          | SO.Cache_replay when not !w8f_link_fired ->
+              w8f_link_fired := true;
+              Numerics.set_policy policy_b;
+              Numerics.set_policy policy_a
+          | _ -> ());
+          res)
+        (fun () ->
+          let first = attempt () in
+          let second = attempt () in
+          (first, second))
+    in
+    ((id, ios, !rep, first, second), created, released)
+  in
+  Cache_plant.unless_unkeyed_or_refused ~identity:(id_w8f_seed && w8f_id)
+    (schedule_stores ios_w8f_seed @ schedule_lookups ios_w8f_warm)
+    "window 8f (deferred relink post-link release): flip+restore during D.link_outcome refuses, \
+     memoizes, and releases linked context"
+    ((match w8f_seed with `Ok _ -> true | _ -> false)
+    && has_schedule_lookup ios_w8f_warm
+    && Option.exists rep_w8f_warm ~f:replayed
+    && !w8f_link_fired && w8f_created > 0 && w8f_created = w8f_released
+    && is_settings_changed ~expected_op:"Autotune.tune_deferred" w8f_first
+    && is_settings_changed ~expected_op:"Autotune.tune_deferred" w8f_second);
+
+  (* === Window 9: Searchless and lineage-refused untuned fallback paths === *)
+  let run_fallback_tune ?(tune = Hooked_autotune.tune) ?(search = false) ?(cache_dir = cache_dir)
+      ?timing_ctx comp =
+    let reports = ref [] in
+    let (out, ios, id), created, released =
+      counted "window 9" @@ fun () ->
+      Test_utils.with_policy (fun _ -> policy_a) @@ fun () ->
+      with_auto_ctx @@ fun ctx ->
+      let id = Option.is_some (Context.timing_identity ctx) in
+      let out, ios =
+        Utils.with_stated_config initial_settings @@ fun () ->
+        SC.recording_cache_io (fun () ->
+            match
+              tune ~search ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir ?timing_ctx
+                ~report:(fun r -> reports := r :: !reports)
+                ctx comp Ir.Indexing.Empty
+            with
+            | child, _ ->
+                Context.release child;
+                `Ok ()
+            | exception Utils.Settings_changed { operation; started_at; observed_at } ->
+                `Settings_changed (operation, started_at, observed_at))
+      in
+      (out, ios, id)
+    in
+    (out, ios, id, List.rev !reports, created, released)
+  in
+  (* 9a: refused dangling-Swap replay with search:false + policy flip+restore at lookup *)
+  Scripted_search.clear_cache_dir cache_dir;
+  let comp_fb_refused = named "sgsg_fb_refused" (Train.forward c) in
+  let w9a_plant_ios, w9a_plant_id =
+    Test_utils.with_policy (fun _ -> policy_a) @@ fun () ->
+    Utils.with_stated_config initial_settings @@ fun () ->
+    with_auto_ctx @@ fun ctx ->
+    let timing_identity = Context.timing_identity ctx in
+    let limits = Context.hardware_limits ctx in
+    let capabilities = Context.codegen_capabilities ctx in
+    let facts = Context.backend_facts ctx in
+    let backend = Context.backend_name ctx in
+    let canon = ref None in
+    let cctx, _ =
+      Context.compile ~name:"sgsg_fb_refused_plant"
+        ~lowered_transform:(fun opt ->
+          canon := Some (SC.canonicalize ~static_indices:[] opt);
+          [ opt ])
+        ctx comp_fb_refused Ir.Indexing.Empty
+    in
+    Context.release cctx;
+    let dangling = [ SC.Swap { outer = SC.Minted (0, SC.Split_outer); inner = SC.Base 0 } ] in
+    let ios =
+      Cache_plant.plant ~saved:dangling ~cache_dir ~backend ~facts ~timing_identity ~limits
+        ~capabilities
+        (Option.value_exn ~here:[%here] !canon)
+    in
+    (ios, Option.is_some timing_identity)
+  in
+  let w9a_fired = ref false in
+  let w9a_out, w9a_ios, w9a_id, w9a_reports, w9a_created, w9a_released =
+    FI.with_callback
+      (fun point ->
+        if FI.equal_point point FI.Schedule_cache_before_replay && not !w9a_fired then (
+          w9a_fired := true;
+          Numerics.set_policy policy_b;
+          Numerics.set_policy policy_a))
+      ~f:(fun () -> run_fallback_tune ~search:false ~cache_dir comp_fb_refused)
+  in
+  Cache_plant.unless_unkeyed_or_refused ~identity:(w9a_plant_id && w9a_id)
+    (schedule_stores w9a_plant_ios @ schedule_lookups w9a_ios)
+    "window 9a (refused replay, search:false): policy A -> B -> A at lookup refuses fallback with \
+     one Pre_search_failure report and balanced contexts"
+    (!w9a_fired && has_schedule_lookup w9a_ios
+    && (not (has_schedule_store w9a_ios))
+    && List.length w9a_reports = 1
+    && is_pre_search_failure (List.hd w9a_reports)
+    && w9a_created > 0 && w9a_created = w9a_released
+    && is_settings_changed ~expected_op:"Autotune.tune" w9a_out);
+
+  (* 9b: cache miss with search:false + explicit empty cache_dir + timing_identity flip+restore *)
+  Scripted_search.clear_cache_dir cache_dir;
+  let w9b_fired = ref false in
+  let w9b_out, w9b_ios, w9b_id, w9b_reports, w9b_created, w9b_released =
+    with_ref timing_identity_hook
+      (fun () ->
+        if not !w9b_fired then (
+          w9b_fired := true;
+          Utils.with_stated_config [ ("buffer_aliasing", "true") ] (fun () -> ())))
+      (fun () -> run_fallback_tune ~search:false ~cache_dir comp_pre_search)
+  in
+  Cache_plant.unless_unkeyed_or_refused ~identity:w9b_id (schedule_lookups w9b_ios)
+    "window 9b (cache miss, search:false): buffer_aliasing A -> B -> A in timing_identity refuses \
+     fallback with one Pre_search_failure report and balanced contexts"
+    (!w9b_fired
+    && (not (has_schedule_store w9b_ios))
+    && List.length w9b_reports = 1
+    && is_pre_search_failure (List.hd w9b_reports)
+    && w9b_created > 0 && w9b_created = w9b_released
+    && is_settings_changed ~expected_op:"Autotune.tune" w9b_out);
+
+  (* 9c: lineage refusal (materialized timing_ctx vs default virtual caller) + timing_identity
+     flip+restore in direct tune *)
+  let%op lin_mid = a + b in
+  let%op lin_out = relu lin_mid in
+  let comp_lin = named "sgsg_lineage_refusal" (Train.forward lin_out) in
+  let w9c_differs, w9c_fired, w9c_out, w9c_ios, w9c_id, w9c_reports, w9c_created, w9c_released =
+    let tctx = Context.decide_materialized (Context.auto ()) [ lin_mid.Tensor.value ] in
+    Exn.protect
+      ~finally:(fun () -> Context.release tctx)
+      ~f:(fun () ->
+        let differs =
+          with_auto_ctx @@ fun ctx ->
+          not
+            (String.equal
+               (Train.placement_outcome_digest ctx lin_out comp_lin Ir.Indexing.Empty SC.Default)
+               (Train.placement_outcome_digest ~timing_ctx:tctx ctx lin_out comp_lin
+                  Ir.Indexing.Empty SC.Default))
+        in
+        let fired = ref false in
+        let out, ios, id, reports, created, released =
+          with_ref timing_identity_hook
+            (fun () ->
+              if not !fired then (
+                fired := true;
+                Utils.with_stated_config [ ("buffer_aliasing", "true") ] (fun () -> ())))
+            (fun () -> run_fallback_tune ~search:true ~cache_dir ~timing_ctx:tctx comp_lin)
+        in
+        (differs, !fired, out, ios, id, reports, created, released))
+  in
+  Cache_plant.unless_unkeyed_or_refused ~identity:w9c_id (schedule_lookups w9c_ios)
+    "window 9c (lineage refusal, direct tune): buffer_aliasing A -> B -> A in timing_identity \
+     refuses untuned fallback with one Pre_search_failure report and balanced contexts"
+    (w9c_differs && w9c_fired
+    && (not (has_schedule_store w9c_ios))
+    && List.length w9c_reports = 1
+    && is_pre_search_failure (List.hd w9c_reports)
+    && w9c_created > 0 && w9c_created = w9c_released
+    && is_settings_changed ~expected_op:"Autotune.tune" w9c_out);
+
+  (* 9d: search:false cache-free path with policy flip+restore DURING [compile_outcome], exercising
+     [ships]'s post-compile [check_or_release] *)
+  let w9d_fired = ref false in
+  let w9d_out, _w9d_ios, _w9d_id, w9d_reports, w9d_created, w9d_released =
+    with_ref compile_outcome_hook
+      (fun _prov run ->
+        let res = run () in
+        if not !w9d_fired then (
+          w9d_fired := true;
+          Numerics.set_policy policy_b;
+          Numerics.set_policy policy_a);
+        res)
+      (fun () -> run_fallback_tune ~search:false ~cache_dir:"" comp_pre_search)
+  in
+  p
+    "window 9d (search:false, cache-free): policy A -> B -> A during untuned compile refuses, \
+     emits one Pre_search_failure report, and releases context"
+    (!w9d_fired
+    && List.length w9d_reports = 1
+    && is_pre_search_failure (List.hd w9d_reports)
+    && w9d_created > 0 && w9d_created = w9d_released
+    && is_settings_changed ~expected_op:"Autotune.tune" w9d_out)

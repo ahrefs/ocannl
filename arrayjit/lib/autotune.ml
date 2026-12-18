@@ -7050,11 +7050,11 @@ let emit_pre_search_failure (inst : call_instrumentation) ?base ~phase ~candidat
 
 (* gh-ocannl-2919: check the operation's settings guard on pre-search paths, emitting one
    [Pre_search_failure] report before propagating [Utils.Settings_changed]. *)
-let check_settings_pre_search ~inst ~base settings_guard =
+let check_settings_pre_search ~inst ?base settings_guard =
   try SC.check_settings_guard settings_guard
   with Utils.Settings_changed _ as exn ->
     let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-    emit_pre_search_failure inst ~base ~phase:Outcome.Transform ~candidate:None
+    emit_pre_search_failure inst ?base ~phase:Outcome.Transform ~candidate:None
       ~detail:(Exn.to_string exn) ();
     Stdlib.Printexc.raise_with_backtrace exn backtrace
 
@@ -8584,16 +8584,19 @@ module Make (D : Driver) = struct
     with exn when not (process_fatal_exn exn) ->
       logf "release of %s failed: %s" what (Exn.to_string exn)
 
-  (* [report]'s exception propagates by design, so the caller never receives [result] and its
-     buffers would become unreachable while the pool table goes on rooting them. Every site that
-     reports a compiled routine it then hands back reports through this. *)
-  let report_or_release ?(what = "a compile its report failed on") ~report result =
-    (try report ()
+  (* [check]'s exception propagates by design, so the caller never receives [result] and its buffers
+     would become unreachable while the pool table goes on rooting them. Every site that reports or
+     validates a compiled routine it then hands back runs through this. *)
+  let check_or_release ?(what = "a compile whose post-check failed") ~check result =
+    (try check ()
      with exn ->
        let backtrace = Stdlib.Printexc.get_raw_backtrace () in
        release_quietly ~what (fst result);
        Stdlib.Printexc.raise_with_backtrace exn backtrace);
     result
+
+  let report_or_release ?(what = "a compile its report failed on") ~report result =
+    check_or_release ~what ~check:report result
 
   let seeded_default ?name ?min_reduction ?seed_gate ?min_serial ?reduction_sink ?seed_narrow
       ?report ctx comp bindings =
@@ -8792,6 +8795,10 @@ module Make (D : Driver) = struct
 
   let shipped_routine = function As_reported r | Substituted r -> r
 
+  let check_shipped_or_release ?(what = "a shipped routine whose post-check failed") ~check result =
+    ignore (check_or_release ~what ~check (shipped_routine result));
+    result
+
   (* What a search ships. [Compile]: nothing is compiled for it yet. [Replayed]: a cache hit, whose
      validating replay is already compiled and linked -- [replay] -- and whose kept code [relink]
      links again on the caller's context, for a caller that releases [replay] before shipping
@@ -8810,9 +8817,23 @@ module Make (D : Driver) = struct
   (* The end of every path that ships a routine [compile] produces and has nothing compiled for it
      yet. Its caller orders the two: {!tune} compiles first and reports after -- a report is a
      record of what the call achieved, and a compile that raises reports its own failure instead
-     (gh-ocannl-550) -- and {!tune_deferred} reports first and hands the compile back. *)
-  let ships (inst : call_instrumentation) r compile =
-    { report = r; ship = Compile (fun () -> As_reported (compile ())); instrumentation = inst }
+     (gh-ocannl-550) -- and {!tune_deferred} reports first and hands the compile back. Checking
+     [settings_guard] here releases the newly compiled context first and emits one pre-search
+     failure report (no-op once {!deliver_report} has sealed [inst] under {!tune_deferred}). *)
+  let ships ?base ~settings_guard (inst : call_instrumentation) r compile =
+    let guarded () =
+      let result = compile () in
+      try
+        check_or_release ~what:"an untuned compile whose settings changed"
+          ~check:(fun () -> SC.check_settings_guard settings_guard)
+          result
+      with Utils.Settings_changed _ as exn ->
+        let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+        emit_pre_search_failure inst ?base ~phase:Outcome.Transform ~candidate:None
+          ~detail:(Exn.to_string exn) ();
+        Stdlib.Printexc.raise_with_backtrace exn backtrace
+    in
+    { report = r; ship = Compile (fun () -> As_reported (guarded ())); instrumentation = inst }
 
   (* What the emission actually did, straight off the compiled routine: the schedule-side
      {!saved_is_tensorized} says what was ASKED, [c.routine.mma] says what was DELIVERED, and the
@@ -9673,17 +9694,13 @@ module Make (D : Driver) = struct
               | Some code -> D.link_outcome ~provenance:Outcome.Cache_replay ~candidate code
               | None -> failwith "Autotune: a cache replay compiled without retaining its code"
             with
-            | Ok result -> (
+            | Ok result ->
                 (* [D.link_outcome] reads keyed [buffer_aliasing] (backends.ml:1401) and
                    [gpu_graph_capture] (cuda_backend.ml:1997, hip_backend.ml:2246). *)
-                try
-                  SC.check_settings_guard settings_guard;
-                  As_reported result
-                with exn ->
-                  let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                  release_quietly ~what:"a deferred cache replay whose settings changed"
-                    (fst result);
-                  Stdlib.Printexc.raise_with_backtrace exn backtrace)
+                As_reported
+                  (check_or_release ~what:"a deferred cache replay whose settings changed"
+                     ~check:(fun () -> SC.check_settings_guard settings_guard)
+                     result)
             | Error (Outcome.Classified classified) when pinning ->
                 (* gh-ocannl-2797: strict like the replay itself. The report went out before this
                    compile, so the failure raises without one of its own. *)
@@ -9694,18 +9711,14 @@ module Make (D : Driver) = struct
                   (Lazy.force routine_name)
                   (Outcome.detail_of_cause classified.cause);
                 Outcome.raise_failure (Outcome.Classified classified)
-            | Error (Outcome.Classified classified) -> (
+            | Error (Outcome.Classified classified) ->
                 logf "the deferred cache replay's link FAILED (%s), compiling the untuned default"
                   (Outcome.detail_of_cause classified.cause);
                 let result = on_relink_fallback relink_base in
-                try
-                  SC.check_settings_guard settings_guard;
-                  Substituted result
-                with exn ->
-                  let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                  release_quietly ~what:"a deferred relink fallback whose settings changed"
-                    (fst result);
-                  Stdlib.Printexc.raise_with_backtrace exn backtrace)
+                Substituted
+                  (check_or_release ~what:"a deferred relink fallback whose settings changed"
+                     ~check:(fun () -> SC.check_settings_guard settings_guard)
+                     result)
             | Error (Outcome.Fatal _ as failure) -> raise_pre_search inst ~base:relink_base failure
           in
           (* Checked after [hit_report] (which can force [seeded_plan_value] / [on_seeded_plan]) so
@@ -9891,7 +9904,7 @@ module Make (D : Driver) = struct
          would leave a consumer holding a clean, non-partial report for a call that then raised
          (Codex P2 on PR #291); a compile that raises reports its own failure instead
          (gh-ocannl-550). *)
-      ships inst base_report (fun () -> compile_untuned_default ()))
+      ships ~settings_guard inst base_report (fun () -> compile_untuned_default ()))
     else
       let lowered =
         lower_base ~cfg ~inst ~facts ~backend ~static_indices ?name ?timing_ctx ctx comp bindings
@@ -9933,7 +9946,8 @@ module Make (D : Driver) = struct
           let reached =
             { (census base) with outcome = Lineage_refused { caller_digest; timing_digest } }
           in
-          ships inst reached (fun () ->
+          check_settings_pre_search ~inst ~base:reached settings_guard;
+          ships ~base:reached ~settings_guard inst reached (fun () ->
               (compile_untuned_default ~base:reached ()
                [@searchless "a refused lineage: no search runs, and nothing is timed or stored"]))
       | None, Some result, _ -> result
@@ -9955,7 +9969,9 @@ module Make (D : Driver) = struct
           (* After the compile, as in the no-cache branch above. The census the base compile already
              produced is carried whether this succeeds or fails. *)
           let reached = census base in
-          ships inst reached (fun () -> compile_untuned_default ~base:reached ())
+          check_settings_pre_search ~inst ~base:reached settings_guard;
+          ships ~base:reached ~settings_guard inst reached (fun () ->
+              compile_untuned_default ~base:reached ())
       | None, None, None -> (
           let {
             search_ctx;
@@ -12827,16 +12843,12 @@ module Make (D : Driver) = struct
                                   failwith
                                     "Autotune: a pinned crown compiled without retaining its code"
                             with
-                            | Ok result -> (
-                                try
-                                  SC.check_settings_guard settings_guard;
-                                  As_reported result
-                                with exn ->
-                                  let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                                  release_quietly
-                                    ~what:"a deferred pinned replay whose settings changed"
-                                    (fst result);
-                                  Stdlib.Printexc.raise_with_backtrace exn backtrace)
+                            | Ok result ->
+                                As_reported
+                                  (check_or_release
+                                     ~what:"a deferred pinned replay whose settings changed"
+                                     ~check:(fun () -> SC.check_settings_guard settings_guard)
+                                     result)
                             | Error (Outcome.Classified classified) ->
                                 Stdio.eprintf
                                   "autotune: routine %S: its pinned crown's deferred link was \
@@ -13027,14 +13039,9 @@ module Make (D : Driver) = struct
                as it was raised -- a [Raised_at] wrapper included -- with no second sweep. *)
             let ship () =
               try
-                let result = ship () in
-                (try SC.check_settings_guard settings_guard
-                 with exn ->
-                   let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                   release_quietly ~what:"a shipped routine whose settings changed"
-                     (fst (shipped_routine result));
-                   Stdlib.Printexc.raise_with_backtrace exn backtrace);
-                result
+                check_shipped_or_release ~what:"a shipped routine whose settings changed"
+                  ~check:(fun () -> SC.check_settings_guard settings_guard)
+                  (ship ())
               with exn when not inst.sealed -> escaped exn (Stdlib.Printexc.get_raw_backtrace ())
             in
             match !pin_outcome with
