@@ -6,11 +6,15 @@ Issues: [ahrefs/ocannl#1463](https://github.com/ahrefs/ocannl/issues/1463),
 [ahrefs/ocannl#2666](https://github.com/ahrefs/ocannl/issues/2666) (row Y3).
 Waiting issues addressed below: #963, #2642, #2646, #2656, #2661, #2662.
 
-**Date**: 2026-12-17
-**Base checked**: `86da7228bdb482060db21aea753757b74d4bfef4`
-**Status**: **Slice 1 implemented** (typed `Low_level.parallel_violation`, shared outer-local rule,
-and #2662 `?static_indices` parity); backend-parameterised `op_legality`, `Validated.t` evidence,
-and `Result.t` transform refusals remain for follow-up slices.
+**Date**: 2026-12-18
+**Base checked**: `d5237a4c6cea32214cb625399069604b0fedb822`
+**Status**: **Slices 1 and 2 implemented** (typed `Low_level.parallel_violation`, shared outer-local
+rule, #2662 `?static_indices` parity, `Backend_intf.legality_facts` + `?facts` on
+`Schedule.op_legality`/`schedule_legality`, persisted `Low_level.optimized.privatized_tiles`,
+shared `Schedule.resolve_bindings`/`decide_warp_reduce`, opaque `Schedule.Validated` + Stage A/B
+compilation gates, and retirement of `Compile_driver.binding_race`); `decide_register_tile`
+capability publication, scratch-frame overflow typing, §4 probe consolidation, `Result.t` transform
+refusals, and scan retirement remain for follow-up slices.
 
 ## 1. Problem and current inventory
 
@@ -301,15 +305,39 @@ To unblock the six waiting issues consistently, compiler failures follow one thr
      `affine_relations` pass.
    - Fix #2662 (`~static_indices` required on `start_application`, threaded into `op_legality` /
      `scope_verdict` / `schedule_legality` and callers).
-2. **Slice 2 (follow-up PR):** add `Backend_intf.legality_facts`, thread it into `op_legality`,
-   persist `Privatize` tile provenance on `Low_level.optimized`, implement opaque
-   `Schedule.Validated.t` with zero shared mutable state (absorbing `hardware_binding_race` and
-   typed `try_warp_reduce` preconditions), publish `decide_register_tile` on
-   `codegen_capabilities`, and retire `Compile_driver.binding_race` and `render_decline_inventory`
-   only once §6.1's isolation conditions hold.
-3. **Slice 3 (follow-up PR):** migrate `schedule.ml` and `sketch_families.ml` transforms to
-   `Result.t`; keep `schedule_refusal_scan` active until a mechanism types the raise surface
-   (§6.2–§6.3).
-4. **Slice 4 (if needed when guarded staged tiles arise):** unify `workgroup_reduce_sites` and
-   `serialize_workgroup_barriers` uniformity predicates, extend `split_plain` for uniform
-   conditional syncs, and relax `Barrier_under_guard`.
+2. **Slice 2 (implemented):**
+   - Add `Backend_intf.legality_facts` (derived once per dialect via `C_syntax.legality_facts`,
+     exposed as `legality_facts : legality_facts option` on `codegen_capabilities`) and optional
+     `?facts` on `Schedule.op_legality` / `Schedule.schedule_legality` enforcing move-local
+     outer-local writes (`Low_level.outer_local_write_in_hardware_loop`, gated strictly on the
+     moved loop's own live extent > 1) and move-local store separation (`unseparated_thread_write`
+     with `active:[]` and non-moved symbols deferred; no IR application for `Retype`). Existing
+     search call sites in `autotune.ml` and `sketch_families.ml` propose only `Swap`/`Coalesce`/
+     `Split_reduce`/serial `Split`/`Vectorized`/`Tensorize` and leave `?facts` omitted until a
+     search site proposes a hardware-binding move.
+   - Persist `Privatize` `(target, tile)` provenance on `Low_level.optimized.privatized_tiles`
+     (preserved through `serialize_workgroup_barriers` and filtered by tile membership in
+     `segment_optimized`) so bare `op_legality`, second `apply_classified`, and finished-kernel
+     validation all enforce `privatize_tile_lifetime`.
+   - Share one `Schedule.resolve_bindings` and one `Schedule.decide_warp_reduce` between
+     `Schedule` and `C_syntax`; add opaque `Schedule.Validated` (`check`, `facts`; no mutable
+     accessors), Stage A (`Schedule.check_entry`) and Stage B (`Schedule.check_resolved`) wired
+     into `C_syntax.compile_proc_units` via one exhaustive `raise_legality_violation` transport;
+     demote downstream `check_rotors`, `pp_pipelined_rotation`, and `try_warp_reduce` checks to
+     `invalid_arg` internal-invariant backstops; delete `refuse_unseparated_thread_write` and
+     `Compile_driver.binding_race`; reimplement `Ll_test.cuda_like_binding_race` via
+     `Schedule.Validated.check`.
+   - Keep `render_decline_inventory` active (Option A): `Tn.Placements.t`, `Set.idcs`,
+     `Set_from_vec.idcs`, `Get` index arrays, `Tn.dims`, and `traced_store` remain shared mutable
+     handles across validation and emission, and `cc` `collect_parallel_grid` decides pool-parallel
+     `Grid` bindings at render time.
+3. **Follow-up slices (deferred from Slice 2):**
+   - Extract and publish the static capability subset of `C_syntax.decide_register_tile` on
+     `Backend_intf.codegen_capabilities`, type scratch-frame overflow as `Resource_exceeded`, and
+     consolidate §4 `split_reduce_plan` / `stage_plan` probes (verified separately against emitted
+     tile-UID naming stability).
+   - **Slice 3:** migrate `schedule.ml` and `sketch_families.ml` transforms to `Result.t`; keep
+     `schedule_refusal_scan` active until a mechanism types the raise surface (§6.2–§6.3).
+   - **Slice 4 (if needed when guarded staged tiles arise):** unify `workgroup_reduce_sites` and
+     `serialize_workgroup_barriers` uniformity predicates, extend `split_plain` for uniform
+     conditional syncs, and relax `Barrier_under_guard`.

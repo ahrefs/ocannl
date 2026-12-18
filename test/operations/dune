@@ -308,6 +308,7 @@
   (alias runtest-digest_identity_flips)
   (alias runtest-env_spelling_gate)
   (alias runtest-fixed_name_temporaries-logged)
+  (alias runtest-hardware_warp_shuffle)
   (alias runtest-integer_power_domain)
   (alias runtest-log_index_width_narrow)
   (alias runtest-log_index_width_wide)

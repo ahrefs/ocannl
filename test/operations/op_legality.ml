@@ -346,18 +346,11 @@ let () =
   let acc_col = fresh_tn "f_acc_col" [| 16 |] in
   let j1 = Idx.get_symbol () and i1 = Idx.get_symbol () in
   let col_stmt =
-    LL.For_loop
-      {
-        index = j1;
-        from_ = 0;
-        to_ = 1;
-        axis = LL.Workgroup;
-        body =
-          for_over ~extent:4 i1
-            (Ll_test.set acc_col
-               [| Idx.affine ~symbols:[ (1, i1); (1, j1) ] ~offset:0 |]
-               (LL.Constant 1.));
-      }
+    Ll_test.loop_n ~axis:LL.Workgroup j1 2
+      (for_over ~extent:4 i1
+         (Ll_test.set acc_col
+            [| Idx.affine ~symbols:[ (1, i1); (1, j1) ] ~offset:0 |]
+            (LL.Constant 1.)))
   in
   let opt_col = hand_built ~stmts:[ col_stmt ] ~tns_on_device:[ acc_col ] ~tns_local:[] in
   let retype_i1 = Sched.Retype { axis = i1; ty = LL.Workgroup } in
@@ -367,37 +360,23 @@ let () =
   p "facts: colliding acc[i + j] under Workgroup j becomes Op_illegal under GPU facts"
     (is_illegal (Sched.op_legality ~facts:gpu_facts opt_col retype_i1));
   let sep_stmt =
-    LL.For_loop
-      {
-        index = j1;
-        from_ = 0;
-        to_ = 1;
-        axis = LL.Workgroup;
-        body =
-          for_over ~extent:4 i1
-            (Ll_test.set acc_col
-               [| Idx.affine ~symbols:[ (2, i1); (1, j1) ] ~offset:0 |]
-               (LL.Constant 1.));
-      }
+    Ll_test.loop_n ~axis:LL.Workgroup j1 2
+      (for_over ~extent:4 i1
+         (Ll_test.set acc_col
+            [| Idx.affine ~symbols:[ (2, i1); (1, j1) ] ~offset:0 |]
+            (LL.Constant 1.)))
   in
   let opt_sep = hand_built ~stmts:[ sep_stmt ] ~tns_on_device:[ acc_col ] ~tns_local:[] in
   p "facts: separated twin acc[2*i + j] is not refused under GPU facts"
     (not_illegal (Sched.op_legality ~facts:gpu_facts opt_sep retype_i1));
   let pinned_stmt =
-    LL.For_loop
-      {
-        index = j1;
-        from_ = 0;
-        to_ = 1;
-        axis = LL.Workgroup;
-        body =
-          Ll_test.if_idx
-            (Ll_test.eq (Ll_test.embed j1) (Ll_test.ic 0))
-            (for_over ~extent:4 i1
-               (Ll_test.set acc_col
-                  [| Idx.affine ~symbols:[ (1, i1); (1, j1) ] ~offset:0 |]
-                  (LL.Constant 1.)));
-      }
+    Ll_test.loop_n ~axis:LL.Workgroup j1 2
+      (Ll_test.if_idx
+         (Ll_test.eq (Ll_test.embed j1) (Ll_test.ic 0))
+         (for_over ~extent:4 i1
+            (Ll_test.set acc_col
+               [| Idx.affine ~symbols:[ (1, i1); (1, j1) ] ~offset:0 |]
+               (LL.Constant 1.))))
   in
   let opt_pinned = hand_built ~stmts:[ pinned_stmt ] ~tns_on_device:[ acc_col ] ~tns_local:[] in
   p "facts: enclosing pinned guard If (j == 0) prevents false refusal on acc[i + j]"
@@ -466,14 +445,8 @@ let () =
     hand_built
       ~stmts:
         [
-          LL.For_loop
-            {
-              index = iw;
-              from_ = 0;
-              to_ = 7;
-              axis = LL.Workgroup;
-              body = Ll_test.set u_out [| Idx.Iterator iw |] (LL.Constant 1.);
-            };
+          Ll_test.loop_n ~axis:LL.Workgroup iw 8
+            (Ll_test.set u_out [| Idx.Iterator iw |] (LL.Constant 1.));
           Ll_test.declare_local u_loc;
           LL.Set_local (u_loc, LL.Constant 0.);
           for_over ~extent:1 iu (LL.Set_local (u_loc, LL.Constant 2.));

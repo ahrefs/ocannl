@@ -1011,15 +1011,6 @@ type legality_facts = {
 (** Stable per-backend legality facts derived once from {!Ir.C_syntax.C_syntax_config}
     (gh-ocannl-1463 §3), separated from per-program resolved bindings. *)
 
-let equal_legality_facts a b =
-  Bool.equal a.binds_grid b.binds_grid
-  && Bool.equal a.binds_workgroup b.binds_workgroup
-  && Bool.equal a.fork_join_default b.fork_join_default
-  && Int.equal a.warp_size b.warp_size
-  && Bool.equal a.has_workgroup_staging b.has_workgroup_staging
-  && List.for_all Ops.storage_precs ~f:(fun prec ->
-      Ops.equal_prec (a.accum_prec prec) (b.accum_prec prec))
-
 type codegen_capabilities = {
   supports_f64 : bool;
       (** Whether the backend dialect can represent f64 tensor storage. This is explicit rather than
