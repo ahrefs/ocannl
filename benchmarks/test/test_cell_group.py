@@ -555,10 +555,13 @@ class CellGroupTest(unittest.TestCase):
             except subprocess.TimeoutExpired as exc:
                 return decode_partial(exc.output), decode_partial(exc.stderr)
 
-    def _communicate_bounded(self, driver, *, base_s=15.0, cap_s=120.0, timeout=None):
-        """Wait for `driver` to exit and drain its streams within a monotonic load-tolerant cap.
+    def communicate_with_load_cap(
+        self, driver, pid=None, *, label, base_s=15.0, cap_s=120.0, timeout=None
+    ):
+        """Wait for `driver` to exit and drain its streams within a load-tolerant cap.
 
-        Returns `(out, err, None)` on completion, or `(None, None, limit)` when the cap expires.
+        On expiry, collect descendant liveness and a SIGUSR1 Python stack dump before killing
+        the driver so genuine timeout or reap failures fail loudly with diagnostics.
         """
         started = time.monotonic()
         limit = load_tolerant_timeout(base_s, cap_s=cap_s) if timeout is None else timeout
@@ -568,32 +571,35 @@ class CellGroupTest(unittest.TestCase):
             remaining = limit - (time.monotonic() - started)
             if remaining <= 0:
                 if driver.poll() is not None:
-                    try:
-                        out, err = driver.communicate(timeout=load_tolerant_timeout(5.0))
-                        return out, err, None
-                    except subprocess.TimeoutExpired:
-                        return None, None, limit
-                return None, None, limit
+                    # Only drain pipes already ready at EOF; a surviving descendant still holding
+                    # an inherited pipe open must enter timeout diagnostics rather than receive a
+                    # fresh post-deadline window.
+                    open_pipes = [
+                        pipe
+                        for pipe in (
+                            getattr(driver, "stdout", None),
+                            getattr(driver, "stderr", None),
+                        )
+                        if pipe is not None and not getattr(pipe, "closed", False)
+                    ]
+                    ready = True
+                    if os.name == "posix" and open_pipes:
+                        try:
+                            readable, _, _ = select.select(open_pipes, [], [], 0)
+                            ready = len(readable) == len(open_pipes)
+                        except (OSError, TypeError, ValueError):
+                            ready = False
+                    if ready:
+                        try:
+                            return driver.communicate(timeout=1.0)
+                        except subprocess.TimeoutExpired:
+                            break
+                break
             step = remaining if timeout is not None else min(1.0, remaining)
             try:
-                out, err = driver.communicate(timeout=step)
-                return out, err, None
+                return driver.communicate(timeout=step)
             except subprocess.TimeoutExpired:
                 continue
-
-    def communicate_with_load_cap(
-        self, driver, pid=None, *, label, base_s=15.0, cap_s=120.0, timeout=None
-    ):
-        """Wait for `driver` to exit and drain its streams within a load-tolerant cap.
-
-        On expiry, collect descendant liveness and a SIGUSR1 Python stack dump before killing
-        the driver so genuine timeout or reap failures fail loudly with diagnostics.
-        """
-        out, err, limit = self._communicate_bounded(
-            driver, base_s=base_s, cap_s=cap_s, timeout=timeout
-        )
-        if limit is None:
-            return out, err
         descendant_alive = None if pid is None else self.alive(pid)
         out, err = self.collect_driver_timeout_diagnostics(driver)
         self.fail(
@@ -1011,6 +1017,10 @@ class CellGroupTest(unittest.TestCase):
             text=True,
             start_new_session=True,
         )
+        # LIFO cleanup: if wait_file fails before publication, kill the session while proc is
+        # still alive, then reap proc and close its pipes.
+        self.addCleanup(reap_or_kill, proc)
+        self.addCleanup(kill_the_group, proc.pid)
         self.wait_file(pidfile, proc=proc)
         descendant = int(pidfile.read_text())
         self.assertTrue(self.alive(descendant))
@@ -1155,27 +1165,6 @@ class CellGroupTest(unittest.TestCase):
         for call in delayed.communicate.call_args_list:
             self.assertGreater(call.kwargs["timeout"], 0)
 
-        # communicate_direct_term shares the same monotonic load-scaled bound when timeout=None.
-        direct = unittest.mock.Mock()
-        direct.poll.return_value = None
-        direct.communicate.side_effect = [
-            subprocess.TimeoutExpired("driver", 1.0),
-            ("0\n", ""),
-        ]
-        direct_clock = iter([0.0, 0.0, 20.0, 20.0])
-        direct_loads = iter([5.0, 5.0, 0.0, 0.0])
-        with (
-            unittest.mock.patch.object(time, "monotonic", side_effect=direct_clock),
-            unittest.mock.patch.object(
-                sys.modules[__name__], "_host_load_ratio", side_effect=direct_loads
-            ),
-        ):
-            self.assertEqual(
-                self.communicate_direct_term(direct, 1, self.dir / "direct-marker"),
-                ("0\n", ""),
-            )
-        self.assertEqual(len(direct.communicate.call_args_list), 2)
-
         if hasattr(os, "pidfd_open"):
             # A pidfd that becomes ready while the parent is descheduled past the deadline
             # between poll slices must still succeed on the post-deadline poll(0) check.
@@ -1194,6 +1183,36 @@ class CellGroupTest(unittest.TestCase):
             close_fd.assert_called_once_with(99)
             if hasattr(os, "WNOWAIT"):
                 waitid.assert_called_once_with(os.P_PID, 12345, os.WEXITED | os.WNOWAIT)
+
+    @unittest.skipUnless(os.name == "posix", "open-pipe descendant fixture requires POSIX")
+    def test_communicate_with_load_cap_does_not_extend_expired_open_pipe(self):
+        # An exited driver whose pipe is still held open by a surviving descendant must not
+        # receive a fresh post-deadline success window: it enters timeout diagnostics.
+        pidfile = self.dir / "post-deadline-holder.pid"
+        kill_the_group_on_cleanup(self, pidfile)
+        leaked = subprocess.Popen(
+            self.python(
+                "import subprocess, sys\n"
+                "kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'])\n"
+                + publish_pid("sys.argv[1]", "kid.pid"),
+                pidfile,
+            ),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        self.addCleanup(reap_or_kill, leaked)
+        self.addCleanup(kill_the_group, leaked.pid)
+        self.wait_file(pidfile, proc=leaked)
+        leaked.wait(timeout=load_tolerant_timeout(15.0))
+        holder_pid = int(pidfile.read_text())
+        with self.assertRaises(AssertionError) as leaked_failure:
+            self.communicate_with_load_cap(
+                leaked, holder_pid, label="open-pipe control", timeout=0
+            )
+        self.assertIn("open-pipe control exceeded 0.0s", str(leaked_failure.exception))
+        self.assertIn("descendant_alive=True", str(leaked_failure.exception))
 
     @unittest.skipUnless(os.name == "posix", "SIGUSR1 stack diagnostics require POSIX")
     def test_lifecycle_waits_fail_loudly_on_surviving_or_exited_children(self):
@@ -2225,29 +2244,25 @@ class CellGroupTest(unittest.TestCase):
         self.addCleanup(reap_or_kill, driver)
         return driver
 
-    def communicate_direct_term(
-        self, driver, pid, marker, timeout=None, *, base_s=10.0, cap_s=120.0
-    ):
-        """Wait for the driver within a load-tolerant cap; on failure collect its stack first.
+    def communicate_direct_term(self, driver, pid, marker, timeout=10):
+        """Keep the response deadline; on failure collect the driver's stack before killing it.
 
-        SIGUSR1 is installed before the cell can publish. Diagnostic collection runs only after
-        the cap has expired, never as extra time in which the test can pass.
+        SIGUSR1 is installed before the cell can publish. The extra second is diagnostic
+        collection after a failed deadline, never extra time in which the test can pass.
         """
-        out, err, limit = self._communicate_bounded(
-            driver, base_s=base_s, cap_s=cap_s, timeout=timeout
-        )
-        if limit is None:
-            return out, err
-        marker_written = marker.exists()
-        marker_text = marker.read_text() if marker_written else None
-        cell_alive = self.alive(pid)
-        out, err = self.collect_driver_timeout_diagnostics(driver)
-        self.fail(
-            f"gh1002 driver exceeded {limit:.1f}s (load_ratio={_host_load_ratio():.2f}): "
-            f"marker_written={marker_written}, cell_alive={cell_alive}, marker={marker_text!r}, "
-            f"driver_returncode={driver.returncode}\n"
-            f"driver stdout:\n{out}\ndriver stderr (SIGUSR1 stack):\n{err}"
-        )
+        try:
+            return driver.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            marker_written = marker.exists()
+            marker_text = marker.read_text() if marker_written else None
+            cell_alive = self.alive(pid)
+            out, err = self.collect_driver_timeout_diagnostics(driver)
+            self.fail(
+                f"gh1002 driver exceeded {timeout}s: marker_written={marker_written}, "
+                f"cell_alive={cell_alive}, marker={marker_text!r}, "
+                f"driver_returncode={driver.returncode}\n"
+                f"driver stdout:\n{out}\ndriver stderr (SIGUSR1 stack):\n{err}"
+            )
 
     @unittest.skipUnless(os.name == "posix", "driver stack diagnostics require SIGUSR1")
     def test_gh1002_direct_term_timeout_reports_wait_and_cell_state(self):
@@ -2305,6 +2320,7 @@ class CellGroupTest(unittest.TestCase):
                     + publish_pid("sys.argv[1]", "os.getpid()")
                     + "time.sleep(300)\n",
                     pidfile,
+                    timeout=300,
                 )
                 self.wait_file(pidfile)
                 pid = int(pidfile.read_text())
@@ -2313,6 +2329,10 @@ class CellGroupTest(unittest.TestCase):
                     driver, pid, label=f"gh1002 driver (signal={signum})", base_s=10.0
                 )
                 self.assertNotEqual(driver.returncode, 0, (out, err))
+                if signum == signal.SIGINT:
+                    self.assertIn("KeyboardInterrupt", err)
+                else:
+                    self.assertIn(f"gh1002_cells: terminated by signal {signum}", err)
                 self.assertTrue(self.wait_gone(pid), "cell outlived driver cancellation")
 
     def test_gh1002_timeout_collects_the_cell(self):
@@ -2495,7 +2515,9 @@ class CellGroupTest(unittest.TestCase):
                     published = f"builder-{'bare' if bare else 'managed'}-{signum}.pid"
                     pidfile = self.dir / published
                     kill_the_group_on_cleanup(self, pidfile)
-                    driver = self.gh1002_build_driver(builder, published, bare=bare)
+                    driver = self.gh1002_build_driver(
+                        builder, published, timeout=300, bare=bare
+                    )
                     self.wait_file(pidfile)
                     sleeper = int(pidfile.read_text())
                     driver.send_signal(signum)
@@ -2507,6 +2529,10 @@ class CellGroupTest(unittest.TestCase):
                     )
                     self.assertNotEqual(driver.returncode, 0, (out, err))
                     self.assertNotIn("built", out)
+                    if signum == signal.SIGINT:
+                        self.assertIn("KeyboardInterrupt", err)
+                    else:
+                        self.assertIn(f"gh1002_cells: terminated by signal {signum}", err)
                     if bare:
                         # The control: the old path killed the builder and left its descendant.
                         self.assertTrue(self.alive(sleeper), "the bare build leaked nothing")
