@@ -5973,16 +5973,17 @@ sub def_head {   # (HEADER-LINE, CHANGED-LINE) -> [NAME...], or undef: the whole
   return [$1] if $l =~ /^(?:module|class|exception)\s+(?:rec\s+|type\s+)?([A-Za-z_][\w']*)/;
   return undef;   # open, include, let () =, a pattern: the whole module
 }
-sub ft_head_has_multi_binding {
-  my ($rest_cl) = @_;
-  return 1 if $rest_cl =~ /(?<![A-Za-z0-9_'%.])and(?![A-Za-z0-9_'])/;
-  if ($rest_cl =~ /^let(?![A-Za-z0-9_'])/) {
-    my $n_let = () = $rest_cl =~ /(?<![A-Za-z0-9_'%.])let(?![A-Za-z0-9_'])/g;
-    my $n_in  = () = $rest_cl =~ /(?<![A-Za-z0-9_'%.])in(?![A-Za-z0-9_'])/g;
+sub ft_span_has_multi_binding {
+  my ($head_cl, $span_cl) = @_;
+  my $tail = $span_cl =~ s/^\s*[a-z_][\w']*(?:%$ext_ident)?//r;
+  if ($head_cl =~ /^let(?![A-Za-z0-9_'])/) {
+    my $n_let = () = $span_cl =~ /(?<![A-Za-z0-9_'%.])let(?![A-Za-z0-9_'])/g;
+    my $n_in  = () = $span_cl =~ /(?<![A-Za-z0-9_'%.])in(?![A-Za-z0-9_'])/g;
     return 1 if $n_let > $n_in + 1;
+    return 1 if $tail =~ /(?<![A-Za-z0-9_'%.])(?:and|val|external|exception|class|open|include|module|type)(?![A-Za-z0-9_'])/;
+    return 0;
   }
-  my $tail = $rest_cl =~ s/^[a-z_][\w']*(?:%$ext_ident)?//r;
-  return 1 if $tail =~ /(?<![A-Za-z0-9_'%.])(?:val|external|exception|class|open|include)(?![A-Za-z0-9_'])/;
+  return 1 if $tail =~ /(?<![A-Za-z0-9_'%.])(?:let|and|val|external|exception|class|open|include|module|type)(?![A-Za-z0-9_'])/;
   return 0;
 }
 sub ft_binding_is_lazy {
@@ -6083,12 +6084,11 @@ sub for_testing_info {   # (LINES, CODE_LINES, CONTINUED, IN_STR, IS_MLI) -> { h
       }
       if ($rest_cl =~ /^\S/ && $rest_cl !~ /^(?:\[\@|\)|;;|\||end(?![A-Za-z0-9_'])|\})/) {
         push @members, $cur if $cur;
-        my $multi = ft_head_has_multi_binding($rest_cl);
-        my $names = $multi ? undef : def_head($rest_raw, "");
+        my $names = def_head($rest_raw, "");
         $names = undef if $names && grep { !/^[A-Za-z_][\w']*$/ } @$names;
-        my $is_type = !$multi && $rest_raw =~ /^type\s+(?:nonrec\s+)?(?:'[\w']+\s+|\([^()]*\)\s+)?([a-z_][\w']*)/ ? 1 : 0;
+        my $is_type = $rest_raw =~ /^type\s+(?:nonrec\s+)?(?:'[\w']+\s+|\([^()]*\)\s+)?([a-z_][\w']*)/ ? 1 : 0;
         $cur = {
-          names => $names, is_type => $is_type, unsafe_group => $multi ? 1 : 0,
+          names => $names, is_type => $is_type, unsafe_group => 0,
           head_cl => $rest_cl, code_lines => [$cl], raw_lines => [$raw], line_nums => [$k],
         };
         next;
@@ -6108,6 +6108,11 @@ sub for_testing_info {   # (LINES, CODE_LINES, CONTINUED, IN_STR, IS_MLI) -> { h
   push @members, $cur if $cur;
   my %member_at;
   for my $m (@members) {
+    my $span_cl = join("\n", @{$m->{code_lines}});
+    if (!$m->{unsafe_group} && ft_span_has_multi_binding($m->{head_cl}, $span_cl)) {
+      $m->{unsafe_group} = 1;
+      $m->{names} = undef;
+    }
     # Use comment-blanked, payload-preserving text for dependency tokens so
     # ppx payloads like `[%string "%{prefix}"]` retain referenced identifiers.
     my $rtext = code_of(join("\n", @{$m->{raw_lines}}));
@@ -6119,7 +6124,6 @@ sub for_testing_info {   # (LINES, CODE_LINES, CONTINUED, IN_STR, IS_MLI) -> { h
       my %u = map { $_ => 1 } grep { !/^(?:of|mutable|private|nonrec)$/ } @{$m->{names}};
       $m->{names} = [sort keys %u];
     }
-    my $span_cl = join("\n", @{$m->{code_lines}});
     my $lazy = !$m->{unsafe_group} && defined $m->{names} && ft_binding_is_lazy($m->{head_cl}, $span_cl, $is_mli) ? 1 : 0;
     my $rec = { names => $m->{names}, tok => \%t, lazy => $lazy, unsafe_group => $m->{unsafe_group} };
     $member_at{$_} = $rec for @{$m->{line_nums}};
@@ -6216,7 +6220,14 @@ if (-f "$tmp/ml-diff") {
         : undef)
     } qw(old new);
     $path_ft_snap{$p} = {
-      map { ($_ => { code => $code{$_}, ft => $ft{$_}, uncertain => $lex{$_}{uncertain} ? 1 : 0 }) } qw(old new)
+      map {
+        ($_ => {
+          code => $code{$_},
+          raw_code => [split /\n/, code_of($source{$_}, 0), -1],
+          ft => $ft{$_},
+          uncertain => $lex{$_}{uncertain} ? 1 : 0,
+        })
+      } qw(old new)
     };
     # A delimiter on a changed line can comment out, or bring back, lines git
     # shows unchanged (a definition between an added `(*` and `*)`), and a quote
@@ -6272,10 +6283,11 @@ sub disk_ft_snap {
   my %lex;
   my @raw = split /\n/, $raw, -1;
   my @code = split /\n/, code_of($raw, 1, \%lex), -1;
+  my @raw_code = split /\n/, code_of($raw, 0), -1;
   my $ft = !$lex{uncertain}
     ? for_testing_info(\@raw, \@code, $lex{continued}, $lex{in_str}, ($f =~ /\.mli\z/ ? 1 : 0))
     : undef;
-  return $disk_ft_cache{$f} = { code => \@code, ft => $ft, uncertain => $lex{uncertain} ? 1 : 0 };
+  return $disk_ft_cache{$f} = { code => \@code, raw_code => \@raw_code, ft => $ft, uncertain => $lex{uncertain} ? 1 : 0 };
 }
 
 # Forward intra-For_testing closure (gh-ocannl-2752): if an edited For_testing
@@ -6318,8 +6330,11 @@ for my $m (sort keys %mod_paths) {
     for (my $grew = 1; $grew && !$fail_whole;) {
       $grew = 0;
       for my $mem (@members) {
-        next unless grep { $mem->{tok}{$_} } keys %ft_ch;
+        my $by_name = defined $mem->{names} && grep { $ft_ch{$_} } @{$mem->{names}};
+        my $by_tok  = grep { $mem->{tok}{$_} } keys %ft_ch;
+        next unless $by_name || $by_tok;
         if (!defined $mem->{names}) { $fail_whole = 1; last }
+        $path_ft_eager{$p} = 1 unless $mem->{lazy};
         for my $nm (@{$mem->{names}}) {
           next if $ft_ch{$nm};
           $ft_ch{$nm} = 1;
@@ -6407,8 +6422,7 @@ if ($rank_links) {
 # edit drops link-only consumers and train- attribution only when no library
 # code references any of its (forward-closed) changed members.
 sub expand_flag_atoms {
-  my ($dir, $depth, @items) = @_;
-  return (undef) if $depth > 4;
+  my ($dir, $seen_inc, @items) = @_;
   my @out;
   for my $x (@items) {
     next unless defined $x;
@@ -6416,38 +6430,38 @@ sub expand_flag_atoms {
       push @out, $x;
     } elsif (@$x == 2 && !ref $x->[0] && $x->[0] eq ":include" && !ref $x->[1]) {
       my $inc = rpath($dir, $x->[1]);
-      if (!defined $inc || !-f $inc || -l $inc) { push @out, undef; next }
+      if (!defined $inc || !-f $inc || -l $inc || $seen_inc->{$inc}) { push @out, undef; next }
       my $parsed = eval { parse_sexp(slurp($inc) // "", $inc) };
       if (!$parsed) { push @out, undef; next }
-      push @out, expand_flag_atoms((dir_of($inc))[0], $depth + 1, @$parsed);
+      push @out, expand_flag_atoms((dir_of($inc))[0], { %$seen_inc, $inc => 1 }, @$parsed);
     } else {
-      push @out, expand_flag_atoms($dir, $depth + 1, @$x);
+      push @out, expand_flag_atoms($dir, $seen_inc, @$x);
     }
   }
   return @out;
 }
-sub stanza_open_flags {   # STANZA-INDEX -> ($fatal_why | undef, $has_open_mod)
+sub stanza_open_flags {   # STANZA-INDEX -> ($fatal_why | undef, \@open_targets)
   my ($j) = @_;
-  my $ds = static_of($j) // return ("unread dune stanza for " . label($j), 1);
-  return ("env -open flag above " . label($j), 1)
+  my $ds = static_of($j) // return ("unread dune stanza for " . label($j), []);
+  return ("env -open flag above " . label($j), [])
     if grep { $_->{kind} eq "env" && under($ds->{dir}, $_->{dir}) && canon($_->{x}) =~ /"-open"/ } @dstanzas;
-  my @atoms = expand_flag_atoms($ds->{dir}, 0, map { dfield($ds->{x}, $_) } qw(flags ocamlc_flags ocamlopt_flags));
-  my $has_open = 0;
+  my @atoms = expand_flag_atoms($ds->{dir}, {}, map { dfield($ds->{x}, $_) } qw(flags ocamlc_flags ocamlopt_flags));
+  my @opens;
   for (my $k = 0; $k <= $#atoms; $k++) {
     my $a = $atoms[$k];
     if (!defined $a || $a =~ /^:(?!standard$)/ || $a =~ /%\{/) {
-      return ("unreadable compiler flags in " . label($j), 1);
+      return ("unreadable compiler flags in " . label($j), []);
     }
     if ($a eq "-open") {
       my $target = $atoms[$k + 1];
-      if (!defined $target || $target =~ /(?:^|\.)For_testing(?:\.|\z)/) {
-        return ("compiler -open " . ($target // "<missing>") . " in " . label($j), 1);
+      if (!defined $target || $target !~ /^[A-Z][\w']*(?:\.[A-Z][\w']*)*$/ || $target =~ /(?:^|\.)For_testing(?:\.|\z)/) {
+        return ("compiler -open " . ($target // "<missing>") . " in " . label($j), []);
       }
-      $has_open = 1;
+      push @opens, $target;
       $k++;
     }
   }
-  return (undef, $has_open);
+  return (undef, \@opens);
 }
 sub ft_lib_refs {   # MOD -> ($all_why, \%member_refs)
   my ($m) = @_;
@@ -6459,7 +6473,9 @@ sub ft_lib_refs {   # MOD -> ($all_why, \%member_refs)
   my $scan_own_code = sub {
     my ($f, $sn) = @_;
     if (!$sn || $sn->{uncertain}) { $all_why = "uncertain or unreadable own source $f"; return }
-    my @cl = @{$sn->{code}};
+    # Use comment-blanked, payload-preserving lines so PPX payloads such as
+    # `[%string "%{For_testing.alpha ()#Int}"]` retain their references.
+    my @cl = @{$sn->{raw_code}};
     my $out = $sn->{ft}
       ? join("\n", @cl[0 .. $sn->{ft}{hdr} - 2], @cl[$sn->{ft}{end} .. $#cl])
       : join("\n", @cl);
@@ -6484,14 +6500,23 @@ sub ft_lib_refs {   # MOD -> ($all_why, \%member_refs)
     }
   }
   my $scan_other_raw = sub {
-    my ($f, $raw, $j_has_open) = @_;
+    my ($f, $raw, $open_targets) = @_;
     return unless $raw =~ /\bFor_testing\b/;
     my %lex;
-    my $code = code_of($raw, 1, \%lex);
+    my $code_masked = code_of($raw, 1, \%lex);
     if ($lex{uncertain}) { $all_why = "uncertain lexer state in $f"; return }
+    # Preserve string/quoted payloads for PPX interpolation references while
+    # keeping comments blanked.
+    my $code = code_of($raw, 0);
     return unless $code =~ /\bFor_testing\b/;
     my $sc = file_scope($code, $f);
     my ($open, $alias) = @$sc;
+    my %explicit_open = %$open;
+    my $j_has_open = @$open_targets ? 1 : 0;
+    for my $t (@$open_targets) {
+      my ($last) = $t =~ /([A-Z][\w']*)\z/;
+      $open->{$last} = 1 if defined $last;
+    }
     my %qtok = map { $_ => 1 } ($code =~ /\b([A-Za-z_][A-Za-z0-9_']*)/g), qual_keys($code, $sc);
     my %m_names = ($m => 1);
     for my $n (keys %changed_names) {
@@ -6514,16 +6539,17 @@ sub ft_lib_refs {   # MOD -> ($all_why, \%member_refs)
         if (grep { $m_names{$_} } keys %{$alias->{$a}}) { $m_names{$a} = $grew = 1 }
       }
     }
-    my $explicit_open_m = (grep { $open->{$_} } keys %m_names) ? 1 : 0;
-    my $opens_m = ($j_has_open || $explicit_open_m) ? 1 : 0;
+    my $explicit_open_m = (grep { $explicit_open{$_} } keys %m_names) ? 1 : 0;
+    my $opens_m = (grep { $open->{$_} } keys %m_names) ? 1 : 0;
     # If this file defines its own top-level `module For_testing` and does not
     # explicitly `open` M in its source, an `-open` compiler flag is shadowed by
     # the file's own `For_testing` after that definition's closing `end`.
     my $shadow_after;
     if ($j_has_open && !$explicit_open_m) {
       my @raw_lines = split /\n/, $raw, -1;
+      my @masked_lines = split /\n/, $code_masked, -1;
       my @code_lines = split /\n/, $code, -1;
-      my $other_ft = for_testing_info(\@raw_lines, \@code_lines, $lex{continued}, $lex{in_str}, ($f =~ /\.mli\z/ ? 1 : 0));
+      my $other_ft = for_testing_info(\@raw_lines, \@masked_lines, $lex{continued}, $lex{in_str}, ($f =~ /\.mli\z/ ? 1 : 0));
       if ($other_ft) {
         my $pos_end = 0;
         $pos_end += length($code_lines[$_]) + 1 for 0 .. $other_ft->{end} - 1;
@@ -6565,7 +6591,7 @@ sub ft_lib_refs {   # MOD -> ($all_why, \%member_refs)
       @files = grep { !$own_files{$_} } @$sf;
     }
     next unless @files;
-    my ($flag_why, $j_has_open) = stanza_open_flags($j);
+    my ($flag_why, $open_targets) = stanza_open_flags($j);
     if (defined $flag_why) {
       return ($flag_why, {}) if $reached{$j} && $lib_has_dependents{$j};
       next;
@@ -6574,11 +6600,11 @@ sub ft_lib_refs {   # MOD -> ($all_why, \%member_refs)
       if (-f "$tmp/old/$f" || -f "$tmp/new/$f") {
         for my $side (qw(old new)) {
           next unless -f "$tmp/$side/$f";
-          $scan_other_raw->($f, slurp("$tmp/$side/$f") // "", $j_has_open);
+          $scan_other_raw->($f, slurp("$tmp/$side/$f") // "", $open_targets);
           return ($all_why, {}) if defined $all_why;
         }
       } elsif (-f $f) {
-        $scan_other_raw->($f, slurp($f) // "", $j_has_open);
+        $scan_other_raw->($f, slurp($f) // "", $open_targets);
         return ($all_why, {}) if defined $all_why;
       }
     }
