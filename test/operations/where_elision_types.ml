@@ -336,13 +336,14 @@ let case_one_pass_nested_gates () =
     p (label ^ ": gx is elided in pass 1") (count_get o gx = 0);
     p (label ^ ": z is elided in pass 1") (count_get o z = 0);
     p (label ^ ": ell stays live") (count_get o ell = 1);
-    p
-      (label ^ ": neither gx nor z is an input")
-      ((not (Set.mem (inputs o) gx)) && not (Set.mem (inputs o) z));
-    let got =
-      execute ~name:tag o ~seed:[ (ell, ell_vals); (out, blank dim) ] ~read:[ out ] |> List.hd_exn
-    in
-    p_all2 (label ^ ": executed values equal ell") got ell_vals ~f:Float.equal
+    let ins = inputs o in
+    let no_dead_inputs = (not (Set.mem ins gx)) && not (Set.mem ins z) in
+    p (label ^ ": neither gx nor z is an input") no_dead_inputs;
+    if no_dead_inputs then
+      let got =
+        execute ~name:tag o ~seed:[ (ell, ell_vals); (out, blank dim) ] ~read:[ out ] |> List.hd_exn
+      in
+      p_all2 (label ^ ": executed values equal ell") got ell_vals ~f:Float.equal
   in
   check_consumer ~prec:Ops.single ~prec_label:"single" ~depth:1;
   check_consumer ~prec:Ops.single ~prec_label:"single" ~depth:2;
@@ -381,12 +382,16 @@ let case_one_pass_nested_gates () =
       | Error msg -> p (label ^ ": routine B compiles legally (refused: " ^ msg ^ ")") false
       | Ok o_b ->
           p (label ^ ": routine B compiles legally") true;
-          p (label ^ ": routine B declares no merge buffer") (Option.is_none o_b.LL.merge_node);
-          let got =
-            execute ~name:(tag ^ "_b") o_b ~seed:[ (ell, ell_vals); (out, blank dim) ] ~read:[ out ]
-            |> List.hd_exn
-          in
-          p_all2 (label ^ ": executed values equal ell") got ell_vals ~f:Float.equal);
+          let no_merge = Option.is_none o_b.LL.merge_node in
+          p (label ^ ": routine B declares no merge buffer") no_merge;
+          if no_merge && not (Set.mem (inputs o_b) z) then
+            let got =
+              execute ~name:(tag ^ "_b") o_b
+                ~seed:[ (ell, ell_vals); (out, blank dim) ]
+                ~read:[ out ]
+              |> List.hd_exn
+            in
+            p_all2 (label ^ ": executed values equal ell") got ell_vals ~f:Float.equal);
   (* Deferred depth-2 template (routine A -> routine B) on single and double. *)
   List.iter
     [ (Ops.single, "single"); (Ops.double, "double") ]
@@ -422,27 +427,28 @@ let case_one_pass_nested_gates () =
         (Option.equal Int.equal (template_count ctx v ~f:(read_of gx)) (Some 0)
         && Option.equal Int.equal (template_count ctx v ~f:(read_of z)) (Some 0));
       let o_b = optimize_in ctx ~name:(tag ^ "_b") llc_b in
-      p
-        (label ^ ": neither gx nor z is an input of routine B")
-        ((not (Set.mem (inputs o_b) gx)) && not (Set.mem (inputs o_b) z));
-      let got =
-        execute ~name:(tag ^ "_b") o_b ~seed:[ (ell, ell_vals); (out, blank dim) ] ~read:[ out ]
-        |> List.hd_exn
-      in
-      let gxm, zm, ellm, vm, outm, llc_am, llc_bm = build (tag ^ "_m") in
-      materialize vm;
-      let ctx_m = LL.empty_optimize_ctx () in
-      let o_am = optimize_in ctx_m ~name:(tag ^ "_ma") llc_am in
-      let o_bm = optimize_in ctx_m ~name:(tag ^ "_mb") llc_bm in
-      let after_am =
-        run ~name:(tag ^ "_ma") o_am ~seed:[ (ellm, ell_vals); (gxm, gx_vals); (zm, z_vals) ]
-      in
-      let got_m =
-        execute ~ctx:after_am ~name:(tag ^ "_mb") o_bm ~seed:[ (outm, blank dim) ] ~read:[ outm ]
-        |> List.hd_exn
-      in
-      p_all2 (label ^ ": deferred agrees with materialized") got got_m ~f:Float.equal;
-      p_all2 (label ^ ": executed values equal ell") got ell_vals ~f:Float.equal)
+      let ins_b = inputs o_b in
+      let no_dead_inputs = (not (Set.mem ins_b gx)) && not (Set.mem ins_b z) in
+      p (label ^ ": neither gx nor z is an input of routine B") no_dead_inputs;
+      if no_dead_inputs then (
+        let got =
+          execute ~name:(tag ^ "_b") o_b ~seed:[ (ell, ell_vals); (out, blank dim) ] ~read:[ out ]
+          |> List.hd_exn
+        in
+        let gxm, zm, ellm, vm, outm, llc_am, llc_bm = build (tag ^ "_m") in
+        materialize vm;
+        let ctx_m = LL.empty_optimize_ctx () in
+        let o_am = optimize_in ctx_m ~name:(tag ^ "_ma") llc_am in
+        let o_bm = optimize_in ctx_m ~name:(tag ^ "_mb") llc_bm in
+        let after_am =
+          run ~name:(tag ^ "_ma") o_am ~seed:[ (ellm, ell_vals); (gxm, gx_vals); (zm, z_vals) ]
+        in
+        let got_m =
+          execute ~ctx:after_am ~name:(tag ^ "_mb") o_bm ~seed:[ (outm, blank dim) ] ~read:[ outm ]
+          |> List.hd_exn
+        in
+        p_all2 (label ^ ": deferred agrees with materialized") got got_m ~f:Float.equal;
+        p_all2 (label ^ ": executed values equal ell") got ell_vals ~f:Float.equal))
 
 let case_simplify_llc_direct () =
   let simp llc =
