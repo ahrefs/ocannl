@@ -94,10 +94,10 @@ let mli_exports ?(resolve_module = fun _ -> None) content =
     | Pmod_apply (fn, _) -> module_head_name fn
     | _ -> None
   in
-  let module_bodies : (string, Ppxlib.module_type) Hashtbl.t = Hashtbl.create (module String) in
   let rec visit_interface ~visiting prefix content =
     let lexbuf = Lexing.from_string content in
     let sig_items = Ppxlib.Parse.interface lexbuf in
+    let module_bodies : (string, Ppxlib.module_type) Hashtbl.t = Hashtbl.create (module String) in
     let rec visit_sig prefix items =
       List.iter items ~f:(fun (item : Ppxlib.signature_item) ->
           match item.psig_desc with
@@ -132,8 +132,13 @@ let mli_exports ?(resolve_module = fun _ -> None) content =
               | None ->
                   if not (Set.mem visiting mod_name) then
                     Option.iter (resolve_module mod_name) ~f:(fun included_content ->
-                        visit_interface ~visiting:(Set.add visiting mod_name) prefix
-                          included_content))
+                        let included_bodies =
+                          visit_interface ~visiting:(Set.add visiting mod_name) prefix
+                            included_content
+                        in
+                        if List.is_empty prefix then
+                          Hashtbl.iteri included_bodies ~f:(fun ~key ~data ->
+                              Hashtbl.set module_bodies ~key ~data)))
     and visit_mty prefix (mty : Ppxlib.module_type) =
       match mty.pmty_desc with
       | Pmty_signature items -> visit_sig prefix items
@@ -142,9 +147,12 @@ let mli_exports ?(resolve_module = fun _ -> None) content =
       | Pmty_typeof me -> visit_included_me prefix me
       | _ -> ()
     in
-    visit_sig prefix sig_items
+    visit_sig prefix sig_items;
+    module_bodies
   in
-  visit_interface ~visiting:(Set.empty (module String)) [] content;
+  ignore
+    (visit_interface ~visiting:(Set.empty (module String)) [] content
+      : (string, Ppxlib.module_type) Hashtbl.t);
   Set.of_list (module String) (Hash_set.to_list names)
 
 let is_separator_cell cell =

@@ -1,4 +1,5 @@
 Directories whose sources this scan reads:
+  arrayjit/autotune
   arrayjit/lib
   arrayjit/lib/gen_builtins
   arrayjit/lib/gen_config_keys

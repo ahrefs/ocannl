@@ -1482,19 +1482,20 @@ let () =
       | reads ->
           eprintf "%s reads %s\n" f (String.concat ~sep:", " reads);
           false);
+  let is_core_autotune f = String.is_suffix f ~suffix:"arrayjit/lib/autotune.ml" in
   p_all ~min:20 "only autotune.ml references the Untimed accessor"
-    (List.filter outside_intf ~f:(fun f -> not (String.equal (base f) "autotune.ml")))
+    (List.filter outside_intf ~f:(Fn.non is_core_autotune))
     ~f:(fun f ->
       let ok = not (references ~name:accessor (read f)) in
       if not ok then eprintf "%s references %s\n" f accessor;
       ok);
   p_all ~min:20 "only autotune.ml references the Reporting accessor"
-    (List.filter outside_intf ~f:(fun f -> not (String.equal (base f) "autotune.ml")))
+    (List.filter outside_intf ~f:(Fn.non is_core_autotune))
     ~f:(fun f ->
       let ok = not (references ~name:reporting_accessor (read f)) in
       if not ok then eprintf "%s references %s\n" f reporting_accessor;
       ok);
-  let autotune = List.find sources ~f:(fun f -> is_lib f && String.equal (base f) "autotune.ml") in
+  let autotune = List.find sources ~f:is_core_autotune in
   p "the scan reads arrayjit/lib/autotune.ml" (Option.is_some autotune);
   Option.iter autotune ~f:(fun f ->
       let source = read f in

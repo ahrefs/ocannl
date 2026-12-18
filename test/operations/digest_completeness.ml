@@ -152,8 +152,13 @@ let () =
   let by_file = Config_key_scan.keys_by_file source_files in
   let listing keys = String.concat ~sep:", " (Set.to_list keys) in
   (* [codegen_stage_modules] selects by basename, so two scanned files sharing a name would make the
-     selection ambiguous -- possible only since the globs replaced the enumerated list. *)
-  let duplicate_basenames = Config_key_scan.duplicate_basenames source_files in
+     selection ambiguous -- possible only since the globs replaced the enumerated list.
+     [arrayjit/autotune/autotune.ml] is the thin [Context_driver] wrapper re-exporting
+     [arrayjit/lib/autotune.ml] (gh-ocannl-2929); neither sits in [codegen_stage_modules]. *)
+  let is_autotune_wrapper path = String.is_suffix path ~suffix:"arrayjit/autotune/autotune.ml" in
+  let duplicate_basenames =
+    Config_key_scan.duplicate_basenames (List.filter source_files ~f:(Fn.non is_autotune_wrapper))
+  in
   if not (List.is_empty duplicate_basenames) then
     fail
       (Printf.sprintf

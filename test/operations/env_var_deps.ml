@@ -2812,6 +2812,7 @@ let width_key = "cc_vector_bytes"
    pform (`%{read:…}`, `%{deps}`) may name one, so it is refused. *)
 let search_home = "arrayjit/lib/autotune.ml"
 let search_module = "Autotune"
+let search_core_module = "Autotune_core"
 let search_value = [ search_module; "tune" ]
 let search_functor = "Make"
 
@@ -3164,14 +3165,16 @@ let main () =
   in
   let search_anchor_found = search_home_defines search_value in
   let search_values = search_value :: List.filter search_values_extra ~f:search_home_defines in
+  let search_functor_modules = [ search_module; search_core_module ] in
   let applied_search_sites content =
-    if
-      String.is_substring content ~substring:search_module
-      && String.is_substring content ~substring:search_functor
-    then
-      Test_scan.Lexical_scope.functor_value_sites content
-        ~functor_path:[ search_module; search_functor ]
-        ~members:(List.map search_values ~f:List.last_exn)
+    if String.is_substring content ~substring:search_functor then
+      let members = List.map search_values ~f:List.last_exn in
+      List.concat_map search_functor_modules ~f:(fun mod_name ->
+          if String.is_substring content ~substring:mod_name then
+            Test_scan.Lexical_scope.functor_value_sites content
+              ~functor_path:[ mod_name; search_functor ] ~members
+          else [])
+      |> List.sort ~compare:(fun (_, (s1, _)) (_, (s2, _)) -> Int.compare s1 s2)
     else []
   in
   let applied_spelling value = Printf.sprintf "%s.%s(_).%s" search_module search_functor value in
@@ -8935,6 +8938,11 @@ let search_control () =
   let named = tune in
   let applied_setup = "module Driver = struct end\nmodule Search = Autotune.Make (Driver)\n" in
   let applied = applied_setup ^ "let () = Search.tune ()\n" in
+  let core_applied =
+    "module Driver = struct end\n\
+     module Search = Autotune_core.Make (Driver)\n\
+     let () = Search.tune ()\n"
+  in
   let local_applied =
     "module Driver = struct end\n\
      module Tuner = Autotune\n\
@@ -8996,6 +9004,8 @@ let search_control () =
       ("unanswered", refused (run ~probe:named ()));
       ("applied_unanswered", refused (run ~probe:applied ()));
       ("applied_marked", passed (run ~marker ~probe:applied ()));
+      ("core_applied_unanswered", refused (run ~probe:core_applied ()));
+      ("core_applied_marked", passed (run ~marker ~probe:core_applied ()));
       ("applied_local", refused (run ~probe:local_applied ()));
       ("applied_shadowed", passed (run ~probe:shadowed_applied ()));
       ("applied_shadowed_parameter", passed (run ~probe:shadowed_parameter ()));
@@ -9283,9 +9293,9 @@ let search_control () =
     && ok "setenv_functor_argument_reset"
     && ok "setenv_case_variant_reset");
   Verdict.p "an unmarked search through an Autotune.Make instance is refused"
-    (ok "applied_unanswered");
+    (ok "applied_unanswered" && ok "core_applied_unanswered");
   Verdict.p "a search through an Autotune.Make instance can carry the width marker"
-    (ok "applied_marked");
+    (ok "applied_marked" && ok "core_applied_marked");
   Verdict.p "local module aliases follow the functor instance until shadowed"
     (ok "applied_local" && ok "applied_shadowed" && ok "applied_shadowed_parameter");
   Verdict.p "an initialization pin must precede a search through the functor instance"

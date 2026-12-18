@@ -240,7 +240,12 @@ let () =
      `tensor/utils.ml` inherit `arrayjit/lib/utils.ml`'s exemptions in silence (Codex P2, round 10),
      the ambiguity fails here, where the fix is either a rename or a switch to paths. Precautionary
      while the list was written by hand; load-bearing now that whole directories are globbed. *)
-  let duplicate_basenames = Config_key_scan.duplicate_basenames source_files in
+  (* gh-ocannl-2929: [arrayjit/autotune/autotune.ml] is the thin [Context_driver] wrapper
+     re-exporting [arrayjit/lib/autotune.ml]; neither sits in [forwarding_exempt] or [utils.ml]. *)
+  let is_autotune_wrapper path = String.is_suffix path ~suffix:"arrayjit/autotune/autotune.ml" in
+  let duplicate_basenames =
+    Config_key_scan.duplicate_basenames (List.filter source_files ~f:(Fn.non is_autotune_wrapper))
+  in
   if not (List.is_empty duplicate_basenames) then
     fail
       (Printf.sprintf
@@ -538,13 +543,14 @@ let () =
      wrappers derived from the library dune files and main-module surfaces. *)
   let wrapper_errors =
     let module Dune = Test_scan.Dune_stanza_scan in
+    let wrapper_roots = "arrayjit/autotune" :: library_roots in
     let dep_by_rel =
       List.fold
         (Array.to_list (Array.subo argv ~pos:2))
         ~init:(Map.empty (module String))
         ~f:(fun acc path ->
           let dir = Test_scan.Scan_floors.directory_of path in
-          if List.mem library_roots dir ~equal:String.equal then
+          if List.mem wrapper_roots dir ~equal:String.equal then
             Map.set acc ~key:(dir ^ "/" ^ Stdlib.Filename.basename path) ~data:path
           else acc)
     in
@@ -597,7 +603,7 @@ let () =
             | _ -> err "%s/dune: library %s lacks plain (modules ...)" root lib)
         | _ -> err "%s/dune: library stanza has unsupported (wrapped)/(name) form" root
     in
-    List.iter library_roots ~f:(fun root ->
+    List.iter wrapper_roots ~f:(fun root ->
         match Map.find dep_by_rel (root ^ "/dune") with
         | None -> err "%s/dune is missing from rule deps" root
         | Some p -> List.iter (Dune.stanzas (In_channel.read_all p)) ~f:(check_stanza root));

@@ -209,6 +209,7 @@ let compile_entries : string list list =
       List.map backend_ops ~f:(fun op -> [ m; op ]))
   @ List.map autotune_make_fns ~f:(fun fn -> [ "Autotune"; fn ])
   @ List.map autotune_make_fns ~f:(fun fn -> [ "Autotune"; "Make"; fn ])
+  @ List.map autotune_make_fns ~f:(fun fn -> [ "Autotune_core"; "Make"; fn ])
 
 (** Known parent-module -> exported-submodule relationships among library modules, used so a later
     [open] of an exporting module overrides an earlier local module binding of that submodule name
@@ -219,6 +220,7 @@ let known_library_exports : (string * string list) list =
     ("Context", [ "Backends"; "Cc_backend" ]);
     ("Backends", named_backend_modules);
     ("Autotune", [ "Make"; "Context_driver" ]);
+    ("Autotune_core", [ "Make" ]);
     ("Hip_backend", [ "Impl" ]);
     ("Cudajit", [ "Nvrtc" ]);
     ("Metal", [ "Library" ]);
