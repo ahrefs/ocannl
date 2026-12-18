@@ -256,7 +256,10 @@ files.
   cache-key component or the cache replays across regimes (gh-ocannl-568: 5.9x). So every config
   key is registered in `Utils.config_key_registry` into a group whose constructor is its class --
   code-borne / `Keyed <component>` / search-shaping / placement-shaping / untimed-model /
-  execution-neutral -- with the reason: a key cannot be registered unclassified, a `Keyed` group
+  execution-neutral -- with the reason (gh-ocannl-572; `test/operations/test_config_consistency`
+  checks documentation in `ocannl_config.reference` and registration — a key read only from a test
+  is out of scope — and requires `~arg_name:"the_key"` as a string literal at the call site, failing
+  non-literal uses outside the named lookup functions): a key cannot be registered unclassified, a `Keyed` group
   names a `Utils.key_component` that `Schedule_cache.cache_key_components` renders by an exhaustive
   match, and a search-shaping key cannot be registered without its default (gh-ocannl-2845).
   `test/operations/digest_completeness` holds what the types do not: every configured component
@@ -276,9 +279,11 @@ files.
   unchanged kernel (execution-neutral, placement-shaping, untimed-model), and fails a changed
   kernel under an unchanged key, and cross-checks `emitted_flips`/`emitted_exemptions`/
   `codegen_not_traced` statically against `Test_scan.Codegen_stage_modules.modules` (shared with
-  `digest_completeness`, gh-ocannl-2440) -- so a new codegen-stage read, including a GPU-only one,
-  owes `emitted_flips` (or `emitted_exemptions`/`codegen_not_traced`) a row and fails on `cc`
-  before merge. Every compile of the probe runs under `Ir.Kernel_code_cache.with_cold_caches`
+  `digest_completeness`, gh-ocannl-2440) -- register any new post-lowering module (a new backend, or
+  anything reading configuration after lowering) in `test/support/codegen_stage_modules.ml` so a
+  `Code_borne` misclassification or a missing oracle row is caught, and a new codegen-stage read,
+  including a GPU-only one, owes `emitted_flips` (or `emitted_exemptions`/`codegen_not_traced`) a
+  row and fails on `cc` before merge. Every compile of the probe runs under `Ir.Kernel_code_cache.with_cold_caches`
   (gh-ocannl-2478), so the traced compile and each flip miss the kernel cache and reach
   post-compile and split settings; this is pinned by `kernels_compiled > 0 && kernels_reused = 0`
   and, on `cc`, by every per-compile oracle-class `cc_backend.ml` key outside `codegen_not_traced`
