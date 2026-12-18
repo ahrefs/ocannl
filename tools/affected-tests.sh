@@ -219,22 +219,29 @@
 #     helper definitions). Owners whose code is not all known (e.g. `-open M`)
 #     stay first-tier fail-closed.
 #   - Link-only reach and `train-` attribution are omitted for a library file
-#     whose every changed definition is `For_testing.<member>` ONLY when no
-#     library code references any of those (forward-closed) members: checked in
-#     the module's own `.ml`/`.mli` outside its top-level `For_testing` block
-#     and in every other `(library ...)` stanza reached by it that has
-#     dependents (or is off-build with readable sources); leaf libraries with
-#     no dependents (such as inline-test libraries or generated-doc libraries)
-#     are checked directly through their own alias owners. Any wholesale library reference
-#     (`open`/`include`/alias/`For_testing.(`) or an unreadable/uncertain file
-#     marks all of that module's `For_testing` as library-referenced, keeping
-#     ordinary reach.
+#     whose every changed definition is `For_testing.<member>` ONLY when:
+#     (a) in `.ml`, every edited `For_testing` binding is syntactically lazy /
+#         non-effectful (`type`, `external`, `exception`, a plain `let` function
+#         with parameters or `= fun`/`function`, or a plain identifier/path alias
+#         `let x = M.y`; eager `let x = <expr>` initializers, `let%ext`, and
+#         nested `module`/`class` keep ordinary link-only reach); and
+#     (b) no library code references any of those (forward-closed) members:
+#         checked in the module's own `.ml`/`.mli` outside its top-level
+#         `For_testing` block and in every other `(library ...)` stanza reached
+#         by it that has dependents (or is off-build with readable sources);
+#         leaf libraries with no dependents (such as inline-test libraries or
+#         generated-doc libraries) are checked directly through their own alias
+#         owners. Any wholesale library reference (`open`/`include`/alias/
+#         `For_testing.(`), a dependent library with unresolved generated
+#         modules or `-open` opening `For_testing` (or unreadable compiler
+#         flags), or an unreadable/uncertain file marks all of that module's
+#         `For_testing` as library-referenced, keeping ordinary reach.
 # Deliberately NOT covered (fail-closed to ordinary or whole-module reach):
 # nested modules other than top-level `For_testing` (including `For_testing`
 # inside another submodule such as `Row.Proj_id.For_testing`), signature-
-# constrained `module For_testing : S = struct`, functors, `--files`, added or
-# deleted files, mode changes, and module-init side effects inside named
-# `let x = ...` `For_testing` bindings.
+# constrained `module For_testing : S = struct`, functors, multi-binding lines
+# (`let a = 1 and b = 2`), eager `let x = <expr>` initializers in `.ml`,
+# `--files`, added or deleted files, and mode changes.
 #
 # What dune is asked (each answer is checked against the forms listed below,
 # and an answer of any other form stops the run, exit 2):
@@ -5502,7 +5509,7 @@ my %reached = reach_closure(%hit);
 # or unreferenced For_testing-only library files.
 my (%code_hit, %code_reached, %code_hit_path);
 my (%comment_only_hit, %comment_only_reached);
-my (%for_testing_only_module, %for_testing_only_hit, %for_testing_only_reached);
+my (%for_testing_only_module, %for_testing_only_pp_files, %for_testing_only_hit, %for_testing_only_reached);
 
 # The link-only ranking (gh-ocannl-1431). Link reach is sound and blunt: an
 # edit to one module of arrayjit reaches every test linking arrayjit, ~600
@@ -5877,7 +5884,7 @@ sub own_tokens {   # the names an owner's own code mentions, or undef when its c
     }
     if ($files) {
       for my $f (@more) {
-        my $tref = ($kind{$f} ne "its own source" && $for_testing_only_module{$f})
+        my $tref = ($kind{$f} ne "its own source" && $for_testing_only_pp_files{$f})
           ? tokens_of_outside_ft($f)
           : tokens_of($f);
         for (sort keys %$tref) { $tok{$_} = 1; $src{$_} //= [$f, $kind{$f}] }
@@ -5966,7 +5973,49 @@ sub def_head {   # (HEADER-LINE, CHANGED-LINE) -> [NAME...], or undef: the whole
   return [$1] if $l =~ /^(?:module|class|exception)\s+(?:rec\s+|type\s+)?([A-Za-z_][\w']*)/;
   return undef;   # open, include, let () =, a pattern: the whole module
 }
-sub for_testing_info {   # (LINES, CODE_LINES, CONTINUED, IN_STR, IS_MLI) -> { hdr, end, indent, depth_before, members } | undef
+sub ft_head_has_multi_binding {
+  my ($rest_cl) = @_;
+  return 1 if $rest_cl =~ /(?<![A-Za-z0-9_'%.])and(?![A-Za-z0-9_'])/;
+  if ($rest_cl =~ /^let(?![A-Za-z0-9_'])/) {
+    my $n_let = () = $rest_cl =~ /(?<![A-Za-z0-9_'%.])let(?![A-Za-z0-9_'])/g;
+    my $n_in  = () = $rest_cl =~ /(?<![A-Za-z0-9_'%.])in(?![A-Za-z0-9_'])/g;
+    return 1 if $n_let > $n_in + 1;
+  }
+  my $tail = $rest_cl =~ s/^[a-z_][\w']*(?:%$ext_ident)?//r;
+  return 1 if $tail =~ /(?<![A-Za-z0-9_'%.])(?:val|external|exception|class|open|include)(?![A-Za-z0-9_'])/;
+  return 0;
+}
+sub ft_binding_is_lazy {
+  my ($rest_cl, $span_cl, $is_mli) = @_;
+  return 1 if $is_mli;
+  return 1 if $rest_cl =~ /^(?:type|val|external|exception)(?![A-Za-z0-9_'])/;
+  return 0 unless $rest_cl =~ /^let(?:\s+rec)?\s+[a-z_][\w']*(?![A-Za-z0-9_'])/;
+  my $after = $span_cl;
+  $after =~ s/^\s*let(?:\s+rec)?\s+[a-z_][\w']*//s or return 0;
+  my ($pdepth, $colon_pos, $eq_pos) = (0, undef, undef);
+  for (my $i = 0; $i < length $after; $i++) {
+    my $ch = substr($after, $i, 1);
+    if ($ch eq "(" || $ch eq "[" || $ch eq "{") { $pdepth++; next }
+    if ($ch eq ")" || $ch eq "]" || $ch eq "}") { $pdepth-- if $pdepth > 0; next }
+    next if $pdepth > 0;
+    my $prev = $i > 0 ? substr($after, $i - 1, 1) : "";
+    my $next = $i + 1 < length($after) ? substr($after, $i + 1, 1) : "";
+    if ($ch eq ":" && !defined $colon_pos && $prev ne ":" && $next ne ":" && $next ne "=") {
+      $colon_pos = $i;
+    } elsif ($ch eq "=" && $prev !~ /[<>=!:]/ && $next !~ /[=>]/) {
+      $eq_pos = $i;
+      last;
+    }
+  }
+  return 0 unless defined $eq_pos;
+  my $params = substr($after, 0, defined $colon_pos ? $colon_pos : $eq_pos);
+  my $rhs = substr($after, $eq_pos + 1);
+  return 1 if $params =~ /\S/;
+  return 1 if $rhs =~ /^\s*(?:fun|function)(?![A-Za-z0-9_'])/;
+  return 1 if $rhs =~ /^\s*(?:[A-Z][\w']*\s*\.\s*)*[a-z_][\w']*\s*$/;
+  return 0;
+}
+sub for_testing_info {   # (LINES, CODE_LINES, CONTINUED, IN_STR, IS_MLI) -> { hdr, end, indent, depth_before, members, member_at } | undef
   my ($lines, $code_lines, $continued, $in_str, $is_mli) = @_;
   my @ft_hdrs;
   for my $k (1 .. @$lines) {
@@ -6012,7 +6061,7 @@ sub for_testing_info {   # (LINES, CODE_LINES, CONTINUED, IN_STR, IS_MLI) -> { h
     if (!defined $indent) { $indent = $1 }
     elsif (index($cl, $indent) != 0) { return undef }
   }
-  return { hdr => $hdr, end => $end_line, indent => $indent, depth_before => \@depth_before, members => [] }
+  return { hdr => $hdr, end => $end_line, indent => $indent, depth_before => \@depth_before, members => [], member_at => {} }
     unless defined $indent;
 
   # Collect top-level members inside For_testing for intra-block forward closure.
@@ -6025,46 +6074,61 @@ sub for_testing_info {   # (LINES, CODE_LINES, CONTINUED, IN_STR, IS_MLI) -> { h
       my $rest_cl = substr($cl, length($indent));
       my $rest_raw = index($raw, $indent) == 0 ? substr($raw, length($indent)) : $raw;
       if ($rest_cl =~ /^and(?![A-Za-z0-9_'])/ && $cur) {
-        if ($cur->{names} && $rest_cl =~ /^and\s+(?:type\s+)?(?:'[\w']+\s+|\([^()]*\)\s+)?([A-Za-z_][\w']*)(?![A-Za-z0-9_']|\s*,)/) {
-          push @{$cur->{names}}, $1;
-        } else {
-          $cur->{names} = undef;
-        }
+        $cur->{names} = undef;
+        $cur->{unsafe_group} = 1;
         push @{$cur->{code_lines}}, $cl;
         push @{$cur->{raw_lines}}, $raw;
+        push @{$cur->{line_nums}}, $k;
         next;
       }
       if ($rest_cl =~ /^\S/ && $rest_cl !~ /^(?:\[\@|\)|;;|\||end(?![A-Za-z0-9_'])|\})/) {
         push @members, $cur if $cur;
-        my $names = def_head($rest_raw, "");
+        my $multi = ft_head_has_multi_binding($rest_cl);
+        my $names = $multi ? undef : def_head($rest_raw, "");
         $names = undef if $names && grep { !/^[A-Za-z_][\w']*$/ } @$names;
-        my $is_type = $rest_raw =~ /^type\s+(?:nonrec\s+)?(?:'[\w']+\s+|\([^()]*\)\s+)?([a-z_][\w']*)/ ? 1 : 0;
-        $cur = { names => $names, is_type => $is_type, code_lines => [$cl], raw_lines => [$raw] };
+        my $is_type = !$multi && $rest_raw =~ /^type\s+(?:nonrec\s+)?(?:'[\w']+\s+|\([^()]*\)\s+)?([a-z_][\w']*)/ ? 1 : 0;
+        $cur = {
+          names => $names, is_type => $is_type, unsafe_group => $multi ? 1 : 0,
+          head_cl => $rest_cl, code_lines => [$cl], raw_lines => [$raw], line_nums => [$k],
+        };
         next;
       }
     }
     if ($cur) {
       push @{$cur->{code_lines}}, $cl;
       push @{$cur->{raw_lines}}, $raw;
+      push @{$cur->{line_nums}}, $k;
     } elsif ($cl =~ /\S/) {
-      $cur = { names => undef, is_type => 0, code_lines => [$cl], raw_lines => [$raw] };
+      $cur = {
+        names => undef, is_type => 0, unsafe_group => 1, head_cl => "",
+        code_lines => [$cl], raw_lines => [$raw], line_nums => [$k],
+      };
     }
   }
   push @members, $cur if $cur;
+  my %member_at;
   for my $m (@members) {
-    my $ctext = join("\n", @{$m->{code_lines}});
+    # Use comment-blanked, payload-preserving text for dependency tokens so
+    # ppx payloads like `[%string "%{prefix}"]` retain referenced identifiers.
+    my $rtext = code_of(join("\n", @{$m->{raw_lines}}));
     my %t;
-    $t{$1} = 1 while $ctext =~ /\b([A-Za-z_][A-Za-z0-9_']*)/g;
+    $t{$1} = 1 while $rtext =~ /\b([A-Za-z_][A-Za-z0-9_']*)/g;
     if ($m->{is_type} && $m->{names}) {
-      my $rtext = code_of(join("\n", @{$m->{raw_lines}}));
       push @{$m->{names}}, $rtext =~ /(?:[|=\[]|\bof\b)\s*`?([A-Z][\w']*)/g;
       push @{$m->{names}}, $rtext =~ /\b([a-z_][\w']*)\s*:(?!:)/g;
       my %u = map { $_ => 1 } grep { !/^(?:of|mutable|private|nonrec)$/ } @{$m->{names}};
       $m->{names} = [sort keys %u];
     }
-    $m = { names => $m->{names}, tok => \%t };
+    my $span_cl = join("\n", @{$m->{code_lines}});
+    my $lazy = !$m->{unsafe_group} && defined $m->{names} && ft_binding_is_lazy($m->{head_cl}, $span_cl, $is_mli) ? 1 : 0;
+    my $rec = { names => $m->{names}, tok => \%t, lazy => $lazy, unsafe_group => $m->{unsafe_group} };
+    $member_at{$_} = $rec for @{$m->{line_nums}};
+    $m = $rec;
   }
-  return { hdr => $hdr, end => $end_line, indent => $indent, depth_before => \@depth_before, members => \@members };
+  return {
+    hdr => $hdr, end => $end_line, indent => $indent,
+    depth_before => \@depth_before, members => \@members, member_at => \%member_at,
+  };
 }
 sub enclosing_def {   # -> [NAME...], or undef: the whole module
   my ($lines, $n, $continued, $ft, $inert) = @_;   # 1-based line number
@@ -6073,6 +6137,8 @@ sub enclosing_def {   # -> [NAME...], or undef: the whole module
     if ($n > $ft->{hdr} && $n < $ft->{end}) {
       my $indent = $ft->{indent};
       return undef unless defined $indent;
+      my $mem = $ft->{member_at}{$n};
+      return undef if $mem && $mem->{unsafe_group};
       my $changed = $lines->[$n - 1] // "";
       for (my $k = $n; $k >= $ft->{hdr} + 1; $k--) {
         next if ($continued && $continued->{$k}) || ($inert && $inert->{$k});
@@ -6106,7 +6172,7 @@ sub canonical_blob {   # snapshot -> Git hunk bytes, or undef when neither readi
   }
   return undef;
 }
-my (%path_ft_snap, %path_ft_eligible);
+my (%path_ft_snap, %path_ft_eligible, %path_ft_eager);
 if (-f "$tmp/ml-diff") {
   my (%hunks, %regular, $cur, $gone, $regular);
   for (split /\n/, slurp("$tmp/ml-diff")) {
@@ -6180,6 +6246,10 @@ if (-f "$tmp/ml-diff") {
         # An operator or other non-identifier: tokens hold identifiers only, so the
         # whole module counts.
         if (grep { !/^(?:For_testing\.)?[A-Za-z_][\w']*$/ } @$names) { %defs = ("\0whole" => 1); last }
+        if (grep { /^For_testing\./ } @$names) {
+          my $mem = $ft{$which} && $ft{$which}{member_at}{$n};
+          $path_ft_eager{$p} = 1 unless $mem && $mem->{lazy};
+        }
         $defs{$_} = 1 for @$names;
       }
       last if $defs{"\0whole"};
@@ -6336,13 +6406,48 @@ if ($rank_links) {
 # Library-code reference check for For_testing (gh-ocannl-2752): a For_testing
 # edit drops link-only consumers and train- attribution only when no library
 # code references any of its (forward-closed) changed members.
-sub stanza_has_open_flag {
+sub expand_flag_atoms {
+  my ($dir, $depth, @items) = @_;
+  return (undef) if $depth > 4;
+  my @out;
+  for my $x (@items) {
+    next unless defined $x;
+    if (!ref $x) {
+      push @out, $x;
+    } elsif (@$x == 2 && !ref $x->[0] && $x->[0] eq ":include" && !ref $x->[1]) {
+      my $inc = rpath($dir, $x->[1]);
+      if (!defined $inc || !-f $inc || -l $inc) { push @out, undef; next }
+      my $parsed = eval { parse_sexp(slurp($inc) // "", $inc) };
+      if (!$parsed) { push @out, undef; next }
+      push @out, expand_flag_atoms((dir_of($inc))[0], $depth + 1, @$parsed);
+    } else {
+      push @out, expand_flag_atoms($dir, $depth + 1, @$x);
+    }
+  }
+  return @out;
+}
+sub stanza_open_flags {   # STANZA-INDEX -> ($fatal_why | undef, $has_open_mod)
   my ($j) = @_;
-  my $ds = static_of($j) // return 1;
-  return 1 if grep { !defined || $_ eq "-open" || /^:(?!standard$)/ || /%\{/ }
-    flag_atoms(map { dfield($ds->{x}, $_) } qw(flags ocamlc_flags ocamlopt_flags));
-  return 1 if grep { $_->{kind} eq "env" && under($ds->{dir}, $_->{dir}) && canon($_->{x}) =~ /"-open"/ } @dstanzas;
-  return 0;
+  my $ds = static_of($j) // return ("unread dune stanza for " . label($j), 1);
+  return ("env -open flag above " . label($j), 1)
+    if grep { $_->{kind} eq "env" && under($ds->{dir}, $_->{dir}) && canon($_->{x}) =~ /"-open"/ } @dstanzas;
+  my @atoms = expand_flag_atoms($ds->{dir}, 0, map { dfield($ds->{x}, $_) } qw(flags ocamlc_flags ocamlopt_flags));
+  my $has_open = 0;
+  for (my $k = 0; $k <= $#atoms; $k++) {
+    my $a = $atoms[$k];
+    if (!defined $a || $a =~ /^:(?!standard$)/ || $a =~ /%\{/) {
+      return ("unreadable compiler flags in " . label($j), 1);
+    }
+    if ($a eq "-open") {
+      my $target = $atoms[$k + 1];
+      if (!defined $target || $target =~ /(?:^|\.)For_testing(?:\.|\z)/) {
+        return ("compiler -open " . ($target // "<missing>") . " in " . label($j), 1);
+      }
+      $has_open = 1;
+      $k++;
+    }
+  }
+  return (undef, $has_open);
 }
 sub ft_lib_refs {   # MOD -> ($all_why, \%member_refs)
   my ($m) = @_;
@@ -6447,6 +6552,7 @@ sub ft_lib_refs {   # MOD -> ($all_why, \%member_refs)
     $lib_has_dependents{$_} = 1 for @{$st[$k]{to} // []}, @{$st[$k]{gen_to} // []};
   }
   for my $j (grep { $st[$_]{kind} eq "library" && (($reached{$_} && $lib_has_dependents{$_}) || $st[$_]{undescribed}) } 0 .. $#st) {
+    return ("generated module in " . label($j), {}) if $st[$j]{gen_mod} && $reached{$j} && $lib_has_dependents{$j};
     my @files;
     if ($st[$j]{mods}) {
       @files = grep { !$own_files{$_} } map { @$_ } values %{$st[$j]{mods}};
@@ -6459,7 +6565,11 @@ sub ft_lib_refs {   # MOD -> ($all_why, \%member_refs)
       @files = grep { !$own_files{$_} } @$sf;
     }
     next unless @files;
-    my $j_has_open = stanza_has_open_flag($j);
+    my ($flag_why, $j_has_open) = stanza_open_flags($j);
+    if (defined $flag_why) {
+      return ($flag_why, {}) if $reached{$j} && $lib_has_dependents{$j};
+      next;
+    }
     for my $f (@files) {
       if (-f "$tmp/old/$f" || -f "$tmp/new/$f") {
         for my $side (qw(old new)) {
@@ -6482,8 +6592,17 @@ for my $m (sort keys %mod_paths) {
       && %{$path_defs{$_}} && !grep { !/^For_testing\./ } keys %{$path_defs{$_}}
   } keys %{$mod_paths{$m}};
   next unless @cands;
-  my ($all_ref, $used_ref) = ft_lib_refs($m);
+  my @lazy_cands;
   for my $p (@cands) {
+    if ($path_ft_eager{$p}) {
+      print STDERR "affected: $p: For_testing edit touches eager initializer(s); keeping ordinary link-only reach\n";
+    } else {
+      push @lazy_cands, $p;
+    }
+  }
+  next unless @lazy_cands;
+  my ($all_ref, $used_ref) = ft_lib_refs($m);
+  for my $p (@lazy_cands) {
     my @mems = sort map { /^For_testing\.(.+)$/ ? $1 : () } keys %{$path_defs{$p}};
     my @hit_mems = defined $all_ref ? ("For_testing ($all_ref)") : grep { $used_ref->{$_} } @mems;
     if (!@hit_mems) {
@@ -6505,6 +6624,12 @@ for my $i (keys %lib_mod_hit) {
   $code_hit{$i} = 1 if grep { !$comment_only_module{$_} && !$for_testing_only_module{$_} } keys %{$lib_mod_hit{$i}};
   $comment_only_hit{$i} = 1 if grep { $comment_only_module{$_} } keys %{$lib_mod_hit{$i}};
   $for_testing_only_hit{$i} = 1 if grep { $for_testing_only_module{$_} } keys %{$lib_mod_hit{$i}};
+}
+for my $i (keys %for_testing_only_hit) {
+  next if $code_hit{$i};
+  for my $m (keys %{$mod_hit{$i} // {}}) {
+    $for_testing_only_pp_files{$_} = 1 for @{$st[$i]{mods}{$m} // []};
+  }
 }
 %code_reached = reach_closure(%code_hit);
 %comment_only_reached = reach_closure(%comment_only_hit);
