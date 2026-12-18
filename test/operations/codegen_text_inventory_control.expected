@@ -10,8 +10,8 @@ an after-marker exemption of a file reading no banner reaches the stale-exemptio
 a golden no rule of its directory diffs reaches the unplaced-member refusal: true
 a snapshot under an extension no backend emits reaches the unselected-route refusal, through the route that diffs it: true
 GPU targets combine applicable text, kernel and compiler aliases once, excluding slow and manual runs: true
-every live Kernel_exec_scan entry resolves against the refusal-control compiled interfaces: true
-every planted stale, non-value, private, or unknown-root Kernel_exec_scan entry reaches the compiled-interface refusal naming it: true
+every live compile, selector, callback, seam, and non-optional export entry of Kernel_exec_scan resolves against the refusal-control compiled interfaces: true
+every planted stale, non-value, private, or unknown-root Kernel_exec_scan entry produces its own compiled-interface refusal diagnostic naming it: true
 missing compiled interfaces (empty hand-over or wrapper without member .cmi) fail closed for Kernel_exec_scan entries: true
 
 Synthetic controls: scanner refusal diagnostics exercised by this control golden:
@@ -39,8 +39,8 @@ Synthetic controls: scanner refusal diagnostics exercised by this control golden
   [scanner-refusal:9009ac3e9d8c7293fc8dcced2a1d359c] reaches the unplaced-member
   [scanner-refusal:73dda4751ce6710ef3af65fa9d15b66a] unselected-route refusal through
   [scanner-refusal:a03797ad5f57f211f0090526091319ad] targets combine applicable
-  [scanner-refusal:389a5c47750478ee5482066ebff8f05f] Kernel_exec_scan
-  [scanner-refusal:82f06990bb13c3568862c3f4964615fe] Kernel_exec_scan
+  [scanner-refusal:eafa8123890bcb1a901c885d274e2ccb] Kernel_exec_scan
+  [scanner-refusal:9bf4684cca350974512f69e37d15c8c3] Kernel_exec_scan
   [scanner-refusal:c17ae2c0ed18aee00979e08d0271ef34] Kernel_exec_scan
   [scanner-refusal:123bedafe19167d3536ddb2ca1115d21] cannot say whether
   [scanner-refusal:532d3ed986dd6559fec87d780769ee1f] declares module

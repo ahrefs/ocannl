@@ -520,8 +520,8 @@ let raw_entries =
         "[scanner-refusal:9009ac3e9d8c7293fc8dcced2a1d359c] reaches the unplaced-member";
         "[scanner-refusal:73dda4751ce6710ef3af65fa9d15b66a] unselected-route refusal through";
         "[scanner-refusal:a03797ad5f57f211f0090526091319ad] targets combine applicable";
-        "[scanner-refusal:389a5c47750478ee5482066ebff8f05f] Kernel_exec_scan";
-        "[scanner-refusal:82f06990bb13c3568862c3f4964615fe] Kernel_exec_scan";
+        "[scanner-refusal:eafa8123890bcb1a901c885d274e2ccb] Kernel_exec_scan";
+        "[scanner-refusal:9bf4684cca350974512f69e37d15c8c3] Kernel_exec_scan";
         "[scanner-refusal:c17ae2c0ed18aee00979e08d0271ef34] Kernel_exec_scan";
         "[scanner-refusal:123bedafe19167d3536ddb2ca1115d21] cannot say whether";
         "[scanner-refusal:532d3ed986dd6559fec87d780769ee1f] declares module";
@@ -531,7 +531,7 @@ let raw_entries =
         "[scanner-refusal:9daca1e74abb76588d6d48344619233f] a backend's compiler";
         "[scanner-refusal:be259785a66474faf20368ccde6692c0] support helpers pinning";
         "[scanner-refusal:6e6bfc66aed4b3a13a8be04373cff907] every compiler entry";
-        "[scanner-refusal:2237b69f9ae6e06460db653a6ce7862b] Kernel_exec_scan";
+        "[scanner-refusal:ee305aa8b6bf64d1fbaf6e1500b28e98] Kernel_exec_scan";
         "[scanner-refusal:c278c7bc3f7af4c303d597336e94a1cc] configuration reader writes";
         "[scanner-refusal:d246f03ca5c483db40b94796658cf426] every source handed";
         "[scanner-refusal:87e46487d17e609858f4af46f001e1c3] backend whose build";

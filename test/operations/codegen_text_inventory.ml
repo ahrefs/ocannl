@@ -772,15 +772,17 @@ let refusal_control ~wrapper ~entry_cmis =
       "Context";
     ]
   in
+  let emitted_messages = List.rev !exec_entry_messages in
   Verdict.p_empty
-    "every live Kernel_exec_scan entry resolves against the refusal-control compiled interfaces"
+    "every live compile, selector, callback, seam, and non-optional export entry of \
+     Kernel_exec_scan resolves against the refusal-control compiled interfaces"
     ~over:Exec.compile_entries live_unresolved;
-  Verdict.p_all
-    "every planted stale, non-value, private, or unknown-root Kernel_exec_scan entry reaches the \
-     compiled-interface refusal naming it"
-    expected_planted ~f:(fun name ->
+  Verdict.p_all2
+    "every planted stale, non-value, private, or unknown-root Kernel_exec_scan entry produces its \
+     own compiled-interface refusal diagnostic naming it"
+    (Array.of_list expected_planted) (Array.of_list emitted_messages) ~f:(fun name msg ->
       List.equal String.equal planted_entries expected_planted
-      && List.exists !exec_entry_messages ~f:(String.is_substring ~substring:name));
+      && String.is_substring msg ~substring:(Printf.sprintf " entry %s does not resolve " name));
   let missing_cmi_unresolved =
     check_kernel_exec_entries ~interfaces:(Cmi_exports.load [])
       ~compile_entries:[ [ "Context"; "compile" ] ]
@@ -1412,8 +1414,8 @@ let () =
     ~over:(List.map Exec.compiler_entries ~f:Exec.entry_name)
     (List.map stale_entry_list ~f:Exec.entry_name);
   Verdict.p_empty
-    "every Kernel_exec_scan entry resolves to an exported value or module in the compiled \
-     interfaces"
+    "every compile, selector, callback, seam, and non-optional export entry of Kernel_exec_scan \
+     resolves in the compiled interfaces"
     ~over:
       (List.map
          (Exec.compile_entries @ Exec.backend_selector_entries @ Exec.backend_callback_entries)
