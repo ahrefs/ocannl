@@ -32,7 +32,9 @@
 # POSIX cksum collides; leg 11 aliases of a directory dune creates, reached by path and
 # recursively, and an inventory alias enabled only under routine logging (`modedep`); leg 12
 # --base-corpus reuse and key/count refusals; leg 13 --logged GPU refusal and --allow-gpu-logged;
-# leg 14 NO CORPUS kinds (empty-alias, unlogged-golden, test-failure, and plain unrecognised).
+# leg 14 NO CORPUS kinds (empty-alias, unlogged-golden, test-failure, plain unrecognised) and
+# tolerated unlogged-golden under --targets; leg 15 --logged-only mode (no plain build, GPU guard,
+# --base-corpus modes key, and --targets unlogged-golden tolerance).
 #
 # It needs git, dune and perl; without them every leg is a counted skip.
 
@@ -179,6 +181,10 @@ EOF
   printf 'let () = match Sys.getenv_opt "OCANNL_DEBUG_LOG_FROM_ROUTINES" with Some "true" -> print_endline "FAIL: unlogged claim: false"; exit 1 | _ -> ()\n' >"$R/emit/unlogged_verdict.ml" &&
   inventory @emit/runtest-emit @emit/runtest-emit-variant @emit/runtest-elsewhere @emit/runtest-unlogged_gold @emit/runtest-unlogged_verdict @emit/runtest-always_fail &&
   commit nckinds 'inventory with empty-alias, unlogged-golden, and test-failure aliases'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  { emit_rule runtest-emit kernel.txt 'case $OCANNL_DEBUG_LOG_FROM_ROUTINES in true) ;; *) exit 1 ;; esac; ' &&
+    emit_rule runtest-emit-variant variant.txt 'case $OCANNL_DEBUG_LOG_FROM_ROUTINES in true) ;; *) exit 1 ;; esac; '
+  } >"$R/emit/dune" && commit plainfail 'plain build fails unless routine logging is on'; } || fixture_ok=0
 git -C "$R" checkout -q base || fixture_ok=0
 snapshot() {
   git -C "$R" rev-parse HEAD
@@ -740,13 +746,33 @@ leg14() {
   run --targets "$TMP/t-fail" nckinds nckinds
   expect_rc "--targets refusal names test-failure" 2 \
     "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): plain @emit/runtest-always_fail (test-failure)"
-  printf '@emit/runtest-emit\n@emit/runtest-unlogged_gold\n' >"$TMP/t-unlog"
+  printf '@emit/runtest-emit\n@emit/runtest-unlogged_gold\n@emit/runtest-unlogged_verdict\n' >"$TMP/t-unlog"
   OCANNL_BACKEND=cc run --logged --targets "$TMP/t-unlog" nckinds nckinds
-  expect_rc "--targets refusal names unlogged-golden" 2 \
-    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): logged @emit/runtest-unlogged_gold (unlogged-golden)"
+  expect_rc "--targets tolerates unlogged-golden aliases by default" 0
+  has "--targets names tolerated unlogged-golden golden diff on its own line" "$err" \
+    'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_gold: exit 1 on both sides, no file'
+  has "--targets names tolerated unlogged-golden verdict failure on its own line" "$err" \
+    'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_verdict: exit 1 on both sides, no file'
+  has "--targets verdict counts tolerated unlogged-golden aliases" "$err" \
+    "codegen-corpus-diff: no difference between $(short nckinds) and $(short nckinds) over 6 file(s) from 3 alias(es) (--targets $TMP/t-unlog), modes: plain logged: 6 identical, 0 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS; 2 alias build(s) with NO CORPUS (2 unlogged-golden)"
   printf '@emit/runtest-unlogged_gold\n' >"$TMP/t-unlog-only"
   OCANNL_BACKEND=cc run --logged --targets "$TMP/t-unlog-only" nckinds nckinds
-  expect_rc "--targets containing only an unlogged-golden alias still classifies as unlogged-golden" 2 \
+  expect_rc "--targets containing only an unlogged-golden alias still refuses blind corpus" 2 \
+    "no emitted source under any build_files/ of 1 alias(es) in the plain build: nothing to compare"
+  has "--targets blind refusal still names the tolerated unlogged-golden alias" "$err" \
+    'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_gold: exit 1 on both sides, no file'
+  printf '@emit/runtest-emit\n@emit/runtest-unlogged_gold\n@emit/runtest-elsewhere\n' >"$TMP/t-mixed"
+  OCANNL_BACKEND=cc run --logged --targets "$TMP/t-mixed" nckinds nckinds
+  expect_rc "--targets with unlogged-golden beside empty-alias still refuses empty-alias" 2 \
+    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): plain @emit/runtest-elsewhere (empty-alias), logged @emit/runtest-elsewhere (empty-alias)"
+  # Mismatched nonzero exits on an unlogged-golden alias under --targets are refused, never tolerated.
+  local stub_mm="$TMP/stub-unlog-mismatch"
+  mkdir -p "$stub_mm"
+  printf '#!/bin/sh\ncase "$*" in *@emit/runtest-unlogged_gold*)\n  if [ "${OCANNL_DEBUG_LOG_FROM_ROUTINES:-}" = true ]; then\n    printf '\''File "emit/unlogged_gold.expected", line 1, characters 0-0:\\n--- a\\n'\'' >&2\n    if [ -f "%s/seen-base" ]; then exit 2; else : >"%s/seen-base"; exit 1; fi\n  fi ;;\nesac\nexec "%s" "$@"\n' \
+    "$stub_mm" "$stub_mm" "$(command -v dune)" >"$stub_mm/dune"
+  chmod +x "$stub_mm/dune"
+  OCANNL_BACKEND=cc PATH="$stub_mm:$PATH" run --logged --targets "$TMP/t-unlog" nckinds nckinds
+  expect_rc "--targets refuses unlogged-golden when base and head exit statuses differ" 2 \
     "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): logged @emit/runtest-unlogged_gold (unlogged-golden)"
   # Under CI=true, dune enables --always-show-command-line and echoes the diff command line
   # between `File "...expected", line ...:` and `diff --git` / `--- ` (gh-ocannl-2922).
@@ -755,8 +781,9 @@ leg14() {
   has "under CI=true, unlogged-golden still named for golden diff in logged mode" "$err" \
     'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_gold: exit 1 on both sides, no file'
   CI=true OCANNL_BACKEND=cc run --logged --targets "$TMP/t-unlog" nckinds nckinds
-  expect_rc "under CI=true, --targets refusal still names unlogged-golden" 2 \
-    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): logged @emit/runtest-unlogged_gold (unlogged-golden)"
+  expect_rc "under CI=true, --targets still tolerates unlogged-golden" 0
+  has "under CI=true, --targets names tolerated unlogged-golden golden diff" "$err" \
+    'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_gold: exit 1 on both sides, no file'
   # Negative control: an unrecognised line between File "...expected" and "--- " stays plain NO CORPUS.
   local stub_mid="$TMP/stub-mid-line"
   mkdir -p "$stub_mid"
@@ -770,5 +797,72 @@ leg14() {
   untouched
 }
 harness_leg_run '14: NO CORPUS names empty-alias, unlogged-golden, test-failure, and keeps unrecognised plain' leg14
+
+leg15() {
+  fixture || return
+  # --logged-only runs only the logged pass, never plain.
+  OCANNL_BACKEND=cc run --logged-only --out "$TMP/kept15" base base
+  expect_rc "--logged-only, a revision against itself" 0
+  has "--logged-only verdict says modes: logged" "$err" \
+    "codegen-corpus-diff: no difference between $(short base) and $(short base) over 6 file(s) from 2 alias(es) ($src at both revisions), modes: logged: 6 identical, 0 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS"
+  has "--logged-only ran with routine logging on" "$TMP/kept15/head/logged/emit/runtest-emit/emit/build_files/emit/k.c" \
+    'debug=true search=false log=true'
+  if [ ! -e "$TMP/kept15/head/plain" ] && [ ! -e "$TMP/kept15/base/plain" ] &&
+     ! grep -q '^plain ' "$TMP/kept15/head.status" && [ "$(wc -l <"$TMP/kept15/head.status" | tr -d ' ')" = 2 ]; then
+    report 0 "--logged-only keeps only logged trees and status rows (no plain build)"
+  else
+    report 1 "--logged-only keeps only logged trees and status rows (no plain build)" \
+      "status: $(tr '\n' '|' <"$TMP/kept15/head.status")"
+  fi
+  has "--logged-only base.key records modes=logged" "$TMP/kept15/base.key" 'modes=logged'
+  # Proof that no plain build ran: plainfail fails unless OCANNL_DEBUG_LOG_FROM_ROUTINES=true.
+  OCANNL_BACKEND=cc run --logged-only plainfail plainfail
+  expect_rc "--logged-only succeeds when plain build would fail (no plain build ran)" 0
+  has "--logged-only on plainfail verdict says modes: logged" "$err" \
+    "codegen-corpus-diff: no difference between $(short plainfail) and $(short plainfail) over 6 file(s) from 2 alias(es) ($src at both revisions), modes: logged: 6 identical, 0 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS"
+  OCANNL_BACKEND=cc run --logged plainfail plainfail
+  expect_rc "control: --logged fails on plainfail because it runs the plain pass" 2 \
+    "in the plain build: nothing to compare"
+  # --base-corpus reuse with modes=logged.
+  OCANNL_BACKEND=cc run --logged-only --base-corpus "$TMP/kept15" base base
+  expect_rc "--base-corpus reuse matches --logged-only" 0
+  OCANNL_BACKEND=cc run --logged --base-corpus "$TMP/kept15" base base
+  expect_rc "--base-corpus from --logged-only is refused by --logged" 2 "modes mismatch"
+  OCANNL_BACKEND=cc run --base-corpus "$TMP/kept15" base base
+  expect_rc "--base-corpus from --logged-only is refused by plain run" 2 "modes mismatch"
+  # GPU refusal and mutually exclusive --logged / --logged-only.
+  OCANNL_BACKEND=cuda run --logged-only base base
+  expect_rc "--logged-only with GPU backend is refused" 2 \
+    "codegen-corpus-diff: --logged-only with GPU backend 'cuda' is refused"
+  OCANNL_BACKEND=cuda run --logged-only --allow-gpu-logged base base
+  expect_rc "--logged-only --allow-gpu-logged overrides GPU refusal" 0
+  OCANNL_BACKEND=cc run --logged --logged-only base base
+  expect_rc "--logged and --logged-only together are refused" 2 \
+    "codegen-corpus-diff: --logged and --logged-only are mutually exclusive"
+  # --logged-only --targets tolerates unlogged-golden, refuses empty-alias and test-failure.
+  printf '@emit/runtest-emit\n@emit/runtest-unlogged_gold\n@emit/runtest-unlogged_verdict\n' >"$TMP/t15-unlog"
+  OCANNL_BACKEND=cc run --logged-only --targets "$TMP/t15-unlog" nckinds nckinds
+  expect_rc "--logged-only --targets tolerates unlogged-golden aliases" 0
+  has "--logged-only --targets names tolerated unlogged-golden golden diff" "$err" \
+    'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_gold: exit 1 on both sides, no file'
+  has "--logged-only --targets names tolerated unlogged-golden verdict failure" "$err" \
+    'codegen-corpus-diff: NO CORPUS (unlogged-golden) logged @emit/runtest-unlogged_verdict: exit 1 on both sides, no file'
+  has "--logged-only --targets verdict counts tolerated unlogged-golden aliases" "$err" \
+    "codegen-corpus-diff: no difference between $(short nckinds) and $(short nckinds) over 3 file(s) from 3 alias(es) (--targets $TMP/t15-unlog), modes: logged: 3 identical, 0 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS; 2 alias build(s) with NO CORPUS (2 unlogged-golden)"
+  printf '@emit/runtest-emit\n@emit/runtest-always_fail\n' >"$TMP/t15-fail"
+  OCANNL_BACKEND=cc run --logged-only --targets "$TMP/t15-fail" nckinds nckinds
+  expect_rc "--logged-only --targets still refuses test-failure" 2 \
+    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): logged @emit/runtest-always_fail (test-failure)"
+  printf '@emit/runtest-emit\n@emit/runtest-elsewhere\n' >"$TMP/t15-empty"
+  OCANNL_BACKEND=cc run --logged-only --targets "$TMP/t15-empty" nckinds nckinds
+  expect_rc "--logged-only --targets still refuses empty-alias" 2 \
+    "codegen-corpus-diff: built at neither revision (a nonzero exit and no file on both sides): logged @emit/runtest-elsewhere (empty-alias)"
+  printf '@emit/runtest-unlogged_gold\n' >"$TMP/t15-only"
+  OCANNL_BACKEND=cc run --logged-only --targets "$TMP/t15-only" nckinds nckinds
+  expect_rc "--logged-only --targets with only unlogged-golden still refuses blind corpus" 2 \
+    "in the logged build: nothing to compare"
+  untouched
+}
+harness_leg_run '15: --logged-only skips plain, enforces GPU/modes guards, and tolerates unlogged-golden under --targets' leg15
 
 finish

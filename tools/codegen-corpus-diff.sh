@@ -3,7 +3,8 @@
 # behaviour-preserving codegen refactor owes that emitted text did not move, beyond the sample the
 # goldens pin.
 # Usage: tools/codegen-corpus-diff.sh [-C REPO] [-j N] [--out DIR] [--base-corpus DIR]
-#                                     [--targets FILE] [--logged [--allow-gpu-logged]]
+#                                     [--targets FILE]
+#                                     [(--logged | --logged-only) [--allow-gpu-logged]]
 #                                     BASE [HEAD]
 #        tools/codegen-corpus-diff.sh [-C REPO] [--targets FILE] --list BASE [HEAD]
 #
@@ -24,11 +25,13 @@
 # only is an INVENTORY difference. A build that did not run to its end (exit 126 or more: not
 # executable, not found, a signal) refuses the run.
 # Equal statuses are no difference; an alias failing alike on both sides with no file contributes
-# no corpus and is named NO CORPUS on stderr and counted in the verdict line, or, named by
-# --targets, refuses the run naming each alias and its kind. Because --targets refuses any alias
-# that builds nothing on the selected backend at both revisions (for example, a CUDA-only alias
-# such as @test/operations/runtest-cuda_wmma_floor on cc), filter a --targets list for the
-# selected backend.
+# no corpus and is named NO CORPUS on stderr and counted in the verdict line. Named by --targets,
+# an `unlogged-golden` alias with equal nonzero exit on both sides is tolerated by default (named on
+# its own NO CORPUS (unlogged-golden) line and counted in the verdict); every other fileless failure
+# (`empty-alias`, `test-failure`, unclassified `NO CORPUS`, or differing nonzero statuses) refuses
+# the run naming each alias and its kind. Because --targets still refuses any `empty-alias` (for
+# example, a CUDA-only alias such as @test/operations/runtest-cuda_wmma_floor on cc), filter
+# backend-specific aliases out of a --targets list for the selected backend.
 #
 # NO CORPUS kind classification (closed allowlist over the dune build logs): logs are read ONLY
 # for aliases with nonzero exit and 0 harvested files on both sides, to name a kind; they never
@@ -39,8 +42,10 @@
 #                    alias name and directory (`Error: Alias "<name>" specified on the command
 #                    line is empty. It is not defined in <dir> or any of its descendants.`,
 #                    with an optional `Hint: did you mean ...` line);
-#   unlogged-golden  in `logged` mode only, when the alias exited 0 in `plain` mode on both sides,
-#                    and the normalized log starts with a dune `.expected` golden diff
+#   unlogged-golden  in `logged` mode only, when either `plain` also ran (`--logged`) and the alias
+#                    exited 0 in `plain` mode on both sides, OR `plain` did not run (`--logged-only`,
+#                    where an identically broken plain golden cannot be separated without running
+#                    plain), and the normalized log starts with a dune `.expected` golden diff
 #                    (`File "...expected", line ...:` followed optionally by dune's echoed
 #                    `git --no-pager diff --no-index` / `diff -u` command line under `CI=true` or
 #                    `--always-show-command-line`, then `diff --git ` or `--- `, with no
@@ -57,10 +62,13 @@
 #
 # --logged repeats every alias in a second build directory with routine logging on
 # (`debug_log_from_routines=true`, `log_level=2`, `debug_log_to_stream_files=true`), the emitters'
-# logging paths. On a GPU backend (cuda, hip, metal, or unresolved auto from ocannl_config),
+# logging paths. --logged-only runs only that logged pass (`modes: logged`), skipping the plain
+# build when plain has already been verified on the same revision pair; it is mutually exclusive
+# with --logged. On a GPU backend (cuda, hip, metal, or unresolved auto from ocannl_config),
 # routine logging through device printf costs 13 to 22 minutes per alias (hours for the full
-# corpus), so --logged is refused on GPU backends (exit 2) unless --allow-gpu-logged is passed;
-# run --logged on cc (`OCANNL_BACKEND=cc`), where the shared logging emitters are covered.
+# corpus), so --logged and --logged-only are refused on GPU backends (exit 2) unless
+# --allow-gpu-logged is passed; run them on cc (`OCANNL_BACKEND=cc`), where the shared logging
+# emitters are covered.
 #
 # --base-corpus DIR reuses a kept base side from an earlier `--out DIR` run read-only (never
 # modifying DIR and never silently rebuilding base). DIR must hold `base/`, `base.status`,
@@ -140,21 +148,22 @@
 # instead of run.
 #
 # Exit status: 0 the corpora are byte-identical, as above; 1 some file is RENUMBERED, DIFFERS, is
-# ADDED or REMOVED, some STATUS differs, or the inventories differ; 2 a usage error, --logged on a
-# GPU backend without --allow-gpu-logged, a --base-corpus mismatch or missing/corrupt file or count
-# discrepancy, an unresolvable revision, a failed worktree, an inventory that cannot be read or
-# lists no alias at either revision, a --targets alias built at neither revision (a nonzero exit
-# and no file on both sides, whatever the two statuses), a build that did not run to its end (exit
-# 126 or more), a mode whose corpus is empty on a side (a corpus that went blind is no verdict), or
-# a step of the comparison that failed (cmp, comm, sort, find included) or accounted for fewer
-# files than were harvested.
+# ADDED or REMOVED, some STATUS differs, or the inventories differ; 2 a usage error, --logged or
+# --logged-only on a GPU backend without --allow-gpu-logged, a --base-corpus mismatch or
+# missing/corrupt file or count discrepancy, an unresolvable revision, a failed worktree, an
+# inventory that cannot be read or lists no alias at either revision, a --targets alias built at
+# neither revision other than a tolerated `unlogged-golden` (a nonzero exit and no file on both
+# sides, whatever the two statuses), a build that did not run to its end (exit 126 or more), a
+# mode whose corpus is empty on a side (a corpus that went blind is no verdict), or a step of the
+# comparison that failed (cmp, comm, sort, find included) or accounted for fewer files than were
+# harvested.
 set -u
 # Name a locale before any subshell forks (gh-ocannl-2002, gh-ocannl-2462, gh-ocannl-2484).
 [ -n "${LANG:-}" ] || [ -n "${LC_ALL:-}" ] || export LANG=C
 me=codegen-corpus-diff
 die() { echo "$me: $*" >&2; exit 2; }
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 2
-jobs= out= base_corpus= targets= logged=0 allow_gpu_logged=0 list=0 revs=()
+jobs= out= base_corpus= targets= logged=0 logged_only=0 allow_gpu_logged=0 list=0 revs=()
 while [ $# -gt 0 ]; do
   case $1 in
     -C) [ $# -ge 2 ] && [ -n "$2" ] || die "-C needs a repository"; repo=$2; shift ;;
@@ -165,6 +174,7 @@ while [ $# -gt 0 ]; do
     --base-corpus) [ $# -ge 2 ] && [ -n "$2" ] || die "--base-corpus needs a directory"; base_corpus=$2; shift ;;
     --targets) [ $# -ge 2 ] && [ -n "$2" ] || die "--targets needs a file"; targets=$2; shift ;;
     --logged) logged=1 ;;
+    --logged-only) logged_only=1 ;;
     --allow-gpu-logged) allow_gpu_logged=1 ;;
     --list) list=1 ;;
     -h|--help) sed -n '2,${/^#/!q;p;}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -174,9 +184,11 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ "${#revs[@]}" -ge 1 ] && [ "${#revs[@]}" -le 2 ] ||
-  die "usage: tools/codegen-corpus-diff.sh [-C REPO] [-j N] [--out DIR] [--base-corpus DIR] [--targets FILE] [--logged [--allow-gpu-logged] | --list] BASE [HEAD]"
+  die "usage: tools/codegen-corpus-diff.sh [-C REPO] [-j N] [--out DIR] [--base-corpus DIR] [--targets FILE] [(--logged | --logged-only) [--allow-gpu-logged] | --list] BASE [HEAD]"
 [ "${#revs[@]}" = 2 ] || revs+=(HEAD)
-[ "$allow_gpu_logged" = 0 ] || [ "$logged" = 1 ] || die "--allow-gpu-logged requires --logged"
+[ "$logged" = 0 ] || [ "$logged_only" = 0 ] || die "--logged and --logged-only are mutually exclusive"
+[ "$allow_gpu_logged" = 0 ] || [ "$logged" = 1 ] || [ "$logged_only" = 1 ] ||
+  die "--allow-gpu-logged requires --logged or --logged-only"
 [ "$list" = 0 ] || [ "$allow_gpu_logged" = 0 ] || die "--list builds nothing: --allow-gpu-logged has nothing to run"
 [ "$list" = 0 ] || [ -z "$base_corpus" ] || die "--list builds nothing: --base-corpus has nothing to reuse"
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 2
@@ -284,11 +296,13 @@ resolve_backend() {
 
 base_backend=$(resolve_backend "$base") || exit 2
 head_backend=$(resolve_backend "$head") || exit 2
-if [ "$list" = 0 ] && [ "$logged" = 1 ] && [ "$allow_gpu_logged" = 0 ]; then
+if [ "$list" = 0 ] && { [ "$logged" = 1 ] || [ "$logged_only" = 1 ]; } && [ "$allow_gpu_logged" = 0 ]; then
+  logged_flag=--logged
+  [ "$logged_only" = 0 ] || logged_flag=--logged-only
   for b in "$base_backend" "$head_backend"; do
     case $b in
       cuda | hip | metal | auto)
-        die "--logged with GPU backend '$b' is refused (routine logging through device printf costs 13 to 22 minutes per alias -- hours for the corpus); run --logged on cc instead (OCANNL_BACKEND=cc), or pass --allow-gpu-logged to override" ;;
+        die "$logged_flag with GPU backend '$b' is refused (routine logging through device printf costs 13 to 22 minutes per alias -- hours for the corpus); run $logged_flag on cc instead (OCANNL_BACKEND=cc), or pass --allow-gpu-logged to override" ;;
     esac
   done
 fi
@@ -364,7 +378,11 @@ if [ "$list" = 1 ]; then
   exit 0
 fi
 modes=plain
-[ "$logged" = 0 ] || modes="plain logged"
+if [ "$logged_only" = 1 ]; then
+  modes=logged
+elif [ "$logged" = 1 ]; then
+  modes="plain logged"
+fi
 expected_rows=$((n_aliases * $(printf '%s\n' $modes | wc -l | tr -d ' ')))
 
 # capture_ocannl_env: every OCANNL_* (case-insensitive) variable that reaches the build, sorted,
@@ -812,34 +830,54 @@ classify_nocorpus() {
 }
 
 # An alias whose build fails alike on both sides and leaves no file contributes no corpus: its logs
-# are read only against the closed allowlist above to name its kind. Named by --targets, it refuses
-# the run naming the alias and its kind; listed by the inventory, each is named on stderr as
-# NO CORPUS (with its kind, or plain NO CORPUS if unrecognised) and counted in the verdict.
+# are read only against the closed allowlist above to name its kind. Named by --targets, an
+# `unlogged-golden` alias with equal nonzero exit on both sides is tolerated (named on stderr and
+# counted in the verdict), while every other fileless failure refuses the run naming the alias and
+# its kind; listed by the inventory, each equal-status failure is named on stderr as NO CORPUS
+# (with its kind, or plain NO CORPUS if unrecognised) and counted in the verdict.
 # One shared pass selects every row with nonzero exit and 0 files on both sides, carrying both
-# exit statuses and whether plain mode exited 0 on both sides (for `unlogged-golden`).
-awk 'FNR == NR { b[$1 " " $2] = $3 " " $4; if ($1 == "plain" && $3 == 0) pb[$2] = 1; next }
+# exit statuses and whether unlogged-golden classification is eligible (logged mode with plain
+# exiting 0 on both sides, or --logged-only where plain did not run).
+plain_ran=1
+[ "$logged_only" = 0 ] || plain_ran=0
+awk -v plain_ran="$plain_ran" 'FNR == NR { b[$1 " " $2] = $3 " " $4; if ($1 == "plain" && $3 == 0) pb[$2] = 1; next }
   {
     if ($1 == "plain" && $3 == 0) ph[$2] = 1
     k = $1 " " $2; split(b[k], o, " ")
     if (o[1] != 0 && o[2] == 0 && $3 != 0 && $4 == 0) {
-      pok = ($1 == "logged" && pb[$2] && ph[$2]) ? 1 : 0
+      pok = ($1 == "logged" && (!plain_ran || (pb[$2] && ph[$2]))) ? 1 : 0
       print FNR, k, o[1], $3, pok
     }
   }' "$base_status" "$out/head.status" >"$tmp/nocorpus.rows" || die "cannot compare the statuses"
-# --targets: a nonzero exit and no file on both sides, whatever the two statuses.
+: >"$tmp/nocorpus.classified"
+if [ -s "$tmp/nocorpus.rows" ]; then
+  while read -r row mode alias bs hs pok; do
+    kind=$(classify_nocorpus "$mode" "$alias" "$row" "$pok") || die "cannot classify $mode $alias"
+    printf '%s %s %s %s %s %s\n' "$row" "$mode" "$alias" "$bs" "$hs" "$kind" >>"$tmp/nocorpus.classified" ||
+      die "cannot record classification for $mode $alias"
+  done <"$tmp/nocorpus.rows"
+fi
+nocorpus=0 nc_empty=0 nc_unlogged=0 nc_testfail=0 nc_plain=0
+# --targets: tolerate equal-status `unlogged-golden` aliases; refuse every other fileless failure.
 if [ -n "$targets" ]; then
-  if [ -s "$tmp/nocorpus.rows" ]; then
+  if [ -s "$tmp/nocorpus.classified" ]; then
     refuse_list=
-    while read -r row mode alias bs hs pok; do
-      kind=$(classify_nocorpus "$mode" "$alias" "$row" "$pok") || die "cannot classify $mode $alias"
-      if [ "$kind" = unclassified ]; then
-        item="$mode $alias (NO CORPUS)"
+    while read -r row mode alias bs hs kind; do
+      if [ "$kind" = unlogged-golden ] && [ "$bs" = "$hs" ]; then
+        nc_unlogged=$((nc_unlogged + 1))
+        nocorpus=$((nocorpus + 1))
+        echo "$me: NO CORPUS ($kind) $mode $alias: exit $hs on both sides, no file" >&2
       else
-        item="$mode $alias ($kind)"
+        if [ "$kind" = unclassified ]; then
+          item="$mode $alias (NO CORPUS)"
+        else
+          item="$mode $alias ($kind)"
+        fi
+        refuse_list="${refuse_list:+$refuse_list, }$item"
       fi
-      refuse_list="${refuse_list:+$refuse_list, }$item"
-    done <"$tmp/nocorpus.rows"
-    die "built at neither revision (a nonzero exit and no file on both sides): $refuse_list"
+    done <"$tmp/nocorpus.classified"
+    [ -z "$refuse_list" ] ||
+      die "built at neither revision (a nonzero exit and no file on both sides): $refuse_list"
   fi
   # Deferred per-mode blind-corpus check for --targets (after classifying any failing targets).
   for role in base head; do
@@ -856,29 +894,28 @@ if [ -n "$targets" ]; then
       fi
     done
   done
-fi
-# The inventory: the same nonzero status and no file on both sides (a differing status is a STATUS).
-nocorpus=0 nc_empty=0 nc_unlogged=0 nc_testfail=0 nc_plain=0
-if [ -s "$tmp/nocorpus.rows" ]; then
-  while read -r row mode alias bs hs pok; do
-    [ "$bs" = "$hs" ] || continue
-    kind=$(classify_nocorpus "$mode" "$alias" "$row" "$pok") || die "cannot classify $mode $alias"
-    case $kind in
-      empty-alias)
-        nc_empty=$((nc_empty + 1))
-        echo "$me: NO CORPUS ($kind) $mode $alias: exit $hs on both sides, no file" >&2 ;;
-      unlogged-golden)
-        nc_unlogged=$((nc_unlogged + 1))
-        echo "$me: NO CORPUS ($kind) $mode $alias: exit $hs on both sides, no file" >&2 ;;
-      test-failure)
-        nc_testfail=$((nc_testfail + 1))
-        echo "$me: NO CORPUS ($kind) $mode $alias: exit $hs on both sides, no file" >&2 ;;
-      *)
-        nc_plain=$((nc_plain + 1))
-        echo "$me: NO CORPUS  $mode $alias: exit $hs on both sides, no file" >&2 ;;
-    esac
-    nocorpus=$((nocorpus + 1))
-  done <"$tmp/nocorpus.rows"
+else
+  # The inventory: the same nonzero status and no file on both sides (a differing status is a STATUS).
+  if [ -s "$tmp/nocorpus.classified" ]; then
+    while read -r row mode alias bs hs kind; do
+      [ "$bs" = "$hs" ] || continue
+      case $kind in
+        empty-alias)
+          nc_empty=$((nc_empty + 1))
+          echo "$me: NO CORPUS ($kind) $mode $alias: exit $hs on both sides, no file" >&2 ;;
+        unlogged-golden)
+          nc_unlogged=$((nc_unlogged + 1))
+          echo "$me: NO CORPUS ($kind) $mode $alias: exit $hs on both sides, no file" >&2 ;;
+        test-failure)
+          nc_testfail=$((nc_testfail + 1))
+          echo "$me: NO CORPUS ($kind) $mode $alias: exit $hs on both sides, no file" >&2 ;;
+        *)
+          nc_plain=$((nc_plain + 1))
+          echo "$me: NO CORPUS  $mode $alias: exit $hs on both sides, no file" >&2 ;;
+      esac
+      nocorpus=$((nocorpus + 1))
+    done <"$tmp/nocorpus.classified"
+  fi
 fi
 
 # list ROLE: the harvested files of a side, sorted; every producer's status is checked, and the
