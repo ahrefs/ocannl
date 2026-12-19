@@ -233,10 +233,12 @@
 #         generated-doc libraries) are checked directly through their own alias
 #         owners. Any wholesale library reference (`open`/`include`/alias/
 #         `For_testing.(`), a dependent library with unresolved generated
-#         modules or any `-open` flag (in its own flags or an enclosing
-#         `(env ...)` stanza, or unreadable compiler flags), or an
-#         unreadable/uncertain file marks all of that module's `For_testing`
-#         as library-referenced, keeping ordinary reach.
+#         modules, an enclosing `(include ...)`/`(dynamic_include ...)`
+#         stanza, or any `-open` flag (in its own flags or an enclosing
+#         `(env ...)` stanza, expanding checked-in `(:include ...)` flag
+#         files, or unreadable compiler flags), or an unreadable/uncertain
+#         file marks all of that module's `For_testing` as
+#         library-referenced, keeping ordinary reach.
 # Deliberately NOT covered (fail-closed to ordinary or whole-module reach, or
 # outside the claim where noted): nested modules other than top-level
 # `For_testing` (including `For_testing` inside another submodule such as
@@ -6429,19 +6431,34 @@ sub expand_flag_atoms {
   }
   return @out;
 }
+sub check_flag_atoms {
+  my ($dir, $where, @field_lists) = @_;
+  my @atoms = expand_flag_atoms($dir, {}, @field_lists);
+  for my $a (@atoms) {
+    if (!defined $a || $a =~ /^:(?!standard$)/ || $a =~ /%\{/) {
+      return "unreadable compiler flags in $where";
+    }
+    return "-open flag in $where" if $a eq "-open";
+  }
+  return undef;
+}
 sub stanza_open_flags {   # STANZA-INDEX -> $fatal_why | undef
   my ($j) = @_;
   my $ds = static_of($j) // return "unread dune stanza for " . label($j);
-  return "env -open flag above " . label($j)
-    if grep { $_->{kind} eq "env" && under($ds->{dir}, $_->{dir}) && canon($_->{x}) =~ /"-open"/ } @dstanzas;
-  my @atoms = expand_flag_atoms($ds->{dir}, {}, map { dfield($ds->{x}, $_) } qw(flags ocamlc_flags ocamlopt_flags));
-  for my $a (@atoms) {
-    if (!defined $a || $a =~ /^:(?!standard$)/ || $a =~ /%\{/) {
-      return "unreadable compiler flags in " . label($j);
-    }
-    return "-open flag in " . label($j) if $a eq "-open";
+  for my $e (grep { ($_->{kind} eq "include" || $_->{kind} eq "dynamic_include") && under($ds->{dir}, $_->{dir}) } @dstanzas) {
+    return "enclosing dune $e->{kind} above " . label($j);
   }
-  return undef;
+  for my $e (grep { $_->{kind} eq "env" && under($ds->{dir}, $_->{dir}) } @dstanzas) {
+    my $where = "env above " . label($j);
+    my $ex = $e->{x};
+    for my $clause (@$ex[1 .. $#$ex]) {
+      return "unreadable $where" unless ref $clause && @$clause >= 1;
+      my $why = check_flag_atoms($e->{dir}, $where, map { dfields($clause, $_) } qw(flags ocamlc_flags ocamlopt_flags));
+      return $why if defined $why;
+    }
+    return "-open flag in $where" if canon($ex) =~ /"-open"/;
+  }
+  return check_flag_atoms($ds->{dir}, label($j), map { dfields($ds->{x}, $_) } qw(flags ocamlc_flags ocamlopt_flags));
 }
 sub ft_lib_refs {   # MOD -> ($all_why, \%member_refs)
   my ($m) = @_;

@@ -5204,8 +5204,8 @@ DUNE
   fi
   git_q reset -q --hard "$ft_base_sha" && rm -f "$repo/fttests/t_ft_poly.ml" "$repo/fttests/t_ft_open.ml" "$repo/fttests/t_ft_and.ml" || exit 2
 
-  # 14. Dependent library with any `-open` flag (stanza or env), PPX string payload, or unresolved generated module fails closed.
-  mkdir -p "$repo/ftdep_open" "$repo/ftdep_wrap" "$repo/ftdep_env" "$repo/ftdep_ppxstr" "$repo/ftdep_gen" || exit 2
+  # 14. Dependent library with any `-open` flag (stanza, env, env `:include`, or enclosing dune `include`), PPX string payload, or unresolved generated module fails closed.
+  mkdir -p "$repo/ftdep_open" "$repo/ftdep_wrap" "$repo/ftdep_env" "$repo/ftdep_env_inc" "$repo/ftdep_inc" "$repo/ftdep_ppxstr" "$repo/ftdep_gen" || exit 2
   cat >"$repo/ftdep_open/dune" <<'DUNE'
 (library
  (name ftdep_open)
@@ -5274,12 +5274,64 @@ DUNE
   if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
      grep -qxF '@ftdep_env/runtest-t_dep_env' "$out" &&
      grep -qxF '@fttrain/train-ft_demo' "$out" &&
-     grep -qF 'env -open flag above library ftfx.ftdep_env (ftdep_env)' "$err"; then
+     grep -qF -- '-open flag in env above library ftfx.ftdep_env (ftdep_env)' "$err"; then
     report 0 'negative control: an enclosing env -open flag above a reached dependent library refuses narrowing'
   else
     report 1 'negative control: an enclosing env -open flag above a reached dependent library refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
   fi
   git_q reset -q --hard "$ft_base_sha" && rm -rf "$repo/ftdep_env" || exit 2
+
+  cat >"$repo/ftdep_env_inc/dune" <<'DUNE'
+(env (_ (flags (:standard (:include flags.sexp)))))
+(library
+ (name ftdep_env_inc)
+ (public_name ftfx.ftdep_env_inc)
+ (modules dep_env_inc)
+ (libraries ftlib))
+(test (name t_dep_env_inc) (modules t_dep_env_inc) (libraries ftdep_env_inc))
+DUNE
+  printf '(-open Ftlib.Core)\n' >"$repo/ftdep_env_inc/flags.sexp"
+  printf 'let run () = For_testing.alpha ()\n' >"$repo/ftdep_env_inc/dep_env_inc.ml"
+  printf 'let () = ignore (Dep_env_inc.run ())\n' >"$repo/ftdep_env_inc/t_dep_env_inc.ml"
+  git_q add ftdep_env_inc && git_q commit -qm ft-dep-env-inc || exit 2
+  sed 's/private_helper 0/private_helper 17/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_env_inc/runtest-t_dep_env_inc' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF -- '-open flag in env above library ftfx.ftdep_env_inc (ftdep_env_inc)' "$err"; then
+    report 0 'negative control: an enclosing env (:include flags.sexp) with -open refuses narrowing'
+  else
+    report 1 'negative control: an enclosing env (:include flags.sexp) with -open refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  git_q reset -q --hard "$ft_base_sha" && rm -rf "$repo/ftdep_env_inc" || exit 2
+
+  cat >"$repo/ftdep_inc/dune" <<'DUNE'
+(include compiler.inc)
+(library
+ (name ftdep_inc)
+ (public_name ftfx.ftdep_inc)
+ (modules dep_inc)
+ (libraries ftlib))
+(test (name t_dep_inc) (modules t_dep_inc) (libraries ftdep_inc))
+DUNE
+  printf '(env (_ (flags (:standard -open Ftlib.Core))))\n' >"$repo/ftdep_inc/compiler.inc"
+  printf 'let run () = For_testing.alpha ()\n' >"$repo/ftdep_inc/dep_inc.ml"
+  printf 'let () = ignore (Dep_inc.run ())\n' >"$repo/ftdep_inc/t_dep_inc.ml"
+  git_q add ftdep_inc && git_q commit -qm ft-dep-inc || exit 2
+  sed 's/private_helper 0/private_helper 18/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_inc/runtest-t_dep_inc' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'enclosing dune include above library ftfx.ftdep_inc (ftdep_inc)' "$err"; then
+    report 0 'negative control: an enclosing dune (include ...) above a reached dependent library refuses narrowing'
+  else
+    report 1 'negative control: an enclosing dune (include ...) above a reached dependent library refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  git_q reset -q --hard "$ft_base_sha" && rm -rf "$repo/ftdep_inc" || exit 2
 
   cat >"$repo/ftdep_ppxstr/dune" <<'DUNE'
 (library
