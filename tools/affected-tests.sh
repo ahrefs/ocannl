@@ -234,22 +234,24 @@
 #         owners. Any wholesale library reference (`open`/`include`/alias/
 #         `For_testing.(`), a dependent library with unresolved generated
 #         modules, an enclosing `(include ...)`/`(dynamic_include ...)`
-#         stanza, or any `-open` flag (in its own flags or an enclosing
-#         `(env ...)` stanza, expanding checked-in `(:include ...)` flag
-#         files, or unreadable compiler flags), or an unreadable/uncertain
-#         file marks all of that module's `For_testing` as
-#         library-referenced, keeping ordinary reach.
+#         stanza, or any compiler flag outside the closed allowlist
+#         (`:standard`, `-w <spec>`, `-warn-error <spec>`, `-alert <spec>`) in
+#         its own `flags`/`ocamlc_flags`/`ocamlopt_flags` or an enclosing
+#         `(env ...)` stanza (expanding checked-in `(:include ...)` flag files
+#         via `parse_dune`), or an unreadable/uncertain file marks all of that
+#         module's `For_testing` as library-referenced, keeping ordinary reach.
 # Deliberately NOT covered (fail-closed to ordinary or whole-module reach, or
 # outside the claim where noted): nested modules other than top-level
 # `For_testing` (including `For_testing` inside another submodule such as
 # `Row.Proj_id.For_testing`), signature-constrained `module For_testing : S =
 # struct`, functors, eager `let x = <expr>` initializers in `.ml`, reached
-# non-leaf dependent libraries with any `-open` flag (refused to ordinary
-# reach), `--files`, added or deleted files, and mode changes. Multi-binding
-# detection relies on ocamlformat's line-start structure (matching top-level
-# `enclosing_def`: a structure item or `and` at depth-1 line start);
-# unformatted code and multiple bindings on a single line are outside the
-# claim (ahrefs/ocannl#2752 scope decision).
+# non-leaf dependent libraries with enclosing Dune includes or any compiler
+# flag outside the allowlist above (refused to ordinary reach), `--files`,
+# added or deleted files, and mode changes. Multi-binding detection relies on
+# ocamlformat's line-start structure (matching top-level `enclosing_def`: a
+# structure item or `and` at depth-1 line start); unformatted code and
+# multiple bindings on a single line are outside the claim (ahrefs/ocannl#2752
+# scope decision).
 #
 # What dune is asked (each answer is checked against the forms listed below,
 # and an answer of any other form stops the run, exit 2):
@@ -6436,11 +6438,28 @@ sub expand_flag_atoms {
 sub check_flag_atoms {
   my ($dir, $where, @field_lists) = @_;
   my @atoms = expand_flag_atoms($dir, {}, @field_lists);
-  for my $a (@atoms) {
-    if (!defined $a || $a =~ /^\x01/ || $a =~ /^:(?!standard$)/ || $a =~ /%\{/ || $a eq "-args" || $a eq "-args0") {
+  # Fail-closed allowlist of compiler flags OCANNL emits in library/env stanzas;
+  # anything else (-open, -open=..., -args, -args=..., -pp/-ppx, OSL operators,
+  # variable expansions, opaque block strings) refuses For_testing narrowing.
+  for (my $k = 0; $k <= $#atoms; $k++) {
+    my $a = $atoms[$k];
+    if (!defined $a || $a =~ /^\x01/) {
       return "unreadable compiler flags in $where";
     }
-    return "-open flag in $where" if $a eq "-open";
+    next if $a eq ":standard";
+    if ($a eq "-w" || $a eq "-warn-error") {
+      my $arg = $atoms[++$k];
+      return "unreadable compiler flags in $where"
+        unless defined $arg && $arg =~ /^[+-@](?:[0-9]+|[A-Za-z])(?:[+-@](?:[0-9]+|[A-Za-z]))*$/;
+      next;
+    }
+    if ($a eq "-alert") {
+      my $arg = $atoms[++$k];
+      return "unreadable compiler flags in $where"
+        unless defined $arg && $arg =~ /^[+-@]{1,2}[A-Za-z0-9_]+$/;
+      next;
+    }
+    return "unlisted compiler flag $a in $where";
   }
   return undef;
 }
@@ -6458,7 +6477,7 @@ sub stanza_open_flags {   # STANZA-INDEX -> $fatal_why | undef
       my $why = check_flag_atoms($e->{dir}, $where, map { dfields($clause, $_) } qw(flags ocamlc_flags ocamlopt_flags));
       return $why if defined $why;
     }
-    return "-open flag in $where" if canon($ex) =~ /"-open"/;
+    return "unlisted compiler flag -open in $where" if canon($ex) =~ /"-open/;
   }
   return check_flag_atoms($ds->{dir}, label($j), map { dfields($ds->{x}, $_) } qw(flags ocamlc_flags ocamlopt_flags));
 }

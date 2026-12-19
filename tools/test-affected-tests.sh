@@ -5224,7 +5224,7 @@ DUNE
   if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
      grep -qxF '@ftdep_open/runtest-t_dep_open' "$out" &&
      grep -qxF '@fttrain/train-ft_demo' "$out" &&
-     grep -qF -- '-open flag in library ftfx.ftdep_open (ftdep_open)' "$err"; then
+     grep -qF 'unlisted compiler flag -open in library ftfx.ftdep_open (ftdep_open)' "$err"; then
     report 0 'negative control: a dependent library with -open Core.For_testing refuses narrowing'
   else
     report 1 'negative control: a dependent library with -open Core.For_testing refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
@@ -5249,7 +5249,7 @@ DUNE
   if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
      grep -qxF '@ftdep_wrap/runtest-t_dep_wrap' "$out" &&
      grep -qxF '@fttrain/train-ft_demo' "$out" &&
-     grep -qF -- '-open flag in library ftfx.ftdep_wrap (ftdep_wrap)' "$err"; then
+     grep -qF 'unlisted compiler flag -open in library ftfx.ftdep_wrap (ftdep_wrap)' "$err"; then
     report 0 'negative control: any -open flag in a reached non-leaf dependent library refuses narrowing'
   else
     report 1 'negative control: any -open flag in a reached non-leaf dependent library refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
@@ -5274,7 +5274,7 @@ DUNE
   if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
      grep -qxF '@ftdep_env/runtest-t_dep_env' "$out" &&
      grep -qxF '@fttrain/train-ft_demo' "$out" &&
-     grep -qF -- '-open flag in env above library ftfx.ftdep_env (ftdep_env)' "$err"; then
+     grep -qF 'unlisted compiler flag -open in env above library ftfx.ftdep_env (ftdep_env)' "$err"; then
     report 0 'negative control: an enclosing env -open flag above a reached dependent library refuses narrowing'
   else
     report 1 'negative control: an enclosing env -open flag above a reached dependent library refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
@@ -5300,7 +5300,7 @@ DUNE
   if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
      grep -qxF '@ftdep_env_inc/runtest-t_dep_env_inc' "$out" &&
      grep -qxF '@fttrain/train-ft_demo' "$out" &&
-     grep -qF -- '-open flag in env above library ftfx.ftdep_env_inc (ftdep_env_inc)' "$err"; then
+     grep -qF 'unlisted compiler flag -open in env above library ftfx.ftdep_env_inc (ftdep_env_inc)' "$err"; then
     report 0 'negative control: an enclosing env (:include flags.sexp) with -open refuses narrowing'
   else
     report 1 'negative control: an enclosing env (:include flags.sexp) with -open refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
@@ -5312,7 +5312,7 @@ DUNE
   if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
      grep -qxF '@ftdep_env_inc/runtest-t_dep_env_inc' "$out" &&
      grep -qxF '@fttrain/train-ft_demo' "$out" &&
-     grep -qF -- '-open flag in env above library ftfx.ftdep_env_inc (ftdep_env_inc)' "$err"; then
+     grep -qF 'unlisted compiler flag -open in env above library ftfx.ftdep_env_inc (ftdep_env_inc)' "$err"; then
     report 0 'negative control: an included flag file with an adjacent ; comment on -open refuses narrowing'
   else
     report 1 'negative control: an included flag file with an adjacent ; comment on -open refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
@@ -5324,10 +5324,34 @@ DUNE
   if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
      grep -qxF '@ftdep_env_inc/runtest-t_dep_env_inc' "$out" &&
      grep -qxF '@fttrain/train-ft_demo' "$out" &&
-     grep -qF -- '-open flag in env above library ftfx.ftdep_env_inc (ftdep_env_inc)' "$err"; then
+     grep -qF 'unlisted compiler flag -open in env above library ftfx.ftdep_env_inc (ftdep_env_inc)' "$err"; then
     report 0 'negative control: an included flag file with an escaped "\\x2dopen" atom refuses narrowing'
   else
     report 1 'negative control: an included flag file with an escaped "\\x2dopen" atom refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  printf '(-open=Ftlib.Core)\n' >"$repo/ftdep_env_inc/flags.sexp"
+  git_q add ftdep_env_inc/flags.sexp && git_q commit -qm ft-dep-env-inc-eq-open || exit 2
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_env_inc/runtest-t_dep_env_inc' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'unlisted compiler flag -open=Ftlib.Core in env above library ftfx.ftdep_env_inc (ftdep_env_inc)' "$err"; then
+    report 0 'negative control: an included flag file with attached -open=Ftlib.Core refuses narrowing'
+  else
+    report 1 'negative control: an included flag file with attached -open=Ftlib.Core refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  printf '(-args=flags.txt)\n' >"$repo/ftdep_env_inc/flags.sexp"
+  git_q add ftdep_env_inc/flags.sexp && git_q commit -qm ft-dep-env-inc-eq-args || exit 2
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_env_inc/runtest-t_dep_env_inc' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'unlisted compiler flag -args=flags.txt in env above library ftfx.ftdep_env_inc (ftdep_env_inc)' "$err"; then
+    report 0 'negative control: an included flag file with attached -args=flags.txt refuses narrowing'
+  else
+    report 1 'negative control: an included flag file with attached -args=flags.txt refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
   fi
   printf '("\\|-open\n Ftlib.Core)\n' >"$repo/ftdep_env_inc/flags.sexp"
   git_q add ftdep_env_inc/flags.sexp && git_q commit -qm ft-dep-env-inc-opaque || exit 2
