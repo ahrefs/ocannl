@@ -587,8 +587,9 @@ files.
   valid-window `Affine` such as `i<+3_rgb = 6` or `4_rgb<+k = 6`) whose known component carries a
   named basis refuses loudly (`concat: conflicting dimension bases` / `convolution: conflicting
   dimension bases`) in both arrival orders whenever `Dim_size` falls back to `default` (arithmetic
-  incompatibilities such as excess concatenation, non-positive/indivisible kernel span, or
-  incompatible stride still refuse on arithmetic first). Two failure paths produce the basis
+  checks that fire before basis selection -- excess concatenation, indivisible kernel span,
+  incompatible stride, and Stage 1 numerical inconsistency checks -- still refuse on arithmetic
+  first). Two failure paths produce the basis
   refusal: on `2_rgb^i = 6` and `i<+3_rgb = 6` (and direct Row-level `Dim_size` on `4_rgb<+k`),
   `process_constraint`'s `Dim_size` arm in `tensor/row.ml` turns the open `Concat` or valid-window
   `Affine` target under `Fallback_default` into `get_default_dim ~d:size ()` and unifies strictly,
