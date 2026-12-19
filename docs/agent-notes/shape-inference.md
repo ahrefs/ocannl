@@ -582,18 +582,23 @@ files.
   sizes, then window settling. Keeping sizes in an outer pass let a Stage2 window pair settle
   before a held output size reached it (review of gh-ocannl-2131). An open size takes its matching
   use-site basis or else `default`. Documented limit on named composite axes (gh-ocannl-2847,
-  pinned in `test/operations/dim_size_composite.ml`): setting a numeric size via `Shape.set_dim` on
-  a captured composite axis (`Concat` such as `2_rgb^i = 6`, or valid-window `Affine` such as
-  `i<+3_rgb = 6` or `4_rgb<+k = 6`) whose known component carries a named basis refuses loudly
-  (`concat: conflicting dimension bases` / `convolution: conflicting dimension bases`) in both
-  arrival orders. Two failure paths produce this: on `2_rgb^i = 6` and `i<+3_rgb = 6` (and direct
-  Row-level `Dim_size` on `4_rgb<+k`), `process_constraint`'s `Dim_size` arm in `tensor/row.ml`
-  turns the open `Concat` or valid-window `Affine` target under `Fallback_default` into
-  `get_default_dim ~d:size ()` and unifies strictly, imposing `default` onto the named component; on
-  captured `Shape.set_dim` for `4_rgb<+k = 6`, `unify_dim` defers the captured variable's equation
-  with the valid window while `k` is open, so the bare variable's `Fallback_default` supplies
-  `6_default` and the deferred equation then rejects it. Workaround: state the open component's
-  size directly (e.g. `~output_dims:[ 4 ]`, which lets `subst_dim` fold the composite axis before
+  pinned in `test/operations/dim_size_composite.ml`): setting an arithmetically compatible numeric
+  size via `Shape.set_dim` on a captured composite axis (`Concat` such as `2_rgb^i = 6`, or
+  valid-window `Affine` such as `i<+3_rgb = 6` or `4_rgb<+k = 6`) whose known component carries a
+  named basis refuses loudly (`concat: conflicting dimension bases` / `convolution: conflicting
+  dimension bases`) in both arrival orders whenever `Dim_size` falls back to `default` (arithmetic
+  incompatibilities such as excess concatenation, non-positive/indivisible kernel span, or
+  incompatible stride still refuse on arithmetic first). Two failure paths produce the basis
+  refusal: on `2_rgb^i = 6` and `i<+3_rgb = 6` (and direct Row-level `Dim_size` on `4_rgb<+k`),
+  `process_constraint`'s `Dim_size` arm in `tensor/row.ml` turns the open `Concat` or valid-window
+  `Affine` target under `Fallback_default` into `get_default_dim ~d:size ()` and unifies strictly,
+  imposing `default` onto the named component; on captured `Shape.set_dim` for `4_rgb<+k = 6`,
+  `unify_dim` defers the captured variable's equation with the valid window while `k` is open, so
+  without a matching use-site bound on the captured variable, its `Var` fallback supplies
+  `6_default` and the deferred equation then rejects it (if a matching use-site bound such as
+  `6_rgb ⊑ t` is present on that deferred capture variable, the `Var` arm selects `6_rgb` and
+  `4_rgb<+k = 6` solves without sizing `k` first). Workaround: state the open component's size
+  directly (e.g. `~output_dims:[ 4 ]`, which lets `subst_dim` fold the composite axis before
   `Dim_size` runs), or capture and `Shape.set_dim` the open component instead of the composite axis.
   Before retrying basis-free composite `Dim_size` in the solver, cover both paths and settle one
   rule for zero and negative valid-window kernels across both forward evaluation (`s_dim_one` /

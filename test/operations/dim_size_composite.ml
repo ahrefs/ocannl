@@ -17,18 +17,18 @@ let valid_window ?(stride = 1) ?(dilation = 1) ~kernel over =
   Row.Affine
     { stride; over; conv = Some { dilation; kernel; use_padding = false }; stride_offset = 0 }
 
-let run_stages ineqs =
-  let stages = [ Row.Stage1; Stage2; Stage3; Stage4; Stage5; Stage6a; Stage6b; Stage7 ] in
-  List.fold stages ~init:(ineqs, Row.empty_env) ~f:(fun (ineqs, env) stage ->
-      Row.solve_inequalities ~stage ineqs env)
-
 let run_incremental batches =
   let pending, env =
     List.fold batches ~init:([], Row.empty_env) ~f:(fun (pending, env) batch ->
         Row.solve_inequalities ~stage:Row.Stage1 (pending @ batch) env)
   in
-  List.fold [ Row.Stage2; Stage3; Stage4; Stage5; Stage6a; Stage6b; Stage7 ] ~init:(pending, env)
-    ~f:(fun (ineqs, env) stage -> Row.solve_inequalities ~stage ineqs env)
+  let pending, env =
+    List.fold [ Row.Stage2; Stage3; Stage4; Stage5 ] ~init:(pending, env)
+      ~f:(fun (ineqs, env) stage -> Row.solve_inequalities ~stage ineqs env)
+  in
+  Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ] pending env
+
+let run_stages ineqs = run_incremental [ ineqs ]
 
 let dim_str env v =
   match Row.get_dim_from_env env v with
@@ -682,7 +682,25 @@ let () =
               let y = NTDSL.einsum1 ~capture_dims:[ tot ] "t => t" conv () in
               if not set_before then Shape.set_dim tot 6;
               ignore (dims y : int list));
-          Tensor.rewind_to_last_closure ());
+          Tensor.rewind_to_last_closure ();
+
+          (* Qualification: when a matching use-site bound 6_rgb ⊑ t reaches the deferred capture
+             variable of 4_rgb<+k = 6, Var Fallback_default selects 6_rgb and solves without sizing
+             k first. *)
+          reset ();
+          let tot = Shape.get_variable_ref "t" in
+          if set_before then Shape.set_dim tot 6;
+          let input = named "win_input" "rgb" 4 and kernel = leaf "k" in
+          let conv = NTDSL.einsum "i; k => i<+k" input kernel () in
+          let y = NTDSL.einsum1 ~capture_dims:[ tot ] "t => t" conv () in
+          if not set_before then Shape.set_dim tot 6;
+          let _use = NTDSL.add y (named "peer" "rgb" 6) () in
+          p
+            ("matching use-site bound on deferred 4_rgb<+k = 6 (" ^ ord
+           ^ "): solves k [3] and result [6] with basis rgb")
+            (List.equal Int.equal (dims kernel) [ 3 ]
+            && List.equal Int.equal (dims y) [ 6 ]
+            && List.equal String.equal (bases y) [ "rgb" ]));
 
       (* Workaround 1: state the open component's size directly (output_dims) -> the same program
          with Shape.set_dim on the composite axis solves cleanly to [6] with basis rgb in both

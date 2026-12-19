@@ -86,9 +86,11 @@ chained x = 4_default<+(2_default^k), k = 2_rgb<+j, Dim_size x 8 refused: true
 limit: set_dim on 2_rgb^i = 6 (set_dim before capture) refused: true
 limit: set_dim on i<+3_rgb = 6 (set_dim before capture) refused: true
 limit: set_dim on 4_rgb<+k = 6 (set_dim before capture) refused: true
+matching use-site bound on deferred 4_rgb<+k = 6 (set_dim before capture): solves k [3] and result [6] with basis rgb: true
 limit: set_dim on 2_rgb^i = 6 (set_dim after capture) refused: true
 limit: set_dim on i<+3_rgb = 6 (set_dim after capture) refused: true
 limit: set_dim on 4_rgb<+k = 6 (set_dim after capture) refused: true
+matching use-site bound on deferred 4_rgb<+k = 6 (set_dim after capture): solves k [3] and result [6] with basis rgb: true
 workaround (explicit output_dims, set_dim before capture): 2_rgb^4 solves to [6] with basis rgb: true
 workaround (explicit output_dims, set_dim before capture): 4<+3_rgb solves to [6] with basis rgb: true
 workaround (explicit output_dims, set_dim before capture): 4_rgb<+3 solves to [6] with basis rgb: true
