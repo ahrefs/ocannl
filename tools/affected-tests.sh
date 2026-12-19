@@ -5384,8 +5384,8 @@ for my $p (@changed) {
       if (!@here) {
         $unmapped = 1;
         $unmapped_mod{$p} = [$d, $mod];
-      } elsif (my @off = grep { $st[$_]{undescribed} } @cand) {
-        @ix = @off;
+      } elsif (grep { $st[$_]{undescribed} } @cand) {
+        @ix = @cand;
         $how = "deleted module $mod, which a stanza of $where that this build does not compile may have held:";
         $unmapped = 1;
         $unmapped_mod{$p} = [$up, $mod];
@@ -5764,13 +5764,19 @@ sub dnames { my ($s) = @_; map { ref $_ ? () : $_ } map { @{dfield($s->{x}, $_) 
 sub old_owners {   # DIR MOD -> { listed => [NAME...], open => [NAME...] } | undef
   my ($dir, $mod) = @_;
   my %old = (listed => [], open => []);
-  my $file = "$tmp/old-dune/$dir/dune";
-  return \%old unless -f $file;
-  my $items = eval { parse_dune(slurp($file), "the old $dir/dune") } or return undef;
-  for my $ds (grep { $_->{dir} eq $dir && $_->{kind} =~ /^(?:library|executables?|tests?)$/ } dune_stanzas($dir, $items)) {
-    my $m = dfield($ds->{x}, "modules");
-    if (!$m || grep { ref $_ || /^[:\\]|%\{/ } @$m) { push @{$old{open}}, dnames($ds); next }
-    push @{$old{listed}}, dnames($ds) if grep { lcfirst($_) eq lcfirst($mod) } @$m;
+  my $anc = $dir;
+  while (1) {
+    my $file = "$tmp/old-dune/$anc/dune";
+    if (-f $file) {
+      my $items = eval { parse_dune(slurp($file), "the old $anc/dune") } or return undef;
+      for my $ds (grep { $_->{dir} eq $dir && $_->{kind} =~ /^(?:library|executables?|tests?)$/ } dune_stanzas($anc, $items)) {
+        my $m = dfield($ds->{x}, "modules");
+        if (!$m || grep { ref $_ || /^[:\\]|%\{/ } @$m) { push @{$old{open}}, dnames($ds); next }
+        push @{$old{listed}}, dnames($ds) if grep { lcfirst($_) eq lcfirst($mod) } @$m;
+      }
+    }
+    last if $anc eq ".";
+    $anc = $anc =~ m{^(.*)/[^/]+$} ? $1 : ".";
   }
   return \%old;
 }

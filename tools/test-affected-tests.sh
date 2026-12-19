@@ -743,7 +743,7 @@ if harness_leg 'deleted module'; then
   # a real deletion does (staging#2525: `ir` beside the optional backends): the old dune file
   # says who lost it. The fourth loses a module of such an uncompiled library itself.
   deleted_base=$(git_q rev-parse HEAD) || exit 2
-  mkdir -p "$repo/imp" "$repo/timp" "$repo/inc/sub" "$repo/tinc" "$repo/exp" "$repo/texp" "$repo/off" "$repo/ord" "$repo/tdel" "$repo/tdel_open" || exit 2
+  mkdir -p "$repo/imp" "$repo/timp" "$repo/inc/sub" "$repo/tinc" "$repo/exp" "$repo/texp" "$repo/off" "$repo/ord" "$repo/tdel" "$repo/tdel_open" "$repo/tsub/cases" "$repo/tdel_off" || exit 2
   printf '(library (name imp))\n' >"$repo/imp/dune"
   printf '(test (name t_imp) (modules t_imp) (libraries imp))\n' >"$repo/timp/dune"
   printf '(include_subdirs unqualified)\n(library (name inc))\n' >"$repo/inc/dune"
@@ -754,16 +754,22 @@ if harness_leg 'deleted module'; then
   printf '(library (name ord_a) (modules :standard \\ ord_b))\n(library (name ord_b) (modules ord_b \\ ord_gone))\n' >"$repo/ord/dune"
   printf '(test (name td_a) (modules td_a))\n(test (name td_b) (modules td_b))\n' >"$repo/tdel/dune"
   printf '(test (name td_lit) (modules td_lit))\n(test (name td_open) (modules :standard \\ td_lit))\n' >"$repo/tdel_open/dune"
+  printf '(subdir cases (test (name td_sub) (modules td_sub td_sub_h)))\n' >"$repo/tsub/dune"
+  printf '; no local declarations\n' >"$repo/tsub/cases/dune"
+  printf '(test (name td_off_run) (modules :standard \\ td_off_lib))\n(library (name td_off_lib) (optional) (libraries not_installed_anywhere))\n' >"$repo/tdel_off/dune"
   for f in imp/imp_a.ml imp/imp_b.ml timp/t_imp.ml inc/inc_a.ml inc/sub/inc_b.ml tinc/t_inc.ml \
     exp/exp_a.ml exp/exp_gone.ml exp/exp_off.ml texp/t_exp.ml off/off_a.ml off/off_b.ml \
     ord/ord_main.ml ord/ord_b.ml ord/ord_gone.ml lib/stray.ml \
-    tdel/td_a.ml tdel/td_b.ml tdel/stray.ml tdel_open/td_lit.ml tdel_open/td_open.ml tdel_open/td_helper.ml; do
+    tdel/td_a.ml tdel/td_b.ml tdel/stray.ml tdel_open/td_lit.ml tdel_open/td_open.ml tdel_open/td_helper.ml \
+    tsub/cases/td_sub.ml tsub/cases/td_sub_h.ml \
+    tdel_off/td_off_run.ml tdel_off/td_off_helper.ml tdel_off/td_off_lib.ml; do
     printf 'let () = ()\n' >"$repo/$f"
   done
-  for f in tdel/td_a.mli tdel/td_a.expected tdel/td_b.expected tdel_open/td_lit.expected tdel_open/td_open.expected; do
+  for f in tdel/td_a.mli tdel/td_a.expected tdel/td_b.expected tdel_open/td_lit.expected tdel_open/td_open.expected \
+    tsub/cases/td_sub_h.mli tsub/cases/td_sub.expected tdel_off/td_off_run.expected; do
     : >"$repo/$f"
   done
-  git_q add imp timp inc tinc exp texp off ord lib/stray.ml tdel tdel_open && git_q commit -qm 'deleted-module fixture' || exit 2
+  git_q add imp timp inc tinc exp texp off ord lib/stray.ml tdel tdel_open tsub tdel_off && git_q commit -qm 'deleted-module fixture' || exit 2
   rm -f "$repo/imp/imp_b.ml" || exit 2
   affected HEAD
   expect 'a module the change deleted reaches the stanza that lost it, the list complete' 0 @timp/runtest-t_imp
@@ -795,7 +801,7 @@ if harness_leg 'deleted module'; then
     report 0 'a module deleted from an explicit list is mapped to the stanza that listed it, an uncompiled sibling beside it'
   else report 1 'a module deleted from an explicit list is mapped to the stanza that listed it, an uncompiled sibling beside it' "exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
   listed_label='negative control: the old dune file is what tells the loser from an uncompiled sibling'
-  if run_affected_mutant "$listed_label" '  return \%old unless -f $file;' '  return undef;' HEAD; then
+  if run_affected_mutant "$listed_label" '    if (-f $file) {' '    if (-f $file) { return undef;' HEAD; then
     if [ "$rc" = 3 ] && grep -qF 'UNMAPPED: exp/exp_gone.ml' "$err"; then report_mutant 0 "$listed_label"
     else report_mutant 1 "$listed_label" "mutant exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
   fi
@@ -884,8 +890,42 @@ if harness_leg 'deleted module'; then
     if [ "$rc" = 3 ] && grep -qF 'UNMAPPED: tdel/stray.ml' "$err"; then report_mutant 0 "$tdel_live_label"
     else report_mutant 1 "$tdel_live_label" "mutant exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
   fi
+  git_q reset -q -- tdel/stray.ml || exit 2
+  # A test stanza declared in an ancestor dune file's (subdir ...): deleting a helper .mli
+  # must still resolve through the ancestor's old dune file.
+  rm -f "$repo/tsub/cases/td_sub_h.mli" || exit 2
+  affected HEAD
+  if [ "$rc" = 0 ] && grep -qx @tsub/cases/runtest-td_sub "$out" &&
+    grep -q 'tsub/cases/td_sub_h.mli: deleted module Td_sub_h, which no stanza owns any more; reaching the stanza that listed it, in its directory: tests td_sub (tsub/cases)' "$err"; then
+    report 0 'a deleted helper in an ancestor (subdir) test stanza reaches that test stanza'
+  else report 1 'a deleted helper in an ancestor (subdir) test stanza reaches that test stanza' "exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+  tsub_label='negative control: reading ancestor old dune files is what preserves (subdir) test ownership'
+  if run_affected_mutant "$tsub_label" '    last if $anc eq ".";' '    last;' HEAD; then
+    if [ "$rc" = 0 ] && [ ! -s "$out" ]; then report_mutant 0 "$tsub_label"
+    else report_mutant 1 "$tsub_label" "mutant exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+  fi
+  git_q checkout -q -- tsub || exit 2
+  # When a deleted module has both a runnable open test and an off-build optional library
+  # as candidates, the path stays UNMAPPED (exit 3) while keeping the runnable test in the list.
+  rm -f "$repo/tdel_off/td_off_helper.ml" || exit 2
+  affected HEAD
+  if [ "$rc" = 3 ] && grep -qx @tdel_off/runtest-td_off_run "$out" &&
+    grep -qF 'UNMAPPED: tdel_off/td_off_helper.ml' "$err" && grep -qF 'OFF-BUILD: tdel_off/td_off_helper.ml' "$err"; then
+    report 0 'an off-build deletion candidate keeps runnable sibling test candidates in the list'
+  else report 1 'an off-build deletion candidate keeps runnable sibling test candidates in the list' "exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+  tdel_off_label='negative control: keeping all deletion candidates preserves runnable tests beside off-build stanzas'
+  if run_affected_mutant "$tdel_off_label" \
+      '} elsif (grep { $st[$_]{undescribed} } @cand) {' '} elsif (my @off = grep { $st[$_]{undescribed} } @cand) {' \
+      --edit '        @ix = @cand;
+        $how = "deleted module $mod, which a stanza of $where that this build does not compile may have held:";' \
+             '        @ix = @off;
+        $how = "deleted module $mod, which a stanza of $where that this build does not compile may have held:";' HEAD; then
+    if [ "$rc" = 3 ] && ! grep -qx @tdel_off/runtest-td_off_run "$out" && grep -qF 'UNMAPPED: tdel_off/td_off_helper.ml' "$err"; then
+      report_mutant 0 "$tdel_off_label"
+    else report_mutant 1 "$tdel_off_label" "mutant exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+  fi
   git_q reset -q --hard "$deleted_base" &&
-    rm -rf "${repo:?}/imp" "${repo:?}/timp" "${repo:?}/inc" "${repo:?}/tinc" "${repo:?}/exp" "${repo:?}/texp" "${repo:?}/off" "${repo:?}/ord" "${repo:?}/lib/stray.ml" "${repo:?}/tdel" "${repo:?}/tdel_open" || exit 2
+    rm -rf "${repo:?}/imp" "${repo:?}/timp" "${repo:?}/inc" "${repo:?}/tinc" "${repo:?}/exp" "${repo:?}/texp" "${repo:?}/off" "${repo:?}/ord" "${repo:?}/lib/stray.ml" "${repo:?}/tdel" "${repo:?}/tdel_open" "${repo:?}/tsub" "${repo:?}/tdel_off" || exit 2
   # A path that was never there is not a deletion either: `--files` names paths, not a change.
   affected --files lib/never_was.ml
   if [ "$rc" = 3 ] && grep -q 'UNMAPPED: lib/never_was.ml' "$err"; then
