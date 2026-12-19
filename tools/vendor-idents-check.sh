@@ -19,6 +19,7 @@
 #   vendor-idents: verdict: unavailable: ...     2  nothing was measured (the arm is not built, the
 #                                                   headers were not found), or the tool stopped
 #                                                   before its own verdict (a failed build, a crash)
+#   vendor-idents: verdict: usage refusal: ...  64  vendor_idents.exe rejected its arguments
 # With zero SDK headers, a Metal holds verdict covers only the existing Metal_backend grammar
 # entries (gh-ocannl-707; see the Metal arm in tools/vendor_idents.ml).
 # Its boundary: it reads vendor_idents.exe's exit status and its `verdict:`, `fail, yet` and
@@ -64,5 +65,6 @@ case $rc:${said:+said} in
   0:said) verdict 0 "holds ($said)" ;;
   1:said) verdict 1 "TABLE STALE ($said: ${missing:-?} missing, ${superfluous:-?} superfluous; $fix)" ;;
   2:said) verdict 2 "unavailable: $said" ;;
+  64:*) verdict 64 "usage refusal: dune exec tools/vendor_idents.exe rejected its arguments (exit 64)" ;;
   *) verdict 2 "unavailable: dune exec tools/vendor_idents.exe exited $rc before a verdict" ;;
 esac

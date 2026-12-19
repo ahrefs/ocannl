@@ -206,7 +206,8 @@ let () =
       if not ok then Fresh_process.report ~label:"fit_envelope malformed" res;
       Verdict.p "fit_envelope still counts genuinely malformed lines alongside # comments" ok;
       (* Argument refusals exit 64 (EX_USAGE, tools/usage_refusal.ml) so a driver can tell them from
-         OCaml's 2 for an uncaught exception, which an unreadable calibration file still is. *)
+         OCaml's 2 for an uncaught exception; an unreadable calibration file refuses cleanly with
+         exit 1 and no backtrace. *)
       let refuses ~label ~exit ~contains args =
         let res = Fresh_process.run ~exe:fit_exe args in
         let ok = Fresh_process.matches ~stream:`Stderr ~exit ~contains res in
@@ -219,6 +220,16 @@ let () =
         (refuses ~label:"fit_envelope margin" ~exit:64
            ~contains:[ "fit_envelope: --margin needs a float >= 1.0, got 0.5" ]
            [ "--margin=0.5"; path ]);
-      Verdict.p "fit_envelope crashing on an unreadable calibration file still exits 2"
-        (refuses ~label:"fit_envelope unreadable" ~exit:2 ~contains:[ "Sys_error" ]
-           [ path ^ ".absent" ]))
+      let unreadable_path = path ^ ".absent" in
+      let unreadable_res = Fresh_process.run ~exe:fit_exe [ unreadable_path ] in
+      let _, _, unreadable_err = unreadable_res in
+      let unreadable_ok =
+        Fresh_process.matches ~stream:`Stderr ~exit:1
+          ~contains:[ "fit_envelope: cannot read "; unreadable_path ]
+          unreadable_res
+        && (not (String.is_substring unreadable_err ~substring:"Fatal error"))
+        && not (String.is_substring unreadable_err ~substring:"Raised at")
+      in
+      if not unreadable_ok then Fresh_process.report ~label:"fit_envelope unreadable" unreadable_res;
+      Verdict.p "fit_envelope refuses an unreadable calibration file with exit 1 and no backtrace"
+        unreadable_ok)

@@ -168,6 +168,7 @@ tools/test-comment-only-check.sh	tools/comment_only_check.ml	declares	-
 tools/test-comment-only-check.sh	tools/credential-env.sh
 tools/test-comment-only-check.sh	tools/opam-env.sh
 tools/test-comment-only-check.sh	tools/test-comment-only-check.sh
+tools/test-comment-only-check.sh	tools/usage_refusal.ml	declares	-
 tools/test-compare-bounded-outcomes.sh	scripts/harness-support.sh
 tools/test-compare-bounded-outcomes.sh	tools/compare-bounded-outcomes.py
 tools/test-compare-bounded-outcomes.sh	tools/opam-env.sh
@@ -593,9 +594,11 @@ tools/test-typecheck-scan-cases.sh	test/operations/config_scan_lexing.ml	declare
 tools/test-typecheck-scan-cases.sh	test/operations/scan_case_stubs/*	declares	--only '^(1|10):'
 tools/test-typecheck-scan-cases.sh	tools/credential-env.sh
 tools/test-typecheck-scan-cases.sh	tools/opam-env.sh
+tools/test-typecheck-scan-cases.sh	tools/scan_case_snippets.ml
 tools/test-typecheck-scan-cases.sh	tools/scan_case_snippets.ml	declares	-
 tools/test-typecheck-scan-cases.sh	tools/test-typecheck-scan-cases.sh
 tools/test-typecheck-scan-cases.sh	tools/typecheck-scan-cases.sh
+tools/test-typecheck-scan-cases.sh	tools/usage_refusal.ml	declares	-
 tools/test-windows-leg.sh	.gitattributes
 tools/test-windows-leg.sh	scripts/harness-support.sh
 tools/test-windows-leg.sh	tools/opam-env.sh

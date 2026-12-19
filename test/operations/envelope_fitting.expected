@@ -48,4 +48,4 @@ fit_envelope ignores # comment lines (leading, indented, and 9-tab header) with 
 fit_envelope still counts genuinely malformed lines alongside # comments: true
 fit_envelope refuses a missing file list with the usage line and exit 64: true
 fit_envelope refuses --margin below 1.0 with exit 64: true
-fit_envelope crashing on an unreadable calibration file still exits 2: true
+fit_envelope refuses an unreadable calibration file with exit 1 and no backtrace: true

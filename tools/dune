@@ -11,7 +11,7 @@
 (executable
  (name api_drift)
  (modules api_drift)
- (libraries base stdio unix test_scan))
+ (libraries base stdio unix test_scan usage_refusal))
 
 ; tools/refusal-manifest-sync.sh's engine (gh-ocannl-1429): rewrites the refusal-control manifest's
 ; stale rows, keys and labels from the scanners' current diagnostics.
@@ -19,7 +19,7 @@
 (executable
  (name refusal_manifest_sync)
  (modules refusal_manifest_sync)
- (libraries base stdio unix test_scan))
+ (libraries base stdio unix test_scan usage_refusal))
 
 ; tools/typecheck-scan-cases.sh's engine: type-checks the {ocaml|...|ocaml} snippets of a scan's
 ; cases module, each as its own unit, against an optional stub module.
@@ -27,7 +27,7 @@
 (executable
  (name scan_case_snippets)
  (modules scan_case_snippets)
- (libraries ppxlib))
+ (libraries ppxlib usage_refusal))
 
 ; tools/comment-only-check.sh's engine: whether two versions of an OCaml source parse to the same
 ; tree once comments are dropped, read through ppxlib and Test_scan.Scan_attempt as the repository
@@ -36,19 +36,18 @@
 (executable
  (name comment_only_check)
  (modules comment_only_check)
- (libraries ppxlib prose_lexemes test_scan))
+ (libraries ppxlib prose_lexemes test_scan usage_refusal))
 
 (executable
  (name fit_envelope)
  (modules fit_envelope)
  (libraries base stdio arrayjit.utils arrayjit.ir usage_refusal))
 
-; The calibration tools' shared refusal of their arguments: exit 64, apart from a crash's 2.
+; Shared refusal of command-line arguments: exit 64 (EX_USAGE), apart from an uncaught exception's 2.
 
 (library
  (name usage_refusal)
- (modules usage_refusal)
- (libraries stdio))
+ (modules usage_refusal))
 
 (executable
  (name calibrate_bandwidth)
@@ -133,6 +132,7 @@
  (libraries
   base
   stdio
+  usage_refusal
   vendor_idents_headers
   arrayjit.ir
   arrayjit.builtins_cuda

@@ -73,7 +73,29 @@ LEG_DUNE_OUT='verdict: no measurement of the cuda headers was taken' LEG_DUNE_RC
   run_leg vendor-idents-check.sh cuda
 [ "$leg_rc" -eq 2 ]
 [ "$(leg_verdict)" = 'vendor-idents: verdict: unavailable: no measurement of the cuda headers was taken' ]
+LEG_DUNE_OUT='vendor_idents: unexpected argument --bogus' LEG_DUNE_RC=64 \
+  run_leg vendor-idents-check.sh cuda
+[ "$leg_rc" -eq 64 ]
+[ "$(leg_verdict)" = 'vendor-idents: verdict: usage refusal: dune exec tools/vendor_idents.exe rejected its arguments (exit 64)' ]
+LEG_DUNE_OUT='Fatal error: exception Failure("boom")' LEG_DUNE_RC=2 \
+  run_leg vendor-idents-check.sh cuda
+[ "$leg_rc" -eq 2 ]
+[ "$(leg_verdict)" = 'vendor-idents: verdict: unavailable: dune exec tools/vendor_idents.exe exited 2 before a verdict' ]
 absent 'credentials=[A-Z]' "$leg_calls"
+
+# Real vendor_idents.exe usage refusal probes: bad arguments exit 64 (EX_USAGE), never 2.
+vendor_idents_exe=$leg_tools/vendor_idents.exe
+[ -f "$vendor_idents_exe" ]
+probe_vendor_idents_usage() { # expected_stderr args...
+  local want=$1 rc=0 err
+  shift
+  err=$("$vendor_idents_exe" "$@" 2>&1 >/dev/null) || rc=$?
+  [ "$rc" -eq 64 ]
+  printf '%s\n' "$err" | grep -qF -- "$want"
+}
+probe_vendor_idents_usage 'vendor_idents: unexpected argument --bogus' --bogus
+probe_vendor_idents_usage 'vendor_idents: unexpected argument extra' cuda extra
+probe_vendor_idents_usage 'vendor_idents: --batch needs a positive integer, got 0' --batch 0 cc
 
 # Start with no Dune and let the real opam-env helper take its PATH from a stub opam.
 leg_opam_bin=$tmp/leg-opam-bin

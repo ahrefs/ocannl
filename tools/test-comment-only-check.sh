@@ -17,7 +17,8 @@
 # mode change or replacement by a symlink, and a source that no longer parses are not
 # comment-only. Leg 4 narrows the diff with a pathspec and defaults HEAD to the checked-out
 # commit. Leg 5 refuses what is no verdict, exit 2: an empty diff and the usage errors. Leg 6
-# calls the engine itself with arguments it refuses, exit 2. Leg 7 holds the line directives: one
+# calls the engine itself with usage errors (exit 64) vs an unreadable file (exit 2), and pins
+# that comment-only-check.sh distinguishes engine exit 64 from engine exit 2. Leg 7 holds the line directives: one
 # naming another file is CODE; one moving the lines, one alone in an otherwise empty file (its
 # quoted file name compared byte for byte), and one inserted restating the physical line are
 # DIRECTIVE, exit 1; an unchanged one above a comment edit leaves the file MOVED, exit 0. Leg 8
@@ -27,7 +28,7 @@
 #
 # It needs git and dune, and the engine (ppxlib and the repository's test_scan library) built in
 # this checkout; without them every leg is a counted skip.
-# affected-reads: tools/comment_only_check.ml test/support/scan_attempt.ml
+# affected-reads: tools/comment_only_check.ml tools/usage_refusal.ml test/support/scan_attempt.ml
 
 set -u
 
@@ -185,9 +186,9 @@ run() { # run the subject on the planted repository; status in $rc, stdout in $o
   rc=0
   TMPDIR="$TMP/subject-tmp" "$subject" -C "$R" "$@" >"$out" 2>"$err" || rc=$?
 }
-expect_rc() { # LABEL WANT [STDERR-REASON]; exit 2 always needs its reason
+expect_rc() { # LABEL WANT [STDERR-REASON]; exit 2 and 64 always need their reason
   if [ "$rc" = "$2" ] &&
-    { [ "$2" != 2 ] || { [ -n "${3:-}" ] && grep -qF -- "$3" "$err"; }; }; then
+    { { [ "$2" != 2 ] && [ "$2" != 64 ]; } || { [ -n "${3:-}" ] && grep -qF -- "$3" "$err"; }; }; then
     report 0 "$1 exits $2${3:+: $3}"
   else report 1 "$1 exits $2${3:+: $3}" "exited $rc; stdout: $(head -n 12 "$out" | tr '\n' '|') stderr: $(tail -n 12 "$err" | tr '\n' '|')"
   fi
@@ -311,22 +312,40 @@ leg5() {
 harness_leg_run '5: an empty diff and usage errors exit 2' leg5
 
 leg6() {
+  fixture || return
   printf 'let x = 1\n' >"$TMP/x.ml"
   rc=0
   "$engine" a.ml "$TMP/x.ml" >"$out" 2>"$err" || rc=$?
-  expect_rc "the engine given an incomplete triple" 2 \
+  expect_rc "the engine given an incomplete triple" 64 \
     "comment_only_check: usage: comment_only_check.exe (PATH BASE-FILE HEAD-FILE)..."
   rc=0
   "$engine" a.sh "$TMP/x.ml" "$TMP/x.ml" >"$out" 2>"$err" || rc=$?
-  expect_rc "the engine given a path outside .ml and .mli" 2 "comment_only_check: not an .ml or .mli path: a.sh"
+  expect_rc "the engine given a path outside .ml and .mli" 64 "comment_only_check: not an .ml or .mli path: a.sh"
   rc=0
   "$engine" a.ml "$TMP/x.ml" "$TMP/none.ml" >"$out" 2>"$err" || rc=$?
   expect_rc "the engine given a file it cannot read" 2 "comment_only_check: $TMP/none.ml"
   rc=0
   "$engine" "$(printf 'a\tb.ml')" "$TMP/x.ml" "$TMP/x.ml" >"$out" 2>"$err" || rc=$?
-  expect_rc "the engine given a PATH holding a tab" 2 'comment_only_check: a PATH holds a tab or a newline: a\tb.ml'
+  expect_rc "the engine given a PATH holding a tab" 64 'comment_only_check: a PATH holds a tab or a newline: a\tb.ml'
+
+  # Wrapper distinguishes engine exit 64 (usage refusal) from engine exit 2 (runtime failure/crash).
+  local stub_bin="$TMP/leg6-stubs" stub_build="$TMP/leg6-build" stub_eng
+  stub_eng="$stub_build/default/tools/comment_only_check.exe"
+  mkdir -p "$stub_bin" "$(dirname "$stub_eng")"
+  printf '#!/bin/sh\nexit 0\n' >"$stub_bin/dune"
+  printf '#!/bin/sh\necho "comment_only_check: planted refusal" >&2\nexit "${STUB_ENGINE_RC}"\n' >"$stub_eng"
+  chmod +x "$stub_bin/dune" "$stub_eng"
+  rc=0
+  PATH="$stub_bin:$PATH" DUNE_BUILD_DIR="$stub_build" STUB_ENGINE_RC=64 \
+    TMPDIR="$TMP/subject-tmp" "$subject" -C "$R" base comments >"$out" 2>"$err" || rc=$?
+  expect_rc "wrapper when engine exits 64" 64 "refused its arguments (exit 64)"
+  rc=0
+  PATH="$stub_bin:$PATH" DUNE_BUILD_DIR="$stub_build" STUB_ENGINE_RC=2 \
+    TMPDIR="$TMP/subject-tmp" "$subject" -C "$R" base comments >"$out" 2>"$err" || rc=$?
+  expect_rc "wrapper when engine exits 2" 2 "failed (exit 2)"
+  untouched
 }
-harness_leg_run '6: the engine refuses arguments it cannot classify, exit 2' leg6
+harness_leg_run '6: engine usage refusals exit 64 (unreadable stays 2) and wrapper tells them apart' leg6
 
 leg7() {
   fixture || return

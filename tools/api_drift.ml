@@ -91,10 +91,7 @@ let run ?context since until =
 let usage = "Usage: tools/api-drift.sh [--context N] <since-rev> [until-rev]"
 
 let () =
-  let fail message =
-    eprintf "%s\n" message;
-    Stdlib.exit 2
-  in
+  let fail = Usage_refusal.refuse in
   match List.tl_exn (Array.to_list Stdlib.Sys.argv) with
   | [ ("--help" | "-h") ] ->
       printf
@@ -106,6 +103,7 @@ let () =
   | args -> (
       let context, positional =
         match args with
+        | [ "--context" ] -> fail ("api-drift: --context needs a non-negative line count\n" ^ usage)
         | "--context" :: count :: rest -> (
             match Int.of_string_opt count with
             | Some n when n >= 0 -> (Some n, rest)

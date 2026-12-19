@@ -58,14 +58,19 @@
    anyway, whose syntax error is then the rejection.
 
    Exit status: 0 when every checked snippet was accepted (or rejected as the stub lists); 1 when
-   any was rejected unlisted, or a listing is stale; 2 on a usage error, a stub that does not
-   compile, an owning module whose context does not build or whose prelude does not compile, or a
-   cases module in which no snippet could be checked (no snippet at all, or every one refused) -- a
-   run that checked nothing is not a clean verdict. *)
+   any was rejected unlisted, or a listing is stale; 64 (EX_USAGE) on a command-line usage error
+   (unknown flag, missing cases module, [--stub] outside [.ml]/[.mli], missing [--root] for
+   [@@@owning_module]); 2 on a stub that does not compile, an owning module whose context does not
+   build or whose prelude does not compile, an unreadable or unparseable file, or a cases module in
+   which no snippet could be checked (no snippet at all, or every one refused) -- a run that checked
+   nothing is not a clean verdict. *)
 
 let usage =
   "usage: scan_case_snippets.exe [--stub STUB.ml|STUB.mli] [-I DIR]... [--root DIR] \
    [--no-project-context] [--verbose] CASES.ml..."
+
+let usage_refuse fmt =
+  Printf.ksprintf (fun s -> Usage_refusal.refuse ("typecheck-scan-cases: " ^ s)) fmt
 
 let die fmt =
   Printf.ksprintf
@@ -381,12 +386,12 @@ let () =
     ]
   in
   (try Arg.parse_argv Sys.argv specs (fun f -> cases := f :: !cases) usage with
-  | Arg.Bad msg -> die "%s" (String.trim msg)
+  | Arg.Bad msg -> usage_refuse "%s" (String.trim msg)
   | Arg.Help msg ->
       print_string msg;
       exit 0);
   let cases = List.rev !cases in
-  if cases = [] then die "no cases module given\n%s" usage;
+  if cases = [] then usage_refuse "no cases module given\n%s" usage;
   let dir = Filename.temp_dir "typecheck-scan-cases" "" in
   at_exit (fun () -> ignore (Sys.command ("rm -rf " ^ Filename.quote dir)));
   (* The stub is compiled in a directory of its own, and each arm in another, so an arm sees the
@@ -405,7 +410,8 @@ let () =
     | None -> None
     | Some path ->
         let ext = Filename.extension path in
-        if ext <> ".ml" && ext <> ".mli" then die "--stub %s: expected a .ml or .mli file" path;
+        if ext <> ".ml" && ext <> ".mli" then
+          usage_refuse "--stub %s: expected a .ml or .mli file" path;
         Some (path, "scan_case_stub" ^ ext)
   in
   (* Compile the stub into [into] under [flags]; the line that opens it at an arm's top. *)
@@ -433,7 +439,8 @@ let () =
             match !root with
             | Some r -> r
             | None ->
-                die "%s declares [@@@owning_module]: --root names the workspace to build it in"
+                usage_refuse
+                  "%s declares [@@@owning_module]: --root names the workspace to build it in"
                   stub_path
           in
           let flags = owning_context ~root ~dir ~stub_path o in

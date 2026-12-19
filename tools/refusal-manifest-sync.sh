@@ -14,7 +14,7 @@
 #    by text (its label may back another scanner's evidence) -- anything of that kind is printed
 #    UNRESOLVED, with the new text as a hint, and left for a hand edit: then NOTHING is written or run (exit 1),
 #    so the next invocation, once the items are settled, still sees every source the rewording
-#    touched. Every argument is checked before anything is written (exit 2).
+#    touched. Every engine argument is checked before anything is written (exit 64, EX_USAGE).
 # 2. ocamlformat reformats the manifest, and its diff is shown.
 # 3. Every test/operations golden holding a replaced marker has it swapped for its successor,
 #    and a row `<label>: true` of a reworded claim (no substitutions) for the new label -- the
@@ -40,7 +40,7 @@
 #    unasked: each offered entry comes with the `--accept-offer KEY=CLAIM` that writes it
 #    (gh-ocannl-1840). Given that, step 1 first adds exactly that entry to `raw_direct_evidence`
 #    (KEY a current direct failure of a catalogued source, the pair new, the key not catalogue-only;
-#    else exit 2, nothing written), and KEY's source has its goldens re-run like any other -- the
+#    else exit 64, nothing written), and KEY's source has its goldens re-run like any other -- the
 #    re-run is the second invocation an offer used to cost, and it says whether the claim answers.
 # --dry-run prints the plan and changes nothing. The plan is a point-in-time reading of the source
 # text: what a run prints is the golden's business, and the confirming run is what says it held.
@@ -82,8 +82,14 @@ before=$(git hash-object "$manifest") || exit 2
 dune build tools/refusal_manifest_sync.exe || exit 2
 plan=$(dune exec --no-print-directory tools/refusal_manifest_sync.exe -- ${engine_args[@]+"${engine_args[@]}"})
 status=$?
-printf '%s\n' "$plan"
-case $status in 0 | 1) ;; *) exit "$status" ;; esac
+[ -z "$plan" ] || printf '%s\n' "$plan"
+case $status in
+  0 | 1) ;;
+  64) exit 64 ;;
+  *)
+    echo "refusal-manifest-sync.sh: engine failed unexpectedly (exit $status)" >&2
+    exit "$status" ;;
+esac
 [ "$dry_run" = 0 ] || exit "$status"
 if [ "$(git hash-object "$manifest")" != "$before" ]; then
   if command -v ocamlformat >/dev/null 2>&1; then
@@ -178,6 +184,14 @@ while :; do
 done
 # --no-build: a build here would replace dune's promotion list, which still names any correction
 # left unpromoted above.
+offers_rc=0
 dune exec --no-build --no-print-directory tools/refusal_manifest_sync.exe -- --offers "${logs[@]}" ||
-  exit 2
+  offers_rc=$?
+case $offers_rc in
+  0) ;;
+  64) exit 64 ;;
+  *)
+    echo "refusal-manifest-sync.sh: --offers engine failed unexpectedly (exit $offers_rc)" >&2
+    exit 2 ;;
+esac
 exit "$status"

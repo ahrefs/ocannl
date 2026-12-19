@@ -32,9 +32,10 @@
    UNPARSED PATH SIDE MESSAGE: a version does not lex or parse; the message is the parser's own
    one-line report.
 
-   Exit status: 0 every PATH was classified; 2 a usage error, an unreadable file, or an exception
-   other than the parser's or the lexer's own errors (Test_scan.Scan_attempt tells them apart): the
-   engine's failure, never the source's. *)
+   Exit status: 0 every PATH was classified; 64 (EX_USAGE) a command-line usage error (missing or
+   incomplete triple, PATH outside [.ml]/[.mli], or PATH holding a tab or newline); 2 an unreadable
+   file, or an exception other than the parser's or the lexer's own errors (Test_scan.Scan_attempt
+   tells them apart): the engine's failure, never the source's. *)
 
 open Ppxlib
 
@@ -147,6 +148,8 @@ let interface =
     iterate = (fun s it -> it#signature s);
   }
 
+let usage_refuse msg = Usage_refusal.refuse ("comment_only_check: " ^ msg)
+
 let fail msg =
   prerr_endline ("comment_only_check: " ^ msg);
   exit 2
@@ -203,16 +206,16 @@ let classify src path base_file head_file =
 
 let () =
   let args = List.tl (Array.to_list Sys.argv) in
-  let usage () = fail "usage: comment_only_check.exe (PATH BASE-FILE HEAD-FILE)..." in
+  let usage () = usage_refuse "usage: comment_only_check.exe (PATH BASE-FILE HEAD-FILE)..." in
   let rec go = function
     | [] -> ()
     | path :: base_file :: head_file :: rest ->
         if String.contains path '\t' || String.contains path '\n' then
-          fail ("a PATH holds a tab or a newline: " ^ String.escaped path);
+          usage_refuse ("a PATH holds a tab or a newline: " ^ String.escaped path);
         if Filename.check_suffix path ".mli" then classify interface path base_file head_file
         else if Filename.check_suffix path ".ml" then
           classify implementation path base_file head_file
-        else fail ("not an .ml or .mli path: " ^ path);
+        else usage_refuse ("not an .ml or .mli path: " ^ path);
         go rest
     | _ -> usage ()
   in
