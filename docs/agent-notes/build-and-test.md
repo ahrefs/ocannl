@@ -4194,6 +4194,20 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   the affected backend extension goldens and subsystem tests, run on each affected backend, is the
   complete GPU gate. The full `codegen_text_inventory.<backend>.targets` kernel-execution list and
   slow widened batches are not required because their non-logged emitted text cannot differ.
+- **Opt-in rewrite-tier changes do not require the full GPU inventory lists** (staging#2850,
+  coordinator decision `opt-in-rewrite-gpu-inventory-scope` in
+  [gh-ocannl-2810](https://github.com/ahrefs/ocannl/issues/2810#issuecomment-7845873249)). When a
+  PR edits only a default-off `Rewrites.tier` pass (`Online_softmax`, `Winograd`, `Prefix_scan`)
+  and its tests — with no emitter, backend, scheduler, `low_level.ml`, or gate-default change —
+  `Rewrites.apply` never calls the pass while it is off, so every target that does not enable it
+  keeps master's lowered IR and emitted text. The GPU gate on each affected backend is every test in
+  `test/` and `arrayjit/test/` that enables or reaches that rewrite (verified by grepping for the
+  pass module, its config key, and the `approximate` profile — `OCANNL_PROFILE=approximate` or an
+  `ocannl_config` `profile` setting — following AGENTS.md's rule for config-gated paths) plus the
+  companion placement tests and backend extension goldens, rather than the full
+  `codegen_text_inventory.<backend>.targets` lists and slow widened shards. Any later commit on the
+  PR touching an emitter, a backend, a scheduler, `low_level.ml`, or the gate's default restores the
+  full inventory requirement.
 - **On minix-amd-linux, run the inventory's slow HIP batches one at a time** (gh-ocannl-2343).
   The `slow HIP batches on minix-amd-linux` section gives one backend-pinned command per widened
   oracle shard and the widened scope generator. Omit those aliases from
