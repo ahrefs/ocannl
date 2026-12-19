@@ -106,6 +106,7 @@
  (package neural_nets_lib)
  (modules
   test_utils
+  scratch_tree
   generated
   asm_census
   cache_plant

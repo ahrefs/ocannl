@@ -82,15 +82,7 @@ let cifar10_cache_dir () =
   home ^ "/.cache/ocaml-dataprep/datasets/cifar-10-bin/"
 
 let cifar10_data_dir () = cifar10_cache_dir () ^ "cifar-10-batches-bin/"
-
-let rec remove_tree path =
-  match Unix.lstat path with
-  | { Unix.st_kind = Unix.S_DIR; _ } ->
-      Array.iter (fun entry -> remove_tree (Filename.concat path entry)) (Sys.readdir path);
-      Unix.rmdir path
-  | _ -> Unix.unlink path
-  | exception Unix.Unix_error _ -> ()
-
+let remove_tree = Test_utils.remove_tree
 let cifar_prepare_mutex = Mutex.create ()
 
 let with_file_lock path f =

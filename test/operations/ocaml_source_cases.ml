@@ -80,8 +80,11 @@ let () =
       let scratch = Stdlib.Filename.temp_dir "ocannl_remove_src_" "" in
       let locked = Stdlib.Filename.concat scratch "readonly_dir" in
       Unix.mkdir locked 0o700;
-      Stdio.Out_channel.write_all (Stdlib.Filename.concat locked "f.txt") ~data:"x";
-      if not Stdlib.Sys.win32 then Unix.chmod locked 0o500;
+      let readonly_file = Stdlib.Filename.concat locked "f.txt" in
+      Stdio.Out_channel.write_all readonly_file ~data:"x";
+      if not Stdlib.Sys.win32 then (
+        Unix.chmod readonly_file 0o444;
+        Unix.chmod locked 0o500);
       Test_utils.remove_tree scratch;
       p "remove_tree removes a tree containing a read-only directory"
         (not (Stdlib.Sys.file_exists scratch));
@@ -121,7 +124,7 @@ let () =
           let functor_verdict =
             {|module Make (_ : sig end) = struct module V = Verdict.Claims end
 include Make (struct end)
-let () = V.p_all ~min:0 "check" [true] ~f:Fn.id|}
+let () = V.p_all ~min:0 "check" [ true ] ~f:(fun x -> x)|}
           in
           p
             "Verdict_scan.floor_census resolves Verdict claims exported by an included local \
@@ -130,8 +133,8 @@ let () = V.p_all ~min:0 "check" [true] ~f:Fn.id|}
           let functor_census =
             {|module Make (_ : sig end) = struct let execute = Context.run end
 include Make (struct end)
-let () =
-  ignore (execute ());
+let check ctx routine =
+  ignore (execute ctx routine : Context.t);
   Verdict.p "tensorized matches reference" true|}
           in
           p

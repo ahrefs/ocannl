@@ -267,7 +267,8 @@ let refusal_control () =
   let exports = Scan.exports_of_source ~source:"arrayjit/lib/sample.ml" "let value = 1" in
   routed_case "an invalid consumer reaches the reference-parser refusal"
     ~format:"an OCaml source does not parse, so this scan cannot vouch for it: %s"
-    ~fragment:"an OCaml source does not parse" (fun fail ->
+    ~fragment:"an OCaml source does not parse, so this scan cannot vouch for it: consumer.ml"
+    (fun fail ->
       ignore
         (references_or_refusal ~census:Scan.references ~fail ~exports
            ~sources:[ ("consumer.ml", "let =") ]
@@ -287,7 +288,9 @@ let refusal_control () =
   let type_exports = Scan.type_exports_of_source ~source:"arrayjit/lib/sample.ml" "type t = T" in
   routed_case "an invalid interface reaches the type-census refusal"
     ~format:"a source of the type census does not parse, so its mention counts are unknown: %s"
-    ~fragment:"a source of the type census does not parse" (fun fail ->
+    ~fragment:
+      "a source of the type census does not parse, so its mention counts are unknown: consumer.mli"
+    (fun fail ->
       ignore
         (type_counts_or_refusal ~census:Scan.type_mention_counts ~fail ~type_exports
            ~implementations:[]

@@ -31,12 +31,7 @@ let command program args =
       Unix.unlink output;
       Unix.unlink errors)
 
-let rec remove path =
-  Unix.chmod path 0o700;
-  if Stdlib.Sys.is_directory path then (
-    Stdlib.Sys.readdir path |> Array.iter ~f:(fun child -> remove (path ^ "/" ^ child));
-    Unix.rmdir path)
-  else Unix.unlink path
+let remove = Test_utils.remove_tree
 
 let () =
   Stdlib.set_binary_mode_out Stdlib.stdout true;

@@ -34,6 +34,10 @@ let run f =
               Printf.sprintf "lines %d-%d, characters %d-%d" loc.loc_start.pos_lnum
                 loc.loc_end.pos_lnum (column loc.loc_start) (column loc.loc_end)
           in
+          let where =
+            if String.is_empty loc.loc_start.pos_fname then where
+            else Printf.sprintf "%s, %s" loc.loc_start.pos_fname where
+          in
           Unparsed
             (Printf.sprintf "%s: %s" where
                (String.concat ~sep:" " (String.split_lines (Ppxlib.Location.Error.message error))))
@@ -54,39 +58,41 @@ let attempted ~what ~name ~default f =
         (Printf.sprintf "%s -- %s: the scan raised %s on a snippet that parses" what name exn);
       default
 
-(** [or_none ~on_unparsed ~on_raised f] runs [f] under {!run}, returning [Some v] on [Scanned v] or
-    calling [on_unparsed]/[on_raised] and returning [None]. Keeping the caller's refusal text at its
-    own [fail] site preserves {!Refusal_control_scan}'s enclosing-binding and format-literal key. *)
-let or_none ~on_unparsed ~on_raised f =
+(** [dispatch ~ok ~on_unparsed ~on_raised f] runs [f] under {!run}, applying [ok] on [Scanned],
+    [on_unparsed] on [Unparsed], or [on_raised] on [Raised]. Keeping the caller's refusal text at
+    its own [fail] site preserves {!Refusal_control_scan}'s enclosing-binding and format-literal
+    key. *)
+let dispatch ~ok ~on_unparsed ~on_raised f =
   match run f with
-  | Scanned result -> Some result
-  | Unparsed where ->
-      on_unparsed where;
-      None
-  | Raised exn ->
-      on_raised exn;
-      None
+  | Scanned result -> ok result
+  | Unparsed where -> on_unparsed where
+  | Raised exn -> on_raised exn
 
-(** [or_default ~default ~on_unparsed ~on_raised f] is the non-option counterpart of {!or_none},
-    returning [default] on failure. *)
-let or_default ~default ~on_unparsed ~on_raised f =
-  match run f with
-  | Scanned result -> result
-  | Unparsed where ->
-      on_unparsed where;
-      default
-  | Raised exn ->
-      on_raised exn;
-      default
-
-(** [or_default_with ~default ~on_unparsed ~on_raised f] evaluates [default ()] only on failure (for
-    mutable defaults such as fresh hash tables). *)
+(** [or_default_with ~default ~on_unparsed ~on_raised f] runs [f] under {!dispatch}, evaluating
+    [default ()] only on failure (for mutable defaults such as fresh hash tables). *)
 let or_default_with ~default ~on_unparsed ~on_raised f =
-  match run f with
-  | Scanned result -> result
-  | Unparsed where ->
+  dispatch ~ok:Fn.id
+    ~on_unparsed:(fun where ->
       on_unparsed where;
-      default ()
-  | Raised exn ->
+      default ())
+    ~on_raised:(fun exn ->
       on_raised exn;
-      default ()
+      default ())
+    f
+
+(** [or_default ~default ~on_unparsed ~on_raised f] is {!or_default_with} with a constant [default].
+*)
+let or_default ~default ~on_unparsed ~on_raised f =
+  or_default_with ~default:(fun () -> default) ~on_unparsed ~on_raised f
+
+(** [or_none ~on_unparsed ~on_raised f] runs [f] under {!dispatch}, returning [Some v] on
+    [Scanned v] or calling [on_unparsed]/[on_raised] and returning [None]. *)
+let or_none ~on_unparsed ~on_raised f =
+  dispatch ~ok:Option.some
+    ~on_unparsed:(fun where ->
+      on_unparsed where;
+      None)
+    ~on_raised:(fun exn ->
+      on_raised exn;
+      None)
+    f
