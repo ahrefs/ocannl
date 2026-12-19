@@ -205,6 +205,8 @@ done
 # environment above, whose updates could set one.
 # shellcheck source=credential-env.sh
 . "$here/credential-env.sh" || die "cannot read $here/credential-env.sh"
+pl=$here/codegen-corpus-diff.pl
+[ -f "$pl" ] || die "cannot read $pl"
 eval "$(credential_env_scrub_text)" || die "cannot remove credential variables:$credential_env_left"
 # Every build goes to the throwaway worktree's own build directories, which is where the corpus is
 # read: an exported DUNE_BUILD_DIR would send it elsewhere.
@@ -222,41 +224,7 @@ fi
 if [ -n "$base_corpus" ]; then
   [ -d "$base_corpus" ] || die "--base-corpus $base_corpus is not a directory"
   if [ -n "$out" ]; then
-    out_real=$(perl -MCwd=abs_path -MFile::Spec -e '
-      use strict; use warnings;
-      my ($bc, $out_path) = @ARGV;
-      my $bc_real = abs_path($bc);
-      die "cannot resolve --base-corpus '\''$bc'\''\n" unless defined $bc_real;
-      $bc_real =~ s{/+$}{} unless $bc_real eq "/";
-      my $abs = File::Spec->rel2abs($out_path);
-      my $cur = "/";
-      for my $c (split m{/}, $abs) {
-        next if $c eq "" || $c eq ".";
-        if ($c eq "..") {
-          if (-e $cur) {
-            my $up = abs_path("$cur/..");
-            die "cannot resolve parent of --out '\''$out_path'\''\n" unless defined $up;
-            $cur = $up;
-          } else {
-            $cur =~ s{/[^/]+$}{};
-            $cur = "/" if $cur eq "";
-          }
-        } else {
-          my $next = ($cur eq "/" ? "" : $cur) . "/$c";
-          if (-e $next || -l $next) {
-            my $res = abs_path($next);
-            $cur = defined $res ? $res : $next;
-          } else {
-            $cur = $next;
-          }
-        }
-      }
-      $cur =~ s{/+$}{} unless $cur eq "/";
-      if ($cur eq $bc_real || ($bc_real eq "/" ? 1 : index($cur, "$bc_real/") == 0)) {
-        die "--out '\''$out_path'\'' lies inside --base-corpus '\''$bc'\'' (read-only base cannot hold --out)\n";
-      }
-      print "$cur\n";
-    ' "$base_corpus" "$out" 2>&1) || die "$out_real"
+    out_real=$(perl -- "$pl" resolve-out "$base_corpus" "$out" 2>&1) || die "$out_real"
     [ ! -e "$out_real" ] || die "--out $out already exists ($out_real)"
     out=$out_real
   fi
@@ -394,18 +362,7 @@ expected_rows=$((n_aliases * $(printf '%s\n' $modes | wc -l | tr -d ' ')))
 # in every mode; build-reaching OCANNL_TOOL_* hooks (e.g. OCANNL_TOOL_TEST_FORCE_TILE_MMA_DECLINE)
 # stay in the key.
 capture_ocannl_env() {
-  perl -e '
-    for my $k (sort keys %ENV) {
-      next unless $k =~ /^ocannl_/i;
-      next if $k eq "OCANNL_OUTPUT_DEBUG_FILES_IN_BUILD_DIRECTORY" || $k eq "OCANNL_AUTOTUNE_SEARCH";
-      my $v = $ENV{$k};
-      $v =~ s/\\/\\\\/g;
-      $v =~ s/\n/\\n/g;
-      $v =~ s/\r/\\r/g;
-      $v =~ s/\0/\\0/g;
-      print "env $k=$v\n";
-    }
-  '
+  perl -- "$pl" capture-env
 }
 capture_ocannl_env >"$tmp/current.env" || die "cannot capture OCANNL_* environment"
 
@@ -413,24 +370,7 @@ capture_ocannl_env >"$tmp/current.env" || die "cannot capture OCANNL_* environme
 # WT_REAL, else `no`.
 check_worktree_path_embedded() {
   local dir=$1 p1=$2 p2=$3
-  perl -MFile::Find -e '
-    use strict; use warnings;
-    my ($dir, $p1, $p2) = @ARGV;
-    my $found = 0;
-    find({ no_chdir => 1, wanted => sub {
-      return if $found || !-f $_;
-      open my $fh, "<:raw", $_ or die "cannot read $_: $!\n";
-      local $/;
-      my $buf = <$fh>;
-      close $fh;
-      if (defined $buf && (
-            ($p1 ne "" && index($buf, $p1) >= 0) ||
-            ($p2 ne "" && index($buf, $p2) >= 0))) {
-        $found = 1;
-      }
-    }}, $dir);
-    print $found ? "yes\n" : "no\n";
-  ' "$dir" "$p1" "$p2" || die "cannot scan $dir for worktree path"
+  perl -- "$pl" check-worktree-path "$dir" "$p1" "$p2" || die "cannot scan $dir for worktree path"
 }
 
 # write_base_key FILE WT_EMBEDDED: write the reuse key for the base corpus just built.
@@ -457,107 +397,8 @@ validate_base_corpus() {
   [ -f "$dir/base.status" ] || die "--base-corpus $dir: missing base.status"
   [ -d "$dir/base" ] || die "--base-corpus $dir: missing base directory"
   [ -d "$dir/logs" ] || die "--base-corpus $dir: missing logs directory"
-  perl -e '
-    use strict; use warnings;
-    my ($key_file, $want_sha, $want_backend, $want_modes, $env_file, $alias_file) = @ARGV;
-    sub slurp {
-      open my $fh, "<", $_[0] or die "cannot read $_[0]: $!\n";
-      my @l = <$fh>; close $fh; chomp @l; return @l;
-    }
-    my @lines = slurp($key_file);
-    my (%seen, %scalar, %seen_env, %seen_alias, @got_env, @got_aliases);
-    my $state = "scalars";
-    my ($expect_env, $expect_aliases);
-    for my $i (0 .. $#lines) {
-      my $l = $lines[$i];
-      if ($state eq "env") {
-        if (@got_env < $expect_env) {
-          $l =~ /^env ([^=]+)=(.*)$/ or die "corrupt base.key: expected env line at line " . ($i + 1) . "\n";
-          die "corrupt base.key: duplicate env $1\n" if $seen_env{$1}++;
-          push @got_env, $l;
-          next;
-        }
-        $state = "after_env";
-      }
-      if ($state eq "aliases") {
-        if (@got_aliases < $expect_aliases) {
-          $l =~ /^alias (\@.+)$/ or die "corrupt base.key: expected alias line at line " . ($i + 1) . "\n";
-          die "corrupt base.key: duplicate alias $1\n" if $seen_alias{$1}++;
-          push @got_aliases, $1;
-          next;
-        }
-        die "corrupt base.key: trailing line at line " . ($i + 1) . "\n";
-      }
-      $l =~ /^([a-z_]+)=(.*)$/ or die "corrupt base.key: malformed line " . ($i + 1) . "\n";
-      my ($k, $v) = ($1, $2);
-      die "corrupt base.key: duplicate field $k\n" if $seen{$k}++;
-      if ($k =~ /^(?:format|base_sha|backend|modes|worktree_path_embedded)$/) {
-        $state eq "scalars" or die "corrupt base.key: out-of-order field $k\n";
-        $scalar{$k} = $v;
-      } elsif ($k eq "env_count") {
-        $state eq "scalars" or die "corrupt base.key: out-of-order field env_count\n";
-        $v =~ /^(?:0|[1-9][0-9]*)$/ or die "corrupt base.key: invalid env_count '\''$v'\''\n";
-        $expect_env = $v;
-        $state = $v > 0 ? "env" : "after_env";
-      } elsif ($k eq "alias_count") {
-        ($state eq "after_env" || ($state eq "env" && @got_env == $expect_env))
-          or die "corrupt base.key: out-of-order field alias_count\n";
-        $v =~ /^(?:0|[1-9][0-9]*)$/ or die "corrupt base.key: invalid alias_count '\''$v'\''\n";
-        $expect_aliases = $v;
-        $state = "aliases";
-      } else {
-        die "corrupt base.key: unknown field $k\n";
-      }
-    }
-    for my $req (qw(format base_sha backend modes worktree_path_embedded env_count alias_count)) {
-      die "corrupt base.key: missing field $req\n" unless $seen{$req};
-    }
-    die "corrupt base.key: env_count=$expect_env but found " . scalar(@got_env) . " env line(s)\n"
-      unless @got_env == $expect_env;
-    die "corrupt base.key: alias_count=$expect_aliases but found " . scalar(@got_aliases) . " alias line(s)\n"
-      unless @got_aliases == $expect_aliases;
-    die "format mismatch: base corpus has format=$scalar{format}, expected 2\n"
-      unless $scalar{format} eq "2";
-    die "base_sha mismatch: base corpus has $scalar{base_sha}, current run has $want_sha\n"
-      unless $scalar{base_sha} eq $want_sha;
-    die "backend mismatch: base corpus has $scalar{backend}, current run has $want_backend\n"
-      unless $scalar{backend} eq $want_backend;
-    die "backend unresolved (auto): pin OCANNL_BACKEND or supply test/config/ocannl_config to reuse a base corpus\n"
-      if $scalar{backend} eq "auto" || $want_backend eq "auto";
-    die "modes mismatch: base corpus has '\''$scalar{modes}'\'', current run has '\''$want_modes'\''\n"
-      unless $scalar{modes} eq $want_modes;
-    die "worktree_path_embedded mismatch: base corpus has worktree_path_embedded=$scalar{worktree_path_embedded} (cannot reuse a base corpus that embeds its worktree path at another path)\n"
-      unless $scalar{worktree_path_embedded} eq "no";
-    my @want_env = slurp($env_file);
-    my %ge = map { /^env ([^=]+)=(.*)$/ ? ($1 => $2) : () } @got_env;
-    my %we = map { /^env ([^=]+)=(.*)$/ ? ($1 => $2) : () } @want_env;
-    my %all_env = map { $_ => 1 } (keys %ge, keys %we);
-    for my $k (sort keys %all_env) {
-      my $gv = exists $ge{$k} ? "'\''$ge{$k}'\''" : "<unset>";
-      my $wv = exists $we{$k} ? "'\''$we{$k}'\''" : "<unset>";
-      die "ocannl_env mismatch ($k): base corpus had $gv, current run has $wv\n"
-        if $gv ne $wv;
-    }
-    my @want_aliases = slurp($alias_file);
-    my %ga = map { $_ => 1 } @got_aliases;
-    my %wa = map { $_ => 1 } @want_aliases;
-    my @only_cur = grep { !$ga{$_} } @want_aliases;
-    my @only_base = grep { !$wa{$_} } @got_aliases;
-    if (@only_cur || @only_base) {
-      my @parts;
-      if (@only_cur) {
-        my $sample = join(", ", @only_cur[0 .. ($#only_cur < 2 ? $#only_cur : 2)]);
-        $sample .= ", ..." if @only_cur > 3;
-        push @parts, scalar(@only_cur) . " added in current run ($sample)";
-      }
-      if (@only_base) {
-        my $sample = join(", ", @only_base[0 .. ($#only_base < 2 ? $#only_base : 2)]);
-        $sample .= ", ..." if @only_base > 3;
-        push @parts, scalar(@only_base) . " only in base corpus ($sample)";
-      }
-      die "aliases mismatch: " . join("; ", @parts) . "\n";
-    }
-  ' "$dir/base.key" "$base" "$base_backend" "$modes" "$tmp/current.env" "$tmp/aliases" 2>"$tmp/key.err" ||
+  perl -- "$pl" validate-base-key "$dir/base.key" "$base" "$base_backend" "$modes" "$tmp/current.env" "$tmp/aliases" \
+    2>"$tmp/key.err" ||
     die "--base-corpus $dir: $(cat "$tmp/key.err")"
 
   # Validate base.status rows, logs, and per-row + total file counts under base/.
@@ -615,15 +456,7 @@ mkdir -p "$out/logs" || die "cannot create $out"
 #     `vred_total_i<N>__`, `vred_i<N>_<r>_<c>__`) derivations;
 #   - scope-local ids `v<N>_` and guarded-accumulator flags `ocannl_acc_touched_<N>`.
 canon() {
-  perl -0777 -ne 'my (%i, %v, $n);
-    my $re_i = qr/\b(?|()i(0|[1-9]\d*)(?=\b|_(?:chunk|lo|hi)\b)|((?:[lw]red_(?:v|partials)|vred_total)_)i(0|[1-9]\d*)(?=__\b)|(vred_)i(0|[1-9]\d*)(?=_(?:0|[1-9]\d*)_(?:0|[1-9]\d*)__\b))/;
-    my $re_v = qr/\b(?|(v)(0|[1-9]\d*)(?=_)|(ocannl_acc_touched_)(0|[1-9]\d*)\b)/;
-    (my $code = $_) =~ s{"(?:\\.|[^"\\\n])*"|/\*.*?\*/|//[^\n]*}{ }gs;
-    $n = 0; $i{$2} //= $n++ while $code =~ /$re_i/g;
-    $n = 0; $v{$2} //= $n++ while $code =~ /$re_v/g;
-    s/$re_i/exists $i{$2} ? "$1\0i$i{$2}" : "$1i$2"/ge;
-    s/$re_v/exists $v{$2} ? "\0$1$v{$2}" : "$1$2"/ge;
-    print' "$1"
+  perl -- "$pl" canon "$1"
 }
 
 # harvest BUILD-DEFAULT DEST: move every file under a build_files directory of BUILD-DEFAULT into
@@ -778,33 +611,7 @@ print_status_log_tail() {
     echo "$me:   $role log: (empty)" >&2
     return 0
   fi
-  perl -e '
-    use strict; use warnings;
-    my ($me, $role, $log, $max) = @ARGV;
-    open my $fh, "<", $log or do { print STDERR "$me:   $role log: (unreadable: $!)\n"; exit 0; };
-    my @ring;
-    my $total = 0;
-    while (my $l = <$fh>) {
-      $l =~ s/\e\[[0-9;]*[A-Za-z]//g;
-      $l =~ s/\r?\n\z//;
-      $total++;
-      push @ring, $l;
-      shift @ring if @ring > $max;
-    }
-    close $fh;
-    if ($total == 0) {
-      print STDERR "$me:   $role log: (empty)\n";
-      exit 0;
-    }
-    if ($total > $max) {
-      print STDERR "$me:   $role log (last $max of $total line(s)):\n";
-    } else {
-      print STDERR "$me:   $role log ($total line(s)):\n";
-    }
-    for my $l (@ring) {
-      print STDERR "$me:     | $l\n";
-    }
-  ' "$me" "$role" "$log" "$status_tail_lines"
+  perl -- "$pl" status-log-tail "$me" "$role" "$log" "$status_tail_lines"
 }
 statuses=0
 awk 'FNR == NR { b[$1 " " $2] = $3; next } { k = $1 " " $2; if (b[k] != $3) print FNR, k, b[k], $3 }' \
@@ -840,47 +647,7 @@ fi
 classify_nocorpus() {
   local mode=$1 alias=$2 row=$3 plain_ok=$4
   local blog="$base_logs/base.$row.log" hlog="$out/logs/head.$row.log"
-  perl -e '
-    use strict; use warnings;
-    my ($mode, $alias, $plain_ok, $blog, $hlog) = @ARGV;
-    my $bare = $alias; $bare =~ s/^\@//;
-    my ($dir, $base);
-    if ($bare =~ m{^(.*)/([^/]+)$}) { ($dir, $base) = ($1, $2); }
-    else { ($dir, $base) = (".", $bare); }
-    sub classify_one {
-      my ($path) = @_;
-      open my $fh, "<", $path or return "unclassified";
-      local $/;
-      my $txt = <$fh>;
-      close $fh;
-      return "unclassified" unless defined $txt;
-      $txt =~ s/\e\[[0-9;]*[A-Za-z]//g;
-      $txt =~ s/\r//g;
-      $txt =~ s/\A(?:Entering directory '\''[^'\'']*'\''\n)+//;
-      $txt =~ s/(?:\nLeaving directory '\''[^'\'']*'\'')+\s*\z//;
-      $txt =~ s/\A\s+//;
-      $txt =~ s/\s+\z//;
-      return "unclassified" if $txt eq "";
-      if ($txt =~ /\AError:\s+Alias\s+"\Q$base\E"\s+specified\s+on\s+the\s+command\s+line\s+is\s+empty\.\s+It\s+is\s+not\s+defined\s+in\s+\Q$dir\E\s+or\s+any\s+of\s+its\s+descendants\.(?:\s+Hint:\s+did\s+you\s+mean[^\n]*)?\z/s) {
-        return "empty-alias";
-      }
-      if ($txt =~ /\AFile "[^"]+\.expected", line [0-9]+, characters [0-9]+-[0-9]+:\n(?:(?:(?:\(cd (?:\x27[^\x27\n]+\x27|[^\s\x27\n]+) && )?(?:\x27(?:[^\x27\n]*\/)?git\x27|(?:[^\s\x27\n]*\/)?git) --no-pager diff --no-index [^\n]*\n)|(?:\(cd (?:\x27[^\x27\n]+\x27|[^\s\x27\n]+) && (?:\x27(?:[^\x27\n]*\/)?diff\x27|(?:[^\s\x27\n]*\/)?diff) -u [^\n]*\)\n)|(?:(?:\x27(?:[^\x27\n]*\/)?diff\x27|(?:[^\s\x27\n]*\/)?diff) -u [^\n]*\n))?(?:diff --git |--- )/s
-          && $txt !~ /^Error:/m) {
-        return $plain_ok ? "unlogged-golden" : "test-failure";
-      }
-      if ($txt =~ /\AFile "(?:[^"]*\/)?dune", lines? [0-9]+(?:-[0-9]+)?, characters [0-9]+-[0-9]+:\n(?:[0-9]+ \|[^\n]*\n)+(?:[ \t]*\^+\n)?/s
-          && $txt !~ /^Error:/m) {
-        if ($plain_ok && $txt =~ /^(?:FAIL|FAILED):/m) {
-          return "unlogged-golden";
-        }
-        return "test-failure";
-      }
-      return "unclassified";
-    }
-    my $bk = classify_one($blog);
-    my $hk = classify_one($hlog);
-    print((($bk eq $hk && $bk ne "unclassified") ? $bk : "unclassified"), "\n");
-  ' "$mode" "$alias" "$plain_ok" "$blog" "$hlog"
+  perl -- "$pl" classify-nocorpus "$mode" "$alias" "$plain_ok" "$blog" "$hlog"
 }
 
 # An alias whose build fails alike on both sides and leaves no file contributes no corpus: its logs

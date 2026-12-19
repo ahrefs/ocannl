@@ -184,6 +184,7 @@ tools/test-ci-times.sh	tools/opam-env.sh
 tools/test-ci-times.sh	tools/test-ci-times.sh
 tools/test-codegen-corpus-diff.sh	scripts/harness-support.sh
 tools/test-codegen-corpus-diff.sh	test/operations/codegen_text_inventory.expected
+tools/test-codegen-corpus-diff.sh	tools/codegen-corpus-diff.pl	declares	-
 tools/test-codegen-corpus-diff.sh	tools/codegen-corpus-diff.sh
 tools/test-codegen-corpus-diff.sh	tools/credential-env.sh
 tools/test-codegen-corpus-diff.sh	tools/opam-env.sh
