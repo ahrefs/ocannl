@@ -35,6 +35,7 @@
 #
 # On no dune alias, like its siblings in CI's shell-harness job: the subject
 # runs `python3` under that exact name, which a host without one skips.
+# affected-reads: tools/ci-shard-shard.py tools/ci-shard-weigh.py tools/ci-shard-merge-weights.py tools/ci-shard-check-gap.py
 
 set -u
 
@@ -120,9 +121,20 @@ open(target, 'w').write(text)
 PY
   chmod +x "$repo/tools/ci-shard.sh"
 }
+install_py_helpers() {
+  cp "$HERE/ci-shard-shard.py" "$HERE/ci-shard-weigh.py" \
+     "$HERE/ci-shard-merge-weights.py" "$HERE/ci-shard-check-gap.py" "$repo/tools/"
+}
 install_subject "$SRC"
+install_py_helpers
 # The credential deny-list it sources beside itself (gh-ocannl-1280).
 cp "$HERE/credential-env.sh" "$repo/tools/credential-env.sh"
+py_mutant() { # FILE NAME AWK_PROGRAM: awk-mutate a sibling .py file and compile-check it
+  local file=$1 name=$2 prog=$3 out="$TMP/$2.py"
+  awk "$prog" "$file" >"$out" || return 1
+  PYTHONPYCACHEPREFIX="$TMP/pyc" python3 -m py_compile "$out" || return 1
+  printf '%s' "$out"
+}
 git -C "$repo" init -q
 git -C "$repo" add -- tools core apps test dune
 
@@ -492,9 +504,9 @@ done
 # canary alone. They run from the fixture repository's tools/, beside the
 # credential deny-list the subject sources.
 weigh_twin() { # ENTRY -> 0 when the twin ran and leaked the canary
-  local entry=$1 kind field twin="$repo/tools/weigh-twin.sh"
+  local entry=$1 kind field rc=0
   kind=${entry%%:*} field=${entry#*:}
-  python3 - "$SRC" "$twin" "${kind%%/*}" "${kind#*/}" "$field" <<'PY' || return 3
+  python3 - "$HERE/ci-shard-weigh.py" "$repo/tools/ci-shard-weigh.py" "${kind%%/*}" "${kind#*/}" "$field" <<'PY' || { cp "$HERE/ci-shard-weigh.py" "$repo/tools/ci-shard-weigh.py"; return 3; }
 import sys
 src, dst, cat, name, field = sys.argv[1:6]
 text = open(src).read()
@@ -508,7 +520,9 @@ for old, new in pairs:
     text = text.replace(old, new)
 open(dst, 'w').write(text)
 PY
-  bash "$twin" weigh "$TMP/trace" >"$TMP/twin.out" 2>"$TMP/twin.err" || return 4
+  subject weigh "$TMP/trace" >"$TMP/twin.out" 2>"$TMP/twin.err" || rc=4
+  cp "$HERE/ci-shard-weigh.py" "$repo/tools/ci-shard-weigh.py"
+  [ "$rc" = 0 ] || return "$rc"
   ! canary_free "$TMP/twin.out" "$TMP/twin.err"
 }
 for entry in $WEIGH_SECRET; do
@@ -520,17 +534,16 @@ for entry in $WEIGH_SECRET; do
     *) report 1 "$label" "the twin did not run; see $TMP/twin.err" ;;
   esac
 done
-rm -f "$repo/tools/weigh-twin.sh"
 
 # The twin crediting wall-clock, the unit gh-ocannl-1503 replaced: the
 # fixture's durations are three times its CPU, so every unit reads 3x.
-path=$(mutant weigh-wall-clock "/fields.get\\('cpu_ns', 0\\)/ { sub(/fields.get\\('cpu_ns', 0\\)/, \"fields.get('ns', 0)\") } { print }")
-if [ -z "$path" ] || cmp -s "$path" "$SRC"; then
+path=$(py_mutant "$HERE/ci-shard-weigh.py" weigh-wall-clock "/fields.get\\('cpu_ns', 0\\)/ { sub(/fields.get\\('cpu_ns', 0\\)/, \"fields.get('ns', 0)\") } { print }")
+if [ -z "$path" ] || cmp -s "$path" "$HERE/ci-shard-weigh.py"; then
   report 1 "negative control: weigh crediting wall-clock" "could not build the mutant"
 else
-  cp "$path" "$repo/tools/weigh-wall.sh"
-  bash "$repo/tools/weigh-wall.sh" weigh "$TMP/trace" >"$TMP/wall.out" 2>"$TMP/wall.err"
-  rm -f "$repo/tools/weigh-wall.sh"
+  cp "$path" "$repo/tools/ci-shard-weigh.py"
+  subject weigh "$TMP/trace" >"$TMP/wall.out" 2>"$TMP/wall.err"
+  cp "$HERE/ci-shard-weigh.py" "$repo/tools/ci-shard-weigh.py"
   ! diff -q "$TMP/weigh.expected" "$TMP/wall.out" >/dev/null && grep -qx 'sweep_components 27' "$TMP/wall.out"
   report $? "negative control: weigh crediting wall-clock" "see $TMP/wall.out $TMP/wall.err"
 fi
@@ -538,15 +551,14 @@ fi
 # The twin keyed by executable, the scheme gh-ocannl-1503 replaced: the same
 # trace and oracle must reject it (fx_softmax.exe's three tests in one
 # unit, the driver and the inline-test runner under their own names).
-path=$(mutant weigh-by-executable \
+path=$(py_mutant "$HERE/ci-shard-weigh.py" weigh-by-executable \
   '/cost\[unit_of\(fields, prog\)\]/ { sub(/unit_of\(fields, prog\)/, "(\"@rest\" if in_context(fields.get(\"dir\") or \"\") != split_dir else prog.removesuffix(\".exe\"))") } { print }')
-if [ -z "$path" ] || cmp -s "$path" "$SRC"; then
+if [ -z "$path" ] || cmp -s "$path" "$HERE/ci-shard-weigh.py"; then
   report 1 "negative control: weigh keyed by executable" "could not build the mutant"
 else
-  # Beside the credential deny-list the subject sources, as the canary twins run.
-  cp "$path" "$repo/tools/weigh-by-exe.sh"
-  bash "$repo/tools/weigh-by-exe.sh" weigh "$TMP/trace" >"$TMP/by-exe.out" 2>"$TMP/by-exe.err"
-  rm -f "$repo/tools/weigh-by-exe.sh"
+  cp "$path" "$repo/tools/ci-shard-weigh.py"
+  subject weigh "$TMP/trace" >"$TMP/by-exe.out" 2>"$TMP/by-exe.err"
+  cp "$HERE/ci-shard-weigh.py" "$repo/tools/ci-shard-weigh.py"
   ! diff -q "$TMP/weigh.expected" "$TMP/by-exe.out" >/dev/null &&
     grep -qx 'fx_softmax 15' "$TMP/by-exe.out"
   report $? "negative control: weigh keyed by executable" "see $TMP/by-exe.out $TMP/by-exe.err"
@@ -654,9 +666,9 @@ report $? "merge-weights credits a rule output to the unit that owns it, and fla
 # each for exactly that target.
 twin() { # LABEL AWK_PROGRAM EXPECTED_TARGET
   local path
-  path=$(mutant "$(printf '%s' "$1" | tr ' ' '-')" "$2") \
+  path=$(py_mutant "$HERE/ci-shard-shard.py" "$(printf '%s' "$1" | tr ' ' '-')" "$2") \
     || { report 1 "negative control: $1" "could not build the mutant"; return; }
-  install_subject "$path"
+  cp "$path" "$repo/tools/ci-shard-shard.py"
   if partition_holds "$TMP/twin.log"; then
     report 1 "negative control: $1" "the partition oracle accepted the mutant"
   elif ! grep -qxF -- "$3" "$TMP/twin.log"; then
@@ -664,7 +676,7 @@ twin() { # LABEL AWK_PROGRAM EXPECTED_TARGET
   else
     report 0 "negative control: $1"
   fi
-  install_subject "$SRC"
+  cp "$HERE/ci-shard-shard.py" "$repo/tools/ci-shard-shard.py"
 }
 twin "no split exclusion" \
   '/if d == split_dir and a in \(.runtest., .default.\):/ { match($0, /^ */); print substr($0, 1, RLENGTH) "if False:"; next } { print }' \
@@ -782,8 +794,8 @@ report $? "train: the fixture is restored after the refusals" "see $TMP/train-pa
 # The twin for the train reader: skip `subdir` stanzas instead of descending
 # into them, and the root's aggregate member disappears from every shard --
 # which the partition oracle must report as a member mismatch.
-path=$(mutant skip-subdir '/train_stanzas\(stanza\[2:\]/ { match($0, /^ */); print substr($0, 1, RLENGTH) "pass"; next } { print }') &&
-  install_subject "$path" && ! grep -q 'train_stanzas(stanza\[2:\]' "$repo/tools/ci-shard.sh"
+path=$(py_mutant "$HERE/ci-shard-shard.py" skip-subdir '/train_stanzas\(stanza\[2:\]/ { match($0, /^ */); print substr($0, 1, RLENGTH) "pass"; next } { print }') &&
+  cp "$path" "$repo/tools/ci-shard-shard.py" && ! grep -q 'train_stanzas(stanza\[2:\]' "$repo/tools/ci-shard-shard.py"
 twin_rc=$?
 if [ "$twin_rc" != 0 ]; then
   report 1 "negative control: train subdir stanzas skipped" "could not build the mutant"
@@ -794,7 +806,7 @@ else
     ! grep -qxF '@@sub2/train-sub' "$TMP/train-twin.log"
   report $? "negative control: train subdir stanzas skipped" "rejected for an unrelated reason; see $TMP/train-twin.log"
 fi
-install_subject "$SRC"
+cp "$HERE/ci-shard-shard.py" "$repo/tools/ci-shard-shard.py"
 
 # A text past what one argument holds (gh-ocannl-2014). Linux caps a single
 # argument at 131072 bytes (MAX_ARG_STRLEN) and macOS all of them together at
@@ -849,7 +861,7 @@ argument_twin() { # LABEL AWK_PROGRAM ORACLE
 argument_twin "the listing as an argument" \
   '{ sub(/ 3<<<"\$5"/, " \"$5\" 3<<<\"$5\"") } { print }' big_listing_holds
 argument_twin "merge-weights lines as arguments" \
-  '{ sub(/- "\$MIN_WEIGHT" 3<<</, "- \"$MIN_WEIGHT\" \"${runs[@]}\" 3<<<") } { print }' big_merge_holds
+  '{ sub(/ci-shard-merge-weights\.py" "\$MIN_WEIGHT" 3<<</, "ci-shard-merge-weights.py\" \"$MIN_WEIGHT\" \"${runs[@]}\" 3<<<") } { print }' big_merge_holds
 default_listings
 
 # The build steps start on different minutes. Each fixture also carries a training job.
@@ -878,11 +890,11 @@ PY_GAP_FIXTURE
 gap_fixture 00Z complete >"$TMP/gap.json"
 out=$(subject check-gap "$TMP/gap.json") && [[ $out == "ci-shard: "*"(gap 180s)" ]]
 report $? "main shard balance accepts exactly three minutes" "$out"
-path=$(mutant gap-at-threshold '{ sub(/if gap > timedelta/, "if gap >= timedelta"); print }')
-install_subject "$path"
+path=$(py_mutant "$HERE/ci-shard-check-gap.py" gap-at-threshold '{ sub(/if gap > timedelta/, "if gap >= timedelta"); print }')
+cp "$path" "$repo/tools/ci-shard-check-gap.py"
 out=$(subject check-gap "$TMP/gap.json") && [[ $out == "::warning title=Ubuntu main shard imbalance::"*"(gap 180s)" ]]
 report $? "negative control: a non-strict threshold triggers the warning at three minutes" "$out"
-install_subject "$SRC"
+cp "$HERE/ci-shard-check-gap.py" "$repo/tools/ci-shard-check-gap.py"
 gap_fixture 01Z complete >"$TMP/gap.json"
 out=$(subject check-gap "$TMP/gap.json") && [[ $out == "::warning title=Ubuntu main shard imbalance::"*"(gap 181s)" ]]
 report $? "main shard balance warns at three minutes and one second" "$out"
