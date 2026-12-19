@@ -31,7 +31,7 @@
 #
 # On no dune alias, like its siblings in CI's shell-harness job: the subject
 # runs `python3` under that exact name, which a host without one skips.
-# affected-reads: tools/action-durations.py
+# affected-reads: tools/action-durations.py tools/dune_trace_csexp.py
 set -u
 . "$(cd "$(dirname "$0")/../scripts" && pwd)/harness-support.sh"
 harness_args "$@"
@@ -323,7 +323,7 @@ inventory_leg() {
 leg "executed records cover only identified test processes from complete traces" inventory_leg
 
 mkdir -p "$TMP/repo/tools" "$TMP/repo/_build"
-cp "$SUBJECT" "$SUBJECT_PY" "$TMP/repo/tools/"
+cp "$SUBJECT" "$SUBJECT_PY" "$HERE/dune_trace_csexp.py" "$TMP/repo/tools/"
 cp "$TMP/trace" "$TMP/repo/_build/trace.csexp"
 leg "the default trace is _build/trace.csexp at the repository root" \
   exact "$TMP/repo/tools/action-durations.sh" default "$TMP/table.expected"
@@ -368,7 +368,7 @@ twin() { # NAME OLD NEW [OLD NEW]...: each OLD must occur exactly once
   shift
   dir=$TMP/twin-$name
   mkdir -p "$dir"
-  cp "$SUBJECT" "$dir/action-durations.sh"
+  cp "$SUBJECT" "$HERE/dune_trace_csexp.py" "$dir/"
   python3 - "$SUBJECT_PY" "$dir/action-durations.py" "$@" <<'PY'
 import sys
 src, dst, pairs = sys.argv[1], sys.argv[2], sys.argv[3:]

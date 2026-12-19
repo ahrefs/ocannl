@@ -13,6 +13,7 @@ Python programs compiled:
   tools/ci-timing.py
   tools/compare-bounded-outcomes.py
   tools/device-memory-load.py
+  tools/dune_trace_csexp.py
   tools/gpu-memory-census.py
   tools/merge-build-replay.py
   tools/replay-rules.py

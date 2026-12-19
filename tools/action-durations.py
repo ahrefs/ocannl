@@ -4,6 +4,9 @@ import posixpath
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from dune_trace_csexp import Bad, CLOSE, OPEN, Reader, Short
+
 path, rows, prog_re, group, tsv, dirs, processes_json, json_to, executed_to, test_rule_targets = (
     sys.argv[1], int(sys.argv[2]), *sys.argv[3:])
 try:
@@ -13,144 +16,40 @@ except re.error as e:
     sys.exit(2)
 data = open(path, 'rb').read()
 n = len(data)
-OPEN, CLOSE, COLON = 40, 41, 58
+reader = Reader(data)
 PROCESS = {b'prog', b'dir', b'target_files', b'exit', b'pid'}
 WANTED = {(b'process', b'start'): PROCESS, (b'process', b'finish'): PROCESS,
           (b'config', b'init'): {b'build_dir'}}
-
-
-class Short(Exception):
-    """The trace ends inside an event."""
-
-
-class Bad(Exception):
-    """Not canonical S-expressions; carries an offset, never trace bytes."""
-
-
-def atom(i):
-    # `N:bytes`; returns the (start, end) of the bytes and the next offset.
-    j = i
-    while j < n and 48 <= data[j] <= 57:
-        j += 1
-    if j >= n:
-        raise Short()
-    if j == i or data[j] != COLON:
-        raise Bad(i)
-    start = j + 1
-    end = start + int(data[i:j])
-    if end > n:
-        raise Short()
-    return start, end, end
-
-
-def skip(i):
-    # Step over one element, atom or list, without decoding any of it.
-    depth = 0
-    while True:
-        if i >= n:
-            raise Short()
-        if data[i] == OPEN:
-            depth += 1
-            i += 1
-        elif data[i] == CLOSE:
-            if depth == 0:
-                raise Bad(i)
-            depth -= 1
-            i += 1
-        else:
-            i = atom(i)[2]
-        if depth == 0:
-            return i
-
-
-def value(i):
-    # Decode one element: an atom as str, a list as a list.
-    if i >= n:
-        raise Short()
-    if data[i] != OPEN:
-        s, e, i = atom(i)
-        return data[s:e].decode('utf8', 'replace'), i
-    out, i = [], i + 1
-    while True:
-        if i >= n:
-            raise Short()
-        if data[i] == CLOSE:
-            return out, i + 1
-        v, i = value(i)
-        out.append(v)
-
-
-def skip_to_close(i):
-    while True:
-        if i >= n:
-            raise Short()
-        if data[i] == CLOSE:
-            return i + 1
-        i = skip(i)
-
-
-def head_atom(i):
-    if i >= n:
-        raise Short()
-    if data[i] == OPEN or data[i] == CLOSE:
-        return None, i
-    s, e, i = atom(i)
-    return data[s:e], i
-
-
-def time_slot(i):
-    # The third element is the event's time: `ts` or `(ts duration)`, in ns.
-    # Its atoms are checked as bytes and decoded only when all decimal digits.
-    if i >= n:
-        raise Short()
-    if data[i] != OPEN:
-        s, e, j = atom(i)
-        spans = [(s, e)]
-    else:
-        spans, j = [], i + 1
-        while True:
-            if j >= n:
-                raise Short()
-            if data[j] == CLOSE:
-                j += 1
-                break
-            if data[j] == OPEN:
-                return None, skip(i)
-            s, e, j = atom(j)
-            spans.append((s, e))
-    if spans and all(data[s:e].isdigit() for s, e in spans):
-        return [int(data[s:e]) for s, e in spans], j
-    return None, j
 
 
 def event(i):
     # One top-level event -> (kind, time, fields), with only whitelisted parts decoded.
     if data[i] != OPEN:
         raise Bad(i)
-    cat, i = head_atom(i + 1)
-    name, i = head_atom(i) if cat is not None else (None, i)
+    cat, i = reader.head_atom(i + 1)
+    name, i = reader.head_atom(i) if cat is not None else (None, i)
     if i >= n:
-        raise Short()
+        raise Short(i)
     if data[i] == CLOSE:
         return None, i + 1
-    t, i = time_slot(i)
+    t, i = reader.time_slot(i)
     wanted = WANTED.get((cat, name))
     if wanted is None:
-        return ((cat, name), t, None), skip_to_close(i)
+        return ((cat, name), t, None), reader.skip_to_close(i)
     fields = {}
     while True:
         if i >= n:
-            raise Short()
+            raise Short(i)
         if data[i] == CLOSE:
             return ((cat, name), t, fields), i + 1
         if data[i] != OPEN:
-            i = skip(i)
+            i = reader.skip(i)
             continue
-        key, j = head_atom(i + 1)
+        key, j = reader.head_atom(i + 1)
         if key in wanted:
-            v, j = value(j)
+            v, j = reader.value(j)
             fields[key.decode()] = v
-        i = skip_to_close(j)
+        i = reader.skip_to_close(j)
 
 
 events, i, truncated = [], 0, None

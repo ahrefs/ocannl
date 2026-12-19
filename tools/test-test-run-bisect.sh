@@ -16,7 +16,7 @@
 # were when it was one file, so a member's are not consecutive.
 #
 # Groups: #credentials (79, 90), #bisect (82, 121), #harness (86, 105), #hermetic (70).
-# affected-reads: tools/action-durations.py
+# affected-reads: tools/action-durations.py tools/dune_trace_csexp.py
 #
 # Legs:
 #  79. credentials never reach dune (gh-ocannl-1280): a run exporting GH_TOKEN

@@ -16,7 +16,7 @@
 # were when it was one file, so a member's are not consecutive.
 #
 # Groups: #width (29-34, 48, 49, 50, 51, 64, 52), #slot (53, 54, 55, 56, 57, 58, 93, 78, 88), #device (75, 76, 77, 91, 106, 128), #hermetic (70).
-# affected-reads: tools/action-durations.py
+# affected-reads: tools/action-durations.py tools/dune_trace_csexp.py
 #
 # Legs:
 #  29. the dxg width cap is injected, announced on stderr, written into the run

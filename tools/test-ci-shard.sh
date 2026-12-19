@@ -35,7 +35,7 @@
 #
 # On no dune alias, like its siblings in CI's shell-harness job: the subject
 # runs `python3` under that exact name, which a host without one skips.
-# affected-reads: tools/ci-shard-shard.py tools/ci-shard-weigh.py tools/ci-shard-merge-weights.py tools/ci-shard-check-gap.py
+# affected-reads: tools/ci-shard-shard.py tools/ci-shard-weigh.py tools/ci-shard-merge-weights.py tools/ci-shard-check-gap.py tools/dune_trace_csexp.py
 
 set -u
 
@@ -123,7 +123,8 @@ PY
 }
 install_py_helpers() {
   cp "$HERE/ci-shard-shard.py" "$HERE/ci-shard-weigh.py" \
-     "$HERE/ci-shard-merge-weights.py" "$HERE/ci-shard-check-gap.py" "$repo/tools/"
+     "$HERE/ci-shard-merge-weights.py" "$HERE/ci-shard-check-gap.py" \
+     "$HERE/dune_trace_csexp.py" "$repo/tools/"
 }
 install_subject "$SRC"
 install_py_helpers

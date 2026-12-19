@@ -106,11 +106,14 @@ test/operations/ci_matrix.sh	tools/ci-shard-shard.py	declares	-
 test/operations/ci_matrix.sh	tools/ci-shard-weigh.py	declares	-
 test/operations/ci_matrix.sh	tools/ci-shard.sh
 test/operations/ci_matrix.sh	tools/credential-env.sh
+test/operations/ci_matrix.sh	tools/dune_trace_csexp.py	declares	-
 test/operations/ci_matrix.sh	tools/opam-env.sh
 tools/test-action-durations.sh	scripts/harness-support.sh
 tools/test-action-durations.sh	tools/action-durations.py
 tools/test-action-durations.sh	tools/action-durations.py	declares	-
 tools/test-action-durations.sh	tools/action-durations.sh
+tools/test-action-durations.sh	tools/dune_trace_csexp.py
+tools/test-action-durations.sh	tools/dune_trace_csexp.py	declares	-
 tools/test-action-durations.sh	tools/opam-env.sh
 tools/test-action-durations.sh	tools/test-action-durations.sh
 tools/test-affected-tests.sh	benchmarks/box-gate.sh
@@ -166,6 +169,8 @@ tools/test-ci-shard.sh	tools/ci-shard-weigh.py
 tools/test-ci-shard.sh	tools/ci-shard-weigh.py	declares	-
 tools/test-ci-shard.sh	tools/ci-shard.sh
 tools/test-ci-shard.sh	tools/credential-env.sh
+tools/test-ci-shard.sh	tools/dune_trace_csexp.py
+tools/test-ci-shard.sh	tools/dune_trace_csexp.py	declares	-
 tools/test-ci-shard.sh	tools/opam-env.sh
 tools/test-ci-shard.sh	tools/test-ci-shard.sh
 tools/test-ci-times.sh	.github/workflows/ci.yml
@@ -347,6 +352,8 @@ tools/test-mutation-run.sh	tools/box-jobs.sh
 tools/test-mutation-run.sh	tools/credential-env.sh
 tools/test-mutation-run.sh	tools/device-probe.sh
 tools/test-mutation-run.sh	tools/dune-golden-families.sh
+tools/test-mutation-run.sh	tools/dune_trace_csexp.py
+tools/test-mutation-run.sh	tools/dune_trace_csexp.py	declares	-
 tools/test-mutation-run.sh	tools/fleet-worker-candidates.sh
 tools/test-mutation-run.sh	tools/mutant.sh
 tools/test-mutation-run.sh	tools/mutation-run.pl
@@ -460,6 +467,7 @@ tools/test-test-run-bisect.sh	tools/credential-env.sh
 tools/test-test-run-bisect.sh	tools/device-probe.sh
 tools/test-test-run-bisect.sh	tools/dune-golden-families.sh
 tools/test-test-run-bisect.sh	tools/dune-quiet.sh
+tools/test-test-run-bisect.sh	tools/dune_trace_csexp.py	declares	-
 tools/test-test-run-bisect.sh	tools/environment-refusals.sh
 tools/test-test-run-bisect.sh	tools/fleet-registry.sh
 tools/test-test-run-bisect.sh	tools/fleet-worker-candidates.sh
@@ -495,6 +503,7 @@ tools/test-test-run-devices.sh	tools/box-jobs.sh
 tools/test-test-run-devices.sh	tools/credential-env.sh
 tools/test-test-run-devices.sh	tools/device-probe.sh
 tools/test-test-run-devices.sh	tools/dune-golden-families.sh
+tools/test-test-run-devices.sh	tools/dune_trace_csexp.py	declares	-
 tools/test-test-run-devices.sh	tools/environment-refusals.sh
 tools/test-test-run-devices.sh	tools/fleet-registry.sh
 tools/test-test-run-devices.sh	tools/fleet-worker-candidates.sh
@@ -521,6 +530,7 @@ tools/test-test-run-digest.sh	tools/box-jobs.sh
 tools/test-test-run-digest.sh	tools/credential-env.sh
 tools/test-test-run-digest.sh	tools/device-probe.sh
 tools/test-test-run-digest.sh	tools/dune-golden-families.sh
+tools/test-test-run-digest.sh	tools/dune_trace_csexp.py	declares	-
 tools/test-test-run-digest.sh	tools/environment-refusals.sh
 tools/test-test-run-digest.sh	tools/fleet-registry.sh
 tools/test-test-run-digest.sh	tools/fleet-worker-candidates.sh

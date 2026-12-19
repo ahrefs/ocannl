@@ -14,7 +14,7 @@
 # and the fixtures the legs run against -- are tools/test-test-run-common.sh's
 # header. Leg numbers are the harness's, not this file's: they stayed as they
 # were when it was one file, so a member's are not consecutive.
-# affected-reads: tools/replay-rules.py tools/action-durations.py
+# affected-reads: tools/replay-rules.py tools/action-durations.py tools/dune_trace_csexp.py
 #
 # Groups: #repeat (9-25, 38, 83, 85-85e, 84), #digest (35, 36, 36b, 36c, 36d, 36e, 87, 68, 69, 71, 72, 73, 80-80c, 92), #fresh (81), #hermetic (70).
 #
