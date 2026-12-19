@@ -12688,6 +12688,171 @@ module Make (D : Driver) = struct
                        else state))
             : (seg_key * sketch_params) list * float * string option)
 
+  (* Phase 7 (rounds): iterative beam expansion, move enumeration/logging, round timing, and
+     displacement tracking (gh-ocannl-1137, gh-ocannl-1229, gh-ocannl-1360, gh-ocannl-1527,
+     gh-ocannl-1635). *)
+  let run_rounds (env : search_env) (st : search_state) =
+    (* [None] iff the beam is empty: no candidate timed and the baseline was not eligible (an
+       undispatched GPU baseline never enters the beam with a finite rank; a declined one does not
+       enter it at all). *)
+    st.pool.best <- List.hd st.pool.beam;
+    (* gh-ocannl-1635: the entries a round's decision set aside -- the beam an accepted round
+       replaced, the round a rejected one discarded -- oldest first. That decision compares the
+       round's readings with the incumbent's, taken in earlier windows, so the beam finals below
+       re-time the near-ties among them beside the final beam. *)
+    st.pool.displaced <- [];
+    let continue_ = ref true in
+    while
+      !continue_
+      && st.beam_rounds.n_rounds_run < env.cfg.rounds
+      && budget_allows env st
+           ~what:(Printf.sprintf "round %d" (st.beam_rounds.n_rounds_run + 1))
+           ~floor:false
+    do
+      st.beam_rounds.n_rounds_run <- st.beam_rounds.n_rounds_run + 1;
+      let head = Option.map (List.hd st.pool.beam) ~f:fst in
+      let per_entry =
+        List.mapi st.pool.beam ~f:(fun i (elem, ms) ->
+            (* On a GPU backend the beam can hold an incumbent that was never dispatched — the
+               serial baseline, whose [infinity] rank keeps it in the pool when fewer than
+               [beam_width] candidates were timed. Expanding it is worthwhile only through the moves
+               that can bind a hardware dimension (the [Tensorize] path the sketch comments
+               describe); every other move provably yields another undispatchable candidate, which
+               [try_spec]'s dispatchability skip drops after paying for its transform, codegen,
+               compile and link (16 such compiles per round on the gh-ocannl-543 chain). Pruned
+               moves are still counted in the census, so the refusal stays visible where it was
+               before. *)
+            let elem_dispatchable = dispatchable ~is_gpu:env.base.is_gpu elem.all_opts in
+            (* Passed INTO [menu] so the refusal precedes its per-unit cap (gh-ocannl-685 review):
+               applied afterwards, the cap would first share its 48 slots across categories whose
+               moves this predicate is about to reject, and a tensorize-rich unit would lose the
+               very proposals that are the beam's only route out of an undispatchable incumbent. The
+               census recording is unchanged and still happens per refused move, so the refusal
+               stays as visible as it was. *)
+            let admits op =
+              if elem_dispatchable || optop_can_bind_hardware op then true
+              else (
+                logf "menu prune (cannot parallelize an undispatched incumbent): %s"
+                  (optop_family op);
+                record_not_dispatched st.census.sc_declines ~origin:"beam_move"
+                  ~detail:
+                    (Printf.sprintf
+                       "%s on an incumbent binding no hardware dimension cannot bind one either"
+                       (optop_family op));
+                false)
+            in
+            (* gh-ocannl-1229 (see [round_expansion]): the units this entry's moves extend. The head
+               always expands in full. Units outside the scope are not even offered to [menu], so
+               they cost no legality check and leave no census record. *)
+            let differing =
+              match (env.cfg.round_expansion, head) with
+              | Expand_differing, Some head when i > 0 -> segments_differing head.form elem.form
+              | _ -> None
+            in
+            let expanded (u : unit_gen) =
+              match (env.cfg.round_expansion, differing) with
+              | _ when i = 0 -> true
+              | Expand_full, _ | Expand_differing, None -> true
+              | Expand_head, _ -> false
+              | Expand_differing, Some segs ->
+                  Option.exists u.u_segment ~f:(List.mem segs ~equal:Int.equal)
+            in
+            (* Per unit, in [elem.units]' order: whether the rule offered it to [menu], and the
+               round candidates its moves became (gh-ocannl-1360). *)
+            let per_unit =
+              List.map elem.units ~f:(fun u ->
+                  if expanded u then
+                    ( u,
+                      true,
+                      List.filter_map
+                        (menu ~admits ~is_cpu:env.base.is_cpu ~is_gpu:env.base.is_gpu
+                           ~limits:env.base.limits ~registry:u.u_registry u.u_opt) ~f:(fun op ->
+                          extend_spec ~digest_after:elem.digest_after elem.form u op) )
+                  else (u, false, []))
+            in
+            let entry =
+              {
+                entry_digest_tag = dshort elem.digest_after;
+                entry_segments_differing =
+                  Option.bind head ~f:(fun head -> segments_differing head.form elem.form);
+                entry_units =
+                  List.map per_unit ~f:(fun ((u : unit_gen), unit_expanded, c) ->
+                      { unit_segment = u.u_segment; unit_expanded; unit_moves = List.length c });
+              }
+            in
+            ( elem,
+              ms,
+              List.count per_unit ~f:(fun (_, e, _) -> e),
+              List.concat_map per_unit ~f:(fun (_, _, c) -> c),
+              entry ))
+      in
+      let cands = List.concat_map per_entry ~f:(fun (_, _, _, c, _) -> c) in
+      (* Recorded before any candidate is attempted, so a report emitted while the round is in
+         flight -- a fatal failure's, an abandonment's -- already carries it. *)
+      st.beam_rounds.recorded_round_moves <-
+        {
+          round_index = st.beam_rounds.n_rounds_run;
+          round_expansion_rule = round_expansion_name env.cfg.round_expansion;
+          round_entries = List.map per_entry ~f:(fun (_, _, _, _, e) -> e);
+        }
+        :: st.beam_rounds.recorded_round_moves;
+      (* gh-ocannl-1137: what the round expands. The beam is the [beam_width] fastest timed
+         candidates, and a near-tie sweep (the gh-ocannl-1166 composite playoff, a block-size
+         ladder) can fill it with variants of one schedule; [units differing] counts each entry's
+         units whose saved schedule differs from the incumbent's, so a beam of near-copies reads as
+         a column of small numbers, and [units expanded] says how many of its units the round's
+         [round_expansion] rule offered to the menu (gh-ocannl-1229). *)
+      (match per_entry with
+      | [] -> ()
+      | (head, _, _, _, _) :: _ ->
+          logf "round %d: %d candidate(s) from a beam of %d, expansion %s: %s"
+            st.beam_rounds.n_rounds_run (List.length cands) (List.length per_entry)
+            (round_expansion_name env.cfg.round_expansion)
+            (String.concat ~sep:"; "
+               (List.map per_entry ~f:(fun (elem, ms, n_units, c, _) ->
+                    Printf.sprintf
+                      "%s %.4f ms, %s units differing, %d of %d units expanded, %d move(s)"
+                      (dshort elem.digest_after) ms
+                      (Option.value_map
+                         (units_differing head.form elem.form)
+                         ~default:"resegmented" ~f:Int.to_string)
+                      n_units (List.length elem.units) (List.length c)))));
+      (* Ranked like the seed pass, but in a SECOND accumulator, because a round's decision compares
+         its own best against the incumbent and, if it wins, replaces the beam wholesale. Its
+         entries were released at their timings, like every candidate's. *)
+      st.pool.round <- [];
+      let round_admit entry =
+        st.pool.round <- keep_fastest_list ~beam_width:env.cfg.beam_width st.pool.round entry
+      in
+      progress_phase_begin env st (Round st.beam_rounds.n_rounds_run) (Some (List.length cands));
+      (* gh-ocannl-1527: a round candidate feeds only the round's own accumulator, which keeps its
+         [beam_width] fastest; once that is full, a reading over its slowest enters nothing, so that
+         is its window's hopeless reference. *)
+      let round_hopeless_against () =
+        if List.length st.pool.round >= env.cfg.beam_width then
+          Option.map (List.last st.pool.round) ~f:snd
+        else None
+      in
+      List.iter cands ~f:(fun spec ->
+          Option.iter
+            (timed_of (try_spec env st ~hopeless_against:round_hopeless_against spec))
+            ~f:round_admit);
+      match st.pool.round with
+      | [] -> continue_ := false
+      | (_, round_best_ms) :: _ ->
+          let incumbent_ms = Option.value_map st.pool.best ~default:Float.infinity ~f:snd in
+          if Float.(round_best_ms < incumbent_ms *. (1. -. min_progress)) then (
+            st.pool.displaced <- st.pool.displaced @ st.pool.beam;
+            st.pool.beam <- st.pool.round;
+            st.pool.best <- List.hd st.pool.beam)
+          else (
+            (* The round did not beat the incumbent by enough: the beam is unchanged, and the search
+               stops. *)
+            st.pool.displaced <- st.pool.displaced @ st.pool.round;
+            continue_ := false;
+            st.pool.round <- [])
+    done
+
   let tune_in_stream_scope ~settings_guard ~timing_state ?name ?search ?beam_width ?rounds ?repeats
       ?timing ?seed_block_sizes ?cache_dir ?keep_fraction ?max_split_reduce_sites ?timing_ctx
       ?abandon ?call_budget ?report ctx comp bindings : searched =
@@ -12899,177 +13064,7 @@ module Make (D : Driver) = struct
             List.iter seeds.se_pre_sweep_specs ~f:(run_seed env st);
             let sweeps = run_sweeps env st seed_inputs seeds in
             run_recombination_and_playoff env st seeds sweeps;
-            (* [None] iff the beam is empty: no candidate timed and the baseline was not eligible
-               (an undispatched GPU baseline never enters the beam with a finite rank; a declined
-               one does not enter it at all). *)
-            st.pool.best <- List.hd st.pool.beam;
-            (* gh-ocannl-1635: the entries a round's decision set aside -- the beam an accepted
-               round replaced, the round a rejected one discarded -- oldest first. That decision
-               compares the round's readings with the incumbent's, taken in earlier windows, so the
-               beam finals below re-time the near-ties among them beside the final beam. *)
-            st.pool.displaced <- [];
-            let continue_ = ref true in
-            while
-              !continue_
-              && st.beam_rounds.n_rounds_run < env.cfg.rounds
-              && budget_allows env st
-                   ~what:(Printf.sprintf "round %d" (st.beam_rounds.n_rounds_run + 1))
-                   ~floor:false
-            do
-              st.beam_rounds.n_rounds_run <- st.beam_rounds.n_rounds_run + 1;
-              let head = Option.map (List.hd st.pool.beam) ~f:fst in
-              let per_entry =
-                List.mapi st.pool.beam ~f:(fun i (elem, ms) ->
-                    (* On a GPU backend the beam can hold an incumbent that was never dispatched —
-                       the serial baseline, whose [infinity] rank keeps it in the pool when fewer
-                       than [beam_width] candidates were timed. Expanding it is worthwhile only
-                       through the moves that can bind a hardware dimension (the [Tensorize] path
-                       the sketch comments describe); every other move provably yields another
-                       undispatchable candidate, which [try_spec]'s dispatchability skip drops after
-                       paying for its transform, codegen, compile and link (16 such compiles per
-                       round on the gh-ocannl-543 chain). Pruned moves are still counted in the
-                       census, so the refusal stays visible where it was before. *)
-                    let elem_dispatchable = dispatchable ~is_gpu:env.base.is_gpu elem.all_opts in
-                    (* Passed INTO [menu] so the refusal precedes its per-unit cap (gh-ocannl-685
-                       review): applied afterwards, the cap would first share its 48 slots across
-                       categories whose moves this predicate is about to reject, and a
-                       tensorize-rich unit would lose the very proposals that are the beam's only
-                       route out of an undispatchable incumbent. The census recording is unchanged
-                       and still happens per refused move, so the refusal stays as visible as it
-                       was. *)
-                    let admits op =
-                      if elem_dispatchable || optop_can_bind_hardware op then true
-                      else (
-                        logf "menu prune (cannot parallelize an undispatched incumbent): %s"
-                          (optop_family op);
-                        record_not_dispatched st.census.sc_declines ~origin:"beam_move"
-                          ~detail:
-                            (Printf.sprintf
-                               "%s on an incumbent binding no hardware dimension cannot bind one \
-                                either"
-                               (optop_family op));
-                        false)
-                    in
-                    (* gh-ocannl-1229 (see [round_expansion]): the units this entry's moves extend.
-                       The head always expands in full. Units outside the scope are not even offered
-                       to [menu], so they cost no legality check and leave no census record. *)
-                    let differing =
-                      match (env.cfg.round_expansion, head) with
-                      | Expand_differing, Some head when i > 0 ->
-                          segments_differing head.form elem.form
-                      | _ -> None
-                    in
-                    let expanded (u : unit_gen) =
-                      match (env.cfg.round_expansion, differing) with
-                      | _ when i = 0 -> true
-                      | Expand_full, _ | Expand_differing, None -> true
-                      | Expand_head, _ -> false
-                      | Expand_differing, Some segs ->
-                          Option.exists u.u_segment ~f:(List.mem segs ~equal:Int.equal)
-                    in
-                    (* Per unit, in [elem.units]' order: whether the rule offered it to [menu], and
-                       the round candidates its moves became (gh-ocannl-1360). *)
-                    let per_unit =
-                      List.map elem.units ~f:(fun u ->
-                          if expanded u then
-                            ( u,
-                              true,
-                              List.filter_map
-                                (menu ~admits ~is_cpu:env.base.is_cpu ~is_gpu:env.base.is_gpu
-                                   ~limits:env.base.limits ~registry:u.u_registry u.u_opt)
-                                ~f:(fun op ->
-                                  extend_spec ~digest_after:elem.digest_after elem.form u op) )
-                          else (u, false, []))
-                    in
-                    let entry =
-                      {
-                        entry_digest_tag = dshort elem.digest_after;
-                        entry_segments_differing =
-                          Option.bind head ~f:(fun head -> segments_differing head.form elem.form);
-                        entry_units =
-                          List.map per_unit ~f:(fun ((u : unit_gen), unit_expanded, c) ->
-                              {
-                                unit_segment = u.u_segment;
-                                unit_expanded;
-                                unit_moves = List.length c;
-                              });
-                      }
-                    in
-                    ( elem,
-                      ms,
-                      List.count per_unit ~f:(fun (_, e, _) -> e),
-                      List.concat_map per_unit ~f:(fun (_, _, c) -> c),
-                      entry ))
-              in
-              let cands = List.concat_map per_entry ~f:(fun (_, _, _, c, _) -> c) in
-              (* Recorded before any candidate is attempted, so a report emitted while the round is
-                 in flight -- a fatal failure's, an abandonment's -- already carries it. *)
-              st.beam_rounds.recorded_round_moves <-
-                {
-                  round_index = st.beam_rounds.n_rounds_run;
-                  round_expansion_rule = round_expansion_name env.cfg.round_expansion;
-                  round_entries = List.map per_entry ~f:(fun (_, _, _, _, e) -> e);
-                }
-                :: st.beam_rounds.recorded_round_moves;
-              (* gh-ocannl-1137: what the round expands. The beam is the [beam_width] fastest timed
-                 candidates, and a near-tie sweep (the gh-ocannl-1166 composite playoff, a
-                 block-size ladder) can fill it with variants of one schedule; [units differing]
-                 counts each entry's units whose saved schedule differs from the incumbent's, so a
-                 beam of near-copies reads as a column of small numbers, and [units expanded] says
-                 how many of its units the round's [round_expansion] rule offered to the menu
-                 (gh-ocannl-1229). *)
-              (match per_entry with
-              | [] -> ()
-              | (head, _, _, _, _) :: _ ->
-                  logf "round %d: %d candidate(s) from a beam of %d, expansion %s: %s"
-                    st.beam_rounds.n_rounds_run (List.length cands) (List.length per_entry)
-                    (round_expansion_name env.cfg.round_expansion)
-                    (String.concat ~sep:"; "
-                       (List.map per_entry ~f:(fun (elem, ms, n_units, c, _) ->
-                            Printf.sprintf
-                              "%s %.4f ms, %s units differing, %d of %d units expanded, %d move(s)"
-                              (dshort elem.digest_after) ms
-                              (Option.value_map
-                                 (units_differing head.form elem.form)
-                                 ~default:"resegmented" ~f:Int.to_string)
-                              n_units (List.length elem.units) (List.length c)))));
-              (* Ranked like the seed pass, but in a SECOND accumulator, because a round's decision
-                 compares its own best against the incumbent and, if it wins, replaces the beam
-                 wholesale. Its entries were released at their timings, like every candidate's. *)
-              st.pool.round <- [];
-              let round_admit entry =
-                st.pool.round <-
-                  keep_fastest_list ~beam_width:env.cfg.beam_width st.pool.round entry
-              in
-              progress_phase_begin env st (Round st.beam_rounds.n_rounds_run)
-                (Some (List.length cands));
-              (* gh-ocannl-1527: a round candidate feeds only the round's own accumulator, which
-                 keeps its [beam_width] fastest; once that is full, a reading over its slowest
-                 enters nothing, so that is its window's hopeless reference. *)
-              let round_hopeless_against () =
-                if List.length st.pool.round >= env.cfg.beam_width then
-                  Option.map (List.last st.pool.round) ~f:snd
-                else None
-              in
-              List.iter cands ~f:(fun spec ->
-                  Option.iter
-                    (timed_of (try_spec env st ~hopeless_against:round_hopeless_against spec))
-                    ~f:round_admit);
-              match st.pool.round with
-              | [] -> continue_ := false
-              | (_, round_best_ms) :: _ ->
-                  let incumbent_ms = Option.value_map st.pool.best ~default:Float.infinity ~f:snd in
-                  if Float.(round_best_ms < incumbent_ms *. (1. -. min_progress)) then (
-                    st.pool.displaced <- st.pool.displaced @ st.pool.beam;
-                    st.pool.beam <- st.pool.round;
-                    st.pool.best <- List.hd st.pool.beam)
-                  else (
-                    (* The round did not beat the incumbent by enough: the beam is unchanged, and
-                       the search stops. *)
-                    st.pool.displaced <- st.pool.displaced @ st.pool.round;
-                    continue_ := false;
-                    st.pool.round <- [])
-            done;
+            run_rounds env st;
             (* gh-ocannl-1635: the beam finals ([finals_contenders]). The pool is every entry the
                search ranked as an incumbent: the final beam first, then [displaced], each entry
                once. Its contenders are recompiled from their saved forms -- every candidate's
