@@ -348,7 +348,8 @@
 #   - A changed `.ml`/`.mli` reaches the stanza whose module it is (by
 #     directory and module name: `foo.ml`, `foo.mli`, a `(select)` choice
 #     `foo.cudajit.ml` are `Foo`); failing that, in a directory with `tests`
-#     stanzas, the one named after it or else every one there, since dune does
+#     stanzas, the one named after it or else (unless the change deleted the
+#     file from the tree, gh-ocannl-2751) every one there, since dune does
 #     not describe their modules; failing that, the stanzas of its directory
 #     this build does not compile, and the path is UNMAPPED. A module the
 #     change DELETED (a revision form's `git diff --diff-filter=D`, the path
@@ -5329,8 +5330,13 @@ for my $p (@changed) {
     unless (@ix) {
       my @tests = grep { $st[$_]{kind} eq "tests" && $st[$_]{dir} eq $d } 0 .. $#st;
       my @named = grep { $st[$_]{units}{lcfirst $mod} } @tests;
-      @ix = @named ? @named : @tests;
-      $how = @named ? "test module $mod of" : "a module of a tests stanza here (dune does not describe theirs), so all of";
+      # Do not let the undescribed-tests fallback shadow the gh-ocannl-2671 deleted-file lookup
+      # (gh-ocannl-2751): a deleted module not naming a live tests stanza belongs to whatever the
+      # old dune file says, not to every tests stanza in the directory.
+      if (@named || !($deleted{$p} && !-e $p && !-l $p)) {
+        @ix = @named ? @named : @tests;
+        $how = @named ? "test module $mod of" : "a module of a tests stanza here (dune does not describe theirs), so all of";
+      }
     }
     if (my @disabled = @ix || @gen ? () : @{disabled_stanzas($d)}) {
       push @parts, "stanzas disabled on system $system: " . join(", ", map {
