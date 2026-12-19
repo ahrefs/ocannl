@@ -53,3 +53,40 @@ let attempted ~what ~name ~default f =
       Verdict.fail
         (Printf.sprintf "%s -- %s: the scan raised %s on a snippet that parses" what name exn);
       default
+
+(** [or_none ~on_unparsed ~on_raised f] runs [f] under {!run}, returning [Some v] on [Scanned v] or
+    calling [on_unparsed]/[on_raised] and returning [None]. Keeping the caller's refusal text at its
+    own [fail] site preserves {!Refusal_control_scan}'s enclosing-binding and format-literal key. *)
+let or_none ~on_unparsed ~on_raised f =
+  match run f with
+  | Scanned result -> Some result
+  | Unparsed where ->
+      on_unparsed where;
+      None
+  | Raised exn ->
+      on_raised exn;
+      None
+
+(** [or_default ~default ~on_unparsed ~on_raised f] is the non-option counterpart of {!or_none},
+    returning [default] on failure. *)
+let or_default ~default ~on_unparsed ~on_raised f =
+  match run f with
+  | Scanned result -> result
+  | Unparsed where ->
+      on_unparsed where;
+      default
+  | Raised exn ->
+      on_raised exn;
+      default
+
+(** [or_default_with ~default ~on_unparsed ~on_raised f] evaluates [default ()] only on failure (for
+    mutable defaults such as fresh hash tables). *)
+let or_default_with ~default ~on_unparsed ~on_raised f =
+  match run f with
+  | Scanned result -> result
+  | Unparsed where ->
+      on_unparsed where;
+      default ()
+  | Raised exn ->
+      on_raised exn;
+      default ()

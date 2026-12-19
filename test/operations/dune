@@ -968,7 +968,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules artifacts_lock_lifecycle)
- (libraries base stdio unix arrayjit.utils arrayjit.verdict))
+ (libraries base stdio unix arrayjit.utils arrayjit.verdict test_utils))
 
 (test
  ; ocannl-backend: none -- pure assembly parsing; no emission, runtime context or toolchain.
@@ -1013,6 +1013,7 @@
   mtime.clock.os
   arrayjit.utils
   test_scan
+  test_utils
   arrayjit.verdict))
 
 ; gh-ocannl-803/862: raw OCaml rename publication belongs in Utils.Atomic_file. The source glob is
@@ -3725,7 +3726,14 @@
   tile_mma_geometry.exe
   tile_mma_geometry.expected)
  (modules bridge_arm_coverage)
- (libraries base ocannl stdio unix arrayjit.verdict arrayjit.context))
+ (libraries
+  base
+  ocannl
+  stdio
+  unix
+  arrayjit.verdict
+  arrayjit.context
+  test_utils))
 
 (test
  (name broadcast_constant_init)
@@ -4132,6 +4140,7 @@
   fresh_process
   arrayjit.verdict
   interrupt_sweep
+  test_utils
   arrayjit.utils
   arrayjit.ir
   arrayjit.context)
@@ -5235,6 +5244,7 @@
   ocannl
   stdio
   unix
+  test_utils
   arrayjit.verdict
   arrayjit.context
   arrayjit.utils)
@@ -6084,7 +6094,14 @@
 (executable
  (name command_line_length_scan)
  (modules command_line_length_scan)
- (libraries base stdio unix test_scan arrayjit.verdict fresh_process))
+ (libraries
+  base
+  stdio
+  unix
+  test_scan
+  test_utils
+  arrayjit.verdict
+  fresh_process))
 
 (rule
  ; ocannl-backend: none -- reads dune files as text and links no backend.
@@ -8422,7 +8439,15 @@
 (executable
  (name env_var_deps)
  (modules env_var_deps)
- (libraries base stdio unix arrayjit.utils test_scan arrayjit.verdict ppxlib))
+ (libraries
+  base
+  stdio
+  unix
+  arrayjit.utils
+  test_scan
+  test_utils
+  arrayjit.verdict
+  ppxlib))
 
 (rule
  ; ocannl-backend: none -- links no backend: it reads dune files and OCaml sources as text.
@@ -13420,12 +13445,19 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules ocaml_source_cases)
- (libraries base ppxlib test_scan arrayjit.verdict))
+ (libraries base stdio unix ppxlib test_scan test_utils arrayjit.verdict))
 
 (executable
  (name ocamlformat_ignore_scan)
  (modules ocamlformat_ignore_scan)
- (libraries base stdio unix test_scan arrayjit.verdict fresh_process))
+ (libraries
+  base
+  stdio
+  unix
+  test_scan
+  test_utils
+  arrayjit.verdict
+  fresh_process))
 
 (rule
  ; ocannl-backend: none -- reads path lists and file existence only, and links no backend.
@@ -18659,7 +18691,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules source_inventory_cases)
- (libraries base stdio test_scan arrayjit.verdict unix))
+ (libraries base stdio test_scan test_utils arrayjit.verdict unix))
 
 (test
  ; ocannl-backend: none -- scans the builtin tables' and literal texts' tokens; it creates no
@@ -21320,7 +21352,14 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules utils_error_paths)
- (libraries base stdio unix stderr_capture arrayjit.utils arrayjit.verdict))
+ (libraries
+  base
+  stdio
+  unix
+  stderr_capture
+  arrayjit.utils
+  arrayjit.verdict
+  test_utils))
 
 ; gh-ocannl-2205: Assignments.collect_value_reads, the source-value dependencies of a program, beside
 ; the unchanged materialization guess guess_materialized.
@@ -22133,7 +22172,14 @@
 (executable
  (name workflow_job_timeouts)
  (modules workflow_job_timeouts)
- (libraries base stdio test_scan arrayjit.verdict fresh_process unix))
+ (libraries
+  base
+  stdio
+  test_scan
+  test_utils
+  arrayjit.verdict
+  fresh_process
+  unix))
 
 (rule
  ; ocannl-backend: none -- links no backend: it reads .github/workflows and .github/actions YAML,

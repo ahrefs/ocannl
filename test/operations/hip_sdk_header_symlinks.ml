@@ -4,6 +4,8 @@ open Verdict.Claims
 let ( / ) = Stdlib.Filename.concat
 let write path data = Stdio.Out_channel.write_all path ~data
 
+(* Kept local because this stanza belongs to [(package arrayjit)] and cannot link
+   [neural_nets_lib]'s private [test_utils] (ahrefs/ocannl#2939). *)
 let rec remove_tree path =
   match Unix.lstat path with
   | { Unix.st_kind = Unix.S_DIR; _ } ->

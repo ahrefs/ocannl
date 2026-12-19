@@ -57,4 +57,43 @@ let () =
       p "last_opt returns None on Lapply"
         (Option.is_none (Src.last_opt (Lapply (Lident "F", Lident "X"))));
       p "head finds leading identifier across Ldot and Lapply"
-        (String.equal (Src.head plain) "A" && String.equal (Src.head applied) "F"))
+        (String.equal (Src.head plain) "A" && String.equal (Src.head applied) "F"));
+  Verdict.case "Test_utils.with_tree and remove_tree" (fun () ->
+      let seen_root = ref "" in
+      let seen_data =
+        Test_utils.with_tree
+          [ ("nested/a.ml", "let a = 1\n"); ("b.ml", "let b = 2\n") ]
+          (fun root ->
+            seen_root := root;
+            Stdio.In_channel.read_all (Stdlib.Filename.concat root "nested/a.ml"))
+      in
+      p "with_tree writes nested relative files" (String.equal seen_data "let a = 1\n");
+      p "with_tree removes its scratch tree after returning"
+        (not (Stdlib.Sys.file_exists !seen_root));
+      let raises_invalid_arg f =
+        match f () with _ -> false | exception Invalid_argument _ -> true
+      in
+      p "with_tree refuses an absolute path"
+        (raises_invalid_arg (fun () -> Test_utils.with_tree [ ("/tmp/escape.ml", "x") ] ignore));
+      p "with_tree refuses a parent-traversal path"
+        (raises_invalid_arg (fun () -> Test_utils.with_tree [ ("../escape.ml", "x") ] ignore));
+      let outside = Stdlib.Filename.temp_dir "ocannl_remove_target_" "" in
+      let keep_file = Stdlib.Filename.concat outside "keep.txt" in
+      Stdio.Out_channel.write_all keep_file ~data:"intact\n";
+      Exn.protect
+        ~finally:(fun () -> Test_utils.remove_tree outside)
+        ~f:(fun () ->
+          let scratch = Stdlib.Filename.temp_dir "ocannl_remove_src_" "" in
+          let link = Stdlib.Filename.concat scratch "dir_link" in
+          (try Unix.symlink ~to_dir:true outside link with Unix.Unix_error _ -> ());
+          let locked = Stdlib.Filename.concat scratch "readonly_dir" in
+          Unix.mkdir locked 0o700;
+          Stdio.Out_channel.write_all (Stdlib.Filename.concat locked "f.txt") ~data:"x";
+          if not Stdlib.Sys.win32 then Unix.chmod locked 0o500;
+          Test_utils.remove_tree scratch;
+          p "remove_tree removes a tree containing a read-only directory and symlink"
+            (not (Stdlib.Sys.file_exists scratch));
+          p "remove_tree never follows a directory symlink into its target"
+            (Stdlib.Sys.file_exists keep_file);
+          Test_utils.remove_tree scratch;
+          p "remove_tree is a no-op on an absent path" (not (Stdlib.Sys.file_exists scratch))))

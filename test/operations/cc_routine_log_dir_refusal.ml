@@ -20,12 +20,7 @@ open Ocannl.Operation.DSL_modules
 module Train = Ocannl.Train
 open Verdict.Claims
 
-let rec remove_tree path =
-  if Stdlib.Sys.is_directory path then (
-    Array.iter (Stdlib.Sys.readdir path) ~f:(fun entry ->
-        remove_tree (Stdlib.Filename.concat path entry));
-    Stdlib.Sys.rmdir path)
-  else Stdlib.Sys.remove path
+let remove_tree = Test_utils.remove_tree
 
 (* [f ()] run with a fresh directory below the current one as the working directory, removed
    afterwards. *)

@@ -112,13 +112,7 @@ let fresh_dir tag =
   dir
 
 (* Best effort: on Windows this process's own open lock descriptors keep their files. *)
-let rec remove_tree path =
-  match Unix.lstat path with
-  | exception Unix.Unix_error _ -> ()
-  | { Unix.st_kind = Unix.S_DIR; _ } -> (
-      Array.iter (Stdlib.Sys.readdir path) ~f:(fun f -> remove_tree (Stdlib.Filename.concat path f));
-      try Unix.rmdir path with Unix.Unix_error _ -> ())
-  | _ -> ( try Stdlib.Sys.remove path with Stdlib.Sys_error _ -> ())
+let remove_tree = Test_utils.remove_tree
 
 (* Writes an artifact from [dir] (taking its lock), returning the lock's and the artifact's
    paths. *)

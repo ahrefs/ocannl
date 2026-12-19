@@ -113,22 +113,20 @@ let locks_of ~fail s =
 let init_calls_or_refusal ?(reader = Sources.generated_init_calls_in_source) ~fail ~source content =
   if not (Sources.could_call_generated_init content) then []
   else
-    match Test_scan.Scan_attempt.run (fun () -> reader content) with
-    | Scanned calls -> calls
-    | Unparsed where ->
+    Test_scan.Scan_attempt.or_default ~default:[]
+      ~on_unparsed:(fun where ->
         fail
           (Printf.sprintf
              "%s names `Generated` and does not parse as OCaml (%s) -- whether its program calls \
               the artifact initializer cannot be established"
-             source where);
-        []
-    | Raised exn ->
+             source where))
+      ~on_raised:(fun exn ->
         fail
           (Printf.sprintf
              "the Generated.init reader raised %s on %s, which parses -- a defect in the scanner \
               rather than in the source, so its program went unchecked"
-             exn source);
-        []
+             exn source))
+      (fun () -> reader content)
 
 (* The stanzas of one dune file, with the markers the shared contract attributes to each; every
    contract refusal is reported here. *)

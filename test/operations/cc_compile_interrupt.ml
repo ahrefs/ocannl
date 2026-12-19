@@ -444,15 +444,7 @@ let maybe_run_openmp_linkage_probe () =
 
 let () = maybe_run_openmp_linkage_probe ()
 let () = Sweep.maybe_run_child fresh_cases
-
-let rec remove_tree path =
-  if Stdlib.Sys.file_exists path then
-    if Stdlib.Sys.is_directory path then (
-      (if not Stdlib.Sys.win32 then try Unix.chmod path 0o700 with Unix.Unix_error _ -> ());
-      Array.iter (Stdlib.Sys.readdir path) ~f:(fun entry ->
-          remove_tree (Stdlib.Filename.concat path entry));
-      Unix.rmdir path)
-    else Stdlib.Sys.remove path
+let remove_tree = Test_utils.remove_tree
 
 let with_fresh_dir ~parent f =
   let dir = Stdlib.Filename.temp_file ~temp_dir:parent "child-" "" in

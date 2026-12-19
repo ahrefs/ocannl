@@ -184,6 +184,7 @@
   stdio
   unix
   fresh_process
+  test_utils
   config_reads
   arrayjit.utils
   arrayjit.ir

@@ -91,14 +91,7 @@ let write_file path data =
   mkdirs (Stdlib.Filename.dirname path);
   Out_channel.write_all path ~data
 
-let rec remove_tree path =
-  match Unix.lstat path with
-  | { Unix.st_kind = Unix.S_DIR; _ } ->
-      Array.iter (Stdlib.Sys.readdir path) ~f:(fun entry ->
-          remove_tree (Stdlib.Filename.concat path entry));
-      Unix.rmdir path
-  | _ -> Unix.unlink path
-  | exception Unix.Unix_error _ -> ()
+let remove_tree = Test_utils.remove_tree
 
 let run_child ~root ~exe ~excluded =
   let ignore_file = Stdlib.Filename.concat root ".ocamlformat-ignore" in

@@ -94,3 +94,65 @@ let with_bf16_auto f =
     CUDA and HIP (gh-ocannl-2195). *)
 let with_fp16_narrow f =
   with_policy (fun p -> { p with Ir.Numerics.fp16_arithmetic = Ir.Numerics.Fp16_narrow }) f
+
+(** [remove_tree path] recursively removes [path] and its descendants on a best-effort basis without
+    following symbolic links (audit TS-3, ahrefs/ocannl#2939).
+
+    {b Destination kinds (closed).} Inspected through [Unix.lstat]:
+    - absent or unstat-able path ([Unix.Unix_error]): no-op;
+    - directory ([Unix.S_DIR]): on POSIX, best-effort [Unix.chmod path 0o700] so read-only test
+      directories can be traversed and emptied, recursively removes children, then best-effort
+      [Unix.rmdir] (ignoring errors such as open Windows lock descriptors);
+    - any other entry kind (regular file [S_REG], symbolic link [S_LNK] — never followed, FIFO
+      [S_FIFO], socket [S_SOCK], block/character device [S_BLK]/[S_CHR]): best-effort [Unix.unlink].
+*)
+let rec remove_tree path =
+  match Unix.lstat path with
+  | exception Unix.Unix_error _ -> ()
+  | { Unix.st_kind = Unix.S_DIR; _ } -> (
+      (if not Stdlib.Sys.win32 then try Unix.chmod path 0o700 with Unix.Unix_error _ -> ());
+      let entries = try Stdlib.Sys.readdir path with Sys_error _ -> [||] in
+      Array.iter entries ~f:(fun entry -> remove_tree (Stdlib.Filename.concat path entry));
+      try Unix.rmdir path with Unix.Unix_error _ -> ())
+  | _ -> ( try Unix.unlink path with Unix.Unix_error _ -> ())
+
+(** [with_tree ?prefix files f] writes [files], each a relative path and its contents, under a fresh
+    temporary directory, applies [f] to that directory, and removes the whole tree afterwards via
+    {!remove_tree} (including if setup or [f] raises).
+
+    {b Destination kinds (closed).} Every target path is created inside the fresh temporary
+    directory as a new regular file (with intermediate directories created at [0o755]). Paths that
+    are non-relative, empty, or contain a [".."] component are refused with [Invalid_argument]
+    before any file is written. *)
+let with_tree ?(prefix = "ocannl_tree") files f =
+  let has_parent_component path =
+    String.split_on_chars path ~on:[ '/'; '\\' ]
+    |> List.exists ~f:(String.equal Stdlib.Filename.parent_dir_name)
+  in
+  List.iter files ~f:(fun (path, _) ->
+      if
+        String.is_empty path
+        || (not (Stdlib.Filename.is_relative path))
+        || has_parent_component path
+      then invalid_arg ("Test_utils.with_tree: not a relative path inside root: " ^ path));
+  let root = Stdlib.Filename.temp_dir prefix "" in
+  Exn.protect
+    ~finally:(fun () -> remove_tree root)
+    ~f:(fun () ->
+      let rec directories path =
+        let parent = Stdlib.Filename.dirname path in
+        if String.equal parent Stdlib.Filename.current_dir_name || String.equal parent path then []
+        else parent :: directories parent
+      in
+      let made =
+        List.concat_map files ~f:(fun (path, _) -> directories path)
+        |> List.dedup_and_sort ~compare:String.compare
+        (* Parents before children: a parent is the shorter path. *)
+        |> List.sort ~compare:(fun a b -> Int.compare (String.length a) (String.length b))
+      in
+      List.iter made ~f:(fun dir ->
+          try Unix.mkdir (Stdlib.Filename.concat root dir) 0o755
+          with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+      List.iter files ~f:(fun (path, data) ->
+          Out_channel.write_all (Stdlib.Filename.concat root path) ~data);
+      f root)

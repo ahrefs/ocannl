@@ -17,14 +17,7 @@ let write path =
   mkdirs (Stdlib.Filename.dirname path);
   Out_channel.write_all path ~data:"fixture\n"
 
-let rec remove_tree path =
-  match Unix.lstat path with
-  | { Unix.st_kind = Unix.S_DIR; _ } ->
-      Array.iter (Stdlib.Sys.readdir path) ~f:(fun entry ->
-          remove_tree (Stdlib.Filename.concat path entry));
-      Unix.rmdir path
-  | _ -> Unix.unlink path
-  | exception Unix.Unix_error _ -> ()
+let remove_tree = Test_utils.remove_tree
 
 let () =
   let root = Stdlib.Filename.temp_dir "source inventory " " sandbox" in

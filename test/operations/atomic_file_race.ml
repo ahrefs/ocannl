@@ -42,15 +42,7 @@ let listing () =
 
 let staging_leftovers () = List.filter (listing ()) ~f:AF.is_staging_file
 let generated_staging_names = ref []
-
-let rec remove_tree path =
-  match Unix.lstat path with
-  | { Unix.st_kind = Unix.S_DIR; _ } ->
-      Array.iter (Stdlib.Sys.readdir path) ~f:(fun entry ->
-          remove_tree (Stdlib.Filename.concat path entry));
-      Unix.rmdir path
-  | _ -> Unix.unlink path
-  | exception Unix.Unix_error _ -> ()
+let remove_tree = Test_utils.remove_tree
 
 (* Recursively, because not every fixture here is a file: the publication leg builds a staging TREE
    and publishes it as one, and the sweep leg creates a directory of its own. A run interrupted

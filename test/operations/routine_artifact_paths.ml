@@ -222,16 +222,8 @@ let () =
     Unix.mkdir base 0o755;
     base
   in
-  let rec rm_rf path =
-    match (Unix.lstat path).Unix.st_kind with
-    | Unix.S_DIR ->
-        Array.iter (Stdlib.Sys.readdir path) ~f:(fun e -> rm_rf (Stdlib.Filename.concat path e));
-        Unix.rmdir path
-    | _ -> Unix.unlink path
-    | exception Unix.Unix_error _ -> ()
-  in
   Exn.protect
-    ~finally:(fun () -> rm_rf scratch_root)
+    ~finally:(fun () -> Test_utils.remove_tree scratch_root)
     ~f:(fun () ->
       let prefix = "gh2549_lookup_prefix" in
       let bf_root = Stdlib.Filename.concat scratch_root "build_files" in

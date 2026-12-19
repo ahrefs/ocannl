@@ -7592,10 +7592,12 @@ let leg_gate_allowed_paths =
       "Test_utils.Asm_census.metal_compiler";
       "Test_utils.Asm_census.metal_toolchain_version";
       "Test_utils.Descriptors.count";
+      "Test_utils.remove_tree";
       "Test_utils.with_bf16_auto";
       "Test_utils.with_fp16_auto";
       "Test_utils.with_fp16_narrow";
       "Test_utils.with_policy";
+      "Test_utils.with_tree";
       "Utils.debug_log_from_routines";
       "Utils.default_exit_stream_teardown_timeout";
       "Utils.get_global_arg";
