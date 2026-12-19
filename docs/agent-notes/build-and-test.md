@@ -6685,17 +6685,21 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   For force-pushed-over PR heads that never reach master (gh-ocannl-2884), `tools/owed-run.sh prune
   [--dry-run] --superseded-by <merged head>` (accepting either the merged PR's head SHA or its
   merge commit SHA) or `tools/owed-run.sh prune [--dry-run] --pr <N>` deletes the
-  `refs/owed-runs/<sha>` refs (covering both run records and waivers) of that merged PR's earlier
-  heads from its GitHub GraphQL force-push and commit timeline (pinned to `--hostname github.com`,
-  plus non-master, non-base ancestors of each force-push tip when the PR's base and merge history
-  can be established locally). It never deletes the merged head itself, any commit on the PR's base
-  or merge first parent, any head reachable from master (re-read after `open-pr-heads` so a
-  concurrently merging head cannot slip through), or the current head of any open PR (snapshotted
-  right before deletion, with `--force-with-lease` against each ref's observed OID); unmerged PRs,
+  `refs/owed-runs/<sha>` refs (covering both run records and waivers) of commits GitHub itself
+  recorded on that PR's GraphQL timeline (`HEAD_REF_FORCE_PUSHED_EVENT` before/after commits and
+  `PULL_REQUEST_COMMIT` commits, pinned to `--hostname github.com`). The PR must have
+  `baseRefName == "master"` with its `mergeCommit` reachable from `refs/heads/master`; any other
+  PR is refused. `prune` does not walk git ancestry (`git rev-list`), so stacked or retargeted PRs
+  cannot reach another branch's records. It never deletes the merged head itself, any head
+  reachable from master (re-read after `open-pr-heads` so a concurrently merging head cannot slip
+  through), or the current head of any open PR (snapshotted right before deletion, with
+  `--force-with-lease` against each ref's observed OID); unmerged PRs, non-master merges,
   ambiguous/unmatched SHAs, shallow clones and lookup errors fail closed (exit 2, nothing deleted).
-  Commits force-pushed before a PR existed leave no GitHub PR timeline event and are outside its
-  scope. `--dry-run` prints what would be deleted and pushes nothing; offline harnesses override
-  the GitHub lookup with `OCANNL_TOOL_OWED_RUN_PR_LOOKUP`.
+  Out of scope by design: commits buried below a force-pushed-over tip on a multi-commit branch
+  (e.g. `878f7facc` under staging#2714's `b524816c`) and force-pushes made before the PR opened
+  (no GitHub PR timeline event, e.g. staging#2812). `--dry-run` prints what would be deleted and
+  pushes nothing; offline harnesses override the GitHub lookup with
+  `OCANNL_TOOL_OWED_RUN_PR_LOOKUP`.
 - **Scoped owed Linux shell leg (gh-ocannl-2414, gh-ocannl-2541).** On non-Linux hosts (`uname -s` != `Linux`),
   `tools/merge-build-check.sh` owes a Linux shell leg when the head side's diff touches a `*.sh`
   source (including base-side renames) reached by the harness census
