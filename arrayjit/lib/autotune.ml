@@ -7837,6 +7837,95 @@ module Search_state_parts = struct
         ~default:(spec_label spec)
     in
     (label, spec, digest)
+
+  (* Phase 5 (driver-free): sweep results snapshot, key ordering, seeded cut bar, and seeded-plan
+     start choice (G13 stage e, AT-5 step 8). *)
+  type sweep_results = {
+    sw_coarse_running : (seg_key * sketch_params) list;
+    sw_coarse_running_ms : float option;
+    sw_coarse_swept_against : (seg_key * (seg_key * sketch_params) list) list;
+    sw_fine_running : (seg_key * sketch_params) list;
+    sw_fine_running_ms : float option;
+    sw_fine_swept_against : (seg_key * (seg_key * sketch_params) list) list;
+    sw_sr_running : (sr_site * int) list;
+    sw_sr_running_ms : float option;
+  }
+
+  let without_seg_key key choices = List.filter choices ~f:(fun (k, _) -> not (equal_seg_key k key))
+
+  (* The order a sweep decides its keys in. Heaviest key first: its weight is its segment count
+     times the roofline score of its best-scored sketch, so the keys whose geometries differ most,
+     whose gaps can absorb a noisy backdrop, are decided first, and the near-tie keys last, in the
+     smallest backdrop. A key the model cannot score keeps its enumeration order, after the scored
+     ones. [what] names the keys in the log. *)
+  let heaviest_first_entries ~accum_prec ~static_indices ~limits ~pre_of ~what entries =
+    let weighed =
+      List.map entries ~f:(fun ((key, ps) as entry) ->
+          let weight =
+            Option.bind (List.Assoc.find pre_of ~equal:equal_seg_key key) ~f:(fun pre ->
+                (* A sketch that does not construct here is left unscored, as the candidate compile
+                   would decline it. *)
+                List.filter_map ps ~f:(fun p ->
+                    match sketch_schedule ~accum_prec ~p pre with
+                    | Error _ -> None
+                    | Ok sched -> model_score ~static_indices ~limits pre sched)
+                |> List.min_elt ~compare:Float.compare
+                |> Option.map ~f:(fun s -> Float.of_int (List.length key.key_units) *. s))
+          in
+          logf "staffed: %s %s weighs %s" what (seg_key_tag key)
+            (Option.value_map weight ~default:"unscored" ~f:(Printf.sprintf "%.6e"));
+          (entry, weight))
+    in
+    let scored, unscored = List.partition_tf weighed ~f:(fun (_, w) -> Option.is_some w) in
+    List.map
+      (List.stable_sort scored ~compare:(fun (_, a) (_, b) -> Option.compare Float.compare b a)
+      @ unscored)
+      ~f:fst
+
+  (* gh-ocannl-1697: what a seeded single's reading must undercut to matter, given the running
+     seeded composite's reading [running_ms] -- the window's hopeless reference. A single joins only
+     by reading faster than the running composite, and otherwise it feeds only the beam: with rounds
+     to run, a full beam's slowest entry is the bar (a reading over it enters nothing, as for a
+     whole-routine seed); with none, the beam finals' too -- a reading within [finals_margin] of the
+     head and among the beam's [beam_width] fastest is re-timed beside it ({!finals_contenders}), so
+     the bar is the head over that margin, or the full beam's slowest entry where that is lower. The
+     reference is the larger of the two bars, and [None] -- a window timed in full -- while either
+     is unknown. *)
+  let seeded_cut_reference_state ~(cfg : search_settings) ~seeded_cut_on ~(beam : ('a * float) list)
+      running_ms =
+    if not seeded_cut_on then None
+    else
+      Option.bind running_ms ~f:(fun running ->
+          let full = List.length beam >= cfg.beam_width in
+          let slowest () = Option.map (List.last beam) ~f:snd in
+          let beam_bar =
+            if cfg.rounds = 0 then
+              Option.map (List.hd beam) ~f:(fun (_, head) ->
+                  let finals =
+                    if Float.(cfg.finals_margin > 0.) then head *. (1. +. cfg.finals_margin)
+                    else head
+                  in
+                  match slowest () with
+                  | Some last when full -> Float.min finals last
+                  | Some _ | None -> finals)
+            else if full then slowest ()
+            else None
+          in
+          Option.map beam_bar ~f:(Float.max running))
+
+  (* The seeded plan's choice for a key: its decision rule ({!seeded_params}, probed and validated
+     as {!seeded_decisions} does) applied to the key's own segment. The plan's recorded decisions
+     cannot be matched to the keys: they were taken on the split routine, under the untuned
+     pipeline's segmentation without the search's zero fold, so a recorded digest equals no key's
+     (on gpt2_mini/CUDA the composite started empty), and two keys of one structure but different
+     placements would share a digest's decision (Codex P2 on PR #1215). The rule is the plan's whole
+     gate ({!seeded_segment_params}: a threshold, or gh-ocannl-1253's ranked [auto]); where it seeds
+     nothing ([gpu_default_sketch_min_reduction=0], another backend) no key has a start. *)
+  let seeded_choice_of ~(seeded_plan_value : seeded_plan option Lazy.t) ~pre_of key =
+    Option.bind (Lazy.force seeded_plan_value) ~f:(fun plan ->
+        Option.bind plan.sp_start ~f:(fun start ->
+            Option.bind (List.Assoc.find pre_of ~equal:equal_seg_key key) ~f:(fun pre ->
+                Option.map (start.decide pre) ~f:(fun p -> (key, p)))))
 end
 
 (* gh-ocannl-1421: how a lowering's code accesses each tensor node -- ["r"], ["w"], ["rw"], or ["-"]
@@ -11886,6 +11975,467 @@ module Make (D : Driver) = struct
           in
           `Finals (Poly.equal who `Challenger, finals_ms, other_ms))
 
+  (* Phase 5 (sweepers): running-composite sweeps (coarse/fine sketch, split-reduce, and seeded
+     split/segment sweeps) plus the single-phase dispatch (gh-ocannl-1138, gh-ocannl-1664,
+     gh-ocannl-1697). *)
+  let heaviest_first (env : search_env) ~pre_of ~what entries =
+    heaviest_first_entries ~accum_prec:env.base.accum_prec ~static_indices:env.static_indices
+      ~limits:env.base.limits ~pre_of ~what entries
+
+  (* One running composite over [keys], each with one choice: a segmentation's sketches (coarse, or
+     fine: gh-ocannl-574), or the split-reduce sites' block counts, returned as a [sweeper] record:
+     the composite, its time when a window timed exactly it, per swept key the staff its sweep ran
+     against (for the playoff), and the sweep of one key, which returns that key's results in its
+     own backdrop. [single key staff choice] is the candidate; [describe] names a choice for the
+     log; [on_fallback], when given, counts the bare retries. Keys compare by [equal_key] and
+     choices structurally. [mode] is [`Staffed], or [`Seeded reference] for a seeded sweep
+     (gh-ocannl-1697), whose singles are cut against [reference] of the running composite's
+     reading. *)
+  let sweeper (env : search_env) (st : search_state) ?(on_fallback = ignore) ~mode ~equal_key ~keys
+      ~single ~describe () =
+    let running = ref [] and running_ms = ref None and swept_against = ref [] in
+    (* The schedule whose window took [running_ms], with the digest it timed when known: the
+       incumbent a staffed join's finals re-times. *)
+    let running_src = ref None in
+    (* gh-ocannl-1697: a seeded sweep's singles are whole seeded routines, each cut as hopeless
+       against [reference] of the running composite's reading, and calibrated at the seeded plan's
+       settled depth ({!prior_depth_agrees}). *)
+    let try_single spec =
+      match mode with
+      | `Staffed -> try_spec env st spec
+      | `Seeded reference ->
+          try_spec env st
+            ~hopeless_against:(fun () -> reference !running_ms)
+            ~hopeless_ratio:seeded_hopeless_ratio ?prior_depth:(seeded_depth st.digests) spec
+    in
+    let without key choices = List.filter choices ~f:(fun (k, _) -> not (equal_key k key)) in
+    let in_key_order choices =
+      List.filter_map keys ~f:(fun k ->
+          Option.map (List.Assoc.find choices ~equal:equal_key k) ~f:(fun p -> (k, p)))
+    in
+    let sweep_key (key, ps) =
+      let staff = without key !running in
+      let bare = ref [] in
+      (* A staffed single of this key admitted shows the staff compatible with it, so any later
+         refusal is the seed's own and is not retried bare (Codex P1 on PR #1215: a cap on the first
+         refused bare retry stopped the retries of a key whose staff was the culprit after one seed
+         that was invalid on its own). Until then, every refusal is retried. *)
+      let staff_admitted = ref false in
+      swept_against := (key, staff) :: !swept_against;
+      let current = List.Assoc.find !running ~equal:equal_key key in
+      let ps =
+        match current with
+        | Some q -> q :: List.filter ps ~f:(fun p -> not (Poly.equal p q))
+        | None -> ps
+      in
+      (* Each result carries the schedule its reading was taken on ([running_src]'s form). *)
+      let results =
+        List.filter_map ps ~f:(fun p ->
+            match (current, !running_ms) with
+            | Some q, Some ms when Poly.equal p q ->
+                (* The running composite itself, timed already: not compiled again, and proof the
+                   staff is compatible with the key (Codex P2 on PR #1215). *)
+                staff_admitted := true;
+                Some (p, ms, !running_src)
+            | _ -> (
+                let spec = single key staff p in
+                match try_single spec with
+                | Timed (((c : compiled), ms) as r) ->
+                    admit_beam ~beam_width:env.cfg.beam_width st r;
+                    staff_admitted := true;
+                    Some (p, ms, Some (spec, Some c.digest_after))
+                | Dedup (Some ms) ->
+                    staff_admitted := true;
+                    Some (p, ms, Some (spec, None))
+                | Declined when (not (List.is_empty staff)) && not !staff_admitted ->
+                    on_fallback ();
+                    logf "%s: refused with its staff; retrying it bare" (spec_label spec);
+                    let bare_spec = single key [] p in
+                    (match try_single bare_spec with
+                    | Timed (((c : compiled), ms) as r) ->
+                        admit_beam ~beam_width:env.cfg.beam_width st r;
+                        bare := (p, ms, Some (bare_spec, Some c.digest_after)) :: !bare
+                    (* A bare twin already timed under its digest still ranks (Codex P2 on PR
+                       #1215). *)
+                    | Dedup (Some ms) -> bare := (p, ms, Some (bare_spec, None)) :: !bare
+                    | Dedup None | Declined | Unranked -> ());
+                    None
+                | Dedup None | Declined | Unranked -> None))
+      in
+      let by_time (_, a, _) (_, b, _) = Float.compare a b in
+      (* gh-ocannl-1698: whether [challenger] (read [ms] on [src]) beats the incumbent (read
+         [incumbent_ms] on [incumbent_src]). Their readings come from different windows -- the
+         incumbent's usually from an earlier key's sweep -- so, in a staffed sweep, a near tie of
+         the two is settled by a finals ([finals_settle]); a seeded sweep's joins, and a pair whose
+         schedules are unknown, compare the readings. Returns the verdict and the log's note on how
+         it was reached. *)
+      let beats ~challenger ~ms ~src ~incumbent_ms ~incumbent_src =
+        match (mode, incumbent_src, src) with
+        | `Staffed, Some (i_spec, i_digest), Some (c_spec, c_digest) -> (
+            match
+              finals_settle env st ~what:"staffed finals" ~counts:st.staffed.staffed_finals
+                ~incumbent:(lazy (finals_contender st i_spec i_digest), incumbent_ms)
+                ~challenger:(lazy (finals_contender st c_spec c_digest), ms)
+            with
+            | `Readings (wins, why) -> (wins, why)
+            | `Finals (wins, finals_ms, other_ms) ->
+                let challenger_finals, incumbent_finals =
+                  if wins then (finals_ms, other_ms) else (other_ms, finals_ms)
+                in
+                let note =
+                  Printf.sprintf "; in shared windows %.4f ms against %.4f ms" challenger_finals
+                    incumbent_finals
+                in
+                if not wins then
+                  logf "staffed: %s stays out of the running composite (%.4f ms, %.4f ms%s)"
+                    challenger ms incumbent_ms note;
+                (wins, note))
+        | _ -> (Float.(ms < incumbent_ms), "")
+      in
+      (* The incumbent in this backdrop: the composite's own choice for the key as timed here, or
+         else the running composite itself, timed whole -- for a key with no choice, the key on its
+         preset (Codex P1 on PR #1215: a key whose every single was slower than its preset used to
+         join anyway, and later keys were swept around the slower composite). *)
+      let current_result =
+        Option.bind current ~f:(fun q -> List.find results ~f:(fun (p, _, _) -> Poly.equal p q))
+      in
+      let incumbent =
+        match current_result with
+        | Some (_, ms, src) -> Some (ms, src)
+        | None -> Option.map !running_ms ~f:(fun ms -> (ms, !running_src))
+      in
+      (match List.min_elt results ~compare:by_time with
+      | Some (p, ms, src) ->
+          (* The fastest in this backdrop replaces the incumbent only by beating it: by being
+             faster, or in a near tie by winning their finals; a tie keeps it. The incumbent's own
+             choice is no challenger. *)
+          let joins, note =
+            if Option.exists current ~f:(Poly.equal p) then (false, "")
+            else
+              match incumbent with
+              | None -> (true, "")
+              | Some (incumbent_ms, incumbent_src) ->
+                  let wins, note =
+                    beats ~challenger:(describe key p) ~ms ~src ~incumbent_ms ~incumbent_src
+                  in
+                  (wins, Printf.sprintf " against %.4f ms%s" incumbent_ms note)
+          in
+          if joins then (
+            logf "staffed: %s joins the running composite (%.4f ms%s)" (describe key p) ms note;
+            running := in_key_order ((key, p) :: without key !running);
+            running_ms := Some ms;
+            running_src := src)
+          else
+            Option.iter current_result ~f:(fun (_, q_ms, q_src) ->
+                running_ms := Some q_ms;
+                running_src := q_src)
+      | None -> (
+          (* Every staffed single of the key was refused, and some of its bare retries were admitted
+             (Codex P1 on PR #1215): the key cannot join this staff, since the composite holding
+             both is exactly the code refused. A bare single IS the composite of its key alone, a
+             whole routine like the running composite, so the faster of the two carries on; a
+             running composite never timed as a whole yields. *)
+          match List.min_elt !bare ~compare:by_time with
+          | Some (p, ms, src) -> (
+              let replaces =
+                match !running_ms with
+                | None -> Some ""
+                | Some incumbent_ms ->
+                    let wins, note =
+                      beats ~challenger:(describe key p) ~ms ~src ~incumbent_ms
+                        ~incumbent_src:!running_src
+                    in
+                    Option.some_if wins (Printf.sprintf " against %.4f ms%s" incumbent_ms note)
+              in
+              match replaces with
+              | Some note ->
+                  logf "staffed: %s replaces the running composite, refused with it (%.4f ms%s)"
+                    (describe key p) ms note;
+                  running := [ (key, p) ];
+                  running_ms := Some ms;
+                  running_src := src
+              | None -> ())
+          | None -> ()));
+      (* What the key's sweep timed in one backdrop: its staffed singles, or failing those its bare
+         retries. *)
+      List.map
+        (if List.is_empty results then List.rev !bare else results)
+        ~f:(fun (p, ms, _) -> (p, ms))
+    in
+    let start choices = running := in_key_order choices in
+    { running; running_ms; swept_against; start; sweep_key }
+
+  (* A segmentation's sketch sweeper, its keys in [heaviest_first] order. *)
+  let sketch_sweeper (env : search_env) (st : search_state) ~plan ~fine ~keys =
+    let ({ running; start; sweep_key; _ } as composite) =
+      sweeper env st ~mode:`Staffed ~equal_key:equal_seg_key ~keys
+        ~on_fallback:(fun () ->
+          st.staffed.n_backdrop_fallbacks <- st.staffed.n_backdrop_fallbacks + 1)
+        ~single:(fun key staff p -> Fiss (F_sketch { plan; entries = [ (key, p) ]; staff; fine }))
+        ~describe:(fun key p ->
+          Printf.sprintf "%ssegment %s: %s"
+            (if fine then "fine " else "")
+            (seg_key_tag key) (spec_label (Whole (W_sketch p))))
+        ()
+    in
+    let sweep ~pre_of ~start:choices entries =
+      start choices;
+      if not (List.is_empty !running) then
+        logf "staffed: the running %scomposite starts from %s"
+          (if fine then "fine " else "")
+          (fiss_sketch_label ~fine !running);
+      List.iter
+        (heaviest_first env ~pre_of ~what:(if fine then "fine segment" else "segment") entries)
+        ~f:(fun ((key, _) as entry) ->
+          let results = sweep_key entry in
+          st.fiss_sketch.fiss_single_results <-
+            List.rev_map results ~f:(fun (p, ms) -> (key, fine, (p, ms)))
+            @ st.fiss_sketch.fiss_single_results)
+    in
+    { composite; sweep }
+
+  let seeded_cut_reference (env : search_env) (st : search_state) ~seeded_cut_on running_ms =
+    seeded_cut_reference_state ~cfg:env.cfg ~seeded_cut_on ~beam:st.pool.beam running_ms
+
+  (* gh-ocannl-1664: the seeded sweep. Every single is [plan] with the key's choice swapped and the
+     other keys' changed choices as its staff ([F_swap]); a key the sweep has not changed keeps the
+     plan's own decision, so the running composite starts AS the plan, at its timed reading, and a
+     key's incumbent is the running composite whole. Its readings feed no per-key ranking: every one
+     is a whole seeded routine, ranked by the beam with the rest. *)
+  let seeded_sweep_run (env : search_env) (st : search_state) ~seeded_cut_on ~start_ms plan entries
+      pre =
+    let { running; running_ms; sweep_key; _ } =
+      sweeper env st
+        ~mode:(`Seeded (seeded_cut_reference env st ~seeded_cut_on))
+        ~equal_key:equal_seg_key ~keys:(List.map entries ~f:fst)
+        ~single:(fun key staff p -> Fiss (F_swap { plan; entries = [ (key, p) ]; staff }))
+        ~describe:(fun key p ->
+          Printf.sprintf "seeded segment %s: %s" (seg_key_tag key) (spec_label (Whole (W_sketch p))))
+        ()
+    in
+    running_ms := start_ms;
+    logf "seeded singles: %d candidate(s) over %d segment key(s) of %s"
+      st.seeded.n_seeded_single_candidates (List.length entries) (seeded_plan_label plan);
+    List.iter (heaviest_first env ~pre_of:pre ~what:"seeded segment" entries)
+      ~f:(fun ((key, _) as entry) ->
+        let before = List.Assoc.find !running ~equal:equal_seg_key key in
+        ignore (sweep_key entry : (sketch_params * float) list);
+        let after = List.Assoc.find !running ~equal:equal_seg_key key in
+        if not (Option.equal Poly.equal before after) then
+          st.seeded.n_seeded_single_joins <- st.seeded.n_seeded_single_joins + 1)
+
+  (* gh-ocannl-1697: the seeded split sweep, before the segment sweep. Each split single is the
+     running seeded plan with one split-reduce site's choice changed -- another block count of the
+     search's menu, or unsplit, or split where the plan leaves it whole -- and the plan re-derived
+     over that split routine by its own rule ([F_resplit], {!seeded_resplit}), so it reads on the
+     plan's basis rather than around the presets an [F_split] single timed every segment on. The
+     sites are the search's own ([max_split_reduce_sites] of {!split_reduce_sites}, heaviest first),
+     detected on the lowering the plan was derived on, whose split sites are the plan's own. A
+     site's fastest single joins the running plan only by reading faster than it, and the later
+     sites change the joined plan. Before the segment sweep, because a split it joins re-cuts the
+     segments the segment sweep's keys address: that sweep enumerates its menu on the plan this one
+     leaves. Returns that plan and its reading. *)
+  let seeded_split_sweep (env : search_env) (st : search_state) ~seeded_cut_on ~sr_num_blocks
+      (plan : seeded_plan) =
+    let pristine = Option.value env.base.base_pristine ~default:env.base.base_opt in
+    let sites =
+      List.take
+        (split_reduce_sites ~static_indices:env.static_indices pristine)
+        env.cfg.max_split_reduce_sites
+    in
+    let same = same_split_site in
+    let running = ref plan and running_ms = ref (seeded_ms st.digests) in
+    List.iter sites ~f:(fun site ->
+        let current =
+          List.find_map !running.sp_split ~f:(fun (t, b) -> if same t site then Some b else None)
+        in
+        let choices =
+          None
+          :: List.filter_map sr_num_blocks ~f:(fun b ->
+              if 2 * b <= site.sr_red then Some (Some b) else None)
+          |> List.filter ~f:(fun c -> not (Option.equal Int.equal c current))
+        in
+        let from = seeded_plan_digest !running in
+        let results =
+          List.filter_map choices ~f:(fun blocks ->
+              let split =
+                List.filter_map !running.sp_split ~f:(fun ((t, _) as entry) ->
+                    if same t site then Option.map blocks ~f:(fun b -> (t, b)) else Some entry)
+                @
+                match (current, blocks) with
+                | None, Some b -> [ (site, b) ]
+                | Some _, _ | None, None -> []
+              in
+              let label = seeded_resplit_label ~from site blocks in
+              let t0 = Unix.gettimeofday () in
+              (* No derivation once the budget is spent: the attempt would not start. *)
+              if not (budget_allows env st ~what:label ~floor:false) then None
+              else
+                match seeded_resplit ~memo:env.base.seeded_memo_v !running split pristine with
+                | None ->
+                    logf "seeded split: %s: the plan does not re-derive; not seeded" label;
+                    None
+                | Some derived when String.equal (seeded_plan_digest derived) from ->
+                    logf "seeded split: %s: re-derives the running plan; not seeded" label;
+                    None
+                | Some derived -> (
+                    logf "seeded split: %s: re-derived in %.3f s as %s" label
+                      (Unix.gettimeofday () -. t0)
+                      (seeded_plan_label derived);
+                    st.seeded.n_seeded_split_candidates <- st.seeded.n_seeded_split_candidates + 1;
+                    let spec = Fiss (F_resplit { from; site; blocks; plan = derived }) in
+                    match
+                      try_spec env st
+                        ~hopeless_against:(fun () ->
+                          seeded_cut_reference env st ~seeded_cut_on !running_ms)
+                        ~hopeless_ratio:seeded_hopeless_ratio ?prior_depth:(seeded_depth st.digests)
+                        spec
+                    with
+                    | Timed ((_, ms) as r) ->
+                        admit_beam ~beam_width:env.cfg.beam_width st r;
+                        Some (derived, ms)
+                    | Dedup (Some ms) -> Some (derived, ms)
+                    | Dedup None | Declined | Unranked -> None))
+        in
+        match List.min_elt results ~compare:(fun (_, a) (_, b) -> Float.compare a b) with
+        | Some (derived, ms)
+          when Option.for_all !running_ms ~f:(fun running -> Float.(ms < running)) ->
+            logf "seeded split: %s joins the running seeded plan (%.4f ms%s)"
+              (seeded_plan_label derived) ms
+              (Option.value_map !running_ms ~default:"" ~f:(Printf.sprintf " < %.4f ms"));
+            st.seeded.n_seeded_split_joins <- st.seeded.n_seeded_split_joins + 1;
+            running := derived;
+            running_ms := Some ms
+        | Some _ | None -> ());
+    (!running, !running_ms)
+
+  (* gh-ocannl-1388: a refused window drops its digest from [seen] so that an equivalent later seed
+     can measure it, but no later seed reproduces the seeded plan, so its floor would be lost to one
+     contended window. Retried once, after the seed pass, or before the seeded sweep, whose
+     incumbent is the plan's reading (gh-ocannl-1664). Still unmeasured after that, [seeded_ms]
+     stays [None] and says so. *)
+  let retry_seeded (env : search_env) (st : search_state) ~seeded_retried seeded_specs =
+    List.iter seeded_specs ~f:(fun spec ->
+        if
+          (not !seeded_retried)
+          && Option.is_none (seeded_ms st.digests)
+          && Option.exists st.digests.seeded_seed_digest
+               ~f:(Hash_set.mem st.digests.contended_digests)
+        then (
+          seeded_retried := true;
+          logf "%s: its window was refused; retrying the seeded plan once" (spec_label spec);
+          Option.iter
+            (timed_of (try_spec env st spec))
+            ~f:(admit_beam ~beam_width:env.cfg.beam_width st)))
+
+  (* gh-ocannl-1138: the running composite. A single timed with every other segment on its preset
+     measures the routine around a backdrop that can be ten times the composite it would join
+     (gh-ocannl-1166: 23.2 ms around a 2.4 ms composite on gpt2_mini/CUDA), so the search's best
+     stayed flat until the recombination composites it timed last. Instead the coarse keys are swept
+     one at a time, each single staffed with the running composite's choice for every other key: the
+     composite starts from the seeded untuned plan's sketches (matched to the keys by structural
+     digest) and, after a key's sweep, takes that key's fastest single. Times are compared only
+     within one key's sweep, where the backdrop is the same; the composite's own choice for the key
+     is swept first, at the composite's time when that composite was already timed, so a slower
+     replacement leaves it as it was. A staffed single that is refused, not merely contended, is
+     retried once bare, so one invalid choice in the staff cannot mask the key's seeds; once a key's
+     bare retry is refused too, its seeds fail on their own and its refusals stop being retried. *)
+  let run_sweeps (env : search_env) (st : search_state) (seed_inputs : seed_menu_inputs)
+      (seeds : seed_enumeration) : sweep_results =
+    let staffed = env.cfg.staffed_singles in
+    let seeded_cut_on = Seam.get seeded_hopeless_cut in
+    let seeded_choice ~pre_of key =
+      seeded_choice_of ~seeded_plan_value:env.base.seeded_plan_value ~pre_of key
+    in
+    let { composite = { running; running_ms; swept_against; _ }; sweep } =
+      sketch_sweeper env st ~plan:seeds.se_coarse_plan ~fine:false
+        ~keys:(List.map seeds.se_fiss_sketch_entries ~f:fst)
+    in
+    let {
+      composite =
+        {
+          running = fine_running;
+          running_ms = fine_running_ms;
+          swept_against = fine_swept_against;
+          _;
+        };
+      sweep = fine_sweep;
+    } =
+      sketch_sweeper env st ~plan:seeds.se_fine_plan ~fine:true
+        ~keys:(List.map seeds.se_fine_all_entries ~f:fst)
+    in
+    (* The split-reduce sites' running composite: each site's block count, swept over the sites in
+       [se_sr_sites]' cost order (heaviest first already), each single's prelude staffed with the
+       other sites' choices. It starts empty, not from the seeded plan's split: every segment of a
+       split candidate runs its preset whatever the prelude, so the seeded split would not shrink
+       the backdrop the way the seeded sketches do, and its sites, detected on the pristine
+       lowering, would match the search's only by target and extents. *)
+    let same_site a b = Idx.equal_symbol a.sr_axis b.sr_axis in
+    let { running = sr_running; running_ms = sr_running_ms; sweep_key = sr_sweep_key; _ } =
+      sweeper env st ~mode:`Staffed ~equal_key:same_site ~keys:seeds.se_sr_sites
+        ~single:(fun s staff b -> Fiss (F_split { sites = [ (s, b) ]; staff }))
+        ~describe:(fun s b -> "split site " ^ split_site_label (s, b))
+        ()
+    in
+    let seeded_retried = ref false in
+    (* Its own phase, with no total announced: a bare retry or a start choice outside the menu adds
+       an attempt, and a start choice already timed takes one away (Codex P2 on PR #1215). The
+       seeded sweep likewise. *)
+    (match seeds.se_seeded_singles_plan with
+    | Some plan ->
+        retry_seeded env st ~seeded_retried seeds.se_seeded_specs;
+        progress_phase_begin env st Seeded None;
+        let plan, start_ms =
+          seeded_split_sweep env st ~seeded_cut_on ~sr_num_blocks:seeds.se_sr_num_blocks plan
+        in
+        let entries, pre = seeded_menu seed_inputs plan in
+        st.seeded.n_seeded_single_candidates <-
+          List.sum (module Int) entries ~f:(fun (_, ps) -> List.length ps);
+        seeded_sweep_run env st ~seeded_cut_on ~start_ms plan entries pre
+    | None when staffed ->
+        progress_phase_begin env st Staffed None;
+        sweep ~pre_of:seeds.se_coarse_pre
+          ~start:
+            (Seam.get on_staffed_start ~menu:seeds.se_fiss_sketch_entries
+               (List.filter_map seeds.se_fiss_sketch_entries ~f:(fun (key, _) ->
+                    seeded_choice ~pre_of:seeds.se_coarse_pre key)))
+          seeds.se_fiss_sketch_entries;
+        (* The fine segmentation's own composite (gh-ocannl-574), swept over the keys the finer cuts
+           made new. A key the cuts left unchanged keeps its digest and first unit, so it is the
+           coarse key and carries the coarse composite's choice; a new one starts from the seeded
+           plan's, where its refinement cut the same segment. *)
+        if not (List.is_empty seeds.se_fine_new_entries) then
+          fine_sweep ~pre_of:seeds.se_fine_pre
+            ~start:
+              (List.filter_map seeds.se_fine_all_entries ~f:(fun (key, _) ->
+                   (* An unchanged key is the coarse key: its coarse sweep decided it, a key left on
+                      its preset included, and the fine sweep does not revisit it (Codex P2 on PR
+                      #1215). Only a new key takes the seeded rule's start. *)
+                   if List.Assoc.mem seeds.se_fine_new_entries key ~equal:equal_seg_key then
+                     seeded_choice ~pre_of:seeds.se_fine_pre key
+                   else
+                     Option.map (List.Assoc.find !running ~equal:equal_seg_key key) ~f:(fun p ->
+                         (key, p))))
+            seeds.se_fine_new_entries
+    | None -> List.iter seeds.se_coarse_single_specs ~f:(run_seed env st));
+    List.iter seeds.se_post_sweep_specs ~f:(run_seed env st);
+    if staffed && not (List.is_empty seeds.se_sr_specs) then
+      List.iter seeds.se_sr_sites ~f:(fun s ->
+          match List.filter seeds.se_sr_num_blocks ~f:(fun b -> 2 * b <= s.sr_red) with
+          | [] -> ()
+          | blocks -> ignore (sr_sweep_key (s, blocks) : (int * float) list));
+    retry_seeded env st ~seeded_retried seeds.se_seeded_specs;
+    {
+      sw_coarse_running = !running;
+      sw_coarse_running_ms = !running_ms;
+      sw_coarse_swept_against = !swept_against;
+      sw_fine_running = !fine_running;
+      sw_fine_running_ms = !fine_running_ms;
+      sw_fine_swept_against = !fine_swept_against;
+      sw_sr_running = !sr_running;
+      sw_sr_running_ms = !sr_running_ms;
+    }
+
   let tune_in_stream_scope ~settings_guard ~timing_state ?name ?search ?beam_width ?rounds ?repeats
       ?timing ?seed_block_sizes ?cache_dir ?keep_fraction ?max_split_reduce_sites ?timing_ctx
       ?abandon ?call_budget ?report ctx comp bindings : searched =
@@ -12096,550 +12646,7 @@ module Make (D : Driver) = struct
             let staffed = env.cfg.staffed_singles in
             progress_phase_begin env st Seeds (Some seeds.se_total_candidates);
             List.iter seeds.se_pre_sweep_specs ~f:(run_seed env st);
-            (* gh-ocannl-1138: the running composite. A single timed with every other segment on its
-               preset measures the routine around a backdrop that can be ten times the composite it
-               would join (gh-ocannl-1166: 23.2 ms around a 2.4 ms composite on gpt2_mini/CUDA), so
-               the search's best stayed flat until the recombination composites it timed last.
-               Instead the coarse keys are swept one at a time, each single staffed with the running
-               composite's choice for every other key: the composite starts from the seeded untuned
-               plan's sketches (matched to the keys by structural digest) and, after a key's sweep,
-               takes that key's fastest single. Times are compared only within one key's sweep,
-               where the backdrop is the same; the composite's own choice for the key is swept
-               first, at the composite's time when that composite was already timed, so a slower
-               replacement leaves it as it was. A staffed single that is refused, not merely
-               contended, is retried once bare, so one invalid choice in the staff cannot mask the
-               key's seeds; once a key's bare retry is refused too, its seeds fail on their own and
-               its refusals stop being retried. *)
-            let without key choices =
-              List.filter choices ~f:(fun (k, _) -> not (equal_seg_key k key))
-            in
-            (* One running composite over [keys], each with one choice: a segmentation's sketches
-               (coarse, or fine: gh-ocannl-574), or the split-reduce sites' block counts, returned
-               as a [sweeper] record: the composite, its time when a window timed exactly it, per
-               swept key the staff its sweep ran against (for the playoff), and the sweep of one
-               key, which returns that key's results in its own backdrop. [single key staff choice]
-               is the candidate; [describe] names a choice for the log; [fallbacks], when given,
-               counts the bare retries. Keys compare by [equal_key] and choices structurally. [mode]
-               is [`Staffed], or [`Seeded reference] for a seeded sweep (gh-ocannl-1697), whose
-               singles are cut against [reference] of the running composite's reading. *)
-            let sweeper ?(on_fallback = ignore) ~mode ~equal_key ~keys ~single ~describe () =
-              let running = ref [] and running_ms = ref None and swept_against = ref [] in
-              (* The schedule whose window took [running_ms], with the digest it timed when known:
-                 the incumbent a staffed join's finals re-times. *)
-              let running_src = ref None in
-              (* gh-ocannl-1697: a seeded sweep's singles are whole seeded routines, each cut as
-                 hopeless against [reference] of the running composite's reading, and calibrated at
-                 the seeded plan's settled depth ({!prior_depth_agrees}). *)
-              let try_single spec =
-                match mode with
-                | `Staffed -> try_spec env st spec
-                | `Seeded reference ->
-                    try_spec env st
-                      ~hopeless_against:(fun () -> reference !running_ms)
-                      ~hopeless_ratio:seeded_hopeless_ratio ?prior_depth:(seeded_depth st.digests)
-                      spec
-              in
-              let without key choices =
-                List.filter choices ~f:(fun (k, _) -> not (equal_key k key))
-              in
-              let in_key_order choices =
-                List.filter_map keys ~f:(fun k ->
-                    Option.map (List.Assoc.find choices ~equal:equal_key k) ~f:(fun p -> (k, p)))
-              in
-              let sweep_key (key, ps) =
-                let staff = without key !running in
-                let bare = ref [] in
-                (* A staffed single of this key admitted shows the staff compatible with it, so any
-                   later refusal is the seed's own and is not retried bare (Codex P1 on PR #1215: a
-                   cap on the first refused bare retry stopped the retries of a key whose staff was
-                   the culprit after one seed that was invalid on its own). Until then, every
-                   refusal is retried. *)
-                let staff_admitted = ref false in
-                swept_against := (key, staff) :: !swept_against;
-                let current = List.Assoc.find !running ~equal:equal_key key in
-                let ps =
-                  match current with
-                  | Some q -> q :: List.filter ps ~f:(fun p -> not (Poly.equal p q))
-                  | None -> ps
-                in
-                (* Each result carries the schedule its reading was taken on ([running_src]'s
-                   form). *)
-                let results =
-                  List.filter_map ps ~f:(fun p ->
-                      match (current, !running_ms) with
-                      | Some q, Some ms when Poly.equal p q ->
-                          (* The running composite itself, timed already: not compiled again, and
-                             proof the staff is compatible with the key (Codex P2 on PR #1215). *)
-                          staff_admitted := true;
-                          Some (p, ms, !running_src)
-                      | _ -> (
-                          let spec = single key staff p in
-                          match try_single spec with
-                          | Timed (((c : compiled), ms) as r) ->
-                              admit_beam ~beam_width:env.cfg.beam_width st r;
-                              staff_admitted := true;
-                              Some (p, ms, Some (spec, Some c.digest_after))
-                          | Dedup (Some ms) ->
-                              staff_admitted := true;
-                              Some (p, ms, Some (spec, None))
-                          | Declined when (not (List.is_empty staff)) && not !staff_admitted ->
-                              on_fallback ();
-                              logf "%s: refused with its staff; retrying it bare" (spec_label spec);
-                              let bare_spec = single key [] p in
-                              (match try_single bare_spec with
-                              | Timed (((c : compiled), ms) as r) ->
-                                  admit_beam ~beam_width:env.cfg.beam_width st r;
-                                  bare := (p, ms, Some (bare_spec, Some c.digest_after)) :: !bare
-                              (* A bare twin already timed under its digest still ranks (Codex P2 on
-                                 PR #1215). *)
-                              | Dedup (Some ms) -> bare := (p, ms, Some (bare_spec, None)) :: !bare
-                              | Dedup None | Declined | Unranked -> ());
-                              None
-                          | Dedup None | Declined | Unranked -> None))
-                in
-                let by_time (_, a, _) (_, b, _) = Float.compare a b in
-                (* gh-ocannl-1698: whether [challenger] (read [ms] on [src]) beats the incumbent
-                   (read [incumbent_ms] on [incumbent_src]). Their readings come from different
-                   windows -- the incumbent's usually from an earlier key's sweep -- so, in a
-                   staffed sweep, a near tie of the two is settled by a finals ([finals_settle]); a
-                   seeded sweep's joins, and a pair whose schedules are unknown, compare the
-                   readings. Returns the verdict and the log's note on how it was reached. *)
-                let beats ~challenger ~ms ~src ~incumbent_ms ~incumbent_src =
-                  match (mode, incumbent_src, src) with
-                  | `Staffed, Some (i_spec, i_digest), Some (c_spec, c_digest) -> (
-                      match
-                        finals_settle env st ~what:"staffed finals"
-                          ~counts:st.staffed.staffed_finals
-                          ~incumbent:(lazy (finals_contender st i_spec i_digest), incumbent_ms)
-                          ~challenger:(lazy (finals_contender st c_spec c_digest), ms)
-                      with
-                      | `Readings (wins, why) -> (wins, why)
-                      | `Finals (wins, finals_ms, other_ms) ->
-                          let challenger_finals, incumbent_finals =
-                            if wins then (finals_ms, other_ms) else (other_ms, finals_ms)
-                          in
-                          let note =
-                            Printf.sprintf "; in shared windows %.4f ms against %.4f ms"
-                              challenger_finals incumbent_finals
-                          in
-                          if not wins then
-                            logf
-                              "staffed: %s stays out of the running composite (%.4f ms, %.4f ms%s)"
-                              challenger ms incumbent_ms note;
-                          (wins, note))
-                  | _ -> (Float.(ms < incumbent_ms), "")
-                in
-                (* The incumbent in this backdrop: the composite's own choice for the key as timed
-                   here, or else the running composite itself, timed whole -- for a key with no
-                   choice, the key on its preset (Codex P1 on PR #1215: a key whose every single was
-                   slower than its preset used to join anyway, and later keys were swept around the
-                   slower composite). *)
-                let current_result =
-                  Option.bind current ~f:(fun q ->
-                      List.find results ~f:(fun (p, _, _) -> Poly.equal p q))
-                in
-                let incumbent =
-                  match current_result with
-                  | Some (_, ms, src) -> Some (ms, src)
-                  | None -> Option.map !running_ms ~f:(fun ms -> (ms, !running_src))
-                in
-                (match List.min_elt results ~compare:by_time with
-                | Some (p, ms, src) ->
-                    (* The fastest in this backdrop replaces the incumbent only by beating it: by
-                       being faster, or in a near tie by winning their finals; a tie keeps it. The
-                       incumbent's own choice is no challenger. *)
-                    let joins, note =
-                      if Option.exists current ~f:(Poly.equal p) then (false, "")
-                      else
-                        match incumbent with
-                        | None -> (true, "")
-                        | Some (incumbent_ms, incumbent_src) ->
-                            let wins, note =
-                              beats ~challenger:(describe key p) ~ms ~src ~incumbent_ms
-                                ~incumbent_src
-                            in
-                            (wins, Printf.sprintf " against %.4f ms%s" incumbent_ms note)
-                    in
-                    if joins then (
-                      logf "staffed: %s joins the running composite (%.4f ms%s)" (describe key p) ms
-                        note;
-                      running := in_key_order ((key, p) :: without key !running);
-                      running_ms := Some ms;
-                      running_src := src)
-                    else
-                      Option.iter current_result ~f:(fun (_, q_ms, q_src) ->
-                          running_ms := Some q_ms;
-                          running_src := q_src)
-                | None -> (
-                    (* Every staffed single of the key was refused, and some of its bare retries
-                       were admitted (Codex P1 on PR #1215): the key cannot join this staff, since
-                       the composite holding both is exactly the code refused. A bare single IS the
-                       composite of its key alone, a whole routine like the running composite, so
-                       the faster of the two carries on; a running composite never timed as a whole
-                       yields. *)
-                    match List.min_elt !bare ~compare:by_time with
-                    | Some (p, ms, src) -> (
-                        let replaces =
-                          match !running_ms with
-                          | None -> Some ""
-                          | Some incumbent_ms ->
-                              let wins, note =
-                                beats ~challenger:(describe key p) ~ms ~src ~incumbent_ms
-                                  ~incumbent_src:!running_src
-                              in
-                              Option.some_if wins
-                                (Printf.sprintf " against %.4f ms%s" incumbent_ms note)
-                        in
-                        match replaces with
-                        | Some note ->
-                            logf
-                              "staffed: %s replaces the running composite, refused with it (%.4f \
-                               ms%s)"
-                              (describe key p) ms note;
-                            running := [ (key, p) ];
-                            running_ms := Some ms;
-                            running_src := src
-                        | None -> ())
-                    | None -> ()));
-                (* What the key's sweep timed in one backdrop: its staffed singles, or failing those
-                   its bare retries. *)
-                List.map
-                  (if List.is_empty results then List.rev !bare else results)
-                  ~f:(fun (p, ms, _) -> (p, ms))
-              in
-              let start choices = running := in_key_order choices in
-              { running; running_ms; swept_against; start; sweep_key }
-            in
-            (* The order a sweep decides its keys in. Heaviest key first: its weight is its segment
-               count times the roofline score of its best-scored sketch, so the keys whose
-               geometries differ most, whose gaps can absorb a noisy backdrop, are decided first,
-               and the near-tie keys last, in the smallest backdrop. A key the model cannot score
-               keeps its enumeration order, after the scored ones. [what] names the keys in the
-               log. *)
-            let heaviest_first ~pre_of ~what entries =
-              let weighed =
-                List.map entries ~f:(fun ((key, ps) as entry) ->
-                    let weight =
-                      Option.bind (List.Assoc.find pre_of ~equal:equal_seg_key key) ~f:(fun pre ->
-                          (* A sketch that does not construct here is left unscored, as the
-                             candidate compile would decline it. *)
-                          List.filter_map ps ~f:(fun p ->
-                              match sketch_schedule ~accum_prec:env.base.accum_prec ~p pre with
-                              | Error _ -> None
-                              | Ok sched ->
-                                  model_score ~static_indices:env.static_indices
-                                    ~limits:env.base.limits pre sched)
-                          |> List.min_elt ~compare:Float.compare
-                          |> Option.map ~f:(fun s -> Float.of_int (List.length key.key_units) *. s))
-                    in
-                    logf "staffed: %s %s weighs %s" what (seg_key_tag key)
-                      (Option.value_map weight ~default:"unscored" ~f:(Printf.sprintf "%.6e"));
-                    (entry, weight))
-              in
-              let scored, unscored =
-                List.partition_tf weighed ~f:(fun (_, w) -> Option.is_some w)
-              in
-              List.map
-                (List.stable_sort scored ~compare:(fun (_, a) (_, b) ->
-                     Option.compare Float.compare b a)
-                @ unscored)
-                ~f:fst
-            in
-            (* A segmentation's sketch sweeper, its keys in [heaviest_first] order. *)
-            let sketch_sweeper ~plan ~fine ~keys =
-              let ({ running; start; sweep_key; _ } as composite) =
-                sweeper ~mode:`Staffed ~equal_key:equal_seg_key ~keys
-                  ~on_fallback:(fun () ->
-                    st.staffed.n_backdrop_fallbacks <- st.staffed.n_backdrop_fallbacks + 1)
-                  ~single:(fun key staff p ->
-                    Fiss (F_sketch { plan; entries = [ (key, p) ]; staff; fine }))
-                  ~describe:(fun key p ->
-                    Printf.sprintf "%ssegment %s: %s"
-                      (if fine then "fine " else "")
-                      (seg_key_tag key) (spec_label (Whole (W_sketch p))))
-                  ()
-              in
-              let sweep ~pre_of ~start:choices entries =
-                start choices;
-                if not (List.is_empty !running) then
-                  logf "staffed: the running %scomposite starts from %s"
-                    (if fine then "fine " else "")
-                    (fiss_sketch_label ~fine !running);
-                List.iter
-                  (heaviest_first ~pre_of
-                     ~what:(if fine then "fine segment" else "segment")
-                     entries)
-                  ~f:(fun ((key, _) as entry) ->
-                    let results = sweep_key entry in
-                    st.fiss_sketch.fiss_single_results <-
-                      List.rev_map results ~f:(fun (p, ms) -> (key, fine, (p, ms)))
-                      @ st.fiss_sketch.fiss_single_results)
-              in
-              { composite; sweep }
-            in
-            (* gh-ocannl-1664: the seeded sweep. Every single is [plan] with the key's choice swapped
-             and the other keys' changed choices as its staff ([F_swap]); a key the sweep has not
-             changed keeps the plan's own decision, so the running composite starts AS the plan, at
-             its timed reading, and a key's incumbent is the running composite whole. Its readings
-             feed no per-key ranking: every one is a whole seeded routine, ranked by the beam with
-             the rest. *)
-            (* gh-ocannl-1697: what a seeded single's reading must undercut to matter, given the
-             running seeded composite's reading [running_ms] -- the window's hopeless reference. A
-             single joins only by reading faster than the running composite, and otherwise it
-             feeds only the beam: with rounds to run, a full beam's slowest entry is the bar (a
-             reading over it enters nothing, as for a whole-routine seed); with none, the beam
-             finals' too -- a reading within [finals_margin] of the head and among the beam's
-             [beam_width] fastest is re-timed beside it ({!finals_contenders}), so the bar is the
-             head over that margin, or the full beam's slowest entry where that is lower. The
-             reference is the larger of the two bars, and [None] -- a window timed in full -- while
-             either is unknown. *)
-            let seeded_cut_on = Seam.get seeded_hopeless_cut in
-            let seeded_cut_reference running_ms =
-              if not seeded_cut_on then None
-              else
-                Option.bind running_ms ~f:(fun running ->
-                    let full = List.length st.pool.beam >= env.cfg.beam_width in
-                    let slowest () = Option.map (List.last st.pool.beam) ~f:snd in
-                    let beam_bar =
-                      if env.cfg.rounds = 0 then
-                        Option.map (List.hd st.pool.beam) ~f:(fun (_, head) ->
-                            let finals =
-                              if Float.(env.cfg.finals_margin > 0.) then
-                                head *. (1. +. env.cfg.finals_margin)
-                              else head
-                            in
-                            match slowest () with
-                            | Some last when full -> Float.min finals last
-                            | Some _ | None -> finals)
-                      else if full then slowest ()
-                      else None
-                    in
-                    Option.map beam_bar ~f:(Float.max running))
-            in
-            let seeded_sweep_run ~start_ms plan entries pre =
-              let { running; running_ms; sweep_key; _ } =
-                sweeper ~mode:(`Seeded seeded_cut_reference) ~equal_key:equal_seg_key
-                  ~keys:(List.map entries ~f:fst)
-                  ~single:(fun key staff p -> Fiss (F_swap { plan; entries = [ (key, p) ]; staff }))
-                  ~describe:(fun key p ->
-                    Printf.sprintf "seeded segment %s: %s" (seg_key_tag key)
-                      (spec_label (Whole (W_sketch p))))
-                  ()
-              in
-              running_ms := start_ms;
-              logf "seeded singles: %d candidate(s) over %d segment key(s) of %s"
-                st.seeded.n_seeded_single_candidates (List.length entries) (seeded_plan_label plan);
-              List.iter (heaviest_first ~pre_of:pre ~what:"seeded segment" entries)
-                ~f:(fun ((key, _) as entry) ->
-                  let before = List.Assoc.find !running ~equal:equal_seg_key key in
-                  ignore (sweep_key entry : (sketch_params * float) list);
-                  let after = List.Assoc.find !running ~equal:equal_seg_key key in
-                  if not (Option.equal Poly.equal before after) then
-                    st.seeded.n_seeded_single_joins <- st.seeded.n_seeded_single_joins + 1)
-            in
-            (* gh-ocannl-1697: the seeded split sweep, before the segment sweep. Each split single
-               is the running seeded plan with one split-reduce site's choice changed -- another
-               block count of the search's menu, or unsplit, or split where the plan leaves it whole
-               -- and the plan re-derived over that split routine by its own rule ([F_resplit],
-               {!seeded_resplit}), so it reads on the plan's basis rather than around the presets an
-               [F_split] single timed every segment on. The sites are the search's own
-               ([max_split_reduce_sites] of {!split_reduce_sites}, heaviest first), detected on the
-               lowering the plan was derived on, whose split sites are the plan's own. A site's
-               fastest single joins the running plan only by reading faster than it, and the later
-               sites change the joined plan. Before the segment sweep, because a split it joins
-               re-cuts the segments the segment sweep's keys address: that sweep enumerates its menu
-               on the plan this one leaves. Returns that plan and its reading. *)
-            let seeded_split_sweep (plan : seeded_plan) =
-              let pristine = Option.value env.base.base_pristine ~default:env.base.base_opt in
-              let sites =
-                List.take
-                  (split_reduce_sites ~static_indices:env.static_indices pristine)
-                  env.cfg.max_split_reduce_sites
-              in
-              let same = same_split_site in
-              let running = ref plan and running_ms = ref (seeded_ms st.digests) in
-              List.iter sites ~f:(fun site ->
-                  let current =
-                    List.find_map !running.sp_split ~f:(fun (t, b) ->
-                        if same t site then Some b else None)
-                  in
-                  let choices =
-                    None
-                    :: List.filter_map seeds.se_sr_num_blocks ~f:(fun b ->
-                        if 2 * b <= site.sr_red then Some (Some b) else None)
-                    |> List.filter ~f:(fun c -> not (Option.equal Int.equal c current))
-                  in
-                  let from = seeded_plan_digest !running in
-                  let results =
-                    List.filter_map choices ~f:(fun blocks ->
-                        let split =
-                          List.filter_map !running.sp_split ~f:(fun ((t, _) as entry) ->
-                              if same t site then Option.map blocks ~f:(fun b -> (t, b))
-                              else Some entry)
-                          @
-                          match (current, blocks) with
-                          | None, Some b -> [ (site, b) ]
-                          | Some _, _ | None, None -> []
-                        in
-                        let label = seeded_resplit_label ~from site blocks in
-                        let t0 = Unix.gettimeofday () in
-                        (* No derivation once the budget is spent: the attempt would not start. *)
-                        if not (budget_allows env st ~what:label ~floor:false) then None
-                        else
-                          match
-                            seeded_resplit ~memo:env.base.seeded_memo_v !running split pristine
-                          with
-                          | None ->
-                              logf "seeded split: %s: the plan does not re-derive; not seeded" label;
-                              None
-                          | Some derived when String.equal (seeded_plan_digest derived) from ->
-                              logf "seeded split: %s: re-derives the running plan; not seeded" label;
-                              None
-                          | Some derived -> (
-                              logf "seeded split: %s: re-derived in %.3f s as %s" label
-                                (Unix.gettimeofday () -. t0)
-                                (seeded_plan_label derived);
-                              st.seeded.n_seeded_split_candidates <-
-                                st.seeded.n_seeded_split_candidates + 1;
-                              let spec = Fiss (F_resplit { from; site; blocks; plan = derived }) in
-                              match
-                                try_spec env st
-                                  ~hopeless_against:(fun () -> seeded_cut_reference !running_ms)
-                                  ~hopeless_ratio:seeded_hopeless_ratio
-                                  ?prior_depth:(seeded_depth st.digests) spec
-                              with
-                              | Timed ((_, ms) as r) ->
-                                  admit_beam ~beam_width:env.cfg.beam_width st r;
-                                  Some (derived, ms)
-                              | Dedup (Some ms) -> Some (derived, ms)
-                              | Dedup None | Declined | Unranked -> None))
-                  in
-                  match List.min_elt results ~compare:(fun (_, a) (_, b) -> Float.compare a b) with
-                  | Some (derived, ms)
-                    when Option.for_all !running_ms ~f:(fun running -> Float.(ms < running)) ->
-                      logf "seeded split: %s joins the running seeded plan (%.4f ms%s)"
-                        (seeded_plan_label derived) ms
-                        (Option.value_map !running_ms ~default:"" ~f:(Printf.sprintf " < %.4f ms"));
-                      st.seeded.n_seeded_split_joins <- st.seeded.n_seeded_split_joins + 1;
-                      running := derived;
-                      running_ms := Some ms
-                  | Some _ | None -> ());
-              (!running, !running_ms)
-            in
-            (* The seeded plan's choice for a key: its decision rule ({!seeded_params}, probed and
-               validated as {!seeded_decisions} does) applied to the key's own segment. The plan's
-               recorded decisions cannot be matched to the keys: they were taken on the split
-               routine, under the untuned pipeline's segmentation without the search's zero fold, so
-               a recorded digest equals no key's (on gpt2_mini/CUDA the composite started empty),
-               and two keys of one structure but different placements would share a digest's
-               decision (Codex P2 on PR #1215). The rule is the plan's whole gate
-               ({!seeded_segment_params}: a threshold, or gh-ocannl-1253's ranked [auto]); where it
-               seeds nothing ([gpu_default_sketch_min_reduction=0], another backend) no key has a
-               start. *)
-            let seeded_choice ~pre_of key =
-              Option.bind (Lazy.force env.base.seeded_plan_value) ~f:(fun plan ->
-                  Option.bind plan.sp_start ~f:(fun start ->
-                      Option.bind (List.Assoc.find pre_of ~equal:equal_seg_key key) ~f:(fun pre ->
-                          Option.map (start.decide pre) ~f:(fun p -> (key, p)))))
-            in
-            let { composite = { running; running_ms; swept_against; _ }; sweep } =
-              sketch_sweeper ~plan:seeds.se_coarse_plan ~fine:false
-                ~keys:(List.map seeds.se_fiss_sketch_entries ~f:fst)
-            in
-            let {
-              composite =
-                {
-                  running = fine_running;
-                  running_ms = fine_running_ms;
-                  swept_against = fine_swept_against;
-                  _;
-                };
-              sweep = fine_sweep;
-            } =
-              sketch_sweeper ~plan:seeds.se_fine_plan ~fine:true
-                ~keys:(List.map seeds.se_fine_all_entries ~f:fst)
-            in
-            (* The split-reduce sites' running composite: each site's block count, swept over the
-               sites in [se_sr_sites]' cost order (heaviest first already), each single's prelude
-               staffed with the other sites' choices. It starts empty, not from the seeded plan's
-               split: every segment of a split candidate runs its preset whatever the prelude, so
-               the seeded split would not shrink the backdrop the way the seeded sketches do, and
-               its sites, detected on the pristine lowering, would match the search's only by target
-               and extents. *)
-            let same_site a b = Idx.equal_symbol a.sr_axis b.sr_axis in
-            let { running = sr_running; running_ms = sr_running_ms; sweep_key = sr_sweep_key; _ } =
-              sweeper ~mode:`Staffed ~equal_key:same_site ~keys:seeds.se_sr_sites
-                ~single:(fun s staff b -> Fiss (F_split { sites = [ (s, b) ]; staff }))
-                ~describe:(fun s b -> "split site " ^ split_site_label (s, b))
-                ()
-            in
-            (* gh-ocannl-1388: a refused window drops its digest from [seen] so that an equivalent
-               later seed can measure it, but no later seed reproduces the seeded plan, so its floor
-               would be lost to one contended window. Retried once, after the seed pass, or before
-               the seeded sweep, whose incumbent is the plan's reading (gh-ocannl-1664). Still
-               unmeasured after that, [seeded_ms] stays [None] and says so. *)
-            let seeded_retried = ref false in
-            let retry_seeded () =
-              List.iter seeds.se_seeded_specs ~f:(fun spec ->
-                  if
-                    (not !seeded_retried)
-                    && Option.is_none (seeded_ms st.digests)
-                    && Option.exists st.digests.seeded_seed_digest
-                         ~f:(Hash_set.mem st.digests.contended_digests)
-                  then (
-                    seeded_retried := true;
-                    logf "%s: its window was refused; retrying the seeded plan once"
-                      (spec_label spec);
-                    Option.iter
-                      (timed_of (try_spec env st spec))
-                      ~f:(admit_beam ~beam_width:env.cfg.beam_width st)))
-            in
-            (* Its own phase, with no total announced: a bare retry or a start choice outside the
-               menu adds an attempt, and a start choice already timed takes one away (Codex P2 on PR
-               #1215). The seeded sweep likewise. *)
-            (match seeds.se_seeded_singles_plan with
-            | Some plan ->
-                retry_seeded ();
-                progress_phase_begin env st Seeded None;
-                let plan, start_ms = seeded_split_sweep plan in
-                let entries, pre = seeded_menu seed_inputs plan in
-                st.seeded.n_seeded_single_candidates <-
-                  List.sum (module Int) entries ~f:(fun (_, ps) -> List.length ps);
-                seeded_sweep_run ~start_ms plan entries pre
-            | None when staffed ->
-                progress_phase_begin env st Staffed None;
-                sweep ~pre_of:seeds.se_coarse_pre
-                  ~start:
-                    (Seam.get on_staffed_start ~menu:seeds.se_fiss_sketch_entries
-                       (List.filter_map seeds.se_fiss_sketch_entries ~f:(fun (key, _) ->
-                            seeded_choice ~pre_of:seeds.se_coarse_pre key)))
-                  seeds.se_fiss_sketch_entries;
-                (* The fine segmentation's own composite (gh-ocannl-574), swept over the keys the
-                   finer cuts made new. A key the cuts left unchanged keeps its digest and first
-                   unit, so it is the coarse key and carries the coarse composite's choice; a new
-                   one starts from the seeded plan's, where its refinement cut the same segment. *)
-                if not (List.is_empty seeds.se_fine_new_entries) then
-                  fine_sweep ~pre_of:seeds.se_fine_pre
-                    ~start:
-                      (List.filter_map seeds.se_fine_all_entries ~f:(fun (key, _) ->
-                           (* An unchanged key is the coarse key: its coarse sweep decided it, a key
-                              left on its preset included, and the fine sweep does not revisit it
-                              (Codex P2 on PR #1215). Only a new key takes the seeded rule's
-                              start. *)
-                           if List.Assoc.mem seeds.se_fine_new_entries key ~equal:equal_seg_key then
-                             seeded_choice ~pre_of:seeds.se_fine_pre key
-                           else
-                             Option.map (List.Assoc.find !running ~equal:equal_seg_key key)
-                               ~f:(fun p -> (key, p))))
-                    seeds.se_fine_new_entries
-            | None -> List.iter seeds.se_coarse_single_specs ~f:(run_seed env st));
-            List.iter seeds.se_post_sweep_specs ~f:(run_seed env st);
-            if staffed && not (List.is_empty seeds.se_sr_specs) then
-              List.iter seeds.se_sr_sites ~f:(fun s ->
-                  match List.filter seeds.se_sr_num_blocks ~f:(fun b -> 2 * b <= s.sr_red) with
-                  | [] -> ()
-                  | blocks -> ignore (sr_sweep_key (s, blocks) : (int * float) list));
-            retry_seeded ();
+            let sweeps = run_sweeps env st seed_inputs seeds in
             (* At most three composites, each proposed only if its singles justify it: no total to
                announce, so no phase line either; a composite's attempt still counts and can
                print. *)
@@ -12666,7 +12673,7 @@ module Make (D : Driver) = struct
                single in its own sweep's backdrop, where per-key minima over every backdrop would
                compare times taken around different composites. *)
             let recombined =
-              if staffed then !running
+              if staffed then sweeps.sw_coarse_running
               else
                 List.filter_map seeds.se_fiss_sketch_entries ~f:(fun (key, _) ->
                     best_single_for ~fine_ok:false key)
@@ -12709,7 +12716,7 @@ module Make (D : Driver) = struct
             let coarse_composite =
               if not (Poly.equal st.fiss_sketch.fs_composite `Proposed) then None
               else
-                match (staffed, !running_ms) with
+                match (staffed, sweeps.sw_coarse_running_ms) with
                 | true, Some ms ->
                     st.fiss_sketch.fs_composite <- `Timed;
                     Some (recombined, false, ms, None)
@@ -12732,9 +12739,9 @@ module Make (D : Driver) = struct
             (* Staffed, the fine sweep's composite: timed by its last accepted window, which a fine
                single's acceptance is the only way to set, so a fine single was timed. *)
             let fine_composite =
-              match (staffed, !fine_running_ms) with
-              | true, Some ms when List.length !fine_running >= 2 ->
-                  Some (!fine_running, true, ms, None)
+              match (staffed, sweeps.sw_fine_running_ms) with
+              | true, Some ms when List.length sweeps.sw_fine_running >= 2 ->
+                  Some (sweeps.sw_fine_running, true, ms, None)
               | true, _ -> None
               | false, _ ->
                   if List.length fine_recombined >= 2 then try_composite ~fine:true fine_recombined
@@ -12753,7 +12760,7 @@ module Make (D : Driver) = struct
             in
             (* Staffed, the running split composite, timed by its last accepted window when that
                schedules every site. *)
-            let recombined = if staffed then !sr_running else recombined in
+            let recombined = if staffed then sweeps.sw_sr_running else recombined in
             (* As for the sketch composite above, a staffed multi-site window admitted during the
                sweep keeps the outcome eligible and timed, whatever the running composite ended
                as. *)
@@ -12761,7 +12768,7 @@ module Make (D : Driver) = struct
             st.split_reduce.sr_composite_eligible <-
               (staffed && st.split_reduce.sr_composite_eligible) || eligible_now;
             if eligible_now then
-              if staffed && Option.is_some !sr_running_ms then
+              if staffed && Option.is_some sweeps.sw_sr_running_ms then
                 st.split_reduce.sr_composite_timed <- true
               else
                 Option.iter
@@ -12857,9 +12864,11 @@ module Make (D : Driver) = struct
                        let swept_here =
                          Option.exists
                            (List.Assoc.find
-                              (if fine then !fine_swept_against else !swept_against)
+                              (if fine then sweeps.sw_fine_swept_against
+                               else sweeps.sw_coarse_swept_against)
                               ~equal:equal_seg_key key)
-                           ~f:(fun staff -> List.equal Poly.equal staff (without key incumbent))
+                           ~f:(fun staff ->
+                             List.equal Poly.equal staff (without_seg_key key incumbent))
                        in
                        List.fold
                          (if swept_here then [] else playoff_contenders ~fine_ok:fine ~current key)
