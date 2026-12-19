@@ -128,12 +128,12 @@ let dim d = Row.get_dim ~d ~basis:Row.default_basis ()
 let closed_row dims : Row.t =
   { beg_dims = []; dims; bcast = Broadcastable; prov = Row.empty_provenance }
 
-let strided ?(round_up = false) ~coeff ~denom ~divided_by v =
+let strided ?(round_up = false) ?(keep_axis = false) ~coeff ~denom ~divided_by v =
   Row.Total_elems
     {
       numerator = Strided_var { coeff = Utils.safe_value "gh-1960" coeff; var = v; denom; round_up };
       divided_by;
-      keep_axis = false;
+      keep_axis;
     }
 
 let solve ?(stage = Row.Stage1) cs = Row.solve_inequalities ~stage cs Row.empty_env
@@ -263,20 +263,10 @@ let test_conjunction_cancel_order () =
   let open_row rv : Row.t =
     { beg_dims = []; dims = []; bcast = Row_var rv; prov = Row.empty_provenance }
   in
-  let strided_ka ~keep_axis ~coeff ~divided_by v =
-    Row.Total_elems
-      {
-        numerator =
-          Strided_var
-            { coeff = Utils.safe_value "gh-2938" coeff; var = v; denom = 1; round_up = false };
-        divided_by;
-        keep_axis;
-      }
-  in
   let check_strided_pair label ~cancellable_first =
     let rv = Row.get_row_var () and v = Row.get_var () and w = Row.get_var () in
-    let cancellable = strided_ka ~keep_axis:false ~coeff:1 ~divided_by:[ v ] v in
-    let other = strided_ka ~keep_axis:true ~coeff:1 ~divided_by:[] w in
+    let cancellable = strided ~coeff:1 ~denom:1 ~divided_by:[ v ] v in
+    let other = strided ~keep_axis:true ~coeff:1 ~denom:1 ~divided_by:[] w in
     let first_c, second_c =
       if cancellable_first then (cancellable, other) else (other, cancellable)
     in
@@ -326,7 +316,7 @@ let test_conjunction_cancel_order () =
     ~cancellable_first:true;
   let check_mismatch label ~cancellable_first =
     let rv = Row.get_row_var () and v = Row.get_var () in
-    let cancellable = strided_ka ~keep_axis:false ~coeff:6 ~divided_by:[ v ] v in
+    let cancellable = strided ~coeff:6 ~denom:1 ~divided_by:[ v ] v in
     let fixed_5 = Row.Total_elems { numerator = Num_elems 5; divided_by = []; keep_axis = false } in
     let first_c, second_c =
       if cancellable_first then (cancellable, fixed_5) else (fixed_5, cancellable)
