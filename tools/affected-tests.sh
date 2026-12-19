@@ -5338,11 +5338,11 @@ for my $p (@changed) {
         $how = @named ? "test module $mod of" : "a module of a tests stanza here (dune does not describe theirs), so all of";
       }
     }
-    if (my @disabled = @ix || @gen ? () : @{disabled_stanzas($d)}) {
+    if (my @disabled = @ix ? () : @{disabled_stanzas($d)}) {
       push @parts, "stanzas disabled on system $system: " . join(", ", map {
         join(" ", $_->{kind}, dnames($_))
       } @disabled);
-    } elsif (!@ix && !@gen && $deleted{$p} && !-e $p && !-l $p) {
+    } elsif (!@ix && $deleted{$p} && !-e $p && !-l $p) {
       # The change deleted it (gh-ocannl-2671): no stanza can own a module that is gone. What
       # named it changed with it, and is mapped on its own, or no longer compiles; what linked
       # it without naming it (an initializer with effects) is the stanza that lost it. That one
@@ -5382,8 +5382,10 @@ for my $p (@changed) {
       }
       my $where = $up eq $d ? "its directory" : "$up, the nearest directory above it holding any";
       if (!@here) {
-        $unmapped = 1;
-        $unmapped_mod{$p} = [$d, $mod];
+        unless (@gen) {
+          $unmapped = 1;
+          $unmapped_mod{$p} = [$d, $mod];
+        }
       } elsif (grep { $st[$_]{undescribed} } @cand) {
         @ix = @cand;
         $how = "deleted module $mod, which a stanza of $where that this build does not compile may have held:";
@@ -5393,7 +5395,7 @@ for my $p (@changed) {
         $gone = 1;
         @ix = @cand;
         $how = "deleted module $mod, which no stanza owns any more; reaching $which, in $where:";
-        push @parts, "deleted module $mod, which no stanza of $where can have held" unless @ix;
+        push @parts, "deleted module $mod, which no stanza of $where can have held" unless @ix || @gen;
       }
     } elsif (!@ix && !@gen) {
       # No stanza of this build owns it. One that dune lists but does not

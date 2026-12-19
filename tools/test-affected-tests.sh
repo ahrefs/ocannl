@@ -379,6 +379,28 @@ control() { # [--stops REASON] LABEL FROM TO ARGS... -- WANT...: --stops, a cut 
     report_mutant 0 "$label"
   fi
 }
+# The stronger form, for a control over a revision-relative query: the shipping
+# reader and the mutant both read the one fixture edit, and each must print its
+# exact list, the two different. "Not the shipping list" alone passes a mutant
+# that fails to run, or one whose list moved for a reason other than the rule
+# it cuts (gh-ocannl-2356: three such controls passed a no-op mutant).
+reach_control() { # LABEL FROM TO ARGS... -- SHIPPING... -- MUTANT...
+  local label="negative control: $1" from=$2 to=$3
+  shift 3
+  local args=() ship=()
+  while [ "$1" != -- ]; do args+=("$1"); shift; done
+  shift
+  while [ "$1" != -- ]; do ship+=("$1"); shift; done
+  shift
+  if [ "$(printf '%s\n' ${ship[@]+"${ship[@]}"} | sort)" = "$(printf '%s\n' "$@" | sort)" ]; then
+    report 1 "$label" "the shipping and mutant lists it names are the same: it names no reach change"
+    return
+  fi
+  affected "${args[@]}"
+  expect "$label (the shipping list)" 0 ${ship[@]+"${ship[@]}"}
+  run_affected_mutant "$label" "$from" "$to" "${args[@]}" || return
+  expect_mutant "$label" 0 "$@"
+}
 reached_by_core='@t1/runtest-t_core @t1/runtest-t_mid @t1/runtest-t_mid-blind @t2/runtest-gen-v1 @t2/runtest-needs_pkg @t2/runtest-orphan @t2/runtest-pkg @t2/runtest-scan @t2/runtest-scenario_x @t2/slow-gen
   @t5/slow-usesh'
 # Every alias whose action dune does not dump (no golden pair among its own
@@ -777,7 +799,7 @@ if harness_leg 'deleted module'; then
     report 1 'the mapping names the deletion' "$(tr '\n' '|' <"$err")"
   # The mutant must report the deleted module as UNMAPPED, rather than fail for another reason.
   deleted_label='negative control: reading the deletion is what keeps a deleted module from UNMAPPED'
-  if run_affected_mutant "$deleted_label" '} elsif (!@ix && !@gen && $deleted{$p} && !-e $p && !-l $p) {' '} elsif (0) {' HEAD; then
+  if run_affected_mutant "$deleted_label" '} elsif (!@ix && $deleted{$p} && !-e $p && !-l $p) {' '} elsif (0) {' HEAD; then
     if [ "$rc" = 3 ] && grep -qF 'UNMAPPED: imp/imp_b.ml' "$err" && ! grep -qx @timp/runtest-t_imp "$out"; then report_mutant 0 "$deleted_label"
     else report_mutant 1 "$deleted_label" "mutant exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
   fi
@@ -845,74 +867,67 @@ if harness_leg 'deleted module'; then
   # deleted-file lookup rather than falling back to every tests stanza there.
   rm -f "$repo/tdel/stray.ml" || exit 2
   affected HEAD
-  if [ "$rc" = 0 ] && [ ! -s "$out" ] &&
-    grep -q 'tdel/stray.ml: deleted module Stray, which no stanza of its directory can have held' "$err" &&
-    ! grep -q 'a module of a tests stanza here' "$err"; then
-    report 0 'a deleted unowned module in a (test) directory reaches no stanza there'
-  else report 1 'a deleted unowned module in a (test) directory reaches no stanza there' "exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
-  tdel_label='negative control: guarding the undescribed-tests fallback is what keeps a deleted module from reaching every test stanza'
-  if run_affected_mutant "$tdel_label" \
-      'if (@named || !($deleted{$p} && !-e $p && !-l $p)) {' 'if (1) {' HEAD; then
-    if [ "$rc" = 0 ] && grep -qx @tdel/runtest-td_a "$out" && grep -qx @tdel/runtest-td_b "$out" &&
-      grep -q 'tdel/stray.ml: a module of a tests stanza here (dune does not describe theirs), so all of' "$err"; then
-      report_mutant 0 "$tdel_label"
-    else report_mutant 1 "$tdel_label" "mutant exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+  expect 'a deleted unowned module in a (test) directory reaches no stanza there' 0
+  if ! grep -q 'tdel/stray.ml: deleted module Stray, which no stanza of its directory can have held' "$err" ||
+    grep -q 'a module of a tests stanza here' "$err"; then
+    report 1 'the deleted unowned module reports the deletion diagnostic rather than the tests fallback' "$(tr '\n' '|' <"$err")"
+  fi
+  reach_control 'guarding the undescribed-tests fallback is what keeps a deleted module from reaching every test stanza' \
+    'if (@named || !($deleted{$p} && !-e $p && !-l $p)) {' 'if (1) {' HEAD -- \
+    -- @tdel/runtest-td_a @tdel/runtest-td_b
+  if [ "$self_check" = 0 ] && ! grep -q 'tdel/stray.ml: a module of a tests stanza here (dune does not describe theirs), so all of' "$err"; then
+    report 1 'the unguarded fallback mutant reports the tests fallback diagnostic' "$(tr '\n' '|' <"$err")"
   fi
   git_q checkout -q -- tdel || exit 2
   # With both a literal and an open (test) stanza in the directory, a deleted module reaches
   # only the open stanza the old dune file says may have held it.
   rm -f "$repo/tdel_open/td_helper.ml" || exit 2
   affected HEAD
-  if [ "$rc" = 0 ] && grep -qx @tdel_open/runtest-td_open "$out" && ! grep -qx @tdel_open/runtest-td_lit "$out" &&
-    grep -q 'tdel_open/td_helper.ml: deleted module Td_helper, which no stanza owns any more; reaching every stanza there whose modules are or were not a literal list, in its directory: tests td_open (tdel_open)' "$err"; then
-    report 0 'a deleted module in a (test) directory reaches only the open stanza from the old dune file'
-  else report 1 'a deleted module in a (test) directory reaches only the open stanza from the old dune file' "exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+  expect 'a deleted module in a (test) directory reaches only the open stanza from the old dune file' 0 @tdel_open/runtest-td_open
+  grep -q 'tdel_open/td_helper.ml: deleted module Td_helper, which no stanza owns any more; reaching every stanza there whose modules are or were not a literal list, in its directory: tests td_open (tdel_open)' "$err" ||
+    report 1 'the open-stanza deletion names tests td_open' "$(tr '\n' '|' <"$err")"
   git_q checkout -q -- tdel_open || exit 2
   # Deleting an .mli of a live (test) stanza still matches the named test stanza directly.
   rm -f "$repo/tdel/td_a.mli" || exit 2
   affected HEAD
-  if [ "$rc" = 0 ] && grep -qx @tdel/runtest-td_a "$out" && ! grep -qx @tdel/runtest-td_b "$out" &&
-    grep -q 'tdel/td_a.mli: test module Td_a of tests td_a (tdel)' "$err"; then
-    report 0 'deleting a live (test) stanza'"'"'s .mli still matches only that named test stanza'
-  else report 1 'deleting a live (test) stanza'"'"'s .mli still matches only that named test stanza' "exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+  expect 'deleting a live (test) stanza'"'"'s .mli still matches only that named test stanza' 0 @tdel/runtest-td_a
+  grep -q 'tdel/td_a.mli: test module Td_a of tests td_a (tdel)' "$err" ||
+    report 1 'the deleted .mli matches test module Td_a directly' "$(tr '\n' '|' <"$err")"
   git_q checkout -q -- tdel || exit 2
   # Removed from the index but still on disk in a (test) directory: still live, so the
   # undescribed-tests fallback applies rather than UNMAPPED.
   git_q rm -q --cached tdel/stray.ml || exit 2
   affected HEAD
-  if [ "$rc" = 0 ] && grep -qx @tdel/runtest-td_a "$out" && grep -qx @tdel/runtest-td_b "$out" &&
-    grep -q 'tdel/stray.ml: a module of a tests stanza here (dune does not describe theirs), so all of' "$err"; then
-    report 0 'a cached-deleted file still on disk in a (test) directory keeps the live fallback'
-  else report 1 'a cached-deleted file still on disk in a (test) directory keeps the live fallback' "exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+  expect 'a cached-deleted file still on disk in a (test) directory keeps the live fallback' 0 @tdel/runtest-td_a @tdel/runtest-td_b
+  grep -q 'tdel/stray.ml: a module of a tests stanza here (dune does not describe theirs), so all of' "$err" ||
+    report 1 'the cached-deleted live module reports the tests fallback' "$(tr '\n' '|' <"$err")"
   tdel_live_label='negative control: checking disk absence keeps a cached-deleted live module from UNMAPPED'
   if run_affected_mutant "$tdel_live_label" \
       'if (@named || !($deleted{$p} && !-e $p && !-l $p)) {' 'if (@named || !$deleted{$p}) {' HEAD; then
-    if [ "$rc" = 3 ] && grep -qF 'UNMAPPED: tdel/stray.ml' "$err"; then report_mutant 0 "$tdel_live_label"
-    else report_mutant 1 "$tdel_live_label" "mutant exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+    expect_mutant "$tdel_live_label" 3
+    if [ "$self_check" = 0 ] && ! grep -qF 'UNMAPPED: tdel/stray.ml' "$err"; then
+      report 1 'the bare !$deleted mutant reports UNMAPPED for the cached-deleted live file' "$(tr '\n' '|' <"$err")"
+    fi
   fi
   git_q reset -q -- tdel/stray.ml || exit 2
   # A test stanza declared in an ancestor dune file's (subdir ...): deleting a helper .mli
   # must still resolve through the ancestor's old dune file.
   rm -f "$repo/tsub/cases/td_sub_h.mli" || exit 2
   affected HEAD
-  if [ "$rc" = 0 ] && grep -qx @tsub/cases/runtest-td_sub "$out" &&
-    grep -q 'tsub/cases/td_sub_h.mli: deleted module Td_sub_h, which no stanza owns any more; reaching the stanza that listed it, in its directory: tests td_sub (tsub/cases)' "$err"; then
-    report 0 'a deleted helper in an ancestor (subdir) test stanza reaches that test stanza'
-  else report 1 'a deleted helper in an ancestor (subdir) test stanza reaches that test stanza' "exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
-  tsub_label='negative control: reading ancestor old dune files is what preserves (subdir) test ownership'
-  if run_affected_mutant "$tsub_label" '    last if $anc eq ".";' '    last;' HEAD; then
-    if [ "$rc" = 0 ] && [ ! -s "$out" ]; then report_mutant 0 "$tsub_label"
-    else report_mutant 1 "$tsub_label" "mutant exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
-  fi
+  expect 'a deleted helper in an ancestor (subdir) test stanza reaches that test stanza' 0 @tsub/cases/runtest-td_sub
+  grep -q 'tsub/cases/td_sub_h.mli: deleted module Td_sub_h, which no stanza owns any more; reaching the stanza that listed it, in its directory: tests td_sub (tsub/cases)' "$err" ||
+    report 1 'the ancestor (subdir) deletion names tests td_sub' "$(tr '\n' '|' <"$err")"
+  reach_control 'reading ancestor old dune files is what preserves (subdir) test ownership' \
+    '    last if $anc eq ".";' '    last;' HEAD -- @tsub/cases/runtest-td_sub --
   git_q checkout -q -- tsub || exit 2
   # When a deleted module has both a runnable open test and an off-build optional library
   # as candidates, the path stays UNMAPPED (exit 3) while keeping the runnable test in the list.
   rm -f "$repo/tdel_off/td_off_helper.ml" || exit 2
   affected HEAD
-  if [ "$rc" = 3 ] && grep -qx @tdel_off/runtest-td_off_run "$out" &&
-    grep -qF 'UNMAPPED: tdel_off/td_off_helper.ml' "$err" && grep -qF 'OFF-BUILD: tdel_off/td_off_helper.ml' "$err"; then
-    report 0 'an off-build deletion candidate keeps runnable sibling test candidates in the list'
-  else report 1 'an off-build deletion candidate keeps runnable sibling test candidates in the list' "exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+  expect 'an off-build deletion candidate keeps runnable sibling test candidates in the list' 3 @tdel_off/runtest-td_off_run
+  if ! grep -qF 'UNMAPPED: tdel_off/td_off_helper.ml' "$err" || ! grep -qF 'OFF-BUILD: tdel_off/td_off_helper.ml' "$err"; then
+    report 1 'the off-build deletion reports UNMAPPED and OFF-BUILD' "$(tr '\n' '|' <"$err")"
+  fi
   tdel_off_label='negative control: keeping all deletion candidates preserves runnable tests beside off-build stanzas'
   if run_affected_mutant "$tdel_off_label" \
       '} elsif (grep { $st[$_]{undescribed} } @cand) {' '} elsif (my @off = grep { $st[$_]{undescribed} } @cand) {' \
@@ -920,12 +935,68 @@ if harness_leg 'deleted module'; then
         $how = "deleted module $mod, which a stanza of $where that this build does not compile may have held:";' \
              '        @ix = @off;
         $how = "deleted module $mod, which a stanza of $where that this build does not compile may have held:";' HEAD; then
-    if [ "$rc" = 3 ] && ! grep -qx @tdel_off/runtest-td_off_run "$out" && grep -qF 'UNMAPPED: tdel_off/td_off_helper.ml' "$err"; then
-      report_mutant 0 "$tdel_off_label"
-    else report_mutant 1 "$tdel_off_label" "mutant exit $rc; got [$(tr '\n' ' ' <"$out")]; $(tr '\n' '|' <"$err")"; fi
+    expect_mutant "$tdel_off_label" 3
+    if [ "$self_check" = 0 ] && ! grep -qF 'UNMAPPED: tdel_off/td_off_helper.ml' "$err"; then
+      report 1 'the @off-only mutant still reports UNMAPPED' "$(tr '\n' '|' <"$err")"
+    fi
+  fi
+  git_q checkout -q -- tdel_off || exit 2
+  # Generator reach is independent of deleted-module ownership: a generated module whose
+  # glob reads a directory must not hide the deleted module's stanza owner or off-build status,
+  # while a generator-only input in a stanza-free directory stays mapped without UNMAPPED.
+  mkdir -p "$repo/tgen_open" "$repo/tgen_off" "$repo/tgen_only" "$repo/gen_inputs" || exit 2
+  printf '(library (name gencat_open) (modules catalog))\n(rule (target catalog.ml) (deps (glob_files ../tdel_open/*.ml)) (action (write-file %%{target} "let x = 1")))\n(test (name t_gencat_open) (modules t_gencat_open) (libraries gencat_open))\n' >"$repo/tgen_open/dune"
+  printf '(library (name gencat_off) (modules catalog))\n(rule (target catalog.ml) (deps (glob_files ../tdel_off/*.ml)) (action (write-file %%{target} "let x = 1")))\n(test (name t_gencat_off) (modules t_gencat_off) (libraries gencat_off))\n' >"$repo/tgen_off/dune"
+  printf '(library (name gencat_only) (modules catalog))\n(rule (target catalog.ml) (deps (glob_files ../gen_inputs/*.ml)) (action (write-file %%{target} "let x = 1")))\n(test (name t_gencat_only) (modules t_gencat_only) (libraries gencat_only))\n' >"$repo/tgen_only/dune"
+  for f in tgen_open/t_gencat_open.ml tgen_off/t_gencat_off.ml tgen_only/t_gencat_only.ml gen_inputs/only_in.ml; do
+    printf 'let () = ()\n' >"$repo/$f"
+  done
+  for f in tgen_open/t_gencat_open.expected tgen_off/t_gencat_off.expected tgen_only/t_gencat_only.expected; do
+    : >"$repo/$f"
+  done
+  git_q add tgen_open tgen_off tgen_only gen_inputs && git_q commit -qm 'deleted-module generator glob fixture' || exit 2
+  rm -f "$repo/tdel_open/td_helper.ml" || exit 2
+  affected HEAD
+  expect 'a generator glob reading a deleted open-test helper keeps both generator and test reach' 0 \
+    @tdel_open/runtest-td_open @tgen_open/runtest-t_gencat_open
+  if ! grep -q 'the rule generating tgen_open/catalog.ml reads it' "$err" ||
+    ! grep -q 'deleted module Td_helper, which no stanza owns any more' "$err"; then
+    report 1 'the generator-globbed open-test deletion reports both generator and deletion reach' "$(tr '\n' '|' <"$err")"
+  fi
+  reach_control 'running the deleted-file lookup independently of @gen preserves open-test reach under a generator glob' \
+    '} elsif (!@ix && $deleted{$p} && !-e $p && !-l $p) {' '} elsif (!@ix && !@gen && $deleted{$p} && !-e $p && !-l $p) {' \
+    HEAD -- @tdel_open/runtest-td_open @tgen_open/runtest-t_gencat_open -- @tgen_open/runtest-t_gencat_open
+  git_q checkout -q -- tdel_open || exit 2
+  rm -f "$repo/tdel_off/td_off_helper.ml" || exit 2
+  affected HEAD
+  expect 'a generator glob reading a deleted off-build helper keeps runnable test reach and UNMAPPED' 3 \
+    @tdel_off/runtest-td_off_run @tgen_off/runtest-t_gencat_off
+  if ! grep -qF 'UNMAPPED: tdel_off/td_off_helper.ml' "$err" || ! grep -qF 'OFF-BUILD: tdel_off/td_off_helper.ml' "$err"; then
+    report 1 'the generator-globbed off-build deletion reports UNMAPPED and OFF-BUILD' "$(tr '\n' '|' <"$err")"
+  fi
+  tgen_off_label='negative control: running the deleted-file lookup independently of @gen preserves off-build UNMAPPED under a generator glob'
+  if run_affected_mutant "$tgen_off_label" \
+      '} elsif (!@ix && $deleted{$p} && !-e $p && !-l $p) {' '} elsif (!@ix && !@gen && $deleted{$p} && !-e $p && !-l $p) {' HEAD; then
+    expect_mutant "$tgen_off_label" 0 @tgen_off/runtest-t_gencat_off
+  fi
+  git_q checkout -q -- tdel_off || exit 2
+  rm -f "$repo/gen_inputs/only_in.ml" || exit 2
+  affected HEAD
+  expect 'a deleted generator-only input in a stanza-free directory stays mapped without UNMAPPED' 0 \
+    @tgen_only/runtest-t_gencat_only
+  tgen_only_label='negative control: guarding !@here with unless (@gen) keeps generator-only deletions from UNMAPPED'
+  if run_affected_mutant "$tgen_only_label" \
+      '      if (!@here) {
+        unless (@gen) {' \
+      '      if (!@here) {
+        if (1) {' HEAD; then
+    expect_mutant "$tgen_only_label" 3 @tgen_only/runtest-t_gencat_only
+    if [ "$self_check" = 0 ] && ! grep -qF 'UNMAPPED: gen_inputs/only_in.ml' "$err"; then
+      report 1 'the unguarded !@here mutant reports UNMAPPED for the generator-only deletion' "$(tr '\n' '|' <"$err")"
+    fi
   fi
   git_q reset -q --hard "$deleted_base" &&
-    rm -rf "${repo:?}/imp" "${repo:?}/timp" "${repo:?}/inc" "${repo:?}/tinc" "${repo:?}/exp" "${repo:?}/texp" "${repo:?}/off" "${repo:?}/ord" "${repo:?}/lib/stray.ml" "${repo:?}/tdel" "${repo:?}/tdel_open" "${repo:?}/tsub" "${repo:?}/tdel_off" || exit 2
+    rm -rf "${repo:?}/imp" "${repo:?}/timp" "${repo:?}/inc" "${repo:?}/tinc" "${repo:?}/exp" "${repo:?}/texp" "${repo:?}/off" "${repo:?}/ord" "${repo:?}/lib/stray.ml" "${repo:?}/tdel" "${repo:?}/tdel_open" "${repo:?}/tsub" "${repo:?}/tdel_off" "${repo:?}/tgen_open" "${repo:?}/tgen_off" "${repo:?}/tgen_only" "${repo:?}/gen_inputs" || exit 2
   # A path that was never there is not a deletion either: `--files` names paths, not a change.
   affected --files lib/never_was.ml
   if [ "$rc" = 3 ] && grep -q 'UNMAPPED: lib/never_was.ml' "$err"; then
@@ -1889,28 +1960,6 @@ fi
 # Negative controls: each mutant drops one source of reach, and the leg that
 # pins it must see the list change. Without them a leg could pass on a
 # fixture too small to exercise the path it names.
-# The stronger form, for a control over a revision-relative query: the shipping
-# reader and the mutant both read the one fixture edit, and each must print its
-# exact list, the two different. "Not the shipping list" alone passes a mutant
-# that fails to run, or one whose list moved for a reason other than the rule
-# it cuts (gh-ocannl-2356: three such controls passed a no-op mutant).
-reach_control() { # LABEL FROM TO ARGS... -- SHIPPING... -- MUTANT...
-  local label="negative control: $1" from=$2 to=$3
-  shift 3
-  local args=() ship=()
-  while [ "$1" != -- ]; do args+=("$1"); shift; done
-  shift
-  while [ "$1" != -- ]; do ship+=("$1"); shift; done
-  shift
-  if [ "$(printf '%s\n' ${ship[@]+"${ship[@]}"} | sort)" = "$(printf '%s\n' "$@" | sort)" ]; then
-    report 1 "$label" "the shipping and mutant lists it names are the same: it names no reach change"
-    return
-  fi
-  affected "${args[@]}"
-  expect "$label (the shipping list)" 0 ${ship[@]+"${ship[@]}"}
-  run_affected_mutant "$label" "$from" "$to" "${args[@]}" || return
-  expect_mutant "$label" 0 "$@"
-}
 if harness_leg 'named let extension'; then
   # t_core calls the edited function. The executable behind gen-v1 and its
   # variants also links Helper, but calls only the unchanged neighbour. Both
