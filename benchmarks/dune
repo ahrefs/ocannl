@@ -48,6 +48,8 @@
    gh740_cells.sh)
   ../scripts/process-group.sh
   ../tools/action-durations.sh
+  ../tools/action-durations.py
+  ../tools/dune_trace_csexp.py
   ../tools/gpu-memory-census-trace.sh
   ../tools/gpu-memory-census.py
   (glob_files_rec runners/*.sh)

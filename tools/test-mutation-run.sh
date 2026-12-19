@@ -31,8 +31,9 @@ pl_src=$(dirname -- "$src")/mutation-run.pl
 [ -f "$pl_src" ] && [ -r "$pl_src" ] || { echo "no $pl_src" >&2; exit 2; }
 harness_scratch mutation-tests
 fixture=$TMP
-mutation_subject=$fixture/mutation-subject.sh
-mutation_pl_subject=$fixture/mutation-subject.pl
+mkdir -p "$fixture/subject"
+mutation_subject=$fixture/subject/mutation-run.sh
+mutation_pl_subject=$fixture/subject/mutation-run.pl
 cp -- "$src" "$mutation_subject"
 cp -- "$pl_src" "$mutation_pl_subject"
 chmod +x "$mutation_subject"
