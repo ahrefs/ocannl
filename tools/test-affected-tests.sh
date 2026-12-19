@@ -24,6 +24,7 @@
 # The harness legs (gh-ocannl-1900) are read on a dune-free fixture and on this
 # repository's own harnesses; the latter reads the scan-case stubs directory:
 # affected-reads: test/operations/scan_case_stubs/* --only '^harness legs of this repository$'
+# affected-reads: tools/merge-build-check-linux-scripts.pl tools/merge-build-check-cache-key.pl tools/merge-build-check-cache-io.pl
 #
 # The isolated-addition leg queries tracked test-suite stanza paths without
 # opening them; synthetic readers pin conservative handling of printed paths.
@@ -988,7 +989,9 @@ DUNE
 (rule (alias train-fixture) (action (diff fixture.expected fixture.actual)))
 DUNE
   : >"$repo/test/training/fixture.expected"
-  cp "$HERE/merge-build-check.sh" "$HERE/owed-run.sh" "$repo/tools/" || exit 2
+  cp "$HERE/merge-build-check.sh" "$HERE/merge-build-check-linux-scripts.pl" \
+    "$HERE/merge-build-check-cache-key.pl" "$HERE/merge-build-check-cache-io.pl" \
+    "$HERE/owed-run.sh" "$repo/tools/" || exit 2
   # Use real Dune with an empty shell harness manifest.
   printf 'exit 0\n' >"$repo/tools/test-harnesses.sh"
   comment_ignore=.git

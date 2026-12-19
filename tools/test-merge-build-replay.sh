@@ -9,6 +9,7 @@
 # merge-build-check.sh's own selection merge by merge (its fail-closed quoted-path fallback
 # included), an unreadable merge base failing the run, and this repository's definitions parsing.
 # Needs git and python3; a host without either skips every leg.
+# affected-reads: tools/merge-build-check-linux-scripts.pl tools/merge-build-check-cache-key.pl tools/merge-build-check-cache-io.pl
 # Usage: tools/test-merge-build-replay.sh [--keep] [--only REGEX]
 set -u
 . "$(cd "$(dirname "$0")/../scripts" && pwd)/harness-support.sh"
@@ -56,7 +57,8 @@ merge() { # MESSAGE BRANCH...: main merges the branches, no fast-forward
 side() { git -C "$R" checkout -q -b "$1" main; }
 build_fixture() {
   mkdir -p "$R/tools" "$R/.github" "$R/s" &&
-    cp "$HERE/merge-build-check.sh" "$R/tools/" &&
+    cp "$HERE/merge-build-check.sh" "$HERE/merge-build-check-linux-scripts.pl" \
+      "$HERE/merge-build-check-cache-key.pl" "$HERE/merge-build-check-cache-io.pl" "$R/tools/" &&
     printf '# the fixture config\ncommand tools/merge-build-check.sh\ninput *\ntimeout 60\n' \
       >"$R/.github/ship-pr-merge-build" &&
     for f in x.ml a.ml b.ml c.ml n.md r.txt s/t.sh o1.txt o2.txt; do printf '1\n2\n3\n4\n5\n6\n' >"$R/$f"; done &&
@@ -401,7 +403,9 @@ fi
 if harness_leg "this repository's built-in sets parse #definitions"; then
   O=$TMP/own
   rm -rf "$O" && mkdir -p "$O/.github" "$O/tools" &&
-    cp "$HERE/../.github/ship-pr-merge-build" "$O/.github/" && cp "$HERE/merge-build-check.sh" "$O/tools/" &&
+    cp "$HERE/../.github/ship-pr-merge-build" "$O/.github/" &&
+    cp "$HERE/merge-build-check.sh" "$HERE/merge-build-check-linux-scripts.pl" \
+      "$HERE/merge-build-check-cache-key.pl" "$HERE/merge-build-check-cache-io.pl" "$O/tools/" &&
     git -C "$O" init -q && git -C "$O" add -A && git -C "$O" commit -q -m own
   rc=0
   python3 "$SRC" --repo "$O" HEAD..HEAD >"$out" 2>&1 || rc=$?
