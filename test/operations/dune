@@ -20707,7 +20707,14 @@
 (executable
  (name tools_scripts_compile)
  (modules tools_scripts_compile)
- (libraries base stdio test_scan arrayjit.verdict fresh_process unix))
+ (libraries
+  base
+  stdio
+  test_scan
+  test_utils
+  arrayjit.verdict
+  fresh_process
+  unix))
 
 (rule
  ; ocannl-backend: none -- links no backend: it runs perl -c and python3 -m py_compile over tools/*.pl and tools/*.py.

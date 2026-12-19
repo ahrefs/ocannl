@@ -41,8 +41,8 @@
 # gives an action -- read afresh from `dune exec --no-build` (the build
 # context's PATH, OCAMLPATH, INSIDE_DUNE, DUNE_SOURCEROOT, ... over the
 # caller's environment; from dune 3.25 on, less the install staging area
-# `exec` adds and an action does not see, STAGED below), plus what dune adds
-# per action and `exec` does not:
+# `exec` adds and an action does not see, STAGED in tools/replay-rules.py),
+# plus what dune adds per action and `exec` does not:
 # a TMPDIR of its own (removed afterwards) and the build context in
 # BUILD_PATH_PREFIX_MAP; dune's per-action DUNE_ACTION_TRACE_DIR is not set.
 # Standard input is /dev/null unless the rule redirects it, as under dune, and

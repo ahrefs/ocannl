@@ -796,23 +796,30 @@ import dune_sexp
 sample = (
     '(rule (alias "train-\\x61") (action (echo #| "a\\nb\\%c\\\n   d")))\n'
     '(rule (alias train-b) (action (echo #;\n)))\n'
-    '(alias (name train) (deps (alias "train-\\097") (alias train-b)))\n'
+    '(rule (alias "train-\\195\\169") (action (progn)))\n'
+    '(rule (alias "train-\\xC3\\xA9-hex") (action (progn)))\n'
+    '(alias (name train) (deps (alias "train-\\097") (alias train-b)'
+    ' (alias "train-\u00e9") (alias "train-\u00e9-hex")))\n'
 )
 parsed = dune_sexp.parse(sample, label='tl4-sample')
 assert parsed == [
     ['rule', ['alias', 'train-a'], ['action', ['echo', '#|', 'a\nb%cd']]],
     ['rule', ['alias', 'train-b'], ['action', ['echo', '#']]],
-    ['alias', ['name', 'train'], ['deps', ['alias', 'train-a'], ['alias', 'train-b']]],
+    ['rule', ['alias', 'train-\u00e9'], ['action', ['progn']]],
+    ['rule', ['alias', 'train-\u00e9-hex'], ['action', ['progn']]],
+    ['alias', ['name', 'train'], ['deps', ['alias', 'train-a'], ['alias', 'train-b'],
+                                  ['alias', 'train-\u00e9'], ['alias', 'train-\u00e9-hex']]],
 ], f'unexpected parse: {parsed!r}'
-open(sys.argv[1], 'w').write(sample)
+# Raw non-UTF-8 numeric escapes must round-trip exact bytes via surrogateescape.
+raw_parsed = dune_sexp.parse('(echo "\\255\\xfe")', label='tl4-raw')
+assert raw_parsed[0][1].encode('utf-8', 'surrogateescape') == b'\xff\xfe', repr(raw_parsed)
+open(sys.argv[1], 'w', encoding='utf-8').write(sample)
 PY_TL4
 tl4_out=$(OCANNL_TOOL_CI_SHARD_DUNE="$TMP/no-such-dune" subject targets 1/1 train 2>"$TMP/tl4.err")
 tl4_rc=$?
-tl4_want="@@sub2/train-sub
-@@test/train_fixture/train-a
-@@test/train_fixture/train-b"
+tl4_want=$(python3 -B -c 'print("\n".join(["@@sub2/train-sub", "@@test/train_fixture/train-a", "@@test/train_fixture/train-b", "@@test/train_fixture/train-\u00e9", "@@test/train_fixture/train-\u00e9-hex"]))')
 [ "$tl4_rc" = 0 ] && [ "$(printf '%s\n' "$tl4_out" | sort)" = "$(printf '%s\n' "$tl4_want" | sort)" ]
-report $? "train: Dune reader accepts #| atoms, #; line comments and Dune string escapes (\\xHH, \\ddd, \\n, \\%, continuation)" \
+report $? "train: Dune reader accepts #| atoms, #; line comments and Dune string escapes (\\xHH, \\ddd incl. UTF-8 bytes, \\n, \\%, continuation)" \
   "exit $tl4_rc; out=$tl4_out; err=$(cat "$TMP/tl4.err")"
 train_refused "a #; comment eating closing parens on the same line (Dune semantics)" 'unbalanced' \
   '(rule (alias train-a) (action (echo #;)))'

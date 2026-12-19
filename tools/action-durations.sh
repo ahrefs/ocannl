@@ -64,10 +64,10 @@
 #
 # SECURITY (gh-ocannl-1280): a trace also records dune's environment, argv,
 # and each process's arguments and captured stdout/stderr, any of which can
-# hold a credential. This reader decodes only event kinds, the time slot (kept
-# only when it is all decimal digits), `build_dir` of `config init`, and five
-# fields of process events -- prog, dir, target_files, exit, pid (WANTED
-# below). Everything else is skipped by its length prefixes without being
+# hold a credential. tools/action-durations.py decodes only event kinds, the
+# time slot (kept only when it is all decimal digits), `build_dir` of `config
+# init`, and five fields of process events -- prog, dir, target_files, exit,
+# pid (WANTED in tools/action-durations.py). Everything else is skipped by its length prefixes without being
 # decoded, and no diagnostic quotes trace bytes (only offsets). Keep it that
 # way: tools/test-action-durations.sh plants a canary in every other field of
 # the schema it inventories and fails on any output that carries it.

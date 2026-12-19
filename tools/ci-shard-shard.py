@@ -94,7 +94,7 @@ def main_units():
 
 def sexps(path):
     try:
-        return parse_dune_sexp(open(path).read(), label=path)
+        return parse_dune_sexp(open(path, encoding='utf-8', errors='surrogateescape').read(), label=path)
     except DuneParseError as e:
         die(str(e))
 

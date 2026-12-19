@@ -36,24 +36,28 @@ class ParseError(ValueError):
 def _read_quoted(text, start, label):
     """Decode one Dune quoted string starting at text[start] == '\"'."""
     n = len(text)
-    if start + 2 < n and text[start + 1] == '\\' and text[start + 2] in '|>' :
+    if start + 2 < n and text[start + 1] == '\\' and text[start + 2] in '|>':
         raise ParseError('%s: multiline block string (%s) is not supported'
                          % (label, text[start:start + 3]))
-    out = []
+    # Accumulate bytes so Dune's numeric escapes (\ddd, \xHH) contribute raw
+    # bytes (matching Dune's lexer) rather than Latin-1 code points, then decode
+    # the completed string with UTF-8 + surrogateescape so valid UTF-8 sequences
+    # decode cleanly and arbitrary raw bytes round-trip through replay-rules.
+    buf = bytearray()
     i = start + 1
     while i < n:
         c = text[i]
         if c == '"':
-            return ''.join(out), i + 1
+            return buf.decode('utf-8', 'surrogateescape'), i + 1
         if c != '\\':
-            out.append(c)
+            buf.extend(c.encode('utf-8', 'surrogateescape'))
             i += 1
             continue
         if i + 1 >= n:
             raise ParseError('%s: unterminated string' % label)
         esc = text[i + 1]
         if esc in _SIMPLE_ESCAPES:
-            out.append(_SIMPLE_ESCAPES[esc])
+            buf.extend(_SIMPLE_ESCAPES[esc].encode('utf-8'))
             i += 2
         elif esc == '\n' or (esc == '\r' and i + 2 < n and text[i + 2] == '\n'):
             i += 3 if esc == '\r' else 2
@@ -66,13 +70,13 @@ def _read_quoted(text, start, label):
             code = int(digits)
             if code > 255:
                 raise ParseError('%s: decimal escape sequence out of range: \\%s' % (label, digits))
-            out.append(chr(code))
+            buf.append(code)
             i += 4
         elif esc == 'x':
             hex_digits = text[i + 2:i + 4]
             if len(hex_digits) != 2 or not all(d in '0123456789abcdefABCDEF' for d in hex_digits):
                 raise ParseError('%s: invalid hex escape sequence' % label)
-            out.append(chr(int(hex_digits, 16)))
+            buf.append(int(hex_digits, 16))
             i += 4
         else:
             raise ParseError('%s: unknown escape sequence \\%s' % (label, esc))

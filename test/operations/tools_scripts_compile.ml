@@ -91,14 +91,7 @@ let check_python ~pycache_dir ~label path =
       eprintf "tools_scripts_compile: python3 -m py_compile failed on %s:\n%s\n" label msg;
       false
 
-let rec remove_tree path =
-  match Unix.lstat path with
-  | { Unix.st_kind = Unix.S_DIR; _ } ->
-      Array.iter (Stdlib.Sys.readdir path) ~f:(fun entry ->
-          remove_tree (Stdlib.Filename.concat path entry));
-      Unix.rmdir path
-  | _ -> Unix.unlink path
-  | exception Unix.Unix_error _ -> ()
+let remove_tree = Test_utils.remove_tree
 
 let is_tools_program rel =
   String.is_prefix rel ~prefix:"tools/"
