@@ -100,10 +100,16 @@ test/operations/ci_matrix.sh	docs/agent-notes/build-and-test.md	declares	--only 
 test/operations/ci_matrix.sh	scripts/harness-support.sh
 test/operations/ci_matrix.sh	test/operations/ci_matrix.sh
 test/operations/ci_matrix.sh	tools/ci-failed-rules.sh	declares	--only '^host-evidence$'
+test/operations/ci_matrix.sh	tools/ci-shard-check-gap.py	declares	-
+test/operations/ci_matrix.sh	tools/ci-shard-merge-weights.py	declares	-
+test/operations/ci_matrix.sh	tools/ci-shard-shard.py	declares	-
+test/operations/ci_matrix.sh	tools/ci-shard-weigh.py	declares	-
 test/operations/ci_matrix.sh	tools/ci-shard.sh
 test/operations/ci_matrix.sh	tools/credential-env.sh
 test/operations/ci_matrix.sh	tools/opam-env.sh
 tools/test-action-durations.sh	scripts/harness-support.sh
+tools/test-action-durations.sh	tools/action-durations.py
+tools/test-action-durations.sh	tools/action-durations.py	declares	-
 tools/test-action-durations.sh	tools/action-durations.sh
 tools/test-action-durations.sh	tools/opam-env.sh
 tools/test-action-durations.sh	tools/test-action-durations.sh
@@ -123,6 +129,12 @@ tools/test-affected-tests.sh	tools/credential-env.sh
 tools/test-affected-tests.sh	tools/device-probe.sh
 tools/test-affected-tests.sh	tools/dune-golden-families.sh
 tools/test-affected-tests.sh	tools/fleet-worker-candidates.sh
+tools/test-affected-tests.sh	tools/merge-build-check-cache-io.pl
+tools/test-affected-tests.sh	tools/merge-build-check-cache-io.pl	declares	-
+tools/test-affected-tests.sh	tools/merge-build-check-cache-key.pl
+tools/test-affected-tests.sh	tools/merge-build-check-cache-key.pl	declares	-
+tools/test-affected-tests.sh	tools/merge-build-check-linux-scripts.pl
+tools/test-affected-tests.sh	tools/merge-build-check-linux-scripts.pl	declares	-
 tools/test-affected-tests.sh	tools/merge-build-check.sh
 tools/test-affected-tests.sh	tools/opam-env.sh
 tools/test-affected-tests.sh	tools/owed-run.sh
@@ -144,6 +156,14 @@ tools/test-ci-failed-rules.sh	tools/ci-failed-rules.sh
 tools/test-ci-failed-rules.sh	tools/opam-env.sh
 tools/test-ci-failed-rules.sh	tools/test-ci-failed-rules.sh
 tools/test-ci-shard.sh	scripts/harness-support.sh
+tools/test-ci-shard.sh	tools/ci-shard-check-gap.py
+tools/test-ci-shard.sh	tools/ci-shard-check-gap.py	declares	-
+tools/test-ci-shard.sh	tools/ci-shard-merge-weights.py
+tools/test-ci-shard.sh	tools/ci-shard-merge-weights.py	declares	-
+tools/test-ci-shard.sh	tools/ci-shard-shard.py
+tools/test-ci-shard.sh	tools/ci-shard-shard.py	declares	-
+tools/test-ci-shard.sh	tools/ci-shard-weigh.py
+tools/test-ci-shard.sh	tools/ci-shard-weigh.py	declares	-
 tools/test-ci-shard.sh	tools/ci-shard.sh
 tools/test-ci-shard.sh	tools/credential-env.sh
 tools/test-ci-shard.sh	tools/opam-env.sh
@@ -285,6 +305,12 @@ tools/test-merge-build-check.sh	tools/dune-golden-families.sh
 tools/test-merge-build-check.sh	tools/fleet-worker-candidates.sh
 tools/test-merge-build-check.sh	tools/fmt-check.sh
 tools/test-merge-build-check.sh	tools/linux-shell-leg.sh
+tools/test-merge-build-check.sh	tools/merge-build-check-cache-io.pl
+tools/test-merge-build-check.sh	tools/merge-build-check-cache-io.pl	declares	-
+tools/test-merge-build-check.sh	tools/merge-build-check-cache-key.pl
+tools/test-merge-build-check.sh	tools/merge-build-check-cache-key.pl	declares	-
+tools/test-merge-build-check.sh	tools/merge-build-check-linux-scripts.pl
+tools/test-merge-build-check.sh	tools/merge-build-check-linux-scripts.pl	declares	-
 tools/test-merge-build-check.sh	tools/merge-build-check.sh
 tools/test-merge-build-check.sh	tools/opam-env.sh
 tools/test-merge-build-check.sh	tools/owed-run-report.sh
@@ -298,6 +324,12 @@ tools/test-merge-build-check.sh	tools/test-run.sh
 tools/test-merge-build-replay.sh	.github/ship-pr-merge-build
 tools/test-merge-build-replay.sh	scripts/harness-support.sh
 tools/test-merge-build-replay.sh	tools/fleet-worker-candidates.sh
+tools/test-merge-build-replay.sh	tools/merge-build-check-cache-io.pl
+tools/test-merge-build-replay.sh	tools/merge-build-check-cache-io.pl	declares	-
+tools/test-merge-build-replay.sh	tools/merge-build-check-cache-key.pl
+tools/test-merge-build-replay.sh	tools/merge-build-check-cache-key.pl	declares	-
+tools/test-merge-build-replay.sh	tools/merge-build-check-linux-scripts.pl
+tools/test-merge-build-replay.sh	tools/merge-build-check-linux-scripts.pl	declares	-
 tools/test-merge-build-replay.sh	tools/merge-build-check.sh
 tools/test-merge-build-replay.sh	tools/merge-build-replay.py
 tools/test-merge-build-replay.sh	tools/opam-env.sh
@@ -306,6 +338,8 @@ tools/test-mutation-run.sh	scripts/harness-support.sh
 tools/test-mutation-run.sh	scripts/process-group.sh
 tools/test-mutation-run.sh	test/operations/verdict_teardown.expected
 tools/test-mutation-run.sh	test/support/refusal_section_heads.ml
+tools/test-mutation-run.sh	tools/action-durations.py
+tools/test-mutation-run.sh	tools/action-durations.py	declares	-
 tools/test-mutation-run.sh	tools/action-durations.sh
 tools/test-mutation-run.sh	tools/batch-backends.sh
 tools/test-mutation-run.sh	tools/bisect-steps.sh
@@ -315,6 +349,8 @@ tools/test-mutation-run.sh	tools/device-probe.sh
 tools/test-mutation-run.sh	tools/dune-golden-families.sh
 tools/test-mutation-run.sh	tools/fleet-worker-candidates.sh
 tools/test-mutation-run.sh	tools/mutant.sh
+tools/test-mutation-run.sh	tools/mutation-run.pl
+tools/test-mutation-run.sh	tools/mutation-run.pl	declares	-
 tools/test-mutation-run.sh	tools/mutation-run.sh
 tools/test-mutation-run.sh	tools/opam-env.sh
 tools/test-mutation-run.sh	tools/per-test-cap.sh
@@ -415,6 +451,7 @@ tools/test-test-harnesses.sh	tools/test-test-harnesses.sh
 tools/test-test-run-bisect.sh	scripts/harness-support.sh
 tools/test-test-run-bisect.sh	scripts/process-group.sh
 tools/test-test-run-bisect.sh	scripts/setup-ocaml-env.sh
+tools/test-test-run-bisect.sh	tools/action-durations.py	declares	-
 tools/test-test-run-bisect.sh	tools/action-durations.sh
 tools/test-test-run-bisect.sh	tools/batch-backends.sh
 tools/test-test-run-bisect.sh	tools/bisect-steps.sh
@@ -450,6 +487,7 @@ tools/test-test-run-devices.sh	test/config/ocannl_read_config.ml
 tools/test-test-run-devices.sh	test/config/ocannl_slot_kind.ml
 tools/test-test-run-devices.sh	test/operations/slot_kind_cases.expected
 tools/test-test-run-devices.sh	test/support/slot_kind.ml
+tools/test-test-run-devices.sh	tools/action-durations.py	declares	-
 tools/test-test-run-devices.sh	tools/action-durations.sh
 tools/test-test-run-devices.sh	tools/batch-backends.sh
 tools/test-test-run-devices.sh	tools/bisect-steps.sh
@@ -475,6 +513,7 @@ tools/test-test-run-devices.sh	tools/test-test-run-devices.sh
 tools/test-test-run-digest.sh	scripts/harness-support.sh
 tools/test-test-run-digest.sh	scripts/process-group.sh
 tools/test-test-run-digest.sh	scripts/setup-ocaml-env.sh
+tools/test-test-run-digest.sh	tools/action-durations.py	declares	-
 tools/test-test-run-digest.sh	tools/action-durations.sh
 tools/test-test-run-digest.sh	tools/batch-backends.sh
 tools/test-test-run-digest.sh	tools/bisect-steps.sh
@@ -490,6 +529,8 @@ tools/test-test-run-digest.sh	tools/kernel-window.sh
 tools/test-test-run-digest.sh	tools/lab-map.sh
 tools/test-test-run-digest.sh	tools/opam-env.sh
 tools/test-test-run-digest.sh	tools/per-test-cap.sh
+tools/test-test-run-digest.sh	tools/replay-rules.py
+tools/test-test-run-digest.sh	tools/replay-rules.py	declares	-
 tools/test-test-run-digest.sh	tools/replay-rules.sh
 tools/test-test-run-digest.sh	tools/sweep-fingerprint.sh
 tools/test-test-run-digest.sh	tools/sweep-supervisor.sh

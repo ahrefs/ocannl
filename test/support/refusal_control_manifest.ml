@@ -1164,6 +1164,17 @@ let raw_entries =
         "[scanner-refusal:52611c0a0d560ef9a05c306005ef3e2a] them as arguments";
         "[scanner-refusal:d50daada9fe28bdf45d8d12250595a40] one test directory";
       ] );
+    ( "tools_scripts_compile.ml",
+      [
+        "[scanner-refusal:e6426bf27280fda8670818ae9940bd7b] tools/*.pl";
+        "[scanner-refusal:eef93a368e79a8ce19d6b13c7999507f] tools/*.py";
+        "[scanner-refusal:581ba692bb24fdde5920755250fd126b] tools/*.pl";
+        "[scanner-refusal:4bbd3aab4a9f9f9d61e24fdf409777fb] tools/*.py";
+        "[scanner-refusal:56e939c7012295349eb5d2f83a2ab107] tools/*.pl";
+        "[scanner-refusal:1b63672dfb4c117021a61a9ec83049c3] tools/*.pl";
+        "[scanner-refusal:c783311aa9598f68fc8da034cca70ada] tools/*.py";
+        "[scanner-refusal:9f12fe4dd4deb819848780182b35a87e] tools/*.pl";
+      ] );
     ( "workflow_job_timeouts.ml",
       [
         "[scanner-refusal:ad8d2fa1c69a86cbbb71c86de6fa1311] checked-in GitHub workflow";

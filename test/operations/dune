@@ -233,6 +233,7 @@
   (alias runtest-tensorized_census_scan_cases)
   (alias runtest-test_config_consistency)
   (alias runtest-test_config_consistency_drifted)
+  (alias runtest-tools_scripts_compile)
   (alias runtest-unused_compiler_deps)
   (alias runtest-vendor_stub_arms_scan)
   (alias runtest-vendor_stub_arms_scan_control)
@@ -597,6 +598,7 @@
   (alias runtest-tf32_reference_rounding-tf32)
   (alias runtest-thread_private_gate-outlined)
   (alias runtest-tile_mma_forced_decline-tf32)
+  (alias runtest-tools_scripts_compile)
   (alias runtest-top_down_prec-extension)
   (alias runtest-top_down_prec-unoptimized)
   (alias runtest-transformer_test-origins_cap_0)
@@ -15500,6 +15502,8 @@
   shell_scripts_parse.expected
   test_config_consistency.ml
   test_config_consistency.expected
+  tools_scripts_compile.ml
+  tools_scripts_compile.expected
   explicit_library_deps.ml
   explicit_library_deps.expected
   unused_compiler_deps.ml
@@ -15592,6 +15596,8 @@
    shell_scripts_parse.expected
    test_config_consistency.ml
    config_scan_lexing.expected,test_config_consistency.expected
+   tools_scripts_compile.ml
+   tools_scripts_compile.expected
    explicit_library_deps.ml
    explicit_library_deps.expected
    unused_compiler_deps.ml
@@ -20695,6 +20701,41 @@
  (libraries base ocannl arrayjit.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
+
+; gh-ocannl-2940: every Perl and Python program under tools/ compiles under perl -c / py_compile.
+
+(executable
+ (name tools_scripts_compile)
+ (modules tools_scripts_compile)
+ (libraries base stdio test_scan arrayjit.verdict fresh_process unix))
+
+(rule
+ ; ocannl-backend: none -- links no backend: it runs perl -c and python3 -m py_compile over tools/*.pl and tools/*.py.
+ (targets tools_scripts_compile.actual tools_scripts_compile.filelist)
+ (package neural_nets_lib)
+ (deps
+  (alias runtest-env_spelling_gate)
+  ocannl_config
+  (glob_files_rec ../../tools/*.pl)
+  (glob_files_rec ../../tools/*.py)
+  (env_var PATH))
+ (action
+  (progn
+   (with-stdout-to
+    tools_scripts_compile.filelist
+    (echo "%{deps}"))
+   (with-stdout-to
+    tools_scripts_compile.actual
+    (run
+     %{dep:tools_scripts_compile.exe}
+     %{workspace_root}
+     @tools_scripts_compile.filelist)))))
+
+(rule
+ (alias runtest-tools_scripts_compile)
+ (package neural_nets_lib)
+ (action
+  (diff tools_scripts_compile.expected tools_scripts_compile.actual)))
 
 (test
  (name top_down_prec)
