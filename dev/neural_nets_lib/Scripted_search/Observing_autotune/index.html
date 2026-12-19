@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Observing_autotune (neural_nets_lib.Scripted_search.Observing_autotune)</title><meta charset="utf-8"/><link rel="stylesheet" href="../../../odoc.support/odoc.css"/><meta name="generator" content="odoc 3.2.2"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/><script src="../../../odoc.support/highlight.pack.js"></script><script>hljs.initHighlightingOnLoad();</script></head><body class="odoc"><nav class="odoc-nav"><a href="../index.html">Up</a> – <a href="../../../index.html">Index</a> &#x00BB; <a href="../../index.html">neural_nets_lib</a> &#x00BB; <a href="../index.html">Scripted_search</a> &#x00BB; Observing_autotune</nav><header class="odoc-preamble"><h1>Module <code><span>Scripted_search.Observing_autotune</span></code></h1></header><div class="odoc-content"><div class="odoc-spec"><div class="spec value anchored" id="val-placement_surface"><a href="#val-placement_surface" class="anchor"></a><code><span><span class="keyword">val</span> placement_surface : 
+  <span><span class="optlabel">?name</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?ordering</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?evidence</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?target</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-ctx">Driver.ctx</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-program">Driver.program</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../../../arrayjit/Ir/Indexing/index.html#type-unit_bindings">Ir.Indexing.unit_bindings</a> <span class="arrow">&#45;&gt;</span></span>
+  <span class="xref-unresolved">Autotune_core__.Autotune_types.placement_surface</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-compile_advisory"><a href="#val-compile_advisory" class="anchor"></a><code><span><span class="keyword">val</span> compile_advisory : 
+  <span><span class="optlabel">?name</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?on_fallback</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?fallback_if</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?on_unrecovered</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span>(<span><a href="../../../arrayjit/Ir/Low_level/index.html#type-optimized">Ir.Low_level.optimized</a> <span class="arrow">&#45;&gt;</span></span> <span><a href="../../../arrayjit/Ir/Low_level/index.html#type-optimized">Ir.Low_level.optimized</a> <span class="xref-unresolved">Base</span>.list</span>)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-ctx">Driver.ctx</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-program">Driver.program</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../../../arrayjit/Ir/Indexing/index.html#type-unit_bindings">Ir.Indexing.unit_bindings</a> <span class="arrow">&#45;&gt;</span></span>
+  <a href="../Driver/index.html#type-ctx">Driver.ctx</a> * <a href="../Driver/index.html#type-routine">Driver.routine</a></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-model_default"><a href="#val-model_default" class="anchor"></a><code><span><span class="keyword">val</span> model_default : 
+  <span><span class="optlabel">?name</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?report</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-ctx">Driver.ctx</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-program">Driver.program</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../../../arrayjit/Ir/Indexing/index.html#type-unit_bindings">Ir.Indexing.unit_bindings</a> <span class="arrow">&#45;&gt;</span></span>
+  <a href="../Driver/index.html#type-ctx">Driver.ctx</a> * <a href="../Driver/index.html#type-routine">Driver.routine</a></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-seeded_transform"><a href="#val-seeded_transform" class="anchor"></a><code><span><span class="keyword">val</span> seeded_transform : 
+  <span><span class="optlabel">?min_reduction</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?seed_gate</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?min_serial</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?reduction_sink</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?seed_narrow</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?on_choice</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-ctx">Driver.ctx</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../../../arrayjit/Ir/Indexing/index.html#type-unit_bindings">Ir.Indexing.unit_bindings</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><span>(<span><a href="../../../arrayjit/Ir/Low_level/index.html#type-optimized">Ir.Low_level.optimized</a> <span class="arrow">&#45;&gt;</span></span> <span><a href="../../../arrayjit/Ir/Low_level/index.html#type-optimized">Ir.Low_level.optimized</a> <span class="xref-unresolved">Base</span>.list</span>)</span> <span class="xref-unresolved">Base</span>.option</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-pinned_sketch_transform"><a href="#val-pinned_sketch_transform" class="anchor"></a><code><span><span class="keyword">val</span> pinned_sketch_transform : 
+  <span><span class="label">select</span>:<span>(<span><span class="xref-unresolved">Autotune_core__.Sketch_families.sketch_params</span> <span class="arrow">&#45;&gt;</span></span> <span class="xref-unresolved">Base</span>.bool)</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-ctx">Driver.ctx</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../../../arrayjit/Ir/Indexing/index.html#type-unit_bindings">Ir.Indexing.unit_bindings</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../../../arrayjit/Ir/Low_level/index.html#type-optimized">Ir.Low_level.optimized</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../../../arrayjit/Ir/Low_level/index.html#type-optimized">Ir.Low_level.optimized</a> <span class="xref-unresolved">Base</span>.list</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-seeded_default"><a href="#val-seeded_default" class="anchor"></a><code><span><span class="keyword">val</span> seeded_default : 
+  <span><span class="optlabel">?name</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?min_reduction</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?seed_gate</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?min_serial</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?reduction_sink</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?seed_narrow</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?report</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-ctx">Driver.ctx</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-program">Driver.program</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../../../arrayjit/Ir/Indexing/index.html#type-unit_bindings">Ir.Indexing.unit_bindings</a> <span class="arrow">&#45;&gt;</span></span>
+  <a href="../Driver/index.html#type-ctx">Driver.ctx</a> * <a href="../Driver/index.html#type-routine">Driver.routine</a></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-model_pick"><a href="#val-model_pick" class="anchor"></a><code><span><span class="keyword">val</span> model_pick : 
+  <span><span class="optlabel">?name</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?target</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-ctx">Driver.ctx</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-program">Driver.program</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../../../arrayjit/Ir/Indexing/index.html#type-unit_bindings">Ir.Indexing.unit_bindings</a> <span class="arrow">&#45;&gt;</span></span>
+  <span class="xref-unresolved">Autotune_core__.Autotune_types.model_choice</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-model_explain"><a href="#val-model_explain" class="anchor"></a><code><span><span class="keyword">val</span> model_explain : 
+  <span><span class="optlabel">?name</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?coalesced</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?target</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-ctx">Driver.ctx</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-program">Driver.program</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../../../arrayjit/Ir/Indexing/index.html#type-unit_bindings">Ir.Indexing.unit_bindings</a> <span class="arrow">&#45;&gt;</span></span>
+  <span class="xref-unresolved">Autotune_core__.Autotune_types.explanation</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-untuned_compile"><a href="#val-untuned_compile" class="anchor"></a><code><span><span class="keyword">val</span> untuned_compile : 
+  <span><span class="optlabel">?name</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-ctx">Driver.ctx</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-program">Driver.program</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../../../arrayjit/Ir/Indexing/index.html#type-unit_bindings">Ir.Indexing.unit_bindings</a> <span class="arrow">&#45;&gt;</span></span>
+  <a href="../Driver/index.html#type-ctx">Driver.ctx</a> * <a href="../Driver/index.html#type-routine">Driver.routine</a></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-set_test_bindings"><a href="#val-set_test_bindings" class="anchor"></a><code><span><span class="keyword">val</span> set_test_bindings : <span><a href="../Driver/index.html#type-routine">Driver.routine</a> <span class="arrow">&#45;&gt;</span></span> <span class="xref-unresolved">Base</span>.unit</span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-time_routine"><a href="#val-time_routine" class="anchor"></a><code><span><span class="keyword">val</span> time_routine : 
+  <span><span class="optlabel">?label</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?on_retry</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?on_call</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?tag_failures</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?phase</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?stop</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?hopeless_against</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?hopeless_ratio</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?window_bound_ms</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?prior_depth</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?incumbent_ms</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">timing</span>:<span class="xref-unresolved">Autotune_core__.Autotune_types.timing_mode</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="label">repeats</span>:<span class="xref-unresolved">Base</span>.int <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-ctx">Driver.ctx</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-routine">Driver.routine</a> <span class="arrow">&#45;&gt;</span></span>
+  <span class="xref-unresolved">Autotune_core__.Autotune_types.timing_result</span></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-tune"><a href="#val-tune" class="anchor"></a><code><span><span class="keyword">val</span> tune : 
+  <span><span class="optlabel">?name</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?search</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?beam_width</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?rounds</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?repeats</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?timing</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?seed_block_sizes</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?cache_dir</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?keep_fraction</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?max_split_reduce_sites</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?timing_ctx</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?abandon</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?log</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?progress</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?report</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-ctx">Driver.ctx</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-program">Driver.program</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../../../arrayjit/Ir/Indexing/index.html#type-unit_bindings">Ir.Indexing.unit_bindings</a> <span class="arrow">&#45;&gt;</span></span>
+  <a href="../Driver/index.html#type-ctx">Driver.ctx</a> * <a href="../Driver/index.html#type-routine">Driver.routine</a></span></code></div></div><div class="odoc-spec"><div class="spec type anchored" id="type-deferred"><a href="#type-deferred" class="anchor"></a><code><span><span class="keyword">type</span> deferred</span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-tune_deferred"><a href="#val-tune_deferred" class="anchor"></a><code><span><span class="keyword">val</span> tune_deferred : 
+  <span><span class="optlabel">?name</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?search</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?beam_width</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?rounds</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?repeats</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?timing</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?seed_block_sizes</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?cache_dir</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?keep_fraction</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?max_split_reduce_sites</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?timing_ctx</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?abandon</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?call_budget</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?log</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?progress</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><span class="optlabel">?report</span>:<span class="error">???</span> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-ctx">Driver.ctx</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../Driver/index.html#type-program">Driver.program</a> <span class="arrow">&#45;&gt;</span></span>
+  <span><a href="../../../arrayjit/Ir/Indexing/index.html#type-unit_bindings">Ir.Indexing.unit_bindings</a> <span class="arrow">&#45;&gt;</span></span>
+  <a href="#type-deferred">deferred</a></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-compile_deferred"><a href="#val-compile_deferred" class="anchor"></a><code><span><span class="keyword">val</span> compile_deferred : <span><a href="#type-deferred">deferred</a> <span class="arrow">&#45;&gt;</span></span> <a href="../Driver/index.html#type-ctx">Driver.ctx</a> * <a href="../Driver/index.html#type-routine">Driver.routine</a></span></code></div></div><div class="odoc-spec"><div class="spec value anchored" id="val-shipped_substitute"><a href="#val-shipped_substitute" class="anchor"></a><code><span><span class="keyword">val</span> shipped_substitute : <span><a href="#type-deferred">deferred</a> <span class="arrow">&#45;&gt;</span></span> <span class="xref-unresolved">Base</span>.bool</span></code></div></div></div></body></html>
