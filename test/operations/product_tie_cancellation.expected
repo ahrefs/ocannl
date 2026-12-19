@@ -37,3 +37,17 @@ the open row closes, nothing left to wait on: true
 Stage1 leaves the packed coefficient unread and its block count unsolved: true
 Stage2 reads the coefficient and solves the rounded-up block count: true
 the packed constraint is discharged at Stage2: true
+conjunction cancel arm 1 (cancellable reduced vs Strided_var stored): solves w = 1 and leaves v free: true
+conjunction cancel arm 1 (cancellable reduced vs Strided_var stored): nothing left pending after Stage2: true
+conjunction cancel arm 1 (cancellable reduced vs Strided_var stored): keeps cancelled Num_elems 1 with keep_axis=false: true
+conjunction cancel arm 1 (cancellable reduced vs Strided_var stored): Stage7 Shape_row closes empty: true
+conjunction cancel arm 1 (cancellable reduced vs Strided_var stored): nothing left pending after Stage7: true
+conjunction cancel arm 2 (Strided_var reduced vs cancellable stored): solves w = 1 and leaves v free: true
+conjunction cancel arm 2 (Strided_var reduced vs cancellable stored): nothing left pending after Stage2: true
+conjunction cancel arm 2 (Strided_var reduced vs cancellable stored): keeps cancelled Num_elems 1 with keep_axis=false: true
+conjunction cancel arm 2 (Strided_var reduced vs cancellable stored): Stage7 Shape_row closes empty: true
+conjunction cancel arm 2 (Strided_var reduced vs cancellable stored): nothing left pending after Stage7: true
+refusal: Total_elems constraint conflict: 6 vs. 5
+conjunction cancel arm 1 conflict keeps cancelled numerator first: true
+refusal: Total_elems constraint conflict: 6 vs. 5
+conjunction cancel arm 2 conflict keeps cancelled numerator first: true
