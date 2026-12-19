@@ -12921,6 +12921,422 @@ module Make (D : Driver) = struct
               (label_of crown) finals_ms first_ms;
             st.pool.best <- Some e)
 
+  (* Phase 9 (ship and abandonment): crown publication under a pin directory, optional in-process
+     untuned control, post-search untuned fallback / winner replay shipping closures, and
+     abandonment recording (gh-ocannl-532, gh-ocannl-1136, gh-ocannl-1408, gh-ocannl-1409,
+     gh-ocannl-2797, gh-ocannl-2874). *)
+
+  (* Validated as the search ends, not as the shipped routine compiles: a deferred call's compile
+     may never run -- [Train.tune_placements] compiles only the arm it ships, and the arm it does
+     not ship must be pinned too, or the next process re-times it. Published never over a pin
+     another process committed while this one searched, decided under the cache's write lock
+     ([SC.publish]): the first pin stays every call's answer, including a losing concurrent recorder
+     (gh-ocannl-2874), which releases its own validating compile and replays the kept entry strictly
+     outside the search's [escaped] boundary. A published pin ships as a cache hit does: {!tune} the
+     validating compile itself, and {!tune_deferred} its kept code linked again, strictly -- so the
+     process that pinned a schedule never ships another in its place. [`Not_pinned]: nothing was
+     published, and the winner ships by its ordinary compile. [cache_dir] stays a bare labelled
+     parameter so [test/operations/cache_dir_ignores] tracks its forwarding to [SC.publish]. *)
+  let publish_pin ~cache_dir (env : search_env) (st : search_state) (ship_t : ship_target)
+      ~(pin_crown : SC.entry option) ~label spec =
+    match pin_crown with
+    | None -> `Not_pinned
+    | Some entry -> (
+        let not_pinned why =
+          Stdio.eprintf
+            "autotune: routine %S: the crown %s did not replay (%s): not pinning it (gh-ocannl-2797)\n\
+             %!"
+            (Lazy.force env.inst.routine_name)
+            label why;
+          `Not_pinned
+        in
+        Ir.Resource_fault_injection.hit
+          ~artifact:(Routine { name = label })
+          Ir.Resource_fault_injection.Autotune_before_winner_replay;
+        let kept_code = ref None in
+        match
+          compile_spec_real ?name:env.name ~label
+            ~keep_code:(fun code -> kept_code := Some code)
+            ~inst:env.inst ~static_indices:env.static_indices env.real_target env.ctx env.comp
+            env.bindings Outcome.Candidate spec
+        with
+        | Error (Outcome.Fatal fatal) -> emit_partial_and_raise ~cfg:env.cfg ~inst:env.inst st fatal
+        | Error (Outcome.Classified classified) ->
+            not_pinned (Outcome.detail_of_cause classified.cause)
+        | Ok c when not (shipped_dispatchable ~is_gpu:env.base.is_gpu c) ->
+            release_quietly ~what:"the pinned crown's validating replay" c.cctx;
+            not_pinned "an unparallelized routine"
+        | Ok c -> (
+            let unpublished () =
+              release_quietly ~what:"the pinned crown's validating replay" c.cctx;
+              `Not_pinned
+            in
+            (* The validating compile is this call's until it is handed back as the shipped replay:
+               a settings mismatch or a publication that raises releases it before publishing
+               anything. *)
+            (try SC.check_settings_guard env.settings_guard
+             with exn ->
+               let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+               release_quietly ~what:"the pinned crown's validating replay" c.cctx;
+               Stdlib.Printexc.raise_with_backtrace exn backtrace);
+            match
+              SC.publish ~dir:cache_dir ~key:env.base.key
+                ~keep:
+                  (entry_replayable ~regime:env.base.regime ~cfg:env.cfg
+                     ~digest:env.base.base_digest)
+                entry
+            with
+            | exception exn ->
+                let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+                release_quietly ~what:"the pinned crown's validating replay" c.cctx;
+                Stdlib.Printexc.raise_with_backtrace exn backtrace
+            | SC.Published ->
+                let kept_code = !kept_code in
+                (* Capture only narrow values so a deferred pinned [relink] closure never retains
+                   [ship_t.st_real_target.crt_lowering] (which holds [Some base.held] for an
+                   in-place search). *)
+                let relink_settings_guard = ship_t.st_settings_guard in
+                let relink_routine_name = ship_t.st_inst.routine_name in
+                let relink () =
+                  match
+                    match kept_code with
+                    | Some code ->
+                        D.link_outcome ~provenance:Outcome.Candidate ~candidate:label code
+                    | None ->
+                        failwith "Autotune: a pinned crown compiled without retaining its code"
+                  with
+                  | Ok result ->
+                      As_reported
+                        (check_or_release ~what:"a deferred pinned replay whose settings changed"
+                           ~check:(fun () -> SC.check_settings_guard relink_settings_guard)
+                           result)
+                  | Error (Outcome.Classified classified) ->
+                      Stdio.eprintf
+                        "autotune: routine %S: its pinned crown's deferred link was refused (%s): \
+                         failing the compile rather than shipping the untuned default \
+                         (gh-ocannl-2797)\n\
+                         %!"
+                        (Lazy.force relink_routine_name)
+                        (Outcome.detail_of_cause classified.cause);
+                      Outcome.raise_failure (Outcome.Classified classified)
+                  | Error (Outcome.Fatal _ as failure) -> Outcome.raise_failure failure
+                in
+                `Pinned_own (Replayed { replay = (c.cctx, c.routine); relink })
+            | SC.Not_published None -> unpublished ()
+            | SC.Kept_existing kept ->
+                release_quietly ~what:"the pinned crown's validating replay" c.cctx;
+                Stdio.eprintf
+                  "autotune: routine %S: another process pinned a crown in %s while this one \
+                   searched; replaying that pin (gh-ocannl-2874)\n\
+                   %!"
+                  (Lazy.force env.inst.routine_name)
+                  env.cfg.cache_dir;
+                `Pinned_kept kept
+            | SC.Not_published (Some why) ->
+                let res = unpublished () in
+                Stdio.eprintf
+                  "autotune: routine %S: the crown could not be pinned in %s (%s) (gh-ocannl-2797)\n\
+                   %!"
+                  (Lazy.force env.inst.routine_name)
+                  env.cfg.cache_dir why;
+                res))
+
+  (* Diagnostic control (config [autotune_log], or [tune]'s [?log]): compile and time the UNTUNED
+     default pipeline in this very process, on the search context — discriminates a genuinely slow
+     winner from process-state effects when the winner's code nominally equals the untuned program
+     yet a separately-run untuned process measures faster (PR #140 round 6: same digest, 3.4x
+     runtime difference across processes on cuda). *)
+  let run_untuned_control (env : search_env) =
+    if log_enabled () then
+      match
+        progress_stage env.inst "untuned_control";
+        costed env.inst ~attempt:"untuned control"
+          ~verdict_of:(fun _ -> "compiled")
+          (fun () -> D.compile ?name:env.name env.base.search_ctx env.comp env.bindings)
+      with
+      | cctx, croutine ->
+          (match
+             env.before_timing_window ();
+             time_routine ~timing:env.cfg.timing ~repeats:env.cfg.repeats cctx croutine
+           with
+          | timing_result -> (
+              match admitted_timing_ms timing_result with
+              | Some ms -> logf "untuned-default in-process control: %.4f ms" ms
+              | None ->
+                  logf "untuned-default in-process control: refused (%s)"
+                    (refusal_reason (timing_admission timing_result)))
+          | exception (Outcome.Wait_bound_expired _ as exn) ->
+              (* gh-ocannl-2134: not a diagnostic's failure to swallow. The wait gave up on work
+                 still running, and the device is marked, so the winner could not ship from it: the
+                 lineage is condemned and the expiry propagates. The control's artifacts stay where
+                 they are -- releasing them would only meet the mark. *)
+              let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+              logf "untuned-default control: %s" (Exn.to_string exn);
+              D.poison_lineage cctx ~routine_name:(D.routine_name croutine) exn;
+              Stdlib.Printexc.raise_with_backtrace exn backtrace
+          | exception exn when process_fatal_exn exn ->
+              (* An interrupt is not the diagnostic's failure: it propagates (gh-ocannl-2793),
+                 releasing the compiled control on the way, as the completed path below does. *)
+              let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+              release_quietly ~what:"the untuned-default control" cctx;
+              Stdlib.Printexc.raise_with_backtrace exn backtrace
+          | exception exn -> logf "untuned-default control run failed: %s" (Exn.to_string exn));
+          (* A diagnostic's artifacts are dead the moment it has printed its number (gh-ocannl-550)
+             — and the diagnostic is on exactly when the memory question is being measured, so
+             leaving them behind would show up in the very census that reads it. Best-effort, like
+             [release_candidate]: this runs after a timing failure the control deliberately
+             swallowed, and [release] awaits the device, so a backend still reporting that failure
+             must not be allowed to turn a completed search with a valid winner into a fatal one. *)
+          release_quietly ~what:"the untuned-default control" cctx
+      | exception exn when not (process_fatal_exn exn) ->
+          logf "untuned-default control compile failed: %s" (Exn.to_string exn)
+
+  (* The post-search fallbacks to the untuned default (nothing timed; the winner replay failed or
+     degenerated). Through the containment-aware form, so a failure here reports the phase it
+     carries — the outer catch-all would otherwise record every one of them as [Transform], which
+     for a link failure is simply wrong. The exception the caller sees is unchanged:
+     {!emit_ship_failure_and_raise} ends in [raise_failure], exactly as [D.compile] does. Takes only
+     narrow {!ship_target} and snapshotted partial-report state so deferred closures retain neither
+     {!search_env} nor {!search_state}. *)
+  let plain_default_or_raise (ship_t : ship_target) ~ship_partial_emitted ~ship_partial_base () =
+    match
+      costed ship_t.st_inst ~attempt:"untuned default" ~verdict_of:outcome_verdict (fun () ->
+          D.compile_outcome ?name:ship_t.st_name ~provenance:Ir.Schedule_outcome.User_schedule
+            ship_t.st_ctx ship_t.st_comp ship_t.st_bindings)
+    with
+    | Ok result -> result
+    | Error (Outcome.Fatal fatal) ->
+        emit_ship_failure_and_raise ~inst:ship_t.st_inst ~partial_emitted:ship_partial_emitted
+          ~base_partial:ship_partial_base fatal
+    | Error (Outcome.Classified classified) ->
+        emit_ship_failure_and_raise ~inst:ship_t.st_inst ~partial_emitted:ship_partial_emitted
+          ~base_partial:ship_partial_base
+          (Outcome.fatal_of_classified ~candidate:"untuned default fallback" classified)
+
+  (* gh-ocannl-1253: where the search derived a seeded plan, the untuned step the caller would have
+     shipped is that plan, so the fallbacks compile it -- replayed as its [F_seeded] candidate is,
+     from the plan already in the trajectory identity -- and keep the seeded floor. A replay that
+     fails or degenerates ends on the plain default. *)
+  let untuned_default_or_raise (ship_t : ship_target) ~ship_partial_emitted ~ship_partial_base () =
+    progress_stage ship_t.st_inst "untuned_default_compile";
+    match Lazy.force ship_t.st_seeded_plan_value with
+    | None -> plain_default_or_raise ship_t ~ship_partial_emitted ~ship_partial_base ()
+    | Some plan -> (
+        let spec = Fiss (F_seeded plan) in
+        match
+          compile_spec_real ?name:ship_t.st_name ~label:(spec_label spec) ~inst:ship_t.st_inst
+            ~static_indices:ship_t.st_static_indices ship_t.st_real_target ship_t.st_ctx
+            ship_t.st_comp ship_t.st_bindings Outcome.Candidate spec
+        with
+        | Ok c when shipped_dispatchable ~is_gpu:ship_t.st_real_target.crt_is_gpu c ->
+            (c.cctx, c.routine)
+        | Ok c ->
+            release_quietly ~what:"the degenerate seeded fallback" c.cctx;
+            plain_default_or_raise ship_t ~ship_partial_emitted ~ship_partial_base ()
+        | Error (Outcome.Classified classified) ->
+            logf "the seeded untuned fallback FAILED (%s); compiling the plain default"
+              (Outcome.detail_of_cause classified.cause);
+            plain_default_or_raise ship_t ~ship_partial_emitted ~ship_partial_base ()
+        | Error (Outcome.Fatal fatal) ->
+            emit_ship_failure_and_raise ~inst:ship_t.st_inst ~partial_emitted:ship_partial_emitted
+              ~base_partial:ship_partial_base fatal)
+
+  let compile_winner_ship (ship_t : ship_target) ~ship_partial_emitted ~ship_partial_base ~label
+      spec () =
+    progress_stage ship_t.st_inst "winner_compile";
+    Ir.Resource_fault_injection.hit
+      ~artifact:(Routine { name = label })
+      Ir.Resource_fault_injection.Autotune_before_winner_replay;
+    match
+      compile_spec_real ?name:ship_t.st_name ~label ~inst:ship_t.st_inst
+        ~static_indices:ship_t.st_static_indices ship_t.st_real_target ship_t.st_ctx ship_t.st_comp
+        ship_t.st_bindings Outcome.Candidate spec
+    with
+    | Ok c when not (shipped_dispatchable ~is_gpu:ship_t.st_real_target.crt_is_gpu c) ->
+        (* Completes the invariant rather than fixing an observed bug: the winner was timed, so it
+           was dispatchable when measured, and the replay is digest-guarded. But this is the last of
+           the three ways [tune] hands back a routine, and none of them may return an unparallelized
+           GPU routine (gh-ocannl-532). The default compile is the same fallback a failed replay
+           takes. *)
+        logf "winner replay produced an unparallelized routine, falling back: %s" label;
+        (* gh-ocannl-550: rejected, so dead — and the fallback compile below wants the memory. Same
+           one-liner as the rejected cache replay above; the pre-replay sweep could not cover this
+           context, which did not exist yet. *)
+        release_quietly ~what:"the rejected winner replay" c.cctx;
+        Substituted (untuned_default_or_raise ship_t ~ship_partial_emitted ~ship_partial_base ())
+    | Ok c ->
+        logf "winner replay ok: %s" label;
+        As_reported (c.cctx, c.routine)
+    | Error (Outcome.Classified classified) ->
+        logf "winner replay FAILED (%s), falling back to the default compile: %s" label
+          (Outcome.detail_of_cause classified.cause);
+        (* gh-ocannl-1480: unconditional, not [logf]. The saved form of a candidate this very search
+           timed must replay; when it does not, the search's work is discarded and the untuned
+           default ships. Direct [tune] callers also see [Searched_replay_fallback] in the report
+           (gh-ocannl-2416), and deferred callers see [shipped_substitute] /
+           [Train.shipped.ship_substituted]. *)
+        Stdio.eprintf
+          "autotune: WARNING: routine %S: the searched winner %s did not replay (%s); shipping the \
+           untuned default in its place\n\
+           %!"
+          (Lazy.force ship_t.st_inst.routine_name)
+          label
+          (Outcome.detail_of_cause classified.cause);
+        Substituted (untuned_default_or_raise ship_t ~ship_partial_emitted ~ship_partial_base ())
+    | Error (Outcome.Fatal fatal) ->
+        emit_ship_failure_and_raise ~inst:ship_t.st_inst ~partial_emitted:ship_partial_emitted
+          ~base_partial:ship_partial_base fatal
+
+  (* Inside the boundary only while the report is undelivered, i.e. under {!tune}. A
+     {!tune_deferred} compile runs after [deliver] sealed it, so its exception propagates as it was
+     raised -- a [Raised_at] wrapper included -- with no second sweep. *)
+  let wrap_ship (ship_t : ship_target) ~ship_partial_emitted ~ship_partial_base ship () =
+    try
+      check_shipped_or_release ~what:"a shipped routine whose settings changed"
+        ~check:(fun () -> SC.check_settings_guard ship_t.st_settings_guard)
+        (ship ())
+    with exn when not ship_t.st_inst.sealed ->
+      ship_escaped ~inst:ship_t.st_inst ~partial_emitted:ship_partial_emitted
+        ~base_partial:ship_partial_base exn
+        (Stdlib.Printexc.get_raw_backtrace ())
+
+  let ship_search_result ~cache_dir (env : search_env) (st : search_state) (ship_t : ship_target) =
+    let best_c, best_ms =
+      match st.pool.best with Some (c, ms) -> (Some c, ms) | None -> (None, Float.infinity)
+    in
+    (* Nothing was timed exactly when every candidate failed and (on GPU) the serial baseline was
+       never run — or, since gh-ocannl-533, was itself declined. Nothing measured means nothing to
+       cache: a stored entry would pin future processes to a never-timed schedule. *)
+    let nothing_timed = Float.is_inf best_ms in
+    (* gh-ocannl-1409: see [budget_floor_unmeasured]. *)
+    let floor_unmeasured =
+      budget_floor_unmeasured ~budget_cut:st.control.budget_was_cut ~auto_sched:env.auto_sched
+        ~baseline_dispatched:st.baseline.bl_dispatched
+        ~floor_measured:
+          (Option.is_some (default_ms st.digests) || Option.is_some (seeded_ms st.digests))
+    in
+    let budget_fallback = floor_unmeasured && not nothing_timed in
+    (* gh-ocannl-2797: under a pin directory the entry waits for a validating replay of the winner's
+       saved form, when the search ships it ([publish_pin]): a pin that does not replay would fail
+       every later call strictly, where an unpinned process falls back. *)
+    let pin_crown =
+      store_crown_cache ~cache_dir ~settings_guard:env.settings_guard ~use_cache:env.base.use_cache
+        ~pinning:env.cfg.pinning ~regime:env.base.regime ~base_digest:env.base.base_digest
+        ~key:env.base.key ~facts:env.facts ~search_shape:env.base.search_shape ~floor_unmeasured
+        ~nothing_timed
+        ~best_form:(Option.map best_c ~f:(fun c -> c.form))
+        ~best_ms ~best_spread:(winner_spread st best_c) ~trajectory_steps:st.pool.trajectory_steps
+        ~baseline:st.baseline ~digests:st.digests ~timings:st.timings ~control:st.control
+        ~beam_finals:st.beam_finals
+    in
+    run_untuned_control env;
+    let completed_report =
+      (* gh-ocannl-2310: the state says whether anything was timed, so a consumer never re-derives
+         it from [best_label] or the counters -- which is what [outcome] exists to prevent
+         (gh-ocannl-677). A search whose every candidate was refused (on a GPU backend, a
+         single-output reduction gives its seeds no hardware dimension to bind) or whose every
+         window was refused ships the untuned default below, untimed. *)
+      report_of_state ~cfg:env.cfg ~inst:env.inst st ~winner:(best_c, best_ms)
+        (if nothing_timed then Searched_untimed else Searched)
+    in
+    (* Snapshot the partial-report template before returning [ship] so a deferred {!tune_deferred}
+       shipping closure never retains [st] or its search-only collections ([seen],
+       [departed_digests], [contended_digests], [timed_depth_by_digest], [coarse_single_*],
+       [fiss_single_results], [sr_single_results]). *)
+    let ship_partial_base =
+      partial_report ~cfg:env.cfg ~inst:env.inst st
+        (if nothing_timed then Searched_untimed else Searched)
+    in
+    let ship_partial_emitted = ref st.control.partial_emitted in
+    (* What ships, as the compile that produces it (gh-ocannl-1408). Every branch sweeps the
+       candidates first, so a deferred call leaves nothing of its search resident. *)
+    let ship_fn, pin_outcome =
+      if budget_fallback then (
+        logf
+          "the budget cut the search before it measured the untuned default: shipping the untuned \
+           default compile (gh-ocannl-1409)";
+        release_all_candidates st;
+        ( (fun () ->
+            As_reported
+              (untuned_default_or_raise ship_t ~ship_partial_emitted ~ship_partial_base ())),
+          `Not_pinned ))
+      else if nothing_timed then (
+        (* Returning the incumbent here would hand the caller the very serial routine this search
+           refused to dispatch (gh-ocannl-532) — slower than not tuning at all, and on GPU
+           unbounded. The untuned compile is the honest fallback: the same code the caller would
+           have compiled without the tuner, the seeded plan where there is one. *)
+        logf "nothing was timed: falling back to the untuned default compile (gh-ocannl-532)";
+        release_all_candidates st;
+        ( (fun () ->
+            As_reported
+              (untuned_default_or_raise ship_t ~ship_partial_emitted ~ship_partial_base ())),
+          `Not_pinned ))
+      else
+        (* [nothing_timed] is false, so the beam holds a timed winner. *)
+        let best_c = Option.value_exn best_c ~message:timed_winner_exists in
+        (* Compile the winner from the caller's context out of its saved schedule, as the cache-hit
+           path does: every candidate's buffers were released at its timing (gh-ocannl-1326), and
+           with [timing_ctx] the search ran against the scratch lineage anyway. Digest mismatch or
+           replay failure falls back to the production default schedule. *)
+        let spec = spec_of_form best_c.form in
+        (* The rebuilt spec has lost what the winner was timed as: a round candidate's parent and
+           move, a sketch's or preset's parameters -- its saved form alone would print as the bare
+           [F_saved[N segs]] every round candidate of one parent shares. So the replay, and a
+           failure it reports, carry the label the winner was timed under, which is also the
+           report's [best_label]. *)
+        let label = match winner_label st (Some best_c) with "" -> spec_label spec | l -> l in
+        (* Nothing the replay needs is an artifact — [spec] above is the winner's saved schedule —
+           so whatever the search still owns goes before the compile that reproduces it
+           (gh-ocannl-550). *)
+        release_all_candidates st;
+        let pin_outcome = publish_pin ~cache_dir env st ship_t ~pin_crown ~label spec in
+        ( compile_winner_ship ship_t ~ship_partial_emitted ~ship_partial_base ~label spec,
+          pin_outcome )
+    in
+    (* The budget fallback discarded the search's timed candidates and ships the untuned default
+       unmeasured. Keep the search census without crediting the default with a crown or its
+       measurement (gh-ocannl-2365, gh-ocannl-2416); the replay fallback's is {!tune}'s to clear,
+       once its compile has shipped a substitute. *)
+    let completed_report =
+      if budget_fallback then clear_crown completed_report Searched_budget_fallback
+      else completed_report
+    in
+    let ship = wrap_ship ship_t ~ship_partial_emitted ~ship_partial_base ship_fn in
+    match pin_outcome with
+    | `Pinned_kept kept -> `Replay_kept_pin kept
+    | `Pinned_own pinned ->
+        `Search_done { report = completed_report; ship = pinned; instrumentation = env.inst }
+    | `Not_pinned ->
+        `Search_done { report = completed_report; ship = Compile ship; instrumentation = env.inst }
+
+  (* [cache_dir] stays a bare labelled parameter so [test/operations/cache_dir_ignores] tracks its
+     forwarding to [SC.store_abandonment]. *)
+  let handle_abandonment ~cache_dir (env : search_env) (st : search_state) (ab : abandonment) =
+    logf
+      "abandoned after %d timed candidates: best %.4f ms trails the incumbent's %.4f ms at the \
+       same depth by more than %.4gx"
+      ab.ab_timed ab.ab_best_ms ab.ab_incumbent_ms ab.ab_ratio;
+    (* Built before the sweep, which the report's winner label outlives (see
+       [release_all_candidates]). No winner is crowned, but the clean measured prefix can spare a
+       replay this same search (gh-ocannl-1136). *)
+    let r = partial_report ~cfg:env.cfg ~inst:env.inst st (Abandoned ab) in
+    release_all_candidates st;
+    (try SC.check_settings_guard env.settings_guard
+     with exn -> escaped ~cfg:env.cfg ~inst:env.inst st exn (Stdlib.Printexc.get_raw_backtrace ()));
+    if
+      env.base.use_cache
+      && search_measurements_cacheable ~nothing_timed:false ~timings_contended:r.timings_contended
+    then
+      SC.store_abandonment ~dir:cache_dir ~key:env.base.key
+        {
+          SC.version = SC.entry_version;
+          source_digest = env.base.base_digest;
+          trajectory = { SC.search_shape = Lazy.force env.base.search_shape; steps = r.best_steps };
+        };
+    (* The callback's own exception propagates, as on the completion path. *)
+    emit_report env.inst r;
+    raise (Search_abandoned ab)
+
   let tune_in_stream_scope ~settings_guard ~timing_state ?name ?search ?beam_width ?rounds ?repeats
       ?timing ?seed_block_sizes ?cache_dir ?keep_fraction ?max_split_reduce_sites ?timing_ctx
       ?abandon ?call_budget ?report ctx comp bindings : searched =
@@ -13134,428 +13550,11 @@ module Make (D : Driver) = struct
             run_recombination_and_playoff env st seeds sweeps;
             run_rounds env st;
             run_beam_finals env st;
-            let best_c, best_ms =
-              match st.pool.best with Some (c, ms) -> (Some c, ms) | None -> (None, Float.infinity)
-            in
-            (* Nothing was timed exactly when every candidate failed and (on GPU) the serial
-               baseline was never run — or, since gh-ocannl-533, was itself declined. Nothing
-               measured means nothing to cache: a stored entry would pin future processes to a
-               never-timed schedule. *)
-            let nothing_timed = Float.is_inf best_ms in
-            (* gh-ocannl-1409: see [budget_floor_unmeasured]. *)
-            let floor_unmeasured =
-              budget_floor_unmeasured ~budget_cut:st.control.budget_was_cut
-                ~auto_sched:env.auto_sched ~baseline_dispatched:st.baseline.bl_dispatched
-                ~floor_measured:
-                  (Option.is_some (default_ms st.digests) || Option.is_some (seeded_ms st.digests))
-            in
-            let budget_fallback = floor_unmeasured && not nothing_timed in
-            (* gh-ocannl-2797: under a pin directory the entry waits for a validating replay of the
-               winner's saved form, when the search ships it ([publish_pin]): a pin that does not
-               replay would fail every later call strictly, where an unpinned process falls back. *)
-            let pin_crown =
-              store_crown_cache ~cache_dir ~settings_guard:env.settings_guard
-                ~use_cache:env.base.use_cache ~pinning:env.cfg.pinning ~regime:env.base.regime
-                ~base_digest:env.base.base_digest ~key:env.base.key ~facts:env.facts
-                ~search_shape:env.base.search_shape ~floor_unmeasured ~nothing_timed
-                ~best_form:(Option.map best_c ~f:(fun c -> c.form))
-                ~best_ms ~best_spread:(winner_spread st best_c)
-                ~trajectory_steps:st.pool.trajectory_steps ~baseline:st.baseline ~digests:st.digests
-                ~timings:st.timings ~control:st.control ~beam_finals:st.beam_finals
-            in
-            (* Validated as the search ends, not as the shipped routine compiles: a deferred call's
-               compile may never run -- [Train.tune_placements] compiles only the arm it ships, and
-               the arm it does not ship must be pinned too, or the next process re-times it.
-               Published never over a pin another process committed while this one searched, decided
-               under the cache's write lock ([SC.publish]): the first pin stays every call's answer,
-               including a losing concurrent recorder (gh-ocannl-2874), which releases its own
-               validating compile and replays the kept entry strictly outside the search's [escaped]
-               boundary. A published pin ships as a cache hit does: {!tune} the validating compile
-               itself, and {!tune_deferred} its kept code linked again, strictly -- so the process
-               that pinned a schedule never ships another in its place. [`Not_pinned]: nothing was
-               published, and the winner ships by its ordinary compile. *)
-            let publish_pin ~label spec =
-              match pin_crown with
-              | None -> `Not_pinned
-              | Some entry -> (
-                  let not_pinned why =
-                    Stdio.eprintf
-                      "autotune: routine %S: the crown %s did not replay (%s): not pinning it \
-                       (gh-ocannl-2797)\n\
-                       %!"
-                      (Lazy.force env.inst.routine_name)
-                      label why;
-                    `Not_pinned
-                  in
-                  Ir.Resource_fault_injection.hit
-                    ~artifact:(Routine { name = label })
-                    Ir.Resource_fault_injection.Autotune_before_winner_replay;
-                  let kept_code = ref None in
-                  match
-                    compile_spec_real ?name:env.name ~label
-                      ~keep_code:(fun code -> kept_code := Some code)
-                      ~inst:env.inst ~static_indices:env.static_indices env.real_target env.ctx
-                      env.comp env.bindings Outcome.Candidate spec
-                  with
-                  | Error (Outcome.Fatal fatal) ->
-                      emit_partial_and_raise ~cfg:env.cfg ~inst:env.inst st fatal
-                  | Error (Outcome.Classified classified) ->
-                      not_pinned (Outcome.detail_of_cause classified.cause)
-                  | Ok c when not (shipped_dispatchable ~is_gpu:env.base.is_gpu c) ->
-                      release_quietly ~what:"the pinned crown's validating replay" c.cctx;
-                      not_pinned "an unparallelized routine"
-                  | Ok c -> (
-                      let unpublished () =
-                        release_quietly ~what:"the pinned crown's validating replay" c.cctx;
-                        `Not_pinned
-                      in
-                      (* The validating compile is this call's until it is handed back as the
-                         shipped replay: a settings mismatch or a publication that raises releases
-                         it before publishing anything. *)
-                      (try SC.check_settings_guard env.settings_guard
-                       with exn ->
-                         let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                         release_quietly ~what:"the pinned crown's validating replay" c.cctx;
-                         Stdlib.Printexc.raise_with_backtrace exn backtrace);
-                      match
-                        SC.publish ~dir:cache_dir ~key:env.base.key
-                          ~keep:
-                            (entry_replayable ~regime:env.base.regime ~cfg:env.cfg
-                               ~digest:env.base.base_digest)
-                          entry
-                      with
-                      | exception exn ->
-                          let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                          release_quietly ~what:"the pinned crown's validating replay" c.cctx;
-                          Stdlib.Printexc.raise_with_backtrace exn backtrace
-                      | SC.Published ->
-                          let kept_code = !kept_code in
-                          (* Capture only narrow values so a deferred pinned [relink] closure never
-                             retains [ship_t.st_real_target.crt_lowering] (which holds [Some
-                             base.held] for an in-place search). *)
-                          let relink_settings_guard = ship_t.st_settings_guard in
-                          let relink_routine_name = ship_t.st_inst.routine_name in
-                          let relink () =
-                            match
-                              match kept_code with
-                              | Some code ->
-                                  D.link_outcome ~provenance:Outcome.Candidate ~candidate:label code
-                              | None ->
-                                  failwith
-                                    "Autotune: a pinned crown compiled without retaining its code"
-                            with
-                            | Ok result ->
-                                As_reported
-                                  (check_or_release
-                                     ~what:"a deferred pinned replay whose settings changed"
-                                     ~check:(fun () ->
-                                       SC.check_settings_guard relink_settings_guard)
-                                     result)
-                            | Error (Outcome.Classified classified) ->
-                                Stdio.eprintf
-                                  "autotune: routine %S: its pinned crown's deferred link was \
-                                   refused (%s): failing the compile rather than shipping the \
-                                   untuned default (gh-ocannl-2797)\n\
-                                   %!"
-                                  (Lazy.force relink_routine_name)
-                                  (Outcome.detail_of_cause classified.cause);
-                                Outcome.raise_failure (Outcome.Classified classified)
-                            | Error (Outcome.Fatal _ as failure) -> Outcome.raise_failure failure
-                          in
-                          `Pinned_own (Replayed { replay = (c.cctx, c.routine); relink })
-                      | SC.Not_published None -> unpublished ()
-                      | SC.Kept_existing kept ->
-                          release_quietly ~what:"the pinned crown's validating replay" c.cctx;
-                          Stdio.eprintf
-                            "autotune: routine %S: another process pinned a crown in %s while this \
-                             one searched; replaying that pin (gh-ocannl-2874)\n\
-                             %!"
-                            (Lazy.force env.inst.routine_name)
-                            env.cfg.cache_dir;
-                          `Pinned_kept kept
-                      | SC.Not_published (Some why) ->
-                          let res = unpublished () in
-                          Stdio.eprintf
-                            "autotune: routine %S: the crown could not be pinned in %s (%s) \
-                             (gh-ocannl-2797)\n\
-                             %!"
-                            (Lazy.force env.inst.routine_name)
-                            env.cfg.cache_dir why;
-                          res))
-            in
-            let pin_outcome = ref `Not_pinned in
-            (* Diagnostic control (config [autotune_log], or [tune]'s [?log]): compile and time the
-               UNTUNED default pipeline in this very process, on the search context — discriminates
-               a genuinely slow winner from process-state effects when the winner's code nominally
-               equals the untuned program yet a separately-run untuned process measures faster (PR
-               #140 round 6: same digest, 3.4x runtime difference across processes on cuda). *)
-            (if log_enabled () then
-               match
-                 progress_stage env.inst "untuned_control";
-                 costed env.inst ~attempt:"untuned control"
-                   ~verdict_of:(fun _ -> "compiled")
-                   (fun () -> D.compile ?name:env.name env.base.search_ctx env.comp env.bindings)
-               with
-               | cctx, croutine ->
-                   (match
-                      env.before_timing_window ();
-                      time_routine ~timing:env.cfg.timing ~repeats:env.cfg.repeats cctx croutine
-                    with
-                   | timing_result -> (
-                       match admitted_timing_ms timing_result with
-                       | Some ms -> logf "untuned-default in-process control: %.4f ms" ms
-                       | None ->
-                           logf "untuned-default in-process control: refused (%s)"
-                             (refusal_reason (timing_admission timing_result)))
-                   | exception (Outcome.Wait_bound_expired _ as exn) ->
-                       (* gh-ocannl-2134: not a diagnostic's failure to swallow. The wait gave up on
-                          work still running, and the device is marked, so the winner could not ship
-                          from it: the lineage is condemned and the expiry propagates. The control's
-                          artifacts stay where they are -- releasing them would only meet the
-                          mark. *)
-                       let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                       logf "untuned-default control: %s" (Exn.to_string exn);
-                       D.poison_lineage cctx ~routine_name:(D.routine_name croutine) exn;
-                       Stdlib.Printexc.raise_with_backtrace exn backtrace
-                   | exception exn when process_fatal_exn exn ->
-                       (* An interrupt is not the diagnostic's failure: it propagates
-                          (gh-ocannl-2793), releasing the compiled control on the way, as the
-                          completed path below does. *)
-                       let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                       release_quietly ~what:"the untuned-default control" cctx;
-                       Stdlib.Printexc.raise_with_backtrace exn backtrace
-                   | exception exn ->
-                       logf "untuned-default control run failed: %s" (Exn.to_string exn));
-                   (* A diagnostic's artifacts are dead the moment it has printed its number
-                      (gh-ocannl-550) — and the diagnostic is on exactly when the memory question is
-                      being measured, so leaving them behind would show up in the very census that
-                      reads it. Best-effort, like [release_candidate]: this runs after a timing
-                      failure the control deliberately swallowed, and [release] awaits the device,
-                      so a backend still reporting that failure must not be allowed to turn a
-                      completed search with a valid winner into a fatal one. *)
-                   release_quietly ~what:"the untuned-default control" cctx
-               | exception exn when not (process_fatal_exn exn) ->
-                   logf "untuned-default control compile failed: %s" (Exn.to_string exn));
-            let completed_report =
-              (* gh-ocannl-2310: the state says whether anything was timed, so a consumer never
-                 re-derives it from [best_label] or the counters -- which is what [outcome] exists
-                 to prevent (gh-ocannl-677). A search whose every candidate was refused (on a GPU
-                 backend, a single-output reduction gives its seeds no hardware dimension to bind)
-                 or whose every window was refused ships the untuned default below, untimed. *)
-              report_of_state ~cfg:env.cfg ~inst:env.inst st ~winner:(best_c, best_ms)
-                (if nothing_timed then Searched_untimed else Searched)
-            in
-            (* Snapshot the partial-report template before returning [ship] so a deferred
-               {!tune_deferred} shipping closure never retains [st] or its search-only collections
-               ([seen], [departed_digests], [contended_digests], [timed_depth_by_digest],
-               [coarse_single_*], [fiss_single_results], [sr_single_results]). *)
-            let ship_partial_base =
-              partial_report ~cfg:env.cfg ~inst:env.inst st
-                (if nothing_timed then Searched_untimed else Searched)
-            in
-            let ship_partial_emitted = ref st.control.partial_emitted in
-            (* The post-search fallbacks to the untuned default (nothing timed; the winner replay
-               failed or degenerated). Through the containment-aware form, so a failure here reports
-               the phase it carries — the outer catch-all would otherwise record every one of them
-               as [Transform], which for a link failure is simply wrong. The exception the caller
-               sees is unchanged: {!emit_ship_failure_and_raise} ends in [raise_failure], exactly as
-               [D.compile] does. *)
-            let plain_default_or_raise () =
-              match
-                costed ship_t.st_inst ~attempt:"untuned default" ~verdict_of:outcome_verdict
-                  (fun () ->
-                    D.compile_outcome ?name:ship_t.st_name
-                      ~provenance:Ir.Schedule_outcome.User_schedule ship_t.st_ctx ship_t.st_comp
-                      ship_t.st_bindings)
-              with
-              | Ok result -> result
-              | Error (Outcome.Fatal fatal) ->
-                  emit_ship_failure_and_raise ~inst:ship_t.st_inst
-                    ~partial_emitted:ship_partial_emitted ~base_partial:ship_partial_base fatal
-              | Error (Outcome.Classified classified) ->
-                  emit_ship_failure_and_raise ~inst:ship_t.st_inst
-                    ~partial_emitted:ship_partial_emitted ~base_partial:ship_partial_base
-                    (Outcome.fatal_of_classified ~candidate:"untuned default fallback" classified)
-            in
-            (* gh-ocannl-1253: where the search derived a seeded plan, the untuned step the caller
-               would have shipped is that plan, so the fallbacks compile it -- replayed as its
-               [F_seeded] candidate is, from the plan already in the trajectory identity -- and keep
-               the seeded floor. A replay that fails or degenerates ends on the plain default. *)
-            let untuned_default_or_raise () =
-              progress_stage ship_t.st_inst "untuned_default_compile";
-              match Lazy.force ship_t.st_seeded_plan_value with
-              | None -> plain_default_or_raise ()
-              | Some plan -> (
-                  let spec = Fiss (F_seeded plan) in
-                  match
-                    compile_spec_real ?name:ship_t.st_name ~label:(spec_label spec)
-                      ~inst:ship_t.st_inst ~static_indices:ship_t.st_static_indices
-                      ship_t.st_real_target ship_t.st_ctx ship_t.st_comp ship_t.st_bindings
-                      Outcome.Candidate spec
-                  with
-                  | Ok c when shipped_dispatchable ~is_gpu:ship_t.st_real_target.crt_is_gpu c ->
-                      (c.cctx, c.routine)
-                  | Ok c ->
-                      release_quietly ~what:"the degenerate seeded fallback" c.cctx;
-                      plain_default_or_raise ()
-                  | Error (Outcome.Classified classified) ->
-                      logf "the seeded untuned fallback FAILED (%s); compiling the plain default"
-                        (Outcome.detail_of_cause classified.cause);
-                      plain_default_or_raise ()
-                  | Error (Outcome.Fatal fatal) ->
-                      emit_ship_failure_and_raise ~inst:ship_t.st_inst
-                        ~partial_emitted:ship_partial_emitted ~base_partial:ship_partial_base fatal)
-            in
-            (* What ships, as the compile that produces it (gh-ocannl-1408). Every branch sweeps the
-               candidates first, so a deferred call leaves nothing of its search resident. *)
-            let ship =
-              if budget_fallback then (
-                logf
-                  "the budget cut the search before it measured the untuned default: shipping the \
-                   untuned default compile (gh-ocannl-1409)";
-                release_all_candidates st;
-                fun () -> As_reported (untuned_default_or_raise ()))
-              else if nothing_timed then (
-                (* Returning the incumbent here would hand the caller the very serial routine this
-                   search refused to dispatch (gh-ocannl-532) — slower than not tuning at all, and
-                   on GPU unbounded. The untuned compile is the honest fallback: the same code the
-                   caller would have compiled without the tuner, the seeded plan where there is
-                   one. *)
-                logf
-                  "nothing was timed: falling back to the untuned default compile (gh-ocannl-532)";
-                release_all_candidates st;
-                fun () -> As_reported (untuned_default_or_raise ()))
-              else
-                (* [nothing_timed] is false, so the beam holds a timed winner. *)
-                let best_c = Option.value_exn best_c ~message:timed_winner_exists in
-                (* Compile the winner from the caller's context out of its saved schedule, as the
-                   cache-hit path does: every candidate's buffers were released at its timing
-                   (gh-ocannl-1326), and with [timing_ctx] the search ran against the scratch
-                   lineage anyway. Digest mismatch or replay failure falls back to the production
-                   default schedule. *)
-                let spec = spec_of_form best_c.form in
-                (* The rebuilt spec has lost what the winner was timed as: a round candidate's
-                   parent and move, a sketch's or preset's parameters -- its saved form alone would
-                   print as the bare [F_saved[N segs]] every round candidate of one parent shares.
-                   So the replay, and a failure it reports, carry the label the winner was timed
-                   under, which is also the report's [best_label]. *)
-                let label =
-                  match winner_label st (Some best_c) with "" -> spec_label spec | l -> l
-                in
-                (* Nothing the replay needs is an artifact — [spec] above is the winner's saved
-                   schedule — so whatever the search still owns goes before the compile that
-                   reproduces it (gh-ocannl-550). *)
-                release_all_candidates st;
-                pin_outcome := publish_pin ~label spec;
-                fun () ->
-                  progress_stage ship_t.st_inst "winner_compile";
-                  Ir.Resource_fault_injection.hit
-                    ~artifact:(Routine { name = label })
-                    Ir.Resource_fault_injection.Autotune_before_winner_replay;
-                  match
-                    compile_spec_real ?name:ship_t.st_name ~label ~inst:ship_t.st_inst
-                      ~static_indices:ship_t.st_static_indices ship_t.st_real_target ship_t.st_ctx
-                      ship_t.st_comp ship_t.st_bindings Outcome.Candidate spec
-                  with
-                  | Ok c when not (shipped_dispatchable ~is_gpu:ship_t.st_real_target.crt_is_gpu c)
-                    ->
-                      (* Completes the invariant rather than fixing an observed bug: the winner was
-                         timed, so it was dispatchable when measured, and the replay is
-                         digest-guarded. But this is the last of the three ways [tune] hands back a
-                         routine, and none of them may return an unparallelized GPU routine
-                         (gh-ocannl-532). The default compile is the same fallback a failed replay
-                         takes. *)
-                      logf "winner replay produced an unparallelized routine, falling back: %s"
-                        label;
-                      (* gh-ocannl-550: rejected, so dead — and the fallback compile below wants the
-                         memory. Same one-liner as the rejected cache replay above; the pre-replay
-                         sweep could not cover this context, which did not exist yet. *)
-                      release_quietly ~what:"the rejected winner replay" c.cctx;
-                      Substituted (untuned_default_or_raise ())
-                  | Ok c ->
-                      logf "winner replay ok: %s" label;
-                      As_reported (c.cctx, c.routine)
-                  | Error (Outcome.Classified classified) ->
-                      logf "winner replay FAILED (%s), falling back to the default compile: %s"
-                        label
-                        (Outcome.detail_of_cause classified.cause);
-                      (* gh-ocannl-1480: unconditional, not [logf]. The saved form of a candidate
-                         this very search timed must replay; when it does not, the search's work is
-                         discarded and the untuned default ships. Direct [tune] callers also see
-                         [Searched_replay_fallback] in the report (gh-ocannl-2416), and deferred
-                         callers see [shipped_substitute] / [Train.shipped.ship_substituted]. *)
-                      Stdio.eprintf
-                        "autotune: WARNING: routine %S: the searched winner %s did not replay \
-                         (%s); shipping the untuned default in its place\n\
-                         %!"
-                        (Lazy.force ship_t.st_inst.routine_name)
-                        label
-                        (Outcome.detail_of_cause classified.cause);
-                      Substituted (untuned_default_or_raise ())
-                  | Error (Outcome.Fatal fatal) ->
-                      emit_ship_failure_and_raise ~inst:ship_t.st_inst
-                        ~partial_emitted:ship_partial_emitted ~base_partial:ship_partial_base fatal
-            in
-            (* The budget fallback discarded the search's timed candidates and ships the untuned
-               default unmeasured. Keep the search census without crediting the default with a crown
-               or its measurement (gh-ocannl-2365, gh-ocannl-2416); the replay fallback's is
-               {!tune}'s to clear, once its compile has shipped a substitute. *)
-            let completed_report =
-              if budget_fallback then clear_crown completed_report Searched_budget_fallback
-              else completed_report
-            in
-            (* Inside the boundary only while the report is undelivered, i.e. under {!tune}. A
-               {!tune_deferred} compile runs after [deliver] sealed it, so its exception propagates
-               as it was raised -- a [Raised_at] wrapper included -- with no second sweep. *)
-            let ship () =
-              try
-                check_shipped_or_release ~what:"a shipped routine whose settings changed"
-                  ~check:(fun () -> SC.check_settings_guard ship_t.st_settings_guard)
-                  (ship ())
-              with exn when not ship_t.st_inst.sealed ->
-                ship_escaped ~inst:ship_t.st_inst ~partial_emitted:ship_partial_emitted
-                  ~base_partial:ship_partial_base exn
-                  (Stdlib.Printexc.get_raw_backtrace ())
-            in
-            match !pin_outcome with
-            | `Pinned_kept kept -> `Replay_kept_pin kept
-            | `Pinned_own pinned ->
-                `Search_done
-                  { report = completed_report; ship = pinned; instrumentation = env.inst }
-            | `Not_pinned ->
-                `Search_done
-                  { report = completed_report; ship = Compile ship; instrumentation = env.inst }
+            ship_search_result ~cache_dir env st ship_t
           in
           match
             try search () with
-            | Abandon_now ab ->
-                logf
-                  "abandoned after %d timed candidates: best %.4f ms trails the incumbent's %.4f \
-                   ms at the same depth by more than %.4gx"
-                  ab.ab_timed ab.ab_best_ms ab.ab_incumbent_ms ab.ab_ratio;
-                (* Built before the sweep, which the report's winner label outlives (see
-                   [release_all_candidates]). No winner is crowned, but the clean measured prefix
-                   can spare a replay this same search (gh-ocannl-1136). *)
-                let r = partial_report ~cfg:env.cfg ~inst:env.inst st (Abandoned ab) in
-                release_all_candidates st;
-                (try SC.check_settings_guard env.settings_guard
-                 with exn ->
-                   escaped ~cfg:env.cfg ~inst:env.inst st exn (Stdlib.Printexc.get_raw_backtrace ()));
-                if
-                  env.base.use_cache
-                  && search_measurements_cacheable ~nothing_timed:false
-                       ~timings_contended:r.timings_contended
-                then
-                  SC.store_abandonment ~dir:cache_dir ~key:env.base.key
-                    {
-                      SC.version = SC.entry_version;
-                      source_digest = env.base.base_digest;
-                      trajectory =
-                        { SC.search_shape = Lazy.force env.base.search_shape; steps = r.best_steps };
-                    };
-                (* The callback's own exception propagates, as on the completion path. *)
-                emit_report env.inst r;
-                raise (Search_abandoned ab)
+            | Abandon_now ab -> handle_abandonment ~cache_dir env st ab
             | exn ->
                 escaped ~cfg:env.cfg ~inst:env.inst st exn (Stdlib.Printexc.get_raw_backtrace ())
           with
