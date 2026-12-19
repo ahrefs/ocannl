@@ -1995,7 +1995,7 @@ let source_literals contents =
         super#constant c
     end
   in
-  collector#structure (Ppxlib.Parse.implementation (Stdlib.Lexing.from_string contents));
+  collector#structure (Ocaml_source.parse contents);
   List.rev !found
 
 (** Every pointer in [contents]'s string literals, as {!guide_pointers} reads each literal. *)

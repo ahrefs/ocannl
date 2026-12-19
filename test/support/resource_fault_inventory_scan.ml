@@ -178,11 +178,6 @@ let rec longident_name (lid : Ppxlib.Longident.t) =
   | Ldot (parent, s) -> longident_name parent ^ "." ^ s
   | Lapply (fn, arg) -> Printf.sprintf "%s(%s)" (longident_name fn) (longident_name arg)
 
-let lexbuf_of ~source content =
-  let lexbuf = Lexing.from_string content in
-  lexbuf.lex_curr_p <- { lexbuf.lex_curr_p with pos_fname = source };
-  lexbuf
-
 (** Collects all value, module, module-type, type, and exception paths declared in an OCaml [.mli]
     interface or [.ml] implementation, retaining nested module qualification (e.g.
     ["Seam.with_hook"], ["Driver.rollback_execution"], ["Context_driver.rollback_execution"]),
@@ -222,13 +217,13 @@ let module_exports ?(resolve_module = fun _ -> None) root =
   let rec visit_unit ~names ~record_exports ~visiting prefix unit =
     match unit with
     | Interface { path; content } ->
-        let sig_items = Ppxlib.Parse.interface (lexbuf_of ~source:path content) in
+        let sig_items = Ocaml_source.parse_interface ~file:path content in
         visit_sig ~names ~record_exports ~current_source:path ~visiting:(Set.add visiting path)
           ~visiting_locals:(Set.empty (module Int))
           ~visiting_modtypes:(Set.empty (module Int))
           ~env:empty_env prefix sig_items
     | Implementation { path; content } ->
-        let str_items = Ppxlib.Parse.implementation (lexbuf_of ~source:path content) in
+        let str_items = Ocaml_source.parse ~file:path content in
         visit_structure ~names ~record_exports ~current_source:path
           ~visiting:(Set.add visiting path)
           ~visiting_locals:(Set.empty (module Int))

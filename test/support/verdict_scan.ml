@@ -281,7 +281,7 @@ let is_stderr_printer = function
 (** [scan content] reads one source. Raises if [content] does not parse: a reader that cannot read
     its input must say so rather than report an empty census. *)
 let scan content =
-  let ast = Read.structure_of content in
+  let ast = Ocaml_source.parse content in
   (* The function each literal is an argument of, noted as the application is entered — an iterator
      visits a node before its children, so the argument's own visit below finds it. *)
   let printers = Hashtbl.create (module Int) in
@@ -426,15 +426,11 @@ type ownership = Verdict_callee.ownership = Verdicts | Ambiguous | Free | Not_ve
    reader shares; its header lists what it reads as [Verdict]'s and why a name past an [open] of
    another module is {!Ambiguous}. *)
 let claim_calls ~callees content =
-  let ast = Read.structure_of content in
+  let ast = Ocaml_source.parse content in
   let owners = Verdict_callee.of_structure ast in
   (* A type constraint or coercion does not change which string a label is: [("…" : string)] is the
      literal it wraps. *)
-  let rec peel expr =
-    match expr.pexp_desc with
-    | Pexp_constraint (inner, _) | Pexp_coerce (inner, _, _) -> peel inner
-    | _ -> expr
-  in
+  let peel = Ocaml_source.peel in
   let key_of env argument =
     let argument = peel argument in
     match Read.string_literal argument with
@@ -701,7 +697,7 @@ let floored_definitions content =
     | Pexp_constraint (inner, _) | Pexp_newtype (_, inner) -> takes_min inner
     | _ -> false
   in
-  List.concat_map (Read.structure_of content) ~f:(fun item ->
+  List.concat_map (Ocaml_source.parse content) ~f:(fun item ->
       match item.pstr_desc with
       | Pstr_value (_, bindings) ->
           List.filter_map bindings ~f:(fun binding ->
@@ -722,11 +718,7 @@ type floor_census = {
 }
 
 let floor_census content =
-  let rec peel expr =
-    match expr.pexp_desc with
-    | Pexp_constraint (inner, _) | Pexp_coerce (inner, _, _) -> peel inner
-    | _ -> expr
-  in
+  let peel = Ocaml_source.peel in
   let literal_floor arguments =
     List.find_map arguments ~f:(function
       | Ppxlib.Asttypes.Labelled "min", argument -> (
@@ -976,13 +968,9 @@ let join_denotes a b = if denotes_rank a >= denotes_rank b then a else b
 type tolerance_name = { denotes : denotes; cell : (int * int) option }
 
 let tolerance_census content =
-  let ast = Read.structure_of content in
+  let ast = Ocaml_source.parse content in
   let owners = Verdict_callee.of_structure ast in
-  let rec peel expr =
-    match expr.pexp_desc with
-    | Pexp_constraint (inner, _) | Pexp_coerce (inner, _, _) -> peel inner
-    | _ -> expr
-  in
+  let peel = Ocaml_source.peel in
   let denotes_of env name =
     Option.map (Lexical_scope.lookup env name) ~f:(fun (entry : tolerance_name) -> entry.denotes)
   in
@@ -2108,10 +2096,7 @@ let collection_arguments ~stdlib function_ arguments =
       positional @ labeled [ "key"; "f"; "combine"; "get_key"; "finish" ] @ data
 
 (* A callee under type annotations, [(List.map : ...) f xs], is the callee. *)
-let rec strip_constraints expr =
-  match expr.pexp_desc with
-  | Pexp_constraint (inner, _) | Pexp_coerce (inner, _, _) -> strip_constraints inner
-  | _ -> expr
+let strip_constraints = Ocaml_source.peel
 
 (** {2 Which writes may precede a claim (gh-ocannl-1303)}
 
@@ -2339,14 +2324,10 @@ type callers = { module_name : string; sources : caller list }
 (** The sources that may apply this one's functions: the module [M] this source is compiled as, and
     each other source that spells [M]. *)
 
-(* [text] parsed as {!Read.structure_of} does, its character positions starting at [offset]: a
-   second source walked beside the first shares none of its positions, so none of the identities and
-   tables keyed by them. Lines stay the source's own. *)
-let structure_at ~offset text =
-  let lexbuf = Lexing.from_string text in
-  lexbuf.lex_abs_pos <- offset;
-  lexbuf.lex_curr_p <- { lexbuf.lex_curr_p with pos_cnum = offset; pos_bol = offset };
-  Read.inline_instantiation (Ppxlib.Parse.implementation lexbuf)
+(* [text] parsed with its character positions starting at [offset]: a second source walked beside
+   the first shares none of its positions, so none of the identities and tables keyed by them. Lines
+   stay the source's own. *)
+let structure_at ~offset text = Ocaml_source.parse ~offset text
 
 (* How [structure] spells the module [module_name] in a way that may hide an application of its
    functions from {!gate_census}, where it does. The walk resolves [M.f] and [M.Sub.f], a name an
@@ -2360,11 +2341,7 @@ let module_spelled_otherwise ~module_name ~spelled_elsewhere structure =
   let found = ref None in
   let note how = if Option.is_none !found then found := Some how in
   (* Every component, a functor application's included: [F (M).x] spells [M] too. *)
-  let rec components = function
-    | Ppxlib.Longident.Lident name -> [ name ]
-    | Ldot (prefix, name) -> components prefix @ [ name ]
-    | Lapply (functor_, argument) -> components functor_ @ components argument
-  in
+  let components = Ocaml_source.all_components in
   let spells path = List.mem (components path) module_name ~equal:String.equal in
   (* The one path the walk binds: [M] itself. [open Lib.M] is no such path. *)
   let direct module_expr =
@@ -2441,7 +2418,7 @@ let module_mentions content =
         super#longident path
     end
   in
-  scan#structure (Read.structure_of content);
+  scan#structure (Ocaml_source.parse content);
   List.sort (Hash_set.to_list found) ~compare:String.compare
 
 (* The two gate readers ask different questions of values but resolve module exports at the same
@@ -2803,7 +2780,7 @@ class gate_scope =
   end
 
 let gate_census ?callers ?(definitions = fun _ _ -> []) content =
-  let ast = Read.structure_of content in
+  let ast = Ocaml_source.parse content in
   let owners = Verdict_callee.of_structure ast in
   let readings = ref [] and gated_sites = ref 0 in
   let leg_sites = ref 0 and unread_legs = ref [] and uncompared_legs = ref [] in
@@ -5867,7 +5844,7 @@ type deferred_skips =
       (** A [lazy], by its binding: memoised, so forcing it twice runs it once. *)
 
 let skip_list_census content =
-  let ast = Read.structure_of content in
+  let ast = Ocaml_source.parse content in
   let owners = Verdict_callee.of_structure ast in
   let skips, uses, source_bound = skip_positions ~owners ast in
   let is_skip_head expr =
@@ -6638,7 +6615,7 @@ let rec tuple_projection ~index ~arity expr =
   Option.map projected ~f:(fun value -> Option.value (tuple_terminal_boolean value) ~default:value)
 
 let folded_gate_census content =
-  let ast = Read.structure_of content in
+  let ast = Ocaml_source.parse content in
   let owners = Verdict_callee.of_structure ast in
   let folded = ref [] and hatches = ref [] and sites = ref 0 in
   let hatch_leaf leaf =
@@ -7686,14 +7663,10 @@ and lg_val = {
 }
 
 let leg_gate_census ?(policy_wrappers = default_policy_wrappers) content =
-  let ast = Read.structure_of content in
+  let ast = Ocaml_source.parse content in
   let owners = Verdict_callee.of_structure ast in
   let wrapper_set = Set.of_list (module String) policy_wrappers in
-  let rec strip expr =
-    match expr.pexp_desc with
-    | Pexp_constraint (inner, _) | Pexp_coerce (inner, _, _) -> strip inner
-    | _ -> expr
-  in
+  let strip = Ocaml_source.peel in
   let rec flatten_apply expr =
     let expr = strip expr in
     match expr.pexp_desc with

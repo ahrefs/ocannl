@@ -177,7 +177,7 @@ type reading = { covered : claim list; uncovered : claim list; deriving_items : 
     it or, between items, the next one, and asks that item for a derivation. Raises whatever
     ppxlib's parser raises on a source that does not parse. *)
 let read ~prose content =
-  let items = Config_key_scan.structure_of content in
+  let items = Ocaml_source.parse content in
   let derived = List.map items ~f:(fun item -> (item.pstr_loc.loc_end.pos_cnum, derives item)) in
   let covered, uncovered =
     List.partition_tf (claims prose) ~f:(fun claim ->

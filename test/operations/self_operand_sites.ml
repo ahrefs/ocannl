@@ -171,7 +171,7 @@ module Scan = struct
           | _ -> super#expression e
       end
     in
-    walker#structure (Parse.implementation (Lexing.from_string source));
+    walker#structure (Test_scan.Ocaml_source.parse source);
     List.dedup_and_sort !found ~compare:compare_site
 end
 

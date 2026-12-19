@@ -295,7 +295,7 @@ let exports_of_source ~source contents =
             items acc nested
         | _ -> acc
       in
-      items [] (Read.structure_of contents)
+      items [] (Read.structure_with_inlined_functors ~file:source contents)
       |> List.dedup_and_sort ~compare:(fun (a : export) (b : export) ->
           match String.compare a.value b.value with
           | 0 -> String.compare a.source b.source
@@ -617,7 +617,8 @@ let references ~(exports : export list) ~sources =
     |> List.dedup_and_sort ~compare:String.compare
   in
   let parsed =
-    List.map sources ~f:(fun (source, contents) -> (source, Read.structure_of contents))
+    List.map sources ~f:(fun (source, contents) ->
+        (source, Read.structure_with_inlined_functors ~file:source contents))
   in
   let receiver_names = receiver_names ~modules ~parsed in
   let export_names =
@@ -883,7 +884,7 @@ let type_exports_of_source ~source contents =
             items acc nested
         | _ -> acc
       in
-      items [] (Read.structure_of contents)
+      items [] (Read.structure_with_inlined_functors ~file:source contents)
       |> List.sort ~compare:(fun (a : type_export) (b : type_export) ->
           String.compare (type_export_key a) (type_export_key b))
 
@@ -917,16 +918,9 @@ let type_mention_counts ~(type_exports : type_export list) ~implementations ~int
   let derived_mentions = Hashtbl.create (module String) in
   let walk ~source =
     (* Read through functor applications: [F(X).foo] names [foo] and spells [F] and [X]. *)
-    let rec components : Ppxlib.longident -> string list = function
-      | Lident name -> [ name ]
-      | Ldot (prefix, name) -> components prefix @ [ name ]
-      | Lapply (functor_, argument) -> components functor_ @ components argument
-    in
+    let components = Ocaml_source.all_components in
     let record_type_path (path : Ppxlib.longident_loc) =
-      let last =
-        match path.txt with Lident name | Ldot (_, name) -> Some name | Lapply _ -> None
-      in
-      match last with
+      match Ocaml_source.last_opt path.txt with
       | Some name when Set.mem type_names name ->
           Hashtbl.add_multi type_mentions ~key:name ~data:(source, path.loc.loc_start.pos_cnum)
       | Some _ | None -> ()
@@ -995,9 +989,9 @@ let type_mention_counts ~(type_exports : type_export list) ~implementations ~int
     end
   in
   List.iter implementations ~f:(fun (source, contents) ->
-      (walk ~source)#structure (Read.structure_of contents));
+      (walk ~source)#structure (Read.structure_with_inlined_functors ~file:source contents));
   List.iter interfaces ~f:(fun (source, contents) ->
-      (walk ~source)#signature (Ppxlib.Parse.interface (Lexing.from_string contents)));
+      (walk ~source)#signature (Ocaml_source.parse_interface ~file:source contents));
   let table = Hashtbl.create (module String) in
   List.iter type_exports ~f:(fun export ->
       let start, stop = export.span in

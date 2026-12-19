@@ -326,10 +326,7 @@ let availability_only : exception_ list = []
 let module_heads ~file ~interface text =
   let heads = Hash_set.create (module String) in
   let add name = Hash_set.add heads (String.lowercase name) in
-  let rec head = function
-    | Ppxlib.Longident.Lident name -> name
-    | Ldot (path, _) | Lapply (path, _) -> head path
-  in
+  let head = Test_scan.Ocaml_source.head in
   let reader =
     object
       inherit Ppxlib.Ast_traverse.iter as super
@@ -368,10 +365,8 @@ let module_heads ~file ~interface text =
         super#with_constraint c
     end
   in
-  let lexbuf = Lexing.from_string text in
-  Lexing.set_filename lexbuf file;
-  if interface then reader#signature (Ppxlib.Parse.interface lexbuf)
-  else reader#structure (Ppxlib.Parse.implementation lexbuf);
+  if interface then reader#signature (Test_scan.Ocaml_source.parse_interface ~file text)
+  else reader#structure (Test_scan.Ocaml_source.parse ~file text);
   Hash_set.to_list heads |> List.sort ~compare:String.compare
 
 (* Each module of each package stand-in with the library it stands for: the one library the

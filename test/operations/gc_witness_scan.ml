@@ -43,11 +43,7 @@ type target = Gc | Weak
 let target_name = function Gc -> "Gc" | Weak -> "Weak"
 let refused_values = function Gc -> [ "full_major"; "major"; "compact" ] | Weak -> [ "create" ]
 let is_refused target value = List.mem (refused_values target) value ~equal:String.equal
-
-let rec flatten = function
-  | Ppxlib.Longident.Lident s -> Some [ s ]
-  | Ldot (p, s) -> Option.map (flatten p) ~f:(fun p -> p @ [ s ])
-  | Lapply _ -> None
+let flatten = Test_scan.Ocaml_source.components_opt
 
 (* A module path, by what it denotes: [Gc]/[Weak] themselves, or an alias of one. *)
 let resolve aliases = function
@@ -59,10 +55,7 @@ let resolve aliases = function
 (* One use: its line, its spelling, and the canonical [Gc.x]/[Weak.x] it denotes. *)
 type use = { line : int; spelled : string; target : target; canonical : string }
 
-let parse ~file source =
-  let lexbuf = Lexing.from_string source in
-  Lexing.set_filename lexbuf file;
-  Ppxlib.Parse.implementation lexbuf
+let parse ~file source = Test_scan.Ocaml_source.parse ~file source
 
 let uses ~file source =
   let structure = parse ~file source in

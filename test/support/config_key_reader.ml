@@ -135,10 +135,37 @@ let inline_instantiation structure =
     | `Item item -> [ item ]
     | `Inlined (_, items) -> items)
 
-(** Raises if [content] does not parse: a scan that cannot read its input must say so rather than
-    report an empty census. A top-level [include] of a functor the file defines reads as its body
-    ({!inline_instantiation}). *)
-let structure_of content = inline_instantiation (Parse.implementation (Lexing.from_string content))
+(** A lexbuf over [content], optionally stamped with [file] (so parse errors and AST locations name
+    the source) and a byte [offset] (so a second source parsed beside another shares no character
+    positions while keeping its own line numbers). *)
+let lexbuf ?file ?offset content =
+  let buf = Stdlib.Lexing.from_string content in
+  Option.iter file ~f:(Stdlib.Lexing.set_filename buf);
+  Option.iter offset ~f:(fun offset ->
+      buf.lex_abs_pos <- offset;
+      buf.lex_curr_p <- { buf.lex_curr_p with pos_cnum = offset; pos_bol = offset });
+  buf
+
+(** Plain OCaml implementation parse through ppxlib's [Ast_502] tree, with no functor-inlining
+    rewrite. Raises on syntax or lexical errors. Re-exported as {!Ocaml_source.parse}; lives here so
+    [arrayjit/lib/gen_config_keys] can copy this file standalone without depending on [test_scan].
+*)
+let parse ?file ?offset content = Parse.implementation (lexbuf ?file ?offset content)
+
+(** Plain OCaml interface ([.mli]) parse through ppxlib's [Ast_502] tree. Raises on syntax or
+    lexical errors. Re-exported as {!Ocaml_source.parse_interface}. *)
+let parse_interface ?file ?offset content = Parse.interface (lexbuf ?file ?offset content)
+
+(** Config-read flavour of parsing: {!parse} followed by {!inline_instantiation}, so a top-level
+    [include F (...)] of a locally defined functor reads as its body. Callers outside configuration
+    scans that need this rewrite name it explicitly; callers that do not use {!Ocaml_source.parse}.
+*)
+let structure_with_inlined_functors ?file ?offset content =
+  inline_instantiation (parse ?file ?offset content)
+
+(** Unlabelled entry point kept for [arrayjit/lib/gen_config_keys/generate_eager_config_keys.ml],
+    which copies this file standalone. *)
+let structure_of content = structure_with_inlined_functors content
 
 (** The simple name a pattern binds, where it has one. Best-effort by design: a pattern this does
     not recognise yields no name, and every client of it treats a nameless binding as the answer
@@ -224,7 +251,7 @@ let keyed_reads content =
         super#expression expr
     end
   in
-  iterator#structure (structure_of content);
+  iterator#structure (structure_with_inlined_functors content);
   List.rev !reads
 
 (** Every configuration key that initializes each field of a record called [settings]: the literal
@@ -265,5 +292,5 @@ let settings_field_initializers content =
         super#expression expr
     end
   in
-  iterator#structure (structure_of content);
+  iterator#structure (structure_with_inlined_functors content);
   List.rev !found

@@ -13362,7 +13362,7 @@
   base
   ocannl
   stdio
-  ppxlib
+  test_scan
   neural_nets_lib.ppx_ocannl
   arrayjit.verdict)
  (preprocess
@@ -13413,6 +13413,14 @@
  (libraries base ocannl stdio arrayjit.verdict arrayjit.context test_utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
+
+(test
+ ; ocannl-backend: none -- parses synthetic snippets in memory; links no backend.
+ (name ocaml_source_cases)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules ocaml_source_cases)
+ (libraries base ppxlib test_scan arrayjit.verdict))
 
 (executable
  (name ocamlformat_ignore_scan)

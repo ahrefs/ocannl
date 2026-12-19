@@ -104,16 +104,9 @@ let tag = "Outside_sweep"
 
 type use = { file : string; line : int; owner : (Verdict.sweep_owner, string) Result.t }
 
-let parse ~file source =
-  let lexbuf = Lexing.from_string source in
-  Lexing.set_filename lexbuf file;
-  Parse.implementation lexbuf
-
-let last_component (lid : longident) =
-  match lid with Lident name | Ldot (_, name) -> Some name | Lapply _ -> None
-
-let string_constant (e : expression) =
-  match e.pexp_desc with Pexp_constant (Pconst_string (s, _, _)) -> Some s | _ -> None
+let parse ~file source = Ocaml_source.parse ~file source
+let last_component = Ocaml_source.last_opt
+let string_constant = Ocaml_source.string_literal
 
 (* The literal owner [arg] spells, or why it is not one. *)
 let literal_owner (arg : expression option) : (Verdict.sweep_owner, string) Result.t =

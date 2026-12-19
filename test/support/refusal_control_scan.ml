@@ -298,7 +298,7 @@ let unrecognized_wrappers content =
         super#value_binding binding
     end
   in
-  iterator#structure (Read.structure_of content);
+  iterator#structure (Read.structure_with_inlined_functors content);
   List.rev !found
 
 let diagnostics content =
@@ -365,8 +365,7 @@ let diagnostics content =
   in
   (* A functor a top-level [include] inlines keeps its own module in the path, as it would without
      the [include]; its body is still read in place, so the extraction order is unchanged. *)
-  Read.Parse.implementation (Lexing.from_string content)
-  |> Read.instantiations
+  Ocaml_source.parse content |> Read.instantiations
   |> List.iter ~f:(function
     | `Item item -> iterator#structure_item item
     | `Inlined (name, items) -> within (Module (Some name)) (fun () -> iterator#structure items));

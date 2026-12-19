@@ -40,7 +40,7 @@ open Ppxlib
 
 type ('v, 'm) env = { frames : 'v Map.M(String).t list; modules : 'm Map.M(String).t }
 
-let rec head = function Longident.Lident s -> s | Ldot (p, _) | Lapply (p, _) -> head p
+let head = Ocaml_source.head
 
 let pattern_vars patterns =
   let found = ref [] in
@@ -498,5 +498,5 @@ let functor_value_sites content ~functor_path ~members =
     end
   in
   let env = { frames = []; modules = Map.empty (module String) } in
-  ignore (reader#structure env (Parse.implementation (Lexing.from_string content)) : structure);
+  ignore (reader#structure env (Ocaml_source.parse content) : structure);
   List.rev !found

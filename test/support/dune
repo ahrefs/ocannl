@@ -146,6 +146,7 @@
   rerun_aliases
   scan_attempt
   config_key_reader
+  ocaml_source
   config_key_scan
   cache_dir_scan
   refusal_control_scan

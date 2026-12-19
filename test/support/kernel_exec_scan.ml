@@ -1645,7 +1645,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
     cannot read would leave its callers off the census silently. *)
 let harness modules =
   let parsed =
-    List.map modules ~f:(fun (name, contents) -> (name, Codegen_text_scan.structure_of contents))
+    List.map modules ~f:(fun (name, contents) -> (name, Ocaml_source.parse ~file:name contents))
   in
   let names = Set.of_list (module String) (List.map parsed ~f:fst) in
   let step harness prev_exported =
@@ -1756,7 +1756,7 @@ let base_routes harness routes =
     file also reaches backend compilation or execution (gh-ocannl-2537). Raises if [contents] does
     not parse. *)
 let classify harness ~contents =
-  let structure = Codegen_text_scan.structure_of contents in
+  let structure = Ocaml_source.parse contents in
   let walker, empty_env, routes_ref, compiles_ref, _ =
     make_walker ~harness ~self:None
       ~on_item:(fun _ ~routes:_ ~compiles:_ ~carrier:_ ~callback:_ -> ())
@@ -1785,7 +1785,7 @@ let restrict harness ~keep routes =
     that an entry is still a name the tree uses, whether or not the file is a member. Raises if
     [contents] does not parse. *)
 let entries_named ~contents =
-  let structure = Codegen_text_scan.structure_of contents in
+  let structure = Ocaml_source.parse contents in
   let walker, empty_env, _, _, entries_ref =
     make_walker ~harness:empty_harness ~self:None
       ~on_item:(fun _ ~routes:_ ~compiles:_ ~carrier:_ ~callback:_ -> ())

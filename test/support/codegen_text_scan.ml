@@ -303,25 +303,9 @@ let classify_associated ~path ~contents ~source =
 
 (* ------------------------------------------------------------- source sites *)
 
-let string_literal expr =
-  match expr.pexp_desc with Pexp_constant (Pconst_string (value, _, _)) -> Some value | _ -> None
-
-(* [Longident.flatten_exn] fatal-errors on a functor application, which cannot arise where it is
-   used here: in EXPRESSION position OCaml gives no [Pexp_ident] an applied path, and a MODULE
-   expression reaches it only through [Pmod_ident], which is a plain path by construction. The same
-   reasoning [Config_key_scan]'s header sets out at length. *)
-let flatten_longident = Longident.flatten_exn
-
-let longident_of expr =
-  match expr.pexp_desc with Pexp_ident { txt; _ } -> Some (flatten_longident txt) | _ -> None
-
-(** Raises if [content] does not parse: a scan that cannot read its input must say so rather than
-    report an empty census. *)
-let structure_of content = Parse.implementation (Lexing.from_string content)
-
-(** Raises if [content] does not parse as an OCaml interface. *)
-let interface_of content = Parse.interface (Lexing.from_string content)
-
+let string_literal = Ocaml_source.string_literal
+let flatten_longident = Ocaml_source.flatten_longident
+let longident_of = Ocaml_source.longident_of
 let path_ends path ~name = match List.last path with Some n -> String.equal n name | None -> false
 
 (** Every unqualified identifier occurring in [expr]: the names taint can travel along. *)
@@ -509,8 +493,8 @@ let support_module_aliases (modules : support_module list) : support_aliases =
   let parsed =
     List.map modules ~f:(fun m ->
         ( m.support_name,
-          structure_of m.support_contents,
-          Option.map m.support_interface ~f:interface_of ))
+          Ocaml_source.parse m.support_contents,
+          Option.map m.support_interface ~f:(fun s -> Ocaml_source.parse_interface s) ))
   in
   let empty = Map.empty (module String) in
   let rec export_of_module_expr ~aliases scope_modules ~name me =
@@ -2144,7 +2128,7 @@ let render_pin = function
 
     Raises if [contents] does not parse. *)
 let rejections ~emitters ~support_aliases ~path ~contents =
-  let scope = scope_of ~emitters ~support_aliases (structure_of contents) in
+  let scope = scope_of ~emitters ~support_aliases (Ocaml_source.parse contents) in
   Hashtbl.data scope.values
   |> List.filter_map ~f:(function
     | Hidden { opened; name } -> Some (opened, name)
@@ -2265,7 +2249,7 @@ let top_level_values_with_rhs structure =
 
     Raises if [contents] does not parse. *)
 let helper_predicates ~emitters ~support_aliases ~module_name ~path ~contents =
-  let structure = structure_of contents in
+  let structure = Ocaml_source.parse contents in
   let scope = scope_of ~emitters ~support_aliases structure in
   let fields = record_field_fragments scope structure in
   let top = top_level_values_with_rhs structure in
@@ -2423,7 +2407,7 @@ let helper_predicates ~emitters ~support_aliases ~module_name ~path ~contents =
 
     Raises if [contents] does not parse. *)
 let classify_source ~emitters ~helpers ~support_aliases ~path ~contents =
-  let structure = structure_of contents in
+  let structure = Ocaml_source.parse contents in
   (* Every qualifier and every literal-bound name resolved where it is spelled: [Generated] and
      [Utils] for the artifact readers, and [Buffer] for the backstop below -- [module B = Buffer]
      then [B.contents buf] reads a buffer as surely as the bare spelling does. *)

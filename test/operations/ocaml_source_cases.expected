@@ -1,0 +1,14 @@
+parse error in a scanned .ml names the file: true
+parse error in a scanned .mli names the file: true
+parsed AST location carries the stamped file name: true
+parsed AST location shifts byte offsets while keeping line 1: true
+strips Pexp_constraint: true
+strips Pexp_coerce: true
+strips Pexp_coerce with subtype: true
+strips mixed nested constraint and coercion: true
+components_opt flattens plain paths: true
+components_opt returns None on Lapply: true
+all_components descends through Lapply: true
+last_opt reads plain terminal component: true
+last_opt returns None on Lapply: true
+head finds leading identifier across Ldot and Lapply: true

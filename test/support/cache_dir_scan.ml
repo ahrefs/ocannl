@@ -67,11 +67,10 @@ let default_config_key = "autotune_cache_dir"
     relied on, which is what {!default_config_key} is read for. *)
 let required_prefix = "autotune_cache"
 
-let string_literal = Config_key_scan.string_literal
-let structure_of = Config_key_scan.structure_of
-let longident_of = Config_key_scan.longident_of
+let string_literal = Ocaml_source.string_literal
+let longident_of = Ocaml_source.longident_of
 let pattern_name = Config_key_scan.pattern_name
-let flatten_longident = Config_key_scan.flatten_longident
+let flatten_longident = Ocaml_source.flatten_longident
 
 let label_name = function
   | Asttypes.Labelled name | Asttypes.Optional name -> Some name
@@ -236,7 +235,8 @@ type report = {
 (** What one source says about schedule cache directories. Parses once: both questions are asked of
     every file in the repository, and each is a walk over the same tree. *)
 let read ?(source = "") content =
-  let ast = structure_of content in
+  let file = if String.is_empty source then None else Some source in
+  let ast = Config_key_scan.structure_with_inlined_functors ?file content in
   let resolve env ~disabling_allowed argument =
     let literal value =
       if String.is_empty value && disabling_allowed then Disabled else Names value

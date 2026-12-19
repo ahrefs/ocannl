@@ -40,7 +40,7 @@ let referenced refs value =
   List.exists refs ~f:(fun (reference : Scan.reference) -> String.equal reference.value value)
 
 let single_type_declaration source =
-  match Test_scan.Config_key_scan.structure_of source with
+  match Test_scan.Ocaml_source.parse source with
   | [ { pstr_desc = Pstr_type (rec_flag, [ declaration ]); _ } ] -> (rec_flag, declaration)
   | _ -> failwith "expected exactly one type declaration"
 
@@ -567,7 +567,7 @@ let () =
                 String.uncapitalize constructor.pcd_name.txt)
         | Ptype_abstract | Ptype_open -> []
       in
-      let structure = Test_scan.Config_key_scan.structure_of source in
+      let structure = Test_scan.Ocaml_source.parse source in
       let expanded =
         generated_names (Ppxlib.Driver.map_structure structure)
         |> List.filter ~f:(fun name ->
@@ -613,8 +613,7 @@ let () =
     ~f:(fun source ->
       let _, declaration = single_type_declaration source in
       let expanded =
-        generated_names
-          (Ppxlib.Driver.map_structure (Test_scan.Config_key_scan.structure_of source))
+        generated_names (Ppxlib.Driver.map_structure (Test_scan.Ocaml_source.parse source))
         |> List.filter ~f:(fun name -> not (Scan.is_sexp_of_converter name))
       in
       let derivers = Scan.derivers_of_type_declaration declaration in
@@ -684,7 +683,7 @@ type r2 = { other_field : int } [@@deriving fields]
    [Sample.x] paths the expanded consumer spells, and, inside the expanded [Sample] itself, which
    generated value calls which (the support references). A PPX that changes a name or a call fails
    here as contract drift, before the census can miscount. *)
-let flatten longident = try Some (Longident.flatten_exn longident) with _ -> None
+let flatten = Test_scan.Ocaml_source.components_opt
 
 (* The values and modules of [Sample] an expanded consumer spells, qualified. *)
 let sample_spellings structure =
@@ -828,8 +827,7 @@ let () =
         |> List.dedup_and_sort ~compare:String.compare
       in
       let external_truth =
-        sample_spellings
-          (Ppxlib.Driver.map_structure (Test_scan.Config_key_scan.structure_of consumer))
+        sample_spellings (Ppxlib.Driver.map_structure (Test_scan.Ocaml_source.parse consumer))
         |> List.filter ~f:(Set.mem names)
         |> List.dedup_and_sort ~compare:String.compare
       in
@@ -839,8 +837,7 @@ let () =
         |> sorted_pairs
       in
       let support_truth =
-        generated_calls
-          (Ppxlib.Driver.map_structure (Test_scan.Config_key_scan.structure_of sample))
+        generated_calls (Ppxlib.Driver.map_structure (Test_scan.Ocaml_source.parse sample))
         |> List.filter ~f:(fun (caller, callee) ->
             Set.mem names caller && Set.mem names callee && not (String.equal caller callee))
         |> sorted_pairs

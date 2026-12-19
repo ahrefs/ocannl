@@ -240,10 +240,7 @@ let one_line text =
   |> List.filter ~f:(Fn.non String.is_empty)
   |> String.concat ~sep:" "
 
-let rec peel expr =
-  match expr.pexp_desc with
-  | Pexp_constraint (inner, _) | Pexp_coerce (inner, _, _) -> peel inner
-  | _ -> expr
+let peel = Ocaml_source.peel
 
 (* What a module name denotes once the source binds it to anything but a path -- a structure, a
    functor parameter, an unpack: the source's own module, never a library's of the same name. *)
@@ -269,7 +266,7 @@ let qualified_by modules allowed = function
   | Lapply _ -> false
 
 let read content =
-  let ast = Read.structure_of content in
+  let ast = Ocaml_source.parse content in
   let owners = Verdict_callee.of_structure ast in
   let items = Hashtbl.create (module Int) in
   let current = ref None in

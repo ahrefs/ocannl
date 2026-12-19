@@ -157,10 +157,8 @@ let binding_name (vb : value_binding) =
   | Ppat_constraint ({ ppat_desc = Ppat_var { txt; _ }; _ }, _) -> Some txt
   | _ -> None
 
-let last_name (lid : longident) =
-  match lid with Lident s | Ldot (_, s) -> Some s | Lapply _ -> None
-
-let parse content = Parse.implementation (Lexing.from_string content)
+let last_name = Ocaml_source.last_opt
+let parse content = Ocaml_source.parse content
 
 (* How many patterns anywhere in [structure] bind the name [v]. *)
 let bindings_of v structure =

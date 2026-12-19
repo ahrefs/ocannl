@@ -60,7 +60,7 @@ let rename_references ~source content =
         super#expression expression
     end
   in
-  iterator#structure (Read.structure_of content);
+  iterator#structure (Read.structure_with_inlined_functors ~file:source content);
   List.rev !found
 
 (* Permanent controls for every spelling the terminal-name policy deliberately catches. The live

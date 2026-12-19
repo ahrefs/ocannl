@@ -266,7 +266,7 @@ let sites source =
         super#expression e
     end
   in
-  walker#structure (Parse.implementation (Lexing.from_string source));
+  walker#structure (Ocaml_source.parse source);
   Hashtbl.data found |> List.sort ~compare:(fun a b -> Int.compare a.line b.line)
 
 type exemption = Site of string | File

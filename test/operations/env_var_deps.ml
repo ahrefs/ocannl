@@ -1462,12 +1462,13 @@ module Routine_logging_source = struct
             | _ -> Ok (exports, submods)))
 
   let signature_exports_of_text text =
-    try signature_exports (Parse.interface (Stdlib.Lexing.from_string text))
+    try signature_exports (Test_scan.Ocaml_source.parse_interface text)
     with exn -> Error (Exn.to_string exn)
 
   let structure_exports_of_text text =
     try
-      List.fold (Sources.structure_of text)
+      List.fold
+        (Sources.structure_with_inlined_functors text)
         ~init:(Ok { val_names = []; mod_names = [] })
         ~f:(fun acc item ->
           match acc with
@@ -1858,10 +1859,7 @@ module Routine_logging_source = struct
     | Ldot (parent, name) -> value_member (resolve_module_path env parent) name
     | Lapply _ -> Val_other
 
-  let rec unwrap_expr expr =
-    match expr.pexp_desc with
-    | Pexp_constraint (e, _) | Pexp_coerce (e, _, _) -> unwrap_expr e
-    | _ -> expr
+  let unwrap_expr = Test_scan.Ocaml_source.peel
 
   let rec unwrap_pat pat =
     match pat.ppat_desc with Ppat_constraint (p, _) -> unwrap_pat p | _ -> pat
@@ -2064,7 +2062,7 @@ module Routine_logging_source = struct
           | _ -> false))
 
   let enables ~initial_env content =
-    let structure = Sources.structure_of content in
+    let structure = Sources.structure_with_inlined_functors content in
     let has_flag_literal =
       let seen = ref false in
       let scanner =

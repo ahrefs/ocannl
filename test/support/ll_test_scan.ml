@@ -290,7 +290,9 @@ let surface sources : surface =
             env
         end
       in
-      ignore (classifier#structure (root_env classified) (Text.structure_of source) : structure);
+      ignore
+        (classifier#structure (root_env classified) (Ocaml_source.parse ~file:module_name source)
+          : structure);
       Map.set classified ~key:module_name ~data:{ values = !exported; modules = !exported_modules })
 
 (** [uses_surface ~surface source]: whether the test calls an IR value of the harness — a call that
@@ -307,12 +309,12 @@ let uses_surface ~(surface : surface) source =
       method mentions_ir = ()
     end
   in
-  ignore (consumer#structure (root_env surface) (Text.structure_of source) : structure);
+  ignore (consumer#structure (root_env surface) (Ocaml_source.parse source) : structure);
   !found
 
 let constructors source =
   let names = ref [] and records = ref [] in
-  Parse.implementation (Lexing.from_string source)
+  Ocaml_source.parse source
   |> List.iter ~f:(fun item ->
       match item.pstr_desc with
       | Pstr_type (_, declarations) ->
@@ -338,7 +340,7 @@ let constructors source =
 *)
 let recursive_constructors source =
   let names = ref [] in
-  Parse.implementation (Lexing.from_string source)
+  Ocaml_source.parse source
   |> List.iter ~f:(fun item ->
       match item.pstr_desc with
       | Pstr_type (_, declarations) ->
@@ -421,7 +423,7 @@ let low_level_traversal constructors binding =
 
 let census ~constructors:(constructors, record_constructors) source =
   let records = ref 0 in
-  let structure = Parse.implementation (Lexing.from_string source) in
+  let structure = Ocaml_source.parse source in
   let walker =
     object
       inherit Ast_traverse.iter as super
@@ -495,7 +497,7 @@ let low_level_modules structure =
     is no evidence here: a Low_level walker naming [LL.Seq] alone is in neither column. An
     unqualified [Seq] (type-directed, or under an [open]) is read as [Assignments.t]'s. *)
 let assignments_census ~constructors:(constructors, _) ~recursive source =
-  let structure = Parse.implementation (Lexing.from_string source) in
+  let structure = Ocaml_source.parse source in
   let low_level = low_level_modules structure in
   let keep = function
     | Longident.Ldot (qualifier, _) -> not (Set.mem low_level (Longident.last_exn qualifier))
