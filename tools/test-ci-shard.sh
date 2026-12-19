@@ -788,7 +788,7 @@ train_refused "a top-level #| atom (not a Dune block comment)" 'a form that is n
 # followed by a `;` end-of-line comment), and quoted strings decode Dune's
 # escapes (`\xHH`, `\ddd`, `\n`, `\%`, line continuations) while failing closed
 # on unknown escapes, out-of-range decimal escapes, and block strings.
-python3 - "$repo/test/train_fixture/dune" "$HERE" <<'PY_TL4'
+python3 -B - "$repo/test/train_fixture/dune" "$HERE" <<'PY_TL4'
 import sys
 sys.path.insert(0, sys.argv[2])
 import dune_sexp

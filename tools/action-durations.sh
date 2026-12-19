@@ -179,5 +179,5 @@ trace=${trace:-$root/_build/trace.csexp}
 # exec, so the reader is ONE process: tools/test-run.sh bounds it with a KILL
 # that must reach the parse itself where a process group cannot be signalled
 # (Git Bash), not just a shell whose python would outlive it.
-exec python3 "$(dirname -- "$0")/action-durations.py" "$trace" "$rows" "$prog_re" "$group" "$tsv" "$dirs" "$processes_json" "$json_to" \
+exec python3 -B "$(dirname -- "$0")/action-durations.py" "$trace" "$rows" "$prog_re" "$group" "$tsv" "$dirs" "$processes_json" "$json_to" \
     "$executed_to" "$test_rule_targets"

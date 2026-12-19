@@ -74,4 +74,4 @@ command -v python3 >/dev/null 2>&1 || { echo "replay-rules: python3 is required"
 # every child -- a variable dune never gives an action. Disabled for this process,
 # and the switch taken back out of its environment before anything is spawned.
 [ -n "${PYTHONCOERCECLOCALE+set}" ] || export PYTHONCOERCECLOCALE=0 REPLAY_RULES_COERCE_UNSET=1
-exec python3 "$(dirname -- "$0")/replay-rules.py" "$@"
+exec python3 -B "$(dirname -- "$0")/replay-rules.py" "$@"

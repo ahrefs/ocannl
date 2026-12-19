@@ -504,7 +504,7 @@ alias_listing() {
 # at all ("Argument list too long", exit 126). The tables after it are this
 # script's own, some 25 bytes a unit.
 shard() {
-  python3 "$(dirname -- "$0")/ci-shard-shard.py" "$1" "$2" "$3" "$4" "$SUITE_ALIASES" "$SPLIT_DIR" "$DEFAULT_WEIGHT" "$WEIGHTS" "$TRAIN_WEIGHTS" "$root" \
+  python3 -B "$(dirname -- "$0")/ci-shard-shard.py" "$1" "$2" "$3" "$4" "$SUITE_ALIASES" "$SPLIT_DIR" "$DEFAULT_WEIGHT" "$WEIGHTS" "$TRAIN_WEIGHTS" "$root" \
     "$WALL_WEIGHTS" "$MIN_WEIGHT" 3<<<"$5"
 }
 
@@ -525,7 +525,7 @@ shard() {
 # other field and kind of its inventory, and a twin per entry that decodes and
 # prints it, which the canary check alone must reject.
 weigh() { # TRACE [cpu|wall]
-  python3 "$(dirname -- "$0")/ci-shard-weigh.py" "$1" "$SPLIT_DIR" "${2:-cpu}"
+  python3 -B "$(dirname -- "$0")/ci-shard-weigh.py" "$1" "$SPLIT_DIR" "${2:-cpu}"
 }
 
 # CI runs' per-shard `weigh` tables -> a WEIGHTS block. Each `main` shard job
@@ -567,7 +567,7 @@ merge_weights() { # cpu|wall LOG...|-
       die "no $marker lines in ${log/#-/stdin}"
     runs+=("$one")
   done
-  table=$(python3 "$(dirname -- "$0")/ci-shard-merge-weights.py" "$MIN_WEIGHT" 3<<<"$(printf '%s\n--run--\n' "${runs[@]}")") || exit $?
+  table=$(python3 -B "$(dirname -- "$0")/ci-shard-merge-weights.py" "$MIN_WEIGHT" 3<<<"$(printf '%s\n--run--\n' "${runs[@]}")") || exit $?
   # Each key credited to the unit that owns it, read from the dune file (see
   # `fold` in the sharding): a key naming no unit is loud, never dropped.
   shard resolve 1 1 main "$table"
@@ -592,7 +592,7 @@ units_input() {
 }
 
 check_gap() {
-  python3 "$(dirname -- "$0")/ci-shard-check-gap.py" "$1"
+  python3 -B "$(dirname -- "$0")/ci-shard-check-gap.py" "$1"
 }
 
 case ${1-} in

@@ -2,6 +2,7 @@ import os
 import re
 import sys
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dune_sexp import ParseError as DuneParseError, parse as parse_dune_sexp
 

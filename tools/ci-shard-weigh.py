@@ -3,6 +3,7 @@ import os
 import re
 import sys
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dune_trace_csexp import Bad, CLOSE, OPEN, Reader, Short
 
