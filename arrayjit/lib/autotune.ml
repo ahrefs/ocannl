@@ -7815,6 +7815,148 @@ module Search_state_parts = struct
       else (
         SC.store ~dir:cache_dir ~key entry;
         None))
+
+  (* Phase 4 (driver-free): finals budget predicates and contender label lookup (G13 stage e, AT-5
+     step 8). *)
+  let finals_stop_state ~(cfg : search_settings) ~(inst : call_instrumentation) () =
+    match cfg.budget with Some b -> Float.(budget_clock inst > b) | None -> false
+
+  let budget_allows_finals_state ~(cfg : search_settings) ~(inst : call_instrumentation)
+      (ctrl : search_control) =
+    match cfg.budget with
+    | None -> true
+    | Some b ->
+        (not ctrl.budget_spent) && Float.(budget_clock inst +. projected_compile_s inst <= b)
+
+  (* A finals contender for a schedule [spec] whose window timed [digest] when known: its windows
+     run under the label that digest was admitted under, else the spec's own. *)
+  let finals_contender_state (digests : digest_tables) spec digest =
+    let label =
+      Option.value
+        (Option.bind digest ~f:(Hashtbl.find digests.label_by_digest))
+        ~default:(spec_label spec)
+    in
+    (label, spec, digest)
+
+  (* Phase 5 (driver-free): sweep results snapshot, key ordering, seeded cut bar, and seeded-plan
+     start choice (G13 stage e, AT-5 step 8). *)
+  type sweep_results = {
+    sw_coarse_running : (seg_key * sketch_params) list;
+    sw_coarse_running_ms : float option;
+    sw_coarse_swept_against : (seg_key * (seg_key * sketch_params) list) list;
+    sw_fine_running : (seg_key * sketch_params) list;
+    sw_fine_running_ms : float option;
+    sw_fine_swept_against : (seg_key * (seg_key * sketch_params) list) list;
+    sw_sr_running : (sr_site * int) list;
+    sw_sr_running_ms : float option;
+  }
+
+  let without_seg_key key choices = List.filter choices ~f:(fun (k, _) -> not (equal_seg_key k key))
+
+  (* The order a sweep decides its keys in. Heaviest key first: its weight is its segment count
+     times the roofline score of its best-scored sketch, so the keys whose geometries differ most,
+     whose gaps can absorb a noisy backdrop, are decided first, and the near-tie keys last, in the
+     smallest backdrop. A key the model cannot score keeps its enumeration order, after the scored
+     ones. [what] names the keys in the log. *)
+  let heaviest_first_entries ~accum_prec ~static_indices ~limits ~pre_of ~what entries =
+    let weighed =
+      List.map entries ~f:(fun ((key, ps) as entry) ->
+          let weight =
+            Option.bind (List.Assoc.find pre_of ~equal:equal_seg_key key) ~f:(fun pre ->
+                (* A sketch that does not construct here is left unscored, as the candidate compile
+                   would decline it. *)
+                List.filter_map ps ~f:(fun p ->
+                    match sketch_schedule ~accum_prec ~p pre with
+                    | Error _ -> None
+                    | Ok sched -> model_score ~static_indices ~limits pre sched)
+                |> List.min_elt ~compare:Float.compare
+                |> Option.map ~f:(fun s -> Float.of_int (List.length key.key_units) *. s))
+          in
+          logf "staffed: %s %s weighs %s" what (seg_key_tag key)
+            (Option.value_map weight ~default:"unscored" ~f:(Printf.sprintf "%.6e"));
+          (entry, weight))
+    in
+    let scored, unscored = List.partition_tf weighed ~f:(fun (_, w) -> Option.is_some w) in
+    List.map
+      (List.stable_sort scored ~compare:(fun (_, a) (_, b) -> Option.compare Float.compare b a)
+      @ unscored)
+      ~f:fst
+
+  (* gh-ocannl-1697: what a seeded single's reading must undercut to matter, given the running
+     seeded composite's reading [running_ms] -- the window's hopeless reference. A single joins only
+     by reading faster than the running composite, and otherwise it feeds only the beam: with rounds
+     to run, a full beam's slowest entry is the bar (a reading over it enters nothing, as for a
+     whole-routine seed); with none, the beam finals' too -- a reading within [finals_margin] of the
+     head and among the beam's [beam_width] fastest is re-timed beside it ({!finals_contenders}), so
+     the bar is the head over that margin, or the full beam's slowest entry where that is lower. The
+     reference is the larger of the two bars, and [None] -- a window timed in full -- while either
+     is unknown. *)
+  let seeded_cut_reference_state ~(cfg : search_settings) ~seeded_cut_on ~(beam : ('a * float) list)
+      running_ms =
+    if not seeded_cut_on then None
+    else
+      Option.bind running_ms ~f:(fun running ->
+          let full = List.length beam >= cfg.beam_width in
+          let slowest () = Option.map (List.last beam) ~f:snd in
+          let beam_bar =
+            if cfg.rounds = 0 then
+              Option.map (List.hd beam) ~f:(fun (_, head) ->
+                  let finals =
+                    if Float.(cfg.finals_margin > 0.) then head *. (1. +. cfg.finals_margin)
+                    else head
+                  in
+                  match slowest () with
+                  | Some last when full -> Float.min finals last
+                  | Some _ | None -> finals)
+            else if full then slowest ()
+            else None
+          in
+          Option.map beam_bar ~f:(Float.max running))
+
+  (* The seeded plan's choice for a key: its decision rule ({!seeded_params}, probed and validated
+     as {!seeded_decisions} does) applied to the key's own segment. The plan's recorded decisions
+     cannot be matched to the keys: they were taken on the split routine, under the untuned
+     pipeline's segmentation without the search's zero fold, so a recorded digest equals no key's
+     (on gpt2_mini/CUDA the composite started empty), and two keys of one structure but different
+     placements would share a digest's decision (Codex P2 on PR #1215). The rule is the plan's whole
+     gate ({!seeded_segment_params}: a threshold, or gh-ocannl-1253's ranked [auto]); where it seeds
+     nothing ([gpu_default_sketch_min_reduction=0], another backend) no key has a start. *)
+  let seeded_choice_of ~(seeded_plan_value : seeded_plan option Lazy.t) ~pre_of key =
+    Option.bind (Lazy.force seeded_plan_value) ~f:(fun plan ->
+        Option.bind plan.sp_start ~f:(fun start ->
+            Option.bind (List.Assoc.find pre_of ~equal:equal_seg_key key) ~f:(fun pre ->
+                Option.map (start.decide pre) ~f:(fun p -> (key, p)))))
+
+  (* Phase 6 (driver-free): recombination best-single selection, composite spec builder, and playoff
+     contender selection (G13 stage e, AT-5 step 8). *)
+  let best_single_for_state (fs : fiss_sketch_state) ~fine_ok key =
+    List.filter fs.fiss_single_results ~f:(fun (k, fine, _) ->
+        equal_seg_key k key && (fine_ok || not fine))
+    |> List.min_elt ~compare:(fun (_, _, (_, a)) (_, _, (_, b)) -> Float.compare a b)
+    |> Option.map ~f:(fun (_, _, (p, _)) -> (key, p))
+
+  let composite_spec (seeds : seed_enumeration) ~fine entries =
+    Fiss (F_sketch { plan = plan_of_seeds seeds ~fine; entries; staff = []; fine })
+
+  let playoff_contenders_state ~(cfg : search_settings) (fs : fiss_sketch_state) ~fine_ok ~current
+      key =
+    let singles =
+      List.filter_map fs.fiss_single_results ~f:(fun (k, fine, (p, ms)) ->
+          if equal_seg_key k key && (fine_ok || not fine) then Some (p, ms) else None)
+      |> List.sort ~compare:(fun (_, a) (_, b) -> Float.compare a b)
+    in
+    match singles with
+    | [] -> []
+    | (_, best_ms) :: _ ->
+        List.fold singles ~init:[] ~f:(fun acc (p, ms) ->
+            if
+              Float.(ms <= best_ms *. (1. +. cfg.playoff_margin))
+              && (not (Poly.equal p current))
+              && not (List.mem acc p ~equal:Poly.equal)
+            then p :: acc
+            else acc)
+        |> List.rev
+        |> Fn.flip List.take cfg.playoff_width
 end
 
 (* gh-ocannl-1421: how a lowering's code accesses each tensor node -- ["r"], ["w"], ["rw"], or ["-"]
@@ -11728,6 +11870,1473 @@ module Make (D : Driver) = struct
     | _ -> ());
     Option.iter result ~f:(admit_beam ~beam_width:env.cfg.beam_width st)
 
+  (* Phase 4 (finals): re-timing near-tie contenders together in adjacent windows, shared by the
+     beam finals, the composite playoff, and the staffed sweeps' joins (gh-ocannl-1635/1665). *)
+  let finals_stop (env : search_env) () = finals_stop_state ~cfg:env.cfg ~inst:env.inst ()
+
+  let budget_allows_finals (env : search_env) (st : search_state) =
+    budget_allows_finals_state ~cfg:env.cfg ~inst:env.inst st.control
+
+  let finals_contender (st : search_state) spec digest =
+    finals_contender_state st.digests spec digest
+
+  (* gh-ocannl-1635/1665: the finals' windows, the one mechanism behind every near-tie crown -- the
+     beam finals' (after the rounds), the composite playoff's and the staffed sweeps' joins.
+     [contenders], in contender order, each with the label its windows are timed under, the spec it
+     is recompiled from and the digest that recompile must reproduce ([None]: the first finals
+     recompile's, for a contender whose window timed it under another spec -- a staffed single's
+     running composite). The windows follow [finals_order], one compile PER WINDOW and one resident
+     at a time, each under the contender's label and digest and after the timing-state restore every
+     window starts from (gh-ocannl-1621). A compile per window, even for the adjacent pair in the
+     middle of the order, because that restore covers only the nodes [search_ctx] holds: the buffers
+     a compile allocates afresh (an optimizer's state before its first step, say) are reset only by
+     the next compile, so a reused compile's second window would start from state the first one
+     trained -- every window starts as a search candidate's single window does. A refused finals
+     window ([NOT TIMED]) is the finals' own: it neither enters [timings_contended] nor makes the
+     search uncacheable. A classified recompile or run failure counts as a decline per failed
+     attempt, as in [try_spec]. A contained failure leaves the contender with fewer readings, none
+     making the finals inconclusive ([finals_crown]). Under a budget, each recompile starts only
+     while the elapsed time plus the projected compile cost ([projected_compile_s]) stays within it
+     -- the projection a candidate attempt is held to -- and once one may not start, no later one of
+     this finals does; a window stops once the budget passes. Neither marks the search as cut.
+     Returns each contender's admitted readings, in contender order; [counts] tracks the windows
+     timed and admitted. *)
+  let finals_readings (env : search_env) (st : search_state) ~what ~(counts : finals_counts)
+      contenders =
+    let readings = Array.create ~len:(List.length contenders) [] in
+    let digests = Array.of_list (List.map contenders ~f:(fun (_, _, d) -> d)) in
+    let cut = ref false in
+    List.iter
+      (finals_order (List.mapi contenders ~f:(fun i c -> (i, c))))
+      ~f:(fun (i, (label, spec, _)) ->
+        if !cut || not (budget_allows_finals env st) then (
+          if not !cut then logf "%s: the budget allows no further recompile, from %s on" what label;
+          cut := true)
+        else
+          match
+            timed_compile env.inst (fun () ->
+                budget_compile env.inst (fun () ->
+                    compile_spec ?name:env.name ~inst:env.inst ~static_indices:env.static_indices
+                      env.base env.comp env.bindings spec))
+          with
+          | Error (Outcome.Fatal fatal) ->
+              emit_partial_and_raise ~cfg:env.cfg ~inst:env.inst st fatal
+          | Error (Outcome.Classified classified) ->
+              record_decline st.census.sc_declines classified;
+              logf "%s: %s: recompile FAILED at %s %s" what label (phase_label classified.phase)
+                (Outcome.detail_of_cause classified.cause)
+          | Ok c when Option.exists digests.(i) ~f:(fun d -> not (String.equal c.digest_after d)) ->
+              logf "%s: %s: recompiled to digest %s, not %s: not re-timed" what label
+                (dshort c.digest_after)
+                (dshort (Option.value_exn digests.(i)));
+              release_quietly ~what:(what ^ " contender " ^ label) c.cctx
+          | Ok c -> (
+              digests.(i) <- Some c.digest_after;
+              st.pool.pending <- Some c;
+              counts.fc_timed <- counts.fc_timed + 1;
+              match timing_window env st ~label ~stop:(finals_stop env) c with
+              | Ok (`Timed (timing_result, _, _)) -> (
+                  match admitted_timing_ms timing_result with
+                  | Some ms ->
+                      counts.fc_admitted <- counts.fc_admitted + 1;
+                      readings.(i) <- ms :: readings.(i);
+                      logf "%s: %s: %.4f ms (digest %s)%s" what label ms (dshort c.digest_after)
+                        (grid_timing_note (D.routine_grid c.routine));
+                      release_candidate st c
+                  | None ->
+                      logf "%s: %s: NOT TIMED, %s (digest %s)" what label
+                        (refusal_reason (timing_admission timing_result))
+                        (dshort c.digest_after);
+                      release_candidate st c)
+              | Ok `Stopped ->
+                  cut := true;
+                  logf "%s: %s: NOT TIMED, the budget passed during its timing" what label;
+                  release_candidate st c
+              | Ok (`Hopeless _) ->
+                  (* Unreachable: a finals window is timed in full. *)
+                  logf "%s: %s: NOT TIMED, cut as hopeless" what label;
+                  release_candidate st c
+              | Error (Outcome.Classified classified as failure) ->
+                  logf "%s: %s: RUN FAILED at %s %s" what label (phase_label classified.phase)
+                    (Outcome.detail_of_cause classified.cause);
+                  record_decline st.census.sc_declines classified;
+                  settle_run_failure env st c ~candidate:label failure
+              | Error (Outcome.Fatal _ as failure) ->
+                  settle_run_failure env st c ~candidate:label failure));
+    List.map (Array.to_list readings) ~f:List.rev
+
+  (* gh-ocannl-1665/1698: whether [challenger] beats [incumbent], each a lazy finals contender with
+     its search reading, the two readings taken in different windows. A pair within
+     [finals_contenders]' margin (config [autotune_finals_margin]) is a near tie, counted in
+     [counts.fc_settled] and decided by a finals of the two -- [finals_readings] re-times both in
+     adjacent windows under [what], and [finals_crown] decides, ties to the faster first reading
+     (the incumbent on equal readings): [`Finals (wins, finals_ms, other_ms)], the winner's finals
+     reading and the loser's. Outside the margin, with the margin off, under a spent budget or after
+     an inconclusive finals (a contender with no admitted reading), the readings decide, the
+     challenger winning only by reading faster: [`Readings (wins, why)], [why] the log's note on why
+     no finals decided. Either way the caller keeps the winner's search reading, as the beam finals'
+     crown does. *)
+  let finals_settle (env : search_env) (st : search_state) ~what ~(counts : finals_counts)
+      ~incumbent:(incumbent, incumbent_ms) ~challenger:(challenger, challenger_ms) =
+    let by_readings why = `Readings (Float.(challenger_ms < incumbent_ms), why) in
+    let near =
+      finals_contenders ~margin:env.cfg.finals_margin ~width:2
+        [ (`Incumbent, incumbent_ms); (`Challenger, challenger_ms) ]
+    in
+    if List.is_empty near then by_readings ""
+    else if not (budget_allows_finals env st) then
+      by_readings ", a near tie the budget leaves no finals for"
+    else (
+      counts.fc_settled <- counts.fc_settled + 1;
+      let contender = function
+        | `Incumbent -> Lazy.force incumbent
+        | `Challenger -> Lazy.force challenger
+      in
+      let readings =
+        finals_readings env st ~what ~counts (List.map near ~f:(fun (who, _) -> contender who))
+      in
+      let paired = List.zip_exn near readings in
+      match finals_crown paired with
+      | None -> by_readings ", a near tie whose finals were inconclusive"
+      | Some ((who, _), finals_ms) ->
+          let other_ms =
+            List.find_map paired ~f:(fun ((w, _), rs) ->
+                if Poly.equal w who then None else List.min_elt rs ~compare:Float.compare)
+            |> Option.value ~default:Float.nan
+          in
+          `Finals (Poly.equal who `Challenger, finals_ms, other_ms))
+
+  (* Phase 5 (sweepers): running-composite sweeps (coarse/fine sketch, split-reduce, and seeded
+     split/segment sweeps) plus the single-phase dispatch (gh-ocannl-1138, gh-ocannl-1664,
+     gh-ocannl-1697). *)
+  let heaviest_first (env : search_env) ~pre_of ~what entries =
+    heaviest_first_entries ~accum_prec:env.base.accum_prec ~static_indices:env.static_indices
+      ~limits:env.base.limits ~pre_of ~what entries
+
+  (* One running composite over [keys], each with one choice: a segmentation's sketches (coarse, or
+     fine: gh-ocannl-574), or the split-reduce sites' block counts, returned as a [sweeper] record:
+     the composite, its time when a window timed exactly it, per swept key the staff its sweep ran
+     against (for the playoff), and the sweep of one key, which returns that key's results in its
+     own backdrop. [single key staff choice] is the candidate; [describe] names a choice for the
+     log; [on_fallback], when given, counts the bare retries. Keys compare by [equal_key] and
+     choices structurally. [mode] is [`Staffed], or [`Seeded reference] for a seeded sweep
+     (gh-ocannl-1697), whose singles are cut against [reference] of the running composite's
+     reading. *)
+  let sweeper (env : search_env) (st : search_state) ?(on_fallback = ignore) ~mode ~equal_key ~keys
+      ~single ~describe () =
+    let running = ref [] and running_ms = ref None and swept_against = ref [] in
+    (* The schedule whose window took [running_ms], with the digest it timed when known: the
+       incumbent a staffed join's finals re-times. *)
+    let running_src = ref None in
+    (* gh-ocannl-1697: a seeded sweep's singles are whole seeded routines, each cut as hopeless
+       against [reference] of the running composite's reading, and calibrated at the seeded plan's
+       settled depth ({!prior_depth_agrees}). *)
+    let try_single spec =
+      match mode with
+      | `Staffed -> try_spec env st spec
+      | `Seeded reference ->
+          try_spec env st
+            ~hopeless_against:(fun () -> reference !running_ms)
+            ~hopeless_ratio:seeded_hopeless_ratio ?prior_depth:(seeded_depth st.digests) spec
+    in
+    let without key choices = List.filter choices ~f:(fun (k, _) -> not (equal_key k key)) in
+    let in_key_order choices =
+      List.filter_map keys ~f:(fun k ->
+          Option.map (List.Assoc.find choices ~equal:equal_key k) ~f:(fun p -> (k, p)))
+    in
+    let sweep_key (key, ps) =
+      let staff = without key !running in
+      let bare = ref [] in
+      (* A staffed single of this key admitted shows the staff compatible with it, so any later
+         refusal is the seed's own and is not retried bare (Codex P1 on PR #1215: a cap on the first
+         refused bare retry stopped the retries of a key whose staff was the culprit after one seed
+         that was invalid on its own). Until then, every refusal is retried. *)
+      let staff_admitted = ref false in
+      swept_against := (key, staff) :: !swept_against;
+      let current = List.Assoc.find !running ~equal:equal_key key in
+      let ps =
+        match current with
+        | Some q -> q :: List.filter ps ~f:(fun p -> not (Poly.equal p q))
+        | None -> ps
+      in
+      (* Each result carries the schedule its reading was taken on ([running_src]'s form). *)
+      let results =
+        List.filter_map ps ~f:(fun p ->
+            match (current, !running_ms) with
+            | Some q, Some ms when Poly.equal p q ->
+                (* The running composite itself, timed already: not compiled again, and proof the
+                   staff is compatible with the key (Codex P2 on PR #1215). *)
+                staff_admitted := true;
+                Some (p, ms, !running_src)
+            | _ -> (
+                let spec = single key staff p in
+                match try_single spec with
+                | Timed (((c : compiled), ms) as r) ->
+                    admit_beam ~beam_width:env.cfg.beam_width st r;
+                    staff_admitted := true;
+                    Some (p, ms, Some (spec, Some c.digest_after))
+                | Dedup (Some ms) ->
+                    staff_admitted := true;
+                    Some (p, ms, Some (spec, None))
+                | Declined when (not (List.is_empty staff)) && not !staff_admitted ->
+                    on_fallback ();
+                    logf "%s: refused with its staff; retrying it bare" (spec_label spec);
+                    let bare_spec = single key [] p in
+                    (match try_single bare_spec with
+                    | Timed (((c : compiled), ms) as r) ->
+                        admit_beam ~beam_width:env.cfg.beam_width st r;
+                        bare := (p, ms, Some (bare_spec, Some c.digest_after)) :: !bare
+                    (* A bare twin already timed under its digest still ranks (Codex P2 on PR
+                       #1215). *)
+                    | Dedup (Some ms) -> bare := (p, ms, Some (bare_spec, None)) :: !bare
+                    | Dedup None | Declined | Unranked -> ());
+                    None
+                | Dedup None | Declined | Unranked -> None))
+      in
+      let by_time (_, a, _) (_, b, _) = Float.compare a b in
+      (* gh-ocannl-1698: whether [challenger] (read [ms] on [src]) beats the incumbent (read
+         [incumbent_ms] on [incumbent_src]). Their readings come from different windows -- the
+         incumbent's usually from an earlier key's sweep -- so, in a staffed sweep, a near tie of
+         the two is settled by a finals ([finals_settle]); a seeded sweep's joins, and a pair whose
+         schedules are unknown, compare the readings. Returns the verdict and the log's note on how
+         it was reached. *)
+      let beats ~challenger ~ms ~src ~incumbent_ms ~incumbent_src =
+        match (mode, incumbent_src, src) with
+        | `Staffed, Some (i_spec, i_digest), Some (c_spec, c_digest) -> (
+            match
+              finals_settle env st ~what:"staffed finals" ~counts:st.staffed.staffed_finals
+                ~incumbent:(lazy (finals_contender st i_spec i_digest), incumbent_ms)
+                ~challenger:(lazy (finals_contender st c_spec c_digest), ms)
+            with
+            | `Readings (wins, why) -> (wins, why)
+            | `Finals (wins, finals_ms, other_ms) ->
+                let challenger_finals, incumbent_finals =
+                  if wins then (finals_ms, other_ms) else (other_ms, finals_ms)
+                in
+                let note =
+                  Printf.sprintf "; in shared windows %.4f ms against %.4f ms" challenger_finals
+                    incumbent_finals
+                in
+                if not wins then
+                  logf "staffed: %s stays out of the running composite (%.4f ms, %.4f ms%s)"
+                    challenger ms incumbent_ms note;
+                (wins, note))
+        | _ -> (Float.(ms < incumbent_ms), "")
+      in
+      (* The incumbent in this backdrop: the composite's own choice for the key as timed here, or
+         else the running composite itself, timed whole -- for a key with no choice, the key on its
+         preset (Codex P1 on PR #1215: a key whose every single was slower than its preset used to
+         join anyway, and later keys were swept around the slower composite). *)
+      let current_result =
+        Option.bind current ~f:(fun q -> List.find results ~f:(fun (p, _, _) -> Poly.equal p q))
+      in
+      let incumbent =
+        match current_result with
+        | Some (_, ms, src) -> Some (ms, src)
+        | None -> Option.map !running_ms ~f:(fun ms -> (ms, !running_src))
+      in
+      (match List.min_elt results ~compare:by_time with
+      | Some (p, ms, src) ->
+          (* The fastest in this backdrop replaces the incumbent only by beating it: by being
+             faster, or in a near tie by winning their finals; a tie keeps it. The incumbent's own
+             choice is no challenger. *)
+          let joins, note =
+            if Option.exists current ~f:(Poly.equal p) then (false, "")
+            else
+              match incumbent with
+              | None -> (true, "")
+              | Some (incumbent_ms, incumbent_src) ->
+                  let wins, note =
+                    beats ~challenger:(describe key p) ~ms ~src ~incumbent_ms ~incumbent_src
+                  in
+                  (wins, Printf.sprintf " against %.4f ms%s" incumbent_ms note)
+          in
+          if joins then (
+            logf "staffed: %s joins the running composite (%.4f ms%s)" (describe key p) ms note;
+            running := in_key_order ((key, p) :: without key !running);
+            running_ms := Some ms;
+            running_src := src)
+          else
+            Option.iter current_result ~f:(fun (_, q_ms, q_src) ->
+                running_ms := Some q_ms;
+                running_src := q_src)
+      | None -> (
+          (* Every staffed single of the key was refused, and some of its bare retries were admitted
+             (Codex P1 on PR #1215): the key cannot join this staff, since the composite holding
+             both is exactly the code refused. A bare single IS the composite of its key alone, a
+             whole routine like the running composite, so the faster of the two carries on; a
+             running composite never timed as a whole yields. *)
+          match List.min_elt !bare ~compare:by_time with
+          | Some (p, ms, src) -> (
+              let replaces =
+                match !running_ms with
+                | None -> Some ""
+                | Some incumbent_ms ->
+                    let wins, note =
+                      beats ~challenger:(describe key p) ~ms ~src ~incumbent_ms
+                        ~incumbent_src:!running_src
+                    in
+                    Option.some_if wins (Printf.sprintf " against %.4f ms%s" incumbent_ms note)
+              in
+              match replaces with
+              | Some note ->
+                  logf "staffed: %s replaces the running composite, refused with it (%.4f ms%s)"
+                    (describe key p) ms note;
+                  running := [ (key, p) ];
+                  running_ms := Some ms;
+                  running_src := src
+              | None -> ())
+          | None -> ()));
+      (* What the key's sweep timed in one backdrop: its staffed singles, or failing those its bare
+         retries. *)
+      List.map
+        (if List.is_empty results then List.rev !bare else results)
+        ~f:(fun (p, ms, _) -> (p, ms))
+    in
+    let start choices = running := in_key_order choices in
+    { running; running_ms; swept_against; start; sweep_key }
+
+  (* A segmentation's sketch sweeper, its keys in [heaviest_first] order. *)
+  let sketch_sweeper (env : search_env) (st : search_state) ~plan ~fine ~keys =
+    let ({ running; start; sweep_key; _ } as composite) =
+      sweeper env st ~mode:`Staffed ~equal_key:equal_seg_key ~keys
+        ~on_fallback:(fun () ->
+          st.staffed.n_backdrop_fallbacks <- st.staffed.n_backdrop_fallbacks + 1)
+        ~single:(fun key staff p -> Fiss (F_sketch { plan; entries = [ (key, p) ]; staff; fine }))
+        ~describe:(fun key p ->
+          Printf.sprintf "%ssegment %s: %s"
+            (if fine then "fine " else "")
+            (seg_key_tag key) (spec_label (Whole (W_sketch p))))
+        ()
+    in
+    let sweep ~pre_of ~start:choices entries =
+      start choices;
+      if not (List.is_empty !running) then
+        logf "staffed: the running %scomposite starts from %s"
+          (if fine then "fine " else "")
+          (fiss_sketch_label ~fine !running);
+      List.iter
+        (heaviest_first env ~pre_of ~what:(if fine then "fine segment" else "segment") entries)
+        ~f:(fun ((key, _) as entry) ->
+          let results = sweep_key entry in
+          st.fiss_sketch.fiss_single_results <-
+            List.rev_map results ~f:(fun (p, ms) -> (key, fine, (p, ms)))
+            @ st.fiss_sketch.fiss_single_results)
+    in
+    { composite; sweep }
+
+  let seeded_cut_reference (env : search_env) (st : search_state) ~seeded_cut_on running_ms =
+    seeded_cut_reference_state ~cfg:env.cfg ~seeded_cut_on ~beam:st.pool.beam running_ms
+
+  (* gh-ocannl-1664: the seeded sweep. Every single is [plan] with the key's choice swapped and the
+     other keys' changed choices as its staff ([F_swap]); a key the sweep has not changed keeps the
+     plan's own decision, so the running composite starts AS the plan, at its timed reading, and a
+     key's incumbent is the running composite whole. Its readings feed no per-key ranking: every one
+     is a whole seeded routine, ranked by the beam with the rest. *)
+  let seeded_sweep_run (env : search_env) (st : search_state) ~seeded_cut_on ~start_ms plan entries
+      pre =
+    let { running; running_ms; sweep_key; _ } =
+      sweeper env st
+        ~mode:(`Seeded (seeded_cut_reference env st ~seeded_cut_on))
+        ~equal_key:equal_seg_key ~keys:(List.map entries ~f:fst)
+        ~single:(fun key staff p -> Fiss (F_swap { plan; entries = [ (key, p) ]; staff }))
+        ~describe:(fun key p ->
+          Printf.sprintf "seeded segment %s: %s" (seg_key_tag key) (spec_label (Whole (W_sketch p))))
+        ()
+    in
+    running_ms := start_ms;
+    logf "seeded singles: %d candidate(s) over %d segment key(s) of %s"
+      st.seeded.n_seeded_single_candidates (List.length entries) (seeded_plan_label plan);
+    List.iter (heaviest_first env ~pre_of:pre ~what:"seeded segment" entries)
+      ~f:(fun ((key, _) as entry) ->
+        let before = List.Assoc.find !running ~equal:equal_seg_key key in
+        ignore (sweep_key entry : (sketch_params * float) list);
+        let after = List.Assoc.find !running ~equal:equal_seg_key key in
+        if not (Option.equal Poly.equal before after) then
+          st.seeded.n_seeded_single_joins <- st.seeded.n_seeded_single_joins + 1)
+
+  (* gh-ocannl-1697: the seeded split sweep, before the segment sweep. Each split single is the
+     running seeded plan with one split-reduce site's choice changed -- another block count of the
+     search's menu, or unsplit, or split where the plan leaves it whole -- and the plan re-derived
+     over that split routine by its own rule ([F_resplit], {!seeded_resplit}), so it reads on the
+     plan's basis rather than around the presets an [F_split] single timed every segment on. The
+     sites are the search's own ([max_split_reduce_sites] of {!split_reduce_sites}, heaviest first),
+     detected on the lowering the plan was derived on, whose split sites are the plan's own. A
+     site's fastest single joins the running plan only by reading faster than it, and the later
+     sites change the joined plan. Before the segment sweep, because a split it joins re-cuts the
+     segments the segment sweep's keys address: that sweep enumerates its menu on the plan this one
+     leaves. Returns that plan and its reading. *)
+  let seeded_split_sweep (env : search_env) (st : search_state) ~seeded_cut_on ~sr_num_blocks
+      (plan : seeded_plan) =
+    let pristine = Option.value env.base.base_pristine ~default:env.base.base_opt in
+    let sites =
+      List.take
+        (split_reduce_sites ~static_indices:env.static_indices pristine)
+        env.cfg.max_split_reduce_sites
+    in
+    let same = same_split_site in
+    let running = ref plan and running_ms = ref (seeded_ms st.digests) in
+    List.iter sites ~f:(fun site ->
+        let current =
+          List.find_map !running.sp_split ~f:(fun (t, b) -> if same t site then Some b else None)
+        in
+        let choices =
+          None
+          :: List.filter_map sr_num_blocks ~f:(fun b ->
+              if 2 * b <= site.sr_red then Some (Some b) else None)
+          |> List.filter ~f:(fun c -> not (Option.equal Int.equal c current))
+        in
+        let from = seeded_plan_digest !running in
+        let results =
+          List.filter_map choices ~f:(fun blocks ->
+              let split =
+                List.filter_map !running.sp_split ~f:(fun ((t, _) as entry) ->
+                    if same t site then Option.map blocks ~f:(fun b -> (t, b)) else Some entry)
+                @
+                match (current, blocks) with
+                | None, Some b -> [ (site, b) ]
+                | Some _, _ | None, None -> []
+              in
+              let label = seeded_resplit_label ~from site blocks in
+              let t0 = Unix.gettimeofday () in
+              (* No derivation once the budget is spent: the attempt would not start. *)
+              if not (budget_allows env st ~what:label ~floor:false) then None
+              else
+                match seeded_resplit ~memo:env.base.seeded_memo_v !running split pristine with
+                | None ->
+                    logf "seeded split: %s: the plan does not re-derive; not seeded" label;
+                    None
+                | Some derived when String.equal (seeded_plan_digest derived) from ->
+                    logf "seeded split: %s: re-derives the running plan; not seeded" label;
+                    None
+                | Some derived -> (
+                    logf "seeded split: %s: re-derived in %.3f s as %s" label
+                      (Unix.gettimeofday () -. t0)
+                      (seeded_plan_label derived);
+                    st.seeded.n_seeded_split_candidates <- st.seeded.n_seeded_split_candidates + 1;
+                    let spec = Fiss (F_resplit { from; site; blocks; plan = derived }) in
+                    match
+                      try_spec env st
+                        ~hopeless_against:(fun () ->
+                          seeded_cut_reference env st ~seeded_cut_on !running_ms)
+                        ~hopeless_ratio:seeded_hopeless_ratio ?prior_depth:(seeded_depth st.digests)
+                        spec
+                    with
+                    | Timed ((_, ms) as r) ->
+                        admit_beam ~beam_width:env.cfg.beam_width st r;
+                        Some (derived, ms)
+                    | Dedup (Some ms) -> Some (derived, ms)
+                    | Dedup None | Declined | Unranked -> None))
+        in
+        match List.min_elt results ~compare:(fun (_, a) (_, b) -> Float.compare a b) with
+        | Some (derived, ms)
+          when Option.for_all !running_ms ~f:(fun running -> Float.(ms < running)) ->
+            logf "seeded split: %s joins the running seeded plan (%.4f ms%s)"
+              (seeded_plan_label derived) ms
+              (Option.value_map !running_ms ~default:"" ~f:(Printf.sprintf " < %.4f ms"));
+            st.seeded.n_seeded_split_joins <- st.seeded.n_seeded_split_joins + 1;
+            running := derived;
+            running_ms := Some ms
+        | Some _ | None -> ());
+    (!running, !running_ms)
+
+  (* gh-ocannl-1388: a refused window drops its digest from [seen] so that an equivalent later seed
+     can measure it, but no later seed reproduces the seeded plan, so its floor would be lost to one
+     contended window. Retried once, after the seed pass, or before the seeded sweep, whose
+     incumbent is the plan's reading (gh-ocannl-1664). Still unmeasured after that, [seeded_ms]
+     stays [None] and says so. *)
+  let retry_seeded (env : search_env) (st : search_state) ~seeded_retried seeded_specs =
+    List.iter seeded_specs ~f:(fun spec ->
+        if
+          (not !seeded_retried)
+          && Option.is_none (seeded_ms st.digests)
+          && Option.exists st.digests.seeded_seed_digest
+               ~f:(Hash_set.mem st.digests.contended_digests)
+        then (
+          seeded_retried := true;
+          logf "%s: its window was refused; retrying the seeded plan once" (spec_label spec);
+          Option.iter
+            (timed_of (try_spec env st spec))
+            ~f:(admit_beam ~beam_width:env.cfg.beam_width st)))
+
+  (* gh-ocannl-1138: the running composite. A single timed with every other segment on its preset
+     measures the routine around a backdrop that can be ten times the composite it would join
+     (gh-ocannl-1166: 23.2 ms around a 2.4 ms composite on gpt2_mini/CUDA), so the search's best
+     stayed flat until the recombination composites it timed last. Instead the coarse keys are swept
+     one at a time, each single staffed with the running composite's choice for every other key: the
+     composite starts from the seeded untuned plan's sketches (matched to the keys by structural
+     digest) and, after a key's sweep, takes that key's fastest single. Times are compared only
+     within one key's sweep, where the backdrop is the same; the composite's own choice for the key
+     is swept first, at the composite's time when that composite was already timed, so a slower
+     replacement leaves it as it was. A staffed single that is refused, not merely contended, is
+     retried once bare, so one invalid choice in the staff cannot mask the key's seeds; once a key's
+     bare retry is refused too, its seeds fail on their own and its refusals stop being retried. *)
+  let run_sweeps (env : search_env) (st : search_state) (seed_inputs : seed_menu_inputs)
+      (seeds : seed_enumeration) : sweep_results =
+    let staffed = env.cfg.staffed_singles in
+    let seeded_cut_on = Seam.get seeded_hopeless_cut in
+    let seeded_choice ~pre_of key =
+      seeded_choice_of ~seeded_plan_value:env.base.seeded_plan_value ~pre_of key
+    in
+    let { composite = { running; running_ms; swept_against; _ }; sweep } =
+      sketch_sweeper env st ~plan:seeds.se_coarse_plan ~fine:false
+        ~keys:(List.map seeds.se_fiss_sketch_entries ~f:fst)
+    in
+    let {
+      composite =
+        {
+          running = fine_running;
+          running_ms = fine_running_ms;
+          swept_against = fine_swept_against;
+          _;
+        };
+      sweep = fine_sweep;
+    } =
+      sketch_sweeper env st ~plan:seeds.se_fine_plan ~fine:true
+        ~keys:(List.map seeds.se_fine_all_entries ~f:fst)
+    in
+    (* The split-reduce sites' running composite: each site's block count, swept over the sites in
+       [se_sr_sites]' cost order (heaviest first already), each single's prelude staffed with the
+       other sites' choices. It starts empty, not from the seeded plan's split: every segment of a
+       split candidate runs its preset whatever the prelude, so the seeded split would not shrink
+       the backdrop the way the seeded sketches do, and its sites, detected on the pristine
+       lowering, would match the search's only by target and extents. *)
+    let same_site a b = Idx.equal_symbol a.sr_axis b.sr_axis in
+    let { running = sr_running; running_ms = sr_running_ms; sweep_key = sr_sweep_key; _ } =
+      sweeper env st ~mode:`Staffed ~equal_key:same_site ~keys:seeds.se_sr_sites
+        ~single:(fun s staff b -> Fiss (F_split { sites = [ (s, b) ]; staff }))
+        ~describe:(fun s b -> "split site " ^ split_site_label (s, b))
+        ()
+    in
+    let seeded_retried = ref false in
+    (* Its own phase, with no total announced: a bare retry or a start choice outside the menu adds
+       an attempt, and a start choice already timed takes one away (Codex P2 on PR #1215). The
+       seeded sweep likewise. *)
+    (match seeds.se_seeded_singles_plan with
+    | Some plan ->
+        retry_seeded env st ~seeded_retried seeds.se_seeded_specs;
+        progress_phase_begin env st Seeded None;
+        let plan, start_ms =
+          seeded_split_sweep env st ~seeded_cut_on ~sr_num_blocks:seeds.se_sr_num_blocks plan
+        in
+        let entries, pre = seeded_menu seed_inputs plan in
+        st.seeded.n_seeded_single_candidates <-
+          List.sum (module Int) entries ~f:(fun (_, ps) -> List.length ps);
+        seeded_sweep_run env st ~seeded_cut_on ~start_ms plan entries pre
+    | None when staffed ->
+        progress_phase_begin env st Staffed None;
+        sweep ~pre_of:seeds.se_coarse_pre
+          ~start:
+            (Seam.get on_staffed_start ~menu:seeds.se_fiss_sketch_entries
+               (List.filter_map seeds.se_fiss_sketch_entries ~f:(fun (key, _) ->
+                    seeded_choice ~pre_of:seeds.se_coarse_pre key)))
+          seeds.se_fiss_sketch_entries;
+        (* The fine segmentation's own composite (gh-ocannl-574), swept over the keys the finer cuts
+           made new. A key the cuts left unchanged keeps its digest and first unit, so it is the
+           coarse key and carries the coarse composite's choice; a new one starts from the seeded
+           plan's, where its refinement cut the same segment. *)
+        if not (List.is_empty seeds.se_fine_new_entries) then
+          fine_sweep ~pre_of:seeds.se_fine_pre
+            ~start:
+              (List.filter_map seeds.se_fine_all_entries ~f:(fun (key, _) ->
+                   (* An unchanged key is the coarse key: its coarse sweep decided it, a key left on
+                      its preset included, and the fine sweep does not revisit it (Codex P2 on PR
+                      #1215). Only a new key takes the seeded rule's start. *)
+                   if List.Assoc.mem seeds.se_fine_new_entries key ~equal:equal_seg_key then
+                     seeded_choice ~pre_of:seeds.se_fine_pre key
+                   else
+                     Option.map (List.Assoc.find !running ~equal:equal_seg_key key) ~f:(fun p ->
+                         (key, p))))
+            seeds.se_fine_new_entries
+    | None -> List.iter seeds.se_coarse_single_specs ~f:(run_seed env st));
+    List.iter seeds.se_post_sweep_specs ~f:(run_seed env st);
+    if staffed && not (List.is_empty seeds.se_sr_specs) then
+      List.iter seeds.se_sr_sites ~f:(fun s ->
+          match List.filter seeds.se_sr_num_blocks ~f:(fun b -> 2 * b <= s.sr_red) with
+          | [] -> ()
+          | blocks -> ignore (sr_sweep_key (s, blocks) : (int * float) list));
+    retry_seeded env st ~seeded_retried seeds.se_seeded_specs;
+    {
+      sw_coarse_running = !running;
+      sw_coarse_running_ms = !running_ms;
+      sw_coarse_swept_against = !swept_against;
+      sw_fine_running = !fine_running;
+      sw_fine_running_ms = !fine_running_ms;
+      sw_fine_swept_against = !fine_swept_against;
+      sw_sr_running = !sr_running;
+      sw_sr_running_ms = !sr_running_ms;
+    }
+
+  (* Phase 6 (recombination and playoff): cross-segment sketch/split recombination and coordinate-
+     descent composite playoff with near-tie finals (gh-ocannl-574, gh-ocannl-1166,
+     gh-ocannl-1665). *)
+  let try_composite (env : search_env) (st : search_state) (seeds : seed_enumeration) ~fine entries
+      =
+    Option.map
+      (timed_of (try_spec env st (composite_spec seeds ~fine entries)))
+      ~f:(fun (((c : compiled), ms) as r) ->
+        admit_beam ~beam_width:env.cfg.beam_width st r;
+        (entries, fine, ms, Some c.digest_after))
+
+  (* gh-ocannl-1665: whether [alternate] (read [alt_ms]) replaces [incumbent] (read [incumbent_ms]),
+     each with the digest its window timed when known. *)
+  let playoff_swaps (env : search_env) (st : search_state) (seeds : seed_enumeration) ~fine ~key
+      ~incumbent ~incumbent_ms ~incumbent_digest ~alternate ~alt_ms ~alt_digest =
+    let contender entries digest =
+      lazy (finals_contender st (composite_spec seeds ~fine entries) digest)
+    in
+    match
+      finals_settle env st ~what:"playoff finals" ~counts:st.fiss_sketch.playoff_finals
+        ~incumbent:(contender incumbent incumbent_digest, incumbent_ms)
+        ~challenger:(contender alternate alt_digest, alt_ms)
+    with
+    | `Readings (swap, why) ->
+        logf "playoff: segment %s: %s (%.4f ms %s %.4f ms%s)" (seg_key_tag key)
+          (if swap then "the alternate replaces the incumbent" else "the incumbent stays")
+          alt_ms
+          (if swap then "<" else ">=")
+          incumbent_ms why;
+        swap
+    | `Finals (swap, finals_ms, other_ms) ->
+        logf
+          "playoff: segment %s: %s in shared windows (%.4f ms against %.4f ms; %.4f ms and %.4f ms \
+           in the search)"
+          (seg_key_tag key)
+          (if swap then "the alternate replaces the incumbent" else "the incumbent stays")
+          finals_ms other_ms alt_ms incumbent_ms;
+        swap
+
+  let run_recombination_and_playoff (env : search_env) (st : search_state)
+      (seeds : seed_enumeration) (sweeps : sweep_results) =
+    let staffed = env.cfg.staffed_singles in
+    (* At most three composites, each proposed only if its singles justify it: no total to announce,
+       so no phase line either; a composite's attempt still counts and can print. *)
+    progress_phase_begin env st Recombine None;
+    Option.iter (seeded_ms st.digests) ~f:(fun ms ->
+        logf "seeded untuned plan: %.4f ms (gh-ocannl-1388 floor)" ms);
+    (match default_ms st.digests with
+    | Some ms -> logf "untuned-default pipeline: %.4f ms (gh-ocannl-552 reference)" ms
+    | None ->
+        logf
+          "untuned-default pipeline: not timed (gated to a form outside the pool, not seeded, \
+           failed, or not dispatched)");
+    (* Cross-segment recombination: the singles time every parameter set unmasked, but the best full
+       routine may sketch several segments at once. One extra composite candidate applies each keyed
+       segment's best-timed single simultaneously — informed by the singles' own timings, where the
+       full cartesian product would be exponential. *)
+    let best_single_for ~fine_ok key = best_single_for_state st.fiss_sketch ~fine_ok key in
+    (* Staffed, the running composite is the recombination: each key's choice is its fastest single
+       in its own sweep's backdrop, where per-key minima over every backdrop would compare times
+       taken around different composites. *)
+    let recombined =
+      if staffed then sweeps.sw_coarse_running
+      else
+        List.filter_map seeds.se_fiss_sketch_entries ~f:(fun (key, _) ->
+            best_single_for ~fine_ok:false key)
+    in
+    (* A staffed composite window admitted during the sweep stays the outcome, published there
+       (Codex P2 on PR #1215): the running composite can shrink back to one key after it, when a
+       later key's bare single replaced it, and the window still completed. *)
+    let composite_window_timed = staffed && Poly.equal st.fiss_sketch.fs_composite `Timed in
+    (* Missing singles justify undecided only when every missing coarse key had a viable window
+       refused and no later equivalent single supplied a measurement. A refusal from an unrelated
+       segment or family cannot excuse a missing proposal. *)
+    st.fiss_sketch.fs_composite <-
+      (if List.length recombined >= 2 then `Proposed
+       else if
+         List.length seeds.se_fiss_sketch_entries >= 2
+         && List.for_all seeds.se_fiss_sketch_entries ~f:(fun (key, _) ->
+             List.Assoc.mem recombined key ~equal:equal_seg_key
+             || Hash_set.mem st.fiss_sketch.coarse_single_refused key
+                && not (Hash_set.mem st.fiss_sketch.coarse_single_measured key))
+       then `Singles_refused
+       else `Ineligible);
+    (* Staffed, the last accepted window already timed the running composite -- the last key's
+       winning staffed single schedules every key's choice -- so it is the coarse composite's
+       outcome, stated here rather than re-derived from a label. Only a composite no window has
+       timed yet (the seeded plan's choices, every sweep refused) is tried. *)
+    let coarse_composite =
+      if not (Poly.equal st.fiss_sketch.fs_composite `Proposed) then None
+      else
+        match (staffed, sweeps.sw_coarse_running_ms) with
+        | true, Some ms ->
+            st.fiss_sketch.fs_composite <- `Timed;
+            Some (recombined, false, ms, None)
+        | true, None | false, _ -> try_composite env st seeds ~fine:false recombined
+    in
+    if composite_window_timed then st.fiss_sketch.fs_composite <- `Timed;
+    (* The fine composite (gh-ocannl-574): the fine winner in a multi-segment routine needs the
+       freed site's best AND the other segments' bests in one candidate. Keys address the fine
+       segmentation; segments unchanged by the finer cuts share their digest with the coarse
+       segmentation, so their coarse-timed bests staff the composite directly (the segment code
+       behind a digest is identical, hence the parameters transfer). Proposed only when a fine
+       single was actually timed — otherwise the composite is the coarse one plus extra launches. *)
+    let fine_recombined =
+      if List.exists st.fiss_sketch.fiss_single_results ~f:(fun (_, fine, _) -> fine) then
+        List.filter_map seeds.se_fine_all_entries ~f:(fun (key, _) ->
+            best_single_for ~fine_ok:true key)
+      else []
+    in
+    (* Staffed, the fine sweep's composite: timed by its last accepted window, which a fine single's
+       acceptance is the only way to set, so a fine single was timed. *)
+    let fine_composite =
+      match (staffed, sweeps.sw_fine_running_ms) with
+      | true, Some ms when List.length sweeps.sw_fine_running >= 2 ->
+          Some (sweeps.sw_fine_running, true, ms, None)
+      | true, _ -> None
+      | false, _ ->
+          if List.length fine_recombined >= 2 then
+            try_composite env st seeds ~fine:true fine_recombined
+          else None
+    in
+    (* Multi-site split-reduce recombination: apply each detected site's best-timed [num_blocks]
+       simultaneously — the sites are distinct statements, so their preludes compose. Same rationale
+       as the sketch recombination above: singles keep every value unmasked, one composite recovers
+       the combination. *)
+    let recombined =
+      List.filter_map seeds.se_sr_sites ~f:(fun s ->
+          List.filter st.split_reduce.sr_single_results ~f:(fun (s2, _, _) ->
+              Idx.equal_symbol s2.sr_axis s.sr_axis)
+          |> List.min_elt ~compare:(fun (_, _, a) (_, _, b) -> Float.compare a b)
+          |> Option.map ~f:(fun (s2, b, _) -> (s2, b)))
+    in
+    (* Staffed, the running split composite, timed by its last accepted window when that schedules
+       every site. *)
+    let recombined = if staffed then sweeps.sw_sr_running else recombined in
+    (* As for the sketch composite above, a staffed multi-site window admitted during the sweep
+       keeps the outcome eligible and timed, whatever the running composite ended as. *)
+    let eligible_now = List.length recombined >= 2 in
+    st.split_reduce.sr_composite_eligible <-
+      (staffed && st.split_reduce.sr_composite_eligible) || eligible_now;
+    if eligible_now then
+      if staffed && Option.is_some sweeps.sw_sr_running_ms then
+        st.split_reduce.sr_composite_timed <- true
+      else
+        Option.iter
+          (timed_of (try_spec env st (Fiss (F_split { sites = recombined; staff = [] }))))
+          ~f:(admit_beam ~beam_width:env.cfg.beam_width st);
+    (* The composite playoff (gh-ocannl-1166), after every recombination composite so the [playoff]
+       progress phase holds only its windows: starting from the faster timed composite, each key in
+       turn tries its near-tie singles in the composite's place, and an alternate that beats the
+       incumbent becomes the incumbent the later keys build on. Coordinate descent over the keys, at
+       most [playoff_width] alternates each, so the cost is linear in the keyed segments rather than
+       the cartesian product the recombination avoids.
+
+       gh-ocannl-1665: the alternate's window and the incumbent's are different windows, the
+       incumbent's taken earlier -- the comparison the beam finals replaced for the crown
+       (gh-ocannl-1635), and one segment's swap is a difference of the size a window's offset makes.
+       So an alternate whose reading is within [finals_contenders]' margin of the incumbent's
+       (config [autotune_finals_margin]) is decided by a finals of the two: [finals_readings]
+       re-times both in adjacent windows, and [finals_crown] decides, ties to the faster first
+       reading (the incumbent on equal readings). Outside the margin, or with the margin off, the
+       readings decide as before: a gap wider than the offsets the margin allows for. A finals that
+       cannot decide -- the budget allows no recompile, or a contender has no admitted finals reading
+       -- falls back to the readings too. The incumbent keeps its search reading either way, as the
+       beam finals' crown does, so the next alternate's near-tie test reads the same numbers the beam
+       ranks. The finals' windows count in [fiss_sketch_playoff_finals_timed], not in
+       [fiss_sketch_playoff_timed], and run in the [playoff] progress phase. *)
+    (* With width 0 the playoff, its progress phase included, is skipped outright: the search times
+       exactly what it timed before the playoff existed (gh-ocannl-1259). *)
+    match
+      List.min_elt
+        (List.filter_opt [ coarse_composite; fine_composite ])
+        ~compare:(fun (_, _, a, _) (_, _, b, _) -> Float.compare a b)
+    with
+    | _ when env.cfg.playoff_width = 0 -> ()
+    | None -> ()
+    | Some (entries, fine, ms, digest) ->
+        progress_phase_begin env st Playoff None;
+        ignore
+          (List.fold entries ~init:(entries, ms, digest)
+             ~f:(fun ((incumbent, _, _) as state) (key, _) ->
+               let current = List.Assoc.find_exn incumbent ~equal:equal_seg_key key in
+               (* gh-ocannl-1138: a key whose staffed sweep ran against exactly this incumbent's
+                  other choices timed its contenders inside it already; re-timing them would compile
+                  the same code again. *)
+               let swept_here =
+                 Option.exists
+                   (List.Assoc.find
+                      (if fine then sweeps.sw_fine_swept_against else sweeps.sw_coarse_swept_against)
+                      ~equal:equal_seg_key key)
+                   ~f:(fun staff -> List.equal Poly.equal staff (without_seg_key key incumbent))
+               in
+               List.fold
+                 (if swept_here then []
+                  else
+                    playoff_contenders_state ~cfg:env.cfg st.fiss_sketch ~fine_ok:fine ~current key)
+                 ~init:state
+                 ~f:(fun ((incumbent, incumbent_ms, incumbent_digest) as state) p ->
+                   (* What [p] would replace: [current] until an earlier alternate of this key
+                      swapped in. *)
+                   let replaced = List.Assoc.find_exn incumbent ~equal:equal_seg_key key in
+                   let alternate =
+                     List.map incumbent ~f:(fun (k, q) ->
+                         if equal_seg_key k key then (k, p) else (k, q))
+                   in
+                   match try_composite env st seeds ~fine alternate with
+                   | None -> state
+                   | Some (_, _, alt_ms, alt_digest) ->
+                       if
+                         playoff_swaps env st seeds ~fine ~key ~incumbent ~incumbent_ms
+                           ~incumbent_digest ~alternate ~alt_ms ~alt_digest
+                       then (
+                         st.fiss_sketch.n_playoff_swaps <- st.fiss_sketch.n_playoff_swaps + 1;
+                         logf "playoff: segment %s: %s replaces %s" (seg_key_tag key)
+                           (spec_label (Whole (W_sketch p)))
+                           (spec_label (Whole (W_sketch replaced)));
+                         (alternate, alt_ms, alt_digest))
+                       else state))
+            : (seg_key * sketch_params) list * float * string option)
+
+  (* Phase 7 (rounds): iterative beam expansion, move enumeration/logging, round timing, and
+     displacement tracking (gh-ocannl-1137, gh-ocannl-1229, gh-ocannl-1360, gh-ocannl-1527,
+     gh-ocannl-1635). *)
+  let run_rounds (env : search_env) (st : search_state) =
+    (* [None] iff the beam is empty: no candidate timed and the baseline was not eligible (an
+       undispatched GPU baseline never enters the beam with a finite rank; a declined one does not
+       enter it at all). *)
+    st.pool.best <- List.hd st.pool.beam;
+    (* gh-ocannl-1635: the entries a round's decision set aside -- the beam an accepted round
+       replaced, the round a rejected one discarded -- oldest first. That decision compares the
+       round's readings with the incumbent's, taken in earlier windows, so the beam finals below
+       re-time the near-ties among them beside the final beam. *)
+    st.pool.displaced <- [];
+    let continue_ = ref true in
+    while
+      !continue_
+      && st.beam_rounds.n_rounds_run < env.cfg.rounds
+      && budget_allows env st
+           ~what:(Printf.sprintf "round %d" (st.beam_rounds.n_rounds_run + 1))
+           ~floor:false
+    do
+      st.beam_rounds.n_rounds_run <- st.beam_rounds.n_rounds_run + 1;
+      let head = Option.map (List.hd st.pool.beam) ~f:fst in
+      let per_entry =
+        List.mapi st.pool.beam ~f:(fun i (elem, ms) ->
+            (* On a GPU backend the beam can hold an incumbent that was never dispatched — the
+               serial baseline, whose [infinity] rank keeps it in the pool when fewer than
+               [beam_width] candidates were timed. Expanding it is worthwhile only through the moves
+               that can bind a hardware dimension (the [Tensorize] path the sketch comments
+               describe); every other move provably yields another undispatchable candidate, which
+               [try_spec]'s dispatchability skip drops after paying for its transform, codegen,
+               compile and link (16 such compiles per round on the gh-ocannl-543 chain). Pruned
+               moves are still counted in the census, so the refusal stays visible where it was
+               before. *)
+            let elem_dispatchable = dispatchable ~is_gpu:env.base.is_gpu elem.all_opts in
+            (* Passed INTO [menu] so the refusal precedes its per-unit cap (gh-ocannl-685 review):
+               applied afterwards, the cap would first share its 48 slots across categories whose
+               moves this predicate is about to reject, and a tensorize-rich unit would lose the
+               very proposals that are the beam's only route out of an undispatchable incumbent. The
+               census recording is unchanged and still happens per refused move, so the refusal
+               stays as visible as it was. *)
+            let admits op =
+              if elem_dispatchable || optop_can_bind_hardware op then true
+              else (
+                logf "menu prune (cannot parallelize an undispatched incumbent): %s"
+                  (optop_family op);
+                record_not_dispatched st.census.sc_declines ~origin:"beam_move"
+                  ~detail:
+                    (Printf.sprintf
+                       "%s on an incumbent binding no hardware dimension cannot bind one either"
+                       (optop_family op));
+                false)
+            in
+            (* gh-ocannl-1229 (see [round_expansion]): the units this entry's moves extend. The head
+               always expands in full. Units outside the scope are not even offered to [menu], so
+               they cost no legality check and leave no census record. *)
+            let differing =
+              match (env.cfg.round_expansion, head) with
+              | Expand_differing, Some head when i > 0 -> segments_differing head.form elem.form
+              | _ -> None
+            in
+            let expanded (u : unit_gen) =
+              match (env.cfg.round_expansion, differing) with
+              | _ when i = 0 -> true
+              | Expand_full, _ | Expand_differing, None -> true
+              | Expand_head, _ -> false
+              | Expand_differing, Some segs ->
+                  Option.exists u.u_segment ~f:(List.mem segs ~equal:Int.equal)
+            in
+            (* Per unit, in [elem.units]' order: whether the rule offered it to [menu], and the
+               round candidates its moves became (gh-ocannl-1360). *)
+            let per_unit =
+              List.map elem.units ~f:(fun u ->
+                  if expanded u then
+                    ( u,
+                      true,
+                      List.filter_map
+                        (menu ~admits ~is_cpu:env.base.is_cpu ~is_gpu:env.base.is_gpu
+                           ~limits:env.base.limits ~registry:u.u_registry u.u_opt) ~f:(fun op ->
+                          extend_spec ~digest_after:elem.digest_after elem.form u op) )
+                  else (u, false, []))
+            in
+            let entry =
+              {
+                entry_digest_tag = dshort elem.digest_after;
+                entry_segments_differing =
+                  Option.bind head ~f:(fun head -> segments_differing head.form elem.form);
+                entry_units =
+                  List.map per_unit ~f:(fun ((u : unit_gen), unit_expanded, c) ->
+                      { unit_segment = u.u_segment; unit_expanded; unit_moves = List.length c });
+              }
+            in
+            ( elem,
+              ms,
+              List.count per_unit ~f:(fun (_, e, _) -> e),
+              List.concat_map per_unit ~f:(fun (_, _, c) -> c),
+              entry ))
+      in
+      let cands = List.concat_map per_entry ~f:(fun (_, _, _, c, _) -> c) in
+      (* Recorded before any candidate is attempted, so a report emitted while the round is in
+         flight -- a fatal failure's, an abandonment's -- already carries it. *)
+      st.beam_rounds.recorded_round_moves <-
+        {
+          round_index = st.beam_rounds.n_rounds_run;
+          round_expansion_rule = round_expansion_name env.cfg.round_expansion;
+          round_entries = List.map per_entry ~f:(fun (_, _, _, _, e) -> e);
+        }
+        :: st.beam_rounds.recorded_round_moves;
+      (* gh-ocannl-1137: what the round expands. The beam is the [beam_width] fastest timed
+         candidates, and a near-tie sweep (the gh-ocannl-1166 composite playoff, a block-size
+         ladder) can fill it with variants of one schedule; [units differing] counts each entry's
+         units whose saved schedule differs from the incumbent's, so a beam of near-copies reads as
+         a column of small numbers, and [units expanded] says how many of its units the round's
+         [round_expansion] rule offered to the menu (gh-ocannl-1229). *)
+      (match per_entry with
+      | [] -> ()
+      | (head, _, _, _, _) :: _ ->
+          logf "round %d: %d candidate(s) from a beam of %d, expansion %s: %s"
+            st.beam_rounds.n_rounds_run (List.length cands) (List.length per_entry)
+            (round_expansion_name env.cfg.round_expansion)
+            (String.concat ~sep:"; "
+               (List.map per_entry ~f:(fun (elem, ms, n_units, c, _) ->
+                    Printf.sprintf
+                      "%s %.4f ms, %s units differing, %d of %d units expanded, %d move(s)"
+                      (dshort elem.digest_after) ms
+                      (Option.value_map
+                         (units_differing head.form elem.form)
+                         ~default:"resegmented" ~f:Int.to_string)
+                      n_units (List.length elem.units) (List.length c)))));
+      (* Ranked like the seed pass, but in a SECOND accumulator, because a round's decision compares
+         its own best against the incumbent and, if it wins, replaces the beam wholesale. Its
+         entries were released at their timings, like every candidate's. *)
+      st.pool.round <- [];
+      let round_admit entry =
+        st.pool.round <- keep_fastest_list ~beam_width:env.cfg.beam_width st.pool.round entry
+      in
+      progress_phase_begin env st (Round st.beam_rounds.n_rounds_run) (Some (List.length cands));
+      (* gh-ocannl-1527: a round candidate feeds only the round's own accumulator, which keeps its
+         [beam_width] fastest; once that is full, a reading over its slowest enters nothing, so that
+         is its window's hopeless reference. *)
+      let round_hopeless_against () =
+        if List.length st.pool.round >= env.cfg.beam_width then
+          Option.map (List.last st.pool.round) ~f:snd
+        else None
+      in
+      List.iter cands ~f:(fun spec ->
+          Option.iter
+            (timed_of (try_spec env st ~hopeless_against:round_hopeless_against spec))
+            ~f:round_admit);
+      match st.pool.round with
+      | [] -> continue_ := false
+      | (_, round_best_ms) :: _ ->
+          let incumbent_ms = Option.value_map st.pool.best ~default:Float.infinity ~f:snd in
+          if Float.(round_best_ms < incumbent_ms *. (1. -. min_progress)) then (
+            st.pool.displaced <- st.pool.displaced @ st.pool.beam;
+            st.pool.beam <- st.pool.round;
+            st.pool.best <- List.hd st.pool.beam)
+          else (
+            (* The round did not beat the incumbent by enough: the beam is unchanged, and the search
+               stops. *)
+            st.pool.displaced <- st.pool.displaced @ st.pool.round;
+            continue_ := false;
+            st.pool.round <- [])
+    done
+
+  (* Phase 8 (beam finals): re-time near-tie incumbents from the final beam and displaced pools
+     together in adjacent windows and crown the finals winner (gh-ocannl-1635). *)
+  let run_beam_finals (env : search_env) (st : search_state) =
+    (* gh-ocannl-1635: the beam finals ([finals_contenders]). The pool is every entry the search
+       ranked as an incumbent: the final beam first, then [displaced], each entry once. Its
+       contenders are recompiled from their saved forms -- every candidate's buffers went at its
+       timing (gh-ocannl-1326) -- and re-timed by [finals_readings], each under its own label and
+       digest. The crown then follows the finals' readings alone; [best_ms] stays the crown's search
+       reading, the number its label, spread and digest were recorded with. A contender left with no
+       reading makes the finals inconclusive, and the crown is then the first readings' head, as
+       without finals. Neither a refused window nor the budget marks the search as cut: every
+       candidate the menu proposed was already timed. *)
+    let finals_pool =
+      let seen_digests = Hash_set.create (module String) in
+      List.filter (st.pool.beam @ st.pool.displaced) ~f:(fun ((c : compiled), _) ->
+          if Hash_set.mem seen_digests c.digest_after then false
+          else (
+            Hash_set.add seen_digests c.digest_after;
+            true))
+    in
+    let contenders =
+      finals_contenders ~margin:env.cfg.finals_margin ~width:env.cfg.beam_width finals_pool
+    in
+    let label_of (c : compiled) =
+      Option.value
+        (Hashtbl.find st.digests.label_by_digest c.digest_after)
+        ~default:(dshort c.digest_after)
+    in
+    if not (List.is_empty contenders) then
+      if not (budget_allows_finals env st) then
+        logf "finals: skipped, the budget is spent (%d contender(s))" (List.length contenders)
+      else (
+        logf "finals: %d contender(s) re-timed together: %s" (List.length contenders)
+          (String.concat ~sep:"; "
+             (List.map contenders ~f:(fun (c, ms) ->
+                  Printf.sprintf "%s %.4f ms (digest %s)" (label_of c) ms (dshort c.digest_after))));
+        (* No total, like the playoff's: a finals window is no attempt, so no candidate line follows
+           the phase. *)
+        progress_phase_begin env st Finals None;
+        let readings =
+          finals_readings env st ~what:"finals" ~counts:st.beam_finals.beam_finals_counts
+            (List.map contenders ~f:(fun ((c : compiled), _) ->
+                 (label_of c, spec_of_form c.form, Some c.digest_after)))
+        in
+        let scored = List.zip_exn contenders readings in
+        st.beam_finals.finals_record <-
+          List.map scored ~f:(fun ((c, ms), rs) ->
+              {
+                contender_label = label_of c;
+                contender_search_ms = ms;
+                contender_finals_ms = List.min_elt rs ~compare:Float.compare;
+              });
+        let incumbent_digest =
+          Option.map st.pool.best ~f:(fun ((c : compiled), _) -> c.digest_after)
+        in
+        match finals_crown scored with
+        | None ->
+            st.beam_finals.beam_finals_outcome <- Finals_inconclusive;
+            logf "finals: inconclusive, a contender has no admitted reading: the crown stays %s"
+              (Option.value_map st.pool.best ~default:"none" ~f:(fun (c, _) -> label_of c))
+        | Some ((((crown : compiled), first_ms) as e), finals_ms) ->
+            let kept = Option.exists incumbent_digest ~f:(String.equal crown.digest_after) in
+            st.beam_finals.beam_finals_outcome <- (if kept then Finals_kept else Finals_swapped);
+            logf "finals: %s %s (%.4f ms in the finals, %.4f ms in the search)"
+              (if kept then "kept" else "crowned")
+              (label_of crown) finals_ms first_ms;
+            st.pool.best <- Some e)
+
+  (* Phase 9 (ship and abandonment): crown publication under a pin directory, optional in-process
+     untuned control, post-search untuned fallback / winner replay shipping closures, and
+     abandonment recording (gh-ocannl-532, gh-ocannl-1136, gh-ocannl-1408, gh-ocannl-1409,
+     gh-ocannl-2797, gh-ocannl-2874). *)
+
+  (* Validated as the search ends, not as the shipped routine compiles: a deferred call's compile
+     may never run -- [Train.tune_placements] compiles only the arm it ships, and the arm it does
+     not ship must be pinned too, or the next process re-times it. Published never over a pin
+     another process committed while this one searched, decided under the cache's write lock
+     ([SC.publish]): the first pin stays every call's answer, including a losing concurrent recorder
+     (gh-ocannl-2874), which releases its own validating compile and replays the kept entry strictly
+     outside the search's [escaped] boundary. A published pin ships as a cache hit does: {!tune} the
+     validating compile itself, and {!tune_deferred} its kept code linked again, strictly -- so the
+     process that pinned a schedule never ships another in its place. [`Not_pinned]: nothing was
+     published, and the winner ships by its ordinary compile. [cache_dir] stays a bare labelled
+     parameter so [test/operations/cache_dir_ignores] tracks its forwarding to [SC.publish]. *)
+  let publish_pin ~cache_dir (env : search_env) (st : search_state) (ship_t : ship_target)
+      ~(pin_crown : SC.entry option) ~label spec =
+    match pin_crown with
+    | None -> `Not_pinned
+    | Some entry -> (
+        let not_pinned why =
+          Stdio.eprintf
+            "autotune: routine %S: the crown %s did not replay (%s): not pinning it (gh-ocannl-2797)\n\
+             %!"
+            (Lazy.force env.inst.routine_name)
+            label why;
+          `Not_pinned
+        in
+        Ir.Resource_fault_injection.hit
+          ~artifact:(Routine { name = label })
+          Ir.Resource_fault_injection.Autotune_before_winner_replay;
+        let kept_code = ref None in
+        match
+          compile_spec_real ?name:env.name ~label
+            ~keep_code:(fun code -> kept_code := Some code)
+            ~inst:env.inst ~static_indices:env.static_indices env.real_target env.ctx env.comp
+            env.bindings Outcome.Candidate spec
+        with
+        | Error (Outcome.Fatal fatal) -> emit_partial_and_raise ~cfg:env.cfg ~inst:env.inst st fatal
+        | Error (Outcome.Classified classified) ->
+            not_pinned (Outcome.detail_of_cause classified.cause)
+        | Ok c when not (shipped_dispatchable ~is_gpu:env.base.is_gpu c) ->
+            release_quietly ~what:"the pinned crown's validating replay" c.cctx;
+            not_pinned "an unparallelized routine"
+        | Ok c -> (
+            let unpublished () =
+              release_quietly ~what:"the pinned crown's validating replay" c.cctx;
+              `Not_pinned
+            in
+            (* The validating compile is this call's until it is handed back as the shipped replay:
+               a settings mismatch or a publication that raises releases it before publishing
+               anything. *)
+            (try SC.check_settings_guard env.settings_guard
+             with exn ->
+               let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+               release_quietly ~what:"the pinned crown's validating replay" c.cctx;
+               Stdlib.Printexc.raise_with_backtrace exn backtrace);
+            match
+              SC.publish ~dir:cache_dir ~key:env.base.key
+                ~keep:
+                  (entry_replayable ~regime:env.base.regime ~cfg:env.cfg
+                     ~digest:env.base.base_digest)
+                entry
+            with
+            | exception exn ->
+                let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+                release_quietly ~what:"the pinned crown's validating replay" c.cctx;
+                Stdlib.Printexc.raise_with_backtrace exn backtrace
+            | SC.Published ->
+                let kept_code = !kept_code in
+                (* Capture only narrow values so a deferred pinned [relink] closure never retains
+                   [ship_t.st_real_target.crt_lowering] (which holds [Some base.held] for an
+                   in-place search). *)
+                let relink_settings_guard = ship_t.st_settings_guard in
+                let relink_routine_name = ship_t.st_inst.routine_name in
+                let relink () =
+                  match
+                    match kept_code with
+                    | Some code ->
+                        D.link_outcome ~provenance:Outcome.Candidate ~candidate:label code
+                    | None ->
+                        failwith "Autotune: a pinned crown compiled without retaining its code"
+                  with
+                  | Ok result ->
+                      As_reported
+                        (check_or_release ~what:"a deferred pinned replay whose settings changed"
+                           ~check:(fun () -> SC.check_settings_guard relink_settings_guard)
+                           result)
+                  | Error (Outcome.Classified classified) ->
+                      Stdio.eprintf
+                        "autotune: routine %S: its pinned crown's deferred link was refused (%s): \
+                         failing the compile rather than shipping the untuned default \
+                         (gh-ocannl-2797)\n\
+                         %!"
+                        (Lazy.force relink_routine_name)
+                        (Outcome.detail_of_cause classified.cause);
+                      Outcome.raise_failure (Outcome.Classified classified)
+                  | Error (Outcome.Fatal _ as failure) -> Outcome.raise_failure failure
+                in
+                `Pinned_own (Replayed { replay = (c.cctx, c.routine); relink })
+            | SC.Not_published None -> unpublished ()
+            | SC.Kept_existing kept ->
+                release_quietly ~what:"the pinned crown's validating replay" c.cctx;
+                Stdio.eprintf
+                  "autotune: routine %S: another process pinned a crown in %s while this one \
+                   searched; replaying that pin (gh-ocannl-2874)\n\
+                   %!"
+                  (Lazy.force env.inst.routine_name)
+                  env.cfg.cache_dir;
+                `Pinned_kept kept
+            | SC.Not_published (Some why) ->
+                let res = unpublished () in
+                Stdio.eprintf
+                  "autotune: routine %S: the crown could not be pinned in %s (%s) (gh-ocannl-2797)\n\
+                   %!"
+                  (Lazy.force env.inst.routine_name)
+                  env.cfg.cache_dir why;
+                res))
+
+  (* Diagnostic control (config [autotune_log], or [tune]'s [?log]): compile and time the UNTUNED
+     default pipeline in this very process, on the search context — discriminates a genuinely slow
+     winner from process-state effects when the winner's code nominally equals the untuned program
+     yet a separately-run untuned process measures faster (PR #140 round 6: same digest, 3.4x
+     runtime difference across processes on cuda). *)
+  let run_untuned_control (env : search_env) =
+    if log_enabled () then
+      match
+        progress_stage env.inst "untuned_control";
+        costed env.inst ~attempt:"untuned control"
+          ~verdict_of:(fun _ -> "compiled")
+          (fun () -> D.compile ?name:env.name env.base.search_ctx env.comp env.bindings)
+      with
+      | cctx, croutine ->
+          (match
+             env.before_timing_window ();
+             time_routine ~timing:env.cfg.timing ~repeats:env.cfg.repeats cctx croutine
+           with
+          | timing_result -> (
+              match admitted_timing_ms timing_result with
+              | Some ms -> logf "untuned-default in-process control: %.4f ms" ms
+              | None ->
+                  logf "untuned-default in-process control: refused (%s)"
+                    (refusal_reason (timing_admission timing_result)))
+          | exception (Outcome.Wait_bound_expired _ as exn) ->
+              (* gh-ocannl-2134: not a diagnostic's failure to swallow. The wait gave up on work
+                 still running, and the device is marked, so the winner could not ship from it: the
+                 lineage is condemned and the expiry propagates. The control's artifacts stay where
+                 they are -- releasing them would only meet the mark. *)
+              let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+              logf "untuned-default control: %s" (Exn.to_string exn);
+              D.poison_lineage cctx ~routine_name:(D.routine_name croutine) exn;
+              Stdlib.Printexc.raise_with_backtrace exn backtrace
+          | exception exn when process_fatal_exn exn ->
+              (* An interrupt is not the diagnostic's failure: it propagates (gh-ocannl-2793),
+                 releasing the compiled control on the way, as the completed path below does. *)
+              let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+              release_quietly ~what:"the untuned-default control" cctx;
+              Stdlib.Printexc.raise_with_backtrace exn backtrace
+          | exception exn -> logf "untuned-default control run failed: %s" (Exn.to_string exn));
+          (* A diagnostic's artifacts are dead the moment it has printed its number (gh-ocannl-550)
+             — and the diagnostic is on exactly when the memory question is being measured, so
+             leaving them behind would show up in the very census that reads it. Best-effort, like
+             [release_candidate]: this runs after a timing failure the control deliberately
+             swallowed, and [release] awaits the device, so a backend still reporting that failure
+             must not be allowed to turn a completed search with a valid winner into a fatal one. *)
+          release_quietly ~what:"the untuned-default control" cctx
+      | exception exn when not (process_fatal_exn exn) ->
+          logf "untuned-default control compile failed: %s" (Exn.to_string exn)
+
+  (* The post-search fallbacks to the untuned default (nothing timed; the winner replay failed or
+     degenerated). Through the containment-aware form, so a failure here reports the phase it
+     carries — the outer catch-all would otherwise record every one of them as [Transform], which
+     for a link failure is simply wrong. The exception the caller sees is unchanged:
+     {!emit_ship_failure_and_raise} ends in [raise_failure], exactly as [D.compile] does. Takes only
+     narrow {!ship_target} and snapshotted partial-report state so deferred closures retain neither
+     {!search_env} nor {!search_state}. *)
+  let plain_default_or_raise (ship_t : ship_target) ~ship_partial_emitted ~ship_partial_base () =
+    match
+      costed ship_t.st_inst ~attempt:"untuned default" ~verdict_of:outcome_verdict (fun () ->
+          D.compile_outcome ?name:ship_t.st_name ~provenance:Ir.Schedule_outcome.User_schedule
+            ship_t.st_ctx ship_t.st_comp ship_t.st_bindings)
+    with
+    | Ok result -> result
+    | Error (Outcome.Fatal fatal) ->
+        emit_ship_failure_and_raise ~inst:ship_t.st_inst ~partial_emitted:ship_partial_emitted
+          ~base_partial:ship_partial_base fatal
+    | Error (Outcome.Classified classified) ->
+        emit_ship_failure_and_raise ~inst:ship_t.st_inst ~partial_emitted:ship_partial_emitted
+          ~base_partial:ship_partial_base
+          (Outcome.fatal_of_classified ~candidate:"untuned default fallback" classified)
+
+  (* gh-ocannl-1253: where the search derived a seeded plan, the untuned step the caller would have
+     shipped is that plan, so the fallbacks compile it -- replayed as its [F_seeded] candidate is,
+     from the plan already in the trajectory identity -- and keep the seeded floor. A replay that
+     fails or degenerates ends on the plain default. *)
+  let untuned_default_or_raise (ship_t : ship_target) ~ship_partial_emitted ~ship_partial_base () =
+    progress_stage ship_t.st_inst "untuned_default_compile";
+    match Lazy.force ship_t.st_seeded_plan_value with
+    | None -> plain_default_or_raise ship_t ~ship_partial_emitted ~ship_partial_base ()
+    | Some plan -> (
+        let spec = Fiss (F_seeded plan) in
+        match
+          compile_spec_real ?name:ship_t.st_name ~label:(spec_label spec) ~inst:ship_t.st_inst
+            ~static_indices:ship_t.st_static_indices ship_t.st_real_target ship_t.st_ctx
+            ship_t.st_comp ship_t.st_bindings Outcome.Candidate spec
+        with
+        | Ok c when shipped_dispatchable ~is_gpu:ship_t.st_real_target.crt_is_gpu c ->
+            (c.cctx, c.routine)
+        | Ok c ->
+            release_quietly ~what:"the degenerate seeded fallback" c.cctx;
+            plain_default_or_raise ship_t ~ship_partial_emitted ~ship_partial_base ()
+        | Error (Outcome.Classified classified) ->
+            logf "the seeded untuned fallback FAILED (%s); compiling the plain default"
+              (Outcome.detail_of_cause classified.cause);
+            plain_default_or_raise ship_t ~ship_partial_emitted ~ship_partial_base ()
+        | Error (Outcome.Fatal fatal) ->
+            emit_ship_failure_and_raise ~inst:ship_t.st_inst ~partial_emitted:ship_partial_emitted
+              ~base_partial:ship_partial_base fatal)
+
+  let compile_winner_ship (ship_t : ship_target) ~ship_partial_emitted ~ship_partial_base ~label
+      spec () =
+    progress_stage ship_t.st_inst "winner_compile";
+    Ir.Resource_fault_injection.hit
+      ~artifact:(Routine { name = label })
+      Ir.Resource_fault_injection.Autotune_before_winner_replay;
+    match
+      compile_spec_real ?name:ship_t.st_name ~label ~inst:ship_t.st_inst
+        ~static_indices:ship_t.st_static_indices ship_t.st_real_target ship_t.st_ctx ship_t.st_comp
+        ship_t.st_bindings Outcome.Candidate spec
+    with
+    | Ok c when not (shipped_dispatchable ~is_gpu:ship_t.st_real_target.crt_is_gpu c) ->
+        (* Completes the invariant rather than fixing an observed bug: the winner was timed, so it
+           was dispatchable when measured, and the replay is digest-guarded. But this is the last of
+           the three ways [tune] hands back a routine, and none of them may return an unparallelized
+           GPU routine (gh-ocannl-532). The default compile is the same fallback a failed replay
+           takes. *)
+        logf "winner replay produced an unparallelized routine, falling back: %s" label;
+        (* gh-ocannl-550: rejected, so dead — and the fallback compile below wants the memory. Same
+           one-liner as the rejected cache replay above; the pre-replay sweep could not cover this
+           context, which did not exist yet. *)
+        release_quietly ~what:"the rejected winner replay" c.cctx;
+        Substituted (untuned_default_or_raise ship_t ~ship_partial_emitted ~ship_partial_base ())
+    | Ok c ->
+        logf "winner replay ok: %s" label;
+        As_reported (c.cctx, c.routine)
+    | Error (Outcome.Classified classified) ->
+        logf "winner replay FAILED (%s), falling back to the default compile: %s" label
+          (Outcome.detail_of_cause classified.cause);
+        (* gh-ocannl-1480: unconditional, not [logf]. The saved form of a candidate this very search
+           timed must replay; when it does not, the search's work is discarded and the untuned
+           default ships. Direct [tune] callers also see [Searched_replay_fallback] in the report
+           (gh-ocannl-2416), and deferred callers see [shipped_substitute] /
+           [Train.shipped.ship_substituted]. *)
+        Stdio.eprintf
+          "autotune: WARNING: routine %S: the searched winner %s did not replay (%s); shipping the \
+           untuned default in its place\n\
+           %!"
+          (Lazy.force ship_t.st_inst.routine_name)
+          label
+          (Outcome.detail_of_cause classified.cause);
+        Substituted (untuned_default_or_raise ship_t ~ship_partial_emitted ~ship_partial_base ())
+    | Error (Outcome.Fatal fatal) ->
+        emit_ship_failure_and_raise ~inst:ship_t.st_inst ~partial_emitted:ship_partial_emitted
+          ~base_partial:ship_partial_base fatal
+
+  (* Inside the boundary only while the report is undelivered, i.e. under {!tune}. A
+     {!tune_deferred} compile runs after [deliver] sealed it, so its exception propagates as it was
+     raised -- a [Raised_at] wrapper included -- with no second sweep. *)
+  let wrap_ship (ship_t : ship_target) ~ship_partial_emitted ~ship_partial_base ship () =
+    try
+      check_shipped_or_release ~what:"a shipped routine whose settings changed"
+        ~check:(fun () -> SC.check_settings_guard ship_t.st_settings_guard)
+        (ship ())
+    with exn when not ship_t.st_inst.sealed ->
+      ship_escaped ~inst:ship_t.st_inst ~partial_emitted:ship_partial_emitted
+        ~base_partial:ship_partial_base exn
+        (Stdlib.Printexc.get_raw_backtrace ())
+
+  let ship_search_result ~cache_dir (env : search_env) (st : search_state) (ship_t : ship_target) =
+    let best_c, best_ms =
+      match st.pool.best with Some (c, ms) -> (Some c, ms) | None -> (None, Float.infinity)
+    in
+    (* Nothing was timed exactly when every candidate failed and (on GPU) the serial baseline was
+       never run — or, since gh-ocannl-533, was itself declined. Nothing measured means nothing to
+       cache: a stored entry would pin future processes to a never-timed schedule. *)
+    let nothing_timed = Float.is_inf best_ms in
+    (* gh-ocannl-1409: see [budget_floor_unmeasured]. *)
+    let floor_unmeasured =
+      budget_floor_unmeasured ~budget_cut:st.control.budget_was_cut ~auto_sched:env.auto_sched
+        ~baseline_dispatched:st.baseline.bl_dispatched
+        ~floor_measured:
+          (Option.is_some (default_ms st.digests) || Option.is_some (seeded_ms st.digests))
+    in
+    let budget_fallback = floor_unmeasured && not nothing_timed in
+    (* gh-ocannl-2797: under a pin directory the entry waits for a validating replay of the winner's
+       saved form, when the search ships it ([publish_pin]): a pin that does not replay would fail
+       every later call strictly, where an unpinned process falls back. *)
+    let pin_crown =
+      store_crown_cache ~cache_dir ~settings_guard:env.settings_guard ~use_cache:env.base.use_cache
+        ~pinning:env.cfg.pinning ~regime:env.base.regime ~base_digest:env.base.base_digest
+        ~key:env.base.key ~facts:env.facts ~search_shape:env.base.search_shape ~floor_unmeasured
+        ~nothing_timed
+        ~best_form:(Option.map best_c ~f:(fun c -> c.form))
+        ~best_ms ~best_spread:(winner_spread st best_c) ~trajectory_steps:st.pool.trajectory_steps
+        ~baseline:st.baseline ~digests:st.digests ~timings:st.timings ~control:st.control
+        ~beam_finals:st.beam_finals
+    in
+    run_untuned_control env;
+    let completed_report =
+      (* gh-ocannl-2310: the state says whether anything was timed, so a consumer never re-derives
+         it from [best_label] or the counters -- which is what [outcome] exists to prevent
+         (gh-ocannl-677). A search whose every candidate was refused (on a GPU backend, a
+         single-output reduction gives its seeds no hardware dimension to bind) or whose every
+         window was refused ships the untuned default below, untimed. *)
+      report_of_state ~cfg:env.cfg ~inst:env.inst st ~winner:(best_c, best_ms)
+        (if nothing_timed then Searched_untimed else Searched)
+    in
+    (* Snapshot the partial-report template before returning [ship] so a deferred {!tune_deferred}
+       shipping closure never retains [st] or its search-only collections ([seen],
+       [departed_digests], [contended_digests], [timed_depth_by_digest], [coarse_single_*],
+       [fiss_single_results], [sr_single_results]). *)
+    let ship_partial_base =
+      partial_report ~cfg:env.cfg ~inst:env.inst st
+        (if nothing_timed then Searched_untimed else Searched)
+    in
+    let ship_partial_emitted = ref st.control.partial_emitted in
+    (* What ships, as the compile that produces it (gh-ocannl-1408). Every branch sweeps the
+       candidates first, so a deferred call leaves nothing of its search resident. *)
+    let ship_fn, pin_outcome =
+      if budget_fallback then (
+        logf
+          "the budget cut the search before it measured the untuned default: shipping the untuned \
+           default compile (gh-ocannl-1409)";
+        release_all_candidates st;
+        ( (fun () ->
+            As_reported
+              (untuned_default_or_raise ship_t ~ship_partial_emitted ~ship_partial_base ())),
+          `Not_pinned ))
+      else if nothing_timed then (
+        (* Returning the incumbent here would hand the caller the very serial routine this search
+           refused to dispatch (gh-ocannl-532) — slower than not tuning at all, and on GPU
+           unbounded. The untuned compile is the honest fallback: the same code the caller would
+           have compiled without the tuner, the seeded plan where there is one. *)
+        logf "nothing was timed: falling back to the untuned default compile (gh-ocannl-532)";
+        release_all_candidates st;
+        ( (fun () ->
+            As_reported
+              (untuned_default_or_raise ship_t ~ship_partial_emitted ~ship_partial_base ())),
+          `Not_pinned ))
+      else
+        (* [nothing_timed] is false, so the beam holds a timed winner. *)
+        let best_c = Option.value_exn best_c ~message:timed_winner_exists in
+        (* Compile the winner from the caller's context out of its saved schedule, as the cache-hit
+           path does: every candidate's buffers were released at its timing (gh-ocannl-1326), and
+           with [timing_ctx] the search ran against the scratch lineage anyway. Digest mismatch or
+           replay failure falls back to the production default schedule. *)
+        let spec = spec_of_form best_c.form in
+        (* The rebuilt spec has lost what the winner was timed as: a round candidate's parent and
+           move, a sketch's or preset's parameters -- its saved form alone would print as the bare
+           [F_saved[N segs]] every round candidate of one parent shares. So the replay, and a
+           failure it reports, carry the label the winner was timed under, which is also the
+           report's [best_label]. *)
+        let label = match winner_label st (Some best_c) with "" -> spec_label spec | l -> l in
+        (* Nothing the replay needs is an artifact — [spec] above is the winner's saved schedule —
+           so whatever the search still owns goes before the compile that reproduces it
+           (gh-ocannl-550). *)
+        release_all_candidates st;
+        let pin_outcome = publish_pin ~cache_dir env st ship_t ~pin_crown ~label spec in
+        ( compile_winner_ship ship_t ~ship_partial_emitted ~ship_partial_base ~label spec,
+          pin_outcome )
+    in
+    (* The budget fallback discarded the search's timed candidates and ships the untuned default
+       unmeasured. Keep the search census without crediting the default with a crown or its
+       measurement (gh-ocannl-2365, gh-ocannl-2416); the replay fallback's is {!tune}'s to clear,
+       once its compile has shipped a substitute. *)
+    let completed_report =
+      if budget_fallback then clear_crown completed_report Searched_budget_fallback
+      else completed_report
+    in
+    let ship = wrap_ship ship_t ~ship_partial_emitted ~ship_partial_base ship_fn in
+    match pin_outcome with
+    | `Pinned_kept kept -> `Replay_kept_pin kept
+    | `Pinned_own pinned ->
+        `Search_done { report = completed_report; ship = pinned; instrumentation = env.inst }
+    | `Not_pinned ->
+        `Search_done { report = completed_report; ship = Compile ship; instrumentation = env.inst }
+
+  (* [cache_dir] stays a bare labelled parameter so [test/operations/cache_dir_ignores] tracks its
+     forwarding to [SC.store_abandonment]. *)
+  let handle_abandonment ~cache_dir (env : search_env) (st : search_state) (ab : abandonment) =
+    logf
+      "abandoned after %d timed candidates: best %.4f ms trails the incumbent's %.4f ms at the \
+       same depth by more than %.4gx"
+      ab.ab_timed ab.ab_best_ms ab.ab_incumbent_ms ab.ab_ratio;
+    (* Built before the sweep, which the report's winner label outlives (see
+       [release_all_candidates]). No winner is crowned, but the clean measured prefix can spare a
+       replay this same search (gh-ocannl-1136). *)
+    let r = partial_report ~cfg:env.cfg ~inst:env.inst st (Abandoned ab) in
+    release_all_candidates st;
+    (try SC.check_settings_guard env.settings_guard
+     with exn -> escaped ~cfg:env.cfg ~inst:env.inst st exn (Stdlib.Printexc.get_raw_backtrace ()));
+    if
+      env.base.use_cache
+      && search_measurements_cacheable ~nothing_timed:false ~timings_contended:r.timings_contended
+    then
+      SC.store_abandonment ~dir:cache_dir ~key:env.base.key
+        {
+          SC.version = SC.entry_version;
+          source_digest = env.base.base_digest;
+          trajectory = { SC.search_shape = Lazy.force env.base.search_shape; steps = r.best_steps };
+        };
+    (* The callback's own exception propagates, as on the completion path. *)
+    emit_report env.inst r;
+    raise (Search_abandoned ab)
+
   let tune_in_stream_scope ~settings_guard ~timing_state ?name ?search ?beam_width ?rounds ?repeats
       ?timing ?seed_block_sizes ?cache_dir ?keep_fraction ?max_split_reduce_sites ?timing_ctx
       ?abandon ?call_budget ?report ctx comp bindings : searched =
@@ -11935,1621 +13544,17 @@ module Make (D : Driver) = struct
             progress_stage env.inst "seed_enumeration";
             let seed_inputs = seed_menu_inputs_of env st in
             let seeds = enumerate_seeds seed_inputs ~seeded_plan_value:env.base.seeded_plan_value in
-            let staffed = env.cfg.staffed_singles in
             progress_phase_begin env st Seeds (Some seeds.se_total_candidates);
             List.iter seeds.se_pre_sweep_specs ~f:(run_seed env st);
-            (* gh-ocannl-1635/1665: the finals' windows, the one mechanism behind every near-tie
-               crown -- the beam finals' (after the rounds), the composite playoff's and the staffed
-               sweeps' joins (below). [contenders], in contender order, each with the label its
-               windows are timed under, the spec it is recompiled from and the digest that recompile
-               must reproduce ([None]: the first finals recompile's, for a contender whose window
-               timed it under another spec -- a staffed single's running composite). The windows
-               follow [finals_order], one compile PER WINDOW and one resident at a time, each under
-               the contender's label and digest and after the timing-state restore every window
-               starts from (gh-ocannl-1621). A compile per window, even for the adjacent pair in the
-               middle of the order, because that restore covers only the nodes [search_ctx] holds:
-               the buffers a compile allocates afresh (an optimizer's state before its first step,
-               say) are reset only by the next compile, so a reused compile's second window would
-               start from state the first one trained -- every window starts as a search candidate's
-               single window does. A refused finals window ([NOT TIMED]) is the finals' own: it
-               neither enters [timings_contended] nor makes the search uncacheable. A classified
-               recompile or run failure counts as a decline per failed attempt, as in [try_spec]. A
-               contained failure leaves the contender with fewer readings, none making the finals
-               inconclusive ([finals_crown]). Under a budget, each recompile starts only while the
-               elapsed time plus the projected compile cost ([projected_compile_s]) stays within it
-               -- the projection a candidate attempt is held to -- and once one may not start, no
-               later one of this finals does; a window stops once the budget passes. Neither marks
-               the search as cut. Returns each contender's admitted readings, in contender order;
-               [counts] tracks the windows timed and admitted. *)
-            let finals_stop () =
-              match env.cfg.budget with
-              | Some b -> Float.(budget_clock env.inst > b)
-              | None -> false
-            in
-            let budget_allows_finals () =
-              match env.cfg.budget with
-              | None -> true
-              | Some b ->
-                  (not st.control.budget_spent)
-                  && Float.(budget_clock env.inst +. projected_compile_s env.inst <= b)
-            in
-            let finals_readings ~what ~(counts : finals_counts) contenders =
-              let readings = Array.create ~len:(List.length contenders) [] in
-              let digests = Array.of_list (List.map contenders ~f:(fun (_, _, d) -> d)) in
-              let cut = ref false in
-              List.iter
-                (finals_order (List.mapi contenders ~f:(fun i c -> (i, c))))
-                ~f:(fun (i, (label, spec, _)) ->
-                  if !cut || not (budget_allows_finals ()) then (
-                    if not !cut then
-                      logf "%s: the budget allows no further recompile, from %s on" what label;
-                    cut := true)
-                  else
-                    match
-                      timed_compile env.inst (fun () ->
-                          budget_compile env.inst (fun () ->
-                              compile_spec ?name:env.name ~inst:env.inst
-                                ~static_indices:env.static_indices env.base env.comp env.bindings
-                                spec))
-                    with
-                    | Error (Outcome.Fatal fatal) ->
-                        emit_partial_and_raise ~cfg:env.cfg ~inst:env.inst st fatal
-                    | Error (Outcome.Classified classified) ->
-                        record_decline st.census.sc_declines classified;
-                        logf "%s: %s: recompile FAILED at %s %s" what label
-                          (phase_label classified.phase)
-                          (Outcome.detail_of_cause classified.cause)
-                    | Ok c
-                      when Option.exists digests.(i) ~f:(fun d ->
-                               not (String.equal c.digest_after d)) ->
-                        logf "%s: %s: recompiled to digest %s, not %s: not re-timed" what label
-                          (dshort c.digest_after)
-                          (dshort (Option.value_exn digests.(i)));
-                        release_quietly ~what:(what ^ " contender " ^ label) c.cctx
-                    | Ok c -> (
-                        digests.(i) <- Some c.digest_after;
-                        st.pool.pending <- Some c;
-                        counts.fc_timed <- counts.fc_timed + 1;
-                        match timing_window env st ~label ~stop:finals_stop c with
-                        | Ok (`Timed (timing_result, _, _)) -> (
-                            match admitted_timing_ms timing_result with
-                            | Some ms ->
-                                counts.fc_admitted <- counts.fc_admitted + 1;
-                                readings.(i) <- ms :: readings.(i);
-                                logf "%s: %s: %.4f ms (digest %s)%s" what label ms
-                                  (dshort c.digest_after)
-                                  (grid_timing_note (D.routine_grid c.routine));
-                                release_candidate st c
-                            | None ->
-                                logf "%s: %s: NOT TIMED, %s (digest %s)" what label
-                                  (refusal_reason (timing_admission timing_result))
-                                  (dshort c.digest_after);
-                                release_candidate st c)
-                        | Ok `Stopped ->
-                            cut := true;
-                            logf "%s: %s: NOT TIMED, the budget passed during its timing" what label;
-                            release_candidate st c
-                        | Ok (`Hopeless _) ->
-                            (* Unreachable: a finals window is timed in full. *)
-                            logf "%s: %s: NOT TIMED, cut as hopeless" what label;
-                            release_candidate st c
-                        | Error (Outcome.Classified classified as failure) ->
-                            logf "%s: %s: RUN FAILED at %s %s" what label
-                              (phase_label classified.phase)
-                              (Outcome.detail_of_cause classified.cause);
-                            record_decline st.census.sc_declines classified;
-                            settle_run_failure env st c ~candidate:label failure
-                        | Error (Outcome.Fatal _ as failure) ->
-                            settle_run_failure env st c ~candidate:label failure));
-              List.map (Array.to_list readings) ~f:List.rev
-            in
-            (* A finals contender for a schedule [spec] whose window timed [digest] when known: its
-               windows run under the label that digest was admitted under, else the spec's own. *)
-            let finals_contender spec digest =
-              let label =
-                Option.value
-                  (Option.bind digest ~f:(Hashtbl.find st.digests.label_by_digest))
-                  ~default:(spec_label spec)
-              in
-              (label, spec, digest)
-            in
-            (* gh-ocannl-1665/1698: whether [challenger] beats [incumbent], each a lazy finals
-               contender with its search reading, the two readings taken in different windows. A
-               pair within [finals_contenders]' margin (config [autotune_finals_margin]) is a near
-               tie, counted in [counts.fc_settled] and decided by a finals of the two --
-               [finals_readings] re-times both in adjacent windows under [what], and [finals_crown]
-               decides, ties to the faster first reading (the incumbent on equal readings): [`Finals
-               (wins, finals_ms, other_ms)], the winner's finals reading and the loser's. Outside
-               the margin, with the margin off, under a spent budget or after an inconclusive finals
-               (a contender with no admitted reading), the readings decide, the challenger winning
-               only by reading faster: [`Readings (wins, why)], [why] the log's note on why no
-               finals decided. Either way the caller keeps the winner's search reading, as the beam
-               finals' crown does. *)
-            let finals_settle ~what ~(counts : finals_counts) ~incumbent:(incumbent, incumbent_ms)
-                ~challenger:(challenger, challenger_ms) =
-              let by_readings why = `Readings (Float.(challenger_ms < incumbent_ms), why) in
-              let near =
-                finals_contenders ~margin:env.cfg.finals_margin ~width:2
-                  [ (`Incumbent, incumbent_ms); (`Challenger, challenger_ms) ]
-              in
-              if List.is_empty near then by_readings ""
-              else if not (budget_allows_finals ()) then
-                by_readings ", a near tie the budget leaves no finals for"
-              else (
-                counts.fc_settled <- counts.fc_settled + 1;
-                let contender = function
-                  | `Incumbent -> Lazy.force incumbent
-                  | `Challenger -> Lazy.force challenger
-                in
-                let readings =
-                  finals_readings ~what ~counts (List.map near ~f:(fun (who, _) -> contender who))
-                in
-                let paired = List.zip_exn near readings in
-                match finals_crown paired with
-                | None -> by_readings ", a near tie whose finals were inconclusive"
-                | Some ((who, _), finals_ms) ->
-                    let other_ms =
-                      List.find_map paired ~f:(fun ((w, _), rs) ->
-                          if Poly.equal w who then None else List.min_elt rs ~compare:Float.compare)
-                      |> Option.value ~default:Float.nan
-                    in
-                    `Finals (Poly.equal who `Challenger, finals_ms, other_ms))
-            in
-            (* gh-ocannl-1138: the running composite. A single timed with every other segment on its
-               preset measures the routine around a backdrop that can be ten times the composite it
-               would join (gh-ocannl-1166: 23.2 ms around a 2.4 ms composite on gpt2_mini/CUDA), so
-               the search's best stayed flat until the recombination composites it timed last.
-               Instead the coarse keys are swept one at a time, each single staffed with the running
-               composite's choice for every other key: the composite starts from the seeded untuned
-               plan's sketches (matched to the keys by structural digest) and, after a key's sweep,
-               takes that key's fastest single. Times are compared only within one key's sweep,
-               where the backdrop is the same; the composite's own choice for the key is swept
-               first, at the composite's time when that composite was already timed, so a slower
-               replacement leaves it as it was. A staffed single that is refused, not merely
-               contended, is retried once bare, so one invalid choice in the staff cannot mask the
-               key's seeds; once a key's bare retry is refused too, its seeds fail on their own and
-               its refusals stop being retried. *)
-            let without key choices =
-              List.filter choices ~f:(fun (k, _) -> not (equal_seg_key k key))
-            in
-            (* One running composite over [keys], each with one choice: a segmentation's sketches
-               (coarse, or fine: gh-ocannl-574), or the split-reduce sites' block counts, returned
-               as a [sweeper] record: the composite, its time when a window timed exactly it, per
-               swept key the staff its sweep ran against (for the playoff), and the sweep of one
-               key, which returns that key's results in its own backdrop. [single key staff choice]
-               is the candidate; [describe] names a choice for the log; [fallbacks], when given,
-               counts the bare retries. Keys compare by [equal_key] and choices structurally. [mode]
-               is [`Staffed], or [`Seeded reference] for a seeded sweep (gh-ocannl-1697), whose
-               singles are cut against [reference] of the running composite's reading. *)
-            let sweeper ?(on_fallback = ignore) ~mode ~equal_key ~keys ~single ~describe () =
-              let running = ref [] and running_ms = ref None and swept_against = ref [] in
-              (* The schedule whose window took [running_ms], with the digest it timed when known:
-                 the incumbent a staffed join's finals re-times. *)
-              let running_src = ref None in
-              (* gh-ocannl-1697: a seeded sweep's singles are whole seeded routines, each cut as
-                 hopeless against [reference] of the running composite's reading, and calibrated at
-                 the seeded plan's settled depth ({!prior_depth_agrees}). *)
-              let try_single spec =
-                match mode with
-                | `Staffed -> try_spec env st spec
-                | `Seeded reference ->
-                    try_spec env st
-                      ~hopeless_against:(fun () -> reference !running_ms)
-                      ~hopeless_ratio:seeded_hopeless_ratio ?prior_depth:(seeded_depth st.digests)
-                      spec
-              in
-              let without key choices =
-                List.filter choices ~f:(fun (k, _) -> not (equal_key k key))
-              in
-              let in_key_order choices =
-                List.filter_map keys ~f:(fun k ->
-                    Option.map (List.Assoc.find choices ~equal:equal_key k) ~f:(fun p -> (k, p)))
-              in
-              let sweep_key (key, ps) =
-                let staff = without key !running in
-                let bare = ref [] in
-                (* A staffed single of this key admitted shows the staff compatible with it, so any
-                   later refusal is the seed's own and is not retried bare (Codex P1 on PR #1215: a
-                   cap on the first refused bare retry stopped the retries of a key whose staff was
-                   the culprit after one seed that was invalid on its own). Until then, every
-                   refusal is retried. *)
-                let staff_admitted = ref false in
-                swept_against := (key, staff) :: !swept_against;
-                let current = List.Assoc.find !running ~equal:equal_key key in
-                let ps =
-                  match current with
-                  | Some q -> q :: List.filter ps ~f:(fun p -> not (Poly.equal p q))
-                  | None -> ps
-                in
-                (* Each result carries the schedule its reading was taken on ([running_src]'s
-                   form). *)
-                let results =
-                  List.filter_map ps ~f:(fun p ->
-                      match (current, !running_ms) with
-                      | Some q, Some ms when Poly.equal p q ->
-                          (* The running composite itself, timed already: not compiled again, and
-                             proof the staff is compatible with the key (Codex P2 on PR #1215). *)
-                          staff_admitted := true;
-                          Some (p, ms, !running_src)
-                      | _ -> (
-                          let spec = single key staff p in
-                          match try_single spec with
-                          | Timed (((c : compiled), ms) as r) ->
-                              admit_beam ~beam_width:env.cfg.beam_width st r;
-                              staff_admitted := true;
-                              Some (p, ms, Some (spec, Some c.digest_after))
-                          | Dedup (Some ms) ->
-                              staff_admitted := true;
-                              Some (p, ms, Some (spec, None))
-                          | Declined when (not (List.is_empty staff)) && not !staff_admitted ->
-                              on_fallback ();
-                              logf "%s: refused with its staff; retrying it bare" (spec_label spec);
-                              let bare_spec = single key [] p in
-                              (match try_single bare_spec with
-                              | Timed (((c : compiled), ms) as r) ->
-                                  admit_beam ~beam_width:env.cfg.beam_width st r;
-                                  bare := (p, ms, Some (bare_spec, Some c.digest_after)) :: !bare
-                              (* A bare twin already timed under its digest still ranks (Codex P2 on
-                                 PR #1215). *)
-                              | Dedup (Some ms) -> bare := (p, ms, Some (bare_spec, None)) :: !bare
-                              | Dedup None | Declined | Unranked -> ());
-                              None
-                          | Dedup None | Declined | Unranked -> None))
-                in
-                let by_time (_, a, _) (_, b, _) = Float.compare a b in
-                (* gh-ocannl-1698: whether [challenger] (read [ms] on [src]) beats the incumbent
-                   (read [incumbent_ms] on [incumbent_src]). Their readings come from different
-                   windows -- the incumbent's usually from an earlier key's sweep -- so, in a
-                   staffed sweep, a near tie of the two is settled by a finals ([finals_settle]); a
-                   seeded sweep's joins, and a pair whose schedules are unknown, compare the
-                   readings. Returns the verdict and the log's note on how it was reached. *)
-                let beats ~challenger ~ms ~src ~incumbent_ms ~incumbent_src =
-                  match (mode, incumbent_src, src) with
-                  | `Staffed, Some (i_spec, i_digest), Some (c_spec, c_digest) -> (
-                      match
-                        finals_settle ~what:"staffed finals" ~counts:st.staffed.staffed_finals
-                          ~incumbent:(lazy (finals_contender i_spec i_digest), incumbent_ms)
-                          ~challenger:(lazy (finals_contender c_spec c_digest), ms)
-                      with
-                      | `Readings (wins, why) -> (wins, why)
-                      | `Finals (wins, finals_ms, other_ms) ->
-                          let challenger_finals, incumbent_finals =
-                            if wins then (finals_ms, other_ms) else (other_ms, finals_ms)
-                          in
-                          let note =
-                            Printf.sprintf "; in shared windows %.4f ms against %.4f ms"
-                              challenger_finals incumbent_finals
-                          in
-                          if not wins then
-                            logf
-                              "staffed: %s stays out of the running composite (%.4f ms, %.4f ms%s)"
-                              challenger ms incumbent_ms note;
-                          (wins, note))
-                  | _ -> (Float.(ms < incumbent_ms), "")
-                in
-                (* The incumbent in this backdrop: the composite's own choice for the key as timed
-                   here, or else the running composite itself, timed whole -- for a key with no
-                   choice, the key on its preset (Codex P1 on PR #1215: a key whose every single was
-                   slower than its preset used to join anyway, and later keys were swept around the
-                   slower composite). *)
-                let current_result =
-                  Option.bind current ~f:(fun q ->
-                      List.find results ~f:(fun (p, _, _) -> Poly.equal p q))
-                in
-                let incumbent =
-                  match current_result with
-                  | Some (_, ms, src) -> Some (ms, src)
-                  | None -> Option.map !running_ms ~f:(fun ms -> (ms, !running_src))
-                in
-                (match List.min_elt results ~compare:by_time with
-                | Some (p, ms, src) ->
-                    (* The fastest in this backdrop replaces the incumbent only by beating it: by
-                       being faster, or in a near tie by winning their finals; a tie keeps it. The
-                       incumbent's own choice is no challenger. *)
-                    let joins, note =
-                      if Option.exists current ~f:(Poly.equal p) then (false, "")
-                      else
-                        match incumbent with
-                        | None -> (true, "")
-                        | Some (incumbent_ms, incumbent_src) ->
-                            let wins, note =
-                              beats ~challenger:(describe key p) ~ms ~src ~incumbent_ms
-                                ~incumbent_src
-                            in
-                            (wins, Printf.sprintf " against %.4f ms%s" incumbent_ms note)
-                    in
-                    if joins then (
-                      logf "staffed: %s joins the running composite (%.4f ms%s)" (describe key p) ms
-                        note;
-                      running := in_key_order ((key, p) :: without key !running);
-                      running_ms := Some ms;
-                      running_src := src)
-                    else
-                      Option.iter current_result ~f:(fun (_, q_ms, q_src) ->
-                          running_ms := Some q_ms;
-                          running_src := q_src)
-                | None -> (
-                    (* Every staffed single of the key was refused, and some of its bare retries
-                       were admitted (Codex P1 on PR #1215): the key cannot join this staff, since
-                       the composite holding both is exactly the code refused. A bare single IS the
-                       composite of its key alone, a whole routine like the running composite, so
-                       the faster of the two carries on; a running composite never timed as a whole
-                       yields. *)
-                    match List.min_elt !bare ~compare:by_time with
-                    | Some (p, ms, src) -> (
-                        let replaces =
-                          match !running_ms with
-                          | None -> Some ""
-                          | Some incumbent_ms ->
-                              let wins, note =
-                                beats ~challenger:(describe key p) ~ms ~src ~incumbent_ms
-                                  ~incumbent_src:!running_src
-                              in
-                              Option.some_if wins
-                                (Printf.sprintf " against %.4f ms%s" incumbent_ms note)
-                        in
-                        match replaces with
-                        | Some note ->
-                            logf
-                              "staffed: %s replaces the running composite, refused with it (%.4f \
-                               ms%s)"
-                              (describe key p) ms note;
-                            running := [ (key, p) ];
-                            running_ms := Some ms;
-                            running_src := src
-                        | None -> ())
-                    | None -> ()));
-                (* What the key's sweep timed in one backdrop: its staffed singles, or failing those
-                   its bare retries. *)
-                List.map
-                  (if List.is_empty results then List.rev !bare else results)
-                  ~f:(fun (p, ms, _) -> (p, ms))
-              in
-              let start choices = running := in_key_order choices in
-              { running; running_ms; swept_against; start; sweep_key }
-            in
-            (* The order a sweep decides its keys in. Heaviest key first: its weight is its segment
-               count times the roofline score of its best-scored sketch, so the keys whose
-               geometries differ most, whose gaps can absorb a noisy backdrop, are decided first,
-               and the near-tie keys last, in the smallest backdrop. A key the model cannot score
-               keeps its enumeration order, after the scored ones. [what] names the keys in the
-               log. *)
-            let heaviest_first ~pre_of ~what entries =
-              let weighed =
-                List.map entries ~f:(fun ((key, ps) as entry) ->
-                    let weight =
-                      Option.bind (List.Assoc.find pre_of ~equal:equal_seg_key key) ~f:(fun pre ->
-                          (* A sketch that does not construct here is left unscored, as the
-                             candidate compile would decline it. *)
-                          List.filter_map ps ~f:(fun p ->
-                              match sketch_schedule ~accum_prec:env.base.accum_prec ~p pre with
-                              | Error _ -> None
-                              | Ok sched ->
-                                  model_score ~static_indices:env.static_indices
-                                    ~limits:env.base.limits pre sched)
-                          |> List.min_elt ~compare:Float.compare
-                          |> Option.map ~f:(fun s -> Float.of_int (List.length key.key_units) *. s))
-                    in
-                    logf "staffed: %s %s weighs %s" what (seg_key_tag key)
-                      (Option.value_map weight ~default:"unscored" ~f:(Printf.sprintf "%.6e"));
-                    (entry, weight))
-              in
-              let scored, unscored =
-                List.partition_tf weighed ~f:(fun (_, w) -> Option.is_some w)
-              in
-              List.map
-                (List.stable_sort scored ~compare:(fun (_, a) (_, b) ->
-                     Option.compare Float.compare b a)
-                @ unscored)
-                ~f:fst
-            in
-            (* A segmentation's sketch sweeper, its keys in [heaviest_first] order. *)
-            let sketch_sweeper ~plan ~fine ~keys =
-              let ({ running; start; sweep_key; _ } as composite) =
-                sweeper ~mode:`Staffed ~equal_key:equal_seg_key ~keys
-                  ~on_fallback:(fun () ->
-                    st.staffed.n_backdrop_fallbacks <- st.staffed.n_backdrop_fallbacks + 1)
-                  ~single:(fun key staff p ->
-                    Fiss (F_sketch { plan; entries = [ (key, p) ]; staff; fine }))
-                  ~describe:(fun key p ->
-                    Printf.sprintf "%ssegment %s: %s"
-                      (if fine then "fine " else "")
-                      (seg_key_tag key) (spec_label (Whole (W_sketch p))))
-                  ()
-              in
-              let sweep ~pre_of ~start:choices entries =
-                start choices;
-                if not (List.is_empty !running) then
-                  logf "staffed: the running %scomposite starts from %s"
-                    (if fine then "fine " else "")
-                    (fiss_sketch_label ~fine !running);
-                List.iter
-                  (heaviest_first ~pre_of
-                     ~what:(if fine then "fine segment" else "segment")
-                     entries)
-                  ~f:(fun ((key, _) as entry) ->
-                    let results = sweep_key entry in
-                    st.fiss_sketch.fiss_single_results <-
-                      List.rev_map results ~f:(fun (p, ms) -> (key, fine, (p, ms)))
-                      @ st.fiss_sketch.fiss_single_results)
-              in
-              { composite; sweep }
-            in
-            (* gh-ocannl-1664: the seeded sweep. Every single is [plan] with the key's choice swapped
-             and the other keys' changed choices as its staff ([F_swap]); a key the sweep has not
-             changed keeps the plan's own decision, so the running composite starts AS the plan, at
-             its timed reading, and a key's incumbent is the running composite whole. Its readings
-             feed no per-key ranking: every one is a whole seeded routine, ranked by the beam with
-             the rest. *)
-            (* gh-ocannl-1697: what a seeded single's reading must undercut to matter, given the
-             running seeded composite's reading [running_ms] -- the window's hopeless reference. A
-             single joins only by reading faster than the running composite, and otherwise it
-             feeds only the beam: with rounds to run, a full beam's slowest entry is the bar (a
-             reading over it enters nothing, as for a whole-routine seed); with none, the beam
-             finals' too -- a reading within [finals_margin] of the head and among the beam's
-             [beam_width] fastest is re-timed beside it ({!finals_contenders}), so the bar is the
-             head over that margin, or the full beam's slowest entry where that is lower. The
-             reference is the larger of the two bars, and [None] -- a window timed in full -- while
-             either is unknown. *)
-            let seeded_cut_on = Seam.get seeded_hopeless_cut in
-            let seeded_cut_reference running_ms =
-              if not seeded_cut_on then None
-              else
-                Option.bind running_ms ~f:(fun running ->
-                    let full = List.length st.pool.beam >= env.cfg.beam_width in
-                    let slowest () = Option.map (List.last st.pool.beam) ~f:snd in
-                    let beam_bar =
-                      if env.cfg.rounds = 0 then
-                        Option.map (List.hd st.pool.beam) ~f:(fun (_, head) ->
-                            let finals =
-                              if Float.(env.cfg.finals_margin > 0.) then
-                                head *. (1. +. env.cfg.finals_margin)
-                              else head
-                            in
-                            match slowest () with
-                            | Some last when full -> Float.min finals last
-                            | Some _ | None -> finals)
-                      else if full then slowest ()
-                      else None
-                    in
-                    Option.map beam_bar ~f:(Float.max running))
-            in
-            let seeded_sweep_run ~start_ms plan entries pre =
-              let { running; running_ms; sweep_key; _ } =
-                sweeper ~mode:(`Seeded seeded_cut_reference) ~equal_key:equal_seg_key
-                  ~keys:(List.map entries ~f:fst)
-                  ~single:(fun key staff p -> Fiss (F_swap { plan; entries = [ (key, p) ]; staff }))
-                  ~describe:(fun key p ->
-                    Printf.sprintf "seeded segment %s: %s" (seg_key_tag key)
-                      (spec_label (Whole (W_sketch p))))
-                  ()
-              in
-              running_ms := start_ms;
-              logf "seeded singles: %d candidate(s) over %d segment key(s) of %s"
-                st.seeded.n_seeded_single_candidates (List.length entries) (seeded_plan_label plan);
-              List.iter (heaviest_first ~pre_of:pre ~what:"seeded segment" entries)
-                ~f:(fun ((key, _) as entry) ->
-                  let before = List.Assoc.find !running ~equal:equal_seg_key key in
-                  ignore (sweep_key entry : (sketch_params * float) list);
-                  let after = List.Assoc.find !running ~equal:equal_seg_key key in
-                  if not (Option.equal Poly.equal before after) then
-                    st.seeded.n_seeded_single_joins <- st.seeded.n_seeded_single_joins + 1)
-            in
-            (* gh-ocannl-1697: the seeded split sweep, before the segment sweep. Each split single
-               is the running seeded plan with one split-reduce site's choice changed -- another
-               block count of the search's menu, or unsplit, or split where the plan leaves it whole
-               -- and the plan re-derived over that split routine by its own rule ([F_resplit],
-               {!seeded_resplit}), so it reads on the plan's basis rather than around the presets an
-               [F_split] single timed every segment on. The sites are the search's own
-               ([max_split_reduce_sites] of {!split_reduce_sites}, heaviest first), detected on the
-               lowering the plan was derived on, whose split sites are the plan's own. A site's
-               fastest single joins the running plan only by reading faster than it, and the later
-               sites change the joined plan. Before the segment sweep, because a split it joins
-               re-cuts the segments the segment sweep's keys address: that sweep enumerates its menu
-               on the plan this one leaves. Returns that plan and its reading. *)
-            let seeded_split_sweep (plan : seeded_plan) =
-              let pristine = Option.value env.base.base_pristine ~default:env.base.base_opt in
-              let sites =
-                List.take
-                  (split_reduce_sites ~static_indices:env.static_indices pristine)
-                  env.cfg.max_split_reduce_sites
-              in
-              let same = same_split_site in
-              let running = ref plan and running_ms = ref (seeded_ms st.digests) in
-              List.iter sites ~f:(fun site ->
-                  let current =
-                    List.find_map !running.sp_split ~f:(fun (t, b) ->
-                        if same t site then Some b else None)
-                  in
-                  let choices =
-                    None
-                    :: List.filter_map seeds.se_sr_num_blocks ~f:(fun b ->
-                        if 2 * b <= site.sr_red then Some (Some b) else None)
-                    |> List.filter ~f:(fun c -> not (Option.equal Int.equal c current))
-                  in
-                  let from = seeded_plan_digest !running in
-                  let results =
-                    List.filter_map choices ~f:(fun blocks ->
-                        let split =
-                          List.filter_map !running.sp_split ~f:(fun ((t, _) as entry) ->
-                              if same t site then Option.map blocks ~f:(fun b -> (t, b))
-                              else Some entry)
-                          @
-                          match (current, blocks) with
-                          | None, Some b -> [ (site, b) ]
-                          | Some _, _ | None, None -> []
-                        in
-                        let label = seeded_resplit_label ~from site blocks in
-                        let t0 = Unix.gettimeofday () in
-                        (* No derivation once the budget is spent: the attempt would not start. *)
-                        if not (budget_allows env st ~what:label ~floor:false) then None
-                        else
-                          match
-                            seeded_resplit ~memo:env.base.seeded_memo_v !running split pristine
-                          with
-                          | None ->
-                              logf "seeded split: %s: the plan does not re-derive; not seeded" label;
-                              None
-                          | Some derived when String.equal (seeded_plan_digest derived) from ->
-                              logf "seeded split: %s: re-derives the running plan; not seeded" label;
-                              None
-                          | Some derived -> (
-                              logf "seeded split: %s: re-derived in %.3f s as %s" label
-                                (Unix.gettimeofday () -. t0)
-                                (seeded_plan_label derived);
-                              st.seeded.n_seeded_split_candidates <-
-                                st.seeded.n_seeded_split_candidates + 1;
-                              let spec = Fiss (F_resplit { from; site; blocks; plan = derived }) in
-                              match
-                                try_spec env st
-                                  ~hopeless_against:(fun () -> seeded_cut_reference !running_ms)
-                                  ~hopeless_ratio:seeded_hopeless_ratio
-                                  ?prior_depth:(seeded_depth st.digests) spec
-                              with
-                              | Timed ((_, ms) as r) ->
-                                  admit_beam ~beam_width:env.cfg.beam_width st r;
-                                  Some (derived, ms)
-                              | Dedup (Some ms) -> Some (derived, ms)
-                              | Dedup None | Declined | Unranked -> None))
-                  in
-                  match List.min_elt results ~compare:(fun (_, a) (_, b) -> Float.compare a b) with
-                  | Some (derived, ms)
-                    when Option.for_all !running_ms ~f:(fun running -> Float.(ms < running)) ->
-                      logf "seeded split: %s joins the running seeded plan (%.4f ms%s)"
-                        (seeded_plan_label derived) ms
-                        (Option.value_map !running_ms ~default:"" ~f:(Printf.sprintf " < %.4f ms"));
-                      st.seeded.n_seeded_split_joins <- st.seeded.n_seeded_split_joins + 1;
-                      running := derived;
-                      running_ms := Some ms
-                  | Some _ | None -> ());
-              (!running, !running_ms)
-            in
-            (* The seeded plan's choice for a key: its decision rule ({!seeded_params}, probed and
-               validated as {!seeded_decisions} does) applied to the key's own segment. The plan's
-               recorded decisions cannot be matched to the keys: they were taken on the split
-               routine, under the untuned pipeline's segmentation without the search's zero fold, so
-               a recorded digest equals no key's (on gpt2_mini/CUDA the composite started empty),
-               and two keys of one structure but different placements would share a digest's
-               decision (Codex P2 on PR #1215). The rule is the plan's whole gate
-               ({!seeded_segment_params}: a threshold, or gh-ocannl-1253's ranked [auto]); where it
-               seeds nothing ([gpu_default_sketch_min_reduction=0], another backend) no key has a
-               start. *)
-            let seeded_choice ~pre_of key =
-              Option.bind (Lazy.force env.base.seeded_plan_value) ~f:(fun plan ->
-                  Option.bind plan.sp_start ~f:(fun start ->
-                      Option.bind (List.Assoc.find pre_of ~equal:equal_seg_key key) ~f:(fun pre ->
-                          Option.map (start.decide pre) ~f:(fun p -> (key, p)))))
-            in
-            let { composite = { running; running_ms; swept_against; _ }; sweep } =
-              sketch_sweeper ~plan:seeds.se_coarse_plan ~fine:false
-                ~keys:(List.map seeds.se_fiss_sketch_entries ~f:fst)
-            in
-            let {
-              composite =
-                {
-                  running = fine_running;
-                  running_ms = fine_running_ms;
-                  swept_against = fine_swept_against;
-                  _;
-                };
-              sweep = fine_sweep;
-            } =
-              sketch_sweeper ~plan:seeds.se_fine_plan ~fine:true
-                ~keys:(List.map seeds.se_fine_all_entries ~f:fst)
-            in
-            (* The split-reduce sites' running composite: each site's block count, swept over the
-               sites in [se_sr_sites]' cost order (heaviest first already), each single's prelude
-               staffed with the other sites' choices. It starts empty, not from the seeded plan's
-               split: every segment of a split candidate runs its preset whatever the prelude, so
-               the seeded split would not shrink the backdrop the way the seeded sketches do, and
-               its sites, detected on the pristine lowering, would match the search's only by target
-               and extents. *)
-            let same_site a b = Idx.equal_symbol a.sr_axis b.sr_axis in
-            let { running = sr_running; running_ms = sr_running_ms; sweep_key = sr_sweep_key; _ } =
-              sweeper ~mode:`Staffed ~equal_key:same_site ~keys:seeds.se_sr_sites
-                ~single:(fun s staff b -> Fiss (F_split { sites = [ (s, b) ]; staff }))
-                ~describe:(fun s b -> "split site " ^ split_site_label (s, b))
-                ()
-            in
-            (* gh-ocannl-1388: a refused window drops its digest from [seen] so that an equivalent
-               later seed can measure it, but no later seed reproduces the seeded plan, so its floor
-               would be lost to one contended window. Retried once, after the seed pass, or before
-               the seeded sweep, whose incumbent is the plan's reading (gh-ocannl-1664). Still
-               unmeasured after that, [seeded_ms] stays [None] and says so. *)
-            let seeded_retried = ref false in
-            let retry_seeded () =
-              List.iter seeds.se_seeded_specs ~f:(fun spec ->
-                  if
-                    (not !seeded_retried)
-                    && Option.is_none (seeded_ms st.digests)
-                    && Option.exists st.digests.seeded_seed_digest
-                         ~f:(Hash_set.mem st.digests.contended_digests)
-                  then (
-                    seeded_retried := true;
-                    logf "%s: its window was refused; retrying the seeded plan once"
-                      (spec_label spec);
-                    Option.iter
-                      (timed_of (try_spec env st spec))
-                      ~f:(admit_beam ~beam_width:env.cfg.beam_width st)))
-            in
-            (* Its own phase, with no total announced: a bare retry or a start choice outside the
-               menu adds an attempt, and a start choice already timed takes one away (Codex P2 on PR
-               #1215). The seeded sweep likewise. *)
-            (match seeds.se_seeded_singles_plan with
-            | Some plan ->
-                retry_seeded ();
-                progress_phase_begin env st Seeded None;
-                let plan, start_ms = seeded_split_sweep plan in
-                let entries, pre = seeded_menu seed_inputs plan in
-                st.seeded.n_seeded_single_candidates <-
-                  List.sum (module Int) entries ~f:(fun (_, ps) -> List.length ps);
-                seeded_sweep_run ~start_ms plan entries pre
-            | None when staffed ->
-                progress_phase_begin env st Staffed None;
-                sweep ~pre_of:seeds.se_coarse_pre
-                  ~start:
-                    (Seam.get on_staffed_start ~menu:seeds.se_fiss_sketch_entries
-                       (List.filter_map seeds.se_fiss_sketch_entries ~f:(fun (key, _) ->
-                            seeded_choice ~pre_of:seeds.se_coarse_pre key)))
-                  seeds.se_fiss_sketch_entries;
-                (* The fine segmentation's own composite (gh-ocannl-574), swept over the keys the
-                   finer cuts made new. A key the cuts left unchanged keeps its digest and first
-                   unit, so it is the coarse key and carries the coarse composite's choice; a new
-                   one starts from the seeded plan's, where its refinement cut the same segment. *)
-                if not (List.is_empty seeds.se_fine_new_entries) then
-                  fine_sweep ~pre_of:seeds.se_fine_pre
-                    ~start:
-                      (List.filter_map seeds.se_fine_all_entries ~f:(fun (key, _) ->
-                           (* An unchanged key is the coarse key: its coarse sweep decided it, a key
-                              left on its preset included, and the fine sweep does not revisit it
-                              (Codex P2 on PR #1215). Only a new key takes the seeded rule's
-                              start. *)
-                           if List.Assoc.mem seeds.se_fine_new_entries key ~equal:equal_seg_key then
-                             seeded_choice ~pre_of:seeds.se_fine_pre key
-                           else
-                             Option.map (List.Assoc.find !running ~equal:equal_seg_key key)
-                               ~f:(fun p -> (key, p))))
-                    seeds.se_fine_new_entries
-            | None -> List.iter seeds.se_coarse_single_specs ~f:(run_seed env st));
-            List.iter seeds.se_post_sweep_specs ~f:(run_seed env st);
-            if staffed && not (List.is_empty seeds.se_sr_specs) then
-              List.iter seeds.se_sr_sites ~f:(fun s ->
-                  match List.filter seeds.se_sr_num_blocks ~f:(fun b -> 2 * b <= s.sr_red) with
-                  | [] -> ()
-                  | blocks -> ignore (sr_sweep_key (s, blocks) : (int * float) list));
-            retry_seeded ();
-            (* At most three composites, each proposed only if its singles justify it: no total to
-               announce, so no phase line either; a composite's attempt still counts and can
-               print. *)
-            progress_phase_begin env st Recombine None;
-            Option.iter (seeded_ms st.digests) ~f:(fun ms ->
-                logf "seeded untuned plan: %.4f ms (gh-ocannl-1388 floor)" ms);
-            (match default_ms st.digests with
-            | Some ms -> logf "untuned-default pipeline: %.4f ms (gh-ocannl-552 reference)" ms
-            | None ->
-                logf
-                  "untuned-default pipeline: not timed (gated to a form outside the pool, not \
-                   seeded, failed, or not dispatched)");
-            (* Cross-segment recombination: the singles time every parameter set unmasked, but the
-               best full routine may sketch several segments at once. One extra composite candidate
-               applies each keyed segment's best-timed single simultaneously — informed by the
-               singles' own timings, where the full cartesian product would be exponential. *)
-            let best_single_for ~fine_ok key =
-              List.filter st.fiss_sketch.fiss_single_results ~f:(fun (k, fine, _) ->
-                  equal_seg_key k key && (fine_ok || not fine))
-              |> List.min_elt ~compare:(fun (_, _, (_, a)) (_, _, (_, b)) -> Float.compare a b)
-              |> Option.map ~f:(fun (_, _, (p, _)) -> (key, p))
-            in
-            (* Staffed, the running composite is the recombination: each key's choice is its fastest
-               single in its own sweep's backdrop, where per-key minima over every backdrop would
-               compare times taken around different composites. *)
-            let recombined =
-              if staffed then !running
-              else
-                List.filter_map seeds.se_fiss_sketch_entries ~f:(fun (key, _) ->
-                    best_single_for ~fine_ok:false key)
-            in
-            (* A staffed composite window admitted during the sweep stays the outcome, published
-               there (Codex P2 on PR #1215): the running composite can shrink back to one key after
-               it, when a later key's bare single replaced it, and the window still completed. *)
-            let composite_window_timed = staffed && Poly.equal st.fiss_sketch.fs_composite `Timed in
-            (* Missing singles justify undecided only when every missing coarse key had a viable
-               window refused and no later equivalent single supplied a measurement. A refusal from
-               an unrelated segment or family cannot excuse a missing proposal. *)
-            st.fiss_sketch.fs_composite <-
-              (if List.length recombined >= 2 then `Proposed
-               else if
-                 List.length seeds.se_fiss_sketch_entries >= 2
-                 && List.for_all seeds.se_fiss_sketch_entries ~f:(fun (key, _) ->
-                     List.Assoc.mem recombined key ~equal:equal_seg_key
-                     || Hash_set.mem st.fiss_sketch.coarse_single_refused key
-                        && not (Hash_set.mem st.fiss_sketch.coarse_single_measured key))
-               then `Singles_refused
-               else `Ineligible);
-            (* A timed composite, as the playoff's starting incumbent: its entries, its
-               segmentation, its time and the digest its window timed (gh-ocannl-1665: what a
-               playoff finals recompile must reproduce). *)
-            let composite_spec ~fine entries =
-              Fiss (F_sketch { plan = plan_of_seeds seeds ~fine; entries; staff = []; fine })
-            in
-            let try_composite ~fine entries =
-              Option.map
-                (timed_of (try_spec env st (composite_spec ~fine entries)))
-                ~f:(fun (((c : compiled), ms) as r) ->
-                  admit_beam ~beam_width:env.cfg.beam_width st r;
-                  (entries, fine, ms, Some c.digest_after))
-            in
-            (* Staffed, the last accepted window already timed the running composite -- the last
-               key's winning staffed single schedules every key's choice -- so it is the coarse
-               composite's outcome, stated here rather than re-derived from a label. Only a
-               composite no window has timed yet (the seeded plan's choices, every sweep refused) is
-               tried. *)
-            let coarse_composite =
-              if not (Poly.equal st.fiss_sketch.fs_composite `Proposed) then None
-              else
-                match (staffed, !running_ms) with
-                | true, Some ms ->
-                    st.fiss_sketch.fs_composite <- `Timed;
-                    Some (recombined, false, ms, None)
-                | true, None | false, _ -> try_composite ~fine:false recombined
-            in
-            if composite_window_timed then st.fiss_sketch.fs_composite <- `Timed;
-            (* The fine composite (gh-ocannl-574): the fine winner in a multi-segment routine needs
-               the freed site's best AND the other segments' bests in one candidate. Keys address
-               the fine segmentation; segments unchanged by the finer cuts share their digest with
-               the coarse segmentation, so their coarse-timed bests staff the composite directly
-               (the segment code behind a digest is identical, hence the parameters transfer).
-               Proposed only when a fine single was actually timed — otherwise the composite is the
-               coarse one plus extra launches. *)
-            let fine_recombined =
-              if List.exists st.fiss_sketch.fiss_single_results ~f:(fun (_, fine, _) -> fine) then
-                List.filter_map seeds.se_fine_all_entries ~f:(fun (key, _) ->
-                    best_single_for ~fine_ok:true key)
-              else []
-            in
-            (* Staffed, the fine sweep's composite: timed by its last accepted window, which a fine
-               single's acceptance is the only way to set, so a fine single was timed. *)
-            let fine_composite =
-              match (staffed, !fine_running_ms) with
-              | true, Some ms when List.length !fine_running >= 2 ->
-                  Some (!fine_running, true, ms, None)
-              | true, _ -> None
-              | false, _ ->
-                  if List.length fine_recombined >= 2 then try_composite ~fine:true fine_recombined
-                  else None
-            in
-            (* Multi-site split-reduce recombination: apply each detected site's best-timed
-               [num_blocks] simultaneously — the sites are distinct statements, so their preludes
-               compose. Same rationale as the sketch recombination above: singles keep every value
-               unmasked, one composite recovers the combination. *)
-            let recombined =
-              List.filter_map seeds.se_sr_sites ~f:(fun s ->
-                  List.filter st.split_reduce.sr_single_results ~f:(fun (s2, _, _) ->
-                      Idx.equal_symbol s2.sr_axis s.sr_axis)
-                  |> List.min_elt ~compare:(fun (_, _, a) (_, _, b) -> Float.compare a b)
-                  |> Option.map ~f:(fun (s2, b, _) -> (s2, b)))
-            in
-            (* Staffed, the running split composite, timed by its last accepted window when that
-               schedules every site. *)
-            let recombined = if staffed then !sr_running else recombined in
-            (* As for the sketch composite above, a staffed multi-site window admitted during the
-               sweep keeps the outcome eligible and timed, whatever the running composite ended
-               as. *)
-            let eligible_now = List.length recombined >= 2 in
-            st.split_reduce.sr_composite_eligible <-
-              (staffed && st.split_reduce.sr_composite_eligible) || eligible_now;
-            if eligible_now then
-              if staffed && Option.is_some !sr_running_ms then
-                st.split_reduce.sr_composite_timed <- true
-              else
-                Option.iter
-                  (timed_of (try_spec env st (Fiss (F_split { sites = recombined; staff = [] }))))
-                  ~f:(admit_beam ~beam_width:env.cfg.beam_width st);
-            (* The composite playoff (gh-ocannl-1166), after every recombination composite so the
-               [playoff] progress phase holds only its windows: starting from the faster timed
-               composite, each key in turn tries its near-tie singles in the composite's place, and
-               an alternate that beats the incumbent becomes the incumbent the later keys build on.
-               Coordinate descent over the keys, at most [playoff_width] alternates each, so the
-               cost is linear in the keyed segments rather than the cartesian product the
-               recombination avoids.
-
-               gh-ocannl-1665: the alternate's window and the incumbent's are different windows, the
-               incumbent's taken earlier -- the comparison the beam finals replaced for the crown
-               (gh-ocannl-1635), and one segment's swap is a difference of the size a window's
-               offset makes. So an alternate whose reading is within [finals_contenders]' margin of
-               the incumbent's (config [autotune_finals_margin]) is decided by a finals of the two:
-               [finals_readings] re-times both in adjacent windows, and [finals_crown] decides, ties
-               to the faster first reading (the incumbent on equal readings). Outside the margin, or
-               with the margin off, the readings decide as before: a gap wider than the offsets the
-               margin allows for. A finals that cannot decide -- the budget allows no recompile, or
-               a contender has no admitted finals reading -- falls back to the readings too. The
-               incumbent keeps its search reading either way, as the beam finals' crown does, so the
-               next alternate's near-tie test reads the same numbers the beam ranks. The finals'
-               windows count in [fiss_sketch_playoff_finals_timed], not in
-               [fiss_sketch_playoff_timed], and run in the [playoff] progress phase. *)
-            let playoff_contenders ~fine_ok ~current key =
-              let singles =
-                List.filter_map st.fiss_sketch.fiss_single_results ~f:(fun (k, fine, (p, ms)) ->
-                    if equal_seg_key k key && (fine_ok || not fine) then Some (p, ms) else None)
-                |> List.sort ~compare:(fun (_, a) (_, b) -> Float.compare a b)
-              in
-              match singles with
-              | [] -> []
-              | (_, best_ms) :: _ ->
-                  List.fold singles ~init:[] ~f:(fun acc (p, ms) ->
-                      if
-                        Float.(ms <= best_ms *. (1. +. env.cfg.playoff_margin))
-                        && (not (Poly.equal p current))
-                        && not (List.mem acc p ~equal:Poly.equal)
-                      then p :: acc
-                      else acc)
-                  |> List.rev
-                  |> Fn.flip List.take env.cfg.playoff_width
-            in
-            (* gh-ocannl-1665: whether [alternate] (read [alt_ms]) replaces [incumbent] (read
-               [incumbent_ms]), each with the digest its window timed when known. *)
-            let playoff_swaps ~fine ~key ~incumbent ~incumbent_ms ~incumbent_digest ~alternate
-                ~alt_ms ~alt_digest =
-              let contender entries digest =
-                lazy (finals_contender (composite_spec ~fine entries) digest)
-              in
-              match
-                finals_settle ~what:"playoff finals" ~counts:st.fiss_sketch.playoff_finals
-                  ~incumbent:(contender incumbent incumbent_digest, incumbent_ms)
-                  ~challenger:(contender alternate alt_digest, alt_ms)
-              with
-              | `Readings (swap, why) ->
-                  logf "playoff: segment %s: %s (%.4f ms %s %.4f ms%s)" (seg_key_tag key)
-                    (if swap then "the alternate replaces the incumbent" else "the incumbent stays")
-                    alt_ms
-                    (if swap then "<" else ">=")
-                    incumbent_ms why;
-                  swap
-              | `Finals (swap, finals_ms, other_ms) ->
-                  logf
-                    "playoff: segment %s: %s in shared windows (%.4f ms against %.4f ms; %.4f ms \
-                     and %.4f ms in the search)"
-                    (seg_key_tag key)
-                    (if swap then "the alternate replaces the incumbent" else "the incumbent stays")
-                    finals_ms other_ms alt_ms incumbent_ms;
-                  swap
-            in
-            (* With width 0 the playoff, its progress phase included, is skipped outright: the
-               search times exactly what it timed before the playoff existed (gh-ocannl-1259). *)
-            (match
-               List.min_elt
-                 (List.filter_opt [ coarse_composite; fine_composite ])
-                 ~compare:(fun (_, _, a, _) (_, _, b, _) -> Float.compare a b)
-             with
-            | _ when env.cfg.playoff_width = 0 -> ()
-            | None -> ()
-            | Some (entries, fine, ms, digest) ->
-                progress_phase_begin env st Playoff None;
-                ignore
-                  (List.fold entries ~init:(entries, ms, digest)
-                     ~f:(fun ((incumbent, _, _) as state) (key, _) ->
-                       let current = List.Assoc.find_exn incumbent ~equal:equal_seg_key key in
-                       (* gh-ocannl-1138: a key whose staffed sweep ran against exactly this
-                          incumbent's other choices timed its contenders inside it already;
-                          re-timing them would compile the same code again. *)
-                       let swept_here =
-                         Option.exists
-                           (List.Assoc.find
-                              (if fine then !fine_swept_against else !swept_against)
-                              ~equal:equal_seg_key key)
-                           ~f:(fun staff -> List.equal Poly.equal staff (without key incumbent))
-                       in
-                       List.fold
-                         (if swept_here then [] else playoff_contenders ~fine_ok:fine ~current key)
-                         ~init:state
-                         ~f:(fun ((incumbent, incumbent_ms, incumbent_digest) as state) p ->
-                           (* What [p] would replace: [current] until an earlier alternate of this
-                              key swapped in. *)
-                           let replaced = List.Assoc.find_exn incumbent ~equal:equal_seg_key key in
-                           let alternate =
-                             List.map incumbent ~f:(fun (k, q) ->
-                                 if equal_seg_key k key then (k, p) else (k, q))
-                           in
-                           match try_composite ~fine alternate with
-                           | None -> state
-                           | Some (_, _, alt_ms, alt_digest) ->
-                               if
-                                 playoff_swaps ~fine ~key ~incumbent ~incumbent_ms ~incumbent_digest
-                                   ~alternate ~alt_ms ~alt_digest
-                               then (
-                                 st.fiss_sketch.n_playoff_swaps <-
-                                   st.fiss_sketch.n_playoff_swaps + 1;
-                                 logf "playoff: segment %s: %s replaces %s" (seg_key_tag key)
-                                   (spec_label (Whole (W_sketch p)))
-                                   (spec_label (Whole (W_sketch replaced)));
-                                 (alternate, alt_ms, alt_digest))
-                               else state))
-                    : (seg_key * sketch_params) list * float * string option));
-            (* [None] iff the beam is empty: no candidate timed and the baseline was not eligible
-               (an undispatched GPU baseline never enters the beam with a finite rank; a declined
-               one does not enter it at all). *)
-            st.pool.best <- List.hd st.pool.beam;
-            (* gh-ocannl-1635: the entries a round's decision set aside -- the beam an accepted
-               round replaced, the round a rejected one discarded -- oldest first. That decision
-               compares the round's readings with the incumbent's, taken in earlier windows, so the
-               beam finals below re-time the near-ties among them beside the final beam. *)
-            st.pool.displaced <- [];
-            let continue_ = ref true in
-            while
-              !continue_
-              && st.beam_rounds.n_rounds_run < env.cfg.rounds
-              && budget_allows env st
-                   ~what:(Printf.sprintf "round %d" (st.beam_rounds.n_rounds_run + 1))
-                   ~floor:false
-            do
-              st.beam_rounds.n_rounds_run <- st.beam_rounds.n_rounds_run + 1;
-              let head = Option.map (List.hd st.pool.beam) ~f:fst in
-              let per_entry =
-                List.mapi st.pool.beam ~f:(fun i (elem, ms) ->
-                    (* On a GPU backend the beam can hold an incumbent that was never dispatched —
-                       the serial baseline, whose [infinity] rank keeps it in the pool when fewer
-                       than [beam_width] candidates were timed. Expanding it is worthwhile only
-                       through the moves that can bind a hardware dimension (the [Tensorize] path
-                       the sketch comments describe); every other move provably yields another
-                       undispatchable candidate, which [try_spec]'s dispatchability skip drops after
-                       paying for its transform, codegen, compile and link (16 such compiles per
-                       round on the gh-ocannl-543 chain). Pruned moves are still counted in the
-                       census, so the refusal stays visible where it was before. *)
-                    let elem_dispatchable = dispatchable ~is_gpu:env.base.is_gpu elem.all_opts in
-                    (* Passed INTO [menu] so the refusal precedes its per-unit cap (gh-ocannl-685
-                       review): applied afterwards, the cap would first share its 48 slots across
-                       categories whose moves this predicate is about to reject, and a
-                       tensorize-rich unit would lose the very proposals that are the beam's only
-                       route out of an undispatchable incumbent. The census recording is unchanged
-                       and still happens per refused move, so the refusal stays as visible as it
-                       was. *)
-                    let admits op =
-                      if elem_dispatchable || optop_can_bind_hardware op then true
-                      else (
-                        logf "menu prune (cannot parallelize an undispatched incumbent): %s"
-                          (optop_family op);
-                        record_not_dispatched st.census.sc_declines ~origin:"beam_move"
-                          ~detail:
-                            (Printf.sprintf
-                               "%s on an incumbent binding no hardware dimension cannot bind one \
-                                either"
-                               (optop_family op));
-                        false)
-                    in
-                    (* gh-ocannl-1229 (see [round_expansion]): the units this entry's moves extend.
-                       The head always expands in full. Units outside the scope are not even offered
-                       to [menu], so they cost no legality check and leave no census record. *)
-                    let differing =
-                      match (env.cfg.round_expansion, head) with
-                      | Expand_differing, Some head when i > 0 ->
-                          segments_differing head.form elem.form
-                      | _ -> None
-                    in
-                    let expanded (u : unit_gen) =
-                      match (env.cfg.round_expansion, differing) with
-                      | _ when i = 0 -> true
-                      | Expand_full, _ | Expand_differing, None -> true
-                      | Expand_head, _ -> false
-                      | Expand_differing, Some segs ->
-                          Option.exists u.u_segment ~f:(List.mem segs ~equal:Int.equal)
-                    in
-                    (* Per unit, in [elem.units]' order: whether the rule offered it to [menu], and
-                       the round candidates its moves became (gh-ocannl-1360). *)
-                    let per_unit =
-                      List.map elem.units ~f:(fun u ->
-                          if expanded u then
-                            ( u,
-                              true,
-                              List.filter_map
-                                (menu ~admits ~is_cpu:env.base.is_cpu ~is_gpu:env.base.is_gpu
-                                   ~limits:env.base.limits ~registry:u.u_registry u.u_opt)
-                                ~f:(fun op ->
-                                  extend_spec ~digest_after:elem.digest_after elem.form u op) )
-                          else (u, false, []))
-                    in
-                    let entry =
-                      {
-                        entry_digest_tag = dshort elem.digest_after;
-                        entry_segments_differing =
-                          Option.bind head ~f:(fun head -> segments_differing head.form elem.form);
-                        entry_units =
-                          List.map per_unit ~f:(fun ((u : unit_gen), unit_expanded, c) ->
-                              {
-                                unit_segment = u.u_segment;
-                                unit_expanded;
-                                unit_moves = List.length c;
-                              });
-                      }
-                    in
-                    ( elem,
-                      ms,
-                      List.count per_unit ~f:(fun (_, e, _) -> e),
-                      List.concat_map per_unit ~f:(fun (_, _, c) -> c),
-                      entry ))
-              in
-              let cands = List.concat_map per_entry ~f:(fun (_, _, _, c, _) -> c) in
-              (* Recorded before any candidate is attempted, so a report emitted while the round is
-                 in flight -- a fatal failure's, an abandonment's -- already carries it. *)
-              st.beam_rounds.recorded_round_moves <-
-                {
-                  round_index = st.beam_rounds.n_rounds_run;
-                  round_expansion_rule = round_expansion_name env.cfg.round_expansion;
-                  round_entries = List.map per_entry ~f:(fun (_, _, _, _, e) -> e);
-                }
-                :: st.beam_rounds.recorded_round_moves;
-              (* gh-ocannl-1137: what the round expands. The beam is the [beam_width] fastest timed
-                 candidates, and a near-tie sweep (the gh-ocannl-1166 composite playoff, a
-                 block-size ladder) can fill it with variants of one schedule; [units differing]
-                 counts each entry's units whose saved schedule differs from the incumbent's, so a
-                 beam of near-copies reads as a column of small numbers, and [units expanded] says
-                 how many of its units the round's [round_expansion] rule offered to the menu
-                 (gh-ocannl-1229). *)
-              (match per_entry with
-              | [] -> ()
-              | (head, _, _, _, _) :: _ ->
-                  logf "round %d: %d candidate(s) from a beam of %d, expansion %s: %s"
-                    st.beam_rounds.n_rounds_run (List.length cands) (List.length per_entry)
-                    (round_expansion_name env.cfg.round_expansion)
-                    (String.concat ~sep:"; "
-                       (List.map per_entry ~f:(fun (elem, ms, n_units, c, _) ->
-                            Printf.sprintf
-                              "%s %.4f ms, %s units differing, %d of %d units expanded, %d move(s)"
-                              (dshort elem.digest_after) ms
-                              (Option.value_map
-                                 (units_differing head.form elem.form)
-                                 ~default:"resegmented" ~f:Int.to_string)
-                              n_units (List.length elem.units) (List.length c)))));
-              (* Ranked like the seed pass, but in a SECOND accumulator, because a round's decision
-                 compares its own best against the incumbent and, if it wins, replaces the beam
-                 wholesale. Its entries were released at their timings, like every candidate's. *)
-              st.pool.round <- [];
-              let round_admit entry =
-                st.pool.round <-
-                  keep_fastest_list ~beam_width:env.cfg.beam_width st.pool.round entry
-              in
-              progress_phase_begin env st (Round st.beam_rounds.n_rounds_run)
-                (Some (List.length cands));
-              (* gh-ocannl-1527: a round candidate feeds only the round's own accumulator, which
-                 keeps its [beam_width] fastest; once that is full, a reading over its slowest
-                 enters nothing, so that is its window's hopeless reference. *)
-              let round_hopeless_against () =
-                if List.length st.pool.round >= env.cfg.beam_width then
-                  Option.map (List.last st.pool.round) ~f:snd
-                else None
-              in
-              List.iter cands ~f:(fun spec ->
-                  Option.iter
-                    (timed_of (try_spec env st ~hopeless_against:round_hopeless_against spec))
-                    ~f:round_admit);
-              match st.pool.round with
-              | [] -> continue_ := false
-              | (_, round_best_ms) :: _ ->
-                  let incumbent_ms = Option.value_map st.pool.best ~default:Float.infinity ~f:snd in
-                  if Float.(round_best_ms < incumbent_ms *. (1. -. min_progress)) then (
-                    st.pool.displaced <- st.pool.displaced @ st.pool.beam;
-                    st.pool.beam <- st.pool.round;
-                    st.pool.best <- List.hd st.pool.beam)
-                  else (
-                    (* The round did not beat the incumbent by enough: the beam is unchanged, and
-                       the search stops. *)
-                    st.pool.displaced <- st.pool.displaced @ st.pool.round;
-                    continue_ := false;
-                    st.pool.round <- [])
-            done;
-            (* gh-ocannl-1635: the beam finals ([finals_contenders]). The pool is every entry the
-               search ranked as an incumbent: the final beam first, then [displaced], each entry
-               once. Its contenders are recompiled from their saved forms -- every candidate's
-               buffers went at its timing (gh-ocannl-1326) -- and re-timed by [finals_readings],
-               each under its own label and digest. The crown then follows the finals' readings
-               alone; [best_ms] stays the crown's search reading, the number its label, spread and
-               digest were recorded with. A contender left with no reading makes the finals
-               inconclusive, and the crown is then the first readings' head, as without finals.
-               Neither a refused window nor the budget marks the search as cut: every candidate the
-               menu proposed was already timed. *)
-            (let finals_pool =
-               let seen_digests = Hash_set.create (module String) in
-               List.filter (st.pool.beam @ st.pool.displaced) ~f:(fun ((c : compiled), _) ->
-                   if Hash_set.mem seen_digests c.digest_after then false
-                   else (
-                     Hash_set.add seen_digests c.digest_after;
-                     true))
-             in
-             let contenders =
-               finals_contenders ~margin:env.cfg.finals_margin ~width:env.cfg.beam_width finals_pool
-             in
-             let label_of (c : compiled) =
-               Option.value
-                 (Hashtbl.find st.digests.label_by_digest c.digest_after)
-                 ~default:(dshort c.digest_after)
-             in
-             if not (List.is_empty contenders) then
-               if not (budget_allows_finals ()) then
-                 logf "finals: skipped, the budget is spent (%d contender(s))"
-                   (List.length contenders)
-               else (
-                 logf "finals: %d contender(s) re-timed together: %s" (List.length contenders)
-                   (String.concat ~sep:"; "
-                      (List.map contenders ~f:(fun (c, ms) ->
-                           Printf.sprintf "%s %.4f ms (digest %s)" (label_of c) ms
-                             (dshort c.digest_after))));
-                 (* No total, like the playoff's: a finals window is no attempt, so no candidate
-                    line follows the phase. *)
-                 progress_phase_begin env st Finals None;
-                 let readings =
-                   finals_readings ~what:"finals" ~counts:st.beam_finals.beam_finals_counts
-                     (List.map contenders ~f:(fun ((c : compiled), _) ->
-                          (label_of c, spec_of_form c.form, Some c.digest_after)))
-                 in
-                 let scored = List.zip_exn contenders readings in
-                 st.beam_finals.finals_record <-
-                   List.map scored ~f:(fun ((c, ms), rs) ->
-                       {
-                         contender_label = label_of c;
-                         contender_search_ms = ms;
-                         contender_finals_ms = List.min_elt rs ~compare:Float.compare;
-                       });
-                 let incumbent_digest =
-                   Option.map st.pool.best ~f:(fun ((c : compiled), _) -> c.digest_after)
-                 in
-                 match finals_crown scored with
-                 | None ->
-                     st.beam_finals.beam_finals_outcome <- Finals_inconclusive;
-                     logf
-                       "finals: inconclusive, a contender has no admitted reading: the crown stays \
-                        %s"
-                       (Option.value_map st.pool.best ~default:"none" ~f:(fun (c, _) -> label_of c))
-                 | Some ((((crown : compiled), first_ms) as e), finals_ms) ->
-                     let kept =
-                       Option.exists incumbent_digest ~f:(String.equal crown.digest_after)
-                     in
-                     st.beam_finals.beam_finals_outcome <-
-                       (if kept then Finals_kept else Finals_swapped);
-                     logf "finals: %s %s (%.4f ms in the finals, %.4f ms in the search)"
-                       (if kept then "kept" else "crowned")
-                       (label_of crown) finals_ms first_ms;
-                     st.pool.best <- Some e));
-            let best_c, best_ms =
-              match st.pool.best with Some (c, ms) -> (Some c, ms) | None -> (None, Float.infinity)
-            in
-            (* Nothing was timed exactly when every candidate failed and (on GPU) the serial
-               baseline was never run — or, since gh-ocannl-533, was itself declined. Nothing
-               measured means nothing to cache: a stored entry would pin future processes to a
-               never-timed schedule. *)
-            let nothing_timed = Float.is_inf best_ms in
-            (* gh-ocannl-1409: see [budget_floor_unmeasured]. *)
-            let floor_unmeasured =
-              budget_floor_unmeasured ~budget_cut:st.control.budget_was_cut
-                ~auto_sched:env.auto_sched ~baseline_dispatched:st.baseline.bl_dispatched
-                ~floor_measured:
-                  (Option.is_some (default_ms st.digests) || Option.is_some (seeded_ms st.digests))
-            in
-            let budget_fallback = floor_unmeasured && not nothing_timed in
-            (* gh-ocannl-2797: under a pin directory the entry waits for a validating replay of the
-               winner's saved form, when the search ships it ([publish_pin]): a pin that does not
-               replay would fail every later call strictly, where an unpinned process falls back. *)
-            let pin_crown =
-              store_crown_cache ~cache_dir ~settings_guard:env.settings_guard
-                ~use_cache:env.base.use_cache ~pinning:env.cfg.pinning ~regime:env.base.regime
-                ~base_digest:env.base.base_digest ~key:env.base.key ~facts:env.facts
-                ~search_shape:env.base.search_shape ~floor_unmeasured ~nothing_timed
-                ~best_form:(Option.map best_c ~f:(fun c -> c.form))
-                ~best_ms ~best_spread:(winner_spread st best_c)
-                ~trajectory_steps:st.pool.trajectory_steps ~baseline:st.baseline ~digests:st.digests
-                ~timings:st.timings ~control:st.control ~beam_finals:st.beam_finals
-            in
-            (* Validated as the search ends, not as the shipped routine compiles: a deferred call's
-               compile may never run -- [Train.tune_placements] compiles only the arm it ships, and
-               the arm it does not ship must be pinned too, or the next process re-times it.
-               Published never over a pin another process committed while this one searched, decided
-               under the cache's write lock ([SC.publish]): the first pin stays every call's answer,
-               including a losing concurrent recorder (gh-ocannl-2874), which releases its own
-               validating compile and replays the kept entry strictly outside the search's [escaped]
-               boundary. A published pin ships as a cache hit does: {!tune} the validating compile
-               itself, and {!tune_deferred} its kept code linked again, strictly -- so the process
-               that pinned a schedule never ships another in its place. [`Not_pinned]: nothing was
-               published, and the winner ships by its ordinary compile. *)
-            let publish_pin ~label spec =
-              match pin_crown with
-              | None -> `Not_pinned
-              | Some entry -> (
-                  let not_pinned why =
-                    Stdio.eprintf
-                      "autotune: routine %S: the crown %s did not replay (%s): not pinning it \
-                       (gh-ocannl-2797)\n\
-                       %!"
-                      (Lazy.force env.inst.routine_name)
-                      label why;
-                    `Not_pinned
-                  in
-                  Ir.Resource_fault_injection.hit
-                    ~artifact:(Routine { name = label })
-                    Ir.Resource_fault_injection.Autotune_before_winner_replay;
-                  let kept_code = ref None in
-                  match
-                    compile_spec_real ?name:env.name ~label
-                      ~keep_code:(fun code -> kept_code := Some code)
-                      ~inst:env.inst ~static_indices:env.static_indices env.real_target env.ctx
-                      env.comp env.bindings Outcome.Candidate spec
-                  with
-                  | Error (Outcome.Fatal fatal) ->
-                      emit_partial_and_raise ~cfg:env.cfg ~inst:env.inst st fatal
-                  | Error (Outcome.Classified classified) ->
-                      not_pinned (Outcome.detail_of_cause classified.cause)
-                  | Ok c when not (shipped_dispatchable ~is_gpu:env.base.is_gpu c) ->
-                      release_quietly ~what:"the pinned crown's validating replay" c.cctx;
-                      not_pinned "an unparallelized routine"
-                  | Ok c -> (
-                      let unpublished () =
-                        release_quietly ~what:"the pinned crown's validating replay" c.cctx;
-                        `Not_pinned
-                      in
-                      (* The validating compile is this call's until it is handed back as the
-                         shipped replay: a settings mismatch or a publication that raises releases
-                         it before publishing anything. *)
-                      (try SC.check_settings_guard env.settings_guard
-                       with exn ->
-                         let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                         release_quietly ~what:"the pinned crown's validating replay" c.cctx;
-                         Stdlib.Printexc.raise_with_backtrace exn backtrace);
-                      match
-                        SC.publish ~dir:cache_dir ~key:env.base.key
-                          ~keep:
-                            (entry_replayable ~regime:env.base.regime ~cfg:env.cfg
-                               ~digest:env.base.base_digest)
-                          entry
-                      with
-                      | exception exn ->
-                          let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                          release_quietly ~what:"the pinned crown's validating replay" c.cctx;
-                          Stdlib.Printexc.raise_with_backtrace exn backtrace
-                      | SC.Published ->
-                          let kept_code = !kept_code in
-                          (* Capture only narrow values so a deferred pinned [relink] closure never
-                             retains [ship_t.st_real_target.crt_lowering] (which holds [Some
-                             base.held] for an in-place search). *)
-                          let relink_settings_guard = ship_t.st_settings_guard in
-                          let relink_routine_name = ship_t.st_inst.routine_name in
-                          let relink () =
-                            match
-                              match kept_code with
-                              | Some code ->
-                                  D.link_outcome ~provenance:Outcome.Candidate ~candidate:label code
-                              | None ->
-                                  failwith
-                                    "Autotune: a pinned crown compiled without retaining its code"
-                            with
-                            | Ok result ->
-                                As_reported
-                                  (check_or_release
-                                     ~what:"a deferred pinned replay whose settings changed"
-                                     ~check:(fun () ->
-                                       SC.check_settings_guard relink_settings_guard)
-                                     result)
-                            | Error (Outcome.Classified classified) ->
-                                Stdio.eprintf
-                                  "autotune: routine %S: its pinned crown's deferred link was \
-                                   refused (%s): failing the compile rather than shipping the \
-                                   untuned default (gh-ocannl-2797)\n\
-                                   %!"
-                                  (Lazy.force relink_routine_name)
-                                  (Outcome.detail_of_cause classified.cause);
-                                Outcome.raise_failure (Outcome.Classified classified)
-                            | Error (Outcome.Fatal _ as failure) -> Outcome.raise_failure failure
-                          in
-                          `Pinned_own (Replayed { replay = (c.cctx, c.routine); relink })
-                      | SC.Not_published None -> unpublished ()
-                      | SC.Kept_existing kept ->
-                          release_quietly ~what:"the pinned crown's validating replay" c.cctx;
-                          Stdio.eprintf
-                            "autotune: routine %S: another process pinned a crown in %s while this \
-                             one searched; replaying that pin (gh-ocannl-2874)\n\
-                             %!"
-                            (Lazy.force env.inst.routine_name)
-                            env.cfg.cache_dir;
-                          `Pinned_kept kept
-                      | SC.Not_published (Some why) ->
-                          let res = unpublished () in
-                          Stdio.eprintf
-                            "autotune: routine %S: the crown could not be pinned in %s (%s) \
-                             (gh-ocannl-2797)\n\
-                             %!"
-                            (Lazy.force env.inst.routine_name)
-                            env.cfg.cache_dir why;
-                          res))
-            in
-            let pin_outcome = ref `Not_pinned in
-            (* Diagnostic control (config [autotune_log], or [tune]'s [?log]): compile and time the
-               UNTUNED default pipeline in this very process, on the search context — discriminates
-               a genuinely slow winner from process-state effects when the winner's code nominally
-               equals the untuned program yet a separately-run untuned process measures faster (PR
-               #140 round 6: same digest, 3.4x runtime difference across processes on cuda). *)
-            (if log_enabled () then
-               match
-                 progress_stage env.inst "untuned_control";
-                 costed env.inst ~attempt:"untuned control"
-                   ~verdict_of:(fun _ -> "compiled")
-                   (fun () -> D.compile ?name:env.name env.base.search_ctx env.comp env.bindings)
-               with
-               | cctx, croutine ->
-                   (match
-                      env.before_timing_window ();
-                      time_routine ~timing:env.cfg.timing ~repeats:env.cfg.repeats cctx croutine
-                    with
-                   | timing_result -> (
-                       match admitted_timing_ms timing_result with
-                       | Some ms -> logf "untuned-default in-process control: %.4f ms" ms
-                       | None ->
-                           logf "untuned-default in-process control: refused (%s)"
-                             (refusal_reason (timing_admission timing_result)))
-                   | exception (Outcome.Wait_bound_expired _ as exn) ->
-                       (* gh-ocannl-2134: not a diagnostic's failure to swallow. The wait gave up on
-                          work still running, and the device is marked, so the winner could not ship
-                          from it: the lineage is condemned and the expiry propagates. The control's
-                          artifacts stay where they are -- releasing them would only meet the
-                          mark. *)
-                       let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                       logf "untuned-default control: %s" (Exn.to_string exn);
-                       D.poison_lineage cctx ~routine_name:(D.routine_name croutine) exn;
-                       Stdlib.Printexc.raise_with_backtrace exn backtrace
-                   | exception exn when process_fatal_exn exn ->
-                       (* An interrupt is not the diagnostic's failure: it propagates
-                          (gh-ocannl-2793), releasing the compiled control on the way, as the
-                          completed path below does. *)
-                       let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                       release_quietly ~what:"the untuned-default control" cctx;
-                       Stdlib.Printexc.raise_with_backtrace exn backtrace
-                   | exception exn ->
-                       logf "untuned-default control run failed: %s" (Exn.to_string exn));
-                   (* A diagnostic's artifacts are dead the moment it has printed its number
-                      (gh-ocannl-550) — and the diagnostic is on exactly when the memory question is
-                      being measured, so leaving them behind would show up in the very census that
-                      reads it. Best-effort, like [release_candidate]: this runs after a timing
-                      failure the control deliberately swallowed, and [release] awaits the device,
-                      so a backend still reporting that failure must not be allowed to turn a
-                      completed search with a valid winner into a fatal one. *)
-                   release_quietly ~what:"the untuned-default control" cctx
-               | exception exn when not (process_fatal_exn exn) ->
-                   logf "untuned-default control compile failed: %s" (Exn.to_string exn));
-            let completed_report =
-              (* gh-ocannl-2310: the state says whether anything was timed, so a consumer never
-                 re-derives it from [best_label] or the counters -- which is what [outcome] exists
-                 to prevent (gh-ocannl-677). A search whose every candidate was refused (on a GPU
-                 backend, a single-output reduction gives its seeds no hardware dimension to bind)
-                 or whose every window was refused ships the untuned default below, untimed. *)
-              report_of_state ~cfg:env.cfg ~inst:env.inst st ~winner:(best_c, best_ms)
-                (if nothing_timed then Searched_untimed else Searched)
-            in
-            (* Snapshot the partial-report template before returning [ship] so a deferred
-               {!tune_deferred} shipping closure never retains [st] or its search-only collections
-               ([seen], [departed_digests], [contended_digests], [timed_depth_by_digest],
-               [coarse_single_*], [fiss_single_results], [sr_single_results]). *)
-            let ship_partial_base =
-              partial_report ~cfg:env.cfg ~inst:env.inst st
-                (if nothing_timed then Searched_untimed else Searched)
-            in
-            let ship_partial_emitted = ref st.control.partial_emitted in
-            (* The post-search fallbacks to the untuned default (nothing timed; the winner replay
-               failed or degenerated). Through the containment-aware form, so a failure here reports
-               the phase it carries — the outer catch-all would otherwise record every one of them
-               as [Transform], which for a link failure is simply wrong. The exception the caller
-               sees is unchanged: {!emit_ship_failure_and_raise} ends in [raise_failure], exactly as
-               [D.compile] does. *)
-            let plain_default_or_raise () =
-              match
-                costed ship_t.st_inst ~attempt:"untuned default" ~verdict_of:outcome_verdict
-                  (fun () ->
-                    D.compile_outcome ?name:ship_t.st_name
-                      ~provenance:Ir.Schedule_outcome.User_schedule ship_t.st_ctx ship_t.st_comp
-                      ship_t.st_bindings)
-              with
-              | Ok result -> result
-              | Error (Outcome.Fatal fatal) ->
-                  emit_ship_failure_and_raise ~inst:ship_t.st_inst
-                    ~partial_emitted:ship_partial_emitted ~base_partial:ship_partial_base fatal
-              | Error (Outcome.Classified classified) ->
-                  emit_ship_failure_and_raise ~inst:ship_t.st_inst
-                    ~partial_emitted:ship_partial_emitted ~base_partial:ship_partial_base
-                    (Outcome.fatal_of_classified ~candidate:"untuned default fallback" classified)
-            in
-            (* gh-ocannl-1253: where the search derived a seeded plan, the untuned step the caller
-               would have shipped is that plan, so the fallbacks compile it -- replayed as its
-               [F_seeded] candidate is, from the plan already in the trajectory identity -- and keep
-               the seeded floor. A replay that fails or degenerates ends on the plain default. *)
-            let untuned_default_or_raise () =
-              progress_stage ship_t.st_inst "untuned_default_compile";
-              match Lazy.force ship_t.st_seeded_plan_value with
-              | None -> plain_default_or_raise ()
-              | Some plan -> (
-                  let spec = Fiss (F_seeded plan) in
-                  match
-                    compile_spec_real ?name:ship_t.st_name ~label:(spec_label spec)
-                      ~inst:ship_t.st_inst ~static_indices:ship_t.st_static_indices
-                      ship_t.st_real_target ship_t.st_ctx ship_t.st_comp ship_t.st_bindings
-                      Outcome.Candidate spec
-                  with
-                  | Ok c when shipped_dispatchable ~is_gpu:ship_t.st_real_target.crt_is_gpu c ->
-                      (c.cctx, c.routine)
-                  | Ok c ->
-                      release_quietly ~what:"the degenerate seeded fallback" c.cctx;
-                      plain_default_or_raise ()
-                  | Error (Outcome.Classified classified) ->
-                      logf "the seeded untuned fallback FAILED (%s); compiling the plain default"
-                        (Outcome.detail_of_cause classified.cause);
-                      plain_default_or_raise ()
-                  | Error (Outcome.Fatal fatal) ->
-                      emit_ship_failure_and_raise ~inst:ship_t.st_inst
-                        ~partial_emitted:ship_partial_emitted ~base_partial:ship_partial_base fatal)
-            in
-            (* What ships, as the compile that produces it (gh-ocannl-1408). Every branch sweeps the
-               candidates first, so a deferred call leaves nothing of its search resident. *)
-            let ship =
-              if budget_fallback then (
-                logf
-                  "the budget cut the search before it measured the untuned default: shipping the \
-                   untuned default compile (gh-ocannl-1409)";
-                release_all_candidates st;
-                fun () -> As_reported (untuned_default_or_raise ()))
-              else if nothing_timed then (
-                (* Returning the incumbent here would hand the caller the very serial routine this
-                   search refused to dispatch (gh-ocannl-532) — slower than not tuning at all, and
-                   on GPU unbounded. The untuned compile is the honest fallback: the same code the
-                   caller would have compiled without the tuner, the seeded plan where there is
-                   one. *)
-                logf
-                  "nothing was timed: falling back to the untuned default compile (gh-ocannl-532)";
-                release_all_candidates st;
-                fun () -> As_reported (untuned_default_or_raise ()))
-              else
-                (* [nothing_timed] is false, so the beam holds a timed winner. *)
-                let best_c = Option.value_exn best_c ~message:timed_winner_exists in
-                (* Compile the winner from the caller's context out of its saved schedule, as the
-                   cache-hit path does: every candidate's buffers were released at its timing
-                   (gh-ocannl-1326), and with [timing_ctx] the search ran against the scratch
-                   lineage anyway. Digest mismatch or replay failure falls back to the production
-                   default schedule. *)
-                let spec = spec_of_form best_c.form in
-                (* The rebuilt spec has lost what the winner was timed as: a round candidate's
-                   parent and move, a sketch's or preset's parameters -- its saved form alone would
-                   print as the bare [F_saved[N segs]] every round candidate of one parent shares.
-                   So the replay, and a failure it reports, carry the label the winner was timed
-                   under, which is also the report's [best_label]. *)
-                let label =
-                  match winner_label st (Some best_c) with "" -> spec_label spec | l -> l
-                in
-                (* Nothing the replay needs is an artifact — [spec] above is the winner's saved
-                   schedule — so whatever the search still owns goes before the compile that
-                   reproduces it (gh-ocannl-550). *)
-                release_all_candidates st;
-                pin_outcome := publish_pin ~label spec;
-                fun () ->
-                  progress_stage ship_t.st_inst "winner_compile";
-                  Ir.Resource_fault_injection.hit
-                    ~artifact:(Routine { name = label })
-                    Ir.Resource_fault_injection.Autotune_before_winner_replay;
-                  match
-                    compile_spec_real ?name:ship_t.st_name ~label ~inst:ship_t.st_inst
-                      ~static_indices:ship_t.st_static_indices ship_t.st_real_target ship_t.st_ctx
-                      ship_t.st_comp ship_t.st_bindings Outcome.Candidate spec
-                  with
-                  | Ok c when not (shipped_dispatchable ~is_gpu:ship_t.st_real_target.crt_is_gpu c)
-                    ->
-                      (* Completes the invariant rather than fixing an observed bug: the winner was
-                         timed, so it was dispatchable when measured, and the replay is
-                         digest-guarded. But this is the last of the three ways [tune] hands back a
-                         routine, and none of them may return an unparallelized GPU routine
-                         (gh-ocannl-532). The default compile is the same fallback a failed replay
-                         takes. *)
-                      logf "winner replay produced an unparallelized routine, falling back: %s"
-                        label;
-                      (* gh-ocannl-550: rejected, so dead — and the fallback compile below wants the
-                         memory. Same one-liner as the rejected cache replay above; the pre-replay
-                         sweep could not cover this context, which did not exist yet. *)
-                      release_quietly ~what:"the rejected winner replay" c.cctx;
-                      Substituted (untuned_default_or_raise ())
-                  | Ok c ->
-                      logf "winner replay ok: %s" label;
-                      As_reported (c.cctx, c.routine)
-                  | Error (Outcome.Classified classified) ->
-                      logf "winner replay FAILED (%s), falling back to the default compile: %s"
-                        label
-                        (Outcome.detail_of_cause classified.cause);
-                      (* gh-ocannl-1480: unconditional, not [logf]. The saved form of a candidate
-                         this very search timed must replay; when it does not, the search's work is
-                         discarded and the untuned default ships. Direct [tune] callers also see
-                         [Searched_replay_fallback] in the report (gh-ocannl-2416), and deferred
-                         callers see [shipped_substitute] / [Train.shipped.ship_substituted]. *)
-                      Stdio.eprintf
-                        "autotune: WARNING: routine %S: the searched winner %s did not replay \
-                         (%s); shipping the untuned default in its place\n\
-                         %!"
-                        (Lazy.force ship_t.st_inst.routine_name)
-                        label
-                        (Outcome.detail_of_cause classified.cause);
-                      Substituted (untuned_default_or_raise ())
-                  | Error (Outcome.Fatal fatal) ->
-                      emit_ship_failure_and_raise ~inst:ship_t.st_inst
-                        ~partial_emitted:ship_partial_emitted ~base_partial:ship_partial_base fatal
-            in
-            (* The budget fallback discarded the search's timed candidates and ships the untuned
-               default unmeasured. Keep the search census without crediting the default with a crown
-               or its measurement (gh-ocannl-2365, gh-ocannl-2416); the replay fallback's is
-               {!tune}'s to clear, once its compile has shipped a substitute. *)
-            let completed_report =
-              if budget_fallback then clear_crown completed_report Searched_budget_fallback
-              else completed_report
-            in
-            (* Inside the boundary only while the report is undelivered, i.e. under {!tune}. A
-               {!tune_deferred} compile runs after [deliver] sealed it, so its exception propagates
-               as it was raised -- a [Raised_at] wrapper included -- with no second sweep. *)
-            let ship () =
-              try
-                check_shipped_or_release ~what:"a shipped routine whose settings changed"
-                  ~check:(fun () -> SC.check_settings_guard ship_t.st_settings_guard)
-                  (ship ())
-              with exn when not ship_t.st_inst.sealed ->
-                ship_escaped ~inst:ship_t.st_inst ~partial_emitted:ship_partial_emitted
-                  ~base_partial:ship_partial_base exn
-                  (Stdlib.Printexc.get_raw_backtrace ())
-            in
-            match !pin_outcome with
-            | `Pinned_kept kept -> `Replay_kept_pin kept
-            | `Pinned_own pinned ->
-                `Search_done
-                  { report = completed_report; ship = pinned; instrumentation = env.inst }
-            | `Not_pinned ->
-                `Search_done
-                  { report = completed_report; ship = Compile ship; instrumentation = env.inst }
+            let sweeps = run_sweeps env st seed_inputs seeds in
+            run_recombination_and_playoff env st seeds sweeps;
+            run_rounds env st;
+            run_beam_finals env st;
+            ship_search_result ~cache_dir env st ship_t
           in
           match
             try search () with
-            | Abandon_now ab ->
-                logf
-                  "abandoned after %d timed candidates: best %.4f ms trails the incumbent's %.4f \
-                   ms at the same depth by more than %.4gx"
-                  ab.ab_timed ab.ab_best_ms ab.ab_incumbent_ms ab.ab_ratio;
-                (* Built before the sweep, which the report's winner label outlives (see
-                   [release_all_candidates]). No winner is crowned, but the clean measured prefix
-                   can spare a replay this same search (gh-ocannl-1136). *)
-                let r = partial_report ~cfg:env.cfg ~inst:env.inst st (Abandoned ab) in
-                release_all_candidates st;
-                (try SC.check_settings_guard env.settings_guard
-                 with exn ->
-                   escaped ~cfg:env.cfg ~inst:env.inst st exn (Stdlib.Printexc.get_raw_backtrace ()));
-                if
-                  env.base.use_cache
-                  && search_measurements_cacheable ~nothing_timed:false
-                       ~timings_contended:r.timings_contended
-                then
-                  SC.store_abandonment ~dir:cache_dir ~key:env.base.key
-                    {
-                      SC.version = SC.entry_version;
-                      source_digest = env.base.base_digest;
-                      trajectory =
-                        { SC.search_shape = Lazy.force env.base.search_shape; steps = r.best_steps };
-                    };
-                (* The callback's own exception propagates, as on the completion path. *)
-                emit_report env.inst r;
-                raise (Search_abandoned ab)
+            | Abandon_now ab -> handle_abandonment ~cache_dir env st ab
             | exn ->
                 escaped ~cfg:env.cfg ~inst:env.inst st exn (Stdlib.Printexc.get_raw_backtrace ())
           with
