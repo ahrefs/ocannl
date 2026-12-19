@@ -1000,8 +1000,8 @@ sub parse_dune {
     }
     if ($s =~ /\G"((?:[^"\\]++|\\.)*+)"/gcs) {
       my $a = $1 =~ s/\\\n[ \t]*//gr;
-      $a =~ s/\\(x[0-9A-Fa-f]{2}|[0-9]{3}|.)/length $1 > 1 ? ($1 =~ m{^x} ? chr hex substr($1, 1) : chr $1)
-                                            : $1 eq "n" ? "\n" : $1 eq "t" ? "\t" : $1 eq "r" ? "\r" : $1/gse;
+      $a =~ s/\\(x[0-9A-Fa-f]{2}|[0-9]{3}|.)/my $e = $1; length $e > 1 ? ($e =~ m{^x} ? chr hex substr($e, 1) : chr $e)
+                                            : $e eq "n" ? "\n" : $e eq "t" ? "\t" : $e eq "r" ? "\r" : $e/gse;
       $put->($a); next;
     }
     if ($s =~ /\G([^\s()";]+)/gc) { $put->($1); next }
@@ -6422,7 +6422,9 @@ sub expand_flag_atoms {
     } elsif (@$x == 2 && !ref $x->[0] && $x->[0] eq ":include" && !ref $x->[1]) {
       my $inc = rpath($dir, $x->[1]);
       if (!defined $inc || !-f $inc || -l $inc || $seen_inc->{$inc}) { push @out, undef; next }
-      my $parsed = eval { parse_sexp(slurp($inc) // "", $inc) };
+      my $raw = slurp($inc);
+      if (!defined $raw) { push @out, undef; next }
+      my $parsed = eval { parse_dune($raw, $inc) };
       if (!$parsed) { push @out, undef; next }
       push @out, expand_flag_atoms((dir_of($inc))[0], { %$seen_inc, $inc => 1 }, @$parsed);
     } else {
@@ -6435,7 +6437,7 @@ sub check_flag_atoms {
   my ($dir, $where, @field_lists) = @_;
   my @atoms = expand_flag_atoms($dir, {}, @field_lists);
   for my $a (@atoms) {
-    if (!defined $a || $a =~ /^:(?!standard$)/ || $a =~ /%\{/) {
+    if (!defined $a || $a =~ /^\x01/ || $a =~ /^:(?!standard$)/ || $a =~ /%\{/ || $a eq "-args" || $a eq "-args0") {
       return "unreadable compiler flags in $where";
     }
     return "-open flag in $where" if $a eq "-open";

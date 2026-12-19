@@ -5305,6 +5305,51 @@ DUNE
   else
     report 1 'negative control: an enclosing env (:include flags.sexp) with -open refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
   fi
+  printf '(-open; inherited flag\n Ftlib.Core)\n' >"$repo/ftdep_env_inc/flags.sexp"
+  git_q add ftdep_env_inc/flags.sexp && git_q commit -qm ft-dep-env-inc-comment || exit 2
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_env_inc/runtest-t_dep_env_inc' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF -- '-open flag in env above library ftfx.ftdep_env_inc (ftdep_env_inc)' "$err"; then
+    report 0 'negative control: an included flag file with an adjacent ; comment on -open refuses narrowing'
+  else
+    report 1 'negative control: an included flag file with an adjacent ; comment on -open refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  printf '("\\x2dopen" Ftlib.Core)\n' >"$repo/ftdep_env_inc/flags.sexp"
+  git_q add ftdep_env_inc/flags.sexp && git_q commit -qm ft-dep-env-inc-escape || exit 2
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_env_inc/runtest-t_dep_env_inc' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF -- '-open flag in env above library ftfx.ftdep_env_inc (ftdep_env_inc)' "$err"; then
+    report 0 'negative control: an included flag file with an escaped "\\x2dopen" atom refuses narrowing'
+  else
+    report 1 'negative control: an included flag file with an escaped "\\x2dopen" atom refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  printf '("\\|-open\n Ftlib.Core)\n' >"$repo/ftdep_env_inc/flags.sexp"
+  git_q add ftdep_env_inc/flags.sexp && git_q commit -qm ft-dep-env-inc-opaque || exit 2
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_env_inc/runtest-t_dep_env_inc' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'unreadable compiler flags in env above library ftfx.ftdep_env_inc (ftdep_env_inc)' "$err"; then
+    report 0 'negative control: an included flag file with an opaque block string refuses narrowing'
+  else
+    report 1 'negative control: an included flag file with an opaque block string refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  printf '(-alert @foo ; (\n)\n' >"$repo/ftdep_env_inc/flags.sexp"
+  git_q add ftdep_env_inc/flags.sexp && git_q commit -qm ft-dep-env-inc-paren-comment || exit 2
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = ok ] && ! grep -qxF '@fttrain/train-ft_demo' "$out"; then
+    report 0 'an included flag file with an unmatched paren inside a ; comment parses cleanly without false refusal'
+  else
+    report 1 'an included flag file with an unmatched paren inside a ; comment parses cleanly without false refusal' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
   git_q reset -q --hard "$ft_base_sha" && rm -rf "$repo/ftdep_env_inc" || exit 2
 
   cat >"$repo/ftdep_inc/dune" <<'DUNE'
