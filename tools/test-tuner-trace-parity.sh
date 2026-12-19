@@ -32,7 +32,9 @@
 # `helper_to_scripted` (`helper_only` starts calling `Scripted_search.search`), `missing_ml`
 # (stanza linking `scripted_search` with no `.ml` file), `unterm_comment` (unterminated OCaml
 # comment in a `scripted_search`-linked test source), `quoted_ext_code` (`helper_only` carrying
-# `{%example|...|}` / `{%%example.item tag|...|tag}` quoted extensions in code).
+# `{%example|...|}` / `{%%example.item tag|...|tag}` quoted extensions in code), `clock_driver`
+# (adds `tuner_clock` linking `scripted_search` for `with_observed_identity` and installing a
+# scripted clock via `Autotune.Seam.with_value Autotune.on_batch_wall`).
 #
 # Cancellation boundary: cancelling a parity run is tested for the fork window, a stopped leader,
 # and several leaders polled in one pass. How a process reaper other than init treats an already
@@ -73,12 +75,20 @@ mkdir -p "$ops" "$cfg" "$sup" "$TMP/subject-tmp"
 printf '(lang dune 3.0)\n' >"$R/dune-project"
 printf '_build/\n' >"$R/.gitignore"
 printf 'a planted repository\n' >"$R/README"
-printf '(library (name scripted_search))\n' >"$sup/dune"
+printf '(library (name scripted_search) (modules scripted_search))\n(library (name autotune) (modules autotune))\n' >"$sup/dune"
 cat >"$sup/scripted_search".ml <<'EOF'
 let scripted f = f ()
 let search f = f ()
 let with_observed_identity f = f ()
 let scripted_helper () = ()
+EOF
+cat >"$sup/autotune".ml <<'EOF'
+module Seam = struct
+  let get _ = ()
+  let set _ _ = ()
+  let with_value _ _ f = f ()
+end
+let on_batch_wall = ()
 EOF
 printf '(executable (name ocannl_read_config))\n' >"$cfg/dune"
 printf 'backend=cc\n' >"$cfg/ocannl_config"
@@ -112,7 +122,7 @@ cat >"$ops/dune" <<EOF
 (test
  (name helper_only)
  (modules helper_only)
- (libraries scripted_search))
+ (libraries scripted_search autotune))
 (test
  (name other_plain)
  (modules other_plain))
@@ -188,6 +198,11 @@ module Other = struct
     let search () = ()
     let scripted () = ()
   end
+  module Autotune = struct
+    module Seam = struct
+      let with_value _ _ f = f ()
+    end
+  end
 end
 let _ = '"'
 let _ = "Scripted_search.scripted"
@@ -195,6 +210,8 @@ let _ = {|Scripted_search.search|}
 let _ = Scripted_search.scripted_helper ()
 let _ = Other. Scripted_search.search ()
 let _ = Other.(* comment *)Scripted_search.scripted ()
+let _ = Other. Autotune.Seam.with_value Autotune.on_batch_wall () (fun () -> ())
+let _ = Autotune.Seam.get Autotune.on_batch_wall
 let () =
   Scripted_search.with_observed_identity (fun () ->
     let oc = open_out (Sys.getenv "TUNER_PARITY_HELPER_RAN") in
@@ -388,6 +405,21 @@ let () = Scripted_search.with_observed_identity (fun () -> ())
 EOF
   commit quoted_ext_code 'helper_only with quoted extensions in code'; } || fixture_ok=0
 { git -C "$R" checkout -q base &&
+  cat >>"$ops/dune" <<'EOF'
+(test
+ (name tuner_clock)
+ (modules tuner_clock)
+ (libraries scripted_search autotune))
+EOF
+  cat >"$ops/tuner_clock".ml <<'EOF'
+let () =
+  Scripted_search.with_observed_identity (fun () ->
+    Autotune.Seam.with_value Autotune.on_batch_wall (fun () -> ()) (fun () ->
+      print_endline "clock ok";
+      prerr_endline "autotune-crown: routine=\"r_c\" outcome=searched crowned=\"baseline\" best_ms=12.0000"))
+EOF
+  commit clock_driver 'add scripted-clock test installing Autotune.on_batch_wall'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
   git -C "$R" checkout -q --orphan orphan_branch &&
   printf 'orphan history\n' >"$R/README" &&
   commit orphan 'orphan history with identical tests' &&
@@ -395,7 +427,7 @@ EOF
   git -C "$R" branch -q -D orphan_branch; } || fixture_ok=0
 git -C "$R" checkout -q base || fixture_ok=0
 
-for t in same reordered dropped_stage plan_changed unbatched_ctrl parent_swapped retried_changed stdout_diff status_diff added_test empty_tests silent_both structural_only menu_only model_default_only block_str sleeper broken noconfig liar_backend liar_log baddune helper_to_scripted missing_ml unterm_comment quoted_ext_code orphan; do
+for t in same reordered dropped_stage plan_changed unbatched_ctrl parent_swapped retried_changed stdout_diff status_diff added_test empty_tests silent_both structural_only menu_only model_default_only block_str sleeper broken noconfig liar_backend liar_log baddune helper_to_scripted missing_ml unterm_comment quoted_ext_code clock_driver orphan; do
   [ "$(git -C "$R" rev-parse "$t^{tree}" 2>/dev/null)" != "$(git -C "$R" rev-parse "base^{tree}" 2>/dev/null)" ] ||
     fixture_ok=0
 done
@@ -489,7 +521,7 @@ leg1() {
   has_sub "--list reports expected-noise seeded test on stderr" "$err" "tuner-trace-parity: EXPECTED_NOISE  $noise_seeded --"
   has_sub "--list reports expected-noise fission test on stderr" "$err" "tuner-trace-parity: EXPECTED_NOISE  $noise_fiss --"
   has "--list reports helper-only test in one line on stderr" "$err" \
-    'tuner-trace-parity: HELPER_ONLY (1 skipped, no Scripted_search.scripted/search): helper_only'
+    'tuner-trace-parity: HELPER_ONLY (1 skipped, no Scripted_search.scripted/search or Autotune.on_batch_wall): helper_only'
 
   run --out "$TMP/kept1" base base
   expect_rc "base against itself (first run)" 0
@@ -1124,17 +1156,32 @@ leg9() {
     'unterminated comment in test/operations/helper_only.ml'
   untouched
 
-  # Quoted extensions in code (checked via --list since plain ocamlc has no ppx for %example).
-  run --list base quoted_ext_code
+  # Quoted extensions in code (isolated on quoted_ext_code vs itself, which has no comment decoy,
+  # and checked via --list since plain ocamlc has no ppx for %example).
+  run --list quoted_ext_code quoted_ext_code
   expect_rc "--list excludes helper_only with quoted extensions in code" 0
   lacks "--list excludes quoted_ext_code helper_only" "$out" 'helper_only'
   has "--list reports quoted_ext_code helper_only on HELPER_ONLY line" "$err" \
-    'tuner-trace-parity: HELPER_ONLY (1 skipped, no Scripted_search.scripted/search): helper_only'
+    'tuner-trace-parity: HELPER_ONLY (1 skipped, no Scripted_search.scripted/search or Autotune.on_batch_wall): helper_only'
+  untouched
+
+  # Positive scripted-clock driver fixture: links scripted_search for with_observed_identity and
+  # installs a scripted clock via Autotune.Seam.with_value Autotune.on_batch_wall.
+  run clock_driver clock_driver
+  expect_rc "scripted-clock driver fixture compares SAME against itself" 0
+  has_sub "tuner_clock is SAME" "$err" 'tuner-trace-parity: SAME     tuner_clock (exit 0,'
+  has "verdict reports 3 tests (including tuner_clock) and 1 helper-only" "$err" \
+    "tuner-trace-parity: no difference between $(short clock_driver) and $(short clock_driver) over 3 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped)"
+  untouched
+
+  run base clock_driver
+  expect_rc "adding scripted-clock driver fixture on head" 1
+  has "reports tuner_clock as ADDED" "$err" 'tuner-trace-parity: ADDED    tuner_clock (exit 0 at head only)'
   untouched
 
   # Negative control 1: disabling the source-call filter (selecting solely by linking
   # scripted_search) includes helper_only, runs it, and refuses base vs base on its empty trace.
-  local m_linkonly m_nostrip m_nodot m_noqext
+  local m_linkonly m_nostrip m_nodot m_noqext m_noclock
   m_linkonly=$(mutated linkonly \
     '  if ($matched) {' \
     '  if (1) {') ||
@@ -1190,10 +1237,23 @@ leg9() {
   expect_rc "no-quoted-ext mutant --list on base (comment form)" 0
   has "no-quoted-ext mutant falsely includes helper_only via quoted extension in comment" \
     "$out" 'helper_only'
-  run_with "$m_noqext" --list base quoted_ext_code
-  expect_rc "no-quoted-ext mutant --list on quoted_ext_code" 0
+  run_with "$m_noqext" --list quoted_ext_code quoted_ext_code
+  expect_rc "no-quoted-ext mutant --list on quoted_ext_code (isolated code form)" 0
   has "no-quoted-ext mutant falsely includes helper_only via quoted extension in code" \
     "$out" 'helper_only'
+  untouched
+
+  # Negative control 5: dropping the Autotune.on_batch_wall clock-installation arm drops
+  # tuner_clock into HELPER_ONLY instead of comparing it.
+  m_noclock=$(mutated noclock \
+    '  my $scripted_re = qr/(?<![A-Za-z0-9_'\''])(?:Scripted_search\s*\.\s*(?:scripted|search)|Autotune\s*\.\s*Seam\s*\.\s*(?:with_value|set)\s+Autotune\s*\.\s*on_batch_wall)(?![A-Za-z0-9_'\''])/;' \
+    '  my $scripted_re = qr/(?<![A-Za-z0-9_'\''])Scripted_search\s*\.\s*(?:scripted|search)(?![A-Za-z0-9_'\''])/;') ||
+    { harness_abandon "cannot write noclock mutant"; return; }
+  run_with "$m_noclock" --list clock_driver clock_driver
+  expect_rc "no-clock-arm mutant --list on clock_driver" 0
+  lacks "no-clock-arm mutant drops tuner_clock from --list (proves clock-driver arm is load-bearing)" \
+    "$out" 'tuner_clock'
+  has_sub "no-clock-arm mutant misclassifies tuner_clock as HELPER_ONLY" "$err" 'tuner_clock'
   untouched
 }
 harness_leg_run '9: source-based Scripted_search derivation, helper-only skipping, fail-closed errors, and negative controls' leg9

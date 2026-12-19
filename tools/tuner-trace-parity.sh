@@ -30,17 +30,19 @@
 #   Recognised forms (closed allowlist): after stripping OCaml nested `(* ... *)` comments
 #   (tracking regular strings, quoted strings, quoted extensions and char literals inside
 #   comments), `"..."` strings, `{id|...|id}` quoted strings, `{%ext|...|}` / `{%%ext id|...|id}`
-#   quoted extensions, and `'...'` char literals, the source must contain a qualified reference
-#   `Scripted_search.scripted` or `Scripted_search.search` (allowing whitespace/comments around
-#   `.`, bounded against adjacent identifier characters and a preceding `.` across whitespace or
-#   comments).
-#   Deliberately NOT covered: `open Scripted_search`, local opens `Scripted_search.(...)`, module
-#   aliases (`module S = Scripted_search`), secondary modules in multi-module stanzas, or tests
-#   that do not link `scripted_search` (such as direct `Autotune.on_batch_wall` tests). Stanzas
-#   linking `scripted_search` whose `<name>.ml` does not match the allowlist (e.g. linked only for
-#   `with_observed_identity`, `Driver`, or `with_settings`) are excluded from that revision's
-#   compared set; any stem excluded on both sides (not compared on either side) is named in one
-#   `HELPER_ONLY` line on stderr.
+#   quoted extensions, and `'...'` char literals, the source must contain either:
+#     - a qualified reference `Scripted_search.scripted` or `Scripted_search.search`, OR
+#     - a scripted batch-clock installation `Autotune.Seam.with_value Autotune.on_batch_wall` or
+#       `Autotune.Seam.set Autotune.on_batch_wall`
+#   (allowing whitespace/comments around `.` and between tokens, bounded against adjacent
+#   identifier characters and a preceding `.` across whitespace or comments).
+#   Deliberately NOT covered: `open Scripted_search`, `open Autotune`, local opens, module aliases
+#   (`module S = Scripted_search`), secondary modules in multi-module stanzas, bare
+#   `Autotune.Seam.get Autotune.on_batch_wall`, or tests that do not link `scripted_search` (such
+#   as unlinked `Autotune.on_batch_wall` tests). Stanzas linking `scripted_search` whose `<name>.ml`
+#   does not match the allowlist (e.g. linked only for `with_observed_identity`, `Driver`, or
+#   `with_settings`) are excluded from that revision's compared set; any stem excluded on both sides
+#   (not compared on either side) is named in one `HELPER_ONLY` line on stderr.
 #   An empty union across BASE and HEAD refuses the run; when only one revision has tests, the
 #   comparison reports them as ADDED or REMOVED (exit 1).
 #   `--tests FILE` replaces derivation with the test stems in FILE (blank and `#` lines skipped;
@@ -51,6 +53,8 @@
 #
 # Expected noise (closed, single-owner in `expected_noise_reason`; reported on stderr whenever the
 # stanza exists at BASE or HEAD):
+#   autotune_dispersion_attribution -- uses Autotune.on_batch_wall for scripted legs, but also runs
+#                                      a real Host_load.read counter leg with non-deterministic stderr
 #   autotune_fission_sketch    -- unscripted @slow test; times searches for real across backends
 #                                 (covered by its fast scripted cc twin autotune_fission_sketch_scripted)
 #   autotune_replay_fallback   -- passes ~log:false ~progress:false to every search, silencing both
@@ -287,6 +291,8 @@ trap cleanup EXIT
 # Sole owner of the expected-noise set: both filtering and reporting consult this function.
 expected_noise_reason() {
   case $1 in
+    autotune_dispersion_attribution)
+      echo "uses Autotune.on_batch_wall for scripted legs, but also runs a real Host_load.read counter leg with non-deterministic stderr" ;;
     autotune_fission_sketch)
       echo "unscripted @slow test; times searches for real across backends" ;;
     autotune_replay_fallback)
@@ -544,10 +550,11 @@ filter_expected_noise() {
 
 # classify_scripted_sources SHA IN_CANDIDATES OUT_COMPARED OUT_HELPER_ONLY:
 # Read test/operations/<name>.ml at SHA for each candidate stem in IN_CANDIDATES via one
-# `git cat-file --batch` pass, strip OCaml nested comments, regular strings, quoted strings, and
-# char literals, and split stems into OUT_COMPARED (matches `Scripted_search.scripted` or
-# `Scripted_search.search`) and OUT_HELPER_ONLY (no match). Fail-closed on missing files,
-# non-blobs, or unterminated OCaml lexical constructs.
+# `git cat-file --batch` pass, strip OCaml nested comments, regular strings, quoted strings/
+# extensions, and char literals, and split stems into OUT_COMPARED (matches
+# `Scripted_search.scripted`, `Scripted_search.search`, or
+# `Autotune.Seam.{with_value,set} Autotune.on_batch_wall`) and OUT_HELPER_ONLY (no match).
+# Fail-closed on missing files, non-blobs, or unterminated OCaml lexical constructs.
 classify_scripted_sources() {
   local sha=$1 in_f=$2 out_cmp=$3 out_helper=$4
   : >"$out_cmp"
@@ -573,6 +580,52 @@ sub match_quoted_opener {
   return ();
 }
 
+# Shared OCaml literal skipper for both code and comment lexical states: skips `"..."` strings,
+# `{id|...|id}` / `{%ext|...|}` / `{%%ext id|...|id}` quoted strings/extensions, and `'...'` char
+# literals. Returns the new index when a literal was consumed, or undef otherwise.
+sub skip_ocaml_literal {
+  my ($s_ref, $i, $label, $in_comment) = @_;
+  my $len = length($$s_ref);
+  my $c = substr($$s_ref, $i, 1);
+  my $ctx = $in_comment ? "in comment in $label" : "in $label";
+  if ($c eq '"') {
+    $i++;
+    my $closed = 0;
+    while ($i < $len) {
+      my $ch = substr($$s_ref, $i, 1);
+      if ($ch eq '\\') {
+        die "unterminated escape in string $ctx\n" if $i + 1 >= $len;
+        $i += 2;
+        next;
+      }
+      if ($ch eq '"') {
+        $i++;
+        $closed = 1;
+        last;
+      }
+      $i++;
+    }
+    die "unterminated string literal $ctx\n" unless $closed;
+    return $i;
+  }
+  if ($c eq "{") {
+    my ($tag, $after) = match_quoted_opener($s_ref, $i);
+    if (defined $tag) {
+      my $end_tok = "|$tag}";
+      my $pos = index($$s_ref, $end_tok, $after);
+      die "unterminated quoted string literal $ctx\n" if $pos < 0;
+      return $pos + length($end_tok);
+    }
+  }
+  if ($c eq "'" && ($i == 0 || substr($$s_ref, $i - 1, 1) !~ /[A-Za-z0-9_']/)) {
+    pos($$s_ref) = $i;
+    if ($$s_ref =~ /\G'(?:\\(?:[\\'"ntbr ]|[0-9]{3}|x[0-9a-fA-F]{2}|o[0-3][0-7]{2})|[^'\\\r\n])'/g) {
+      return pos($$s_ref);
+    }
+  }
+  return undef;
+}
+
 sub strip_ocaml {
   my ($s, $label) = @_;
   my $len = length($s);
@@ -581,104 +634,24 @@ sub strip_ocaml {
   my $comment_depth = 0;
   while ($i < $len) {
     my $c = substr($s, $i, 1);
-    if ($comment_depth > 0) {
-      if ($c eq "(" && $i + 1 < $len && substr($s, $i + 1, 1) eq "*") {
-        $comment_depth++;
-        $i += 2;
-        next;
-      }
-      if ($c eq "*" && $i + 1 < $len && substr($s, $i + 1, 1) eq ")") {
-        $comment_depth--;
-        $i += 2;
-        next;
-      }
-      if ($c eq '"') {
-        $i++;
-        my $closed = 0;
-        while ($i < $len) {
-          my $ch = substr($s, $i, 1);
-          if ($ch eq '\\') {
-            die "unterminated escape in string in comment in $label\n" if $i + 1 >= $len;
-            $i += 2;
-            next;
-          }
-          if ($ch eq '"') {
-            $i++;
-            $closed = 1;
-            last;
-          }
-          $i++;
-        }
-        die "unterminated string in comment in $label\n" unless $closed;
-        next;
-      }
-      if ($c eq "{") {
-        my ($tag, $after) = match_quoted_opener(\$s, $i);
-        if (defined $tag) {
-          my $end_tok = "|$tag}";
-          my $pos = index($s, $end_tok, $after);
-          die "unterminated quoted string in comment in $label\n" if $pos < 0;
-          $i = $pos + length($end_tok);
-          next;
-        }
-      }
-      if ($c eq "'" && ($i == 0 || substr($s, $i - 1, 1) !~ /[A-Za-z0-9_']/)) {
-        pos($s) = $i;
-        if ($s =~ /\G'(?:\\(?:[\\'"ntbr ]|[0-9]{3}|x[0-9a-fA-F]{2}|o[0-3][0-7]{2})|[^'\\\r\n])'/g) {
-          $i = pos($s);
-          next;
-        }
-      }
-      $i++;
-      next;
-    }
     if ($c eq "(" && $i + 1 < $len && substr($s, $i + 1, 1) eq "*") {
-      $comment_depth = 1;
-      $out .= " ";
+      $out .= " " if $comment_depth == 0;
+      $comment_depth++;
       $i += 2;
       next;
     }
-    if ($c eq '"') {
-      $i++;
-      my $closed = 0;
-      while ($i < $len) {
-        my $ch = substr($s, $i, 1);
-        if ($ch eq '\\') {
-          die "unterminated escape in string in $label\n" if $i + 1 >= $len;
-          $i += 2;
-          next;
-        }
-        if ($ch eq '"') {
-          $i++;
-          $closed = 1;
-          last;
-        }
-        $i++;
-      }
-      die "unterminated string literal in $label\n" unless $closed;
-      $out .= " ";
+    if ($comment_depth > 0 && $c eq "*" && $i + 1 < $len && substr($s, $i + 1, 1) eq ")") {
+      $comment_depth--;
+      $i += 2;
       next;
     }
-    if ($c eq "{") {
-      my ($tag, $after) = match_quoted_opener(\$s, $i);
-      if (defined $tag) {
-        my $end_tok = "|$tag}";
-        my $pos = index($s, $end_tok, $after);
-        die "unterminated quoted string literal in $label\n" if $pos < 0;
-        $i = $pos + length($end_tok);
-        $out .= " ";
-        next;
-      }
+    my $next_i = skip_ocaml_literal(\$s, $i, $label, $comment_depth > 0);
+    if (defined $next_i) {
+      $out .= " " if $comment_depth == 0;
+      $i = $next_i;
+      next;
     }
-    if ($c eq "'" && ($i == 0 || substr($s, $i - 1, 1) !~ /[A-Za-z0-9_']/)) {
-      pos($s) = $i;
-      if ($s =~ /\G'(?:\\(?:[\\'"ntbr ]|[0-9]{3}|x[0-9a-fA-F]{2}|o[0-3][0-7]{2})|[^'\\\r\n])'/g) {
-        $i = pos($s);
-        $out .= " ";
-        next;
-      }
-    }
-    $out .= $c;
+    $out .= $c if $comment_depth == 0;
     $i++;
   }
   die "unterminated comment in $label\n" if $comment_depth > 0;
@@ -720,7 +693,8 @@ for my $name (@names) {
     unless defined($n) && $n == 1 && $nl eq "\n";
   my $code = strip_ocaml($src, "test/operations/$name.ml at $short_sha");
   my $matched = 0;
-  while ($code =~ /(?<![A-Za-z0-9_'])Scripted_search\s*\.\s*(?:scripted|search)(?![A-Za-z0-9_'])/g) {
+  my $scripted_re = qr/(?<![A-Za-z0-9_'])(?:Scripted_search\s*\.\s*(?:scripted|search)|Autotune\s*\.\s*Seam\s*\.\s*(?:with_value|set)\s+Autotune\s*\.\s*on_batch_wall)(?![A-Za-z0-9_'])/;
+  while ($code =~ /$scripted_re/g) {
     if (substr($code, 0, $-[0]) !~ /\.\s*\z/) {
       $matched = 1;
       last;
@@ -797,7 +771,7 @@ report_skipped() {
     echo "$me: EXPECTED_NOISE  $name -- $(expected_noise_reason "$name")" >&2
   done
   if [ "${#helper_only_present[@]}" -gt 0 ]; then
-    echo "$me: HELPER_ONLY (${#helper_only_present[@]} skipped, no Scripted_search.scripted/search): ${helper_only_present[*]}" >&2
+    echo "$me: HELPER_ONLY (${#helper_only_present[@]} skipped, no Scripted_search.scripted/search or Autotune.on_batch_wall): ${helper_only_present[*]}" >&2
   fi
 }
 
