@@ -36,18 +36,16 @@ open Verdict.Claims
 module Inventory = Test_scan.Source_inventory
 
 let sanctioned = "test/support/gc_witness.ml"
-let in_corpus path = String.is_prefix path ~prefix:"test/" && String.is_suffix path ~suffix:".ml"
+
+let in_corpus path =
+  Inventory.is_test_source ~include_arrayjit_test:false ~include_ppx_expected:true path
 
 type target = Gc | Weak
 
 let target_name = function Gc -> "Gc" | Weak -> "Weak"
 let refused_values = function Gc -> [ "full_major"; "major"; "compact" ] | Weak -> [ "create" ]
 let is_refused target value = List.mem (refused_values target) value ~equal:String.equal
-
-let rec flatten = function
-  | Ppxlib.Longident.Lident s -> Some [ s ]
-  | Ldot (p, s) -> Option.map (flatten p) ~f:(fun p -> p @ [ s ])
-  | Lapply _ -> None
+let flatten = Test_scan.Ocaml_source.components_opt
 
 (* A module path, by what it denotes: [Gc]/[Weak] themselves, or an alias of one. *)
 let resolve aliases = function
@@ -59,10 +57,7 @@ let resolve aliases = function
 (* One use: its line, its spelling, and the canonical [Gc.x]/[Weak.x] it denotes. *)
 type use = { line : int; spelled : string; target : target; canonical : string }
 
-let parse ~file source =
-  let lexbuf = Lexing.from_string source in
-  Lexing.set_filename lexbuf file;
-  Ppxlib.Parse.implementation lexbuf
+let parse ~file source = Test_scan.Ocaml_source.parse ~file source
 
 let uses ~file source =
   let structure = parse ~file source in
@@ -144,19 +139,16 @@ let uses ~file source =
    source's to fix, and any other exception is the reader's own defect. [read] is a thunk so the
    control can plant the defect. *)
 let reading_or_refusal ~fail ~what read =
-  match Test_scan.Scan_attempt.run read with
-  | Scanned result -> Some result
-  | Unparsed why ->
+  Test_scan.Scan_attempt.or_none read
+    ~on_unparsed:(fun why ->
       fail
-        (Printf.sprintf "%s does not parse as OCaml (%s), so its GC reads went unchecked" what why);
-      None
-  | Raised exn ->
+        (Printf.sprintf "%s does not parse as OCaml (%s), so its GC reads went unchecked" what why))
+    ~on_raised:(fun exn ->
       fail
         (Printf.sprintf
            "the GC-read reader raised %s on %s, which parses -- a defect in the scanner rather \
             than in the source"
-           exn what);
-      None
+           exn what))
 
 (* [sources] maps each relative path to its content. Returns each corpus file with its uses, the
    sanctioned site's included; every use elsewhere is refused through [fail]. *)

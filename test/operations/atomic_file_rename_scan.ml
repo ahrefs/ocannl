@@ -60,7 +60,7 @@ let rename_references ~source content =
         super#expression expression
     end
   in
-  iterator#structure (Read.structure_of content);
+  iterator#structure (Read.structure_with_inlined_functors ~file:source content);
   List.rev !found
 
 (* Permanent controls for every spelling the terminal-name policy deliberately catches. The live
@@ -123,20 +123,18 @@ let require_sources ~fail sources =
    reported as a parse failure of a file that is fine. [scan] is the reader, a parameter so the
    refusal control can plant the defect. *)
 let references_or_refusal ?(scan = rename_references) ~fail ~source contents =
-  match Test_scan.Scan_attempt.run (fun () -> scan ~source contents) with
-  | Scanned references -> references
-  | Unparsed where ->
+  Test_scan.Scan_attempt.or_default ~default:[]
+    ~on_unparsed:(fun where ->
       fail
         (Printf.sprintf "%s does not parse as OCaml, so this scan cannot vouch for it: %s" source
-           where);
-      []
-  | Raised exn ->
+           where))
+    ~on_raised:(fun exn ->
       fail
         (Printf.sprintf
            "the rename scan raised %s on %s, which parses -- a defect in the scanner rather than \
             in the source, so the source's rename references went uncounted"
-           exn source);
-      []
+           exn source))
+    (fun () -> scan ~source contents)
 
 let refusal_control () =
   let source = "test/operations/atomic_file_rename_scan.ml" in

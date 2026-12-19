@@ -18,20 +18,17 @@ module Inventory = Test_scan.Source_inventory
    source's to fix, and any other exception is the reader's own defect. [read] is a thunk so the
    refusal control can plant the defect. [uses] parses only a source spelling the tag. *)
 let reading_or_refusal ~fail ~what read =
-  match Test_scan.Scan_attempt.run read with
-  | Scanned uses -> uses
-  | Unparsed why ->
+  Test_scan.Scan_attempt.or_default ~default:[] read
+    ~on_unparsed:(fun why ->
       fail
         (Printf.sprintf
-           "%s does not parse as OCaml (%s), so its outside-sweep owners went unchecked" what why);
-      []
-  | Raised exn ->
+           "%s does not parse as OCaml (%s), so its outside-sweep owners went unchecked" what why))
+    ~on_raised:(fun exn ->
       fail
         (Printf.sprintf
            "the outside-sweep owner reader raised %s on %s, which parses -- a defect in the \
             scanner rather than in the source"
-           exn what);
-      []
+           exn what))
 
 (* [sources] maps each relative [.ml] path to its content; [read] looks up any repository file. *)
 let run ?exemptions ~fail ~read sources =

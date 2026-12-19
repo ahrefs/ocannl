@@ -64,7 +64,7 @@ let bound_list structure name =
     not read -- an element that is not a literal pair -- so a rewrite never runs over a table it
     read only in part. *)
 let read_tables text =
-  let structure = Read.structure_of text in
+  let structure = Ocaml_source.parse text in
   let refuse table = failwith ("Refusal_manifest_sync: cannot read the `" ^ table ^ "` list") in
   let list table =
     match Option.bind (bound_list structure table) ~f:elements with
@@ -529,7 +529,7 @@ let accept_offers ~text ~diagnostics_of accepted =
   if not (List.is_empty refusals) then Error refusals
   else
     let entry (key, claim) = "( " ^ quote key ^ ", " ^ quote (claim ^ evidence_suffix) ^ " )" in
-    let list = Option.value_exn (bound_list (Read.structure_of text) "raw_direct_evidence") in
+    let list = Option.value_exn (bound_list (Ocaml_source.parse text) "raw_direct_evidence") in
     (* After the last entry, so the table keeps its order; into the brackets of an empty one. *)
     match Option.bind (elements list) ~f:List.last with
     | Some last ->

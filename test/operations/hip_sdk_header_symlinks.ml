@@ -3,13 +3,7 @@ open Verdict.Claims
 
 let ( / ) = Stdlib.Filename.concat
 let write path data = Stdio.Out_channel.write_all path ~data
-
-let rec remove_tree path =
-  match Unix.lstat path with
-  | { Unix.st_kind = Unix.S_DIR; _ } ->
-      Array.iter (Stdlib.Sys.readdir path) ~f:(fun child -> remove_tree (path / child));
-      Unix.rmdir path
-  | _ -> Unix.unlink path
+let remove_tree = Scratch_tree.remove_tree
 
 let try_file_symlink ~target link =
   match Unix.symlink ~to_dir:false target link with

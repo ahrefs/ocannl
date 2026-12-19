@@ -94,3 +94,6 @@ let with_bf16_auto f =
     CUDA and HIP (gh-ocannl-2195). *)
 let with_fp16_narrow f =
   with_policy (fun p -> { p with Ir.Numerics.fp16_arithmetic = Ir.Numerics.Fp16_narrow }) f
+
+let remove_tree = Scratch_tree.remove_tree
+let with_tree = Scratch_tree.with_tree

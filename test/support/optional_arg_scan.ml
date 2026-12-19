@@ -47,8 +47,7 @@ let render arg =
   Printf.sprintf "%s:%s ?%s -- %s" arg.source arg.definition arg.label
     (implementation_name arg.implementation)
 
-let structure_of content = Parse.implementation (Lexing.from_string content)
-let signature_of content = Parse.interface (Lexing.from_string content)
+let signature_of content = Ocaml_source.parse_interface content
 
 let definition_owned_by owner definition =
   String.equal owner definition
@@ -209,7 +208,7 @@ type module_export = {
   references : module_reference list;
 }
 
-let ident_path ident = try Some (Longident.flatten_exn ident) with _ -> None
+let ident_path = Ocaml_source.components_opt
 
 let rec module_expr_exports ~scope module_expr =
   match module_expr.pmod_desc with
@@ -1387,7 +1386,7 @@ let packed_module_optional_args ~source ~definition ~dsl ~module_values ~module_
           | _ -> [])
 
 let args_in_source ?interface ~source content =
-  let structure = structure_of content in
+  let structure = Ocaml_source.parse ~file:source content in
   let module_values = module_values structure in
   let found = ref [] in
   let local_expression_depth = ref 0 in

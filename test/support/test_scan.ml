@@ -3,6 +3,10 @@
     Linking ppxlib pulls in the compiler archive, whose units are forced into every native
     executable. Keep that dependency on the scanning side (gh-ocannl-2010). *)
 
+module Ocaml_source = Ocaml_source
+(** Shared OCaml source-parsing ([parse ?file], [parse_interface ?file]), AST-peeling ([peel]), and
+    [Longident] helpers for the repository scans (ahrefs/ocannl#2939). *)
+
 module Config_key_scan = Config_key_scan
 (** Scanning OCaml sources for the config keys they read, shared by the configuration-consistency
     tests. *)

@@ -543,12 +543,7 @@ let () =
   in_leg ~leg "a log processor registered beside another domain's live window is refused, likewise"
     (fun label -> p label (child_holds "registration-beside-other-window"))
 
-let rec remove_tree path =
-  if Stdlib.Sys.is_directory path then (
-    Array.iter (Stdlib.Sys.readdir path) ~f:(fun entry ->
-        remove_tree (Stdlib.Filename.concat path entry));
-    Stdlib.Sys.rmdir path)
-  else Stdlib.Sys.remove path
+let remove_tree = Test_utils.remove_tree
 
 (* [f ()] run with a fresh directory below the current one as the working directory, removed
    afterwards. *)

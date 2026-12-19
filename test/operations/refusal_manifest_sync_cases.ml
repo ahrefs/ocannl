@@ -700,18 +700,7 @@ let () =
   (* Distinguish an invalid --base revision (exit 64) from a git failure against a valid commit
      (corrupt .git/index, exit 2) or outside a git repository (exit 2). *)
   let scratch = Stdlib.Filename.temp_dir "ocannl-refusal-sync-" "" in
-  let rec rm_rf path =
-    let st = Unix.lstat path in
-    match st.Unix.st_kind with
-    | Unix.S_DIR ->
-        Unix.chmod path 0o700;
-        Array.iter (Stdlib.Sys.readdir path) ~f:(fun child ->
-            rm_rf (Stdlib.Filename.concat path child));
-        Unix.rmdir path
-    | _ ->
-        (try Unix.chmod path 0o600 with Unix.Unix_error _ -> ());
-        Unix.unlink path
-  in
+  let rm_rf = Test_utils.remove_tree in
   let ( / ) = Stdlib.Filename.concat in
   let mkdir_p dir =
     let rec go d =

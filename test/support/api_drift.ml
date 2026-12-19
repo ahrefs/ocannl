@@ -340,8 +340,6 @@ let declarations ?(paths = []) ~source contents =
       in
       entry name item.pstr_loc (Stdlib.Format.asprintf "%a" Ppxlib.Pprintast.structure [ item ])
     in
-    let lexbuf = Lexing.from_string contents in
-    Ppxlib.Location.init lexbuf source;
     (* Keep attributes that can generate or alter public surface, but discard prose. *)
     let is_doc a = List.mem [ "ocaml.doc"; "ocaml.text" ] a.attr_name.txt ~equal:String.equal in
     (* An anonymous item exports nothing by itself, so its edits are pruned; only an attribute PPX
@@ -423,8 +421,10 @@ let declarations ?(paths = []) ~source contents =
       end
     in
     if String.is_suffix source ~suffix:".mli" then
-      Ppxlib.Parse.interface lexbuf |> strip_docs#signature |> List.map ~f:signature_item
-    else Ppxlib.Parse.implementation lexbuf |> strip_docs#structure |> List.map ~f:structure_item
+      Ocaml_source.parse_interface ~file:source contents
+      |> strip_docs#signature |> List.map ~f:signature_item
+    else
+      Ocaml_source.parse ~file:source contents |> strip_docs#structure |> List.map ~f:structure_item
 
 let changes before after =
   let map declarations =

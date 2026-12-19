@@ -340,12 +340,7 @@ let rec mkdir_p dir =
     if not (String.equal parent dir) then mkdir_p parent;
     try Stdlib.Sys.mkdir dir 0o755 with Sys_error _ -> ())
 
-let rec rm_rf path =
-  if Stdlib.Sys.file_exists path then
-    if Stdlib.Sys.is_directory path then (
-      Array.iter (Stdlib.Sys.readdir path) ~f:(fun e -> rm_rf (Stdlib.Filename.concat path e));
-      try Stdlib.Sys.rmdir path with Sys_error _ -> ())
-    else try Stdlib.Sys.remove path with Sys_error _ -> ()
+let rm_rf = Test_utils.remove_tree
 
 let build (emit_dir : string) =
   Utils.settings.output_debug_files_in_build_directory <- true;

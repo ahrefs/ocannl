@@ -50,12 +50,12 @@ module Ast_traverse = Ppxlib.Ast_traverse
 
 (* gh-ocannl-2929: [Autotune.Make]'s production instantiation moved out of
    [arrayjit/lib/autotune.ml] into [arrayjit/autotune/autotune.ml], so
-   [Config_key_scan.structure_of] no longer inlines [Make] on [autotune.ml] alone. Expand a
-   top-level [module Make (D : ...) = struct ... end] functor's body into top-level items so the
-   intra-file call graph over [autotune.ml] still sees [tune], [model_default], and
+   [Config_key_scan.structure_with_inlined_functors] no longer inlines [Make] on [autotune.ml]
+   alone. Expand a top-level [module Make (D : ...) = struct ... end] functor's body into top-level
+   items so the intra-file call graph over [autotune.ml] still sees [tune], [model_default], and
    [seeded_default]. *)
 let structure_of source =
-  List.concat_map (Test_scan.Config_key_scan.structure_of source) ~f:(fun item ->
+  List.concat_map (Test_scan.Config_key_scan.structure_with_inlined_functors source) ~f:(fun item ->
       match item.pstr_desc with
       | Pstr_module { pmb_name = { txt = Some "Make"; _ }; pmb_expr; _ } -> (
           match (Test_scan.Config_key_scan.unwrap_module_expr pmb_expr).pmod_desc with
@@ -428,7 +428,7 @@ let reporting_accessor = "reporting_limits"
    anything but [_]. Record expressions set fields and are not reads. *)
 let field_reads ~fields (source : string) : string list =
   let found = ref [] in
-  let last = function Ppxlib.Longident.Lident s | Ldot (_, s) -> Some s | Lapply _ -> None in
+  let last = Test_scan.Ocaml_source.last_opt in
   let hit lid =
     Option.value_map (last lid) ~default:false ~f:(List.mem fields ~equal:String.equal)
   in
@@ -453,14 +453,14 @@ let field_reads ~fields (source : string) : string list =
         super#pattern p
     end
   in
-  iter#structure (Test_scan.Config_key_scan.structure_of source);
+  iter#structure (Test_scan.Config_key_scan.structure_with_inlined_functors source);
   List.rev !found
 
 (* Sorted, deduplicated fields from [fields] read inside the top-level value binding [binding_name]
    of [source] (e.g. [untimed_limits] or [reporting_limits] in [backend_intf.ml]). *)
 let binding_field_reads ~binding_name ~fields (source : string) : string list =
   let found = ref [] in
-  let last = function Ppxlib.Longident.Lident s | Ldot (_, s) -> Some s | Lapply _ -> None in
+  let last = Test_scan.Ocaml_source.last_opt in
   let hit lid =
     Option.value_map (last lid) ~default:false ~f:(List.mem fields ~equal:String.equal)
   in
@@ -485,7 +485,7 @@ let binding_field_reads ~binding_name ~fields (source : string) : string list =
         super#pattern p
     end
   in
-  List.iter (Test_scan.Config_key_scan.structure_of source) ~f:(fun item ->
+  List.iter (Test_scan.Config_key_scan.structure_with_inlined_functors source) ~f:(fun item ->
       match item.pstr_desc with
       | Pstr_value (_, bindings) ->
           List.iter bindings ~f:(fun vb ->
@@ -511,7 +511,7 @@ let references ~name (source : string) : bool =
         super#expression e
     end
   in
-  iter#structure (Test_scan.Config_key_scan.structure_of source);
+  iter#structure (Test_scan.Config_key_scan.structure_with_inlined_functors source);
   !found
 
 let offset (loc : Ppxlib.Location.t) = loc.loc_start.pos_cnum

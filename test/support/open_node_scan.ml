@@ -55,10 +55,7 @@ let seed = "fresh_uid"
 (** The alert the frontend library compiles as an error. *)
 let alert_name = "frontend_unrecorded"
 
-let parse ~file source =
-  let lexbuf = Lexing.from_string source in
-  Lexing.set_filename lexbuf file;
-  Parse.implementation lexbuf
+let parse ~file source = Ocaml_source.parse ~file source
 
 let rec pattern_var (p : pattern) =
   match p.ppat_desc with
@@ -66,7 +63,7 @@ let rec pattern_var (p : pattern) =
   | Ppat_constraint (inner, _) -> pattern_var inner
   | _ -> None
 
-let line (loc : Location.t) = loc.loc_start.pos_lnum
+let line = Ocaml_source.line
 
 (* ---- The creators, from tnode.ml ---- *)
 
@@ -186,9 +183,7 @@ let names_the_alert (attr : attribute) =
   | _ -> false
 
 let check_exports ~file ~(creators : creators) source =
-  let lexbuf = Lexing.from_string source in
-  Lexing.set_filename lexbuf file;
-  let signature = Parse.interface lexbuf in
+  let signature = Ocaml_source.parse_interface ~file source in
   (* The top-level declarations, a literal [include sig ... end] read as its items; any other
      include names values this scan cannot see. *)
   let unread_includes = ref [] in

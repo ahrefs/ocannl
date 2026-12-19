@@ -1462,12 +1462,13 @@ module Routine_logging_source = struct
             | _ -> Ok (exports, submods)))
 
   let signature_exports_of_text text =
-    try signature_exports (Parse.interface (Stdlib.Lexing.from_string text))
+    try signature_exports (Test_scan.Ocaml_source.parse_interface text)
     with exn -> Error (Exn.to_string exn)
 
   let structure_exports_of_text text =
     try
-      List.fold (Sources.structure_of text)
+      List.fold
+        (Sources.structure_with_inlined_functors text)
         ~init:(Ok { val_names = []; mod_names = [] })
         ~f:(fun acc item ->
           match acc with
@@ -1858,10 +1859,7 @@ module Routine_logging_source = struct
     | Ldot (parent, name) -> value_member (resolve_module_path env parent) name
     | Lapply _ -> Val_other
 
-  let rec unwrap_expr expr =
-    match expr.pexp_desc with
-    | Pexp_constraint (e, _) | Pexp_coerce (e, _, _) -> unwrap_expr e
-    | _ -> expr
+  let unwrap_expr = Test_scan.Ocaml_source.peel
 
   let rec unwrap_pat pat =
     match pat.ppat_desc with Ppat_constraint (p, _) -> unwrap_pat p | _ -> pat
@@ -2064,7 +2062,7 @@ module Routine_logging_source = struct
           | _ -> false))
 
   let enables ~initial_env content =
-    let structure = Sources.structure_of content in
+    let structure = Sources.structure_with_inlined_functors content in
     let has_flag_literal =
       let seen = ref false in
       let scanner =
@@ -2644,14 +2642,11 @@ end
 let enables_logging_in_source = Routine_logging_source.enables
 
 let logging_source_or_refusal ~read ~fail path =
-  match Test_scan.Scan_attempt.run read with
-  | Scanned enables -> enables
-  | Unparsed why ->
-      fail (Printf.sprintf "%s cannot be checked for routine logging: %s" path why);
-      false
-  | Raised why ->
-      fail (Printf.sprintf "routine logging reader raised on %s: %s" path why);
-      false
+  Test_scan.Scan_attempt.or_default ~default:false
+    ~on_unparsed:(fun why ->
+      fail (Printf.sprintf "%s cannot be checked for routine logging: %s" path why))
+    ~on_raised:(fun why -> fail (Printf.sprintf "routine logging reader raised on %s: %s" path why))
+    read
 
 (* The names dune generates a `runtest-<name>` alias for by itself (>= 3.20): every `(test)`/
    `(tests)` stanza name, and every inline-test library's name. A hand-written alias must not reuse
@@ -3014,22 +3009,20 @@ let module_reads_or_refusal
       fun content ->
         (Sources.tracing_gates_in_source content, Sources.env_var_reads_in_source content)) ~fail
     ~source content =
-  match Test_scan.Scan_attempt.run (fun () -> read content) with
-  | Scanned reads -> Some reads
-  | Unparsed where ->
+  Test_scan.Scan_attempt.or_none
+    ~on_unparsed:(fun where ->
       fail
         (Printf.sprintf
            "%s does not parse as OCaml, so the tracing gates and by-name environment reads of its \
             stanza cannot be established: %s"
-           source where);
-      None
-  | Raised exn ->
+           source where))
+    ~on_raised:(fun exn ->
       fail
         (Printf.sprintf
            "the tracing-gate walk raised %s on %s, which parses -- a defect in this scan rather \
             than in the source, so its gates and environment reads went unchecked"
-           exn source);
-      None
+           exn source))
+    (fun () -> read content)
 
 let main () =
   let exports_root, raw_args =
@@ -6259,14 +6252,7 @@ let write_file path data =
    directory nothing else holds. Removal is best effort -- a control that failed to tidy up is not a
    control that decided wrongly, and the temporary directory is the operating system's to reclaim
    either way. *)
-let rec remove_tree path =
-  match Unix.lstat path with
-  | { Unix.st_kind = Unix.S_DIR; _ } ->
-      Array.iter (Stdlib.Sys.readdir path) ~f:(fun entry ->
-          remove_tree (Stdlib.Filename.concat path entry));
-      Unix.rmdir path
-  | _ -> Unix.unlink path
-  | exception Unix.Unix_error _ -> ()
+let remove_tree = Test_utils.remove_tree
 
 let describe_status = function
   | Unix.WEXITED n -> Printf.sprintf "exited %d" n

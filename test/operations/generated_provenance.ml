@@ -54,14 +54,7 @@ let ignore_unix f x = try f x with Unix.Unix_error _ -> ()
 let emit routine contents = Stdio.Out_channel.write_all (path routine) ~data:contents
 let run_child ?cwd ?(args = []) mode = Fresh_process.run ?cwd (mode :: args)
 let clean_up_on = "--ocannl_clean_up_build_files_on_startup=true"
-
-let rec remove_tree path =
-  match Unix.lstat path with
-  | exception Unix.Unix_error _ -> ()
-  | { Unix.st_kind = Unix.S_DIR; _ } ->
-      Array.iter (Stdlib.Sys.readdir path) ~f:(fun e -> remove_tree (Stdlib.Filename.concat path e));
-      ignore_unix Unix.rmdir path
-  | _ -> ignore_unix Unix.unlink path
+let remove_tree = Test_utils.remove_tree
 
 let child_refused ~message child =
   let ok = Fresh_process.matches ~exit:1 ~contains:[ message ] child in

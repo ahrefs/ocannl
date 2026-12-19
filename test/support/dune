@@ -106,6 +106,7 @@
  (package neural_nets_lib)
  (modules
   test_utils
+  scratch_tree
   generated
   asm_census
   cache_plant
@@ -146,6 +147,7 @@
   rerun_aliases
   scan_attempt
   config_key_reader
+  ocaml_source
   config_key_scan
   cache_dir_scan
   refusal_control_scan
@@ -183,6 +185,7 @@
   stdio
   unix
   fresh_process
+  test_utils
   config_reads
   arrayjit.utils
   arrayjit.ir

@@ -1663,38 +1663,8 @@ let claim_lines ~source claim =
 
 (** [with_tree files f] writes [files], each a relative path and its contents, under a fresh
     temporary directory, applies [f] to that directory, and removes the tree again: the malformed
-    input a scanner's refusal control hands it. *)
-let with_tree files f =
-  let root = Stdlib.Filename.temp_dir "refusal_control" "" in
-  let rec directories path =
-    let parent = Stdlib.Filename.dirname path in
-    if String.equal parent Stdlib.Filename.current_dir_name then []
-    else parent :: directories parent
-  in
-  let made =
-    List.concat_map files ~f:(fun (path, _) ->
-        if not (Stdlib.Filename.is_relative path) then
-          invalid_arg ("Refusal_control_manifest.with_tree: not a relative path: " ^ path);
-        directories path)
-    |> List.dedup_and_sort ~compare:String.compare
-    (* Parents before children: a parent is the shorter path. *)
-    |> List.sort ~compare:(fun a b -> Int.compare (String.length a) (String.length b))
-  in
-  List.iter made ~f:(fun dir -> Unix.mkdir (Stdlib.Filename.concat root dir) 0o755);
-  List.iter files ~f:(fun (path, data) ->
-      Out_channel.write_all (Stdlib.Filename.concat root path) ~data);
-  (* The whole tree, not only the files written: a child that leaves something behind must not turn
-     the cleanup into the exception that masks its result. *)
-  let rec remove path =
-    match Unix.lstat path with
-    | { Unix.st_kind = Unix.S_DIR; _ } ->
-        Array.iter (Stdlib.Sys.readdir path) ~f:(fun entry ->
-            remove (Stdlib.Filename.concat path entry));
-        Unix.rmdir path
-    | _ -> Unix.unlink path
-    | exception Unix.Unix_error _ -> ()
-  in
-  Exn.protect ~f:(fun () -> f root) ~finally:(fun () -> remove root)
+    input a scanner's refusal control hands it. Delegates to {!Test_utils.with_tree}. *)
+let with_tree files f = Test_utils.with_tree ~prefix:"refusal_control" files f
 
 (** Runs the scanner whose source is [source] as a child process, [exe] over [args], records what it
     refused through [observe_refused_run] as a run of [claim] ({!attribute}), and says whether it

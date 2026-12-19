@@ -83,7 +83,7 @@ let untyped_sites structure =
 (* [Ok sites_in_region] when the bound is found, each site paired with whether a marker of its own
    answers for it; markers are consumed nearest-first, in source order. *)
 let classify ?(bound = "apply_classified") content =
-  let structure = Read.structure_of content in
+  let structure = Read.structure_with_inlined_functors content in
   match binding_line structure bound with
   | None -> Error ("the source binds no " ^ bound)
   | Some limit ->
@@ -156,7 +156,7 @@ let scan (source, bound, typed) =
                invariant: why reaching it is a bug *)\n"
               source site.line site.what bound typed;
           ok);
-      let structure = Read.structure_of content in
+      let structure = Read.structure_with_inlined_functors ~file:source content in
       pf "%s binds %s, the typed alternative, before %s" name typed bound
         (match (binding_line structure typed, binding_line structure bound) with
         | Some r, Some b -> r < b

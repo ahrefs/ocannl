@@ -60,12 +60,11 @@ open Ppxlib
 module Read = Config_key_scan
 
 (** The source census used by the Verdict readers. It reads the value bindings inside the top-level
-    [module Claims = struct ... end] in [test/support/verdict.ml] after
-    {!Config_key_scan.structure_of} normalizes its structure. Only variable patterns supply names.
-    Other items or patterns (including [include] inside [Claims]) produce an unreadable entry so
-    coverage checks fail. An absent or differently declared module returns [None]. *)
+    [module Claims = struct ... end] in [test/support/verdict.ml]. Only variable patterns supply
+    names. Other items or patterns (including [include] inside [Claims]) produce an unreadable entry
+    so coverage checks fail. An absent or differently declared module returns [None]. *)
 let claims_members verdict_source =
-  List.find_map (Read.structure_of verdict_source) ~f:(fun item ->
+  List.find_map (Ocaml_source.parse ~file:"test/support/verdict.ml" verdict_source) ~f:(fun item ->
       match item.pstr_desc with
       | Pstr_module
           {
@@ -242,7 +241,7 @@ let declared_leg_constructors verdict_mli =
   in
   walk_items
     ~seen_modules:(Set.empty (module String))
-    (Parse.interface (Lexing.from_string verdict_mli))
+    (Ocaml_source.parse_interface ~file:"test/support/verdict.mli" verdict_mli)
 
 (** The functions of [Verdict] that build a leg ({!Verdict.leg}, {!Verdict.sub_leg}), which
     [Verdict.Claims] does not export: decided apart from {!members}, and only QUALIFIED
@@ -538,10 +537,7 @@ let absorb ~(into : t) (t : t) =
   copy t.modules into.modules
 
 (* A callee under type constraints or coercions is the path it wraps. *)
-let rec peel expr =
-  match expr.pexp_desc with
-  | Pexp_constraint (inner, _) | Pexp_coerce (inner, _, _) -> peel inner
-  | _ -> expr
+let peel = Ocaml_source.peel
 
 (** The resolution of [expr], a claim name's identifier under any constraints, where it is one. *)
 let resolve (t : t) expr =

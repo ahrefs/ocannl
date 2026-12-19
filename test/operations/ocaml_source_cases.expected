@@ -1,0 +1,30 @@
+parse error in a scanned .ml names the file: true
+parse error in a scanned .mli names the file: true
+parsed AST location carries the stamped file name: true
+parsed AST location shifts byte offsets while keeping line 1: true
+strips Pexp_constraint: true
+strips Pexp_coerce: true
+strips Pexp_coerce with subtype: true
+strips mixed nested constraint and coercion: true
+components_opt flattens plain paths: true
+components_opt returns None on Lapply: true
+all_components descends through Lapply: true
+last_opt reads plain terminal component: true
+last_opt returns None on Lapply: true
+head finds leading identifier across Ldot and Lapply: true
+with_tree writes nested relative files: true
+with_tree removes its scratch tree after returning: true
+with_tree refuses an absolute path: true
+with_tree refuses a parent-traversal path: true
+remove_tree removes a tree containing a read-only directory: true
+remove_tree is a no-op on an absent path: true
+remove_tree removes a tree containing a directory symlink: true
+remove_tree never follows a directory symlink into its target: true
+Verdict_scan.floor_census resolves Verdict claims exported by an included local functor: true
+Tensorized_census_scan.unjudged tracks execution helpers exported by an included local functor: true
+reads length modifier and conversion together: true
+counts dynamic * width and precision arguments: true
+distinguishes trailing % from unterminated modifiers: true
+is_test_dir recognizes test/ and */test/ paths: true
+is_test_source selects test/ and arrayjit/test/ .ml files, excluding ppx _expected.ml: true
+is_test_source honors include_arrayjit_test and include_ppx_expected flags: true

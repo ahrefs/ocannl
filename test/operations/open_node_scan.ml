@@ -25,19 +25,16 @@ let tnode_mli_path = "arrayjit/lib/tnode.mli"
    source's to fix, and any other exception is the reader's own defect. [read] is a thunk so the
    refusal control can plant the defect. *)
 let reading_or_refusal ~fail ~what read =
-  match Test_scan.Scan_attempt.run read with
-  | Scanned result -> Some result
-  | Unparsed why ->
+  Test_scan.Scan_attempt.or_none read
+    ~on_unparsed:(fun why ->
       fail
-        (Printf.sprintf "%s does not parse as OCaml (%s), so its creators went unchecked" what why);
-      None
-  | Raised exn ->
+        (Printf.sprintf "%s does not parse as OCaml (%s), so its creators went unchecked" what why))
+    ~on_raised:(fun exn ->
       fail
         (Printf.sprintf
            "the open-node reader raised %s on %s, which parses -- a defect in the scanner rather \
             than in the source"
-           exn what);
-      None
+           exn what))
 
 (* [sources] maps each relative path to its content: tnode.ml derives the creators, tnode.mli
    declares the exported ones. *)

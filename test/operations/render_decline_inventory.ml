@@ -277,7 +277,7 @@ let scan_source ~file content : site list * problem list =
         super#pattern pattern
     end
   in
-  iterator#structure (Read.structure_of content);
+  iterator#structure (Read.structure_with_inlined_functors content);
   (List.rev !sites, List.rev !problems)
 
 (* The section's top-level bullets, each its start line and continuation lines joined by single
@@ -425,7 +425,10 @@ let audit ~sources ~note : site list * entry list * problem list =
   let reasons = Hash_set.create (module String) and oracle_raised = ref [] in
   List.iter sources ~f:(fun (file, content) ->
       if String.equal (Stdlib.Filename.basename file) oracle_file then
-        match Test_scan.Scan_attempt.run (fun () -> oracle_reasons (Read.structure_of content)) with
+        match
+          Test_scan.Scan_attempt.run (fun () ->
+              oracle_reasons (Read.structure_with_inlined_functors ~file content))
+        with
         | Scanned found -> Hash_set.iter found ~f:(Hash_set.add reasons)
         | Unparsed _ -> (* reported by the site scan above *) ()
         | Raised exn -> oracle_raised := Scanner_raised (file, exn) :: !oracle_raised);

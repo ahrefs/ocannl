@@ -100,22 +100,20 @@ let refuse_unreadable_patterns ~fail patterns =
    defect. *)
 let read_source_or_refusal ?(reader = fun ~source content -> Scan.read ~source content) ~fail
     ~source content =
-  match Test_scan.Scan_attempt.run (fun () -> reader ~source content) with
-  | Scanned reading -> Some reading
-  | Unparsed where ->
+  Test_scan.Scan_attempt.or_none
+    ~on_unparsed:(fun where ->
       fail
         (Printf.sprintf
            "%s is among the sources this check scans and does not parse as OCaml (%s) -- if it is \
             a build artifact rather than a source, exclude it beside the `.pp.ml` expansions"
-           source where);
-      None
-  | Raised exn ->
+           source where))
+    ~on_raised:(fun exn ->
       fail
         (Printf.sprintf
            "the cache-directory reader raised %s on %s, which parses -- a defect in the scanner \
             rather than in the source, so the directories it names went unchecked"
-           exn source);
-      None
+           exn source))
+    (fun () -> reader ~source content)
 
 let checked_name ~fail ~source ~line ~spelling = function
   | Scan.Names name when Scan.covered_by_glob name -> Some name

@@ -140,25 +140,8 @@ let is_setext_underline line =
      || String.count body ~f:(Fn.non (Char.equal '-')) = 0)
 
 (** A fence delimiter: up to three spaces, then at least three [`] or [~], as (character, run
-    length, whatever follows). A fence closes only on the same character, a run at least as long,
-    and nothing after it — so a three-backtick line inside a four-backtick fence is content, and
-    released history that quotes one cannot reopen the file's structure. *)
-let fence_at line =
-  let n = String.length line in
-  let start = indent_of line in
-  if start > block_indent || start >= n then None
-  else
-    let c = line.[start] in
-    if not (Char.equal c '`' || Char.equal c '~') then None
-    else
-      let rec run j = if j < n && Char.equal line.[j] c then run (j + 1) else j in
-      let stop = run start in
-      let info = String.strip (String.drop_prefix line stop) in
-      (* A backtick fence's info string cannot itself contain a backtick, so such a line opens no
-         block. Accepting it would swallow the structure that follows until some later delimiter. *)
-      if stop - start >= 3 && not (Char.equal c '`' && String.contains info '`') then
-        Some (c, stop - start, info)
-      else None
+    length, stripped info string). Shared with {!Test_scan.Agent_notes_scan.fence_info}. *)
+let fence_at = Test_scan.Agent_notes_scan.fence_info
 
 let opens_fence line = Option.is_some (fence_at line)
 

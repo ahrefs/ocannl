@@ -75,7 +75,7 @@ let env_var_reads_in_source content =
         super#expression expr
     end
   in
-  iterator#structure (structure_of content);
+  iterator#structure (structure_with_inlined_functors content);
   List.rev !found
 
 (** The environment variables ppx_minidebug reads while preprocessing [content]: the argument of
@@ -86,7 +86,7 @@ let env_var_reads_in_source content =
     extension, and a text scan would read a mention as a declaration -- exactly the class of defect
     that made this module parse in the first place. *)
 let tracing_gates_in_source content =
-  structure_of content
+  structure_with_inlined_functors content
   |> List.filter_map ~f:(fun item ->
       match item.pstr_desc with
       | Pstr_extension (({ txt; _ }, payload), _) when String.equal txt tracing_gate_extension -> (
@@ -101,7 +101,7 @@ let tracing_gates_in_source content =
     module, module type, exception, external, class). Used to verify that backend-default marker
     targets name real top-level definitions in their owning module. *)
 let top_level_definition_names content =
-  let ast = structure_of content in
+  let ast = structure_with_inlined_functors content in
   List.concat_map ast ~f:(fun item ->
       match item.pstr_desc with
       | Pstr_value (_, bindings) ->
@@ -277,7 +277,7 @@ let generated_init = "init"
     initializer in a library module, where a false call costs a moved module and a missed one an
     initializer running in every executable that links the library. *)
 let generated_init_calls_in_source content =
-  let structure = structure_of content in
+  let structure = structure_with_inlined_functors content in
   let aliases, opened, _open_ranges = module_bindings_of structure ~wanted:generated_module in
   let is_the_call path =
     names_function_of ~wanted:generated_module ~aliases ~opened ~fn:generated_init path
@@ -316,7 +316,7 @@ let could_call_generated_init content = String.is_substring content ~substring:g
     (gh-ocannl-798). This source pass remains an approximation rather than a typed OCaml
     environment. *)
 let module_reference_sites content ~paths =
-  let structure = structure_of content in
+  let structure = structure_with_inlined_functors content in
   let rec starts_with components path =
     match (components, path) with
     | _, [] -> true
@@ -657,7 +657,7 @@ let label_uses content =
         super#expression expr
     end
   in
-  iterator#structure (structure_of content);
+  iterator#structure (structure_with_inlined_functors content);
   List.rev !uses
 
 type definition = { start : int; stop : int; name : string option; top_level : bool }
@@ -688,7 +688,7 @@ type definition = { start : int; stop : int; name : string option; top_level : b
     [top_level] is what an exemption may rely on. *)
 
 let definitions content =
-  let ast = structure_of content in
+  let ast = structure_with_inlined_functors content in
   let root_bindings =
     List.concat_map ast ~f:(fun item ->
         match item.pstr_desc with
@@ -826,7 +826,7 @@ let top_level_key_reach ?(external_keys = fun (_ : string list) -> [])
     ?(functor_bodies = false) ?(on_lazy = fun ~holder:_ ~at:_ (_ : string list) -> ()) content =
   (* The names a binding is credited under: its simple name. *)
   let names_of pattern = Option.to_list (pattern_name pattern) in
-  let structure = structure_of content in
+  let structure = structure_with_inlined_functors content in
   (* The top-level [module X = Y] aliases in scope at the item being walked, each target already
      expanded through the aliases in scope where it was written (gh-ocannl-1430): so one step of
      lookup is the whole expansion, and an alias written later can neither reach back to an earlier
@@ -1293,7 +1293,7 @@ let value_paths_in_source content =
         super#expression expr
     end
   in
-  iterator#structure (structure_of content);
+  iterator#structure (structure_with_inlined_functors content);
   List.rev !found
 
 (** Which top-level values of a module STATE one of [literals] -- set a setting rather than read it
@@ -1317,7 +1317,7 @@ let value_paths_in_source content =
     later unsets it states it. A literal reaching a write through a local binding, or nested modules
     and functor bodies, are not followed. *)
 let stating_reach ~literals ~tables ~table_writes ~writers ~pins content =
-  let structure = structure_of content in
+  let structure = structure_with_inlined_functors content in
   let ident_path expr =
     match expr.pexp_desc with Pexp_ident { txt; _ } -> flatten_module_path txt | _ -> None
   in
@@ -1458,7 +1458,7 @@ let initialization_items content =
         Option.to_list (flatten_module_path txt)
     | _ -> []
   in
-  List.map (structure_of content) ~f:(fun item ->
+  List.map (structure_with_inlined_functors content) ~f:(fun item ->
       let paths = ref [] and literals = ref [] in
       let iterator =
         object
@@ -1688,7 +1688,7 @@ let settings_keys_in_source content =
         super#expression expr
     end
   in
-  iterator#structure (structure_of content);
+  iterator#structure (structure_with_inlined_functors content);
   List.rev !keys
 
 type settings_binding = Local_binding | Unknown_binding
@@ -1786,10 +1786,10 @@ let unqualified_settings_reads content =
     end
   in
   let env = { Lexical_scope.frames = []; modules = Map.empty (module String) } in
-  (* Walk the original parsed structure rather than {!structure_of}: inlining a functor body at its
-     [include] site would move the body past a later [let settings = …] and change its lexical
-     scope. *)
-  ignore (walker#structure env (Parse.implementation (Lexing.from_string content)) : structure);
+  (* Walk the original parsed structure rather than {!structure_with_inlined_functors}: inlining a
+     functor body at its [include] site would move the body past a later [let settings = …] and
+     change its lexical scope. *)
+  ignore (walker#structure env (Ocaml_source.parse content) : structure);
   List.rev !found |> List.filter ~f:(fun offset -> not (Hash_set.mem blessed offset))
 
 (** Every configuration read of a file — [arg_name] call sites and {!settings_keys_in_source} —
@@ -1809,9 +1809,7 @@ let library_wrappers = [ "Context"; "Ir"; "Ocannl"; "Ocannl_tensor"; "Utils" ]
 
 (** Whether an interface ([.mli]) exposes any top-level module alias ([module M = Target]). *)
 let interface_has_module_alias content =
-  List.exists
-    (Parse.interface (Lexing.from_string content))
-    ~f:(fun item ->
+  List.exists (Ocaml_source.parse_interface content) ~f:(fun item ->
       match item.psig_desc with
       | Psig_module { pmd_type = { pmty_desc = Pmty_alias _; _ }; _ } -> true
       | _ -> false)
@@ -1819,7 +1817,7 @@ let interface_has_module_alias content =
 (** Whether an implementation ([.ml], used when no [.mli] restricts its surface) exposes any
     top-level module alias ([module M = Target]). *)
 let structure_has_module_alias content =
-  List.exists (structure_of content) ~f:(fun item ->
+  List.exists (structure_with_inlined_functors content) ~f:(fun item ->
       match item.pstr_desc with
       | Pstr_module { pmb_expr; _ } -> (
           match (unwrap_module_expr pmb_expr).pmod_desc with Pmod_ident _ -> true | _ -> false)
@@ -1916,7 +1914,7 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
     Hashtbl.find_or_add file_includes_cache on_disk ~default:(fun () ->
         let mods = ref [] and functors = ref [] in
         List.iter
-          (structure_of (Stdio.In_channel.read_all on_disk))
+          (structure_with_inlined_functors ~file:on_disk (Stdio.In_channel.read_all on_disk))
           ~f:(fun item ->
             match item.pstr_desc with
             | Pstr_include { pincl_mod; _ } -> (
@@ -2013,7 +2011,7 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
         | None -> (false, Set.empty (module String))
         | Some on_disk ->
             List.fold
-              (structure_of (Stdio.In_channel.read_all on_disk))
+              (structure_with_inlined_functors ~file:on_disk (Stdio.In_channel.read_all on_disk))
               ~init:(false, Set.empty (module String))
               ~f:(fun (has_inc, subs) item ->
                 match item.pstr_desc with

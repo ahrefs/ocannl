@@ -125,20 +125,10 @@ let positions_of rule =
    per interpolation, in order. A [[%string]] whose literal does not split and parse keeps its own
    name, and is refused when it mentions a reference name. *)
 let interpolations_tag = "string.interpolations"
-
-let parse ~file source =
-  let lexbuf = Lexing.from_string source in
-  Lexing.set_filename lexbuf file;
-  Parse.implementation lexbuf
-
-let line (loc : Location.t) = loc.loc_start.pos_lnum
+let parse ~file source = Ocaml_source.parse ~file source
+let line = Ocaml_source.line
 let key (loc : Location.t) = (loc.loc_start.pos_cnum, loc.loc_end.pos_cnum)
-
-let rec components = function
-  | Longident.Lident s -> Some [ s ]
-  | Ldot (p, s) -> Option.map (components p) ~f:(fun c -> c @ [ s ])
-  | Lapply _ -> None
-
+let components = Ocaml_source.components_opt
 let rec last = function Longident.Lident s | Ldot (_, s) -> s | Lapply (_, p) -> last p
 
 (* The value of each [%{...}] of a [[%string]] literal, with its offset, split as ppx_string v0.17
@@ -225,10 +215,7 @@ let interpolates_reference ~is_reference items =
   finder#structure items;
   !found
 
-let rec peel e =
-  match e.pexp_desc with
-  | Pexp_constraint (inner, _) | Pexp_coerce (inner, _, _) -> peel inner
-  | _ -> e
+let peel = Ocaml_source.peel
 
 (* Whether each value identifier's name -- unqualified, or its module head -- is bound by the source
    where it is spelled, keyed by the identifier's location. *)

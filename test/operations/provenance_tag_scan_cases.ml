@@ -994,11 +994,4 @@ let () =
       "puts 4:fixture-consume at Store, but it is minted in arrayjit/lib/low_level.ml \
        instantiate_computations"
     (run ());
-  let rec remove path =
-    if Stdlib.Sys.is_directory path then (
-      Array.iter (Stdlib.Sys.readdir path) ~f:(fun name ->
-          remove (Stdlib.Filename.concat path name));
-      Unix.rmdir path)
-    else Unix.unlink path
-  in
-  remove root
+  Test_utils.remove_tree root

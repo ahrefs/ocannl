@@ -263,7 +263,7 @@ module Literals = struct
           module_expr ~outer arg
       | _ -> (visitor outer)#module_expr me
     in
-    items ~outer:"<top>" (Parse.implementation (Lexing.from_string content));
+    items ~outer:"<top>" (Test_scan.Ocaml_source.parse content);
     List.rev !found
 
   type exemption = { e_file : string; e_binding : string; e_count : int }

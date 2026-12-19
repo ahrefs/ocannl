@@ -2860,7 +2860,7 @@ let matrix_expected family = function
 let matrix_cell_helpers ?(claims = quantified_claims) source =
   match
     Test_scan.Scan_attempt.run (fun () ->
-        claims (Sources.structure_of source)
+        claims (Sources.structure_with_inlined_functors source)
         |> List.map ~f:(fun claim -> claim.helper)
         |> List.dedup_and_sort ~compare:String.compare)
   with
@@ -3011,7 +3011,7 @@ let colliding_exemptions definitions =
 let run_quantified_helper_controls () =
   List.map quantified_helper_controls ~f:(fun (label, source, expected) ->
       let found =
-        quantified_claims (Sources.structure_of source)
+        quantified_claims (Sources.structure_with_inlined_functors source)
         |> List.map ~f:(fun claim -> claim.helper)
         |> List.dedup_and_sort ~compare:String.compare
       in
@@ -3199,7 +3199,7 @@ let refuse_colliding_quantified ~fail colliding =
 
 let run_shadowed_quantified_control ?(helper = "close") ?(site_kind = "definitions") label fixture =
   let colliding =
-    quantified_claims (Sources.structure_of fixture)
+    quantified_claims (Sources.structure_with_inlined_functors fixture)
     |> definition_sites ~source:"fixture"
     |> colliding_exemptions
   in
@@ -6031,7 +6031,9 @@ let read_skip_lists ~fail ~source ~census content =
    named as such rather than as a syntax error. [readers] is a parameter so the control below can
    plant the defect. *)
 let all_readers content =
-  let claims, probe_tokens = Provenance.claims_and_probe_tokens (Sources.structure_of content) in
+  let claims, probe_tokens =
+    Provenance.claims_and_probe_tokens (Sources.structure_with_inlined_functors content)
+  in
   ( Scan.scan content,
     (quantified_findings claims, probe_tokens),
     Scan.dialect_census content,
@@ -8007,7 +8009,9 @@ let () =
   |ocaml}
     ^ parent
   in
-  let _, findings = Provenance.claims_and_probe_tokens (Sources.structure_of source) in
+  let _, findings =
+    Provenance.claims_and_probe_tokens (Sources.structure_with_inlined_functors source)
+  in
   let found = List.map findings ~f:snd in
   (* Pin the exact refusal independently of the emitted format. The manifest also extracts the
      literal at the failure site. *)
@@ -8700,7 +8704,7 @@ let run_agreement_controls () =
           ( "quantified",
             reading
               (List.map
-                 (quantified_claims (Sources.structure_of source))
+                 (quantified_claims (Sources.structure_with_inlined_functors source))
                  ~f:(fun claim -> claim.ambiguous)) );
           ( "line-break",
             reading
@@ -8731,7 +8735,7 @@ let run_agreement_controls () =
 let run_ambiguous_remedy_controls () =
   let remedy prelude =
     quantified_claims
-      (Sources.structure_of
+      (Sources.structure_with_inlined_functors
          (prelude ^ "let () = Verdict.p \"all rows pass\" (List.for_all rows ~f:Fn.id)"))
     |> List.map ~f:(quantified_failure "fixture.ml")
     |> List.map ~f:(fun message -> String.is_substring message ~substring:"qualify it")
@@ -8747,7 +8751,7 @@ let run_ambiguous_remedy_controls () =
       List.for_all [ "definite else Verdict.p"; "Verdict.p else definite" ] ~f:(fun branches ->
           List.equal Bool.equal
             (quantified_claims
-               (Sources.structure_of
+               (Sources.structure_with_inlined_functors
                   ("let definite = Verdict.p\nopen Other\nlet () = (if c then " ^ branches
                  ^ ") \"all rows pass\" (List.for_all rows ~f:Fn.id)"))
             |> List.map ~f:(fun claim -> claim.ambiguous))
@@ -8765,7 +8769,7 @@ let () =
   (match Option.bind (List.nth (Array.to_list argv) 1) ~f:refusal_fixture with
   | None -> ()
   | Some source ->
-      let claims = quantified_claims (Sources.structure_of source) in
+      let claims = quantified_claims (Sources.structure_with_inlined_functors source) in
       if List.is_empty claims then (
         eprintf "the planted fixture produced no finding\n";
         Stdlib.exit 2);

@@ -88,15 +88,7 @@ let gh2347_saved_winner =
 
 let with_temp_dir f =
   let dir = Stdlib.Filename.temp_dir "ocannl_wf_test_" "" in
-  let rec rm_rf path =
-    if Stdlib.Sys.file_exists path then
-      if Stdlib.Sys.is_directory path then (
-        Array.iter (Stdlib.Sys.readdir path) ~f:(fun name ->
-            rm_rf (Stdlib.Filename.concat path name));
-        Unix.rmdir path)
-      else Stdlib.Sys.remove path
-  in
-  Exn.protect ~f:(fun () -> f dir) ~finally:(fun () -> rm_rf dir)
+  Exn.protect ~f:(fun () -> f dir) ~finally:(fun () -> Test_utils.remove_tree dir)
 
 let write_file path data =
   Out_channel.with_file ~binary:true path ~f:(fun oc -> Out_channel.output_string oc data)

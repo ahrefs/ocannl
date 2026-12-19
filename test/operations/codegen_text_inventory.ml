@@ -919,7 +919,7 @@ let () =
   let support_modules =
     List.filter_map support_files ~f:(fun (name, on_disk) ->
         let contents = read on_disk in
-        match Attempt.run (fun () -> ignore (Scan.structure_of contents)) with
+        match Attempt.run (fun () -> ignore (Test_scan.Ocaml_source.parse ~file:name contents)) with
         | Attempt.Unparsed _ -> None
         | Attempt.Raised exn ->
             raised := (name, exn) :: !raised;
@@ -930,7 +930,11 @@ let () =
                   let mli_name = stem ^ ".mli" in
                   Option.bind (Map.find mli_by_path mli_name) ~f:(fun mli_on_disk ->
                       let mli_contents = read mli_on_disk in
-                      match Attempt.run (fun () -> ignore (Scan.interface_of mli_contents)) with
+                      match
+                        Attempt.run (fun () ->
+                            ignore
+                              (Test_scan.Ocaml_source.parse_interface ~file:mli_name mli_contents))
+                      with
                       | Attempt.Scanned () -> Some mli_contents
                       | Attempt.Unparsed _ ->
                           unparsed := mli_name :: !unparsed;
@@ -1017,7 +1021,7 @@ let () =
      such text; the members are the test sources reaching them, or reaching such text directly. *)
   let parses (name, on_disk) =
     let contents = read on_disk in
-    match Attempt.run (fun () -> ignore (Scan.structure_of contents)) with
+    match Attempt.run (fun () -> ignore (Test_scan.Ocaml_source.parse ~file:name contents)) with
     | Attempt.Scanned () -> Some (Exec.module_name_of_path name, contents)
     | Attempt.Unparsed _ | Attempt.Raised _ ->
         (* A test-root source that fails here failed the census above already. *)

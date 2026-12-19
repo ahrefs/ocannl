@@ -572,9 +572,8 @@ let scan support structure =
   (sites, !exports)
 
 let parse ?(name = "") source =
-  let lexbuf = Lexing.from_string source in
-  Lexing.set_filename lexbuf name;
-  Parse.implementation lexbuf
+  let file = if String.is_empty name then None else Some name in
+  Ocaml_source.parse ?file source
 
 let read ?(support = no_support) source = fst (scan support (parse source))
 

@@ -78,23 +78,7 @@ let status ~path ~line ~declared = function
   | [ language ] when declared && not (String.is_prefix language ~prefix:"doc-") -> Unchecked
   | _ -> fail path line "expected ocaml doc-check=<group> or ocaml doc-skip <reason>"
 
-let fence line =
-  let trimmed = String.lstrip line in
-  let indent = String.length line - String.length trimmed in
-  if
-    indent > 3
-    || String.length trimmed < 3
-    || not (String.for_all (String.prefix line indent) ~f:(Char.equal ' '))
-  then None
-  else
-    let c = trimmed.[0] in
-    if not (Char.equal c '`' || Char.equal c '~') then None
-    else
-      let rec count n =
-        if n < String.length trimmed && Char.equal trimmed.[n] c then count (n + 1) else n
-      in
-      let n = count 0 in
-      if n < 3 then None else Some (c, n, String.strip (String.drop_prefix trimmed n))
+let fence = Agent_notes_scan.fence_info
 
 (** [line] inside one level of block quote: its [>] marker (after up to three spaces) and one
     following space removed. *)

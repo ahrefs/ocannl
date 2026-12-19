@@ -616,7 +616,7 @@ let stated_mode structure =
 
 let read content =
   (* Parsed once: the claim reader and both pin readers walk the same structure. *)
-  let structure = Parse.implementation (Lexing.from_string content) in
+  let structure = Test_scan.Ocaml_source.parse content in
   let lexemes = Prose_lexemes.of_source content in
   let literals =
     List.filter lexemes ~f:(fun (l : Prose_lexemes.t) ->

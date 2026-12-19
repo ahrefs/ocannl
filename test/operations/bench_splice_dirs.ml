@@ -17,14 +17,7 @@ module Cache_plant = Test_utils.Cache_plant
    directory, and removed at both ends of the run. *)
 let control_cache_dir = "autotune_cache_splice_control"
 let treatment_cache_dir = "autotune_cache_splice_treatment"
-
-let rec remove_tree path =
-  if Stdlib.Sys.file_exists path then
-    if Stdlib.Sys.is_directory path then (
-      Array.iter (Stdlib.Sys.readdir path) ~f:(fun f -> remove_tree (Stdlib.Filename.concat path f));
-      Stdlib.Sys.rmdir path)
-    else Stdlib.Sys.remove path
-
+let remove_tree = Test_utils.remove_tree
 let sched s : SC.saved_schedule = SC.saved_schedule_of_sexp (Sexplib.Sexp.of_string s)
 
 let split f =

@@ -182,12 +182,19 @@ let backend_selector_entries =
 
 let backend_callback_entries = [ [ "Backends"; "with_backend" ]; [ "Backends"; "query" ] ]
 
-(** Closed list of backend compilation and execution entry points outside the scanned support roots.
-    A [Staged_compilation] construction counts toward the GPU kernel-execution census only when its
-    file also reaches at least one of these, a {!compiler_entries} reference, a
-    [compile_lowered]/[link] call on an unpacked first-class backend module, or a support-library
-    harness value closing onto one (gh-ocannl-2537). *)
-let compile_entries : string list list =
+(** Role of a library compilation/execution entry point (audit TS-7, ahrefs/ocannl#2939):
+    [Direct_execute] entries both qualify [Staged] kernel-execution reach here and serve as the
+    library execution forms of {!Tensorized_census_scan.forms}; [Compile] entries qualify
+    compilation/execution reach here only. *)
+type entry_role = Compile | Direct_execute
+
+type compile_entry = { entry_path : string list; role : entry_role }
+
+(** Closed table of backend compilation and execution entry points outside the scanned support
+    roots, each carrying its {!entry_role}. Every path is verified against compiled [.cmi]
+    interfaces by [codegen_text_inventory]. *)
+let entries : compile_entry list =
+  let entry role entry_path = { entry_path; role } in
   let autotune_make_fns =
     [
       "compile_advisory";
@@ -206,28 +213,43 @@ let compile_entries : string list list =
   let driver_fns = [ "compile"; "compile_outcome"; "dispatch" ] in
   let driver_stage_fns = [ "compile_lowered_outcome"; "link_outcome" ] in
   let stage_fns = [ "compile_lowered"; "link" ] @ driver_stage_fns in
-  List.map (("run" :: driver_fns) @ stage_fns) ~f:(fun fn -> [ "Context"; fn ])
-  @ List.map (driver_fns @ driver_stage_fns) ~f:(fun fn -> [ "Autotune"; "Context_driver"; fn ])
+  entry Direct_execute [ "Context"; "run" ]
+  :: List.map (driver_fns @ stage_fns) ~f:(fun fn -> entry Compile [ "Context"; fn ])
+  @ List.map (driver_fns @ driver_stage_fns) ~f:(fun fn ->
+      entry Compile [ "Autotune"; "Context_driver"; fn ])
   @ [
-      [ "Train"; "to_routine" ];
-      [ "Train"; "run" ];
-      [ "Train"; "run_once" ];
-      [ "Train"; "forward_once" ];
-      [ "Train"; "update_once" ];
-      [ "Train"; "init_params" ];
-      [ "Train"; "tune_placements" ];
-      [ "Mixed_prec"; "scaled_step" ];
-      [ "Mixed_prec"; "gated_step" ];
-      [ "Calibrate"; "stream" ];
-      [ "Calibrate"; "working_set" ];
-      [ "Calibrate"; "issue_sweep" ];
-      [ "Calibrate"; "launch_sweep" ];
+      entry Compile [ "Train"; "to_routine" ];
+      entry Direct_execute [ "Train"; "run" ];
+      entry Direct_execute [ "Train"; "run_once" ];
+      entry Direct_execute [ "Train"; "forward_once" ];
+      entry Direct_execute [ "Train"; "update_once" ];
+      entry Compile [ "Train"; "init_params" ];
+      entry Compile [ "Train"; "tune_placements" ];
+      entry Compile [ "Mixed_prec"; "scaled_step" ];
+      entry Compile [ "Mixed_prec"; "gated_step" ];
+      entry Compile [ "Calibrate"; "stream" ];
+      entry Compile [ "Calibrate"; "working_set" ];
+      entry Compile [ "Calibrate"; "issue_sweep" ];
+      entry Compile [ "Calibrate"; "launch_sweep" ];
     ]
   @ List.concat_map named_backend_modules ~f:(fun m ->
-      List.map backend_ops ~f:(fun op -> [ m; op ]))
-  @ List.map autotune_make_fns ~f:(fun fn -> [ "Autotune"; fn ])
-  @ List.map autotune_make_fns ~f:(fun fn -> [ "Autotune"; "Make"; fn ])
-  @ List.map autotune_make_fns ~f:(fun fn -> [ "Autotune_core"; "Make"; fn ])
+      List.map backend_ops ~f:(fun op -> entry Compile [ m; op ]))
+  @ List.map autotune_make_fns ~f:(fun fn -> entry Compile [ "Autotune"; fn ])
+  @ List.map autotune_make_fns ~f:(fun fn -> entry Compile [ "Autotune"; "Make"; fn ])
+  @ List.map autotune_make_fns ~f:(fun fn -> entry Compile [ "Autotune_core"; "Make"; fn ])
+
+(** Closed list of backend compilation and execution entry points outside the scanned support roots.
+    Derived from {!entries}. A [Staged_compilation] construction counts toward the GPU
+    kernel-execution census only when its file also reaches at least one of these, a
+    {!compiler_entries} reference, a [compile_lowered]/[link] call on an unpacked first-class
+    backend module, or a support-library harness value closing onto one (gh-ocannl-2537). *)
+let compile_entries : string list list = List.map entries ~f:(fun e -> e.entry_path)
+
+(** The [Direct_execute] subset of {!entries}, consumed by {!Tensorized_census_scan.forms}. *)
+let execute_entries : string list list =
+  List.filter_map entries ~f:(function
+    | { entry_path; role = Direct_execute } -> Some entry_path
+    | { role = Compile; _ } -> None)
 
 (** Known parent-module -> exported-submodule relationships among library modules, used so a later
     [open] of an exporting module overrides an earlier local module binding of that submodule name
@@ -1645,7 +1667,7 @@ let make_walker ~harness ~self ~on_item ~on_include ~on_clear_prefix =
     cannot read would leave its callers off the census silently. *)
 let harness modules =
   let parsed =
-    List.map modules ~f:(fun (name, contents) -> (name, Codegen_text_scan.structure_of contents))
+    List.map modules ~f:(fun (name, contents) -> (name, Ocaml_source.parse ~file:name contents))
   in
   let names = Set.of_list (module String) (List.map parsed ~f:fst) in
   let step harness prev_exported =
@@ -1756,7 +1778,7 @@ let base_routes harness routes =
     file also reaches backend compilation or execution (gh-ocannl-2537). Raises if [contents] does
     not parse. *)
 let classify harness ~contents =
-  let structure = Codegen_text_scan.structure_of contents in
+  let structure = Ocaml_source.parse contents in
   let walker, empty_env, routes_ref, compiles_ref, _ =
     make_walker ~harness ~self:None
       ~on_item:(fun _ ~routes:_ ~compiles:_ ~carrier:_ ~callback:_ -> ())
@@ -1785,7 +1807,7 @@ let restrict harness ~keep routes =
     that an entry is still a name the tree uses, whether or not the file is a member. Raises if
     [contents] does not parse. *)
 let entries_named ~contents =
-  let structure = Codegen_text_scan.structure_of contents in
+  let structure = Ocaml_source.parse contents in
   let walker, empty_env, _, _, entries_ref =
     make_walker ~harness:empty_harness ~self:None
       ~on_item:(fun _ ~routes:_ ~compiles:_ ~carrier:_ ~callback:_ -> ())

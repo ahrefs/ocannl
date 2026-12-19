@@ -734,11 +734,4 @@ let () =
   done;
   check "shipping scanner refuses an emptied arrayjit source root" ~exit:1
     ~message:"arrayjit/test/: source inventory below floor" (run ());
-  let rec remove path =
-    if Stdlib.Sys.is_directory path then (
-      Array.iter (Stdlib.Sys.readdir path) ~f:(fun name ->
-          remove (Stdlib.Filename.concat path name));
-      Unix.rmdir path)
-    else Unix.unlink path
-  in
-  remove root
+  Test_utils.remove_tree root

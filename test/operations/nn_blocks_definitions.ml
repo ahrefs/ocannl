@@ -84,7 +84,7 @@ let%op inconsistent () x = x + ({ c3 = 0.; o = [ 3 ] } + { c4 = 0.; o = [ 4 ] })
    expansion itself: the list above is held to it, so a new schemed block needs its trial. *)
 let schemed_at_unit =
   let text = Stdio.In_channel.read_all "../../lib/nn_blocks.ml" in
-  Ppx_ocannl.schemed_definitions (Ppxlib.Parse.implementation (Lexing.from_string text))
+  Ppx_ocannl.schemed_definitions (Test_scan.Ocaml_source.parse ~file:"lib/nn_blocks.ml" text)
   |> List.filter_map ~f:(fun (name, at_unit) -> if at_unit then Some name else None)
   |> List.dedup_and_sort ~compare:String.compare
 
