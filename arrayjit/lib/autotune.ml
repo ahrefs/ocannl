@@ -12853,6 +12853,74 @@ module Make (D : Driver) = struct
             st.pool.round <- [])
     done
 
+  (* Phase 8 (beam finals): re-time near-tie incumbents from the final beam and displaced pools
+     together in adjacent windows and crown the finals winner (gh-ocannl-1635). *)
+  let run_beam_finals (env : search_env) (st : search_state) =
+    (* gh-ocannl-1635: the beam finals ([finals_contenders]). The pool is every entry the search
+       ranked as an incumbent: the final beam first, then [displaced], each entry once. Its
+       contenders are recompiled from their saved forms -- every candidate's buffers went at its
+       timing (gh-ocannl-1326) -- and re-timed by [finals_readings], each under its own label and
+       digest. The crown then follows the finals' readings alone; [best_ms] stays the crown's search
+       reading, the number its label, spread and digest were recorded with. A contender left with no
+       reading makes the finals inconclusive, and the crown is then the first readings' head, as
+       without finals. Neither a refused window nor the budget marks the search as cut: every
+       candidate the menu proposed was already timed. *)
+    let finals_pool =
+      let seen_digests = Hash_set.create (module String) in
+      List.filter (st.pool.beam @ st.pool.displaced) ~f:(fun ((c : compiled), _) ->
+          if Hash_set.mem seen_digests c.digest_after then false
+          else (
+            Hash_set.add seen_digests c.digest_after;
+            true))
+    in
+    let contenders =
+      finals_contenders ~margin:env.cfg.finals_margin ~width:env.cfg.beam_width finals_pool
+    in
+    let label_of (c : compiled) =
+      Option.value
+        (Hashtbl.find st.digests.label_by_digest c.digest_after)
+        ~default:(dshort c.digest_after)
+    in
+    if not (List.is_empty contenders) then
+      if not (budget_allows_finals env st) then
+        logf "finals: skipped, the budget is spent (%d contender(s))" (List.length contenders)
+      else (
+        logf "finals: %d contender(s) re-timed together: %s" (List.length contenders)
+          (String.concat ~sep:"; "
+             (List.map contenders ~f:(fun (c, ms) ->
+                  Printf.sprintf "%s %.4f ms (digest %s)" (label_of c) ms (dshort c.digest_after))));
+        (* No total, like the playoff's: a finals window is no attempt, so no candidate line follows
+           the phase. *)
+        progress_phase_begin env st Finals None;
+        let readings =
+          finals_readings env st ~what:"finals" ~counts:st.beam_finals.beam_finals_counts
+            (List.map contenders ~f:(fun ((c : compiled), _) ->
+                 (label_of c, spec_of_form c.form, Some c.digest_after)))
+        in
+        let scored = List.zip_exn contenders readings in
+        st.beam_finals.finals_record <-
+          List.map scored ~f:(fun ((c, ms), rs) ->
+              {
+                contender_label = label_of c;
+                contender_search_ms = ms;
+                contender_finals_ms = List.min_elt rs ~compare:Float.compare;
+              });
+        let incumbent_digest =
+          Option.map st.pool.best ~f:(fun ((c : compiled), _) -> c.digest_after)
+        in
+        match finals_crown scored with
+        | None ->
+            st.beam_finals.beam_finals_outcome <- Finals_inconclusive;
+            logf "finals: inconclusive, a contender has no admitted reading: the crown stays %s"
+              (Option.value_map st.pool.best ~default:"none" ~f:(fun (c, _) -> label_of c))
+        | Some ((((crown : compiled), first_ms) as e), finals_ms) ->
+            let kept = Option.exists incumbent_digest ~f:(String.equal crown.digest_after) in
+            st.beam_finals.beam_finals_outcome <- (if kept then Finals_kept else Finals_swapped);
+            logf "finals: %s %s (%.4f ms in the finals, %.4f ms in the search)"
+              (if kept then "kept" else "crowned")
+              (label_of crown) finals_ms first_ms;
+            st.pool.best <- Some e)
+
   let tune_in_stream_scope ~settings_guard ~timing_state ?name ?search ?beam_width ?rounds ?repeats
       ?timing ?seed_block_sizes ?cache_dir ?keep_fraction ?max_split_reduce_sites ?timing_ctx
       ?abandon ?call_budget ?report ctx comp bindings : searched =
@@ -13065,78 +13133,7 @@ module Make (D : Driver) = struct
             let sweeps = run_sweeps env st seed_inputs seeds in
             run_recombination_and_playoff env st seeds sweeps;
             run_rounds env st;
-            (* gh-ocannl-1635: the beam finals ([finals_contenders]). The pool is every entry the
-               search ranked as an incumbent: the final beam first, then [displaced], each entry
-               once. Its contenders are recompiled from their saved forms -- every candidate's
-               buffers went at its timing (gh-ocannl-1326) -- and re-timed by [finals_readings],
-               each under its own label and digest. The crown then follows the finals' readings
-               alone; [best_ms] stays the crown's search reading, the number its label, spread and
-               digest were recorded with. A contender left with no reading makes the finals
-               inconclusive, and the crown is then the first readings' head, as without finals.
-               Neither a refused window nor the budget marks the search as cut: every candidate the
-               menu proposed was already timed. *)
-            (let finals_pool =
-               let seen_digests = Hash_set.create (module String) in
-               List.filter (st.pool.beam @ st.pool.displaced) ~f:(fun ((c : compiled), _) ->
-                   if Hash_set.mem seen_digests c.digest_after then false
-                   else (
-                     Hash_set.add seen_digests c.digest_after;
-                     true))
-             in
-             let contenders =
-               finals_contenders ~margin:env.cfg.finals_margin ~width:env.cfg.beam_width finals_pool
-             in
-             let label_of (c : compiled) =
-               Option.value
-                 (Hashtbl.find st.digests.label_by_digest c.digest_after)
-                 ~default:(dshort c.digest_after)
-             in
-             if not (List.is_empty contenders) then
-               if not (budget_allows_finals env st) then
-                 logf "finals: skipped, the budget is spent (%d contender(s))"
-                   (List.length contenders)
-               else (
-                 logf "finals: %d contender(s) re-timed together: %s" (List.length contenders)
-                   (String.concat ~sep:"; "
-                      (List.map contenders ~f:(fun (c, ms) ->
-                           Printf.sprintf "%s %.4f ms (digest %s)" (label_of c) ms
-                             (dshort c.digest_after))));
-                 (* No total, like the playoff's: a finals window is no attempt, so no candidate
-                    line follows the phase. *)
-                 progress_phase_begin env st Finals None;
-                 let readings =
-                   finals_readings env st ~what:"finals" ~counts:st.beam_finals.beam_finals_counts
-                     (List.map contenders ~f:(fun ((c : compiled), _) ->
-                          (label_of c, spec_of_form c.form, Some c.digest_after)))
-                 in
-                 let scored = List.zip_exn contenders readings in
-                 st.beam_finals.finals_record <-
-                   List.map scored ~f:(fun ((c, ms), rs) ->
-                       {
-                         contender_label = label_of c;
-                         contender_search_ms = ms;
-                         contender_finals_ms = List.min_elt rs ~compare:Float.compare;
-                       });
-                 let incumbent_digest =
-                   Option.map st.pool.best ~f:(fun ((c : compiled), _) -> c.digest_after)
-                 in
-                 match finals_crown scored with
-                 | None ->
-                     st.beam_finals.beam_finals_outcome <- Finals_inconclusive;
-                     logf
-                       "finals: inconclusive, a contender has no admitted reading: the crown stays \
-                        %s"
-                       (Option.value_map st.pool.best ~default:"none" ~f:(fun (c, _) -> label_of c))
-                 | Some ((((crown : compiled), first_ms) as e), finals_ms) ->
-                     let kept =
-                       Option.exists incumbent_digest ~f:(String.equal crown.digest_after)
-                     in
-                     st.beam_finals.beam_finals_outcome <-
-                       (if kept then Finals_kept else Finals_swapped);
-                     logf "finals: %s %s (%.4f ms in the finals, %.4f ms in the search)"
-                       (if kept then "kept" else "crowned")
-                       (label_of crown) finals_ms first_ms;
-                     st.pool.best <- Some e));
+            run_beam_finals env st;
             let best_c, best_ms =
               match st.pool.best with Some (c, ms) -> (Some c, ms) | None -> (None, Float.infinity)
             in
