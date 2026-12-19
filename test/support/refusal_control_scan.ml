@@ -58,23 +58,6 @@ let trim_static_run text =
       Char.is_whitespace character
       || List.mem [ ':'; ';'; ','; '.'; '-'; '`'; '('; ')'; '['; ']' ] character ~equal:Char.equal)
 
-let directive_stop format start =
-  let length = String.length format in
-  let rec modifiers index =
-    if index >= length then index
-    else
-      match format.[index] with
-      | '-' | '0' | '+' | ' ' | '#' | '.' | '*' -> modifiers (index + 1)
-      | character when Char.is_digit character -> modifiers (index + 1)
-      | _ -> index
-  in
-  let index = modifiers (start + 1) in
-  if index >= length then length
-  else
-    match format.[index] with
-    | ('l' | 'L' | 'n') when index + 1 < length -> index + 2
-    | _ -> index + 1
-
 let static_runs format =
   let length = String.length format in
   let buffer = Buffer.create length in
@@ -89,12 +72,15 @@ let static_runs format =
     else if not (Char.equal format.[index] '%') then (
       Buffer.add_char buffer format.[index];
       loop (index + 1))
-    else if index + 1 < length && Char.equal format.[index + 1] '%' then (
-      Buffer.add_char buffer '%';
-      loop (index + 2))
-    else (
-      flush ();
-      loop (directive_stop format index))
+    else
+      match Ocaml_source.Printf_format.scan_directive ~allow_underscore:false format index with
+      | Trailing_percent | Unterminated -> flush ()
+      | Directive { stop; conversion = '%'; length_modifier = None; has_modifiers = false; _ } ->
+          Buffer.add_char buffer '%';
+          loop (stop + 1)
+      | Directive { stop; _ } ->
+          flush ();
+          loop (stop + 1)
   in
   loop 0;
   List.rev !found

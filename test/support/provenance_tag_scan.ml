@@ -147,9 +147,7 @@ let citable tag = String.mem (reason tag) '-'
 
 let test_prefix = "test-"
 let is_test_tag tag = String.is_prefix (reason tag) ~prefix:test_prefix
-
-let is_test_source path =
-  String.is_prefix path ~prefix:"test/" || String.is_substring path ~substring:"/test/"
+let is_test_source = Source_inventory.is_test_dir
 
 let binding_name (vb : value_binding) =
   match vb.pvb_pat.ppat_desc with

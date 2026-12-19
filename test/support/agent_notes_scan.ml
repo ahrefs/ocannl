@@ -251,27 +251,29 @@ let run_length line i c =
   done;
   !j - i
 
-(** A fence is a BLOCK: three or more backticks or tildes at the start of a line, after at most
-    three spaces. It is not a code span, however much a run of three backticks looks like one — and
-    reading it as one made a whole fenced block inert and swallowed the report of the fence itself
-    (Codex P2, round 5, by way of a fixture that stopped failing). Deciding it here, in the one pass
-    that owns inert text, is what stops this scan from having two disagreeing notions of a fence. *)
-let fence_at line =
+(** A fence delimiter with its stripped info string: [(char, run_length, info)]. Up to three leading
+    spaces, at least three [`] or [~], and for backtick fences no [`] in the info string (which is
+    what keeps an inline [```foo```] span from opening a block). Shared across the Markdown scans
+    (audit TS-6, ahrefs/ocannl#2939). *)
+let fence_info line =
   let indent = indent_of line in
   if indent > max_block_indent then None
   else
     let c = if indent < String.length line then line.[indent] else ' ' in
     if Char.equal c '`' || Char.equal c '~' then
       let len = run_length line indent c in
+      let info = String.strip (String.drop_prefix line (indent + len)) in
       (* A backtick fence's info string may not contain a backtick, which is precisely what keeps an
          inline ```foo``` span from opening a block. Looking only at the leading run reported a
          perfectly ordinary prose line as an unclosed fenced block (Codex P2, round 6). Tildes carry
          no such restriction, because a tilde run is never a code span. *)
-      let closed_inline =
-        Char.equal c '`' && String.contains (String.drop_prefix line (indent + len)) '`'
-      in
-      if len >= 3 && not closed_inline then Some (c, len) else None
+      let closed_inline = Char.equal c '`' && String.contains info '`' in
+      if len >= 3 && not closed_inline then Some (c, len, info) else None
     else None
+
+(** A fence is a BLOCK: three or more backticks or tildes at the start of a line, after at most
+    three spaces. *)
+let fence_at line = Option.map (fence_info line) ~f:(fun (c, len, _) -> (c, len))
 
 (** Per line, the half-open ranges that are inert; ranges include their delimiters. *)
 let inert_by_line contents =

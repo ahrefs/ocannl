@@ -96,4 +96,33 @@ let () =
           p "remove_tree never follows a directory symlink into its target"
             (Stdlib.Sys.file_exists keep_file);
           Test_utils.remove_tree scratch;
-          p "remove_tree is a no-op on an absent path" (not (Stdlib.Sys.file_exists scratch))))
+          p "remove_tree is a no-op on an absent path" (not (Stdlib.Sys.file_exists scratch))));
+  Verdict.case "Ocaml_source.Printf_format.scan_directive" (fun () ->
+      let open Src.Printf_format in
+      p "reads length modifier and conversion together"
+        (match scan_directive ~allow_underscore:false "%04ld" 0 with
+        | Directive
+            { start = 0; stop = 4; conversion = 'd'; length_modifier = Some 'l'; stars = 0; _ } ->
+            true
+        | _ -> false);
+      p "counts dynamic * width and precision arguments"
+        (match scan_directive ~allow_underscore:true "%*.*f" 0 with
+        | Directive { stop = 4; conversion = 'f'; stars = 2; has_modifiers = true; _ } -> true
+        | _ -> false);
+      p "distinguishes trailing % from unterminated modifiers"
+        (Poly.equal (scan_directive ~allow_underscore:false "end%" 3) Trailing_percent
+        && Poly.equal (scan_directive ~allow_underscore:false "%-12" 0) Unterminated));
+  Verdict.case "Source_inventory test-source selectors" (fun () ->
+      let module Inv = Test_scan.Source_inventory in
+      p "is_test_dir recognizes test/ and */test/ paths"
+        (Inv.is_test_dir "test/operations/a.ml"
+        && Inv.is_test_dir "arrayjit/test/a.mli"
+        && not (Inv.is_test_dir "arrayjit/lib/a.ml"));
+      p "is_test_source selects test/ and arrayjit/test/ .ml files, excluding ppx _expected.ml"
+        (Inv.is_test_source "test/operations/a.ml"
+        && Inv.is_test_source "arrayjit/test/a.ml"
+        && (not (Inv.is_test_source "test/operations/a.mli"))
+        && not (Inv.is_test_source "test/ppx/foo_expected.ml"));
+      p "is_test_source honors include_arrayjit_test and include_ppx_expected flags"
+        ((not (Inv.is_test_source ~include_arrayjit_test:false "arrayjit/test/a.ml"))
+        && Inv.is_test_source ~include_ppx_expected:true "test/ppx/foo_expected.ml"))

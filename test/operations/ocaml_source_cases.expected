@@ -19,3 +19,9 @@ with_tree refuses a parent-traversal path: true
 remove_tree removes a tree containing a read-only directory and symlink: true
 remove_tree never follows a directory symlink into its target: true
 remove_tree is a no-op on an absent path: true
+reads length modifier and conversion together: true
+counts dynamic * width and precision arguments: true
+distinguishes trailing % from unterminated modifiers: true
+is_test_dir recognizes test/ and */test/ paths: true
+is_test_source selects test/ and arrayjit/test/ .ml files, excluding ppx _expected.ml: true
+is_test_source honors include_arrayjit_test and include_ppx_expected flags: true

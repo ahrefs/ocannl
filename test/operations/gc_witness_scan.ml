@@ -36,7 +36,9 @@ open Verdict.Claims
 module Inventory = Test_scan.Source_inventory
 
 let sanctioned = "test/support/gc_witness.ml"
-let in_corpus path = String.is_prefix path ~prefix:"test/" && String.is_suffix path ~suffix:".ml"
+
+let in_corpus path =
+  Inventory.is_test_source ~include_arrayjit_test:false ~include_ppx_expected:true path
 
 type target = Gc | Weak
 

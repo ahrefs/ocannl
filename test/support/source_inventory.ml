@@ -79,3 +79,24 @@ let of_dune_sandbox ~workspace_root ~generated =
 let files inventory = inventory
 let select inventory ~f = List.filter inventory ~f:(fun file -> f file.path)
 let mem inventory path = List.exists inventory ~f:(fun file -> String.equal file.path path)
+
+(** Whether [path] sits under a test directory ([test/] or [*/test/]) (audit TS-8,
+    ahrefs/ocannl#2939). *)
+let is_test_dir path =
+  String.is_prefix path ~prefix:"test/" || String.is_substring path ~substring:"/test/"
+
+let is_ppx_expected path =
+  String.equal (Stdlib.Filename.dirname path) "test/ppx"
+  && String.is_suffix path ~suffix:"_expected.ml"
+
+(** Whether [path] is a repository test [.ml] source under [test/] or (unless
+    [~include_arrayjit_test:false]) [arrayjit/test/]. Excludes [test/ppx/*_expected.ml] expansion
+    goldens by default (pass [~include_ppx_expected:true] to include them). *)
+let is_test_source ?(include_arrayjit_test = true) ?(include_ppx_expected = false) path =
+  let in_dir =
+    String.is_prefix path ~prefix:"test/"
+    || (include_arrayjit_test && String.is_prefix path ~prefix:"arrayjit/test/")
+  in
+  in_dir
+  && String.is_suffix path ~suffix:".ml"
+  && (include_ppx_expected || not (is_ppx_expected path))

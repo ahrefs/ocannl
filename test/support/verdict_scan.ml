@@ -101,21 +101,14 @@ let consumes_nothing = function '%' | '!' | ',' -> true | _ -> false
     directive and ends the scan. *)
 let directives format =
   let length = String.length format in
-  let rec skip_modifiers index =
-    if index >= length then index
-    else
-      match format.[index] with
-      | '-' | '0' | '+' | ' ' | '#' | '.' | '*' -> skip_modifiers (index + 1)
-      | character when Char.is_digit character -> skip_modifiers (index + 1)
-      | _ -> index
-  in
   let rec scan position found =
     if position >= length then List.rev found
     else if not (Char.equal format.[position] '%') then scan (position + 1) found
     else
-      let stop = skip_modifiers (position + 1) in
-      if stop >= length then List.rev found
-      else scan (stop + 1) ({ start = position; stop; conversion = format.[stop] } :: found)
+      match Ocaml_source.Printf_format.scan_directive ~allow_underscore:false format position with
+      | Trailing_percent | Unterminated -> List.rev found
+      | Directive d ->
+          scan (d.stop + 1) ({ start = d.start; stop = d.stop; conversion = d.conversion } :: found)
   in
   scan 0 []
 
@@ -1662,22 +1655,18 @@ let format_arity format =
   let n = String.length format in
   let rec go i count =
     if i >= n then Some count
-    else if Char.equal format.[i] '%' && i + 1 < n then
-      let rec spec j stars =
-        if j >= n then None
-        else
-          match format.[j] with
-          | '%' | '!' | ',' | '@' -> if j = i + 1 then go (j + 1) count else None
-          | '-' | '0' .. '9' | '.' | '+' | ' ' | '#' | '_' -> spec (j + 1) stars
-          | '*' -> spec (j + 1) (stars + 1)
-          | ('l' | 'n' | 'L') when j + 1 < n && Char.is_alpha format.[j + 1] ->
-              go (j + 2) (count + stars + 1)
-          | 'a' -> go (j + 1) (count + stars + 2)
+    else if Char.equal format.[i] '%' then
+      match Ocaml_source.Printf_format.scan_directive ~allow_underscore:true format i with
+      | Trailing_percent -> Some count
+      | Unterminated -> None
+      | Directive { stop; length_modifier = Some _; stars; _ } -> go (stop + 1) (count + stars + 1)
+      | Directive { stop; conversion; length_modifier = None; stars; has_modifiers; _ } -> (
+          match conversion with
+          | '%' | '!' | ',' | '@' -> if not has_modifiers then go (stop + 1) count else None
+          | 'a' -> go (stop + 1) (count + stars + 2)
           | '(' | '{' -> None
-          | c when Char.is_alpha c -> go (j + 1) (count + stars + 1)
-          | _ -> None
-      in
-      spec (i + 1) 0
+          | c when Char.is_alpha c -> go (stop + 1) (count + stars + 1)
+          | _ -> None)
     else go (i + 1) count
   in
   go 0 0

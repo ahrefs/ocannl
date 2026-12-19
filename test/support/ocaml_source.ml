@@ -47,3 +47,65 @@ let rec head : Ppxlib.longident -> string = function
 
 (** Starting 1-based line number of a source location. *)
 let line (loc : Ppxlib.Location.t) = loc.loc_start.pos_lnum
+
+(** Shared [Printf] format-directive reader (audit TS-6, ahrefs/ocannl#2939).
+
+    {b Boundary (closed).} Reads one ['%']-introduced directive starting at [pos]:
+    - optional flag/width/precision characters (['-'], ['0'..'9'], ['+'], [' '], ['#'], ['.'],
+      ['*'], plus ['_'] when [~allow_underscore:true]), counting ['*'] dynamic-width arguments;
+    - an optional OCaml integer length modifier (['l'], ['L'], ['n']) immediately followed by an
+      ASCII letter;
+    - the conversion character. Returns [Trailing_percent] when ['%'] is the final byte,
+      [Unterminated] when modifiers run to the end of the string with no conversion character, or
+      [Directive d] otherwise. *)
+module Printf_format = struct
+  type directive = {
+    start : int;
+    stop : int;
+    conversion : char;
+    length_modifier : char option;
+    stars : int;
+    has_modifiers : bool;
+  }
+
+  type step = Trailing_percent | Unterminated | Directive of directive
+
+  let scan_directive ~allow_underscore format pos =
+    let length = String.length format in
+    if pos + 1 >= length then Trailing_percent
+    else
+      let rec modifiers index stars =
+        if index >= length then None
+        else
+          match format.[index] with
+          | '*' -> modifiers (index + 1) (stars + 1)
+          | '-' | '0' .. '9' | '+' | ' ' | '#' | '.' -> modifiers (index + 1) stars
+          | '_' when allow_underscore -> modifiers (index + 1) stars
+          | _ -> Some (index, stars)
+      in
+      match modifiers (pos + 1) 0 with
+      | None -> Unterminated
+      | Some (index, stars) -> (
+          let has_modifiers = index > pos + 1 in
+          match format.[index] with
+          | ('l' | 'L' | 'n') as lm when index + 1 < length && Char.is_alpha format.[index + 1] ->
+              Directive
+                {
+                  start = pos;
+                  stop = index + 1;
+                  conversion = format.[index + 1];
+                  length_modifier = Some lm;
+                  stars;
+                  has_modifiers;
+                }
+          | conversion ->
+              Directive
+                {
+                  start = pos;
+                  stop = index;
+                  conversion;
+                  length_modifier = None;
+                  stars;
+                  has_modifiers;
+                })
+end

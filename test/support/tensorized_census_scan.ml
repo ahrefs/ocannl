@@ -97,6 +97,16 @@ module Read = Config_key_scan
 
 type form = Execution | Judgment
 
+(* Library direct-execution forms derived from the single {!Kernel_exec_scan.entries} table (audit
+   TS-7, ahrefs/ocannl#2939). *)
+let library_execution_forms =
+  Kernel_exec_scan.execute_entries
+  |> List.filter_map ~f:(function [ module_; fn ] -> Some (module_, (fn, Execution)) | _ -> None)
+  |> List.fold ~init:[] ~f:(fun acc (module_, entry) ->
+      match List.Assoc.find acc module_ ~equal:String.equal with
+      | Some existing -> List.Assoc.add acc module_ (existing @ [ entry ]) ~equal:String.equal
+      | None -> acc @ [ (module_, [ entry ]) ])
+
 let forms =
   [
     ( "Ll_test",
@@ -116,14 +126,6 @@ let forms =
         ("census_all", Judgment);
         ("census_agrees_with_capability", Judgment);
       ] );
-    ("Context", [ ("run", Execution) ]);
-    ( "Train",
-      [
-        ("run", Execution);
-        ("run_once", Execution);
-        ("forward_once", Execution);
-        ("update_once", Execution);
-      ] );
     ( "C_syntax",
       [
         ("equal_tensorization", Judgment);
@@ -133,6 +135,7 @@ let forms =
         ("compare_mma_rendering", Judgment);
       ] );
   ]
+  @ library_execution_forms
 
 let form_of ~module_ name =
   Option.bind (List.Assoc.find forms module_ ~equal:String.equal) ~f:(fun names ->

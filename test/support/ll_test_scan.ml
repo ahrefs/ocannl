@@ -542,12 +542,7 @@ let linked ~directory_modules ~module_name stanzas =
 (** Fold physical dune files and parent subdir blocks into the same directory groups before
     resolving defaults. Directory-spanning ownership modes remain explicit refusals, as in
     env_var_deps; silently treating them as unlinked would misdiagnose an adopted test. *)
-let test_source path =
-  (String.is_prefix path ~prefix:"test/" || String.is_prefix path ~prefix:"arrayjit/test/")
-  && String.is_suffix path ~suffix:".ml"
-  && not
-       (String.equal (Stdlib.Filename.dirname path) "test/ppx"
-       && String.is_suffix path ~suffix:"_expected.ml")
+let test_source path = Source_inventory.is_test_source path
 
 (** Literal copy forms used by this tree. Do not silently guess at globs, pforms or generated inputs
     outside the declared test corpus. Non-ML copies do not affect module ownership. *)
