@@ -82,6 +82,10 @@ let with_tree ?(prefix = "ocannl_tree") files f =
       List.iter
         (fun (path, data) ->
           let oc = open_out_bin (Filename.concat root path) in
-          Fun.protect ~finally:(fun () -> close_out_noerr oc) (fun () -> output_string oc data))
+          match output_string oc data with
+          | () -> close_out oc
+          | exception exn ->
+              close_out_noerr oc;
+              raise exn)
         files;
       f root)
