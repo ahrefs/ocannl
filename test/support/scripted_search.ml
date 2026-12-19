@@ -82,34 +82,14 @@ let scripted ?(settings = []) ?(attempt_clock = false) ~measure body =
   in
   (result, { attempts = List.rev !attempts; windows = List.rev !windows })
 
-(* Releases [ctx] on a raising path: a release failure that need not propagate goes to stderr and
-   never replaces the failure being unwound ([Train.release_on_raise]'s rule). *)
-let release_quietly ctx =
-  try Context.release ctx
-  with exn when not (Ir.Schedule_outcome.must_propagate exn) ->
-    Stdlib.Printf.eprintf "Scripted_search: releasing a context failed: %s\n%!" (Exn.to_string exn)
-
 (* [owning held f]: [f ()], then the release of the context [held ()] reads, whether [f] returned or
    raised. The first failure wins: [f]'s, which a release failure on its way out does not replace,
    else the release's own. *)
-let owning held f =
-  match f () with
-  | result ->
-      Context.release (held ());
-      result
-  | exception exn ->
-      let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-      release_quietly (held ());
-      Stdlib.Printexc.raise_with_backtrace exn backtrace
+let owning = Context_test.owning
 
 (* [with_root ?ctx f]: [f] on [ctx], or on a fresh [Context.cpu ()] it releases after [f], on a
    return or a raise alike; a supplied [ctx] stays the caller's. *)
-let with_root ?ctx f =
-  match ctx with
-  | Some ctx -> f ctx
-  | None ->
-      let root = Context.cpu () in
-      owning (fun () -> root) (fun () -> f root)
+let with_root ?ctx f = Context_test.with_cpu_root ?ctx f
 
 type observed = {
   report : Autotune.report;

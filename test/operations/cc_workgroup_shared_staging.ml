@@ -879,18 +879,15 @@ let () =
       source = llc;
     }
   in
-  let dst_ctx = L.merge_buffer_ctx ~src:msrc mvals in
-  let dst_ctx, routine =
-    Context.link
-      (Context.compile_lowered
-         ~lowered_transform:(fun x -> [ x ])
-         dst_ctx
-         (Context.lowering_as_written ~name:"s678_mg_staged" opt))
-  in
   let prefill = Array.init n ~f:(fun i -> Float.of_int (9000 + i)) in
-  let dst_ctx = Context.set_values dst_ctx out prefill in
-  let dst_ctx = Context.run dst_ctx routine in
-  let got = Context.get_values dst_ctx out in
+  let got =
+    L.with_merge_buffer_ctx ~src:msrc mvals (fun dst_ctx ->
+        List.hd_exn
+          (Context_test.run_lowered ~ctx:dst_ctx
+             ~seed:[ (out, prefill) ]
+             ~read:[ out ]
+             (Context.lowering_as_written ~name:"s678_mg_staged" opt)))
+  in
   let want = Array.init n ~f:(fun i -> mvals.((i + 1) % n)) in
   p_all2 "Get_merge_buffer indexed by Workgroup symbol across barrier matches oracle bitwise" got
     want ~f:Float.equal

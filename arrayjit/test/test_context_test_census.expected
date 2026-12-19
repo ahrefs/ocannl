@@ -1,0 +1,5 @@
+Context_test: every call balances created and released contexts (created - released = 0): true
+Context_test.with_linked_lowered computes the expected values: true
+Context_test.run_lowered computes the expected values: true
+Context_test raising paths preserve the body exception: true
+Context_test.run_lowered propagates a readback failure after releasing: true

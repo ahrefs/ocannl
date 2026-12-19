@@ -48,20 +48,25 @@ let matches label ~dims ~want (got_dims, got) =
    every cell is exact in single precision, in any order, which the [p_all] below checks rather than
    this sentence asserts; and the executed values are these host sums as well as the oracle [want].
    [build] makes the tensor in a fresh session, from operands with no parameters. *)
+let exact_sum_body label ~dims ~want ~over ~x ~x_at ~w ~w_at build =
+  Tensor.unsafe_reinitialize ();
+  let x_r = with_zero x and w_r = with_zero w in
+  let products =
+    Ll_test.reduction_cells ~out:dims ~over (fun o r -> x_r [| x_at o r |] *. w_r [| w_at o r |])
+  in
+  p_all
+    (label ^ ": every partial sum of every cell is exact in f32")
+    products
+    ~f:(Ll_test.exact_partials ~sig_bits);
+  let t = build () in
+  Context_test.with_auto_root (fun root ->
+      let ctx = Train.forward_once root t in
+      Context_test.owning
+        (fun () -> ctx)
+        (fun () ->
+          let got = Context.get_values ctx t.Tensor.value in
+          matches label ~dims ~want (Ir.Tnode.dims_without_padding t.Tensor.value, got);
+          check_sums (premise_label label) products got))
+
 let exact_sum label ~dims ~want ~over ~x ~x_at ~w ~w_at build =
-  case label (fun () ->
-      Tensor.unsafe_reinitialize ();
-      let x_r = with_zero x and w_r = with_zero w in
-      let products =
-        Ll_test.reduction_cells ~out:dims ~over (fun o r ->
-            x_r [| x_at o r |] *. w_r [| w_at o r |])
-      in
-      p_all
-        (label ^ ": every partial sum of every cell is exact in f32")
-        products
-        ~f:(Ll_test.exact_partials ~sig_bits);
-      let t = build () in
-      let ctx = Train.forward_once (Context.auto ()) t in
-      let got = Context.get_values ctx t.Tensor.value in
-      matches label ~dims ~want (Ir.Tnode.dims_without_padding t.Tensor.value, got);
-      check_sums (premise_label label) products got)
+  case label (fun () -> exact_sum_body label ~dims ~want ~over ~x ~x_at ~w ~w_at build)

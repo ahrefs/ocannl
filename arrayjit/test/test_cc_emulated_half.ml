@@ -33,20 +33,7 @@ let optimize ~name llc =
   LL.optimize (LL.empty_optimize_ctx ()) ~unoptim_ll_source:None ~ll_source:None ~name [] llc
 
 let run_optimized ~name ~seed ~read opt =
-  let root = Context.cpu () in
-  Exn.protect
-    ~finally:(fun () -> Context.release root)
-    ~f:(fun () ->
-      let lowering = Context.lowering_as_written ~name opt in
-      let code = Context.compile_lowered ~lowered_transform:(fun o -> [ o ]) root lowering in
-      let linked, routine = Context.link code in
-      let current = ref linked in
-      Exn.protect
-        ~finally:(fun () -> Context.release !current)
-        ~f:(fun () ->
-          List.iter seed ~f:(fun (tn, vals) -> current := Context.set_values !current tn vals);
-          current := Context.run !current routine;
-          List.map read ~f:(Context.get_values !current)))
+  Context_test.run_lowered ~seed ~read (Context.lowering_as_written ~name opt)
 
 let run_kernel ~name ~seed ~read llc = run_optimized ~name ~seed ~read (optimize ~name llc)
 

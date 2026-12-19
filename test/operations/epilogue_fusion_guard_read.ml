@@ -122,7 +122,8 @@ let merge_program ~name ~read_acc ~materialized =
   (opt, acc, merge_src, out, observed)
 
 let run_merge ~name ~src merge_vals opt read =
-  Array.concat (execute ~ctx:(merge_buffer_ctx ~src merge_vals) ~name opt ~seed:[] ~read)
+  with_merge_buffer_ctx ~src merge_vals (fun ctx ->
+      Array.concat (execute ~ctx ~name opt ~seed:[] ~read))
 
 let interp_merge ~src merge_vals (opt : LL.optimized) read =
   let memory = interp_memory [] in

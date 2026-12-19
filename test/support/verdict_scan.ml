@@ -7500,6 +7500,9 @@ let leg_gate_allowed_paths =
       "Context.Cc_backend.host_capabilities";
       "Context.Cc_backend.pool_parallel_grid";
       "Context.Cc_backend.vector_bytes_setting";
+      "Context_test.with_auto_root";
+      "Context_test.with_cpu_root";
+      "Context_test.with_root";
       "Descriptors.count";
       "Fresh_process.nested_dune_environment";
       "Fresh_process.report";

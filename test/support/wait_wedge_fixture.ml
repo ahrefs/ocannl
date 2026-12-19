@@ -36,25 +36,80 @@ let watchdog () =
       : unit Domain.t)
 
 (* A synchronous CPU routine finishes inside [run], so only the worker-domain backend can exercise
-   an expired wait there. GPU selections keep the selected physical device. *)
+   an expired wait there. GPU selections keep the selected physical device. Ownership: returns a
+   single fresh root context the caller owns and must release; when probing [Context.auto ()]
+   selects a host-pool backend, the probe root is released before creating the [multidev_cc]
+   root. *)
 let make_ctx () =
   let ctx = Context.auto () in
-  if Ir.Backend_intf.renders_on_host_pool (Context.backend_facts ctx) then Context.cpu ~threads:2 ()
+  let host_pool =
+    Context_test.release_on_raise
+      (fun () -> ctx)
+      (fun () -> Ir.Backend_intf.renders_on_host_pool (Context.backend_facts ctx))
+  in
+  if host_pool then (
+    Context.release ctx;
+    Context.cpu ~threads:2 ())
   else ctx
 
-let setup ?(make_context = make_ctx) () =
-  watchdog ();
-  let ctx, routine = Context.compile (make_context ()) comp Ir.Indexing.Empty in
-  Stdio.eprintf "wedge fixture backend: %s\n%!" (Context.backend_name ctx);
-  let ctx = Context.run ctx routine in
-  p "the healthy wait completes" (Context.await_within ctx ~seconds:60.);
-  let mark ?(before_wait = fun () -> ()) () =
-    let ctx = Context.run ctx routine in
-    before_wait ();
-    p "a zero bound expires on finite work" (not (Context.await_within ctx ~seconds:0.))
+let owning_until_wedged ~marked held f =
+  let release_one ctx =
+    if !marked then try Context.release ctx with Ir.Backend_intf.Device_wedged _ -> ()
+    else Context.release ctx
   in
-  let raw = B.make_context (B.get_backend ~backend_name:(Context.backend_name ctx) ()) in
-  (ctx, raw, mark)
+  match f () with
+  | result ->
+      release_one (held ());
+      result
+  | exception exn ->
+      let bt = Stdlib.Printexc.get_raw_backtrace () in
+      Context_test.release_quietly (held ());
+      Stdlib.Printexc.raise_with_backtrace exn bt
+
+let finalize_raw_until_wedged ~marked raw =
+  let (B.Unwrapped (impl, raw_ctx)) = B.unwrap raw in
+  if !marked then try B.finalize impl.bi_module raw_ctx with Ir.Backend_intf.Device_wedged _ -> ()
+  else B.finalize impl.bi_module raw_ctx
+
+let finalize_raw_quietly raw =
+  let (B.Unwrapped (impl, raw_ctx)) = B.unwrap raw in
+  try B.finalize impl.bi_module raw_ctx
+  with exn when not (Ir.Schedule_outcome.must_propagate exn) ->
+    Stdio.eprintf "Wait_wedge_fixture: releasing raw context failed: %s\n%!" (Exn.to_string exn)
+
+let with_setup ?(make_context = make_ctx) ?(comp = comp) ?(with_watchdog = true) f =
+  if with_watchdog then watchdog ();
+  let marked = ref false in
+  let root = make_context () in
+  owning_until_wedged ~marked
+    (fun () -> root)
+    (fun () ->
+      let compiled, routine = Context.compile root comp Ir.Indexing.Empty in
+      let current = ref compiled in
+      owning_until_wedged ~marked
+        (fun () -> !current)
+        (fun () ->
+          Stdio.eprintf "wedge fixture backend: %s\n%!" (Context.backend_name !current);
+          current := Context.run !current routine;
+          p "the healthy wait completes" (Context.await_within !current ~seconds:60.);
+          let mark ?(before_wait = fun () -> ()) () =
+            marked := true;
+            current := Context.run !current routine;
+            before_wait ();
+            p "a zero bound expires on finite work"
+              (not (Context.await_within !current ~seconds:0.))
+          in
+          let raw =
+            B.make_context (B.get_backend ~backend_name:(Context.backend_name !current) ())
+          in
+          match f !current raw mark with
+          | result ->
+              finalize_raw_until_wedged ~marked raw;
+              result
+          | exception exn ->
+              let bt = Stdlib.Printexc.get_raw_backtrace () in
+              finalize_raw_quietly raw;
+              Stdlib.Printexc.raise_with_backtrace exn bt))
 
 let small () =
   let x = TDSL.ndarray [| -2.; 1.; 3.; 4. |] ~output_dims:[ 4 ] () in
@@ -96,8 +151,13 @@ let preserves_failure_or_refuses_early point failure f =
         wedged exn)
 
 let cleanup point =
-  let _, _, mark = setup () in
+  with_setup @@ fun _ _ mark ->
   let _, small_comp = small () in
+  let compile_on_fresh_root () =
+    Context_test.with_root ~make:make_ctx (fun root ->
+        let ctx, _routine = Context.compile root small_comp Ir.Indexing.Empty in
+        Context.release ctx)
+  in
   let control_before = AC.snapshot () in
   let control_fired = ref false in
   let control_failed =
@@ -107,9 +167,9 @@ let cleanup point =
           if FI.equal_point seen point && not !control_fired then (
             control_fired := true;
             failwith "healthy cleanup injection"))
-        ~f:(fun () -> Context.compile (make_ctx ()) small_comp Ir.Indexing.Empty)
+        ~f:compile_on_fresh_root
     with
-    | _ -> false
+    | () -> false
     | exception Failure _ -> true
   in
   let control_after = AC.snapshot () in
@@ -131,7 +191,7 @@ let cleanup point =
               fired := true;
               mark ();
               failwith "wedge cleanup injection"))
-          ~f:(fun () -> Context.compile (make_ctx ()) small_comp Ir.Indexing.Empty))
+          ~f:compile_on_fresh_root)
   in
   let after = AC.snapshot () in
   p "the allocation failure seam fired" !fired;
@@ -142,13 +202,12 @@ let cleanup point =
   p "no pool is freed under outstanding work" (after.pools_freed = before.pools_freed);
   p_all "marked delta preserves injected uncontainable failures or refuses earlier"
     uncontainable_failures ~f:(fun failure ->
-      preserves_failure_or_refuses_early point failure (fun () ->
-          Context.compile (make_ctx ()) small_comp Ir.Indexing.Empty));
+      preserves_failure_or_refuses_early point failure compile_on_fresh_root);
   p "these marked delta trials leave every pool allocated"
     ((AC.snapshot ()).pools_freed = after.pools_freed)
 
 let event () =
-  let _, raw, mark = setup () in
+  with_setup @@ fun _ raw mark ->
   let (B.Unwrapped (impl, ctx)) = B.unwrap raw in
   let module Backend = (val impl.bi_module) in
   let event = Backend.all_work ctx.device in
@@ -161,10 +220,35 @@ let event () =
   p "another bounded wait on the mark raises Device_wedged"
     (refused (fun () -> Backend.await_within ctx.device ~seconds:60.))
 
-let transfer ~cleanup ~device_copy =
-  let _, raw, mark = setup () in
-  let (B.Unwrapped (impl, ctx)) = B.unwrap raw in
+let transfer_with ?(comp = comp) ?(with_watchdog = true) ~cleanup ~device_copy () =
+  with_setup ~comp ~with_watchdog @@ fun _ raw mark ->
+  let (B.Unwrapped (impl, setup_raw)) = B.unwrap raw in
   let module Backend = (val impl.bi_module) in
+  let device = setup_raw.device in
+  let wedged_now = ref false in
+  let mark ?before_wait () =
+    wedged_now := true;
+    mark ?before_wait ()
+  in
+  let finalize_quietly ~tolerate_wedged ctx =
+    try B.finalize (module Backend) ctx with
+    | Ir.Backend_intf.Device_wedged _ when tolerate_wedged -> ()
+    | exn when not (Ir.Schedule_outcome.must_propagate exn) ->
+        Stdio.eprintf "Wait_wedge_fixture: releasing transfer context failed: %s\n%!"
+          (Exn.to_string exn)
+  in
+  let owning_raw ~tolerate_wedged held f =
+    match f () with
+    | result ->
+        if tolerate_wedged () then
+          try B.finalize (module Backend) (held ()) with Ir.Backend_intf.Device_wedged _ -> ()
+        else B.finalize (module Backend) (held ());
+        result
+    | exception exn ->
+        let bt = Stdlib.Printexc.get_raw_backtrace () in
+        finalize_quietly ~tolerate_wedged:(tolerate_wedged ()) (held ());
+        Stdlib.Printexc.raise_with_backtrace exn bt
+  in
   let tensor =
     Operation.init ~mutable_:true ~l:"wedge_upload" ~prec:Ir.Ops.single ~o:[ 4 ]
       ~f:(fun i -> Float.of_int (i.(0) + 1))
@@ -175,20 +259,30 @@ let transfer ~cleanup ~device_copy =
     Ir.Ndarray.init_array ~debug:"wedge upload" Ir.Ops.single ~dims:[| 4 |] ~padding:None
       ~f:(fun i -> Float.of_int (i.(0) + 1))
   in
-  let src = Backend.init_from_host ctx tn host in
+  let src_latest = ref (Backend.make_context device) in
+  owning_raw ~tolerate_wedged:(fun () -> !wedged_now) (fun () -> !src_latest) @@ fun () ->
+  let src = Backend.init_from_host !src_latest tn host in
+  src_latest := src;
   let control_before = AC.snapshot () in
-  let control =
-    if device_copy then Backend.init_from_device ~dst:ctx ~src tn
-    else Backend.init_from_host ctx tn host
+  let () =
+    let control_latest = ref (Backend.make_context device) in
+    owning_raw ~tolerate_wedged:(fun () -> false) (fun () -> !control_latest) @@ fun () ->
+    let control =
+      if device_copy then Backend.init_from_device ~dst:!control_latest ~src tn
+      else Backend.init_from_host !control_latest tn host
+    in
+    control_latest := control;
+    Backend.await control.device
   in
-  Backend.await control.device;
-  B.finalize (module Backend) control;
   let control_after = AC.snapshot () in
   p "the healthy transfer allocates and frees its destination pool"
     (control_after.working_pools_allocated = control_before.working_pools_allocated + 1
     && control_after.pools_freed = control_before.pools_freed + 1);
-  (* [ctx] was a parent of the control; use a fresh root rather than a finalized upload arena. *)
-  let ctx = Backend.make_context ctx.device in
+  (* Use a fresh root for the marked trials, bracketed so pre-mark failures release cleanly while
+     post-mark exit tolerates the deliberate [Device_wedged] refusal without freeing outstanding
+     work. *)
+  let marked_latest = ref (Backend.make_context device) in
+  owning_raw ~tolerate_wedged:(fun () -> !wedged_now) (fun () -> !marked_latest) @@ fun () ->
   let before = AC.snapshot () in
   let fired = ref false and cleanup_seen = ref false in
   let point = if device_copy then FI.Init_from_device_before_await else FI.From_host_before_await in
@@ -202,8 +296,8 @@ let transfer ~cleanup ~device_copy =
               mark ();
               if cleanup then failwith "wedge transfer injection"))
           ~f:(fun () ->
-            if device_copy then Backend.init_from_device ~dst:ctx ~src tn
-            else Backend.init_from_host ctx tn host))
+            if device_copy then Backend.init_from_device ~dst:!marked_latest ~src tn
+            else Backend.init_from_host !marked_latest tn host))
   in
   let after = AC.snapshot () in
   p "the transfer seam expired the wait" !fired;
@@ -215,14 +309,16 @@ let transfer ~cleanup ~device_copy =
   p_all "marked transfer preserves injected uncontainable failures or refuses earlier"
     uncontainable_failures ~f:(fun failure ->
       preserves_failure_or_refuses_early FI.Transfer_pool_allocated failure (fun () ->
-          Backend.init_from_host ctx tn host));
+          Backend.init_from_host !marked_latest tn host));
   p "these marked transfer trials leave every pool allocated"
     ((AC.snapshot ()).pools_freed = after.pools_freed)
+
+let transfer ~cleanup ~device_copy = transfer_with ~cleanup ~device_copy ()
 
 (* The arm keeps its original failure; the caller's later release deliberately propagates the
    independent device-wide refusal. No handler reclassifies a failed release as an arm's cause. *)
 let placements () =
-  let _, _, mark = setup () in
+  with_setup @@ fun _ _ mark ->
   let loss, small_comp = small () in
   let caller = make_ctx () in
   let fired = ref false in
@@ -266,10 +362,31 @@ let placements () =
 (* Only multidev_cc: two real worker domains exercise the cross-device dependency path without
    requiring two physical GPUs. Each source expiry is finite work, never a hanging kernel. *)
 let cross_device () =
-  let _, _, mark = setup ~make_context:(fun () -> Context.cpu ~threads:2 ()) () in
+  with_setup ~make_context:(fun () -> Context.cpu ~threads:2 ()) @@ fun _ _ mark ->
   let module Backend = B.Multidev_cc_b in
-  let src_root = Backend.make_context (Backend.get_device ~ordinal:0) in
-  let dst_root = Backend.make_context (Backend.get_device ~ordinal:1) in
+  let finalize_quietly ~tolerate_wedged ctx =
+    try B.finalize (module Backend) ctx with
+    | Ir.Backend_intf.Device_wedged _ when tolerate_wedged -> ()
+    | exn when not (Ir.Schedule_outcome.must_propagate exn) ->
+        Stdio.eprintf "Wait_wedge_fixture: releasing cross-device context failed: %s\n%!"
+          (Exn.to_string exn)
+  in
+  let owning_raw ~tolerate_wedged held f =
+    match f () with
+    | result ->
+        if tolerate_wedged then
+          try B.finalize (module Backend) (held ()) with Ir.Backend_intf.Device_wedged _ -> ()
+        else B.finalize (module Backend) (held ());
+        result
+    | exception exn ->
+        let bt = Stdlib.Printexc.get_raw_backtrace () in
+        finalize_quietly ~tolerate_wedged (held ());
+        Stdlib.Printexc.raise_with_backtrace exn bt
+  in
+  let src_latest = ref (Backend.make_context (Backend.get_device ~ordinal:0)) in
+  owning_raw ~tolerate_wedged:true (fun () -> !src_latest) @@ fun () ->
+  let dst_latest = ref (Backend.make_context (Backend.get_device ~ordinal:1)) in
+  owning_raw ~tolerate_wedged:false (fun () -> !dst_latest) @@ fun () ->
   let tensor =
     Operation.init ~mutable_:true ~l:"wedge_cross_device" ~prec:Ir.Ops.single ~o:[ 4 ]
       ~f:(fun i -> Float.of_int (i.(0) + 1))
@@ -282,8 +399,10 @@ let cross_device () =
   in
   let values = host (fun i -> Float.of_int (i.(0) + 1)) in
   let zeros = host (fun _ -> 0.) in
-  let src = Backend.init_from_host src_root tn values in
-  let dst = Backend.init_from_host dst_root tn zeros in
+  let src = Backend.init_from_host !src_latest tn values in
+  src_latest := src;
+  let dst = Backend.init_from_host !dst_latest tn zeros in
+  dst_latest := dst;
   let copy () =
     let routine = Option.value_exn (Backend.device_to_device tn ~into_merge_buffer:No ~dst ~src) in
     Ir.Task.run routine.schedule

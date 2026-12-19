@@ -293,6 +293,15 @@
  (modules ll_builders)
  (libraries base arrayjit.ir))
 
+; Scoped context-ownership and census-balance helpers shared by both packages (ahrefs/ocannl#2893):
+; lives beside [arrayjit.ll_builders] so [arrayjit/test/] can link it without depending on [ocannl].
+
+(library
+ (name context_test)
+ (public_name arrayjit.context_test)
+ (modules context_test)
+ (libraries base stdio arrayjit.ir arrayjit.context))
+
 (library
  (name ll_test)
  (package neural_nets_lib)
@@ -302,6 +311,7 @@
   stdio
   ocannl
   arrayjit.ll_builders
+  arrayjit.context_test
   arrayjit.verdict
   arrayjit.utils
   arrayjit.context
@@ -325,6 +335,7 @@
   base
   ocannl
   ll_test
+  arrayjit.context_test
   arrayjit.verdict
   arrayjit.context
   arrayjit.ir))
@@ -392,7 +403,13 @@
  (name scripted_search)
  (package neural_nets_lib)
  (modules scripted_search)
- (libraries base ocannl arrayjit.utils arrayjit.autotune arrayjit.context))
+ (libraries
+  base
+  ocannl
+  arrayjit.utils
+  arrayjit.autotune
+  arrayjit.context
+  arrayjit.context_test))
 
 ; The per-node charge of one evaluation, composed from [Low_level]'s read-charge seams the way the
 ; fan-in tests read it (audit LL-33): the library resolves charges through its own path.
@@ -426,6 +443,7 @@
   arrayjit.verdict
   ll_test
   arrayjit.context
+  arrayjit.context_test
   arrayjit.utils
   arrayjit.autotune)
  (preprocess
