@@ -7268,10 +7268,553 @@ module Search_state_parts = struct
   let default_refused (dt : digest_tables) =
     Option.value_map dt.default_seed_digest ~default:false ~f:(Hash_set.mem dt.contended_digests)
 
+  let is_baseline_timed (s : baseline_summary) = s.bl_dispatched && Float.is_finite s.bl_ms
+
   (* gh-ocannl-1166: the composite playoff's F_sketch windows are counted as playoff windows rather
      than as singles or as the coarse composite's own outcome. *)
   let in_playoff (ctrl : search_control) =
     match ctrl.progress_phase with Playoff -> true | _ -> false
+
+  exception Abandon_now of abandonment
+
+  (* gh-ocannl-1409, gh-ocannl-1556, gh-ocannl-1604: the search's wall-clock budget, measured from
+     the start of the call ([budget_clock]), so the base compile and the baseline's timing window
+     are charged to it. Nothing in flight can be cancelled -- a compile runs to its end -- so the
+     budget is kept by three checks against that clock: - as each attempt (and each beam round)
+     starts, it is refused once the budget is spent, or once the elapsed time plus two compiles of
+     the projected cost ([projected_compile_s]: the costliest this search has made, the cold ones
+     that filled the kernel cache aside once a compile reused a kernel, gh-ocannl-1667) would pass
+     it: one for the attempt's own compile, which nothing can stop, and one reserved for the
+     winner's recompile, which runs after every check (a replay of a candidate compiled here, whose
+     kernels the cache, when it is on, already holds); - as each batch of a candidate's timing
+     starts, and before its warmup, the timing is abandoned once the elapsed time plus that reserve
+     passes the budget ([budget_stop_state]): the candidate is not ranked, its compile is spent, and
+     the search ends as at a refused attempt. The evidence starts at the base compile, so no
+     candidate compile goes unprojected. Once the budget is spent (or projected to be), nothing more
+     is compiled -- the seeds left, the composites, the playoff and the rounds are skipped where
+     they would have been attempted, which costs no compile -- and the search crowns its incumbent
+     exactly as a completed one does. The untuned floors are exempt from all three ([floor]): the
+     seeded untuned plan (gh-ocannl-1388) and the default-pipeline seed, so a cut search has
+     measured what the caller ships without tuning and crowns nothing slower. A skipped spec's
+     attempt is [Unranked]: the staffed sweep must neither retry it bare nor rank a stale dedup time
+     for it. *)
+  let spend_budget ~(inst : call_instrumentation) (ctrl : search_control) (timings : timing_counts)
+      ~b ~elapsed reason =
+    ctrl.budget_spent <- true;
+    logf "budget of %gs %s (%.1f s elapsed, %d timed): crowning the incumbent" b reason elapsed
+      timings.n_timed;
+    progress_line inst "budget_spent"
+      (Printf.sprintf "budget_s=%g timed=%d %s" b timings.n_timed (progress_costs inst))
+
+  let budget_allows_state ~(cfg : search_settings) ~(inst : call_instrumentation)
+      (ctrl : search_control) (timings : timing_counts) ~what ~floor =
+    match cfg.budget with
+    | None -> true
+    | Some b ->
+        (if not ctrl.budget_spent then
+           let elapsed = budget_clock inst in
+           if Float.(elapsed >= b) then spend_budget ~inst ctrl timings ~b ~elapsed "spent"
+           else
+             let projected = projected_compile_s inst in
+             if Float.(elapsed + (2. * projected) > b) then
+               spend_budget ~inst ctrl timings ~b ~elapsed
+                 (Printf.sprintf
+                    "would be overrun by a compile of the projected cost (%.1f s) and the winner's \
+                     recompile reserved at the same cost"
+                    projected));
+        if (not ctrl.budget_spent) || floor then true
+        else (
+          if not ctrl.budget_was_cut then
+            logf "budget spent: skipping %s and every later non-floor candidate" what;
+          ctrl.budget_was_cut <- true;
+          false)
+
+  let is_budget_floor ~default_candidate_label spec =
+    match spec with
+    | Fiss (F_seeded _) -> true
+    | _ -> Option.exists default_candidate_label ~f:(String.equal (spec_label spec))
+
+  (* Every candidate compile is the projection's evidence ([budget_compile]). Floors' compiles count
+     -- they are compiles of the same computation. The timing check, for a non-floor candidate:
+     [time_routine] raises [Timing_stopped] before the first batch it starts past the budget less
+     the winner's reserve. *)
+  let budget_stop_state ~(cfg : search_settings) ~(inst : call_instrumentation)
+      ~default_candidate_label (ctrl : search_control) (timings : timing_counts) spec =
+    match cfg.budget with
+    | Some b when not (is_budget_floor ~default_candidate_label spec) ->
+        fun () ->
+          let elapsed = budget_clock inst in
+          Float.(elapsed + projected_compile_s inst > b)
+          &&
+          (if not ctrl.budget_spent then
+             spend_budget ~inst ctrl timings ~b ~elapsed
+               "passed, less the winner's reserve, during a candidate's timing";
+           ctrl.budget_was_cut <- true;
+           true)
+    | Some _ | None -> fun () -> false
+
+  (* gh-ocannl-1061: where the search is, on the [autotune_progress] stream. A phase is the seed
+     pass, the recombination composites that follow it, the composite playoff (gh-ocannl-1166), or
+     one beam round; its candidate total is known up front except for the composites' and the
+     playoff's. *)
+  let progress_best_str ~(digests : digest_tables) ~best_digest ~best_ms =
+    let label =
+      match best_digest with
+      | None -> if Float.is_finite best_ms then "baseline" else ""
+      | Some digest ->
+          Option.value (Hashtbl.find digests.label_by_digest digest) ~default:"baseline"
+    in
+    Printf.sprintf "best_ms=%s best=%S" (progress_ms best_ms) label
+
+  let progress_where_str ~(inst : call_instrumentation) ~(digests : digest_tables)
+      ~(timings : timing_counts) ~(control : search_control) ~best_digest ~best_ms =
+    Printf.sprintf "phase=%s tried=%d/%s timed=%d %s %s"
+      (search_phase_name control.progress_phase)
+      control.progress_tried
+      (Option.value_map control.progress_total ~default:"?" ~f:Int.to_string)
+      timings.n_timed (progress_costs inst)
+      (progress_best_str ~digests ~best_digest ~best_ms)
+
+  let progress_phase_begin_state ~(inst : call_instrumentation) ~(digests : digest_tables)
+      ~(timings : timing_counts) ~(control : search_control) ~best_digest ~best_ms phase total =
+    control.progress_phase <- phase;
+    control.progress_total <- total;
+    control.progress_tried <- 0;
+    Option.iter total ~f:(fun n ->
+        progress_line inst "phase"
+          (Printf.sprintf "phase=%s candidates=%d timed=%d %s %s" (search_phase_name phase) n
+             timings.n_timed (progress_costs inst)
+             (progress_best_str ~digests ~best_digest ~best_ms)))
+
+  (* gh-ocannl-1110: the caller's abandonment rule, decided once, as soon as the search has
+     [beam_width] admitted timings. Checked as the NEXT attempt starts, so every candidate already
+     timed has been admitted (the exit sweep owns it) and none is cut short. *)
+  let check_abandon_state ~abandon ~(cfg : search_settings) (ctrl : search_control)
+      (timings : timing_counts) ~trajectory_steps =
+    match abandon with
+    | Some rule when (not ctrl.abandon_decided) && timings.n_timed >= cfg.beam_width -> (
+        ctrl.abandon_decided <- true;
+        match abandon_verdict rule ~k:cfg.beam_width ~steps:trajectory_steps with
+        | Some ab -> raise (Abandon_now ab)
+        | None -> ())
+    | Some _ | None -> ()
+
+  (* Phase 3 (driver-free): seed enumeration, model pre-filtering, seeded-plan menu, seed
+     hopeless-cut reference, and the crown cache store (G13 stage d, AT-5 step 8). *)
+  type seed_menu_inputs = {
+    sm_cfg : search_settings;
+    sm_facts : Ir.Backend_intf.backend_facts;
+    sm_capabilities : Ir.Backend_intf.codegen_capabilities;
+    sm_is_gpu : bool;
+    sm_is_cpu : bool;
+    sm_limits : Ir.Backend_intf.hardware_limits;
+    sm_accum_prec : Ir.Ops.prec -> Ir.Ops.prec;
+    sm_static_indices : Idx.static_symbol list;
+    sm_base_opt : LL.optimized;
+    sm_base_pristine : LL.optimized option;
+    sm_declines : (Outcome.rejection_key, decline_acc) Hashtbl.Poly.t;
+    sm_seeds : seed_counts;
+  }
+
+  type seed_enumeration = {
+    se_seeded_singles_plan : seeded_plan option;
+    se_coarse_plan : Sched.segmentation;
+    se_coarse_pre : (seg_key * LL.optimized) list;
+    se_fiss_sketch_entries : (seg_key * sketch_params list) list;
+    se_fine_plan : Sched.segmentation;
+    se_fine_all_entries : (seg_key * sketch_params list) list;
+    se_fine_pre : (seg_key * LL.optimized) list;
+    se_fine_new_entries : (seg_key * sketch_params list) list;
+    se_sr_sites : sr_site list;
+    se_sr_num_blocks : int list;
+    se_sr_specs : spec list;
+    se_seeded_specs : spec list;
+    se_coarse_single_specs : spec list;
+    se_pre_sweep_specs : spec list;
+    se_post_sweep_specs : spec list;
+    se_total_candidates : int;
+  }
+
+  let plan_of_seeds (se : seed_enumeration) ~fine =
+    if fine then se.se_fine_plan else se.se_coarse_plan
+
+  (* The model pre-filter of the sketch seeding (gh-ocannl-491 task 3): rank each candidate family
+     (the whole-routine sketches; each fission segment's sketches) with the roofline model and keep
+     the best [keep_fraction] of the scored candidates before any compilation or timing. Only
+     candidates the model fully covers are droppable — a candidate without model coverage (opaque
+     code, a schedule the model cannot apply, missing envelope constants) is always kept, only
+     measured — so the pre-filter never precludes a measured result and its outcome is independent
+     of enumeration order. Presets, saved schedules and the baseline are never pruned. A candidate
+     its builder refuses typed ([Sketch_families.refuse], gh-ocannl-1390) is dropped here as the
+     decline its compile would have been, under the same cause in the census (gh-ocannl-1437): the
+     pre-filter builds outside the candidates' failure boundary, where the refusal used to end the
+     search. An untyped raise is a builder bug and still propagates. *)
+  let model_prefilter_params (inputs : seed_menu_inputs) ~seg_opt ~family params =
+    if Float.(inputs.sm_cfg.keep_fraction >= 1.) || List.length params <= 1 then params
+    else
+      let scored =
+        List.filter_map params ~f:(fun p ->
+            match sketch_schedule ~accum_prec:inputs.sm_accum_prec ~p seg_opt with
+            | Error cause when not (Outcome.uncontainable Outcome.Transform cause) ->
+                logf "model pre-filter (%s): %s refused by its builder, declined: %s" family
+                  (spec_label (Whole (W_sketch p))) (Outcome.detail_of_cause cause);
+                record_decline inputs.sm_declines
+                  {
+                    Outcome.phase = Outcome.Transform;
+                    cause;
+                    execution_effect = Outcome.No_device_writes;
+                  };
+                None
+            | Error cause -> raise (Outcome.Cause_at (Outcome.Transform, cause))
+            | Ok sched ->
+                Some
+                  ( p,
+                    model_score ~static_indices:inputs.sm_static_indices ~limits:inputs.sm_limits
+                      seg_opt sched ))
+      in
+      inputs.sm_seeds.n_model_scored <-
+        inputs.sm_seeds.n_model_scored + List.count scored ~f:(fun (_, s) -> Option.is_some s);
+      let kept = model_prefilter ~keep_fraction:inputs.sm_cfg.keep_fraction scored in
+      List.iter scored ~f:(fun ((p, s) as entry) ->
+          if not (List.mem kept entry ~equal:phys_equal) then (
+            inputs.sm_seeds.n_model_pruned <- inputs.sm_seeds.n_model_pruned + 1;
+            logf "model prune (%s, keep %.2f): %s scored %.3e s" family inputs.sm_cfg.keep_fraction
+              (spec_label (Whole (W_sketch p))) (Option.value_exn s)));
+      List.map kept ~f:fst
+
+  (* Per-segment pre-filtering: each segment's sketches are their own family — cross-segment scores
+     are incomparable (different code volumes), and the singles below are also ranked per segment by
+     the recombination step. *)
+  let prefilter_entries (inputs : seed_menu_inputs) ~tag entries =
+    List.map entries ~f:(fun (key, pre, ps) ->
+        (key, model_prefilter_params inputs ~seg_opt:pre ~family:(tag ^ seg_key_tag key) ps))
+
+  (* The seeded singles' menu on [plan] -- the running seeded plan once the split sweep has run
+     (gh-ocannl-1697), whose segmentation a split it joined can have changed. *)
+  let seeded_menu (inputs : seed_menu_inputs) (plan : seeded_plan) =
+    let seeds =
+      seeded_single_seeds
+        ~scatter_packets:(Sched.scatter_packets_enabled ~facts:inputs.sm_facts)
+        ~capabilities:inputs.sm_capabilities ~is_gpu:inputs.sm_is_gpu ~is_cpu:inputs.sm_is_cpu
+        ~limits:inputs.sm_limits ~static_indices:inputs.sm_static_indices plan
+        (Option.value inputs.sm_base_pristine ~default:inputs.sm_base_opt)
+    in
+    ( prefilter_entries inputs ~tag:"seeded segment " seeds,
+      List.map seeds ~f:(fun (key, pre, _) -> (key, pre)) )
+
+  let enumerate_seeds (inputs : seed_menu_inputs) ~(seeded_plan_value : seeded_plan option Lazy.t) :
+      seed_enumeration =
+    (* The search's seeds for each lowering it seeds ({!search_seeding}, gh-ocannl-1490): the family
+       seeds, then the coalesced layout's branch beside them (gh-ocannl-1165) — prepared
+       hermetically from the same lowering, its candidates' schedules carry their structural
+       [Coalesce] prefix. *)
+    let seeding =
+      search_seeding
+        ~scatter_packets:(Sched.scatter_packets_enabled ~facts:inputs.sm_facts)
+        ~capabilities:inputs.sm_capabilities ~is_gpu:inputs.sm_is_gpu ~is_cpu:inputs.sm_is_cpu
+        ~limits:inputs.sm_limits ~static_indices:inputs.sm_static_indices inputs.sm_base_opt
+    in
+    let block_size_presets mk =
+      mk None
+      ::
+      (if inputs.sm_is_gpu then List.map inputs.sm_cfg.seed_block_sizes ~f:(fun bs -> mk (Some bs))
+       else [])
+    in
+    let sketch_params =
+      model_prefilter_params inputs ~seg_opt:inputs.sm_base_opt ~family:"whole-routine"
+        seeding.ss_whole
+    in
+    inputs.sm_seeds.n_sketch_candidates <- List.length sketch_params;
+    inputs.sm_seeds.n_epilogue_sketch_candidates <-
+      List.count sketch_params ~f:(fun p -> p.sk_epilogue);
+    (* gh-ocannl-1664: where the seeded plan has a segmentation of its own, the per-segment singles
+       are timed inside it (config [autotune_seeded_singles]): each single is the plan with one
+       segment code's choice swapped for a sketch, over the plan's own segments, whose seeds are
+       enumerated there. Its time is then the plan's own basis, about the incumbent's, where a
+       single around presets reads several times the composite it would join (131-144 ms around an
+       18 ms plan on gpt2_mini_train/HIP, gh-ocannl-1528) and is comparable only with its key's
+       other singles. Those singles -- coarse and fine, bare or staffed -- are not seeded then: the
+       plan's segmentation already took the finer pieces where more of them seed
+       (gh-ocannl-1413). *)
+    let se_seeded_singles_plan =
+      if not inputs.sm_cfg.seeded_singles then None
+      else
+        match Lazy.force seeded_plan_value with
+        | Some ({ sp_segments = Some _; _ } as plan) -> Some plan
+        | Some { sp_segments = None; _ } | None -> None
+    in
+    let seeded_sweep = Option.is_some se_seeded_singles_plan in
+    (* Per-fission-segment sketch seeds (the [F_sketch] flavor): heavily fissioned graphs tune per
+       segment, where the whole-routine sketches never apply. Enumerate the fission segmentation
+       once, on a hermetic copy of the base lowering with the same pipeline settings the candidate
+       transform uses ([preset_sched]'s defaults), and detect a matmul site per keyed segment
+       ({!keyed_segments}): the candidates replay this segmentation and find their segments in it by
+       position (gh-ocannl-1243). Enumerated in [seeding] above. *)
+    let se_coarse_plan, coarse_entries =
+      if seeded_sweep then (seeding.ss_coarse_plan, [])
+      else (seeding.ss_coarse_plan, seeding.ss_coarse)
+    in
+    (* Each coarse key's pre-schedule segment, which the staffed sweep weighs its key by. *)
+    let se_coarse_pre = List.map coarse_entries ~f:(fun (key, pre, _) -> (key, pre)) in
+    let se_fiss_sketch_entries = prefilter_entries inputs ~tag:"segment " coarse_entries in
+    (* The finer ([arity_cuts]) segmentation (gh-ocannl-574): cutting apart a companion that cannot
+       follow its site's full arity — the lm_head's max-logits reduction and that reduction's
+       initialization nest — frees the site's kernel to seed at full arity, where the shared
+       segment's every seed declines on companion coverage. GPU-only: the constraint the cut
+       relieves is the GPU sketches' kernel-global launch geometry. Only segments whose digest is {e
+       new} versus the coarse segmentation seed singles — an unchanged segment's parameters are
+       already timed by its coarse single, and the extra cuts elsewhere in a fine twin could only
+       add launches — but the full fine key list is kept so the fine recombination below can staff
+       unchanged segments from coarse-timed bests. A segment the finer cuts leave unchanged keeps
+       its first unit and its digest, so its key is the coarse one. *)
+    let se_fine_plan, se_fine_all_entries, se_fine_pre =
+      (* Empty off GPU, and when the finer mode cut nothing new: the coarse seeds cover every
+         segment. *)
+      ( seeding.ss_fine_plan,
+        (if seeded_sweep then [] else prefilter_entries inputs ~tag:"fine segment " seeding.ss_fine),
+        List.map seeding.ss_fine ~f:(fun (key, pre, _) -> (key, pre)) )
+    in
+    let se_fine_new_entries =
+      List.filter se_fine_all_entries ~f:(fun (k, _) ->
+          List.exists seeding.ss_fine_new ~f:(fun (k', _, _) -> equal_seg_key k k'))
+    in
+    let se_coarse_single_specs, fine_single_specs =
+      (* Single-segment specs: each parameter set of each keyed segment is proposed alone, every
+         other segment falling back to its default preset (an absent key degrades to the preset in
+         the transform closure). Any zipping of segments' seeds into shared combos — index pairing,
+         or pinning the other segments to their first set — lets one segment's invalid seed mask
+         another segment's seeds from ever being timed (observed on cifar_conv: the fc matmul's
+         invalid packrest-grid seed masked the conv segments' row-block seed; and a segment's FIRST
+         seed can itself be the invalid one, e.g. GPU conv seeds with a companion tail).
+         Cross-segment combination is recovered below by recombining each segment's best-timed
+         single into one composite candidate. *)
+      let singles ~plan ~fine entries =
+        List.concat_map entries ~f:(fun (key, ps) ->
+            List.map ps ~f:(fun p ->
+                Fiss (F_sketch { plan; entries = [ (key, p) ]; staff = []; fine })))
+      in
+      ( singles ~plan:se_coarse_plan ~fine:false se_fiss_sketch_entries,
+        singles ~plan:se_fine_plan ~fine:true se_fine_new_entries )
+    in
+    inputs.sm_seeds.n_fiss_sketch_candidates <-
+      List.length se_coarse_single_specs + List.length fine_single_specs;
+    (* Split-reduce seeds (gh-ocannl-484 task 3), detected on the base lowering — the prelude
+       applies whole-routine, so no segment enumeration is needed first — and proposed as
+       single-site candidates over a few [num_blocks] values (the tunable of the family; [2*b <=
+       extent] keeps chunks at least two elements, below which the split is all combine overhead).
+       On GPU the block loop is the bulk of pass 1's launch parallelism at these low-output sites,
+       so the sweep leans larger; the CPU pool saturates at core counts. Multi-site combination is
+       recovered below by recombining the best-timed singles. *)
+    let sr_ranked =
+      if inputs.sm_is_gpu || inputs.sm_is_cpu then
+        split_reduce_sites ~static_indices:inputs.sm_static_indices inputs.sm_base_opt
+      else []
+    in
+    let se_sr_sites = List.take sr_ranked inputs.sm_cfg.max_split_reduce_sites in
+    (* The candidate-volume cap binding is an eviction, not a judgement about the site: it was
+       reachable and ranked, and lost only to the cap. Record each evicted site in the decline
+       census — the gh-ocannl-541 blind spot was exactly a previously-seeded site silently dropping
+       out of the proposal set when newly-reachable sites filled the cap. *)
+    List.iter (List.drop sr_ranked inputs.sm_cfg.max_split_reduce_sites) ~f:(fun s ->
+        let detail =
+          Stdlib.Format.asprintf
+            "site %a red%d out%d cost%d%s%s evicted by autotune_split_reduce_max_sites=%d"
+            Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name s.sr_target) s.sr_red s.sr_out s.sr_cost
+            (match List.length s.sr_swaps with 0 -> "" | n -> Printf.sprintf " swap%d" n)
+            (if Option.is_some s.sr_coalesce then " coalesced" else "")
+            inputs.sm_cfg.max_split_reduce_sites
+        in
+        logf "split_reduce: %s" detail;
+        record_decline inputs.sm_declines
+          {
+            Outcome.phase = Outcome.Transform;
+            cause = Outcome.Seed_evicted { family = "split_reduce"; detail };
+            execution_effect = Outcome.No_device_writes;
+          });
+    let se_sr_num_blocks = if inputs.sm_is_gpu then gpu_split_blocks else [ 8; 32; 128 ] in
+    (* gh-ocannl-1697: with the seeded sweep, the split singles are the seeded plan's own
+       ([F_resplit], the seeded split sweep below), so none is timed around presets. *)
+    let se_sr_specs =
+      if seeded_sweep then []
+      else
+        List.concat_map se_sr_sites ~f:(fun s ->
+            List.filter_map se_sr_num_blocks ~f:(fun b ->
+                if 2 * b <= s.sr_red then Some (Fiss (F_split { sites = [ (s, b) ]; staff = [] }))
+                else None))
+    in
+    inputs.sm_seeds.n_split_reduce_candidates <- List.length se_sr_specs;
+    (* gh-ocannl-1388: the untuned plan the recipes ship ({!seeded_default}), seeded FIRST: wherever
+       the search stops after its first timing, or refuses every later window, it crowns that step,
+       so tuned is never worse than untuned by construction. Absent where the plan is the default
+       pipeline (no seed, split or sink; another backend), which the [config_thresholds] preset seed
+       reproduces, so those searches keep their candidate order. *)
+    let se_seeded_specs =
+      match Lazy.force seeded_plan_value with None -> [] | Some plan -> [ Fiss (F_seeded plan) ]
+    in
+    (* gh-ocannl-1138: with staffed singles the coarse singles are not seeded as a list but swept
+       key by key against the running composite (below), where the list would time them: after the
+       whole-routine sketches, before the fine singles. The seeded sweep replaces that sweep with
+       the seeded plan's. *)
+    let staffed = inputs.sm_cfg.staffed_singles in
+    let se_pre_sweep_specs =
+      se_seeded_specs
+      @ block_size_presets (fun block_size -> Whole (W_preset { block_size }))
+      @ (if inputs.sm_is_gpu || inputs.sm_is_cpu then
+           (* Each fissioned preset is seeded plain and privatized (the latter dedups away by digest
+              when no accumulator is eligible). The [config_thresholds] seeds reproduce the untuned
+              default pipeline exactly (plus its privatized variant), so the winner is never worse
+              than not tuning — the aggressive ungated presets can all lose to it on
+              launch-overhead-bound workloads. *)
+           List.concat_map [ false; true ] ~f:(fun privatize ->
+               Fiss (F_preset { block_size = None; privatize; config_thresholds = true })
+               :: block_size_presets (fun block_size ->
+                   Fiss (F_preset { block_size; privatize; config_thresholds = false })))
+         else [])
+      @ List.map sketch_params ~f:(fun p -> Whole (W_sketch p))
+    in
+    let se_post_sweep_specs = if staffed then [] else fine_single_specs @ se_sr_specs in
+    let se_total_candidates =
+      List.length se_pre_sweep_specs
+      + (if staffed then 0 else List.length se_coarse_single_specs)
+      + List.length se_post_sweep_specs
+    in
+    {
+      se_seeded_singles_plan;
+      se_coarse_plan;
+      se_coarse_pre;
+      se_fiss_sketch_entries;
+      se_fine_plan;
+      se_fine_all_entries;
+      se_fine_pre;
+      se_fine_new_entries;
+      se_sr_sites;
+      se_sr_num_blocks;
+      se_sr_specs;
+      se_seeded_specs;
+      se_coarse_single_specs;
+      se_pre_sweep_specs;
+      se_post_sweep_specs;
+      se_total_candidates;
+    }
+
+  (* gh-ocannl-1527: what a seed's reading is ranked against, for its window's hopeless cut. A
+     whole-routine seed -- a preset, or a sketch applied to the whole routine -- feeds only the
+     beam: with rounds to run every one of its [beam_width] entries is expanded, so once it is full
+     its slowest entry is the reference (a reading over it enters nothing); with none to run, only
+     its head is ever read. A per-segment single feeds its key's ranking instead -- the
+     recombination's per-key minimum and the playoff's near-ties, at the playoff margin -- timed
+     around a backdrop that can be ten times the composite it joins (gh-ocannl-1166), so against the
+     search's best every single would look hopeless while its rank among its key's singles is the
+     very thing it measures: singles, composites and the floors are timed in full. *)
+  let seed_hopeless_against_state ~(cfg : search_settings) ~default_candidate_label
+      ~(beam : unit -> ('a * float) list) spec () =
+    match spec with
+    | (Whole (W_preset _ | W_sketch _) | Fiss (F_preset _))
+      when not (is_budget_floor ~default_candidate_label spec) ->
+        let beam = beam () in
+        if cfg.rounds = 0 then Option.map (List.hd beam) ~f:snd
+        else if List.length beam >= cfg.beam_width then Option.map (List.last beam) ~f:snd
+        else None
+    | Whole (W_preset _ | W_sketch _ | W_saved _)
+    | Fiss
+        ( F_preset _ | F_saved _ | F_sketch _ | F_split _ | F_split_saved _ | F_seeded _ | F_swap _
+        | F_resplit _ ) ->
+        None
+
+  (* Crown cache store (driver-free): checks the settings guard unconditionally, skips storage on
+     unmeasured-floor / nothing-timed / uncacheable-refusal paths, and either returns [Some entry]
+     for pinned-crown validation ([publish_pin]) or stores directly via [SC.store ~dir:cache_dir].
+     [cache_dir] stays a bare labelled parameter so [test/operations/cache_dir_ignores] tracks its
+     forwarding without loosening the scan. *)
+  let store_crown_cache ~cache_dir ~(settings_guard : SC.settings_guard) ~use_cache ~pinning
+      ~(regime : SC.regime) ~base_digest ~key ~facts ~search_shape ~floor_unmeasured ~nothing_timed
+      ~(best_form : form option) ~best_ms ~best_spread ~trajectory_steps
+      ~(baseline : baseline_summary) ~(digests : digest_tables) ~(timings : timing_counts)
+      ~(control : search_control) ~(beam_finals : beam_finals_state) : SC.entry option =
+    (* gh-ocannl-2919: refuse before storing or pinning if any tracked regime-affecting setting
+       changed (including A -> B -> A) since this operation started. *)
+    SC.check_settings_guard settings_guard;
+    if not use_cache then None
+    else if floor_unmeasured then (
+      logf
+        "the budget cut the search before it measured the untuned default: storing no cache entry \
+         (gh-ocannl-1409)";
+      None)
+    else if nothing_timed then (
+      logf "nothing was timed: storing no cache entry (gh-ocannl-532)";
+      None)
+    else if
+      (not pinning)
+      && not
+           (search_measurements_cacheable ~nothing_timed
+              ~timings_contended:timings.n_timings_contended)
+    then (
+      logf "%d timing window(s) were refused as unusable: storing no cache entry"
+        timings.n_timings_contended;
+      None)
+    else (
+      (* gh-ocannl-2797: a pin directory keeps the crown of a search whose other windows were
+         refused: the crown was timed in an admitted window, and what the pin promises is that every
+         later call ships it, not that its search was clean. An ordinary cache must not hold such an
+         entry, which is why the directory never doubles as one. *)
+      if pinning && timings.n_timings_contended > 0 then
+        logf "%d timing window(s) were refused as unusable: pinning the crown anyway"
+          timings.n_timings_contended;
+      let saved, segments =
+        match Option.value_exn best_form ~message:timed_winner_exists with
+        | Whole_saved saved -> (saved, None)
+        | Fiss_saved segs -> ([], Some segs)
+        | Split_saved (prelude, segs) -> (prelude, Some segs)
+      in
+      let entry =
+        {
+          SC.version = SC.entry_version;
+          backend = SC.regime_backend regime;
+          numerics = SC.regime_numerics regime;
+          codegen = SC.regime_codegen regime;
+          objective = SC.regime_objective regime;
+          source_digest = base_digest;
+          saved;
+          segments;
+          best_ms;
+          baseline_ms = baseline.bl_ms;
+          (* gh-ocannl-579: a measurement of the program, stored like the two above so the flip
+             chain's profitability term reads the same evidence on a warm cache as on the cold run
+             that measured it. Absent when nothing tensorized was timed. *)
+          mma_best_ms =
+            (if Float.is_finite timings.best_mma_ms then Some timings.best_mma_ms else None);
+          best_spread;
+          default_ms = default_ms digests;
+          default_fingerprint =
+            Option.map (default_ms digests) ~f:(fun _ -> Sched.default_schedule_fingerprint ~facts);
+          best_steps =
+            Some { SC.search_shape = Lazy.force search_shape; steps = List.rev trajectory_steps };
+          budget_cut = control.budget_was_cut;
+          (* gh-ocannl-1725: what explains [best_ms] against the other readings above, so the replay
+             can explain it too. *)
+          finals =
+            Some
+              {
+                SC.outcome = beam_finals.beam_finals_outcome;
+                contenders = beam_finals.finals_record;
+              };
+          (* gh-ocannl-2797: nonzero only in a pin directory, the one store that keeps a search with
+             refused windows. *)
+          refusals =
+            (if timings.n_timings_contended > 0 then
+               Some
+                 {
+                   SC.refused = timings.n_timings_contended;
+                   unbatched = timings.n_timings_unbatched;
+                   unreadable = timings.n_timings_unreadable;
+                 }
+             else None);
+        }
+      in
+      if pinning then Some entry
+      else (
+        SC.store ~dir:cache_dir ~key entry;
+        None))
 end
 
 (* gh-ocannl-1421: how a lowering's code accesses each tensor node -- ["r"], ["w"], ["rw"], or ["-"]
@@ -9249,7 +9792,7 @@ module Make (D : Driver) = struct
       ~(baseline_summary : baseline_summary) ~(baseline : compiled option)
       ~(baseline_timing_result : timing_result option) : search_state =
     let base_digest = env.base.base_digest in
-    let baseline_timed = baseline_summary.bl_dispatched && Float.is_finite baseline_summary.bl_ms in
+    let baseline_timed = is_baseline_timed baseline_summary in
     let seen = Hash_set.create (module String) in
     (* A contended timing established nothing about this digest. Let an identical seed retry it
        later in the search; successful timing and every definitive structural refusal keep the
@@ -10471,6 +11014,720 @@ module Make (D : Driver) = struct
               else None))
     else None
 
+  (* Search-arm phases (G13 stage d, AT-5 step 8). *)
+
+  type baseline_outcome = {
+    bo_summary : baseline_summary;
+    bo_compiled : compiled option;
+    bo_timing_result : timing_result option;
+  }
+
+  (* Phase 1 of the searching arm: compile (when dispatchable), time, release, log, and calibrate
+     the unscheduled serial baseline before {!make_search_state} initializes the search pool. *)
+  let run_baseline (env : search_env) : baseline_outcome =
+    (* gh-ocannl-1666: the serial baseline's compile, here where it is timed and nowhere else -- the
+       base stage only lowered. An undispatched baseline is never compiled. Its record is the
+       [baseline_compile] stage's, attempt [baseline]; its cost on [budget_clock] is the budget
+       projection's evidence beside the base compile's ([budget_compile]). [baseline] is [None] when
+       undispatched or declined (gh-ocannl-533): there is no routine to time and none to return, and
+       the search runs on the scheduled candidates alone. *)
+    let baseline, baseline_decline =
+      if dispatchable ~is_gpu:env.base.is_gpu [ env.base.base_opt ] then (
+        progress_stage env.inst "baseline_compile";
+        let compiled =
+          budget_compile env.inst @@ fun () ->
+          costed env.inst ~attempt:"baseline" ~verdict_of:outcome_verdict (fun () ->
+              compile_candidate ?name:env.name ~label:"baseline"
+                ~on_privatize_drops:(on_privatize_drops env.base) ~lowering:env.base.held
+                ~static_indices:env.static_indices ~base_opt:env.base.base_opt ~canon:env.base.canon
+                ~limits:env.base.limits ~is_gpu:env.base.is_gpu ~is_cpu:env.base.is_cpu
+                ~provenance:Outcome.Candidate env.base.search_ctx env.comp env.bindings
+                (Whole (W_saved ([], None))))
+        in
+        match compiled with
+        | Ok c ->
+            ( Some
+                {
+                  form = Whole_saved [];
+                  cctx = c.cctx;
+                  routine = c.routine;
+                  units =
+                    [
+                      {
+                        u_segment = None;
+                        u_saved = [];
+                        u_registry = SC.base_registry env.base.canon;
+                        u_opt = env.base.base_opt;
+                      };
+                    ];
+                  all_opts = [ env.base.base_opt ];
+                  digest_after = env.base.base_digest;
+                },
+              None )
+        | Error (Outcome.Classified classified) ->
+            record_decline env.base.declines classified;
+            env.base.baseline_declined_so_far <- true;
+            (* The same footprint question as the base compile's (gh-ocannl-1554): a link the device
+               refused bounds no candidate from below, the floor does. *)
+            if is_device_memory classified then
+              probe_floor ?name:env.name ~inst:env.inst env.base ~account:false
+                Ir.Backend_intf.Seeded_search;
+            (None, Some classified)
+        | Error (Outcome.Fatal _ as failure) ->
+            raise_pre_search env.inst ~base:(census env.base) failure)
+      else (None, None)
+    in
+    (* Baseline timing failures are the user's bug (e.g. uninitialized inputs) and propagate as the
+       exception [D.dispatch] gives — reported first, with the phase they carry, so the arm still
+       occupies its slot (gh-ocannl-550). On a GPU backend the baseline is the unscheduled serial
+       form and is not dispatched at all (see [dispatchable]); [infinity] is its rank, so every
+       timed candidate beats it and the search never returns it (see the fallback at the end), and a
+       declined baseline ranks the same way. [baseline] is only compiled when [dispatchable]
+       holds. *)
+    let baseline_dispatched = Option.is_some baseline in
+    (* The baseline's refused window, by its cause (gh-ocannl-1517); [None] when it was admitted, or
+       never ran one. *)
+    let baseline_refusal = ref None in
+    let baseline_timing_result = ref None in
+    let baseline_settle = ref None in
+    let on_baseline_call (call : timing_call) =
+      baseline_settle := Some call.decision.settle;
+      on_call env.inst call
+    in
+    let baseline_ms =
+      match baseline with
+      | Some b -> (
+          (* gh-ocannl-550, gh-ocannl-1326: a linked baseline is device memory the pool table roots,
+             invisible to the GC, so release it as soon as timing finishes or fails — on failure it
+             never reaches the beam, and a caller that contains a write-free preflight decline or
+             backend-classified failure goes on to another arm or retries. Release directly rather
+             than through [Exn.protect] so a process-fatal exception from [release_quietly] (e.g.
+             [Sys.Break]) propagates unwrapped instead of as [Exn.Finally]. *)
+          let time_baseline () =
+            (* Still uncaught in the sense that matters — the caller sees the same exception
+               [D.dispatch] raises, unwrapped and with its own backtrace. The tagging is only so the
+               report can name the phase (pre-dispatch validation vs. launch vs. sync) before it
+               propagates.
+
+               The lineage effect is NOT optional, though, and it is why this consults the backend's
+               classifier like the candidate timing below (gh-ocannl-550): a baseline launch that
+               may have written buffers leaves the lineage unusable, and a caller that CONTAINS this
+               failure — [Train.tune_placements] does, per arm — would otherwise go on to time its
+               other arm against buffers the failed baseline had already modified. Proven
+               write-free, the routine's execution claim is withdrawn instead; unattributed, the
+               device's state is unknown and the lineage is condemned, exactly as an unattributed
+               candidate launch failure condemns it. *)
+            let condemn phase exn =
+              match phase with
+              (* Nothing to judge and nothing to withdraw (gh-ocannl-564): the routine never ran,
+                 and the execution claim is only made after a dispatch. Without this arm an
+                 unsatisfied dependency would fall to [None] below on every C backend and condemn
+                 the lineage the caller is meant to fix and retry in. *)
+              | Outcome.Preflight -> ()
+              | _ -> (
+                  match D.failure_classifier b.cctx phase exn with
+                  | Some { Ir.Schedule_outcome.execution_effect = Outcome.No_device_writes; _ } ->
+                      D.rollback_execution b.cctx (D.routine_id b.routine)
+                  | Some _ | None ->
+                      D.poison_lineage b.cctx ~routine_name:(D.routine_name b.routine) exn)
+            in
+            match
+              (* Lineage-wide validation, tagged so [condemn] above reads it for what it is —
+                 pre-dispatch, nothing to withdraw — and raised here rather than inside the timing
+                 so a baseline failure keeps propagating as the pre-search failure it is. This is
+                 the site that made the containment gap invisible on the C backends: the serial
+                 baseline is dispatched there, hits this first, and takes the search down with the
+                 caller's error, where a GPU backend refuses the baseline outright (gh-ocannl-532)
+                 and never reaches it (gh-ocannl-569). *)
+              Outcome.tag Outcome.Preflight (fun () -> D.check_lineage_runnable b.cctx b.routine);
+              (* gh-ocannl-1621: the search's first window, so this takes the snapshot. Tagged
+                 pre-dispatch like the check above: nothing has run, so a failure here withdraws
+                 nothing and condemns nothing, and propagates as the pre-search failure. *)
+              Outcome.tag Outcome.Preflight env.before_timing_window;
+              progress_stage env.inst "baseline_timing";
+              (* gh-ocannl-1666: the one window that is bounded ({!window_bounded}). *)
+              time_routine ~label:"baseline" ~on_retry:(on_retry env.inst) ~on_call:on_baseline_call
+                ~tag_failures:true ~window_bound_ms:baseline_window_ms ~timing:env.cfg.timing
+                ~repeats:env.cfg.repeats b.cctx b.routine
+            with
+            | timing_result -> (
+                let timing_result =
+                  apply_measurement_seam ~label:"baseline" ~digest:env.base.base_digest
+                    timing_result
+                in
+                baseline_timing_result := Some timing_result;
+                match admitted_timing_ms timing_result with
+                | Some ms -> ms
+                | None ->
+                    let refusal = timing_admission timing_result in
+                    baseline_refusal := Some refusal;
+                    logf "baseline timing refused: %s" (refusal_reason refusal);
+                    Float.infinity)
+            | exception Outcome.Raised_at (phase, exn, backtrace) ->
+                condemn phase exn;
+                emit_pre_search_failure env.inst ~base:(census env.base) ~phase
+                  ~candidate:(Some "baseline") ~detail:(Exn.to_string exn) ();
+                Stdlib.Printexc.raise_with_backtrace exn backtrace
+            | exception exn ->
+                let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+                condemn Outcome.Launch exn;
+                emit_pre_search_failure env.inst ~base:(census env.base) ~phase:Outcome.Launch
+                  ~candidate:(Some "baseline") ~detail:(Exn.to_string exn) ();
+                Stdlib.Printexc.raise_with_backtrace exn backtrace
+          in
+          match time_baseline () with
+          | ms ->
+              release_quietly ~what:"the baseline compile" b.cctx;
+              ms
+          | exception exn ->
+              let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+              release_quietly ~what:"the baseline compile" b.cctx;
+              Stdlib.Printexc.raise_with_backtrace exn backtrace)
+      | None -> Float.infinity
+    in
+    let bo_summary : baseline_summary =
+      {
+        bl_declined = Option.is_some baseline_decline;
+        bl_dispatched = baseline_dispatched;
+        bl_refusal = !baseline_refusal;
+        bl_ms = baseline_ms;
+      }
+    in
+    let baseline_timed = is_baseline_timed bo_summary in
+    (match baseline_decline with
+    | Some classified ->
+        logf "baseline: DECLINED at %s %s" (phase_label classified.phase)
+          (Outcome.detail_of_cause classified.cause)
+    | None ->
+        if baseline_timed then (
+          logf "baseline: %.4f ms (digest %s)" baseline_ms (dshort env.base.base_digest);
+          emit_calibration ~backend:env.backend ~device:env.device ~limits:env.base.limits
+            ~routine:(Lazy.force env.inst.routine_name)
+            ~label:"baseline" ~digest:env.base.base_digest
+            ~settle:(Option.value_exn !baseline_settle)
+            ~timing_result:(Option.value_exn !baseline_timing_result)
+            [ env.base.base_opt ])
+        else if baseline_dispatched then
+          match (!baseline_settle, !baseline_timing_result) with
+          | Some settle, Some timing_result ->
+              emit_calibration ~backend:env.backend ~device:env.device ~limits:env.base.limits
+                ~routine:(Lazy.force env.inst.routine_name)
+                ~label:"baseline" ~digest:env.base.base_digest ~settle ~timing_result
+                [ env.base.base_opt ]
+          | _ -> ()
+        else (
+          (* Refused before codegen ([base_undispatched], gh-ocannl-1340), so nothing is linked. No
+             calibration row: the model column is only meaningful next to a measurement. *)
+          logf
+            "baseline: NOT DISPATCHED, binds no hardware dimension on %s -- the whole routine \
+             would run in one work-item (gh-ocannl-532); refused before codegen (digest %s)"
+            env.backend (dshort env.base.base_digest);
+          record_not_dispatched env.base.declines ~origin:"baseline"
+            ~detail:
+              (Printf.sprintf
+                 "the serial baseline binds no hardware dimension on %s (gh-ocannl-532)" env.backend)));
+    { bo_summary; bo_compiled = baseline; bo_timing_result = !baseline_timing_result }
+
+  (* Phase 2 of the searching arm: budget, progress, abandonment, run-failure settlement, and
+     candidate compile/timing attempts over {!search_env} and {!search_state}. *)
+  let best_so_far_digest (st : search_state) =
+    Option.map (fst st.pool.best_so_far) ~f:(fun c -> c.digest_after)
+
+  let budget_allows (env : search_env) (st : search_state) ~what ~floor =
+    budget_allows_state ~cfg:env.cfg ~inst:env.inst st.control st.timings ~what ~floor
+
+  let budget_floor (env : search_env) spec =
+    is_budget_floor ~default_candidate_label:env.default_candidate_label spec
+
+  let budget_stop (env : search_env) (st : search_state) spec =
+    budget_stop_state ~cfg:env.cfg ~inst:env.inst
+      ~default_candidate_label:env.default_candidate_label st.control st.timings spec
+
+  let progress_phase_begin (env : search_env) (st : search_state) phase total =
+    progress_phase_begin_state ~inst:env.inst ~digests:st.digests ~timings:st.timings
+      ~control:st.control ~best_digest:(best_so_far_digest st) ~best_ms:(snd st.pool.best_so_far)
+      phase total
+
+  let check_abandon (env : search_env) (st : search_state) =
+    check_abandon_state ~abandon:env.abandon ~cfg:env.cfg st.control st.timings
+      ~trajectory_steps:st.pool.trajectory_steps
+
+  (* A timed candidate's run failure, its decline already recorded. In every case the candidate is
+     released (gh-ocannl-550): one that failed to run is as dead as one that lost, and an
+     out-of-memory decline is exactly when the freed buffers are worth most. *)
+  let settle_run_failure (env : search_env) (st : search_state) (c : compiled) ~candidate
+      (failure : Outcome.failure) =
+    match failure with
+    | Classified { execution_effect = Outcome.No_device_writes; _ } ->
+        (* [D.dispatch] marks a routine executed before the later [sync] can report an asynchronous
+           failure. A rejection the backend proved wrote nothing withdraws that claim, so the next
+           candidate compiled in this lineage does not wait on a routine that never completed. A
+           no-op for a [Preflight] decline, which precedes the dispatch that makes the claim. *)
+        D.rollback_execution c.cctx (D.routine_id c.routine);
+        release_candidate st c
+    | Classified ({ execution_effect = Outcome.Writes_may_have_occurred; _ } as classified) ->
+        (* Counted once as a decline (its cause is real evidence about the candidate) and then
+           escalated: the timing lineage may hold partially written buffers, and there is no restore
+           API to rebuild its inputs and parameters, so timing the next candidate on it would score
+           suspect data. The exit sweep in [emit_partial_and_raise] can only reach what the beam or
+           [best_so_far] holds, and this candidate is in neither, so releasing it here is what keeps
+           it from outliving the arm -- which matters because [Train.tune_placements] CONTAINS this
+           failure and goes on to search its sibling arm on the same device. *)
+        D.poison_lineage c.cctx ~routine_name:(D.routine_name c.routine)
+          (Outcome.exception_of_cause classified.cause);
+        release_candidate st c;
+        emit_partial_and_raise ~cfg:env.cfg ~inst:env.inst st
+          (Outcome.fatal_of_classified ~candidate classified)
+    | Fatal fatal ->
+        (* An unattributed launch/sync failure says nothing about what the device did, so the
+           lineage is condemned before the exception unwinds -- a caller that catches it cannot
+           reuse a ledger claiming the failed routine completed. *)
+        D.poison_lineage c.cctx ~routine_name:(D.routine_name c.routine) fatal.Outcome.exn;
+        release_candidate st c;
+        emit_partial_and_raise ~cfg:env.cfg ~inst:env.inst st fatal
+
+  (* [hopeless_against] (gh-ocannl-1527) is what the caller ranks this candidate's reading against,
+     asked as its timing starts: [Some ms] lets the window end as soon as it is hopeless against
+     [ms] ({!hopeless_window}); [None], the default, times it in full.
+
+     One timing window of the compiled candidate [c], timed under [label] -- a candidate's in
+     {!try_spec}, a contender's re-timing in the beam finals (gh-ocannl-1635).
+
+     The backend's own classifier decides whether a launch or sync failure is this candidate's
+     fault: the driver error is all the evidence there is, and only the backend can read it. With
+     the always-[None] classifier this used to pass, no backend could ever declare one, so every
+     launch failure was fatal by phase default and there was nowhere for a backend to plug one in
+     (gh-ocannl-536; the HIP scratch-overflow arm of gh-ocannl-533 is what fills this seam). The
+     phase reaching the report is the tagged one inside [time_routine], so a report distinguishes a
+     launch refusal from an asynchronous failure at sync.
+
+     And from the third case, which is not the backend's to judge: [time_routine]'s pre-dispatch
+     validation carries [Preflight] and is contained without asking the classifier (gh-ocannl-564).
+     Tagged [Launch] it was fatal on every C backend, so a scratch context missing one of the
+     caller's initializations condemned the search instead of declining a candidate. *)
+  let timing_window (env : search_env) (st : search_state) ~label ~stop ?hopeless_against
+      ?hopeless_ratio ?prior_depth (c : compiled) =
+    (* gh-ocannl-1697: the depth this candidate timing window settled at, from its own call record
+       (a contention retry's last), for [timed_depth_by_digest]; beside it (gh-ocannl-2523), the
+       settle exit for calibration TSV rows. Local to one window and returned with its [`Timed]
+       payload. *)
+    let last_window_depth = ref None in
+    let last_window_settle = ref None in
+    let on_window_call (call : timing_call) =
+      last_window_depth := Some call.decision.depth;
+      last_window_settle := Some call.decision.settle;
+      on_call env.inst call
+    in
+    (* The lineage-wide validation is OUTSIDE the boundary (gh-ocannl-569): a poisoned lineage, an
+       uninitialized input and an unexecuted dependency are properties of the context and the
+       computation, so a genuine one fails every candidate of every arm at once. Contained as a
+       decline it is silent — on a backend whose serial baseline is not dispatched (every GPU
+       backend) every candidate declines for the one reason, nothing is timed, and the search ships
+       the untuned default out of an unusable lineage under a report that says it completed. It
+       reaches the caller instead, which is the only party that can fix it.
+
+       Tagged, though not contained: the tag carries no boundary here, it only labels the phase so
+       the fallback handler at the end of [search] reports a pre-dispatch validation failure as
+       [Preflight] rather than as its [Transform] default. *)
+    Outcome.tag Outcome.Preflight (fun () -> D.check_lineage_runnable c.cctx c.routine);
+    (* gh-ocannl-1621: the state every window starts from, restored outside the boundary for the
+       same reason -- it is the lineage's, not this candidate's. *)
+    Outcome.tag Outcome.Preflight env.before_timing_window;
+    Outcome.protect ~classify_backend:(D.failure_classifier c.cctx) ~provenance:Outcome.Candidate
+      ~phase:Outcome.Launch ~candidate:label (fun () ->
+        timed_timing env.inst (fun () ->
+            (* gh-ocannl-1556: [`Stopped] is a timing the budget stopped, and gh-ocannl-1527:
+               [`Hopeless] a window cut as out of the running -- neither a failure of the candidate,
+               so caught inside the boundary. *)
+            match
+              time_routine ~label ~on_retry:(on_retry env.inst) ~on_call:on_window_call
+                ~tag_failures:true
+                ~phase:(search_phase_name st.control.progress_phase)
+                ~stop ?hopeless_against ?hopeless_ratio ?prior_depth
+                ~incumbent_ms:(snd st.pool.best_so_far) ~timing:env.cfg.timing
+                ~repeats:env.cfg.repeats c.cctx c.routine
+            with
+            | timing_result -> `Timed timing_result
+            | exception Timing_stopped -> `Stopped
+            | exception Timing_hopeless h -> `Hopeless h))
+    (* Outside the boundary: the seam is not a candidate failure to classify. *)
+    |> Result.map ~f:(function
+      | `Timed timing_result ->
+          `Timed
+            ( apply_measurement_seam ~label ~digest:c.digest_after timing_result,
+              !last_window_depth,
+              !last_window_settle )
+      | (`Stopped | `Hopeless _) as other -> other)
+
+  let compile_and_time (env : search_env) (st : search_state) ?(hopeless_against = fun () -> None)
+      ?hopeless_ratio:ratio ?prior_depth spec =
+    Seam.get on_candidate_attempt (spec_label spec);
+    let pruned_by_bound =
+      bound_prunable spec
+      && Option.value_map (Lazy.force env.floor_bound_ms) ~default:false ~f:(fun fb ->
+          (* Equality prunes: displacing the incumbent needs strict improvement. *)
+          Float.(fb >= snd st.pool.best_so_far))
+    in
+    if pruned_by_bound then (
+      st.timings.n_bound_pruned <- st.timings.n_bound_pruned + 1;
+      logf "%s: BOUND-PRUNED (floor %.4f ms >= best %.4f ms)" (spec_label spec)
+        (Option.value_exn (Lazy.force env.floor_bound_ms))
+        (snd st.pool.best_so_far);
+      Unranked)
+    else (
+      (* Counted only past the pruning gate: [mma_candidates]' contract is candidates put through
+         candidate compilation, and a bound-pruned sketch never was. *)
+      if spec_expects_mma spec then begin
+        st.timings.n_mma_proposed <- st.timings.n_mma_proposed + 1;
+        match spec with
+        | Fiss (F_sketch _ | F_swap _) ->
+            st.timings.n_fiss_mma_proposed <- st.timings.n_fiss_mma_proposed + 1
+        | Whole _
+        | Fiss (F_preset _ | F_saved _ | F_split _ | F_split_saved _ | F_seeded _ | F_resplit _) ->
+            ()
+      end;
+      (* Recorded whether or not this compile goes on to be timed: on dedup the code was (or will
+         not be) timed under the same digest, and the [default_ms] lookup follows the digest, not
+         the seed (gh-ocannl-552). Which seed, if any, is [default_seed_label]'s to say. *)
+      let attribute digest_after =
+        if Option.exists env.default_candidate_label ~f:(String.equal (spec_label spec)) then (
+          if
+            log_seeding_enabled ()
+            && not (Option.exists st.digests.default_seed_digest ~f:(String.equal digest_after))
+          then
+            print_seeding_lines
+              [ Printf.sprintf "%s preset-digest %s" seeding_census_prefix (dshort digest_after) ];
+          st.digests.default_seed_digest <- Some digest_after);
+        match spec with
+        | Fiss (F_seeded _) -> st.digests.seeded_seed_digest <- Some digest_after
+        | _ -> ()
+      in
+      match
+        timed_compile env.inst (fun () ->
+            budget_compile env.inst @@ fun () ->
+            costed env.inst ~stage:"candidate" ~attempt:(spec_label spec)
+              ~verdict_of:(function
+                | Compiled _ -> "compiled"
+                | Duplicate _ -> "dedup"
+                | Failed failure when is_not_dispatched failure -> "refused"
+                | Failed _ -> "failed")
+              (fun () ->
+                compile_spec_deduped ?name:env.name ~static_indices:env.static_indices env.base
+                  ~seen:st.digests.seen env.comp env.bindings spec))
+      with
+      | Duplicate digest_after ->
+          (* Decided before codegen (gh-ocannl-1340): a duplicate pays for the transform only, and
+             its identical twin, timed or refused, is the one the search reasons about. *)
+          attribute digest_after;
+          let twin_ms = Hashtbl.find st.digests.timed_ms_by_digest digest_after in
+          logf "%s: dedup before codegen (digest %s)" (spec_label spec) (dshort digest_after);
+          Dedup twin_ms
+      | Failed (Outcome.Classified classified as failure) when is_not_dispatched failure ->
+          (* Degenerated to the serial form (gh-ocannl-532), refused before codegen; the gate
+             recorded the digest as seen, so an equivalent later candidate dedups rather than
+             re-deriving the same refusal. Never timed, so its seed attribution ([attribute]) would
+             look up nothing. *)
+          logf "%s: NOT DISPATCHED, binds no hardware dimension, refused before codegen"
+            (spec_label spec);
+          record_decline st.census.sc_declines classified;
+          Unranked
+      | Failed (Outcome.Classified classified) ->
+          (* A candidate refused for device memory is that candidate's decline: the footprint
+             question was the baseline's to answer (gh-ocannl-1493). *)
+          record_decline st.census.sc_declines classified;
+          logf "%s: FAILED at %s %s" (spec_label spec) (phase_label classified.phase)
+            (Outcome.detail_of_cause classified.cause);
+          Declined
+      | Failed (Outcome.Fatal fatal) -> emit_partial_and_raise ~cfg:env.cfg ~inst:env.inst st fatal
+      | Compiled c ->
+          st.pool.pending <- Some c;
+          attribute c.digest_after;
+          if not (shipped_dispatchable ~is_gpu:env.base.is_gpu c) then (
+            (* The post-codegen check: the gate admitted the transform's forms, but the kernels
+               codegen shipped bind no hardware dimension (zero-only segments are elided after the
+               transform). *)
+            Hash_set.add st.digests.seen c.digest_after;
+            logf "%s: NOT DISPATCHED, its shipped kernels bind no hardware dimension (digest %s)"
+              (spec_label spec) (dshort c.digest_after);
+            record_not_dispatched st.census.sc_declines ~origin:"candidate"
+              ~detail:
+                (Printf.sprintf "%s shipped kernels binding no hardware dimension (gh-ocannl-532)"
+                   (spec_label spec));
+            release_candidate st c;
+            Unranked)
+          else (
+            Hash_set.add st.digests.seen c.digest_after;
+            if Hash_set.mem st.digests.departed_digests c.digest_after then
+              st.timings.n_timings_retimed <- st.timings.n_timings_retimed + 1;
+            (* The family counters answer whether a candidate compiled and reached a timing window,
+               independently of whether that window yielded a usable verdict: a refused window, or
+               one cut as hopeless, counts as a timed one does. *)
+            let count_family_window () =
+              (match spec with
+              | Fiss (F_swap _) ->
+                  st.seeded.n_seeded_single_timed <- st.seeded.n_seeded_single_timed + 1
+              | Fiss (F_resplit _) ->
+                  st.seeded.n_seeded_split_timed <- st.seeded.n_seeded_split_timed + 1
+              | Fiss (F_sketch _) when in_playoff st.control ->
+                  st.fiss_sketch.n_playoff_timed <- st.fiss_sketch.n_playoff_timed + 1
+              | Fiss (F_sketch { staff; _ }) ->
+                  st.fiss_sketch.n_fiss_sketch_timed <- st.fiss_sketch.n_fiss_sketch_timed + 1;
+                  if not (List.is_empty staff) then
+                    st.staffed.n_staffed_timed <- st.staffed.n_staffed_timed + 1
+              | Fiss (F_split _) -> st.split_reduce.n_sr_timed <- st.split_reduce.n_sr_timed + 1
+              | _ -> ());
+              if spec_expects_mma spec then st.timings.n_mma_timed <- st.timings.n_mma_timed + 1
+            in
+            match
+              timing_window env st ~label:(spec_label spec) ~stop:(budget_stop env st spec)
+                ?hopeless_against:(if measurement_is_physical () then hopeless_against () else None)
+                ?hopeless_ratio:ratio ?prior_depth c
+            with
+            | Ok (`Hopeless h) ->
+                (* gh-ocannl-1527: not ranked, and not a refusal -- the window proved the candidate
+                   out of the running against what its caller ranks it by, so the search stays
+                   cacheable. Its digest leaves [seen] as a refused one's does: the reference can
+                   move, so an equivalent later proposal is timed against its own. *)
+                st.timings.n_timings_hopeless <- st.timings.n_timings_hopeless + 1;
+                (* gh-ocannl-2795: a hopeless candidate compiled and reached its window, so it
+                   counts as a refused one does. *)
+                count_family_window ();
+                (match spec with
+                | Fiss (F_swap _ | F_resplit _) ->
+                    st.seeded.n_seeded_hopeless <- st.seeded.n_seeded_hopeless + 1
+                | _ -> ());
+                depart st.digests c.digest_after;
+                logf
+                  "%s: NOT RANKED, hopeless: its first %d samples read %.4f ms, over the %.4f ms \
+                   (%gx what it would have to beat) that ends the window (digest %s)"
+                  (spec_label spec) h.hopeless_samples h.hopeless_ms h.hopeless_threshold_ms
+                  (Option.value ratio ~default:hopeless_ratio)
+                  (dshort c.digest_after);
+                release_candidate st c;
+                Unranked
+            | Ok `Stopped ->
+                (* The budget passed during this candidate's timing: it is not ranked, and a later
+                   floor of the same digest must compile and time afresh rather than dedup against a
+                   timing that never finished. *)
+                depart st.digests c.digest_after;
+                logf "%s: NOT TIMED, the budget passed during its timing (digest %s)"
+                  (spec_label spec) (dshort c.digest_after);
+                release_candidate st c;
+                Unranked
+            | Ok (`Timed (timing_result, _depth, settle))
+              when Option.is_none (admitted_timing_ms timing_result) ->
+                (* The historical [timings_contended] counter covers every unusable timing
+                   result. *)
+                count_family_window ();
+                (match spec with
+                | Fiss (F_sketch { entries; fine = false; _ }) when not (in_playoff st.control) -> (
+                    match entries with
+                    | [ (key, _) ] -> Hash_set.add st.fiss_sketch.coarse_single_refused key
+                    | _ :: _ :: _ -> st.fiss_sketch.fs_composite <- `Refused
+                    | [] -> ())
+                | Fiss (F_split { sites; staff }) ->
+                    if List.length sites >= 2 && List.is_empty staff then
+                      st.split_reduce.sr_composite_timed <- true
+                | _ -> ());
+                let refusal = timing_admission timing_result in
+                count_refusal st.timings refusal;
+                Hash_set.add st.digests.contended_digests c.digest_after;
+                (* Unlike a launch/compile decline, a refused window (contention, a degenerate
+                   reading) is not a property of this schedule. An equivalent later seed is a useful
+                   retry, not a dedup. *)
+                depart st.digests c.digest_after;
+                logf "%s: NOT TIMED, %s (digest %s)" (spec_label spec) (refusal_reason refusal)
+                  (dshort c.digest_after);
+                release_candidate st c;
+                Option.iter settle ~f:(fun settle ->
+                    emit_calibration ~backend:env.backend ~device:env.device ~limits:env.base.limits
+                      ~routine:(Lazy.force env.inst.routine_name)
+                      ~label:(spec_label spec) ~digest:c.digest_after ~settle ~timing_result
+                      c.all_opts);
+                Unranked
+            | Ok (`Timed (timing_result, depth, settle)) ->
+                (* gh-ocannl-1326: the timing is all a candidate is for, the incumbent-to-be
+                   included, so its buffers go before anything else happens: the next compile must
+                   not find this one's working set still resident. A winner is recompiled from its
+                   saved form when the search ends. *)
+                release_candidate st c;
+                let ms = Option.value_exn (admitted_timing_ms timing_result) in
+                st.timings.n_timed <- st.timings.n_timed + 1;
+                note_admitted_window st.digests st.timings ~digest:c.digest_after timing_result;
+                (* Publish window accounting before the post-admission injection seam: it can raise,
+                   and the partial report still owns this completed window. *)
+                count_family_window ();
+                (match spec with
+                | Fiss (F_sketch { entries; staff; fine = false; _ })
+                  when not (in_playoff st.control) -> (
+                    match (entries, staff) with
+                    | [ (key, _) ], [] -> Hash_set.add st.fiss_sketch.coarse_single_measured key
+                    | [ (key, _) ], _ :: _ ->
+                        (* A staffed single schedules a composite of the coarse keys
+                           (gh-ocannl-1138): published here, before the callbacks that can cut the
+                           search, as an explicit composite's window is. *)
+                        Hash_set.add st.fiss_sketch.coarse_single_measured key;
+                        st.fiss_sketch.fs_composite <- `Timed
+                    | _ :: _ :: _, _ -> st.fiss_sketch.fs_composite <- `Timed
+                    | [], _ -> ())
+                | Fiss (F_split { sites; staff }) -> (
+                    match sites with
+                    | _ when not (List.is_empty staff) ->
+                        (* A staffed single, ranked by its sweep in its own backdrop, splits several
+                           sites: a multi-site composite's window, published before the callbacks as
+                           an explicit composite's is. *)
+                        st.split_reduce.sr_composite_eligible <- true;
+                        st.split_reduce.sr_composite_timed <- true
+                    | [ (s, b) ] ->
+                        st.split_reduce.sr_single_results <-
+                          (s, b, ms) :: st.split_reduce.sr_single_results;
+                        st.split_reduce.sr_composite_eligible <-
+                          List.exists st.split_reduce.sr_single_results ~f:(fun (s2, _, _) ->
+                              not (Idx.equal_symbol s2.sr_axis s.sr_axis))
+                    | _ :: _ :: _ -> st.split_reduce.sr_composite_timed <- true
+                    | [] -> ())
+                | _ -> ());
+                Hashtbl.set st.digests.timed_ms_by_digest ~key:c.digest_after ~data:ms;
+                Option.iter depth ~f:(fun depth ->
+                    Hashtbl.set st.digests.timed_depth_by_digest ~key:c.digest_after ~data:depth);
+                Hashtbl.set st.digests.label_by_digest ~key:c.digest_after ~data:(spec_label spec);
+                (* Structural, not label-promised, and deliberately a different population from
+                   [n_mma_timed]: with [rounds > 0] the beam menu appends a [Tensorize] to a saved
+                   or preset incumbent, and the resulting [W_saved]/[F_saved] spec promises nothing
+                   in its label — yet it is exactly as tensorized as a sketch seed, and it can win.
+                   Keying this on the label would let the placement A/B report "no tensorized
+                   candidate was timed" about a search whose winner tensorizes. *)
+                if saved_is_tensorized (flat_schedule c.form) && Float.(ms < st.timings.best_mma_ms)
+                then st.timings.best_mma_ms <- ms;
+                if Float.(ms < snd st.pool.best_so_far) then (
+                  st.pool.best_so_far <- (Some c, ms);
+                  st.pool.trajectory_steps <- (st.timings.n_timed, ms) :: st.pool.trajectory_steps);
+                Seam.get on_candidate_callback `Timed ~candidate_ms:ms
+                  ~incumbent_ms:(snd st.pool.best_so_far);
+                Seam.get on_candidate_timed (D.routine_name c.routine)
+                  ~timed_so_far:st.timings.n_timed;
+                let grid = D.routine_grid c.routine in
+                logf "%s: %.4f ms (digest %s)%s" (spec_label spec) ms (dshort c.digest_after)
+                  (grid_timing_note grid);
+                Seam.get on_candidate_callback `Calibration ~candidate_ms:ms
+                  ~incumbent_ms:(snd st.pool.best_so_far);
+                emit_calibration ~backend:env.backend ~device:env.device ~limits:env.base.limits
+                  ~routine:(Lazy.force env.inst.routine_name)
+                  ~label:(spec_label spec) ~digest:c.digest_after ~settle:(Option.value_exn settle)
+                  ~timing_result c.all_opts;
+                (* The rendering census next to the timing (gh-ocannl-479): a candidate labeled
+                   tensorized whose [Tile_mma] statements all declined at emission timed the scalar
+                   fallback — report it, or every number off this tuning run inherits the
+                   ambiguity. *)
+                let summary = mma_summary c in
+                let scalar = summary.Ir.C_syntax.scalar_fallbacks in
+                let total = summary.Ir.C_syntax.statements in
+                if scalar > 0 then
+                  logf
+                    "%s: NOTE %s, %d/%d Tile_mma statement(s) rendered as the lane-0 scalar \
+                     fallback (config schedule_log_declines=true names the failed rule)"
+                    (spec_label spec)
+                    (Ir.C_syntax.tensorization_name summary.Ir.C_syntax.tensorization)
+                    scalar total
+                else if total = 0 && spec_expects_mma spec then
+                  logf "%s: NOTE not-requested, tensorized candidate emitted no Tile_mma statement"
+                    (spec_label spec);
+                (* The report retains ranked schedules whose explicit Grid request fell back to
+                   serial, including the renderer's reason (gh-ocannl-1702). *)
+                if grid_rendered_serially grid && schedule_asks_grid (flat_schedule c.form) then
+                  st.timings.serial_grid_timed <-
+                    { grid_label = spec_label spec; grid_ms = ms; grid_record = grid }
+                    :: st.timings.serial_grid_timed;
+                Timed (c, ms)
+            | Error (Outcome.Classified classified as failure) ->
+                record_decline st.census.sc_declines classified;
+                logf "%s: RUN FAILED at %s %s" (spec_label spec) (phase_label classified.phase)
+                  (Outcome.detail_of_cause classified.cause);
+                settle_run_failure env st c ~candidate:(spec_label spec) failure;
+                (* [settle_run_failure] returns only for a run that wrote nothing. *)
+                Declined
+            | Error (Outcome.Fatal _ as failure) ->
+                settle_run_failure env st c ~candidate:(spec_label spec) failure;
+                Unranked))
+
+  (* gh-ocannl-550: the per-candidate allocation census, on the same [autotune_log] stream as the
+     candidate lines it follows, so a growth curve can be read against the classes that produce it
+     instead of against wall-clock samples from outside the process. One line per attempt, whether
+     the candidate was timed, declined or deduped — a class that grows on the DECLINE path is a
+     different bug from one that grows on the timed path, and only per-attempt lines distinguish
+     them. The device figure is the backend's own accounting, which the census does not replace: it
+     covers pools the shared seam does not allocate (the merge buffer) and, on [cc], counts host
+     allocations whose GC finalizer has not yet run. *)
+  let compile_and_time_censused (env : search_env) (st : search_state) ?hopeless_against
+      ?hopeless_ratio ?prior_depth spec =
+    let result = compile_and_time env st ?hopeless_against ?hopeless_ratio ?prior_depth spec in
+    (* Gated explicitly, not just by [logf]: [logf]'s arguments are evaluated whether or not the
+       flag is on, and both readings here fold a hashtable. *)
+    if log_enabled () then
+      logf "census after %s: %s | device %.1f MiB" (spec_label spec)
+        (Ir.Alloc_census.to_string (Ir.Alloc_census.snapshot ()))
+        (Float.of_int (D.get_used_memory env.base.search_ctx) /. 1048576.);
+    result
+
+  (* Written as an attempt STARTS, naming it: a search killed inside a long candidate then leaves
+     the candidate it was in, and the costs of everything before it. Counted before the attempt too,
+     so a fatal candidate -- which writes [search_done] from inside itself and raises -- is in the
+     closing record's [attempts]. *)
+  let try_spec (env : search_env) (st : search_state) ?hopeless_against ?hopeless_ratio ?prior_depth
+      spec =
+    check_abandon env st;
+    if not (budget_allows env st ~what:(spec_label spec) ~floor:(budget_floor env spec)) then
+      Unranked
+    else (
+      incr_attempts env.inst;
+      st.control.progress_tried <- st.control.progress_tried + 1;
+      (* Guarded here, not only inside [progress_line]: its arguments render a label and read the
+         best-so-far table on every attempt of a search that prints nothing. *)
+      if progress_enabled () then
+        progress_line env.inst "candidate"
+          (Printf.sprintf "%s attempt=%S"
+             (progress_where_str ~inst:env.inst ~digests:st.digests ~timings:st.timings
+                ~control:st.control ~best_digest:(best_so_far_digest st)
+                ~best_ms:(snd st.pool.best_so_far))
+             (spec_label spec));
+      compile_and_time_censused env st ?hopeless_against ?hopeless_ratio ?prior_depth spec)
+
+  (* Phase 3 (driver-calling bridge): project {!search_env}/{!search_state} into driver-free
+     {!seed_menu_inputs}, and run one seed candidate into the beam and single-results ledger. *)
+  let seed_menu_inputs_of (env : search_env) (st : search_state) : seed_menu_inputs =
+    {
+      sm_cfg = env.cfg;
+      sm_facts = env.facts;
+      sm_capabilities = env.base.capabilities;
+      sm_is_gpu = env.base.is_gpu;
+      sm_is_cpu = env.base.is_cpu;
+      sm_limits = env.base.limits;
+      sm_accum_prec = env.base.accum_prec;
+      sm_static_indices = env.static_indices;
+      sm_base_opt = env.base.base_opt;
+      sm_base_pristine = env.base.base_pristine;
+      sm_declines = st.census.sc_declines;
+      sm_seeds = st.seeds;
+    }
+
+  let run_seed (env : search_env) (st : search_state) spec =
+    let result =
+      timed_of
+        (try_spec env st
+           ~hopeless_against:
+             (seed_hopeless_against_state ~cfg:env.cfg
+                ~default_candidate_label:env.default_candidate_label
+                ~beam:(fun () -> st.pool.beam)
+                spec)
+           spec)
+    in
+    (match (spec, result) with
+    | Fiss (F_sketch { entries = [ (key, p) ]; fine; _ }), Some (_, ms) ->
+        st.fiss_sketch.fiss_single_results <-
+          (key, fine, (p, ms)) :: st.fiss_sketch.fiss_single_results
+    | _ -> ());
+    Option.iter result ~f:(admit_beam ~beam_width:env.cfg.beam_width st)
+
   let tune_in_stream_scope ~settings_guard ~timing_state ?name ?search ?beam_width ?rounds ?repeats
       ?timing ?seed_block_sizes ?cache_dir ?keep_fraction ?max_split_reduce_sites ?timing_ctx
       ?abandon ?call_budget ?report ctx comp bindings : searched =
@@ -10663,1130 +11920,24 @@ module Make (D : Driver) = struct
               ~backend ~device ~settings_guard ?abandon ~before_timing_window ()
           in
           let ship_t = ship_target_of env in
-          (* gh-ocannl-1666: the serial baseline's compile, here where it is timed and nowhere else
-             -- the base stage only lowered. An undispatched baseline is never compiled. Its record
-             is the [baseline_compile] stage's, attempt [baseline]; its cost on [budget_clock] is
-             the budget projection's evidence beside the base compile's ([budget_compile]).
-             [baseline] is [None] when undispatched or declined (gh-ocannl-533): there is no routine
-             to time and none to return, and the search runs on the scheduled candidates alone. *)
-          let baseline, baseline_decline =
-            if dispatchable ~is_gpu:env.base.is_gpu [ env.base.base_opt ] then (
-              progress_stage env.inst "baseline_compile";
-              let compiled =
-                budget_compile env.inst @@ fun () ->
-                costed env.inst ~attempt:"baseline" ~verdict_of:outcome_verdict (fun () ->
-                    compile_candidate ?name:env.name ~label:"baseline"
-                      ~on_privatize_drops:(on_privatize_drops env.base) ~lowering:env.base.held
-                      ~static_indices:env.static_indices ~base_opt:env.base.base_opt
-                      ~canon:env.base.canon ~limits:env.base.limits ~is_gpu:env.base.is_gpu
-                      ~is_cpu:env.base.is_cpu ~provenance:Outcome.Candidate env.base.search_ctx
-                      env.comp env.bindings
-                      (Whole (W_saved ([], None))))
-              in
-              match compiled with
-              | Ok c ->
-                  ( Some
-                      {
-                        form = Whole_saved [];
-                        cctx = c.cctx;
-                        routine = c.routine;
-                        units =
-                          [
-                            {
-                              u_segment = None;
-                              u_saved = [];
-                              u_registry = SC.base_registry env.base.canon;
-                              u_opt = env.base.base_opt;
-                            };
-                          ];
-                        all_opts = [ env.base.base_opt ];
-                        digest_after = env.base.base_digest;
-                      },
-                    None )
-              | Error (Outcome.Classified classified) ->
-                  record_decline env.base.declines classified;
-                  env.base.baseline_declined_so_far <- true;
-                  (* The same footprint question as the base compile's (gh-ocannl-1554): a link the
-                     device refused bounds no candidate from below, the floor does. *)
-                  if is_device_memory classified then
-                    probe_floor ?name:env.name ~inst:env.inst env.base ~account:false
-                      Ir.Backend_intf.Seeded_search;
-                  (None, Some classified)
-              | Error (Outcome.Fatal _ as failure) ->
-                  raise_pre_search env.inst ~base:(census env.base) failure)
-            else (None, None)
-          in
-          (* Baseline timing failures are the user's bug (e.g. uninitialized inputs) and propagate
-             as the exception [D.dispatch] gives — reported first, with the phase they carry, so the
-             arm still occupies its slot (gh-ocannl-550). On a GPU backend the baseline is the
-             unscheduled serial form and is not dispatched at all (see [dispatchable]); [infinity]
-             is its rank, so every timed candidate beats it and the search never returns it (see the
-             fallback at the end), and a declined baseline ranks the same way. [baseline] is only
-             compiled when [dispatchable] holds. *)
-          let baseline_dispatched = Option.is_some baseline in
-          (* The baseline's refused window, by its cause (gh-ocannl-1517); [None] when it was
-             admitted, or never ran one. *)
-          let baseline_refusal = ref None in
-          let baseline_timing_result = ref None in
-          let baseline_settle = ref None in
-          let on_baseline_call (call : timing_call) =
-            baseline_settle := Some call.decision.settle;
-            on_call env.inst call
-          in
-          let baseline_ms =
-            match baseline with
-            | Some b -> (
-                (* gh-ocannl-550, gh-ocannl-1326: a linked baseline is device memory the pool table
-                   roots, invisible to the GC, so release it as soon as timing finishes or fails —
-                   on failure it never reaches the beam, and a caller that contains a write-free
-                   preflight decline or backend-classified failure goes on to another arm or
-                   retries. Release directly rather than through [Exn.protect] so a process-fatal
-                   exception from [release_quietly] (e.g. [Sys.Break]) propagates unwrapped instead
-                   of as [Exn.Finally]. *)
-                let time_baseline () =
-                  (* Still uncaught in the sense that matters — the caller sees the same exception
-                     [D.dispatch] raises, unwrapped and with its own backtrace. The tagging is only
-                     so the report can name the phase (pre-dispatch validation vs. launch vs. sync)
-                     before it propagates.
-
-                     The lineage effect is NOT optional, though, and it is why this consults the
-                     backend's classifier like the candidate timing below (gh-ocannl-550): a
-                     baseline launch that may have written buffers leaves the lineage unusable, and
-                     a caller that CONTAINS this failure — [Train.tune_placements] does, per arm —
-                     would otherwise go on to time its other arm against buffers the failed baseline
-                     had already modified. Proven write-free, the routine's execution claim is
-                     withdrawn instead; unattributed, the device's state is unknown and the lineage
-                     is condemned, exactly as an unattributed candidate launch failure condemns
-                     it. *)
-                  let condemn phase exn =
-                    match phase with
-                    (* Nothing to judge and nothing to withdraw (gh-ocannl-564): the routine never
-                       ran, and the execution claim is only made after a dispatch. Without this arm
-                       an unsatisfied dependency would fall to [None] below on every C backend and
-                       condemn the lineage the caller is meant to fix and retry in. *)
-                    | Outcome.Preflight -> ()
-                    | _ -> (
-                        match D.failure_classifier b.cctx phase exn with
-                        | Some
-                            { Ir.Schedule_outcome.execution_effect = Outcome.No_device_writes; _ }
-                          ->
-                            D.rollback_execution b.cctx (D.routine_id b.routine)
-                        | Some _ | None ->
-                            D.poison_lineage b.cctx ~routine_name:(D.routine_name b.routine) exn)
-                  in
-                  match
-                    (* Lineage-wide validation, tagged so [condemn] above reads it for what it is —
-                       pre-dispatch, nothing to withdraw — and raised here rather than inside the
-                       timing so a baseline failure keeps propagating as the pre-search failure it
-                       is. This is the site that made the containment gap invisible on the C
-                       backends: the serial baseline is dispatched there, hits this first, and takes
-                       the search down with the caller's error, where a GPU backend refuses the
-                       baseline outright (gh-ocannl-532) and never reaches it (gh-ocannl-569). *)
-                    Outcome.tag Outcome.Preflight (fun () ->
-                        D.check_lineage_runnable b.cctx b.routine);
-                    (* gh-ocannl-1621: the search's first window, so this takes the snapshot. Tagged
-                       pre-dispatch like the check above: nothing has run, so a failure here
-                       withdraws nothing and condemns nothing, and propagates as the pre-search
-                       failure. *)
-                    Outcome.tag Outcome.Preflight env.before_timing_window;
-                    progress_stage env.inst "baseline_timing";
-                    (* gh-ocannl-1666: the one window that is bounded ({!window_bounded}). *)
-                    time_routine ~label:"baseline" ~on_retry:(on_retry env.inst)
-                      ~on_call:on_baseline_call ~tag_failures:true
-                      ~window_bound_ms:baseline_window_ms ~timing:env.cfg.timing
-                      ~repeats:env.cfg.repeats b.cctx b.routine
-                  with
-                  | timing_result -> (
-                      let timing_result =
-                        apply_measurement_seam ~label:"baseline" ~digest:env.base.base_digest
-                          timing_result
-                      in
-                      baseline_timing_result := Some timing_result;
-                      match admitted_timing_ms timing_result with
-                      | Some ms -> ms
-                      | None ->
-                          let refusal = timing_admission timing_result in
-                          baseline_refusal := Some refusal;
-                          logf "baseline timing refused: %s" (refusal_reason refusal);
-                          Float.infinity)
-                  | exception Outcome.Raised_at (phase, exn, backtrace) ->
-                      condemn phase exn;
-                      emit_pre_search_failure env.inst ~base:(census env.base) ~phase
-                        ~candidate:(Some "baseline") ~detail:(Exn.to_string exn) ();
-                      Stdlib.Printexc.raise_with_backtrace exn backtrace
-                  | exception exn ->
-                      let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                      condemn Outcome.Launch exn;
-                      emit_pre_search_failure env.inst ~base:(census env.base) ~phase:Outcome.Launch
-                        ~candidate:(Some "baseline") ~detail:(Exn.to_string exn) ();
-                      Stdlib.Printexc.raise_with_backtrace exn backtrace
-                in
-                match time_baseline () with
-                | ms ->
-                    release_quietly ~what:"the baseline compile" b.cctx;
-                    ms
-                | exception exn ->
-                    let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                    release_quietly ~what:"the baseline compile" b.cctx;
-                    Stdlib.Printexc.raise_with_backtrace exn backtrace)
-            | None -> Float.infinity
-          in
-          let baseline_timed = baseline_dispatched && Float.is_finite baseline_ms in
-          (match baseline_decline with
-          | Some classified ->
-              logf "baseline: DECLINED at %s %s" (phase_label classified.phase)
-                (Outcome.detail_of_cause classified.cause)
-          | None ->
-              if baseline_timed then (
-                logf "baseline: %.4f ms (digest %s)" baseline_ms (dshort env.base.base_digest);
-                emit_calibration ~backend:env.backend ~device:env.device ~limits:env.base.limits
-                  ~routine:(Lazy.force env.inst.routine_name)
-                  ~label:"baseline" ~digest:env.base.base_digest
-                  ~settle:(Option.value_exn !baseline_settle)
-                  ~timing_result:(Option.value_exn !baseline_timing_result)
-                  [ env.base.base_opt ])
-              else if baseline_dispatched then
-                match (!baseline_settle, !baseline_timing_result) with
-                | Some settle, Some timing_result ->
-                    emit_calibration ~backend:env.backend ~device:env.device ~limits:env.base.limits
-                      ~routine:(Lazy.force env.inst.routine_name)
-                      ~label:"baseline" ~digest:env.base.base_digest ~settle ~timing_result
-                      [ env.base.base_opt ]
-                | _ -> ()
-              else (
-                (* Refused before codegen ([base_undispatched], gh-ocannl-1340), so nothing is
-                   linked. No calibration row: the model column is only meaningful next to a
-                   measurement. *)
-                logf
-                  "baseline: NOT DISPATCHED, binds no hardware dimension on %s -- the whole \
-                   routine would run in one work-item (gh-ocannl-532); refused before codegen \
-                   (digest %s)"
-                  env.backend (dshort env.base.base_digest);
-                record_not_dispatched env.base.declines ~origin:"baseline"
-                  ~detail:
-                    (Printf.sprintf
-                       "the serial baseline binds no hardware dimension on %s (gh-ocannl-532)"
-                       env.backend)));
-          let baseline_summary : baseline_summary =
-            {
-              bl_declined = Option.is_some baseline_decline;
-              bl_dispatched = baseline_dispatched;
-              bl_refusal = !baseline_refusal;
-              bl_ms = baseline_ms;
-            }
-          in
+          let bl = run_baseline env in
           let st =
-            make_search_state env ~cache_replay_refusal ~baseline_summary ~baseline
-              ~baseline_timing_result:!baseline_timing_result
+            make_search_state env ~cache_replay_refusal ~baseline_summary:bl.bo_summary
+              ~baseline:bl.bo_compiled ~baseline_timing_result:bl.bo_timing_result
           in
           (* Fired from the counter itself rather than from the admission match above, so the
              reported [timed_so_far] is the accounting value and not a restatement of it. *)
-          if baseline_timed then
-            Option.iter baseline ~f:(fun b ->
+          if is_baseline_timed bl.bo_summary then
+            Option.iter bl.bo_compiled ~f:(fun b ->
                 Seam.get on_candidate_timed (D.routine_name b.routine)
                   ~timed_so_far:st.timings.n_timed);
-          (* A timed candidate's run failure, its decline already recorded. In every case the
-             candidate is released (gh-ocannl-550): one that failed to run is as dead as one that
-             lost, and an out-of-memory decline is exactly when the freed buffers are worth most. *)
-          let settle_run_failure c ~candidate (failure : Outcome.failure) =
-            match failure with
-            | Classified { execution_effect = Outcome.No_device_writes; _ } ->
-                (* [D.dispatch] marks a routine executed before the later [sync] can report an
-                   asynchronous failure. A rejection the backend proved wrote nothing withdraws that
-                   claim, so the next candidate compiled in this lineage does not wait on a routine
-                   that never completed. A no-op for a [Preflight] decline, which precedes the
-                   dispatch that makes the claim. *)
-                D.rollback_execution c.cctx (D.routine_id c.routine);
-                release_candidate st c
-            | Classified ({ execution_effect = Outcome.Writes_may_have_occurred; _ } as classified)
-              ->
-                (* Counted once as a decline (its cause is real evidence about the candidate) and
-                   then escalated: the timing lineage may hold partially written buffers, and there
-                   is no restore API to rebuild its inputs and parameters, so timing the next
-                   candidate on it would score suspect data. The exit sweep in
-                   [emit_partial_and_raise] can only reach what the beam or [best_so_far] holds, and
-                   this candidate is in neither, so releasing it here is what keeps it from
-                   outliving the arm -- which matters because [Train.tune_placements] CONTAINS this
-                   failure and goes on to search its sibling arm on the same device. *)
-                D.poison_lineage c.cctx ~routine_name:(D.routine_name c.routine)
-                  (Outcome.exception_of_cause classified.cause);
-                release_candidate st c;
-                emit_partial_and_raise ~cfg:env.cfg ~inst:env.inst st
-                  (Outcome.fatal_of_classified ~candidate classified)
-            | Fatal fatal ->
-                (* An unattributed launch/sync failure says nothing about what the device did, so
-                   the lineage is condemned before the exception unwinds -- a caller that catches it
-                   cannot reuse a ledger claiming the failed routine completed. *)
-                D.poison_lineage c.cctx ~routine_name:(D.routine_name c.routine) fatal.Outcome.exn;
-                release_candidate st c;
-                emit_partial_and_raise ~cfg:env.cfg ~inst:env.inst st fatal
-          in
-          let exception Abandon_now of abandonment in
           let search () =
             progress_stage env.inst "seed_enumeration";
-            (* gh-ocannl-1409, gh-ocannl-1556, gh-ocannl-1604: the search's wall-clock budget,
-               measured from the start of the call ([budget_clock]), so the base compile and the
-               baseline's timing window are charged to it. Nothing in flight can be cancelled -- a
-               compile runs to its end -- so the budget is kept by three checks against that clock:
-               - as each attempt (and each beam round) starts, it is refused once the budget is
-               spent, or once the elapsed time plus two compiles of the projected cost
-               ([projected_compile_s]: the costliest this search has made, the cold ones that filled
-               the kernel cache aside once a compile reused a kernel, gh-ocannl-1667) would pass it:
-               one for the attempt's own compile, which nothing can stop, and one reserved for the
-               winner's recompile, which runs after every check (a replay of a candidate compiled
-               here, whose kernels the cache, when it is on, already holds); - as each batch of a
-               candidate's timing starts, and before its warmup, the timing is abandoned once the
-               elapsed time plus that reserve passes the budget ([budget_stop]): the candidate is
-               not ranked, its compile is spent, and the search ends as at a refused attempt. The
-               evidence starts at the base compile, so no candidate compile goes unprojected. Once
-               the budget is spent (or projected to be), nothing more is compiled -- the seeds left,
-               the composites, the playoff and the rounds are skipped where they would have been
-               attempted, which costs no compile -- and the search crowns its incumbent exactly as a
-               completed one does. The untuned floors are exempt from all three ([floor]): the
-               seeded untuned plan (gh-ocannl-1388) and the default-pipeline seed, so a cut search
-               has measured what the caller ships without tuning and crowns nothing slower. A
-               skipped spec's attempt is [Unranked]: the staffed sweep must neither retry it bare
-               nor rank a stale dedup time for it. *)
-            let spend_budget ~b ~elapsed reason =
-              st.control.budget_spent <- true;
-              logf "budget of %gs %s (%.1f s elapsed, %d timed): crowning the incumbent" b reason
-                elapsed st.timings.n_timed;
-              progress_line env.inst "budget_spent"
-                (Printf.sprintf "budget_s=%g timed=%d %s" b st.timings.n_timed
-                   (progress_costs env.inst))
-            in
-            let budget_allows ~what ~floor =
-              match env.cfg.budget with
-              | None -> true
-              | Some b ->
-                  (if not st.control.budget_spent then
-                     let elapsed = budget_clock env.inst in
-                     if Float.(elapsed >= b) then spend_budget ~b ~elapsed "spent"
-                     else
-                       let projected = projected_compile_s env.inst in
-                       if Float.(elapsed + (2. * projected) > b) then
-                         spend_budget ~b ~elapsed
-                           (Printf.sprintf
-                              "would be overrun by a compile of the projected cost (%.1f s) and \
-                               the winner's recompile reserved at the same cost"
-                              projected));
-                  if (not st.control.budget_spent) || floor then true
-                  else (
-                    if not st.control.budget_was_cut then
-                      logf "budget spent: skipping %s and every later non-floor candidate" what;
-                    st.control.budget_was_cut <- true;
-                    false)
-            in
-            let budget_floor spec =
-              match spec with
-              | Fiss (F_seeded _) -> true
-              | _ -> Option.exists env.default_candidate_label ~f:(String.equal (spec_label spec))
-            in
-            (* Every candidate compile is the projection's evidence ([budget_compile]). Floors' compiles
-             count -- they are compiles of the same computation. *)
-            (* The timing check, for a non-floor candidate: [time_routine] raises [Timing_stopped]
-             before the first batch it starts past the budget less the winner's reserve. *)
-            let budget_stop spec =
-              match env.cfg.budget with
-              | Some b when not (budget_floor spec) ->
-                  fun () ->
-                    let elapsed = budget_clock env.inst in
-                    Float.(elapsed + projected_compile_s env.inst > b)
-                    &&
-                    (if not st.control.budget_spent then
-                       spend_budget ~b ~elapsed
-                         "passed, less the winner's reserve, during a candidate's timing";
-                     st.control.budget_was_cut <- true;
-                     true)
-              | Some _ | None -> fun () -> false
-            in
-            (* [hopeless_against] (gh-ocannl-1527) is what the caller ranks this candidate's reading
-             against, asked as its timing starts: [Some ms] lets the window end as soon as it is
-             hopeless against [ms] ({!hopeless_window}); [None], the default, times it in full. *)
-            (* One timing window of the compiled candidate [c], timed under [label] -- a candidate's
-             in [try_spec], a contender's re-timing in the beam finals (gh-ocannl-1635).
-
-             The backend's own classifier decides whether a launch or sync failure is this
-             candidate's fault: the driver error is all the evidence there is, and only the backend
-             can read it. With the always-[None] classifier this used to pass, no backend could ever
-             declare one, so every launch failure was fatal by phase default and there was nowhere
-             for a backend to plug one in (gh-ocannl-536; the HIP scratch-overflow arm of
-             gh-ocannl-533 is what fills this seam). The phase reaching the report is the tagged one
-             inside [time_routine], so a report distinguishes a launch refusal from an asynchronous
-             failure at sync.
-
-             And from the third case, which is not the backend's to judge: [time_routine]'s
-             pre-dispatch validation carries [Preflight] and is contained without asking the
-             classifier (gh-ocannl-564). Tagged [Launch] it was fatal on every C backend, so a
-             scratch context missing one of the caller's initializations condemned the search
-             instead of declining a candidate. *)
-            let timing_window ~label ~stop ?hopeless_against ?hopeless_ratio ?prior_depth c =
-              (* gh-ocannl-1697: the depth this candidate timing window settled at, from its own
-                 call record (a contention retry's last), for [timed_depth_by_digest]; beside it
-                 (gh-ocannl-2523), the settle exit for calibration TSV rows. Local to one window and
-                 returned with its [`Timed] payload. *)
-              let last_window_depth = ref None in
-              let last_window_settle = ref None in
-              let on_window_call (call : timing_call) =
-                last_window_depth := Some call.decision.depth;
-                last_window_settle := Some call.decision.settle;
-                on_call env.inst call
-              in
-              (* The lineage-wide validation is OUTSIDE the boundary (gh-ocannl-569): a poisoned
-                 lineage, an uninitialized input and an unexecuted dependency are properties of the
-                 context and the computation, so a genuine one fails every candidate of every arm at
-                 once. Contained as a decline it is silent — on a backend whose serial baseline is
-                 not dispatched (every GPU backend) every candidate declines for the one reason,
-                 nothing is timed, and the search ships the untuned default out of an unusable
-                 lineage under a report that says it completed. It reaches the caller instead, which
-                 is the only party that can fix it.
-
-                 Tagged, though not contained: the tag carries no boundary here, it only labels the
-                 phase so the fallback handler at the end of [search] reports a pre-dispatch
-                 validation failure as [Preflight] rather than as its [Transform] default. *)
-              Outcome.tag Outcome.Preflight (fun () -> D.check_lineage_runnable c.cctx c.routine);
-              (* gh-ocannl-1621: the state every window starts from, restored outside the boundary
-                 for the same reason -- it is the lineage's, not this candidate's. *)
-              Outcome.tag Outcome.Preflight env.before_timing_window;
-              Outcome.protect ~classify_backend:(D.failure_classifier c.cctx)
-                ~provenance:Outcome.Candidate ~phase:Outcome.Launch ~candidate:label (fun () ->
-                  timed_timing env.inst (fun () ->
-                      (* gh-ocannl-1556: [`Stopped] is a timing the budget stopped, and
-                         gh-ocannl-1527: [`Hopeless] a window cut as out of the running -- neither a
-                         failure of the candidate, so caught inside the boundary. *)
-                      match
-                        time_routine ~label ~on_retry:(on_retry env.inst) ~on_call:on_window_call
-                          ~tag_failures:true
-                          ~phase:(search_phase_name st.control.progress_phase)
-                          ~stop ?hopeless_against ?hopeless_ratio ?prior_depth
-                          ~incumbent_ms:(snd st.pool.best_so_far) ~timing:env.cfg.timing
-                          ~repeats:env.cfg.repeats c.cctx c.routine
-                      with
-                      | timing_result -> `Timed timing_result
-                      | exception Timing_stopped -> `Stopped
-                      | exception Timing_hopeless h -> `Hopeless h))
-              (* Outside the boundary: the seam is not a candidate failure to classify. *)
-              |> Result.map ~f:(function
-                | `Timed timing_result ->
-                    `Timed
-                      ( apply_measurement_seam ~label ~digest:c.digest_after timing_result,
-                        !last_window_depth,
-                        !last_window_settle )
-                | (`Stopped | `Hopeless _) as other -> other)
-            in
-            let compile_and_time ?(hopeless_against = fun () -> None) ?hopeless_ratio:ratio
-                ?prior_depth spec =
-              Seam.get on_candidate_attempt (spec_label spec);
-              let pruned_by_bound =
-                bound_prunable spec
-                && Option.value_map (Lazy.force env.floor_bound_ms) ~default:false ~f:(fun fb ->
-                    (* Equality prunes: displacing the incumbent needs strict improvement. *)
-                    Float.(fb >= snd st.pool.best_so_far))
-              in
-              if pruned_by_bound then (
-                st.timings.n_bound_pruned <- st.timings.n_bound_pruned + 1;
-                logf "%s: BOUND-PRUNED (floor %.4f ms >= best %.4f ms)" (spec_label spec)
-                  (Option.value_exn (Lazy.force env.floor_bound_ms))
-                  (snd st.pool.best_so_far);
-                Unranked)
-              else (
-                (* Counted only past the pruning gate: [mma_candidates]' contract is candidates put
-                   through candidate compilation, and a bound-pruned sketch never was. *)
-                if spec_expects_mma spec then begin
-                  st.timings.n_mma_proposed <- st.timings.n_mma_proposed + 1;
-                  match spec with
-                  | Fiss (F_sketch _ | F_swap _) ->
-                      st.timings.n_fiss_mma_proposed <- st.timings.n_fiss_mma_proposed + 1
-                  | Whole _
-                  | Fiss
-                      ( F_preset _ | F_saved _ | F_split _ | F_split_saved _ | F_seeded _
-                      | F_resplit _ ) ->
-                      ()
-                end;
-                (* Recorded whether or not this compile goes on to be timed: on dedup the code was
-                   (or will not be) timed under the same digest, and the [default_ms] lookup follows
-                   the digest, not the seed (gh-ocannl-552). Which seed, if any, is
-                   [default_seed_label]'s to say. *)
-                let attribute digest_after =
-                  if Option.exists env.default_candidate_label ~f:(String.equal (spec_label spec))
-                  then (
-                    if
-                      log_seeding_enabled ()
-                      && not
-                           (Option.exists st.digests.default_seed_digest
-                              ~f:(String.equal digest_after))
-                    then
-                      print_seeding_lines
-                        [
-                          Printf.sprintf "%s preset-digest %s" seeding_census_prefix
-                            (dshort digest_after);
-                        ];
-                    st.digests.default_seed_digest <- Some digest_after);
-                  match spec with
-                  | Fiss (F_seeded _) -> st.digests.seeded_seed_digest <- Some digest_after
-                  | _ -> ()
-                in
-                match
-                  timed_compile env.inst (fun () ->
-                      budget_compile env.inst @@ fun () ->
-                      costed env.inst ~stage:"candidate" ~attempt:(spec_label spec)
-                        ~verdict_of:(function
-                          | Compiled _ -> "compiled"
-                          | Duplicate _ -> "dedup"
-                          | Failed failure when is_not_dispatched failure -> "refused"
-                          | Failed _ -> "failed")
-                        (fun () ->
-                          compile_spec_deduped ?name:env.name ~static_indices:env.static_indices
-                            env.base ~seen:st.digests.seen env.comp env.bindings spec))
-                with
-                | Duplicate digest_after ->
-                    (* Decided before codegen (gh-ocannl-1340): a duplicate pays for the transform
-                       only, and its identical twin, timed or refused, is the one the search reasons
-                       about. *)
-                    attribute digest_after;
-                    let twin_ms = Hashtbl.find st.digests.timed_ms_by_digest digest_after in
-                    logf "%s: dedup before codegen (digest %s)" (spec_label spec)
-                      (dshort digest_after);
-                    Dedup twin_ms
-                | Failed (Outcome.Classified classified as failure) when is_not_dispatched failure
-                  ->
-                    (* Degenerated to the serial form (gh-ocannl-532), refused before codegen; the
-                       gate recorded the digest as seen, so an equivalent later candidate dedups
-                       rather than re-deriving the same refusal. Never timed, so its seed
-                       attribution ([attribute]) would look up nothing. *)
-                    logf "%s: NOT DISPATCHED, binds no hardware dimension, refused before codegen"
-                      (spec_label spec);
-                    record_decline st.census.sc_declines classified;
-                    Unranked
-                | Failed (Outcome.Classified classified) ->
-                    (* A candidate refused for device memory is that candidate's decline: the
-                       footprint question was the baseline's to answer (gh-ocannl-1493). *)
-                    record_decline st.census.sc_declines classified;
-                    logf "%s: FAILED at %s %s" (spec_label spec) (phase_label classified.phase)
-                      (Outcome.detail_of_cause classified.cause);
-                    Declined
-                | Failed (Outcome.Fatal fatal) ->
-                    emit_partial_and_raise ~cfg:env.cfg ~inst:env.inst st fatal
-                | Compiled c ->
-                    st.pool.pending <- Some c;
-                    attribute c.digest_after;
-                    if not (shipped_dispatchable ~is_gpu:env.base.is_gpu c) then (
-                      (* The post-codegen check: the gate admitted the transform's forms, but the
-                         kernels codegen shipped bind no hardware dimension (zero-only segments are
-                         elided after the transform). *)
-                      Hash_set.add st.digests.seen c.digest_after;
-                      logf
-                        "%s: NOT DISPATCHED, its shipped kernels bind no hardware dimension \
-                         (digest %s)"
-                        (spec_label spec) (dshort c.digest_after);
-                      record_not_dispatched st.census.sc_declines ~origin:"candidate"
-                        ~detail:
-                          (Printf.sprintf
-                             "%s shipped kernels binding no hardware dimension (gh-ocannl-532)"
-                             (spec_label spec));
-                      release_candidate st c;
-                      Unranked)
-                    else (
-                      Hash_set.add st.digests.seen c.digest_after;
-                      if Hash_set.mem st.digests.departed_digests c.digest_after then
-                        st.timings.n_timings_retimed <- st.timings.n_timings_retimed + 1;
-                      (* The family counters answer whether a candidate compiled and reached a
-                         timing window, independently of whether that window yielded a usable
-                         verdict: a refused window, or one cut as hopeless, counts as a timed one
-                         does. *)
-                      let count_family_window () =
-                        (match spec with
-                        | Fiss (F_swap _) ->
-                            st.seeded.n_seeded_single_timed <- st.seeded.n_seeded_single_timed + 1
-                        | Fiss (F_resplit _) ->
-                            st.seeded.n_seeded_split_timed <- st.seeded.n_seeded_split_timed + 1
-                        | Fiss (F_sketch _) when in_playoff st.control ->
-                            st.fiss_sketch.n_playoff_timed <- st.fiss_sketch.n_playoff_timed + 1
-                        | Fiss (F_sketch { staff; _ }) ->
-                            st.fiss_sketch.n_fiss_sketch_timed <-
-                              st.fiss_sketch.n_fiss_sketch_timed + 1;
-                            if not (List.is_empty staff) then
-                              st.staffed.n_staffed_timed <- st.staffed.n_staffed_timed + 1
-                        | Fiss (F_split _) ->
-                            st.split_reduce.n_sr_timed <- st.split_reduce.n_sr_timed + 1
-                        | _ -> ());
-                        if spec_expects_mma spec then
-                          st.timings.n_mma_timed <- st.timings.n_mma_timed + 1
-                      in
-                      match
-                        timing_window ~label:(spec_label spec) ~stop:(budget_stop spec)
-                          ?hopeless_against:
-                            (if measurement_is_physical () then hopeless_against () else None)
-                          ?hopeless_ratio:ratio ?prior_depth c
-                      with
-                      | Ok (`Hopeless h) ->
-                          (* gh-ocannl-1527: not ranked, and not a refusal -- the window proved the
-                             candidate out of the running against what its caller ranks it by, so
-                             the search stays cacheable. Its digest leaves [seen] as a refused one's
-                             does: the reference can move, so an equivalent later proposal is timed
-                             against its own. *)
-                          st.timings.n_timings_hopeless <- st.timings.n_timings_hopeless + 1;
-                          (* gh-ocannl-2795: a hopeless candidate compiled and reached its window,
-                             so it counts as a refused one does. *)
-                          count_family_window ();
-                          (match spec with
-                          | Fiss (F_swap _ | F_resplit _) ->
-                              st.seeded.n_seeded_hopeless <- st.seeded.n_seeded_hopeless + 1
-                          | _ -> ());
-                          depart st.digests c.digest_after;
-                          logf
-                            "%s: NOT RANKED, hopeless: its first %d samples read %.4f ms, over the \
-                             %.4f ms (%gx what it would have to beat) that ends the window (digest \
-                             %s)"
-                            (spec_label spec) h.hopeless_samples h.hopeless_ms
-                            h.hopeless_threshold_ms
-                            (Option.value ratio ~default:hopeless_ratio)
-                            (dshort c.digest_after);
-                          release_candidate st c;
-                          Unranked
-                      | Ok `Stopped ->
-                          (* The budget passed during this candidate's timing: it is not ranked, and
-                             a later floor of the same digest must compile and time afresh rather
-                             than dedup against a timing that never finished. *)
-                          depart st.digests c.digest_after;
-                          logf "%s: NOT TIMED, the budget passed during its timing (digest %s)"
-                            (spec_label spec) (dshort c.digest_after);
-                          release_candidate st c;
-                          Unranked
-                      | Ok (`Timed (timing_result, _depth, settle))
-                        when Option.is_none (admitted_timing_ms timing_result) ->
-                          (* The historical [timings_contended] counter covers every unusable timing
-                             result. *)
-                          count_family_window ();
-                          (match spec with
-                          | Fiss (F_sketch { entries; fine = false; _ })
-                            when not (in_playoff st.control) -> (
-                              match entries with
-                              | [ (key, _) ] ->
-                                  Hash_set.add st.fiss_sketch.coarse_single_refused key
-                              | _ :: _ :: _ -> st.fiss_sketch.fs_composite <- `Refused
-                              | [] -> ())
-                          | Fiss (F_split { sites; staff }) ->
-                              if List.length sites >= 2 && List.is_empty staff then
-                                st.split_reduce.sr_composite_timed <- true
-                          | _ -> ());
-                          let refusal = timing_admission timing_result in
-                          count_refusal st.timings refusal;
-                          Hash_set.add st.digests.contended_digests c.digest_after;
-                          (* Unlike a launch/compile decline, a refused window (contention, a
-                             degenerate reading) is not a property of this schedule. An equivalent
-                             later seed is a useful retry, not a dedup. *)
-                          depart st.digests c.digest_after;
-                          logf "%s: NOT TIMED, %s (digest %s)" (spec_label spec)
-                            (refusal_reason refusal) (dshort c.digest_after);
-                          release_candidate st c;
-                          Option.iter settle ~f:(fun settle ->
-                              emit_calibration ~backend:env.backend ~device:env.device
-                                ~limits:env.base.limits
-                                ~routine:(Lazy.force env.inst.routine_name)
-                                ~label:(spec_label spec) ~digest:c.digest_after ~settle
-                                ~timing_result c.all_opts);
-                          Unranked
-                      | Ok (`Timed (timing_result, depth, settle)) ->
-                          (* gh-ocannl-1326: the timing is all a candidate is for, the
-                             incumbent-to-be included, so its buffers go before anything else
-                             happens: the next compile must not find this one's working set still
-                             resident. A winner is recompiled from its saved form when the search
-                             ends. *)
-                          release_candidate st c;
-                          let ms = Option.value_exn (admitted_timing_ms timing_result) in
-                          st.timings.n_timed <- st.timings.n_timed + 1;
-                          note_admitted_window st.digests st.timings ~digest:c.digest_after
-                            timing_result;
-                          (* Publish window accounting before the post-admission injection seam: it
-                             can raise, and the partial report still owns this completed window. *)
-                          count_family_window ();
-                          (match spec with
-                          | Fiss (F_sketch { entries; staff; fine = false; _ })
-                            when not (in_playoff st.control) -> (
-                              match (entries, staff) with
-                              | [ (key, _) ], [] ->
-                                  Hash_set.add st.fiss_sketch.coarse_single_measured key
-                              | [ (key, _) ], _ :: _ ->
-                                  (* A staffed single schedules a composite of the coarse keys
-                                     (gh-ocannl-1138): published here, before the callbacks that can
-                                     cut the search, as an explicit composite's window is. *)
-                                  Hash_set.add st.fiss_sketch.coarse_single_measured key;
-                                  st.fiss_sketch.fs_composite <- `Timed
-                              | _ :: _ :: _, _ -> st.fiss_sketch.fs_composite <- `Timed
-                              | [], _ -> ())
-                          | Fiss (F_split { sites; staff }) -> (
-                              match sites with
-                              | _ when not (List.is_empty staff) ->
-                                  (* A staffed single, ranked by its sweep in its own backdrop,
-                                     splits several sites: a multi-site composite's window,
-                                     published before the callbacks as an explicit composite's
-                                     is. *)
-                                  st.split_reduce.sr_composite_eligible <- true;
-                                  st.split_reduce.sr_composite_timed <- true
-                              | [ (s, b) ] ->
-                                  st.split_reduce.sr_single_results <-
-                                    (s, b, ms) :: st.split_reduce.sr_single_results;
-                                  st.split_reduce.sr_composite_eligible <-
-                                    List.exists st.split_reduce.sr_single_results
-                                      ~f:(fun (s2, _, _) ->
-                                        not (Idx.equal_symbol s2.sr_axis s.sr_axis))
-                              | _ :: _ :: _ -> st.split_reduce.sr_composite_timed <- true
-                              | [] -> ())
-                          | _ -> ());
-                          Hashtbl.set st.digests.timed_ms_by_digest ~key:c.digest_after ~data:ms;
-                          Option.iter depth ~f:(fun depth ->
-                              Hashtbl.set st.digests.timed_depth_by_digest ~key:c.digest_after
-                                ~data:depth);
-                          Hashtbl.set st.digests.label_by_digest ~key:c.digest_after
-                            ~data:(spec_label spec);
-                          (* Structural, not label-promised, and deliberately a different population
-                             from [n_mma_timed]: with [rounds > 0] the beam menu appends a
-                             [Tensorize] to a saved or preset incumbent, and the resulting
-                             [W_saved]/[F_saved] spec promises nothing in its label — yet it is
-                             exactly as tensorized as a sketch seed, and it can win. Keying this on
-                             the label would let the placement A/B report "no tensorized candidate
-                             was timed" about a search whose winner tensorizes. *)
-                          if
-                            saved_is_tensorized (flat_schedule c.form)
-                            && Float.(ms < st.timings.best_mma_ms)
-                          then st.timings.best_mma_ms <- ms;
-                          if Float.(ms < snd st.pool.best_so_far) then (
-                            st.pool.best_so_far <- (Some c, ms);
-                            st.pool.trajectory_steps <-
-                              (st.timings.n_timed, ms) :: st.pool.trajectory_steps);
-                          Seam.get on_candidate_callback `Timed ~candidate_ms:ms
-                            ~incumbent_ms:(snd st.pool.best_so_far);
-                          Seam.get on_candidate_timed (D.routine_name c.routine)
-                            ~timed_so_far:st.timings.n_timed;
-                          let grid = D.routine_grid c.routine in
-                          logf "%s: %.4f ms (digest %s)%s" (spec_label spec) ms
-                            (dshort c.digest_after) (grid_timing_note grid);
-                          Seam.get on_candidate_callback `Calibration ~candidate_ms:ms
-                            ~incumbent_ms:(snd st.pool.best_so_far);
-                          emit_calibration ~backend:env.backend ~device:env.device
-                            ~limits:env.base.limits
-                            ~routine:(Lazy.force env.inst.routine_name)
-                            ~label:(spec_label spec) ~digest:c.digest_after
-                            ~settle:(Option.value_exn settle) ~timing_result c.all_opts;
-                          (* The rendering census next to the timing (gh-ocannl-479): a candidate
-                             labeled tensorized whose [Tile_mma] statements all declined at emission
-                             timed the scalar fallback — report it, or every number off this tuning
-                             run inherits the ambiguity. *)
-                          let summary = mma_summary c in
-                          let scalar = summary.Ir.C_syntax.scalar_fallbacks in
-                          let total = summary.Ir.C_syntax.statements in
-                          if scalar > 0 then
-                            logf
-                              "%s: NOTE %s, %d/%d Tile_mma statement(s) rendered as the lane-0 \
-                               scalar fallback (config schedule_log_declines=true names the failed \
-                               rule)"
-                              (spec_label spec)
-                              (Ir.C_syntax.tensorization_name summary.Ir.C_syntax.tensorization)
-                              scalar total
-                          else if total = 0 && spec_expects_mma spec then
-                            logf
-                              "%s: NOTE not-requested, tensorized candidate emitted no Tile_mma \
-                               statement"
-                              (spec_label spec);
-                          (* The report retains ranked schedules whose explicit Grid request fell
-                             back to serial, including the renderer's reason (gh-ocannl-1702). *)
-                          if
-                            grid_rendered_serially grid && schedule_asks_grid (flat_schedule c.form)
-                          then
-                            st.timings.serial_grid_timed <-
-                              { grid_label = spec_label spec; grid_ms = ms; grid_record = grid }
-                              :: st.timings.serial_grid_timed;
-                          Timed (c, ms)
-                      | Error (Outcome.Classified classified as failure) ->
-                          record_decline st.census.sc_declines classified;
-                          logf "%s: RUN FAILED at %s %s" (spec_label spec)
-                            (phase_label classified.phase)
-                            (Outcome.detail_of_cause classified.cause);
-                          settle_run_failure c ~candidate:(spec_label spec) failure;
-                          (* [settle_run_failure] returns only for a run that wrote nothing. *)
-                          Declined
-                      | Error (Outcome.Fatal _ as failure) ->
-                          settle_run_failure c ~candidate:(spec_label spec) failure;
-                          Unranked))
-            in
-            (* gh-ocannl-550: the per-candidate allocation census, on the same [autotune_log] stream
-               as the candidate lines it follows, so a growth curve can be read against the classes
-               that produce it instead of against wall-clock samples from outside the process. One
-               line per attempt, whether the candidate was timed, declined or deduped — a class that
-               grows on the DECLINE path is a different bug from one that grows on the timed path,
-               and only per-attempt lines distinguish them. The device figure is the backend's own
-               accounting, which the census does not replace: it covers pools the shared seam does
-               not allocate (the merge buffer) and, on [cc], counts host allocations whose GC
-               finalizer has not yet run. *)
-            let compile_and_time_censused ?hopeless_against ?hopeless_ratio ?prior_depth spec =
-              let result = compile_and_time ?hopeless_against ?hopeless_ratio ?prior_depth spec in
-              (* Gated explicitly, not just by [logf]: [logf]'s arguments are evaluated whether or
-                 not the flag is on, and both readings here fold a hashtable. *)
-              if log_enabled () then
-                logf "census after %s: %s | device %.1f MiB" (spec_label spec)
-                  (Ir.Alloc_census.to_string (Ir.Alloc_census.snapshot ()))
-                  (Float.of_int (D.get_used_memory env.base.search_ctx) /. 1048576.);
-              result
-            in
-            (* gh-ocannl-1061: where the search is, on the [autotune_progress] stream. A phase is
-               the seed pass, the recombination composites that follow it, the composite playoff
-               (gh-ocannl-1166), or one beam round; its candidate total is known up front except for
-               the composites' and the playoff's. *)
-            let progress_best () =
-              let best_c, best_ms = st.pool.best_so_far in
-              let label =
-                match best_c with
-                | None -> if Float.is_finite best_ms then "baseline" else ""
-                | Some c ->
-                    Option.value
-                      (Hashtbl.find st.digests.label_by_digest c.digest_after)
-                      ~default:"baseline"
-              in
-              Printf.sprintf "best_ms=%s best=%S" (progress_ms best_ms) label
-            in
-            let progress_where () =
-              Printf.sprintf "phase=%s tried=%d/%s timed=%d %s %s"
-                (search_phase_name st.control.progress_phase)
-                st.control.progress_tried
-                (Option.value_map st.control.progress_total ~default:"?" ~f:Int.to_string)
-                st.timings.n_timed (progress_costs env.inst) (progress_best ())
-            in
-            let progress_phase_begin phase total =
-              st.control.progress_phase <- phase;
-              st.control.progress_total <- total;
-              st.control.progress_tried <- 0;
-              Option.iter total ~f:(fun n ->
-                  progress_line env.inst "phase"
-                    (Printf.sprintf "phase=%s candidates=%d timed=%d %s %s"
-                       (search_phase_name phase) n st.timings.n_timed (progress_costs env.inst)
-                       (progress_best ())))
-            in
-            (* gh-ocannl-1110: the caller's abandonment rule, decided once, as soon as the search
-               has [beam_width] admitted timings. Checked as the NEXT attempt starts, so every
-               candidate already timed has been admitted (the exit sweep owns it) and none is cut
-               short. *)
-            let check_abandon () =
-              match env.abandon with
-              | Some rule
-                when (not st.control.abandon_decided) && st.timings.n_timed >= env.cfg.beam_width
-                -> (
-                  st.control.abandon_decided <- true;
-                  match
-                    abandon_verdict rule ~k:env.cfg.beam_width ~steps:st.pool.trajectory_steps
-                  with
-                  | Some ab -> raise (Abandon_now ab)
-                  | None -> ())
-              | Some _ | None -> ()
-            in
-            (* Written as an attempt STARTS, naming it: a search killed inside a long candidate then
-               leaves the candidate it was in, and the costs of everything before it. Counted before
-               the attempt too, so a fatal candidate -- which writes [search_done] from inside
-               itself and raises -- is in the closing record's [attempts]. *)
-            let try_spec ?hopeless_against ?hopeless_ratio ?prior_depth spec =
-              check_abandon ();
-              if not (budget_allows ~what:(spec_label spec) ~floor:(budget_floor spec)) then
-                Unranked
-              else (
-                incr_attempts env.inst;
-                st.control.progress_tried <- st.control.progress_tried + 1;
-                (* Guarded here, not only inside [progress_line]: its arguments render a label and
-                   read the best-so-far table on every attempt of a search that prints nothing. *)
-                if progress_enabled () then
-                  progress_line env.inst "candidate"
-                    (Printf.sprintf "%s attempt=%S" (progress_where ()) (spec_label spec));
-                compile_and_time_censused ?hopeless_against ?hopeless_ratio ?prior_depth spec)
-            in
-            (* The search's seeds for each lowering it seeds ({!search_seeding}, gh-ocannl-1490):
-               the family seeds, then the coalesced layout's branch beside them (gh-ocannl-1165) —
-               prepared hermetically from the same lowering, its candidates' schedules carry their
-               structural [Coalesce] prefix. *)
-            let seeding =
-              search_seeding
-                ~scatter_packets:(Sched.scatter_packets_enabled ~facts:env.facts)
-                ~capabilities:(D.codegen_capabilities env.ctx) ~is_gpu:env.base.is_gpu
-                ~is_cpu:env.base.is_cpu ~limits:env.base.limits ~static_indices:env.static_indices
-                env.base.base_opt
-            in
-            let block_size_presets mk =
-              mk None
-              ::
-              (if env.base.is_gpu then List.map env.cfg.seed_block_sizes ~f:(fun bs -> mk (Some bs))
-               else [])
-            in
-            (* The model pre-filter of the sketch seeding (gh-ocannl-491 task 3): rank each
-               candidate family (the whole-routine sketches; each fission segment's sketches) with
-               the roofline model and keep the best [keep_fraction] of the scored candidates before
-               any compilation or timing. Only candidates the model fully covers are droppable — a
-               candidate without model coverage (opaque code, a schedule the model cannot apply,
-               missing envelope constants) is always kept, only measured — so the pre-filter never
-               precludes a measured result and its outcome is independent of enumeration order.
-               Presets, saved schedules and the baseline are never pruned. A candidate its builder
-               refuses typed ([Sketch_families.refuse], gh-ocannl-1390) is dropped here as the
-               decline its compile would have been, under the same cause in the census
-               (gh-ocannl-1437): the pre-filter builds outside the candidates' failure boundary,
-               where the refusal used to end the search. An untyped raise is a builder bug and still
-               propagates. *)
-            let model_prefilter_params ~seg_opt ~family params =
-              if Float.(env.cfg.keep_fraction >= 1.) || List.length params <= 1 then params
-              else
-                let scored =
-                  List.filter_map params ~f:(fun p ->
-                      match sketch_schedule ~accum_prec:env.base.accum_prec ~p seg_opt with
-                      | Error cause when not (Outcome.uncontainable Outcome.Transform cause) ->
-                          logf "model pre-filter (%s): %s refused by its builder, declined: %s"
-                            family (spec_label (Whole (W_sketch p))) (Outcome.detail_of_cause cause);
-                          record_decline env.base.declines
-                            {
-                              Outcome.phase = Outcome.Transform;
-                              cause;
-                              execution_effect = Outcome.No_device_writes;
-                            };
-                          None
-                      | Error cause -> raise (Outcome.Cause_at (Outcome.Transform, cause))
-                      | Ok sched ->
-                          Some
-                            ( p,
-                              model_score ~static_indices:env.static_indices ~limits:env.base.limits
-                                seg_opt sched ))
-                in
-                st.seeds.n_model_scored <-
-                  st.seeds.n_model_scored + List.count scored ~f:(fun (_, s) -> Option.is_some s);
-                let kept = model_prefilter ~keep_fraction:env.cfg.keep_fraction scored in
-                List.iter scored ~f:(fun ((p, s) as entry) ->
-                    if not (List.mem kept entry ~equal:phys_equal) then (
-                      st.seeds.n_model_pruned <- st.seeds.n_model_pruned + 1;
-                      logf "model prune (%s, keep %.2f): %s scored %.3e s" family
-                        env.cfg.keep_fraction (spec_label (Whole (W_sketch p))) (Option.value_exn s)));
-                List.map kept ~f:fst
-            in
-            let sketch_params =
-              model_prefilter_params ~seg_opt:env.base.base_opt ~family:"whole-routine"
-                seeding.ss_whole
-            in
-            st.seeds.n_sketch_candidates <- List.length sketch_params;
-            st.seeds.n_epilogue_sketch_candidates <-
-              List.count sketch_params ~f:(fun p -> p.sk_epilogue);
-            (* Per-fission-segment sketch seeds (the [F_sketch] flavor): heavily fissioned graphs
-               tune per segment, where the whole-routine sketches never apply. Enumerate the fission
-               segmentation once, on a hermetic copy of the base lowering with the same pipeline
-               settings the candidate transform uses ([preset_sched]'s defaults), and detect a
-               matmul site per keyed segment ({!keyed_segments}): the candidates replay this
-               segmentation and find their segments in it by position (gh-ocannl-1243). Enumerated
-               in [seeding] above. *)
-            let prefilter_entries ~tag entries =
-              (* Per-segment pre-filtering: each segment's sketches are their own family —
-                 cross-segment scores are incomparable (different code volumes), and the singles
-                 below are also ranked per segment by the recombination step. *)
-              List.map entries ~f:(fun (key, pre, ps) ->
-                  (key, model_prefilter_params ~seg_opt:pre ~family:(tag ^ seg_key_tag key) ps))
-            in
-            (* gh-ocannl-1664: where the seeded plan has a segmentation of its own, the per-segment
-               singles are timed inside it (config [autotune_seeded_singles]): each single is the
-               plan with one segment code's choice swapped for a sketch, over the plan's own
-               segments, whose seeds are enumerated there. Its time is then the plan's own basis,
-               about the incumbent's, where a single around presets reads several times the
-               composite it would join (131-144 ms around an 18 ms plan on gpt2_mini_train/HIP,
-               gh-ocannl-1528) and is comparable only with its key's other singles. Those singles --
-               coarse and fine, bare or staffed -- are not seeded then: the plan's segmentation
-               already took the finer pieces where more of them seed (gh-ocannl-1413). *)
-            let seeded_singles_plan =
-              if not env.cfg.seeded_singles then None
-              else
-                match Lazy.force env.base.seeded_plan_value with
-                | Some ({ sp_segments = Some _; _ } as plan) -> Some plan
-                | Some { sp_segments = None; _ } | None -> None
-            in
-            (* The seeded singles' menu on [plan] -- the running seeded plan once the split sweep
-               below has run (gh-ocannl-1697), whose segmentation a split it joined can have
-               changed. *)
-            let seeded_menu plan =
-              let seeds =
-                seeded_single_seeds
-                  ~scatter_packets:(Sched.scatter_packets_enabled ~facts:env.facts)
-                  ~capabilities:env.base.capabilities ~is_gpu:env.base.is_gpu
-                  ~is_cpu:env.base.is_cpu ~limits:env.base.limits ~static_indices:env.static_indices
-                  plan
-                  (Option.value env.base.base_pristine ~default:env.base.base_opt)
-              in
-              ( prefilter_entries ~tag:"seeded segment " seeds,
-                List.map seeds ~f:(fun (key, pre, _) -> (key, pre)) )
-            in
-            let seeded_sweep = Option.is_some seeded_singles_plan in
-            let coarse_plan, coarse_entries =
-              if seeded_sweep then (seeding.ss_coarse_plan, [])
-              else (seeding.ss_coarse_plan, seeding.ss_coarse)
-            in
-            (* Each coarse key's pre-schedule segment, which the staffed sweep weighs its key by. *)
-            let coarse_pre = List.map coarse_entries ~f:(fun (key, pre, _) -> (key, pre)) in
-            let fiss_sketch_entries = prefilter_entries ~tag:"segment " coarse_entries in
-            (* The finer ([arity_cuts]) segmentation (gh-ocannl-574): cutting apart a companion that
-               cannot follow its site's full arity — the lm_head's max-logits reduction and that
-               reduction's initialization nest — frees the site's kernel to seed at full arity,
-               where the shared segment's every seed declines on companion coverage. GPU-only: the
-               constraint the cut relieves is the GPU sketches' kernel-global launch geometry. Only
-               segments whose digest is {e new} versus the coarse segmentation seed singles — an
-               unchanged segment's parameters are already timed by its coarse single, and the extra
-               cuts elsewhere in a fine twin could only add launches — but the full fine key list is
-               kept so the fine recombination below can staff unchanged segments from coarse-timed
-               bests. A segment the finer cuts leave unchanged keeps its first unit and its digest,
-               so its key is the coarse one. *)
-            let fine_plan, fine_all_entries, fine_pre =
-              (* Empty off GPU, and when the finer mode cut nothing new: the coarse seeds cover
-                 every segment. *)
-              ( seeding.ss_fine_plan,
-                (if seeded_sweep then [] else prefilter_entries ~tag:"fine segment " seeding.ss_fine),
-                List.map seeding.ss_fine ~f:(fun (key, pre, _) -> (key, pre)) )
-            in
-            let plan_of ~fine = if fine then fine_plan else coarse_plan in
-            let fine_new_entries =
-              List.filter fine_all_entries ~f:(fun (k, _) ->
-                  List.exists seeding.ss_fine_new ~f:(fun (k', _, _) -> equal_seg_key k k'))
-            in
-            let fiss_sketch_specs =
-              (* Single-segment specs: each parameter set of each keyed segment is proposed alone,
-                 every other segment falling back to its default preset (an absent key degrades to
-                 the preset in the transform closure). Any zipping of segments' seeds into shared
-                 combos — index pairing, or pinning the other segments to their first set — lets one
-                 segment's invalid seed mask another segment's seeds from ever being timed (observed
-                 on cifar_conv: the fc matmul's invalid packrest-grid seed masked the conv segments'
-                 row-block seed; and a segment's FIRST seed can itself be the invalid one, e.g. GPU
-                 conv seeds with a companion tail). Cross-segment combination is recovered below by
-                 recombining each segment's best-timed single into one composite candidate. *)
-              let singles ~plan ~fine entries =
-                List.concat_map entries ~f:(fun (key, ps) ->
-                    List.map ps ~f:(fun p ->
-                        Fiss (F_sketch { plan; entries = [ (key, p) ]; staff = []; fine })))
-              in
-              ( singles ~plan:coarse_plan ~fine:false fiss_sketch_entries,
-                singles ~plan:fine_plan ~fine:true fine_new_entries )
-            in
-            st.seeds.n_fiss_sketch_candidates <-
-              List.length (fst fiss_sketch_specs) + List.length (snd fiss_sketch_specs);
-            (* Split-reduce seeds (gh-ocannl-484 task 3), detected on the base lowering — the
-               prelude applies whole-routine, so no segment enumeration is needed first — and
-               proposed as single-site candidates over a few [num_blocks] values (the tunable of the
-               family; [2*b <= extent] keeps chunks at least two elements, below which the split is
-               all combine overhead). On GPU the block loop is the bulk of pass 1's launch
-               parallelism at these low-output sites, so the sweep leans larger; the CPU pool
-               saturates at core counts. Multi-site combination is recovered below by recombining
-               the best-timed singles. *)
-            let sr_ranked =
-              if env.base.is_gpu || env.base.is_cpu then
-                split_reduce_sites ~static_indices:env.static_indices env.base.base_opt
-              else []
-            in
-            let sr_sites = List.take sr_ranked env.cfg.max_split_reduce_sites in
-            (* The candidate-volume cap binding is an eviction, not a judgement about the site: it
-               was reachable and ranked, and lost only to the cap. Record each evicted site in the
-               decline census — the gh-ocannl-541 blind spot was exactly a previously-seeded site
-               silently dropping out of the proposal set when newly-reachable sites filled the
-               cap. *)
-            List.iter (List.drop sr_ranked env.cfg.max_split_reduce_sites) ~f:(fun s ->
-                let detail =
-                  Stdlib.Format.asprintf
-                    "site %a red%d out%d cost%d%s%s evicted by autotune_split_reduce_max_sites=%d"
-                    Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name s.sr_target) s.sr_red s.sr_out
-                    s.sr_cost
-                    (match List.length s.sr_swaps with 0 -> "" | n -> Printf.sprintf " swap%d" n)
-                    (if Option.is_some s.sr_coalesce then " coalesced" else "")
-                    env.cfg.max_split_reduce_sites
-                in
-                logf "split_reduce: %s" detail;
-                record_decline env.base.declines
-                  {
-                    Outcome.phase = Outcome.Transform;
-                    cause = Outcome.Seed_evicted { family = "split_reduce"; detail };
-                    execution_effect = Outcome.No_device_writes;
-                  });
-            let sr_num_blocks = if env.base.is_gpu then gpu_split_blocks else [ 8; 32; 128 ] in
-            (* gh-ocannl-1697: with the seeded sweep, the split singles are the seeded plan's own
-               ([F_resplit], the seeded split sweep below), so none is timed around presets. *)
-            let sr_specs =
-              if seeded_sweep then []
-              else
-                List.concat_map sr_sites ~f:(fun s ->
-                    List.filter_map sr_num_blocks ~f:(fun b ->
-                        if 2 * b <= s.sr_red then
-                          Some (Fiss (F_split { sites = [ (s, b) ]; staff = [] }))
-                        else None))
-            in
-            st.seeds.n_split_reduce_candidates <- List.length sr_specs;
-            (* gh-ocannl-1388: the untuned plan the recipes ship ({!seeded_default}), seeded FIRST:
-               wherever the search stops after its first timing, or refuses every later window, it
-               crowns that step, so tuned is never worse than untuned by construction. Absent where
-               the plan is the default pipeline (no seed, split or sink; another backend), which the
-               [config_thresholds] preset seed reproduces, so those searches keep their candidate
-               order. *)
-            let seeded_specs =
-              match Lazy.force env.base.seeded_plan_value with
-              | None -> []
-              | Some plan -> [ Fiss (F_seeded plan) ]
-            in
-            let coarse_single_specs, fine_single_specs = fiss_sketch_specs in
-            (* gh-ocannl-1138: with staffed singles the coarse singles are not seeded as a list but
-               swept key by key against the running composite (below), where the list would time
-               them: after the whole-routine sketches, before the fine singles. The seeded sweep
-               replaces that sweep with the seeded plan's. *)
+            let seed_inputs = seed_menu_inputs_of env st in
+            let seeds = enumerate_seeds seed_inputs ~seeded_plan_value:env.base.seeded_plan_value in
             let staffed = env.cfg.staffed_singles in
-            let pre_sweep_specs =
-              seeded_specs
-              @ block_size_presets (fun block_size -> Whole (W_preset { block_size }))
-              @ (if env.base.is_gpu || env.base.is_cpu then
-                   (* Each fissioned preset is seeded plain and privatized (the latter dedups away
-                      by digest when no accumulator is eligible). The [config_thresholds] seeds
-                      reproduce the untuned default pipeline exactly (plus its privatized variant),
-                      so the winner is never worse than not tuning — the aggressive ungated presets
-                      can all lose to it on launch-overhead-bound workloads. *)
-                   List.concat_map [ false; true ] ~f:(fun privatize ->
-                       Fiss (F_preset { block_size = None; privatize; config_thresholds = true })
-                       :: block_size_presets (fun block_size ->
-                           Fiss (F_preset { block_size; privatize; config_thresholds = false })))
-                 else [])
-              @ List.map sketch_params ~f:(fun p -> Whole (W_sketch p))
-            in
-            let post_sweep_specs = if staffed then [] else fine_single_specs @ sr_specs in
-            progress_phase_begin Seeds
-              (Some
-                 (List.length pre_sweep_specs
-                 + (if staffed then 0 else List.length coarse_single_specs)
-                 + List.length post_sweep_specs));
-            (* gh-ocannl-1527: what a seed's reading is ranked against, for its window's hopeless
-               cut. A whole-routine seed -- a preset, or a sketch applied to the whole routine --
-               feeds only the beam: with rounds to run every one of its [beam_width] entries is
-               expanded, so once it is full its slowest entry is the reference (a reading over it
-               enters nothing); with none to run, only its head is ever read. A per-segment single
-               feeds its key's ranking instead -- the recombination's per-key minimum and the
-               playoff's near-ties, at the playoff margin -- timed around a backdrop that can be ten
-               times the composite it joins (gh-ocannl-1166), so against the search's best every
-               single would look hopeless while its rank among its key's singles is the very thing
-               it measures: singles, composites and the floors are timed in full. *)
-            let seed_hopeless_against spec () =
-              match spec with
-              | (Whole (W_preset _ | W_sketch _) | Fiss (F_preset _)) when not (budget_floor spec)
-                ->
-                  if env.cfg.rounds = 0 then Option.map (List.hd st.pool.beam) ~f:snd
-                  else if List.length st.pool.beam >= env.cfg.beam_width then
-                    Option.map (List.last st.pool.beam) ~f:snd
-                  else None
-              | Whole (W_preset _ | W_sketch _ | W_saved _)
-              | Fiss
-                  ( F_preset _ | F_saved _ | F_sketch _ | F_split _ | F_split_saved _ | F_seeded _
-                  | F_swap _ | F_resplit _ ) ->
-                  None
-            in
-            let run_seed spec =
-              let result =
-                timed_of (try_spec ~hopeless_against:(seed_hopeless_against spec) spec)
-              in
-              (match (spec, result) with
-              | Fiss (F_sketch { entries = [ (key, p) ]; fine; _ }), Some (_, ms) ->
-                  st.fiss_sketch.fiss_single_results <-
-                    (key, fine, (p, ms)) :: st.fiss_sketch.fiss_single_results
-              | _ -> ());
-              Option.iter result ~f:(admit_beam ~beam_width:env.cfg.beam_width st)
-            in
-            List.iter pre_sweep_specs ~f:run_seed;
+            progress_phase_begin env st Seeds (Some seeds.se_total_candidates);
+            List.iter seeds.se_pre_sweep_specs ~f:(run_seed env st);
             (* gh-ocannl-1635/1665: the finals' windows, the one mechanism behind every near-tie
                crown -- the beam finals' (after the rounds), the composite playoff's and the staffed
                sweeps' joins (below). [contenders], in contender order, each with the label its
@@ -11859,7 +12010,7 @@ module Make (D : Driver) = struct
                         digests.(i) <- Some c.digest_after;
                         st.pool.pending <- Some c;
                         counts.fc_timed <- counts.fc_timed + 1;
-                        match timing_window ~label ~stop:finals_stop c with
+                        match timing_window env st ~label ~stop:finals_stop c with
                         | Ok (`Timed (timing_result, _, _)) -> (
                             match admitted_timing_ms timing_result with
                             | Some ms ->
@@ -11887,9 +12038,9 @@ module Make (D : Driver) = struct
                               (phase_label classified.phase)
                               (Outcome.detail_of_cause classified.cause);
                             record_decline st.census.sc_declines classified;
-                            settle_run_failure c ~candidate:label failure
+                            settle_run_failure env st c ~candidate:label failure
                         | Error (Outcome.Fatal _ as failure) ->
-                            settle_run_failure c ~candidate:label failure));
+                            settle_run_failure env st c ~candidate:label failure));
               List.map (Array.to_list readings) ~f:List.rev
             in
             (* A finals contender for a schedule [spec] whose window timed [digest] when known: its
@@ -11980,9 +12131,9 @@ module Make (D : Driver) = struct
                  the seeded plan's settled depth ({!prior_depth_agrees}). *)
               let try_single spec =
                 match mode with
-                | `Staffed -> try_spec spec
+                | `Staffed -> try_spec env st spec
                 | `Seeded reference ->
-                    try_spec
+                    try_spec env st
                       ~hopeless_against:(fun () -> reference !running_ms)
                       ~hopeless_ratio:seeded_hopeless_ratio ?prior_depth:(seeded_depth st.digests)
                       spec
@@ -12312,7 +12463,7 @@ module Make (D : Driver) = struct
                   in
                   let choices =
                     None
-                    :: List.filter_map sr_num_blocks ~f:(fun b ->
+                    :: List.filter_map seeds.se_sr_num_blocks ~f:(fun b ->
                         if 2 * b <= site.sr_red then Some (Some b) else None)
                     |> List.filter ~f:(fun c -> not (Option.equal Int.equal c current))
                   in
@@ -12331,7 +12482,7 @@ module Make (D : Driver) = struct
                         let label = seeded_resplit_label ~from site blocks in
                         let t0 = Unix.gettimeofday () in
                         (* No derivation once the budget is spent: the attempt would not start. *)
-                        if not (budget_allows ~what:label ~floor:false) then None
+                        if not (budget_allows env st ~what:label ~floor:false) then None
                         else
                           match
                             seeded_resplit ~memo:env.base.seeded_memo_v !running split pristine
@@ -12350,7 +12501,7 @@ module Make (D : Driver) = struct
                                 st.seeded.n_seeded_split_candidates + 1;
                               let spec = Fiss (F_resplit { from; site; blocks; plan = derived }) in
                               match
-                                try_spec
+                                try_spec env st
                                   ~hopeless_against:(fun () -> seeded_cut_reference !running_ms)
                                   ~hopeless_ratio:seeded_hopeless_ratio
                                   ?prior_depth:(seeded_depth st.digests) spec
@@ -12390,8 +12541,8 @@ module Make (D : Driver) = struct
                           Option.map (start.decide pre) ~f:(fun p -> (key, p)))))
             in
             let { composite = { running; running_ms; swept_against; _ }; sweep } =
-              sketch_sweeper ~plan:coarse_plan ~fine:false
-                ~keys:(List.map fiss_sketch_entries ~f:fst)
+              sketch_sweeper ~plan:seeds.se_coarse_plan ~fine:false
+                ~keys:(List.map seeds.se_fiss_sketch_entries ~f:fst)
             in
             let {
               composite =
@@ -12403,10 +12554,11 @@ module Make (D : Driver) = struct
                 };
               sweep = fine_sweep;
             } =
-              sketch_sweeper ~plan:fine_plan ~fine:true ~keys:(List.map fine_all_entries ~f:fst)
+              sketch_sweeper ~plan:seeds.se_fine_plan ~fine:true
+                ~keys:(List.map seeds.se_fine_all_entries ~f:fst)
             in
             (* The split-reduce sites' running composite: each site's block count, swept over the
-               sites in [sr_sites]' cost order (heaviest first already), each single's prelude
+               sites in [se_sr_sites]' cost order (heaviest first already), each single's prelude
                staffed with the other sites' choices. It starts empty, not from the seeded plan's
                split: every segment of a split candidate runs its preset whatever the prelude, so
                the seeded split would not shrink the backdrop the way the seeded sketches do, and
@@ -12414,7 +12566,7 @@ module Make (D : Driver) = struct
                and extents. *)
             let same_site a b = Idx.equal_symbol a.sr_axis b.sr_axis in
             let { running = sr_running; running_ms = sr_running_ms; sweep_key = sr_sweep_key; _ } =
-              sweeper ~mode:`Staffed ~equal_key:same_site ~keys:sr_sites
+              sweeper ~mode:`Staffed ~equal_key:same_site ~keys:seeds.se_sr_sites
                 ~single:(fun s staff b -> Fiss (F_split { sites = [ (s, b) ]; staff }))
                 ~describe:(fun s b -> "split site " ^ split_site_label (s, b))
                 ()
@@ -12426,7 +12578,7 @@ module Make (D : Driver) = struct
                unmeasured after that, [seeded_ms] stays [None] and says so. *)
             let seeded_retried = ref false in
             let retry_seeded () =
-              List.iter seeded_specs ~f:(fun spec ->
+              List.iter seeds.se_seeded_specs ~f:(fun spec ->
                   if
                     (not !seeded_retried)
                     && Option.is_none (seeded_ms st.digests)
@@ -12437,59 +12589,59 @@ module Make (D : Driver) = struct
                     logf "%s: its window was refused; retrying the seeded plan once"
                       (spec_label spec);
                     Option.iter
-                      (timed_of (try_spec spec))
+                      (timed_of (try_spec env st spec))
                       ~f:(admit_beam ~beam_width:env.cfg.beam_width st)))
             in
             (* Its own phase, with no total announced: a bare retry or a start choice outside the
                menu adds an attempt, and a start choice already timed takes one away (Codex P2 on PR
                #1215). The seeded sweep likewise. *)
-            (match seeded_singles_plan with
+            (match seeds.se_seeded_singles_plan with
             | Some plan ->
                 retry_seeded ();
-                progress_phase_begin Seeded None;
+                progress_phase_begin env st Seeded None;
                 let plan, start_ms = seeded_split_sweep plan in
-                let entries, pre = seeded_menu plan in
+                let entries, pre = seeded_menu seed_inputs plan in
                 st.seeded.n_seeded_single_candidates <-
                   List.sum (module Int) entries ~f:(fun (_, ps) -> List.length ps);
                 seeded_sweep_run ~start_ms plan entries pre
             | None when staffed ->
-                progress_phase_begin Staffed None;
-                sweep ~pre_of:coarse_pre
+                progress_phase_begin env st Staffed None;
+                sweep ~pre_of:seeds.se_coarse_pre
                   ~start:
-                    (Seam.get on_staffed_start ~menu:fiss_sketch_entries
-                       (List.filter_map fiss_sketch_entries ~f:(fun (key, _) ->
-                            seeded_choice ~pre_of:coarse_pre key)))
-                  fiss_sketch_entries;
+                    (Seam.get on_staffed_start ~menu:seeds.se_fiss_sketch_entries
+                       (List.filter_map seeds.se_fiss_sketch_entries ~f:(fun (key, _) ->
+                            seeded_choice ~pre_of:seeds.se_coarse_pre key)))
+                  seeds.se_fiss_sketch_entries;
                 (* The fine segmentation's own composite (gh-ocannl-574), swept over the keys the
                    finer cuts made new. A key the cuts left unchanged keeps its digest and first
                    unit, so it is the coarse key and carries the coarse composite's choice; a new
                    one starts from the seeded plan's, where its refinement cut the same segment. *)
-                if not (List.is_empty fine_new_entries) then
-                  fine_sweep ~pre_of:fine_pre
+                if not (List.is_empty seeds.se_fine_new_entries) then
+                  fine_sweep ~pre_of:seeds.se_fine_pre
                     ~start:
-                      (List.filter_map fine_all_entries ~f:(fun (key, _) ->
+                      (List.filter_map seeds.se_fine_all_entries ~f:(fun (key, _) ->
                            (* An unchanged key is the coarse key: its coarse sweep decided it, a key
                               left on its preset included, and the fine sweep does not revisit it
                               (Codex P2 on PR #1215). Only a new key takes the seeded rule's
                               start. *)
-                           if List.Assoc.mem fine_new_entries key ~equal:equal_seg_key then
-                             seeded_choice ~pre_of:fine_pre key
+                           if List.Assoc.mem seeds.se_fine_new_entries key ~equal:equal_seg_key then
+                             seeded_choice ~pre_of:seeds.se_fine_pre key
                            else
                              Option.map (List.Assoc.find !running ~equal:equal_seg_key key)
                                ~f:(fun p -> (key, p))))
-                    fine_new_entries
-            | None -> List.iter coarse_single_specs ~f:run_seed);
-            List.iter post_sweep_specs ~f:run_seed;
-            if staffed && not (List.is_empty sr_specs) then
-              List.iter sr_sites ~f:(fun s ->
-                  match List.filter sr_num_blocks ~f:(fun b -> 2 * b <= s.sr_red) with
+                    seeds.se_fine_new_entries
+            | None -> List.iter seeds.se_coarse_single_specs ~f:(run_seed env st));
+            List.iter seeds.se_post_sweep_specs ~f:(run_seed env st);
+            if staffed && not (List.is_empty seeds.se_sr_specs) then
+              List.iter seeds.se_sr_sites ~f:(fun s ->
+                  match List.filter seeds.se_sr_num_blocks ~f:(fun b -> 2 * b <= s.sr_red) with
                   | [] -> ()
                   | blocks -> ignore (sr_sweep_key (s, blocks) : (int * float) list));
             retry_seeded ();
             (* At most three composites, each proposed only if its singles justify it: no total to
                announce, so no phase line either; a composite's attempt still counts and can
                print. *)
-            progress_phase_begin Recombine None;
+            progress_phase_begin env st Recombine None;
             Option.iter (seeded_ms st.digests) ~f:(fun ms ->
                 logf "seeded untuned plan: %.4f ms (gh-ocannl-1388 floor)" ms);
             (match default_ms st.digests with
@@ -12514,7 +12666,7 @@ module Make (D : Driver) = struct
             let recombined =
               if staffed then !running
               else
-                List.filter_map fiss_sketch_entries ~f:(fun (key, _) ->
+                List.filter_map seeds.se_fiss_sketch_entries ~f:(fun (key, _) ->
                     best_single_for ~fine_ok:false key)
             in
             (* A staffed composite window admitted during the sweep stays the outcome, published
@@ -12527,8 +12679,8 @@ module Make (D : Driver) = struct
             st.fiss_sketch.fs_composite <-
               (if List.length recombined >= 2 then `Proposed
                else if
-                 List.length fiss_sketch_entries >= 2
-                 && List.for_all fiss_sketch_entries ~f:(fun (key, _) ->
+                 List.length seeds.se_fiss_sketch_entries >= 2
+                 && List.for_all seeds.se_fiss_sketch_entries ~f:(fun (key, _) ->
                      List.Assoc.mem recombined key ~equal:equal_seg_key
                      || Hash_set.mem st.fiss_sketch.coarse_single_refused key
                         && not (Hash_set.mem st.fiss_sketch.coarse_single_measured key))
@@ -12538,11 +12690,11 @@ module Make (D : Driver) = struct
                segmentation, its time and the digest its window timed (gh-ocannl-1665: what a
                playoff finals recompile must reproduce). *)
             let composite_spec ~fine entries =
-              Fiss (F_sketch { plan = plan_of ~fine; entries; staff = []; fine })
+              Fiss (F_sketch { plan = plan_of_seeds seeds ~fine; entries; staff = []; fine })
             in
             let try_composite ~fine entries =
               Option.map
-                (timed_of (try_spec (composite_spec ~fine entries)))
+                (timed_of (try_spec env st (composite_spec ~fine entries)))
                 ~f:(fun (((c : compiled), ms) as r) ->
                   admit_beam ~beam_width:env.cfg.beam_width st r;
                   (entries, fine, ms, Some c.digest_after))
@@ -12571,7 +12723,7 @@ module Make (D : Driver) = struct
                coarse one plus extra launches. *)
             let fine_recombined =
               if List.exists st.fiss_sketch.fiss_single_results ~f:(fun (_, fine, _) -> fine) then
-                List.filter_map fine_all_entries ~f:(fun (key, _) ->
+                List.filter_map seeds.se_fine_all_entries ~f:(fun (key, _) ->
                     best_single_for ~fine_ok:true key)
               else []
             in
@@ -12591,7 +12743,7 @@ module Make (D : Driver) = struct
                compose. Same rationale as the sketch recombination above: singles keep every value
                unmasked, one composite recovers the combination. *)
             let recombined =
-              List.filter_map sr_sites ~f:(fun s ->
+              List.filter_map seeds.se_sr_sites ~f:(fun s ->
                   List.filter st.split_reduce.sr_single_results ~f:(fun (s2, _, _) ->
                       Idx.equal_symbol s2.sr_axis s.sr_axis)
                   |> List.min_elt ~compare:(fun (_, _, a) (_, _, b) -> Float.compare a b)
@@ -12611,7 +12763,7 @@ module Make (D : Driver) = struct
                 st.split_reduce.sr_composite_timed <- true
               else
                 Option.iter
-                  (timed_of (try_spec (Fiss (F_split { sites = recombined; staff = [] }))))
+                  (timed_of (try_spec env st (Fiss (F_split { sites = recombined; staff = [] }))))
                   ~f:(admit_beam ~beam_width:env.cfg.beam_width st);
             (* The composite playoff (gh-ocannl-1166), after every recombination composite so the
                [playoff] progress phase holds only its windows: starting from the faster timed
@@ -12692,7 +12844,7 @@ module Make (D : Driver) = struct
             | _ when env.cfg.playoff_width = 0 -> ()
             | None -> ()
             | Some (entries, fine, ms, digest) ->
-                progress_phase_begin Playoff None;
+                progress_phase_begin env st Playoff None;
                 ignore
                   (List.fold entries ~init:(entries, ms, digest)
                      ~f:(fun ((incumbent, _, _) as state) (key, _) ->
@@ -12746,7 +12898,7 @@ module Make (D : Driver) = struct
             while
               !continue_
               && st.beam_rounds.n_rounds_run < env.cfg.rounds
-              && budget_allows
+              && budget_allows env st
                    ~what:(Printf.sprintf "round %d" (st.beam_rounds.n_rounds_run + 1))
                    ~floor:false
             do
@@ -12875,7 +13027,8 @@ module Make (D : Driver) = struct
                 st.pool.round <-
                   keep_fastest_list ~beam_width:env.cfg.beam_width st.pool.round entry
               in
-              progress_phase_begin (Round st.beam_rounds.n_rounds_run) (Some (List.length cands));
+              progress_phase_begin env st (Round st.beam_rounds.n_rounds_run)
+                (Some (List.length cands));
               (* gh-ocannl-1527: a round candidate feeds only the round's own accumulator, which
                  keeps its [beam_width] fastest; once that is full, a reading over its slowest
                  enters nothing, so that is its window's hopeless reference. *)
@@ -12886,7 +13039,7 @@ module Make (D : Driver) = struct
               in
               List.iter cands ~f:(fun spec ->
                   Option.iter
-                    (timed_of (try_spec ~hopeless_against:round_hopeless_against spec))
+                    (timed_of (try_spec env st ~hopeless_against:round_hopeless_against spec))
                     ~f:round_admit);
               match st.pool.round with
               | [] -> continue_ := false
@@ -12941,7 +13094,7 @@ module Make (D : Driver) = struct
                              (dshort c.digest_after))));
                  (* No total, like the playoff's: a finals window is no attempt, so no candidate
                     line follows the phase. *)
-                 progress_phase_begin Finals None;
+                 progress_phase_begin env st Finals None;
                  let readings =
                    finals_readings ~what:"finals" ~counts:st.beam_finals.beam_finals_counts
                      (List.map contenders ~f:(fun ((c : compiled), _) ->
@@ -12994,94 +13147,16 @@ module Make (D : Driver) = struct
             (* gh-ocannl-2797: under a pin directory the entry waits for a validating replay of the
                winner's saved form, when the search ships it ([publish_pin]): a pin that does not
                replay would fail every later call strictly, where an unpinned process falls back. *)
-            let pin_crown = ref None in
-            (* gh-ocannl-2919: refuse before storing or pinning if any tracked regime-affecting
-               setting changed (including A -> B -> A) since this operation started. *)
-            SC.check_settings_guard env.settings_guard;
-            if env.base.use_cache then
-              if floor_unmeasured then
-                logf
-                  "the budget cut the search before it measured the untuned default: storing no \
-                   cache entry (gh-ocannl-1409)"
-              else if nothing_timed then
-                logf "nothing was timed: storing no cache entry (gh-ocannl-532)"
-              else if
-                (not env.cfg.pinning)
-                && not
-                     (search_measurements_cacheable ~nothing_timed
-                        ~timings_contended:st.timings.n_timings_contended)
-              then
-                logf "%d timing window(s) were refused as unusable: storing no cache entry"
-                  st.timings.n_timings_contended
-              else (
-                (* gh-ocannl-2797: a pin directory keeps the crown of a search whose other windows
-                   were refused: the crown was timed in an admitted window, and what the pin
-                   promises is that every later call ships it, not that its search was clean. An
-                   ordinary cache must not hold such an entry, which is why the directory never
-                   doubles as one. *)
-                if env.cfg.pinning && st.timings.n_timings_contended > 0 then
-                  logf "%d timing window(s) were refused as unusable: pinning the crown anyway"
-                    st.timings.n_timings_contended;
-                let saved, segments =
-                  let best_c = Option.value_exn best_c ~message:timed_winner_exists in
-                  match best_c.form with
-                  | Whole_saved saved -> (saved, None)
-                  | Fiss_saved segs -> ([], Some segs)
-                  | Split_saved (prelude, segs) -> (prelude, Some segs)
-                in
-                let entry =
-                  {
-                    SC.version = SC.entry_version;
-                    backend = SC.regime_backend env.base.regime;
-                    numerics = SC.regime_numerics env.base.regime;
-                    codegen = SC.regime_codegen env.base.regime;
-                    objective = SC.regime_objective env.base.regime;
-                    source_digest = env.base.base_digest;
-                    saved;
-                    segments;
-                    best_ms;
-                    baseline_ms = st.baseline.bl_ms;
-                    (* gh-ocannl-579: a measurement of the program, stored like the two above so the
-                       flip chain's profitability term reads the same evidence on a warm cache as on
-                       the cold run that measured it. Absent when nothing tensorized was timed. *)
-                    mma_best_ms =
-                      (if Float.is_finite st.timings.best_mma_ms then Some st.timings.best_mma_ms
-                       else None);
-                    best_spread = winner_spread st best_c;
-                    default_ms = default_ms st.digests;
-                    default_fingerprint =
-                      Option.map (default_ms st.digests) ~f:(fun _ ->
-                          Sched.default_schedule_fingerprint ~facts:env.facts);
-                    best_steps =
-                      Some
-                        {
-                          SC.search_shape = Lazy.force env.base.search_shape;
-                          steps = List.rev st.pool.trajectory_steps;
-                        };
-                    budget_cut = st.control.budget_was_cut;
-                    (* gh-ocannl-1725: what explains [best_ms] against the other readings above, so
-                       the replay can explain it too. *)
-                    finals =
-                      Some
-                        {
-                          SC.outcome = st.beam_finals.beam_finals_outcome;
-                          contenders = st.beam_finals.finals_record;
-                        };
-                    (* gh-ocannl-2797: nonzero only in a pin directory, the one store that keeps a
-                       search with refused windows. *)
-                    refusals =
-                      (if st.timings.n_timings_contended > 0 then
-                         Some
-                           {
-                             SC.refused = st.timings.n_timings_contended;
-                             unbatched = st.timings.n_timings_unbatched;
-                             unreadable = st.timings.n_timings_unreadable;
-                           }
-                       else None);
-                  }
-                in
-                if env.cfg.pinning then pin_crown := Some entry
-                else SC.store ~dir:cache_dir ~key:env.base.key entry);
+            let pin_crown =
+              store_crown_cache ~cache_dir ~settings_guard:env.settings_guard
+                ~use_cache:env.base.use_cache ~pinning:env.cfg.pinning ~regime:env.base.regime
+                ~base_digest:env.base.base_digest ~key:env.base.key ~facts:env.facts
+                ~search_shape:env.base.search_shape ~floor_unmeasured ~nothing_timed
+                ~best_form:(Option.map best_c ~f:(fun c -> c.form))
+                ~best_ms ~best_spread:(winner_spread st best_c)
+                ~trajectory_steps:st.pool.trajectory_steps ~baseline:st.baseline ~digests:st.digests
+                ~timings:st.timings ~control:st.control ~beam_finals:st.beam_finals
+            in
             (* Validated as the search ends, not as the shipped routine compiles: a deferred call's
                compile may never run -- [Train.tune_placements] compiles only the arm it ships, and
                the arm it does not ship must be pinned too, or the next process re-times it.
@@ -13094,7 +13169,7 @@ module Make (D : Driver) = struct
                that pinned a schedule never ships another in its place. [`Not_pinned]: nothing was
                published, and the winner ships by its ordinary compile. *)
             let publish_pin ~label spec =
-              match !pin_crown with
+              match pin_crown with
               | None -> `Not_pinned
               | Some entry -> (
                   let not_pinned why =
