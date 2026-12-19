@@ -7815,6 +7815,28 @@ module Search_state_parts = struct
       else (
         SC.store ~dir:cache_dir ~key entry;
         None))
+
+  (* Phase 4 (driver-free): finals budget predicates and contender label lookup (G13 stage e, AT-5
+     step 8). *)
+  let finals_stop_state ~(cfg : search_settings) ~(inst : call_instrumentation) () =
+    match cfg.budget with Some b -> Float.(budget_clock inst > b) | None -> false
+
+  let budget_allows_finals_state ~(cfg : search_settings) ~(inst : call_instrumentation)
+      (ctrl : search_control) =
+    match cfg.budget with
+    | None -> true
+    | Some b ->
+        (not ctrl.budget_spent) && Float.(budget_clock inst +. projected_compile_s inst <= b)
+
+  (* A finals contender for a schedule [spec] whose window timed [digest] when known: its windows
+     run under the label that digest was admitted under, else the spec's own. *)
+  let finals_contender_state (digests : digest_tables) spec digest =
+    let label =
+      Option.value
+        (Option.bind digest ~f:(Hashtbl.find digests.label_by_digest))
+        ~default:(spec_label spec)
+    in
+    (label, spec, digest)
 end
 
 (* gh-ocannl-1421: how a lowering's code accesses each tensor node -- ["r"], ["w"], ["rw"], or ["-"]
@@ -11728,6 +11750,142 @@ module Make (D : Driver) = struct
     | _ -> ());
     Option.iter result ~f:(admit_beam ~beam_width:env.cfg.beam_width st)
 
+  (* Phase 4 (finals): re-timing near-tie contenders together in adjacent windows, shared by the
+     beam finals, the composite playoff, and the staffed sweeps' joins (gh-ocannl-1635/1665). *)
+  let finals_stop (env : search_env) () = finals_stop_state ~cfg:env.cfg ~inst:env.inst ()
+
+  let budget_allows_finals (env : search_env) (st : search_state) =
+    budget_allows_finals_state ~cfg:env.cfg ~inst:env.inst st.control
+
+  let finals_contender (st : search_state) spec digest =
+    finals_contender_state st.digests spec digest
+
+  (* gh-ocannl-1635/1665: the finals' windows, the one mechanism behind every near-tie crown -- the
+     beam finals' (after the rounds), the composite playoff's and the staffed sweeps' joins.
+     [contenders], in contender order, each with the label its windows are timed under, the spec it
+     is recompiled from and the digest that recompile must reproduce ([None]: the first finals
+     recompile's, for a contender whose window timed it under another spec -- a staffed single's
+     running composite). The windows follow [finals_order], one compile PER WINDOW and one resident
+     at a time, each under the contender's label and digest and after the timing-state restore every
+     window starts from (gh-ocannl-1621). A compile per window, even for the adjacent pair in the
+     middle of the order, because that restore covers only the nodes [search_ctx] holds: the buffers
+     a compile allocates afresh (an optimizer's state before its first step, say) are reset only by
+     the next compile, so a reused compile's second window would start from state the first one
+     trained -- every window starts as a search candidate's single window does. A refused finals
+     window ([NOT TIMED]) is the finals' own: it neither enters [timings_contended] nor makes the
+     search uncacheable. A classified recompile or run failure counts as a decline per failed
+     attempt, as in [try_spec]. A contained failure leaves the contender with fewer readings, none
+     making the finals inconclusive ([finals_crown]). Under a budget, each recompile starts only
+     while the elapsed time plus the projected compile cost ([projected_compile_s]) stays within it
+     -- the projection a candidate attempt is held to -- and once one may not start, no later one of
+     this finals does; a window stops once the budget passes. Neither marks the search as cut.
+     Returns each contender's admitted readings, in contender order; [counts] tracks the windows
+     timed and admitted. *)
+  let finals_readings (env : search_env) (st : search_state) ~what ~(counts : finals_counts)
+      contenders =
+    let readings = Array.create ~len:(List.length contenders) [] in
+    let digests = Array.of_list (List.map contenders ~f:(fun (_, _, d) -> d)) in
+    let cut = ref false in
+    List.iter
+      (finals_order (List.mapi contenders ~f:(fun i c -> (i, c))))
+      ~f:(fun (i, (label, spec, _)) ->
+        if !cut || not (budget_allows_finals env st) then (
+          if not !cut then logf "%s: the budget allows no further recompile, from %s on" what label;
+          cut := true)
+        else
+          match
+            timed_compile env.inst (fun () ->
+                budget_compile env.inst (fun () ->
+                    compile_spec ?name:env.name ~inst:env.inst ~static_indices:env.static_indices
+                      env.base env.comp env.bindings spec))
+          with
+          | Error (Outcome.Fatal fatal) ->
+              emit_partial_and_raise ~cfg:env.cfg ~inst:env.inst st fatal
+          | Error (Outcome.Classified classified) ->
+              record_decline st.census.sc_declines classified;
+              logf "%s: %s: recompile FAILED at %s %s" what label (phase_label classified.phase)
+                (Outcome.detail_of_cause classified.cause)
+          | Ok c when Option.exists digests.(i) ~f:(fun d -> not (String.equal c.digest_after d)) ->
+              logf "%s: %s: recompiled to digest %s, not %s: not re-timed" what label
+                (dshort c.digest_after)
+                (dshort (Option.value_exn digests.(i)));
+              release_quietly ~what:(what ^ " contender " ^ label) c.cctx
+          | Ok c -> (
+              digests.(i) <- Some c.digest_after;
+              st.pool.pending <- Some c;
+              counts.fc_timed <- counts.fc_timed + 1;
+              match timing_window env st ~label ~stop:(finals_stop env) c with
+              | Ok (`Timed (timing_result, _, _)) -> (
+                  match admitted_timing_ms timing_result with
+                  | Some ms ->
+                      counts.fc_admitted <- counts.fc_admitted + 1;
+                      readings.(i) <- ms :: readings.(i);
+                      logf "%s: %s: %.4f ms (digest %s)%s" what label ms (dshort c.digest_after)
+                        (grid_timing_note (D.routine_grid c.routine));
+                      release_candidate st c
+                  | None ->
+                      logf "%s: %s: NOT TIMED, %s (digest %s)" what label
+                        (refusal_reason (timing_admission timing_result))
+                        (dshort c.digest_after);
+                      release_candidate st c)
+              | Ok `Stopped ->
+                  cut := true;
+                  logf "%s: %s: NOT TIMED, the budget passed during its timing" what label;
+                  release_candidate st c
+              | Ok (`Hopeless _) ->
+                  (* Unreachable: a finals window is timed in full. *)
+                  logf "%s: %s: NOT TIMED, cut as hopeless" what label;
+                  release_candidate st c
+              | Error (Outcome.Classified classified as failure) ->
+                  logf "%s: %s: RUN FAILED at %s %s" what label (phase_label classified.phase)
+                    (Outcome.detail_of_cause classified.cause);
+                  record_decline st.census.sc_declines classified;
+                  settle_run_failure env st c ~candidate:label failure
+              | Error (Outcome.Fatal _ as failure) ->
+                  settle_run_failure env st c ~candidate:label failure));
+    List.map (Array.to_list readings) ~f:List.rev
+
+  (* gh-ocannl-1665/1698: whether [challenger] beats [incumbent], each a lazy finals contender with
+     its search reading, the two readings taken in different windows. A pair within
+     [finals_contenders]' margin (config [autotune_finals_margin]) is a near tie, counted in
+     [counts.fc_settled] and decided by a finals of the two -- [finals_readings] re-times both in
+     adjacent windows under [what], and [finals_crown] decides, ties to the faster first reading
+     (the incumbent on equal readings): [`Finals (wins, finals_ms, other_ms)], the winner's finals
+     reading and the loser's. Outside the margin, with the margin off, under a spent budget or after
+     an inconclusive finals (a contender with no admitted reading), the readings decide, the
+     challenger winning only by reading faster: [`Readings (wins, why)], [why] the log's note on why
+     no finals decided. Either way the caller keeps the winner's search reading, as the beam finals'
+     crown does. *)
+  let finals_settle (env : search_env) (st : search_state) ~what ~(counts : finals_counts)
+      ~incumbent:(incumbent, incumbent_ms) ~challenger:(challenger, challenger_ms) =
+    let by_readings why = `Readings (Float.(challenger_ms < incumbent_ms), why) in
+    let near =
+      finals_contenders ~margin:env.cfg.finals_margin ~width:2
+        [ (`Incumbent, incumbent_ms); (`Challenger, challenger_ms) ]
+    in
+    if List.is_empty near then by_readings ""
+    else if not (budget_allows_finals env st) then
+      by_readings ", a near tie the budget leaves no finals for"
+    else (
+      counts.fc_settled <- counts.fc_settled + 1;
+      let contender = function
+        | `Incumbent -> Lazy.force incumbent
+        | `Challenger -> Lazy.force challenger
+      in
+      let readings =
+        finals_readings env st ~what ~counts (List.map near ~f:(fun (who, _) -> contender who))
+      in
+      let paired = List.zip_exn near readings in
+      match finals_crown paired with
+      | None -> by_readings ", a near tie whose finals were inconclusive"
+      | Some ((who, _), finals_ms) ->
+          let other_ms =
+            List.find_map paired ~f:(fun ((w, _), rs) ->
+                if Poly.equal w who then None else List.min_elt rs ~compare:Float.compare)
+            |> Option.value ~default:Float.nan
+          in
+          `Finals (Poly.equal who `Challenger, finals_ms, other_ms))
+
   let tune_in_stream_scope ~settings_guard ~timing_state ?name ?search ?beam_width ?rounds ?repeats
       ?timing ?seed_block_sizes ?cache_dir ?keep_fraction ?max_split_reduce_sites ?timing_ctx
       ?abandon ?call_budget ?report ctx comp bindings : searched =
@@ -11938,163 +12096,6 @@ module Make (D : Driver) = struct
             let staffed = env.cfg.staffed_singles in
             progress_phase_begin env st Seeds (Some seeds.se_total_candidates);
             List.iter seeds.se_pre_sweep_specs ~f:(run_seed env st);
-            (* gh-ocannl-1635/1665: the finals' windows, the one mechanism behind every near-tie
-               crown -- the beam finals' (after the rounds), the composite playoff's and the staffed
-               sweeps' joins (below). [contenders], in contender order, each with the label its
-               windows are timed under, the spec it is recompiled from and the digest that recompile
-               must reproduce ([None]: the first finals recompile's, for a contender whose window
-               timed it under another spec -- a staffed single's running composite). The windows
-               follow [finals_order], one compile PER WINDOW and one resident at a time, each under
-               the contender's label and digest and after the timing-state restore every window
-               starts from (gh-ocannl-1621). A compile per window, even for the adjacent pair in the
-               middle of the order, because that restore covers only the nodes [search_ctx] holds:
-               the buffers a compile allocates afresh (an optimizer's state before its first step,
-               say) are reset only by the next compile, so a reused compile's second window would
-               start from state the first one trained -- every window starts as a search candidate's
-               single window does. A refused finals window ([NOT TIMED]) is the finals' own: it
-               neither enters [timings_contended] nor makes the search uncacheable. A classified
-               recompile or run failure counts as a decline per failed attempt, as in [try_spec]. A
-               contained failure leaves the contender with fewer readings, none making the finals
-               inconclusive ([finals_crown]). Under a budget, each recompile starts only while the
-               elapsed time plus the projected compile cost ([projected_compile_s]) stays within it
-               -- the projection a candidate attempt is held to -- and once one may not start, no
-               later one of this finals does; a window stops once the budget passes. Neither marks
-               the search as cut. Returns each contender's admitted readings, in contender order;
-               [counts] tracks the windows timed and admitted. *)
-            let finals_stop () =
-              match env.cfg.budget with
-              | Some b -> Float.(budget_clock env.inst > b)
-              | None -> false
-            in
-            let budget_allows_finals () =
-              match env.cfg.budget with
-              | None -> true
-              | Some b ->
-                  (not st.control.budget_spent)
-                  && Float.(budget_clock env.inst +. projected_compile_s env.inst <= b)
-            in
-            let finals_readings ~what ~(counts : finals_counts) contenders =
-              let readings = Array.create ~len:(List.length contenders) [] in
-              let digests = Array.of_list (List.map contenders ~f:(fun (_, _, d) -> d)) in
-              let cut = ref false in
-              List.iter
-                (finals_order (List.mapi contenders ~f:(fun i c -> (i, c))))
-                ~f:(fun (i, (label, spec, _)) ->
-                  if !cut || not (budget_allows_finals ()) then (
-                    if not !cut then
-                      logf "%s: the budget allows no further recompile, from %s on" what label;
-                    cut := true)
-                  else
-                    match
-                      timed_compile env.inst (fun () ->
-                          budget_compile env.inst (fun () ->
-                              compile_spec ?name:env.name ~inst:env.inst
-                                ~static_indices:env.static_indices env.base env.comp env.bindings
-                                spec))
-                    with
-                    | Error (Outcome.Fatal fatal) ->
-                        emit_partial_and_raise ~cfg:env.cfg ~inst:env.inst st fatal
-                    | Error (Outcome.Classified classified) ->
-                        record_decline st.census.sc_declines classified;
-                        logf "%s: %s: recompile FAILED at %s %s" what label
-                          (phase_label classified.phase)
-                          (Outcome.detail_of_cause classified.cause)
-                    | Ok c
-                      when Option.exists digests.(i) ~f:(fun d ->
-                               not (String.equal c.digest_after d)) ->
-                        logf "%s: %s: recompiled to digest %s, not %s: not re-timed" what label
-                          (dshort c.digest_after)
-                          (dshort (Option.value_exn digests.(i)));
-                        release_quietly ~what:(what ^ " contender " ^ label) c.cctx
-                    | Ok c -> (
-                        digests.(i) <- Some c.digest_after;
-                        st.pool.pending <- Some c;
-                        counts.fc_timed <- counts.fc_timed + 1;
-                        match timing_window env st ~label ~stop:finals_stop c with
-                        | Ok (`Timed (timing_result, _, _)) -> (
-                            match admitted_timing_ms timing_result with
-                            | Some ms ->
-                                counts.fc_admitted <- counts.fc_admitted + 1;
-                                readings.(i) <- ms :: readings.(i);
-                                logf "%s: %s: %.4f ms (digest %s)%s" what label ms
-                                  (dshort c.digest_after)
-                                  (grid_timing_note (D.routine_grid c.routine));
-                                release_candidate st c
-                            | None ->
-                                logf "%s: %s: NOT TIMED, %s (digest %s)" what label
-                                  (refusal_reason (timing_admission timing_result))
-                                  (dshort c.digest_after);
-                                release_candidate st c)
-                        | Ok `Stopped ->
-                            cut := true;
-                            logf "%s: %s: NOT TIMED, the budget passed during its timing" what label;
-                            release_candidate st c
-                        | Ok (`Hopeless _) ->
-                            (* Unreachable: a finals window is timed in full. *)
-                            logf "%s: %s: NOT TIMED, cut as hopeless" what label;
-                            release_candidate st c
-                        | Error (Outcome.Classified classified as failure) ->
-                            logf "%s: %s: RUN FAILED at %s %s" what label
-                              (phase_label classified.phase)
-                              (Outcome.detail_of_cause classified.cause);
-                            record_decline st.census.sc_declines classified;
-                            settle_run_failure env st c ~candidate:label failure
-                        | Error (Outcome.Fatal _ as failure) ->
-                            settle_run_failure env st c ~candidate:label failure));
-              List.map (Array.to_list readings) ~f:List.rev
-            in
-            (* A finals contender for a schedule [spec] whose window timed [digest] when known: its
-               windows run under the label that digest was admitted under, else the spec's own. *)
-            let finals_contender spec digest =
-              let label =
-                Option.value
-                  (Option.bind digest ~f:(Hashtbl.find st.digests.label_by_digest))
-                  ~default:(spec_label spec)
-              in
-              (label, spec, digest)
-            in
-            (* gh-ocannl-1665/1698: whether [challenger] beats [incumbent], each a lazy finals
-               contender with its search reading, the two readings taken in different windows. A
-               pair within [finals_contenders]' margin (config [autotune_finals_margin]) is a near
-               tie, counted in [counts.fc_settled] and decided by a finals of the two --
-               [finals_readings] re-times both in adjacent windows under [what], and [finals_crown]
-               decides, ties to the faster first reading (the incumbent on equal readings): [`Finals
-               (wins, finals_ms, other_ms)], the winner's finals reading and the loser's. Outside
-               the margin, with the margin off, under a spent budget or after an inconclusive finals
-               (a contender with no admitted reading), the readings decide, the challenger winning
-               only by reading faster: [`Readings (wins, why)], [why] the log's note on why no
-               finals decided. Either way the caller keeps the winner's search reading, as the beam
-               finals' crown does. *)
-            let finals_settle ~what ~(counts : finals_counts) ~incumbent:(incumbent, incumbent_ms)
-                ~challenger:(challenger, challenger_ms) =
-              let by_readings why = `Readings (Float.(challenger_ms < incumbent_ms), why) in
-              let near =
-                finals_contenders ~margin:env.cfg.finals_margin ~width:2
-                  [ (`Incumbent, incumbent_ms); (`Challenger, challenger_ms) ]
-              in
-              if List.is_empty near then by_readings ""
-              else if not (budget_allows_finals ()) then
-                by_readings ", a near tie the budget leaves no finals for"
-              else (
-                counts.fc_settled <- counts.fc_settled + 1;
-                let contender = function
-                  | `Incumbent -> Lazy.force incumbent
-                  | `Challenger -> Lazy.force challenger
-                in
-                let readings =
-                  finals_readings ~what ~counts (List.map near ~f:(fun (who, _) -> contender who))
-                in
-                let paired = List.zip_exn near readings in
-                match finals_crown paired with
-                | None -> by_readings ", a near tie whose finals were inconclusive"
-                | Some ((who, _), finals_ms) ->
-                    let other_ms =
-                      List.find_map paired ~f:(fun ((w, _), rs) ->
-                          if Poly.equal w who then None else List.min_elt rs ~compare:Float.compare)
-                      |> Option.value ~default:Float.nan
-                    in
-                    `Finals (Poly.equal who `Challenger, finals_ms, other_ms))
-            in
             (* gh-ocannl-1138: the running composite. A single timed with every other segment on its
                preset measures the routine around a backdrop that can be ten times the composite it
                would join (gh-ocannl-1166: 23.2 ms around a 2.4 ms composite on gpt2_mini/CUDA), so
@@ -12207,9 +12208,10 @@ module Make (D : Driver) = struct
                   match (mode, incumbent_src, src) with
                   | `Staffed, Some (i_spec, i_digest), Some (c_spec, c_digest) -> (
                       match
-                        finals_settle ~what:"staffed finals" ~counts:st.staffed.staffed_finals
-                          ~incumbent:(lazy (finals_contender i_spec i_digest), incumbent_ms)
-                          ~challenger:(lazy (finals_contender c_spec c_digest), ms)
+                        finals_settle env st ~what:"staffed finals"
+                          ~counts:st.staffed.staffed_finals
+                          ~incumbent:(lazy (finals_contender st i_spec i_digest), incumbent_ms)
+                          ~challenger:(lazy (finals_contender st c_spec c_digest), ms)
                       with
                       | `Readings (wins, why) -> (wins, why)
                       | `Finals (wins, finals_ms, other_ms) ->
@@ -12811,10 +12813,10 @@ module Make (D : Driver) = struct
             let playoff_swaps ~fine ~key ~incumbent ~incumbent_ms ~incumbent_digest ~alternate
                 ~alt_ms ~alt_digest =
               let contender entries digest =
-                lazy (finals_contender (composite_spec ~fine entries) digest)
+                lazy (finals_contender st (composite_spec ~fine entries) digest)
               in
               match
-                finals_settle ~what:"playoff finals" ~counts:st.fiss_sketch.playoff_finals
+                finals_settle env st ~what:"playoff finals" ~counts:st.fiss_sketch.playoff_finals
                   ~incumbent:(contender incumbent incumbent_digest, incumbent_ms)
                   ~challenger:(contender alternate alt_digest, alt_ms)
               with
@@ -13083,7 +13085,7 @@ module Make (D : Driver) = struct
                  ~default:(dshort c.digest_after)
              in
              if not (List.is_empty contenders) then
-               if not (budget_allows_finals ()) then
+               if not (budget_allows_finals env st) then
                  logf "finals: skipped, the budget is spent (%d contender(s))"
                    (List.length contenders)
                else (
@@ -13096,7 +13098,7 @@ module Make (D : Driver) = struct
                     line follows the phase. *)
                  progress_phase_begin env st Finals None;
                  let readings =
-                   finals_readings ~what:"finals" ~counts:st.beam_finals.beam_finals_counts
+                   finals_readings env st ~what:"finals" ~counts:st.beam_finals.beam_finals_counts
                      (List.map contenders ~f:(fun ((c : compiled), _) ->
                           (label_of c, spec_of_form c.form, Some c.digest_after)))
                  in
