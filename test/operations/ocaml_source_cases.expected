@@ -16,9 +16,12 @@ with_tree writes nested relative files: true
 with_tree removes its scratch tree after returning: true
 with_tree refuses an absolute path: true
 with_tree refuses a parent-traversal path: true
-remove_tree removes a tree containing a read-only directory and symlink: true
-remove_tree never follows a directory symlink into its target: true
+remove_tree removes a tree containing a read-only directory: true
 remove_tree is a no-op on an absent path: true
+remove_tree removes a tree containing a directory symlink: true
+remove_tree never follows a directory symlink into its target: true
+Verdict_scan.floor_census resolves Verdict claims exported by an included local functor: true
+Tensorized_census_scan.unjudged tracks execution helpers exported by an included local functor: true
 reads length modifier and conversion together: true
 counts dynamic * width and precision arguments: true
 distinguishes trailing % from unterminated modifiers: true

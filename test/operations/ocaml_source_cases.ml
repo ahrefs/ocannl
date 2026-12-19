@@ -77,26 +77,67 @@ let () =
         (raises_invalid_arg (fun () -> Test_utils.with_tree [ ("/tmp/escape.ml", "x") ] ignore));
       p "with_tree refuses a parent-traversal path"
         (raises_invalid_arg (fun () -> Test_utils.with_tree [ ("../escape.ml", "x") ] ignore));
+      let scratch = Stdlib.Filename.temp_dir "ocannl_remove_src_" "" in
+      let locked = Stdlib.Filename.concat scratch "readonly_dir" in
+      Unix.mkdir locked 0o700;
+      Stdio.Out_channel.write_all (Stdlib.Filename.concat locked "f.txt") ~data:"x";
+      if not Stdlib.Sys.win32 then Unix.chmod locked 0o500;
+      Test_utils.remove_tree scratch;
+      p "remove_tree removes a tree containing a read-only directory"
+        (not (Stdlib.Sys.file_exists scratch));
+      Test_utils.remove_tree scratch;
+      p "remove_tree is a no-op on an absent path" (not (Stdlib.Sys.file_exists scratch));
       let outside = Stdlib.Filename.temp_dir "ocannl_remove_target_" "" in
       let keep_file = Stdlib.Filename.concat outside "keep.txt" in
       Stdio.Out_channel.write_all keep_file ~data:"intact\n";
       Exn.protect
         ~finally:(fun () -> Test_utils.remove_tree outside)
         ~f:(fun () ->
-          let scratch = Stdlib.Filename.temp_dir "ocannl_remove_src_" "" in
-          let link = Stdlib.Filename.concat scratch "dir_link" in
-          (try Unix.symlink ~to_dir:true outside link with Unix.Unix_error _ -> ());
-          let locked = Stdlib.Filename.concat scratch "readonly_dir" in
-          Unix.mkdir locked 0o700;
-          Stdio.Out_channel.write_all (Stdlib.Filename.concat locked "f.txt") ~data:"x";
-          if not Stdlib.Sys.win32 then Unix.chmod locked 0o500;
-          Test_utils.remove_tree scratch;
-          p "remove_tree removes a tree containing a read-only directory and symlink"
-            (not (Stdlib.Sys.file_exists scratch));
-          p "remove_tree never follows a directory symlink into its target"
-            (Stdlib.Sys.file_exists keep_file);
-          Test_utils.remove_tree scratch;
-          p "remove_tree is a no-op on an absent path" (not (Stdlib.Sys.file_exists scratch))));
+          let link_root = Stdlib.Filename.temp_dir "ocannl_remove_link_" "" in
+          let link = Stdlib.Filename.concat link_root "dir_link" in
+          let symlink_ok =
+            match Unix.symlink ~to_dir:true outside link with
+            | () -> true
+            | exception Unix.Unix_error ((EACCES | EPERM | ENOSYS | EOPNOTSUPP), _, _) -> false
+            | exception Unix.Unix_error _ when Stdlib.Sys.win32 && not (Unix.has_symlink ()) ->
+                false
+          in
+          let symlink_leg =
+            Verdict.leg ~aggregation:`Environment ~when_:symlink_ok
+              ~on:"environment without directory symlinks" ()
+          in
+          Exn.protect
+            ~finally:(fun () -> Test_utils.remove_tree link_root)
+            ~f:(fun () ->
+              in_leg ~leg:symlink_leg "remove_tree removes a tree containing a directory symlink"
+                (fun label ->
+                  Test_utils.remove_tree link_root;
+                  p label (not (Stdlib.Sys.file_exists link_root)));
+              in_leg ~leg:symlink_leg
+                "remove_tree never follows a directory symlink into its target" (fun label ->
+                  p label (Stdlib.Sys.file_exists keep_file)));
+          (* Also pin that local-functor inlining stays intact for Verdict_scan and
+             Tensorized_census_scan (local Codex review findings). *)
+          let functor_verdict =
+            {|module Make (_ : sig end) = struct module V = Verdict.Claims end
+include Make (struct end)
+let () = V.p_all ~min:0 "check" [true] ~f:Fn.id|}
+          in
+          p
+            "Verdict_scan.floor_census resolves Verdict claims exported by an included local \
+             functor"
+            (not (List.is_empty (Test_scan.Verdict_scan.floor_census functor_verdict).below_one));
+          let functor_census =
+            {|module Make (_ : sig end) = struct let execute = Context.run end
+include Make (struct end)
+let () =
+  ignore (execute ());
+  Verdict.p "tensorized matches reference" true|}
+          in
+          p
+            "Tensorized_census_scan.unjudged tracks execution helpers exported by an included \
+             local functor"
+            (not (List.is_empty (Test_scan.Tensorized_census_scan.unjudged functor_census)))));
   Verdict.case "Ocaml_source.Printf_format.scan_directive" (fun () ->
       let open Src.Printf_format in
       p "reads length modifier and conversion together"

@@ -269,7 +269,7 @@ let qualified_by modules allowed = function
   | Lapply _ -> false
 
 let read content =
-  let ast = Ocaml_source.parse content in
+  let ast = Read.structure_with_inlined_functors content in
   let owners = Verdict_callee.of_structure ast in
   let items = Hashtbl.create (module Int) in
   let current = ref None in
