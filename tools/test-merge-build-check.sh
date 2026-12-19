@@ -79,6 +79,7 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OB
   GIT_COMMON_DIR GIT_CEILING_DIRECTORIES SHIP_PR_MERGE_BASE_SHA SHIP_PR_MERGE_HEAD_SHA \
   SHIP_PR_MERGE_REPO SHIP_PR_MERGE_BASE_REF SHIP_PR_MERGE_REFRESH \
   OCANNL_TOOL_OWED_RUN_FETCH_CAP OCANNL_TOOL_OWED_RUN_PUSH_RETRIES OCANNL_TOOL_OWED_RUN_PUSH_BACKOFF \
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP \
   OCANNL_TOOL_LOOP_REPO OCANNL_TOOL_LOOP_BRANCH OCANNL_TOOL_LOOP_PLAN_PREVIEW
 # Keep fake-env fixture legs isolated from each other, from the user's real reach cache, and from
 # the host's real fleet-worker.sh / live loop statement; dedicated legs override explicitly.
@@ -4783,6 +4784,527 @@ if harness_leg 'slow-only and superset owed-run commands, check NEEDs, leg-recor
   else
     report 1 'slow alias under a train-* directory prefix is classified by final component (never admitted by @train alone)' \
       "cc=$tps_cc_rc($tps_cc_out) train=$tps_train_rc($tps_train_out) slow=$tps_slow_rc"
+  fi
+fi
+
+if harness_leg 'prune --superseded-by, --pr and --dry-run remove superseded heads while keeping master, merged and open-PR heads #owed-run #owed-run-prune'; then
+  # Build a dedicated repository with master, a merged PR whose branch was force-pushed twice
+  # (including a multi-commit pre-force-push branch like PR #2714), a squash-merged PR, an open PR
+  # whose current head sits in the merged PR's earlier history, an unrelated PR ref, and an
+  # unmerged PR.
+  sp_work=$TMP/owed-superseded-work
+  sp_remote=$TMP/owed-superseded.git
+  git init -q --bare "$sp_remote"
+  git init -q "$sp_work"
+  mkdir -p "$sp_work/tools"
+  cp "$HERE/owed-run.sh" "$sp_work/tools/"
+  git -C "$sp_work" checkout -q -b master
+  echo base >"$sp_work/f.txt"
+  git -C "$sp_work" add f.txt && git -C "$sp_work" commit -q -m base
+  sp_base=$(git -C "$sp_work" rev-parse HEAD)
+
+  # Pre-force-push chain 1: open_shared -> sup_anc -> sup_tip1 (sup_tip1 is force-push-before;
+  # sup_anc sits below sup_tip1, modeling a multi-commit branch before force-push; open_shared is
+  # also the current head of an open PR and must be kept!).
+  git -C "$sp_work" checkout -q -b old-chain1 "$sp_base"
+  echo shared >"$sp_work/s.txt"
+  git -C "$sp_work" add s.txt && git -C "$sp_work" commit -q -m 'shared open head'
+  sp_open_shared=$(git -C "$sp_work" rev-parse HEAD)
+  echo anc >"$sp_work/a.txt"
+  git -C "$sp_work" add a.txt && git -C "$sp_work" commit -q -m 'superseded ancestor'
+  sp_anc=$(git -C "$sp_work" rev-parse HEAD)
+  echo tip1 >"$sp_work/t1.txt"
+  git -C "$sp_work" add t1.txt && git -C "$sp_work" commit -q -m 'superseded tip 1'
+  sp_tip1=$(git -C "$sp_work" rev-parse HEAD)
+
+  # Pre-force-push chain 2: sup_tip2 (afterCommit of push 1, beforeCommit of push 2; carries a waiver).
+  git -C "$sp_work" checkout -q -b old-chain2 "$sp_base"
+  echo tip2 >"$sp_work/t2.txt"
+  git -C "$sp_work" add t2.txt && git -C "$sp_work" commit -q -m 'superseded tip 2'
+  sp_tip2=$(git -C "$sp_work" rev-parse HEAD)
+
+  # Final PR #101 branch: commit on master -> merge commit on master.
+  git -C "$sp_work" checkout -q -b pr101 "$sp_base"
+  echo pr101a >"$sp_work/p1a.txt"
+  git -C "$sp_work" add p1a.txt && git -C "$sp_work" commit -q -m 'pr101 commit 1'
+  sp_pr101_c1=$(git -C "$sp_work" rev-parse HEAD)
+  echo pr101b >"$sp_work/p1b.txt"
+  git -C "$sp_work" add p1b.txt && git -C "$sp_work" commit -q -m 'pr101 merged head'
+  sp_pr101_head=$(git -C "$sp_work" rev-parse HEAD)
+  git -C "$sp_work" checkout -q master
+  echo main-advance >"$sp_work/m.txt"
+  git -C "$sp_work" add m.txt && git -C "$sp_work" commit -q -m 'master advance'
+  git -C "$sp_work" merge -q --no-ff pr101 -m 'Merge pull request #101'
+  sp_pr101_merge=$(git -C "$sp_work" rev-parse HEAD)
+
+  # Squash-merged PR #102: pr102_c1 -> pr102_head (neither is an ancestor of master),
+  # with squash commit sp_pr102_merge on master.
+  git -C "$sp_work" checkout -q -b pr102 "$sp_base"
+  echo sq1 >"$sp_work/sq1.txt"
+  git -C "$sp_work" add sq1.txt && git -C "$sp_work" commit -q -m 'pr102 earlier commit'
+  sp_pr102_c1=$(git -C "$sp_work" rev-parse HEAD)
+  echo sq2 >"$sp_work/sq2.txt"
+  git -C "$sp_work" add sq2.txt && git -C "$sp_work" commit -q -m 'pr102 merged head'
+  sp_pr102_head=$(git -C "$sp_work" rev-parse HEAD)
+  git -C "$sp_work" checkout -q master
+  echo sq-merged >"$sp_work/sq.txt"
+  git -C "$sp_work" add sq.txt && git -C "$sp_work" commit -q -m 'Squash merge PR #102'
+  sp_pr102_merge=$(git -C "$sp_work" rev-parse HEAD)
+
+  # Unrelated open PR #200 head and an unmerged closed PR #201 head.
+  git -C "$sp_work" checkout -q -b pr200 "$sp_base"
+  echo u200 >"$sp_work/u200.txt"
+  git -C "$sp_work" add u200.txt && git -C "$sp_work" commit -q -m 'open pr 200'
+  sp_pr200_head=$(git -C "$sp_work" rev-parse HEAD)
+  git -C "$sp_work" checkout -q -b pr201 "$sp_base"
+  echo u201 >"$sp_work/u201.txt"
+  git -C "$sp_work" add u201.txt && git -C "$sp_work" commit -q -m 'closed unmerged pr 201'
+  sp_pr201_head=$(git -C "$sp_work" rev-parse HEAD)
+
+  # Stacked PR #103 targeting non-master branch B (sp_stack_b has a pre-PR record and is neither
+  # on master nor an open PR head): old chain sp_stack_b -> sp_stack_old1 -> sp_stack_old2 was
+  # force-pushed to sp_stack_head and merged into B at sp_stack_merge (still outside master).
+  git -C "$sp_work" checkout -q -b stack-base "$sp_base"
+  echo stackb >"$sp_work/stackb.txt"
+  git -C "$sp_work" add stackb.txt && git -C "$sp_work" commit -q -m 'stacked base branch B'
+  sp_stack_b=$(git -C "$sp_work" rev-parse HEAD)
+  git -C "$sp_work" checkout -q -b stack-old "$sp_stack_b"
+  echo st1 >"$sp_work/st1.txt"
+  git -C "$sp_work" add st1.txt && git -C "$sp_work" commit -q -m 'stacked old 1'
+  sp_stack_old1=$(git -C "$sp_work" rev-parse HEAD)
+  echo st2 >"$sp_work/st2.txt"
+  git -C "$sp_work" add st2.txt && git -C "$sp_work" commit -q -m 'stacked old 2'
+  sp_stack_old2=$(git -C "$sp_work" rev-parse HEAD)
+  git -C "$sp_work" checkout -q -b stack-pr "$sp_stack_b"
+  echo sthead >"$sp_work/sthead.txt"
+  git -C "$sp_work" add sthead.txt && git -C "$sp_work" commit -q -m 'stacked merged head'
+  sp_stack_head=$(git -C "$sp_work" rev-parse HEAD)
+  git -C "$sp_work" checkout -q stack-base
+  git -C "$sp_work" merge -q --no-ff stack-pr -m 'Merge stacked PR #103 into branch B'
+  sp_stack_merge=$(git -C "$sp_work" rev-parse HEAD)
+
+  # Retargeted stacked PR #105: started on stack-base (sp_stack_b -> sp_stack_old1 -> sp_stack_old2),
+  # then force-pushed onto master (sp_retarget_head) and merged into master (sp_retarget_merge).
+  git -C "$sp_work" checkout -q -b retarget-pr master
+  echo retarget >"$sp_work/retarget.txt"
+  git -C "$sp_work" add retarget.txt && git -C "$sp_work" commit -q -m 'retargeted stacked PR head'
+  sp_retarget_head=$(git -C "$sp_work" rev-parse HEAD)
+  git -C "$sp_work" checkout -q master
+  git -C "$sp_work" merge -q --no-ff retarget-pr -m 'Merge retargeted PR #105 into master'
+  sp_retarget_merge=$(git -C "$sp_work" rev-parse HEAD)
+
+  # Pre-build a merge commit of sp_open_shared onto master (not pushed until the race test runs).
+  git -C "$sp_work" checkout -q -b master-with-open master
+  git -C "$sp_work" merge -q --no-ff "$sp_open_shared" -m 'Merge open shared PR into master'
+  sp_master_merged_open=$(git -C "$sp_work" rev-parse HEAD)
+
+  git -C "$sp_work" checkout -q master
+  git -C "$sp_work" push -q "$sp_remote" master:refs/heads/master
+
+  # Fake GitHub PR lookup script obeying OCANNL_TOOL_OWED_RUN_PR_LOOKUP's closed line grammar.
+  sp_lookup=$TMP/fake-pr-lookup.sh
+  cat >"$sp_lookup" <<LOOKUP
+#!/bin/sh
+set -eu
+mode=\${FAKE_LOOKUP_MODE:-normal}
+cmd=\$1
+case "\$mode:\$cmd" in
+  fail-open:open-pr-heads) echo 'simulated open-pr-heads failure' >&2; exit 1 ;;
+  bad-open:open-pr-heads) echo 'garbage line'; exit 0 ;;
+  bad-info:pr-info) echo 'not-a-valid-line'; exit 0 ;;
+  mismatch-pages:pr-info)
+    echo "pr 101 merged=true head=$sp_pr101_head merge=$sp_pr101_merge base=master"
+    echo "pr 101 merged=false head=$sp_pr101_head merge=$sp_pr101_merge base=master"
+    exit 0 ;;
+  ambiguous:resolve-head)
+    echo "pr 101 merged=true head=$sp_pr101_head merge=$sp_pr101_merge base=master"
+    echo "pr 102 merged=true head=$sp_pr101_head merge=$sp_pr102_merge base=master"
+    exit 0 ;;
+esac
+case "\$cmd" in
+  resolve-head)
+    sha=\$2
+    case "\$sha" in
+      $sp_pr101_head|$sp_pr101_merge)
+        echo "pr 101 merged=true head=$sp_pr101_head merge=$sp_pr101_merge base=master" ;;
+      $sp_pr102_head|$sp_pr102_merge)
+        echo "pr 102 merged=true head=$sp_pr102_head merge=$sp_pr102_merge base=master" ;;
+      $sp_stack_head|$sp_stack_merge)
+        echo "pr 103 merged=true head=$sp_stack_head merge=$sp_stack_merge base=stack-base" ;;
+      $sp_retarget_head|$sp_retarget_merge)
+        echo "pr 105 merged=true head=$sp_retarget_head merge=$sp_retarget_merge base=master" ;;
+      $sp_pr200_head)
+        echo "pr 200 merged=false head=$sp_pr200_head merge=none base=master" ;;
+      $sp_pr201_head)
+        echo "pr 201 merged=false head=$sp_pr201_head merge=none base=master" ;;
+      $sp_pr101_c1)
+        # Intermediate commit returned by associatedPullRequests: neither head nor merge.
+        echo "pr 101 merged=true head=$sp_pr101_head merge=$sp_pr101_merge base=master" ;;
+      *) ;;
+    esac ;;
+  pr-info)
+    case "\$2" in
+      101)
+        echo "pr 101 merged=true head=$sp_pr101_head merge=$sp_pr101_merge base=master"
+        echo "force-push-before $sp_open_shared"
+        echo "force-push-before $sp_tip1"
+        echo "force-push-after $sp_tip2"
+        echo "force-push-before $sp_tip2"
+        echo "force-push-after $sp_pr101_head"
+        echo "pr-commit $sp_pr101_c1"
+        echo "pr-commit $sp_pr101_head"
+        # Also test multi-page identical header line and a master commit appearing in force-push-before.
+        echo "pr 101 merged=true head=$sp_pr101_head merge=$sp_pr101_merge base=master"
+        echo "force-push-before $sp_base" ;;
+      102)
+        echo "pr 102 merged=true head=$sp_pr102_head merge=$sp_pr102_merge base=master"
+        echo "pr-commit $sp_pr102_c1"
+        echo "pr-commit $sp_pr102_head" ;;
+      103)
+        # Merged into a non-master base branch (stack-base): must be refused.
+        echo "pr 103 merged=true head=$sp_stack_head merge=$sp_stack_merge base=stack-base"
+        echo "force-push-before $sp_stack_old2"
+        echo "force-push-after $sp_stack_head"
+        echo "pr-commit $sp_stack_head" ;;
+      104)
+        # Claims base=master, but mergeCommit is NOT on refs/heads/master: must be refused.
+        echo "pr 104 merged=true head=$sp_stack_head merge=$sp_stack_merge base=master"
+        echo "force-push-before $sp_stack_old2"
+        echo "force-push-after $sp_stack_head"
+        echo "pr-commit $sp_stack_head" ;;
+      105)
+        # Retargeted stacked PR merged into master: old force-push tip descends from sp_stack_b
+        # and sp_stack_old1; only direct timeline tip sp_stack_old2 is pruned, keeping sp_stack_b
+        # (other branch's record) and sp_stack_old1 (buried commit).
+        echo "pr 105 merged=true head=$sp_retarget_head merge=$sp_retarget_merge base=master"
+        echo "force-push-before $sp_stack_old2"
+        echo "force-push-after $sp_retarget_head"
+        echo "pr-commit $sp_retarget_head" ;;
+      200)
+        echo "pr 200 merged=false head=$sp_pr200_head merge=none base=master"
+        echo "force-push-before $sp_tip1" ;;
+      201)
+        echo "pr 201 merged=false head=$sp_pr201_head merge=none base=master" ;;
+      *) echo "not-found" ;;
+    esac ;;
+  open-pr-heads)
+    case "\$mode" in
+      no-nl-open)
+        printf 'open-head %s\nopen-head %s' "$sp_pr200_head" "$sp_open_shared" ;;
+      bad-no-nl-open)
+        printf 'open-head %s\ngarbage-no-newline' "$sp_pr200_head" ;;
+      merge-open-during-lookup)
+        # Simulate sp_open_shared merging into master while lookup runs: advance remote master
+        # and omit sp_open_shared from open-pr-heads.
+        "$GIT" -C "$sp_work" push -q "$sp_remote" "$sp_master_merged_open:refs/heads/master"
+        echo "open-head $sp_pr200_head" ;;
+      rewind-master-during-lookup)
+        # Simulate remote master being rewound to sp_base (dropping PR #101's merge commit) while
+        # open-pr-heads runs: prune must refuse without deleting any record.
+        "$GIT" -C "$sp_work" push -q -f "$sp_remote" "$sp_base:refs/heads/master"
+        echo "open-head $sp_open_shared"
+        echo "open-head $sp_pr200_head" ;;
+      *)
+        echo "open-head $sp_open_shared"
+        echo "open-head $sp_pr200_head" ;;
+    esac ;;
+  *) echo "unknown subcmd: \$cmd" >&2; exit 2 ;;
+esac
+LOOKUP
+  chmod +x "$sp_lookup"
+
+  sp_owed() {
+    orc=0
+    (cd "$sp_work" && PATH=$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$sp_remote \
+      "$BASH" tools/owed-run.sh "$@") >"$TMP/owed-out" 2>&1 || orc=$?
+  }
+  sp_seed_all() {
+    # Publish records and waivers onto sp_remote.
+    sp_owed add "$(run_line "$sp_base" 'runtest -j 4')"
+    sp_owed add "$(run_line "$sp_open_shared" 'runtest -j 4')"
+    sp_owed add "$(run_line "$sp_anc" 'runtest -j 4')"
+    sp_owed add "$(run_line "$sp_tip1" 'runtest -j 4')"
+    sp_owed waive --head "$sp_tip2" --reason 'waiver on superseded head'
+    sp_owed add "$(run_line "$sp_pr101_c1" 'runtest -j 4')"
+    sp_owed add "$(run_line "$sp_pr101_head" 'runtest -j 4')"
+    sp_owed add "$(run_line "$sp_pr102_c1" 'runtest -j 4')"
+    sp_owed add "$(run_line "$sp_pr102_head" 'runtest -j 4')"
+    sp_owed add "$(run_line "$sp_pr200_head" 'runtest -j 4')"
+    sp_owed add "$(run_line "$sp_pr201_head" 'runtest -j 4')"
+  }
+  sp_refs() {
+    git -C "$sp_work" ls-remote "$sp_remote" 'refs/owed-runs/*' | awk '{ sub("^refs/owed-runs/", "", $2); print $2 }' | sort
+  }
+  sp_seed_all
+  sp_before=$(sp_refs)
+
+  # 1. Negative controls: --dry-run (superseded-by, --pr, and default merged-heads) lists what
+  #    would be deleted and deletes NOTHING on the remote.
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --dry-run --superseded-by "$sp_pr101_head"
+  dr_sb_rc=$orc dr_sb_out=$(cat "$TMP/owed-out")
+  dr_sb_after=$(sp_refs)
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --dry-run --pr 101
+  dr_pr_rc=$orc dr_pr_out=$(cat "$TMP/owed-out")
+  dr_pr_after=$(sp_refs)
+  sp_owed prune --dry-run
+  dr_def_rc=$orc dr_def_out=$(cat "$TMP/owed-out")
+  dr_def_after=$(sp_refs)
+  if [ "$dr_sb_rc" = 0 ] && [ "$dr_sb_after" = "$sp_before" ] &&
+     grep -qF "dry-run: would prune refs/owed-runs/$sp_tip1" <<<"$dr_sb_out" &&
+     grep -qF "dry-run: would prune refs/owed-runs/$sp_tip2" <<<"$dr_sb_out" &&
+     ! grep -qF "dry-run: would prune refs/owed-runs/$sp_anc" <<<"$dr_sb_out" &&
+     grep -qF "would prune 2 superseded record(s) of PR #101" <<<"$dr_sb_out" &&
+     grep -qF "kept refs/owed-runs/$sp_pr101_head:" <<<"$dr_sb_out" &&
+     grep -qF "kept refs/owed-runs/$sp_open_shared:" <<<"$dr_sb_out" &&
+     grep -qF "kept refs/owed-runs/$sp_base:" <<<"$dr_sb_out" &&
+     [ "$dr_pr_rc" = 0 ] && [ "$dr_pr_after" = "$sp_before" ] &&
+     grep -qF "would prune 2 superseded record(s) of PR #101" <<<"$dr_pr_out" &&
+     [ "$dr_def_rc" = 0 ] && [ "$dr_def_after" = "$sp_before" ] &&
+     grep -qF "dry-run: would prune refs/owed-runs/$sp_pr101_head" <<<"$dr_def_out" &&
+     grep -qF "would prune 3 record(s) of merged heads" <<<"$dr_def_out"; then
+    report 0 'prune --dry-run (--superseded-by, --pr, and default) lists targets and deletes nothing'
+  else
+    report 1 'prune --dry-run (--superseded-by, --pr, and default) lists targets and deletes nothing' \
+      "sb=$dr_sb_rc($dr_sb_out) pr=$dr_pr_rc($dr_pr_out) def=$dr_def_rc($dr_def_out)"
+  fi
+
+  # 2. Unmerged PRs and invalid/ambiguous --superseded-by targets are refused (exit 2), deleting nothing.
+  bad_unmerged=
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --pr 200
+  [ "$orc" = 2 ] && grep -qF 'PR #200 is not merged' "$TMP/owed-out" || bad_unmerged+=" [open-pr:$orc:$(cat "$TMP/owed-out")]"
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --pr 201
+  [ "$orc" = 2 ] && grep -qF 'PR #201 is not merged' "$TMP/owed-out" || bad_unmerged+=" [closed-unmerged:$orc:$(cat "$TMP/owed-out")]"
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --superseded-by "$sp_pr200_head"
+  [ "$orc" = 2 ] && grep -qF 'is not merged' "$TMP/owed-out" || bad_unmerged+=" [sup-open:$orc:$(cat "$TMP/owed-out")]"
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --superseded-by "$sp_pr101_c1"
+  [ "$orc" = 2 ] && grep -qF 'no merged PR has head or merge commit' "$TMP/owed-out" || bad_unmerged+=" [non-head:$orc:$(cat "$TMP/owed-out")]"
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --superseded-by 0000000000000000000000000000000000000000
+  [ "$orc" = 2 ] && grep -qF 'no merged PR has head or merge commit' "$TMP/owed-out" || bad_unmerged+=" [unknown:$orc:$(cat "$TMP/owed-out")]"
+  FAKE_LOOKUP_MODE=ambiguous OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --superseded-by "$sp_pr101_head"
+  [ "$orc" = 2 ] && grep -qF 'multiple merged PRs match' "$TMP/owed-out" || bad_unmerged+=" [ambiguous:$orc:$(cat "$TMP/owed-out")]"
+  [ "$(sp_refs)" = "$sp_before" ] || bad_unmerged+=" [refs changed!]"
+  if [ -z "$bad_unmerged" ]; then
+    report 0 'prune refuses open, closed-unmerged, non-head, unknown and ambiguous PR targets without deleting'
+  else
+    report 1 'prune refuses open, closed-unmerged, non-head, unknown and ambiguous PR targets without deleting' "$bad_unmerged"
+  fi
+
+  # 3. Live --superseded-by <merged head> deletes records and waivers of direct timeline superseded
+  #    heads while keeping buried non-timeline ancestors, the merged head, master commits, open-PR
+  #    heads and unrelated PRs. Also works when given the merge commit SHA.
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --superseded-by "$sp_pr101_merge"
+  live_rc=$orc live_out=$(cat "$TMP/owed-out")
+  live_after=$(sp_refs)
+  live_expected=$(printf '%s\n' "$sp_anc" "$sp_base" "$sp_open_shared" "$sp_pr101_c1" "$sp_pr101_head" \
+    "$sp_pr102_c1" "$sp_pr102_head" "$sp_pr200_head" "$sp_pr201_head" | sort)
+  if [ "$live_rc" = 0 ] && [ "$live_after" = "$live_expected" ] &&
+     grep -qF 'pruned 2 superseded record(s) of PR #101' <<<"$live_out"; then
+    report 0 'prune --superseded-by deletes superseded timeline records/waivers while keeping buried, merged, master and open-PR heads'
+  else
+    report 1 'prune --superseded-by deletes superseded timeline records/waivers while keeping buried, merged, master and open-PR heads' \
+      "rc=$live_rc out=$live_out; diff=$(diff -u <(printf '%s\n' "$live_expected") <(printf '%s\n' "$live_after") || true)"
+  fi
+
+  # 4. Live --pr N on a squash-merged PR (#102, whose headRefOid is NOT on master) deletes earlier
+  #    pr-commit ref while still keeping the PR's merged head itself.
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --pr 102
+  sq_rc=$orc sq_out=$(cat "$TMP/owed-out")
+  sq_after=$(sp_refs)
+  sq_expected=$(printf '%s\n' "$sp_anc" "$sp_base" "$sp_open_shared" "$sp_pr101_c1" "$sp_pr101_head" \
+    "$sp_pr102_head" "$sp_pr200_head" "$sp_pr201_head" | sort)
+  if [ "$sq_rc" = 0 ] && [ "$sq_after" = "$sq_expected" ] &&
+     grep -qF 'pruned 1 superseded record(s) of PR #102' <<<"$sq_out" &&
+     grep -qF "kept refs/owed-runs/$sp_pr102_head:" <<<"$sq_out"; then
+    report 0 'prune --pr deletes earlier commits of a squash-merged PR while keeping its merged head'
+  else
+    report 1 'prune --pr deletes earlier commits of a squash-merged PR while keeping its merged head' \
+      "rc=$sq_rc out=$sq_out; after=$sq_after"
+  fi
+
+  # 5. Fail-closed checks: CLI usage errors (with working lookup override and specific diagnostics),
+  #    malformed/failing lookups (including unterminated final lines), non-GitHub URL without
+  #    override, non-executable override, shallow clone refusal, and leased delete refusal on
+  #    concurrent update all exit 2 and protect records.
+  sp_seed_all
+  sp_fc_before=$(sp_refs)
+  bad_fc=
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --superseded-by "$sp_pr101_head" --pr 101
+  [ "$orc" = 2 ] && grep -qF 'mutually exclusive' "$TMP/owed-out" || bad_fc+=" [both:$orc:$(cat "$TMP/owed-out")]"
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --pr 101 "$sp_pr101_head"
+  [ "$orc" = 2 ] && grep -qF 'takes no positional HEAD' "$TMP/owed-out" || bad_fc+=" [pr+pos:$orc:$(cat "$TMP/owed-out")]"
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --pr 0
+  [ "$orc" = 2 ] && grep -qF 'not a positive integer' "$TMP/owed-out" || bad_fc+=" [pr0:$orc:$(cat "$TMP/owed-out")]"
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --pr 01
+  [ "$orc" = 2 ] && grep -qF 'not a positive integer' "$TMP/owed-out" || bad_fc+=" [pr01:$orc:$(cat "$TMP/owed-out")]"
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --superseded-by notasha
+  [ "$orc" = 2 ] && grep -qF 'not a full 40-hex commit' "$TMP/owed-out" || bad_fc+=" [badsha:$orc:$(cat "$TMP/owed-out")]"
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --bogus
+  [ "$orc" = 2 ] && grep -qF "unknown option '--bogus'" "$TMP/owed-out" || bad_fc+=" [bogus:$orc:$(cat "$TMP/owed-out")]"
+  # Non-GitHub local URL without OCANNL_TOOL_OWED_RUN_PR_LOOKUP fails closed.
+  sp_owed prune --pr 101
+  [ "$orc" = 2 ] && grep -qF 'cannot derive GitHub owner/repo' "$TMP/owed-out" || bad_fc+=" [non-gh:$orc:$(cat "$TMP/owed-out")]"
+  # Non-executable lookup override fails closed.
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$TMP/no-such-lookup sp_owed prune --pr 101
+  [ "$orc" = 2 ] && grep -qF 'not an executable file' "$TMP/owed-out" || bad_fc+=" [bad-exec:$orc:$(cat "$TMP/owed-out")]"
+  # Failing or malformed open-pr-heads / pr-info (including unterminated malformed final line) fails closed
+  # with each case's specific diagnostic.
+  for bad_spec in \
+    'fail-open|could not list open PR heads' \
+    'bad-open|malformed open-pr-heads line: garbage line' \
+    'bad-no-nl-open|malformed open-pr-heads line: garbage-no-newline' \
+    'bad-info|malformed pr-info line: not-a-valid-line' \
+    'mismatch-pages|inconsistent pr-info header across pages for PR #101'; do
+    bad_mode=${bad_spec%%|*}
+    bad_msg=${bad_spec#*|}
+    FAKE_LOOKUP_MODE=$bad_mode OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --pr 101
+    [ "$orc" = 2 ] && grep -qF "$bad_msg" "$TMP/owed-out" ||
+      bad_fc+=" [$bad_mode:$orc:$(cat "$TMP/owed-out")]"
+  done
+  # Unterminated valid final open-head line still protects that open PR head.
+  FAKE_LOOKUP_MODE=no-nl-open OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --dry-run --pr 101
+  [ "$orc" = 0 ] && grep -qF "kept refs/owed-runs/$sp_open_shared:" "$TMP/owed-out" &&
+    ! grep -qF "would prune refs/owed-runs/$sp_open_shared" "$TMP/owed-out" ||
+    bad_fc+=" [no-nl-open:$orc:$(cat "$TMP/owed-out")]"
+  # Shallow clone refuses without deleting.
+  sp_shallow=$TMP/owed-superseded-shallow
+  git clone -q --depth=1 "file://$sp_remote" "$sp_shallow"
+  mkdir -p "$sp_shallow/tools"
+  cp "$HERE/owed-run.sh" "$sp_shallow/tools/"
+  sh_rc=0
+  (cd "$sp_shallow" && PATH=$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$sp_remote \
+    OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup "$BASH" tools/owed-run.sh prune --pr 101) >"$TMP/owed-out" 2>&1 || sh_rc=$?
+  [ "$sh_rc" = 2 ] && grep -qF 'shallow clone' "$TMP/owed-out" || bad_fc+=" [shallow:$sh_rc:$(cat "$TMP/owed-out")]"
+  [ "$(sp_refs)" = "$sp_fc_before" ] || bad_fc+=" [fc changed refs!]"
+  # Concurrent record update before the delete push is rejected by --force-with-lease.
+  sp_lease_bin=$TMP/sp-lease-gitbin
+  mkdir -p "$sp_lease_bin"
+  sp_new_commit=$(printf 'owed-run record\n\n%s\n' "$(run_line "$sp_tip1" 'build @train -j 1')" |
+    git -C "$sp_work" commit-tree "$sp_tip1^{tree}" -p "$sp_tip1")
+  cat >"$sp_lease_bin/git" <<LEASEGIT
+#!/bin/sh
+for a do
+  case \$a in
+    push)
+      "$GIT" -C "$sp_work" push -q -f "$sp_remote" "$sp_new_commit:refs/owed-runs/$sp_tip1"
+      exec "$GIT" "\$@" ;;
+  esac
+done
+exec "$GIT" "\$@"
+LEASEGIT
+  chmod +x "$sp_lease_bin/git"
+  lease_rc=0
+  (cd "$sp_work" && PATH=$sp_lease_bin:$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$sp_remote \
+    OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup "$BASH" tools/owed-run.sh prune --pr 101) >"$TMP/owed-out" 2>&1 || lease_rc=$?
+  lease_oid=$(git -C "$sp_work" ls-remote "$sp_remote" "refs/owed-runs/$sp_tip1" | awk '{ print $1 }')
+  [ "$lease_rc" = 2 ] && [ "$lease_oid" = "$sp_new_commit" ] ||
+    bad_fc+=" [lease:rc=$lease_rc oid=$lease_oid expected=$sp_new_commit out=$(cat "$TMP/owed-out")]"
+  if [ -z "$bad_fc" ]; then
+    report 0 'prune fails closed on CLI errors, lookup failures/malformed output, non-GitHub URLs, shallow clones and concurrent updates'
+  else
+    report 1 'prune fails closed on CLI errors, lookup failures/malformed output, non-GitHub URLs, shallow clones and concurrent updates' "$bad_fc"
+  fi
+
+  # 6. Stacked PR rules (scope decision on ahrefs/ocannl#2884):
+  #    (a) A PR merged into a non-master branch (#103) is refused with a named reason, deleting nothing.
+  #    (b) A PR claiming base=master whose mergeCommit is not on refs/heads/master (#104) is refused,
+  #        deleting nothing.
+  #    (c) A retargeted stacked PR merged into master (#105) prunes its force-pushed-over tip
+  #        (sp_stack_old2) while keeping another branch's record (sp_stack_b), buried commits below
+  #        the overwritten tip (sp_stack_old1), and the merged head (sp_retarget_head).
+  sp_owed add "$(run_line "$sp_stack_b" 'runtest -j 4')"
+  sp_owed add "$(run_line "$sp_stack_old1" 'runtest -j 4')"
+  sp_owed add "$(run_line "$sp_stack_old2" 'runtest -j 4')"
+  sp_owed add "$(run_line "$sp_stack_head" 'runtest -j 4')"
+  sp_owed add "$(run_line "$sp_retarget_head" 'runtest -j 4')"
+  sp_st_before=$(sp_refs)
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --pr 103
+  st3_rc=$orc st3_out=$(cat "$TMP/owed-out")
+  st3_after=$(sp_refs)
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --superseded-by "$sp_stack_head"
+  st3b_rc=$orc st3b_out=$(cat "$TMP/owed-out")
+  st3b_after=$(sp_refs)
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --pr 104
+  st4_rc=$orc st4_out=$(cat "$TMP/owed-out")
+  st4_after=$(sp_refs)
+  if [ "$st3_rc" = 2 ] && grep -qF "targeted base 'stack-base', not 'master'" <<<"$st3_out" && [ "$st3_after" = "$sp_st_before" ] &&
+     [ "$st3b_rc" = 2 ] && grep -qF "targeted base 'stack-base', not 'master'" <<<"$st3b_out" && [ "$st3b_after" = "$sp_st_before" ] &&
+     [ "$st4_rc" = 2 ] && grep -qF 'is not on master at' <<<"$st4_out" && [ "$st4_after" = "$sp_st_before" ]; then
+    report 0 'prune refuses PRs merged into a non-master base or whose mergeCommit is not on master without deleting'
+  else
+    report 1 'prune refuses PRs merged into a non-master base or whose mergeCommit is not on master without deleting' \
+      "pr103=$st3_rc($st3_out) sup103=$st3b_rc($st3b_out) pr104=$st4_rc($st4_out)"
+  fi
+  OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --superseded-by "$sp_retarget_head"
+  st5_rc=$orc st5_out=$(cat "$TMP/owed-out")
+  st5_b_left=$(git -C "$sp_work" ls-remote "$sp_remote" "refs/owed-runs/$sp_stack_b" | awk '{ print $2 }')
+  st5_o1_left=$(git -C "$sp_work" ls-remote "$sp_remote" "refs/owed-runs/$sp_stack_old1" | awk '{ print $2 }')
+  st5_o2_left=$(git -C "$sp_work" ls-remote "$sp_remote" "refs/owed-runs/$sp_stack_old2" | awk '{ print $2 }')
+  st5_h_left=$(git -C "$sp_work" ls-remote "$sp_remote" "refs/owed-runs/$sp_retarget_head" | awk '{ print $2 }')
+  if [ "$st5_rc" = 0 ] && [ "$st5_b_left" = "refs/owed-runs/$sp_stack_b" ] &&
+     [ "$st5_o1_left" = "refs/owed-runs/$sp_stack_old1" ] && [ -z "$st5_o2_left" ] &&
+     [ "$st5_h_left" = "refs/owed-runs/$sp_retarget_head" ] &&
+     grep -qF 'pruned 1 superseded record(s) of PR #105' <<<"$st5_out" &&
+     grep -qF "kept refs/owed-runs/$sp_retarget_head:" <<<"$st5_out"; then
+    report 0 'retargeted stacked PR prunes force-pushed-over tip while keeping another branch'"'"'s record, buried commits and merged head'
+  else
+    report 1 'retargeted stacked PR prunes force-pushed-over tip while keeping another branch'"'"'s record, buried commits and merged head' \
+      "pr105=$st5_rc($st5_out) left=(b=$st5_b_left|o1=$st5_o1_left|o2=$st5_o2_left|h=$st5_h_left)"
+  fi
+
+  # 7. Positional --dry-run deduplicates repeated SHAs and reports 0 for an already-pruned master head.
+  sp_owed add "$(run_line "$sp_pr101_head" 'runtest -j 4')"
+  sp_owed prune --dry-run "$sp_pr101_head" "$sp_pr101_head"
+  dup_rc=$orc dup_out=$(cat "$TMP/owed-out")
+  dup_count=$(printf '%s\n' "$dup_out" | grep -cF "dry-run: would prune refs/owed-runs/$sp_pr101_head" || true)
+  sp_owed prune "$sp_pr101_head"
+  pruned_rc=$orc
+  sp_owed prune --dry-run "$sp_pr101_head"
+  gone_rc=$orc gone_out=$(cat "$TMP/owed-out")
+  if [ "$dup_rc" = 0 ] && [ "$dup_count" = 1 ] &&
+     grep -qF 'would prune 1 record(s) of merged heads' <<<"$dup_out" &&
+     [ "$pruned_rc" = 0 ] && [ "$gone_rc" = 0 ] &&
+     grep -qF "no refs/owed-runs/$sp_pr101_head" <<<"$gone_out" &&
+     grep -qF 'would prune 0 record(s) of merged heads' <<<"$gone_out" &&
+     ! grep -qF "would prune refs/owed-runs/$sp_pr101_head" <<<"$gone_out"; then
+    report 0 'positional prune --dry-run deduplicates SHAs and reports 0 for an already-pruned master head'
+  else
+    report 1 'positional prune --dry-run deduplicates SHAs and reports 0 for an already-pruned master head' \
+      "dup=$dup_rc(cnt=$dup_count,$dup_out) pruned=$pruned_rc gone=$gone_rc($gone_out)"
+  fi
+
+  # 8. Concurrent master advance during lookup: an open head that merges into master before
+  #    open-pr-heads runs (leaving open-pr-heads) is still kept via the post-lookup master refresh.
+  sp_seed_all
+  FAKE_LOOKUP_MODE=merge-open-during-lookup OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --pr 101
+  race_rc=$orc race_out=$(cat "$TMP/owed-out")
+  race_open_left=$(git -C "$sp_work" ls-remote "$sp_remote" "refs/owed-runs/$sp_open_shared" | awk '{ print $2 }')
+  race_tip1_left=$(git -C "$sp_work" ls-remote "$sp_remote" "refs/owed-runs/$sp_tip1" | awk '{ print $2 }')
+  if [ "$race_rc" = 0 ] && [ "$race_open_left" = "refs/owed-runs/$sp_open_shared" ] &&
+     [ -z "$race_tip1_left" ] &&
+     grep -qF "kept refs/owed-runs/$sp_open_shared:" <<<"$race_out" &&
+     grep -qF 'is on master at' <<<"$race_out" &&
+     grep -qF 'pruned 2 superseded record(s) of PR #101' <<<"$race_out"; then
+    report 0 'refreshing master after open-pr-heads protects a head that merges during lookup'
+  else
+    report 1 'refreshing master after open-pr-heads protects a head that merges during lookup' \
+      "rc=$race_rc open_left=$race_open_left tip1_left=$race_tip1_left out=$race_out"
+  fi
+
+  # 9. Concurrent master rewind during lookup: if remote master is force-rewound to sp_base before
+  #    open-pr-heads returns (removing PR #101's merge commit from master), prune refuses with exit 2
+  #    and leaves every record untouched.
+  sp_seed_all
+  rw_before=$(sp_refs)
+  FAKE_LOOKUP_MODE=rewind-master-during-lookup OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --pr 101
+  rw_rc=$orc rw_out=$(cat "$TMP/owed-out")
+  rw_after=$(sp_refs)
+  git -C "$sp_work" push -q -f "$sp_remote" master:refs/heads/master
+  if [ "$rw_rc" = 2 ] && [ "$rw_after" = "$rw_before" ] &&
+     grep -qF "merge commit ${sp_pr101_merge:0:8} is not on master at ${sp_base:0:8}" <<<"$rw_out"; then
+    report 0 'rewinding master during lookup refuses prune without deleting records'
+  else
+    report 1 'rewinding master during lookup refuses prune without deleting records' \
+      "rc=$rw_rc out=$rw_out; diff=$(diff -u <(printf '%s\n' "$rw_before") <(printf '%s\n' "$rw_after") || true)"
   fi
 fi
 
