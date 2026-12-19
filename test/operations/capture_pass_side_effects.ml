@@ -1698,7 +1698,7 @@ let case_top_level_local_two_routines () =
       (label ^ ": R2 Satur01_gate (" ^ desc ^ ") matches mat_sib")
       (Float.equal got mat_sib && Float.equal got sib_expected)
   in
-  let check_single_sat01_refused ~tag ~desc gate_const =
+  let check_single_sat01_refused ~tag ~desc ~expect_shut_mat gate_const =
     let out_tn = mk ~dims:[| 1 |] ("tlruout" ^ tag) in
     materialize out_tn;
     let llc =
@@ -1717,15 +1717,49 @@ let case_top_level_local_two_routines () =
           && String.is_substring msg
                ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name yu))
     in
-    p (label ^ ": R2 Satur01_gate (" ^ desc ^ ") refuses with 19:declare-local") refused
+    p (label ^ ": R2 Satur01_gate (" ^ desc ^ ") refuses with 19:declare-local") refused;
+    if expect_shut_mat then (
+      let km = mk (tag ^ "mk") and tm = mk ~dims:[| 1 |] (tag ^ "mt") in
+      let ym = mk ~dims:[| 1 |] (tag ^ "my") and om = mk ~dims:[| 1 |] (tag ^ "mo") in
+      List.iter [ km; tm; ym; om ] ~f:materialize;
+      let llc_m =
+        List.reduce_exn ~f:seq
+          [
+            set tm [| fixed 0 |] (c 5.);
+            set tm [| fixed 0 |] (add (get tm [| fixed 0 |]) (c 1.));
+            set ym [| fixed 0 |] (add (get tm [| fixed 0 |]) (get km [| fixed 0 |]));
+            set om
+              [| fixed 0 |]
+              (add
+                 (LL.Binop
+                    ( Ir.Ops.Satur01_gate,
+                      (c gate_const, Ir.Ops.single),
+                      (get tm [| fixed 0 |], Ir.Ops.single) ))
+                 (get ym [| fixed 0 |]));
+          ]
+      in
+      let got_mat =
+        (List.hd_exn
+           (execute
+              ~name:("cpse_" ^ tag ^ "_mat")
+              (optimize ~name:("cpse_" ^ tag ^ "_mat") llc_m)
+              ~seed:[ (km, k_vals); (om, blank 1) ]
+              ~read:[ om ])).(0)
+      in
+      p
+        (label ^ ": R2 Satur01_gate (" ^ desc ^ ") materialized twin closes gate (mat_sib - 6.)")
+        (Float.equal got_mat (mat_sib -. 6.) && Float.equal got_mat (6. +. k_vals.(0))))
   in
   check_single_sat01_open ~tag:"tlrus01rnd" ~desc:"single 1 - 3*2^-26 rounds below 1"
     (1. -. (3. *. 0x1p-26));
   check_single_sat01_refused ~tag:"tlrus01mid" ~desc:"single 1 - 2^-25 midpoint rounds to 1"
-    (1. -. 0x1p-25);
+    ~expect_shut_mat:true (1. -. 0x1p-25);
   check_single_sat01_open ~tag:"tlrus01norm" ~desc:"single 2^-126 - 2^-150 rounds to normal"
     (0x1p-126 -. 0x1p-150);
+  (* FTZ subnormal refusal has no cross-backend shut-gate execution twin: IEEE cc/HIP keep f32
+     subnormals (gate open), while Metal and default CUDA (--ftz=true) flush them to zero. *)
   check_single_sat01_refused ~tag:"tlrus01sub" ~desc:"single 2^-126 - 3*2^-151 rounds to subnormal"
+    ~expect_shut_mat:false
     (0x1p-126 -. (3. *. 0x1p-151));
 
   (* Narrow-precision [Satur01_gate] rounding controls (gh-ocannl-2569) for [half], [bfloat16] and
@@ -1803,7 +1837,7 @@ let case_top_level_local_two_routines () =
         p
           (label ^ ": R2 " ^ prec_label ^ " Satur01_gate (" ^ desc ^ ") matches materialized oracle")
           (Float.equal got mat_p && Float.equal got expected));
-    List.iter refused_cases ~f:(fun (tag, desc, gate_const) ->
+    List.iter refused_cases ~f:(fun (tag, desc, expect_shut_mat, gate_const) ->
         let out_tn = mk_p (prefix ^ "o" ^ tag) in
         materialize out_tn;
         let llc =
@@ -1829,7 +1863,36 @@ let case_top_level_local_two_routines () =
         p
           (label ^ ": R2 " ^ prec_label ^ " Satur01_gate (" ^ desc
          ^ ") refuses with 19:declare-local")
-          refused)
+          refused;
+        if expect_shut_mat then (
+          let km = mk_p (prefix ^ tag ^ "mk") and tm = mk_p (prefix ^ tag ^ "mt") in
+          let ym = mk_p (prefix ^ tag ^ "my") and om = mk_p (prefix ^ tag ^ "mo") in
+          List.iter [ km; tm; ym; om ] ~f:materialize;
+          let llc_m =
+            List.reduce_exn ~f:seq
+              [
+                set tm [| fixed 0 |] (c 5.);
+                set tm [| fixed 0 |] (add_own (get tm [| fixed 0 |]) (c 1.));
+                set ym [| fixed 0 |] (add_own (get tm [| fixed 0 |]) (get km [| fixed 0 |]));
+                set om
+                  [| fixed 0 |]
+                  (add_own
+                     (binop_own Ir.Ops.Satur01_gate (c gate_const) (get tm [| fixed 0 |]))
+                     (get ym [| fixed 0 |]));
+              ]
+          in
+          let got_mat =
+            (List.hd_exn
+               (execute
+                  ~name:("cpse_" ^ prefix ^ tag ^ "_mat")
+                  (optimize ~name:("cpse_" ^ prefix ^ tag ^ "_mat") llc_m)
+                  ~seed:[ (km, kp_vals); (om, blank 1) ]
+                  ~read:[ om ])).(0)
+          in
+          p
+            (label ^ ": R2 " ^ prec_label ^ " Satur01_gate (" ^ desc
+           ^ ") materialized twin closes gate (mat - 6.)")
+            (Float.equal got_mat (mat_p -. 6.) && Float.equal got_mat (6. +. kp_vals.(0)))))
   in
   check_narrow_sat01 ~prec:Ir.Ops.half ~first_id:15950 ~prefix:"tlruh" ~prec_label:"half"
     ~open_cases:
@@ -1839,15 +1902,15 @@ let case_top_level_local_two_routines () =
       ]
     ~refused_cases:
       [
-        ("himid", "1 - 2^-12 midpoint rounds to 1", 1. -. 0x1p-12);
-        ("lo", "2^-25 midpoint rounds to 0", 0x1p-25);
+        ("himid", "1 - 2^-12 midpoint rounds to 1", true, 1. -. 0x1p-12);
+        ("lo", "2^-25 midpoint rounds to 0", true, 0x1p-25);
       ];
   check_narrow_sat01 ~prec:Ir.Ops.bfloat16 ~first_id:16000 ~prefix:"tlrubf" ~prec_label:"bfloat16"
     ~open_cases:[ ("hi", "1 - 3*2^-10 rounds below 1", 1. -. (3. *. 0x1p-10)) ]
     ~refused_cases:
       [
-        ("himid", "1 - 2^-9 midpoint rounds to 1", 1. -. 0x1p-9);
-        ("sub", "2^-130 subnormal refused for FTZ", 0x1p-130);
+        ("himid", "1 - 2^-9 midpoint rounds to 1", true, 1. -. 0x1p-9);
+        ("sub", "2^-130 subnormal refused for FTZ", false, 0x1p-130);
       ];
   check_narrow_sat01 ~prec:Ir.Ops.fp8 ~first_id:16050 ~prefix:"tlrufp8" ~prec_label:"fp8"
     ~open_cases:
@@ -1857,8 +1920,8 @@ let case_top_level_local_two_routines () =
       ]
     ~refused_cases:
       [
-        ("himid", "0.9375 midpoint rounds to 1", 0.9375);
-        ("lo", "2^-17 midpoint rounds to 0", 0x1p-17);
+        ("himid", "0.9375 midpoint rounds to 1", true, 0.9375);
+        ("lo", "2^-17 midpoint rounds to 0", true, 0x1p-17);
       ];
 
   (* Mixed-precision open gate on a declared-virtual observable [int32] output (gh-ocannl-2551):

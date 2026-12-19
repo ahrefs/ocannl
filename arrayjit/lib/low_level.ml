@@ -1136,16 +1136,8 @@ let const_in_open_unit (prec : Ops.prec) c =
     | Ops.Int64_prec _ | Ops.Uint64_prec _ | Ops.Uint4x32_prec _ ->
         false
   in
-  if not (Float.is_finite c) then false
-  else
-    match prec with
-    | (Ops.Fp8_prec _ | Ops.Bfloat16_prec _ | Ops.Half_prec _) as p ->
-        open_at_prec p && open_at_prec Ops.single
-    | Ops.Single_prec _ -> open_at_prec Ops.single
-    | Ops.Double_prec _ -> open_at_prec Ops.double
-    | Ops.Void_prec | Ops.Byte_prec _ | Ops.Uint16_prec _ | Ops.Int32_prec _ | Ops.Uint32_prec _
-    | Ops.Int64_prec _ | Ops.Uint64_prec _ | Ops.Uint4x32_prec _ ->
-        false
+  Float.is_finite c && open_at_prec prec
+  && ((not (Ops.is_narrow_float prec)) || open_at_prec Ops.single)
 
 let gate_open ~decided ~prec op ((value, _) as gate) =
   match op with
