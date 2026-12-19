@@ -4998,6 +4998,12 @@ case "\$cmd" in
         # and omit sp_open_shared from open-pr-heads.
         "$GIT" -C "$sp_work" push -q "$sp_remote" "$sp_master_merged_open:refs/heads/master"
         echo "open-head $sp_pr200_head" ;;
+      rewind-master-during-lookup)
+        # Simulate remote master being rewound to sp_base (dropping PR #101's merge commit) while
+        # open-pr-heads runs: prune must refuse without deleting any record.
+        "$GIT" -C "$sp_work" push -q -f "$sp_remote" "$sp_base:refs/heads/master"
+        echo "open-head $sp_open_shared"
+        echo "open-head $sp_pr200_head" ;;
       *)
         echo "open-head $sp_open_shared"
         echo "open-head $sp_pr200_head" ;;
@@ -5282,6 +5288,23 @@ LEASEGIT
   else
     report 1 'refreshing master after open-pr-heads protects a head that merges during lookup' \
       "rc=$race_rc open_left=$race_open_left tip1_left=$race_tip1_left out=$race_out"
+  fi
+
+  # 9. Concurrent master rewind during lookup: if remote master is force-rewound to sp_base before
+  #    open-pr-heads returns (removing PR #101's merge commit from master), prune refuses with exit 2
+  #    and leaves every record untouched.
+  sp_seed_all
+  rw_before=$(sp_refs)
+  FAKE_LOOKUP_MODE=rewind-master-during-lookup OCANNL_TOOL_OWED_RUN_PR_LOOKUP=$sp_lookup sp_owed prune --pr 101
+  rw_rc=$orc rw_out=$(cat "$TMP/owed-out")
+  rw_after=$(sp_refs)
+  git -C "$sp_work" push -q -f "$sp_remote" master:refs/heads/master
+  if [ "$rw_rc" = 2 ] && [ "$rw_after" = "$rw_before" ] &&
+     grep -qF "merge commit ${sp_pr101_merge:0:8} is not on master at ${sp_base:0:8}" <<<"$rw_out"; then
+    report 0 'rewinding master during lookup refuses prune without deleting records'
+  else
+    report 1 'rewinding master during lookup refuses prune without deleting records' \
+      "rc=$rw_rc out=$rw_out; diff=$(diff -u <(printf '%s\n' "$rw_before") <(printf '%s\n' "$rw_after") || true)"
   fi
 fi
 

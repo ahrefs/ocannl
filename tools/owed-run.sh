@@ -140,14 +140,17 @@
 #     or whose merge commit is not on master is refused (exit 2, nothing deleted).
 #   - Candidates are strictly the commits GitHub itself recorded on the PR's GraphQL timeline
 #     (`HEAD_REF_FORCE_PUSHED_EVENT` before/after commits and `PULL_REQUEST_COMMIT` commits).
-#     `prune` does NOT walk git ancestry (`git rev-list`), so stacked or retargeted PRs cannot
-#     reach another branch's records.
+#     `prune` does NOT walk git ancestry (`git rev-list`), so git ancestry alone cannot introduce
+#     another branch's commits (a commit explicitly recorded on this PR's own timeline is protected
+#     only when it is the PR's merged head, reachable from master, or the current head of an open
+#     PR).
 #   - Never deleted (explicitly kept): the PR's merged head (and merge commit / `--superseded-by`
-#     argument), any commit reachable from refs/heads/master on OWED_RUN_URL (re-read and fetched
-#     after `open-pr-heads` if master moved during lookup so a head merging concurrently cannot
-#     slip through), and the current head of any open PR (`pullRequests(states:[OPEN])`, read
-#     right before deletion; every delete push carries `--force-with-lease=refs/owed-runs/<sha>:<oid>`
-#     against the observed remote ref OID).
+#     argument), any commit reachable from refs/heads/master on OWED_RUN_URL (read and fetched once
+#     after `open-pr-heads` and used for both merge eligibility and candidate protection, so a head
+#     merging concurrently or a master rewind during lookup cannot slip through), and the current
+#     head of any open PR (`pullRequests(states:[OPEN])`, read right before deletion; every delete
+#     push carries `--force-with-lease=refs/owed-runs/<sha>:<oid>` against the observed remote ref
+#     OID).
 #   - Refused (exit 2, nothing deleted): an unmerged (open or closed-unmerged) PR, a PR targeting
 #     a non-master base or whose merge commit is not on master, an unknown, non-head or ambiguous
 #     `--superseded-by` SHA, a shallow clone (cannot trust master ancestry), missing `gh` or a
@@ -965,11 +968,6 @@ prune_superseded() {
   pr_lookup_init
   ensure_scratch
 
-  remote_ref refs/heads/master || die "prune: could not read $OWED_RUN_URL"
-  tip=$remote_sha
-  is_sha "$tip" || die "prune: $OWED_RUN_URL has no master"
-  fetch_objects refs/heads/master || die "prune: could not fetch master from $OWED_RUN_URL"
-
   if [ -n "$superseded_by" ]; then
     rc=0
     pr_lookup resolve-head "$superseded_by" || rc=$?
@@ -1051,16 +1049,6 @@ prune_superseded() {
     die "prune: PR #$pr_num targeted base '$pr_base_ref', not 'master'"
   is_sha "$pr_merge" ||
     die "prune: PR #$pr_num has no merge commit on master"
-  if ! git -C "$root" cat-file -e "$pr_merge^{commit}" 2>/dev/null; then
-    die "prune: PR #$pr_num merge commit ${pr_merge:0:8} is not on master at ${tip:0:8}"
-  fi
-  anc_rc=0
-  git -C "$root" merge-base --is-ancestor "$pr_merge" "$tip" || anc_rc=$?
-  if [ "$anc_rc" = 1 ]; then
-    die "prune: PR #$pr_num merge commit ${pr_merge:0:8} is not on master at ${tip:0:8}"
-  elif [ "$anc_rc" != 0 ]; then
-    die "prune: could not compare merge commit ${pr_merge:0:8} with master at ${tip:0:8} (exit $anc_rc)"
-  fi
 
   # Candidates are strictly the PR's GitHub timeline commits (no git rev-list ancestry walk).
   if [ ${#fp_tips[@]} -gt 0 ]; then
@@ -1075,8 +1063,8 @@ prune_superseded() {
   fi
   add_prune_cand "$pr_head"
 
-  # Load remote ref OIDs, snapshot open PR heads, and re-read master immediately before filtering
-  # so a head transitioning from open PR to master during lookup is always protected.
+  # Load remote ref OIDs, snapshot open PR heads, and read/fetch master once afterwards so the
+  # same tip validates both PR merge reachability and candidate master protection.
   load_remote_owed_refs
   rc=0
   pr_lookup open-pr-heads || rc=$?
@@ -1095,11 +1083,20 @@ prune_superseded() {
     esac
   done <"$_owed_scratch/lookup.out"
 
-  remote_ref refs/heads/master || die "prune: could not refresh master on $OWED_RUN_URL"
-  is_sha "$remote_sha" || die "prune: $OWED_RUN_URL has no master"
-  if [ "$remote_sha" != "$tip" ]; then
-    tip=$remote_sha
-    fetch_objects refs/heads/master || die "prune: could not fetch updated master from $OWED_RUN_URL"
+  remote_ref refs/heads/master || die "prune: could not read $OWED_RUN_URL"
+  tip=$remote_sha
+  is_sha "$tip" || die "prune: $OWED_RUN_URL has no master"
+  fetch_objects refs/heads/master || die "prune: could not fetch master from $OWED_RUN_URL"
+
+  if ! git -C "$root" cat-file -e "$pr_merge^{commit}" 2>/dev/null; then
+    die "prune: PR #$pr_num merge commit ${pr_merge:0:8} is not on master at ${tip:0:8}"
+  fi
+  anc_rc=0
+  git -C "$root" merge-base --is-ancestor "$pr_merge" "$tip" || anc_rc=$?
+  if [ "$anc_rc" = 1 ]; then
+    die "prune: PR #$pr_num merge commit ${pr_merge:0:8} is not on master at ${tip:0:8}"
+  elif [ "$anc_rc" != 0 ]; then
+    die "prune: could not compare merge commit ${pr_merge:0:8} with master at ${tip:0:8} (exit $anc_rc)"
   fi
 
   if [ ${#prune_cand_list[@]} -gt 0 ]; then

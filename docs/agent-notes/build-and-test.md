@@ -6689,12 +6689,15 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   recorded on that PR's GraphQL timeline (`HEAD_REF_FORCE_PUSHED_EVENT` before/after commits and
   `PULL_REQUEST_COMMIT` commits, pinned to `--hostname github.com`). The PR must have
   `baseRefName == "master"` with its `mergeCommit` reachable from `refs/heads/master`; any other
-  PR is refused. `prune` does not walk git ancestry (`git rev-list`), so stacked or retargeted PRs
-  cannot reach another branch's records. It never deletes the merged head itself, any head
-  reachable from master (re-read after `open-pr-heads` so a concurrently merging head cannot slip
-  through), or the current head of any open PR (snapshotted right before deletion, with
-  `--force-with-lease` against each ref's observed OID); unmerged PRs, non-master merges,
-  ambiguous/unmatched SHAs, shallow clones and lookup errors fail closed (exit 2, nothing deleted).
+  PR is refused. `prune` does not walk git ancestry (`git rev-list`), so git ancestry alone cannot
+  introduce another branch's commits (a commit explicitly recorded on this PR's own timeline is
+  protected only when it is the PR's merged head, reachable from master, or the current head of an
+  open PR). It never deletes the merged head itself, any head reachable from master (read and
+  fetched once after `open-pr-heads` and used for both merge eligibility and candidate protection,
+  so a concurrently merging head or a master rewind during lookup cannot slip through), or the
+  current head of any open PR (snapshotted right before deletion, with `--force-with-lease` against
+  each ref's observed OID); unmerged PRs, non-master merges, ambiguous/unmatched SHAs, shallow
+  clones and lookup errors fail closed (exit 2, nothing deleted).
   Out of scope by design: commits buried below a force-pushed-over tip on a multi-commit branch
   (e.g. `878f7facc` under staging#2714's `b524816c`) and force-pushes made before the PR opened
   (no GitHub PR timeline event, e.g. staging#2812). `--dry-run` prints what would be deleted and
