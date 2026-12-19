@@ -1668,6 +1668,262 @@ let case_top_level_local_two_routines () =
     (label ^ ": R2 statically open Satur01_gate matches mat_sib")
     (Float.equal got_open_sat01 mat_sib && Float.equal got_open_sat01 sib_expected);
 
+  (* Rounded-literal [Satur01_gate] boundaries at [single] (gh-ocannl-2569): [1. -. 3. *. 0x1p-26]
+     rounds to [1. -. 0x1p-24 < 1.] in single and inlines in parity with [mat_sib], whereas the
+     midpoint [1. -. 0x1p-25] rounds to [1.0] and still refuses with [19:declare-local]; at the low
+     end, [0x1p-126 -. 0x1p-150] rounds up to the smallest normal f32 [0x1p-126] and inlines, while
+     [0x1p-126 -. 3. *. 0x1p-151] rounds to an f32 subnormal and refuses for FTZ soundness. *)
+  let check_single_sat01_open ~tag ~desc gate_const =
+    let out_tn = mk ~dims:[| 1 |] ("tlruout" ^ tag) in
+    materialize out_tn;
+    let llc =
+      set out_tn
+        [| fixed 0 |]
+        (add
+           (LL.Binop
+              (Ir.Ops.Satur01_gate, (c gate_const, Ir.Ops.single), (sib_scope (), Ir.Ops.single)))
+           (get yu [| fixed 0 |]))
+    in
+    let o = optimize_in (LL.copy_optimize_ctx ou.LL.optimize_ctx) ~name:("cpse_" ^ tag) llc in
+    p
+      (label ^ ": R2 Satur01_gate (" ^ desc ^ ") inlines inherited y cleanly")
+      (known_virtual o yu && count_get o yu = 0);
+    let got =
+      (List.hd_exn
+         (execute ~name:("cpse_" ^ tag) o
+            ~seed:[ (ku, k_vals); (out_tn, blank 1) ]
+            ~read:[ out_tn ])).(0)
+    in
+    p
+      (label ^ ": R2 Satur01_gate (" ^ desc ^ ") matches mat_sib")
+      (Float.equal got mat_sib && Float.equal got sib_expected)
+  in
+  let check_single_sat01_refused ~tag ~desc ~expect_shut_mat gate_const =
+    let out_tn = mk ~dims:[| 1 |] ("tlruout" ^ tag) in
+    materialize out_tn;
+    let llc =
+      set out_tn
+        [| fixed 0 |]
+        (add
+           (LL.Binop
+              (Ir.Ops.Satur01_gate, (c gate_const, Ir.Ops.single), (sib_scope (), Ir.Ops.single)))
+           (get yu [| fixed 0 |]))
+    in
+    let refused =
+      match optimize_in (LL.copy_optimize_ctx ou.LL.optimize_ctx) ~name:("cpse_" ^ tag) llc with
+      | _ -> false
+      | exception Utils.User_error msg ->
+          String.is_substring msg ~substring:"19:declare-local"
+          && String.is_substring msg
+               ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name yu))
+    in
+    p (label ^ ": R2 Satur01_gate (" ^ desc ^ ") refuses with 19:declare-local") refused;
+    if expect_shut_mat then (
+      let km = mk (tag ^ "mk") and tm = mk ~dims:[| 1 |] (tag ^ "mt") in
+      let ym = mk ~dims:[| 1 |] (tag ^ "my") and om = mk ~dims:[| 1 |] (tag ^ "mo") in
+      List.iter [ km; tm; ym; om ] ~f:materialize;
+      let llc_m =
+        List.reduce_exn ~f:seq
+          [
+            set tm [| fixed 0 |] (c 5.);
+            set tm [| fixed 0 |] (add (get tm [| fixed 0 |]) (c 1.));
+            set ym [| fixed 0 |] (add (get tm [| fixed 0 |]) (get km [| fixed 0 |]));
+            set om
+              [| fixed 0 |]
+              (add
+                 (LL.Binop
+                    ( Ir.Ops.Satur01_gate,
+                      (c gate_const, Ir.Ops.single),
+                      (get tm [| fixed 0 |], Ir.Ops.single) ))
+                 (get ym [| fixed 0 |]));
+          ]
+      in
+      let got_mat =
+        (List.hd_exn
+           (execute
+              ~name:("cpse_" ^ tag ^ "_mat")
+              (optimize ~name:("cpse_" ^ tag ^ "_mat") llc_m)
+              ~seed:[ (km, k_vals); (om, blank 1) ]
+              ~read:[ om ])).(0)
+      in
+      p
+        (label ^ ": R2 Satur01_gate (" ^ desc ^ ") materialized twin closes gate (mat_sib - 6.)")
+        (Float.equal got_mat (mat_sib -. 6.) && Float.equal got_mat (6. +. k_vals.(0))))
+  in
+  check_single_sat01_open ~tag:"tlrus01rnd" ~desc:"single 1 - 3*2^-26 rounds below 1"
+    (1. -. (3. *. 0x1p-26));
+  check_single_sat01_refused ~tag:"tlrus01mid" ~desc:"single 1 - 2^-25 midpoint rounds to 1"
+    ~expect_shut_mat:true (1. -. 0x1p-25);
+  check_single_sat01_open ~tag:"tlrus01norm" ~desc:"single 2^-126 - 2^-150 rounds to normal"
+    (0x1p-126 -. 0x1p-150);
+  (* FTZ subnormal refusal has no cross-backend shut-gate execution twin: IEEE cc/HIP keep f32
+     subnormals (gate open), while Metal and default CUDA (--ftz=true) flush them to zero. *)
+  check_single_sat01_refused ~tag:"tlrus01sub" ~desc:"single 2^-126 - 3*2^-151 rounds to subnormal"
+    ~expect_shut_mat:false
+    (0x1p-126 -. (3. *. 0x1p-151));
+
+  (* Narrow-precision [Satur01_gate] rounding controls (gh-ocannl-2569) for [half], [bfloat16] and
+     [fp8]: each open case rounds strictly inside [(0, 1)] (and stays normal for [bfloat16]) and
+     executes against its materialized oracle; each boundary case rounds to [0.0], [1.0], or a
+     [bfloat16] subnormal and refuses with [19:declare-local]. All arithmetic operands (3, 4, 5, 1,
+     6, 10, 16) are exact in every narrow float format, including e5m2 [fp8]. *)
+  let check_narrow_sat01 ~prec ~first_id ~prefix ~prec_label ~open_cases ~refused_cases =
+    let mk_p = node_factory ~prec ~first_id ~dims:[| 1 |] () in
+    let kp = mk_p (prefix ^ "k") and yp = mk_p (prefix ^ "y") in
+    let tmp_p_tn = mk_p (prefix ^ "tmp") in
+    materialize kp;
+    virtualize tmp_p_tn;
+    let tmp_p = LL.get_scope tmp_p_tn in
+    let kp_vals = [| 4. |] in
+    let llc_r1 =
+      List.reduce_exn ~f:seq
+        (define_local tmp_p (c 3.)
+        @ [ set yp [| fixed 0 |] (add_own (LL.Get_local tmp_p) (get kp [| fixed 0 |])) ])
+    in
+    let ou_p = optimize_in (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ prefix ^ "_r1") llc_r1 in
+    let sib_scope_p () =
+      scope_of
+        ~orig_indices:[| fixed 0 |]
+        tmp_p
+        (seq
+           (LL.Set_local (tmp_p, c 5.))
+           (LL.Set_local (tmp_p, add_own (LL.Get_local tmp_p) (c 1.))))
+    in
+    let expected = 6. +. (6. +. kp_vals.(0)) in
+    let mat_p =
+      let km = mk_p (prefix ^ "mk") and tm = mk_p (prefix ^ "mt") in
+      let ym = mk_p (prefix ^ "my") and om = mk_p (prefix ^ "mo") in
+      List.iter [ km; tm; ym; om ] ~f:materialize;
+      let llc_m =
+        List.reduce_exn ~f:seq
+          [
+            set tm [| fixed 0 |] (c 5.);
+            set tm [| fixed 0 |] (add_own (get tm [| fixed 0 |]) (c 1.));
+            set ym [| fixed 0 |] (add_own (get tm [| fixed 0 |]) (get km [| fixed 0 |]));
+            set om [| fixed 0 |] (add_own (get tm [| fixed 0 |]) (get ym [| fixed 0 |]));
+          ]
+      in
+      (List.hd_exn
+         (execute
+            ~name:("cpse_" ^ prefix ^ "_m")
+            (optimize ~name:("cpse_" ^ prefix ^ "_m") llc_m)
+            ~seed:[ (km, kp_vals); (om, blank 1) ]
+            ~read:[ om ])).(0)
+    in
+    List.iter open_cases ~f:(fun (tag, desc, gate_const) ->
+        let out_tn = mk_p (prefix ^ "o" ^ tag) in
+        materialize out_tn;
+        let llc =
+          set out_tn
+            [| fixed 0 |]
+            (add_own
+               (binop_own Ir.Ops.Satur01_gate (c gate_const) (sib_scope_p ()))
+               (get yp [| fixed 0 |]))
+        in
+        let o =
+          optimize_in (LL.copy_optimize_ctx ou_p.LL.optimize_ctx) ~name:("cpse_" ^ prefix ^ tag) llc
+        in
+        p
+          (label ^ ": R2 " ^ prec_label ^ " Satur01_gate (" ^ desc ^ ") inlines inherited y cleanly")
+          (known_virtual o yp && count_get o yp = 0);
+        let got =
+          (List.hd_exn
+             (execute
+                ~name:("cpse_" ^ prefix ^ tag)
+                o
+                ~seed:[ (kp, kp_vals); (out_tn, blank 1) ]
+                ~read:[ out_tn ])).(0)
+        in
+        p
+          (label ^ ": R2 " ^ prec_label ^ " Satur01_gate (" ^ desc ^ ") matches materialized oracle")
+          (Float.equal got mat_p && Float.equal got expected));
+    List.iter refused_cases ~f:(fun (tag, desc, expect_shut_mat, gate_const) ->
+        let out_tn = mk_p (prefix ^ "o" ^ tag) in
+        materialize out_tn;
+        let llc =
+          set out_tn
+            [| fixed 0 |]
+            (add_own
+               (binop_own Ir.Ops.Satur01_gate (c gate_const) (sib_scope_p ()))
+               (get yp [| fixed 0 |]))
+        in
+        let refused =
+          match
+            optimize_in
+              (LL.copy_optimize_ctx ou_p.LL.optimize_ctx)
+              ~name:("cpse_" ^ prefix ^ tag)
+              llc
+          with
+          | _ -> false
+          | exception Utils.User_error msg ->
+              String.is_substring msg ~substring:"19:declare-local"
+              && String.is_substring msg
+                   ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name yp))
+        in
+        p
+          (label ^ ": R2 " ^ prec_label ^ " Satur01_gate (" ^ desc
+         ^ ") refuses with 19:declare-local")
+          refused;
+        if expect_shut_mat then (
+          let km = mk_p (prefix ^ tag ^ "mk") and tm = mk_p (prefix ^ tag ^ "mt") in
+          let ym = mk_p (prefix ^ tag ^ "my") and om = mk_p (prefix ^ tag ^ "mo") in
+          List.iter [ km; tm; ym; om ] ~f:materialize;
+          let llc_m =
+            List.reduce_exn ~f:seq
+              [
+                set tm [| fixed 0 |] (c 5.);
+                set tm [| fixed 0 |] (add_own (get tm [| fixed 0 |]) (c 1.));
+                set ym [| fixed 0 |] (add_own (get tm [| fixed 0 |]) (get km [| fixed 0 |]));
+                set om
+                  [| fixed 0 |]
+                  (add_own
+                     (binop_own Ir.Ops.Satur01_gate (c gate_const) (get tm [| fixed 0 |]))
+                     (get ym [| fixed 0 |]));
+              ]
+          in
+          let got_mat =
+            (List.hd_exn
+               (execute
+                  ~name:("cpse_" ^ prefix ^ tag ^ "_mat")
+                  (optimize ~name:("cpse_" ^ prefix ^ tag ^ "_mat") llc_m)
+                  ~seed:[ (km, kp_vals); (om, blank 1) ]
+                  ~read:[ om ])).(0)
+          in
+          p
+            (label ^ ": R2 " ^ prec_label ^ " Satur01_gate (" ^ desc
+           ^ ") materialized twin closes gate (mat - 6.)")
+            (Float.equal got_mat (mat_p -. 6.) && Float.equal got_mat (6. +. kp_vals.(0)))))
+  in
+  check_narrow_sat01 ~prec:Ir.Ops.half ~first_id:15950 ~prefix:"tlruh" ~prec_label:"half"
+    ~open_cases:
+      [
+        ("hi", "1 - 3*2^-13 rounds below 1", 1. -. (3. *. 0x1p-13));
+        ("sub", "2^-24 smallest subnormal", 0x1p-24);
+      ]
+    ~refused_cases:
+      [
+        ("himid", "1 - 2^-12 midpoint rounds to 1", true, 1. -. 0x1p-12);
+        ("lo", "2^-25 midpoint rounds to 0", true, 0x1p-25);
+      ];
+  check_narrow_sat01 ~prec:Ir.Ops.bfloat16 ~first_id:16000 ~prefix:"tlrubf" ~prec_label:"bfloat16"
+    ~open_cases:[ ("hi", "1 - 3*2^-10 rounds below 1", 1. -. (3. *. 0x1p-10)) ]
+    ~refused_cases:
+      [
+        ("himid", "1 - 2^-9 midpoint rounds to 1", true, 1. -. 0x1p-9);
+        ("sub", "2^-130 subnormal refused for FTZ", false, 0x1p-130);
+      ];
+  check_narrow_sat01 ~prec:Ir.Ops.fp8 ~first_id:16050 ~prefix:"tlrufp8" ~prec_label:"fp8"
+    ~open_cases:
+      [
+        ("hi", "0.90625 rounds to 0.875 below 1", 0.90625);
+        ("sub", "2^-16 smallest e5m2 subnormal", 0x1p-16);
+      ]
+    ~refused_cases:
+      [
+        ("himid", "0.9375 midpoint rounds to 1", true, 0.9375);
+        ("lo", "2^-17 midpoint rounds to 0", true, 0x1p-17);
+      ];
+
   (* Mixed-precision open gate on a declared-virtual observable [int32] output (gh-ocannl-2551):
      [Relu_gate(65537, Local_scope tmp { ... }) + Get_local tmp], where literal [65537.] carries its
      natural [single] annotation. At the operator's [int32] evaluation precision, [65537] is exact

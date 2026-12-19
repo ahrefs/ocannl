@@ -1112,18 +1112,32 @@ let gate_shut ~decided ~prec op ((value, _) as gate) =
   | _ -> false
 
 (* Whether float constant [c] rounds strictly inside [(0, 1)] at evaluation precision [prec] and
-   every float precision [prec] can widen to through [compute_prec]. Needed for [Satur01_gate]
-   because [Interval.at_prec] intentionally widens non-integral floats to [top]. *)
+   every float precision [prec] can widen to through [compute_prec] / [accum_prec]. Needed for
+   [Satur01_gate] because [Interval.at_prec] intentionally widens non-integral floats to [top].
+
+   At f32-range precisions ([Single_prec] and [Bfloat16_prec], which CUDA compares widened to f32),
+   the rounded value must also be normal ([>= 0x1p-126]) because Metal's float ALU and CUDA's
+   [--use_fast_math] ([--ftz=true]) flush f32-range subnormals to zero. [Half_prec] and [Fp8_prec]
+   subnormals are preserved natively and are normal when widened to f32. *)
 let const_in_open_unit (prec : Ops.prec) c =
-  if not (Float.is_finite c) then false
-  else
-    match prec with
-    | Ops.Fp8_prec _ -> Float.(c >= 0.015625 && c <= 0.875)
-    | Ops.Bfloat16_prec _ -> Float.(c >= 0x1p-126 && c <= 255. /. 256.)
-    | Ops.Half_prec _ -> Float.(c >= 0x1p-14 && c <= 2047. /. 2048.)
-    | Ops.Single_prec _ -> Float.(c >= 0x1p-126 && c <= 1. -. 0x1p-24)
+  let open_at_prec (p : Ops.prec) =
+    match p with
+    | Ops.Fp8_prec _ | Ops.Half_prec _ ->
+        let r = Ops.round_to_prec p c in
+        Float.(r > 0. && r < 1.)
+    | Ops.Bfloat16_prec _ ->
+        let r = Ops.round_to_prec p c in
+        Float.(r >= 0x1p-126 && r < 1.)
+    | Ops.Single_prec _ ->
+        let r = Int32.float_of_bits (Int32.bits_of_float c) in
+        Float.(r >= 0x1p-126 && r < 1.)
     | Ops.Double_prec _ -> Float.(c > 0. && c < 1.)
-    | _ -> false
+    | Ops.Void_prec | Ops.Byte_prec _ | Ops.Uint16_prec _ | Ops.Int32_prec _ | Ops.Uint32_prec _
+    | Ops.Int64_prec _ | Ops.Uint64_prec _ | Ops.Uint4x32_prec _ ->
+        false
+  in
+  Float.is_finite c && open_at_prec prec
+  && ((not (Ops.is_narrow_float prec)) || open_at_prec Ops.single)
 
 let gate_open ~decided ~prec op ((value, _) as gate) =
   match op with
