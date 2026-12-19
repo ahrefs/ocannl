@@ -31,7 +31,8 @@
 # resolves cuda), `liar_log` (reader resolves autotune_log=false), `baddune` (unbalanced parens),
 # `helper_to_scripted` (`helper_only` starts calling `Scripted_search.search`), `missing_ml`
 # (stanza linking `scripted_search` with no `.ml` file), `unterm_comment` (unterminated OCaml
-# comment in a `scripted_search`-linked test source).
+# comment in a `scripted_search`-linked test source), `quoted_ext_code` (`helper_only` carrying
+# `{%example|...|}` / `{%%example.item tag|...|tag}` quoted extensions in code).
 #
 # Cancellation boundary: cancelling a parity run is tested for the fork window, a stopped leader,
 # and several leaders polled in one pass. How a process reaper other than init treats an already
@@ -179,11 +180,21 @@ let () = Scripted_search.search (fun () ->
   Printf.eprintf "autotune-crown: routine=\"r_b\" outcome=searched crowned=\"F_sketch[mma-cpu 16x0x16]\" best_ms=3.2500\n")
 EOF
 cat >"$ops/helper_only".ml <<'EOF'
-(* Nested comment with false positives: (* Scripted_search.scripted *) "Scripted_search.search" '"' *)
+(* Nested comment with false positives: (* Scripted_search.scripted *) "Scripted_search.search" '"'
+   {%example|*) Scripted_search.search |}
+   {%%example.item tag|*) Scripted_search.scripted |tag} *)
+module Other = struct
+  module Scripted_search = struct
+    let search () = ()
+    let scripted () = ()
+  end
+end
 let _ = '"'
 let _ = "Scripted_search.scripted"
 let _ = {|Scripted_search.search|}
 let _ = Scripted_search.scripted_helper ()
+let _ = Other. Scripted_search.search ()
+let _ = Other.(* comment *)Scripted_search.scripted ()
 let () =
   Scripted_search.with_observed_identity (fun () ->
     let oc = open_out (Sys.getenv "TUNER_PARITY_HELPER_RAN") in
@@ -370,6 +381,13 @@ EOF
 variant unterm_comment "$ops/helper_only" .ml 's/$/\n(* unterminated comment/' \
   'unterminated comment in helper_only source' || fixture_ok=0
 { git -C "$R" checkout -q base &&
+  cat >"$ops/helper_only".ml <<'EOF'
+let _ = {%example|Scripted_search.scripted|}
+let _ = {%%example.item tag|Scripted_search.search|tag}
+let () = Scripted_search.with_observed_identity (fun () -> ())
+EOF
+  commit quoted_ext_code 'helper_only with quoted extensions in code'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
   git -C "$R" checkout -q --orphan orphan_branch &&
   printf 'orphan history\n' >"$R/README" &&
   commit orphan 'orphan history with identical tests' &&
@@ -377,7 +395,7 @@ variant unterm_comment "$ops/helper_only" .ml 's/$/\n(* unterminated comment/' \
   git -C "$R" branch -q -D orphan_branch; } || fixture_ok=0
 git -C "$R" checkout -q base || fixture_ok=0
 
-for t in same reordered dropped_stage plan_changed unbatched_ctrl parent_swapped retried_changed stdout_diff status_diff added_test empty_tests silent_both structural_only menu_only model_default_only block_str sleeper broken noconfig liar_backend liar_log baddune helper_to_scripted missing_ml unterm_comment orphan; do
+for t in same reordered dropped_stage plan_changed unbatched_ctrl parent_swapped retried_changed stdout_diff status_diff added_test empty_tests silent_both structural_only menu_only model_default_only block_str sleeper broken noconfig liar_backend liar_log baddune helper_to_scripted missing_ml unterm_comment quoted_ext_code orphan; do
   [ "$(git -C "$R" rev-parse "$t^{tree}" 2>/dev/null)" != "$(git -C "$R" rev-parse "base^{tree}" 2>/dev/null)" ] ||
     fixture_ok=0
 done
@@ -1106,11 +1124,19 @@ leg9() {
     'unterminated comment in test/operations/helper_only.ml'
   untouched
 
+  # Quoted extensions in code (checked via --list since plain ocamlc has no ppx for %example).
+  run --list base quoted_ext_code
+  expect_rc "--list excludes helper_only with quoted extensions in code" 0
+  lacks "--list excludes quoted_ext_code helper_only" "$out" 'helper_only'
+  has "--list reports quoted_ext_code helper_only on HELPER_ONLY line" "$err" \
+    'tuner-trace-parity: HELPER_ONLY (1 skipped, no Scripted_search.scripted/search): helper_only'
+  untouched
+
   # Negative control 1: disabling the source-call filter (selecting solely by linking
   # scripted_search) includes helper_only, runs it, and refuses base vs base on its empty trace.
-  local m_linkonly m_nostrip
+  local m_linkonly m_nostrip m_nodot m_noqext
   m_linkonly=$(mutated linkonly \
-    "  if (\$code =~ /(?<![A-Za-z0-9_'.])Scripted_search\\s*\\.\\s*(?:scripted|search)(?![A-Za-z0-9_'])/) {" \
+    '  if ($matched) {' \
     '  if (1) {') ||
     { harness_abandon "cannot write linkonly mutant"; return; }
   run_with "$m_linkonly" --list base base
@@ -1138,6 +1164,35 @@ leg9() {
   run_with "$m_nostrip" --list base base
   expect_rc "no-strip mutant --list exits 0" 0
   has "no-strip mutant falsely includes helper_only via comment/string references (proves lexer strip is load-bearing)" \
+    "$out" 'helper_only'
+  untouched
+
+  # Negative control 3: dropping the across-whitespace leading-dot guard lets
+  # `Other. Scripted_search.search` / `Other.(* comment *)Scripted_search.scripted` match.
+  m_nodot=$(mutated nodot \
+    '    if (substr($code, 0, $-[0]) !~ /\.\s*\z/) {' \
+    '    if (1) {') ||
+    { harness_abandon "cannot write nodot mutant"; return; }
+  run_with "$m_nodot" --list base base
+  expect_rc "no-leading-dot mutant --list exits 0" 0
+  has "no-leading-dot mutant falsely includes helper_only via Other. Scripted_search (proves leading-dot guard is load-bearing)" \
+    "$out" 'helper_only'
+  untouched
+
+  # Negative control 4: restricting match_quoted_opener to plain `{tag|...|tag}` lets quoted
+  # extensions inside comments (`(* {%example|*) Scripted_search.search |} *)`) and in code
+  # (`{%example|Scripted_search.scripted|}`) falsely match helper_only.
+  m_noqext=$(mutated noqext \
+    '  if ($$s_ref =~ /\G\{(?:%%?[ \t\r\n]*[A-Za-z_][A-Za-z0-9_'\'']*(?:\.[A-Za-z_][A-Za-z0-9_'\'']*)*(?:[ \t\r\n]+([a-z_]*)|[ \t\r\n]*)|([a-z_]*))\|/g) {' \
+    '  if ($$s_ref =~ /\G\{([a-z_]*)\|/g) {') ||
+    { harness_abandon "cannot write noqext mutant"; return; }
+  run_with "$m_noqext" --list base base
+  expect_rc "no-quoted-ext mutant --list on base (comment form)" 0
+  has "no-quoted-ext mutant falsely includes helper_only via quoted extension in comment" \
+    "$out" 'helper_only'
+  run_with "$m_noqext" --list base quoted_ext_code
+  expect_rc "no-quoted-ext mutant --list on quoted_ext_code" 0
+  has "no-quoted-ext mutant falsely includes helper_only via quoted extension in code" \
     "$out" 'helper_only'
   untouched
 }

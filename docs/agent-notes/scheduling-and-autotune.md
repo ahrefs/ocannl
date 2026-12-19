@@ -4114,8 +4114,8 @@ files.
   (ahrefs/ocannl#2666) and any refactor of `tune_in_stream_scope` whose goldens only sample the
   search. In one throwaway worktree per invocation, at the same path, it derives the scripted tuner
   tests from `test/operations/dune` stanzas linking `scripted_search` whose `test/operations/<name>.ml`
-  source (after stripping OCaml comments, strings, quoted strings and char literals) references
-  `Scripted_search.scripted` or `Scripted_search.search`, minus the closed, single-owner
+  source (after stripping OCaml comments, strings, quoted strings/extensions and char literals)
+  references `Scripted_search.scripted` or `Scripted_search.search`, minus the closed, single-owner
   expected-noise set in `expected_noise_reason` (`autotune_fission_sketch`,
   `autotune_replay_fallback`, `autotune_round_expansion`, `autotune_seeded_seed`,
   `autotune_seeded_singles`, `autotune_sketch_placements`, `helper_context_census`, named on stderr

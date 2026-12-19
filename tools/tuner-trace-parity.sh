@@ -28,10 +28,12 @@
 #   is read from the revision's git tree (absent file, non-blob entry, or unterminated OCaml
 #   comment, regular string, or quoted string refuses the run with exit 2).
 #   Recognised forms (closed allowlist): after stripping OCaml nested `(* ... *)` comments
-#   (tracking regular strings, quoted strings and char literals inside comments), `"..."` strings,
-#   `{id|...|id}` quoted strings, and `'...'` char literals, the source must contain a qualified
-#   reference `Scripted_search.scripted` or `Scripted_search.search` (allowing whitespace around
-#   `.`, bounded against adjacent identifier characters and leading `.`).
+#   (tracking regular strings, quoted strings, quoted extensions and char literals inside
+#   comments), `"..."` strings, `{id|...|id}` quoted strings, `{%ext|...|}` / `{%%ext id|...|id}`
+#   quoted extensions, and `'...'` char literals, the source must contain a qualified reference
+#   `Scripted_search.scripted` or `Scripted_search.search` (allowing whitespace/comments around
+#   `.`, bounded against adjacent identifier characters and a preceding `.` across whitespace or
+#   comments).
 #   Deliberately NOT covered: `open Scripted_search`, local opens `Scripted_search.(...)`, module
 #   aliases (`module S = Scripted_search`), secondary modules in multi-module stanzas, or tests
 #   that do not link `scripted_search` (such as direct `Autotune.on_batch_wall` tests). Stanzas
@@ -561,6 +563,16 @@ use warnings;
 
 my ($short_sha, $in_f, $batch_f, $out_cmp, $out_helper) = @ARGV;
 
+sub match_quoted_opener {
+  my ($s_ref, $i) = @_;
+  pos($$s_ref) = $i;
+  if ($$s_ref =~ /\G\{(?:%%?[ \t\r\n]*[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*(?:[ \t\r\n]+([a-z_]*)|[ \t\r\n]*)|([a-z_]*))\|/g) {
+    my $tag = defined($1) ? $1 : (defined($2) ? $2 : "");
+    return ($tag, pos($$s_ref));
+  }
+  return ();
+}
+
 sub strip_ocaml {
   my ($s, $label) = @_;
   my $len = length($s);
@@ -601,10 +613,10 @@ sub strip_ocaml {
         next;
       }
       if ($c eq "{") {
-        pos($s) = $i;
-        if ($s =~ /\G\{([a-z_]*)\|/g) {
-          my $end_tok = "|$1}";
-          my $pos = index($s, $end_tok, pos($s));
+        my ($tag, $after) = match_quoted_opener(\$s, $i);
+        if (defined $tag) {
+          my $end_tok = "|$tag}";
+          my $pos = index($s, $end_tok, $after);
           die "unterminated quoted string in comment in $label\n" if $pos < 0;
           $i = $pos + length($end_tok);
           next;
@@ -648,10 +660,10 @@ sub strip_ocaml {
       next;
     }
     if ($c eq "{") {
-      pos($s) = $i;
-      if ($s =~ /\G\{([a-z_]*)\|/g) {
-        my $end_tok = "|$1}";
-        my $pos = index($s, $end_tok, pos($s));
+      my ($tag, $after) = match_quoted_opener(\$s, $i);
+      if (defined $tag) {
+        my $end_tok = "|$tag}";
+        my $pos = index($s, $end_tok, $after);
         die "unterminated quoted string literal in $label\n" if $pos < 0;
         $i = $pos + length($end_tok);
         $out .= " ";
@@ -707,7 +719,14 @@ for my $name (@names) {
   die "missing record terminator after test/operations/$name.ml at $short_sha\n"
     unless defined($n) && $n == 1 && $nl eq "\n";
   my $code = strip_ocaml($src, "test/operations/$name.ml at $short_sha");
-  if ($code =~ /(?<![A-Za-z0-9_'.])Scripted_search\s*\.\s*(?:scripted|search)(?![A-Za-z0-9_'])/) {
+  my $matched = 0;
+  while ($code =~ /(?<![A-Za-z0-9_'])Scripted_search\s*\.\s*(?:scripted|search)(?![A-Za-z0-9_'])/g) {
+    if (substr($code, 0, $-[0]) !~ /\.\s*\z/) {
+      $matched = 1;
+      last;
+    }
+  }
+  if ($matched) {
     push @cmp, $name;
   } else {
     push @helper, $name;
