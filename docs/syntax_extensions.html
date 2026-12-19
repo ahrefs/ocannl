@@ -2108,6 +2108,25 @@ default, tensors in the <code>%cd</code> syntax refer to their value
 nodes. The forward and backprop code accesses manage roots (via the
 <code>Tensor.consume_forward_code</code> and
 <code>Tensor.consume_backprop_code</code> functions).</p>
+<p>A <code>.value</code>, <code>.grad</code>, <code>.merge</code> or
+<code>.grad.merge</code> operand may be wrapped in
+<code>if ... then ... else ...</code>, <code>match ... with ...</code>,
+<code>let open M in ...</code> or <code>let module M = ... in ...</code>
+(and nestings of those), or applied directly to a non-identifier tensor
+expression such as <code>(if c then a else b).value</code>:
+<code>%cd</code> evaluates the underlying tensor expression once and
+binds it to a fresh temporary that cannot capture user variables.
+Wrapped and non-identifier <code>.value</code> operands embed forward
+code for the runtime-selected tensor only (matching bare
+<code>t.value</code>), whereas <code>.grad</code>, <code>.merge</code>
+and <code>.grad.merge</code> do not embed forward code (matching their
+bare forms). <code>.value</code> and <code>.grad</code> are accepted on
+both RHS and LHS; <code>.merge</code> and <code>.grad.merge</code> are
+RHS-only (merge buffers cannot be assigned to). All branches of an
+<code>if</code> or <code>match</code> must agree on their operand kind;
+mixing incompatible branches (for example <code>.value</code> and
+<code>.grad</code>, or a tensor and an array) is a compile-time error
+naming the form.</p>
 <p>For example, in a data-parallel computation, gradients of the same
 param <code>p</code> can be merged across devices using the code
 <code>p.grad =+ p.grad.merge</code>, combined with an explicit
