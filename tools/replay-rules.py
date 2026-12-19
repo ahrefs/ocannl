@@ -6,6 +6,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from dune_sexp import ParseError as DuneParseError, parse as parse_dune_sexp
+
 if os.environ.pop('REPLAY_RULES_COERCE_UNSET', None):
     os.environ.pop('PYTHONCOERCECLOCALE', None)
 
@@ -57,68 +60,11 @@ def options(argv, names, flags=()):
 
 # --- dune's printed S-expressions -------------------------------------------
 
-def unquote(s):
-    out, i = [], 1
-    simple = {'n': '\n', 't': '\t', 'r': '\r', 'b': '\b', '\\': '\\', '"': '"', "'": "'", ' ': ' '}
-    while i < len(s) - 1:
-        c = s[i]
-        if c != '\\':
-            out.append(c)
-            i += 1
-            continue
-        n = s[i + 1]
-        if n in simple:
-            out.append(simple[n])
-            i += 2
-        elif n.isdigit():
-            out.append(chr(int(s[i + 1:i + 4])))
-            i += 4
-        elif n == 'x':
-            out.append(chr(int(s[i + 2:i + 4], 16)))
-            i += 4
-        elif n == '\n':
-            i += 2
-            while i < len(s) - 1 and s[i] in ' \t':
-                i += 1
-        else:
-            out.append(c)
-            i += 1
-    return ''.join(out)
-
-
 def parse_all(text):
-    stack, top, i, n = [], [], 0, len(text)
-    cur = top
-    while i < n:
-        c = text[i]
-        if c in ' \t\r\n':
-            i += 1
-        elif c == '(':
-            stack.append(cur)
-            new = []
-            cur.append(new)
-            cur = new
-            i += 1
-        elif c == ')':
-            if not stack:
-                die(126, 'unbalanced dune rules output')
-            cur = stack.pop()
-            i += 1
-        elif c == '"':
-            j = i + 1
-            while j < n and text[j] != '"':
-                j += 2 if text[j] == '\\' else 1
-            cur.append(unquote(text[i:j + 1]))
-            i = j + 1
-        else:
-            j = i
-            while j < n and text[j] not in ' \t\r\n()"':
-                j += 1
-            cur.append(text[i:j])
-            i = j
-    if stack:
-        die(126, 'unterminated dune rules output')
-    return top
+    try:
+        return parse_dune_sexp(text, label='dune rules output')
+    except DuneParseError as e:
+        die(126, str(e))
 
 
 def fields(rule):

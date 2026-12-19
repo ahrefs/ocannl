@@ -34,7 +34,7 @@
 # affected-reads: .github/workflows/gh-pages-api.yml --only '^depexts$'
 # affected-reads: docs/agent-notes/build-and-test.md --only '^dispatch-guard$'
 # affected-reads: tools/ci-failed-rules.sh --only '^host-evidence$'
-# affected-reads: tools/ci-shard-shard.py tools/ci-shard-weigh.py tools/ci-shard-merge-weights.py tools/ci-shard-check-gap.py tools/dune_trace_csexp.py
+# affected-reads: tools/ci-shard-shard.py tools/ci-shard-weigh.py tools/ci-shard-merge-weights.py tools/ci-shard-check-gap.py tools/dune_trace_csexp.py tools/dune_sexp.py
 # ocannl-harness: standalone
 # Usage: test/operations/ci_matrix.sh [--only REGEX|--list-legs|--keep|--help]
 set -eu

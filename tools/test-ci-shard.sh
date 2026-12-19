@@ -35,7 +35,7 @@
 #
 # On no dune alias, like its siblings in CI's shell-harness job: the subject
 # runs `python3` under that exact name, which a host without one skips.
-# affected-reads: tools/ci-shard-shard.py tools/ci-shard-weigh.py tools/ci-shard-merge-weights.py tools/ci-shard-check-gap.py tools/dune_trace_csexp.py
+# affected-reads: tools/ci-shard-shard.py tools/ci-shard-weigh.py tools/ci-shard-merge-weights.py tools/ci-shard-check-gap.py tools/dune_trace_csexp.py tools/dune_sexp.py
 
 set -u
 
@@ -124,7 +124,7 @@ PY
 install_py_helpers() {
   cp "$HERE/ci-shard-shard.py" "$HERE/ci-shard-weigh.py" \
      "$HERE/ci-shard-merge-weights.py" "$HERE/ci-shard-check-gap.py" \
-     "$HERE/dune_trace_csexp.py" "$repo/tools/"
+     "$HERE/dune_trace_csexp.py" "$HERE/dune_sexp.py" "$repo/tools/"
 }
 install_subject "$SRC"
 install_py_helpers
@@ -781,8 +781,48 @@ train_refused "a member named twice" 'names train-a twice' \
 (alias (name train) (deps (alias train-a) (alias train-a)))'
 train_refused "an include it cannot read" 'include stanza' \
   '(include train.inc)'
-train_refused "a block comment it does not skip" 'comment' \
+train_refused "a top-level #| atom (not a Dune block comment)" 'a form that is not a stanza' \
   '#| (alias (name train) (deps (alias train-a))) |#'
+# Dune s-expression reader parity (TL-4, gh-ocannl-2940): in Dune's lexer, `;`
+# is the only comment syntax (`#|` is an ordinary atom and `#;` is atom `#`
+# followed by a `;` end-of-line comment), and quoted strings decode Dune's
+# escapes (`\xHH`, `\ddd`, `\n`, `\%`, line continuations) while failing closed
+# on unknown escapes, out-of-range decimal escapes, and block strings.
+python3 - "$repo/test/train_fixture/dune" "$HERE" <<'PY_TL4'
+import sys
+sys.path.insert(0, sys.argv[2])
+import dune_sexp
+
+sample = (
+    '(rule (alias "train-\\x61") (action (echo #| "a\\nb\\%c\\\n   d")))\n'
+    '(rule (alias train-b) (action (echo #;\n)))\n'
+    '(alias (name train) (deps (alias "train-\\097") (alias train-b)))\n'
+)
+parsed = dune_sexp.parse(sample, label='tl4-sample')
+assert parsed == [
+    ['rule', ['alias', 'train-a'], ['action', ['echo', '#|', 'a\nb%cd']]],
+    ['rule', ['alias', 'train-b'], ['action', ['echo', '#']]],
+    ['alias', ['name', 'train'], ['deps', ['alias', 'train-a'], ['alias', 'train-b']]],
+], f'unexpected parse: {parsed!r}'
+open(sys.argv[1], 'w').write(sample)
+PY_TL4
+tl4_out=$(OCANNL_TOOL_CI_SHARD_DUNE="$TMP/no-such-dune" subject targets 1/1 train 2>"$TMP/tl4.err")
+tl4_rc=$?
+tl4_want="@@sub2/train-sub
+@@test/train_fixture/train-a
+@@test/train_fixture/train-b"
+[ "$tl4_rc" = 0 ] && [ "$(printf '%s\n' "$tl4_out" | sort)" = "$(printf '%s\n' "$tl4_want" | sort)" ]
+report $? "train: Dune reader accepts #| atoms, #; line comments and Dune string escapes (\\xHH, \\ddd, \\n, \\%, continuation)" \
+  "exit $tl4_rc; out=$tl4_out; err=$(cat "$TMP/tl4.err")"
+train_refused "a #; comment eating closing parens on the same line (Dune semantics)" 'unbalanced' \
+  '(rule (alias train-a) (action (echo #;)))'
+train_refused "an unknown string escape rejected by Dune" 'unknown escape sequence' \
+  '(rule (alias "train-\q") (action (progn)))'
+train_refused "an out-of-range decimal string escape rejected by Dune" 'out of range' \
+  '(rule (alias "train-\256") (action (progn)))'
+train_refused "a multiline block string refused fail-closed" 'multiline block string' \
+  '(rule (alias train-a) (action (echo "\| hello)))'
+reset_train_dune
 root_dune=$(cat "$repo/dune")
 : >"$repo/dune"
 train_refused "no aggregate anywhere" 'no tracked dune file defines a train aggregate' ''

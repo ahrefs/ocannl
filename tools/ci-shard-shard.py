@@ -2,6 +2,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from dune_sexp import ParseError as DuneParseError, parse as parse_dune_sexp
+
 mode, k, n, kind, suite, split_dir, default_weight, table, train_table, root, wall_table, min_weight \
     = sys.argv[1:13]
 # The here-string ends the text with one newline of its own.
@@ -89,46 +92,10 @@ def main_units():
 
 
 def sexps(path):
-    # A dune file as nested lists of strings: atoms and quoted strings alike
-    # (dune reads `"train"` as `train`), `;` comments dropped.
-    code, i, stack = open(path).read(), 0, [[]]
-    atom = re.compile(r'[^\s()";]+')
-    while i < len(code):
-        c = code[i]
-        if c.isspace():
-            i += 1
-        elif c == ';':
-            j = code.find('\n', i)
-            i = len(code) if j < 0 else j
-        elif code.startswith('#|', i) or code.startswith('#;', i):
-            die('%s uses a %s comment, which this reader does not skip; teach it' % (path, code[i:i + 2]))
-        elif c == '(':
-            stack.append([])
-            i += 1
-        elif c == ')':
-            if len(stack) == 1:
-                die('%s: unbalanced )' % path)
-            done = stack.pop()
-            stack[-1].append(done)
-            i += 1
-        elif c == '"':
-            j, value = i + 1, []
-            while j < len(code) and code[j] != '"':
-                if code[j] == '\\':
-                    j += 1
-                value.append(code[j:j + 1])
-                j += 1
-            if j >= len(code):
-                die('%s: unterminated string' % path)
-            stack[-1].append(''.join(value))
-            i = j + 1
-        else:
-            m = atom.match(code, i)
-            stack[-1].append(m[0])
-            i = m.end()
-    if len(stack) != 1:
-        die('%s: unbalanced (' % path)
-    return stack[0]
+    try:
+        return parse_dune_sexp(open(path).read(), label=path)
+    except DuneParseError as e:
+        die(str(e))
 
 
 def train_stanzas(stanzas, d, path, seen):
