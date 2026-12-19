@@ -7926,6 +7926,37 @@ module Search_state_parts = struct
         Option.bind plan.sp_start ~f:(fun start ->
             Option.bind (List.Assoc.find pre_of ~equal:equal_seg_key key) ~f:(fun pre ->
                 Option.map (start.decide pre) ~f:(fun p -> (key, p)))))
+
+  (* Phase 6 (driver-free): recombination best-single selection, composite spec builder, and playoff
+     contender selection (G13 stage e, AT-5 step 8). *)
+  let best_single_for_state (fs : fiss_sketch_state) ~fine_ok key =
+    List.filter fs.fiss_single_results ~f:(fun (k, fine, _) ->
+        equal_seg_key k key && (fine_ok || not fine))
+    |> List.min_elt ~compare:(fun (_, _, (_, a)) (_, _, (_, b)) -> Float.compare a b)
+    |> Option.map ~f:(fun (_, _, (p, _)) -> (key, p))
+
+  let composite_spec (seeds : seed_enumeration) ~fine entries =
+    Fiss (F_sketch { plan = plan_of_seeds seeds ~fine; entries; staff = []; fine })
+
+  let playoff_contenders_state ~(cfg : search_settings) (fs : fiss_sketch_state) ~fine_ok ~current
+      key =
+    let singles =
+      List.filter_map fs.fiss_single_results ~f:(fun (k, fine, (p, ms)) ->
+          if equal_seg_key k key && (fine_ok || not fine) then Some (p, ms) else None)
+      |> List.sort ~compare:(fun (_, a) (_, b) -> Float.compare a b)
+    in
+    match singles with
+    | [] -> []
+    | (_, best_ms) :: _ ->
+        List.fold singles ~init:[] ~f:(fun acc (p, ms) ->
+            if
+              Float.(ms <= best_ms *. (1. +. cfg.playoff_margin))
+              && (not (Poly.equal p current))
+              && not (List.mem acc p ~equal:Poly.equal)
+            then p :: acc
+            else acc)
+        |> List.rev
+        |> Fn.flip List.take cfg.playoff_width
 end
 
 (* gh-ocannl-1421: how a lowering's code accesses each tensor node -- ["r"], ["w"], ["rw"], or ["-"]
@@ -12436,6 +12467,227 @@ module Make (D : Driver) = struct
       sw_sr_running_ms = !sr_running_ms;
     }
 
+  (* Phase 6 (recombination and playoff): cross-segment sketch/split recombination and coordinate-
+     descent composite playoff with near-tie finals (gh-ocannl-574, gh-ocannl-1166,
+     gh-ocannl-1665). *)
+  let try_composite (env : search_env) (st : search_state) (seeds : seed_enumeration) ~fine entries
+      =
+    Option.map
+      (timed_of (try_spec env st (composite_spec seeds ~fine entries)))
+      ~f:(fun (((c : compiled), ms) as r) ->
+        admit_beam ~beam_width:env.cfg.beam_width st r;
+        (entries, fine, ms, Some c.digest_after))
+
+  (* gh-ocannl-1665: whether [alternate] (read [alt_ms]) replaces [incumbent] (read [incumbent_ms]),
+     each with the digest its window timed when known. *)
+  let playoff_swaps (env : search_env) (st : search_state) (seeds : seed_enumeration) ~fine ~key
+      ~incumbent ~incumbent_ms ~incumbent_digest ~alternate ~alt_ms ~alt_digest =
+    let contender entries digest =
+      lazy (finals_contender st (composite_spec seeds ~fine entries) digest)
+    in
+    match
+      finals_settle env st ~what:"playoff finals" ~counts:st.fiss_sketch.playoff_finals
+        ~incumbent:(contender incumbent incumbent_digest, incumbent_ms)
+        ~challenger:(contender alternate alt_digest, alt_ms)
+    with
+    | `Readings (swap, why) ->
+        logf "playoff: segment %s: %s (%.4f ms %s %.4f ms%s)" (seg_key_tag key)
+          (if swap then "the alternate replaces the incumbent" else "the incumbent stays")
+          alt_ms
+          (if swap then "<" else ">=")
+          incumbent_ms why;
+        swap
+    | `Finals (swap, finals_ms, other_ms) ->
+        logf
+          "playoff: segment %s: %s in shared windows (%.4f ms against %.4f ms; %.4f ms and %.4f ms \
+           in the search)"
+          (seg_key_tag key)
+          (if swap then "the alternate replaces the incumbent" else "the incumbent stays")
+          finals_ms other_ms alt_ms incumbent_ms;
+        swap
+
+  let run_recombination_and_playoff (env : search_env) (st : search_state)
+      (seeds : seed_enumeration) (sweeps : sweep_results) =
+    let staffed = env.cfg.staffed_singles in
+    (* At most three composites, each proposed only if its singles justify it: no total to announce,
+       so no phase line either; a composite's attempt still counts and can print. *)
+    progress_phase_begin env st Recombine None;
+    Option.iter (seeded_ms st.digests) ~f:(fun ms ->
+        logf "seeded untuned plan: %.4f ms (gh-ocannl-1388 floor)" ms);
+    (match default_ms st.digests with
+    | Some ms -> logf "untuned-default pipeline: %.4f ms (gh-ocannl-552 reference)" ms
+    | None ->
+        logf
+          "untuned-default pipeline: not timed (gated to a form outside the pool, not seeded, \
+           failed, or not dispatched)");
+    (* Cross-segment recombination: the singles time every parameter set unmasked, but the best full
+       routine may sketch several segments at once. One extra composite candidate applies each keyed
+       segment's best-timed single simultaneously — informed by the singles' own timings, where the
+       full cartesian product would be exponential. *)
+    let best_single_for ~fine_ok key = best_single_for_state st.fiss_sketch ~fine_ok key in
+    (* Staffed, the running composite is the recombination: each key's choice is its fastest single
+       in its own sweep's backdrop, where per-key minima over every backdrop would compare times
+       taken around different composites. *)
+    let recombined =
+      if staffed then sweeps.sw_coarse_running
+      else
+        List.filter_map seeds.se_fiss_sketch_entries ~f:(fun (key, _) ->
+            best_single_for ~fine_ok:false key)
+    in
+    (* A staffed composite window admitted during the sweep stays the outcome, published there
+       (Codex P2 on PR #1215): the running composite can shrink back to one key after it, when a
+       later key's bare single replaced it, and the window still completed. *)
+    let composite_window_timed = staffed && Poly.equal st.fiss_sketch.fs_composite `Timed in
+    (* Missing singles justify undecided only when every missing coarse key had a viable window
+       refused and no later equivalent single supplied a measurement. A refusal from an unrelated
+       segment or family cannot excuse a missing proposal. *)
+    st.fiss_sketch.fs_composite <-
+      (if List.length recombined >= 2 then `Proposed
+       else if
+         List.length seeds.se_fiss_sketch_entries >= 2
+         && List.for_all seeds.se_fiss_sketch_entries ~f:(fun (key, _) ->
+             List.Assoc.mem recombined key ~equal:equal_seg_key
+             || Hash_set.mem st.fiss_sketch.coarse_single_refused key
+                && not (Hash_set.mem st.fiss_sketch.coarse_single_measured key))
+       then `Singles_refused
+       else `Ineligible);
+    (* Staffed, the last accepted window already timed the running composite -- the last key's
+       winning staffed single schedules every key's choice -- so it is the coarse composite's
+       outcome, stated here rather than re-derived from a label. Only a composite no window has
+       timed yet (the seeded plan's choices, every sweep refused) is tried. *)
+    let coarse_composite =
+      if not (Poly.equal st.fiss_sketch.fs_composite `Proposed) then None
+      else
+        match (staffed, sweeps.sw_coarse_running_ms) with
+        | true, Some ms ->
+            st.fiss_sketch.fs_composite <- `Timed;
+            Some (recombined, false, ms, None)
+        | true, None | false, _ -> try_composite env st seeds ~fine:false recombined
+    in
+    if composite_window_timed then st.fiss_sketch.fs_composite <- `Timed;
+    (* The fine composite (gh-ocannl-574): the fine winner in a multi-segment routine needs the
+       freed site's best AND the other segments' bests in one candidate. Keys address the fine
+       segmentation; segments unchanged by the finer cuts share their digest with the coarse
+       segmentation, so their coarse-timed bests staff the composite directly (the segment code
+       behind a digest is identical, hence the parameters transfer). Proposed only when a fine
+       single was actually timed — otherwise the composite is the coarse one plus extra launches. *)
+    let fine_recombined =
+      if List.exists st.fiss_sketch.fiss_single_results ~f:(fun (_, fine, _) -> fine) then
+        List.filter_map seeds.se_fine_all_entries ~f:(fun (key, _) ->
+            best_single_for ~fine_ok:true key)
+      else []
+    in
+    (* Staffed, the fine sweep's composite: timed by its last accepted window, which a fine single's
+       acceptance is the only way to set, so a fine single was timed. *)
+    let fine_composite =
+      match (staffed, sweeps.sw_fine_running_ms) with
+      | true, Some ms when List.length sweeps.sw_fine_running >= 2 ->
+          Some (sweeps.sw_fine_running, true, ms, None)
+      | true, _ -> None
+      | false, _ ->
+          if List.length fine_recombined >= 2 then
+            try_composite env st seeds ~fine:true fine_recombined
+          else None
+    in
+    (* Multi-site split-reduce recombination: apply each detected site's best-timed [num_blocks]
+       simultaneously — the sites are distinct statements, so their preludes compose. Same rationale
+       as the sketch recombination above: singles keep every value unmasked, one composite recovers
+       the combination. *)
+    let recombined =
+      List.filter_map seeds.se_sr_sites ~f:(fun s ->
+          List.filter st.split_reduce.sr_single_results ~f:(fun (s2, _, _) ->
+              Idx.equal_symbol s2.sr_axis s.sr_axis)
+          |> List.min_elt ~compare:(fun (_, _, a) (_, _, b) -> Float.compare a b)
+          |> Option.map ~f:(fun (s2, b, _) -> (s2, b)))
+    in
+    (* Staffed, the running split composite, timed by its last accepted window when that schedules
+       every site. *)
+    let recombined = if staffed then sweeps.sw_sr_running else recombined in
+    (* As for the sketch composite above, a staffed multi-site window admitted during the sweep
+       keeps the outcome eligible and timed, whatever the running composite ended as. *)
+    let eligible_now = List.length recombined >= 2 in
+    st.split_reduce.sr_composite_eligible <-
+      (staffed && st.split_reduce.sr_composite_eligible) || eligible_now;
+    if eligible_now then
+      if staffed && Option.is_some sweeps.sw_sr_running_ms then
+        st.split_reduce.sr_composite_timed <- true
+      else
+        Option.iter
+          (timed_of (try_spec env st (Fiss (F_split { sites = recombined; staff = [] }))))
+          ~f:(admit_beam ~beam_width:env.cfg.beam_width st);
+    (* The composite playoff (gh-ocannl-1166), after every recombination composite so the [playoff]
+       progress phase holds only its windows: starting from the faster timed composite, each key in
+       turn tries its near-tie singles in the composite's place, and an alternate that beats the
+       incumbent becomes the incumbent the later keys build on. Coordinate descent over the keys, at
+       most [playoff_width] alternates each, so the cost is linear in the keyed segments rather than
+       the cartesian product the recombination avoids.
+
+       gh-ocannl-1665: the alternate's window and the incumbent's are different windows, the
+       incumbent's taken earlier -- the comparison the beam finals replaced for the crown
+       (gh-ocannl-1635), and one segment's swap is a difference of the size a window's offset makes.
+       So an alternate whose reading is within [finals_contenders]' margin of the incumbent's
+       (config [autotune_finals_margin]) is decided by a finals of the two: [finals_readings]
+       re-times both in adjacent windows, and [finals_crown] decides, ties to the faster first
+       reading (the incumbent on equal readings). Outside the margin, or with the margin off, the
+       readings decide as before: a gap wider than the offsets the margin allows for. A finals that
+       cannot decide -- the budget allows no recompile, or a contender has no admitted finals reading
+       -- falls back to the readings too. The incumbent keeps its search reading either way, as the
+       beam finals' crown does, so the next alternate's near-tie test reads the same numbers the beam
+       ranks. The finals' windows count in [fiss_sketch_playoff_finals_timed], not in
+       [fiss_sketch_playoff_timed], and run in the [playoff] progress phase. *)
+    (* With width 0 the playoff, its progress phase included, is skipped outright: the search times
+       exactly what it timed before the playoff existed (gh-ocannl-1259). *)
+    match
+      List.min_elt
+        (List.filter_opt [ coarse_composite; fine_composite ])
+        ~compare:(fun (_, _, a, _) (_, _, b, _) -> Float.compare a b)
+    with
+    | _ when env.cfg.playoff_width = 0 -> ()
+    | None -> ()
+    | Some (entries, fine, ms, digest) ->
+        progress_phase_begin env st Playoff None;
+        ignore
+          (List.fold entries ~init:(entries, ms, digest)
+             ~f:(fun ((incumbent, _, _) as state) (key, _) ->
+               let current = List.Assoc.find_exn incumbent ~equal:equal_seg_key key in
+               (* gh-ocannl-1138: a key whose staffed sweep ran against exactly this incumbent's
+                  other choices timed its contenders inside it already; re-timing them would compile
+                  the same code again. *)
+               let swept_here =
+                 Option.exists
+                   (List.Assoc.find
+                      (if fine then sweeps.sw_fine_swept_against else sweeps.sw_coarse_swept_against)
+                      ~equal:equal_seg_key key)
+                   ~f:(fun staff -> List.equal Poly.equal staff (without_seg_key key incumbent))
+               in
+               List.fold
+                 (if swept_here then []
+                  else
+                    playoff_contenders_state ~cfg:env.cfg st.fiss_sketch ~fine_ok:fine ~current key)
+                 ~init:state
+                 ~f:(fun ((incumbent, incumbent_ms, incumbent_digest) as state) p ->
+                   (* What [p] would replace: [current] until an earlier alternate of this key
+                      swapped in. *)
+                   let replaced = List.Assoc.find_exn incumbent ~equal:equal_seg_key key in
+                   let alternate =
+                     List.map incumbent ~f:(fun (k, q) ->
+                         if equal_seg_key k key then (k, p) else (k, q))
+                   in
+                   match try_composite env st seeds ~fine alternate with
+                   | None -> state
+                   | Some (_, _, alt_ms, alt_digest) ->
+                       if
+                         playoff_swaps env st seeds ~fine ~key ~incumbent ~incumbent_ms
+                           ~incumbent_digest ~alternate ~alt_ms ~alt_digest
+                       then (
+                         st.fiss_sketch.n_playoff_swaps <- st.fiss_sketch.n_playoff_swaps + 1;
+                         logf "playoff: segment %s: %s replaces %s" (seg_key_tag key)
+                           (spec_label (Whole (W_sketch p)))
+                           (spec_label (Whole (W_sketch replaced)));
+                         (alternate, alt_ms, alt_digest))
+                       else state))
+            : (seg_key * sketch_params) list * float * string option)
+
   let tune_in_stream_scope ~settings_guard ~timing_state ?name ?search ?beam_width ?rounds ?repeats
       ?timing ?seed_block_sizes ?cache_dir ?keep_fraction ?max_split_reduce_sites ?timing_ctx
       ?abandon ?call_budget ?report ctx comp bindings : searched =
@@ -12643,259 +12895,10 @@ module Make (D : Driver) = struct
             progress_stage env.inst "seed_enumeration";
             let seed_inputs = seed_menu_inputs_of env st in
             let seeds = enumerate_seeds seed_inputs ~seeded_plan_value:env.base.seeded_plan_value in
-            let staffed = env.cfg.staffed_singles in
             progress_phase_begin env st Seeds (Some seeds.se_total_candidates);
             List.iter seeds.se_pre_sweep_specs ~f:(run_seed env st);
             let sweeps = run_sweeps env st seed_inputs seeds in
-            (* At most three composites, each proposed only if its singles justify it: no total to
-               announce, so no phase line either; a composite's attempt still counts and can
-               print. *)
-            progress_phase_begin env st Recombine None;
-            Option.iter (seeded_ms st.digests) ~f:(fun ms ->
-                logf "seeded untuned plan: %.4f ms (gh-ocannl-1388 floor)" ms);
-            (match default_ms st.digests with
-            | Some ms -> logf "untuned-default pipeline: %.4f ms (gh-ocannl-552 reference)" ms
-            | None ->
-                logf
-                  "untuned-default pipeline: not timed (gated to a form outside the pool, not \
-                   seeded, failed, or not dispatched)");
-            (* Cross-segment recombination: the singles time every parameter set unmasked, but the
-               best full routine may sketch several segments at once. One extra composite candidate
-               applies each keyed segment's best-timed single simultaneously — informed by the
-               singles' own timings, where the full cartesian product would be exponential. *)
-            let best_single_for ~fine_ok key =
-              List.filter st.fiss_sketch.fiss_single_results ~f:(fun (k, fine, _) ->
-                  equal_seg_key k key && (fine_ok || not fine))
-              |> List.min_elt ~compare:(fun (_, _, (_, a)) (_, _, (_, b)) -> Float.compare a b)
-              |> Option.map ~f:(fun (_, _, (p, _)) -> (key, p))
-            in
-            (* Staffed, the running composite is the recombination: each key's choice is its fastest
-               single in its own sweep's backdrop, where per-key minima over every backdrop would
-               compare times taken around different composites. *)
-            let recombined =
-              if staffed then sweeps.sw_coarse_running
-              else
-                List.filter_map seeds.se_fiss_sketch_entries ~f:(fun (key, _) ->
-                    best_single_for ~fine_ok:false key)
-            in
-            (* A staffed composite window admitted during the sweep stays the outcome, published
-               there (Codex P2 on PR #1215): the running composite can shrink back to one key after
-               it, when a later key's bare single replaced it, and the window still completed. *)
-            let composite_window_timed = staffed && Poly.equal st.fiss_sketch.fs_composite `Timed in
-            (* Missing singles justify undecided only when every missing coarse key had a viable
-               window refused and no later equivalent single supplied a measurement. A refusal from
-               an unrelated segment or family cannot excuse a missing proposal. *)
-            st.fiss_sketch.fs_composite <-
-              (if List.length recombined >= 2 then `Proposed
-               else if
-                 List.length seeds.se_fiss_sketch_entries >= 2
-                 && List.for_all seeds.se_fiss_sketch_entries ~f:(fun (key, _) ->
-                     List.Assoc.mem recombined key ~equal:equal_seg_key
-                     || Hash_set.mem st.fiss_sketch.coarse_single_refused key
-                        && not (Hash_set.mem st.fiss_sketch.coarse_single_measured key))
-               then `Singles_refused
-               else `Ineligible);
-            (* A timed composite, as the playoff's starting incumbent: its entries, its
-               segmentation, its time and the digest its window timed (gh-ocannl-1665: what a
-               playoff finals recompile must reproduce). *)
-            let composite_spec ~fine entries =
-              Fiss (F_sketch { plan = plan_of_seeds seeds ~fine; entries; staff = []; fine })
-            in
-            let try_composite ~fine entries =
-              Option.map
-                (timed_of (try_spec env st (composite_spec ~fine entries)))
-                ~f:(fun (((c : compiled), ms) as r) ->
-                  admit_beam ~beam_width:env.cfg.beam_width st r;
-                  (entries, fine, ms, Some c.digest_after))
-            in
-            (* Staffed, the last accepted window already timed the running composite -- the last
-               key's winning staffed single schedules every key's choice -- so it is the coarse
-               composite's outcome, stated here rather than re-derived from a label. Only a
-               composite no window has timed yet (the seeded plan's choices, every sweep refused) is
-               tried. *)
-            let coarse_composite =
-              if not (Poly.equal st.fiss_sketch.fs_composite `Proposed) then None
-              else
-                match (staffed, sweeps.sw_coarse_running_ms) with
-                | true, Some ms ->
-                    st.fiss_sketch.fs_composite <- `Timed;
-                    Some (recombined, false, ms, None)
-                | true, None | false, _ -> try_composite ~fine:false recombined
-            in
-            if composite_window_timed then st.fiss_sketch.fs_composite <- `Timed;
-            (* The fine composite (gh-ocannl-574): the fine winner in a multi-segment routine needs
-               the freed site's best AND the other segments' bests in one candidate. Keys address
-               the fine segmentation; segments unchanged by the finer cuts share their digest with
-               the coarse segmentation, so their coarse-timed bests staff the composite directly
-               (the segment code behind a digest is identical, hence the parameters transfer).
-               Proposed only when a fine single was actually timed — otherwise the composite is the
-               coarse one plus extra launches. *)
-            let fine_recombined =
-              if List.exists st.fiss_sketch.fiss_single_results ~f:(fun (_, fine, _) -> fine) then
-                List.filter_map seeds.se_fine_all_entries ~f:(fun (key, _) ->
-                    best_single_for ~fine_ok:true key)
-              else []
-            in
-            (* Staffed, the fine sweep's composite: timed by its last accepted window, which a fine
-               single's acceptance is the only way to set, so a fine single was timed. *)
-            let fine_composite =
-              match (staffed, sweeps.sw_fine_running_ms) with
-              | true, Some ms when List.length sweeps.sw_fine_running >= 2 ->
-                  Some (sweeps.sw_fine_running, true, ms, None)
-              | true, _ -> None
-              | false, _ ->
-                  if List.length fine_recombined >= 2 then try_composite ~fine:true fine_recombined
-                  else None
-            in
-            (* Multi-site split-reduce recombination: apply each detected site's best-timed
-               [num_blocks] simultaneously — the sites are distinct statements, so their preludes
-               compose. Same rationale as the sketch recombination above: singles keep every value
-               unmasked, one composite recovers the combination. *)
-            let recombined =
-              List.filter_map seeds.se_sr_sites ~f:(fun s ->
-                  List.filter st.split_reduce.sr_single_results ~f:(fun (s2, _, _) ->
-                      Idx.equal_symbol s2.sr_axis s.sr_axis)
-                  |> List.min_elt ~compare:(fun (_, _, a) (_, _, b) -> Float.compare a b)
-                  |> Option.map ~f:(fun (s2, b, _) -> (s2, b)))
-            in
-            (* Staffed, the running split composite, timed by its last accepted window when that
-               schedules every site. *)
-            let recombined = if staffed then sweeps.sw_sr_running else recombined in
-            (* As for the sketch composite above, a staffed multi-site window admitted during the
-               sweep keeps the outcome eligible and timed, whatever the running composite ended
-               as. *)
-            let eligible_now = List.length recombined >= 2 in
-            st.split_reduce.sr_composite_eligible <-
-              (staffed && st.split_reduce.sr_composite_eligible) || eligible_now;
-            if eligible_now then
-              if staffed && Option.is_some sweeps.sw_sr_running_ms then
-                st.split_reduce.sr_composite_timed <- true
-              else
-                Option.iter
-                  (timed_of (try_spec env st (Fiss (F_split { sites = recombined; staff = [] }))))
-                  ~f:(admit_beam ~beam_width:env.cfg.beam_width st);
-            (* The composite playoff (gh-ocannl-1166), after every recombination composite so the
-               [playoff] progress phase holds only its windows: starting from the faster timed
-               composite, each key in turn tries its near-tie singles in the composite's place, and
-               an alternate that beats the incumbent becomes the incumbent the later keys build on.
-               Coordinate descent over the keys, at most [playoff_width] alternates each, so the
-               cost is linear in the keyed segments rather than the cartesian product the
-               recombination avoids.
-
-               gh-ocannl-1665: the alternate's window and the incumbent's are different windows, the
-               incumbent's taken earlier -- the comparison the beam finals replaced for the crown
-               (gh-ocannl-1635), and one segment's swap is a difference of the size a window's
-               offset makes. So an alternate whose reading is within [finals_contenders]' margin of
-               the incumbent's (config [autotune_finals_margin]) is decided by a finals of the two:
-               [finals_readings] re-times both in adjacent windows, and [finals_crown] decides, ties
-               to the faster first reading (the incumbent on equal readings). Outside the margin, or
-               with the margin off, the readings decide as before: a gap wider than the offsets the
-               margin allows for. A finals that cannot decide -- the budget allows no recompile, or
-               a contender has no admitted finals reading -- falls back to the readings too. The
-               incumbent keeps its search reading either way, as the beam finals' crown does, so the
-               next alternate's near-tie test reads the same numbers the beam ranks. The finals'
-               windows count in [fiss_sketch_playoff_finals_timed], not in
-               [fiss_sketch_playoff_timed], and run in the [playoff] progress phase. *)
-            let playoff_contenders ~fine_ok ~current key =
-              let singles =
-                List.filter_map st.fiss_sketch.fiss_single_results ~f:(fun (k, fine, (p, ms)) ->
-                    if equal_seg_key k key && (fine_ok || not fine) then Some (p, ms) else None)
-                |> List.sort ~compare:(fun (_, a) (_, b) -> Float.compare a b)
-              in
-              match singles with
-              | [] -> []
-              | (_, best_ms) :: _ ->
-                  List.fold singles ~init:[] ~f:(fun acc (p, ms) ->
-                      if
-                        Float.(ms <= best_ms *. (1. +. env.cfg.playoff_margin))
-                        && (not (Poly.equal p current))
-                        && not (List.mem acc p ~equal:Poly.equal)
-                      then p :: acc
-                      else acc)
-                  |> List.rev
-                  |> Fn.flip List.take env.cfg.playoff_width
-            in
-            (* gh-ocannl-1665: whether [alternate] (read [alt_ms]) replaces [incumbent] (read
-               [incumbent_ms]), each with the digest its window timed when known. *)
-            let playoff_swaps ~fine ~key ~incumbent ~incumbent_ms ~incumbent_digest ~alternate
-                ~alt_ms ~alt_digest =
-              let contender entries digest =
-                lazy (finals_contender st (composite_spec ~fine entries) digest)
-              in
-              match
-                finals_settle env st ~what:"playoff finals" ~counts:st.fiss_sketch.playoff_finals
-                  ~incumbent:(contender incumbent incumbent_digest, incumbent_ms)
-                  ~challenger:(contender alternate alt_digest, alt_ms)
-              with
-              | `Readings (swap, why) ->
-                  logf "playoff: segment %s: %s (%.4f ms %s %.4f ms%s)" (seg_key_tag key)
-                    (if swap then "the alternate replaces the incumbent" else "the incumbent stays")
-                    alt_ms
-                    (if swap then "<" else ">=")
-                    incumbent_ms why;
-                  swap
-              | `Finals (swap, finals_ms, other_ms) ->
-                  logf
-                    "playoff: segment %s: %s in shared windows (%.4f ms against %.4f ms; %.4f ms \
-                     and %.4f ms in the search)"
-                    (seg_key_tag key)
-                    (if swap then "the alternate replaces the incumbent" else "the incumbent stays")
-                    finals_ms other_ms alt_ms incumbent_ms;
-                  swap
-            in
-            (* With width 0 the playoff, its progress phase included, is skipped outright: the
-               search times exactly what it timed before the playoff existed (gh-ocannl-1259). *)
-            (match
-               List.min_elt
-                 (List.filter_opt [ coarse_composite; fine_composite ])
-                 ~compare:(fun (_, _, a, _) (_, _, b, _) -> Float.compare a b)
-             with
-            | _ when env.cfg.playoff_width = 0 -> ()
-            | None -> ()
-            | Some (entries, fine, ms, digest) ->
-                progress_phase_begin env st Playoff None;
-                ignore
-                  (List.fold entries ~init:(entries, ms, digest)
-                     ~f:(fun ((incumbent, _, _) as state) (key, _) ->
-                       let current = List.Assoc.find_exn incumbent ~equal:equal_seg_key key in
-                       (* gh-ocannl-1138: a key whose staffed sweep ran against exactly this
-                          incumbent's other choices timed its contenders inside it already;
-                          re-timing them would compile the same code again. *)
-                       let swept_here =
-                         Option.exists
-                           (List.Assoc.find
-                              (if fine then sweeps.sw_fine_swept_against
-                               else sweeps.sw_coarse_swept_against)
-                              ~equal:equal_seg_key key)
-                           ~f:(fun staff ->
-                             List.equal Poly.equal staff (without_seg_key key incumbent))
-                       in
-                       List.fold
-                         (if swept_here then [] else playoff_contenders ~fine_ok:fine ~current key)
-                         ~init:state
-                         ~f:(fun ((incumbent, incumbent_ms, incumbent_digest) as state) p ->
-                           (* What [p] would replace: [current] until an earlier alternate of this
-                              key swapped in. *)
-                           let replaced = List.Assoc.find_exn incumbent ~equal:equal_seg_key key in
-                           let alternate =
-                             List.map incumbent ~f:(fun (k, q) ->
-                                 if equal_seg_key k key then (k, p) else (k, q))
-                           in
-                           match try_composite ~fine alternate with
-                           | None -> state
-                           | Some (_, _, alt_ms, alt_digest) ->
-                               if
-                                 playoff_swaps ~fine ~key ~incumbent ~incumbent_ms ~incumbent_digest
-                                   ~alternate ~alt_ms ~alt_digest
-                               then (
-                                 st.fiss_sketch.n_playoff_swaps <-
-                                   st.fiss_sketch.n_playoff_swaps + 1;
-                                 logf "playoff: segment %s: %s replaces %s" (seg_key_tag key)
-                                   (spec_label (Whole (W_sketch p)))
-                                   (spec_label (Whole (W_sketch replaced)));
-                                 (alternate, alt_ms, alt_digest))
-                               else state))
-                    : (seg_key * sketch_params) list * float * string option));
+            run_recombination_and_playoff env st seeds sweeps;
             (* [None] iff the beam is empty: no candidate timed and the baseline was not eligible
                (an undispatched GPU baseline never enters the beam with a finite rank; a declined
                one does not enter it at all). *)
