@@ -1369,7 +1369,7 @@ if harness_leg 'link-only'; then
   changed_defs_label='negative control: the changed definitions are what rank a test naming only the module'
   printf 'let used = 1\nlet unused = 3\n' >"$repo/lib/helper.ml"
   if run_affected_mutant "$changed_defs_label" \
-      'my @d = sort grep { $tok->{$_} } keys %$defs;' 'my @d = sort keys %$defs;' --referenced-only HEAD; then
+      'my @d = sort grep { def_named($tok, $_) } keys %$defs;' 'my @d = sort keys %$defs;' --referenced-only HEAD; then
     if [ "$rc" = 0 ] && grep -qx @t2/runtest-gen-v1 "$out"; then
       report_mutant 0 "$changed_defs_label"
     else report_mutant 1 "$changed_defs_label" "exit $rc; $(cat "$out")"; fi
@@ -4737,6 +4737,732 @@ DUNE
     report 1 'CROSS-CUTTING change beside a comment-only ppx_deriver edit still emits ppx advice' \
       "exit $rc; stderr: $(tail -n 10 "$err" | tr '\n' '|')"
   fi
+
+  repo=$saved_repo
+fi
+
+if harness_leg 'For_testing submodule descent and reach'; then
+  saved_repo=$repo
+  repo=$TMP/ft-repo
+  mkdir -p "$repo/tools" "$repo/ftlib" "$repo/ftppx" "$repo/fttests" "$repo/fttrain" || exit 2
+  cp "$HERE/affected-tests.sh" "$HERE/test-run.sh" "$repo/tools/" || exit 2
+  printf 'exit 0\n' >"$repo/tools/test-harnesses.sh"
+  while IFS= read -r rel; do
+    mkdir -p "$repo/$(dirname "$rel")" && cp "$HERE/../$rel" "$repo/$rel" || exit 2
+  done < <(sed -n 's/^\. \([A-Za-z0-9_./-]*\)$/\1/p' "$HERE/test-run.sh")
+  printf '(lang dune 3.20)\n' >"$repo/dune-project"
+  : >"$repo/ftfx.opam"
+  cat >"$repo/ftlib/dune" <<'DUNE'
+(library
+ (name ftlib)
+ (public_name ftfx.ftlib)
+ (modules core wrap seam_own seam_ext seam_user))
+DUNE
+  cat >"$repo/ftlib/core.ml" <<'ML'
+let before_ft x = x + 1
+let side_flag = ref false
+
+module Inner = struct
+  module For_testing = struct
+    let inner_only () = 0
+  end
+end
+
+module For_testing = struct
+  type status = Ok | Err
+
+  let private_helper x = x + 1
+  let alpha () = private_helper 0
+  let beta () = 2
+  let gamma () = 3
+  let prefix () = "pfx"
+  let describe () = "%{prefix}"
+  let eager_helper () = false
+  let eager_init = (side_flag := eager_helper (); 0)
+  let deferred_init =
+    fun () ->
+    side_flag := false
+end
+
+let after_ft x = x + 2
+ML
+  cat >"$repo/ftlib/core.mli" <<'MLI'
+val before_ft : int -> int
+
+module For_testing : sig
+  type status = Ok | Err
+
+  val alpha : unit -> int
+  val beta : unit -> int
+  val gamma : unit -> int
+  val describe : unit -> string
+end
+
+val after_ft : int -> int
+MLI
+  printf 'module C = Core\n' >"$repo/ftlib/wrap.ml"
+  cat >"$repo/ftlib/seam_own.ml" <<'ML'
+module For_testing = struct
+  let hook_fn () = 0
+  let pure () = 1
+end
+
+let run_with_hook () = For_testing.hook_fn ()
+ML
+  cat >"$repo/ftlib/seam_own.mli" <<'MLI'
+module For_testing : sig
+  val hook_fn : unit -> int
+  val pure : unit -> int
+end
+
+val run_with_hook : unit -> int
+MLI
+  cat >"$repo/ftlib/seam_ext.ml" <<'ML'
+module For_testing = struct
+  let read_impl () = 0
+  let read_seam () = read_impl ()
+  let pure () = 1
+end
+ML
+  cat >"$repo/ftlib/seam_ext.mli" <<'MLI'
+module For_testing : sig
+  val read_seam : unit -> int
+  val pure : unit -> int
+end
+MLI
+  cat >"$repo/ftlib/seam_user.ml" <<'ML'
+let check () = Seam_ext.For_testing.read_seam ()
+ML
+  cat >"$repo/ftppx/dune" <<'DUNE'
+(library
+ (name ft_ppx)
+ (public_name ftfx.ft_ppx)
+ (kind ppx_rewriter)
+ (modules ft_ppx ft_ppx_helper))
+DUNE
+  cat >"$repo/ftppx/ft_ppx.ml" <<'ML'
+let driver_val = 1
+
+module For_testing = struct
+  let ops () = []
+  let other () = []
+end
+ML
+  cat >"$repo/ftppx/ft_ppx.mli" <<'MLI'
+val driver_val : int
+
+module For_testing : sig
+  val ops : unit -> string list
+  val other : unit -> string list
+end
+MLI
+  cat >"$repo/ftppx/ft_ppx_helper.ml" <<'ML'
+(* Helper beside Ft_ppx: comment names Ft_ppx to pin unchanged .mli exclusion. *)
+let helper () = ()
+ML
+  {
+    cat <<'DUNE'
+(test (name t_qual) (modules t_qual) (libraries ftlib))
+(test (name t_open) (modules t_open) (libraries ftlib))
+(test (name t_open_mod) (modules t_open_mod) (libraries ftlib))
+(test (name t_alias_ft) (modules t_alias_ft) (libraries ftlib))
+(test (name t_alias_mod) (modules t_alias_mod) (libraries ftlib))
+(test (name t_reexport) (modules t_reexport) (libraries ftlib))
+(test (name t_other_ft) (modules t_other_ft) (libraries ftlib))
+(test (name t_describe) (modules t_describe) (libraries ftlib))
+(test (name t_same_ident) (modules t_same_ident) (libraries ftlib))
+(test (name t_flag_open) (modules t_flag_open) (libraries ftlib) (flags (:standard -open Core)))
+(test (name t_seam_own) (modules t_seam_own) (libraries ftlib))
+(test (name t_seam_ext) (modules t_seam_ext) (libraries ftlib))
+(test (name t_ppx_ft) (modules t_ppx_ft) (libraries ft_ppx))
+(test (name t_ppx_u1) (modules t_ppx_u1) (preprocess (pps ft_ppx)))
+(test (name t_ppx_u2) (modules t_ppx_u2) (preprocess (pps ft_ppx)))
+(test (name t_ppx_u3) (modules t_ppx_u3) (preprocess (pps ft_ppx)))
+(rule
+ (target gen_doc.ml)
+ (action (with-stdout-to %{target} (echo "let () = ()\n"))))
+(library
+ (name ft_leaf_gen)
+ (modules gen_doc)
+ (libraries ftlib))
+(rule
+ (target ft_leaf_gen.actual)
+ (deps .ft_leaf_gen.objs/byte/gen_doc.cmi)
+ (action (with-stdout-to %{target} (echo ok))))
+(rule (alias runtest-ft_leaf_gen) (action (diff ft_leaf_gen.expected ft_leaf_gen.actual)))
+(rule
+ (target ft_scan.actual)
+ (deps (glob_files %{project_root}/ftlib/*.ml))
+ (action (with-stdout-to %{target} (echo ok))))
+(rule (alias runtest-ft_scan) (action (diff ft_scan.expected ft_scan.actual)))
+DUNE
+    for i in $(seq 1 18); do
+      printf '(test (name t_link_%d) (modules t_link_%d) (libraries ftlib))\n' "$i" "$i"
+    done
+  } >"$repo/fttests/dune"
+  cat >"$repo/fttrain/dune" <<'DUNE'
+(executable (name train_demo) (modules train_demo) (libraries ftlib))
+(rule (target ft_demo.actual) (action (with-stdout-to %{target} (run %{exe:train_demo.exe}))))
+(rule (alias train-ft_demo) (action (diff ft_demo.expected ft_demo.actual)))
+DUNE
+  printf 'let () = ignore (Core.For_testing.alpha ())\n' >"$repo/fttests/t_qual.ml"
+  printf 'open Core.For_testing\nlet () = ignore (alpha ())\n' >"$repo/fttests/t_open.ml"
+  printf 'open Core\nlet () = ignore (For_testing.alpha ())\n' >"$repo/fttests/t_open_mod.ml"
+  printf 'module Ft = Core.For_testing\nlet () = ignore (Ft.alpha ())\n' >"$repo/fttests/t_alias_ft.ml"
+  printf 'module C = Core\nlet () = ignore (C.For_testing.alpha ())\n' >"$repo/fttests/t_alias_mod.ml"
+  printf 'let () = ignore (Wrap.C.For_testing.alpha ())\n' >"$repo/fttests/t_reexport.ml"
+  printf 'let () = ignore (Core.For_testing.beta ())\n' >"$repo/fttests/t_other_ft.ml"
+  printf 'let () = ignore (Core.For_testing.describe ())\n' >"$repo/fttests/t_describe.ml"
+  printf 'let alpha = 1\nlet () = ignore (Core.before_ft alpha)\n' >"$repo/fttests/t_same_ident.ml"
+  printf 'let () = ignore (For_testing.alpha ())\n' >"$repo/fttests/t_flag_open.ml"
+  printf 'let () = ignore (Seam_own.For_testing.pure ())\n' >"$repo/fttests/t_seam_own.ml"
+  printf 'let () = ignore (Seam_ext.For_testing.pure ())\n' >"$repo/fttests/t_seam_ext.ml"
+  printf 'module P = Ft_ppx.For_testing\nlet () = ignore (P.ops ())\n' >"$repo/fttests/t_ppx_ft.ml"
+  for u in t_ppx_u1 t_ppx_u2 t_ppx_u3; do printf 'let () = ()\n' >"$repo/fttests/$u.ml"; done
+  for i in $(seq 1 18); do printf 'let () = ()\n' >"$repo/fttests/t_link_$i.ml"; done
+  printf 'let () = ()\n' >"$repo/fttrain/train_demo.ml"
+  : >"$repo/fttests/ft_leaf_gen.expected"
+  : >"$repo/fttests/ft_scan.expected"
+  : >"$repo/fttrain/ft_demo.expected"
+  git_q init -q && mutant_ignored "$repo" && git_q add -A && git_q commit -qm ft-fixture || exit 2
+
+  alpha_callers=(
+    @fttests/runtest-ft_leaf_gen
+    @fttests/runtest-ft_scan
+    @fttests/runtest-t_alias_ft
+    @fttests/runtest-t_alias_mod
+    @fttests/runtest-t_flag_open
+    @fttests/runtest-t_open
+    @fttests/runtest-t_open_mod
+    @fttests/runtest-t_qual
+    @fttests/runtest-t_reexport
+  )
+  all_ftlib_aliases=(
+    "${alpha_callers[@]}"
+    @fttests/runtest-t_describe
+    @fttests/runtest-t_other_ft
+    @fttests/runtest-t_same_ident
+    @fttests/runtest-t_seam_ext
+    @fttests/runtest-t_seam_own
+    @fttrain/train-ft_demo
+  )
+  for i in $(seq 1 18); do all_ftlib_aliases+=("@fttests/runtest-t_link_$i"); done
+
+  # 1. Every spelling for an edited For_testing member (alpha) in .ml; no link-only consumers or train-.
+  sed 's/private_helper 0/private_helper 10/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD --why @fttests/runtest-t_link_1
+  expect 'an edit to Core.For_testing.alpha reaches every spelling of alpha, unknown-code -open, and data scans, omitting link-only and train-' 0 "${alpha_callers[@]}"
+  if [ "$verdict" = ok ] &&
+     grep -qF 'For_testing-only edit (alpha): no library code references these member(s), so link-only consumers are omitted' "$err" &&
+     grep -qF 'affected: why @fttests/runtest-t_link_1: NOT LISTED: it links only unreferenced For_testing library edit(s) and names none of the changed For_testing member(s)' "$err"; then
+    report 0 'For_testing-only edit reports ok verdict and explains omitted link-only consumers under --why'
+  else
+    report 1 'For_testing-only edit reports ok verdict and explains omitted link-only consumers under --why' "verdict=$verdict; $(cat "$err")"
+  fi
+
+  # Mutant control 1: disabling For_testing descent restores the exact cross-cutting ftlib + train- list.
+  reach_control 'descending into For_testing is what avoids CROSS-CUTTING and train- reach' \
+    'for_testing_info($side{$_}, $code{$_}, $lex{$_}{continued}, $lex{$_}{in_str}, $is_mli)' 'undef' HEAD -- \
+    "${alpha_callers[@]}" -- "${all_ftlib_aliases[@]}"
+
+  # Mutant control 2: requiring For_testing alongside the member name keeps t_same_ident out.
+  reach_control 'matching For_testing beside the member name keeps unrelated same-named identifiers out' \
+    'return $d =~ /^For_testing\.(.+)$/ ? ($tok->{For_testing} && $tok->{$1}) : $tok->{$d};' \
+    'return $d =~ /^For_testing\.(.+)$/ ? $tok->{$1} : $tok->{$d};' HEAD -- \
+    "${alpha_callers[@]}" -- "${alpha_callers[@]}" @fttests/runtest-t_same_ident
+  git_q checkout -q -- ftlib/core.ml || exit 2
+
+  # 2. staging#2564 shape: add one pure helper delta in core.ml + core.mli and use it in one test.
+  perl -0777 -i -pe 's/  let gamma \(\) = 3\n/  let gamma () = 3\n  let delta () = 4\n/' "$repo/ftlib/core.ml" || exit 2
+  perl -0777 -i -pe 's/  val gamma : unit -> int\n/  val gamma : unit -> int\n  val delta : unit -> int\n/' "$repo/ftlib/core.mli" || exit 2
+  printf 'let () = ignore (Core.For_testing.beta ()); ignore (Core.For_testing.delta ())\n' >"$repo/fttests/t_other_ft.ml"
+  affected HEAD
+  expect 'staging#2564 shape: adding one helper to For_testing (.ml + .mli) reaches only its test, -open, leaf-gen, and scans' 0 \
+    @fttests/runtest-ft_leaf_gen @fttests/runtest-ft_scan @fttests/runtest-t_flag_open @fttests/runtest-t_other_ft
+  rc=0
+  (cd "$repo" && tools/test-run.sh prepush --since HEAD --list) >"$out" 2>"$err" || rc=$?
+  if [ "$rc" = 0 ] &&
+     grep -qxF '@fttests/runtest-t_other_ft' "$out" &&
+     ! grep -qxF '@fttests/runtest-t_link_1' "$out" &&
+     ! grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -q '^test-run: prepush: .* left off: 0 train-' "$err"; then
+    report 0 'staging#2564 shape: prepush succeeds with narrow list and 0 train-'
+  else
+    report 1 'staging#2564 shape: prepush succeeds with narrow list and 0 train-' "exit $rc; out=[$(tr '\n' ' ' <"$out")]; err=$(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  git_q checkout -q -- ftlib/core.ml ftlib/core.mli fttests/t_other_ft.ml || exit 2
+
+  # 3. .mli-only edit inside module For_testing : sig ... end.
+  sed 's/val alpha : unit -> int/val alpha : unit -> int32/' "$repo/ftlib/core.mli" >"$TMP/core.mli" && mv "$TMP/core.mli" "$repo/ftlib/core.mli"
+  affected HEAD
+  expect 'an edit inside module For_testing : sig in .mli reaches only tests naming that member (and -open, leaf-gen)' 0 \
+    @fttests/runtest-ft_leaf_gen @fttests/runtest-t_alias_ft @fttests/runtest-t_alias_mod @fttests/runtest-t_flag_open \
+    @fttests/runtest-t_open @fttests/runtest-t_open_mod @fttests/runtest-t_qual @fttests/runtest-t_reexport
+  git_q checkout -q -- ftlib/core.mli || exit 2
+
+  # 4. Forward intra-For_testing closure: editing private_helper reaches callers of alpha; payload reference reaches describe.
+  sed 's/let private_helper x = x + 1/let private_helper x = x + 9/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  expect 'editing a private For_testing helper reaches tests calling dependent For_testing members, still without link-only or train-' 0 "${alpha_callers[@]}"
+  git_q checkout -q -- ftlib/core.ml || exit 2
+
+  sed 's/let prefix () = "pfx"/let prefix () = "pfx2"/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  expect 'forward closure retains string/ppx payload references inside For_testing' 0 \
+    @fttests/runtest-ft_leaf_gen @fttests/runtest-ft_scan @fttests/runtest-t_describe @fttests/runtest-t_flag_open
+  git_q checkout -q -- ftlib/core.ml || exit 2
+
+  # 5. Negative control: an edit just outside For_testing keeps today's cross-cutting reach and train-.
+  sed 's/let after_ft x = x + 2/let after_ft x = x + 20/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@fttests/runtest-t_link_1' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out"; then
+    report 0 'negative control: an edit just outside For_testing keeps ordinary cross-cutting reach and train-'
+  else
+    report 1 'negative control: an edit just outside For_testing keeps ordinary cross-cutting reach and train-' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  git_q checkout -q -- ftlib/core.ml || exit 2
+
+  # 6. Negative control: renaming For_testing itself is a whole-module edit.
+  sed 's/^module For_testing = struct$/module For_testing_renamed = struct/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected --referenced-only HEAD
+  if [ "$rc" = 0 ] && grep -qxF '@fttests/runtest-t_same_ident' "$out"; then
+    affected HEAD
+    trailer
+    if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] && grep -qxF '@fttrain/train-ft_demo' "$out"; then
+      report 0 'negative control: renaming For_testing itself is a whole-module edit (first-tier for Core users + cross-cutting)'
+    else
+      report 1 'negative control: renaming For_testing itself is a whole-module edit (first-tier for Core users + cross-cutting)' "full exit $rc, verdict $verdict"
+    fi
+  else
+    report 1 'negative control: renaming For_testing itself is a whole-module edit (first-tier for Core users + cross-cutting)' "ref-only exit $rc; got [$(tr '\n' ' ' <"$out")]"
+  fi
+  git_q checkout -q -- ftlib/core.ml || exit 2
+
+  # 7. Same-module library seam (Shape/Winograd shape): referenced hook_fn keeps ordinary reach, unreferenced pure stays narrow.
+  sed 's/let hook_fn () = 0/let hook_fn () = 1/' "$repo/ftlib/seam_own.ml" >"$TMP/seam_own.ml" && mv "$TMP/seam_own.ml" "$repo/ftlib/seam_own.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'For_testing member(s) referenced by library code (hook_fn); keeping ordinary link-only reach' "$err"; then
+    report 0 'a For_testing member read outside For_testing in the same module keeps ordinary reach and train-'
+  else
+    report 1 'a For_testing member read outside For_testing in the same module keeps ordinary reach and train-' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  git_q checkout -q -- ftlib/seam_own.ml || exit 2
+
+  sed 's/let pure () = 1/let pure () = 99/' "$repo/ftlib/seam_own.ml" >"$TMP/seam_own.ml" && mv "$TMP/seam_own.ml" "$repo/ftlib/seam_own.ml"
+  affected HEAD
+  expect 'an unreferenced sibling in a module with a For_testing seam stays narrow without link-only or train-' 0 \
+    @fttests/runtest-ft_leaf_gen @fttests/runtest-ft_scan @fttests/runtest-t_flag_open @fttests/runtest-t_seam_own
+  git_q checkout -q -- ftlib/seam_own.ml || exit 2
+
+  # 8. Cross-module library seam + intra-For_testing closure (Metal_failure/Metal_backend shape).
+  sed 's/let read_impl () = 0/let read_impl () = 7/' "$repo/ftlib/seam_ext.ml" >"$TMP/seam_ext.ml" && mv "$TMP/seam_ext.ml" "$repo/ftlib/seam_ext.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'For_testing member(s) referenced by library code (read_seam); keeping ordinary link-only reach' "$err"; then
+    report 0 'a For_testing helper read by a cross-module library seam keeps ordinary reach via forward closure'
+  else
+    report 1 'a For_testing helper read by a cross-module library seam keeps ordinary reach via forward closure' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+
+  # Mutant control 3: disabling ft_lib_refs drops ordinary reach to only the direct/unknown-code readers.
+  reach_control 'ft_lib_refs is what keeps a library-referenced For_testing seam in ordinary reach' \
+    'my ($all_ref, $used_ref) = ft_lib_refs($m);' 'my ($all_ref, $used_ref) = (undef, {});' HEAD -- \
+    "${all_ftlib_aliases[@]}" -- @fttests/runtest-ft_leaf_gen @fttests/runtest-ft_scan @fttests/runtest-t_flag_open
+  git_q checkout -q -- ftlib/seam_ext.ml || exit 2
+
+  sed 's/let pure () = 1/let pure () = 42/' "$repo/ftlib/seam_ext.ml" >"$TMP/seam_ext.ml" && mv "$TMP/seam_ext.ml" "$repo/ftlib/seam_ext.ml"
+  affected HEAD
+  expect 'an unreferenced member beside a cross-module library seam stays narrow' 0 \
+    @fttests/runtest-ft_leaf_gen @fttests/runtest-ft_scan @fttests/runtest-t_flag_open @fttests/runtest-t_seam_ext
+  git_q checkout -q -- ftlib/seam_ext.ml || exit 2
+
+  # 9. ppx_rewriter For_testing edit (Ppx_ocannl shape): reaches only tests naming the member, not all preprocessed tests.
+  sed 's/let ops () = \[\]/let ops () = ["x"]/' "$repo/ftppx/ft_ppx.ml" >"$TMP/ft_ppx.ml" && mv "$TMP/ft_ppx.ml" "$repo/ftppx/ft_ppx.ml"
+  affected HEAD
+  expect 'a For_testing-only edit in a ppx_rewriter reaches only tests naming that member, not preprocessed users' 0 \
+    @fttests/runtest-t_ppx_ft
+  git_q checkout -q -- ftppx/ft_ppx.ml || exit 2
+
+  sed 's/let driver_val = 1/let driver_val = 2/' "$repo/ftppx/ft_ppx.ml" >"$TMP/ft_ppx.ml" && mv "$TMP/ft_ppx.ml" "$repo/ftppx/ft_ppx.ml"
+  affected HEAD
+  expect 'negative control: editing outside For_testing in a ppx_rewriter still reaches every preprocessed user' 0 \
+    @fttests/runtest-t_ppx_ft @fttests/runtest-t_ppx_u1 @fttests/runtest-t_ppx_u2 @fttests/runtest-t_ppx_u3
+  git_q checkout -q -- ftppx/ft_ppx.ml || exit 2
+
+  # 10. Unnamed effect inside For_testing fails closed to whole-module reach.
+  perl -0777 -i -pe 's/  let gamma \(\) = 3\n/  let gamma () = 3\n  let () = ignore (alpha ())\n/' "$repo/ftlib/core.ml" || exit 2
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] && grep -qxF '@fttrain/train-ft_demo' "$out"; then
+    report 0 'negative control: an unnamed effect inside For_testing fails closed to whole-module reach'
+  else
+    report 1 'negative control: an unnamed effect inside For_testing fails closed to whole-module reach' "exit $rc, verdict $verdict"
+  fi
+  git_q checkout -q -- ftlib/core.ml || exit 2
+
+  # 11. Nested module outside top-level For_testing (Inner.For_testing) keeps ordinary reach.
+  sed 's/let inner_only () = 0/let inner_only () = 1/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] && grep -qxF '@fttrain/train-ft_demo' "$out"; then
+    report 0 'negative control: a nested non-top-level For_testing keeps ordinary reach'
+  else
+    report 1 'negative control: a nested non-top-level For_testing keeps ordinary reach' "exit $rc, verdict $verdict"
+  fi
+  git_q checkout -q -- ftlib/core.ml || exit 2
+
+  # 12. Eager module-init bindings inside For_testing: direct edit, forward-reached eager dependent, and deletion-only hunk exposing eagerness.
+  sed 's/side_flag := eager_helper (); 0/side_flag := not (eager_helper ()); 0/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'For_testing edit touches eager initializer(s); keeping ordinary link-only reach' "$err"; then
+    report 0 'negative control: an eager initializer inside For_testing keeps ordinary reach and train-'
+  else
+    report 1 'negative control: an eager initializer inside For_testing keeps ordinary reach and train-' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  git_q checkout -q -- ftlib/core.ml || exit 2
+
+  sed 's/let eager_helper () = false/let eager_helper () = true/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'For_testing edit touches eager initializer(s); keeping ordinary link-only reach' "$err"; then
+    report 0 'negative control: editing a lazy helper called by an eager For_testing initializer keeps ordinary reach'
+  else
+    report 1 'negative control: editing a lazy helper called by an eager For_testing initializer keeps ordinary reach' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  git_q checkout -q -- ftlib/core.ml || exit 2
+
+  # Deletion-only hunk removing `fun () ->` turns deferred_init eager on the new side.
+  sed '/^    fun () ->$/d' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'For_testing edit touches eager initializer(s); keeping ordinary link-only reach' "$err"; then
+    report 0 'negative control: a deletion-only hunk exposing an eager For_testing initializer keeps ordinary reach'
+  else
+    report 1 'negative control: a deletion-only hunk exposing an eager For_testing initializer keeps ordinary reach' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  git_q checkout -q -- ftlib/core.ml || exit 2
+
+  # 13. Single-member OCaml syntax forms stay narrow; line-start `and` groups reach whole-module.
+  ft_base_sha=$(git_q rev-parse HEAD) || exit 2
+  perl -0777 -i -pe 's/  let gamma \(\) = 3\n/  let gamma () = 3\n  let poly_id (type a) (x : a) = x\n  let with_local_open x =\n    let open Inner in\n    let _ = For_testing.inner_only () in\n    x + 1\n  let with_local_and x =\n    let a = x + 1\n    and b = x + 2 in\n    a + b\n  let rec mut_a x = mut_b x\n  and mut_b x = x + 1\n/' "$repo/ftlib/core.ml" || exit 2
+  cat >>"$repo/fttests/dune" <<'DUNE'
+(test (name t_ft_poly) (modules t_ft_poly) (libraries ftlib))
+(test (name t_ft_open) (modules t_ft_open) (libraries ftlib))
+(test (name t_ft_and) (modules t_ft_and) (libraries ftlib))
+DUNE
+  printf 'let () = ignore (Core.For_testing.poly_id 1)\n' >"$repo/fttests/t_ft_poly.ml"
+  printf 'let () = ignore (Core.For_testing.with_local_open 1)\n' >"$repo/fttests/t_ft_open.ml"
+  printf 'let () = ignore (Core.For_testing.with_local_and 1)\n' >"$repo/fttests/t_ft_and.ml"
+  git_q add ftlib/core.ml fttests/dune fttests/t_ft_poly.ml fttests/t_ft_open.ml fttests/t_ft_and.ml &&
+    git_q commit -qm ft-syntax-forms || exit 2
+
+  sed 's/let poly_id (type a) (x : a) = x/let poly_id (type a) (x : a) = let y = x in y/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  expect 'a For_testing function with (type a) stays narrow' 0 \
+    @fttests/runtest-ft_leaf_gen @fttests/runtest-ft_scan @fttests/runtest-t_flag_open @fttests/runtest-t_ft_poly
+  git_q checkout -q -- ftlib/core.ml || exit 2
+
+  sed 's/    x + 1/    x + 10/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  expect 'a For_testing function with let open M in stays narrow' 0 \
+    @fttests/runtest-ft_leaf_gen @fttests/runtest-ft_scan @fttests/runtest-t_flag_open @fttests/runtest-t_ft_open
+  git_q checkout -q -- ftlib/core.ml || exit 2
+
+  sed 's/    a + b/    a + b + 1/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  expect 'a For_testing function with local let ... and ... in stays narrow' 0 \
+    @fttests/runtest-ft_leaf_gen @fttests/runtest-ft_scan @fttests/runtest-t_flag_open @fttests/runtest-t_ft_and
+  git_q checkout -q -- ftlib/core.ml || exit 2
+
+  sed 's/and mut_b x = x + 1/and mut_b x = x + 2/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected --referenced-only HEAD
+  if [ "$rc" = 0 ] && grep -qxF '@fttests/runtest-t_same_ident' "$out"; then
+    affected HEAD
+    trailer
+    if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] && grep -qxF '@fttrain/train-ft_demo' "$out"; then
+      report 0 'negative control: a line-start and group inside For_testing fails closed to whole-module reach'
+    else
+      report 1 'negative control: a line-start and group inside For_testing fails closed to whole-module reach' "full exit $rc, verdict $verdict"
+    fi
+  else
+    report 1 'negative control: a line-start and group inside For_testing fails closed to whole-module reach' "ref-only exit $rc; got [$(tr '\n' ' ' <"$out")]"
+  fi
+  git_q reset -q --hard "$ft_base_sha" && rm -f "$repo/fttests/t_ft_poly.ml" "$repo/fttests/t_ft_open.ml" "$repo/fttests/t_ft_and.ml" || exit 2
+
+  # 14. Dependent library with any `-open` flag (stanza, env, env `:include`, or enclosing dune `include`), PPX string payload, or unresolved generated module fails closed.
+  mkdir -p "$repo/ftdep_open" "$repo/ftdep_wrap" "$repo/ftdep_env" "$repo/ftdep_env_inc" "$repo/ftdep_inc" "$repo/ftdep_ppxstr" "$repo/ftdep_gen" || exit 2
+  cat >"$repo/ftdep_open/dune" <<'DUNE'
+(library
+ (name ftdep_open)
+ (public_name ftfx.ftdep_open)
+ (modules dep_open)
+ (libraries ftlib)
+ (flags (:standard -open Core.For_testing)))
+(test (name t_dep_open) (modules t_dep_open) (libraries ftdep_open))
+DUNE
+  printf 'let run () = alpha ()\n' >"$repo/ftdep_open/dep_open.ml"
+  printf 'let () = ignore (Dep_open.run ())\n' >"$repo/ftdep_open/t_dep_open.ml"
+  git_q add ftdep_open && git_q commit -qm ft-dep-open || exit 2
+  sed 's/private_helper 0/private_helper 11/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_open/runtest-t_dep_open' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'unlisted compiler flag -open in library ftfx.ftdep_open (ftdep_open)' "$err"; then
+    report 0 'negative control: a dependent library with -open Core.For_testing refuses narrowing'
+  else
+    report 1 'negative control: a dependent library with -open Core.For_testing refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  git_q reset -q --hard "$ft_base_sha" && rm -rf "$repo/ftdep_open" || exit 2
+
+  cat >"$repo/ftdep_wrap/dune" <<'DUNE'
+(library
+ (name ftdep_wrap)
+ (public_name ftfx.ftdep_wrap)
+ (modules dep_wrap)
+ (libraries ftlib)
+ (flags (:standard -open Ftlib.Wrap)))
+(test (name t_dep_wrap) (modules t_dep_wrap) (libraries ftdep_wrap))
+DUNE
+  printf 'let run () = For_testing.alpha ()\n' >"$repo/ftdep_wrap/dep_wrap.ml"
+  printf 'let () = ignore (Dep_wrap.run ())\n' >"$repo/ftdep_wrap/t_dep_wrap.ml"
+  git_q add ftdep_wrap && git_q commit -qm ft-dep-wrap || exit 2
+  sed 's/private_helper 0/private_helper 13/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_wrap/runtest-t_dep_wrap' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'unlisted compiler flag -open in library ftfx.ftdep_wrap (ftdep_wrap)' "$err"; then
+    report 0 'negative control: any -open flag in a reached non-leaf dependent library refuses narrowing'
+  else
+    report 1 'negative control: any -open flag in a reached non-leaf dependent library refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  git_q reset -q --hard "$ft_base_sha" && rm -rf "$repo/ftdep_wrap" || exit 2
+
+  cat >"$repo/ftdep_env/dune" <<'DUNE'
+(env (_ (flags (:standard -open Ftlib))))
+(library
+ (name ftdep_env)
+ (public_name ftfx.ftdep_env)
+ (modules dep_env)
+ (libraries ftlib))
+(test (name t_dep_env) (modules t_dep_env) (libraries ftdep_env))
+DUNE
+  printf 'let run () = 0\n' >"$repo/ftdep_env/dep_env.ml"
+  printf 'let () = ignore (Dep_env.run ())\n' >"$repo/ftdep_env/t_dep_env.ml"
+  git_q add ftdep_env && git_q commit -qm ft-dep-env || exit 2
+  sed 's/private_helper 0/private_helper 16/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_env/runtest-t_dep_env' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'unlisted compiler flag -open in env above library ftfx.ftdep_env (ftdep_env)' "$err"; then
+    report 0 'negative control: an enclosing env -open flag above a reached dependent library refuses narrowing'
+  else
+    report 1 'negative control: an enclosing env -open flag above a reached dependent library refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  git_q reset -q --hard "$ft_base_sha" && rm -rf "$repo/ftdep_env" || exit 2
+
+  cat >"$repo/ftdep_env_inc/dune" <<'DUNE'
+(env (_ (flags (:standard (:include flags.sexp)))))
+(library
+ (name ftdep_env_inc)
+ (public_name ftfx.ftdep_env_inc)
+ (modules dep_env_inc)
+ (libraries ftlib))
+(test (name t_dep_env_inc) (modules t_dep_env_inc) (libraries ftdep_env_inc))
+DUNE
+  printf '(-open Ftlib.Core)\n' >"$repo/ftdep_env_inc/flags.sexp"
+  printf 'let run () = For_testing.alpha ()\n' >"$repo/ftdep_env_inc/dep_env_inc.ml"
+  printf 'let () = ignore (Dep_env_inc.run ())\n' >"$repo/ftdep_env_inc/t_dep_env_inc.ml"
+  git_q add ftdep_env_inc && git_q commit -qm ft-dep-env-inc || exit 2
+  sed 's/private_helper 0/private_helper 17/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_env_inc/runtest-t_dep_env_inc' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'unlisted compiler flag -open in env above library ftfx.ftdep_env_inc (ftdep_env_inc)' "$err"; then
+    report 0 'negative control: an enclosing env (:include flags.sexp) with -open refuses narrowing'
+  else
+    report 1 'negative control: an enclosing env (:include flags.sexp) with -open refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  printf '(-open; inherited flag\n Ftlib.Core)\n' >"$repo/ftdep_env_inc/flags.sexp"
+  git_q add ftdep_env_inc/flags.sexp && git_q commit -qm ft-dep-env-inc-comment || exit 2
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_env_inc/runtest-t_dep_env_inc' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'unlisted compiler flag -open in env above library ftfx.ftdep_env_inc (ftdep_env_inc)' "$err"; then
+    report 0 'negative control: an included flag file with an adjacent ; comment on -open refuses narrowing'
+  else
+    report 1 'negative control: an included flag file with an adjacent ; comment on -open refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  printf '("\\x2dopen" Ftlib.Core)\n' >"$repo/ftdep_env_inc/flags.sexp"
+  git_q add ftdep_env_inc/flags.sexp && git_q commit -qm ft-dep-env-inc-escape || exit 2
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_env_inc/runtest-t_dep_env_inc' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'unlisted compiler flag -open in env above library ftfx.ftdep_env_inc (ftdep_env_inc)' "$err"; then
+    report 0 'negative control: an included flag file with an escaped "\\x2dopen" atom refuses narrowing'
+  else
+    report 1 'negative control: an included flag file with an escaped "\\x2dopen" atom refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  printf '(-open=Ftlib.Core)\n' >"$repo/ftdep_env_inc/flags.sexp"
+  git_q add ftdep_env_inc/flags.sexp && git_q commit -qm ft-dep-env-inc-eq-open || exit 2
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_env_inc/runtest-t_dep_env_inc' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'unlisted compiler flag -open=Ftlib.Core in env above library ftfx.ftdep_env_inc (ftdep_env_inc)' "$err"; then
+    report 0 'negative control: an included flag file with attached -open=Ftlib.Core refuses narrowing'
+  else
+    report 1 'negative control: an included flag file with attached -open=Ftlib.Core refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  printf '(-args=flags.txt)\n' >"$repo/ftdep_env_inc/flags.sexp"
+  git_q add ftdep_env_inc/flags.sexp && git_q commit -qm ft-dep-env-inc-eq-args || exit 2
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_env_inc/runtest-t_dep_env_inc' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'unlisted compiler flag -args=flags.txt in env above library ftfx.ftdep_env_inc (ftdep_env_inc)' "$err"; then
+    report 0 'negative control: an included flag file with attached -args=flags.txt refuses narrowing'
+  else
+    report 1 'negative control: an included flag file with attached -args=flags.txt refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  printf '("\\|-open\n Ftlib.Core)\n' >"$repo/ftdep_env_inc/flags.sexp"
+  git_q add ftdep_env_inc/flags.sexp && git_q commit -qm ft-dep-env-inc-opaque || exit 2
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_env_inc/runtest-t_dep_env_inc' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'unreadable compiler flags in env above library ftfx.ftdep_env_inc (ftdep_env_inc)' "$err"; then
+    report 0 'negative control: an included flag file with an opaque block string refuses narrowing'
+  else
+    report 1 'negative control: an included flag file with an opaque block string refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  printf '(-alert @foo ; (\n)\n' >"$repo/ftdep_env_inc/flags.sexp"
+  git_q add ftdep_env_inc/flags.sexp && git_q commit -qm ft-dep-env-inc-paren-comment || exit 2
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = ok ] && ! grep -qxF '@fttrain/train-ft_demo' "$out"; then
+    report 0 'an included flag file with an unmatched paren inside a ; comment parses cleanly without false refusal'
+  else
+    report 1 'an included flag file with an unmatched paren inside a ; comment parses cleanly without false refusal' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  git_q reset -q --hard "$ft_base_sha" && rm -rf "$repo/ftdep_env_inc" || exit 2
+
+  cat >"$repo/ftdep_inc/dune" <<'DUNE'
+(include compiler.inc)
+(library
+ (name ftdep_inc)
+ (public_name ftfx.ftdep_inc)
+ (modules dep_inc)
+ (libraries ftlib))
+(test (name t_dep_inc) (modules t_dep_inc) (libraries ftdep_inc))
+DUNE
+  printf '(env (_ (flags (:standard -open Ftlib.Core))))\n' >"$repo/ftdep_inc/compiler.inc"
+  printf 'let run () = For_testing.alpha ()\n' >"$repo/ftdep_inc/dep_inc.ml"
+  printf 'let () = ignore (Dep_inc.run ())\n' >"$repo/ftdep_inc/t_dep_inc.ml"
+  git_q add ftdep_inc && git_q commit -qm ft-dep-inc || exit 2
+  sed 's/private_helper 0/private_helper 18/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_inc/runtest-t_dep_inc' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'enclosing dune include above library ftfx.ftdep_inc (ftdep_inc)' "$err"; then
+    report 0 'negative control: an enclosing dune (include ...) above a reached dependent library refuses narrowing'
+  else
+    report 1 'negative control: an enclosing dune (include ...) above a reached dependent library refuses narrowing' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  git_q reset -q --hard "$ft_base_sha" && rm -rf "$repo/ftdep_inc" || exit 2
+
+  cat >"$repo/ftdep_ppxstr/dune" <<'DUNE'
+(library
+ (name ftdep_ppxstr)
+ (public_name ftfx.ftdep_ppxstr)
+ (modules dep_ppxstr)
+ (libraries ftlib))
+(test (name t_dep_ppxstr) (modules t_dep_ppxstr) (libraries ftdep_ppxstr))
+DUNE
+  printf 'let render () = "%%{Core.For_testing.alpha ()#Int}"\n' >"$repo/ftdep_ppxstr/dep_ppxstr.ml"
+  printf 'let () = ignore (Dep_ppxstr.render ())\n' >"$repo/ftdep_ppxstr/t_dep_ppxstr.ml"
+  git_q add ftdep_ppxstr && git_q commit -qm ft-dep-ppxstr || exit 2
+  sed 's/private_helper 0/private_helper 14/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_ppxstr/runtest-t_dep_ppxstr' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'For_testing member(s) referenced by library code (alpha); keeping ordinary link-only reach' "$err"; then
+    report 0 'negative control: a PPX string payload reference in a dependent library keeps ordinary reach'
+  else
+    report 1 'negative control: a PPX string payload reference in a dependent library keeps ordinary reach' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  git_q reset -q --hard "$ft_base_sha" && rm -rf "$repo/ftdep_ppxstr" || exit 2
+
+  printf 'let render_own () = "%%{For_testing.alpha ()#Int}"\n' >>"$repo/ftlib/core.ml"
+  git_q add ftlib/core.ml && git_q commit -qm ft-own-ppxstr || exit 2
+  sed 's/private_helper 0/private_helper 15/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@fttrain/train-ft_demo' "$out" &&
+     grep -qF 'For_testing member(s) referenced by library code (alpha); keeping ordinary link-only reach' "$err"; then
+    report 0 'negative control: a PPX string payload reference in the defining module outside For_testing keeps ordinary reach'
+  else
+    report 1 'negative control: a PPX string payload reference in the defining module outside For_testing keeps ordinary reach' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  git_q reset -q --hard "$ft_base_sha" || exit 2
+
+  cat >"$repo/ftdep_gen/dune" <<'DUNE'
+(rule (target gen_mod.ml) (action (with-stdout-to %{target} (echo "let f () = Core.For_testing.alpha ()\n"))))
+(library
+ (name ftdep_gen)
+ (public_name ftfx.ftdep_gen)
+ (modules hand gen_mod)
+ (libraries ftlib))
+(test (name t_dep_gen) (modules t_dep_gen) (libraries ftdep_gen))
+DUNE
+  printf 'let h () = Gen_mod.f ()\n' >"$repo/ftdep_gen/hand.ml"
+  printf 'let () = ignore (Hand.h ())\n' >"$repo/ftdep_gen/t_dep_gen.ml"
+  git_q add ftdep_gen && git_q commit -qm ft-dep-gen || exit 2
+  sed 's/private_helper 0/private_helper 12/' "$repo/ftlib/core.ml" >"$TMP/core.ml" && mv "$TMP/core.ml" "$repo/ftlib/core.ml"
+  affected HEAD
+  trailer
+  if [ "$rc" = 0 ] && [ "$verdict" = cross-cutting ] &&
+     grep -qxF '@ftdep_gen/runtest-t_dep_gen' "$out" &&
+     grep -qxF '@fttrain/train-ft_demo' "$out"; then
+    report 0 'negative control: a partially generated dependent library fails closed to ordinary reach'
+  else
+    report 1 'negative control: a partially generated dependent library fails closed to ordinary reach' "exit $rc, verdict $verdict; $(tail -n 6 "$err" | tr '\n' '|')"
+  fi
+  git_q reset -q --hard "$ft_base_sha" && rm -rf "$repo/ftdep_gen" || exit 2
 
   repo=$saved_repo
 fi
