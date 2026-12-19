@@ -230,6 +230,33 @@ stage_sourced() { # <fixture root>; 1 with $stage_error saying why
 stage_shared() { # <fixture root most later legs run against>
   stage_sourced "$1" || { echo "$stage_error" >&2; exit 2; }
 }
+# Stage a sibling helper script (e.g. action-durations.sh, replay-rules.sh)
+# together with every .py/.pl file it invokes through its own directory and
+# every local Python module those .py files import (derived from the script
+# text rather than hand-listed).
+stage_tool_script() { # <fixture root> <script basename under tools/>
+  local dest=$1 script=$2 helper mod
+  stage_error=
+  mkdir -p "$dest/tools" && cp "$HERE/$script" "$dest/tools/$script" ||
+    { stage_error="cannot stage tools/$script into $dest"; return 1; }
+  while IFS= read -r helper; do
+    [ -n "$helper" ] || continue
+    cp "$HERE/$helper" "$dest/tools/$helper" ||
+      { stage_error="cannot stage tools/$helper into $dest"; return 1; }
+    case $helper in
+      *.py)
+        while IFS= read -r mod; do
+          [ -n "$mod" ] && [ -f "$HERE/$mod.py" ] || continue
+          cp "$HERE/$mod.py" "$dest/tools/$mod.py" ||
+            { stage_error="cannot stage tools/$mod.py into $dest"; return 1; }
+        done < <(sed -n -e 's/^[[:space:]]*import[[:space:]]\([A-Za-z0-9_][A-Za-z0-9_]*\).*/\1/p' \
+                        -e 's/^[[:space:]]*from[[:space:]]\([A-Za-z0-9_][A-Za-z0-9_]*\)[[:space:]]import.*/\1/p' \
+                        "$HERE/$helper")
+        ;;
+    esac
+  done < <(sed -n -e 's/.*dirname[^)]*)\/\([A-Za-z0-9_.-]*\.py\).*/\1/p' \
+                  -e 's/.*dirname[^)]*)\/\([A-Za-z0-9_.-]*\.pl\).*/\1/p' "$HERE/$script")
+}
 
 # A subject named with --subject is staged once, here, before any leg reads
 # SRC: a root of its own holding it as tools/test-run.sh beside what it
