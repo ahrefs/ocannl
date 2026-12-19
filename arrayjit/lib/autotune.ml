@@ -7398,6 +7398,423 @@ module Search_state_parts = struct
         | Some ab -> raise (Abandon_now ab)
         | None -> ())
     | Some _ | None -> ()
+
+  (* Phase 3 (driver-free): seed enumeration, model pre-filtering, seeded-plan menu, seed
+     hopeless-cut reference, and the crown cache store (G13 stage d, AT-5 step 8). *)
+  type seed_menu_inputs = {
+    sm_cfg : search_settings;
+    sm_facts : Ir.Backend_intf.backend_facts;
+    sm_capabilities : Ir.Backend_intf.codegen_capabilities;
+    sm_is_gpu : bool;
+    sm_is_cpu : bool;
+    sm_limits : Ir.Backend_intf.hardware_limits;
+    sm_accum_prec : Ir.Ops.prec -> Ir.Ops.prec;
+    sm_static_indices : Idx.static_symbol list;
+    sm_base_opt : LL.optimized;
+    sm_base_pristine : LL.optimized option;
+    sm_declines : (Outcome.rejection_key, decline_acc) Hashtbl.Poly.t;
+    sm_seeds : seed_counts;
+  }
+
+  type seed_enumeration = {
+    se_seeded_singles_plan : seeded_plan option;
+    se_coarse_plan : Sched.segmentation;
+    se_coarse_pre : (seg_key * LL.optimized) list;
+    se_fiss_sketch_entries : (seg_key * sketch_params list) list;
+    se_fine_plan : Sched.segmentation;
+    se_fine_all_entries : (seg_key * sketch_params list) list;
+    se_fine_pre : (seg_key * LL.optimized) list;
+    se_fine_new_entries : (seg_key * sketch_params list) list;
+    se_sr_sites : sr_site list;
+    se_sr_num_blocks : int list;
+    se_sr_specs : spec list;
+    se_seeded_specs : spec list;
+    se_coarse_single_specs : spec list;
+    se_pre_sweep_specs : spec list;
+    se_post_sweep_specs : spec list;
+    se_total_candidates : int;
+  }
+
+  let plan_of_seeds (se : seed_enumeration) ~fine =
+    if fine then se.se_fine_plan else se.se_coarse_plan
+
+  (* The model pre-filter of the sketch seeding (gh-ocannl-491 task 3): rank each candidate family
+     (the whole-routine sketches; each fission segment's sketches) with the roofline model and keep
+     the best [keep_fraction] of the scored candidates before any compilation or timing. Only
+     candidates the model fully covers are droppable — a candidate without model coverage (opaque
+     code, a schedule the model cannot apply, missing envelope constants) is always kept, only
+     measured — so the pre-filter never precludes a measured result and its outcome is independent
+     of enumeration order. Presets, saved schedules and the baseline are never pruned. A candidate
+     its builder refuses typed ([Sketch_families.refuse], gh-ocannl-1390) is dropped here as the
+     decline its compile would have been, under the same cause in the census (gh-ocannl-1437): the
+     pre-filter builds outside the candidates' failure boundary, where the refusal used to end the
+     search. An untyped raise is a builder bug and still propagates. *)
+  let model_prefilter_params (inputs : seed_menu_inputs) ~seg_opt ~family params =
+    if Float.(inputs.sm_cfg.keep_fraction >= 1.) || List.length params <= 1 then params
+    else
+      let scored =
+        List.filter_map params ~f:(fun p ->
+            match sketch_schedule ~accum_prec:inputs.sm_accum_prec ~p seg_opt with
+            | Error cause when not (Outcome.uncontainable Outcome.Transform cause) ->
+                logf "model pre-filter (%s): %s refused by its builder, declined: %s" family
+                  (spec_label (Whole (W_sketch p))) (Outcome.detail_of_cause cause);
+                record_decline inputs.sm_declines
+                  {
+                    Outcome.phase = Outcome.Transform;
+                    cause;
+                    execution_effect = Outcome.No_device_writes;
+                  };
+                None
+            | Error cause -> raise (Outcome.Cause_at (Outcome.Transform, cause))
+            | Ok sched ->
+                Some
+                  ( p,
+                    model_score ~static_indices:inputs.sm_static_indices ~limits:inputs.sm_limits
+                      seg_opt sched ))
+      in
+      inputs.sm_seeds.n_model_scored <-
+        inputs.sm_seeds.n_model_scored + List.count scored ~f:(fun (_, s) -> Option.is_some s);
+      let kept = model_prefilter ~keep_fraction:inputs.sm_cfg.keep_fraction scored in
+      List.iter scored ~f:(fun ((p, s) as entry) ->
+          if not (List.mem kept entry ~equal:phys_equal) then (
+            inputs.sm_seeds.n_model_pruned <- inputs.sm_seeds.n_model_pruned + 1;
+            logf "model prune (%s, keep %.2f): %s scored %.3e s" family inputs.sm_cfg.keep_fraction
+              (spec_label (Whole (W_sketch p))) (Option.value_exn s)));
+      List.map kept ~f:fst
+
+  (* Per-segment pre-filtering: each segment's sketches are their own family — cross-segment scores
+     are incomparable (different code volumes), and the singles below are also ranked per segment by
+     the recombination step. *)
+  let prefilter_entries (inputs : seed_menu_inputs) ~tag entries =
+    List.map entries ~f:(fun (key, pre, ps) ->
+        (key, model_prefilter_params inputs ~seg_opt:pre ~family:(tag ^ seg_key_tag key) ps))
+
+  (* The seeded singles' menu on [plan] -- the running seeded plan once the split sweep has run
+     (gh-ocannl-1697), whose segmentation a split it joined can have changed. *)
+  let seeded_menu (inputs : seed_menu_inputs) (plan : seeded_plan) =
+    let seeds =
+      seeded_single_seeds
+        ~scatter_packets:(Sched.scatter_packets_enabled ~facts:inputs.sm_facts)
+        ~capabilities:inputs.sm_capabilities ~is_gpu:inputs.sm_is_gpu ~is_cpu:inputs.sm_is_cpu
+        ~limits:inputs.sm_limits ~static_indices:inputs.sm_static_indices plan
+        (Option.value inputs.sm_base_pristine ~default:inputs.sm_base_opt)
+    in
+    ( prefilter_entries inputs ~tag:"seeded segment " seeds,
+      List.map seeds ~f:(fun (key, pre, _) -> (key, pre)) )
+
+  let enumerate_seeds (inputs : seed_menu_inputs) ~(seeded_plan_value : seeded_plan option Lazy.t) :
+      seed_enumeration =
+    (* The search's seeds for each lowering it seeds ({!search_seeding}, gh-ocannl-1490): the family
+       seeds, then the coalesced layout's branch beside them (gh-ocannl-1165) — prepared
+       hermetically from the same lowering, its candidates' schedules carry their structural
+       [Coalesce] prefix. *)
+    let seeding =
+      search_seeding
+        ~scatter_packets:(Sched.scatter_packets_enabled ~facts:inputs.sm_facts)
+        ~capabilities:inputs.sm_capabilities ~is_gpu:inputs.sm_is_gpu ~is_cpu:inputs.sm_is_cpu
+        ~limits:inputs.sm_limits ~static_indices:inputs.sm_static_indices inputs.sm_base_opt
+    in
+    let block_size_presets mk =
+      mk None
+      ::
+      (if inputs.sm_is_gpu then List.map inputs.sm_cfg.seed_block_sizes ~f:(fun bs -> mk (Some bs))
+       else [])
+    in
+    let sketch_params =
+      model_prefilter_params inputs ~seg_opt:inputs.sm_base_opt ~family:"whole-routine"
+        seeding.ss_whole
+    in
+    inputs.sm_seeds.n_sketch_candidates <- List.length sketch_params;
+    inputs.sm_seeds.n_epilogue_sketch_candidates <-
+      List.count sketch_params ~f:(fun p -> p.sk_epilogue);
+    (* gh-ocannl-1664: where the seeded plan has a segmentation of its own, the per-segment singles
+       are timed inside it (config [autotune_seeded_singles]): each single is the plan with one
+       segment code's choice swapped for a sketch, over the plan's own segments, whose seeds are
+       enumerated there. Its time is then the plan's own basis, about the incumbent's, where a
+       single around presets reads several times the composite it would join (131-144 ms around an
+       18 ms plan on gpt2_mini_train/HIP, gh-ocannl-1528) and is comparable only with its key's
+       other singles. Those singles -- coarse and fine, bare or staffed -- are not seeded then: the
+       plan's segmentation already took the finer pieces where more of them seed
+       (gh-ocannl-1413). *)
+    let se_seeded_singles_plan =
+      if not inputs.sm_cfg.seeded_singles then None
+      else
+        match Lazy.force seeded_plan_value with
+        | Some ({ sp_segments = Some _; _ } as plan) -> Some plan
+        | Some { sp_segments = None; _ } | None -> None
+    in
+    let seeded_sweep = Option.is_some se_seeded_singles_plan in
+    (* Per-fission-segment sketch seeds (the [F_sketch] flavor): heavily fissioned graphs tune per
+       segment, where the whole-routine sketches never apply. Enumerate the fission segmentation
+       once, on a hermetic copy of the base lowering with the same pipeline settings the candidate
+       transform uses ([preset_sched]'s defaults), and detect a matmul site per keyed segment
+       ({!keyed_segments}): the candidates replay this segmentation and find their segments in it by
+       position (gh-ocannl-1243). Enumerated in [seeding] above. *)
+    let se_coarse_plan, coarse_entries =
+      if seeded_sweep then (seeding.ss_coarse_plan, [])
+      else (seeding.ss_coarse_plan, seeding.ss_coarse)
+    in
+    (* Each coarse key's pre-schedule segment, which the staffed sweep weighs its key by. *)
+    let se_coarse_pre = List.map coarse_entries ~f:(fun (key, pre, _) -> (key, pre)) in
+    let se_fiss_sketch_entries = prefilter_entries inputs ~tag:"segment " coarse_entries in
+    (* The finer ([arity_cuts]) segmentation (gh-ocannl-574): cutting apart a companion that cannot
+       follow its site's full arity — the lm_head's max-logits reduction and that reduction's
+       initialization nest — frees the site's kernel to seed at full arity, where the shared
+       segment's every seed declines on companion coverage. GPU-only: the constraint the cut
+       relieves is the GPU sketches' kernel-global launch geometry. Only segments whose digest is {e
+       new} versus the coarse segmentation seed singles — an unchanged segment's parameters are
+       already timed by its coarse single, and the extra cuts elsewhere in a fine twin could only
+       add launches — but the full fine key list is kept so the fine recombination below can staff
+       unchanged segments from coarse-timed bests. A segment the finer cuts leave unchanged keeps
+       its first unit and its digest, so its key is the coarse one. *)
+    let se_fine_plan, se_fine_all_entries, se_fine_pre =
+      (* Empty off GPU, and when the finer mode cut nothing new: the coarse seeds cover every
+         segment. *)
+      ( seeding.ss_fine_plan,
+        (if seeded_sweep then [] else prefilter_entries inputs ~tag:"fine segment " seeding.ss_fine),
+        List.map seeding.ss_fine ~f:(fun (key, pre, _) -> (key, pre)) )
+    in
+    let se_fine_new_entries =
+      List.filter se_fine_all_entries ~f:(fun (k, _) ->
+          List.exists seeding.ss_fine_new ~f:(fun (k', _, _) -> equal_seg_key k k'))
+    in
+    let se_coarse_single_specs, fine_single_specs =
+      (* Single-segment specs: each parameter set of each keyed segment is proposed alone, every
+         other segment falling back to its default preset (an absent key degrades to the preset in
+         the transform closure). Any zipping of segments' seeds into shared combos — index pairing,
+         or pinning the other segments to their first set — lets one segment's invalid seed mask
+         another segment's seeds from ever being timed (observed on cifar_conv: the fc matmul's
+         invalid packrest-grid seed masked the conv segments' row-block seed; and a segment's FIRST
+         seed can itself be the invalid one, e.g. GPU conv seeds with a companion tail).
+         Cross-segment combination is recovered below by recombining each segment's best-timed
+         single into one composite candidate. *)
+      let singles ~plan ~fine entries =
+        List.concat_map entries ~f:(fun (key, ps) ->
+            List.map ps ~f:(fun p ->
+                Fiss (F_sketch { plan; entries = [ (key, p) ]; staff = []; fine })))
+      in
+      ( singles ~plan:se_coarse_plan ~fine:false se_fiss_sketch_entries,
+        singles ~plan:se_fine_plan ~fine:true se_fine_new_entries )
+    in
+    inputs.sm_seeds.n_fiss_sketch_candidates <-
+      List.length se_coarse_single_specs + List.length fine_single_specs;
+    (* Split-reduce seeds (gh-ocannl-484 task 3), detected on the base lowering — the prelude
+       applies whole-routine, so no segment enumeration is needed first — and proposed as
+       single-site candidates over a few [num_blocks] values (the tunable of the family; [2*b <=
+       extent] keeps chunks at least two elements, below which the split is all combine overhead).
+       On GPU the block loop is the bulk of pass 1's launch parallelism at these low-output sites,
+       so the sweep leans larger; the CPU pool saturates at core counts. Multi-site combination is
+       recovered below by recombining the best-timed singles. *)
+    let sr_ranked =
+      if inputs.sm_is_gpu || inputs.sm_is_cpu then
+        split_reduce_sites ~static_indices:inputs.sm_static_indices inputs.sm_base_opt
+      else []
+    in
+    let se_sr_sites = List.take sr_ranked inputs.sm_cfg.max_split_reduce_sites in
+    (* The candidate-volume cap binding is an eviction, not a judgement about the site: it was
+       reachable and ranked, and lost only to the cap. Record each evicted site in the decline
+       census — the gh-ocannl-541 blind spot was exactly a previously-seeded site silently dropping
+       out of the proposal set when newly-reachable sites filled the cap. *)
+    List.iter (List.drop sr_ranked inputs.sm_cfg.max_split_reduce_sites) ~f:(fun s ->
+        let detail =
+          Stdlib.Format.asprintf
+            "site %a red%d out%d cost%d%s%s evicted by autotune_split_reduce_max_sites=%d"
+            Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name s.sr_target) s.sr_red s.sr_out s.sr_cost
+            (match List.length s.sr_swaps with 0 -> "" | n -> Printf.sprintf " swap%d" n)
+            (if Option.is_some s.sr_coalesce then " coalesced" else "")
+            inputs.sm_cfg.max_split_reduce_sites
+        in
+        logf "split_reduce: %s" detail;
+        record_decline inputs.sm_declines
+          {
+            Outcome.phase = Outcome.Transform;
+            cause = Outcome.Seed_evicted { family = "split_reduce"; detail };
+            execution_effect = Outcome.No_device_writes;
+          });
+    let se_sr_num_blocks = if inputs.sm_is_gpu then gpu_split_blocks else [ 8; 32; 128 ] in
+    (* gh-ocannl-1697: with the seeded sweep, the split singles are the seeded plan's own
+       ([F_resplit], the seeded split sweep below), so none is timed around presets. *)
+    let se_sr_specs =
+      if seeded_sweep then []
+      else
+        List.concat_map se_sr_sites ~f:(fun s ->
+            List.filter_map se_sr_num_blocks ~f:(fun b ->
+                if 2 * b <= s.sr_red then Some (Fiss (F_split { sites = [ (s, b) ]; staff = [] }))
+                else None))
+    in
+    inputs.sm_seeds.n_split_reduce_candidates <- List.length se_sr_specs;
+    (* gh-ocannl-1388: the untuned plan the recipes ship ({!seeded_default}), seeded FIRST: wherever
+       the search stops after its first timing, or refuses every later window, it crowns that step,
+       so tuned is never worse than untuned by construction. Absent where the plan is the default
+       pipeline (no seed, split or sink; another backend), which the [config_thresholds] preset seed
+       reproduces, so those searches keep their candidate order. *)
+    let se_seeded_specs =
+      match Lazy.force seeded_plan_value with None -> [] | Some plan -> [ Fiss (F_seeded plan) ]
+    in
+    (* gh-ocannl-1138: with staffed singles the coarse singles are not seeded as a list but swept
+       key by key against the running composite (below), where the list would time them: after the
+       whole-routine sketches, before the fine singles. The seeded sweep replaces that sweep with
+       the seeded plan's. *)
+    let staffed = inputs.sm_cfg.staffed_singles in
+    let se_pre_sweep_specs =
+      se_seeded_specs
+      @ block_size_presets (fun block_size -> Whole (W_preset { block_size }))
+      @ (if inputs.sm_is_gpu || inputs.sm_is_cpu then
+           (* Each fissioned preset is seeded plain and privatized (the latter dedups away by digest
+              when no accumulator is eligible). The [config_thresholds] seeds reproduce the untuned
+              default pipeline exactly (plus its privatized variant), so the winner is never worse
+              than not tuning — the aggressive ungated presets can all lose to it on
+              launch-overhead-bound workloads. *)
+           List.concat_map [ false; true ] ~f:(fun privatize ->
+               Fiss (F_preset { block_size = None; privatize; config_thresholds = true })
+               :: block_size_presets (fun block_size ->
+                   Fiss (F_preset { block_size; privatize; config_thresholds = false })))
+         else [])
+      @ List.map sketch_params ~f:(fun p -> Whole (W_sketch p))
+    in
+    let se_post_sweep_specs = if staffed then [] else fine_single_specs @ se_sr_specs in
+    let se_total_candidates =
+      List.length se_pre_sweep_specs
+      + (if staffed then 0 else List.length se_coarse_single_specs)
+      + List.length se_post_sweep_specs
+    in
+    {
+      se_seeded_singles_plan;
+      se_coarse_plan;
+      se_coarse_pre;
+      se_fiss_sketch_entries;
+      se_fine_plan;
+      se_fine_all_entries;
+      se_fine_pre;
+      se_fine_new_entries;
+      se_sr_sites;
+      se_sr_num_blocks;
+      se_sr_specs;
+      se_seeded_specs;
+      se_coarse_single_specs;
+      se_pre_sweep_specs;
+      se_post_sweep_specs;
+      se_total_candidates;
+    }
+
+  (* gh-ocannl-1527: what a seed's reading is ranked against, for its window's hopeless cut. A
+     whole-routine seed -- a preset, or a sketch applied to the whole routine -- feeds only the
+     beam: with rounds to run every one of its [beam_width] entries is expanded, so once it is full
+     its slowest entry is the reference (a reading over it enters nothing); with none to run, only
+     its head is ever read. A per-segment single feeds its key's ranking instead -- the
+     recombination's per-key minimum and the playoff's near-ties, at the playoff margin -- timed
+     around a backdrop that can be ten times the composite it joins (gh-ocannl-1166), so against the
+     search's best every single would look hopeless while its rank among its key's singles is the
+     very thing it measures: singles, composites and the floors are timed in full. *)
+  let seed_hopeless_against_state ~(cfg : search_settings) ~default_candidate_label
+      ~(beam : unit -> ('a * float) list) spec () =
+    match spec with
+    | (Whole (W_preset _ | W_sketch _) | Fiss (F_preset _))
+      when not (is_budget_floor ~default_candidate_label spec) ->
+        let beam = beam () in
+        if cfg.rounds = 0 then Option.map (List.hd beam) ~f:snd
+        else if List.length beam >= cfg.beam_width then Option.map (List.last beam) ~f:snd
+        else None
+    | Whole (W_preset _ | W_sketch _ | W_saved _)
+    | Fiss
+        ( F_preset _ | F_saved _ | F_sketch _ | F_split _ | F_split_saved _ | F_seeded _ | F_swap _
+        | F_resplit _ ) ->
+        None
+
+  (* Crown cache store (driver-free): checks the settings guard unconditionally, skips storage on
+     unmeasured-floor / nothing-timed / uncacheable-refusal paths, and either returns [Some entry]
+     for pinned-crown validation ([publish_pin]) or stores directly via [SC.store ~dir:cache_dir].
+     [cache_dir] stays a bare labelled parameter so [test/operations/cache_dir_ignores] tracks its
+     forwarding without loosening the scan. *)
+  let store_crown_cache ~cache_dir ~(settings_guard : SC.settings_guard) ~use_cache ~pinning
+      ~(regime : SC.regime) ~base_digest ~key ~facts ~search_shape ~floor_unmeasured ~nothing_timed
+      ~(best_form : form option) ~best_ms ~best_spread ~trajectory_steps
+      ~(baseline : baseline_summary) ~(digests : digest_tables) ~(timings : timing_counts)
+      ~(control : search_control) ~(beam_finals : beam_finals_state) : SC.entry option =
+    (* gh-ocannl-2919: refuse before storing or pinning if any tracked regime-affecting setting
+       changed (including A -> B -> A) since this operation started. *)
+    SC.check_settings_guard settings_guard;
+    if not use_cache then None
+    else if floor_unmeasured then (
+      logf
+        "the budget cut the search before it measured the untuned default: storing no cache entry \
+         (gh-ocannl-1409)";
+      None)
+    else if nothing_timed then (
+      logf "nothing was timed: storing no cache entry (gh-ocannl-532)";
+      None)
+    else if
+      (not pinning)
+      && not
+           (search_measurements_cacheable ~nothing_timed
+              ~timings_contended:timings.n_timings_contended)
+    then (
+      logf "%d timing window(s) were refused as unusable: storing no cache entry"
+        timings.n_timings_contended;
+      None)
+    else (
+      (* gh-ocannl-2797: a pin directory keeps the crown of a search whose other windows were
+         refused: the crown was timed in an admitted window, and what the pin promises is that every
+         later call ships it, not that its search was clean. An ordinary cache must not hold such an
+         entry, which is why the directory never doubles as one. *)
+      if pinning && timings.n_timings_contended > 0 then
+        logf "%d timing window(s) were refused as unusable: pinning the crown anyway"
+          timings.n_timings_contended;
+      let saved, segments =
+        match Option.value_exn best_form ~message:timed_winner_exists with
+        | Whole_saved saved -> (saved, None)
+        | Fiss_saved segs -> ([], Some segs)
+        | Split_saved (prelude, segs) -> (prelude, Some segs)
+      in
+      let entry =
+        {
+          SC.version = SC.entry_version;
+          backend = SC.regime_backend regime;
+          numerics = SC.regime_numerics regime;
+          codegen = SC.regime_codegen regime;
+          objective = SC.regime_objective regime;
+          source_digest = base_digest;
+          saved;
+          segments;
+          best_ms;
+          baseline_ms = baseline.bl_ms;
+          (* gh-ocannl-579: a measurement of the program, stored like the two above so the flip
+             chain's profitability term reads the same evidence on a warm cache as on the cold run
+             that measured it. Absent when nothing tensorized was timed. *)
+          mma_best_ms =
+            (if Float.is_finite timings.best_mma_ms then Some timings.best_mma_ms else None);
+          best_spread;
+          default_ms = default_ms digests;
+          default_fingerprint =
+            Option.map (default_ms digests) ~f:(fun _ -> Sched.default_schedule_fingerprint ~facts);
+          best_steps =
+            Some { SC.search_shape = Lazy.force search_shape; steps = List.rev trajectory_steps };
+          budget_cut = control.budget_was_cut;
+          (* gh-ocannl-1725: what explains [best_ms] against the other readings above, so the replay
+             can explain it too. *)
+          finals =
+            Some
+              {
+                SC.outcome = beam_finals.beam_finals_outcome;
+                contenders = beam_finals.finals_record;
+              };
+          (* gh-ocannl-2797: nonzero only in a pin directory, the one store that keeps a search with
+             refused windows. *)
+          refusals =
+            (if timings.n_timings_contended > 0 then
+               Some
+                 {
+                   SC.refused = timings.n_timings_contended;
+                   unbatched = timings.n_timings_unbatched;
+                   unreadable = timings.n_timings_unreadable;
+                 }
+             else None);
+        }
+      in
+      if pinning then Some entry
+      else (
+        SC.store ~dir:cache_dir ~key entry;
+        None))
 end
 
 (* gh-ocannl-1421: how a lowering's code accesses each tensor node -- ["r"], ["w"], ["rw"], or ["-"]
@@ -11275,6 +11692,42 @@ module Make (D : Driver) = struct
              (spec_label spec));
       compile_and_time_censused env st ?hopeless_against ?hopeless_ratio ?prior_depth spec)
 
+  (* Phase 3 (driver-calling bridge): project {!search_env}/{!search_state} into driver-free
+     {!seed_menu_inputs}, and run one seed candidate into the beam and single-results ledger. *)
+  let seed_menu_inputs_of (env : search_env) (st : search_state) : seed_menu_inputs =
+    {
+      sm_cfg = env.cfg;
+      sm_facts = env.facts;
+      sm_capabilities = env.base.capabilities;
+      sm_is_gpu = env.base.is_gpu;
+      sm_is_cpu = env.base.is_cpu;
+      sm_limits = env.base.limits;
+      sm_accum_prec = env.base.accum_prec;
+      sm_static_indices = env.static_indices;
+      sm_base_opt = env.base.base_opt;
+      sm_base_pristine = env.base.base_pristine;
+      sm_declines = st.census.sc_declines;
+      sm_seeds = st.seeds;
+    }
+
+  let run_seed (env : search_env) (st : search_state) spec =
+    let result =
+      timed_of
+        (try_spec env st
+           ~hopeless_against:
+             (seed_hopeless_against_state ~cfg:env.cfg
+                ~default_candidate_label:env.default_candidate_label
+                ~beam:(fun () -> st.pool.beam)
+                spec)
+           spec)
+    in
+    (match (spec, result) with
+    | Fiss (F_sketch { entries = [ (key, p) ]; fine; _ }), Some (_, ms) ->
+        st.fiss_sketch.fiss_single_results <-
+          (key, fine, (p, ms)) :: st.fiss_sketch.fiss_single_results
+    | _ -> ());
+    Option.iter result ~f:(admit_beam ~beam_width:env.cfg.beam_width st)
+
   let tune_in_stream_scope ~settings_guard ~timing_state ?name ?search ?beam_width ?rounds ?repeats
       ?timing ?seed_block_sizes ?cache_dir ?keep_fraction ?max_split_reduce_sites ?timing_ctx
       ?abandon ?call_budget ?report ctx comp bindings : searched =
@@ -11480,296 +11933,11 @@ module Make (D : Driver) = struct
                   ~timed_so_far:st.timings.n_timed);
           let search () =
             progress_stage env.inst "seed_enumeration";
-            (* The search's seeds for each lowering it seeds ({!search_seeding}, gh-ocannl-1490):
-               the family seeds, then the coalesced layout's branch beside them (gh-ocannl-1165) —
-               prepared hermetically from the same lowering, its candidates' schedules carry their
-               structural [Coalesce] prefix. *)
-            let seeding =
-              search_seeding
-                ~scatter_packets:(Sched.scatter_packets_enabled ~facts:env.facts)
-                ~capabilities:(D.codegen_capabilities env.ctx) ~is_gpu:env.base.is_gpu
-                ~is_cpu:env.base.is_cpu ~limits:env.base.limits ~static_indices:env.static_indices
-                env.base.base_opt
-            in
-            let block_size_presets mk =
-              mk None
-              ::
-              (if env.base.is_gpu then List.map env.cfg.seed_block_sizes ~f:(fun bs -> mk (Some bs))
-               else [])
-            in
-            (* The model pre-filter of the sketch seeding (gh-ocannl-491 task 3): rank each
-               candidate family (the whole-routine sketches; each fission segment's sketches) with
-               the roofline model and keep the best [keep_fraction] of the scored candidates before
-               any compilation or timing. Only candidates the model fully covers are droppable — a
-               candidate without model coverage (opaque code, a schedule the model cannot apply,
-               missing envelope constants) is always kept, only measured — so the pre-filter never
-               precludes a measured result and its outcome is independent of enumeration order.
-               Presets, saved schedules and the baseline are never pruned. A candidate its builder
-               refuses typed ([Sketch_families.refuse], gh-ocannl-1390) is dropped here as the
-               decline its compile would have been, under the same cause in the census
-               (gh-ocannl-1437): the pre-filter builds outside the candidates' failure boundary,
-               where the refusal used to end the search. An untyped raise is a builder bug and still
-               propagates. *)
-            let model_prefilter_params ~seg_opt ~family params =
-              if Float.(env.cfg.keep_fraction >= 1.) || List.length params <= 1 then params
-              else
-                let scored =
-                  List.filter_map params ~f:(fun p ->
-                      match sketch_schedule ~accum_prec:env.base.accum_prec ~p seg_opt with
-                      | Error cause when not (Outcome.uncontainable Outcome.Transform cause) ->
-                          logf "model pre-filter (%s): %s refused by its builder, declined: %s"
-                            family (spec_label (Whole (W_sketch p))) (Outcome.detail_of_cause cause);
-                          record_decline env.base.declines
-                            {
-                              Outcome.phase = Outcome.Transform;
-                              cause;
-                              execution_effect = Outcome.No_device_writes;
-                            };
-                          None
-                      | Error cause -> raise (Outcome.Cause_at (Outcome.Transform, cause))
-                      | Ok sched ->
-                          Some
-                            ( p,
-                              model_score ~static_indices:env.static_indices ~limits:env.base.limits
-                                seg_opt sched ))
-                in
-                st.seeds.n_model_scored <-
-                  st.seeds.n_model_scored + List.count scored ~f:(fun (_, s) -> Option.is_some s);
-                let kept = model_prefilter ~keep_fraction:env.cfg.keep_fraction scored in
-                List.iter scored ~f:(fun ((p, s) as entry) ->
-                    if not (List.mem kept entry ~equal:phys_equal) then (
-                      st.seeds.n_model_pruned <- st.seeds.n_model_pruned + 1;
-                      logf "model prune (%s, keep %.2f): %s scored %.3e s" family
-                        env.cfg.keep_fraction (spec_label (Whole (W_sketch p))) (Option.value_exn s)));
-                List.map kept ~f:fst
-            in
-            let sketch_params =
-              model_prefilter_params ~seg_opt:env.base.base_opt ~family:"whole-routine"
-                seeding.ss_whole
-            in
-            st.seeds.n_sketch_candidates <- List.length sketch_params;
-            st.seeds.n_epilogue_sketch_candidates <-
-              List.count sketch_params ~f:(fun p -> p.sk_epilogue);
-            (* Per-fission-segment sketch seeds (the [F_sketch] flavor): heavily fissioned graphs
-               tune per segment, where the whole-routine sketches never apply. Enumerate the fission
-               segmentation once, on a hermetic copy of the base lowering with the same pipeline
-               settings the candidate transform uses ([preset_sched]'s defaults), and detect a
-               matmul site per keyed segment ({!keyed_segments}): the candidates replay this
-               segmentation and find their segments in it by position (gh-ocannl-1243). Enumerated
-               in [seeding] above. *)
-            let prefilter_entries ~tag entries =
-              (* Per-segment pre-filtering: each segment's sketches are their own family —
-                 cross-segment scores are incomparable (different code volumes), and the singles
-                 below are also ranked per segment by the recombination step. *)
-              List.map entries ~f:(fun (key, pre, ps) ->
-                  (key, model_prefilter_params ~seg_opt:pre ~family:(tag ^ seg_key_tag key) ps))
-            in
-            (* gh-ocannl-1664: where the seeded plan has a segmentation of its own, the per-segment
-               singles are timed inside it (config [autotune_seeded_singles]): each single is the
-               plan with one segment code's choice swapped for a sketch, over the plan's own
-               segments, whose seeds are enumerated there. Its time is then the plan's own basis,
-               about the incumbent's, where a single around presets reads several times the
-               composite it would join (131-144 ms around an 18 ms plan on gpt2_mini_train/HIP,
-               gh-ocannl-1528) and is comparable only with its key's other singles. Those singles --
-               coarse and fine, bare or staffed -- are not seeded then: the plan's segmentation
-               already took the finer pieces where more of them seed (gh-ocannl-1413). *)
-            let seeded_singles_plan =
-              if not env.cfg.seeded_singles then None
-              else
-                match Lazy.force env.base.seeded_plan_value with
-                | Some ({ sp_segments = Some _; _ } as plan) -> Some plan
-                | Some { sp_segments = None; _ } | None -> None
-            in
-            (* The seeded singles' menu on [plan] -- the running seeded plan once the split sweep
-               below has run (gh-ocannl-1697), whose segmentation a split it joined can have
-               changed. *)
-            let seeded_menu plan =
-              let seeds =
-                seeded_single_seeds
-                  ~scatter_packets:(Sched.scatter_packets_enabled ~facts:env.facts)
-                  ~capabilities:env.base.capabilities ~is_gpu:env.base.is_gpu
-                  ~is_cpu:env.base.is_cpu ~limits:env.base.limits ~static_indices:env.static_indices
-                  plan
-                  (Option.value env.base.base_pristine ~default:env.base.base_opt)
-              in
-              ( prefilter_entries ~tag:"seeded segment " seeds,
-                List.map seeds ~f:(fun (key, pre, _) -> (key, pre)) )
-            in
-            let seeded_sweep = Option.is_some seeded_singles_plan in
-            let coarse_plan, coarse_entries =
-              if seeded_sweep then (seeding.ss_coarse_plan, [])
-              else (seeding.ss_coarse_plan, seeding.ss_coarse)
-            in
-            (* Each coarse key's pre-schedule segment, which the staffed sweep weighs its key by. *)
-            let coarse_pre = List.map coarse_entries ~f:(fun (key, pre, _) -> (key, pre)) in
-            let fiss_sketch_entries = prefilter_entries ~tag:"segment " coarse_entries in
-            (* The finer ([arity_cuts]) segmentation (gh-ocannl-574): cutting apart a companion that
-               cannot follow its site's full arity — the lm_head's max-logits reduction and that
-               reduction's initialization nest — frees the site's kernel to seed at full arity,
-               where the shared segment's every seed declines on companion coverage. GPU-only: the
-               constraint the cut relieves is the GPU sketches' kernel-global launch geometry. Only
-               segments whose digest is {e new} versus the coarse segmentation seed singles — an
-               unchanged segment's parameters are already timed by its coarse single, and the extra
-               cuts elsewhere in a fine twin could only add launches — but the full fine key list is
-               kept so the fine recombination below can staff unchanged segments from coarse-timed
-               bests. A segment the finer cuts leave unchanged keeps its first unit and its digest,
-               so its key is the coarse one. *)
-            let fine_plan, fine_all_entries, fine_pre =
-              (* Empty off GPU, and when the finer mode cut nothing new: the coarse seeds cover
-                 every segment. *)
-              ( seeding.ss_fine_plan,
-                (if seeded_sweep then [] else prefilter_entries ~tag:"fine segment " seeding.ss_fine),
-                List.map seeding.ss_fine ~f:(fun (key, pre, _) -> (key, pre)) )
-            in
-            let plan_of ~fine = if fine then fine_plan else coarse_plan in
-            let fine_new_entries =
-              List.filter fine_all_entries ~f:(fun (k, _) ->
-                  List.exists seeding.ss_fine_new ~f:(fun (k', _, _) -> equal_seg_key k k'))
-            in
-            let fiss_sketch_specs =
-              (* Single-segment specs: each parameter set of each keyed segment is proposed alone,
-                 every other segment falling back to its default preset (an absent key degrades to
-                 the preset in the transform closure). Any zipping of segments' seeds into shared
-                 combos — index pairing, or pinning the other segments to their first set — lets one
-                 segment's invalid seed mask another segment's seeds from ever being timed (observed
-                 on cifar_conv: the fc matmul's invalid packrest-grid seed masked the conv segments'
-                 row-block seed; and a segment's FIRST seed can itself be the invalid one, e.g. GPU
-                 conv seeds with a companion tail). Cross-segment combination is recovered below by
-                 recombining each segment's best-timed single into one composite candidate. *)
-              let singles ~plan ~fine entries =
-                List.concat_map entries ~f:(fun (key, ps) ->
-                    List.map ps ~f:(fun p ->
-                        Fiss (F_sketch { plan; entries = [ (key, p) ]; staff = []; fine })))
-              in
-              ( singles ~plan:coarse_plan ~fine:false fiss_sketch_entries,
-                singles ~plan:fine_plan ~fine:true fine_new_entries )
-            in
-            st.seeds.n_fiss_sketch_candidates <-
-              List.length (fst fiss_sketch_specs) + List.length (snd fiss_sketch_specs);
-            (* Split-reduce seeds (gh-ocannl-484 task 3), detected on the base lowering — the
-               prelude applies whole-routine, so no segment enumeration is needed first — and
-               proposed as single-site candidates over a few [num_blocks] values (the tunable of the
-               family; [2*b <= extent] keeps chunks at least two elements, below which the split is
-               all combine overhead). On GPU the block loop is the bulk of pass 1's launch
-               parallelism at these low-output sites, so the sweep leans larger; the CPU pool
-               saturates at core counts. Multi-site combination is recovered below by recombining
-               the best-timed singles. *)
-            let sr_ranked =
-              if env.base.is_gpu || env.base.is_cpu then
-                split_reduce_sites ~static_indices:env.static_indices env.base.base_opt
-              else []
-            in
-            let sr_sites = List.take sr_ranked env.cfg.max_split_reduce_sites in
-            (* The candidate-volume cap binding is an eviction, not a judgement about the site: it
-               was reachable and ranked, and lost only to the cap. Record each evicted site in the
-               decline census — the gh-ocannl-541 blind spot was exactly a previously-seeded site
-               silently dropping out of the proposal set when newly-reachable sites filled the
-               cap. *)
-            List.iter (List.drop sr_ranked env.cfg.max_split_reduce_sites) ~f:(fun s ->
-                let detail =
-                  Stdlib.Format.asprintf
-                    "site %a red%d out%d cost%d%s%s evicted by autotune_split_reduce_max_sites=%d"
-                    Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name s.sr_target) s.sr_red s.sr_out
-                    s.sr_cost
-                    (match List.length s.sr_swaps with 0 -> "" | n -> Printf.sprintf " swap%d" n)
-                    (if Option.is_some s.sr_coalesce then " coalesced" else "")
-                    env.cfg.max_split_reduce_sites
-                in
-                logf "split_reduce: %s" detail;
-                record_decline env.base.declines
-                  {
-                    Outcome.phase = Outcome.Transform;
-                    cause = Outcome.Seed_evicted { family = "split_reduce"; detail };
-                    execution_effect = Outcome.No_device_writes;
-                  });
-            let sr_num_blocks = if env.base.is_gpu then gpu_split_blocks else [ 8; 32; 128 ] in
-            (* gh-ocannl-1697: with the seeded sweep, the split singles are the seeded plan's own
-               ([F_resplit], the seeded split sweep below), so none is timed around presets. *)
-            let sr_specs =
-              if seeded_sweep then []
-              else
-                List.concat_map sr_sites ~f:(fun s ->
-                    List.filter_map sr_num_blocks ~f:(fun b ->
-                        if 2 * b <= s.sr_red then
-                          Some (Fiss (F_split { sites = [ (s, b) ]; staff = [] }))
-                        else None))
-            in
-            st.seeds.n_split_reduce_candidates <- List.length sr_specs;
-            (* gh-ocannl-1388: the untuned plan the recipes ship ({!seeded_default}), seeded FIRST:
-               wherever the search stops after its first timing, or refuses every later window, it
-               crowns that step, so tuned is never worse than untuned by construction. Absent where
-               the plan is the default pipeline (no seed, split or sink; another backend), which the
-               [config_thresholds] preset seed reproduces, so those searches keep their candidate
-               order. *)
-            let seeded_specs =
-              match Lazy.force env.base.seeded_plan_value with
-              | None -> []
-              | Some plan -> [ Fiss (F_seeded plan) ]
-            in
-            let coarse_single_specs, fine_single_specs = fiss_sketch_specs in
-            (* gh-ocannl-1138: with staffed singles the coarse singles are not seeded as a list but
-               swept key by key against the running composite (below), where the list would time
-               them: after the whole-routine sketches, before the fine singles. The seeded sweep
-               replaces that sweep with the seeded plan's. *)
+            let seed_inputs = seed_menu_inputs_of env st in
+            let seeds = enumerate_seeds seed_inputs ~seeded_plan_value:env.base.seeded_plan_value in
             let staffed = env.cfg.staffed_singles in
-            let pre_sweep_specs =
-              seeded_specs
-              @ block_size_presets (fun block_size -> Whole (W_preset { block_size }))
-              @ (if env.base.is_gpu || env.base.is_cpu then
-                   (* Each fissioned preset is seeded plain and privatized (the latter dedups away
-                      by digest when no accumulator is eligible). The [config_thresholds] seeds
-                      reproduce the untuned default pipeline exactly (plus its privatized variant),
-                      so the winner is never worse than not tuning — the aggressive ungated presets
-                      can all lose to it on launch-overhead-bound workloads. *)
-                   List.concat_map [ false; true ] ~f:(fun privatize ->
-                       Fiss (F_preset { block_size = None; privatize; config_thresholds = true })
-                       :: block_size_presets (fun block_size ->
-                           Fiss (F_preset { block_size; privatize; config_thresholds = false })))
-                 else [])
-              @ List.map sketch_params ~f:(fun p -> Whole (W_sketch p))
-            in
-            let post_sweep_specs = if staffed then [] else fine_single_specs @ sr_specs in
-            progress_phase_begin env st Seeds
-              (Some
-                 (List.length pre_sweep_specs
-                 + (if staffed then 0 else List.length coarse_single_specs)
-                 + List.length post_sweep_specs));
-            (* gh-ocannl-1527: what a seed's reading is ranked against, for its window's hopeless
-               cut. A whole-routine seed -- a preset, or a sketch applied to the whole routine --
-               feeds only the beam: with rounds to run every one of its [beam_width] entries is
-               expanded, so once it is full its slowest entry is the reference (a reading over it
-               enters nothing); with none to run, only its head is ever read. A per-segment single
-               feeds its key's ranking instead -- the recombination's per-key minimum and the
-               playoff's near-ties, at the playoff margin -- timed around a backdrop that can be ten
-               times the composite it joins (gh-ocannl-1166), so against the search's best every
-               single would look hopeless while its rank among its key's singles is the very thing
-               it measures: singles, composites and the floors are timed in full. *)
-            let seed_hopeless_against spec () =
-              match spec with
-              | (Whole (W_preset _ | W_sketch _) | Fiss (F_preset _))
-                when not (budget_floor env spec) ->
-                  if env.cfg.rounds = 0 then Option.map (List.hd st.pool.beam) ~f:snd
-                  else if List.length st.pool.beam >= env.cfg.beam_width then
-                    Option.map (List.last st.pool.beam) ~f:snd
-                  else None
-              | Whole (W_preset _ | W_sketch _ | W_saved _)
-              | Fiss
-                  ( F_preset _ | F_saved _ | F_sketch _ | F_split _ | F_split_saved _ | F_seeded _
-                  | F_swap _ | F_resplit _ ) ->
-                  None
-            in
-            let run_seed spec =
-              let result =
-                timed_of (try_spec env st ~hopeless_against:(seed_hopeless_against spec) spec)
-              in
-              (match (spec, result) with
-              | Fiss (F_sketch { entries = [ (key, p) ]; fine; _ }), Some (_, ms) ->
-                  st.fiss_sketch.fiss_single_results <-
-                    (key, fine, (p, ms)) :: st.fiss_sketch.fiss_single_results
-              | _ -> ());
-              Option.iter result ~f:(admit_beam ~beam_width:env.cfg.beam_width st)
-            in
-            List.iter pre_sweep_specs ~f:run_seed;
+            progress_phase_begin env st Seeds (Some seeds.se_total_candidates);
+            List.iter seeds.se_pre_sweep_specs ~f:(run_seed env st);
             (* gh-ocannl-1635/1665: the finals' windows, the one mechanism behind every near-tie
                crown -- the beam finals' (after the rounds), the composite playoff's and the staffed
                sweeps' joins (below). [contenders], in contender order, each with the label its
@@ -12295,7 +12463,7 @@ module Make (D : Driver) = struct
                   in
                   let choices =
                     None
-                    :: List.filter_map sr_num_blocks ~f:(fun b ->
+                    :: List.filter_map seeds.se_sr_num_blocks ~f:(fun b ->
                         if 2 * b <= site.sr_red then Some (Some b) else None)
                     |> List.filter ~f:(fun c -> not (Option.equal Int.equal c current))
                   in
@@ -12373,8 +12541,8 @@ module Make (D : Driver) = struct
                           Option.map (start.decide pre) ~f:(fun p -> (key, p)))))
             in
             let { composite = { running; running_ms; swept_against; _ }; sweep } =
-              sketch_sweeper ~plan:coarse_plan ~fine:false
-                ~keys:(List.map fiss_sketch_entries ~f:fst)
+              sketch_sweeper ~plan:seeds.se_coarse_plan ~fine:false
+                ~keys:(List.map seeds.se_fiss_sketch_entries ~f:fst)
             in
             let {
               composite =
@@ -12386,10 +12554,11 @@ module Make (D : Driver) = struct
                 };
               sweep = fine_sweep;
             } =
-              sketch_sweeper ~plan:fine_plan ~fine:true ~keys:(List.map fine_all_entries ~f:fst)
+              sketch_sweeper ~plan:seeds.se_fine_plan ~fine:true
+                ~keys:(List.map seeds.se_fine_all_entries ~f:fst)
             in
             (* The split-reduce sites' running composite: each site's block count, swept over the
-               sites in [sr_sites]' cost order (heaviest first already), each single's prelude
+               sites in [se_sr_sites]' cost order (heaviest first already), each single's prelude
                staffed with the other sites' choices. It starts empty, not from the seeded plan's
                split: every segment of a split candidate runs its preset whatever the prelude, so
                the seeded split would not shrink the backdrop the way the seeded sketches do, and
@@ -12397,7 +12566,7 @@ module Make (D : Driver) = struct
                and extents. *)
             let same_site a b = Idx.equal_symbol a.sr_axis b.sr_axis in
             let { running = sr_running; running_ms = sr_running_ms; sweep_key = sr_sweep_key; _ } =
-              sweeper ~mode:`Staffed ~equal_key:same_site ~keys:sr_sites
+              sweeper ~mode:`Staffed ~equal_key:same_site ~keys:seeds.se_sr_sites
                 ~single:(fun s staff b -> Fiss (F_split { sites = [ (s, b) ]; staff }))
                 ~describe:(fun s b -> "split site " ^ split_site_label (s, b))
                 ()
@@ -12409,7 +12578,7 @@ module Make (D : Driver) = struct
                unmeasured after that, [seeded_ms] stays [None] and says so. *)
             let seeded_retried = ref false in
             let retry_seeded () =
-              List.iter seeded_specs ~f:(fun spec ->
+              List.iter seeds.se_seeded_specs ~f:(fun spec ->
                   if
                     (not !seeded_retried)
                     && Option.is_none (seeded_ms st.digests)
@@ -12426,46 +12595,46 @@ module Make (D : Driver) = struct
             (* Its own phase, with no total announced: a bare retry or a start choice outside the
                menu adds an attempt, and a start choice already timed takes one away (Codex P2 on PR
                #1215). The seeded sweep likewise. *)
-            (match seeded_singles_plan with
+            (match seeds.se_seeded_singles_plan with
             | Some plan ->
                 retry_seeded ();
                 progress_phase_begin env st Seeded None;
                 let plan, start_ms = seeded_split_sweep plan in
-                let entries, pre = seeded_menu plan in
+                let entries, pre = seeded_menu seed_inputs plan in
                 st.seeded.n_seeded_single_candidates <-
                   List.sum (module Int) entries ~f:(fun (_, ps) -> List.length ps);
                 seeded_sweep_run ~start_ms plan entries pre
             | None when staffed ->
                 progress_phase_begin env st Staffed None;
-                sweep ~pre_of:coarse_pre
+                sweep ~pre_of:seeds.se_coarse_pre
                   ~start:
-                    (Seam.get on_staffed_start ~menu:fiss_sketch_entries
-                       (List.filter_map fiss_sketch_entries ~f:(fun (key, _) ->
-                            seeded_choice ~pre_of:coarse_pre key)))
-                  fiss_sketch_entries;
+                    (Seam.get on_staffed_start ~menu:seeds.se_fiss_sketch_entries
+                       (List.filter_map seeds.se_fiss_sketch_entries ~f:(fun (key, _) ->
+                            seeded_choice ~pre_of:seeds.se_coarse_pre key)))
+                  seeds.se_fiss_sketch_entries;
                 (* The fine segmentation's own composite (gh-ocannl-574), swept over the keys the
                    finer cuts made new. A key the cuts left unchanged keeps its digest and first
                    unit, so it is the coarse key and carries the coarse composite's choice; a new
                    one starts from the seeded plan's, where its refinement cut the same segment. *)
-                if not (List.is_empty fine_new_entries) then
-                  fine_sweep ~pre_of:fine_pre
+                if not (List.is_empty seeds.se_fine_new_entries) then
+                  fine_sweep ~pre_of:seeds.se_fine_pre
                     ~start:
-                      (List.filter_map fine_all_entries ~f:(fun (key, _) ->
+                      (List.filter_map seeds.se_fine_all_entries ~f:(fun (key, _) ->
                            (* An unchanged key is the coarse key: its coarse sweep decided it, a key
                               left on its preset included, and the fine sweep does not revisit it
                               (Codex P2 on PR #1215). Only a new key takes the seeded rule's
                               start. *)
-                           if List.Assoc.mem fine_new_entries key ~equal:equal_seg_key then
-                             seeded_choice ~pre_of:fine_pre key
+                           if List.Assoc.mem seeds.se_fine_new_entries key ~equal:equal_seg_key then
+                             seeded_choice ~pre_of:seeds.se_fine_pre key
                            else
                              Option.map (List.Assoc.find !running ~equal:equal_seg_key key)
                                ~f:(fun p -> (key, p))))
-                    fine_new_entries
-            | None -> List.iter coarse_single_specs ~f:run_seed);
-            List.iter post_sweep_specs ~f:run_seed;
-            if staffed && not (List.is_empty sr_specs) then
-              List.iter sr_sites ~f:(fun s ->
-                  match List.filter sr_num_blocks ~f:(fun b -> 2 * b <= s.sr_red) with
+                    seeds.se_fine_new_entries
+            | None -> List.iter seeds.se_coarse_single_specs ~f:(run_seed env st));
+            List.iter seeds.se_post_sweep_specs ~f:(run_seed env st);
+            if staffed && not (List.is_empty seeds.se_sr_specs) then
+              List.iter seeds.se_sr_sites ~f:(fun s ->
+                  match List.filter seeds.se_sr_num_blocks ~f:(fun b -> 2 * b <= s.sr_red) with
                   | [] -> ()
                   | blocks -> ignore (sr_sweep_key (s, blocks) : (int * float) list));
             retry_seeded ();
@@ -12497,7 +12666,7 @@ module Make (D : Driver) = struct
             let recombined =
               if staffed then !running
               else
-                List.filter_map fiss_sketch_entries ~f:(fun (key, _) ->
+                List.filter_map seeds.se_fiss_sketch_entries ~f:(fun (key, _) ->
                     best_single_for ~fine_ok:false key)
             in
             (* A staffed composite window admitted during the sweep stays the outcome, published
@@ -12510,8 +12679,8 @@ module Make (D : Driver) = struct
             st.fiss_sketch.fs_composite <-
               (if List.length recombined >= 2 then `Proposed
                else if
-                 List.length fiss_sketch_entries >= 2
-                 && List.for_all fiss_sketch_entries ~f:(fun (key, _) ->
+                 List.length seeds.se_fiss_sketch_entries >= 2
+                 && List.for_all seeds.se_fiss_sketch_entries ~f:(fun (key, _) ->
                      List.Assoc.mem recombined key ~equal:equal_seg_key
                      || Hash_set.mem st.fiss_sketch.coarse_single_refused key
                         && not (Hash_set.mem st.fiss_sketch.coarse_single_measured key))
@@ -12521,7 +12690,7 @@ module Make (D : Driver) = struct
                segmentation, its time and the digest its window timed (gh-ocannl-1665: what a
                playoff finals recompile must reproduce). *)
             let composite_spec ~fine entries =
-              Fiss (F_sketch { plan = plan_of ~fine; entries; staff = []; fine })
+              Fiss (F_sketch { plan = plan_of_seeds seeds ~fine; entries; staff = []; fine })
             in
             let try_composite ~fine entries =
               Option.map
@@ -12554,7 +12723,7 @@ module Make (D : Driver) = struct
                coarse one plus extra launches. *)
             let fine_recombined =
               if List.exists st.fiss_sketch.fiss_single_results ~f:(fun (_, fine, _) -> fine) then
-                List.filter_map fine_all_entries ~f:(fun (key, _) ->
+                List.filter_map seeds.se_fine_all_entries ~f:(fun (key, _) ->
                     best_single_for ~fine_ok:true key)
               else []
             in
@@ -12574,7 +12743,7 @@ module Make (D : Driver) = struct
                compose. Same rationale as the sketch recombination above: singles keep every value
                unmasked, one composite recovers the combination. *)
             let recombined =
-              List.filter_map sr_sites ~f:(fun s ->
+              List.filter_map seeds.se_sr_sites ~f:(fun s ->
                   List.filter st.split_reduce.sr_single_results ~f:(fun (s2, _, _) ->
                       Idx.equal_symbol s2.sr_axis s.sr_axis)
                   |> List.min_elt ~compare:(fun (_, _, a) (_, _, b) -> Float.compare a b)
@@ -12978,94 +13147,16 @@ module Make (D : Driver) = struct
             (* gh-ocannl-2797: under a pin directory the entry waits for a validating replay of the
                winner's saved form, when the search ships it ([publish_pin]): a pin that does not
                replay would fail every later call strictly, where an unpinned process falls back. *)
-            let pin_crown = ref None in
-            (* gh-ocannl-2919: refuse before storing or pinning if any tracked regime-affecting
-               setting changed (including A -> B -> A) since this operation started. *)
-            SC.check_settings_guard env.settings_guard;
-            if env.base.use_cache then
-              if floor_unmeasured then
-                logf
-                  "the budget cut the search before it measured the untuned default: storing no \
-                   cache entry (gh-ocannl-1409)"
-              else if nothing_timed then
-                logf "nothing was timed: storing no cache entry (gh-ocannl-532)"
-              else if
-                (not env.cfg.pinning)
-                && not
-                     (search_measurements_cacheable ~nothing_timed
-                        ~timings_contended:st.timings.n_timings_contended)
-              then
-                logf "%d timing window(s) were refused as unusable: storing no cache entry"
-                  st.timings.n_timings_contended
-              else (
-                (* gh-ocannl-2797: a pin directory keeps the crown of a search whose other windows
-                   were refused: the crown was timed in an admitted window, and what the pin
-                   promises is that every later call ships it, not that its search was clean. An
-                   ordinary cache must not hold such an entry, which is why the directory never
-                   doubles as one. *)
-                if env.cfg.pinning && st.timings.n_timings_contended > 0 then
-                  logf "%d timing window(s) were refused as unusable: pinning the crown anyway"
-                    st.timings.n_timings_contended;
-                let saved, segments =
-                  let best_c = Option.value_exn best_c ~message:timed_winner_exists in
-                  match best_c.form with
-                  | Whole_saved saved -> (saved, None)
-                  | Fiss_saved segs -> ([], Some segs)
-                  | Split_saved (prelude, segs) -> (prelude, Some segs)
-                in
-                let entry =
-                  {
-                    SC.version = SC.entry_version;
-                    backend = SC.regime_backend env.base.regime;
-                    numerics = SC.regime_numerics env.base.regime;
-                    codegen = SC.regime_codegen env.base.regime;
-                    objective = SC.regime_objective env.base.regime;
-                    source_digest = env.base.base_digest;
-                    saved;
-                    segments;
-                    best_ms;
-                    baseline_ms = st.baseline.bl_ms;
-                    (* gh-ocannl-579: a measurement of the program, stored like the two above so the
-                       flip chain's profitability term reads the same evidence on a warm cache as on
-                       the cold run that measured it. Absent when nothing tensorized was timed. *)
-                    mma_best_ms =
-                      (if Float.is_finite st.timings.best_mma_ms then Some st.timings.best_mma_ms
-                       else None);
-                    best_spread = winner_spread st best_c;
-                    default_ms = default_ms st.digests;
-                    default_fingerprint =
-                      Option.map (default_ms st.digests) ~f:(fun _ ->
-                          Sched.default_schedule_fingerprint ~facts:env.facts);
-                    best_steps =
-                      Some
-                        {
-                          SC.search_shape = Lazy.force env.base.search_shape;
-                          steps = List.rev st.pool.trajectory_steps;
-                        };
-                    budget_cut = st.control.budget_was_cut;
-                    (* gh-ocannl-1725: what explains [best_ms] against the other readings above, so
-                       the replay can explain it too. *)
-                    finals =
-                      Some
-                        {
-                          SC.outcome = st.beam_finals.beam_finals_outcome;
-                          contenders = st.beam_finals.finals_record;
-                        };
-                    (* gh-ocannl-2797: nonzero only in a pin directory, the one store that keeps a
-                       search with refused windows. *)
-                    refusals =
-                      (if st.timings.n_timings_contended > 0 then
-                         Some
-                           {
-                             SC.refused = st.timings.n_timings_contended;
-                             unbatched = st.timings.n_timings_unbatched;
-                             unreadable = st.timings.n_timings_unreadable;
-                           }
-                       else None);
-                  }
-                in
-                if env.cfg.pinning then pin_crown := Some entry
-                else SC.store ~dir:cache_dir ~key:env.base.key entry);
+            let pin_crown =
+              store_crown_cache ~cache_dir ~settings_guard:env.settings_guard
+                ~use_cache:env.base.use_cache ~pinning:env.cfg.pinning ~regime:env.base.regime
+                ~base_digest:env.base.base_digest ~key:env.base.key ~facts:env.facts
+                ~search_shape:env.base.search_shape ~floor_unmeasured ~nothing_timed
+                ~best_form:(Option.map best_c ~f:(fun c -> c.form))
+                ~best_ms ~best_spread:(winner_spread st best_c)
+                ~trajectory_steps:st.pool.trajectory_steps ~baseline:st.baseline ~digests:st.digests
+                ~timings:st.timings ~control:st.control ~beam_finals:st.beam_finals
+            in
             (* Validated as the search ends, not as the shipped routine compiles: a deferred call's
                compile may never run -- [Train.tune_placements] compiles only the arm it ships, and
                the arm it does not ship must be pinned too, or the next process re-times it.
@@ -13078,7 +13169,7 @@ module Make (D : Driver) = struct
                that pinned a schedule never ships another in its place. [`Not_pinned]: nothing was
                published, and the winner ships by its ordinary compile. *)
             let publish_pin ~label spec =
-              match !pin_crown with
+              match pin_crown with
               | None -> `Not_pinned
               | Some entry -> (
                   let not_pinned why =
