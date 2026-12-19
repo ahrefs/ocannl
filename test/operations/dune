@@ -396,6 +396,7 @@
   (alias runtest-tf32_fissioned_epilogue)
   (alias runtest-tile_mma_forced_decline)
   (alias runtest-tile_mma_narrow)
+  (alias runtest-where_elision_types)
   (alias runtest-winner_fixture_replay)))
 
 ; The one member dune builds only under a condition: listed above, it would leave the whole family
@@ -21981,6 +21982,29 @@
   test_utils
   ll_test
   scope_emission
+  arrayjit.ir
+  arrayjit.utils
+  arrayjit.context)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
+; gh-ocannl-2928: one precision-aware type rule for erasing a dead Where arm and a shut gate's
+; operand (and fold_llc's Where folds).
+
+(test
+ (name where_elision_types)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules where_elision_types)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  test_utils
   arrayjit.ir
   arrayjit.utils
   arrayjit.context)

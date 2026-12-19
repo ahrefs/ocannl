@@ -910,14 +910,15 @@ files.
   also named is not dead under exact IEEE (`0 * inf` is NaN); under `fp_finite_math`, `Fp_algebra`
   folds it on the raw lowering, ahead of storage. This store-time pass remains load-bearing
   alongside `virtual_llc`'s `walk_scalar_operands` for raw-captured `Set_from_vec` templates and
-  for shut gates whose `preserves_gate_types` holds only after pass 1 elides a dead float-valued or
-  RNG-conversion sub-operand. Pinned, with executed parity against the
+  for shut gates over `Arg1`/`Arg2` projections whose discarded side mentions an RNG conversion.
+  Pinned, with executed parity against the
   materialized reading, by `test/operations/stored_template_elision.ml`.
 - **The walk itself skips the dead arm of a decided `Where` and shut gates** (gh-ocannl-1469,
   the consumer's half of the entry above): `virtual_llc`'s scalar walk (`walk_scalar_operands`)
   asks `Low_level.where_condition_decided` (the same every-precision test) at each operand's slot
   evaluation precision and walks only the live arm of a decided `Where`, the dead one becoming
-  `elided_operand` (`Constant 0.`) — so a routine's own constant-condition `Where` around an
+  `elided_operand` (`Constant 0.`) when `preserves_elision_types` permits it — so a routine's own
+  constant-condition `Where` around an
   inherited merge-tainted read is no longer refused for code that never runs (`Arg1`/`Arg2`
   already collapsed this way, review round 9 of gh-610/611). Its environment is the static
   indices plus the enclosing loops, minus the `~opaque` ones: the phase-1 capture of a `For_loop`
@@ -925,9 +926,16 @@ files.
   template; any other loop's symbol in stored code gets the store refused (`Non_virtual 9`/`10`),
   so its extent decides soundly. A guard (`If`) narrows nothing here. For `And`/`Or`/`Relu_gate`,
   `walk_scalar_operands` likewise skips a decided-shut second operand (turning it into
-  `elided_operand`) when `preserves_gate_types` permits it (`stored_template_elision.ml`, the
-  consumer shut-gate cases); a runtime-dependent gate or one where erasing the operand would change
-  float/RNG typing is still walked.
+  `elided_operand`) when `preserves_elision_types` permits it (`stored_template_elision.ml`, the
+  consumer shut-gate cases; `where_elision_types.ml`, integer/half parity and one-pass nested
+  gates); `preserves_elision_types` checks `float_valued` only on integer slots,
+  `mentions_rng_conversion` unconditionally, and C-type promotion (`typed_at_slot` / `c_int_typed` /
+  `renders_no_wider`) so erasing a dead arm or shut gate operand never promotes a C-`int` or
+  `tanhf`-typed expression to its slot's C type; `fold_llc`'s `Where` folds apply the same rule,
+  preserve typing and RNG properties across child simplification (`preserve_where_arm`), and keep
+  the replaced `Where`'s annotation for heterogeneous consumers. A runtime-dependent gate or an
+  erasure that would change integer float-promotion, C-type promotion, or RNG store-width pinning
+  is still walked.
   The capture walk's opacity can still meet such a read in an arm only the candidate's own
   write-index loop decides (gh-ocannl-1514): there the walk does not inline it but records a hit
   against the code's OWNER (the setter whose right-hand side holds it, else the candidate), and a
