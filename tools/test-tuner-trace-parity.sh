@@ -3,9 +3,11 @@
 # tests' diagnostic traces (gh-ocannl-2881), over a planted repository: a dune project whose
 # `test/support` defines a stub `scripted_search` library, whose `test/config` builds a stand-in
 # configuration reader, and whose `test/operations` builds two derived scripted tests
-# (`tuner_alpha` as `(test)` with a fixture `setenv` action, `tuner_beta` as `(executable)` with a
-# primary `(rule ...)` passing fixture CLI flags), one unrelated plain test (`other_plain`), and
-# expected-noise tests.
+# (`tuner_alpha` as `(test)` with a fixture `setenv` action calling `Scripted_search.scripted`,
+# `tuner_beta` as `(executable)` with a primary `(rule ...)` passing fixture CLI flags calling
+# `Scripted_search.search`), one helper-only test (`helper_only`, linking `scripted_search` only
+# for `with_observed_identity`, plus false-positive comment/string/quoted-string/identifier-prefix
+# references), one unrelated plain test (`other_plain`), and expected-noise tests.
 #
 #   tools/test-tuner-trace-parity.sh          # run every leg
 #   tools/test-tuner-trace-parity.sh --keep   # keep the scratch directory
@@ -26,7 +28,13 @@
 # `block_str` (`test/operations/dune` contains a Dune `"\|` block string with an unmatched `(`),
 # `sleeper` (`tuner_alpha` records its PID and sleeps for cancellation testing), `broken`
 # (`tuner_alpha` fails to compile), `noconfig` (no `ocannl_config` copied), `liar_backend` (reader
-# resolves cuda), `liar_log` (reader resolves autotune_log=false), `baddune` (unbalanced parens).
+# resolves cuda), `liar_log` (reader resolves autotune_log=false), `baddune` (unbalanced parens),
+# `helper_to_scripted` (`helper_only` starts calling `Scripted_search.search`), `missing_ml`
+# (stanza linking `scripted_search` with no `.ml` file), `unterm_comment` (unterminated OCaml
+# comment in a `scripted_search`-linked test source), `quoted_ext_code` (`helper_only` carrying
+# `{%example|...|}` / `{%%example.item tag|...|tag}` quoted extensions in code), `clock_driver`
+# (adds `tuner_clock` linking `scripted_search` for `with_observed_identity` and installing a
+# scripted clock via `Autotune.Seam.with_value Autotune.on_batch_wall`).
 #
 # Cancellation boundary: cancelling a parity run is tested for the fork window, a stopped leader,
 # and several leaders polled in one pass. How a process reaper other than init treats an already
@@ -60,15 +68,28 @@ R=$TMP/repo
 # Planted directories by variable, and expected-noise stems split so tools/affected-tests.sh
 # never links this harness to the repository's own test sources.
 ops=$R/test/operations cfg=$R/test/config sup=$R/test/support
-noise_grid=autotune_grid_record
+noise_replay=autotune_replay_fallback
 noise_fiss=autotune_fission_sketch
 noise_seeded=autotune_seeded_singles
 mkdir -p "$ops" "$cfg" "$sup" "$TMP/subject-tmp"
 printf '(lang dune 3.0)\n' >"$R/dune-project"
 printf '_build/\n' >"$R/.gitignore"
 printf 'a planted repository\n' >"$R/README"
-printf '(library (name scripted_search))\n' >"$sup/dune"
-printf 'let marker = 1\n' >"$sup/scripted_search".ml
+printf '(library (name scripted_search) (modules scripted_search))\n(library (name autotune) (modules autotune))\n' >"$sup/dune"
+cat >"$sup/scripted_search".ml <<'EOF'
+let scripted f = f ()
+let search f = f ()
+let with_observed_identity f = f ()
+let scripted_helper () = ()
+EOF
+cat >"$sup/autotune".ml <<'EOF'
+module Seam = struct
+  let get _ = ()
+  let set _ _ = ()
+  let with_value _ _ f = f ()
+end
+let on_batch_wall = ()
+EOF
 printf '(executable (name ocannl_read_config))\n' >"$cfg/dune"
 printf 'backend=cc\n' >"$cfg/ocannl_config"
 cat >"$cfg/ocannl_read_config".ml <<'EOF'
@@ -99,11 +120,15 @@ cat >"$ops/dune" <<EOF
    %{target}
    (run %{dep:tuner_beta.exe} "--ocannl_backend=cc" "--fixture-min-work=32768"))))
 (test
+ (name helper_only)
+ (modules helper_only)
+ (libraries scripted_search autotune))
+(test
  (name other_plain)
  (modules other_plain))
 (test
- (name ${noise_grid})
- (modules ${noise_grid})
+ (name ${noise_replay})
+ (modules ${noise_replay})
  (libraries scripted_search))
 (test
  (name ${noise_seeded})
@@ -111,16 +136,16 @@ cat >"$ops/dune" <<EOF
  (libraries scripted_search))
 (executable
  (name ${noise_fiss})
- (modules ${noise_fiss}))
+ (modules ${noise_fiss})
+ (libraries scripted_search))
 EOF
 cat >"$ops/tuner_alpha".ml <<'EOF'
-let _ = Scripted_search.marker
 let env k = match Sys.getenv_opt k with Some v -> v | None -> "unset"
 let next_tick () =
   let f = Sys.getenv "TUNER_PARITY_FIXTURE_CLOCK_A" in
   let n = try let ic = open_in f in let v = int_of_string (input_line ic) in close_in ic; v with _ -> 0 in
   let oc = open_out f in Printf.fprintf oc "%d\n" (n + 1); close_out oc; n + 1
-let () =
+let () = Scripted_search.scripted (fun () ->
   let n = next_tick () in
   let h1 = Printf.sprintf "%08x" (0x1a2b3c40 + n) in
   let h2 = Printf.sprintf "%08x" (0x5e6f7a80 + n) in
@@ -149,21 +174,49 @@ let () =
     Printf.eprintf "autotune: untuned-default in-process control: refused (host contention made the sample window unusable)\n";
   Printf.eprintf "autotune: census after W_preset[bs=cfg]: pools 0 live | device 0.%d MiB\n" (n mod 9);
   Printf.eprintf "autotune-progress: wall_s=%d.%d event=search_done routine=\"r_a\" elapsed_s=0.%d outcome=searched timed=2 contended=0 timings_retried=0 dispersed=%d attempts=2 compile_s=0.%d timing_s=0.%d best_ms=1.0000 best=\"candidate_one\"\n" n (n mod 10) (n mod 10) (n mod 3) (n mod 10) (n mod 10);
-  Printf.eprintf "autotune-crown: routine=\"r_a\" outcome=searched crowned=\"candidate_one\" best_ms=1.0000\n"
+  Printf.eprintf "autotune-crown: routine=\"r_a\" outcome=searched crowned=\"candidate_one\" best_ms=1.0000\n")
 EOF
 cat >"$ops/tuner_beta".ml <<'EOF'
-let _ = Scripted_search.marker
 let next_tick () =
   let f = Sys.getenv "TUNER_PARITY_FIXTURE_CLOCK_B" in
   let n = try let ic = open_in f in let v = int_of_string (input_line ic) in close_in ic; v with _ -> 0 in
   let oc = open_out f in Printf.fprintf oc "%d\n" (n + 1); close_out oc; n + 1
-let () =
+let () = Scripted_search.search (fun () ->
   let n = next_tick () in
   let args = Array.to_list (Array.sub Sys.argv 1 (Array.length Sys.argv - 1)) in
   Printf.printf "beta ok: claims hold args=%s\n" (String.concat "," args);
   Printf.eprintf "autotune-progress: wall_s=0.%d event=stage routine=\"r_b\" elapsed_s=0.%d stage=base_compile attempts=0 compile_s=0.0 timing_s=0.0\n" (n mod 10) (n mod 10);
   Printf.eprintf "autotune-progress: wall_s=0.%d event=stage routine=\"r_b\" elapsed_s=0.%d stage=winner_compile attempts=1 compile_s=0.0 timing_s=0.0\n" (n mod 10) (n mod 10);
-  Printf.eprintf "autotune-crown: routine=\"r_b\" outcome=searched crowned=\"F_sketch[mma-cpu 16x0x16]\" best_ms=3.2500\n"
+  Printf.eprintf "autotune-crown: routine=\"r_b\" outcome=searched crowned=\"F_sketch[mma-cpu 16x0x16]\" best_ms=3.2500\n")
+EOF
+cat >"$ops/helper_only".ml <<'EOF'
+(* Nested comment with false positives: (* Scripted_search.scripted *) "Scripted_search.search" '"'
+   {%example|*) Scripted_search.search |}
+   {%%example.item tag|*) Scripted_search.scripted |tag} *)
+module Other = struct
+  module Scripted_search = struct
+    let search () = ()
+    let scripted () = ()
+  end
+  module Autotune = struct
+    module Seam = struct
+      let with_value _ _ f = f ()
+    end
+  end
+end
+let _ = '"'
+let _ = "Scripted_search.scripted"
+let _ = {|Scripted_search.search|}
+let _ = Scripted_search.scripted_helper ()
+let _ = Other. Scripted_search.search ()
+let _ = Other.(* comment *)Scripted_search.scripted ()
+let _ = Other. Autotune.Seam.with_value Autotune.on_batch_wall () (fun () -> ())
+let _ = Autotune.Seam.get Autotune.on_batch_wall
+let () =
+  Scripted_search.with_observed_identity (fun () ->
+    let oc = open_out (Sys.getenv "TUNER_PARITY_HELPER_RAN") in
+    output_string oc "ran\n"; close_out oc;
+    prerr_endline "helper_only should never run")
 EOF
 cat >"$ops/other_plain".ml <<'EOF'
 let () =
@@ -171,14 +224,23 @@ let () =
   output_string oc "ran\n"; close_out oc;
   prerr_endline "autotune: plain should never run"
 EOF
-for nm in "$noise_grid" "$noise_seeded" "$noise_fiss"; do
+for nm in "$noise_replay" "$noise_seeded"; do
   cat >"$ops/$nm".ml <<'EOF'
 let () =
-  let oc = open_out (Sys.getenv "TUNER_PARITY_NOISE_RAN") in
-  output_string oc "ran\n"; close_out oc;
-  prerr_endline "autotune: noise should never run"
+  Scripted_search.scripted (fun () ->
+    let oc = open_out (Sys.getenv "TUNER_PARITY_NOISE_RAN") in
+    output_string oc "ran\n"; close_out oc;
+    prerr_endline "autotune: noise should never run")
 EOF
 done
+cat >"$ops/$noise_fiss".ml <<'EOF'
+(* References Scripted_search.search only in a comment; links scripted_search for identity only. *)
+let () =
+  Scripted_search.with_observed_identity (fun () ->
+    let oc = open_out (Sys.getenv "TUNER_PARITY_NOISE_RAN") in
+    output_string oc "ran\n"; close_out oc;
+    prerr_endline "autotune: noise should never run")
+EOF
 
 commit() { # TAG MESSAGE
   git -C "$R" add -A && git -C "$R" commit -q -m "$2" && git -C "$R" tag "$1"
@@ -213,7 +275,7 @@ variant stdout_diff "$ops/tuner_alpha" .ml \
   's/alpha ok:/alpha ok wall_s=1.0:/' \
   'change stdout with a wall_s-looking token' || fixture_ok=0
 variant status_diff "$ops/tuner_beta" .ml \
-  's/best_ms=3\.2500\\n"$/best_ms=3.2500\\n"; exit 1/' \
+  's/best_ms=3\.2500\\n"\)$/best_ms=3.2500\\n"; exit 1)/' \
   'exit 1 with identical output' || fixture_ok=0
 { git -C "$R" checkout -q base &&
   cat >>"$ops/dune" <<'EOF'
@@ -223,10 +285,9 @@ variant status_diff "$ops/tuner_beta" .ml \
  (libraries scripted_search))
 EOF
   cat >"$ops/tuner_gamma".ml <<'EOF'
-let _ = Scripted_search.marker
-let () =
+let () = Scripted_search.scripted (fun () ->
   print_endline "gamma ok";
-  prerr_endline "autotune-crown: routine=\"r_g\" outcome=searched crowned=\"baseline\" best_ms=5.0000"
+  prerr_endline "autotune-crown: routine=\"r_g\" outcome=searched crowned=\"baseline\" best_ms=5.0000")
 EOF
   commit added_test 'add a third scripted test'; } || fixture_ok=0
 { git -C "$R" checkout -q base &&
@@ -239,34 +300,30 @@ EOF
   commit empty_tests 'revision with no scripted tuner test'; } || fixture_ok=0
 { git -C "$R" checkout -q base &&
   cat >"$ops/tuner_alpha".ml <<'EOF'
-let _ = Scripted_search.marker
-let () =
+let () = Scripted_search.scripted (fun () ->
   print_endline "alpha silent";
-  prerr_endline "plain non-tuner stderr"
+  prerr_endline "plain non-tuner stderr")
 EOF
   commit silent_both 'silence tuner streams in alpha'; } || fixture_ok=0
 { git -C "$R" checkout -q base &&
   cat >"$ops/tuner_alpha".ml <<'EOF'
-let _ = Scripted_search.marker
-let () =
+let () = Scripted_search.scripted (fun () ->
   print_endline "alpha structural only";
-  prerr_endline "autotune: seeded_default: 1 reduction(s) split: synthetic_cuda"
+  prerr_endline "autotune: seeded_default: 1 reduction(s) split: synthetic_cuda")
 EOF
   commit structural_only 'alpha emits only structural seeded_default diagnostic'; } || fixture_ok=0
 { git -C "$R" checkout -q base &&
   cat >"$ops/tuner_alpha".ml <<'EOF'
-let _ = Scripted_search.marker
-let () =
+let () = Scripted_search.scripted (fun () ->
   print_endline "alpha menu only";
-  prerr_endline "autotune: menu: the per-unit cap (32) trimmed 4 candidates"
+  prerr_endline "autotune: menu: the per-unit cap (32) trimmed 4 candidates")
 EOF
   commit menu_only 'alpha emits only autotune: menu: structural diagnostic'; } || fixture_ok=0
 { git -C "$R" checkout -q base &&
   cat >"$ops/tuner_alpha".ml <<'EOF'
-let _ = Scripted_search.marker
-let () =
+let () = Scripted_search.scripted (fun () ->
   print_endline "alpha model_default only";
-  prerr_endline "autotune: model_default: placement search picked default"
+  prerr_endline "autotune: model_default: placement search picked default")
 EOF
   commit model_default_only 'alpha emits only autotune: model_default: structural diagnostic'; } || fixture_ok=0
 { git -C "$R" checkout -q base &&
@@ -282,8 +339,7 @@ EOF
   commit block_str 'dune file with Dune block string holding unmatched paren'; } || fixture_ok=0
 { git -C "$R" checkout -q base &&
   cat >"$ops/tuner_alpha".ml <<'EOF'
-let _ = Scripted_search.marker
-let () =
+let () = Scripted_search.scripted (fun () ->
   let oc = open_out (Sys.getenv "TUNER_PARITY_SLEEPER_PID") in
   Printf.fprintf oc "%d\n" (Unix.getpid ());
   close_out oc;
@@ -300,11 +356,10 @@ let () =
     | p -> p
   in
   ignore (Unix.waitpid [] gpid);
-  prerr_endline "autotune-crown: routine=\"r_a\" outcome=searched crowned=\"baseline\" best_ms=1.0000"
+  prerr_endline "autotune-crown: routine=\"r_a\" outcome=searched crowned=\"baseline\" best_ms=1.0000")
 EOF
   cat >"$ops/tuner_beta".ml <<'EOF'
-let _ = Scripted_search.marker
-let () =
+let () = Scripted_search.search (fun () ->
   (match Sys.getenv_opt "TUNER_PARITY_SLEEPER_B_PID" with
   | Some p when p <> "" ->
       let oc = open_out p in
@@ -312,12 +367,12 @@ let () =
       close_out oc;
       Unix.sleep 30
   | _ -> ());
-  prerr_endline "autotune-crown: routine=\"r_b\" outcome=searched crowned=\"baseline\" best_ms=2.0000"
+  prerr_endline "autotune-crown: routine=\"r_b\" outcome=searched crowned=\"baseline\" best_ms=2.0000")
 EOF
   perl -0777 -pe 's/\(libraries scripted_search\)/(libraries unix scripted_search)/g' "$ops/dune" >"$TMP/v" &&
     mv "$TMP/v" "$ops/dune" &&
   commit sleeper 'alpha spawns a sleeping grandchild and beta sleeps when requested'; } || fixture_ok=0
-variant broken "$ops/tuner_alpha" .ml 's/^let _ = Scripted_search\.marker/let = broken/' \
+variant broken "$ops/tuner_alpha" .ml 's/^let env k =/let = broken\nlet env k =/' \
   'alpha fails to compile' || fixture_ok=0
 variant noconfig "$ops/dune" '' 's/\(copy_files[^\n]+\n//' 'drop ocannl_config copy' || fixture_ok=0
 variant liar_backend "$cfg/ocannl_read_config" .ml \
@@ -326,6 +381,45 @@ variant liar_log "$cfg/ocannl_read_config" .ml \
   's/print_endline \(env "OCANNL_AUTOTUNE_LOG"\)/print_endline "false"/' 'reader lies about autotune_log' || fixture_ok=0
 variant baddune "$ops/dune" '' 's/$/\n(unclosed/' 'unbalanced dune file' || fixture_ok=0
 { git -C "$R" checkout -q base &&
+  cat >"$ops/helper_only".ml <<'EOF'
+let () = Scripted_search.search (fun () ->
+  print_endline "helper now scripted";
+  prerr_endline "autotune-crown: routine=\"r_h\" outcome=searched crowned=\"baseline\" best_ms=1.0000")
+EOF
+  commit helper_to_scripted 'helper_only starts calling Scripted_search.search'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  cat >>"$ops/dune" <<'EOF'
+(test
+ (name phantom_scripted)
+ (modules phantom_scripted)
+ (libraries scripted_search))
+EOF
+  commit missing_ml 'stanza linking scripted_search with missing ml source'; } || fixture_ok=0
+variant unterm_comment "$ops/helper_only" .ml 's/$/\n(* unterminated comment/' \
+  'unterminated comment in helper_only source' || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  cat >"$ops/helper_only".ml <<'EOF'
+let _ = {%example|Scripted_search.scripted|}
+let _ = {%%example.item tag|Scripted_search.search|tag}
+let () = Scripted_search.with_observed_identity (fun () -> ())
+EOF
+  commit quoted_ext_code 'helper_only with quoted extensions in code'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  cat >>"$ops/dune" <<'EOF'
+(test
+ (name tuner_clock)
+ (modules tuner_clock)
+ (libraries scripted_search autotune))
+EOF
+  cat >"$ops/tuner_clock".ml <<'EOF'
+let () =
+  Scripted_search.with_observed_identity (fun () ->
+    Autotune.Seam.with_value Autotune.on_batch_wall (fun () -> ()) (fun () ->
+      print_endline "clock ok";
+      prerr_endline "autotune-crown: routine=\"r_c\" outcome=searched crowned=\"baseline\" best_ms=12.0000"))
+EOF
+  commit clock_driver 'add scripted-clock test installing Autotune.on_batch_wall'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
   git -C "$R" checkout -q --orphan orphan_branch &&
   printf 'orphan history\n' >"$R/README" &&
   commit orphan 'orphan history with identical tests' &&
@@ -333,7 +427,7 @@ variant baddune "$ops/dune" '' 's/$/\n(unclosed/' 'unbalanced dune file' || fixt
   git -C "$R" branch -q -D orphan_branch; } || fixture_ok=0
 git -C "$R" checkout -q base || fixture_ok=0
 
-for t in same reordered dropped_stage plan_changed unbatched_ctrl parent_swapped retried_changed stdout_diff status_diff added_test empty_tests silent_both structural_only menu_only model_default_only block_str sleeper broken noconfig liar_backend liar_log baddune orphan; do
+for t in same reordered dropped_stage plan_changed unbatched_ctrl parent_swapped retried_changed stdout_diff status_diff added_test empty_tests silent_both structural_only menu_only model_default_only block_str sleeper broken noconfig liar_backend liar_log baddune helper_to_scripted missing_ml unterm_comment quoted_ext_code clock_driver orphan; do
   [ "$(git -C "$R" rev-parse "$t^{tree}" 2>/dev/null)" != "$(git -C "$R" rev-parse "base^{tree}" 2>/dev/null)" ] ||
     fixture_ok=0
 done
@@ -348,6 +442,7 @@ export TUNER_PARITY_FIXTURE_CLOCK_A=$TMP/clock_a
 export TUNER_PARITY_FIXTURE_CLOCK_B=$TMP/clock_b
 export TUNER_PARITY_PLAIN_RAN=$TMP/plain_ran
 export TUNER_PARITY_NOISE_RAN=$TMP/noise_ran
+export TUNER_PARITY_HELPER_RAN=$TMP/helper_ran
 export TUNER_PARITY_SLEEPER_PID=$TMP/sleeper_pid
 export TUNER_PARITY_GRANDCHILD_PID=$TMP/grandchild_pid
 
@@ -413,25 +508,28 @@ mutated() { # NAME FROM TO
 
 leg1() {
   fixture || return
-  rm -f "$TUNER_PARITY_PLAIN_RAN" "$TUNER_PARITY_NOISE_RAN"
+  rm -f "$TUNER_PARITY_PLAIN_RAN" "$TUNER_PARITY_NOISE_RAN" "$TUNER_PARITY_HELPER_RAN"
   run --list base base
   expect_rc "--list base base" 0
   has "--list prints tuner_alpha" "$out" 'tuner_alpha'
   has "--list prints tuner_beta" "$out" 'tuner_beta'
   lacks "--list excludes plain test" "$out" 'other_plain'
-  lacks "--list excludes expected-noise grid test" "$out" "$noise_grid"
+  lacks "--list excludes helper-only test" "$out" 'helper_only'
+  lacks "--list excludes expected-noise replay test" "$out" "$noise_replay"
   lacks "--list excludes expected-noise GPU-gated seeded test" "$out" "$noise_seeded"
-  has_sub "--list reports expected-noise grid test on stderr" "$err" "tuner-trace-parity: EXPECTED_NOISE  $noise_grid --"
+  has_sub "--list reports expected-noise replay test on stderr" "$err" "tuner-trace-parity: EXPECTED_NOISE  $noise_replay --"
   has_sub "--list reports expected-noise seeded test on stderr" "$err" "tuner-trace-parity: EXPECTED_NOISE  $noise_seeded --"
   has_sub "--list reports expected-noise fission test on stderr" "$err" "tuner-trace-parity: EXPECTED_NOISE  $noise_fiss --"
+  has "--list reports helper-only test in one line on stderr" "$err" \
+    'tuner-trace-parity: HELPER_ONLY (1 skipped, no Scripted_search.scripted/search or Autotune.on_batch_wall): helper_only'
 
   run --out "$TMP/kept1" base base
   expect_rc "base against itself (first run)" 0
   no_diff "no diff on first base-vs-base run"
   has_sub "tuner_alpha is SAME" "$err" 'tuner-trace-parity: SAME     tuner_alpha (exit 0,'
   has_sub "tuner_beta is SAME" "$err" 'tuner-trace-parity: SAME     tuner_beta (exit 0,'
-  has "verdict reports 2 tests and 3 expected-noise" "$err" \
-    "tuner-trace-parity: no difference between $(short base) and $(short base) over 2 test(s) (backend cc; 3 expected-noise skipped)"
+  has "verdict reports 2 tests, 3 expected-noise, 1 helper-only" "$err" \
+    "tuner-trace-parity: no difference between $(short base) and $(short base) over 2 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped)"
   lacks "no perl exec warning on stderr" "$err" 'Statement unlikely to be reached'
   has "preserves Dune setenv and omits conflicting --ocannl_autotune_log=crown" "$TMP/kept1/head/tuner_alpha.stdout" \
     'alpha ok: backend=cc log=true prog=true cfg=true amb=unset vec=16 crown_arg=false'
@@ -467,6 +565,8 @@ leg1() {
   else report 1 "non-scripted test other_plain was never run" "sentinel file created"; fi
   if [ ! -e "$TUNER_PARITY_NOISE_RAN" ]; then report 0 "expected-noise tests were never run"
   else report 1 "expected-noise tests were never run" "sentinel file created"; fi
+  if [ ! -e "$TUNER_PARITY_HELPER_RAN" ]; then report 0 "helper-only test helper_only was never run"
+  else report 1 "helper-only test helper_only was never run" "sentinel file created"; fi
   untouched
 
   # Negative control: a mutant that stops dropping contention lines must fail on base vs base.
@@ -506,7 +606,7 @@ leg2() {
   has "diff adds candidate_one after candidate_two" "$out" '+autotune: candidate_one: 1.0000 ms (digest <HASH#2>)'
   has "diff header carries no mtime" "$out" '--- base/tuner_alpha.stderr'
   has "verdict counts 1 of 2 differing" "$err" \
-    "tuner-trace-parity: 1 of 2 test(s) differ between $(short base) and $(short reordered) (backend cc; 1 DIFFERS, 0 ADDED, 0 REMOVED; 3 expected-noise skipped)"
+    "tuner-trace-parity: 1 of 2 test(s) differ between $(short base) and $(short reordered) (backend cc; 1 DIFFERS, 0 ADDED, 0 REMOVED; 3 expected-noise skipped; 1 helper-only skipped)"
   untouched
 
   run base dropped_stage
@@ -574,7 +674,7 @@ leg3() {
   expect_rc "added scripted test on head" 1
   has "reports tuner_gamma as ADDED" "$err" 'tuner-trace-parity: ADDED    tuner_gamma (exit 0 at head only)'
   has "verdict counts 1 ADDED" "$err" \
-    "tuner-trace-parity: 1 of 3 test(s) differ between $(short base) and $(short added_test) (backend cc; 0 DIFFERS, 1 ADDED, 0 REMOVED; 3 expected-noise skipped)"
+    "tuner-trace-parity: 1 of 3 test(s) differ between $(short base) and $(short added_test) (backend cc; 0 DIFFERS, 1 ADDED, 0 REMOVED; 3 expected-noise skipped; 1 helper-only skipped)"
   untouched
 
   run --allow-non-ancestor added_test base
@@ -626,7 +726,7 @@ leg4() {
   run --tests "$TMP/only_beta" base reordered
   expect_rc "--tests FILE scopes comparison to listed tests only" 0
   has "verdict covers 1 test and 0 expected-noise" "$err" \
-    "tuner-trace-parity: no difference between $(short base) and $(short reordered) over 1 test(s) (backend cc; 0 expected-noise skipped)"
+    "tuner-trace-parity: no difference between $(short base) and $(short reordered) over 1 test(s) (backend cc; 0 expected-noise skipped; 0 helper-only skipped)"
   untouched
 }
 harness_leg_run '4: empty and structural-only traces exit 2; --tests FILE scopes tests' leg4
@@ -988,7 +1088,7 @@ leg8() {
   has_sub "--merge-base announces resolved merge-base" "$err" \
     "tuner-trace-parity: --merge-base: comparing with merge-base $(short base)"
   has "verdict names resolved merge-base" "$err" \
-    "tuner-trace-parity: no difference between $(short base) and $(short same) over 2 test(s) (backend cc; 3 expected-noise skipped)"
+    "tuner-trace-parity: no difference between $(short base) and $(short same) over 2 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped)"
   untouched
 
   # --allow-non-ancestor compares reordered vs same directly (differs, exit 1), proving --merge-base moved BASE.
@@ -1030,5 +1130,132 @@ leg8() {
   untouched
 }
 harness_leg_run '8: non-ancestor BASE refusal, --merge-base resolution, --allow-non-ancestor override, and orphan history' leg8
+
+leg9() {
+  fixture || return
+  # A helper-only test that transitions to calling Scripted_search.search on head is compared as
+  # ADDED rather than listed as skipped helper-only.
+  run base helper_to_scripted
+  expect_rc "helper_only transitioning to scripted on head" 1
+  has "reports helper_only as ADDED when head calls Scripted_search.search" "$err" \
+    'tuner-trace-parity: ADDED    helper_only (exit 0 at head only)'
+  lacks "does not print HELPER_ONLY when helper_only is compared as ADDED" "$err" \
+    'tuner-trace-parity: HELPER_ONLY'
+  has "verdict reports 0 helper-only skipped when transitioned to ADDED" "$err" \
+    "tuner-trace-parity: 1 of 3 test(s) differ between $(short base) and $(short helper_to_scripted) (backend cc; 0 DIFFERS, 1 ADDED, 0 REMOVED; 3 expected-noise skipped; 0 helper-only skipped)"
+  untouched
+
+  # Fail-closed source errors on stanzas linking scripted_search.
+  run base missing_ml
+  expect_rc "stanza linking scripted_search with missing .ml file refuses" 2 \
+    'no test/operations/phantom_scripted.ml'
+  untouched
+
+  run base unterm_comment
+  expect_rc "unterminated OCaml comment in scripted_search-linked source refuses" 2 \
+    'unterminated comment in test/operations/helper_only.ml'
+  untouched
+
+  # Quoted extensions in code (isolated on quoted_ext_code vs itself, which has no comment decoy,
+  # and checked via --list since plain ocamlc has no ppx for %example).
+  run --list quoted_ext_code quoted_ext_code
+  expect_rc "--list excludes helper_only with quoted extensions in code" 0
+  lacks "--list excludes quoted_ext_code helper_only" "$out" 'helper_only'
+  has "--list reports quoted_ext_code helper_only on HELPER_ONLY line" "$err" \
+    'tuner-trace-parity: HELPER_ONLY (1 skipped, no Scripted_search.scripted/search or Autotune.on_batch_wall): helper_only'
+  untouched
+
+  # Positive scripted-clock driver fixture: links scripted_search for with_observed_identity and
+  # installs a scripted clock via Autotune.Seam.with_value Autotune.on_batch_wall.
+  run clock_driver clock_driver
+  expect_rc "scripted-clock driver fixture compares SAME against itself" 0
+  has_sub "tuner_clock is SAME" "$err" 'tuner-trace-parity: SAME     tuner_clock (exit 0,'
+  has "verdict reports 3 tests (including tuner_clock) and 1 helper-only" "$err" \
+    "tuner-trace-parity: no difference between $(short clock_driver) and $(short clock_driver) over 3 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped)"
+  untouched
+
+  run base clock_driver
+  expect_rc "adding scripted-clock driver fixture on head" 1
+  has "reports tuner_clock as ADDED" "$err" 'tuner-trace-parity: ADDED    tuner_clock (exit 0 at head only)'
+  untouched
+
+  # Negative control 1: disabling the source-call filter (selecting solely by linking
+  # scripted_search) includes helper_only, runs it, and refuses base vs base on its empty trace.
+  local m_linkonly m_nostrip m_nodot m_noqext m_noclock
+  m_linkonly=$(mutated linkonly \
+    '  if ($matched) {' \
+    '  if (1) {') ||
+    { harness_abandon "cannot write linkonly mutant"; return; }
+  run_with "$m_linkonly" --list base base
+  expect_rc "link-only mutant --list exits 0" 0
+  has "link-only mutant falsely includes helper_only in --list" "$out" 'helper_only'
+  rm -f "$TUNER_PARITY_HELPER_RAN"
+  run_with "$m_linkonly" base base
+  expect_rc "link-only mutant refuses base vs base on helper_only empty trace" 2 \
+    'tuner-trace-parity: empty tuner trace'
+  has_sub "link-only mutant names helper_only in empty-trace refusal" "$err" 'helper_only'
+  if [ -e "$TUNER_PARITY_HELPER_RAN" ]; then
+    report 0 "link-only mutant actually executed helper_only (proves source filter is load-bearing)"
+  else
+    report 1 "link-only mutant actually executed helper_only (proves source filter is load-bearing)" "sentinel not created"
+  fi
+  rm -f "$TUNER_PARITY_HELPER_RAN"
+  untouched
+
+  # Negative control 2: skipping OCaml comment/string stripping causes comments and strings in
+  # helper_only.ml to falsely match Scripted_search.scripted/search.
+  m_nostrip=$(mutated nostrip \
+    '  my $code = strip_ocaml($src, "test/operations/$name.ml at $short_sha");' \
+    '  my $code = $src;') ||
+    { harness_abandon "cannot write nostrip mutant"; return; }
+  run_with "$m_nostrip" --list base base
+  expect_rc "no-strip mutant --list exits 0" 0
+  has "no-strip mutant falsely includes helper_only via comment/string references (proves lexer strip is load-bearing)" \
+    "$out" 'helper_only'
+  untouched
+
+  # Negative control 3: dropping the across-whitespace leading-dot guard lets
+  # `Other. Scripted_search.search` / `Other.(* comment *)Scripted_search.scripted` match.
+  m_nodot=$(mutated nodot \
+    '    if (substr($code, 0, $-[0]) !~ /\.\s*\z/) {' \
+    '    if (1) {') ||
+    { harness_abandon "cannot write nodot mutant"; return; }
+  run_with "$m_nodot" --list base base
+  expect_rc "no-leading-dot mutant --list exits 0" 0
+  has "no-leading-dot mutant falsely includes helper_only via Other. Scripted_search (proves leading-dot guard is load-bearing)" \
+    "$out" 'helper_only'
+  untouched
+
+  # Negative control 4: restricting match_quoted_opener to plain `{tag|...|tag}` lets quoted
+  # extensions inside comments (`(* {%example|*) Scripted_search.search |} *)`) and in code
+  # (`{%example|Scripted_search.scripted|}`) falsely match helper_only.
+  m_noqext=$(mutated noqext \
+    '  if ($$s_ref =~ /\G\{(?:%%?[ \t\r\n]*[A-Za-z_][A-Za-z0-9_'\'']*(?:\.[A-Za-z_][A-Za-z0-9_'\'']*)*(?:[ \t\r\n]+([a-z_]*)|[ \t\r\n]*)|([a-z_]*))\|/g) {' \
+    '  if ($$s_ref =~ /\G\{([a-z_]*)\|/g) {') ||
+    { harness_abandon "cannot write noqext mutant"; return; }
+  run_with "$m_noqext" --list base base
+  expect_rc "no-quoted-ext mutant --list on base (comment form)" 0
+  has "no-quoted-ext mutant falsely includes helper_only via quoted extension in comment" \
+    "$out" 'helper_only'
+  run_with "$m_noqext" --list quoted_ext_code quoted_ext_code
+  expect_rc "no-quoted-ext mutant --list on quoted_ext_code (isolated code form)" 0
+  has "no-quoted-ext mutant falsely includes helper_only via quoted extension in code" \
+    "$out" 'helper_only'
+  untouched
+
+  # Negative control 5: dropping the Autotune.on_batch_wall clock-installation arm drops
+  # tuner_clock into HELPER_ONLY instead of comparing it.
+  m_noclock=$(mutated noclock \
+    '  my $scripted_re = qr/(?<![A-Za-z0-9_'\''])(?:Scripted_search\s*\.\s*(?:scripted|search)|Autotune\s*\.\s*Seam\s*\.\s*(?:with_value|set)\s+Autotune\s*\.\s*on_batch_wall)(?![A-Za-z0-9_'\''])/;' \
+    '  my $scripted_re = qr/(?<![A-Za-z0-9_'\''])Scripted_search\s*\.\s*(?:scripted|search)(?![A-Za-z0-9_'\''])/;') ||
+    { harness_abandon "cannot write noclock mutant"; return; }
+  run_with "$m_noclock" --list clock_driver clock_driver
+  expect_rc "no-clock-arm mutant --list on clock_driver" 0
+  lacks "no-clock-arm mutant drops tuner_clock from --list (proves clock-driver arm is load-bearing)" \
+    "$out" 'tuner_clock'
+  has_sub "no-clock-arm mutant misclassifies tuner_clock as HELPER_ONLY" "$err" 'tuner_clock'
+  untouched
+}
+harness_leg_run '9: source-based Scripted_search derivation, helper-only skipping, fail-closed errors, and negative controls' leg9
 
 finish

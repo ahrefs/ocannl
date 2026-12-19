@@ -24,18 +24,39 @@
 #   comments, `"\|`/`"\>` Dune block strings, and `"..."` strings; unbalanced parens or missing
 #   file refuse the run). Every `(test)`, `(tests)`, `(executable)` or `(executables)` stanza
 #   whose `(libraries ...)` contains the exact atom `scripted_search` is collected, minus the
-#   closed expected-noise table below. An empty union across BASE and HEAD refuses the run; when
-#   only one revision has tests, the comparison reports them as ADDED or REMOVED (exit 1).
+#   closed expected-noise table below. For each remaining stem `<name>`, `test/operations/<name>.ml`
+#   is read from the revision's git tree (absent file, non-blob entry, or unterminated OCaml
+#   comment, regular string, or quoted string refuses the run with exit 2).
+#   Recognised forms (closed allowlist): after stripping OCaml nested `(* ... *)` comments
+#   (tracking regular strings, quoted strings, quoted extensions and char literals inside
+#   comments), `"..."` strings, `{id|...|id}` quoted strings, `{%ext|...|}` / `{%%ext id|...|id}`
+#   quoted extensions, and `'...'` char literals, the source must contain either:
+#     - a qualified reference `Scripted_search.scripted` or `Scripted_search.search`, OR
+#     - a scripted batch-clock installation `Autotune.Seam.with_value Autotune.on_batch_wall` or
+#       `Autotune.Seam.set Autotune.on_batch_wall`
+#   (allowing whitespace/comments around `.` and between tokens, bounded against adjacent
+#   identifier characters and a preceding `.` across whitespace or comments).
+#   Deliberately NOT covered: `open Scripted_search`, `open Autotune`, local opens, module aliases
+#   (`module S = Scripted_search`), secondary modules in multi-module stanzas, bare
+#   `Autotune.Seam.get Autotune.on_batch_wall`, or tests that do not link `scripted_search` (such
+#   as unlinked `Autotune.on_batch_wall` tests). Stanzas linking `scripted_search` whose `<name>.ml`
+#   does not match the allowlist (e.g. linked only for `with_observed_identity`, `Driver`, or
+#   `with_settings`) are excluded from that revision's compared set; any stem excluded on both sides
+#   (not compared on either side) is named in one `HELPER_ONLY` line on stderr.
+#   An empty union across BASE and HEAD refuses the run; when only one revision has tests, the
+#   comparison reports them as ADDED or REMOVED (exit 1).
 #   `--tests FILE` replaces derivation with the test stems in FILE (blank and `#` lines skipped;
-#   stems must match `[A-Za-z0-9_]+`), built on both sides without expected-noise filtering.
-#   `--list` prints the derived tests and expected-noise entries and builds nothing.
+#   stems must match `[A-Za-z0-9_]+`), built on both sides without expected-noise or helper-only
+#   filtering.
+#   `--list` prints the derived tests on stdout and expected-noise/helper-only entries on stderr,
+#   and builds nothing.
 #
 # Expected noise (closed, single-owner in `expected_noise_reason`; reported on stderr whenever the
 # stanza exists at BASE or HEAD):
+#   autotune_dispersion_attribution -- uses Autotune.on_batch_wall for scripted legs, but also runs
+#                                      a real Host_load.read counter leg with non-deterministic stderr
 #   autotune_fission_sketch    -- unscripted @slow test; times searches for real across backends
 #                                 (covered by its fast scripted cc twin autotune_fission_sketch_scripted)
-#   autotune_grid_record       -- uses Scripted_search.with_settings only; agr_matmul times for
-#                                 real via identity on_candidate_measured
 #   autotune_replay_fallback   -- passes ~log:false ~progress:false to every search, silencing both
 #                                 tuner streams
 #   autotune_round_expansion   -- passes ~log:false ~progress:false to every search, silencing both
@@ -46,8 +67,8 @@
 #                                 only structural checks run, no search
 #   autotune_sketch_placements -- passes ~log:false ~progress:false to every search, silencing both
 #                                 tuner streams
-#   sketch_family_tree         -- uses Scripted_search.with_settings only; runs no Autotune.tune
-#                                 search
+#   helper_context_census      -- passes ~log:false ~progress:false to every search, silencing both
+#                                 tuner streams
 #
 # Comparison and narrow normalization boundary:
 #   - `stdout` and exit status are compared raw, byte for byte, with no normalization. (A test's
@@ -113,8 +134,9 @@
 # active test pool so child processes are terminated and reaped before worktree cleanup.
 #
 # Output: stdout is `diff -ru base head` over the compared files without mtime headers. stderr
-# carries ambient removals, EXPECTED_NOISE lines, per-side build summaries, one SAME / DIFFERS /
-# ADDED / REMOVED line per test, and a closing `tuner-trace-parity:` verdict line.
+# carries ambient removals, EXPECTED_NOISE lines, one HELPER_ONLY line (when any helper-only
+# `scripted_search` link was skipped), per-side build summaries, one SAME / DIFFERS / ADDED /
+# REMOVED line per test, and a closing `tuner-trace-parity:` verdict line.
 #
 # Exit status: 0 every compared test matches identically; 1 some test differs, is ADDED or REMOVED;
 # 2 a usage error, an unresolvable revision, a dirty checkout without explicit HEAD, a failed
@@ -269,10 +291,10 @@ trap cleanup EXIT
 # Sole owner of the expected-noise set: both filtering and reporting consult this function.
 expected_noise_reason() {
   case $1 in
+    autotune_dispersion_attribution)
+      echo "uses Autotune.on_batch_wall for scripted legs, but also runs a real Host_load.read counter leg with non-deterministic stderr" ;;
     autotune_fission_sketch)
       echo "unscripted @slow test; times searches for real across backends" ;;
-    autotune_grid_record)
-      echo "uses Scripted_search.with_settings only; agr_matmul times for real via identity on_candidate_measured" ;;
     autotune_replay_fallback)
       echo "passes ~log:false ~progress:false to every search, silencing both tuner streams" ;;
     autotune_round_expansion)
@@ -283,8 +305,8 @@ expected_noise_reason() {
       echo "search legs are GPU-gated (CUDA/HIP seeded untuned plan); on cc only structural checks run, no search" ;;
     autotune_sketch_placements)
       echo "passes ~log:false ~progress:false to every search, silencing both tuner streams" ;;
-    sketch_family_tree)
-      echo "uses Scripted_search.with_settings only; runs no Autotune.tune search" ;;
+    helper_context_census)
+      echo "passes ~log:false ~progress:false to every search, silencing both tuner streams" ;;
     *) return 1 ;;
   esac
 }
@@ -513,8 +535,8 @@ close $om;
 PERL
 }
 
-# filter_derived IN_SCRIPTED OUT_COMPARED: remove expected-noise entries from IN_SCRIPTED.
-filter_derived() {
+# filter_expected_noise IN_LINKED OUT_CANDIDATES: remove expected-noise entries from IN_LINKED.
+filter_expected_noise() {
   local in_f=$1 out_f=$2 name
   : >"$out_f"
   while IFS= read -r name; do
@@ -526,9 +548,182 @@ filter_derived() {
   done <"$in_f"
 }
 
+# classify_scripted_sources SHA IN_CANDIDATES OUT_COMPARED OUT_HELPER_ONLY:
+# Read test/operations/<name>.ml at SHA for each candidate stem in IN_CANDIDATES via one
+# `git cat-file --batch` pass, strip OCaml nested comments, regular strings, quoted strings/
+# extensions, and char literals, and split stems into OUT_COMPARED (matches
+# `Scripted_search.scripted`, `Scripted_search.search`, or
+# `Autotune.Seam.{with_value,set} Autotune.on_batch_wall`) and OUT_HELPER_ONLY (no match).
+# Fail-closed on missing files, non-blobs, or unterminated OCaml lexical constructs.
+classify_scripted_sources() {
+  local sha=$1 in_f=$2 out_cmp=$3 out_helper=$4
+  : >"$out_cmp"
+  : >"$out_helper"
+  [ -s "$in_f" ] || return 0
+  awk -v sha="$sha" 'NF { printf "%s:test/operations/%s.ml\n", sha, $0 }' "$in_f" >"$tmp/batch.in" ||
+    die "cannot prepare source batch list at ${sha:0:12}"
+  git -C "$repo" cat-file --batch <"$tmp/batch.in" >"$tmp/batch.out" 2>"$tmp/batch.err" || {
+    cat "$tmp/batch.err" >&2; die "cannot read test sources at ${sha:0:12}"; }
+  perl - "${sha:0:12}" "$in_f" "$tmp/batch.out" "$out_cmp" "$out_helper" <<'PERL' || die "cannot inspect scripted test sources at ${sha:0:12}"
+use strict;
+use warnings;
+
+my ($short_sha, $in_f, $batch_f, $out_cmp, $out_helper) = @ARGV;
+
+sub match_quoted_opener {
+  my ($s_ref, $i) = @_;
+  pos($$s_ref) = $i;
+  if ($$s_ref =~ /\G\{(?:%%?[ \t\r\n]*[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*(?:[ \t\r\n]+([a-z_]*)|[ \t\r\n]*)|([a-z_]*))\|/g) {
+    my $tag = defined($1) ? $1 : (defined($2) ? $2 : "");
+    return ($tag, pos($$s_ref));
+  }
+  return ();
+}
+
+# Shared OCaml literal skipper for both code and comment lexical states: skips `"..."` strings,
+# `{id|...|id}` / `{%ext|...|}` / `{%%ext id|...|id}` quoted strings/extensions, and `'...'` char
+# literals. Returns the new index when a literal was consumed, or undef otherwise.
+sub skip_ocaml_literal {
+  my ($s_ref, $i, $label, $in_comment) = @_;
+  my $len = length($$s_ref);
+  my $c = substr($$s_ref, $i, 1);
+  my $ctx = $in_comment ? "in comment in $label" : "in $label";
+  if ($c eq '"') {
+    $i++;
+    my $closed = 0;
+    while ($i < $len) {
+      my $ch = substr($$s_ref, $i, 1);
+      if ($ch eq '\\') {
+        die "unterminated escape in string $ctx\n" if $i + 1 >= $len;
+        $i += 2;
+        next;
+      }
+      if ($ch eq '"') {
+        $i++;
+        $closed = 1;
+        last;
+      }
+      $i++;
+    }
+    die "unterminated string literal $ctx\n" unless $closed;
+    return $i;
+  }
+  if ($c eq "{") {
+    my ($tag, $after) = match_quoted_opener($s_ref, $i);
+    if (defined $tag) {
+      my $end_tok = "|$tag}";
+      my $pos = index($$s_ref, $end_tok, $after);
+      die "unterminated quoted string literal $ctx\n" if $pos < 0;
+      return $pos + length($end_tok);
+    }
+  }
+  if ($c eq "'" && ($i == 0 || substr($$s_ref, $i - 1, 1) !~ /[A-Za-z0-9_']/)) {
+    pos($$s_ref) = $i;
+    if ($$s_ref =~ /\G'(?:\\(?:[\\'"ntbr ]|[0-9]{3}|x[0-9a-fA-F]{2}|o[0-3][0-7]{2})|[^'\\\r\n])'/g) {
+      return pos($$s_ref);
+    }
+  }
+  return undef;
+}
+
+sub strip_ocaml {
+  my ($s, $label) = @_;
+  my $len = length($s);
+  my $out = "";
+  my $i = 0;
+  my $comment_depth = 0;
+  while ($i < $len) {
+    my $c = substr($s, $i, 1);
+    if ($c eq "(" && $i + 1 < $len && substr($s, $i + 1, 1) eq "*") {
+      $out .= " " if $comment_depth == 0;
+      $comment_depth++;
+      $i += 2;
+      next;
+    }
+    if ($comment_depth > 0 && $c eq "*" && $i + 1 < $len && substr($s, $i + 1, 1) eq ")") {
+      $comment_depth--;
+      $i += 2;
+      next;
+    }
+    my $next_i = skip_ocaml_literal(\$s, $i, $label, $comment_depth > 0);
+    if (defined $next_i) {
+      $out .= " " if $comment_depth == 0;
+      $i = $next_i;
+      next;
+    }
+    $out .= $c if $comment_depth == 0;
+    $i++;
+  }
+  die "unterminated comment in $label\n" if $comment_depth > 0;
+  return $out;
+}
+
+open my $ifh, "<", $in_f or die "open $in_f: $!\n";
+my @names;
+while (my $line = <$ifh>) {
+  chomp $line;
+  push @names, $line if $line ne "";
+}
+close $ifh;
+
+open my $bfh, "<:raw", $batch_f or die "open $batch_f: $!\n";
+my (@cmp, @helper);
+for my $name (@names) {
+  my $hdr = <$bfh>;
+  die "truncated git cat-file output for test/operations/$name.ml at $short_sha\n" unless defined $hdr;
+  $hdr =~ s/\r?\n\z//;
+  if ($hdr =~ /\smissing\z/) {
+    die "no test/operations/$name.ml at $short_sha\n";
+  }
+  $hdr =~ /\A[0-9a-f]+\s+(\S+)\s+([0-9]+)\z/
+    or die "unexpected git cat-file header '$hdr' for test/operations/$name.ml at $short_sha\n";
+  my ($type, $size) = ($1, $2);
+  die "test/operations/$name.ml is $type, not a file, at $short_sha\n" unless $type eq "blob";
+  my $src = "";
+  my $got = 0;
+  while ($got < $size) {
+    my $n = read($bfh, my $chunk, $size - $got);
+    die "truncated blob for test/operations/$name.ml at $short_sha\n" if !defined($n) || $n == 0;
+    $src .= $chunk;
+    $got += $n;
+  }
+  my $nl = "";
+  my $n = read($bfh, $nl, 1);
+  die "missing record terminator after test/operations/$name.ml at $short_sha\n"
+    unless defined($n) && $n == 1 && $nl eq "\n";
+  my $code = strip_ocaml($src, "test/operations/$name.ml at $short_sha");
+  my $matched = 0;
+  my $scripted_re = qr/(?<![A-Za-z0-9_'])(?:Scripted_search\s*\.\s*(?:scripted|search)|Autotune\s*\.\s*Seam\s*\.\s*(?:with_value|set)\s+Autotune\s*\.\s*on_batch_wall)(?![A-Za-z0-9_'])/;
+  while ($code =~ /$scripted_re/g) {
+    if (substr($code, 0, $-[0]) !~ /\.\s*\z/) {
+      $matched = 1;
+      last;
+    }
+  }
+  if ($matched) {
+    push @cmp, $name;
+  } else {
+    push @helper, $name;
+  }
+}
+my $extra = "";
+my $extra_n = read($bfh, $extra, 1);
+die "unexpected trailing data in git cat-file output at $short_sha\n" if defined($extra_n) && $extra_n > 0;
+close $bfh;
+
+open my $oc, ">", $out_cmp or die "open $out_cmp: $!\n";
+for my $n (@cmp) { print $oc "$n\n"; }
+close $oc;
+open my $oh, ">", $out_helper or die "open $out_helper: $!\n";
+for my $n (@helper) { print $oh "$n\n"; }
+close $oh;
+PERL
+}
+
 noise_present=()
-parse_dune "$base" "$tmp/base.scripted" "$tmp/base.all" "$tmp/base.meta"
-parse_dune "$head" "$tmp/head.scripted" "$tmp/head.all" "$tmp/head.meta"
+helper_only_present=()
+parse_dune "$base" "$tmp/base.linked" "$tmp/base.all" "$tmp/base.meta"
+parse_dune "$head" "$tmp/head.linked" "$tmp/head.all" "$tmp/head.meta"
 if [ -n "$tests_file" ]; then
   awk '/^[[:space:]]*(#|$)/ { next } { print }' "$tests_file" | env LC_ALL=C sort -u >"$tmp/base.tests" ||
     die "cannot read $tests_file"
@@ -540,8 +735,10 @@ if [ -n "$tests_file" ]; then
   [ -s "$tmp/base.tests" ] || die "no test named in $tests_file"
   cp "$tmp/base.tests" "$tmp/head.tests" || die "cannot copy test list"
 else
-  filter_derived "$tmp/base.scripted" "$tmp/base.tests"
-  filter_derived "$tmp/head.scripted" "$tmp/head.tests"
+  filter_expected_noise "$tmp/base.linked" "$tmp/base.candidates"
+  filter_expected_noise "$tmp/head.linked" "$tmp/head.candidates"
+  classify_scripted_sources "$base" "$tmp/base.candidates" "$tmp/base.tests" "$tmp/base.helper_only"
+  classify_scripted_sources "$head" "$tmp/head.candidates" "$tmp/head.tests" "$tmp/head.helper_only"
   env LC_ALL=C sort -u "$tmp/base.all" "$tmp/head.all" >"$tmp/all.stanzas" ||
     die "cannot unite stanza lists"
   while IFS= read -r name; do
@@ -553,20 +750,38 @@ else
 fi
 
 env LC_ALL=C sort -u "$tmp/base.tests" "$tmp/head.tests" >"$tmp/all.tests" || die "cannot unite test lists"
+if [ -z "$tests_file" ]; then
+  # Only report stems not compared on either side (a stem that transitions between helper-only and
+  # scripted across BASE..HEAD is compared as ADDED or REMOVED instead).
+  env LC_ALL=C sort -u "$tmp/base.helper_only" "$tmp/head.helper_only" >"$tmp/all.helper_only" ||
+    die "cannot unite helper-only lists"
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    if ! grep -qxF -- "$name" "$tmp/all.tests"; then
+      helper_only_present+=("$name")
+    fi
+  done <"$tmp/all.helper_only"
+fi
 [ -s "$tmp/all.tests" ] ||
   die "no scripted tuner test found in test/operations/dune at ${base:0:12} or ${head:0:12}: nothing to compare"
 
-if [ "$list" = 1 ]; then
-  cat "$tmp/all.tests"
+report_skipped() {
+  local name
   for name in ${noise_present[@]+"${noise_present[@]}"}; do
     echo "$me: EXPECTED_NOISE  $name -- $(expected_noise_reason "$name")" >&2
   done
+  if [ "${#helper_only_present[@]}" -gt 0 ]; then
+    echo "$me: HELPER_ONLY (${#helper_only_present[@]} skipped, no Scripted_search.scripted/search or Autotune.on_batch_wall): ${helper_only_present[*]}" >&2
+  fi
+}
+
+if [ "$list" = 1 ]; then
+  cat "$tmp/all.tests"
+  report_skipped
   exit 0
 fi
 
-for name in ${noise_present[@]+"${noise_present[@]}"}; do
-  echo "$me: EXPECTED_NOISE  $name -- $(expected_noise_reason "$name")" >&2
-done
+report_skipped
 
 # normalize_stderr RAW_IN NORM_OUT: drop host-contention lines and apply narrow normalization.
 # Digests/hashes are canonicalized by first appearance per file so identity links between parents
@@ -906,10 +1121,11 @@ done <"$tmp/all.tests"
 
 changed=$((differ + added + removed))
 n_noise=${#noise_present[@]}
+n_helper=${#helper_only_present[@]}
 if [ "$rc" = 0 ] && [ "$changed" = 0 ]; then
-  echo "$me: no difference between ${base:0:12} and ${head:0:12} over $total test(s) (backend $backend; $n_noise expected-noise skipped)" >&2
+  echo "$me: no difference between ${base:0:12} and ${head:0:12} over $total test(s) (backend $backend; $n_noise expected-noise skipped; $n_helper helper-only skipped)" >&2
 elif [ "$rc" = 1 ] && [ "$changed" -gt 0 ]; then
-  echo "$me: $changed of $total test(s) differ between ${base:0:12} and ${head:0:12} (backend $backend; $differ DIFFERS, $added ADDED, $removed REMOVED; $n_noise expected-noise skipped)" >&2
+  echo "$me: $changed of $total test(s) differ between ${base:0:12} and ${head:0:12} (backend $backend; $differ DIFFERS, $added ADDED, $removed REMOVED; $n_noise expected-noise skipped; $n_helper helper-only skipped)" >&2
 else
   die "diff (exit $rc) and the per-test comparison ($changed differing) disagree"
 fi
