@@ -1,4 +1,5 @@
 Perl programs compiled:
+  tools/codegen-corpus-diff.pl
   tools/merge-build-check-cache-io.pl
   tools/merge-build-check-cache-key.pl
   tools/merge-build-check-linux-scripts.pl

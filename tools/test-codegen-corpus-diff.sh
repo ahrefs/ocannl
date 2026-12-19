@@ -39,6 +39,7 @@
 # leg 17 bounded STATUS failing-side dune log tails with and without --out.
 #
 # It needs git, dune and perl; without them every leg is a counted skip.
+# affected-reads: tools/codegen-corpus-diff.pl
 
 set -u
 
