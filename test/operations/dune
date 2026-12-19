@@ -8073,6 +8073,14 @@
   (pps ppx_here ppx_ocannl)))
 
 (test
+ ; ocannl-backend: none -- Executes Row/Shape shape inference only; no backend is loaded.
+ (name dim_size_composite)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules dim_size_composite)
+ (libraries base ocannl stdio arrayjit.verdict))
+
+(test
  ; ocannl-backend: none -- Executes lowering and simplification over hand-built IR only; no backend is loaded.
  (name dims_force_order)
  (package neural_nets_lib)

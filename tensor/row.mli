@@ -292,10 +292,15 @@ val row_group_to_list : row_group -> t list
 type eager_choice = Eager_top | Eager_closed_row [@@deriving compare, equal, sexp_of]
 
 (** The basis a {!constraint_.Dim_size} claim takes when an ordinary equation has not solved its
-    dimension first: for a setter's number, a use-site GLB's basis of its size, else [default]; for
-    a total's unit quotient, a size fact only, the claim-free broadcast top [1_(bcast_if_1)] it has
-    always produced, which every size-1 bound admits (gh-ocannl-2677). [Fallback_broadcast_top]'s
-    site is trace provenance. *)
+    dimension first: for a setter's number, a use-site GLB's basis of its size on a [Var], else
+    [default] -- including on a composite [Concat] or valid-window [Affine] target still open at
+    Stage 2, so an arithmetically compatible held size that falls back to [default] on a named
+    [Concat] or valid-window [Affine] (either directly on the composite target, or on a deferred
+    open-kernel valid-window capture variable with no matching use-site GLB) is refused for
+    conflicting bases unless the open component is sized first (gh-ocannl-2847); for a total's unit
+    quotient, a size fact only, the claim-free broadcast top [1_(bcast_if_1)] it has always
+    produced, which every size-1 bound admits (gh-ocannl-2677). [Fallback_broadcast_top]'s site is
+    trace provenance. *)
 type size_fallback =
   | Fallback_default
   | Fallback_broadcast_top of { site : site_tag; deduction : int; eager : eager_choice }
