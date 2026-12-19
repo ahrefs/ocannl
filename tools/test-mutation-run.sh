@@ -16,7 +16,7 @@
 # scripts, what test-run.sh sources) still ends the harness.
 # The omitted-marker header check reads the prefix through the count and its
 # following space. The explanatory suffix can change independently of the verdict.
-# affected-reads: tools/mutation-run.pl
+# affected-reads: tools/mutation-run.pl tools/action-durations.py
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 . "$root/scripts/harness-support.sh"
@@ -740,7 +740,7 @@ done
 # The same compile failure as test-run reads it from the run's own trace: BUILD FAILED (65), mapped
 # to no evidence (4) like the 1 above, never passed through as another status.
 if command -v python3 >/dev/null 2>&1; then
-  cp "$root/tools/action-durations.sh" tools/action-durations.sh
+  cp "$root/tools/action-durations.sh" "$root/tools/action-durations.py" tools/
   python3 - "$fixture/compile.trace" "$PWD/_build" <<'TRACE'
 import sys
 path, build = sys.argv[1], sys.argv[2]
@@ -760,7 +760,7 @@ TRACE
   grep -q '^verdict: BUILD FAILED' "$fixture/result" ||
     { cat "$fixture/result"; echo 'compile_traced: test-run did not read BUILD FAILED'; exit 1; }
   flagged 'NEVER RAN: this run wrote no stdout of probe (a build failure, or an executable the mutation left unchanged, so dune reused its result)'
-  rm -f tools/action-durations.sh
+  rm -f tools/action-durations.sh tools/action-durations.py
   printf 'PASS surviving mutation, compile failure (never ran; also as BUILD FAILED), invocation refusal\n'
 else
   printf 'PASS surviving mutation, compile failure (never ran), invocation refusal (BUILD FAILED: no python3)\n'
