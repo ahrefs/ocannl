@@ -348,7 +348,8 @@
 #   - A changed `.ml`/`.mli` reaches the stanza whose module it is (by
 #     directory and module name: `foo.ml`, `foo.mli`, a `(select)` choice
 #     `foo.cudajit.ml` are `Foo`); failing that, in a directory with `tests`
-#     stanzas, the one named after it or else every one there, since dune does
+#     stanzas, the one named after it or else (unless the change deleted the
+#     file from the tree, gh-ocannl-2751) every one there, since dune does
 #     not describe their modules; failing that, the stanzas of its directory
 #     this build does not compile, and the path is UNMAPPED. A module the
 #     change DELETED (a revision form's `git diff --diff-filter=D`, the path
@@ -5329,14 +5330,19 @@ for my $p (@changed) {
     unless (@ix) {
       my @tests = grep { $st[$_]{kind} eq "tests" && $st[$_]{dir} eq $d } 0 .. $#st;
       my @named = grep { $st[$_]{units}{lcfirst $mod} } @tests;
-      @ix = @named ? @named : @tests;
-      $how = @named ? "test module $mod of" : "a module of a tests stanza here (dune does not describe theirs), so all of";
+      # Do not let the undescribed-tests fallback shadow the gh-ocannl-2671 deleted-file lookup
+      # (gh-ocannl-2751): a deleted module not naming a live tests stanza belongs to whatever the
+      # old dune file says, not to every tests stanza in the directory.
+      if (@named || !($deleted{$p} && !-e $p && !-l $p)) {
+        @ix = @named ? @named : @tests;
+        $how = @named ? "test module $mod of" : "a module of a tests stanza here (dune does not describe theirs), so all of";
+      }
     }
-    if (my @disabled = @ix || @gen ? () : @{disabled_stanzas($d)}) {
+    if (my @disabled = @ix ? () : @{disabled_stanzas($d)}) {
       push @parts, "stanzas disabled on system $system: " . join(", ", map {
         join(" ", $_->{kind}, dnames($_))
       } @disabled);
-    } elsif (!@ix && !@gen && $deleted{$p} && !-e $p && !-l $p) {
+    } elsif (!@ix && $deleted{$p} && !-e $p && !-l $p) {
       # The change deleted it (gh-ocannl-2671): no stanza can own a module that is gone. What
       # named it changed with it, and is mapped on its own, or no longer compiles; what linked
       # it without naming it (an initializer with effects) is the stanza that lost it. That one
@@ -5376,10 +5382,12 @@ for my $p (@changed) {
       }
       my $where = $up eq $d ? "its directory" : "$up, the nearest directory above it holding any";
       if (!@here) {
-        $unmapped = 1;
-        $unmapped_mod{$p} = [$d, $mod];
-      } elsif (my @off = grep { $st[$_]{undescribed} } @cand) {
-        @ix = @off;
+        unless (@gen) {
+          $unmapped = 1;
+          $unmapped_mod{$p} = [$d, $mod];
+        }
+      } elsif (grep { $st[$_]{undescribed} } @cand) {
+        @ix = @cand;
         $how = "deleted module $mod, which a stanza of $where that this build does not compile may have held:";
         $unmapped = 1;
         $unmapped_mod{$p} = [$up, $mod];
@@ -5387,7 +5395,7 @@ for my $p (@changed) {
         $gone = 1;
         @ix = @cand;
         $how = "deleted module $mod, which no stanza owns any more; reaching $which, in $where:";
-        push @parts, "deleted module $mod, which no stanza of $where can have held" unless @ix;
+        push @parts, "deleted module $mod, which no stanza of $where can have held" unless @ix || @gen;
       }
     } elsif (!@ix && !@gen) {
       # No stanza of this build owns it. One that dune lists but does not
@@ -5758,13 +5766,19 @@ sub dnames { my ($s) = @_; map { ref $_ ? () : $_ } map { @{dfield($s->{x}, $_) 
 sub old_owners {   # DIR MOD -> { listed => [NAME...], open => [NAME...] } | undef
   my ($dir, $mod) = @_;
   my %old = (listed => [], open => []);
-  my $file = "$tmp/old-dune/$dir/dune";
-  return \%old unless -f $file;
-  my $items = eval { parse_dune(slurp($file), "the old $dir/dune") } or return undef;
-  for my $ds (grep { $_->{dir} eq $dir && $_->{kind} =~ /^(?:library|executables?|tests?)$/ } dune_stanzas($dir, $items)) {
-    my $m = dfield($ds->{x}, "modules");
-    if (!$m || grep { ref $_ || /^[:\\]|%\{/ } @$m) { push @{$old{open}}, dnames($ds); next }
-    push @{$old{listed}}, dnames($ds) if grep { lcfirst($_) eq lcfirst($mod) } @$m;
+  my $anc = $dir;
+  while (1) {
+    my $file = "$tmp/old-dune/$anc/dune";
+    if (-f $file) {
+      my $items = eval { parse_dune(slurp($file), "the old $anc/dune") } or return undef;
+      for my $ds (grep { $_->{dir} eq $dir && $_->{kind} =~ /^(?:library|executables?|tests?)$/ } dune_stanzas($anc, $items)) {
+        my $m = dfield($ds->{x}, "modules");
+        if (!$m || grep { ref $_ || /^[:\\]|%\{/ } @$m) { push @{$old{open}}, dnames($ds); next }
+        push @{$old{listed}}, dnames($ds) if grep { lcfirst($_) eq lcfirst($mod) } @$m;
+      }
+    }
+    last if $anc eq ".";
+    $anc = $anc =~ m{^(.*)/[^/]+$} ? $1 : ".";
   }
   return \%old;
 }
