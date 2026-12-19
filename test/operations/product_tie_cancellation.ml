@@ -256,7 +256,98 @@ let packed_coefficient_waits () =
     (!forced = 1 && Option.equal Int.equal (value env v) (Some 3));
   p_empty "the packed constraint is discharged at Stage2" ~over:cs remaining
 
+(* gh-ocannl-2938 (ROW-7): both cancel arms of [row_conjunction] recurse with the cancelled
+   [Total_elems] first and the other constraint second, and the second arm must remain reachable
+   when the first constraint is a non-cancellable [Strided_var]. *)
+let test_conjunction_cancel_order () =
+  let open_row rv : Row.t =
+    { beg_dims = []; dims = []; bcast = Row_var rv; prov = Row.empty_provenance }
+  in
+  let strided_ka ~keep_axis ~coeff ~divided_by v =
+    Row.Total_elems
+      {
+        numerator =
+          Strided_var
+            { coeff = Utils.safe_value "gh-2938" coeff; var = v; denom = 1; round_up = false };
+        divided_by;
+        keep_axis;
+      }
+  in
+  let check_strided_pair label ~cancellable_first =
+    let rv = Row.get_row_var () and v = Row.get_var () and w = Row.get_var () in
+    let cancellable = strided_ka ~keep_axis:false ~coeff:1 ~divided_by:[ v ] v in
+    let other = strided_ka ~keep_axis:true ~coeff:1 ~divided_by:[] w in
+    let first_c, second_c =
+      if cancellable_first then (cancellable, other) else (other, cancellable)
+    in
+    let _, env =
+      solve ~stage:Stage1
+        [ Row.Rows_constr { r = One_row (open_row rv); constr = first_c; origin } ]
+    in
+    let remaining, env =
+      Row.solve_inequalities ~stage:Stage2
+        [ Row.Rows_constr { r = One_row (open_row rv); constr = second_c; origin } ]
+        env
+    in
+    p
+      (label ^ ": solves w = 1 and leaves v free")
+      (Option.equal Int.equal (value env w) (Some 1) && Option.is_none (value env v));
+    p_empty (label ^ ": nothing left pending after Stage2") ~over:[ first_c; second_c ] remaining;
+    let stored_drops_keep_axis =
+      match Row.find_row_entry env rv with
+      | Some
+          (Bounds_row
+             {
+               constr = Total_elems { numerator = Num_elems 1; divided_by = []; keep_axis = false };
+               _;
+             }) ->
+          true
+      | _ -> false
+    in
+    p (label ^ ": keeps cancelled Num_elems 1 with keep_axis=false") stored_drops_keep_axis;
+    let remaining7, env7 =
+      Row.solve_inequalities ~stage:Stage7 [ Row.Shape_row (open_row rv, origin) ] env
+    in
+    let closes_empty =
+      match Row.get_row_from_env env7 rv with
+      | Some { beg_dims = []; dims = []; bcast = Broadcastable; _ } -> true
+      | _ -> false
+    in
+    p (label ^ ": Stage7 Shape_row closes empty") closes_empty;
+    p_empty (label ^ ": nothing left pending after Stage7") ~over:[ first_c; second_c ] remaining7
+  in
+  (* [other] stored at Stage1, [cancellable] arrives at Stage2 -> cancel arm 1 ([reduced,
+     stored]). *)
+  check_strided_pair "conjunction cancel arm 1 (cancellable reduced vs Strided_var stored)"
+    ~cancellable_first:false;
+  (* [cancellable] stored at Stage1, [other] arrives at Stage2 -> cancel arm 2 ([reduced,
+     stored]). *)
+  check_strided_pair "conjunction cancel arm 2 (Strided_var reduced vs cancellable stored)"
+    ~cancellable_first:true;
+  let check_mismatch label ~cancellable_first =
+    let rv = Row.get_row_var () and v = Row.get_var () in
+    let cancellable = strided_ka ~keep_axis:false ~coeff:6 ~divided_by:[ v ] v in
+    let fixed_5 = Row.Total_elems { numerator = Num_elems 5; divided_by = []; keep_axis = false } in
+    let first_c, second_c =
+      if cancellable_first then (cancellable, fixed_5) else (fixed_5, cancellable)
+    in
+    let _, env =
+      solve ~stage:Stage1
+        [ Row.Rows_constr { r = One_row (open_row rv); constr = first_c; origin } ]
+    in
+    refused_with label ~sub:"Total_elems constraint conflict: 6 vs. 5" (fun () ->
+        ignore
+          (Row.solve_inequalities ~stage:Stage2
+             [ Row.Rows_constr { r = One_row (open_row rv); constr = second_c; origin } ]
+             env))
+  in
+  check_mismatch "conjunction cancel arm 1 conflict keeps cancelled numerator first"
+    ~cancellable_first:false;
+  check_mismatch "conjunction cancel arm 2 conflict keeps cancelled numerator first"
+    ~cancellable_first:true
+
 let () =
   test_through_captures ();
   test_on_hand_built_constraints ();
-  packed_coefficient_waits ()
+  packed_coefficient_waits ();
+  test_conjunction_cancel_order ()

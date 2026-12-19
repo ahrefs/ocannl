@@ -2027,218 +2027,155 @@ let collect_factors dims =
 
 let known_dims_product dims = match collect_factors dims with Some (_, []) -> true | _ -> false
 
-let rec row_conjunction ~prov ~origin stage constr1 constr2 =
-  let elems_mismatch n1 n2 =
-    raise
-    @@ Shape_error
-         ( [%string
-             "Total_elems constraint conflict: %{total_elems_to_string n1} vs. \
-              %{total_elems_to_string n2}"],
-           [] )
-  in
-  let late = is_stage2_up stage in
-  match (constr1, constr2) with
-  | _ when [%equal: row_constraint] constr1 constr2 -> Some ([], constr2)
-  | Unconstrained, _ -> Some ([], constr2)
-  | _, Unconstrained -> Some ([], constr1)
-  | ( Total_elems { numerator = n1; divided_by = vars1; keep_axis = ka1 },
-      Total_elems { numerator = n2; divided_by = vars2; keep_axis = ka2 } )
-    when [%equal: dim_var list]
-           (List.sort ~compare:compare_dim_var vars1)
-           (List.sort ~compare:compare_dim_var vars2) -> (
-      match (n1, n2) with
-      | n1, n2 when [%equal: total_elems] n1 n2 ->
-          (* Only keep the identity-reshape preference if both sources agree on it. *)
-          Some ([], Total_elems { numerator = n2; divided_by = vars2; keep_axis = ka1 && ka2 })
-      | Num_elems _, Num_elems _ ->
-          (* Both are solved and different - this is a mismatch *)
-          elems_mismatch n1 n2
-      | Num_elems n, Range_elems { lo; hi } | Range_elems { lo; hi }, Num_elems n ->
-          (* The exact total must fall within the slack window; keep the exact side. *)
-          if lo <= n && n <= hi then
-            Some
-              ( [],
-                Total_elems { numerator = Num_elems n; divided_by = vars2; keep_axis = ka1 && ka2 }
-              )
-          else elems_mismatch n1 n2
-      | Range_elems { lo = lo1; hi = hi1 }, Range_elems { lo = lo2; hi = hi2 } ->
-          let lo = Int.max lo1 lo2 and hi = Int.min hi1 hi2 in
-          if lo <= hi then
-            Some
-              ( [],
-                Total_elems
-                  { numerator = Range_elems { lo; hi }; divided_by = vars2; keep_axis = ka1 && ka2 }
-              )
-          else elems_mismatch n1 n2
-      | Range_elems _, Strided_var _ | Strided_var _, Range_elems _ ->
-          (* Cannot arise from user specs; wait for one side to close. *)
-          None
-      | Num_elems n, Strided_var { coeff; var; denom; round_up }
-      | Strided_var { coeff; var; denom; round_up }, Num_elems n
-        when late -> (
-          (* One is solved, one is not - we can derive an equation *)
-          let coeff_val = Utils.safe_force coeff in
-          (* The actual value represented is coeff * var / denom = n *)
-          (* So var = n * denom / coeff (rounded up for a round-up constraint) *)
-          match solve_strided_var ~coeff_val ~denom ~round_up n with
-          | Some d ->
-              (* Under round-up the solved [var] no longer determines the total exactly, so keep the
-                 [Num_elems] side; the exact case keeps [constr1] as before. *)
-              let kept =
-                if round_up then
-                  Total_elems
-                    { numerator = Num_elems n; divided_by = vars2; keep_axis = ka1 && ka2 }
-                else constr1
-              in
-              Some ([ Dim_eq { d1 = Var var; d2 = get_default_dim ~d (); origin } ], kept)
-          | None ->
-              (* n * denom is not divisible by coeff - this is a mismatch *)
-              elems_mismatch n1 n2)
-      | Strided_var { round_up = true; _ }, Strided_var _
-      | Strided_var _, Strided_var { round_up = true; _ } ->
-          (* Round-up constraints only relate the variable to the total by an inequality window;
-             deriving exact equations between two strided variables is unsound here. Cannot arise
-             from user specs; stay conservative and wait for the totals to close. *)
-          None
-      | ( Strided_var { coeff = c1; var = v1; denom = d1; round_up = false },
-          Strided_var { coeff = c2; var = v2; denom = d2; round_up = false } )
-        when late ->
-          if equal_dim_var v1 v2 then
-            (* Same variable but different coefficients/denominators - check if they're equal *)
-            let val1 = Utils.safe_force c1 * d2 and val2 = Utils.safe_force c2 * d1 in
-            if val1 <> val2 then elems_mismatch n1 n2 else Some ([], constr2)
-          else
-            (* Different variables - try to derive equations *)
-            (* c1 * v1 / d1 = c2 * v2 / d2 *)
-            (* c1 * v1 * d2 = c2 * v2 * d1 *)
-            let c1_val = Utils.safe_force c1 in
-            let c2_val = Utils.safe_force c2 in
-            let lhs = c1_val * d2 in
-            let rhs = c2_val * d1 in
-            if lhs = rhs then Some ([ Dim_eq { d1 = Var v1; d2 = Var v2; origin } ], constr2)
-            else if lhs % rhs = 0 then
-              (* lhs = k * rhs, so c1 * v1 * d2 = k * c2 * v2 * d1 *)
-              (* v1 = (k * c2 * d1) / (c1 * d2) * v2 *)
-              let k = lhs / rhs in
-              Some
-                ( [
-                    Dim_eq
-                      {
-                        d1 = Var v1;
-                        d2 = Affine { stride = k; over = Var v2; conv = None; stride_offset = 0 };
-                        origin;
-                      };
-                  ],
-                  constr2 )
-            else if rhs % lhs = 0 then
-              (* rhs = k * lhs, so c2 * v2 * d1 = k * c1 * v1 * d2 *)
-              (* v2 = (k * c1 * d2) / (c2 * d1) * v1 *)
-              let k = rhs / lhs in
-              Some
-                ( [
-                    Dim_eq
-                      {
-                        d1 = Var v2;
-                        d2 = Affine { stride = k; over = Var v1; conv = None; stride_offset = 0 };
-                        origin;
-                      };
-                  ],
-                  constr1 )
-            else
-              (* Neither divides the other - we can't make progress *)
-              (* Keep both constraints - this will be resolved later *)
-              None
-      | _ ->
-          (* We don't want to force delayed values - keep both constraints *)
-          None)
-  | ( Total_elems
-        { numerator = Strided_var { var = v1; round_up = false; _ } as n1; divided_by = vars1; _ },
-      constr2 )
-    when List.mem vars1 v1 ~equal:equal_dim_var && late ->
-      (* Variable appears in both numerator and denominator, they cancel out *)
-      let numerator, divided_by =
-        cancel_strided_var ~can_force:(fun _ -> true) ~error_trace:[] n1 vars1
-      in
-      row_conjunction ~prov ~origin stage
-        (Total_elems { numerator; divided_by; keep_axis = false })
-        constr2
-  | ( constr2,
-      Total_elems
-        { numerator = Strided_var { var = v1; round_up = false; _ } as n1; divided_by = vars1; _ } )
-    when List.mem vars1 v1 ~equal:equal_dim_var && late ->
-      let numerator, divided_by =
-        cancel_strided_var ~can_force:(fun _ -> true) ~error_trace:[] n1 vars1
-      in
-      row_conjunction ~prov ~origin stage
-        (Total_elems { numerator; divided_by; keep_axis = false })
-        constr2
-  | ( Total_elems { numerator = n1; divided_by = vars1; _ },
-      Total_elems { numerator = n2; divided_by = vars2; _ } ) ->
-      (* Helper function to compute multiset difference *)
-      let list_diff l1 l2 = List.fold l2 ~init:l1 ~f:(fun acc x -> remove_var x acc) in
-      let vars1_only = list_diff vars1 vars2 in
-      let vars2_only = list_diff vars2 vars1 in
-      let extras ~keep_constr1 ?v1 ?v2 ~n1_val ~n2_val () =
-        (* If we keep constr1, then it has fewer divided_by, i.e. vars1 ⊂ vars2. n1 / (product of
-           vars1) = n2 / (product of vars2) Since vars1 ⊂ vars2, we have vars2 = vars1 ∪ vars2_only
-           So: n1 / (product of vars1) = n2 / (product of vars1 × product of vars2_only) Thus: n1 =
-           n2 / (product of vars2_only) Which means: product of vars2_only = n2 / n1 *)
-        let extra_var = Option.to_list @@ if keep_constr1 then v1 else v2 in
-        let num_var = if keep_constr1 then v2 else v1 in
-        let diff_vars = extra_var @ if keep_constr1 then vars2_only else vars1_only in
-        let n_big = if keep_constr1 then n2_val else n1_val in
-        let n_small = if keep_constr1 then n1_val else n2_val in
-        if n_small = 0 then
-          raise @@ Shape_error ([%string "Division by zero in constraint solving"], [])
-        else if n_big % n_small <> 0 then
-          raise
-          @@ Shape_error
-               ([%string "Total_elems constraint: %{n_big#Int} not divisible by %{n_small#Int}"], [])
+let elems_mismatch n1 n2 =
+  raise
+  @@ Shape_error
+       ( [%string
+           "Total_elems constraint conflict: %{total_elems_to_string n1} vs. \
+            %{total_elems_to_string n2}"],
+         [] )
+
+let conjoin_same_divisor ~origin ~late ~n1 ~vars1 ~ka1 ~n2 ~vars2 ~ka2 =
+  let constr1 = Total_elems { numerator = n1; divided_by = vars1; keep_axis = ka1 } in
+  let constr2 = Total_elems { numerator = n2; divided_by = vars2; keep_axis = ka2 } in
+  match (n1, n2) with
+  | n1, n2 when [%equal: total_elems] n1 n2 ->
+      (* Only keep the identity-reshape preference if both sources agree on it. *)
+      Some ([], Total_elems { numerator = n2; divided_by = vars2; keep_axis = ka1 && ka2 })
+  | Num_elems _, Num_elems _ ->
+      (* Both are solved and different - this is a mismatch *)
+      elems_mismatch n1 n2
+  | Num_elems n, Range_elems { lo; hi } | Range_elems { lo; hi }, Num_elems n ->
+      (* The exact total must fall within the slack window; keep the exact side. *)
+      if lo <= n && n <= hi then
+        Some
+          ([], Total_elems { numerator = Num_elems n; divided_by = vars2; keep_axis = ka1 && ka2 })
+      else elems_mismatch n1 n2
+  | Range_elems { lo = lo1; hi = hi1 }, Range_elems { lo = lo2; hi = hi2 } ->
+      let lo = Int.max lo1 lo2 and hi = Int.min hi1 hi2 in
+      if lo <= hi then
+        Some
+          ( [],
+            Total_elems
+              { numerator = Range_elems { lo; hi }; divided_by = vars2; keep_axis = ka1 && ka2 } )
+      else elems_mismatch n1 n2
+  | Range_elems _, Strided_var _ | Strided_var _, Range_elems _ ->
+      (* Cannot arise from user specs; wait for one side to close. *)
+      None
+  | Num_elems n, Strided_var { coeff; var; denom; round_up }
+  | Strided_var { coeff; var; denom; round_up }, Num_elems n
+    when late -> (
+      (* One is solved, one is not - we can derive an equation *)
+      let coeff_val = Utils.safe_force coeff in
+      (* The actual value represented is coeff * var / denom = n *)
+      (* So var = n * denom / coeff (rounded up for a round-up constraint) *)
+      match solve_strided_var ~coeff_val ~denom ~round_up n with
+      | Some d ->
+          (* Under round-up the solved [var] no longer determines the total exactly, so keep the
+             [Num_elems] side; the exact case keeps [constr1] as before. *)
+          let kept =
+            if round_up then
+              Total_elems { numerator = Num_elems n; divided_by = vars2; keep_axis = ka1 && ka2 }
+            else constr1
+          in
+          Some ([ Dim_eq { d1 = Var var; d2 = get_default_dim ~d (); origin } ], kept)
+      | None ->
+          (* n * denom is not divisible by coeff - this is a mismatch *)
+          elems_mismatch n1 n2)
+  | Strided_var { round_up = true; _ }, Strided_var _
+  | Strided_var _, Strided_var { round_up = true; _ } ->
+      (* Round-up constraints only relate the variable to the total by an inequality window;
+         deriving exact equations between two strided variables is unsound here. Cannot arise from
+         user specs; stay conservative and wait for the totals to close. *)
+      None
+  | ( Strided_var { coeff = c1; var = v1; denom = d1; round_up = false },
+      Strided_var { coeff = c2; var = v2; denom = d2; round_up = false } )
+    when late ->
+      if equal_dim_var v1 v2 then
+        (* Same variable but different coefficients/denominators - check if they're equal *)
+        let val1 = Utils.safe_force c1 * d2 and val2 = Utils.safe_force c2 * d1 in
+        if val1 <> val2 then elems_mismatch n1 n2 else Some ([], constr2)
+      else
+        (* Different variables - try to derive equations *)
+        (* c1 * v1 / d1 = c2 * v2 / d2 *)
+        (* c1 * v1 * d2 = c2 * v2 * d1 *)
+        let c1_val = Utils.safe_force c1 in
+        let c2_val = Utils.safe_force c2 in
+        let lhs = c1_val * d2 in
+        let rhs = c2_val * d1 in
+        if lhs = rhs then Some ([ Dim_eq { d1 = Var v1; d2 = Var v2; origin } ], constr2)
+        else if lhs % rhs = 0 then
+          (* lhs = k * rhs, so c1 * v1 * d2 = k * c2 * v2 * d1 *)
+          (* v1 = (k * c2 * d1) / (c1 * d2) * v2 *)
+          let k = lhs / rhs in
+          Some
+            ( [
+                Dim_eq
+                  {
+                    d1 = Var v1;
+                    d2 = Affine { stride = k; over = Var v2; conv = None; stride_offset = 0 };
+                    origin;
+                  };
+              ],
+              constr2 )
+        else if rhs % lhs = 0 then
+          (* rhs = k * lhs, so c2 * v2 * d1 = k * c1 * v1 * d2 *)
+          (* v2 = (k * c1 * d2) / (c2 * d1) * v1 *)
+          let k = rhs / lhs in
+          Some
+            ( [
+                Dim_eq
+                  {
+                    d1 = Var v2;
+                    d2 = Affine { stride = k; over = Var v1; conv = None; stride_offset = 0 };
+                    origin;
+                  };
+              ],
+              constr1 )
         else
-          let quotient = n_big / n_small in
-          if List.is_empty diff_vars then (
-            (* No difference in variables but different numerators - this is a mismatch *)
-            match num_var with
-            | None -> elems_mismatch n1 n2
-            | Some v ->
-                if quotient <= 0 then elems_mismatch n1 n2;
-                [ Dim_eq { d1 = Var v; d2 = get_default_dim ~d:quotient (); origin } ])
-          else if quotient <= 0 && Option.is_none num_var then elems_mismatch n1 n2
-          else if quotient = 1 && Option.is_none num_var then
-            (* The difference variables must all be 1 *)
-            unit_quotients ~site:42 ~origin diff_vars
-          else
-            (* The product of difference variables equals the quotient *)
-            let r =
-              {
-                beg_dims = [];
-                dims = List.map diff_vars ~f:(fun v -> Var v);
-                bcast = Broadcastable;
-                prov;
-              }
-            in
-            let numerator =
-              match num_var with
-              | None -> Num_elems quotient
-              | Some var ->
-                  let coeff = Utils.{ value = `Value n_big; unique_id = Int.to_string n_big } in
-                  Strided_var { coeff; var; denom = n_small; round_up = false }
-            in
-            [
-              Rows_constr
-                {
-                  r = One_row r;
-                  constr = Total_elems { numerator; divided_by = []; keep_axis = false };
-                  origin;
-                };
-            ]
-      in
-      let lazy_extras ~keep_constr1 ~num_var ?(extra_var = []) ~coeff ~denom ~round_up () =
-        (* If we keep constr1, then it has fewer divided_by, i.e. vars1 ⊂ vars2. n1 / (product of
-           vars1) = n2 / (product of vars2) Since vars1 ⊂ vars2, we have vars2 = vars1 ∪ vars2_only
-           So: n1 / (product of vars1) = n2 / (product of vars1 × product of vars2_only) Thus: n1 =
-           n2 / (product of vars2_only) Which means: product of vars2_only = n2 / n1 *)
-        let diff_vars = extra_var @ if keep_constr1 then vars2_only else vars1_only in
+          (* Neither divides the other - we can't make progress *)
+          (* Keep both constraints - this will be resolved later *)
+          None
+  | _ ->
+      (* We don't want to force delayed values - keep both constraints *)
+      None
+
+let conjoin_differing_divisor ~prov ~origin ~late ~n1 ~vars1 ~ka1 ~n2 ~vars2 ~ka2 =
+  let constr1 = Total_elems { numerator = n1; divided_by = vars1; keep_axis = ka1 } in
+  let constr2 = Total_elems { numerator = n2; divided_by = vars2; keep_axis = ka2 } in
+  (* Helper function to compute multiset difference *)
+  let list_diff l1 l2 = List.fold l2 ~init:l1 ~f:(fun acc x -> remove_var x acc) in
+  let vars1_only = list_diff vars1 vars2 in
+  let vars2_only = list_diff vars2 vars1 in
+  let extras ~keep_constr1 ?v1 ?v2 ~n1_val ~n2_val () =
+    (* If we keep constr1, then it has fewer divided_by, i.e. vars1 ⊂ vars2. n1 / (product of vars1)
+       = n2 / (product of vars2) Since vars1 ⊂ vars2, we have vars2 = vars1 ∪ vars2_only So: n1 /
+       (product of vars1) = n2 / (product of vars1 × product of vars2_only) Thus: n1 = n2 / (product
+       of vars2_only) Which means: product of vars2_only = n2 / n1 *)
+    let extra_var = Option.to_list @@ if keep_constr1 then v1 else v2 in
+    let num_var = if keep_constr1 then v2 else v1 in
+    let diff_vars = extra_var @ if keep_constr1 then vars2_only else vars1_only in
+    let n_big = if keep_constr1 then n2_val else n1_val in
+    let n_small = if keep_constr1 then n1_val else n2_val in
+    if n_small = 0 then raise @@ Shape_error ([%string "Division by zero in constraint solving"], [])
+    else if n_big % n_small <> 0 then
+      raise
+      @@ Shape_error
+           ([%string "Total_elems constraint: %{n_big#Int} not divisible by %{n_small#Int}"], [])
+    else
+      let quotient = n_big / n_small in
+      if List.is_empty diff_vars then (
+        (* No difference in variables but different numerators - this is a mismatch *)
+        match num_var with
+        | None -> elems_mismatch n1 n2
+        | Some v ->
+            if quotient <= 0 then elems_mismatch n1 n2;
+            [ Dim_eq { d1 = Var v; d2 = get_default_dim ~d:quotient (); origin } ])
+      else if quotient <= 0 && Option.is_none num_var then elems_mismatch n1 n2
+      else if quotient = 1 && Option.is_none num_var then
+        (* The difference variables must all be 1 *)
+        unit_quotients ~site:42 ~origin diff_vars
+      else
         (* The product of difference variables equals the quotient *)
         let r =
           {
@@ -2248,71 +2185,243 @@ let rec row_conjunction ~prov ~origin stage constr1 constr2 =
             prov;
           }
         in
-        let constr =
-          Total_elems
-            {
-              (* Propagating [round_up] is sound: the derived relation [product(diff_vars) = coeff *
-                 num_var / denom] inherits the same inequality window. *)
-              numerator = Strided_var { coeff; var = num_var; denom; round_up };
-              divided_by = [];
-              keep_axis = false;
-            }
+        let numerator =
+          match num_var with
+          | None -> Num_elems quotient
+          | Some var ->
+              let coeff = Utils.{ value = `Value n_big; unique_id = Int.to_string n_big } in
+              Strided_var { coeff; var; denom = n_small; round_up = false }
         in
-        [ Rows_constr { r = One_row r; constr; origin } ]
-      in
-      let extras ~keep_constr1 : _ option =
-        match (n1, n2) with
-        | Num_elems n1_val, Num_elems n2_val -> Some (extras ~keep_constr1 ~n1_val ~n2_val ())
-        | ( Strided_var { coeff = c1; var = v1; denom = d1; round_up = false },
-            Strided_var { coeff = c2; var = v2; denom = d2; round_up = false } )
-          when equal_dim_var v1 v2 ->
-            (* c1*v1/d1 = c2*v2/d2, and v1 = v2, so c1/d1 = c2/d2 *)
-            if late then
+        [
+          Rows_constr
+            {
+              r = One_row r;
+              constr = Total_elems { numerator; divided_by = []; keep_axis = false };
+              origin;
+            };
+        ]
+  in
+  let lazy_extras ~keep_constr1 ~num_var ?(extra_var = []) ~coeff ~denom ~round_up () =
+    (* If we keep constr1, then it has fewer divided_by, i.e. vars1 ⊂ vars2. n1 / (product of vars1)
+       = n2 / (product of vars2) Since vars1 ⊂ vars2, we have vars2 = vars1 ∪ vars2_only So: n1 /
+       (product of vars1) = n2 / (product of vars1 × product of vars2_only) Thus: n1 = n2 / (product
+       of vars2_only) Which means: product of vars2_only = n2 / n1 *)
+    let diff_vars = extra_var @ if keep_constr1 then vars2_only else vars1_only in
+    (* The product of difference variables equals the quotient *)
+    let r =
+      { beg_dims = []; dims = List.map diff_vars ~f:(fun v -> Var v); bcast = Broadcastable; prov }
+    in
+    let constr =
+      Total_elems
+        {
+          (* Propagating [round_up] is sound: the derived relation [product(diff_vars) = coeff *
+             num_var / denom] inherits the same inequality window. *)
+          numerator = Strided_var { coeff; var = num_var; denom; round_up };
+          divided_by = [];
+          keep_axis = false;
+        }
+    in
+    [ Rows_constr { r = One_row r; constr; origin } ]
+  in
+  let extras ~keep_constr1 : _ option =
+    match (n1, n2) with
+    | Num_elems n1_val, Num_elems n2_val -> Some (extras ~keep_constr1 ~n1_val ~n2_val ())
+    | ( Strided_var { coeff = c1; var = v1; denom = d1; round_up = false },
+        Strided_var { coeff = c2; var = v2; denom = d2; round_up = false } )
+      when equal_dim_var v1 v2 ->
+        (* c1*v1/d1 = c2*v2/d2, and v1 = v2, so c1/d1 = c2/d2 *)
+        if late then
+          Some
+            (extras ~keep_constr1
+               ~n1_val:(Utils.safe_force c1 * d2)
+               ~n2_val:(Utils.safe_force c2 * d1)
+               ())
+        else None
+    | Strided_var { coeff = c1; var = v1; denom = d1; round_up }, Num_elems n2_val ->
+        (* v1 from the numerator joins vars from the denominator. *)
+        (* c1*v1/d1 = n2_val, so c1 = n2_val*d1/v1 *)
+        if late && not round_up then
+          Some (extras ~keep_constr1 ~v1 ~n1_val:(Utils.safe_force c1) ~n2_val:(n2_val * d1) ())
+        else if not keep_constr1 then
+          Some (lazy_extras ~keep_constr1 ~num_var:v1 ~coeff:c1 ~denom:(n2_val * d1) ~round_up ())
+        else None
+    | Num_elems n1_val, Strided_var { coeff = c2; var = v2; denom = d2; round_up } ->
+        if late && not round_up then
+          Some (extras ~keep_constr1 ~v2 ~n1_val:(n1_val * d2) ~n2_val:(Utils.safe_force c2) ())
+        else if keep_constr1 then
+          Some (lazy_extras ~keep_constr1 ~num_var:v2 ~coeff:c2 ~denom:(n1_val * d2) ~round_up ())
+        else None
+    | ( Strided_var { coeff = c1; var = v1; denom = d1; round_up = false },
+        Strided_var { coeff = c2; var = v2; denom = d2; round_up = false } ) ->
+        if late then
+          Some
+            (extras ~keep_constr1 ~v1 ~v2
+               ~n1_val:(Utils.safe_force c1 * d2)
+               ~n2_val:(Utils.safe_force c2 * d1)
+               ())
+        else None
+    | Strided_var { round_up = true; _ }, Strided_var _
+    | Strided_var _, Strided_var { round_up = true; _ } ->
+        (* Exact cross-variable derivations are unsound under a round-up window; cannot arise from
+           user specs. Wait for the totals to close. *)
+        None
+    | Range_elems _, _ | _, Range_elems _ ->
+        (* Slack windows with differing [divided_by]: conservative, wait. *)
+        None
+  in
+  if List.is_empty vars2_only then
+    Option.map ~f:(fun x -> (x, constr2)) (extras ~keep_constr1:false)
+  else if List.is_empty vars1_only then
+    Option.map ~f:(fun x -> (x, constr1)) (extras ~keep_constr1:true)
+  else None
+
+let conjoin_total_exact ~origin ~late ~numerator ~divided_by dims =
+  match collect_factors dims with
+  | None -> None (* Give up on complex cases *)
+  | Some (known_product, vars) -> (
+      match numerator with
+      | Num_elems n ->
+          if n <= 0 then
+            raise @@ Shape_error ([%string "Invalid Total_elems numerator: %{n#Int}"], [])
+          else if known_product = 0 then
+            raise @@ Shape_error ("Exact constraint has zero dimension", [])
+          else if n % known_product <> 0 then
+            raise
+            @@ Shape_error
+                 ( [%string
+                     "Total_elems numerator %{n#Int} not divisible by Exact dimensions product \
+                      %{known_product#Int}"],
+                   [] )
+          else
+            let reminder = n / known_product in
+            if reminder = 1 then
+              (* reminder is 1: equate all variables on both sides to 1 *)
+              let claims =
+                let deduction = next_deduction () in
+                List.map divided_by ~f:(unit_quotient ~site:43 ~deduction ~origin)
+                @ List.map vars ~f:(unit_quotient ~site:44 ~deduction ~origin)
+              in
+              Some (claims, Exact dims)
+            else if List.is_empty divided_by && List.length vars = 1 && reminder > 0 then
+              (* divided_by is empty and there is only one dim variable in Exact dims *)
+              let v = List.hd_exn vars in
               Some
-                (extras ~keep_constr1
-                   ~n1_val:(Utils.safe_force c1 * d2)
-                   ~n2_val:(Utils.safe_force c2 * d1)
-                   ())
-            else None
-        | Strided_var { coeff = c1; var = v1; denom = d1; round_up }, Num_elems n2_val ->
-            (* v1 from the numerator joins vars from the denominator. *)
-            (* c1*v1/d1 = n2_val, so c1 = n2_val*d1/v1 *)
-            if late && not round_up then
-              Some (extras ~keep_constr1 ~v1 ~n1_val:(Utils.safe_force c1) ~n2_val:(n2_val * d1) ())
-            else if not keep_constr1 then
+                ([ Dim_eq { d1 = Var v; d2 = get_default_dim ~d:reminder (); origin } ], Exact dims)
+            else if List.is_empty vars && List.length divided_by = 1 && reminder > 0 then
+              (* Exact dims contain only known dimensions and divided_by has exactly one variable *)
+              let v = List.hd_exn divided_by in
               Some
-                (lazy_extras ~keep_constr1 ~num_var:v1 ~coeff:c1 ~denom:(n2_val * d1) ~round_up ())
+                ([ Dim_eq { d1 = Var v; d2 = get_default_dim ~d:reminder (); origin } ], Exact dims)
             else None
-        | Num_elems n1_val, Strided_var { coeff = c2; var = v2; denom = d2; round_up } ->
-            if late && not round_up then
-              Some (extras ~keep_constr1 ~v2 ~n1_val:(n1_val * d2) ~n2_val:(Utils.safe_force c2) ())
-            else if keep_constr1 then
-              Some
-                (lazy_extras ~keep_constr1 ~num_var:v2 ~coeff:c2 ~denom:(n1_val * d2) ~round_up ())
-            else None
-        | ( Strided_var { coeff = c1; var = v1; denom = d1; round_up = false },
-            Strided_var { coeff = c2; var = v2; denom = d2; round_up = false } ) ->
-            if late then
-              Some
-                (extras ~keep_constr1 ~v1 ~v2
-                   ~n1_val:(Utils.safe_force c1 * d2)
-                   ~n2_val:(Utils.safe_force c2 * d1)
-                   ())
-            else None
-        | Strided_var { round_up = true; _ }, Strided_var _
-        | Strided_var _, Strided_var { round_up = true; _ } ->
-            (* Exact cross-variable derivations are unsound under a round-up window; cannot arise
-               from user specs. Wait for the totals to close. *)
+      | Range_elems { lo; hi } ->
+          if known_product = 0 then raise @@ Shape_error ("Exact constraint has zero dimension", [])
+          else if List.is_empty vars && List.is_empty divided_by then
+            if lo <= known_product && known_product <= hi then Some ([], Exact dims)
+            else elems_mismatch numerator (Num_elems known_product)
+          else None
+      | Strided_var { coeff; var; denom; round_up } ->
+          if known_product = 0 then raise @@ Shape_error ("Exact constraint has zero dimension", [])
+          else if late && List.is_empty vars && List.is_empty divided_by then
+            (* Exact dims contain only known dimensions and divided_by is empty *)
+            (* coeff * var / denom = known_product, so var = known_product * denom / coeff (rounded
+               up for a round-up constraint) *)
+            let coeff_val = Utils.safe_force coeff in
+            match solve_strided_var ~coeff_val ~denom ~round_up known_product with
+            | Some d ->
+                Some ([ Dim_eq { d1 = Var var; d2 = get_default_dim ~d (); origin } ], Exact dims)
+            | None -> elems_mismatch numerator (Num_elems known_product)
+          else if round_up then
+            (* Remaining derivations assume the exact relation; conservative under round-up. *)
             None
-        | Range_elems _, _ | _, Range_elems _ ->
-            (* Slack windows with differing [divided_by]: conservative, wait. *)
-            None
-      in
-      if List.is_empty vars2_only then
-        Option.map ~f:(fun x -> (x, constr2)) (extras ~keep_constr1:false)
-      else if List.is_empty vars1_only then
-        Option.map ~f:(fun x -> (x, constr1)) (extras ~keep_constr1:true)
-      else None
+          else if
+            late
+            && List.mem vars var ~equal:equal_dim_var
+            && List.is_empty divided_by
+            && List.length vars = 1
+          then
+            (* Simple case: (coeff * var / denom) = known_product * var, trivially satisfied if
+               coeff = denom *)
+            if Utils.safe_force coeff = denom * known_product then Some ([], Exact dims)
+            else
+              raise
+              @@ Shape_error
+                   ( [%string
+                       "Total_elems vs. exact dims mismatch: %{Utils.safe_force coeff#Int} * \
+                        %{var#Dim_var} / %{denom#Int} = %{known_product#Int} * %{var#Dim_var}"],
+                     [ Dim_mismatch dims ] )
+          else if late && List.is_empty divided_by && List.length vars = 1 then
+            (* Handle case: length vars = 1 and it's not equal var from Strided_var (while
+               divided_by is empty), derive the coefficient between the two *)
+            let single_var = List.hd_exn vars in
+            let coeff_val = Utils.safe_force coeff in
+            (* coeff * var / denom = known_product * single_var *)
+            (* So: var = (known_product * denom / coeff) * single_var *)
+            if known_product * denom % coeff_val = 0 then
+              let coefficient = known_product * denom / coeff_val in
+              if coefficient = 1 then
+                (* Simple equality *)
+                Some ([ Dim_eq { d1 = Var var; d2 = Var single_var; origin } ], Exact dims)
+              else if coefficient > 1 then
+                (* Use Affine with stride and no convolution *)
+                Some
+                  ( [
+                      Dim_eq
+                        {
+                          d1 = Var var;
+                          d2 =
+                            Affine
+                              {
+                                stride = coefficient;
+                                over = Var single_var;
+                                conv = None;
+                                stride_offset = 0;
+                              };
+                          origin;
+                        };
+                    ],
+                    Exact dims )
+              else
+                (* coefficient <= 0, which is invalid *)
+                elems_mismatch numerator (Num_elems known_product)
+            else
+              (* Not divisible, mismatch *)
+              elems_mismatch numerator (Num_elems known_product)
+          else None)
+
+let rec row_conjunction ~prov ~origin stage constr1 constr2 =
+  let late = is_stage2_up stage in
+  let cancel_and_conjoin n1 vars1 other =
+    (* Variable appears in both numerator and denominator, they cancel out. *)
+    let numerator, divided_by =
+      cancel_strided_var ~can_force:(fun _ -> true) ~error_trace:[] n1 vars1
+    in
+    row_conjunction ~prov ~origin stage
+      (Total_elems { numerator; divided_by; keep_axis = false })
+      other
+  in
+  match (constr1, constr2) with
+  | _ when [%equal: row_constraint] constr1 constr2 -> Some ([], constr2)
+  | Unconstrained, _ -> Some ([], constr2)
+  | _, Unconstrained -> Some ([], constr1)
+  | ( Total_elems { numerator = n1; divided_by = vars1; keep_axis = ka1 },
+      Total_elems { numerator = n2; divided_by = vars2; keep_axis = ka2 } )
+    when [%equal: dim_var list]
+           (List.sort ~compare:compare_dim_var vars1)
+           (List.sort ~compare:compare_dim_var vars2) ->
+      conjoin_same_divisor ~origin ~late ~n1 ~vars1 ~ka1 ~n2 ~vars2 ~ka2
+  | ( Total_elems
+        { numerator = Strided_var { var = v1; round_up = false; _ } as n1; divided_by = vars1; _ },
+      other )
+    when List.mem vars1 v1 ~equal:equal_dim_var && late ->
+      cancel_and_conjoin n1 vars1 other
+  | ( other,
+      Total_elems
+        { numerator = Strided_var { var = v1; round_up = false; _ } as n1; divided_by = vars1; _ } )
+    when List.mem vars1 v1 ~equal:equal_dim_var && late ->
+      cancel_and_conjoin n1 vars1 other
+  | ( Total_elems { numerator = n1; divided_by = vars1; keep_axis = ka1 },
+      Total_elems { numerator = n2; divided_by = vars2; keep_axis = ka2 } ) ->
+      conjoin_differing_divisor ~prov ~origin ~late ~n1 ~vars1 ~ka1 ~n2 ~vars2 ~ka2
   | Exact dims1, Exact dims2 ->
       if List.length dims1 <> List.length dims2 then
         raise
@@ -2329,124 +2438,8 @@ let rec row_conjunction ~prov ~origin stage constr1 constr2 =
         let eqs = List.map2_exn dims1 dims2 ~f:(fun d1 d2 -> Dim_eq { d1; d2; origin }) in
         Some (eqs, constr1)
   | Total_elems { numerator; divided_by; _ }, Exact dims
-  | Exact dims, Total_elems { numerator; divided_by; _ } -> (
-      match collect_factors dims with
-      | None -> None (* Give up on complex cases *)
-      | Some (known_product, vars) -> (
-          match numerator with
-          | Num_elems n ->
-              if n <= 0 then
-                raise @@ Shape_error ([%string "Invalid Total_elems numerator: %{n#Int}"], [])
-              else if known_product = 0 then
-                raise @@ Shape_error ("Exact constraint has zero dimension", [])
-              else if n % known_product <> 0 then
-                raise
-                @@ Shape_error
-                     ( [%string
-                         "Total_elems numerator %{n#Int} not divisible by Exact dimensions product \
-                          %{known_product#Int}"],
-                       [] )
-              else
-                let reminder = n / known_product in
-                if reminder = 1 then
-                  (* reminder is 1: equate all variables on both sides to 1 *)
-                  let claims =
-                    let deduction = next_deduction () in
-                    List.map divided_by ~f:(unit_quotient ~site:43 ~deduction ~origin)
-                    @ List.map vars ~f:(unit_quotient ~site:44 ~deduction ~origin)
-                  in
-                  Some (claims, Exact dims)
-                else if List.is_empty divided_by && List.length vars = 1 && reminder > 0 then
-                  (* divided_by is empty and there is only one dim variable in Exact dims *)
-                  let v = List.hd_exn vars in
-                  Some
-                    ( [ Dim_eq { d1 = Var v; d2 = get_default_dim ~d:reminder (); origin } ],
-                      Exact dims )
-                else if List.is_empty vars && List.length divided_by = 1 && reminder > 0 then
-                  (* Exact dims contain only known dimensions and divided_by has exactly one
-                     variable *)
-                  let v = List.hd_exn divided_by in
-                  Some
-                    ( [ Dim_eq { d1 = Var v; d2 = get_default_dim ~d:reminder (); origin } ],
-                      Exact dims )
-                else None
-          | Range_elems { lo; hi } ->
-              if known_product = 0 then
-                raise @@ Shape_error ("Exact constraint has zero dimension", [])
-              else if List.is_empty vars && List.is_empty divided_by then
-                if lo <= known_product && known_product <= hi then Some ([], Exact dims)
-                else elems_mismatch numerator (Num_elems known_product)
-              else None
-          | Strided_var { coeff; var; denom; round_up } ->
-              if known_product = 0 then
-                raise @@ Shape_error ("Exact constraint has zero dimension", [])
-              else if late && List.is_empty vars && List.is_empty divided_by then
-                (* Exact dims contain only known dimensions and divided_by is empty *)
-                (* coeff * var / denom = known_product, so var = known_product * denom / coeff
-                   (rounded up for a round-up constraint) *)
-                let coeff_val = Utils.safe_force coeff in
-                match solve_strided_var ~coeff_val ~denom ~round_up known_product with
-                | Some d ->
-                    Some
-                      ([ Dim_eq { d1 = Var var; d2 = get_default_dim ~d (); origin } ], Exact dims)
-                | None -> elems_mismatch numerator (Num_elems known_product)
-              else if round_up then
-                (* Remaining derivations assume the exact relation; conservative under round-up. *)
-                None
-              else if
-                late
-                && List.mem vars var ~equal:equal_dim_var
-                && List.is_empty divided_by
-                && List.length vars = 1
-              then
-                (* Simple case: (coeff * var / denom) = known_product * var, trivially satisfied if
-                   coeff = denom *)
-                if Utils.safe_force coeff = denom * known_product then Some ([], Exact dims)
-                else
-                  raise
-                  @@ Shape_error
-                       ( [%string
-                           "Total_elems vs. exact dims mismatch: %{Utils.safe_force coeff#Int} * \
-                            %{var#Dim_var} / %{denom#Int} = %{known_product#Int} * %{var#Dim_var}"],
-                         [ Dim_mismatch dims ] )
-              else if late && List.is_empty divided_by && List.length vars = 1 then
-                (* Handle case: length vars = 1 and it's not equal var from Strided_var (while
-                   divided_by is empty), derive the coefficient between the two *)
-                let single_var = List.hd_exn vars in
-                let coeff_val = Utils.safe_force coeff in
-                (* coeff * var / denom = known_product * single_var *)
-                (* So: var = (known_product * denom / coeff) * single_var *)
-                if known_product * denom % coeff_val = 0 then
-                  let coefficient = known_product * denom / coeff_val in
-                  if coefficient = 1 then
-                    (* Simple equality *)
-                    Some ([ Dim_eq { d1 = Var var; d2 = Var single_var; origin } ], Exact dims)
-                  else if coefficient > 1 then
-                    (* Use Affine with stride and no convolution *)
-                    Some
-                      ( [
-                          Dim_eq
-                            {
-                              d1 = Var var;
-                              d2 =
-                                Affine
-                                  {
-                                    stride = coefficient;
-                                    over = Var single_var;
-                                    conv = None;
-                                    stride_offset = 0;
-                                  };
-                              origin;
-                            };
-                        ],
-                        Exact dims )
-                  else
-                    (* coefficient <= 0, which is invalid *)
-                    elems_mismatch numerator (Num_elems known_product)
-                else
-                  (* Not divisible, mismatch *)
-                  elems_mismatch numerator (Num_elems known_product)
-              else None))
+  | Exact dims, Total_elems { numerator; divided_by; _ } ->
+      conjoin_total_exact ~origin ~late ~numerator ~divided_by dims
 
 let valid_window_extent ~stride ~dilation ~out_d ~kernel_size =
   (stride * (out_d - 1)) + effective_kernel_span ~dilation ~kernel_size
