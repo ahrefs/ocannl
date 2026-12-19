@@ -67,6 +67,7 @@
 # affected-reads: benchmarks/dune benchmarks/*.py benchmarks/test/*.py benchmarks/runners/*.py benchmarks/runners/*/*.py benchmarks/ocannl_config --only '#compile-output'
 # affected-reads: tools/owed-run.sh
 # affected-reads: .github/fleet-leg tools/owed-run-report.sh --only '#owed-record|#linux-shell'
+# affected-reads: tools/merge-build-check-linux-scripts.pl tools/merge-build-check-cache-key.pl tools/merge-build-check-cache-io.pl
 # Usage: tools/test-merge-build-check.sh [--keep] [--only REGEX]
 set -u
 . "$(cd "$(dirname "$0")/../scripts" && pwd)/harness-support.sh"
@@ -185,7 +186,9 @@ mkdir -p "$TMP/gitbin" && ln -s "$GIT" "$TMP/gitbin/git"
 fixture() {
   R=$TMP/$1
   mkdir -p "$R/tools/sub"
-  cp "$HERE/merge-build-check.sh" "$HERE/opam-env.sh" "$HERE/owed-run.sh" "$HERE/fleet-worker-candidates.sh" "$R/tools/"
+  cp "$HERE/merge-build-check.sh" "$HERE/merge-build-check-linux-scripts.pl" \
+    "$HERE/merge-build-check-cache-key.pl" "$HERE/merge-build-check-cache-io.pl" \
+    "$HERE/opam-env.sh" "$HERE/owed-run.sh" "$HERE/fleet-worker-candidates.sh" "$R/tools/"
   # The ask (--list) answers each path after --files from FAKE_REACH's `PATH<TAB>COMMAND` lines,
   # no such file reaching nothing, or fails: always with FAKE_ASK_RC, or naming FAKE_ASK_FAILS_ON.
   cat >"$R/tools/test-harnesses.sh" <<'FAKE'
@@ -4320,7 +4323,9 @@ if harness_leg '--compile-only models #2170 x #2173 through real Dune #compile-o
     gate_dir=$real_co/gate_lib
     ops_dir=$real_co/test/operations
     mkdir -p "$gate_dir" "$ops_dir" "$real_co/tools"
-    cp "$HERE/merge-build-check.sh" "$HERE/opam-env.sh" "$real_co/tools/"
+    cp "$HERE/merge-build-check.sh" "$HERE/merge-build-check-linux-scripts.pl" \
+      "$HERE/merge-build-check-cache-key.pl" "$HERE/merge-build-check-cache-io.pl" \
+      "$HERE/opam-env.sh" "$real_co/tools/"
     # Stub the three skipped tiers to fail loudly if --compile-only ever calls them.
     for stub in fmt-check.sh test-run.sh test-harnesses.sh; do
       printf '#!/bin/sh\necho "unexpected %s call" >&2\nexit 99\n' "$stub" >"$real_co/tools/$stub"

@@ -249,7 +249,12 @@ bisect_main() {
     bisect_setup_fail "cannot create $dir"
   # The runner: this script and its helpers as they are now (uncommitted
   # edits included, recorded in `runner-source`).
-  cp "$runner_root"/tools/*.sh "$dir/runner/tools/" && cp "$runner_root"/scripts/*.sh "$dir/runner/scripts/" ||
+  cp "$runner_root"/tools/*.sh "$dir/runner/tools/" && cp "$runner_root"/scripts/*.sh "$dir/runner/scripts/" && (
+    for _bisect_f in "$runner_root"/tools/*.py "$runner_root"/tools/*.pl; do
+      [ -e "$_bisect_f" ] || continue
+      cp "$_bisect_f" "$dir/runner/tools/" || exit 1
+    done
+  ) ||
     bisect_setup_fail "cannot copy the runner into $dir/runner"
   bisect_setup_check
   {

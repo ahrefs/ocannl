@@ -16,6 +16,7 @@
 # were when it was one file, so a member's are not consecutive.
 #
 # Groups: #width (29-34, 48, 49, 50, 51, 64, 52), #slot (53, 54, 55, 56, 57, 58, 93, 78, 88), #device (75, 76, 77, 91, 106, 128), #hermetic (70).
+# affected-reads: tools/action-durations.py tools/dune_trace_csexp.py
 #
 # Legs:
 #  29. the dxg width cap is injected, announced on stderr, written into the run
@@ -1761,7 +1762,7 @@ leg_106() {
         skip "fresh slow cap" "no python3 for the fixture action trace"
         continue
       fi
-      cp "$HERE/action-durations.sh" "$repeat_root/tools/action-durations.sh"
+      stage_tool_script "$repeat_root" action-durations.sh || { harness_abandon "$stage_error"; return; }
       synthetic_trace "$TMP/slow-cap.trace" /fake/build 'fixture_conv.exe|0|test/training/fixture_conv.exe.output'
       # shellcheck disable=SC2086  # fixture argv deliberately split
       REPEAT_TEST_TRACE=$TMP/slow-cap.trace REPEAT_TEST_MKBUILD=1 probe_run "slow-cap-$tag" hip cc "" "" $argv

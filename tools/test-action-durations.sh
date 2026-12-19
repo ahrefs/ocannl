@@ -31,6 +31,7 @@
 #
 # On no dune alias, like its siblings in CI's shell-harness job: the subject
 # runs `python3` under that exact name, which a host without one skips.
+# affected-reads: tools/action-durations.py tools/dune_trace_csexp.py
 set -u
 . "$(cd "$(dirname "$0")/../scripts" && pwd)/harness-support.sh"
 harness_args "$@"
@@ -38,6 +39,7 @@ harness_require python3
 harness_scratch test-action-durations
 HERE=$(cd "$(dirname "$0")" && pwd)
 SUBJECT=$HERE/action-durations.sh
+SUBJECT_PY=$HERE/action-durations.py
 CANARY=CANARY-0c3f-not-for-output
 # The secret halves of the inventory: the fixture seeds exactly these, and
 # the twins iterate exactly these.
@@ -321,7 +323,7 @@ inventory_leg() {
 leg "executed records cover only identified test processes from complete traces" inventory_leg
 
 mkdir -p "$TMP/repo/tools" "$TMP/repo/_build"
-cp "$SUBJECT" "$TMP/repo/tools/"
+cp "$SUBJECT" "$SUBJECT_PY" "$HERE/dune_trace_csexp.py" "$TMP/repo/tools/"
 cp "$TMP/trace" "$TMP/repo/_build/trace.csexp"
 leg "the default trace is _build/trace.csexp at the repository root" \
   exact "$TMP/repo/tools/action-durations.sh" default "$TMP/table.expected"
@@ -362,9 +364,12 @@ leg "an invalid --prog regex is a usage error" \
 # Fault-injected twins. Each must change the subject (else the control is
 # vacuous) and be rejected by the canary check, not by some other difference.
 twin() { # NAME OLD NEW [OLD NEW]...: each OLD must occur exactly once
-  local name=$1
+  local name=$1 dir
   shift
-  python3 - "$SUBJECT" "$TMP/$name.sh" "$@" <<'PY'
+  dir=$TMP/twin-$name
+  mkdir -p "$dir"
+  cp "$SUBJECT" "$HERE/dune_trace_csexp.py" "$dir/"
+  python3 - "$SUBJECT_PY" "$dir/action-durations.py" "$@" <<'PY'
 import sys
 src, dst, pairs = sys.argv[1], sys.argv[2], sys.argv[3:]
 text = open(src).read()
@@ -378,7 +383,7 @@ PY
 twin_leg() { # NAME LABEL ORACLE...
   local name=$1 label=$2
   shift 2
-  if [ ! -s "$TMP/$name.sh" ]; then
+  if [ ! -s "$TMP/twin-$name/action-durations.py" ]; then
     report 1 "negative control: $label" "the twin could not be built"
   elif "$@"; then
     report 1 "negative control: $label" "the shipping oracle accepted the twin"
@@ -392,7 +397,7 @@ twin quoting \
   "'malformed at byte %d' % (path, e.args[0]))" \
   "'malformed at byte %d near %r' % (path, e.args[0], data[max(0, e.args[0] - 40):e.args[0]]))"
 twin_leg quoting "a refusal quoting the bytes before the bad offset leaks the canary" \
-  refused "$TMP/quoting.sh" quoting 1 'malformed at byte' "$TMP/malformed"
+  refused "$TMP/twin-quoting/action-durations.sh" quoting 1 'malformed at byte' "$TMP/malformed"
 for field in $PROCESS_SECRET; do
   twin "decode-$field" \
     "PROCESS = {b'prog', b'dir', b'target_files', b'exit', b'pid'}" \
@@ -400,7 +405,7 @@ for field in $PROCESS_SECRET; do
     "% (s, ex, prog, action(f)[1]))" \
     "% (s, ex, prog, action(f)[1] + ' ' + str(f.get('$field'))))"
   twin_leg "decode-$field" "printing process field $field leaks the canary" \
-    exact "$TMP/decode-$field.sh" "decode-$field" "$TMP/table.expected" "$TMP/trace"
+    exact "$TMP/twin-decode-$field/action-durations.sh" "decode-$field" "$TMP/table.expected" "$TMP/trace"
 done
 for field in $CONFIG_SECRET; do
   twin "decode-config-$field" \
@@ -409,7 +414,7 @@ for field in $CONFIG_SECRET; do
     "p[1] == 'open')))" \
     "p[1] == 'open')) + ' ' + str(config.get('$field')))"
   twin_leg "decode-config-$field" "printing config field $field leaks the canary" \
-    exact "$TMP/decode-config-$field.sh" "decode-config-$field" "$TMP/table.expected" "$TMP/trace"
+    exact "$TMP/twin-decode-config-$field/action-durations.sh" "decode-config-$field" "$TMP/table.expected" "$TMP/trace"
 done
 
 # The trust boundary, pinned rather than defended: the length prefixes are the

@@ -693,10 +693,15 @@ for name, target, old, new, oracle in controls:
     for resolved in re.findall(r'^[A-Z_]+=\$SWEEP_TOOLS/([^\s"]+)$', sweep.read_text(), re.M):
         if resolved != aggregate.name:
             shutil.copy2(sweep.parent / resolved, dest / 'tools' / resolved)
-        for sub_helper in re.findall(r'^\. "\$TOOLS_DIR/([^"\n]+)"$', (sweep.parent / resolved).read_text(), re.M):
+        resolved_text = (sweep.parent / resolved).read_text()
+        for sub_helper in re.findall(r'^\. "\$TOOLS_DIR/([^"\n]+)"$', resolved_text, re.M):
             sub_dest = dest / 'tools' / sub_helper
             if not sub_dest.exists():
                 shutil.copy2(sweep.parent / sub_helper, sub_dest)
+        for prog_helper in re.findall(r'dirname[^)]*\)/([A-Za-z0-9_.-]+\.(?:pl|py))', resolved_text):
+            prog_dest = dest / 'tools' / prog_helper
+            if not prog_dest.exists():
+                shutil.copy2(sweep.parent / prog_helper, prog_dest)
     shutil.copy2(sweep.parent.parent / 'benchmarks/check-box.sh', dest / 'benchmarks/check-box.sh')
     shutil.copy2(sweep.parent.parent / 'benchmarks/fixture_digest.py', dest / 'benchmarks/fixture_digest.py')
     shutil.copy2(harness.parent.parent.parent / 'bin/dune', dest / 'bin/dune')

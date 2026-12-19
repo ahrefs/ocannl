@@ -14,6 +14,7 @@
 # and the fixtures the legs run against -- are tools/test-test-run-common.sh's
 # header. Leg numbers are the harness's, not this file's: they stayed as they
 # were when it was one file, so a member's are not consecutive.
+# affected-reads: tools/replay-rules.py tools/action-durations.py tools/dune_trace_csexp.py tools/dune_sexp.py
 #
 # Groups: #repeat (9-25, 38, 83, 85-85e, 84), #digest (35, 36, 36b, 36c, 36d, 36e, 87, 68, 69, 71, 72, 73, 80-80c, 92), #fresh (81), #hermetic (70).
 #
@@ -885,7 +886,7 @@ leg_36_quiet_boundaries_real() {
   mkdir -p "$qroot/tools" "$qroot/t/sub dir" "$qruns"
   cp "$SRC" "$qroot/tools/test-run.sh"
   stage_sourced "$qroot" || { harness_abandon "$stage_error"; return; }
-  cp "$HERE/action-durations.sh" "$qroot/tools/"
+  stage_tool_script "$qroot" action-durations.sh || { harness_abandon "$stage_error"; return; }
   chmod +x "$qroot/tools/test-run.sh"
   printf '(lang dune 3.20)\n(package (name quiet_fixture))\n' >"$qroot/dune-project"
   : >"$qroot/quiet_fixture.opam"
@@ -1507,7 +1508,7 @@ slow_label="the digest names the batch's five slowest actions from its own dune 
 if ! command -v python3 >/dev/null 2>&1; then
   skip "$slow_label" "no python3 on PATH (tools/action-durations.sh needs it)"
 else
-  cp "$HERE/action-durations.sh" "$repeat_root/tools/action-durations.sh"
+  stage_tool_script "$repeat_root" action-durations.sh || { harness_abandon "$stage_error"; return; }
   slow_trace=$TMP/slowest-trace.csexp
   slow_empty_trace=$TMP/slowest-empty-trace.csexp
   python3 - "$slow_trace" "$slow_empty_trace" "$repeat_root/_build" <<'PY'
@@ -1811,7 +1812,7 @@ fresh_label="fresh: forced, uncached, own build directory; per-test times; NOT R
 if ! command -v python3 >/dev/null 2>&1; then
   skip "$fresh_label" "no python3 on PATH (tools/action-durations.sh needs it)"
 else
-  cp "$HERE/action-durations.sh" "$repeat_root/tools/action-durations.sh"
+  stage_tool_script "$repeat_root" action-durations.sh || { harness_abandon "$stage_error"; return; }
   cat >"$TMP/fresh-trace.py" <<'PY'
 import sys
 path, build, skip = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -2039,7 +2040,7 @@ else
   mkdir -p "$live_root/tools" "$live_root/scripts"
   cp "$SRC" "$live_root/tools/test-run.sh"
   stage_sourced "$live_root" || { harness_abandon "$stage_error"; return; }
-  cp "$HERE/action-durations.sh" "$live_root/tools/action-durations.sh"
+  stage_tool_script "$live_root" action-durations.sh || { harness_abandon "$stage_error"; return; }
   chmod +x "$live_root/tools/test-run.sh"
   printf '(lang dune 3.20)\n' >"$live_root/dune-project"
   printf '(rule\n (with-stdout-to slow.txt (run sh -c "touch %s; sleep 4; echo slow")))\n(rule\n (with-stdout-to quick.txt (run sh -c "echo quick")))\n' \
@@ -2093,7 +2094,7 @@ leg_80_receipt() {
   mkdir -p "$root/tools" "$root/test/alternate"
   cp "$SRC" "$root/tools/test-run.sh"
   stage_sourced "$root" || { harness_abandon "$stage_error"; return; }
-  cp "$HERE/action-durations.sh" "$root/tools/"
+  stage_tool_script "$root" action-durations.sh || { harness_abandon "$stage_error"; return; }
   printf '(lang dune 3.20)\n(accept_alternative_dune_file_name)\n' >"$root/dune-project"
   cat >"$root/test/dune" <<'DUNE'
 (test (name baseline) (modules baseline))
@@ -2220,7 +2221,7 @@ if ! command -v python3 >/dev/null 2>&1; then
   skip "$bf_label" "no python3 on PATH (tools/action-durations.sh needs it)"
   return
 fi
-cp "$HERE/action-durations.sh" "$repeat_root/tools/action-durations.sh"
+stage_tool_script "$repeat_root" action-durations.sh || { harness_abandon "$stage_error"; return; }
 bf_build=$repeat_root/_build
 mkdir -p "$bf_build/default/t"
 synthetic_trace "$TMP/bf-broken.csexp" "$bf_build" \
@@ -2311,7 +2312,7 @@ bfr_root=$TMP/build-failed-real
 mkdir -p "$bfr_root/tools" "$bfr_root/scripts" "$bfr_root/t"
 cp "$SRC" "$bfr_root/tools/test-run.sh"
 stage_sourced "$bfr_root" || { harness_abandon "$stage_error"; return; }
-cp "$HERE/action-durations.sh" "$bfr_root/tools/action-durations.sh"
+stage_tool_script "$bfr_root" action-durations.sh || { harness_abandon "$stage_error"; return; }
 chmod +x "$bfr_root/tools/test-run.sh"
 printf '(lang dune 3.20)\n' >"$bfr_root/dune-project"
 printf '(test (name bad) (modules bad))\n(test (name good) (modules good))\n(test (name red) (modules red))\n' \
@@ -2838,7 +2839,8 @@ else
   mkdir -p "$direct_root/tools" "$direct_root/scripts" "$direct_root/t"
   cp "$SRC" "$direct_root/tools/test-run.sh"
   stage_sourced "$direct_root" || { harness_abandon "$stage_error"; return; }
-  cp "$HERE/action-durations.sh" "$HERE/replay-rules.sh" "$direct_root/tools/"
+  stage_tool_script "$direct_root" action-durations.sh || { harness_abandon "$stage_error"; return; }
+  stage_tool_script "$direct_root" replay-rules.sh || { harness_abandon "$stage_error"; return; }
   chmod +x "$direct_root/tools/test-run.sh"
   printf '(lang dune 3.20)\n' >"$direct_root/dune-project"
   cat >"$direct_root/t/dune" <<'DUNE'
@@ -3050,9 +3052,10 @@ ML
   mkdir -p "$direct_fd_root"
   cp -R "$direct_root/tools" "$direct_root/scripts" "$direct_root/t" "$direct_root/dune-project" "$direct_fd_root/"
   rm -f "$direct_fd_root/tools/test-run-mutant.sh"
-  perl -0pe 's/stderr=err,\s*pass_fds=INHERITED\)/stderr=err)/' "$HERE/replay-rules.sh" \
-    >"$direct_fd_root/tools/replay-rules.sh"
-  if grep -q 'pass_fds=INHERITED' "$direct_fd_root/tools/replay-rules.sh" || ! bash -n "$direct_fd_root/tools/replay-rules.sh"; then
+  perl -0pe 's/stderr=err,\s*pass_fds=INHERITED\)/stderr=err)/' "$HERE/replay-rules.py" \
+    >"$direct_fd_root/tools/replay-rules.py"
+  if grep -q 'pass_fds=INHERITED' "$direct_fd_root/tools/replay-rules.py" ||
+     ! PYTHONPYCACHEPREFIX="$TMP/pyc" python3 -m py_compile "$direct_fd_root/tools/replay-rules.py"; then
     report 1 "$direct_fd_label" "the mutant was not made"
   else
     direct_escape escape-fd "$direct_fd_root/tools/test-run.sh"

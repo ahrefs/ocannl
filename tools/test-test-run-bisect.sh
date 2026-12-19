@@ -16,6 +16,7 @@
 # were when it was one file, so a member's are not consecutive.
 #
 # Groups: #credentials (79, 90), #bisect (82, 121), #harness (86, 105), #hermetic (70).
+# affected-reads: tools/action-durations.py tools/dune_trace_csexp.py
 #
 # Legs:
 #  79. credentials never reach dune (gh-ocannl-1280): a run exporting GH_TOKEN
@@ -491,7 +492,7 @@ EOF
     mkdir -p "$bi_root/tools" "$bi_root/scripts" && cp "$SRC" "$bi_root/tools/test-run.sh" || return 1
     stage_sourced "$bi_root" || return 1
     # The trace reader, frozen with the runner: (b2)'s BUILD FAILED is read from a run's trace.
-    cp "$HERE/action-durations.sh" "$bi_root/tools/action-durations.sh" || return 1
+    stage_tool_script "$bi_root" action-durations.sh || return 1
     printf 'pass\n' >"$bi_root/STATE"
     { bi_git init -q "$bi_root" && bi_git -C "$bi_root" config user.name harness &&
       bi_git -C "$bi_root" config user.email harness@invalid &&

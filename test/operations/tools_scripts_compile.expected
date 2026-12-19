@@ -1,0 +1,43 @@
+Perl programs compiled:
+  tools/merge-build-check-cache-io.pl
+  tools/merge-build-check-cache-key.pl
+  tools/merge-build-check-linux-scripts.pl
+  tools/mutation-run.pl
+  tools/sweep-streaks.pl
+Python programs compiled:
+  tools/action-durations.py
+  tools/ci-shard-check-gap.py
+  tools/ci-shard-merge-weights.py
+  tools/ci-shard-shard.py
+  tools/ci-shard-weigh.py
+  tools/ci-timing.py
+  tools/compare-bounded-outcomes.py
+  tools/device-memory-load.py
+  tools/dune_sexp.py
+  tools/dune_trace_csexp.py
+  tools/gpu-memory-census.py
+  tools/merge-build-replay.py
+  tools/replay-rules.py
+  tools/row-trace-compact.py
+
+the tools/*.pl glob meets its minimum file-count floor: true
+the tools/*.py glob meets its minimum file-count floor: true
+every tools/*.pl file compiles under perl -c: true
+every tools/*.py file compiles under python3 -m py_compile: true
+
+Synthetic controls:
+valid tools/*.pl and tools/*.py fixtures pass compilation: true
+a syntax error in a tools/*.pl file is refused by perl -c: true
+a syntax error in a tools/*.py file is refused by python3 -m py_compile: true
+an empty glob fails both tools/*.pl and tools/*.py floor claims: true
+
+Synthetic controls: scanner refusal diagnostics exercised by this control golden:
+  [scanner-refusal:e6426bf27280fda8670818ae9940bd7b] tools/*.pl
+  [scanner-refusal:eef93a368e79a8ce19d6b13c7999507f] tools/*.py
+  [scanner-refusal:581ba692bb24fdde5920755250fd126b] tools/*.pl
+  [scanner-refusal:4bbd3aab4a9f9f9d61e24fdf409777fb] tools/*.py
+  [scanner-refusal:56e939c7012295349eb5d2f83a2ab107] tools/*.pl
+  [scanner-refusal:1b63672dfb4c117021a61a9ec83049c3] tools/*.pl
+  [scanner-refusal:c783311aa9598f68fc8da034cca70ada] tools/*.py
+  [scanner-refusal:9f12fe4dd4deb819848780182b35a87e] tools/*.pl
+End of synthetic controls.

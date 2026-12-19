@@ -16,6 +16,7 @@
 # scripts, what test-run.sh sources) still ends the harness.
 # The omitted-marker header check reads the prefix through the count and its
 # following space. The explanatory suffix can change independently of the verdict.
+# affected-reads: tools/mutation-run.pl tools/action-durations.py tools/dune_trace_csexp.py
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 . "$root/scripts/harness-support.sh"
@@ -25,16 +26,23 @@ harness_args "$@"
 harness_require perl git
 src=${subject:-$root/tools/mutation-run.sh}
 [ -f "$src" ] && [ -r "$src" ] || { echo "no $src" >&2; exit 2; }
+pl_src=$(dirname -- "$src")/mutation-run.pl
+[ -f "$pl_src" ] || pl_src=$root/tools/mutation-run.pl
+[ -f "$pl_src" ] && [ -r "$pl_src" ] || { echo "no $pl_src" >&2; exit 2; }
 harness_scratch mutation-tests
 fixture=$TMP
-mutation_subject=$fixture/mutation-subject.sh
+mkdir -p "$fixture/subject"
+mutation_subject=$fixture/subject/mutation-run.sh
+mutation_pl_subject=$fixture/subject/mutation-run.pl
 cp -- "$src" "$mutation_subject"
+cp -- "$pl_src" "$mutation_pl_subject"
 chmod +x "$mutation_subject"
 if [ -n "$subject" ]; then
   printf '  subject: %s\n  digest %s\n' "$subject" "$(cksum <"$mutation_subject")"
 fi
 mkdir -p "$fixture/repo/tools" "$fixture/repo/scripts" "$fixture/stubs" "$fixture/runs"
 cp "$mutation_subject" "$fixture/repo/tools/mutation-run.sh"
+cp "$mutation_pl_subject" "$fixture/repo/tools/mutation-run.pl"
 cp "$root/tools/mutant.sh" "$root/tools/test-run.sh" "$fixture/repo/tools/"
 # Whatever the shipping test-run.sh SOURCES, derived from the script itself
 # rather than listed here: it dies at startup on a file the fixture lacks, and
@@ -333,6 +341,7 @@ harness_leg_restore() {
   rm -f "$fixture/stubs/cmp" peer.ml
   [ ! -d module.ml ] || rm -rf module.ml
   cp "$mutation_subject" tools/mutation-run.sh
+  cp "$mutation_pl_subject" tools/mutation-run.pl
   cp "$root/tools/test-run.sh" tools/
   stage_heads .
   for saved in "$fixture"/runs/lock-*.saved; do
@@ -347,6 +356,10 @@ harness_leg_restore() {
     tools/test-run.sh wait "$run" --timeout 10 > /dev/null 2>&1 || :
   done
   tools/test-run.sh idle
+}
+wrap_pl_mutant() { # NAME: write tools/NAME.sh invoking tools/NAME.pl
+  printf '#!/usr/bin/env bash\nexec perl "$(dirname -- "$0")/%s.pl" "$0" "$@"\n' "$1" > "tools/$1.sh"
+  chmod +x "tools/$1.sh"
 }
 run_case() {
   expected=$1
@@ -705,13 +718,13 @@ PROBE_ALIAS=@runtest-replay run_case 1
 grep -q '^refusal markers omitted: 1 ' "$fixture/result"
 marker=$(omitted_marker)
 [ -n "$marker" ] || { echo 'the harness reader missed the changed prefix'; exit 1; }
-cp tools/mutation-run.sh "$fixture/derived-marker-reader"
-perl -pi -e 's/^my \$marker_row =/\$head{marker_prefix} = "[scanner-refusal:"; my \$marker_row =/' tools/mutation-run.sh
+cp tools/mutation-run.pl "$fixture/derived-marker-reader"
+perl -pi -e 's/^my \$marker_row =/\$head{marker_prefix} = "[scanner-refusal:"; my \$marker_row =/' tools/mutation-run.pl
 PROBE_ALIAS=@runtest-replay run_case 1
 if grep -q '^refusal markers omitted: 1 ' "$fixture/result"; then
   echo 'stale marker reader still recognized the changed prefix'; exit 1
 fi
-cp "$fixture/derived-marker-reader" tools/mutation-run.sh
+cp "$fixture/derived-marker-reader" tools/mutation-run.pl
 stage_heads .
 printf 'PASS changing the marker owner moves the runner; a stale reader misses the omitted marker\n'
 printf 'PASS real Verdict runs, from verdict_teardown'"'"'s golden: a raising case is caught, an exit inside a case exits 4, a trailer-short run with a multi-line failure is caught, failed pass_fail claims are listed, a scan ending short by a failed claim'"'"'s marker and its trailer is caught, and so is one short only by a silenced refusal'"'"'s marker\n'
@@ -728,7 +741,7 @@ done
 # The same compile failure as test-run reads it from the run's own trace: BUILD FAILED (65), mapped
 # to no evidence (4) like the 1 above, never passed through as another status.
 if command -v python3 >/dev/null 2>&1; then
-  cp "$root/tools/action-durations.sh" tools/action-durations.sh
+  cp "$root/tools/action-durations.sh" "$root/tools/action-durations.py" "$root/tools/dune_trace_csexp.py" tools/
   python3 - "$fixture/compile.trace" "$PWD/_build" <<'TRACE'
 import sys
 path, build = sys.argv[1], sys.argv[2]
@@ -748,7 +761,7 @@ TRACE
   grep -q '^verdict: BUILD FAILED' "$fixture/result" ||
     { cat "$fixture/result"; echo 'compile_traced: test-run did not read BUILD FAILED'; exit 1; }
   flagged 'NEVER RAN: this run wrote no stdout of probe (a build failure, or an executable the mutation left unchanged, so dune reused its result)'
-  rm -f tools/action-durations.sh
+  rm -f tools/action-durations.sh tools/action-durations.py tools/dune_trace_csexp.py
   printf 'PASS surviving mutation, compile failure (never ran; also as BUILD FAILED), invocation refusal\n'
 else
   printf 'PASS surviving mutation, compile failure (never ran), invocation refusal (BUILD FAILED: no python3)\n'
@@ -786,15 +799,15 @@ hint_matches() {
 hint_matches || { cat "$fixture/result"; exit 1; }
 # Negative twins: losing the command loses the positive oracle; ignoring membership
 # gives the unrelated golden the command and loses the negative oracle.
-cp tools/mutation-run.sh "$fixture/with-hint"
-perl -i -pe 's/promote it with tools\/promote.sh/promote the golden/' tools/mutation-run.sh
+cp tools/mutation-run.pl "$fixture/with-hint"
+perl -i -pe 's/promote it with tools\/promote.sh/promote the golden/' tools/mutation-run.pl
 PROBE_BASELINE=red_promote run_case 2
 if hint_matches; then echo 'hint negative control survived'; exit 1; fi
-cp "$fixture/with-hint" tools/mutation-run.sh
-perl -i -pe 's/if \(grep \{ \$_ eq \$golden \} \@paths\)/if (1)/' tools/mutation-run.sh
+cp "$fixture/with-hint" tools/mutation-run.pl
+perl -i -pe 's/if \(grep \{ \$_ eq \$golden \} \@paths\)/if (1)/' tools/mutation-run.pl
 PROBE_BASELINE=red_other run_case 2
 grep -q 'promote it with tools/promote.sh --from-run' "$fixture/result" || { cat "$fixture/result"; exit 1; }
-cp "$fixture/with-hint" tools/mutation-run.sh
+cp "$fixture/with-hint" tools/mutation-run.pl
 export PROBE_MODE=reused
 PROBE_BASELINE=rewrote run_case 4
 flagged 'NEVER RAN: this run wrote no stdout of probe (a build failure, or an executable the mutation left unchanged, so dune reused its result)'
@@ -828,13 +841,13 @@ for status in 69 75; do
   done
 done
 # Without passthrough, the same refusal is misreported as a red baseline (2).
-cp tools/mutation-run.sh "$fixture/with-baseline-passthrough"
-perl -0777 -i -pe 's/^    exit \$baseline_status if \$baseline_status == 69 \|\| \$baseline_status == 75;/    # passthrough removed by negative control/m or die "passthrough seam missing\n";' tools/mutation-run.sh
+cp tools/mutation-run.pl "$fixture/with-baseline-passthrough"
+perl -0777 -i -pe 's/^    exit \$baseline_status if \$baseline_status == 69 \|\| \$baseline_status == 75;/    # passthrough removed by negative control/m or die "passthrough seam missing\n";' tools/mutation-run.pl
 for status in 69 75; do
   PROBE_BASELINE=$status run_case 2
   grep -q "BASELINE RED: the unmutated test exited $status" "$fixture/result"
 done
-cp "$fixture/with-baseline-passthrough" tools/mutation-run.sh
+cp "$fixture/with-baseline-passthrough" tools/mutation-run.pl
 printf 'PASS baseline infrastructure refusals preserve 69/75 without mutation or promotion advice; removing passthrough misreports them as red tests\n'
 }
 harness_leg_run_errexit '6c: baseline infrastructure status passthrough and negative control' leg_6c
@@ -887,7 +900,7 @@ leg_9() {
 export PROBE_MODE=pass
 reset_module 'ANCHOR' 'ANCHOR@@@MUTATED'
 # Fail the write-open in a copied runner, even when tests run as root.
-perl - tools/mutation-run.sh > tools/mutation-open-failure.sh <<'PERL'
+perl - tools/mutation-run.pl > tools/mutation-open-failure.pl <<'PERL'
 use strict;
 use warnings;
 local $/;
@@ -899,6 +912,7 @@ die "missing write-open anchor" if $at < 0;
 substr($s, $at, length($anchor), q{open my $f, '>:raw', "$module/not-a-directory"});
 print $s;
 PERL
+wrap_pl_mutant mutation-open-failure
 inode_before=$(perl -e 'print((stat($ARGV[0]))[1])' module.ml)
 actual=0
 bash tools/mutation-open-failure.sh module.ml patch @runtest-probe > "$fixture/result" 2>&1 || actual=$?
@@ -912,7 +926,7 @@ harness_leg_run_errexit '9: a failed write-open leaves the original inode and by
 leg_10() {
 reset_module 'ANCHOR' 'ANCHOR@@@MUTATED'
 # Hold the fork child before resetting inherited handlers, deterministically.
-perl - tools/mutation-run.sh > tools/mutation-fork-window.sh <<'PERL'
+perl - tools/mutation-run.pl > tools/mutation-fork-window.pl <<'PERL'
 use strict;
 use warnings;
 local $/;
@@ -930,7 +944,7 @@ die "missing child anchor" if $at < 0;
 substr($s, $at, length($anchor), $delay);
 print $s;
 PERL
-chmod +x tools/mutation-fork-window.sh
+wrap_pl_mutant mutation-fork-window
 # Drive signals from Perl so an asynchronous shell does not inherit ignored INT.
 # A signal during the baseline ends the run as one, with nothing mutated and so nothing restored.
 for signal_case in oneshot:INT oneshot:TERM oneshot:HUP normal:INT normal:TERM normal:HUP fork:INT fork:TERM fork:HUP \
@@ -1022,7 +1036,7 @@ reset_module 'ANCHOR' 'ANCHOR@@@MUTATED'
 # baseline's record (the gap a review found once the mutant became a sub run per patch), it still
 # cancels before anything is mutated.
 for anchor in post-baseline post-snapshot; do
-perl - tools/mutation-run.sh "$anchor" > tools/mutation-late-signal.sh <<'PERL'
+perl - tools/mutation-run.pl "$anchor" > tools/mutation-late-signal.pl <<'PERL'
 use strict;
 use warnings;
 my $which = $ARGV[1];
@@ -1036,6 +1050,7 @@ die "missing $which anchor" if $at < 0;
 substr($s, $at + length($anchor), 0, qq{kill 'TERM', \$\$;\n});
 print $s;
 PERL
+wrap_pl_mutant mutation-late-signal
 export PROBE_MODE=pass
 rm -f "$fixture/observed"
 actual=0
@@ -1083,7 +1098,8 @@ leg_14() {
 export PROBE_MODE=pass
 reset_module 'ANCHOR' 'ANCHOR@@@MUTATED'
 # Fault-inject exec failure into a scratch copy: only the parent restores.
-sed "s/exec('bash',/exec('\/no-such-mutation-run-shell',/" tools/mutation-run.sh > tools/mutation-no-shell.sh
+sed "s/exec('bash',/exec('\/no-such-mutation-run-shell',/" tools/mutation-run.pl > tools/mutation-no-shell.pl
+wrap_pl_mutant mutation-no-shell
 actual=0
 bash tools/mutation-no-shell.sh module.ml patch @runtest-probe > "$fixture/result" 2>&1 || actual=$?
 [ "$actual" = 127 ]
@@ -1341,7 +1357,7 @@ grep -q '^  NOT RUN      3-survived.patch$' "$fixture/result" || { cat "$fixture
 grep -q '^  caught       1-caught.patch ' "$fixture/result"
 # A signal arriving while a mutant is being restored is recorded, not dropped: injected into a copy
 # of the runner just as restoration begins, it stops the batch once the first mutant is restored.
-perl - tools/mutation-run.sh > tools/mutation-restore-signal.sh <<'PERL'
+perl - tools/mutation-run.pl > tools/mutation-restore-signal.pl <<'PERL'
 use strict;
 use warnings;
 local $/;
@@ -1353,6 +1369,7 @@ die "missing restoration anchor" if $at < 0;
 substr($s, $at, 0, qq{    kill 'TERM', \$\$;\n});
 print $s;
 PERL
+wrap_pl_mutant mutation-restore-signal
 rm "$fixture/patches/2-sleeping.patch"
 actual=0
 bash tools/mutation-restore-signal.sh --batch module.ml "$fixture/patches" @runtest-probe > "$fixture/result" 2>&1 || actual=$?
@@ -1361,7 +1378,7 @@ cmp module.ml "$fixture/pristine"
 grep -q '^  NOT RUN      3-survived.patch$' "$fixture/result" ||
   { cat "$fixture/result"; echo 'batch: a signal during restoration did not stop the batch'; exit 1; }
 # A signal pending before the first mutant starts runs none: every row NOT RUN, nothing mutated.
-perl - tools/mutation-run.sh > tools/mutation-early-signal.sh <<'PERL'
+perl - tools/mutation-run.pl > tools/mutation-early-signal.pl <<'PERL'
 use strict;
 use warnings;
 local $/;
@@ -1373,6 +1390,7 @@ die "missing post-snapshot anchor" if $at < 0;
 substr($s, $at + length($anchor), 0, qq{kill 'TERM', \$\$;\n});
 print $s;
 PERL
+wrap_pl_mutant mutation-early-signal
 rm -f "$fixture/observed"
 actual=0
 bash tools/mutation-early-signal.sh --batch module.ml "$fixture/patches" @runtest-probe > "$fixture/result" 2>&1 || actual=$?
@@ -1409,6 +1427,7 @@ rm -rf "$self"
 mkdir -p "$self/tools" "$self/scripts"
 cp "$root/scripts/harness-support.sh" "$self/scripts/"
 cp "$mutation_subject" "$self/tools/mutation-run.sh"
+cp "$mutation_pl_subject" "$self/tools/mutation-run.pl"
 cp "$root/tools/mutant.sh" "$root/tools/test-run.sh" "$self/tools/"
 stage_sources "$self"
 stage_heads "$self"
@@ -1511,15 +1530,15 @@ if grep -q '^recovery: ' "$fixture/result"; then cat "$fixture/result"; exit 1; 
 cmp module.ml "$fixture/pristine"
 # Undo the baseline and status guards: the former Perl mode would count both
 # an independently red test and an incomplete run as caught (1).
-cp tools/mutation-run.sh "$fixture/with-evidence-guards"
-perl -0777 -i -pe 's/(my \(\$baseline_status, \$baseline_stop\) = \(0, 0\);\n)\{/${1}unless (\$perl_edit) {/ or die "baseline seam missing\n"; s/(\$code = 4 if )([^;]+);/${1}!\$perl_edit \&\& ($2);/ or die "status seam missing\n"' tools/mutation-run.sh
+cp tools/mutation-run.pl "$fixture/with-evidence-guards"
+perl -0777 -i -pe 's/(my \(\$baseline_status, \$baseline_stop\) = \(0, 0\);\n)\{/${1}unless (\$perl_edit) {/ or die "baseline seam missing\n"; s/(\$code = 4 if )([^;]+);/${1}!\$perl_edit \&\& ($2);/ or die "status seam missing\n"' tools/mutation-run.pl
 for mode in fail short; do
   rc=0
   PROBE_MODE=$mode PROBE_BASELINE=red tools/mutant.sh module.ml 's/ANCHOR/MUTATED/' @runtest-probe > "$fixture/result" 2>&1 || rc=$?
   [ "$rc" = 1 ]
   cmp module.ml "$fixture/pristine"
 done
-cp "$fixture/with-evidence-guards" tools/mutation-run.sh
+cp "$fixture/with-evidence-guards" tools/mutation-run.pl
 # Negative control: dropping the byte-change guard would launch this no-op.
 count=$(wc -l < "$fixture/invocations")
 for expr in 's/ABSENT/MUTATED/' 's/ANCHOR/ANCHOR/' 's/[/broken/'; do
@@ -1529,15 +1548,15 @@ for expr in 's/ABSENT/MUTATED/' 's/ANCHOR/ANCHOR/' 's/[/broken/'; do
   cmp module.ml "$fixture/pristine"
   [ "$(wc -l < "$fixture/invocations")" = "$count" ]
 done
-cp tools/mutation-run.sh "$fixture/with-byte-guard"
-perl -i -pe 's/    \$mutated ne \$original or refuse\(\x27perl edit made no byte change; nothing mutated\x27\);/    # byte guard removed by negative control/' tools/mutation-run.sh
+cp tools/mutation-run.pl "$fixture/with-byte-guard"
+perl -i -pe 's/    \$mutated ne \$original or refuse\(\x27perl edit made no byte change; nothing mutated\x27\);/    # byte guard removed by negative control/' tools/mutation-run.pl
 export PROBE_MODE=pass
 rc=0
 tools/mutant.sh module.ml 's/ANCHOR/ANCHOR/' @runtest-probe > "$fixture/result" 2>&1 || rc=$?
 [ "$rc" = 4 ]
 [ "$(wc -l < "$fixture/invocations")" != "$count" ]
 cmp module.ml "$fixture/pristine"
-cp "$fixture/with-byte-guard" tools/mutation-run.sh
+cp "$fixture/with-byte-guard" tools/mutation-run.pl
 printf 'PASS one-shot perl edits report claims, require a green baseline and distinguish incomplete runs, restore bytes and refuse no-ops or syntax errors before launch\n'
 }
 harness_leg_run_errexit '24: one-shot perl edits and no-op negative controls' leg_24
