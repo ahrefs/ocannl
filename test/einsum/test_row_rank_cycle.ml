@@ -153,7 +153,9 @@ let () =
             let pin (r : Row.t) dims = eq r { r with bcast = Broadcastable; dims } in
             fst (step (pin a x :: pin b [] :: pending) env)
         in
-        match run () with left -> Ok left | exception Row.Shape_error (msg, _) -> Error msg)
+        match Row.with_unbounded_rank_search run with
+        | left -> Ok left
+        | exception Row.Shape_error (msg, _) -> Error msg)
   in
   let witnesses = List.map schedules ~f:(probe ~slack:true) in
   p_all "shifted equalities accept the explicit a=[2], b=[] witness" witnesses ~f:Result.is_ok;

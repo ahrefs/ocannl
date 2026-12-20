@@ -4654,6 +4654,17 @@ let is_resolve_at_use v =
   refuse_retired_read ~table:"resolve_at_use" (row_var_id v);
   Set.mem (Session.get resolve_at_use) v
 
+(* A pending crossing proves a rank equality but leaves the flank overlap to closing. Counting it as
+   an aligned bound during a closing guess would let the refuted-GLB fallback assign the entire
+   spatial flank to a statistic before that overlap settles (gh-ocannl-2985). *)
+type rank_source = Aligned | Pending_crossing [@@deriving equal]
+type rank_use = Check_cycle | Guess_closing
+
+let use_rank_edge use source =
+  match (use, source) with
+  | Guess_closing, Pending_crossing -> false
+  | Check_cycle, _ | Guess_closing, Aligned -> true
+
 (* Persistent rank-relation graph, global like [global_template_cache] (row variable ids are never
    reused, so entries from unrelated inference problems are unreachable). An edge [v -> (w, k)] with
    [k >= 0] records the entailed fact [rank v >= rank w + k]: from solving [v := <w> ++ k known
@@ -4663,7 +4674,7 @@ let is_resolve_at_use v =
    lists which drop entries when a variable is substituted away — mutually-growing row variables
    ping-pong between the store and the in-flight constraint list, so divergence detection needs this
    side table. *)
-let global_rank_edges : (row_var * int) list Map.M(Row_var).t Session.cell =
+let global_rank_edges : (row_var * int * rank_source) list Map.M(Row_var).t Session.cell =
   Session.counted session "global_rank_edges" (Map.empty (module Row_var))
 
 (* gh-ocannl-1891: a potential per variable of the rank graph, kept so that every edge [v -> w] of
@@ -4728,7 +4739,7 @@ let rank_potentials v w k =
    k > 0], and a cycle of positive weight means it reaches [v]. How much of [delta] crosses an edge
    [u -> x] is what its slack [p u - p x - k'] leaves: nonnegative, so taking the largest pending
    amount first settles each variable once, as in Dijkstra's algorithm. *)
-let lower_rank_potentials ?(commit = true) ~src:v ~dst:w ~delta () =
+let lower_rank_potentials use ~src:v ~dst:w ~delta () =
   let potentials = ref (Session.get global_rank_potentials) in
   let pending = Hashtbl.create (module Row_var) in
   let settled = Hash_set.create (module Row_var) in
@@ -4750,19 +4761,23 @@ let lower_rank_potentials ?(commit = true) ~src:v ~dst:w ~delta () =
             (List.fold
                (Map.find_multi (Session.get global_rank_edges) u)
                ~init:queue
-               ~f:(fun queue (x, k') ->
-                 let crossing = amount - (pu - Map.find_exn !potentials x - k') in
-                 if
-                   crossing > 0
-                   && (not (Hash_set.mem settled x))
-                   && crossing > Option.value (Hashtbl.find pending x) ~default:0
-                 then (
-                   Hashtbl.set pending ~key:x ~data:crossing;
-                   Set.add queue (-crossing, x))
-                 else queue)))
+               ~f:(fun queue (x, k', source) ->
+                 if not (use_rank_edge use source) then queue
+                 else
+                   let crossing = amount - (pu - Map.find_exn !potentials x - k') in
+                   if
+                     crossing > 0
+                     && (not (Hash_set.mem settled x))
+                     && crossing > Option.value (Hashtbl.find pending x) ~default:0
+                   then (
+                     Hashtbl.set pending ~key:x ~data:crossing;
+                     Set.add queue (-crossing, x))
+                   else queue)))
   in
   let holds = settle (Set.Poly.singleton (-delta, w)) in
-  if holds && commit then Session.set global_rank_potentials !potentials;
+  (match use with
+  | Check_cycle -> if holds then Session.set global_rank_potentials !potentials
+  | Guess_closing -> ());
   holds
 
 (* The reference walk, for tests: would adding [rank v >= rank w + k] close a cycle of positive
@@ -4770,7 +4785,7 @@ let lower_rank_potentials ?(commit = true) ~src:v ~dst:w ~delta () =
    contradiction iff [s + k > 0]. Stored weights are nonnegative, so for [k > 0] reachability
    suffices, and for [k = 0] the path must contain a positive edge; DFS over (node,
    still-needs-positive) states. *)
-let rank_cycle_walk ~src:v ~dst:w k =
+let rank_cycle_walk use ~src:v ~dst:w k =
   let visited_need = Hash_set.create (module Row_var) in
   let visited_done = Hash_set.create (module Row_var) in
   let rec dfs u need_positive =
@@ -4783,14 +4798,14 @@ let rank_cycle_walk ~src:v ~dst:w k =
      Int.incr rank_search_visit_count;
      List.exists
        (Map.find_multi (Session.get global_rank_edges) u)
-       ~f:(fun (u', k') -> dfs u' (need_positive && k' = 0)))
+       ~f:(fun (u', k', source) -> use_rank_edge use source && dfs u' (need_positive && k' = 0)))
   in
   dfs w (k = 0)
 
 (* Record the entailed fact [rank v >= rank w + k]; raise if it makes the ranks unsatisfiable, which
    would otherwise diverge by minting ever-fresh template variables (rank-cycle check, transitive
    generalization of the one-step self-reference check). *)
-let add_rank_edge ~rows v w k =
+let add_rank_edge ?(source = Aligned) ~rows v w k =
   refuse_retired_read ~table:"global_rank_edges" (row_var_id v);
   refuse_retired_read ~table:"global_rank_edges" (row_var_id w);
   if equal_row_var v w then (
@@ -4798,24 +4813,27 @@ let add_rank_edge ~rows v w k =
       raise @@ Shape_error ("Infinite number of axes by self-reference", [ Row_mismatch rows ]))
   else
     let edges = Map.find_multi (Session.get global_rank_edges) v in
-    (* A recorded edge passed the check when it was added, and repeating it adds no path. *)
-    if not (List.mem edges (w, k) ~equal:(fun (w1, k1) (w2, k2) -> equal_row_var w1 w2 && k1 = k2))
-    then (
+    (* Keep both justifications when they arise in either order. A later aligned edge counts for
+       closing even when a crossing already established the same rank fact. *)
+    if not (List.mem edges (w, k, source) ~equal:[%equal: row_var * int * rank_source]) then (
       Session.note_mutation ();
       let pv, pw = rank_potentials v w k in
-      let holds = pv >= pw + k || lower_rank_potentials ~src:v ~dst:w ~delta:(pw + k - pv) () in
-      if !unbounded_rank_search && Bool.(rank_cycle_walk ~src:v ~dst:w k = holds) then
+      let holds =
+        pv >= pw + k || lower_rank_potentials Check_cycle ~src:v ~dst:w ~delta:(pw + k - pv) ()
+      in
+      if !unbounded_rank_search && Bool.(rank_cycle_walk Check_cycle ~src:v ~dst:w k = holds) then
         failwith "add_rank_edge: the potentials and the reference walk disagree on a rank cycle";
       if not holds then
         raise
         @@ Shape_error
              ("Infinite number of axes by rank cycle among row variables", [ Row_mismatch rows ]);
       Session.set global_rank_edges
-        (Map.add_multi (Session.get global_rank_edges) ~key:v ~data:(w, k)))
+        (Map.add_multi (Session.get global_rank_edges) ~key:v ~data:(w, k, source)))
 
-(* Is [rank v >= rank w + k] already refuted by the recorded facts? Asks what {!add_rank_edge} would
-   answer and records nothing, for a commitment that is a choice rather than an entailment. A
-   variable new to the graph has no path to close. *)
+(* Is [rank v >= rank w + k] refuted by the aligned facts alone? Closing is a guess. A potential for
+   the full graph is also feasible on the subgraph. A read-only trial follows just those edges,
+   leaving pending overlaps to the balanced trial. A committed binding will still have to pass
+   Check_cycle over all facts. *)
 let rank_edge_refuted v w k =
   refuse_retired_read ~table:"global_rank_potentials" (row_var_id v);
   refuse_retired_read ~table:"global_rank_potentials" (row_var_id w);
@@ -4828,13 +4846,13 @@ let rank_edge_refuted v w k =
       with
       | Some pv, Some pw ->
           pv < pw + k
-          && not (lower_rank_potentials ~commit:false ~src:v ~dst:w ~delta:(pw + k - pv) ())
+          && not (lower_rank_potentials Guess_closing ~src:v ~dst:w ~delta:(pw + k - pv) ())
       | _ -> false
   in
   if
     !unbounded_rank_search
     && (not (equal_row_var v w))
-    && Bool.(rank_cycle_walk ~src:v ~dst:w k <> refuted)
+    && Bool.(rank_cycle_walk Guess_closing ~src:v ~dst:w k <> refuted)
   then failwith "rank_edge_refuted: the potentials and the reference walk disagree";
   refuted
 
@@ -5244,8 +5262,8 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
              with the fresh remainder. Without both zero edges, alternating growths can leave two
              disconnected chains of strict binding edges forever. *)
           if s = t then (
-            add_rank_edge ~rows:orig_rows v v2 0;
-            add_rank_edge ~rows:orig_rows v2 v 0);
+            add_rank_edge ~source:Pending_crossing ~rows:orig_rows v v2 0;
+            add_rank_edge ~source:Pending_crossing ~rows:orig_rows v2 v 0);
           let unsolved, env =
             if s <> t then
               (* Sound eager alignment, valid at any stage: when t > s, |v| = |v2| + t - s >= t - s,
