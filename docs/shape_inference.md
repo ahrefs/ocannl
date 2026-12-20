@@ -283,7 +283,8 @@ the next edge as a constraint only when closed and of rank at most
 one. The same restriction applies when a solution visits its neighbors
 (gh-ocannl-2982). An explicit direct comparison remains binding.
 A Stage1 comparison of a bare intermediate against a closed non-scalar
-operand waits when it already has a wider closed bound. Otherwise an
+operand waits when it already has a closed bound of rank at least two
+that can fit the operand. Impossible ranks still fail in Stage1. An
 early growth template could choose the operand's marker before the
 intermediate receives its own pin.
 

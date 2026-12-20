@@ -102,6 +102,26 @@ let () =
     ([ Closed; Shortcut; Pinned; Center_first ] @ late)
     ~f:(fun h -> match run ~aligned:true h with Solved, _ -> true | _ -> false)
 
+(* Delaying the choice of a marker cannot change a rank contradiction. *)
+let () =
+  let rejects leading =
+    let e = Row.get_row_for_var Row.empty_provenance (Row.get_row_var ()) in
+    let closed l r =
+      let dims = List.map ~f:(fun d -> Row.get_default_dim ~d ()) in
+      { e with bcast = Broadcastable; beg_dims = dims l; dims = dims r }
+    in
+    let le res opnd = Row.Row_ineq { res; opnd; origin = [] } in
+    let cap = closed [] [ 2; 9 ] in
+    let opnd = if leading then closed [ 2 ] [ 2; 9 ] else closed [] [ 2; 2; 9 ] in
+    let pending, env = Row.solve_inequalities ~stage:Stage1 [ le cap e ] Row.empty_env in
+    match Row.solve_inequalities ~stage:Stage1 (le e opnd :: pending) env with
+    | _ -> false
+    | exception Row.Shape_error (_, trace) ->
+        List.exists trace ~f:(function Row.Row_mismatch _ -> true | _ -> false)
+  in
+  p_all "Stage1 rejects rank three under a two-axis cap before choosing a marker" [ true; false ]
+    ~f:rejects
+
 (* A cap can still guide unpinned closing. Try adding the cap before the edges and after them,
    including a diamond with the same source. *)
 let () =

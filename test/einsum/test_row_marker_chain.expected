@@ -2,6 +2,7 @@ both local comparisons hold directly and with early pins: true
 the transitive shortcut alone compares 9 with 2: true
 the two comparisons survive late pins in both edge orders: true
 aligning the last marker admits all schedules: true
+Stage1 rejects rank three under a two-axis cap before choosing a marker: true
 an unpinned leaf can still take a wide bound through a diamond: true
 marker_chain_vew computes the requested broadcast: true
 marker_chain_vwe computes the requested broadcast: true

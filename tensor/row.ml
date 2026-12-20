@@ -5992,9 +5992,11 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
          &&
          match find_row env.row_env v with
          | Some (Bounds_row { glb = Some ({ bcast = Broadcastable; _ } as cap); _ }) ->
-             not (forwardable cap)
+             (not (forwardable cap))
+             && opnd_dims_l + opnd_beg_dims_l <= List.length cap.beg_dims + List.length cap.dims
          | _ -> false ->
-      (* Growing the middle at the last operand's split would pick its marker before a later pin. *)
+      (* Growing at the last operand's split would pick a marker before a later pin. If no split can
+         fit its rank, let the ordinary expansion below expose the contradiction. *)
       ([ Row_ineq { res; opnd; origin } ], env)
   | { bcast = Row_var res_v; dims; _ }, _
     when res_dims_l + res_beg_dims_l < opnd_dims_l + opnd_beg_dims_l ->
