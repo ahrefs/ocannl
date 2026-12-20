@@ -661,3 +661,65 @@ let () =
   p_all "leaf closing joins held literals at the chosen split in either order"
     [ (true, true); (false, true); (true, false); (false, false) ]
     ~f:check
+
+(* Flat joins of opposite result splits must retain an unresolved composite comparison even when the
+   other cap supplies a literal. *)
+let () =
+  let check (reverse, x_value) =
+    let u = fresh () and x = Row.Var (Row.get_var ()) in
+    let literal = { (closed []) with beg_dims = [ dim 5 ] } in
+    let sum = { (closed []) with dims = [ Row.Concat [ x; dim 2 ] ] } in
+    let first, second = if reverse then (sum, literal) else (literal, sum) in
+    let pin = Row.Dim_eq { d1 = x; d2 = dim x_value; origin } in
+    match
+      Row.solve_inequalities ~stage:Stage1
+        [ ineq first u; ineq second u; pin; eq u (closed [ 5 ]) ]
+        Row.empty_env
+    with
+    | [], env -> x_value = 3 && String.equal (axes env u) "[5]"
+    | _ -> false
+    | exception Row.Shape_error _ -> x_value = 4
+  in
+  p_all "a late concatenation must agree with the opposite literal"
+    [ (true, 3); (false, 3); (true, 4); (false, 4) ]
+    ~f:check
+
+let broadcast_axis env leaf =
+  let actual = Row.subst_row env leaf in
+  let expected = { (closed []) with dims = [ Row.get_bcast_dim ~d:1 () ]; prov = actual.prov } in
+  Row.equal_modulo_proj actual expected
+
+let () =
+  let check f = try f () with Row.Shape_error _ -> false in
+  let same_pass () =
+    let l = fresh () in
+    let pending, env =
+      Row.solve_inequalities ~stage:Stage1 [ ineq (closed [ 2; 9 ]) l ] Row.empty_env
+    in
+    let left, env =
+      Row.solve_inequalities ~stage:Stage3
+        (pending @ [ ineq (closed [ 2 ]) l; Row.Terminal_row (false, l, origin) ])
+        env
+    in
+    List.is_empty left && broadcast_axis env l
+  in
+  let packed () =
+    let l = fresh () in
+    Row.add_resolve_at_use (var_of l);
+    let counter, total = draw (One_row l) in
+    let env =
+      solve ~leaves:[] ~rows:[ l ]
+        [ [ ineq (closed [ 6; 9 ]) l ]; [ ineq (closed [ 6 ]) l ]; [ total ] ]
+    in
+    broadcast_axis env l && Option.equal Int.equal (Row.get_dim_val env counter) (Some 1)
+  in
+  let symbolic () =
+    let l = fresh () in
+    let sym, _ = Ir.Indexing.get_static_symbol ~static_range:3 Ir.Indexing.Empty in
+    let short = { (closed []) with dims = [ Row.get_sym_dim sym ] } in
+    let env = solve ~leaves:[ l ] ~rows:[ l ] [ [ ineq short l; ineq (closed [ 2; 3 ]) l ] ] in
+    broadcast_axis env l
+  in
+  p "closing sees a cap displaced earlier in the same pass" (check same_pass);
+  p "a packed draw sizes its counter from both caps" (check packed);
+  p "a rigid symbol and a held literal close to broadcast" (check symbolic)

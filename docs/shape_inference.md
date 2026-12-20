@@ -286,8 +286,11 @@ passes only the shorter check. Callers of the incremental solver must carry both
 the environment and its pending constraints into the next call.
 
 Closing by role chooses the stored bound's split. At that split the held longer
-results contribute their literal axes from both outer edges. A conflict gives
-the broadcast top. This candidate is local to closing. The held comparisons still
+results contribute their literal and symbolic axes from both outer edges. This
+includes bounds displaced earlier in the same pass. A conflict gives the broadcast
+top. Packed totals size the draw counter using this same candidate. An unresolved
+composite comparison survives an equal-rank join until substitution can settle it.
+The candidate is local to closing. The held comparisons still
 check the actual binding. Open results and forwarding through intermediate variables
 are separate cases.
 
