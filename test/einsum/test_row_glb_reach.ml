@@ -723,24 +723,27 @@ let () =
   p "a rigid symbol and a held literal close to broadcast" (check symbolic)
 
 (* Forcing a packed coefficient may close through the store phase. *)
-let () =
-  let v = fresh () in
+let forced_packed_coefficient indirect =
+  let v = fresh () and mid = fresh () in
+  let caps =
+    if indirect then [ ineq (closed [ 2; 9 ]) mid; ineq mid v; ineq (closed [ 2 ]) v ]
+    else [ ineq (closed [ 2 ]) v; ineq (closed [ 2; 9 ]) v ]
+  in
   let flank = Row.get_var () and counter = Row.get_var () in
   let coeff = Utils.safe_lazy "packed coefficient" (fun () -> 4) in
   let pending, env =
     Row.solve_inequalities ~stage:Stage1
-      [
-        ineq (closed [ 2 ]) v;
-        ineq (closed [ 2; 9 ]) v;
-        Row.Rows_constr
-          {
-            r = One_row v;
-            constr =
-              Total_elems
-                { numerator = Range_elems { lo = 1; hi = 8 }; divided_by = []; keep_axis = false };
-            origin;
-          };
-      ]
+      (caps
+      @ [
+          Row.Rows_constr
+            {
+              r = One_row v;
+              constr =
+                Total_elems
+                  { numerator = Range_elems { lo = 1; hi = 8 }; divided_by = []; keep_axis = false };
+              origin;
+            };
+        ])
       Row.empty_env
   in
   let r = { v with dims = [ Var flank ] } in
@@ -759,7 +762,11 @@ let () =
       }
   in
   let _, env = Row.solve_inequalities ~stage:Stage5 (total :: pending) env in
-  p "a forced packed coefficient uses both bounds" (broadcast_axis env v)
+  broadcast_axis env v
+
+let () =
+  p_all "a forced packed coefficient uses both direct and inherited bounds" [ false; true ]
+    ~f:forced_packed_coefficient
 
 (* An equality moves the caps to the surviving representative. Its unpinned choice must not depend
    on whether the equality ran before or after the merge. *)

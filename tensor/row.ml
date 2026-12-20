@@ -3188,7 +3188,7 @@ type row_constraint_outcome = Settled of Env_result.t | Pending of constraint_ l
    {!subst_row_constraint} (for both the incoming and stored sides), and [apply_rows_constraint]
    bounds the single-axis [Exact] peel structurally via [Substituted_row.group] ([Subst_three] ->
    [Subst_two] -> [Subst_one]). *)
-let%track5_sexp apply_row_constraint ?(candidate = fun _ _ glb -> glb) stage origin
+let%track5_sexp apply_row_constraint ?(candidate = fun env v -> find_row env.row_env v) stage origin
     (r_subst : Substituted_row.t) (constr : row_constraint) env : Env_result.t =
   if is_unconstrained constr then Env_result.make [] env
   else
@@ -3369,13 +3369,11 @@ let%track5_sexp apply_row_constraint ?(candidate = fun _ _ glb -> glb) stage ori
              env)
     | ( Open_row { v; extras; retention = Unretained | On_var { updated = true }; _ },
         Total_elems { numerator = Strided_var { coeff; var = _; denom; _ }; divided_by = []; _ } )
-      when is_stage2_up stage -> (
-        (* Check if we have a GLB and if it meets our conditions *)
-        match find_row env.row_env v with
-        | Some (Bounds_row { glb = Some ({ bcast = Broadcastable; _ } as glb); _ })
-          when Utils.is_safe_val coeff && Utils.safe_force coeff > denom -> (
-            (* A forced coefficient can trigger closing through the store phase. *)
-            let glb = candidate env v glb in
+      when is_stage2_up stage && Utils.is_safe_val coeff && Utils.safe_force coeff > denom -> (
+        (* A forced coefficient may close in the store phase. Use the same candidate as later
+           closing, including bounds reached through intervening result rows. *)
+        match candidate env v with
+        | Some (Bounds_row { glb = Some ({ bcast = Broadcastable; _ } as glb); _ }) -> (
             let glb_dims = glb.dims in
             (* Check if all GLB dimensions are known *)
             match collect_factors glb_dims with
@@ -7037,7 +7035,7 @@ let%track5_sexp rec eliminate_row_constraint ~held_caps ~deferred_dims stage ori
      unchanged deferrals until the old [depth > 4] guard stopped it (gh-ocannl-2678). *)
   let keep_constr () =
     Env_result.bind
-      (apply_row_constraint ~candidate:(closing_target ~held_caps) stage origin r_subst constr env)
+      (apply_row_constraint ~candidate:(sizing_entry ~held_caps) stage origin r_subst constr env)
       ~f:(fun ineqs env ->
         Env_result.fold_concat_map env ineqs ~f:(fun env -> function
           | Rows_constr
@@ -8462,7 +8460,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
                eliminate_rows_constraint ~held_caps ~deferred_dims stage origin ~glb:None
                  substituted_rows constr env
              else
-               apply_rows_constraint ~candidate:(closing_target ~held_caps) ~stage origin
+               apply_rows_constraint ~candidate:(sizing_entry ~held_caps) ~stage origin
                  substituted_rows constr env)
       | Terminal_dim (is_param, d, origin) ->
           let env = update_dim_is_param ~origin d is_param env in
