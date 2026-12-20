@@ -4657,11 +4657,12 @@ let is_resolve_at_use v =
 (* Persistent rank-relation graph, global like [global_template_cache] (row variable ids are never
    reused, so entries from unrelated inference problems are unreachable). An edge [v -> (w, k)] with
    [k >= 0] records the entailed fact [rank v >= rank w + k]: from solving [v := <w> ++ k known
-   dims], from equal-flank row inequalities [<v>+flanks ⊑ <w>+flanks] (k = 0), and from the deficit
-   (template) rule (k = the rank deficit > 0). Such facts are never retracted, unlike the
-   [Bounds_row] res/opnd adjacency lists which drop entries when a variable is substituted away —
-   mutually-growing row variables ping-pong between the store and the in-flight constraint list, so
-   divergence detection needs this side table. *)
+   dims], from balanced shifted equalities (k = 0 in both directions), from equal-flank row
+   inequalities [<v>+flanks ⊑ <w>+flanks] (k = 0), and from the deficit (template) rule (k = the
+   rank deficit > 0). Such facts are never retracted, unlike the [Bounds_row] res/opnd adjacency
+   lists which drop entries when a variable is substituted away — mutually-growing row variables
+   ping-pong between the store and the in-flight constraint list, so divergence detection needs this
+   side table. *)
 let global_rank_edges : (row_var * int) list Map.M(Row_var).t Session.cell =
   Session.counted session "global_rank_edges" (Map.empty (module Row_var))
 
@@ -5237,6 +5238,14 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
              1 and t = |dimsR|) is a word equation whose residue depends on the eventual rank: s +
              |v| = |v2| + t. *)
           let s = beg_dims1_l - beg_dims_l and t = List.length r2.dims in
+          let v2 = match r2.bcast with Row_var v2 -> v2 | Broadcastable -> assert false in
+          (* gh-ocannl-2985: balanced crossings equate ranks even when the axes must wait. The
+             unequal case below binds the longer variable and immediately revisits this crossing
+             with the fresh remainder. Without both zero edges, alternating growths can leave two
+             disconnected chains of strict binding edges forever. *)
+          if s = t then (
+            add_rank_edge ~rows:orig_rows v v2 0;
+            add_rank_edge ~rows:orig_rows v2 v 0);
           let unsolved, env =
             if s <> t then
               (* Sound eager alignment, valid at any stage: when t > s, |v| = |v2| + t - s >= t - s,
@@ -5262,24 +5271,18 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
                       origin;
                     }
                 else
-                  match r2.bcast with
-                  | Row_var v2 ->
-                      Row_eq
+                  Row_eq
+                    {
+                      r1 = row_of_var v2 prov;
+                      r2 =
                         {
-                          r1 = row_of_var v2 prov;
-                          r2 =
-                            {
-                              beg_dims = List.take (List.drop beg_dims1 beg_dims_l) (s - t);
-                              dims = [];
-                              bcast = Row_var fresh;
-                              prov;
-                            };
-                          origin;
-                        }
-                  | Broadcastable ->
-                      (* Unreachable: a closed r2 is handled by the [Broadcastable] arm above with
-                         [beg_handled = true]. *)
-                      assert false
+                          beg_dims = List.take (List.drop beg_dims1 beg_dims_l) (s - t);
+                          dims = [];
+                          bcast = Row_var fresh;
+                          prov;
+                        };
+                      origin;
+                    }
               in
               solve (solve ([], env) binding) residual
             else if is_stage6_up stage then (
@@ -5301,7 +5304,6 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
                  "satisfiable": a constraint the commit defers can still fail, and one later in the
                  closing can refute the overlap; inside [solve_closing_stages] the trial is a choice
                  point, which a replay can start at a larger overlap (gh-ocannl-2154). *)
-              let v2 = match r2.bcast with Row_var v2 -> v2 | Broadcastable -> assert false in
               let begS = List.drop beg_dims1 beg_dims_l in
               let commit k =
                 let value : row =
