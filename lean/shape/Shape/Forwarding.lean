@@ -350,4 +350,128 @@ theorem forced_rank (a b : A) (ne : b ≠ a) (n k m : Nat) :
 #print axioms forced_rank
 
 end Elimination
+section Paths
+
+/-- `Path n c w` has n hidden marked rows and n+1 comparisons.
+The first result is read flat. The final operand's marker is fixed.
+Each hidden row has its own marker and no external constraints. -/
+inductive Path : Nat → Word A → Row A → Prop
+  | last {c w} (h : accepts c w) : Path 0 c w
+  | via {n c e w} (h : accepts c e) (t : Path n e.flat w) : Path (n+1) c w
+
+/-- Each step deletes a contiguous block at an arbitrary position.
+The block can be empty. -/
+inductive Cuts : Nat → Word A → Word A → Prop
+  | done (c : Word A) : Cuts 0 c c
+  | cut {n p g s d} (t : Cuts n (p ++ s) d) : Cuts (n+1) (p ++ g ++ s) d
+
+/-- Postpone pointwise weakening. Retain exactly the unpadded positions
+and regard the result as a stronger intermediate than the supplied one. -/
+private theorem remove (c : Word A) (w : Row A) (h : accepts c w) :
+    ∃ p g s : Word A, c = p ++ g ++ s ∧
+      (p ++ s).length = w.flat.length ∧ checks (p ++ s) w.flat := by
+  let i := w.left.length
+  let j := c.length - w.right.length
+  have hw := ((both _ _).mp h).1
+  simp only [Binding.Row.flat, List.length_append] at hw
+  refine ⟨c.take i, (c.drop i).take (j - i), c.drop j, ?_, ?_, ?_⟩
+  · have rem : c.drop j = (c.drop i).drop (j - i) := by
+      rw [List.drop_drop, show i + (j - i) = j by unfold i j; omega]
+    rw [rem, List.append_assoc, List.take_append_drop, List.take_append_drop]
+  · simp [i, j, Binding.Row.flat]
+    omega
+  · have hz := principal (Caps.single c) w ((Caps.single_iff _ _ _).mpr h)
+    simpa [candidate, Caps.single, Binding.Row.flat, List.reverse_take, i, j] using hz
+
+private theorem Path.stronger {n} {c d : Word A} {w : Row A}
+    (h : Path n d w) (len : c.length = d.length) (hw : checks c d) : Path n c w := by
+  cases h with
+  | last x => exact .last (strengthen len hw x)
+  | via x t => exact .via (strengthen len hw x) t
+
+/-- At a fixed distance the shortcut consists of one arbitrary cut
+per hidden row, then one comparison using the endpoint marker. -/
+theorem normal (n : Nat) (c : Word A) (w : Row A) :
+    Path n c w ↔ ∃ d, Cuts n c d ∧ accepts d w := by
+  constructor
+  · intro h
+    induction n generalizing c with
+    | zero =>
+      cases h with
+      | last h => exact ⟨_, .done _, h⟩
+    | succ n ih =>
+      cases h with
+      | @via _ _ e _ h t =>
+        obtain ⟨p, g, s, rfl, len, hw⟩ := remove c e h
+        obtain ⟨d, cuts, ok⟩ := ih _ (t.stronger len hw)
+        exact ⟨d, .cut cuts, ok⟩
+  · rintro ⟨d, cuts, ok⟩
+    induction cuts with
+    | done => exact .last ok
+    | @cut n p g s d _ ih =>
+      exact .via (e := ⟨p, s⟩) (gap _ g) (ih ok)
+
+private theorem Cuts.sub {n} {c d : Word A} (h : Cuts n c d) : d.Sublist c := by
+  induction h with
+  | done => exact List.Sublist.refl _
+  | @cut n p g s d _ ih =>
+    exact ih.trans ((List.sublist_append_left p g).append_right s)
+
+private theorem Cuts.cons {n} {c d : Word A} (h : Cuts n c d) (a : Option A) :
+    Cuts n (a :: c) (a :: d) := by
+  induction h with
+  | done => exact .done _
+  | @cut n p g s d _ ih => exact .cut (p := a :: p) ih
+
+private theorem deletions {c d : Word A} (h : d.Sublist c) :
+    Cuts (c.length - d.length) c d := by
+  induction h with
+  | slnil => exact .done _
+  | @cons c d a h ih =>
+    have len := h.length_le
+    rw [List.length_cons, show d.length + 1 - c.length = d.length - c.length + 1 by omega]
+    exact .cut (p := []) (g := [a]) (s := d) ih
+  | cons_cons a h ih =>
+    simp only [List.length_cons, Nat.add_sub_add_right]
+    exact ih.cons a
+
+/-- A subsequence of the flat result, with each selected axis
+either copied or weakened to top. -/
+def subsequence (c d : Word A) : Prop :=
+  ∃ z : Word A, z.Sublist c ∧ z.length = d.length ∧ checks z d
+
+theorem Path.subsequence {n} {c : Word A} {w : Row A} (h : Path n c w) :
+    subsequence c w.flat := by
+  obtain ⟨d, cuts, ok⟩ := (normal n c w).mp h
+  obtain ⟨p, g, s, rfl, eq, hz⟩ := remove d w ok
+  exact ⟨p ++ s, ((List.sublist_append_left p g).append_right s).trans cuts.sub, eq, hz⟩
+
+theorem realize (c : Word A) (w : Row A) (h : subsequence c w.flat) :
+    Path (c.length - w.flat.length) c w := by
+  obtain ⟨z, hz, len, ok⟩ := h
+  rw [normal, ← len]
+  exact ⟨z, deletions hz, (same_rank _ _ len).mpr ok⟩
+
+theorem closure (c : Word A) (w : Row A) :
+    (∃ n, Path n c w) ↔ subsequence c w.flat :=
+  ⟨fun ⟨_, h⟩ => h.subsequence, fun h => ⟨_, realize c w h⟩⟩
+
+private theorem Path.pad {m n} {c : Word A} {w : Row A}
+    (h : Path m c w) (lo : m ≤ n) : Path n c w := by
+  induction lo with
+  | refl => exact h
+  | step _ ih =>
+    exact .via (e := ⟨[], c⟩) (refl _) ih
+
+/-- With at least the rank deficit in free intermediates, the
+subsequence criterion is exact even at a fixed path length. -/
+theorem saturated (n : Nat) (c : Word A) (w : Row A) (lo : c.length - w.flat.length ≤ n) :
+    Path n c w ↔ subsequence c w.flat :=
+  ⟨Path.subsequence, fun h => (realize _ _ h).pad lo⟩
+
+#print axioms normal
+#print axioms realize
+#print axioms closure
+#print axioms saturated
+end Paths
 end Shape.Forwarding

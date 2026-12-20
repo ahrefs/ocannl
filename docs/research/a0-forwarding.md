@@ -71,3 +71,34 @@ Every nonempty suffix ends in `b`, and the prefix ending in `a` is
 unique. The smallest instance with `n=0` gives the essential shape of
 #2982. The property for all `n` precludes truncating the search
 at the rank of the outgoing operand.
+
+## What passes along a path?
+
+Write `Path n c w` for **n hidden rows and n+1 comparisons**,
+from flat `c` to fixed marked `w`. Hidden rows are independently
+quantified. Each one is shared between its two incident comparisons.
+
+* At a fixed distance, delete one contiguous block per hidden row
+  (possibly empty), then compare the surviving word with `w` at
+  its own marker (`normal`). A hidden operand aligns by cutting out
+  a gap from the incoming word and possibly weakening retained atoms
+  to top. Postponing weakening can only help with the next comparison,
+  because the intermediate is now a result at the same rank.
+* Over **all positive distances**, the exact relation is subsequence
+  followed by pointwise weakening to top (`closure`). Necessity follows
+  by composing the deletions, including the final marker gap. For
+  sufficiency, remove the unwanted positions one at a time and
+  compare with the endpoint at equal ranks. Thus the rank deficit
+  `length c - length w.flat` hidden rows suffice (`realize`).
+  Empty deletions give the same criterion at any distance beyond
+  that threshold (`saturated`).
+* In #2982, the target has rank one below the source. The single
+  hidden row makes the subsequence test exact, while removing it
+  changes the verdict. Only the endpoint marker constrains the final
+  cut. The source marker never matters.
+
+This gives a necessary consequence along any path of actual comparisons.
+It gives a sufficient test for the isolated existential path with enough
+free middles. Replacing a fixed short path by its arbitrary-distance
+relation, or choosing a different hidden witness for every path through
+a shared variable, can invent solutions.
