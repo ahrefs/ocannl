@@ -267,9 +267,99 @@ let final_read () =
     (Poly.equal (serial ~reference (trace first)) Changed_events
     && Poly.equal (serial ~reference (trace (seq first first))) Changed_events)
 
+(* gh-ocannl-963. Two pre-expanded lanes in one workgroup. Each non-barrier statement touches at
+   most one shared cell. The terminal writes go to lane-private outputs, so interleaving whole
+   statements suffices. The IR has no space mask. Supply the backend visibility for each
+   rendezvous. *)
+let lane_events ~visible lane code =
+  let rec go n epoch = function
+    | [] ->
+        require (n = List.length visible);
+        []
+    | LL.Workgroup_barrier :: rest ->
+        require (n < List.length visible);
+        go (n + 1) (if List.nth_exn visible n then epoch + 1 else epoch) rest
+    | stmt :: rest -> List.map (trace stmt) ~f:(fun e -> (e, (lane, epoch))) @ go n epoch rest
+  in
+  go 0 0 code
+
+let concurrent ~visible ~reference a b =
+  let lanes = lane_events ~visible 0 a @ lane_events ~visible 1 b in
+  let events = List.map lanes ~f:fst in
+  let where e = List.Assoc.find_exn lanes ~equal:Poly.equal e in
+  let pos e = fst (Option.value_exn (List.findi events ~f:(fun _ x -> Poly.equal x e))) in
+  let before x y =
+    let i, m = where x and j, n = where y in
+    m < n || (i = j && pos x < pos y)
+  in
+  (* One legal interleaving for the acyclicity witness. *)
+  let order =
+    List.stable_sort events ~compare:(fun x y -> Int.compare (snd (where x)) (snd (where y)))
+  in
+  check ~reference ~initial:[] ~before order
+
+(* Independently step either lane. A covering barrier waits for the peer. An uncovered barrier
+   contributes no visibility edge for the device buffer. *)
+let rec covered visible = function
+  | [] ->
+      require (List.is_empty visible);
+      []
+  | LL.Workgroup_barrier :: rest ->
+      let tail = covered (List.tl_exn visible) rest in
+      if List.hd_exn visible then LL.Workgroup_barrier :: tail else tail
+  | stmt :: rest -> stmt :: covered visible rest
+
+let rec executions a b =
+  let prepend x runs = List.map runs ~f:(fun run -> seq x run) in
+  match (a, b) with
+  | [], [] -> [ LL.Noop ]
+  | LL.Workgroup_barrier :: xs, LL.Workgroup_barrier :: ys -> executions xs ys
+  | LL.Workgroup_barrier :: _, y :: ys -> prepend y (executions a ys)
+  | x :: xs, LL.Workgroup_barrier :: _ -> prepend x (executions xs b)
+  | x :: xs, y :: ys -> prepend x (executions xs b) @ prepend y (executions a ys)
+  | [], LL.Workgroup_barrier :: _ | LL.Workgroup_barrier :: _, [] -> raise Unsupported
+  | [], y :: ys -> prepend y (executions [] ys)
+  | x :: xs, [] -> prepend x (executions xs [])
+
+let barriers () =
+  let d = node "shared" and out = node "answer" in
+  let z0 = at "zero0" d (fixed 0) (c 0.) and z1 = at "zero1" d (fixed 1) (c 0.) in
+  let w = at "publish" d (fixed 1) (c 37.) in
+  let load label lane = at label out (fixed lane) (get d [| fixed 1 |]) in
+  let r0 = load "read0" 0 and r1 = load "read1" 1 in
+  let sync = LL.Workgroup_barrier in
+  let a = [ z0; sync; w; sync; r0 ] and b = [ z1; sync; sync; r1 ] in
+  let reference = trace (List.reduce_exn [ z0; z1; w; r0; r1 ] ~f:seq) in
+  let census visible =
+    let result = concurrent ~visible ~reference a b in
+    let runs = executions (covered visible a) (covered visible b) in
+    let observations =
+      List.map runs ~f:(fun code ->
+          let memory = interp_memory [] in
+          interpret memory code;
+          ( equal (Hashtbl.find_exn memory out) [| 37.; 37. |],
+            equal (Hashtbl.find_exn memory d) [| 0.; 37. |] ))
+    in
+    (result, List.length runs, List.count observations ~f:fst, List.count observations ~f:snd)
+  in
+  p "two device fences order all four shuffles"
+    (Poly.equal (census [ true; true ]) (Accept, 4, 4, 4));
+  p "without publication after writeback two of six shuffles read the wrong value"
+    (Poly.equal (census [ true; false ]) (Unordered, 6, 4, 6));
+  p "without publication before writeback two of six shuffles overwrite the result"
+    (Poly.equal (census [ false; true ]) (Unordered, 6, 4, 4));
+  p "threadgroup-only fences leave six of ten device shuffles wrong"
+    (Poly.equal (census [ false; false ]) (Unordered, 10, 4, 7));
+  p "missing participation cannot supply a barrier edge"
+    (try
+       ignore (concurrent ~visible:[ true; true ] ~reference a [ z1; sync; r1 ] : result);
+       false
+     with Unsupported -> true)
+
 let () =
   relocation ~whole:true;
   relocation ~whole:false;
   holes ();
   mutation ();
-  final_read ()
+  final_read ();
+  barriers ()

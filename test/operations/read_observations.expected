@@ -11,3 +11,8 @@ a legal change to the Get array leaves the old snapshot stale: true
 two serial stores agree on all internal reads vacuously: true
 the final readback exposes the changed last writer: true
 a missing or duplicated access fails the permutation check: true
+two device fences order all four shuffles: true
+without publication after writeback two of six shuffles read the wrong value: true
+without publication before writeback two of six shuffles overwrite the result: true
+threadgroup-only fences leave six of ten device shuffles wrong: true
+missing participation cannot supply a barrier edge: true
