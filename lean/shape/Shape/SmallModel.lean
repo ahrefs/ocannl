@@ -316,5 +316,141 @@ theorem pump {cs : Store A D R} {xs : Word A}
     omega
 
 #print axioms pump
+
+
+private def words {α : Type} (xs : List α) : Nat → List (List α)
+  | 0 => [[]]
+  | n+1 => xs.flatMap fun a => (words xs n).map (a :: ·)
+
+private theorem flat_const {α β : Type} (xs : List α) (f : α → List β)
+    (n : Nat) (len : ∀ a, (f a).length = n) :
+    (xs.flatMap f).length = xs.length * n := by
+  induction xs with
+  | nil => simp
+  | cons a xs ih => simp [len, ih, Nat.succ_mul, Nat.add_comm]
+
+private theorem words_len {α : Type} (xs : List α) (n : Nat) :
+    (words xs n).length = xs.length ^ n := by
+  induction n with
+  | zero => simp [words]
+  | succ n ih =>
+    rw [words, Nat.pow_succ, Nat.mul_comm]
+    exact flat_const xs _ _ (by simp [ih])
+
+private theorem words_mem {α : Type} {xs ys : List α} {n : Nat}
+    (len : ys.length = n) (sub : ys ⊆ xs) : ys ∈ words xs n := by
+  subst n
+  induction ys with
+  | nil => simp [words]
+  | cons a ys ih =>
+    rw [List.length_cons, words]
+    exact List.mem_flatMap.mpr ⟨a, sub (by simp), List.mem_map.mpr
+      ⟨ys, ih (fun _ h => sub (List.mem_cons_of_mem _ h)), rfl⟩⟩
+
+private theorem repeat_at {α : Type} (f : Nat → α) (ys : List α)
+    (bounded : ∀ i ≤ ys.length, f i ∈ ys) :
+    ∃ i j, i < j ∧ j ≤ ys.length ∧ f i = f j := by
+  apply Classical.byContradiction
+  intro h
+  have distinct : ((List.range (ys.length+1)).map f).Nodup := by
+    rw [List.Nodup, List.pairwise_iff_getElem]
+    intro i j hi hj lt
+    simp only [List.getElem_map, List.getElem_range]
+    exact fun e => h ⟨i, j, lt, by simp at hj; omega, e⟩
+  have len := distinct.length_le_of_subset (l₂ := ys) (by
+    intro a ha
+    obtain ⟨i, hi, rfl⟩ := List.mem_map.mp ha
+    exact bounded i (by simp at hi; omega))
+  simp at len
+  omega
+
+/-- Number of joint windows of length w with their truncated marker positions. -/
+def states (w variables atoms : Nat) := ((w+1) * atoms^w)^variables
+
+private theorem repeat_windows (rs : List R) (all : ∀ x, x ∈ rs)
+    (xs : Word A) (support : Decision.Supported xs g)
+    (long : ∀ x, states w rs.length xs.length + w ≤ (g.row x).flat.length) :
+    ∃ i j, i < j ∧ j ≤ states w rs.length xs.length ∧
+      ∀ x, signature w i (g.row x) = signature w j (g.row x) := by
+  let sigs := (List.range (w+1)).flatMap fun d => (words xs w).map (d, ·)
+  let ys := words sigs rs.length
+  have len : ys.length = states w rs.length xs.length := by
+    have eq : sigs.length = (w+1) * xs.length^w := by
+      unfold sigs
+      rw [flat_const _ _ (xs.length^w) (by simp [words_len]), List.length_range]
+    simp [ys, words_len, eq, states]
+  let f (i : Nat) := rs.map fun x => signature w i (g.row x)
+  have bounded (i : Nat) (hi : i ≤ ys.length) : f i ∈ ys := by
+    apply words_mem (by simp [f])
+    intro a ha
+    obtain ⟨x, _, rfl⟩ := List.mem_map.mp ha
+    apply List.mem_flatMap.mpr
+    refine ⟨min w ((g.row x).left.length - i), List.mem_range.mpr (by omega), ?_⟩
+    apply List.mem_map.mpr
+    refine ⟨window w i (g.row x).flat, ?_, rfl⟩
+    apply words_mem
+    · have := long x
+      simp only [window, List.length_take, List.length_drop]
+      omega
+    · exact fun _ h => support.2 x _ (List.mem_of_mem_drop (List.mem_of_mem_take h))
+  obtain ⟨i,j,h,b,e⟩ := repeat_at f ys bounded
+  exact ⟨i,j,h,by omega,fun x => List.map_eq_map_iff.mp e x (all x)⟩
+
+/-- Maximal rank needed for satisfiability with constants from an alphabet
+of the given size. A deliberately generous margin protects closed operands. -/
+def bound (F K variables atoms : Nat) :=
+  K + states (F+K) variables atoms + (F+K) + F
+
+private theorem compress (rs : List R) (all : ∀ x, x ∈ rs)
+    {cs : Store A D R} (pos : 0 < F) (ok : ∀ c ∈ cs, Within F c)
+    (xs : Word A) (n : Nat) (sat : Models g cs) (support : Decision.Supported xs g)
+    (sk : Skew K g) (h : ∀ x, (g.row x).flat.length ≤ n) :
+    ∃ u, Models u cs ∧ ∀ x, (u.row x).flat.length ≤ bound F K rs.length xs.length := by
+  induction n generalizing g with
+  | zero => exact ⟨g, sat, fun x => Nat.le_trans (h x) (Nat.zero_le _)⟩
+  | succ n ih =>
+    by_cases done : ∀ x, (g.row x).flat.length ≤ bound F K rs.length xs.length
+    · exact ⟨g, sat, done⟩
+    have far (x : R) :
+        states (F+K) rs.length xs.length + (F+K) + F ≤ (g.row x).flat.length := by
+      apply Classical.byContradiction
+      intro bad
+      apply done
+      intro y
+      have := sk y x
+      unfold bound
+      omega
+    obtain ⟨i,j,lt,lim,eq⟩ := repeat_windows (w := F+K) rs all xs support
+      (fun x => by have := far x; omega)
+    obtain ⟨u,hu,us,uk,_,delta⟩ := pump ok pos sk sat support lt
+      (fun x => by have := far x; omega) eq
+    exact ih hu us uk (fun x => by have := h x; have := delta x; omega)
+
+theorem small_model [DecidableEq A] (rs : List R) (all : ∀ r, r ∈ rs)
+    {cs : Store A D R} (pos : 0 < F) (ok : ∀ c ∈ cs, Within F c)
+    (sync : ∀ v, Models v cs → Skew K v) :
+    (∃ v, Models v cs) ↔ ∃ v, Models v cs ∧
+      ∀ r, (v.row r).flat.length ≤ bound F K rs.length (Decision.alphabet cs).length := by
+  constructor
+  · rintro ⟨v, sat⟩
+    obtain ⟨u, hu, us, _⟩ := Decision.reduce sat
+    let size (r : R) := (u.row r).flat.length
+    apply compress rs all pos ok _ (rs.map size).sum hu us (sync u hu)
+    intro r
+    change size r ≤ _
+    have mem := all r
+    clear all
+    induction rs with
+    | nil => simp at mem
+    | cons x rs ih =>
+      simp only [List.map_cons, List.sum_cons]
+      rcases List.mem_cons.mp mem with rfl | hm
+      · omega
+      · have := ih hm
+        omega
+  · rintro ⟨v, hv, _⟩
+    exact ⟨v,hv⟩
+
+#print axioms small_model
 end Shape.SmallModel
 
