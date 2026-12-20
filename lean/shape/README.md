@@ -72,6 +72,30 @@ that substituting a rank-correct binding preserves full ranks and can
 only decrease the outstanding charge. This includes substitution into
 an earlier, still pending request.
 
+[DeferredQueue.lean](Shape/DeferredQueue.lean) proves termination of this
+fragment on rank-satisfiable input. In the vocabulary of §5.4 of the
+technical report, only the **inequality** lineage continues uniquely.
+The extra row equality is a genuine second row job. A scheduling step can
+act on any comparison, even a stored one, and leave earlier requests
+pending. A binding consumes one equality and substitutes through every
+other job. An inert step must either shorten the pending queue or use one
+of finitely many passes.
+
+* Let C be the sum of hidden result ranks of the inequality occurrences
+  under any one input rank model. `bounds` limits the total number of
+  exposed positions to C, hence bounds the number of requests and cache
+  insertions too. This needs no bound on the signed cache keys.
+* With N jobs and P passes left, set B = 2C + N + P. An active step
+  strictly decreases B. It may wake all stored jobs. `accounting` proves
+  that B² plus the pending length decreases at **every** step.
+  `terminates` excludes infinite schedules without a fairness premise.
+
+This proof uses no rank-cycle check. It does require that other rules
+do not duplicate inequalities or generate additional comparisons. The
+fragment omits dimension solving, closing guesses, cache retirement and
+rollback. It cannot settle [#2978](https://github.com/ahrefs/ocannl/issues/2978)
+on rank-inconsistent inputs.
+
 ## Computing an operation on closed shapes
 
 [Projection.lean](Shape/Projection.lean) starts with **operation-local** class
