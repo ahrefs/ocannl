@@ -38,7 +38,27 @@ let run ?(aligned = false) history =
       List.fold steps ~init:([], Row.empty_env) ~f:(fun (pending, env) next ->
           Row.solve_inequalities ~stage:Stage1 (next @ pending) env)
     with
-    | [], _ -> Solved
+    | [], env ->
+        let closed_axes var =
+          let actual = Row.subst_row env var in
+          let axes = List.map ~f:Row.dim_to_int_exn in
+          match actual.bcast with
+          | Row_var _ -> failwith "unresolved row after a concrete pin"
+          | Broadcastable -> (axes actual.beg_dims, axes actual.dims)
+        in
+        let same (a, b) (x, y) = List.equal Int.equal a x && List.equal Int.equal b y in
+        (match history with
+        | Closed | Shortcut -> ()
+        | Pinned | Stored | Reversed | Center_first | Forwarded ->
+            (* V appears only as a rigid result. When the intermediate is pinned first it may have
+               exposed a leading 2 in V before the flat equality arrives. E and W both occur as
+               operands and must retain their actual splits. *)
+            let l, r = closed_axes v in
+            if not (List.equal Int.equal (l @ r) [ 2; 9 ]) then failwith "lost V pin";
+            if not (same (closed_axes e) ([ 2 ], [])) then failwith "lost E pin";
+            if not (same (closed_axes w) (if aligned then ([ 2 ], []) else ([], [ 2 ]))) then
+              failwith "lost W pin");
+        Solved
     | _ -> failwith "a comparison was deferred despite concrete pins"
     | exception (Row.Shape_error (_, trace) as exn) ->
         if
@@ -84,19 +104,15 @@ let surface (first, second, third) =
   let wide = NTDSL.range_of_shape ~output_dims:[ 2; 9 ] () in
   let trailing = NTDSL.range_of_shape ~output_dims:[ 2 ] () in
   let leading = NTDSL.einsum1 "i,..r.. => i,..r.." trailing () in
-  let output = ref None in
   let pair t u =
     let x, y = capture t in
     let z, _ = capture u in
-    Shape.set_equal x z;
-    y
+    ((fun () -> Shape.set_equal x z), y)
   in
-  let pin = function
-    | 'v' -> output := Some (pair v wide)
-    | 'e' -> ignore (pair e leading : Tensor.t)
-    | 'w' -> ignore (pair w trailing : Tensor.t)
-    | _ -> assert false
-  in
+  let pv, out = pair v wide in
+  let pe, _ = pair e leading in
+  let pw, _ = pair w trailing in
+  let pin = function 'v' -> pv () | 'e' -> pe () | 'w' -> pw () | _ -> assert false in
   pin first;
   pin second;
   pin third;
@@ -104,8 +120,8 @@ let surface (first, second, third) =
   let check = name ^ " computes the requested broadcast or reports the known late-pin mismatch" in
   match Shape.to_dims v.Tensor.shape with
   | exception Row.Shape_error (_, trace) ->
-      Stdlib.Printf.eprintf "(not part of the golden) %s rejected with %d visit emissions\n%!" name
-        (Row.row_visit_emissions ());
+      Stdlib.Printf.eprintf "(not part of the golden) %s rejected with %d visit emission(s)\n%!"
+        name (Row.row_visit_emissions ());
       p check
         (Char.equal third 'v'
         && Row.row_visit_emissions () > 0
@@ -122,7 +138,6 @@ let surface (first, second, third) =
         let comp = Train.forward t in
         { comp with asgns = Ir.Assignments.Block_comment (name, comp.asgns) }
       in
-      let out = match !output with Some o -> o | None -> assert false in
       let ctx = Train.run_once ~f:forward (Context.cpu ()) out in
       Exn.protect
         ~finally:(fun () -> Context.release ctx)
