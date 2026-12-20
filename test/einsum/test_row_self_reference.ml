@@ -593,3 +593,77 @@ let () =
                 (Printf.sprintf "closed rows, longer operand, %s, splits %d/%d: refused by rank"
                    stage_name res_split opnd_split)
                 refused)))
+
+(* gh-ocannl-2986: the fixed outer pair can itself defer. Keep one copy of its obligation, whether
+   as a stored cap or a held equation, alongside the unpaired middle. *)
+let () =
+  let probe name kind =
+    let stable, accepts, refuses_pair, refuses_middle =
+      Bounded_run.run name (fun () ->
+          let v = fresh_rows () in
+          let x = Row.Var (Row.get_var ()) and dv = Row.get_var () in
+          let d = Row.Var dv and two = dim 2 in
+          let cap = Row.Concat [ x; two ] and sum = Row.Concat [ x; d ] in
+          let pin d1 n = Row.Dim_eq { d1; d2 = dim n; origin } in
+          (* A leading 3 collides with the leading surplus 2. Reflect both the flanks and this
+             witness for the prefix case. *)
+          let middle valid =
+            if valid then closed [] else closed_row ~sh_id:62 ~beg_dims:[ dim 3 ] ~dims:[]
+          in
+          let self valid = [ eq v (middle valid) ] in
+          let problem, exact, rows =
+            match kind with
+            | `Cap | `Sum ->
+                let a, b, exact = match kind with `Cap -> (cap, d, 4) | _ -> (dim 4, sum, 2) in
+                ( ineq (flanked v ~beg:[ two ] ~dims:[ a ]) (flanked v ~beg:[] ~dims:[ b ]),
+                  exact,
+                  self )
+            | `Prefix ->
+                ( ineq (flanked v ~beg:[ dim 4 ] ~dims:[ two ]) (flanked v ~beg:[ sum ] ~dims:[]),
+                  2,
+                  fun valid -> [ eq v (closed (if valid then [] else [ 3 ])) ] )
+            | `Shift | `Equal ->
+                let w = fresh_rows () in
+                let res = flanked v ~beg:[ two ] ~dims:[ dim 4 ] in
+                let opnd = flanked w ~beg:[] ~dims:[ two; sum ] in
+                let compare = if Poly.equal kind `Shift then ineq else eq in
+                (compare res opnd, 2, fun valid -> [ eq v (closed []); eq w (middle valid) ])
+          in
+          let solve = Row.solve_inequalities ~stage:Stage1 in
+          let pending, env = solve [ problem ] Row.empty_env in
+          let again, env = solve pending env in
+          let stable =
+            List.equal Row.equal_constraint_ pending again
+            &&
+            match (kind, again) with
+            | `Cap, [ Row_ineq _ ] -> (
+                match Row.find_dim_entry env dv with
+                | Some (Bounds_dim { glb = Some bound; _ }) -> Row.equal_dim bound cap
+                | _ -> false)
+            | (`Sum | `Prefix | `Shift), [ Dim_eq _; Row_ineq _ ] | `Equal, [ Row_eq _; Dim_eq _ ]
+              ->
+                true
+            | _ -> false
+          in
+          let finish pair_ok middle_ok =
+            let pins = [ pin x 2; pin d (if pair_ok then exact else exact + 1) ] in
+            match solve (pins @ rows middle_ok @ again) env with
+            | [], _ -> `Solved
+            | _ -> `Pending
+            | exception Row.Shape_error _ -> `Refused
+          in
+          ( stable,
+            Poly.equal (finish true true) `Solved,
+            Poly.equal (finish false true) `Refused,
+            Poly.equal (finish true false) `Refused ))
+    in
+    Verdict.p (name ^ ": one scalar and one row survive a retry") stable;
+    Verdict.p (name ^ ": late witness discharges both") accepts;
+    Verdict.p (name ^ ": late scalar mismatch refused") refuses_pair;
+    Verdict.p (name ^ ": late middle mismatch refused") refuses_middle
+  in
+  probe "concat bound on self-surplus" `Cap;
+  probe "concat suffix on self-surplus" `Sum;
+  probe "concat prefix on self-surplus" `Prefix;
+  probe "concat on shifted rows" `Shift;
+  probe "concat on shifted equality" `Equal

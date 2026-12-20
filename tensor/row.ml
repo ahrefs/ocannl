@@ -5910,10 +5910,25 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
         ~f:(fun res opnd -> Dim_ineq { res; opnd; from_; origin })
         (take_from_end res.dims dims_l) (take_from_end opnd.dims dims_l)
   in
+  (* gh-ocannl-2986: substitution extends each flank at the marker. It cannot change these outer
+     pairs, and removing the same number of axes from both sides preserves the rank gap and the
+     operand's padding. Retry just the unpaired middle. Otherwise a deferred scalar check (e.g. [4]
+     against [Concat [x; y]]) is copied on every pass and the worklist grows even with a fixed
+     environment. Keep the full [from_] above for the scalar diagnostics. *)
+  let middle (r : row) =
+    if beg_dims_l = 0 && dims_l = 0 then r
+    else
+      {
+        r with
+        beg_dims = List.drop r.beg_dims beg_dims_l;
+        dims = (if dims_l = 0 then r.dims else drop_from_end r.dims dims_l);
+      }
+  in
+  let retry () = Row_ineq { res = middle res; opnd = middle opnd; origin } in
   match (res, opnd) with
   | ({ bcast = Row_var v; prov; _ }, _ | _, { bcast = Row_var v; prov; _ }) when is_stage6b_up stage
     ->
-      (Row_ineq { res; opnd; origin } :: close_row_var_empty ~origin v prov :: ineqs, env)
+      (retry () :: close_row_var_empty ~origin v prov :: ineqs, env)
   | res, opnd when equal_row res opnd -> ([], env)
   | { bcast = Row_var res_v; _ }, { bcast = Row_var opnd_v; _ } when equal_row_var res_v opnd_v ->
       let res_l = res_dims_l + res_beg_dims_l and opnd_l = opnd_dims_l + opnd_beg_dims_l in
@@ -5928,7 +5943,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
            satisfiable, e.g. [<v>.[2] >= <v>] at [v = []], where the operand broadcasts into the
            result's surplus. As in the shifted case below, the residue is a pointwise chain through
            the variable's value: defer, keeping the outer-anchored overlaps. *)
-        (Row_ineq { res; opnd; origin } :: ineqs, env)
+        (retry () :: ineqs, env)
       else if res_dims_l <> opnd_dims_l then
         (* Equal totals but shifted splits around the shared variable: the residue is a pointwise
            chain through the variable's value, so it cannot be finalized here. Defer: if the
@@ -5936,7 +5951,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
            stage-6 branch above closes it upward (the least-material disjunct) and the constraint
            reduces to the closed-closed check below. (This case was once silently dropped, accepting
            the unsatisfiable [3].<v> <= <v>.[5].) *)
-        (Row_ineq { res; opnd; origin } :: ineqs, env)
+        (retry () :: ineqs, env)
       else (ineqs, env)
   | { bcast = Row_var res_v; _ }, { bcast = Row_var opnd_v; _ }
     when res_dims_l = opnd_dims_l && res_beg_dims_l = opnd_beg_dims_l -> (
@@ -6076,20 +6091,13 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
       @@ Shape_error
            ( "Too many axes in an operand; maybe using * instead of *.?",
              [ Row_mismatch [ res; opnd ] ] )
-  | { bcast; dims; prov = _; _ }, { bcast = Row_var opnd_v; _ }
+  | _, { bcast = Row_var opnd_v; _ }
     when opnd_dims_l <= res_dims_l && opnd_beg_dims_l <= res_beg_dims_l -> (
       (* GLB residue: drop the OUTER matched prefix from beg_dims and the OUTER matched suffix from
          dims — symmetric with the per-axis match. Note: no rank edge is recorded here — the
          entailed fact [rank res_v >= rank opnd_v - surplus] has a nonpositive weight, which the
          rank graph (nonnegative weights only) cannot represent. *)
-      let r_res =
-        {
-          beg_dims = List.drop res.beg_dims beg_dims_l;
-          dims = drop_from_end dims dims_l;
-          bcast;
-          prov = res.prov;
-        }
-      in
+      let r_res = middle res in
       (* The same guard applies when the edge predates the cap. *)
       let forward_glb_to_operands glb ws =
         if not (forwardable glb) then []
@@ -6312,11 +6320,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
           in
           let ineqs =
             if not !hold_incoming then ineqs
-            else if both_closed then
-              (* The fixed outer pairs are already in [ineqs]. Retain just the residue against the
-                 bare variable, the same form as a displaced stored cap. *)
-              Row_ineq { res = r_res; opnd = row_of_var opnd_v opnd.prov; origin } :: ineqs
-            else Row_ineq { res; opnd; origin } :: ineqs
+            else Row_ineq { res = r_res; opnd = row_of_var opnd_v opnd.prov; origin } :: ineqs
           in
           let ineqs =
             if !hold_old_glb then
@@ -6338,7 +6342,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
       (* A leading result surplus over an open row aligns only once the row is known. Two closed
          rows are aligned already, by the flat pairing below: holding them to stage 7 let the final
          closing guess a result axis before the operand's axis bounded it (gh-ocannl-2154). *)
-      (Row_ineq { res; opnd; origin } :: ineqs, env)
+      (retry () :: ineqs, env)
   | { bcast = Broadcastable; _ }, { bcast = Broadcastable; _ }
     when opnd_dims_l + opnd_beg_dims_l <= res_dims_l + res_beg_dims_l ->
       (* Both closed: the operand broadcasts only by inserting claim-free padding at its marker, so
@@ -6364,12 +6368,12 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
       (* Open result, closed operand with explicit material outside the structural-flank overlap:
          the residual pairings depend on the variable's value. Defer -- at stage 6 the result row is
          closed upward and the constraint reduces to the closed-closed check above. *)
-      (Row_ineq { res; opnd; origin } :: ineqs, env)
+      (retry () :: ineqs, env)
   | _, { bcast = Broadcastable; _ }
     when opnd_dims_l + opnd_beg_dims_l <= res_dims_l + res_beg_dims_l ->
       (ineqs, env)
   | { bcast = Row_var _ | Broadcastable; _ }, { bcast = Row_var _ | Broadcastable; _ } ->
-      (Row_ineq { res; opnd; origin } :: ineqs, env)
+      (retry () :: ineqs, env)
 
 (** Check if a dimension variable can be guessed to 1. A variable with has_uniq_constr_unless can
     only be guessed if at least one of the "unless" variables is also prevented from guessing (to
