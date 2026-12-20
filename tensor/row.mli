@@ -621,7 +621,8 @@ val with_transitive_row_emissions : (unit -> 'a) -> 'a
 (** Restores the original row-visit emissions: the entry's GLB to the value, its other results to
     the value, and the value to its operands even for a bare variable (gh-ocannl-1977,
     gh-ocannl-2182). The store sweep and [scheme_payoff] use this reference, which stores the
-    transitive closure of the row bounds. *)
+    transitive closure of the row bounds. Test control only. A transitive comparison may fail across
+    a marker change even when both local comparisons hold (gh-ocannl-2982). *)
 
 val dim_cycle_visits : unit -> int
 (** The variables the dimension-cycle search of [Dim_ineq] visited since the last reset

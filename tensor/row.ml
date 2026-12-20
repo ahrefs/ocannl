@@ -1145,17 +1145,17 @@ end = struct
      does not depend on whether a bound was recorded before or after its operand was flagged. A
      flagged entry's results are flagged already -- every edge and every rise of the flag keeps that
      -- so the walk stops there. *)
-  let rec flag_in_param ~find_unflagged ~flag_one env = function
+  let rec propagate_flag ~find_unflagged ~flag_one env = function
     | [] -> env
     | v :: rest -> (
         match find_unflagged env v with
         | Some res ->
             let env = flag_one env v in
-            flag_in_param ~find_unflagged ~flag_one env (res @ rest)
-        | None -> flag_in_param ~find_unflagged ~flag_one env rest)
+            propagate_flag ~find_unflagged ~flag_one env (res @ rest)
+        | None -> propagate_flag ~find_unflagged ~flag_one env rest)
 
   let flag_dims_in_param env vs =
-    flag_in_param env vs
+    propagate_flag env vs
       ~find_unflagged:(fun env v ->
         match find_dim env.dim_env v with
         | Some (Bounds_dim { is_in_param = false; res; _ }) -> Some res
@@ -1166,7 +1166,7 @@ end = struct
         | _ -> assert false)
 
   let flag_rows_in_param env vs =
-    flag_in_param env vs
+    propagate_flag env vs
       ~find_unflagged:(fun env v ->
         match find_row env.row_env v with
         | Some (Bounds_row { is_in_param = false; res; _ }) -> Some res
@@ -1176,8 +1176,11 @@ end = struct
         | Some (Bounds_row b) -> set_row env ~key:v ~data:(Bounds_row { b with is_in_param = true })
         | _ -> assert false)
 
+  (* Unlike parameter roles, a potential sizing hint follows [opnd] links. The first direct cap
+     flags the existing operands. A new edge from a capped or flagged row flags its new operand.
+     Removing an edge can leave the flag set, so only a negative answer skips the graph walk. *)
   let mark_inheriting env vs =
-    flag_in_param env vs
+    propagate_flag env vs
       ~find_unflagged:(fun env v ->
         match find_row env.row_env v with
         | Some (Bounds_row { may_inherit = false; opnd; _ }) -> Some opnd
@@ -5920,7 +5923,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
   | { bcast = Row_var res_v; _ }, { bcast = Row_var opnd_v; _ }
     when res_dims_l = opnd_dims_l && res_beg_dims_l = opnd_beg_dims_l -> (
       add_rank_edge ~rows:[ res; opnd ] res_v opnd_v 0;
-      (* [glb ⊑ res_v ⊑ opnd_v] gives [glb ⊑ opnd_v], as for dimensions (gh-ocannl-2126). *)
+      (* Propagate a constraint only when the first result admits safe composition. *)
       let glb_forward glb1 =
         Option.to_list (Option.filter glb1 ~f:forwardable)
         |> List.map ~f:(fun glb ->
@@ -6067,7 +6070,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
           prov = res.prov;
         }
       in
-      (* [glb ⊑ opnd_v ⊑ w] gives [glb ⊑ w] (gh-ocannl-2126). *)
+      (* The same guard applies when the edge predates the cap. *)
       let forward_glb_to_operands glb ws =
         if not (forwardable glb) then []
         else List.map ws ~f:(fun w -> Row_ineq { res = glb; opnd = row_of_var w opnd.prov; origin })
@@ -6760,10 +6763,9 @@ let sizing_entry env v =
         | u :: us -> (
             let seen = Set.add seen u in
             match find_row env.row_env u with
-            | Some (Bounds_row { res; glb; _ }) ->
-                visit seen
-                  (Option.merge hint glb ~f:combine)
-                  (if Option.is_some glb then us else res @ us)
+            | Some (Bounds_row { glb = Some cap; _ }) ->
+                visit seen (Option.merge hint (Some cap) ~f:combine) us
+            | Some (Bounds_row { may_inherit = true; res; _ }) -> visit seen hint (res @ us)
             | _ -> visit seen hint us)
       in
       let glb = visit (Set.singleton (module Row_var) v) None res in
@@ -6800,7 +6802,7 @@ let packed_minimum_demand ~deferred_dims env w counter =
    (gh-ocannl-2257). So a minimum sizes a draw whose counter is its own, or one whose every sharer,
    at its GLB's least sizes, needs the same number of blocks as [v], a number the counter's bounds
    admit: the closings that follow then agree on the counter, as gh-ocannl-2319's agreeing
-   remainders do. Demands that differ keep the ordinary closing order: no counter holds both draws
+   remainders do. Demands that differ can require scalar broadcasting: no counter holds both draws
    at their minima (a round-up total over [k] blocks of [c] cells holds [c(k-1)+1] to [ck] cells),
    and serving the smaller from the larger demand would grow its result past the minimum. A shared
    counter that a total still pending in the pass mentions ([held_totals], {!pending_total_vars})
@@ -6808,25 +6810,25 @@ let packed_minimum_demand ~deferred_dims env w counter =
    totals take no remainder. A counter with no stored sharer keeps gh-ocannl-2318's rule as it
    landed. Pinned at stages 6a and 6b in [test_row_glb_reach], including an in-pass counter rename
    (gh-ocannl-2420). *)
-let packed_counter_minimum_sizes ?(disagree = false) ~deferred_dims ~held_totals env v constr =
+let packed_minimum_policy ~deferred_dims ~held_totals env v constr =
   match Option.map (packed_draw_counter constr) ~f:(fun c -> subst_dim env (Var c)) with
   | Some (Var counter) -> (
-      let packed_minimum_demand = packed_minimum_demand ~deferred_dims in
+      let demand w = packed_minimum_demand ~deferred_dims env w counter in
       match counter_sharers env ~draw:v counter with
-      | [] -> not disagree
-      | _ :: _ when Set.mem (held_totals env) counter -> false
+      | [] -> `Size
+      | _ :: _ when Set.mem (held_totals env) counter -> `Wait
       | sharers -> (
-          match packed_minimum_demand env v counter with
-          | Some blocks ->
-              if disagree then
-                List.exists sharers ~f:(fun w ->
-                    Option.exists (packed_minimum_demand env w counter) ~f:(fun n -> n <> blocks))
-              else
-                counter_accepts_blocks env counter blocks
-                && List.for_all sharers ~f:(fun w ->
-                    Option.exists (packed_minimum_demand env w counter) ~f:(Int.equal blocks))
-          | None -> false))
-  | _ -> false
+          match (demand v, Option.all (List.map sharers ~f:demand)) with
+          | Some blocks, Some demands when List.for_all demands ~f:(Int.equal blocks) ->
+              if counter_accepts_blocks env counter blocks then `Size else `Wait
+          | Some _, Some _ when counter_accepts_blocks env counter 1 -> `Broadcast
+          | _ -> `Wait))
+  | _ -> `Wait
+
+let packed_counter_minimum_sizes ~deferred_dims ~held_totals env v constr =
+  match packed_minimum_policy ~deferred_dims ~held_totals env v constr with
+  | `Size -> true
+  | `Wait | `Broadcast -> false
 
 (* gh-ocannl-2318: a use site bounds an axis with a GLB of its own, and, when [minimum], also an
    axis with a {!pending_minimum}. *)
@@ -7470,11 +7472,11 @@ let%track5_sexp eliminate_rows_constraint ~held_caps ~deferred_dims stage origin
    reach is no target to close it to (gh-ocannl-1955). Its flank still bounds the variable's last
    axes, which [eliminate_row_constraint] reads from the environment where it must give the row axes
    (gh-ocannl-2035). *)
-let entry_for_closing ~stage env v =
+let entry_for_closing ?(terminal = false) ~stage env v =
   let entry =
     match find_row env.row_env v with
     | Some (Bounds_row { is_in_param = false; constr = Unconstrained; _ }) as e
-      when not (is_resolve_at_use v) ->
+      when not (terminal || is_resolve_at_use v) ->
         e
     | e when not (is_stage3_up stage) -> e
     | _ -> sizing_entry env v
@@ -7511,7 +7513,7 @@ let%track5_sexp close_row_terminal ~held_caps ~deferred_dims ~has_pending_total_
       (* Close the bare row variable to empty Broadcastable; the original row's beg_dims is
          preserved through substitution via s_row_one's uniform composition. *)
       let no_further_axes = close_row_var_empty ~origin v prov in
-      match entry_for_closing ~stage env v with
+      match entry_for_closing ~terminal:true ~stage env v with
       | (Some (Bounds_row { glb = None; constr = Unconstrained; _ }) | None)
         when is_stage4_up stage && has_pending_total_row env v ->
           (* Keep [Terminal_row] while a single-row [Total_elems] on [v] is pending on the worklist
@@ -7743,8 +7745,13 @@ let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pe
       | Some (Bounds_row { glb = Some glb; constr; is_in_param = false; _ })
         when equal_stage stage Stage6a && is_packed_draw_constr constr && is_resolve_at_use v
              && glb_has_bounded_axis ~minimum:true env glb
-             && packed_counter_minimum_sizes ~disagree:true ~deferred_dims ~held_totals env v constr
-        ->
+             &&
+             match packed_minimum_policy ~deferred_dims ~held_totals env v constr with
+             | `Broadcast -> true
+             | `Wait | `Size -> false ->
+          (* All conversions have a known demand, but the demands conflict. A shared one-block draw
+             broadcasts to each of their use sites. Previously an extra forwarded inequality chose
+             this implicitly. *)
           Env_result.make (keep @ (close_row_var_empty ~origin v prov :: dim_eqs)) env
       | Some (Bounds_row { glb = Some glb; constr; is_in_param; _ })
         when is_packed_draw_constr constr && is_stage6_up stage
@@ -8801,7 +8808,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
   (* gh-ocannl-1961: what closes a draw's rows reads the environment, which mid-pass lies: a solved
      bound has left its operands' [res] while the [Row_ineq] carrying it is still in the list. So
      from the stage the draw arms start, a draw runs only once everything else has settled. *)
-  (* gh-ocannl-2244: at stage 6a a packed draw's row closes to its GLB ([process_shape_row]), which
+  (* gh-ocannl-2244: from stage 6a a packed draw's row closes to its GLB ([process_shape_row]), which
      reads the environment the same way: it waits for the rest to settle too. Closed first, a draw
      whose row a pending equation still relates to its own bound took a GLB that equation refutes
      (the statistic of [row_closure_guess]'s refuted GLB took the whole spatial row). Every packed
@@ -8891,6 +8898,8 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
         | _ -> false
       in
       let counters_can_close closings tail =
+        (* The mention index only tracks stored GLBs. Include the candidates reading this tail
+           indirectly through a result. *)
         let users = mentioning env.rows_mentioning_row tail ~empty:row_var_set_empty in
         let users =
           Map.fold candidate_draws ~init:users ~f:(fun ~key ~data:(t, _, _) users ->

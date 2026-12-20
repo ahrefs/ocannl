@@ -96,23 +96,34 @@ let () =
     ~f:solved;
   p "the transitive shortcut alone compares 9 with 2"
     (match run Shortcut with Compared_nine_with_two, 0 -> true | _ -> false);
-  p_all "the two comparisons survive late pins in both edge orders"
-    [ Stored; Reversed; Forwarded; Split; Cap_last; Open; Alias ]
-    ~f:solved;
+  let late = [ Stored; Reversed; Forwarded; Split; Cap_last; Open; Alias ] in
+  p_all "the two comparisons survive late pins in both edge orders" late ~f:solved;
   p_all "aligning the last marker admits all schedules"
-    [
-      Closed;
-      Shortcut;
-      Pinned;
-      Stored;
-      Reversed;
-      Center_first;
-      Forwarded;
-      Split;
-      Cap_last;
-      Open;
-      Alias;
-    ] ~f:(fun h -> match run ~aligned:true h with Solved, _ -> true | _ -> false)
+    ([ Closed; Shortcut; Pinned; Center_first ] @ late)
+    ~f:(fun h -> match run ~aligned:true h with Solved, _ -> true | _ -> false)
+
+(* A cap can still guide unpinned closing. Try adding the cap before the edges and after them,
+   including a diamond with the same source. *)
+let () =
+  let check first =
+    let fresh () = Row.get_row_for_var Row.empty_provenance (Row.get_row_var ()) in
+    let v = fresh () and x = fresh () and y = fresh () and w = fresh () in
+    let width = List.map [ 2; 9 ] ~f:(fun d -> Row.get_default_dim ~d ()) in
+    let cap = { v with bcast = Broadcastable; dims = width } in
+    let le res opnd = Row.Row_ineq { res; opnd; origin = [] } in
+    let edges = [ le v x; le v y; le x w; le y w ] in
+    let bounds = [ le cap v ] in
+    let steps = if first then [ bounds; edges ] else [ edges; bounds ] in
+    let jobs, env =
+      List.fold steps ~init:([], Row.empty_env) ~f:(fun (jobs, env) step ->
+          Row.solve_inequalities ~stage:Stage1 (step @ jobs) env)
+    in
+    let _, env =
+      Row.solve_inequalities ~stage:Stage3 (Row.Terminal_row (false, w, []) :: jobs) env
+    in
+    Row.equal_modulo_proj cap (Row.subst_row env w)
+  in
+  p_all "an unpinned leaf can still take a wide bound through a diamond" [ true; false ] ~f:check
 
 (* The same chain through public tensor operations. Capture each entire output row. The middle
    identity permutation of a vector moves its marker past the one explicit axis. The open leaf W
