@@ -214,6 +214,7 @@ let () =
    With v=[2] the comparison is exact, with v=[] it broadcasts. Taking separate minimum flank
    lengths in the stored GLB gives (0,0), and Stage1 currently emits v=[] before checking a later
    v=[2]. This is a known loss of a solution. A repair that accepts the late witness is welcome. *)
+(* gh-ocannl-2981 *)
 let caps ~leading_first order =
   let v = Row.get_row_var () in
   let cap l r = job { (flank v l r) with bcast = Broadcastable } (bare v) in

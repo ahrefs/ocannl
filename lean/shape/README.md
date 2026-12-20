@@ -149,6 +149,30 @@ examples correspond to the Stage1 measurements in
 [test_row_crossed_templates.ml](../../test/einsum/test_row_crossed_templates.ml).
 The Lean scheduler and Stage1 need not choose the same interleavings.
 
+## Why forwarding needs a marker check
+
+[Forward.lean](Shape/Forward.lean) characterizes forwarding for exact
+axes. In a chain V ≼ E ≼ W, every consumer of E accepts W exactly when
+W requires a prefix of E’s left flank and a suffix of its right flank.
+Just insert 2 and 3 separately at E’s marker. Both must work. E ≼ W
+alone checks the flat E and misses this distinction.
+
+* [Issue #2982](https://github.com/ahrefs/ocannl/issues/2982) has
+  V = [2,9], E = [2]· and W = ·[2]. The forwarded constraint would
+  compare 9 with 2. The [chain test](../../test/einsum/test_row_marker_chain.ml)
+  also reaches this case with two ReLUs. Of six orders of calling
+  Shape.set_equal, the four that register V before the final call
+  read nine zeros then nine ones. The other two raise the mismatch.
+* [Issue #2981](https://github.com/ahrefs/ocannl/issues/2981) gives a
+  variable two closed result caps [2]· and ·[2]. They agree on the
+  flat result. Intersecting their flanks independently loses the full
+  axis and blocks a late rank-one witness. For equal total lengths the
+  number of lost axes equals the distance between the two markers.
+
+The OCaml controls accept a future successful repair on the failing
+schedules. While the failure remains, they check its particular mismatch
+and report the affected cases on stderr. Neither case proves divergence.
+
 ## Computing an operation on closed shapes
 
 [Projection.lean](Shape/Projection.lean) starts with **operation-local** class

@@ -53,24 +53,35 @@ theorem positions_iff (flat : Row) (uses : List Row) (i : Nat) :
   · rintro ⟨l,r,rfl,rfl,ok⟩
     simpa using And.intro (show l.length < (l ++ r).length + 1 by simp; omega) ok
 
-/-- If every consumer of one row also accepts another, the latter
-cannot require a longer prefix. Insert either 2 or 3 at the first
-marker. A longer prefix would have to prescribe both values there. -/
-private theorem prefix_bound {l r u v : Row}
-    (h : ∀ c, accepts l r c → accepts u v c) : u.length ≤ l.length := by
-  apply Nat.le_of_not_gt
-  intro longer
-  have atMarker (x : Nat) : some x = u[l.length]? := by
-    obtain ⟨gap, eq⟩ := (accepts_iff _ _ _).mp
-      (h (l ++ [x] ++ r) ((accepts_iff _ _ _).mpr ⟨[x], rfl⟩))
+/-- A prefix requirement must stop before the first marker.
+Otherwise its next entry would have to equal both 2 and 3. -/
+theorem prefix_of_probes {l r u v : Row}
+    (a : accepts u v (l ++ [2] ++ r)) (b : accepts u v (l ++ [3] ++ r)) :
+    ∃ x : Row, l = u ++ x := by
+  have read (d : Nat) (h : accepts u v (l ++ [d] ++ r)) (long : l.length < u.length) :
+      some d = u[l.length]? := by
+    obtain ⟨gap, eq⟩ := (accepts_iff _ _ _).mp h
     simp only [List.append_assoc] at eq
     have atIndex := congrArg (fun c : Row => c[l.length]?) eq
-    change (l ++ ([x] ++ r))[l.length]? = (u ++ (gap ++ v))[l.length]? at atIndex
-    rw [List.getElem?_append_right (Nat.le_refl _),
-        List.getElem?_append_left longer] at atIndex
+    change (l ++ ([d] ++ r))[l.length]? = (u ++ (gap ++ v))[l.length]? at atIndex
+    rw [List.getElem?_append_right (Nat.le_refl _), List.getElem?_append_left long] at atIndex
     simpa using atIndex
-  have impossible := (atMarker 2).trans (atMarker 3).symm
-  contradiction
+  have le : u.length ≤ l.length := by
+    apply Nat.le_of_not_gt
+    intro long
+    have := (read 2 a long).trans (read 3 b long).symm
+    contradiction
+  simp only [accepts, Bool.and_eq_true, beq_iff_eq] at a
+  have eq := a.1.2
+  rw [List.append_assoc, List.take_append_of_le_length le] at eq
+  exact ⟨l.drop u.length, by rw [← eq, List.length_take, Nat.min_eq_left le, List.take_append_drop]⟩
+
+private theorem prefix_bound {l r u v : Row}
+    (h : ∀ c, accepts l r c → accepts u v c) : u.length ≤ l.length := by
+  obtain ⟨x,rfl⟩ := prefix_of_probes
+    (h _ ((accepts_iff l r _).mpr ⟨[2], rfl⟩))
+    (h _ ((accepts_iff l r _).mpr ⟨[3], rfl⟩))
+  simp
 
 /-- The shortest accepted consumer has exactly the flat content.
 Agreement on all larger consumers also recovers the marker. -/

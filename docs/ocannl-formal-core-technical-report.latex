@@ -525,6 +525,25 @@ relation to emphasize its role as the surface shape relation, while
 reserving the marked order $\sqsubseteq$ for the internal structural order of
 rows.
 
+\textbf{Proposition 2.13 (Forwarding exact rows).} For exact literal
+axes let $E=l\diamond r$ and $W=u\diamond v$. The implication
+$C\preceq E\Rightarrow C\preceq W$ holds for every rigid consumer
+$C$ precisely when $u$ is a prefix of $l$ and $v$ a suffix of $r$.
+Two probes suffice, $l[2]r$ and $l[3]r$.
+
+\textbf{Proof.} The indicated inclusions of flanks suffice by enlarging
+the gap. Both probes satisfy $E$. If they both satisfy $W$, then
+$u$ cannot extend past $l$, since its next position would have to
+be both 2 and 3. Thus $u$ agrees with a prefix of $l$. Reversing
+the probes proves the suffix condition. See
+\texttt{Shape/Forward.lean}. $\square$
+
+In particular, Definition 2.12 is not transitive. Take
+$C=[2,9]$, $E=[2]\diamond[]$ and $W=[]\diamond[2]$.
+Both $C\preceq E$ and $E\preceq W$ hold, but $C\preceq W$ compares
+9 with 2. The two-sorted order remains transitive. The middle row
+is marked in the first comparison and rigid in the second.
+
 \subsection{3. Terms, Substitutions, and
 Constraints}\label{3-terms-substitutions-and-constraints}
 
@@ -1274,10 +1293,28 @@ In the crossed case $a=[2]$, $b=c=[]$ discharges the residuals. This
 refutes the naive simulation with one slot per initial head but gives
 no divergent run.
 
-The OCaml solver can also emit new comparisons
-from bounds, retry until a pass stabilizes, and branch in closing.
-A reduction to atomic worklist segments would have to account for
-these effects. Theorem 5.4 does not depend on this reduction.
+Proposition 5.4a covers overlapping requests at the rank level.
+It does not simulate the entire bound store. Two Stage~1 examples
+explain why this matters.
+
+\begin{itemize}
+\item The closed results $[2]\diamond[]$ and $[]\diamond[2]$
+  both admit the operand $[2]$. Taking the minimum of each flank
+  separately gives the empty row. Pinning the operand before these
+  bounds succeeds, but pinning it afterwards fails. For results of
+  equal rank $n$ and splits $a\le b$, the merged cap retains only
+  $a+(n-b)$ axes. The loss is exactly the distance between the splits.
+\item The chain of Proposition 2.13 is observable with a range leaf
+  and two successive rectifiers. Registering equalities that fix the
+  three rows in different orders yields four runs computing nine zeros
+  followed by nine ones and two rejecting the same shapes. The new
+  constraint obtained by forwarding a row comparison can violate
+  the single-lineage assumption even when its rank consequence holds.
+\end{itemize}
+
+These witnesses concern preservation of solutions and scheduling,
+not divergence. Arbitrary additions to the store, stabilization of
+passes, branching in closing and rollback remain outside the proof.
 
 \textbf{Definition 5.6 (Solved form).} A final configuration
 \(\langle\varnothing;\sigma_*;B_*\rangle\)
