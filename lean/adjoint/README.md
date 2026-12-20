@@ -221,3 +221,18 @@ Thus even a constant offset across taps can require different cells for
 different columns, unlike the integer rule above. An axis that merely
 repeats the entire profile can still be discarded. The assumptions exclude
 unordered comparisons such as NaN against itself.
+
+[RoundedLayout.lean](Adjoint/RoundedLayout.lean) proves that checking
+those probe inputs suffices for any fixed direct layout (`probe_iff`).
+`supports_iff_safe` replaces that input search with a test of addresses and
+bounds. `packed_optimal` and `capacity_eq` give the minimum cell count.
+
+* With no events the count is zero.
+* With one distinct tap and at least one event it is one.
+* Otherwise multiply the numbers of distinct rows, taps and right profiles.
+
+`capacity` computes this number without enumerating row-column pairs.
+`pullbacks` preserves both integer gradient scatters, including repeated
+events. `replay` also preserves any stateful fold that consumes this same
+sequence of events and winner bits. The step function can round its updates.
+The proof requires the same order and leaves concurrent writes open.
