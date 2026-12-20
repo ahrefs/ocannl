@@ -366,4 +366,130 @@ theorem solve_iff [DecidableEq A] [DecidableEq D] [DecidableEq R]
 
 #print axioms small_model
 #print axioms solve_iff
+
+namespace Control
+
+-- X is false and Y is true. Their two observations ask for b on both
+-- outer axes of X and the single flat word [a] at Y.
+private def outer (b : Nat) : Constraint Nat Empty Bool :=
+  .fits (.var false) ⟨[.inr (some b)], none, [.inr (some b)]⟩
+
+private def pin (a : Nat) : Constraint Nat Empty Bool :=
+  .flat (.var true) ⟨[], none, [.inr (some a)]⟩
+
+private def lhs (a : Nat) : Constraint Nat Empty Bool :=
+  .fits ⟨[.inr (some a)], some false, []⟩ (.var true)
+
+private def rhs (a : Nat) : Constraint Nat Empty Bool :=
+  .fits ⟨[], some false, [.inr (some a)]⟩ (.var true)
+
+def pair (a b : Nat) := [outer b, pin a, lhs a, rhs a]
+
+theorem certificate (a b : Nat) : Star 2 false (fun y => if y then 3 else 2) (pair a b) := by
+  refine ⟨by decide, ?_, rfl, ?_, ?_⟩
+  · simp [pair,outer,pin,lhs,rhs,Within,width,Term.var]
+  · intro y
+    cases y with
+    | false => exact .inl rfl
+    | true => exact .inr ⟨_,_,List.mem_cons_of_mem _ (List.mem_cons_of_mem _
+        List.mem_cons_self),rfl,rfl,rfl⟩
+  · intro c hc
+    simp only [pair,List.mem_cons,List.not_mem_nil,or_false] at hc
+    rcases hc with rfl | rfl | rfl | rfl
+    · left; simp [Own,outer,Decision.holes,Term.var]
+    · left; simp [Own,pin,Decision.holes,Term.var]
+    · right; exact ⟨_,_,true,rfl,rfl,rfl,rfl⟩
+    · right; exact ⟨_,_,true,rfl,rfl,rfl,rfl⟩
+
+private theorem bothEnds (g : Val Nat Empty Bool) (b : Nat) :
+    (outer b).holds g ↔
+      2 ≤ (g.row false).flat.length ∧
+      Caps.checks (g.row false).flat [some b] ∧
+      Caps.checks (g.row false).flat.reverse [some b] := by
+  simp [outer,Constraint.holds,Caps.fits_iff,Term.eval,Term.var,Val.axis]
+
+private theorem onRight (g : Val Nat Empty Bool) (a : Nat) :
+    (rhs a).holds g ↔ Caps.fits ((g.row false).flat ++ [some a])
+      (g.row true).left (g.row true).right := by
+  simp [rhs,Constraint.holds,Term.eval,Term.var,Val.axis,Row.flat,List.append_assoc]
+
+private theorem onLeft (g : Val Nat Empty Bool) (a : Nat) :
+    (lhs a).holds g ↔ Caps.fits (some a :: (g.row false).flat)
+      (g.row true).left (g.row true).right := by
+  simp [lhs,Constraint.holds,Term.eval,Term.var,Val.axis,Row.flat]
+
+private theorem force {a b : Nat} (xs : Word Nat) (p : Caps.checks xs [some b])
+    (q : Caps.checks (xs ++ [some a]) [some a]) : a = b := by
+  cases xs <;> simp [Caps.checks] at p q
+  exact Option.some.inj (q.symm.trans p)
+
+/-- No marker for Y works across the two bridges unless a = b. -/
+theorem necessary {v : Val Nat Empty Bool} {a b : Nat} (h : Models v (pair a b)) :
+    a = b := by
+  simp [pair, Models] at h
+  obtain ⟨xx,yy,ll,rr⟩ := h
+  obtain ⟨_,front,back⟩ := (bothEnds _ _).mp xx
+  have full : (v.row true).left ++ (v.row true).right = [some a] := by
+    simpa [pin,Constraint.holds,Term.eval,Term.var,Val.axis,Row.flat] using yy
+  have l := ((Caps.fits_iff _ _ _).mp ((onLeft _ _).mp ll)).2.2
+  have r := ((Caps.fits_iff _ _ _).mp ((onRight _ _).mp rr)).2.1
+  cases e : (v.row true).left with
+  | nil =>
+    simp [e] at full
+    exact force _ back (by simpa [full] using l)
+  | cons x xs =>
+    simp [e] at full
+    obtain ⟨rfl,rfl,_⟩ := full
+    exact force _ front (by simpa [e] using r)
+
+
+private def witness (a b k : Nat) (leading : Bool) : Val Nat Empty Bool :=
+  ⟨fun _ => none, fun
+    | false => ⟨[some b], List.replicate k none ++ [some b]⟩
+    | true => if leading then ⟨[some a], []⟩ else ⟨[], [some a]⟩⟩
+
+private theorem common (a b k : Nat) (leading : Bool) :
+    (outer b).holds (witness a b k leading) ∧ (pin a).holds (witness a b k leading) := by
+  rw [bothEnds]
+  simp [witness,Row.flat,Caps.checks,pin,Constraint.holds,Term.eval,Term.var,Val.axis]
+  split <;> simp
+
+/-- Each comparison separately accepts arbitrarily large rank differences.
+The witnesses place Y's axis at opposite ends. -/
+theorem separate (a b k : Nat) :
+    ∃ u v, Models u [outer b, pin a, lhs a] ∧ Models v [outer b, pin a, rhs a] ∧
+      (u.row false).flat.length = (u.row true).flat.length + k + 1 ∧
+      (v.row false).flat.length = (v.row true).flat.length + k + 1 := by
+  refine ⟨witness a b k true, witness a b k false, ?_⟩
+  simp [Models, (common a b k true).1, (common a b k true).2,
+    (common a b k false).1, (common a b k false).2, onLeft, onRight, Caps.fits_iff]
+  simp [witness, Row.flat, Caps.checks]
+  omega
+
+theorem unbounded (a k : Nat) :
+    ∃ u, Models u (pair a a) ∧ ¬ Skew k u := by
+  refine ⟨witness a a k true, ?_, ?_⟩
+  · simp [Models, pair, (common a a k true).1, (common a a k true).2,
+      onLeft, onRight, Caps.fits_iff]
+    simp [witness, Row.flat, Caps.checks]
+  · intro sk
+    have h := sk false true
+    simp [witness, Row.flat] at h
+    omega
+
+/-- The complete solver's verdict on the pair, without running exponential
+enumeration. Even on success there is no uniform bound on the skew. -/
+theorem joint (a b : Nat) :
+    (Decision.solve (bound 2 2 (Decision.alphabet (pair a b)).length) (pair a b)).isSome = true
+      ↔ a = b := by
+  have h := solve_iff (certificate a b) [false,true] (by intro y; cases y <;> simp)
+  refine h.trans ⟨fun ⟨_,m⟩ => necessary m, ?_⟩
+  rintro rfl
+  obtain ⟨u,m,_⟩ := unbounded a 0
+  exact ⟨u,m⟩
+
+#print axioms separate
+#print axioms unbounded
+#print axioms joint
+end Control
 end Shape.Bridges
