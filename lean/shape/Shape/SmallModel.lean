@@ -1,0 +1,320 @@
+import Shape.Decision
+
+/-!
+# Synchronous pumping for marked rows
+
+A store with bounded *differences* of hole ranks still permits unbounded
+solutions. Over a finite axis alphabet, equal windows of all the holes
+allow deleting a common interval. The marker's capped distance is part of
+each window, so no deletion cuts across the gap inserted at an operand.
+-/
+
+namespace Shape.SmallModel
+
+open Binding
+open Caps (Word)
+
+variable {A D R : Type} {i j w : Nat}
+
+private def cut (i j : Nat) (xs : Word A) := xs.take i ++ xs.drop j
+
+private theorem cut_len (xs : Word A) (h : i < j) (e : j ≤ xs.length) :
+    (cut i j xs).length + (j-i) = xs.length := by
+  simp only [cut, List.length_append, List.length_take, List.length_drop]
+  omega
+
+private def window (w i : Nat) (xs : Word A) := (xs.drop i).take w
+
+/-- A deletion commutes with a short shift when the two windows coincide. -/
+private theorem cut_shift (xs : Word A) (k : Nat) (hk : k ≤ w)
+    (same : window w i xs = window w j xs) :
+    cut (i+k) (j+k) xs = cut i j xs := by
+  have eq := congrArg (List.take k) same
+  simp only [window, List.take_take, Nat.min_eq_left hk] at eq
+  unfold cut
+  rw [List.take_add, eq, List.append_assoc, ← List.drop_drop, List.take_append_drop]
+
+private theorem cut_ctx (a x b : Word A) (h : i < j) (k : Nat) (pre : a.length ≤ k) (endk : k ≤ a.length + w)
+    (long : j + w ≤ x.length) (same : window w i x = window w j x) :
+    cut (i+k) (j+k) (a ++ x ++ b) = a ++ cut i j x ++ b := by
+  have hi : i + k - a.length ≤ x.length := by omega
+  have hj : j + k - a.length ≤ x.length := by omega
+  rw [List.append_assoc]
+  conv =>
+    lhs
+    unfold cut
+    rw [List.take_append, List.drop_append,
+      List.take_of_length_le (show a.length ≤ i+k by omega),
+      List.drop_of_length_le (show a.length ≤ j+k by omega), List.nil_append,
+      List.take_append_of_le_length hi, List.drop_append_of_le_length hj,
+      show i+k-a.length = i+(k-a.length) by omega,
+      show j+k-a.length = j+(k-a.length) by omega]
+  rw [← cut_shift x (k-a.length) (by omega) same]
+  simp only [cut, List.append_assoc]
+
+private def shrink (i j : Nat) (r : Row A) : Row A :=
+  ⟨cut i j r.left, cut (i-r.left.length) (j-r.left.length) r.right⟩
+
+def signature (w i : Nat) (r : Row A) :=
+  (min w (r.left.length - i), window w i r.flat)
+
+private def expand (r : Row A) (gap : Nat) : Word A :=
+  r.left ++ List.replicate gap none ++ r.right
+
+private theorem expand_len (r : Row A) (gap : Nat) :
+    (expand r gap).length = r.flat.length + gap := by
+  simp only [expand, Row.flat, List.length_append, List.length_replicate]
+  omega
+
+private theorem cut_marked (a b : Word A) (gap : Nat) (r : Row A)
+    (pos : 0 < w) (h : i < j) (pre : a.length + gap ≤ w)
+    (long : j + w ≤ r.flat.length) (same : signature w i r = signature w j r) :
+    cut (i+w) (j+w) (a ++ expand r gap ++ b) = a ++ expand (shrink i j r) gap ++ b := by
+  obtain ⟨mark, win⟩ := Prod.mk.inj same
+  by_cases left : j + w ≤ r.left.length
+  · have side (k : Nat) (hk : k ≤ j) :
+        window w k r.flat = window w k r.left := by
+      unfold window Row.flat
+      rw [List.drop_append_of_le_length (by omega), List.take_append_of_le_length (by
+        simp only [List.length_drop]; omega)]
+    rw [side i (by omega), side j (by omega)] at win
+    have e := cut_ctx a r.left (List.replicate gap none ++ r.right ++ b) h
+      w (by omega) (by omega) left win
+    have eq : cut (i-r.left.length) (j-r.left.length) r.right = r.right := by
+      simp [cut, Nat.sub_eq_zero_of_le (show i ≤ r.left.length by omega),
+        Nat.sub_eq_zero_of_le (show j ≤ r.left.length by omega)]
+    simpa only [expand, shrink, eq, List.append_assoc] using e
+  · have right : r.left.length ≤ i := by
+      change min w (r.left.length - i) = min w (r.left.length - j) at mark
+      omega
+    have side (k : Nat) (hk : i ≤ k) :
+        window w k r.flat = window w (k-r.left.length) r.right := by
+      unfold window Row.flat
+      rw [List.drop_append, List.drop_of_length_le (by omega), List.nil_append]
+    rw [side i (by omega), side j (by omega)] at win
+    simp only [Row.flat, List.length_append] at long
+    have e := cut_ctx
+      (a ++ r.left ++ List.replicate gap none) r.right b
+      (show i-r.left.length < j-r.left.length by omega) (w+r.left.length)
+      (by simp only [List.length_append, List.length_replicate]; omega)
+      (by simp only [List.length_append, List.length_replicate]; omega)
+      (by omega) win
+    have eq : cut i j r.left = r.left := by
+      simp [cut, List.take_of_length_le right, List.drop_of_length_le (show r.left.length ≤ j by omega)]
+    rw [show i-r.left.length + (w+r.left.length) = i+w by omega,
+        show j-r.left.length + (w+r.left.length) = j+w by omega] at e
+    simpa only [expand, shrink, eq, List.append_assoc] using e
+
+
+private theorem checks_cut (u v : Word A) (len : u.length = v.length)
+    (hc : Caps.checks u v) (h : i < j) : Caps.checks (cut i j u) (cut i j v) := by
+  have drop (n : Nat) : Caps.checks (u.drop n) (v.drop n) := by
+    induction n generalizing u v with
+    | zero => simpa using hc
+    | succ n ih =>
+      cases u <;> cases v <;> simp_all [Caps.checks]
+  induction i generalizing u v j with
+  | zero => simpa [cut] using drop j
+  | succ i ih =>
+    cases j with
+    | zero => omega
+    | succ j =>
+      cases u <;> cases v <;> simp_all [cut, Caps.checks]
+      exact ih _ _ len hc.2 h (fun n => by simpa using drop (n+1))
+
+private theorem cut_gap (a b : Word A) (gap : Nat)
+    (h : i < j) (l : a.length ≤ i) (u : j ≤ a.length + gap) :
+    cut i j (a ++ List.replicate gap none ++ b) =
+      a ++ List.replicate (gap - (j-i)) none ++ b := by
+  unfold cut
+  rw [List.take_append_of_le_length (by simp; omega),
+      List.drop_append_of_le_length (by simp; omega),
+      List.take_append, List.drop_append, List.take_of_length_le l,
+      List.drop_of_length_le (show a.length ≤ j by omega), List.nil_append,
+      List.take_replicate, List.drop_replicate, Nat.min_eq_left (by omega),
+      ← List.append_assoc, List.append_assoc a (List.replicate _ none),
+      List.replicate_append_replicate]
+  congr 3
+  omega
+
+private def small (g : Val A D R) (i j : Nat) : Val A D R :=
+  ⟨g.dim, fun x => shrink i j (g.row x)⟩
+
+def width (t : Term A D R) := t.left.length + t.right.length
+
+private structure Pump (g : Val A D R) (i j w : Nat) : Prop where
+  positive : 0 < w
+  lt : i < j
+  long : ∀ x, j + w ≤ (g.row x).flat.length
+  agree : ∀ x, signature w i (g.row x) = signature w j (g.row x)
+
+variable {g : Val A D R} {F K : Nat}
+
+private theorem Pump.expand_cut (p : Pump g i j w) (t : Term A D R)
+    (ht : t.hole ≠ none) (gap : Nat) (h : t.left.length + gap ≤ w) :
+    cut (i+w) (j+w) (expand (t.eval g) gap) = expand (t.eval (small g i j)) gap := by
+  obtain ⟨l,_|x,r⟩ := t
+  · exact absurd rfl ht
+  have e := cut_marked (l.map g.axis) (r.map g.axis) gap (g.row x) p.positive p.lt
+    (by simpa using h) (p.long x) (p.agree x)
+  simpa [expand, Term.eval, small, Val.axis, List.append_assoc] using e
+
+private theorem Pump.flat_cut (p : Pump g i j w) (t : Term A D R)
+    (ht : t.hole ≠ none) (h : width t ≤ w) :
+    cut (i+w) (j+w) (t.eval g).flat = (t.eval (small g i j)).flat := by
+  unfold width at h
+  simpa [expand, Row.flat] using p.expand_cut t ht 0 (by omega)
+
+private theorem rank_open (g : Val A D R) (t : Term A D R)
+    {x : R} (ht : t.hole = some x) :
+    (t.eval g).flat.length = width t + (g.row x).flat.length := by
+  simp [Term.eval, Row.flat, width, ht]
+  omega
+
+private theorem rank_closed (g : Val A D R) (t : Term A D R)
+    (ht : t.hole = none) :
+    (t.eval g).flat.length = width t := by simp [Term.eval, Row.flat, width, ht]
+
+private theorem eval_closed (g : Val A D R) (t : Term A D R)
+    (ht : t.hole = none) :
+    t.eval (small g i j) = t.eval g := by simp [Term.eval, small, Val.axis, ht]
+
+private theorem Pump.rank (p : Pump g i j w) (x : R) :
+    ((small g i j).row x).flat.length + (j-i) = (g.row x).flat.length := by
+  have e := p.flat_cut (.var x) (by simp [Term.var]) (by simp [width, Term.var])
+  rw [eval_var, eval_var] at e
+  rw [← e]
+  simpa [show j+w-(i+w)=j-i by omega] using cut_len (g.row x).flat (show i+w < j+w by have := p.lt; omega) (p.long x)
+
+
+/-- Source constraints only. Each side has at most F explicit axes. -/
+def Within (F : Nat) : Constraint A D R → Prop
+  | .flat t u | .fits t u => width t ≤ F ∧ width u ≤ F
+  | .marked _ _ => False
+  | _ => True
+
+/-- A bound on relative ranks. No hole has to be anchored. -/
+def Skew (K : Nat) (g : Val A D R) : Prop :=
+  ∀ x y, (g.row x).flat.length ≤ (g.row y).flat.length + K
+
+private theorem Pump.flat (p : Pump g i j (F+K)) (t u : Term A D R)
+    (ht : width t ≤ F) (hu : width u ≤ F)
+    (h : (t.eval g).flat = (u.eval g).flat) :
+    (t.eval (small g i j)).flat = (u.eval (small g i j)).flat := by
+  have e := congrArg List.length h
+  have ij := p.lt
+  cases a : t.hole with
+  | none =>
+    cases b : u.hole with
+    | none => rw [eval_closed g t a, eval_closed g u b, h]
+    | some y =>
+      rw [rank_closed g t a, rank_open g u b] at e
+      have := p.long y
+      omega
+  | some x =>
+    cases b : u.hole with
+    | none =>
+      rw [rank_open g t a, rank_closed g u b] at e
+      have := p.long x
+      omega
+    | some y =>
+      rw [← p.flat_cut t (by simp [a]) (by omega), ← p.flat_cut u (by simp [b]) (by omega), h]
+
+private theorem fits_gap (xs : Word A) (r : Row A) :
+    Caps.fits xs r.left r.right ↔
+      r.flat.length ≤ xs.length ∧ Caps.checks xs (expand r (xs.length-r.flat.length)) := by
+  simp [Caps.fits, expand, Row.flat]
+
+private theorem Pump.fits (p : Pump g i j (F+K))
+    (far : ∀ x, j+(F+K)+F ≤ (g.row x).flat.length)
+    (sk : Skew K g) (t u : Term A D R)
+    (ht : width t ≤ F) (hu : width u ≤ F)
+    (h : Caps.fits (t.eval g).flat (u.eval g).left (u.eval g).right) :
+    Caps.fits (t.eval (small g i j)).flat (u.eval (small g i j)).left
+      (u.eval (small g i j)).right := by
+  rw [fits_gap] at h ⊢
+  obtain ⟨len, chk⟩ := h
+  have ij := p.lt
+  cases a : t.hole with
+  | none =>
+    cases b : u.hole with
+    | none => rw [eval_closed g t a, eval_closed g u b]; exact ⟨len, chk⟩
+    | some y =>
+      rw [rank_closed g t a, rank_open g u b] at len
+      have := p.long y
+      omega
+  | some x =>
+    let gap := (t.eval g).flat.length - (u.eval g).flat.length
+    have same : (t.eval g).flat.length = (expand (u.eval g) gap).length := by
+      rw [expand_len]
+      unfold gap
+      omega
+    have cc := checks_cut _ _ same chk (show i+(F+K) < j+(F+K) by omega)
+    rw [p.flat_cut t (by simp [a]) (by omega)] at cc
+    have ta := rank_open g t a
+    have tb := rank_open (small g i j) t a
+    have tx := p.rank x
+    have xf := far x
+    cases b : u.hole with
+    | some y =>
+      have ua := rank_open g u b
+      have ub := rank_open (small g i j) u b
+      have uy := p.rank y
+      have bound := sk x y
+      have hg : u.left.length + gap ≤ F+K := by
+        unfold gap
+        unfold width at *
+        omega
+      rw [p.expand_cut u (by simp [b]) gap hg] at cc
+      have eq : (t.eval (small g i j)).flat.length - (u.eval (small g i j)).flat.length = gap := by
+        unfold gap
+        omega
+      rw [eq]
+      exact ⟨by omega, cc⟩
+    | none =>
+      rw [eval_closed g u b]
+      have ua := rank_closed g u b
+      have uf : (u.eval g).flat.length =
+          (u.eval g).left.length + (u.eval g).right.length := List.length_append
+      unfold expand at cc
+      rw [cut_gap _ _ gap (by omega) (by omega) (by unfold gap; omega)] at cc
+      have eq : (t.eval (small g i j)).flat.length - (u.eval g).flat.length =
+          gap - (j+(F+K)-(i+(F+K))) := by unfold gap; omega
+      rw [eq]
+      exact ⟨by omega, cc⟩
+
+
+/-- A repeated vector of windows can be deleted in *every* hole at once.
+The shorter model keeps the same dimension assignment and relative ranks. -/
+theorem pump {cs : Store A D R} {xs : Word A}
+    (ok : ∀ c ∈ cs, Within F c) (pos : 0 < F) (sk : Skew K g)
+    (sat : Models g cs) (support : Decision.Supported xs g)
+    (h : i < j) (far : ∀ x, j+(F+K)+F ≤ (g.row x).flat.length)
+    (eq : ∀ x, signature (F+K) i (g.row x) = signature (F+K) j (g.row x)) :
+    ∃ u, Models u cs ∧ Decision.Supported xs u ∧ Skew K u ∧ u.dim = g.dim ∧
+      ∀ x, (u.row x).flat.length + (j-i) = (g.row x).flat.length := by
+  have p : Pump g i j (F+K) := ⟨by omega, h, fun x => by have := far x; omega, eq⟩
+  refine ⟨small g i j, ?_, ⟨support.1, ?_⟩, ?_, rfl, p.rank⟩
+  · intro c mem
+    have hc := sat c mem
+    have lim := ok c mem
+    cases c with
+    | flat t u => exact p.flat t u lim.1 lim.2 hc
+    | fits t u => exact p.fits far sk t u lim.1 lim.2 hc
+    | marked _ _ => exact False.elim lim
+    | _ => exact hc
+  · intro x a mem
+    have e := p.flat_cut (.var x) (by simp [Term.var]) (by simp [width, Term.var])
+    rw [eval_var, eval_var] at e
+    rw [← e] at mem
+    apply support.2 x
+    exact (List.mem_append.mp mem).elim List.mem_of_mem_take List.mem_of_mem_drop
+  · intro x y
+    have := sk x y
+    have := p.rank x
+    have := p.rank y
+    omega
+
+#print axioms pump
+end Shape.SmallModel
+
