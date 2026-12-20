@@ -100,9 +100,10 @@ let input name dims values =
     ~f:(fun idx -> values.(offset (Array.of_list dims) idx))
     ~grad_spec:Tensor.Require_grad ()
 
-let run x k y loss =
+let run name x k y loss =
   let update = Train.grad_update loss in
   let gate, es = events update.asgns y x k in
+  let update = { update with asgns = A.Block_comment (name, update.asgns) } in
   Stdio.printf "Product gate cells %d, logical bytes %d\n" (N.num_elems gate)
     (N.size_in_bytes_peek gate);
   List.iter
@@ -228,7 +229,7 @@ let window name ~disjoint ~left_observed x_values want_a want_b =
   in
   let dy = NTDSL.ndarray weights ~label:[ name ^ "_dy" ] ~output_dims:[ 2 ] () in
   let%op loss = y +* "o; o => 0" dy in
-  let es, bits, ga, gb, bytes_per_cell = run x k y loss in
+  let es, bits, ga, gb, bytes_per_cell = run name x k y loss in
   exact "executed left gradient" ga want_a;
   exact "executed right gradient" gb want_b;
   check es bits x_values k_values weights (ga, gb);
@@ -271,7 +272,7 @@ let matrix name ~shared want_a want_b =
   in
   let dy = NTDSL.ndarray weights ~label:[ name ^ "_dy" ] ~output_dims:[ 2; 3 ] () in
   let%op loss = y +* "ij; ij => 0" dy in
-  let es, bits, ga, gb, bytes_per_cell = run x k y loss in
+  let es, bits, ga, gb, bytes_per_cell = run name x k y loss in
   exact "executed left gradient" ga want_a;
   exact "executed right gradient" gb want_b;
   check es bits xv kv weights (ga, gb);
