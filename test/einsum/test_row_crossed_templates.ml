@@ -20,6 +20,9 @@ let parent env v =
 
 let live env v = match Row.find_row_entry env v with Some (Row.Bounds_row _) -> true | _ -> false
 
+let assign v dims =
+  Row.Row_eq { r1 = bare v; r2 = { (bare v) with bcast = Broadcastable; dims }; origin = [] }
+
 let solve ~crossed =
   let a = Row.get_row_var () and b = Row.get_row_var () and c = Row.get_row_var () in
   let le opnd = Row.Row_ineq { res = bare a; opnd; origin = [] } in
@@ -46,9 +49,6 @@ let () =
     | Row.Row_eq { r1; r2; _ } -> crossed r1 r2 || crossed r2 r1
     | _ -> false);
   (* The input admits a = [2] and b = c = []. Supply that witness to the residual. *)
-  let assign v dims =
-    Row.Row_eq { r1 = bare v; r2 = { (bare v) with bcast = Broadcastable; dims }; origin = [] }
-  in
   let left, env =
     Row.solve_inequalities ~stage:Stage1
       (assign a [ two () ] :: assign b [] :: assign c [] :: pending)
@@ -59,3 +59,82 @@ let () =
       match Row.subst_row env (bare v) with
       | { beg_dims = []; bcast = Broadcastable; dims = []; _ } -> true
       | _ -> false)
+
+(* Compare the cache itself before and after a call. An equality can identify two residuals later,
+   so counting the remaining variables would miss cache insertions. *)
+let templates () =
+  List.Assoc.find_exn (Row.solver_census ()) ~equal:String.equal "global_template_cache"
+
+let axes n = List.init n ~f:(fun _ -> two ())
+let flank v l r = { (bare v) with beg_dims = axes l; dims = axes r }
+let pin v n = assign v (axes n)
+let job res opnd = Row.Row_ineq { res; opnd; origin = [] }
+let stage = Row.solve_inequalities ~stage:Stage1
+
+let closed env (v, n) =
+  let r = Row.subst_row env (bare v) in
+  match r.bcast with
+  | Row_var _ -> false
+  | Broadcastable ->
+      List.equal Int.equal
+        (List.map (r.beg_dims @ r.dims) ~f:Row.dim_to_int_exn)
+        (List.init n ~f:(fun _ -> 2))
+
+(* The six jobs all spend one hidden axis. Their signed (trailing, leading) differences are (2,-1)
+   twice, (-1,2) twice, (1,0) and (0,1). The first two twins add one leading axis to both sides, the
+   next two add one trailing axis. Every negative difference is clamped away when building the
+   actual template. Keying by those exposed axes alone would leave just two entries. All the jobs
+   have a common witness a=[2], operands=[]. *)
+let () =
+  let a = Row.get_row_var () in
+  let requests =
+    [ (1, 0, 0, 2); (2, 0, 1, 2); (0, 1, 2, 0); (0, 2, 2, 1); (0, 0, 0, 1); (0, 0, 1, 0) ]
+  in
+  let operands = List.map requests ~f:(fun _ -> Row.get_row_var ()) in
+  let jobs =
+    List.map2_exn requests operands ~f:(fun (l, r, u, v) b -> job (flank a l r) (flank b u v))
+  in
+  let before = templates () in
+  let pending, env = stage jobs Row.empty_env in
+  let misses = templates () - before in
+  p "six unit deficits occupy four signed cache entries" (misses = 4);
+  let shifted = function
+    | Row.Row_ineq { res; opnd; _ } -> List.length res.dims <> List.length opnd.dims
+    | _ -> false
+  in
+  p_exists "a shifted comparison waits for a binding" pending ~f:shifted;
+  let pending, env = stage pending env in
+  p_exists "retry alone leaves a shifted comparison" pending ~f:shifted;
+  p "retry adds no templates" (templates () - before = misses);
+  let witness = (a, 1) :: List.map operands ~f:(fun v -> (v, 0)) in
+  let left, env = stage (List.map witness ~f:(fun (v, n) -> pin v n) @ pending) env in
+  p_empty "the common witness discharges all shifted residuals" ~over:pending left;
+  p_all "the solved rows agree with the common witness" witness ~f:(closed env)
+
+(* Both schedules equate a and d before either template is committed. An equality dispatched first
+   makes the second request see the same parent immediately. Dispatched last, it leaves two keys
+   whose residual heads are unified later. *)
+let alias_schedule ~first =
+  let a = Row.get_row_var ()
+  and d = Row.get_row_var ()
+  and b = Row.get_row_var ()
+  and c = Row.get_row_var () in
+  let alias = Row.Row_eq { r1 = bare a; r2 = bare d; origin = [] } in
+  let jobs = [ job (bare a) (trailing b); job (bare d) (trailing c) ] in
+  let jobs = if first then alias :: jobs else jobs @ [ alias ] in
+  let before = templates () in
+  let pending, env = stage jobs Row.empty_env in
+  let misses = templates () - before in
+  let same = Row.equal_row_var (parent env b) (parent env c) in
+  let left, env = stage (pin a 1 :: pin b 0 :: pin c 0 :: pending) env in
+  (misses, same, List.is_empty left && closed env (d, 1))
+
+let () =
+  let early = alias_schedule ~first:true and late = alias_schedule ~first:false in
+  let count_early, _, _ = early and count_late, _, _ = late in
+  p "early aliasing needs one cache entry and late aliasing needs two"
+    (count_early = 1 && count_late = 2);
+  p_all "both schedules recover one common residual head" [ early; late ] ~f:(fun (_, same, _) ->
+      same);
+  p_all "pinning one result closes its alias in both schedules" [ early; late ]
+    ~f:(fun (_, _, settled) -> settled)
