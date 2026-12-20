@@ -55,7 +55,8 @@ A solver storing the tables directly need never construct the long row.
   coverage when all splits of the shortfall are allowed.
   `Trace.project_iff` composes these choices. A projected solution needs
   one extension consistent with every earlier event, including choices
-  involving the same fresh names.
+  involving the same fresh names. `Trace.refute` requires coverage from
+  the input, including the steps before the last split.
 * [Shape.Principal](../../lean/shape/Shape/Principal.lean) treats visible
   dimension variables with atom lower bounds and directed comparisons.
   Two distinct atoms reaching a vertex force it to top. With at least

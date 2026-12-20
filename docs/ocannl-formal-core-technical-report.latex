@@ -1472,10 +1472,16 @@ $\square$
 \textbf{Corollary 5.8 (Decision status).} Reaching solved form
 witnesses satisfiability of the input by Proposition 5.7 and
 restriction of solutions in Lemma 5.1.
-A failed semantic check refutes the current branch. It proves input
-unsatisfiability if all preceding steps were exact or if every
-branch of an exhaustive split has failed. A blocked state alone
-gives neither conclusion.
+A failed semantic check refutes the current branch. To infer
+unsatisfiability of the input, the refuted traces must jointly
+cover every original solution. More precisely, for every solution
+of the input there must be some trace along which one extension
+satisfies all the step predicates, including those before the
+last split. Lemma 5.1 would carry this extension to the refuted
+state, a contradiction. One exact trace suffices. Exhausting the
+splits of a later deficit after committing to one marker may
+refute only that placement. A blocked state alone gives neither
+conclusion.
 
 Even in the absence of operand observations, a deferred equation
 can matter. The equation

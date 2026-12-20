@@ -469,6 +469,20 @@ theorem Trace.project_iff (t : Trace A cs ds) (g : Val A D R) :
   · rintro ⟨ok, h, rfl, events⟩
     exact ⟨h, rfl, ok, events⟩
 
+/-- Refuting every branch decides the original input only with coverage
+of the complete traces, including any choices before the last split.
+Different branches can introduce different auxiliary names. -/
+theorem Trace.refute {I : Type} {E' S' : I → Type}
+    {final : (i : I) → Store A (E' i) (S' i)}
+    (tr : (i : I) → Trace A cs (final i))
+    (cover : ∀ g, Models g cs → ∃ i h, (tr i).project h = g ∧ (tr i).events h)
+    (failed : ∀ i h, ¬ Models h (final i)) :
+    ¬ ∃ g, Models g cs := by
+  rintro ⟨g, ok⟩
+  obtain ⟨i, h, proj, events⟩ := cover g ok
+  exact failed i h ((tr i).transfer h |>.mpr ⟨proj.symm ▸ ok, events⟩)
+
+#print axioms Trace.refute
 #print axioms Step.transfer
 #print axioms Trace.transfer
 #print axioms Trace.project_iff
