@@ -128,6 +128,10 @@ def lower (p : Split R) (cs : Store A D R) := batch (cs.map (Constraint.sub (exp
 def decode (p : Split R) (v : Slot D R → Option A) : Val A D R :=
   (expand p).pull (valuation v)
 
+theorem decode_row {p q : Split R} {r : R} (v : Slot D R → Option A) (e : p r = q r) :
+    (decode p v).row r = (decode q v).row r := by
+  simp only [decode, Sub.pull, expand, e]
+
 theorem lower_iff (p : Split R) (cs : Store A D R) (v : Slot D R → Option A) :
     (lower p cs).ok v ↔ Models (decode p v) cs :=
   (batch_iff _ _).trans (models_sub _ _ _)
