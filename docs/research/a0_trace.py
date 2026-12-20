@@ -205,35 +205,54 @@ def compare(lines):
     return stats
 
 
+# Production.Crossing.four in insertion order, then balanced_refuses.
+BALANCED = (
+    ("bind", 0, 2, 1, 1),
+    ("other", 2, 1, 0, 1),
+    ("other", 1, 2, 0, 1),
+    ("bind", 1, 3, 2, 1),
+    ("other", 3, 2, 0, 0),
+)
+
+
 def check_probe(lines, historical, steps):
     require(lines, "no rank edges in probe")
-    if lines[-1] == "cut":
-        rows = lines[:-1]
-        require(len(rows) == steps, "incomplete prefix")
-        compare(rows)
-        names = {}
-        for i, row in enumerate(rows):
-            tag, u, v, k, bit = row.split()[:5]
-            require(tag == "bind" and bit == "1" and int(k) == (1 if i == 0 else 2), row)
-            require(names.setdefault(i, u) == u and names.setdefault(i + 2, v) == v, row)
-        require(len(set(names.values())) == len(names), "reused chain head")
-        print("shifted equalities: observed the predicted growing prefix of", steps, "bindings")
+    cut = lines[-1] == "cut"
+    rows = lines[:-1] if cut else lines
+    if historical:
+        require(cut and len(rows) == steps, "expected a growing prefix at the archived revision")
+        expected = (("bind", i, i + 2, 1 if i == 0 else 2, 1) for i in range(steps))
     else:
-        require(not historical, "unexpected stop at the archived revision")
-        require(compare(lines)["refused"] == 1 and lines[-1].split()[4] == "0",
-                "no rank-graph rejection of shifted pair")
-        print("shifted equalities: rank guard refused edge", len(lines))
+        expected = BALANCED[:steps]
+        require(cut == (steps < len(BALANCED)) and len(rows) == len(expected),
+                "expected a balanced prefix with refusal on the fifth edge")
+    compare(rows)
+    names = {}
+    for row, (kind, x, y, weight, accepted) in zip(rows, expected):
+        tag, u, v, k, bit = row.split()[:5]
+        require((tag, int(k), int(bit)) == (kind, weight, accepted), row)
+        require(names.setdefault(x, u) == u and names.setdefault(y, v) == v, row)
+    require(len(set(names.values())) == len(names), "reused chain head")
+    if historical:
+        print("shifted equalities: observed the predicted growing prefix of", steps, "bindings")
+    elif cut:
+        print("shifted equalities: matched the first", steps, "edges of the repaired trace")
+    else:
+        print("shifted equalities: rank guard refused edge", len(rows))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rev", default="HEAD", help="trusted local commit to build")
     parser.add_argument("--steps", default=20, type=int, help="length of the observed prefix")
+    parser.add_argument("--expect", choices=("growing", "balanced"),
+                        help="default: growing at the archived revision, balanced elsewhere")
     args = parser.parse_args()
     require(args.steps > 0, "a nonempty prefix is required")
     with tempfile.TemporaryDirectory(prefix="rank-") as directory:
         rev, traces = capture(Path(directory), args.rev, args.steps)
-    check_probe(traces.pop(PROBE), rev == BASE, args.steps)
+    historical = rev == BASE if args.expect is None else args.expect == "growing"
+    check_probe(traces.pop(PROBE), historical, args.steps)
     for name, lines in traces.items():
         stats = compare(lines)
         for kind in ("deficit", "anchor", "align", "bind"):

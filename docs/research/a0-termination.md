@@ -101,7 +101,12 @@ replacing its body and golden. The observer stops **before** the next edge
 after the requested prefix. The archived run matched all 20 bindings.
 The run on the repaired revision `bb14b2599` rejected the fifth edge.
 The requested length applies only to the observer. The solver uses no
-cutoff. Use `--rev HEAD` to test the current checkout's committed revision.
+cutoff. At the archived revision the observer expects a growing chain.
+Every other revision defaults to the repaired trace. It checks the first
+four edges against `Crossing.four` up to renaming, even on a short prefix,
+and requires refusal on the fifth if reached. Use `--expect growing` to
+probe another pre-repair commit, including a checkout without the guard
+patch. Use `--rev HEAD` to test the current checkout's committed revision.
 
 The observer compares every attempted edge with a path search for a
 positive cycle. It checks all changes to the potential map against
