@@ -9,3 +9,4 @@ import Shape.Deferred
 import Shape.DeferredQueue
 import Shape.Preflight
 import Shape.DeferredControls
+import Shape.Closing
