@@ -165,3 +165,23 @@ test independent of the product size. Accept if the row list is empty, the
 column list has at most one distinct entry, or all taps have the same right
 label. This requires only linear scans of the columns and taps with
 constant-time labels and equality. No score data or output loop is needed.
+
+## Checking the predictions against OCaml
+
+[gate_layouts.ml](../../test/operations/gate_layouts.ml) joins the two backward
+`Where` scatters by their actual mask addresses and checks that the resulting
+triples recover the forward event multiset. This keeps duplicate occurrences
+and avoids assuming a common traversal order. Five small contractions compare
+the materialized gates and gradients with direct recomputation. For each one,
+the experiment also checks every inferred implication against all binary
+inputs and replays both scatters with the packed mask.
+
+In the constant-offset matrix example the existing mask has 12 cells
+(48 logical bytes). Packing needs 4 (16 bytes at the same precision).
+With tap-dependent offsets both need 12. These sizes exclude the address map
+and all other tensors. Only the original assignment runs in the backend.
+
+The binary32 control gives a reason to keep this optimization experimental.
+Adding 0 to scores 1 and 0 gives a unique winner. Adding 2^24 to both and
+rounding each sum to nearest even gives a tie. Even though the column adds
+one common offset, the gate can depend on the column in floating point.
