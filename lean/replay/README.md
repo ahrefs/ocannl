@@ -84,8 +84,9 @@ capture 7 and successful result 7.
 OCANNL's [session protocol](../../docs/shape_inference.md#session-consistency-closure-taint-and-rewind-gh-ocannl-1301)
 has a much larger mutable frontier. This model assumes a usable checkpoint
 and represents all persistent inference state by equalities. It omits graph
-effects, stale handles, refused rewinds and closure commits. Definition checks
-here ignore caller constraints, including existing parameter sizes. The
+effects, stale handles, refused rewinds and closure commits. The basic client
+above ignores caller constraints at definition. The contextual variant
+below accounts for existing parameter sizes. The
 automatic OCaml scheme checks a call and still runs its body. This experiment
 isolates when a summary can replace fresh equality inference, without
 validating that replacement for the full implementation.
@@ -121,3 +122,49 @@ open until some constraint supplies a size.
 The client supplies its required axes and may repeat them. This policy
 captures the obligation to determine dimensions. It does not reproduce
 OCANNL's defaults for unconstrained broadcast axes.
+
+## Three protocols and the phase of failure
+
+[Protocols.lean](Replay/Protocols.lean) compares one closure under three
+protocols. All three use caller checkpoints around attempts, then finish
+with a single closing boundary.
+
+* **Off** builds the body's equations afresh at every call.
+* **Explicit instance** checks the definition and replays the summary at
+  each call, including ties to the supplied result.
+* **Automatic check** checks the definition and tests the summary with the
+  formal result hidden. If this test passes, the body still runs afresh.
+
+`definable_iff` characterizes the eager definition check. Some assignment to
+the caller must admit a concrete evaluation with the same parameter sizes.
+Repeated uses of an external capture share one size while tracing, but its
+current caller value stays out of the trace. At application the check reads
+the caller's capture too. `precheck_iff` makes precise which inputs are
+shared. These distinctions model the reference inputs in
+[Shape.Scheme](../../tensor/shape.ml) and the speculative check in
+[Tensor.Scheme](../../tensor/tensor.ml).
+
+`check_run` proves the precheck preserves the recovered history of fresh
+inference. It cannot reject a successful application. It can pass when
+the caller's result port conflicts with the body. The formal result must be
+hidden *before* plugging in actual ports to avoid accidentally quantifying
+away an input that aliases the result.
+
+For every finite script, `automatic_explicit` proves the eager protocols give
+identical observations, including the final concrete readback or its failure.
+`automatic_off_iff` identifies exactly when the off protocol has the same
+observations. The definition must be admissible. An unused closure trying
+to contract a width-5 parameter against size 4 already separates the modes.
+
+[ProtocolControls.lean](Replay/ProtocolControls.lean) and
+[the OCaml experiment](../../test/operations/scheme_replay_history.ml) use two
+copies of the first axis with one shared capture and contract the second
+against a parameter of width 5. The calls (3,4), (7,5), (3,5), (7,5) fail,
+succeed, fail and succeed respectively. Both successful results close to 7.
+The OCaml experiment also observes that the failed first call leaves the
+capture at 3 with schemes off and unset with the automatic check. Inspecting
+the dirty state, taint or invocation counts distinguishes the protocols before
+rewind. The theorem compares application verdicts and recovered observations
+only. The Lean control with no shared capture accepts the third call too.
+The proofs assume exact equality solving at each step, so they do not predict
+the phase of failures deferred by the staged OCaml solver.
