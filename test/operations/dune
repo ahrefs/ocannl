@@ -9734,6 +9734,17 @@
  (modules gather_table_placement)
  (libraries base ocannl arrayjit.verdict ll_test arrayjit.ir arrayjit.utils))
 
+(test
+ (name gate_layouts)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules gate_layouts)
+ (libraries base ocannl stdio arrayjit.verdict arrayjit.context arrayjit.ir)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 ; Post-wave task post-1-task-12 follow-up (lukstafi/ocannl-staging#1581): a test reads the GC
 ; through Gc_witness. Every .ml under test/ is parsed, and a forced major collection or a weak
 ; observer outside test/support/gc_witness.ml is refused; the reader's closed list of forms, and
