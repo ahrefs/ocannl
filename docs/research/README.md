@@ -13,6 +13,7 @@ Two kinds of entries:
 
 | Entry | Points to | Topic |
 |---|---|---|
+| [a1-a2-revision-plan.md](a1-a2-revision-plan.md) | (regular file) | Proposed theorems and [executable checks](review_checks.py) following the [first manuscript reviews](../../archive/docs/reviews/README.md) |
 | [a2-related-work.md](a2-related-work.md) | (regular file) | Rounded tropical predicates and direct backward storage |
 | `tinygrad-deep-dive.md` | (regular file) | tinygrad architecture comparison; article at `docs/blog/a-range-is-not-its-shape.md` |
 | `distro-feasibility-study.md` | (regular file) | DisTrO/DeMo distributed training feasibility (#278) |
