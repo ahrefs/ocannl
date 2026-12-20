@@ -292,3 +292,69 @@ reads zero on a common consumer, yet can rule out other consumers.
 `event_iff` connects these address calculations to the generated tuples.
 The proof of necessity sets one of the displaced loop coordinates to 1
 and all others to 0, isolating the changed read even at repeated widths.
+
+## Reconstructing local iteration after global closing
+
+[Program.lean](Shape/Program.lean) studies a finite program of row bindings
+followed by contraction uses. A literal row can contain named positive
+widths and broadcast tops. An identity declaration refers to a previous
+binding and puts a fixed number of fresh names on each side of one named
+ellipsis. A use names one operand and supplies a consumer row of positive
+constants or named widths. Names for widths are global. A binding can have
+arbitrarily many users. Each contraction computes one reduction at a fixed
+outer position.
+
+The two evaluations meet at `execution` for **every** proposed width
+substitution, including those that fail.
+
+1. Infer symbolic rows by clamping the marker in each identity. Collect
+   equations from every use before looking up any named width. Closing
+   checks the shared equations and keeps the closed marked rows.
+2. With those rows, re-read each use independently. Label its consumer
+   axes by position, derive the operand labels and pins and check their
+   extents. Run the resulting loop nest with a fresh index environment.
+3. For comparison, substitute into the original declarations first and
+   remove and splice the captured flanks. Check fit by expanding the
+   resulting operand. [Contraction.lean](Shape/Contraction.lean) independently
+   enumerates **all** pairs of physical addresses in lexicographic order,
+   keeping only pairs that agree at the required flanks with zeroes at
+   broadcast tops. This reference has no input of projection classes.
+
+`close_iff` connects symbolic inference with direct declaration replay and
+acceptance of every use. `reconstruct` guarantees a local plan per use on
+successful closing. `bounded` proves a physical bound for every coordinate
+in each generated pair. `ordered` proves equality of the ordered address
+lists. Thus `execution` includes rejection and arbitrary stateful folds,
+even when changing the order would change the answer.
+
+## What must a shared binding retain?
+
+[Sharing.lean](Shape/Sharing.lean) proves `clients`. Fix the width
+substitution and export all the bindings of two successfully checked
+programs in order. Every possible new client has the same outcome on
+either list of bindings **if and only if** their lists of signatures
+agree. A signature consists of the flat pattern and its expansion by one
+wildcard. The client may introduce further identities and literals, use
+any available binding repeatedly and observe each contraction by a fold.
+It sees the new results or rejection. It cannot inspect the old results,
+raw marker positions or tensor contents outside the supplied fold.
+
+For sufficiency, clamping two marker positions to the same interval
+either coincides or crosses a subblock of the original difference. A
+difference consisting only of broadcast tops therefore remains invisible.
+For necessity, a single literal consumer distinguishes unequal signatures
+even if its accumulator ignores every address. A missing binding fails on
+every probe, while a present one always admits a literal consumer. The
+eight-probe test per corresponding pair of rows consequently suffices for
+all these clients.
+
+The shared example in
+[test_marker_composition.ml](../../test/einsum/test_marker_composition.ml)
+uses a middle-marked [3,5] twice, then its left-marked view. The first
+output elements are 9270, 37215 and 7770 in both Lean evaluators.
+The [3,9,5] and [9,3,5] consumers cannot use the same split. An explicit
+view for the latter makes the pair valid. The fragment fixes the ranks of
+literals and consumers and uses the inherited marker policy. It excludes
+general einsum equations, open input ranks, feeding contraction results
+into further contractions, the OCaml solver implementation and backend
+reordering.
