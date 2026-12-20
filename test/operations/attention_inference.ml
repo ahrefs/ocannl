@@ -149,51 +149,52 @@ let run ~full ~depth batch =
   (y, !layers, Shape.registration_counts (), edges, Row.trial_replays (), times)
 
 let model ~full ~depth batch =
-  let y, layers, c, edges, trials, _ = run ~full ~depth batch in
   let label = Printf.sprintf "%s batch rank %d depth %d" (variant full) (List.length batch) depth in
-  p
-    (label ^ " one closure, four fresh weights per block")
-    (c.closures = 1 && Set.length y.params = 4 * depth);
-  let ports = List.concat layers in
-  p_all (label ^ " closed shapes and markers") ports ~f:(shape_ok batch);
-  if depth = 1 then List.iter ports ~f:(export full (List.length batch));
-  Stdio.eprintf "A0_COST %s %d %d %d %d %d %d %d %d %d %d (not part of the golden)\n" (variant full)
-    (List.length batch) depth c.inline_registrations c.inline_constraints c.closure_constraints
-    edges c.rank_search_visits c.row_visit_emissions c.subst_visits trials;
-  (* Keep time out of the verdict. Each measured run builds a fresh stack from scratch. *)
-  if List.equal Int.equal batch [ 2; 3 ] then
-    for rep = 1 to 7 do
-      let _, _, _, _, _, (registration, publication, closure) = run ~full ~depth batch in
-      Stdio.eprintf "A0_MS %s %d %d %.6f %.6f %.6f (not part of the golden)\n" (variant full) depth
-        rep (1000. *. registration) (1000. *. publication) (1000. *. closure)
-    done
+  Verdict.case label (fun () ->
+      let y, layers, c, edges, trials, _ = run ~full ~depth batch in
+      p
+        (label ^ " one closure, four fresh weights per block")
+        (c.closures = 1 && Set.length y.params = 4 * depth);
+      let ports = List.concat layers in
+      p_all (label ^ " closed shapes and markers") ports ~f:(shape_ok batch);
+      if depth = 1 then List.iter ports ~f:(export full (List.length batch));
+      Stdio.eprintf "A0_COST %s %d %d %d %d %d %d %d %d %d %d (not part of the golden)\n"
+        (variant full) (List.length batch) depth c.inline_registrations c.inline_constraints
+        c.closure_constraints edges c.rank_search_visits c.row_visit_emissions c.subst_visits trials;
+      (* Keep time out of the verdict. Each measured run builds a fresh stack from scratch. *)
+      if List.equal Int.equal batch [ 2; 3 ] then
+        for rep = 1 to 7 do
+          let _, _, _, _, _, (registration, publication, closure) = run ~full ~depth batch in
+          Stdio.eprintf "A0_MS %s %d %d %.6f %.6f %.6f (not part of the golden)\n" (variant full)
+            depth rep (1000. *. registration) (1000. *. publication) (1000. *. closure)
+        done)
 
 (* Use a separate source for V. Pair each change with an independent source of the original shape.
    The rejection claims describe the implementation's commitments. Some wider choices in the
    declarative fragment have a different verdict. *)
 let control ~full batch mismatch =
-  Tensor.unsafe_reinitialize ();
-  let x = input [ 2; 3 ] in
-  let source = input batch in
   let label =
     Printf.sprintf "%s V batch [%s]" (variant full)
       (String.concat ~sep:"," (List.map batch ~f:Int.to_string))
   in
-  let close () =
-    let y, _ = block ~full x source in
-    Shape.to_dims y.Tensor.shape
-  in
-  match mismatch with
-  | None -> p (label ^ " still closes") (Array.equal Int.equal (close ()) [| 2; 3; 8 |])
-  | Some (a, b) ->
-      let trace =
-        match close () with
-        | exception Row.Shape_error (_, trace) -> trace
-        | _ -> failwith (label ^ " unexpectedly accepted")
+  Verdict.case label (fun () ->
+      Tensor.unsafe_reinitialize ();
+      let x = input [ 2; 3 ] in
+      let source = input batch in
+      let close () =
+        let y, _ = block ~full x source in
+        Shape.to_dims y.Tensor.shape
       in
-      p_exists (Printf.sprintf "%s conflict between %d and %d" label a b) trace ~f:(function
-        | Row.Dim_mismatch [ Row.Dim x; Row.Dim y ] -> (x.d = a && y.d = b) || (x.d = b && y.d = a)
-        | _ -> false)
+      match mismatch with
+      | None -> p (label ^ " still closes") (Array.equal Int.equal (close ()) [| 2; 3; 8 |])
+      | Some (a, b) ->
+          let trace =
+            match close () with exception Row.Shape_error (_, trace) -> trace | _ -> []
+          in
+          p_exists (Printf.sprintf "%s conflict between %d and %d" label a b) trace ~f:(function
+            | Row.Dim_mismatch [ Row.Dim x; Row.Dim y ] ->
+                (x.d = a && y.d = b) || (x.d = b && y.d = a)
+            | _ -> false))
 
 let () =
   Tensor.For_testing.set_op_shape_schemes (Some `Off);
