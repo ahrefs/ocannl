@@ -214,4 +214,140 @@ example : accepts [some 2, some 9] ⟨[some 2], []⟩ ∧
 #print axioms mutual_iff
 #print axioms shift_iff
 
+section Elimination
+
+open Caps (Summary summarize)
+
+private theorem checks_trans {x y z : Word A} (h : checks x y) (g : checks y z) :
+    checks x z := by
+  induction z generalizing x y with
+  | nil => simp [checks]
+  | cons a z ih =>
+    cases y with
+    | nil => simp [checks] at g
+    | cons b y =>
+      cases x with
+      | nil => simp [checks] at h
+      | cons d x =>
+        refine ⟨?_, ih h.2 g.2⟩
+        rcases g.1 with ha | ha
+        · exact .inl ha
+        · rw [← ha]
+          exact h.1
+
+private theorem strengthen {x y : Word A} {w : Row A}
+    (len : x.length = y.length) (h : checks x y) (g : accepts y w) : accepts x w := by
+  unfold accepts fits at *
+  rw [len]
+  exact ⟨g.1, checks_trans h g.2⟩
+
+private theorem check_reverse {x y : Word A} (len : x.length = y.length) (h : checks x y) :
+    checks x.reverse y.reverse := by
+  induction y generalizing x with
+  | nil => simp [checks]
+  | cons b y ih =>
+    cases x with
+    | nil => simp [checks] at h
+    | cons a x =>
+      simp only [List.length_cons, Nat.succ.injEq] at len
+      rw [List.reverse_cons, List.reverse_cons, split]
+      refine ⟨extend _ _ _ (ih len h.2), ?_⟩
+      rw [List.length_reverse, ← len, ← List.length_reverse (as := x), List.drop_left]
+      exact ⟨h.1, by simp [checks]⟩
+
+private theorem check_take (x : Word A) (n : Nat) : checks x (x.take n) := by
+  rw [← restrict _ _ n (by simp; omega)]
+  exact self _
+
+/-- The most informative middle row at this split. The front and back
+views have already joined all incoming bounds, independently. -/
+def candidate (s : Summary A) (k m : Nat) : Row A :=
+  ⟨s.front.take k, (s.back.take m).reverse⟩
+
+private theorem principal (s : Summary A) (e : Row A) (h : s.admits e.left e.right) :
+    checks (candidate s e.left.length e.right.length).flat e.flat := by
+  obtain ⟨len, l, r⟩ := h
+  simp only [candidate, Binding.Row.flat, split]
+  refine ⟨extend _ _ _ ((restrict _ _ _ (Nat.le_refl _)).mpr l), ?_⟩
+  have cut {p q : Word A} {n : Nat} (hp : p.length = n) : (p ++ q).drop n = q := by
+    rw [← hp, List.drop_left]
+  rw [cut (by simp; omega)]
+  have hrev := check_reverse (x := s.back.take e.right.length) (y := e.right.reverse)
+    (by simp [← s.balanced]; omega)
+    ((restrict _ _ _ (by simp)).mpr r)
+  simpa using hrev
+
+/-- Project a free row with a fixed marker and rank. One common
+candidate suffices even for an arbitrary family of outgoing edges. -/
+theorem fixed_split (s : Summary A) (out : List (Row A)) (k m : Nat) :
+    (∃ e : Row A, e.left.length = k ∧ e.right.length = m ∧
+      s.admits e.left e.right ∧ ∀ w ∈ out, accepts e.flat w) ↔
+    k + m ≤ s.front.length ∧ ∀ w ∈ out, accepts (candidate s k m).flat w := by
+  constructor
+  · rintro ⟨e, rfl, rfl, ok, edges⟩
+    have len := ok.1
+    refine ⟨len, fun w hw => strengthen ?_ (principal s e ok) (edges w hw)⟩
+    simp [Binding.Row.flat, candidate, ← s.balanced]
+    omega
+  · rintro ⟨len, edges⟩
+    refine ⟨candidate s k m, ?_, ?_, ?_, edges⟩
+    · simp [candidate]; omega
+    · simp [candidate, ← s.balanced]; omega
+    · simp only [candidate, Caps.Summary.admits, List.reverse_reverse, List.length_take,
+        List.length_reverse]
+      exact ⟨by omega, check_take _ _, check_take _ _⟩
+
+/-- Simultaneously eliminate all uses of a bare intermediate between a
+nonempty finite family of ground results and finitely many operands.
+Enumerate one pair of lengths for all edges. -/
+theorem project [DecidableEq A] (c : Word A) (cs : List (Word A)) (out : List (Row A)) :
+    (∃ e : Row A, (∀ x ∈ c :: cs, accepts x e) ∧ ∀ w ∈ out, accepts e.flat w) ↔
+    ∃ k m, (∀ x ∈ c :: cs, k + m ≤ x.length) ∧
+      ∀ w ∈ out, accepts (candidate (summarize c cs) k m).flat w := by
+  simp only [← Caps.rank_iff, ← fixed_split]
+  constructor
+  · rintro ⟨e, incoming, outgoing⟩
+    exact ⟨_, _, e, rfl, rfl, (Caps.summarize_iff _ _ _ _).mpr incoming, outgoing⟩
+  · rintro ⟨_, _, e, _, _, incoming, outgoing⟩
+    exact ⟨e, (Caps.summarize_iff _ _ _ _).mp incoming, outgoing⟩
+
+#print axioms fixed_split
+#print axioms project
+
+/-- A single trailing demand can force a middle of rank one less
+than the input, with no rank bound as a function of the output alone.
+The last atom of every nonempty suffix is b. Only the prefix ending
+at a witnesses the outgoing comparison. -/
+theorem forced_rank (a b : A) (ne : b ≠ a) (n k m : Nat) :
+    let c := List.replicate n (some b) ++ [some a, some b]
+    (∃ e : Row A, e.left.length = k ∧ e.right.length = m ∧
+        accepts c e ∧ accepts e.flat ⟨[], [some a]⟩) ↔
+      k = n + 1 ∧ m = 0 := by
+  intro c
+  have cut := fixed_split (Caps.single c) [⟨[], [some a]⟩] k m
+  simp only [Caps.single_iff, List.forall_mem_singleton] at cut
+  unfold accepts
+  unfold accepts at cut
+  rw [cut]
+  simp only [candidate, Caps.single, Binding.Row.flat, c, List.length_append, List.length_cons,
+    List.length_nil, List.length_replicate, fits_iff, List.reverse_append, List.reverse_reverse,
+    List.reverse_replicate]
+  cases m with
+  | succ m =>
+    simp [checks, ne]
+  | zero =>
+    by_cases h : k ≤ n
+    · rw [List.take_append_of_le_length (by simp [h]), List.take_replicate, Nat.min_eq_left h, List.reverse_replicate]
+      cases k with
+      | zero => simp
+      | succ k => simp [List.replicate_succ, checks, ne]; omega
+    · have g : n + 1 ≤ k := by omega
+      by_cases he : k = n + 1
+      · subst k
+        simp [List.take_append, checks]
+      · rw [List.take_of_length_le (by simp; omega)]
+        simp [checks, ne, he]
+#print axioms forced_rank
+
+end Elimination
 end Shape.Forwarding

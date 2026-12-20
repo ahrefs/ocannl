@@ -44,3 +44,30 @@ set of incoming comparisons exactly when the entire block is top
 that explicitly asks for marked identity can still tell the difference.
 A symbolic solver would need evidence valid in every remaining
 valuation before using the shortcut.
+
+## Elimination with shared witnesses
+
+Let a fresh hidden middle `e` have a nonempty family of incoming
+ground words and any finite family of outgoing ground marked rows.
+These comparisons must be its only uses. At a chosen split `(k, m)`,
+compute the summary `(P, S)` from [Caps](../../lean/shape/Shape/Caps.lean)
+by joining from both ends. The first `k` entries of `P` followed by
+the first `m` entries of `S` in reverse are the most informative
+possible flat middle. Any other admissible middle at that split
+only weakens axes to top. This candidate accepts every outgoing edge
+that any other such middle can accept (`fixed_split`).
+
+Consequently one can eliminate the middle exactly by enumerating
+`k + m` up to the shortest input rank and testing all outgoing rows
+against **the same** candidate (`project`). For a single input this
+deletes the contiguous gap between a prefix and a suffix. There is no
+assumption about a preferred closing policy. Binding the middle visibly,
+or adding other uses, changes the projection problem.
+
+The rank search cannot be bounded from the outgoing rank alone.
+For distinct exact atoms `a,b`, take input `bⁿ a b` and the single
+outgoing row `◇a`. The sole possible split is `(n+1, 0)` (`forced_rank`).
+Every nonempty suffix ends in `b`, and the prefix ending in `a` is
+unique. The smallest instance with `n=0` gives the essential shape of
+#2982. The property for all `n` precludes truncating the search
+at the rank of the outgoing operand.
