@@ -476,3 +476,11 @@
  (package neural_nets_lib)
  (modules cache_plant_ctx)
  (libraries base arrayjit.ir arrayjit.context test_utils))
+
+(library
+ (name tropical_routes)
+ (package neural_nets_lib)
+ (modules tropical_routes)
+ (libraries base ocannl arrayjit.ir)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
