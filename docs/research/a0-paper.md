@@ -26,13 +26,31 @@ same y cannot supply both. A rank checker gives 2 for y and its local
 label, satisfying every rank requirement. Checking each use with a fresh
 copy of y would incorrectly accept the graph.
 
-Put the [three placements](a0-generation.md#one-permutation-two-consumers)
+Put the [three placements](a0-generation.md)
 beside the code. Then take b away. The remaining graph has a solution,
 yet inheriting the leading gap from x loses it. Writing
 `"i,..r..,j => i,..r..,j"` makes the successful middle placement
 available in the implementation. Show the executed coordinates for
 that control once. The paper's question is which assignments the solver
 has preserved on the way there.
+
+Return to running code at the first forwarding theorem. The
+[two-ReLU probe](../../test/einsum/test_row_marker_chain.ml) builds
+`e = relu w` and `v = relu e`. Give w offsets zero and one. Pin
+v to ◇[2,9], e to [2]◇ and w to ◇[2]. The pins arrive in six orders.
+The expected output is nine zeros followed by nine ones. A scalar broadcast of either offset fails on half the cells. Show the results of the cc runs side by side.
+
+| Compiler | v pinned last (ewv, wev) | Other four orders |
+|---|---|---|
+| `b836df50b` | Both rejected on 9 versus 2 | All 18 cells correct in each run |
+| `82a5a4376` | All 18 cells correct in each run | All 18 cells correct in each run |
+
+Reproduce with `OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc build @test/einsum/runtest-test_row_marker_chain`.
+On the baseline, inspect the two rejection lines in the harness log.
+Its golden deliberately permits either outcome for those two orders.
+The new golden requires the shapes, marker positions and actual values.
+The direct comparison of v with w is still a rejection control. This
+experiment covers the stated pins and graph only.
 
 ## Proposed main argument
 
@@ -49,7 +67,7 @@ has preserved on the way there.
    accepts ◇[3]. Develop the shortest rank and the two arrays of joins.
    Prove their canonicity, the exact criterion for a single ordinary
    bound, and why two always suffice with sharp maximum rank 2m.
-   [Caps](a0-solver.md#ground-caps) is about ground incoming results.
+   [Caps](a0-solver.md) is about ground incoming results.
    The implementation retains comparisons when axes remain unresolved.
 3. **What can be forwarded?** Show [2,9] ≼ [2]◇ ≼ ◇[2]. The shortcut
    compares 9 with 2. Derive the [criterion for a direct shortcut](a0-forwarding.md)
@@ -69,7 +87,7 @@ has preserved on the way there.
    This eliminates one isolated ground neighborhood. Extra constraints
    on the middle change the problem.
 5. **When can search stop?** A supplied rank box first gives a
-   [decision procedure](a0-solver.md#certified-search). Now ask where a
+   [decision procedure](a0-solver.md). Now ask where a
    box comes from. Show the periodic word equation x[5,3] ≈ [3,5]x.
    Rank zero passes the length equation and fails the word equation.
    Prove the [finite witness bound](a0-small-model.md) by deleting
@@ -91,8 +109,8 @@ has preserved on the way there.
 |---|---|---|
 | Does a real use observe the difference? | [OCaml placement probes](../../test/einsum/test_marker_composition.ml), including executed reads | Walk through one larger shared model. Use the workshop attention example with the shapes captured at each use. Identify each excluded feature. |
 | What goes wrong if a bound is forgotten? | [Replay corpus](../../test/einsum/test_row_cap_replay.ml) with 120,938 generated cases across overlapping alphabets. Before the repair, 1,440 invalid bindings and 11,850 rejected valid witnesses. After it, zero of either. | Report the rank domains, registration orders, controls and oracle. Include retained obligations and solve cost on actual models. |
-| Can direct forwarding change an answer? | [Marker chain](../../test/einsum/test_row_marker_chain.ml) and the formal fork | Report the six registration schedules and distinguish a rejected program from a published but invalid shape. Rerun against a named compiler revision. |
-| Does finite decision settle a truly unbounded instance? | The periodic family has a proved rank cutoff of 31. The symbolic reference checks 528 splits. | State that direct ground enumeration would cover 29,185,067,974,416,496 marked words. Give separate evidence for the symbolic implementation. |
+| Can direct forwarding change an answer? | [Marker chain](../../test/einsum/test_row_marker_chain.ml) and the formal fork | Repeat on the eventual release revision and distinguish a rejected program from a published but invalid shape. |
+| Does finite decision settle a truly unbounded instance? | The periodic family has a proved rank cutoff of 31. The symbolic reference checks 528 splits on the joint negative case. | The corresponding ground space has 29,185,067,974,416,496 marked words. Contrast this with the immediate positive control in Lean, which stops at the first witness. Give separate evidence for symbolic search. |
 | How far does termination correspondence go? | The rank observer compares insertions and potential changes with independent graph algorithms. | Report the missing binding paths as well as the matches. A failed run and a successful one with a deferred sibling have different interpretations. |
 
 ## How to use the two seed documents
