@@ -55,6 +55,23 @@ Several such requests may overlap. The Lean worklist commits growth atomically
 and does not model dimension processing, newly generated comparisons, search
 or rollback.
 
+## Overlapping template requests
+
+[Deferred.lean](Shape/Deferred.lean) models the deficit arm of
+`solve_row_ineq` in [row.ml](../../tensor/row.ml). It names each cached
+head by the parent and the signed trailing and leading differences,
+within one uninterrupted cache lifetime. A signed key `(k+1, -k)`
+exposes just one trailing position for every natural k. The exposure
+alone cannot identify the key.
+
+A rank model of the input variables extends recursively to those names.
+`split` proves the deficit and anchor edges, the equality queued for
+later and the replacement inequality. It also charges the deficit to
+the inequality immediately, even on a cache hit. `replace_job` shows
+that substituting a rank-correct binding preserves full ranks and can
+only decrease the outstanding charge. This includes substitution into
+an earlier, still pending request.
+
 ## Computing an operation on closed shapes
 
 [Projection.lean](Shape/Projection.lean) starts with **operation-local** class
