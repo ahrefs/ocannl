@@ -478,7 +478,7 @@ theorem unbounded (a k : Nat) :
     omega
 
 /-- The complete solver's verdict on the pair, without running exponential
-enumeration. Even on success there is no uniform bound on the skew. -/
+enumeration. On success the skew across all models is unbounded. -/
 theorem joint (a b : Nat) :
     (Decision.solve (bound 2 2 (Decision.alphabet (pair a b)).length) (pair a b)).isSome = true
       ↔ a = b := by
@@ -492,4 +492,344 @@ theorem joint (a b : Nat) :
 #print axioms unbounded
 #print axioms joint
 end Control
+
+/-! ## Directed trees
+
+Forward a position to each child. A prefix retains its position, a
+suffix subtracts the gap, and the gap itself switches off the whole
+subtree. A short margin protects the next projection even when the
+explicit flank widths differ. -/
+
+namespace Tree
+
+private def project (F d : Nat) (r : Row A) : Option Nat → Option Nat
+  | none => none
+  | some p =>
+    if p+F+F ≤ r.left.length then some p
+    else if r.left.length+d ≤ p then some (p-d) else none
+
+private def changeRow (r : Row A) : Option Nat → Option Nat → Row A
+  | some p, some q => shrink p q r
+  | _,_ => r
+
+private inductive Output (F : Nat) (r : Row A) : Option Nat → Option Nat → Prop
+  | off : Output F r none none
+  | on {p q : Nat} (lt : p < q) (room : q+F+F ≤ r.flat.length)
+      (act : Move p q F 0 r (shrink p q r) 0) : Output F r (some p) (some q)
+
+private theorem Output.local {r : Row A} {p q : Option Nat} (h : Output F r p q) :
+    Local F r (changeRow r p q) := by
+  cases h with
+  | off => exact .same
+  | on _ _ m => exact m.valid
+
+/-- Two starts through the same band on a leaf induce a valid pair
+of starts for treating the leaf as a result itself. -/
+private theorem step (r : Row A) (pos : 0 < F) (lt : i < j) (long : j+F+F ≤ r.flat.length+d)
+    (eq : tag F d i r = tag F d j r) :
+    Output F r (project F d r (some i)) (project F d r (some j)) ∧
+    ∃ e, Move i j F d r
+      (changeRow r (project F d r (some i)) (project F d r (some j))) e := by
+  simp only [tag] at eq
+  split at eq <;> split at eq <;> repeat' first | contradiction | split at eq
+  · simp only [project, ite_eq_left (show i+F+F ≤ r.left.length by omega),
+      ite_eq_left (show j+F+F ≤ r.left.length by omega), changeRow]
+    have same := Tag.left.inj eq
+    exact ⟨.on lt (by simp [Row.flat]; omega) (left_move r 0 lt (by omega) same),
+      d,left_move r d lt (by omega) same⟩
+  · have := Tag.nearLeft.inj eq
+    omega
+  · simp only [project, ite_eq_right (show ¬ i+F+F ≤ r.left.length by omega),
+      ite_eq_right (show ¬ j+F+F ≤ r.left.length by omega),
+      ite_eq_right (show ¬ r.left.length+d ≤ i by omega),
+      ite_eq_right (show ¬ r.left.length+d ≤ j by omega), changeRow]
+    exact ⟨.off,_,gap_move r lt (by omega) (by omega)⟩
+  · have := Tag.nearRight.inj eq
+    omega
+  · simp only [project, ite_eq_right (show ¬ i+F+F ≤ r.left.length by omega),
+      ite_eq_right (show ¬ j+F+F ≤ r.left.length by omega),
+      ite_eq_left (show r.left.length+d ≤ i by omega),
+      ite_eq_left (show r.left.length+d ≤ j by omega), changeRow]
+    have same := Tag.right.inj eq
+    refine ⟨.on (by omega) (by omega) ?_,d,right_move r lt (by omega) long same⟩
+    have out := right_move (F := F) (d := 0) (i := i-d) (j := j-d) r
+      (by omega) (by omega) (by omega) (by
+        rw [show i-d-(r.left.length+0) = i-(r.left.length+d) by omega,
+            show j-d-(r.left.length+0) = j-(r.left.length+d) by omega]
+        exact same)
+    exact out
+
+private def code (F d : Nat) (r : Row A) : Option Nat → Option (Nat ⊕ Tag A)
+  | none => none
+  | some p =>
+    if p+F > r.flat.length+d then none
+    else if p+F+F ≤ r.flat.length+d then some (.inr (tag F d p r))
+    else some (.inl (r.flat.length+d-(p+F)))
+
+private theorem good (r : Row A) (lt : i < j) (enough : j+F ≤ r.flat.length+d)
+    (h : code F d r (some i) = code F d r (some j)) :
+    j+F+F ≤ r.flat.length+d ∧ tag F d i r = tag F d j r := by
+  simp only [code, ite_eq_right (show ¬ i+F > r.flat.length+d by omega),
+    ite_eq_right (show ¬ j+F > r.flat.length+d by omega)] at h
+  split at h <;> split at h <;> simp at h <;> first | contradiction | omega | exact ⟨by omega,h⟩
+
+
+private theorem down {p q : Option Nat} {parent child : Row A}
+    (out : Output F parent p q) (pos : 0 < F)
+    (room : parent.flat.length ≤ child.flat.length + d + F)
+    (eq : code F d child p = code F d child q) :
+    Output F child (project F d child p) (project F d child q) := by
+  cases out with
+  | off => exact .off
+  | on lt far _ =>
+    obtain ⟨long,same⟩ := good child lt (by omega) eq
+    exact (step child pos lt long same).1
+
+private theorem preserve {g v : Val A D R} {p q : Option Nat} {y : R}
+    (pos : 0 < F) (dim : v.dim = g.dim)
+    (out : Output F (g.row x) p q)
+    (before : v.row x = changeRow (g.row x) p q)
+    (after : v.row y = changeRow (g.row y) (project F d (g.row y) p) (project F d (g.row y) q))
+    (eq : code F d (g.row y) p = code F d (g.row y) q)
+    (t u : Term A D R) (ht : t.hole = some x) (hu : u.hole = some y)
+    (wt : width t ≤ F) (wu : width u ≤ F)
+    (rank : (t.eval g).flat.length = (u.eval g).flat.length + d)
+    (h : (Constraint.fits t u).holds g) : (Constraint.fits t u).holds v := by
+  cases out with
+  | off =>
+    apply (Decision.agree g v _ (fun a _ => congrFun dim a) ?_).mpr h
+    intro z hz
+    simp [Decision.holes,ht,hu] at hz
+    rcases hz with rfl | rfl
+    · exact before
+    · exact after
+  | @on k l lt far act =>
+    have room : l+F ≤ (g.row y).flat.length+d := by
+      rw [rank_open g t ht,rank_open g u hu] at rank
+      omega
+    obtain ⟨long,same⟩ := good _ lt room eq
+    obtain ⟨e,m⟩ := (step _ pos lt long same).2
+    exact bridge_move (g := g) (v := v) dim
+      (by rw [before]; exact act) (e := e) (by rw [after]; exact m) t u ht hu wt wu lt rank h
+
+/-- Parent pointers point back to the unique result of each incoming
+comparison. The root points to itself only for bookkeeping. -/
+structure Layout (R : Type) where
+  root : R
+  parent : R → R
+  depth : R → Nat
+  bias : R → Nat
+
+variable {tree : Layout R}
+
+structure Valid (F : Nat) (tree : Layout R) (cs : Store A D R) : Prop where
+  positive : 0 < F
+  widths : ∀ c ∈ cs, Within F c
+  center : tree.parent tree.root = tree.root ∧ tree.depth tree.root = 0 ∧ tree.bias tree.root = F
+  cover : ∀ y, y = tree.root ∨ (tree.depth y = tree.depth (tree.parent y) + 1 ∧
+    ∃ t u, .fits t u ∈ cs ∧ Edge F (tree.parent y) tree.bias t u y)
+  uses : ∀ c ∈ cs, Own c ∨ ∃ t u y, y ≠ tree.root ∧ c = .fits t u ∧
+    Edge F (tree.parent y) tree.bias t u y
+
+private def gap (F : Nat) (tree : Layout R) (g : Val A D R) (y : R) :=
+  padding F (tree.parent y) tree.bias g y
+
+private theorem Valid.ranks (ok : Valid F tree cs) (sat : Models g cs) (y : R) :
+    (g.row y).flat.length + gap F tree g y + F = (g.row (tree.parent y)).flat.length + tree.bias y ∧
+    tree.bias y ≤ F+F := by
+  unfold gap padding
+  rcases ok.cover y with e | ⟨_,t,u,h,ht,hu,off⟩
+  · rw [e,ok.center.1,ok.center.2.2]
+    omega
+  · obtain ⟨lt,lu⟩ : width t ≤ F ∧ width u ≤ F := ok.widths _ h
+    have size := ((fits_gap _ _).mp (sat _ h)).1
+    rw [rank_open g t ht, rank_open g u hu] at size
+    omega
+
+private theorem Valid.depth_bound (ok : Valid F tree cs) (sat : Models g cs) (y : R) :
+    (g.row y).flat.length ≤ (g.row tree.root).flat.length + tree.depth y * F := by
+  suffices ∀ n, ∀ z, tree.depth z = n →
+      (g.row z).flat.length ≤ (g.row tree.root).flat.length + n*F from this _ y rfl
+  intro n
+  induction n with
+  | zero =>
+    intro z h
+    rcases ok.cover z with e | ⟨deep,_⟩
+    · simp [e]
+    · omega
+  | succ n ih =>
+    intro z h
+    rcases ok.cover z with e | ⟨deep,_⟩
+    · rw [e]; omega
+    · have := ih (tree.parent z) (by omega)
+      obtain ⟨a,b⟩ := ok.ranks sat z
+      rw [Nat.succ_mul]
+      omega
+
+private def path (F : Nat) (tree : Layout R) (g : Val A D R) (k : Nat) :
+    Nat → R → Option Nat
+  | 0, _ => some k
+  | n+1, y =>
+    let x := tree.parent y
+    project F (gap F tree g x) (g.row x) (path F tree g k n x)
+
+private def site (F : Nat) (tree : Layout R) (g : Val A D R) (k : Nat) (y : R) :=
+  path F tree g k (tree.depth y) y
+
+private def loc (F : Nat) (tree : Layout R) (g : Val A D R) (k : Nat) (y : R) :=
+  project F (gap F tree g y) (g.row y) (site F tree g k y)
+
+private theorem Valid.next (ok : Valid F tree cs) {y : R} (ne : y ≠ tree.root) (k : Nat) :
+    site F tree g k y = loc F tree g k (tree.parent y) := by
+  have deep := ((ok.cover y).resolve_left ne).1
+  rw [site,deep,path]
+  rfl
+
+
+private def colors (F : Nat) (xs : Word A) : List (Option (Nat ⊕ Tag A)) :=
+  [none] ++ (List.range F).map (fun n => some (.inl n)) ++
+    (tags F xs).map (fun t => some (.inr t))
+
+private theorem colors_mem (p : Option Nat) (r : Row A)
+    (s : ∀ a ∈ r.flat, a ∈ xs) : code F d r p ∈ colors F xs := by
+  cases p with
+  | none => simp [code,colors]
+  | some k =>
+    simp only [code,colors,List.mem_append,List.mem_singleton]
+    split
+    · exact .inl (.inl rfl)
+    split
+    · exact .inr (List.mem_map.mpr ⟨_, tag_mem s (by omega), rfl⟩)
+    · exact .inl (.inr (List.mem_map.mpr ⟨_,List.mem_range.mpr (by omega),rfl⟩))
+
+def states (F holes atoms : Nat) := (1 + F + (1 + atoms^F + atoms^F + (F+F) + F))^holes
+
+private def paint (F : Nat) (tree : Layout R) (g : Val A D R) (k : Nat) (y : R) :=
+  code F (gap F tree g y) (g.row y) (site F tree g k y)
+
+private theorem repeated (F : Nat) (tree : Layout R) (rs : List R) (all : ∀ y, y ∈ rs)
+    (s : Decision.Supported xs g) :
+    ∃ i j, i < j ∧ j ≤ states F rs.length xs.length ∧
+      ∀ y, paint F tree g i y = paint F tree g j y := by
+  let ys := words (colors F xs) rs.length
+  have eq : ys.length = states F rs.length xs.length := by
+    simp [ys, states, colors, tags, words_len]
+    congr 1
+    omega
+  let f (k : Nat) := rs.map (paint F tree g k)
+  have bounded (k : Nat) (_ : k ≤ ys.length) : f k ∈ ys := by
+    apply words_mem (by simp [f])
+    intro a ha
+    obtain ⟨x, _, rfl⟩ := List.mem_map.mp ha
+    exact colors_mem _ _ (s.2 x)
+  obtain ⟨i,j,h,b,e⟩ := repeat_at f ys bounded
+  exact ⟨i,j,h,by omega,fun x => List.map_eq_map_iff.mp e x (all x)⟩
+
+private theorem Valid.pump (ok : Valid F tree cs)
+    (rs : List R) (all : ∀ y, y ∈ rs)
+    (s : Decision.Supported xs g) (sat : Models g cs)
+    (long : states F rs.length xs.length + F + F ≤ (g.row tree.root).flat.length) :
+    ∃ v, Decision.Supported xs v ∧ Models v cs ∧
+      (v.row tree.root).flat.length < (g.row tree.root).flat.length := by
+  obtain ⟨i,j,lt,le,eq⟩ := repeated F tree rs all s
+  let v : Val A D R := ⟨g.dim,fun y =>
+    changeRow (g.row y) (loc F tree g i y) (loc F tree g j y)⟩
+  have atRoot (k : Nat) : site F tree g k tree.root = some k := by
+    rw [site,ok.center.2.1,path]
+  have rootEq := eq tree.root
+  unfold paint at rootEq
+  rw [atRoot,atRoot] at rootEq
+  obtain ⟨enough,same⟩ := good _ lt (by omega) rootEq
+  obtain ⟨active,e,m⟩ := step _ ok.positive lt enough same
+  have root : Output F (g.row tree.root) (loc F tree g i tree.root)
+      (loc F tree g j tree.root) := by
+    unfold loc
+    rw [atRoot,atRoot]
+    exact active
+  have strict : (v.row tree.root).flat.length < (g.row tree.root).flat.length := by
+    have z : gap F tree g tree.root = 0 := by
+      simp [gap,padding,ok.center.1,ok.center.2.2]
+    have delta := m.length
+    unfold v loc
+    simp only [atRoot]
+    omega
+  have acts (y : R) :
+      Output F (g.row y) (loc F tree g i y) (loc F tree g j y) := by
+    suffices ∀ n, ∀ z, tree.depth z = n →
+        Output F (g.row z) (loc F tree g i z) (loc F tree g j z) from this _ y rfl
+    intro n
+    induction n with
+    | zero =>
+      intro z hz
+      rcases ok.cover z with rfl | ⟨deep,_⟩
+      · exact root
+      · omega
+    | succ n ih =>
+      intro z hz
+      by_cases ne : z = tree.root
+      · subst z; exact root
+      have deep := ((ok.cover z).resolve_left ne).1
+      have a := ih (tree.parent z) (by omega)
+      have out : Output F (g.row (tree.parent z)) (site F tree g i z) (site F tree g j z) := by
+        rw [ok.next ne,ok.next ne]; exact a
+      have room := (ok.ranks sat z).1
+      exact down out ok.positive (by omega) (eq z)
+  refine ⟨v, ⟨s.1,fun y => (acts y).local.support (s.2 y)⟩, ?_, strict⟩
+  intro c hc
+  rcases ok.uses c hc with own | ⟨t,u,y,ne,rfl,ht,hu,off⟩
+  · exact own_move (g := g) (v := v) rfl c own ok.positive (fun y => (acts y).local)
+      (ok.widths c hc) (sat c hc)
+  · obtain ⟨wt,wu⟩ : width t ≤ F ∧ width u ≤ F := ok.widths _ hc
+    have out : Output F (g.row (tree.parent y)) (site F tree g i y) (site F tree g j y) := by
+      rw [ok.next ne,ok.next ne]; exact acts _
+    have before : v.row (tree.parent y) =
+        changeRow (g.row (tree.parent y)) (site F tree g i y) (site F tree g j y) := by
+      rw [ok.next ne,ok.next ne]
+    refine preserve (g := g) (v := v) ok.positive rfl out before rfl
+      (eq y) t u ht hu wt wu ?_ (sat _ hc)
+    rw [rank_open g t ht,rank_open g u hu]
+    have := (ok.ranks sat y).1
+    omega
+
+
+/-- The root is shortened until it fits below S + 2F. Every edge
+costs at most F more axes in the parent's operand. -/
+def bound (F holes atoms depth : Nat) := states F holes atoms + F + F + depth*F
+
+private theorem Valid.compress (ok : Valid F tree cs)
+    (rs : List R) (all : ∀ y, y ∈ rs)
+    (s : Decision.Supported xs g) (sat : Models g cs) (n : Nat)
+    (le : (g.row tree.root).flat.length ≤ n) :
+    ∃ v, Models v cs ∧ ∀ y, (v.row y).flat.length ≤ bound F rs.length xs.length (tree.depth y) := by
+  induction n generalizing g with
+  | zero =>
+    refine ⟨g,sat,?_⟩
+    intro y
+    have := ok.depth_bound sat y
+    unfold bound
+    omega
+  | succ n ih =>
+    by_cases long : states F rs.length xs.length + F + F ≤ (g.row tree.root).flat.length
+    · obtain ⟨v,sv,hv,lt⟩ := ok.pump rs all s sat long
+      exact ih sv hv (by omega)
+    · refine ⟨g,sat,?_⟩
+      intro y
+      have := ok.depth_bound sat y
+      unfold bound
+      omega
+
+theorem solve_iff [DecidableEq A] [DecidableEq D] [DecidableEq R]
+    (ok : Valid F tree cs) (rs : List R) (all : ∀ y, y ∈ rs) :
+    (Decision.solveWith (fun y => bound F rs.length (Decision.alphabet cs).length
+      (tree.depth y)) cs).isSome = true ↔ ∃ v, Models v cs := by
+  rw [Decision.solveWith_iff]
+  constructor
+  · rintro ⟨v,hv,_⟩
+    exact ⟨v,hv⟩
+  · rintro ⟨g,sat⟩
+    obtain ⟨v,hv,s,_⟩ := Decision.reduce sat
+    exact ok.compress rs all s hv _ (Nat.le_refl _)
+
+#print axioms solve_iff
+end Tree
 end Shape.Bridges
