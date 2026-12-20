@@ -285,16 +285,19 @@ private theorem Pump.fits (p : Pump g i j (F+K))
 
 
 /-- A repeated vector of windows can be deleted in *every* hole at once.
-The shorter model keeps the same dimension assignment and relative ranks. -/
+The shorter model keeps the same dimension assignment, relative ranks and
+all identities among the original row values. -/
 theorem pump {cs : Store A D R} {xs : Word A}
     (ok : ∀ c ∈ cs, Within F c) (pos : 0 < F) (sk : Skew K g)
     (sat : Models g cs) (support : Decision.Supported xs g)
     (h : i < j) (far : ∀ x, j+(F+K)+F ≤ (g.row x).flat.length)
     (eq : ∀ x, signature (F+K) i (g.row x) = signature (F+K) j (g.row x)) :
     ∃ u, Models u cs ∧ Decision.Supported xs u ∧ Skew K u ∧ u.dim = g.dim ∧
+      (∀ x y, g.row x = g.row y → u.row x = u.row y) ∧
       ∀ x, (u.row x).flat.length + (j-i) = (g.row x).flat.length := by
   have p : Pump g i j (F+K) := ⟨by omega, h, fun x => by have := far x; omega, eq⟩
-  refine ⟨small g i j, ?_, ⟨support.1, ?_⟩, ?_, rfl, p.rank⟩
+  refine ⟨small g i j, ?_, ⟨support.1, ?_⟩, ?_, rfl,
+    fun _ _ hx => congrArg (shrink i j) hx, p.rank⟩
   · intro c mem
     have hc := sat c mem
     have lim := ok c mem
@@ -367,7 +370,8 @@ private theorem repeat_at {α : Type} (f : Nat → α) (ys : List α)
 /-- Number of joint windows of length w with their truncated marker positions. -/
 def states (w variables atoms : Nat) := ((w+1) * atoms^w)^variables
 
-private theorem repeat_windows (rs : List R) (all : ∀ x, x ∈ rs)
+private theorem repeat_windows (rs : List R)
+    (all : ∀ x, ∃ y ∈ rs, g.row x = g.row y)
     (xs : Word A) (support : Decision.Supported xs g)
     (long : ∀ x, states w rs.length xs.length + w ≤ (g.row x).flat.length) :
     ∃ i j, i < j ∧ j ≤ states w rs.length xs.length ∧
@@ -394,23 +398,29 @@ private theorem repeat_windows (rs : List R) (all : ∀ x, x ∈ rs)
       omega
     · exact fun _ h => support.2 x _ (List.mem_of_mem_drop (List.mem_of_mem_take h))
   obtain ⟨i,j,h,b,e⟩ := repeat_at f ys bounded
-  exact ⟨i,j,h,by omega,fun x => List.map_eq_map_iff.mp e x (all x)⟩
+  refine ⟨i,j,h,by omega,?_⟩
+  intro x
+  obtain ⟨y,hy,hxy⟩ := all x
+  rw [hxy]
+  exact List.map_eq_map_iff.mp e y hy
 
 /-- Maximal rank needed for satisfiability with constants from an alphabet
 of the given size. A deliberately generous margin protects closed operands. -/
 def bound (F K variables atoms : Nat) :=
   K + states (F+K) variables atoms + (F+K) + F
 
-private theorem compress (rs : List R) (all : ∀ x, x ∈ rs)
+private theorem compressAux (rs : List R)
+    (all : ∀ x, ∃ y ∈ rs, g.row x = g.row y)
     {cs : Store A D R} (pos : 0 < F) (ok : ∀ c ∈ cs, Within F c)
     (xs : Word A) (n : Nat) (sat : Models g cs) (support : Decision.Supported xs g)
     (sk : Skew K g) (h : ∀ x, (g.row x).flat.length ≤ n) :
-    ∃ u, Models u cs ∧ ∀ x, (u.row x).flat.length ≤ bound F K rs.length xs.length := by
+    ∃ u, Models u cs ∧ Decision.Supported xs u ∧ u.dim = g.dim ∧
+      ∀ x, (u.row x).flat.length ≤ bound F K rs.length xs.length := by
   induction n generalizing g with
-  | zero => exact ⟨g, sat, fun x => Nat.le_trans (h x) (Nat.zero_le _)⟩
+  | zero => exact ⟨g, sat, support, rfl, fun x => Nat.le_trans (h x) (Nat.zero_le _)⟩
   | succ n ih =>
     by_cases done : ∀ x, (g.row x).flat.length ≤ bound F K rs.length xs.length
-    · exact ⟨g, sat, done⟩
+    · exact ⟨g, sat, support, rfl, done⟩
     have far (x : R) :
         states (F+K) rs.length xs.length + (F+K) + F ≤ (g.row x).flat.length := by
       apply Classical.byContradiction
@@ -422,9 +432,39 @@ private theorem compress (rs : List R) (all : ∀ x, x ∈ rs)
       omega
     obtain ⟨i,j,lt,lim,eq⟩ := repeat_windows (w := F+K) rs all xs support
       (fun x => by have := far x; omega)
-    obtain ⟨u,hu,us,uk,_,delta⟩ := pump ok pos sk sat support lt
+    obtain ⟨u,hu,us,uk,dim,alias,delta⟩ := pump ok pos sk sat support lt
       (fun x => by have := far x; omega) eq
-    exact ih hu us uk (fun x => by have := h x; have := delta x; omega)
+    have cover (x : R) : ∃ y ∈ rs, u.row x = u.row y := by
+      obtain ⟨y,hy,hxy⟩ := all x
+      exact ⟨y,hy,alias x y hxy⟩
+    obtain ⟨v,hv,vs,vd,small⟩ := ih cover hu us uk
+      (fun x => by have := h x; have := delta x; omega)
+    exact ⟨v,hv,vs,vd.trans dim,small⟩
+
+/-- A finite list of representatives for all hole values suffices. Components
+can thus use their own variable counts while sharing the scalar assignment. -/
+theorem compress (rs : List R) (all : ∀ x, ∃ y ∈ rs, g.row x = g.row y)
+    {cs : Store A D R} (pos : 0 < F) (ok : ∀ c ∈ cs, Within F c)
+    {xs : Word A} (sat : Models g cs) (support : Decision.Supported xs g) (sk : Skew K g) :
+    ∃ u, Models u cs ∧ Decision.Supported xs u ∧ u.dim = g.dim ∧
+      ∀ x, (u.row x).flat.length ≤ bound F K rs.length xs.length := by
+  let size (r : R) := (g.row r).flat.length
+  apply compressAux rs all pos ok _ (rs.map size).sum sat support sk
+  intro x
+  obtain ⟨r,mem,e⟩ := all x
+  rw [e]
+  change size r ≤ _
+  clear all
+  induction rs with
+  | nil => simp at mem
+  | cons y rs ih =>
+    simp only [List.map_cons, List.sum_cons]
+    rcases List.mem_cons.mp mem with rfl | hm
+    · omega
+    · have := ih hm
+      omega
+
+#print axioms compress
 
 theorem small_model [DecidableEq A] (rs : List R) (all : ∀ r, r ∈ rs)
     {cs : Store A D R} (pos : 0 < F) (ok : ∀ c ∈ cs, Within F c)
@@ -434,20 +474,8 @@ theorem small_model [DecidableEq A] (rs : List R) (all : ∀ r, r ∈ rs)
   constructor
   · rintro ⟨v, sat⟩
     obtain ⟨u, hu, us, _⟩ := Decision.reduce sat
-    let size (r : R) := (u.row r).flat.length
-    apply compress rs all pos ok _ (rs.map size).sum hu us (sync u hu)
-    intro r
-    change size r ≤ _
-    have mem := all r
-    clear all
-    induction rs with
-    | nil => simp at mem
-    | cons x rs ih =>
-      simp only [List.map_cons, List.sum_cons]
-      rcases List.mem_cons.mp mem with rfl | hm
-      · omega
-      · have := ih hm
-        omega
+    obtain ⟨z,hz,_,_,le⟩ := compress rs (fun x => ⟨x,all x,rfl⟩) pos ok hu us (sync u hu)
+    exact ⟨z,hz,le⟩
   · rintro ⟨v, hv, _⟩
     exact ⟨v,hv⟩
 
