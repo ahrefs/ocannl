@@ -95,6 +95,30 @@ the visible assignment fixed. It therefore applies to satisfiability,
 replaying a particular closing, and comparing which assignments survive a
 policy decision.
 
+## The rank check distinguishes two sources of failure
+
+[Shape.GenerationRank](../../lean/shape/Shape/GenerationRank.lean) numbers
+row variables by the first appearance of each hole in the generated store.
+A term contributes its leading and trailing lengths plus the rank of that
+hole, or zero for a closed middle. Equations keep equality of total ranks.
+Refinement requires at least as many result axes as operand axes. The
+relaxation forgets dimensions and marker agreement.
+
+`check_iff` proves that the [signed preflight](../../lean/shape/Shape/Preflight.lean)
+accepts exactly the stores admitting such a rank assignment.
+`source_requires` makes a negative answer conclusive for the generated
+graph. By `lower_bound` the computed rank for each occurring hole is a lower
+bound in every actual solution. The preflight succeeds on the shared
+identity above with least ranks two for both ρ and σ (`false_positive`).
+
+In contrast, take the [shifted cycle](https://github.com/ahrefs/ocannl/issues/2978)
+[2]a ≼ b[2,2] and [2]b ≼ a[2]. The ranks alone require |a| ≥ |b|+1 and
+|b| ≥ |a|. `shifted_cycle` compiles these rows as two annotated unary
+pointwise operations and checks the resulting contradiction. Give the
+second result another leading 2, and the preflight succeeds. The full
+store also passes replay at a = [2]◇ and b = ◇. These judgments use the
+Lean preflight. They do not establish a bound on OCaml worklist retries.
+
 ## Closing and local regeneration
 
 * `replay_iff` gives the certificate version. Supply g and the local
@@ -130,6 +154,6 @@ that the production re-solver finds them. Proving identity of generated index
 maps or execution requires more than the shape facts proved here.
 
 ```sh
-(cd lean/shape && lake build Shape.Generation)
+(cd lean/shape && lake build Shape.GenerationRank)
 OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc build @test/einsum/runtest-test_marker_composition
 ```
