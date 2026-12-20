@@ -120,11 +120,20 @@ and fixes top. The map commutes with splicing, and the gap retains its
 length. This preserves existence and row lengths. It need not preserve
 the values of arbitrary solutions.
 
-`solveWith_iff` enumerates one common assignment to every mentioned name
-over that finite alphabet. Only row holes need upper bounds. `sound`
-checks the returned witness as well as the bounds. This is a slow
-decision procedure. For alphabet size a and rank limit n, a single row
-has ∑ᵢ₌₀ⁿ (i+1)aⁱ candidates. The verified negative result at the
+`solveWith` tries joint assignments to all mentioned names over that
+finite alphabet. Only row holes need upper bounds. The depth-first
+traversal generates flank lengths, words and assignments on demand and
+stops at the first successful replay. `solveWith_eq` proves it returns
+the same first answer as searching the full candidate list.
+`solveWith_iff` proves existence equivalence and `sound` checks the
+returned witness as well as the bounds.
+
+For alphabet size a and rank limit n, a single row has ∑ᵢ₌₀ⁿ (i+1)aⁱ
+candidates. In [Compact](../../lean/shape/Shape/Compact.lean), the
+executable check for `x[5,3] ≈ x[5,3]` gets cutoff 31 and returns the
+empty row immediately. Materializing the list would require over 29
+quadrillion marked rows. Negative searches can still visit the entire
+space. The verified negative result at the
 [fork](../../lean/shape/Shape/Fork.lean) uses a rank limit of two
 entailed by the input.
 

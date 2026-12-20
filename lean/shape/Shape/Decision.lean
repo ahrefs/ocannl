@@ -279,10 +279,103 @@ private def candidates (n : R → Nat) (cs : Store A D R) : List (Val A D R) :=
   let rs := assign (fun r => rows xs (n r)) ⟨[],[]⟩ (cs.flatMap holes).eraseDups
   ds.flatMap fun d => rs.map (Val.mk d)
 
-/-- Exponential reference for small instances. A successful result is an
-actual marked witness that can be queried at any source name. -/
+/- The lists above specify an order, not a data structure to build at
+runtime. Each traversal receives a continuation returning none to ask for
+another candidate, or some witness to stop all enclosing traversals. -/
+section
+omit [DecidableEq A] [DecidableEq D] [DecidableEq R]
+variable {X Y B : Type}
+
+private theorem findFlat (xs : List X) (f : X → List Y) (k : Y → Option B) :
+    (xs.flatMap f).findSome? k = xs.findSome? fun x => (f x).findSome? k := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.flatMap_cons, List.findSome?_append, ih, List.findSome?_cons]
+    cases (f x).findSome? k <;> rfl
+
+private def visitRange (i : Nat) : Nat → (Nat → Option B) → Option B
+  | 0, _ => none
+  | n + 1, k =>
+    match k i with
+    | some b => some b
+    | none => visitRange (i+1) n k
+
+private theorem range_eq (n : Nat) (k : Nat → Option B) :
+    visitRange 0 n k = (List.range n).findSome? k := by
+  rw [List.range_eq_range']
+  suffices ∀ i, visitRange i n k = (List.range' i n).findSome? k from this 0
+  induction n with
+  | zero => intro i; rfl
+  | succ n ih =>
+    intro i
+    rw [visitRange, ih, List.range'_succ, List.findSome?_cons]
+    cases k i <;> rfl
+
+private def visitWords (xs : Caps.Word A) : Nat → (Caps.Word A → Option B) → Option B
+  | 0, k => k []
+  | n + 1, k => xs.findSome? fun a => visitWords xs n fun w => k (a :: w)
+
+private theorem words_eq (xs : Caps.Word A) (n : Nat) (k : Caps.Word A → Option B) :
+    visitWords xs n k = (words xs n).findSome? k := by
+  induction n generalizing k with
+  | zero => simp [visitWords, words]
+  | succ n ih =>
+    simp only [visitWords, ih, words, findFlat, List.findSome?_map, Function.comp_def]
+
+private def visitRows (xs : Caps.Word A) (n : Nat) (k : Row A → Option B) : Option B :=
+  visitRange 0 (n+1) fun i =>
+    visitRange 0 (n-i+1) fun j =>
+      visitWords xs i fun l => visitWords xs j fun r => k ⟨l,r⟩
+
+private theorem rows_eq (xs : Caps.Word A) (n : Nat) (k : Row A → Option B) :
+    visitRows xs n k = (rows xs n).findSome? k := by
+  simp only [visitRows, range_eq, words_eq, rows, findFlat, List.findSome?_map, Function.comp_def]
+
+private def visitAssign [DecidableEq X] (visit : X → (Y → Option B) → Option B)
+    (fallback : Y) : List X → ((X → Y) → Option B) → Option B
+  | [], k => k fun _ => fallback
+  | x :: xs, k => visit x fun y =>
+    visitAssign visit fallback xs fun f => k fun z => if z = x then y else f z
+
+private theorem assign_eq [DecidableEq X] (visit : X → (Y → Option B) → Option B)
+    (ys : X → List Y) (correct : ∀ x k, visit x k = (ys x).findSome? k)
+    (fallback : Y) (xs : List X) (k : (X → Y) → Option B) :
+    visitAssign visit fallback xs k = (assign ys fallback xs).findSome? k := by
+  induction xs generalizing k with
+  | nil => simp [visitAssign, assign]
+  | cons x xs ih =>
+    simp only [visitAssign, correct, ih, assign, findFlat, List.findSome?_map, Function.comp_def]
+
+private theorem first (xs : List B) (p : B → Bool) :
+    (xs.findSome? fun v => if p v then some v else none) = xs.find? p := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.findSome?_cons, List.find?_cons, ih]
+    cases p x <;> rfl
+
+end
+
+/-- Depth-first search stops at the first successful replay. No list of
+all rows, word choices, rank choices or assignments is allocated. -/
 def solveWith (n : R → Nat) (cs : Store A D R) : Option (Val A D R) :=
-  (candidates n cs).find? fun v => replay v cs
+  let xs := alphabet cs
+  visitAssign (fun _ k => xs.findSome? k) none (cs.flatMap dims).eraseDups fun d =>
+    visitAssign (fun r => visitRows xs (n r)) ⟨[],[]⟩ (cs.flatMap holes).eraseDups fun r =>
+      let v := Val.mk d r
+      if replay v cs then some v else none
+
+private theorem solveWith_eq (n : R → Nat) (cs : Store A D R) :
+    solveWith n cs = (candidates n cs).find? fun v => replay v cs := by
+  unfold solveWith candidates
+  dsimp only
+  rw [← first, assign_eq _ (fun _ => alphabet cs) (fun _ _ => rfl), findFlat]
+  congr 1
+  funext d
+  rw [assign_eq _ (fun r => rows (alphabet cs) (n r)) (fun _ _ => rows_eq _ _ _),
+    List.findSome?_map]
+  rfl
 
 private theorem bounded (n : R → Nat) (cs : Store A D R) (v : Val A D R)
     (hv : v ∈ candidates n cs) : ∀ r, (v.row r).flat.length ≤ n r := by
@@ -293,13 +386,13 @@ private theorem bounded (n : R → Nat) (cs : Store A D R) (v : Val A D R)
   exact ((rows_iff _ _ _).mp (assign_sound _ _ _ base f hf r)).1
 
 theorem sound {n : R → Nat} {cs : Store A D R} {v : Val A D R} (h : solveWith n cs = some v) :
-    Models v cs ∧ ∀ r, (v.row r).flat.length ≤ n r :=
-  ⟨(replay_iff v cs).mp (List.find?_some (p := fun u => replay u cs) h), bounded n cs v (List.mem_of_find?_eq_some h)⟩
+    Models v cs ∧ ∀ r, (v.row r).flat.length ≤ n r := by
+  rw [solveWith_eq] at h
+  exact ⟨(replay_iff v cs).mp (List.find?_some (p := fun u => replay u cs) h), bounded n cs v (List.mem_of_find?_eq_some h)⟩
 
 theorem solveWith_iff (n : R → Nat) (cs : Store A D R) :
     (solveWith n cs).isSome = true ↔ ∃ g, Models g cs ∧ ∀ r, (g.row r).flat.length ≤ n r := by
-  unfold solveWith
-  rw [List.find?_isSome]
+  rw [solveWith_eq, List.find?_isSome]
   constructor
   · rintro ⟨v,hv,h⟩
     exact ⟨v, (replay_iff v cs).mp h, bounded n cs v hv⟩
