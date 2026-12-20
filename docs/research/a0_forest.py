@@ -8,7 +8,7 @@ from collections import deque
 from dataclasses import dataclass
 from itertools import product
 
-from a0_bounded import Atom, Constraint, Row, Slot, TOP, greatest, lower
+from a0_bounded import Atom, Constraint, Row, Slot, TOP, branches, greatest, lower
 from a0_small_model import rank_bound, width
 
 
@@ -483,7 +483,108 @@ def check():
     print("shared identity, unanchored cycle and bounded fallback checked")
 
 
+def check_tree():
+    # u -> {x, y} -> z <- v. The middle group has unequal ranks and
+    # two different boundary tracks. Both incoming uses fix the same z.
+    a, b, c = map(Atom, (2, 3, 5))
+    x, y, z, u, v = (Row(hole=h) for h in "xyzuv")
+    tree = [Constraint(x, Row((a,), "y"), True), Constraint(y, Row((c, b)), True),
+            Constraint(z, Row((b,)), True), Constraint(u, Row((a, c, c, b)), True),
+            Constraint(u, x), Constraint(y, z), Constraint(v, z)]
+    for word, expected in [((c, b), True), ((b, c), False)]:
+        store = tree + [Constraint(v, Row(word), True)]
+        plan = classify(store)
+        assert ("x", "y") in plan.groups
+        assert plan.bridges == (("u", "x"), ("v", "z"), ("y", "z"))
+        bounds = {"x": 3, "y": 2, "z": 1, "u": 4, "v": 2}
+        assert (next(branches(store, bounds), None) is not None) == expected
+        answer = solve(store)
+        assert (answer is not None) == expected
+        if expected:
+            assert answer[0]["z"] == Row(right=(b,))
+
+    # Shape.Bridges.Control.chain_joint, which has a separate Lean proof.
+    for end in (a, b):
+        chain = [Constraint(z, x), Constraint(x, Row((end,), None, (end,))),
+                 Constraint(y, Row(right=(a,)), True),
+                 Constraint(Row((a,), "x"), y), Constraint(Row((), "x", (a,)), y)]
+        assert (solve(chain) is not None) == (a == end)
+
+    # The same group pair with different endpoints is outside the
+    # schedule argument unless the bounded fallback applies.
+    parallel = [Constraint(x, y, True), Constraint(x, z), Constraint(y, z)]
+    try:
+        classify(parallel)
+    except OutsideForest:
+        pass
+    else:
+        raise AssertionError("different endpoint tracks bundled")
+    print("mixed orientations, unequal ranks and parallel endpoints checked")
+
+
+def _literal_fit(test, words, splits, value):
+    """Direct end tests for differential controls. No lowering or scalar solver."""
+    def expand(t):
+        return tuple(value if d == "d" else d for d in t.left + words[t.hole] + t.right)
+
+    t, u = test.result, test.operand
+    result, operand = expand(t), expand(u)
+    if test.equal:
+        return result == operand
+    if len(result) < len(operand):
+        return False
+    p = len(u.left) + splits[u.hole]
+    selected = result[:p] + result[len(result) - (len(operand) - p):]
+    return all(y is TOP or x == y for x, y in zip(selected, operand))
+
+
+def check_differential():
+    a, b = Atom(1), Atom(1, "channel")
+    x, y = Row(hole="x"), Row(hole="y")
+    patterns = [
+        [Constraint(x, y)],
+        [Constraint(x, y, True)],
+        [Constraint(x, Row((a,), "y"), True)],
+        [Constraint(Row((b,), "x"), Row((), "y", (a,)), True)],
+        [Constraint(Row((), "x", (a,)), Row((b,), "y"))],
+        [Constraint(x, y), Constraint(y, x)],
+        [Constraint(Row(("d",), "x", (b,)), Row((), "y", ("d",)))],
+        [Constraint(Row((), "x", (b, b)), y), Constraint(Row((b,), "x"), y)],
+        [Constraint(y, Row(("d",), "x")), Constraint(Row((), "y", (a,)), x)],
+    ]
+
+    # Every pinned flat pair through rank two. The extra fresh value is
+    # intentionally absent from every input and from the forest alphabet.
+    words = [w for n in range(3) for w in product((TOP, a, b, "d"), repeat=n)]
+    checked = accepted = 0
+    for left, right, tests in product(words, words, patterns):
+        flat = {"x": left, "y": right}
+        expected = any(
+            all(_literal_fit(c, flat, {"x": i, "y": j}, d) for c in tests)
+            for i, j, d in product(range(len(left) + 1), range(len(right) + 1),
+                                   (TOP, a, b, Atom(7))))
+        store = [Constraint(x, Row(left), True), Constraint(y, Row(right), True)] + tests
+        assert (solve(store) is not None) == expected, store
+        checked += 1
+        accepted += int(expected)
+    print(checked, "flat pairs and patterns against ground placements,", accepted, "accepted")
+
+    # Now leave both words and both ranks open. Each closed result
+    # guarantees rank <= 2, so bounded search is exhaustive here.
+    checked = accepted = 0
+    caps = list(product((TOP, a, b), repeat=2))
+    for left, right, tests in product(caps, caps, patterns):
+        store = [Constraint(Row(left), x), Constraint(Row(right), y)] + tests
+        expected = next(branches(store, {"x": 2, "y": 2}), None) is not None
+        assert (solve(store) is not None) == expected, store
+        checked += 1
+        accepted += int(expected)
+    print(checked, "open pairs and patterns against bounded search,", accepted, "accepted")
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("the forest controls need Python assertions enabled")
     check()
+    check_tree()
+    check_differential()

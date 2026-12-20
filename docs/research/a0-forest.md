@@ -12,10 +12,11 @@ together. This gives a finite-state decision procedure and a rank bound
 even when the original rank differences are unbounded. The argument
 below is on paper. The Python program is independently executable.
 Neither the automaton construction nor its implementation is verified
-in Lean. A pumping proof for a directed tree with a common length
-offset on each parent-child pair has different hypotheses. The program
-below also handles mixed edge orientations, groups of synchronized
-holes and parallel comparisons with unequal offsets.
+in Lean. The [Lean pumping proof](a0-bridges.md) for a directed tree
+with a common length offset per parent-child pair has different
+hypotheses. The program below also handles mixed edge orientations,
+groups of synchronized holes and parallel comparisons with unequal
+offsets.
 
 ## A decision beyond the rank-path test
 
@@ -232,14 +233,48 @@ affect state counts and which solution is returned.
    and check a comparison as soon as both events are known. Failure at
    this point excludes every completion of that partial tick.
 
+## Independent checks
+
+The script exercises the [shared identity](a0-generation.md), the
+periodic example above and the positive and negative instances of
+`Shape.Bridges.Control.chain_joint`. The last pair has an independent
+Lean proof. The forest search also checks a tree with orientations
+u → {x,y} → z ← v. A flat equation x ≈ a y gives the middle group
+unequal ranks. The two incoming edges at z must agree on its marker.
+Swapping the two pinned axes of v changes the verdict. Pinning the
+flat words supplies exact bounds for a separate check with
+`a0_bounded.branches`.
+
+Two systematic comparisons run with every invocation.
+
+| Inputs | Independent verdict | Stores | Accepted |
+| --- | --- | ---: | ---: |
+| Both words pinned, markers free | All placements and ground values | 3,969 | 1,085 |
+| Words and markers free under two rank-two caps | Bounded symbolic search | 729 | 601 |
+
+The first test enumerates 21 words per hole through rank two over
+top, two exact singletons with different bases and a shared scalar.
+For each pair it tries nine constraint lists including flat equations,
+opposing comparisons and parallel uses with unequal explicit offsets.
+The direct oracle reads both ends of the actual result without
+`lower`, `greatest` or the queue machine. It tries all splits and all
+three ground symbols plus a fresh atom for the scalar. The second
+test replaces the pins by all nine two-letter ground results per
+hole. Each closed result bounds its operand's rank by two, making the
+bounded solver conclusive. This second oracle shares scalar propagation
+and replay code with the forest program. Neither experiment proves
+correctness beyond the tested inputs.
+
 ### Generated attention example
 
-With the [attention generator](a0-coverage.md) available, run the
-following optional check from the repository root.
+This optional check uses `a0_coverage.py` from the attention PR.
+Set `ATTENTION_CHECKOUT` to that checkout's root. Run from the forest
+checkout root. The first directory on `PYTHONPATH` supplies the forest
+solver, and the second supplies the attention generator. Once both are
+present in the same checkout, use `PYTHONPATH=docs/research` alone.
 
 ```sh
-cd docs/research
-python3 -B - <<'PY'
+PYTHONPATH="docs/research:$ATTENTION_CHECKOUT/docs/research" python3 -B - <<'PY'
 from a0_coverage import attention, replay
 from a0_forest import solve
 
