@@ -6,7 +6,7 @@ import Shape.Caps
 Each row term has at most one hole. A source equation compares flattened
 words. A solver binding determines both flanks, because a subsequent use
 can insert axes at the marker. We model simultaneous substitution, a
-bare row binding and matching an open term against a closed one.
+bare row binding, matching against a closed term and fresh template growth.
 The store includes every remaining constraint, including dormant work.
 No assumptions about a scheduler enter here.
 -/
@@ -245,5 +245,133 @@ end Match
 #print axioms bind_iff
 #print axioms flat_unsound
 #print axioms inherit_iff
+
+section Growth
+
+/-- Expose p fresh axes at the left and q at the right. The fresh
+dimension names are disjoint. The new middle row has name none. -/
+abbrev More (D : Type) (p q : Nat) := D ⊕ Fin p ⊕ Fin q
+
+def weaken (p q : Nat) : Sub A D R (More D p q) (Option R) :=
+  ⟨fun d => .inl (.inl d), fun x => .var (some x)⟩
+
+def template (p q : Nat) : Term A (More D p q) (Option R) :=
+  ⟨List.ofFn (fun i : Fin p => .inl (.inr (.inl i))), some none,
+    List.ofFn (fun j : Fin q => .inl (.inr (.inr j)))⟩
+
+private theorem decompose (u : Row A) (p q : Nat) :
+    (∃ (l : Fin p → Option A) (r : Fin q → Option A) (m : Row A),
+      u = ⟨List.ofFn l ++ m.left, m.right ++ List.ofFn r⟩) ↔
+    p ≤ u.left.length ∧ q ≤ u.right.length := by
+  constructor
+  · rintro ⟨l, r, m, rfl⟩
+    simp
+  · rintro ⟨hl, hr⟩
+    have rep (s : Word A) (k : Nat) (len : s.length = k) :
+        ∃ f : Fin k → Option A, List.ofFn f = s := by
+      subst k
+      exact ⟨fun i => s[i.val], List.ofFn_getElem⟩
+    let k := u.right.length - q
+    obtain ⟨l, h⟩ := rep (u.left.take p) p (by simp [hl])
+    obtain ⟨r, e⟩ := rep (u.right.drop k) q (by simp [k]; omega)
+    refine ⟨l, r, ⟨u.left.drop p, u.right.take k⟩, ?_⟩
+    simp [h, e]
+
+private theorem eval_template {p q : Nat} (h : Val A (More D p q) (Option R)) :
+    (template p q).eval h =
+    ⟨List.ofFn (fun i : Fin p => h.dim (.inr (.inl i))) ++ (h.row none).left,
+      (h.row none).right ++ List.ofFn (fun j : Fin q => h.dim (.inr (.inr j)))⟩ := by
+  simp only [Term.eval, template, List.map_ofFn]
+  rfl
+
+variable [DecidableEq R]
+
+/-- Add a marked binding, keeping the original comparison in cs along
+with all other constraints, substituted through this same template. -/
+def grow (x : R) (p q : Nat) (cs : Store A D R) : Store A (More D p q) (Option R) :=
+  .marked (.var (some x)) (template p q) ::
+    (cs.map (Constraint.sub (weaken p q))).map (Constraint.sub (bind (some x) (template p q)))
+
+def Extends (g : Val A D R) (x : R) (p q : Nat) (cs : Store A D R) :=
+  ∃ h, (weaken p q).pull h = g ∧ Models h (grow x p q cs)
+
+/-- The same fresh witnesses must work throughout the new store. Exactly
+the valuations whose flanks cover the chosen split have an extension. -/
+theorem grow_iff (g : Val A D R) (x : R) (p q : Nat) (cs : Store A D R) :
+    Extends g x p q cs ↔
+    Models g cs ∧ p ≤ (g.row x).left.length ∧ q ≤ (g.row x).right.length := by
+  unfold Extends grow
+  simp only [normalize]
+  simp only [models_cons, Constraint.holds, eval_var, models_sub, eval_template]
+  rw [← decompose]
+  constructor
+  · rintro ⟨h, rfl, eq, ok⟩
+    refine ⟨ok, fun i => h.dim (.inr (.inl i)), fun j => h.dim (.inr (.inr j)), h.row none, ?_⟩
+    simp only [Sub.pull, weaken, eval_var]
+    exact eq
+  · rintro ⟨ok, l, r, m, eq⟩
+    let h : Val A (More D p q) (Option R) :=
+      ⟨Sum.elim g.dim (Sum.elim l r), fun y => (y.map g.row).getD m⟩
+    have fixed : (weaken p q).pull h = g := by
+      simp only [Sub.pull, weaken, eval_var]
+      rfl
+    exact ⟨h, fixed, eq, fixed.symm ▸ ok⟩
+
+/-- Searching all splits of a deficit k is exact on solutions whose rank
+covers k. A fixed split need not be. -/
+theorem splits (g : Val A D R) (x : R) (k : Nat) (cs : Store A D R) :
+    (∃ p q, p + q = k ∧ Extends g x p q cs) ↔
+    Models g cs ∧ k ≤ (g.row x).flat.length := by
+  simp only [grow_iff, Row.flat, List.length_append]
+  constructor
+  · rintro ⟨p, q, rfl, ok, hl, hr⟩
+    exact ⟨ok, Nat.add_le_add hl hr⟩
+  · rintro ⟨ok, len⟩
+    refine ⟨min k (g.row x).left.length, k - (g.row x).left.length, ?_, ok, ?_, ?_⟩ <;> omega
+
+/-- In the deficit rule, the syntactic shortfall is already a lower bound
+on the hole's rank in any solution of the original comparison. -/
+theorem deficit (g : Val A D R) (x : R) (l r : List (Dim A D)) (u : Term A D R)
+    (cs : Store A D R) :
+    let input := Constraint.fits ⟨l, some x, r⟩ u :: cs
+    let k := u.left.length + u.right.length - (l.length + r.length)
+    (∃ p q, p + q = k ∧ Extends g x p q input) ↔ Models g input := by
+  dsimp only
+  rw [splits]
+  refine ⟨And.left, fun h => ⟨h, ?_⟩⟩
+  have rank := ((models_cons _ _ _).mp h).1
+  simp only [Constraint.holds, Caps.fits] at rank
+  have bound := rank.1
+  simp [Term.eval, Row.flat] at bound ⊢
+  omega
+
+end Growth
+
+/-- Only trailing exposure can work for this pair. A prefix would force
+the first axis to be exactly two and simultaneously accept nine. -/
+theorem fixed_split_loses :
+    let cs : Store Nat Unit Unit :=
+      [.fits (.var ()) (lit [2] []), .fits (lit [9,2] []) (.var ())]
+    (∃ g, Extends g () 0 1 cs) ∧ ¬ ∃ g, Extends g () 1 0 cs := by
+  dsimp only
+  constructor
+  · refine ⟨⟨fun _ => none, fun _ => ⟨[], [some 2]⟩⟩, ?_⟩
+    simp [grow_iff, Models, Constraint.holds, lit, Term.var, Term.eval, Val.axis,
+      Sum.elim, Row.flat, Caps.fits, Caps.checks]
+  · rintro ⟨g, h⟩
+    obtain ⟨ok, hl, _⟩ := (grow_iff _ _ _ _ _).mp h
+    obtain ⟨one, rest⟩ := (models_cons _ _ _).mp ok
+    have two := ((models_cons _ _ _).mp rest).1
+    cases e : (g.row ()).left with
+    | nil => simp [e] at hl
+    | cons d ds =>
+      simp [Constraint.holds, lit, Term.eval, Term.var, Val.axis, Sum.elim, Row.flat,
+        Caps.fits, Caps.checks, e] at one two
+      grind
+
+#print axioms grow_iff
+#print axioms splits
+#print axioms deficit
+#print axioms fixed_split_loses
 
 end Shape.Binding
