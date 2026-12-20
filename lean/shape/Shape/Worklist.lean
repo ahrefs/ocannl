@@ -195,4 +195,164 @@ theorem self_blocked (s : State C) (j : Job C) (fresh : Nat)
 #print axioms inspection_bound
 #print axioms self_blocked
 
+
+/-!
+## Elimination and closing passes
+
+Binding i to k explicit axes around j folds all current exposures into
+the rows. Each old occurrence of i acquires k more axes and names j.
+No other chain changes representative. A later comparison can therefore
+have a larger offset than any initial one.
+-/
+
+def Row.replace (s : State C) (j : Job C) (r : Row C) : Row C :=
+  if r.slot = j.lhs.slot then ⟨j.rhs.slot, s.width r + s.gap j⟩
+  else ⟨r.slot, s.width r⟩
+
+def Job.replace (s : State C) (j b : Job C) : Job C :=
+  { b with lhs := b.lhs.replace s j, rhs := b.rhs.replace s j }
+
+def State.bind (s : State C) (j : Job C) (rest : List (Job C)) : State C :=
+  { s with
+    height := fun _ => 0
+    live := s.live.erase j.lhs.slot
+    graph := ⟨s.head j.lhs.slot, s.head j.rhs.slot, s.gap j⟩ :: s.graph
+    todo := (rest ++ s.stored).map (Job.replace s j)
+    stored := [] }
+
+omit [DecidableEq C] in
+/-- The ranking equation for this binding is precisely the consumed
+equality, when oriented to leave a nonnegative residual. -/
+theorem binding_iff (s : State C) (j : Job C) (ranks : C → Nat)
+    (oriented : s.width j.lhs ≤ s.width j.rhs) :
+    s.width j.lhs + ranks j.lhs.slot = s.width j.rhs + ranks j.rhs.slot ↔
+      ranks j.lhs.slot = ranks j.rhs.slot + s.gap j := by
+  unfold State.gap
+  omega
+
+/-- Re-emitting a stored row through a binding preserves its total rank,
+including when the eliminated slot occurs on both sides of a job. -/
+theorem replace_rank (s : State C) (j : Job C) (rest : List (Job C)) (r : Row C)
+    (ranks : C → Nat) (binding : ranks j.lhs.slot = ranks j.rhs.slot + s.gap j) :
+    (s.bind j rest).width (r.replace s j) + ranks (r.replace s j).slot =
+      s.width r + ranks r.slot := by
+  by_cases h : r.slot = j.lhs.slot
+  · simp [State.bind, Row.replace, h, State.width, binding, Nat.add_assoc,
+      Nat.add_comm, Nat.add_left_comm]
+  · simp [State.bind, Row.replace, h, State.width]
+
+def State.reopen (s : State C) := { s with todo := s.stored, stored := [] }
+
+/-- The natural number counts remaining external passes. Only a change
+of pass may wake jobs in the absence of growth or substitution. -/
+inductive Step : (Nat × State C) → (Nat × State C) → Prop
+  | inspect {s t : State C} {r} : Inspect s t → Step (r, s) (r, t)
+  | bind {s : State C} {j rest r} (pick : s.todo.Perm (j :: rest))
+      (eq : j.equality = true) (active : j.lhs.slot ∈ s.live)
+      (diff : j.lhs.slot ≠ j.rhs.slot) (oriented : s.width j.lhs ≤ s.width j.rhs)
+      (guarded : (s.bind j rest).consistent) : Step (r, s) (r, s.bind j rest)
+  | reopen {s : State C} {r} (empty : s.todo = []) :
+      Step (r+1, s) (r, s.reopen)
+
+private theorem bounded {α : Type} (xs : List α) (f : α → Nat) :
+    ∃ b, ∀ x ∈ xs, f x ≤ b := by
+  induction xs with
+  | nil => exact ⟨0, by simp⟩
+  | cons x xs ih =>
+    obtain ⟨b, h⟩ := ih
+    refine ⟨max (f x) b, ?_⟩
+    intro y mem
+    rcases List.mem_cons.mp mem with rfl | mem
+    · exact Nat.le_max_left _ _
+    · exact Nat.le_trans (h _ mem) (Nat.le_max_right _ _)
+
+private theorem inconsistent_end {s u : State C} {k : Nat}
+    (seg : Segment s k u) (bad : ¬ u.consistent) :
+    ¬ s.consistent ∧ k ≤ s.todo.length := by
+  induction seg with
+  | nil => exact ⟨bad, Nat.zero_le _⟩
+  | cons step _ ih =>
+    specialize ih bad
+    cases step with
+    | grow _ _ _ good => exact absurd good ih.1
+    | park pick =>
+      refine ⟨ih.1, ?_⟩
+      rw [pick.length_eq, List.length_cons]
+      exact Nat.succ_le_succ ih.2
+
+private def Budget (s : State C) (N : Nat) :=
+  ∀ {k u}, Segment s k u → k ≤ N
+
+private theorem budget_exists [Inhabited C] (s : State C)
+    (slots : List C) (cover : ∀ c, c ∈ slots) : ∃ N, Budget s N := by
+  obtain ⟨H, init⟩ := bounded slots s.height
+  obtain ⟨B, small⟩ := bounded s.jobs (fun j => j.rhs.flank)
+  refine ⟨s.todo.length + (s.jobs.length + 1) * ((H + B * slots.length) * slots.length), ?_⟩
+  intro k u seg
+  by_cases ok : u.consistent
+  · exact inspection_bound seg ok (fun c => init c (cover c)) small slots cover
+  · exact Nat.le_trans (inconsistent_end seg ok).2 (Nat.le_add_right _ _)
+
+/-- Every branch of the worklist is finite. The outer measure decreases
+at substitutions or changes of pass. The inner measure is a bound on
+*all* remaining inspections before such a change, recomputed from the
+new job list at every change. A rank solution is unnecessary. -/
+theorem terminates [Inhabited C] (slots : List C) (cover : ∀ c, c ∈ slots) :
+    WellFounded (fun y x : Nat × State C => Step x y) := by
+  constructor
+  rintro ⟨r, s⟩
+  generalize hn : s.live.length + r = n
+  induction n using Nat.strongRecOn generalizing r s with
+  | ind n outer =>
+    obtain ⟨N, bound⟩ := budget_exists s slots cover
+    induction N using Nat.strongRecOn generalizing s with
+    | ind N inner =>
+      constructor
+      rintro ⟨r', t⟩ step
+      change Step (r, s) (r', t) at step
+      cases step with
+      | bind _ _ active _ _ _ =>
+        apply outer _ _ _ _ rfl
+        simp only [State.bind, List.length_erase_of_mem active]
+        have := List.length_pos_of_mem active
+        omega
+      | reopen _ =>
+        apply outer _ _ _ _ rfl
+        simp only [State.reopen]
+        omega
+      | inspect step =>
+        have same : t.live = s.live := by cases step <;> rfl
+        have pos : 1 ≤ N := bound (.cons step (.nil _))
+        refine inner (N-1) (by omega) t (by rw [same, hn]) ?_
+        intro k u seg
+        have := bound (.cons step seg)
+        omega
+
+#print axioms replace_rank
+#print axioms terminates
+
+
+namespace Example
+
+-- b + 1 ≥ a is parked. The equality a = b + 2 wakes it as b + 1 ≥ b + 2.
+private def eqn : Job Bool := ⟨⟨false, 0⟩, ⟨true, 2⟩, true⟩
+private def old : Job Bool := ⟨⟨true, 1⟩, ⟨false, 0⟩, false⟩
+private def before : State Bool :=
+  ⟨fun _ => 0, fun b => if b then 1 else 0, [], [eqn], [old], [false, true]⟩
+private def after := before.bind eqn []
+private def woken : Job Bool := ⟨⟨true, 1⟩, ⟨true, 2⟩, false⟩
+
+example : Step (0, before) (0, after) := by
+  apply Step.bind (j := eqn) (rest := []) (List.Perm.refl _) rfl
+    (by decide) (by decide) (by decide)
+  refine ⟨fun v => if v = 0 then 2 else 0, ?_⟩
+  simp only [State.carries, State.bind, before, List.forall_mem_cons, List.not_mem_nil,
+    false_implies, implies_true, and_true]
+  exact Nat.le_refl 2
+
+example : after.todo = [woken] := by decide
+example (v : Nat) : ¬ (after.expand woken v).consistent :=
+  self_blocked after woken v rfl (by decide)
+
+end Example
 end Shape.Rank.Worklist

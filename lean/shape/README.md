@@ -26,10 +26,34 @@ rank comparison even if the two marker positions differ.
   anchor. This schedule illustrates a gap in the fairness argument. The OCaml
   regression uses shifted flanks, a separate way to miss a zero edge.
 
-The proof counts growth steps, not solver passes. To deduce total termination
-one must still reduce every infinite solver execution to such traces, handling
-aliases, fresh variables, stored bounds, retries and the steps between growths.
-[Issue #2978](https://github.com/ahrefs/ocannl/issues/2978) tracks this reduction.
+## From growth to termination of a rank worklist
+
+[Worklist.lean](Shape/Worklist.lean) gives each open row a slot and an
+explicit flank count. Each slot has a current head and an exposure. An
+inspection can park a job, or commit a positive deficit with all three
+edges and reopen every job. The slot survives the change of head. The
+guard requires a potential on the resulting graph. A different potential
+can witness each prefix.
+
+* `inspection_bound` extracts the growth subsequence of an arbitrary
+  segment between substitutions. For `L` jobs in total, add the initial
+  queue length to `(L+1) * (H+B*m)*m` to bound **all** inspections.
+* `replace_rank` proves that eliminating one slot by an oriented equality
+  preserves row ranks under the binding. Substitution folds the current
+  exposures into the flanks of every pending and stored occurrence. This
+  can change the offset bound. For example, binding `a = b + 2` wakes
+  `b + 1 ≥ a` as a self-deficit, blocked for every choice of fresh head.
+* `terminates` proves well-foundedness for a finite nonempty slot universe.
+  Each binding eliminates a live slot. Each external reopening consumes a
+  pass. Recompute the inspection bound between these changes. No fairness
+  or satisfying rank assignment is needed. Even arbitrary parking is allowed,
+  so termination alone says nothing about success or completeness.
+
+[Issue #2978](https://github.com/ahrefs/ocannl/issues/2978) remains open.
+The OCaml solver queues a template equality before it commits the binding.
+Several such requests may overlap. The Lean worklist commits growth atomically
+and does not model dimension processing, newly generated comparisons, search
+or rollback.
 
 ## Computing an operation on closed shapes
 
