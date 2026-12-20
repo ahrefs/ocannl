@@ -1,6 +1,6 @@
 (* gh-ocannl-2977. Observe the two backward scatters made by [Operation.tropical]. Study direct
-   Boolean layouts for static, unpadded, small integer fixtures. Every sum, maximum and gradient in
-   this test is representable exactly in f32. *)
+   Boolean layouts for static, unpadded, small integer fixtures. The compiled examples use only
+   sums, maxima and gradients representable exactly in f32. A host control breaks this condition. *)
 
 open Base
 open Ocannl
@@ -114,12 +114,12 @@ let run x k y loss =
   let get = Context.get_values ctx in
   let bits = get gate and ga = get (grad x) and gb = get (grad k) in
   Context.release ctx;
-  (es, bits, ga, gb)
+  (es, bits, ga, gb, Ir.Ops.prec_in_bytes (Lazy.force gate.storage_prec))
 
 (* Evaluate each gate on demand, with no saved gate cells. The comparison includes all ties, just
    like the product assignment. *)
-let wins es x k e =
-  let score t = x.(t.a) +. k.(t.b) in
+let wins ?(round = Fn.id) es x k e =
+  let score t = round (x.(t.a) +. k.(t.b)) in
   List.for_all es ~f:(fun t -> t.out <> e.out || Float.(score t <= score e))
 
 let route es x k dy read =
@@ -139,7 +139,79 @@ let check es bits x k dy (ga, gb) =
   exact "recomputing preserves the left gradient" da ga;
   exact "recomputing preserves the right gradient" db gb
 
-let window name ~disjoint x_values want_a want_b =
+(* Adjoint.Tropical.covers and implies. Compare f's selected pair against every rival. A shared
+   coordinate cancels. Two separate one-coordinate comparisons also entail their sum. *)
+let implies es e f =
+  let tap i j = List.exists es ~f:(fun t -> t.out = e.out && i = t.a && j = t.b) in
+  List.for_all es ~f:(fun t ->
+      if t.out <> f.out then true
+      else if t.a = f.a then t.b = f.b || (f.b = e.b && tap e.a t.b)
+      else if t.b = f.b then f.a = e.a && tap t.a e.b
+      else f.a = e.a && f.b = e.b && (tap t.a t.b || (tap t.a e.b && tap e.a t.b)))
+
+(* Exhaustive oracle for these small fixtures. For each input, first reduce maxima, then compare
+   with each selected pair. No symbolic reasoning here. Adjoint.Tropical.binary_iff shows why two
+   input levels suffice. *)
+let binary_witnesses es na nb outputs =
+  let samples = 1 lsl (na + nb) in
+  let separated = Array.make_matrix ~dimx:(List.length es) ~dimy:(List.length es) false in
+  for assignment = 0 to samples - 1 do
+    let bit j = (assignment lsr j) land 1 in
+    let score e = bit e.a + bit (na + e.b) in
+    let maxima = Array.create ~len:outputs (-1) in
+    List.iter es ~f:(fun e -> maxima.(e.out) <- Int.max maxima.(e.out) (score e));
+    let passes e = score e = maxima.(e.out) in
+    List.iter es ~f:(fun e ->
+        if passes e then
+          List.iter es ~f:(fun f -> if not (passes f) then separated.(e.slot).(f.slot) <- true))
+  done;
+  Stdio.printf "%d binary inputs\n" samples;
+  p_all "every symbolic implication agrees with exhaustive binary inputs"
+    (List.cartesian_product es es) ~f:(fun (e, f) ->
+      Bool.equal (implies es e f) (not separated.(e.slot).(f.slot)))
+
+(* One logical gate cell per distinct implication row. Packing is an experiment on the extracted
+   relations, separate from executing the compiler's original product-space program. *)
+let study es x k dy (ga, gb) ~cells ~left_safe ~left_observed ~bytes_per_cell =
+  binary_witnesses es (Array.length x) (Array.length k) (Array.length dy);
+  let key e = List.map es ~f:(implies es e) in
+  let keys = List.dedup_and_sort ~compare:Poly.compare (List.map es ~f:key) in
+  let slot e =
+    fst
+      (Option.value_exn ~here:[%here]
+         (List.findi keys ~f:(fun _ k -> List.equal Bool.equal k (key e))))
+  in
+  let count = List.length keys in
+  Stdio.printf "Packed gate cells %d, logical bytes %d, recomputed gate cells 0\n" count
+    (count * bytes_per_cell);
+  p "predicted universal capacity" (count = cells);
+  let recompute = wins es x k in
+  let replay size address =
+    let saved = Array.create ~len:size false in
+    List.iter es ~f:(fun e -> saved.(address e) <- recompute e);
+    let read e = saved.(address e) in
+    let matches = not (List.exists es ~f:(fun e -> Bool.(read e <> recompute e))) in
+    (matches, route es x k dy read)
+  in
+  let ok, (da, db) = replay count slot in
+  p "packed direct reads recover every gate" ok;
+  exact "sharing preserves the left gradient" da ga;
+  exact "sharing preserves the right gradient" db gb;
+  let conflict =
+    List.exists es ~f:(fun e -> List.exists es ~f:(fun f -> e.a = f.a && not (implies es e f)))
+  in
+  p
+    (if left_safe then "left address is universally safe" else "left address fails for some input")
+    (Bool.equal (not conflict) left_safe);
+  let agrees, (ua, ub) = replay (Array.length x) (fun e -> e.a) in
+  p
+    (if left_observed then "left address works on this input"
+     else "left address fails on this input")
+    (Bool.equal agrees left_observed);
+  p "the left-address experiment distinguishes wrong pullbacks"
+    (Bool.equal (Array.equal Float.equal ua ga && Array.equal Float.equal ub gb) left_observed)
+
+let window name ~disjoint ~left_observed x_values want_a want_b =
   Verdict.case name @@ fun () ->
   Stdio.printf "%s\n" name;
   Tensor.unsafe_reinitialize ();
@@ -156,14 +228,66 @@ let window name ~disjoint x_values want_a want_b =
   in
   let dy = NTDSL.ndarray weights ~label:[ name ^ "_dy" ] ~output_dims:[ 2 ] () in
   let%op loss = y +* "o; o => 0" dy in
-  let es, bits, ga, gb = run x k y loss in
+  let es, bits, ga, gb, bytes_per_cell = run x k y loss in
   exact "executed left gradient" ga want_a;
   exact "executed right gradient" gb want_b;
-  check es bits x_values k_values weights (ga, gb)
+  check es bits x_values k_values weights (ga, gb);
+  study es x_values k_values weights (ga, gb) ~cells:4 ~left_safe:disjoint ~left_observed
+    ~bytes_per_cell
+
+(* The inference concerns final Boolean values, not pre-comparison sums (sum_rhs1) or physical
+   writes. Even final bits can differ after rounding. On the same extracted matrix events, adding
+   2^24 rounds 1 and 0 to a tie. *)
+let rounding_control es =
+  let round a = Int32.float_of_bits (Int32.bits_of_float a) in
+  let x = [| 1.; 0.; 0.; 0. |] and k = [| 0.; 16777216.; 0. |] in
+  let pick b = List.find_exn es ~f:(fun e -> e.a = 1 && e.b = b) in
+  let e = pick 0 and f = pick 1 in
+  p "exactly equivalent gates separate when sums round to binary32"
+    (implies es e f && implies es f e
+    && (not (wins es x k f))
+    && (not (wins ~round es x k e))
+    && wins ~round es x k f)
+
+(* Row 0 has scores [3,2], row 1 has [0,0]. Without k in the right projection, all three columns
+   share a comparison per row. With k, the three columns can prefer opposite indices or tie. The
+   powers of two identify the outputs contributing to each input gradient. *)
+let matrix name ~shared want_a want_b =
+  Verdict.case name @@ fun () ->
+  Stdio.printf "%s\n" name;
+  Tensor.unsafe_reinitialize ();
+  let xv = [| 3.; 2.; 0.; 0. |] and weights = [| 1.; 2.; 4.; 8.; 16.; 32. |] in
+  let dims, kv =
+    if shared then ([ 3 ], [| 1.; 0.; 2. |]) else ([ 3; 2 ], [| 1.; 0.; 0.; 2.; 0.; 1. |])
+  in
+  let x = input (name ^ "_x") [ 2; 2 ] xv and k = input (name ^ "_k") dims kv in
+  let y =
+    if shared then
+      let%op y = x @^+ "ik; j => ij" k in
+      y
+    else
+      let%op y = x @^+ "ik; jk => ij" k in
+      y
+  in
+  let dy = NTDSL.ndarray weights ~label:[ name ^ "_dy" ] ~output_dims:[ 2; 3 ] () in
+  let%op loss = y +* "ij; ij => 0" dy in
+  let es, bits, ga, gb, bytes_per_cell = run x k y loss in
+  exact "executed left gradient" ga want_a;
+  exact "executed right gradient" gb want_b;
+  check es bits xv kv weights (ga, gb);
+  study es xv kv weights (ga, gb)
+    ~cells:(if shared then 4 else 12)
+    ~left_safe:shared ~left_observed:shared ~bytes_per_cell;
+  if shared then rounding_control es
 
 let () =
   (* Independent closed forms with different cotangents, 7 and 11. The middle input first loses,
      then wins. All ties credit both taps. *)
-  window "gl_overlap" ~disjoint:false [| 3.; 2.; 1. |] [| 7.; 11.; 0. |] [| 18.; 0. |];
-  window "gl_ties" ~disjoint:false [| 7.; 7.; 7. |] [| 7.; 18.; 11. |] [| 18.; 18. |];
-  window "gl_disjoint" ~disjoint:true [| 3.; 2.; 1.; 1. |] [| 7.; 0.; 11.; 11. |] [| 18.; 11. |]
+  window "gl_overlap" ~disjoint:false ~left_observed:false [| 3.; 2.; 1. |] [| 7.; 11.; 0. |]
+    [| 18.; 0. |];
+  window "gl_ties" ~disjoint:false ~left_observed:true [| 7.; 7.; 7. |] [| 7.; 18.; 11. |]
+    [| 18.; 18. |];
+  window "gl_disjoint" ~disjoint:true ~left_observed:true [| 3.; 2.; 1.; 1. |]
+    [| 7.; 0.; 11.; 11. |] [| 18.; 11. |];
+  matrix "gl_constant" ~shared:true [| 7.; 0.; 56.; 56. |] [| 17.; 34.; 68. |];
+  matrix "gl_mixed" ~shared:false [| 5.; 6.; 8.; 48. |] [| 9.; 0.; 0.; 18.; 4.; 36. |]

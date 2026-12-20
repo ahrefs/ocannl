@@ -8,6 +8,16 @@ executed right gradient: true
 every product gate matches recomputation: true
 recomputing preserves the left gradient: true
 recomputing preserves the right gradient: true
+32 binary inputs
+every symbolic implication agrees with exhaustive binary inputs: true
+Packed gate cells 4, logical bytes 16, recomputed gate cells 0
+predicted universal capacity: true
+packed direct reads recover every gate: true
+sharing preserves the left gradient: true
+sharing preserves the right gradient: true
+left address fails for some input: true
+left address fails on this input: true
+the left-address experiment distinguishes wrong pullbacks: true
 gl_ties
 the two scatters load the same gate: true
 every gate cell has exactly one reader per scatter: true
@@ -18,6 +28,16 @@ executed right gradient: true
 every product gate matches recomputation: true
 recomputing preserves the left gradient: true
 recomputing preserves the right gradient: true
+32 binary inputs
+every symbolic implication agrees with exhaustive binary inputs: true
+Packed gate cells 4, logical bytes 16, recomputed gate cells 0
+predicted universal capacity: true
+packed direct reads recover every gate: true
+sharing preserves the left gradient: true
+sharing preserves the right gradient: true
+left address fails for some input: true
+left address works on this input: true
+the left-address experiment distinguishes wrong pullbacks: true
 gl_disjoint
 the two scatters load the same gate: true
 every gate cell has exactly one reader per scatter: true
@@ -28,3 +48,54 @@ executed right gradient: true
 every product gate matches recomputation: true
 recomputing preserves the left gradient: true
 recomputing preserves the right gradient: true
+64 binary inputs
+every symbolic implication agrees with exhaustive binary inputs: true
+Packed gate cells 4, logical bytes 16, recomputed gate cells 0
+predicted universal capacity: true
+packed direct reads recover every gate: true
+sharing preserves the left gradient: true
+sharing preserves the right gradient: true
+left address is universally safe: true
+left address works on this input: true
+the left-address experiment distinguishes wrong pullbacks: true
+gl_constant
+the two scatters load the same gate: true
+every gate cell has exactly one reader per scatter: true
+the gate joins recover the forward event multiset: true
+Product gate cells 12, logical bytes 48
+executed left gradient: true
+executed right gradient: true
+every product gate matches recomputation: true
+recomputing preserves the left gradient: true
+recomputing preserves the right gradient: true
+128 binary inputs
+every symbolic implication agrees with exhaustive binary inputs: true
+Packed gate cells 4, logical bytes 16, recomputed gate cells 0
+predicted universal capacity: true
+packed direct reads recover every gate: true
+sharing preserves the left gradient: true
+sharing preserves the right gradient: true
+left address is universally safe: true
+left address works on this input: true
+the left-address experiment distinguishes wrong pullbacks: true
+exactly equivalent gates separate when sums round to binary32: true
+gl_mixed
+the two scatters load the same gate: true
+every gate cell has exactly one reader per scatter: true
+the gate joins recover the forward event multiset: true
+Product gate cells 12, logical bytes 48
+executed left gradient: true
+executed right gradient: true
+every product gate matches recomputation: true
+recomputing preserves the left gradient: true
+recomputing preserves the right gradient: true
+1024 binary inputs
+every symbolic implication agrees with exhaustive binary inputs: true
+Packed gate cells 12, logical bytes 48, recomputed gate cells 0
+predicted universal capacity: true
+packed direct reads recover every gate: true
+sharing preserves the left gradient: true
+sharing preserves the right gradient: true
+left address fails for some input: true
+left address fails on this input: true
+the left-address experiment distinguishes wrong pullbacks: true
