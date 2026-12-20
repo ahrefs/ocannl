@@ -981,6 +981,22 @@ concerns the set of admissible operands. Choosing one member is a
 separate problem. For symbolic caps the rules here retain each
 comparison.
 
+\textbf{Corollary 4.5b (Two caps suffice, with sharp rank bound).}
+Keep any shortest original result and add the synthetic word
+$P\cdot\operatorname{rev}(S)$ of rank $2m$. These two caps are
+equivalent to the family. The worst-case maximum rank $2m$ is
+necessary even if arbitrarily many finite caps are allowed.
+
+\textbf{Proof.} The shortest cap enforces the rank limit. Within
+that limit the synthetic word tests exactly the two tables, so
+the original shortest cap adds no further restrictions. For
+sharpness take $m>0$, distinct atoms $a,b$ and the two results
+$a^m$ and $a^m b a^{m-1}$. Both admit $a^m\diamond$. Thus every
+result in an equivalent family must start with $a^m$. If each
+has rank below $2m$, its $m$th axis from the right still lies in
+this prefix. All would then admit $\diamond a\oneempty^{m-1}$,
+which the second original result rejects. $\square$
+
 \subsubsection{4.3 Rank-Fact Graph}\label{43-rank-fact-graph}
 
 The row rules without an extra check can diverge on rank-unsatisfiable
