@@ -12,7 +12,7 @@ The shape system in OCANNL is currently monomorphic: both row and dimension vari
 
 A tensor shape in OCANNL is composed of three rows of axes: batch, input and output. These are ordered input-last (`batch @ output @ input`) in the underlying n-dimensional array implementation of tensors (at least when hosted, as backends can reorder axes via a stride mechanism NOTE: NOT IMPLEMENTED YET). A tensor shape can have empty axes, which represent scalars (tensors with a single element). This allows shape inference to naturally handle corner cases where tensors hold just one cell. For printing and einsum-notation-like specifications, we use the syntax: `batch|input->output` (or `input->output`, `batch|output`, `output`), where `batch`, `input`, `output` are whitespace or comma or parenthesis separated axis entries; or the axis entries are the individual characters, if no separators are used (except if it's digits only).
 
-A row is a sequence of axes of a single kind: batch, input, or output. The shape type incorporates information relevant to inference, in particular shape variables: both for individual axes (`dim` variables), and for extending a row with more axes (`row` variables). Currently, all rows are (independently) broadcastable: can be broadcasted to a larger number of axes. However, in OCANNL the broadcasting can happen "in the middle", with not only the given trailing axes fixed, but also with the given leading axes fixed. (TODO: clarify here the precise logic as it is implemented, I'm not sure this description is correct.)
+A row describes the axes of one kind (batch, input or output). A `dim` variable stands for one axis. A `row_var` stands for a sequence of axes between the leading `beg_dims` and trailing `dims`. Even a closed row retains that split, called its **marker**. When a closed operand broadcasts into a longer row, its leading axes align from the left and its trailing axes from the right. The extra axes go at the operand's marker. Each pair of aligned axes still has to pass the dimension and basis check.
 
 ```ocaml
 type solved_dim = { d : int; basis : string; proj_id : proj_id option; site : site_tag option }
@@ -37,7 +37,7 @@ type bcast =
   | Row_var of row_var  (** The row can be inferred to have more axes. *)
   | Broadcastable  (** The shape does not have more axes of this kind, but is "polymorphic". *)
 
-type row = Row.t = { dims : dim list; bcast : bcast; id : provenance }
+type row = Row.t = { beg_dims : dim list; dims : dim list; bcast : bcast; prov : provenance }
 
 type shape = Shape.t = {
   mutable batch : row;
@@ -48,7 +48,21 @@ type shape = Shape.t = {
 }
 ```
 
-The actual implementation is split into the `Row` module, which handles multi-row inference, and the `Shape` module which deals with the specific axis kinds (batch, input, output), _einsum_ specifications, and the shape-relevant semantics of operations expressed via the `Shape.logic` variant type. Since broadcasting extends leading axes (preserves trailing axes), substituting a `row_var` means prepending to the `dims` of the row that has the row variable as its `bcast` field.
+The actual implementation is split into the `Row` module, which handles multi-row inference, and the `Shape` module which deals with the specific axis kinds (batch, input, output), _einsum_ specifications, and the shape-relevant semantics of operations expressed via the `Shape.logic` variant type. Substitution splices a solved row into the marker. If `L ..r.. R` receives a row with split `P | Q` for `r`, the new leading axes are `L @ P` and the trailing axes are `Q @ R`.
+
+### Observing a marker with composition
+
+Suppose `x` has output dimensions `[3;5]` and `w` has input dimensions `[3;9;5]`, all with ordinary default bases.
+
+```ocaml
+let%op y = x ++ "i,..r..,j => i,..r..,j" in
+let%op z = w * y in
+z
+```
+
+This identity permutation uses an empty `r`. Its result places the marker between 3 and 5, so composition contracts over triples `(i,k,j)` and reads `y[i,j]`. Replacing the specification with `"..r.. => ..r.."` inherits the left marker of a freshly declared `x`. Now 3 must match 9, so composition fails. With input dimensions `[3;3;5]` both programs succeed, but the inherited split reads `y[k,j]`. The resulting dot products can differ.
+
+`Row.unify_row` matches a spec's explicit axes at the two ends and retains the inherited split on the residual. `Shape` generates a row inequality for composition with the left input as the result row and the right output as the operand. `Row.solve_row_ineq` checks those axes, and `Row.get_proj_equations` must pair the same axes when reconstructing the local iteration map. The [executed examples](../test/einsum/test_marker_composition.ml) also cover right markers, pointwise broadcasting and the distinction between `1_default` and `1_bcast_if_1`.
 
 ### Three kinds of labels
 

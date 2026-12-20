@@ -26,10 +26,34 @@ rank comparison even if the two marker positions differ.
   anchor. This schedule illustrates a gap in the fairness argument. The OCaml
   regression uses shifted flanks, a separate way to miss a zero edge.
 
-The proof counts growth steps, not solver passes. To deduce total termination
-one must still reduce every infinite solver execution to such traces, handling
-aliases, fresh variables, stored bounds, retries and the steps between growths.
-[Issue #2978](https://github.com/ahrefs/ocannl/issues/2978) tracks this reduction.
+## From growth to termination of a rank worklist
+
+[Worklist.lean](Shape/Worklist.lean) gives each open row a slot and an
+explicit flank count. Each slot has a current head and an exposure. An
+inspection can park a job, or commit a positive deficit with all three
+edges and reopen every job. The slot survives the change of head. The
+guard requires a potential on the resulting graph. A different potential
+can witness each prefix.
+
+* `inspection_bound` extracts the growth subsequence of an arbitrary
+  segment between substitutions. For `L` jobs in total, add the initial
+  queue length to `(L+1) * (H+B*m)*m` to bound **all** inspections.
+* `replace_rank` proves that eliminating one slot by an oriented equality
+  preserves row ranks under the binding. Substitution folds the current
+  exposures into the flanks of every pending and stored occurrence. This
+  can change the offset bound. For example, binding `a = b + 2` wakes
+  `b + 1 ≥ a` as a self-deficit, blocked for every choice of fresh head.
+* `terminates` proves well-foundedness for a finite nonempty slot universe.
+  Each binding eliminates a live slot. Each external reopening consumes a
+  pass. Recompute the inspection bound between these changes. No fairness
+  or satisfying rank assignment is needed. Even arbitrary parking is allowed,
+  so termination alone says nothing about success or completeness.
+
+[Issue #2978](https://github.com/ahrefs/ocannl/issues/2978) remains open.
+The OCaml solver queues a template equality before it commits the binding.
+Several such requests may overlap. The Lean worklist commits growth atomically
+and does not model dimension processing, newly generated comparisons, search
+or rollback.
 
 ## Computing an operation on closed shapes
 
@@ -68,6 +92,85 @@ content. To distinguish splits, insert either 2 or 3 at the earlier marker.
 A longer prefix would have to prescribe both values at the same position.
 This works even when the row contains repeated dimensions.
 
-Which of these probes a surface program can declare or observe remains open.
-Singleton broadcasting on explicit axes and basis variables are outside this
-model.
+## Which placements can composition distinguish?
+
+[Surface.lean](Shape/Surface.lean) gives the left tensor of a composition
+a literal input row of positive default-basis dimensions. The right tensor
+supplies the operand output row. Its explicit axes may be ordinary dimensions
+or the broadcast top `1_(bcast_if_1)`. This models the inner inequality of
+`Compose` in [shape.ml](../../tensor/shape.ml) and the closed-row and
+ground-dimension cases of `solve_row_ineq` and `solve_dim_ineq` in
+[row.ml](../../tensor/row.ml). Assume all unrelated constraints have been
+discharged. The observation is the shape verdict before projection inference.
+`accepts_exact` relates this to `Placement.accepts` for exact axes.
+
+* `observable_iff` identifies the entire observation with two rows, the flat
+  pattern and its expansion by one inserted top. `shift_iff` shows that moving
+  the marker across a block is invisible exactly when **every** axis in that
+  block is a broadcast top. In particular, a singleton of basis `default`
+  distinguishes the two placements.
+* `eight_probes` decides agreement at *all* ranks with at most eight literal
+  consumers. For each operand, take the two patterns above. Replace all tops
+  by 2 in one copy and 3 in another. Both copies pass for the original operand.
+  If the second operand requires an exact dimension at a wildcard, at least
+  one copy fails. Mutual acceptance recovers both patterns. These consumers
+  require no special basis annotations or choice of a result marker.
+
+The statements concern mathematical widths, independent of allocation and
+machine limits. Other bases, symbolic dimensions and open consumers remain
+outside this model.
+
+## Which splits can the program declare?
+
+[Identity.lean](Shape/Identity.lean) models an identity `Permute` whose two
+sides repeat a row of fresh, pairwise distinct explicit names and one named
+ellipsis. `reassemble` follows the open/closed case of `Row.unify_row`. It
+matches both flanks against the flat input, keeps the unconsumed parts of
+the original flanks in the ellipsis, then splices them between the same names.
+
+For a rank-`n` input with marker `i`, put `a` names before the ellipsis and
+`b` after it. `permute_eq` proves failure for `a + b > n` and otherwise
+reconstructs the flat row with marker `i` clamped to `[a, n-b]`.
+
+* **Vary the spec.** Every split is declarable by writing all the axes
+  explicitly around an empty ellipsis (`declare_split`).
+* **Fix the spec on a left-marked literal.** The deterministic match selects
+  `a`. Flat matching alone permits every split of the captured block.
+  `policy_independent` proves that every such split agrees with the
+  deterministic one on all composition probes exactly when the captured
+  block consists entirely of broadcast tops.
+
+For [3,5], `..r.. => ..r..` captures both axes and inherits split 0.
+Composition against [3,9,5] fails. An arbitrary flat solution can instead
+split after the 3. To *declare* this split write
+`i,..r..,j => i,..r..,j`, which captures an empty row and succeeds.
+These proofs model closed-input matching, without parser, variable-solving
+order, deferred substitutions or a general reconstruction theorem.
+
+## From composition to contraction events
+
+[Alignment.lean](Shape/Alignment.lean) labels the consumer axes from left
+to right. Project the operand prefix from the start and its suffix from
+the end. An explicit top reads coordinate zero. An inserted axis adds a
+consumer loop without adding an operand coordinate. This is the intended
+alignment in `Row.get_proj_equations` for the composition inequality.
+`accepts_iff_aligned` proves the shape check is exactly a rank check and
+equality of the generated operand extents with its declared widths.
+
+`events_iff` lifts the eight-probe test to equality of **all** ordered
+contraction traces, counting rejection as its own outcome. For any one
+consumer, successful alignment alone does not force equal traces. With
+[3,3,5] as consumer and [3,5] as operand, split 0 reads the second
+size-three coordinate and split 1 reads the first. The streaming fold
+on row-major range data gives 7770 and 9270 for the respective first
+output elements. The model uses exact arithmetic and one fixed order.
+It does not verify the OCaml projection solver or backend scheduling.
+
+For one fixed wider literal accepted under both placements,
+`fixed_consumer` gives a different criterion. The operand addresses agree
+at every consumer coordinate exactly when **all crossed axes have width
+one**, whatever their basis in this fragment. An exact singleton always
+reads zero on a common consumer, yet can rule out other consumers.
+`event_iff` connects these address calculations to the generated tuples.
+The proof of necessity sets one of the displaced loop coordinates to 1
+and all others to 0, isolating the changed read even at repeated widths.

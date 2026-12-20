@@ -1,0 +1,32 @@
+left on 3x5 places its marker at 0: true
+left on 3x5 reads the intended coordinates: true
+middle on 3x5 places its marker at 1: true
+middle on 3x5 reads the intended coordinates: true
+right on 3x5 places its marker at 2: true
+right on 3x5 reads the intended coordinates: true
+left on 9x3x5 places its marker at 0: true
+left on 9x3x5 reads the intended coordinates: true
+middle on 9x3x5 rejects misaligned dimensions: true
+literal on 3x9x5 rejects misaligned dimensions: true
+whole row on 3x9x5 rejects misaligned dimensions: true
+no ellipsis on 3x9x5 rejects misaligned dimensions: true
+left on 3x9x5 rejects misaligned dimensions: true
+middle on 3x9x5 places its marker at 1: true
+middle on 3x9x5 reads the intended coordinates: true
+whole row inherits middle on 3x9x5 places its marker at 1: true
+whole row inherits middle on 3x9x5 reads the intended coordinates: true
+right on 3x9x5 rejects misaligned dimensions: true
+right on 3x5x9 places its marker at 2: true
+right on 3x5x9 reads the intended coordinates: true
+left on 3x3x5 places its marker at 0: true
+left on 3x3x5 reads the intended coordinates: true
+middle on 3x3x5 places its marker at 1: true
+middle on 3x3x5 reads the intended coordinates: true
+pointwise output keeps the free middle iterator: true
+before broadcast 1 on 3x7x9x5 places its marker at 1: true
+before broadcast 1 on 3x7x9x5 reads the intended coordinates: true
+after broadcast 1 on 3x7x9x5 places its marker at 2: true
+after broadcast 1 on 3x7x9x5 reads the intended coordinates: true
+before default 1 on 3x1x9x5 rejects misaligned dimensions: true
+after default 1 on 3x1x9x5 places its marker at 2: true
+after default 1 on 3x1x9x5 reads the intended coordinates: true

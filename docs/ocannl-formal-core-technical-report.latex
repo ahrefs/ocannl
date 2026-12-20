@@ -146,8 +146,9 @@ What is proved here:
   The rank-cycle guard is sound and exact for the facts it records.
 \item
   The anchored rank model bounds growth for a fixed family of chains
-  with bounded original offsets. Extending the bound to arbitrary
-  solver runs remains open.
+  with bounded original offsets. A rank worklist with atomic growth
+  terminates across representative changes and finite passes. Extending
+  this to arbitrary solver runs remains open.
 \item
   Projection inference is fully proved for the core projection language.
 \end{itemize}
@@ -1145,12 +1146,71 @@ $[2]\langle b\rangle\preceq\langle a\rangle[2]$. Here a retry may
 see equal total lengths but unequal leading lengths. A structural
 comparison can defer even though the rank comparison is available.
 
-\textbf{Remaining obligation.} By Proposition 4.7 the bound excludes
-arbitrarily long guarded growth traces satisfying these hypotheses.
-To conclude termination for all finite inputs one still needs to
-extract such traces from arbitrary divergent runs, accounting for
-equality bindings, changes of representative, stored bounds and
-re-emission. Theorem 5.4 does not depend on this reduction.
+\textbf{Corollary 5.5a (Atomic rank worklist).}
+Consider a finite list of open-open comparisons on a fixed finite,
+nonempty set of slots. Each row has an explicit flank count and one
+slot. The slot carries an exposed height and the name of its current
+head. The width used for comparison is the sum of the flank count and
+the height. Inspect any pending job. It may be parked, even if it could
+make progress. Alternatively:
+\begin{itemize}
+\tightlist
+\item
+  For an inequality with a positive deficit, replace the result head,
+  increase its height by the deficit, and commit RG-bind, RG-deficit and
+  RG-anchor together. Retain the graph and reopen all jobs.
+\item
+  For an equality oriented with left width at most right width and
+  distinct slots, bind the left head to the right with the difference
+  in widths. Eliminate the left slot. Fold all current heights into
+  explicit flank counts, redirect each occurrence of the left slot to
+  the right with this extra difference, and reopen all remaining jobs.
+\end{itemize}
+Each growth or elimination requires a potential for its resulting graph. An empty
+queue may be reopened from parked jobs a fixed finite number of times.
+Every schedule terminates, whether or not the input has a rank model.
+
+\textbf{Proof.} Within a segment between eliminations or external
+reopenings there are $L$ jobs, pending or parked. Write $P$ for the
+initial pending count. Take $H$ to bound initial heights and $B$ to
+bound the right flank counts (both flanks together). Erase parking
+steps. Each growth uses the same slot for its new head and reaches
+the operand height plus the difference in flank counts. A potential
+on the last graph restricts to all earlier graphs. Thus Lemma 5.5
+bounds growths. Each growth can reopen at most $L$ jobs, so
+$P+(L+1)m(H+Bm)$ bounds all inspections, including retries.
+If the last graph has no potential, only parking was possible.
+Each elimination or external reopening strictly decreases the sum of
+live slots and remaining external passes. Recompute $H,B,L,P$ after
+each such change. In particular, an equality can increase the next
+offset bound. This gives well-foundedness without a global bound on
+substituted flank lengths. $\square$
+
+The proof in \texttt{Shape/Worklist.lean} also checks preservation of
+the rank of every re-emitted row under an oriented binding. An example
+parks $b+1\ge a$ and binds $a=b+2$, exposing a blocked self-deficit.
+The worklist theorem permits arbitrary parking, so a terminal queue
+need not be solved.
+
+\textbf{Remaining obligation.} In \texttt{tensor/row.ml},
+\texttt{solve\_row\_ineq} records the deficit and anchor immediately
+but queues a template equality. The binding edge comes later, during
+unification. Several templates may therefore be pending for one
+head in the same pass. The test
+\texttt{test\_row\_crossed\_templates} gives a concrete obstruction.
+Process $\langle a\rangle\preceq\langle b\rangle[2]$ and
+$\langle a\rangle\preceq[2]\langle c\rangle$ together in Stage~1.
+Two different template splits leave four distinct live heads
+($b,c$ and both residuals) from three inputs, with a crossed equality
+pending. With both operands trailing, the requests share one head.
+In the crossed case $a=[2]$, $b=c=[]$ discharges the residuals. This
+refutes the naive simulation with one slot per initial head but gives
+no divergent run.
+
+The OCaml solver can also emit new comparisons
+from bounds, retry until a pass stabilizes, and branch in closing.
+A reduction to atomic worklist segments would have to account for
+these effects. Theorem 5.4 does not depend on this reduction.
 
 \textbf{Definition 5.6 (Solved form).} A final configuration
 \(\langle\varnothing;\sigma_*;B_*\rangle\)
@@ -1433,25 +1493,59 @@ a user intended an equality to be a strict inference policy or merely a
 broadcast-checking condition. A formal proof can only target a specified
 surface fragment.
 
-The defensible version is therefore conditional:
+\textbf{A surface fragment that observes the policy.}
+Give the right argument of composition a closed output row of positive
+ordinary dimensions or explicit broadcast tops. Give the left argument
+a literal input row of positive ordinary dimensions. Assume all other
+checks are satisfied. One can then observe the operand marker by asking
+which literal rows compose. For this fragment provenance alone does
+not imply independence of the placement policy.
 
-If a surface fragment uses row equalities only as inference-strengthening
-constraints for spec matching, and never later compares the same inferred
-flat content under a distinct declared marker split, then placement policy
-failures cannot occur in that fragment.
+In an identity permutation repeat the same distinct axis names and
+one named ellipsis on each side. On a rank-$n$ input with marker $i$,
+put $a$ names before and $b$ after the ellipsis. Matching fails when
+$a+b>n$. Otherwise the inherited marker becomes
+$\min(n-b,\max(a,i))$, since matching removes the explicit flanks
+and preserves just the part of the old split inside the captured block.
+Every split is declarable by choosing $a+b=n$. This fact about varying
+the program does not give a free choice within one program.
 
-The proof is by provenance induction. Each equality binding inherits a
-marker split from one of the declared origins above. A later
-row-subtyping constraint can distinguish another split only when that
-inferred content appears on the upper/operand side and the same flat
-content is reintroduced with a different declared origin. Pointwise/compose
-inequalities reuse tensor-row origins; spec equalities reuse spec
-ellipsis origins; slice is the only construct that can deliberately
-shift an origin by prepending a leading axis. Thus slice and
-axes-before-ellipsis are the cases to audit for any concrete fragment.
-Without that fragment restriction, the abstract witness above can be
-encoded directly at the row-constraint level and is a real
-incompleteness.
+For instance, apply \texttt{..r.. => ..r..} to a left-marked literal
+$[3,5]$. Composition against $[3,9,5]$ fails. Flat matching would also
+allow the captured row to split after the 3, which succeeds. A program
+can obtain this second behavior by declaring
+\texttt{i,..r..,j => i,..r..,j}. Both permutations are identities on
+the values of the original tensor.
+
+\textbf{Finite observations.} Represent a row by a pattern of exact
+widths and wildcards for broadcast tops. Record the flat pattern and
+the pattern after inserting one wildcard at its marker. Two rows agree
+on every literal consumer exactly when these two patterns agree.
+Indeed, for each pattern fill all wildcards with 2 and then with 3.
+Mutual acceptance of these at most eight probes forces equal minimal
+ranks, and every exact position of either pattern must match both
+fillings of the other. Hence the patterns coincide. Conversely moving
+the marker across a block preserves the one-insertion pattern exactly
+when every crossed axis is a wildcard. Then any number of insertions
+has the same effect, and all crossed explicit coordinates read zero.
+A default-basis singleton is exact and can distinguish placements.
+
+For a \emph{fixed} wider consumer already accepted both ways, the
+criterion changes. Reads coincide on every iteration exactly when
+all crossed axes have width one, regardless of basis. A singleton
+can only read zero. A wider axis reads from two different consumer
+positions, so setting just one of those coordinates to one separates
+the reads.
+
+The Lean files \texttt{Surface}, \texttt{Identity} and
+\texttt{Alignment} under \texttt{lean/shape/Shape} prove the criterion,
+the reconstruction rule and agreement of ordered contraction events.
+The executable \texttt{test\_marker\_composition} checks the OCaml path.
+On $[3,3,5]$ both left and middle splits pass the shape check, yet
+one reads $X[j,k]$ and the other $X[i,k]$. For zero-based row-major
+ranges the first dot products are 7770 and 9270 respectively.
+Projection must insert free indices at the operand marker even when
+the widths alone would allow either alignment.
 
 \subsection{7. Projection Inference for the
 Core}\label{7-projection-inference-for-the-core}
@@ -1797,7 +1891,9 @@ slice program that both:
   split.
 \end{enumerate}
 
-That is precisely the marker-provenance audit target from Section 6.1.
+Section 6.1 observes inherited placement already with an ordinary
+identity permutation. The particular crossed-surplus equality above
+is a separate reachability question.
 
 \subsection{10. Implementation
 Correspondence}\label{10-implementation-correspondence}
@@ -1872,7 +1968,8 @@ Proved in this report:
 \item
   termination for finite rank-satisfiable inputs;
 \item
-  the growth bound for anchored traces of Lemma 5.5;
+  the growth bound for anchored traces of Lemma 5.5 and termination of
+  the atomic rank worklist of Corollary 5.5a;
 \item
   satisfiability and greatestness of the residual solved store;
 \item
@@ -1891,9 +1988,8 @@ Open or deliberately incomplete:
 \item
   reduction of arbitrary divergent runs to the anchored traces of Lemma 5.5;
 \item
-  the syntactic marker-provenance invariant is plausible and
-  implementation checkable, but the broader surface-discharge claim is
-  only meaningful after choosing a precise surface fragment;
+  the extension of the observation criterion in Section 6.1 to open
+  consumer rows, other bases and general surface programs;
 \item
   unconditional completeness for RE-cross and RE-same-rot, unless the
   solver is extended with finite branching over the relevant

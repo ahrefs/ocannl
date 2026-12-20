@@ -1,0 +1,6 @@
+two trailing deficits share one head: true
+crossed deficits leave four distinct live heads from three inputs: true
+all four heads occur in the unsolved store: true
+the stored heads meet in a deferred crossing: true
+the witness discharges the crossing: true
+the witness closes both heads to the empty row: true

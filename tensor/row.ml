@@ -9053,27 +9053,39 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
             in
             Concat proj_dims)
   in
-  let rec expand_dims = function
+  (* Keep the operand marker through row substitution. Substituting the dimensions themselves here
+     would lose the indexing information that [to_proj] reads from them. *)
+  let rec expand_flanks = function
     | { beg_dims; dims; bcast = Row_var v; _ } -> (
         match find_row env.row_env v with
         | Some (Solved_row r) ->
-            let more_dims = expand_dims r in
-            beg_dims @ more_dims @ dims
-        | Some (Bounds_row _) | None -> beg_dims @ dims)
-    | { beg_dims; dims; bcast = Broadcastable; _ } -> beg_dims @ dims
+            let left, right = expand_flanks r in
+            (beg_dims @ left, right @ dims)
+        | Some (Bounds_row _) | None -> (beg_dims, dims))
+    | { beg_dims; dims; bcast = Broadcastable; _ } -> (beg_dims, dims)
+  in
+  let expand_dims r =
+    let left, right = expand_flanks r in
+    left @ right
   in
   let match_rows ~(with_broadcasting : bool) (r1 : row) (r2 : row) : proj_equation list =
-    let dims1 : dim list = expand_dims r1 in
-    let dims2 : dim list = expand_dims r2 in
+    let dims1 = expand_dims r1 in
+    let left, right = expand_flanks r2 in
+    let dims2 = left @ right in
     let len1 = List.length dims1 in
     let len = min len1 (List.length dims2) in
-    let extras =
-      if with_broadcasting then
-        List.map ~f:(fun d -> Iterated (to_proj d)) @@ List.take dims1 (len1 - len)
-      else []
+    let extras, aligned =
+      if with_broadcasting && len1 > len then
+        (* As in [solve_row_ineq], insert the extra iterators at the operand marker. Right-aligning
+           the whole operand silently reads a different axis when the displaced extents happen to
+           agree (test_marker_composition). *)
+        let prefix, rest = List.split_n dims1 (List.length left) in
+        let gap, suffix = List.split_n rest (len1 - len) in
+        (List.map ~f:(fun d -> Iterated (to_proj d)) gap, prefix @ suffix)
+      else ([], take_from_end dims1 len)
     in
     extras
-    @ (List.zip_exn (take_from_end dims1 len) (take_from_end dims2 len)
+    @ (List.zip_exn aligned (take_from_end dims2 len)
       |> List.map ~f:(fun (d1, d2) -> Proj_eq (to_proj d1, to_proj d2)))
   in
   let f = function
