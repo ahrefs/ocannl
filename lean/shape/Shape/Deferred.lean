@@ -14,6 +14,7 @@ namespace Shape.Rank.Deferred
 inductive Head where
   | closed
   | root (id : Nat)
+  | fresh (id : Nat) (parent : Head) (removed : Nat)
   | child (parent : Head) (trail lead : Int)
   deriving DecidableEq, Repr
 
@@ -34,6 +35,7 @@ a positive deficit, `split` proves the subtraction cannot underflow. -/
 def Head.rank (R : Nat → Nat) : Head → Nat
   | .closed => 0
   | .root i => R i
+  | .fresh _ p k => p.rank R - k
   | .child p t b => p.rank R - (t + b).toNat
 
 def Row.width (r : Row) := r.beg + r.tail

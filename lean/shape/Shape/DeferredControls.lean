@@ -129,6 +129,27 @@ theorem stairs_bound {n m d : Nat} {u : State}
   rw [← stairs_cost]
   exact Nat.mul_le_mul_left _ (bounds ok r).1
 
+-- A crossing creates a new head despite zero inequality credit.
+-- [2].<a> = <b>.[2,2,2] binds a := <fresh>.[2,2].
+-- Keep the common suffix as context on the balanced equation.
+private def cross : Job := ⟨⟨.root 0,1,0⟩, ⟨.root 1,0,3⟩, true⟩
+
+private def balanced : Job :=
+  ⟨⟨.fresh 0 (.root 0) 2,1,2⟩, ⟨.root 1,0,3⟩, true⟩
+
+example : Step (pending [cross]) (pending [balanced]) 0 :=
+  .act (j := cross) (rest := []) (.refl _)
+    (.cross 0 false rfl (.inl ⟨rfl, rfl⟩) (by decide) (by decide) (by decide))
+    (.refl _) rfl
+
+private def ranks (i : Nat) := if i = 0 then 2 else 0
+
+example : cross.Holds ranks ∧ balanced.Holds ranks ∧
+    charge ranks [cross] = 0 ∧ charge ranks [balanced] = 0 ∧
+    work ranks [cross] = 2 ∧ work ranks [balanced] = 0 := by
+  simp [cross, balanced, Job.Holds, Row.rank, Row.width, Head.rank,
+    ranks, charge, Job.credit, work, Job.work]
+
 -- Start at the last inequality and bind immediately. The next request
 -- then exposes two positions at once, and so on up the staircase.
 private def plain (n : Nat) := (start (stairs n) 0).jobs

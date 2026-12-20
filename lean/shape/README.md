@@ -82,10 +82,20 @@ other job. An inert step must either shorten the pending queue or use one
 of finitely many passes.
 
 * Let C be the sum of hidden result ranks of the inequality occurrences
-  under any one input rank model. `bounds` limits the total number of
-  exposed positions to C, hence bounds the number of requests and cache
-  insertions too. This needs no bound on the signed cache keys.
-* With N jobs and P passes left, set B = 2C + N + P. An active step
+  under any one input rank model. `bounds` limits total inequality-deficit
+  exposure to C, hence bounds the number of requests and cache insertions
+  too. This needs no bound on the signed cache keys.
+* An asymmetric equality can allocate a fresh head even when C is zero.
+  For instance, `[2].<a> = <b>.[2,2,2]` binds a to `<fresh>.[2,2]` and
+  leaves a balanced crossing. `Action.cross` rewrites all jobs, keeping
+  any common outer flanks on both sides of the residual equality. Either
+  leading or trailing exposure is allowed in this rank abstraction.
+* Charge an equality the sum of its two hidden ranks. Charge an inequality
+  of full result rank r and hidden result rank h the amount (2r + 2)h.
+  A crossing decreases the equality charge. A deficit leaves r unchanged
+  and decreases h by at least one, covering the emitted equality's charge
+  of at most 2r and one extra job. Substitution cannot raise other charges.
+* Let B sum these charges, the job count and passes left. An active step
   strictly decreases B. It may wake all stored jobs. `accounting` proves
   that B² plus the pending length decreases at **every** step.
   `terminates` excludes infinite schedules without a fairness premise.
