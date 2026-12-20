@@ -81,14 +81,15 @@ let observe jobs =
   let misses = templates () - before in
   (pending, env, misses, Row.var_mark () - start - misses)
 
-let closed env (v, n) =
-  let r = Row.subst_row env (bare v) in
+let is_twos (r : Row.t) n =
   match r.bcast with
   | Row_var _ -> false
   | Broadcastable ->
       List.equal Int.equal
         (List.map (r.beg_dims @ r.dims) ~f:Row.dim_to_int_exn)
         (List.init n ~f:(fun _ -> 2))
+
+let closed env (v, n) = is_twos (Row.subst_row env (bare v)) n
 
 (* The six jobs all spend one hidden axis. Their signed (trailing, leading) differences are (2,-1)
    twice, (-1,2) twice, (1,0) and (0,1). In the first pair the second request adds one leading axis
@@ -208,3 +209,66 @@ let () =
   p_all "the closed rows recover all staircase witnesses"
     (List.concat_map runs ~f:(fun r -> r.solved))
     ~f:Fn.id
+
+(* A boundary for transporting rank witnesses through the full solver. Both closed results are [2].
+   With v=[2] the comparison is exact, with v=[] it broadcasts. Taking separate minimum flank
+   lengths in the stored GLB gives (0,0), and Stage1 currently emits v=[] before checking a later
+   v=[2]. This is a known loss of a solution. A repair that accepts the late witness is welcome. *)
+let caps ~leading_first order =
+  let v = Row.get_row_var () in
+  let cap l r = job { (flank v l r) with bcast = Broadcastable } (bare v) in
+  let a, b = if leading_first then (cap 1 0, cap 0 1) else (cap 0 1, cap 1 0) in
+  let one = pin v 1 in
+  let check rank jobs env =
+    let pending, env = stage jobs env in
+    (pending, closed env (v, rank))
+  in
+  let late jobs env =
+    match check 1 jobs env with
+    | pending, solved -> (pending, `Witness solved)
+    | exception Row.Shape_error ("Mismatching number of axes", trace) ->
+        let scalar_conflict =
+          List.exists trace ~f:(function
+            | Row.Row_mismatch [ x; y ] ->
+                (is_twos x 0 && is_twos y 1) || (is_twos x 1 && is_twos y 0)
+            | _ -> false)
+        in
+        ([], `Lost scalar_conflict)
+  in
+  match order with
+  | `Last -> late [ a; b; one ] Row.empty_env
+  | `Incremental ->
+      let pending, env = stage [ a; b ] Row.empty_env in
+      late (one :: pending) env
+  | (`First | `Middle | `Repeated | `Scalar) as when_ ->
+      let rank, jobs =
+        match when_ with
+        | `First -> (1, [ one; a; b ])
+        | `Middle -> (1, [ a; one; b ])
+        | `Repeated -> (1, [ a; a; one ])
+        | `Scalar -> (0, [ a; b; pin v 0 ])
+      in
+      let pending, solved = check rank jobs Row.empty_env in
+      (pending, `Witness solved)
+
+let () =
+  let both orders =
+    List.concat_map [ false; true ] ~f:(fun leading_first ->
+        List.map orders ~f:(caps ~leading_first))
+  in
+  let controls = both [ `First; `Middle; `Repeated; `Scalar ] in
+  p_all ~min:8 "both flank orders admit early rank-one witnesses, repeated bounds and scalar pins"
+    controls ~f:(function
+    | _, `Witness solved -> solved
+    | _ -> false);
+  let late = both [ `Last; `Incremental ] in
+  let lost = List.count late ~f:(function _, `Lost _ -> true | _ -> false) in
+  Stdlib.Printf.eprintf
+    "(not part of the golden) opposite closed flanks lost %d of %d late [2] witnesses\n%!" lost
+    (List.length late);
+  p_all ~min:4 "a late rank-one pin either holds or meets the specific scalar conflict" late
+    ~f:(function
+    | _, `Witness solved -> solved
+    | _, `Lost scalar_conflict -> scalar_conflict);
+  let runs = controls @ late in
+  p_empty "successful cap checks have no pending work" ~over:controls (List.concat_map runs ~f:fst)

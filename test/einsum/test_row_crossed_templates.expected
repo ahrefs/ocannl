@@ -21,3 +21,6 @@ every row exposes its least possible rank: true
 the staircase witnesses discharge all residuals: true
 the staircase witnesses settle without further fresh variables: true
 the closed rows recover all staircase witnesses: true
+both flank orders admit early rank-one witnesses, repeated bounds and scalar pins: true
+a late rank-one pin either holds or meets the specific scalar conflict: true
+successful cap checks have no pending work: true
