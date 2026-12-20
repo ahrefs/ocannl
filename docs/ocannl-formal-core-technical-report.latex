@@ -1,7 +1,7 @@
 % Primary source of the formal core technical report (the Markdown mirror was
 % removed after the two variants diverged; this LaTeX file is authoritative).
 % Options for packages loaded elsewhere
-\PassOptionsToPackage{unicode}{hyperref}
+\PassOptionsToPackage{unicode,pdfusetitle}{hyperref}
 \PassOptionsToPackage{hyphens}{url}
 \documentclass[
 ]{article}
@@ -111,7 +111,7 @@
 \newcommand{\modelsC}{\mathrel{\models}}
 
 \title{The Formal Core of OCANNL Shape and Projection Inference}
-\author{Lukasz Stafiniak, Claude Fable 5, GPT 5.5}
+\author{Lukasz Stafiniak, Claude Fable 5, GPT 5.5, GPT 6.3}
 \date{}
 
 \begin{document}
